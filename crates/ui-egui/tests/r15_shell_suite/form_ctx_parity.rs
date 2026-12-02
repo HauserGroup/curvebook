@@ -6,8 +6,8 @@
 //! `import_preview.rs`) (`R16.23`).
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, DataSheet, MultipleVariablesTable, ProjectDocument, SheetId, TableArchetype,
-    TwoGroupSpec,
+    AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, DataSheet, MultipleVariablesTable, OneWayAnovaSpec, ProjectDocument, SheetId,
+    TableArchetype, TwoGroupSpec,
 };
 use curvebook_engine::ExternalPathPolicy;
 use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
@@ -217,5 +217,104 @@ fn two_group_modal_settled_meta_and_accesskit_parity() -> TestRes {
     driver.run_settled();
     assert_entry_contract(&driver, "edit.two_group.group.0", "button", true, None);
     assert_entry_contract(&driver, "edit.two_group.resp.0", "button", true, None);
+    Ok(())
+}
+
+#[test]
+fn one_way_anova_modal_settled_meta_and_accesskit_parity() -> TestRes {
+    let mut doc = make_parity_doc();
+    let mut col3 = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).expect("col3");
+    fill_col_values(&mut col3.data_sets[0], "Ctrl", &[10.0, 11.0, 12.0, 13.0]);
+    fill_col_values(&mut col3.data_sets[1], "Low", &[14.0, 15.0, 16.0, 17.0]);
+    fill_col_values(&mut col3.data_sets[2], "High", &[20.0, 21.0, 22.0, 23.0]);
+    doc.add_data_sheet(DataSheet::new("ds-anova", "ANOVA Assay", TableArchetype::Column(col3)).unwrap()).unwrap();
+
+    let mut driver = make_doc_driver(doc, 1280.0, 800.0);
+    let res_id = SheetId::new("res-anova-parity");
+    let spec = AnalysisSpec::new(res_id.clone(), SheetId::new("ds-anova"), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()))
+        .expect("one-way anova spec");
+    {
+        let app = &mut driver.state_mut().app;
+        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: res_id };
+        app.canvas_dialogs.edit_params = EditAnalysisParametersState {
+            draft: Some(spec),
+            active_tab: String::from("experimental_design"),
+            assume_gaussian: true,
+            paired_or_matched: false,
+            pending_create: true,
+            ..Default::default()
+        };
+    }
+    driver.run_settled();
+
+    assert!(driver.accesskit_tree().is_some());
+    // Header, banner, tabs, and footer
+    assert_entry_contract(&driver, "modal.close", "button", true, Some(ActionRank::Secondary));
+    assert_entry_contract(&driver, "edit.resolved_test_banner", "status", true, None);
+    assert_entry_contract(&driver, "edit.tab.experimental_design", "tab", true, None);
+    assert_entry_contract(&driver, "edit.tab.repeated_measures", "tab", false, None);
+    assert_entry_contract(&driver, "edit.tab.multiple_comparisons", "tab", true, None);
+    assert_entry_contract(&driver, "edit.tab.options", "tab", true, None);
+    assert_entry_contract(&driver, "edit.tab.diagnostics", "tab", true, None);
+    assert_entry_contract(&driver, "modal.cancel", "button", true, Some(ActionRank::Secondary));
+    assert_entry_contract(&driver, "modal.ok", "button", true, Some(ActionRank::Primary));
+
+    // Experimental Design tab controls
+    assert_entry_contract(&driver, "edit.assume_gaussian", "checkbox", true, None);
+    assert_entry_contract(&driver, "edit.paired_or_matched", "checkbox", true, None);
+    assert_entry_contract(&driver, "edit.anova.lognormal", "checkbox", true, None);
+    assert_entry_contract(&driver, "edit.anova.ordinary", "button", true, None);
+    assert_entry_contract(&driver, "edit.anova.welch", "button", true, None);
+    assert_entry_contract(&driver, "edit.anova.kruskal", "button", true, None);
+    assert_entry_contract(&driver, "edit.multiplicity_method", "combobox", true, None);
+    assert_entry_contract(&driver, "edit.post_hoc.tukey", "radio", true, None);
+    assert_entry_contract(&driver, "edit.post_hoc.dunn", "radio", false, None);
+    assert_entry_contract(&driver, "edit.alpha.dec", "button", true, None);
+    assert_entry_contract(&driver, "edit.alpha.val", "textbox", true, None);
+    assert_entry_contract(&driver, "edit.alpha.inc", "button", true, None);
+    assert_entry_contract(&driver, "edit.design.schematic", "button", true, None);
+    assert_entry_contract(&driver, "edit.dataset.all", "checkbox", true, None);
+    assert_entry_contract(&driver, "edit.dataset.0", "checkbox", true, None);
+
+    // Enable paired/matched to unlock Repeated Measures tab and verify controls
+    driver.click_widget_id("edit.paired_or_matched")?;
+    driver.run_settled();
+    assert_entry_contract(&driver, "edit.tab.repeated_measures", "tab", true, None);
+    driver.click_widget_id("edit.tab.repeated_measures")?;
+    driver.run_settled();
+    assert_entry_contract(&driver, "edit.sphericity.geisser_greenhouse", "checkbox", true, None);
+    assert_entry_contract(&driver, "edit.rm.assume_sphericity", "radio", true, None);
+    assert_entry_contract(&driver, "edit.rm.mixed_effects_reml", "checkbox", true, None);
+    assert_entry_contract(&driver, "edit.rm.df_kenward_roger", "button", true, None);
+    assert_entry_contract(&driver, "edit.reml.cov.cs", "button", true, None);
+    assert_entry_contract(&driver, "edit.rm.block_info", "label", true, None);
+
+    // Multiple Comparisons tab
+    driver.click_widget_id("edit.tab.multiple_comparisons")?;
+    driver.run_settled();
+    assert_entry_contract(&driver, "edit.post_hoc.tukey", "radio", true, None);
+    assert_entry_contract(&driver, "edit.post_hoc.dunnett", "radio", true, None);
+    assert_entry_contract(&driver, "edit.post_hoc.bonferroni", "button", true, None);
+    assert_entry_contract(&driver, "edit.mult_threshold.val", "textbox", true, None);
+    assert_entry_contract(&driver, "edit.compare_against_control", "checkbox", true, None);
+    assert_entry_contract(&driver, "edit.compare_selected_pairs", "checkbox", true, None);
+    assert_entry_contract(&driver, "edit.mult_report_ci", "checkbox", true, None);
+    assert_entry_contract(&driver, "edit.mc.cld_status", "label", true, None);
+
+    // Options tab
+    driver.click_widget_id("edit.tab.options")?;
+    driver.run_settled();
+    assert_entry_contract(&driver, "edit.conf.95", "button", true, None);
+    assert_entry_contract(&driver, "edit.compute_effect_sizes", "checkbox", true, None);
+    assert_entry_contract(&driver, "edit.pval.apa", "button", true, None);
+    assert_entry_contract(&driver, "edit.pvalue.digits.val", "textbox", false, None);
+
+    // Diagnostics / Residuals tab
+    driver.click_widget_id("edit.tab.diagnostics")?;
+    driver.run_settled();
+    assert_entry_contract(&driver, "edit.diag.qq_plot", "checkbox", true, None);
+    assert_entry_contract(&driver, "edit.diag.residuals_table", "checkbox", true, None);
+    assert_entry_contract(&driver, "edit.diag.schematic", "image", true, None);
+    assert_entry_contract(&driver, "edit.diag.tabs_preview", "label", true, None);
     Ok(())
 }

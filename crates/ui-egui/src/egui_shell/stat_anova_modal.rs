@@ -25,6 +25,7 @@ use crate::modal_predicates::{
     r3_control_column_picker, r9_pvalue_precision_spinner, source_table_shape,
 };
 
+use super::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec};
 use super::widgets::{dropdown, paint_icon_button_named};
 use super::{FrameInspectMeta, FrameInspectNodeMeta, PendingUiIntents, Tokens, UiIntent};
 
@@ -339,12 +340,14 @@ pub fn render_one_way_anova_modal(
                         ui.set_max_height(inner_h);
                         ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
 
-                        render_modal_header_and_banner(ui, locale, tokens, &banner, meta, intents);
-                        ui.add_space(6.0);
-                        render_modal_tab_strip(ui, locale, tokens, ep, state, meta, intents);
-                        ui.add_space(6.0);
+                        let mut form = FormCtx::modal(ui, tokens, meta);
+                        render_modal_header_and_banner(&mut form, locale, &banner, intents);
+                        form.ui.add_space(6.0);
+                        render_modal_tab_strip(&mut form, locale, ep, state, intents);
+                        form.ui.add_space(6.0);
 
-                        let body_h = (ui.available_height() - footer_reserve).max(76.0);
+                        let body_h = (form.ui.available_height() - footer_reserve).max(76.0);
+                        let scroll_meta = &mut *form.meta;
 
                         egui::ScrollArea::vertical()
                             .id_salt("anova_modal.body_scroll")
@@ -357,16 +360,17 @@ pub fn render_one_way_anova_modal(
                                 ..egui::scroll_area::ScrollSource::NONE
                             })
                             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-                            .show(ui, |ui| {
+                            .show(form.ui, |ui| {
                                 let scroll_w = (inner_w - 18.0).max(160.0);
                                 ui.set_width(scroll_w);
                                 ui.set_max_width(scroll_w);
+                                let mut body_form = FormCtx::modal(ui, tokens, scroll_meta);
                                 if state.show_method_reference {
-                                    render_method_reference_card(ui, locale, tokens, state, anova, meta);
-                                    ui.add_space(8.0);
+                                    render_method_reference_card(&mut body_form, locale, state, anova);
+                                    body_form.ui.add_space(8.0);
                                 }
                                 render_tab_contents(
-                                    ui,
+                                    &mut body_form,
                                     TabRenderCtx {
                                         app,
                                         ep,
@@ -374,29 +378,19 @@ pub fn render_one_way_anova_modal(
                                         doc,
                                         result_sheet_id,
                                         locale,
-                                        tokens,
                                         spec_p_fmt: spec.p_value_format,
                                         conf_pct: spec.confidence_level.percent(),
                                     },
                                     state,
-                                    meta,
                                     intents,
                                 );
                             });
 
-                        ui.add_space(6.0);
+                        form.ui.add_space(6.0);
                         render_modal_footer(
-                            ui,
-                            ModalFooterCtx {
-                                locale,
-                                tokens,
-                                spec,
-                                is_create_mode,
-                                ok_enablement: &ok_enablement,
-                                apply_enablement: &apply_enablement,
-                            },
+                            &mut form,
+                            ModalFooterCtx { locale, spec, is_create_mode, ok_enablement: &ok_enablement, apply_enablement: &apply_enablement },
                             state,
-                            meta,
                             intents,
                         );
                     })
@@ -451,7 +445,7 @@ pub fn render_one_way_anova_modal(
     report
 }
 
-pub(super) fn compute_modal_dimensions(screen_rect: Rect) -> (f32, f32) {
+fn compute_modal_dimensions(screen_rect: Rect) -> (f32, f32) {
     let max_w = (screen_rect.width() - 24.0).max(280.0);
     let max_h = (screen_rect.height() - 24.0).max(240.0);
     let target_w = max_w.min(760.0);
@@ -592,130 +586,100 @@ fn tab_enablement(ep: &EditAnalysisParametersState, tab: AnovaModalTab) -> Contr
     }
 }
 
-fn render_modal_header_and_banner(
-    ui: &mut Ui,
-    locale: &str,
-    tokens: &Tokens,
-    banner: &str,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
+fn render_modal_header_and_banner(form: &mut FormCtx<'_>, locale: &str, banner: &str, intents: &mut PendingUiIntents) {
     let title = localized_modal_title(locale);
-    let header_w = ui.available_width().max(120.0);
-    ui.horizontal(|ui| {
+    let header_w = form.ui.available_width().max(120.0);
+    form.horizontal(|row| {
         let close_reserve = 28.0;
         let title_w = (header_w - close_reserve).max(80.0);
-        ui.allocate_ui(Vec2::new(title_w, 22.0), |ui| {
-            render_clipped_text(
-                ui,
-                meta,
-                ClippedTextSpec {
-                    widget_id: "modal.title",
-                    role: "label",
-                    text: &title,
-                    font_size: 14.5,
-                    color: tokens.text_strong,
-                    z_layer: ZLayer::ModalDialog,
-                    tooltip: None,
-                    record_meta: false,
-                },
-            );
+        let tokens = row.tokens;
+        let meta = &mut *row.meta;
+        row.ui.allocate_ui(Vec2::new(title_w, 22.0), |ui| {
+            let mut sub = FormCtx::modal(ui, tokens, meta);
+            modal_clipped_text(&mut sub, "modal.title", "label", &title, 14.5, tokens.text_strong, false);
         });
-        let (_rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+        let (_rect, resp) = row.ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
         let close_lbl = tr(locale, "btn.cancel");
-        let resp = paint_icon_button_named(ui, resp, "close", close_lbl, close_lbl, false);
-        record_widget(ui, meta, &resp, "modal.close", "button", close_lbl, None, None, true, None, ZLayer::ModalDialog, false, None);
+        let resp = paint_icon_button_named(row.ui, resp, "close", close_lbl, close_lbl, false);
+        row.record_visible(&resp, "modal.close", "button", close_lbl, None, None, true, None);
         if resp.clicked() {
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         }
     });
 
-    ui.add_space(4.0);
+    form.ui.add_space(4.0);
     let prefix = tr(locale, "anova.resolved_prefix");
     let full_banner = format!("{prefix}: {banner}");
     let banner_frame = egui::Frame::NONE
-        .fill(tokens.active_bg)
-        .stroke(Stroke::new(1.0, tokens.accent))
+        .fill(form.tokens.active_bg)
+        .stroke(Stroke::new(1.0, form.tokens.accent))
         .corner_radius(CornerRadius::same(4))
         .inner_margin(egui::Margin::symmetric(8, 5));
     let banner_inner_w = (header_w - 16.0).max(120.0);
-    banner_frame.show(ui, |ui| {
+    let tokens = form.tokens;
+    let meta = &mut *form.meta;
+    banner_frame.show(form.ui, |ui| {
         ui.set_width(banner_inner_w);
         ui.set_max_width(banner_inner_w);
-        let resp = render_clipped_text(
-            ui,
-            meta,
-            ClippedTextSpec {
-                widget_id: "edit.resolved_test_banner",
-                role: "status",
-                text: &full_banner,
-                font_size: 12.0,
-                color: tokens.text_strong,
-                z_layer: ZLayer::ModalDialog,
-                tooltip: None,
-                record_meta: true,
-            },
-        );
-        let _ = resp;
+        let mut sub = FormCtx::modal(ui, tokens, meta);
+        modal_clipped_text(&mut sub, "edit.resolved_test_banner", "status", &full_banner, 12.0, tokens.text_strong, true);
     });
 }
 
 fn render_modal_tab_strip(
-    ui: &mut Ui,
+    form: &mut FormCtx<'_>,
     locale: &str,
-    tokens: &Tokens,
     ep: &EditAnalysisParametersState,
     state: &mut AnovaModalEguiState,
-    meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
     let count = AnovaModalTab::ALL.len() as f32;
     let gap = 4.0;
-    let total_w = ui.available_width().clamp_or_lo(220.0, 736.0);
+    let total_w = form.ui.available_width().clamp_or_lo(220.0, 736.0);
     let each_w = ((total_w - gap * (count - 1.0)) / count).max(40.0);
     let tab_h = 26.0;
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
+    form.horizontal(|row| {
+        row.ui.spacing_mut().item_spacing.x = gap;
         for (idx, &tab) in AnovaModalTab::ALL.iter().enumerate() {
             let enablement = tab_enablement(ep, tab);
             let full_label = tab_label(locale, tab).to_owned();
             let selected = state.active_tab == tab;
-            let (rect, resp) = ui.allocate_exact_size(Vec2::new(each_w, tab_h), if enablement.enabled { Sense::click() } else { Sense::hover() });
+            let (rect, resp) = row.ui.allocate_exact_size(Vec2::new(each_w, tab_h), if enablement.enabled { Sense::click() } else { Sense::hover() });
 
             let bg = if !enablement.enabled {
-                tokens.panel_bg
+                row.tokens.panel_bg
             } else if selected {
-                tokens.active_bg
+                row.tokens.active_bg
             } else if resp.hovered() {
-                tokens.hover_bg
+                row.tokens.hover_bg
             } else {
-                tokens.button_bg
+                row.tokens.button_bg
             };
             let border = if !enablement.enabled {
-                tokens.divider
+                row.tokens.divider
             } else if selected {
-                tokens.accent
+                row.tokens.accent
             } else {
-                tokens.button_border
+                row.tokens.button_border
             };
             let fg = if !enablement.enabled {
-                tokens.text_disabled
+                row.tokens.text_disabled
             } else if selected {
-                tokens.text_strong
+                row.tokens.text_strong
             } else {
-                tokens.text_primary
+                row.tokens.text_primary
             };
 
-            ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
-            ui.painter().rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, border), StrokeKind::Inside);
+            row.ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
+            row.ui.painter().rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, border), StrokeKind::Inside);
 
             let display_prefix = if enablement.enabled { "" } else { "🔒 " };
             let text_max_w = (rect.width() - 8.0).max(16.0);
             let tab_text = format!("{display_prefix}{full_label}");
-            let (galley, ellipsized) = super::ui_kit::elided_galley(ui.painter(), &tab_text, FontId::proportional(11.5), fg, text_max_w, false);
+            let (galley, ellipsized) = super::ui_kit::elided_galley(row.ui.painter(), &tab_text, FontId::proportional(11.5), fg, text_max_w, false);
             let text_pos = Pos2::new(rect.center().x - (galley.size().x * 0.5).min(text_max_w * 0.5), rect.center().y - galley.size().y * 0.5);
-            ui.painter().with_clip_rect(rect.shrink(3.0)).galley(text_pos, galley, fg);
+            row.ui.painter().with_clip_rect(rect.shrink(3.0)).galley(text_pos, galley, fg);
 
             let a11y_name = full_label.clone();
             let tab_enabled = enablement.enabled;
@@ -731,9 +695,9 @@ fn render_modal_tab_strip(
             let resp = if tip.is_empty() { resp } else { resp.on_hover_text(tip) };
 
             if enablement.enabled && resp.has_focus() {
-                if ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight)) {
+                if row.ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight)) {
                     step_enabled_tab(ep, state, 1, intents);
-                } else if ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft)) {
+                } else if row.ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft)) {
                     step_enabled_tab(ep, state, -1, intents);
                 } else {
                     let _ = idx;
@@ -747,8 +711,8 @@ fn render_modal_tab_strip(
 
             let wid = format!("edit.tab.{}", tab.legacy_id());
             record_widget(
-                ui,
-                meta,
+                row.ui,
+                row.meta,
                 &resp,
                 &wid,
                 "tab",
@@ -757,7 +721,7 @@ fn render_modal_tab_strip(
                 Some(json!(selected)),
                 enablement.enabled,
                 enablement.disabled_reason.as_deref(),
-                ZLayer::ModalDialog,
+                row.z_layer,
                 ellipsized,
                 ellipsized.then_some(full_label.as_str()),
             );
@@ -772,218 +736,185 @@ struct TabRenderCtx<'a> {
     doc: &'a ProjectDocument,
     result_sheet_id: &'a SheetId,
     locale: &'a str,
-    tokens: &'a Tokens,
     spec_p_fmt: PValueFormat,
     conf_pct: f64,
 }
 
-fn render_tab_contents(
-    ui: &mut Ui,
-    rc: TabRenderCtx<'_>,
-    state: &mut AnovaModalEguiState,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
+fn render_tab_contents(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, state: &mut AnovaModalEguiState, intents: &mut PendingUiIntents) {
     match state.active_tab {
-        AnovaModalTab::ExperimentalDesign => render_tab_experimental_design(ui, rc, meta, intents),
-        AnovaModalTab::AssumptionsAndTest => render_tab_repeated_measures(ui, rc, meta, intents),
-        AnovaModalTab::MultipleComparisons => render_tab_multiple_comparisons(ui, rc, state, meta, intents),
-        AnovaModalTab::Options => render_tab_options(ui, rc, state, meta, intents),
-        AnovaModalTab::ResidualsAndPlots => render_tab_residuals(ui, rc, meta, intents),
+        AnovaModalTab::ExperimentalDesign => render_tab_experimental_design(form, rc, intents),
+        AnovaModalTab::AssumptionsAndTest => render_tab_repeated_measures(form, rc, intents),
+        AnovaModalTab::MultipleComparisons => render_tab_multiple_comparisons(form, rc, state, intents),
+        AnovaModalTab::Options => render_tab_options(form, rc, state, intents),
+        AnovaModalTab::ResidualsAndPlots => render_tab_residuals(form, rc, intents),
     }
 }
 
-fn render_tab_experimental_design(ui: &mut Ui, rc: TabRenderCtx<'_>, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
+fn render_tab_experimental_design(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, intents: &mut PendingUiIntents) {
     let reml_active = is_reml_mixed_effects_active(rc.ep, rc.doc);
     let src_id = rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
     let assume_en = r2_assume_gaussian_allowed(rc.doc, src_id);
     let paired_en = r1_paired_or_matched_allowed(rc.doc, src_id);
 
-    let wide = ui.available_width() >= 500.0;
+    let wide = form.ui.available_width() >= 500.0;
     if wide {
-        let total_w = ui.available_width();
+        let total_w = form.ui.available_width();
         let left_w = (total_w * 0.56).max(200.0);
         let right_w = (total_w - left_w - 8.0).max(150.0);
-        ui.horizontal_top(|ui| {
+        let tokens = form.tokens;
+        let meta = &mut *form.meta;
+        form.ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(Vec2::new(left_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.set_width(left_w);
                 ui.set_max_width(left_w);
-                render_design_controls_left(ui, &rc, &assume_en, &paired_en, reml_active, meta, intents);
+                let mut left = FormCtx::modal(ui, tokens, meta);
+                render_design_controls_left(&mut left, &rc, &assume_en, &paired_en, reml_active, intents);
             });
             ui.add_space(6.0);
             ui.allocate_ui_with_layout(Vec2::new(right_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.set_width(right_w);
                 ui.set_max_width(right_w);
-                render_design_right_pane(ui, &rc, reml_active, meta, intents);
+                let mut right = FormCtx::modal(ui, tokens, meta);
+                render_design_right_pane(&mut right, &rc, reml_active, intents);
             });
         });
     } else {
-        render_design_controls_left(ui, &rc, &assume_en, &paired_en, reml_active, meta, intents);
-        ui.add_space(8.0);
-        render_design_right_pane(ui, &rc, reml_active, meta, intents);
+        render_design_controls_left(form, &rc, &assume_en, &paired_en, reml_active, intents);
+        form.ui.add_space(8.0);
+        render_design_right_pane(form, &rc, reml_active, intents);
     }
 }
 
 fn render_design_controls_left(
-    ui: &mut Ui,
+    form: &mut FormCtx<'_>,
     rc: &TabRenderCtx<'_>,
     assume_en: &ControlEnablement,
     paired_en: &ControlEnablement,
     reml_active: bool,
-    meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    render_section_title(ui, rc.tokens, tr(rc.locale, "stat_params.section.datasets"));
-    let gauss_lbl = tr(rc.locale, "stat_params.label.assume_gaussian");
-    if render_modal_checkbox(ui, rc.tokens, meta, "edit.assume_gaussian", gauss_lbl, rc.ep.assume_gaussian, assume_en) {
-        intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.assume_gaussian") });
-    }
-
-    let paired_lbl = tr(rc.locale, "stat_params.label.paired_matched");
-    if render_modal_checkbox(ui, rc.tokens, meta, "edit.paired_or_matched", paired_lbl, rc.ep.paired_or_matched, paired_en) {
-        intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.paired_or_matched") });
-    }
-
+    form.section_title(tr(rc.locale, "stat_params.section.datasets"));
     let is_lognormal =
         matches!(rc.anova.method, OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelchBf | OneWayMethod::LognormalRepeatedMeasures { .. });
     let src_id = rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
     let lognormal_en = r2_one_way_lognormal_allowed(rc.ep.assume_gaussian, rc.doc, src_id);
-    let lognormal_lbl = tr(rc.locale, "anova.lognormal_toggle");
-    if render_modal_checkbox(ui, rc.tokens, meta, "edit.anova.lognormal", lognormal_lbl, is_lognormal, &lognormal_en) {
-        let next_method = match (rc.anova.method, !is_lognormal) {
-            (OneWayMethod::BrownForsytheAndWelch | OneWayMethod::LognormalWelchBf, true) => "lognormal_welch",
-            (OneWayMethod::BrownForsytheAndWelch | OneWayMethod::LognormalWelchBf, false) => "welch",
-            (OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. }, true) => "lognormal_rm",
-            (OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. }, false) => "rm",
-            (_, true) => "lognormal_ordinary",
-            (_, false) => "ordinary",
-        };
-        intents.push(UiIntent::StatParams(super::StatParamsIntent::SetOneWayMethod { method: String::from(next_method) }));
-    }
 
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|ui| {
-        if render_modal_seg_btn(
-            ui,
-            rc.tokens,
-            meta,
+    enum DesignToggle {
+        DialogClick(&'static str),
+        Lognormal,
+    }
+    form.check_list(
+        [
+            CheckItem::new(
+                "edit.assume_gaussian",
+                tr(rc.locale, "stat_params.label.assume_gaussian"),
+                rc.ep.assume_gaussian,
+                DesignToggle::DialogClick("edit.assume_gaussian"),
+            )
+            .with_enablement(assume_en.clone()),
+            CheckItem::new(
+                "edit.paired_or_matched",
+                tr(rc.locale, "stat_params.label.paired_matched"),
+                rc.ep.paired_or_matched,
+                DesignToggle::DialogClick("edit.paired_or_matched"),
+            )
+            .with_enablement(paired_en.clone()),
+            CheckItem::new("edit.anova.lognormal", tr(rc.locale, "anova.lognormal_toggle"), is_lognormal, DesignToggle::Lognormal)
+                .with_enablement(lognormal_en),
+        ],
+        |toggle| match toggle {
+            DesignToggle::DialogClick(wid) => intents.push(UiIntent::DialogWidgetClick { widget_id: String::from(wid) }),
+            DesignToggle::Lognormal => {
+                let next_method = match (rc.anova.method, !is_lognormal) {
+                    (OneWayMethod::BrownForsytheAndWelch | OneWayMethod::LognormalWelchBf, true) => "lognormal_welch",
+                    (OneWayMethod::BrownForsytheAndWelch | OneWayMethod::LognormalWelchBf, false) => "welch",
+                    (OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. }, true) => "lognormal_rm",
+                    (OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. }, false) => "rm",
+                    (_, true) => "lognormal_ordinary",
+                    (_, false) => "ordinary",
+                };
+                intents.push(UiIntent::StatParams(super::StatParamsIntent::SetOneWayMethod { method: String::from(next_method) }));
+            }
+        },
+    );
+
+    form.ui.add_space(4.0);
+    let friedman_en = if !assume_en.enabled { assume_en.clone() } else { paired_en.clone() };
+    if let Some(slug) = form.segmented_row([
+        SegmentItem::new(
             "edit.anova.ordinary",
             "Ordinary",
+            if is_lognormal { "lognormal_ordinary" } else { "ordinary" },
             matches!(rc.anova.method, OneWayMethod::OrdinaryAnova | OneWayMethod::LognormalOrdinary),
-            &ControlEnablement::enabled(),
-        ) {
-            let slug = if is_lognormal { "lognormal_ordinary" } else { "ordinary" };
-            intents.push(UiIntent::StatParams(super::StatParamsIntent::SetOneWayMethod { method: String::from(slug) }));
-        }
-        if render_modal_seg_btn(
-            ui,
-            rc.tokens,
-            meta,
+        ),
+        SegmentItem::new(
             "edit.anova.welch",
             "Welch",
+            if is_lognormal { "lognormal_welch" } else { "welch" },
             matches!(rc.anova.method, OneWayMethod::BrownForsytheAndWelch | OneWayMethod::LognormalWelchBf),
-            &ControlEnablement::enabled(),
-        ) {
-            let slug = if is_lognormal { "lognormal_welch" } else { "welch" };
-            intents.push(UiIntent::StatParams(super::StatParamsIntent::SetOneWayMethod { method: String::from(slug) }));
-        }
-        if render_modal_seg_btn(
-            ui,
-            rc.tokens,
-            meta,
+        ),
+        SegmentItem::new(
             "edit.anova.rm",
             "RM ANOVA",
+            if is_lognormal { "lognormal_rm" } else { "rm" },
             matches!(rc.anova.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. }),
-            paired_en,
-        ) {
-            let slug = if is_lognormal { "lognormal_rm" } else { "rm" };
-            intents.push(UiIntent::StatParams(super::StatParamsIntent::SetOneWayMethod { method: String::from(slug) }));
-        }
-        if render_modal_seg_btn(
-            ui,
-            rc.tokens,
-            meta,
-            "edit.anova.kruskal",
-            "Kruskal\u{2013}Wallis",
-            rc.anova.method == OneWayMethod::KruskalWallis,
-            assume_en,
-        ) {
-            intents.push(UiIntent::StatParams(super::StatParamsIntent::SetOneWayMethod { method: String::from("kruskal") }));
-        }
-        let friedman_en = if !assume_en.enabled { assume_en } else { paired_en };
-        if render_modal_seg_btn(ui, rc.tokens, meta, "edit.anova.friedman", "Friedman", rc.anova.method == OneWayMethod::Friedman, friedman_en) {
-            intents.push(UiIntent::StatParams(super::StatParamsIntent::SetOneWayMethod { method: String::from("friedman") }));
-        }
-    });
-
-    ui.add_space(8.0);
-    render_section_title(ui, rc.tokens, tr(rc.locale, "stat_params.tab.multiple_comparisons"));
-    render_multiplicity_dropdown(ui, rc, reml_active, "anova_tab1_mult", meta, intents);
-
-    let tukey_en = r1b_post_hoc_option_enabled(rc.ep.assume_gaussian, reml_active, MultiplicityMethod::TukeyHsd);
-    if render_modal_radio_with_tooltip(
-        ui,
-        rc.tokens,
-        meta,
-        "edit.post_hoc.tukey",
-        post_hoc_banner_name(rc.locale, MultiplicityMethod::TukeyHsd),
-        rc.anova.multiplicity.method == MultiplicityMethod::TukeyHsd,
-        &tukey_en,
-        multiplicity_hover_help(rc.locale, MultiplicityMethod::TukeyHsd),
-    ) {
-        intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.post_hoc.tukey") });
+        )
+        .with_enablement(paired_en.clone()),
+        SegmentItem::new("edit.anova.kruskal", "Kruskal\u{2013}Wallis", "kruskal", rc.anova.method == OneWayMethod::KruskalWallis)
+            .with_enablement(assume_en.clone()),
+        SegmentItem::new("edit.anova.friedman", "Friedman", "friedman", rc.anova.method == OneWayMethod::Friedman).with_enablement(friedman_en),
+    ]) {
+        intents.push(UiIntent::StatParams(super::StatParamsIntent::SetOneWayMethod { method: String::from(slug) }));
     }
 
-    let dunn_en = r1b_post_hoc_option_enabled(rc.ep.assume_gaussian, reml_active, MultiplicityMethod::DunnRankSum);
-    if render_modal_radio_with_tooltip(
-        ui,
-        rc.tokens,
-        meta,
-        "edit.post_hoc.dunn",
-        post_hoc_banner_name(rc.locale, MultiplicityMethod::DunnRankSum),
-        rc.anova.multiplicity.method == MultiplicityMethod::DunnRankSum,
-        &dunn_en,
-        multiplicity_hover_help(rc.locale, MultiplicityMethod::DunnRankSum),
+    form.ui.add_space(8.0);
+    form.section_title(tr(rc.locale, "stat_params.tab.multiple_comparisons"));
+    render_multiplicity_dropdown(form, rc, reml_active, "anova_tab1_mult", intents);
+
+    if let Some((_, wid)) = form.radio_grid(
+        [(MultiplicityMethod::TukeyHsd, "edit.post_hoc.tukey"), (MultiplicityMethod::DunnRankSum, "edit.post_hoc.dunn")].into_iter().map(
+            |(method, wid)| {
+                RadioItem::new(wid, post_hoc_banner_name(rc.locale, method), (method, wid))
+                    .with_enablement(r1b_post_hoc_option_enabled(rc.ep.assume_gaussian, reml_active, method))
+                    .with_tooltip(multiplicity_hover_help(rc.locale, method))
+            },
+        ),
+        |(method, _)| rc.anova.multiplicity.method == *method,
     ) {
-        intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.post_hoc.dunn") });
+        intents.push(UiIntent::DialogWidgetClick { widget_id: String::from(wid) });
     }
 
-    render_alpha_stepper(ui, rc, meta, intents);
+    render_alpha_stepper(form, rc, intents);
 }
 
-fn render_design_right_pane(ui: &mut Ui, rc: &TabRenderCtx<'_>, reml_active: bool, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
-    render_section_title(ui, rc.tokens, tr(rc.locale, "stat_params.section.schematic"));
-    draw_experimental_design_schematic(ui, rc, reml_active, meta, intents);
+fn render_design_right_pane(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, reml_active: bool, intents: &mut PendingUiIntents) {
+    form.section_title(tr(rc.locale, "stat_params.section.schematic"));
+    draw_experimental_design_schematic(form, rc, reml_active, intents);
 
-    ui.add_space(8.0);
+    form.ui.add_space(8.0);
     let titles = column_titles_for_draft(rc.doc, rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref()));
     let selected_sets = rc.ep.draft.as_ref().map_or(&[][..], |d| d.selected_data_sets.as_slice());
-    let all_checked = selected_sets.is_empty();
-    if render_modal_checkbox(ui, rc.tokens, meta, "edit.dataset.all", "All Data Sets / Columns", all_checked, &ControlEnablement::enabled()) {
-        intents.push(UiIntent::StatParams(super::StatParamsIntent::SelectAllDatasets));
-    }
-    for (idx, col_name) in titles.iter().enumerate() {
-        let checked = selected_sets.is_empty() || selected_sets.contains(&idx);
-        let wid = format!("edit.dataset.{idx}");
-        if render_modal_checkbox(ui, rc.tokens, meta, &wid, col_name, checked, &ControlEnablement::enabled()) {
-            intents.push(UiIntent::StatParams(super::StatParamsIntent::ToggleDataset { idx }));
-        }
-    }
+    let items = std::iter::once(CheckItem::new("edit.dataset.all", "All Data Sets / Columns", selected_sets.is_empty(), None)).chain(
+        titles.iter().enumerate().map(|(idx, col_name)| {
+            CheckItem::new(format!("edit.dataset.{idx}"), col_name.as_str(), selected_sets.is_empty() || selected_sets.contains(&idx), Some(idx))
+        }),
+    );
+    form.check_list(items, |choice| {
+        let intent = match choice {
+            None => super::StatParamsIntent::SelectAllDatasets,
+            Some(idx) => super::StatParamsIntent::ToggleDataset { idx },
+        };
+        intents.push(UiIntent::StatParams(intent));
+    });
 }
 
-fn draw_experimental_design_schematic(
-    ui: &mut Ui,
-    rc: &TabRenderCtx<'_>,
-    reml_active: bool,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
-    let w = (ui.available_width() - 6.0).clamp_or_lo(140.0, 224.0);
+fn draw_experimental_design_schematic(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, reml_active: bool, intents: &mut PendingUiIntents) {
+    let w = (form.ui.available_width() - 6.0).clamp_or_lo(140.0, 224.0);
     let h = 110.0;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-    let bg = rc.tokens.panel_bg;
-    ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
-    ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, rc.tokens.border), StrokeKind::Inside);
+    let (rect, resp) = form.ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let bg = form.tokens.panel_bg;
+    form.ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+    form.ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, form.tokens.border), StrokeKind::Inside);
 
     let caption = if rc.ep.paired_or_matched && reml_active {
         tr(rc.locale, "anova.schematic.reml")
@@ -993,18 +924,18 @@ fn draw_experimental_design_schematic(
         tr(rc.locale, "anova.schematic.independent")
     };
     let (cap_galley, _) = super::ui_kit::elided_galley(
-        ui.painter(),
+        form.ui.painter(),
         caption,
-        FontId::proportional(rc.tokens.metrics.font_ui_small_pt),
-        rc.tokens.text_muted,
+        FontId::proportional(form.tokens.metrics.font_ui_small_pt),
+        form.tokens.text_muted,
         (rect.width() - 16.0).max(40.0),
         false,
     );
-    ui.painter().with_clip_rect(rect.shrink(4.0)).galley(Pos2::new(rect.left() + 8.0, rect.top() + 5.0), cap_galley, rc.tokens.text_muted);
+    form.ui.painter().with_clip_rect(rect.shrink(4.0)).galley(Pos2::new(rect.left() + 8.0, rect.top() + 5.0), cap_galley, form.tokens.text_muted);
 
     let plot = Rect::from_min_max(Pos2::new(rect.left() + 14.0, rect.top() + 26.0), Pos2::new(rect.right() - 14.0, rect.bottom() - 10.0));
     let cols_x = [plot.left() + plot.width() * 0.18, plot.center().x, plot.right() - plot.width() * 0.18];
-    let palette = [rc.tokens.accent, rc.tokens.role_fx, rc.tokens.role_cat];
+    let palette = [form.tokens.accent, form.tokens.role_fx, form.tokens.role_cat];
     let subject_offsets = [[0.22_f32, 0.35, 0.25], [0.52, 0.48, 0.62], [0.80, 0.72, 0.85]];
 
     if rc.ep.paired_or_matched {
@@ -1014,16 +945,16 @@ fn draw_experimental_design_schematic(
                 Pos2::new(cols_x[1], plot.top() + plot.height() * offsets[1]),
                 Pos2::new(cols_x[2], plot.top() + plot.height() * offsets[2]),
             ];
-            let line_col = if reml_active && s_idx == 1 { rc.tokens.link_red } else { rc.tokens.accent };
-            ui.painter().line_segment([pts[0], pts[1]], Stroke::new(1.5, line_col));
+            let line_col = if reml_active && s_idx == 1 { form.tokens.link_red } else { form.tokens.accent };
+            form.ui.painter().line_segment([pts[0], pts[1]], Stroke::new(1.5, line_col));
             if !(reml_active && s_idx == 1) {
-                ui.painter().line_segment([pts[1], pts[2]], Stroke::new(1.5, line_col));
+                form.ui.painter().line_segment([pts[1], pts[2]], Stroke::new(1.5, line_col));
             }
             for (c_idx, pt) in pts.iter().enumerate() {
                 if reml_active && s_idx == 1 && c_idx == 2 {
-                    ui.painter().circle_stroke(*pt, 4.0, Stroke::new(1.4, rc.tokens.link_red));
+                    form.ui.painter().circle_stroke(*pt, 4.0, Stroke::new(1.4, form.tokens.link_red));
                 } else {
-                    ui.painter().circle_filled(*pt, 4.0, palette[c_idx]);
+                    form.ui.painter().circle_filled(*pt, 4.0, palette[c_idx]);
                 }
             }
         }
@@ -1031,10 +962,10 @@ fn draw_experimental_design_schematic(
         for (c_idx, cx) in cols_x.iter().enumerate() {
             let col = palette[c_idx];
             let mean_y = plot.top() + plot.height() * (0.45 + 0.08 * (c_idx as f32 - 1.0));
-            ui.painter().line_segment([Pos2::new(cx - 14.0, mean_y), Pos2::new(cx + 14.0, mean_y)], Stroke::new(2.0, col));
+            form.ui.painter().line_segment([Pos2::new(cx - 14.0, mean_y), Pos2::new(cx + 14.0, mean_y)], Stroke::new(2.0, col));
             for (d_idx, dy) in [-14.0_f32, -4.0, 6.0, 14.0].iter().enumerate() {
                 let dx = ((d_idx as f32) - 1.5) * 4.5;
-                ui.painter().circle_filled(Pos2::new(cx + dx, mean_y + *dy), 3.3, col);
+                form.ui.painter().circle_filled(Pos2::new(cx + dx, mean_y + *dy), 3.3, col);
             }
         }
     }
@@ -1042,27 +973,13 @@ fn draw_experimental_design_schematic(
     let name = caption.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, name.clone()));
     let resp = resp.on_hover_text(caption);
-    record_widget(
-        ui,
-        meta,
-        &resp,
-        "edit.design.schematic",
-        "button",
-        caption,
-        None,
-        Some(json!(caption)),
-        true,
-        None,
-        ZLayer::ModalDialog,
-        false,
-        None,
-    );
+    form.record_visible(&resp, "edit.design.schematic", "button", caption, None, Some(json!(caption)), true, None);
     if resp.clicked() {
         intents.push(UiIntent::StatParams(super::StatParamsIntent::ToggleSchematic));
     }
 }
 
-fn render_tab_repeated_measures(ui: &mut Ui, rc: TabRenderCtx<'_>, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
+fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, intents: &mut PendingUiIntents) {
     let reml_active = is_reml_mixed_effects_active(rc.ep, rc.doc);
     let sph_en = r1b_sphericity_correction(rc.ep.paired_or_matched, reml_active);
     let reml_en = r1_sphericity_or_reml_control(rc.ep.paired_or_matched);
@@ -1071,11 +988,8 @@ fn render_tab_repeated_measures(ui: &mut Ui, rc: TabRenderCtx<'_>, meta: &mut Fr
         OneWayMethod::RepeatedMeasures { geisser_greenhouse: false } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false }
     );
 
-    render_section_title(ui, rc.tokens, "Repeated-Measures Sphericity & Mixed-Effects REML");
-    if render_modal_checkbox(
-        ui,
-        rc.tokens,
-        meta,
+    form.section_title("Repeated-Measures Sphericity & Mixed-Effects REML");
+    if form.modal_checkbox(
         "edit.sphericity.geisser_greenhouse",
         "Apply Geisser\u{2013}Greenhouse sphericity correction (epsilon)",
         gg_checked,
@@ -1083,76 +997,54 @@ fn render_tab_repeated_measures(ui: &mut Ui, rc: TabRenderCtx<'_>, meta: &mut Fr
     ) {
         intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.sphericity.geisser_greenhouse") });
     }
-    if render_modal_radio(ui, rc.tokens, meta, "edit.rm.assume_sphericity", "Assume sphericity (unadjusted df)", !gg_checked && !reml_active, &sph_en)
-        && gg_checked
-    {
+    if form.modal_radio("edit.rm.assume_sphericity", "Assume sphericity (unadjusted df)", !gg_checked && !reml_active, &sph_en) && gg_checked {
         intents.push(UiIntent::StatParams(super::StatParamsIntent::ToggleGeisserGreenhouse));
     }
-    if render_modal_checkbox(
-        ui,
-        rc.tokens,
-        meta,
-        "edit.rm.mixed_effects_reml",
-        tr(rc.locale, "stat_params.rm.mixed_effects_reml"),
-        rc.anova.mixed_effects_reml,
-        &reml_en,
-    ) {
+    if form.modal_checkbox("edit.rm.mixed_effects_reml", tr(rc.locale, "stat_params.rm.mixed_effects_reml"), rc.anova.mixed_effects_reml, &reml_en) {
         intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.rm.mixed_effects_reml") });
     }
 
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|ui| {
-        if render_modal_seg_btn(
-            ui,
-            rc.tokens,
-            meta,
+    form.ui.add_space(4.0);
+    if let Some(wid) = form.segmented_row([
+        SegmentItem::new(
             "edit.rm.df_kenward_roger",
             tr(rc.locale, "stat_params.rm.df_kenward_roger"),
+            "edit.rm.df_kenward_roger",
             rc.anova.df_method == MixedModelDfMethod::KenwardRoger,
-            &reml_en,
-        ) {
-            intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.rm.df_kenward_roger") });
-        }
-        if render_modal_seg_btn(
-            ui,
-            rc.tokens,
-            meta,
+        )
+        .with_enablement(reml_en.clone()),
+        SegmentItem::new(
             "edit.rm.df_satterthwaite",
             tr(rc.locale, "stat_params.rm.df_satterthwaite"),
+            "edit.rm.df_satterthwaite",
             rc.anova.df_method == MixedModelDfMethod::Satterthwaite,
-            &reml_en,
-        ) {
-            intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.rm.df_satterthwaite") });
-        }
-    });
+        )
+        .with_enablement(reml_en.clone()),
+    ]) {
+        intents.push(UiIntent::DialogWidgetClick { widget_id: String::from(wid) });
+    }
 
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|ui| {
-        if render_modal_seg_btn(
-            ui,
-            rc.tokens,
-            meta,
+    form.ui.add_space(4.0);
+    if let Some(cov) = form.segmented_row([
+        SegmentItem::new(
             "edit.reml.cov.cs",
             tr(rc.locale, "reml.covariance.compound_symmetry"),
+            "compound_symmetry",
             rc.anova.residual_covariance == ResidualCovariance::CompoundSymmetry,
-            &reml_en,
-        ) {
-            intents.push(UiIntent::StatParams(super::StatParamsIntent::SetResidualCovariance { cov: String::from("compound_symmetry") }));
-        }
-        if render_modal_seg_btn(
-            ui,
-            rc.tokens,
-            meta,
+        )
+        .with_enablement(reml_en.clone()),
+        SegmentItem::new(
             "edit.reml.cov.un",
             tr(rc.locale, "reml.covariance.unstructured"),
+            "unstructured",
             rc.anova.residual_covariance == ResidualCovariance::Unstructured,
-            &reml_en,
-        ) {
-            intents.push(UiIntent::StatParams(super::StatParamsIntent::SetResidualCovariance { cov: String::from("unstructured") }));
-        }
-    });
+        )
+        .with_enablement(reml_en),
+    ]) {
+        intents.push(UiIntent::StatParams(super::StatParamsIntent::SetResidualCovariance { cov: String::from(cov) }));
+    }
 
-    ui.add_space(6.0);
+    form.ui.add_space(6.0);
     let (rows, cols, _) = source_table_shape(rc.doc, Some(rc.result_sheet_id));
     let info = if reml_active {
         format!(
@@ -1162,75 +1054,36 @@ fn render_tab_repeated_measures(ui: &mut Ui, rc: TabRenderCtx<'_>, meta: &mut Fr
     } else {
         format!("Subject blocks: {rows} matched rows across {cols} conditions")
     };
-    render_clipped_text(
-        ui,
-        meta,
-        ClippedTextSpec {
-            widget_id: "edit.rm.block_info",
-            role: "label",
-            text: &info,
-            font_size: 11.5,
-            color: rc.tokens.text_muted,
-            z_layer: ZLayer::ModalDialog,
-            tooltip: None,
-            record_meta: true,
-        },
-    );
+    modal_clipped_text(form, "edit.rm.block_info", "label", &info, 11.5, form.tokens.text_muted, true);
 }
 
-fn render_tab_multiple_comparisons(
-    ui: &mut Ui,
-    rc: TabRenderCtx<'_>,
-    state: &mut AnovaModalEguiState,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
+fn render_tab_multiple_comparisons(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, state: &mut AnovaModalEguiState, intents: &mut PendingUiIntents) {
     let reml_active = is_reml_mixed_effects_active(rc.ep, rc.doc);
     let mult = &rc.anova.multiplicity;
     let gate = |m: MultiplicityMethod| r1b_post_hoc_option_enabled(rc.ep.assume_gaussian, reml_active, m);
 
-    render_section_title(ui, rc.tokens, tr(rc.locale, "stat_params.tab.multiple_comparisons"));
-    render_multiplicity_dropdown(ui, &rc, reml_active, "anova_tab3_mult", meta, intents);
+    form.section_title(tr(rc.locale, "stat_params.tab.multiple_comparisons"));
+    render_multiplicity_dropdown(form, &rc, reml_active, "anova_tab3_mult", intents);
 
-    if render_modal_radio_with_tooltip(
-        ui,
-        rc.tokens,
-        meta,
-        "edit.post_hoc.tukey",
-        post_hoc_banner_name(rc.locale, MultiplicityMethod::TukeyHsd),
-        mult.method == MultiplicityMethod::TukeyHsd,
-        &gate(MultiplicityMethod::TukeyHsd),
-        multiplicity_hover_help(rc.locale, MultiplicityMethod::TukeyHsd),
-    ) {
-        intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.post_hoc.tukey") });
-    }
     let dunnett_method = MultiplicityMethod::Dunnett { control_column: rc.ep.control_column };
-    if render_modal_radio_with_tooltip(
-        ui,
-        rc.tokens,
-        meta,
-        "edit.post_hoc.dunnett",
-        post_hoc_banner_name(rc.locale, MultiplicityMethod::Dunnett { control_column: rc.ep.control_column }),
-        matches!(mult.method, MultiplicityMethod::Dunnett { .. }),
-        &gate(dunnett_method),
-        multiplicity_hover_help(rc.locale, dunnett_method),
+    if let Some((_, wid)) = form.radio_grid(
+        [
+            (MultiplicityMethod::TukeyHsd, "edit.post_hoc.tukey"),
+            (dunnett_method, "edit.post_hoc.dunnett"),
+            (MultiplicityMethod::DunnRankSum, "edit.post_hoc.dunn"),
+        ]
+        .into_iter()
+        .map(|(method, wid)| {
+            RadioItem::new(wid, post_hoc_banner_name(rc.locale, method), (method, wid))
+                .with_enablement(gate(method))
+                .with_tooltip(multiplicity_hover_help(rc.locale, method))
+        }),
+        |(method, _)| std::mem::discriminant(&mult.method) == std::mem::discriminant(method),
     ) {
-        intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.post_hoc.dunnett") });
-    }
-    if render_modal_radio_with_tooltip(
-        ui,
-        rc.tokens,
-        meta,
-        "edit.post_hoc.dunn",
-        post_hoc_banner_name(rc.locale, MultiplicityMethod::DunnRankSum),
-        mult.method == MultiplicityMethod::DunnRankSum,
-        &gate(MultiplicityMethod::DunnRankSum),
-        multiplicity_hover_help(rc.locale, MultiplicityMethod::DunnRankSum),
-    ) {
-        intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.post_hoc.dunn") });
+        intents.push(UiIntent::DialogWidgetClick { widget_id: String::from(wid) });
     }
 
-    ui.add_space(4.0);
+    form.ui.add_space(4.0);
     let seg_methods: [(&str, &str, MultiplicityMethod); 14] = [
         ("edit.post_hoc.bonferroni", "bonferroni", MultiplicityMethod::Bonferroni),
         ("edit.post_hoc.holm_bonferroni", "holm_bonferroni", MultiplicityMethod::HolmBonferroni),
@@ -1247,39 +1100,23 @@ fn render_tab_multiple_comparisons(
         ("edit.post_hoc.bky", "bky", MultiplicityMethod::TwoStageBkyFdr),
         ("edit.post_hoc.by", "by", MultiplicityMethod::BenjaminiYekutieliFdr),
     ];
-    ui.horizontal_wrapped(|ui| {
-        for (wid, slug, m) in seg_methods {
-            let en = gate(m);
-            let lbl = post_hoc_banner_name(rc.locale, m);
-            if render_modal_seg_btn_with_tooltip(ui, rc.tokens, meta, wid, lbl, mult.method == m, &en, multiplicity_hover_help(rc.locale, m)) {
-                intents.push(UiIntent::StatParams(super::StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
-            }
-        }
-    });
-
-    ui.add_space(6.0);
-    let step = render_stepper_row(
-        ui,
-        rc.tokens,
-        meta,
-        StepperSpec {
-            id_prefix: "edit.mult_threshold",
-            label: "Familywise Alpha / FDR Q",
-            value_text: &format!("{:.3}", mult.threshold),
-            enablement: &ControlEnablement::enabled(),
-        },
-    );
-    if step < 0 {
-        intents.push(UiIntent::StatParams(super::StatParamsIntent::StepMultiplicityThreshold { delta: -0.01 }));
-    } else if step > 0 {
-        intents.push(UiIntent::StatParams(super::StatParamsIntent::StepMultiplicityThreshold { delta: 0.01 }));
+    if let Some(slug) = form.segmented_row(seg_methods.into_iter().map(|(wid, slug, m)| {
+        SegmentItem::new(wid, post_hoc_banner_name(rc.locale, m), slug, mult.method == m)
+            .with_enablement(gate(m))
+            .with_tooltip(multiplicity_hover_help(rc.locale, m))
+    })) {
+        intents.push(UiIntent::StatParams(super::StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
     }
 
-    let cmp_ctrl_en = gate(MultiplicityMethod::Dunnett { control_column: rc.ep.control_column });
-    if render_modal_checkbox(
-        ui,
-        rc.tokens,
-        meta,
+    form.ui.add_space(6.0);
+    let threshold_txt = format!("{:.3}", mult.threshold);
+    let step = form.stepper_row(StepperRowSpec::new("edit.mult_threshold", "Familywise Alpha / FDR Q", &threshold_txt));
+    if step != 0 {
+        intents.push(UiIntent::StatParams(super::StatParamsIntent::StepMultiplicityThreshold { delta: 0.01 * f64::from(step) }));
+    }
+
+    let cmp_ctrl_en = gate(dunnett_method);
+    if form.modal_checkbox(
         "edit.compare_against_control",
         "Compare all groups against a designated control column",
         rc.ep.compare_against_control,
@@ -1306,7 +1143,7 @@ fn render_tab_multiple_comparisons(
     let titles = column_titles_for_draft(rc.doc, rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref()));
     let ctrl_name = titles.get(rc.ep.control_column).cloned().unwrap_or_else(|| format!("Col {}", rc.ep.control_column + 1));
     let ctrl_lbl = format!("Control Column: {ctrl_name} (col {})", rc.ep.control_column + 1);
-    if render_modal_seg_btn(ui, rc.tokens, meta, "edit.control_column", &ctrl_lbl, ctrl_en.enabled, &ctrl_en) {
+    if form.modal_seg_btn("edit.control_column", &ctrl_lbl, ctrl_en.enabled, &ctrl_en) {
         intents.push(UiIntent::StatParams(super::StatParamsIntent::CycleControlColumn));
     }
 
@@ -1316,15 +1153,7 @@ fn render_tab_multiple_comparisons(
     } else {
         ControlEnablement::disabled("Selected-pairs comparisons require at least two columns.")
     };
-    if render_modal_checkbox(
-        ui,
-        rc.tokens,
-        meta,
-        "edit.compare_selected_pairs",
-        "Compare only selected pairs of columns",
-        sel_pairs_active,
-        &sel_pairs_en,
-    ) {
+    if form.modal_checkbox("edit.compare_selected_pairs", "Compare only selected pairs of columns", sel_pairs_active, &sel_pairs_en) {
         intents.push(UiIntent::StatParams(super::StatParamsIntent::SetCompareSelectedPairs { enabled: !sel_pairs_active }));
     }
     if let Some(chosen) = mult.selected_pairs.as_deref() {
@@ -1334,19 +1163,21 @@ fn render_tab_multiple_comparisons(
         };
         let total_pairs = active_cols.len().saturating_mul(active_cols.len().saturating_sub(1)) / 2;
         if total_pairs > 15 {
-            ui.label(egui::RichText::new(format!("Selected {} of {total_pairs} column pairs:", chosen.len())).small().color(rc.tokens.text_muted));
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Filter pairs:").small().color(rc.tokens.text_muted));
-                let edit_w = (ui.available_width() - if state.selected_pairs_filter.is_empty() { 4.0 } else { 56.0 }).max(96.0);
-                let resp = ui.add_sized(
+            form.ui.label(
+                egui::RichText::new(format!("Selected {} of {total_pairs} column pairs:", chosen.len())).small().color(form.tokens.text_muted),
+            );
+            form.horizontal(|row| {
+                row.ui.label(egui::RichText::new("Filter pairs:").small().color(row.tokens.text_muted));
+                let edit_w = (row.ui.available_width() - if state.selected_pairs_filter.is_empty() { 4.0 } else { 56.0 }).max(96.0);
+                let resp = row.ui.add_sized(
                     [edit_w, 22.0],
                     egui::TextEdit::singleline(&mut state.selected_pairs_filter)
                         .id_salt("edit.selected_pairs.filter")
                         .hint_text("Filter column names..."),
                 );
-                super::ui_kit::record_modal_input(ui, &resp, meta, "edit.selected_pairs.filter", "Filter pairs", &state.selected_pairs_filter, true);
+                row.record_input(&resp, "edit.selected_pairs.filter", "Filter pairs", &state.selected_pairs_filter, true);
                 if !state.selected_pairs_filter.is_empty()
-                    && render_modal_seg_btn(ui, rc.tokens, meta, "edit.selected_pairs.filter_clear", "Clear", false, &ControlEnablement::enabled())
+                    && row.modal_seg_btn("edit.selected_pairs.filter_clear", "Clear", false, &ControlEnablement::enabled())
                 {
                     state.selected_pairs_filter.clear();
                     state.selected_pairs_cache = None;
@@ -1380,21 +1211,23 @@ fn render_tab_multiple_comparisons(
         };
 
         if pair_count == 0 {
-            ui.label(
+            form.ui.label(
                 egui::RichText::new(if total_pairs == 0 {
                     "Need at least 2 selected data columns to form pairs."
                 } else {
                     "No column pairs match the current filter."
                 })
                 .small()
-                .color(rc.tokens.text_muted),
+                .color(form.tokens.text_muted),
             );
         } else {
+            let tokens = form.tokens;
+            let meta = &mut *form.meta;
             egui::ScrollArea::vertical()
                 .id_salt(("edit_selected_pairs_scroll", active_cols.len()))
                 .max_height(if total_pairs > 15 { 132.0 } else { 200.0 })
                 .auto_shrink([false, true])
-                .show_rows(ui, ROW_H, num_rows, |ui, row_range| {
+                .show_rows(form.ui, ROW_H, num_rows, |ui, row_range| {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     for row_idx in row_range {
                         let start = row_idx.saturating_mul(PAIRS_PER_ROW);
@@ -1417,7 +1250,8 @@ fn render_tab_multiple_comparisons(
                                 let chip_lbl = format!("{lbl_a} vs. {lbl_b}");
                                 let wid = format!("edit.selected_pair.{col_a}.{col_b}");
                                 ui.allocate_ui_with_layout(egui::vec2(slot_w, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    if render_modal_seg_btn(ui, rc.tokens, meta, &wid, &chip_lbl, is_chosen, &ControlEnablement::enabled()) {
+                                    let mut slot = FormCtx::modal(ui, tokens, meta);
+                                    if slot.modal_seg_btn(&wid, &chip_lbl, is_chosen, &ControlEnablement::enabled()) {
                                         intents.push(UiIntent::StatParams(super::StatParamsIntent::ToggleSelectedPair { a: col_a, b: col_b }));
                                     }
                                 });
@@ -1428,10 +1262,7 @@ fn render_tab_multiple_comparisons(
         }
     }
 
-    if render_modal_checkbox(
-        ui,
-        rc.tokens,
-        meta,
+    if form.modal_checkbox(
         "edit.mult_report_ci",
         "Compute confidence intervals for pairwise differences",
         mult.report_confidence_intervals,
@@ -1440,94 +1271,73 @@ fn render_tab_multiple_comparisons(
         intents.push(UiIntent::StatParams(super::StatParamsIntent::ToggleMultiplicityReportCi));
     }
 
-    ui.add_space(4.0);
-    render_section_title(ui, rc.tokens, tr(rc.locale, "stat_params.section.cld_compat"));
+    form.ui.add_space(4.0);
+    form.section_title(tr(rc.locale, "stat_params.section.cld_compat"));
     let cld_msg = cld_status_message(mult.method);
-    render_clipped_text(
-        ui,
-        meta,
-        ClippedTextSpec {
-            widget_id: "edit.mc.cld_status",
-            role: "label",
-            text: cld_msg,
-            font_size: 11.5,
-            color: rc.tokens.text_muted,
-            z_layer: ZLayer::ModalDialog,
-            tooltip: None,
-            record_meta: true,
-        },
-    );
+    modal_clipped_text(form, "edit.mc.cld_status", "label", cld_msg, 11.5, form.tokens.text_muted, true);
 }
 
-fn render_tab_options(
-    ui: &mut Ui,
-    rc: TabRenderCtx<'_>,
-    state: &mut AnovaModalEguiState,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
-    render_section_title(ui, rc.tokens, "Significance Level & Confidence Intervals");
-    render_alpha_stepper(ui, &rc, meta, intents);
+fn render_tab_options(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, state: &mut AnovaModalEguiState, intents: &mut PendingUiIntents) {
+    form.section_title("Significance Level & Confidence Intervals");
+    render_alpha_stepper(form, &rc, intents);
 
-    ui.horizontal_wrapped(|ui| {
-        for (wid, pct, lbl) in
-            [("edit.conf.90", 90.0_f64, "90% CI (α=0.10)"), ("edit.conf.95", 95.0, "95% CI (α=0.05)"), ("edit.conf.99", 99.0, "99% CI (α=0.01)")]
-        {
-            if render_modal_seg_btn(ui, rc.tokens, meta, wid, lbl, (rc.conf_pct - pct).abs() < 0.05, &ControlEnablement::enabled()) {
-                state.confidence_percent_draft = pct;
-                if let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(pct) {
-                    intents.push(UiIntent::SetEditParamsConfidence { level });
-                }
-            }
-        }
-    });
-
-    ui.add_space(6.0);
-    render_section_title(ui, rc.tokens, "ANOVA Options");
-    if render_modal_checkbox(
-        ui,
-        rc.tokens,
-        meta,
-        "edit.compute_effect_sizes",
-        "Compute effect sizes (eta-squared / omega-squared)",
-        rc.anova.compute_effect_sizes,
-        &ControlEnablement::enabled(),
+    if let Some(pct) = form.segmented_row(
+        [("edit.conf.90", 90.0_f64, "90% CI (α=0.10)"), ("edit.conf.95", 95.0, "95% CI (α=0.05)"), ("edit.conf.99", 99.0, "99% CI (α=0.01)")]
+            .into_iter()
+            .map(|(wid, pct, lbl)| SegmentItem::new(wid, lbl, pct, (rc.conf_pct - pct).abs() < 0.05)),
     ) {
-        intents.push(UiIntent::StatParams(super::StatParamsIntent::ToggleEffectSizes));
+        state.confidence_percent_draft = pct;
+        if let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(pct) {
+            intents.push(UiIntent::SetEditParamsConfidence { level });
+        }
     }
 
+    form.ui.add_space(6.0);
+    form.section_title("ANOVA Options");
     let gg_checked = !matches!(
         rc.anova.method,
         OneWayMethod::RepeatedMeasures { geisser_greenhouse: false } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false }
     );
     let reml_active = is_reml_mixed_effects_active(rc.ep, rc.doc);
     let sph_en = r1b_sphericity_correction(rc.ep.paired_or_matched, reml_active);
-    if render_modal_checkbox(
-        ui,
-        rc.tokens,
-        meta,
-        "edit.sphericity.geisser_greenhouse",
-        "Geisser\u{2013}Greenhouse sphericity correction",
-        gg_checked,
-        &sph_en,
-    ) {
-        intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.sphericity.geisser_greenhouse") });
+    enum AnovaOption {
+        EffectSizes,
+        GeisserGreenhouse,
     }
-
-    ui.add_space(6.0);
-    render_section_title(ui, rc.tokens, "P-Value Display Formatting");
-    ui.horizontal_wrapped(|ui| {
-        for (wid, slug, lbl, active) in [
-            ("edit.pval.four_decimal", "four_decimal", "0.0001", matches!(rc.spec_p_fmt, PValueFormat::FourDecimal)),
-            ("edit.pval.apa", "apa", "APA", matches!(rc.spec_p_fmt, PValueFormat::Apa)),
-            ("edit.pval.nejm", "nejm", "NEJM", matches!(rc.spec_p_fmt, PValueFormat::Nejm)),
-            ("edit.pval.custom", "custom", "Custom", matches!(rc.spec_p_fmt, PValueFormat::Custom { .. })),
-        ] {
-            if render_modal_seg_btn(ui, rc.tokens, meta, wid, lbl, active, &ControlEnablement::enabled()) {
-                intents.push(UiIntent::StatParams(super::StatParamsIntent::SetPValueFormat { slug: slug.to_owned() }));
+    form.check_list(
+        [
+            CheckItem::new(
+                "edit.compute_effect_sizes",
+                "Compute effect sizes (eta-squared / omega-squared)",
+                rc.anova.compute_effect_sizes,
+                AnovaOption::EffectSizes,
+            ),
+            CheckItem::new(
+                "edit.sphericity.geisser_greenhouse",
+                "Geisser\u{2013}Greenhouse sphericity correction",
+                gg_checked,
+                AnovaOption::GeisserGreenhouse,
+            )
+            .with_enablement(sph_en),
+        ],
+        |opt| match opt {
+            AnovaOption::EffectSizes => intents.push(UiIntent::StatParams(super::StatParamsIntent::ToggleEffectSizes)),
+            AnovaOption::GeisserGreenhouse => {
+                intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.sphericity.geisser_greenhouse") });
             }
-        }
-    });
+        },
+    );
+
+    form.ui.add_space(6.0);
+    form.section_title("P-Value Display Formatting");
+    if let Some(slug) = form.segmented_row([
+        SegmentItem::new("edit.pval.four_decimal", "0.0001", "four_decimal", matches!(rc.spec_p_fmt, PValueFormat::FourDecimal)),
+        SegmentItem::new("edit.pval.apa", "APA", "apa", matches!(rc.spec_p_fmt, PValueFormat::Apa)),
+        SegmentItem::new("edit.pval.nejm", "NEJM", "nejm", matches!(rc.spec_p_fmt, PValueFormat::Nejm)),
+        SegmentItem::new("edit.pval.custom", "Custom", "custom", matches!(rc.spec_p_fmt, PValueFormat::Custom { .. })),
+    ]) {
+        intents.push(UiIntent::StatParams(super::StatParamsIntent::SetPValueFormat { slug: slug.to_owned() }));
+    }
 
     let digits = match rc.spec_p_fmt {
         PValueFormat::FourDecimal => 4,
@@ -1535,130 +1345,111 @@ fn render_tab_options(
         PValueFormat::Custom { decimals, .. } => decimals,
     };
     let r9_en = r9_pvalue_precision_spinner(&rc.spec_p_fmt);
-    let step = render_stepper_row(
-        ui,
-        rc.tokens,
-        meta,
-        StepperSpec { id_prefix: "edit.pvalue.digits", label: "Custom P-Value Decimal Digits", value_text: &digits.to_string(), enablement: &r9_en },
-    );
-    if step < 0 {
-        intents.push(UiIntent::StatParams(super::StatParamsIntent::StepPValueDigits { delta: -1 }));
-    } else if step > 0 {
-        intents.push(UiIntent::StatParams(super::StatParamsIntent::StepPValueDigits { delta: 1 }));
+    let digits_txt = digits.to_string();
+    let step = form.stepper_row(StepperRowSpec::new("edit.pvalue.digits", "Custom P-Value Decimal Digits", &digits_txt).with_enablement(r9_en));
+    if step != 0 {
+        intents.push(UiIntent::StatParams(super::StatParamsIntent::StepPValueDigits { delta: i32::from(step) }));
     }
 }
 
-fn render_tab_residuals(ui: &mut Ui, rc: TabRenderCtx<'_>, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
+fn render_tab_residuals(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, intents: &mut PendingUiIntents) {
     let st = &rc.app.canvas_dialogs.edit_params;
-    render_section_title(ui, rc.tokens, "Residual, Q-Q & Assumption Diagnostics");
-    ui.label(
+    form.section_title("Residual, Q-Q & Assumption Diagnostics");
+    form.ui.label(
         egui::RichText::new("Client preview toggles: ResultSheet diagnostics tabs are generated automatically by the engine.")
             .small()
-            .color(rc.tokens.text_muted),
+            .color(form.tokens.text_muted),
     );
-    ui.add_space(4.0);
+    form.ui.add_space(4.0);
 
-    for (wid, flag, lbl, checked) in [
-        ("edit.diag.qq_plot", super::DiagToggleFlag::QqPlot, tr(rc.locale, "stat_params.label.qq_diagnostics"), st.diag_qq_plot),
-        ("edit.diag.residuals_table", super::DiagToggleFlag::Residuals, tr(rc.locale, "stat_params.label.residuals_table"), st.diag_residuals_plot),
-        (
-            "edit.diag.homoscedasticity",
-            super::DiagToggleFlag::Homoscedasticity,
-            "Test homogeneity of variances (Brown\u{2013}Forsythe / Bartlett)",
-            st.diag_homoscedasticity,
-        ),
-        (
-            "edit.diag.assumption_checklist",
-            super::DiagToggleFlag::Checklist,
-            "Generate plain-language assumption diagnostic checklist",
-            st.diag_assumption_checklist,
-        ),
-        ("edit.diag.influence_leverage", super::DiagToggleFlag::Influence, "Leverage & influence diagnostics", st.diag_influence_leverage),
-    ] {
-        if render_modal_checkbox(ui, rc.tokens, meta, wid, lbl, checked, &ControlEnablement::enabled()) {
-            intents.push(UiIntent::StatParams(super::StatParamsIntent::ToggleDiag { flag }));
-        }
-    }
+    form.check_list(
+        [
+            CheckItem::new("edit.diag.qq_plot", tr(rc.locale, "stat_params.label.qq_diagnostics"), st.diag_qq_plot, super::DiagToggleFlag::QqPlot),
+            CheckItem::new(
+                "edit.diag.residuals_table",
+                tr(rc.locale, "stat_params.label.residuals_table"),
+                st.diag_residuals_plot,
+                super::DiagToggleFlag::Residuals,
+            ),
+            CheckItem::new(
+                "edit.diag.homoscedasticity",
+                "Test homogeneity of variances (Brown\u{2013}Forsythe / Bartlett)",
+                st.diag_homoscedasticity,
+                super::DiagToggleFlag::Homoscedasticity,
+            ),
+            CheckItem::new(
+                "edit.diag.assumption_checklist",
+                "Generate plain-language assumption diagnostic checklist",
+                st.diag_assumption_checklist,
+                super::DiagToggleFlag::Checklist,
+            ),
+            CheckItem::new(
+                "edit.diag.influence_leverage",
+                "Leverage & influence diagnostics",
+                st.diag_influence_leverage,
+                super::DiagToggleFlag::Influence,
+            ),
+        ],
+        |flag| intents.push(UiIntent::StatParams(super::StatParamsIntent::ToggleDiag { flag })),
+    );
 
-    ui.add_space(6.0);
-    draw_residual_qq_schematic(ui, &rc, meta);
+    form.ui.add_space(6.0);
+    draw_residual_qq_schematic(form, &rc);
 
-    ui.add_space(6.0);
-    render_clipped_text(
-        ui,
-        meta,
-        ClippedTextSpec {
-            widget_id: "edit.diag.tabs_preview",
-            role: "label",
-            text: "Expected output tabs: Main ANOVA, Multiple Comparisons, Homogeneity / Sphericity, Diagnostics",
-            font_size: 11.5,
-            color: rc.tokens.text_muted,
-            z_layer: ZLayer::ModalDialog,
-            tooltip: None,
-            record_meta: true,
-        },
+    form.ui.add_space(6.0);
+    modal_clipped_text(
+        form,
+        "edit.diag.tabs_preview",
+        "label",
+        "Expected output tabs: Main ANOVA, Multiple Comparisons, Homogeneity / Sphericity, Diagnostics",
+        11.5,
+        form.tokens.text_muted,
+        true,
     );
 }
 
-fn draw_residual_qq_schematic(ui: &mut Ui, rc: &TabRenderCtx<'_>, meta: &mut FrameInspectMeta) {
-    let w = ui.available_width().clamp_or_lo(140.0, 340.0);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 72.0), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(6), rc.tokens.panel_bg);
-    ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, rc.tokens.border), StrokeKind::Inside);
+fn draw_residual_qq_schematic(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>) {
+    let w = form.ui.available_width().clamp_or_lo(140.0, 340.0);
+    let (rect, resp) = form.ui.allocate_exact_size(Vec2::new(w, 72.0), Sense::hover());
+    form.ui.painter().rect_filled(rect, CornerRadius::same(6), form.tokens.panel_bg);
+    form.ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, form.tokens.border), StrokeKind::Inside);
 
     let title = if rc.ep.assume_gaussian { "Normal Q-Q & Homoscedasticity Preview" } else { "Rank / Kruskal-Friedman Distribution Preview" };
-    ui.painter().with_clip_rect(rect.shrink(4.0)).text(
+    form.ui.painter().with_clip_rect(rect.shrink(4.0)).text(
         Pos2::new(rect.left() + 8.0, rect.top() + 5.0),
         Align2::LEFT_TOP,
         title,
-        FontId::proportional(rc.tokens.metrics.font_ui_small_pt),
-        rc.tokens.text_muted,
+        FontId::proportional(form.tokens.metrics.font_ui_small_pt),
+        form.tokens.text_muted,
     );
 
     let plot = Rect::from_min_max(Pos2::new(rect.left() + 14.0, rect.top() + 22.0), Pos2::new(rect.right() - 14.0, rect.bottom() - 8.0));
-    ui.painter().line_segment([plot.left_bottom(), plot.right_top()], Stroke::new(1.2, rc.tokens.accent));
+    form.ui.painter().line_segment([plot.left_bottom(), plot.right_top()], Stroke::new(1.2, form.tokens.accent));
     for (idx, frac) in [0.15_f32, 0.30, 0.45, 0.60, 0.75, 0.90].iter().enumerate() {
         let px = plot.left() + plot.width() * *frac;
         let jitter = if idx % 2 == 0 { -2.5 } else { 2.5 };
         let py = plot.bottom() - plot.height() * *frac + jitter;
-        ui.painter().circle_filled(Pos2::new(px, py.clamp_or_lo(plot.top() + 3.0, plot.bottom() - 3.0)), 2.8, rc.tokens.accent);
+        form.ui.painter().circle_filled(Pos2::new(px, py.clamp_or_lo(plot.top() + 3.0, plot.bottom() - 3.0)), 2.8, form.tokens.accent);
     }
     let ak_title = title.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Image, true, ak_title.clone()));
-    record_widget(ui, meta, &resp, "edit.diag.schematic", "image", title, None, None, true, None, ZLayer::ModalDialog, false, None);
+    form.record_visible(&resp, "edit.diag.schematic", "image", title, None, None, true, None);
 }
 
-fn render_method_reference_card(
-    ui: &mut Ui,
-    locale: &str,
-    tokens: &Tokens,
-    state: &mut AnovaModalEguiState,
-    anova: &OneWayAnovaSpec,
-    meta: &mut FrameInspectMeta,
-) {
+fn render_method_reference_card(form: &mut FormCtx<'_>, locale: &str, state: &mut AnovaModalEguiState, anova: &OneWayAnovaSpec) {
     let card_frame = egui::Frame::NONE
-        .fill(tokens.panel_bg)
-        .stroke(Stroke::new(1.0, tokens.border))
+        .fill(form.tokens.panel_bg)
+        .stroke(Stroke::new(1.0, form.tokens.border))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(egui::Margin::same(8));
-    card_frame.show(ui, |ui| {
-        ui.horizontal(|ui| {
+    let tokens = form.tokens;
+    let meta = &mut *form.meta;
+    card_frame.show(form.ui, |ui| {
+        let mut card = FormCtx::modal(ui, tokens, meta);
+        card.horizontal(|row| {
             let ref_hdr = tr(locale, "anova.method_ref");
-            render_clipped_text(
-                ui,
-                meta,
-                ClippedTextSpec {
-                    widget_id: "edit.method_ref.title",
-                    role: "label",
-                    text: ref_hdr,
-                    font_size: 12.0,
-                    color: tokens.text_strong,
-                    z_layer: ZLayer::ModalDialog,
-                    tooltip: None,
-                    record_meta: false,
-                },
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            modal_clipped_text(row, "edit.method_ref.title", "label", ref_hdr, 12.0, tokens.text_strong, false);
+            row.ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("×").clicked() {
                     state.show_method_reference = false;
                 }
@@ -1678,41 +1469,21 @@ fn render_method_reference_card(
                 "Lognormal repeated-measures ANOVA analyzes natural-log-transformed positive matched subjects and back-transforms geometric mean ratios."
             }
         };
-        render_clipped_text(
-            ui,
-            meta,
-            ClippedTextSpec {
-                widget_id: "edit.method_ref.body",
-                role: "label",
-                text: summary,
-                font_size: tokens.metrics.font_ui_small_pt,
-                color: tokens.text_primary,
-                z_layer: ZLayer::ModalDialog,
-                tooltip: None,
-                record_meta: false,
-            },
-        );
+        modal_clipped_text(&mut card, "edit.method_ref.body", "label", summary, tokens.metrics.font_ui_small_pt, tokens.text_primary, false);
     });
 }
 
 struct ModalFooterCtx<'a> {
     locale: &'a str,
-    tokens: &'a Tokens,
     spec: &'a AnalysisSpec,
     is_create_mode: bool,
     ok_enablement: &'a ControlEnablement,
     apply_enablement: &'a ControlEnablement,
 }
 
-fn render_modal_footer(
-    ui: &mut Ui,
-    fc: ModalFooterCtx<'_>,
-    state: &mut AnovaModalEguiState,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
-    ui.separator();
-    ui.add_space(4.0);
+fn render_modal_footer(form: &mut FormCtx<'_>, fc: ModalFooterCtx<'_>, state: &mut AnovaModalEguiState, intents: &mut PendingUiIntents) {
+    form.ui.separator();
+    form.ui.add_space(4.0);
     let footer_spec = super::ui_kit::AnalysisParamFooterSpec {
         locale: fc.locale,
         is_create_mode: fc.is_create_mode,
@@ -1723,7 +1494,7 @@ fn render_modal_footer(
         ok_enablement: fc.ok_enablement.clone(),
         apply_enablement: fc.apply_enablement.clone(),
     };
-    match super::ui_kit::render_analysis_param_footer(ui, fc.tokens, meta, &footer_spec) {
+    match super::ui_kit::render_analysis_param_footer(form.ui, form.tokens, form.meta, &footer_spec) {
         super::ui_kit::AnalysisParamFooterAction::None => {}
         super::ui_kit::AnalysisParamFooterAction::Cancel => {
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
@@ -1745,14 +1516,7 @@ fn render_modal_footer(
     }
 }
 
-fn render_multiplicity_dropdown(
-    ui: &mut Ui,
-    rc: &TabRenderCtx<'_>,
-    reml_active: bool,
-    salt: &str,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
+fn render_multiplicity_dropdown(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, reml_active: bool, salt: &str, intents: &mut PendingUiIntents) {
     let selected_text = post_hoc_banner_name(rc.locale, rc.anova.multiplicity.method);
     let options: [(&str, MultiplicityMethod); 17] = [
         ("tukey", MultiplicityMethod::TukeyHsd),
@@ -1774,7 +1538,7 @@ fn render_multiplicity_dropdown(
         ("none", MultiplicityMethod::None),
     ];
 
-    let cb = dropdown(salt, selected_text).width((ui.available_width() - 8.0).clamp_or_lo(120.0, 260.0)).show_ui(ui, |ui| {
+    let cb = dropdown(salt, selected_text).width((form.ui.available_width() - 8.0).clamp_or_lo(120.0, 260.0)).show_ui(form.ui, |ui| {
         for (slug, method) in options {
             let lbl = post_hoc_banner_name(rc.locale, method);
             let en = r1b_post_hoc_option_enabled(rc.ep.assume_gaussian, reml_active, method);
@@ -1795,10 +1559,10 @@ fn render_multiplicity_dropdown(
     });
     if let Some(popup_resp) = &cb.popup_response {
         let popup_rect = popup_resp.rect;
-        let clipped = if meta.viewport_rect.is_positive() { meta.viewport_rect.intersect(popup_rect) } else { popup_rect };
+        let clipped = if form.meta.viewport_rect.is_positive() { form.meta.viewport_rect.intersect(popup_rect) } else { popup_rect };
         if clipped.is_positive() {
             popup_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Menu, true, "Multiplicity Method"));
-            meta.record(FrameInspectNodeMeta {
+            form.meta.record(FrameInspectNodeMeta {
                 egui_id: popup_resp.id,
                 accesskit_id: popup_resp.id.accesskit_id(),
                 widget_id: format!("popup.{salt}"),
@@ -1818,8 +1582,8 @@ fn render_multiplicity_dropdown(
         }
     }
     record_widget(
-        ui,
-        meta,
+        form.ui,
+        form.meta,
         &cb.response,
         "edit.multiplicity_method",
         "combobox",
@@ -1828,34 +1592,43 @@ fn render_multiplicity_dropdown(
         Some(json!(selected_text)),
         true,
         None,
-        ZLayer::ModalDialog,
+        form.z_layer,
         cb.ellipsized,
         cb.ellipsized.then_some(selected_text),
     );
 }
 
-fn render_alpha_stepper(ui: &mut Ui, rc: &TabRenderCtx<'_>, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
+fn render_alpha_stepper(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, intents: &mut PendingUiIntents) {
     let alpha = (1.0 - rc.conf_pct / 100.0).clamp_or_lo(0.001, 0.50);
     let alpha_label = tr(rc.locale, "stat_params.label.alpha");
-    let step = render_stepper_row(
-        ui,
-        rc.tokens,
-        meta,
-        StepperSpec { id_prefix: "edit.alpha", label: alpha_label, value_text: &format!("{alpha:.3}"), enablement: &ControlEnablement::enabled() },
-    );
-    if step < 0 {
-        let next_alpha = (alpha - 0.01).clamp_or_lo(0.005, 0.50);
-        let next_conf = ((1.0 - next_alpha) * 100.0).clamp_or_lo(50.0, 99.5);
-        if let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(next_conf) {
-            intents.push(UiIntent::SetEditParamsConfidence { level });
-        }
-    } else if step > 0 {
-        let next_alpha = (alpha + 0.01).clamp_or_lo(0.005, 0.50);
+    let alpha_txt = format!("{alpha:.3}");
+    let step = form.stepper_row(StepperRowSpec::new("edit.alpha", alpha_label, &alpha_txt));
+    if step != 0 {
+        let next_alpha = (alpha + 0.01 * f64::from(step)).clamp_or_lo(0.005, 0.50);
         let next_conf = ((1.0 - next_alpha) * 100.0).clamp_or_lo(50.0, 99.5);
         if let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(next_conf) {
             intents.push(UiIntent::SetEditParamsConfidence { level });
         }
     }
+}
+
+fn modal_clipped_text(form: &mut FormCtx<'_>, widget_id: &str, role: &str, text: &str, font_size: f32, color: Color32, record_meta: bool) {
+    let max_w = form.ui.available_width().max(24.0);
+    let _ = form.clipped_label(super::ui_kit::ClippedLabelSpec {
+        widget_id,
+        role,
+        text,
+        max_w,
+        fixed_width: false,
+        min_h: 18.0,
+        font: FontId::proportional(font_size),
+        color,
+        z_layer: form.z_layer,
+        tooltip: None,
+        record_meta,
+        record_value: true,
+        skip_offscreen: false,
+    });
 }
 
 pub(super) struct StepperSpec<'a> {
