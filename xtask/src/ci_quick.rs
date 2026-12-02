@@ -308,7 +308,6 @@ mod tests {
             "docs/schemas/document.schema.json",
             "corpus/nist-strd/Misra1a.dat",
             ".github/workflows/ci.yml",
-            "packaging/web/_headers",
         ] {
             let p = plan(&files(&[wide, "docs/x.md"]), &d, &g, ScopeMode::Direct);
             assert_eq!((p.lint_selection, p.test_selection, p.include_i18n), (Selection::Workspace, Selection::Workspace, true), "{wide}");

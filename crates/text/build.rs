@@ -41,14 +41,10 @@ fn main() -> Result<(), String> {
         }
     };
 
-    let is_wasm = std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32");
     let mut rows = String::from("pub const BUNDLED_FONTS: &[(&str, &[u8])] = &[\n");
     for line in text.lines() {
         let rel = line.split('#').next().unwrap_or_default().trim();
         if rel.is_empty() {
-            continue;
-        }
-        if is_wasm && !rel.contains("BIZUDPGothic-Regular") {
             continue;
         }
         let font_path = dir.join("fonts").join(rel);

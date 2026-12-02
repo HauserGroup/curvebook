@@ -82,17 +82,17 @@ fn r026_clean_release_directory_passes_sha256_and_all_container_scanners() -> Re
         })).unwrap(),
     ).unwrap();
 
-    let mut web_zip = ZipWriter::new();
+    let mut cli_zip = ZipWriter::new();
     for (p, b) in [
-        ("curvebook-web-0.1.0/index.html", b"<!doctype html><title>CurveBook</title><input accept=\".curvebook,.pzfx,.prism\">".as_slice()),
-        ("curvebook-web-0.1.0/icons/32/org.curvebook.CurveBook.png", &icon_32),
-        ("curvebook-web-0.1.0/icons/new_project.svg", &icon_svg),
-        ("curvebook-web-0.1.0/ASSETS.md", &assets_md),
-        ("curvebook-web-0.1.0/NOTICE", &notice),
+        ("curvebook-cli-0.1.0/index.html", b"<!doctype html><title>CurveBook</title><input accept=\".curvebook,.pzfx,.prism\">".as_slice()),
+        ("curvebook-cli-0.1.0/icons/32/org.curvebook.CurveBook.png", &icon_32),
+        ("curvebook-cli-0.1.0/icons/new_project.svg", &icon_svg),
+        ("curvebook-cli-0.1.0/ASSETS.md", &assets_md),
+        ("curvebook-cli-0.1.0/NOTICE", &notice),
     ] {
-        web_zip.add_file(p, b.to_vec()).unwrap();
+        cli_zip.add_file(p, b.to_vec()).unwrap();
     }
-    fs::write(rel_dir.join("curvebook-web-0.1.0.zip"), web_zip.finish().unwrap()).unwrap();
+    fs::write(rel_dir.join("curvebook-cli-0.1.0.zip"), cli_zip.finish().unwrap()).unwrap();
 
     let tgz_bytes = gzip_stored(&build_ustar_bytes(&[
         ("curvebook-0.1.0-freebsd-x86_64/usr/bin/curvebook", b"\x7fELF_clean_binary_stub"),

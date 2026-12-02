@@ -550,7 +550,6 @@ fn apply_wave4_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutco
         }
         UiIntent::SetCommandPaletteQuery { query } => {
             app.canvas_dialogs.command_palette.query.clone_from(&query);
-            #[cfg(not(target_arch = "wasm32"))]
             {
                 app.egui_views.command_palette.query = query;
             }

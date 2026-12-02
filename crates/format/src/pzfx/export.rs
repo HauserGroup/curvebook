@@ -17,7 +17,6 @@
 #[cfg(test)]
 use std::collections::BTreeMap;
 use std::collections::{BTreeSet, HashMap, HashSet};
-#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 use curvebook_doc::{
@@ -848,7 +847,6 @@ pub fn export_pzfx_bytes(doc: &ProjectDocument) -> Result<PzfxExportReport, Form
 }
 
 /// Export `doc` to a `.pzfx` file at `path` via atomic write (`curvebook_platform::fs::write_atomic`).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn export_pzfx_file(path: &Path, doc: &ProjectDocument) -> Result<PzfxExportReport, FormatError> {
     let report = export_pzfx_bytes(doc)?;
     if let Some(parent) = path.parent()

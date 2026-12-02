@@ -18,21 +18,16 @@ prose docs `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, `CLAUDE.md`,
 `main` and `workflow_dispatch` run, always executes the full build and all 6
 stages.
 
-Automatic WASM verification is paused in GitHub Actions, the release workflow,
-and the default local CI run. Run `cargo xtask ci wasm` on demand. The web
-crate's native tests and static packaging and telemetry checks still run.
-
 | Stage | Checks |
 |---|---|
 | `cargo xtask ci quick [--direct\|--transitive] [--base <git-ref>]` | Local pre-PR tier, not a hosted stage: every `policy` gate (`i18n-report` runs only when `curvebook-ui-egui` is directly touched or a workspace-wide build input changed), then Clippy (`-D warnings`, all targets) for the packages changed since the merge base with `main` plus their workspace reverse dependencies, and the non-performance `tests` stage filter for the **directly modified packages only** (auto-detecting `cargo-nextest` in `$CARGO_HOME/bin` / `$HOME/.cargo/bin` when absent from `PATH`). Pass `--direct` during inner-loop iteration to restrict both Clippy and tests to directly modified packages; pass `--transitive` to also run reverse-dependent tests locally (`xtask` tests stay omitted when `xtask` is only pulled in transitively). Staged, unstaged, and untracked files count as changed. Root `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `clippy.toml`, or `.cargo/` edits select the whole workspace; documentation-only changes run `policy` alone. It skips `doctests`, `features`, and `performance`, which hosted CI runs on every non-docs-only pull request. |
 | `cargo xtask ci build` | Build and archive every native workspace test target, without running tests. |
-| `cargo xtask ci policy` | Formatting, assets, brands, cleanroom, exact i18n report, UI/engine command and schema sync, layers, secrets, licences, telemetry, workflow lint, screenshot integrity, web bundle readiness, numerical `D1` literature citations (`cargo xtask citations`), pending items, and status. Hosted CI also runs the full `cargo deny check`. |
+| `cargo xtask ci policy` | Formatting, assets, brands, cleanroom, exact i18n report, UI/engine command and schema sync, layers, secrets, licences, telemetry, workflow lint, screenshot integrity, numerical `D1` literature citations (`cargo xtask citations`), pending items, and status. Hosted CI also runs the full `cargo deny check`. |
 | `cargo xtask ci lint` | Workspace Clippy, every target, with warnings denied. |
 | `cargo xtask ci tests` | Every native test except the benchmark and wall-clock complexity suites selected by `PERFORMANCE_FILTER` in `xtask/src/ci.rs` (includes `human_wf_suite`, `r10_ui_shaping`, `r10_command_routing`, `r10_29_desktop_import_export`, and functional `r10_perf_suite` modules in parallel). |
 | `cargo xtask ci performance` | Dedicated `*perf*` binaries (`chart_perf`, `chart_sci_perf`, `perf_96_and_fit_parity`, `stats_perf`, `spike_s1_grid_perf`, `pdf17_and_perf_gate`), `r15_2_anova_and_1m_bench`, `r17_3_perf_scenarios`, `grid_perf_s1::spike_s1_*`, and the `r10_22_b1`/`b2` startup/MV-summary latency benchmarks, serially (`--test-threads 1`). Tight millisecond budgets are enforced in `--release` builds while debug CI verifies structural virtualization, output correctness, and anti-DoS complexity bounds. |
 | `cargo xtask ci doctests` | Workspace doctests, then `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS="-D warnings"` so broken or private intra-doc links and other rustdoc warnings fail CI. |
 | `cargo xtask ci features` | Text tests without default features; `curvebook-ui-egui` compile-check of all targets (`--all-targets`) plus library unit tests (`--lib`), the `install_fonts` integration test, and doctests without default features (avoiding repeating all integration and serial performance binaries); MCP compilation check without default features. |
-| `cargo xtask ci wasm` | On demand. Web and engine compilation checks plus `curvebook-web` and `curvebook-ui-egui` Clippy (`-D warnings`) for `wasm32-unknown-unknown`, `trunk build --cargo-profile web-release` when `trunk` is installed (`CURVEBOOK_REQUIRE_TRUNK=1` requires `trunk`), and web bundle readiness/size-budget verification (`CURVEBOOK_REQUIRE_WEB_BUNDLE=1` requires `dist/release/curvebook-web-*.zip`). |
 
 The native and performance selections are exact complements. The full local
 command uses nextest when available; without it, `cargo test --workspace
@@ -101,17 +96,16 @@ The HTTP rejection test accepts that close only if it already received the exact
 complete forbidden response. It still verifies that the attack creates no file
 and performs no document mutation.
 
-## Zero-egress, workflow permissions & web headers
+## Zero-egress & workflow permissions
 
-`cargo xtask telemetry` (part of `cargo xtask ci policy`) enforces all five privacy and supply-chain boundaries:
+`cargo xtask telemetry` (part of `cargo xtask ci policy`) enforces all three privacy and supply-chain boundaries:
 
-1. **Strict zero-telemetry & zero-egress architecture:** Never add analytics, crash reporters, telemetry SDKs, auto-updaters, or HTTP client crates anywhere in Cargo manifests or `Cargo.lock`, and never introduce `fetch(`, `XMLHttpRequest`, `navigator.sendBeacon`, `WebSocket`, or external origins in `apps/curvebook-web/` or `packaging/web/`.
+1. **Strict zero-telemetry & zero-egress architecture:** Never add analytics, crash reporters, telemetry SDKs, auto-updaters, or HTTP client crates anywhere in Cargo manifests or `Cargo.lock`.
 2. **Loopback-only local sockets:** Non-test production Rust code may bind TCP sockets only for explicit user-initiated local loopback IPC (`127.0.0.1` / `::1` via `validate_loopback_addr` in `--control` / MCP modes).
 3. **Pinned GitHub Actions workflow permissions & injection guard:** Every workflow in `.github/workflows/` must pin top-level `permissions: contents: read` and avoid unvalidated `${{ github.event.* }}` script injection. The sole permitted job-scoped write exceptions are:
    - `.github/workflows/release.yml` job `publish`: `contents: write`, `id-token: write`, `attestations: write` (tag-triggered release publishing and keyless Sigstore artifact attestations);
    - `.github/workflows/ci.yml` job `prune-caches`: `actions: write` (deleting superseded rolling CI cache entries on `main`);
    - `.github/workflows/pages.yml` job `deploy`: `pages: write`, `id-token: write` (deploying the staged documentation site).
-4. **Web security headers:** Keep strict `Content-Security-Policy` (`default-src 'self'`, `connect-src 'self'` for same-origin `.wasm` streaming only and zero external origins), `Referrer-Policy: no-referrer`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, and `X-Content-Type-Options: nosniff` in `packaging/web/_headers` and `packaging/web/.htaccess`.
 
 ## Local verification policy
 
@@ -144,7 +138,6 @@ cargo xtask schemas --check
 cargo xtask citations
 cargo xtask status
 cargo xtask pending
-cargo xtask wasm
 ```
 
 For interactive MCP/control/UI workflow checks, run integration targets `human_wf_suite` in `curvebook-ui-egui`, `mcp_suite` in `curvebook-mcp`, `cli_suite` in `curvebook-cli`, and `desktop_suite` in `curvebook`.

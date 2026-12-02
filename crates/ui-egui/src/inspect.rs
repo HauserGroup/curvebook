@@ -6,16 +6,12 @@ use curvebook_tools::{GridCellCoord, SelectionQuickStats};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-#[cfg(not(target_arch = "wasm32"))]
 use crate::UiApp;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::dialogs_canvas::ActiveDialog;
 use crate::dialogs_canvas::AssumptionDiagnosticBanner;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::interaction::ViewportMetrics;
 
 /// Maximum number of individual selected cell coordinates included in a single `ui.inspect` snapshot.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MAX_INSPECT_SELECTED_COORDS: usize = 500;
 
 /// Uniform accessible node describing any interactive UI menu item, toolbar button, tab, canvas
@@ -265,7 +261,6 @@ pub enum ScreenshotRegionTarget {
 
 /// Build a canonical [`UiTreeSnapshot`] from `app` filtered by `scope` (`all`, `menus`,
 /// `toolbar`, `navigator`, `tabs`, `canvas`, `grid`, `dialog`) under default viewport metrics.
-#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn inspect_ui_tree(app: &UiApp, scope: Option<&str>, include_bounds: bool) -> UiTreeSnapshot {
     inspect_ui_tree_for_metrics(app, ViewportMetrics::default(), scope, include_bounds)
@@ -273,13 +268,11 @@ pub fn inspect_ui_tree(app: &UiApp, scope: Option<&str>, include_bounds: bool) -
 
 /// Build a canonical [`UiTreeSnapshot`] under caller-supplied [`ViewportMetrics`], backed by the
 /// live `egui_shell::inspect_bridge` pass on native desktop hosts.
-#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn inspect_ui_tree_for_metrics(app: &UiApp, metrics: ViewportMetrics, scope: Option<&str>, include_bounds: bool) -> UiTreeSnapshot {
     crate::egui_shell::inspect_bridge::inspect_live_egui_snapshot(app, metrics, scope, include_bounds)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn active_dialog_slug(dialog: &ActiveDialog) -> String {
     match dialog {
         ActiveDialog::None => String::from("none"),

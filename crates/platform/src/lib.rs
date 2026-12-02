@@ -1,8 +1,7 @@
 //! Host platform safety primitives for CurveBook: atomic filesystem writes, bounded
 //! subprocess execution, canonicalized `--workdir` path containment, and checked shared-state locks.
 //!
-//! Layer L0 crate: depends only on `std` (plus `serde_json` on non-`wasm32` targets). Compiles cleanly on
-//! `wasm32` targets with host-only OS operations gated behind `#[cfg(not(target_arch = "wasm32"))]`.
+//! Layer L0 crate: depends only on `std`, `getrandom`, and `serde_json`.
 #![forbid(unsafe_code)]
 #![deny(clippy::indexing_slicing)]
 
@@ -18,16 +17,13 @@ use std::fmt;
 
 pub use base64::Base64Error;
 pub use control_auth::{CONTROL_AUTH_TOKEN_BYTES, ControlAuth, MAX_CONTROL_TOKEN_BYTES};
-#[cfg(not(target_arch = "wasm32"))]
 pub use fs::{
     DEFAULT_STALE_TEMP_MAX_AGE, read_regular_file_bytes, read_regular_file_bytes_if_exists, read_regular_file_utf8, sweep_stale_temp_files, sync_dir,
     write_atomic, write_atomic_with_hook,
 };
 pub use path_guard::PATH_PARAM_KEYS;
-#[cfg(not(target_arch = "wasm32"))]
 pub use path_guard::{PathResolver, WorkdirGuard, ensure_regular_file};
 pub use process::local_host_fingerprint;
-#[cfg(not(target_arch = "wasm32"))]
 pub use process::{DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_WALL_TIMEOUT, ProcessCommand, ProcessOutput};
 pub use sha256::{Sha256, sha256_bytes, sha256_hex};
 

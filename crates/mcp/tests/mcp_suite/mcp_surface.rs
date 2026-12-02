@@ -348,7 +348,6 @@ fn initialize_resources_and_prompts_work_end_to_end() {
     assert_eq!(unknown_prompt["error"]["code"], json!(ERR_INVALID_PARAMS));
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn workdir_guard_blocks_parent_traversal_and_outside_paths_on_all_io_surfaces() {
     let dir = TempDir::new("mcp-workdir").expect("temp dir");
@@ -414,7 +413,6 @@ fn workdir_guard_blocks_parent_traversal_and_outside_paths_on_all_io_surfaces() 
     assert!(!outside_dir.join("cmd_escape.curvebook").exists());
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn mcp_workdir_persists_across_open_file_and_blocks_stored_external_link_recalculate() {
     use curvebook_doc::{

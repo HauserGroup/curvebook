@@ -605,10 +605,7 @@ pub fn copy_result_table_to_clipboard(app: &mut crate::UiApp, sheet_id: &str, fo
         };
         let rv = &app.canvas_dialogs.result_view;
         let bound_tab = (!force_full && rv.bound_sheet_id.as_deref() == Some(sheet_id)).then_some(rv.bound_tab_idx).flatten();
-        #[cfg(not(target_arch = "wasm32"))]
         let requested_idx = app.egui_views.results_view.per_sheet_active_tab.get(&rs.id).copied().or(bound_tab).unwrap_or(rv.active_tab_index);
-        #[cfg(target_arch = "wasm32")]
-        let requested_idx = bound_tab.unwrap_or(rv.active_tab_index);
         let fallback_tab = rs.tabs.is_empty().then(|| rs.analyzable_data.as_ref().map(|ds| datasheet_to_copy_tab(ds, &app.locale_preset))).flatten();
         let (resolved_idx, tab_ref) = if let Some(tab) = rs.tabs.get(requested_idx) {
             (requested_idx, Some(tab))

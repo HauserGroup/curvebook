@@ -28,7 +28,7 @@ impl ControlAuth {
     /// Generate a fresh 256-bit cryptographically random control authentication token.
     ///
     /// # Errors
-    /// Returns an I/O error if OS entropy cannot be read, or `Unsupported` on `wasm32`.
+    /// Returns an I/O error if OS entropy cannot be read.
     pub fn generate() -> io::Result<Self> {
         let bytes = generate_entropy_bytes()?;
         Ok(Self { token: encode_lower_hex(&bytes) })
@@ -89,16 +89,10 @@ fn encode_lower_hex(bytes: &[u8]) -> String {
     out
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn generate_entropy_bytes() -> io::Result<[u8; CONTROL_AUTH_TOKEN_BYTES]> {
     let mut buf = [0u8; CONTROL_AUTH_TOKEN_BYTES];
     getrandom::fill(&mut buf).map_err(|err| io::Error::other(format!("OS CSPRNG entropy generation failed: {err}")))?;
     Ok(buf)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn generate_entropy_bytes() -> io::Result<[u8; CONTROL_AUTH_TOKEN_BYTES]> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "OS entropy generation for TCP control auth tokens is unavailable on wasm32"))
 }
 
 #[cfg(test)]

@@ -2,9 +2,8 @@
 //!
 //! Provides two parity backends behind [`JournalBackend`]:
 //! - [`MemoryJournalBackend`]: zero-OS-call in-memory model with JSON export/import
-//!   (`to_web_storage_json` / `from_web_storage_json`) matching browser `localStorage` + Web Locks
-//!   so `wasm32` targets share identical recovery behavior.
-//! - [`DirectoryJournalBackend`] (`#[cfg(not(target_arch = "wasm32"))]`): native directory storage
+//!   (`to_web_storage_json` / `from_web_storage_json`).
+//! - [`DirectoryJournalBackend`]: native directory storage
 //!   using exclusive lockfile creation (`curvebook.lock`), atomic temp-file + rename snapshots
 //!   (`snapshot.curvebook`), and append-only NDJSON command records (`ops.journal`).
 
@@ -12,15 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::FormatError;
 
-#[cfg(not(target_arch = "wasm32"))]
 use std::fs::{File, OpenOptions};
-#[cfg(not(target_arch = "wasm32"))]
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
-#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Current persisted format version of [`JournalOpRecord`] entries in `ops.journal`.
@@ -59,38 +53,29 @@ pub fn is_dead_same_host_owner(owner_id: &str, lease_host_id: Option<&str>) -> b
 /// whenever uncertain or on unsupported platforms.
 #[must_use]
 pub fn is_dead_local_owner(owner_id: &str) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
+    let Some(pid) = parse_local_curvebook_pid(owner_id) else {
+        return false;
+    };
+    if pid == std::process::id() {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
     {
-        let Some(pid) = parse_local_curvebook_pid(owner_id) else {
-            return false;
-        };
-        if pid == std::process::id() {
-            return false;
-        }
-        #[cfg(target_os = "linux")]
-        {
-            if Path::new("/proc/self").exists() {
-                return !Path::new(&format!("/proc/{pid}")).exists();
-            }
-        }
-        #[cfg(unix)]
-        {
-            is_unix_pid_absent(pid)
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = pid;
-            false
+        if Path::new("/proc/self").exists() {
+            return !Path::new(&format!("/proc/{pid}")).exists();
         }
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(unix)]
     {
-        let _ = owner_id;
+        is_unix_pid_absent(pid)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
         false
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn parse_local_curvebook_pid(owner_id: &str) -> Option<u32> {
     let rest = owner_id.strip_prefix("curvebook-pid-")?;
     let pid_part = rest.split('-').next()?;
@@ -101,7 +86,7 @@ fn parse_local_curvebook_pid(owner_id: &str) -> Option<u32> {
     Some(pid)
 }
 
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(unix)]
 fn is_unix_pid_absent(pid: u32) -> bool {
     let pid_arg = pid.to_string();
     let Ok(output) = curvebook_platform::ProcessCommand::new("/bin/kill").args(["-0", &pid_arg]).env("LC_ALL", "C").run() else {
@@ -147,23 +132,14 @@ impl Default for JournalLimits {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 const EVICTION_LOCK_FILE_NAME: &str = ".curvebook.lock.evict";
-#[cfg(not(target_arch = "wasm32"))]
 const EVICTION_LOCK_TTL_MS: u64 = 5_000;
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_LOCK_ATTEMPTS: usize = 32;
-#[cfg(not(target_arch = "wasm32"))]
 const LOCK_CONTENTION_BACKOFF_MS: u64 = 2;
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_CORRUPT_GRACE_ATTEMPTS: usize = 12;
-#[cfg(not(target_arch = "wasm32"))]
 const CORRUPT_GRACE_BACKOFF_MS: u64 = 5;
-#[cfg(not(target_arch = "wasm32"))]
 const FRESH_CORRUPT_LOCK_AGE_MS: u64 = 500;
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_LOCKFILE_BYTES: usize = 64 * 1024;
-#[cfg(not(target_arch = "wasm32"))]
 static LOCK_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn default_v1() -> u32 {
@@ -346,13 +322,10 @@ pub fn compute_record_crc32(seq: u64, command_json: &serde_json::Value) -> Resul
 }
 
 /// Filename of the snapshot coverage metadata sidecar on native backends.
-#[cfg(not(target_arch = "wasm32"))]
 const SNAPSHOT_META_FILE_NAME: &str = "snapshot.meta.json";
 /// Staging filename written before replacing `snapshot.curvebook` so crashes during snapshot
 /// replacement still keep the covered journal sequence paired with the snapshot checksum.
-#[cfg(not(target_arch = "wasm32"))]
 const SNAPSHOT_PENDING_META_FILE_NAME: &str = "snapshot.pending.meta.json";
-#[cfg(not(target_arch = "wasm32"))]
 const CURRENT_SNAPSHOT_META_VERSION: u32 = 1;
 /// Sentinel key embedded in legacy-backend fallback checkpoint markers inside `ops.journal`.
 const SNAPSHOT_MARKER_KEY: &str = "__curvebook_snapshot_marker__";
@@ -369,7 +342,6 @@ pub struct JournalRecoveryWarning {
     pub message: String,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct SnapshotMeta {
     #[serde(default = "default_v1")]
@@ -582,7 +554,7 @@ mod serde_opt_compact_bytes {
 
 /// Pure in-memory journal backend with zero OS calls, plus web-storage JSON import/export.
 ///
-/// Models browser `localStorage` + Web Locks lease semantics identically on `wasm32` and native.
+/// Models in-memory journal + lease semantics.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryJournalBackend {
     #[serde(default)]
@@ -791,20 +763,17 @@ impl JournalBackend for MemoryJournalBackend {
 
 /// Native filesystem crash-recovery backend storing `curvebook.lock`, `snapshot.curvebook`, and
 /// `ops.journal` inside a dedicated recovery directory.
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 pub struct DirectoryJournalBackend {
     dir: PathBuf,
     pending_warnings: Vec<JournalRecoveryWarning>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct TempFileUnlinkGuard {
     path: PathBuf,
     armed: bool,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl TempFileUnlinkGuard {
     fn new(path: PathBuf) -> Self {
         Self { path, armed: true }
@@ -815,7 +784,6 @@ impl TempFileUnlinkGuard {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Drop for TempFileUnlinkGuard {
     fn drop(&mut self) {
         if self.armed {
@@ -824,7 +792,6 @@ impl Drop for TempFileUnlinkGuard {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct EvictionLockRecord {
     owner_id: String,
@@ -835,13 +802,11 @@ struct EvictionLockRecord {
     host_id: Option<String>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct EvictionLockGuard {
     path: PathBuf,
     expected_bytes: Vec<u8>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Drop for EvictionLockGuard {
     fn drop(&mut self) {
         if let Ok(BoundedLockRead::Bytes(current)) = read_bounded_lock_bytes(&self.path, MAX_LOCKFILE_BYTES)
@@ -852,7 +817,6 @@ impl Drop for EvictionLockGuard {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 enum LockfileState {
     Missing,
     Active(JournalLockLease),
@@ -860,25 +824,21 @@ enum LockfileState {
     Corrupt(String),
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 enum BoundedLockRead {
     Missing,
     Oversized(u64),
     Bytes(Vec<u8>),
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 enum ExpectedEvictionState<'a> {
     Bytes(&'a [u8]),
     Oversized,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn current_wall_epoch_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn ensure_missing_or_non_symlink_regular_file(path: &Path) -> Result<bool, FormatError> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) => {
@@ -892,7 +852,6 @@ fn ensure_missing_or_non_symlink_regular_file(path: &Path) -> Result<bool, Forma
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn read_non_symlink_regular_file_if_exists(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, FormatError> {
     if !ensure_missing_or_non_symlink_regular_file(path)? {
         return Ok(None);
@@ -900,7 +859,6 @@ fn read_non_symlink_regular_file_if_exists(path: &Path, max_bytes: usize) -> Res
     Ok(curvebook_platform::fs::read_regular_file_bytes_if_exists(path, max_bytes)?)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn is_eviction_guard_reclaimable(bytes: &[u8]) -> bool {
     match serde_json::from_slice::<EvictionLockRecord>(bytes) {
         Ok(existing) => {
@@ -912,14 +870,12 @@ fn is_eviction_guard_reclaimable(bytes: &[u8]) -> bool {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn write_non_symlink_atomic(path: &Path, bytes: &[u8]) -> Result<(), FormatError> {
     let _ = ensure_missing_or_non_symlink_regular_file(path)?;
     curvebook_platform::fs::write_atomic(path, bytes)?;
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn read_bounded_lock_bytes(path: &Path, max_bytes: usize) -> Result<BoundedLockRead, FormatError> {
     let pre_meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
@@ -957,7 +913,6 @@ fn read_bounded_lock_bytes(path: &Path, max_bytes: usize) -> Result<BoundedLockR
     Ok(BoundedLockRead::Bytes(out))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl DirectoryJournalBackend {
     /// Open or create a filesystem journal directory at `dir`.
     pub fn open_dir(dir: impl AsRef<Path>) -> Result<Self, FormatError> {
@@ -1185,7 +1140,6 @@ impl DirectoryJournalBackend {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn is_fresh_corrupt_lockfile(path: &Path) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return false;
@@ -1199,7 +1153,6 @@ fn is_fresh_corrupt_lockfile(path: &Path) -> bool {
     SystemTime::now().duration_since(modified).is_ok_and(|age| age < Duration::from_millis(FRESH_CORRUPT_LOCK_AGE_MS))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl JournalBackend for DirectoryJournalBackend {
     fn acquire_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<Option<JournalLockLease>, FormatError> {
         lease.validate_version()?;
@@ -1991,7 +1944,6 @@ mod tests {
         assert_eq!(digest.as_ref().unwrap().digest, Some(cached));
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn directory_backend_read_snapshot_covered_seq_for_uses_caller_bytes_without_rereading_snapshot() {
         let dir = std::env::temp_dir().join(format!("cb-recovery-snap-for-{}", std::process::id()));

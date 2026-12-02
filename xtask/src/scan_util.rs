@@ -158,7 +158,6 @@ pub(crate) fn format_error_list<T: Display>(heading: &str, items: &[T]) -> Strin
 pub(crate) struct HtmlAttr<'a> {
     pub(crate) key: &'a str,
     pub(crate) value: String,
-    pub(crate) value_span: Option<(usize, usize)>,
 }
 
 pub(crate) fn find_html_comment_end(after_open: &str) -> Option<usize> {
@@ -254,27 +253,27 @@ pub(crate) fn parse_html_tag_attr_spans(tag_body: &str) -> Vec<HtmlAttr<'_>> {
         skip(&mut i, u8::is_ascii_whitespace);
         if b.get(i) != Some(&b'=') {
             if !key.is_empty() {
-                attrs.push(HtmlAttr { key, value: String::new(), value_span: None });
+                attrs.push(HtmlAttr { key, value: String::new() });
             }
             continue;
         }
         i += 1;
         skip(&mut i, u8::is_ascii_whitespace);
-        let (ts, te, vs, ve) = if matches!(b.get(i), Some(b'"' | b'\'')) {
-            let (q, ts, vs) = (b[i], i, i + 1);
+        let (vs, ve) = if matches!(b.get(i), Some(b'"' | b'\'')) {
+            let (q, vs) = (b[i], i + 1);
             i = vs;
             while i < b.len() && b[i] != q {
                 i += 1;
             }
             let ve = i;
             i = (i + 1).min(b.len());
-            (ts, i, vs, ve)
+            (vs, ve)
         } else {
             let s = i;
             skip(&mut i, |c| !c.is_ascii_whitespace());
-            (s, i, s, i)
+            (s, i)
         };
-        attrs.push(HtmlAttr { key, value: unescape_html_attr(tag_body.get(vs..ve).unwrap_or("")), value_span: Some((ts, te)) });
+        attrs.push(HtmlAttr { key, value: unescape_html_attr(tag_body.get(vs..ve).unwrap_or("")) });
     }
     attrs
 }

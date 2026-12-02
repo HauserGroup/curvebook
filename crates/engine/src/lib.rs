@@ -1,7 +1,7 @@
 //! Core session, undo/redo history, reactive `Data -> Analysis -> Graph -> Layout` recalculation
 //! pipeline, command registry and panic recovery boundary for CurveBook.
 //!
-//! Layer L5 crate: shared identically by the desktop app, browser WASM build, headless CLI and MCP
+//! Layer L5 crate: shared identically by the desktop app, headless CLI and MCP
 //! server. Nothing in or below this crate depends on a UI toolkit.
 //! Governing spec: `docs/architecture.md`, `docs/implementation/data-tables-and-transforms.md` (§6), and `docs/development.md`.
 #![forbid(unsafe_code)]
@@ -34,7 +34,6 @@ use curvebook_doc::{
 };
 pub use curvebook_doc::{ErrorCategory, ErrorCode, RemediationKind};
 use curvebook_fit::FitError;
-#[cfg(not(target_arch = "wasm32"))]
 use curvebook_format::DirectoryJournalBackend;
 use curvebook_format::recovery::{CrashRecoveryJournal, JournalBackend, JournalRecoveryWarning, RecoveryReport};
 use curvebook_format::{FormatError, normalize_command_params_in_place};
@@ -1053,7 +1052,6 @@ impl Session {
     }
 
     /// Native-only helper opening a [`Session`] backed by [`DirectoryJournalBackend`] in `dir`.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn open_dir_with_recovery(
         dir: impl AsRef<Path>,
         owner_id: impl Into<String>,
@@ -1066,7 +1064,6 @@ impl Session {
 
     /// Native-only opt-in helper opening a [`Session`] backed by [`DirectoryJournalBackend`] in
     /// `dir`, skipping unreplayable WAL records with [`RecoveryReport::warnings`] diagnostics.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn open_dir_with_best_effort_recovery(
         dir: impl AsRef<Path>,
         owner_id: impl Into<String>,
@@ -1079,7 +1076,6 @@ impl Session {
 
     /// Native-only helper opening a [`Session`] backed by [`DirectoryJournalBackend`] in `dir`
     /// with an explicit [`ExternalPathPolicy`] applied before WAL replay (`AUD-13-01`).
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn open_dir_with_recovery_and_policy(
         dir: impl AsRef<Path>,
         owner_id: impl Into<String>,
@@ -1094,7 +1090,6 @@ impl Session {
 
     /// Native-only lease-only helper claiming [`DirectoryJournalBackend`] in `dir` without
     /// replaying any `ops.journal` commands (`AUD-13-01`).
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn open_dir_journal_lease_only(
         dir: impl AsRef<Path>,
         owner_id: impl Into<String>,
@@ -1416,21 +1411,12 @@ impl Session {
     /// before generating output bytes.
     ///
     /// # Errors
-    /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] on policy/escape violation,
-    /// [`ErrorCode::BadInput`] if `raw_path` is blank or contains NUL bytes, or
-    /// [`ErrorCode::UnsupportedFormat`] on `wasm32`.
+    /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] on policy/escape violation or
+    /// [`ErrorCode::BadInput`] if `raw_path` is blank or contains NUL bytes.
     pub fn validate_host_write_path(&self, raw_path: &str) -> Result<String, EngineError> {
         let mut resolved = raw_path.to_owned();
         self.path_policy.enforce_path_string("path", &mut resolved)?;
-        #[cfg(target_arch = "wasm32")]
-        {
-            Err(EngineError::with_code(ErrorCode::UnsupportedFormat, format!("writing `{raw_path}` to local filesystem is unsupported on wasm32"))
-                .with_details(json!({ "path": raw_path })))
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            Ok(resolved)
-        }
+        Ok(resolved)
     }
 
     /// Atomically write `bytes` to `raw_path`, enforcing this session's [`ExternalPathPolicy`]
@@ -1438,9 +1424,8 @@ impl Session {
     ///
     /// # Errors
     /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] on policy/escape violation,
-    /// [`ErrorCode::BadInput`] if `raw_path` is blank or contains NUL bytes,
-    /// [`ErrorCode::IoError`] on filesystem write failure, or
-    /// [`ErrorCode::UnsupportedFormat`] on `wasm32`.
+    /// [`ErrorCode::BadInput`] if `raw_path` is blank or contains NUL bytes, or
+    /// [`ErrorCode::IoError`] on filesystem write failure.
     pub fn write_host_file_atomic(&self, raw_path: &str, bytes: &[u8]) -> Result<(), EngineError> {
         self.path_policy.write_atomic_bytes(raw_path, bytes)
     }
@@ -1472,7 +1457,6 @@ impl Session {
     /// paths are canonicalized against the workdir guard so host callers cannot clobber a
     /// canonicalized `file_path` with a raw relative parameter (`AUD-13-23`).
     pub fn set_file_path(&mut self, path: Option<PathBuf>, mark_clean: bool) {
-        #[cfg(not(target_arch = "wasm32"))]
         let normalized = match (&self.path_policy, path) {
             (ExternalPathPolicy::Workdir(guard), Some(raw)) => {
                 if let Some(raw_str) = raw.to_str()
@@ -1485,8 +1469,6 @@ impl Session {
             }
             (_, other) => other,
         };
-        #[cfg(target_arch = "wasm32")]
-        let normalized = path;
         self.file_path = normalized;
         if mark_clean {
             self.dirty = false;

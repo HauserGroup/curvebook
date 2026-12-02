@@ -10,7 +10,6 @@ pub use shortcuts::{
     ShortcutBinding, ShortcutExecution, ShortcutMatch, ShortcutRegistry, ShortcutScope, format_shortcut_for_os, format_shortcut_for_platform,
     normalize_shortcut_combo,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use tooltips::command_disabled_reason_for_app;
 pub use tooltips::{
     CommandTooltip, MenuSectionTooltips, TOOLBAR_BUTTONS, ToolbarButtonSpec, ToolbarButtonTooltip, command_tooltip, default_command_action_rank,

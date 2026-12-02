@@ -4,7 +4,7 @@ These are general Rust, tooling, and engineering rules that CurveBook adopts bec
 
 Each entry has a one-line rule, a short reason, and an **In CurveBook** pointer naming the code, lint, or gate where the rule applies. Where a pointer says a rule is not yet enforced, it is a rule to follow by hand (and a candidate for a future gate), not a claim that a check exists.
 
-Sections: [Git and pull requests](#git-and-pull-requests) · [Build, CI, and supply chain](#build-ci-and-supply-chain) · [Testing](#testing) · [Errors and failure reporting](#errors-and-failure-reporting) · [Files, persistence, and atomic writes](#files-persistence-and-atomic-writes) · [Bounded input and honest truncation](#bounded-input-and-honest-truncation) · [Child processes and OS integration](#child-processes-and-os-integration) · [Concurrency and shared state](#concurrency-and-shared-state) · [Numerics](#numerics) · [Platform-specific code and wasm32](#platform-specific-code-and-wasm32) · [Registries, naming, and single sources of truth](#registries-naming-and-single-sources-of-truth) · [MCP and control surfaces](#mcp-and-control-surfaces) · [UI and rendering](#ui-and-rendering) · [Shell and agent tooling](#shell-and-agent-tooling)
+Sections: [Git and pull requests](#git-and-pull-requests) · [Build, CI, and supply chain](#build-ci-and-supply-chain) · [Testing](#testing) · [Errors and failure reporting](#errors-and-failure-reporting) · [Files, persistence, and atomic writes](#files-persistence-and-atomic-writes) · [Bounded input and honest truncation](#bounded-input-and-honest-truncation) · [Child processes and OS integration](#child-processes-and-os-integration) · [Concurrency and shared state](#concurrency-and-shared-state) · [Numerics](#numerics) · [Platform-specific code](#platform-specific-code) · [Registries, naming, and single sources of truth](#registries-naming-and-single-sources-of-truth) · [MCP and control surfaces](#mcp-and-control-surfaces) · [UI and rendering](#ui-and-rendering) · [Shell and agent tooling](#shell-and-agent-tooling)
 
 ---
 
@@ -299,7 +299,7 @@ A temporary guard lives to the end of its statement, so a second lock in the sam
 *In CurveBook:* [clippy.toml](../clippy.toml) disallows raw `std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard}` across all targets, and command handlers receive the session through `Ctx` (`crates/engine/src/cmd/mod.rs`) rather than reaching for a shared one. Use `curvebook_platform::sync::{Mutex, RwLock}` (`crates/platform/src/sync.rs`), bind each guard to a local variable (`let guard = ...;`), and drop it before calling back into code that could acquire the same or another lock.
 
 **Always use `curvebook_platform::sync::{Mutex, RwLock}` with descriptive names and explicit long-job markers.**
-Raw synchronization primitives hang silently on self-reentry, AB/BA lock-order inversions, and wedged holders, and `wasm32-unknown-unknown` panics on `std::time::Instant::now()` or background watchdog threads.
+Raw synchronization primitives hang silently on self-reentry, AB/BA lock-order inversions, and wedged holders.
 *In CurveBook:* construct locks with `Mutex::named` / `RwLock::named`, handle `LockError::{WouldDeadlock, TimedOut, Poisoned}` explicitly (or use `lock_or_recover` / `read_or_recover` / `write_or_recover` for stubs/caches that opt into poison recovery, never `unwrap()` / `expect()` / `catch_unwind`), keep heavy computation outside the lock guard, and mark intentionally long critical sections with `lock_long_job` / `read_long_job` / `write_long_job` so waiters are not cut off at the normal wait limit. Only `crates/platform/src/sync.rs` may carry narrow `#[allow(clippy::disallowed_types)]` annotations on the wrapped primitives themselves.
 
 **Atomic rename does not make read-modify-write safe across processes.**
@@ -320,11 +320,11 @@ Each writer can read, modify, and rename its own copy and silently drop the othe
 
 ---
 
-## Platform-specific code and wasm32
+## Platform-specific code
 
 **Code behind a `cfg` is checked only by a job that compiles that configuration.**
-A list or signature change can break a `cfg(windows)` test or a `wasm32` stub while the main CI job stays green.
-*In CurveBook:* the main CI gate (`.github/workflows/ci.yml`) runs on Linux; Windows (`x64`/`arm64`) and FreeBSD packages are built in the weekly scheduled dry run and on releases (`.github/workflows/release.yml`), and `cargo xtask wasm` type-checks `curvebook-web` and `curvebook-engine` and runs `clippy` on `curvebook-web` and `curvebook-ui-egui` for `wasm32-unknown-unknown`. When you change code that a `cfg(windows)`, `cfg(target_os = …)`, or `cfg(target_arch = "wasm32")` branch uses (for example `os_integration.rs` or the wasm stubs in `crates/format/src/versioned.rs`), build that target with `cargo check --target …` or say in the PR that you could not.
+A list or signature change can break a `cfg(windows)` or `cfg(target_os = …)` branch while the main CI job stays green.
+*In CurveBook:* the main CI gate (`.github/workflows/ci.yml`) runs on Linux; Windows (`x64`/`arm64`) and FreeBSD packages are built in the weekly scheduled dry run and on releases (`.github/workflows/release.yml`). When you change code that a `cfg(windows)` or `cfg(target_os = …)` branch uses (for example `os_integration.rs` or platform-specific recovery helpers), build that target with `cargo check --target …` or say in the PR that you could not.
 
 **A `/bin/sh` script must run under a strict POSIX shell, not only bash.**
 On many Linux systems `/bin/sh` is a minimal shell whose built-ins differ from bash.

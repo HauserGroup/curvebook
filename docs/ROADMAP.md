@@ -156,7 +156,7 @@ Scientists move figures and results into manuscripts and slide decks. Today that
 
 - [ ] **Slides (`.pptx`).** Export selected graphs and layouts as one slide each, with the sheet title as an optional slide title and a 16:9 or 4:3 slide size. Embed each figure as a vector EMF picture (`crates/render/src/emf.rs`) with a PNG fallback so it stays sharp when resized.
 - [ ] **Documents (`.docx`).** Export selected figures with numbered captions, results sheets as native Word tables, and the methods paragraph from `methods_report.rs` as ordinary paragraphs. Keep the styling plain so it adopts the journal or lab template it is pasted into.
-- [ ] **Build it in pure Rust from the public spec.** Write the minimal package parts from ECMA-376 (Office Open XML) using the existing ZIP writer (`crates/format/src/zip.rs`). Don't base templates on files saved by office applications. Keep output deterministic (fixed timestamps and part order, so the same project gives byte-identical files), keep the writer `wasm32`-clean, and save through `curvebook-platform` atomic writes. Figures stay pictures; editable native office charts are out of scope.
+- [ ] **Build it in pure Rust from the public spec.** Write the minimal package parts from ECMA-376 (Office Open XML) using the existing ZIP writer (`crates/format/src/zip.rs`). Don't base templates on files saved by office applications. Keep output deterministic (fixed timestamps and part order, so the same project gives byte-identical files), and save through `curvebook-platform` atomic writes. Figures stay pictures; editable native office charts are out of scope.
 - [ ] **Engine first, then GUI.** Add `export` commands per [`command-ids.md`](command-ids.md) with typed errors for empty selections and oversized output, regenerate `docs/commands.md` and the schemas, then add File ▸ Export entries and extend an export human-path workflow test.
 - [ ] **Verify.** Test that every required part, content type, and relationship is present and well-formed, that output is byte-identical across runs, and that the existing ZIP reader opens it. Smoke-test locally in LibreOffice, Word, and PowerPoint (combining with the interactive clipboard paste check from archived [`R17.2`](history/roadmap/r17.md#r172-downstream-vector-and-document-export-interoperability)) and record results under `docs/evidence/`.
 
@@ -211,7 +211,7 @@ Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends 
 ### R26.5 Bootstrap confidence intervals (percentile and BCa)
 Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 12–18 h
 
-- [ ] Add a shared seeded, bounded, `wasm32`-clean resampling helper (reusing `crates/math/src/rng.rs`) with percentile and bias-corrected and accelerated (BCa) intervals: bias correction z₀ and jackknife acceleration *a* (Efron 1987; Efron & Tibshirani 1993; DiCiccio & Efron 1996). Store the seed and resample count with the result so reruns reproduce it exactly.
+- [ ] Add a shared seeded, bounded, deterministic resampling helper (reusing `crates/math/src/rng.rs`) with percentile and bias-corrected and accelerated (BCa) intervals: bias correction z₀ and jackknife acceleration *a* (Efron 1987; Efron & Tibshirani 1993; DiCiccio & Efron 1996). Store the seed and resample count with the result so reruns reproduce it exactly.
 - [ ] Offer bootstrap CIs for mean and median differences, Hedges' *g*, and Cliff's δ in two-group comparisons, and for the median in descriptive statistics.
 - [ ] Define degenerate cases: *n* < 2, constant data (z₀ undefined, so fall back to a typed error rather than infinite limits), non-finite resample statistics, and resample counts outside the bounded budget.
 - [ ] `D1` verification: exact checks of z₀ and *a* on fixed resample sets against hand-computed and `mpmath` values; agreement with `boot::boot.ci` (R `4.5.2`) and `scipy.stats.bootstrap` within documented Monte Carlo tolerances; and a seeded coverage simulation on normal and skewed data.
@@ -346,7 +346,7 @@ Owner: open · Status: deferred · Was: reference-coverage audit 2026-11-26 (Clu
 
 Items explicitly deferred, parked, or unlikely:
 
-- <a id="r11-usable-browser-app"></a>**Browser delivery and parity (`R11`):** unscheduled; `apps/curvebook-web` remains a strict-CSP WebAssembly placeholder while core `wasm32` builds stay clean ([parked proposal](history/roadmap/r11.md)).
+- <a id="r11-usable-browser-app"></a>**Browser delivery and parity (`R11`):** unscheduled; the `apps/curvebook-web` placeholder and `wasm32` shims were retired while browser delivery remains parked ([parked proposal](history/roadmap/r11.md)).
 - **Virtual workspace folder & unpacked `.curvebook.d/` QoL (`R9.10`–`R9.11`):** existing `VirtualWorkspaceFolder`, `.curvebook.d/` I/O, and named checkpoints remain supported; further QoL work is deferred ([`qol-enhancements.md`](planning/qol-enhancements.md)).
 - **Layout placeholder frame on graph delete (`R10.32` Slice 2b):** replacing hard `Conflict` rejection when deleting a `GraphSheet` embedded on a `LayoutSheet` with an unassigned placeholder frame is deferred.
 - **Probe Set E external `.prism` writer verification (`R25.5`):** parked 2026-12-02; revisit only if validating data-only `.prism` export against an external reader (Set D wire fixes remain in place).

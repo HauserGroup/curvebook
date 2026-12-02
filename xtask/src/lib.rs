@@ -35,7 +35,6 @@ mod telemetry;
 mod text_decode;
 mod ui_commands;
 mod version;
-mod web_fonts;
 mod workflows;
 mod zip_read;
 
@@ -49,7 +48,7 @@ const HELP: &str = "\
 usage: cargo xtask <command> [args...]
 
 commands:
-  ci [stage]            run default gates or build/policy/lint/tests/doctests/features/performance/wasm
+  ci [stage]            run default gates or build/policy/lint/tests/doctests/features/performance
   ci quick [--direct|--transitive] [--base <ref>]
                         policy gates + reverse-dep clippy + direct-crate tests (use --transitive for rdep tests)
   test [args...]        run workspace test suite (uses cargo-nextest when installed, else cargo test)
@@ -58,7 +57,7 @@ commands:
   pending [--count]     list or count open ROADMAP.md checklist items with R<m>.<n> section IDs
   status                verify STATUS.md and ROADMAP.md tables have unique first-column keys
   licenses [--html [out]] verify deny policy/lockfile sources offline and optionally emit HTML report
-  telemetry             verify zero-telemetry policy across crates, Rust sources, workflows, and web headers
+  telemetry             verify zero-telemetry policy across crates, Rust sources, and workflows
   workflows             lint GitHub Actions workflows (actionlint) and shell scripts (shellcheck)
   screenshots [--check] generate (or verify) clean-room 1440x900 README workspace PNGs in docs/images/
   assets                verify all non-code assets are attributed in ASSETS.md
@@ -75,8 +74,6 @@ commands:
                         build (or verify) the static GitHub Pages documentation site (requires `--features docs-site`)
   pages-stage [--manual-dir <dir>] (<dir> | --list | --check)
                         copy only the published Pages site files into <dir> (or list / verify them)
-  wasm                  check + clippy (-D warnings) wasm32 targets, trunk web-release build, and web bundle readiness
-  web-bundle            verify web bundle readiness and R10.22 zip size budget (CURVEBOOK_REQUIRE_WEB_BUNDLE=1 requires zip)
   corpus [--fetch]      run offline corpus & NIST StRD suites (optionally fetch corpus/nist-strd)
   interop-corpus [--strict] [--observe] [--corpus <dir>] [--ledger-dir <dir>] [--structural-only]
                         verify & observe external .pzfx/.prism interop corpus (aggregate stats only)
@@ -88,7 +85,6 @@ commands:
   version [set <ver>]   print or update [workspace.package] version
   stats [--exact]       print line and test counts across workspace crates
   contributors          refresh contributors/contributors.json from git history and people.toml
-  web-fonts             stage optional CURVEBOOK_FONTS_DIR faces into dist/web/fonts
 ";
 
 pub fn run_cli() -> ExitCode {
@@ -134,8 +130,6 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         "schemas" => schemas::run_cli(&root, rest),
         "docs-site" => cmd_docs_site(&root, rest),
         "pages-stage" => pages_site::run(&root, rest),
-        "wasm" => cmd_wasm(&root),
-        "web-bundle" => web_fonts::run_bundle_check(&root, rest),
         "corpus" => corpus::run(&root, rest),
         "interop-corpus" => interop_corpus::run(&root, rest),
         "coverage" => coverage::run(&root, rest),
@@ -146,7 +140,6 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         "version" => version::run(&root, rest),
         "stats" => stats::run(&root, parse_single_flag(rest, "--exact", "usage: cargo xtask stats [--exact]")?),
         "contributors" => contributors::run(&root),
-        "web-fonts" => web_fonts::run(&root),
         other => Err(format!("unknown xtask command `{other}`\n\n{HELP}")),
     }
 }
@@ -350,56 +343,6 @@ fn verify_exact_single_test_passed(stdout: &str, test_name: &str) -> Result<(), 
     }
     if !stdout.lines().any(|l| l.trim_start().starts_with(&format!("test {test_name} ..."))) {
         return Err(format!("i18n-report: output did not execute `{test_name}`"));
-    }
-    Ok(())
-}
-
-fn cmd_wasm(root: &Path) -> Result<(), String> {
-    run_cargo_strs(
-        root,
-        &["check", "--locked", "--target", "wasm32-unknown-unknown", "-p", "curvebook-web", "-p", "curvebook-engine", "--keep-going"],
-    )?;
-    run_cargo_strs(
-        root,
-        &["clippy", "--locked", "--target", "wasm32-unknown-unknown", "-p", "curvebook-web", "-p", "curvebook-ui-egui", "--", "-D", "warnings"],
-    )?;
-    run_trunk_web_release_if_available(root)?;
-    web_fonts::check_web_bundle_readiness(root)
-}
-
-fn run_trunk_web_release_if_available(root: &Path) -> Result<(), String> {
-    let require_trunk = workflows::parse_ci_env_value(std::env::var_os("CURVEBOOK_REQUIRE_TRUNK").as_deref())
-        || web_fonts::parse_require_web_bundle_env(std::env::var_os("CURVEBOOK_REQUIRE_WEB_BUNDLE").as_deref());
-    if !Command::new("trunk").arg("--version").output().is_ok_and(|o| o.status.success()) {
-        if require_trunk {
-            return Err(String::from(
-                "`trunk` is not installed in PATH (required when CURVEBOOK_REQUIRE_TRUNK=1 or CURVEBOOK_REQUIRE_WEB_BUNDLE=1 is set)",
-            ));
-        }
-        println!("wasm: `trunk` not found in PATH; skipping `trunk build --cargo-profile web-release` (set CURVEBOOK_REQUIRE_TRUNK=1 to require it)");
-        return Ok(());
-    }
-    let dist_dir = resolve_target_dir_from_env(root).join("wasm-trunk-dist");
-    std::fs::create_dir_all(&dist_dir).map_err(|e| format!("mkdir {}: {e}", dist_dir.display()))?;
-    let dist_arg = dist_dir.to_string_lossy().into_owned();
-    println!("+ (cd apps/curvebook-web && trunk build --dist {dist_arg} --cargo-profile web-release)");
-    let status = Command::new("trunk")
-        .current_dir(root.join("apps/curvebook-web"))
-        .args(["build", "--dist", &dist_arg, "--cargo-profile", "web-release"])
-        .status()
-        .map_err(|e| format!("trunk build: {e}"))?;
-    if !status.success() {
-        return Err(format!("`trunk build --cargo-profile web-release` failed with {status}"));
-    }
-    if !dist_dir.join("index.html").is_file() {
-        return Err(format!("trunk build succeeded, but `{}/index.html` is missing", dist_dir.display()));
-    }
-    if !std::fs::read_dir(&dist_dir)
-        .map_err(|e| format!("read {}: {e}", dist_dir.display()))?
-        .flatten()
-        .any(|e| e.path().extension().and_then(|x| x.to_str()) == Some("wasm"))
-    {
-        return Err(format!("trunk build succeeded, but `{}` contains no `.wasm` binary", dist_dir.display()));
     }
     Ok(())
 }

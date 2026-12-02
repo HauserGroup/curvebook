@@ -12,7 +12,6 @@ mod layout_export;
 mod print_dialog;
 mod r13_dialogs;
 mod results_hooks;
-#[cfg(any(not(target_arch = "wasm32"), test))]
 pub(crate) use results_hooks::format_compact_f64;
 mod workspace_dialogs;
 
@@ -362,7 +361,6 @@ impl CanvasDialogState {
         self.pan_zoom = PanZoomInertiaState::default();
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn effective_zoom_and_pan(&self) -> (f64, [f64; 2]) {
         let zoom = if (self.pan_zoom.zoom - 1.0).abs() > 1e-9 { self.pan_zoom.zoom } else { self.canvas.zoom };
         let pan_x = if self.pan_zoom.pan_pt[0].abs() > 1e-9 { self.pan_zoom.pan_pt[0] } else { self.canvas.pan_pt.x };

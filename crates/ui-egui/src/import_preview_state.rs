@@ -16,9 +16,7 @@ use std::path::Path;
 use curvebook_doc::{
     Cell, CellValue, ColumnEqualsFilter, DataSheet, ImportFilterSpec, SheetId, SubcolumnMode, TableArchetype, TableKind, XColumnMode,
 };
-#[cfg(not(target_arch = "wasm32"))]
 use curvebook_doc::{ErrorCode, ImportLinkSpec, ImportPlacementSpec, LinkSource, PlacementMode};
-#[cfg(not(target_arch = "wasm32"))]
 use curvebook_engine::EngineError;
 use curvebook_engine::ExternalPathPolicy;
 use curvebook_format::{
@@ -28,13 +26,9 @@ use curvebook_format::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-#[cfg(not(target_arch = "wasm32"))]
 use crate::UiApp;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::dialogs_canvas::ActiveDialog;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::egui_shell::UiIntentOutcome;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::grid_view::ImportReshapeMode;
 use crate::grid_view::format_cell_display;
 use crate::i18n::LocalePreset;
@@ -1003,7 +997,6 @@ pub struct PreparedDelimitedImport {
 /// # Errors
 /// Returns an [`EngineError`] if no file is loaded, worksheet/filter validation fails, or the
 /// underlying engine command returns an error.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiIntentOutcome, EngineError> {
     let st = app.grid.import_preview.clone();
     if !st.has_loaded_source() {
@@ -1141,7 +1134,6 @@ pub(crate) fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiInt
 }
 
 /// Hand off from the unified spreadsheet preview into the interactive Plate Map Editor (`R10.38`).
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn open_plate_map_editor_from_import_preview(app: &mut UiApp) {
     if let Some((vals, is_384)) = app.grid.import_preview.extract_plate_values_for_editor() {
         app.grid.import_reshape.mode = if is_384 { ImportReshapeMode::Plate384 } else { ImportReshapeMode::Plate96 };
@@ -1386,27 +1378,19 @@ fn subcolumn_suffix(mode: SubcolumnMode, explicit_titles: &[String], sub_idx: us
 }
 
 fn read_spreadsheet_bytes_with_policy(raw_path: &str, policy: &ExternalPathPolicy, max_bytes: usize) -> Result<Vec<u8>, String> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (raw_path, policy, max_bytes);
-        Err(String::from("reading spreadsheet files by filesystem path is unavailable on wasm32"))
+    if raw_path.contains('\0') {
+        return Err(String::from("spreadsheet path contains an invalid NUL byte"));
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        if raw_path.contains('\0') {
-            return Err(String::from("spreadsheet path contains an invalid NUL byte"));
+    let resolved = match policy {
+        ExternalPathPolicy::Unconstrained => std::path::PathBuf::from(raw_path),
+        ExternalPathPolicy::RejectExternal => {
+            return Err(format!("external filesystem reads are disabled by path policy for `{raw_path}`"));
         }
-        let resolved = match policy {
-            ExternalPathPolicy::Unconstrained => std::path::PathBuf::from(raw_path),
-            ExternalPathPolicy::RejectExternal => {
-                return Err(format!("external filesystem reads are disabled by path policy for `{raw_path}`"));
-            }
-            ExternalPathPolicy::Workdir(guard) => {
-                guard.resolve(raw_path).map_err(|err| format!("spreadsheet `{raw_path}` blocked by workdir policy: {err}"))?
-            }
-        };
-        curvebook_platform::fs::read_regular_file_bytes(&resolved, max_bytes).map_err(|err| format!("failed to read spreadsheet `{raw_path}`: {err}"))
-    }
+        ExternalPathPolicy::Workdir(guard) => {
+            guard.resolve(raw_path).map_err(|err| format!("spreadsheet `{raw_path}` blocked by workdir policy: {err}"))?
+        }
+    };
+    curvebook_platform::fs::read_regular_file_bytes(&resolved, max_bytes).map_err(|err| format!("failed to read spreadsheet `{raw_path}`: {err}"))
 }
 
 fn format_import_warning_line(w: &ImportWarning) -> String {
@@ -1546,7 +1530,6 @@ mod tests {
         assert!(prep.skipped_notices.iter().any(|n| n.contains("3..=6")), "1-based row window notice expected, got {:?}", prep.skipped_notices);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn preview_and_unlinked_commit_slice_raw_window_before_blank_drop_and_gate_live_link() {
         use curvebook_doc::CellCoord;
@@ -1603,7 +1586,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn transpose_with_row_window_matches_across_preview_unlinked_and_live_link() {
         use curvebook_doc::CellCoord;

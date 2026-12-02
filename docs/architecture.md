@@ -4,7 +4,7 @@ CurveBook is organized as a strictly layered Rust workspace (`L0` through `L7`).
 
 ```mermaid
 flowchart TD
-    L7["L7 Apps: curvebook, curvebook-cli, curvebook-web"]
+    L7["L7 Apps: curvebook, curvebook-cli"]
     L6["L6 Front-Ends: ui-egui, mcp"]
     L5["L5 Session & Reactive DAG: engine"]
     L4["L4 Interactive Tools: tools"]
@@ -44,7 +44,7 @@ flowchart TD
 - **`curvebook-chart`** *(may depend on `transform`, `stats`, `fit`, `text`)*: Compiles a `GraphSpec` + resolved upstream `DataSheet`/`ResultSheet` data into a resolution-independent 2D vector scene graph (axes, ticks, discontinuous axis breaks, data series, error bars, box/violin density kernels, fitted curve polylines/Béziers, confidence ribbons, legends, and significance brackets).
 
 ### L3 — Rendering & Persistence
-- **`curvebook-render`**: Deterministic CPU rasterizer and compositor for compiled chart scenes and multi-panel page layouts (PNG/TIFF/EMF exports and golden snapshots). The desktop host (`apps/curvebook`) uploads this CPU RGBA chart/layout output as an `egui` texture (`canvas_view.rs`); `apps/curvebook-web` currently serves a strict-CSP placeholder frame until `R11.11` (`eframe::WebRunner`).
+- **`curvebook-render`**: Deterministic CPU rasterizer and compositor for compiled chart scenes and multi-panel page layouts (PNG/TIFF/EMF exports and golden snapshots). The desktop host (`apps/curvebook`) uploads this CPU RGBA chart/layout output as an `egui` texture (`canvas_view.rs`).
 - **`curvebook-format`**: Reads and writes the native `.curvebook` and `.cbtemplate` ZIP-based project containers and the unpacked `.curvebook.d/` directory form (versioned manifest + structured JSON/columnar tables, `MIGRATION_STEPS` upgrades), the `ops.journal` crash-recovery journal (`recovery.rs`), and clean-room importers/exporters for CSV, TSV, `.xlsx`, and third-party `.pzfx` / `.prism` scientific files, all registered in `FormatRegistry` (`registry.rs`).
 - **`curvebook-svg`**: Lossless vector SVG serializer for single graphs and multi-panel layouts (preserving editable `<text>` or optional outlined glyphs).
 - **`curvebook-pdf`**: Direct PDF 1.7 vector writer for journal submission figures and print layouts.
@@ -62,5 +62,4 @@ flowchart TD
 ### L7 — Executables & Workspace Tooling
 - **`apps/curvebook`**: Native desktop binary (`macOS`, `Linux`, `Windows`): `DesktopHostRuntime` (`desktop_host.rs`) owns the `UiApp` session, native host routing, and `--control` lifecycle, while `gui_window.rs` (`run_native_desktop`, `CurveBookNativeApp`) runs stock `eframe`/`egui 0.37` (`wgpu` + AccessKit) with `rfd` native file dialogs and `muda` macOS menus (`R15`).
 - **`apps/curvebook-cli`**: Headless batch CLI, format converter, analysis runner, and `mcp` subcommand host (backed by `curvebook-engine::services`).
-- **`apps/curvebook-web`**: Browser WebAssembly crate (`wasm32-unknown-unknown`, strict-CSP shell placeholder trimmed in `R15.5`; interactive browser delivery is parked under [`R11`](ROADMAP.md#r11-usable-browser-app)).
 - **`xtask`**: Workspace task runner (`curvebook-format`, `curvebook-platform`, `curvebook-testkit`, `flate2`, `image`, `semver`, `serde_json`, plus optional default-on `full-gates` workspace crates for registry/docs-site checks) enforcing formatting, clippy, tests, layer rules, asset attribution, clean-room checks, brand hygiene, telemetry/secrets/licence gates, design-token drift checks, generated-doc sync (`commands`, `schemas`, `ui-commands`, `docs-site`), and macOS `.app` / Windows MSIX bundling. Run `cargo xtask --help` for the full list.

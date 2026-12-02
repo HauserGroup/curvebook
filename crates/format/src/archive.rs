@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs::{OpenOptions, Permissions};
 use std::io::{BufWriter, Write};
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
@@ -351,39 +351,20 @@ pub fn open_archive_bytes_with_limits_and_warnings(
     open_archive_bytes_with_options(bytes, ArchiveOpenOptions::with_limits(limits))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn platform_write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FormatError> {
     curvebook_platform::fs::write_atomic(path, bytes)?;
     Ok(())
 }
 
-#[cfg(target_arch = "wasm32")]
-fn platform_write_atomic(_path: &Path, _bytes: &[u8]) -> Result<(), FormatError> {
-    Err(FormatError::Io(String::from("atomic file writes are not supported on wasm32")))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn platform_read_regular_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, FormatError> {
     Ok(curvebook_platform::fs::read_regular_file_bytes(path, max_bytes)?)
 }
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn platform_read_regular_file(_path: &Path, _max_bytes: usize) -> Result<Vec<u8>, FormatError> {
-    Err(FormatError::Io(String::from("filesystem reads are not supported on wasm32")))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn platform_sync_dir(dir: &Path) -> Result<(), FormatError> {
     curvebook_platform::fs::sync_dir(dir)?;
     Ok(())
 }
 
-#[cfg(target_arch = "wasm32")]
-fn platform_sync_dir(_dir: &Path) -> Result<(), FormatError> {
-    Ok(())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn stage_unpacked_entry_file(
     parent: &Path,
     target: &Path,
@@ -394,17 +375,6 @@ fn stage_unpacked_entry_file(
     let staged = curvebook_platform::fs::write_staged_sibling(parent, target, "stage", bytes, existing_perms)?;
     let stage_rel = stage_rel_for_entry(rel, staged.path())?;
     Ok((staged.into_path(), stage_rel))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn stage_unpacked_entry_file(
-    _parent: &Path,
-    _target: &Path,
-    _rel: &str,
-    _bytes: &[u8],
-    _existing_perms: Option<Permissions>,
-) -> Result<(PathBuf, String), FormatError> {
-    Err(FormatError::Io(String::from("unpacked directory staging is not supported on wasm32")))
 }
 
 pub(crate) fn clamp_peek_schema_version(raw: u64) -> u32 {
@@ -422,7 +392,6 @@ fn ensure_schema_version_supported(version: u32) -> Result<(), FormatError> {
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn inspect_archive_entries_not_newer<'a, I>(entries: I) -> Result<(), FormatError>
 where
     I: IntoIterator<Item = (&'a str, Option<&'a [u8]>)>,
@@ -448,36 +417,26 @@ where
 /// Inspect any existing `.curvebook` or `.cbtemplate` archive at `path` and refuse if its
 /// `schema_version` exceeds [`CURRENT_SCHEMA_VERSION`].
 pub fn ensure_existing_archive_not_newer(path: &Path) -> Result<(), FormatError> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let Some(bytes) = curvebook_platform::fs::read_regular_file_bytes_if_exists(path, MAX_ARCHIVE_FILE_BYTES)? else {
-            return Ok(());
-        };
-        if bytes.is_empty() {
-            return Ok(());
-        }
-        match ZipArchive::from_bytes_with_limits(&bytes, native_archive_zip_limits()) {
-            Ok(archive) => {
-                inspect_archive_entries_not_newer([(MANIFEST_PATH, archive.get(MANIFEST_PATH)), (DOCUMENT_PATH, archive.get(DOCUMENT_PATH))])
-            }
-            Err(zip_err) => {
-                if let Ok(peeked) = ZipArchive::peek_named_entries_bounded(&bytes, &[MANIFEST_PATH, DOCUMENT_PATH], MAX_ARCHIVE_ENTRY_BYTES) {
-                    for entry_path in [MANIFEST_PATH, DOCUMENT_PATH] {
-                        if let Some(entry_bytes) = peeked.get(entry_path)
-                            && let Some(version) = peek_json_schema_version(entry_bytes)
-                        {
-                            ensure_schema_version_supported(version)?;
-                        }
+    let Some(bytes) = curvebook_platform::fs::read_regular_file_bytes_if_exists(path, MAX_ARCHIVE_FILE_BYTES)? else {
+        return Ok(());
+    };
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    match ZipArchive::from_bytes_with_limits(&bytes, native_archive_zip_limits()) {
+        Ok(archive) => inspect_archive_entries_not_newer([(MANIFEST_PATH, archive.get(MANIFEST_PATH)), (DOCUMENT_PATH, archive.get(DOCUMENT_PATH))]),
+        Err(zip_err) => {
+            if let Ok(peeked) = ZipArchive::peek_named_entries_bounded(&bytes, &[MANIFEST_PATH, DOCUMENT_PATH], MAX_ARCHIVE_ENTRY_BYTES) {
+                for entry_path in [MANIFEST_PATH, DOCUMENT_PATH] {
+                    if let Some(entry_bytes) = peeked.get(entry_path)
+                        && let Some(version) = peek_json_schema_version(entry_bytes)
+                    {
+                        ensure_schema_version_supported(version)?;
                     }
                 }
-                Err(zip_err)
             }
+            Err(zip_err)
         }
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = path;
-        Ok(())
     }
 }
 
@@ -485,22 +444,14 @@ pub fn ensure_existing_archive_not_newer(path: &Path) -> Result<(), FormatError>
 /// recovery snapshots under `.curvebook.tx/`) and refuse if any `schema_version` exceeds
 /// [`CURRENT_SCHEMA_VERSION`].
 pub fn ensure_existing_unpacked_dir_not_newer(dir: &Path) -> Result<(), FormatError> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        match std::fs::metadata(dir) {
-            Ok(meta) if meta.is_dir() => {
-                let canon_root = std::fs::canonicalize(dir)?;
-                ensure_existing_unpacked_not_newer(&canon_root)
-            }
-            Ok(_) => Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(FormatError::Io(err.to_string())),
+    match std::fs::metadata(dir) {
+        Ok(meta) if meta.is_dir() => {
+            let canon_root = std::fs::canonicalize(dir)?;
+            ensure_existing_unpacked_not_newer(&canon_root)
         }
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = dir;
-        Ok(())
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(FormatError::Io(err.to_string())),
     }
 }
 
@@ -3418,7 +3369,7 @@ fn write_snapshot_dir(snap_dir: &Path, entries: &[(String, Vec<u8>)]) -> Result<
         }
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
-        #[cfg(all(unix, not(target_arch = "wasm32")))]
+        #[cfg(unix)]
         opts.mode(0o644);
         let mut file = opts.open(&target)?;
         file.write_all(bytes)?;
@@ -3713,7 +3664,6 @@ impl Drop for UnpackedStageGuard {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn stage_rel_for_entry(entry_rel: &str, stage_path: &Path) -> Result<String, FormatError> {
     let file_name = stage_path.file_name().and_then(|s| s.to_str()).ok_or_else(|| FormatError::UnsafePath { path: entry_rel.to_owned() })?;
     let stage_rel = match entry_rel.rsplit_once('/') {
@@ -5266,7 +5216,6 @@ fn strip_template_hooks_targeting(text: &mut String, target_id: &SheetId, defaul
 }
 
 #[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
 mod tests {
     use curvebook_doc::{CURRENT_SCHEMA_VERSION, ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, TableArchetype};
 

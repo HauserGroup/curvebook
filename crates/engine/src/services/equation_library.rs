@@ -9,19 +9,17 @@
 //! (`user_equations.json`) is crash-safe and never partially written.
 
 use std::fmt::Write as _;
-#[cfg(not(target_arch = "wasm32"))]
 use std::io::ErrorKind;
-#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[cfg(unix)]
 use std::io::Read as _;
-#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use curvebook_doc::ErrorCode;
 use curvebook_fit::{CompiledDslModel, EquationCategory, ParametricModel, get_builtin_model};
-#[cfg(all(not(target_arch = "wasm32"), not(unix)))]
+#[cfg(not(unix))]
 use curvebook_platform::fs::read_regular_file_bytes_if_exists;
-#[cfg(not(target_arch = "wasm32"))]
 use curvebook_platform::fs::write_atomic;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -229,7 +227,6 @@ impl UserEquationLibrary {
                 ErrorCode::PathEscape,
                 "external filesystem access to the user equation library is disabled by session path policy",
             )),
-            #[cfg(not(target_arch = "wasm32"))]
             ExternalPathPolicy::Workdir(guard) => {
                 reject_symlink_store_file(&candidate)?;
                 let raw = candidate
@@ -240,7 +237,6 @@ impl UserEquationLibrary {
                 Ok(resolved)
             }
             ExternalPathPolicy::Unconstrained => {
-                #[cfg(not(target_arch = "wasm32"))]
                 reject_symlink_store_file(&candidate)?;
                 Ok(candidate)
             }
@@ -252,7 +248,6 @@ impl UserEquationLibrary {
     /// # Errors
     /// Returns [`EngineError`] on path-policy/symlink violation, I/O error, oversized file,
     /// invalid JSON, or unsupported version.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn load_store(&self) -> Result<UserEquationStoreFile, EngineError> {
         let path = self.resolve_store_path()?;
         let Some(bytes) = read_store_bytes_no_symlink(&path)? else {
@@ -275,15 +270,7 @@ impl UserEquationLibrary {
         Ok(store)
     }
 
-    /// Load store stub on `wasm32` targets without host filesystem access.
-    #[cfg(target_arch = "wasm32")]
-    pub fn load_store(&self) -> Result<UserEquationStoreFile, EngineError> {
-        let _ = self.resolve_store_path()?;
-        Ok(UserEquationStoreFile::default())
-    }
-
     /// Persist `store` atomically to `user_equations.json`.
-    #[cfg(not(target_arch = "wasm32"))]
     fn persist_store(&self, store: &mut UserEquationStoreFile) -> Result<(), EngineError> {
         store.schema_version = USER_EQUATION_LIBRARY_SCHEMA_VERSION;
         store.equations.sort_by(|a, b| a.id.cmp(&b.id));
@@ -307,12 +294,6 @@ impl UserEquationLibrary {
         let path = self.resolve_store_path()?;
         write_atomic(&path, &bytes)?;
         Ok(())
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    fn persist_store(&self, _store: &mut UserEquationStoreFile) -> Result<(), EngineError> {
-        let _ = self.resolve_store_path()?;
-        Err(EngineError::with_code(ErrorCode::UnsupportedFormat, "host user equation library persistence is unsupported on wasm32"))
     }
 
     /// List all saved user equations in deterministic `id` order.
@@ -464,7 +445,6 @@ impl UserEquationLibrary {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn reject_symlink_store_file(path: &Path) -> Result<(), EngineError> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => {
@@ -477,7 +457,7 @@ fn reject_symlink_store_file(path: &Path) -> Result<(), EngineError> {
     }
 }
 
-#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[cfg(unix)]
 const fn unix_store_open_flags() -> i32 {
     unix_store_open_flags_for(std::env::consts::OS, std::env::consts::ARCH)
 }
@@ -492,7 +472,7 @@ const fn unix_store_open_flags() -> i32 {
 ///   `O_NONBLOCK` (`0x0080`) | `O_NOFOLLOW` (`0x0002_0000`).
 /// - Linux `sparc` / `sparc64`:
 ///   `O_NONBLOCK` (`0x4000`) | `O_NOFOLLOW` (`0x0002_0000`).
-#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[cfg(unix)]
 const fn unix_store_open_flags_for(target_os: &str, target_arch: &str) -> i32 {
     match target_os.as_bytes() {
         b"macos" | b"ios" | b"freebsd" | b"openbsd" | b"netbsd" | b"dragonfly" => 0x0004 | 0x0100,
@@ -507,7 +487,7 @@ const fn unix_store_open_flags_for(target_os: &str, target_arch: &str) -> i32 {
     }
 }
 
-#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[cfg(unix)]
 fn is_unix_eloop(err: &std::io::Error) -> bool {
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
     {
@@ -533,7 +513,7 @@ fn is_unix_eloop(err: &std::io::Error) -> bool {
     }
 }
 
-#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[cfg(unix)]
 fn read_store_bytes_no_symlink(path: &Path) -> Result<Option<Vec<u8>>, EngineError> {
     reject_symlink_store_file(path)?;
     let mut opts = std::fs::OpenOptions::new();
@@ -583,7 +563,7 @@ fn read_store_bytes_no_symlink(path: &Path) -> Result<Option<Vec<u8>>, EngineErr
     Ok(Some(bytes))
 }
 
-#[cfg(all(not(target_arch = "wasm32"), not(unix)))]
+#[cfg(not(unix))]
 fn read_store_bytes_no_symlink(path: &Path) -> Result<Option<Vec<u8>>, EngineError> {
     reject_symlink_store_file(path)?;
     Ok(read_regular_file_bytes_if_exists(path, MAX_USER_EQUATION_LIBRARY_BYTES)?)
@@ -1182,7 +1162,6 @@ Ratio = \\
         assert_eq!(validated.relational_constraints_count, 1);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn save_rejects_oversized_fields_and_4mib_store_overflow_without_bricking_existing_store() {
         let dir = std::env::temp_dir().join(format!("curvebook-eqlib-de6-{}", std::process::id()));
@@ -1252,7 +1231,7 @@ Ratio = \\
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(all(not(target_arch = "wasm32"), unix))]
+    #[cfg(unix)]
     #[test]
     fn symlinked_store_file_is_rejected_for_read_and_write() {
         use std::os::unix::fs::symlink;
@@ -1311,7 +1290,7 @@ Ratio = \\
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[cfg(all(not(target_arch = "wasm32"), unix))]
+    #[cfg(unix)]
     #[test]
     fn unix_store_open_flags_pin_platform_nonblock_and_nofollow_constants() {
         assert_eq!(unix_store_open_flags(), unix_store_open_flags_for(std::env::consts::OS, std::env::consts::ARCH));
@@ -1343,7 +1322,7 @@ Ratio = \\
         }
     }
 
-    #[cfg(all(not(target_arch = "wasm32"), unix))]
+    #[cfg(unix)]
     #[test]
     fn read_store_bytes_no_symlink_enforces_o_nofollow_directly() {
         use std::os::unix::fs::symlink;

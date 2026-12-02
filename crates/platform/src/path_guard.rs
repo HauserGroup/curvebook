@@ -1,16 +1,11 @@
 //! `--workdir` canonical path containment and recursive JSON command parameter sanitization.
 
-#[cfg(not(target_arch = "wasm32"))]
 use std::ffi::OsString;
-#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
-#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Component, Path, PathBuf};
 
-#[cfg(not(target_arch = "wasm32"))]
 use serde_json::Value;
 
-#[cfg(not(target_arch = "wasm32"))]
 use crate::PlatformError;
 
 /// JSON parameter keys interpreted as filesystem paths inside engine commands.
@@ -57,13 +52,11 @@ pub const PATH_PARAM_KEYS: &[&str] = &[
 ];
 
 /// Canonicalized `--workdir` guard rejecting parent traversal (`..`), outside paths, and symlink escapes.
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkdirGuard {
     canonical_root: PathBuf,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl WorkdirGuard {
     /// Validate and canonicalize `workdir`.
     ///
@@ -128,7 +121,6 @@ impl WorkdirGuard {
 /// # Errors
 /// Returns [`PlatformError::Io`] if `path` cannot be inspected, or [`PlatformError::InvalidPath`]
 /// if `path` refers to a directory, FIFO, socket, or device node rather than a regular file.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn ensure_regular_file(path: &Path) -> Result<(), PlatformError> {
     let meta =
         fs::metadata(path).map_err(|err| PlatformError::Io { context: format!("inspect file `{}`", path.display()), message: err.to_string() })?;
@@ -139,7 +131,6 @@ pub fn ensure_regular_file(path: &Path) -> Result<(), PlatformError> {
 }
 
 /// Strategy for resolving file paths in headless scripts, manifests, and guarded host adapters.
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PathResolver {
     /// Strict containment inside `--workdir`.
@@ -148,7 +139,6 @@ pub enum PathResolver {
     Unconstrained { base_dir: PathBuf },
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl PathResolver {
     /// Resolve a filesystem path string according to the active containment policy.
     ///
@@ -194,7 +184,6 @@ impl PathResolver {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn validate_raw_path(raw_path: &str) -> Result<(), PlatformError> {
     if raw_path.trim().is_empty() {
         return Err(PlatformError::InvalidPath { reason: String::from("empty path is not permitted") });
@@ -205,12 +194,10 @@ fn validate_raw_path(raw_path: &str) -> Result<(), PlatformError> {
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn is_path_key(key: &str) -> bool {
     PATH_PARAM_KEYS.contains(&key)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn sanitize_path_value(resolver: &PathResolver, key: &str, val: &mut Value) -> Result<(), PlatformError> {
     match val {
         Value::String(raw) => {
@@ -223,7 +210,6 @@ fn sanitize_path_value(resolver: &PathResolver, key: &str, val: &mut Value) -> R
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn reject_parent_components(path: &Path, raw: &str, canonical_root: &Path) -> Result<(), PlatformError> {
     for comp in path.components() {
         if matches!(comp, Component::ParentDir) {
@@ -235,7 +221,6 @@ fn reject_parent_components(path: &Path, raw: &str, canonical_root: &Path) -> Re
 
 /// Canonicalize the deepest existing ancestor of `joined` (rejecting broken symlink escapes too),
 /// then append the normalized non-existing suffix.
-#[cfg(not(target_arch = "wasm32"))]
 fn resolve_preserving_nonexistent_tail(joined: &Path, raw: &str, canonical_root: &Path) -> Result<PathBuf, PlatformError> {
     let mut existing = joined.to_path_buf();
     let mut tail_parts: Vec<OsString> = Vec::new();
@@ -270,7 +255,6 @@ fn resolve_preserving_nonexistent_tail(joined: &Path, raw: &str, canonical_root:
 }
 
 #[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
 mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};

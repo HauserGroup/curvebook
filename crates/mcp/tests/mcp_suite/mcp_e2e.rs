@@ -507,7 +507,6 @@ fn newline_transport_supports_layout_rendering_and_multipage_pdf() {
     assert!(pdf_bytes.starts_with(b"%PDF-"));
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn live_control_port_attach_dispatches_ui_and_engine_and_atomic_undo() {
     use std::io::ErrorKind;
@@ -820,7 +819,6 @@ fn rv18_notifications_cancelled_and_registry_abort_commands_batches_and_imports(
     assert_eq!(replies[2]["result"]["isError"], json!(false));
 
     // 2. Live concurrent thread cancelling an in-flight `command_batch` mid-execution via `CancellationRegistry`.
-    #[cfg(not(target_arch = "wasm32"))]
     {
         let reg_holder: Arc<std::sync::OnceLock<curvebook_mcp::CancellationRegistry>> = Arc::new(std::sync::OnceLock::new());
         let reg_in_hook = Arc::clone(&reg_holder);

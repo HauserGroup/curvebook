@@ -440,7 +440,6 @@ fn crash_recovery_journal_torn_tail_replay_into_session() {
     assert!(finalized.lock_lease().is_none() && finalized.journal_bytes().is_empty());
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn native_directory_journal_torn_tail_replay_into_session() {
     use std::fs::OpenOptions;

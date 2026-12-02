@@ -42,9 +42,6 @@ fn push_hit(hits: &mut Vec<CleanroomHit>, path: impl Into<String>, line: usize, 
 pub fn run(root: &Path) -> Result<(), String> {
     let files = crate::repo_files(root)?;
     let mut hits = scan(root, &files);
-    if root.join("packaging/web").exists() {
-        hits.extend(scan_dist_artefacts(&root.join("packaging/web"))?);
-    }
     let dist_counts = if root.join("dist").exists() {
         let (f, e, h) = scan_dist_artefacts_with_stats(&root.join("dist"))?;
         hits.extend(h);
@@ -90,6 +87,7 @@ pub(crate) fn scan_compliance_bytes(display_path: &str, bytes: &[u8]) -> Vec<Cle
     hits
 }
 
+#[cfg(any(test, feature = "docs-site"))]
 pub fn scan_dist_artefacts(dist_dir: &Path) -> Result<Vec<CleanroomHit>, String> {
     Ok(scan_dist_artefacts_with_stats(dist_dir)?.2)
 }

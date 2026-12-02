@@ -747,7 +747,6 @@ fn index_columns(doc: &ProjectDocument, query: &str, out: &mut Vec<UnifiedSearch
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn index_commands(app: &UiApp, query: &str, out: &mut Vec<UnifiedSearchItem>) {
     let rows = crate::egui_shell::command_palette::filter_palette_commands(app, query, 512);
     for row in rows {
@@ -764,34 +763,6 @@ fn index_commands(app: &UiApp, query: &str, out: &mut Vec<UnifiedSearchItem>) {
             score,
             action: UnifiedSearchAction::RunCommand { command_id: row.command_id, is_ui_command: row.is_ui_command },
             completion_text: row.label,
-        });
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn index_commands(app: &UiApp, query: &str, out: &mut Vec<UnifiedSearchItem>) {
-    let mut palette = app.canvas_dialogs.command_palette.clone();
-    palette.query = query.to_owned();
-    palette.sync_shortcuts(&app.shortcuts);
-    for entry in palette.matches_with_shortcuts(Some(app.session()), &app.shortcuts) {
-        if matches!(entry.id, "ui.event.dispatch" | "ui.screenshot" | "ui.result.applyRemediation") {
-            continue;
-        }
-        let label = entry.localized_label(&app.locale).to_owned();
-        let subtitle = format_command_subtitle(entry.menu_path, entry.summary);
-        let (score, match_spans) = score_command_item(query, &label, entry.id, entry.menu_path, entry.summary, &entry.shortcut);
-        let is_ui_command = matches!(entry.origin, crate::dialogs_canvas::CommandOrigin::Ui);
-        out.push(UnifiedSearchItem {
-            kind: UnifiedSearchKind::Command,
-            title: label.clone(),
-            subtitle,
-            category_badge: String::from("Command"),
-            shortcut: entry.shortcut,
-            match_spans,
-            enabled: entry.enabled,
-            score,
-            action: UnifiedSearchAction::RunCommand { command_id: entry.id.to_owned(), is_ui_command },
-            completion_text: label,
         });
     }
 }

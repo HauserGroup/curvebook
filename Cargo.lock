@@ -1039,15 +1039,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "curvebook-web"
-version = "0.1.0-beta.1"
-dependencies = [
- "js-sys",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
 name = "dispatch"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

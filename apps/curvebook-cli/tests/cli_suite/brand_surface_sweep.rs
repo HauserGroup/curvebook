@@ -1195,9 +1195,6 @@ fn r021_mcp_packaging_and_command_artefacts_strictly_clean() -> Result<(), Strin
         "packaging/linux/org.curvebook.CurveBook.desktop",
         "packaging/linux/org.curvebook.CurveBook.mime.xml",
         "packaging/windows/curvebook.wxs",
-        "packaging/web/_headers",
-        "packaging/web/.htaccess",
-        "packaging/web/README.md",
     ] {
         let raw = fs::read_to_string(root.join(pkg_rel)).map_err(|e| format!("read {pkg_rel}: {e}"))?;
         let waiver = join(&["br", "and-ok"]);

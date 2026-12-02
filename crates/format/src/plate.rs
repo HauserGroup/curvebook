@@ -189,19 +189,11 @@ pub fn serialize_cbplate_json(file: &PlateMapFile, pretty: bool) -> Result<Strin
 }
 
 /// Load, migrate, and validate a `.cbplate` file from disk.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn load_cbplate_file(path: &Path) -> Result<PlateMapFile, FormatError> {
     let raw = curvebook_platform::fs::read_regular_file_utf8(path, MAX_PLATE_MAP_FILE_BYTES)?;
     parse_cbplate_json(&raw)
 }
 
-/// Host filesystem `.cbplate` loading is unsupported on `wasm32`.
-#[cfg(target_arch = "wasm32")]
-pub fn load_cbplate_file(_path: &Path) -> Result<PlateMapFile, FormatError> {
-    Err(FormatError::Io(String::from("plate layout file I/O is not supported on wasm32")))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn ensure_existing_cbplate_not_newer(path: &Path) -> Result<(), FormatError> {
     let Some(bytes) = curvebook_platform::fs::read_regular_file_bytes_if_exists(path, MAX_PLATE_MAP_FILE_BYTES)? else {
         return Ok(());
@@ -224,7 +216,6 @@ fn ensure_existing_cbplate_not_newer(path: &Path) -> Result<(), FormatError> {
 /// Refuses to save an unsupported future [`PlateMapFile`] or overwrite an existing file whose
 /// `format_version` exceeds [`CURRENT_PLATE_MAP_VERSION`], returning
 /// [`FormatError::UnsupportedSchemaVersion`].
-#[cfg(not(target_arch = "wasm32"))]
 pub fn save_cbplate_file(path: &Path, file: &PlateMapFile, pretty: bool) -> Result<(), FormatError> {
     if file.format_version > CURRENT_PLATE_MAP_VERSION {
         return Err(FormatError::UnsupportedSchemaVersion { version: file.format_version, max_supported: CURRENT_PLATE_MAP_VERSION });
@@ -242,10 +233,4 @@ pub fn save_cbplate_file(path: &Path, file: &PlateMapFile, pretty: bool) -> Resu
     }
     curvebook_platform::fs::write_atomic(path, json.as_bytes())?;
     Ok(())
-}
-
-/// Host filesystem `.cbplate` saving is unsupported on `wasm32`.
-#[cfg(target_arch = "wasm32")]
-pub fn save_cbplate_file(_path: &Path, _file: &PlateMapFile, _pretty: bool) -> Result<(), FormatError> {
-    Err(FormatError::Io(String::from("plate layout file I/O is not supported on wasm32")))
 }

@@ -1,56 +1,42 @@
 //! Filesystem safety primitives: crash-safe atomic writes and bounded regular-file reads.
 
-#[cfg(not(target_arch = "wasm32"))]
 use std::fs::{File, Metadata, OpenOptions, Permissions};
-#[cfg(not(target_arch = "wasm32"))]
 use std::io::{ErrorKind, Read, Write};
-#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt as _;
-#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, SystemTime};
 
-#[cfg(not(target_arch = "wasm32"))]
 use crate::PlatformError;
 
-#[cfg(not(target_arch = "wasm32"))]
 static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_TEMP_CREATE_ATTEMPTS: usize = 32;
 
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_SYMLINK_HOPS: usize = 40;
 
 /// Default minimum age (5 minutes) before an orphaned `.{stem}.tmp.{pid}.{seq}` sibling file
 /// from a dead/other process is removed by automatic atomic-save cleanup.
-#[cfg(not(target_arch = "wasm32"))]
 pub const DEFAULT_STALE_TEMP_MAX_AGE: Duration = Duration::from_secs(300);
 
 /// Hard age limit for orphaned staging files: past this age a `.tmp.` sibling is removed even when
 /// its recorded PID looks alive, because after a reboot the PID is often reused by an unrelated
 /// long-lived process (so a liveness probe would keep the orphan forever).
-#[cfg(not(target_arch = "wasm32"))]
 pub const STALE_TEMP_HARD_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_AUTO_SWEEP_DIR_ENTRIES: usize = 1024;
 
 /// Guard owning a freshly written, `sync_all`-ed sibling staging file.
 ///
 /// Dropping a [`StagedSibling`] removes the staged file unless the caller either commits it via
 /// [`Self::persist_to`] or explicitly takes ownership of its path via [`Self::into_path`].
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 pub struct StagedSibling {
     path: PathBuf,
     armed: bool,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl StagedSibling {
     /// Borrow the filesystem path of the staged sibling file.
     #[must_use]
@@ -80,7 +66,6 @@ impl StagedSibling {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Drop for StagedSibling {
     fn drop(&mut self) {
         if self.armed && !self.path.as_os_str().is_empty() {
@@ -104,7 +89,6 @@ impl Drop for StagedSibling {
 /// # Errors
 /// Returns [`PlatformError::Io`] if unique sibling creation is exhausted or if writing, restoring
 /// permissions, or syncing fails.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn write_staged_sibling(
     parent: &Path,
     target: &Path,
@@ -132,7 +116,6 @@ pub fn write_staged_sibling(
 /// # Errors
 /// Returns [`PlatformError::InvalidPath`] if `path` has no target file name, or
 /// [`PlatformError::Io`] if creating, writing, syncing, or renaming the temp file fails.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), PlatformError> {
     write_atomic_with_hook(path, bytes, |_| Ok(()))
 }
@@ -146,7 +129,6 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), PlatformError> {
 /// # Errors
 /// Returns [`PlatformError::InvalidPath`] if `path` has no target file name, or
 /// [`PlatformError::Io`] if any I/O operation or `before_rename` fails.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn write_atomic_with_hook<F>(path: &Path, bytes: &[u8], before_rename: F) -> Result<(), PlatformError>
 where
     F: FnOnce(&Path) -> Result<(), std::io::Error>,
@@ -167,7 +149,6 @@ where
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn resolve_atomic_target(path: &Path) -> Result<(PathBuf, Option<Permissions>), PlatformError> {
     let lmeta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
@@ -183,7 +164,6 @@ fn resolve_atomic_target(path: &Path) -> Result<(PathBuf, Option<Permissions>), 
     resolve_symlink_target(path)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn resolve_symlink_target(path: &Path) -> Result<(PathBuf, Option<Permissions>), PlatformError> {
     match std::fs::metadata(path) {
         Ok(meta) => {
@@ -221,7 +201,6 @@ fn resolve_symlink_target(path: &Path) -> Result<(PathBuf, Option<Permissions>),
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn validate_target_path(path: &Path) -> Result<&Path, PlatformError> {
     if path.as_os_str().is_empty() {
         return Err(PlatformError::InvalidPath { reason: String::from("target path must not be empty") });
@@ -232,7 +211,6 @@ fn validate_target_path(path: &Path) -> Result<&Path, PlatformError> {
     Ok(resolve_parent_dir(path))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn sanitize_sibling_stem(target: &Path) -> String {
     let sanitized: String = target
         .file_name()
@@ -243,7 +221,6 @@ fn sanitize_sibling_stem(target: &Path) -> String {
     if sanitized.is_empty() { String::from("file") } else { sanitized }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn resolve_parent_dir(path: &Path) -> &Path {
     match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
@@ -251,7 +228,6 @@ fn resolve_parent_dir(path: &Path) -> &Path {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn create_unique_sibling_temp(parent: &Path, stem: &str, tag: &str, restrict_mode: bool) -> Result<(File, PathBuf), PlatformError> {
     let pid = std::process::id();
     for _ in 0..MAX_TEMP_CREATE_ATTEMPTS {
@@ -297,7 +273,6 @@ fn create_unique_sibling_temp(parent: &Path, stem: &str, tag: &str, restrict_mod
 /// # Errors
 /// Returns [`PlatformError::InvalidPath`] if `dir` is empty or not a directory, or
 /// [`PlatformError::Io`] if reading `dir` fails.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn sweep_stale_temp_files(dir: &Path, max_age: Duration) -> Result<usize, PlatformError> {
     if dir.as_os_str().is_empty() {
         return Err(PlatformError::InvalidPath { reason: String::from("directory path must not be empty") });
@@ -309,7 +284,6 @@ pub fn sweep_stale_temp_files(dir: &Path, max_age: Duration) -> Result<usize, Pl
     sweep_stale_temp_files_inner(dir, None, max_age, usize::MAX)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn parse_sibling_temp_name(file_name: &str) -> Option<(&str, &str, u32, u64)> {
     let rest = file_name.strip_prefix('.')?;
     let (before_seq, seq_str) = rest.rsplit_once('.')?;
@@ -326,7 +300,7 @@ fn parse_sibling_temp_name(file_name: &str) -> Option<(&str, &str, u32, u64)> {
     Some((stem, tag, pid, seq))
 }
 
-#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[cfg(unix)]
 fn is_pid_alive(pid: u32) -> Option<bool> {
     if pid == std::process::id() {
         return Some(true);
@@ -368,18 +342,16 @@ fn is_pid_alive(pid: u32) -> Option<bool> {
     None
 }
 
-#[cfg(all(not(target_arch = "wasm32"), not(unix)))]
+#[cfg(not(unix))]
 fn is_pid_alive(pid: u32) -> Option<bool> {
     if pid == std::process::id() { Some(true) } else { None }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn sweep_stale_temp_files_inner(dir: &Path, stem_filter: Option<&str>, max_age: Duration, max_entries: usize) -> Result<usize, PlatformError> {
     sweep_stale_temp_files_with(dir, stem_filter, max_age, max_entries, &is_pid_alive)
 }
 
 /// Sweep implementation with an injectable PID-liveness probe (test seam).
-#[cfg(not(target_arch = "wasm32"))]
 fn sweep_stale_temp_files_with(
     dir: &Path,
     stem_filter: Option<&str>,
@@ -451,7 +423,6 @@ fn sweep_stale_temp_files_with(
 /// Returns [`PlatformError::InvalidPath`] when `path` is empty or does not refer to a regular
 /// file, [`PlatformError::FileTooLarge`] when the file size exceeds `max_bytes`, or
 /// [`PlatformError::Io`] on OS inspection, open, or read failure.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read_regular_file_bytes(path: &Path, max_bytes: usize) -> Result<Vec<u8>, PlatformError> {
     let Some(bytes) = read_regular_file_inner(path, max_bytes, false)? else {
         return Err(PlatformError::Io { context: format!("inspect file `{}`", path.display()), message: String::from("file not found") });
@@ -470,7 +441,6 @@ pub fn read_regular_file_bytes(path: &Path, max_bytes: usize) -> Result<Vec<u8>,
 /// Returns [`PlatformError::InvalidPath`] when `path` is empty or non-regular,
 /// [`PlatformError::FileTooLarge`] when size exceeds `max_bytes`, or [`PlatformError::Io`] on
 /// non-`NotFound` OS failures.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read_regular_file_bytes_if_exists(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, PlatformError> {
     read_regular_file_inner(path, max_bytes, true)
 }
@@ -480,7 +450,6 @@ pub fn read_regular_file_bytes_if_exists(path: &Path, max_bytes: usize) -> Resul
 /// # Errors
 /// Returns the same errors as [`read_regular_file_bytes`], or [`PlatformError::Io`] if the file
 /// content is not valid UTF-8.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read_regular_file_utf8(path: &Path, max_bytes: usize) -> Result<String, PlatformError> {
     let bytes = read_regular_file_bytes(path, max_bytes)?;
     String::from_utf8(bytes).map_err(|err| PlatformError::Io { context: format!("decode UTF-8 file `{}`", path.display()), message: err.to_string() })
@@ -488,7 +457,7 @@ pub fn read_regular_file_utf8(path: &Path, max_bytes: usize) -> Result<String, P
 
 /// Target-exact `O_NONBLOCK` flag for safe `OpenOptionsExt::custom_flags` without `unsafe` or
 /// extra crate dependencies.
-#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[cfg(unix)]
 const fn unix_o_nonblock() -> Option<i32> {
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
     {
@@ -552,7 +521,6 @@ const fn unix_o_nonblock() -> Option<i32> {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn open_nonblocking_regular_file(path: &Path, max_bytes: usize, allow_missing: bool) -> Result<Option<(File, Metadata)>, PlatformError> {
     let mut opts = OpenOptions::new();
     opts.read(true);
@@ -570,7 +538,6 @@ fn open_nonblocking_regular_file(path: &Path, max_bytes: usize, allow_missing: b
     Ok(Some((file, fd_meta)))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn read_regular_file_inner(path: &Path, max_bytes: usize, allow_missing: bool) -> Result<Option<Vec<u8>>, PlatformError> {
     if path.as_os_str().is_empty() {
         return Err(PlatformError::InvalidPath { reason: String::from("file path must not be empty") });
@@ -596,7 +563,6 @@ fn read_regular_file_inner(path: &Path, max_bytes: usize, allow_missing: bool) -
     Ok(Some(bytes))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn validate_regular_file_meta(path: &Path, meta: &Metadata, max_bytes: usize) -> Result<(), PlatformError> {
     if !meta.file_type().is_file() {
         return Err(PlatformError::InvalidPath { reason: format!("path `{}` must be a regular file", path.display()) });
@@ -618,7 +584,6 @@ fn validate_regular_file_meta(path: &Path, meta: &Metadata, max_bytes: usize) ->
 ///
 /// # Errors
 /// Returns [`PlatformError::Io`] if opening or syncing `dir` fails with a non-ignorable OS error.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn sync_dir(dir: &Path) -> Result<(), PlatformError> {
     let handle = match File::open(dir) {
         Ok(file) => file,
@@ -628,7 +593,6 @@ pub fn sync_dir(dir: &Path) -> Result<(), PlatformError> {
     check_dir_sync_result(dir, handle.sync_all())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn check_dir_sync_result(dir: &Path, result: std::io::Result<()>) -> Result<(), PlatformError> {
     match result {
         Ok(()) => Ok(()),
@@ -637,7 +601,6 @@ fn check_dir_sync_result(dir: &Path, result: std::io::Result<()>) -> Result<(), 
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn is_ignorable_dir_sync_error(err: &std::io::Error) -> bool {
     if matches!(err.kind(), ErrorKind::InvalidInput | ErrorKind::Unsupported | ErrorKind::PermissionDenied | ErrorKind::IsADirectory) {
         return true;
@@ -653,7 +616,6 @@ fn is_ignorable_dir_sync_error(err: &std::io::Error) -> bool {
     false
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn io_err(context: &str, err: &std::io::Error) -> PlatformError {
     PlatformError::Io { context: context.to_owned(), message: err.to_string() }
 }
@@ -664,7 +626,6 @@ fn io_err(context: &str, err: &std::io::Error) -> PlatformError {
 /// # Errors
 /// Returns [`PlatformError::InvalidPath`] when `path` is empty, a symlink, or not a directory, or
 /// [`PlatformError::Io`] if metadata inspection or recursive removal fails.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn remove_dir_all_if_not_symlink(path: &Path) -> Result<(), PlatformError> {
     if path.as_os_str().is_empty() {
         return Err(PlatformError::InvalidPath { reason: String::from("directory path must not be empty") });
@@ -677,7 +638,6 @@ pub fn remove_dir_all_if_not_symlink(path: &Path) -> Result<(), PlatformError> {
 }
 
 #[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
 mod tests {
     use std::io::Error;
     use std::path::{Path, PathBuf};
@@ -1023,7 +983,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn audit_sweep_deletes_only_when_pid_proven_dead_and_hard_age_overrides() {
         use std::time::Duration;

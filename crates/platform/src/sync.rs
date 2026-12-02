@@ -5,14 +5,10 @@
 //! than raw `std::sync` primitives so re-entrant lock bugs, AB/BA cycles, and wedged holders
 //! surface as typed [`LockError`] values instead of hanging or panicking.
 //!
-//! - **Native targets (`not(target_arch = "wasm32")`):** Tracks per-thread active holders and wait
-//!   edges in an internal lock graph, wakes waiters via `Condvar::wait_timeout`, reports
-//!   non-long-job holders that keep waiters past `warn_limit`, and returns [`LockError::TimedOut`]
-//!   at `wait_timeout` unless an active holder used [`Mutex::lock_long_job`],
-//!   [`RwLock::read_long_job`], or [`RwLock::write_long_job`].
-//! - **`wasm32-unknown-unknown`:** Maintains single-threaded held-lock checks without
-//!   `Instant::now()` or background threads, returning [`LockError::WouldDeadlock`] on incompatible
-//!   re-entry and [`LockError::Poisoned`] on poisoned state.
+//! Tracks per-thread active holders and wait edges in an internal lock graph, wakes waiters via
+//! `Condvar::wait_timeout`, reports non-long-job holders that keep waiters past `warn_limit`, and
+//! returns [`LockError::TimedOut`] at `wait_timeout` unless an active holder used
+//! [`Mutex::lock_long_job`], [`RwLock::read_long_job`], or [`RwLock::write_long_job`].
 
 use std::fmt;
 use std::ops::{Deref, DerefMut};
@@ -220,10 +216,8 @@ struct SyncCore {
     limits: LockLimits,
     contention_reports: AtomicU64,
     on_contention: Option<ContentionCallback>,
-    #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::disallowed_types)]
     wait_mu: std::sync::Mutex<u64>,
-    #[cfg(not(target_arch = "wasm32"))]
     wait_cv: std::sync::Condvar,
 }
 
@@ -236,23 +230,19 @@ impl SyncCore {
             limits,
             contention_reports: AtomicU64::new(0),
             on_contention: None,
-            #[cfg(not(target_arch = "wasm32"))]
             wait_mu: {
                 #[allow(clippy::disallowed_types)]
                 std::sync::Mutex::new(0)
             },
-            #[cfg(not(target_arch = "wasm32"))]
             wait_cv: std::sync::Condvar::new(),
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn wait_seq(&self) -> u64 {
         let guard = self.wait_mu.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         *guard
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn bump_seq_and_notify_all(&self) {
         let mut guard = self.wait_mu.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         *guard = guard.wrapping_add(1);
@@ -260,7 +250,6 @@ impl SyncCore {
         self.wait_cv.notify_all();
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn wait_for_seq_change(&self, observed_seq: u64, timeout: Duration) {
         let mut guard = self.wait_mu.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if *guard != observed_seq {
@@ -271,7 +260,6 @@ impl SyncCore {
         let _ = *guard;
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn emit_contention_report(&self, waited: Duration, waiter_thread: &str, holder_threads: Vec<String>) {
         self.contention_reports.fetch_add(1, Ordering::Relaxed);
         TOTAL_CONTENTION_REPORTS.fetch_add(1, Ordering::Relaxed);
@@ -291,7 +279,6 @@ impl SyncCore {
 
     fn release_hold(&self, is_long_job: bool) {
         platform_impl::release_hold(self.slot.id, is_long_job);
-        #[cfg(not(target_arch = "wasm32"))]
         self.bump_seq_and_notify_all();
     }
 }
@@ -869,12 +856,10 @@ impl<T: ?Sized + fmt::Display> fmt::Display for RwLockWriteGuard<'_, T> {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn duration_to_ms_u64(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 mod platform_impl {
     use std::collections::{HashMap, HashSet, VecDeque};
     use std::sync::OnceLock;
@@ -1341,83 +1326,7 @@ mod platform_impl {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-mod platform_impl {
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-
-    use super::{AcquireOptions, LockError, LockId, LockMode, RawTryResult, SyncCore, TryLockError};
-
-    #[derive(Debug, Clone, Copy)]
-    struct WasmHold {
-        mode: LockMode,
-        count: usize,
-    }
-
-    thread_local! {
-        static WASM_HOLDS: RefCell<HashMap<LockId, WasmHold>> = RefCell::new(HashMap::new());
-    }
-
-    pub(super) fn remove_lock(lock_id: LockId) {
-        WASM_HOLDS.with(|cell| {
-            let _ = cell.borrow_mut().remove(&lock_id);
-        });
-    }
-
-    pub(super) fn release_hold(lock_id: LockId, _is_long_job: bool) {
-        WASM_HOLDS.with(|cell| {
-            let mut map = cell.borrow_mut();
-            if let Some(hold) = map.get_mut(&lock_id) {
-                hold.count = hold.count.saturating_sub(1);
-                if hold.count == 0 {
-                    let _ = map.remove(&lock_id);
-                }
-            }
-        });
-    }
-
-    pub(super) fn try_acquire<G>(core: &SyncCore, opts: AcquireOptions, mut try_raw: impl FnMut() -> RawTryResult<G>) -> Result<G, TryLockError> {
-        let conflict = WASM_HOLDS.with(|cell| {
-            let map = cell.borrow();
-            let hold = map.get(&core.slot.id)?;
-            let incompatible = matches!((hold.mode, opts.mode), (LockMode::Exclusive, _) | (LockMode::Shared, LockMode::Exclusive));
-            if incompatible { Some(hold.mode) } else { None }
-        });
-        if let Some(held_mode) = conflict {
-            let detail = format!("wasm32 thread already holds `{}` ({}) and requested {}", core.name, held_mode.as_str(), opts.mode.as_str());
-            return Err(TryLockError::WouldDeadlock { lock_name: core.name.clone(), cycle: vec![detail] });
-        }
-        match try_raw() {
-            RawTryResult::Acquired(guard) => {
-                WASM_HOLDS.with(|cell| {
-                    let mut map = cell.borrow_mut();
-                    let entry = map.entry(core.slot.id).or_insert(WasmHold { mode: opts.mode, count: 0 });
-                    if opts.mode == LockMode::Exclusive {
-                        entry.mode = LockMode::Exclusive;
-                    }
-                    entry.count += 1;
-                });
-                Ok(guard)
-            }
-            RawTryResult::WouldBlock => Err(TryLockError::WouldBlock),
-            RawTryResult::Poisoned => Err(TryLockError::Poisoned { lock_name: core.name.clone() }),
-        }
-    }
-
-    pub(super) fn acquire<G>(core: &SyncCore, opts: AcquireOptions, try_raw: impl FnMut() -> RawTryResult<G>) -> Result<G, LockError> {
-        try_acquire(core, opts, try_raw).map_err(|err| match err {
-            TryLockError::WouldBlock => LockError::WouldDeadlock {
-                lock_name: core.name.clone(),
-                cycle: vec![format!("wasm32 single-threaded lock `{}` cannot wait on blocked state", core.name)],
-            },
-            TryLockError::WouldDeadlock { lock_name, cycle } => LockError::WouldDeadlock { lock_name, cycle },
-            TryLockError::Poisoned { lock_name } => LockError::Poisoned { lock_name },
-        })
-    }
-}
-
 #[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier, mpsc};

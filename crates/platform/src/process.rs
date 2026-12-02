@@ -1,33 +1,23 @@
 //! Bounded child-process runner with concurrent stream draining, stdin pipe closing,
 //! wall-clock and idle timeouts, output byte caps, and guaranteed drop-kill cleanup.
 
-#[cfg(not(target_arch = "wasm32"))]
 use std::ffi::OsString;
-#[cfg(not(target_arch = "wasm32"))]
 use std::io::{ErrorKind, Read, Write};
-#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
-#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[cfg(unix)]
 use std::os::unix::process::CommandExt as _;
-#[cfg(all(not(target_arch = "wasm32"), windows))]
+#[cfg(windows)]
 use std::os::windows::process::CommandExt as _;
-#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
-#[cfg(not(target_arch = "wasm32"))]
 use std::process::{Child, Command, ExitStatus, Stdio};
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::{self, RecvTimeoutError};
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, OnceLock};
-#[cfg(not(target_arch = "wasm32"))]
 use std::thread::JoinHandle;
 use std::time::Duration;
-#[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
-#[cfg(not(target_arch = "wasm32"))]
 use crate::{PlatformError, TimeoutKind};
 
 /// Default total wall-clock timeout for [`ProcessCommand`].
@@ -51,20 +41,15 @@ pub const fn windows_child_creation_flags() -> u32 {
     WINDOWS_CREATE_NEW_PROCESS_GROUP | WINDOWS_CREATE_NO_WINDOW
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 const READER_CHUNK_BYTES: usize = 8192;
 
-#[cfg(not(target_arch = "wasm32"))]
 const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
-#[cfg(not(target_arch = "wasm32"))]
 const ERROR_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 
-#[cfg(not(target_arch = "wasm32"))]
 const FALLBACK_MAX_DEADLINE: Duration = Duration::from_secs(365 * 24 * 3600);
 
 /// Buffered result returned by [`ProcessCommand::run`].
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessOutput {
     /// Numeric exit code if the process exited normally, or `None` if terminated by signal.
@@ -83,7 +68,6 @@ pub struct ProcessOutput {
 /// on Unix; system `System32` / `Windows` directories on Windows) rather than the parent process's untrusted `PATH`. Callers that deliberately need an
 /// executable outside those directories may pass an explicit executable path or override `PATH`
 /// via [`Self::env`].
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 pub struct ProcessCommand {
     program: String,
@@ -99,7 +83,6 @@ pub struct ProcessCommand {
     capture_stderr: bool,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl ProcessCommand {
     /// Construct a new command with `stdin` closed (`Stdio::null()`), 30s wall timeout,
     /// 10s idle timeout, and 16 MiB per-stream output cap.
@@ -312,22 +295,14 @@ impl ProcessCommand {
     }
 }
 
-/// Return a cached, non-secret local host/machine fingerprint (`"<os>:<arch>:<host>"`) when
-/// running on a native OS, or `None` on `wasm32` / when unavailable.
+/// Return a cached, non-secret local host/machine fingerprint (`"<os>:<arch>:<host>"`),
+/// or `None` when unavailable.
 #[must_use]
 pub fn local_host_fingerprint() -> Option<String> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        static CACHED_HOST: OnceLock<Option<String>> = OnceLock::new();
-        CACHED_HOST.get_or_init(detect_local_host_fingerprint).clone()
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        None
-    }
+    static CACHED_HOST: OnceLock<Option<String>> = OnceLock::new();
+    CACHED_HOST.get_or_init(detect_local_host_fingerprint).clone()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn sanitize_host_token(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -341,7 +316,7 @@ fn sanitize_host_token(raw: &str) -> Option<String> {
     Some(format!("{}:{}:{normalized}", std::env::consts::OS, std::env::consts::ARCH))
 }
 
-#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[cfg(unix)]
 fn detect_local_host_fingerprint() -> Option<String> {
     for path in ["/etc/machine-id", "/var/lib/dbus/machine-id", "/proc/sys/kernel/hostname"] {
         if let Ok(raw) = crate::fs::read_regular_file_utf8(Path::new(path), 256)
@@ -363,12 +338,12 @@ fn detect_local_host_fingerprint() -> Option<String> {
     None
 }
 
-#[cfg(all(not(target_arch = "wasm32"), windows))]
+#[cfg(windows)]
 fn detect_local_host_fingerprint() -> Option<String> {
     std::env::var("COMPUTERNAME").ok().and_then(|raw| sanitize_host_token(&raw))
 }
 
-#[cfg(all(not(target_arch = "wasm32"), not(any(unix, windows))))]
+#[cfg(not(any(unix, windows)))]
 fn detect_local_host_fingerprint() -> Option<String> {
     None
 }
@@ -387,10 +362,9 @@ fn detect_local_host_fingerprint() -> Option<String> {
 ///   absent from `/usr/bin:/bin:/usr/sbin:/sbin`.
 /// - `/run/current-system/sw/bin` (NixOS) and `/run/current-system/profile/bin` (GNU Guix) are
 ///   root-managed immutable system profiles where those distributions expose desktop utilities.
-#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[cfg(unix)]
 const DEFAULT_SAFE_UNIX_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/run/current-system/sw/bin:/run/current-system/profile/bin";
 
-#[cfg(not(target_arch = "wasm32"))]
 fn env_keys_match(a: &str, b: &str) -> bool {
     #[cfg(windows)]
     {
@@ -402,7 +376,6 @@ fn env_keys_match(a: &str, b: &str) -> bool {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn set_env_entry(entries: &mut Vec<(String, String)>, key: String, value: String) {
     if let Some((_, existing_val)) = entries.iter_mut().find(|(k, _)| env_keys_match(k, &key)) {
         *existing_val = value;
@@ -411,22 +384,20 @@ fn set_env_entry(entries: &mut Vec<(String, String)>, key: String, value: String
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn remove_env_entry(entries: &mut Vec<(String, String)>, key: &str) {
     entries.retain(|(k, _)| !env_keys_match(k, key));
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn is_safe_scalar_env_value(val: &str, max_len: usize) -> bool {
     !val.is_empty() && val.len() <= max_len && !val.chars().any(char::is_control)
 }
 
-#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[cfg(unix)]
 fn is_safe_unix_abs_path(val: &str) -> bool {
     is_safe_scalar_env_value(val, 1024) && val.starts_with('/') && !val.split('/').any(|seg| seg == "..")
 }
 
-#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[cfg(unix)]
 fn allowlisted_parent_env_entry(key: &str, val: &str) -> bool {
     if key.starts_with("DYLD_") || key.starts_with("LD_") {
         return false;
@@ -440,7 +411,7 @@ fn allowlisted_parent_env_entry(key: &str, val: &str) -> bool {
     }
 }
 
-#[cfg(all(not(target_arch = "wasm32"), windows))]
+#[cfg(windows)]
 fn allowlisted_parent_env_entry(key: &str, val: &str) -> bool {
     if !is_safe_scalar_env_value(val, 512) {
         return false;
@@ -450,12 +421,12 @@ fn allowlisted_parent_env_entry(key: &str, val: &str) -> bool {
         .any(|allowed| key.eq_ignore_ascii_case(allowed))
 }
 
-#[cfg(all(not(target_arch = "wasm32"), not(any(unix, windows))))]
+#[cfg(not(any(unix, windows)))]
 fn allowlisted_parent_env_entry(_key: &str, _val: &str) -> bool {
     false
 }
 
-#[cfg(all(not(target_arch = "wasm32"), windows))]
+#[cfg(windows)]
 fn resolve_windows_system_root_from_pairs(pairs: &[(String, String)]) -> String {
     for candidate_key in ["SystemRoot", "WINDIR"] {
         if let Some((_, val)) = pairs.iter().find(|(k, _)| k.eq_ignore_ascii_case(candidate_key))
@@ -467,7 +438,6 @@ fn resolve_windows_system_root_from_pairs(pairs: &[(String, String)]) -> String 
     String::from(r"C:\Windows")
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn build_sanitized_env_from<I>(parent_env: I, explicit_vars: &[(String, String)], explicit_remove: &[String]) -> Vec<(String, String)>
 where
     I: IntoIterator<Item = (OsString, OsString)>,
@@ -510,7 +480,6 @@ where
     out
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn has_explicit_path_separator(program: &str) -> bool {
     #[cfg(windows)]
     {
@@ -522,17 +491,16 @@ fn has_explicit_path_separator(program: &str) -> bool {
     }
 }
 
-#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[cfg(unix)]
 fn is_executable_regular_file(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
 }
 
-#[cfg(all(not(target_arch = "wasm32"), not(unix)))]
+#[cfg(not(unix))]
 fn is_executable_regular_file(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn resolve_program_path(program: &str, sanitized_env: &[(String, String)]) -> Result<PathBuf, PlatformError> {
     if program.is_empty() || program.contains('\0') {
         return Err(PlatformError::ProgramNotFound { program: program.to_owned() });
@@ -590,14 +558,12 @@ fn resolve_program_path(program: &str, sanitized_env: &[(String, String)]) -> Re
 ///   remains in that process group, POSIX reserves the PGID against reuse so `kill -s KILL -- -<pgid>`
 ///   reaps pipe-holding descendants on timeout. Once all streams are closed after reap (or on
 ///   [`Self::disarm`]), `pgid` is cleared to avoid signaling a recycled PGID.
-#[cfg(not(target_arch = "wasm32"))]
 struct ChildGuard {
     child: Option<Child>,
     pgid: Option<u32>,
     disarmed: bool,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl ChildGuard {
     fn new(child: Child) -> Self {
         let pid = child.id();
@@ -651,14 +617,13 @@ impl ChildGuard {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         self.kill_group_and_wait();
     }
 }
 
-#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[cfg(unix)]
 fn kill_process_group(pgid: u32) {
     if pgid <= 1 || pgid == std::process::id() {
         return;
@@ -678,7 +643,7 @@ fn kill_process_group(pgid: u32) {
     }
 }
 
-#[cfg(all(not(target_arch = "wasm32"), windows))]
+#[cfg(windows)]
 fn kill_process_group(pgid: u32) {
     if pgid <= 1 || pgid == std::process::id() {
         return;
@@ -702,17 +667,15 @@ fn kill_process_group(pgid: u32) {
     }
 }
 
-#[cfg(all(not(target_arch = "wasm32"), not(any(unix, windows))))]
+#[cfg(not(any(unix, windows)))]
 fn kill_process_group(_pgid: u32) {}
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 enum StreamKind {
     Stdout,
     Stderr,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl StreamKind {
     const fn name(self) -> &'static str {
         match self {
@@ -722,7 +685,6 @@ impl StreamKind {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 enum StreamEvent {
     Chunk { stream: StreamKind, bytes: Vec<u8> },
     Eof(StreamKind),
@@ -731,7 +693,6 @@ enum StreamEvent {
     IoErr { stream: StreamKind, message: String },
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct MonitorState {
     program: String,
     wall_timeout: Duration,
@@ -748,7 +709,6 @@ struct MonitorState {
     exit_status: Option<ExitStatus>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl MonitorState {
     fn new(cmd: &ProcessCommand, stdout_eof: bool, stderr_eof: bool, stdin_done: bool) -> Self {
         let now = Instant::now();
@@ -901,23 +861,19 @@ impl MonitorState {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct WorkerHandle {
     join: JoinHandle<()>,
     done: Arc<AtomicBool>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct DoneFlagGuard(Arc<AtomicBool>);
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Drop for DoneFlagGuard {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Release);
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl WorkerHandle {
     fn spawn<F>(f: F) -> Self
     where
@@ -933,7 +889,6 @@ impl WorkerHandle {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn spawn_stdin_writer(
     stdin_pipe: Option<std::process::ChildStdin>,
     stdin_bytes: Option<Vec<u8>>,
@@ -950,7 +905,6 @@ fn spawn_stdin_writer(
     }))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn spawn_reader<R: Read + Send + 'static>(
     mut reader: R,
     stream: StreamKind,
@@ -999,14 +953,12 @@ fn spawn_reader<R: Read + Send + 'static>(
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn join_best_effort(handle: Option<WorkerHandle>) {
     if let Some(h) = handle {
         let _ = h.join.join();
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn drain_workers_on_error(rx: &mpsc::Receiver<StreamEvent>, handles: [Option<WorkerHandle>; 3]) {
     let deadline = add_deadline(Instant::now(), ERROR_DRAIN_TIMEOUT);
     let mut disconnected = false;
@@ -1031,18 +983,15 @@ fn drain_workers_on_error(rx: &mpsc::Receiver<StreamEvent>, handles: [Option<Wor
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn add_deadline(start: Instant, dur: Duration) -> Instant {
     start.checked_add(dur).unwrap_or_else(|| start + FALLBACK_MAX_DEADLINE)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn duration_to_ms(dur: Duration) -> u64 {
     u64::try_from(dur.as_millis()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
 mod tests {
     use std::time::{Duration, Instant};
 

@@ -819,7 +819,6 @@ fn validate_and_load_xlsx_path(wiz: &mut ImportPasteWizardState, path_policy: &c
             wiz.xlsx_sheets.clear();
             wiz.xlsx_error = Some(String::from("External host file access is disabled by the active security policy."));
         }
-        #[cfg(not(target_arch = "wasm32"))]
         curvebook_engine::ExternalPathPolicy::Workdir(guard) => match guard.resolve(&trimmed) {
             Ok(resolved) => {
                 if let Err(msg) = validate_regular_xlsx_file(&resolved) {

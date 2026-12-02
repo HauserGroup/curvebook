@@ -162,19 +162,11 @@ pub fn parse_preferences_json(raw: &str) -> Result<PreferencesFile, FormatError>
 }
 
 /// Load and migrate a [`PreferencesFile`] from disk.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn load_preferences_file(path: &Path) -> Result<PreferencesFile, FormatError> {
     let raw = curvebook_platform::fs::read_regular_file_utf8(path, MAX_PREFERENCES_FILE_BYTES)?;
     parse_preferences_json(&raw)
 }
 
-/// Host filesystem preferences loading is unsupported on `wasm32` targets.
-#[cfg(target_arch = "wasm32")]
-pub fn load_preferences_file(_path: &Path) -> Result<PreferencesFile, FormatError> {
-    Err(FormatError::Io(String::from("preferences file I/O is not supported on wasm32")))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn ensure_existing_preferences_not_newer(path: &Path) -> Result<(), FormatError> {
     let Some(bytes) = curvebook_platform::fs::read_regular_file_bytes_if_exists(path, MAX_PREFERENCES_FILE_BYTES)? else {
         return Ok(());
@@ -196,7 +188,6 @@ fn ensure_existing_preferences_not_newer(path: &Path) -> Result<(), FormatError>
 ///
 /// Refuses to overwrite an existing on-disk preferences file whose `version` exceeds
 /// [`CURRENT_PREFERENCES_VERSION`], returning [`FormatError::UnsupportedSchemaVersion`].
-#[cfg(not(target_arch = "wasm32"))]
 pub fn save_preferences_file(path: &Path, prefs: &PreferencesFile) -> Result<(), FormatError> {
     if prefs.version > CURRENT_PREFERENCES_VERSION {
         return Err(FormatError::UnsupportedSchemaVersion { version: prefs.version, max_supported: CURRENT_PREFERENCES_VERSION });
@@ -215,12 +206,6 @@ pub fn save_preferences_file(path: &Path, prefs: &PreferencesFile) -> Result<(),
     }
     curvebook_platform::fs::write_atomic(path, &bytes)?;
     Ok(())
-}
-
-/// Host filesystem preferences persistence is unsupported on `wasm32` targets.
-#[cfg(target_arch = "wasm32")]
-pub fn save_preferences_file(_path: &Path, _prefs: &PreferencesFile) -> Result<(), FormatError> {
-    Err(FormatError::Io(String::from("preferences file I/O is not supported on wasm32")))
 }
 
 /// Validate that a batch manifest JSON object declares `"schema": "curvebook.batch.v1"`.

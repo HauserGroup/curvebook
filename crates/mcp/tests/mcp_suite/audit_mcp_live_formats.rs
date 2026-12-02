@@ -294,7 +294,6 @@ fn schema_open_file_docs_url_append_and_export_parity() -> TestResult {
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn live_control_auth_resp_id_mismatch_rejected_over_tcp() -> TestResult {
     use std::io::{BufRead, BufReader, ErrorKind, Write};
@@ -563,7 +562,6 @@ fn export_emf_tsv_pdf_version_and_ttf_font_with_workdir_guard() -> TestResult {
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn live_attach_doc_inspect_enriches_summary_for_default_and_include_cells() -> TestResult {
     let seen_calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::named("test.live_doc_inspect.seen", Vec::new()));
@@ -642,7 +640,6 @@ fn live_attach_doc_inspect_enriches_summary_for_default_and_include_cells() -> T
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn live_attach_command_batch_delegates_to_desktop_command_batch_with_full_rollback() -> TestResult {
     struct MockDesktop {
@@ -791,7 +788,6 @@ fn live_attach_command_batch_delegates_to_desktop_command_batch_with_full_rollba
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn live_attach_export_writes_directly_without_base64_and_inline_decodes_base64() -> TestResult {
     let dir = TempDir::new_canonical("cb_audit_live_export")?;
@@ -878,7 +874,6 @@ fn live_attach_export_writes_directly_without_base64_and_inline_decodes_base64()
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn da_06_02_live_attach_absolutizes_relative_paths_against_mcp_cwd() -> TestResult {
     let cwd = std::env::current_dir().map_err(|err| format!("current_dir: {err}"))?;
@@ -948,7 +943,6 @@ fn da_06_02_live_attach_absolutizes_relative_paths_against_mcp_cwd() -> TestResu
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn de_14_live_attach_curvebook_open_skips_redundant_parse_and_forwards_warnings() -> TestResult {
     let tmp = TempDir::new("de14-live")?;
