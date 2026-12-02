@@ -18,7 +18,7 @@ use curvebook_render::RenderError;
 use curvebook_stats::StatsError;
 use curvebook_svg::SvgError;
 use curvebook_transform::TransformError;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::common::{assert_bad_pointer, run_cmds};
 
@@ -457,4 +457,112 @@ fn deterministic_replay_parity_between_live_wal_and_batch_v1() {
     let live_json = serde_json::to_value(live.document()).expect("serialize live doc");
     assert_eq!(serde_json::to_value(wal_replayed.document()).expect("WAL doc"), live_json, "WAL replay diverged from live session");
     assert_eq!(serde_json::to_value(batch_session.document()).expect("batch doc"), live_json, "batch replay diverged from live session");
+}
+
+fn assert_no_unresolved_schema_refs(val: &Value, cmd_id: &str) {
+    match val {
+        Value::Object(map) => {
+            assert!(!map.contains_key("$ref"), "command `{cmd_id}` schema contains unresolved `$ref`");
+            assert!(!map.contains_key("$defs"), "command `{cmd_id}` schema contains uninlined `$defs`");
+            assert!(!map.contains_key("definitions"), "command `{cmd_id}` schema contains uninlined `definitions`");
+            for child in map.values() {
+                assert_no_unresolved_schema_refs(child, cmd_id);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                assert_no_unresolved_schema_refs(item, cmd_id);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn schema_allows_null(prop: &Value) -> bool {
+    if let Some(arr) = prop.get("type").and_then(Value::as_array)
+        && arr.iter().any(|t| t.as_str() == Some("null"))
+    {
+        return true;
+    }
+    if let Some(any_of) = prop.get("anyOf").and_then(Value::as_array)
+        && any_of.iter().any(|b| b.get("type").and_then(Value::as_str) == Some("null"))
+    {
+        return true;
+    }
+    // Unconstrained schema (only description or empty object) accepts any JSON value including null.
+    prop.as_object().is_some_and(|obj| !obj.contains_key("type") && !obj.contains_key("anyOf") && !obj.contains_key("oneOf"))
+}
+
+#[test]
+fn registry_schemars_contracts_nullable_open_maps_and_deprecated_aliases() {
+    let reg = cmd::registry();
+    for spec in reg.specs() {
+        let schema = (spec.input_schema)();
+        assert_eq!(schema.get("type").and_then(Value::as_str), Some("object"), "`{}` must be an object schema", spec.id);
+        assert!(schema.get("properties").and_then(Value::as_object).is_some(), "`{}` must declare `properties`", spec.id);
+        assert_no_unresolved_schema_refs(&schema, spec.id);
+    }
+
+    // 1. Omitted vs explicit `null` fields must be optional (not required) and accept JSON `null`.
+    for (cmd_id, prop_name) in [
+        ("graph.setAxes", "y2_axis"),
+        ("graph.setCompactLetterDisplay", "alpha_override"),
+        ("graph.formatSelectedPoints", "color"),
+        ("graph.insertImage", "border"),
+        ("graph.updateImage", "border"),
+        ("analysis.run", "title"),
+        ("analysis.updateParams", "title"),
+    ] {
+        let schema = (reg.get(cmd_id).expect("registered command").input_schema)();
+        let required = schema.get("required").and_then(Value::as_array);
+        assert!(
+            !required.is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(prop_name))),
+            "`{cmd_id}.{prop_name}` must be optional so omitted != null"
+        );
+        let prop = schema.pointer(&format!("/properties/{prop_name}")).unwrap_or_else(|| panic!("missing `{cmd_id}.{prop_name}`"));
+        assert!(schema_allows_null(prop), "`{cmd_id}.{prop_name}` must allow explicit JSON null: {prop}");
+    }
+
+    // 2. Open parameter maps must preserve `additionalProperties: true`.
+    for cmd_id in [
+        "analyze.run",
+        "transform.run",
+        "stats.run",
+        "fit.run",
+        "analysis.add",
+        "analysis.run",
+        "analysis.updateParams",
+        "stats.pvalueStack",
+        "graph.setSpec",
+        "graph.setAxes",
+        "graph.setSeries",
+        "graph.addAnnotation",
+    ] {
+        let schema = (reg.get(cmd_id).expect("registered command").input_schema)();
+        assert_eq!(
+            schema.get("additionalProperties"),
+            Some(&Value::Bool(true)),
+            "`{cmd_id}` must preserve open parameter map (`additionalProperties: true`)"
+        );
+    }
+
+    // 3. Closed parameter structs must enforce `additionalProperties: false`.
+    for cmd_id in ["graph.create", "graph.formatSelectedPoints", "analysis.retargetData", "fit.saveUserEquation"] {
+        let schema = (reg.get(cmd_id).expect("registered command").input_schema)();
+        assert_eq!(
+            schema.get("additionalProperties"),
+            Some(&Value::Bool(false)),
+            "`{cmd_id}` must keep `additionalProperties: false`"
+        );
+    }
+
+    // 4. Deprecated alias metadata must remain attached via `x-deprecated-aliases`.
+    for (cmd_id, canonical_key) in [("sheet.createData", "kind"), ("sheet.rename", "sheet_id")] {
+        let schema = (reg.get(cmd_id).expect("registered command").input_schema)();
+        let aliases = schema
+            .pointer(&format!("/x-deprecated-aliases/{canonical_key}"))
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("missing `x-deprecated-aliases/{canonical_key}` on `{cmd_id}`"));
+        assert!(!aliases.is_empty(), "`{cmd_id}` must retain deprecated aliases for `{canonical_key}`");
+    }
 }

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::graph::{parse_line_dash_style, parse_rect_pt, parse_rgba8};
 use super::helpers::{bad_input, bad_input_ptr, decode_base64_capped};
-use super::params::{any_json_schema, bool_schema, command_schema, non_empty_str_schema, nullable_schema, num_schema};
+use super::params::command_schema;
 use crate::EngineError;
 
 /// Resolved image asset metadata after ingestion or project-store lookup.
@@ -62,20 +62,6 @@ pub(super) fn crop_schema() -> Value {
 #[must_use]
 pub(super) fn border_schema() -> Value {
     command_schema::<ImageBorderParams>()
-}
-
-/// Common insert-image source and placement schema fields.
-pub(super) fn insert_image_common_props() -> Vec<(&'static str, Value)> {
-    vec![
-        ("path", nullable_schema(non_empty_str_schema("Regular local file path to a PNG, JPEG, or TIFF image (URLs rejected)"))),
-        ("bytes_base64", nullable_schema(non_empty_str_schema("Base64-encoded PNG, JPEG, or TIFF image payload"))),
-        ("asset_id", nullable_schema(non_empty_str_schema("Existing content-addressed image `asset_id` already stored in the project"))),
-        ("bounds_pt", nullable_schema(any_json_schema("Optional placement `[x, y, width, height]` or `RectPt` in points"))),
-        ("rotation_deg", nullable_schema(num_schema("Clockwise rotation in degrees around the center of `bounds_pt`", Some(-3600.0), Some(3600.0)))),
-        ("lock_aspect_ratio", nullable_schema(bool_schema("Preserve intrinsic image aspect ratio when resizing one dimension (default `true`)"))),
-        ("crop", nullable_schema(crop_schema())),
-        ("border", nullable_schema(border_schema())),
-    ]
 }
 
 fn reject_uri_scheme(raw_path: &str) -> Result<(), EngineError> {
