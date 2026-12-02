@@ -1,20 +1,93 @@
-#![allow(clippy::float_cmp, clippy::cast_lossless)]
-
-use curvebook_chart::scales::{
-    AxisMapping, AxisOrientation, CategoricalTick, LOG_POSITIVE_FLOOR_DEFAULT, LegendEntry, MAX_TICKS_PER_SEGMENT, ResolvedAxis, ScaleDiagnostics,
-    TickComputeConfig, TickKind, compute_axis_ticks, format_tick_rich, legend_entries_from_graph_spec, render_annotations, render_legend,
-    resolve_template_hooks, scale_inverse, scale_transform, split_polyline_across_segments,
-};
-use curvebook_chart::{ChartScene, FillPaint, PathCmd, PointPt, RectPt, ScenePrimitive, TextAnchor, compile_graph};
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AnnotationShapeKind, AxisSegment, AxisSpec, AxisThreshold, BreakOrnament, Cell, CiBound, ColumnDesignHint,
-    ColumnTable, ConstantValue, DataSheet, DescriptiveSpec, EquationDisplayMode, FramePreset, GraphAnnotation, GraphSheet, InfoSheet, LegendSpec,
-    LogitDomain, NonlinearFitSpec, ProjectDocument, RectPt as DocRectPt, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab,
-    ResultTabKind, SheetId, SizePt, SubcolumnMode, TableArchetype, TickLabelFormat, XyTable,
-};
-use curvebook_math::{AxisScale, dist::norm_ppf};
-use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, Rgba8};
-use curvebook_text::{LocaleNumberPolicy, SpanScript};
+use super::common::all_points_finite;
+use super::common::scene_texts;
+use crate::annotations_and_layout::TestResult;
+use crate::common::assert_all_primitives_finite;
+use crate::common::compile_guarded;
+use crate::diagnostics_and_distributions::path_segments;
+use crate::xy_col::make_doc;
+use curvebook_chart::ChartScene;
+use curvebook_chart::FillPaint;
+use curvebook_chart::PathCmd;
+use curvebook_chart::PointPt;
+use curvebook_chart::RectPt;
+use curvebook_chart::ScenePrimitive;
+use curvebook_chart::TextAnchor;
+use curvebook_chart::compile_graph;
+use curvebook_chart::scales::AxisMapping;
+use curvebook_chart::scales::AxisOrientation;
+use curvebook_chart::scales::CategoricalTick;
+use curvebook_chart::scales::LOG_POSITIVE_FLOOR_DEFAULT;
+use curvebook_chart::scales::LegendEntry;
+use curvebook_chart::scales::MAX_TICKS_PER_SEGMENT;
+use curvebook_chart::scales::ResolvedAxis;
+use curvebook_chart::scales::ScaleDiagnostics;
+use curvebook_chart::scales::TickComputeConfig;
+use curvebook_chart::scales::TickKind;
+use curvebook_chart::scales::compute_axis_ticks;
+use curvebook_chart::scales::compute_axis_ticks_with_warnings;
+use curvebook_chart::scales::format_tick_rich;
+use curvebook_chart::scales::legend_entries_from_graph_spec;
+use curvebook_chart::scales::render_annotations;
+use curvebook_chart::scales::render_legend;
+use curvebook_chart::scales::resolve_template_hooks;
+use curvebook_chart::scales::scale_inverse;
+use curvebook_chart::scales::scale_transform;
+use curvebook_chart::scales::split_polyline_across_segments;
+use curvebook_chart::scene::preflight_check_scene;
+use curvebook_doc::AnalysisKind;
+use curvebook_doc::AnalysisSpec;
+use curvebook_doc::AnnotationShapeKind;
+use curvebook_doc::AxisSegment;
+use curvebook_doc::AxisSpec;
+use curvebook_doc::AxisThreshold;
+use curvebook_doc::BreakOrnament;
+use curvebook_doc::CategoricalTickSource;
+use curvebook_doc::Cell;
+use curvebook_doc::CiBound;
+use curvebook_doc::ColumnDesignHint;
+use curvebook_doc::ColumnTable;
+use curvebook_doc::ConstantValue;
+use curvebook_doc::DataSheet;
+use curvebook_doc::DescriptiveSpec;
+use curvebook_doc::EquationDisplayMode;
+use curvebook_doc::ErrorBarDirection;
+use curvebook_doc::ErrorBarMetric;
+use curvebook_doc::ErrorBarSpec;
+use curvebook_doc::FramePreset;
+use curvebook_doc::GraphAnnotation;
+use curvebook_doc::GraphKind;
+use curvebook_doc::GraphSheet;
+use curvebook_doc::GraphSpec;
+use curvebook_doc::GroupedArrangement;
+use curvebook_doc::GroupedTable;
+use curvebook_doc::InfoSheet;
+use curvebook_doc::LegendSpec;
+use curvebook_doc::LogitDomain;
+use curvebook_doc::NonlinearFitSpec;
+use curvebook_doc::ProjectDocument;
+use curvebook_doc::RectPt as DocRectPt;
+use curvebook_doc::ResultCell;
+use curvebook_doc::ResultScalarEntry;
+use curvebook_doc::ResultSheet;
+use curvebook_doc::ResultStatus;
+use curvebook_doc::ResultTab;
+use curvebook_doc::ResultTabKind;
+use curvebook_doc::SheetId;
+use curvebook_doc::SizePt;
+use curvebook_doc::SubcolumnMode;
+use curvebook_doc::SurvivalTable;
+use curvebook_doc::TableArchetype;
+use curvebook_doc::TickDirection;
+use curvebook_doc::TickLabelFormat;
+use curvebook_doc::XyTable;
+use curvebook_math::AxisScale;
+use curvebook_math::dist::norm_ppf;
+use curvebook_palette::LineDashStyle;
+use curvebook_palette::MarkerFillMode;
+use curvebook_palette::MarkerShape;
+use curvebook_palette::Rgba8;
+use curvebook_text::LocaleNumberPolicy;
+use curvebook_text::SpanScript;
 use proptest::prelude::*;
 
 #[allow(clippy::expect_used)]
@@ -1000,4 +1073,885 @@ fn auto_three_segment_extreme_shares_and_negative_spans_are_monotone_and_repaire
     let ax_neg = ResolvedAxis::resolve(&neg_spec, AxisOrientation::Vertical, RectPt::new(40.0, 20.0, 200.0, 240.0), Some((0.0, 200.0)), &mut w_neg);
     assert!(w_neg.iter().any(|w| w.code == "invalid_axis_domain"), "expected invalid_axis_domain warning, got {w_neg:?}");
     assert!(ax_neg.segments[1].domain_min < ax_neg.segments[1].domain_max, "negative span must be repaired, got {:?}", ax_neg.segments[1]);
+}
+
+fn xy_doc(rows: &[(f64, f64)]) -> (ProjectDocument, GraphSheet) {
+    let mut doc = ProjectDocument::new("S3B-XY").unwrap();
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, rows.len()).unwrap();
+    for (r, &(x, y)) in rows.iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    doc.add_data_sheet(DataSheet::new("d", "D", TableArchetype::Xy(xy)).unwrap()).unwrap();
+    let ds = doc.data_sheet(&SheetId::new("d")).unwrap();
+    let mut g = GraphSheet::new_uninitialized_for_data("g", ds).unwrap();
+    g.initialized = true;
+    g.spec = GraphSpec::default_for_data_sheet(ds);
+    (doc, g)
+}
+
+fn column_doc(values: &[f64]) -> (ProjectDocument, GraphSheet) {
+    let mut doc = ProjectDocument::new("S3B-COL").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, values.len()).unwrap();
+    for (r, &v) in values.iter().enumerate() {
+        col.data_sets[0].cells[r][0] = Cell::number(v);
+    }
+    doc.add_data_sheet(DataSheet::new("d", "D", TableArchetype::Column(col)).unwrap()).unwrap();
+    let ds = doc.data_sheet(&SheetId::new("d")).unwrap();
+    let mut g = GraphSheet::new_uninitialized_for_data("g", ds).unwrap();
+    g.initialized = true;
+    g.spec = GraphSpec::default_for_data_sheet(ds);
+    (doc, g)
+}
+
+#[test]
+fn r1_s08_01_log_axis_near_f64_max_does_not_panic_or_hang() {
+    for scale in [AxisScale::Log10, AxisScale::Log2, AxisScale::Ln] {
+        for y_max in [1.5e308, f64::MAX] {
+            let (doc, mut g) = xy_doc(&[(1.0, 1.0), (2.0, y_max)]);
+            g.spec.y_axis.segments[0].scale = scale;
+            let scene = compile_guarded(doc, g);
+            assert_all_primitives_finite(&scene);
+            assert!(scene.primitives.len() < 1000, "unexpectedly large scene for {scale:?}: {}", scene.primitives.len());
+            assert_eq!(scene.plotted_points.len(), 2, "both finite positive points should be plotted on {scale:?}");
+        }
+    }
+}
+
+#[test]
+fn r1_s08_01_log_axis_tiny_subnormal_values_preserve_points_and_finish() {
+    let subnormal_cases = [[(1.0, 5e-324), (2.0, 1.0)], [(1.0, 5e-324), (2.0, 1e-320)], [(1.0, f64::MIN_POSITIVE), (2.0, 1.0)]];
+    for scale in [AxisScale::Log10, AxisScale::Log2, AxisScale::Ln] {
+        for rows in subnormal_cases {
+            let (doc, mut g) = xy_doc(&rows);
+            g.spec.y_axis.segments[0].scale = scale;
+            let scene = compile_guarded(doc, g);
+            assert_all_primitives_finite(&scene);
+            assert!(scene.primitives.len() < 1000, "unexpectedly large scene for {scale:?}: {}", scene.primitives.len());
+            assert_eq!(scene.plotted_points.len(), 2, "subnormal range {rows:?} dropped points on {scale:?}");
+        }
+    }
+}
+
+#[test]
+fn r1_s08_01_log_axis_full_f64_span_on_x_and_y() {
+    for scale in [AxisScale::Log10, AxisScale::Log2, AxisScale::Ln] {
+        let (doc, mut g) = xy_doc(&[(5e-324, 5e-324), (f64::MAX, f64::MAX)]);
+        g.spec.x_axis.segments[0].scale = scale;
+        g.spec.y_axis.segments[0].scale = scale;
+        let scene = compile_guarded(doc, g);
+        assert_all_primitives_finite(&scene);
+        assert!(scene.primitives.len() < 1000);
+        assert_eq!(scene.plotted_points.len(), 2);
+    }
+}
+
+#[test]
+fn r1_s08_01_single_point_and_explicit_extreme_bounds_and_formats() {
+    for scale in [AxisScale::Log10, AxisScale::Log2, AxisScale::Ln] {
+        for single in [f64::MAX, 1.0e308, 2.0_f64.powi(1023), 5e-324] {
+            let (doc, mut g) = xy_doc(&[(single, single)]);
+            g.spec.x_axis.segments[0].scale = scale;
+            g.spec.y_axis.segments[0].scale = scale;
+            let scene = compile_guarded(doc, g);
+            assert_all_primitives_finite(&scene);
+            assert!(scene.primitives.len() < 1000);
+            assert_eq!(scene.plotted_points.len(), 1);
+        }
+    }
+
+    let explicit_pairs = [
+        (Some(5e-324), Some(f64::MAX)),
+        (Some(1e307), Some(f64::MAX)),
+        (Some(1e308), Some(1e308)),
+        (Some(5e-324), Some(5e-324)),
+        (Some(0.0), Some(1.5e308)),
+        (Some(f64::NAN), Some(f64::INFINITY)),
+    ];
+    let formats = [
+        TickLabelFormat::Decimal,
+        TickLabelFormat::PowerOfTenSuperscript,
+        TickLabelFormat::ScientificE,
+        TickLabelFormat::Antilog,
+        TickLabelFormat::EngineeringSi,
+    ];
+    for (min_b, max_b) in explicit_pairs {
+        for fmt in formats {
+            let (doc, mut g) = xy_doc(&[(1.0, 1.0), (2.0, 100.0)]);
+            g.spec.y_axis.segments[0].scale = AxisScale::Log10;
+            g.spec.y_axis.segments[0].min = min_b;
+            g.spec.y_axis.segments[0].max = max_b;
+            g.spec.y_axis.tick_format = fmt;
+            let scene = compile_guarded(doc, g);
+            assert_all_primitives_finite(&scene);
+            assert!(scene.primitives.len() < 1000);
+        }
+    }
+}
+
+#[test]
+fn r1_s08_01_mixed_invalid_cells_and_column_log_axis() {
+    let (doc, mut g) = xy_doc(&[(1.0, 0.0), (2.0, -5.0), (3.0, f64::NAN), (4.0, f64::INFINITY), (5.0, 1.5e308)]);
+    g.spec.y_axis.segments[0].scale = AxisScale::Log10;
+    let scene = compile_guarded(doc, g);
+    assert_all_primitives_finite(&scene);
+    assert!(scene.primitives.len() < 1000);
+    assert_eq!(scene.plotted_points.len(), 1);
+
+    for values in [[1.0, 1.5e308], [5e-324, 1.0], [5e-324, f64::MAX]] {
+        let (doc, mut g) = column_doc(&values);
+        g.spec.y_axis.segments[0].scale = AxisScale::Log10;
+        let scene = compile_guarded(doc, g);
+        assert_all_primitives_finite(&scene);
+        assert!(scene.primitives.len() < 1000);
+    }
+}
+
+#[test]
+fn fa_sec09_11_and_13_axes_frames_broken_segments_and_cat_tick_sources() -> TestResult {
+    // 1. XY OriginCrossing ticks + OffsetRangeTufte + broken multi-segment is_out_of_axis_domain
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2)?;
+    xy.x_cells[0][0] = Cell::number(2.0);
+    xy.data_sets[0].cells[0][0] = Cell::number(2.0);
+    xy.x_cells[1][0] = Cell::number(150.0);
+    xy.data_sets[0].cells[1][0] = Cell::number(8.0);
+    let xy_ds = DataSheet::new(SheetId::new("xy-axes"), "Axes", TableArchetype::Xy(xy))?;
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(xy_ds.clone())?;
+
+    let mut g_orig = GraphSheet::new_uninitialized_for_data(SheetId::new("g-orig"), &xy_ds)?;
+    g_orig.spec.frame_preset = FramePreset::OriginCrossing;
+    g_orig.spec.x_axis.segments[0].min = Some(1.0);
+    g_orig.spec.x_axis.segments[0].max = Some(10.0);
+    g_orig.spec.y_axis.segments[0].min = Some(1.0);
+    g_orig.spec.y_axis.segments[0].max = Some(10.0);
+    let orig_scene = compile_graph(&g_orig, &doc)?;
+    assert!(orig_scene.warnings.iter().any(|w| w.code == "origin_outside_x_domain"));
+    assert!(orig_scene.warnings.iter().any(|w| w.code == "origin_outside_y_domain"));
+
+    // Multi-segment broken X axis [0..10, 100..200]: x=150 is inside segments[1] -> no out_of_axis_domain!
+    let mut g_brk = GraphSheet::new_uninitialized_for_data(SheetId::new("g-brk"), &xy_ds)?;
+    g_brk.spec.x_axis.segments = vec![
+        AxisSegment { min: Some(0.0), max: Some(10.0), scale: AxisScale::Linear, ..AxisSegment::default() },
+        AxisSegment { min: Some(100.0), max: Some(200.0), scale: AxisScale::Linear, ..AxisSegment::default() },
+    ];
+    let brk_scene = compile_graph(&g_brk, &doc)?;
+    assert!(
+        !brk_scene.warnings.iter().any(|w| w.code == "out_of_axis_domain"),
+        "point in segments[1] flagged out_of_axis_domain: {:?}",
+        brk_scene.warnings
+    );
+
+    // 2. Survival chart with 2-segment broken X axis + OffsetRangeTufte + rotated Y tick angle
+    let mut surv = SurvivalTable::new(1, 4)?;
+    for (r, (t, st)) in [(2.0, 1.0), (5.0, 0.0), (120.0, 1.0), (180.0, 1.0)].into_iter().enumerate() {
+        surv.times[r] = Cell::number(t);
+        surv.cohorts[0].cells[r][0] = Cell::number(st);
+    }
+    let s_ds = DataSheet::new(SheetId::new("surv-brk"), "SurvBrk", TableArchetype::Survival(surv))?;
+    doc.add_data_sheet(s_ds.clone())?;
+    let mut g_surv = GraphSheet::new_uninitialized_for_data(SheetId::new("g-sbrk"), &s_ds)?;
+    g_surv.spec.frame_preset = FramePreset::OffsetRangeTufte;
+    g_surv.spec.y_axis.tick_angle_deg = 45.0;
+    g_surv.spec.x_axis.segments = vec![
+        AxisSegment { min: Some(0.0), max: Some(10.0), scale: AxisScale::Linear, ..AxisSegment::default() },
+        AxisSegment { min: Some(100.0), max: Some(200.0), scale: AxisScale::Linear, ..AxisSegment::default() },
+    ];
+    let s_scene = compile_graph(&g_surv, &doc)?;
+    assert!(all_points_finite(&s_scene));
+    assert!(
+        s_scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if (t.rotation_deg - 45.0).abs() < 1e-6)),
+        "expected rotated Y tick label in survival_cat"
+    );
+
+    // 3. CategoricalTickSource across Grouped arrangements
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 2, 2)?;
+    grp.row_titles = vec![String::from("Day0"), String::from("Day7")];
+    grp.data_sets[0].title = String::from("Placebo");
+    grp.data_sets[1].title = String::from("Active");
+    for r in 0..2 {
+        for c in 0..2 {
+            grp.data_sets[c].cells[r][0] = Cell::number(10.0 + (r + c) as f64);
+        }
+    }
+    let grp_ds = DataSheet::new(SheetId::new("grp-cat"), "GrpCat", TableArchetype::Grouped(grp))?;
+    doc.add_data_sheet(grp_ds.clone())?;
+
+    for (src, arr, expected) in [
+        (CategoricalTickSource::RowTitles, GroupedArrangement::Interleaved, "Day0"),
+        (CategoricalTickSource::ColumnTitles, GroupedArrangement::Interleaved, "Placebo"),
+        (CategoricalTickSource::RowNumbers, GroupedArrangement::Stacked, "2"),
+        (CategoricalTickSource::ColumnTitles, GroupedArrangement::Separated, "Active"),
+        (CategoricalTickSource::RowTitles, GroupedArrangement::Superimposed, "Day7"),
+    ] {
+        let mut g_cat = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cat"), &grp_ds)?;
+        g_cat.spec.grouped_arrangement = arr;
+        g_cat.spec.x_axis.tick_format = TickLabelFormat::Categorical(src);
+        let c_scene = compile_graph(&g_cat, &doc)?;
+        let texts = scene_texts(&c_scene);
+        assert!(texts.iter().any(|t| t == expected), "missing `{expected}` for {src:?}/{arr:?}: {texts:?}");
+    }
+    Ok(())
+}
+
+fn filled_marker_centers(scene: &ChartScene) -> Vec<PointPt> {
+    scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, fill: Some(_), clip: Some(_), .. } => match path.commands.first() {
+                Some(PathCmd::MoveTo(pt)) if pt.x < 250.0 && (pt.x - 180.0).abs() > 1.0 => Some(*pt),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+fn numeric_tick_texts(scene: &ChartScene) -> Vec<(f64, PointPt)> {
+    scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) => t.rich.plain_text().trim().parse::<f64>().ok().map(|v| (v, t.anchor_pt)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn y_axis_tick_texts(scene: &ChartScene) -> Vec<(f64, PointPt)> {
+    numeric_tick_texts(scene).into_iter().filter(|(_, p)| p.x < scene.plot_rect_pt.x && p.y <= scene.plot_rect_pt.bottom() + 6.0).collect()
+}
+
+fn x_axis_tick_texts(scene: &ChartScene) -> Vec<(f64, PointPt)> {
+    numeric_tick_texts(scene)
+        .into_iter()
+        .filter(|(_, p)| p.x >= scene.plot_rect_pt.x - 10.0 && p.y > scene.plot_rect_pt.bottom() && p.y <= scene.plot_rect_pt.bottom() + 18.0)
+        .collect()
+}
+
+fn build_xy_single_graph(points: &[(f64, f64)], x_scale: AxisScale, y_scale: AxisScale) -> (ProjectDocument, GraphSheet) {
+    let mut doc = ProjectDocument::new("XY Audit").unwrap();
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, points.len()).unwrap();
+    for (r, &(x, y)) in points.iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let ds = DataSheet::new("d-xy", "XY", TableArchetype::Xy(xy)).unwrap();
+    doc.add_data_sheet(ds.clone()).unwrap();
+    let mut graph = GraphSheet::new_uninitialized_for_data("g-xy", &ds).unwrap();
+    graph.spec.x_axis.segments = vec![AxisSegment { scale: x_scale, ..AxisSegment::default() }];
+    graph.spec.y_axis.segments = vec![AxisSegment { scale: y_scale, ..AxisSegment::default() }];
+    (doc, graph)
+}
+
+#[test]
+fn r1_s08_04_probit_and_logit_extremes_not_silently_dropped() {
+    for scale in [AxisScale::Probit, AxisScale::Logit(LogitDomain::Percent)] {
+        let (doc, graph) = build_xy_single_graph(
+            &[(1.0, 0.005), (2.0, 0.05), (3.0, 20.0), (4.0, 50.0), (5.0, 80.0), (6.0, 99.95), (7.0, 99.995)],
+            AxisScale::Linear,
+            scale,
+        );
+        let scene = compile_graph(&graph, &doc).unwrap();
+        assert!(all_points_finite(&scene), "{scale:?} scene must have finite coordinates");
+        assert_eq!(scene.plotted_points.len(), 7, "all 7 extreme interior {scale:?} points must plot: {:?}", scene.warnings);
+        assert!(filled_marker_centers(&scene).len() >= 7, "expected >= 7 marker primitives for {scale:?}");
+        assert!(scene.warnings.is_empty(), "unexpected warnings for valid {scale:?} interior points: {:?}", scene.warnings);
+        let ticks = numeric_tick_texts(&scene);
+        assert!(ticks.iter().any(|(v, _)| *v < 0.1), "expected tail tick < 0.1 for {scale:?}: {ticks:?}");
+        assert!(ticks.iter().any(|(v, _)| *v > 99.9), "expected upper tail tick > 99.9 for {scale:?}: {ticks:?}");
+    }
+
+    let (doc_prop, graph_prop) = build_xy_single_graph(
+        &[(1.0, 0.0005), (2.0, 0.2), (3.0, 0.5), (4.0, 0.8), (5.0, 0.9995)],
+        AxisScale::Linear,
+        AxisScale::Logit(LogitDomain::Proportion),
+    );
+    let scene_prop = compile_graph(&graph_prop, &doc_prop).unwrap();
+    assert!(all_points_finite(&scene_prop));
+    assert_eq!(scene_prop.plotted_points.len(), 5, "all 5 Logit(Proportion) interior points must plot");
+    assert!(scene_prop.warnings.is_empty(), "warnings={:?}", scene_prop.warnings);
+
+    // Zoomed-in Probit window `[30, 70]` still emits >= 2 Y ticks via transformed-space fallback.
+    let (doc_zoom, mut graph_zoom) = build_xy_single_graph(&[(1.0, 35.0), (2.0, 65.0)], AxisScale::Linear, AxisScale::Probit);
+    graph_zoom.spec.y_axis.segments[0].min = Some(30.0);
+    graph_zoom.spec.y_axis.segments[0].max = Some(70.0);
+    let scene_zoom = compile_graph(&graph_zoom, &doc_zoom).unwrap();
+    assert!(all_points_finite(&scene_zoom));
+    assert_eq!(scene_zoom.plotted_points.len(), 2);
+    let y_ticks_zoom: Vec<f64> = y_axis_tick_texts(&scene_zoom).into_iter().map(|(v, _)| v).collect();
+    assert!(y_ticks_zoom.len() >= 2, "expected zoomed Probit Y ticks: {y_ticks_zoom:?}");
+
+    // Survival chart with Probit Y axis repairs 0%/100% poles to valid interior bounds & draws curves cleanly.
+    let mut doc_surv = ProjectDocument::new("Surv Probit").unwrap();
+    let mut surv = SurvivalTable::new(1, 4).unwrap();
+    for (r, (t, status)) in [(2.0, 1.0), (4.0, 0.0), (6.0, 1.0), (10.0, 1.0)].into_iter().enumerate() {
+        surv.times[r] = Cell::number(t);
+        surv.cohorts[0].cells[r][0] = Cell::number(status);
+    }
+    let surv_ds = DataSheet::new("d-surv", "Survival", TableArchetype::Survival(surv)).unwrap();
+    doc_surv.add_data_sheet(surv_ds.clone()).unwrap();
+    let mut g_surv = GraphSheet::new_uninitialized_for_data("g-surv", &surv_ds).unwrap();
+    g_surv.spec.y_axis.segments[0].scale = AxisScale::Probit;
+    let scene_surv = compile_graph(&g_surv, &doc_surv).unwrap();
+    assert!(all_points_finite(&scene_surv));
+    assert!(!scene_surv.plotted_points.is_empty(), "survival Probit chart should plot KM events/censors");
+}
+
+#[test]
+fn r1_s08_04b_reciprocal_mixed_sign_and_out_of_domain_warnings() {
+    // Mixed signs on single Reciprocal segment must warn rather than dropping all 4 points silently.
+    let (doc_mix, graph_mix) = build_xy_single_graph(&[(1.0, -2.0), (2.0, -1.0), (3.0, 1.0), (4.0, 5.0)], AxisScale::Linear, AxisScale::Reciprocal);
+    let scene_mix = compile_graph(&graph_mix, &doc_mix).unwrap();
+    assert!(all_points_finite(&scene_mix));
+    assert!(
+        scene_mix.warnings.iter().any(|w| w.code == "reciprocal_domain_crosses_zero"),
+        "expected reciprocal_domain_crosses_zero warning, got {:?}",
+        scene_mix.warnings
+    );
+    assert_eq!(scene_mix.plotted_points.len(), 2, "positive reciprocal points (1, 5) should still plot");
+
+    // Broken Reciprocal axis with negative and positive segments plots all 4 points cleanly.
+    let (doc_brk, mut graph_brk) =
+        build_xy_single_graph(&[(1.0, -2.0), (2.0, -1.0), (3.0, 1.0), (4.0, 5.0)], AxisScale::Linear, AxisScale::Reciprocal);
+    graph_brk.spec.y_axis.segments = vec![
+        AxisSegment { min: Some(-5.0), max: Some(-0.5), scale: AxisScale::Reciprocal, length_share: 0.5, ..AxisSegment::default() },
+        AxisSegment { min: Some(0.5), max: Some(10.0), scale: AxisScale::Reciprocal, length_share: 0.5, ..AxisSegment::default() },
+    ];
+    let scene_brk = compile_graph(&graph_brk, &doc_brk).unwrap();
+    assert!(all_points_finite(&scene_brk));
+    assert_eq!(scene_brk.plotted_points.len(), 4, "broken reciprocal segments must plot all 4 mixed-sign points");
+
+    // All-negative single-point Reciprocal expands cleanly (`dmin < dmax < 0`) with zero warnings.
+    let (doc_neg, graph_neg) = build_xy_single_graph(&[(1.0, -2.0)], AxisScale::Linear, AxisScale::Reciprocal);
+    let scene_neg = compile_graph(&graph_neg, &doc_neg).unwrap();
+    assert!(all_points_finite(&scene_neg));
+    assert_eq!(scene_neg.plotted_points.len(), 1);
+    assert!(scene_neg.warnings.is_empty(), "warnings={:?}", scene_neg.warnings);
+
+    // Non-domain points emit scale-specific omission warning codes (`zero_on_reciprocal_axis`, `out_of_domain_probit`, `out_of_domain_logit`).
+    for (scale, bad_y, expected_code) in [
+        (AxisScale::Reciprocal, 0.0, "zero_on_reciprocal_axis"),
+        (AxisScale::Probit, 100.0, "out_of_domain_probit"),
+        (AxisScale::Logit(LogitDomain::Proportion), 0.0, "out_of_domain_logit"),
+    ] {
+        let valid_y = if matches!(scale, AxisScale::Logit(LogitDomain::Proportion)) { 0.5 } else { 50.0 };
+        let (doc_bad, graph_bad) = build_xy_single_graph(&[(1.0, valid_y), (2.0, bad_y)], AxisScale::Linear, scale);
+        let scene_bad = compile_graph(&graph_bad, &doc_bad).unwrap();
+        assert!(all_points_finite(&scene_bad));
+        assert!(
+            scene_bad.warnings.iter().any(|w| w.code == expected_code),
+            "expected {expected_code} for {scale:?} with {bad_y}, got {:?}",
+            scene_bad.warnings
+        );
+    }
+}
+
+#[test]
+fn r1_s08_05_reversed_axis_ranges_honoured_on_xy_and_survival_cat() {
+    // XY linear reversed Y (`min = 100, max = 0`): larger values map lower on screen (larger y_pt).
+    let (doc, mut graph) = build_xy_single_graph(&[(1.0, 10.0), (2.0, 30.0), (3.0, 60.0), (4.0, 90.0)], AxisScale::Linear, AxisScale::Linear);
+    graph.spec.y_axis.segments[0].min = Some(100.0);
+    graph.spec.y_axis.segments[0].max = Some(0.0);
+    let scene = compile_graph(&graph, &doc).unwrap();
+    assert!(all_points_finite(&scene));
+    assert_eq!(scene.plotted_points.len(), 4, "reversed Y must render all 4 points");
+    assert!(scene.warnings.is_empty(), "explicit reversed range must not warn invalid: {:?}", scene.warnings);
+    for w in scene.plotted_points.windows(2) {
+        assert!(
+            w[1].center_pt.y > w[0].center_pt.y,
+            "on reversed Y [100 -> 0], larger Y values must sit lower on canvas: {:?}",
+            scene.plotted_points
+        );
+    }
+    let y_ticks: Vec<(f64, PointPt)> = y_axis_tick_texts(&scene);
+    let top_zero = y_ticks.iter().find(|(v, _)| (*v - 0.0).abs() < 1e-6).expect("0 tick missing").1.y;
+    let bot_100 = y_ticks.iter().find(|(v, _)| (*v - 100.0).abs() < 1e-6).expect("100 tick missing").1.y;
+    assert!(top_zero < bot_100, "0 tick ({top_zero}) must appear above 100 tick ({bot_100}) on reversed [100..0] Y axis");
+
+    // Reversed Log10 X (`min = 1000, max = 1`) + Reciprocal reversed Y (`min = 10, max = 1`).
+    let (doc_lr, mut graph_lr) = build_xy_single_graph(&[(10.0, 2.0), (100.0, 5.0), (500.0, 8.0)], AxisScale::Log10, AxisScale::Reciprocal);
+    graph_lr.spec.x_axis.segments[0].min = Some(1000.0);
+    graph_lr.spec.x_axis.segments[0].max = Some(1.0);
+    graph_lr.spec.y_axis.segments[0].min = Some(10.0);
+    graph_lr.spec.y_axis.segments[0].max = Some(1.0);
+    let scene_lr = compile_graph(&graph_lr, &doc_lr).unwrap();
+    assert!(all_points_finite(&scene_lr));
+    assert_eq!(scene_lr.plotted_points.len(), 3);
+    assert!(scene_lr.warnings.is_empty(), "warnings={:?}", scene_lr.warnings);
+    assert!(scene_lr.plotted_points[0].center_pt.x > scene_lr.plotted_points[2].center_pt.x, "reversed Log10 X order must invert left-to-right");
+
+    // Survival chart reversed Y (`min = 100, max = 0`): 100% survival maps below 0%.
+    let mut doc_surv = ProjectDocument::new("Surv Reversed").unwrap();
+    let mut surv = SurvivalTable::new(1, 3).unwrap();
+    for (r, (t, s)) in [(2.0, 1.0), (5.0, 1.0), (8.0, 1.0)].into_iter().enumerate() {
+        surv.times[r] = Cell::number(t);
+        surv.cohorts[0].cells[r][0] = Cell::number(s);
+    }
+    let surv_ds = DataSheet::new("d-surv-rev", "Survival", TableArchetype::Survival(surv)).unwrap();
+    doc_surv.add_data_sheet(surv_ds.clone()).unwrap();
+    let mut g_surv = GraphSheet::new_uninitialized_for_data("g-surv-rev", &surv_ds).unwrap();
+    g_surv.spec.y_axis.title = String::from("Survival (%)");
+    g_surv.spec.y_axis.segments[0].min = Some(100.0);
+    g_surv.spec.y_axis.segments[0].max = Some(0.0);
+    let s_surv = compile_graph(&g_surv, &doc_surv).unwrap();
+    assert!(all_points_finite(&s_surv));
+    assert_eq!(s_surv.plotted_points.len(), 3);
+    let surv_y_ticks: Vec<(f64, PointPt)> = y_axis_tick_texts(&s_surv);
+    let s_zero = surv_y_ticks.iter().find(|(v, _)| (*v - 0.0).abs() < 1e-6).expect("0 tick").1.y;
+    let s_100 = surv_y_ticks.iter().find(|(v, _)| (*v - 100.0).abs() < 1e-6).expect("100 tick").1.y;
+    assert!(s_zero < s_100, "reversed survival Y must put 0% above 100%");
+}
+
+#[test]
+fn r1_s08_08_major_tick_interval_covers_full_span_and_handles_tiny_steps() {
+    // 101 ticks (`0..=1000` step `10`) must NOT truncate at 64 (640).
+    let (doc, mut graph) = build_xy_single_graph(&[(1.0, 0.0), (2.0, 1000.0)], AxisScale::Linear, AxisScale::Linear);
+    graph.spec.y_axis.segments[0].min = Some(0.0);
+    graph.spec.y_axis.segments[0].max = Some(1000.0);
+    graph.spec.y_axis.segments[0].major_tick_interval = Some(10.0);
+    let scene = compile_graph(&graph, &doc).unwrap();
+    assert!(all_points_finite(&scene));
+    assert!(scene.warnings.is_empty(), "101 ticks is below 256 cap; unexpected warning {:?}", scene.warnings);
+    let y_ticks: Vec<f64> = y_axis_tick_texts(&scene).into_iter().map(|(v, _)| v).collect();
+    assert_eq!(y_ticks.len(), 101, "expected all 101 Y ticks [0, 10, ..., 1000], got {}", y_ticks.len());
+    let max_tick = y_ticks.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    assert!((max_tick - 1000.0).abs() < 1e-6, "max Y tick was {max_tick}, expected 1000");
+
+    // Dense interval > 256 (`0..=1000` step `1.0`) must stride across entire axis and emit warning.
+    graph.spec.y_axis.segments[0].major_tick_interval = Some(1.0);
+    let scene_dense = compile_graph(&graph, &doc).unwrap();
+    assert!(all_points_finite(&scene_dense));
+    assert!(
+        scene_dense.warnings.iter().any(|w| w.code == "major_tick_interval_capped"),
+        "expected major_tick_interval_capped warning, got {:?}",
+        scene_dense.warnings
+    );
+    let y_dense: Vec<f64> = y_axis_tick_texts(&scene_dense).into_iter().map(|(v, _)| v).collect();
+    let max_dense = y_dense.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    assert!((max_dense - 1000.0).abs() < 1e-6, "strided ticks must still reach 1000, got {max_dense}");
+
+    // Tiny adversarial interval `1e-300` over `[-10, 10]` must not panic on i64 overflow.
+    let (doc_tiny, mut graph_tiny) = build_xy_single_graph(&[(1.0, -10.0), (2.0, 10.0)], AxisScale::Linear, AxisScale::Linear);
+    graph_tiny.spec.y_axis.segments[0].min = Some(-10.0);
+    graph_tiny.spec.y_axis.segments[0].max = Some(10.0);
+    graph_tiny.spec.y_axis.segments[0].major_tick_interval = Some(1e-300);
+    graph_tiny.spec.y_axis.segments[0].minor_ticks_per_interval = 2;
+    let scene_tiny = compile_graph(&graph_tiny, &doc_tiny).unwrap();
+    assert!(all_points_finite(&scene_tiny));
+    assert!(scene_tiny.warnings.iter().any(|w| w.code == "major_tick_interval_capped"));
+
+    // Survival chart `0..=1000` step `20` (51 ticks > old cap 32) covers full 1000 without silent stop at 640.
+    let mut doc_s = ProjectDocument::new("Surv Ticks").unwrap();
+    let mut surv = SurvivalTable::new(1, 2).unwrap();
+    surv.times[0] = Cell::number(500.0);
+    surv.cohorts[0].cells[0][0] = Cell::number(1.0);
+    surv.times[1] = Cell::number(900.0);
+    surv.cohorts[0].cells[1][0] = Cell::number(1.0);
+    let ds_s = DataSheet::new("d-surv-t", "Surv", TableArchetype::Survival(surv)).unwrap();
+    doc_s.add_data_sheet(ds_s.clone()).unwrap();
+    let mut g_s = GraphSheet::new_uninitialized_for_data("g-surv-t", &ds_s).unwrap();
+    g_s.spec.x_axis.segments[0].min = Some(0.0);
+    g_s.spec.x_axis.segments[0].max = Some(1000.0);
+    g_s.spec.x_axis.segments[0].major_tick_interval = Some(20.0);
+    let scene_s = compile_graph(&g_s, &doc_s).unwrap();
+    assert!(all_points_finite(&scene_s));
+    let surv_x_max = x_axis_tick_texts(&scene_s).into_iter().map(|(v, _)| v).fold(f64::NEG_INFINITY, f64::max);
+    assert!((surv_x_max - 1000.0).abs() < 1e-6, "survival X ticks stopped at {surv_x_max}, expected 1000");
+}
+
+fn xy_doc_with_points(points: &[(f64, f64)]) -> (ProjectDocument, GraphSheet) {
+    let mut doc = ProjectDocument::new("S4B-XY").unwrap();
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, points.len()).unwrap();
+    for (r, &(x, y)) in points.iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let ds = DataSheet::new("d-xy", "XY", TableArchetype::Xy(xy)).unwrap();
+    doc.add_data_sheet(ds.clone()).unwrap();
+    let mut graph = GraphSheet::new_uninitialized_for_data("g-xy", &ds).unwrap();
+    graph.initialized = true;
+    (doc, graph)
+}
+
+#[test]
+fn r1_s08_09_scales_and_compile_graph_share_guards_and_tick_engine() {
+    let policy = LocaleNumberPolicy::publication();
+    let plot_rect = RectPt::new(50.0, 24.0, 300.0, 200.0);
+
+    // 1. Extreme log ranges (5e-324..=f64::MAX) through `ResolvedAxis`, `compute_axis_ticks_with_warnings`, and `compile_graph`.
+    for scale in [AxisScale::Log10, AxisScale::Log2, AxisScale::Ln] {
+        let mut spec = AxisSpec::linear("Extreme Log");
+        spec.segments = vec![AxisSegment { scale, ..AxisSegment::default() }];
+        let mut warnings = Vec::new();
+        let resolved = ResolvedAxis::resolve(&spec, AxisOrientation::Vertical, plot_rect, Some((5e-324, f64::MAX)), &mut warnings);
+        let ticks = compute_axis_ticks_with_warnings(
+            &resolved,
+            TickComputeConfig { tick_format: spec.tick_format, policy: &policy, auto_log_minor_ticks: true, categorical_ticks: None },
+            &mut warnings,
+        );
+        assert!(ticks.len() <= MAX_TICKS_PER_SEGMENT * 2, "{scale:?} emitted too many ticks: {}", ticks.len());
+        assert!(ticks.iter().all(|t| t.value.is_finite() && t.value > 0.0 && t.coord_pt.is_finite()));
+
+        let (doc, mut graph) = xy_doc_with_points(&[(1.0, 5e-324), (2.0, f64::MAX)]);
+        graph.spec.y_axis = spec;
+        let compiled = compile_guarded(doc, graph);
+        assert_all_primitives_finite(&compiled);
+    }
+
+    // 2. Tiny `major_tick_interval` emits `major_tick_interval_capped` across BOTH `compute_axis_ticks_with_warnings` AND `compile_graph` (XY, Column, Survival).
+    let mut capped_y_spec = AxisSpec::linear("Y Capped");
+    capped_y_spec.segments = vec![AxisSegment { min: Some(0.0), max: Some(100.0), major_tick_interval: Some(1e-12), ..AxisSegment::default() }];
+
+    let mut scales_warnings = Vec::new();
+    let capped_resolved = ResolvedAxis::resolve(&capped_y_spec, AxisOrientation::Vertical, plot_rect, None, &mut scales_warnings);
+    let scales_y_ticks = compute_axis_ticks_with_warnings(
+        &capped_resolved,
+        TickComputeConfig { tick_format: capped_y_spec.tick_format, policy: &policy, auto_log_minor_ticks: true, categorical_ticks: None },
+        &mut scales_warnings,
+    );
+    assert!(
+        scales_warnings.iter().any(|w| w.code == "major_tick_interval_capped"),
+        "scales::compute_axis_ticks_with_warnings must warn on tiny major_tick_interval: {scales_warnings:?}",
+    );
+    let scales_y_majors: Vec<f64> = scales_y_ticks.iter().filter(|t| t.kind == TickKind::Major).map(|t| t.value).collect();
+    assert!(!scales_y_majors.is_empty() && scales_y_majors.len() <= MAX_TICKS_PER_SEGMENT);
+
+    let (xy_doc, mut xy_graph) = xy_doc_with_points(&[(1.0, 10.0), (2.0, 90.0)]);
+    xy_graph.spec.y_axis = capped_y_spec.clone();
+
+    let xy_scene = compile_guarded(xy_doc, xy_graph);
+    assert!(xy_scene.warnings.iter().any(|w| w.code == "major_tick_interval_capped"));
+    assert_all_primitives_finite(&xy_scene);
+
+    let mut col_doc = ProjectDocument::new("S4B-Col").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).unwrap();
+    for (r, v) in [10.0, 50.0, 90.0].into_iter().enumerate() {
+        col.data_sets[0].cells[r][0] = Cell::number(v);
+    }
+    let col_ds = DataSheet::new("d-col", "Col", TableArchetype::Column(col)).unwrap();
+    col_doc.add_data_sheet(col_ds.clone()).unwrap();
+    let mut col_graph = GraphSheet::new_uninitialized_for_data("g-col", &col_ds).unwrap();
+    col_graph.initialized = true;
+    col_graph.spec.y_axis = capped_y_spec.clone();
+    let col_scene = compile_guarded(col_doc, col_graph);
+    assert!(col_scene.warnings.iter().any(|w| w.code == "major_tick_interval_capped"));
+    assert_all_primitives_finite(&col_scene);
+
+    let mut surv_doc = ProjectDocument::new("S4B-Surv").unwrap();
+    let mut surv = SurvivalTable::new(1, 3).unwrap();
+    for (r, (t, s)) in [(2.0, 1.0), (5.0, 1.0), (10.0, 1.0)].into_iter().enumerate() {
+        surv.times[r] = Cell::number(t);
+        surv.cohorts[0].cells[r][0] = Cell::number(s);
+    }
+    let surv_ds = DataSheet::new("d-surv", "Surv", TableArchetype::Survival(surv)).unwrap();
+    surv_doc.add_data_sheet(surv_ds.clone()).unwrap();
+    let mut surv_graph = GraphSheet::new_uninitialized_for_data("g-surv", &surv_ds).unwrap();
+    surv_graph.initialized = true;
+    surv_graph.spec.y_axis = capped_y_spec;
+    let surv_scene = compile_guarded(surv_doc, surv_graph);
+    assert!(surv_scene.warnings.iter().any(|w| w.code == "major_tick_interval_capped"));
+    assert_all_primitives_finite(&surv_scene);
+
+    // 3. Reversed explicit range `[100.0, 0.0]` preserved on `ResolvedAxis::resolve` and `compile_graph`.
+    let mut rev_spec = AxisSpec::linear("Reversed X");
+    rev_spec.segments = vec![AxisSegment { min: Some(100.0), max: Some(0.0), ..AxisSegment::default() }];
+    let mut rev_warnings = Vec::new();
+    let rev_resolved = ResolvedAxis::resolve(&rev_spec, AxisOrientation::Horizontal, plot_rect, None, &mut rev_warnings);
+    assert!((rev_resolved.segments[0].domain_min - 100.0).abs() < 1e-12);
+    assert!((rev_resolved.segments[0].domain_max - 0.0).abs() < 1e-12);
+    let rev_pt_high = rev_resolved.map_value(100.0).unwrap().coord_pt;
+    let rev_pt_low = rev_resolved.map_value(0.0).unwrap().coord_pt;
+    assert!(rev_pt_high < rev_pt_low, "reversed horizontal axis must map 100.0 left of 0.0");
+
+    // 4. Extreme Probit/Logit tails & mixed-sign Reciprocal guards through `ResolvedAxis::resolve` + `compute_axis_ticks_with_warnings`.
+    for prob_scale in [AxisScale::Probit, AxisScale::Logit(LogitDomain::Percent)] {
+        let mut pspec = AxisSpec::linear("Prob");
+        pspec.segments = vec![AxisSegment { scale: prob_scale, ..AxisSegment::default() }];
+        let mut pwarn = Vec::new();
+        let pr = ResolvedAxis::resolve(&pspec, AxisOrientation::Vertical, plot_rect, Some((0.005, 99.995)), &mut pwarn);
+        assert!(pr.map_value(0.005).is_some() && pr.map_value(99.995).is_some(), "{prob_scale:?} extreme tail points must stay in resolved domain");
+        let pticks = compute_axis_ticks_with_warnings(
+            &pr,
+            TickComputeConfig { tick_format: pspec.tick_format, policy: &policy, auto_log_minor_ticks: false, categorical_ticks: None },
+            &mut pwarn,
+        );
+        assert!(pticks.len() >= 2 && pticks.iter().all(|t| t.coord_pt.is_finite()));
+    }
+
+    let mut recip_spec = AxisSpec::linear("Recip Mixed");
+    recip_spec.segments = vec![AxisSegment { scale: AxisScale::Reciprocal, min: Some(-5.0), max: Some(5.0), ..AxisSegment::default() }];
+    let mut rwarn = Vec::new();
+    let rr = ResolvedAxis::resolve(&recip_spec, AxisOrientation::Vertical, plot_rect, None, &mut rwarn);
+    assert!(rwarn.iter().any(|w| w.code == "invalid_axis_domain"), "expected invalid_axis_domain for mixed-sign reciprocal: {rwarn:?}");
+    let seg = &rr.segments[0];
+    assert!(seg.domain_min != 0.0 && seg.domain_max != 0.0 && seg.domain_min.signum() == seg.domain_max.signum());
+
+    // 5. Oversized `gap_width_pt` on multi-segment axis capped at 25% in BOTH `scales::ResolvedAxis::resolve` and `compile_graph`.
+    let mut gap_spec = AxisSpec::linear("Broken Gap");
+    gap_spec.gap_width_pt = 999.0;
+    gap_spec.segments = vec![
+        AxisSegment { min: Some(0.0), max: Some(10.0), length_share: 1.0, ..AxisSegment::default() },
+        AxisSegment { min: Some(50.0), max: Some(100.0), length_share: 1.0, ..AxisSegment::default() },
+    ];
+    let mut gwarn = Vec::new();
+    let gr = ResolvedAxis::resolve(&gap_spec, AxisOrientation::Horizontal, RectPt::new(40.0, 20.0, 200.0, 120.0), None, &mut gwarn);
+    let gap_pt = (gr.breaks[0].gap_end_pt - gr.breaks[0].gap_start_pt).abs();
+    assert!(gap_pt <= 50.0 + 1e-9, "gap width must be capped at 25% of span (50pt), got {gap_pt}");
+    assert!(gr.segments.iter().all(|s| (s.span_end_pt - s.span_start_pt).abs() > 10.0));
+
+    let (gap_doc, mut gap_graph) = xy_doc_with_points(&[(2.0, 1.0), (80.0, 2.0)]);
+    gap_graph.spec.x_axis = gap_spec;
+    let gap_scene = compile_guarded(gap_doc, gap_graph);
+    assert_all_primitives_finite(&gap_scene);
+    assert_eq!(gap_scene.plotted_points.len(), 2);
+}
+
+#[test]
+fn r1_s08_10_negative_reciprocal_error_bar_bounds_stay_in_domain() {
+    // Forward negative Reciprocal mapping [-10.0, -1.0]: zero-crossing upper error bound (+1.0 / 0.0) must clamp to -1.0, NOT +1e-12 (~1e14 pt outlier).
+    let neg_map = AxisMapping { min: -10.0, max: -1.0, scale: AxisScale::Reciprocal };
+    for upper in [0.0, 1.0, 25.0] {
+        let mut diag = ScaleDiagnostics::default();
+        let mapped = neg_map.map_error_bar(-5.0, -9.0, upper, 0.0, 300.0, &mut diag).expect("valid negative reciprocal center");
+        assert!(mapped.upper_clipped, "zero-crossing upper={upper} must report upper_clipped");
+        assert!(!mapped.lower_clipped, "in-domain lower=-9.0 should not be clipped");
+        assert_eq!(diag.log_error_bars_clamped, 0);
+        assert!(diag.boundary_clamped >= 1);
+        assert!(
+            mapped.center_pt.is_finite()
+                && mapped.lower_pt.is_finite()
+                && mapped.upper_pt.is_finite()
+                && mapped.lower_pt >= 0.0
+                && mapped.upper_pt <= 300.0 + 1e-9,
+            "negative reciprocal mapped pts must stay inside [0, 300], got {mapped:?}"
+        );
+        assert!((mapped.upper_pt - 300.0).abs() < 1e-6, "expected clamp to -1.0 boundary at 300pt, got {}", mapped.upper_pt);
+    }
+
+    // Reversed negative Reciprocal domain [-1.0, -10.0] also clamps to -1.0 boundary cleanly.
+    let rev_neg_map = AxisMapping { min: -1.0, max: -10.0, scale: AxisScale::Reciprocal };
+    let mut rev_diag = ScaleDiagnostics::default();
+    let rev_mapped = rev_neg_map.map_error_bar(-5.0, -9.0, 2.0, 0.0, 300.0, &mut rev_diag).expect("reversed negative reciprocal");
+    assert!(rev_mapped.upper_clipped);
+    assert!((rev_mapped.upper_pt - 0.0).abs() < 1e-6, "reversed negative reciprocal must clamp -1.0 to 0pt, got {}", rev_mapped.upper_pt);
+
+    // Positive Reciprocal [1.0, 10.0] crossing into non-positive clamps cleanly to min=1.0, NOT positive_floor=1e-12.
+    let pos_map = AxisMapping { min: 1.0, max: 10.0, scale: AxisScale::Reciprocal };
+    let mut pos_diag = ScaleDiagnostics::default();
+    let pos_mapped = pos_map.map_error_bar(5.0, -2.0, 8.0, 0.0, 300.0, &mut pos_diag).expect("positive reciprocal");
+    assert!(pos_mapped.lower_clipped);
+    assert!((pos_mapped.lower_pt - 0.0).abs() < 1e-6, "positive reciprocal must clamp to domain bound 1.0 at 0pt, got {}", pos_mapped.lower_pt);
+
+    // Segmented `ResolvedAxis::map_error_bar` on negative Reciprocal [-10.0, -1.0] must keep spans finite and inside plot span.
+    let mut ax_spec = AxisSpec::linear("Negative 1/Y");
+    ax_spec.segments = vec![AxisSegment { scale: AxisScale::Reciprocal, min: Some(-10.0), max: Some(-1.0), ..AxisSegment::default() }];
+    let mut warnings = Vec::new();
+    let resolved = ResolvedAxis::resolve(&ax_spec, AxisOrientation::Vertical, RectPt::new(40.0, 20.0, 240.0, 200.0), None, &mut warnings);
+    let mut seg_diag = ScaleDiagnostics::default();
+    let seg_eb = resolved.map_error_bar(-5.0, -9.0, 3.0, &mut seg_diag).expect("segmented negative reciprocal error bar");
+    assert!(seg_eb.upper_clipped && seg_eb.spans.len() == 1);
+    let sp = seg_eb.spans[0];
+    assert!(sp.start_pt.is_finite() && sp.end_pt.is_finite() && sp.start_pt >= 20.0 && sp.end_pt <= 220.0 && sp.start_pt <= 220.0);
+
+    // End-to-end XY compilation with negative pre-summarized point & zero-crossing SD on negative Reciprocal Y axis.
+    let mut doc = ProjectDocument::new("S4B-NegRecip").unwrap();
+    let mut xy = XyTable::new(SubcolumnMode::MeanSdN, 1, 2).unwrap();
+    xy.set_x_cell(0, Cell::number(1.0)).unwrap();
+    xy.data_sets[0].cells[0] = vec![Cell::number(-5.0), Cell::number(7.0), Cell::number(4.0)];
+    xy.set_x_cell(1, Cell::number(2.0)).unwrap();
+    xy.data_sets[0].cells[1] = vec![Cell::number(-8.0), Cell::number(1.0), Cell::number(4.0)];
+    let ds = DataSheet::new("d-nr", "NegRecip", TableArchetype::Xy(xy)).unwrap();
+    doc.add_data_sheet(ds.clone()).unwrap();
+    let mut gs = GraphSheet::new_uninitialized_for_data("g-nr", &ds).unwrap();
+    gs.initialized = true;
+    gs.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, direction: ErrorBarDirection::Both, ..ErrorBarSpec::default() });
+    gs.spec.y_axis.segments = vec![AxisSegment { scale: AxisScale::Reciprocal, min: Some(-10.0), max: Some(-1.0), ..AxisSegment::default() }];
+    let scene = compile_guarded(doc, gs);
+    assert_all_primitives_finite(&scene);
+    for prim in &scene.primitives {
+        if let ScenePrimitive::Path { path, .. } = prim {
+            for cmd in &path.commands {
+                if let PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) = cmd {
+                    assert!(pt.x.abs() < 5000.0 && pt.y.abs() < 5000.0, "huge outlier coordinate on negative reciprocal error bar: {pt:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn axis_tick_directions_labels_and_transparent_paper_fill() {
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3).expect("xy");
+    for (r, (x, y)) in [(0.0, 0.0), (5.0, 5.0), (10.0, 10.0)].into_iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let ds = DataSheet::new(SheetId::new("xy-t"), "Ticks", TableArchetype::Xy(xy)).expect("ds");
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone()).expect("add");
+
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-ticks"), &ds).expect("gs");
+    gs.initialized = true;
+    gs.spec.paper_fill = None;
+    gs.spec.x_axis.show_tick_labels = false;
+    gs.spec.x_axis.tick_direction = TickDirection::None;
+    gs.spec.y_axis.tick_direction = TickDirection::Inside;
+
+    let s_inside_none = compile_graph(&gs, &doc).expect("compile");
+    assert_eq!(s_inside_none.background, None, "transparent paper_fill: None must set scene.background = None");
+
+    // X tick_direction: None & show_tick_labels: false -> zero short vertical tick stubs and zero X numbers below plot_rect_pt.bottom()
+    let x_bottom = s_inside_none.plot_rect_pt.bottom();
+    let x_ticks = s_inside_none
+        .primitives
+        .iter()
+        .filter(|p| match p {
+            ScenePrimitive::Path { path, stroke: Some(_), clip: None, .. } => path_segments(path)
+                .into_iter()
+                .any(|(a, b)| (a.x - b.x).abs() < 0.1 && (a.y - b.y).abs() <= 8.0 && (a.y.min(b.y) - x_bottom).abs() <= 5.0),
+            _ => false,
+        })
+        .count();
+    assert_eq!(x_ticks, 0, "TickDirection::None must suppress X ticks");
+    let x_nums: Vec<String> = s_inside_none
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) if t.anchor_pt.y > x_bottom && t.anchor_pt.y < s_inside_none.height_pt - 15.0 && t.rich.plain_text() != "X" => {
+                Some(t.rich.plain_text())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(x_nums.is_empty(), "show_tick_labels=false must suppress X tick numbers: {x_nums:?}");
+
+    // Y Inside ticks lie strictly to the right of plot_rect_pt.x (x >= plot_rect_pt.x)
+    let y_spine_x = s_inside_none.plot_rect_pt.x;
+    let y_tick_segs: Vec<(PointPt, PointPt)> = s_inside_none
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, stroke: Some(_), clip: None, .. } => Some(path_segments(path)),
+            _ => None,
+        })
+        .flatten()
+        .filter(|(a, b)| {
+            (a.y - b.y).abs() < 0.1 && (a.x - b.x).abs() > 0.5 && (a.x - b.x).abs() <= 8.0 && a.y >= s_inside_none.plot_rect_pt.y && a.y <= x_bottom
+        })
+        .collect();
+    assert!(!y_tick_segs.is_empty(), "expected Y Inside tick marks");
+    assert!(
+        y_tick_segs.iter().all(|(a, b)| a.x.min(b.x) >= y_spine_x - 0.5 && a.x.max(b.x) > y_spine_x + 1.0),
+        "Y Inside ticks must point rightward into plot frame: {y_tick_segs:?}"
+    );
+
+    // TickDirection::Both spans across spine on both sides
+    gs.spec.x_axis.tick_direction = TickDirection::Both;
+    let s_both = compile_graph(&gs, &doc).expect("compile both");
+    let bot = s_both.plot_rect_pt.bottom();
+    let x_both_segs: Vec<(PointPt, PointPt)> = s_both
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, stroke: Some(_), clip: None, .. } => Some(path_segments(path)),
+            _ => None,
+        })
+        .flatten()
+        .filter(|(a, b)| {
+            (a.x - b.x).abs() < 0.1
+                && (a.y - b.y).abs() > 2.0
+                && (a.y - b.y).abs() <= 12.0
+                && a.x > s_both.plot_rect_pt.x
+                && a.x < s_both.plot_rect_pt.right()
+        })
+        .collect();
+    assert!(!x_both_segs.is_empty());
+    assert!(x_both_segs.iter().any(|(a, b)| a.y.min(b.y) < bot - 1.0 && a.y.max(b.y) > bot + 1.0), "Both ticks must cross X spine");
+}
+
+pub(crate) fn log10_axis(title: &str) -> AxisSpec {
+    let mut axis = AxisSpec::linear(title);
+    axis.segments[0].scale = AxisScale::Log10;
+    axis
+}
+
+pub(crate) fn extract_y_tick_numbers(scene: &ChartScene) -> Vec<f64> {
+    scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) => {
+                let s = t.rich.plain_text().replace('\u{2212}', "-");
+                if t.anchor_pt.x < scene.plot_rect_pt.x + 2.0
+                    && t.anchor_pt.y >= scene.plot_rect_pt.y - 10.0
+                    && t.anchor_pt.y <= scene.plot_rect_pt.bottom() + 10.0
+                {
+                    s.parse::<f64>().ok()
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+// ============================================================================
+// FA-SEC09-03: Sub-picomolar log10 and extreme [-1e308, 1e308] XY scenes
+// ============================================================================
+
+#[test]
+fn sec09_03_xy_chart_subpicomolar_log_and_extreme_linear_domains() -> TestResult {
+    // 1. Sub-picomolar log10 XY chart
+    let mut xy_sub = XyTable::new(SubcolumnMode::Single, 1, 3)?;
+    for (r, (xv, yv)) in [(1e-14, 2e-14), (1e-13, 3e-13), (1e-12, 5e-12)].into_iter().enumerate() {
+        xy_sub.x_cells[r][0] = Cell::number(xv);
+        xy_sub.data_sets[0].cells[r][0] = Cell::number(yv);
+    }
+    let ds_sub = DataSheet::new(SheetId::new("xy-sub"), "SubpM", TableArchetype::Xy(xy_sub))?;
+    let mut doc = make_doc("ScalesXY")?;
+    doc.add_data_sheet(ds_sub.clone())?;
+
+    let mut gs_sub = GraphSheet::new_uninitialized_for_data(SheetId::new("g-sub"), &ds_sub)?;
+    gs_sub.initialized = true;
+    gs_sub.spec.kind = GraphKind::Xy;
+    gs_sub.spec.x_axis = log10_axis("Conc X (M)");
+    gs_sub.spec.y_axis = log10_axis("Conc Y (M)");
+    let scene_sub = compile_graph(&gs_sub, &doc)?;
+    assert!(
+        !scene_sub.warnings.iter().any(|w| w.code == "degenerate_domain_fallback"),
+        "sub-picomolar log domain triggered bogus fallback: {:?}",
+        scene_sub.warnings
+    );
+    assert_eq!(scene_sub.plotted_points.len(), 3, "expected 3 rendered markers for sub-picomolar log XY");
+    assert!(
+        (scene_sub.plotted_points[2].center_pt.x - scene_sub.plotted_points[0].center_pt.x).abs() > 20.0,
+        "sub-picomolar markers must span plot width: {:?}",
+        scene_sub.plotted_points
+    );
+
+    // 2. Extreme [-1e308, 1e308] linear XY chart
+    let mut xy_ext = XyTable::new(SubcolumnMode::Single, 1, 3)?;
+    for (r, (xv, yv)) in [(-1e308, -1e308), (0.0, 0.0), (1e308, 1e308)].into_iter().enumerate() {
+        xy_ext.x_cells[r][0] = Cell::number(xv);
+        xy_ext.data_sets[0].cells[r][0] = Cell::number(yv);
+    }
+    let ds_ext = DataSheet::new(SheetId::new("xy-ext"), "Extreme", TableArchetype::Xy(xy_ext))?;
+    doc.add_data_sheet(ds_ext.clone())?;
+
+    let mut gs_ext = GraphSheet::new_uninitialized_for_data(SheetId::new("g-ext"), &ds_ext)?;
+    gs_ext.initialized = true;
+    gs_ext.spec.kind = GraphKind::Xy;
+    let scene_ext = compile_graph(&gs_ext, &doc)?;
+    let issues = preflight_check_scene(&scene_ext);
+    assert!(issues.is_empty(), "extreme range produced preflight issues: {issues:?}");
+    assert_eq!(scene_ext.plotted_points.len(), 3, "expected 3 finite markers on [-1e308, 1e308] XY plot");
+    assert!(
+        (scene_ext.plotted_points[2].center_pt.x - scene_ext.plotted_points[0].center_pt.x).abs() > 50.0,
+        "extreme markers collapsed: {:?}",
+        scene_ext.plotted_points
+    );
+    Ok(())
 }

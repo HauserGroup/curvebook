@@ -1,60 +1,96 @@
-use curvebook_chart::{ChartScene, PathCmd, ScenePrimitive, compile_graph};
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AnnotationShapeKind, AreaFillSpec, AxisSegment, AxisThreshold, BracketLabelMode, BracketStyle, BreakOrnament,
-    CategoricalTickSource, Cell, ColumnDesignHint, ColumnTable, ConnectingLineStyle, ConstantValue, DataSheet, EquationDisplayMode,
-    ErrorBarDirection, ErrorBarMetric, ErrorBarSpec, FramePreset, GraphAnnotation, GraphSheet, GraphSpec, GraphicalDataObject, GroupedArrangement,
-    GroupedTable, InfoConstant, InfoSheet, LineConnectionKind, LinearRegressionSpec, MultiplicityMethod, MultiplicitySpec, NestedTable,
-    NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, PairwiseBracketSpec, ProjectDocument, RectPt as DocRectPt, RegressionOverlaySpec,
-    ReplicateOverlayStyle, ResultScalarEntry, ResultSheet, ResultStatus, SheetId, SubcolumnMode, SummaryMeasure, TableArchetype, TickLabelFormat,
-    WhiskerMethod, XColumnMode, XyTable,
-};
-use curvebook_fit::{HookContext, execute_analysis};
-use curvebook_math::{AxisScale, ConfidenceLevel, PValueFormat};
-use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
-
-fn all_points_finite(scene: &ChartScene) -> bool {
-    for prim in &scene.primitives {
-        match prim {
-            ScenePrimitive::Path { path, .. } => {
-                for cmd in &path.commands {
-                    let ok = match *cmd {
-                        PathCmd::MoveTo(p) | PathCmd::LineTo(p) => p.x.is_finite() && p.y.is_finite(),
-                        PathCmd::QuadTo { control, to } => control.x.is_finite() && control.y.is_finite() && to.x.is_finite() && to.y.is_finite(),
-                        PathCmd::CubicTo { c1, c2, to } => {
-                            c1.x.is_finite() && c1.y.is_finite() && c2.x.is_finite() && c2.y.is_finite() && to.x.is_finite() && to.y.is_finite()
-                        }
-                        PathCmd::Close => true,
-                    };
-                    if !ok {
-                        return false;
-                    }
-                }
-            }
-            ScenePrimitive::Text(t) => {
-                if !t.anchor_pt.x.is_finite() || !t.anchor_pt.y.is_finite() || !t.font_size_pt.is_finite() {
-                    return false;
-                }
-            }
-            ScenePrimitive::RasterImage(img) => {
-                if !img.bounds_pt.x.is_finite()
-                    || !img.bounds_pt.y.is_finite()
-                    || !img.bounds_pt.width.is_finite()
-                    || !img.bounds_pt.height.is_finite()
-                    || !img.rotation_deg.is_finite()
-                {
-                    return false;
-                }
-            }
-            ScenePrimitive::PushClip { rect } => {
-                if !rect.x.is_finite() || !rect.y.is_finite() || !rect.width.is_finite() || !rect.height.is_finite() {
-                    return false;
-                }
-            }
-            ScenePrimitive::PopClip => {}
-        }
-    }
-    true
-}
+use super::common::all_points_finite;
+use super::common::scene_texts;
+use crate::annotations_and_layout::TestResult;
+use crate::diagnostics_and_distributions::mv_encoding;
+use crate::scales_axes::{extract_y_tick_numbers, log10_axis};
+use curvebook_chart::ChartScene;
+use curvebook_chart::PathCmd;
+use curvebook_chart::PointPt;
+use curvebook_chart::ScenePrimitive;
+use curvebook_chart::compile_graph;
+use curvebook_doc::AdditionalTick;
+use curvebook_doc::AnalysisKind;
+use curvebook_doc::AnalysisSpec;
+use curvebook_doc::AnnotationShapeKind;
+use curvebook_doc::AreaFillSpec;
+use curvebook_doc::AxisSegment;
+use curvebook_doc::AxisThreshold;
+use curvebook_doc::BracketLabelMode;
+use curvebook_doc::BracketStyle;
+use curvebook_doc::BreakOrnament;
+use curvebook_doc::CartesianOrientation;
+use curvebook_doc::CategoricalTickSource;
+use curvebook_doc::Cell;
+use curvebook_doc::ColumnDesignHint;
+use curvebook_doc::ColumnTable;
+use curvebook_doc::CompactLetterDisplaySpec;
+use curvebook_doc::ConnectingLineStyle;
+use curvebook_doc::ConstantValue;
+use curvebook_doc::CurveSamplePoint;
+use curvebook_doc::DataSheet;
+use curvebook_doc::DemingErrorSpec;
+use curvebook_doc::EquationDisplayMode;
+use curvebook_doc::ErrorBarDirection;
+use curvebook_doc::ErrorBarMetric;
+use curvebook_doc::ErrorBarSpec;
+use curvebook_doc::FittedCurveOverlay;
+use curvebook_doc::FramePreset;
+use curvebook_doc::GraphAnnotation;
+use curvebook_doc::GraphKind;
+use curvebook_doc::GraphSheet;
+use curvebook_doc::GraphSpec;
+use curvebook_doc::GraphicalDataObject;
+use curvebook_doc::GroupedArrangement;
+use curvebook_doc::GroupedTable;
+use curvebook_doc::InfoConstant;
+use curvebook_doc::InfoSheet;
+use curvebook_doc::LineConnectionKind;
+use curvebook_doc::LinearRegressionSpec;
+use curvebook_doc::MultipleVariablesTable;
+use curvebook_doc::MultiplicityMethod;
+use curvebook_doc::MultiplicitySpec;
+use curvebook_doc::MultivariatePlotMode;
+use curvebook_doc::NestedTable;
+use curvebook_doc::NonlinearFitSpec;
+use curvebook_doc::OneWayAnovaSpec;
+use curvebook_doc::OneWayMethod;
+use curvebook_doc::PairwiseBracketSpec;
+use curvebook_doc::PairwiseComparisonRecord;
+use curvebook_doc::PairwiseDisplayMode;
+use curvebook_doc::PointStyleOverride;
+use curvebook_doc::ProjectDocument;
+use curvebook_doc::RectPt;
+use curvebook_doc::RectPt as DocRectPt;
+use curvebook_doc::RegressionOverlaySpec;
+use curvebook_doc::ReplicateLineMode;
+use curvebook_doc::ReplicateOverlayStyle;
+use curvebook_doc::ResultScalarEntry;
+use curvebook_doc::ResultSheet;
+use curvebook_doc::ResultStatus;
+use curvebook_doc::SeriesOffsetSpec;
+use curvebook_doc::SheetId;
+use curvebook_doc::SubcolumnMode;
+use curvebook_doc::SummaryMeasure;
+use curvebook_doc::TableArchetype;
+use curvebook_doc::TickLabelFormat;
+use curvebook_doc::VariableRole;
+use curvebook_doc::WhiskerMethod;
+use curvebook_doc::XColumnMode;
+use curvebook_doc::XyTable;
+use curvebook_doc::result::ErrorCode;
+use curvebook_fit::HookContext;
+use curvebook_fit::execute_analysis;
+use curvebook_math::AxisScale;
+use curvebook_math::ConfidenceLevel;
+use curvebook_math::PValueFormat;
+use curvebook_palette::LineDashStyle;
+use curvebook_palette::MarkerFillMode;
+use curvebook_palette::MarkerShape;
+use curvebook_palette::MarkerStyle;
+use curvebook_palette::PaletteId;
+use curvebook_palette::Rgba8;
+use std::error::Error;
+use std::time::Instant;
 
 fn find_texts(scene: &ChartScene) -> Vec<String> {
     scene
@@ -1102,5 +1138,1379 @@ fn partial_unconverged_xy_graph_omits_bad_curve_tags_legend_summary_and_equation
     // Equation resolution returns Some(TeX) for converged DS0 and None for unconverged DS1.
     assert!(curvebook_chart::equation_box::resolve_model_equation_tex(&doc, &res.id, 0, EquationDisplayMode::Substituted).is_some());
     assert!(curvebook_chart::equation_box::resolve_model_equation_tex(&doc, &res.id, 1, EquationDisplayMode::Substituted).is_none());
+    Ok(())
+}
+
+#[test]
+fn fa_sec09_07_horizontal_column_and_grouped_before_after() -> TestResult {
+    // 1. Horizontal ColumnTable with BoxAndWhisker, Violin, BeforeAfterLines, CLD labels, brackets, and Y2 warning.
+    let mut col = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 2, 5)?;
+    col.data_sets[0].title = String::from("Ctrl");
+    col.data_sets[1].title = String::from("Treated");
+    for r in 0..5 {
+        col.data_sets[0].cells[r][0] = Cell::number(10.0 + (r as f64) * 2.0);
+        col.data_sets[1].cells[r][0] = Cell::number(20.0 + (r as f64) * 2.5);
+    }
+    let ds = DataSheet::new(SheetId::new("col-h"), "HCol", TableArchetype::Column(col))?;
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+
+    let mut anova_res =
+        ResultSheet::new(AnalysisSpec::new(SheetId::new("res-anova"), ds.id.clone(), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()))?)?;
+    anova_res.status = ResultStatus::UpToDate;
+    anova_res.pairwise_comparisons.push(PairwiseComparisonRecord {
+        group_a: 0,
+        group_b: 1,
+        label_a: String::from("Ctrl"),
+        label_b: String::from("Treated"),
+        estimate_diff: Some(-10.0),
+        raw_p_or_q: 0.002,
+        is_fdr_q: false,
+        significant: true,
+    });
+    doc.add_result_sheet(anova_res.clone())?;
+
+    for (gdo, expect_y2_warn) in [
+        (
+            GraphicalDataObject::BoxAndWhisker {
+                whiskers: WhiskerMethod::MinToMax,
+                fill_color: Rgba8::rgb(100, 150, 200),
+                stroke_color: Rgba8::BLACK,
+                show_outliers: true,
+                show_all_points: false,
+            },
+            true,
+        ),
+        (
+            GraphicalDataObject::Violin {
+                fill_color: Rgba8::rgb(100, 200, 150),
+                stroke_color: Rgba8::BLACK,
+                clip_to_observed_range: false,
+                show_median_and_quartiles: true,
+                half_violin_with_points: false,
+            },
+            false,
+        ),
+        (
+            GraphicalDataObject::BeforeAfterLines {
+                marker: Some(MarkerStyle {
+                    shape: MarkerShape::Circle,
+                    size_pt: 5.0,
+                    fill_mode: MarkerFillMode::Filled,
+                    fill_color: Rgba8::BLACK,
+                    stroke_color: Rgba8::WHITE,
+                    stroke_width_pt: 0.75,
+                }),
+                line_color: Rgba8::BLACK,
+                stroke_width_pt: 1.0,
+            },
+            false,
+        ),
+    ] {
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-h"), &ds)?;
+        gs.spec.orientation = curvebook_doc::CartesianOrientation::Horizontal;
+        gs.spec.compact_letter_display = Some(CompactLetterDisplaySpec::new(anova_res.id.clone()));
+        gs.spec.pairwise_display_mode = PairwiseDisplayMode::BracketsAndCompactLetterDisplay;
+        gs.spec.comparisons = vec![PairwiseBracketSpec {
+            result_sheet_id: anova_res.id.clone(),
+            group_a: 0,
+            group_b: 1,
+            style: BracketStyle::Square,
+            label_mode: BracketLabelMode::Custom(String::from("*")),
+            hide_if_non_significant: false,
+            stroke_width_pt: 1.0,
+            font_size_pt: 9.0,
+            bracket_step_pt: 14.0,
+        }];
+        for (idx, s) in gs.spec.series.iter_mut().enumerate() {
+            s.gdo = gdo.clone();
+            if expect_y2_warn && idx == 1 {
+                s.bind_to_right_y2 = true;
+            }
+        }
+        let scene = compile_graph(&gs, &doc)?;
+        assert!(all_points_finite(&scene));
+        assert!(
+            scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { clip: Some(_), .. })),
+            "horizontal {gdo:?} produced no clipped geometry"
+        );
+        let texts = scene_texts(&scene);
+        assert!(texts.iter().any(|t| t == "*"), "horizontal bracket label missing: {texts:?}");
+        assert!(texts.iter().any(|t| t == "a") && texts.iter().any(|t| t == "b"), "horizontal CLD labels missing: {texts:?}");
+        if expect_y2_warn {
+            assert!(scene.warnings.iter().any(|w| w.code == "horizontal_y2_unsupported"));
+        }
+    }
+
+    // 2. Grouped BeforeAfterLines across Interleaved & Separated (Vertical & Horizontal), plus invalid Nested warning.
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 2)?;
+    grp.row_titles = vec![String::from("Week 1"), String::from("Week 2")];
+    grp.data_sets[0].title = String::from("Vehicle");
+    grp.data_sets[1].title = String::from("Drug");
+    for r in 0..2 {
+        for c in 0..2 {
+            for k in 0..3 {
+                grp.data_sets[c].cells[r][k] = Cell::number(10.0 + (r * 10 + c * 5 + k) as f64);
+            }
+        }
+    }
+    let grp_ds = DataSheet::new(SheetId::new("grp-ba"), "Grouped BA", TableArchetype::Grouped(grp))?;
+    doc.add_data_sheet(grp_ds.clone())?;
+
+    for arr in [GroupedArrangement::Interleaved, GroupedArrangement::Separated] {
+        for orient in [curvebook_doc::CartesianOrientation::Vertical, curvebook_doc::CartesianOrientation::Horizontal] {
+            let mut g_ba = GraphSheet::new_uninitialized_for_data(SheetId::new("g-gba"), &grp_ds)?;
+            g_ba.spec.grouped_arrangement = arr;
+            g_ba.spec.orientation = orient;
+            for s in &mut g_ba.spec.series {
+                s.gdo = GraphicalDataObject::BeforeAfterLines { marker: None, line_color: Rgba8::BLACK, stroke_width_pt: 1.2 };
+            }
+            let scene = compile_graph(&g_ba, &doc)?;
+            let connector_lines = scene
+                .primitives
+                .iter()
+                .filter(|p| matches!(p, ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: Some(_) } if path.commands.len() == 2))
+                .count();
+            assert!(connector_lines >= 3, "expected before-after lines for {arr:?}/{orient:?}, got {connector_lines}");
+        }
+    }
+
+    let mut nested = NestedTable::new(2, 2, 2)?;
+    for g in 0..2 {
+        for s in 0..2 {
+            for r in 0..2 {
+                nested.groups[g].cells[r][s] = Cell::number(5.0 + (g * 4 + s * 2 + r) as f64);
+            }
+        }
+    }
+    let nest_ds = DataSheet::new(SheetId::new("nest-ba"), "Nested BA", TableArchetype::Nested(nested))?;
+    doc.add_data_sheet(nest_ds.clone())?;
+    let mut g_nest = GraphSheet::new_uninitialized_for_data(SheetId::new("g-nest"), &nest_ds)?;
+    for s in &mut g_nest.spec.series {
+        s.gdo = GraphicalDataObject::BeforeAfterLines { marker: None, line_color: Rgba8::BLACK, stroke_width_pt: 1.0 };
+    }
+    let nest_scene = compile_graph(&g_nest, &doc)?;
+    assert!(
+        nest_scene.warnings.iter().any(|w| w.code == "unsupported_before_after_pairing"),
+        "expected unsupported_before_after_pairing for Nested table, got {:?}",
+        nest_scene.warnings
+    );
+    Ok(())
+}
+
+#[test]
+fn fa_sec09_08_presummarized_bounds_hinges_log_clip_and_reversed_violin() -> TestResult {
+    // 1. Pre-summarized BoxAndWhisker, Violin, FloatingBar with y_error_bars: None AND swapped [upper, center, lower].
+    let mut grp = GroupedTable::new(SubcolumnMode::UpperLowerLimits, 2, 1)?;
+    grp.row_titles = vec![String::from("Group1")];
+    // Series 0: normal [center=30, lower=10, upper=50]
+    grp.data_sets[0].cells[0] = vec![Cell::number(30.0), Cell::number(10.0), Cell::number(50.0)];
+    // Series 1: swapped [center=30, upper=50, lower=10] — must sort bounds without degenerate/inverted box
+    grp.data_sets[1].cells[0] = vec![Cell::number(30.0), Cell::number(50.0), Cell::number(10.0)];
+    let ds = DataSheet::new(SheetId::new("grp-pre"), "PreSum", TableArchetype::Grouped(grp))?;
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+
+    for gdo in [
+        GraphicalDataObject::BoxAndWhisker {
+            whiskers: WhiskerMethod::MinToMax,
+            fill_color: Rgba8::rgb(120, 120, 220),
+            stroke_color: Rgba8::BLACK,
+            show_outliers: false,
+            show_all_points: false,
+        },
+        GraphicalDataObject::Violin {
+            fill_color: Rgba8::rgb(120, 220, 120),
+            stroke_color: Rgba8::BLACK,
+            clip_to_observed_range: false,
+            show_median_and_quartiles: true,
+            half_violin_with_points: false,
+        },
+        GraphicalDataObject::FloatingBar {
+            summary: Some(SummaryMeasure::Mean),
+            fill_color: Rgba8::rgb(220, 140, 120),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+        },
+    ] {
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-pre"), &ds)?;
+        for s in &mut gs.spec.series {
+            s.gdo = gdo.clone();
+            s.y_error_bars = None;
+        }
+        let scene = compile_graph(&gs, &doc)?;
+        // Boxes / violins / floating bars must span measurable Y height (> 20pt), not 0pt line!
+        let max_poly_height = scene
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Path { path, fill: Some(_), clip: Some(_), .. } => {
+                    let ys: Vec<f64> = path
+                        .commands
+                        .iter()
+                        .filter_map(|c| match c {
+                            PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) => Some(pt.y),
+                            _ => None,
+                        })
+                        .collect();
+                    let min_y = ys.iter().copied().fold(f64::INFINITY, f64::min);
+                    let max_y = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    Some((max_y - min_y).max(0.0))
+                }
+                _ => None,
+            })
+            .fold(0.0_f64, f64::max);
+        assert!(max_poly_height > 20.0, "pre-summarized bounds collapsed to height={max_poly_height} for {gdo:?}");
+    }
+
+    // 2. Log10 BoxAndWhisker & FloatingBar with non-positive lower bound emit log_axis_floor_clip.
+    let mut neg_grp = GroupedTable::new(SubcolumnMode::UpperLowerLimits, 1, 1)?;
+    neg_grp.data_sets[0].cells[0] = vec![Cell::number(10.0), Cell::number(-2.0), Cell::number(50.0)];
+    let neg_ds = DataSheet::new(SheetId::new("grp-neg"), "NegBounds", TableArchetype::Grouped(neg_grp))?;
+    doc.add_data_sheet(neg_ds.clone())?;
+    for gdo in [
+        GraphicalDataObject::BoxAndWhisker {
+            whiskers: WhiskerMethod::MinToMax,
+            fill_color: Rgba8::rgb(80, 120, 200),
+            stroke_color: Rgba8::BLACK,
+            show_outliers: false,
+            show_all_points: false,
+        },
+        GraphicalDataObject::FloatingBar {
+            summary: Some(SummaryMeasure::Mean),
+            fill_color: Rgba8::rgb(80, 120, 200),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+        },
+    ] {
+        let mut gs_log = GraphSheet::new_uninitialized_for_data(SheetId::new("g-log-clip"), &neg_ds)?;
+        gs_log.spec.y_axis.segments[0].scale = AxisScale::Log10;
+        gs_log.spec.y_axis.segments[0].min = Some(1.0);
+        gs_log.spec.y_axis.segments[0].max = Some(100.0);
+        gs_log.spec.series[0].gdo = gdo;
+        gs_log.spec.series[0].y_error_bars = None;
+        let scene = compile_graph(&gs_log, &doc)?;
+        assert!(scene.warnings.iter().any(|w| w.code == "log_axis_floor_clip"), "expected log_axis_floor_clip warning, got {:?}", scene.warnings);
+    }
+
+    // 3. Reversed Y-axis Violin renders full KDE polygon (Closed path with > 10 vertices), on both Linear & Log10.
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 6)?;
+    for (r, v) in [2.0, 5.0, 10.0, 20.0, 40.0, 80.0].into_iter().enumerate() {
+        col.data_sets[0].cells[r][0] = Cell::number(v);
+    }
+    let col_ds = DataSheet::new(SheetId::new("col-vio"), "ViolinRev", TableArchetype::Column(col))?;
+    doc.add_data_sheet(col_ds.clone())?;
+    for (scale, min_v, max_v) in [(AxisScale::Linear, 100.0, 0.0), (AxisScale::Log10, 100.0, 1.0)] {
+        let mut gs_rev = GraphSheet::new_uninitialized_for_data(SheetId::new("g-rev"), &col_ds)?;
+        gs_rev.spec.y_axis.segments[0].scale = scale;
+        gs_rev.spec.y_axis.segments[0].min = Some(min_v);
+        gs_rev.spec.y_axis.segments[0].max = Some(max_v);
+        gs_rev.spec.series[0].gdo = GraphicalDataObject::Violin {
+            fill_color: Rgba8::rgb(0, 158, 115),
+            stroke_color: Rgba8::BLACK,
+            clip_to_observed_range: false,
+            show_median_and_quartiles: true,
+            half_violin_with_points: false,
+        };
+        let scene = compile_graph(&gs_rev, &doc)?;
+        let has_kde_polygon = scene.primitives.iter().any(|p| {
+            matches!(
+                p,
+                ScenePrimitive::Path { path, fill: Some(_), clip: Some(_), .. }
+                    if path.commands.len() > 10 && matches!(path.commands.last(), Some(PathCmd::Close))
+            )
+        });
+        assert!(has_kde_polygon, "reversed {scale:?} violin failed to emit multi-vertex closed KDE contour");
+    }
+    Ok(())
+}
+
+pub(crate) type TestRes<T = ()> = Result<T, Box<dyn Error>>;
+
+pub(crate) fn make_doc(name: &str) -> TestRes<ProjectDocument> {
+    Ok(ProjectDocument::new(name)?)
+}
+
+pub(crate) fn find_label_y(scene: &ChartScene, label: &str) -> Option<f64> {
+    scene.primitives.iter().find_map(|p| match p {
+        ScenePrimitive::Text(t) if t.rich.plain_text() == label => Some(t.anchor_pt.y),
+        _ => None,
+    })
+}
+
+pub(crate) fn solid_fill_path_count(scene: &ChartScene) -> usize {
+    scene.primitives.iter().filter(|p| matches!(p, ScenePrimitive::Path { fill: Some(_), .. })).count()
+}
+
+fn compile_beeswarm_n(n: usize, uniform_val: Option<f64>) -> TestRes<ChartScene> {
+    let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, n)?;
+    table.data_sets[0].title = String::from("Group A");
+    table.data_sets[1].title = String::from("Group B");
+    for r in 0..n {
+        let va = uniform_val.unwrap_or(10.0 + ((r % 37) as f64) * 0.4 + ((r % 7) as f64) * 0.05);
+        let vb = uniform_val.unwrap_or(25.0 + ((r % 29) as f64) * 0.3);
+        table.data_sets[0].cells[r][0] = Cell::number(va);
+        table.data_sets[1].cells[r][0] = Cell::number(vb);
+    }
+
+    let ds = DataSheet::new(SheetId::new("col_bs"), "Beeswarm", TableArchetype::Column(table))?;
+    let mut spec = GraphSpec::default_for_data_sheet(&ds);
+    spec.kind = GraphKind::Column;
+    let mut doc = make_doc("Beeswarm")?;
+    doc.add_data_sheet(ds)?;
+    let graph = GraphSheet {
+        id: SheetId::new("g_bs"),
+        title: String::from("Beeswarm"),
+        initialized: true,
+        spec,
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    };
+    doc.add_graph_sheet(graph.clone())?;
+    Ok(compile_graph(&graph, &doc)?)
+}
+
+#[test]
+fn r1_s08_03_beeswarm_scaling_is_subquadratic_and_bounded() -> TestRes {
+    let _warm = compile_beeswarm_n(120, None)?;
+
+    let t0 = Instant::now();
+    for _ in 0..3 {
+        let s = compile_beeswarm_n(500, None)?;
+        assert_eq!(s.plotted_points.len(), 1000);
+    }
+    let dt_500 = t0.elapsed().as_secs_f64();
+
+    let t1 = Instant::now();
+    for _ in 0..3 {
+        let s = compile_beeswarm_n(2000, None)?;
+        assert_eq!(s.plotted_points.len(), 4000);
+    }
+    let dt_2000 = t1.elapsed().as_secs_f64();
+
+    // 4x input scaling under quadratic O(N^2) yields ~16x runtime; sweep-line must stay < 8x.
+    let ratio = dt_2000 / dt_500.max(1e-4);
+    assert!(ratio < 8.0, "expected subquadratic scaling for beeswarm (dt_500={dt_500:.4}s, dt_2000={dt_2000:.4}s, ratio={ratio:.2})");
+
+    // Dense identical-Y points exceeding marker cap must complete quickly, warn, and stay deterministic.
+    let t2 = Instant::now();
+    let capped_a = compile_beeswarm_n(10_000, Some(42.0))?;
+    let elapsed_capped = t2.elapsed().as_secs_f64();
+    let capped_b = compile_beeswarm_n(10_000, Some(42.0))?;
+    assert!(elapsed_capped < 2.0, "capped beeswarm took too long: {elapsed_capped:.3}s");
+    assert_eq!(capped_a.primitives, capped_b.primitives, "beeswarm layout must remain deterministic");
+    assert_eq!(capped_a.plotted_points.len(), 4_096 * 2, "each group should be bounded cleanly to MAX_REPLICATE_MARKERS");
+    assert_eq!(
+        capped_a.warnings.iter().filter(|w| w.code == "replicate_markers_capped").count(),
+        1,
+        "replicate_markers_capped warning should be emitted once"
+    );
+    Ok(())
+}
+
+fn build_three_group_bracket_doc(status: ResultStatus) -> TestRes<(ProjectDocument, GraphSheet)> {
+    let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4)?;
+    table.data_sets[0].title = String::from("Control");
+    table.data_sets[1].title = String::from("Low Dose");
+    table.data_sets[2].title = String::from("High Dose");
+    let vals = [[10.0, 11.0, 9.5, 10.5], [14.0, 15.0, 13.5, 14.5], [22.0, 23.0, 21.5, 22.5]];
+    for (c, col_vals) in vals.iter().enumerate() {
+        for (r, &v) in col_vals.iter().enumerate() {
+            table.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    let ds = DataSheet::new(SheetId::new("col_1"), "Arms", TableArchetype::Column(table))?;
+    let mut spec = GraphSpec::default_for_data_sheet(&ds);
+    spec.kind = GraphKind::Column;
+
+    let anova_spec = AnalysisSpec::new(
+        SheetId::new("res_anova"),
+        SheetId::new("col_1"),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::OrdinaryAnova,
+            compute_effect_sizes: false,
+            multiplicity: MultiplicitySpec::default(),
+            ..OneWayAnovaSpec::default()
+        }),
+    )?;
+    let mut res = ResultSheet::new(anova_spec)?;
+    res.status = status;
+    res.pairwise_comparisons.push(PairwiseComparisonRecord {
+        group_a: 0,
+        group_b: 2,
+        label_a: String::from("Control"),
+        label_b: String::from("High Dose"),
+        estimate_diff: Some(-12.0),
+        raw_p_or_q: 0.002,
+        is_fdr_q: false,
+        significant: true,
+    });
+
+    spec.comparisons.push(PairwiseBracketSpec {
+        result_sheet_id: SheetId::new("res_anova"),
+        group_a: 0,
+        group_b: 2,
+        style: BracketStyle::Square,
+        label_mode: BracketLabelMode::NumericPOrQ,
+        hide_if_non_significant: true,
+        stroke_width_pt: 1.0,
+        font_size_pt: 8.0,
+        bracket_step_pt: 14.0,
+    });
+
+    let mut doc = make_doc("Brackets")?;
+    doc.add_data_sheet(ds)?;
+    doc.add_result_sheet(res)?;
+    let graph = GraphSheet {
+        id: SheetId::new("g_1"),
+        title: String::from("Arms"),
+        initialized: true,
+        spec,
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    };
+    doc.add_graph_sheet(graph.clone())?;
+    Ok((doc, graph))
+}
+
+#[test]
+fn r1_s08_07_missing_comparison_group_warns_and_skips_instead_of_misattaching() -> TestRes {
+    let (doc, mut graph) = build_three_group_bracket_doc(ResultStatus::UpToDate)?;
+    let visible_scene = compile_graph(&graph, &doc)?;
+    let visible_texts = scene_texts(&visible_scene);
+    assert!(visible_texts.iter().any(|t| t.contains("0.002")), "expected p-value bracket label when both groups are plotted: {visible_texts:?}");
+    assert!(!visible_scene.warnings.iter().any(|w| w.code == "missing_comparison_group"));
+
+    // Hide the first group ("Control", X position 1.0) so group 0 is missing from plotted bounds.
+    graph.spec.x_axis.segments[0].min = Some(1.5);
+    graph.spec.x_axis.segments[0].max = Some(3.5);
+    let hidden_scene = compile_graph(&graph, &doc)?;
+    let hidden_texts = scene_texts(&hidden_scene);
+    assert!(!hidden_texts.iter().any(|t| t.contains("0.002")), "bracket referencing hidden Control must not attach to Low Dose: {hidden_texts:?}");
+    assert!(
+        hidden_scene.warnings.iter().any(|w| w.code == "missing_comparison_group"),
+        "expected missing_comparison_group warning, got {:?}",
+        hidden_scene.warnings
+    );
+
+    // Hide ALL groups -> still warns cleanly without panicking.
+    graph.spec.x_axis.segments[0].min = Some(10.0);
+    graph.spec.x_axis.segments[0].max = Some(12.0);
+    let all_hidden_scene = compile_graph(&graph, &doc)?;
+    assert!(all_hidden_scene.warnings.iter().any(|w| w.code == "missing_comparison_group"));
+    Ok(())
+}
+
+#[test]
+fn r1_s08_07_failed_result_sheet_skips_stale_brackets_and_warns() -> TestRes {
+    let (doc_failed, mut graph_failed) =
+        build_three_group_bracket_doc(ResultStatus::Failed { code: ErrorCode::BadInput, message: String::from("singular design matrix") })?;
+
+    // NumericPOrQ with hide_if_non_significant=true must skip stale record & warn.
+    let scene_num = compile_graph(&graph_failed, &doc_failed)?;
+    assert!(!scene_texts(&scene_num).iter().any(|t| t.contains("0.002")), "failed result sheet must not plot stale p-value bracket");
+    assert!(
+        scene_num.warnings.iter().any(|w| w.code == "failed_comparison_result"),
+        "expected failed_comparison_result warning, got {:?}",
+        scene_num.warnings
+    );
+
+    // Custom label with hide_if_non_significant=false must also skip stale failed sheet & warn.
+    graph_failed.spec.comparisons[0].hide_if_non_significant = false;
+    graph_failed.spec.comparisons[0].label_mode = BracketLabelMode::Custom(String::from("STALE_BRACKET"));
+    let scene_custom = compile_graph(&graph_failed, &doc_failed)?;
+    assert!(!scene_texts(&scene_custom).iter().any(|t| t == "STALE_BRACKET"));
+    assert!(scene_custom.warnings.iter().any(|w| w.code == "failed_comparison_result"));
+
+    // Dirty result sheet (normal post-load state) still renders bracket cleanly.
+    let (doc_dirty, graph_dirty) = build_three_group_bracket_doc(ResultStatus::Dirty)?;
+    let scene_dirty = compile_graph(&graph_dirty, &doc_dirty)?;
+    assert!(scene_texts(&scene_dirty).iter().any(|t| t.contains("0.002")));
+    assert!(!scene_dirty.warnings.iter().any(|w| w.code == "failed_comparison_result"));
+    Ok(())
+}
+
+#[test]
+fn r1_s08_06_blank_sd_and_missing_n_pre_summarized_rules() {
+    // 1. Blank SD with no error bars must preserve the mean point with zero warnings.
+    let mut doc = ProjectDocument::new("S08-06 Blank SD").unwrap();
+    let mut xy = XyTable::new(SubcolumnMode::MeanSdN, 1, 3).unwrap();
+    let rows = [(1.0, 50.0, Some(10.0), Some(100.0)), (2.0, 60.0, Some(10.0), Some(100.0)), (3.0, 70.0, None, Some(100.0))];
+    for (r, (x, m, sd_opt, n_opt)) in rows.into_iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        xy.data_sets[0].cells[r][0] = Cell::number(m);
+        xy.data_sets[0].cells[r][1] = sd_opt.map_or(Cell::empty(), Cell::number);
+        xy.data_sets[0].cells[r][2] = n_opt.map_or(Cell::empty(), Cell::number);
+    }
+    let ds = DataSheet::new("d-s06", "Summary", TableArchetype::Xy(xy)).unwrap();
+    doc.add_data_sheet(ds.clone()).unwrap();
+    let mut g = GraphSheet::new_uninitialized_for_data("g-s06", &ds).unwrap();
+    g.spec.series[0].y_error_bars = None;
+    g.spec.y_axis.segments[0].min = Some(0.0);
+    g.spec.y_axis.segments[0].max = Some(100.0);
+    let scene_no_eb = compile_graph(&g, &doc).unwrap();
+    assert!(all_points_finite(&scene_no_eb));
+    assert_eq!(scene_no_eb.plotted_points.len(), 3, "blank SD row with no error bars must still draw mean point");
+    assert!(scene_no_eb.warnings.is_empty(), "warnings={:?}", scene_no_eb.warnings);
+
+    // 2. Missing N on Mean/SD/N with SEM or CI95 must NEVER substitute +/-SD.
+    let mut doc_n = ProjectDocument::new("S08-06 Missing N").unwrap();
+    let mut xy_n = XyTable::new(SubcolumnMode::MeanSdN, 1, 2).unwrap();
+    xy_n.set_x_cell(0, Cell::number(1.0)).unwrap();
+    xy_n.data_sets[0].cells[0] = vec![Cell::number(50.0), Cell::number(15.0), Cell::empty()];
+    xy_n.set_x_cell(1, Cell::number(2.0)).unwrap();
+    xy_n.data_sets[0].cells[1] = vec![Cell::number(60.0), Cell::number(-5.0), Cell::number(10.0)]; // negative SD
+    let ds_n = DataSheet::new("d-n", "Missing N", TableArchetype::Xy(xy_n)).unwrap();
+    doc_n.add_data_sheet(ds_n.clone()).unwrap();
+
+    let mut g_base = GraphSheet::new_uninitialized_for_data("g-base", &ds_n).unwrap();
+    g_base.spec.y_axis.segments[0].min = Some(0.0);
+    g_base.spec.y_axis.segments[0].max = Some(100.0);
+    g_base.spec.series[0].y_error_bars = None;
+    let scene_base = compile_graph(&g_base, &doc_n).unwrap();
+    assert_eq!(scene_base.plotted_points.len(), 2);
+
+    for metric in [ErrorBarMetric::Sem, ErrorBarMetric::ConfidenceInterval95] {
+        let mut g_m = g_base.clone();
+        g_m.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric, ..ErrorBarSpec::default() });
+        let scene_m = compile_graph(&g_m, &doc_n).unwrap();
+        assert!(all_points_finite(&scene_m));
+        assert_eq!(scene_m.plotted_points.len(), 2, "mean points remain plotted when error bar cannot be reconstructed");
+        assert!(
+            scene_m.warnings.iter().any(|w| w.code == "invalid_pre_summarized_point"),
+            "expected invalid_pre_summarized_point warning for {metric:?}, got {:?}",
+            scene_m.warnings
+        );
+        assert_eq!(
+            scene_m.primitives, scene_base.primitives,
+            "missing N (and negative SD) with {metric:?} must emit NO error bar stems/caps (+/-SD fallback forbidden)"
+        );
+    }
+
+    // 3. MeanSemN with missing N and ErrorBarMetric::Sd must NEVER substitute +/-SEM as +/-SD.
+    let mut doc_sem = ProjectDocument::new("MeanSemN").unwrap();
+    let mut xy_sem = XyTable::new(SubcolumnMode::MeanSemN, 1, 1).unwrap();
+    xy_sem.set_x_cell(0, Cell::number(1.0)).unwrap();
+    xy_sem.data_sets[0].cells[0] = vec![Cell::number(50.0), Cell::number(5.0), Cell::empty()];
+    let ds_sem = DataSheet::new("d-sem", "MeanSemN", TableArchetype::Xy(xy_sem)).unwrap();
+    doc_sem.add_data_sheet(ds_sem.clone()).unwrap();
+    let mut g_sem_none = GraphSheet::new_uninitialized_for_data("g-sem", &ds_sem).unwrap();
+    g_sem_none.spec.y_axis.segments[0].min = Some(0.0);
+    g_sem_none.spec.y_axis.segments[0].max = Some(100.0);
+    g_sem_none.spec.series[0].y_error_bars = None;
+    let scene_sem_none = compile_graph(&g_sem_none, &doc_sem).unwrap();
+    let mut g_sem_sd = g_sem_none.clone();
+    g_sem_sd.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
+    let scene_sem_sd = compile_graph(&g_sem_sd, &doc_sem).unwrap();
+    assert_eq!(scene_sem_sd.primitives, scene_sem_none.primitives, "MeanSemN missing N must not draw +/-SEM when Sd is requested");
+    assert!(scene_sem_sd.warnings.iter().any(|w| w.code == "invalid_pre_summarized_point"));
+
+    // 4. MeanSdN with N=1 and ConfidenceInterval95 warns cleanly without error bar.
+    let mut doc_ci = ProjectDocument::new("N=1 CI").unwrap();
+    let mut xy_ci = XyTable::new(SubcolumnMode::MeanSdN, 1, 1).unwrap();
+    xy_ci.set_x_cell(0, Cell::number(1.0)).unwrap();
+    xy_ci.data_sets[0].cells[0] = vec![Cell::number(50.0), Cell::number(10.0), Cell::number(1.0)];
+    let ds_ci = DataSheet::new("d-ci", "CI", TableArchetype::Xy(xy_ci)).unwrap();
+    doc_ci.add_data_sheet(ds_ci.clone()).unwrap();
+    let mut g_ci = GraphSheet::new_uninitialized_for_data("g-ci", &ds_ci).unwrap();
+    g_ci.spec.y_axis.segments[0].min = Some(0.0);
+    g_ci.spec.y_axis.segments[0].max = Some(100.0);
+    g_ci.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::ConfidenceInterval95, ..ErrorBarSpec::default() });
+    let scene_ci = compile_graph(&g_ci, &doc_ci).unwrap();
+    assert!(scene_ci.warnings.iter().any(|w| w.code == "insufficient_sample_size_for_ci"));
+}
+
+#[test]
+fn r1_x2_06_fitted_overlay_never_borrows_wrong_dataset_or_failed_result() {
+    let mut doc = ProjectDocument::new("Overlay Match").unwrap();
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 4).unwrap();
+    for (r, (x, y0, y1)) in [(1.0, 10.0, 90.0), (2.0, 20.0, 80.0), (3.0, 30.0, 70.0), (4.0, 40.0, 60.0)].into_iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        xy.data_sets[0].cells[r][0] = Cell::number(y0);
+        xy.data_sets[1].cells[r][0] = Cell::number(y1);
+    }
+    let ds = DataSheet::new("d-ov", "Two Sets", TableArchetype::Xy(xy)).unwrap();
+    doc.add_data_sheet(ds.clone()).unwrap();
+
+    // Result sheet containing ONLY a fitted curve for data_set_index = 0 (up to date).
+    let fit_spec = AnalysisSpec::new("res-only-0", "d-ov", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("linear"))).unwrap();
+    let mut res = ResultSheet::new(fit_spec.clone()).unwrap();
+    res.status = ResultStatus::UpToDate;
+    res.fitted_curves.push(FittedCurveOverlay {
+        data_set_index: 0,
+        equation_id: String::from("linear"),
+        converged: true,
+        ambiguous: false,
+        points: vec![
+            CurveSamplePoint { x: 1.0, y: 10.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+            CurveSamplePoint { x: 4.0, y: 40.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+        ],
+    });
+    doc.add_result_sheet(res).unwrap();
+
+    let mut g_none = GraphSheet::new_uninitialized_for_data("g-ov", &ds).unwrap();
+    g_none.spec.series[0].regression_overlay = None;
+    g_none.spec.series[1].regression_overlay = None;
+    let scene_none = compile_graph(&g_none, &doc).unwrap();
+
+    // Attach res-only-0 overlay to series[1] (data_set_index = 1): must NOT borrow curve 0!
+    let mut g_wrong = g_none.clone();
+    g_wrong.spec.series[1].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: SheetId::new("res-only-0"),
+        sample_segments: 50,
+        show_confidence_band: false,
+        show_prediction_band: false,
+        shaded_ribbon: false,
+    });
+    let scene_wrong = compile_graph(&g_wrong, &doc).unwrap();
+    assert!(all_points_finite(&scene_wrong));
+    assert!(
+        scene_wrong.warnings.iter().any(|w| w.code == "missing_fitted_curve"),
+        "expected missing_fitted_curve warning, got {:?}",
+        scene_wrong.warnings
+    );
+    assert_eq!(scene_wrong.primitives, scene_none.primitives, "unfitted data set must NOT draw dataset 0's curve or legend line");
+
+    // Failed ResultSheet must NEVER draw overlay even if data_set_index matches.
+    let mut failed_res = ResultSheet::new(AnalysisSpec::new("res-fail", "d-ov", fit_spec.kind).unwrap()).unwrap();
+    failed_res.status = ResultStatus::Failed { code: curvebook_doc::ErrorCode::SolverFailed, message: String::from("failed") };
+    failed_res.fitted_curves.push(FittedCurveOverlay {
+        data_set_index: 0,
+        equation_id: String::from("linear"),
+        converged: true,
+        ambiguous: false,
+        points: vec![
+            CurveSamplePoint { x: 1.0, y: 10.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+            CurveSamplePoint { x: 4.0, y: 40.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+        ],
+    });
+    doc.add_result_sheet(failed_res).unwrap();
+
+    let mut g_fail = g_none.clone();
+    g_fail.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: SheetId::new("res-fail"),
+        sample_segments: 50,
+        show_confidence_band: false,
+        show_prediction_band: false,
+        shaded_ribbon: false,
+    });
+    let scene_fail = compile_graph(&g_fail, &doc).unwrap();
+    assert!(scene_fail.warnings.iter().any(|w| w.code == "failed_regression_result"));
+    assert_eq!(scene_fail.primitives, scene_none.primitives, "failed result must not render stale fitted curves");
+}
+
+#[test]
+fn default_model_ii_deming_overlay_renders_cleanly() {
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 8).expect("xy");
+    xy.data_sets[0].title = String::from("Method B");
+    for (r, (x, y)) in [(1.0, 2.2), (2.0, 4.1), (3.0, 5.9), (4.0, 8.3), (5.0, 10.0), (6.0, 12.1), (7.0, 13.8), (8.0, 16.2)].into_iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x)).expect("x");
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let ds = DataSheet::new("xy-deming", "Method Comparison", TableArchetype::Xy(xy)).expect("ds");
+
+    for (tag, err_spec) in [
+        ("equal", DemingErrorSpec::EqualError),
+        ("sds", DemingErrorSpec::StandardDeviations { sd_x: 0.4, sd_y: 0.8 }),
+        ("ratio", DemingErrorSpec::VarianceRatio { lambda: 2.0 }),
+    ] {
+        let lin_spec = LinearRegressionSpec { deming_model_ii: true, deming_error: err_spec, ..LinearRegressionSpec::default() };
+        let res_id = SheetId::new(format!("res-deming-{tag}"));
+        let res = execute_analysis(
+            &AnalysisSpec::new(res_id.clone(), "xy-deming", AnalysisKind::LinearRegression(lin_spec)).expect("spec"),
+            &ds,
+            &HookContext::default(),
+        )
+        .expect("deming execute");
+        assert_eq!(res.status, ResultStatus::UpToDate);
+        assert_eq!(res.fitted_curves.len(), 1, "expected default Deming overlay for {tag}");
+
+        let mut doc = ProjectDocument::new("DemingOverlay").expect("doc");
+        doc.add_data_sheet(ds.clone()).expect("add ds");
+        doc.add_result_sheet(res).expect("add res");
+
+        let mut graph = GraphSheet::new_uninitialized_for_data(format!("g-deming-{tag}"), &ds).expect("graph");
+        graph.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+            result_sheet_id: res_id.clone(),
+            sample_segments: 256,
+            show_confidence_band: false,
+            show_prediction_band: false,
+            shaded_ribbon: true,
+        });
+        graph.spec.annotations.push(GraphAnnotation::ModelEquation {
+            result_sheet_id: res_id,
+            data_set_index: 0,
+            mode: EquationDisplayMode::Substituted,
+            bounds_pt: RectPt::new(80.0, 30.0, 0.0, 0.0),
+            font_size_pt: 10.0,
+            bordered: true,
+        });
+
+        let scene = compile_graph(&graph, &doc).expect("compile deming chart");
+        assert!(scene.warnings.is_empty(), "warnings for {tag}: {:?}", scene.warnings);
+        let overlay_strokes = scene
+            .primitives
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p,
+                    ScenePrimitive::Path { path, fill: None, stroke: Some(st), clip: Some(_) }
+                        if (st.width_pt - 1.75).abs() < 1e-6 && path.commands.len() >= 16
+                )
+            })
+            .count();
+        assert!(overlay_strokes >= 1, "expected rendered Deming fitted curve path for {tag}");
+    }
+}
+
+#[test]
+fn r2_s08_02_superimposed_before_after_connectors_never_swap_columns() -> TestResult {
+    let mut col = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 2, 2)?;
+    col.data_sets[0].title = String::from("Before");
+    col.data_sets[1].title = String::from("After");
+    // Before has tiny values (~2..4); After has large values (~50..60) so z-footprint sorting puts After before Before!
+    for (r, (b, a)) in [(2.0, 50.0), (4.0, 60.0)].into_iter().enumerate() {
+        col.data_sets[0].cells[r][0] = Cell::number(b);
+        col.data_sets[1].cells[r][0] = Cell::number(a);
+    }
+    let ds = DataSheet::new(SheetId::new("ba-col"), "BeforeAfter", TableArchetype::Column(col))?;
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+
+    let mut graph = GraphSheet::new_uninitialized_for_data(SheetId::new("g-ba"), &ds)?;
+    graph.spec.grouped_arrangement = GroupedArrangement::Superimposed;
+    for (c, s) in graph.spec.series.iter_mut().enumerate() {
+        s.gdo = GraphicalDataObject::BeforeAfterLines {
+            line_color: Rgba8::BLACK,
+            stroke_width_pt: 1.0,
+            marker: Some(MarkerStyle {
+                shape: MarkerShape::Circle,
+                size_pt: 6.0,
+                fill_mode: MarkerFillMode::Filled,
+                fill_color: graph.spec.palette.color_at(c),
+                stroke_color: Rgba8::WHITE,
+                stroke_width_pt: 0.5,
+            }),
+        };
+    }
+
+    let scene = compile_graph(&graph, &doc)?;
+    // Verify two connector lines connect left-to-right going UPWARD (Before small value -> lower pixel Y in Y-down -> py_before > py_after).
+    let connectors: Vec<(PointPt, PointPt)> = scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: Some(_) } if path.commands.len() == 2 => {
+                match (path.commands[0], path.commands[1]) {
+                    (PathCmd::MoveTo(p0), PathCmd::LineTo(p1)) if (p1.x - p0.x).abs() > 10.0 => Some((p0, p1)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(connectors.len(), 2, "expected 2 Before-After connector lines: {connectors:?}");
+    for (p0, p1) in &connectors {
+        assert!(p0.x < p1.x, "connector must start at Before x ({}) < After x ({})", p0.x, p1.x);
+        assert!(p0.y > p1.y, "Before (2/4) must sit below After (50/60) in Y-down coords: p0={p0:?}, p1={p1:?}");
+    }
+
+    // Verify plotted_points provenance maps lower-value points to col=0 (Before) and higher-value points to col=1 (After).
+    let before_pts: Vec<&curvebook_chart::PlottedPointMeta> = scene.plotted_points.iter().filter(|m| m.source_cell.col == 0).collect();
+    let after_pts: Vec<&curvebook_chart::PlottedPointMeta> = scene.plotted_points.iter().filter(|m| m.source_cell.col == 1).collect();
+    assert_eq!(before_pts.len(), 2);
+    assert_eq!(after_pts.len(), 2);
+    assert!(before_pts.iter().all(|b| after_pts.iter().all(|a| b.center_pt.y > a.center_pt.y && b.center_pt.x < a.center_pt.x)));
+
+    // Hiding point (series_index=0, point_index=0) must hide ONLY the col=0 row=0 marker (`Before` row 0).
+    let mut g_hidden = graph;
+    g_hidden.spec.point_overrides.push(PointStyleOverride { series_index: 0, point_index: 0, hidden: true, ..Default::default() });
+    let scene_hidden = compile_graph(&g_hidden, &doc)?;
+    assert_eq!(scene_hidden.plotted_points.len(), 3);
+    assert!(!scene_hidden.plotted_points.iter().any(|m| m.source_cell.col == 0 && m.source_cell.row == 0));
+    Ok(())
+}
+
+#[test]
+fn horizontal_population_pyramid_stacked_abs_ticks_and_labels() {
+    let bands = [
+        "0-4",
+        "5-9",
+        "10-14",
+        "15-19",
+        "20-24",
+        "25-29",
+        "30-34",
+        "35-39",
+        "40-44",
+        "45-49",
+        "50-54",
+        "55-59",
+        "60-64",
+        "65-69",
+        "70-74",
+        "75-79",
+        "80-84",
+        "85+ (Elderly)",
+    ];
+    let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(1), 2, bands.len()).expect("pyramid table");
+    g.row_titles = bands.iter().map(|s| (*s).to_owned()).collect();
+    g.data_sets[0].title = String::from("Group Left");
+    g.data_sets[1].title = String::from("Group Right");
+    for r in 0..bands.len() {
+        let mag = 12.0 - (r as f64) * 0.55;
+        g.data_sets[0].cells[r][0] = Cell::number(-mag);
+        g.data_sets[1].cells[r][0] = Cell::number(mag - 0.3);
+    }
+
+    let ds = DataSheet::new(SheetId::new("pyr-1"), "Age Distribution", TableArchetype::Grouped(g)).expect("ds");
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-pyr"), &ds).expect("gs");
+    gs.initialized = true;
+    gs.spec.orientation = CartesianOrientation::Horizontal;
+    gs.spec.grouped_arrangement = GroupedArrangement::Stacked;
+    gs.spec.x_axis.tick_format = TickLabelFormat::AbsoluteDecimal;
+    gs.spec.x_axis.additional_ticks = vec![AdditionalTick { value: 0.0, label: Some(String::from("Mid")), draw_gridline: true }];
+    gs.spec.y_axis.title = String::from("Age Cohort");
+
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).expect("add data");
+    let scene = compile_graph(&gs, &doc).expect("compile pyramid");
+    assert!(all_points_finite(&scene));
+
+    // Filled bar rects should exist on both sides of X = 0.0
+    let left_color = match gs.spec.series[0].gdo {
+        GraphicalDataObject::BarWithReplicates { fill_color, .. } => Some(fill_color),
+        _ => None,
+    }
+    .expect("left bar series");
+    let right_color = match gs.spec.series[1].gdo {
+        GraphicalDataObject::BarWithReplicates { fill_color, .. } => Some(fill_color),
+        _ => None,
+    }
+    .expect("right bar series");
+    let left_bars = scene.primitives.iter().filter(|p| matches!(p, ScenePrimitive::Path { fill: Some(f), .. } if f.color == left_color)).count();
+    let right_bars = scene.primitives.iter().filter(|p| matches!(p, ScenePrimitive::Path { fill: Some(f), .. } if f.color == right_color)).count();
+    assert_eq!(left_bars, bands.len() + 1, "18 left bars + 1 legend swatch expected");
+    assert_eq!(right_bars, bands.len() + 1, "18 right bars + 1 legend swatch expected");
+
+    // Zero baseline splits negative vs positive bars cleanly: find bar X bounds in plot area
+    let mut neg_min_x = f64::INFINITY;
+    let mut neg_max_x = f64::NEG_INFINITY;
+    let mut pos_min_x = f64::INFINITY;
+    let mut pos_max_x = f64::NEG_INFINITY;
+    for prim in &scene.primitives {
+        if let ScenePrimitive::Path { path, fill: Some(f), clip: Some(_), .. } = prim
+            && (f.color == left_color || f.color == right_color)
+        {
+            for cmd in &path.commands {
+                if let PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) = *cmd {
+                    if f.color == left_color {
+                        neg_min_x = neg_min_x.min(pt.x);
+                        neg_max_x = neg_max_x.max(pt.x);
+                    } else {
+                        pos_min_x = pos_min_x.min(pt.x);
+                        pos_max_x = pos_max_x.max(pt.x);
+                    }
+                }
+            }
+        }
+    }
+    assert!((neg_max_x - pos_min_x).abs() <= 1.0, "negative and positive pyramid bars must meet at X=0 spine: {neg_max_x} vs {pos_min_x}");
+    assert!(neg_min_x < neg_max_x - 20.0 && pos_max_x > pos_min_x + 20.0);
+
+    // AbsoluteDecimal X ticks contain no minus signs
+    let x_tick_texts: Vec<String> = scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) if t.anchor_pt.y > scene.plot_rect_pt.bottom() && t.anchor_pt.y < scene.height_pt - 15.0 => {
+                Some(t.rich.plain_text())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!x_tick_texts.is_empty());
+    assert!(x_tick_texts.iter().all(|s| !s.starts_with('-')), "AbsoluteDecimal ticks must not have leading minus: {x_tick_texts:?}");
+    assert!(scene_texts(&scene).iter().any(|s| s == "Mid"), "AdditionalTick label expected");
+
+    // Wide Y label fits cleanly on canvas & bottom band "0-4" is below top band "85+ (Elderly)"
+    let t_0_4 = scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ScenePrimitive::Text(t) if t.rich.plain_text() == "0-4" => Some(t),
+            _ => None,
+        })
+        .expect("0-4 label");
+    let t_85 = scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ScenePrimitive::Text(t) if t.rich.plain_text() == "85+ (Elderly)" => Some(t),
+            _ => None,
+        })
+        .expect("85+ (Elderly) label");
+    assert!(t_85.anchor_pt.x > 0.0 && t_85.anchor_pt.x <= scene.plot_rect_pt.x, "wide Y label clipped or misplaced: {:?}", t_85.anchor_pt);
+    assert!(t_0_4.anchor_pt.y > t_85.anchor_pt.y, "Row 0 (0-4) should appear near bottom and 85+ near top");
+}
+
+#[test]
+fn xy_offsets_bars_hide_raw_and_spaghetti_trajectories() {
+    // 1. Offset + BarWithReplicates + show_raw_data: false keeping regression overlay
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3).expect("xy");
+    xy.data_sets[0].title = String::from("Signal");
+    for (r, (x, y)) in [(1.0, 10.0), (2.0, 20.0), (3.0, 30.0)].into_iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let ds_xy = DataSheet::new(SheetId::new("xy-1"), "XY Base", TableArchetype::Xy(xy)).expect("ds");
+    let fit_spec = AnalysisSpec::new("res-lin", "xy-1", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).expect("spec");
+    let fit_res = execute_analysis(&fit_spec, &ds_xy, &HookContext::default()).expect("fit");
+
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds_xy.clone()).expect("add ds");
+    doc.add_result_sheet(fit_res).expect("add fit");
+
+    let mut gs_base = GraphSheet::new_uninitialized_for_data(SheetId::new("g-base"), &ds_xy).expect("gs");
+    gs_base.initialized = true;
+    gs_base.spec.x_axis.segments[0].min = Some(0.0);
+    gs_base.spec.x_axis.segments[0].max = Some(5.0);
+    gs_base.spec.y_axis.segments[0].min = Some(0.0);
+    gs_base.spec.y_axis.segments[0].max = Some(40.0);
+    let scene_base = compile_graph(&gs_base, &doc).expect("compile base");
+
+    let mut gs_off = gs_base.clone();
+    gs_off.spec.series[0].offset = SeriesOffsetSpec { x_data: 0.5, x_pt: 12.0, y_pt: -7.0 };
+    let scene_off = compile_graph(&gs_off, &doc).expect("compile offset");
+    assert_eq!(scene_base.plotted_points.len(), 3);
+    assert_eq!(scene_off.plotted_points.len(), 3);
+    let dx_expected_data = (0.5 / 5.0) * scene_base.plot_rect_pt.width;
+    let dx_total = scene_off.plotted_points[0].center_pt.x - scene_base.plotted_points[0].center_pt.x;
+    let dy_total = scene_off.plotted_points[0].center_pt.y - scene_base.plotted_points[0].center_pt.y;
+    assert!((dx_total - (dx_expected_data + 12.0)).abs() < 1.0, "expected x shift ~{}, got {dx_total}", dx_expected_data + 12.0);
+    // y_pt > 0 shifts upward in plot coords, so y_pt = -7.0 shifts downward (+7.0 screen pt).
+    assert!((dy_total - 7.0).abs() < 1e-6, "expected screen y shift +7.0 for y_pt=-7.0, got {dy_total}");
+
+    // BarWithReplicates with explicit bar_width_override_pt: Some(18.0)
+    let mut gs_bar = gs_base.clone();
+    gs_bar.spec.series[0].bar_width_override_pt = Some(18.0);
+    gs_bar.spec.series[0].gdo = GraphicalDataObject::BarWithReplicates {
+        summary: SummaryMeasure::Mean,
+        fill_color: Rgba8::rgb(40, 120, 200),
+        border_color: Rgba8::BLACK,
+        border_width_pt: 1.0,
+        replicate_overlay: None,
+    };
+    let scene_bar = compile_graph(&gs_bar, &doc).expect("compile xy bar");
+    let mut found_18pt_bar = 0_usize;
+    for prim in &scene_bar.primitives {
+        if let ScenePrimitive::Path { path, fill: Some(f), clip: Some(_), .. } = prim
+            && f.color == Rgba8::rgb(40, 120, 200)
+        {
+            let xs: Vec<f64> = path
+                .commands
+                .iter()
+                .filter_map(|c| match *c {
+                    PathCmd::MoveTo(p) | PathCmd::LineTo(p) => Some(p.x),
+                    _ => None,
+                })
+                .collect();
+            let w = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max) - xs.iter().copied().fold(f64::INFINITY, f64::min);
+            if (w - 18.0).abs() < 1e-6 {
+                found_18pt_bar += 1;
+            }
+        }
+    }
+    assert_eq!(found_18pt_bar, 3, "expected 3 XY bars of exact width 18.0 pt");
+
+    // show_raw_data: false hides raw points/lines while preserving regression_overlay
+    let mut gs_fit_only = gs_base.clone();
+    gs_fit_only.spec.series[0].show_raw_data = false;
+    gs_fit_only.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: SheetId::new("res-lin"),
+        sample_segments: 256,
+        show_confidence_band: false,
+        show_prediction_band: false,
+        shaded_ribbon: false,
+    });
+    let scene_fit_only = compile_graph(&gs_fit_only, &doc).expect("compile fit-only");
+    assert!(scene_fit_only.plotted_points.is_empty(), "raw points must be hidden when show_raw_data=false");
+    let has_fit_polyline = scene_fit_only
+        .primitives
+        .iter()
+        .any(|p| matches!(p, ScenePrimitive::Path { path, stroke: Some(_), clip: Some(_), .. } if path.commands.len() >= 10));
+    assert!(has_fit_polyline, "regression overlay must remain visible when show_raw_data=false");
+
+    // 2. Spaghetti IndividualReplicateTrajectories with marker: None and blank middle subcell break
+    let mut sp2 = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 5).expect("sp2");
+    for (r, x) in [1.0, 2.0, 3.0, 4.0, 5.0].into_iter().enumerate() {
+        sp2.x_cells[r][0] = Cell::number(x);
+    }
+    // Subcol 0 has all 5 values -> 1 contiguous 5-vertex trajectory;
+    // Subcol 1 has a gap at row 2 -> 2 disjoint 2-vertex trajectories ([0..=1] and [3..=4]).
+    sp2.data_sets[0].cells = vec![
+        vec![Cell::number(10.0), Cell::number(20.0)],
+        vec![Cell::number(15.0), Cell::number(22.0)],
+        vec![Cell::number(18.0), Cell::empty()],
+        vec![Cell::number(22.0), Cell::number(28.0)],
+        vec![Cell::number(26.0), Cell::number(31.0)],
+    ];
+    let ds_sp = DataSheet::new(SheetId::new("xy-sp"), "Spaghetti", TableArchetype::Xy(sp2)).expect("ds sp");
+    let mut doc_sp = ProjectDocument::default();
+    doc_sp.add_data_sheet(ds_sp.clone()).expect("add");
+    let mut gs_sp = GraphSheet::new_uninitialized_for_data(SheetId::new("g-sp"), &ds_sp).expect("gs sp");
+    gs_sp.initialized = true;
+    gs_sp.spec.legend.visible = false;
+    gs_sp.spec.series[0].y_error_bars = None;
+    gs_sp.spec.series[0].gdo = GraphicalDataObject::ScatterAndLine {
+        marker: None,
+        line: Some(ConnectingLineStyle {
+            kind: LineConnectionKind::PointToPoint,
+            dash_style: LineDashStyle::Solid,
+            stroke_width_pt: 1.5,
+            color: Rgba8::rgb(0, 114, 178),
+        }),
+        area_fill: None,
+        replicate_lines: ReplicateLineMode::IndividualReplicateTrajectories,
+    };
+    let scene_sp = compile_graph(&gs_sp, &doc_sp).expect("compile spaghetti");
+    assert_eq!(scene_sp.plotted_points.len(), 9, "9 active replicate vertices must emit PlottedPointMeta even with marker: None");
+    let mut traj_lens: Vec<usize> = scene_sp
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, stroke: Some(st), clip: Some(_), .. } if st.color == Rgba8::rgb(0, 114, 178) => Some(path.commands.len()),
+            _ => None,
+        })
+        .collect();
+    traj_lens.sort_unstable();
+    assert_eq!(
+        traj_lens,
+        vec![2, 2, 5],
+        "subcol 0 emits one 5-point trajectory while gapped subcol 1 splits into two 2-point runs without bridging or zero-coercing"
+    );
+}
+
+fn line_segments_with_color(scene: &ChartScene, color: Rgba8) -> Vec<(PointPt, PointPt, f64)> {
+    scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, stroke: Some(st), .. } if st.color == color && path.commands.len() >= 2 => {
+                if let (Some(PathCmd::MoveTo(a)), Some(PathCmd::LineTo(b))) = (path.commands.first(), path.commands.get(1)) {
+                    Some((*a, *b, st.width_pt))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn path_fill_spans_with_color(scene: &ChartScene, color: Rgba8) -> Vec<(f64, f64)> {
+    scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, fill: Some(f), .. } if f.color == color => {
+                let mut min_x = f64::INFINITY;
+                let mut max_x = f64::NEG_INFINITY;
+                let mut min_y = f64::INFINITY;
+                let mut max_y = f64::NEG_INFINITY;
+                for cmd in &path.commands {
+                    if let PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) = cmd {
+                        min_x = min_x.min(pt.x);
+                        max_x = max_x.max(pt.x);
+                        min_y = min_y.min(pt.y);
+                        max_y = max_y.max(pt.y);
+                    }
+                }
+                (min_x.is_finite() && min_y.is_finite()).then_some((max_x - min_x, max_y - min_y))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+// ============================================================================
+// FA-SEC09-02: CategoricalSummary Student-t CI, geometric mean, domain, styling
+// ============================================================================
+
+#[test]
+fn sec09_02_categorical_summary_student_t_ci_and_insufficient_n_warning() -> TestResult {
+    // Small bucket: N=2 ([10.0, 20.0]) -> mean=15.0, SEM=5.0.
+    // Exact 95% Student-t CI: df=1 => t_{0.975,1} = 12.706204736... => half-width = 63.531 ([-48.531, 78.531]).
+    // Wrong hardcoded 1.96 would give half-width = 9.8 ([5.2, 24.8]).
+    let mut mv = MultipleVariablesTable::new(2, 3)?;
+    mv.variables[0].title = String::from("Group");
+    mv.variables[0].role = VariableRole::Categorical;
+    mv.variables[1].title = String::from("Value");
+    mv.variables[1].role = VariableRole::Continuous;
+    mv.variables[0].cells[0] = Cell::text("Pair");
+    mv.variables[1].cells[0] = Cell::number(10.0);
+    mv.variables[0].cells[1] = Cell::text("Pair");
+    mv.variables[1].cells[1] = Cell::number(20.0);
+    mv.variables[0].cells[2] = Cell::text("Solo");
+    mv.variables[1].cells[2] = Cell::number(15.0);
+
+    let ds = DataSheet::new(SheetId::new("mv-ci"), "CI Data", TableArchetype::MultipleVariables(mv))?;
+    let mut doc = make_doc("CatCI")?;
+    doc.add_data_sheet(ds.clone())?;
+
+    let eb_color = Rgba8::rgb(12, 34, 56);
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cat-ci"), &ds)?;
+    gs.initialized = true;
+    gs.spec.kind = GraphKind::MultipleVariables;
+    gs.spec.multivariate = Some(mv_encoding(
+        MultivariatePlotMode::CategoricalSummary {
+            gdo: GraphicalDataObject::AlignedDotPlot {
+                summary: SummaryMeasure::Mean,
+                marker: MarkerStyle {
+                    shape: MarkerShape::Circle,
+                    fill_mode: MarkerFillMode::Filled,
+                    size_pt: 4.5,
+                    fill_color: Rgba8::rgb(40, 80, 120),
+                    stroke_color: Rgba8::WHITE,
+                    stroke_width_pt: 0.5,
+                },
+                show_crossbar: true,
+            },
+            y_error_bars: Some(ErrorBarSpec {
+                metric: ErrorBarMetric::ConfidenceInterval95,
+                direction: ErrorBarDirection::Both,
+                dash_style: LineDashStyle::Solid,
+                stroke_width_pt: 1.4,
+                cap_width_pt: 8.0,
+                color: Some(eb_color),
+            }),
+        },
+        0,
+        1,
+    ));
+
+    let scene = compile_graph(&gs, &doc)?;
+    assert!(scene.warnings.iter().any(|w| w.code == "insufficient_sample_size_for_ci"), "expected N=1 CI omission warning, got {:?}", scene.warnings);
+
+    let y_ticks = extract_y_tick_numbers(&scene);
+    let y_tick_min = y_ticks.iter().copied().fold(f64::INFINITY, f64::min);
+    let y_tick_max = y_ticks.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        y_tick_max >= 50.0 && y_tick_min <= -40.0,
+        "Student-t 95% CI extents [-48.53, +78.53] must expand axis domain beyond [5.2, 24.8]: ticks={y_ticks:?}"
+    );
+
+    let eb_lines = line_segments_with_color(&scene, eb_color);
+    let has_tall_stem = eb_lines.iter().any(|(a, b, _)| (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() > 0.65 * scene.plot_rect_pt.height);
+    assert!(has_tall_stem, "expected vertical Student-t CI stem spanning >65% of plot height: {eb_lines:?}");
+    let cap_count = eb_lines.iter().filter(|(a, b, _)| (a.y - b.y).abs() < 1e-6 && (a.x - b.x).abs() > 7.5).count();
+    assert_eq!(cap_count, 2, "expected 2 error caps for N=2 group only (omitted for N=1)");
+    Ok(())
+}
+
+#[test]
+fn sec09_02_categorical_summary_geom_mean_capless_log_clamp_before_after_and_overrides() -> TestResult {
+    // 1. GeometricMean warns & omits non-positive group while still rendering positive group.
+    let mut mv = MultipleVariablesTable::new(2, 5)?;
+    mv.variables[0].title = String::from("Arm");
+    mv.variables[0].role = VariableRole::Categorical;
+    mv.variables[1].title = String::from("Signal");
+    mv.variables[1].role = VariableRole::Continuous;
+    let rows = [("ZeroArm", 0.0), ("ZeroArm", 4.0), ("ZeroArm", 8.0), ("PosArm", 2.0), ("PosArm", 8.0)];
+    for (r, (grp, val)) in rows.into_iter().enumerate() {
+        mv.variables[0].cells[r] = Cell::text(grp);
+        mv.variables[1].cells[r] = Cell::number(val);
+    }
+    let ds = DataSheet::new(SheetId::new("mv-gm"), "GeomMean", TableArchetype::MultipleVariables(mv))?;
+    let mut doc = make_doc("CatGM")?;
+    doc.add_data_sheet(ds.clone())?;
+
+    let bar_border = Rgba8::rgb(11, 22, 33);
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-gm"), &ds)?;
+    gs.initialized = true;
+    gs.spec.kind = GraphKind::MultipleVariables;
+    gs.spec.multivariate = Some(mv_encoding(
+        MultivariatePlotMode::CategoricalSummary {
+            gdo: GraphicalDataObject::BarWithReplicates {
+                summary: SummaryMeasure::GeometricMean,
+                fill_color: Rgba8::rgb(100, 140, 180),
+                border_color: bar_border,
+                border_width_pt: 1.0,
+                replicate_overlay: None,
+            },
+            y_error_bars: None,
+        },
+        0,
+        1,
+    ));
+    let scene_gm = compile_graph(&gs, &doc)?;
+    assert!(
+        scene_gm.warnings.iter().any(|w| w.code == "non_positive_geometric_mean"),
+        "expected non_positive_geometric_mean warning, got {:?}",
+        scene_gm.warnings
+    );
+    let filled_bars = scene_gm
+        .primitives
+        .iter()
+        .filter(|p| matches!(p, ScenePrimitive::Path { fill: Some(_), stroke: Some(st), .. } if st.color == bar_border))
+        .count();
+    assert_eq!(filled_bars, 1, "only PosArm should emit geometric mean bar; ZeroArm must be omitted (no arithmetic fallback)");
+
+    // 2. Capless error bars (`cap_width_pt = 0.0`) & Log Y clamping when lower bound <= 0.
+    let mut mv_log = MultipleVariablesTable::new(2, 2)?;
+    mv_log.variables[0].title = String::from("Arm");
+    mv_log.variables[0].role = VariableRole::Categorical;
+    mv_log.variables[1].title = String::from("Conc");
+    mv_log.variables[1].role = VariableRole::Continuous;
+    mv_log.variables[0].cells[0] = Cell::text("LogArm");
+    mv_log.variables[1].cells[0] = Cell::number(1.0);
+    mv_log.variables[0].cells[1] = Cell::text("LogArm");
+    mv_log.variables[1].cells[1] = Cell::number(100.0); // mean=50.5, SD=70.00 -> raw_lo = -19.5 <= 0
+    let ds_log = DataSheet::new(SheetId::new("mv-log"), "LogCat", TableArchetype::MultipleVariables(mv_log))?;
+    doc.add_data_sheet(ds_log.clone())?;
+
+    let log_eb_color = Rgba8::rgb(177, 44, 55);
+    let mut gs_log = GraphSheet::new_uninitialized_for_data(SheetId::new("g-log"), &ds_log)?;
+    gs_log.initialized = true;
+    gs_log.spec.kind = GraphKind::MultipleVariables;
+    gs_log.spec.y_axis = log10_axis("Conc");
+    gs_log.spec.multivariate = Some(mv_encoding(
+        MultivariatePlotMode::CategoricalSummary {
+            gdo: GraphicalDataObject::AlignedDotPlot {
+                summary: SummaryMeasure::Mean,
+                marker: MarkerStyle {
+                    shape: MarkerShape::Circle,
+                    fill_mode: MarkerFillMode::Filled,
+                    size_pt: 4.0,
+                    fill_color: Rgba8::BLACK,
+                    stroke_color: Rgba8::WHITE,
+                    stroke_width_pt: 0.5,
+                },
+                show_crossbar: true,
+            },
+            y_error_bars: Some(ErrorBarSpec {
+                metric: ErrorBarMetric::Sd,
+                direction: ErrorBarDirection::Both,
+                dash_style: LineDashStyle::Solid,
+                stroke_width_pt: 1.5,
+                cap_width_pt: 0.0,
+                color: Some(log_eb_color),
+            }),
+        },
+        0,
+        1,
+    ));
+    let scene_log = compile_graph(&gs_log, &doc)?;
+    let log_eb_lines = line_segments_with_color(&scene_log, log_eb_color);
+    let vertical_stems = log_eb_lines.iter().filter(|(a, b, _)| (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() > 2.0).count();
+    let horizontal_caps = log_eb_lines.iter().filter(|(a, b, _)| (a.y - b.y).abs() < 1e-6 && (a.x - b.x).abs() > 1.0).count();
+    assert_eq!(vertical_stems, 1, "log lower bound <= 0 should clamp & still render vertical stem: {log_eb_lines:?}");
+    assert_eq!(horizontal_caps, 0, "cap_width_pt = 0.0 should emit capless stem with zero caps");
+
+    // 3. BeforeAfterLines connecting stroke, custom marker, per-cell PointStyleOverride, hit_test_point, plus ScatterAndLine styling.
+    let mut mv_ba = MultipleVariablesTable::new(2, 4)?;
+    mv_ba.variables[0].title = String::from("Stage");
+    mv_ba.variables[0].role = VariableRole::Categorical;
+    mv_ba.variables[1].title = String::from("Measure");
+    mv_ba.variables[1].role = VariableRole::Continuous;
+    for (r, (st, val)) in [("Pre", 10.0), ("Pre", 12.0), ("Post", 20.0), ("Post", 24.0)].into_iter().enumerate() {
+        mv_ba.variables[0].cells[r] = Cell::text(st);
+        mv_ba.variables[1].cells[r] = Cell::number(val);
+    }
+    let ds_ba = DataSheet::new(SheetId::new("mv-ba"), "BeforeAfter", TableArchetype::MultipleVariables(mv_ba))?;
+    doc.add_data_sheet(ds_ba.clone())?;
+
+    let conn_color = Rgba8::rgb(200, 10, 20);
+    let override_color = Rgba8::rgb(0, 220, 110);
+    let mut gs_ba = GraphSheet::new_uninitialized_for_data(SheetId::new("g-ba"), &ds_ba)?;
+    gs_ba.initialized = true;
+    gs_ba.spec.kind = GraphKind::MultipleVariables;
+    gs_ba.spec.multivariate = Some(mv_encoding(
+        MultivariatePlotMode::CategoricalSummary {
+            gdo: GraphicalDataObject::BeforeAfterLines {
+                marker: Some(MarkerStyle {
+                    shape: MarkerShape::Square,
+                    fill_mode: MarkerFillMode::Filled,
+                    size_pt: 5.0,
+                    fill_color: Rgba8::rgb(50, 60, 70),
+                    stroke_color: Rgba8::WHITE,
+                    stroke_width_pt: 0.6,
+                }),
+                line_color: conn_color,
+                stroke_width_pt: 2.5,
+            },
+            y_error_bars: None,
+        },
+        0,
+        1,
+    ));
+    gs_ba.spec.point_overrides = vec![PointStyleOverride {
+        series_index: 1,
+        point_index: 2, // row 2 -> Post 20.0
+        subcol: None,
+        color: Some(override_color),
+        symbol: Some(MarkerShape::Diamond),
+        size_pt: Some(12.0),
+        border_width_pt: None,
+        fill_color: Some(override_color),
+        fill_mode: Some(MarkerFillMode::Filled),
+        hidden: false,
+    }];
+    let scene_ba = compile_graph(&gs_ba, &doc)?;
+    let conn_lines = line_segments_with_color(&scene_ba, conn_color);
+    assert!(
+        conn_lines.iter().any(|(a, b, w)| (b.x - a.x).abs() > 10.0 && (*w - 2.5).abs() < 1e-6),
+        "BeforeAfterLines must honor line_color and stroke_width_pt: {conn_lines:?}"
+    );
+    assert_eq!(scene_ba.plotted_points.len(), 4, "plotted_points must record all 4 observations for hit testing");
+    let row2_pt = scene_ba.plotted_points.iter().find(|p| p.source_cell.row == 2).expect("row 2 in plotted_points");
+    let hit = scene_ba.hit_test_point(row2_pt.center_pt, 2.0).expect("hit_test_point should find overridden point");
+    assert_eq!(hit.source_cell.row, 2);
+    let override_spans = path_fill_spans_with_color(&scene_ba, override_color);
+    assert!(
+        override_spans.iter().any(|&(w, h)| (w - 12.0).abs() < 2.5 && (h - 12.0).abs() < 2.5),
+        "per-cell point override on row 2 must apply custom size_pt=12.0 & fill_color: {override_spans:?}"
+    );
+
+    // ScatterAndLine custom stroke and marker color honoring
+    let sl_line_color = Rgba8::rgb(14, 150, 210);
+    let sl_marker_color = Rgba8::rgb(220, 120, 15);
+    let mut gs_sl = GraphSheet::new_uninitialized_for_data(SheetId::new("g-sl"), &ds_ba)?;
+    gs_sl.initialized = true;
+    gs_sl.spec.kind = GraphKind::MultipleVariables;
+    gs_sl.spec.multivariate = Some(mv_encoding(
+        MultivariatePlotMode::CategoricalSummary {
+            gdo: GraphicalDataObject::ScatterAndLine {
+                marker: Some(MarkerStyle {
+                    shape: MarkerShape::Circle,
+                    fill_mode: MarkerFillMode::Filled,
+                    size_pt: 6.0,
+                    fill_color: sl_marker_color,
+                    stroke_color: Rgba8::WHITE,
+                    stroke_width_pt: 0.5,
+                }),
+                line: Some(curvebook_doc::ConnectingLineStyle {
+                    kind: LineConnectionKind::PointToPoint,
+                    dash_style: LineDashStyle::Solid,
+                    stroke_width_pt: 2.2,
+                    color: sl_line_color,
+                }),
+                area_fill: None,
+                replicate_lines: curvebook_doc::ReplicateLineMode::default(),
+            },
+            y_error_bars: None,
+        },
+        0,
+        1,
+    ));
+    let scene_sl = compile_graph(&gs_sl, &doc)?;
+    let sl_lines = line_segments_with_color(&scene_sl, sl_line_color);
+    assert!(
+        sl_lines.iter().any(|(a, b, w)| (b.x - a.x).abs() > 10.0 && (*w - 2.2).abs() < 1e-6),
+        "ScatterAndLine must honor connecting line stroke: {sl_lines:?}"
+    );
+    assert!(!path_fill_spans_with_color(&scene_sl, sl_marker_color).is_empty(), "ScatterAndLine must honor custom marker fill_color");
     Ok(())
 }

@@ -20,14 +20,7 @@ use curvebook_doc::{
 };
 use curvebook_fit::{FitError, HookContext, execute_analysis};
 use curvebook_math::sum::SummaryMoments;
-
-fn assert_close(actual: f64, expected: f64, tol: f64, label: &str) {
-    assert!(
-        actual.is_finite() && (actual - expected).abs() <= tol,
-        "{label}: expected {expected:.15}, got {actual:.15} (diff = {:.3e}, tol = {tol:.1e})",
-        (actual - expected).abs()
-    );
-}
+use curvebook_testkit::assert_close;
 
 fn summary_cells_for_mode(mode: SubcolumnMode, mean: f64, sd: f64, n: f64) -> Vec<Cell> {
     match mode {

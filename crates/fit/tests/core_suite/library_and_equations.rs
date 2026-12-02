@@ -1,18 +1,468 @@
-//! Regression reproducers and D1 primary-literature oracle tests for R4.6 equation library fixes.
+//! Built-in equation library models, initial-guess heuristics, and TeX equation formatting tests.
 
-use curvebook_doc::{ParameterRule, ParameterScope};
+use crate::common::assert_converged;
+use crate::common::assert_grad_matches_fd;
+use crate::common::assert_params_approx;
+use crate::common::cfg_fast;
+use crate::common::cfg_rules;
+use crate::common::dataset_param_val;
+use crate::common::dsl_compile;
+use crate::common::exec_nl;
+use crate::common::find_derived;
+use crate::common::find_param_ds;
+use crate::common::fit_default;
+use crate::common::fit_with;
+use crate::common::linspace;
+use crate::common::nl_fast;
+use crate::common::param_ds_val;
+use crate::common::rule_const;
+use crate::common::rule_local;
+use crate::common::rule_local_init;
+use crate::common::series_eval;
+use crate::common::series_from_pts;
+use crate::common::series_xy;
+use crate::common::xy_pts;
+use crate::common::xy_sheet_single;
+use curvebook_doc::LinearRegressionSpec;
+use curvebook_doc::NonlinearFitSpec;
+use curvebook_doc::ParameterRule;
+use curvebook_doc::ParameterScope;
+use curvebook_fit::ParametricModel;
+use curvebook_fit::error::FitStatus;
+use curvebook_fit::format_linear_regression_equation_tex;
+use curvebook_fit::format_model_equation_tex_for_dataset;
+use curvebook_fit::format_polynomial_equation_tex;
+use curvebook_fit::get_builtin_model;
 use curvebook_fit::library::curves::CURVE_EQUATION_IDS;
 use curvebook_fit::library::pharma::PHARMA_EQUATION_IDS;
-use curvebook_fit::{
-    DataPoint, DatasetSeries, EquationCategory, FitStatus, SolverConfig, format_model_equation_tex, get_builtin_model, list_builtin_equations,
-};
-use curvebook_testkit::{assert_approx_eq, log_relative_error};
+use curvebook_fit::list_builtin_equations;
+use curvebook_fit::solver::SolverConfig;
+use curvebook_fit::tex_format::format_model_equation_tex;
+use curvebook_fit::types::DataPoint;
+use curvebook_fit::types::DatasetSeries;
+use curvebook_fit::types::EquationCategory;
+use curvebook_testkit::assert_approx_eq;
+use curvebook_testkit::log_relative_error;
 
-use crate::common::{
-    assert_converged, assert_grad_matches_fd, assert_params_approx, cfg_fast, cfg_rules, dataset_param_val, exec_nl, find_derived, find_param_ds,
-    fit_default, fit_with, linspace, nl_fast, param_ds_val, rule_const, rule_local, rule_local_init, series_from_pts, series_xy, xy_pts,
-    xy_sheet_single,
-};
+#[test]
+fn fa_sec07_09_tex_aliases_unknown_underscores_and_fallback_escaping() {
+    for (alias, canonical) in [
+        ("centered_polynomial_1", "centered_poly_1"),
+        ("centered_polynomial_2", "centered_poly_2"),
+        ("centered_polynomial_3", "centered_poly_3"),
+        ("centered_polynomial_4", "centered_poly_4"),
+        ("centered_polynomial_5", "centered_poly_5"),
+        ("centered_polynomial_6", "centered_poly_6"),
+        ("semilog_line", "semi_log_line"),
+        ("loglog_line", "log_log_line"),
+    ] {
+        let a = format_model_equation_tex(alias, None, &[], false, 4);
+        assert_eq!(a, format_model_equation_tex(canonical, None, &[], false, 4), "alias {alias}");
+        assert!(!a.starts_with("Y = f_{"), "alias {alias} fell back: {a}");
+    }
+    assert_eq!(format_model_equation_tex("my_custom_eq_id", None, &[], false, 4), "Y = f_{\\text{my\\_custom\\_eq\\_id}}(X)");
+
+    let dsl_fb = format_model_equation_tex("custom_dsl", Some("Y = a_1 ^ 2 + unknown_sym_2 + sqrt(X"), &[("a_1".to_owned(), -2.0)], true, 4);
+    assert!(dsl_fb.contains("(-2) ^ 2") && dsl_fb.contains("unknown\\_sym\\_2") && dsl_fb.contains("\\text{sqrt}("), "got: {dsl_fb}");
+}
+
+#[test]
+fn fa_sec08_02_morrison_ki_low_et_and_excess_inhibitor_no_cancellation() {
+    let model = get_builtin_model("morrison_tight_binding_ki").unwrap();
+    let p_ext = [100.0_f64, 1e-18, 1e-3, 0.0, 1e-3];
+    let ki_app = 2e-10_f64;
+    let exp_nano = 250.0 * (2.0 * ki_app) / ((1e-5 + ki_app - 1e-12) + (1e-12 - 1e-5 + ki_app).hypot(2.0 * (1e-5_f64).sqrt() * ki_app.sqrt()));
+    let exp_gold = 10.0 * (5.0_f64.sqrt() - 1.0) * 0.5;
+
+    for (tag, x, p, exp, rtol, atol) in [
+        ("low-Et", 0.1, p_ext, 100.0 * (1e-3 / (0.1 + 1e-3)), 1e-12, 1e-14),
+        ("picomolar", 1e-5, [250.0, 1e-12, 1e-10, 1e-3, 1e-3], exp_nano, 1e-13, 1e-15),
+        ("1e200", 1e200, [10.0, 1e200, 1e200, 0.0, 1.0], exp_gold, 1e-12, 1e-14),
+        ("1e-200", 1e-200, [10.0, 1e-200, 1e-200, 0.0, 1.0], exp_gold, 1e-12, 1e-14),
+    ] {
+        assert_approx_eq(model.eval(&[x], &p, 0).unwrap(), exp, atol, rtol, tag);
+    }
+
+    assert_eq!(model.eval(&[0.0], &p_ext, 0), Some(100.0));
+    for (x, p) in [(-0.1, p_ext), (0.1, [100.0, 1e-18, 1e-3, -1.0, 1e-3]), (f64::NAN, p_ext), (0.1, [f64::NAN, 1e-18, 1e-3, 0.0, 1e-3])] {
+        assert_eq!(model.eval(&[x], &p, 0), None);
+    }
+}
+
+#[test]
+fn fa_sec08_03_one_site_hill_and_allosteric_sigmoidal_normalized_no_nan() {
+    let hill = get_builtin_model("one_site_specific_hill").unwrap();
+    let allo = get_builtin_model("allosteric_sigmoidal_kinetics").unwrap();
+    let sat = get_builtin_model("one_site_specific_binding").unwrap();
+
+    for (model, label) in [(hill.as_ref(), "one_site_specific_hill"), (allo.as_ref(), "allosteric_sigmoidal")] {
+        for (tag, x, p, exp, rtol, atol) in [
+            ("1e20", 1e20, [100.0, 1e20, 20.0], 50.0, 1e-12, 1e-12),
+            ("1e-20", 1e-20, [100.0, 1e-20, 20.0], 50.0, 1e-12, 1e-12),
+            ("overflow", 1e30, [100.0, 1.0, 20.0], 100.0, 1e-12, 1e-12),
+            ("underflow", 1e-30, [100.0, 1.0, 20.0], 0.0, 1e-12, 1e-12),
+            ("c/kd inf", 1e200, [100.0, 1e-200, 0.05], 100.0, 1e-12, 1e-12),
+            ("c/kd tiny", 1e-200, [100.0, 1e200, 0.05], 1e-18, 1e-6, 1e-24),
+        ] {
+            assert_approx_eq(model.eval(&[x], &p, 0).unwrap(), exp, atol, rtol, &format!("{label} {tag}"));
+        }
+        for (x, p) in [
+            (f64::NAN, [100.0, 1.0, 1.0]),
+            (1.0, [100.0, 1.0, f64::NAN]),
+            (1.0, [f64::NAN, 1.0, 1.0]),
+            (0.0, [100.0, 1.0, -1.0]),
+            (1e-30, [100.0, 1.0, -20.0]),
+        ] {
+            assert_eq!(model.eval(&[x], &p, 0), None);
+        }
+    }
+
+    assert_approx_eq(sat.eval(&[1e308], &[100.0, 1e308], 0).unwrap(), 50.0, 1e-12, 1e-12, "sat 1e308");
+    assert_eq!(sat.eval(&[1e308], &[1e308, 1.0], 0), Some(1e308));
+}
+
+#[test]
+fn fa_sec08_04_richards_5pl_derived_transforms_small_and_large_s_finite() {
+    let model = get_builtin_model("log_agonist_vs_response_5pl").unwrap();
+    for hill in [1.0_f64, -1.0, 2.5] {
+        let scalars = model.derived_transforms(&[0.0, 100.0, -6.0, hill, 1e-4]);
+        let log_xb = scalars.iter().find(|s| s.name == "LogXb").unwrap();
+        assert_approx_eq(log_xb.value, -6.0 + (10_000.0 * core::f64::consts::LOG10_2) / hill, 1e-12, 1e-12, &format!("5PL hill={hill}"));
+        assert!(scalars.iter().all(|s| s.value.is_finite()));
+    }
+
+    assert_eq!(model.derived_transforms(&[0.0, 100.0, -7.5, 1.5, 1.0]).iter().find(|s| s.name == "LogXb").unwrap().value, -7.5);
+    let log_xb_huge = model.derived_transforms(&[0.0, 100.0, -6.0, 1.0, 1e20]).iter().find(|s| s.name == "LogXb").unwrap().value;
+    assert_approx_eq(log_xb_huge, -6.0 + (core::f64::consts::LN_2 / 1e20).log10(), 1e-12, 1e-12, "5PL S=1e20");
+    assert!(model.derived_transforms(&[0.0, 100.0, -6.0, 1.0, 1e-310]).iter().all(|s| s.value.is_finite()));
+
+    let xs = [-12.0, -10.0, -8.0, -6.0, -4.0, -2.0];
+    let ys: Vec<f64> = xs.iter().map(|&x| model.eval(&[x], &[5.0, 95.0, -6.0, 1.2, 1e-4], 0).unwrap()).collect();
+    let sheet = xy_sheet_single("ds-5pl", "5PL small S", "Y", &xs, &ys);
+    let res =
+        exec_nl(&sheet, NonlinearFitSpec { parameter_rules: vec![rule_const("S", 1e-4)], ..NonlinearFitSpec::new("log_agonist_vs_response_5pl") });
+    assert!(res.scalars.iter().all(|s| s.value.is_finite()), "non-finite scalars: {:?}", res.scalars);
+
+    // AUD-03-14: log-space eval continuity across u = 700, exact eval(LogEC50) == 50, extreme tails & NaN/S<=0 guards.
+    for s in [1e-4_f64, 1e-3] {
+        let params = [0.0, 100.0, -6.0, 1.0, s];
+        let log_xb = model.derived_transforms(&params).into_iter().find(|d| d.name == "LogXb").unwrap().value;
+        let (x_lo, x_hi) = (log_xb - 700.0 / core::f64::consts::LN_10, log_xb - 700.001 / core::f64::consts::LN_10);
+        let (y_lo, y_hi) = (model.eval(&[x_lo], &params, 0).unwrap(), model.eval(&[x_hi], &params, 0).unwrap());
+        assert_approx_eq(y_lo, 100.0 * (-s * 700.0).exp(), 1e-10, 1e-12, &format!("5PL u=700 S={s}"));
+        assert_approx_eq(y_hi, 100.0 * (-s * 700.001).exp(), 1e-10, 1e-12, &format!("5PL u=700.001 S={s}"));
+        assert!((y_lo - y_hi).abs() < 1e-3, "5PL discontinuity at u=700 for S={s}: {y_lo} -> {y_hi}");
+        assert_approx_eq(model.eval(&[-6.0], &params, 0).unwrap(), 50.0, 1e-10, 1e-11, &format!("5PL eval(LogEC50) S={s}"));
+    }
+    assert_approx_eq(model.eval(&[10_000.0], &[5.0, 95.0, -6.0, 1.0, 1e-4], 0).unwrap(), 95.0, 1e-12, 1e-12, "5PL upper tail");
+    assert_approx_eq(model.eval(&[-1e9], &[5.0, 95.0, -6.0, 1.0, 1e-4], 0).unwrap(), 5.0, 1e-12, 1e-12, "5PL lower tail");
+    for (x, p) in [(f64::NAN, [5.0, 95.0, -6.0, 1.0, 1.0]), (-6.0, [f64::NAN, 95.0, -6.0, 1.0, 1.0]), (-6.0, [5.0, 95.0, -6.0, 1.0, 0.0])] {
+        assert!(model.eval(&[x], &p, 0).is_none());
+    }
+}
+
+#[test]
+fn fa_sec08_06_kinetic_binding_evals_guard_exp_overflow_and_nan() {
+    let p_neg_t0 = [100.0_f64, 1e6, 0.1, 1.0, -1e-3];
+    for &(id, x, p) in &[
+        ("assoc_then_dissoc", 0.0, &p_neg_t0[..]),
+        ("assoc_then_dissoc", 1e4, &p_neg_t0[..]),
+        ("assoc_then_dissoc", -1.0, &p_neg_t0[..]),
+        ("dissociation_one_phase", f64::NAN, &[100.0, 5.0, 0.1][..]),
+        ("dissociation_one_phase", 1.0, &[f64::NAN, 5.0, 0.1][..]),
+        ("dissociation_one_phase", -1e5, &[100.0, 5.0, 0.1][..]),
+        ("association_kinetics_one_conc", f64::NAN, &[1e6, 100.0, 0.1, 10.0][..]),
+        ("association_kinetics_one_conc", 1.0, &[f64::NAN, 100.0, 0.1, 10.0][..]),
+        ("association_kinetics_one_conc", -1e5, &[1e6, 100.0, 0.1, 10.0][..]),
+        ("association_kinetics_two_conc", f64::NAN, &[100.0, 1e6, 0.1, 1e-8][..]),
+        ("association_kinetics_two_conc", 1.0, &[f64::NAN, 1e6, 0.1, 1e-8][..]),
+        ("association_kinetics_two_conc", -1e5, &[100.0, 1e6, 0.1, 1e-8][..]),
+        ("assoc_then_dissoc", f64::NAN, &[100.0, 1e6, 0.1, 1e-8, 10.0][..]),
+        ("assoc_then_dissoc", 15.0, &[f64::NAN, 1e6, 0.1, 1e-8, 10.0][..]),
+    ] {
+        assert_eq!(get_builtin_model(id).unwrap().eval(&[x], p, 0), None, "{id} x={x}");
+    }
+
+    let ad = get_builtin_model("assoc_then_dissoc").unwrap();
+    let v_ad = ad.eval(&[20.0], &[100.0, 1e6, 0.1, 1e-7, 10.0], 0).unwrap();
+    assert_approx_eq(v_ad, 50.0 * (1.0 - (-0.2_f64 * 10.0).exp()) * (-0.1_f64 * 10.0).exp(), 1e-12, 1e-12, "valid assoc_then_dissoc");
+}
+
+#[test]
+fn fa_sec08_09_weibull_peak_x_zero_continuity_and_finite_guard() {
+    let model = get_builtin_model("weibull_peak").unwrap();
+    let y0_exp = model.eval(&[0.0], &[100.0, 2.0, 1.0], 0).unwrap();
+    assert_approx_eq(y0_exp, 50.0, 1e-12, 1e-12, "Weibull Shape=1 X=0");
+    assert_approx_eq(y0_exp, model.eval(&[1e-12], &[100.0, 2.0, 1.0], 0).unwrap(), 1e-10, 1e-10, "Weibull continuity");
+    assert_eq!(model.eval(&[0.0], &[100.0, 2.0, 2.0], 0), Some(0.0));
+    for (x, p) in [(0.0, [100.0, 2.0, 0.5]), (1e-300, [1e100, 1.0, 0.1]), (f64::NAN, [100.0, 2.0, 1.0]), (1.0, [f64::NAN, 2.0, 1.0])] {
+        assert_eq!(model.eval(&[x], &p, 0), None);
+    }
+}
+
+#[test]
+fn fa_sec08_10_initial_guess_filters_non_finite_points() {
+    let four_pl = get_builtin_model("log_agonist_vs_response_4pl").unwrap();
+    let g_span = four_pl.initial_guess(&[DataPoint::xy(1.0, 10.0), DataPoint::xy(f64::NAN, 30.0), DataPoint::xy(3.0, 20.0)]);
+    assert!(g_span.iter().all(|v| v.is_finite()));
+    assert_approx_eq(g_span[2], 2.0, 1e-12, 1e-12, "4PL LogEC50 midpoint");
+    assert!(four_pl.initial_guess(&[DataPoint::xy(1.0, 10.0), DataPoint::xy(f64::NAN, 30.0)]).iter().all(|v| v.is_finite()));
+
+    let g_gauss = get_builtin_model("gaussian").unwrap().initial_guess(&[
+        DataPoint::xy(1.0, 5.0),
+        DataPoint::xy(2.0, 10.0),
+        DataPoint::xy(999.0, f64::NAN),
+        DataPoint::xy(f64::NAN, 1000.0),
+    ]);
+    assert!(g_gauss.iter().all(|v| v.is_finite()));
+    assert_approx_eq(g_gauss[1], 2.0, 1e-12, 1e-12, "gaussian Mean");
+
+    let pts_global = vec![
+        DataPoint { data_set_index: 0, row: 0, ..DataPoint::xy(1.0, 20.0) },
+        DataPoint { data_set_index: 0, row: 1, ..DataPoint::xy(10.0, 80.0) },
+        DataPoint { data_set_index: 1, row: 0, ..DataPoint::xy(1.0, 2.0) },
+        DataPoint { data_set_index: 1, row: 1, ..DataPoint::xy(10.0, f64::NAN) },
+    ];
+    assert!(get_builtin_model("one_site_total_and_ns_global").unwrap().initial_guess(&pts_global).iter().all(|v| v.is_finite()));
+
+    let g_dsl =
+        dsl_compile("Y = Y0 + A * X").initial_guess(&[DataPoint::xy(1.0, 20.0), DataPoint::xy(2.0, f64::NAN), DataPoint::xy(3.0, f64::INFINITY)]);
+    assert!(g_dsl.iter().all(|v| v.is_finite()));
+    assert_approx_eq(g_dsl[0], 20.0, 1e-12, 1e-12, "DSL Y0 guess");
+}
+
+fn check_tex_text_escapes(tex: &str) -> Result<(), String> {
+    let bytes = tex.as_bytes();
+    let (mut i, mut depth) = (0_usize, 0_i32);
+    while i < bytes.len() {
+        if tex.get(i..).is_some_and(|s| s.starts_with("\\text{")) {
+            depth += 1;
+            i += "\\text{".len();
+            let text_depth = depth;
+            while i < bytes.len() && depth >= text_depth {
+                match bytes[i] {
+                    b'\\' => {
+                        let tail = tex.get(i..).unwrap_or("");
+                        if let Some(cmd) = ["\\textbackslash{}", "\\textless{}", "\\textgreater{}"].into_iter().find(|p| tail.starts_with(p)) {
+                            i += cmd.len();
+                            continue;
+                        }
+                        i += 1;
+                        if i >= bytes.len() {
+                            return Err(format!("dangling backslash inside \\text{{...}} in `{tex}`"));
+                        }
+                        if matches!(bytes[i], b'\\' | b'<' | b'>') {
+                            return Err(format!("invalid TeX text escape `\\{}` inside \\text{{...}} in `{tex}`", bytes[i] as char));
+                        }
+                        i += 1;
+                    }
+                    b'{' => return Err(format!("unescaped `{{` inside \\text{{...}} in `{tex}`")),
+                    b'}' if depth == text_depth => {
+                        depth -= 1;
+                        i += 1;
+                        break;
+                    }
+                    b'}' => return Err(format!("unescaped `}}` inside \\text{{...}} in `{tex}`")),
+                    b'_' | b'^' | b'*' | b'$' | b'&' | b'%' | b'#' | b'<' | b'>' => {
+                        return Err(format!("unescaped metachar `{}` inside \\text{{...}} in `{tex}`", bytes[i] as char));
+                    }
+                    _ => i += 1,
+                }
+            }
+            continue;
+        }
+        match bytes[i] {
+            b'\\' => i += if i + 1 < bytes.len() { 2 } else { 1 },
+            b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                depth -= 1;
+                if depth < 0 {
+                    return Err(format!("unmatched `}}` in `{tex}`"));
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    if depth != 0 { Err(format!("unbalanced braces in `{tex}`")) } else { Ok(()) }
+}
+
+pub(crate) fn assert_valid_tex_text_escapes(tex: &str) {
+    assert_eq!(check_tex_text_escapes(tex), Ok(()));
+}
+
+#[test]
+fn r2_s03_01_depletion_competition_includes_ns_free_hot_grad_and_joint_fit() {
+    let model = get_builtin_model("one_site_competition_ligand_depletion").unwrap();
+    assert_eq!(model.param_names(), &["Rt", "HotNM", "KdNM", "LogKi", "NS"]);
+
+    let params = [5.0_f64, 2.0, 1.0, -8.0, 0.25];
+    assert!((model.eval(&[-1.0], &params, 0).unwrap() - 0.4).abs() < 1e-5);
+    let y_neg4 = model.eval(&[-4.0], &params, 0).unwrap();
+    assert!(y_neg4 > 0.4 && y_neg4 < 0.401, "got {y_neg4}");
+
+    for test_params in [[5.0_f64, 2.0, 1.0, -8.0, 0.25], [12.0, 0.5, 0.8, -7.2, 0.0], [0.0, 2.0, 1.0, -8.0, 0.15]] {
+        for &x in &[-11.0, -9.0, -8.0, -7.0, -5.0] {
+            assert_grad_matches_fd(model.as_ref(), &[x], &test_params, 0, 1e-5);
+        }
+    }
+
+    let xs: Vec<f64> = (-24..=-8).map(|k| 0.5 * f64::from(k)).collect();
+    let ds = [series_eval(model.as_ref(), 0, "Comp", &xs, &params)];
+    let fit = fit_with(model.as_ref(), &ds, &cfg_rules(vec![rule_const("HotNM", 2.0)]));
+    assert_eq!(fit.status, FitStatus::Converged);
+    let got = &fit.datasets[0].params;
+    for (idx, exp, tol) in [(0, 5.0, 1e-4), (2, 1.0, 1e-3), (3, -8.0, 1e-4), (4, 0.25, 1e-4)] {
+        assert!((got[idx] - exp).abs() < tol, "param[{idx}]={}, exp={exp}", got[idx]);
+    }
+
+    let sym = format_model_equation_tex("one_site_competition_ligand_depletion", None, &[], false, 4);
+    assert!(sym.contains("\\text{NS} \\cdot K_{d,\\text{nM}}") && sym.contains("1 + \\text{NS}"), "sym={sym}");
+    let sub_params: Vec<(String, f64)> = model.param_names().iter().cloned().zip(params).collect();
+    assert!(format_model_equation_tex("one_site_competition_ligand_depletion", None, &sub_params, true, 4).contains("0.25"));
+}
+
+#[test]
+fn r2_s03_05_builtin_curve_tex_matches_evaluator_formulas() {
+    let lor = get_builtin_model("lorentzian").unwrap();
+    assert_eq!(lor.param_names(), &["Amplitude", "Center", "Width"]);
+    assert!((lor.eval(&[7.0], &[10.0, 5.0, 2.0], 0).unwrap() - 5.0).abs() < 1e-12);
+    let lor_sym = format_model_equation_tex("lorentzian", None, &[], false, 4);
+    assert!(lor_sym.contains("\\frac{X - \\text{Center}}{\\text{Width}}"), "{lor_sym}");
+    let lor_sub = format_model_equation_tex(
+        "lorentzian",
+        None,
+        &[("Amplitude".to_owned(), 10.0), ("Center".to_owned(), 5.0), ("Width".to_owned(), 2.0)],
+        true,
+        4,
+    );
+    assert!(lor_sub.contains("\\frac{X - 5}{2}"), "{lor_sub}");
+
+    let log_m = get_builtin_model("logarithmic_curve").unwrap();
+    assert_eq!(log_m.param_names(), &["a", "b"]);
+    assert!((log_m.eval(&[std::f64::consts::E], &[3.0, 10.0], 0).unwrap() - 13.0).abs() < 1e-12);
+    assert_eq!(format_model_equation_tex("logarithmic_curve", None, &[], false, 4), "Y = a \\cdot \\ln(X) + b");
+    assert_eq!(
+        format_model_equation_tex("logarithmic_curve", None, &[("a".to_owned(), 3.0), ("b".to_owned(), 10.0)], true, 4),
+        "Y = 3 \\cdot \\ln(X) + 10"
+    );
+
+    let probit = get_builtin_model("probit_line").unwrap();
+    assert_eq!(probit.param_names(), &["Slope", "Intercept"]);
+    assert!((probit.eval(&[0.0], &[2.0, 0.0], 0).unwrap() - 50.0).abs() < 1e-12);
+    assert!(format_model_equation_tex("probit_line", None, &[], false, 4).starts_with("Y = 100 \\cdot \\Phi("));
+    assert!(
+        format_model_equation_tex("probit_line", None, &[("Slope".to_owned(), 2.0), ("Intercept".to_owned(), -1.0)], true, 4)
+            .starts_with("Y = 100 \\cdot \\Phi(2 \\cdot X - 1)")
+    );
+
+    for id in ["power_series", "power_law"] {
+        let pm = get_builtin_model(id).unwrap();
+        assert_eq!(pm.param_names(), &["a", "b"]);
+        assert!((pm.eval(&[3.0], &[5.0, 2.0], 0).unwrap() - 45.0).abs() < 1e-12);
+        assert_eq!(format_model_equation_tex(id, None, &[], false, 4), "Y = a \\cdot X^{b}");
+        assert_eq!(format_model_equation_tex(id, None, &[("a".to_owned(), 5.0), ("b".to_owned(), 2.0)], true, 4), "Y = 5 \\cdot X^{2}");
+    }
+}
+
+#[test]
+fn r2_s03_06_substituted_precedence_parenthesizes_sci_divisors_powers_and_negated_products() {
+    let owned = |pairs: &[(&str, f64)]| -> Vec<(String, f64)> { pairs.iter().map(|&(k, v)| (k.to_owned(), v)).collect() };
+    for &(eq, dsl, params, expected, exact) in &[
+        ("sinc_wave", None, &[("Amplitude", 2.0), ("Wavelength", -2.0)][..], "/ (-2)", false),
+        ("sinc_wave", None, &[("Amplitude", 2.0), ("Wavelength", 1e-5)][..], "(1 \\times 10^{-5})", false),
+        ("custom_dsl", Some("Y = 10^(X / Kd)"), &[("Kd", 1e-5)][..], "Y = 10^{\\frac{X}{1 \\times 10^{-5}}}", true),
+        ("custom_dsl", Some("Y = pow(A, 2)"), &[("A", 1e-5)][..], "Y = (1 \\times 10^{-5})^{2}", true),
+        ("custom_dsl", Some("Y = A^2"), &[("A", 1e-5)][..], "(1 \\times 10^{-5})^{2}", false),
+        ("custom_dsl", Some("Y = 2 * A * X"), &[("A", 1e-6)][..], "(1 \\times 10^{-6})", false),
+        ("custom_dsl", Some("Y = A * -(B * X)"), &[("A", 3.0), ("B", 2.0)][..], "Y = 3 \\cdot (-2 \\cdot X)", true),
+        ("custom_dsl", Some("Y = A * -(B * X)"), &[("A", 3.0), ("B", -2.0)][..], "Y = 3 \\cdot (2 \\cdot X)", true),
+        ("custom_dsl", Some("Y = (-(B * X))^2"), &[("B", -2.0)][..], "Y = (2 \\cdot X)^{2}", true),
+        ("custom_dsl", Some("Y = -(A + B) / C"), &[("A", -2.0), ("B", 3.0), ("C", 4.0)][..], "-\\frac{-2 + 3}{4}", false),
+    ] {
+        let tex = format_model_equation_tex(eq, dsl, &owned(params), true, 4);
+        if exact {
+            assert_eq!(tex, expected, "eq={eq}, dsl={dsl:?}");
+        } else {
+            assert!(tex.contains(expected), "eq={eq}, dsl={dsl:?}: missing `{expected}` in `{tex}`");
+        }
+    }
+}
+
+#[test]
+fn r2_s03_08_tex_ident_escapes_metacharacters_and_preserves_subscripts() {
+    assert_eq!(
+        format_model_equation_tex("custom_dsl", Some("Y = k_on * X + V_max_1"), &[], false, 4),
+        "Y = k_{\\text{on}} \\cdot X + V_{\\text{max,1}}"
+    );
+    assert_eq!(format_model_equation_tex("custom_dsl", Some("Y = tau_fast * alpha_1"), &[], false, 4), "Y = \\tau_{\\text{fast}} \\cdot \\alpha_{1}");
+    for expr in [
+        "Y = _lead * X",
+        "Y = trail_ * X",
+        "Y = a__b * X",
+        "Y = * + _",
+        "Y = my_custom_func(X)",
+        "Y = A_1_2 * exp(-k_off_2 * X)",
+        "foo_1_2 = A_1 * X + a*b",
+        "not a valid {dsl} * ^ _ equation",
+    ] {
+        assert_valid_tex_text_escapes(&format_model_equation_tex("custom_dsl", Some(expr), &[], false, 4));
+    }
+    for eq in ["bad_eq*name^{1}$&%#<>", "a\\b_c{d}"] {
+        assert_valid_tex_text_escapes(&format_model_equation_tex(eq, None, &[], false, 4));
+    }
+    assert_valid_tex_text_escapes(&format_model_equation_tex("custom_dsl", Some("Y_a\\}b + A = X"), &[("A".to_owned(), -2.0)], true, 4));
+}
+
+#[test]
+fn aud_03_33_34_and_13_18_tex_sections_piecewise_and_fixed_point_linear() {
+    let owned = |p: &[(&str, f64)]| -> Vec<(String, f64)> { p.iter().map(|&(k, v)| (k.to_owned(), v)).collect() };
+    for &(dsl, params, sub, expected) in &[
+        (
+            "[InitialValues]\nA = YMAX\n[Equation]\nY = A * exp(-k * X)\n[Derived Scalars]\nHalfLife = ln(2) / k\n",
+            &[][..],
+            false,
+            "Y = A \\cdot \\exp(-k \\cdot X)",
+        ),
+        ("[Equation]\nY = A * X\n[Initial Value]\nA = 2\n[Derived Scalars]\nDouble = 2 * A\n2 * A\n", &[][..], false, "Y = A \\cdot X"),
+        ("Y = IF(X > 0, gamma * X + gamma(X), 0)", &[("gamma", 2.5)][..], true, "Y = \\text{IF}(X > 0, 2.5 \\cdot X + \\text{gamma}(X), 0)"),
+        ("Y = IF(X > 0, X^b, 0)", &[("b", -2.5)][..], true, "Y = \\text{IF}(X > 0, X^{-2.5}, 0)"),
+        ("Y = IF(X > 0, X ** b, 0)", &[("b", 12.0)][..], true, "Y = \\text{IF}(X > 0, X^{12}, 0)"),
+        ("Y = IF(X <= -2, 1, 0)", &[][..], false, "Y = \\text{IF}(X \\leq -2, 1, 0)"),
+        ("Y = IF(X > -2, 1, 0)", &[][..], false, "Y = \\text{IF}(X > -2, 1, 0)"),
+        ("Y = IF(X >= -2 && X != -1, X % -3, 0)", &[][..], false, "Y = \\text{IF}(X \\geq -2 \\land X \\neq -1, X \\bmod (-3), 0)"),
+        ("Y = X && -2 || -3", &[][..], false, "Y = X \\land -2 \\lor -3"),
+        ("Y = !(-X)", &[][..], false, "Y = \\neg -X"),
+        ("Y = !a", &[("a", -2.0)][..], true, "Y = \\neg -2"),
+    ] {
+        assert_eq!(format_model_equation_tex("custom_dsl", Some(dsl), &owned(params), sub, 4), expected, "dsl={dsl}");
+    }
+    let mod_and = format_model_equation_tex("custom_dsl", Some("Y = IF(X > 0 && !(X < 1), X % 2, 0)"), &[], false, 4);
+    assert!(mod_and.contains("\\land") && mod_and.contains("\\neg") && mod_and.contains("\\bmod"), "{mod_and}");
+    let fallback_pow = format_model_equation_tex("custom_dsl", Some("Y = a ** X @ 1"), &owned(&[("a", -2.0)]), true, 4);
+    assert!(fallback_pow.contains("(-2)"), "{fallback_pow}");
+
+    // AUD-13-18: fixed_point linear preserves Y-intercept even when force_through_origin is set, and <B> + [DS2] substitution.
+    let fp_spec = LinearRegressionSpec { force_through_origin: true, fixed_point: Some((10.0, 25.0)), ..LinearRegressionSpec::default() };
+    assert_eq!(format_linear_regression_equation_tex(&fp_spec, &owned(&[("Slope", 2.0), ("YIntercept", 5.0)]), true, 4), "Y = 2 \\cdot X + 5");
+    assert_eq!(format_linear_regression_equation_tex(&fp_spec, &[], false, 4), "Y = \\text{Slope} \\cdot X + \\text{Intercept}");
+    assert_eq!(format_polynomial_equation_tex(1, true, &owned(&[("Slope", 2.0), ("YIntercept", 5.0)]), true, 4), "Y = 2 \\cdot X + 5");
+    assert_eq!(format_polynomial_equation_tex(1, true, &owned(&[("Slope", 2.0), ("YIntercept", 0.0)]), true, 4), "Y = 2 \\cdot X");
+    assert_eq!(
+        format_model_equation_tex_for_dataset(
+            "custom_dsl",
+            Some("<A> Y = Bmax * X / (Kd + X) + NS * X\n<B> Y = NS * X\n"),
+            &owned(&[("NS [DS1]", 1.0), ("NS [DS2]", 3.5)]),
+            Some(1),
+            true,
+            4,
+        ),
+        "Y = 3.5 \\cdot X"
+    );
+}
 
 #[test]
 fn r46_1_beta_growth_holds_ym_after_te_and_rejects_te_le_tm() {
@@ -213,6 +663,7 @@ fn r46_6_exponential_plateau_vs_one_phase_association_resolution() {
 
 /// Exact 128-row NIST StRD `Nelson` dataset (`x1`, `[[y; 4]; 4]` for `x2 in [180, 225, 250, 275]`).
 const NELSON_TEMPS: [f64; 4] = [180.0, 225.0, 250.0, 275.0];
+
 const NELSON_BLOCKS: &[(f64, [[f64; 4]; 4])] = &[
     (1.0, [[15.0, 17.0, 15.5, 16.5], [15.5, 15.0, 16.0, 14.5], [15.0, 14.5, 12.5, 11.0], [14.0, 13.0, 14.0, 11.5]]),
     (2.0, [[14.0, 16.0, 13.0, 13.5], [13.0, 13.5, 12.5, 12.5], [12.5, 12.0, 11.5, 12.0], [13.0, 11.5, 13.0, 12.5]]),
@@ -533,4 +984,20 @@ fn aud_03_42_derived_scalars_operational_agonism_and_builtin_nan_sweep() {
     nl_der.custom_dsl = Some("[Equation]\nY = m * X + b\n[Transforms]\nBad = 1 / (m - 2)\nGood = m * 10\n".to_owned());
     let res_der = exec_nl(&xy_sheet_single("xy-der", "Der", "A", &[1.0, 2.0, 3.0, 4.0], &[3.0, 5.0, 7.0, 9.0]), nl_der);
     assert!(res_der.scalars.iter().all(|s| s.value.is_finite()));
+}
+
+#[test]
+fn rv23_and_rv24_tex_text_escapes_and_unary_sign_after_cdot() {
+    let tex_id = format_model_equation_tex(r"param_a<b\c>d*e", None, &[], false, 4);
+    for needle in [r"\textless{}", r"\textbackslash{}", r"\textgreater{}", r"\*"] {
+        assert!(tex_id.contains(needle), "missing {needle} in {tex_id}");
+    }
+    assert!(!tex_id.contains(r"\<") && !tex_id.contains(r"\>") && !tex_id.contains(r"\\"), "{tex_id}");
+
+    // AUD-03-34: valid `%` now renders through the AST as `\bmod` with parenthesized negative factor,
+    // while unparseable fallback DSL still exercises `normalize_tex_signs` unary preservation after `\cdot`.
+    let ast_rem = format_model_equation_tex("custom_dsl", Some("Y = a % b + c * -3"), &[], false, 4);
+    assert_eq!(ast_rem, r"Y = a \bmod b + c \cdot (-3)");
+    let fb = format_model_equation_tex("custom_dsl", Some("Y = a @ b + c * -3"), &[], false, 4);
+    assert!(fb.contains(r"\cdot -3") && !fb.contains(r"\cdot - 3"), "{fb}");
 }

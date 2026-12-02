@@ -557,12 +557,12 @@ fn lex_attribute(source: &str, start: usize, line: &mut usize, tokens: &mut Vec<
 // an inline `// oracle: <source>` comment (Structural Fix #2). Never grow counts; annotate new tests.
 const GRANDFATHERED_LEGACY_D1_ORACLE_TESTS: &[(&str, usize)] = &[
     ("crates/fit/src/result.rs", 4),
-    ("crates/fit/tests/core_suite/audit_dsl_fixes.rs", 3),
-    ("crates/fit/tests/core_suite/audit_p3_sec08.rs", 1),
-    ("crates/fit/tests/core_suite/audit_solver_fixes.rs", 4),
+    ("crates/fit/tests/core_suite/comparison_and_ci.rs", 1),
     ("crates/fit/tests/core_suite/d1_edge_matrix.rs", 7),
-    ("crates/fit/tests/core_suite/r46_linear_oracles.rs", 19),
-    ("crates/fit/tests/core_suite/r46_solver_oracles.rs", 8),
+    ("crates/fit/tests/core_suite/dsl_and_ode.rs", 3),
+    ("crates/fit/tests/core_suite/library_and_equations.rs", 1),
+    ("crates/fit/tests/core_suite/linear_and_deming.rs", 21),
+    ("crates/fit/tests/core_suite/solver.rs", 1),
     ("crates/math/src/dist/dunnett.rs", 2),
     ("crates/math/src/dist/studentized_range.rs", 8),
     ("crates/math/src/dist/survival_power.rs", 2),

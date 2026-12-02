@@ -1,6 +1,6 @@
 # Independent R 4.5.2 (2025-10-31) black-box reference generator for
 # extended CurveBook fit D1 oracles:
-#   - 4PL inverse-interpolation `uniroot` edge cases (extending `r13_1_d1_oracles.rs`)
+#   - 4PL inverse-interpolation `uniroot` edge cases (extending `oracles.rs`)
 #   - `exponential_growth`, `one_site_specific_hill`, `mixed_model_inhibition`,
 #     `linear_quadratic_survival`
 #   - `compare_linear_lines` ANCOVA (`anova(lm(y ~ x * g))`, plus through-origin)
