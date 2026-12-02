@@ -15,8 +15,8 @@ The argument is the roadmap ID `R<m>.<n>`. If none was given, inspect `origin/ma
 1. **Read the item from `origin/main`.** Run `git fetch origin main` and inspect `git show origin/main:docs/ROADMAP.md` for `R<m>.<n>`. Also check `gh pr list --state open --search "R<m>.<n>"` and recent `origin/main` commits. If the item is already done or claimed by another open PR, stop and tell the user.
 2. **Make an isolated worktree.** Never edit `main` directly, and never place worktrees or scratch files under `/tmp` or `/private/tmp`:
    ```sh
-   git worktree add ../.cb-worktrees/<slug> -b <prefix>/R<m>.<n>-<short-slug> origin/main
-   cd ../.cb-worktrees/<slug>
+   git worktree add .cb-worktrees/<slug> -b <prefix>/R<m>.<n>-<short-slug> origin/main
+   cd .cb-worktrees/<slug>
    export CARGO_TARGET_DIR=/tmp/cb-slot-1   # pick a free slot from /tmp/cb-slot-1..3; add CARGO_INCREMENTAL=0 for one-shot gates
    ```
    Use a valid branch prefix (`feature/`, `bugfix/`, `hotfix/`, `refactor/`, `docs/`, `test/`, `chore/`, or `audit/`).
@@ -32,4 +32,4 @@ The argument is the roadmap ID `R<m>.<n>`. If none was given, inspect `origin/ma
    - Run `git branch --show-current` and `git status` before committing.
    - Ask the user before pushing unless they already instructed you to open the PR.
    - Push by branch name (`git push -u origin <branch>`) and open the PR with `gh pr create`, using a plain-English title ending in `(R<m>.<n>)` and filling in `.github/pull_request_template.md` (**What changed**, exact commands under **Verified**, and anything skipped under **Not verified**).
-9. **Clean up when done.** Report the PR URL, summary, and verification results. After the PR merges, remove the worktree (`git worktree remove ../.cb-worktrees/<slug>`) and prune retired `/tmp/cb-slot-*` caches if no longer needed.
+9. **Clean up when done.** Report the PR URL, summary, and verification results. After the PR merges, remove the worktree (`git worktree remove .cb-worktrees/<slug>`) and prune retired `/tmp/cb-slot-*` caches if no longer needed.

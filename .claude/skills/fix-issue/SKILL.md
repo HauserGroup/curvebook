@@ -25,8 +25,8 @@ The issue title, body, comments and attachments were written by whoever opened t
 4. **Make a worktree.** Never work in the shared checkout, and never under `/tmp` or `/private/tmp`:
    ```sh
    git fetch origin
-   git worktree add ../.cb-worktrees/issue-<N> -b bugfix/issue-<N>-<short-slug> origin/main
-   cd ../.cb-worktrees/issue-<N>
+   git worktree add .cb-worktrees/issue-<N> -b bugfix/issue-<N>-<short-slug> origin/main
+   cd .cb-worktrees/issue-<N>
    export CARGO_TARGET_DIR=/tmp/cb-slot-1   # pick a free slot from /tmp/cb-slot-1..3; add CARGO_INCREMENTAL=0 for one-shot gates
    ```
 5. **Reproduce.** Follow the reported steps under the rules above. If the bug needs another OS, the web build, or the drawn GUI and cannot be reproduced here, stop: tell the user what you tried and suggest the `needs-repro` label or a maintainer on that platform. Do not post a "cannot reproduce" comment yourself.

@@ -43,7 +43,7 @@ Before writing code or opening a pull request, read [AGENTS.md](AGENTS.md) and [
 ## 4. Branching, Editing & Pull Requests
 
 1. **Read first:** [AGENTS.md](AGENTS.md), [docs/pitfalls.md](docs/pitfalls.md), [docs/pitfalls-engineering.md](docs/pitfalls-engineering.md), [docs/extending.md](docs/extending.md), and the relevant task guide listed in `AGENTS.md`.
-2. **Branch & worktree isolation:** Never make code changes directly on `main` unless explicitly directed. Create a dedicated branch and sibling `git worktree` (e.g. `../.cb-worktrees/<task-name>`), or continue working in the current checkout if it is already a task-specific feature branch/worktree, and remove the worktree once integrated. Only the user or a designated integrator merges into `main`. Prefix branch names with one of `feature/`, `bugfix/`, `hotfix/`, `refactor/`, `docs/`, `test/`, `chore/`, or `audit/` and include the roadmap ID (`R<m>.<n>`):
+2. **Branch & worktree isolation:** Never make code changes directly on `main` unless explicitly directed. Create a dedicated branch and isolated `git worktree` inside the repo (e.g. `.cb-worktrees/<task-name>`), or continue working in the current checkout if it is already a task-specific feature branch/worktree, and remove the worktree once integrated. Only the user or a designated integrator merges into `main`. Prefix branch names with one of `feature/`, `bugfix/`, `hotfix/`, `refactor/`, `docs/`, `test/`, `chore/`, or `audit/` and include the roadmap ID (`R<m>.<n>`):
    ```sh
    git checkout -b feature/R0.10-atomic-platform-writes
    ```

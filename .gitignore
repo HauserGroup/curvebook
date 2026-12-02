@@ -6,6 +6,7 @@
 /dist
 /corpus
 /log
+/.cb-worktrees/
 .DS_Store
 # Optional external font directory for CURVEBOOK_FONTS_DIR
 /fonts

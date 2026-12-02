@@ -48,7 +48,7 @@ Before adding or editing commands, read [docs/extending.md](docs/extending.md) a
 ### Claiming & Git Workflow
 
 - Claim an unclaimed `R<m>.<n>` item in [docs/ROADMAP.md](docs/ROADMAP.md) (or comment on the GitHub issue for non-roadmap bug fixes) before branching; release the claim if stopping early.
-- Never edit `main` directly unless directed: work on a prefixed branch in a sibling worktree (`../.cb-worktrees/<task>`), keep each PR to one item, and squash-merge with a plain-English title ending in `(R<m>.<n>)`. Only the user or a designated integrator merges into `main`.
+- Never edit `main` directly unless directed: work on a prefixed branch in an isolated worktree (`.cb-worktrees/<task>`), keep each PR to one item, and squash-merge with a plain-English title ending in `(R<m>.<n>)`. Only the user or a designated integrator merges into `main`.
 - For reported GitHub issues, branch as `bugfix/issue-<N>-<slug>`, write a failing `issue_<N>_*` test first (`D1` oracle for numerical bugs), put `Fixes #<N>` in the PR body and commit trailer, and omit `#<N>` from the title. Full workflow in [CONTRIBUTING.md](CONTRIBUTING.md) and [.claude/skills/fix-issue/SKILL.md](.claude/skills/fix-issue/SKILL.md).
 
 ### Architecture Rules
