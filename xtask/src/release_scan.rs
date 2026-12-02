@@ -787,10 +787,8 @@ fn validate_unpacked_mcpb(asset_name: &str, stage_dir: &Path, expected_version: 
     {
         return Err(format!("`{asset_name}!manifest.json`: `version` `{ver}` does not match expected version `{ev}`"));
     }
-    let server = obj
-        .get("server")
-        .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| format!("`{asset_name}!manifest.json`: missing `server` object"))?;
+    let server =
+        obj.get("server").and_then(serde_json::Value::as_object).ok_or_else(|| format!("`{asset_name}!manifest.json`: missing `server` object"))?;
     let server_type = str_trim(server, "type").unwrap_or("");
     if server_type != "binary" {
         return Err(format!("`{asset_name}!manifest.json`: `server.type` must be `\"binary\"`, found `{server_type}`"));
