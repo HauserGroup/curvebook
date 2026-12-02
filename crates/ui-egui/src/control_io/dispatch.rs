@@ -1,0 +1,710 @@
+//! JSON-lines control request routing, command execution, and atomic batch handling.
+
+use curvebook_doc::{ErrorCode, ProjectDocument, SheetId};
+use curvebook_engine::services::inspect_document_control_json;
+use curvebook_engine::{BatchCommandStep, Caller, EngineError, Session, cmd};
+use serde_json::{Value, json};
+
+use crate::UiApp;
+use crate::dialogs_canvas::ActiveDialog;
+use crate::i18n::{is_rtl_locale, locale_display_name};
+use crate::menus::ui_commands::UI_COMMANDS;
+
+use super::export_clipboard::{handle_doc_export, handle_render_pdf, handle_render_preview, handle_render_svg};
+use super::host_routing;
+use super::params::{
+    extract_command_id, extract_nested_params, opt_bool_param, opt_non_empty_str_param, require_params_object_or_null, resolve_sheet_id_param,
+};
+use super::transport::MAX_CONTROL_LINE_BYTES;
+use super::ui_commands::{
+    active_dialog_name, active_pane_name, dispatch_ui_command_detailed, lookup_sheet_dialog, lookup_ui_command_handler, physical_unit_name,
+    theme_mode_name,
+};
+use super::{
+    ControlCallError, ControlLoopAction, ControlPostRequestContext, ControlRecordedStep, ControlRequest, ControlResponse, engine_error_detail,
+};
+
+/// Hard bound on steps accepted in a single `command.batch` control request.
+pub const MAX_CONTROL_BATCH_STEPS: usize = 1_000;
+
+/// Dispatch one front-end UI command from [`UI_COMMANDS`].
+///
+/// Returns `Ok(None)` when `command_id` is not a front-end UI command so callers can delegate
+/// to engine command execution cleanly.
+///
+/// Returns `true` when `method` is one of the 7 interactive GUI action entry points.
+#[must_use]
+pub(crate) fn is_gui_action_method(method: &str) -> bool {
+    matches!(method, "ui.inspect" | "ui.screenshot" | "ui.pointer_gesture" | "ui.type_text" | "ui.press_key" | "ui.invoke_menu" | "ui.switch_tab")
+}
+
+/// Dispatch one of the 7 interactive GUI actions (`ui.inspect`, `ui.screenshot`,
+/// `ui.pointer_gesture`, `ui.type_text`, `ui.press_key`, `ui.invoke_menu`, `ui.switch_tab`)
+/// against `app` for in-process or control-channel callers (`R8.7`).
+///
+/// All workspace mutations invoked via these GUI interactions run as `Caller::Ui`.
+///
+/// # Errors
+/// Returns a structured [`EngineError`] on invalid parameters, disabled UI controls/tabs/menus
+/// (`ErrorCode::Conflict`), missing widgets (`ErrorCode::NotFound`), or path policy violations
+/// (`ErrorCode::PathEscape`).
+pub fn dispatch_gui_action(app: &mut UiApp, method: &str, params: Value) -> Result<Value, EngineError> {
+    crate::egui_shell::inspect_bridge::dispatch_gui_action(app, method, params)
+}
+
+/// Dispatch a UI command using `Caller::Ui` privileges (invoked internally by menus, shortcuts,
+/// and the command palette).
+pub(crate) fn dispatch_ui_command_as_ui(app: &mut UiApp, command_id: &str, params: &Value) -> Result<Option<Value>, EngineError> {
+    dispatch_ui_command_detailed(app, command_id, params).map_err(|err| {
+        if let Some(detail) = err.detail
+            && let Ok(parsed) = serde_json::from_value::<EngineError>(detail)
+        {
+            return parsed;
+        }
+        EngineError::with_code(ErrorCode::Conflict, err.message)
+    })
+}
+
+/// # Errors
+/// Returns a descriptive error string when a recognized UI command fails validation or precondition checks.
+pub fn dispatch_ui_command(app: &mut UiApp, command_id: &str, params: &Value) -> Result<Option<Value>, String> {
+    dispatch_ui_command_detailed(app, command_id, params).map_err(|err| err.message)
+}
+
+pub(super) fn dispatch_request(app: &mut UiApp, req: ControlRequest) -> (ControlResponse, ControlLoopAction) {
+    dispatch_request_inner(app, req, None, None)
+}
+
+pub(super) fn dispatch_request_with_hook<F>(app: &mut UiApp, req: ControlRequest, on_post_request: &mut F) -> (ControlResponse, ControlLoopAction)
+where
+    F: FnMut(&UiApp, &ControlPostRequestContext<'_>) -> Result<(), String>,
+{
+    let prev_undo_depth = app.session().undo_depth();
+    let prev_redo_depth = app.session().redo_depth();
+    let prev_dirty = app.session().is_dirty();
+    let prev_mutation_seq = app.mutation_seq();
+    let method = req.method.clone();
+    let id = req.id.clone();
+    let mut steps = Vec::new();
+    let mut rolled_back = false;
+    let (mut response, action) = dispatch_request_inner(app, req, Some(&mut steps), Some(&mut rolled_back));
+    if action != ControlLoopAction::Quit {
+        let hook_ctx = ControlPostRequestContext {
+            method: &method,
+            steps: &steps,
+            prev_undo_depth,
+            prev_redo_depth,
+            prev_dirty,
+            prev_mutation_seq,
+            rolled_back,
+            request_ok: response.ok,
+        };
+        if let Err(err) = on_post_request(app, &hook_ctx) {
+            response = ControlResponse::err(id, err);
+        }
+    }
+    (response, action)
+}
+
+fn dispatch_request_inner(
+    app: &mut UiApp,
+    req: ControlRequest,
+    mut recorded: Option<&mut Vec<ControlRecordedStep>>,
+    rolled_back: Option<&mut bool>,
+) -> (ControlResponse, ControlLoopAction) {
+    let ControlRequest { id, method, params } = req;
+    if method == "app.quit" {
+        return (ControlResponse::ok(id, json!({ "quit": true })), ControlLoopAction::Quit);
+    }
+
+    let result = match method.as_str() {
+        "command.run" => handle_command_run(app, &params, recorded.as_deref_mut()),
+        "command.batch" => handle_command_batch(app, &params, recorded, rolled_back),
+        "engine.execute" => handle_engine_execute(app, &params, recorded),
+        _ => dispatch_command_by_id(app, &method, params, recorded),
+    };
+
+    let response = match result {
+        Ok(value) => ControlResponse::ok(id, value),
+        Err(err) => ControlResponse::err_with_detail(id, err),
+    };
+    (response, ControlLoopAction::Continue)
+}
+
+fn dispatch_gui_action_and_record(
+    app: &mut UiApp,
+    command_id: &str,
+    params: Value,
+    recorded: Option<&mut Vec<ControlRecordedStep>>,
+) -> Result<Value, ControlCallError> {
+    let seq_before = app.mutation_seq();
+    let undo_before = app.session().undo_depth();
+    let redo_before = app.session().redo_depth();
+    let dirty_before = app.session().is_dirty();
+    let value = dispatch_gui_action(app, command_id, params.clone()).map_err(ControlCallError::from)?;
+    if let Some(steps) = recorded {
+        if command_id == "ui.invoke_menu"
+            && value.get("command_id").and_then(Value::as_str) == Some("project.save")
+            && !value.get("ui").and_then(Value::as_bool).unwrap_or(false)
+        {
+            let mut recorded_params = params.get("params").cloned().unwrap_or(Value::Null);
+            if let Some(canonical) = app.session().file_path() {
+                let canonical_str = canonical.to_string_lossy().into_owned();
+                match &mut recorded_params {
+                    Value::Object(map) => {
+                        map.insert(String::from("path"), Value::String(canonical_str));
+                    }
+                    _ => {
+                        recorded_params = json!({ "path": canonical_str });
+                    }
+                }
+            }
+            steps.push(ControlRecordedStep { command_id: String::from("project.save"), params: recorded_params, mutated: false });
+        } else {
+            let mutated = app.mutation_seq() != seq_before
+                || app.session().undo_depth() != undo_before
+                || app.session().redo_depth() != redo_before
+                || (!dirty_before && app.session().is_dirty())
+                || value.get("mutated").and_then(Value::as_bool).unwrap_or(false);
+            if mutated {
+                steps.push(ControlRecordedStep { command_id: command_id.to_owned(), params, mutated: true });
+            }
+        }
+    }
+    Ok(value)
+}
+
+fn dispatch_command_by_id(
+    app: &mut UiApp,
+    command_id: &str,
+    params: Value,
+    recorded: Option<&mut Vec<ControlRecordedStep>>,
+) -> Result<Value, ControlCallError> {
+    if is_gui_action_method(command_id) {
+        return dispatch_gui_action_and_record(app, command_id, params, recorded);
+    }
+    match command_id {
+        "ping" => {
+            return Ok(json!({
+                "pong": true,
+                "bundled_fonts": crate::bundled_fonts_enabled(),
+                "version": env!("CARGO_PKG_VERSION"),
+            }));
+        }
+        "command.list" => return Ok(handle_command_list(app)),
+        "doc.inspect" => return handle_doc_inspect(app.session().document(), app.session().is_dirty(), app.session().file_path(), &params),
+        "doc.export" => return handle_doc_export(app, &params),
+        "render.svg" => return handle_render_svg(app, &params),
+        "render.pdf" => return handle_render_pdf(app, &params),
+        "render.preview" => return handle_render_preview(app, &params),
+        "ui.state" | "state.snapshot" => return Ok(handle_ui_state(app)),
+        _ => {}
+    }
+    let seq_before = app.mutation_seq();
+    if let Some(ui_value) = dispatch_ui_command_detailed(app, command_id, &params)? {
+        if let Some(steps) = recorded
+            && app.mutation_seq() != seq_before
+        {
+            steps.push(ControlRecordedStep { command_id: command_id.to_owned(), params, mutated: true });
+        }
+        return Ok(ui_value);
+    }
+    let outcome = app.execute_control_command(command_id, params.clone())?;
+    if let Some(steps) = recorded {
+        steps.push(ControlRecordedStep { command_id: command_id.to_owned(), params, mutated: outcome.mutated });
+    }
+    serde_json::to_value(outcome).map_err(|err| ControlCallError::from(format!("failed to serialize command outcome: {err}")))
+}
+
+fn handle_command_list(app: &UiApp) -> Value {
+    let engine_specs: Vec<_> = cmd::registry().specs().collect();
+    let mut commands = Vec::with_capacity(engine_specs.len() + UI_COMMANDS.len());
+    for spec in &engine_specs {
+        let active_shortcut = app.shortcuts.active_combo(spec.id).unwrap_or(spec.shortcut);
+        commands.push(json!({
+            "id": spec.id,
+            "label": spec.label,
+            "menu_path": spec.menu_path,
+            "shortcut": active_shortcut,
+            "params_doc": spec.summary,
+            "summary": spec.summary,
+            "beginner": spec.beginner,
+            "group": format!("{:?}", spec.group),
+            "effects": spec.effects.flag_names(),
+            "read_only": spec.effects.read_only_hint(),
+            "destructive": spec.effects.destructive_hint(),
+            "needs_consent": spec.effects.needs_consent(),
+            "enabled": (spec.enabled)(&app.session),
+            "ui": false,
+        }));
+    }
+    for spec in UI_COMMANDS {
+        let active_shortcut = app.shortcuts.active_combo(spec.id).unwrap_or(spec.shortcut);
+        commands.push(json!({
+            "id": spec.id,
+            "label": spec.label,
+            "menu_path": "UI",
+            "shortcut": active_shortcut,
+            "params_doc": spec.params_doc,
+            "summary": spec.summary,
+            "beginner": spec.beginner,
+            "ui": true,
+        }));
+    }
+    json!({
+        "commands": commands,
+        "engine_count": engine_specs.len(),
+        "ui_count": UI_COMMANDS.len(),
+    })
+}
+
+fn handle_command_run(app: &mut UiApp, params: &Value, recorded: Option<&mut Vec<ControlRecordedStep>>) -> Result<Value, ControlCallError> {
+    let command_id = extract_command_id(params)?;
+    let cmd_params = extract_nested_params(params);
+    if command_id == "app.quit" {
+        return Err(ControlCallError::from("use top-level method 'app.quit' to shut down the control server"));
+    }
+    dispatch_command_by_id(app, &command_id, cmd_params, recorded)
+}
+
+struct AtomicBatchRollbackState {
+    active: bool,
+    prev_tracker: Option<crate::BatchUndoTracker>,
+    baseline_session: Option<Session>,
+    ui_shell: Option<crate::UiShellSnapshot>,
+}
+
+fn is_batch_readonly_step(cmd_id: &str) -> bool {
+    matches!(
+        cmd_id,
+        "ping"
+            | "command.list"
+            | "doc.inspect"
+            | "doc.export"
+            | "ui.state"
+            | "state.snapshot"
+            | "render.svg"
+            | "render.pdf"
+            | "render.preview"
+            | "ui.canvas.preflight"
+            | "ui.result.inspectDiagnostics"
+            | "result.inspect_diagnostics"
+            | "project.inspect"
+            | "table.exportCsv"
+    )
+}
+
+fn is_pure_engine_batch_step(cmd_id: &str) -> bool {
+    !is_gui_action_method(cmd_id)
+        && lookup_sheet_dialog(cmd_id).is_none()
+        && lookup_ui_command_handler(cmd_id).is_none()
+        && !cmd_id.starts_with("ui.")
+        && !matches!(
+            cmd_id,
+            "app.about"
+                | "app.cite"
+                | "app.feedback"
+                | "file.print"
+                | "app.quit"
+                | "ping"
+                | "command.list"
+                | "doc.inspect"
+                | "doc.export"
+                | "render.svg"
+                | "render.pdf"
+                | "render.preview"
+                | "state.snapshot"
+        )
+        && cmd_id != "analysis.updateParams"
+}
+
+fn rollback_or_commit_partial_batch(
+    app: &mut UiApp,
+    rollback: AtomicBatchRollbackState,
+    recorded: Option<&mut Vec<ControlRecordedStep>>,
+    batch_steps: Vec<ControlRecordedStep>,
+    rolled_back: Option<&mut bool>,
+) -> bool {
+    if rollback.active {
+        let _child_tracker = app.batch_undo_log.take();
+        app.batch_undo_log = rollback.prev_tracker;
+        if let Some(baseline) = rollback.baseline_session {
+            app.session = baseline;
+        }
+        if let Some(ui_snap) = rollback.ui_shell {
+            app.restore_ui_shell(ui_snap);
+        } else {
+            app.sync_views();
+        }
+        if let Some(flag) = rolled_back {
+            *flag = true;
+        }
+        true
+    } else {
+        if let Some(out_steps) = recorded {
+            out_steps.extend(batch_steps);
+        }
+        false
+    }
+}
+
+fn finish_committed_atomic_batch(app: &mut UiApp, rollback: AtomicBatchRollbackState) {
+    if !rollback.active {
+        return;
+    }
+    let child_tracker = app.batch_undo_log.take();
+    let is_outermost = rollback.prev_tracker.is_none();
+    app.batch_undo_log = rollback.prev_tracker;
+    if let (Some(parent), Some(child)) = (app.batch_undo_log.as_mut(), child_tracker) {
+        parent.merge_committed_child(child);
+    } else if is_outermost && let Some(baseline) = rollback.baseline_session {
+        let _ = app.session.collapse_atomic_group(baseline);
+        app.sync_views();
+    }
+}
+
+fn step_has_filesystem_side_effect(command_id: &str, params: &Value) -> bool {
+    if let Some(spec) = curvebook_engine::cmd::registry().get(command_id)
+        && spec.effects.contains(curvebook_engine::cmd::Effects::WRITES_FILESYSTEM)
+    {
+        return true;
+    }
+    !host_routing::is_command_read_only(command_id, Some(params)) && host_routing::has_non_null_path_param(params)
+}
+
+fn build_batch_failure_detail(
+    failed_index: Option<usize>,
+    failed_command_id: Option<&str>,
+    completed_steps: usize,
+    rolled_back: bool,
+    persisted_fs_steps: &[usize],
+    cause: Option<Value>,
+) -> Value {
+    let mut details = serde_json::Map::new();
+    if let Some(idx) = failed_index {
+        details.insert(String::from("failed_index"), json!(idx));
+    }
+    if let Some(cmd) = failed_command_id {
+        details.insert(String::from("failed_command_id"), json!(cmd));
+    }
+    details.insert(String::from("completed_steps"), json!(completed_steps));
+    details.insert(String::from("rolled_back"), json!(rolled_back));
+    details.insert(String::from("filesystem_side_effects_persisted"), json!(!persisted_fs_steps.is_empty()));
+    if !persisted_fs_steps.is_empty() {
+        details.insert(String::from("persisted_filesystem_steps"), json!(persisted_fs_steps));
+    }
+    let code = cause.as_ref().and_then(|c| c.get("code")).and_then(Value::as_str).unwrap_or("BAD_INPUT").to_owned();
+    if let Some(c) = cause {
+        details.insert(String::from("cause"), c);
+    }
+    // Mirror batch metadata inside `"details"` (read by MCP `parse_control_error`) while keeping
+    // top-level fields alongside `"code"` for direct control-protocol callers (`AUD-13-13`).
+    let mut map = details.clone();
+    map.insert(String::from("code"), Value::String(code));
+    map.insert(String::from("details"), Value::Object(details));
+    Value::Object(map)
+}
+
+fn batch_step_failed_err(
+    idx: usize,
+    cmd_id: &str,
+    completed_steps: usize,
+    rolled_back: bool,
+    persisted_fs_steps: &[usize],
+    reason: &str,
+    cause: Option<Value>,
+) -> ControlCallError {
+    ControlCallError {
+        message: format!("batch step {idx} ({cmd_id}) failed (rolled_back={rolled_back}): {reason}"),
+        detail: Some(build_batch_failure_detail(Some(idx), Some(cmd_id), completed_steps, rolled_back, persisted_fs_steps, cause)),
+    }
+}
+
+fn push_bounded_batch_entry(
+    results: &mut Vec<Value>,
+    accumulated_bytes: &mut usize,
+    max_payload_bytes: usize,
+    idx: usize,
+    cmd_id: &str,
+    val: Value,
+) -> bool {
+    let entry = json!({ "index": idx, "command": cmd_id, "result": val });
+    let entry_bytes = serde_json::to_string(&entry).map(|s| s.len().saturating_add(1)).unwrap_or(MAX_CONTROL_LINE_BYTES);
+    *accumulated_bytes = accumulated_bytes.saturating_add(entry_bytes);
+    if *accumulated_bytes > max_payload_bytes {
+        return false;
+    }
+    results.push(entry);
+    true
+}
+
+fn try_execute_pure_engine_atomic_batch(
+    app: &mut UiApp,
+    items: &[Value],
+    recorded: Option<&mut Vec<ControlRecordedStep>>,
+    rolled_back: Option<&mut bool>,
+) -> Option<Result<Value, ControlCallError>> {
+    if app.batch_undo_log.is_some() {
+        return None;
+    }
+    let mut steps = Vec::with_capacity(items.len());
+    for item in items {
+        let cmd_id = extract_command_id(item).ok()?;
+        if !is_pure_engine_batch_step(&cmd_id) {
+            return None;
+        }
+        steps.push(BatchCommandStep::new(cmd_id, extract_nested_params(item)));
+    }
+    let baseline_for_frame_overflow = app.session.clone();
+    let cancelled = std::sync::atomic::AtomicBool::new(false);
+    let rollback_pure = |app: &mut UiApp, baseline: Session, rolled_back: Option<&mut bool>| {
+        app.session = baseline;
+        app.sync_views();
+        if let Some(flag) = rolled_back {
+            *flag = true;
+        }
+    };
+    match app.session.execute_batch_atomic(&steps, Caller::Control, &cancelled) {
+        Ok(outcomes) => {
+            let persisted_fs_steps: Vec<usize> =
+                steps.iter().enumerate().filter_map(|(i, st)| step_has_filesystem_side_effect(&st.command_id, &st.params).then_some(i)).collect();
+            let max_payload_bytes = MAX_CONTROL_LINE_BYTES.saturating_sub(512);
+            let mut accumulated_bytes: usize = 64;
+            let mut results = Vec::with_capacity(outcomes.len());
+            let mut any_mutated = false;
+            for (idx, (step, outcome)) in steps.iter().zip(outcomes.iter()).enumerate() {
+                any_mutated |= outcome.mutated;
+                let val = match serde_json::to_value(outcome) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        rollback_pure(app, baseline_for_frame_overflow, rolled_back);
+                        let reason = format!("failed to serialize command outcome: {err}");
+                        return Some(Err(batch_step_failed_err(
+                            idx,
+                            &step.command_id,
+                            results.len(),
+                            true,
+                            &persisted_fs_steps,
+                            &reason,
+                            Some(json!({ "code": "INTERNAL_ERROR", "reason": reason })),
+                        )));
+                    }
+                };
+                if !push_bounded_batch_entry(&mut results, &mut accumulated_bytes, max_payload_bytes, idx, &step.command_id, val) {
+                    rollback_pure(app, baseline_for_frame_overflow, rolled_back);
+                    return Some(Err(batch_step_failed_err(
+                        idx,
+                        &step.command_id,
+                        results.len(),
+                        true,
+                        &persisted_fs_steps,
+                        &format!("command.batch serialized payload exceeds maximum control line size of {MAX_CONTROL_LINE_BYTES} bytes"),
+                        Some(json!({ "code": "RESOURCE_LIMIT", "max_control_line_bytes": MAX_CONTROL_LINE_BYTES })),
+                    )));
+                }
+            }
+            if any_mutated {
+                app.mutation_seq.0 = app.mutation_seq.0.wrapping_add(1);
+            }
+            app.sync_views();
+            if let Some(out_steps) = recorded {
+                for (step, outcome) in steps.into_iter().zip(outcomes) {
+                    out_steps.push(ControlRecordedStep { command_id: step.command_id, params: step.params, mutated: outcome.mutated });
+                }
+            }
+            Some(Ok(json!({ "atomic": true, "count": results.len(), "results": results })))
+        }
+        Err(failure) => {
+            let persisted_fs_steps: Vec<usize> = steps
+                .iter()
+                .take(failure.failed_index)
+                .enumerate()
+                .filter_map(|(i, st)| step_has_filesystem_side_effect(&st.command_id, &st.params).then_some(i))
+                .collect();
+            app.sync_views();
+            if let Some(flag) = rolled_back {
+                *flag = true;
+            }
+            Some(Err(batch_step_failed_err(
+                failure.failed_index,
+                &failure.failed_command_id,
+                failure.failed_index,
+                true,
+                &persisted_fs_steps,
+                &failure.error.to_string(),
+                Some(engine_error_detail(&failure.error)),
+            )))
+        }
+    }
+}
+
+fn handle_command_batch(
+    app: &mut UiApp,
+    params: &Value,
+    mut recorded: Option<&mut Vec<ControlRecordedStep>>,
+    mut rolled_back: Option<&mut bool>,
+) -> Result<Value, ControlCallError> {
+    let Some(items) = params.get("commands").and_then(Value::as_array) else {
+        return Err(ControlCallError::from("command.batch requires a 'commands' array"));
+    };
+    let atomic =
+        opt_bool_param(params, &["atomic"]).map_err(|_| ControlCallError::from("command.batch 'atomic' must be a boolean"))?.unwrap_or(false);
+    if items.len() > MAX_CONTROL_BATCH_STEPS {
+        if atomic && let Some(flag) = rolled_back {
+            *flag = true;
+        }
+        let detail = build_batch_failure_detail(
+            None,
+            None,
+            0,
+            atomic,
+            &[],
+            Some(json!({ "code": "RESOURCE_LIMIT", "max_steps": MAX_CONTROL_BATCH_STEPS, "got": items.len() })),
+        );
+        return Err(ControlCallError {
+            message: format!("command.batch exceeds maximum step limit of {MAX_CONTROL_BATCH_STEPS} (got {})", items.len()),
+            detail: Some(detail),
+        });
+    }
+    if atomic && let Some(res) = try_execute_pure_engine_atomic_batch(app, items, recorded.as_deref_mut(), rolled_back.as_deref_mut()) {
+        return res;
+    }
+
+    let mut rollback = if atomic {
+        let prev_tracker = app.batch_undo_log.take();
+        app.batch_undo_log = Some(crate::BatchUndoTracker::for_session(app.session()));
+        AtomicBatchRollbackState { active: true, prev_tracker, baseline_session: None, ui_shell: None }
+    } else {
+        AtomicBatchRollbackState { active: false, prev_tracker: None, baseline_session: None, ui_shell: None }
+    };
+    let mut batch_steps: Vec<ControlRecordedStep> = Vec::new();
+    let mut persisted_fs_steps: Vec<usize> = Vec::new();
+    let max_payload_bytes = MAX_CONTROL_LINE_BYTES.saturating_sub(512);
+    let mut accumulated_bytes: usize = 64;
+
+    let mut results = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let cmd_id = match extract_command_id(item) {
+            Ok(id) => id,
+            Err(err) => {
+                let did_rollback = rollback_or_commit_partial_batch(app, rollback, recorded, batch_steps, rolled_back);
+                let detail = build_batch_failure_detail(
+                    Some(idx),
+                    None,
+                    results.len(),
+                    did_rollback,
+                    &persisted_fs_steps,
+                    Some(json!({ "code": "BAD_INPUT", "reason": err })),
+                );
+                return Err(ControlCallError { message: format!("batch step {idx}: {err} (rolled_back={did_rollback})"), detail: Some(detail) });
+            }
+        };
+        if rollback.active && !is_batch_readonly_step(&cmd_id) {
+            if rollback.baseline_session.is_none() {
+                rollback.baseline_session = Some(app.session.clone());
+            }
+            if rollback.ui_shell.is_none() {
+                rollback.ui_shell = Some(app.snapshot_ui_shell());
+            }
+        }
+        let cmd_params = extract_nested_params(item);
+        let step_writes_fs = step_has_filesystem_side_effect(&cmd_id, &cmd_params);
+        let step_sink = recorded.as_ref().map(|_| &mut batch_steps);
+        match dispatch_command_by_id(app, &cmd_id, cmd_params, step_sink) {
+            Ok(val) => {
+                if step_writes_fs {
+                    persisted_fs_steps.push(idx);
+                }
+                if !push_bounded_batch_entry(&mut results, &mut accumulated_bytes, max_payload_bytes, idx, &cmd_id, val) {
+                    let did_rollback = rollback_or_commit_partial_batch(app, rollback, recorded, batch_steps, rolled_back);
+                    return Err(batch_step_failed_err(
+                        idx,
+                        &cmd_id,
+                        results.len(),
+                        did_rollback,
+                        &persisted_fs_steps,
+                        &format!("command.batch serialized payload exceeds maximum control line size of {MAX_CONTROL_LINE_BYTES} bytes"),
+                        Some(json!({ "code": "RESOURCE_LIMIT", "max_control_line_bytes": MAX_CONTROL_LINE_BYTES })),
+                    ));
+                }
+            }
+            Err(err) => {
+                let did_rollback = rollback_or_commit_partial_batch(app, rollback, recorded, batch_steps, rolled_back);
+                return Err(batch_step_failed_err(idx, &cmd_id, results.len(), did_rollback, &persisted_fs_steps, &err.message, err.detail));
+            }
+        }
+    }
+
+    finish_committed_atomic_batch(app, rollback);
+    if let Some(out_steps) = recorded {
+        out_steps.extend(batch_steps);
+    }
+
+    Ok(json!({ "atomic": atomic, "count": results.len(), "results": results }))
+}
+
+fn handle_engine_execute(app: &mut UiApp, params: &Value, recorded: Option<&mut Vec<ControlRecordedStep>>) -> Result<Value, ControlCallError> {
+    require_params_object_or_null(params, "engine.execute")?;
+    let cmd_id = opt_non_empty_str_param(params, &["command_id", "command"])?
+        .ok_or_else(|| ControlCallError::from("engine.execute requires non-empty 'command_id'"))?;
+    let cmd_params = match params.get("params") {
+        None | Some(Value::Null) => Value::Null,
+        Some(other @ Value::Object(_)) => other.clone(),
+        Some(_) => return Err(ControlCallError::from("engine.execute 'params' must be a JSON object or null")),
+    };
+    let outcome = app.execute_control_command(cmd_id, cmd_params.clone())?;
+    if let Some(steps) = recorded {
+        steps.push(ControlRecordedStep { command_id: cmd_id.to_owned(), params: cmd_params, mutated: outcome.mutated });
+    }
+    serde_json::to_value(outcome).map_err(|err| ControlCallError::from(format!("failed to serialize engine outcome: {err}")))
+}
+
+fn handle_ui_state(app: &mut UiApp) -> Value {
+    app.sync_views();
+    let doc = app.session().document();
+    let layout_prefs = app.workspace_layout_preferences();
+    json!({
+        "title": doc.title,
+        "sheet_count": doc.total_sheet_count(),
+        "dirty": app.session().is_dirty(),
+        "active_sheet_id": doc.active_sheet_id.as_ref().map(SheetId::as_str),
+        "family_anchor_sheet_id": doc.family_anchor_sheet_id.as_ref().map(SheetId::as_str),
+        "navigator_open": app.nav.navigator_open,
+        "inspector_open": app.nav.inspector_open,
+        "family_open": app.family_open,
+        "leading_collapsed_rail": layout_prefs.leading_collapsed_rail,
+        "trailing_collapsed_rail": layout_prefs.trailing_collapsed_rail,
+        "leading_width_pt": layout_prefs.leading_width_pt,
+        "trailing_width_pt": layout_prefs.trailing_width_pt,
+        "gallery_open": app.nav.gallery.open,
+        "active_pane": active_pane_name(app.nav.active_pane),
+        "rulers_visible": app.canvas_dialogs.rulers_visible,
+        "ruler_unit": physical_unit_name(app.canvas_dialogs.ruler_unit),
+        "locale": app.locale,
+        "locale_display_name": locale_display_name(&app.locale),
+        "is_rtl": is_rtl_locale(&app.locale),
+        "decimal_separator": app.locale_preset.decimal_separator.to_string(),
+        "theme_mode": theme_mode_name(app.theme.mode),
+        "wcag_aa": app.theme.meets_wcag_aa(),
+        "zoom": app.canvas_dialogs.canvas.zoom,
+        "active_dialog": active_dialog_name(&app.canvas_dialogs.active_dialog),
+        "active_inspector": app.canvas_dialogs.active_inspector.label(),
+        "command_palette_open": matches!(app.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette),
+        "welcome_open": app.nav.welcome.open,
+        "split_enabled": app.split.enabled,
+        "split_ratio": app.split.ratio,
+        "preview_filter": app.preview_filter.as_str(),
+        "brushed_cell": app.brushed_cell,
+        "brushed_points": app.brushed_points,
+        "selected_rows": app.grid.selected_rows,
+        "inline_editor_active": app.inline_editor.active,
+        "preflight_issue_count": app.canvas_dialogs.preflight_issues.len(),
+    })
+}
+
+fn handle_doc_inspect(doc: &ProjectDocument, dirty: bool, file_path: Option<&std::path::Path>, params: &Value) -> Result<Value, ControlCallError> {
+    require_params_object_or_null(params, "doc.inspect")?;
+    let include_cells = opt_bool_param(params, &["include_cells"])?.unwrap_or(false);
+    let sheet_id = resolve_sheet_id_param(params)?;
+    Ok(inspect_document_control_json(doc, dirty, file_path, sheet_id.as_ref(), include_cells)?)
+}
