@@ -155,18 +155,19 @@ pub fn locale_display_name(locale: &str) -> &'static str {
     }
 }
 
-/// Returns `true` when `locale` uses machine-drafted UI strings pending native-speaker review (`R10.21` / `R10.23`).
+/// Returns `true` when `locale` uses machine-drafted UI strings pending native-speaker review (`R10.21` / `R10.23` / `R8.12`).
 ///
-/// Only `"en"` is authored directly; all non-English [`LOCALES`] are labelled as draft translations in the
-/// language picker until native-speaker review completes.
+/// `"en"` is authored directly and `"es"` has completed native-speaker review; all other [`LOCALES`]
+/// are labelled as draft translations in the language picker until native-speaker review completes.
 #[must_use]
 pub fn is_draft_translation_locale(locale: &str) -> bool {
-    normalize_locale(locale) != "en"
+    !matches!(normalize_locale(locale), "en" | "es")
 }
 
 /// Display caption for a locale row in the UI language picker (`R10.23`).
 ///
-/// Formats `"en"` as `"English (en)"` and appends `" [Draft]"` to all non-English [`LOCALES`].
+/// Formats reviewed locales (such as `"en"` and `"es"`) as `"<Autonym> (<code>)"` and appends
+/// `" [Draft]"` to [`LOCALES`] still pending native-speaker review.
 #[must_use]
 pub fn locale_picker_label(locale: &str) -> String {
     let norm = normalize_locale(locale);

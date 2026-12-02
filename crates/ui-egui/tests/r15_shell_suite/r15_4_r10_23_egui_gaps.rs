@@ -18,7 +18,7 @@ use curvebook_ui_egui::egui_shell::Tokens;
 use curvebook_ui_egui::egui_shell::driver::{BETA_LOCALE_CODES, EguiHumanPathDriver, TextBleedPolicy};
 use curvebook_ui_egui::egui_shell::fonts::{FontDiscoveryConfig, build_egui_font_definitions_with_config};
 use curvebook_ui_egui::egui_shell::inspect_bridge::render_egui_shell_frame;
-use curvebook_ui_egui::i18n::{LOCALES, locale_picker_label};
+use curvebook_ui_egui::i18n::{LOCALES, is_draft_translation_locale, locale_picker_label};
 use curvebook_ui_egui::inspect::ScreenshotRegionTarget;
 use curvebook_ui_egui::interaction::{KeyModifiers, ViewportMetrics};
 use curvebook_ui_egui::os_integration::StubPlatformClipboardAdapter;
@@ -412,8 +412,10 @@ fn r15_4_r10_23_egui_drag_select_clipboard_bundle_language_draft_and_wave4_grids
         for (idx, &loc) in LOCALES.iter().enumerate() {
             if let Some(entry) = driver.frame_meta().find_by_widget_id(&format!("popup.menu.ui.locale.set.opt.{idx}")) {
                 assert_eq!(entry.label, locale_picker_label(loc));
-                if loc != "en" {
+                if is_draft_translation_locale(loc) {
                     assert!(entry.label.contains("[Draft]"));
+                } else {
+                    assert!(!entry.label.contains("[Draft]"));
                 }
                 seen[idx] = true;
             }
