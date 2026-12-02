@@ -65,6 +65,10 @@ fn cmh_analyze_picker_and_scheffe_anova_post_hoc_ui_flow() {
     driver.click_widget_id("analyze.entry.stats.cmh").unwrap();
     driver.click_widget_id("modal.ok").unwrap();
     driver.run_settled();
+    assert!(driver.state().app.canvas_dialogs.edit_params.pending_create);
+    assert!(driver.state().app.document().result_sheets.is_empty());
+    driver.click_widget_id("modal.ok").unwrap();
+    driver.run_settled();
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
 
     let res_id = driver.state().app.document().active_sheet_id.clone().expect("active CMH result sheet");
@@ -88,6 +92,9 @@ fn cmh_analyze_picker_and_scheffe_anova_post_hoc_ui_flow() {
     let mut driver2 = make_shell_driver(app2, ViewportMetrics::new(1024.0, 700.0, 1.0));
     driver2.type_text("one-way anova").unwrap();
     driver2.click_widget_id("analyze.entry.stats.one_way_anova").unwrap();
+    driver2.click_widget_id("modal.ok").unwrap();
+    driver2.run_settled();
+    assert!(driver2.state().app.canvas_dialogs.edit_params.pending_create);
     driver2.click_widget_id("modal.ok").unwrap();
     driver2.run_settled();
 

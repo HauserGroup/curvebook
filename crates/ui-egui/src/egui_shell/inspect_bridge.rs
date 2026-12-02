@@ -4210,13 +4210,17 @@ mod tests {
         assert!(committed_r2.is_some_and(|v| (v - 0.95).abs() < 1e-9), "expected flag_r_squared_below == 0.95, got {committed_r2:?}");
 
         // 2. stat_params (`stats.two_group` -> `edit.custom_title`)
-        let tg_rs_id = open_edit(&mut app, "ds-col", "stats.two_group")?;
+        let pending_tg_id = open_edit(&mut app, "ds-col", "stats.two_group")?;
+        assert!(app.document().result_sheet(&pending_tg_id).is_none(), "R10.44 defers creation until stat_params commit");
         verify_textbox_enter_commit(&mut app, None, "edit.custom_title", "Custom")?;
+        let tg_rs_id = app.document().result_sheets.last().map(|r| r.id.clone()).ok_or_else(|| String::from("missing committed two-group sheet"))?;
         assert_eq!(app.document().result_sheet(&tg_rs_id).and_then(|rs| rs.analysis.custom_title.as_deref()), Some("Custom"));
 
         // 3. stat_params (`fit.linear` -> `edit.tab.range` -> `fit.lr.range.input.x_min`)
-        let lr_rs_id = open_edit(&mut app, "ds-fit", "fit.linear")?;
+        let pending_lr_id = open_edit(&mut app, "ds-fit", "fit.linear")?;
+        assert!(app.document().result_sheet(&pending_lr_id).is_none(), "R10.44 defers creation until stat_params commit");
         verify_textbox_enter_commit(&mut app, Some("edit.tab.range"), "fit.lr.range.input.x_min", "-1.5")?;
+        let lr_rs_id = app.document().result_sheets.last().map(|r| r.id.clone()).ok_or_else(|| String::from("missing committed linear fit sheet"))?;
         let committed_range = app.document().result_sheet(&lr_rs_id).and_then(|rs| match &rs.analysis.kind {
             curvebook_doc::AnalysisKind::LinearRegression(lr) => lr.x_range_filter,
             _ => None,

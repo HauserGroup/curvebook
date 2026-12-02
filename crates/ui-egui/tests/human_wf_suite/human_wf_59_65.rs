@@ -317,6 +317,9 @@ fn wf60_human_subset_regression_decoupled_points_and_red_outlier_override() -> T
     run.click("analyze.entry.fit.linear")?;
     run.click("analyze.dataset.0")?;
     run.commit_modal_ok()?;
+    ensure(run.app().canvas_dialogs.edit_params.pending_create, "R10.44: selective Linear must stage EditAnalysisParameters")?;
+    ensure(run.document().result_sheets.len() == before_rs, "R10.44: must not create ResultSheet before Parameters OK")?;
+    run.commit_modal_ok()?;
     ensure(run.document().result_sheets.len() == before_rs + 1, "WF-60 selective Linear must create ResultSheet")?;
     let lin_id = run.document().result_sheets.last().map(|r| r.id.clone()).ok_or("WF-60 missing linear fit")?;
 

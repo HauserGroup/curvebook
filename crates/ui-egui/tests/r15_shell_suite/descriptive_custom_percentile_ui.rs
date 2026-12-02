@@ -273,6 +273,10 @@ fn standalone_normality_lognormality_and_dual_qq_ui_round_trip() {
     driver.click_widget_id("analyze.entry.stats.normality").unwrap();
     driver.click_widget_id("modal.ok").unwrap();
     driver.run_settled();
+    assert!(driver.state().app.canvas_dialogs.edit_params.pending_create);
+    assert!(driver.state().app.document().result_sheets.is_empty());
+    driver.click_widget_id("modal.ok").unwrap();
+    driver.run_settled();
 
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
     let rs_id = {

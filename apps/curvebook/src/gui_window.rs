@@ -3697,6 +3697,10 @@ mod tests {
         let _ = h.step(Vec::new());
         h.send_ok(json!({"id":"run","method":"ui.pointer_gesture","params":{"action":"click","widget_id":"modal.ok"}}), "run")?;
         let _ = h.step(Vec::new());
+        assert!(matches!(h.app.runtime().window(h.win_id)?.app().canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
+        assert!(h.app.runtime().window(h.win_id)?.app().canvas_dialogs.edit_params.pending_create);
+        h.send_ok(json!({"id":"commit","method":"ui.pointer_gesture","params":{"action":"click","widget_id":"modal.ok"}}), "commit")?;
+        let _ = h.step(Vec::new());
         let active_rs = h.app.runtime().window(h.win_id)?.app().document().active_sheet_id.clone().ok_or("expected ResultSheet")?;
         assert!(h.app.runtime().window(h.win_id)?.app().document().result_sheet(&active_rs).is_some());
 
@@ -3974,9 +3978,11 @@ mod tests {
             .map(|c| c.value.clone());
         assert_eq!(cell_val, Some(CellValue::Number(123.0)));
 
-        // 2. `stats.two_group`: two-Enter textbox commit.
-        let tg_rs_id = h.open_edit_modal("ds-col-w5", "stats.two_group")?;
+        // 2. `stats.two_group`: two-Enter textbox commit (`R10.44` defers creation until commit).
+        let _pending_tg_id = h.open_edit_modal("ds-col-w5", "stats.two_group")?;
         h.verify_two_enter_textbox_commit("edit.custom_title", "GwTitle", false)?;
+        let tg_rs_id =
+            h.app.runtime().window(h.win_id)?.app().document().result_sheets.last().map(|rs| rs.id.clone()).ok_or("expected ResultSheet")?;
         assert_eq!(
             h.app.runtime().window(h.win_id)?.app().document().result_sheet(&tg_rs_id).and_then(|rs| rs.analysis.custom_title.as_deref()),
             Some("GwTitle")

@@ -58,6 +58,9 @@ fn r19_2_levene_analyze_picker_and_parameter_modal_human_path() {
     driver.click_widget_id("analyze.entry.stats.levene").unwrap();
     driver.click_widget_id("modal.ok").unwrap();
     driver.run_settled();
+    assert!(driver.state().app.canvas_dialogs.edit_params.pending_create);
+    driver.click_widget_id("modal.ok").unwrap();
+    driver.run_settled();
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
 
     let res_id = driver.state().app.document().active_sheet_id.clone().expect("created result sheet is active");
