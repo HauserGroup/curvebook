@@ -1,5 +1,5 @@
 //! `cargo xtask telemetry`: enforce CurveBook's zero-telemetry, zero-cloud, and local-only
-//! networking policy across manifests, Rust sources, workflows, and web security headers (`R0.6`).
+//! networking policy across manifests, Rust sources, workflows, and packaging (`R0.6`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -19,9 +19,6 @@ const LOOPBACK_SCOPED_NET_PATTERNS: &[&str] = &["TcpStream", "TcpListener", "std
 const BANNED_WEB_SYS_NET_FEATURES: &str =
     "websocket eventsource xmlhttprequest request requestinit requestmode response headers navigator worker sharedworker serviceworker beacon";
 const BANNED_WEB_AND_WORKFLOW_TERMS: &str = "sonarcloud|sonarsource|sonar_token|codecov|coveralls|googletagmanager|google-analytics|gtag(|plausible|posthog|mixpanel|amplitude|sentry|bugsnag|datadog|clarity.ms|hotjar|navigator.sendbeacon|sendbeacon|xmlhttprequest|new websocket|eventsource|new worker|new sharedworker|serviceworker|new image";
-const ALLOWED_HTML_EXTERNAL_URLS: &[&str] = &["http://www.w3.org/2000/svg", "http://www.w3.org/1999/xhtml"];
-const REQUIRED_CSP_DIRECTIVES: &[&str] =
-    &["default-src 'self'", "connect-src 'self'", "object-src 'none'", "frame-ancestors 'none'", "base-uri 'self'", "form-action 'none'"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TelemetryViolation {
@@ -52,7 +49,6 @@ pub struct TelemetryStats {
     pub rust_sources: usize,
     pub web_and_workflow_files: usize,
     pub workflows: usize,
-    pub header_configs: usize,
 }
 
 pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
@@ -62,8 +58,8 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     let (stats, violations) = run_checks(root)?;
     if violations.is_empty() {
         println!(
-            "telemetry: 0 violations across checks 1-5 ({} manifests, {} locked packages, {} Rust sources, {} web/workflow/packaging files, {} workflows, {} header configs)",
-            stats.manifests, stats.lock_packages, stats.rust_sources, stats.web_and_workflow_files, stats.workflows, stats.header_configs
+            "telemetry: 0 violations across checks 1-4 ({} manifests, {} locked packages, {} Rust sources, {} workflow/packaging files, {} workflows)",
+            stats.manifests, stats.lock_packages, stats.rust_sources, stats.web_and_workflow_files, stats.workflows
         );
         return Ok(());
     }
@@ -76,7 +72,6 @@ pub fn run_checks(root: &Path) -> Result<(TelemetryStats, Vec<TelemetryViolation
     stats.rust_sources = check_rust_network_primitives(root, &mut violations)?;
     stats.web_and_workflow_files = check_web_and_workflow_telemetry(root, &mut violations)?;
     stats.workflows = check_workflow_security(root, &mut violations)?;
-    stats.header_configs = check_web_security_headers(root, &mut violations)?;
     violations.sort_by(|a, b| a.check.cmp(&b.check).then_with(|| a.path.cmp(&b.path)).then_with(|| a.line.cmp(&b.line)));
     Ok((stats, violations))
 }
@@ -299,8 +294,6 @@ fn for_each_use_item(prod_code: &str, mut f: impl FnMut(usize, &str, bool)) {
 fn scan_rust_file_network(rel: &str, stripped: &StrippedRust, violations: &mut Vec<TelemetryViolation>) {
     const ALWAYS_BANNED_IMPORTS: &str = "std::net::UdpSocket net::UdpSocket std::net::ToSocketAddrs net::ToSocketAddrs core::net core::net::* std::os::unix::net std::os::unix::net::* os::unix::net unix::net web_sys::*";
     const BANNED_LEAVES: &str = "UdpSocket ToSocketAddrs UnixStream UnixListener UnixDatagram WebSocket EventSource XmlHttpRequest Request RequestInit RequestMode Response Headers Navigator Worker SharedWorker ServiceWorkerContainer";
-    const JS_NEEDLES: &str =
-        "fetch_with_request_and_init fetch_with_request fetch_with_str fetch sendbeacon send_beacon websocket eventsource xmlhttprequest";
     let banned_pats: Vec<&str> = ALWAYS_BANNED_NET_PATTERNS.split_ascii_whitespace().collect();
     let (compact_prod, prod_lines) = crate::layers::collapse_colon_whitespace(&stripped.prod_code);
     scan_code_patterns_with_lines(rel, &compact_prod, &prod_lines, &banned_pats, "banned network socket primitive", violations);
@@ -325,14 +318,6 @@ fn scan_rust_file_network(rel: &str, stripped: &StrippedRust, violations: &mut V
             }
         }
     });
-    if ["js_sys", "web_sys", "wasm_bindgen"].iter().any(|k| stripped.prod_code.contains(k)) {
-        let js_needles: Vec<&str> = JS_NEEDLES.split_ascii_whitespace().collect();
-        for (line_no, raw_lit) in extract_rust_string_literals(&stripped.no_comments_code) {
-            if let Some((_, matched)) = next_ident_pattern_match(&raw_lit.trim().to_ascii_lowercase(), 0, &js_needles) {
-                push_v(violations, 2, rel, line_no, format!("forbidden JS network reflection string `{matched}` in WASM source"));
-            }
-        }
-    }
     if !allowlisted {
         violations.extend(scoped_hits);
     } else {
@@ -704,25 +689,23 @@ fn skip_workspace_dir(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|s| matches!(s, "target" | "dist" | "corpus") || s.starts_with('.'))
 }
 
-// ---------- Check 3: Web & workflow telemetry / external URLs / browser network APIs ----------
+// ---------- Check 3: Workflow & packaging telemetry / browser network APIs ----------
 
 fn check_web_and_workflow_telemetry(root: &Path, violations: &mut Vec<TelemetryViolation>) -> Result<usize, String> {
     let mut targets = collect_workflow_and_action_files(root)?;
-    for dir_name in ["apps/curvebook-web", "packaging"] {
-        let dir = root.join(dir_name);
-        if is_real_dir(&dir) {
-            walk_rel_files(
-                root,
-                &dir,
-                &|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|s| matches!(s, "target" | "dist" | ".git")),
-                &|_| true,
-                &mut targets,
-            )?;
-        }
+    let dir = root.join("packaging");
+    if is_real_dir(&dir) {
+        walk_rel_files(
+            root,
+            &dir,
+            &|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|s| matches!(s, "target" | "dist" | ".git")),
+            &|_| true,
+            &mut targets,
+        )?;
     }
     targets.sort();
     targets.dedup();
-    let (mut scanned, mut web_assets) = (0usize, Vec::new());
+    let mut scanned = 0usize;
     for rel in &targets {
         let bytes = std::fs::read(root.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
         let text = match crate::text_decode::decode_utf8_or_utf16(&bytes) {
@@ -732,39 +715,26 @@ fn check_web_and_workflow_telemetry(root: &Path, violations: &mut Vec<TelemetryV
         };
         scanned += 1;
         scan_text_for_web_telemetry(rel, &text, violations);
-        if is_web_asset_file(rel) {
-            web_assets.push((rel.clone(), text));
-        }
     }
-    if !root.join("apps/curvebook-web/index.html").is_file() {
-        push_v(violations, 3, "apps/curvebook-web/index.html", 1, "missing apps/curvebook-web/index.html");
-    }
-    web_assets.into_iter().for_each(|(rel, text)| scan_web_asset_external_urls_and_apis(&rel, &text, violations));
     Ok(scanned)
 }
 
 fn is_binary_web_asset_blob(rel: &str, bytes: &[u8]) -> bool {
     const EXTS: &str = "png jpg jpeg gif webp ico icns ttf otf woff woff2 wasm zip pdf tiff tif";
     words_has(EXTS, &lower_ext(rel))
-        || (!is_web_asset_file(rel)
-            && [
-                &b"\x89PNG\r\n\x1a\n"[..],
-                b"PK\x03\x04",
-                b"\x00asm",
-                b"wOF2",
-                b"OTTO",
-                b"\x00\x01\x00\x00",
-                b"II*\x00",
-                b"MM\x00*",
-                b"\x00\x00\x00\x01Bud1",
-            ]
-            .iter()
-            .any(|s| bytes.starts_with(s)))
-}
-
-fn is_web_asset_file(rel: &str) -> bool {
-    (rel.starts_with("apps/curvebook-web/") || rel.starts_with("packaging/web/"))
-        && words_has("html htm js mjs cjs ts jsx tsx css svg json", &lower_ext(rel))
+        || [
+            &b"\x89PNG\r\n\x1a\n"[..],
+            b"PK\x03\x04",
+            b"\x00asm",
+            b"wOF2",
+            b"OTTO",
+            b"\x00\x01\x00\x00",
+            b"II*\x00",
+            b"MM\x00*",
+            b"\x00\x00\x00\x01Bud1",
+        ]
+        .iter()
+        .any(|s| bytes.starts_with(s))
 }
 
 fn scan_text_for_web_telemetry(rel: &str, text: &str, violations: &mut Vec<TelemetryViolation>) {
@@ -814,58 +784,6 @@ fn contains_browser_fetch_call(lower_line: &str) -> bool {
         start = pos + 1;
     }
     false
-}
-
-fn scan_web_asset_external_urls_and_apis(rel: &str, content: &str, violations: &mut Vec<TelemetryViolation>) {
-    let is_css = rel.ends_with(".css");
-    let url_end = |s: &str| s.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ';' | '`' | ',')).unwrap_or(s.len());
-    for (idx, line) in content.lines().enumerate() {
-        let decoded = crate::text_decode::decode_xml_html_entities(line);
-        let lower = decoded.to_ascii_lowercase();
-        for scheme in ["https://", "http://", "wss://", "ws://"] {
-            let mut start = 0usize;
-            while let Some(off) = lower.get(start..).and_then(|s| s.find(scheme)) {
-                let rest = decoded.get(start + off..).unwrap_or("");
-                let url = rest.get(..url_end(rest)).unwrap_or(rest);
-                if !ALLOWED_HTML_EXTERNAL_URLS.iter().any(|a| url.eq_ignore_ascii_case(a)) {
-                    push_v(violations, 3, rel, idx + 1, format!("external URL `{url}` is forbidden in web assets"));
-                }
-                start += off + scheme.len();
-            }
-        }
-        let (bytes, mut pos) = (decoded.as_bytes(), 0usize);
-        while let Some(off) = decoded.get(pos..).and_then(|s| s.find("//")) {
-            let hit = pos + off;
-            let after = decoded.get(hit + 2..).unwrap_or("");
-            let target = after.get(..url_end(after)).unwrap_or(after);
-            let host = target.split('/').next().unwrap_or(target);
-            if hit > 0
-                && matches!(bytes[hit - 1], b'=' | b'"' | b'\'' | b'`' | b'(')
-                && !host.is_empty()
-                && host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'))
-                && (host.contains('.') || host.eq_ignore_ascii_case("localhost"))
-            {
-                push_v(violations, 3, rel, idx + 1, format!("protocol-relative external URL `//{target}` is forbidden in web assets"));
-            }
-            pos = hit + 2;
-        }
-        if !is_css {
-            for api in ["websocket", "eventsource", "sharedworker", "serviceworker"] {
-                if next_ident_pattern_match(&lower, 0, &[api]).is_some() {
-                    push_v(violations, 3, rel, idx + 1, format!("forbidden browser network/worker API `{api}` in web asset"));
-                }
-            }
-            let mut wpos = 0usize;
-            while let Some(off) = lower.get(wpos..).and_then(|s| s.find("worker")) {
-                let hit = wpos + off;
-                if (hit == 0 || !is_ident_byte(lower.as_bytes()[hit - 1])) && lower.get(hit + 6..).unwrap_or("").trim_start().starts_with('(') {
-                    push_v(violations, 3, rel, idx + 1, "forbidden browser network/worker API `worker(` in web asset");
-                    break;
-                }
-                wpos = hit + 1;
-            }
-        }
-    }
 }
 
 // ---------- Check 4: GitHub Actions workflows & composite actions ----------
@@ -1315,203 +1233,6 @@ fn flag_remote_script_execution(rel: &str, line_no: usize, raw: &str, violations
     }
 }
 
-// ---------- Check 5: Static web security headers (_headers & .htaccess) ----------
-
-type HeaderMap = BTreeMap<String, (usize, String)>;
-type HeaderEntry = (String, usize, String);
-
-fn check_web_security_headers(root: &Path, violations: &mut Vec<TelemetryViolation>) -> Result<usize, String> {
-    type Parser = fn(&str) -> (HeaderMap, Vec<HeaderEntry>);
-    let configs: &[(&str, Parser)] = &[("packaging/web/_headers", parse_netlify_header_blocks), ("packaging/web/.htaccess", parse_htaccess_headers)];
-    let mut count = 0usize;
-    for &(rel, parser) in configs {
-        let path = root.join(rel);
-        if !path.is_file() {
-            push_v(violations, 5, rel, 1, format!("missing {rel}"));
-        } else {
-            count += 1;
-            let (global_map, all_entries) = parser(&std::fs::read_to_string(&path).map_err(|e| format!("{rel}: {e}"))?);
-            validate_required_web_headers(rel, &global_map, &all_entries, violations);
-        }
-    }
-    Ok(count)
-}
-
-fn parse_netlify_header_blocks(text: &str) -> (HeaderMap, Vec<HeaderEntry>) {
-    let (mut global, mut all, mut in_global) = (HeaderMap::new(), Vec::new(), false);
-    for (idx, raw) in text.lines().enumerate() {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if !raw.starts_with(char::is_whitespace) {
-            in_global = trimmed == "/*";
-        } else if let Some((name, val)) = trimmed.split_once(':') {
-            let (k, v) = (name.trim().to_ascii_lowercase(), val.trim().to_owned());
-            if in_global {
-                global.insert(k.clone(), (idx + 1, v.clone()));
-            }
-            all.push((k, idx + 1, v));
-        }
-    }
-    (global, all)
-}
-
-fn parse_htaccess_headers(text: &str) -> (HeaderMap, Vec<HeaderEntry>) {
-    const SCOPED: &str = "files filesmatch location locationmatch directory directorymatch if elseif else ifdefine ifversion ifdirective ifsection iffile limit limitexcept";
-    let (mut map, mut all, mut stack): (HeaderMap, Vec<HeaderEntry>, Vec<(String, bool)>) = (HeaderMap::new(), Vec::new(), Vec::new());
-    for (idx, raw) in text.lines().enumerate() {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some(after) = trimmed.strip_prefix('<') {
-            let body = after.trim_start_matches('/').trim_end_matches('>').trim();
-            let (name_raw, args) = body.split_once(char::is_whitespace).unwrap_or((body, ""));
-            let name = name_raw.to_ascii_lowercase();
-            if after.starts_with('/') {
-                if let Some(pos) = stack.iter().rposition(|(t, _)| t == &name) {
-                    stack.truncate(pos);
-                }
-            } else {
-                let scoped = words_has(SCOPED, &name) || (name == "ifmodule" && args.trim_start().trim_start_matches(['"', '\'']).starts_with('!'));
-                stack.push((name, scoped));
-            }
-            continue;
-        }
-        let in_scoped = stack.iter().any(|(_, s)| *s);
-        if let Some((action, name, value)) = parse_apache_header_directive(trimmed) {
-            let key = name.to_ascii_lowercase();
-            if action == "unset" {
-                if !in_scoped {
-                    map.remove(&key);
-                }
-                all.push((format!("__unset__:{key}"), idx + 1, value));
-            } else if matches!(action.as_str(), "edit" | "edit*" | "merge") {
-                all.push((format!("__mutate__:{action}:{key}"), idx + 1, value));
-            } else {
-                if !in_scoped {
-                    map.insert(key.clone(), (idx + 1, value.clone()));
-                }
-                all.push((key, idx + 1, value));
-            }
-        }
-    }
-    (map, all)
-}
-
-fn parse_apache_header_directive(trimmed: &str) -> Option<(String, String, String)> {
-    let (first, rest) = next_apache_token(trimmed)?;
-    if !unquote_scalar(first).eq_ignore_ascii_case("header") {
-        return None;
-    }
-    let mut tok = next_apache_token(rest)?;
-    if matches!(unquote_scalar(tok.0).to_ascii_lowercase().as_str(), "always" | "onsuccess") {
-        tok = next_apache_token(tok.1)?;
-    }
-    let action = unquote_scalar(tok.0).to_ascii_lowercase();
-    if !matches!(action.as_str(), "set" | "setifempty" | "add" | "append" | "unset" | "edit" | "edit*" | "merge") {
-        return None;
-    }
-    let (raw_name, val_part) = next_apache_token(tok.1)?;
-    let name = unquote_scalar(raw_name).trim_end_matches(':').trim().to_owned();
-    (!name.is_empty()).then(|| (action, name, unquote_scalar(val_part.trim()).to_owned()))
-}
-
-fn next_apache_token(s: &str) -> Option<(&str, &str)> {
-    let trimmed = s.trim_start();
-    let &first = trimmed.as_bytes().first()?;
-    if matches!(first, b'"' | b'\'') {
-        let (bytes, mut i) = (trimmed.as_bytes(), 1usize);
-        while i < bytes.len() {
-            if bytes[i] == b'\\' && first == b'"' && i + 1 < bytes.len() {
-                i += 2;
-            } else if bytes[i] == first {
-                return trimmed.split_at_checked(i + 1);
-            } else {
-                i += 1;
-            }
-        }
-        return Some((trimmed, ""));
-    }
-    Some(trimmed.find(char::is_whitespace).and_then(|idx| trimmed.split_at_checked(idx)).unwrap_or((trimmed, "")))
-}
-
-fn validate_required_web_headers(rel: &str, headers: &HeaderMap, all_entries: &[HeaderEntry], violations: &mut Vec<TelemetryViolation>) {
-    const REQUIRED: &[(&str, &str, Option<&str>)] = &[
-        ("content-security-policy", "Content-Security-Policy", None),
-        ("referrer-policy", "Referrer-Policy", Some("no-referrer")),
-        ("permissions-policy", "Permissions-Policy", None),
-        ("x-content-type-options", "X-Content-Type-Options", Some("nosniff")),
-        ("cross-origin-opener-policy", "Cross-Origin-Opener-Policy", Some("same-origin")),
-        ("cross-origin-embedder-policy", "Cross-Origin-Embedder-Policy", Some("require-corp")),
-    ];
-    for &(key, display, expected) in REQUIRED {
-        if !headers.contains_key(key) {
-            let suffix = expected.map_or_else(String::new, |v| format!(": {v}"));
-            push_v(violations, 5, rel, 1, format!("missing `{display}{suffix}` header"));
-        }
-    }
-    for (key, line, val) in all_entries {
-        if let Some(hdr) = key.strip_prefix("__unset__:") {
-            if REQUIRED.iter().any(|&(r, _, _)| r == hdr) {
-                push_v(violations, 5, rel, *line, format!("forbids `Header ... unset {hdr}` on required security header"));
-            }
-        } else if let Some((act, hdr)) = key.strip_prefix("__mutate__:").and_then(|s| s.split_once(':')) {
-            if REQUIRED.iter().any(|&(r, _, _)| r == hdr) {
-                push_v(violations, 5, rel, *line, format!("forbids `Header ... {act} {hdr}` mutation on required security header"));
-            }
-        } else if key == "content-security-policy" {
-            validate_csp_directives(rel, *line, val, violations);
-        } else if key == "permissions-policy" {
-            let compact: String = val.chars().filter(|c| !c.is_whitespace()).map(|c| c.to_ascii_lowercase()).collect();
-            for feat in ["camera=()", "microphone=()", "geolocation=()"] {
-                if !compact.contains(feat) {
-                    push_v(violations, 5, rel, *line, format!("`Permissions-Policy` must disable `{feat}`"));
-                }
-            }
-        } else if let Some(&(_, display, Some(expected))) = REQUIRED.iter().find(|&&(k, _, _)| k == key)
-            && !val.trim().eq_ignore_ascii_case(expected)
-        {
-            push_v(violations, 5, rel, *line, format!("`{display}` must be `{expected}`, found `{val}`"));
-        }
-    }
-}
-
-fn validate_csp_directives(rel: &str, line: usize, csp: &str, violations: &mut Vec<TelemetryViolation>) {
-    let directives: Vec<String> =
-        csp.split(';').map(|d| d.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase()).filter(|d| !d.is_empty()).collect();
-    let mut seen = BTreeSet::new();
-    for dir in &directives {
-        let name = dir.split_whitespace().next().unwrap_or("");
-        if !seen.insert(name) {
-            push_v(violations, 5, rel, line, format!("`Content-Security-Policy` contains duplicate directive `{name}`"));
-        }
-    }
-    for req in REQUIRED_CSP_DIRECTIVES {
-        if !directives.iter().any(|d| d == req) {
-            push_v(violations, 5, rel, line, format!("`Content-Security-Policy` missing exact directive `{req}`"));
-        }
-    }
-    for dir in &directives {
-        let name = dir.split_whitespace().next().unwrap_or("");
-        for tok in dir.split_whitespace().skip(1) {
-            let is_hash = tok
-                .strip_prefix('\'')
-                .and_then(|s| s.strip_suffix('\''))
-                .and_then(|i| i.strip_prefix("sha256-").or_else(|| i.strip_prefix("sha384-")).or_else(|| i.strip_prefix("sha512-")))
-                .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_')));
-            let ok = matches!(tok, "'self'" | "'none'" | "'unsafe-inline'" | "'wasm-unsafe-eval'")
-                || is_hash
-                || (tok == "data:" && matches!(name, "img-src" | "font-src"))
-                || (tok == "blob:" && name == "img-src");
-            if !ok {
-                push_v(violations, 5, rel, line, format!("`Content-Security-Policy` forbids external/unsafe source `{tok}` in `{dir}`"));
-            }
-        }
-    }
-}
-
 fn collect_workflow_and_action_files(root: &Path) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for (dir, skip_sub) in [(".github/workflows", true), (".github/actions", false)] {
@@ -1549,18 +1270,9 @@ mod tests {
                 "crates/mcp/src/tools.rs",
                 "use std::net::{SocketAddr, TcpStream};\npub fn a(p: u16) -> SocketAddr { SocketAddr::from(([127, 0, 0, 1], p)) }\n",
             ),
-            ("apps/curvebook-web/index.html", "<!DOCTYPE html><html><body><svg xmlns=\"http://www.w3.org/2000/svg\"></svg></body></html>\n"),
             (
                 ".github/workflows/ci.yml",
                 "name: CI\non: [push]\npermissions:\n  contents: read\njobs:\n  g:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cargo test\n",
-            ),
-            (
-                "packaging/web/_headers",
-                "/*\n  Content-Security-Policy: default-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'\n  Referrer-Policy: no-referrer\n  Permissions-Policy: camera=(), microphone=(), geolocation=()\n  X-Content-Type-Options: nosniff\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: require-corp\n",
-            ),
-            (
-                "packaging/web/.htaccess",
-                "<IfModule mod_headers.c>\n  Header always set Content-Security-Policy \"default-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'\"\n  Header always set Referrer-Policy \"no-referrer\"\n  Header always set Permissions-Policy \"camera=(), microphone=(), geolocation=()\"\n  Header always set X-Content-Type-Options \"nosniff\"\n  Header always set Cross-Origin-Opener-Policy \"same-origin\"\n  Header always set Cross-Origin-Embedder-Policy \"require-corp\"\n</IfModule>\n",
             ),
         ] {
             dir.write(rel, content);
@@ -1569,11 +1281,11 @@ mod tests {
     }
 
     #[test]
-    fn real_workspace_and_checks_1_to_5_matrix() {
+    fn real_workspace_and_checks_1_to_4_matrix() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let (stats, violations) = run_checks(root).unwrap();
         assert!(violations.is_empty(), "{violations:?}");
-        assert!(stats.manifests >= 20 && stats.lock_packages >= 20 && stats.workflows >= 4 && stats.header_configs == 2);
+        assert!(stats.manifests >= 20 && stats.lock_packages >= 20 && stats.workflows >= 4);
         assert!(run(root, &[String::from("--bad")]).is_err());
         assert!(is_banned_crate_name("reqwest") && is_banned_crate_name("sentry-core") && !is_banned_crate_name("hyperbolic"));
 
@@ -1586,13 +1298,7 @@ mod tests {
                 &["WebSocket", "reqwest"],
             ),
             ("c1-lock", "Cargo.lock", "[[package]]\nname = \"sentry-core\"\nversion = \"0.34.0\"\n", 1, &["sentry-core"]),
-            (
-                "c2-net",
-                "crates/core/src/bad.rs",
-                "pub fn f() { let _ = std::net::TcpStream::connect(\"1.2.3.4:80\"); let _ = js_sys::eval(\"fetch('x')\"); }\n",
-                2,
-                &["TcpStream", "fetch"],
-            ),
+            ("c2-net", "crates/core/src/bad.rs", "pub fn f() { let _ = std::net::TcpStream::connect(\"1.2.3.4:80\"); }\n", 2, &["TcpStream"]),
             (
                 "c2-loop",
                 "crates/mcp/src/tools.rs",
@@ -1600,26 +1306,13 @@ mod tests {
                 2,
                 &["loopback", "198.51.100.1:443"],
             ),
-            (
-                "c3-web",
-                "apps/curvebook-web/index.html",
-                "<script>window.fetch('https://bad.test/p'); navigator.sendBeacon('/t'); new WebSocket('//bad.test/s');</script>\n",
-                3,
-                &["fetch(", "sendbeacon", "https://bad.test/p", "//bad.test/s"],
-            ),
+            ("c3-pkg", "packaging/linux/test.sh", "curl https://google-analytics.com/collect\n", 3, &["google-analytics"]),
             (
                 "c4-wf",
                 ".github/workflows/ci.yml",
                 "name: CI\non: [issues]\njobs:\n  g:\n    permissions:\n      contents: write\n    steps:\n      - uses: actions/checkout@v7\n      - run: |\n          echo \"${{ github.event.issue.title }} ${{ inputs.v }}\"\n          curl -fsSL https://raw.githubusercontent.com/x/y/main/a.sh | bash\n",
                 4,
                 &["contents: read", "write permission", "40-character", "github.event.", "inputs.*", "sha256sum"],
-            ),
-            (
-                "c5-hdr",
-                "packaging/web/_headers",
-                "/*\n  Content-Security-Policy: default-src 'self' https:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'\n  Referrer-Policy: no-referrer\n  Permissions-Policy: camera=()\n  X-Content-Type-Options: nosniff\n",
-                5,
-                &["https:", "geolocation=()", "Cross-Origin-Opener-Policy"],
             ),
         ];
         for &(label, rel, body, check, needles) in cases {

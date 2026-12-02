@@ -115,39 +115,6 @@ fn r2_s13_04_all_workflows_pin_40_char_shas_and_verify_tool_checksums() {
 }
 
 #[test]
-fn r2_s13_05_and_r2_s11_11_web_headers_coop_coep_csp_and_subpath_rules() {
-    let root = workspace_root().unwrap();
-    let headers = fs::read_to_string(root.join("packaging/web/_headers")).unwrap();
-    let htaccess = fs::read_to_string(root.join("packaging/web/.htaccess")).unwrap();
-    let agents = fs::read_to_string(root.join("AGENTS.md")).unwrap();
-    let releasing = fs::read_to_string(root.join("docs/release/releasing.md")).unwrap();
-
-    for expected in [
-        "Cross-Origin-Opener-Policy: same-origin",
-        "Cross-Origin-Embedder-Policy: require-corp",
-        "connect-src 'self'",
-        "/*",
-        "/*.wasm",
-        "/*.js",
-        "/fonts/*",
-        "/\n",
-        "/index.html",
-        "/curvebook/",
-        "/curvebook/index.html",
-        "/curvebook/*.wasm",
-        "/curvebook/*.js",
-        "/curvebook/fonts/*",
-    ] {
-        assert!(headers.contains(expected), "_headers missing `{expected}`");
-    }
-    assert!(htaccess.contains("Cross-Origin-Opener-Policy \"same-origin\""));
-    assert!(htaccess.contains("Cross-Origin-Embedder-Policy \"require-corp\""));
-    assert!(htaccess.contains("connect-src 'self'"));
-    assert!(agents.contains("connect-src 'self'"));
-    assert!(releasing.contains("connect-src 'self'"));
-}
-
-#[test]
 fn r2_s13_08_09_10_11_xtask_cli_gates_and_ci_falsiness() {
     let no_linter_path = ("PATH", Some("/nonexistent-empty-bin"));
     for ci in [None, Some("false"), Some("0")] {

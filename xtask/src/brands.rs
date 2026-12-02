@@ -67,9 +67,6 @@ pub struct DistScanStats {
 pub fn run(root: &Path) -> Result<(), String> {
     let files = crate::repo_files(root)?;
     let mut hits = scan_repo_checked(root, &files)?;
-    if root.join("packaging/web").exists() {
-        hits.extend(scan_dist_artefacts(&root.join("packaging/web"))?);
-    }
     let dist_stats = root.join("dist").exists().then(|| scan_dist_artefacts_with_stats(&root.join("dist"))).transpose()?.map(|(s, dh)| {
         hits.extend(dh);
         s
@@ -1315,7 +1312,7 @@ fn is_format_test_container_literal(path: &str, text: &str) -> bool {
     const WORDS: &str = "zip|pzfx|bytes|open |open:|write |save |to prism|finish |import |export |expected |prism json|prism:|batch schema missing";
     let is_test = path.starts_with("tests/") || path.contains("/tests/");
     ((text.contains("import_prism_bytes") || text.contains("export_prism_bytes")) && (path.starts_with("crates/format/") || is_test))
-        || ((is_test || path == "apps/curvebook-web/src/lib.rs" || is_prism_format_module_path(path))
+        || ((is_test || is_prism_format_module_path(path))
             && !text.contains("Prism")
             && text.contains("prism")
             && text.chars().all(|b| b.is_ascii_alphanumeric() || matches!(b, '_' | '-' | '.' | '/' | ' ' | ':' | '{' | '}' | '`' | '?'))

@@ -6,8 +6,8 @@ use std::time::Instant;
 #[cfg(feature = "docs-site")]
 use crate::docs_site;
 use crate::{
-    assets, brands, citations, cleanroom, cmd_i18n_report, cmd_layers, cmd_test, cmd_wasm, commands, design_tokens, has_cargo_nextest, licenses,
-    pending, run_cargo, run_cargo_strs, schemas, screenshots, secrets, status, telemetry, ui_commands, version, web_fonts, workflows,
+    assets, brands, citations, cleanroom, cmd_i18n_report, cmd_layers, cmd_test, commands, design_tokens, has_cargo_nextest, licenses, pending,
+    run_cargo, run_cargo_strs, schemas, screenshots, secrets, status, telemetry, ui_commands, version, workflows,
 };
 
 // Keep genuine benchmark, throughput, and anti-DoS wall-clock suites off the parallel correctness
@@ -21,8 +21,8 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     match args {
         [] => run_all(root),
         [stage, rest @ ..] if stage == "quick" => crate::ci_quick::run(root, rest),
-        [stage] if matches!(stage.as_str(), "build" | "wasm") || HOSTED_STAGES.contains(&stage.as_str()) => run_stage(root, stage),
-        _ => Err(format!("usage: cargo xtask ci [quick [--direct|--transitive] [--base <git-ref>]|build|{}|wasm]", HOSTED_STAGES.join("|"))),
+        [stage] if stage == "build" || HOSTED_STAGES.contains(&stage.as_str()) => run_stage(root, stage),
+        _ => Err(format!("usage: cargo xtask ci [quick [--direct|--transitive] [--base <git-ref>]|build|{}]", HOSTED_STAGES.join("|"))),
     }
 }
 
@@ -59,7 +59,6 @@ fn run_stage(root: &Path, stage: &str) -> Result<(), String> {
             rustdoc(root)?;
         }
         "features" => feature_checks(root)?,
-        "wasm" => cmd_wasm(root)?,
         _ => return Err(format!("unknown CI stage `{stage}`")),
     }
     println!("ci: {stage} passed in {:.2}s", start.elapsed().as_secs_f64());
@@ -230,9 +229,6 @@ pub(crate) fn policy(root: &Path, include_i18n: bool) -> Result<(), String> {
     telemetry::run(root, &[])?;
     workflows::run(root, &[])?;
     screenshots::run(root, &[String::from("--check")])?;
-    // Formerly reached through `r10-gate` inside the monolithic `cmd_ci`; the R10 test
-    // binaries themselves now run in the serial `performance` stage.
-    web_fonts::check_web_bundle_readiness(root)?;
     citations::run(root, &[])?;
     version::check_citation_cff(root)?;
     pending::run_count(root)?;
@@ -279,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn workflow_runs_every_hosted_stage_and_keeps_wasm_manual() {
+    fn workflow_runs_every_hosted_stage() {
         let workflow = include_str!("../../.github/workflows/ci.yml");
         let setup = include_str!("../../.github/actions/ci-setup/action.yml");
         let expected = format!("stage: [{}]", HOSTED_STAGES.join(", "));
@@ -287,6 +283,7 @@ mod tests {
         assert!(!HOSTED_STAGES.contains(&"wasm"));
         assert!(!workflow.contains("./packaging/web/package.sh"));
         assert!(!setup.contains("wasm32-unknown-unknown"));
+        assert!(run(Path::new("."), &[String::from("wasm")]).is_err());
         assert!(run(Path::new("."), &[String::from("nonexistent")]).is_err());
     }
 

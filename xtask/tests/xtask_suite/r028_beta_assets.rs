@@ -1,6 +1,6 @@
 //! Regression gate for `R0.28` (Beta release asset streamlining & Windows `x86` drop),
 //! `R0.26` (`release-scan` CI wiring), `R8.10` (fail-closed macOS signing/notarization),
-//! `R8.11` bullet 3 (Windows `schedule` secret guard), `R11.1` bullet 3 (CI web bundle gate),
+//! `R8.11` bullet 3 (Windows `schedule` secret guard),
 //! and `R14.2` Part A (release CycloneDX SBOM generation, scanning, and attestation).
 
 use std::fs;
@@ -44,7 +44,6 @@ fn r028_expect_beta_set_rejects_missing_extra_and_invalid_cli_flags() -> Result<
         run_case("missing", &subset, &["missing expected file(s)", omit])?;
     }
     for dropped in [
-        format!("curvebook-web-{ver}.zip"),
         format!("curvebook-cli-{ver}-macos-universal.zip"),
         format!("curvebook-{ver}-windows-x86.msi"),
         format!("curvebook-{ver}-windows-x64-portable.zip"),
@@ -122,16 +121,7 @@ fn r028_packaging_file_presence_and_scripts_enforced() {
 fn r028_r026_r810_r811_release_workflow_gates_enforced() {
     let root = workspace_root().unwrap();
     let release_yml = fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
-    for forbidden in [
-        "i686-pc-windows-msvc",
-        "nfpm",
-        "flatpak",
-        "zsync",
-        "portable",
-        "name: release-web",
-        "No APPLE_CERTIFICATE configured; using ad-hoc signing.",
-        "./packaging/web/package.sh",
-    ] {
+    for forbidden in ["i686-pc-windows-msvc", "nfpm", "flatpak", "zsync", "portable", "No APPLE_CERTIFICATE configured; using ad-hoc signing."] {
         assert!(!release_yml.contains(forbidden), "release.yml still mentions `{forbidden}`");
     }
     for secret in [

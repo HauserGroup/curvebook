@@ -46,12 +46,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 weezl = { version = "0.2", default-features = false, features = ["std"] }
 
-# native GPU desktop windowing (without default_fonts to keep only permissive licenses) & wasm bridge
+# native GPU desktop windowing (without default_fonts to keep only permissive licenses)
 eframe = { version = "0.37", default-features = false }
 egui = { version = "0.37", default-features = false }
 egui_kittest = { version = "0.37", default-features = false }
 fontdb = { version = "0.24", default-features = false }
-js-sys = "0.3"
 muda = { version = "0.22.0", default-features = false }
 png = "0.18"
 pulldown-cmark = { version = "0.13", default-features = false }
@@ -59,8 +58,6 @@ read-fonts = "0.47"
 rfd = "0.18"
 skrifa = "0.50"
 unicode-normalization = "0.1"
-wasm-bindgen = "=0.2.130"
-web-sys = { version = "0.3", default-features = false, features = ["Window"] }
 winresource = "0.1"
 
 [workspace.lints.rust]
@@ -98,10 +95,3 @@ debug = "line-tables-only"
 [profile.release]
 lto = "thin"
 codegen-units = 1
-
-[profile.web-release]
-inherits = "release"
-opt-level = "s"
-lto = "fat"
-strip = "symbols"
-panic = "abort"

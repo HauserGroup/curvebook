@@ -53,7 +53,6 @@ pub const TABLE: &[(&str, Class)] = &[
     ("testkit", Class::Testkit),
     ("curvebook", Class::Exempt),
     ("cli", Class::Exempt),
-    ("web", Class::Exempt),
     ("xtask", Class::Exempt),
 ];
 pub const INTRA_LAYER_ORDER: &[&[&str]] =
@@ -1323,7 +1322,7 @@ mod tests {
 
     #[test]
     fn layering_metadata_patch_hygiene_lint_and_test_binary_rules() {
-        assert_eq!((TABLE.len(), classify("curvebook-platform")), (22, Some(Class::Layer(0))));
+        assert_eq!((TABLE.len(), classify("curvebook-platform")), (21, Some(Class::Layer(0))));
         assert!(ALLOWED_RAW_PROCESS_BASELINE.is_empty() && ALLOWED_UI_IO_BASELINE.is_empty());
         let clean = [
             c("curvebook-math", &[]),
