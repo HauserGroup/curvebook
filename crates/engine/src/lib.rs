@@ -700,11 +700,11 @@ mod structured_error_and_dispatch_tests {
         };
         let active = AtomicBool::new(false);
         let conflict =
-            session.execute_registered_spec(&disabled_spec, json!({}), Caller::Cli, &active).expect_err("disabled spec should emit Conflict");
+            session.execute_synthetic_spec(&disabled_spec, json!({}), Caller::Cli, &active).expect_err("disabled spec should emit Conflict");
         assert_eq!(conflict.code, ErrorCode::Conflict);
 
         let ro_spec = CommandSpec { id: "test.read", enabled: always_ok, ..disabled_spec };
-        let res = session.execute_registered_spec(&ro_spec, json!({}), Caller::Control, &active).expect("read-only spec executes cleanly");
+        let res = session.execute_synthetic_spec(&ro_spec, json!({}), Caller::Control, &active).expect("read-only spec executes cleanly");
         assert!(!res.mutated);
         assert_eq!(session.undo_depth(), 0);
         assert!(!session.is_dirty());
@@ -712,7 +712,7 @@ mod structured_error_and_dispatch_tests {
         let original_title = session.doc.title.clone();
         let fail_spec = CommandSpec { id: "test.fail", effects: Effects::MUTATES_DOCUMENT, run: mutating_fail, ..ro_spec };
         let rollback_err =
-            session.execute_registered_spec(&fail_spec, json!({}), Caller::Replay, &active).expect_err("failing mutating command must fail");
+            session.execute_synthetic_spec(&fail_spec, json!({}), Caller::Replay, &active).expect_err("failing mutating command must fail");
         assert_eq!(rollback_err.code, ErrorCode::BadInput);
         assert_eq!(session.doc.title, original_title);
         assert!(!session.is_dirty());
@@ -1695,7 +1695,7 @@ impl Session {
     }
 
     #[cfg(test)]
-    fn execute_registered_spec(
+    fn execute_synthetic_spec(
         &mut self,
         spec: &cmd::CommandSpec,
         params: Value,
@@ -1706,13 +1706,7 @@ impl Session {
             return Err(EngineError::with_code(ErrorCode::Conflict, format!("command `{}` is currently disabled", spec.id))
                 .with_details(json!({ "command_id": spec.id })));
         }
-        if cmd::registry().get(spec.id).is_some() {
-            let scope = cmd::params::DeprecationScope::enter();
-            let command = EngineCommand::decode_wire(spec.id, params)?;
-            let decode_warnings = scope.finish_warnings(spec.id);
-            return self.execute_typed_checked_with_hook(spec, command, caller, cancelled, decode_warnings, |_, _| Ok(()));
-        }
-        // Fallback strictly for synthetic test-only CommandSpec fixtures not in cmd::registry().
+        // Strictly for synthetic test-only CommandSpec fixtures not in cmd::registry().
         let before = self.doc.clone();
         let before_path = self.file_path.clone();
         let before_dirty = self.dirty;

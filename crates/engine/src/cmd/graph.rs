@@ -25,17 +25,14 @@ use super::graph_presets::{
     presets as graph_preset_catalog, validate_graph_preset_options,
 };
 use super::helpers::{
-    bad_input, bad_input_ptr, de_some, deserialize_patch, has_analyzable_data_sheet, has_graph_or_layout, has_graph_sheet, next_unique_sheet_id,
-    next_unique_sheet_id_excluding, parse_serde_enum, parse_serde_enum_str, parse_sheet_id, require_graph_sheet, require_graph_sheet_mut,
-    require_result_sheet, sheet_id_exists, validate_point_override_in_bounds,
+    bad_input, bad_input_ptr, de_some, deserialize_patch, next_unique_sheet_id, next_unique_sheet_id_excluding, parse_serde_enum,
+    parse_serde_enum_str, parse_sheet_id, require_graph_sheet, require_graph_sheet_mut, require_result_sheet, sheet_id_exists,
+    validate_point_override_in_bounds,
 };
 use super::image::{CropInsetsPatchParams, ImageBorderParams};
-use super::params::{NonEmptyStrSchema, command_schema, deserialize_strict, parse_params};
-use super::{CommandGroup, CommandSpec, Ctx, Effects, command_specs};
+use super::params::{NonEmptyStrSchema, deserialize_strict};
+use super::{CommandSpec, Ctx};
 use crate::{CommandOutcome, EngineError};
-
-const MUTATE_IDEMPOTENT: Effects = Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT);
-const READ_ONLY_IDEMPOTENT: Effects = Effects::NONE.with(Effects::IDEMPOTENT);
 
 macro_rules! apply_opt {
     ($($src:expr => $dst:expr),+ $(,)?) => {
@@ -72,199 +69,8 @@ fn mutate_graph_sheet<T>(
 /// Return all registered graph configuration and preflight command specifications.
 #[must_use]
 pub fn specs() -> &'static [CommandSpec] {
-    SPECS
+    crate::cmd::command::GRAPH_SPECS
 }
-
-static SPECS: &[CommandSpec] = &command_specs!(
-    CommandGroup::Graph;
-    {
-        id: "graph.create",
-        label: "New Graph",
-        menu_path: "Insert/New Graph",
-        summary: "Create a new graph sheet bound to an input data sheet with optional kind, title, and initialization state.",
-        beginner: "Creates a new graph linked to one of your data tables.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<GraphCreateParams>,
-        enabled: has_analyzable_data_sheet,
-        run: run_graph_create,
-    },
-    {
-        id: "graph.initialize",
-        label: "Initialize Graph",
-        menu_path: "Graph/Initialize",
-        summary: "Initialize an uninitialized graph sheet, applying its graph kind and default series styling.",
-        beginner: "Chooses an initial plot type for a newly created graph sheet.",
-        effects: MUTATE_IDEMPOTENT,
-        input_schema: command_schema::<GraphInitializeParams>,
-        enabled: has_graph_sheet,
-        run: run_graph_initialize,
-    },
-    {
-        id: "graph.setKind",
-        label: "Change Graph Type",
-        menu_path: "Change/Graph Type",
-        summary: "Switch a graph's visualization type (XY, column, grouped, survival, multivariate, diagnostic) with optional style reset.",
-        beginner: "Changes the chart type of an existing graph without recreating the sheet.",
-        effects: MUTATE_IDEMPOTENT,
-        input_schema: command_schema::<GraphSetKindParams>,
-        enabled: has_graph_sheet,
-        run: run_graph_set_kind,
-    },
-    {
-        id: "graph.setSpec",
-        label: "Update Graph Specification",
-        menu_path: "Format/Graph",
-        summary: "Patch a graph's full GraphSpec, palette, frame, legend, title, survival options, or multivariate encoding.",
-        beginner: "Updates visual graph settings such as palette, frame style, legend, or multivariate channels.",
-        effects: MUTATE_IDEMPOTENT,
-        input_schema: command_schema::<GraphSetSpecSchema>,
-        enabled: has_graph_sheet,
-        run: run_graph_set_spec,
-    },
-    {
-        id: "graph.setAxes",
-        label: "Format Axes",
-        menu_path: "Format/Axes",
-        summary: "Configure X, Y, and right-hand Y2 axes including log/probit/logit scales, segmented breaks, thresholds, and frame presets.",
-        beginner: "Adjusts axis limits, log scales, titles, broken-axis gaps, and frame styling.",
-        effects: MUTATE_IDEMPOTENT,
-        input_schema: command_schema::<GraphSetAxesParams>,
-        enabled: has_graph_sheet,
-        run: run_graph_set_axes,
-    },
-    {
-        id: "graph.setAdditionalTicks",
-        label: "Set Additional Axis Ticks",
-        menu_path: "Format/Additional Ticks",
-        summary: "Set custom callout ticks and optional gridlines along the `x`, `y`, or `y2` axis.",
-        beginner: "Places custom reference ticks and gridlines at specific axis coordinates.",
-        effects: MUTATE_IDEMPOTENT,
-        input_schema: command_schema::<GraphSetAdditionalTicksParams>,
-        enabled: has_graph_sheet,
-        run: run_graph_set_additional_ticks,
-    },
-    {
-        id: "graph.setSeries",
-        label: "Format Data Series",
-        menu_path: "Format/Data on Graph",
-        summary: "Style one or all data series: colors, markers, connecting lines, error bars, right-Y binding, or multivariate encoding.",
-        beginner: "Customizes markers, connecting lines, error bars, and colors for curves or bars.",
-        effects: MUTATE_IDEMPOTENT,
-        input_schema: command_schema::<GraphSetSeriesParams>,
-        enabled: has_graph_sheet,
-        run: run_graph_set_series,
-    },
-    {
-        id: "graph.setRegressionOverlay",
-        label: "Overlay Regression Curve",
-        menu_path: "Graph/Regression Overlay",
-        summary: "Bind or clear a fitted curve overlay with optional confidence/prediction bands on one or all graph series.",
-        beginner: "Overlays a curve fit line and confidence ribbons from a result sheet onto your graph.",
-        effects: MUTATE_IDEMPOTENT,
-        input_schema: command_schema::<GraphSetRegressionOverlayParams>,
-        enabled: has_graph_sheet,
-        run: run_graph_set_regression_overlay,
-    },
-    {
-        id: "graph.addComparisonBrackets",
-        label: "Add Pairwise Significance Brackets",
-        menu_path: "Draw/Pairwise Comparison Brackets",
-        summary: "Add statistical comparison brackets (stars or numeric P/q values) driven by a result sheet's pairwise comparisons.",
-        beginner: "Draws significance brackets above compared groups using P values from your statistical test.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<GraphAddComparisonBracketsParams>,
-        enabled: has_graph_sheet,
-        run: run_graph_add_comparison_brackets,
-    },
-    {
-        id: "graph.addAnnotation",
-        label: "Add Graph Annotation",
-        menu_path: "Draw/Annotation",
-        summary: "Add a text box, line/arrow, shape, live embedded result table, or live fitted model equation annotation to a graph.",
-        beginner: "Places labels, arrows, geometric callouts, embedded result summaries, or model equations onto a graph.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<GraphAddAnnotationSchema>,
-        enabled: has_graph_sheet,
-        run: run_graph_add_annotation,
-    },
-    {
-        id: "graph.applyStyleFrom",
-        label: "Apply Graph Style From",
-        menu_path: "Format/Apply Style From",
-        summary: "Copy visual styling (palette, frame, axis styling, legend, and series appearances) from a donor graph.",
-        beginner: "Copies the visual style of another graph sheet onto this graph without changing its data.",
-        effects: MUTATE_IDEMPOTENT,
-        input_schema: command_schema::<GraphApplyStyleFromParams>,
-        enabled: has_graph_sheet,
-        run: run_graph_apply_style_from,
-    },
-    {
-        id: "graph.applyCanvasPreset",
-        label: "Apply Graph Canvas Preset",
-        menu_path: "Format/Canvas Size Preset",
-        summary: "Resize a graph canvas to a journal column, slide, or poster preset (`KeepTypographyPt` or `ProportionalScale`).",
-        beginner: "Resizes a graph to standard journal figure widths and runs a publication preflight check.",
-        effects: MUTATE_IDEMPOTENT,
-        input_schema: command_schema::<ApplyCanvasPresetParams>,
-        enabled: has_graph_sheet,
-        run: run_graph_apply_canvas_preset,
-    },
-    {
-        id: "graph.preflightCheck",
-        label: "Preflight Check Figure",
-        menu_path: "Analyze/Preflight Check",
-        summary: "Compile a graph or layout sheet and check typography, hairlines, clipping, and overlap readiness.",
-        beginner: "Audits a graph or layout for publication print issues like tiny fonts or clipped labels.",
-        effects: READ_ONLY_IDEMPOTENT,
-        input_schema: command_schema::<PreflightCheckParams>,
-        enabled: has_graph_or_layout,
-        run: run_graph_preflight_check,
-    },
-    {
-        id: "graph.formatSelectedPoints",
-        label: "Format Selected Points",
-        menu_path: "Format/Selected Points",
-        summary: "Apply, merge, replace, or clear per-point visual overrides across one or more selected graph points.",
-        beginner: "Highlights or hides specific data points (changing color, symbol, size, border, or visibility) without modifying the whole series.",
-        effects: MUTATE_IDEMPOTENT,
-        input_schema: command_schema::<GraphFormatSelectedPointsParams>,
-        enabled: has_graph_sheet,
-        run: run_graph_format_selected_points,
-    },
-    {
-        id: "graph.setCompactLetterDisplay",
-        label: "Compact Letter Display",
-        menu_path: "Draw/Compact Letter Display",
-        summary: "Configure or toggle Piepho (2004) compact letter display significance grouping letters and pairwise display mode on a graph.",
-        beginner: "Places shared grouping letters (a, b, ab) above graph groups to summarize all-pairwise statistical comparisons.",
-        effects: MUTATE_IDEMPOTENT,
-        input_schema: command_schema::<GraphSetCompactLetterDisplayParams>,
-        enabled: has_graph_sheet,
-        run: run_graph_set_compact_letter_display,
-    },
-    {
-        id: "graph.insertImage",
-        label: "Insert Image on Graph",
-        menu_path: "Insert/Image on Graph",
-        summary: "Embed a PNG, JPEG, or TIFF raster image annotation onto a graph sheet.",
-        beginner: "Inserts a microscopy micrograph, Western blot, or schematic photo onto a graph.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM),
-        input_schema: command_schema::<GraphInsertImageParams>,
-        enabled: has_graph_sheet,
-        run: run_graph_insert_image,
-    },
-    {
-        id: "graph.updateImage",
-        label: "Format Embedded Graph Image",
-        menu_path: "Format/Embedded Image",
-        summary: "Update placement bounds, aspect-ratio lock, rotation, crop insets, or border on an embedded graph image.",
-        beginner: "Crops, rotates, resizes, or frames an embedded image on a graph.",
-        effects: MUTATE_IDEMPOTENT,
-        input_schema: command_schema::<GraphUpdateImageParams>,
-        enabled: has_graph_sheet,
-        run: run_graph_update_image,
-    },
-);
 
 // ---------------------------------------------------------------------------
 // Shared Graph / Layout Helpers (reused by layout.rs)
@@ -543,7 +349,7 @@ pub struct GraphSetSpecParams {
 
 #[allow(dead_code)]
 #[derive(JsonSchema)]
-struct GraphSetSpecSchema {
+pub(super) struct GraphSetSpecSchema {
     #[serde(flatten)]
     base: GraphSetSpecParams,
     /// Outer canvas paper background color or null for transparent.
@@ -756,7 +562,7 @@ pub struct GraphAddAnnotationParams {
 
 #[allow(dead_code)]
 #[derive(JsonSchema)]
-struct GraphAddAnnotationSchema {
+pub(super) struct GraphAddAnnotationSchema {
     #[serde(flatten)]
     base: GraphAddAnnotationParams,
     /// Annotation shorthand kind (`text`, `line`, `arrow`, `shape`, `table`, `equation` / `model_equation`).
@@ -1067,12 +873,6 @@ fn dataset_display_title(ds: &curvebook_doc::DataSheet, idx: usize) -> Option<&s
     .filter(|s| !s.is_empty())
 }
 
-fn run_graph_create(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<GraphCreateParams>();
-    let params: GraphCreateParams = parse_params(&schema, raw)?;
-    exec_graph_create(ctx, params)
-}
-
 pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) -> Result<CommandOutcome, EngineError> {
     let doc = &mut ctx.session.doc;
 
@@ -1263,12 +1063,6 @@ pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) ->
     ))
 }
 
-fn run_graph_initialize(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<GraphInitializeParams>();
-    let params: GraphInitializeParams = parse_params(&schema, raw)?;
-    exec_graph_initialize(ctx, params)
-}
-
 pub(crate) fn exec_graph_initialize(ctx: &mut Ctx<'_>, params: GraphInitializeParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let option_id = params.option_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -1456,12 +1250,6 @@ fn parse_override_entries(params: &GraphFormatSelectedPointsParams) -> Result<Ve
         }
     }
     Ok(entries)
-}
-
-fn run_graph_format_selected_points(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<GraphFormatSelectedPointsParams>();
-    let params: GraphFormatSelectedPointsParams = parse_params(&schema, raw)?;
-    exec_graph_format_selected_points(ctx, params)
 }
 
 pub(crate) fn exec_graph_format_selected_points(ctx: &mut Ctx<'_>, params: GraphFormatSelectedPointsParams) -> Result<CommandOutcome, EngineError> {
@@ -1673,12 +1461,6 @@ fn parse_preset_options(params: &GraphSetKindParams) -> Result<GraphPresetOption
     })
 }
 
-fn run_graph_set_kind(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<GraphSetKindParams>();
-    let params: GraphSetKindParams = parse_params(&schema, raw)?;
-    exec_graph_set_kind(ctx, params)
-}
-
 pub(crate) fn exec_graph_set_kind(ctx: &mut Ctx<'_>, params: GraphSetKindParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let option_id = params.option_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -1723,12 +1505,6 @@ pub(crate) fn exec_graph_set_kind(ctx: &mut Ctx<'_>, params: GraphSetKindParams)
         None => json!({ "sheet_id": id.as_str(), "kind": kind }),
     };
     Ok(CommandOutcome::mutated("graph.setKind", format!("set graph `{id}` kind"), payload))
-}
-
-fn run_graph_set_spec(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<GraphSetSpecSchema>();
-    let params: GraphSetSpecParams = parse_params(&schema, raw)?;
-    exec_graph_set_spec(ctx, params)
 }
 
 pub(crate) fn exec_graph_set_spec(ctx: &mut Ctx<'_>, params: GraphSetSpecParams) -> Result<CommandOutcome, EngineError> {
@@ -1837,12 +1613,6 @@ pub(crate) fn exec_graph_set_spec(ctx: &mut Ctx<'_>, params: GraphSetSpecParams)
     ))
 }
 
-fn run_graph_set_axes(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<GraphSetAxesParams>();
-    let params: GraphSetAxesParams = parse_params(&schema, raw)?;
-    exec_graph_set_axes(ctx, params)
-}
-
 pub(crate) fn exec_graph_set_axes(ctx: &mut Ctx<'_>, params: GraphSetAxesParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
 
@@ -1894,12 +1664,6 @@ pub(crate) fn exec_graph_set_axes(ctx: &mut Ctx<'_>, params: GraphSetAxesParams)
         format!("updated axes on graph `{id}`"),
         json!({ "sheet_id": id.as_str(), "x_segments": x_segs, "y_segments": y_segs }),
     ))
-}
-
-fn run_graph_set_additional_ticks(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<GraphSetAdditionalTicksParams>();
-    let params: GraphSetAdditionalTicksParams = parse_params(&schema, raw)?;
-    exec_graph_set_additional_ticks(ctx, params)
 }
 
 pub(crate) fn exec_graph_set_additional_ticks(ctx: &mut Ctx<'_>, params: GraphSetAdditionalTicksParams) -> Result<CommandOutcome, EngineError> {
@@ -1969,12 +1733,6 @@ fn reconcile_point_overrides_on_series_change(doc: &ProjectDocument, old_series:
         }
     }
     spec.point_overrides = remapped;
-}
-
-fn run_graph_set_series(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<GraphSetSeriesParams>();
-    let params: GraphSetSeriesParams = parse_params(&schema, raw)?;
-    exec_graph_set_series(ctx, params)
 }
 
 pub(crate) fn exec_graph_set_series(ctx: &mut Ctx<'_>, params: GraphSetSeriesParams) -> Result<CommandOutcome, EngineError> {
@@ -2126,12 +1884,6 @@ fn apply_series_array_update(spec: &mut GraphSpec, series_list: &[Value], replac
     Ok(())
 }
 
-fn run_graph_set_regression_overlay(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<GraphSetRegressionOverlayParams>();
-    let params: GraphSetRegressionOverlayParams = parse_params(&schema, raw)?;
-    exec_graph_set_regression_overlay(ctx, params)
-}
-
 pub(crate) fn exec_graph_set_regression_overlay(ctx: &mut Ctx<'_>, params: GraphSetRegressionOverlayParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let clear = params.clear.unwrap_or(false);
@@ -2192,12 +1944,6 @@ fn upsert_comparison_bracket(comparisons: &mut Vec<PairwiseBracketSpec>, candida
         comparisons.push(candidate);
         (1, 0)
     }
-}
-
-fn run_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<GraphAddComparisonBracketsParams>();
-    let params: GraphAddComparisonBracketsParams = parse_params(&schema, raw)?;
-    exec_graph_add_comparison_brackets(ctx, params)
 }
 
 pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: GraphAddComparisonBracketsParams) -> Result<CommandOutcome, EngineError> {
@@ -2280,12 +2026,6 @@ pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: Grap
     ))
 }
 
-fn run_graph_add_annotation(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<GraphAddAnnotationSchema>();
-    let params: GraphAddAnnotationParams = parse_params(&schema, raw)?;
-    exec_graph_add_annotation(ctx, params)
-}
-
 pub(crate) fn exec_graph_add_annotation(ctx: &mut Ctx<'_>, params: GraphAddAnnotationParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     if params.annotation.is_some() && !params.fields.is_empty() {
@@ -2315,12 +2055,6 @@ pub(crate) fn exec_graph_add_annotation(ctx: &mut Ctx<'_>, params: GraphAddAnnot
         format!("added annotation to `{id}`"),
         json!({ "sheet_id": id.as_str(), "total_annotations": total }),
     ))
-}
-
-fn run_graph_apply_style_from(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<GraphApplyStyleFromParams>();
-    let params: GraphApplyStyleFromParams = parse_params(&schema, raw)?;
-    exec_graph_apply_style_from(ctx, params)
 }
 
 pub(crate) fn exec_graph_apply_style_from(ctx: &mut Ctx<'_>, params: GraphApplyStyleFromParams) -> Result<CommandOutcome, EngineError> {
@@ -2401,12 +2135,6 @@ pub(crate) fn exec_graph_apply_style_from(ctx: &mut Ctx<'_>, params: GraphApplyS
     })
 }
 
-fn run_graph_apply_canvas_preset(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<ApplyCanvasPresetParams>();
-    let params: ApplyCanvasPresetParams = parse_params(&schema, raw)?;
-    exec_graph_apply_canvas_preset(ctx, params)
-}
-
 pub(crate) fn exec_graph_apply_canvas_preset(ctx: &mut Ctx<'_>, params: ApplyCanvasPresetParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let preset = parse_figure_canvas_preset(&params.preset)?;
@@ -2428,12 +2156,6 @@ pub(crate) fn exec_graph_apply_canvas_preset(ctx: &mut Ctx<'_>, params: ApplyCan
             "issues": issues,
         }),
     ))
-}
-
-fn run_graph_preflight_check(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<PreflightCheckParams>();
-    let params: PreflightCheckParams = parse_params(&schema, raw)?;
-    exec_graph_preflight_check(ctx, params)
 }
 
 pub(crate) fn exec_graph_preflight_check(ctx: &mut Ctx<'_>, params: PreflightCheckParams) -> Result<CommandOutcome, EngineError> {
@@ -3842,12 +3564,6 @@ fn apply_cld_field_updates(cld: &mut CompactLetterDisplaySpec, params: &GraphSet
     Ok(())
 }
 
-fn run_graph_set_compact_letter_display(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<GraphSetCompactLetterDisplayParams>();
-    let params: GraphSetCompactLetterDisplayParams = parse_params(&schema, raw)?;
-    exec_graph_set_compact_letter_display(ctx, params)
-}
-
 pub(crate) fn exec_graph_set_compact_letter_display(
     ctx: &mut Ctx<'_>,
     params: GraphSetCompactLetterDisplayParams,
@@ -4044,12 +3760,6 @@ pub(super) fn insert_image_on_graph(
     ))
 }
 
-fn run_graph_insert_image(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<GraphInsertImageParams>();
-    let params: GraphInsertImageParams = parse_params(&schema, raw)?;
-    exec_graph_insert_image(ctx, params)
-}
-
 pub(crate) fn exec_graph_insert_image(ctx: &mut Ctx<'_>, params: GraphInsertImageParams) -> Result<CommandOutcome, EngineError> {
     let graph_id = parse_sheet_id(&params.sheet_id)?;
     insert_image_on_graph(
@@ -4067,12 +3777,6 @@ pub(crate) fn exec_graph_insert_image(ctx: &mut Ctx<'_>, params: GraphInsertImag
             border: params.border.as_ref(),
         },
     )
-}
-
-fn run_graph_update_image(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<GraphUpdateImageParams>();
-    let params: GraphUpdateImageParams = parse_params(&schema, raw)?;
-    exec_graph_update_image(ctx, params)
 }
 
 pub(crate) fn exec_graph_update_image(ctx: &mut Ctx<'_>, params: GraphUpdateImageParams) -> Result<CommandOutcome, EngineError> {
@@ -4144,6 +3848,7 @@ mod tests {
 
     use super::*;
     use crate::Session;
+    use crate::cmd::CommandGroup;
 
     fn session_with_xy() -> Session {
         let mut doc = ProjectDocument::new("Graph Test").unwrap();

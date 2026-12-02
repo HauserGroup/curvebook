@@ -20,11 +20,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cmd::helpers::{
-    always_enabled, bad_input, bad_input_ptr, decode_base64_capped, encode_base64, parse_sheet_id, prune_out_of_bounds_point_overrides,
-    sync_info_linked_data_sheets,
+    bad_input, bad_input_ptr, decode_base64_capped, encode_base64, parse_sheet_id, prune_out_of_bounds_point_overrides, sync_info_linked_data_sheets,
 };
-use crate::cmd::params::{command_schema, empty_object_schema, parse_params};
-use crate::cmd::{CommandGroup, CommandSpec, Ctx, Effects, command_specs};
+use crate::cmd::{CommandSpec, Ctx};
 use crate::services::{
     ARCHIVE_EXPORT_DATA_ONLY_NOTICE, ARCHIVE_EXPORT_STRUCTURE_NOTICE, PZFX_EXPORT_DATA_ONLY_NOTICE, PZFX_EXPORT_STRUCTURE_NOTICE,
     format_import_or_archive_warning, format_pzfx_export_warning, normalize_loaded_document,
@@ -456,16 +454,6 @@ pub struct NewProjectParams {
     pub title: Option<String>,
 }
 
-fn run_file_new(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: NewProjectParams = parse_params(&command_schema::<NewProjectParams>(), params)?;
-    exec_file_new(ctx, parsed)
-}
-
-fn run_project_new(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: NewProjectParams = parse_params(&command_schema::<NewProjectParams>(), params)?;
-    exec_project_new(ctx, parsed)
-}
-
 pub(crate) fn exec_file_new(ctx: &mut Ctx<'_>, parsed: NewProjectParams) -> Result<CommandOutcome, EngineError> {
     exec_new_project_with_id(ctx, "file.new", parsed)
 }
@@ -495,11 +483,6 @@ pub struct OpenProjectParams {
     /// Treat `path` as an unpacked `.curvebook.d/` project directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpacked: Option<bool>,
-}
-
-fn run_project_open(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: OpenProjectParams = parse_params(&command_schema::<OpenProjectParams>(), params)?;
-    exec_project_open(ctx, parsed)
 }
 
 pub(crate) fn exec_project_open(ctx: &mut Ctx<'_>, parsed: OpenProjectParams) -> Result<CommandOutcome, EngineError> {
@@ -570,11 +553,6 @@ fn load_merge_archive_bytes(bytes: &[u8]) -> Result<(ProjectDocument, &'static s
             Ok((templated, "cbtemplate", "inline.cbtemplate", warnings))
         }
     }
-}
-
-fn run_project_merge(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: MergeProjectParams = parse_params(&command_schema::<MergeProjectParams>(), params)?;
-    exec_project_merge(ctx, parsed)
 }
 
 pub(crate) fn exec_project_merge(ctx: &mut Ctx<'_>, parsed: MergeProjectParams) -> Result<CommandOutcome, EngineError> {
@@ -679,11 +657,6 @@ pub struct SaveProjectParams {
     pub unpacked: Option<bool>,
 }
 
-fn run_project_save(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: SaveProjectParams = parse_params(&command_schema::<SaveProjectParams>(), params)?;
-    exec_project_save(ctx, parsed)
-}
-
 pub(crate) fn exec_project_save(ctx: &mut Ctx<'_>, parsed: SaveProjectParams) -> Result<CommandOutcome, EngineError> {
     let explicit_unpacked = parsed.unpacked.unwrap_or(false);
     if explicit_unpacked && parsed.path.is_none() {
@@ -742,11 +715,6 @@ pub struct SaveTemplateParams {
     pub return_bytes: Option<bool>,
 }
 
-fn run_project_save_template(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: SaveTemplateParams = parse_params(&command_schema::<SaveTemplateParams>(), params)?;
-    exec_project_save_template(ctx, parsed)
-}
-
 pub(crate) fn exec_project_save_template(ctx: &mut Ctx<'_>, parsed: SaveTemplateParams) -> Result<CommandOutcome, EngineError> {
     let return_bytes = parsed.return_bytes.unwrap_or(parsed.path.is_none());
     let bytes = save_template_bytes(&ctx.session.doc)?;
@@ -775,11 +743,6 @@ pub struct ExportPzfxParams {
     /// Include base64-encoded `.pzfx` XML bytes in response (defaults to true when `path` is omitted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_bytes: Option<bool>,
-}
-
-fn run_project_export_pzfx(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: ExportPzfxParams = parse_params(&command_schema::<ExportPzfxParams>(), params)?;
-    exec_project_export_pzfx(ctx, parsed)
 }
 
 pub(crate) fn exec_project_export_pzfx(ctx: &mut Ctx<'_>, parsed: ExportPzfxParams) -> Result<CommandOutcome, EngineError> {
@@ -832,11 +795,6 @@ pub struct ExportPrismParams {
     pub experimental: Option<bool>,
 }
 
-fn run_project_export_prism(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: ExportPrismParams = parse_params(&command_schema::<ExportPrismParams>(), params)?;
-    exec_project_export_prism(ctx, parsed)
-}
-
 pub(crate) fn exec_project_export_prism(ctx: &mut Ctx<'_>, parsed: ExportPrismParams) -> Result<CommandOutcome, EngineError> {
     if let Some(ref path) = parsed.path
         && path.trim().is_empty()
@@ -887,11 +845,6 @@ pub struct InstantiateTemplateParams {
     pub title: Option<String>,
 }
 
-fn run_project_instantiate_template(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: InstantiateTemplateParams = parse_params(&command_schema::<InstantiateTemplateParams>(), params)?;
-    exec_project_instantiate_template(ctx, parsed)
-}
-
 pub(crate) fn exec_project_instantiate_template(ctx: &mut Ctx<'_>, parsed: InstantiateTemplateParams) -> Result<CommandOutcome, EngineError> {
     let bytes = if let Some(ref path) = parsed.path {
         ctx.session.path_policy.read_binary_file(path, "template file", MAX_ARCHIVE_FILE_BYTES)?
@@ -929,11 +882,6 @@ pub struct InspectProjectParams {
     pub sheet_id: Option<String>,
 }
 
-fn run_project_inspect(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: InspectProjectParams = parse_params(&command_schema::<InspectProjectParams>(), params)?;
-    exec_project_inspect(ctx, parsed)
-}
-
 pub(crate) fn exec_project_inspect(ctx: &mut Ctx<'_>, parsed: InspectProjectParams) -> Result<CommandOutcome, EngineError> {
     let focus_id = parsed.sheet_id.as_deref().map(parse_sheet_id).transpose()?;
     let summary = crate::services::inspect_project_summary(&ctx.session.doc, ctx.session.is_dirty(), ctx.session.file_path(), focus_id.as_ref())?;
@@ -946,11 +894,6 @@ pub struct RecalculateParams {
     /// Refresh external delimited-file links before recalculating downstream analyses (default true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_external_links: Option<bool>,
-}
-
-fn run_project_recalculate(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: RecalculateParams = parse_params(&command_schema::<RecalculateParams>(), params)?;
-    exec_project_recalculate(ctx, parsed)
 }
 
 pub(crate) fn exec_project_recalculate(ctx: &mut Ctx<'_>, parsed: RecalculateParams) -> Result<CommandOutcome, EngineError> {
@@ -1075,11 +1018,6 @@ fn is_valid_iso8601_utc_timestamp(raw: &str) -> bool {
 const MAX_CHECKPOINTS_PER_PROJECT: usize = 32;
 const MAX_TOTAL_CHECKPOINT_BYTES: usize = MAX_ARCHIVE_FILE_BYTES;
 
-fn run_project_create_checkpoint(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: CreateCheckpointParams = parse_params(&command_schema::<CreateCheckpointParams>(), params)?;
-    exec_project_create_checkpoint(ctx, parsed)
-}
-
 pub(crate) fn exec_project_create_checkpoint(ctx: &mut Ctx<'_>, parsed: CreateCheckpointParams) -> Result<CommandOutcome, EngineError> {
     let name = parsed.name.trim().to_owned();
     if name.is_empty() {
@@ -1176,11 +1114,6 @@ pub(crate) fn exec_project_create_checkpoint(ctx: &mut Ctx<'_>, parsed: CreateCh
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ListCheckpointsParams {}
 
-fn run_project_list_checkpoints(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let _parsed: ListCheckpointsParams = parse_params(&empty_object_schema(), params)?;
-    exec_project_list_checkpoints(ctx, _parsed)
-}
-
 pub(crate) fn exec_project_list_checkpoints(ctx: &mut Ctx<'_>, _parsed: ListCheckpointsParams) -> Result<CommandOutcome, EngineError> {
     let entries: Vec<Value> = ctx
         .session
@@ -1235,11 +1168,6 @@ fn find_checkpoint_index(doc: &ProjectDocument, command_id: &str, params: &Check
     Err(bad_input(format!("`{command_id}` requires `id` or `name`")).with_remediation("Provide a non-empty checkpoint `id` or `name`."))
 }
 
-fn run_project_restore_checkpoint(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: CheckpointRefParams = parse_params(&command_schema::<CheckpointRefParams>(), params)?;
-    exec_project_restore_checkpoint(ctx, parsed)
-}
-
 pub(crate) fn exec_project_restore_checkpoint(ctx: &mut Ctx<'_>, parsed: CheckpointRefParams) -> Result<CommandOutcome, EngineError> {
     let idx = find_checkpoint_index(&ctx.session.doc, "project.restoreCheckpoint", &parsed)?;
     let cp =
@@ -1290,11 +1218,6 @@ pub(crate) fn exec_project_restore_checkpoint(ctx: &mut Ctx<'_>, parsed: Checkpo
     .with_warnings(warnings))
 }
 
-fn run_project_delete_checkpoint(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: CheckpointRefParams = parse_params(&command_schema::<CheckpointRefParams>(), params)?;
-    exec_project_delete_checkpoint(ctx, parsed)
-}
-
 pub(crate) fn exec_project_delete_checkpoint(ctx: &mut Ctx<'_>, parsed: CheckpointRefParams) -> Result<CommandOutcome, EngineError> {
     let idx = find_checkpoint_index(&ctx.session.doc, "project.deleteCheckpoint", &parsed)?;
     let removed = ctx.session.doc.checkpoints.remove(idx);
@@ -1310,182 +1233,10 @@ pub(crate) fn exec_project_delete_checkpoint(ctx: &mut Ctx<'_>, parsed: Checkpoi
     ))
 }
 
-static SPECS: &[CommandSpec] = &command_specs!(
-    CommandGroup::Project;
-    {
-        id: "file.new",
-        label: "New Project",
-        menu_path: "File/New Project",
-        shortcut: "Cmd+N",
-        summary: "Create a fresh empty CurveBook project.",
-        beginner: "Replaces the active workspace with an empty project document (preserving undo history in this session).",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::MAY_DISCARD_DATA),
-        input_schema: command_schema::<NewProjectParams>,
-        enabled: always_enabled,
-        run: run_file_new,
-    },
-    {
-        id: "project.new",
-        label: "New Project",
-        menu_path: "File/New Project",
-        summary: "Create a fresh empty CurveBook project.",
-        beginner: "Creates a clean empty project document with an optional title; alias for `file.new`.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::MAY_DISCARD_DATA),
-        input_schema: command_schema::<NewProjectParams>,
-        enabled: always_enabled,
-        run: run_project_new,
-    },
-    {
-        id: "project.open",
-        label: "Open Project",
-        menu_path: "File/Open",
-        shortcut: "Cmd+O",
-        summary: "Load a `.curvebook` archive or unpacked `.curvebook.d/` directory.",
-        beginner: "Opens a project from a filesystem path or base64 archive payload and replaces the current session document.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM).with(Effects::MAY_DISCARD_DATA),
-        input_schema: command_schema::<OpenProjectParams>,
-        enabled: always_enabled,
-        run: run_project_open,
-    },
-    {
-        id: "project.merge",
-        label: "Merge Project",
-        menu_path: "File/Merge Project...",
-        summary: "Merge sheets and referenced image assets from another `.curvebook`, `.curvebook.d/`, or `.cbtemplate` project into the active project.",
-        beginner: "Brings data tables, info sheets, results, graphs, layouts, and embedded images from another project into this project in one undoable step without changing the open project's file path.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM),
-        input_schema: command_schema::<MergeProjectParams>,
-        enabled: always_enabled,
-        run: run_project_merge,
-    },
-    {
-        id: "project.save",
-        label: "Save Project",
-        menu_path: "File/Save",
-        shortcut: "Cmd+S",
-        summary: "Save the active project atomically to `.curvebook`, unpacked directory, or bytes.",
-        beginner: "Serializes the project document using atomic filesystem writes when a path is provided, or returns base64 bytes.",
-        effects: Effects::WRITES_FILESYSTEM,
-        input_schema: command_schema::<SaveProjectParams>,
-        enabled: always_enabled,
-        run: run_project_save,
-    },
-    {
-        id: "project.saveTemplate",
-        label: "Save Template",
-        menu_path: "File/Save Template",
-        summary: "Export the project structure as a data-stripped `.cbtemplate` file.",
-        beginner: "Strips raw data values while preserving table schemas, analyses, graphs, and layouts, then writes atomically to disk or base64.",
-        effects: Effects::WRITES_FILESYSTEM,
-        input_schema: command_schema::<SaveTemplateParams>,
-        enabled: always_enabled,
-        run: run_project_save_template,
-    },
-    {
-        id: "project.exportPzfx",
-        label: "Export .pzfx File",
-        menu_path: "File/Export/Export .pzfx File...",
-        summary: "Export data tables and info sheets as a deterministic `.pzfx` XML file.",
-        beginner: "Saves data tables and info sheets only (analyses, graphs, and layouts stay in your `.curvebook` project; written to match the `.pzfx` structure of real files and not tested in other applications) without changing the active file path or unsaved state.",
-        effects: Effects::WRITES_FILESYSTEM.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<ExportPzfxParams>,
-        enabled: always_enabled,
-        run: run_project_export_pzfx,
-    },
-    {
-        id: "project.exportPrism",
-        label: "Export .prism File",
-        menu_path: "File/Export/Export .prism File...",
-        summary: "Export data tables, info sheets, and data-sheet floating notes as a deterministic `.prism` archive.",
-        beginner: "Writes all eight data-table archetypes, linked info sheets, and data-sheet floating notes as an atomic `.prism` copy (analyses, graphs, and layouts stay in `.curvebook`). Never changes the active file path or unsaved state.",
-        effects: Effects::WRITES_FILESYSTEM.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<ExportPrismParams>,
-        enabled: always_enabled,
-        run: run_project_export_prism,
-    },
-    {
-        id: "project.instantiateTemplate",
-        label: "New Project from Template",
-        menu_path: "File/New From Template",
-        summary: "Create a new project from a `.cbtemplate` archive.",
-        beginner: "Loads a saved template with its analysis pipelines, graphs, and layouts ready for new experimental data.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM).with(Effects::MAY_DISCARD_DATA),
-        input_schema: command_schema::<InstantiateTemplateParams>,
-        enabled: always_enabled,
-        run: run_project_instantiate_template,
-    },
-    {
-        id: "project.inspect",
-        label: "Inspect Project",
-        menu_path: "View/Inspect Project",
-        summary: "Inspect sheet structure, metadata, and upstream dependency edges.",
-        beginner: "Returns a structured read-only summary of all sheets, constants, checkpoints, and optional single-sheet dependencies.",
-        effects: Effects::IDEMPOTENT,
-        input_schema: command_schema::<InspectProjectParams>,
-        enabled: always_enabled,
-        run: run_project_inspect,
-    },
-    {
-        id: "project.recalculate",
-        label: "Recalculate All",
-        menu_path: "Analyze/Recalculate All",
-        summary: "Refresh live links and recalculate all downstream analyses and graphs.",
-        beginner: "Re-evaluates linked regions, calculated variables, statistical analyses, curve fits, and derived tables in dependency order.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM).with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<RecalculateParams>,
-        enabled: always_enabled,
-        run: run_project_recalculate,
-    },
-    {
-        id: "project.createCheckpoint",
-        label: "Create Checkpoint",
-        menu_path: "File/Checkpoints/Create Checkpoint",
-        summary: "Save a named project snapshot checkpoint inside the document.",
-        beginner: "Captures a named milestone copy of all sheets so you can restore or branch back to it later.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<CreateCheckpointParams>,
-        enabled: always_enabled,
-        run: run_project_create_checkpoint,
-    },
-    {
-        id: "project.listCheckpoints",
-        label: "List Checkpoints",
-        menu_path: "File/Checkpoints/List Checkpoints",
-        summary: "List named checkpoints stored in the project.",
-        beginner: "Lists each checkpoint's ID, name, note, and UTC timestamp without dumping full snapshot payloads.",
-        effects: Effects::IDEMPOTENT,
-        input_schema: empty_object_schema,
-        enabled: always_enabled,
-        run: run_project_list_checkpoints,
-    },
-    {
-        id: "project.restoreCheckpoint",
-        label: "Restore Checkpoint",
-        menu_path: "File/Checkpoints/Restore Checkpoint",
-        summary: "Restore the document to a previously saved named checkpoint.",
-        beginner: "Replaces the current sheets with the chosen checkpoint snapshot while keeping existing checkpoints intact.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::MAY_DISCARD_DATA),
-        input_schema: command_schema::<CheckpointRefParams>,
-        enabled: always_enabled,
-        run: run_project_restore_checkpoint,
-    },
-    {
-        id: "project.deleteCheckpoint",
-        label: "Delete Checkpoint",
-        menu_path: "File/Checkpoints/Delete Checkpoint",
-        summary: "Remove a named checkpoint from the project.",
-        beginner: "Deletes a stored checkpoint by ID or name without altering active data sheets.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::MAY_DISCARD_DATA),
-        input_schema: command_schema::<CheckpointRefParams>,
-        enabled: always_enabled,
-        run: run_project_delete_checkpoint,
-    },
-);
-
 /// Registered command specifications for the `project` group.
 #[must_use]
 pub fn specs() -> &'static [CommandSpec] {
-    SPECS
+    crate::cmd::command::PROJECT_SPECS
 }
 
 #[cfg(test)]
@@ -1499,17 +1250,13 @@ mod tests {
 
     use super::*;
 
-    fn find_spec(id: &str) -> &'static CommandSpec {
-        specs().iter().find(|s| s.id == id).unwrap()
-    }
-
     fn new_session(title: &str) -> Session {
         Session::from_document(ProjectDocument::new(title).unwrap())
     }
 
     fn exec_cmd(session: &mut Session, id: &str, caller: Caller, params: Value) -> Result<CommandOutcome, EngineError> {
         let cancel = AtomicBool::new(false);
-        session.execute_registered_spec(find_spec(id), params, caller, &cancel)
+        session.execute_with_caller(id, params, caller, &cancel)
     }
 
     #[test]

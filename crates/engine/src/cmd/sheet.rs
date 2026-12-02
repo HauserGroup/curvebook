@@ -19,14 +19,13 @@ use serde_json::{Value, json};
 
 use crate::cmd::graph::parse_rgba8;
 use crate::cmd::helpers::{
-    always_enabled, apply_result_tab_metadata_to_sheet, bad_input, bad_input_ptr, clip_safe_title, ensure_sheet_not_frozen, has_result_sheet,
-    link_data_sheet_to_info, parse_color_string, parse_sheet_id, parse_subcolumn_mode, remap_analysis_hooks, remap_graph_spec_references,
-    remap_layout_spec_references, require_data_sheet_mut, require_result_sheet, sanitize_title_controls, select_result_tab, sheet_id_exists,
-    sync_info_linked_data_sheets,
+    apply_result_tab_metadata_to_sheet, bad_input, bad_input_ptr, clip_safe_title, ensure_sheet_not_frozen, link_data_sheet_to_info,
+    parse_color_string, parse_sheet_id, parse_subcolumn_mode, remap_analysis_hooks, remap_graph_spec_references, remap_layout_spec_references,
+    require_data_sheet_mut, require_result_sheet, sanitize_title_controls, select_result_tab, sheet_id_exists, sync_info_linked_data_sheets,
 };
-use crate::cmd::params::{NonEmptyStrSchema, command_schema, command_schema_with_aliases, parse_params};
+use crate::cmd::params::{NonEmptyStrSchema, command_schema_with_aliases};
 use crate::cmd::project::{RecalcSummary, recalculate_dirty_with_links};
-use crate::cmd::{CommandGroup, CommandSpec, Ctx, Effects, command_specs};
+use crate::cmd::{CommandSpec, Ctx};
 use crate::{CommandOutcome, EngineError};
 
 fn next_unique_id_with_reserved(doc: &ProjectDocument, base: &str, reserved: &HashSet<String>) -> Result<SheetId, EngineError> {
@@ -136,7 +135,7 @@ pub struct CreateDataParams {
     pub graph_sheet_id: Option<String>,
 }
 
-fn create_data_schema() -> Value {
+pub(super) fn create_data_schema() -> Value {
     // Retained until Stage 4 retires r16_5_cli_and_callers.rs
     command_schema_with_aliases::<CreateDataParams>(&[("kind", &["archetype"])])
 }
@@ -419,11 +418,6 @@ fn provision_paired_info_sheet(
     Ok((iid, Some(info)))
 }
 
-fn run_sheet_create_data(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: CreateDataParams = parse_params(&create_data_schema(), params)?;
-    exec_sheet_create_data(ctx, parsed)
-}
-
 pub(crate) fn exec_sheet_create_data(ctx: &mut Ctx<'_>, parsed: CreateDataParams) -> Result<CommandOutcome, EngineError> {
     let id = match parsed.sheet_id.as_deref() {
         Some(raw) => {
@@ -518,7 +512,7 @@ pub struct RenameSheetParams {
     pub title: String,
 }
 
-fn rename_sheet_schema() -> Value {
+pub(super) fn rename_sheet_schema() -> Value {
     // Retained until Stage 4 retires r16_5_cli_and_callers.rs
     command_schema_with_aliases::<RenameSheetParams>(&[("sheet_id", &["id"]), ("title", &["new_title"])])
 }
@@ -593,11 +587,6 @@ fn propagate_auto_titles_on_rename(doc: &mut ProjectDocument, root_id: &SheetId,
     }
 
     cascaded_ids
-}
-
-fn run_sheet_rename(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: RenameSheetParams = parse_params(&rename_sheet_schema(), params)?;
-    exec_sheet_rename(ctx, parsed)
 }
 
 pub(crate) fn exec_sheet_rename(ctx: &mut Ctx<'_>, parsed: RenameSheetParams) -> Result<CommandOutcome, EngineError> {
@@ -864,11 +853,6 @@ pub fn preview_sheet_delete_dependents(doc: &ProjectDocument, root_id: &SheetId)
         .collect()
 }
 
-fn run_sheet_delete(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: DeleteSheetParams = parse_params(&command_schema::<DeleteSheetParams>(), params)?;
-    exec_sheet_delete(ctx, parsed)
-}
-
 pub(crate) fn exec_sheet_delete(ctx: &mut Ctx<'_>, parsed: DeleteSheetParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&parsed.sheet_id)?;
     let section = ctx
@@ -1022,11 +1006,6 @@ fn allocate_new_sheet_id(doc: &ProjectDocument, explicit: Option<&str>, fallback
         }
         None => next_unique_sheet_id_hyphen(doc, fallback_prefix),
     }
-}
-
-fn run_sheet_duplicate(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: DuplicateSheetParams = parse_params(&command_schema::<DuplicateSheetParams>(), params)?;
-    exec_sheet_duplicate(ctx, parsed)
 }
 
 pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetParams) -> Result<CommandOutcome, EngineError> {
@@ -1639,11 +1618,6 @@ fn clone_downstream_layouts(
     Ok(created)
 }
 
-fn run_sheet_duplicate_family(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: DuplicateFamilyParams = parse_params(&command_schema::<DuplicateFamilyParams>(), params)?;
-    exec_sheet_duplicate_family(ctx, parsed)
-}
-
 pub(crate) fn exec_sheet_duplicate_family(ctx: &mut Ctx<'_>, parsed: DuplicateFamilyParams) -> Result<CommandOutcome, EngineError> {
     let clear_data = parsed.clear_data.unwrap_or(false);
     let req = FamilyCloneOptions {
@@ -1664,11 +1638,6 @@ pub(crate) fn exec_sheet_duplicate_family(ctx: &mut Ctx<'_>, parsed: DuplicateFa
         clear_results: clear_data,
     };
     clone_family_into_doc(&mut ctx.session.doc, &req, ctx.cancelled)
-}
-
-fn run_sheet_clone_pipeline(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: ClonePipelineParams = parse_params(&command_schema::<ClonePipelineParams>(), params)?;
-    exec_sheet_clone_pipeline(ctx, parsed)
 }
 
 pub(crate) fn exec_sheet_clone_pipeline(ctx: &mut Ctx<'_>, parsed: ClonePipelineParams) -> Result<CommandOutcome, EngineError> {
@@ -1702,16 +1671,6 @@ pub struct SheetIdParams {
     /// Target DataSheet ID.
     #[schemars(length(min = 1))]
     pub sheet_id: String,
-}
-
-fn run_sheet_freeze(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: SheetIdParams = parse_params(&command_schema::<SheetIdParams>(), params)?;
-    exec_sheet_freeze(ctx, parsed)
-}
-
-fn run_sheet_unfreeze(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: SheetIdParams = parse_params(&command_schema::<SheetIdParams>(), params)?;
-    exec_sheet_unfreeze(ctx, parsed)
 }
 
 pub(crate) fn exec_sheet_freeze(ctx: &mut Ctx<'_>, parsed: SheetIdParams) -> Result<CommandOutcome, EngineError> {
@@ -1842,11 +1801,6 @@ fn move_item_to_index<T>(items: &mut Vec<T>, id: &SheetId, target_index: usize, 
     Ok(())
 }
 
-fn run_sheet_reorder(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: ReorderSheetParams = parse_params(&command_schema::<ReorderSheetParams>(), params)?;
-    exec_sheet_reorder(ctx, parsed)
-}
-
 pub(crate) fn exec_sheet_reorder(ctx: &mut Ctx<'_>, parsed: ReorderSheetParams) -> Result<CommandOutcome, EngineError> {
     let section_raw = parsed.folder.as_deref().or(parsed.section.as_deref());
 
@@ -1910,11 +1864,6 @@ pub struct SelectSheetParams {
     /// Selection pane (`navigator` or `family`, defaults to `navigator`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
-}
-
-fn run_sheet_select(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: SelectSheetParams = parse_params(&command_schema::<SelectSheetParams>(), params)?;
-    exec_sheet_select(ctx, parsed)
 }
 
 pub(crate) fn exec_sheet_select(ctx: &mut Ctx<'_>, parsed: SelectSheetParams) -> Result<CommandOutcome, EngineError> {
@@ -1994,11 +1943,6 @@ fn resolve_extracted_table_kind(tab: &ResultTab, raw: Option<&str>) -> Result<Ta
             "unsupported `sheet.extractResultTab` archetype `{other}` (expected auto, column, multiple_variables, or grouped)"
         ))),
     }
-}
-
-fn run_sheet_extract_result_tab(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: ExtractResultTabParams = parse_params(&command_schema::<ExtractResultTabParams>(), params)?;
-    exec_sheet_extract_result_tab(ctx, parsed)
 }
 
 pub(crate) fn exec_sheet_extract_result_tab(ctx: &mut Ctx<'_>, parsed: ExtractResultTabParams) -> Result<CommandOutcome, EngineError> {
@@ -2181,11 +2125,6 @@ fn clear_all_origins_matching_source(doc: &mut ProjectDocument, label: &str) -> 
         }
     }
     cleared
-}
-
-fn run_sheet_clear_origin(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: ClearOriginParams = parse_params(&command_schema::<ClearOriginParams>(), params)?;
-    exec_sheet_clear_origin(ctx, parsed)
 }
 
 pub(crate) fn exec_sheet_clear_origin(ctx: &mut Ctx<'_>, parsed: ClearOriginParams) -> Result<CommandOutcome, EngineError> {
@@ -2414,11 +2353,6 @@ fn default_floating_note_bounds(existing_count: usize) -> RectPt {
     RectPt::new(offset, offset, 240.0, 120.0)
 }
 
-fn run_sheet_add_floating_note(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: AddFloatingNoteParams = parse_params(&command_schema::<AddFloatingNoteParams>(), params)?;
-    exec_sheet_add_floating_note(ctx, parsed)
-}
-
 pub(crate) fn exec_sheet_add_floating_note(ctx: &mut Ctx<'_>, parsed: AddFloatingNoteParams) -> Result<CommandOutcome, EngineError> {
     let sheet_id = parse_sheet_id(&parsed.sheet_id)?;
     let body_markdown = parsed.body_markdown.unwrap_or_default();
@@ -2483,11 +2417,6 @@ pub(crate) fn exec_sheet_add_floating_note(ctx: &mut Ctx<'_>, parsed: AddFloatin
     ))
 }
 
-fn run_sheet_update_floating_note(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: UpdateFloatingNoteParams = parse_params(&command_schema::<UpdateFloatingNoteParams>(), params)?;
-    exec_sheet_update_floating_note(ctx, parsed)
-}
-
 pub(crate) fn exec_sheet_update_floating_note(ctx: &mut Ctx<'_>, parsed: UpdateFloatingNoteParams) -> Result<CommandOutcome, EngineError> {
     let sheet_id = parse_sheet_id(&parsed.sheet_id)?;
     if parsed.body_markdown.is_none() && parsed.bounds_pt.is_none() && parsed.fill_color.is_none() && parsed.minimized.is_none() {
@@ -2534,11 +2463,6 @@ pub(crate) fn exec_sheet_update_floating_note(ctx: &mut Ctx<'_>, parsed: UpdateF
     ))
 }
 
-fn run_sheet_delete_floating_note(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: DeleteFloatingNoteParams = parse_params(&command_schema::<DeleteFloatingNoteParams>(), params)?;
-    exec_sheet_delete_floating_note(ctx, parsed)
-}
-
 pub(crate) fn exec_sheet_delete_floating_note(ctx: &mut Ctx<'_>, parsed: DeleteFloatingNoteParams) -> Result<CommandOutcome, EngineError> {
     let sheet_id = parse_sheet_id(&parsed.sheet_id)?;
 
@@ -2562,180 +2486,10 @@ pub(crate) fn exec_sheet_delete_floating_note(ctx: &mut Ctx<'_>, parsed: DeleteF
     ))
 }
 
-static SPECS: &[CommandSpec] = &command_specs!(
-    CommandGroup::Sheet;
-    {
-        id: "sheet.createData",
-        label: "New Data Table",
-        menu_path: "Insert/New Data Table",
-        shortcut: "Cmd+Shift+T",
-        summary: "Create a typed data table sheet and optional paired info/graph sheets.",
-        beginner: "Creates one of the eight scientific table archetypes (XY, Column, Grouped, Contingency, Survival, Parts of Whole, Multiple Variables, or Nested).",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: create_data_schema,
-        enabled: always_enabled,
-        run: run_sheet_create_data,
-    },
-    {
-        id: "sheet.rename",
-        label: "Rename Sheet",
-        menu_path: "Change/Rename Sheet",
-        summary: "Rename any sheet in Data, Info, Results, Graphs, or Layouts.",
-        beginner: "Updates the display title of a sheet (refusing frozen DataSheets) and refreshes dependent labels.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
-        input_schema: rename_sheet_schema,
-        enabled: always_enabled,
-        run: run_sheet_rename,
-    },
-    {
-        id: "sheet.delete",
-        label: "Delete Sheet",
-        menu_path: "Edit/Delete Sheet",
-        summary: "Delete a sheet and optionally cascade to its dependent family.",
-        beginner: "Removes a sheet from the project, blocking deletion on frozen sheets or when `cascade: false` with active dependents.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::MAY_DISCARD_DATA),
-        input_schema: command_schema::<DeleteSheetParams>,
-        enabled: always_enabled,
-        run: run_sheet_delete,
-    },
-    {
-        id: "sheet.duplicate",
-        label: "Duplicate Sheet",
-        menu_path: "Edit/Duplicate Sheet",
-        summary: "Duplicate a single sheet within its section.",
-        beginner: "Creates an independent copy of one Data, Info, Result, Graph, or Layout sheet.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<DuplicateSheetParams>,
-        enabled: always_enabled,
-        run: run_sheet_duplicate,
-    },
-    {
-        id: "sheet.duplicateFamily",
-        label: "Duplicate Family",
-        menu_path: "Edit/Duplicate Family",
-        summary: "Duplicate a data sheet together with its paired info, analyses, graphs, and layouts.",
-        beginner: "Clones a complete linked family of sheets so all formulas, analyses, and figures remain wired to the copied table.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<DuplicateFamilyParams>,
-        enabled: always_enabled,
-        run: run_sheet_duplicate_family,
-    },
-    {
-        id: "sheet.clonePipeline",
-        label: "Clone Pipeline",
-        menu_path: "Change/Clone Pipeline",
-        summary: "Clone a table structure and downstream analysis/graph/layout pipeline for a new experimental run.",
-        beginner: "Creates a new table preserving X coordinates, analyses, graphs, and layouts while clearing Y replicates for new measurements.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<ClonePipelineParams>,
-        enabled: always_enabled,
-        run: run_sheet_clone_pipeline,
-    },
-    {
-        id: "sheet.freeze",
-        label: "Freeze Sheet",
-        menu_path: "Change/Freeze Sheet",
-        summary: "Lock a DataSheet against accidental cell, link, or structural edits.",
-        beginner: "Prevents mutations, link refreshes, renaming, and deletion on a DataSheet while allowing downstream reads and graphs.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<SheetIdParams>,
-        enabled: always_enabled,
-        run: run_sheet_freeze,
-    },
-    {
-        id: "sheet.unfreeze",
-        label: "Unfreeze Sheet",
-        menu_path: "Change/Unfreeze Sheet",
-        summary: "Unlock a frozen DataSheet and recalculate linked dependents.",
-        beginner: "Restores mutability to a frozen DataSheet and triggers immediate link/DAG recalculation.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<SheetIdParams>,
-        enabled: always_enabled,
-        run: run_sheet_unfreeze,
-    },
-    {
-        id: "sheet.reorder",
-        label: "Reorder Sheet",
-        menu_path: "Change/Reorder Sheet",
-        summary: "Reorder sheets within a project navigator folder.",
-        beginner: "Moves a sheet to a new index by (`sheet_id`, `index`), by (`folder`, `from_index`, `to_index`), or by explicit `order` array.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<ReorderSheetParams>,
-        enabled: always_enabled,
-        run: run_sheet_reorder,
-    },
-    {
-        id: "sheet.select",
-        label: "Select Sheet",
-        menu_path: "View/Select Sheet",
-        summary: "Select the active sheet in the navigator or family pane.",
-        beginner: "Focuses a sheet in the navigator (`mode: \"navigator\"`) or sub-sheet family view (`mode: \"family\"`).",
-        effects: Effects::CHANGES_UI_STATE.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<SelectSheetParams>,
-        enabled: always_enabled,
-        run: run_sheet_select,
-    },
-    {
-        id: "sheet.extractResultTab",
-        label: "Extract Result Tab",
-        menu_path: "Insert/Extract Result Tab",
-        summary: "Create a reactive linked DataSheet from a ResultSheet sub-tab (such as PC scores, residuals, or cleaned data).",
-        beginner: "Copies a computed result table tab into a new linked data table so you can analyze or graph it.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<ExtractResultTabParams>,
-        enabled: has_result_sheet,
-        run: run_sheet_extract_result_tab,
-    },
-    {
-        id: "sheet.clearOrigin",
-        label: "Clear Origin Badge",
-        menu_path: "Change/Clear Origin Badge",
-        summary: "Clear the merge/import origin badge from one sheet or every sheet from the same source file.",
-        beginner: "Removes the navigator provenance badge from a single sheet or from all sheets merged from the same source file without changing titles or data.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<ClearOriginParams>,
-        enabled: always_enabled,
-        run: run_sheet_clear_origin,
-    },
-    {
-        id: "sheet.addFloatingNote",
-        label: "Add Floating Note",
-        menu_path: "Insert/Floating Note",
-        summary: "Attach a collapsible Markdown floating note callout to any Data, Info, Analysis, Graph, or Layout sheet.",
-        beginner: "Adds a movable sticky note with Markdown text and color presets to the active sheet.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<AddFloatingNoteParams>,
-        enabled: always_enabled,
-        run: run_sheet_add_floating_note,
-    },
-    {
-        id: "sheet.updateFloatingNote",
-        label: "Update Floating Note",
-        menu_path: "Format/Floating Note",
-        summary: "Update the Markdown text, bounds, fill color, or minimized state of an existing floating note on a sheet.",
-        beginner: "Edits an existing sticky note's text, position, size, background color, or collapsed state.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<UpdateFloatingNoteParams>,
-        enabled: always_enabled,
-        run: run_sheet_update_floating_note,
-    },
-    {
-        id: "sheet.deleteFloatingNote",
-        label: "Delete Floating Note",
-        menu_path: "Edit/Delete Floating Note",
-        summary: "Delete a floating note callout from a Data, Info, Analysis, Graph, or Layout sheet.",
-        beginner: "Removes a sticky note from its owning sheet.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::MAY_DISCARD_DATA),
-        input_schema: command_schema::<DeleteFloatingNoteParams>,
-        enabled: always_enabled,
-        run: run_sheet_delete_floating_note,
-    },
-);
-
 /// Registered command specifications for the `sheet` group.
 #[must_use]
 pub fn specs() -> &'static [CommandSpec] {
-    SPECS
+    crate::cmd::command::SHEET_SPECS
 }
 
 #[cfg(test)]
@@ -2748,17 +2502,13 @@ mod tests {
 
     use super::*;
 
-    fn find_spec(id: &str) -> &'static CommandSpec {
-        specs().iter().find(|s| s.id == id).unwrap()
-    }
-
     fn new_session(title: &str) -> Session {
         Session::from_document(ProjectDocument::new(title).unwrap())
     }
 
     fn exec_cmd(session: &mut Session, id: &str, caller: Caller, params: Value) -> Result<CommandOutcome, EngineError> {
         let cancel = AtomicBool::new(false);
-        session.execute_registered_spec(find_spec(id), params, caller, &cancel)
+        session.execute_with_caller(id, params, caller, &cancel)
     }
 
     #[test]

@@ -5,10 +5,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::cmd::helpers::{always_enabled, bad_input, require_info_sheet_mut, resolve_target_info_sheet_id};
-use crate::cmd::params::{command_schema, parse_params};
+use crate::cmd::helpers::{bad_input, require_info_sheet_mut, resolve_target_info_sheet_id};
 use crate::cmd::project::recalculate_dirty_with_links;
-use crate::cmd::{CommandGroup, CommandSpec, Ctx, Effects, command_specs};
+use crate::cmd::{CommandSpec, Ctx};
 use crate::{CommandOutcome, EngineError};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -22,11 +21,6 @@ pub struct SetNoteParams {
     /// When true, append to existing notes instead of overwriting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub append: Option<bool>,
-}
-
-fn run_info_set_note(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: SetNoteParams = parse_params(&command_schema::<SetNoteParams>(), params)?;
-    exec_info_set_note(ctx, parsed)
 }
 
 pub(crate) fn exec_info_set_note(ctx: &mut Ctx<'_>, parsed: SetNoteParams) -> Result<CommandOutcome, EngineError> {
@@ -113,11 +107,6 @@ fn parse_constant_value(value: Value, kind: Option<&str>) -> Result<ConstantValu
     }
 }
 
-fn run_info_set_constant(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: SetConstantParams = parse_params(&command_schema::<SetConstantParams>(), params)?;
-    exec_info_set_constant(ctx, parsed)
-}
-
 pub(crate) fn exec_info_set_constant(ctx: &mut Ctx<'_>, parsed: SetConstantParams) -> Result<CommandOutcome, EngineError> {
     let info_id = resolve_target_info_sheet_id(&ctx.session.doc, &parsed.sheet_id)?;
     let name = parsed.name.trim().to_owned();
@@ -157,11 +146,6 @@ pub struct RemoveConstantParams {
     /// Allow removing a non-existent constant without failing (default: false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub if_exists: Option<bool>,
-}
-
-fn run_info_remove_constant(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: RemoveConstantParams = parse_params(&command_schema::<RemoveConstantParams>(), params)?;
-    exec_info_remove_constant(ctx, parsed)
 }
 
 pub(crate) fn exec_info_remove_constant(ctx: &mut Ctx<'_>, parsed: RemoveConstantParams) -> Result<CommandOutcome, EngineError> {
@@ -210,47 +194,10 @@ pub(crate) fn exec_info_remove_constant(ctx: &mut Ctx<'_>, parsed: RemoveConstan
     })
 }
 
-static SPECS: [CommandSpec; 3] = command_specs!(
-    CommandGroup::Info;
-    {
-        id: "info.setNote",
-        label: "Set Info Note",
-        menu_path: "Info/Edit Note",
-        summary: "Set or append markdown notes on an InfoSheet.",
-        beginner: "Updates experiment notes on an InfoSheet (or the InfoSheet linked to a given DataSheet ID).",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<SetNoteParams>,
-        enabled: always_enabled,
-        run: run_info_set_note,
-    },
-    {
-        id: "info.setConstant",
-        label: "Set Info Constant",
-        menu_path: "Info/Set Constant",
-        summary: "Create or update a named InfoSheet constant and recalculate dependents.",
-        beginner: "Sets a hookable constant (number, date, or text with optional units) used by formulas, fits, and graph titles.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<SetConstantParams>,
-        enabled: always_enabled,
-        run: run_info_set_constant,
-    },
-    {
-        id: "info.removeConstant",
-        label: "Remove Info Constant",
-        menu_path: "Info/Remove Constant",
-        summary: "Remove a named constant from an InfoSheet and recalculate dependents.",
-        beginner: "Deletes a constant from an InfoSheet and re-evaluates any sheets that depended on it.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<RemoveConstantParams>,
-        enabled: always_enabled,
-        run: run_info_remove_constant,
-    },
-);
-
 /// Registered command specifications for the `info` group.
 #[must_use]
 pub fn specs() -> &'static [CommandSpec] {
-    &SPECS
+    crate::cmd::command::INFO_SPECS
 }
 
 #[cfg(test)]
@@ -265,17 +212,13 @@ mod tests {
     use super::*;
     use crate::Session;
 
-    fn find_spec(id: &str) -> &'static CommandSpec {
-        specs().iter().find(|s| s.id == id).unwrap()
-    }
-
     fn new_session(title: &str) -> Session {
         Session::from_document(ProjectDocument::new(title).unwrap())
     }
 
     fn exec_cmd(session: &mut Session, id: &str, caller: Caller, params: Value) -> Result<CommandOutcome, EngineError> {
         let cancel = AtomicBool::new(false);
-        session.execute_registered_spec(find_spec(id), params, caller, &cancel)
+        session.execute_with_caller(id, params, caller, &cancel)
     }
 
     #[test]

@@ -15,7 +15,6 @@ use serde_json::{Value, json};
 
 use super::super::Ctx;
 use super::super::helpers::{bad_input, column_subcolumn_count, ensure_sheet_not_frozen, parse_sheet_id};
-use super::super::params::{command_schema, parse_params};
 use super::super::project::recalculate_dirty_with_links;
 use super::{parse_target_archetype_kind, validate_project_cell_budget_after_change};
 use crate::{CommandOutcome, EngineError, ErrorCode, dag};
@@ -57,11 +56,6 @@ pub struct ConvertArchetypeParams {
     /// Return conversion preview without mutating document (default false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_only: Option<bool>,
-}
-
-pub(super) fn run_convert_archetype(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: ConvertArchetypeParams = parse_params(&command_schema::<ConvertArchetypeParams>(), raw)?;
-    exec_convert_archetype(ctx, p)
 }
 
 pub(crate) fn exec_convert_archetype(ctx: &mut Ctx<'_>, p: ConvertArchetypeParams) -> Result<CommandOutcome, EngineError> {

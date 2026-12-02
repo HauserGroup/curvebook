@@ -38,7 +38,7 @@ use crate::cmd::helpers::{
     next_unique_sheet_id_excluding, parse_sheet_id, parse_subcolumn_mode, prune_shortened_series_overrides, require_analyzable_data_sheet,
     require_data_sheet, select_result_tab, shift_point_overrides_on_insert_rows, snapshot_active_series_lengths, sync_info_linked_data_sheets,
 };
-use crate::cmd::params::{command_schema, deserialize_strict, parse_params};
+use crate::cmd::params::deserialize_strict;
 use crate::cmd::project::{
     RecalcSummary, collect_all_sheet_ids, extract_source_label, merge_imported_document, merge_imported_document_with_remap,
     next_collision_free_sheet_id, recalculate_dirty_with_links, resolve_optional_merged_at, stamp_document_origin,
@@ -318,11 +318,6 @@ pub(super) fn build_paste_link_spec(
     };
 
     Ok(ImportLinkSpec { source, filter, placement })
-}
-
-pub(super) fn run_paste_link(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: PasteLinkParams = parse_params(&command_schema::<PasteLinkParams>(), raw)?;
-    exec_paste_link(ctx, p)
 }
 
 pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<CommandOutcome, EngineError> {
@@ -679,11 +674,6 @@ pub(super) fn import_into_existing_sheet(
     Ok((info_idx.and(info_id), Vec::new()))
 }
 
-pub(super) fn run_import_csv(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: ImportCsvParams = parse_params(&command_schema::<ImportCsvParams>(), raw)?;
-    exec_import_csv(ctx, p)
-}
-
 pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<CommandOutcome, EngineError> {
     if let Some(ref title) = p.title {
         validate_title(title)?;
@@ -885,11 +875,6 @@ pub struct ImportPrismParams {
     pub merged_at: Option<String>,
 }
 
-pub(super) fn run_import_prism(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: ImportPrismParams = parse_params(&command_schema::<ImportPrismParams>(), raw)?;
-    exec_import_prism(ctx, p)
-}
-
 pub(crate) fn exec_import_prism(ctx: &mut Ctx<'_>, p: ImportPrismParams) -> Result<CommandOutcome, EngineError> {
     import_prism_with_params(ctx, p)
 }
@@ -1073,11 +1058,6 @@ pub struct ImportPzfxParams {
     pub merged_at: Option<String>,
 }
 
-pub(super) fn run_import_pzfx(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: ImportPzfxParams = parse_params(&command_schema::<ImportPzfxParams>(), raw)?;
-    exec_import_pzfx(ctx, p)
-}
-
 pub(crate) fn exec_import_pzfx(ctx: &mut Ctx<'_>, p: ImportPzfxParams) -> Result<CommandOutcome, EngineError> {
     let merged_at = resolve_optional_merged_at(p.merged_at.as_deref())?;
     let merge = p.merge.unwrap_or(false);
@@ -1174,11 +1154,6 @@ pub struct ImportXlsxParams {
     /// Optional caller-supplied UTC timestamp (`unix:<seconds>` or ISO-8601 UTC) recorded on merged sheet origins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged_at: Option<String>,
-}
-
-pub(super) fn run_import_xlsx(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: ImportXlsxParams = parse_params(&command_schema::<ImportXlsxParams>(), raw)?;
-    exec_import_xlsx(ctx, p)
 }
 
 pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result<CommandOutcome, EngineError> {
@@ -1713,11 +1688,6 @@ pub(super) fn assign_and_add_imported_sheet(
     Ok((sheet_id, title, rows, cols))
 }
 
-pub(super) fn run_import_plate_map(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: ImportPlateMapParams = parse_params(&command_schema::<ImportPlateMapParams>(), raw)?;
-    exec_import_plate_map(ctx, p)
-}
-
 pub(crate) fn exec_import_plate_map(ctx: &mut Ctx<'_>, p: ImportPlateMapParams) -> Result<CommandOutcome, EngineError> {
     let title = p.title.as_deref().unwrap_or("Plate Data");
     validate_title(title)?;
@@ -2011,11 +1981,6 @@ pub(super) fn resolve_tidy_mapping(p: &ImportTidyLongParams, headers: &[String])
         value_col,
         excluded_col: m.excluded_col.as_ref().map(|c| c.resolve(headers, "excluded_col")).transpose()?,
     })
-}
-
-pub(super) fn run_import_tidy_long(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: ImportTidyLongParams = parse_params(&command_schema::<ImportTidyLongParams>(), raw)?;
-    exec_import_tidy_long(ctx, p)
 }
 
 pub(crate) fn exec_import_tidy_long(ctx: &mut Ctx<'_>, p: ImportTidyLongParams) -> Result<CommandOutcome, EngineError> {

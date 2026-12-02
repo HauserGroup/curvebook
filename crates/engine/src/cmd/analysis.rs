@@ -25,11 +25,11 @@ use serde_json::{Map, Value, json};
 
 use super::export::de_opt_usize;
 use super::helpers::{
-    always_enabled, bad_input, has_analyzable_data_sheet, has_result_sheet, next_unique_sheet_id, parse_serde_enum, parse_sheet_id,
-    require_analyzable_data_sheet, require_result_sheet, sheet_id_exists, write_output_file,
+    bad_input, next_unique_sheet_id, parse_serde_enum, parse_sheet_id, require_analyzable_data_sheet, require_result_sheet, sheet_id_exists,
+    write_output_file,
 };
-use super::params::{command_schema, deserialize_strict, parse_params};
-use super::{CommandGroup, CommandSpec, Ctx, Effects, command_specs};
+use super::params::deserialize_strict;
+use super::{CommandSpec, Ctx};
 use crate::dag;
 use crate::methods_report::{ReportFormat, ReportScope, generate_methods_report_with_scope};
 use crate::services::{SaveUserEquationRequest, UserEquationLibrary, clone_builtin_equation_template};
@@ -45,206 +45,11 @@ enum AnalysisDomain {
 
 type AxisRangeFilter = (Option<f64>, Option<f64>);
 
-const MUTATE_AND_IDEMPOTENT: Effects = Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT);
-const EXPORT_EFFECTS: Effects = Effects::WRITES_FILESYSTEM.with(Effects::IDEMPOTENT);
-
 /// Return all registered analysis and result reporting command specifications.
 #[must_use]
 pub fn specs() -> &'static [CommandSpec] {
-    SPECS
+    crate::cmd::command::ANALYSIS_SPECS
 }
-
-static SPECS: &[CommandSpec] = &command_specs!(
-    CommandGroup::Analysis;
-    {
-        id: "analyze.run",
-        label: "Run Analyses",
-        menu_path: "Analyze/Run Analyses",
-        shortcut: "Cmd+Enter",
-        summary: "Recalculate all dirty or upstream-dependent analysis result sheets across the project DAG.",
-        beginner: "Refreshes every analysis sheet so all tables, stats, and curve fits match the latest data.",
-        effects: MUTATE_AND_IDEMPOTENT,
-        input_schema: command_schema::<AnalyzeRunParams>,
-        enabled: always_enabled,
-        run: run_analyze_run,
-    },
-    {
-        id: "transform.run",
-        label: "Run Transformation",
-        menu_path: "Analyze/Transform",
-        summary: "Create and execute a mathematical, normalization, baseline, transpose, prune, select, or simulation transformation sheet.",
-        beginner: "Runs a reproducible data transformation pipeline on a data sheet and writes the output to a linked result sheet.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<TransformRunSchema>,
-        enabled: has_analyzable_data_sheet,
-        run: run_transform_run,
-    },
-    {
-        id: "stats.run",
-        label: "Run Statistical Test",
-        menu_path: "Analyze/Statistical Test",
-        summary: "Create and execute a hypothesis test, ANOVA, contingency, survival, ROC, GLM, or multivariate analysis.",
-        beginner: "Runs a statistical test on a compatible data sheet and stores tables, P values, and assumption checks.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<StatsRunSchema>,
-        enabled: has_analyzable_data_sheet,
-        run: run_stats_run,
-    },
-    {
-        id: "fit.run",
-        label: "Run Curve Fit / Regression",
-        menu_path: "Analyze/Fit Curve",
-        summary: "Create and execute linear, Deming, built-in nonlinear, global shared-parameter, or custom DSL regression.",
-        beginner: "Fits a linear or nonlinear dose-response/kinetic curve with confidence bands and model comparisons.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM),
-        input_schema: command_schema::<FitRunSchema>,
-        enabled: has_analyzable_data_sheet,
-        run: run_fit_run,
-    },
-    {
-        id: "analysis.add",
-        label: "Add Analysis",
-        menu_path: "Analyze/Add Analysis",
-        summary: "Attach and compute a new analysis of any domain (transform, stats, or regression) for a data sheet.",
-        beginner: "Adds a new live analysis sheet linked to an input table and computes its initial results.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM),
-        input_schema: command_schema::<AnalysisRunSchema>,
-        enabled: has_analyzable_data_sheet,
-        run: run_analysis_add,
-    },
-    {
-        id: "analysis.run",
-        label: "New / Run Analysis",
-        menu_path: "Analyze/Analyze Data",
-        summary: "Create and run a new analysis sheet, recalculate an existing result sheet by ID, or recalculate the project when empty.",
-        beginner: "Runs a new analysis when source and kind are provided, or refreshes an existing analysis sheet.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM),
-        input_schema: command_schema::<AnalysisRunSchema>,
-        enabled: always_enabled,
-        run: run_analysis_run,
-    },
-    {
-        id: "analysis.updateParams",
-        label: "Change Analysis Parameters",
-        menu_path: "Change/Analysis Parameters",
-        summary: "Update analysis kind, confidence level, dataset selection, P-value formatting, or parameter rules and recalculate.",
-        beginner: "Modifies settings on an existing result sheet without recreating it and refreshes downstream sheets.",
-        effects: MUTATE_AND_IDEMPOTENT.with(Effects::READS_FILESYSTEM),
-        input_schema: command_schema::<AnalysisUpdateParams>,
-        enabled: has_result_sheet,
-        run: run_analysis_update_params,
-    },
-    {
-        id: "analysis.retargetData",
-        label: "Change Data Analyzed",
-        menu_path: "Change/Data Analyzed",
-        summary: "Rebind an existing analysis result sheet to a different compatible data sheet or subset of datasets.",
-        beginner: "Points an existing analysis at a different data table and recalculates it immediately.",
-        effects: MUTATE_AND_IDEMPOTENT,
-        input_schema: command_schema::<RetargetDataParams>,
-        enabled: has_result_sheet,
-        run: run_analysis_retarget_data,
-    },
-    {
-        id: "analysis.exportJson",
-        label: "Export Results (JSON)",
-        menu_path: "File/Export/Results (JSON)",
-        summary: "Serialize a result sheet (tables, scalars, parameters, checklist) to JSON and optionally save it atomically.",
-        beginner: "Exports an analysis result sheet as structured JSON text or saves it to a `.json` file.",
-        effects: EXPORT_EFFECTS,
-        input_schema: command_schema::<ExportResultJsonParams>,
-        enabled: has_result_sheet,
-        run: run_analysis_export_json,
-    },
-    {
-        id: "analysis.exportCsv",
-        label: "Export Results (CSV)",
-        menu_path: "File/Export/Results (CSV)",
-        summary: "Export a specific tab or tidy combined CSV representation of a result sheet and optionally save it atomically.",
-        beginner: "Exports result tables to CSV/TSV text with configurable delimiter and decimal separator.",
-        effects: EXPORT_EFFECTS,
-        input_schema: command_schema::<ExportResultCsvParams>,
-        enabled: has_result_sheet,
-        run: run_analysis_export_csv,
-    },
-    {
-        id: "result.generateReport",
-        label: "Save Methods Report",
-        menu_path: "File/Export/Methods Report",
-        summary: "Generate a publication-ready statistical methods prose report in `plain`, `markdown`, or `latex`, optionally saving to disk.",
-        beginner: "Creates a narrative methods paragraph describing the statistical test, sample sizes, and options used.",
-        effects: EXPORT_EFFECTS,
-        input_schema: command_schema::<GenerateReportParams>,
-        enabled: has_result_sheet,
-        run: run_result_generate_report,
-    },
-    {
-        id: "stats.pvalueStack",
-        label: "Multiple Testing p-Value Adjustment",
-        menu_path: "Analyze/Multiple Testing p-Value Adjustment",
-        summary: "Adjust a column stack of raw P values across 9 FWER/FDR multiplicity procedures and report discoveries.",
-        beginner: "Adjusts a column of P values using Bonferroni, Holm, Hochberg, Hommel, Šídák, Holm-Šídák, Benjamini-Hochberg, BKY two-stage, or Benjamini-Yekutieli (short aliases: `bonferroni`, `holm`, `hochberg`, `hommel`, `BH`, `fdr`, `BY`).",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<StatsPvalueStackParams>,
-        enabled: has_analyzable_data_sheet,
-        run: run_stats_pvalue_stack,
-    },
-    {
-        id: "fit.listUserEquations",
-        label: "List User Equations",
-        menu_path: "Analyze/User Equations/List",
-        summary: "List saved custom DSL equations.",
-        beginner: "Lists all custom curve-fitting equations saved in the local user equation library.",
-        effects: Effects::READS_FILESYSTEM.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<UserEquationListParams>,
-        enabled: always_enabled,
-        run: run_fit_list_user_equations,
-    },
-    {
-        id: "fit.getUserEquation",
-        label: "Get User Equation",
-        menu_path: "Analyze/User Equations/Get",
-        summary: "Get a saved custom DSL equation by ID.",
-        beginner: "Fetches the DSL source, parameter names, and metadata for one saved user equation.",
-        effects: Effects::READS_FILESYSTEM.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<UserEquationIdParams>,
-        enabled: always_enabled,
-        run: run_fit_get_user_equation,
-    },
-    {
-        id: "fit.saveUserEquation",
-        label: "Save User Equation",
-        menu_path: "Analyze/User Equations/Save...",
-        summary: "Validate and atomically save a custom DSL equation.",
-        beginner: "Compiles and saves a custom curve-fitting equation for reuse across projects.",
-        effects: EXPORT_EFFECTS,
-        input_schema: command_schema::<UserEquationSaveParams>,
-        enabled: always_enabled,
-        run: run_fit_save_user_equation,
-    },
-    {
-        id: "fit.deleteUserEquation",
-        label: "Delete User Equation",
-        menu_path: "Analyze/User Equations/Delete",
-        summary: "Delete a saved custom equation by ID.",
-        beginner: "Deletes a custom equation from the local user equation library.",
-        effects: EXPORT_EFFECTS,
-        input_schema: command_schema::<UserEquationIdParams>,
-        enabled: always_enabled,
-        run: run_fit_delete_user_equation,
-    },
-    {
-        id: "fit.cloneBuiltinEquation",
-        label: "Clone Built-in Equation",
-        menu_path: "Analyze/User Equations/Clone Built-in...",
-        summary: "Clone a built-in equation into an editable DSL template.",
-        beginner: "Generates editable DSL source (with constraints and transforms) from any built-in curve-fitting equation.",
-        effects: EXPORT_EFFECTS,
-        input_schema: command_schema::<UserEquationCloneBuiltinParams>,
-        enabled: always_enabled,
-        run: run_fit_clone_builtin_equation,
-    },
-);
 
 // ---------------------------------------------------------------------------
 // Shared JSON Utilities (reused by graph.rs and layout.rs)
@@ -530,7 +335,7 @@ struct AnalysisFitExtrasSchema {
 
 #[allow(dead_code)]
 #[derive(JsonSchema)]
-struct TransformRunSchema {
+pub(super) struct TransformRunSchema {
     #[serde(flatten)]
     base: AnalysisBaseSchema,
     /// Transform kind (`math`, `normalize`, `remove_baseline`, `transpose`, `prune_rows`, `select_and_transform`, `simulate`, `random_sample`, `row_statistics`, `fraction_of_total`, `curve_calculus`, `auc`, `fit_spline_lowess`) or typed object.
@@ -563,7 +368,7 @@ struct TransformRunSchema {
 
 #[allow(dead_code)]
 #[derive(JsonSchema)]
-struct StatsRunSchema {
+pub(super) struct StatsRunSchema {
     #[serde(flatten)]
     base: AnalysisBaseSchema,
     /// Statistical test shorthand (e.g. `unpaired_t`, `welch_t`, `paired_t`, `ratio_paired_t`, `one_sample_ratio_t`, `lognormal_t`, `lognormal_welch_t`, `mann_whitney`, `wilcoxon`, `one_sample_t`, `one_way_anova`, `welch_anova`, `rm_one_way_anova`, `lognormal_one_way_anova`, `lognormal_welch_anova`, `lognormal_rm_anova`, `kruskal_wallis`, `friedman`, `ancova`, `two_way_anova`, `three_way_anova`, `nested_t`, `nested_anova`, `descriptive`, `normality`, `frequency_distribution`, `rout`, `grubbs`, `levene`, `multiple_row_t_tests`, `contingency`, `fisher_exact`, `barnard_exact`, `cmh`, `kaplan_meier`, `cox_ph`, `competing_risks`, `roc`, `bland_altman`, `passing_bablok`, `pvalue_stack`, `power`, `monte_carlo`, `pca`, `correlation`, `kendall`, `clustering`, `manova`) or typed AnalysisKind object.
@@ -615,7 +420,7 @@ pub struct StatsPvalueStackParams {
 
 #[allow(dead_code)]
 #[derive(JsonSchema)]
-struct FitRunSchema {
+pub(super) struct FitRunSchema {
     #[serde(flatten)]
     base: AnalysisBaseSchema,
     /// Regression kind or equation shorthand (e.g. `4pl` / `log_agonist_vs_response_4pl`, `4pl_inhibitor` / `log_inhibitor_vs_response_4pl`, `3pl`, `linear`, `deming`, `michaelis_menten`, `one_phase_decay`, `one_site_specific_binding`) or typed object.
@@ -632,7 +437,7 @@ struct FitRunSchema {
 
 #[allow(dead_code)]
 #[derive(JsonSchema)]
-struct AnalysisRunSchema {
+pub(super) struct AnalysisRunSchema {
     #[serde(flatten)]
     base: AnalysisBaseSchema,
     /// Any analysis kind shorthand or typed AnalysisKind object.
@@ -863,11 +668,6 @@ fn resolve_user_equation_library(policy: &ExternalPathPolicy, dir_override: Opti
     Ok(lib)
 }
 
-fn run_fit_list_user_equations(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: UserEquationListParams = parse_params(&command_schema::<UserEquationListParams>(), raw)?;
-    exec_fit_list_user_equations(ctx, params)
-}
-
 pub(crate) fn exec_fit_list_user_equations(ctx: &mut Ctx<'_>, params: UserEquationListParams) -> Result<CommandOutcome, EngineError> {
     let lib = resolve_user_equation_library(&ctx.session.path_policy, params.dir.as_deref())?;
     let equations = lib.list()?;
@@ -880,11 +680,6 @@ pub(crate) fn exec_fit_list_user_equations(ctx: &mut Ctx<'_>, params: UserEquati
             "equations": equations,
         }),
     ))
-}
-
-fn run_fit_get_user_equation(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: UserEquationIdParams = parse_params(&command_schema::<UserEquationIdParams>(), raw)?;
-    exec_fit_get_user_equation(ctx, params)
 }
 
 pub(crate) fn exec_fit_get_user_equation(ctx: &mut Ctx<'_>, params: UserEquationIdParams) -> Result<CommandOutcome, EngineError> {
@@ -901,11 +696,6 @@ pub(crate) fn exec_fit_get_user_equation(ctx: &mut Ctx<'_>, params: UserEquation
             "store_path": lib.store_path().to_string_lossy(),
         }),
     ))
-}
-
-fn run_fit_save_user_equation(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: UserEquationSaveParams = parse_params(&command_schema::<UserEquationSaveParams>(), raw)?;
-    exec_fit_save_user_equation(ctx, params)
 }
 
 pub(crate) fn exec_fit_save_user_equation(ctx: &mut Ctx<'_>, params: UserEquationSaveParams) -> Result<CommandOutcome, EngineError> {
@@ -929,11 +719,6 @@ pub(crate) fn exec_fit_save_user_equation(ctx: &mut Ctx<'_>, params: UserEquatio
     ))
 }
 
-fn run_fit_delete_user_equation(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: UserEquationIdParams = parse_params(&command_schema::<UserEquationIdParams>(), raw)?;
-    exec_fit_delete_user_equation(ctx, params)
-}
-
 pub(crate) fn exec_fit_delete_user_equation(ctx: &mut Ctx<'_>, params: UserEquationIdParams) -> Result<CommandOutcome, EngineError> {
     let lib = resolve_user_equation_library(&ctx.session.path_policy, params.dir.as_deref())?;
     let deleted = lib.delete(&params.id)?;
@@ -946,11 +731,6 @@ pub(crate) fn exec_fit_delete_user_equation(ctx: &mut Ctx<'_>, params: UserEquat
             "store_path": lib.store_path().to_string_lossy(),
         }),
     ))
-}
-
-fn run_fit_clone_builtin_equation(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: UserEquationCloneBuiltinParams = parse_params(&command_schema::<UserEquationCloneBuiltinParams>(), raw)?;
-    exec_fit_clone_builtin_equation(ctx, params)
 }
 
 pub(crate) fn exec_fit_clone_builtin_equation(ctx: &mut Ctx<'_>, params: UserEquationCloneBuiltinParams) -> Result<CommandOutcome, EngineError> {
@@ -985,41 +765,17 @@ pub(crate) fn exec_fit_clone_builtin_equation(ctx: &mut Ctx<'_>, params: UserEqu
 // Command Runners
 // ---------------------------------------------------------------------------
 
-fn run_analyze_run(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<AnalyzeRunParams>();
-    let _parsed: AnalyzeRunParams = parse_params(&schema, raw)?;
-    exec_analyze_run(ctx, _parsed)
-}
-
 pub(crate) fn exec_analyze_run(ctx: &mut Ctx<'_>, _parsed: AnalyzeRunParams) -> Result<CommandOutcome, EngineError> {
     let recalculated = dag::recalculate_project_with_report_cancellable(&mut ctx.session.doc, Some(ctx.cancelled))?.total_updated();
     Ok(CommandOutcome::mutated("analyze.run", "ran analysis pipeline", json!({ "recalculated_sheets": recalculated })))
-}
-
-fn run_transform_run(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<TransformRunSchema>();
-    let parsed: RunAnalysisParams = parse_params(&schema, raw)?;
-    exec_transform_run(ctx, parsed)
 }
 
 pub(crate) fn exec_transform_run(ctx: &mut Ctx<'_>, parsed: RunAnalysisParams) -> Result<CommandOutcome, EngineError> {
     exec_analysis_with_domain(ctx, "transform.run", parsed, AnalysisDomain::TransformOnly)
 }
 
-fn run_stats_run(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<StatsRunSchema>();
-    let parsed: RunAnalysisParams = parse_params(&schema, raw)?;
-    exec_stats_run(ctx, parsed)
-}
-
 pub(crate) fn exec_stats_run(ctx: &mut Ctx<'_>, parsed: RunAnalysisParams) -> Result<CommandOutcome, EngineError> {
     exec_analysis_with_domain(ctx, "stats.run", parsed, AnalysisDomain::StatsOnly)
-}
-
-fn run_stats_pvalue_stack(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<StatsPvalueStackParams>();
-    let parsed: StatsPvalueStackParams = parse_params(&schema, raw)?;
-    exec_stats_pvalue_stack(ctx, parsed)
 }
 
 pub(crate) fn exec_stats_pvalue_stack(ctx: &mut Ctx<'_>, parsed: StatsPvalueStackParams) -> Result<CommandOutcome, EngineError> {
@@ -1052,30 +808,12 @@ pub(crate) fn exec_stats_pvalue_stack(ctx: &mut Ctx<'_>, parsed: StatsPvalueStac
     exec_analysis_with_domain(ctx, "stats.pvalueStack", run_params, AnalysisDomain::StatsOnly)
 }
 
-fn run_fit_run(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<FitRunSchema>();
-    let parsed: RunAnalysisParams = parse_params(&schema, raw)?;
-    exec_fit_run(ctx, parsed)
-}
-
 pub(crate) fn exec_fit_run(ctx: &mut Ctx<'_>, parsed: RunAnalysisParams) -> Result<CommandOutcome, EngineError> {
     exec_analysis_with_domain(ctx, "fit.run", parsed, AnalysisDomain::FitOnly)
 }
 
-fn run_analysis_add(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<AnalysisRunSchema>();
-    let parsed: RunAnalysisParams = parse_params(&schema, raw)?;
-    exec_analysis_add(ctx, parsed)
-}
-
 pub(crate) fn exec_analysis_add(ctx: &mut Ctx<'_>, parsed: RunAnalysisParams) -> Result<CommandOutcome, EngineError> {
     exec_analysis_with_domain(ctx, "analysis.add", parsed, AnalysisDomain::Any)
-}
-
-fn run_analysis_run(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<AnalysisRunSchema>();
-    let parsed: RunAnalysisParams = parse_params(&schema, raw)?;
-    exec_analysis_run(ctx, parsed)
 }
 
 pub(crate) fn exec_analysis_run(ctx: &mut Ctx<'_>, parsed: RunAnalysisParams) -> Result<CommandOutcome, EngineError> {
@@ -1443,12 +1181,6 @@ fn run_existing_or_project_analysis(
     Ok(CommandOutcome::mutated(command_id, "recalculated analyses", json!({ "recalculated_sheets": recalculated })))
 }
 
-fn run_analysis_update_params(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<AnalysisUpdateParams>();
-    let parsed: AnalysisUpdateParams = parse_params(&schema, raw)?;
-    exec_analysis_update_params(ctx, parsed)
-}
-
 pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpdateParams) -> Result<CommandOutcome, EngineError> {
     let doc = &mut ctx.session.doc;
     let id = parse_sheet_id(&parsed.sheet_id)?;
@@ -1567,12 +1299,6 @@ fn update_params_to_value(parsed: &AnalysisUpdateParams) -> Value {
     Value::Object(map)
 }
 
-fn run_analysis_retarget_data(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<RetargetDataParams>();
-    let parsed: RetargetDataParams = parse_params(&schema, raw)?;
-    exec_analysis_retarget_data(ctx, parsed)
-}
-
 pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDataParams) -> Result<CommandOutcome, EngineError> {
     let doc = &mut ctx.session.doc;
     let id = parse_sheet_id(&parsed.sheet_id)?;
@@ -1625,12 +1351,6 @@ fn write_export_outcome(
     Ok(CommandOutcome::read_only(command_id, message, payload))
 }
 
-fn run_analysis_export_json(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<ExportResultJsonParams>();
-    let params: ExportResultJsonParams = parse_params(&schema, raw)?;
-    exec_analysis_export_json(ctx, params)
-}
-
 pub(crate) fn exec_analysis_export_json(ctx: &mut Ctx<'_>, params: ExportResultJsonParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let res = require_result_sheet(ctx.session.document(), &id)?;
@@ -1645,12 +1365,6 @@ pub(crate) fn exec_analysis_export_json(ctx: &mut Ctx<'_>, params: ExportResultJ
         &json_text,
         payload,
     )
-}
-
-fn run_analysis_export_csv(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<ExportResultCsvParams>();
-    let params: ExportResultCsvParams = parse_params(&schema, raw)?;
-    exec_analysis_export_csv(ctx, params)
 }
 
 pub(crate) fn exec_analysis_export_csv(ctx: &mut Ctx<'_>, params: ExportResultCsvParams) -> Result<CommandOutcome, EngineError> {
@@ -1691,12 +1405,6 @@ pub(crate) fn exec_analysis_export_csv(ctx: &mut Ctx<'_>, params: ExportResultCs
         &csv,
         payload,
     )
-}
-
-fn run_result_generate_report(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let schema = command_schema::<GenerateReportParams>();
-    let params: GenerateReportParams = parse_params(&schema, raw)?;
-    exec_result_generate_report(ctx, params)
 }
 
 pub(crate) fn exec_result_generate_report(ctx: &mut Ctx<'_>, params: GenerateReportParams) -> Result<CommandOutcome, EngineError> {
@@ -5164,6 +4872,7 @@ mod tests {
 
     use super::*;
     use crate::Session;
+    use crate::cmd::CommandGroup;
 
     fn session_with_col_data() -> Session {
         let mut doc = ProjectDocument::new("Analysis Unit Test").unwrap();

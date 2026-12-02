@@ -12,21 +12,19 @@ use serde::de::{Deserializer, Error as DeError, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::helpers::{bad_input, bad_input_ptr, encode_base64, has_exportable_sheet, has_graph_sheet, has_layout_sheet, parse_sheet_id};
-use super::params::{NonEmptyStrSchema, command_schema, parse_params};
-use super::{CommandGroup, CommandSpec, Ctx, Effects, command_specs};
+use super::helpers::{bad_input, bad_input_ptr, encode_base64, parse_sheet_id};
+use super::params::NonEmptyStrSchema;
+use super::{CommandSpec, Ctx};
 use crate::services::{
     EmfSheetKind, ExportArtifactFormat, ExportArtifactRequest, ExportTarget, RasterSizingPolicy, compile_visual_scene_for_sheet,
     export_document_artifact,
 };
 use crate::{CommandOutcome, EngineError};
 
-const EXPORT_EFFECTS: Effects = Effects::WRITES_FILESYSTEM.with(Effects::IDEMPOTENT);
-
 /// Return all registered figure export command specifications.
 #[must_use]
 pub fn specs() -> &'static [CommandSpec] {
-    SPECS
+    crate::cmd::command::EXPORT_SPECS
 }
 
 /// Build a figure export outcome that states every scene warning, so an omitted fitted curve (failed,
@@ -44,109 +42,6 @@ fn figure_export_outcome(command_id: &str, message: &str, mut payload: Value, wa
     outcome.warnings = warnings.iter().map(|w| format!("{}: {}", w.code, w.message)).collect();
     outcome
 }
-
-static SPECS: &[CommandSpec] = &command_specs!(
-    CommandGroup::Export;
-    {
-        id: "export.svg",
-        label: "Export SVG",
-        menu_path: "File/Export/SVG",
-        summary: "Render a graph or layout sheet to scalable vector graphics (SVG) and optionally write it atomically to disk.",
-        beginner: "Exports the selected graph or layout as crisp SVG text, optionally saving it to a file path.",
-        effects: EXPORT_EFFECTS,
-        input_schema: command_schema::<ExportSvgParams>,
-        enabled: has_exportable_sheet,
-        run: run_export_svg,
-    },
-    {
-        id: "export.pdf",
-        label: "Export PDF",
-        menu_path: "File/Export/PDF",
-        summary: "Render one or more graph or layout sheets to publication PDF (sRGB, print CMYK, or grayscale) and optionally write it atomically to disk.",
-        beginner: "Creates a single-page or multi-page vector PDF from one or more graphs and layouts.",
-        effects: EXPORT_EFFECTS,
-        input_schema: command_schema::<ExportPdfParams>,
-        enabled: has_exportable_sheet,
-        run: run_export_pdf,
-    },
-    {
-        id: "export.png",
-        label: "Export PNG",
-        menu_path: "File/Export/PNG",
-        summary: "Rasterize a graph or layout sheet to a PNG image at the requested pixel dimensions or DPI.",
-        beginner: "Renders a graph or layout to a high-DPI PNG image, returning base64 bytes and optionally saving to disk.",
-        effects: EXPORT_EFFECTS,
-        input_schema: command_schema::<ExportPngParams>,
-        enabled: has_exportable_sheet,
-        run: run_export_png,
-    },
-    {
-        id: "export.tiff",
-        label: "Export TIFF",
-        menu_path: "File/Export/TIFF",
-        summary: "Rasterize a graph or layout sheet to a TIFF image with selectable compression (`none`, `lzw`, `deflate`).",
-        beginner: "Renders a publication TIFF image at custom DPI or resolution with lossless compression.",
-        effects: EXPORT_EFFECTS,
-        input_schema: command_schema::<ExportTiffParams>,
-        enabled: has_exportable_sheet,
-        run: run_export_tiff,
-    },
-    {
-        id: "graph.exportSvg",
-        label: "Export Graph SVG",
-        menu_path: "File/Export/SVG",
-        summary: "Export a graph sheet to SVG using the unified SVG renderer.",
-        beginner: "Exports the active graph to vector SVG format.",
-        effects: EXPORT_EFFECTS,
-        input_schema: command_schema::<ExportSvgParams>,
-        enabled: has_exportable_sheet,
-        run: run_graph_export_svg,
-    },
-    {
-        id: "graph.exportPdf",
-        label: "Export Graph PDF",
-        menu_path: "File/Export/PDF",
-        summary: "Export a graph sheet (or sheet list) to vector PDF.",
-        beginner: "Exports the active graph to publication PDF format.",
-        effects: EXPORT_EFFECTS,
-        input_schema: command_schema::<ExportPdfParams>,
-        enabled: has_exportable_sheet,
-        run: run_graph_export_pdf,
-    },
-    {
-        id: "graph.exportPng",
-        label: "Export Graph PNG",
-        menu_path: "File/Export/PNG",
-        summary: "Export a graph sheet to a raster PNG image.",
-        beginner: "Exports the active graph to a PNG bitmap at configurable DPI and size.",
-        effects: EXPORT_EFFECTS,
-        input_schema: command_schema::<ExportPngParams>,
-        enabled: has_exportable_sheet,
-        run: run_graph_export_png,
-    },
-    {
-        id: "graph.exportEmf",
-        label: "Export Graph EMF",
-        menu_path: "File/Export/Graph EMF",
-        summary: "Export a graph sheet as a Windows Enhanced Metafile (EMF) vector graphic.",
-        beginner: "Exports a graph sheet to EMF for insertion into Office documents.",
-        effects: EXPORT_EFFECTS,
-        input_schema: command_schema::<ExportEmfParams>,
-        enabled: has_graph_sheet,
-        run: run_graph_export_emf,
-    },
-    {
-        id: "layout.exportEmf",
-        label: "Export Layout EMF",
-        menu_path: "File/Export/Layout EMF",
-        summary: "Export a multi-panel layout sheet as a Windows Enhanced Metafile (EMF) vector graphic.",
-        beginner: "Exports a multi-panel layout sheet to EMF for insertion into Office documents.",
-        effects: EXPORT_EFFECTS,
-        input_schema: command_schema::<ExportEmfParams>,
-        enabled: has_layout_sheet,
-        run: run_layout_export_emf,
-    },
-);
 
 // ---------------------------------------------------------------------------
 // Shared Export & Serde Utilities (reused across sibling cmd modules)
@@ -367,16 +262,6 @@ pub struct ExportEmfParams {
 // Command Runners
 // ---------------------------------------------------------------------------
 
-fn run_export_svg(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: ExportSvgParams = parse_params(&command_schema::<ExportSvgParams>(), raw)?;
-    exec_svg_with_id(ctx, "export.svg", params)
-}
-
-fn run_graph_export_svg(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: ExportSvgParams = parse_params(&command_schema::<ExportSvgParams>(), raw)?;
-    exec_svg_with_id(ctx, "graph.exportSvg", params)
-}
-
 pub(crate) fn exec_export_svg(ctx: &mut Ctx<'_>, params: ExportSvgParams) -> Result<CommandOutcome, EngineError> {
     exec_svg_with_id(ctx, "export.svg", params)
 }
@@ -432,16 +317,6 @@ fn exec_svg_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: ExportSvgParams
         }),
         &warnings,
     ))
-}
-
-fn run_export_pdf(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: ExportPdfParams = parse_params(&command_schema::<ExportPdfParams>(), raw)?;
-    exec_pdf_with_id(ctx, "export.pdf", params)
-}
-
-fn run_graph_export_pdf(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: ExportPdfParams = parse_params(&command_schema::<ExportPdfParams>(), raw)?;
-    exec_pdf_with_id(ctx, "graph.exportPdf", params)
 }
 
 pub(crate) fn exec_export_pdf(ctx: &mut Ctx<'_>, params: ExportPdfParams) -> Result<CommandOutcome, EngineError> {
@@ -515,16 +390,6 @@ fn exec_pdf_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: ExportPdfParams
     ))
 }
 
-fn run_export_png(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: ExportPngParams = parse_params(&command_schema::<ExportPngParams>(), raw)?;
-    exec_png_with_id(ctx, "export.png", params)
-}
-
-fn run_graph_export_png(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: ExportPngParams = parse_params(&command_schema::<ExportPngParams>(), raw)?;
-    exec_png_with_id(ctx, "graph.exportPng", params)
-}
-
 pub(crate) fn exec_export_png(ctx: &mut Ctx<'_>, params: ExportPngParams) -> Result<CommandOutcome, EngineError> {
     exec_png_with_id(ctx, "export.png", params)
 }
@@ -576,11 +441,6 @@ fn parse_tiff_compression(raw: Option<&str>) -> Result<(&'static str, TiffCompre
     }
 }
 
-fn run_export_tiff(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: ExportTiffParams = parse_params(&command_schema::<ExportTiffParams>(), raw)?;
-    exec_export_tiff(ctx, params)
-}
-
 pub(crate) fn exec_export_tiff(ctx: &mut Ctx<'_>, params: ExportTiffParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let (compression_label, compression) = parse_tiff_compression(params.compression.as_deref())?;
@@ -614,16 +474,6 @@ pub(crate) fn exec_export_tiff(ctx: &mut Ctx<'_>, params: ExportTiffParams) -> R
         }),
         &artifact.warnings,
     ))
-}
-
-fn run_graph_export_emf(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: ExportEmfParams = parse_params(&command_schema::<ExportEmfParams>(), raw)?;
-    exec_emf_with_kind(ctx, "graph.exportEmf", EmfSheetKind::Graph, params)
-}
-
-fn run_layout_export_emf(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: ExportEmfParams = parse_params(&command_schema::<ExportEmfParams>(), raw)?;
-    exec_emf_with_kind(ctx, "layout.exportEmf", EmfSheetKind::Layout, params)
 }
 
 pub(crate) fn exec_graph_export_emf(ctx: &mut Ctx<'_>, params: ExportEmfParams) -> Result<CommandOutcome, EngineError> {
@@ -673,6 +523,8 @@ mod tests {
         Cell, DataSheet, ErrorCode, GraphKind, GraphSheet, LayoutSheet, LayoutSpec, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, XyTable,
     };
     use serde_json::json;
+
+    use crate::cmd::{CommandGroup, Effects};
 
     use super::*;
     use crate::Session;

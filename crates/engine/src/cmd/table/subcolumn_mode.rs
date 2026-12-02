@@ -10,7 +10,6 @@ use serde_json::{Value, json};
 
 use super::super::Ctx;
 use super::super::helpers::{bad_input, ensure_sheet_not_frozen, parse_sheet_id, parse_subcolumn_mode, prune_out_of_bounds_point_overrides};
-use super::super::params::{command_schema, parse_params};
 use super::super::project::recalculate_dirty_with_links;
 use super::validate_project_cell_budget_after_change;
 use crate::{CommandOutcome, EngineError, ErrorCode};
@@ -84,11 +83,6 @@ impl SubcolumnModePreview {
         }
         reasons.join("; ")
     }
-}
-
-pub(super) fn run_set_subcolumn_mode(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: SetSubcolumnModeParams = parse_params(&command_schema::<SetSubcolumnModeParams>(), raw)?;
-    exec_set_subcolumn_mode(ctx, p)
 }
 
 fn current_mode_and_datasets(ds: &DataSheet) -> Result<(TableKind, SubcolumnMode, &[DataSetColumn], usize, usize), EngineError> {

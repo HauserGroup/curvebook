@@ -20,13 +20,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::helpers::{
-    always_enabled, bad_input, bad_input_ptr, column_subcolumn_count, ensure_sheet_not_frozen, has_data_or_result_sheet, has_data_sheet,
-    has_multivar_sheet, has_nested_sheet, parse_sheet_id, prune_shortened_series_overrides, remap_point_overrides_on_permute_rows,
-    require_data_sheet, require_unfrozen_data_sheet_mut, shift_point_overrides_on_insert_rows, snapshot_active_series_lengths, x_subcolumn_count,
+    bad_input, bad_input_ptr, column_subcolumn_count, ensure_sheet_not_frozen, parse_sheet_id, prune_shortened_series_overrides,
+    remap_point_overrides_on_permute_rows, require_data_sheet, require_unfrozen_data_sheet_mut, shift_point_overrides_on_insert_rows,
+    snapshot_active_series_lengths, x_subcolumn_count,
 };
-use super::params::{command_schema, deserialize_strict, parse_params};
+use super::params::deserialize_strict;
 use super::project::recalculate_dirty_with_links;
-use super::{CommandGroup, CommandSpec, Ctx, Effects, command_specs};
+use super::{CommandSpec, Ctx};
 use crate::{CommandOutcome, EngineError, ErrorCode};
 
 pub mod convert;
@@ -44,385 +44,11 @@ pub use simulate::{
 };
 pub use subcolumn_mode::SetSubcolumnModeParams;
 
-use convert::run_convert_archetype;
-use import::{run_import_csv, run_import_plate_map, run_import_prism, run_import_pzfx, run_import_tidy_long, run_import_xlsx, run_paste_link};
-use simulate::{run_random_sample_rows, run_randomize_groups, run_simulate_distributions, run_simulate_xy};
-use subcolumn_mode::run_set_subcolumn_mode;
-
 /// Registered command specifications for the `table` group.
 #[must_use]
 pub fn specs() -> &'static [CommandSpec] {
-    SPECS
+    crate::cmd::command::TABLE_SPECS
 }
-
-static SPECS: &[CommandSpec] = &command_specs!(
-    CommandGroup::Table;
-    {
-        id: "table.setCell",
-        label: "Set Cell Value",
-        menu_path: "Data/Set Cell Value",
-        summary: "Set or update a single data cell value and optional exclusion flag, then recalculate downstream sheets.",
-        beginner: "Enter or edit one cell in a data table. Connected analyses and graphs refresh automatically.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<SetCellParams>,
-        enabled: has_data_sheet,
-        run: run_set_cell,
-    },
-    {
-        id: "table.setCells",
-        label: "Set Multiple Cells",
-        menu_path: "Data/Set Multiple Cells",
-        summary: "Apply a batch of cell edits or a 2D row/column block to a data table, then recalculate.",
-        beginner: "Update multiple cells in a data table at once from a list of edits or a 2D grid.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<SetCellsParams>,
-        enabled: has_data_sheet,
-        run: run_set_cells,
-    },
-    {
-        id: "table.setXCells",
-        label: "Set X / Time Column",
-        menu_path: "Data/Set X Values",
-        summary: "Set one or more X or elapsed-time column cells on an XY or Survival table.",
-        beginner: "Fill or edit values in the X (or Survival time) column.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<SetXCellsParams>,
-        enabled: has_data_sheet,
-        run: run_set_x_cells,
-    },
-    {
-        id: "table.setRowTitles",
-        label: "Set Row Titles",
-        menu_path: "Data/Set Row Titles",
-        summary: "Set or clear one or more row titles (or PartsOfWhole slice labels) in a data table.",
-        beginner: "Label rows along the left edge of a data table.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<SetRowTitlesParams>,
-        enabled: has_data_sheet,
-        run: run_set_row_titles,
-    },
-    {
-        id: "table.setGroupTitles",
-        label: "Set Group Column Titles",
-        menu_path: "Data/Set Column Titles",
-        summary: "Set group/dataset titles, X/time title, factor titles, or row titles on a data table.",
-        beginner: "Rename columns, X/time headers, or factor titles in a data table.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<SetTitlesParams>,
-        enabled: has_data_sheet,
-        run: run_set_group_titles,
-    },
-    {
-        id: "table.setTitles",
-        label: "Set Column Titles",
-        menu_path: "Data/Set Column Titles",
-        summary: "Set dataset column titles, X/time title, factor titles, or row titles on a data table.",
-        beginner: "Rename column headers, X/time title, or factor titles in a data table.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<SetTitlesParams>,
-        enabled: has_data_sheet,
-        run: run_set_titles,
-    },
-    {
-        id: "table.setSubcolumnTitles",
-        label: "Set Subcolumn Titles",
-        menu_path: "Data/Set Subcolumn Titles",
-        summary: "Set explicit subcolumn titles on a Nested data table across one or all groups.",
-        beginner: "Rename nested replicate subcolumns for a specific group or all groups.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<SetSubcolumnTitlesParams>,
-        enabled: has_nested_sheet,
-        run: run_set_subcolumn_titles,
-    },
-    {
-        id: "table.excludeCells",
-        label: "Exclude Cells",
-        menu_path: "Change/Exclude Values",
-        shortcut: "Cmd+E",
-        summary: "Toggle the exclusion mask on single cells, cell lists, or ranges (including X/time cells).",
-        beginner: "Exclude or include selected values so analyses ignore them without deleting data.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<ExcludeCellsParams>,
-        enabled: has_data_sheet,
-        run: run_exclude_cells,
-    },
-    {
-        id: "table.excludeCellsWithReason",
-        label: "Exclude Cells with Reason",
-        menu_path: "Change/Exclude Values With Reason",
-        summary: "Exclude cells and attach a structured audit reason tag, note, and UTC timestamp.",
-        beginner: "Exclude values while recording a reason tag and audit timestamp for review.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<ExcludeCellsWithReasonParams>,
-        enabled: has_data_sheet,
-        run: run_exclude_cells_with_reason,
-    },
-    {
-        id: "table.exclusionAuditReport",
-        label: "Exclusion Audit Report",
-        menu_path: "Data/Exclusion Audit Report",
-        summary: "Generate a read-only audit report of excluded cells and their reason annotations.",
-        beginner: "Inspect all excluded values and audit reasons across one sheet or the entire project.",
-        effects: Effects::NONE.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<ExclusionAuditReportParams>,
-        enabled: always_enabled,
-        run: run_exclusion_audit_report,
-    },
-    {
-        id: "table.clearCells",
-        label: "Clear Cells",
-        menu_path: "Edit/Clear Cells",
-        summary: "Clear single cells, lists, ranges, or an entire table, optionally breaking live links.",
-        beginner: "Erase values from selected cells or clear the entire data table.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::MAY_DISCARD_DATA).with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<ClearCellsParams>,
-        enabled: has_data_sheet,
-        run: run_clear_cells,
-    },
-    {
-        id: "table.paste",
-        label: "Paste Special",
-        menu_path: "Edit/Paste Special",
-        shortcut: "Cmd+V",
-        summary: "Paste delimited clipboard text or a 2D cell grid into a table with placement, transpose, and filter options.",
-        beginner: "Paste tabular data into a table starting at an anchor cell, optionally transposing or filtering.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<PasteParams>,
-        enabled: has_data_sheet,
-        run: run_paste,
-    },
-    {
-        id: "table.pasteTranspose",
-        label: "Paste Transpose",
-        menu_path: "Edit/Paste Transpose",
-        summary: "Paste delimited clipboard text or a 2D cell grid transposed (swapping rows and columns) into a table.",
-        beginner: "Paste tabular data into a table with rows and columns swapped while preserving exclusions and filter options.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<PasteTransposeParams>,
-        enabled: has_data_sheet,
-        run: run_paste_transpose,
-    },
-    {
-        id: "table.sortRows",
-        label: "Sort Rows",
-        menu_path: "Data/Sort Rows",
-        summary: "Stably sort rows of a data table ascending or descending by a column, X/time column, or row titles.",
-        beginner: "Reorder rows in a data table by a column, X/time values, or row titles while keeping exclusions, well origins, and graph overrides aligned.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<SortRowsParams>,
-        enabled: has_data_sheet,
-        run: run_sort_rows,
-    },
-    {
-        id: "table.pasteLink",
-        label: "Paste Link",
-        menu_path: "Edit/Paste Link",
-        summary: "Attach a live linked region from an internal sheet or external delimited file and sync immediately.",
-        beginner: "Link a range from another sheet or CSV/TSV file so updates flow through automatically.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM),
-        input_schema: command_schema::<PasteLinkParams>,
-        enabled: has_data_sheet,
-        run: run_paste_link,
-    },
-    {
-        id: "table.importCsv",
-        label: "Import CSV / TSV",
-        menu_path: "File/Import/CSV or TSV",
-        summary: "Import CSV or TSV data from a file path or inline text into a new or existing data table.",
-        beginner: "Create a new data table or populate an existing one from a CSV or TSV file.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM).with(Effects::MAY_DISCARD_DATA),
-        input_schema: command_schema::<ImportCsvParams>,
-        enabled: always_enabled,
-        run: run_import_csv,
-    },
-    {
-        id: "table.exportCsv",
-        label: "Export Table CSV / TSV",
-        menu_path: "File/Export/Table CSV",
-        summary: "Export a data or result sheet to CSV/TSV text and optionally write atomically to disk.",
-        beginner: "Save a data or result table as CSV or TSV without changing the project.",
-        effects: Effects::WRITES_FILESYSTEM.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<ExportCsvParams>,
-        enabled: has_data_or_result_sheet,
-        run: run_export_csv,
-    },
-    {
-        id: "table.importPrism",
-        label: "Import .prism files",
-        menu_path: "File/Import/.prism files",
-        summary: "Import .prism files from disk, base64, or raw byte array.",
-        beginner: "Open or merge .prism files into the project.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM).with(Effects::MAY_DISCARD_DATA),
-        input_schema: command_schema::<ImportPrismParams>,
-        enabled: always_enabled,
-        run: run_import_prism,
-    },
-    {
-        id: "table.importPzfx",
-        label: "Import .pzfx files",
-        menu_path: "File/Import/.pzfx files",
-        summary: "Import .pzfx files from disk, inline XML string, or base64 payload.",
-        beginner: "Open or merge .pzfx files into the project.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM).with(Effects::MAY_DISCARD_DATA),
-        input_schema: command_schema::<ImportPzfxParams>,
-        enabled: always_enabled,
-        run: run_import_pzfx,
-    },
-    {
-        id: "table.importXlsx",
-        label: "Import XLSX Workbook",
-        menu_path: "File/Import/XLSX Workbook",
-        summary: "Import one or more worksheets (or list available sheets) from an .xlsx workbook file, base64, or byte array.",
-        beginner: "Open or merge worksheets from a spreadsheet workbook (.xlsx) into the project.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM).with(Effects::MAY_DISCARD_DATA),
-        input_schema: command_schema::<ImportXlsxParams>,
-        enabled: always_enabled,
-        run: run_import_xlsx,
-    },
-    {
-        id: "table.setVariableRole",
-        label: "Set Variable Role",
-        menu_path: "Data/Variable Properties",
-        summary: "Lock or re-infer the analytical role of a column in a MultipleVariables table.",
-        beginner: "Mark a variable column as continuous, categorical, label, calculated, or auto-inferred.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<SetVariableRoleParams>,
-        enabled: has_multivar_sheet,
-        run: run_set_variable_role,
-    },
-    {
-        id: "table.recodeLevels",
-        label: "Recode Categorical Levels",
-        menu_path: "Data/Recode Levels",
-        summary: "Map and rewrite categorical values in a MultipleVariables column.",
-        beginner: "Rename or merge category labels within a MultipleVariables column.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<RecodeLevelsParams>,
-        enabled: has_multivar_sheet,
-        run: run_recode_levels,
-    },
-    {
-        id: "table.setCategoricalOrder",
-        label: "Set Categorical Order",
-        menu_path: "Data/Set Categorical Order",
-        summary: "Configure display/reference ordering of categorical levels in a MultipleVariables column.",
-        beginner: "Choose how categories are ordered (explicit list, alphabetical, entry order, or frequency).",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<SetCategoricalOrderParams>,
-        enabled: has_multivar_sheet,
-        run: run_set_categorical_order,
-    },
-    {
-        id: "table.setCalculatedVariable",
-        label: "Add / Update Calculated Variable",
-        menu_path: "Data/Calculated Variable",
-        summary: "Create or update a formula-driven variable column in a MultipleVariables table and evaluate it.",
-        beginner: "Add a computed column whose values update automatically from other variables via a formula.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<SetCalculatedVariableParams>,
-        enabled: has_multivar_sheet,
-        run: run_set_calculated_variable,
-    },
-    {
-        id: "table.unlinkCalculatedVariable",
-        label: "Unlink Calculated Variable",
-        menu_path: "Data/Unlink Calculated Variable",
-        summary: "Freeze evaluated values of a calculated variable into an editable entered column and remove its live formula.",
-        beginner: "Converts a formula-driven column into static entered values while preserving its cells, exclusions, and role.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
-        input_schema: command_schema::<UnlinkCalculatedVariableParams>,
-        enabled: has_multivar_sheet,
-        run: run_unlink_calculated_variable,
-    },
-    {
-        id: "table.simulateXy",
-        label: "Simulate XY Data",
-        menu_path: "Insert/Simulate Data",
-        summary: "Generate a synthetic XY data sheet from a built-in equation, parameter map, and noise model.",
-        beginner: "Create synthetic XY curves with optional Gaussian, relative CV, or Poisson noise.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<SimulateXyParams>,
-        enabled: always_enabled,
-        run: run_simulate_xy,
-    },
-    {
-        id: "table.convertArchetype",
-        label: "Convert Table Format",
-        menu_path: "Change/Convert Table Structure",
-        summary: "Preview or convert a data table between Column, Grouped, XY, and MultipleVariables archetypes.",
-        beginner: "Reshape a data table into another structure, previewing any lossy changes before applying.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::MAY_DISCARD_DATA).with(Effects::IDEMPOTENT).with(Effects::SUPPORTS_PREVIEW_ONLY),
-        input_schema: command_schema::<ConvertArchetypeParams>,
-        enabled: has_data_sheet,
-        run: run_convert_archetype,
-    },
-    {
-        id: "table.setSubcolumnMode",
-        label: "Set Subcolumn Mode",
-        menu_path: "Change/Subcolumn Format",
-        summary: "Preview or change the replicate or summary subcolumn layout of an XY, Column, or Grouped table in place.",
-        beginner: "Adjust the number of replicate subcolumns or switch between summary subcolumn formats while previewing any lossy changes.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::MAY_DISCARD_DATA).with(Effects::SUPPORTS_PREVIEW_ONLY),
-        input_schema: command_schema::<SetSubcolumnModeParams>,
-        enabled: has_data_sheet,
-        run: run_set_subcolumn_mode,
-    },
-    {
-        id: "table.importPlateMap",
-        label: "Import Plate Map",
-        menu_path: "File/Import/Plate Map",
-        summary: "Map 96-well or 384-well microplate readings and well roles into a structured data sheet.",
-        beginner: "Import 96-well or 384-well plate measurements using a plate template or role map.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<ImportPlateMapParams>,
-        enabled: always_enabled,
-        run: run_import_plate_map,
-    },
-    {
-        id: "table.importTidyLong",
-        label: "Import Tidy Long Table",
-        menu_path: "File/Import/Tidy Long Table",
-        summary: "Pivot a long-format table (rows/headers or CSV/TSV file) into a Column, Grouped, XY, or MultipleVariables sheet.",
-        beginner: "Reshape long/tidy tabular records into a grouped or XY data table using column mappings.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM),
-        input_schema: command_schema::<ImportTidyLongParams>,
-        enabled: always_enabled,
-        run: run_import_tidy_long,
-    },
-    {
-        id: "table.randomizeGroups",
-        label: "Randomize Subjects to Groups",
-        menu_path: "Data/Randomize Groups",
-        summary: "Deterministically allocate subjects across treatment groups (complete-balanced or permuted-block) and upsert ARRIVE constants on an InfoSheet.",
-        beginner: "Randomizes subjects into balanced or blocked treatment arms and stores reproducibility metadata on an Info sheet.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<RandomizeGroupsParams>,
-        enabled: always_enabled,
-        run: run_randomize_groups,
-    },
-    {
-        id: "table.randomSampleRows",
-        label: "Random Sample Rows",
-        menu_path: "Data/Random Sample Rows",
-        summary: "Draw a reproducible Fisher-Yates random sample of rows (optional stratification) into a new data sheet.",
-        beginner: "Creates a new table containing a seeded simple or stratified random subset of rows from a source sheet.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<RandomSampleRowsParams>,
-        enabled: has_data_or_result_sheet,
-        run: run_random_sample_rows,
-    },
-    {
-        id: "table.simulateDistributions",
-        label: "Simulate Distributions",
-        menu_path: "Insert/Simulate Distributions",
-        summary: "Generate a Column or MultipleVariables table with columns sampled from Uniform, Gaussian, LogNormal, Binomial, Poisson, or Exponential distributions.",
-        beginner: "Creates a new table of seeded random variates drawn from parametric statistical distributions.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<SimulateDistributionsParams>,
-        enabled: always_enabled,
-        run: run_simulate_distributions,
-    },
-);
 
 // ---------------------------------------------------------------------------
 // Initial Link Payload Loading & Title Propagation Helpers
@@ -1231,11 +857,6 @@ fn mutate_data_sheet_and_recalc<T>(
     })
 }
 
-fn run_set_cell(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: SetCellParams = parse_params(&command_schema::<SetCellParams>(), raw)?;
-    exec_set_cell(ctx, p)
-}
-
 pub(crate) fn exec_set_cell(ctx: &mut Ctx<'_>, p: SetCellParams) -> Result<CommandOutcome, EngineError> {
     let coord = p.coord.resolve()?;
     let cell = p.cell.into_cell()?;
@@ -1318,11 +939,6 @@ fn collect_set_cells_edits(p: SetCellsParams) -> Result<Vec<(CellCoord, Cell)>, 
         return Ok(out);
     }
     Err(bad_input("table.setCells requires `edits` or `rows`").with_remediation("Supply either an `edits` array or a 2D `rows` array."))
-}
-
-fn run_set_cells(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: SetCellsParams = parse_params(&command_schema::<SetCellsParams>(), raw)?;
-    exec_set_cells(ctx, p)
 }
 
 pub(crate) fn exec_set_cells(ctx: &mut Ctx<'_>, p: SetCellsParams) -> Result<CommandOutcome, EngineError> {
@@ -1413,11 +1029,6 @@ fn collect_set_x_updates(p: SetXCellsParams) -> Result<Vec<(usize, usize, Cell)>
     Ok(vec![(row, p.subcol.unwrap_or(0), p.cell.into_cell()?)])
 }
 
-fn run_set_x_cells(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: SetXCellsParams = parse_params(&command_schema::<SetXCellsParams>(), raw)?;
-    exec_set_x_cells(ctx, p)
-}
-
 pub(crate) fn exec_set_x_cells(ctx: &mut Ctx<'_>, p: SetXCellsParams) -> Result<CommandOutcome, EngineError> {
     let raw_id = p.sheet_id.clone();
     let updates = collect_set_x_updates(p)?;
@@ -1461,11 +1072,6 @@ pub struct SetRowTitlesParams {
     /// Single row title (omit or null to clear).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-}
-
-fn run_set_row_titles(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: SetRowTitlesParams = parse_params(&command_schema::<SetRowTitlesParams>(), raw)?;
-    exec_set_row_titles(ctx, p)
 }
 
 pub(crate) fn exec_set_row_titles(ctx: &mut Ctx<'_>, p: SetRowTitlesParams) -> Result<CommandOutcome, EngineError> {
@@ -1536,16 +1142,6 @@ pub struct SetTitlesParams {
     /// Batch of row titles starting at row 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row_titles: Option<Vec<Option<String>>>,
-}
-
-fn run_set_group_titles(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: SetTitlesParams = parse_params(&command_schema::<SetTitlesParams>(), raw)?;
-    exec_set_group_titles(ctx, p)
-}
-
-fn run_set_titles(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: SetTitlesParams = parse_params(&command_schema::<SetTitlesParams>(), raw)?;
-    exec_set_titles(ctx, p)
 }
 
 pub(crate) fn exec_set_group_titles(ctx: &mut Ctx<'_>, p: SetTitlesParams) -> Result<CommandOutcome, EngineError> {
@@ -1741,11 +1337,6 @@ pub struct SetSubcolumnTitlesParams {
     pub title: Option<String>,
 }
 
-fn run_set_subcolumn_titles(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: SetSubcolumnTitlesParams = parse_params(&command_schema::<SetSubcolumnTitlesParams>(), raw)?;
-    exec_set_subcolumn_titles(ctx, p)
-}
-
 pub(crate) fn exec_set_subcolumn_titles(ctx: &mut Ctx<'_>, p: SetSubcolumnTitlesParams) -> Result<CommandOutcome, EngineError> {
     if let Some(ref title) = p.title {
         validate_title(title)?;
@@ -1872,11 +1463,6 @@ pub struct ExcludeCellsParams {
     #[schemars(with = "Option<FlatCoordInput>")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coord: Option<Box<CoordInput>>,
-}
-
-fn run_exclude_cells(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: ExcludeCellsParams = parse_params(&command_schema::<ExcludeCellsParams>(), raw)?;
-    exec_exclude_cells(ctx, p)
 }
 
 pub(crate) fn exec_exclude_cells(ctx: &mut Ctx<'_>, p: ExcludeCellsParams) -> Result<CommandOutcome, EngineError> {
@@ -2050,11 +1636,6 @@ fn resolve_exclusion_targets(p: &ExcludeCellsWithReasonParams, arch: &TableArche
         .with_remediation("Provide target cell coordinates via `coords`, `range`, or `row`/`col`."))
 }
 
-fn run_exclude_cells_with_reason(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: ExcludeCellsWithReasonParams = parse_params(&command_schema::<ExcludeCellsWithReasonParams>(), raw)?;
-    exec_exclude_cells_with_reason(ctx, p)
-}
-
 pub(crate) fn exec_exclude_cells_with_reason(ctx: &mut Ctx<'_>, p: ExcludeCellsWithReasonParams) -> Result<CommandOutcome, EngineError> {
     let _ = parse_sheet_id(&p.sheet_id)?;
     if p.reason_tag.trim().is_empty() {
@@ -2198,11 +1779,6 @@ fn collect_sheet_exclusions(ds: &DataSheet, entries: &mut Vec<Value>, annotated_
     }
 }
 
-fn run_exclusion_audit_report(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: ExclusionAuditReportParams = parse_params(&command_schema::<ExclusionAuditReportParams>(), raw)?;
-    exec_exclusion_audit_report(ctx, p)
-}
-
 pub(crate) fn exec_exclusion_audit_report(ctx: &mut Ctx<'_>, p: ExclusionAuditReportParams) -> Result<CommandOutcome, EngineError> {
     let target_id = p.sheet_id.as_deref().map(parse_sheet_id).transpose()?;
     let doc = ctx.session.document();
@@ -2294,11 +1870,6 @@ fn clear_all_cells_in_sheet(ds: &mut DataSheet, clear_x: bool) -> Result<usize, 
         }
     }
     Ok(cleared)
-}
-
-fn run_clear_cells(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: ClearCellsParams = parse_params(&command_schema::<ClearCellsParams>(), raw)?;
-    exec_clear_cells(ctx, p)
 }
 
 pub(crate) fn exec_clear_cells(ctx: &mut Ctx<'_>, p: ClearCellsParams) -> Result<CommandOutcome, EngineError> {
@@ -2665,18 +2236,8 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
     Ok(CommandOutcome::mutated(command_id, message, payload))
 }
 
-fn run_paste(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: PasteParams = parse_params(&command_schema::<PasteParams>(), raw)?;
-    exec_paste(ctx, p)
-}
-
 pub(crate) fn exec_paste(ctx: &mut Ctx<'_>, p: PasteParams) -> Result<CommandOutcome, EngineError> {
     run_paste_common(ctx, "table.paste", p, false)
-}
-
-fn run_paste_transpose(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: PasteTransposeParams = parse_params(&command_schema::<PasteTransposeParams>(), raw)?;
-    exec_paste_transpose(ctx, p)
 }
 
 pub(crate) fn exec_paste_transpose(ctx: &mut Ctx<'_>, p: PasteTransposeParams) -> Result<CommandOutcome, EngineError> {
@@ -3060,11 +2621,6 @@ fn compute_sort_permutation(
     (perm, changed)
 }
 
-fn run_sort_rows(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: SortRowsParams = parse_params(&command_schema::<SortRowsParams>(), raw)?;
-    exec_sort_rows(ctx, p)
-}
-
 pub(crate) fn exec_sort_rows(ctx: &mut Ctx<'_>, p: SortRowsParams) -> Result<CommandOutcome, EngineError> {
     let target = parse_sort_target(p.by.as_deref())?;
     let direction = parse_sort_direction(p.direction.as_deref())?;
@@ -3201,11 +2757,6 @@ pub struct ExportCsvParams {
     pub decimal_separator: Option<String>,
 }
 
-fn run_export_csv(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: ExportCsvParams = parse_params(&command_schema::<ExportCsvParams>(), raw)?;
-    exec_export_csv(ctx, p)
-}
-
 pub(crate) fn exec_export_csv(ctx: &mut Ctx<'_>, p: ExportCsvParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&p.sheet_id)?;
     let mut csv_opts = CsvOptions::csv();
@@ -3291,11 +2842,6 @@ pub struct SetVariableRoleParams {
     /// Role: continuous, categorical, label, calculated, or auto.
     #[schemars(length(min = 1))]
     pub role: String,
-}
-
-fn run_set_variable_role(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: SetVariableRoleParams = parse_params(&command_schema::<SetVariableRoleParams>(), raw)?;
-    exec_set_variable_role(ctx, p)
 }
 
 pub(crate) fn exec_set_variable_role(ctx: &mut Ctx<'_>, p: SetVariableRoleParams) -> Result<CommandOutcome, EngineError> {
@@ -3479,11 +3025,6 @@ fn ensure_range_outside_linked_regions(ds: &DataSheet, range: curvebook_doc::She
     Ok(())
 }
 
-fn run_recode_levels(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: RecodeLevelsParams = parse_params(&command_schema::<RecodeLevelsParams>(), raw)?;
-    exec_recode_levels(ctx, p)
-}
-
 pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Result<CommandOutcome, EngineError> {
     let raw_id = p.sheet_id.clone();
     let pairs = p.mappings.into_pairs();
@@ -3649,11 +3190,6 @@ fn resolve_level_order_fields(levels: Option<&[String]>, order: Option<&OrderPar
     Ok(LevelOrderSpec { order: kind, reversed })
 }
 
-fn run_set_categorical_order(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: SetCategoricalOrderParams = parse_params(&command_schema::<SetCategoricalOrderParams>(), raw)?;
-    exec_set_categorical_order(ctx, p)
-}
-
 pub(crate) fn exec_set_categorical_order(ctx: &mut Ctx<'_>, p: SetCategoricalOrderParams) -> Result<CommandOutcome, EngineError> {
     let _ = parse_sheet_id(&p.sheet_id)?;
     let ref_level = match p.reference_level.as_deref() {
@@ -3743,11 +3279,6 @@ pub struct SetCalculatedVariableParams {
     pub title: Option<String>,
     /// Formula expression, e.g. `= log10([Dose])` or `log10(ConcRaw)`.
     pub formula: String,
-}
-
-fn run_set_calculated_variable(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: SetCalculatedVariableParams = parse_params(&command_schema::<SetCalculatedVariableParams>(), raw)?;
-    exec_set_calculated_variable(ctx, p)
 }
 
 pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVariableParams) -> Result<CommandOutcome, EngineError> {
@@ -3857,11 +3388,6 @@ pub struct UnlinkCalculatedVariableParams {
     /// Fallback variable column title when `col` is omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-}
-
-fn run_unlink_calculated_variable(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: UnlinkCalculatedVariableParams = parse_params(&command_schema::<UnlinkCalculatedVariableParams>(), raw)?;
-    exec_unlink_calculated_variable(ctx, p)
 }
 
 pub(crate) fn exec_unlink_calculated_variable(ctx: &mut Ctx<'_>, p: UnlinkCalculatedVariableParams) -> Result<CommandOutcome, EngineError> {

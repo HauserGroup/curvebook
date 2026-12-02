@@ -113,46 +113,6 @@ impl Ctx<'_> {
     }
 }
 
-macro_rules! command_specs {
-    (
-        $group:expr;
-        $(
-            {
-                id: $id:expr,
-                label: $label:expr,
-                menu_path: $menu_path:expr,
-                $(shortcut: $shortcut:expr,)?
-                summary: $summary:expr,
-                beginner: $beginner:expr,
-                effects: $effects:expr,
-                input_schema: $input_schema:expr,
-                enabled: $enabled:expr,
-                run: $run:expr $(,)?
-            }
-        ),* $(,)?
-    ) => {
-        [
-            $(
-                $crate::cmd::CommandSpec {
-                    id: $id,
-                    label: $label,
-                    menu_path: $menu_path,
-                    shortcut: "",
-                    summary: $summary,
-                    beginner: $beginner,
-                    group: $group,
-                    effects: $effects,
-                    input_schema: $input_schema,
-                    enabled: $enabled,
-                    run: $run,
-                }
-                $(.with_shortcut($shortcut))?
-            ),*
-        ]
-    };
-}
-pub(super) use command_specs;
-
 /// Declarative, metadata-rich definition of one engine command.
 #[derive(Copy, Clone)]
 pub struct CommandSpec {
@@ -256,18 +216,7 @@ impl Registry {
 /// # Errors
 /// Returns [`EngineError`] if any command ID is duplicated across modules.
 pub fn build_registry() -> Result<Registry, EngineError> {
-    let groups: [&[CommandSpec]; 9] = [
-        project::specs(),
-        edit::specs(),
-        sheet::specs(),
-        table::specs(),
-        info::specs(),
-        analysis::specs(),
-        graph::specs(),
-        layout::specs(),
-        export::specs(),
-    ];
-    Registry::from_specs(groups.into_iter().flatten())
+    Registry::from_specs(EngineCommand::ALL_SPECS)
 }
 
 static REGISTRY: OnceLock<Registry> = OnceLock::new();

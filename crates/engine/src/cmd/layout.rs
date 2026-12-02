@@ -13,124 +13,18 @@ use super::analysis::{de_present_opt, merge_json_struct};
 use super::export::{compile_scene_for_sheet, de_opt_usize};
 use super::graph::{parse_canvas_resize_mode, parse_figure_canvas_preset, parse_rect_pt, parse_rgba8, safe_scale_ratio, scale_finite, scale_rect_pt};
 use super::helpers::{
-    always_enabled, bad_input, bad_input_ptr, has_layout_sheet, next_unique_sheet_id, parse_sheet_id, require_graph_sheet, require_layout_sheet,
-    require_layout_sheet_mut,
+    bad_input, bad_input_ptr, next_unique_sheet_id, parse_sheet_id, require_graph_sheet, require_layout_sheet, require_layout_sheet_mut,
 };
 use super::image::{CropInsetsPatchParams, ImageBorderParams};
-use super::params::{NonEmptyStrSchema, command_schema, deserialize_strict, parse_params};
-use super::{CommandGroup, CommandSpec, Ctx, Effects, command_specs};
+use super::params::{NonEmptyStrSchema, deserialize_strict};
+use super::{CommandSpec, Ctx};
 use crate::{CommandOutcome, EngineError};
-
-const MUTATE_IDEMPOTENT: Effects = Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT);
 
 /// Return all registered publication layout command specifications.
 #[must_use]
 pub fn specs() -> &'static [CommandSpec] {
-    SPECS
+    crate::cmd::command::LAYOUT_SPECS
 }
-
-static SPECS: &[CommandSpec] = &command_specs!(
-    CommandGroup::Layout;
-    {
-        id: "layout.create",
-        label: "New Layout",
-        menu_path: "Insert/New Layout",
-        summary: "Create a new publication layout sheet with a journal width preset, page orientation, and grid template.",
-        beginner: "Creates a multi-panel figure page where you can arrange graphs, tables, and text callouts.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<LayoutCreateParams>,
-        enabled: always_enabled,
-        run: run_layout_create,
-    },
-    {
-        id: "layout.setSpec",
-        label: "Format Layout",
-        menu_path: "Format/Layout",
-        summary: "Update a layout sheet's page dimensions, journal preset, grid template, origin alignment, badge style, or background.",
-        beginner: "Changes the page setup, grid arrangement, or panel lettering of an existing figure layout.",
-        effects: MUTATE_IDEMPOTENT,
-        input_schema: command_schema::<LayoutSetSpecParams>,
-        enabled: has_layout_sheet,
-        run: run_layout_set_spec,
-    },
-    {
-        id: "layout.addPanel",
-        label: "Add Panel to Layout",
-        menu_path: "Insert/Layout Panel",
-        summary: "Place a live graph panel, live table panel, or markdown text callout onto a layout sheet.",
-        beginner: "Adds a graph, data or result table, or label callout to an explicit rectangle or grid slot on a layout.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<LayoutAddPanelParams>,
-        enabled: has_layout_sheet,
-        run: run_layout_add_panel,
-    },
-    {
-        id: "layout.alignOrigins",
-        label: "Align Plot Origins",
-        menu_path: "Arrange/Align Plot Origins",
-        summary: "Enable or disable plot-area origin alignment across layout panels and optionally normalize live graph bounds.",
-        beginner: "Lines up the X and Y axis origins of neighboring panels so multi-panel figures align cleanly.",
-        effects: MUTATE_IDEMPOTENT,
-        input_schema: command_schema::<LayoutAlignOriginsParams>,
-        enabled: has_layout_sheet,
-        run: run_layout_align_origins,
-    },
-    {
-        id: "layout.applyCanvasPreset",
-        label: "Apply Layout Canvas Preset",
-        menu_path: "Format/Layout Canvas Size Preset",
-        summary: "Resize a layout page to a standard publication canvas preset while optionally preserving typography sizes.",
-        beginner: "Resizes a whole layout figure to a journal column width or slide preset and runs preflight checks.",
-        effects: MUTATE_IDEMPOTENT,
-        input_schema: command_schema::<LayoutApplyCanvasPresetParams>,
-        enabled: has_layout_sheet,
-        run: run_layout_apply_canvas_preset,
-    },
-    {
-        id: "layout.equalizeScaling",
-        label: "Equalize Scaling",
-        menu_path: "Arrange/Equalize Scaling",
-        summary: "Equalize rendered inner plot scaling across live graph panels on a layout sheet.",
-        beginner: "Resizes selected or all graph panels on a layout to match the smallest, largest, or an explicit scale percentage.",
-        effects: MUTATE_IDEMPOTENT,
-        input_schema: command_schema::<LayoutEqualizeScalingParams>,
-        enabled: has_layout_sheet,
-        run: run_layout_equalize_scaling,
-    },
-    {
-        id: "layout.reorderPanel",
-        label: "Reorder Panel",
-        menu_path: "Arrange/Reorder Panel",
-        summary: "Change the z-order stacking depth of a panel on a layout sheet.",
-        beginner: "Moves a graph, table, or text panel forward or backward in the layout paint order.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<LayoutReorderPanelParams>,
-        enabled: has_layout_sheet,
-        run: run_layout_reorder_panel,
-    },
-    {
-        id: "layout.insertImage",
-        label: "Insert Image on Layout",
-        menu_path: "Insert/Image on Layout",
-        summary: "Embed a PNG, JPEG, or TIFF raster image item onto a publication layout sheet.",
-        beginner: "Places a microscopy image, gel photo, or schematic panel onto a layout page.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM),
-        input_schema: command_schema::<LayoutInsertImageParams>,
-        enabled: has_layout_sheet,
-        run: run_layout_insert_image,
-    },
-    {
-        id: "layout.updateImage",
-        label: "Format Embedded Layout Image",
-        menu_path: "Format/Layout Image",
-        summary: "Update placement bounds, aspect-ratio lock, rotation, crop insets, border, or badge override on a layout image.",
-        beginner: "Crops, rotates, resizes, frames, or labels an embedded image panel on a layout sheet.",
-        effects: MUTATE_IDEMPOTENT,
-        input_schema: command_schema::<LayoutUpdateImageParams>,
-        enabled: has_layout_sheet,
-        run: run_layout_update_image,
-    },
-);
 
 // ---------------------------------------------------------------------------
 // Schemas & Typed Parameter Structs
@@ -381,11 +275,6 @@ pub struct LayoutReorderPanelParams {
 // Command Runners
 // ---------------------------------------------------------------------------
 
-fn run_layout_create(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: LayoutCreateParams = parse_params(&command_schema::<LayoutCreateParams>(), raw)?;
-    exec_layout_create(ctx, params)
-}
-
 pub(crate) fn exec_layout_create(ctx: &mut Ctx<'_>, params: LayoutCreateParams) -> Result<CommandOutcome, EngineError> {
     let doc = &mut ctx.session.doc;
 
@@ -477,11 +366,6 @@ pub(super) fn validate_layout_spec_in_doc(
     crate::dag::validate_layout_spec_acyclic(doc, layout_id, spec)
 }
 
-fn run_layout_set_spec(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: LayoutSetSpecParams = parse_params(&command_schema::<LayoutSetSpecParams>(), raw)?;
-    exec_layout_set_spec(ctx, params)
-}
-
 pub(crate) fn exec_layout_set_spec(ctx: &mut Ctx<'_>, params: LayoutSetSpecParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let doc = &mut ctx.session.doc;
@@ -527,11 +411,6 @@ pub(crate) fn exec_layout_set_spec(ctx: &mut Ctx<'_>, params: LayoutSetSpecParam
         format!("updated layout spec on `{id}`"),
         json!({ "sheet_id": id.as_str(), "items_count": items_len, "width_pt": page_pt.width, "height_pt": page_pt.height }),
     ))
-}
-
-fn run_layout_add_panel(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: LayoutAddPanelParams = parse_params(&command_schema::<LayoutAddPanelParams>(), raw)?;
-    exec_layout_add_panel(ctx, params)
 }
 
 pub(crate) fn exec_layout_add_panel(ctx: &mut Ctx<'_>, params: LayoutAddPanelParams) -> Result<CommandOutcome, EngineError> {
@@ -631,11 +510,6 @@ pub(crate) fn exec_layout_add_panel(ctx: &mut Ctx<'_>, params: LayoutAddPanelPar
     ))
 }
 
-fn run_layout_align_origins(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: LayoutAlignOriginsParams = parse_params(&command_schema::<LayoutAlignOriginsParams>(), raw)?;
-    exec_layout_align_origins(ctx, params)
-}
-
 pub(crate) fn exec_layout_align_origins(ctx: &mut Ctx<'_>, params: LayoutAlignOriginsParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let align = params.align.unwrap_or(true);
@@ -675,11 +549,6 @@ pub(crate) fn exec_layout_align_origins(ctx: &mut Ctx<'_>, params: LayoutAlignOr
             "panels": aligned_rects,
         }),
     ))
-}
-
-fn run_layout_apply_canvas_preset(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: LayoutApplyCanvasPresetParams = parse_params(&command_schema::<LayoutApplyCanvasPresetParams>(), raw)?;
-    exec_layout_apply_canvas_preset(ctx, params)
 }
 
 pub(crate) fn exec_layout_apply_canvas_preset(ctx: &mut Ctx<'_>, params: LayoutApplyCanvasPresetParams) -> Result<CommandOutcome, EngineError> {
@@ -748,11 +617,6 @@ fn validate_scale_percent_range(p: f64) -> Result<(), EngineError> {
 
 fn layout_item_id(item: &LayoutItem) -> &str {
     item.id()
-}
-
-fn run_layout_equalize_scaling(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: LayoutEqualizeScalingParams = parse_params(&command_schema::<LayoutEqualizeScalingParams>(), raw)?;
-    exec_layout_equalize_scaling(ctx, params)
 }
 
 pub(crate) fn exec_layout_equalize_scaling(ctx: &mut Ctx<'_>, params: LayoutEqualizeScalingParams) -> Result<CommandOutcome, EngineError> {
@@ -874,11 +738,6 @@ pub(crate) fn exec_layout_equalize_scaling(ctx: &mut Ctx<'_>, params: LayoutEqua
             "panels": summary_panels,
         }),
     ))
-}
-
-fn run_layout_reorder_panel(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: LayoutReorderPanelParams = parse_params(&command_schema::<LayoutReorderPanelParams>(), raw)?;
-    exec_layout_reorder_panel(ctx, params)
 }
 
 pub(crate) fn exec_layout_reorder_panel(ctx: &mut Ctx<'_>, params: LayoutReorderPanelParams) -> Result<CommandOutcome, EngineError> {
@@ -1370,11 +1229,6 @@ pub(super) fn insert_image_on_layout(
     ))
 }
 
-fn run_layout_insert_image(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: LayoutInsertImageParams = parse_params(&command_schema::<LayoutInsertImageParams>(), raw)?;
-    exec_layout_insert_image(ctx, params)
-}
-
 pub(crate) fn exec_layout_insert_image(ctx: &mut Ctx<'_>, params: LayoutInsertImageParams) -> Result<CommandOutcome, EngineError> {
     let layout_id = parse_sheet_id(&params.sheet_id)?;
     insert_image_on_layout(
@@ -1394,11 +1248,6 @@ pub(crate) fn exec_layout_insert_image(ctx: &mut Ctx<'_>, params: LayoutInsertIm
             badge_override: params.badge_override.as_deref(),
         },
     )
-}
-
-fn run_layout_update_image(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: LayoutUpdateImageParams = parse_params(&command_schema::<LayoutUpdateImageParams>(), raw)?;
-    exec_layout_update_image(ctx, params)
 }
 
 pub(crate) fn exec_layout_update_image(ctx: &mut Ctx<'_>, params: LayoutUpdateImageParams) -> Result<CommandOutcome, EngineError> {
@@ -1483,6 +1332,7 @@ mod tests {
 
     use super::*;
     use crate::Session;
+    use crate::cmd::CommandGroup;
 
     fn session_with_two_graphs() -> Session {
         let mut doc = ProjectDocument::new("Layout Test").unwrap();

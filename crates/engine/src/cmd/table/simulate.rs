@@ -17,7 +17,6 @@ use super::super::helpers::{
     bad_input, link_data_sheet_to_info, next_unique_sheet_id, parse_sheet_id, require_analyzable_data_sheet, require_info_sheet_mut,
     require_unfrozen_data_sheet_mut, sheet_id_exists,
 };
-use super::super::params::{command_schema, parse_params};
 use super::super::project::recalculate_dirty_with_links;
 use super::validate_project_cell_budget_after_change;
 use crate::{CommandOutcome, EngineError, ErrorCode};
@@ -131,11 +130,6 @@ fn resolve_simulation_noise(noise_kind: Option<&str>, noise_sd: Option<f64>, cv_
                 .with_remediation("Use none, gaussian, relative_percent/cv, or poisson."))
         }
     }
-}
-
-pub(super) fn run_simulate_xy(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: SimulateXyParams = parse_params(&command_schema::<SimulateXyParams>(), raw)?;
-    exec_simulate_xy(ctx, p)
 }
 
 pub(crate) fn exec_simulate_xy(ctx: &mut Ctx<'_>, p: SimulateXyParams) -> Result<CommandOutcome, EngineError> {
@@ -330,11 +324,6 @@ pub struct RandomizeGroupsParams {
     pub info_sheet_id: Option<String>,
 }
 
-pub(super) fn run_randomize_groups(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: RandomizeGroupsParams = parse_params(&command_schema::<RandomizeGroupsParams>(), raw)?;
-    exec_randomize_groups(ctx, p)
-}
-
 pub(crate) fn exec_randomize_groups(ctx: &mut Ctx<'_>, p: RandomizeGroupsParams) -> Result<CommandOutcome, EngineError> {
     let groups: Vec<GroupAllocationWeight> = p
         .groups
@@ -447,11 +436,6 @@ pub struct RandomSampleRowsParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     pub info_sheet_id: Option<String>,
-}
-
-pub(super) fn run_random_sample_rows(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: RandomSampleRowsParams = parse_params(&command_schema::<RandomSampleRowsParams>(), raw)?;
-    exec_random_sample_rows(ctx, p)
 }
 
 pub(crate) fn exec_random_sample_rows(ctx: &mut Ctx<'_>, p: RandomSampleRowsParams) -> Result<CommandOutcome, EngineError> {
@@ -657,11 +641,6 @@ fn parse_simulated_column_spec(item: &Value, idx: usize) -> Result<SimulatedColu
     };
 
     Ok(SimulatedColumnSpec { name, distribution })
-}
-
-pub(super) fn run_simulate_distributions(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let p: SimulateDistributionsParams = parse_params(&command_schema::<SimulateDistributionsParams>(), raw)?;
-    exec_simulate_distributions(ctx, p)
 }
 
 pub(crate) fn exec_simulate_distributions(ctx: &mut Ctx<'_>, p: SimulateDistributionsParams) -> Result<CommandOutcome, EngineError> {

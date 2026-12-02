@@ -8,23 +8,17 @@ use serde_json::{Map, Value, json};
 use super::analysis::de_present_opt;
 use crate::cmd::graph::{GraphImageInsertArgs, insert_image_on_graph, parse_rect_pt, parse_rgba8, validate_graph_spec_in_doc};
 use crate::cmd::helpers::{
-    always_enabled, bad_input, bad_input_ptr, has_graph_or_layout, parse_sheet_id, require_graph_sheet, require_graph_sheet_mut,
-    require_layout_sheet, require_layout_sheet_mut, require_result_sheet,
+    bad_input, bad_input_ptr, parse_sheet_id, require_graph_sheet, require_graph_sheet_mut, require_layout_sheet, require_layout_sheet_mut,
+    require_result_sheet,
 };
 use crate::cmd::image::{CropInsetsPatchParams, ImageBorderParams};
 use crate::cmd::layout::{LayoutImageInsertArgs, insert_image_on_layout, unique_layout_panel_id, validate_layout_spec_in_doc};
-use crate::cmd::params::{command_schema, empty_object_schema, parse_params};
-use crate::cmd::{CommandGroup, CommandSpec, Ctx, Effects, command_specs};
+use crate::cmd::{CommandSpec, Ctx};
 use crate::{CommandOutcome, EngineError};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EmptyEditParams {}
-
-fn run_edit_undo(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: EmptyEditParams = parse_params(&empty_object_schema(), params)?;
-    exec_edit_undo(ctx, parsed)
-}
 
 pub(crate) fn exec_edit_undo(ctx: &mut Ctx<'_>, _parsed: EmptyEditParams) -> Result<CommandOutcome, EngineError> {
     let applied = ctx.session.undo()?;
@@ -36,11 +30,6 @@ pub(crate) fn exec_edit_undo(ctx: &mut Ctx<'_>, _parsed: EmptyEditParams) -> Res
         payload: json!({ "applied": applied }),
         warnings: Vec::new(),
     })
-}
-
-fn run_edit_redo(ctx: &mut Ctx<'_>, params: Value) -> Result<CommandOutcome, EngineError> {
-    let parsed: EmptyEditParams = parse_params(&empty_object_schema(), params)?;
-    exec_edit_redo(ctx, parsed)
 }
 
 pub(crate) fn exec_edit_redo(ctx: &mut Ctx<'_>, _parsed: EmptyEditParams) -> Result<CommandOutcome, EngineError> {
@@ -173,11 +162,6 @@ fn validate_optional_result_tab(
             .with_details(json!({ "sheet_id": res_id.as_str(), "tab_id": tid })));
     }
     Ok(())
-}
-
-fn run_edit_paste_result_table(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: EditPasteResultTableParams = parse_params(&command_schema::<EditPasteResultTableParams>(), raw)?;
-    exec_edit_paste_result_table(ctx, params)
 }
 
 pub(crate) fn exec_edit_paste_result_table(ctx: &mut Ctx<'_>, params: EditPasteResultTableParams) -> Result<CommandOutcome, EngineError> {
@@ -323,11 +307,6 @@ pub struct EditPasteImageParams {
     pub badge_override: Option<String>,
 }
 
-fn run_edit_paste_image(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
-    let params: EditPasteImageParams = parse_params(&command_schema::<EditPasteImageParams>(), raw)?;
-    exec_edit_paste_image(ctx, params)
-}
-
 pub(crate) fn exec_edit_paste_image(ctx: &mut Ctx<'_>, params: EditPasteImageParams) -> Result<CommandOutcome, EngineError> {
     let target_id = parse_sheet_id(&params.target_sheet_id)?;
     let doc = &mut ctx.session.doc;
@@ -379,60 +358,10 @@ pub(crate) fn exec_edit_paste_image(ctx: &mut Ctx<'_>, params: EditPasteImagePar
     }
 }
 
-static SPECS: &[CommandSpec] = &command_specs!(
-    CommandGroup::Edit;
-    {
-        id: "edit.undo",
-        label: "Undo",
-        menu_path: "Edit/Undo",
-        shortcut: "Cmd+Z",
-        summary: "Undo the most recent document-mutating command.",
-        beginner: "Restores the project snapshot captured immediately before the last edit; succeeds with mutated=false when the undo stack is empty.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: empty_object_schema,
-        enabled: always_enabled,
-        run: run_edit_undo,
-    },
-    {
-        id: "edit.redo",
-        label: "Redo",
-        menu_path: "Edit/Redo",
-        shortcut: "Cmd+Shift+Z",
-        summary: "Redo the most recently undone document edit.",
-        beginner: "Re-applies the project snapshot reverted by the last undo command; succeeds with mutated=false when the redo stack is empty.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: empty_object_schema,
-        enabled: always_enabled,
-        run: run_edit_redo,
-    },
-    {
-        id: "edit.pasteResultTable",
-        label: "Paste Result Table",
-        menu_path: "Edit/Paste Result Table",
-        summary: "Paste a live result or data table onto a graph annotation or multi-panel layout.",
-        beginner: "Places a formatted, auto-updating result table onto the selected graph or layout page.",
-        effects: Effects::MUTATES_DOCUMENT,
-        input_schema: command_schema::<EditPasteResultTableParams>,
-        enabled: has_graph_or_layout,
-        run: run_edit_paste_result_table,
-    },
-    {
-        id: "edit.pasteImage",
-        label: "Paste Image",
-        menu_path: "Edit/Paste Image",
-        summary: "Paste or insert a PNG, JPEG, or TIFF raster image onto a graph annotation or multi-panel layout.",
-        beginner: "Pastes an image from bytes, local file path, or existing project asset onto a graph or layout page.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::READS_FILESYSTEM),
-        input_schema: command_schema::<EditPasteImageParams>,
-        enabled: has_graph_or_layout,
-        run: run_edit_paste_image,
-    },
-);
-
 /// Registered command specifications for the `edit` group.
 #[must_use]
 pub fn specs() -> &'static [CommandSpec] {
-    SPECS
+    crate::cmd::command::EDIT_SPECS
 }
 
 #[cfg(test)]
@@ -457,7 +386,7 @@ mod tests {
 
     fn run_spec(session: &mut Session, spec: &CommandSpec, caller: Caller, params: Value) -> Result<CommandOutcome, EngineError> {
         let cancel = AtomicBool::new(false);
-        session.execute_registered_spec(spec, params, caller, &cancel)
+        session.execute_with_caller(spec.id, params, caller, &cancel)
     }
 
     #[test]
