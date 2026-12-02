@@ -1,0 +1,321 @@
+//! Observation accounting, sample-size summaries, and exclusion audit reporting.
+
+use curvebook_doc::{
+    Cell, DataSetColumn, DataSheet, ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting, ResultSheet, SubcolumnMode,
+    TableArchetype,
+};
+
+use super::{ReportBlock, TextRun, bullet_kv, column_title_at, format_exact_float, plain};
+
+pub(super) fn build_manuscript_sample_size_paragraph(res: &ResultSheet, source_ds: Option<&DataSheet>) -> Option<ReportBlock> {
+    let mut sentences = Vec::new();
+    let paired_accounting = res.paired_observation_accounting();
+    let obs_accounting = res.observation_accounting();
+    if let Some(acc) = &paired_accounting {
+        sentences.push(paired_observations_sentence(acc));
+    } else {
+        if let Some(ds) = source_ds
+            && let Some(summary) = describe_manuscript_sample_sizes(ds, &res.analysis.selected_data_sets)
+        {
+            sentences.push(summary);
+        }
+        if let Some(acc) = obs_accounting {
+            sentences.push(observation_accounting_sentence(acc));
+        }
+    }
+
+    if let Some(ds) = source_ds {
+        let (excluded_count, documented_count) = resolve_exclusion_counts(ds, res);
+        if excluded_count == 0 {
+            if paired_accounting.is_none() {
+                sentences.push(String::from("No observations were manually excluded prior to analysis."));
+            }
+        } else if documented_count > 0 {
+            sentences.push(format!(
+                "{excluded_count} observation(s) were manually excluded prior to analysis ({documented_count} with documented justification)."
+            ));
+        } else {
+            sentences.push(format!("{excluded_count} observation(s) were manually excluded prior to analysis."));
+        }
+    }
+
+    if sentences.is_empty() { None } else { Some(ReportBlock::Paragraph(vec![plain(sentences.join(" "))])) }
+}
+
+fn format_nonzero_reasons(items: &[(usize, &str)]) -> String {
+    items.iter().filter(|(n, _)| *n > 0).map(|(n, why)| format!("{n} {why}")).collect::<Vec<_>>().join(", ")
+}
+
+fn format_paired_omission_reasons(acc: &PairedObservationAccounting) -> String {
+    format_nonzero_reasons(&[
+        (acc.omitted_missing_partner, "missing a partner value"),
+        (acc.omitted_excluded, "containing an excluded cell"),
+        (acc.omitted_non_numeric, "containing a non-numeric cell"),
+    ])
+}
+
+fn paired_observations_sentence(acc: &PairedObservationAccounting) -> String {
+    let pairs = acc.pairs_analyzed;
+    let omitted = acc.rows_omitted();
+    if omitted == 0 {
+        format!("Complete-case pairing analyzed {pairs} complete pair(s) with no omitted rows.")
+    } else {
+        format!("Complete-case pairing analyzed {pairs} complete pair(s); {omitted} row(s) were omitted ({}).", format_paired_omission_reasons(acc))
+    }
+}
+
+fn format_observation_omission_reasons(acc: &ObservationAccounting) -> String {
+    format_nonzero_reasons(&[
+        (acc.omitted_missing, "missing a required value"),
+        (acc.omitted_excluded, "containing an excluded cell"),
+        (acc.omitted_non_numeric, "containing a non-numeric cell"),
+        (acc.omitted_invalid, "with an excluded or invalid domain value"),
+        (acc.omitted_out_of_range, "outside configured X/Y range bounds"),
+    ])
+}
+
+fn observation_accounting_detail(acc: &ObservationAccounting) -> String {
+    let analyzed = acc.analyzed;
+    let omitted = acc.rows_omitted();
+    let non_num_suffix =
+        if acc.ignored_non_numeric_cells > 0 { format!(" {} non-numeric cell(s) ignored.", acc.ignored_non_numeric_cells) } else { String::new() };
+    if acc.kind == ObservationAccountingKind::MixedEffectsAnova {
+        return format!("{analyzed} active observation(s) analyzed by mixed-effects REML (no listwise subject deletion).{non_num_suffix}");
+    }
+    if acc.kind == ObservationAccountingKind::Unpaired && omitted == 0 {
+        return if acc.ignored_non_numeric_cells == 0 {
+            format!("{analyzed} active numeric observation(s) analyzed; 0 non-numeric cells ignored.")
+        } else {
+            format!("{analyzed} active numeric observation(s) analyzed; {} non-numeric cell(s) ignored.", acc.ignored_non_numeric_cells)
+        };
+    }
+    let (head, omit_label) = match acc.kind {
+        ObservationAccountingKind::Paired => (format!("{analyzed} complete pair(s) analyzed"), "row(s) omitted by complete-case pairing"),
+        ObservationAccountingKind::ListwiseAnova => (format!("{analyzed} complete row(s)/block(s) analyzed"), "row(s) omitted by listwise filtering"),
+        ObservationAccountingKind::Regression => (format!("{analyzed} observation(s) analyzed"), "row(s)/observation(s) omitted"),
+        ObservationAccountingKind::Survival => (
+            if let (Some(ev), Some(cens)) = (acc.events, acc.censored) {
+                format!("{analyzed} subject(s) analyzed ({ev} event(s), {cens} censored)")
+            } else {
+                format!("{analyzed} subject(s) analyzed")
+            },
+            "row(s) omitted",
+        ),
+        ObservationAccountingKind::Unpaired => (format!("{analyzed} active numeric observation(s) analyzed"), "row(s) omitted"),
+        ObservationAccountingKind::MixedEffectsAnova => (String::new(), ""),
+    };
+    if omitted == 0 {
+        format!("{head}; no rows omitted.{non_num_suffix}")
+    } else {
+        format!("{head}; {omitted} {omit_label} ({}).{non_num_suffix}", format_observation_omission_reasons(acc))
+    }
+}
+
+fn observation_accounting_sentence(acc: &ObservationAccounting) -> String {
+    format!("Observation accounting: {}", observation_accounting_detail(acc))
+}
+
+fn count_row_observations(row: &[Cell], mode: SubcolumnMode) -> usize {
+    match mode {
+        SubcolumnMode::MeanSdN | SubcolumnMode::MeanSemN | SubcolumnMode::MeanCvN => {
+            if row.first().and_then(Cell::active_number).is_none() {
+                return 0;
+            }
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            row.get(2).and_then(Cell::active_number).filter(|v| *v >= 1.0 && *v <= 1e9).map_or(1, |v| v.round() as usize)
+        }
+        SubcolumnMode::MeanSd | SubcolumnMode::MeanSem | SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits | SubcolumnMode::MedianIqr => {
+            usize::from(row.first().and_then(Cell::active_number).is_some())
+        }
+        SubcolumnMode::Single | SubcolumnMode::RawReplicates(_) => row.iter().filter(|c| c.active_number().is_some()).count(),
+    }
+}
+
+fn count_column_observations(col: &DataSetColumn, mode: SubcolumnMode) -> usize {
+    col.cells.iter().fold(0_usize, |acc, row| acc.saturating_add(count_row_observations(row, mode)))
+}
+
+fn join_items_prose(parts: &[String]) -> String {
+    match parts {
+        [a, b] => format!("{a} and {b}"),
+        _ => parts.join(", "),
+    }
+}
+
+fn format_named_sample_counts(noun: &str, unit: &str, items: &[(String, usize)]) -> Option<String> {
+    if items.is_empty() {
+        return None;
+    }
+    let total: usize = items.iter().map(|(_, n)| *n).sum();
+    if total == 0 {
+        return None;
+    }
+    if items.len() <= 6 {
+        let parts: Vec<String> = items.iter().map(|(label, n)| format!("{label} (n = {n})")).collect();
+        Some(format!("{noun} comprised {}.", join_items_prose(&parts)))
+    } else {
+        let min_n = items.iter().map(|(_, n)| *n).min().unwrap_or(0);
+        let max_n = items.iter().map(|(_, n)| *n).max().unwrap_or(0);
+        Some(format!("The analysis spanned {} {unit} (N = {total} observations; range n = {min_n} to {max_n}).", items.len()))
+    }
+}
+
+fn selected_indices(total: usize, selected: &[usize]) -> Vec<usize> {
+    if selected.is_empty() { (0..total).collect() } else { selected.iter().copied().filter(|&i| i < total).collect() }
+}
+
+fn describe_xy_sample_sizes(ds: &DataSheet, t: &curvebook_doc::XyTable, selected: &[usize]) -> Option<String> {
+    let items: Vec<(String, usize)> = selected_indices(t.data_sets.len(), selected)
+        .into_iter()
+        .filter_map(|idx| {
+            let col = t.data_sets.get(idx)?;
+            let n = col
+                .cells
+                .iter()
+                .enumerate()
+                .filter(|(r, _)| t.x_value_at(*r).is_some())
+                .fold(0_usize, |acc, (_, row)| acc.saturating_add(count_row_observations(row, t.y_subcolumn_mode)));
+            Some((column_title_at(Some(ds), idx), n))
+        })
+        .collect();
+    format_named_sample_counts("Sample sizes", "series", &items)
+}
+
+fn sum_non_negative_first_subcol(cols: &[DataSetColumn], indices: &[usize]) -> f64 {
+    indices
+        .iter()
+        .filter_map(|&idx| cols.get(idx))
+        .flat_map(|col| col.cells.iter())
+        .filter_map(|row| row.first().and_then(Cell::active_number).filter(|v| *v >= 0.0))
+        .sum()
+}
+
+fn describe_manuscript_sample_sizes(ds: &DataSheet, selected: &[usize]) -> Option<String> {
+    let column_counts = |cols: &[DataSetColumn], mode: SubcolumnMode| -> Option<String> {
+        let items: Vec<(String, usize)> = selected_indices(cols.len(), selected)
+            .into_iter()
+            .filter_map(|idx| cols.get(idx).map(|c| (column_title_at(Some(ds), idx), count_column_observations(c, mode))))
+            .collect();
+        format_named_sample_counts("Sample sizes", "groups", &items)
+    };
+    match &ds.archetype {
+        TableArchetype::Column(t) => column_counts(&t.data_sets, SubcolumnMode::Single),
+        TableArchetype::Grouped(t) => column_counts(&t.data_sets, t.subcolumn_mode),
+        TableArchetype::Xy(t) => describe_xy_sample_sizes(ds, t, selected),
+        TableArchetype::Survival(t) => {
+            let items: Vec<(String, usize)> = selected_indices(t.cohorts.len(), selected)
+                .into_iter()
+                .filter_map(|idx| {
+                    let cohort = t.cohorts.get(idx)?;
+                    let n = cohort
+                        .cells
+                        .iter()
+                        .enumerate()
+                        .filter(|(r, row)| {
+                            t.times.get(*r).and_then(Cell::active_number).is_some() && row.first().and_then(Cell::active_number).is_some()
+                        })
+                        .count();
+                    Some((column_title_at(Some(ds), idx), n))
+                })
+                .collect();
+            format_named_sample_counts("Cohort sample sizes", "cohorts", &items)
+        }
+        TableArchetype::Nested(t) => {
+            let mut parts = Vec::new();
+            let mut total = 0_usize;
+            for idx in selected_indices(t.groups.len(), selected) {
+                if let Some(group) = t.groups.get(idx) {
+                    let n_sub = group.cells.first().map_or(0, Vec::len);
+                    let mut clusters = 0_usize;
+                    let mut group_n = 0_usize;
+                    for s_idx in 0..n_sub {
+                        let c_n = group.cells.iter().filter(|row| row.get(s_idx).and_then(Cell::active_number).is_some()).count();
+                        if c_n > 0 {
+                            clusters += 1;
+                            group_n += c_n;
+                        }
+                    }
+                    total += group_n;
+                    parts.push(format!("{} ({clusters} clusters, n = {group_n})", column_title_at(Some(ds), idx)));
+                }
+            }
+            if total == 0 {
+                None
+            } else if parts.len() <= 6 {
+                Some(format!("Group sample sizes comprised {}.", join_items_prose(&parts)))
+            } else {
+                Some(format!("The nested design spanned {} groups (N = {total} replicate observations).", parts.len()))
+            }
+        }
+        TableArchetype::Contingency(t) => {
+            let indices = selected_indices(t.data_sets.len(), selected);
+            let total = sum_non_negative_first_subcol(&t.data_sets, &indices);
+            (total > 0.0).then(|| {
+                format!(
+                    "The contingency table comprised {} x {} cells (total count N = {}).",
+                    t.row_count(),
+                    indices.len(),
+                    format_exact_float(total)
+                )
+            })
+        }
+        TableArchetype::PartsOfWhole(t) => {
+            let indices = selected_indices(t.data_sets.len(), selected);
+            let total = sum_non_negative_first_subcol(&t.data_sets, &indices);
+            (total > 0.0).then(|| format!("The dataset comprised {} categories (total N = {}).", t.row_count(), format_exact_float(total)))
+        }
+        TableArchetype::MultipleVariables(t) => {
+            let rows = t.row_count();
+            let cols = t.variables.len();
+            (rows > 0 && cols > 0).then(|| format!("The multivariable dataset comprised {rows} rows across {cols} variables."))
+        }
+    }
+}
+
+pub(super) fn observation_accounting_bullet(acc: &ObservationAccounting) -> Vec<TextRun> {
+    let label = match acc.kind {
+        ObservationAccountingKind::Paired => "Paired observations",
+        ObservationAccountingKind::Survival => "Survival observation accounting",
+        ObservationAccountingKind::ListwiseAnova
+        | ObservationAccountingKind::MixedEffectsAnova
+        | ObservationAccountingKind::Regression
+        | ObservationAccountingKind::Unpaired => "Observation accounting",
+    };
+    bullet_kv(label, [plain(observation_accounting_detail(acc))])
+}
+
+/// Describe complete-case pairing from the counts the analysis recorded, so the report states the
+/// observations actually analyzed rather than inferring them from the exclusion mask alone.
+pub(super) fn paired_observations_bullet(acc: &PairedObservationAccounting) -> Vec<TextRun> {
+    let pairs = acc.pairs_analyzed;
+    let omitted = acc.rows_omitted();
+    let detail = if omitted == 0 {
+        format!("{pairs} complete pair(s) analyzed; no rows omitted.")
+    } else {
+        format!("{pairs} complete pair(s) analyzed; {omitted} row(s) omitted by complete-case pairing ({}).", format_paired_omission_reasons(acc))
+    };
+    bullet_kv("Paired observations", [plain(detail)])
+}
+
+pub(super) fn exclusion_audit_bullet(excluded_count: usize, documented_count: usize) -> Vec<TextRun> {
+    let detail = if excluded_count == 0 {
+        String::from("0 cells masked as excluded prior to analysis.")
+    } else {
+        format!("{excluded_count} cell(s) masked as excluded prior to analysis ({documented_count} with recorded audit justification note(s)).")
+    };
+    bullet_kv("Observation exclusions", [plain(detail)])
+}
+
+fn count_active_exclusion_notes_scoped(ds: &DataSheet, analyzed_cols: &[usize]) -> usize {
+    ds.exclusion_notes
+        .iter()
+        .filter(|note| analyzed_cols.contains(&note.coord.col) && ds.archetype.data_cell(note.coord).is_some_and(|cell| cell.excluded))
+        .count()
+}
+
+pub(super) fn resolve_exclusion_counts(ds: &DataSheet, res: &ResultSheet) -> (usize, usize) {
+    let analyzed_cols = curvebook_doc::analyzed_column_indices(ds, &res.analysis);
+    let excluded_count = curvebook_doc::resolve_result_excluded_cell_count(ds, res);
+    let documented_count = count_active_exclusion_notes_scoped(ds, &analyzed_cols).min(excluded_count);
+    (excluded_count, documented_count)
+}

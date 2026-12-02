@@ -1,0 +1,197 @@
+//! Verbatim results summary tables and assumption/quality diagnostics sections.
+
+use curvebook_doc::{
+    AnalysisKind, ChecklistItem, ChecklistStatus, CiBound, DataSheet, PValueFormat, ProjectDocument, ResultCell, ResultSheet, ResultTab,
+    ResultTabKind, SurvivalAnalysisSpec,
+};
+
+use super::{ReportBlock, TableBlock, TextRun, bold, bullet_kv, code, column_title_at, effective_report_alpha, format_stat_value, math_pm, plain};
+
+// ---------------------------------------------------------------------------
+// Results & Diagnostics Sections (Verbatim Read-Out from ResultSheet)
+// ---------------------------------------------------------------------------
+
+pub(super) fn append_results_section(blocks: &mut Vec<ReportBlock>, doc: &ProjectDocument, res: &ResultSheet, source_ds: Option<&DataSheet>) {
+    blocks.push(ReportBlock::Section(vec![plain("Stored Results Summary")]));
+
+    if !res.scalars.is_empty() {
+        let mut scalar_bullets = Vec::with_capacity(res.scalars.len());
+        for entry in &res.scalars {
+            let ds_suffix = entry.data_set_index.map_or_else(String::new, |idx| format!(" [{}]", column_title_at(source_ds, idx)));
+            let units_suffix = entry.units.as_ref().map_or_else(String::new, |u| format!(" {u}"));
+            scalar_bullets
+                .push(bullet_kv(&format!("{}{ds_suffix}", entry.key), [plain(format!("{}{units_suffix}", format_stat_value(entry.value)))]));
+        }
+        blocks.push(ReportBlock::Paragraph(vec![bold("Key scalar outputs:")]));
+        blocks.push(ReportBlock::Bullets(scalar_bullets));
+    }
+
+    let (_, default_alpha) = effective_report_alpha(doc, res);
+    let mult_threshold = analysis_multiplicity_threshold(&res.analysis.kind);
+    let is_p_stack = matches!(res.analysis.kind, AnalysisKind::PValueStack(_));
+    for tab in &res.tabs {
+        if let Some(tbl) = render_result_tab_block(tab, res.analysis.p_value_format, default_alpha, mult_threshold, is_p_stack) {
+            blocks.push(tbl);
+        }
+    }
+
+    if !res.pairwise_comparisons.is_empty() {
+        let sig_count = res.pairwise_comparisons.iter().filter(|p| p.significant).count();
+        let total = res.pairwise_comparisons.len();
+        blocks.push(ReportBlock::Paragraph(vec![plain(format!(
+            "Pairwise comparison records: {sig_count} of {total} comparison(s) met the significance threshold."
+        ))]));
+    }
+}
+
+const fn analysis_multiplicity_threshold(kind: &AnalysisKind) -> Option<f64> {
+    match kind {
+        AnalysisKind::MultipleRowTTests(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::OneWayAnova(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::Ancova(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::FactorialAnova(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::NestedComparison(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => Some(multiplicity.threshold),
+        AnalysisKind::PValueStack(s) => Some(s.threshold),
+        _ => None,
+    }
+}
+
+fn column_p_alpha(tab: &ResultTab, header: &str, default_alpha: f64, mult_threshold: Option<f64>, is_p_stack: bool) -> f64 {
+    let Some(thresh) = mult_threshold.filter(|t| t.is_finite() && *t > 0.0 && *t < 1.0) else {
+        return default_alpha;
+    };
+    let lower = header.to_ascii_lowercase();
+    if tab.kind == ResultTabKind::MultipleComparisons && lower.contains("adjusted") {
+        return thresh;
+    }
+    if is_p_stack && (lower.contains("adjusted") || lower.contains("min adj")) {
+        return thresh;
+    }
+    default_alpha
+}
+
+fn render_result_tab_block(
+    tab: &ResultTab,
+    p_format: PValueFormat,
+    default_alpha: f64,
+    mult_threshold: Option<f64>,
+    is_p_stack: bool,
+) -> Option<ReportBlock> {
+    if tab.rows.is_empty() {
+        return None;
+    }
+    let is_coordinate_tab = matches!(
+        tab.kind,
+        ResultTabKind::Residuals
+            | ResultTabKind::CurveCoordinates
+            | ResultTabKind::NumberAtRisk
+            | ResultTabKind::NormalQq
+            | ResultTabKind::BaselineSurvival
+            | ResultTabKind::LogMinusLog
+    );
+    let max_rows = if is_coordinate_tab { 12 } else { 30 };
+    if is_coordinate_tab && tab.rows.len() > max_rows {
+        return Some(ReportBlock::Paragraph(vec![
+            bold(format!("{}:", tab.title)),
+            plain(" "),
+            plain(format!("{} row(s) across {} column(s) stored in result tab ", tab.rows.len(), tab.column_headers.len())),
+            code(&tab.id),
+            plain("."),
+        ]));
+    }
+
+    let mut headers = vec![vec![plain("Measure / Row")]];
+    for h in &tab.column_headers {
+        headers.push(vec![plain(h)]);
+    }
+
+    let col_alphas: Vec<f64> = tab.column_headers.iter().map(|h| column_p_alpha(tab, h, default_alpha, mult_threshold, is_p_stack)).collect();
+
+    let shown = tab.rows.len().min(max_rows);
+    let mut rows = Vec::with_capacity(shown);
+    for (idx, row) in tab.rows.iter().take(shown).enumerate() {
+        let label = tab.row_labels.get(idx).map_or_else(|| format!("Row {}", idx + 1), Clone::clone);
+        let mut cells = Vec::with_capacity(tab.column_headers.len() + 1);
+        cells.push(vec![plain(label)]);
+        for c_idx in 0..tab.column_headers.len() {
+            let cell = row.get(c_idx).unwrap_or(&ResultCell::Empty);
+            let cell_alpha = col_alphas.get(c_idx).copied().unwrap_or(default_alpha);
+            cells.push(format_result_cell(cell, p_format, cell_alpha));
+        }
+        rows.push(cells);
+    }
+
+    let mut footnotes: Vec<Vec<TextRun>> = tab.footnotes.iter().map(|f| vec![plain(f)]).collect();
+    if tab.rows.len() > shown {
+        footnotes.push(vec![plain(format!("Showing first {shown} of {} stored rows.", tab.rows.len()))]);
+    }
+
+    Some(ReportBlock::Table(TableBlock { caption: vec![plain(&tab.title)], headers, rows, footnotes }))
+}
+
+fn format_result_cell(cell: &ResultCell, p_format: PValueFormat, alpha: f64) -> Vec<TextRun> {
+    match cell {
+        ResultCell::Empty => vec![plain("-")],
+        ResultCell::Number { value, prefix, units } => {
+            let pre = prefix.as_deref().unwrap_or("");
+            let suf = units.as_deref().map_or_else(String::new, |u| format!(" {u}"));
+            vec![plain(format!("{pre}{}{suf}", format_stat_value(*value)))]
+        }
+        ResultCell::Integer(n) => vec![plain(n.to_string())],
+        ResultCell::ConfidenceInterval { lower, upper } => {
+            if matches!(lower, CiBound::Unavailable) && matches!(upper, CiBound::Unavailable) {
+                return vec![plain("Unavailable")];
+            }
+            let lo = match lower {
+                CiBound::Finite(v) => plain(format_stat_value(*v)),
+                CiBound::Open => math_pm("-inf", "-\\infty"),
+                CiBound::Unavailable => plain("Unavailable"),
+            };
+            let hi = match upper {
+                CiBound::Finite(v) => plain(format_stat_value(*v)),
+                CiBound::Open => math_pm("+inf", "+\\infty"),
+                CiBound::Unavailable => plain("Unavailable"),
+            };
+            vec![plain("["), lo, plain(", "), hi, plain("]")]
+        }
+        ResultCell::PValue { raw, formatted, stars } => {
+            let base = if formatted.trim().is_empty() { format_stat_value(*raw) } else { formatted.clone() };
+            let trimmed_stars = stars.trim();
+            if trimmed_stars.is_empty() {
+                vec![plain(base)]
+            } else if matches!(trimmed_stars, "ns" | "*" | "**" | "***" | "****") && raw.is_finite() && (0.0..=1.0).contains(raw) {
+                let eff_stars = p_format.stars_at_alpha(*raw, alpha);
+                vec![plain(format!("{base} ({eff_stars})"))]
+            } else {
+                vec![plain(format!("{base} ({stars})"))]
+            }
+        }
+        ResultCell::Text(s) => vec![plain(s)],
+        ResultCell::Boolean(b) => vec![plain(if *b { "Yes" } else { "No" })],
+    }
+}
+
+pub(super) fn append_diagnostics_section(blocks: &mut Vec<ReportBlock>, res: &ResultSheet) {
+    if res.checklist.is_empty() {
+        return;
+    }
+    blocks.push(ReportBlock::Section(vec![plain("Assumption and Quality Diagnostics")]));
+    let bullets: Vec<Vec<TextRun>> = res.checklist.iter().map(format_checklist_item).collect();
+    blocks.push(ReportBlock::Bullets(bullets));
+}
+
+fn format_checklist_item(item: &ChecklistItem) -> Vec<TextRun> {
+    let badge = match item.status {
+        ChecklistStatus::Pass => "[PASS]",
+        ChecklistStatus::Warn => "[WARN]",
+        ChecklistStatus::Violated => "[VIOLATED]",
+        ChecklistStatus::Info => "[INFO]",
+    };
+    let mut runs = bullet_kv(&format!("{badge} {}", item.assumption), []);
+    if let Some(metric) = &item.diagnostic_metric {
+        runs.push(plain(format!("({metric}) ")));
+    }
+    runs.push(plain(&item.explanation));
+    runs
+}

@@ -1,0 +1,308 @@
+use curvebook_doc::{
+    AnalysisSpec, Cell, ChecklistItem, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, DescriptiveSpec, MultiplicityMethod,
+    MultiplicitySpec, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, ResultCell, ResultScalarEntry, ResultTab, ResultTabKind, SubcolumnMode,
+    WeightingScheme, WeightingSource,
+};
+
+use super::describe_groups::{append_welch_posthoc_runs, describe_dunn_multiplicity_runs, describe_multiplicity_runs};
+use super::describe_models::describe_survival_pairwise_runs;
+use super::render::append_md_text;
+use super::*;
+
+fn dual_fnv1a(bytes: &[u8]) -> (usize, u64, u64) {
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h2: u64 = 0xaf63_bd4c_8601_b7df;
+    for &b in bytes {
+        h1 ^= u64::from(b);
+        h1 = h1.wrapping_mul(0x0100_0000_01b3);
+        h2 = h2.wrapping_mul(0x0100_0000_01b3);
+        h2 ^= u64::from(b);
+    }
+    (bytes.len(), h1, h2)
+}
+
+fn all_multiplicity_methods() -> Vec<MultiplicityMethod> {
+    vec![
+        MultiplicityMethod::None,
+        MultiplicityMethod::FisherLsd,
+        MultiplicityMethod::Dunnett { control_column: 0 },
+        MultiplicityMethod::Bonferroni,
+        MultiplicityMethod::Sidak,
+        MultiplicityMethod::HolmSidak,
+        MultiplicityMethod::TukeyHsd,
+        MultiplicityMethod::DunnettT3,
+        MultiplicityMethod::GamesHowell,
+        MultiplicityMethod::TamhaneT2,
+        MultiplicityMethod::NewmanKeuls,
+        MultiplicityMethod::DunnRankSum,
+        MultiplicityMethod::LinearTrend,
+        MultiplicityMethod::BenjaminiHochbergFdr,
+        MultiplicityMethod::BenjaminiYekutieliFdr,
+        MultiplicityMethod::TwoStageBkyFdr,
+    ]
+}
+
+fn build_fixture_corpus() -> Result<String, Box<dyn std::error::Error>> {
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3)?;
+    if let [c0, c1] = col.data_sets.as_mut_slice() {
+        c0.title = String::from("Vehicle [Ctrl]");
+        c1.title = String::from("Drug | High");
+        if let Some(cell) = c0.cells.get_mut(0).and_then(|r| r.first_mut()) {
+            *cell = Cell::number(1.0);
+        }
+        if let Some(cell) = c0.cells.get_mut(1).and_then(|r| r.first_mut()) {
+            *cell = Cell { excluded: true, ..Cell::number(99.0) };
+        }
+    }
+    let mut ds = DataSheet::new("ds-1", "Cohort & Drug", TableArchetype::Column(col))?;
+    ds.frozen = true;
+    let mut doc = ProjectDocument::new("Refactored Byte Parity")?;
+    doc.add_data_sheet(ds)?;
+
+    let mut anova = AnalysisSpec::new(
+        "res-1",
+        "ds-1",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::BrownForsytheAndWelch,
+            multiplicity: MultiplicitySpec {
+                method: MultiplicityMethod::Dunnett { control_column: 0 },
+                threshold: 0.05,
+                report_confidence_intervals: true,
+                control_column: None,
+                selected_pairs: None,
+            },
+            ..OneWayAnovaSpec::default()
+        }),
+    )?;
+    anova.selected_data_sets = vec![0, 1];
+    let mut res = ResultSheet::new(anova)?;
+    res.status = ResultStatus::UpToDate;
+    res.scalars.push(ResultScalarEntry { key: String::from("Welch_W"), value: 4.5, units: Some(String::from("ratio")), data_set_index: Some(1) });
+    res.tabs.push(ResultTab {
+        id: String::from("tab-main"),
+        title: String::from("Summary [Bracket] & Pipe | Table"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Est"), String::from("CI | 95%")],
+        row_labels: vec![String::from("[Alpha]"), String::from("Row\nTwo")],
+        rows: vec![
+            vec![
+                ResultCell::Number { value: 1.25, prefix: None, units: None },
+                ResultCell::ConfidenceInterval { lower: CiBound::Open, upper: CiBound::Finite(2.5) },
+            ],
+            vec![ResultCell::Text(String::from("a | b\nc")), ResultCell::Empty],
+        ],
+        footnotes: vec![String::from("Footnote [1].")],
+    });
+    let mut coord_rows = Vec::new();
+    let mut coord_labels = Vec::new();
+    for i in 0..14 {
+        coord_labels.push(format!("R{i}"));
+        coord_rows.push(vec![ResultCell::Number { value: f64::from(i), prefix: None, units: None }]);
+    }
+    res.tabs.push(ResultTab {
+        id: String::from("tab-resid"),
+        title: String::from("Residuals"),
+        kind: ResultTabKind::Residuals,
+        column_headers: vec![String::from("Y")],
+        row_labels: coord_labels,
+        rows: coord_rows,
+        footnotes: Vec::new(),
+    });
+    doc.add_result_sheet(res)?;
+
+    let missing_spec = AnalysisSpec::new("res-missing", "ds-gone", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))?;
+    let mut missing_res = ResultSheet::new(missing_spec)?;
+    missing_res.status = ResultStatus::Dirty;
+    doc.add_result_sheet(missing_res)?;
+
+    let nl_res = ResultSheet::new(AnalysisSpec::new("res-nl", "ds-1", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("linear")))?)?;
+    doc.add_result_sheet(nl_res)?;
+
+    let mut corpus = String::new();
+    let fixed_software = SoftwareAttribution::new("0.0.0-fixture", None);
+    for id in ["res-1", "res-missing", "res-nl"] {
+        for fmt in [ReportFormat::PlainText, ReportFormat::Markdown, ReportFormat::Latex] {
+            let report = generate_methods_report_for_software(&doc, &SheetId::new(id), fmt, ReportScope::FullReport, fixed_software)?;
+            let _ = writeln!(corpus, "=== {id} / {} ===\n{report}", fmt.as_str());
+        }
+    }
+
+    let ds_ref = doc.data_sheet(&SheetId::new("ds-1"));
+    let res_ref = doc.result_sheet(&SheetId::new("res-1")).ok_or("missing res-1")?;
+    for method in all_multiplicity_methods() {
+        for ci in [false, true] {
+            let spec = MultiplicitySpec { method, threshold: 0.05, report_confidence_intervals: ci, control_column: None, selected_pairs: None };
+            let blocks = vec![
+                ReportBlock::Paragraph(describe_multiplicity_runs(&spec, ci)),
+                ReportBlock::Paragraph(describe_dunn_multiplicity_runs(&spec, ds_ref, "rank-sum")),
+                ReportBlock::Paragraph(describe_survival_pairwise_runs(&spec, ds_ref)),
+                {
+                    let mut welch = Vec::new();
+                    append_welch_posthoc_runs(&mut welch, &spec, res_ref, ds_ref, ci);
+                    ReportBlock::Paragraph(welch)
+                },
+            ];
+            for fmt in [ReportFormat::PlainText, ReportFormat::Markdown, ReportFormat::Latex] {
+                let rendered = render_blocks(&blocks, fmt);
+                let _ = writeln!(corpus, "=== mult / {method:?} / {ci} / {} ===\n{rendered}", fmt.as_str());
+            }
+        }
+    }
+
+    // Cover 0-column Table edge case across all 3 formats.
+    let empty_tbl = [ReportBlock::Table(TableBlock { caption: vec![plain("Empty")], headers: Vec::new(), rows: Vec::new(), footnotes: Vec::new() })];
+    for fmt in [ReportFormat::PlainText, ReportFormat::Markdown, ReportFormat::Latex] {
+        let rendered = render_blocks(&empty_tbl, fmt);
+        let _ = writeln!(corpus, "=== empty_tbl / {} ===\n{rendered}", fmt.as_str());
+    }
+    Ok(corpus)
+}
+
+#[test]
+fn methods_report_outputs_stay_byte_identical() {
+    let corpus = match build_fixture_corpus() {
+        Ok(c) => c,
+        Err(err) => {
+            assert_eq!(err.to_string(), "");
+            return;
+        }
+    };
+    let digest = dual_fnv1a(corpus.as_bytes());
+    assert_eq!(digest, (79_216, 14_079_199_159_433_599_712, 10_392_830_350_598_610_136));
+}
+
+#[test]
+fn r20_7_report_scope_parsing_and_methods_vs_full_report() -> Result<(), Box<dyn std::error::Error>> {
+    assert_eq!(ReportScope::from_name("methods"), Some(ReportScope::Methods));
+    assert_eq!(ReportScope::from_name("MANUSCRIPT"), Some(ReportScope::Methods));
+    assert_eq!(ReportScope::from_name("full"), Some(ReportScope::FullReport));
+    assert_eq!(ReportScope::from_name("full_report"), Some(ReportScope::FullReport));
+    assert_eq!(ReportScope::from_name("unknown"), None);
+    assert_eq!((ReportScope::Methods.as_str(), ReportScope::FullReport.as_str()), ("methods", "full"));
+
+    let mut xy = curvebook_doc::XyTable::new(SubcolumnMode::Single, 2, 4)?;
+    xy.data_sets[0].title = String::from("Vehicle");
+    xy.data_sets[1].title = String::from("Drug_A");
+    for r in 0..4 {
+        xy.x_cells[r][0] = Cell::number(-9.0 + r as f64);
+        xy.data_sets[0].cells[r][0] = Cell::number(10.0 + r as f64 * 25.0);
+        xy.data_sets[1].cells[r][0] = Cell::number(12.0 + r as f64 * 26.0);
+    }
+    xy.data_sets[1].cells[3][0] = Cell { excluded: true, ..Cell::number(999.0) };
+    let mut doc = ProjectDocument::new("Dose Study")?;
+    doc.add_data_sheet(DataSheet::new("ds-xy-1", "Dose Table", TableArchetype::Xy(xy))?)?;
+
+    let mut fit_spec = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+    fit_spec.weighting = WeightingScheme::RelativeSquare;
+    fit_spec.weighting_source = WeightingSource::PredictedY;
+    let mut res = ResultSheet::new(AnalysisSpec::new("res-4pl-1", "ds-xy-1", AnalysisKind::NonlinearRegression(fit_spec))?)?;
+    res.status = ResultStatus::UpToDate;
+    res.tabs.push(ResultTab {
+        id: String::from("best-fit"),
+        title: String::from("Best-fit values"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Vehicle")],
+        row_labels: vec![String::from("LogEC50")],
+        rows: vec![vec![ResultCell::Number { value: -7.5, prefix: None, units: None }]],
+        footnotes: Vec::new(),
+    });
+    res.checklist.push(ChecklistItem {
+        assumption: String::from("Residual normality"),
+        status: ChecklistStatus::Pass,
+        diagnostic_metric: Some(String::from("W = 0.98")),
+        explanation: String::from("Residuals passed normality screening."),
+        remediation: None,
+    });
+    doc.add_result_sheet(res)?;
+
+    for fmt in [ReportFormat::PlainText, ReportFormat::Markdown, ReportFormat::Latex] {
+        let full = generate_methods_report(&doc, &SheetId::new("res-4pl-1"), fmt)?;
+        let full_explicit = generate_methods_report_with_scope(&doc, &SheetId::new("res-4pl-1"), fmt, ReportScope::FullReport)?;
+        assert_eq!(full, full_explicit, "generate_methods_report must preserve FullReport default");
+
+        let methods = generate_methods_report_with_scope(&doc, &SheetId::new("res-4pl-1"), fmt, ReportScope::Methods)?;
+        let running_tag = CURVEBOOK_CITATION.methods_software_tag(env!("CARGO_PKG_VERSION"));
+        assert!(methods.contains(&running_tag), "{fmt:?} methods must include `{running_tag}`:\n{methods}");
+        let drug_lbl = if fmt == ReportFormat::Latex { "Drug\\_A (n = 3)" } else { "Drug_A (n = 3)" };
+        assert!(methods.contains("Vehicle (n = 4)") && methods.contains(drug_lbl), "{fmt:?} sample sizes:\n{methods}");
+        assert!(methods.contains("1 observation(s) were manually excluded prior to analysis."), "{fmt:?} exclusions:\n{methods}");
+        for forbidden in [
+            "res-4pl-1",
+            "ds-xy-1",
+            "Study Context and Data Provenance",
+            "Recalculation status",
+            "Stored Results Summary",
+            "Assumption and Quality Diagnostics",
+            "Stored summary estimates use exact integer",
+            "0 cells masked as excluded",
+            "all finite active observations were included",
+        ] {
+            assert!(!methods.contains(forbidden), "{fmt:?} methods must omit `{forbidden}`:\n{methods}");
+        }
+        assert!(full.contains("Study Context and Data Provenance") && full.contains("Stored Results Summary"));
+    }
+
+    let md_methods = generate_methods_report_with_scope(&doc, &SheetId::new("res-4pl-1"), ReportFormat::Markdown, ReportScope::Methods)?;
+    assert!(md_methods.contains("Y = Bottom + (Top - Bottom) / (1 + 10^((LogEC50 - X) * HillSlope))"), "{md_methods}");
+    assert!(md_methods.contains("1 / Y_curve^2"), "{md_methods}");
+    assert!(!md_methods.contains("| --- |") && !md_methods.contains("\\*") && !md_methods.contains("\\_"));
+
+    let tex_methods = generate_methods_report_with_scope(&doc, &SheetId::new("res-4pl-1"), ReportFormat::Latex, ReportScope::Methods)?;
+    assert!(tex_methods.contains("\\frac{\\mathrm{Top} - \\mathrm{Bottom}}") && !tex_methods.contains("\\begin{tabular}"));
+    Ok(())
+}
+
+#[test]
+fn r20_7_markdown_escaping_preserves_benign_prose_and_escapes_hazards() {
+    let mut out = String::new();
+    let benign = "ns for p > 0.05, * for p <= 0.05, ** for p <= 0.01, *** for p <= 0.001, **** for p <= 0.0001; \
+                  Y = Bottom + (Top - Bottom) / (1 + 10^((LogEC50 - X) * HillSlope)); 1 / Y_curve^2; \
+                  Benjamini & Hochberg; Brown-Forsythe F* ANOVA; [0.1753, 0.9412]; [PASS]; d_z; $100";
+    append_md_text(&mut out, benign, false, true);
+    assert_eq!(out, benign, "Benign prose/math must not emit stray backslashes");
+
+    let mut cell_stars = String::new();
+    append_md_text(&mut cell_stars, "0.0012 (***)", true, false);
+    assert_eq!(cell_stars, "0.0012 (***)");
+
+    let mut cell_pipe = String::new();
+    append_md_text(&mut cell_pipe, "Dose | [uM] <script>x</script> *star* _em_ [link](url) `tick` ~wave~ &lt;", true, false);
+    assert!(cell_pipe.contains("Dose \\| [uM]"), "{cell_pipe}");
+    assert!(cell_pipe.contains("\\<script\\>x\\</script\\>"), "{cell_pipe}");
+    assert!(cell_pipe.contains("\\*star\\*") && cell_pipe.contains("\\_em\\_"), "{cell_pipe}");
+    assert!(cell_pipe.contains("\\[link\\](url)"), "{cell_pipe}");
+    assert!(cell_pipe.contains("\\`tick\\`") && cell_pipe.contains("\\~wave\\~") && cell_pipe.contains("\\&lt;"), "{cell_pipe}");
+
+    let mut leading = String::new();
+    append_md_text(&mut leading, "> quote", false, true);
+    assert_eq!(leading, "\\> quote");
+    let mut heading = String::new();
+    append_md_text(&mut heading, "# heading", false, true);
+    assert_eq!(heading, "\\# heading");
+}
+
+#[test]
+fn r14_7_methods_report_version_and_optional_doi_across_formats() -> Result<(), Box<dyn std::error::Error>> {
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3)?;
+    for r in 0..3 {
+        col.data_sets[0].cells[r][0] = Cell::number(1.0 + r as f64);
+        col.data_sets[1].cells[r][0] = Cell::number(4.0 + r as f64);
+    }
+    let mut doc = ProjectDocument::new("Citation Check")?;
+    doc.add_data_sheet(DataSheet::new("ds-cite", "Groups", TableArchetype::Column(col))?)?;
+    let res = ResultSheet::new(AnalysisSpec::new("res-cite", "ds-cite", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))?)?;
+    doc.add_result_sheet(res)?;
+
+    let with_doi = SoftwareAttribution::new("1.4.0", Some("10.5281/zenodo.1234567"));
+    let without_doi = SoftwareAttribution::new("1.4.0", None);
+    for scope in [ReportScope::Methods, ReportScope::FullReport] {
+        for fmt in [ReportFormat::PlainText, ReportFormat::Markdown, ReportFormat::Latex] {
+            let doi_text = generate_methods_report_for_software(&doc, &SheetId::new("res-cite"), fmt, scope, with_doi)?;
+            assert!(doi_text.contains("CurveBook 1.4.0 (doi:10.5281/zenodo.1234567)"), "{scope:?}/{fmt:?} missing version + DOI:\n{doi_text}");
+            let plain_text = generate_methods_report_for_software(&doc, &SheetId::new("res-cite"), fmt, scope, without_doi)?;
+            assert!(plain_text.contains("CurveBook 1.4.0"), "{scope:?}/{fmt:?} missing version:\n{plain_text}");
+            assert!(!plain_text.contains("doi:"), "{scope:?}/{fmt:?} must omit DOI when None:\n{plain_text}");
+        }
+    }
+    Ok(())
+}
