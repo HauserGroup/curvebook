@@ -58,9 +58,8 @@ pub fn dir_size_bytes(root: &Path) -> Result<usize, EngineError> {
     let mut total = 0_u64;
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let entries = fs::read_dir(&dir).map_err(|err| {
-            EngineError::with_code(ErrorCode::IoError, format!("failed to read `{}`: {err}", dir.display())).with_retryable(true)
-        })?;
+        let entries = fs::read_dir(&dir)
+            .map_err(|err| EngineError::with_code(ErrorCode::IoError, format!("failed to read `{}`: {err}", dir.display())).with_retryable(true))?;
         for entry in entries {
             let entry = entry.map_err(|err| {
                 EngineError::with_code(ErrorCode::IoError, format!("failed to inspect `{}`: {err}", dir.display())).with_retryable(true)

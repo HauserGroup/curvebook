@@ -1100,7 +1100,6 @@ impl UiApp {
         Ok(self.finish_ui_command_execution(command_id, None, false, outcome))
     }
 
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn execute_session_typed_cmd(&mut self, cmd: curvebook_engine::EngineCommand) -> Result<CommandOutcome, EngineError> {
         let command_id = cmd.command_id();
         let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {

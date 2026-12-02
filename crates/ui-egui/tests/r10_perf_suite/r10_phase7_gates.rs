@@ -3,7 +3,6 @@
 
 use curvebook_math::SafeClamp;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 use std::time::Instant;
 
 use crate::common::{PNG_SIGNATURE, ShellTestState, TestRes, assert_clean_parity, ensure, make_shell_driver, seed_xy_doc};
@@ -28,8 +27,6 @@ use curvebook_ui_egui::text_bridge::{DesktopTextMeasurer, TextMeasurer, UiTextSt
 use curvebook_ui_egui::theme::FontBook;
 use curvebook_ui_egui::{ActiveDialog, LOCALES, ScreenshotRegionTarget, UiApp, UiThemeMode, UiThemeSpec, ViewportMetrics};
 use serde_json::json;
-
-const MAX_WEB_RELEASE_ZIP_BYTES: u64 = 6_243_591;
 
 fn desktop_metrics(scale_factor: f64) -> ViewportMetrics {
     ViewportMetrics { logical_width: 1280.0, logical_height: 800.0, scale_factor }
@@ -866,53 +863,4 @@ fn r10_22_b2_mv_categorical_summary_10k_rows_20plus_levels_latency() -> TestRes 
         }
     }
     ensure(over_budget.is_empty(), over_budget.join("; "))
-}
-
-// ---------------------------------------------------------------------------
-// 6. R10.22 & R15.5 Strict-CSP Web Placeholder & Release Bundle Budget Check
-// ---------------------------------------------------------------------------
-
-#[test]
-fn r10_22_b2_and_r10_1_web_bundle_budget_and_shared_layout_parity() -> TestRes {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let root = manifest_dir.parent().and_then(|p| p.parent()).ok_or("failed to resolve workspace root")?;
-    for (rel, must_have, must_not, msg) in [
-        (
-            "apps/curvebook-web/src/lib.rs",
-            &["PLACEHOLDER_INDEX_HTML", "default-src 'self'", "connect-src 'self'"][..],
-            &["LayoutTree", "build_workspace_layout_tree", "host_adapters", "chrome_bridge", "text_bridge"][..],
-            "must stay a minimal strict-CSP placeholder without legacy bridges or LayoutTree",
-        ),
-        (
-            "apps/curvebook-web/index.html",
-            &["Content-Security-Policy", "default-src 'self'", "connect-src 'self'", "data-wasm-opt"][..],
-            &["<script", "<style", "'unsafe-inline'"][..],
-            "must enforce strict zero-script CSP placeholder",
-        ),
-        ("apps/curvebook-web/Cargo.toml", &["wasm-bindgen", "workspace = true"][..], &[][..], "must keep workspace wasm-bindgen manifest"),
-        ("Cargo.toml", &["[profile.web-release]", "opt-level = \"s\""][..], &[][..], "must define slim [profile.web-release]"),
-        ("packaging/web/package.sh", &["trunk build --release"][..], &[][..], "must invoke trunk build --release"),
-    ] {
-        let text = std::fs::read_to_string(root.join(rel)).map_err(|e| format!("read {rel}: {e}"))?;
-        ensure(must_have.iter().all(|s| text.contains(s)) && must_not.iter().all(|s| !text.contains(s)), format!("{rel} {msg}"))?;
-    }
-    let web_fonts_txt = std::fs::read_to_string(root.join("crates/text/web-fonts.txt")).map_err(|e| format!("read web-fonts.txt: {e}"))?;
-    ensure(!web_fonts_txt.trim().is_empty(), "crates/text/web-fonts.txt must declare font manifest entries")?;
-
-    let release_dir = root.join("dist/release");
-    let mut verified_zip = None;
-    if release_dir.is_dir() {
-        for entry_res in std::fs::read_dir(&release_dir).map_err(|e| format!("read_dir dist/release: {e}"))? {
-            let entry = entry_res.map_err(|e| format!("dir entry: {e}"))?;
-            let path = entry.path();
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name.starts_with("curvebook-web-") && name.ends_with(".zip") {
-                let bytes = entry.metadata().map_err(|e| format!("metadata {name}: {e}"))?.len();
-                ensure(bytes > 0 && bytes <= MAX_WEB_RELEASE_ZIP_BYTES, format!("{name} size {bytes} B outside (0, {MAX_WEB_RELEASE_ZIP_BYTES}]"))?;
-                verified_zip = Some((name.to_owned(), bytes));
-            }
-        }
-    }
-    eprintln!("[R15.5/R10.22 Web] strict-CSP placeholder contract OK, ceiling = {MAX_WEB_RELEASE_ZIP_BYTES} B, staged_zip={verified_zip:?}");
-    Ok(())
 }

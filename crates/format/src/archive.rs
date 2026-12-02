@@ -424,9 +424,7 @@ pub fn ensure_existing_archive_not_newer(path: &Path) -> Result<(), FormatError>
         return Ok(());
     }
     match ZipArchive::from_bytes_with_limits(&bytes, native_archive_zip_limits()) {
-        Ok(archive) => {
-            inspect_archive_entries_not_newer([(MANIFEST_PATH, archive.get(MANIFEST_PATH)), (DOCUMENT_PATH, archive.get(DOCUMENT_PATH))])
-        }
+        Ok(archive) => inspect_archive_entries_not_newer([(MANIFEST_PATH, archive.get(MANIFEST_PATH)), (DOCUMENT_PATH, archive.get(DOCUMENT_PATH))]),
         Err(zip_err) => {
             if let Ok(peeked) = ZipArchive::peek_named_entries_bounded(&bytes, &[MANIFEST_PATH, DOCUMENT_PATH], MAX_ARCHIVE_ENTRY_BYTES) {
                 for entry_path in [MANIFEST_PATH, DOCUMENT_PATH] {

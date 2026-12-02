@@ -1,6 +1,6 @@
 //! Shared host command routing, read-only command allowlists, contextual parameter synthesis,
-//! active sheet resolution, preference fingerprinting, and modal commit dispatch used by both
-//! desktop (`apps/curvebook`) and browser (`apps/curvebook-web`) hosts.
+//! active sheet resolution, preference fingerprinting, and modal commit dispatch used by the
+//! desktop (`apps/curvebook`) host.
 
 use std::path::Path;
 
@@ -1874,11 +1874,8 @@ pub fn open_host_dialog(app: &mut UiApp, opener: HostDialogOpener, target_sheet_
             Ok(json!({ "dialog": "CommandPalette", "query": app.canvas_dialogs.command_palette.query }))
         }
         HostDialogOpener::Preferences => {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let shortcuts = app.shortcuts.clone();
-                app.egui_views.app_modals.open_preferences(&shortcuts, None);
-            }
+            let shortcuts = app.shortcuts.clone();
+            app.egui_views.app_modals.open_preferences(&shortcuts, None);
             Ok(json!({ "dialog": "Preferences" }))
         }
     }
