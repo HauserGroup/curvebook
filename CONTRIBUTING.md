@@ -96,6 +96,7 @@ Trusted auditors review one slice of the codebase at a time and file an **Audit 
 **Trusted auditors:** repository maintainers and the people listed here. Reports from anyone else are triaged as ordinary bug reports.
 
 - `jsture` (maintainer)
+- `pablobaceiredo` (contributor)
 
 **Fixing findings:** follow [Fixing a reported bug](#fixing-a-reported-bug) steps 2–4 using the report's issue number, but write `Refs #<N>` instead of `Fixes #<N>` so the merge does not close the whole report. A maintainer ticks the finding once the fix lands and closes the report when every box is ticked or the remaining findings have their own issues.
 
