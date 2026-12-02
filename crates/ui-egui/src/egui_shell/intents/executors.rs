@@ -9,7 +9,7 @@ use super::super::{import_wizard, power_studio};
 use super::{UiIntent, UiIntentOutcome};
 use crate::UiApp;
 use crate::control_io::dispatch_ui_command_as_ui;
-use crate::dialogs_canvas::{ActiveDialog, ActiveInspector, AnalyzeDuplicateChoice};
+use crate::dialogs_canvas::{ActiveDialog, ActiveInspector, AnalyzeDuplicateChoice, sheet_subcolumn_mode, subcolumn_mode_wire_params};
 use crate::grid_view::ImportOriginKind;
 
 fn finish_engine_intent_side_effects(app: &mut UiApp, command_id: &str, prev_active_id: Option<&SheetId>, select_mode_is_family: bool) {
@@ -530,6 +530,74 @@ fn apply_wave4_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutco
             }
             app.canvas_dialogs.convert_archetype = working;
             Ok(UiIntentOutcome::ShellUpdated)
+        }
+        UiIntent::SetConvertArchetypeSubcolumnMode { target_mode } => {
+            let mut working = app.canvas_dialogs.convert_archetype.clone();
+            let prev_mode = working.target_subcolumn_mode;
+            working.set_target_subcolumn_mode(target_mode);
+            if (working.target_subcolumn_mode != prev_mode || !working.preview_ready)
+                && let Some(intent) = working.preview_intent()
+            {
+                let out = app.execute_session_ui_cmd(&intent.command_id, intent.params)?;
+                working.apply_preview_payload(&out.payload);
+            }
+            app.canvas_dialogs.convert_archetype = working;
+            Ok(UiIntentOutcome::ShellUpdated)
+        }
+        UiIntent::RequestTableSubcolumnMode { sheet_id, target_mode } => {
+            let Some(ds) = app.document().data_sheet(&sheet_id) else {
+                return Err(EngineError::with_code(ErrorCode::NotFound, format!("data sheet `{}` not found", sheet_id.as_str())));
+            };
+            if ds.frozen {
+                return Err(EngineError::from(curvebook_doc::DocError::SheetFrozen { sheet_id }));
+            }
+            let Some(source_mode) = sheet_subcolumn_mode(ds) else {
+                return Err(EngineError::with_code(ErrorCode::BadInput, "table does not support subcolumn mode editing"));
+            };
+            let preview_params = subcolumn_mode_wire_params(&sheet_id, target_mode, false, true);
+            let out = app.execute_session_ui_cmd("table.setSubcolumnMode", preview_params)?;
+            let p = out.payload.get("preview").unwrap_or(&out.payload);
+            let no_op = p.get("no_op").and_then(serde_json::Value::as_bool).unwrap_or(false);
+            if no_op {
+                app.egui_views.trailing_studio.pending_subcolumn_confirm = None;
+                return Ok(UiIntentOutcome::ShellUpdated);
+            }
+            let lossy = p.get("lossy").and_then(serde_json::Value::as_bool).unwrap_or(false);
+            if !lossy {
+                app.egui_views.trailing_studio.pending_subcolumn_confirm = None;
+                let commit_params = subcolumn_mode_wire_params(&sheet_id, target_mode, false, false);
+                let outcome = app.execute_command("table.setSubcolumnMode", commit_params)?;
+                return Ok(UiIntentOutcome::Engine { command_id: String::from("table.setSubcolumnMode"), outcome });
+            }
+            let usize_field = |k: &str| p.get(k).and_then(serde_json::Value::as_u64).and_then(|v| usize::try_from(v).ok()).unwrap_or(0);
+            let bool_field = |k: &str| p.get(k).and_then(serde_json::Value::as_bool).unwrap_or(false);
+            let warnings = p
+                .get("warnings")
+                .and_then(serde_json::Value::as_array)
+                .map(|items| items.iter().filter_map(|w| w.as_str().map(str::to_owned)).collect())
+                .unwrap_or_default();
+            app.egui_views.trailing_studio.pending_subcolumn_confirm = Some(super::super::trailing_studio::PendingSubcolumnModeConfirm {
+                sheet_id,
+                source_mode,
+                target_mode,
+                dropped_cells: usize_field("dropped_cells"),
+                dropped_exclusions: usize_field("dropped_exclusions"),
+                truncated_subcolumn_titles: usize_field("truncated_subcolumn_titles"),
+                semantic_reinterpretation: bool_field("semantic_reinterpretation"),
+                has_linked_regions: bool_field("has_linked_regions"),
+                affected_point_overrides: usize_field("affected_point_overrides"),
+                warnings,
+            });
+            Ok(UiIntentOutcome::ShellUpdated)
+        }
+        UiIntent::ConfirmTableSubcolumnMode { sheet_id } => {
+            let pending = app.egui_views.trailing_studio.pending_subcolumn_confirm.take();
+            let Some(pending) = pending.filter(|p| p.sheet_id == sheet_id) else {
+                return Ok(UiIntentOutcome::ShellUpdated);
+            };
+            let commit_params = subcolumn_mode_wire_params(&pending.sheet_id, pending.target_mode, true, false);
+            let outcome = app.execute_command("table.setSubcolumnMode", commit_params)?;
+            Ok(UiIntentOutcome::Engine { command_id: String::from("table.setSubcolumnMode"), outcome })
         }
         UiIntent::SetExcludeWithReason { reason_tag, note } => {
             if let Some(tag) = reason_tag {

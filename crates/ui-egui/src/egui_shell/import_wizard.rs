@@ -6,15 +6,15 @@ use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
-    Cell, CellCoord, CellValue, CiBound, ColumnEqualsFilter, ConstantValue, LinkBorderColor, PlacementMode, ResultCell, TableKind,
-    infer_number_separators,
+    Cell, CellCoord, CellValue, CiBound, ColumnEqualsFilter, ConstantValue, LinkBorderColor, MAX_SUBCOLUMNS, PlacementMode, ResultCell,
+    SubcolumnMode, TableKind, infer_number_separators,
 };
 use curvebook_format::{CsvOptions, collapse_merged_header_rows, extract_preamble_info, parse_delimited_records, write_delimited_records};
 use egui::{Align, Context, Key, Layout, Modifiers, Rect, RichText, Stroke, Ui, vec2};
 use serde_json::{Value, json};
 
 use crate::UiApp;
-use crate::dialogs_canvas::ActiveDialog;
+use crate::dialogs_canvas::{ActiveDialog, SUMMARY_SUBCOLUMN_MODES, subcolumn_mode_label, subcolumn_mode_slug};
 use crate::grid_view::{ImportOriginKind, ImportPasteWizardState, ImportReshapeMode, ImportReshapeState, ImportWizardStage, format_cell_display};
 use crate::i18n::tr;
 use crate::inspect::ZLayer;
@@ -1804,6 +1804,123 @@ fn render_convert_archetype_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, body_
         });
 
         body.add_space(6.0);
+        if let (Some(src_kind), Some(src_mode)) = (ca.source_kind, ca.source_subcolumn_mode) {
+            let subcol_enabled = !ca.frozen && ca.target_kind == src_kind;
+            let cur_target = ca.target_subcolumn_mode.unwrap_or(src_mode);
+            body.label(RichText::new(tr(tokens.locale, "convert.subcolumns.section")).strong().color(tokens.text_primary));
+            if ca.frozen {
+                widgets::dim_label(body, tr(tokens.locale, "convert.subcolumns.frozen_note"));
+            } else if ca.target_kind != src_kind {
+                widgets::dim_label(body, tr(tokens.locale, "convert.subcolumns.apply_format_first"));
+            }
+
+            if !src_mode.is_pre_summarized() {
+                if src_kind == TableKind::Column {
+                    let lbl = subcolumn_mode_label(tokens.locale, SubcolumnMode::Single);
+                    let r = choice_pill(body, tokens, lbl, true, false);
+                    FormCtx::modal(body, tokens, meta).record_modal(&r, "convert.subcol.single", "radio", lbl, Some(String::from("true")), false);
+                    widgets::dim_label(body, tr(tokens.locale, "convert.subcolumns.column_single_only"));
+                } else {
+                    body.horizontal_wrapped(|row| {
+                        if src_kind.allows_subcolumn_mode(SubcolumnMode::Single) {
+                            let active = matches!(cur_target, SubcolumnMode::Single);
+                            let lbl = subcolumn_mode_label(tokens.locale, SubcolumnMode::Single);
+                            let r = choice_pill(row, tokens, lbl, active, subcol_enabled);
+                            FormCtx::modal(row, tokens, meta).record_modal(
+                                &r,
+                                "convert.subcol.single",
+                                "radio",
+                                lbl,
+                                Some(active.to_string()),
+                                subcol_enabled,
+                            );
+                            if r.clicked() && subcol_enabled {
+                                intents.push(UiIntent::SetConvertArchetypeSubcolumnMode { target_mode: SubcolumnMode::Single });
+                            }
+                        }
+                        let default_reps = if src_kind == TableKind::Xy {
+                            ca.replicate_count.clamp_or_lo(2, MAX_SUBCOLUMNS)
+                        } else {
+                            ca.replicate_count.clamp_or_lo(1, MAX_SUBCOLUMNS)
+                        };
+                        if src_kind.allows_subcolumn_mode(SubcolumnMode::RawReplicates(default_reps)) {
+                            let active = matches!(cur_target, SubcolumnMode::RawReplicates(_));
+                            let lbl = subcolumn_mode_label(tokens.locale, SubcolumnMode::RawReplicates(default_reps));
+                            let r = choice_pill(row, tokens, lbl, active, subcol_enabled);
+                            FormCtx::modal(row, tokens, meta).record_modal(
+                                &r,
+                                "convert.subcol.raw_replicates",
+                                "radio",
+                                lbl,
+                                Some(active.to_string()),
+                                subcol_enabled,
+                            );
+                            if r.clicked() && subcol_enabled {
+                                intents.push(UiIntent::SetConvertArchetypeSubcolumnMode { target_mode: SubcolumnMode::RawReplicates(default_reps) });
+                            }
+                        }
+                    });
+
+                    if let SubcolumnMode::RawReplicates(reps) = cur_target {
+                        body.add_space(4.0);
+                        body.horizontal(|row| {
+                            row.label(tr(tokens.locale, "convert.subcolumns.replicates_label"));
+                            let can_dec = subcol_enabled && reps > 1;
+                            let dec_r = row.add_enabled(can_dec, egui::Button::new("-").min_size(vec2(26.0, 22.0)));
+                            FormCtx::modal(row, tokens, meta).record_modal(
+                                &dec_r,
+                                "convert.subcol.replicates_dec",
+                                "button",
+                                "-",
+                                Some(reps.to_string()),
+                                can_dec,
+                            );
+                            if dec_r.clicked() && can_dec {
+                                let next = reps.saturating_sub(1).max(1);
+                                let next_mode =
+                                    if next == 1 && src_kind == TableKind::Xy { SubcolumnMode::Single } else { SubcolumnMode::RawReplicates(next) };
+                                intents.push(UiIntent::SetConvertArchetypeSubcolumnMode { target_mode: next_mode });
+                            }
+
+                            row.label(RichText::new(reps.to_string()).strong().color(tokens.text_primary));
+
+                            let can_inc = subcol_enabled && reps < MAX_SUBCOLUMNS;
+                            let inc_r = row.add_enabled(can_inc, egui::Button::new("+").min_size(vec2(26.0, 22.0)));
+                            FormCtx::modal(row, tokens, meta).record_modal(
+                                &inc_r,
+                                "convert.subcol.replicates_inc",
+                                "button",
+                                "+",
+                                Some(reps.to_string()),
+                                can_inc,
+                            );
+                            if inc_r.clicked() && can_inc {
+                                let next = reps.saturating_add(1).min(MAX_SUBCOLUMNS);
+                                intents.push(UiIntent::SetConvertArchetypeSubcolumnMode { target_mode: SubcolumnMode::RawReplicates(next) });
+                            }
+                        });
+                    }
+                }
+            } else {
+                body.horizontal_wrapped(|row| {
+                    for &mode in SUMMARY_SUBCOLUMN_MODES {
+                        if !src_kind.allows_subcolumn_mode(mode) {
+                            continue;
+                        }
+                        let active = cur_target == mode;
+                        let lbl = subcolumn_mode_label(tokens.locale, mode);
+                        let wid = format!("convert.subcol.{}", subcolumn_mode_slug(mode));
+                        let r = choice_pill(row, tokens, lbl, active, subcol_enabled);
+                        FormCtx::modal(row, tokens, meta).record_modal(&r, &wid, "radio", lbl, Some(active.to_string()), subcol_enabled);
+                        if r.clicked() && subcol_enabled {
+                            intents.push(UiIntent::SetConvertArchetypeSubcolumnMode { target_mode: mode });
+                        }
+                    }
+                });
+            }
+            body.add_space(6.0);
+        }
+
         let mut lossy = ca.allow_lossy;
         let lr = body.checkbox(&mut lossy, "Allow lossy reshape if structure drops subcolumns or X values");
         FormCtx::modal(body, tokens, meta).record_modal(

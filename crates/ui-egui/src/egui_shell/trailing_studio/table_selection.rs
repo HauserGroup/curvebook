@@ -1,11 +1,12 @@
 //! Structured Table & Selection studio surface.
 
-use curvebook_doc::{DataSheet, ProjectDocument, SheetId};
-use egui::Vec2;
+use curvebook_doc::{DataSheet, MAX_SUBCOLUMNS, ProjectDocument, SheetId, SubcolumnMode, TableKind};
+use egui::{Stroke, Vec2};
 use serde_json::json;
 
 use crate::UiApp;
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, widgets};
+use crate::dialogs_canvas::{SUMMARY_SUBCOLUMN_MODES, sheet_subcolumn_mode, subcolumn_mode_label, subcolumn_mode_slug};
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, UiIntent, widgets};
 use crate::i18n::tr;
 
 use super::helpers::{StudioButtonSpec, StudioChipSpec, studio_chip, studio_full_button};
@@ -96,6 +97,12 @@ pub(super) fn render_table_selection_studio(
             }
         }
     });
+
+    if let Some(current_mode) = sheet_subcolumn_mode(ds) {
+        render_subcolumn_mode_section(ui, ds, current_mode, state, ctx_in, meta, intents);
+    } else if state.pending_subcolumn_confirm.as_ref().is_some_and(|p| p.sheet_id == ds.id) {
+        state.pending_subcolumn_confirm = None;
+    }
 
     ui.add_space(6.0);
     widgets::subheader(ui, "Selection & Graph Subset");
@@ -224,5 +231,251 @@ pub(super) fn render_table_selection_studio(
         },
     ) {
         intents.push_ui("ui.table.convertArchetype.open", json!({ "sheet_id": ds.id.as_str() }));
+    }
+}
+
+fn render_subcolumn_mode_section(
+    ui: &mut egui::Ui,
+    ds: &DataSheet,
+    current_mode: SubcolumnMode,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let tokens = ctx_in.tokens;
+    let kind = ds.kind();
+    if state.pending_subcolumn_confirm.as_ref().is_some_and(|p| p.sheet_id != ds.id || p.source_mode != current_mode || ds.frozen) {
+        state.pending_subcolumn_confirm = None;
+    }
+
+    ui.add_space(6.0);
+    widgets::subheader(ui, tr(tokens.locale, "convert.subcolumns.section"));
+    let enabled = ctx_in.enabled && !ds.frozen;
+    let disabled_reason = ds.frozen.then_some("sheet is frozen");
+
+    if !current_mode.is_pre_summarized() {
+        if kind == TableKind::Column {
+            let lbl = subcolumn_mode_label(tokens.locale, SubcolumnMode::Single);
+            let _ = studio_chip(
+                ui,
+                tokens,
+                meta,
+                &StudioChipSpec {
+                    label: lbl,
+                    tooltip: tr(tokens.locale, "convert.subcolumns.column_single_only"),
+                    max_w: 110.0,
+                    selected: true,
+                    enabled: false,
+                    border_override: None,
+                    widget_id: "inspector.table.subcol.single",
+                    role: "radio",
+                    command_id: Some("table.setSubcolumnMode"),
+                    disabled_reason: disabled_reason.or(Some("column tables store one value per dataset")),
+                },
+            );
+            widgets::dim_label(ui, tr(tokens.locale, "convert.subcolumns.column_single_only"));
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                if kind.allows_subcolumn_mode(SubcolumnMode::Single) {
+                    let lbl = subcolumn_mode_label(tokens.locale, SubcolumnMode::Single);
+                    if studio_chip(
+                        ui,
+                        tokens,
+                        meta,
+                        &StudioChipSpec {
+                            label: lbl,
+                            tooltip: lbl,
+                            max_w: 96.0,
+                            selected: matches!(current_mode, SubcolumnMode::Single),
+                            enabled,
+                            border_override: None,
+                            widget_id: "inspector.table.subcol.single",
+                            role: "radio",
+                            command_id: Some("table.setSubcolumnMode"),
+                            disabled_reason,
+                        },
+                    ) && !matches!(current_mode, SubcolumnMode::Single)
+                    {
+                        intents.push(UiIntent::RequestTableSubcolumnMode { sheet_id: ds.id.clone(), target_mode: SubcolumnMode::Single });
+                    }
+                }
+                if kind.allows_subcolumn_mode(SubcolumnMode::RawReplicates(2)) {
+                    let lbl = subcolumn_mode_label(tokens.locale, SubcolumnMode::RawReplicates(2));
+                    if studio_chip(
+                        ui,
+                        tokens,
+                        meta,
+                        &StudioChipSpec {
+                            label: lbl,
+                            tooltip: lbl,
+                            max_w: 96.0,
+                            selected: matches!(current_mode, SubcolumnMode::RawReplicates(_)),
+                            enabled,
+                            border_override: None,
+                            widget_id: "inspector.table.subcol.raw_replicates",
+                            role: "radio",
+                            command_id: Some("table.setSubcolumnMode"),
+                            disabled_reason,
+                        },
+                    ) && !matches!(current_mode, SubcolumnMode::RawReplicates(_))
+                    {
+                        intents.push(UiIntent::RequestTableSubcolumnMode { sheet_id: ds.id.clone(), target_mode: SubcolumnMode::RawReplicates(2) });
+                    }
+                }
+            });
+
+            if let SubcolumnMode::RawReplicates(reps) = current_mode {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                    ui.label(
+                        egui::RichText::new(tr(tokens.locale, "convert.subcolumns.replicates_label"))
+                            .size(tokens.metrics.font_ui_small_pt)
+                            .color(tokens.text_muted),
+                    );
+                    let can_dec = enabled && reps > 1;
+                    let dec_reason = disabled_reason.or_else(|| (reps <= 1).then_some("minimum 1 replicate"));
+                    if studio_chip(
+                        ui,
+                        tokens,
+                        meta,
+                        &StudioChipSpec {
+                            label: "-",
+                            tooltip: tr(tokens.locale, "convert.subcolumns.replicates_label"),
+                            max_w: 28.0,
+                            selected: false,
+                            enabled: can_dec,
+                            border_override: None,
+                            widget_id: "inspector.table.subcol.replicates_dec",
+                            role: "button",
+                            command_id: Some("table.setSubcolumnMode"),
+                            disabled_reason: dec_reason,
+                        },
+                    ) {
+                        let next = reps.saturating_sub(1).max(1);
+                        let next_mode = if next == 1 && kind == TableKind::Xy { SubcolumnMode::Single } else { SubcolumnMode::RawReplicates(next) };
+                        intents.push(UiIntent::RequestTableSubcolumnMode { sheet_id: ds.id.clone(), target_mode: next_mode });
+                    }
+                    ui.label(egui::RichText::new(reps.to_string()).strong().color(tokens.text_strong));
+                    let can_inc = enabled && reps < MAX_SUBCOLUMNS;
+                    if studio_chip(
+                        ui,
+                        tokens,
+                        meta,
+                        &StudioChipSpec {
+                            label: "+",
+                            tooltip: tr(tokens.locale, "convert.subcolumns.replicates_label"),
+                            max_w: 28.0,
+                            selected: false,
+                            enabled: can_inc,
+                            border_override: None,
+                            widget_id: "inspector.table.subcol.replicates_inc",
+                            role: "button",
+                            command_id: Some("table.setSubcolumnMode"),
+                            disabled_reason,
+                        },
+                    ) {
+                        let next = reps.saturating_add(1).min(MAX_SUBCOLUMNS);
+                        intents
+                            .push(UiIntent::RequestTableSubcolumnMode { sheet_id: ds.id.clone(), target_mode: SubcolumnMode::RawReplicates(next) });
+                    }
+                });
+            }
+        }
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+            for &mode in SUMMARY_SUBCOLUMN_MODES {
+                if !kind.allows_subcolumn_mode(mode) {
+                    continue;
+                }
+                let lbl = subcolumn_mode_label(tokens.locale, mode);
+                let wid = format!("inspector.table.subcol.{}", subcolumn_mode_slug(mode));
+                if studio_chip(
+                    ui,
+                    tokens,
+                    meta,
+                    &StudioChipSpec {
+                        label: lbl,
+                        tooltip: lbl,
+                        max_w: 132.0,
+                        selected: current_mode == mode,
+                        enabled,
+                        border_override: None,
+                        widget_id: &wid,
+                        role: "radio",
+                        command_id: Some("table.setSubcolumnMode"),
+                        disabled_reason,
+                    },
+                ) && current_mode != mode
+                {
+                    intents.push(UiIntent::RequestTableSubcolumnMode { sheet_id: ds.id.clone(), target_mode: mode });
+                }
+            }
+        });
+    }
+
+    if let Some(pending) = state.pending_subcolumn_confirm.clone().filter(|p| p.sheet_id == ds.id) {
+        ui.add_space(4.0);
+        egui::Frame::new().fill(tokens.panel_bg).stroke(Stroke::new(1.0, tokens.link_red)).corner_radius(4.0).inner_margin(Vec2::new(6.0, 6.0)).show(
+            ui,
+            |box_ui| {
+                box_ui.label(
+                    egui::RichText::new(tr(tokens.locale, "inspector.table.subcol.confirm_title"))
+                        .size(tokens.metrics.font_ui_small_pt)
+                        .strong()
+                        .color(tokens.link_red),
+                );
+                for w in &pending.warnings {
+                    box_ui.label(egui::RichText::new(w).size(tokens.metrics.font_ui_small_pt).color(tokens.text_primary));
+                }
+                box_ui.add_space(4.0);
+                box_ui.horizontal(|row| {
+                    row.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                    let apply_lbl = tr(tokens.locale, "btn.apply");
+                    if studio_chip(
+                        row,
+                        tokens,
+                        meta,
+                        &StudioChipSpec {
+                            label: apply_lbl,
+                            tooltip: tr(tokens.locale, "inspector.table.subcol.confirm_title"),
+                            max_w: 88.0,
+                            selected: true,
+                            enabled,
+                            border_override: Some(tokens.link_red),
+                            widget_id: "inspector.table.subcol.confirm_apply",
+                            role: "button",
+                            command_id: Some("table.setSubcolumnMode"),
+                            disabled_reason,
+                        },
+                    ) {
+                        intents.push(UiIntent::ConfirmTableSubcolumnMode { sheet_id: ds.id.clone() });
+                    }
+                    let cancel_lbl = tr(tokens.locale, "btn.cancel");
+                    if studio_chip(
+                        row,
+                        tokens,
+                        meta,
+                        &StudioChipSpec {
+                            label: cancel_lbl,
+                            tooltip: cancel_lbl,
+                            max_w: 88.0,
+                            selected: false,
+                            enabled: ctx_in.enabled,
+                            border_override: None,
+                            widget_id: "inspector.table.subcol.confirm_cancel",
+                            role: "button",
+                            command_id: None,
+                            disabled_reason: None,
+                        },
+                    ) {
+                        state.pending_subcolumn_confirm = None;
+                    }
+                });
+            },
+        );
     }
 }

@@ -52,7 +52,7 @@ pub use results_hooks::{
 };
 pub use workspace_dialogs::{
     AssumptionDiagnosticBanner, ConvertArchetypeDialogState, ExcludeWithReasonDialogState, FormatSelectedPointsState, RemediationKind,
-    SplitWorkspaceState,
+    SUMMARY_SUBCOLUMN_MODES, SplitWorkspaceState, sheet_subcolumn_mode, subcolumn_mode_label, subcolumn_mode_slug, subcolumn_mode_wire_params,
 };
 
 // ============================================================================

@@ -508,3 +508,86 @@ fn static_text_in_dialogs_and_hand_painted_captions_can_be_selected_and_copied()
     assert_eq!(drag_copy_rendered_text(&mut driver, &version_line)?.as_deref(), Some(version_line.as_str()));
     Ok(())
 }
+
+#[test]
+fn subcolumn_mode_convert_dialog_and_inspector_parity() -> Result<(), String> {
+    let mut doc = build_qol_test_project();
+    let mut sum_col = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSdN, 2, 3).unwrap();
+    sum_col.data_sets[0].cells[0][0] = Cell::number(10.0);
+    sum_col.data_sets[0].cells[0][1] = Cell::number(1.2);
+    sum_col.data_sets[0].cells[0][2] = Cell::number(5.0);
+    doc.add_data_sheet(DataSheet::new("data-sum-col", "Summary Column", TableArchetype::Column(sum_col)).unwrap()).unwrap();
+
+    let mut frozen_xy = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 3).unwrap();
+    frozen_xy.x_cells[0][0] = Cell::number(1.0);
+    frozen_xy.data_sets[0].cells[0][0] = Cell::number(5.0);
+    let mut frozen_ds = DataSheet::new("data-frozen", "Frozen XY", TableArchetype::Xy(frozen_xy)).unwrap();
+    frozen_ds.frozen = true;
+    doc.add_data_sheet(frozen_ds).unwrap();
+
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    app.execute_command("sheet.select", json!({ "sheet_id": "data-xy" })).unwrap();
+    let mut driver = crate::common::make_default_driver(app);
+
+    // 1. Convert Table Format dialog: default target_kind != source_kind disables subcolumn controls.
+    driver.click_widget_id("inspector.table.format_table")?;
+    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::ConvertArchetype { .. }));
+    let subcol_disabled_widget = driver
+        .frame_meta()
+        .find_by_widget_id("convert.subcol.raw_replicates")
+        .ok_or_else(|| String::from("missing convert.subcol.raw_replicates"))?;
+    assert!(!subcol_disabled_widget.enabled, "subcolumn controls must be disabled when target_kind != source_kind");
+
+    // Switching target_kind to source_kind (XY) enables subcolumn controls and runs live preview.
+    driver.click_widget_id("convert.target.xy")?;
+    let subcol_enabled_widget = driver
+        .frame_meta()
+        .find_by_widget_id("convert.subcol.raw_replicates")
+        .ok_or_else(|| String::from("missing convert.subcol.raw_replicates after selecting XY"))?;
+    assert!(subcol_enabled_widget.enabled, "subcolumn controls must be enabled when target_kind == source_kind");
+    driver.click_widget_id("convert.subcol.raw_replicates")?;
+    assert!(driver.state().app.canvas_dialogs.convert_archetype.preview_ready);
+    assert!(!driver.state().app.canvas_dialogs.convert_archetype.preview_lossy);
+    driver.click_widget_id("modal.ok")?;
+    assert!(matches!(
+        &driver.state().app.document().data_sheet(&SheetId::new("data-xy")).unwrap().archetype,
+        TableArchetype::Xy(t) if t.y_subcolumn_mode == SubcolumnMode::RawReplicates(2)
+    ));
+
+    // 2. Mode matrix: Grouped disallows Single; Column disallows RawReplicates(_).
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "data-grp" })).unwrap();
+    driver.dispatch_events(vec![]);
+    assert!(driver.frame_meta().find_by_widget_id("inspector.table.subcol.single").is_none(), "Grouped must disallow Single");
+    assert!(driver.frame_meta().find_by_widget_id("inspector.table.subcol.replicates_inc").is_some(), "Grouped must show replicate stepper");
+
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "data-col" })).unwrap();
+    driver.dispatch_events(vec![]);
+    assert!(driver.frame_meta().find_by_widget_id("inspector.table.subcol.raw_replicates").is_none(), "Column must disallow RawReplicates");
+
+    // 3. Summary-family table: semantic reinterpretation (MeanSdN -> MedianIqr) triggers inline Apply/Cancel banner.
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "data-sum-col" })).unwrap();
+    driver.dispatch_events(vec![]);
+    assert!(driver.frame_meta().find_by_widget_id("inspector.table.subcol.single").is_none(), "Summary table must not offer raw Single");
+    driver.click_widget_id("inspector.table.subcol.median_iqr")?;
+    assert!(
+        driver.frame_meta().find_by_widget_id("inspector.table.subcol.confirm_apply").is_some(),
+        "semantic reinterpretation must show inline banner"
+    );
+    driver.click_widget_id("inspector.table.subcol.confirm_apply")?;
+    assert!(matches!(
+        &driver.state().app.document().data_sheet(&SheetId::new("data-sum-col")).unwrap().archetype,
+        TableArchetype::Column(t) if t.subcolumn_mode == SubcolumnMode::MedianIqr
+    ));
+
+    // 4. Frozen table: inspector subcolumn controls are disabled with "sheet is frozen".
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "data-frozen" })).unwrap();
+    driver.dispatch_events(vec![]);
+    let frozen_inc = driver
+        .frame_meta()
+        .find_by_widget_id("inspector.table.subcol.replicates_inc")
+        .ok_or_else(|| String::from("missing inspector.table.subcol.replicates_inc on frozen XY"))?;
+    assert!(!frozen_inc.enabled, "frozen sheet must disable subcolumn stepper");
+    assert_eq!(frozen_inc.disabled_reason.as_deref(), Some("sheet is frozen"));
+
+    Ok(())
+}
