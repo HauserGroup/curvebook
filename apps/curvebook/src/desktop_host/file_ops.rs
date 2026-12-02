@@ -5,9 +5,12 @@
 
 use std::path::{Path, PathBuf};
 
-use curvebook_doc::{ProjectDocument, SheetId, SheetSection, SubcolumnMode, TableKind};
+use curvebook_doc::{ProjectDocument, SheetId, SubcolumnMode, TableKind};
 use curvebook_engine::Session;
 use curvebook_format::{FormatKind, FormatRegistry, ImportOptions, MAX_ARCHIVE_FILE_BYTES, instantiate_template_bytes, is_unpacked_project_dir};
+use curvebook_ui_egui::control_io::host_routing::{
+    is_renderable_sheet, resolve_graph_sheet_id, resolve_layout_sheet_id, resolve_renderable_sheet_id, resolve_result_sheet_id,
+};
 use curvebook_ui_egui::os_integration::{NativeFileDialogKind, NativeFileDialogRequest};
 use serde_json::{Value, json};
 
@@ -875,7 +878,7 @@ pub(super) fn resolve_native_export_sheet_id_with_hint(doc: &ProjectDocument, ki
         && let Ok(id) = SheetId::try_new(raw)
     {
         let valid = match kind {
-            NativeExportTargetKind::Renderable => matches!(doc.sheet_section(&id), Some(SheetSection::Graphs | SheetSection::Layouts)),
+            NativeExportTargetKind::Renderable => is_renderable_sheet(doc, &id),
             NativeExportTargetKind::Graph => doc.graph_sheet(&id).is_some(),
             NativeExportTargetKind::Layout => doc.layout_sheet(&id).is_some(),
             NativeExportTargetKind::TableOrResult => doc.data_sheet(&id).is_some() || doc.result_sheet(&id).is_some(),
@@ -889,27 +892,18 @@ pub(super) fn resolve_native_export_sheet_id_with_hint(doc: &ProjectDocument, ki
 }
 
 pub(super) fn resolve_native_export_sheet_id(doc: &ProjectDocument, kind: NativeExportTargetKind) -> Option<SheetId> {
-    let active = doc.active_sheet_id.as_ref();
     match kind {
-        NativeExportTargetKind::Renderable => active
-            .filter(|id| matches!(doc.sheet_section(id), Some(SheetSection::Graphs | SheetSection::Layouts)))
-            .cloned()
-            .or_else(|| doc.graph_sheets.first().map(|g| g.id.clone()))
-            .or_else(|| doc.layout_sheets.first().map(|l| l.id.clone())),
-        NativeExportTargetKind::Graph => {
-            active.filter(|id| doc.graph_sheet(id).is_some()).cloned().or_else(|| doc.graph_sheets.first().map(|g| g.id.clone()))
-        }
-        NativeExportTargetKind::Layout => {
-            active.filter(|id| doc.layout_sheet(id).is_some()).cloned().or_else(|| doc.layout_sheets.first().map(|l| l.id.clone()))
-        }
-        NativeExportTargetKind::TableOrResult => active
+        NativeExportTargetKind::Renderable => resolve_renderable_sheet_id(doc),
+        NativeExportTargetKind::Graph => resolve_graph_sheet_id(doc),
+        NativeExportTargetKind::Layout => resolve_layout_sheet_id(doc),
+        NativeExportTargetKind::TableOrResult => doc
+            .active_sheet_id
+            .as_ref()
             .filter(|id| doc.data_sheet(id).is_some() || doc.result_sheet(id).is_some())
             .cloned()
             .or_else(|| doc.data_sheets.first().map(|d| d.id.clone()))
             .or_else(|| doc.result_sheets.first().map(|r| r.id.clone())),
-        NativeExportTargetKind::Result => {
-            active.filter(|id| doc.result_sheet(id).is_some()).cloned().or_else(|| doc.result_sheets.first().map(|r| r.id.clone()))
-        }
+        NativeExportTargetKind::Result => resolve_result_sheet_id(doc),
     }
 }
 

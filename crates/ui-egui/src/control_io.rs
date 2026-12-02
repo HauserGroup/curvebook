@@ -11,7 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, StrokePaint};
 use curvebook_doc::{
     AnalysisKind, CanvasResizeMode, ErrorCode, FigureCanvasPreset, MultipleVariablesTable, MultivariateSpec, ProjectDocument, ResultCell,
-    ResultSheet, SheetFolderKind, SheetId, SheetSection, TableArchetype,
+    ResultSheet, SheetFolderKind, SheetId, TableArchetype,
 };
 use curvebook_engine::services::{
     DEFAULT_PREVIEW_DPI, DocumentExportFormat, ExportArtifactFormat, ExportArtifactRequest, ExportOptionsSpec, ExportTarget, RasterSizingPolicy,
@@ -40,12 +40,22 @@ use crate::workspace_nav::{ActiveWorkspacePane, WelcomeMode};
 /// Hard bound per JSON-lines control request/response frame (16 MiB).
 pub const MAX_CONTROL_LINE_BYTES: usize = 16 * 1024 * 1024;
 
+/// Maximum bytes buffered for a single control line before a connection completes authentication
+/// (`RV-12`, 64 KiB; caps 32 unauthenticated connections to <= 2 MiB total).
+pub const MAX_PRE_AUTH_CONTROL_LINE_BYTES: usize = 64 * 1024;
+
 /// Hard bound on steps accepted in a single `command.batch` control request.
 pub const MAX_CONTROL_BATCH_STEPS: usize = 1_000;
 
 /// Idle read/write timeout applied to each accepted local control TCP connection so stalled clients
 /// cannot starve subsequent callers (`R1-S10-04`).
 pub const CONTROL_CLIENT_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Maximum wall-clock time permitted to finish reading a started newline-delimited control frame
+/// regardless of 1-byte slowloris trickle progress (`RV-12`).
+pub const CONTROL_LINE_READ_DEADLINE: std::time::Duration = CONTROL_CLIENT_IDLE_TIMEOUT;
+
+const OVERSIZED_READER_DRAIN_WINDOW: std::time::Duration = std::time::Duration::from_millis(50);
 
 pub use curvebook_platform::{CONTROL_AUTH_TOKEN_BYTES, ControlAuth, MAX_CONTROL_TOKEN_BYTES};
 
@@ -346,7 +356,6 @@ where
 }
 
 const MAX_HEADLESS_CONTROL_CLIENTS: usize = 32;
-const MAX_PRE_AUTH_HEADLESS_LINE_BYTES: usize = 64 * 1024;
 
 struct HeadlessClientRequest {
     line: String,
@@ -508,15 +517,15 @@ fn serve_headless_tcp_client(
     let mut conn_authenticated = false;
 
     loop {
-        let line_cap = if conn_authenticated { MAX_CONTROL_LINE_BYTES } else { MAX_PRE_AUTH_HEADLESS_LINE_BYTES };
-        let raw_bytes = match read_headless_tcp_line(&mut reader, line_cap, shutdown)? {
-            HeadlessLineRead::Line(bytes) => bytes,
-            HeadlessLineRead::Done => return Ok(()),
-            HeadlessLineRead::Oversized => {
+        let line_cap = if conn_authenticated { MAX_CONTROL_LINE_BYTES } else { MAX_PRE_AUTH_CONTROL_LINE_BYTES };
+        let raw_bytes = match read_bounded_control_line_with_shutdown(&mut reader, line_cap, shutdown)? {
+            ControlLineReadStatus::Line(bytes) => bytes,
+            ControlLineReadStatus::Eof | ControlLineReadStatus::IdleTimeout | ControlLineReadStatus::Shutdown => return Ok(()),
+            ControlLineReadStatus::Oversized => {
                 let resp = ControlResponse::err(Value::String(String::new()), format!("control line exceeds {line_cap} bytes"));
                 let _ = write_control_line(&mut stream, &serialize_response(&resp));
                 let _ = stream.shutdown(std::net::Shutdown::Write);
-                drain_headless_reader_briefly(&mut reader);
+                drain_oversized_control_reader_briefly(&mut reader);
                 return Ok(());
             }
         };
@@ -554,13 +563,41 @@ fn serve_headless_tcp_client(
     }
 }
 
-enum HeadlessLineRead {
+/// Outcome of reading one bounded newline-delimited control frame while observing shutdown and deadlines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControlLineReadStatus {
     Line(Vec<u8>),
+    Eof,
     Oversized,
-    Done,
+    IdleTimeout,
+    Shutdown,
 }
 
-fn read_headless_tcp_line<R: BufRead>(reader: &mut R, max_bytes: usize, shutdown: &std::sync::atomic::AtomicBool) -> io::Result<HeadlessLineRead> {
+/// Read one bounded newline-terminated control frame while observing `shutdown`, idle timeout
+/// ([`CONTROL_CLIENT_IDLE_TIMEOUT`]), and a hard per-line wall-clock deadline ([`CONTROL_LINE_READ_DEADLINE`]).
+///
+/// # Errors
+/// Propagates underlying non-timeout `BufRead` errors.
+pub fn read_bounded_control_line_with_shutdown<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+    shutdown: &std::sync::atomic::AtomicBool,
+) -> io::Result<ControlLineReadStatus> {
+    read_bounded_control_line_with_deadlines(reader, max_bytes, CONTROL_CLIENT_IDLE_TIMEOUT, CONTROL_LINE_READ_DEADLINE, shutdown)
+}
+
+/// Read one bounded newline-terminated control frame with explicit `idle_timeout` (before the first byte)
+/// and `line_deadline` (total wall-clock budget once the first byte of the line arrives).
+///
+/// # Errors
+/// Propagates underlying non-timeout `BufRead` errors.
+pub fn read_bounded_control_line_with_deadlines<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+    idle_timeout: std::time::Duration,
+    line_deadline: std::time::Duration,
+    shutdown: &std::sync::atomic::AtomicBool,
+) -> io::Result<ControlLineReadStatus> {
     use std::sync::atomic::Ordering;
     use std::time::Instant;
 
@@ -569,43 +606,68 @@ fn read_headless_tcp_line<R: BufRead>(reader: &mut R, max_bytes: usize, shutdown
     let mut line_start: Option<Instant> = None;
     loop {
         if shutdown.load(Ordering::Acquire) {
-            return Ok(HeadlessLineRead::Done);
+            return Ok(ControlLineReadStatus::Shutdown);
         }
-        let expired = line_start.map_or_else(|| idle_start.elapsed() >= CONTROL_CLIENT_IDLE_TIMEOUT, |s| s.elapsed() >= CONTROL_CLIENT_IDLE_TIMEOUT);
-        if expired {
-            return Ok(HeadlessLineRead::Done);
+        if has_control_line_deadline_expired(idle_start, line_start, idle_timeout, line_deadline) {
+            return Ok(ControlLineReadStatus::IdleTimeout);
         }
         match reader.fill_buf() {
-            Ok([]) => return Ok(if line.is_empty() { HeadlessLineRead::Done } else { HeadlessLineRead::Line(line) }),
+            Ok([]) => {
+                return Ok(if line.is_empty() { ControlLineReadStatus::Eof } else { ControlLineReadStatus::Line(line) });
+            }
             Ok(avail) => {
                 let started = *line_start.get_or_insert_with(Instant::now);
-                if let Some(nl_pos) = avail.iter().position(|&b| b == b'\n') {
-                    let take = nl_pos + 1;
+                if let Some(newline_pos) = avail.iter().position(|&b| b == b'\n') {
+                    let take = newline_pos + 1;
                     if line.len().saturating_add(take) > max_bytes {
-                        return Ok(HeadlessLineRead::Oversized);
+                        return Ok(ControlLineReadStatus::Oversized);
                     }
-                    line.extend_from_slice(&avail[..take]);
+                    let Some(slice) = avail.get(..take) else {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, "line take slice out of bounds"));
+                    };
+                    line.extend_from_slice(slice);
                     reader.consume(take);
-                    return Ok(HeadlessLineRead::Line(line));
+                    return Ok(ControlLineReadStatus::Line(line));
                 }
                 if line.len().saturating_add(avail.len()) > max_bytes {
-                    return Ok(HeadlessLineRead::Oversized);
+                    return Ok(ControlLineReadStatus::Oversized);
                 }
                 line.extend_from_slice(avail);
                 let consumed = avail.len();
                 reader.consume(consumed);
-                if started.elapsed() >= CONTROL_CLIENT_IDLE_TIMEOUT {
-                    return Ok(HeadlessLineRead::Done);
+                if started.elapsed() >= line_deadline {
+                    return Ok(ControlLineReadStatus::IdleTimeout);
                 }
             }
-            Err(err) if matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {}
+            Err(err) if matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                if shutdown.load(Ordering::Acquire) {
+                    return Ok(ControlLineReadStatus::Shutdown);
+                }
+                if has_control_line_deadline_expired(idle_start, line_start, idle_timeout, line_deadline) {
+                    return Ok(ControlLineReadStatus::IdleTimeout);
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
             Err(err) => return Err(err),
         }
     }
 }
 
-fn drain_headless_reader_briefly<R: BufRead>(reader: &mut R) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+fn has_control_line_deadline_expired(
+    idle_start: std::time::Instant,
+    line_start: Option<std::time::Instant>,
+    idle_timeout: std::time::Duration,
+    line_deadline: std::time::Duration,
+) -> bool {
+    match line_start {
+        Some(started) => started.elapsed() >= line_deadline,
+        None => idle_start.elapsed() >= idle_timeout,
+    }
+}
+
+/// Briefly drain remaining bytes of an oversized control frame so the peer can observe the error response cleanly.
+pub fn drain_oversized_control_reader_briefly<R: BufRead>(reader: &mut R) {
+    let deadline = std::time::Instant::now() + OVERSIZED_READER_DRAIN_WINDOW;
     let mut drained = 0usize;
     while drained <= MAX_CONTROL_LINE_BYTES && std::time::Instant::now() < deadline {
         match reader.fill_buf() {
@@ -2135,8 +2197,8 @@ fn resolve_renderable_sheet_id(doc: &ProjectDocument, params: &Value) -> Result<
         &[],
         "graph or layout sheet",
         true,
-        |d, id| matches!(d.sheet_section(id), Some(SheetSection::Graphs | SheetSection::Layouts)),
-        |d| d.graph_sheets.first().map(|g| g.id.clone()).or_else(|| d.layout_sheets.first().map(|l| l.id.clone())),
+        host_routing::is_renderable_sheet,
+        host_routing::resolve_renderable_sheet_id,
     )
 }
 
@@ -5000,6 +5062,61 @@ mod tests {
         let err = dispatch_ui_edit_params_open(&mut app, &json!({ "result_sheet_id": "imp-1" }))
             .expect_err("ui.editParams.open must return a read-only error for imported results");
         assert!(err.contains("read-only imported snapshot"), "unexpected error message: {err}");
+        Ok(())
+    }
+
+    #[test]
+    fn shared_bounded_control_line_reader_handles_eof_oversized_timeout_and_shutdown() -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::{self, BufRead, Cursor, Read};
+        use std::sync::atomic::AtomicBool;
+        use std::time::Duration;
+
+        use super::{ControlLineReadStatus, drain_oversized_control_reader_briefly, read_bounded_control_line_with_deadlines};
+
+        let shutdown = AtomicBool::new(false);
+        let timeout = Duration::from_millis(50);
+
+        // 1. Complete line followed by EOF.
+        let mut cursor = Cursor::new(b"hello\n".to_vec());
+        assert_eq!(
+            read_bounded_control_line_with_deadlines(&mut cursor, 16, timeout, timeout, &shutdown)?,
+            ControlLineReadStatus::Line(b"hello\n".to_vec())
+        );
+        assert_eq!(read_bounded_control_line_with_deadlines(&mut cursor, 16, timeout, timeout, &shutdown)?, ControlLineReadStatus::Eof);
+
+        // 2. Oversized line rejected without consuming past cap; drain clears remainder cleanly.
+        let mut big = Cursor::new(b"0123456789abcdef\nnext\n".to_vec());
+        assert_eq!(read_bounded_control_line_with_deadlines(&mut big, 8, timeout, timeout, &shutdown)?, ControlLineReadStatus::Oversized);
+        drain_oversized_control_reader_briefly(&mut big);
+        assert_eq!(
+            read_bounded_control_line_with_deadlines(&mut big, 16, timeout, timeout, &shutdown)?,
+            ControlLineReadStatus::Line(b"next\n".to_vec())
+        );
+
+        // 3. Shutdown flag terminates immediately.
+        let stopped = AtomicBool::new(true);
+        let mut untouched = Cursor::new(b"ping\n".to_vec());
+        assert_eq!(read_bounded_control_line_with_deadlines(&mut untouched, 16, timeout, timeout, &stopped)?, ControlLineReadStatus::Shutdown);
+
+        // 4. Repeated WouldBlock trips idle timeout cleanly.
+        struct AlwaysWouldBlock;
+        impl Read for AlwaysWouldBlock {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::WouldBlock, "stalled"))
+            }
+        }
+        impl BufRead for AlwaysWouldBlock {
+            fn fill_buf(&mut self) -> io::Result<&[u8]> {
+                std::thread::sleep(Duration::from_millis(5));
+                Err(io::Error::new(io::ErrorKind::WouldBlock, "stalled"))
+            }
+            fn consume(&mut self, _amt: usize) {}
+        }
+        let mut stalled = AlwaysWouldBlock;
+        assert_eq!(
+            read_bounded_control_line_with_deadlines(&mut stalled, 16, Duration::from_millis(20), Duration::from_millis(20), &shutdown)?,
+            ControlLineReadStatus::IdleTimeout
+        );
         Ok(())
     }
 }

@@ -516,11 +516,17 @@ pub fn resolve_layout_sheet_id(doc: &ProjectDocument) -> Option<SheetId> {
     doc.active_sheet_id.as_ref().filter(|id| doc.layout_sheet(id).is_some()).cloned().or_else(|| doc.layout_sheets.first().map(|l| l.id.clone()))
 }
 
+/// Whether `id` names a renderable sheet (`GraphSheet` or `LayoutSheet`) in `doc`.
+#[must_use]
+pub fn is_renderable_sheet(doc: &ProjectDocument, id: &SheetId) -> bool {
+    matches!(doc.sheet_section(id), Some(SheetSection::Graphs | SheetSection::Layouts))
+}
+
 /// Resolve the active `GraphSheet`/`LayoutSheet`, or fall back to the first graph or layout sheet.
 #[must_use]
 pub fn resolve_renderable_sheet_id(doc: &ProjectDocument) -> Option<SheetId> {
     if let Some(active) = doc.active_sheet_id.as_ref()
-        && matches!(doc.sheet_section(active), Some(SheetSection::Graphs | SheetSection::Layouts))
+        && is_renderable_sheet(doc, active)
     {
         return Some(active.clone());
     }

@@ -906,7 +906,7 @@ fn push_menu_command_intent(app: &UiApp, command_id: &str, variant: Option<&str>
             "ui.previewFilter.set" => intents.push_ui("ui.previewFilter.set", json!({ "filter": var })),
             "ui.canvas.applyPreset" | "graph.applyCanvasPreset" | "layout.applyCanvasPreset" => {
                 let mut params = json!({ "preset": var, "resize_mode": "KeepTypographyPt" });
-                if let Some(sid) = super::command_palette::resolve_renderable_sheet_id_for_menu(app.document())
+                if let Some(sid) = crate::control_io::host_routing::resolve_renderable_sheet_id(app.document())
                     && let Some(obj) = params.as_object_mut()
                 {
                     obj.insert(String::from("sheet_id"), json!(sid.as_str()));

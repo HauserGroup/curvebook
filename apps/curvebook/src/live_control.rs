@@ -10,7 +10,11 @@ use std::time::{Duration, Instant};
 use curvebook_math::SafeClamp;
 use curvebook_platform::sync::Mutex;
 use curvebook_render::RenderTargetSpec;
-use curvebook_ui_egui::control_io::CONTROL_CLIENT_IDLE_TIMEOUT;
+use curvebook_ui_egui::control_io::drain_oversized_control_reader_briefly;
+pub use curvebook_ui_egui::control_io::{
+    CONTROL_LINE_READ_DEADLINE, ControlLineReadStatus as LiveReadStatus, MAX_PRE_AUTH_CONTROL_LINE_BYTES, read_bounded_control_line_with_deadlines,
+    read_bounded_control_line_with_shutdown,
+};
 use curvebook_ui_egui::egui_shell::{GeometryStamp, UiIntentOutcome, control_bridge};
 use curvebook_ui_egui::{
     ControlAuth, ControlPostRequestContext, ControlRequest, ControlResponse, MAX_CONTROL_LINE_BYTES, ScreenshotRegionTarget, UiApp,
@@ -25,17 +29,8 @@ use crate::gui_window::CurveBookNativeApp;
 /// Hard bound on concurrent live-window control client connections (`RV-10`).
 pub const MAX_CONCURRENT_CONTROL_CLIENTS: usize = 32;
 
-/// Maximum bytes buffered for a single control line before the connection completes an `"auth"`
-/// handshake (`RV-12`, 64 KiB; caps 32 unauthenticated connections to <= 2 MiB total).
-pub const MAX_PRE_AUTH_CONTROL_LINE_BYTES: usize = 64 * 1024;
-
-/// Maximum wall-clock time permitted to finish reading a started newline-delimited control frame
-/// regardless of 1-byte slowloris trickle progress (`RV-12`).
-pub const CONTROL_LINE_READ_DEADLINE: Duration = CONTROL_CLIENT_IDLE_TIMEOUT;
-
 const TRANSIENT_ACCEPT_BACKOFF: Duration = Duration::from_millis(25);
 const ACCEPT_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(1);
-const OVERSIZED_READER_DRAIN_WINDOW: Duration = Duration::from_millis(50);
 const CLIENT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// RAII guard that stops and joins the live-window control accept thread (and drains active client
@@ -172,16 +167,6 @@ impl Drop for ActiveClientGuard {
     }
 }
 
-/// Outcome of reading one bounded newline-delimited control frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LiveReadStatus {
-    Line(Vec<u8>),
-    Eof,
-    Oversized,
-    IdleTimeout,
-    Shutdown,
-}
-
 /// Spawn the background non-blocking accept loop dispatching accepted streams via `serve_client`.
 ///
 /// Connections beyond [`MAX_CONCURRENT_CONTROL_CLIENTS`] are dropped immediately without blocking
@@ -309,7 +294,7 @@ pub fn serve_live_control_io<R: BufRead, W: Write>(
             LiveReadStatus::Oversized => {
                 write_oversized_control_error_with_limit(writer, line_cap);
                 on_oversized(writer);
-                drain_oversized_bufread_briefly(reader);
+                drain_oversized_control_reader_briefly(reader);
                 return Ok(());
             }
         };
@@ -368,105 +353,6 @@ pub fn write_busy_control_error<W: Write>(writer: &mut W) {
         let _ = writer.write_all(encoded.as_bytes());
         let _ = writer.write_all(b"\n");
         let _ = writer.flush();
-    }
-}
-
-fn drain_oversized_bufread_briefly<R: BufRead>(reader: &mut R) {
-    let deadline = Instant::now() + OVERSIZED_READER_DRAIN_WINDOW;
-    let mut drained = 0usize;
-    while drained <= MAX_CONTROL_LINE_BYTES && Instant::now() < deadline {
-        match reader.fill_buf() {
-            Ok([]) | Err(_) => break,
-            Ok(avail) => {
-                if let Some(nl_pos) = avail.iter().position(|&b| b == b'\n') {
-                    reader.consume(nl_pos + 1);
-                    break;
-                }
-                let n = avail.len();
-                drained = drained.saturating_add(n);
-                reader.consume(n);
-            }
-        }
-    }
-}
-
-/// Read one bounded newline-terminated frame while observing `shutdown`, idle timeout, and
-/// a hard per-line wall-clock deadline (`CONTROL_LINE_READ_DEADLINE`).
-///
-/// # Errors
-/// Propagates underlying non-timeout `BufRead` errors.
-pub fn read_bounded_control_line_with_shutdown<R: BufRead>(reader: &mut R, max_bytes: usize, shutdown: &AtomicBool) -> io::Result<LiveReadStatus> {
-    read_bounded_control_line_with_deadlines(reader, max_bytes, CONTROL_CLIENT_IDLE_TIMEOUT, CONTROL_LINE_READ_DEADLINE, shutdown)
-}
-
-/// Read one bounded newline-terminated frame with explicit `idle_timeout` (before the first byte)
-/// and `line_deadline` (total wall-clock budget once the first byte of the line arrives).
-///
-/// # Errors
-/// Propagates underlying non-timeout `BufRead` errors.
-pub fn read_bounded_control_line_with_deadlines<R: BufRead>(
-    reader: &mut R,
-    max_bytes: usize,
-    idle_timeout: Duration,
-    line_deadline: Duration,
-    shutdown: &AtomicBool,
-) -> io::Result<LiveReadStatus> {
-    let mut line = Vec::new();
-    let idle_start = Instant::now();
-    let mut line_start: Option<Instant> = None;
-    loop {
-        if shutdown.load(Ordering::Acquire) {
-            return Ok(LiveReadStatus::Shutdown);
-        }
-        if has_deadline_expired(idle_start, line_start, idle_timeout, line_deadline) {
-            return Ok(LiveReadStatus::IdleTimeout);
-        }
-        match reader.fill_buf() {
-            Ok([]) => {
-                return Ok(if line.is_empty() { LiveReadStatus::Eof } else { LiveReadStatus::Line(line) });
-            }
-            Ok(avail) => {
-                let started = *line_start.get_or_insert_with(Instant::now);
-                if let Some(newline_pos) = avail.iter().position(|&b| b == b'\n') {
-                    let take = newline_pos + 1;
-                    if line.len().saturating_add(take) > max_bytes {
-                        return Ok(LiveReadStatus::Oversized);
-                    }
-                    let Some(slice) = avail.get(..take) else {
-                        return Err(io::Error::new(io::ErrorKind::InvalidData, "line take slice out of bounds"));
-                    };
-                    line.extend_from_slice(slice);
-                    reader.consume(take);
-                    return Ok(LiveReadStatus::Line(line));
-                }
-                if line.len().saturating_add(avail.len()) > max_bytes {
-                    return Ok(LiveReadStatus::Oversized);
-                }
-                line.extend_from_slice(avail);
-                let consumed = avail.len();
-                reader.consume(consumed);
-                if started.elapsed() >= line_deadline {
-                    return Ok(LiveReadStatus::IdleTimeout);
-                }
-            }
-            Err(err) if matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-                if shutdown.load(Ordering::Acquire) {
-                    return Ok(LiveReadStatus::Shutdown);
-                }
-                if has_deadline_expired(idle_start, line_start, idle_timeout, line_deadline) {
-                    return Ok(LiveReadStatus::IdleTimeout);
-                }
-            }
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-            Err(err) => return Err(err),
-        }
-    }
-}
-
-fn has_deadline_expired(idle_start: Instant, line_start: Option<Instant>, idle_timeout: Duration, line_deadline: Duration) -> bool {
-    match line_start {
-        Some(started) => started.elapsed() >= line_deadline,
-        None => idle_start.elapsed() >= idle_timeout,
     }
 }
 

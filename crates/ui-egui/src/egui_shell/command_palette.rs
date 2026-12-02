@@ -4,13 +4,17 @@ use curvebook_math::SafeClamp;
 use std::ops::Range;
 use std::sync::Arc;
 
-use curvebook_doc::{ProjectDocument, SheetId, SheetSection, TableArchetype};
+use curvebook_doc::{ProjectDocument, SheetId};
 use curvebook_engine::cmd as engine_cmd;
 use curvebook_palette::CanvasPreviewFilter;
 use egui::{Color32, CornerRadius, FontId, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use serde_json::{Value, json};
 
 use crate::UiApp;
+use crate::control_io::host_routing::{
+    resolve_any_sheet_id, resolve_data_sheet_id, resolve_graph_sheet_id, resolve_layout_sheet_id, resolve_mv_sheet_id, resolve_renderable_sheet_id,
+    resolve_result_sheet_id, sheet_id_obj_or_empty as sheet_id_param,
+};
 use crate::dialogs_canvas::CommandOrigin;
 use crate::egui_shell::app_modals::PreferencesCategory;
 use crate::egui_shell::transform_modals::TransformModalKind;
@@ -705,78 +709,6 @@ pub(crate) enum PaletteCommandRoute {
     UiCommand { command_id: String, params: Value },
     EngineCommand { command_id: String, params: Value },
     DirectIntent(UiIntent),
-}
-
-pub(crate) fn resolve_renderable_sheet_id_for_menu(doc: &ProjectDocument) -> Option<SheetId> {
-    resolve_renderable_sheet_id(doc)
-}
-
-fn sheet_id_param(sheet_id: Option<SheetId>) -> Value {
-    match sheet_id {
-        Some(id) => json!({ "sheet_id": id.as_str() }),
-        None => json!({}),
-    }
-}
-
-fn resolve_any_sheet_id(doc: &ProjectDocument) -> Option<SheetId> {
-    doc.active_sheet_id
-        .clone()
-        .or_else(|| doc.data_sheets.first().map(|s| s.id.clone()))
-        .or_else(|| doc.graph_sheets.first().map(|s| s.id.clone()))
-        .or_else(|| doc.result_sheets.first().map(|s| s.id.clone()))
-        .or_else(|| doc.layout_sheets.first().map(|s| s.id.clone()))
-        .or_else(|| doc.info_sheets.first().map(|s| s.id.clone()))
-}
-
-fn resolve_data_sheet_id(doc: &ProjectDocument) -> Option<SheetId> {
-    if let Some(active) = doc.active_sheet_id.as_ref().filter(|id| doc.data_sheet(id).is_some()) {
-        return Some(active.clone());
-    }
-    if let Some(active) = doc.active_sheet_id.as_ref() {
-        if let Some(graph) = doc.graph_sheet(active)
-            && doc.data_sheet(&graph.spec.primary_source_sheet_id).is_some()
-        {
-            return Some(graph.spec.primary_source_sheet_id.clone());
-        }
-        if let Some(res) = doc.result_sheet(active)
-            && let Some(src) = res.analysis.source_sheet_id.as_ref()
-            && doc.data_sheet(src).is_some()
-        {
-            return Some(src.clone());
-        }
-    }
-    doc.data_sheets.first().map(|s| s.id.clone())
-}
-
-fn resolve_mv_sheet_id(doc: &ProjectDocument) -> Option<SheetId> {
-    if let Some(active) = doc.active_sheet_id.as_ref()
-        && let Some(ds) = doc.data_sheet(active)
-        && matches!(ds.archetype, TableArchetype::MultipleVariables(_))
-    {
-        return Some(ds.id.clone());
-    }
-    doc.data_sheets.iter().find(|ds| matches!(ds.archetype, TableArchetype::MultipleVariables(_))).map(|ds| ds.id.clone())
-}
-
-fn resolve_result_sheet_id(doc: &ProjectDocument) -> Option<SheetId> {
-    doc.active_sheet_id.as_ref().filter(|id| doc.result_sheet(id).is_some()).cloned().or_else(|| doc.result_sheets.first().map(|r| r.id.clone()))
-}
-
-fn resolve_graph_sheet_id(doc: &ProjectDocument) -> Option<SheetId> {
-    doc.active_sheet_id.as_ref().filter(|id| doc.graph_sheet(id).is_some()).cloned().or_else(|| doc.graph_sheets.first().map(|g| g.id.clone()))
-}
-
-fn resolve_layout_sheet_id(doc: &ProjectDocument) -> Option<SheetId> {
-    doc.active_sheet_id.as_ref().filter(|id| doc.layout_sheet(id).is_some()).cloned().or_else(|| doc.layout_sheets.first().map(|l| l.id.clone()))
-}
-
-fn resolve_renderable_sheet_id(doc: &ProjectDocument) -> Option<SheetId> {
-    if let Some(active) = doc.active_sheet_id.as_ref()
-        && matches!(doc.sheet_section(active), Some(SheetSection::Graphs | SheetSection::Layouts))
-    {
-        return Some(active.clone());
-    }
-    doc.graph_sheets.first().map(|g| g.id.clone()).or_else(|| doc.layout_sheets.first().map(|l| l.id.clone()))
 }
 
 fn next_theme_mode_slug(current: UiThemeMode) -> &'static str {
