@@ -922,7 +922,7 @@ fn wf24_human_significance_brackets_stars_and_axes() -> TestRes {
 
     // Add significance brackets & stars from pairwise comparisons via Pairwise Comparisons modal.
     run.select_sheet(&col_gs_id)?;
-    run.click("inspector.graph.tab.legends")?;
+    run.click("inspector.graph.tab.annotations")?;
     run.click("inspector.graph.more_pairwise")?;
     run.click("pairwise.auto_add")?;
     run.commit_modal_ok()?;

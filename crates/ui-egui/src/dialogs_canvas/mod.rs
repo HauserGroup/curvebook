@@ -40,7 +40,10 @@ pub use analyze_dialog::{
 pub use command_palette::{CommandOrigin, CommandPaletteEntry, CommandPaletteState};
 pub use edit_params::{EditAnalysisParametersState, TwoGroupSubmethodMemory};
 pub(crate) use edit_params::{clear_fit_parameter_inputs, sync_fit_parameter_inputs};
-pub use graph_overlays::{ApplyStyleFromState, BubblePlotInspectorState, PairwiseComparisonsState};
+pub use graph_overlays::{
+    ApplyStyleFromState, BubblePlotInspectorState, PairwiseComparisonsState, build_auto_add_brackets_intent, graph_supports_pairwise_result,
+    resolve_bracket_target_graphs, resolve_compatible_pairwise_results,
+};
 pub use graph_type::{ChangeGraphTypeState, GRAPH_TYPE_OPTIONS, GraphTypeOption, ThumbnailGlyphKind};
 pub use layout_export::{CsvExportOptionsState, CsvExportTargetKind, ExportFigureFormat, ExportFigureState, PageLayoutComposerState};
 pub use print_dialog::PrintDialogState;

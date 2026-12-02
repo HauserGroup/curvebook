@@ -5,8 +5,8 @@ use std::collections::HashSet;
 
 use curvebook_doc::{
     BracketLabelMode, BracketStyle, CldOrdering, ColorChannelMapping, CompactLetterDisplaySpec, DataSheet, GraphKind, GraphSheet, GraphSpec,
-    MultivariateGraphEncoding, MultivariatePlotMode, PairwiseBracketSpec, PairwiseDisplayMode, ProjectDocument, ResultStatus, SheetId,
-    SizeChannelMapping,
+    GroupedArrangement, MultivariateGraphEncoding, MultivariatePlotMode, PairwiseBracketSpec, PairwiseDisplayMode, ProjectDocument, ResultSheet,
+    ResultStatus, SheetId, SizeChannelMapping, TableArchetype,
 };
 use curvebook_palette::{ColorRamp, ColormapId, PaletteId, Rgba8};
 
@@ -15,8 +15,223 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::dialogs_r9::{cld_ordering_str, pairwise_display_mode_str};
+use crate::egui_shell::UiIntent;
+use crate::egui_shell::results_view::resolve_linked_graphs;
 
 use super::analyze_dialog::{VariableCandidate, collect_variable_candidates};
+
+fn grouped_row_display_label(titles: &[String], r: usize) -> String {
+    titles.get(r).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Row {}", r + 1), str::to_owned)
+}
+
+fn bracket_style_str(style: BracketStyle) -> &'static str {
+    match style {
+        BracketStyle::Square => "square",
+        BracketStyle::HalfTick => "half_tick",
+        BracketStyle::FlatLine => "flat_line",
+        BracketStyle::CurlyBrace => "curly_brace",
+    }
+}
+
+/// Returns `true` when `gs` is a bracket-rendering category graph (`Column`, or non-stacked `Grouped`)
+/// that plots `rs`'s source `DataSheet` and includes every group referenced by `rs.pairwise_comparisons`.
+#[must_use]
+pub fn graph_supports_pairwise_result(doc: &ProjectDocument, gs: &GraphSheet, rs: &ResultSheet) -> bool {
+    if rs.pairwise_comparisons.is_empty() || matches!(rs.status, ResultStatus::Failed { .. }) {
+        return false;
+    }
+    match gs.spec.kind {
+        GraphKind::Column => {}
+        GraphKind::Grouped if gs.spec.grouped_arrangement != GroupedArrangement::Stacked => {}
+        _ => return false,
+    }
+    let Some(src_id) = rs.analysis.source_sheet_id.as_ref() else {
+        return false;
+    };
+    if gs.spec.primary_source_sheet_id != *src_id {
+        return false;
+    }
+    let Some(ds) = doc.data_sheet(src_id) else {
+        return false;
+    };
+
+    let col_count = ds.archetype.column_count();
+    let plotted_cols: HashSet<usize> = if gs.spec.series.is_empty() {
+        (0..col_count).collect()
+    } else {
+        gs.spec.series.iter().filter(|s| s.source_sheet_id == *src_id).map(|s| s.data_set_index).collect()
+    };
+    if plotted_cols.is_empty() {
+        return false;
+    }
+
+    match &ds.archetype {
+        TableArchetype::Column(col) => {
+            let group_present = |group_idx: usize, label: &str| -> bool {
+                let trimmed = label.trim();
+                if !trimmed.is_empty()
+                    && let Some(matched_col) = col.data_sets.iter().position(|d| d.title.trim() == trimmed)
+                {
+                    return plotted_cols.contains(&matched_col);
+                }
+                group_idx < col.data_sets.len() && plotted_cols.contains(&group_idx)
+            };
+            rs.pairwise_comparisons.iter().all(|cmp| group_present(cmp.group_a, &cmp.label_a) && group_present(cmp.group_b, &cmp.label_b))
+        }
+        TableArchetype::Nested(nested) => {
+            let group_present = |group_idx: usize, label: &str| -> bool {
+                let trimmed = label.trim();
+                if !trimmed.is_empty()
+                    && let Some(matched_col) = nested.groups.iter().position(|g| g.title.trim() == trimmed)
+                {
+                    return plotted_cols.contains(&matched_col);
+                }
+                group_idx < nested.groups.len() && plotted_cols.contains(&group_idx)
+            };
+            rs.pairwise_comparisons.iter().all(|cmp| group_present(cmp.group_a, &cmp.label_a) && group_present(cmp.group_b, &cmp.label_b))
+        }
+        TableArchetype::Grouped(grouped) => {
+            let nrows = grouped.row_count();
+            let ncols = grouped.data_sets.len();
+            if nrows == 0 || ncols == 0 {
+                return false;
+            }
+            let mut slots: Vec<(usize, String, String)> = Vec::with_capacity(nrows * ncols);
+            let push_slot = |slots: &mut Vec<(usize, String, String)>, r: usize, c: usize| {
+                let col_title = grouped.data_sets.get(c).map_or_else(|| format!("Col {}", c + 1), |d| d.title.clone());
+                let row_label = grouped_row_display_label(&grouped.row_titles, r);
+                slots.push((c, format!("{col_title}:{row_label}"), col_title));
+            };
+            match gs.spec.grouped_arrangement {
+                GroupedArrangement::Separated => {
+                    for c in 0..ncols {
+                        for r in 0..nrows {
+                            push_slot(&mut slots, r, c);
+                        }
+                    }
+                }
+                GroupedArrangement::Interleaved | GroupedArrangement::Superimposed => {
+                    for r in 0..nrows {
+                        for c in 0..ncols {
+                            push_slot(&mut slots, r, c);
+                        }
+                    }
+                }
+                GroupedArrangement::Stacked => return false,
+            }
+            let group_present = |group_idx: usize, label: &str| -> bool {
+                let trimmed = label.trim();
+                if !trimmed.is_empty()
+                    && let Some((c, _, _)) = slots.iter().find(|(_, m, alt)| m.trim() == trimmed || alt.trim() == trimmed)
+                {
+                    return plotted_cols.contains(c);
+                }
+                slots.get(group_idx).is_some_and(|(c, _, _)| plotted_cols.contains(c))
+            };
+            rs.pairwise_comparisons.iter().all(|cmp| group_present(cmp.group_a, &cmp.label_a) && group_present(cmp.group_b, &cmp.label_b))
+        }
+        _ => false,
+    }
+}
+
+/// Resolve compatible pairwise `ResultSheet`s for `gs` (`R10.51`).
+///
+/// Prioritizes results already referenced by `gs.spec.comparisons` or `gs.spec.compact_letter_display`,
+/// with no project-wide fallback to unrelated results.
+#[must_use]
+pub fn resolve_compatible_pairwise_results(doc: &ProjectDocument, gs: &GraphSheet) -> Vec<SheetId> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_if_compat = |id: &SheetId| {
+        if !seen.contains(id)
+            && let Some(rs) = doc.result_sheet(id)
+            && graph_supports_pairwise_result(doc, gs, rs)
+        {
+            seen.insert(id.clone());
+            out.push(id.clone());
+        }
+    };
+    for bracket in &gs.spec.comparisons {
+        push_if_compat(&bracket.result_sheet_id);
+    }
+    if let Some(cld) = &gs.spec.compact_letter_display {
+        push_if_compat(&cld.result_sheet_id);
+    }
+    for rs in &doc.result_sheets {
+        push_if_compat(&rs.id);
+    }
+    out
+}
+
+/// Resolve compatible target `GraphSheet`s for adding pairwise brackets from `rs` (`R10.51`).
+///
+/// Prioritizes graphs returned by [`resolve_linked_graphs`] first among compatible graphs.
+#[must_use]
+pub fn resolve_bracket_target_graphs(doc: &ProjectDocument, rs: &ResultSheet) -> Vec<SheetId> {
+    if rs.pairwise_comparisons.is_empty() || matches!(rs.status, ResultStatus::Failed { .. }) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_if_compat = |id: &SheetId| {
+        if !seen.contains(id)
+            && let Some(gs) = doc.graph_sheet(id)
+            && graph_supports_pairwise_result(doc, gs, rs)
+        {
+            seen.insert(id.clone());
+            out.push(id.clone());
+        }
+    };
+    for linked_id in resolve_linked_graphs(doc, rs) {
+        push_if_compat(&linked_id);
+    }
+    for gs in &doc.graph_sheets {
+        push_if_compat(&gs.id);
+    }
+    out
+}
+
+/// Build the one-click bracket-addition [`UiIntent`] for `(gs, rs)` (`R10.51`).
+///
+/// Preserves existing bracket styling when `gs` already carries brackets for `rs.id`, and wraps
+/// `CompactLetterDisplayOnly` promotion (`graph.setSpec`) + `graph.addComparisonBrackets` into one
+/// [`UiIntent::EngineCommandGroup`] so a single Undo reverses both.
+#[must_use]
+pub fn build_auto_add_brackets_intent(gs: &GraphSheet, rs: &ResultSheet, significant_only: bool) -> UiIntent {
+    let mut add_params = json!({
+        "sheet_id": gs.id.as_str(),
+        "result_sheet_id": rs.id.as_str(),
+        "clear_existing": true,
+        "significant_only": significant_only,
+        "hide_if_non_significant": significant_only,
+    });
+    if let Some(prev) = gs.spec.comparisons.iter().find(|b| b.result_sheet_id == rs.id)
+        && let Some(obj) = add_params.as_object_mut()
+    {
+        obj.insert(String::from("style"), json!(bracket_style_str(prev.style)));
+        obj.insert(String::from("label_mode"), json!(prev.label_mode));
+        obj.insert(String::from("stroke_width_pt"), json!(prev.stroke_width_pt));
+        obj.insert(String::from("font_size_pt"), json!(prev.font_size_pt));
+        obj.insert(String::from("bracket_step_pt"), json!(prev.bracket_step_pt));
+    }
+
+    if gs.spec.pairwise_display_mode == PairwiseDisplayMode::CompactLetterDisplayOnly {
+        UiIntent::EngineCommandGroup {
+            commands: vec![
+                (
+                    String::from("graph.setSpec"),
+                    json!({
+                        "sheet_id": gs.id.as_str(),
+                        "spec": { "pairwise_display_mode": PairwiseDisplayMode::BracketsAndCompactLetterDisplay },
+                    }),
+                ),
+                (String::from("graph.addComparisonBrackets"), add_params),
+            ],
+        }
+    } else {
+        UiIntent::EngineCommand { command_id: String::from("graph.addComparisonBrackets"), params: add_params }
+    }
+}
 
 /// Live Pairwise Comparison Bracket & Compact Letter Display inspector (`Auto-add from analysis`, `R10.11`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -98,7 +313,7 @@ impl PairwiseComparisonsState {
             self.label_mode = defaults.label_mode;
             self.hide_non_significant = defaults.hide_non_significant;
         }
-        self.available_result_ids = doc.result_sheets.iter().filter(|rs| !rs.pairwise_comparisons.is_empty()).map(|rs| rs.id.clone()).collect();
+        self.available_result_ids = resolve_compatible_pairwise_results(doc, graph);
         self.display_mode = graph.spec.pairwise_display_mode;
         if let Some(cld) = &graph.spec.compact_letter_display {
             self.had_cld_on_graph = true;

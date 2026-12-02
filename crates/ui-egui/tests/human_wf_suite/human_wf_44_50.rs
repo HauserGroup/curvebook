@@ -876,7 +876,7 @@ fn wf50_human_compact_letter_display_piepho_svg_pdf_rgba() -> TestRes {
 
     let gs_id = find_linked_graph(run.document(), &[&ds_id, &rs_id], Some(GraphKind::Column))?.id.clone();
     run.select_sheet(&gs_id)?;
-    run.click("inspector.graph.tab.legends")?;
+    run.click("inspector.graph.tab.annotations")?;
     run.click("inspector.graph.more_pairwise")?;
     run.click("pairwise.mode.CompactLetterDisplayOnly")?;
     run.click("pairwise.cld_uppercase")?;
