@@ -71,8 +71,8 @@ pub use archetypes::{
     default_column_label,
 };
 pub use cell::{
-    Cell, CellValue, ExplicitErrorBounds, ReplicateStacking, SubcolumnMode, SummarizedPoint, infer_number_separators, parse_import_number,
-    strip_thousands_grouping,
+    Cell, CellValue, ExplicitErrorBounds, ReplicateStacking, SubcolumnMode, SubcolumnRole, SummarizedPoint, infer_number_separators,
+    parse_import_number, strip_thousands_grouping,
 };
 pub use citation::{CURVEBOOK_CITATION, SoftwareAuthor, SoftwareCitation};
 pub use delimited::{DelimitedField, DelimitedScanError, DelimitedScanOptions, DelimitedVisitorError, format_linked_paste_tsv_cell, scan_delimited};

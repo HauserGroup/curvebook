@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use curvebook_chart::ChartScene;
 use curvebook_doc::{
     AnalysisSpec, DataSetColumn, DataSheet, GraphKind, GraphSheet, GraphSpec, InfoSheet, LayoutSheet, LayoutSpec, ProjectDocument, ResultCell,
-    ResultSheet, ResultTab, SheetId, TableArchetype, VariableRole, validate_title,
+    ResultSheet, ResultTab, SheetId, SubcolumnMode, TableArchetype, TableKind, VariableRole, validate_title,
 };
 use curvebook_format::MAX_ARCHIVE_FILE_BYTES;
 use curvebook_palette::Rgba8;
@@ -995,6 +995,61 @@ pub(super) fn deserialize_patch<T: DeserializeOwned>(val: &Value, context: &str)
         return Err(EngineError::with_code(ErrorCode::BadInput, format!("{context} must be a JSON object")));
     }
     serde_json::from_value(val.clone()).map_err(|err| EngineError::with_code(ErrorCode::BadInput, format!("invalid {context}: {err}")))
+}
+
+/// Parse a [`SubcolumnMode`] from an optional JSON value (string alias or serde-tagged object)
+/// and replicate count, preserving archetype-aware handling of `replicates == 1`
+/// ([`SubcolumnMode::Single`] for `Xy`, [`SubcolumnMode::RawReplicates(1)`] for `Grouped`).
+///
+/// # Errors
+/// Returns [`EngineError`] with [`ErrorCode::BadInput`] if the mode string/object is invalid or
+/// `replicates == 0` is supplied for a raw replicate mode.
+pub(crate) fn parse_subcolumn_mode(raw: Option<&Value>, replicates: usize, kind: Option<TableKind>) -> Result<SubcolumnMode, EngineError> {
+    let resolve_raw = |reps: usize| -> Result<SubcolumnMode, EngineError> {
+        if reps == 0 {
+            return Err(bad_input("`replicates` must be at least 1"));
+        }
+        if reps == 1 {
+            match kind {
+                Some(TableKind::Xy) | None => Ok(SubcolumnMode::Single),
+                Some(_) => Ok(SubcolumnMode::RawReplicates(1)),
+            }
+        } else {
+            Ok(SubcolumnMode::RawReplicates(reps))
+        }
+    };
+
+    let Some(val) = raw.filter(|v| !v.is_null()) else {
+        if replicates == 0 {
+            return Err(bad_input("`replicates` must be at least 1"));
+        }
+        return match kind {
+            Some(TableKind::Grouped) => Ok(SubcolumnMode::RawReplicates(replicates)),
+            _ if replicates > 1 => Ok(SubcolumnMode::RawReplicates(replicates)),
+            _ => Ok(SubcolumnMode::Single),
+        };
+    };
+
+    if let Some(s) = val.as_str() {
+        let norm: String = s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+        return match norm.as_str() {
+            "single" => Ok(SubcolumnMode::Single),
+            "raw" | "rawreplicates" | "replicate" | "replicates" => resolve_raw(replicates),
+            "meansd" => Ok(SubcolumnMode::MeanSd),
+            "meansem" => Ok(SubcolumnMode::MeanSem),
+            "meansdn" => Ok(SubcolumnMode::MeanSdN),
+            "meansemn" => Ok(SubcolumnMode::MeanSemN),
+            "meancv" | "meancvn" => Ok(SubcolumnMode::MeanCvN),
+            "meanlowhigh" => Ok(SubcolumnMode::MeanLowHigh),
+            "upperlower" | "upperlowerlimits" | "meanupperlower" => Ok(SubcolumnMode::UpperLowerLimits),
+            "medianiqr" => Ok(SubcolumnMode::MedianIqr),
+            _ => Err(bad_input(format!("unsupported subcolumn mode `{s}`")).with_remediation(
+                "Use single, replicates, mean_sd, mean_sem, mean_sd_n, mean_sem_n, mean_cv_n, mean_low_high, upper_lower_limits, or median_iqr.",
+            )),
+        };
+    }
+
+    serde_json::from_value::<SubcolumnMode>(val.clone()).map_err(|err| bad_input(format!("invalid subcolumn_mode: {err}")))
 }
 
 #[cfg(test)]

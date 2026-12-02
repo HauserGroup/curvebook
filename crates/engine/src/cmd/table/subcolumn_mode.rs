@@ -1,0 +1,399 @@
+//! Post-creation subcolumn and replicate mode editing (`table.setSubcolumnMode`).
+
+use curvebook_doc::{
+    Cell, ColumnDesignHint, DataSetColumn, DataSheet, DocError, InternalLinkKind, LinkSource, ProjectDocument, SheetId, SubcolumnMode,
+    TableArchetype, TableKind, validate_cell_grid,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::super::Ctx;
+use super::super::helpers::{bad_input, ensure_sheet_not_frozen, parse_sheet_id, parse_subcolumn_mode, prune_out_of_bounds_point_overrides};
+use super::super::params::{command_schema, parse_params};
+use super::super::project::recalculate_dirty_with_links;
+use super::validate_project_cell_budget_after_change;
+use crate::{CommandOutcome, EngineError, ErrorCode};
+
+/// Parameters for `table.setSubcolumnMode`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetSubcolumnModeParams {
+    /// Target data sheet identifier.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Target subcolumn mode (`single`, `raw_replicates`, `mean_sd`, `mean_sem`, `mean_sd_n`, `mean_sem_n`, `mean_cv_n`, `mean_low_high`, `upper_lower_limits`, `median_iqr`, or a serde-tagged `SubcolumnMode` object).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcolumn_mode: Option<Value>,
+    /// Target replicate count when switching to raw replicates (`1..=512`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replicates: Option<usize>,
+    /// Permit guarded changes (dropped cells/exclusions, truncated subcolumn titles, semantic reinterpretation, or live linked regions; default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_lossy: Option<bool>,
+    /// Return impact preview without mutating the document (default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_only: Option<bool>,
+}
+
+/// Structured preview of an in-place subcolumn mode change.
+#[derive(Debug, Clone, Serialize)]
+struct SubcolumnModePreview {
+    source_mode: SubcolumnMode,
+    target_mode: SubcolumnMode,
+    source_subcolumn_count: usize,
+    target_subcolumn_count: usize,
+    no_op: bool,
+    lossy: bool,
+    preserved_cells: usize,
+    dropped_cells: usize,
+    preserved_exclusions: usize,
+    dropped_exclusions: usize,
+    truncated_subcolumn_titles: usize,
+    semantic_reinterpretation: bool,
+    has_linked_regions: bool,
+    affected_point_overrides: usize,
+    warnings: Vec<String>,
+}
+
+impl SubcolumnModePreview {
+    fn requires_allow_lossy(&self) -> bool {
+        self.dropped_cells > 0
+            || self.dropped_exclusions > 0
+            || self.truncated_subcolumn_titles > 0
+            || self.semantic_reinterpretation
+            || self.has_linked_regions
+    }
+
+    fn guard_summary(&self) -> String {
+        let mut reasons = Vec::new();
+        if self.dropped_cells > 0 {
+            reasons.push(format!("drops {} non-empty cell(s)", self.dropped_cells));
+        }
+        if self.dropped_exclusions > 0 {
+            reasons.push(format!("drops {} cell exclusion(s)", self.dropped_exclusions));
+        }
+        if self.truncated_subcolumn_titles > 0 {
+            reasons.push(format!("truncates {} subcolumn title(s)", self.truncated_subcolumn_titles));
+        }
+        if self.semantic_reinterpretation {
+            reasons.push(String::from("reinterprets existing subcolumn semantics"));
+        }
+        if self.has_linked_regions {
+            reasons.push(String::from("table participates in live linked region(s)"));
+        }
+        reasons.join("; ")
+    }
+}
+
+pub(super) fn run_set_subcolumn_mode(ctx: &mut Ctx<'_>, raw: Value) -> Result<CommandOutcome, EngineError> {
+    let p: SetSubcolumnModeParams = parse_params(&command_schema::<SetSubcolumnModeParams>(), raw)?;
+    exec_set_subcolumn_mode(ctx, p)
+}
+
+fn current_mode_and_datasets(ds: &DataSheet) -> Result<(TableKind, SubcolumnMode, &[DataSetColumn], usize, usize), EngineError> {
+    match &ds.archetype {
+        TableArchetype::Xy(t) => {
+            let x_subs = t.x_cells.first().map_or(0, Vec::len);
+            let x_slots: usize = t.x_cells.iter().map(Vec::len).sum();
+            Ok((TableKind::Xy, t.y_subcolumn_mode, &t.data_sets, x_subs, x_slots))
+        }
+        TableArchetype::Column(t) => Ok((TableKind::Column, t.subcolumn_mode, &t.data_sets, 0, 0)),
+        TableArchetype::Grouped(t) => Ok((TableKind::Grouped, t.subcolumn_mode, &t.data_sets, 0, 0)),
+        _ => Err(bad_input(format!("table `{}` has archetype `{:?}` which does not support `table.setSubcolumnMode`", ds.id.as_str(), ds.kind()))
+            .with_remediation("`table.setSubcolumnMode` is supported on XY, Column, and Grouped data tables.")),
+    }
+}
+
+fn has_outgoing_links_from(doc: &ProjectDocument, source_id: &SheetId) -> bool {
+    doc.data_sheets.iter().any(|other| {
+        other.id != *source_id
+            && other.linked_regions.iter().any(|region| {
+                matches!(
+                    &region.spec.source,
+                    LinkSource::InternalSheet { sheet_id, kind: InternalLinkKind::DataSheet, .. }
+                        if *sheet_id == *source_id
+                )
+            })
+    })
+}
+
+fn ensure_no_frozen_downstream_link(doc: &ProjectDocument, target_sheet_id: &SheetId) -> Result<(), EngineError> {
+    for other in &doc.data_sheets {
+        if other.id == *target_sheet_id || !other.frozen {
+            continue;
+        }
+        let references_target = other.linked_regions.iter().any(|region| {
+            matches!(
+                &region.spec.source,
+                LinkSource::InternalSheet { sheet_id, kind: InternalLinkKind::DataSheet, .. }
+                    if *sheet_id == *target_sheet_id
+            )
+        });
+        if references_target {
+            return Err(EngineError::from(DocError::SheetFrozen { sheet_id: other.id.clone() }));
+        }
+    }
+    Ok(())
+}
+
+fn count_affected_point_overrides(doc: &ProjectDocument, sheet_id: &SheetId, new_k: usize) -> usize {
+    let mut count = 0usize;
+    for gs in &doc.graph_sheets {
+        for ov in &gs.spec.point_overrides {
+            let targets_sheet = if !gs.spec.series.is_empty() {
+                gs.spec.series.get(ov.series_index).is_some_and(|s| s.source_sheet_id == *sheet_id)
+            } else {
+                gs.spec.primary_source_sheet_id == *sheet_id
+            };
+            if targets_sheet && ov.subcol.is_some_and(|sc| sc >= new_k) {
+                count = count.saturating_add(1);
+            }
+        }
+    }
+    count
+}
+
+fn compute_preview(
+    doc: &ProjectDocument,
+    ds: &DataSheet,
+    data_sets: &[DataSetColumn],
+    current_mode: SubcolumnMode,
+    target_mode: SubcolumnMode,
+) -> SubcolumnModePreview {
+    let old_k = current_mode.subcolumn_count();
+    let new_k = target_mode.subcolumn_count();
+    let no_op = current_mode == target_mode;
+
+    let mut preserved_cells = 0usize;
+    let mut dropped_cells = 0usize;
+    let mut preserved_exclusions = 0usize;
+    let mut dropped_exclusions = 0usize;
+    let mut truncated_subcolumn_titles = 0usize;
+
+    for col in data_sets {
+        for row in &col.cells {
+            for (s, cell) in row.iter().enumerate() {
+                if !cell.is_empty() {
+                    if s < new_k {
+                        preserved_cells = preserved_cells.saturating_add(1);
+                    } else {
+                        dropped_cells = dropped_cells.saturating_add(1);
+                    }
+                }
+                if cell.excluded {
+                    if s < new_k {
+                        preserved_exclusions = preserved_exclusions.saturating_add(1);
+                    } else {
+                        dropped_exclusions = dropped_exclusions.saturating_add(1);
+                    }
+                }
+            }
+        }
+        if col.subcolumn_titles.len() > new_k {
+            let non_empty_truncated = col.subcolumn_titles.iter().skip(new_k).filter(|t| !t.trim().is_empty()).count();
+            truncated_subcolumn_titles = truncated_subcolumn_titles.saturating_add(non_empty_truncated);
+        }
+    }
+
+    let semantic_reinterpretation = !no_op && current_mode.has_semantic_reinterpretation_to(target_mode);
+    let has_linked_regions = !no_op && (!ds.linked_regions.is_empty() || has_outgoing_links_from(doc, &ds.id));
+    let affected_point_overrides = if no_op { 0 } else { count_affected_point_overrides(doc, &ds.id, new_k) };
+
+    let mut warnings = Vec::new();
+    if dropped_cells > 0 {
+        warnings.push(format!("Shrinking subcolumns from {old_k} to {new_k} will drop {dropped_cells} non-empty cell(s)."));
+    }
+    if dropped_exclusions > 0 {
+        warnings.push(format!("Shrinking subcolumns from {old_k} to {new_k} will drop {dropped_exclusions} cell exclusion(s)."));
+    }
+    if truncated_subcolumn_titles > 0 {
+        warnings.push(format!("Shrinking subcolumns from {old_k} to {new_k} will truncate {truncated_subcolumn_titles} subcolumn title(s)."));
+    }
+    if semantic_reinterpretation {
+        warnings.push(format!("Changing mode from {current_mode:?} to {target_mode:?} reinterprets existing subcolumn meanings in place."));
+    }
+    if has_linked_regions {
+        warnings.push(format!("Table `{}` participates in live linked region(s) whose subcolumn layout may be affected.", ds.id.as_str()));
+    }
+    if affected_point_overrides > 0 {
+        warnings.push(format!("{affected_point_overrides} graph point style override(s) reference removed subcolumn(s) and will be pruned."));
+    }
+
+    let lossy = dropped_cells > 0 || dropped_exclusions > 0 || truncated_subcolumn_titles > 0 || semantic_reinterpretation || has_linked_regions;
+
+    SubcolumnModePreview {
+        source_mode: current_mode,
+        target_mode,
+        source_subcolumn_count: old_k,
+        target_subcolumn_count: new_k,
+        no_op,
+        lossy,
+        preserved_cells,
+        dropped_cells,
+        preserved_exclusions,
+        dropped_exclusions,
+        truncated_subcolumn_titles,
+        semantic_reinterpretation,
+        has_linked_regions,
+        affected_point_overrides,
+        warnings,
+    }
+}
+
+pub(crate) fn exec_set_subcolumn_mode(ctx: &mut Ctx<'_>, p: SetSubcolumnModeParams) -> Result<CommandOutcome, EngineError> {
+    let sheet_id = parse_sheet_id(&p.sheet_id)?;
+    let allow_lossy = p.allow_lossy.unwrap_or(false);
+    let preview_only = p.preview_only.unwrap_or(false);
+
+    if p.subcolumn_mode.is_none() && p.replicates.is_none() {
+        return Err(bad_input("provide `subcolumn_mode` and/or `replicates`")
+            .with_remediation("Specify a target `subcolumn_mode` (e.g. `raw_replicates`, `mean_sd_n`) and/or `replicates` count."));
+    }
+
+    let doc = &mut ctx.session.doc;
+    let idx = doc
+        .data_sheets
+        .iter()
+        .position(|ds| ds.id == sheet_id)
+        .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("data sheet `{}` not found", sheet_id.as_str())))?;
+
+    let target_ds = doc
+        .data_sheets
+        .get(idx)
+        .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("data sheet `{}` not found", sheet_id.as_str())))?;
+
+    let (kind, current_mode, data_sets, x_subs, x_slots) = current_mode_and_datasets(target_ds)?;
+    let replicates = p.replicates.unwrap_or(1);
+    let target_mode = parse_subcolumn_mode(p.subcolumn_mode.as_ref(), replicates, Some(kind))?;
+
+    target_mode.validate()?;
+    if !kind.allows_subcolumn_mode(target_mode) {
+        return Err(EngineError::from(DocError::IncompatibleSubcolumnMode { archetype: kind, mode: target_mode }));
+    }
+    if current_mode.is_pre_summarized() != target_mode.is_pre_summarized() {
+        return Err(bad_input(format!(
+            "cannot switch `{}` between raw ({current_mode:?}) and pre-summarized ({target_mode:?}) subcolumn modes in place",
+            sheet_id.as_str()
+        ))
+        .with_remediation(
+            "Raw and pre-summarized tables have incompatible observation semantics; create a new table or run a summary analysis instead.",
+        ));
+    }
+
+    let row_count = target_ds.archetype.row_count();
+    let col_count = data_sets.len();
+    let new_k = target_mode.subcolumn_count();
+    validate_cell_grid(row_count, col_count, new_k, x_subs)?;
+    let projected_slots = row_count
+        .checked_mul(col_count)
+        .and_then(|v| v.checked_mul(new_k))
+        .and_then(|v| v.checked_add(x_slots))
+        .ok_or_else(|| EngineError::from(DocError::TooManyCells { count: usize::MAX, max: curvebook_doc::MAX_PROJECT_CELLS }))?;
+    validate_project_cell_budget_after_change(doc, Some(&sheet_id), projected_slots)?;
+
+    let preview = compute_preview(doc, target_ds, data_sets, current_mode, target_mode);
+    let preview_val = serde_json::to_value(&preview).unwrap_or_else(|_| json!({}));
+
+    if preview_only {
+        return Ok(CommandOutcome::read_only(
+            "table.setSubcolumnMode",
+            format!("previewed subcolumn mode change for `{}` ({current_mode:?} -> {target_mode:?})", sheet_id.as_str()),
+            json!({
+                "sheet_id": sheet_id.as_str(),
+                "preview_only": true,
+                "no_op": preview.no_op,
+                "preview": preview_val,
+            }),
+        ));
+    }
+
+    ensure_sheet_not_frozen(target_ds)?;
+
+    if preview.no_op {
+        return Ok(CommandOutcome::read_only(
+            "table.setSubcolumnMode",
+            format!("subcolumn mode of `{}` is already `{current_mode:?}`", sheet_id.as_str()),
+            json!({
+                "sheet_id": sheet_id.as_str(),
+                "preview_only": false,
+                "no_op": true,
+                "preview": preview_val,
+            }),
+        ));
+    }
+
+    ensure_no_frozen_downstream_link(doc, &sheet_id)?;
+
+    if preview.requires_allow_lossy() && !allow_lossy {
+        return Err(bad_input(format!(
+            "changing subcolumn mode of `{}` from {current_mode:?} to {target_mode:?} requires `allow_lossy: true` ({})",
+            sheet_id.as_str(),
+            preview.guard_summary()
+        ))
+        .with_remediation("Inspect the impact with `preview_only: true` and re-run with `allow_lossy: true` to confirm."));
+    }
+
+    let ds_mut = doc
+        .data_sheets
+        .get_mut(idx)
+        .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("data sheet `{}` not found", sheet_id.as_str())))?;
+
+    let reshape_columns = |cols: &mut [DataSetColumn]| {
+        for col in cols {
+            for row in &mut col.cells {
+                row.resize(new_k, Cell::empty());
+            }
+            if !col.subcolumn_titles.is_empty() {
+                col.subcolumn_titles.resize(new_k, String::new());
+            }
+        }
+    };
+
+    match &mut ds_mut.archetype {
+        TableArchetype::Xy(t) => {
+            reshape_columns(&mut t.data_sets);
+            t.y_subcolumn_mode = target_mode;
+        }
+        TableArchetype::Column(t) => {
+            reshape_columns(&mut t.data_sets);
+            t.subcolumn_mode = target_mode;
+            if target_mode.is_pre_summarized() {
+                t.design_hint = ColumnDesignHint::PrecomputedError;
+            }
+        }
+        TableArchetype::Grouped(t) => {
+            reshape_columns(&mut t.data_sets);
+            t.subcolumn_mode = target_mode;
+        }
+        _ => {
+            return Err(bad_input(format!(
+                "table `{}` has archetype `{:?}` which does not support `table.setSubcolumnMode`",
+                sheet_id.as_str(),
+                ds_mut.kind()
+            )));
+        }
+    }
+
+    ds_mut.prune_stale_exclusion_notes();
+    ds_mut.prune_stale_plate_well_origins();
+    ds_mut.archetype.validate()?;
+
+    prune_out_of_bounds_point_overrides(doc);
+    let recalc = recalculate_dirty_with_links(doc, std::slice::from_ref(&sheet_id), None, Some(ctx.cancelled))?;
+
+    Ok(CommandOutcome::mutated(
+        "table.setSubcolumnMode",
+        format!("changed subcolumn mode of `{}` from {current_mode:?} to {target_mode:?}", sheet_id.as_str()),
+        json!({
+            "sheet_id": sheet_id.as_str(),
+            "preview_only": false,
+            "no_op": false,
+            "preview": preview_val,
+            "recalculated_sheets": recalc.recalculated_sheets,
+            "refreshed_links": recalc.refreshed_links,
+            "failed_count": recalc.failed_result_sheets.len(),
+            "failed_result_sheets": recalc.failed_json(),
+        }),
+    ))
+}

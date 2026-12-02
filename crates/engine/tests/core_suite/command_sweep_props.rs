@@ -184,6 +184,7 @@ fn sweep_valid_sheet_and_table_commands(s: &mut Session, covered: &mut BTreeSet<
                 json!({ "sheet_id": "sim-1", "row_count": 6, "replicates": 1, "x_min": 0.0, "x_max": 5.0, "equation_id": "linear", "parameters": { "slope": 2.0, "intercept": 1.0 }, "seed": 7 }),
             ),
             ("table.convertArchetype", json!({ "sheet_id": "csv-1", "target_kind": "Grouped", "allow_lossy": true })),
+            ("table.setSubcolumnMode", json!({ "sheet_id": "csv-1", "subcolumn_mode": "raw_replicates", "replicates": 2 })),
             (
                 "table.importPlateMap",
                 json!({ "sheet_id": "plate-1", "title": "Plate 96", "geometry": "Wells96", "values": vec![10.0_f64; 96], "roles": plate_roles, "subtract_blank_mean": true }),

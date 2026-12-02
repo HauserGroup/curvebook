@@ -2,7 +2,7 @@
 //! token parsing, replicate subcolumn modes, and pre-summarized `(Mean, SD/SEM/%CV, N)` moment
 //! reconstruction (`docs/implementation/data-tables-and-transforms.md` §1.2, §2, §2.1, §6.1).
 
-use crate::error::{DocError, SummaryPointError, validate_subcolumns};
+use crate::error::{DocError, MAX_SUBCOLUMNS, SummaryPointError, validate_subcolumns};
 
 /// Typed content of a single grid cell (`docs/implementation/data-tables-and-transforms.md` §1.2).
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
@@ -435,6 +435,39 @@ pub fn strip_thousands_grouping(int_part: &str, allowed_seps: &[char]) -> Option
     None
 }
 
+/// Semantic role of a single subcolumn position within a [`SubcolumnMode`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SubcolumnRole {
+    /// Raw individual observation or replicate value (`Y`, `Y1..Yn`).
+    RawValue,
+    /// Arithmetic sample mean (`Mean`).
+    Mean,
+    /// Sample standard deviation (`SD`).
+    Sd,
+    /// Standard error of the mean (`SEM`).
+    Sem,
+    /// Sample size (`N`).
+    SampleSizeN,
+    /// Percentage coefficient of variation (`%CV`).
+    CvPercent,
+    /// Negative error-bar offset (`-Error`).
+    MinusError,
+    /// Positive error-bar offset (`+Error`).
+    PlusError,
+    /// Absolute lower error or interval limit (`Lower`).
+    LowerLimit,
+    /// Absolute upper error or interval limit (`Upper`).
+    UpperLimit,
+    /// Sample median (`Median`).
+    Median,
+    /// First quartile / lower quartile (`Q1`).
+    Q1,
+    /// Third quartile / upper quartile (`Q3`).
+    Q3,
+}
+
+static RAW_VALUE_ROLES: [SubcolumnRole; MAX_SUBCOLUMNS] = [SubcolumnRole::RawValue; MAX_SUBCOLUMNS];
+
 /// Subcolumn structure within each data-set column (`docs/implementation/data-tables-and-transforms.md` §2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum SubcolumnMode {
@@ -504,6 +537,98 @@ impl SubcolumnMode {
     #[must_use]
     pub const fn supports_parametric_moments(self) -> bool {
         matches!(self, Self::MeanSdN | Self::MeanSemN | Self::MeanCvN)
+    }
+
+    /// Semantic roles for each physical subcolumn position in this mode.
+    ///
+    /// For [`Self::RawReplicates`] with `n > MAX_SUBCOLUMNS`, the returned slice is clamped to
+    /// [`MAX_SUBCOLUMNS`]; use [`Self::role_at`] for unbounded index queries.
+    #[must_use]
+    pub fn subcolumn_roles(self) -> &'static [SubcolumnRole] {
+        match self {
+            Self::Single => &[SubcolumnRole::RawValue],
+            Self::RawReplicates(n) => RAW_VALUE_ROLES.get(..n).unwrap_or(&RAW_VALUE_ROLES),
+            Self::MeanSd => &[SubcolumnRole::Mean, SubcolumnRole::Sd],
+            Self::MeanSem => &[SubcolumnRole::Mean, SubcolumnRole::Sem],
+            Self::MeanSdN => &[SubcolumnRole::Mean, SubcolumnRole::Sd, SubcolumnRole::SampleSizeN],
+            Self::MeanSemN => &[SubcolumnRole::Mean, SubcolumnRole::Sem, SubcolumnRole::SampleSizeN],
+            Self::MeanCvN => &[SubcolumnRole::Mean, SubcolumnRole::CvPercent, SubcolumnRole::SampleSizeN],
+            Self::MeanLowHigh => &[SubcolumnRole::Mean, SubcolumnRole::MinusError, SubcolumnRole::PlusError],
+            Self::UpperLowerLimits => &[SubcolumnRole::Mean, SubcolumnRole::LowerLimit, SubcolumnRole::UpperLimit],
+            Self::MedianIqr => &[SubcolumnRole::Median, SubcolumnRole::Q1, SubcolumnRole::Q3],
+        }
+    }
+
+    /// Semantic role of the subcolumn at zero-based index `idx`, or `None` if `idx >= self.subcolumn_count()`.
+    #[must_use]
+    pub const fn role_at(self, idx: usize) -> Option<SubcolumnRole> {
+        match self {
+            Self::Single => match idx {
+                0 => Some(SubcolumnRole::RawValue),
+                _ => None,
+            },
+            Self::RawReplicates(n) => {
+                if idx < n {
+                    Some(SubcolumnRole::RawValue)
+                } else {
+                    None
+                }
+            }
+            Self::MeanSd => match idx {
+                0 => Some(SubcolumnRole::Mean),
+                1 => Some(SubcolumnRole::Sd),
+                _ => None,
+            },
+            Self::MeanSem => match idx {
+                0 => Some(SubcolumnRole::Mean),
+                1 => Some(SubcolumnRole::Sem),
+                _ => None,
+            },
+            Self::MeanSdN => match idx {
+                0 => Some(SubcolumnRole::Mean),
+                1 => Some(SubcolumnRole::Sd),
+                2 => Some(SubcolumnRole::SampleSizeN),
+                _ => None,
+            },
+            Self::MeanSemN => match idx {
+                0 => Some(SubcolumnRole::Mean),
+                1 => Some(SubcolumnRole::Sem),
+                2 => Some(SubcolumnRole::SampleSizeN),
+                _ => None,
+            },
+            Self::MeanCvN => match idx {
+                0 => Some(SubcolumnRole::Mean),
+                1 => Some(SubcolumnRole::CvPercent),
+                2 => Some(SubcolumnRole::SampleSizeN),
+                _ => None,
+            },
+            Self::MeanLowHigh => match idx {
+                0 => Some(SubcolumnRole::Mean),
+                1 => Some(SubcolumnRole::MinusError),
+                2 => Some(SubcolumnRole::PlusError),
+                _ => None,
+            },
+            Self::UpperLowerLimits => match idx {
+                0 => Some(SubcolumnRole::Mean),
+                1 => Some(SubcolumnRole::LowerLimit),
+                2 => Some(SubcolumnRole::UpperLimit),
+                _ => None,
+            },
+            Self::MedianIqr => match idx {
+                0 => Some(SubcolumnRole::Median),
+                1 => Some(SubcolumnRole::Q1),
+                2 => Some(SubcolumnRole::Q3),
+                _ => None,
+            },
+        }
+    }
+
+    /// Return `true` when switching from `self` to `target` changes the semantic role of any
+    /// kept subcolumn position `i < self.subcolumn_count().min(target.subcolumn_count())`.
+    #[must_use]
+    pub fn has_semantic_reinterpretation_to(self, target: Self) -> bool {
+        let kept = self.subcolumn_count().min(target.subcolumn_count());
+        (0..kept).any(|i| self.role_at(i) != target.role_at(i))
     }
 
     /// Second-tier subcolumn header labels for the spreadsheet grid.

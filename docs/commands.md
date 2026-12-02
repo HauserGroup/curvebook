@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 121
+Registered commands: 122
 
 ## Project & Files (`project`)
 
@@ -298,7 +298,7 @@ Registered commands: 121
 
 ### `table.convertArchetype` — Convert Table Format
 
-- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA | IDEMPOTENT`
+- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA | IDEMPOTENT | SUPPORTS_PREVIEW_ONLY`
 - **Menu:** `Change/Convert Table Structure`
 - **Summary:** Preview or convert a data table between Column, Grouped, XY, and MultipleVariables archetypes.
 - **Beginner note:** Reshape a data table into another structure, previewing any lossy changes before applying.
@@ -481,6 +481,14 @@ Registered commands: 121
 - **Summary:** Set or clear one or more row titles (or PartsOfWhole slice labels) in a data table.
 - **Beginner note:** Label rows along the left edge of a data table.
 - **Parameters:** `row` (integer|null), `sheet_id*` (string), `start_row` (integer|null), `title` (string|null), `titles` (array|null)
+
+### `table.setSubcolumnMode` — Set Subcolumn Mode
+
+- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA | SUPPORTS_PREVIEW_ONLY`
+- **Menu:** `Change/Subcolumn Format`
+- **Summary:** Preview or change the replicate or summary subcolumn layout of an XY, Column, or Grouped table in place.
+- **Beginner note:** Adjust the number of replicate subcolumns or switch between summary subcolumn formats while previewing any lossy changes.
+- **Parameters:** `allow_lossy` (boolean|null), `preview_only` (boolean|null), `replicates` (integer|null), `sheet_id*` (string), `subcolumn_mode` (any)
 
 ### `table.setSubcolumnTitles` — Set Subcolumn Titles
 

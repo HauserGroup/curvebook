@@ -685,3 +685,219 @@ fn monte_carlo_xy_generated_sequence_exclusion_carrier_preserves_xy_pairing() {
     assert_eq!(finite_slopes, slope_var.cells.len());
     assert!(finite_slopes >= 20, "expected >= 20 valid resampled fits out of 25 iterations, got {finite_slopes}");
 }
+
+#[test]
+fn set_subcolumn_mode_xy_expand_shrink_undo_and_recalc() {
+    use curvebook_doc::{ErrorCode, SubcolumnMode, TableArchetype};
+
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "xy-1", "title": "Dose", "kind": "xy", "cols": 1, "rows": 3 }));
+    ok_cmd(&mut s, "table.setXCells", json!({ "sheet_id": "xy-1", "values": [1.0, 2.0, 3.0] }));
+    ok_cmd(
+        &mut s,
+        "table.setCells",
+        json!({ "sheet_id": "xy-1", "edits": [
+            { "row": 0, "col": 0, "subcol": 0, "value": 10.0 },
+            { "row": 1, "col": 0, "subcol": 0, "value": 20.0 },
+            { "row": 2, "col": 0, "subcol": 0, "value": 30.0 }
+        ] }),
+    );
+    ok_cmd(&mut s, "analysis.run", json!({ "sheet_id": "res-lin", "source_sheet_id": "xy-1", "kind": "linear" }));
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "g-xy", "data_sheet_id": "xy-1", "kind": "xy" }));
+
+    let undo_before_noop = s.undo_depth();
+    let noop = ok_cmd(&mut s, "table.setSubcolumnMode", json!({ "sheet_id": "xy-1", "subcolumn_mode": "single" }));
+    assert!(!noop.mutated && noop.payload["no_op"] == true && s.undo_depth() == undo_before_noop);
+
+    let expand = ok_cmd(&mut s, "table.setSubcolumnMode", json!({ "sheet_id": "xy-1", "subcolumn_mode": "raw_replicates", "replicates": 3 }));
+    assert!(expand.mutated && expand.payload["preview"]["lossy"] == false);
+    assert_eq!(expand.payload["preview"]["preserved_cells"], 3);
+    assert_eq!(expand.payload["preview"]["dropped_cells"], 0);
+
+    ok_cmd(
+        &mut s,
+        "table.setCells",
+        json!({ "sheet_id": "xy-1", "edits": [
+            { "row": 0, "col": 0, "subcol": 1, "value": 12.0 },
+            { "row": 0, "col": 0, "subcol": 2, "value": 100.0 },
+            { "row": 1, "col": 0, "subcol": 2, "value": 200.0 }
+        ] }),
+    );
+    ok_cmd(
+        &mut s,
+        "table.excludeCellsWithReason",
+        json!({ "sheet_id": "xy-1", "coords": [{ "row": 1, "col": 0, "subcol": 2 }], "reason_tag": "outlier", "note": "pipette error" }),
+    );
+    ok_cmd(
+        &mut s,
+        "graph.formatSelectedPoints",
+        json!({ "sheet_id": "g-xy", "overrides": [{ "series_index": 0, "point_index": 0, "subcol": 2, "color": "#ff0000" }] }),
+    );
+    let mut doc_with_titles = s.document().clone();
+    if let TableArchetype::Xy(ref mut xy_mut) = doc_with_titles.data_sheet_mut(&SheetId::new("xy-1")).unwrap().archetype {
+        xy_mut.data_sets[0].subcolumn_titles = vec![String::from("R1"), String::from("R2"), String::from("R3")];
+    }
+    let mut s = Session::from_document(doc_with_titles);
+
+    let prev = ok_cmd(
+        &mut s,
+        "table.setSubcolumnMode",
+        json!({ "sheet_id": "xy-1", "subcolumn_mode": "raw_replicates", "replicates": 2, "preview_only": true }),
+    );
+    assert!(!prev.mutated && !s.is_dirty() && s.undo_depth() == 0);
+    assert_eq!(prev.payload["preview"]["lossy"], true);
+    assert_eq!(prev.payload["preview"]["preserved_cells"], 4);
+    assert_eq!(prev.payload["preview"]["dropped_cells"], 2);
+    assert_eq!(prev.payload["preview"]["dropped_exclusions"], 1);
+    assert_eq!(prev.payload["preview"]["truncated_subcolumn_titles"], 1);
+    assert_eq!(prev.payload["preview"]["semantic_reinterpretation"], false);
+    assert_eq!(prev.payload["preview"]["affected_point_overrides"], 1);
+
+    let err = err_cmd(&mut s, "table.setSubcolumnMode", json!({ "sheet_id": "xy-1", "subcolumn_mode": "raw_replicates", "replicates": 2 }));
+    assert_eq!(err.code, ErrorCode::BadInput);
+
+    let shrink = ok_cmd(
+        &mut s,
+        "table.setSubcolumnMode",
+        json!({ "sheet_id": "xy-1", "subcolumn_mode": "raw_replicates", "replicates": 2, "allow_lossy": true }),
+    );
+    assert!(shrink.mutated);
+    assert_eq!(shrink.payload["recalculated_sheets"], 1);
+    let ds = s.document().data_sheet(&SheetId::new("xy-1")).unwrap();
+    assert!(ds.exclusion_notes.is_empty());
+    assert!(s.document().graph_sheet(&SheetId::new("g-xy")).unwrap().spec.point_overrides.is_empty());
+    let TableArchetype::Xy(ref xy) = ds.archetype else { panic!("expected XY") };
+    assert_eq!(xy.y_subcolumn_mode, SubcolumnMode::RawReplicates(2));
+    assert_eq!(xy.data_sets[0].subcolumn_titles, vec!["R1", "R2"]);
+
+    ok_cmd(&mut s, "edit.undo", json!({}));
+    let ds_undo = s.document().data_sheet(&SheetId::new("xy-1")).unwrap();
+    let TableArchetype::Xy(ref xy_undo) = ds_undo.archetype else { panic!("expected XY") };
+    assert_eq!(xy_undo.y_subcolumn_mode, SubcolumnMode::RawReplicates(3));
+    assert_eq!(xy_undo.data_sets[0].subcolumn_titles, vec!["R1", "R2", "R3"]);
+    assert_eq!(ds_undo.exclusion_notes.len(), 1);
+    assert_eq!(s.document().graph_sheet(&SheetId::new("g-xy")).unwrap().spec.point_overrides.len(), 1);
+
+    ok_cmd(&mut s, "edit.redo", json!({}));
+    let TableArchetype::Xy(ref xy_redo) = s.document().data_sheet(&SheetId::new("xy-1")).unwrap().archetype else { panic!("expected XY") };
+    assert_eq!(xy_redo.y_subcolumn_mode, SubcolumnMode::RawReplicates(2));
+}
+
+#[test]
+fn set_subcolumn_mode_summary_semantics_and_mode_matrix() {
+    use curvebook_doc::{ErrorCode, SubcolumnMode, TableArchetype};
+
+    let mut s = Session::new();
+    ok_cmd(
+        &mut s,
+        "sheet.createData",
+        json!({ "sheet_id": "col-sum", "title": "Summary Col", "kind": "column", "subcolumn_mode": "mean_sd", "cols": 2, "rows": 2 }),
+    );
+    ok_cmd(
+        &mut s,
+        "table.setCells",
+        json!({ "sheet_id": "col-sum", "edits": [{ "row": 0, "col": 0, "subcol": 0, "value": 10.0 }, { "row": 0, "col": 0, "subcol": 1, "value": 1.5 }] }),
+    );
+
+    // MeanSd -> MeanSemN is guarded (semantic_reinterpretation == true).
+    let sem_prev = ok_cmd(&mut s, "table.setSubcolumnMode", json!({ "sheet_id": "col-sum", "subcolumn_mode": "mean_sem_n", "preview_only": true }));
+    assert_eq!(sem_prev.payload["preview"]["semantic_reinterpretation"], true);
+    assert_eq!(err_cmd(&mut s, "table.setSubcolumnMode", json!({ "sheet_id": "col-sum", "subcolumn_mode": "mean_sem_n" })).code, ErrorCode::BadInput);
+
+    // MeanSd -> MeanSdN is lossless (no allow_lossy needed).
+    let sdn_ok = ok_cmd(&mut s, "table.setSubcolumnMode", json!({ "sheet_id": "col-sum", "subcolumn_mode": "mean_sd_n" }));
+    assert!(sdn_ok.mutated && sdn_ok.payload["preview"]["semantic_reinterpretation"] == false && sdn_ok.payload["preview"]["lossy"] == false);
+
+    // MeanSdN -> MedianIqr is guarded.
+    assert_eq!(err_cmd(&mut s, "table.setSubcolumnMode", json!({ "sheet_id": "col-sum", "subcolumn_mode": "median_iqr" })).code, ErrorCode::BadInput);
+    let iqr_ok = ok_cmd(&mut s, "table.setSubcolumnMode", json!({ "sheet_id": "col-sum", "subcolumn_mode": "median_iqr", "allow_lossy": true }));
+    assert!(iqr_ok.mutated && iqr_ok.payload["preview"]["semantic_reinterpretation"] == true);
+
+    // Summary <-> Raw refused; Column refuses RawReplicates; Grouped refuses Single & accepts RawReplicates(1); Contingency refused.
+    assert_eq!(
+        err_cmd(&mut s, "table.setSubcolumnMode", json!({ "sheet_id": "col-sum", "subcolumn_mode": "single", "allow_lossy": true })).code,
+        ErrorCode::BadInput
+    );
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "col-raw", "title": "Raw Col", "kind": "column", "cols": 2, "rows": 2 }));
+    assert_eq!(
+        err_cmd(&mut s, "table.setSubcolumnMode", json!({ "sheet_id": "col-raw", "subcolumn_mode": "raw_replicates", "replicates": 3 })).code,
+        ErrorCode::BadInput
+    );
+    assert_eq!(
+        err_cmd(&mut s, "table.setSubcolumnMode", json!({ "sheet_id": "col-raw", "subcolumn_mode": "mean_sd_n", "allow_lossy": true })).code,
+        ErrorCode::BadInput
+    );
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "grp-1", "title": "Grouped", "kind": "grouped", "cols": 2, "rows": 2, "replicates": 2 }));
+    assert_eq!(
+        err_cmd(&mut s, "table.setSubcolumnMode", json!({ "sheet_id": "grp-1", "subcolumn_mode": "single", "allow_lossy": true })).code,
+        ErrorCode::BadInput
+    );
+    let grp_one = ok_cmd(&mut s, "table.setSubcolumnMode", json!({ "sheet_id": "grp-1", "subcolumn_mode": "raw_replicates", "replicates": 1 }));
+    assert!(grp_one.mutated);
+    let TableArchetype::Grouped(ref g) = s.document().data_sheet(&SheetId::new("grp-1")).unwrap().archetype else { panic!("expected Grouped") };
+    assert_eq!(g.subcolumn_mode, SubcolumnMode::RawReplicates(1));
+
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "cont-1", "title": "Cont", "kind": "contingency", "cols": 2, "rows": 2 }));
+    assert_eq!(err_cmd(&mut s, "table.setSubcolumnMode", json!({ "sheet_id": "cont-1", "subcolumn_mode": "single" })).code, ErrorCode::BadInput);
+}
+
+#[test]
+fn set_subcolumn_mode_links_frozen_and_budget_guards() {
+    use curvebook_doc::ErrorCode;
+
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "xy-src", "title": "Src", "kind": "xy", "cols": 2, "rows": 3, "replicates": 2 }));
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "xy-dst", "title": "Dest", "kind": "xy", "cols": 2, "rows": 4, "replicates": 2 }));
+    ok_cmd(
+        &mut s,
+        "table.pasteLink",
+        json!({ "target_sheet_id": "xy-dst", "source_sheet_id": "xy-src", "source_range": { "start": { "row": 0, "col": 0 }, "end": { "row": 1, "col": 0 } }, "start_row": 0, "start_col": 0 }),
+    );
+
+    let link_prev = ok_cmd(
+        &mut s,
+        "table.setSubcolumnMode",
+        json!({ "sheet_id": "xy-src", "subcolumn_mode": "raw_replicates", "replicates": 3, "preview_only": true }),
+    );
+    assert_eq!(link_prev.payload["preview"]["has_linked_regions"], true);
+    assert_eq!(link_prev.payload["preview"]["lossy"], true);
+    assert_eq!(
+        err_cmd(&mut s, "table.setSubcolumnMode", json!({ "sheet_id": "xy-src", "subcolumn_mode": "raw_replicates", "replicates": 3 })).code,
+        ErrorCode::BadInput
+    );
+
+    ok_cmd(&mut s, "sheet.freeze", json!({ "sheet_id": "xy-dst" }));
+    assert_eq!(
+        err_cmd(
+            &mut s,
+            "table.setSubcolumnMode",
+            json!({ "sheet_id": "xy-src", "subcolumn_mode": "raw_replicates", "replicates": 3, "allow_lossy": true }),
+        )
+        .code,
+        ErrorCode::FrozenSheet
+    );
+
+    ok_cmd(&mut s, "sheet.freeze", json!({ "sheet_id": "xy-src" }));
+    assert_eq!(
+        err_cmd(
+            &mut s,
+            "table.setSubcolumnMode",
+            json!({ "sheet_id": "xy-src", "subcolumn_mode": "raw_replicates", "replicates": 3, "allow_lossy": true }),
+        )
+        .code,
+        ErrorCode::FrozenSheet
+    );
+    let frozen_prev = ok_cmd(
+        &mut s,
+        "table.setSubcolumnMode",
+        json!({ "sheet_id": "xy-src", "subcolumn_mode": "raw_replicates", "replicates": 3, "preview_only": true }),
+    );
+    assert!(!frozen_prev.mutated);
+
+    // Cell budget pre-check refuses expansion exceeding MAX_SHEET_CELLS / MAX_PROJECT_CELLS with ResourceLimit.
+    let mut s_big = Session::new();
+    ok_cmd(&mut s_big, "sheet.createData", json!({ "sheet_id": "big-xy", "title": "Big", "kind": "xy", "cols": 50, "rows": 2000 }));
+    let budget_err =
+        err_cmd(&mut s_big, "table.setSubcolumnMode", json!({ "sheet_id": "big-xy", "subcolumn_mode": "raw_replicates", "replicates": 500 }));
+    assert_eq!(budget_err.code, ErrorCode::ResourceLimit);
+}

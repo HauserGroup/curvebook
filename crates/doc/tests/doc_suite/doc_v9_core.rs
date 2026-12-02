@@ -712,3 +712,54 @@ fn validation_modes_and_per_result_tab_cell_limit() {
     });
     assert!(matches!(rs.validate(), Err(DocError::TooManyCells { count, max }) if count == MAX_RESULT_TAB_CELLS + 1 && max == MAX_RESULT_TAB_CELLS));
 }
+
+#[test]
+fn subcolumn_roles_and_semantic_reinterpretation_matrix() {
+    use curvebook_doc::SubcolumnRole;
+
+    assert_eq!(SubcolumnMode::Single.subcolumn_roles(), &[SubcolumnRole::RawValue]);
+    assert_eq!(SubcolumnMode::RawReplicates(3).subcolumn_roles(), &[SubcolumnRole::RawValue; 3]);
+    assert_eq!(SubcolumnMode::MeanSd.subcolumn_roles(), &[SubcolumnRole::Mean, SubcolumnRole::Sd]);
+    assert_eq!(SubcolumnMode::MeanSem.subcolumn_roles(), &[SubcolumnRole::Mean, SubcolumnRole::Sem]);
+    assert_eq!(SubcolumnMode::MeanSdN.subcolumn_roles(), &[SubcolumnRole::Mean, SubcolumnRole::Sd, SubcolumnRole::SampleSizeN]);
+    assert_eq!(SubcolumnMode::MeanSemN.subcolumn_roles(), &[SubcolumnRole::Mean, SubcolumnRole::Sem, SubcolumnRole::SampleSizeN]);
+    assert_eq!(SubcolumnMode::MeanCvN.subcolumn_roles(), &[SubcolumnRole::Mean, SubcolumnRole::CvPercent, SubcolumnRole::SampleSizeN]);
+    assert_eq!(SubcolumnMode::MeanLowHigh.subcolumn_roles(), &[SubcolumnRole::Mean, SubcolumnRole::MinusError, SubcolumnRole::PlusError]);
+    assert_eq!(SubcolumnMode::UpperLowerLimits.subcolumn_roles(), &[SubcolumnRole::Mean, SubcolumnRole::LowerLimit, SubcolumnRole::UpperLimit]);
+    assert_eq!(SubcolumnMode::MedianIqr.subcolumn_roles(), &[SubcolumnRole::Median, SubcolumnRole::Q1, SubcolumnRole::Q3]);
+
+    for mode in [
+        SubcolumnMode::Single,
+        SubcolumnMode::RawReplicates(4),
+        SubcolumnMode::MeanSd,
+        SubcolumnMode::MeanSem,
+        SubcolumnMode::MeanSdN,
+        SubcolumnMode::MeanSemN,
+        SubcolumnMode::MeanCvN,
+        SubcolumnMode::MeanLowHigh,
+        SubcolumnMode::UpperLowerLimits,
+        SubcolumnMode::MedianIqr,
+    ] {
+        let roles = mode.subcolumn_roles();
+        assert_eq!(roles.len(), mode.subcolumn_count());
+        for (i, &role) in roles.iter().enumerate() {
+            assert_eq!(mode.role_at(i), Some(role));
+        }
+        assert_eq!(mode.role_at(roles.len()), None);
+        assert!(!mode.has_semantic_reinterpretation_to(mode));
+    }
+
+    // Lossless semantic alignment across widths:
+    assert!(!SubcolumnMode::Single.has_semantic_reinterpretation_to(SubcolumnMode::RawReplicates(3)));
+    assert!(!SubcolumnMode::RawReplicates(3).has_semantic_reinterpretation_to(SubcolumnMode::Single));
+    assert!(!SubcolumnMode::MeanSd.has_semantic_reinterpretation_to(SubcolumnMode::MeanSdN));
+    assert!(!SubcolumnMode::MeanSdN.has_semantic_reinterpretation_to(SubcolumnMode::MeanSd));
+    assert!(!SubcolumnMode::MeanSem.has_semantic_reinterpretation_to(SubcolumnMode::MeanSemN));
+
+    // Guarded semantic reinterpretation across same or different widths:
+    assert!(SubcolumnMode::MeanSd.has_semantic_reinterpretation_to(SubcolumnMode::MeanSemN));
+    assert!(SubcolumnMode::MeanSdN.has_semantic_reinterpretation_to(SubcolumnMode::MedianIqr));
+    assert!(SubcolumnMode::MeanSd.has_semantic_reinterpretation_to(SubcolumnMode::MeanLowHigh));
+    assert!(SubcolumnMode::MeanLowHigh.has_semantic_reinterpretation_to(SubcolumnMode::UpperLowerLimits));
+    assert!(SubcolumnMode::MeanSdN.has_semantic_reinterpretation_to(SubcolumnMode::MeanCvN));
+}

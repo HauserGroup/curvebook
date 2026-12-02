@@ -30,13 +30,13 @@ use crate::{CommandOutcome, EngineError, ErrorCode, ExternalPathPolicy, dag};
 use super::{
     BaselineInput, CellRangeInput, ColumnEqualsFilterSchema, ImportFilterSchema, PlacementFields, ensure_mv_edit_preserves_calculated,
     ensure_range_outside_linked_regions, parse_import_filter_val, parse_table_kind, parse_target_archetype_kind, resolve_baseline_adjustment,
-    resolve_decimal_char, resolve_delimiter, resolve_subcolumn_mode, validate_project_cell_budget, validate_project_cell_budget_after_change,
+    resolve_decimal_char, resolve_delimiter, validate_project_cell_budget, validate_project_cell_budget_after_change,
 };
 use crate::cmd::Ctx;
 use crate::cmd::helpers::{
     column_subcolumn_count, decode_base64, ensure_sheet_not_frozen, locate_target_and_info_indices, next_unique_sheet_id,
-    next_unique_sheet_id_excluding, parse_sheet_id, prune_shortened_series_overrides, require_analyzable_data_sheet, require_data_sheet,
-    select_result_tab, shift_point_overrides_on_insert_rows, snapshot_active_series_lengths, sync_info_linked_data_sheets,
+    next_unique_sheet_id_excluding, parse_sheet_id, parse_subcolumn_mode, prune_shortened_series_overrides, require_analyzable_data_sheet,
+    require_data_sheet, select_result_tab, shift_point_overrides_on_insert_rows, snapshot_active_series_lengths, sync_info_linked_data_sheets,
 };
 use crate::cmd::params::{command_schema, deserialize_strict, parse_params};
 use crate::cmd::project::{
@@ -738,7 +738,9 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
     if let Some(has_row_titles) = p.has_row_titles {
         csv_opts.has_row_titles = has_row_titles;
     }
-    let subcolumn_mode = resolve_subcolumn_mode(p.subcolumn_mode.as_ref(), p.replicates.unwrap_or(1))?;
+    let target_kind =
+        if targets_existing { doc.data_sheet(&id).map(DataSheet::kind) } else { Some(parse_table_kind(p.archetype.as_deref().unwrap_or("xy"))?) };
+    let subcolumn_mode = parse_subcolumn_mode(p.subcolumn_mode.as_ref(), p.replicates.unwrap_or(1), target_kind)?;
 
     let mut dirty_seeds: Vec<SheetId> = Vec::new();
     let mut imported_sheet_ids: Vec<String> = Vec::new();
@@ -1218,7 +1220,7 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
         None => usize::from(has_header),
     };
     let table_kind = p.archetype.as_deref().map(parse_table_kind).transpose()?;
-    let subcolumn_mode = resolve_subcolumn_mode(p.subcolumn_mode.as_ref(), 1)?;
+    let subcolumn_mode = parse_subcolumn_mode(p.subcolumn_mode.as_ref(), 1, table_kind)?;
     let title = p.title.map(|t| t.trim().to_owned()).or_else(|| {
         p.path.as_deref().and_then(|raw_path| {
             std::path::Path::new(raw_path).file_stem().and_then(|s| s.to_str()).filter(|s| !s.trim().is_empty()).map(str::to_owned)
