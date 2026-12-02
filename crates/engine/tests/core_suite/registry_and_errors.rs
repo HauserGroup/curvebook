@@ -55,13 +55,13 @@ fn is_valid_command_id_format(id: &str) -> bool {
 fn registry_matches_command_id_category_effect_and_schema_spec() {
     let built = cmd::build_registry().expect("registry build must succeed with zero duplicates");
     let reg = cmd::registry();
-    assert_eq!(built.len(), 121, "expected 121 registered commands");
-    assert_eq!(reg.len(), 121);
+    assert_eq!(built.len(), 122, "expected 122 registered commands");
+    assert_eq!(reg.len(), 122);
 
     let built_ids: BTreeSet<&str> = built.specs().map(|s| s.id).collect();
     let reg_ids: BTreeSet<&str> = reg.specs().map(|s| s.id).collect();
     assert_eq!(built_ids, reg_ids, "cmd::build_registry() IDs must match cmd::registry() 1:1");
-    assert_eq!(reg_ids.len(), 121, "command IDs must be unique across all 121 commands");
+    assert_eq!(reg_ids.len(), 122, "command IDs must be unique across all 122 commands");
 
     let mut group_total = 0usize;
     for &group in CommandGroup::all() {
@@ -70,7 +70,7 @@ fn registry_matches_command_id_category_effect_and_schema_spec() {
         assert!(!group_specs.is_empty(), "group `{}` has zero commands", group.as_str());
         group_total += group_specs.len();
     }
-    assert_eq!(group_total, 121, "CommandGroup::all() partition must sum to 121");
+    assert_eq!(group_total, 122, "CommandGroup::all() partition must sum to 122");
 
     let markdown = cmd::render_commands_markdown();
     assert!(markdown.starts_with("# CurveBook Command Reference\n"));
@@ -560,5 +560,61 @@ fn registry_schemars_contracts_nullable_open_maps_and_deprecated_aliases() {
             .and_then(Value::as_array)
             .unwrap_or_else(|| panic!("missing `x-deprecated-aliases/{canonical_key}` on `{cmd_id}`"));
         assert!(!aliases.is_empty(), "`{cmd_id}` must retain deprecated aliases for `{canonical_key}`");
+    }
+}
+
+#[test]
+fn supports_preview_only_commands_declare_schema_and_leave_document_byte_identical() {
+    let reg = cmd::registry();
+    let preview_specs: Vec<_> = reg.specs().filter(|s| s.effects.contains(Effects::SUPPORTS_PREVIEW_ONLY)).collect();
+    let preview_ids: BTreeSet<&str> = preview_specs.iter().map(|s| s.id).collect();
+    assert!(preview_ids.contains("table.convertArchetype"), "table.convertArchetype must carry SUPPORTS_PREVIEW_ONLY");
+    assert!(preview_ids.contains("table.setSubcolumnMode"), "table.setSubcolumnMode must carry SUPPORTS_PREVIEW_ONLY");
+
+    for spec in &preview_specs {
+        let schema = (spec.input_schema)();
+        let prop = schema
+            .pointer("/properties/preview_only")
+            .unwrap_or_else(|| panic!("command `{}` marked SUPPORTS_PREVIEW_ONLY must declare `preview_only` in input_schema", spec.id));
+        let is_bool = prop.get("type").and_then(Value::as_str) == Some("boolean")
+            || prop.get("type").and_then(Value::as_array).is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("boolean")))
+            || prop
+                .get("anyOf")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| arr.iter().any(|b| b.get("type").and_then(Value::as_str) == Some("boolean")));
+        assert!(is_bool, "command `{}` `preview_only` schema property must accept boolean: {prop}", spec.id);
+    }
+
+    let mut session = Session::new();
+    run_cmds(
+        &mut session,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "xy-prev", "title": "XY Preview", "kind": "xy", "cols": 2, "rows": 3, "replicates": 2 })),
+            (
+                "table.setCells",
+                json!({ "sheet_id": "xy-prev", "edits": [{ "row": 0, "col": 0, "subcol": 0, "value": 10.0 }, { "row": 0, "col": 0, "subcol": 1, "value": 12.0 }] }),
+            ),
+            ("sheet.freeze", json!({ "sheet_id": "xy-prev" })),
+        ],
+    );
+    // Start a fresh clean session from the frozen document so we can verify zero undo & clean state.
+    let mut clean = Session::from_document(session.document().clone());
+    let before_bytes = serde_json::to_vec(clean.document()).expect("serialize document before preview");
+    assert!(!clean.is_dirty());
+    assert_eq!(clean.undo_depth(), 0);
+
+    for spec in &preview_specs {
+        let params = match spec.id {
+            "table.convertArchetype" => json!({ "sheet_id": "xy-prev", "target_kind": "Column", "preview_only": true }),
+            "table.setSubcolumnMode" => json!({ "sheet_id": "xy-prev", "subcolumn_mode": "single", "preview_only": true }),
+            other => panic!("add preview_only byte-identity test payload for newly marked command `{other}`"),
+        };
+        let outcome =
+            clean.execute(spec.id, params).unwrap_or_else(|e| panic!("preview_only invocation of `{}` on frozen sheet must succeed: {e:?}", spec.id));
+        assert!(!outcome.mutated, "`{}` preview_only must report mutated == false", spec.id);
+        let after_bytes = serde_json::to_vec(clean.document()).expect("serialize document after preview");
+        assert_eq!(before_bytes, after_bytes, "`{}` preview_only must leave ProjectDocument byte-identical", spec.id);
+        assert!(!clean.is_dirty(), "`{}` preview_only must leave session clean", spec.id);
+        assert_eq!(clean.undo_depth(), 0, "`{}` preview_only must push zero undo entries", spec.id);
     }
 }

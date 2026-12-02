@@ -172,6 +172,7 @@ impl_no_path_access!(
     table::UnlinkCalculatedVariableParams,
     table::SimulateXyParams,
     table::ConvertArchetypeParams,
+    table::SetSubcolumnModeParams,
     table::ImportPlateMapParams,
     table::RandomizeGroupsParams,
     table::RandomSampleRowsParams,
@@ -315,6 +316,16 @@ macro_rules! define_engine_commands {
                 }
             }
 
+            /// Return `true` when this command carries an explicit `preview_only: true` request flag.
+            #[must_use]
+            pub const fn is_preview_only_request(&self) -> bool {
+                match self {
+                    Self::TableConvertArchetype(p) => matches!(p.preview_only, Some(true)),
+                    Self::TableSetSubcolumnMode(p) => matches!(p.preview_only, Some(true)),
+                    _ => false,
+                }
+            }
+
             /// Execute this typed command against `ctx`.
             pub(crate) fn execute(self, ctx: &mut Ctx<'_>) -> Result<CommandOutcome, EngineError> {
                 match self {
@@ -396,6 +407,7 @@ define_engine_commands!(
     TableUnlinkCalculatedVariable => ("table.unlinkCalculatedVariable", table::UnlinkCalculatedVariableParams, table::exec_unlink_calculated_variable),
     TableSimulateXy => ("table.simulateXy", table::SimulateXyParams, table::simulate::exec_simulate_xy),
     TableConvertArchetype => ("table.convertArchetype", table::ConvertArchetypeParams, table::convert::exec_convert_archetype),
+    TableSetSubcolumnMode => ("table.setSubcolumnMode", table::SetSubcolumnModeParams, table::subcolumn_mode::exec_set_subcolumn_mode),
     TableImportPlateMap => ("table.importPlateMap", table::ImportPlateMapParams, table::import::exec_import_plate_map),
     TableImportTidyLong => ("table.importTidyLong", table::ImportTidyLongParams, table::import::exec_import_tidy_long),
     TableRandomizeGroups => ("table.randomizeGroups", table::RandomizeGroupsParams, table::simulate::exec_randomize_groups),

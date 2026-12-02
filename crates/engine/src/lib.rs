@@ -1765,7 +1765,7 @@ impl Session {
         }
 
         let read_only = !spec.effects.contains(cmd::Effects::MUTATES_DOCUMENT)
-            || matches!(&command, EngineCommand::TableConvertArchetype(p) if p.preview_only == Some(true));
+            || (spec.effects.contains(cmd::Effects::SUPPORTS_PREVIEW_ONLY) && command.is_preview_only_request());
         if read_only {
             let before_active = self.doc.active_sheet_id.clone();
             let before_anchor = self.doc.family_anchor_sheet_id.clone();

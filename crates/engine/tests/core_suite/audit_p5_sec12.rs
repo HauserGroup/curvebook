@@ -327,7 +327,7 @@ fn fa_sec12_06_set_spec_rejects_shorthand_conflict_and_unknown_nested_keys() -> 
 #[test]
 fn fa_sec12_07_all_30_table_schemas_closed_and_flatten_commands_reject_unknown_keys() -> TestResult {
     let specs = table::specs();
-    assert_eq!(specs.len(), 32);
+    assert_eq!(specs.len(), 33);
     let ids: BTreeSet<&str> = specs
         .iter()
         .map(|s| {
@@ -335,7 +335,7 @@ fn fa_sec12_07_all_30_table_schemas_closed_and_flatten_commands_reject_unknown_k
             s.id
         })
         .collect();
-    assert_eq!(ids.len(), 32);
+    assert_eq!(ids.len(), 33);
 
     let mut session = session_with(
         "SEC12-07",
@@ -379,6 +379,7 @@ fn fa_sec12_07_all_30_table_schemas_closed_and_flatten_commands_reject_unknown_k
         ("table.unlinkCalculatedVariable", json!({ "sheet_id": "mv1", "col": 1, "bogus": 1 })),
         ("table.simulateXy", json!({ "row_count": 5, "bogus": 1 })),
         ("table.convertArchetype", json!({ "sheet_id": "xy1", "target_kind": "Column", "bogus": 1 })),
+        ("table.setSubcolumnMode", json!({ "sheet_id": "xy1", "subcolumn_mode": "raw_replicates", "replicates": 2, "bogus": 1 })),
         ("table.importPlateMap", json!({ "geometry": 96, "values": vec![1.0; 96], "bogus": 1 })),
         ("table.importTidyLong", json!({ "headers": ["G", "V"], "rows": [["A", 1.0]], "group_col": "G", "value_col": "V", "bogus": 1 })),
         ("table.randomizeGroups", json!({ "groups": ["A", "B"], "subject_count": 4, "bogus": 1 })),

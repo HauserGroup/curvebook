@@ -32,6 +32,7 @@ use crate::{CommandOutcome, EngineError, ErrorCode};
 pub mod convert;
 pub mod import;
 pub mod simulate;
+pub mod subcolumn_mode;
 
 pub use convert::ConvertArchetypeParams;
 pub use import::{
@@ -41,10 +42,12 @@ pub use import::{
 pub use simulate::{
     GroupSpecInput, RandomSampleRowsParams, RandomizeGroupsParams, SimParametersInput, SimulateDistributionsParams, SimulateXyParams,
 };
+pub use subcolumn_mode::SetSubcolumnModeParams;
 
 use convert::run_convert_archetype;
 use import::{run_import_csv, run_import_plate_map, run_import_prism, run_import_pzfx, run_import_tidy_long, run_import_xlsx, run_paste_link};
 use simulate::{run_random_sample_rows, run_randomize_groups, run_simulate_distributions, run_simulate_xy};
+use subcolumn_mode::run_set_subcolumn_mode;
 
 /// Registered command specifications for the `table` group.
 #[must_use]
@@ -348,10 +351,21 @@ static SPECS: &[CommandSpec] = &command_specs!(
         menu_path: "Change/Convert Table Structure",
         summary: "Preview or convert a data table between Column, Grouped, XY, and MultipleVariables archetypes.",
         beginner: "Reshape a data table into another structure, previewing any lossy changes before applying.",
-        effects: Effects::MUTATES_DOCUMENT.with(Effects::MAY_DISCARD_DATA).with(Effects::IDEMPOTENT),
+        effects: Effects::MUTATES_DOCUMENT.with(Effects::MAY_DISCARD_DATA).with(Effects::IDEMPOTENT).with(Effects::SUPPORTS_PREVIEW_ONLY),
         input_schema: command_schema::<ConvertArchetypeParams>,
         enabled: has_data_sheet,
         run: run_convert_archetype,
+    },
+    {
+        id: "table.setSubcolumnMode",
+        label: "Set Subcolumn Mode",
+        menu_path: "Change/Subcolumn Format",
+        summary: "Preview or change the replicate or summary subcolumn layout of an XY, Column, or Grouped table in place.",
+        beginner: "Adjust the number of replicate subcolumns or switch between summary subcolumn formats while previewing any lossy changes.",
+        effects: Effects::MUTATES_DOCUMENT.with(Effects::MAY_DISCARD_DATA).with(Effects::SUPPORTS_PREVIEW_ONLY),
+        input_schema: command_schema::<SetSubcolumnModeParams>,
+        enabled: has_data_sheet,
+        run: run_set_subcolumn_mode,
     },
     {
         id: "table.importPlateMap",
@@ -705,38 +719,6 @@ fn parse_target_archetype_kind(raw: &str) -> Result<TargetArchetypeKind, EngineE
         )
         .with_remediation("Choose one of Column, Grouped, XY, Contingency, or MultipleVariables.")),
     }
-}
-
-fn parse_subcolumn_mode_str(s: &str, replicates: usize) -> Result<SubcolumnMode, EngineError> {
-    let norm: String = s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
-    match norm.as_str() {
-        "single" => Ok(SubcolumnMode::Single),
-        "replicate" | "replicates" | "rawreplicates" => Ok(SubcolumnMode::RawReplicates(replicates.max(1))),
-        "meansd" => Ok(SubcolumnMode::MeanSd),
-        "meansem" => Ok(SubcolumnMode::MeanSem),
-        "meansdn" => Ok(SubcolumnMode::MeanSdN),
-        "meansemn" => Ok(SubcolumnMode::MeanSemN),
-        "meancvn" => Ok(SubcolumnMode::MeanCvN),
-        "meanlowhigh" => Ok(SubcolumnMode::MeanLowHigh),
-        "upperlowerlimits" | "meanupperlower" => Ok(SubcolumnMode::UpperLowerLimits),
-        "medianiqr" => Ok(SubcolumnMode::MedianIqr),
-        _ => Err(EngineError::with_code(ErrorCode::BadInput, format!("unknown subcolumn mode `{s}`")).with_remediation(
-            "Use single, replicates, mean_sd, mean_sem, mean_sd_n, mean_sem_n, mean_cv_n, mean_low_high, upper_lower_limits, or median_iqr.",
-        )),
-    }
-}
-
-fn resolve_subcolumn_mode(raw: Option<&Value>, replicates: usize) -> Result<SubcolumnMode, EngineError> {
-    if let Some(val) = raw {
-        if let Some(s) = val.as_str() {
-            return parse_subcolumn_mode_str(s, replicates);
-        }
-        if let Ok(mode) = serde_json::from_value::<SubcolumnMode>(val.clone()) {
-            return Ok(mode);
-        }
-        return Err(EngineError::with_code(ErrorCode::BadInput, "invalid `subcolumn_mode` specification"));
-    }
-    if replicates > 1 { Ok(SubcolumnMode::RawReplicates(replicates)) } else { Ok(SubcolumnMode::Single) }
 }
 
 fn parse_import_filter_val(val: Option<&Value>) -> Result<ImportFilterSpec, EngineError> {

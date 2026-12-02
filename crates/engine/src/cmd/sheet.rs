@@ -20,8 +20,9 @@ use serde_json::{Value, json};
 use crate::cmd::graph::parse_rgba8;
 use crate::cmd::helpers::{
     always_enabled, apply_result_tab_metadata_to_sheet, bad_input, bad_input_ptr, clip_safe_title, ensure_sheet_not_frozen, has_result_sheet,
-    link_data_sheet_to_info, parse_color_string, parse_sheet_id, remap_analysis_hooks, remap_graph_spec_references, remap_layout_spec_references,
-    require_data_sheet_mut, require_result_sheet, sanitize_title_controls, select_result_tab, sheet_id_exists, sync_info_linked_data_sheets,
+    link_data_sheet_to_info, parse_color_string, parse_sheet_id, parse_subcolumn_mode, remap_analysis_hooks, remap_graph_spec_references,
+    remap_layout_spec_references, require_data_sheet_mut, require_result_sheet, sanitize_title_controls, select_result_tab, sheet_id_exists,
+    sync_info_linked_data_sheets,
 };
 use crate::cmd::params::{NonEmptyStrSchema, command_schema, command_schema_with_aliases, parse_params};
 use crate::cmd::project::{RecalcSummary, recalculate_dirty_with_links};
@@ -155,33 +156,6 @@ fn parse_table_kind(raw: &str) -> Result<TableKind, EngineError> {
     }
 }
 
-fn parse_subcolumn_mode(raw: Option<&Value>, replicates: usize) -> Result<SubcolumnMode, EngineError> {
-    let Some(val) = raw else {
-        return Ok(if replicates <= 1 { SubcolumnMode::Single } else { SubcolumnMode::RawReplicates(replicates) });
-    };
-    if val.is_null() {
-        return Ok(if replicates <= 1 { SubcolumnMode::Single } else { SubcolumnMode::RawReplicates(replicates) });
-    }
-    if let Some(s) = val.as_str() {
-        return match s.trim().to_ascii_lowercase().as_str() {
-            "single" => Ok(SubcolumnMode::Single),
-            "raw" | "raw_replicates" | "rawreplicates" | "replicate" | "replicates" => {
-                Ok(if replicates <= 1 { SubcolumnMode::Single } else { SubcolumnMode::RawReplicates(replicates) })
-            }
-            "mean_sd" | "meansd" => Ok(SubcolumnMode::MeanSd),
-            "mean_sem" | "meansem" => Ok(SubcolumnMode::MeanSem),
-            "mean_sd_n" | "meansdn" => Ok(SubcolumnMode::MeanSdN),
-            "mean_sem_n" | "meansemn" => Ok(SubcolumnMode::MeanSemN),
-            "mean_cv" | "mean_cv_n" | "meancvn" => Ok(SubcolumnMode::MeanCvN),
-            "mean_low_high" | "meanlowhigh" => Ok(SubcolumnMode::MeanLowHigh),
-            "upper_lower" | "upper_lower_limits" | "upperlowerlimits" | "mean_upper_lower" | "meanupperlower" => Ok(SubcolumnMode::UpperLowerLimits),
-            "median_iqr" | "medianiqr" => Ok(SubcolumnMode::MedianIqr),
-            other => Err(bad_input(format!("unsupported subcolumn mode `{other}`"))),
-        };
-    }
-    serde_json::from_value::<SubcolumnMode>(val.clone()).map_err(|err| bad_input(format!("invalid subcolumn_mode: {err}")))
-}
-
 fn parse_column_design_hint(raw: Option<&Value>) -> Result<ColumnDesignHint, EngineError> {
     let Some(val) = raw else {
         return Ok(ColumnDesignHint::UnpairedReplicates);
@@ -296,7 +270,7 @@ fn build_archetype_from_params(parsed: &CreateDataParams, existing_cells: usize)
 
     match kind {
         TableKind::Xy => {
-            let submode = parse_subcolumn_mode(parsed.subcolumn_mode.as_ref(), replicates)?;
+            let submode = parse_subcolumn_mode(parsed.subcolumn_mode.as_ref(), replicates, Some(TableKind::Xy))?;
             let x_mode = parse_x_mode(parsed.x_mode.as_ref())?;
             validate_sheet_and_project_budget(existing_cells, rows, cols, submode.subcolumn_count(), x_mode.subcolumn_count())?;
             let mut xy = XyTable::new_with_x_mode(x_mode, submode, cols, rows)?;
@@ -309,7 +283,7 @@ fn build_archetype_from_params(parsed: &CreateDataParams, existing_cells: usize)
         TableKind::Column => {
             let design = parse_column_design_hint(parsed.design_hint.as_ref())?;
             let col = if parsed.subcolumn_mode.is_some() || replicates > 1 {
-                let submode = parse_subcolumn_mode(parsed.subcolumn_mode.as_ref(), replicates)?;
+                let submode = parse_subcolumn_mode(parsed.subcolumn_mode.as_ref(), replicates, Some(TableKind::Column))?;
                 validate_sheet_and_project_budget(existing_cells, rows, cols, submode.subcolumn_count(), 0)?;
                 ColumnTable::new_with_subcolumns(design, submode, cols, rows)?
             } else {
@@ -319,7 +293,7 @@ fn build_archetype_from_params(parsed: &CreateDataParams, existing_cells: usize)
             Ok(TableArchetype::Column(col))
         }
         TableKind::Grouped => {
-            let submode = parse_subcolumn_mode(parsed.subcolumn_mode.as_ref(), replicates)?;
+            let submode = parse_subcolumn_mode(parsed.subcolumn_mode.as_ref(), replicates, Some(TableKind::Grouped))?;
             validate_sheet_and_project_budget(existing_cells, rows, cols, submode.subcolumn_count(), 0)?;
             let mut grp = GroupedTable::new(submode, cols, rows)?;
             if let Some(ref rf) = parsed.row_factor_title {
