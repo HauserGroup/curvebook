@@ -10,7 +10,7 @@ use curvebook_chart::equation_box::resolve_model_equation_hit_bounds;
 use curvebook_chart::{ChartScene, PathCmd, PointPt, RectPt, ScenePrimitive};
 use curvebook_doc::{
     AnalysisKind, EquationDisplayMode, GraphAnnotation, GraphKind, GraphSheet, GraphicalDataObject, LayoutItem, LayoutSheet, ProjectDocument,
-    RectPt as DocRectPt, ResultSheet, ResultTabKind, SheetId, TableArchetype,
+    RectPt as DocRectPt, ResultSheet, SheetId, TableArchetype,
 };
 use curvebook_fit::tex_format::{
     format_linear_regression_equation_tex, format_model_equation_tex_for_dataset, format_number_sig_figs, format_polynomial_equation_tex,
@@ -623,7 +623,7 @@ pub fn render_canvas_view_for_sheet(
     let (scene_w_pt, scene_h_pt) = scene.as_ref().map_or((480.0_f32, 340.0_f32), |s| (s.width_pt.max(60.0) as f32, s.height_pt.max(60.0) as f32));
 
     // Reserve space below paper for KM Number-at-Risk alignment track when Survival graph enables it
-    let km_reserve_h = if gs_opt.is_some_and(|g| should_show_km_track(g, doc)) { 64.0 } else { 0.0 };
+    let km_reserve_h = if gs_opt.is_some_and(should_show_km_track) { 64.0 } else { 0.0 };
     #[allow(clippy::cast_possible_truncation)]
     let zoom = (app.canvas_dialogs.canvas.zoom as f32).clamp_or_lo(MIN_ZOOM as f32, MAX_ZOOM as f32);
     let fit_scale = ((mat_rect.width() - 28.0).max(40.0) / scene_w_pt)
@@ -1381,7 +1381,7 @@ fn render_graph_hud_overlays(
     }
 
     // 4. Axis-Synchronized Kaplan-Meier `Number at risk` Alignment Track
-    if should_show_km_track(gs, doc) {
+    if should_show_km_track(gs) {
         let track_rect = render_km_number_at_risk_track(ui, &ov, state, meta);
         report.km_track_rect_pt = track_rect;
     } else {
@@ -1811,14 +1811,8 @@ fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled:
     });
 }
 
-fn should_show_km_track(gs: &GraphSheet, doc: &ProjectDocument) -> bool {
-    gs.spec.kind == GraphKind::Survival
-        && (gs.spec.survival_number_at_risk
-            || doc.result_sheets.iter().any(|r| {
-                r.analysis.source_sheet_id.as_ref() == Some(&gs.spec.primary_source_sheet_id)
-                    && matches!(r.analysis.kind, AnalysisKind::Survival(_))
-                    && r.tabs.iter().any(|t| t.kind == ResultTabKind::NumberAtRisk)
-            }))
+fn should_show_km_track(gs: &GraphSheet) -> bool {
+    gs.spec.kind == GraphKind::Survival && gs.spec.survival_number_at_risk
 }
 
 #[derive(Debug, Clone)]

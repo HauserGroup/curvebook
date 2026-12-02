@@ -211,4 +211,4 @@ In an MCP client, invoke the same commands with `command_run` and inspect the fi
 
 - **Fit table and interpolated unknowns:** open the results sheet and choose **File › Export › Results (CSV)** or **File › Export › Results (JSON)**.
 - **Methods summary:** **File › Export › Methods Report**.
-- **Figure:** open the graph, choose **File › Export › Figure**, pick **PDF (Vector)**, **SVG (Vector)**, or **PNG (Raster)**, and click **Export**. To show the fitted curve on the graph, attach it first as in the [first curve-fit tutorial](../desktop-gui.md#show-the-curve).
+- **Figure:** open the linked graph (CurveBook draws the fitted curve and its confidence band automatically; switch or clear overlays on the **Data** tab of the Format Inspector), choose **File › Export › Figure**, pick **PDF (Vector)**, **SVG (Vector)**, or **PNG (Raster)**, and click **Export**.

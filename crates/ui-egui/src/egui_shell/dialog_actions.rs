@@ -1,8 +1,8 @@
 //! Desktop `egui_shell` modal button execution and dialog widget click/toggle handlers (`F6`).
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, DiagnosticPlotKind, ErrorCode, GraphKind, MixedModelDfMethod, MultiplicityMethod, MultivariateSpec, OneWayMethod,
-    ProjectDocument, ResidualCovariance, SheetId, TransformAnalysisSpec,
+    AnalysisKind, AnalysisSpec, DiagnosticPlotKind, ErrorCode, FitMethod, GraphKind, MixedModelDfMethod, MultiplicityMethod, MultivariateSpec,
+    OneWayMethod, ProjectDocument, ResidualCovariance, ResultSheet, SheetId, TransformAnalysisSpec,
 };
 use curvebook_engine::EngineError;
 use serde_json::{Map, Value, json};
@@ -697,6 +697,81 @@ fn outcome_analysis_failed(out: &curvebook_engine::CommandOutcome) -> bool {
     out.payload.get("analysis_failed").and_then(Value::as_bool) == Some(true)
 }
 
+pub(in crate::egui_shell) fn is_xy_overlay_compatible_result(rs: &ResultSheet) -> bool {
+    matches!(
+        rs.analysis.kind,
+        AnalysisKind::LinearRegression(_)
+            | AnalysisKind::NonlinearRegression(_)
+            | AnalysisKind::FitSplineLowess(_)
+            | AnalysisKind::SimpleLogisticRegression(_)
+            | AnalysisKind::PassingBablok(_)
+    )
+}
+
+fn auto_attach_fit_overlay_if_linked_xy_unattached(app: &mut UiApp, res_id: &SheetId) -> Result<(), EngineError> {
+    let plan = {
+        let doc = app.document();
+        let Some(rs) = doc.result_sheet(res_id) else {
+            return Ok(());
+        };
+        if !is_xy_overlay_compatible_result(rs) {
+            return Ok(());
+        }
+        let Some(src_id) = rs.analysis.source_sheet_id.as_ref() else {
+            return Ok(());
+        };
+        let fitted_data_sets: Vec<usize> =
+            rs.fitted_curves.iter().filter(|fc| !fc.equation_id.eq_ignore_ascii_case("ROC")).map(|fc| fc.data_set_index).collect();
+        if fitted_data_sets.is_empty() {
+            return Ok(());
+        }
+        let Some(graph) = doc.graph_sheets.iter().find(|g| {
+            g.spec.kind == GraphKind::Xy
+                && g.spec.primary_source_sheet_id == *src_id
+                && !g.spec.series.is_empty()
+                && !g.spec.series.iter().any(|s| s.regression_overlay.is_some())
+        }) else {
+            return Ok(());
+        };
+        let matching_indices: Vec<usize> =
+            graph.spec.series.iter().enumerate().filter(|(_, s)| fitted_data_sets.contains(&s.data_set_index)).map(|(i, _)| i).collect();
+        if matching_indices.is_empty() {
+            return Ok(());
+        }
+        let all_series = matching_indices.len() == graph.spec.series.len();
+        let show_confidence_band = !matches!(&rs.analysis.kind, AnalysisKind::NonlinearRegression(nl) if nl.method == FitMethod::RobustCauchy);
+        (graph.id.clone(), all_series, matching_indices, show_confidence_band)
+    };
+
+    let (graph_id, all_series, matching_indices, show_confidence_band) = plan;
+    if all_series {
+        let _ = app.execute_command(
+            "graph.setRegressionOverlay",
+            json!({
+                "sheet_id": graph_id.as_str(),
+                "result_sheet_id": res_id.as_str(),
+                "show_confidence_band": show_confidence_band,
+                "show_prediction_band": false,
+                "all_series": true,
+            }),
+        )?;
+    } else {
+        for series_index in matching_indices {
+            let _ = app.execute_command(
+                "graph.setRegressionOverlay",
+                json!({
+                    "sheet_id": graph_id.as_str(),
+                    "result_sheet_id": res_id.as_str(),
+                    "show_confidence_band": show_confidence_band,
+                    "show_prediction_band": false,
+                    "series_index": series_index,
+                }),
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn execute_analyze_intent_atomically(
     app: &mut UiApp,
     mut intent: curvebook_tools::ToolCommandIntent,
@@ -713,6 +788,7 @@ fn execute_analyze_intent_atomically(
             }
         }
         apply_ext01_default_nonlinear_equation(app.document(), &app.canvas_dialogs.analyze, &mut intent);
+        let is_create_cmd = matches!(intent.command_id.as_str(), "analysis.run" | "fit.run" | "analysis.add");
         if matches!(intent.command_id.as_str(), "analysis.run" | "analysis.updateParams" | "fit.run" | "stats.run" | "transform.run" | "analysis.add")
         {
             enable_allow_failed(&mut intent.params);
@@ -722,6 +798,9 @@ fn execute_analyze_intent_atomically(
             && let Some(res_id_str) = out.payload.get("sheet_id").and_then(Value::as_str)
             && let Ok(res_id) = SheetId::try_new(res_id_str)
         {
+            if is_create_cmd {
+                auto_attach_fit_overlay_if_linked_xy_unattached(app, &res_id)?;
+            }
             let kind_opt = app.document().result_sheet(&res_id).map(|rs| rs.analysis.kind.clone());
             if let Some(kind) = kind_opt {
                 if auto_graphs.corr_heatmap && matches!(kind, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { .. })) {
@@ -916,6 +995,12 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
         }
         let out = app.execute_command(&primary.command_id, primary.params)?;
         if !outcome_analysis_failed(&out) {
+            if was_pending_create
+                && let Some(res_id_str) = out.payload.get("sheet_id").and_then(Value::as_str)
+                && let Ok(res_id) = SheetId::try_new(res_id_str)
+            {
+                auto_attach_fit_overlay_if_linked_xy_unattached(app, &res_id)?;
+            }
             for extra in iter {
                 let _ = app.execute_command(&extra.command_id, extra.params)?;
             }

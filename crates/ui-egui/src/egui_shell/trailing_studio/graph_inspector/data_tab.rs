@@ -3,8 +3,8 @@
 //! graph-wide styling (`Palette`, `Grouped Arrangement`, `Orientation`), and collapsible `Advanced`.
 
 use curvebook_doc::{
-    AnalysisKind, CartesianOrientation, ColorChannelMapping, ConnectingLineStyle, DiagnosticPlotKind, ErrorBarDirection, ErrorBarMetric, GraphKind,
-    GraphSheet, GraphicalDataObject, GroupedArrangement, LineConnectionKind, ReplicateLineMode, ResultSheet, SeriesSpec, SummaryMeasure,
+    CartesianOrientation, ColorChannelMapping, ConnectingLineStyle, DiagnosticPlotKind, ErrorBarDirection, ErrorBarMetric, GraphKind, GraphSheet,
+    GraphicalDataObject, GroupedArrangement, LineConnectionKind, ReplicateLineMode, ResultSheet, SeriesSpec, SummaryMeasure,
 };
 use curvebook_math::SafeClamp;
 use curvebook_palette::{CvdKind, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8, simulate_cvd};
@@ -92,17 +92,6 @@ const fn extract_series_alpha_byte(gdo: &GraphicalDataObject) -> u8 {
         GraphicalDataObject::BeforeAfterLines { line_color, .. } | GraphicalDataObject::KaplanMeierStep { line_color, .. } => line_color.a,
         GraphicalDataObject::PartsOfWhole { .. } => 255,
     }
-}
-
-fn is_xy_overlay_compatible_result(rs: &ResultSheet) -> bool {
-    matches!(
-        rs.analysis.kind,
-        AnalysisKind::LinearRegression(_)
-            | AnalysisKind::NonlinearRegression(_)
-            | AnalysisKind::FitSplineLowess(_)
-            | AnalysisKind::SimpleLogisticRegression(_)
-            | AnalysisKind::PassingBablok(_)
-    )
 }
 
 const fn marker_fill_label(mode: MarkerFillMode) -> &'static str {
@@ -294,6 +283,9 @@ pub(super) fn render_data_tab(
             fields.insert(String::from("show_raw_data"), json!(!all_raw_shown));
             push_series_patch(gs, sel_idx, apply_all, fields, intents);
         }
+
+        // Regression Overlay (XY graphs) — main Data tab
+        render_regression_overlay_controls(ui, app, gs, targets, sel_idx, apply_all, ctx_in, meta, intents);
     }
 
     // 2. Graph-wide styling (clearly separated from per-series controls).
@@ -318,6 +310,30 @@ pub(super) fn render_data_tab(
     }
 
     render_graph_orientation_control(ui, gs, ctx_in, meta, intents);
+
+    if gs.spec.kind == GraphKind::Survival {
+        ui.add_space(section_gap);
+        if choice_row(
+            ui,
+            tokens,
+            meta,
+            ChoiceRowSpec {
+                widget_id: "inspector.graph.survival_number_at_risk",
+                label: "Number at Risk",
+                checked: gs.spec.survival_number_at_risk,
+                is_radio: false,
+                enabled: ctx_in.enabled,
+                disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+                font_size: tokens.metrics.font_ui_body_pt,
+                row_height: tokens.metrics.min_hit_target_pt,
+                z_layer: ZLayer::Workspace,
+                value: Value::Bool(gs.spec.survival_number_at_risk),
+                tooltip_mode: TooltipMode::Standard,
+            },
+        ) {
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "survival_number_at_risk": !gs.spec.survival_number_at_risk }));
+        }
+    }
 
     // 3. Collapsible Advanced section
     ui.add_space(section_gap);
@@ -377,6 +393,124 @@ pub(super) fn render_data_tab(
         },
     ) {
         intents.push_ui("ui.applyStyleFrom.open", json!({ "sheet_id": gs.id.as_str() }));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_regression_overlay_controls(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    gs: &GraphSheet,
+    targets: &[SeriesSpec],
+    sel_idx: usize,
+    apply_all: bool,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    if gs.spec.kind != GraphKind::Xy {
+        return;
+    }
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let gap = tokens.metrics.space_xs;
+    let compatible_fits: Vec<&ResultSheet> =
+        app.document().result_sheets.iter().filter(|rs| crate::egui_shell::dialog_actions::is_xy_overlay_compatible_result(rs)).collect();
+    let any_overlay = targets.iter().any(|s| s.regression_overlay.is_some());
+    if !compatible_fits.is_empty() || any_overlay {
+        ui.add_space(tokens.metrics.space_md);
+        widgets::dim_label(ui, tr(locale, "fg.regression_overlay"));
+        ui.add_space(gap);
+        ui.horizontal_wrapped(|row| {
+            row.spacing_mut().item_spacing = Vec2::splat(gap);
+            for (idx, rs) in compatible_fits.iter().enumerate() {
+                let selected = targets.iter().all(|s| s.regression_overlay.as_ref().is_some_and(|o| o.result_sheet_id == rs.id));
+                if studio_chip(
+                    row,
+                    tokens,
+                    meta,
+                    &StudioChipSpec {
+                        label: rs.title(),
+                        tooltip: "Attach fitted regression curve overlay to series",
+                        max_w: 140.0,
+                        selected,
+                        enabled: ctx_in.enabled,
+                        border_override: None,
+                        widget_id: &format!("inspector.graph.overlay.attach.{idx}"),
+                        role: "button",
+                        command_id: Some("graph.setRegressionOverlay"),
+                        disabled_reason: None,
+                    },
+                ) {
+                    let mut payload = Map::new();
+                    payload.insert(String::from("sheet_id"), json!(gs.id.as_str()));
+                    payload.insert(String::from("result_sheet_id"), json!(rs.id.as_str()));
+                    payload.insert(String::from("show_confidence_band"), json!(true));
+                    payload.insert(String::from("show_prediction_band"), json!(false));
+                    if apply_all {
+                        payload.insert(String::from("all_series"), json!(true));
+                    } else {
+                        payload.insert(String::from("series_index"), json!(sel_idx));
+                    }
+                    intents.push_engine("graph.setRegressionOverlay", Value::Object(payload));
+                }
+            }
+            if any_overlay
+                && studio_chip(
+                    row,
+                    tokens,
+                    meta,
+                    &StudioChipSpec {
+                        label: tr(locale, "fg.clear_overlay"),
+                        tooltip: "Remove regression curve overlay from series",
+                        max_w: 96.0,
+                        selected: false,
+                        enabled: ctx_in.enabled,
+                        border_override: None,
+                        widget_id: "inspector.graph.overlay.clear",
+                        role: "button",
+                        command_id: Some("graph.setRegressionOverlay"),
+                        disabled_reason: None,
+                    },
+                )
+            {
+                let mut payload = Map::new();
+                payload.insert(String::from("sheet_id"), json!(gs.id.as_str()));
+                payload.insert(String::from("clear"), json!(true));
+                if apply_all {
+                    payload.insert(String::from("all_series"), json!(true));
+                } else {
+                    payload.insert(String::from("series_index"), json!(sel_idx));
+                }
+                intents.push_engine("graph.setRegressionOverlay", Value::Object(payload));
+            }
+        });
+    }
+
+    if any_overlay {
+        ui.add_space(gap);
+        if choice_row(
+            ui,
+            tokens,
+            meta,
+            ChoiceRowSpec {
+                widget_id: "inspector.graph.hide_fitted_curve",
+                label: "Fitted curve overlay",
+                checked: true,
+                is_radio: false,
+                enabled: ctx_in.enabled,
+                disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+                font_size: tokens.metrics.font_ui_body_pt,
+                row_height: tokens.metrics.min_hit_target_pt,
+                z_layer: ZLayer::Workspace,
+                value: Value::Bool(true),
+                tooltip_mode: TooltipMode::Standard,
+            },
+        ) {
+            let mut fields = Map::new();
+            fields.insert(String::from("regression_overlay"), Value::Null);
+            push_series_patch(gs, sel_idx, apply_all, fields, intents);
+        }
     }
 }
 
@@ -1504,107 +1638,6 @@ fn render_data_advanced_section(
             let mut fields = Map::new();
             fields.insert(String::from("offset"), json!({ "x_data": x_val }));
             push_series_patch(gs, sel_idx, apply_all, fields, intents);
-        }
-
-        // Regression Overlay (XY graphs)
-        if gs.spec.kind == GraphKind::Xy {
-            let compatible_fits: Vec<&ResultSheet> = app.document().result_sheets.iter().filter(|rs| is_xy_overlay_compatible_result(rs)).collect();
-            let any_overlay = targets.iter().any(|s| s.regression_overlay.is_some());
-            if !compatible_fits.is_empty() || any_overlay {
-                ui.add_space(group_gap);
-                widgets::dim_label(ui, tr(locale, "fg.regression_overlay"));
-                ui.add_space(gap);
-                ui.horizontal_wrapped(|row| {
-                    row.spacing_mut().item_spacing = Vec2::splat(gap);
-                    for (idx, rs) in compatible_fits.iter().enumerate() {
-                        let selected = targets.iter().all(|s| s.regression_overlay.as_ref().is_some_and(|o| o.result_sheet_id == rs.id));
-                        if studio_chip(
-                            row,
-                            tokens,
-                            meta,
-                            &StudioChipSpec {
-                                label: rs.title(),
-                                tooltip: "Attach fitted regression curve overlay to series",
-                                max_w: 140.0,
-                                selected,
-                                enabled: ctx_in.enabled,
-                                border_override: None,
-                                widget_id: &format!("inspector.graph.overlay.attach.{idx}"),
-                                role: "button",
-                                command_id: Some("graph.setRegressionOverlay"),
-                                disabled_reason: None,
-                            },
-                        ) {
-                            let mut payload = Map::new();
-                            payload.insert(String::from("sheet_id"), json!(gs.id.as_str()));
-                            payload.insert(String::from("result_sheet_id"), json!(rs.id.as_str()));
-                            payload.insert(String::from("show_confidence_band"), json!(true));
-                            payload.insert(String::from("show_prediction_band"), json!(false));
-                            if apply_all {
-                                payload.insert(String::from("all_series"), json!(true));
-                            } else {
-                                payload.insert(String::from("series_index"), json!(sel_idx));
-                            }
-                            intents.push_engine("graph.setRegressionOverlay", Value::Object(payload));
-                        }
-                    }
-                    if any_overlay
-                        && studio_chip(
-                            row,
-                            tokens,
-                            meta,
-                            &StudioChipSpec {
-                                label: tr(locale, "fg.clear_overlay"),
-                                tooltip: "Remove regression curve overlay from series",
-                                max_w: 96.0,
-                                selected: false,
-                                enabled: ctx_in.enabled,
-                                border_override: None,
-                                widget_id: "inspector.graph.overlay.clear",
-                                role: "button",
-                                command_id: Some("graph.setRegressionOverlay"),
-                                disabled_reason: None,
-                            },
-                        )
-                    {
-                        let mut payload = Map::new();
-                        payload.insert(String::from("sheet_id"), json!(gs.id.as_str()));
-                        payload.insert(String::from("clear"), json!(true));
-                        if apply_all {
-                            payload.insert(String::from("all_series"), json!(true));
-                        } else {
-                            payload.insert(String::from("series_index"), json!(sel_idx));
-                        }
-                        intents.push_engine("graph.setRegressionOverlay", Value::Object(payload));
-                    }
-                });
-            }
-
-            if any_overlay {
-                ui.add_space(gap);
-                if choice_row(
-                    ui,
-                    tokens,
-                    meta,
-                    ChoiceRowSpec {
-                        widget_id: "inspector.graph.hide_fitted_curve",
-                        label: "Fitted curve overlay",
-                        checked: true,
-                        is_radio: false,
-                        enabled: ctx_in.enabled,
-                        disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
-                        font_size: tokens.metrics.font_ui_body_pt,
-                        row_height: tokens.metrics.min_hit_target_pt,
-                        z_layer: ZLayer::Workspace,
-                        value: Value::Bool(true),
-                        tooltip_mode: TooltipMode::Standard,
-                    },
-                ) {
-                    let mut fields = Map::new();
-                    fields.insert(String::from("regression_overlay"), Value::Null);
-                    push_series_patch(gs, sel_idx, apply_all, fields, intents);
-                }
-            }
         }
     }
 

@@ -961,3 +961,102 @@ fn wf50_human_compact_letter_display_piepho_svg_pdf_rgba() -> TestRes {
     ensure(png.starts_with(b"\x89PNG\r\n\x1a\n") && png.len() > 256, "WF-50 canvas PNG")?;
     run.finish()
 }
+
+#[test]
+fn survival_number_at_risk_toggle_on_main_data_tab() -> TestRes {
+    // Stage 1-2: Create Survival table via Welcome Hub and enter Kaplan-Meier fixture data.
+    let mut run = WorkflowRun::start("Survival-NumberAtRisk-Toggle");
+    let fixture = wf_datasets::survival_three_group();
+    let mut extra_clicks = vec!["welcome.stepper.cols.inc"; fixture.cohort_titles.len().saturating_sub(3)];
+    extra_clicks.extend(std::iter::repeat_n("welcome.stepper.rows.inc", fixture.rows.len().saturating_sub(12)));
+    let ds_id = run.create_table_via_welcome("welcome.arch.survival", fixture.title, &extra_clicks)?;
+    for (c, title) in fixture.cohort_titles.iter().enumerate() {
+        run.enter_column_title(c, title)?;
+    }
+    for (r, (time, cohorts)) in fixture.rows.iter().enumerate() {
+        run.enter_x_cell(r, 0, &format!("{time}"))?;
+        for (c, status) in cohorts.iter().enumerate() {
+            if let Some(code) = status {
+                run.enter_grid_cell(r, c, 0, &format!("{code}"))?;
+            }
+        }
+    }
+
+    // Stage 3: Run Kaplan-Meier survival analysis and toggle Number at Risk from the main Data tab.
+    let rs_id = run.run_analyze_entry("Kaplan", "analyze.entry.stats.survival_km")?;
+    let gs_id = find_linked_graph(run.document(), &[&rs_id, &ds_id], Some(GraphKind::Survival))?.id.clone();
+    run.select_sheet(&gs_id)?;
+    run.click("toolbar.format")?;
+    ensure(graph_sheet(run.document(), &gs_id)?.spec.survival_number_at_risk, "survival graph should default to survival_number_at_risk = true")?;
+    ensure(run.frame_meta().find_by_widget_id("canvas.km_number_at_risk").is_some(), "canvas.km_number_at_risk strip should render when enabled")?;
+
+    // Toggle off on main Data tab (without opening Advanced).
+    run.inspector_click("inspector.graph.survival_number_at_risk")?;
+    ensure(
+        !graph_sheet(run.document(), &gs_id)?.spec.survival_number_at_risk,
+        "clicking Number at Risk toggle on main Data tab must disable survival_number_at_risk",
+    )?;
+    ensure(
+        run.frame_meta().find_by_widget_id("canvas.km_number_at_risk").is_none(),
+        "canvas.km_number_at_risk strip must hide when survival_number_at_risk is toggled off",
+    )?;
+
+    // Toggle back on.
+    run.inspector_click("inspector.graph.survival_number_at_risk")?;
+    ensure(
+        graph_sheet(run.document(), &gs_id)?.spec.survival_number_at_risk,
+        "clicking Number at Risk toggle again must re-enable survival_number_at_risk",
+    )?;
+    ensure(run.frame_meta().find_by_widget_id("canvas.km_number_at_risk").is_some(), "canvas.km_number_at_risk strip must return when re-enabled")?;
+
+    // Stage 4: D1 oracle verification against fresh headless Session.
+    let mut ref_sheet = fixture.to_data_sheet("ref-km-toggle-ds").map_err(|e| e.to_string())?;
+    if let curvebook_doc::TableArchetype::Survival(ref mut s) = ref_sheet.archetype {
+        s.time_title = match &run.document().data_sheet(&ds_id).ok_or("missing gui surv ds")?.archetype {
+            curvebook_doc::TableArchetype::Survival(gui_s) => gui_s.time_title.clone(),
+            _ => s.time_title.clone(),
+        };
+    }
+    let ref_ds_id = ref_sheet.id.clone();
+    let oracle_kind = AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+        log_rank_mantel_cox: true,
+        gehan_breslow_wilcoxon: false,
+        trend_test: false,
+        multiplicity: MultiplicitySpec::default(),
+        asymmetrical_greenwood_ci: true,
+        mv_time_column: None,
+        mv_status_column: None,
+        mv_group_column: None,
+        event_code: None,
+        censored_code: None,
+        treat_other_as: Default::default(),
+        ratio_median_ci: false,
+        mv_status_columns: Vec::new(),
+        mv_group_columns: Vec::new(),
+    });
+    run.verify_reference(
+        ReferenceSpec::for_result(rs_id.clone(), |sess| {
+            exec(sess, "analysis.run", json!({ "source_sheet_id": ref_ds_id.as_str(), "kind": oracle_kind }))?;
+            exec(sess, "graph.create", json!({ "data_sheet_id": ref_ds_id.as_str(), "kind": "survival", "initialized": true }))?;
+            Ok(())
+        })
+        .with_reference_sheet(ref_sheet)?
+        .with_graph(gs_id.clone())
+        .scalar("Log-rank chi-square", None, 1e-8, 1e-8)
+        .scalar("Log-rank P value", None, 1e-8, 1e-6)
+        .check_graph(|gui_gs, ref_gs| {
+            ensure(
+                gui_gs.spec.kind == GraphKind::Survival && ref_gs.spec.kind == GraphKind::Survival && gui_gs.spec.survival_number_at_risk,
+                "survival graph spec must match oracle with survival_number_at_risk enabled",
+            )
+        }),
+    )?;
+
+    // Stage 5: Live upstream edit -> reactive recompute.
+    run.live_edit_all(
+        LiveEditTarget::sheet_x_cell(ds_id, 0, 0, "22.0"),
+        vec![LiveEditExpectation::scalar_changed(rs_id, "Log-rank P value", None, 1e-5)],
+    )?;
+
+    run.finish()
+}
