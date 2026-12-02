@@ -1,16 +1,17 @@
-//! Integration tests for `R16.5` Seam B & Seam C:
-//! - Deprecated CLI direct flags & legacy `curvebook.batch.v1` manifests succeed while emitting
-//!   deprecation warnings on `stderr` and `--json`.
-//! - Canonical CLI direct & batch invocations emit zero warnings (`stderr` clean, `"warnings"` omitted).
-//! - Representative `UiApp` (`Caller::Ui`), `curvebook-mcp` (`Caller::Mcp`), and `curvebook-cli`
-//!   (`Caller::Cli`) canonical flows emit zero warnings (`outcome.warnings.is_empty()`).
+//! Integration tests for retired live wire aliases vs persisted `curvebook.batch.v1` normalization:
+//! - Retired CLI direct flags (`--archetype`, `--id`, `--new-title`) and live MCP/`--control`/`run`
+//!   calls with retired aliases fail with typed errors.
+//! - Legacy `curvebook.batch.v1` manifests still normalize and execute while emitting deprecation
+//!   warnings on `stderr` and `--json`.
+//! - Canonical CLI direct & batch invocations and `UiApp`/`curvebook-mcp`/`curvebook-cli` flows
+//!   emit zero warnings (`stderr` clean, `"warnings"` omitted).
 
 use std::fs;
 use std::path::Path;
 use std::process::Output;
 use std::sync::atomic::AtomicBool;
 
-use curvebook_engine::{Caller, Session};
+use curvebook_engine::{Caller, ErrorCode, Session};
 use curvebook_mcp::{McpServerState, call_tool};
 use curvebook_ui_egui::UiApp;
 use serde_json::{Value, json};
@@ -37,11 +38,11 @@ fn string_array(val: &Value, key: &str) -> Result<Vec<String>, String> {
 }
 
 #[test]
-fn cli_direct_deprecated_flags_succeed_with_stderr_and_json_warnings() -> TestResult {
+fn cli_direct_retired_alias_flags_fail_with_typed_usage_error() -> TestResult {
     let work = TempDir::new("cb_r165_cli_dep_direct")?;
     let wd = path_str(work.path())?;
 
-    let (created_json, created_err) = run_cli_checked(&[
+    let retired_create = run_cli(&[
         "sheet.createData",
         "--sheet-id",
         "d1",
@@ -57,16 +58,31 @@ fn cli_direct_deprecated_flags_succeed_with_stderr_and_json_warnings() -> TestRe
         "study.curvebook",
         "--json",
     ])?;
-    assert_eq!(created_json["ok"], json!(true));
-    assert!(created_err.contains("warning:"), "expected deprecation warning on stderr: {created_err}");
-    assert!(created_err.contains("`archetype`") && created_err.contains("`kind`"), "stderr: {created_err}");
-    let created_warnings = string_array(&created_json, "warnings")?;
-    assert!(
-        created_warnings.iter().any(|w| w.contains("`archetype`") && w.contains("`kind`") && w.contains("sheet.createData")),
-        "unexpected json warnings: {created_warnings:?}"
-    );
+    assert_eq!(retired_create.status.code(), Some(2), "retired --archetype must fail with usage exit code 2");
+    let create_payload: Value = serde_json::from_slice(&retired_create.stdout).map_err(|e| e.to_string())?;
+    assert_eq!(create_payload["error"]["code"], json!("bad_input"), "got: {create_payload}");
 
-    let (renamed_json, renamed_err) = run_cli_checked(&[
+    // Create canonical study, then verify retired rename flags are rejected.
+    let (created_json, created_err) = run_cli_checked(&[
+        "sheet.createData",
+        "--sheet-id",
+        "d1",
+        "--kind",
+        "xy",
+        "--rows",
+        "4",
+        "--cols",
+        "1",
+        "--workdir",
+        wd,
+        "--out",
+        "study.curvebook",
+        "--json",
+    ])?;
+    assert_eq!(created_json["ok"], json!(true));
+    assert!(created_err.trim().is_empty(), "unexpected stderr: {created_err}");
+
+    let retired_rename = run_cli(&[
         "sheet.rename",
         "--workdir",
         wd,
@@ -80,18 +96,9 @@ fn cli_direct_deprecated_flags_succeed_with_stderr_and_json_warnings() -> TestRe
         "Renamed Dose",
         "--json",
     ])?;
-    assert_eq!(renamed_json["ok"], json!(true));
-    let rename_warnings = string_array(&renamed_json, "warnings")?;
-    assert_eq!(rename_warnings.len(), 2, "expected 2 warnings, got {rename_warnings:?}");
-    assert!(rename_warnings.iter().any(|w| w.contains("`id`") && w.contains("`sheet_id`")));
-    assert!(rename_warnings.iter().any(|w| w.contains("`new_title`") && w.contains("`title`")));
-    assert!(renamed_err.contains("warning:") && renamed_err.contains("`new_title`"));
-
-    // Plain (non-JSON) direct execution also prints `warning: ...` to stderr and succeeds.
-    let plain = run_cli(&["sheet.rename", "--workdir", wd, "--in", "study.curvebook", "--sheet-id", "d1", "--new-title", "Plain Renamed"])?;
-    assert_eq!(plain.status.code(), Some(0));
-    let plain_err = String::from_utf8_lossy(&plain.stderr);
-    assert!(plain_err.contains("warning:") && plain_err.contains("`new_title`"), "plain stderr: {plain_err}");
+    assert_eq!(retired_rename.status.code(), Some(2), "retired --id/--new-title must fail with usage exit code 2");
+    let rename_payload: Value = serde_json::from_slice(&retired_rename.stdout).map_err(|e| e.to_string())?;
+    assert_eq!(rename_payload["error"]["code"], json!("bad_input"), "got: {rename_payload}");
     Ok(())
 }
 
@@ -154,8 +161,8 @@ fn cli_batch_legacy_manifest_and_script_emit_warnings_while_canonical_cli_emits_
     );
     assert!(top_warnings.iter().any(|w| w.contains("exports[0].sheetId")), "missing export sheetId warning: {top_warnings:?}");
 
-    // 2. `run <script>` executes commands with deprecated aliases directly against the engine,
-    // surfacing per-entry `results[i].warnings` and top-level `warnings` alongside stderr.
+    // 2. `run <script>` executes commands directly against the engine without v1 migration,
+    // so retired wire aliases fail with a typed `bad_input` error.
     let script_path = work.path().join("legacy_script.jsonl");
     fs::write(
         &script_path,
@@ -165,13 +172,10 @@ fn cli_batch_legacy_manifest_and_script_emit_warnings_while_canonical_cli_emits_
         ),
     )
     .map_err(|e| e.to_string())?;
-    let (script_json, script_err) = run_cli_checked(&["run", path_str(&script_path)?, "--workdir", wd, "--json"])?;
-    assert_eq!(script_json["ok"], json!(true));
-    assert!(script_err.contains("warning:") && script_err.contains("`new_title`"));
-    assert!(script_json["results"][0].get("warnings").is_none(), "canonical step 0 must omit warnings");
-    let step1_warnings = string_array(&script_json["results"][1], "warnings")?;
-    assert_eq!(step1_warnings.len(), 2);
-    assert_eq!(string_array(&script_json, "warnings")?.len(), 2);
+    let script_out = run_cli(&["run", path_str(&script_path)?, "--workdir", wd, "--json"])?;
+    assert_ne!(script_out.status.code(), Some(0), "retired alias in live run script must fail");
+    let script_json: Value = serde_json::from_slice(&script_out.stdout).map_err(|e| e.to_string())?;
+    assert_eq!(script_json["error"]["code"], json!("bad_input"), "got: {script_json}");
 
     // 3. Canonical CLI direct command emits ZERO warnings (empty stderr, no `warnings` key in JSON).
     let (canon_direct, canon_direct_err) = run_cli_checked(&[
@@ -275,10 +279,10 @@ fn canonical_ui_mcp_and_cli_callers_emit_zero_warnings() -> TestResult {
         .execute_control_command("sheet.rename", json!({ "sheet_id": "xy1", "title": "Dose Clean" }))
         .map_err(|e| format!("control rename failed: {e}"))?;
     assert!(ctrl_clean.warnings.is_empty(), "canonical Control emitted warnings: {:?}", ctrl_clean.warnings);
-    let ctrl_dep = app
+    let ctrl_err = app
         .execute_control_command("sheet.rename", json!({ "id": "xy1", "new_title": "Dose Deprecated" }))
-        .map_err(|e| format!("control deprecated rename failed: {e}"))?;
-    assert_eq!(ctrl_dep.warnings.len(), 2, "expected 2 warnings on deprecated Control call: {:?}", ctrl_dep.warnings);
+        .expect_err("retired alias on Control must fail");
+    assert_eq!(ctrl_err.code, ErrorCode::BadInput);
 
     // 2. `curvebook-mcp` (`Caller::Mcp`) canonical flow emits zero warnings & omits `"warnings"` from structuredContent.
     let mut mcp = McpServerState::new();
@@ -315,10 +319,9 @@ fn canonical_ui_mcp_and_cli_callers_emit_zero_warnings() -> TestResult {
     let mcp_deprecated =
         call_tool(&mut mcp, "command_run", json!({ "command_id": "sheet.rename", "params": { "id": "col1", "new_title": "Deprecated Rename" } }))
             .map_err(|e| e.to_string())?;
-    assert!(!mcp_deprecated.is_error);
+    assert!(mcp_deprecated.is_error, "retired alias on MCP command_run must fail");
     let mcp_dep_sc = mcp_deprecated.structured_content.as_ref().ok_or("missing structuredContent for deprecated MCP command")?;
-    let mcp_dep_warnings = string_array(mcp_dep_sc, "warnings")?;
-    assert_eq!(mcp_dep_warnings.len(), 2, "expected 2 MCP deprecation warnings: {mcp_dep_warnings:?}");
+    assert_eq!(mcp_dep_sc["code"], json!("bad_input"), "got: {mcp_dep_sc}");
 
     // 3. Direct `Session::execute_with_caller` across `Caller::Ui`, `Caller::Mcp`, and `Caller::Cli`.
     for caller in [Caller::Ui, Caller::Mcp, Caller::Cli] {

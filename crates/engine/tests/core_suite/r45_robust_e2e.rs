@@ -37,7 +37,7 @@ fn build_seeded_xy_session() -> Session {
         &[
             (
                 "sheet.createData",
-                json!({ "sheet_id": "xy-dose", "title": "Dose Response", "archetype": "xy", "rows": 14, "cols": 1, "replicates": 1, "auto_graph": false }),
+                json!({ "sheet_id": "xy-dose", "title": "Dose Response", "kind": "xy", "rows": 14, "cols": 1, "replicates": 1, "auto_graph": false }),
             ),
             ("table.setXCells", json!({ "sheet_id": "xy-dose", "edits": x_cells })),
             ("table.setCells", json!({ "sheet_id": "xy-dose", "edits": y_cells })),
@@ -230,7 +230,7 @@ fn rout_overlay_marks_the_exact_raw_replicate_and_follows_recalculation() {
         &[
             (
                 "sheet.createData",
-                json!({ "sheet_id": &sheet_id, "title": "Replicated calibration", "archetype": "xy", "rows": 10, "cols": 1, "replicates": 3, "auto_graph": false }),
+                json!({ "sheet_id": &sheet_id, "title": "Replicated calibration", "kind": "xy", "rows": 10, "cols": 1, "replicates": 3, "auto_graph": false }),
             ),
             ("table.setXCells", json!({"sheet_id": &sheet_id, "edits": x_cells})),
             ("table.setCells", json!({"sheet_id": &sheet_id, "edits": y_cells})),

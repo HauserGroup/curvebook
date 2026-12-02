@@ -168,7 +168,7 @@ fn seed_r16_20_preset_session() -> Session {
         ("col-1", "Column", "column", 2, 5, None),
         ("surv-1", "Survival", "survival", 2, 4, None),
     ] {
-        let mut params = json!({ "sheet_id": id, "title": title, "archetype": arch, "cols": cols, "rows": rows });
+        let mut params = json!({ "sheet_id": id, "title": title, "kind": arch, "cols": cols, "rows": rows });
         if let Some(r) = reps {
             params["replicates"] = json!(r);
         }

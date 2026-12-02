@@ -101,8 +101,8 @@ fn graph_set_spec_axes_and_series_cover_all_r13_fields() {
     run_cmds(
         &mut session,
         &[
-            ("sheet.createData", json!({ "sheet_id": "d-xy", "title": "XY", "archetype": "xy", "cols": 2, "rows": 3, "replicates": 2 })),
-            ("sheet.createData", json!({ "sheet_id": "d-surv", "title": "Surv", "archetype": "survival", "cols": 2, "rows": 3 })),
+            ("sheet.createData", json!({ "sheet_id": "d-xy", "title": "XY", "kind": "xy", "cols": 2, "rows": 3, "replicates": 2 })),
+            ("sheet.createData", json!({ "sheet_id": "d-surv", "title": "Surv", "kind": "survival", "cols": 2, "rows": 3 })),
             ("graph.create", json!({ "sheet_id": "g-xy", "data_sheet_id": "d-xy", "kind": "xy" })),
             ("graph.create", json!({ "sheet_id": "g-surv", "data_sheet_id": "d-surv", "kind": "survival" })),
             (

@@ -409,8 +409,7 @@ fn crash_recovery_journal_torn_tail_replay_into_session() {
     let (mut s1, mut j1, init_report) = Session::open_with_recovery(MemoryJournalBackend::new(), "client-1", 5_000, 1_000).unwrap();
     assert!(init_report.recovered_commands.is_empty());
 
-    s1.execute_and_record(&mut j1, "sheet.createData", json!({ "sheet_id": "d1", "title": "Base", "archetype": "column", "cols": 2, "rows": 2 }))
-        .unwrap();
+    s1.execute_and_record(&mut j1, "sheet.createData", json!({ "sheet_id": "d1", "title": "Base", "kind": "column", "cols": 2, "rows": 2 })).unwrap();
     s1.checkpoint_journal(&mut j1).unwrap();
     s1.execute_and_record(
         &mut j1,
@@ -447,12 +446,8 @@ fn native_directory_journal_torn_tail_replay_into_session() {
 
     let dir = TempDir::new("native-recovery");
     let (mut s1, mut j1, _) = Session::open_dir_with_recovery(dir.path(), "native-1", 2_000, 10_000).unwrap();
-    s1.execute_and_record(
-        &mut j1,
-        "sheet.createData",
-        json!({ "sheet_id": "d-nat", "title": "Native", "archetype": "column", "cols": 1, "rows": 2 }),
-    )
-    .unwrap();
+    s1.execute_and_record(&mut j1, "sheet.createData", json!({ "sheet_id": "d-nat", "title": "Native", "kind": "column", "cols": 1, "rows": 2 }))
+        .unwrap();
     s1.checkpoint_journal(&mut j1).unwrap();
     s1.execute_and_record(&mut j1, "table.setCell", json!({ "sheet_id": "d-nat", "row": 1, "col": 0, "value": 99.5 })).unwrap();
     drop(j1.abandon());

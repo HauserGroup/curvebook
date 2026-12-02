@@ -1,52 +1,47 @@
-//! Integration tests for canonical command schemas, Stage-4-retained deprecation aliases,
+//! Integration tests for canonical command schemas (retired wire aliases rejected),
 //! `ops.journal` v1 -> v2 raw-CRC-first migration + clean `Caller::Replay`, and `curvebook.batch.v1` normalization.
 
 use std::sync::atomic::AtomicBool;
 
 use curvebook_engine::cmd::registry;
-use curvebook_engine::{Caller, Session};
+use curvebook_engine::{Caller, ErrorCode, Session};
 use curvebook_format::{
     BATCH_SCHEMA_V1, CURRENT_JOURNAL_VERSION, JournalBackend, JournalOpRecord, MemoryJournalBackend, compute_record_crc32,
     normalize_batch_manifest_v1, normalize_batch_manifest_v1_with_warnings, normalize_command_params_in_place,
 };
 use serde_json::{Value, json};
 
-use super::common::{assert_bad_inputs, assert_bad_pointer, ds, err_cmd, ok_cmd};
+use super::common::{assert_bad_inputs, err_cmd, ok_cmd};
 
 #[test]
-fn only_stage4_retained_aliases_remain_in_registry_schemas() {
-    fn assert_no_legacy_x_aliases(val: &Value, command_id: &str) {
+fn no_deprecated_wire_aliases_remain_in_registry_schemas() {
+    fn assert_no_legacy_alias_keys(val: &Value, command_id: &str) {
         match val {
             Value::Object(map) => {
                 assert!(!map.contains_key("x-aliases"), "command `{command_id}` schema still emits retired `x-aliases`");
-                map.values().for_each(|v| assert_no_legacy_x_aliases(v, command_id));
+                assert!(!map.contains_key("x-deprecated-aliases"), "command `{command_id}` schema still emits retired `x-deprecated-aliases`");
+                map.values().for_each(|v| assert_no_legacy_alias_keys(v, command_id));
             }
-            Value::Array(items) => items.iter().for_each(|v| assert_no_legacy_x_aliases(v, command_id)),
+            Value::Array(items) => items.iter().for_each(|v| assert_no_legacy_alias_keys(v, command_id)),
             _ => {}
         }
     }
 
-    let mut alias_commands = Vec::new();
     for spec in registry().specs() {
         let schema = (spec.input_schema)();
-        assert_no_legacy_x_aliases(&schema, spec.id);
-        if let Some(alias_map) = schema.get("x-deprecated-aliases") {
-            alias_commands.push((spec.id, alias_map.clone()));
-        }
+        assert_no_legacy_alias_keys(&schema, spec.id);
     }
-    assert_eq!(
-        alias_commands,
-        vec![("sheet.createData", json!({ "kind": ["archetype"] })), ("sheet.rename", json!({ "sheet_id": ["id"], "title": ["new_title"] }))],
-        "only the R16.5 CLI deprecation-window aliases may emit x-deprecated-aliases"
-    );
 
-    // Retired aliases outside the remaining retained entries must now fail with BadInput.
+    // All retired wire aliases (including previously Stage-4-retained sheet.createData/sheet.rename)
+    // must fail with BadInput.
     let mut session = Session::new();
     ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "d1", "kind": "xy", "rows": 3, "cols": 1 }));
     ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "mv1", "kind": "multiple_variables", "rows": 2, "cols": 1 }));
     assert_bad_inputs(
         &mut session,
         &[
+            ("sheet.createData", json!({ "sheet_id": "d2", "archetype": "xy", "rows": 3, "cols": 1 })),
+            ("sheet.rename", json!({ "id": "d1", "new_title": "Retired Rename" })),
             ("table.setCells", json!({ "sheet_id": "d1", "cells": [{ "row": 0, "col": 0, "value": 1.0 }] })),
             ("table.convertArchetype", json!({ "sheet_id": "d1", "target_kind": "column", "previewOnly": true })),
             ("graph.create", json!({ "source_sheet_id": "d1" })),
@@ -62,7 +57,7 @@ fn only_stage4_retained_aliases_remain_in_registry_schemas() {
 }
 
 #[test]
-fn canonical_calls_emit_zero_warnings_and_retained_aliases_warn_only_live_callers() {
+fn canonical_calls_emit_zero_warnings_and_retired_aliases_fail_all_callers() {
     let mut session = Session::new();
     let cancel = AtomicBool::new(false);
 
@@ -76,23 +71,12 @@ fn canonical_calls_emit_zero_warnings_and_retained_aliases_warn_only_live_caller
         .expect("canonical createData");
     assert!(clean.warnings.is_empty(), "expected zero warnings: {:?}", clean.warnings);
 
-    for (idx, caller) in [Caller::Ui, Caller::Cli, Caller::Mcp, Caller::Control].iter().copied().enumerate() {
-        let out = session
+    for (idx, caller) in [Caller::Ui, Caller::Cli, Caller::Mcp, Caller::Control, Caller::Replay].iter().copied().enumerate() {
+        let err = session
             .execute_with_caller("sheet.rename", json!({ "id": "d1", "new_title": format!("Renamed {idx}") }), caller, &cancel)
-            .expect("retained alias");
-        assert!(out.mutated && out.warnings.len() == 2);
-        assert!(out.warnings.iter().any(|w| w.contains("`id`") && w.contains("`sheet_id`") && w.contains("sheet.rename")));
-        assert!(out.warnings.iter().any(|w| w.contains("`new_title`") && w.contains("`title`") && w.contains("sheet.rename")));
+            .expect_err("retired alias must be rejected");
+        assert_eq!(err.code, ErrorCode::BadInput, "caller={caller:?} got {err}");
     }
-
-    let replay_out =
-        session.execute_with_caller("sheet.rename", json!({ "id": "d1", "new_title": "Replayed" }), Caller::Replay, &cancel).expect("replay");
-    assert!(replay_out.warnings.is_empty(), "Replay caller must suppress deprecation warnings: {:?}", replay_out.warnings);
-
-    // AUD-02-25: conflicting canonical + deprecated alias rejected at `/new_title`; equal values accepted with warning.
-    assert_bad_pointer(&mut session, "sheet.rename", json!({ "sheet_id": "d1", "title": "Canonical", "new_title": "Conflicting" }), "/new_title");
-    let eq_ok = ok_cmd(&mut session, "sheet.rename", json!({ "sheet_id": "d1", "title": "Same Title", "new_title": "Same Title" }));
-    assert!(ds(&session, "d1").title == "Same Title" && !eq_ok.warnings.is_empty());
 
     // AUD-02-26: error messages never advertise retired aliases.
     ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "mv-1", "kind": "multiple_variables", "cols": 2, "rows": 2 }));
@@ -138,12 +122,12 @@ fn ops_journal_v1_migrates_to_v2_crc_first_replays_cleanly_and_new_appends_write
     assert_eq!(session.document().data_sheets[0].title, "Migrated XY");
     assert_eq!(session.document().graph_sheets.len(), 1);
 
-    // Live append with Stage-4 alias warns AND persists v2 canonical.
+    // Live append with canonical params emits zero warnings AND persists v2 canonical.
     let cancel = AtomicBool::new(false);
     let live_out = session
-        .execute_with_caller_and_record(&mut journal, "sheet.rename", json!({ "id": "xy1", "new_title": "Updated XY" }), Caller::Cli, &cancel)
+        .execute_with_caller_and_record(&mut journal, "sheet.rename", json!({ "sheet_id": "xy1", "title": "Updated XY" }), Caller::Cli, &cancel)
         .expect("live record");
-    assert_eq!(live_out.warnings.len(), 2);
+    assert!(live_out.warnings.is_empty());
 
     let journal_text = std::str::from_utf8(journal.backend().journal_bytes()).unwrap();
     let tail_rec = JournalOpRecord::from_json_str(journal_text.lines().last().unwrap()).unwrap();

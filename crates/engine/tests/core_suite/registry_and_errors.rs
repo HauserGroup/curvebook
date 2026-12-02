@@ -103,7 +103,7 @@ fn bad_params_emit_structured_bad_input_with_rfc6901_pointer() {
         &[
             (
                 "sheet.createData",
-                json!({ "sheet_id": "d1", "title": "Dose", "archetype": "column", "cols": 2, "rows": 3, "auto_info": true, "info_sheet_id": "i1", "auto_graph": true, "graph_sheet_id": "g1" }),
+                json!({ "sheet_id": "d1", "title": "Dose", "kind": "column", "cols": 2, "rows": 3, "auto_info": true, "info_sheet_id": "i1", "auto_graph": true, "graph_sheet_id": "g1" }),
             ),
             ("table.setCells", json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 10.0 }, { "row": 1, "col": 0, "value": 20.0 }] })),
             ("layout.create", json!({ "sheet_id": "l1", "title": "Layout" })),
@@ -113,7 +113,7 @@ fn bad_params_emit_structured_bad_input_with_rfc6901_pointer() {
 
     for (cmd_id, params, ptr) in [
         ("sheet.createData", json!({ "title": 123 }), "/title"),
-        ("sheet.rename", json!({ "new_title": "Renamed" }), "/sheet_id"),
+        ("sheet.rename", json!({ "title": "Renamed" }), "/sheet_id"),
         ("info.setNote", json!({ "sheet_id": "d1" }), "/text"),
         ("info.setConstant", json!({ "sheet_id": "d1", "value": 1 }), "/name"),
         ("table.setCells", json!({ "sheet_id": "d1", "edits": [{ "row": "bad", "col": 0, "value": 1.0 }] }), "/edits/0/row"),
@@ -416,7 +416,7 @@ fn deterministic_replay_parity_between_live_wal_and_batch_v1() {
         "schema": "curvebook.batch.v1",
         "commands": [
             { "cmd": "project.new", "params": { "title": "Replay Parity Study" } },
-            { "cmd": "sheet.createData", "params": { "sheet_id": "d1", "title": "Dose", "archetype": "column", "cols": 2, "rows": 3, "auto_info": true, "info_sheet_id": "i1" } },
+            { "cmd": "sheet.createData", "params": { "sheet_id": "d1", "title": "Dose", "kind": "column", "cols": 2, "rows": 3, "auto_info": true, "info_sheet_id": "i1" } },
             { "cmd": "info.setConstant", "params": { "sheet_id": "d1", "name": "Unit", "value": "uM" } },
             { "cmd": "table.setCells", "params": { "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 10.0 }, { "row": 1, "col": 0, "value": 20.0 }, { "row": 2, "col": 0, "value": 30.0 }, { "row": 0, "col": 1, "value": 25.0 }, { "row": 1, "col": 1, "value": 35.0 }, { "row": 2, "col": 1, "value": 45.0 }] } },
             { "cmd": "table.setGroupTitles", "params": { "sheet_id": "d1", "titles": ["Control", "Treated"] } },
@@ -552,14 +552,11 @@ fn registry_schemars_contracts_nullable_open_maps_and_deprecated_aliases() {
         assert_eq!(schema.get("additionalProperties"), Some(&Value::Bool(false)), "`{cmd_id}` must keep `additionalProperties: false`");
     }
 
-    // 4. Deprecated alias metadata must remain attached via `x-deprecated-aliases`.
-    for (cmd_id, canonical_key) in [("sheet.createData", "kind"), ("sheet.rename", "sheet_id")] {
-        let schema = (reg.get(cmd_id).expect("registered command").input_schema)();
-        let aliases = schema
-            .pointer(&format!("/x-deprecated-aliases/{canonical_key}"))
-            .and_then(Value::as_array)
-            .unwrap_or_else(|| panic!("missing `x-deprecated-aliases/{canonical_key}` on `{cmd_id}`"));
-        assert!(!aliases.is_empty(), "`{cmd_id}` must retain deprecated aliases for `{canonical_key}`");
+    // 4. No command schema may emit retired `x-aliases` or `x-deprecated-aliases`.
+    for spec in reg.specs() {
+        let schema = (spec.input_schema)();
+        assert!(schema.get("x-aliases").is_none(), "`{}` must not emit `x-aliases`", spec.id);
+        assert!(schema.get("x-deprecated-aliases").is_none(), "`{}` must not emit `x-deprecated-aliases`", spec.id);
     }
 }
 

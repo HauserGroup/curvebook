@@ -41,7 +41,7 @@ fn populate_xy_dose_response(session: &mut Session, sheet_id: &str, log_x: bool,
     exec_ok(
         session,
         "sheet.createData",
-        json!({ "sheet_id": sheet_id, "title": "Agonist Dose Response", "archetype": "xy", "rows": rows, "cols": 1, "replicates": 2, "x_title": if log_x { "Log10 [Agonist]" } else { "Agonist [M]" }, "auto_info": true, "auto_graph": false }),
+        json!({ "sheet_id": sheet_id, "title": "Agonist Dose Response", "kind": "xy", "rows": rows, "cols": 1, "replicates": 2, "x_title": if log_x { "Log10 [Agonist]" } else { "Agonist [M]" }, "auto_info": true, "auto_graph": false }),
     );
     let log_doses = [-9.0, -8.0, -7.0, -6.5, -6.0, -5.5, -5.0, -4.0];
     let x_cells: Vec<Value> =
@@ -270,7 +270,7 @@ fn alpha_workflows_1_to_3_xy_transform_4pl_interpolation_exports_and_roundtrip()
         &[
             (
                 "sheet.createData",
-                json!({ "sheet_id": "std-curve", "title": "Linear Standard Curve", "archetype": "xy", "rows": 5, "cols": 1, "replicates": 1 }),
+                json!({ "sheet_id": "std-curve", "title": "Linear Standard Curve", "kind": "xy", "rows": 5, "cols": 1, "replicates": 1 }),
             ),
             (
                 "table.setXCells",
@@ -339,7 +339,7 @@ fn alpha_workflows_4_and_5_column_grouped_descriptive_t_anova_tukey_and_exports(
             ("project.new", json!({ "title": "Alpha Workflows 4-5" })),
             (
                 "sheet.createData",
-                json!({ "sheet_id": "col-3g", "title": "Biomarker Cohorts", "archetype": "column", "rows": 5, "cols": 3, "auto_graph": false }),
+                json!({ "sheet_id": "col-3g", "title": "Biomarker Cohorts", "kind": "column", "rows": 5, "cols": 3, "auto_graph": false }),
             ),
             ("table.setGroupTitles", json!({ "sheet_id": "col-3g", "titles": ["Vehicle", "LowDose", "HighDose"] })),
             (
@@ -351,19 +351,19 @@ fn alpha_workflows_4_and_5_column_grouped_descriptive_t_anova_tukey_and_exports(
             ("graph.create", json!({ "sheet_id": "g-col", "data_sheet_id": "col-3g", "kind": "column", "title": "Cohorts" })),
             (
                 "sheet.createData",
-                json!({ "sheet_id": "col-unpaired", "title": "Two Group Screen", "archetype": "column", "rows": 5, "cols": 2, "auto_graph": false }),
+                json!({ "sheet_id": "col-unpaired", "title": "Two Group Screen", "kind": "column", "rows": 5, "cols": 2, "auto_graph": false }),
             ),
             ("table.paste", json!({ "sheet_id": "col-unpaired", "text": "4.1\t9.2\n4.5\t9.8\n3.9\t8.9\n4.3\t9.5\n4.2\t9.4" })),
             ("stats.run", json!({ "source_sheet_id": "col-unpaired", "sheet_id": "t-unpaired", "kind": "unpaired_t" })),
             (
                 "sheet.createData",
-                json!({ "sheet_id": "col-paired", "title": "Before After Assay", "archetype": "column", "design_hint": "paired", "rows": 5, "cols": 2, "auto_graph": false }),
+                json!({ "sheet_id": "col-paired", "title": "Before After Assay", "kind": "column", "design_hint": "paired", "rows": 5, "cols": 2, "auto_graph": false }),
             ),
             ("table.paste", json!({ "sheet_id": "col-paired", "text": "20.0\t27.5\n22.1\t29.4\n18.9\t26.0\n21.4\t28.9\n19.6\t27.1" })),
             ("stats.run", json!({ "source_sheet_id": "col-paired", "sheet_id": "t-paired", "kind": "paired_t" })),
             (
                 "sheet.createData",
-                json!({ "sheet_id": "grp-2w", "title": "Treatment x Genotype", "archetype": "grouped", "rows": 2, "cols": 2, "replicates": 3, "row_factor_title": "Treatment", "column_factor_title": "Genotype", "auto_graph": false }),
+                json!({ "sheet_id": "grp-2w", "title": "Treatment x Genotype", "kind": "grouped", "rows": 2, "cols": 2, "replicates": 3, "row_factor_title": "Treatment", "column_factor_title": "Genotype", "auto_graph": false }),
             ),
             ("table.setRowTitles", json!({ "sheet_id": "grp-2w", "titles": ["Control", "Drug"] })),
             ("table.setGroupTitles", json!({ "sheet_id": "grp-2w", "titles": ["WT", "KO"] })),
@@ -405,7 +405,7 @@ fn core_workflow_live_paste_link_reactive_transpose_and_4stage_csv_paste() {
             ("project.new", json!({ "title": "Core Link and 4-Stage CSV" })),
             (
                 "sheet.createData",
-                json!({ "sheet_id": "csv-target", "title": "4-Stage CSV", "archetype": "column", "rows": 4, "cols": 4, "auto_graph": false }),
+                json!({ "sheet_id": "csv-target", "title": "4-Stage CSV", "kind": "column", "rows": 4, "cols": 4, "auto_graph": false }),
             ),
             (
                 "table.paste",
@@ -420,13 +420,13 @@ fn core_workflow_live_paste_link_reactive_transpose_and_4stage_csv_paste() {
             ),
             (
                 "sheet.createData",
-                json!({ "sheet_id": "src-plate", "title": "Plate Raw", "archetype": "column", "rows": 3, "cols": 3, "auto_graph": false }),
+                json!({ "sheet_id": "src-plate", "title": "Plate Raw", "kind": "column", "rows": 3, "cols": 3, "auto_graph": false }),
             ),
             ("table.setGroupTitles", json!({ "sheet_id": "src-plate", "titles": ["Blank", "DoseA", "DoseB"] })),
             ("table.paste", json!({ "sheet_id": "src-plate", "text": "2.0\t12.0\t22.0\n2.0\t14.0\t24.0\n2.0\t16.0\t26.0" })),
             (
                 "sheet.createData",
-                json!({ "sheet_id": "dst-linked", "title": "Linked Transposed", "archetype": "column", "rows": 3, "cols": 3, "auto_info": true, "auto_graph": false }),
+                json!({ "sheet_id": "dst-linked", "title": "Linked Transposed", "kind": "column", "rows": 3, "cols": 3, "auto_info": true, "auto_graph": false }),
             ),
         ],
     );
@@ -461,7 +461,7 @@ fn core_workflow_kruskal_wallis_dunn_and_rm_reml_mixed_anova() {
             ("project.new", json!({ "title": "Nonparametric and REML Mixed ANOVA" })),
             (
                 "sheet.createData",
-                json!({ "sheet_id": "kw-data", "title": "Skewed Counts", "archetype": "column", "rows": 5, "cols": 3, "auto_graph": false }),
+                json!({ "sheet_id": "kw-data", "title": "Skewed Counts", "kind": "column", "rows": 5, "cols": 3, "auto_graph": false }),
             ),
             ("table.setGroupTitles", json!({ "sheet_id": "kw-data", "titles": ["Ctrl", "Mid", "High"] })),
             (
@@ -471,7 +471,7 @@ fn core_workflow_kruskal_wallis_dunn_and_rm_reml_mixed_anova() {
             ("stats.run", json!({ "source_sheet_id": "kw-data", "sheet_id": "kw-res", "kind": "kruskal_wallis", "multiplicity": "dunn" })),
             (
                 "sheet.createData",
-                json!({ "sheet_id": "rm-data", "title": "Longitudinal Cohort", "archetype": "grouped", "rows": 2, "cols": 3, "replicates": 4, "row_factor_title": "Arm", "column_factor_title": "Timepoint", "auto_graph": false }),
+                json!({ "sheet_id": "rm-data", "title": "Longitudinal Cohort", "kind": "grouped", "rows": 2, "cols": 3, "replicates": 4, "row_factor_title": "Arm", "column_factor_title": "Timepoint", "auto_graph": false }),
             ),
         ],
     );
@@ -550,7 +550,7 @@ fn core_workflow_rout_shared_global_4pl_aicc_extra_ss_f_and_ci_ribbons() {
             ("project.new", json!({ "title": "ROUT Global 4PL Comparison" })),
             (
                 "sheet.createData",
-                json!({ "sheet_id": "xy-2curves", "title": "Two Agonists Shared Asymptotes", "archetype": "xy", "rows": 9, "cols": 2, "replicates": 2, "auto_graph": false }),
+                json!({ "sheet_id": "xy-2curves", "title": "Two Agonists Shared Asymptotes", "kind": "xy", "rows": 9, "cols": 2, "replicates": 2, "auto_graph": false }),
             ),
             ("table.setGroupTitles", json!({ "sheet_id": "xy-2curves", "titles": ["Agonist A", "Agonist B"] })),
         ],
@@ -612,7 +612,7 @@ fn core_workflow_rout_shared_global_4pl_aicc_extra_ss_f_and_ci_ribbons() {
             ("table.setCells", json!({ "sheet_id": "xy-2curves", "edits": y_cells })),
             (
                 "sheet.createData",
-                json!({ "sheet_id": "rout-col", "title": "Outlier Screen", "archetype": "column", "rows": 8, "cols": 1, "auto_graph": false }),
+                json!({ "sheet_id": "rout-col", "title": "Outlier Screen", "kind": "column", "rows": 8, "cols": 1, "auto_graph": false }),
             ),
             ("table.paste", json!({ "sheet_id": "rout-col", "text": "10.1\n10.4\n9.9\n10.2\n10.0\n280.0\n10.3\n9.8" })),
             ("stats.run", json!({ "source_sheet_id": "rout-col", "sheet_id": "rout-res", "kind": "outliers", "q_percent": 1.0 })),
@@ -646,7 +646,7 @@ fn core_workflow_broken_axis_violin_before_after_and_stacked_brackets() {
             ("project.new", json!({ "title": "Broken Axes Violin Brackets" })),
             (
                 "sheet.createData",
-                json!({ "sheet_id": "xy-gap", "title": "Bimodal Range", "archetype": "xy", "rows": 6, "cols": 1, "replicates": 1, "auto_graph": false }),
+                json!({ "sheet_id": "xy-gap", "title": "Bimodal Range", "kind": "xy", "rows": 6, "cols": 1, "replicates": 1, "auto_graph": false }),
             ),
             ("table.paste", json!({ "sheet_id": "xy-gap", "text": "1\t5\n2\t9\n3\t14\n4\t220\n5\t360\n6\t480" })),
             ("graph.create", json!({ "sheet_id": "g-broken", "data_sheet_id": "xy-gap", "kind": "xy", "title": "Segmented Y Axis" })),
@@ -681,7 +681,7 @@ fn core_workflow_broken_axis_violin_before_after_and_stacked_brackets() {
         &[
             (
                 "sheet.createData",
-                json!({ "sheet_id": "col-violin", "title": "Violin Cohorts", "archetype": "column", "rows": 8, "cols": 3, "auto_graph": false }),
+                json!({ "sheet_id": "col-violin", "title": "Violin Cohorts", "kind": "column", "rows": 8, "cols": 3, "auto_graph": false }),
             ),
             ("table.setGroupTitles", json!({ "sheet_id": "col-violin", "titles": ["Ctrl", "Tx1", "Tx2"] })),
             (
@@ -716,7 +716,7 @@ fn core_workflow_broken_axis_violin_before_after_and_stacked_brackets() {
         &[
             (
                 "sheet.createData",
-                json!({ "sheet_id": "col-ba", "title": "Paired Response", "archetype": "column", "design_hint": "paired", "rows": 5, "cols": 2, "auto_graph": true, "graph_sheet_id": "g-ba" }),
+                json!({ "sheet_id": "col-ba", "title": "Paired Response", "kind": "column", "design_hint": "paired", "rows": 5, "cols": 2, "auto_graph": true, "graph_sheet_id": "g-ba" }),
             ),
             ("table.paste", json!({ "sheet_id": "col-ba", "text": "14\t22\n15\t24\n13\t21\n16\t25\n14.5\t23" })),
             ("stats.run", json!({ "source_sheet_id": "col-ba", "sheet_id": "ba-t", "kind": "paired_t" })),
@@ -806,12 +806,9 @@ fn beta_g9_freeze_unfreeze_and_clone_pipeline_for_new_assay_run() {
         &mut session,
         &[
             ("project.new", json!({ "title": "Freeze and ClonePipeline" })),
-            ("sheet.createData", json!({ "sheet_id": "up", "title": "Upstream", "archetype": "column", "rows": 4, "cols": 1, "auto_graph": false })),
+            ("sheet.createData", json!({ "sheet_id": "up", "title": "Upstream", "kind": "column", "rows": 4, "cols": 1, "auto_graph": false })),
             ("table.paste", json!({ "sheet_id": "up", "text": "10\n20\n30\n40" })),
-            (
-                "sheet.createData",
-                json!({ "sheet_id": "dn", "title": "Downstream", "archetype": "column", "rows": 4, "cols": 1, "auto_graph": false }),
-            ),
+            ("sheet.createData", json!({ "sheet_id": "dn", "title": "Downstream", "kind": "column", "rows": 4, "cols": 1, "auto_graph": false })),
             ("table.pasteLink", json!({ "source_sheet_id": "up", "target_sheet_id": "dn" })),
             ("stats.run", json!({ "source_sheet_id": "dn", "sheet_id": "dn-desc", "kind": "descriptive" })),
             ("sheet.freeze", json!({ "sheet_id": "dn" })),
@@ -840,7 +837,7 @@ fn beta_g9_freeze_unfreeze_and_clone_pipeline_for_new_assay_run() {
         &[
             (
                 "sheet.createData",
-                json!({ "sheet_id": "pipe-xy", "title": "Run 1", "archetype": "xy", "rows": 8, "cols": 1, "replicates": 1, "auto_info": true, "auto_graph": false }),
+                json!({ "sheet_id": "pipe-xy", "title": "Run 1", "kind": "xy", "rows": 8, "cols": 1, "replicates": 1, "auto_info": true, "auto_graph": false }),
             ),
             ("table.setXCells", json!({ "sheet_id": "pipe-xy", "edits": x_cells })),
             ("table.setCells", json!({ "sheet_id": "pipe-xy", "edits": y_cells })),
@@ -933,7 +930,7 @@ fn beta_g7_g8_multivariate_calculated_vars_cox_logistic_and_bubble_scatter() {
             ("project.new", json!({ "title": "Multivariate Cohort Study" })),
             (
                 "sheet.createData",
-                json!({ "sheet_id": "mv-cohort", "title": "Patient Biomarkers", "archetype": "multiple_variables", "rows": 16, "cols": 6, "variables": [{ "title": "Time", "role": "continuous" }, { "title": "Event", "role": "categorical" }, { "title": "ConcRaw", "role": "continuous" }, { "title": "Age", "role": "continuous" }, { "title": "Biomarker", "role": "continuous" }, { "title": "PatientId", "role": "label" }], "auto_graph": false }),
+                json!({ "sheet_id": "mv-cohort", "title": "Patient Biomarkers", "kind": "multiple_variables", "rows": 16, "cols": 6, "variables": [{ "title": "Time", "role": "continuous" }, { "title": "Event", "role": "categorical" }, { "title": "ConcRaw", "role": "continuous" }, { "title": "Age", "role": "continuous" }, { "title": "Biomarker", "role": "continuous" }, { "title": "PatientId", "role": "label" }], "auto_graph": false }),
             ),
             ("table.setCells", json!({ "sheet_id": "mv-cohort", "edits": cells })),
             ("table.setCalculatedVariable", json!({ "sheet_id": "mv-cohort", "title": "LogConc", "formula": "log10(ConcRaw)" })),
@@ -979,15 +976,12 @@ fn beta_g11_multipanel_layout_aligned_origins_badges_and_publication_exports() {
         &mut session,
         &[
             ("graph.create", json!({ "sheet_id": "g-a", "data_sheet_id": "lay-xy", "kind": "xy", "title": "Potency" })),
-            (
-                "sheet.createData",
-                json!({ "sheet_id": "lay-col", "title": "Groups", "archetype": "column", "rows": 4, "cols": 2, "auto_graph": false }),
-            ),
+            ("sheet.createData", json!({ "sheet_id": "lay-col", "title": "Groups", "kind": "column", "rows": 4, "cols": 2, "auto_graph": false })),
             ("table.paste", json!({ "sheet_id": "lay-col", "text": "10\t25\n12\t28\n11\t26\n9\t24" })),
             ("graph.create", json!({ "sheet_id": "g-b", "data_sheet_id": "lay-col", "kind": "column", "title": "Cohort Mean" })),
             (
                 "sheet.createData",
-                json!({ "sheet_id": "lay-ba", "title": "Matched", "archetype": "column", "design_hint": "paired", "rows": 4, "cols": 2, "auto_graph": false }),
+                json!({ "sheet_id": "lay-ba", "title": "Matched", "kind": "column", "design_hint": "paired", "rows": 4, "cols": 2, "auto_graph": false }),
             ),
             ("table.paste", json!({ "sheet_id": "lay-ba", "text": "5\t11\n6\t13\n7\t14\n5.5\t12" })),
             ("graph.create", json!({ "sheet_id": "g-c", "data_sheet_id": "lay-ba", "kind": "column", "title": "Paired Shift" })),

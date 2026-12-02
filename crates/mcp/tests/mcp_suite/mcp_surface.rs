@@ -889,10 +889,8 @@ fn mcp_consumed_command_schemas_preserve_nullable_open_maps_and_deprecated_alias
     assert_eq!(find_schema("analyze.run").get("additionalProperties"), Some(&json!(true)));
     assert_eq!(find_schema("graph.setSpec").get("additionalProperties"), Some(&json!(true)));
 
-    // `x-deprecated-aliases` survives MCP schema compaction.
+    // Retired `x-deprecated-aliases` / `x-aliases` are absent from MCP schemas.
     let create_data = find_schema("sheet.createData");
-    assert!(
-        create_data.pointer("/x-deprecated-aliases/kind").and_then(Value::as_array).is_some_and(|a| !a.is_empty()),
-        "sheet.createData must keep x-deprecated-aliases in MCP schema"
-    );
+    assert!(create_data.get("x-deprecated-aliases").is_none(), "sheet.createData must not emit x-deprecated-aliases in MCP schema");
+    assert!(create_data.get("x-aliases").is_none(), "sheet.createData must not emit x-aliases in MCP schema");
 }

@@ -226,8 +226,7 @@ macro_rules! define_engine_commands {
             }
 
             /// Decode a JSON wire parameter payload into a typed [`EngineCommand`] using the
-            /// command's registered JSON Schema (reporting RFC-6901 pointer errors and recording
-            /// any deprecated alias hits in the active `DeprecationScope`).
+            /// command's registered JSON Schema (reporting RFC-6901 pointer errors).
             ///
             /// # Errors
             /// Returns [`EngineError`] with [`ErrorCode::NotFound`] if `command_id` is unknown, or
@@ -567,7 +566,6 @@ define_engine_commands!(
             summary: "Create a typed data table sheet and optional paired info/graph sheets.",
             beginner: "Creates one of the eight scientific table archetypes (XY, Column, Grouped, Contingency, Survival, Parts of Whole, Multiple Variables, or Nested).",
             effects: Effects::MUTATES_DOCUMENT,
-            input_schema: sheet::create_data_schema,
             enabled: helpers::always_enabled,
         },
         SheetRename => {
@@ -580,7 +578,6 @@ define_engine_commands!(
             summary: "Rename any sheet in Data, Info, Results, Graphs, or Layouts.",
             beginner: "Updates the display title of a sheet (refusing frozen DataSheets) and refreshes dependent labels.",
             effects: Effects::MUTATES_DOCUMENT.with(Effects::IDEMPOTENT),
-            input_schema: sheet::rename_sheet_schema,
             enabled: helpers::always_enabled,
         },
         SheetDelete => {

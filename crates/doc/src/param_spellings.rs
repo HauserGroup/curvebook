@@ -1,10 +1,12 @@
-//! Canonical command parameter spellings and retired-alias resolution rules.
+//! Canonical command parameter spellings and retired-alias migration rules.
 //!
-//! This module is the L1 source of truth shared across persisted format migration
-//! (`curvebook-format`) and command execution (`curvebook-engine`).
+//! This module is the L1 source of truth for persisted format migration (`curvebook-format`:
+//! `ops.journal` v1 -> v2 and `curvebook.batch.v1` normalization). Live wire-side alias decoding
+//! (CLI, MCP, `--control`) carried R16.5 deprecation warnings through `v0.1.0-beta.1` (shipped
+//! 2026-11-30) and was retired in R16.32.
 //!
 //! Each spelling table stores the single canonical `snake_case` key at index `0` followed by any
-//! retired spellings still accepted during the R16.5 one-release deprecation window.
+//! retired spellings still normalized when reading persisted v1 journals and batch manifests.
 
 /// Math-transform preset applied to Y.
 pub const TRANSFORM_Y: &[&str] = &["y_transform", "preset", "operation"];
@@ -672,276 +674,711 @@ fn analysis_nested_alias(path: &[&str], kind: Option<&str>, key: &str) -> Option
     }
 }
 
-fn project_command_alias(command_id: &str, key: &str) -> Option<&'static str> {
-    match command_id {
-        "file.new" | "project.new" => lookup_pairs(&[("name", "title")], key),
-        "project.open" => lookup_pairs(
-            &[
-                ("file_path", "path"),
-                ("filePath", "path"),
-                ("bytesBase64", "bytes_base64"),
-                ("archive_base64", "bytes_base64"),
-                ("unpacked_dir", "unpacked"),
-                ("unpackedDir", "unpacked"),
-            ],
-            key,
-        ),
-        "project.save" => lookup_pairs(
-            &[
-                ("file_path", "path"),
-                ("filePath", "path"),
-                ("returnBytes", "return_bytes"),
-                ("include_bytes", "return_bytes"),
-                ("includeBytes", "return_bytes"),
-                ("unpacked_dir", "unpacked"),
-                ("unpackedDir", "unpacked"),
-            ],
-            key,
-        ),
-        "project.saveTemplate" => lookup_pairs(
-            &[
-                ("file_path", "path"),
-                ("filePath", "path"),
-                ("returnBytes", "return_bytes"),
-                ("include_bytes", "return_bytes"),
-                ("includeBytes", "return_bytes"),
-            ],
-            key,
-        ),
-        "project.instantiateTemplate" => lookup_pairs(
-            &[
-                ("file_path", "path"),
-                ("filePath", "path"),
-                ("template_path", "path"),
-                ("templatePath", "path"),
-                ("bytesBase64", "bytes_base64"),
-                ("archive_base64", "bytes_base64"),
-                ("project_title", "title"),
-                ("projectTitle", "title"),
-            ],
-            key,
-        ),
-        "project.inspect" => lookup_pairs(SHEET_ID_BOTH, key),
-        "project.recalculate" => lookup_pairs(&[("includeExternalLinks", "include_external_links")], key),
-        "project.createCheckpoint" => lookup_pairs(
-            &[
-                ("label", "name"),
-                ("title", "name"),
-                ("checkpoint_id", "id"),
-                ("checkpointId", "id"),
-                ("description", "note"),
-                ("timestampUtc", "timestamp_utc"),
-                ("created_utc", "timestamp_utc"),
-                ("createdUtc", "timestamp_utc"),
-            ],
-            key,
-        ),
-        "project.restoreCheckpoint" | "project.deleteCheckpoint" => lookup_pairs(
-            &[("checkpoint_id", "id"), ("checkpointId", "id"), ("checkpoint_name", "name"), ("checkpointName", "name"), ("title", "name")],
-            key,
-        ),
-        _ => None,
-    }
+struct CommandAliasEntry {
+    commands: &'static [&'static str],
+    pairs: &'static [AliasPair],
+    extra_pairs: &'static [AliasPair],
 }
 
-fn info_or_export_or_layout_alias(command_id: &str, key: &str) -> Option<&'static str> {
-    match command_id {
-        "info.setNote" => lookup_pairs(
-            &[
-                ("sheetId", "sheet_id"),
-                ("id", "sheet_id"),
-                ("note", "text"),
-                ("notes", "text"),
-                ("notes_markdown", "text"),
-                ("notesMarkdown", "text"),
-                ("markdown", "text"),
-            ],
-            key,
-        ),
-        "info.setConstant" => lookup_pairs(&[("sheetId", "sheet_id"), ("id", "sheet_id"), ("key", "name")], key),
-        "info.removeConstant" => {
-            lookup_pairs(&[("sheetId", "sheet_id"), ("id", "sheet_id"), ("key", "name"), ("constant", "name"), ("ifExists", "if_exists")], key)
-        }
-        "export.pdf" | "graph.exportPdf" => lookup_pairs(&[("id", "sheet_id"), ("vector_text", "outline_text")], key),
-        "export.svg" | "graph.exportSvg" | "export.png" | "graph.exportPng" | "export.tiff" | "graph.exportEmf" | "layout.exportEmf"
-        | "layout.create" | "layout.setSpec" => lookup_pairs(SHEET_ID_BASIC, key),
-        "layout.addPanel" => lookup_pairs(
-            &[
-                ("id", "sheet_id"),
-                ("type", "kind"),
-                ("graph_sheet", "graph_sheet_id"),
-                ("source_sheet", "source_sheet_id"),
-                ("text", "markdown"),
-                ("badge", "badge_override"),
-            ],
-            key,
-        ),
-        "layout.alignOrigins" => lookup_pairs(&[("id", "sheet_id"), ("align_plot_origins", "align")], key),
-        "layout.applyCanvasPreset" | "graph.applyCanvasPreset" => lookup_pairs(&[("id", "sheet_id"), ("mode", "resize_mode")], key),
-        _ => None,
-    }
+const fn cmd_aliases(commands: &'static [&'static str], pairs: &'static [AliasPair]) -> CommandAliasEntry {
+    CommandAliasEntry { commands, pairs, extra_pairs: &[] }
 }
 
-fn sheet_command_alias(command_id: &str, key: &str) -> Option<&'static str> {
-    match command_id {
-        "sheet.createData" => lookup_pairs(
-            &[
-                ("sheetId", "sheet_id"),
-                ("id", "sheet_id"),
-                ("name", "title"),
-                ("titles", "variables"),
-                ("variable_titles", "variables"),
-                ("variableTitles", "variables"),
-                ("archetype", "kind"),
-                ("table_kind", "kind"),
-                ("tableKind", "kind"),
-                ("type", "kind"),
-                ("row_count", "rows"),
-                ("rowCount", "rows"),
-                ("slices", "rows"),
-                ("columns", "cols"),
-                ("data_sets", "cols"),
-                ("dataSets", "cols"),
-                ("column_count", "cols"),
-                ("columnCount", "cols"),
-                ("groups", "cols"),
-                ("cohorts", "cols"),
-                ("replicate_k", "replicates"),
-                ("k", "replicates"),
-                ("subcolumns", "replicates"),
-                ("biological_units", "replicates"),
-                ("biologicalUnits", "replicates"),
-                ("subcolumnMode", "subcolumn_mode"),
-                ("xMode", "x_mode"),
-                ("xTitle", "x_title"),
-                ("designHint", "design_hint"),
-                ("rowFactorTitle", "row_factor_title"),
-                ("columnFactorTitle", "column_factor_title"),
-                ("timeTitle", "time_title"),
-                ("eventCode", "event_code"),
-                ("censoredCode", "censored_code"),
-                ("autoFamily", "auto_family"),
-                ("autoInfo", "auto_info"),
-                ("autoGraph", "auto_graph"),
-                ("infoSheetId", "info_sheet_id"),
-                ("graphSheetId", "graph_sheet_id"),
-            ],
-            key,
-        ),
-        "sheet.rename" => {
-            lookup_pairs(&[("sheetId", "sheet_id"), ("id", "sheet_id"), ("new_title", "title"), ("newTitle", "title"), ("name", "title")], key)
-        }
-        "sheet.delete" | "sheet.freeze" | "sheet.unfreeze" => lookup_pairs(SHEET_ID_BOTH, key),
-        "sheet.duplicate" => lookup_pairs(
-            &[
-                ("sheetId", "sheet_id"),
-                ("id", "sheet_id"),
-                ("newSheetId", "new_sheet_id"),
-                ("target_sheet_id", "new_sheet_id"),
-                ("targetSheetId", "new_sheet_id"),
-                ("new_id", "new_sheet_id"),
-                ("new_title", "title"),
-                ("newTitle", "title"),
-            ],
-            key,
-        ),
-        "sheet.duplicateFamily" => lookup_pairs(
-            &[
-                ("sheetId", "sheet_id"),
-                ("id", "sheet_id"),
-                ("clearData", "clear_data"),
-                ("newSheetId", "new_sheet_id"),
-                ("target_sheet_id", "new_sheet_id"),
-                ("targetSheetId", "new_sheet_id"),
-                ("new_title", "title"),
-                ("newTitle", "title"),
-            ],
-            key,
-        ),
-        "sheet.clonePipeline" => lookup_pairs(
-            &[
-                ("sheetId", "sheet_id"),
-                ("id", "sheet_id"),
-                ("newSheetId", "new_sheet_id"),
-                ("target_sheet_id", "new_sheet_id"),
-                ("targetSheetId", "new_sheet_id"),
-                ("new_title", "title"),
-                ("newTitle", "title"),
-                ("clearData", "clear_data"),
-                ("keepXValues", "keep_x_values"),
-                ("clearYValues", "clear_y_values"),
-                ("clearColumnTitles", "clear_column_titles"),
-                ("clearRowTitles", "clear_row_titles"),
-                ("overrideReplicates", "override_replicates"),
-                ("replicates", "override_replicates"),
-                ("cloneAnalyses", "clone_analyses"),
-                ("cloneGraphs", "clone_graphs"),
-                ("cloneLayouts", "clone_layouts"),
-                ("clearResults", "clear_results"),
-            ],
-            key,
-        ),
-        "sheet.reorder" => lookup_pairs(
-            &[("fromIndex", "from_index"), ("toIndex", "to_index"), ("sheetId", "sheet_id"), ("id", "sheet_id"), ("position", "index")],
-            key,
-        ),
-        "sheet.select" => lookup_pairs(&[("sheetId", "sheet_id"), ("id", "sheet_id"), ("pane", "mode")], key),
-        "sheet.extractResultTab" => lookup_pairs(
-            &[
-                ("source_sheet_id", "result_sheet_id"),
-                ("source_sheet", "result_sheet_id"),
-                ("result_id", "result_sheet_id"),
-                ("id", "sheet_id"),
-                ("target_sheet_id", "sheet_id"),
-                ("kind", "archetype"),
-            ],
-            key,
-        ),
-        _ => None,
-    }
+const fn cmd_aliases_with_extra(
+    commands: &'static [&'static str],
+    pairs: &'static [AliasPair],
+    extra_pairs: &'static [AliasPair],
+) -> CommandAliasEntry {
+    CommandAliasEntry { commands, pairs, extra_pairs }
 }
 
-fn graph_command_alias(command_id: &str, path: &[&str], kind: Option<&str>, key: &str) -> Option<&'static str> {
-    if !path.is_empty() {
-        return match command_id {
-            "graph.setSeries" => match path {
-                ["series"] | ["all_series"] => lookup_pairs(SERIES_PATCH_ALIASES, key),
-                ["marker"] | ["series", "marker"] | ["all_series", "marker"] => lookup_tables(&[MARKER_FILL_COLOR], key),
-                ["connecting_line"] | ["series", "connecting_line"] | ["all_series", "connecting_line"] => {
-                    lookup_tables(&[LINE_DASH_STYLE, LINE_STROKE_WIDTH], key)
-                }
-                _ => None,
-            },
-            "graph.formatSelectedPoints" => match path {
-                ["points"] => lookup_tables(&[POINT_SUBCOLUMN], key),
-                ["overrides"] => lookup_pairs(FORMAT_POINT_OVERRIDE_ALIASES, key),
-                _ => None,
-            },
+const TOP_LEVEL_COMMAND_ALIASES: &[CommandAliasEntry] = &[
+    cmd_aliases(
+        &[
+            "export.svg",
+            "graph.exportSvg",
+            "export.png",
+            "graph.exportPng",
+            "export.tiff",
+            "graph.exportEmf",
+            "layout.exportEmf",
+            "layout.create",
+            "layout.setSpec",
+            "graph.initialize",
+            "graph.setKind",
+            "graph.setSpec",
+            "graph.preflightCheck",
+            "analysis.exportJson",
+            "analysis.exportCsv",
+        ],
+        SHEET_ID_BASIC,
+    ),
+    cmd_aliases(&["project.inspect", "sheet.delete", "sheet.freeze", "sheet.unfreeze", "table.exclusionAuditReport"], SHEET_ID_BOTH),
+    cmd_aliases(&["file.new", "project.new"], &[("name", "title")]),
+    cmd_aliases(
+        &["project.open"],
+        &[
+            ("file_path", "path"),
+            ("filePath", "path"),
+            ("bytesBase64", "bytes_base64"),
+            ("archive_base64", "bytes_base64"),
+            ("unpacked_dir", "unpacked"),
+            ("unpackedDir", "unpacked"),
+        ],
+    ),
+    cmd_aliases(
+        &["project.save"],
+        &[
+            ("file_path", "path"),
+            ("filePath", "path"),
+            ("returnBytes", "return_bytes"),
+            ("include_bytes", "return_bytes"),
+            ("includeBytes", "return_bytes"),
+            ("unpacked_dir", "unpacked"),
+            ("unpackedDir", "unpacked"),
+        ],
+    ),
+    cmd_aliases(
+        &["project.saveTemplate"],
+        &[
+            ("file_path", "path"),
+            ("filePath", "path"),
+            ("returnBytes", "return_bytes"),
+            ("include_bytes", "return_bytes"),
+            ("includeBytes", "return_bytes"),
+        ],
+    ),
+    cmd_aliases(
+        &["project.instantiateTemplate"],
+        &[
+            ("file_path", "path"),
+            ("filePath", "path"),
+            ("template_path", "path"),
+            ("templatePath", "path"),
+            ("bytesBase64", "bytes_base64"),
+            ("archive_base64", "bytes_base64"),
+            ("project_title", "title"),
+            ("projectTitle", "title"),
+        ],
+    ),
+    cmd_aliases(&["project.recalculate"], &[("includeExternalLinks", "include_external_links")]),
+    cmd_aliases(
+        &["project.createCheckpoint"],
+        &[
+            ("label", "name"),
+            ("title", "name"),
+            ("checkpoint_id", "id"),
+            ("checkpointId", "id"),
+            ("description", "note"),
+            ("timestampUtc", "timestamp_utc"),
+            ("created_utc", "timestamp_utc"),
+            ("createdUtc", "timestamp_utc"),
+        ],
+    ),
+    cmd_aliases(
+        &["project.restoreCheckpoint", "project.deleteCheckpoint"],
+        &[("checkpoint_id", "id"), ("checkpointId", "id"), ("checkpoint_name", "name"), ("checkpointName", "name"), ("title", "name")],
+    ),
+    cmd_aliases(
+        &["info.setNote"],
+        &[
+            ("sheetId", "sheet_id"),
+            ("id", "sheet_id"),
+            ("note", "text"),
+            ("notes", "text"),
+            ("notes_markdown", "text"),
+            ("notesMarkdown", "text"),
+            ("markdown", "text"),
+        ],
+    ),
+    cmd_aliases(&["info.setConstant"], &[("sheetId", "sheet_id"), ("id", "sheet_id"), ("key", "name")]),
+    cmd_aliases(
+        &["info.removeConstant"],
+        &[("sheetId", "sheet_id"), ("id", "sheet_id"), ("key", "name"), ("constant", "name"), ("ifExists", "if_exists")],
+    ),
+    cmd_aliases(&["export.pdf", "graph.exportPdf"], &[("id", "sheet_id"), ("vector_text", "outline_text")]),
+    cmd_aliases(
+        &["layout.addPanel"],
+        &[
+            ("id", "sheet_id"),
+            ("type", "kind"),
+            ("graph_sheet", "graph_sheet_id"),
+            ("source_sheet", "source_sheet_id"),
+            ("text", "markdown"),
+            ("badge", "badge_override"),
+        ],
+    ),
+    cmd_aliases(&["layout.alignOrigins"], &[("id", "sheet_id"), ("align_plot_origins", "align")]),
+    cmd_aliases(&["layout.applyCanvasPreset", "graph.applyCanvasPreset"], &[("id", "sheet_id"), ("mode", "resize_mode")]),
+    cmd_aliases(
+        &["sheet.createData"],
+        &[
+            ("sheetId", "sheet_id"),
+            ("id", "sheet_id"),
+            ("name", "title"),
+            ("titles", "variables"),
+            ("variable_titles", "variables"),
+            ("variableTitles", "variables"),
+            ("archetype", "kind"),
+            ("table_kind", "kind"),
+            ("tableKind", "kind"),
+            ("type", "kind"),
+            ("row_count", "rows"),
+            ("rowCount", "rows"),
+            ("slices", "rows"),
+            ("columns", "cols"),
+            ("data_sets", "cols"),
+            ("dataSets", "cols"),
+            ("column_count", "cols"),
+            ("columnCount", "cols"),
+            ("groups", "cols"),
+            ("cohorts", "cols"),
+            ("replicate_k", "replicates"),
+            ("k", "replicates"),
+            ("subcolumns", "replicates"),
+            ("biological_units", "replicates"),
+            ("biologicalUnits", "replicates"),
+            ("subcolumnMode", "subcolumn_mode"),
+            ("xMode", "x_mode"),
+            ("xTitle", "x_title"),
+            ("designHint", "design_hint"),
+            ("rowFactorTitle", "row_factor_title"),
+            ("columnFactorTitle", "column_factor_title"),
+            ("timeTitle", "time_title"),
+            ("eventCode", "event_code"),
+            ("censoredCode", "censored_code"),
+            ("autoFamily", "auto_family"),
+            ("autoInfo", "auto_info"),
+            ("autoGraph", "auto_graph"),
+            ("infoSheetId", "info_sheet_id"),
+            ("graphSheetId", "graph_sheet_id"),
+        ],
+    ),
+    cmd_aliases(&["sheet.rename"], &[("sheetId", "sheet_id"), ("id", "sheet_id"), ("new_title", "title"), ("newTitle", "title"), ("name", "title")]),
+    cmd_aliases(
+        &["sheet.duplicate"],
+        &[
+            ("sheetId", "sheet_id"),
+            ("id", "sheet_id"),
+            ("newSheetId", "new_sheet_id"),
+            ("target_sheet_id", "new_sheet_id"),
+            ("targetSheetId", "new_sheet_id"),
+            ("new_id", "new_sheet_id"),
+            ("new_title", "title"),
+            ("newTitle", "title"),
+        ],
+    ),
+    cmd_aliases(
+        &["sheet.duplicateFamily"],
+        &[
+            ("sheetId", "sheet_id"),
+            ("id", "sheet_id"),
+            ("clearData", "clear_data"),
+            ("newSheetId", "new_sheet_id"),
+            ("target_sheet_id", "new_sheet_id"),
+            ("targetSheetId", "new_sheet_id"),
+            ("new_title", "title"),
+            ("newTitle", "title"),
+        ],
+    ),
+    cmd_aliases(
+        &["sheet.clonePipeline"],
+        &[
+            ("sheetId", "sheet_id"),
+            ("id", "sheet_id"),
+            ("newSheetId", "new_sheet_id"),
+            ("target_sheet_id", "new_sheet_id"),
+            ("targetSheetId", "new_sheet_id"),
+            ("new_title", "title"),
+            ("newTitle", "title"),
+            ("clearData", "clear_data"),
+            ("keepXValues", "keep_x_values"),
+            ("clearYValues", "clear_y_values"),
+            ("clearColumnTitles", "clear_column_titles"),
+            ("clearRowTitles", "clear_row_titles"),
+            ("overrideReplicates", "override_replicates"),
+            ("replicates", "override_replicates"),
+            ("cloneAnalyses", "clone_analyses"),
+            ("cloneGraphs", "clone_graphs"),
+            ("cloneLayouts", "clone_layouts"),
+            ("clearResults", "clear_results"),
+        ],
+    ),
+    cmd_aliases(
+        &["sheet.reorder"],
+        &[("fromIndex", "from_index"), ("toIndex", "to_index"), ("sheetId", "sheet_id"), ("id", "sheet_id"), ("position", "index")],
+    ),
+    cmd_aliases(&["sheet.select"], &[("sheetId", "sheet_id"), ("id", "sheet_id"), ("pane", "mode")]),
+    cmd_aliases(
+        &["sheet.extractResultTab"],
+        &[
+            ("source_sheet_id", "result_sheet_id"),
+            ("source_sheet", "result_sheet_id"),
+            ("result_id", "result_sheet_id"),
+            ("id", "sheet_id"),
+            ("target_sheet_id", "sheet_id"),
+            ("kind", "archetype"),
+        ],
+    ),
+    cmd_aliases(&["graph.create"], &[("source_sheet_id", "data_sheet_id"), ("source_sheet", "data_sheet_id"), ("id", "sheet_id")]),
+    cmd_aliases(&["graph.setAxes"], &[("id", "sheet_id"), ("which", "axis")]),
+    cmd_aliases(
+        &["graph.setAdditionalTicks"],
+        &[("id", "sheet_id"), ("graph_sheet_id", "sheet_id"), ("which", "axis"), ("additional_ticks", "ticks")],
+    ),
+    cmd_aliases_with_extra(&["graph.setSeries"], &[("id", "sheet_id"), ("allSeries", "all_series")], SERIES_PATCH_ALIASES),
+    cmd_aliases(&["graph.setRegressionOverlay", "graph.addComparisonBrackets"], &[("id", "sheet_id"), ("result_sheet", "result_sheet_id")]),
+    cmd_aliases(
+        &["graph.applyStyleFrom"],
+        &[("target_sheet_id", "sheet_id"), ("id", "sheet_id"), ("from_sheet_id", "donor_sheet_id"), ("source_graph_id", "donor_sheet_id")],
+    ),
+    cmd_aliases(
+        &["graph.formatSelectedPoints"],
+        &[("id", "sheet_id"), ("graph_sheet_id", "sheet_id"), ("shape", "symbol"), ("stroke_width_pt", "border_width_pt")],
+    ),
+    cmd_aliases(
+        &["graph.setCompactLetterDisplay"],
+        &[("id", "sheet_id"), ("result_sheet", "result_sheet_id"), ("display_mode", "pairwise_display_mode")],
+    ),
+    cmd_aliases(
+        &["table.setCell"],
+        &[
+            ("sheetId", "sheet_id"),
+            ("coordinate", "coord"),
+            ("data_set", "col"),
+            ("dataSet", "col"),
+            ("column", "col"),
+            ("subcolumn", "subcol"),
+            ("replicate", "subcol"),
+            ("decimalSeparator", "decimal_separator"),
+            ("decimal", "decimal_separator"),
+            ("parseAsteriskExclusion", "parse_asterisk_exclusion"),
+        ],
+    ),
+    cmd_aliases(
+        &["table.setCells"],
+        &[
+            ("sheetId", "sheet_id"),
+            ("cells", "edits"),
+            ("grid", "rows"),
+            ("startRow", "start_row"),
+            ("startCol", "start_col"),
+            ("startSubcol", "start_subcol"),
+            ("data_set", "col"),
+            ("dataSet", "col"),
+            ("column", "col"),
+            ("subcolumn", "subcol"),
+            ("replicate", "subcol"),
+            ("decimalSeparator", "decimal_separator"),
+            ("decimal", "decimal_separator"),
+            ("parseAsteriskExclusion", "parse_asterisk_exclusion"),
+        ],
+    ),
+    cmd_aliases(
+        &["table.setXCells"],
+        &[
+            ("sheetId", "sheet_id"),
+            ("cells", "edits"),
+            ("x", "values"),
+            ("startRow", "start_row"),
+            ("subcolumn", "subcol"),
+            ("replicate", "subcol"),
+            ("decimalSeparator", "decimal_separator"),
+            ("decimal", "decimal_separator"),
+            ("parseAsteriskExclusion", "parse_asterisk_exclusion"),
+        ],
+    ),
+    cmd_aliases(&["table.setRowTitles"], &[("sheetId", "sheet_id"), ("row_titles", "titles"), ("rowTitles", "titles"), ("startRow", "start_row")]),
+    cmd_aliases(
+        &["table.setGroupTitles", "table.setTitles"],
+        &[
+            ("sheetId", "sheet_id"),
+            ("xTitle", "x_title"),
+            ("time_title", "x_title"),
+            ("timeTitle", "x_title"),
+            ("rowFactorTitle", "row_factor_title"),
+            ("columnFactorTitle", "column_factor_title"),
+            ("group_titles", "titles"),
+            ("groupTitles", "titles"),
+            ("column_titles", "titles"),
+            ("columnTitles", "titles"),
+            ("data_set_titles", "titles"),
+            ("dataSetTitles", "titles"),
+            ("y_titles", "titles"),
+            ("yTitles", "titles"),
+            ("startCol", "start_col"),
+            ("group", "col"),
+            ("data_set", "col"),
+            ("dataSet", "col"),
+            ("column", "col"),
+            ("index", "col"),
+            ("rowTitles", "row_titles"),
+        ],
+    ),
+    cmd_aliases(
+        &["table.setSubcolumnTitles"],
+        &[
+            ("sheetId", "sheet_id"),
+            ("group", "col"),
+            ("data_set", "col"),
+            ("dataSet", "col"),
+            ("column", "col"),
+            ("subcolumn_titles", "titles"),
+            ("subcolumnTitles", "titles"),
+            ("startSubcol", "start_subcol"),
+            ("subcolumn", "subcol"),
+            ("replicate", "subcol"),
+            ("index", "subcol"),
+        ],
+    ),
+    cmd_aliases(
+        &["table.excludeCells"],
+        &[
+            ("sheetId", "sheet_id"),
+            ("selection", "range"),
+            ("coords", "cells"),
+            ("coordinate", "coord"),
+            ("data_set", "col"),
+            ("dataSet", "col"),
+            ("column", "col"),
+            ("subcolumn", "subcol"),
+            ("replicate", "subcol"),
+            ("rowStart", "row_start"),
+            ("rowEnd", "row_end"),
+            ("colStart", "col_start"),
+            ("colEnd", "col_end"),
+            ("subcolStart", "subcol_start"),
+            ("subcolEnd", "subcol_end"),
+        ],
+    ),
+    cmd_aliases(
+        &["table.excludeCellsWithReason"],
+        &[
+            ("sheetId", "sheet_id"),
+            ("id", "sheet_id"),
+            ("reasonTag", "reason_tag"),
+            ("reason", "reason_tag"),
+            ("comment", "note"),
+            ("timestampUtc", "timestamp_utc"),
+            ("created_utc", "timestamp_utc"),
+            ("createdUtc", "timestamp_utc"),
+            ("cells", "coords"),
+            ("coordinate", "coord"),
+            ("data_set", "col"),
+            ("dataSet", "col"),
+            ("column", "col"),
+            ("subcolumn", "subcol"),
+            ("replicate", "subcol"),
+        ],
+    ),
+    cmd_aliases(
+        &["table.clearCells"],
+        &[
+            ("sheetId", "sheet_id"),
+            ("clearX", "clear_x"),
+            ("include_x", "clear_x"),
+            ("includeX", "clear_x"),
+            ("break_links", "unlink"),
+            ("breakLinks", "unlink"),
+            ("selection", "range"),
+            ("coords", "cells"),
+            ("coordinate", "coord"),
+            ("data_set", "col"),
+            ("dataSet", "col"),
+            ("column", "col"),
+            ("subcolumn", "subcol"),
+            ("replicate", "subcol"),
+            ("rowStart", "row_start"),
+            ("rowEnd", "row_end"),
+            ("colStart", "col_start"),
+            ("colEnd", "col_end"),
+            ("subcolStart", "subcol_start"),
+            ("subcolEnd", "subcol_end"),
+            ("regionId", "region_id"),
+        ],
+    ),
+    cmd_aliases_with_extra(
+        &["table.paste"],
+        &[
+            ("sheetId", "sheet_id"),
+            ("target_sheet_id", "sheet_id"),
+            ("targetSheetId", "sheet_id"),
+            ("tsv", "text"),
+            ("csv", "text"),
+            ("clipboard", "text"),
+            ("grid", "rows"),
+            ("decimalSeparator", "decimal_separator"),
+            ("decimal", "decimal_separator"),
+            ("normalizeDecimal", "normalize_decimal"),
+            ("slice", "filter"),
+        ],
+        PLACEMENT_ALIASES,
+    ),
+    cmd_aliases_with_extra(
+        &["table.pasteLink"],
+        &[
+            ("targetSheetId", "target_sheet_id"),
+            ("sheet_id", "target_sheet_id"),
+            ("sheetId", "target_sheet_id"),
+            ("linkSpec", "link_spec"),
+            ("sourceSheetId", "source_sheet_id"),
+            ("sourceKind", "source_kind"),
+            ("tabId", "tab_id"),
+            ("source_tab_id", "tab_id"),
+            ("sourceTabId", "tab_id"),
+            ("sourceRange", "source_range"),
+            ("range", "source_range"),
+            ("sourcePath", "source_path"),
+            ("path", "source_path"),
+            ("file_path", "source_path"),
+            ("filePath", "source_path"),
+            ("decimalSeparator", "decimal_separator"),
+            ("decimal", "decimal_separator"),
+            ("normalizeDecimal", "normalize_decimal"),
+            ("slice", "filter"),
+            ("excludeRowPredicate", "exclude_row_predicate"),
+            ("linkId", "link_id"),
+            ("provenance_summary", "provenance"),
+        ],
+        PLACEMENT_ALIASES,
+    ),
+    cmd_aliases_with_extra(
+        &["table.importCsv"],
+        &[
+            ("sheetId", "sheet_id"),
+            ("tsv", "csv"),
+            ("text", "csv"),
+            ("content", "csv"),
+            ("file_path", "path"),
+            ("filePath", "path"),
+            ("decimalSeparator", "decimal_separator"),
+            ("decimal", "decimal_separator"),
+            ("normalizeDecimal", "normalize_decimal"),
+            ("hasHeader", "has_header"),
+            ("headerRows", "header_rows"),
+            ("first_row_titles", "has_header"),
+            ("firstRowTitles", "has_header"),
+            ("hasRowTitles", "has_row_titles"),
+            ("k", "replicates"),
+            ("subcolumnMode", "subcolumn_mode"),
+            ("kind", "archetype"),
+            ("table_kind", "archetype"),
+            ("tableKind", "archetype"),
+            ("slice", "filter"),
+            ("live_link", "link"),
+            ("liveLink", "link"),
+        ],
+        PLACEMENT_ALIASES,
+    ),
+    cmd_aliases(
+        &["table.exportCsv"],
+        &[
+            ("sheetId", "sheet_id"),
+            ("file_path", "path"),
+            ("filePath", "path"),
+            ("decimalSeparator", "decimal_separator"),
+            ("decimal", "decimal_separator"),
+        ],
+    ),
+    cmd_aliases(
+        &["table.importPrism"],
+        &[("file_path", "path"), ("filePath", "path"), ("bytesBase64", "bytes_base64"), ("archive_base64", "bytes_base64")],
+    ),
+    cmd_aliases(
+        &["table.importPzfx"],
+        &[("text", "xml"), ("content", "xml"), ("file_path", "path"), ("filePath", "path"), ("bytesBase64", "bytes_base64")],
+    ),
+    cmd_aliases(
+        &["table.importXlsx"],
+        &[
+            ("file_path", "path"),
+            ("filePath", "path"),
+            ("bytesBase64", "bytes_base64"),
+            ("sheet_names", "sheets"),
+            ("sheetNames", "sheets"),
+            ("sheetIndices", "sheet_indices"),
+            ("listSheets", "list_sheets"),
+            ("hasHeader", "has_header"),
+            ("headerRows", "header_rows"),
+            ("hasRowTitles", "has_row_titles"),
+            ("kind", "archetype"),
+            ("table_kind", "archetype"),
+            ("tableKind", "archetype"),
+            ("subcolumnMode", "subcolumn_mode"),
+            ("includeHidden", "include_hidden"),
+        ],
+    ),
+    cmd_aliases(
+        &["table.setVariableRole"],
+        &[("sheetId", "sheet_id"), ("column", "col"), ("column_index", "col"), ("columnIndex", "col"), ("index", "col"), ("variable", "col")],
+    ),
+    cmd_aliases(
+        &["table.recodeLevels"],
+        &[
+            ("sheetId", "sheet_id"),
+            ("column", "col"),
+            ("column_index", "col"),
+            ("columnIndex", "col"),
+            ("index", "col"),
+            ("variable", "col"),
+            ("mapping", "mappings"),
+            ("map", "mappings"),
+            ("recode", "mappings"),
+        ],
+    ),
+    cmd_aliases(
+        &["table.setCategoricalOrder"],
+        &[
+            ("sheetId", "sheet_id"),
+            ("column", "col"),
+            ("column_index", "col"),
+            ("columnIndex", "col"),
+            ("index", "col"),
+            ("variable", "col"),
+            ("orderSpec", "order_spec"),
+            ("explicit", "levels"),
+            ("kind", "order"),
+            ("mode", "order"),
+        ],
+    ),
+    cmd_aliases(
+        &["table.setCalculatedVariable"],
+        &[
+            ("sheetId", "sheet_id"),
+            ("column", "col"),
+            ("column_index", "col"),
+            ("columnIndex", "col"),
+            ("index", "col"),
+            ("variable", "col"),
+            ("name", "title"),
+            ("expression", "formula"),
+        ],
+    ),
+    cmd_aliases(
+        &["table.simulateXy"],
+        &[
+            ("sheetId", "sheet_id"),
+            ("name", "title"),
+            ("rows", "row_count"),
+            ("rowCount", "row_count"),
+            ("k", "replicates"),
+            ("subcolumns", "replicates"),
+            ("xMin", "x_min"),
+            ("xMax", "x_max"),
+            ("equationId", "equation_id"),
+            ("equation", "equation_id"),
+            ("params", "parameters"),
+            ("noiseKind", "noise_kind"),
+            ("noise", "noise_kind"),
+            ("noiseSd", "noise_sd"),
+            ("sd", "noise_sd"),
+            ("cvPercent", "cv_percent"),
+            ("autoInfo", "auto_info"),
+            ("graphSheetId", "graph_sheet_id"),
+        ],
+    ),
+    cmd_aliases(
+        &["table.importPlateMap"],
+        &[
+            ("sheetId", "sheet_id"),
+            ("id", "sheet_id"),
+            ("name", "title"),
+            ("plate_geometry", "geometry"),
+            ("plateGeometry", "geometry"),
+            ("readings", "values"),
+            ("well_values", "values"),
+            ("plate_template", "template"),
+            ("plateTemplate", "template"),
+            ("wells", "roles"),
+            ("templateName", "template_name"),
+            ("xTitle", "x_title"),
+            ("targetKind", "target_kind"),
+            ("kind", "target_kind"),
+            ("subtractBlankMean", "subtract_blank_mean"),
+        ],
+    ),
+    cmd_aliases_with_extra(
+        &["table.importTidyLong"],
+        &[
+            ("sheetId", "sheet_id"),
+            ("id", "sheet_id"),
+            ("name", "title"),
+            ("targetKind", "target_kind"),
+            ("kind", "target_kind"),
+            ("text", "csv"),
+            ("tsv", "csv"),
+            ("source", "csv"),
+            ("file_path", "path"),
+            ("filePath", "path"),
+            ("decimalSep", "decimal_sep"),
+            ("decimal_separator", "decimal_sep"),
+            ("decimalSeparator", "decimal_sep"),
+            ("normalizeDecimal", "normalize_decimal"),
+            ("column_mapping", "mapping"),
+            ("columnMapping", "mapping"),
+        ],
+        TIDY_MAPPING_ALIASES,
+    ),
+    cmd_aliases(
+        &["table.randomizeGroups"],
+        &[
+            ("n_subjects", "subject_count"),
+            ("count", "subject_count"),
+            ("sheetId", "sheet_id"),
+            ("id", "sheet_id"),
+            ("name", "title"),
+            ("info_sheet", "info_sheet_id"),
+        ],
+    ),
+    cmd_aliases(
+        &["table.randomSampleRows"],
+        &[
+            ("source_sheet", "source_sheet_id"),
+            ("data_sheet_id", "source_sheet_id"),
+            ("n_samples", "sample_size"),
+            ("count", "sample_size"),
+            ("stratify_col", "stratify_column"),
+            ("sheetId", "sheet_id"),
+            ("id", "sheet_id"),
+            ("name", "title"),
+            ("info_sheet", "info_sheet_id"),
+        ],
+    ),
+    cmd_aliases(
+        &["table.simulateDistributions"],
+        &[
+            ("row_count", "n_rows"),
+            ("rows", "n_rows"),
+            ("multiple_variables", "use_multiple_variables"),
+            ("sheetId", "sheet_id"),
+            ("id", "sheet_id"),
+            ("name", "title"),
+        ],
+    ),
+    cmd_aliases(&["analysis.retargetData"], &[("id", "sheet_id"), ("source_sheet", "source_sheet_id"), ("data_sheet_id", "source_sheet_id")]),
+    cmd_aliases(&["result.generateReport"], &[("sheet_id", "result_sheet_id"), ("id", "result_sheet_id")]),
+];
+
+fn lookup_top_level_command_alias(command_id: &str, key: &str) -> Option<&'static str> {
+    let entry = TOP_LEVEL_COMMAND_ALIASES.iter().find(|entry| entry.commands.contains(&command_id))?;
+    lookup_pairs(entry.pairs, key).or_else(|| lookup_pairs(entry.extra_pairs, key))
+}
+
+fn graph_nested_alias(command_id: &str, path: &[&str], key: &str) -> Option<&'static str> {
+    match command_id {
+        "graph.setSeries" => match path {
+            ["series"] | ["all_series"] => lookup_pairs(SERIES_PATCH_ALIASES, key),
+            ["marker"] | ["series", "marker"] | ["all_series", "marker"] => lookup_tables(&[MARKER_FILL_COLOR], key),
+            ["connecting_line"] | ["series", "connecting_line"] | ["all_series", "connecting_line"] => {
+                lookup_tables(&[LINE_DASH_STYLE, LINE_STROKE_WIDTH], key)
+            }
             _ => None,
-        };
-    }
-    match command_id {
-        "graph.create" => lookup_pairs(&[("source_sheet_id", "data_sheet_id"), ("source_sheet", "data_sheet_id"), ("id", "sheet_id")], key),
-        "graph.initialize" | "graph.setKind" | "graph.setSpec" | "graph.preflightCheck" => lookup_pairs(SHEET_ID_BASIC, key),
-        "graph.setAxes" => lookup_pairs(&[("id", "sheet_id"), ("which", "axis")], key),
-        "graph.setAdditionalTicks" => {
-            lookup_pairs(&[("id", "sheet_id"), ("graph_sheet_id", "sheet_id"), ("which", "axis"), ("additional_ticks", "ticks")], key)
-        }
-        "graph.setSeries" => {
-            lookup_pairs(&[("id", "sheet_id"), ("allSeries", "all_series")], key).or_else(|| lookup_pairs(SERIES_PATCH_ALIASES, key))
-        }
-        "graph.setRegressionOverlay" | "graph.addComparisonBrackets" => lookup_pairs(&[("id", "sheet_id"), ("result_sheet", "result_sheet_id")], key),
-        "graph.addAnnotation" => graph_annotation_alias(kind, key),
-        "graph.applyStyleFrom" => lookup_pairs(
-            &[("target_sheet_id", "sheet_id"), ("id", "sheet_id"), ("from_sheet_id", "donor_sheet_id"), ("source_graph_id", "donor_sheet_id")],
-            key,
-        ),
-        "graph.formatSelectedPoints" => {
-            lookup_pairs(&[("id", "sheet_id"), ("graph_sheet_id", "sheet_id"), ("shape", "symbol"), ("stroke_width_pt", "border_width_pt")], key)
-        }
-        "graph.setCompactLetterDisplay" => {
-            lookup_pairs(&[("id", "sheet_id"), ("result_sheet", "result_sheet_id"), ("display_mode", "pairwise_display_mode")], key)
-        }
+        },
+        "graph.formatSelectedPoints" => match path {
+            ["points"] => lookup_tables(&[POINT_SUBCOLUMN], key),
+            ["overrides"] => lookup_pairs(FORMAT_POINT_OVERRIDE_ALIASES, key),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -981,436 +1418,6 @@ fn table_nested_alias(command_id: &str, path: &[&str], key: &str) -> Option<&'st
     }
 }
 
-fn table_command_alias(command_id: &str, path: &[&str], key: &str) -> Option<&'static str> {
-    if !path.is_empty() {
-        return table_nested_alias(command_id, path, key);
-    }
-    match command_id {
-        "table.setCell" => lookup_pairs(
-            &[
-                ("sheetId", "sheet_id"),
-                ("coordinate", "coord"),
-                ("data_set", "col"),
-                ("dataSet", "col"),
-                ("column", "col"),
-                ("subcolumn", "subcol"),
-                ("replicate", "subcol"),
-                ("decimalSeparator", "decimal_separator"),
-                ("decimal", "decimal_separator"),
-                ("parseAsteriskExclusion", "parse_asterisk_exclusion"),
-            ],
-            key,
-        ),
-        "table.setCells" => lookup_pairs(
-            &[
-                ("sheetId", "sheet_id"),
-                ("cells", "edits"),
-                ("grid", "rows"),
-                ("startRow", "start_row"),
-                ("startCol", "start_col"),
-                ("startSubcol", "start_subcol"),
-                ("data_set", "col"),
-                ("dataSet", "col"),
-                ("column", "col"),
-                ("subcolumn", "subcol"),
-                ("replicate", "subcol"),
-                ("decimalSeparator", "decimal_separator"),
-                ("decimal", "decimal_separator"),
-                ("parseAsteriskExclusion", "parse_asterisk_exclusion"),
-            ],
-            key,
-        ),
-        "table.setXCells" => lookup_pairs(
-            &[
-                ("sheetId", "sheet_id"),
-                ("cells", "edits"),
-                ("x", "values"),
-                ("startRow", "start_row"),
-                ("subcolumn", "subcol"),
-                ("replicate", "subcol"),
-                ("decimalSeparator", "decimal_separator"),
-                ("decimal", "decimal_separator"),
-                ("parseAsteriskExclusion", "parse_asterisk_exclusion"),
-            ],
-            key,
-        ),
-        "table.setRowTitles" => {
-            lookup_pairs(&[("sheetId", "sheet_id"), ("row_titles", "titles"), ("rowTitles", "titles"), ("startRow", "start_row")], key)
-        }
-        "table.setGroupTitles" | "table.setTitles" => lookup_pairs(
-            &[
-                ("sheetId", "sheet_id"),
-                ("xTitle", "x_title"),
-                ("time_title", "x_title"),
-                ("timeTitle", "x_title"),
-                ("rowFactorTitle", "row_factor_title"),
-                ("columnFactorTitle", "column_factor_title"),
-                ("group_titles", "titles"),
-                ("groupTitles", "titles"),
-                ("column_titles", "titles"),
-                ("columnTitles", "titles"),
-                ("data_set_titles", "titles"),
-                ("dataSetTitles", "titles"),
-                ("y_titles", "titles"),
-                ("yTitles", "titles"),
-                ("startCol", "start_col"),
-                ("group", "col"),
-                ("data_set", "col"),
-                ("dataSet", "col"),
-                ("column", "col"),
-                ("index", "col"),
-                ("rowTitles", "row_titles"),
-            ],
-            key,
-        ),
-        "table.setSubcolumnTitles" => lookup_pairs(
-            &[
-                ("sheetId", "sheet_id"),
-                ("group", "col"),
-                ("data_set", "col"),
-                ("dataSet", "col"),
-                ("column", "col"),
-                ("subcolumn_titles", "titles"),
-                ("subcolumnTitles", "titles"),
-                ("startSubcol", "start_subcol"),
-                ("subcolumn", "subcol"),
-                ("replicate", "subcol"),
-                ("index", "subcol"),
-            ],
-            key,
-        ),
-        "table.excludeCells" => lookup_pairs(
-            &[
-                ("sheetId", "sheet_id"),
-                ("selection", "range"),
-                ("coords", "cells"),
-                ("coordinate", "coord"),
-                ("data_set", "col"),
-                ("dataSet", "col"),
-                ("column", "col"),
-                ("subcolumn", "subcol"),
-                ("replicate", "subcol"),
-                ("rowStart", "row_start"),
-                ("rowEnd", "row_end"),
-                ("colStart", "col_start"),
-                ("colEnd", "col_end"),
-                ("subcolStart", "subcol_start"),
-                ("subcolEnd", "subcol_end"),
-            ],
-            key,
-        ),
-        "table.excludeCellsWithReason" => lookup_pairs(
-            &[
-                ("sheetId", "sheet_id"),
-                ("id", "sheet_id"),
-                ("reasonTag", "reason_tag"),
-                ("reason", "reason_tag"),
-                ("comment", "note"),
-                ("timestampUtc", "timestamp_utc"),
-                ("created_utc", "timestamp_utc"),
-                ("createdUtc", "timestamp_utc"),
-                ("cells", "coords"),
-                ("coordinate", "coord"),
-                ("data_set", "col"),
-                ("dataSet", "col"),
-                ("column", "col"),
-                ("subcolumn", "subcol"),
-                ("replicate", "subcol"),
-            ],
-            key,
-        ),
-        "table.exclusionAuditReport" => lookup_pairs(SHEET_ID_BOTH, key),
-        "table.clearCells" => lookup_pairs(
-            &[
-                ("sheetId", "sheet_id"),
-                ("clearX", "clear_x"),
-                ("include_x", "clear_x"),
-                ("includeX", "clear_x"),
-                ("break_links", "unlink"),
-                ("breakLinks", "unlink"),
-                ("selection", "range"),
-                ("coords", "cells"),
-                ("coordinate", "coord"),
-                ("data_set", "col"),
-                ("dataSet", "col"),
-                ("column", "col"),
-                ("subcolumn", "subcol"),
-                ("replicate", "subcol"),
-                ("rowStart", "row_start"),
-                ("rowEnd", "row_end"),
-                ("colStart", "col_start"),
-                ("colEnd", "col_end"),
-                ("subcolStart", "subcol_start"),
-                ("subcolEnd", "subcol_end"),
-                ("regionId", "region_id"),
-            ],
-            key,
-        ),
-        "table.paste" => lookup_pairs(
-            &[
-                ("sheetId", "sheet_id"),
-                ("target_sheet_id", "sheet_id"),
-                ("targetSheetId", "sheet_id"),
-                ("tsv", "text"),
-                ("csv", "text"),
-                ("clipboard", "text"),
-                ("grid", "rows"),
-                ("decimalSeparator", "decimal_separator"),
-                ("decimal", "decimal_separator"),
-                ("normalizeDecimal", "normalize_decimal"),
-                ("slice", "filter"),
-            ],
-            key,
-        )
-        .or_else(|| lookup_pairs(PLACEMENT_ALIASES, key)),
-        "table.pasteLink" => lookup_pairs(
-            &[
-                ("targetSheetId", "target_sheet_id"),
-                ("sheet_id", "target_sheet_id"),
-                ("sheetId", "target_sheet_id"),
-                ("linkSpec", "link_spec"),
-                ("sourceSheetId", "source_sheet_id"),
-                ("sourceKind", "source_kind"),
-                ("tabId", "tab_id"),
-                ("source_tab_id", "tab_id"),
-                ("sourceTabId", "tab_id"),
-                ("sourceRange", "source_range"),
-                ("range", "source_range"),
-                ("sourcePath", "source_path"),
-                ("path", "source_path"),
-                ("file_path", "source_path"),
-                ("filePath", "source_path"),
-                ("decimalSeparator", "decimal_separator"),
-                ("decimal", "decimal_separator"),
-                ("normalizeDecimal", "normalize_decimal"),
-                ("slice", "filter"),
-                ("excludeRowPredicate", "exclude_row_predicate"),
-                ("linkId", "link_id"),
-                ("provenance_summary", "provenance"),
-            ],
-            key,
-        )
-        .or_else(|| lookup_pairs(PLACEMENT_ALIASES, key)),
-        "table.importCsv" => lookup_pairs(
-            &[
-                ("sheetId", "sheet_id"),
-                ("tsv", "csv"),
-                ("text", "csv"),
-                ("content", "csv"),
-                ("file_path", "path"),
-                ("filePath", "path"),
-                ("decimalSeparator", "decimal_separator"),
-                ("decimal", "decimal_separator"),
-                ("normalizeDecimal", "normalize_decimal"),
-                ("hasHeader", "has_header"),
-                ("headerRows", "header_rows"),
-                ("first_row_titles", "has_header"),
-                ("firstRowTitles", "has_header"),
-                ("hasRowTitles", "has_row_titles"),
-                ("k", "replicates"),
-                ("subcolumnMode", "subcolumn_mode"),
-                ("kind", "archetype"),
-                ("table_kind", "archetype"),
-                ("tableKind", "archetype"),
-                ("slice", "filter"),
-                ("live_link", "link"),
-                ("liveLink", "link"),
-            ],
-            key,
-        )
-        .or_else(|| lookup_pairs(PLACEMENT_ALIASES, key)),
-        "table.exportCsv" => lookup_pairs(
-            &[
-                ("sheetId", "sheet_id"),
-                ("file_path", "path"),
-                ("filePath", "path"),
-                ("decimalSeparator", "decimal_separator"),
-                ("decimal", "decimal_separator"),
-            ],
-            key,
-        ),
-        "table.importPrism" => {
-            lookup_pairs(&[("file_path", "path"), ("filePath", "path"), ("bytesBase64", "bytes_base64"), ("archive_base64", "bytes_base64")], key)
-        }
-        "table.importPzfx" => {
-            lookup_pairs(&[("text", "xml"), ("content", "xml"), ("file_path", "path"), ("filePath", "path"), ("bytesBase64", "bytes_base64")], key)
-        }
-        "table.importXlsx" => lookup_pairs(
-            &[
-                ("file_path", "path"),
-                ("filePath", "path"),
-                ("bytesBase64", "bytes_base64"),
-                ("sheet_names", "sheets"),
-                ("sheetNames", "sheets"),
-                ("sheetIndices", "sheet_indices"),
-                ("listSheets", "list_sheets"),
-                ("hasHeader", "has_header"),
-                ("headerRows", "header_rows"),
-                ("hasRowTitles", "has_row_titles"),
-                ("kind", "archetype"),
-                ("table_kind", "archetype"),
-                ("tableKind", "archetype"),
-                ("subcolumnMode", "subcolumn_mode"),
-                ("includeHidden", "include_hidden"),
-            ],
-            key,
-        ),
-        "table.setVariableRole" => lookup_pairs(
-            &[("sheetId", "sheet_id"), ("column", "col"), ("column_index", "col"), ("columnIndex", "col"), ("index", "col"), ("variable", "col")],
-            key,
-        ),
-        "table.recodeLevels" => lookup_pairs(
-            &[
-                ("sheetId", "sheet_id"),
-                ("column", "col"),
-                ("column_index", "col"),
-                ("columnIndex", "col"),
-                ("index", "col"),
-                ("variable", "col"),
-                ("mapping", "mappings"),
-                ("map", "mappings"),
-                ("recode", "mappings"),
-            ],
-            key,
-        ),
-        "table.setCategoricalOrder" => lookup_pairs(
-            &[
-                ("sheetId", "sheet_id"),
-                ("column", "col"),
-                ("column_index", "col"),
-                ("columnIndex", "col"),
-                ("index", "col"),
-                ("variable", "col"),
-                ("orderSpec", "order_spec"),
-                ("explicit", "levels"),
-                ("kind", "order"),
-                ("mode", "order"),
-            ],
-            key,
-        ),
-        "table.setCalculatedVariable" => lookup_pairs(
-            &[
-                ("sheetId", "sheet_id"),
-                ("column", "col"),
-                ("column_index", "col"),
-                ("columnIndex", "col"),
-                ("index", "col"),
-                ("variable", "col"),
-                ("name", "title"),
-                ("expression", "formula"),
-            ],
-            key,
-        ),
-        "table.simulateXy" => lookup_pairs(
-            &[
-                ("sheetId", "sheet_id"),
-                ("name", "title"),
-                ("rows", "row_count"),
-                ("rowCount", "row_count"),
-                ("k", "replicates"),
-                ("subcolumns", "replicates"),
-                ("xMin", "x_min"),
-                ("xMax", "x_max"),
-                ("equationId", "equation_id"),
-                ("equation", "equation_id"),
-                ("params", "parameters"),
-                ("noiseKind", "noise_kind"),
-                ("noise", "noise_kind"),
-                ("noiseSd", "noise_sd"),
-                ("sd", "noise_sd"),
-                ("cvPercent", "cv_percent"),
-                ("autoInfo", "auto_info"),
-                ("graphSheetId", "graph_sheet_id"),
-            ],
-            key,
-        ),
-        "table.convertArchetype" => lookup_pairs(
-            &[("sheetId", "sheet_id"), ("id", "sheet_id"), ("targetKind", "target_kind"), ("kind", "target_kind"), ("allowLossy", "allow_lossy")],
-            key,
-        )
-        .or_else(|| lookup_tables(&[CONVERT_PREVIEW], key)),
-        "table.importPlateMap" => lookup_pairs(
-            &[
-                ("sheetId", "sheet_id"),
-                ("id", "sheet_id"),
-                ("name", "title"),
-                ("plate_geometry", "geometry"),
-                ("plateGeometry", "geometry"),
-                ("readings", "values"),
-                ("well_values", "values"),
-                ("plate_template", "template"),
-                ("plateTemplate", "template"),
-                ("wells", "roles"),
-                ("templateName", "template_name"),
-                ("xTitle", "x_title"),
-                ("targetKind", "target_kind"),
-                ("kind", "target_kind"),
-                ("subtractBlankMean", "subtract_blank_mean"),
-            ],
-            key,
-        ),
-        "table.importTidyLong" => lookup_pairs(
-            &[
-                ("sheetId", "sheet_id"),
-                ("id", "sheet_id"),
-                ("name", "title"),
-                ("targetKind", "target_kind"),
-                ("kind", "target_kind"),
-                ("text", "csv"),
-                ("tsv", "csv"),
-                ("source", "csv"),
-                ("file_path", "path"),
-                ("filePath", "path"),
-                ("decimalSep", "decimal_sep"),
-                ("decimal_separator", "decimal_sep"),
-                ("decimalSeparator", "decimal_sep"),
-                ("normalizeDecimal", "normalize_decimal"),
-                ("column_mapping", "mapping"),
-                ("columnMapping", "mapping"),
-            ],
-            key,
-        )
-        .or_else(|| lookup_pairs(TIDY_MAPPING_ALIASES, key)),
-        "table.randomizeGroups" => lookup_pairs(
-            &[
-                ("n_subjects", "subject_count"),
-                ("count", "subject_count"),
-                ("sheetId", "sheet_id"),
-                ("id", "sheet_id"),
-                ("name", "title"),
-                ("info_sheet", "info_sheet_id"),
-            ],
-            key,
-        ),
-        "table.randomSampleRows" => lookup_pairs(
-            &[
-                ("source_sheet", "source_sheet_id"),
-                ("data_sheet_id", "source_sheet_id"),
-                ("n_samples", "sample_size"),
-                ("count", "sample_size"),
-                ("stratify_col", "stratify_column"),
-                ("sheetId", "sheet_id"),
-                ("id", "sheet_id"),
-                ("name", "title"),
-                ("info_sheet", "info_sheet_id"),
-            ],
-            key,
-        ),
-        "table.simulateDistributions" => lookup_pairs(
-            &[
-                ("row_count", "n_rows"),
-                ("rows", "n_rows"),
-                ("multiple_variables", "use_multiple_variables"),
-                ("sheetId", "sheet_id"),
-                ("id", "sheet_id"),
-                ("name", "title"),
-            ],
-            key,
-        ),
-        _ => None,
-    }
-}
-
 /// Resolve a deprecated parameter spelling `key` for `command_id` at nested object `path`.
 ///
 /// `path` holds canonical (or post-parent-normalization) property names from the root of
@@ -1438,18 +1445,19 @@ pub fn canonical_command_param_alias(command_id: &str, path: &[&str], kind: Opti
 
     if !path.is_empty() {
         return match command_id {
-            "graph.setSeries" | "graph.formatSelectedPoints" => graph_command_alias(command_id, path, kind, key),
-            _ if command_id.starts_with("table.") => table_command_alias(command_id, path, key),
+            "graph.setSeries" | "graph.formatSelectedPoints" => graph_nested_alias(command_id, path, key),
+            _ if command_id.starts_with("table.") => table_nested_alias(command_id, path, key),
             _ => None,
         };
     }
 
     match command_id {
-        "analysis.retargetData" => {
-            lookup_pairs(&[("id", "sheet_id"), ("source_sheet", "source_sheet_id"), ("data_sheet_id", "source_sheet_id")], key)
-        }
-        "analysis.exportJson" | "analysis.exportCsv" => lookup_pairs(SHEET_ID_BASIC, key),
-        "result.generateReport" => lookup_pairs(&[("sheet_id", "result_sheet_id"), ("id", "result_sheet_id")], key),
+        "graph.addAnnotation" => graph_annotation_alias(kind, key),
+        "table.convertArchetype" => lookup_pairs(
+            &[("sheetId", "sheet_id"), ("id", "sheet_id"), ("targetKind", "target_kind"), ("kind", "target_kind"), ("allowLossy", "allow_lossy")],
+            key,
+        )
+        .or_else(|| lookup_tables(&[CONVERT_PREVIEW], key)),
         "stats.pvalueStack" => lookup_pairs(
             &[
                 ("id", "sheet_id"),
@@ -1462,16 +1470,7 @@ pub fn canonical_command_param_alias(command_id: &str, path: &[&str], kind: Opti
             key,
         )
         .or_else(|| lookup_tables(&[PVALUE_STACK_METHOD, PVALUE_STACK_THRESHOLD, PVALUE_STACK_COLUMN], key)),
-        _ if command_id.starts_with("file.") || command_id.starts_with("project.") => project_command_alias(command_id, key),
-        _ if command_id.starts_with("info.") || command_id.starts_with("export.") || command_id.starts_with("layout.") => {
-            info_or_export_or_layout_alias(command_id, key)
-        }
-        _ if command_id.starts_with("sheet.") => sheet_command_alias(command_id, key),
-        _ if command_id.starts_with("graph.") => {
-            info_or_export_or_layout_alias(command_id, key).or_else(|| graph_command_alias(command_id, path, kind, key))
-        }
-        _ if command_id.starts_with("table.") => table_command_alias(command_id, path, key),
-        _ => None,
+        _ => lookup_top_level_command_alias(command_id, key),
     }
 }
 
@@ -1538,6 +1537,22 @@ mod tests {
         assert_eq!(canonical_batch_input_key("sheetId"), Some("sheet"));
         assert_eq!(canonical_batch_export_key("pdfVersion"), Some("pdf_version"));
         assert_eq!(canonical_batch_command_key("method"), Some("cmd"));
+    }
+
+    #[test]
+    fn top_level_command_alias_table_has_unique_entries_without_explicit_overlap() {
+        let mut seen = std::collections::BTreeSet::new();
+        for entry in TOP_LEVEL_COMMAND_ALIASES {
+            assert!(!entry.commands.is_empty());
+            for &cmd_id in entry.commands {
+                assert!(seen.insert(cmd_id), "duplicate command_id `{cmd_id}` in TOP_LEVEL_COMMAND_ALIASES");
+                assert!(!is_analysis_family_command(cmd_id), "analysis-family `{cmd_id}` belongs in explicit dispatch");
+                assert!(
+                    !matches!(cmd_id, "graph.addAnnotation" | "table.convertArchetype" | "stats.pvalueStack"),
+                    "explicit command `{cmd_id}` must not duplicate in TOP_LEVEL_COMMAND_ALIASES"
+                );
+            }
+        }
     }
 
     #[test]

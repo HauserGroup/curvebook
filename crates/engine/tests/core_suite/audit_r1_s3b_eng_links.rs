@@ -177,7 +177,7 @@ fn r1_s07_08a_calculated_variables_never_fall_back_to_unrelated_info_sheet() -> 
             ("info.setConstant", json!({ "sheet_id": "plate2-info", "name": "K", "value": 10.0 })),
             (
                 "sheet.createData",
-                json!({ "sheet_id": "mv", "archetype": "multiple_variables", "cols": 2, "rows": 3, "info_sheet_id": "mv-info", "auto_info": true }),
+                json!({ "sheet_id": "mv", "kind": "multiple_variables", "cols": 2, "rows": 3, "info_sheet_id": "mv-info", "auto_info": true }),
             ),
             ("table.setGroupTitles", json!({ "sheet_id": "mv", "col": 0, "title": "Raw" })),
             ("info.setConstant", json!({ "sheet_id": "mv-info", "name": "K", "value": 3.0 })),
@@ -207,7 +207,7 @@ fn r1_s07_08a_calculated_variables_never_fall_back_to_unrelated_info_sheet() -> 
             ("info.setConstant", json!({ "sheet_id": "other-info", "name": "K", "value": 99.0 })),
             (
                 "sheet.createData",
-                json!({ "sheet_id": "mv-no-info", "archetype": "multiple_variables", "cols": 1, "rows": 2, "info_sheet_id": "mv-plain-info", "auto_info": true }),
+                json!({ "sheet_id": "mv-no-info", "kind": "multiple_variables", "cols": 1, "rows": 2, "info_sheet_id": "mv-plain-info", "auto_info": true }),
             ),
             ("table.setGroupTitles", json!({ "sheet_id": "mv-no-info", "col": 0, "title": "Raw" })),
             ("table.setCalculatedVariable", json!({ "sheet_id": "mv-no-info", "title": "Dbl", "formula": "=[Raw] * 2" })),

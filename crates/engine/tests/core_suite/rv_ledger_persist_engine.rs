@@ -107,7 +107,7 @@ fn rv04_execute_and_record_rolls_back_doc_and_undo_stack_on_journal_limits_and_l
     session_rec.execute_and_record(
         &mut journal_rec,
         "sheet.createData",
-        json!({ "sheet_id": "d1", "title": "Cohort", "archetype": "column", "cols": 2, "rows": 3 }),
+        json!({ "sheet_id": "d1", "title": "Cohort", "kind": "column", "cols": 2, "rows": 3 }),
     )?;
     let raw_rec_err = journal_rec
         .record_command(json!({ "command_id": "table.setCell", "params": { "sheet_id": "d1", "row": 0, "col": 0, "value": 99.5 } }))
@@ -148,7 +148,7 @@ fn rv04_execute_and_record_rolls_back_doc_and_undo_stack_on_journal_limits_and_l
     let raw_bytes_err = journal_bytes
         .record_command(json!({
             "command_id": "sheet.createData",
-            "params": { "sheet_id": "d-overflow", "title": "Overflowing Journal Budget", "archetype": "xy", "cols": 2, "rows": 4 }
+            "params": { "sheet_id": "d-overflow", "title": "Overflowing Journal Budget", "kind": "xy", "cols": 2, "rows": 4 }
         }))
         .expect_err("raw record_command exceeding max_bytes must fail");
     assert!(raw_bytes_err.to_string().contains("exceeds maximum replay limit"), "unexpected error: {raw_bytes_err}");
@@ -165,7 +165,7 @@ fn rv04_execute_and_record_rolls_back_doc_and_undo_stack_on_journal_limits_and_l
         .execute_and_record(
             &mut journal_bytes,
             "sheet.createData",
-            json!({ "sheet_id": "d-overflow", "title": "Overflowing Journal Budget", "archetype": "xy", "cols": 2, "rows": 4 }),
+            json!({ "sheet_id": "d-overflow", "title": "Overflowing Journal Budget", "kind": "xy", "cols": 2, "rows": 4 }),
         )
         .expect_err("exceeding max_bytes when checkpoint fallback fails must fail execute_and_record");
     assert!(journal_bytes.backend().snapshot_fail_triggered, "max_bytes JournalLimitExceeded must trigger auto-checkpoint fallback");
@@ -183,7 +183,7 @@ fn rv04_execute_and_record_rolls_back_doc_and_undo_stack_on_journal_limits_and_l
     session_lease.execute_and_record(
         &mut journal_lease,
         "sheet.createData",
-        json!({ "sheet_id": "d1", "title": "Dose", "archetype": "column", "cols": 2, "rows": 2 }),
+        json!({ "sheet_id": "d1", "title": "Dose", "kind": "column", "cols": 2, "rows": 2 }),
     )?;
     session_lease.execute_and_record(&mut journal_lease, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 12.0 }))?;
     session_lease.execute_and_record(&mut journal_lease, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 24.0 }))?;
@@ -232,7 +232,7 @@ fn rv05_open_with_recovery_releases_lock_on_replay_or_snapshot_failure_and_suppo
         let (mut writer, _) = CrashRecoveryJournal::open_or_recover(backend, "initial-writer", 100, 1_000)?;
         writer.record_command(json!({
             "command_id": "sheet.createData",
-            "params": { "sheet_id": "d1", "title": "Salvaged Sheet", "archetype": "column", "cols": 2, "rows": 3 }
+            "params": { "sheet_id": "d1", "title": "Salvaged Sheet", "kind": "column", "cols": 2, "rows": 3 }
         }))?;
         writer.record_command(json!({ "params": { "orphan": true } }))?;
         let _ = writer.abandon();
@@ -301,7 +301,7 @@ fn rv16_closed_command_schemas_and_deserializer_reject_unknown_fields_with_rfc69
     let mut doc = ProjectDocument::new("RV-16 Check")?;
     doc.add_info_sheet(InfoSheet::new_preseeded("info-1", "Info")?)?;
     let mut session = Session::from_document(doc);
-    session.execute("sheet.createData", json!({ "sheet_id": "xy-1", "title": "Dose", "archetype": "xy", "cols": 2, "rows": 4 }))?;
+    session.execute("sheet.createData", json!({ "sheet_id": "xy-1", "title": "Dose", "kind": "xy", "cols": 2, "rows": 4 }))?;
     session.execute("graph.create", json!({ "sheet_id": "g-1", "data_sheet_id": "xy-1", "kind": "xy" }))?;
 
     // Closed schemas in project, info, graph, sheet, and table reject misspelled/unknown fields with exact RFC-6901 pointers.

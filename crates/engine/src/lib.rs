@@ -1316,19 +1316,12 @@ fn invoke_typed_command(
     command: EngineCommand,
     caller: Caller,
     cancelled: &AtomicBool,
-    mut decode_warnings: Vec<String>,
 ) -> Result<CommandOutcome, EngineError> {
     let command_id = command.command_id();
-    let scope = cmd::params::DeprecationScope::enter();
-    let mut outcome = guard::run_guarded(command_id, || {
+    guard::run_guarded(command_id, || {
         let mut ctx = cmd::Ctx { session, caller, cancelled };
         command.execute(&mut ctx)
-    })?;
-    decode_warnings.extend(scope.finish_warnings(command_id));
-    if caller != Caller::Replay {
-        outcome.warnings.extend(decode_warnings);
-    }
-    Ok(outcome)
+    })
 }
 
 #[cfg(test)]
@@ -1339,16 +1332,10 @@ fn invoke_spec_run(
     caller: Caller,
     cancelled: &AtomicBool,
 ) -> Result<CommandOutcome, EngineError> {
-    let scope = cmd::params::DeprecationScope::enter();
-    let mut outcome = guard::run_guarded(spec.id, || {
+    guard::run_guarded(spec.id, || {
         let mut ctx = cmd::Ctx { session, caller, cancelled };
         (spec.run)(&mut ctx, params)
-    })?;
-    let warnings = scope.finish_warnings(spec.id);
-    if caller != Caller::Replay {
-        outcome.warnings.extend(warnings);
-    }
-    Ok(outcome)
+    })
 }
 
 impl Default for Session {
@@ -1659,7 +1646,7 @@ impl Session {
             return Err(EngineError::with_code(ErrorCode::Conflict, format!("command `{}` is currently disabled", spec.id))
                 .with_details(json!({ "command_id": spec.id })));
         }
-        self.execute_typed_checked_with_hook(spec, command, caller, cancelled, Vec::new(), after_commit)
+        self.execute_typed_checked_with_hook(spec, command, caller, cancelled, after_commit)
     }
 
     fn execute_with_caller_and_hook<F>(
@@ -1688,10 +1675,8 @@ impl Session {
             return Err(EngineError::with_code(ErrorCode::Conflict, format!("command `{}` is currently disabled", spec.id))
                 .with_details(json!({ "command_id": spec.id })));
         }
-        let scope = cmd::params::DeprecationScope::enter();
         let command = EngineCommand::decode_wire(spec.id, params)?;
-        let decode_warnings = scope.finish_warnings(spec.id);
-        self.execute_typed_checked_with_hook(spec, command, caller, cancelled, decode_warnings, after_commit)
+        self.execute_typed_checked_with_hook(spec, command, caller, cancelled, after_commit)
     }
 
     #[cfg(test)]
@@ -1727,7 +1712,6 @@ impl Session {
         mut command: EngineCommand,
         caller: Caller,
         cancelled: &AtomicBool,
-        decode_warnings: Vec<String>,
         after_commit: F,
     ) -> Result<CommandOutcome, EngineError>
     where
@@ -1737,7 +1721,7 @@ impl Session {
             command.enforce_path_policy(&self.path_policy, &self.doc)?;
         }
         if matches!(command, EngineCommand::EditUndo(_) | EngineCommand::EditRedo(_)) {
-            return self.execute_undo_redo_typed_with_hook(spec, command, caller, cancelled, decode_warnings, after_commit);
+            return self.execute_undo_redo_typed_with_hook(spec, command, caller, cancelled, after_commit);
         }
 
         let read_only = !spec.effects.contains(cmd::Effects::MUTATES_DOCUMENT)
@@ -1748,7 +1732,7 @@ impl Session {
             let before_path = self.file_path.clone();
             let before_dirty = self.dirty;
             let before_clean_epoch = self.clean_epoch;
-            let res = invoke_typed_command(self, command, caller, cancelled, decode_warnings)?;
+            let res = invoke_typed_command(self, command, caller, cancelled)?;
             if let Err(hook_err) = after_commit(self, &res) {
                 self.doc.active_sheet_id = before_active;
                 self.doc.family_anchor_sheet_id = before_anchor;
@@ -1760,7 +1744,7 @@ impl Session {
             return Ok(res);
         }
 
-        self.execute_mutating_typed_with_hook(spec, command, caller, cancelled, decode_warnings, after_commit)
+        self.execute_mutating_typed_with_hook(spec, command, caller, cancelled, after_commit)
     }
 
     fn execute_undo_redo_typed_with_hook<F>(
@@ -1769,7 +1753,6 @@ impl Session {
         command: EngineCommand,
         caller: Caller,
         cancelled: &AtomicBool,
-        decode_warnings: Vec<String>,
         after_commit: F,
     ) -> Result<CommandOutcome, EngineError>
     where
@@ -1785,7 +1768,7 @@ impl Session {
                 || self.undo_checkpoint_bytes().saturating_add(document_checkpoint_bytes(&self.doc)) > MAX_UNDO_CHECKPOINT_BYTES_BUDGET);
         let undo_backup = redo_may_evict.then(|| self.undo_stack.clone());
 
-        let res = invoke_typed_command(self, command, caller, cancelled, decode_warnings)?;
+        let res = invoke_typed_command(self, command, caller, cancelled)?;
         if let Err(hook_err) = after_commit(self, &res) {
             if res.mutated {
                 if spec.id == "edit.undo" {
@@ -1815,7 +1798,6 @@ impl Session {
         command: EngineCommand,
         caller: Caller,
         cancelled: &AtomicBool,
-        decode_warnings: Vec<String>,
         after_commit: F,
     ) -> Result<CommandOutcome, EngineError>
     where
@@ -1826,10 +1808,7 @@ impl Session {
         {
             let prep = guard::run_guarded(spec.id, || cmd::table::prepare_fast_set_cell_typed(&self.doc, set_cell_params))?;
             if let Some(fast) = prep {
-                let mut outcome = cmd::table::fast_set_cell_outcome(&fast.sheet_id, fast.coord);
-                if caller != Caller::Replay {
-                    outcome.warnings.extend(decode_warnings);
-                }
+                let outcome = cmd::table::fast_set_cell_outcome(&fast.sheet_id, fast.coord);
                 let cell_slots = document_allocated_cell_slots(&self.doc);
                 let checkpoint_bytes = document_checkpoint_bytes(&self.doc);
                 let before_dirty = self.dirty;
@@ -1910,7 +1889,7 @@ impl Session {
         let before = self.doc.clone();
         let before_path = self.file_path.clone();
         let before_dirty = self.dirty;
-        let outcome = invoke_typed_command(self, command, caller, cancelled, decode_warnings);
+        let outcome = invoke_typed_command(self, command, caller, cancelled);
 
         match outcome {
             Ok(res) => {

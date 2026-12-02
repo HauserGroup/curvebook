@@ -23,7 +23,7 @@ use crate::cmd::helpers::{
     parse_color_string, parse_sheet_id, parse_subcolumn_mode, remap_analysis_hooks, remap_graph_spec_references, remap_layout_spec_references,
     require_data_sheet_mut, require_result_sheet, sanitize_title_controls, select_result_tab, sheet_id_exists, sync_info_linked_data_sheets,
 };
-use crate::cmd::params::{NonEmptyStrSchema, command_schema_with_aliases};
+use crate::cmd::params::NonEmptyStrSchema;
 use crate::cmd::project::{RecalcSummary, recalculate_dirty_with_links};
 use crate::cmd::{CommandSpec, Ctx};
 use crate::{CommandOutcome, EngineError};
@@ -133,11 +133,6 @@ pub struct CreateDataParams {
     #[schemars(length(min = 1))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graph_sheet_id: Option<String>,
-}
-
-pub(super) fn create_data_schema() -> Value {
-    // Retained until Stage 4 retires r16_5_cli_and_callers.rs
-    command_schema_with_aliases::<CreateDataParams>(&[("kind", &["archetype"])])
 }
 
 fn parse_table_kind(raw: &str) -> Result<TableKind, EngineError> {
@@ -510,11 +505,6 @@ pub struct RenameSheetParams {
     /// New title for the sheet.
     #[schemars(length(min = 1))]
     pub title: String,
-}
-
-pub(super) fn rename_sheet_schema() -> Value {
-    // Retained until Stage 4 retires r16_5_cli_and_callers.rs
-    command_schema_with_aliases::<RenameSheetParams>(&[("sheet_id", &["id"]), ("title", &["new_title"])])
 }
 
 fn rewrite_embedded_source_title(current: &str, old_source: &str, new_source: &str) -> Option<String> {
@@ -2518,7 +2508,7 @@ mod tests {
             &mut session,
             "sheet.createData",
             Caller::Ui,
-            json!({ "sheet_id": "d1", "title": "Dose", "archetype": "xy", "cols": 2, "rows": 4, "auto_family": true }),
+            json!({ "sheet_id": "d1", "title": "Dose", "kind": "xy", "cols": 2, "rows": 4, "auto_family": true }),
         )
         .unwrap();
         assert!(created.mutated);
@@ -2567,7 +2557,7 @@ mod tests {
             Caller::Mcp,
             json!({
                 "sheet_id": "mv-1",
-                "archetype": "multiple_variables",
+                "kind": "multiple_variables",
                 "rows": 3,
                 "variables": ["Score", { "title": "Group", "role": "categorical" }],
                 "auto_family": true
@@ -2766,7 +2756,7 @@ mod tests {
     #[test]
     fn sheet_rename_cascades_auto_titles_and_preserves_custom_titles() {
         let mut session = Session::new();
-        session.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "Assay A", "archetype": "column", "auto_graph": true })).unwrap();
+        session.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "Assay A", "kind": "column", "auto_graph": true })).unwrap();
         session.execute("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 10.0 })).unwrap();
         session.execute("table.setCell", json!({ "sheet_id": "d1", "row": 1, "col": 0, "value": 12.0 })).unwrap();
         let auto_graph_id = session.document().graph_sheets[0].id.clone();

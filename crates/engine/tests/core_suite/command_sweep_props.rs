@@ -90,11 +90,8 @@ fn seed_rich_fixture() -> Result<Session, String> {
     }
     let mut s = Session::from_document(doc);
     for (cmd_id, params) in [
-        (
-            "sheet.createData",
-            json!({ "sheet_id": "nested-1", "title": "Nested Plates", "archetype": "nested", "cols": 2, "rows": 3, "replicates": 2 }),
-        ),
-        ("sheet.createData", json!({ "sheet_id": "xy-dest", "title": "XY Scratch", "archetype": "xy", "cols": 2, "rows": 6 })),
+        ("sheet.createData", json!({ "sheet_id": "nested-1", "title": "Nested Plates", "kind": "nested", "cols": 2, "rows": 3, "replicates": 2 })),
+        ("sheet.createData", json!({ "sheet_id": "xy-dest", "title": "XY Scratch", "kind": "xy", "cols": 2, "rows": 6 })),
         ("transform.run", json!({ "sheet_id": "res-xform-seed", "source_sheet_id": "xy-1", "kind": "normalize" })),
         ("stats.run", json!({ "sheet_id": "res-anova-seed", "source_sheet_id": "col-1", "kind": "one_way_anova" })),
         ("fit.run", json!({ "sheet_id": "res-fit-seed", "source_sheet_id": "xy-1", "kind": "linear_regression" })),
@@ -133,7 +130,7 @@ fn sweep_valid_sheet_and_table_commands(s: &mut Session, covered: &mut BTreeSet<
         s,
         covered,
         &[
-            ("sheet.createData", json!({ "sheet_id": "xy-extra", "title": "Extra XY", "archetype": "xy", "cols": 1, "rows": 3 })),
+            ("sheet.createData", json!({ "sheet_id": "xy-extra", "title": "Extra XY", "kind": "xy", "cols": 1, "rows": 3 })),
             ("sheet.rename", json!({ "sheet_id": "xy-extra", "title": "Extra XY Renamed" })),
             ("sheet.duplicate", json!({ "sheet_id": "xy-extra", "new_sheet_id": "xy-dup", "title": "Duplicated XY" })),
             ("sheet.duplicateFamily", json!({ "sheet_id": "xy-1", "prefix": "fam", "clear_data": false })),
@@ -209,7 +206,7 @@ fn sweep_valid_sheet_and_table_commands(s: &mut Session, covered: &mut BTreeSet<
 fn sweep_valid_info_analysis_and_graph_commands(s: &mut Session, covered: &mut BTreeSet<&'static str>) -> Result<(), String> {
     let info_id = s.document().info_sheets.first().ok_or_else(|| String::from("missing info sheet"))?.id.as_str().to_owned();
     let eq_dir = TempDir::new("sweep-user-eq");
-    execute_checked(s, "sheet.createData", json!({ "sheet_id": "pval-1", "title": "P Stack", "archetype": "column", "cols": 1, "rows": 4 }))
+    execute_checked(s, "sheet.createData", json!({ "sheet_id": "pval-1", "title": "P Stack", "kind": "column", "cols": 1, "rows": 4 }))
         .map_err(|e| e.to_string())?;
     execute_checked(
         s,
@@ -434,11 +431,11 @@ fn sweep_every_catalog_command_hostile_and_corrupt_inputs() -> Result<(), String
 fn run_targeted_hostile_cases(base: &Session, command_id: &str) {
     let bad_inputs: Vec<Value> = match command_id {
         "sheet.createData" => vec![
-            json!({ "sheet_id": "xy-1", "archetype": "xy" }),
-            json!({ "sheet_id": "bad-dim", "archetype": "xy", "rows": u64::MAX }),
-            json!({ "sheet_id": "bad-cols", "archetype": "xy", "cols": 1025 }),
-            json!({ "sheet_id": "bad-rep", "archetype": "nested", "replicates": 513 }),
-            json!({ "sheet_id": "bad-arch", "archetype": "unknown_table_type" }),
+            json!({ "sheet_id": "xy-1", "kind": "xy" }),
+            json!({ "sheet_id": "bad-dim", "kind": "xy", "rows": u64::MAX }),
+            json!({ "sheet_id": "bad-cols", "kind": "xy", "cols": 1025 }),
+            json!({ "sheet_id": "bad-rep", "kind": "nested", "replicates": 513 }),
+            json!({ "sheet_id": "bad-arch", "kind": "unknown_table_type" }),
         ],
         "table.setCell" | "table.setCells" => vec![
             json!({ "sheet_id": "xy-1", "row": u64::MAX, "col": 0, "value": 1.0 }),
@@ -591,7 +588,7 @@ fn run_targeted_hostile_cases(base: &Session, command_id: &str) {
 fn verify_cyclic_and_frozen_protections() -> Result<(), String> {
     let mut s = seed_rich_fixture()?;
     for id in ["link-a", "link-b", "link-c"] {
-        execute_checked(&mut s, "sheet.createData", json!({ "sheet_id": id, "archetype": "xy", "cols": 1, "rows": 4 })).map_err(|e| e.to_string())?;
+        execute_checked(&mut s, "sheet.createData", json!({ "sheet_id": id, "kind": "xy", "cols": 1, "rows": 4 })).map_err(|e| e.to_string())?;
     }
     let link_params = |dst: &str, src: &str, sr: usize| json!({ "target_sheet_id": dst, "source_sheet_id": src, "source_range": { "start": { "row": 0, "col": 0 }, "end": { "row": 1, "col": 0 } }, "start_row": sr, "start_col": 0 });
     execute_checked(&mut s, "table.pasteLink", link_params("link-b", "link-a", 0)).map_err(|e| e.to_string())?;
@@ -861,7 +858,7 @@ fn build_step_command(doc: &ProjectDocument, step: &SweepStep, step_num: usize) 
                 let p = match arch_idx % 3 {
                     0 => json!({ "sheet_id": "bad", "rows": u64::MAX }),
                     1 => json!({ "sheet_id": format!("fuzz-{step_num}"), "archetype": "not_a_table" }),
-                    _ => json!({ "sheet_id": pick_data_id(doc, *arch_idx), "archetype": "xy" }),
+                    _ => json!({ "sheet_id": pick_data_id(doc, *arch_idx), "kind": "xy" }),
                 };
                 return ("sheet.createData", p);
             }
@@ -870,10 +867,10 @@ fn build_step_command(doc: &ProjectDocument, step: &SweepStep, step_num: usize) 
             if arch == "multiple_variables" {
                 (
                     "sheet.createData",
-                    json!({ "sheet_id": sid, "archetype": "multiple_variables", "cols": 3, "rows": *rows, "variables": [{ "title": "Cohort", "role": "Categorical" }, { "title": "Score", "role": "Continuous" }, { "title": "Scaled", "role": "Continuous" }] }),
+                    json!({ "sheet_id": sid, "kind": "multiple_variables", "cols": 3, "rows": *rows, "variables": [{ "title": "Cohort", "role": "Categorical" }, { "title": "Score", "role": "Continuous" }, { "title": "Scaled", "role": "Continuous" }] }),
                 )
             } else {
-                ("sheet.createData", json!({ "sheet_id": sid, "archetype": arch, "cols": *cols, "rows": *rows }))
+                ("sheet.createData", json!({ "sheet_id": sid, "kind": arch, "cols": *cols, "rows": *rows }))
             }
         }
         SweepStep::SetCells { target_idx, row, col, val_kind } => {

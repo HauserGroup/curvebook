@@ -1,7 +1,5 @@
 //! Draft 2020-12 JSON Schema builders and RFC-6901 validating decoder for command parameters.
 
-use std::cell::RefCell;
-
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
 use serde::de::DeserializeOwned;
@@ -10,78 +8,6 @@ use serde_json::{Map, Value, json};
 use crate::{EngineError, ErrorCode};
 
 const MAX_SCHEMA_DEPTH: usize = 32;
-
-/// Retired parameter spelling detected during command parameter parsing or lookup,
-/// paired with its canonical `snake_case` replacement.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct DeprecationHit {
-    /// Retired parameter spelling supplied by the caller.
-    pub deprecated: String,
-    /// Canonical `snake_case` replacement key.
-    pub canonical: String,
-}
-
-thread_local! {
-    static DEPRECATION_SCOPES: RefCell<Vec<Vec<DeprecationHit>>> = const { RefCell::new(Vec::new()) };
-}
-
-/// RAII scope collecting retired parameter spellings observed while executing one command.
-pub(crate) struct DeprecationScope {
-    active: bool,
-}
-
-impl DeprecationScope {
-    /// Push a new empty collection frame onto the thread-local deprecation stack.
-    #[must_use]
-    pub(crate) fn enter() -> Self {
-        DEPRECATION_SCOPES.with(|stack| {
-            stack.borrow_mut().push(Vec::new());
-        });
-        Self { active: true }
-    }
-
-    /// Pop the active collection frame and format deduplicated deprecation warnings for `command_id`.
-    #[must_use]
-    pub(crate) fn finish_warnings(mut self, command_id: &str) -> Vec<String> {
-        self.active = false;
-        let hits = DEPRECATION_SCOPES.with(|stack| stack.borrow_mut().pop().unwrap_or_default());
-        hits.into_iter().map(|hit| format_deprecation_warning(command_id, &hit)).collect()
-    }
-}
-
-impl Drop for DeprecationScope {
-    fn drop(&mut self) {
-        if self.active {
-            let _ = DEPRECATION_SCOPES.with(|stack| stack.borrow_mut().pop());
-        }
-    }
-}
-
-fn push_unique_hit(out: &mut Vec<DeprecationHit>, hit: DeprecationHit) {
-    if hit.deprecated != hit.canonical && !out.iter().any(|existing| existing == &hit) {
-        out.push(hit);
-    }
-}
-
-fn push_hits_to_active_scope(hits: &[DeprecationHit]) {
-    if hits.is_empty() {
-        return;
-    }
-    DEPRECATION_SCOPES.with(|stack| {
-        if let Some(frame) = stack.borrow_mut().last_mut() {
-            for hit in hits {
-                push_unique_hit(frame, hit.clone());
-            }
-        }
-    });
-}
-
-/// Format a deterministic user-facing deprecation notice for a retired parameter spelling.
-// Retained until Stage 4 retires r16_5_cli_and_callers.rs
-#[must_use]
-pub fn format_deprecation_warning(command_id: &str, hit: &DeprecationHit) -> String {
-    format!("parameter `{}` is deprecated for `{command_id}`; use canonical `{}` instead", hit.deprecated, hit.canonical)
-}
 
 /// Schema for commands taking no parameters (an empty object).
 #[must_use]
@@ -108,15 +34,6 @@ pub fn command_schema<T: JsonSchema>() -> Value {
     root
 }
 
-/// Generate a Draft 2020-12 command parameter schema from `T` with retired legacy
-/// aliases documented via `x-deprecated-aliases`.
-#[must_use]
-pub fn command_schema_with_aliases<T: JsonSchema>(aliases: &[(&str, &[&str])]) -> Value {
-    let mut schema = command_schema::<T>();
-    attach_deprecated_aliases(&mut schema, aliases);
-    schema
-}
-
 /// Marker type for `#[schemars(with = "NonEmptyStrSchema")]` (and inside `Vec<NonEmptyStrSchema>`)
 /// to emit `{ "type": "string", "minLength": 1 }` without duplicating custom schema closures.
 pub(crate) struct NonEmptyStrSchema;
@@ -135,20 +52,6 @@ impl JsonSchema for NonEmptyStrSchema {
             "type": "string",
             "minLength": 1
         })
-    }
-}
-
-/// Attach `x-deprecated-aliases` metadata to an object schema.
-pub fn attach_deprecated_aliases(schema: &mut Value, aliases: &[(&str, &[&str])]) {
-    let mut alias_map = Map::new();
-    for (canonical, list) in aliases {
-        let items: Vec<Value> = list.iter().map(|a| Value::String((*a).to_owned())).collect();
-        alias_map.insert((*canonical).to_owned(), Value::Array(items));
-    }
-    if let Value::Object(map) = schema
-        && !alias_map.is_empty()
-    {
-        map.insert(String::from("x-deprecated-aliases"), Value::Object(alias_map));
     }
 }
 
@@ -255,19 +158,6 @@ pub fn obj_schema(props: Vec<(&str, Value)>, required: &[&str], additional_prope
     })
 }
 
-/// Build an object schema documenting retired legacy aliases via `x-deprecated-aliases`.
-///
-/// Each entry `(canonical_key, aliases)` allows any listed alias to populate
-/// `canonical_key` during [`parse_params`] (while emitting a deprecation warning)
-/// before validation and deserialization.
-// Retained until Stage 4 retires r16_5_cli_and_callers.rs
-#[must_use]
-pub fn obj_schema_with_aliases(props: Vec<(&str, Value)>, required: &[&str], aliases: Vec<(&str, &[&str])>, additional_properties: bool) -> Value {
-    let mut schema = obj_schema(props, required, additional_properties);
-    attach_deprecated_aliases(&mut schema, &aliases);
-    schema
-}
-
 /// Build a string property schema.
 #[must_use]
 pub fn str_schema(description: &str) -> Value {
@@ -360,29 +250,15 @@ pub fn schema_node_to_value(node: &curvebook_doc::SchemaNode) -> Result<Value, E
 }
 
 /// Validate `raw` against a Draft 2020-12 JSON Schema, reporting RFC-6901 JSON-pointer errors,
-/// and deserialize into `T` while rejecting undeclared fields on closed parameter structs and
-/// returning any retired `x-deprecated-aliases` spellings supplied in `raw`.
-///
-/// # Errors
-/// Returns [`EngineError`] with [`ErrorCode::BadInput`] and `details: { "pointer": "..." }`
-/// if validation or deserialization fails.
-pub fn parse_params_with_warnings<T: DeserializeOwned>(schema: &Value, mut raw: Value) -> Result<(T, Vec<DeprecationHit>), EngineError> {
-    let mut hits = Vec::new();
-    validate_value_with_hits(schema, schema, &mut raw, "", 0, &mut hits)?;
-    push_hits_to_active_scope(&hits);
-    let de = StrictValueDeserializer { value: &raw, pointer: String::new(), field_name: None, allow_ignored_fields: is_open_catchall_schema(schema) };
-    let parsed = T::deserialize(de).map_err(StrictDeError::into_engine_error)?;
-    Ok((parsed, hits))
-}
-
-/// Validate `raw` against a Draft 2020-12 JSON Schema, reporting RFC-6901 JSON-pointer errors,
 /// and deserialize into `T` while rejecting undeclared fields on closed parameter structs.
 ///
 /// # Errors
 /// Returns [`EngineError`] with [`ErrorCode::BadInput`] and `details: { "pointer": "..." }`
 /// if validation or deserialization fails.
 pub fn parse_params<T: DeserializeOwned>(schema: &Value, raw: Value) -> Result<T, EngineError> {
-    parse_params_with_warnings(schema, raw).map(|(parsed, _)| parsed)
+    validate_value(schema, schema, &raw, "", 0)?;
+    let de = StrictValueDeserializer { value: &raw, pointer: String::new(), field_name: None, allow_ignored_fields: is_open_catchall_schema(schema) };
+    T::deserialize(de).map_err(StrictDeError::into_engine_error)
 }
 
 /// Strictly deserialize a JSON [`Value`] into `T`, rejecting unknown struct fields at any nesting depth.
@@ -907,75 +783,46 @@ fn resolve_ref<'a>(root: &'a Value, ref_str: &str, pointer: &str) -> Result<&'a 
     Ok(cur)
 }
 
-fn validate_value_with_hits(
-    root: &Value,
-    schema: &Value,
-    val: &mut Value,
-    pointer: &str,
-    depth: usize,
-    hits: &mut Vec<DeprecationHit>,
-) -> Result<(), EngineError> {
+fn validate_value(root: &Value, schema: &Value, val: &Value, pointer: &str, depth: usize) -> Result<(), EngineError> {
     if depth > MAX_SCHEMA_DEPTH {
         return Err(pointer_error(pointer, "parameter validation exceeded schema depth limit"));
     }
     match schema {
         Value::Bool(true) => Ok(()),
         Value::Bool(false) => Err(pointer_error(pointer, "parameter rejected by schema")),
-        Value::Object(schema_obj) => validate_schema_object(root, schema_obj, val, pointer, depth, hits),
+        Value::Object(schema_obj) => validate_schema_object(root, schema_obj, val, pointer, depth),
         _ => Ok(()),
     }
 }
 
-fn validate_schema_object(
-    root: &Value,
-    schema_obj: &Map<String, Value>,
-    val: &mut Value,
-    pointer: &str,
-    depth: usize,
-    hits: &mut Vec<DeprecationHit>,
-) -> Result<(), EngineError> {
+fn validate_schema_object(root: &Value, schema_obj: &Map<String, Value>, val: &Value, pointer: &str, depth: usize) -> Result<(), EngineError> {
     if let Some(Value::String(ref_str)) = schema_obj.get("$ref") {
         let target = resolve_ref(root, ref_str, pointer)?;
-        validate_value_with_hits(root, target, val, pointer, depth.saturating_add(1), hits)?;
+        validate_value(root, target, val, pointer, depth.saturating_add(1))?;
     }
     if let Some(Value::Array(all_of)) = schema_obj.get("allOf") {
         for sub in all_of {
-            validate_value_with_hits(root, sub, val, pointer, depth.saturating_add(1), hits)?;
+            validate_value(root, sub, val, pointer, depth.saturating_add(1))?;
         }
     }
     if let Some(Value::Array(any_of)) = schema_obj.get("anyOf") {
-        validate_any_of(root, any_of, val, pointer, depth, hits)?;
+        validate_any_of(root, any_of, val, pointer, depth)?;
     }
     if let Some(Value::Array(one_of)) = schema_obj.get("oneOf") {
-        validate_one_of(root, one_of, val, pointer, depth, hits)?;
+        validate_one_of(root, one_of, val, pointer, depth)?;
     }
     if let Some(expected_type) = schema_obj.get("type") {
         validate_type_constraint(expected_type, val, pointer)?;
     }
     validate_enum_and_const(schema_obj, val, pointer)?;
-    validate_typed_keywords(root, schema_obj, val, pointer, depth, hits)
+    validate_typed_keywords(root, schema_obj, val, pointer, depth)
 }
 
-fn validate_any_of(
-    root: &Value,
-    variants: &[Value],
-    val: &mut Value,
-    pointer: &str,
-    depth: usize,
-    hits: &mut Vec<DeprecationHit>,
-) -> Result<(), EngineError> {
+fn validate_any_of(root: &Value, variants: &[Value], val: &Value, pointer: &str, depth: usize) -> Result<(), EngineError> {
     let mut deepest: Option<(usize, EngineError)> = None;
     for sub in variants {
-        let mut candidate = val.clone();
-        let mut branch_hits = Vec::new();
-        match validate_value_with_hits(root, sub, &mut candidate, pointer, depth.saturating_add(1), &mut branch_hits) {
-            Ok(()) => {
-                *val = candidate;
-                for hit in branch_hits {
-                    push_unique_hit(hits, hit);
-                }
-                return Ok(());
-            }
+        match validate_value(root, sub, val, pointer, depth.saturating_add(1)) {
+            Ok(()) => return Ok(()),
             Err(err) => {
                 let err_depth = pointer_depth(&err);
                 if deepest.as_ref().is_none_or(|(best, _)| err_depth > *best) {
@@ -987,26 +834,13 @@ fn validate_any_of(
     Err(deepest.map_or_else(|| pointer_error(pointer, "value did not match anyOf schema variants"), |(_, err)| err))
 }
 
-fn validate_one_of(
-    root: &Value,
-    variants: &[Value],
-    val: &mut Value,
-    pointer: &str,
-    depth: usize,
-    hits: &mut Vec<DeprecationHit>,
-) -> Result<(), EngineError> {
-    let mut matched: Option<(Value, Vec<DeprecationHit>)> = None;
+fn validate_one_of(root: &Value, variants: &[Value], val: &Value, pointer: &str, depth: usize) -> Result<(), EngineError> {
     let mut match_count = 0usize;
     let mut deepest: Option<(usize, EngineError)> = None;
     for sub in variants {
-        let mut candidate = val.clone();
-        let mut branch_hits = Vec::new();
-        match validate_value_with_hits(root, sub, &mut candidate, pointer, depth.saturating_add(1), &mut branch_hits) {
+        match validate_value(root, sub, val, pointer, depth.saturating_add(1)) {
             Ok(()) => {
                 match_count = match_count.saturating_add(1);
-                if matched.is_none() {
-                    matched = Some((candidate, branch_hits));
-                }
             }
             Err(err) => {
                 let err_depth = pointer_depth(&err);
@@ -1017,12 +851,6 @@ fn validate_one_of(
         }
     }
     if match_count == 1 {
-        if let Some((canon, branch_hits)) = matched {
-            *val = canon;
-            for hit in branch_hits {
-                push_unique_hit(hits, hit);
-            }
-        }
         return Ok(());
     }
     if match_count > 1 {
@@ -1067,19 +895,12 @@ fn validate_enum_and_const(schema_obj: &Map<String, Value>, val: &Value, pointer
     Ok(())
 }
 
-fn validate_typed_keywords(
-    root: &Value,
-    schema_obj: &Map<String, Value>,
-    val: &mut Value,
-    pointer: &str,
-    depth: usize,
-    hits: &mut Vec<DeprecationHit>,
-) -> Result<(), EngineError> {
+fn validate_typed_keywords(root: &Value, schema_obj: &Map<String, Value>, val: &Value, pointer: &str, depth: usize) -> Result<(), EngineError> {
     match val {
         Value::String(text) => validate_string_keywords(schema_obj, text, pointer),
         Value::Number(num) => validate_number_keywords(schema_obj, num, pointer),
-        Value::Array(arr) => validate_array_keywords(root, schema_obj, arr, pointer, depth, hits),
-        Value::Object(obj) => validate_object_keywords(root, schema_obj, obj, pointer, depth, hits),
+        Value::Array(arr) => validate_array_keywords(root, schema_obj, arr, pointer, depth),
+        Value::Object(obj) => validate_object_keywords(root, schema_obj, obj, pointer, depth),
         Value::Null | Value::Bool(_) => Ok(()),
     }
 }
@@ -1126,14 +947,7 @@ fn validate_number_keywords(schema_obj: &Map<String, Value>, num: &serde_json::N
     Ok(())
 }
 
-fn validate_array_keywords(
-    root: &Value,
-    schema_obj: &Map<String, Value>,
-    arr: &mut [Value],
-    pointer: &str,
-    depth: usize,
-    hits: &mut Vec<DeprecationHit>,
-) -> Result<(), EngineError> {
+fn validate_array_keywords(root: &Value, schema_obj: &Map<String, Value>, arr: &[Value], pointer: &str, depth: usize) -> Result<(), EngineError> {
     if let Some(min_items) = schema_obj.get("minItems").and_then(Value::as_u64)
         && (arr.len() as u64) < min_items
     {
@@ -1146,78 +960,16 @@ fn validate_array_keywords(
     }
     let prefix = schema_obj.get("prefixItems").and_then(Value::as_array);
     let items_schema = schema_obj.get("items");
-    for (idx, item) in arr.iter_mut().enumerate() {
+    for (idx, item) in arr.iter().enumerate() {
         let item_ptr = append_pointer(pointer, &idx.to_string());
         if let Some(prefix_arr) = prefix
             && let Some(prefix_schema) = prefix_arr.get(idx)
         {
-            validate_value_with_hits(root, prefix_schema, item, &item_ptr, depth.saturating_add(1), hits)?;
+            validate_value(root, prefix_schema, item, &item_ptr, depth.saturating_add(1))?;
             continue;
         }
         if let Some(item_schema) = items_schema {
-            validate_value_with_hits(root, item_schema, item, &item_ptr, depth.saturating_add(1), hits)?;
-        }
-    }
-    Ok(())
-}
-
-// Retained until Stage 4 retires r16_5_cli_and_callers.rs
-fn canonicalize_aliases(
-    obj: &mut Map<String, Value>,
-    schema_obj: &Map<String, Value>,
-    pointer: &str,
-    hits: &mut Vec<DeprecationHit>,
-) -> Result<(), EngineError> {
-    let props = schema_obj.get("properties").and_then(Value::as_object);
-    let Some(Value::Object(alias_map)) = schema_obj.get("x-deprecated-aliases") else {
-        return Ok(());
-    };
-    for (canonical, aliases_val) in alias_map {
-        let Some(alias_list) = aliases_val.as_array() else {
-            continue;
-        };
-        let active_aliases: Vec<&str> = alias_list
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|&alias| {
-                let is_declared_prop = props.is_some_and(|p| p.contains_key(alias));
-                alias != canonical && !is_declared_prop && obj.contains_key(alias)
-            })
-            .collect();
-        for &alias in &active_aliases {
-            push_unique_hit(hits, DeprecationHit { deprecated: alias.to_owned(), canonical: canonical.clone() });
-        }
-        if let Some(canon_val) = obj.get(canonical) {
-            for &alias in &active_aliases {
-                if obj.get(alias).is_some_and(|alias_val| alias_val != canon_val) {
-                    let ptr = append_pointer(pointer, alias);
-                    return Err(pointer_error(
-                        &ptr,
-                        format!("conflicting values supplied for canonical parameter `{canonical}` and deprecated alias `{alias}`"),
-                    ));
-                }
-            }
-            for alias in active_aliases {
-                obj.remove(alias);
-            }
-        } else if let Some((&first_alias, rest_aliases)) = active_aliases.split_first() {
-            if let Some(first_val) = obj.get(first_alias) {
-                for &other_alias in rest_aliases {
-                    if obj.get(other_alias).is_some_and(|other_val| other_val != first_val) {
-                        let ptr = append_pointer(pointer, other_alias);
-                        return Err(pointer_error(
-                            &ptr,
-                            format!("conflicting values supplied for deprecated aliases `{first_alias}` and `{other_alias}` of `{canonical}`"),
-                        ));
-                    }
-                }
-            }
-            if let Some(moved) = obj.remove(first_alias) {
-                obj.insert(canonical.clone(), moved);
-            }
-            for &other_alias in rest_aliases {
-                obj.remove(other_alias);
-            }
+            validate_value(root, item_schema, item, &item_ptr, depth.saturating_add(1))?;
         }
     }
     Ok(())
@@ -1226,12 +978,10 @@ fn canonicalize_aliases(
 fn validate_object_keywords(
     root: &Value,
     schema_obj: &Map<String, Value>,
-    obj: &mut Map<String, Value>,
+    obj: &Map<String, Value>,
     pointer: &str,
     depth: usize,
-    hits: &mut Vec<DeprecationHit>,
 ) -> Result<(), EngineError> {
-    canonicalize_aliases(obj, schema_obj, pointer, hits)?;
     if let Some(Value::Array(required)) = schema_obj.get("required") {
         for req_key in required.iter().filter_map(Value::as_str) {
             if !obj.contains_key(req_key) {
@@ -1242,10 +992,10 @@ fn validate_object_keywords(
     }
     let props = schema_obj.get("properties").and_then(Value::as_object);
     let additional = schema_obj.get("additionalProperties");
-    for (key, child_val) in obj.iter_mut() {
+    for (key, child_val) in obj {
         let child_ptr = append_pointer(pointer, key);
         if let Some(prop_schema) = props.and_then(|p| p.get(key)) {
-            validate_value_with_hits(root, prop_schema, child_val, &child_ptr, depth.saturating_add(1), hits)?;
+            validate_value(root, prop_schema, child_val, &child_ptr, depth.saturating_add(1))?;
         } else if let Some(extra_rule) = additional {
             match extra_rule {
                 Value::Bool(false) => {
@@ -1253,7 +1003,7 @@ fn validate_object_keywords(
                 }
                 Value::Bool(true) => {}
                 extra_schema => {
-                    validate_value_with_hits(root, extra_schema, child_val, &child_ptr, depth.saturating_add(1), hits)?;
+                    validate_value(root, extra_schema, child_val, &child_ptr, depth.saturating_add(1))?;
                 }
             }
         }
@@ -1331,10 +1081,9 @@ mod tests {
             &["row", "col", "value"],
             false,
         );
-        obj_schema_with_aliases(
+        obj_schema(
             vec![("sheet_id", non_empty_str_schema("Target sheet id")), ("cells", array_schema("Cells to update", cell_schema, Some(1), None))],
             &["sheet_id", "cells"],
-            vec![("sheet_id", &["sheetId", "id"])],
             false,
         )
     }
@@ -1362,12 +1111,12 @@ mod tests {
     }
 
     #[test]
-    fn resolves_aliases_and_preserves_canonical_validation() {
+    fn canonical_params_decode_and_retired_aliases_are_rejected() {
         let schema = set_cells_schema();
         assert!(schema.get("x-aliases").is_none(), "retired x-aliases key must not be emitted");
-        assert!(schema.get("x-deprecated-aliases").is_some(), "schema must emit x-deprecated-aliases");
+        assert!(schema.get("x-deprecated-aliases").is_none(), "retired x-deprecated-aliases key must not be emitted");
 
-        let (canonical_parsed, canonical_hits) = parse_params_with_warnings::<SetCellsParams>(
+        let canonical_parsed = parse_params::<SetCellsParams>(
             &schema,
             json!({
                 "sheet_id": "data_1",
@@ -1375,50 +1124,20 @@ mod tests {
             }),
         )
         .expect("canonical input should decode cleanly");
-        assert!(canonical_hits.is_empty(), "canonical params must emit zero deprecation hits");
+        assert_eq!(
+            canonical_parsed,
+            SetCellsParams { sheet_id: String::from("data_1"), cells: vec![CellUpdate { row: 0, col: 1, value: String::from("42") }] }
+        );
 
-        let (parsed, hits) = parse_params_with_warnings::<SetCellsParams>(
+        let retired = parse_params::<SetCellsParams>(
             &schema,
             json!({
                 "sheetId": "data_1",
                 "cells": [{ "row": 0, "col": 1, "value": "42" }]
             }),
         )
-        .expect("alias should decode cleanly");
-        assert_eq!(parsed, canonical_parsed);
-        assert_eq!(
-            parsed,
-            SetCellsParams { sheet_id: String::from("data_1"), cells: vec![CellUpdate { row: 0, col: 1, value: String::from("42") }] }
-        );
-        assert_eq!(hits, vec![DeprecationHit { deprecated: String::from("sheetId"), canonical: String::from("sheet_id") }]);
-
-        let bad_alias = parse_params::<SetCellsParams>(
-            &schema,
-            json!({
-                "sheetId": "",
-                "cells": [{ "row": 0, "col": 0, "value": "x" }]
-            }),
-        )
-        .expect_err("empty aliased sheetId must still trigger minLength");
-        assert_eq!(bad_alias.details.as_ref().and_then(|d| d.get("pointer")).and_then(Value::as_str), Some("/sheet_id"));
-
-        // Rejected anyOf variants must not leak deprecation hits.
-        let variant_a = obj_schema_with_aliases(
-            vec![("kind", json!({ "const": "a" })), ("target", str_schema("Target A"))],
-            &["kind", "target"],
-            vec![("target", &["legacy_a"])],
-            false,
-        );
-        let variant_b = obj_schema_with_aliases(
-            vec![("kind", json!({ "const": "b" })), ("target", str_schema("Target B"))],
-            &["kind", "target"],
-            vec![("target", &["legacy_b"])],
-            false,
-        );
-        let any_schema = json!({ "anyOf": [variant_a, variant_b] });
-        let (_v, variant_hits) =
-            parse_params_with_warnings::<Value>(&any_schema, json!({ "kind": "b", "legacy_b": "ok" })).expect("second anyOf variant should validate");
-        assert_eq!(variant_hits, vec![DeprecationHit { deprecated: String::from("legacy_b"), canonical: String::from("target") }]);
+        .expect_err("retired alias must be rejected");
+        assert_eq!(retired.code, ErrorCode::BadInput);
     }
 
     #[test]
@@ -1488,7 +1207,7 @@ mod tests {
     }
 
     #[test]
-    fn command_schema_inlines_defs_enforces_closed_objects_and_supports_aliases() {
+    fn command_schema_inlines_defs_and_enforces_closed_objects() {
         #[derive(Debug, Deserialize, JsonSchema, PartialEq)]
         #[serde(rename_all = "snake_case")]
         enum Kind {
@@ -1530,14 +1249,14 @@ mod tests {
         #[serde(deny_unknown_fields)]
         struct EmptyCmd {}
 
-        let schema = command_schema_with_aliases::<SampleCmd>(&[("sheet_id", &["id"])]);
+        let schema = command_schema::<SampleCmd>();
         assert!(schema.get("$defs").is_none(), "inlined schema must remove $defs: {schema}");
         assert_eq!(schema.get("additionalProperties"), Some(&json!(false)));
         assert!(schema.pointer("/properties/crop/anyOf/0/properties/left_pt").is_some(), "nested $ref must be inlined: {schema}");
         assert_eq!(schema.pointer("/properties/crop/anyOf/0/additionalProperties"), Some(&json!(false)));
 
-        let ok = parse_params::<SampleCmd>(&schema, json!({ "id": "d1", "kind": null, "row": null, "crop": { "left_pt": 2.0 } }))
-            .expect("valid null and alias");
+        let ok = parse_params::<SampleCmd>(&schema, json!({ "sheet_id": "d1", "kind": null, "row": null, "crop": { "left_pt": 2.0 } }))
+            .expect("valid canonical input and nulls");
         assert_eq!(ok.sheet_id, "d1");
         assert_eq!(ok.kind, None);
         assert_eq!(ok.row, None);

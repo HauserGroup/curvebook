@@ -117,7 +117,7 @@ fn rv57_recode_levels_refreshes_inferred_continuous_role_to_categorical() {
     run_cmds(
         &mut session,
         &[
-            ("sheet.createData", json!({ "sheet_id": "mv-num", "archetype": "multiple_variables", "cols": 2, "rows": 3, "auto_graph": false })),
+            ("sheet.createData", json!({ "sheet_id": "mv-num", "kind": "multiple_variables", "cols": 2, "rows": 3, "auto_graph": false })),
             ("table.setCells", json!({ "sheet_id": "mv-num", "rows": [[1.0, 1.0], [2.0, 2.0], [3.0, 3.0]] })),
             ("table.setVariableRole", json!({ "sheet_id": "mv-num", "col": 1, "role": "label" })),
         ],

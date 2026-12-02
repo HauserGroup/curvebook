@@ -464,8 +464,9 @@ fn fa_sec11_08_all_sheet_schemas_publish_additional_properties_false_and_reject_
         assert_bad_pointer(&mut session, cmd_id, params, "/bogus");
     }
 
-    let renamed = ok_cmd(&mut session, "sheet.rename", json!({ "id": "s1", "new_title": "Aliased" }))?;
-    assert!(!renamed.warnings.is_empty() && ds(&session, "s1").title == "Aliased");
+    assert_bad_pointer(&mut session, "sheet.rename", json!({ "id": "s1", "new_title": "Aliased" }), "/sheet_id");
+    let renamed = ok_cmd(&mut session, "sheet.rename", json!({ "sheet_id": "s1", "title": "Canonical" }))?;
+    assert!(renamed.warnings.is_empty() && ds(&session, "s1").title == "Canonical");
     Ok(())
 }
 

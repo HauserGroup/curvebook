@@ -24,7 +24,7 @@ fn r1_s07_06a_recovery_after_checkpoint_then_undo_and_redo_matches_live() -> Res
     live.execute_and_record(
         &mut journal,
         "sheet.createData",
-        json!({ "sheet_id": "d1", "title": "UndoTable", "archetype": "column", "cols": 2, "rows": 4 }),
+        json!({ "sheet_id": "d1", "title": "UndoTable", "kind": "column", "cols": 2, "rows": 4 }),
     )?;
     live.execute_and_record(&mut journal, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 10.0 }))?;
     live.execute_and_record(&mut journal, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 42.0 }))?;
@@ -62,7 +62,7 @@ fn r1_s07_06b_recovery_never_rereads_mutated_or_deleted_external_files() -> Resu
     live.execute_and_record(
         &mut journal,
         "sheet.createData",
-        json!({ "sheet_id": "plate", "title": "Plate", "archetype": "column", "cols": 2, "rows": 4 }),
+        json!({ "sheet_id": "plate", "title": "Plate", "kind": "column", "cols": 2, "rows": 4 }),
     )?;
     live.execute_and_record(&mut journal, "table.importCsv", json!({ "sheet_id": "plate", "path": csv_path.to_string_lossy(), "link": true }))?;
     // Also exercise unlinked table.importCsv creating a new sheet directly from an external path.
@@ -74,7 +74,7 @@ fn r1_s07_06b_recovery_never_rereads_mutated_or_deleted_external_files() -> Resu
     live.execute_and_record(
         &mut journal,
         "sheet.createData",
-        json!({ "sheet_id": "notes", "title": "Followup", "archetype": "column", "cols": 1, "rows": 2 }),
+        json!({ "sheet_id": "notes", "title": "Followup", "kind": "column", "cols": 1, "rows": 2 }),
     )?;
     live.execute_and_record(&mut journal, "table.setCell", json!({ "sheet_id": "notes", "row": 0, "col": 0, "value": 88.0 }))?;
 
@@ -108,7 +108,7 @@ fn r1_s07_06b_recovery_never_rereads_mutated_or_deleted_external_files() -> Resu
     paste_sess.execute_and_record(
         &mut paste_journal,
         "sheet.createData",
-        json!({ "sheet_id": "target", "title": "Target", "archetype": "column", "cols": 2, "rows": 4 }),
+        json!({ "sheet_id": "target", "title": "Target", "kind": "column", "cols": 2, "rows": 4 }),
     )?;
     paste_sess.execute_and_record(
         &mut paste_journal,
@@ -131,7 +131,7 @@ fn engine_open_with_recovery_quarantines_interior_corrupt_wal_lines_and_reports_
     live.execute_and_record(
         &mut journal,
         "sheet.createData",
-        json!({ "sheet_id": "d-int", "title": "Intact", "archetype": "column", "cols": 1, "rows": 2 }),
+        json!({ "sheet_id": "d-int", "title": "Intact", "kind": "column", "cols": 1, "rows": 2 }),
     )?;
     {
         use std::io::Write;
@@ -223,11 +223,7 @@ fn s10_4_project_merge_and_merge_imports_wal_checkpoint_survive_mutated_or_delet
     )?;
 
     let (mut live, mut journal, _) = Session::open_with_recovery(MemoryJournalBackend::new(), "merge-wal-1", 5_000, 1_000)?;
-    live.execute_and_record(
-        &mut journal,
-        "sheet.createData",
-        json!({ "sheet_id": "d1", "title": "Base", "archetype": "column", "cols": 1, "rows": 2 }),
-    )?;
+    live.execute_and_record(&mut journal, "sheet.createData", json!({ "sheet_id": "d1", "title": "Base", "kind": "column", "cols": 1, "rows": 2 }))?;
     live.execute_and_record(&mut journal, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 5.0 }))?;
     live.execute_and_record(&mut journal, "project.merge", json!({ "path": merge_proj_path.to_string_lossy(), "merged_at": "unix:1700001000" }))?;
     live.execute_and_record(

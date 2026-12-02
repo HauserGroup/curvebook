@@ -3478,11 +3478,11 @@ mod tests {
     fn seeded_session() -> Session {
         let mut s = Session::new();
         for p in [
-            json!({ "sheet_id": "xy-1", "archetype": "xy", "cols": 2, "rows": 4 }),
-            json!({ "sheet_id": "col-1", "archetype": "column", "cols": 2, "rows": 4 }),
-            json!({ "sheet_id": "nest-1", "archetype": "nested", "cols": 2, "rows": 3, "replicates": 3 }),
+            json!({ "sheet_id": "xy-1", "kind": "xy", "cols": 2, "rows": 4 }),
+            json!({ "sheet_id": "col-1", "kind": "column", "cols": 2, "rows": 4 }),
+            json!({ "sheet_id": "nest-1", "kind": "nested", "cols": 2, "rows": 3, "replicates": 3 }),
             json!({
-                "sheet_id": "mv-1", "archetype": "multiple_variables", "cols": 2, "rows": 3,
+                "sheet_id": "mv-1", "kind": "multiple_variables", "cols": 2, "rows": 3,
                 "variables": [{ "title": "Arm", "role": "Categorical" }, { "title": "Dose", "role": "Continuous" }]
             }),
         ] {
@@ -3587,7 +3587,7 @@ mod tests {
         }
         assert_eq!(nested_of(&s, "nest-tall")?.groups[0].subcolumn_titles, vec!["Unit 1", "Shared Bio 2"]);
 
-        s.execute("sheet.createData", json!({ "sheet_id": "nest-wide", "archetype": "nested", "cols": 1, "rows": 2, "replicates": 4 }))
+        s.execute("sheet.createData", json!({ "sheet_id": "nest-wide", "kind": "nested", "cols": 1, "rows": 2, "replicates": 4 }))
             .map_err(|e| e.to_string())?;
         s.execute("table.setSubcolumnTitles", json!({ "sheet_id": "nest-wide", "col": 0, "subcol": 3, "title": "Unit 4" }))
             .map_err(|e| e.to_string())?;
@@ -3601,7 +3601,7 @@ mod tests {
     fn mv_set_titles_rewrites_calculated_formulas_reevaluates_and_undoes_atomically() -> Result<(), String> {
         let mut s = Session::new();
         for (cmd, p) in [
-            ("sheet.createData", json!({ "sheet_id": "mv-1", "archetype": "multiple_variables", "cols": 3, "rows": 3 })),
+            ("sheet.createData", json!({ "sheet_id": "mv-1", "kind": "multiple_variables", "cols": 3, "rows": 3 })),
             ("table.setTitles", json!({ "sheet_id": "mv-1", "titles": ["Dose", "Weight", "Ratio"] })),
             (
                 "table.setCells",

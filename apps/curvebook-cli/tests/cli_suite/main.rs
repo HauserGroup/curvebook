@@ -25,4 +25,5 @@ mod r45_robust_cli;
 mod r73_mcp_surface_and_headless;
 mod release_compatibility;
 mod slice0_vertical_gate;
+mod wire_alias_retirement;
 mod workflow_guides;

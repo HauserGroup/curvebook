@@ -29,7 +29,7 @@ fn sheet_create_all_eight_archetypes_auto_family_and_inspect() {
     let xy = ok_cmd(
         &mut session,
         "sheet.createData",
-        json!({ "sheet_id": "xy-1", "title": "Dose Response", "archetype": "xy", "replicates": 3, "cols": 2, "rows": 8, "x_title": "Log Conc (M)", "auto_family": true }),
+        json!({ "sheet_id": "xy-1", "title": "Dose Response", "kind": "xy", "replicates": 3, "cols": 2, "rows": 8, "x_title": "Log Conc (M)", "auto_family": true }),
     );
     assert_eq!(xy.payload["kind"], "Xy");
     let xy_info = xy.payload["info_sheet_id"].as_str().expect("auto info id");
@@ -54,14 +54,14 @@ fn sheet_create_all_eight_archetypes_auto_family_and_inspect() {
         &[
             (
                 "sheet.createData",
-                json!({ "sheet_id": "grp-1", "archetype": "grouped", "replicates": 3, "cols": 2, "rows": 4, "row_factor_title": "Genotype", "column_factor_title": "Treatment" }),
+                json!({ "sheet_id": "grp-1", "kind": "grouped", "replicates": 3, "cols": 2, "rows": 4, "row_factor_title": "Genotype", "column_factor_title": "Treatment" }),
             ),
-            ("sheet.createData", json!({ "sheet_id": "cont-1", "archetype": "contingency", "cols": 2, "rows": 3 })),
-            ("sheet.createData", json!({ "sheet_id": "surv-1", "archetype": "survival", "cols": 2, "rows": 10, "time_title": "Days" })),
-            ("sheet.createData", json!({ "sheet_id": "pow-1", "archetype": "parts_of_whole", "cols": 1, "rows": 5 })),
+            ("sheet.createData", json!({ "sheet_id": "cont-1", "kind": "contingency", "cols": 2, "rows": 3 })),
+            ("sheet.createData", json!({ "sheet_id": "surv-1", "kind": "survival", "cols": 2, "rows": 10, "time_title": "Days" })),
+            ("sheet.createData", json!({ "sheet_id": "pow-1", "kind": "parts_of_whole", "cols": 1, "rows": 5 })),
             (
                 "sheet.createData",
-                json!({ "sheet_id": "mv-1", "archetype": "multiple_variables", "cols": 3, "rows": 5, "variables": [{ "title": "SampleID", "role": "Identifier" }, { "title": "Group", "role": "Categorical" }, { "title": "Signal", "role": "Continuous" }] }),
+                json!({ "sheet_id": "mv-1", "kind": "multiple_variables", "cols": 3, "rows": 5, "variables": [{ "title": "SampleID", "role": "Identifier" }, { "title": "Group", "role": "Categorical" }, { "title": "Signal", "role": "Continuous" }] }),
             ),
             ("sheet.createData", json!({ "sheet_id": "nest-1", "kind": "nested", "cols": 2, "replicates": 4, "rows": 5 })),
         ],
@@ -100,7 +100,7 @@ fn project_new_save_open_and_template_round_trip() {
             ("project.new", json!({ "title": "Ligand Panel" })),
             (
                 "sheet.createData",
-                json!({ "sheet_id": "data-1", "title": "Plate 1", "archetype": "xy", "replicates": 2, "cols": 1, "rows": 4, "info_sheet_id": "info-1" }),
+                json!({ "sheet_id": "data-1", "title": "Plate 1", "kind": "xy", "replicates": 2, "cols": 1, "rows": 4, "info_sheet_id": "info-1" }),
             ),
             ("table.setXCells", json!({ "sheet_id": "data-1", "values": [1.0, 2.0, 4.0] })),
             (
@@ -316,7 +316,7 @@ fn table_cells_titles_exclude_clear_undo_and_err_rollback() {
     run_cmds(
         &mut session,
         &[
-            ("sheet.createData", json!({ "sheet_id": "xy-1", "archetype": "xy", "replicates": 2, "cols": 2, "rows": 4 })),
+            ("sheet.createData", json!({ "sheet_id": "xy-1", "kind": "xy", "replicates": 2, "cols": 2, "rows": 4 })),
             ("sheet.createData", json!({ "sheet_id": "nest-1", "kind": "nested", "cols": 2, "replicates": 3, "rows": 3 })),
             ("table.setRowTitles", json!({ "sheet_id": "xy-1", "titles": ["Baseline", "Low", "Mid", "High"] })),
             ("table.setGroupTitles", json!({ "sheet_id": "xy-1", "x_title": "Time (min)", "titles": ["Vehicle", "Drug"] })),
@@ -369,7 +369,7 @@ fn table_paste_decimal_normalization_slice_and_transpose() {
     run_cmds(
         &mut session,
         &[
-            ("sheet.createData", json!({ "sheet_id": "col-1", "archetype": "column", "cols": 3, "rows": 4 })),
+            ("sheet.createData", json!({ "sheet_id": "col-1", "kind": "column", "cols": 3, "rows": 4 })),
             (
                 "table.paste",
                 json!({
@@ -400,8 +400,8 @@ fn table_paste_link_reactive_transpose_freeze_unfreeze_and_cycle_guard() {
     run_cmds(
         &mut session,
         &[
-            ("sheet.createData", json!({ "sheet_id": "grp-1", "archetype": "grouped", "replicates": 3, "cols": 1, "rows": 2 })),
-            ("sheet.createData", json!({ "sheet_id": "col-1", "archetype": "column", "cols": 2, "rows": 4, "auto_info": true })),
+            ("sheet.createData", json!({ "sheet_id": "grp-1", "kind": "grouped", "replicates": 3, "cols": 1, "rows": 2 })),
+            ("sheet.createData", json!({ "sheet_id": "col-1", "kind": "column", "cols": 2, "rows": 4, "auto_info": true })),
             ("table.setRowTitles", json!({ "sheet_id": "grp-1", "row": 0, "title": "Stimulated" })),
             (
                 "table.setCells",
@@ -507,7 +507,7 @@ fn table_multiple_variables_and_simulate_xy_commands() {
         &[
             (
                 "sheet.createData",
-                json!({ "sheet_id": "mv-1", "archetype": "multiple_variables", "cols": 2, "rows": 3, "variables": [{ "title": "Arm", "role": "Categorical" }, { "title": "Dose", "role": "Continuous" }] }),
+                json!({ "sheet_id": "mv-1", "kind": "multiple_variables", "cols": 2, "rows": 3, "variables": [{ "title": "Arm", "role": "Categorical" }, { "title": "Dose", "role": "Continuous" }] }),
             ),
             (
                 "table.setCells",
@@ -591,8 +591,8 @@ fn safety_guards_oversized_inputs_bad_base64_and_catalog_aliases() {
     run_cmds(
         &mut session,
         &[
-            ("sheet.createData", json!({ "sheet_id": "d1", "archetype": "column", "cols": 2, "rows": 3 })),
-            ("sheet.createData", json!({ "sheet_id": "d2", "archetype": "column", "cols": 2, "rows": 4 })),
+            ("sheet.createData", json!({ "sheet_id": "d1", "kind": "column", "cols": 2, "rows": 3 })),
+            ("sheet.createData", json!({ "sheet_id": "d2", "kind": "column", "cols": 2, "rows": 4 })),
             ("table.setCells", json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 11.0 }, { "row": 1, "col": 0, "value": 22.0 }] })),
         ],
     );
@@ -783,8 +783,8 @@ fn table_paste_transpose_swaps_grid_rejects_transpose_field_and_honors_guards() 
     run_cmds(
         &mut session,
         &[
-            ("sheet.createData", json!({ "sheet_id": "col-1", "archetype": "column", "cols": 3, "rows": 4 })),
-            ("sheet.createData", json!({ "sheet_id": "src-1", "archetype": "column", "cols": 1, "rows": 2 })),
+            ("sheet.createData", json!({ "sheet_id": "col-1", "kind": "column", "cols": 3, "rows": 4 })),
+            ("sheet.createData", json!({ "sheet_id": "src-1", "kind": "column", "cols": 1, "rows": 2 })),
             ("table.setCells", json!({ "sheet_id": "src-1", "edits": [{ "row": 0, "col": 0, "value": 7.0 }, { "row": 1, "col": 0, "value": 8.0 }] })),
         ],
     );
