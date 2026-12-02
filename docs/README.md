@@ -9,9 +9,10 @@ These pages are published on the documentation site by `cargo xtask docs-site`. 
 | Guide | Contents |
 |---|---|
 | [Get started](reference/get-started.md) | Which file to download, installing on each platform, verifying downloads, fonts, updating, and uninstalling |
+| [Using the app](reference/using-the-app.md) and [Desktop app](reference/desktop-gui.md) | Desktop workspace, menus, shortcuts, and getting started in the GUI |
+| [Example workflows](reference/workflows/dose-response-curve-ec50.md) | Worked guides: [dose–response EC50](reference/workflows/dose-response-curve-ec50.md), [one-way ANOVA & Tukey](reference/workflows/one-way-anova-tukey-export.md), [Kaplan–Meier survival](reference/workflows/kaplan-meier-survival-log-rank.md), [publication figure](reference/workflows/make-a-publication-figure.md), and [converting `.pzfx` to CSV](reference/workflows/convert-pzfx-files-to-csv.md) |
 | [Beginner's guide (MCP)](mcp-for-beginners.md) | Connecting an AI assistant, a first analysis, and saving work |
 | [Concepts](reference/concepts.md), [tables](reference/tables.md), [analyses](reference/analyses.md), [curve fitting](reference/fitting.md), [graphs](reference/graphs.md), [files](reference/files.md), [settings](reference/settings.md), [quality-of-life tools](reference/qol.md) | What CurveBook does and how its parts fit together |
-| [Desktop app](reference/desktop-gui.md) | Getting started in the desktop GUI |
 | [Automation: MCP](reference/automation/mcp.md), [CLI](reference/automation/cli.md), [control protocol and batch](reference/automation/control-and-batch.md) | Reference for driving CurveBook from scripts and AI assistants |
 | [Troubleshooting & known issues](reference/troubleshooting.md) | Install problems, fonts, MCP connections, error codes, and the current release's known issues |
 | [Privacy & security](reference/privacy-security.md) and [glossary](reference/glossary.md) | Privacy, licences, security, and terms |
@@ -36,9 +37,9 @@ Read [AGENTS.md](../AGENTS.md), [known pitfalls](pitfalls.md), [engineering pitf
 | [MCP server internals](mcp.md) and [control protocol specification](control-protocol.md) | Source builds, client presets, and implementation detail behind the published automation reference |
 | [Localization](localization.md) | Catalog entries, locales, fallback, fonts, and translation review |
 | [Licences](licences.md) | Dependency and asset licence policy (contributor credits live in [CONTRIBUTING.md](../CONTRIBUTING.md#6-licensing-attribution--security)) |
-| Implementation specifications | [Data tables and transforms](implementation/data-tables-and-transforms.md), [statistics](implementation/statistics-implementation.md), [curve fitting](implementation/curve-fitting-implementation.md), [graphing and layouts](implementation/graphing-and-layouts.md), and [scripting and automation](implementation/scripting-and-automation.md) |
+| Implementation specifications | [Data tables and transforms](implementation/data-tables-and-transforms.md), [statistics](implementation/statistics-implementation.md), [curve fitting](implementation/curve-fitting-implementation.md), [graphing and layouts](implementation/graphing-and-layouts.md), [GUI layout specification](implementation/gui-layout-spec.md), and [scripting and automation](implementation/scripting-and-automation.md) |
 
-## Planning, status & evidence
+## Status & evidence
 
 [ROADMAP.md](ROADMAP.md) owns claims and pending work, and [STATUS.md](STATUS.md) records verified capabilities and known limits. The evidence checklists separate engine and agent-harness evidence from human GUI completion, and `cargo xtask status` checks the `[x]` claims in the user-interface checklist and the GUI workflow table.
 
@@ -49,10 +50,9 @@ Read [AGENTS.md](../AGENTS.md), [known pitfalls](pitfalls.md), [engineering pitf
 | Curve fitting | [Curve-fitting evidence](evidence/curve-fitting.md) |
 | Graphing | [Graphing evidence](evidence/graphing.md) |
 | Interchange | [File-format evidence](evidence/file-formats.md) and [interop format notes](evidence/interop-format-notes.md) |
-| User interface | [User-interface evidence](evidence/user-interface.md), [GUI workflows](gui-workflows.md), and [GUI layout specification](planning/gui-layout-spec.md) |
+| User interface | [User-interface evidence](evidence/user-interface.md), [GUI workflows](gui-workflows.md), and [GUI layout specification](implementation/gui-layout-spec.md) |
 | Platforms | [Platform evidence](evidence/platforms.md) |
 | Localization | [Localization evidence](evidence/localization.md) |
-| Quality of life | [Quality-of-life enhancements](planning/qol-enhancements.md) and [calculator reference](planning/calculators-and-quick-stats.md) |
 
 ## Releases & the website
 
@@ -61,23 +61,22 @@ Read [AGENTS.md](../AGENTS.md), [known pitfalls](pitfalls.md), [engineering pitf
 | [Release guide](release/releasing.md) | Packaging, verification, and release gates |
 | [Desktop smoke QA](release/desktop-smoke-qa.md) | Manual desktop walkthrough for each release |
 | [Windows signing](release/windows-signing.md) | Test signing and distribution |
-| [GitHub Pages site](release/github-pages.md) | Design decisions, preview, checks, and publication for [`index.html`](index.html), [`privacy.html`](privacy.html), and the generated manual |
+| [GitHub Pages site](release/github-pages.md) | Design decisions, preview, checks, and publication for [`index.html`](index.html), [`privacy.html`](privacy.html), [`faq.html`](faq.html), [`linux.html`](linux.html), [`open-pzfx-files.html`](open-pzfx-files.html), [`pzfx-format-specification.html`](pzfx-format-specification.html), and the generated manual |
 | [Search discoverability actions](release/seo-actions.md) | Catalogue of possible search-engine actions for the site, with status and policy constraints |
 | [Images](images/) | Clean-room screenshots, attributed in [ASSETS.md](../ASSETS.md) |
 
 ## History
 
-[`history/`](history/README.md) holds frozen records: completed roadmap items, legacy ID mappings, Alpha release records, and Pages verification logs. Do not update their numbers; current facts belong in `ROADMAP.md` and `STATUS.md`.
+[`history/`](history/README.md) holds frozen records: completed roadmap items, legacy ID mappings, Alpha release records, dated milestone evidence/usability reports, archived `R9` QoL/calculator specs, and Pages verification logs. Do not update their numbers; current facts belong in `ROADMAP.md` and `STATUS.md`.
 
 ## Directory conventions
 
 | Folder | Holds |
 |---|---|
-| top level | Entry points, gate-checked governance files (`ROADMAP.md`, `STATUS.md`, `gui-workflows.md`), generated `commands.md`, contributor guides the documentation site links to, and the Pages files (`index.html`, `privacy.html`, `site.css`) |
+| top level | Entry points, gate-checked governance files (`ROADMAP.md`, `STATUS.md`, `gui-workflows.md`), generated `commands.md`, contributor guides the documentation site links to, and the Pages files (`index.html`, `privacy.html`, `faq.html`, `linux.html`, `open-pzfx-files.html`, `pzfx-format-specification.html`, `404.html`, `site.css`) |
 | `reference/` | User documentation rendered to the documentation site |
-| `implementation/` | Domain implementation specifications |
-| `evidence/` | Capability evidence checklists |
-| `planning/` | Active specifications and deferred scope (`gui-layout-spec.md`, `qol-enhancements.md`, `calculators-and-quick-stats.md`) |
+| `implementation/` | Domain and desktop GUI layout specifications |
+| `evidence/` | Living capability evidence checklists |
 | `release/` | Release and website procedures |
 | `history/` | Frozen records (see above) |
 | `schemas/`, `images/` | Generated schemas and attributed screenshots (manual HTML and `_root/{sitemap.xml,llms.txt,llms-full.txt}` are generated in CI into `target/docs-manual/` by `.github/workflows/pages.yml`) |

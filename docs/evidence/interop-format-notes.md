@@ -34,7 +34,7 @@ This tracked ledger records every structural fact CurveBook relies on for readin
 
 | Structural Fact | Confidence | Dependent Code |
 |---|---|---|
-| Binary `PCFF` header appears on `18.1%` of `.pzfx`-named files; refused before UTF-8 decode with typed `UnsupportedFormat` error | `observed in 496 corpus files` | `crates/format` `.pzfx` importer, `crates/engine/src/services/formats.rs`, `apps/curvebook-web` |
+| Binary `PCFF` header appears on `18.1%` of `.pzfx`-named files; refused before UTF-8 decode with typed `UnsupportedFormat` error | `observed in 496 corpus files` | `crates/format` `.pzfx` importer, `crates/engine/src/services/formats.rs` |
 | Encoding is UTF-8 across all XML corpus files; zero `DOCTYPE`; zero non-whitespace trailing bytes (`803` none, `1,437` whitespace-only) | `observed in 2,240 corpus files` | `crates/format/src/xml.rs`, `.pzfx` importer |
 | Root XML schema-version attribute (`*XMLVersion`) equals `"5.00"` in every XML file; `1,437` carry a default `xmlns` and `803` omit `xmlns` (match tags by local name) | `observed in 2,240 corpus files` | `.pzfx` importer & exporter |
 | XSLT-wrapped `.pzfx` variant: outer `<xsl:stylesheet version="1.0">` directly wraps the vendor XML root element (no intermediate `<xsl:template>`), closing with `</xsl:stylesheet>` + whitespace only | `observed in 22 corpus files` | `.pzfx` importer |

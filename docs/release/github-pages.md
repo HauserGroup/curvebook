@@ -44,7 +44,7 @@ Retired the Classic coral beveled desktop window frame (`.desktop-window`, `.tit
 
 Point users sharing studies to `.curvebook` single-file archives, `.curvebook.d/` unpacked directories, and `.cbtemplate` templates (via the **Keep it all in one file** feature card and `manual/latest/files.html#native-formats`). This is manual project-file sharing, not hosted or simultaneous live collaboration.
 
-`ProjectDocument` in [`crates/doc/src/project.rs`](../../crates/doc/src/project.rs) stores data, info/notes, analysis results/specifications, graphs, layouts, and checkpoints; `build_archive_entries` in [`crates/format/src/archive.rs`](../../crates/format/src/archive.rs) serializes the whole document, data-sheet CSV entries, and embedded image assets (see [`file-formats.md`](../file-formats.md)). Linked external CSV/TSV files keep provenance paths and are not automatically attached outside the project; recipients need CurveBook to reopen the project.
+`ProjectDocument` in [`crates/doc/src/project.rs`](../../crates/doc/src/project.rs) stores data, info/notes, analysis results/specifications, graphs, layouts, and checkpoints; `build_archive_entries` in [`crates/format/src/archive/`](../../crates/format/src/archive) serializes the whole document, data-sheet CSV entries, and embedded image assets (see [`file-formats.md`](../file-formats.md)). Linked external CSV/TSV files keep provenance paths and are not automatically attached outside the project; recipients need CurveBook to reopen the project.
 
 ### Audience tiers (scientist guides vs. technical references)
 

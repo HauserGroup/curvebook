@@ -54,8 +54,8 @@ Execute the first-run core desktop probe (`R10.13` / `R10.37`), then complete ev
    - On a `MultipleVariables` sheet, open **Analyze…** and `Cmd/Ctrl+T`: verify the role filter chips (`All`, `Continuous`, `Categorical`, `Label`, `Calculated`) filter variables cleanly and colour-coded role badges (`NUM`, `CAT`, `LBL`, `FX=`) match variable roles.
    - Run a **nonlinear fit** (e.g., `4PL` sigmoidal dose-response or `One-Phase Exponential Decay` from the built-in equation catalog), verify fit summary scalars (`R^2`, `EC50`/rate constant, `95% CI`) and assumption diagnostic banner (`QOL-7`), and confirm parameter constraints / comparison via `Cmd/Ctrl+T`.
 5. **Make a Graph, `View › Gallery` & `F6` Pane Cycling**:
-   - Open or create a `GraphSheet` showing the data and fitted curve; test Inspector formatting (`Format Graph` / `Format Axes`) and `Cmd/Ctrl+Z` undo / `Cmd/Ctrl+Shift+Z` redo.
-   - Confirm no Gallery launch control appears in the footer or Navigator folder headers; open the **Portfolio Gallery** via its single entry point **View › Gallery**, filter by folder (`All`, `Data`, `Info`, `Results`, `Graphs`, `Layouts`), wheel-scroll the card grid, click a graph thumbnail to open it directly (confirming Welcome does not reappear), and multi-select graphs (`Shift` / `Cmd/Ctrl+Click`) to verify bulk **Graph › Apply Style From**.
+   - Open or create a `GraphSheet` showing the data and fitted curve; test Graph Inspector formatting (`Data`, `Axes`, `Legend`, `Annotations`, `Canvas`) and `Cmd/Ctrl+Z` undo / `Cmd/Ctrl+Shift+Z` redo.
+   - Confirm no Gallery launch control appears in the footer or Navigator folder headers; open the **Sheet Gallery** via its single entry point **View › Gallery**, filter by folder (`All`, `Data`, `Info`, `Results`, `Graphs`, `Layouts`), wheel-scroll the card grid, click a graph thumbnail to open it directly (confirming Welcome does not reappear), and multi-select graphs (`Shift` / `Cmd/Ctrl+Click`) to verify bulk **Graph › Apply Style From**.
    - Cycle focus with `F6` and `Shift+F6`: confirm focus moves strictly across visible panes, and hiding Inspector (`Cmd/Ctrl+Shift+I`) or Family (`Cmd/Ctrl+Shift+F`) skips hidden panes cleanly.
 6. **Native File Dialogs (`Open`, `Save`, `Save As`), Drag-and-Drop & Reopen**:
    - Trigger `File › Save` and save the project as `.curvebook` via the native OS file picker (confirm XDG file-chooser portal on Linux Wayland & X11); confirm dirty indicator clears and subsequent `File › Save` writes in place.
@@ -87,7 +87,6 @@ Run inside the workspace with clean environment before Beta tag sign-off:
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy --target wasm32-unknown-unknown -p curvebook-ui-egui -- -D warnings
 cargo test --workspace
 cargo xtask ui-commands --check
 cargo xtask i18n-report

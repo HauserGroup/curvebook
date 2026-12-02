@@ -1,7 +1,7 @@
 # Desktop Usability Review (U1–U12 & U9 Key-Task Action Counts)
 
-- **Date:** 2026-12-01 (pre-remediation baseline profile; subsequent fixes `R10.46`–`R10.49` are tracked in [`docs/ROADMAP.md`](../ROADMAP.md))
-- **Scope:** Inspection-based usability review of the CurveBook desktop application (`curvebook-ui-egui`, `apps/curvebook`) and user manual (`docs/reference/**/*.md`) against [`docs/interface-design.md` §4](../interface-design.md#4-usability-guidelines-u1u12) (`R10.50`).
+- **Date:** 2026-12-01 (pre-remediation baseline profile; subsequent fixes `R10.46`–`R10.49` are tracked in [`docs/ROADMAP.md`](../../ROADMAP.md))
+- **Scope:** Inspection-based usability review of the CurveBook desktop application (`curvebook-ui-egui`, `apps/curvebook`) and user manual (`docs/reference/**/*.md`) against [`docs/interface-design.md` §4](../../interface-design.md#4-usability-guidelines-u1u12) (`R10.50`).
 - **Method:** Direct source, menu-tree, dialog, and manual inspection (no user sessions). Each guideline U1–U12 is rated **Met**, **Partly met**, or **Not met** with concrete evidence; ratings are kept as a profile and are not collapsed into a single score.
 
 ---
@@ -107,6 +107,6 @@ Counts measure every UI click, keyboard shortcut/key press, and decision from an
 
 ## 3. Automated Menu-Path Verification (`R10.50`)
 
-- **Guard test:** `manual_bold_menu_paths_match_curated_menu_tree` in [`crates/ui-egui/tests/r15_shell_suite/manual_menu_paths.rs`](../../crates/ui-egui/tests/r15_shell_suite/manual_menu_paths.rs).
+- **Guard test:** `manual_bold_menu_paths_match_curated_menu_tree` in [`crates/ui-egui/tests/r15_shell_suite/manual_menu_paths.rs`](../../../crates/ui-egui/tests/r15_shell_suite/manual_menu_paths.rs).
 - **Coverage:** Builds the full English curated menu tree headlessly via `curated_menu_bar(&app)` (`host_draws_menu_bar = false` so OS-adaptive items `File › Quit`, `Edit › Settings`, and `Help › About CurveBook` are included), extracts every bold `**A › B …**` path outside fenced code blocks across `docs/reference/**/*.md`, and fails on any path not present in the live menu tree (with an explicit allowlist limited to OS Settings and Welcome Hub breadcrumbs). Includes negative self-tests for unknown leaves, stale trailing ellipses, and unknown top-level menus.
 - **Mismatches resolved:** 40 mismatches fixed across `docs/reference/using-the-app.md`, `docs/reference/files.md`, `docs/reference/settings.md`, `docs/reference/troubleshooting.md`, and `docs/reference/automation/mcp.md` (stale trailing ellipses from `R20.15`, renamed labels such as `View › Language` → `View › Set UI Locale`, `View › Navigator` → `View › Project Navigator`, `View › Inspector` → `View › Format Inspector`, `Insert › New Layout` → `Insert › New Page Layout`, `Data › Convert Table Format` → `Data › Convert Table Type`, `Data › Randomize Subjects to Groups` → `Data › Randomize Groups`, `Data › Random Sample Rows` → `Data › Sample Rows`, `Graph › Pairwise Comparison Brackets` → `Graph › Pairwise Comparisons`, `Edit › Copy for Slides & Documents` → `Edit › Copy`, compound export paths, and reconciled with `R10.46` menu labels).

@@ -18,7 +18,7 @@ CurveBook organizes each open project into one window with collapsible panes who
 | **Menu bar** | Always visible | Top of screen (macOS) or top of window (Windows, Linux, or `--in-window-menus`) | Eight top-level menus: **File**, **Edit**, **View**, **Insert**, **Data**, **Analyze**, **Graph**, and **Help**. |
 | **Toolbar** | Always visible | Below the menu bar | Context-sensitive actions for the active sheet; narrower windows fold lower-priority items into the overflow `⋯` menu while keeping the primary action visible. |
 | **Project Navigator** | Open on left | **View › Project Navigator** (`Cmd/Ctrl+B`) | Five sheet folders (**Data**, **Info**, **Results**, **Graphs**, **Layouts**), sheet icons, and origin badges for merged projects. |
-| **Main viewport** | Always visible | Center of window (`F6` to focus) | Active data table grid, tabbed result viewer, interactive graph canvas, multi-panel page layout canvas, or **Portfolio Gallery**. |
+| **Main viewport** | Always visible | Center of window (`F6` to focus) | Active data table grid, tabbed result viewer, interactive graph canvas, multi-panel page layout canvas, or **Sheet Gallery**. |
 | **Formula Bar** | Shown on Multiple Variables tables | Click a variable header or choose **Data › Open Formula Bar** | Inline editor for live `=` Calculated Variables formulas. |
 | **Right Format Inspector** | Open on demand | **View › Format Inspector** (`Cmd/Ctrl+Shift+I`) or **Format** toolbar button | Live controls for graph series, axes, legends, annotations, and canvas settings; result interpretation; or **Page Layout Composer**. |
 | **Family Strip** | Collapsed by default | **View › Family Pane** (`Cmd/Ctrl+Shift+L`) | Upstream and downstream linked sheets connected to the active sheet. |
@@ -53,7 +53,7 @@ Every project holds five sheet kinds in the **Project Navigator** (see [Concepts
 - **Extract results as data:** Choose **Data › Extract Result Tab** to turn the active result tab into a standalone data table for further analysis.
 - **Freeze, unfreeze, or delete:** Use **Data › Freeze Sheet**, **Data › Unfreeze Sheet**, and **Data › Delete Sheet** (all undoable with `Cmd/Ctrl+Z`).
 - **Floating notes:** Add callout notes to a sheet with **Insert › Floating Note**.
-- **Portfolio Gallery and batch styling:** Open **View › Gallery** to inspect thumbnails across folders. Click any thumbnail to open it, or `Shift`-click / `Cmd/Ctrl`-click several graphs and choose **Graph › Apply Style From** to style them together.
+- **Sheet Gallery and batch styling:** Open **View › Gallery** to inspect thumbnails across folders. Click any thumbnail to open it, or `Shift`-click / `Cmd/Ctrl`-click several graphs and choose **Graph › Apply Style From** to style them together.
 - **Merge projects:** Choose **File › Merge Project** to combine another `.curvebook` project into the active file. CurveBook renumbers conflicting sheet IDs automatically and marks merged sheets with origin badges in the Navigator.
 - **Templates and checkpoints:** Save reusable workflows as `.cbtemplate` files with **File › Save Template** and instantiate them with **File › New Project from Template** (or from **Welcome › Reuse an Analysis**). Record named project snapshots with **File › Checkpoints › Create Checkpoint** and inspect them under **File › Checkpoints › List Checkpoints**.
 

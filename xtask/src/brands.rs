@@ -155,7 +155,7 @@ pub(crate) fn is_legal_policy_doc_path(path: &str) -> bool {
         "AGENTS.md"
             | "docs/clean-room.md"
             | "docs/ROADMAP.md"
-            | "docs/planning/gui-layout-spec.md"
+            | "docs/implementation/gui-layout-spec.md"
             | "plan/curvebook-rename.md"
             | "contribute/agents.html"
     ) || t.ends_with("/contribute/agents.html")
