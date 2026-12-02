@@ -610,6 +610,10 @@ fn is_intercepted_host_file_command(command_id: &str, params: &Value) -> bool {
         | "ui.export.archive.open" => true,
         "project.open"
         | "file.open"
+        | "project.save"
+        | "file.save"
+        | "project.saveAs"
+        | "file.save_as"
         | "project.exportPzfx"
         | "project.exportPrism"
         | "table.exportCsv"
@@ -875,6 +879,31 @@ fn execute_intercepted_host_file_command(
                 return execute_host_import_at_path(app, import_cmd, &path, false);
             }
             let out = commit_single_engine_command(app, "project.open", json!({ "path": path.to_string_lossy() }))?;
+            Ok(vec![out])
+        }
+        "project.save" | "file.save" | "project.saveAs" | "file.save_as" => {
+            let force_dialog = matches!(command_id, "project.saveAs" | "file.save_as");
+            let target_path = if !force_dialog && let Some(existing) = app.session().file_path() {
+                existing.to_path_buf()
+            } else {
+                let req = NativeFileDialogRequest {
+                    command_id: command_id.to_owned(),
+                    kind: NativeFileDialogKind::SaveFile,
+                    filter_label: String::from("CurveBook Project"),
+                    extensions: vec![String::from("curvebook")],
+                    default_file_name: Some(String::from("untitled.curvebook")),
+                    initial_directory: None,
+                };
+                let Some(path) = adapter.pick(&req)? else {
+                    return Ok(Vec::new());
+                };
+                path
+            };
+            let is_unpacked = target_path.is_dir() || target_path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".curvebook.d"));
+            let path_str = target_path.to_string_lossy().into_owned();
+            let out = commit_single_engine_command(app, "project.save", json!({ "path": path_str, "unpacked": is_unpacked }))?;
+            let final_path = app.session().file_path().map_or_else(|| target_path.clone(), Path::to_path_buf);
+            app.session_mut().set_file_path(Some(final_path), true);
             Ok(vec![out])
         }
         "project.merge" => {

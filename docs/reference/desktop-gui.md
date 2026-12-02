@@ -1,7 +1,7 @@
 # Your first curve fit in the desktop app (Beta)
 
-<!-- Audience: Tier 1 Scientist Guide (tutorial) — one task, one dataset, one path; keep sentences short and plain; put detailed options and schemas in tables.md, analyses.md, fitting.md, graphs.md, or files.md. Tutorial rules: docs/extending.md "Writing a tutorial". -->
-<!-- Verified GUI path (steps 1–3): human_wf_01_06::r10_39_analyze_log_dose_response_workflow -->
+<!-- Audience: Tier 1 Scientist Guide (tutorial) — one task, one dataset, one path; keep sentences short and plain; put detailed options and schemas in tables.md, analyses.md, fitting.md, graphs.md, or files.md. Tutorial rules: docs/documentation-design.md §3 "Tutorial Rules (T1–T11)". -->
+<!-- Verified GUI path (steps 1–7): human_wf_import_export::desktop_tutorial_dose_response_exclude_export_and_file_save -->
 <!-- Expected values: log_agonist_vs_response_4pl fit of the dataset below through the engine that the verified path checks against; with the 98.5 replicate included LogEC50 = -7.2846, R squared = 0.95410, 21 points; with it excluded LogEC50 = -7.0031, R squared = 0.99980, EC50 = 9.930e-8 M, 20 points. -->
 
 In this tutorial you will analyze one small experiment from start to finish. You will enter dose-response data, fit a curve, and read off the EC50. Along the way you will spot a bad data point and fix it. At the end you will export a figure ready for a manuscript.
@@ -41,6 +41,8 @@ An XY table holds one X value per row and several Y values beside it. That fits 
 5. In **Sheet Title**, type a name such as Agonist assay.
 6. Click **Create Table**.
 
+![New Data Table screen with XY, 1 data set, 3 replicates, and title Agonist assay](../images/tutorial-step1-new-table.png)
+
 You should now see an empty grid with one X column and three Y columns. CurveBook also made a linked graph for this table. You will use it in step 5.
 
 ---
@@ -63,6 +65,8 @@ You should see seven filled rows. If every number landed in one column, copy the
 4. Click **OK**. The **Parameters: Nonlinear Curve Fitting** dialog opens. The four-parameter model with a variable Hill slope is already chosen.
 5. Click **Run Analysis**.
 
+![Analyze dialog with Nonlinear Regression (Curve Fit) and Log-transformed selected](../images/tutorial-step3-analyze.png)
+
 CurveBook adds a results sheet under **Results** in the Navigator on the left, and draws the fitted curve and its confidence band on the linked graph automatically. Open the results sheet if it is not already showing.
 
 Check your numbers:
@@ -84,6 +88,8 @@ Look at the row where X is −7. Two replicates read about 51, but one reads 98.
 2. Click the cell that holds 98.5.
 3. Press `Cmd/Ctrl+E`.
 
+![Agonist assay table with the 98.5 replicate struck through](../images/tutorial-step4-exclude-outlier.png)
+
 The value now shows struck through. It stays in your table, but analyses ignore it. You can include it again at any time with the same key.
 
 Now open the results sheet again. You did not need to rerun anything: the fit updated by itself.
@@ -102,19 +108,34 @@ In a real study, record why you excluded a value. See [Cell exclusions](concepts
 
 1. In the Navigator, under **Graphs**, click the graph CurveBook made in step 1.
 
+![Linked graph showing the fitted 4PL curve and 95% confidence band](../images/tutorial-step5-fitted-graph.png)
+
 You should see the fitted curve and its confidence band already drawn through your points. To switch or clear the curve later, click **Format** on the toolbar and use **Regression Overlay:** on the **Data** tab.
 
 ---
 
 ## Step 6: Export the figure {#saving-and-exporting}
 
-<!-- Verified GUI path: human_wf_import_export::desktop_workflow_xlsx_import_live_4pl_fit_and_export_figure, human_wf_25_31::wf28_human_canvas_preset_cvd_print_export_and_themes (File > Export > Export Figure, PDF) -->
+<!-- Verified GUI path: human_wf_import_export::desktop_tutorial_dose_response_exclude_export_and_file_save (File > Export > Figure, PDF) -->
 
 1. With the graph showing, choose **File › Export › Figure**.
 2. Under **Format**, choose **PDF (Vector)**. Vector files stay sharp at any size, which journals prefer.
 3. Click **Export** and choose where to save the file.
 
+![Export Figure dialog with PDF (Vector) selected](../images/tutorial-step6-export-pdf.png)
+
 Open the PDF to check it. You now have a figure of your fitted dose-response curve.
+
+---
+
+## Step 7: Save your project {#save-project}
+
+<!-- Verified GUI path: human_wf_import_export::desktop_tutorial_dose_response_exclude_export_and_file_save (File > Save) -->
+
+1. Choose **File › Save** (`Cmd/Ctrl+S`).
+2. Pick a folder, name the file `agonist-assay.curvebook`, and click **Save**.
+
+CurveBook saves your table, excluded value, fitted results, and graph in one `.curvebook` file. Next time you choose **File › Save**, CurveBook updates that file directly without asking for a name again.
 
 ---
 
@@ -124,12 +145,13 @@ Open the PDF to check it. You now have a figure of your fitted dose-response cur
 - **Analyze** turns a table into linked results. When the data change, the results update by themselves.
 - Excluding a value keeps it in the table but leaves it out of every analysis.
 - CurveBook draws the fitted curve and its confidence band on the table's linked graph automatically.
+- **File › Save** keeps your data, results, and graphs together in one `.curvebook` project file.
 
 ---
 
 ## Where next {#where-next}
 
-- **Save your work:** [Files and sharing](files.md) explains project files and templates.
+- **More on project files and templates:** [Files and sharing](files.md) explains templates, `.pzfx` and `.prism` files, and backup options.
 - **Go deeper on dose-response:** [Fit a dose-response curve and find the EC50](workflows/dose-response-curve-ec50.md) adds outlier detection, interpolation, and model comparison.
 - **Build a multi-panel figure:** [Make a publication figure](workflows/make-a-publication-figure.md).
 - **Find any menu or shortcut:** [Using the desktop application](using-the-app.md) and the [Keyboard shortcuts registry](registry/shortcuts.html).

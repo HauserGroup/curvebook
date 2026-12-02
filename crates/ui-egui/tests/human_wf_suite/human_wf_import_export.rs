@@ -2212,3 +2212,170 @@ fn desktop_workflow_xlsx_import_live_4pl_fit_and_export_figure() -> TestRes {
 
     run.finish()
 }
+
+/// Five-stage human-path verification of the desktop tutorial in `docs/reference/desktop-gui.md`,
+/// including **File › Save** (`project.save` via the native SaveFile dialog and subsequent direct
+/// save without re-prompting).
+#[test]
+fn desktop_tutorial_dose_response_exclude_export_and_file_save() -> TestRes {
+    let dir = temp_dir("desktop_tutorial_file_save")?;
+    let save_path = dir.path().join("agonist-assay.curvebook");
+
+    // Step 1: Welcome -> New Data Table -> XY -> 1 Data Set -> Replicates (k=3) -> Create Table.
+    let mut run = WorkflowRun::start("Tutorial-DoseResponse-FileSave");
+    let graphs_before: BTreeSet<SheetId> = run.document().graph_sheets.iter().map(|g| g.id.clone()).collect();
+    let xy_id = run.create_table_via_welcome(
+        "welcome.arch.xy",
+        "Agonist assay",
+        &["welcome.stepper.cols.dec", "welcome.stepper.cols.dec", "welcome.subcol.raw"],
+    )?;
+    let graph_id = run
+        .document()
+        .graph_sheets
+        .iter()
+        .find(|g| !graphs_before.contains(&g.id) && g.spec.primary_source_sheet_id == xy_id)
+        .map(|g| g.id.clone())
+        .ok_or("Step 1 did not create a linked graph for the tutorial XY table")?;
+
+    // Step 2: Paste the exact 7-row tutorial dataset into the first X cell.
+    let tutorial_rows: &[(f64, [f64; 3])] = &[
+        (-10.0, [4.8, 5.3, 5.0]),
+        (-9.0, [6.1, 6.9, 6.4]),
+        (-8.0, [15.2, 16.4, 15.8]),
+        (-7.0, [52.1, 98.5, 50.7]),
+        (-6.0, [86.4, 88.1, 87.0]),
+        (-5.0, [95.0, 96.2, 95.6]),
+        (-4.0, [97.8, 98.4, 98.0]),
+    ];
+    let tutorial_tsv: String = tutorial_rows.iter().map(|(x, ys)| format!("{x}\t{}\t{}\t{}", ys[0], ys[1], ys[2])).collect::<Vec<_>>().join("\n");
+    run.click("grid.xcell.0.0")?;
+    run.paste_clipboard(&tutorial_tsv)?;
+
+    // Step 3: Analyze -> Nonlinear Regression (Curve Fit) -> Log-transformed -> OK -> Run Analysis.
+    let results_before = run.document().result_sheets.len();
+    run.click("toolbar.analyze")?;
+    run.click("analyze.entry.fit.nonlinear")?;
+    run.click("analyze.dose_x_scale.log")?;
+    run.commit_modal_ok()?;
+    ensure(run.document().result_sheets.len() == results_before, "Analyze OK must open Fit Parameters modal first")?;
+    run.commit_modal_ok()?;
+    ensure(run.document().result_sheets.len() == results_before + 1, "Run Analysis must create a 4PL ResultSheet")?;
+    let fit_id = run.document().result_sheets.last().ok_or("missing 4PL ResultSheet")?.id.clone();
+
+    // Stage 3 (D1 oracle): build the same tutorial dataset in a fresh headless Session and compare.
+    let mut ref_xy =
+        curvebook_doc::XyTable::new(curvebook_doc::SubcolumnMode::RawReplicates(3), 1, tutorial_rows.len()).map_err(|e| e.to_string())?;
+    for (row_idx, &(x, ys)) in tutorial_rows.iter().enumerate() {
+        ref_xy.x_cells[row_idx][0] = curvebook_doc::Cell::number(x);
+        for (rep_idx, &y) in ys.iter().enumerate() {
+            ref_xy.data_sets[0].cells[row_idx][rep_idx] = curvebook_doc::Cell::number(y);
+        }
+    }
+    let ref_sheet = DataSheet::new(SheetId::new("ref-tutorial-xy"), "Agonist assay", TableArchetype::Xy(ref_xy)).map_err(|e| e.to_string())?;
+    let nl_kind =
+        serde_json::to_value(AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))).map_err(|e| e.to_string())?;
+    run.verify_reference(
+        ReferenceSpec::for_result(fit_id.clone(), move |sess| {
+            sess.execute(
+                "analysis.run",
+                json!({
+                    "source_sheet_id": "ref-tutorial-xy",
+                    "sheet_id": "ref-tutorial-fit",
+                    "kind": nl_kind
+                }),
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .with_reference_sheet(ref_sheet)?
+        .ref_result_id(SheetId::new("ref-tutorial-fit"))
+        .scalar("LogEC50", Some(0), 1e-4, 1e-4)
+        .scalar("R2", None, 1e-5, 1e-5),
+    )?;
+
+    // Step 4 (LiveEdit): exclude the 98.5 outlier at row 3, data set 0, replicate 1 via Cmd/Ctrl+E.
+    let xy_for_edit = xy_id.clone();
+    let fit_for_check = fit_id.clone();
+    let xy_for_check = xy_id.clone();
+    run.live_edit_all(
+        LiveEditTarget::gui(move |wf| {
+            wf.select_sheet(&xy_for_edit)?;
+            wf.click("grid.cell.3.0.1")?;
+            wf.press_key("e", KeyModifiers { meta: true, ctrl: true, shift: false, alt: false })
+        }),
+        vec![
+            LiveEditExpectation::scalar_changed(fit_id.clone(), "LogEC50", Some(0), 0.1),
+            LiveEditExpectation::scalar_changed(fit_id.clone(), "R2", None, 0.01),
+            LiveEditExpectation::graph_svg_changed(graph_id.clone()),
+            LiveEditExpectation::custom(move |_before, _after, doc| {
+                let rs = doc.result_sheet(&fit_for_check).ok_or_else(|| String::from("missing 4PL ResultSheet after exclude"))?;
+                if rs.status != ResultStatus::UpToDate {
+                    return Err(format!("expected UpToDate after exclude, got {:?}", rs.status));
+                }
+                let Some(TableArchetype::Xy(xy)) = doc.data_sheet(&xy_for_check).map(|d| &d.archetype) else {
+                    return Err(String::from("missing XY table after exclude"));
+                };
+                if !xy.data_sets[0].cells[3][1].excluded {
+                    return Err(String::from("cell (row=3, ds=0, rep=1) holding 98.5 must be excluded"));
+                }
+                Ok(())
+            }),
+        ],
+    )?;
+
+    // Step 5 & Step 6: open the linked graph and export PDF (Vector) via File > Export > Figure.
+    run.select_sheet(&graph_id)?;
+    run.open_menu_and_click("menu.file", &["menu.file.export"], "menu.ui.export.figure.open")?;
+    ensure(matches!(run.active_dialog(), ActiveDialog::ExportFigure { .. }), "File > Export > Figure must open ExportFigure")?;
+    run.click("export.fmt.pdf")?;
+    run.commit_modal_ok()?;
+    {
+        let pdf_out = run.last_engine_outcome("graph.exportPdf").ok_or("Step 6 PDF export did not emit graph.exportPdf")?;
+        ensure(
+            pdf_out.payload["sheet_id"].as_str() == Some(graph_id.as_str())
+                && pdf_out.payload["byte_len"].as_u64().is_some_and(|n| n > 200)
+                && pdf_out.payload["page_count"].as_u64() == Some(1),
+            format!("unexpected tutorial PDF export payload: {}", pdf_out.payload),
+        )?;
+    }
+
+    // Step 7: File > Save -> native SaveFile dialog -> writes .curvebook archive, clears dirty,
+    // and round-trips cleanly in a fresh headless Session.
+    ensure(run.app().session().is_dirty(), "unsaved tutorial project must be dirty before File > Save")?;
+    run.script_file_dialog_for("project.save", Some(save_path.clone()));
+    run.open_menu_and_click("menu.file", &[], "menu.project.save")?;
+
+    let save_reqs_first = run.recorded_file_dialog_requests().into_iter().filter(|r| r.command_id == "project.save").collect::<Vec<_>>();
+    ensure(
+        save_reqs_first.len() == 1
+            && save_reqs_first[0].kind == NativeFileDialogKind::SaveFile
+            && save_reqs_first[0].filter_label == "CurveBook Project"
+            && save_reqs_first[0].extensions == vec![String::from("curvebook")],
+        format!("expected one CurveBook Project SaveFile dialog for File > Save, got {save_reqs_first:?}"),
+    )?;
+    ensure(save_path.is_file() && fs::metadata(&save_path).map(|m| m.len()).unwrap_or(0) > 200, "saved .curvebook file missing or empty")?;
+    ensure(!run.app().session().is_dirty(), "File > Save must clear dirty state")?;
+    ensure(run.app().session().file_path() == Some(save_path.as_path()), "File > Save must bind session file_path")?;
+
+    let mut reopen = Session::new();
+    reopen.execute("project.open", json!({ "path": save_path.to_string_lossy() })).map_err(|e| format!("reopen saved .curvebook failed: {e}"))?;
+    let reopened_xy = reopen.document().data_sheet(&xy_id).ok_or("reopened .curvebook missing tutorial XY table")?;
+    ensure(reopened_xy.title == "Agonist assay", format!("reopened title mismatch: {:?}", reopened_xy.title))?;
+    let TableArchetype::Xy(reopened_table) = &reopened_xy.archetype else {
+        return Err(String::from("reopened sheet is not an XY table"));
+    };
+    ensure(reopened_table.data_sets[0].cells[3][1].excluded, "reopened .curvebook must preserve excluded 98.5 cell")?;
+    ensure(reopen.document().result_sheet(&fit_id).is_some(), "reopened .curvebook missing 4PL ResultSheet")?;
+    ensure(reopen.document().graph_sheet(&graph_id).is_some(), "reopened .curvebook missing linked GraphSheet")?;
+
+    // Subsequent File > Save after an edit saves directly to the bound path without re-prompting.
+    run.select_sheet(&xy_id)?;
+    run.enter_grid_cell(0, 0, 0, "4.9")?;
+    ensure(run.app().session().is_dirty(), "editing a cell after save must mark session dirty")?;
+    run.open_menu_and_click("menu.file", &[], "menu.project.save")?;
+    let save_reqs_second = run.recorded_file_dialog_requests().into_iter().filter(|r| r.command_id == "project.save").count();
+    ensure(save_reqs_second == 1, format!("second File > Save must reuse bound file_path without prompting, got {save_reqs_second} prompts"))?;
+    ensure(!run.app().session().is_dirty(), "second File > Save must clear dirty state")?;
+
+    run.finish()
+}

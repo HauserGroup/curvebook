@@ -26,6 +26,13 @@ pub const SCREENSHOT_REL_PATHS: &[&str] = &[
     "docs/images/specimen-dark.png",
     "docs/images/specimen-high-contrast.png",
 ];
+pub const TUTORIAL_SCREENSHOT_REL_PATHS: &[&str] = &[
+    "docs/images/tutorial-step1-new-table.png",
+    "docs/images/tutorial-step3-analyze.png",
+    "docs/images/tutorial-step4-exclude-outlier.png",
+    "docs/images/tutorial-step5-fitted-graph.png",
+    "docs/images/tutorial-step6-export-pdf.png",
+];
 const EXTRA_DOC_IMAGES: &[(&str, (u32, u32), usize)] = &[("docs/images/curvebook.png", (128, 128), 64)];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,7 +90,15 @@ fn generate_and_verify(root: &Path) -> Result<(), String> {
     verify_existing(root)
 }
 
-fn verify_doc_image(root: &Path, assets_md: &str, rel: &str, max_bytes: usize, dims: (u32, u32), min_idat: usize, kind: &str) -> Result<(), String> {
+fn verify_doc_image(
+    root: &Path,
+    assets_md: &str,
+    rel: &str,
+    max_bytes: usize,
+    dims: Option<(u32, u32)>,
+    min_idat: usize,
+    kind: &str,
+) -> Result<(), String> {
     let path = root.join(rel);
     let meta = fs::symlink_metadata(&path).map_err(|e| format!("missing or unreadable `{rel}`: {e}"))?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
@@ -96,7 +111,7 @@ fn verify_doc_image(root: &Path, assets_md: &str, rel: &str, max_bytes: usize, d
     if bytes.len() > max_bytes {
         return Err(format!("`{rel}` size {} bytes exceeds {kind} budget ({max_bytes} bytes)", bytes.len()));
     }
-    let s = validate_png_bytes_with_bounds(rel, &bytes, Some(dims), min_idat)?;
+    let s = validate_png_bytes_with_bounds(rel, &bytes, dims, min_idat)?;
     ensure_asset_listed(rel, assets_md)?;
     println!(
         "screenshots: {rel} OK ({}x{}, color_type={}, idat={} B, chunks={}, crc32={:#010x})",
@@ -116,10 +131,13 @@ fn verify_existing(root: &Path) -> Result<(), String> {
         String::from_utf8(read_regular_file_bytes(&assets_path, MAX_ASSETS_MD_BYTES).map_err(|e| format!("read {}: {e}", assets_path.display()))?)
             .map_err(|_| format!("{} is not valid UTF-8", assets_path.display()))?;
     for rel in SCREENSHOT_REL_PATHS {
-        verify_doc_image(root, &assets_md, rel, MAX_SCREENSHOT_BYTES, (EXPECTED_WIDTH, EXPECTED_HEIGHT), MIN_IDAT_BYTES, "screenshot")?;
+        verify_doc_image(root, &assets_md, rel, MAX_SCREENSHOT_BYTES, Some((EXPECTED_WIDTH, EXPECTED_HEIGHT)), MIN_IDAT_BYTES, "screenshot")?;
+    }
+    for rel in TUTORIAL_SCREENSHOT_REL_PATHS {
+        verify_doc_image(root, &assets_md, rel, MAX_SCREENSHOT_BYTES, None, MIN_IDAT_BYTES, "tutorial screenshot")?;
     }
     for &(rel, dims, min_idat) in EXTRA_DOC_IMAGES {
-        verify_doc_image(root, &assets_md, rel, MAX_ICON_BYTES, dims, min_idat, "icon")?;
+        verify_doc_image(root, &assets_md, rel, MAX_ICON_BYTES, Some(dims), min_idat, "icon")?;
     }
     Ok(())
 }
@@ -279,11 +297,15 @@ mod tests {
         );
 
         let dir = TestDir::new("screenshots-aud-12-43");
-        let (shot, icon) = (make_png(EXPECTED_WIDTH, EXPECTED_HEIGHT, 6, 2048), make_png(128, 128, 6, 128));
+        let (shot, crop, icon) = (make_png(EXPECTED_WIDTH, EXPECTED_HEIGHT, 6, 2048), make_png(640, 400, 6, 2048), make_png(128, 128, 6, 128));
         let mut assets = String::from("| Asset | Author | Source | Licence | Notes |\n|---|---|---|---|---|\n");
         for rel in SCREENSHOT_REL_PATHS {
             dir.write_bytes(rel, &shot);
             assets.push_str(&format!("| `{rel}` | CurveBook | Generated | MIT OR Apache-2.0 | ok |\n"));
+        }
+        for rel in TUTORIAL_SCREENSHOT_REL_PATHS {
+            dir.write_bytes(rel, &crop);
+            assets.push_str(&format!("| `{rel}` | CurveBook | Generated | MIT OR Apache-2.0 | tutorial |\n"));
         }
         assets.push_str("| `docs/images/curvebook.png` | CurveBook | Generated | MIT OR Apache-2.0 | icon |\n");
         dir.write("ASSETS.md", &assets);

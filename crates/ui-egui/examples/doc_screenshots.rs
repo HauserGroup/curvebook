@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 
 use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, XyTable};
 use curvebook_render::RenderTargetSpec;
+use curvebook_ui_egui::dialogs_canvas::{DoseResponseXScale, ExportFigureFormat};
 use curvebook_ui_egui::egui_shell::specimen::render_design_specimen_png;
+use curvebook_ui_egui::egui_shell::welcome_hub::{WelcomeArchetypeChoice, WelcomeLeftMode};
 use curvebook_ui_egui::{RenderError, ScreenshotRegionTarget, UiApp, UiThemeMode, dispatch_ui_command};
 use serde_json::json;
 
@@ -47,6 +49,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     ] {
         let specimen_png = render_design_specimen_png(mode, "en", target)?;
         write_png(&out_dir.join(file_name), &specimen_png)?;
+    }
+
+    for (file_name, bytes) in build_tutorial_step_pngs()? {
+        write_png(&out_dir.join(file_name), &bytes)?;
     }
 
     Ok(())
@@ -539,4 +545,133 @@ fn build_layout_dark_png() -> Result<Vec<u8>, Box<dyn Error>> {
     app.sync_views();
 
     Ok(render_png_bytes(&mut app)?)
+}
+
+fn render_region_png_bytes(app: &mut UiApp, width_px: u32, height_px: u32, region: ScreenshotRegionTarget) -> Result<Vec<u8>, RenderError> {
+    let (png, _, _) = app.render_egui_shell_screenshot_png(RenderTargetSpec { width_px, height_px, dpi: DPI }, region)?;
+    Ok(png)
+}
+
+fn build_tutorial_agonist_sheet(id: &str) -> Result<DataSheet, Box<dyn Error>> {
+    const TUTORIAL_ROWS: &[(f64, [f64; 3])] = &[
+        (-10.0, [4.8, 5.3, 5.0]),
+        (-9.0, [6.1, 6.9, 6.4]),
+        (-8.0, [15.2, 16.4, 15.8]),
+        (-7.0, [52.1, 98.5, 50.7]),
+        (-6.0, [86.4, 88.1, 87.0]),
+        (-5.0, [95.0, 96.2, 95.6]),
+        (-4.0, [97.8, 98.4, 98.0]),
+    ];
+    let mut table = XyTable::new(SubcolumnMode::RawReplicates(3), 1, TUTORIAL_ROWS.len())?;
+    for (row, &(x, ys)) in TUTORIAL_ROWS.iter().enumerate() {
+        let x_cell = table.x_cells.get_mut(row).and_then(|r| r.first_mut()).ok_or("missing tutorial X cell")?;
+        *x_cell = Cell::number(x);
+        let ds0 = table.data_sets.first_mut().ok_or("missing tutorial dataset")?;
+        for (rep, &y) in ys.iter().enumerate() {
+            let y_cell = ds0.cells.get_mut(row).and_then(|r| r.get_mut(rep)).ok_or("missing tutorial Y cell")?;
+            *y_cell = Cell::number(y);
+        }
+    }
+    Ok(DataSheet::new(SheetId::new(id), "Agonist assay", TableArchetype::Xy(table))?)
+}
+
+type NamedPng = (&'static str, Vec<u8>);
+
+fn build_tutorial_step_pngs() -> Result<Vec<NamedPng>, Box<dyn Error>> {
+    let mut out = Vec::new();
+
+    // Step 1: Welcome screen -> New Data Table -> XY, 1 Data Set, Replicates (k=3), "Agonist assay".
+    {
+        let mut welcome_app = UiApp::new();
+        welcome_app.set_theme_mode(UiThemeMode::Light);
+        welcome_app.nav.navigator_open = false;
+        welcome_app.nav.inspector_open = false;
+        welcome_app.family_open = false;
+        welcome_app.split.enabled = false;
+        welcome_app.egui_views.welcome_hub.left_mode = WelcomeLeftMode::NewTableArchetype(WelcomeArchetypeChoice::Xy);
+        welcome_app.egui_views.welcome_hub.schema.archetype = WelcomeArchetypeChoice::Xy;
+        welcome_app.egui_views.welcome_hub.schema.cols = 1;
+        welcome_app.egui_views.welcome_hub.schema.y_subcolumn_kind = 1;
+        welcome_app.egui_views.welcome_hub.schema.subcols = 3;
+        welcome_app.egui_views.welcome_hub.schema.title = String::from("Agonist assay");
+        welcome_app.sync_views();
+        out.push(("tutorial-step1-new-table.png", render_region_png_bytes(&mut welcome_app, 1080, 660, ScreenshotRegionTarget::Canvas)?));
+    }
+
+    // Build the exact tutorial project (Agonist assay XY table + linked graph).
+    let mut doc = ProjectDocument::new("Agonist assay")?;
+    doc.add_data_sheet(build_tutorial_agonist_sheet("xy-tutorial")?)?;
+    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    app.set_theme_mode(UiThemeMode::Light);
+    app.nav.navigator_open = false;
+    app.nav.inspector_open = false;
+    app.family_open = false;
+    app.split.enabled = false;
+    app.execute_command("graph.create", json!({ "sheet_id": "g-tutorial", "data_sheet_id": "xy-tutorial", "kind": "xy", "title": "Agonist assay" }))?;
+    app.execute_command("sheet.select", json!({ "sheet_id": "xy-tutorial" }))?;
+    app.sync_views();
+
+    // Step 3: Analyze dialog with Nonlinear Regression (Curve Fit) + Log-transformed selected.
+    {
+        let doc_snap = app.document().clone();
+        let _ = app.canvas_dialogs.open_analyze_dialog(&doc_snap, &SheetId::new("xy-tutorial"));
+        app.canvas_dialogs.analyze.selected_entry_id = Some(String::from("fit.nonlinear"));
+        app.canvas_dialogs.analyze.dose_response_x_scale = DoseResponseXScale::LogTransformed;
+        app.canvas_dialogs.analyze.dose_response_x_scale_explicit = true;
+        app.canvas_dialogs.analyze.equation_id = String::from("log_agonist_vs_response_4pl");
+        app.sync_views();
+        out.push(("tutorial-step3-analyze.png", render_region_png_bytes(&mut app, WIDTH_PX, HEIGHT_PX, ScreenshotRegionTarget::Dialog)?));
+        app.canvas_dialogs.close_dialog();
+    }
+
+    // Run the 4PL fit and auto-attach its curve + 95% confidence band to the linked graph,
+    // then exclude the 98.5 outlier at row 3, data set 0, replicate 1.
+    let nl_kind =
+        serde_json::to_value(curvebook_doc::AnalysisKind::NonlinearRegression(curvebook_doc::NonlinearFitSpec::new("log_agonist_vs_response_4pl")))?;
+    app.execute_command(
+        "analysis.run",
+        json!({
+            "source_sheet_id": "xy-tutorial",
+            "sheet_id": "fit-tutorial",
+            "title": "Nonlinear Regression: Agonist assay",
+            "kind": nl_kind
+        }),
+    )?;
+    app.execute_command(
+        "graph.setRegressionOverlay",
+        json!({
+            "sheet_id": "g-tutorial",
+            "result_sheet_id": "fit-tutorial",
+            "all_series": true,
+            "sample_segments": 512,
+            "show_confidence_band": true,
+            "shaded_ribbon": true
+        }),
+    )?;
+    app.execute_command(
+        "table.excludeCells",
+        json!({
+            "sheet_id": "xy-tutorial",
+            "cells": [{ "row": 3, "col": 0, "subcol": 1 }],
+            "excluded": true
+        }),
+    )?;
+
+    // Step 4: Data table showing the 7-row agonist dataset with 98.5 struck through.
+    app.execute_command("sheet.select", json!({ "sheet_id": "xy-tutorial" }))?;
+    app.sync_views();
+    out.push(("tutorial-step4-exclude-outlier.png", render_region_png_bytes(&mut app, 760, 380, ScreenshotRegionTarget::Canvas)?));
+
+    // Step 5: Linked graph showing the fitted 4PL curve and 95% confidence band.
+    app.execute_command("sheet.select", json!({ "sheet_id": "g-tutorial" }))?;
+    app.sync_views();
+    out.push(("tutorial-step5-fitted-graph.png", render_region_png_bytes(&mut app, 880, 540, ScreenshotRegionTarget::Canvas)?));
+
+    // Step 6: Export Figure dialog with PDF (Vector) selected.
+    app.canvas_dialogs.open_export_figure(&SheetId::new("g-tutorial"));
+    app.canvas_dialogs.export_figure.format = ExportFigureFormat::Pdf;
+    app.sync_views();
+    out.push(("tutorial-step6-export-pdf.png", render_region_png_bytes(&mut app, WIDTH_PX, HEIGHT_PX, ScreenshotRegionTarget::Dialog)?));
+
+    Ok(out)
 }
