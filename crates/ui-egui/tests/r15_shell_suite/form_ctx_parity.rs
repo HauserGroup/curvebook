@@ -5,9 +5,12 @@
 //! screens (`import_wizard.rs`, `plate_editor.rs`, `manage_vars_modal.rs`, `transform_modals.rs`,
 //! `import_preview.rs`) (`R16.23`).
 
-use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, MultipleVariablesTable, ProjectDocument, TableArchetype};
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, DataSheet, MultipleVariablesTable, ProjectDocument, SheetId, TableArchetype,
+    TwoGroupSpec,
+};
 use curvebook_engine::ExternalPathPolicy;
-use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
+use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
 use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
 use curvebook_ui_egui::egui_shell::transform_modals::TransformModalKind;
 use curvebook_ui_egui::egui_shell::{ActionRank, FrameInspectNodeMeta};
@@ -160,5 +163,59 @@ fn r16_23_import_preview_settled_meta_and_accesskit_parity() -> TestRes {
     assert_entry_contract(&driver, "import_preview.kind.auto", "radio", true, None);
     assert_entry_contract(&driver, "modal.cancel", "button", true, Some(ActionRank::Secondary));
     assert_entry_contract(&driver, "modal.ok", "button", true, Some(ActionRank::Primary));
+    Ok(())
+}
+
+#[test]
+fn two_group_modal_settled_meta_and_accesskit_parity() -> TestRes {
+    let mut driver = make_doc_driver(make_parity_doc(), 1280.0, 800.0);
+    let res_id = SheetId::new("res-tg-parity");
+    let spec =
+        AnalysisSpec::new(res_id.clone(), SheetId::new("ds-col"), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).expect("two-group spec");
+    {
+        let app = &mut driver.state_mut().app;
+        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: res_id.clone() };
+        app.canvas_dialogs.edit_params = EditAnalysisParametersState {
+            draft: Some(spec),
+            active_tab: String::from("experimental_design"),
+            assume_gaussian: true,
+            paired_or_matched: false,
+            pending_create: true,
+            ..Default::default()
+        };
+    }
+    driver.run_settled();
+
+    assert!(driver.accesskit_tree().is_some());
+    assert_entry_contract(&driver, "edit.assume_gaussian", "checkbox", true, None);
+    assert_entry_contract(&driver, "edit.paired_or_matched", "checkbox", true, None);
+    assert_entry_contract(&driver, "edit.tg.unpaired_t", "radio", true, None);
+    assert_entry_contract(&driver, "edit.tg.welch_t", "radio", true, None);
+    assert_entry_contract(&driver, "edit.tg.one_sample_t", "radio", true, None);
+    assert_entry_contract(&driver, "edit.tg.two_tailed", "checkbox", true, None);
+    assert_entry_contract(&driver, "edit.compute_effect_sizes", "checkbox", true, None);
+    assert_entry_contract(&driver, "edit.two_group.welch", "checkbox", true, None);
+    assert_entry_contract(&driver, "edit.two_group.graph_differences", "checkbox", false, None);
+    assert_entry_contract(&driver, "edit.dataset.all", "checkbox", true, None);
+    assert_entry_contract(&driver, "edit.dataset.0", "checkbox", true, None);
+    assert_entry_contract(&driver, "edit.dataset.1", "checkbox", true, None);
+    assert_entry_contract(&driver, "modal.cancel", "button", true, Some(ActionRank::Secondary));
+    assert_entry_contract(&driver, "modal.ok", "button", true, Some(ActionRank::Primary));
+
+    // Selecting One-sample t reveals the explicit hypothetical textbox + FormCtx::stepper_row.
+    driver.click_widget_id("edit.tg.one_sample_t")?;
+    driver.run_settled();
+    assert_entry_contract(&driver, "edit.two_group.hypothetical", "textbox", true, None);
+    assert_entry_contract(&driver, "edit.two_group.hypothetical.step.dec", "button", true, None);
+    assert_entry_contract(&driver, "edit.two_group.hypothetical.step.val", "textbox", true, None);
+    assert_entry_contract(&driver, "edit.two_group.hypothetical.step.inc", "button", true, None);
+
+    // Switching to a Multiple Variables source sheet exposes MV Grp/Y segmented_row controls.
+    let mv_spec = AnalysisSpec::new(res_id.clone(), SheetId::new("ds-mv"), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default()))
+        .expect("mv two-group spec");
+    driver.state_mut().app.canvas_dialogs.edit_params.draft = Some(mv_spec);
+    driver.run_settled();
+    assert_entry_contract(&driver, "edit.two_group.group.0", "button", true, None);
+    assert_entry_contract(&driver, "edit.two_group.resp.0", "button", true, None);
     Ok(())
 }

@@ -4,13 +4,150 @@
 //! token-backed controls and record exact `FrameInspectMeta` entries without repeating manual
 //! `FrameInspectEntryInput` boilerplate across nested layouts.
 
-use egui::{Response, Ui};
-use serde_json::Value;
+use std::borrow::Cow;
+
+use curvebook_doc::{AnalysisKind, AnalysisSpec};
+use curvebook_math::SafeClamp;
+use egui::{CornerRadius, FontId, Pos2, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
+use serde_json::{Value, json};
 
 use crate::egui_shell::ui_kit::{self, ClippedLabelSpec, ModalButtonSpec, StyledButtonSpec};
-use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens};
+use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
+
+/// Clone `spec`, mutate its [`AnalysisKind`], and enqueue [`UiIntent::SetEditParamsDraft`].
+pub(super) fn edit_analysis_draft(spec: &AnalysisSpec, intents: &mut PendingUiIntents, mutate: impl FnOnce(&mut AnalysisKind)) {
+    let mut next = spec.clone();
+    mutate(&mut next.kind);
+    intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
+}
+
+/// Declarative option item for [`FormCtx::radio_grid`].
+#[allow(dead_code)]
+pub(super) struct RadioItem<'a, T> {
+    pub widget_id: Cow<'a, str>,
+    pub label: Cow<'a, str>,
+    pub value: T,
+    pub enablement: ControlEnablement,
+    pub tooltip: Option<&'a str>,
+}
+
+#[allow(dead_code)]
+impl<'a, T> RadioItem<'a, T> {
+    /// Construct an enabled radio option.
+    #[must_use]
+    pub fn new(widget_id: impl Into<Cow<'a, str>>, label: impl Into<Cow<'a, str>>, value: T) -> Self {
+        Self { widget_id: widget_id.into(), label: label.into(), value, enablement: ControlEnablement::enabled(), tooltip: None }
+    }
+
+    /// Override the default enabled state with an explicit [`ControlEnablement`].
+    #[must_use]
+    pub fn with_enablement(mut self, enablement: ControlEnablement) -> Self {
+        self.enablement = enablement;
+        self
+    }
+
+    /// Attach an explicit hover tooltip.
+    #[must_use]
+    pub fn with_tooltip(mut self, tooltip: &'a str) -> Self {
+        self.tooltip = Some(tooltip);
+        self
+    }
+}
+
+/// Declarative button item for [`FormCtx::segmented_row`].
+#[allow(dead_code)]
+pub(super) struct SegmentItem<'a, T> {
+    pub widget_id: Cow<'a, str>,
+    pub label: Cow<'a, str>,
+    pub value: T,
+    pub selected: bool,
+    pub enablement: ControlEnablement,
+    pub tooltip: Option<&'a str>,
+}
+
+#[allow(dead_code)]
+impl<'a, T> SegmentItem<'a, T> {
+    /// Construct an enabled segmented button option.
+    #[must_use]
+    pub fn new(widget_id: impl Into<Cow<'a, str>>, label: impl Into<Cow<'a, str>>, value: T, selected: bool) -> Self {
+        Self { widget_id: widget_id.into(), label: label.into(), value, selected, enablement: ControlEnablement::enabled(), tooltip: None }
+    }
+
+    /// Override the default enabled state with an explicit [`ControlEnablement`].
+    #[must_use]
+    pub fn with_enablement(mut self, enablement: ControlEnablement) -> Self {
+        self.enablement = enablement;
+        self
+    }
+
+    /// Attach an explicit hover tooltip.
+    #[must_use]
+    pub fn with_tooltip(mut self, tooltip: &'a str) -> Self {
+        self.tooltip = Some(tooltip);
+        self
+    }
+}
+
+/// Declarative checkbox item for [`FormCtx::check_list`].
+#[allow(dead_code)]
+pub(super) struct CheckItem<'a, T> {
+    pub widget_id: Cow<'a, str>,
+    pub label: Cow<'a, str>,
+    pub checked: bool,
+    pub tag: T,
+    pub enablement: ControlEnablement,
+    pub tooltip: Option<&'a str>,
+}
+
+#[allow(dead_code)]
+impl<'a, T> CheckItem<'a, T> {
+    /// Construct an enabled checkbox item.
+    #[must_use]
+    pub fn new(widget_id: impl Into<Cow<'a, str>>, label: impl Into<Cow<'a, str>>, checked: bool, tag: T) -> Self {
+        Self { widget_id: widget_id.into(), label: label.into(), checked, tag, enablement: ControlEnablement::enabled(), tooltip: None }
+    }
+
+    /// Override the default enabled state with an explicit [`ControlEnablement`].
+    #[must_use]
+    pub fn with_enablement(mut self, enablement: ControlEnablement) -> Self {
+        self.enablement = enablement;
+        self
+    }
+
+    /// Attach an explicit hover tooltip.
+    #[must_use]
+    pub fn with_tooltip(mut self, tooltip: &'a str) -> Self {
+        self.tooltip = Some(tooltip);
+        self
+    }
+}
+
+/// Declarative configuration for [`FormCtx::stepper_row`].
+#[allow(dead_code)]
+pub(super) struct StepperRowSpec<'a> {
+    pub id_prefix: &'a str,
+    pub label: &'a str,
+    pub value_text: &'a str,
+    pub enablement: ControlEnablement,
+}
+
+#[allow(dead_code)]
+impl<'a> StepperRowSpec<'a> {
+    /// Construct an enabled `- [value] +` stepper row spec.
+    #[must_use]
+    pub fn new(id_prefix: &'a str, label: &'a str, value_text: &'a str) -> Self {
+        Self { id_prefix, label, value_text, enablement: ControlEnablement::enabled() }
+    }
+
+    /// Override the default enabled state with an explicit [`ControlEnablement`].
+    #[must_use]
+    pub fn with_enablement(mut self, enablement: ControlEnablement) -> Self {
+        self.enablement = enablement;
+        self
+    }
+}
 
 /// Scoped rendering and inspection-recording context for `egui_shell` forms and modals.
 ///
@@ -246,5 +383,176 @@ impl<'a> FormCtx<'a> {
     /// Render a self-recording clipped label via [`ui_kit::clipped_label`].
     pub fn clipped_label(&mut self, spec: ClippedLabelSpec<'_>) -> Option<Response> {
         ui_kit::clipped_label(self.ui, self.meta, spec)
+    }
+
+    /// Render a muted single-line section title matching modal section headings.
+    pub fn section_title(&mut self, title: &str) {
+        ui_kit::plain_clipped_label(
+            self.ui,
+            title,
+            self.ui.available_width().max(40.0),
+            18.0,
+            FontId::proportional(11.5),
+            self.tokens.text_muted,
+            false,
+        );
+    }
+
+    /// Render a wrapped grid of self-recording modal radio options, returning the clicked item's value.
+    pub fn radio_grid<'b, T>(&mut self, items: impl IntoIterator<Item = RadioItem<'b, T>>, is_selected: impl Fn(&T) -> bool) -> Option<T> {
+        let mut picked = None;
+        self.horizontal_wrapped(|form| {
+            for item in items {
+                let active = is_selected(&item.value);
+                let clicked = match item.tooltip {
+                    Some(tip) => ui_kit::render_modal_radio_with_tooltip(
+                        form.ui,
+                        form.tokens,
+                        form.meta,
+                        &item.widget_id,
+                        &item.label,
+                        active,
+                        &item.enablement,
+                        tip,
+                    ),
+                    None => form.modal_radio(&item.widget_id, &item.label, active, &item.enablement),
+                };
+                if clicked {
+                    picked = Some(item.value);
+                }
+            }
+        });
+        picked
+    }
+
+    /// Render a wrapped row of self-recording modal segmented buttons, returning the clicked item's value.
+    pub fn segmented_row<'b, T>(&mut self, items: impl IntoIterator<Item = SegmentItem<'b, T>>) -> Option<T> {
+        let mut picked = None;
+        self.horizontal_wrapped(|form| {
+            for item in items {
+                let clicked = match item.tooltip {
+                    Some(tip) => ui_kit::render_modal_seg_btn_with_tooltip(
+                        form.ui,
+                        form.tokens,
+                        form.meta,
+                        &item.widget_id,
+                        &item.label,
+                        item.selected,
+                        &item.enablement,
+                        tip,
+                    ),
+                    None => form.modal_seg_btn(&item.widget_id, &item.label, item.selected, &item.enablement),
+                };
+                if clicked {
+                    picked = Some(item.value);
+                }
+            }
+        });
+        picked
+    }
+
+    /// Render a wrapped list of self-recording modal checkboxes, invoking `on_toggle` for each clicked item.
+    pub fn check_list<'b, T>(&mut self, items: impl IntoIterator<Item = CheckItem<'b, T>>, mut on_toggle: impl FnMut(T)) {
+        self.horizontal_wrapped(|form| {
+            for item in items {
+                let clicked = match item.tooltip {
+                    Some(tip) => ui_kit::render_modal_checkbox_with_tooltip(
+                        form.ui,
+                        form.tokens,
+                        form.meta,
+                        &item.widget_id,
+                        &item.label,
+                        item.checked,
+                        &item.enablement,
+                        tip,
+                    ),
+                    None => form.modal_checkbox(&item.widget_id, &item.label, item.checked, &item.enablement),
+                };
+                if clicked {
+                    on_toggle(item.tag);
+                }
+            }
+        });
+    }
+
+    /// Render a self-recording modal `- [value] +` stepper row, returning `-1`, `0`, or `+1`.
+    pub fn stepper_row(&mut self, spec: StepperRowSpec<'_>) -> i8 {
+        let enabled = spec.enablement.enabled;
+        let mut delta: i8 = 0;
+        self.horizontal(|row| {
+            row.ui.spacing_mut().item_spacing.x = 4.0;
+            let text_col = if enabled { row.tokens.text_strong } else { row.tokens.text_disabled };
+            let val_font = FontId::monospace(11.5);
+            let natural_galley = row.ui.painter().layout_no_wrap(spec.value_text.to_owned(), val_font.clone(), text_col);
+            let val_w = (natural_galley.size().x + 12.0).clamp_or_lo(42.0, 96.0);
+            let controls_w = val_w + 72.0;
+            let lbl_w = (row.ui.available_width() - controls_w).max(60.0);
+            let z_layer = row.z_layer;
+            let tokens = row.tokens;
+            let meta = &mut *row.meta;
+            row.ui.allocate_ui(Vec2::new(lbl_w, 22.0), |sub_ui| {
+                let _ = ui_kit::clipped_label(
+                    sub_ui,
+                    meta,
+                    ClippedLabelSpec {
+                        widget_id: &format!("{}.label", spec.id_prefix),
+                        role: "label",
+                        text: spec.label,
+                        max_w: sub_ui.available_width().max(24.0),
+                        fixed_width: false,
+                        min_h: 18.0,
+                        font: FontId::proportional(12.0),
+                        color: if enabled { tokens.text_primary } else { tokens.text_disabled },
+                        z_layer,
+                        tooltip: spec.enablement.disabled_reason.as_deref(),
+                        record_meta: false,
+                        record_value: true,
+                        skip_offscreen: false,
+                    },
+                );
+            });
+            if row.modal_seg_btn(&format!("{}.dec", spec.id_prefix), "-", false, &spec.enablement) {
+                delta = -1;
+            }
+            let (val_rect, val_resp) = row.ui.allocate_exact_size(Vec2::new(val_w, 22.0), Sense::hover());
+            row.ui.painter().rect_filled(val_rect, CornerRadius::same(row.tokens.metrics.radius_sm), row.tokens.input_bg);
+            row.ui.painter().rect_stroke(
+                val_rect,
+                CornerRadius::same(row.tokens.metrics.radius_sm),
+                Stroke::new(1.0, row.tokens.divider),
+                StrokeKind::Inside,
+            );
+            let (galley, ellipsized) = ui_kit::elided_galley(row.ui.painter(), spec.value_text, val_font, text_col, (val_w - 6.0).max(16.0), true);
+            let text_pos = Pos2::new(val_rect.center().x - galley.size().x * 0.5, val_rect.center().y - galley.size().y * 0.5);
+            row.ui.painter().with_clip_rect(val_rect.shrink(2.0)).galley(text_pos, galley, text_col);
+            let val_name = format!("{}: {}", spec.label, spec.value_text);
+            val_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, enabled, val_name.clone()));
+            let val_resp = if let Some(reason) = spec.enablement.disabled_reason.as_deref() {
+                val_resp.on_hover_text(reason)
+            } else if ellipsized {
+                val_resp.on_hover_text(spec.value_text)
+            } else {
+                val_resp
+            };
+            ui_kit::record_widget(
+                row.ui,
+                row.meta,
+                &val_resp,
+                &format!("{}.val", spec.id_prefix),
+                "textbox",
+                spec.label,
+                None,
+                Some(json!(spec.value_text)),
+                enabled,
+                spec.enablement.disabled_reason.as_deref(),
+                row.z_layer,
+                ellipsized,
+                ellipsized.then_some(spec.value_text),
+            );
+            if row.modal_seg_btn(&format!("{}.inc", spec.id_prefix), "+", false, &spec.enablement) {
+                delta = 1;
+            }
+        });
+        delta
     }
 }

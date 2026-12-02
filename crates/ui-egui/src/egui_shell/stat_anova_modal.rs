@@ -1866,70 +1866,8 @@ pub(super) struct StepperSpec<'a> {
 }
 
 pub(super) fn render_stepper_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: StepperSpec<'_>) -> i8 {
-    let enabled = spec.enablement.enabled;
-    let mut delta: i8 = 0;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let text_col = if enabled { tokens.text_strong } else { tokens.text_disabled };
-        let val_font = FontId::monospace(11.5);
-        let natural_galley = ui.painter().layout_no_wrap(spec.value_text.to_owned(), val_font.clone(), text_col);
-        let val_w = (natural_galley.size().x + 12.0).clamp_or_lo(42.0, 96.0);
-        let controls_w = val_w + 72.0;
-        let lbl_w = (ui.available_width() - controls_w).max(60.0);
-        ui.allocate_ui(Vec2::new(lbl_w, 22.0), |ui| {
-            render_clipped_text(
-                ui,
-                meta,
-                ClippedTextSpec {
-                    widget_id: &format!("{}.label", spec.id_prefix),
-                    role: "label",
-                    text: spec.label,
-                    font_size: 12.0,
-                    color: if enabled { tokens.text_primary } else { tokens.text_disabled },
-                    z_layer: ZLayer::ModalDialog,
-                    tooltip: spec.enablement.disabled_reason.as_deref(),
-                    record_meta: false,
-                },
-            );
-        });
-        if render_modal_seg_btn(ui, tokens, meta, &format!("{}.dec", spec.id_prefix), "-", false, spec.enablement) {
-            delta = -1;
-        }
-        let (val_rect, val_resp) = ui.allocate_exact_size(Vec2::new(val_w, 22.0), Sense::hover());
-        ui.painter().rect_filled(val_rect, CornerRadius::same(tokens.metrics.radius_sm), tokens.input_bg);
-        ui.painter().rect_stroke(val_rect, CornerRadius::same(tokens.metrics.radius_sm), Stroke::new(1.0, tokens.divider), StrokeKind::Inside);
-        let (galley, ellipsized) = super::ui_kit::elided_galley(ui.painter(), spec.value_text, val_font, text_col, (val_w - 6.0).max(16.0), true);
-        let text_pos = Pos2::new(val_rect.center().x - galley.size().x * 0.5, val_rect.center().y - galley.size().y * 0.5);
-        ui.painter().with_clip_rect(val_rect.shrink(2.0)).galley(text_pos, galley, text_col);
-        let val_name = format!("{}: {}", spec.label, spec.value_text);
-        val_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, enabled, val_name.clone()));
-        let val_resp = if let Some(reason) = spec.enablement.disabled_reason.as_deref() {
-            val_resp.on_hover_text(reason)
-        } else if ellipsized {
-            val_resp.on_hover_text(spec.value_text)
-        } else {
-            val_resp
-        };
-        record_widget(
-            ui,
-            meta,
-            &val_resp,
-            &format!("{}.val", spec.id_prefix),
-            "textbox",
-            spec.label,
-            None,
-            Some(json!(spec.value_text)),
-            enabled,
-            spec.enablement.disabled_reason.as_deref(),
-            ZLayer::ModalDialog,
-            ellipsized,
-            ellipsized.then_some(spec.value_text),
-        );
-        if render_modal_seg_btn(ui, tokens, meta, &format!("{}.inc", spec.id_prefix), "+", false, spec.enablement) {
-            delta = 1;
-        }
-    });
-    delta
+    super::form_ctx::FormCtx::modal(ui, tokens, meta)
+        .stepper_row(super::form_ctx::StepperRowSpec::new(spec.id_prefix, spec.label, spec.value_text).with_enablement(spec.enablement.clone()))
 }
 
 pub(super) fn render_section_title(ui: &mut Ui, tokens: &Tokens, title: &str) {

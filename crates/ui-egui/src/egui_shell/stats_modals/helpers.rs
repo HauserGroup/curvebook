@@ -12,9 +12,10 @@ use crate::i18n::tr;
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
+use crate::egui_shell::form_ctx::{CheckItem, FormCtx, SegmentItem, edit_analysis_draft};
 use crate::egui_shell::inspect_bridge::{ModalCaptureReport, ModalCaptureSpec, finalize_egui_modal_response};
-use crate::egui_shell::stat_anova_modal::{ClippedTextSpec, column_titles_for_draft, render_clipped_text, render_section_title};
-use crate::egui_shell::ui_kit::{record_widget, render_modal_checkbox, render_modal_seg_btn};
+use crate::egui_shell::stat_anova_modal::{ClippedTextSpec, column_titles_for_draft, render_clipped_text};
+use crate::egui_shell::ui_kit::record_widget;
 use crate::egui_shell::widgets::paint_icon_button_named;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
@@ -402,24 +403,21 @@ pub(super) fn render_df_method_picker(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    ui.add_space(4.0);
-    render_section_title(ui, tokens, "REML Denominator Degrees of Freedom");
-    ui.horizontal_wrapped(|ui| {
-        for (wid, lbl, m) in [
-            ("edit.rm.df.kr", "Kenward-Roger", MixedModelDfMethod::KenwardRoger),
-            ("edit.rm.df.sat", "Satterthwaite", MixedModelDfMethod::Satterthwaite),
-        ] {
-            if render_modal_seg_btn(ui, tokens, meta, wid, lbl, current == m, enablement) {
-                let mut next = spec.clone();
-                match &mut next.kind {
-                    AnalysisKind::FactorialAnova(f) => f.df_method = m,
-                    AnalysisKind::NestedComparison(n) => n.df_method = m,
-                    _ => {}
-                }
-                intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
-            }
-        }
-    });
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    form.ui.add_space(4.0);
+    form.section_title("REML Denominator Degrees of Freedom");
+    if let Some(method) = form.segmented_row([
+        SegmentItem::new("edit.rm.df.kr", "Kenward-Roger", MixedModelDfMethod::KenwardRoger, current == MixedModelDfMethod::KenwardRoger)
+            .with_enablement(enablement.clone()),
+        SegmentItem::new("edit.rm.df.sat", "Satterthwaite", MixedModelDfMethod::Satterthwaite, current == MixedModelDfMethod::Satterthwaite)
+            .with_enablement(enablement.clone()),
+    ]) {
+        edit_analysis_draft(spec, intents, |kind| match kind {
+            AnalysisKind::FactorialAnova(f) => f.df_method = method,
+            AnalysisKind::NestedComparison(n) => n.df_method = method,
+            _ => {}
+        });
+    }
 }
 
 pub(super) fn render_cov_structure_picker(
@@ -431,22 +429,21 @@ pub(super) fn render_cov_structure_picker(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    ui.add_space(4.0);
-    render_section_title(ui, tokens, "REML Residual Covariance Structure");
-    ui.horizontal_wrapped(|ui| {
-        for (wid, lbl, cov) in [
-            ("edit.reml.cs", "Compound Symmetry", ResidualCovariance::CompoundSymmetry),
-            ("edit.reml.un", "Unstructured", ResidualCovariance::Unstructured),
-        ] {
-            if render_modal_seg_btn(ui, tokens, meta, wid, lbl, current == cov, enablement) {
-                let mut next = spec.clone();
-                if let AnalysisKind::FactorialAnova(f) = &mut next.kind {
-                    f.residual_covariance = cov;
-                }
-                intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(next) });
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    form.ui.add_space(4.0);
+    form.section_title("REML Residual Covariance Structure");
+    if let Some(cov) = form.segmented_row([
+        SegmentItem::new("edit.reml.cs", "Compound Symmetry", ResidualCovariance::CompoundSymmetry, current == ResidualCovariance::CompoundSymmetry)
+            .with_enablement(enablement.clone()),
+        SegmentItem::new("edit.reml.un", "Unstructured", ResidualCovariance::Unstructured, current == ResidualCovariance::Unstructured)
+            .with_enablement(enablement.clone()),
+    ]) {
+        edit_analysis_draft(spec, intents, |kind| {
+            if let AnalysisKind::FactorialAnova(f) = kind {
+                f.residual_covariance = cov;
             }
-        }
-    });
+        });
+    }
 }
 
 pub(super) fn render_dataset_checklist(
@@ -461,18 +458,21 @@ pub(super) fn render_dataset_checklist(
     if titles.is_empty() {
         return;
     }
-    render_section_title(ui, tokens, "Included Data Sets / Columns");
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    form.section_title("Included Data Sets / Columns");
     let sel = &spec.selected_data_sets;
-    ui.horizontal_wrapped(|ui| {
-        if render_modal_checkbox(ui, tokens, meta, "edit.dataset.all", "All Data Sets / Columns", sel.is_empty(), &ControlEnablement::enabled()) {
-            intents.push(UiIntent::StatParams(crate::egui_shell::StatParamsIntent::SelectAllDatasets));
-        }
-        for (idx, col_title) in titles.iter().enumerate() {
+    let items = std::iter::once(CheckItem::new("edit.dataset.all", "All Data Sets / Columns", sel.is_empty(), None)).chain(
+        titles.iter().enumerate().map(|(idx, col_title)| {
             let on = sel.is_empty() || sel.contains(&idx);
-            if render_modal_checkbox(ui, tokens, meta, &format!("edit.dataset.{idx}"), col_title, on, &ControlEnablement::enabled()) {
-                intents.push(UiIntent::StatParams(crate::egui_shell::StatParamsIntent::ToggleDataset { idx }));
-            }
-        }
+            CheckItem::new(format!("edit.dataset.{idx}"), col_title.as_str(), on, Some(idx))
+        }),
+    );
+    form.check_list(items, |choice| {
+        let intent = match choice {
+            None => crate::egui_shell::StatParamsIntent::SelectAllDatasets,
+            Some(idx) => crate::egui_shell::StatParamsIntent::ToggleDataset { idx },
+        };
+        intents.push(UiIntent::StatParams(intent));
     });
 }
 
