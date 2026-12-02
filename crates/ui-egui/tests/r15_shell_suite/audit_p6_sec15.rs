@@ -334,7 +334,12 @@ fn fa_sec15_14_i18n_localization_quality_and_no_qol7_tag() {
         assert!(tr(loc, "pw.param.alpha").contains('α'), "{loc} alpha");
         assert!(tr(loc, "pw.param.target_power").contains("1 - β"), "{loc} target_power");
         let title = tr(loc, "pw.plot.title");
-        assert!(!title.contains("vs.") && !title.contains(" vs "), "{loc} plot.title: `{title}`");
+        if loc == "da" {
+            // Native Danish review uses standard "vs." ("Styrke vs. stikprøvestørrelse").
+            assert!(!title.contains("Power") && !title.contains("Sample Size"), "{loc} plot.title: `{title}`");
+        } else {
+            assert!(!title.contains("vs.") && !title.contains(" vs "), "{loc} plot.title: `{title}`");
+        }
     }
     for &loc in &["de", "es", "fr", "pt-BR", "it", "pl", "da"] {
         let note = tr(loc, "import_paste.notes.record_info");
