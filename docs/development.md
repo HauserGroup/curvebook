@@ -1,6 +1,6 @@
 # Development
 
-> **Last updated:** 2026-11-18 · **Change:** migrated source quick-start build instructions from the root README (`R0.27`), added `cargo xtask citations` (`R0.30` `D1` literature-citation gate in `ci policy`), and extended `cargo xtask wasm` (`R11.1` `wasm32` Clippy `-D warnings`, `trunk build --cargo-profile web-release`, and `CURVEBOOK_REQUIRE_WEB_BUNDLE=1` enforcement).
+> **Last updated:** 2026-12-02 · **Change:** retired browser build instructions and gates; desktop and CLI remain the supported build targets.
 
 ## Prerequisites
 
@@ -9,7 +9,6 @@
   - **macOS Homebrew note:** If both Homebrew `rust` and `rustup` are installed, `/opt/homebrew/bin/{cargo,rustc}` link directly to Homebrew's formula and bypass `rust-toolchain.toml` and `+<toolchain>` selection. Prepend `rustup`'s proxy bin directory (`export PATH="/opt/homebrew/opt/rustup/bin:$PATH"`) ahead of `/opt/homebrew/bin` so `rust-toolchain.toml` takes effect.
 - Optional tools:
   - [`cargo-nextest`](https://nexte.st/) — used automatically by `cargo xtask test` and `cargo xtask ci quick` when installed on `PATH` or in `$CARGO_HOME/bin` (`$HOME/.cargo/bin`); falls back to `cargo test`.
-  - `wasm32-unknown-unknown` target — for `cargo xtask wasm`; plus [`trunk`](https://trunkrs.dev/) for browser builds in `apps/curvebook-web`.
   - [`actionlint`](https://github.com/rhysd/actionlint) + [`shellcheck`](https://www.shellcheck.net/) — for `cargo xtask workflows`.
   - [`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov) (`cargo install --locked cargo-llvm-cov`) + the `llvm-tools-preview` rustup component — for `cargo xtask coverage` ([Coverage reports](#coverage-reports)).
   - `resvg`, `rsvg-convert`, or ImageMagick (`magick`), plus `iconutil` (macOS) — only when regenerating `assets/app-icon/` via `packaging/icons.sh`.
@@ -44,7 +43,6 @@ cache behavior, per-test timeouts, and scoped `cargo xtask ci <stage>` commands.
 |---|---|
 | Run the fast pre-PR tier (policy + reverse-dep Clippy + direct-crate tests; `--direct` for inner-loop lint+tests, `--transitive` for rdep tests) | `cargo xtask ci quick [--direct\|--transitive]` |
 | Run the default CI gates locally | `cargo xtask ci` |
-| Run the opt-in WASM checks locally | `cargo xtask ci wasm` |
 | Run unit, integration & doctests | `cargo xtask test` |
 | Verify crate dependency layers (`L0`–`L7`) | `cargo xtask layers` |
 | Verify asset attributions in `ASSETS.md` | `cargo xtask assets` |
@@ -77,19 +75,8 @@ Before adding or modifying behaviour in any domain crate, read its governing spe
 
 Font binaries never live inside this repository ([`AGENTS.md`](../AGENTS.md) › Assets).
 
-- Set `CURVEBOOK_FONTS_DIR` to an absolute directory of SIL OFL font faces when building if you want embedded fonts staged via `crates/text/build.rs` into `curvebook_text::BUNDLED_FONTS` and copied into `dist/web/fonts/` via `cargo xtask web-fonts`. At runtime, pass `--ttf-font <path>` (to `curvebook` or to `curvebook-cli convert` / `export`) when you want an external `.ttf` file embedded as a TrueType `/FontFile2` font stream in `%PDF-1.7` exports; `CURVEBOOK_FONTS_DIR` itself is read only at build time (`crates/text/build.rs`, `cargo xtask web-fonts`). Set `CURVEBOOK_FONTS_REQUIRED=1` to make the build fail when `CURVEBOOK_FONTS_DIR` is unset.
+- Set `CURVEBOOK_FONTS_DIR` to an absolute directory of SIL OFL font faces when building if you want embedded fonts staged via `crates/text/build.rs` into `curvebook_text::BUNDLED_FONTS`. At runtime, pass `--ttf-font <path>` (to `curvebook` or to `curvebook-cli convert` / `export`) when you want an external `.ttf` file embedded as a TrueType `/FontFile2` font stream in `%PDF-1.7` exports; `CURVEBOOK_FONTS_DIR` itself is read only at build time (`crates/text/build.rs`). Set `CURVEBOOK_FONTS_REQUIRED=1` to make the build fail when `CURVEBOOK_FONTS_DIR` is unset.
 - **Leaving out the bundled fonts:** `curvebook-text`, `curvebook-engine`, and `curvebook-ui-egui` gate embedded font bytes behind the default-on `bundled-fonts` Cargo feature. Embedders can depend on them with `default-features = false`; `curvebook_ui_egui::theme::install_fonts()` then reports `0` bundled faces. `cargo xtask ci` (`ci features`) runs `curvebook-text` tests, compile-checks all `curvebook-ui-egui` targets and runs its `--lib`, `install_fonts`, and doctests, and checks `curvebook-mcp` with `--no-default-features`.
-
-## Web build
-
-`apps/curvebook-web` is currently trimmed to a minimal strict-CSP WebAssembly placeholder (`R15.5`), keeping `window.CurveBookHost` bridge helpers (`curvebook.v1.*` storage namespaces) intact while interactive browser work is parked under [`R11`](ROADMAP.md#r11-usable-browser-app) (browser assets are omitted from Beta releases per [`R0.28`](history/roadmap/r0.md#r028-rein-in-the-number-of-release-install-files)). `cargo xtask wasm` type-checks `curvebook-web` and `curvebook-engine`, runs Clippy (`-D warnings`) on `curvebook-web` and `curvebook-ui-egui` for `wasm32-unknown-unknown`, runs `trunk build --cargo-profile web-release` into an isolated target staging directory when `trunk` is installed (`CURVEBOOK_REQUIRE_TRUNK=1` requires `trunk`), and verifies web bundle readiness (`cargo xtask web-bundle`). `./packaging/web/package.sh` produces `dist/release/curvebook-web-<version>.zip`; setting `CURVEBOOK_REQUIRE_WEB_BUNDLE=1` fails closed when that release archive is absent and enforces the `R10.22` compressed size budget (`verify_web_bundle_zip_bytes`). The unscheduled browser proposal is indexed under [`R11`](ROADMAP.md#r11-usable-browser-app):
-
-```sh
-rustup target add wasm32-unknown-unknown
-cd apps/curvebook-web
-trunk build --release   # writes ../../dist/web
-trunk serve --release   # serves on http://127.0.0.1:8767
-```
 
 ## Logs & environment variables (desktop app)
 
@@ -103,7 +90,6 @@ trunk serve --release   # serves on http://127.0.0.1:8767
 | `CURVEBOOK_FONTS_REQUIRED` | Build-time: fail the `curvebook-text` build when `CURVEBOOK_FONTS_DIR` is unset |
 | `CURVEBOOK_ALLOW_OS_GUI_DIALOG` | Allow print preview to launch the host OS dialog (otherwise the PDF spool is only staged) |
 | `CURVEBOOK_REQUIRE_CORPUS` / `CURVEBOOK_CORPUS_DIR` | Tests: require the cached NIST StRD corpus / override its location (see below) |
-| `CURVEBOOK_REQUIRE_WEB_BUNDLE` / `CURVEBOOK_REQUIRE_TRUNK` | `xtask`: require `dist/release/curvebook-web-*.zip` (`verify_web_bundle_zip_bytes`) / require `trunk` in `cargo xtask wasm` |
 | `WGPU_POWER_PREF` / `WGPU_BACKEND` | Graphics adapter overrides honoured by the third-party `wgpu` renderer used by `eframe` (not read by CurveBook code) |
 
 To isolate configuration for test or agent runs, pass `--portable-dir <dir>` (or place a `portable.txt` next to the executable) so preferences, shortcuts, and the recovery journal live under `<dir>/curvebook-data`. CurveBook has no logging framework and reads no `RUST_LOG` filter.
@@ -144,7 +130,7 @@ cargo xtask coverage -p curvebook-fit -- solver   # forward a test filter to the
 - `-p` limits which tests run; the report still includes every workspace crate those tests reach. `xtask` and `curvebook-testkit` are always left out.
 - The instrumented build lives in `<target dir>/llvm-cov-target`, separate from normal builds, and follows `CARGO_TARGET_DIR`, so parallel agents stay isolated.
 - `rustup` toolchains need `rustup component add llvm-tools-preview`. Toolchains without that component (for example Homebrew Rust) can set `LLVM_COV` and `LLVM_PROFDATA` to the `llvm-cov` / `llvm-profdata` of an LLVM with the same major version as `rustc -vV` reports.
-- Doctests and the `wasm32` build are not measured (doctest coverage needs nightly). Inline `#[cfg(test)]` modules count towards the totals.
+- Doctests are not measured (doctest coverage needs nightly). Inline `#[cfg(test)]` modules count towards the totals.
 - Coverage runs locally on demand (`cargo xtask coverage`); it is not a hosted CI workflow or pull-request gate.
 
 **Policy.** Coverage is a diagnostic for finding untested edge-case and error paths: `NaN`/`±Inf`, empty or degenerate input, singular matrices, and malformed-file branches in `crates/format`. It is not evidence that a routine is correct; only the `D1` oracle checks are. There is no coverage threshold, coverage reports are never uploaded to third-party services (`cargo xtask telemetry`), and coverage percentages are never written into hand-maintained docs ([pitfall #2](pitfalls.md#2-hardcoded-headline-counts-going-stale)). Do not add tests whose only purpose is to execute lines.
@@ -175,7 +161,7 @@ A crash destroys a researcher's unsaved experimental data tables, exclusions, an
 
 ### The safety net
 
-`curvebook_engine::guard::run_guarded` wraps command handlers inside `Session::execute` (and therefore GUI, CLI, and `--control` commands) and MCP `tools/call` dispatch (`crates/mcp/src/tools.rs`) to roll back partial mutations and return an `EngineError` with `ErrorCode::InternalPanic` if an unexpected bug ever unwinds. On `wasm32`, panics abort unconditionally, so `Result` discipline remains mandatory everywhere.
+`curvebook_engine::guard::run_guarded` wraps command handlers inside `Session::execute` (and therefore GUI, CLI, and `--control` commands) and MCP `tools/call` dispatch (`crates/mcp/src/tools.rs`) to roll back partial mutations and return an `EngineError` with `ErrorCode::InternalPanic` if an unexpected bug ever unwinds. `Result` discipline remains mandatory everywhere; the guard is defence-in-depth only.
 
 ### Fuzzing
 

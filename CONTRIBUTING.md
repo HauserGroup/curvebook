@@ -116,7 +116,7 @@ Trusted auditors review one slice of the codebase at a time and file an **Audit 
 | 10 | Engine commands | `crates/engine/src/cmd` |
 | 11 | Engine core | rest of `crates/engine` |
 | 12 | Charts | `crates/chart` |
-| 13 | Rendering & platform | `crates/{render, svg, pdf, palette, platform}`, `apps/curvebook`, `apps/curvebook-web` |
+| 13 | Rendering & platform | `crates/{render, svg, pdf, palette, platform}`, `apps/curvebook` |
 | 14 | MCP & CLI | `crates/{mcp, tools}`, `apps/curvebook-cli` |
 | 15 | GUI: analysis dialogs | `crates/ui-egui/src/egui_shell/{stats_modals, graph_modals, transform_modals.rs, fit_modal.rs, stat_anova_modal.rs, power_studio.rs, app_modals.rs, dialog_actions.rs}` |
 | 16 | GUI: data & results | `crates/ui-egui/src/egui_shell/{data_grid, results_view.rs, canvas_view.rs, inspect_bridge.rs, center_stage.rs, import_wizard.rs}` |

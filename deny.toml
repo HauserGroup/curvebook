@@ -38,7 +38,7 @@ wildcards = "deny"
 # Internal workspace dependencies use sibling paths without registry versions.
 allow-wildcard-paths = true
 deny = [
-  # Clean-room & wasm32 determinism policy (AGENTS.md): use `time` instead of `chrono`.
+  # Clean-room & determinism policy (AGENTS.md): use `time` instead of `chrono`.
   { name = "chrono" },
 ]
 
