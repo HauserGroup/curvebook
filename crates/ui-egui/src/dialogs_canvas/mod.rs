@@ -215,6 +215,10 @@ pub struct CanvasDialogState {
     pub canvas: CanvasToolState,
     pub active_dialog: ActiveDialog,
     pub status_banner: Option<String>,
+    /// Optional actionable remediation paired with `status_banner` when sourced from a failing
+    /// [`curvebook_engine::EngineError`] (`R10.48`).
+    #[serde(default)]
+    pub status_banner_remediation: Option<String>,
     /// Non-fatal warnings from the last figure export, shown by the shell status footer until
     /// dismissed or replaced (`GAP-06-02`, `R0.36`). Kept apart from `status_banner`, which the
     /// Welcome hub reads as an open-file error.
@@ -293,6 +297,7 @@ impl Default for CanvasDialogState {
             canvas: CanvasToolState::default(),
             active_dialog: ActiveDialog::default(),
             status_banner: None,
+            status_banner_remediation: None,
             figure_export_warning: None,
             active_inspector: ActiveInspector::default(),
             analyze: AnalyzeDialogState::default(),

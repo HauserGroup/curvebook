@@ -13,7 +13,10 @@ use curvebook_text::TrueTypeFont;
 use curvebook_ui_egui::control_io::MAX_CONTROL_LINE_BYTES;
 use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
 use curvebook_ui_egui::egui_shell::rasterizer::EguiScreenshotRegions;
-use curvebook_ui_egui::egui_shell::{FrameInspectMeta, GeometryStamp, PendingUiIntents, Tokens, UiIntent, UiIntentOutcome, inspect_bridge};
+use curvebook_ui_egui::egui_shell::{
+    BatchErrorSummary, FrameInspectMeta, GeometryStamp, PendingUiIntents, Tokens, UiIntent, UiIntentOutcome, inspect_bridge,
+};
+use curvebook_ui_egui::i18n;
 use curvebook_ui_egui::interaction::KeyModifiers;
 use curvebook_ui_egui::{
     ControlAuth, ControlPostRequestContext, ControlRequest, ScreenshotRegionTarget, UiApp, is_desktop_host_routed_command, parse_control_request,
@@ -212,6 +215,7 @@ pub struct CurveBookNativeApp {
     window_switcher_rects: std::collections::BTreeMap<DesktopWindowId, (egui::Rect, egui::Rect)>,
     close_confirmed: bool,
     status_banner: Option<String>,
+    status_banner_remediation: Option<String>,
     status_banner_copied_text: Option<String>,
     on_exit_cleanup: Option<CleanupHook>,
     live_control: Option<LiveControlChannel>,
@@ -279,6 +283,7 @@ impl CurveBookNativeApp {
             window_switcher_rects: std::collections::BTreeMap::new(),
             close_confirmed: false,
             status_banner: None,
+            status_banner_remediation: None,
             status_banner_copied_text: None,
             on_exit_cleanup,
             live_control: None,
@@ -393,6 +398,12 @@ impl CurveBookNativeApp {
     #[must_use]
     pub fn status_banner(&self) -> Option<&str> {
         self.status_banner.as_deref()
+    }
+
+    /// Optional actionable remediation paired with [`Self::status_banner`], if any (`R10.48`).
+    #[must_use]
+    pub fn status_banner_remediation(&self) -> Option<&str> {
+        self.status_banner_remediation.as_deref()
     }
 
     /// Most recent frame geometry synchronization stamp (`GeometryStamp`).
@@ -1466,12 +1477,22 @@ impl CurveBookNativeApp {
     }
 
     fn set_window_status_banner(&mut self, window_id: DesktopWindowId, message: String) {
+        self.set_window_status_banner_with_remediation(window_id, message, None);
+    }
+
+    fn set_window_status_banner_with_remediation(&mut self, window_id: DesktopWindowId, message: String, remediation: Option<String>) {
+        let remediation = remediation.and_then(|s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
+        });
         if let Ok(win) = self.runtime.window_mut(window_id)
             && (win.app().egui_views.launcher_open || win.app().document().total_sheet_count() == 0)
         {
             win.app_mut().canvas_dialogs.status_banner = Some(message.clone());
+            win.app_mut().canvas_dialogs.status_banner_remediation = remediation.clone();
         }
         self.status_banner = Some(message);
+        self.status_banner_remediation = remediation;
     }
 
     fn dispatch_spreadsheet_import_requests(&mut self, window_id: DesktopWindowId, requests: Vec<curvebook_ui_egui::SpreadsheetImportRequest>) {
@@ -1593,21 +1614,23 @@ impl CurveBookNativeApp {
                     self.pending_live_error = Some(err.clone());
                 }
             }
-            let mut batch_err = batch.first_error().map(ToString::to_string);
+            let locale = win.app().locale.clone();
+            let mut batch_err = batch.first_error_summary(&locale);
             let command_hint = batch.first_succeeded_command_id().map(str::to_owned).or(fallback_command_hint);
             if let Err(err) = win.record_ui_mutation_checkpoint(command_hint.as_deref(), prev_undo, prev_redo, prev_dirty, prev_mutation_seq)
                 && batch_err.is_none()
             {
-                batch_err = Some(err);
+                batch_err = Some(BatchErrorSummary { message: err, remediation: None, extra_error_count: 0 });
             }
             unsaved_action = win.app_mut().egui_views.app_modals.pending_unsaved_action.take();
             unsaved_context = win.app_mut().egui_views.app_modals.pending_unsaved_context.take();
             if let Some(err) = batch_err {
-                self.set_window_status_banner(window_id, err);
+                self.set_window_status_banner_with_remediation(window_id, err.message, err.remediation);
             } else {
-                Self::update_status_banner_from_batch(&mut self.status_banner, batch.outcomes());
+                Self::update_status_banner_from_batch(&mut self.status_banner, &mut self.status_banner_remediation, batch.outcomes());
                 if let Some(msg) = self.status_banner.clone() {
-                    self.set_window_status_banner(window_id, msg);
+                    let rem = self.status_banner_remediation.clone();
+                    self.set_window_status_banner_with_remediation(window_id, msg, rem);
                 }
             }
         }
@@ -1640,7 +1663,11 @@ impl CurveBookNativeApp {
         true
     }
 
-    fn update_status_banner_from_batch(status_banner: &mut Option<String>, outcomes: Vec<UiIntentOutcome>) {
+    fn update_status_banner_from_batch(
+        status_banner: &mut Option<String>,
+        status_banner_remediation: &mut Option<String>,
+        outcomes: Vec<UiIntentOutcome>,
+    ) {
         let mut export_warnings: Vec<String> = Vec::new();
         let mut pzfx_summary: Option<String> = None;
         let mut analysis_failure_notice: Option<String> = None;
@@ -1686,14 +1713,18 @@ impl CurveBookNativeApp {
         }
         if let Some(summary) = pzfx_summary {
             *status_banner = Some(summary);
+            *status_banner_remediation = None;
         } else if let Some(warn_banner) = curvebook_ui_egui::format_figure_export_warnings_banner(&export_warnings) {
             *status_banner = Some(warn_banner);
+            *status_banner_remediation = None;
         } else if let Some(notice) = analysis_failure_notice {
             *status_banner = Some(notice);
+            *status_banner_remediation = None;
         } else if let Some(current) = status_banner.as_deref()
             && succeeded_analysis_sheets.iter().any(|sid| current.starts_with(&format!("analysis `{sid}` failed ")))
         {
             *status_banner = None;
+            *status_banner_remediation = None;
         }
     }
 
@@ -1745,11 +1776,13 @@ impl CurveBookNativeApp {
                     Ok(()) => {
                         let still_dirty = self.runtime.window(window_id).map(|w| w.has_unsaved_changes()).unwrap_or(false);
                         if !still_dirty && let Ok(win) = self.runtime.window_mut(window_id) {
+                            let locale = win.app().locale.clone();
                             let mut commit = PendingUiIntents::default();
                             commit.push(UiIntent::CommitImportDataPreview);
                             let batch = commit.commit_all_if_settled(win.app_mut(), false);
-                            if let Some(err) = batch.first_error() {
-                                self.status_banner = Some(err.to_string());
+                            if let Some(summary) = batch.first_error_summary(&locale) {
+                                self.status_banner = Some(summary.message);
+                                self.status_banner_remediation = summary.remediation;
                             }
                         }
                     }
@@ -2143,6 +2176,7 @@ impl CurveBookNativeApp {
             return true;
         }
         self.status_banner = None;
+        self.status_banner_remediation = None;
         if command_id == "app.preferences" {
             if let Ok(win) = self.runtime.window_mut(window_id) {
                 let shortcuts = win.app().shortcuts.clone();
@@ -2285,6 +2319,7 @@ impl CurveBookNativeApp {
         }
 
         self.status_banner = None;
+        self.status_banner_remediation = None;
         acted = true;
         // Track the active drop target across a multi-file batch so dropping a project + CSV
         // routes follow-up files into the newly opened project window, join all errors rather than
@@ -2367,34 +2402,49 @@ impl CurveBookNativeApp {
         if let Ok(win) = self.runtime.window_mut(window_id) {
             if let Some(warning) = win.app_mut().canvas_dialogs.figure_export_warning.take() {
                 self.status_banner = Some(warning);
+                self.status_banner_remediation = None;
             }
             if !win.app().egui_views.launcher_open
                 && win.app().document().total_sheet_count() > 0
                 && let Some(banner) = win.app_mut().canvas_dialogs.status_banner.take()
             {
                 self.status_banner = Some(banner);
+                self.status_banner_remediation = win.app_mut().canvas_dialogs.status_banner_remediation.take();
             }
         }
     }
 
     fn render_status_banner_toast(&mut self, ctx: &egui::Context, window_id: DesktopWindowId) {
         let Some(msg) = self.status_banner.clone() else {
+            self.status_banner_remediation = None;
             self.status_banner_copied_text = None;
             return;
         };
-        if self.status_banner_copied_text.as_deref() != Some(msg.as_str()) {
+        let remediation = self.status_banner_remediation.clone().and_then(|s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
+        });
+        let copy_payload = match remediation.as_deref() {
+            Some(rem) => format!("{msg}\n{rem}"),
+            None => msg.clone(),
+        };
+        if self.status_banner_copied_text.as_deref() != Some(copy_payload.as_str()) {
             self.status_banner_copied_text = None;
         }
+        let locale = self.runtime.window(window_id).ok().map(|w| w.app().locale.clone()).unwrap_or_else(|| String::from("en"));
         let rect = ctx.content_rect();
         let mut dismiss = false;
         let mut copy_clicked = false;
-        let copied_now = self.status_banner_copied_text.as_deref() == Some(msg.as_str());
+        let copied_now = self.status_banner_copied_text.as_deref() == Some(copy_payload.as_str());
         let is_warning = msg.starts_with(curvebook_ui_egui::FIGURE_EXPORT_WARNING_PREFIX);
-        let (fill_color, stroke_color) = if is_warning {
-            (egui::Color32::from_rgb(146, 64, 14), egui::Color32::from_rgb(251, 191, 36))
+        let (fill_color, stroke_color, remediation_color) = if is_warning {
+            (egui::Color32::from_rgb(146, 64, 14), egui::Color32::from_rgb(251, 191, 36), egui::Color32::from_rgb(254, 243, 199))
         } else {
-            (egui::Color32::from_rgb(127, 29, 29), egui::Color32::from_rgb(248, 113, 113))
+            (egui::Color32::from_rgb(127, 29, 29), egui::Color32::from_rgb(248, 113, 113), egui::Color32::from_rgb(254, 226, 226))
         };
+        let copy_lbl = if copied_now { i18n::tr(&locale, "status.toast.copied") } else { i18n::tr(&locale, "status.toast.copy") };
+        let copy_tip = i18n::tr(&locale, "status.toast.copy_tooltip");
+        let dismiss_tip = i18n::tr(&locale, "status.toast.dismiss");
         // Render above `Order::Foreground` (where `egui::Modal` and its scrim live) so notices are
         // never shadowed behind open dialogs and remain selectable, copyable, and dismissible.
         egui::Area::new(egui::Id::unique("desktop.status_banner"))
@@ -2415,32 +2465,38 @@ impl CurveBookNativeApp {
                             let text_max_w = (max_toast_w - 108.0).max(120.0);
                             h.scope(|text_ui| {
                                 text_ui.set_max_width(text_max_w);
-                                text_ui.add(egui::Label::new(egui::RichText::new(&msg).color(egui::Color32::WHITE).small()).wrap().selectable(true));
+                                text_ui.vertical(|col| {
+                                    col.spacing_mut().item_spacing.y = 2.0;
+                                    col.add(egui::Label::new(egui::RichText::new(&msg).color(egui::Color32::WHITE).small()).wrap().selectable(true));
+                                    if let Some(rem) = remediation.as_deref() {
+                                        col.add(egui::Label::new(egui::RichText::new(rem).color(remediation_color).small()).wrap().selectable(true));
+                                    }
+                                });
                             });
-                            let copy_lbl = if copied_now { "Copied" } else { "Copy" };
-                            if h.small_button(copy_lbl).on_hover_text("Copy message to clipboard").clicked() {
+                            if h.small_button(copy_lbl).on_hover_text(copy_tip).clicked() {
                                 copy_clicked = true;
                             }
-                            if h.small_button("×").on_hover_text("Dismiss").clicked() {
+                            if h.small_button("×").on_hover_text(dismiss_tip).clicked() {
                                 dismiss = true;
                             }
                         });
                     });
             });
         if copy_clicked {
-            match self.runtime.copy_plain_text(window_id, &msg) {
+            match self.runtime.copy_plain_text(window_id, &copy_payload) {
                 Ok(outcome) => {
                     self.maybe_sync_plain_text_fallback(ctx, &outcome);
-                    self.status_banner_copied_text = Some(msg);
+                    self.status_banner_copied_text = Some(copy_payload);
                 }
                 Err(_) => {
-                    ctx.copy_text(msg.clone());
-                    self.status_banner_copied_text = Some(msg);
+                    ctx.copy_text(copy_payload.clone());
+                    self.status_banner_copied_text = Some(copy_payload);
                 }
             }
         }
         if dismiss {
             self.status_banner = None;
+            self.status_banner_remediation = None;
             self.status_banner_copied_text = None;
         }
     }
@@ -4130,6 +4186,84 @@ mod tests {
             let heading_font = curvebook_ui_egui::egui_shell::fonts::section_heading_font_id(&h.ctx, &tokens);
             assert_eq!(heading_font.family, egui::FontFamily::Name(Arc::from(curvebook_ui_egui::egui_shell::fonts::BOLD_FONT_FAMILY)));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn status_banner_toast_surfaces_remediation_multi_error_batch_and_localized_actions() -> Result<(), String> {
+        fn collect_shape_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(children) => {
+                    for child in children {
+                        collect_shape_texts(child, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut h = GuiHarness::new(1024.0, 640.0, false, |rt, id| {
+            rt.set_clipboard_adapter(Box::new(TestGuiClipboard { available: true, fail_writes: false }));
+            rt.window_mut(id)?.execute_and_journal(
+                "sheet.createData",
+                json!({ "sheet_id": "ds-toast", "title": "Toast Data", "kind": "column", "auto_graph": false }),
+            )
+        })?;
+
+        // 1. Multi-error batch in English: first error's remediation + "(+2 more)" rendered in toast.
+        h.app.pending_intents.push_engine("sheet.rename", json!({ "sheet_id": "ds-toast", "title": "   " }));
+        h.app.pending_intents.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet-1" }));
+        h.app.pending_intents.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet-2" }));
+        h.app.commit_pending_intents(&h.ctx, h.win_id, false);
+
+        assert!(
+            h.app.status_banner().is_some_and(|s| s.contains("title") && s.ends_with("(+2 more)")),
+            "expected multi-error banner with '(+2 more)', got {:?}",
+            h.app.status_banner()
+        );
+        assert_eq!(h.app.status_banner_remediation(), Some("Provide a non-empty sheet title."));
+
+        let _ = h.step(Vec::new());
+        let out_en = h.step(Vec::new());
+        let mut texts_en = Vec::new();
+        for clipped in &out_en.shapes {
+            collect_shape_texts(&clipped.shape, &mut texts_en);
+        }
+        assert!(texts_en.iter().any(|t| t.contains("(+2 more)")), "toast must render multi-error banner message; rendered texts: {texts_en:?}");
+        assert!(
+            texts_en.iter().any(|t| t.contains("Provide a non-empty sheet title.")),
+            "toast must render remediation text under message; rendered texts: {texts_en:?}"
+        );
+        assert!(texts_en.iter().any(|t| t == "Copy"), "English toast must render 'Copy' button");
+
+        // 2. German locale: 2-error batch uses localized "(und 1 weitere)" and localized Copy button ("Kopieren").
+        h.app.runtime_mut().window_mut(h.win_id)?.app_mut().locale = String::from("de");
+        h.app.pending_intents.push_engine("sheet.rename", json!({ "sheet_id": "ds-toast", "title": "   " }));
+        h.app.pending_intents.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet" }));
+        h.app.commit_pending_intents(&h.ctx, h.win_id, false);
+
+        assert!(
+            h.app.status_banner().is_some_and(|s| s.ends_with("(und 1 weitere)")),
+            "expected localized German '(und 1 weitere)' banner, got {:?}",
+            h.app.status_banner()
+        );
+        let _ = h.step(Vec::new());
+        let out_de = h.step(Vec::new());
+        let mut texts_de = Vec::new();
+        for clipped in &out_de.shapes {
+            collect_shape_texts(&clipped.shape, &mut texts_de);
+        }
+        assert!(
+            texts_de.iter().any(|t| t == "Kopieren"),
+            "German toast must render localized 'Kopieren' button instead of English 'Copy'; rendered: {texts_de:?}"
+        );
+        assert!(texts_de.iter().any(|t| t.contains("Provide a non-empty sheet title.")), "German toast must still render remediation text");
+
+        // 3. Clearing the banner also clears remediation so no stale advice lingers.
+        h.app.set_window_status_banner(h.win_id, String::from("Plain notice without remediation"));
+        assert_eq!(h.app.status_banner(), Some("Plain notice without remediation"));
+        assert_eq!(h.app.status_banner_remediation(), None);
         Ok(())
     }
 }

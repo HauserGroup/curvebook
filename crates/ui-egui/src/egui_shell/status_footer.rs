@@ -1789,13 +1789,17 @@ pub fn render_status_footer(
                     && ui.available_width() > right_budget + 80.0
                 {
                     // Surface batch/export errors and non-Welcome-hub status notices in the shared
-                    // shell footer; clicking the chip dismisses it (`R0.36`).
+                    // shell footer; clicking the chip dismisses it (`R0.36`, `R10.48`).
+                    let banner_tooltip = match app.canvas_dialogs.status_banner_remediation.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        Some(rem) => std::borrow::Cow::Owned(format!("{banner}\n{rem}")),
+                        None => std::borrow::Cow::Borrowed(banner),
+                    };
                     let banner_resp = draw_footer_chip(
                         ui,
                         ctx_in.tokens,
                         FooterChipSpec {
                             label: banner,
-                            tooltip: banner,
+                            tooltip: &banner_tooltip,
                             max_w: if compact { 120.0 } else { 260.0 },
                             min_w: 44.0,
                             selected: false,
@@ -1814,7 +1818,7 @@ pub fn render_status_footer(
                     banner_resp.context_menu(|menu| {
                         let copy_msg_lbl = tr(ctx_in.tokens.locale, "status.copy_message");
                         if menu.button(copy_msg_lbl).clicked() {
-                            menu.ctx().copy_text(banner.to_owned());
+                            menu.ctx().copy_text(banner_tooltip.into_owned());
                             menu.close();
                         }
                         if menu.button(tr(ctx_in.tokens.locale, "results.banner.dismiss")).clicked() {

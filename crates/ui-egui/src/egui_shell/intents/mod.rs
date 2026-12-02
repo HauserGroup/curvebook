@@ -523,6 +523,15 @@ pub enum UiIntentOutcome {
     ShellUpdated,
 }
 
+/// User-facing summary of the first failure in a [`UiIntentBatchResult`], carrying any actionable
+/// remediation text and counting additional failures in the same batch (`R10.48`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchErrorSummary {
+    pub message: String,
+    pub remediation: Option<String>,
+    pub extra_error_count: usize,
+}
+
 /// Per-intent batch commit report returned by [`PendingUiIntents::commit_all_if_settled`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UiIntentBatchResult {
@@ -540,6 +549,28 @@ impl UiIntentBatchResult {
     #[must_use]
     pub fn first_error(&self) -> Option<&EngineError> {
         self.results.iter().find_map(|res| res.as_ref().err())
+    }
+
+    /// Count how many intents failed in this batch.
+    #[must_use]
+    pub fn error_count(&self) -> usize {
+        self.results.iter().filter(|res| res.is_err()).count()
+    }
+
+    /// Build a localized user-facing summary for the first [`EngineError`] in this batch,
+    /// carrying its remediation text (if any) and noting additional batch failures (`R10.48`).
+    #[must_use]
+    pub fn first_error_summary(&self, locale: &str) -> Option<BatchErrorSummary> {
+        let first = self.first_error()?;
+        let extra_error_count = self.error_count().saturating_sub(1);
+        let base = first.to_string();
+        let message = match extra_error_count {
+            0 => base,
+            1 => format!("{base} ({})", crate::i18n::tr(locale, "status.toast.more_errors_one")),
+            n => format!("{base} (+{n} {})", crate::i18n::tr(locale, "status.toast.more_errors")),
+        };
+        let remediation = first.remediation.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        Some(BatchErrorSummary { message, remediation, extra_error_count })
     }
 
     /// Return the first command ID that succeeded in this batch, useful for recovery journal labels.
@@ -667,7 +698,6 @@ impl PendingUiIntents {
         }
         let pending = std::mem::take(&mut self.queue);
         let mut results = Vec::with_capacity(pending.len());
-        let mut first_err_msg: Option<String> = None;
         let mut had_error = false;
         for intent in pending {
             // Preserve active modal state when a preceding commit intent in the same batch fails
@@ -676,20 +706,19 @@ impl PendingUiIntents {
                 continue;
             }
             let res = executors::apply_single_ui_intent(app, intent);
-            if let Err(ref err) = res {
+            if res.is_err() {
                 had_error = true;
-                if first_err_msg.is_none() {
-                    first_err_msg = Some(err.to_string());
-                }
             }
             results.push(res);
         }
-        if let Some(msg) = first_err_msg {
-            app.canvas_dialogs.status_banner = Some(msg);
+        let batch = UiIntentBatchResult { results };
+        if let Some(summary) = batch.first_error_summary(&app.locale) {
+            app.canvas_dialogs.status_banner = Some(summary.message);
+            app.canvas_dialogs.status_banner_remediation = summary.remediation;
         }
         app.sync_views();
         app.egui_views.sync_history_with_document(app.session.document());
-        UiIntentBatchResult { results }
+        batch
     }
 
     /// Commit buffered intents once via `Session::execute_as_ui` (`Caller::Ui`) when `!will_discard`.
@@ -806,6 +835,51 @@ mod tests {
         assert!(banner.contains("64/70") && banner.contains("6 skipped"), "banner was: {banner}");
         let layout = app.document().layout_sheets.last().expect("created layout");
         assert_eq!(layout.spec.items.len(), 64);
+        Ok(())
+    }
+
+    #[test]
+    fn batch_error_summary_carries_remediation_and_localized_extra_count() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = UiApp::new();
+        let _ = app.execute_command("sheet.createData", json!({ "sheet_id": "ds-err", "title": "Data", "kind": "column", "auto_graph": false }))?;
+
+        // 1. Single failing command with remediation: no "more" suffix, remediation preserved.
+        let mut single = PendingUiIntents::new();
+        single.push_engine("sheet.rename", json!({ "sheet_id": "ds-err", "title": "   " }));
+        let batch1 = single.commit_all_if_settled(&mut app, false);
+        assert_eq!(batch1.error_count(), 1);
+        let msg1 = app.canvas_dialogs.status_banner.as_deref().ok_or("expected single-error banner")?;
+        assert!(msg1.contains("title") && !msg1.contains("more"), "unexpected single-error banner: {msg1}");
+        assert_eq!(app.canvas_dialogs.status_banner_remediation.as_deref(), Some("Provide a non-empty sheet title."));
+
+        // 2. Two failing commands in English: appends "(and 1 more)" and keeps first remediation.
+        let mut pair = PendingUiIntents::new();
+        pair.push_engine("sheet.rename", json!({ "sheet_id": "ds-err", "title": "   " }));
+        pair.push_engine("project.open", json!({}));
+        let batch2 = pair.commit_all_if_settled(&mut app, false);
+        assert_eq!(batch2.error_count(), 2);
+        let msg2 = app.canvas_dialogs.status_banner.as_deref().ok_or("expected 2-error banner")?;
+        assert!(msg2.ends_with("(and 1 more)"), "expected '(and 1 more)' suffix, got: {msg2}");
+        assert_eq!(app.canvas_dialogs.status_banner_remediation.as_deref(), Some("Provide a non-empty sheet title."));
+
+        // 3. Three failing commands in German: uses localized "(+2 weitere)" suffix.
+        app.locale = String::from("de");
+        let mut triple = PendingUiIntents::new();
+        triple.push_engine("sheet.rename", json!({ "sheet_id": "ds-err", "title": "   " }));
+        triple.push_engine("project.open", json!({}));
+        triple.push_engine("sheet.delete", json!({ "sheet_id": "missing-sheet" }));
+        let batch3 = triple.commit_all_if_settled(&mut app, false);
+        assert_eq!(batch3.error_count(), 3);
+        let msg3 = app.canvas_dialogs.status_banner.as_deref().ok_or("expected 3-error banner")?;
+        assert!(msg3.ends_with("(+2 weitere)"), "expected localized '(+2 weitere)' suffix, got: {msg3}");
+        assert_eq!(app.canvas_dialogs.status_banner_remediation.as_deref(), Some("Provide a non-empty sheet title."));
+
+        // 4. DismissStatusBanner clears both message and remediation.
+        let mut dismiss = PendingUiIntents::new();
+        dismiss.push(UiIntent::DismissStatusBanner);
+        let _ = dismiss.commit_all_if_settled(&mut app, false);
+        assert!(app.canvas_dialogs.status_banner.is_none());
+        assert!(app.canvas_dialogs.status_banner_remediation.is_none());
         Ok(())
     }
 }

@@ -47,7 +47,8 @@ pub mod widgets;
 
 pub use frame_meta::{FrameInspectEntryInput, FrameInspectMeta, FrameInspectNodeMeta, GeometryStamp, MODAL_INSPECT_MIN_CLIP_EXTENT_PT};
 pub use intents::{
-    AnalyzePickerIntent, ContingencyCiTarget, DiagToggleFlag, PendingUiIntents, StatParamsIntent, UiIntent, UiIntentBatchResult, UiIntentOutcome,
+    AnalyzePickerIntent, BatchErrorSummary, ContingencyCiTarget, DiagToggleFlag, PendingUiIntents, StatParamsIntent, UiIntent, UiIntentBatchResult,
+    UiIntentOutcome,
 };
 pub use layout::{LayoutMetrics, ResponsiveShellLayout, ShellLayoutInput, SplitOrientation, ViewportTier};
 pub use tokens::{BLUE_WHITE_VERMILION_STOPS, OKABE_ITO_SERIES_PALETTE, ScientificPaletteTokens, Tokens, color32_to_rgba8, rgba8_to_color32};
