@@ -1027,7 +1027,10 @@ pub(crate) fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiInt
             if let Some(first_id) =
                 out.payload.get("imported_sheet_ids").and_then(Value::as_array).and_then(|arr| arr.first()).and_then(Value::as_str)
             {
-                let _ = app.execute_command("sheet.select", json!({ "sheet_id": first_id }));
+                let _ = app.execute_typed(curvebook_engine::EngineCommand::SheetSelect(curvebook_engine::cmd::sheet::SelectSheetParams {
+                    sheet_id: first_id.to_owned(),
+                    mode: None,
+                }));
             }
             (String::from("table.importXlsx"), out)
         }
@@ -1041,17 +1044,19 @@ pub(crate) fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiInt
 
             app.execute_atomic_group(|a| {
                 if !merge {
-                    a.execute_session_ui_cmd("project.new", json!({ "title": title }))?;
+                    a.execute_session_typed_cmd(curvebook_engine::EngineCommand::ProjectNew(curvebook_engine::cmd::project::NewProjectParams {
+                        title: Some(title.clone()),
+                    }))?;
                 }
                 let (cmd_id, out) = if use_live_link {
-                    let created = a.execute_session_ui_cmd(
-                        "sheet.createData",
-                        json!({
-                            "kind": archetype_str,
-                            "title": title,
-                            "auto_graph": false,
-                        }),
-                    )?;
+                    let created = a.execute_session_typed_cmd(curvebook_engine::EngineCommand::SheetCreateData(
+                        curvebook_engine::cmd::sheet::CreateDataParams {
+                            kind: Some(archetype_str.to_owned()),
+                            title: Some(title.clone()),
+                            auto_graph: Some(false),
+                            ..Default::default()
+                        },
+                    ))?;
                     let target_id = created
                         .payload
                         .get("sheet_id")
@@ -1074,43 +1079,49 @@ pub(crate) fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiInt
                             ..ImportPlacementSpec::default()
                         },
                     };
-                    let mut link_params = serde_json::Map::new();
-                    link_params.insert(String::from("target_sheet_id"), json!(target_id.as_str()));
-                    if !st.source_link.link_id.trim().is_empty() {
-                        link_params.insert(String::from("link_id"), json!(st.source_link.link_id.trim()));
-                    }
-                    link_params.insert(String::from("link_spec"), json!(link_spec));
-                    let out = a.execute_session_ui_cmd("table.pasteLink", Value::Object(link_params))?;
-                    let _ = a.execute_command("sheet.select", json!({ "sheet_id": target_id.as_str() }));
+                    let link_id = (!st.source_link.link_id.trim().is_empty()).then(|| st.source_link.link_id.trim().to_owned());
+                    let out = a.execute_session_typed_cmd(curvebook_engine::EngineCommand::TablePasteLink(
+                        curvebook_engine::cmd::table::PasteLinkParams {
+                            target_sheet_id: target_id.as_str().to_owned(),
+                            link_id,
+                            link_spec: Some(json!(link_spec)),
+                            ..Default::default()
+                        },
+                    ))?;
+                    let _ = a.execute_typed(curvebook_engine::EngineCommand::SheetSelect(curvebook_engine::cmd::sheet::SelectSheetParams {
+                        sheet_id: target_id.as_str().to_owned(),
+                        mode: None,
+                    }));
                     (String::from("table.pasteLink"), out)
                 } else {
-                    let mut csv_params = serde_json::Map::new();
+                    let mut csv_params = curvebook_engine::cmd::table::ImportCsvParams {
+                        title: Some(title.clone()),
+                        archetype: Some(archetype_str.to_owned()),
+                        delimiter: Some(delim_str.clone()),
+                        decimal_separator: Some(dec_str.clone()),
+                        has_header: Some(st.header_rows > 0),
+                        header_rows: Some(st.header_rows),
+                        has_row_titles: Some(st.has_row_titles),
+                        split_by_column: prepared.split_by_column,
+                        extract_preamble_info: prepared.extract_preamble_info.then_some(true),
+                        ..Default::default()
+                    };
                     if prepared.use_disk_path {
-                        csv_params.insert(String::from("path"), json!(st.file_path.trim()));
+                        csv_params.path = Some(st.file_path.trim().to_owned());
                     } else {
-                        csv_params.insert(String::from("csv"), json!(prepared.csv_text));
+                        csv_params.csv = Some(prepared.csv_text.clone());
                     }
-                    csv_params.insert(String::from("title"), json!(title));
-                    csv_params.insert(String::from("archetype"), json!(archetype_str));
-                    csv_params.insert(String::from("delimiter"), json!(delim_str));
-                    csv_params.insert(String::from("decimal_separator"), json!(dec_str));
-                    csv_params.insert(String::from("has_header"), json!(st.header_rows > 0));
-                    csv_params.insert(String::from("header_rows"), json!(st.header_rows));
-                    csv_params.insert(String::from("has_row_titles"), json!(st.has_row_titles));
                     if prepared.filter != ImportFilterSpec::default() {
-                        csv_params.insert(String::from("filter"), json!(prepared.filter));
+                        csv_params.filter = Some(json!(prepared.filter));
                     }
-                    if let Some(col) = prepared.split_by_column {
-                        csv_params.insert(String::from("split_by_column"), json!(col));
-                    }
-                    if prepared.extract_preamble_info {
-                        csv_params.insert(String::from("extract_preamble_info"), json!(true));
-                    }
-                    let out = a.execute_session_ui_cmd("table.importCsv", Value::Object(csv_params))?;
+                    let out = a.execute_session_typed_cmd(curvebook_engine::EngineCommand::TableImportCsv(csv_params))?;
                     if let Some(first_id) = out.payload.get("sheet_id").and_then(Value::as_str).or_else(|| {
                         out.payload.get("imported_sheet_ids").and_then(Value::as_array).and_then(|arr| arr.first()).and_then(Value::as_str)
                     }) {
-                        let _ = a.execute_command("sheet.select", json!({ "sheet_id": first_id }));
+                        let _ = a.execute_typed(curvebook_engine::EngineCommand::SheetSelect(curvebook_engine::cmd::sheet::SelectSheetParams {
+                            sheet_id: first_id.to_owned(),
+                            mode: None,
+                        }));
                     }
                     (String::from("table.importCsv"), out)
                 };

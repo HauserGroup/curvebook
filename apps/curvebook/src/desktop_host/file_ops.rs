@@ -284,7 +284,9 @@ pub fn open_document_from_files_with_warnings(files: &[PathBuf]) -> Result<(Sess
     let mut session = Session::from_document(doc);
     if merged_delimited && primary_had_project {
         session
-            .execute("project.recalculate", json!({ "include_external_links": false }))
+            .execute_typed(curvebook_engine::EngineCommand::ProjectRecalculate(curvebook_engine::cmd::project::RecalculateParams {
+                include_external_links: Some(false),
+            }))
             .map_err(|err| format!("failed to recalculate merged startup project: {err}"))?;
     }
     let should_mark_dirty = primary_archive_path.is_none() && (merged_delimited || primary_had_project) || !clean_archive || merged_delimited;

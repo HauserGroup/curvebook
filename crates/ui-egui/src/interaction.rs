@@ -2378,7 +2378,9 @@ fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifie
     }
 
     if secondary_ctrl_y_redo_allowed_for_os(cfg!(target_os = "macos"), app, text_focused, modifiers, trimmed) {
-        let outcome = app.execute_command("edit.redo", json!({})).map_err(|err| err.to_string())?;
+        let outcome = app
+            .execute_typed(curvebook_engine::EngineCommand::EditRedo(curvebook_engine::cmd::edit::EmptyEditParams {}))
+            .map_err(|err| err.to_string())?;
         clear_inspector_axis_buffers(app);
         let result = serde_json::to_value(outcome).map_err(|err| format!("failed to serialize command outcome: {err}"))?;
         return Ok(UiEventOutcome {

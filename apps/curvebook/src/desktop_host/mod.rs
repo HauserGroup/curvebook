@@ -1367,7 +1367,9 @@ impl DesktopHostRuntime {
                 match adapter.pick(&req)? {
                     Some(path) => {
                         let path_str = path.to_string_lossy().into_owned();
-                        self.window_mut(window_id)?.execute_and_journal("project.saveTemplate", json!({ "path": path_str }))?;
+                        self.window_mut(window_id)?.execute_typed_and_journal(curvebook_engine::EngineCommand::ProjectSaveTemplate(
+                            curvebook_engine::cmd::project::SaveTemplateParams { path: Some(path_str), return_bytes: None },
+                        ))?;
                         Self::completed_file_dialog_outcome(window_id, "project.saveTemplate", &path)
                     }
                     None => cancel(),
@@ -1450,8 +1452,20 @@ impl DesktopHostRuntime {
                 match adapter.pick(&req)? {
                     Some(path) => {
                         let path_str = path.to_string_lossy().into_owned();
-                        self.window_mut(window_id)?
-                            .execute_and_journal(command_id, json!({ "sheet_id": target_sheet_id.as_str(), "path": path_str }))?;
+                        let img_cmd = if command_id == "graph.insertImage" {
+                            curvebook_engine::EngineCommand::GraphInsertImage(curvebook_engine::cmd::graph::GraphInsertImageParams {
+                                sheet_id: target_sheet_id.as_str().to_owned(),
+                                path: Some(path_str),
+                                ..Default::default()
+                            })
+                        } else {
+                            curvebook_engine::EngineCommand::LayoutInsertImage(curvebook_engine::cmd::layout::LayoutInsertImageParams {
+                                sheet_id: target_sheet_id.as_str().to_owned(),
+                                path: Some(path_str),
+                                ..Default::default()
+                            })
+                        };
+                        self.window_mut(window_id)?.execute_typed_and_journal(img_cmd)?;
                         Self::completed_file_dialog_outcome(window_id, command_id, &path)
                     }
                     None => cancel(),
@@ -1587,7 +1601,11 @@ impl DesktopHostRuntime {
         let is_unpacked = is_unpacked_project_dir(&target_path) || has_unpacked_dir_suffix(&target_path);
         let path_str = target_path.to_string_lossy().into_owned();
         let win = self.window_mut(window_id)?;
-        win.execute_and_journal("project.save", json!({ "path": path_str, "unpacked": is_unpacked }))?;
+        win.execute_typed_and_journal(curvebook_engine::EngineCommand::ProjectSave(curvebook_engine::cmd::project::SaveProjectParams {
+            path: Some(path_str),
+            return_bytes: None,
+            unpacked: Some(is_unpacked),
+        }))?;
         let final_path = win.app().session().file_path().map_or_else(|| target_path.clone(), Path::to_path_buf);
         let final_path_str = final_path.to_string_lossy().into_owned();
         win.app_mut().session_mut().set_file_path(Some(final_path), true);
@@ -1671,7 +1689,20 @@ impl DesktopHostRuntime {
         };
         let path_str = path.to_string_lossy().into_owned();
         let win = self.window_mut(window_id)?;
-        let export_outcome = win.execute_and_journal(cmd, json!({ "path": path_str, "return_bytes": false }))?;
+        let export_cmd = match kind {
+            InterchangeExportKind::Pzfx => curvebook_engine::EngineCommand::ProjectExportPzfx(curvebook_engine::cmd::project::ExportPzfxParams {
+                path: Some(path_str),
+                return_bytes: Some(false),
+            }),
+            InterchangeExportKind::Archive => {
+                curvebook_engine::EngineCommand::ProjectExportPrism(curvebook_engine::cmd::project::ExportPrismParams {
+                    path: Some(path_str),
+                    return_bytes: Some(false),
+                    experimental: None,
+                })
+            }
+        };
+        let export_outcome = win.execute_typed_and_journal(export_cmd)?;
         let status_summary = curvebook_ui_egui::format_pzfx_export_status_summary(Some(&path), &export_outcome.payload, &export_outcome.warnings);
         let mut payload = serde_json::Map::new();
         payload.insert(String::from("path"), json!(path.to_string_lossy()));
@@ -1751,14 +1782,13 @@ impl DesktopHostRuntime {
         // Render and validate every table before modifying any file on disk (`GAP-07-05`).
         let mut staged_entries: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(planned.len());
         for (sheet_id, file_path) in planned {
-            let outcome = win.execute_and_journal(
-                "table.exportCsv",
-                json!({
-                    "sheet_id": sheet_id.as_str(),
-                    "delimiter": batch.delimiter,
-                    "decimal_separator": batch.decimal_separator,
-                }),
-            )?;
+            let outcome =
+                win.execute_typed_and_journal(curvebook_engine::EngineCommand::TableExportCsv(curvebook_engine::cmd::table::ExportCsvParams {
+                    sheet_id: sheet_id.as_str().to_owned(),
+                    path: None,
+                    delimiter: Some(batch.delimiter.clone()),
+                    decimal_separator: Some(batch.decimal_separator.clone()),
+                }))?;
             let csv_text = outcome
                 .payload
                 .get("csv")
@@ -3544,10 +3574,8 @@ mod desktop_host_tests {
         let dir_typed = base.join("typed");
         std::fs::create_dir_all(&dir_wire)?;
         std::fs::create_dir_all(&dir_typed)?;
-        let mut cfg_wire = DesktopHostConfig::default();
-        cfg_wire.recovery_root = Some(dir_wire.join("recovery"));
-        let mut cfg_typed = DesktopHostConfig::default();
-        cfg_typed.recovery_root = Some(dir_typed.join("recovery"));
+        let cfg_wire = DesktopHostConfig { recovery_root: Some(dir_wire.join("recovery")), ..Default::default() };
+        let cfg_typed = DesktopHostConfig { recovery_root: Some(dir_typed.join("recovery")), ..Default::default() };
 
         let mut rt_wire = DesktopHostRuntime::new(cfg_wire);
         let mut rt_typed = DesktopHostRuntime::new(cfg_typed);

@@ -804,7 +804,7 @@ fn apply_wave4_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Result<U
         }
         UiIntent::CancelManageVariables { revert_steps } => {
             for _ in 0..revert_steps {
-                let _ = app.execute_command("edit.undo", serde_json::json!({}));
+                let _ = app.execute_typed(curvebook_engine::EngineCommand::EditUndo(curvebook_engine::cmd::edit::EmptyEditParams {}));
             }
             app.grid.variables_dialog.recode_mappings.clear();
             app.grid.variables_dialog.open = false;
@@ -945,7 +945,13 @@ fn apply_wave4_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Result<U
                 let target_id = if let Some(id) = existing_target {
                     id
                 } else {
-                    let created = a.execute_session_ui_cmd("sheet.createData", serde_json::json!({ "kind": "Column", "title": "Imported Data" }))?;
+                    let created = a.execute_session_typed_cmd(curvebook_engine::EngineCommand::SheetCreateData(
+                        curvebook_engine::cmd::sheet::CreateDataParams {
+                            kind: Some(String::from("Column")),
+                            title: Some(String::from("Imported Data")),
+                            ..Default::default()
+                        },
+                    ))?;
                     created
                         .payload
                         .get("sheet_id")
@@ -1428,7 +1434,10 @@ fn apply_place_selected_onto_new_layout(app: &mut UiApp, graph_ids: &[SheetId]) 
                 "spec": composer.to_layout_spec(),
             }),
         )?;
-        let _ = a.execute_session_ui_cmd("sheet.select", serde_json::json!({ "sheet_id": layout_id.as_str() }))?;
+        let _ = a.execute_session_typed_cmd(curvebook_engine::EngineCommand::SheetSelect(curvebook_engine::cmd::sheet::SelectSheetParams {
+            sheet_id: layout_id.as_str().to_owned(),
+            mode: None,
+        }))?;
         Ok(Some(layout_id))
     })?;
     let Some(layout_id) = layout_id else {
@@ -1544,7 +1553,12 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                     crate::egui_shell::app_modals::UnsavedCloseAction::Save => {
                         if let Some(save_path) = app.session.file_path().map(|p| p.to_string_lossy().into_owned()) {
                             let is_unpacked = app.session.file_path().is_some_and(curvebook_format::is_unpacked_project_dir);
-                            let _ = app.execute_command("project.save", serde_json::json!({ "path": save_path, "unpacked": is_unpacked }))?;
+                            let _ =
+                                app.execute_typed(curvebook_engine::EngineCommand::ProjectSave(curvebook_engine::cmd::project::SaveProjectParams {
+                                    path: Some(save_path),
+                                    return_bytes: None,
+                                    unpacked: Some(is_unpacked),
+                                }))?;
                             if !app.session.is_dirty() {
                                 return crate::import_preview_state::commit_spreadsheet_import_preview(app);
                             }

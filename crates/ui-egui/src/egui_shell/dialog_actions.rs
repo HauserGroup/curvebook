@@ -5,7 +5,7 @@ use curvebook_doc::{
     OneWayMethod, ProjectDocument, ResidualCovariance, ResultSheet, SheetId, TransformAnalysisSpec,
 };
 use curvebook_engine::EngineError;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::UiApp;
 use crate::control_io::dispatch_ui_command_as_ui;
@@ -214,7 +214,12 @@ fn commit_import_wizard_action(app: &mut UiApp) -> Result<Value, EngineError> {
                     (created_id, String::from("table.importCsv"), outcome)
                 } else {
                     let created =
-                        app.execute_command("sheet.createData", json!({ "kind": "Column", "title": "Imported Data", "auto_info": true }))?;
+                        app.execute_typed(curvebook_engine::EngineCommand::SheetCreateData(curvebook_engine::cmd::sheet::CreateDataParams {
+                            kind: Some(String::from("Column")),
+                            title: Some(String::from("Imported Data")),
+                            auto_info: Some(true),
+                            ..Default::default()
+                        }))?;
                     let created_id = created
                         .payload
                         .get("sheet_id")
@@ -244,25 +249,21 @@ fn commit_import_wizard_action(app: &mut UiApp) -> Result<Value, EngineError> {
         if let Some(info_id) = info_target_id {
             for (key, val_json) in &pending_meta.extracted_kv_json {
                 if let Ok(val) = serde_json::from_str::<Value>(val_json) {
-                    let _ = app.execute_command(
-                        "info.setConstant",
-                        json!({
-                            "sheet_id": info_id.as_str(),
-                            "name": key,
-                            "value": val,
-                        }),
-                    )?;
+                    let _ = app.execute_typed(curvebook_engine::EngineCommand::InfoSetConstant(curvebook_engine::cmd::info::SetConstantParams {
+                        sheet_id: info_id.as_str().to_owned(),
+                        name: key.clone(),
+                        value: val,
+                        units: None,
+                        kind: None,
+                    }))?;
                 }
             }
             if let Some(note_text) = &pending_meta.info_note_text {
-                let _ = app.execute_command(
-                    "info.setNote",
-                    json!({
-                        "sheet_id": info_id.as_str(),
-                        "text": note_text,
-                        "append": true,
-                    }),
-                )?;
+                let _ = app.execute_typed(curvebook_engine::EngineCommand::InfoSetNote(curvebook_engine::cmd::info::SetNoteParams {
+                    sheet_id: info_id.as_str().to_owned(),
+                    text: note_text.clone(),
+                    append: Some(true),
+                }))?;
             }
         }
         Ok::<(String, curvebook_engine::CommandOutcome), EngineError>((primary_cmd, primary_outcome))
@@ -476,13 +477,15 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                     if name.is_empty() {
                         return Err(disabled_err("Enter a checkpoint name before saving."));
                     }
-                    let mut params = Map::new();
-                    params.insert(String::from("name"), Value::String(name));
                     let note = app.canvas_dialogs.checkpoints.note_draft.trim().to_owned();
-                    if !note.is_empty() {
-                        params.insert(String::from("note"), Value::String(note));
-                    }
-                    let outcome = app.execute_command("project.createCheckpoint", Value::Object(params))?;
+                    let outcome = app.execute_typed(curvebook_engine::EngineCommand::ProjectCreateCheckpoint(
+                        curvebook_engine::cmd::project::CreateCheckpointParams {
+                            name,
+                            id: None,
+                            note: (!note.is_empty()).then_some(note),
+                            timestamp_utc: None,
+                        },
+                    ))?;
                     let doc = app.document().clone();
                     app.canvas_dialogs.checkpoints.name_draft = format!("Checkpoint {}", doc.checkpoints.len() + 1);
                     app.canvas_dialogs.checkpoints.note_draft.clear();
@@ -638,15 +641,13 @@ fn should_defer_nonlinear_create(app: &UiApp, from_physical_gui: bool, kind: Opt
 }
 
 fn execute_result_tab_extract_for_fit(app: &mut UiApp, src_id: &SheetId, tab_id: &str) -> Result<SheetId, EngineError> {
-    let ext = app.execute_command(
-        "sheet.extractResultTab",
-        json!({
-            "result_sheet_id": src_id.as_str(),
-            "tab_id": tab_id,
-            "archetype": "auto",
-            "auto_graph": false,
-        }),
-    )?;
+    let ext = app.execute_typed(curvebook_engine::EngineCommand::SheetExtractResultTab(curvebook_engine::cmd::sheet::ExtractResultTabParams {
+        result_sheet_id: src_id.as_str().to_owned(),
+        tab_id: Some(tab_id.to_owned()),
+        archetype: Some(String::from("auto")),
+        auto_graph: Some(false),
+        ..Default::default()
+    }))?;
     let extracted_id = ext
         .payload
         .get("sheet_id")
@@ -675,14 +676,12 @@ fn collect_analyze_auto_graph_flags(app: &UiApp) -> AnalyzeAutoGraphFlags {
 
 fn spawn_auto_graph_if_missing(app: &mut UiApp, res_id: &SheetId, kind: GraphKind) -> Result<(), EngineError> {
     if !app.document().graph_sheets.iter().any(|g| g.spec.primary_source_sheet_id == *res_id && g.spec.kind == kind) {
-        let _ = app.execute_command(
-            "graph.create",
-            json!({
-                "data_sheet_id": res_id.as_str(),
-                "kind": kind,
-                "initialized": true,
-            }),
-        )?;
+        let _ = app.execute_typed(curvebook_engine::EngineCommand::GraphCreate(curvebook_engine::cmd::graph::GraphCreateParams {
+            data_sheet_id: res_id.as_str().to_owned(),
+            kind: Some(json!(kind)),
+            initialized: Some(true),
+            ..Default::default()
+        }))?;
     }
     Ok(())
 }
@@ -858,7 +857,10 @@ fn commit_analyze_sheet_action(app: &mut UiApp, params: &Value) -> Result<Value,
         };
         app.canvas_dialogs.analyze.extracted_result_tab_id = None;
         if let Some(new_id) = out.payload.get("sheet_id").and_then(Value::as_str) {
-            let _ = app.execute_command("sheet.select", json!({ "sheet_id": new_id }));
+            let _ = app.execute_typed(curvebook_engine::EngineCommand::SheetSelect(curvebook_engine::cmd::sheet::SelectSheetParams {
+                sheet_id: new_id.to_owned(),
+                mode: None,
+            }));
             maybe_open_nonlinear_fit_params(app, new_id, from_physical_gui);
         }
         return Ok(json!({ "action": "ok", "mutated": out.mutated, "payload": out.payload }));
@@ -871,7 +873,10 @@ fn commit_analyze_sheet_action(app: &mut UiApp, params: &Value) -> Result<Value,
     app.canvas_dialogs.analyze.extracted_result_tab_id = None;
     app.canvas_dialogs.close_dialog();
     if let Some(new_id) = out.payload.get("sheet_id").and_then(Value::as_str) {
-        let _ = app.execute_command("sheet.select", json!({ "sheet_id": new_id }));
+        let _ = app.execute_typed(curvebook_engine::EngineCommand::SheetSelect(curvebook_engine::cmd::sheet::SelectSheetParams {
+            sheet_id: new_id.to_owned(),
+            mode: None,
+        }));
         maybe_open_nonlinear_fit_params(app, new_id, from_physical_gui);
     }
     Ok(json!({ "action": "ok", "mutated": out.mutated, "payload": out.payload }))
@@ -924,7 +929,10 @@ fn commit_duplicate_prompt(app: &mut UiApp, existing_ids: &[SheetId], params: &V
     app.canvas_dialogs.analyze.extracted_result_tab_id = None;
     app.canvas_dialogs.close_dialog();
     if let Some(new_id) = outcome.payload.get("sheet_id").and_then(Value::as_str) {
-        let _ = app.execute_command("sheet.select", json!({ "sheet_id": new_id }));
+        let _ = app.execute_typed(curvebook_engine::EngineCommand::SheetSelect(curvebook_engine::cmd::sheet::SelectSheetParams {
+            sheet_id: new_id.to_owned(),
+            mode: None,
+        }));
         maybe_open_nonlinear_fit_params(app, new_id, from_physical_gui);
     }
     app.canvas_dialogs.analyze.duplicate_choice = crate::dialogs_canvas::DuplicateChoice::CreateNew;
@@ -1018,7 +1026,10 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
         app.egui_views.stats_modals.numeric_field_errors.clear();
     }
     if was_pending_create && let Some(new_id) = primary_out.payload.get("sheet_id").and_then(Value::as_str) {
-        let _ = app.execute_command("sheet.select", json!({ "sheet_id": new_id }));
+        let _ = app.execute_typed(curvebook_engine::EngineCommand::SheetSelect(curvebook_engine::cmd::sheet::SelectSheetParams {
+            sheet_id: new_id.to_owned(),
+            mode: None,
+        }));
         if let Ok(sid) = SheetId::try_new(new_id) {
             let doc_after = app.document().clone();
             app.canvas_dialogs.on_sheet_selected_with_auto_modal(&doc_after, &sid, false);

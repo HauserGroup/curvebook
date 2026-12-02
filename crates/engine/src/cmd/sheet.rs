@@ -1942,7 +1942,7 @@ fn extract_archetype_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::S
     })
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExtractResultTabParams {
     /// Source ResultSheet ID whose tab should be extracted.

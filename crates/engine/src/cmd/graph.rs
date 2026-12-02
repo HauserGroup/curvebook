@@ -428,7 +428,7 @@ fn point_override_mode_schema(_gen: &mut schemars::SchemaGenerator) -> schemars:
     nullable_enum_str_schema(&["merge", "replace", "clear"])
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GraphCreateParams {
     /// Source data sheet ID to plot.

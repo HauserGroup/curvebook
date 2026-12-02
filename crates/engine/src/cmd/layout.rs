@@ -1203,7 +1203,7 @@ fn parse_panel_badge_style(val: &Value) -> Result<PanelBadgeStyle, EngineError> 
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LayoutInsertImageParams {
     /// Target LayoutSheet ID.
