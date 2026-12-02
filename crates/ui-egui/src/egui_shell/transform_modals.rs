@@ -2060,37 +2060,41 @@ fn render_transform_footer(ui: &mut Ui, cx: &mut TransformModalCtx<'_>, kind: Tr
     let state = &mut *cx.state;
     let meta = &mut *cx.meta;
     let intents = &mut *cx.intents;
-    ui.horizontal(|footer| {
-        let cancel_lbl = tr(tokens.locale, "btn.cancel");
-        let cancel_resp = widgets::secondary_button(footer, cancel_lbl);
-        meta.record_modal_response(footer, &cancel_resp, FrameInspectEntryInput::modal("modal.cancel", "button", cancel_lbl, None, true));
-        if cancel_resp.clicked() {
+    let is_create_mode = !from_edit || app.canvas_dialogs.edit_params.pending_create;
+    let enablement = state
+        .validation_error
+        .as_deref()
+        .map_or_else(crate::modal_predicates::ControlEnablement::enabled, crate::modal_predicates::ControlEnablement::disabled);
+    let footer_spec = super::ui_kit::AnalysisParamFooterSpec {
+        locale: tokens.locale,
+        is_create_mode,
+        show_save_default: false,
+        saved_as_default: false,
+        show_method_reference: false,
+        method_reference_open: false,
+        ok_enablement: enablement.clone(),
+        apply_enablement: enablement,
+    };
+    match super::ui_kit::render_analysis_param_footer(ui, tokens, meta, &footer_spec) {
+        super::ui_kit::AnalysisParamFooterAction::None
+        | super::ui_kit::AnalysisParamFooterAction::SaveDefault
+        | super::ui_kit::AnalysisParamFooterAction::ToggleMethodReference => {}
+        super::ui_kit::AnalysisParamFooterAction::Cancel => {
             if from_edit {
                 intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
             } else {
                 intents.push(UiIntent::CloseTransformModal);
             }
         }
-
-        footer.with_layout(Layout::right_to_left(Align::Center), |rhs| {
-            let ok_lbl = tr(tokens.locale, "btn.ok");
-            let can_ok = state.validation_error.is_none();
-            let ok_resp = widgets::primary_button_enabled(rhs, ok_lbl, can_ok);
-            meta.record_modal_response(rhs, &ok_resp, FrameInspectEntryInput::modal("modal.ok", "button", ok_lbl, None, can_ok));
-            if ok_resp.clicked() {
-                trigger_transform_ok(app, ds, from_edit, kind, state, intents);
+        super::ui_kit::AnalysisParamFooterAction::Apply => {
+            if from_edit && commit_edit_transform_draft_if_needed(app, ds, kind, state, intents) {
+                intents.push(UiIntent::DialogButtonAction { action: String::from("apply") });
             }
-
-            if from_edit {
-                let apply_lbl = tr(tokens.locale, "btn.apply");
-                let apply_resp = rhs.add_enabled(can_ok, egui::Button::new(apply_lbl));
-                meta.record_modal_response(rhs, &apply_resp, FrameInspectEntryInput::modal("modal.apply", "button", apply_lbl, None, can_ok));
-                if apply_resp.clicked() && commit_edit_transform_draft_if_needed(app, ds, kind, state, intents) {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("apply") });
-                }
-            }
-        });
-    });
+        }
+        super::ui_kit::AnalysisParamFooterAction::Commit => {
+            trigger_transform_ok(app, ds, from_edit, kind, state, intents);
+        }
+    }
 }
 
 fn commit_edit_transform_draft_if_needed(

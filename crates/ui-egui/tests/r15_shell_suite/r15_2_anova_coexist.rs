@@ -170,7 +170,7 @@ fn verify_anova_unequal_and_reml(metrics: ViewportMetrics) -> Result<(), Box<dyn
 fn egui_cmd_t_opens_anova_modal_and_predicates_r1_to_r9_behave_cleanly() -> Result<(), Box<dyn std::error::Error>> {
     let metrics = ViewportMetrics::new(1024.0, 640.0, 1.0);
 
-    // 1. Cmd+Shift+P over ResultSheet: "Update Analysis" label, backdrop capture, Kruskal-Wallis + R2 disabled Tukey tooltip + commit.
+    // 1. Cmd+Shift+P over ResultSheet: "OK" label (edit mode), backdrop capture, Kruskal-Wallis + R2 disabled Tukey tooltip + commit.
     let (mut app, col_id) = seed_column_anova_app(true)?;
     let _ = app.execute_command(
         "analysis.run",
@@ -187,7 +187,7 @@ fn egui_cmd_t_opens_anova_modal_and_predicates_r1_to_r9_behave_cleanly() -> Resu
         (HybridSheetSurface::EguiStage, HybridModalSurface::EguiOneWayAnova, true)
     );
     let dlg = driver.state_mut().app.inspect_egui_shell_snapshot(metrics, Some("dialog"), true).dialog.ok_or("missing dialog")?;
-    assert_eq!(dlg.buttons.iter().find(|b| b.widget_id == "modal.ok").ok_or("missing ok")?.label, "Update Analysis");
+    assert_eq!(dlg.buttons.iter().find(|b| b.widget_id == "modal.ok").ok_or("missing ok")?.label, "OK");
 
     let outside = egui::pos2(6.0, 120.0);
     driver.state_mut().outside_click_captured = false;

@@ -90,6 +90,15 @@ Every interactive role maps to one recognizable visual control type instead of s
   - Target **four words or fewer** for menu items and commands (matching **U10**).
   - Use an **en dash (`–`, `U+2013`)** for all multi-person eponyms: `Kaplan–Meier`, `Bland–Altman`, `Passing–Bablok`, `Brown–Forsythe`, `Cochran–Mantel–Haenszel`, `Lineweaver–Burk`, `Holm–Bonferroni`, `Holm–Šídák`, `Games–Howell`, `Newman–Keuls`, `Kruskal–Wallis`, `Kenward–Roger`, `Geisser–Greenhouse`. Keep an ASCII **hyphen (`-`)** for compound modifiers (`One-Way`, `Two-Way`, `Three-Way`, `Two-Group`, `One-Sample`, `Chi-Square`, `K-Means`, `t-Test`, `p-Value`).
 
+### Analysis Parameter Dialog Footers
+
+All analysis parameter dialogs (`fit_modal`, `stat_anova_modal`, `stat_params`, and `transform_modals`) share one `ui_kit::render_analysis_param_footer` builder with a fixed button order and two-mode label contract:
+
+- **Canonical left-to-right order:** `Cancel · [Save as Default] · [Method Reference] · [Apply] · Primary`. On wide viewports (`>= 640 pt`), `Cancel · [Save as Default] · [Method Reference]` sit left-aligned and `[Apply] · Primary` sit right-aligned; on compact viewports (`< 640 pt`), all buttons flow in `horizontal_wrapped` in the exact same order.
+- **Create mode** (pending create or standalone transform creation): Primary button is **Run Analysis** (`anova.run_analysis`); **Apply** is omitted.
+- **Edit mode** (modifying an existing `ResultSheet`): **Apply** (`btn.apply`, commits without closing) precedes Primary **OK** (`btn.ok`, commits and closes).
+- **Stable inspection IDs:** `modal.cancel`, `dialog.button.save_default`, `dialog.button.method_ref`, `modal.apply`, and `modal.ok`.
+
 ---
 
 ## 5. Action Hierarchy, Single-Owner Navigation & Three-Way Split Targeting

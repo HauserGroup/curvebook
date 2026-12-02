@@ -60,7 +60,7 @@ The 4PL model used below expects log concentration.
 2. Under **Concentration column scale**, choose **Log-transformed**, then click **OK**. The **Parameters: Nonlinear Curve Fitting** dialog opens with **log(agonist) vs. response, variable Hill slope (four parameters)** selected on the **Model** tab.
 3. On the **Output** tab, tick **Interpolate unknowns from standard curve** and **Plot 95% confidence bands**.
 4. On the **Weight** tab, choose **ROUT Outlier Detection + Refit**. ROUT uses Q = 1%.
-5. Click **Fit Curve**.
+5. Click **Run Analysis**.
 
 **You should see:** a results sheet with **Bottom**, **Top**, **LogEC50**, and **HillSlope** on **Best-fit values & confidence intervals**, $\text{EC}_{50}$ on **Derived values & confidence intervals**, the 98.5 spike at 10⁻⁷ M on **Outliers**, and interpolated X for the two unknowns.
 

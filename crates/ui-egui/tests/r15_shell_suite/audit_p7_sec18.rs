@@ -655,7 +655,7 @@ fn fa_sec18_17_close_all_clears_stale_state_and_spinner_ids_are_series_keyed() -
 
 #[test]
 fn fa_sec18_18_all_locales_modal_translations_and_partial_helpers_removed() -> TestRes {
-    assert_eq!((LOCALES.len(), catalog_len(), missing_translations().is_empty()), (17, 1377, true));
+    assert_eq!((LOCALES.len(), catalog_len(), missing_translations().is_empty()), (17, 1374, true));
     for key in [
         "prefs.title",
         "prefs.cat.shortcuts",
@@ -664,7 +664,6 @@ fn fa_sec18_18_all_locales_modal_translations_and_partial_helpers_removed() -> T
         "fg.mv.auto_scale_no_clamp",
         "axes.guard.confirm_btn",
         "anova.run_analysis",
-        "fit.commit.update",
         "pw.sec.effect_pilot",
         "mv.vars.apply_rename_merge",
         "import.btn.next",
