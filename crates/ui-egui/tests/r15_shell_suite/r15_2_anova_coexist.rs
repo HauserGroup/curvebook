@@ -83,6 +83,10 @@ fn egui_analyze_modal_over_column_grid_and_focus_handoff_to_resultsheet() -> Res
     driver.click_widget_id("analyze.entry.stats.one_way_anova")?;
     driver.click_widget_id("modal.ok")?;
     driver.run_settled();
+    assert!(driver.state().app.canvas_dialogs.edit_params.pending_create);
+    assert!(driver.state().app.document().result_sheets.is_empty());
+    driver.click_widget_id("modal.ok")?;
+    driver.run_settled();
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
     let rs_id = driver.state().app.document().active_sheet_id.clone().ok_or("expected ResultSheet")?;
     assert!(rs_id != col_id && driver.state().app.document().result_sheet(&rs_id).is_some());

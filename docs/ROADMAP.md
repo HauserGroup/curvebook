@@ -145,14 +145,14 @@ Owner: maintainers · Status: done · Was: Maintainer request 2026-12-01 (guidel
 - [x] Add usability guidelines U1–U12 (inspection checks, rating method, key-task step counts, review rule, citations) as [`design-language.md` §8](design-language.md#8-usability-guidelines).
 
 ### R10.44 Settings-first Analyze flow (usability U3)
-Owner: open · Status: todo · Was: U3 scoping 2026-12-01 (first inspection: U3 **Not met**) · Depends on: [`R10.43`](#r1043-inspection-based-usability-guidelines) · Gate: none · Est. note: 8–12 h
+Owner: maintainers · Status: done · Was: U3 scoping 2026-12-01 (first inspection: U3 **Not met**) · Depends on: [`R10.43`](#r1043-inspection-based-usability-guidelines) · Gate: none · Est. note: 8–12 h
 
 **Decision (maintainer, 2026-12-01): settings-first.** Every Analyze entry opens its pre-filled parameters dialog, and nothing is created until the user commits it. Today only **Fit a dose–response curve** works this way (`should_defer_nonlinear_create`); every other entry runs immediately on catalog defaults. Run-first was rejected.
 
 **Scope:** `egui_shell/dialog_actions.rs` (`should_defer_nonlinear_create`, `stage_pending_nonlinear_create`), `dialogs_canvas/edit_params.rs` (`commit_intent`), the control-API copy in `control_io/host_routing.rs`, and the tests they affect.
 
-- [ ] Generalise the pending-create path from nonlinear fits to every Analyze entry, keeping atomic undo and the duplicate-analysis prompt.
-- [ ] Update tests that count result sheets right after the picker's **OK** (`run_analyze_entry` already handles pending-create) and the `inspect_bridge.rs` / `transform_modals.rs` unit tests; verify `human_wf_suite` (`65/65`) and `ci quick`.
+- [x] Generalise the pending-create path from nonlinear fits to every Analyze entry, keeping atomic undo and the duplicate-analysis prompt.
+- [x] Update tests that count result sheets right after the picker's **OK** (`run_analyze_entry` already handles pending-create) and the `inspect_bridge.rs` / `transform_modals.rs` unit tests; verify `human_wf_suite` (`65/65`) and `ci quick`.
 
 ### R10.45 One footer for analysis parameter dialogs (usability U3)
 Owner: open · Status: todo · Was: U3 scoping 2026-12-01 · Depends on: [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3) · Gate: none · Est. note: 6–10 h

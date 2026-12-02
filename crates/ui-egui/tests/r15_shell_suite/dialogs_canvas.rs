@@ -752,6 +752,9 @@ fn r10_10_pvalue_stack_catalog_analyze_and_edit_params_roundtrip() {
     }
 
     dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "dialog.button.ok" })).unwrap();
+    assert!(app.canvas_dialogs.edit_params.pending_create);
+    assert!(app.document().result_sheets.is_empty());
+    dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "dialog.button.ok" })).unwrap();
     let res_id = app.document().result_sheets.last().unwrap().id.clone();
     let created = app.document().result_sheet(&res_id).unwrap();
     assert_eq!(

@@ -53,6 +53,9 @@ fn frequency_distribution_analyze_modal_auto_histogram_and_change_graph_type_hum
     driver.click_widget_id("analyze.entry.stats.frequency_distribution").unwrap();
     driver.click_widget_id("modal.ok").unwrap();
     driver.run_settled();
+    assert!(driver.state().app.canvas_dialogs.edit_params.pending_create);
+    driver.click_widget_id("modal.ok").unwrap();
+    driver.run_settled();
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
 
     // Verify result sheet and auto-created Histogram graph sheet exist.

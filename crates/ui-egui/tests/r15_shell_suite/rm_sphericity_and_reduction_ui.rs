@@ -109,6 +109,8 @@ fn row_statistics_and_fraction_of_total_desktop_ui() -> BoxRes {
     set_textbox(&mut drv, "analyze.search", "Row Statistics")?;
     drv.click_widget_id("analyze.entry.transform.row_statistics")?;
     drv.click_widget_id("modal.ok")?;
+    assert!(drv.state().app.canvas_dialogs.edit_params.pending_create);
+    drv.click_widget_id("modal.ok")?;
 
     let rs_id = drv
         .state()
@@ -141,6 +143,8 @@ fn row_statistics_and_fraction_of_total_desktop_ui() -> BoxRes {
     sync_app_to_driver(&mut drv);
     set_textbox(&mut drv, "analyze.search", "Fraction of Total")?;
     drv.click_widget_id("analyze.entry.transform.fraction_of_total")?;
+    drv.click_widget_id("modal.ok")?;
+    assert!(drv.state().app.canvas_dialogs.edit_params.pending_create);
     drv.click_widget_id("modal.ok")?;
 
     let fot_id = drv

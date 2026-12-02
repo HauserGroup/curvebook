@@ -1142,6 +1142,9 @@ fn r10_39_analyze_short_list_search_and_raw_dose_response_workflow() -> TestRes 
     )?;
     run.click("analyze.entry.fit.linear")?;
     run.commit_modal_ok()?;
+    ensure(run.app().canvas_dialogs.edit_params.pending_create, "R10.44: Linear regression must stage EditAnalysisParameters")?;
+    ensure(run.document().result_sheets.len() == before_rs, "R10.44: must not create ResultSheet before Parameters OK")?;
+    run.commit_modal_ok()?;
     ensure(run.document().result_sheets.len() == before_rs + 1, "Linear regression from short list must create ResultSheet")?;
     ensure(
         matches!(run.document().result_sheets.last().map(|r| &r.analysis.kind), Some(AnalysisKind::LinearRegression(_))),

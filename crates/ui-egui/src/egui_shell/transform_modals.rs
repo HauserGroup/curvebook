@@ -2081,7 +2081,7 @@ fn render_transform_footer(ui: &mut Ui, cx: &mut TransformModalCtx<'_>, kind: Tr
                 trigger_transform_ok(app, ds, from_edit, kind, state, intents);
             }
 
-            if from_edit {
+            if from_edit && !app.canvas_dialogs.edit_params.pending_create {
                 let apply_lbl = tr(tokens.locale, "btn.apply");
                 let apply_resp = rhs.add_enabled(can_ok, egui::Button::new(apply_lbl));
                 meta.record_modal_response(rhs, &apply_resp, FrameInspectEntryInput::modal("modal.apply", "button", apply_lbl, None, can_ok));

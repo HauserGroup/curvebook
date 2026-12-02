@@ -116,6 +116,9 @@ fn rv76_outlier_dialog_methods_parameters_and_parse_fit_method() -> TestRes {
         matches!(h.app().canvas_dialogs.analyze.build_analysis_kind(), Some(AnalysisKind::OutlierDetection(OutlierSpec::Grubbs { alpha, iterative: true })) if (alpha - 0.04).abs() < 1e-9)
     );
     h.click("modal.ok")?;
+    assert!(h.app().canvas_dialogs.edit_params.pending_create);
+    assert!(h.app().document().result_sheets.is_empty());
+    h.click("modal.ok")?;
     assert!(
         matches!(h.app().document().result_sheets.last().ok_or("grubbs rs")?.analysis.kind, AnalysisKind::OutlierDetection(OutlierSpec::Grubbs { alpha, iterative: true }) if (alpha - 0.04).abs() < 1e-9)
     );
@@ -127,6 +130,8 @@ fn rv76_outlier_dialog_methods_parameters_and_parse_fit_method() -> TestRes {
     app.canvas_dialogs.analyze.select_catalog_entry("stats.outliers");
     app.canvas_dialogs.analyze.outlier_method = String::from("rout");
     app.canvas_dialogs.analyze.outlier_fdr_q_percent = 3.25;
+    gui(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "dialog.button.ok" }))?;
+    assert!(app.canvas_dialogs.edit_params.pending_create);
     gui(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "dialog.button.ok" }))?;
     let rout_rs = app.document().result_sheets.last().ok_or("rout rs")?;
     assert!(

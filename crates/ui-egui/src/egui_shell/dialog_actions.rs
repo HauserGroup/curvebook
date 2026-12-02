@@ -546,19 +546,6 @@ fn commit_format_points_action(app: &mut UiApp) -> Result<Value, EngineError> {
     Ok(json!({ "action": "ok", "formatted_count": count, "outcomes": outcomes }))
 }
 
-fn maybe_open_nonlinear_fit_params(app: &mut UiApp, sheet_id_str: &str, from_physical_gui: bool) {
-    if !from_physical_gui || app.canvas_dialogs.suppress_auto_open_fit_params {
-        return;
-    }
-    let Ok(rs_id) = SheetId::try_new(sheet_id_str) else {
-        return;
-    };
-    let doc = app.session.document().clone();
-    if doc.result_sheet(&rs_id).is_some_and(|rs| matches!(rs.analysis.kind, AnalysisKind::NonlinearRegression(_))) {
-        let _ = app.canvas_dialogs.open_edit_parameters(&doc, &rs_id);
-    }
-}
-
 fn resolve_ext01_equation(doc: &ProjectDocument, analyze: &AnalyzeDialogState, src_id: &SheetId, mv_x_columns: &[usize]) -> Option<String> {
     if analyze.dose_response_x_scale_explicit {
         return None;
@@ -601,7 +588,7 @@ fn apply_ext01_default_nonlinear_equation(doc: &ProjectDocument, analyze: &Analy
     }
 }
 
-fn stage_pending_nonlinear_create(app: &mut UiApp, pending_extract: Option<(SheetId, String)>) -> Result<Value, EngineError> {
+fn stage_pending_analysis_create(app: &mut UiApp, pending_extract: Option<(SheetId, String)>) -> Result<Value, EngineError> {
     let doc = app.document().clone();
     let src_id = app.canvas_dialogs.analyze.source_sheet_id.clone().ok_or_else(|| bad_input("Analyze selection incomplete"))?;
     let mut kind = app.canvas_dialogs.analyze.build_analysis_kind().ok_or_else(|| bad_input("Analyze selection incomplete"))?;
@@ -610,20 +597,32 @@ fn stage_pending_nonlinear_create(app: &mut UiApp, pending_extract: Option<(Shee
     {
         nl.equation_id = suggested;
     }
-    let seed_id = SheetId::try_new("pending-nonlinear-fit").map_err(|e| EngineError::with_code(ErrorCode::InternalError, e.to_string()))?;
+    let seed_id = SheetId::try_new("pending-analysis").map_err(|e| EngineError::with_code(ErrorCode::InternalError, e.to_string()))?;
     let mut spec = AnalysisSpec::new(seed_id, src_id, kind).map_err(|e| bad_input(e.to_string()))?;
     spec.selected_data_sets.clone_from(&app.canvas_dialogs.analyze.selected_data_sets);
+
+    let az_corr_all_pairs = app.canvas_dialogs.analyze.correlation_all_pairs;
+    let az_corr_heatmap = app.canvas_dialogs.analyze.correlation_heatmap;
+    let az_pca_biplot = app.canvas_dialogs.analyze.pca_biplot;
+    let az_clustering_dendrogram = app.canvas_dialogs.analyze.clustering_dendrogram;
+    let az_curve_calculus_create_graph = app.canvas_dialogs.analyze.curve_calculus_create_graph;
 
     super::fit_modal::reset_session_drafts(&mut app.egui_views.fit_modal);
     clear_modal_text_buffers(app);
     crate::dialogs_canvas::clear_fit_parameter_inputs(app);
     app.egui_views.stats_modals.open_session_sheet_id = None;
     app.egui_views.stats_modals.numeric_field_errors.clear();
+    app.egui_views.transform_modals.synced_edit_sheet_id = None;
     app.canvas_dialogs.analyze.extracted_result_tab_id = None;
     app.canvas_dialogs.analyze.duplicate_choice = crate::dialogs_canvas::DuplicateChoice::CreateNew;
     app.canvas_dialogs.analyze.duplicate_target_id = None;
 
     let draft_id = app.canvas_dialogs.open_edit_parameters_for_create(&doc, spec, pending_extract);
+    app.canvas_dialogs.edit_params.correlation_all_pairs = az_corr_all_pairs;
+    app.canvas_dialogs.edit_params.correlation_heatmap = az_corr_heatmap;
+    app.canvas_dialogs.edit_params.pca_biplot = az_pca_biplot;
+    app.canvas_dialogs.edit_params.clustering_dendrogram = az_clustering_dendrogram;
+    app.canvas_dialogs.edit_params.curve_calculus_create_graph = az_curve_calculus_create_graph;
     Ok(json!({
         "action": "ok",
         "mutated": false,
@@ -633,8 +632,8 @@ fn stage_pending_nonlinear_create(app: &mut UiApp, pending_extract: Option<(Shee
     }))
 }
 
-fn should_defer_nonlinear_create(app: &UiApp, from_physical_gui: bool, kind: Option<&AnalysisKind>) -> bool {
-    from_physical_gui && !app.canvas_dialogs.suppress_auto_open_fit_params && matches!(kind, Some(AnalysisKind::NonlinearRegression(_)))
+fn should_defer_analysis_create(app: &UiApp, from_physical_gui: bool, kind: Option<&AnalysisKind>) -> bool {
+    from_physical_gui && !app.canvas_dialogs.suppress_auto_open_fit_params && kind.is_some()
 }
 
 fn execute_result_tab_extract_for_fit(app: &mut UiApp, src_id: &SheetId, tab_id: &str) -> Result<SheetId, EngineError> {
@@ -656,11 +655,11 @@ fn execute_result_tab_extract_for_fit(app: &mut UiApp, src_id: &SheetId, tab_id:
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-struct AnalyzeAutoGraphFlags {
-    corr_heatmap: bool,
-    pca_biplot: bool,
-    clustering_dendrogram: bool,
-    curve_calculus_xy: bool,
+pub(crate) struct AnalyzeAutoGraphFlags {
+    pub(crate) corr_heatmap: bool,
+    pub(crate) pca_biplot: bool,
+    pub(crate) clustering_dendrogram: bool,
+    pub(crate) curve_calculus_xy: bool,
 }
 
 fn collect_analyze_auto_graph_flags(app: &UiApp) -> AnalyzeAutoGraphFlags {
@@ -673,6 +672,15 @@ fn collect_analyze_auto_graph_flags(app: &UiApp) -> AnalyzeAutoGraphFlags {
     }
 }
 
+pub(crate) fn collect_edit_params_auto_graph_flags(ep: &crate::dialogs_canvas::EditAnalysisParametersState) -> AnalyzeAutoGraphFlags {
+    AnalyzeAutoGraphFlags {
+        corr_heatmap: ep.correlation_all_pairs && ep.correlation_heatmap,
+        pca_biplot: ep.pca_biplot,
+        clustering_dendrogram: ep.clustering_dendrogram,
+        curve_calculus_xy: ep.curve_calculus_create_graph,
+    }
+}
+
 fn spawn_auto_graph_if_missing(app: &mut UiApp, res_id: &SheetId, kind: GraphKind) -> Result<(), EngineError> {
     if !app.document().graph_sheets.iter().any(|g| g.spec.primary_source_sheet_id == *res_id && g.spec.kind == kind) {
         let _ = app.execute_command(
@@ -680,6 +688,42 @@ fn spawn_auto_graph_if_missing(app: &mut UiApp, res_id: &SheetId, kind: GraphKin
             json!({
                 "data_sheet_id": res_id.as_str(),
                 "kind": kind,
+                "initialized": true,
+            }),
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn spawn_post_create_auto_graphs(
+    app: &mut UiApp,
+    res_id: &SheetId,
+    auto_graphs: AnalyzeAutoGraphFlags,
+    create_normalize_graph: bool,
+) -> Result<(), EngineError> {
+    let Some(kind) = app.document().result_sheet(res_id).map(|rs| rs.analysis.kind.clone()) else {
+        return Ok(());
+    };
+    if auto_graphs.corr_heatmap && matches!(kind, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { .. })) {
+        spawn_auto_graph_if_missing(app, res_id, GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap))?;
+    }
+    if auto_graphs.pca_biplot && matches!(kind, AnalysisKind::Multivariate(MultivariateSpec::Pca { .. })) {
+        spawn_auto_graph_if_missing(app, res_id, GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot))?;
+    }
+    if auto_graphs.clustering_dendrogram && matches!(kind, AnalysisKind::Multivariate(MultivariateSpec::Clustering { .. })) {
+        spawn_auto_graph_if_missing(app, res_id, GraphKind::Diagnostic(DiagnosticPlotKind::Dendrogram))?;
+    }
+    if auto_graphs.curve_calculus_xy && matches!(kind, AnalysisKind::CurveCalculus(_)) {
+        spawn_auto_graph_if_missing(app, res_id, GraphKind::Xy)?;
+    }
+    if create_normalize_graph
+        && matches!(kind, AnalysisKind::Transform(TransformAnalysisSpec::Normalize { .. }))
+        && !app.document().graph_sheets.iter().any(|g| g.spec.primary_source_sheet_id == *res_id)
+    {
+        let _ = app.execute_command(
+            "graph.create",
+            json!({
+                "data_sheet_id": res_id.as_str(),
                 "initialized": true,
             }),
         )?;
@@ -722,21 +766,7 @@ fn execute_analyze_intent_atomically(
             && let Some(res_id_str) = out.payload.get("sheet_id").and_then(Value::as_str)
             && let Ok(res_id) = SheetId::try_new(res_id_str)
         {
-            let kind_opt = app.document().result_sheet(&res_id).map(|rs| rs.analysis.kind.clone());
-            if let Some(kind) = kind_opt {
-                if auto_graphs.corr_heatmap && matches!(kind, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { .. })) {
-                    spawn_auto_graph_if_missing(app, &res_id, GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap))?;
-                }
-                if auto_graphs.pca_biplot && matches!(kind, AnalysisKind::Multivariate(MultivariateSpec::Pca { .. })) {
-                    spawn_auto_graph_if_missing(app, &res_id, GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot))?;
-                }
-                if auto_graphs.clustering_dendrogram && matches!(kind, AnalysisKind::Multivariate(MultivariateSpec::Clustering { .. })) {
-                    spawn_auto_graph_if_missing(app, &res_id, GraphKind::Diagnostic(DiagnosticPlotKind::Dendrogram))?;
-                }
-                if auto_graphs.curve_calculus_xy && matches!(kind, AnalysisKind::CurveCalculus(_)) {
-                    spawn_auto_graph_if_missing(app, &res_id, GraphKind::Xy)?;
-                }
-            }
+            spawn_post_create_auto_graphs(app, &res_id, auto_graphs, false)?;
         }
         Ok(out)
     })
@@ -757,16 +787,16 @@ fn commit_analyze_sheet_action(app: &mut UiApp, params: &Value) -> Result<Value,
     let force_new = transient_force || params.get("force_create_new").and_then(Value::as_bool).unwrap_or(false);
     let prev_dialog = app.canvas_dialogs.active_dialog.clone();
     let planned_kind = app.canvas_dialogs.analyze.build_analysis_kind();
-    let defer_nonlinear = should_defer_nonlinear_create(app, from_physical_gui, planned_kind.as_ref());
+    let defer_create = should_defer_analysis_create(app, from_physical_gui, planned_kind.as_ref());
 
-    if !force_new && defer_nonlinear && !app.canvas_dialogs.analyze.matching_existing_analyses(app.session.document()).is_empty() {
+    if !force_new && defer_create && !app.canvas_dialogs.analyze.matching_existing_analyses(app.session.document()).is_empty() {
         let _ = app.canvas_dialogs.submit_analyze_or_prompt(app.session.document());
         if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::DuplicateAnalysisPrompt { .. }) {
             return Ok(json!({ "action": "ok", "dialog": "duplicate_analysis_prompt", "pending_confirmation": true }));
         }
     }
-    if defer_nonlinear && planned_kind.is_some() {
-        return stage_pending_nonlinear_create(app, pending_extract);
+    if defer_create && planned_kind.is_some() {
+        return stage_pending_analysis_create(app, pending_extract);
     }
 
     if !force_new && let Some(intent) = app.canvas_dialogs.submit_analyze_or_prompt(app.session.document()) {
@@ -780,7 +810,6 @@ fn commit_analyze_sheet_action(app: &mut UiApp, params: &Value) -> Result<Value,
         app.canvas_dialogs.analyze.extracted_result_tab_id = None;
         if let Some(new_id) = out.payload.get("sheet_id").and_then(Value::as_str) {
             let _ = app.execute_command("sheet.select", json!({ "sheet_id": new_id }));
-            maybe_open_nonlinear_fit_params(app, new_id, from_physical_gui);
         }
         return Ok(json!({ "action": "ok", "mutated": out.mutated, "payload": out.payload }));
     }
@@ -793,7 +822,6 @@ fn commit_analyze_sheet_action(app: &mut UiApp, params: &Value) -> Result<Value,
     app.canvas_dialogs.close_dialog();
     if let Some(new_id) = out.payload.get("sheet_id").and_then(Value::as_str) {
         let _ = app.execute_command("sheet.select", json!({ "sheet_id": new_id }));
-        maybe_open_nonlinear_fit_params(app, new_id, from_physical_gui);
     }
     Ok(json!({ "action": "ok", "mutated": out.mutated, "payload": out.payload }))
 }
@@ -836,8 +864,8 @@ fn commit_duplicate_prompt(app: &mut UiApp, existing_ids: &[SheetId], params: &V
     let is_create_new = intent.command_id == "analysis.run";
     if is_create_new {
         let planned_kind = app.canvas_dialogs.analyze.build_analysis_kind();
-        if should_defer_nonlinear_create(app, from_physical_gui, planned_kind.as_ref()) {
-            return stage_pending_nonlinear_create(app, pending_extract);
+        if should_defer_analysis_create(app, from_physical_gui, planned_kind.as_ref()) {
+            return stage_pending_analysis_create(app, pending_extract);
         }
     }
     let cmd_id = intent.command_id.clone();
@@ -846,7 +874,6 @@ fn commit_duplicate_prompt(app: &mut UiApp, existing_ids: &[SheetId], params: &V
     app.canvas_dialogs.close_dialog();
     if let Some(new_id) = outcome.payload.get("sheet_id").and_then(Value::as_str) {
         let _ = app.execute_command("sheet.select", json!({ "sheet_id": new_id }));
-        maybe_open_nonlinear_fit_params(app, new_id, from_physical_gui);
     }
     app.canvas_dialogs.analyze.duplicate_choice = crate::dialogs_canvas::DuplicateChoice::CreateNew;
     app.canvas_dialogs.analyze.duplicate_target_id = None;
@@ -865,6 +892,14 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
     let close = action == "ok";
     let was_pending_create = app.canvas_dialogs.edit_params.pending_create;
     let pending_extract = app.canvas_dialogs.edit_params.pending_extract.clone();
+    let auto_graphs = collect_edit_params_auto_graph_flags(&app.canvas_dialogs.edit_params);
+    let create_normalize_graph = app.egui_views.transform_modals.create_new_graph
+        && app
+            .canvas_dialogs
+            .edit_params
+            .draft
+            .as_ref()
+            .is_some_and(|d| matches!(d.kind, AnalysisKind::Transform(TransformAnalysisSpec::Normalize { .. })));
     let save_desc_default = app.canvas_dialogs.edit_params.draft.as_mut().and_then(|draft| {
         if let AnalysisKind::DescriptiveStats(desc) = &mut draft.kind {
             let captured = (desc.save_as_default && !desc.normality_only).then(|| desc.clone());
@@ -878,14 +913,8 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
     let doc = app.document().clone();
     let mut intents = app.canvas_dialogs.edit_params.commit_intents(Some(&doc));
     if !was_pending_create
-        && app.egui_views.transform_modals.create_new_graph
+        && create_normalize_graph
         && let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog
-        && app
-            .canvas_dialogs
-            .edit_params
-            .draft
-            .as_ref()
-            .is_some_and(|d| matches!(d.kind, AnalysisKind::Transform(TransformAnalysisSpec::Normalize { .. })))
         && !doc.graph_sheets.iter().any(|g| g.spec.primary_source_sheet_id == *result_sheet_id)
     {
         intents.push(curvebook_tools::ToolCommandIntent::new(
@@ -919,6 +948,12 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
             for extra in iter {
                 let _ = app.execute_command(&extra.command_id, extra.params)?;
             }
+            if was_pending_create
+                && let Some(res_id_str) = out.payload.get("sheet_id").and_then(Value::as_str)
+                && let Ok(res_id) = SheetId::try_new(res_id_str)
+            {
+                spawn_post_create_auto_graphs(app, &res_id, auto_graphs, create_normalize_graph)?;
+            }
         }
         Ok::<curvebook_engine::CommandOutcome, EngineError>(out)
     })?;
@@ -931,6 +966,7 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
         clear_modal_text_buffers(app);
         app.egui_views.stats_modals.open_session_sheet_id = None;
         app.egui_views.stats_modals.numeric_field_errors.clear();
+        app.egui_views.transform_modals.synced_edit_sheet_id = None;
     }
     if was_pending_create && let Some(new_id) = primary_out.payload.get("sheet_id").and_then(Value::as_str) {
         let _ = app.execute_command("sheet.select", json!({ "sheet_id": new_id }));

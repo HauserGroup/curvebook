@@ -45,6 +45,8 @@ fn run_one_way_anova_via_gui(h: &mut EguiWfHarness) {
     }
     h.click("analyze.entry.stats.one_way_anova").expect("click one_way_anova");
     h.click("modal.ok").expect("confirm AnalyzeSheet");
+    assert!(h.app().canvas_dialogs.edit_params.pending_create);
+    h.click("modal.ok").expect("confirm EditAnalysisParameters");
 }
 
 #[test]
@@ -63,6 +65,9 @@ fn r10_1_spike_analyze_and_edit_params_one_way_anova_human_path() {
     }
     h.click("analyze.entry.stats.one_way_anova").expect("click one_way_anova");
     h.click("modal.ok").expect("confirm AnalyzeSheet");
+    assert!(h.app().canvas_dialogs.edit_params.pending_create);
+    assert_eq!(h.app().document().result_sheets.len(), 0);
+    h.click("modal.ok").expect("confirm EditAnalysisParameters");
     assert_eq!((&h.app().canvas_dialogs.active_dialog, h.app().document().result_sheets.len()), (&ActiveDialog::None, 1));
     let rs_id = h.app().document().result_sheets[0].id.clone();
     assert_eq!(h.app().document().active_sheet_id.as_ref(), Some(&rs_id));

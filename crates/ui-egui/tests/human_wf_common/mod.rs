@@ -474,7 +474,7 @@ impl EguiWfHarness {
             self.click("analyze_picker.dup.create_new")?;
             self.click("modal.ok")?;
         }
-        // R20.20 item #4: first-run nonlinear fits stage Parameters without creating a ResultSheet until Parameters > OK.
+        // R10.44: every Analyze entry stages Parameters (`pending_create = true`) without creating a ResultSheet until Parameters > OK.
         if self.app().canvas_dialogs.edit_params.pending_create
             && matches!(self.app().canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. })
         {

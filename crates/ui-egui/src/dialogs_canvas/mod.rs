@@ -616,7 +616,7 @@ impl CanvasDialogState {
         } else {
             let mut n = 2_usize;
             loop {
-                let candidate_str = format!("pending-nonlinear-fit-{n}");
+                let candidate_str = format!("pending-analysis-{n}");
                 if let Ok(cand) = SheetId::try_new(&candidate_str)
                     && doc.sheet_section(&cand).is_none()
                 {

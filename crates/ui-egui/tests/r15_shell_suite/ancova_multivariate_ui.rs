@@ -97,6 +97,9 @@ fn ancova_kendall_biplot_and_dendrogram_modals_and_result_actions_work_end_to_en
     driver.click_widget_id("analyze.entry.stats.ancova").unwrap();
     driver.click_widget_id("modal.ok").unwrap();
     driver.run_settled();
+    assert!(driver.state().app.canvas_dialogs.edit_params.pending_create);
+    driver.click_widget_id("modal.ok").unwrap();
+    driver.run_settled();
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
     let anc_id = driver.state().app.document().active_sheet_id.clone().expect("active ancova result");
 
@@ -198,16 +201,14 @@ fn curve_calculus_savitzky_golay_lineweaver_burk_and_anova_holm_duncan_ui_work()
     driver.click_widget_id("analyze.entry.transform.curve_calculus").unwrap();
     driver.click_widget_id("modal.ok").unwrap();
     driver.run_settled();
-    let cc_id = driver.state().app.document().active_sheet_id.clone().expect("active curve calculus result");
-
-    let snap2 = driver.state().app.document().clone();
-    assert!(driver.state_mut().app.canvas_dialogs.open_edit_parameters(&snap2, &cc_id));
-    driver.run_settled();
+    assert!(driver.state().app.canvas_dialogs.edit_params.pending_create);
+    assert!(driver.state().app.document().result_sheets.is_empty());
     driver.click_widget_id("edit.curve_calc.op.savitzky_golay").unwrap();
     driver.run_settled();
     driver.click_widget_id("edit.curve_calc.create_graph").unwrap();
     driver.click_widget_id("modal.ok").unwrap();
     driver.run_settled();
+    let cc_id = driver.state().app.document().active_sheet_id.clone().expect("active curve calculus result");
     let cc_rs = driver.state().app.document().result_sheet(&cc_id).expect("cc rs");
     assert!(matches!(
         &cc_rs.analysis.kind,
