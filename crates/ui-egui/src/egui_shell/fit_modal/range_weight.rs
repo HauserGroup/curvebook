@@ -1,0 +1,222 @@
+//! `[Range]` and `[Weight]` tabs for the `Nonlinear Curve Fitting` modal.
+
+use curvebook_doc::{ConvergenceStrictness, FitMethod, NonlinearFitSpec, OutlierHandling, ReplicateFitMode, WeightingScheme, WeightingSource};
+use curvebook_math::SafeClamp;
+use egui::{Id, TextEdit, Ui, Vec2};
+
+use crate::i18n::tr;
+use crate::modal_predicates::ControlEnablement;
+
+use super::super::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpec};
+use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+use super::helpers::{edit_fit_draft, format_fit_number, parse_fit_number, seed_x_domain_bounds};
+use super::{FitModalEguiState, FitTabCtx};
+
+pub(super) fn render_fit_range_tab(
+    ui: &mut Ui,
+    tab_ctx: &FitTabCtx<'_>,
+    state: &mut FitModalEguiState,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let FitTabCtx { doc, spec, nl, locale_preset, .. } = *tab_ctx;
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    let en = ControlEnablement::enabled();
+    form.section_title("Fit X Domain & Curve Plot Window");
+    let has_x_filter = nl.x_range_filter.is_some();
+    if form.modal_checkbox("fit.wr.x_range_enable", "Restrict fit to X domain filter", has_x_filter, &en) {
+        if has_x_filter {
+            state.x_min_draft.clear();
+            state.x_max_draft.clear();
+            edit_fit_draft(spec, intents, |fit| fit.x_range_filter = None);
+        } else {
+            let (seed_min, seed_max) = seed_x_domain_bounds(doc, spec, nl);
+            state.x_min_draft = format_fit_number(seed_min);
+            state.x_max_draft = format_fit_number(seed_max);
+            edit_fit_draft(spec, intents, |fit| fit.x_range_filter = Some((Some(seed_min), Some(seed_max))));
+        }
+    }
+    if let Some((cur_lo, cur_hi)) = nl.x_range_filter {
+        form.horizontal_wrapped(|row| {
+            row.ui.label("X min:");
+            let min_resp = row
+                .ui
+                .add_sized(Vec2::new(100.0, 22.0), TextEdit::singleline(&mut state.x_min_draft).id(Id::unique("fit.wr.x_min")).hint_text("Min X"));
+            row.record_response(&min_resp, "fit.wr.x_min", "textbox", "X min", None, Some(serde_json::json!(state.x_min_draft)), true, None);
+
+            row.ui.label("X max:");
+            let max_resp = row
+                .ui
+                .add_sized(Vec2::new(100.0, 22.0), TextEdit::singleline(&mut state.x_max_draft).id(Id::unique("fit.wr.x_max")).hint_text("Max X"));
+            row.record_response(&max_resp, "fit.wr.x_max", "textbox", "X max", None, Some(serde_json::json!(state.x_max_draft)), true, None);
+
+            if min_resp.changed() || max_resp.changed() {
+                let next_lo =
+                    if state.x_min_draft.trim().is_empty() { Some(None) } else { parse_fit_number(&state.x_min_draft, locale_preset).map(Some) };
+                let next_hi =
+                    if state.x_max_draft.trim().is_empty() { Some(None) } else { parse_fit_number(&state.x_max_draft, locale_preset).map(Some) };
+                let lo_val = next_lo.unwrap_or(cur_lo);
+                let hi_val = next_hi.unwrap_or(cur_hi);
+                edit_fit_draft(spec, intents, |fit| fit.x_range_filter = Some((lo_val, hi_val)));
+            }
+        });
+    }
+    if form.modal_checkbox("fit.wr.plot_only", "Simulate curve using initial/fixed parameters only (no fit)", nl.plot_function_only, &en) {
+        edit_fit_draft(spec, intents, |fit| fit.plot_function_only = !nl.plot_function_only);
+    }
+    let step = form.stepper_row(StepperRowSpec::new("fit.wr.max_iters", "Max Levenberg-Marquardt Iterations", &nl.max_iters.to_string()));
+    if step != 0 {
+        edit_fit_draft(spec, intents, |fit| {
+            fit.max_iters = (fit.max_iters as isize + step as isize * 100).clamp_or_lo(50, NonlinearFitSpec::HARD_MAX_ITERS as isize) as usize;
+        });
+    }
+}
+
+pub(super) fn render_fit_weight_tab(
+    ui: &mut Ui,
+    tab_ctx: &FitTabCtx<'_>,
+    locale: &str,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let spec = tab_ctx.spec;
+    let nl = tab_ctx.nl;
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    let en = ControlEnablement::enabled();
+
+    form.section_title("Fitting Objective / Outlier Method");
+    if let Some(method) = form.radio_grid(
+        [
+            RadioItem::new("fit.method.ls", "Ordinary / Weighted Least Squares", FitMethod::LeastSquares),
+            RadioItem::new("fit.method.poisson", "Poisson Count Regression (Deviance)", FitMethod::PoissonDeviance),
+            RadioItem::new("fit.method.robust", "Robust Regression (Cauchy M-estimator)", FitMethod::RobustCauchy),
+            RadioItem::new("fit.method.rout", "ROUT Outlier Detection + Refit", FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 }),
+        ],
+        |m| std::mem::discriminant(&nl.method) == std::mem::discriminant(m),
+    ) {
+        edit_fit_draft(spec, intents, |fit| fit.method = method);
+    }
+
+    form.ui.add_space(6.0);
+    form.section_title(tr(locale, "fit.outlier.title"));
+    if let Some(mode) = form.segmented_row([
+        SegmentItem::new("fit.outlier.none", tr(locale, "fit.outlier.none"), OutlierHandling::None, nl.outlier_handling == OutlierHandling::None),
+        SegmentItem::new(
+            "fit.outlier.count_only",
+            tr(locale, "fit.outlier.count_only"),
+            OutlierHandling::IdentifyAndCountOnly,
+            nl.outlier_handling == OutlierHandling::IdentifyAndCountOnly,
+        ),
+        SegmentItem::new(
+            "fit.outlier.eliminate",
+            tr(locale, "fit.outlier.eliminate"),
+            OutlierHandling::Eliminate,
+            nl.outlier_handling == OutlierHandling::Eliminate,
+        ),
+    ]) {
+        edit_fit_draft(spec, intents, |fit| fit.outlier_handling = mode);
+    }
+    if form.modal_checkbox("fit.outlier.cleaned_tab", tr(locale, "fit.outlier.cleaned_tab"), nl.emit_cleaned_data_tab, &en) {
+        edit_fit_draft(spec, intents, |fit| fit.emit_cleaned_data_tab = !nl.emit_cleaned_data_tab);
+    }
+
+    form.ui.add_space(6.0);
+    form.section_title("Residual Weighting Scheme");
+    let wt_en = if matches!(nl.method, FitMethod::PoissonDeviance) {
+        ControlEnablement::disabled("Poisson deviance likelihood fixes intrinsic variance weights.")
+    } else {
+        ControlEnablement::enabled()
+    };
+    if let Some(w) = form.radio_grid(
+        [
+            RadioItem::new("fit.wt.none", "No weighting (equal SD everywhere)", WeightingScheme::None).with_enablement(wt_en.clone()),
+            RadioItem::new("fit.wt.rel_sq", "Relative 1/Y^2 (constant %CV)", WeightingScheme::RelativeSquare).with_enablement(wt_en.clone()),
+            RadioItem::new("fit.wt.rel", "Poisson-like 1/|Y|", WeightingScheme::Relative).with_enablement(wt_en.clone()),
+            RadioItem::new("fit.wt.inv_x2", "1/X^2", WeightingScheme::InverseX2).with_enablement(wt_en.clone()),
+            RadioItem::new("fit.wt.obs_sd", "By 1/SD^2 of Y replicates", WeightingScheme::ObservedSd).with_enablement(wt_en),
+        ],
+        |&w| nl.weighting == w,
+    ) {
+        edit_fit_draft(spec, intents, |fit| fit.weighting = w);
+    }
+
+    let y_wt_en = if matches!(nl.weighting, WeightingScheme::RelativeSquare | WeightingScheme::Relative | WeightingScheme::GeneralPowerY(_))
+        && !matches!(nl.method, FitMethod::PoissonDeviance)
+    {
+        ControlEnablement::enabled()
+    } else {
+        ControlEnablement::disabled("Applies to Y-dependent weighting schemes (1/Y^2, 1/|Y|, 1/|Y|^k).")
+    };
+    form.ui.add_space(4.0);
+    form.section_title(tr(locale, "fit.wt.src.title"));
+    if let Some(src) = form.segmented_row([
+        SegmentItem::new(
+            "fit.wt.src.observed",
+            tr(locale, "fit.wt.src.observed"),
+            WeightingSource::ObservedY,
+            nl.weighting_source == WeightingSource::ObservedY,
+        )
+        .with_enablement(y_wt_en.clone()),
+        SegmentItem::new(
+            "fit.wt.src.predicted",
+            tr(locale, "fit.wt.src.predicted"),
+            WeightingSource::PredictedY,
+            nl.weighting_source == WeightingSource::PredictedY,
+        )
+        .with_enablement(y_wt_en),
+    ]) {
+        edit_fit_draft(spec, intents, |fit| fit.weighting_source = src);
+    }
+
+    form.ui.add_space(6.0);
+    form.section_title(tr(locale, "fit.rep.title"));
+    if let Some(mode) = form.segmented_row([
+        SegmentItem::new(
+            "fit.rep.individual",
+            tr(locale, "fit.rep.individual"),
+            ReplicateFitMode::IndividualReplicates,
+            nl.replicate_fit_mode == ReplicateFitMode::IndividualReplicates,
+        ),
+        SegmentItem::new(
+            "fit.rep.row_means",
+            tr(locale, "fit.rep.row_means"),
+            ReplicateFitMode::RowMeansOnly,
+            nl.replicate_fit_mode == ReplicateFitMode::RowMeansOnly,
+        ),
+    ]) {
+        edit_fit_draft(spec, intents, |fit| fit.replicate_fit_mode = mode);
+    }
+
+    form.ui.add_space(6.0);
+    form.section_title(tr(locale, "fit.conv.title"));
+    if let Some(strictness) = form.segmented_row([
+        SegmentItem::new(
+            "fit.conv.default",
+            tr(locale, "fit.conv.default"),
+            ConvergenceStrictness::Default,
+            nl.convergence_strictness == ConvergenceStrictness::Default,
+        ),
+        SegmentItem::new(
+            "fit.conv.quick",
+            tr(locale, "fit.conv.quick"),
+            ConvergenceStrictness::Quick,
+            nl.convergence_strictness == ConvergenceStrictness::Quick,
+        ),
+        SegmentItem::new(
+            "fit.conv.medium",
+            tr(locale, "fit.conv.medium"),
+            ConvergenceStrictness::Medium,
+            nl.convergence_strictness == ConvergenceStrictness::Medium,
+        ),
+        SegmentItem::new(
+            "fit.conv.strict",
+            tr(locale, "fit.conv.strict"),
+            ConvergenceStrictness::Strict,
+            nl.convergence_strictness == ConvergenceStrictness::Strict,
+        ),
+    ]) {
+        edit_fit_draft(spec, intents, |fit| fit.convergence_strictness = strictness);
+    }
+}

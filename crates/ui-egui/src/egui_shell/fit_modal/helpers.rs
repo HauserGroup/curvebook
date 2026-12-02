@@ -1,0 +1,503 @@
+//! Shared validation, data-extraction, and draft-sync helpers for `fit_modal`.
+
+use curvebook_doc::{AnalysisKind, AnalysisSpec, NonlinearFitSpec, ParameterRule, ParameterScope, ProjectDocument, SheetId, TableArchetype};
+use curvebook_fit::{CompiledDslModel, DataPoint, ParametricModel, extract_datasets_from_sheet_multi};
+
+use crate::dialogs_canvas::EditAnalysisParametersState;
+use crate::grid_view::parse_localized_number_input;
+use crate::i18n::LocalePreset;
+
+use super::super::form_ctx::edit_analysis_draft;
+use super::super::{PendingUiIntents, UiIntent};
+use super::{FitModalEguiState, FitModalTab};
+
+/// Clone `spec`, mutate its [`NonlinearFitSpec`] payload, and enqueue [`UiIntent::SetEditParamsDraft`].
+pub(super) fn edit_fit_draft(spec: &AnalysisSpec, intents: &mut PendingUiIntents, mutate: impl FnOnce(&mut NonlinearFitSpec)) {
+    edit_analysis_draft(spec, intents, |kind| {
+        if let AnalysisKind::NonlinearRegression(fit) = kind {
+            mutate(fit);
+        }
+    });
+}
+
+/// Format a finite floating-point fit parameter or domain bound concisely without
+/// truncating small scientific values (for example `1e-7`) to `0.000`.
+pub(super) fn format_fit_number(value: f64) -> String {
+    if !value.is_finite() {
+        return format!("{value}");
+    }
+    if value == 0.0 {
+        return String::from("0");
+    }
+    let abs = value.abs();
+    if !(1e-4..1e6).contains(&abs) {
+        let raw = format!("{value:.6e}");
+        if let Some((mantissa, exp)) = raw.split_once('e') {
+            let trimmed_m = mantissa.trim_end_matches('0').trim_end_matches('.');
+            return format!("{trimmed_m}e{exp}");
+        }
+        return raw;
+    }
+    let raw = format!("{value:.6}");
+    let trimmed = raw.trim_end_matches('0').trim_end_matches('.');
+    if trimmed == "-0" || trimmed.is_empty() { String::from("0") } else { trimmed.to_owned() }
+}
+
+pub(super) fn parse_fit_number(raw: &str, preset: &LocalePreset) -> Option<f64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    parse_localized_number_input(trimmed, preset).or_else(|| trimmed.parse::<f64>().ok()).filter(|v| v.is_finite())
+}
+
+pub(super) fn resolve_fit_source_sheet<'a>(doc: &'a ProjectDocument, spec: &curvebook_doc::AnalysisSpec) -> Option<&'a curvebook_doc::DataSheet> {
+    let src = spec.source_sheet_id.as_ref()?;
+    doc.data_sheet(src).or_else(|| doc.result_sheet(src).and_then(|rs| rs.analyzable_data.as_ref()))
+}
+
+pub(super) fn extract_fit_data_points(doc: &ProjectDocument, spec: &curvebook_doc::AnalysisSpec, nl: &NonlinearFitSpec) -> Vec<DataPoint> {
+    let Some(sheet) = resolve_fit_source_sheet(doc, spec) else {
+        return Vec::new();
+    };
+    let y_cols = nl.effective_mv_y_columns();
+    let Ok(datasets) = extract_datasets_from_sheet_multi(sheet, &spec.selected_data_sets, &nl.mv_group_columns, &nl.mv_x_columns, &y_cols) else {
+        return Vec::new();
+    };
+    datasets.into_iter().flat_map(|d| d.points.into_iter()).filter(|p| p.x0().is_finite() && p.y.is_finite()).collect()
+}
+
+fn extract_source_x_range(doc: &ProjectDocument, spec: &curvebook_doc::AnalysisSpec, nl: &NonlinearFitSpec) -> Option<(f64, f64)> {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for p in extract_fit_data_points(doc, spec, nl) {
+        let x = p.x0();
+        if x.is_finite() {
+            lo = lo.min(x);
+            hi = hi.max(x);
+        }
+    }
+    if lo.is_finite() && hi.is_finite() {
+        return Some((lo, hi));
+    }
+    let sheet = resolve_fit_source_sheet(doc, spec)?;
+    if let TableArchetype::Xy(xy) = &sheet.archetype {
+        for r in 0..xy.row_count() {
+            if let Some(x) = xy.raw_x_value_at(r)
+                && x.is_finite()
+            {
+                lo = lo.min(x);
+                hi = hi.max(x);
+            }
+        }
+    }
+    (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+}
+
+pub(super) fn seed_x_domain_bounds(doc: &ProjectDocument, spec: &curvebook_doc::AnalysisSpec, nl: &NonlinearFitSpec) -> (f64, f64) {
+    match extract_source_x_range(doc, spec, nl) {
+        Some((lo, hi)) if lo < hi => (lo, hi),
+        Some((lo, _)) => (lo, lo + 1.0),
+        None => (0.0, 100.0),
+    }
+}
+
+pub(super) fn sync_fit_modal_state(
+    result_sheet_id: &SheetId,
+    doc: &ProjectDocument,
+    ep: &EditAnalysisParametersState,
+    spec: &AnalysisSpec,
+    nl: &NonlinearFitSpec,
+    state: &mut FitModalEguiState,
+    intents: &mut PendingUiIntents,
+) {
+    let is_create_mode = doc.result_sheet(result_sheet_id).is_none();
+    if state.open_session_sheet_id.as_deref() != Some(result_sheet_id.as_str()) {
+        state.open_session_sheet_id = Some(result_sheet_id.as_str().to_owned());
+        state.model_search.clear();
+        state.hook_search_draft.clear();
+        state.active_tab = FitModalTab::from_slug(&ep.active_tab).unwrap_or(FitModalTab::Model);
+        let effective_nl = if is_create_mode
+            && let Some(saved) = &state.saved_default_spec
+            && let AnalysisKind::NonlinearRegression(saved_nl) = &saved.kind
+        {
+            let mut applied = saved.clone();
+            applied.id = spec.id.clone();
+            applied.source_sheet_id = spec.source_sheet_id.clone();
+            applied.selected_data_sets.clone_from(&spec.selected_data_sets);
+            applied.custom_title.clone_from(&spec.custom_title);
+            if applied != *spec {
+                intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(applied) });
+            }
+            state.method_saved_as_default = true;
+            saved_nl
+        } else {
+            state.method_saved_as_default = state.saved_default_spec.as_ref().is_some_and(|saved| {
+                saved.kind == spec.kind && saved.confidence_level == spec.confidence_level && saved.p_value_format == spec.p_value_format
+            });
+            nl
+        };
+        state.custom_dsl_enabled = effective_nl.custom_dsl.is_some();
+        state.custom_equation_draft =
+            effective_nl.custom_dsl.clone().unwrap_or_else(|| String::from("Y = Bottom + (Top - Bottom) / (1 + 10^((LogEC50 - X) * HillSlope))"));
+        state.r2_threshold_draft = effective_nl.flag_r_squared_below.map_or_else(String::new, |v| format!("{v}"));
+        let (xmin_str, xmax_str) = match effective_nl.x_range_filter {
+            Some((lo, hi)) => (lo.map_or_else(String::new, format_fit_number), hi.map_or_else(String::new, format_fit_number)),
+            None => (String::new(), String::new()),
+        };
+        state.x_min_draft = xmin_str;
+        state.x_max_draft = xmax_str;
+        state.initial_override_drafts.clear();
+        state.lower_bound_drafts.clear();
+        state.upper_bound_drafts.clear();
+        state.constant_drafts.clear();
+        for rule in &effective_nl.parameter_rules {
+            if let ParameterScope::Constant(val) = rule.scope {
+                state.constant_drafts.insert(rule.name.clone(), format_fit_number(val));
+            }
+            if let Some(init) = rule.initial_override {
+                state.initial_override_drafts.insert(rule.name.clone(), format_fit_number(init));
+            }
+            if let Some(lo) = rule.lower_bound {
+                state.lower_bound_drafts.insert(rule.name.clone(), format_fit_number(lo));
+            }
+            if let Some(hi) = rule.upper_bound {
+                state.upper_bound_drafts.insert(rule.name.clone(), format_fit_number(hi));
+            }
+        }
+    } else {
+        state.method_saved_as_default = state.saved_default_spec.as_ref().is_some_and(|saved| {
+            saved.kind == spec.kind && saved.confidence_level == spec.confidence_level && saved.p_value_format == spec.p_value_format
+        });
+    }
+}
+
+pub(super) fn resolve_parameter_names(nl: &NonlinearFitSpec) -> Vec<String> {
+    if let Some(dsl) = &nl.custom_dsl
+        && let Ok(compiled) = CompiledDslModel::compile("custom", dsl)
+    {
+        return compiled.param_names().to_vec();
+    }
+    if let Some(model) = curvebook_fit::get_builtin_model(&nl.equation_id) {
+        return model.param_names().to_vec();
+    }
+    nl.parameter_rules.iter().map(|r| r.name.clone()).collect()
+}
+
+fn check_draft_numeric_alerts(
+    nl: &NonlinearFitSpec,
+    params: &[String],
+    state: &FitModalEguiState,
+    preset: &LocalePreset,
+    alerts: &mut Vec<String>,
+    blocking: &mut Option<String>,
+) {
+    if !state.r2_threshold_draft.trim().is_empty() {
+        match parse_fit_number(&state.r2_threshold_draft, preset) {
+            Some(v) if (0.0..=1.0).contains(&v) => {}
+            _ => alerts.push(format!("Output alert: R² flag threshold (`{}`) must lie in [0, 1].", state.r2_threshold_draft.trim())),
+        }
+    }
+    let mut record_blocking = |msg: String| {
+        if blocking.is_none() {
+            *blocking = Some(msg.clone());
+        }
+        alerts.push(msg);
+    };
+    if nl.x_range_filter.is_some() {
+        if !state.x_min_draft.trim().is_empty() && parse_fit_number(&state.x_min_draft, preset).is_none() {
+            record_blocking(format!("Range alert: X min (`{}`) must be a finite number.", state.x_min_draft.trim()));
+        }
+        if !state.x_max_draft.trim().is_empty() && parse_fit_number(&state.x_max_draft, preset).is_none() {
+            record_blocking(format!("Range alert: X max (`{}`) must be a finite number.", state.x_max_draft.trim()));
+        }
+    }
+    if state.custom_dsl_enabled
+        && let Err(err) = CompiledDslModel::compile("custom", &state.custom_equation_draft)
+    {
+        record_blocking(format!("DSL equation alert: {err}"));
+    }
+    for p in params {
+        if nl.parameter_rules.iter().any(|r| r.name == *p && matches!(r.scope, ParameterScope::Constant(_)))
+            && let Some(raw) = state.constant_drafts.get(p)
+            && parse_fit_number(raw, preset).is_none()
+        {
+            record_blocking(format!("Constraint alert on `{p}`: constant value `{}` must be a finite number.", raw.trim()));
+        }
+        if let Some(raw) = state.initial_override_drafts.get(p)
+            && !raw.trim().is_empty()
+            && parse_fit_number(raw, preset).is_none()
+        {
+            record_blocking(format!("Initial value alert on `{p}`: `{}` is not a finite number.", raw.trim()));
+        }
+        if let Some(raw) = state.lower_bound_drafts.get(p)
+            && !raw.trim().is_empty()
+            && parse_fit_number(raw, preset).is_none()
+        {
+            record_blocking(format!("Constraint alert on `{p}`: lower bound `{}` is not a finite number.", raw.trim()));
+        }
+        if let Some(raw) = state.upper_bound_drafts.get(p)
+            && !raw.trim().is_empty()
+            && parse_fit_number(raw, preset).is_none()
+        {
+            record_blocking(format!("Constraint alert on `{p}`: upper bound `{}` is not a finite number.", raw.trim()));
+        }
+    }
+}
+
+pub(super) fn compute_fit_alerts(
+    nl: &NonlinearFitSpec,
+    params: &[String],
+    state: &FitModalEguiState,
+    preset: &LocalePreset,
+) -> (Vec<String>, Option<String>) {
+    let mut alerts = Vec::new();
+    let mut blocking: Option<String> = None;
+    check_draft_numeric_alerts(nl, params, state, preset, &mut alerts, &mut blocking);
+
+    if let Some((Some(xmin), Some(xmax))) = nl.x_range_filter
+        && xmin >= xmax
+    {
+        let msg = format!("Range alert: X min ({}) must be strictly less than X max ({}).", format_fit_number(xmin), format_fit_number(xmax));
+        if blocking.is_none() {
+            blocking = Some(msg.clone());
+        }
+        alerts.push(msg);
+    }
+    if let Some((Some(ymin), Some(ymax))) = nl.y_range_filter
+        && ymin >= ymax
+    {
+        alerts.push(format!("Range alert: Y min ({ymin}) must be strictly less than Y max ({ymax})."));
+    }
+    if let (Some(pmin), Some(pmax)) = (nl.plot_x_min, nl.plot_x_max)
+        && pmin >= pmax
+    {
+        alerts.push(format!("Plot domain alert: Plot X min ({pmin}) must be less than Plot X max ({pmax})."));
+    }
+    let mut fixed_count = 0usize;
+    for rule in &nl.parameter_rules {
+        if params.iter().any(|p| p == &rule.name)
+            && matches!(rule.scope, ParameterScope::Constant(_) | ParameterScope::HookedConstant(_) | ParameterScope::ColumnTitleConstant)
+        {
+            fixed_count += 1;
+        }
+        if let (Some(lo), Some(hi)) = (rule.lower_bound, rule.upper_bound)
+            && lo >= hi
+        {
+            let msg = format!(
+                "Constraint conflict on `{}`: lower bound ({}) >= upper bound ({}).",
+                rule.name,
+                format_fit_number(lo),
+                format_fit_number(hi)
+            );
+            if blocking.is_none() {
+                blocking = Some(msg.clone());
+            }
+            alerts.push(msg);
+        }
+        if let Some(init) = rule.initial_override {
+            if let Some(lo) = rule.lower_bound
+                && init < lo
+            {
+                alerts.push(format!(
+                    "Identifiability warning: `{}` initial ({}) < lower bound ({}).",
+                    rule.name,
+                    format_fit_number(init),
+                    format_fit_number(lo)
+                ));
+            }
+            if let Some(hi) = rule.upper_bound
+                && init > hi
+            {
+                alerts.push(format!(
+                    "Identifiability warning: `{}` initial ({}) > upper bound ({}).",
+                    rule.name,
+                    format_fit_number(init),
+                    format_fit_number(hi)
+                ));
+            }
+        }
+    }
+    if !params.is_empty() && fixed_count >= params.len() && !nl.plot_function_only {
+        alerts.push(String::from("Identifiability alert: all parameters are fixed; enable Plot Function Only or unfix >= 1 parameter."));
+    }
+    (alerts, blocking)
+}
+
+pub(super) fn clear_fit_parameter_drafts(state: &mut FitModalEguiState) {
+    state.initial_override_drafts.clear();
+    state.lower_bound_drafts.clear();
+    state.upper_bound_drafts.clear();
+    state.constant_drafts.clear();
+}
+
+pub(super) fn sync_summary_parameter_for_fit(fit: &mut NonlinearFitSpec) {
+    let params = resolve_parameter_names(fit);
+    if let Some(cur) = &fit.summary_parameter
+        && !params.iter().any(|p| p == cur)
+    {
+        fit.summary_parameter = if fit.create_summary_graph { params.first().cloned() } else { None };
+    } else if fit.create_summary_graph && fit.summary_parameter.is_none() {
+        fit.summary_parameter = params.first().cloned();
+    }
+}
+
+/// Collect active finite predictor `X` values from a sheet for `EXT-01` log-X scale checks.
+pub(crate) fn collect_sheet_active_x_values(
+    doc: &ProjectDocument,
+    sheet_id: &SheetId,
+    x_range_filter: Option<(Option<f64>, Option<f64>)>,
+    mv_x_columns: &[usize],
+) -> Vec<f64> {
+    let Some(ds) = doc.data_sheet(sheet_id).or_else(|| doc.result_sheet(sheet_id).and_then(|rs| rs.analyzable_data.as_ref())) else {
+        return Vec::new();
+    };
+    let in_range = |x: f64| -> bool {
+        if !x.is_finite() {
+            return false;
+        }
+        match x_range_filter {
+            Some((lo, hi)) => lo.is_none_or(|a| x >= a) && hi.is_none_or(|b| x <= b),
+            None => true,
+        }
+    };
+    let mut xs = Vec::new();
+    match &ds.archetype {
+        TableArchetype::Xy(xy) => {
+            for row in 0..xy.row_count() {
+                if let Some(x) = xy.x_summary_at(row).ok().flatten()
+                    && in_range(x)
+                {
+                    xs.push(x);
+                }
+            }
+        }
+        TableArchetype::MultipleVariables(mv) => {
+            let cols: Vec<usize> = if mv_x_columns.is_empty() {
+                mv.variables
+                    .iter()
+                    .enumerate()
+                    .find(|(_, v)| !matches!(v.role, curvebook_doc::VariableRole::Label | curvebook_doc::VariableRole::Categorical))
+                    .map(|(i, _)| vec![i])
+                    .unwrap_or_default()
+            } else {
+                mv_x_columns.to_vec()
+            };
+            for col in cols {
+                if let Some(var) = mv.variables.get(col) {
+                    for cell in &var.cells {
+                        if let Some(x) = cell.active_number()
+                            && in_range(x)
+                        {
+                            xs.push(x);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    xs
+}
+
+pub(super) fn update_param_rule<F: FnOnce(&mut ParameterRule)>(
+    spec: &curvebook_doc::AnalysisSpec,
+    param_name: &str,
+    mutate: F,
+    intents: &mut PendingUiIntents,
+) {
+    edit_fit_draft(spec, intents, |fit| {
+        if let Some(existing) = fit.parameter_rules.iter_mut().find(|r| r.name == param_name) {
+            mutate(existing);
+        } else {
+            let mut created = ParameterRule {
+                name: param_name.to_owned(),
+                scope: ParameterScope::Local,
+                initial_override: None,
+                lower_bound: None,
+                upper_bound: None,
+            };
+            mutate(&mut created);
+            fit.parameter_rules.push(created);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{compute_fit_alerts, format_fit_number, parse_fit_number, seed_x_domain_bounds};
+    use crate::egui_shell::fit_modal::FitModalEguiState;
+    use crate::i18n::LocalePreset;
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, DataSheet, NonlinearFitSpec, ParameterRule, ParameterScope, ProjectDocument, SheetId, SubcolumnMode,
+        TableArchetype, XyTable,
+    };
+
+    #[test]
+    fn format_fit_number_preserves_scientific_values() {
+        assert_eq!(format_fit_number(0.0), "0");
+        assert_eq!(format_fit_number(-0.0), "0");
+        assert_eq!(format_fit_number(1e-7), "1e-7");
+        assert_eq!(format_fit_number(2.5e-8), "2.5e-8");
+        assert_eq!(format_fit_number(-9.0), "-9");
+        assert_eq!(format_fit_number(-4.5), "-4.5");
+        assert_eq!(format_fit_number(100.0), "100");
+    }
+
+    #[test]
+    fn parse_fit_number_supports_scientific_and_comma_decimal_locales() {
+        let us = LocalePreset::for_locale("en");
+        let de = LocalePreset::for_locale("de");
+        assert!((parse_fit_number("1e-7", &us).unwrap() - 1e-7).abs() < 1e-18);
+        assert!((parse_fit_number("-9.5", &us).unwrap() - (-9.5)).abs() < 1e-12);
+        assert!((parse_fit_number("-4,25", &de).unwrap() - (-4.25)).abs() < 1e-12);
+        assert!(parse_fit_number("not-a-number", &us).is_none());
+        assert!(parse_fit_number("", &us).is_none());
+    }
+
+    #[test]
+    fn seed_x_domain_bounds_uses_actual_xy_data_range_and_falls_back_when_empty() {
+        let mut doc = ProjectDocument::new("Fit Range Seed").unwrap();
+        let xy_id = SheetId::try_new("xy-dose").unwrap();
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 6).unwrap();
+        for (r, x) in [-9.0, -8.0, -7.0, -6.0, -5.0, -4.0].into_iter().enumerate() {
+            xy.x_cells[r][0] = Cell::number(x);
+            *xy.data_sets[0].cell_mut(r, 0).unwrap() = Cell::number(10.0 + r as f64 * 15.0);
+        }
+        doc.data_sheets.push(DataSheet::new(xy_id.clone(), "Dose", TableArchetype::Xy(xy)).unwrap());
+
+        let nl = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+        let spec = AnalysisSpec::new("fit-1", xy_id, AnalysisKind::NonlinearRegression(nl.clone())).unwrap();
+        assert_eq!(seed_x_domain_bounds(&doc, &spec, &nl), (-9.0, -4.0));
+
+        let empty_id = SheetId::try_new("xy-empty").unwrap();
+        let empty_xy = XyTable::new(SubcolumnMode::Single, 1, 3).unwrap();
+        doc.data_sheets.push(DataSheet::new(empty_id.clone(), "Empty", TableArchetype::Xy(empty_xy)).unwrap());
+        let empty_spec = AnalysisSpec::new("fit-empty", empty_id, AnalysisKind::NonlinearRegression(nl.clone())).unwrap();
+        assert_eq!(seed_x_domain_bounds(&doc, &empty_spec, &nl), (0.0, 100.0));
+    }
+
+    #[test]
+    fn compute_fit_alerts_blocks_inverted_x_domain_and_inverted_bounds() {
+        let us = LocalePreset::for_locale("en");
+        let mut nl = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+        nl.x_range_filter = Some((Some(-4.0), Some(-9.0)));
+        let state = FitModalEguiState { x_min_draft: String::from("-4"), x_max_draft: String::from("-9"), ..Default::default() };
+        let (alerts, blocking) = compute_fit_alerts(&nl, &[String::from("Bottom")], &state, &us);
+        assert!(!alerts.is_empty());
+        assert!(blocking.is_some());
+
+        nl.x_range_filter = Some((Some(-9.0), Some(-4.0)));
+        nl.parameter_rules.push(ParameterRule {
+            name: String::from("Bottom"),
+            scope: ParameterScope::Local,
+            initial_override: Some(1e-7),
+            lower_bound: Some(10.0),
+            upper_bound: Some(5.0),
+        });
+        let valid_x_state = FitModalEguiState { x_min_draft: String::from("-9"), x_max_draft: String::from("-4"), ..Default::default() };
+        let (alerts2, blocking2) = compute_fit_alerts(&nl, &[String::from("Bottom")], &valid_x_state, &us);
+        assert!(alerts2.iter().any(|a| a.contains("Constraint conflict")));
+        assert!(blocking2.is_some());
+    }
+}

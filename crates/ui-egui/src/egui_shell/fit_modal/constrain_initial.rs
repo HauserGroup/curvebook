@@ -1,0 +1,305 @@
+//! `[Constrain]` and `[Initial Values]` tabs for the `Nonlinear Curve Fitting` modal.
+
+use curvebook_doc::{HookSource, ParameterRule, ParameterScope, SheetId};
+use curvebook_fit::resolve_model_from_spec;
+use egui::{Context, Id, Stroke, TextEdit, Ui, Vec2};
+
+use crate::dialogs_canvas::ConstantHookPickerState;
+use crate::inspect::ZLayer;
+use crate::modal_predicates::ControlEnablement;
+
+use super::super::form_ctx::{FormCtx, StepperRowSpec};
+use super::super::ui_kit::{LinkButtonSpec, TooltipMode, TooltipSpec, link_button};
+use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+use super::helpers::{extract_fit_data_points, format_fit_number, parse_fit_number, update_param_rule};
+use super::{FitModalEguiState, FitTabCtx};
+
+pub(super) fn render_fit_constrain_tab(
+    ctx: &Context,
+    ui: &mut Ui,
+    tab_ctx: &FitTabCtx<'_>,
+    state: &mut FitModalEguiState,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let FitTabCtx { result_sheet_id, doc, spec, nl, param_names, locale_preset } = *tab_ctx;
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    form.section_title("Parameter Constraints, Sharing & Constant Hooks");
+    let hook_target_key = Id::unique("fit_modal.inline_hook_param");
+    let mut hook_target: Option<String> = ctx.data(|d| d.get_temp(hook_target_key)).flatten();
+    let en = ControlEnablement::enabled();
+
+    for p in param_names {
+        let existing_idx = nl.parameter_rules.iter().position(|r| r.name == *p);
+        let rule = existing_idx.map_or_else(
+            || ParameterRule { name: p.clone(), scope: ParameterScope::Local, initial_override: None, lower_bound: None, upper_bound: None },
+            |i| nl.parameter_rules[i].clone(),
+        );
+        form.ui.group(|ui| {
+            let mut grp = FormCtx::modal(ui, tokens, form.meta);
+            grp.horizontal_wrapped(|row| {
+                row.ui.label(egui::RichText::new(p).strong().color(tokens.text_strong));
+                for (slug, lbl, scope_eq) in [
+                    ("local", "No constraint", matches!(rule.scope, ParameterScope::Local)),
+                    ("shared", "Shared global", matches!(rule.scope, ParameterScope::SharedGlobal)),
+                    ("fixed", "Constant", matches!(rule.scope, ParameterScope::Constant(_))),
+                    ("col_title", "Col Title", matches!(rule.scope, ParameterScope::ColumnTitleConstant)),
+                ] {
+                    if row.modal_seg_btn(&format!("fit.con.rule.{p}.{slug}"), lbl, scope_eq, &en) {
+                        let new_scope = match slug {
+                            "shared" => ParameterScope::SharedGlobal,
+                            "fixed" => {
+                                let cur = match rule.scope {
+                                    ParameterScope::Constant(v) => v,
+                                    _ => 1.0,
+                                };
+                                state.constant_drafts.insert(p.clone(), format_fit_number(cur));
+                                ParameterScope::Constant(cur)
+                            }
+                            "col_title" => ParameterScope::ColumnTitleConstant,
+                            _ => ParameterScope::Local,
+                        };
+                        update_param_rule(spec, p, |r| r.scope = new_scope, intents);
+                    }
+                }
+                if row.modal_seg_btn(
+                    &format!("fit.con.hook.{p}"),
+                    "🔗 Hook",
+                    matches!(rule.scope, ParameterScope::HookedConstant(_)) || hook_target.as_deref() == Some(p.as_str()),
+                    &en,
+                ) {
+                    hook_target = if hook_target.as_deref() == Some(p.as_str()) { None } else { Some(p.clone()) };
+                    ctx.data_mut(|d| d.insert_temp(hook_target_key, hook_target.clone()));
+                }
+            });
+
+            if let ParameterScope::Constant(val) = rule.scope {
+                let mut text = state.constant_drafts.get(p).cloned().unwrap_or_else(|| format_fit_number(val));
+                grp.horizontal(|row| {
+                    row.ui.label("Constant value:");
+                    let ed = row.ui.add_sized(Vec2::new(90.0, 20.0), TextEdit::singleline(&mut text).id(Id::unique(("fit_con_const", p.as_str()))));
+                    row.record_response(
+                        &ed,
+                        &format!("fit.con.const.{p}"),
+                        "textbox",
+                        &format!("{p} Constant Value"),
+                        None,
+                        Some(serde_json::json!(text)),
+                        true,
+                        None,
+                    );
+                    if ed.changed() {
+                        state.constant_drafts.insert(p.clone(), text.clone());
+                        if let Some(parsed) = parse_fit_number(&text, locale_preset) {
+                            update_param_rule(spec, p, |r| r.scope = ParameterScope::Constant(parsed), intents);
+                        }
+                    } else if !state.constant_drafts.contains_key(p) {
+                        state.constant_drafts.insert(p.clone(), text);
+                    }
+                });
+            } else if let ParameterScope::HookedConstant(ref src) = rule.scope {
+                let link_lbl = format!("Linked hook: {}", format_hook_source_short(src));
+                let tip_summary = format!("Open constant hook browser for `{p}`");
+                let link_wid = format!("fit.con.linked_hook.{p}");
+                let link_resp = link_button(
+                    grp.ui,
+                    tokens,
+                    grp.meta,
+                    LinkButtonSpec {
+                        font_size: tokens.metrics.font_ui_small_pt,
+                        value: Some(serde_json::json!({ "parameter": p.as_str() })),
+                        tooltip: Some(TooltipSpec::new("Change Linked Constant").with_summary(&tip_summary)),
+                        tooltip_mode: TooltipMode::ModalAlwaysOpen,
+                        pad_x: 2.0,
+                        ..LinkButtonSpec::new(&link_wid, &link_lbl, ZLayer::ModalDialog)
+                    },
+                );
+                if link_resp.clicked() {
+                    hook_target = Some(p.clone());
+                    ctx.data_mut(|d| d.insert_temp(hook_target_key, hook_target.clone()));
+                }
+            }
+
+            render_param_bound_inputs(&mut grp, tab_ctx, p, &rule, state, intents);
+        });
+    }
+
+    if let Some(target_param) = hook_target {
+        form.ui.add_space(6.0);
+        egui::Frame::NONE
+            .fill(tokens.panel_bg)
+            .stroke(Stroke::new(1.2, tokens.accent))
+            .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
+            .inner_margin(Vec2::new(8.0, 6.0))
+            .show(form.ui, |ui| {
+                let mut picker = ConstantHookPickerState::default();
+                picker.open_for_document(result_sheet_id.clone(), Some(target_param.clone()), doc);
+                let mut hook_form = FormCtx::modal(ui, tokens, form.meta);
+                hook_form.section_title(&format!("Link Constant to `{target_param}`"));
+                egui::ScrollArea::vertical().id_salt("fit.con.hook_opt.scroll").max_height(180.0).auto_shrink([false, true]).show(
+                    hook_form.ui,
+                    |ui| {
+                        let mut scroll_form = FormCtx::modal(ui, tokens, hook_form.meta);
+                        for opt in &picker.options {
+                            if scroll_form.modal_seg_btn(
+                                &format!("fit.con.hook_opt.{}.{}", target_param, opt.label),
+                                &format!("{} ({})", opt.label, opt.preview_value),
+                                false,
+                                &en,
+                            ) {
+                                let source = opt.source.clone();
+                                update_param_rule(spec, &target_param, move |r| r.scope = ParameterScope::HookedConstant(source), intents);
+                                ctx.data_mut(|d| d.insert_temp::<Option<String>>(hook_target_key, None));
+                            }
+                        }
+                    },
+                );
+            });
+    }
+}
+
+fn render_param_bound_inputs(
+    form: &mut FormCtx<'_>,
+    tab_ctx: &FitTabCtx<'_>,
+    param: &str,
+    rule: &ParameterRule,
+    state: &mut FitModalEguiState,
+    intents: &mut PendingUiIntents,
+) {
+    let FitTabCtx { spec, locale_preset, .. } = *tab_ctx;
+    let mut lo_text =
+        state.lower_bound_drafts.entry(param.to_owned()).or_insert_with(|| rule.lower_bound.map(format_fit_number).unwrap_or_default()).clone();
+    let mut hi_text =
+        state.upper_bound_drafts.entry(param.to_owned()).or_insert_with(|| rule.upper_bound.map(format_fit_number).unwrap_or_default()).clone();
+
+    form.horizontal_wrapped(|row| {
+        row.ui.label("Lower bound:");
+        let lo_resp =
+            row.ui.add_sized(Vec2::new(96.0, 20.0), TextEdit::singleline(&mut lo_text).id(Id::unique(("fit_con_lower", param))).hint_text("None"));
+        row.record_response(
+            &lo_resp,
+            &format!("fit.con.lower.{param}"),
+            "textbox",
+            &format!("{param} Lower Bound"),
+            None,
+            Some(serde_json::json!(lo_text)),
+            true,
+            None,
+        );
+        if lo_resp.changed() {
+            if lo_text.trim().is_empty() {
+                update_param_rule(spec, param, |r| r.lower_bound = None, intents);
+            } else if let Some(val) = parse_fit_number(&lo_text, locale_preset) {
+                update_param_rule(spec, param, |r| r.lower_bound = Some(val), intents);
+            }
+        }
+
+        row.ui.label("Upper bound:");
+        let hi_resp =
+            row.ui.add_sized(Vec2::new(96.0, 20.0), TextEdit::singleline(&mut hi_text).id(Id::unique(("fit_con_upper", param))).hint_text("None"));
+        row.record_response(
+            &hi_resp,
+            &format!("fit.con.upper.{param}"),
+            "textbox",
+            &format!("{param} Upper Bound"),
+            None,
+            Some(serde_json::json!(hi_text)),
+            true,
+            None,
+        );
+        if hi_resp.changed() {
+            if hi_text.trim().is_empty() {
+                update_param_rule(spec, param, |r| r.upper_bound = None, intents);
+            } else if let Some(val) = parse_fit_number(&hi_text, locale_preset) {
+                update_param_rule(spec, param, |r| r.upper_bound = Some(val), intents);
+            }
+        }
+    });
+
+    state.lower_bound_drafts.insert(param.to_owned(), lo_text);
+    state.upper_bound_drafts.insert(param.to_owned(), hi_text);
+}
+
+pub(super) fn render_fit_initial_tab(
+    ui: &mut Ui,
+    tab_ctx: &FitTabCtx<'_>,
+    state: &mut FitModalEguiState,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let FitTabCtx { doc, spec, nl, param_names, locale_preset, .. } = *tab_ctx;
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    form.section_title("Initial Parameter Guesses");
+    let data_points = extract_fit_data_points(doc, spec, nl);
+    let has_data = !data_points.is_empty();
+    let heuristic_vals = resolve_model_from_spec(nl).ok().map(|m| m.initial_guess(&data_points)).unwrap_or_default();
+    let en = ControlEnablement::enabled();
+
+    for (idx, p) in param_names.iter().enumerate() {
+        let rule = nl.parameter_rules.iter().find(|r| r.name == *p);
+        let override_val = rule.and_then(|r| r.initial_override);
+        let auto_guess = heuristic_vals.get(idx).copied().unwrap_or(1.0);
+        let is_auto = override_val.is_none();
+        let auto_str = format_fit_number(auto_guess);
+        let auto_btn_lbl = if has_data { format!("Auto ({auto_str})") } else { format!("Model default ({auto_str})") };
+        let mut init_text =
+            state.initial_override_drafts.entry(p.clone()).or_insert_with(|| override_val.map(format_fit_number).unwrap_or_default()).clone();
+
+        form.horizontal_wrapped(|row| {
+            row.ui.label(egui::RichText::new(p).strong());
+            if row.modal_seg_btn(&format!("fit.init.auto.{p}"), &auto_btn_lbl, is_auto, &en) {
+                init_text.clear();
+                update_param_rule(spec, p, |r| r.initial_override = None, intents);
+            }
+
+            let input_resp = row.ui.add_sized(
+                Vec2::new(108.0, 22.0),
+                TextEdit::singleline(&mut init_text).id(Id::unique(("fit_init_input", p.as_str()))).hint_text(&auto_str),
+            );
+            row.record_response(
+                &input_resp,
+                &format!("fit.init.input.{p}"),
+                "textbox",
+                &format!("{p} Initial Value"),
+                None,
+                Some(serde_json::json!(init_text)),
+                true,
+                None,
+            );
+            if input_resp.changed() {
+                if init_text.trim().is_empty() {
+                    update_param_rule(spec, p, |r| r.initial_override = None, intents);
+                } else if let Some(val) = parse_fit_number(&init_text, locale_preset) {
+                    update_param_rule(spec, p, |r| r.initial_override = Some(val), intents);
+                }
+            }
+
+            let cur = override_val.unwrap_or(auto_guess);
+            let cur_text = format_fit_number(cur);
+            let step = row.stepper_row(StepperRowSpec::new(&format!("fit.init.val.{p}"), "Step", &cur_text));
+            if step != 0 {
+                let next_v = cur + f64::from(step) * 0.5;
+                init_text = format_fit_number(next_v);
+                update_param_rule(spec, p, |r| r.initial_override = Some(next_v), intents);
+            }
+        });
+        state.initial_override_drafts.insert(p.clone(), init_text);
+    }
+}
+
+fn format_hook_source_short(src: &HookSource) -> String {
+    match src {
+        HookSource::InfoConstant { info_sheet_id, constant_name } => {
+            let sid = info_sheet_id.as_ref().map_or("active", SheetId::as_str);
+            format!("Info({sid}:{constant_name})")
+        }
+        HookSource::ResultScalar { result_sheet_id, parameter_key, .. } => {
+            format!("Result({}:{parameter_key})", result_sheet_id.as_str())
+        }
+        HookSource::ColumnTitleValue { data_sheet_id, data_set_index } => {
+            format!("Title({}:col {data_set_index})", data_sheet_id.as_str())
+        }
+    }
+}

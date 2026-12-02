@@ -16,13 +16,19 @@ use crate::inspect::ZLayer;
 use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button, evaluate_dialog_widget};
 use crate::power_wizard::{PowerEffectInputMode, PowerWizardStage, PowerWizardState};
 
-use super::stat_anova_modal::{
-    ClippedTextSpec, StepperSpec, record_widget, render_clipped_text, render_modal_checkbox, render_modal_radio, render_modal_seg_btn,
-    render_section_title, render_stepper_row,
-};
+use super::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpec};
+use super::stat_anova_modal::{ClippedTextSpec, render_clipped_text};
 use super::stats_modals::{Wave4ModalShell, render_modal_action_button, show_wave4_modal};
 use super::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+
+/// Clone `pw`, mutate it, recalculate, and enqueue [`UiIntent::UpdatePowerWizardState`].
+fn edit_power_state(pw: &PowerWizardState, intents: &mut PendingUiIntents, mutate: impl FnOnce(&mut PowerWizardState)) {
+    let mut next = pw.clone();
+    mutate(&mut next);
+    let _ = next.recalculate();
+    intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
+}
 
 /// Three tabs rendered inside the `65%` Stage 4 results pane of `Power & Sample Size Studio`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -105,10 +111,7 @@ pub fn render_power_studio_modal(
             state.last_edit_result_sheet_id = Some(result_sheet_id.clone());
             let pw_cur = &app.canvas_dialogs.power_wizard;
             if pw_cur.family == PowerTestFamily::TwoProportions && pw_cur.survival_log_rank {
-                let mut fixed = pw_cur.clone();
-                fixed.survival_log_rank = false;
-                let _ = fixed.recalculate();
-                intents.push(UiIntent::UpdatePowerWizardState(Box::new(fixed)));
+                edit_power_state(pw_cur, intents, |fixed| fixed.survival_log_rank = false);
             }
         }
     } else {
@@ -355,25 +358,22 @@ pub fn sync_anova_group_means(pw: &mut PowerWizardState) {
 }
 
 fn render_power_stage_stepper(ui: &mut Ui, pw: &PowerWizardState, tokens: &Tokens, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
+    let mut form = FormCtx::modal(ui, tokens, meta);
     let can_advance = pw.can_advance().is_ok();
     let stage_keys = ["pw.stage.1", "pw.stage.2", "pw.stage.3", "pw.stage.4"];
-    ui.horizontal_wrapped(|ui| {
-        for (idx, &stage) in PowerWizardStage::ALL.iter().enumerate() {
-            let selected = pw.stage == stage;
-            let en = if stage.index() <= pw.stage.index() || can_advance {
-                ControlEnablement::enabled()
-            } else {
-                ControlEnablement::disabled(pw.can_advance().err().unwrap_or_else(|| String::from("Complete current stage parameters first.")))
-            };
-            let lbl = tr(tokens.locale, stage_keys[idx]);
-            if render_modal_seg_btn(ui, tokens, meta, &format!("power.stage.{}", idx + 1), lbl, selected, &en) {
-                let mut next = pw.clone();
-                if next.step_to_stage(stage).is_ok() {
-                    intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
-                }
-            }
+    if let Some(stage) = form.segmented_row(PowerWizardStage::ALL.iter().enumerate().map(|(idx, &stage)| {
+        let en = if stage.index() <= pw.stage.index() || can_advance {
+            ControlEnablement::enabled()
+        } else {
+            ControlEnablement::disabled(pw.can_advance().err().unwrap_or_else(|| String::from("Complete current stage parameters first.")))
+        };
+        SegmentItem::new(format!("power.stage.{}", idx + 1), tr(tokens.locale, stage_keys[idx]), stage, pw.stage == stage).with_enablement(en)
+    })) {
+        let mut next = pw.clone();
+        if next.step_to_stage(stage).is_ok() {
+            intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
         }
-    });
+    }
 }
 
 fn render_stage1_design(
@@ -385,7 +385,9 @@ fn render_stage1_design(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    render_section_title(ui, tokens, tr(tokens.locale, "pw.section.families"));
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    let en = ControlEnablement::enabled();
+    form.section_title(tr(tokens.locale, "pw.section.families"));
 
     for (key, lbl, fam, is_surv) in [
         ("two_sample_t", "Unpaired Two-Group t-test", PowerTestFamily::TwoSampleUnpairedT, false),
@@ -403,7 +405,7 @@ fn render_stage1_design(
         } else {
             !pw.survival_log_rank && pw.family == fam
         };
-        if render_modal_radio(ui, tokens, meta, &format!("power.family.{key}"), lbl, active, &ControlEnablement::enabled()) {
+        if form.modal_radio(&format!("power.family.{key}"), lbl, active, &en) {
             let mut next = pw.clone();
             next.survival_log_rank = is_surv;
             next.set_family(fam);
@@ -415,75 +417,43 @@ fn render_stage1_design(
         }
     }
 
-    ui.add_space(6.0);
-    render_section_title(ui, tokens, tr(tokens.locale, "pw.section.solve_target"));
-    ui.horizontal_wrapped(|ui| {
-        for (key, lbl, target) in [
-            ("sample_size", "Sample Size (N)", PowerSolveTarget::SampleSize),
-            ("power", "Power (1 - β)", PowerSolveTarget::Power),
-            ("effect", "Detectable Effect", PowerSolveTarget::DetectableEffect),
-        ] {
-            if render_modal_seg_btn(ui, tokens, meta, &format!("power.solve.{key}"), lbl, pw.solve_target == target, &ControlEnablement::enabled()) {
-                let mut next = pw.clone();
-                next.solve_target = target;
-                let _ = next.recalculate();
-                intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
-            }
-        }
-    });
+    form.ui.add_space(6.0);
+    form.section_title(tr(tokens.locale, "pw.section.solve_target"));
+    if let Some(target) = form.segmented_row([
+        SegmentItem::new("power.solve.sample_size", "Sample Size (N)", PowerSolveTarget::SampleSize, pw.solve_target == PowerSolveTarget::SampleSize),
+        SegmentItem::new("power.solve.power", "Power (1 - β)", PowerSolveTarget::Power, pw.solve_target == PowerSolveTarget::Power),
+        SegmentItem::new(
+            "power.solve.effect",
+            "Detectable Effect",
+            PowerSolveTarget::DetectableEffect,
+            pw.solve_target == PowerSolveTarget::DetectableEffect,
+        ),
+    ]) {
+        edit_power_state(pw, intents, |next| next.solve_target = target);
+    }
 
     if pw.family == PowerTestFamily::OneWayAnova {
-        ui.add_space(4.0);
-        let step = render_stepper_row(
-            ui,
-            tokens,
-            meta,
-            StepperSpec {
-                id_prefix: "power.design.anova_groups",
-                label: "Number of Groups (k)",
-                value_text: &pw.anova_groups.to_string(),
-                enablement: &ControlEnablement::enabled(),
-            },
-        );
+        form.ui.add_space(4.0);
+        let step = form.stepper_row(StepperRowSpec::new("power.design.anova_groups", "Number of Groups (k)", &pw.anova_groups.to_string()));
         if step != 0 {
-            let mut next = pw.clone();
-            next.anova_groups = (next.anova_groups as isize + step as isize).clamp_or_lo(2, 24) as usize;
-            sync_anova_group_means(&mut next);
-            let _ = next.recalculate();
-            intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
+            edit_power_state(pw, intents, |next| {
+                next.anova_groups = (next.anova_groups as isize + step as isize).clamp_or_lo(2, 24) as usize;
+                sync_anova_group_means(next);
+            });
         }
     } else if pw.family == PowerTestFamily::ChiSquare {
-        ui.add_space(4.0);
-        let step = render_stepper_row(
-            ui,
-            tokens,
-            meta,
-            StepperSpec {
-                id_prefix: "power.design.chi2_df",
-                label: "Chi-Square Degrees of Freedom (df)",
-                value_text: &format!("{:.0}", pw.chi_square_df),
-                enablement: &ControlEnablement::enabled(),
-            },
-        );
+        form.ui.add_space(4.0);
+        let step =
+            form.stepper_row(StepperRowSpec::new("power.design.chi2_df", "Chi-Square Degrees of Freedom (df)", &format!("{:.0}", pw.chi_square_df)));
         if step != 0 {
-            let mut next = pw.clone();
-            next.chi_square_df = (next.chi_square_df + f64::from(step)).clamp_or_lo(1.0, 40.0);
-            let _ = next.recalculate();
-            intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
+            edit_power_state(pw, intents, |next| {
+                next.chi_square_df = (next.chi_square_df + f64::from(step)).clamp_or_lo(1.0, 40.0);
+            });
         }
     }
 
-    ui.add_space(8.0);
-    if render_modal_action_button(
-        ui,
-        tokens,
-        meta,
-        "power.compute_defaults",
-        "Compute Immediately with Defaults →",
-        true,
-        false,
-        &ControlEnablement::enabled(),
-    ) {
+    form.ui.add_space(8.0);
+    if render_modal_action_button(form.ui, tokens, form.meta, "power.compute_defaults", "Compute Immediately with Defaults →", true, false, &en) {
         let mut next = pw.clone();
         if next.recalculate().is_ok() {
             next.stage = PowerWizardStage::Results;
@@ -501,116 +471,80 @@ struct PilotStepperCfg<'a> {
 }
 
 fn render_pilot_stepper(
-    ui: &mut Ui,
+    form: &mut FormCtx<'_>,
     pw: &PowerWizardState,
     cfg: PilotStepperCfg<'_>,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
     mutate: impl FnOnce(&mut PowerWizardState, i32),
 ) {
-    let delta = render_stepper_row(
-        ui,
-        tokens,
-        meta,
-        StepperSpec { id_prefix: cfg.id_prefix, label: cfg.label, value_text: cfg.value_text, enablement: &ControlEnablement::enabled() },
-    );
+    let delta = form.stepper_row(StepperRowSpec::new(cfg.id_prefix, cfg.label, cfg.value_text));
     if delta != 0 {
-        let mut next = pw.clone();
-        mutate(&mut next, i32::from(delta));
-        if cfg.derive_eff
-            && let Some(d) = next.derived_standardized_effect()
-        {
-            next.standardized_effect = d;
-        }
-        let _ = next.recalculate();
-        intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
+        edit_power_state(pw, intents, |next| {
+            mutate(next, i32::from(delta));
+            if cfg.derive_eff
+                && let Some(d) = next.derived_standardized_effect()
+            {
+                next.standardized_effect = d;
+            }
+        });
     }
 }
 
-fn render_stage2_log_rank_inputs(ui: &mut Ui, pw: &PowerWizardState, tokens: &Tokens, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
-    let s_hr = render_stepper_row(
-        ui,
-        tokens,
-        meta,
-        StepperSpec {
-            id_prefix: "power.pilot.hr",
-            label: tr(tokens.locale, "pw.pilot.hr"),
-            value_text: &format!("{:.2}", pw.survival_hazard_ratio),
-            enablement: &ControlEnablement::enabled(),
-        },
-    );
+fn render_stage2_log_rank_inputs(form: &mut FormCtx<'_>, pw: &PowerWizardState, intents: &mut PendingUiIntents) {
+    let s_hr =
+        form.stepper_row(StepperRowSpec::new("power.pilot.hr", tr(form.tokens.locale, "pw.pilot.hr"), &format!("{:.2}", pw.survival_hazard_ratio)));
     if s_hr != 0 {
-        let mut next = pw.clone();
-        next.survival_hazard_ratio = (next.survival_hazard_ratio + f64::from(s_hr) * 0.05).clamp_or_lo(0.10, 5.0);
-        next.sync_survival_proportions();
-        let _ = next.recalculate();
-        intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
+        edit_power_state(pw, intents, |next| {
+            next.survival_hazard_ratio = (next.survival_hazard_ratio + f64::from(s_hr) * 0.05).clamp_or_lo(0.10, 5.0);
+            next.sync_survival_proportions();
+        });
     }
-    let s_ev = render_stepper_row(
-        ui,
-        tokens,
-        meta,
-        StepperSpec {
-            id_prefix: "power.pilot.evprob",
-            label: tr(tokens.locale, "pw.pilot.evprob"),
-            value_text: &format!("{:.2}", pw.survival_event_prob),
-            enablement: &ControlEnablement::enabled(),
-        },
-    );
+    let s_ev = form.stepper_row(StepperRowSpec::new(
+        "power.pilot.evprob",
+        tr(form.tokens.locale, "pw.pilot.evprob"),
+        &format!("{:.2}", pw.survival_event_prob),
+    ));
     if s_ev != 0 {
-        let mut next = pw.clone();
-        next.survival_event_prob = (next.survival_event_prob + f64::from(s_ev) * 0.05).clamp_or_lo(0.05, 0.95);
-        next.sync_survival_proportions();
-        let _ = next.recalculate();
-        intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
+        edit_power_state(pw, intents, |next| {
+            next.survival_event_prob = (next.survival_event_prob + f64::from(s_ev) * 0.05).clamp_or_lo(0.05, 0.95);
+            next.sync_survival_proportions();
+        });
     }
 }
 
-fn render_stage2_paired_t_inputs(ui: &mut Ui, pw: &PowerWizardState, tokens: &Tokens, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
-    ui.horizontal_wrapped(|ui| {
-        if render_modal_seg_btn(
-            ui,
-            tokens,
-            meta,
+fn render_stage2_paired_t_inputs(form: &mut FormCtx<'_>, pw: &PowerWizardState, intents: &mut PendingUiIntents) {
+    if let Some(mode) = form.segmented_row([
+        SegmentItem::new(
             "power.effect_mode.means_and_sd",
             "Means + SD + Correlation r",
+            PowerEffectInputMode::MeansAndSd,
             pw.effect_mode == PowerEffectInputMode::MeansAndSd,
-            &ControlEnablement::enabled(),
-        ) {
-            let mut next = pw.clone();
-            next.effect_mode = PowerEffectInputMode::MeansAndSd;
-            next.pilot_mean2 = next.pilot_mean1 + next.mean_diff;
-            let _ = next.recalculate();
-            intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
-        }
-        if render_modal_seg_btn(
-            ui,
-            tokens,
-            meta,
+        ),
+        SegmentItem::new(
             "power.effect_mode.paired_diff",
             "Direct Paired Diff (Δ, SD_d)",
+            PowerEffectInputMode::PairedDiffDirect,
             pw.effect_mode == PowerEffectInputMode::PairedDiffDirect,
-            &ControlEnablement::enabled(),
-        ) {
-            let mut next = pw.clone();
-            next.effect_mode = PowerEffectInputMode::PairedDiffDirect;
-            let _ = next.recalculate();
-            intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
-        }
-    });
+        ),
+    ]) {
+        edit_power_state(pw, intents, |next| {
+            next.effect_mode = mode;
+            if mode == PowerEffectInputMode::MeansAndSd {
+                next.pilot_mean2 = next.pilot_mean1 + next.mean_diff;
+            }
+        });
+    }
+    let locale = form.tokens.locale;
     let mean_diff_str = format!("{:.2}", pw.mean_diff);
     render_pilot_stepper(
-        ui,
+        form,
         pw,
         PilotStepperCfg {
             id_prefix: "power.pilot.mean_diff",
-            label: tr(tokens.locale, "pw.pilot.paired_diff"),
+            label: tr(locale, "pw.pilot.paired_diff"),
             value_text: &mean_diff_str,
             derive_eff: true,
         },
-        tokens,
-        meta,
         intents,
         |next, d| {
             next.mean_diff = (next.mean_diff + f64::from(d) * 0.5).max(0.05);
@@ -620,16 +554,14 @@ fn render_stage2_paired_t_inputs(ui: &mut Ui, pw: &PowerWizardState, tokens: &To
     if pw.effect_mode == PowerEffectInputMode::PairedDiffDirect {
         let paired_sd_str = format!("{:.2}", pw.paired_sd_diff);
         render_pilot_stepper(
-            ui,
+            form,
             pw,
             PilotStepperCfg {
                 id_prefix: "power.pilot.paired_sd",
-                label: tr(tokens.locale, "pw.pilot.paired_sdd"),
+                label: tr(locale, "pw.pilot.paired_sdd"),
                 value_text: &paired_sd_str,
                 derive_eff: true,
             },
-            tokens,
-            meta,
             intents,
             |next, d| {
                 next.paired_sd_diff = (next.paired_sd_diff + f64::from(d) * 0.5).max(0.05);
@@ -638,11 +570,9 @@ fn render_stage2_paired_t_inputs(ui: &mut Ui, pw: &PowerWizardState, tokens: &To
     } else {
         let sd_str = format!("{:.2}", pw.sd);
         render_pilot_stepper(
-            ui,
+            form,
             pw,
-            PilotStepperCfg { id_prefix: "power.pilot.sd", label: tr(tokens.locale, "pw.pilot.per_cond_sd"), value_text: &sd_str, derive_eff: true },
-            tokens,
-            meta,
+            PilotStepperCfg { id_prefix: "power.pilot.sd", label: tr(locale, "pw.pilot.per_cond_sd"), value_text: &sd_str, derive_eff: true },
             intents,
             |next, d| {
                 next.sd = (next.sd + f64::from(d) * 0.5).max(0.05);
@@ -650,16 +580,9 @@ fn render_stage2_paired_t_inputs(ui: &mut Ui, pw: &PowerWizardState, tokens: &To
         );
         let corr_str = format!("{:.2}", pw.within_pair_correlation);
         render_pilot_stepper(
-            ui,
+            form,
             pw,
-            PilotStepperCfg {
-                id_prefix: "power.pilot.corr",
-                label: tr(tokens.locale, "pw.pilot.within_corr"),
-                value_text: &corr_str,
-                derive_eff: true,
-            },
-            tokens,
-            meta,
+            PilotStepperCfg { id_prefix: "power.pilot.corr", label: tr(locale, "pw.pilot.within_corr"), value_text: &corr_str, derive_eff: true },
             intents,
             |next, d| {
                 next.within_pair_correlation = (next.within_pair_correlation + f64::from(d) * 0.05).clamp_or_lo(-0.90, 0.95);
@@ -668,7 +591,7 @@ fn render_stage2_paired_t_inputs(ui: &mut Ui, pw: &PowerWizardState, tokens: &To
     }
 }
 
-fn render_stage2_anova_inputs(ui: &mut Ui, pw: &PowerWizardState, tokens: &Tokens, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
+fn render_stage2_anova_inputs(form: &mut FormCtx<'_>, pw: &PowerWizardState, intents: &mut PendingUiIntents) {
     let k = pw.anova_groups.clamp_or_lo(2, 24);
     let mut cur_means = pw.group_means.clone();
     if cur_means.len() > k {
@@ -680,18 +603,16 @@ fn render_stage2_anova_inputs(ui: &mut Ui, pw: &PowerWizardState, tokens: &Token
             cur_means.push(base + idx * 0.4);
         }
     }
-    let render_group_rows = |ui: &mut Ui, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents| {
+    let render_group_rows = |sub: &mut FormCtx<'_>, intents: &mut PendingUiIntents| {
         for (g_idx, &g_val) in cur_means.iter().take(k).enumerate() {
             let snapshot = cur_means.clone();
             let pid = format!("power.pilot.group_{g_idx}");
             let lbl = format!("Group {} Mean", g_idx + 1);
             let val = format!("{g_val:.2}");
             render_pilot_stepper(
-                ui,
+                sub,
                 pw,
                 PilotStepperCfg { id_prefix: &pid, label: &lbl, value_text: &val, derive_eff: true },
-                tokens,
-                meta,
                 intents,
                 move |next, d| {
                     next.group_means = snapshot;
@@ -704,19 +625,24 @@ fn render_stage2_anova_inputs(ui: &mut Ui, pw: &PowerWizardState, tokens: &Token
         }
     };
     if k > 8 {
-        egui::ScrollArea::vertical().id_salt("power.anova.groups_scroll").max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
-            render_group_rows(ui, meta, intents);
+        let tokens = form.tokens;
+        egui::ScrollArea::vertical().id_salt("power.anova.groups_scroll").max_height(220.0).auto_shrink([false, true]).show(form.ui, |ui| {
+            let mut scroll_form = FormCtx::modal(ui, tokens, form.meta);
+            render_group_rows(&mut scroll_form, intents);
         });
     } else {
-        render_group_rows(ui, meta, intents);
+        render_group_rows(form, intents);
     }
     let sd_str = format!("{:.2}", pw.sd);
     render_pilot_stepper(
-        ui,
+        form,
         pw,
-        PilotStepperCfg { id_prefix: "power.pilot.sd", label: tr(tokens.locale, "pw.pilot.within_group_sd"), value_text: &sd_str, derive_eff: true },
-        tokens,
-        meta,
+        PilotStepperCfg {
+            id_prefix: "power.pilot.sd",
+            label: tr(form.tokens.locale, "pw.pilot.within_group_sd"),
+            value_text: &sd_str,
+            derive_eff: true,
+        },
         intents,
         |next, d| {
             next.sd = (next.sd + f64::from(d) * 0.5).max(0.05);
@@ -724,45 +650,30 @@ fn render_stage2_anova_inputs(ui: &mut Ui, pw: &PowerWizardState, tokens: &Token
     );
 }
 
-fn render_stage2_regression_inputs(ui: &mut Ui, pw: &PowerWizardState, tokens: &Tokens, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
-    ui.horizontal_wrapped(|ui| {
-        if render_modal_seg_btn(
-            ui,
-            tokens,
-            meta,
+fn render_stage2_regression_inputs(form: &mut FormCtx<'_>, pw: &PowerWizardState, intents: &mut PendingUiIntents) {
+    if let Some(mode) = form.segmented_row([
+        SegmentItem::new(
             "power.effect_mode.slope",
             "Slope (β₁, σ_x, σ_ε)",
+            PowerEffectInputMode::RegressionSlope,
             pw.effect_mode == PowerEffectInputMode::RegressionSlope,
-            &ControlEnablement::enabled(),
-        ) {
-            let mut next = pw.clone();
-            next.effect_mode = PowerEffectInputMode::RegressionSlope;
-            let _ = next.recalculate();
-            intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
-        }
-        if render_modal_seg_btn(
-            ui,
-            tokens,
-            meta,
+        ),
+        SegmentItem::new(
             "power.effect_mode.r_squared",
             "Target R²",
+            PowerEffectInputMode::RegressionRSquared,
             pw.effect_mode == PowerEffectInputMode::RegressionRSquared,
-            &ControlEnablement::enabled(),
-        ) {
-            let mut next = pw.clone();
-            next.effect_mode = PowerEffectInputMode::RegressionRSquared;
-            let _ = next.recalculate();
-            intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
-        }
-    });
+        ),
+    ]) {
+        edit_power_state(pw, intents, |next| next.effect_mode = mode);
+    }
+    let locale = form.tokens.locale;
     if pw.effect_mode == PowerEffectInputMode::RegressionRSquared {
         let r2_str = format!("{:.3}", pw.r_squared);
         render_pilot_stepper(
-            ui,
+            form,
             pw,
-            PilotStepperCfg { id_prefix: "power.pilot.r2", label: tr(tokens.locale, "pw.pilot.r2"), value_text: &r2_str, derive_eff: true },
-            tokens,
-            meta,
+            PilotStepperCfg { id_prefix: "power.pilot.r2", label: tr(locale, "pw.pilot.r2"), value_text: &r2_str, derive_eff: true },
             intents,
             |next, d| {
                 next.r_squared = (next.r_squared + f64::from(d) * 0.05).clamp_or_lo(0.01, 0.95);
@@ -772,11 +683,9 @@ fn render_stage2_regression_inputs(ui: &mut Ui, pw: &PowerWizardState, tokens: &
     }
     let b1_str = format!("{:.2}", pw.beta1);
     render_pilot_stepper(
-        ui,
+        form,
         pw,
-        PilotStepperCfg { id_prefix: "power.pilot.beta1", label: tr(tokens.locale, "pw.pilot.slope"), value_text: &b1_str, derive_eff: true },
-        tokens,
-        meta,
+        PilotStepperCfg { id_prefix: "power.pilot.beta1", label: tr(locale, "pw.pilot.slope"), value_text: &b1_str, derive_eff: true },
         intents,
         |next, d| {
             next.beta1 = (next.beta1 + f64::from(d) * 0.2).max(0.05);
@@ -785,11 +694,9 @@ fn render_stage2_regression_inputs(ui: &mut Ui, pw: &PowerWizardState, tokens: &
     );
     let sx_str = format!("{:.2}", pw.sigma_x);
     render_pilot_stepper(
-        ui,
+        form,
         pw,
-        PilotStepperCfg { id_prefix: "power.pilot.sigma_x", label: tr(tokens.locale, "pw.pilot.pred_sd"), value_text: &sx_str, derive_eff: true },
-        tokens,
-        meta,
+        PilotStepperCfg { id_prefix: "power.pilot.sigma_x", label: tr(locale, "pw.pilot.pred_sd"), value_text: &sx_str, derive_eff: true },
         intents,
         |next, d| {
             next.sigma_x = (next.sigma_x + f64::from(d) * 0.25).max(0.05);
@@ -798,11 +705,9 @@ fn render_stage2_regression_inputs(ui: &mut Ui, pw: &PowerWizardState, tokens: &
     );
     let se_str = format!("{:.2}", pw.sigma_eps);
     render_pilot_stepper(
-        ui,
+        form,
         pw,
-        PilotStepperCfg { id_prefix: "power.pilot.sigma_eps", label: tr(tokens.locale, "pw.pilot.resid_sd"), value_text: &se_str, derive_eff: true },
-        tokens,
-        meta,
+        PilotStepperCfg { id_prefix: "power.pilot.sigma_eps", label: tr(locale, "pw.pilot.resid_sd"), value_text: &se_str, derive_eff: true },
         intents,
         |next, d| {
             next.sigma_eps = (next.sigma_eps + f64::from(d) * 0.25).max(0.05);
@@ -819,112 +724,90 @@ fn render_stage2_effect(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    render_section_title(ui, tokens, tr(tokens.locale, "pw.sec.effect_pilot"));
-    ui.horizontal_wrapped(|ui| {
-        if render_modal_seg_btn(
-            ui,
-            tokens,
-            meta,
-            "power.effect_mode.pilot",
-            "Pilot Data Inputs",
-            pw.effect_mode != PowerEffectInputMode::Standardized,
-            &ControlEnablement::enabled(),
-        ) {
-            let mut next = pw.clone();
-            next.effect_mode = match next.family {
-                PowerTestFamily::TwoProportions => PowerEffectInputMode::Proportions,
-                PowerTestFamily::LogRankSurvival => PowerEffectInputMode::HazardRatio,
-                PowerTestFamily::SimpleLinearRegression => PowerEffectInputMode::RegressionSlope,
-                _ => PowerEffectInputMode::MeansAndSd,
-            };
-            if next.effect_mode == PowerEffectInputMode::MeansAndSd
-                && matches!(next.family, PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::TwoSamplePairedT | PowerTestFamily::OneSampleT)
-            {
-                next.pilot_mean2 = next.pilot_mean1 + next.mean_diff;
-            } else if next.family == PowerTestFamily::OneWayAnova {
-                sync_anova_group_means(&mut next);
-            }
-            let _ = next.recalculate();
-            intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
-        }
-        if render_modal_seg_btn(
-            ui,
-            tokens,
-            meta,
-            "power.effect_mode.direct",
-            "Direct Standardized Effect",
-            pw.effect_mode == PowerEffectInputMode::Standardized,
-            &ControlEnablement::enabled(),
-        ) {
-            let mut next = pw.clone();
-            next.effect_mode = PowerEffectInputMode::Standardized;
-            let _ = next.recalculate();
-            intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
-        }
-    });
-
-    ui.add_space(4.0);
-    render_section_title(ui, tokens, "Cohen Benchmarks");
-    ui.horizontal_wrapped(|ui| {
-        for (k, lbl) in [("small", "Small"), ("medium", "Medium"), ("large", "Large")] {
-            if render_modal_seg_btn(ui, tokens, meta, &format!("power.pilot.preset.{k}"), lbl, false, &ControlEnablement::enabled()) {
-                let mut next = pw.clone();
-                let eff = match (next.family, k) {
-                    (PowerTestFamily::OneWayAnova, "small") => 0.10,
-                    (PowerTestFamily::OneWayAnova, "medium") => 0.25,
-                    (PowerTestFamily::OneWayAnova, _) => 0.40,
-                    (PowerTestFamily::Correlation | PowerTestFamily::ChiSquare, "small") => 0.10,
-                    (PowerTestFamily::Correlation | PowerTestFamily::ChiSquare, "medium") => 0.30,
-                    (PowerTestFamily::Correlation | PowerTestFamily::ChiSquare, _) => 0.50,
-                    (PowerTestFamily::SimpleLinearRegression, "small") => 0.02,
-                    (PowerTestFamily::SimpleLinearRegression, "medium") => 0.15,
-                    (PowerTestFamily::SimpleLinearRegression, _) => 0.35,
-                    (_, "small") => 0.20,
-                    (_, "medium") => 0.50,
-                    (_, _) => 0.80,
-                };
-                next.standardized_effect = eff;
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    form.section_title(tr(tokens.locale, "pw.sec.effect_pilot"));
+    if let Some(use_direct) = form.segmented_row([
+        SegmentItem::new("power.effect_mode.pilot", "Pilot Data Inputs", false, pw.effect_mode != PowerEffectInputMode::Standardized),
+        SegmentItem::new("power.effect_mode.direct", "Direct Standardized Effect", true, pw.effect_mode == PowerEffectInputMode::Standardized),
+    ]) {
+        edit_power_state(pw, intents, |next| {
+            if use_direct {
                 next.effect_mode = PowerEffectInputMode::Standardized;
-                if matches!(next.family, PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::TwoSamplePairedT | PowerTestFamily::OneSampleT) {
-                    next.mean_diff = eff * next.sd.max(0.01);
-                    next.pilot_mean2 = next.pilot_mean1 + next.mean_diff;
-                } else if next.family == PowerTestFamily::LogRankSurvival
-                    || (next.family == PowerTestFamily::TwoProportions && next.survival_log_rank)
+            } else {
+                next.effect_mode = match next.family {
+                    PowerTestFamily::TwoProportions => PowerEffectInputMode::Proportions,
+                    PowerTestFamily::LogRankSurvival => PowerEffectInputMode::HazardRatio,
+                    PowerTestFamily::SimpleLinearRegression => PowerEffectInputMode::RegressionSlope,
+                    _ => PowerEffectInputMode::MeansAndSd,
+                };
+                if next.effect_mode == PowerEffectInputMode::MeansAndSd
+                    && matches!(next.family, PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::TwoSamplePairedT | PowerTestFamily::OneSampleT)
                 {
-                    next.survival_hazard_ratio = match k {
-                        "small" => 0.82,
-                        "medium" => 0.65,
-                        _ => 0.48,
-                    };
-                    next.sync_survival_proportions();
-                } else if next.family == PowerTestFamily::TwoProportions {
-                    next.p1 = 0.30;
-                    next.p2 = match k {
-                        "small" => 0.40,
-                        "medium" => 0.54,
-                        _ => 0.68,
-                    };
-                    next.effect_mode = PowerEffectInputMode::Proportions;
-                } else if next.family == PowerTestFamily::SimpleLinearRegression {
-                    next.r_squared = eff / (1.0 + eff);
+                    next.pilot_mean2 = next.pilot_mean1 + next.mean_diff;
+                } else if next.family == PowerTestFamily::OneWayAnova {
+                    sync_anova_group_means(next);
                 }
-                let _ = next.recalculate();
-                intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
             }
-        }
-    });
+        });
+    }
 
-    ui.add_space(6.0);
+    form.ui.add_space(4.0);
+    form.section_title("Cohen Benchmarks");
+    if let Some(k) = form.segmented_row([
+        SegmentItem::new("power.pilot.preset.small", "Small", "small", false),
+        SegmentItem::new("power.pilot.preset.medium", "Medium", "medium", false),
+        SegmentItem::new("power.pilot.preset.large", "Large", "large", false),
+    ]) {
+        edit_power_state(pw, intents, |next| {
+            let eff = match (next.family, k) {
+                (PowerTestFamily::OneWayAnova, "small") => 0.10,
+                (PowerTestFamily::OneWayAnova, "medium") => 0.25,
+                (PowerTestFamily::OneWayAnova, _) => 0.40,
+                (PowerTestFamily::Correlation | PowerTestFamily::ChiSquare, "small") => 0.10,
+                (PowerTestFamily::Correlation | PowerTestFamily::ChiSquare, "medium") => 0.30,
+                (PowerTestFamily::Correlation | PowerTestFamily::ChiSquare, _) => 0.50,
+                (PowerTestFamily::SimpleLinearRegression, "small") => 0.02,
+                (PowerTestFamily::SimpleLinearRegression, "medium") => 0.15,
+                (PowerTestFamily::SimpleLinearRegression, _) => 0.35,
+                (_, "small") => 0.20,
+                (_, "medium") => 0.50,
+                (_, _) => 0.80,
+            };
+            next.standardized_effect = eff;
+            next.effect_mode = PowerEffectInputMode::Standardized;
+            if matches!(next.family, PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::TwoSamplePairedT | PowerTestFamily::OneSampleT) {
+                next.mean_diff = eff * next.sd.max(0.01);
+                next.pilot_mean2 = next.pilot_mean1 + next.mean_diff;
+            } else if next.family == PowerTestFamily::LogRankSurvival || (next.family == PowerTestFamily::TwoProportions && next.survival_log_rank) {
+                next.survival_hazard_ratio = match k {
+                    "small" => 0.82,
+                    "medium" => 0.65,
+                    _ => 0.48,
+                };
+                next.sync_survival_proportions();
+            } else if next.family == PowerTestFamily::TwoProportions {
+                next.p1 = 0.30;
+                next.p2 = match k {
+                    "small" => 0.40,
+                    "medium" => 0.54,
+                    _ => 0.68,
+                };
+                next.effect_mode = PowerEffectInputMode::Proportions;
+            } else if next.family == PowerTestFamily::SimpleLinearRegression {
+                next.r_squared = eff / (1.0 + eff);
+            }
+        });
+    }
+
+    form.ui.add_space(6.0);
     let _ = app;
     let eff = pw.derived_standardized_effect().unwrap_or(pw.standardized_effect);
     if pw.effect_mode == PowerEffectInputMode::Standardized {
         let eff_str = format!("{:.3}", pw.standardized_effect);
         render_pilot_stepper(
-            ui,
+            &mut form,
             pw,
             PilotStepperCfg { id_prefix: "power.pilot.std", label: pw.family.default_effect_label(), value_text: &eff_str, derive_eff: false },
-            tokens,
-            meta,
             intents,
             |next, d| {
                 next.standardized_effect = (next.standardized_effect + f64::from(d) * 0.05).clamp_or_lo(0.05, 5.0);
@@ -935,7 +818,7 @@ fn render_stage2_effect(
             PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::OneSampleT => {
                 let md_str = format!("{:.2}", pw.mean_diff);
                 render_pilot_stepper(
-                    ui,
+                    &mut form,
                     pw,
                     PilotStepperCfg {
                         id_prefix: "power.pilot.mean_diff",
@@ -943,8 +826,6 @@ fn render_stage2_effect(
                         value_text: &md_str,
                         derive_eff: true,
                     },
-                    tokens,
-                    meta,
                     intents,
                     |next, d| {
                         next.mean_diff = (next.mean_diff + f64::from(d) * 0.5).max(0.05);
@@ -953,7 +834,7 @@ fn render_stage2_effect(
                 );
                 let sd_str = format!("{:.2}", pw.sd);
                 render_pilot_stepper(
-                    ui,
+                    &mut form,
                     pw,
                     PilotStepperCfg {
                         id_prefix: "power.pilot.sd",
@@ -961,30 +842,22 @@ fn render_stage2_effect(
                         value_text: &sd_str,
                         derive_eff: true,
                     },
-                    tokens,
-                    meta,
                     intents,
                     |next, d| {
                         next.sd = (next.sd + f64::from(d) * 0.5).max(0.05);
                     },
                 );
             }
-            PowerTestFamily::TwoSamplePairedT => render_stage2_paired_t_inputs(ui, pw, tokens, meta, intents),
-            PowerTestFamily::OneWayAnova => render_stage2_anova_inputs(ui, pw, tokens, meta, intents),
-            PowerTestFamily::LogRankSurvival => {
-                render_stage2_log_rank_inputs(ui, pw, tokens, meta, intents);
-            }
-            PowerTestFamily::TwoProportions if pw.survival_log_rank => {
-                render_stage2_log_rank_inputs(ui, pw, tokens, meta, intents);
-            }
+            PowerTestFamily::TwoSamplePairedT => render_stage2_paired_t_inputs(&mut form, pw, intents),
+            PowerTestFamily::OneWayAnova => render_stage2_anova_inputs(&mut form, pw, intents),
+            PowerTestFamily::LogRankSurvival => render_stage2_log_rank_inputs(&mut form, pw, intents),
+            PowerTestFamily::TwoProportions if pw.survival_log_rank => render_stage2_log_rank_inputs(&mut form, pw, intents),
             PowerTestFamily::TwoProportions => {
                 let p1_str = format!("{:.2}", pw.p1);
                 render_pilot_stepper(
-                    ui,
+                    &mut form,
                     pw,
                     PilotStepperCfg { id_prefix: "power.pilot.p1", label: tr(tokens.locale, "pw.pilot.p1"), value_text: &p1_str, derive_eff: false },
-                    tokens,
-                    meta,
                     intents,
                     |next, d| {
                         next.p1 = (next.p1 + f64::from(d) * 0.05).clamp_or_lo(0.02, 0.98);
@@ -992,23 +865,21 @@ fn render_stage2_effect(
                 );
                 let p2_str = format!("{:.2}", pw.p2);
                 render_pilot_stepper(
-                    ui,
+                    &mut form,
                     pw,
                     PilotStepperCfg { id_prefix: "power.pilot.p2", label: tr(tokens.locale, "pw.pilot.p2"), value_text: &p2_str, derive_eff: false },
-                    tokens,
-                    meta,
                     intents,
                     |next, d| {
                         next.p2 = (next.p2 + f64::from(d) * 0.05).clamp_or_lo(0.02, 0.98);
                     },
                 );
             }
-            PowerTestFamily::SimpleLinearRegression => render_stage2_regression_inputs(ui, pw, tokens, meta, intents),
+            PowerTestFamily::SimpleLinearRegression => render_stage2_regression_inputs(&mut form, pw, intents),
             PowerTestFamily::Correlation | PowerTestFamily::ChiSquare => {
                 let hi = if pw.family == PowerTestFamily::Correlation { 0.95 } else { 5.0 };
                 let eff_str = format!("{:.3}", pw.standardized_effect);
                 render_pilot_stepper(
-                    ui,
+                    &mut form,
                     pw,
                     PilotStepperCfg {
                         id_prefix: "power.pilot.std",
@@ -1016,8 +887,6 @@ fn render_stage2_effect(
                         value_text: &eff_str,
                         derive_eff: false,
                     },
-                    tokens,
-                    meta,
                     intents,
                     move |next, d| {
                         next.standardized_effect = (next.standardized_effect + f64::from(d) * 0.05).clamp_or_lo(0.05, hi);
@@ -1027,10 +896,10 @@ fn render_stage2_effect(
         }
     }
 
-    ui.add_space(6.0);
+    form.ui.add_space(6.0);
     render_clipped_text(
-        ui,
-        meta,
+        form.ui,
+        form.meta,
         ClippedTextSpec {
             widget_id: "power.effect.derived_summary",
             role: "status",
@@ -1052,7 +921,8 @@ fn render_stage3_alpha_power(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    render_section_title(ui, tokens, "3. Hypothesis Tail, Alpha & Target Power");
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    form.section_title("3. Hypothesis Tail, Alpha & Target Power");
     let one_en = if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }) {
         if pw.family.supports_one_sided() {
             ControlEnablement::enabled()
@@ -1062,165 +932,111 @@ fn render_stage3_alpha_power(
     } else {
         evaluate_dialog_widget(&app.canvas_dialogs, app.document(), "power.one_sided")
     };
-    if render_modal_radio(ui, tokens, meta, "power.two_tailed", "Two-tailed test", pw.two_tailed, &ControlEnablement::enabled()) {
-        let mut next = pw.clone();
-        next.two_tailed = true;
-        let _ = next.recalculate();
-        intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
-    }
-    if render_modal_radio(ui, tokens, meta, "power.one_sided", "One-sided test", !pw.two_tailed, &one_en) {
-        let mut next = pw.clone();
-        next.two_tailed = false;
-        let _ = next.recalculate();
-        intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
+    if let Some(two_tailed) = form.radio_grid(
+        [
+            RadioItem::new("power.two_tailed", "Two-tailed test", true),
+            RadioItem::new("power.one_sided", "One-sided test", false).with_enablement(one_en.clone()),
+        ],
+        |&v| pw.two_tailed == v,
+    ) {
+        edit_power_state(pw, intents, |next| next.two_tailed = two_tailed);
     }
 
-    if !pw.two_tailed && one_en.enabled {
-        ui.horizontal_wrapped(|ui| {
-            if render_modal_seg_btn(ui, tokens, meta, "power.tail.greater", "H₁ > 0 (Greater)", pw.one_sided_greater, &ControlEnablement::enabled())
-            {
-                let mut next = pw.clone();
-                next.one_sided_greater = true;
-                let _ = next.recalculate();
-                intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
-            }
-            if render_modal_seg_btn(ui, tokens, meta, "power.tail.less", "H₁ < 0 (Less)", !pw.one_sided_greater, &ControlEnablement::enabled()) {
-                let mut next = pw.clone();
-                next.one_sided_greater = false;
-                let _ = next.recalculate();
-                intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
-            }
-        });
+    if !pw.two_tailed
+        && one_en.enabled
+        && let Some(greater) = form.segmented_row([
+            SegmentItem::new("power.tail.greater", "H₁ > 0 (Greater)", true, pw.one_sided_greater),
+            SegmentItem::new("power.tail.less", "H₁ < 0 (Less)", false, !pw.one_sided_greater),
+        ])
+    {
+        edit_power_state(pw, intents, |next| next.one_sided_greater = greater);
     }
 
-    ui.add_space(6.0);
-    render_section_title(ui, tokens, "Significance Threshold (Alpha)");
-    ui.horizontal_wrapped(|ui| {
-        for (k, val) in [("010", 0.10), ("005", 0.05), ("001", 0.01), ("0001", 0.001)] {
-            if render_modal_seg_btn(
-                ui,
-                tokens,
-                meta,
-                &format!("power.stage3.alpha.{k}"),
-                &format!("α={val}"),
-                (pw.alpha - val).abs() < 1e-4,
-                &ControlEnablement::enabled(),
-            ) {
-                let mut next = pw.clone();
-                next.alpha = val;
-                let _ = next.recalculate();
-                intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
-            }
-        }
-    });
+    form.ui.add_space(6.0);
+    form.section_title("Significance Threshold (Alpha)");
+    if let Some(val) = form.segmented_row(
+        [("010", 0.10), ("005", 0.05), ("001", 0.01), ("0001", 0.001)]
+            .into_iter()
+            .map(|(k, val)| SegmentItem::new(format!("power.stage3.alpha.{k}"), format!("α={val}"), val, (pw.alpha - val).abs() < 1e-4)),
+    ) {
+        edit_power_state(pw, intents, |next| next.alpha = val);
+    }
 
-    ui.add_space(6.0);
-    render_section_title(ui, tokens, "Target Power (1 - β)");
-    ui.horizontal_wrapped(|ui| {
-        for (k, val) in [("80", 0.80), ("85", 0.85), ("90", 0.90), ("95", 0.95)] {
-            if render_modal_seg_btn(
-                ui,
-                tokens,
-                meta,
-                &format!("power.stage3.power.{k}"),
-                &format!("{:.0}%", val * 100.0),
-                (pw.target_power - val).abs() < 1e-3,
-                &ControlEnablement::enabled(),
-            ) {
-                let mut next = pw.clone();
-                next.target_power = val;
-                let _ = next.recalculate();
-                intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
-            }
-        }
-    });
+    form.ui.add_space(6.0);
+    form.section_title("Target Power (1 - β)");
+    if let Some(val) = form.segmented_row([("80", 0.80), ("85", 0.85), ("90", 0.90), ("95", 0.95)].into_iter().map(|(k, val)| {
+        SegmentItem::new(format!("power.stage3.power.{k}"), format!("{:.0}%", val * 100.0), val, (pw.target_power - val).abs() < 1e-3)
+    })) {
+        edit_power_state(pw, intents, |next| next.target_power = val);
+    }
 
     if pw.family == PowerTestFamily::TwoProportions {
-        ui.add_space(6.0);
-        render_section_title(ui, tokens, "Proportions Variance Method");
-        ui.horizontal_wrapped(|ui| {
-            for (k, lbl, m) in [
-                ("pooled", "Pooled Null / Unpooled Alt", TwoProportionsMethod::PooledNullUnpooledAlt),
-                ("unpooled", "Unpooled Wald SE", TwoProportionsMethod::Unpooled),
-                ("cohens_h", "Arcsine Cohen's h", TwoProportionsMethod::CohensH),
-            ] {
-                if render_modal_seg_btn(
-                    ui,
-                    tokens,
-                    meta,
-                    &format!("power.prop_method.{k}"),
-                    lbl,
-                    pw.two_proportions_mode == m,
-                    &ControlEnablement::enabled(),
-                ) {
-                    let mut next = pw.clone();
-                    next.two_proportions_mode = m;
-                    let _ = next.recalculate();
-                    intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
-                }
-            }
-        });
-        if render_modal_checkbox(
-            ui,
-            tokens,
-            meta,
-            "power.continuity_correction",
-            "Apply continuity correction",
-            pw.continuity_correction,
-            &ControlEnablement::enabled(),
-        ) {
-            let mut next = pw.clone();
-            next.continuity_correction = !pw.continuity_correction;
-            let _ = next.recalculate();
-            intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
+        form.ui.add_space(6.0);
+        form.section_title("Proportions Variance Method");
+        if let Some(m) = form.segmented_row([
+            SegmentItem::new(
+                "power.prop_method.pooled",
+                "Pooled Null / Unpooled Alt",
+                TwoProportionsMethod::PooledNullUnpooledAlt,
+                pw.two_proportions_mode == TwoProportionsMethod::PooledNullUnpooledAlt,
+            ),
+            SegmentItem::new(
+                "power.prop_method.unpooled",
+                "Unpooled Wald SE",
+                TwoProportionsMethod::Unpooled,
+                pw.two_proportions_mode == TwoProportionsMethod::Unpooled,
+            ),
+            SegmentItem::new(
+                "power.prop_method.cohens_h",
+                "Arcsine Cohen's h",
+                TwoProportionsMethod::CohensH,
+                pw.two_proportions_mode == TwoProportionsMethod::CohensH,
+            ),
+        ]) {
+            edit_power_state(pw, intents, |next| next.two_proportions_mode = m);
+        }
+        if form.modal_checkbox("power.continuity_correction", "Apply continuity correction", pw.continuity_correction, &ControlEnablement::enabled())
+        {
+            edit_power_state(pw, intents, |next| next.continuity_correction = !pw.continuity_correction);
         }
     } else if pw.family == PowerTestFamily::LogRankSurvival {
-        ui.add_space(6.0);
-        render_section_title(ui, tokens, "Survival Sample-Size Formula");
-        ui.horizontal_wrapped(|ui| {
-            for (k, lbl, m) in [
-                ("schoenfeld", "Schoenfeld (1983)", curvebook_stats::power::SurvivalPowerMethod::Schoenfeld),
-                ("freedman", "Freedman (1982)", curvebook_stats::power::SurvivalPowerMethod::Freedman),
-            ] {
-                if render_modal_seg_btn(
-                    ui,
-                    tokens,
-                    meta,
-                    &format!("power.survival_method.{k}"),
-                    lbl,
-                    pw.survival_method == m,
-                    &ControlEnablement::enabled(),
-                ) {
-                    let mut next = pw.clone();
-                    next.survival_method = m;
-                    let _ = next.recalculate();
-                    intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
-                }
-            }
-        });
+        form.ui.add_space(6.0);
+        form.section_title("Survival Sample-Size Formula");
+        if let Some(m) = form.segmented_row([
+            SegmentItem::new(
+                "power.survival_method.schoenfeld",
+                "Schoenfeld (1983)",
+                curvebook_stats::power::SurvivalPowerMethod::Schoenfeld,
+                pw.survival_method == curvebook_stats::power::SurvivalPowerMethod::Schoenfeld,
+            ),
+            SegmentItem::new(
+                "power.survival_method.freedman",
+                "Freedman (1982)",
+                curvebook_stats::power::SurvivalPowerMethod::Freedman,
+                pw.survival_method == curvebook_stats::power::SurvivalPowerMethod::Freedman,
+            ),
+        ]) {
+            edit_power_state(pw, intents, |next| next.survival_method = m);
+        }
     } else if pw.family == PowerTestFamily::Correlation {
-        ui.add_space(6.0);
-        render_section_title(ui, tokens, "Correlation Critical Estimator");
-        ui.horizontal_wrapped(|ui| {
-            for (k, lbl, m) in
-                [("fisher_z", "Fisher z", CorrelationPowerMethod::FisherZ), ("exact_t", "Exact t-transform", CorrelationPowerMethod::ExactTTransform)]
-            {
-                if render_modal_seg_btn(
-                    ui,
-                    tokens,
-                    meta,
-                    &format!("power.corr_method.{k}"),
-                    lbl,
-                    pw.correlation_method == m,
-                    &ControlEnablement::enabled(),
-                ) {
-                    let mut next = pw.clone();
-                    next.correlation_method = m;
-                    let _ = next.recalculate();
-                    intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
-                }
-            }
-        });
+        form.ui.add_space(6.0);
+        form.section_title("Correlation Critical Estimator");
+        if let Some(m) = form.segmented_row([
+            SegmentItem::new(
+                "power.corr_method.fisher_z",
+                "Fisher z",
+                CorrelationPowerMethod::FisherZ,
+                pw.correlation_method == CorrelationPowerMethod::FisherZ,
+            ),
+            SegmentItem::new(
+                "power.corr_method.exact_t",
+                "Exact t-transform",
+                CorrelationPowerMethod::ExactTTransform,
+                pw.correlation_method == CorrelationPowerMethod::ExactTTransform,
+            ),
+        ]) {
+            edit_power_state(pw, intents, |next| next.correlation_method = m);
+        }
     }
 }
 
@@ -1233,39 +1049,32 @@ fn render_stage4_results(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    ui.horizontal_wrapped(|ui| {
-        for (tab, wid, lbl) in [
-            (PowerResultsSubTab::NarrativeReport, "power.tab.narrative", "Narrative Report"),
-            (PowerResultsSubTab::PowerCurve, "power.tab.curve", "Power Curve"),
-            (PowerResultsSubTab::SensitivityMatrix, "power.tab.sensitivity", "Sensitivity Matrix"),
-        ] {
-            if render_modal_seg_btn(ui, tokens, meta, wid, lbl, state.results_tab == tab, &ControlEnablement::enabled()) {
-                state.results_tab = tab;
-            }
-        }
-    });
-    ui.add_space(6.0);
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    if let Some(tab) = form.segmented_row([
+        SegmentItem::new(
+            "power.tab.narrative",
+            "Narrative Report",
+            PowerResultsSubTab::NarrativeReport,
+            state.results_tab == PowerResultsSubTab::NarrativeReport,
+        ),
+        SegmentItem::new("power.tab.curve", "Power Curve", PowerResultsSubTab::PowerCurve, state.results_tab == PowerResultsSubTab::PowerCurve),
+        SegmentItem::new(
+            "power.tab.sensitivity",
+            "Sensitivity Matrix",
+            PowerResultsSubTab::SensitivityMatrix,
+            state.results_tab == PowerResultsSubTab::SensitivityMatrix,
+        ),
+    ]) {
+        state.results_tab = tab;
+    }
+    form.ui.add_space(6.0);
 
     let Some(res) = &pw.result else {
         if let Some(err) = pw.validation_error.as_deref() {
-            let resp = ui.add(egui::Label::new(egui::RichText::new(err).color(tokens.link_red)).wrap().selectable(true));
-            record_widget(
-                ui,
-                meta,
-                &resp,
-                "power.validation_error",
-                "status",
-                err,
-                None,
-                Some(json!(err)),
-                true,
-                None,
-                ZLayer::ModalDialog,
-                false,
-                None,
-            );
+            let resp = form.ui.add(egui::Label::new(egui::RichText::new(err).color(tokens.link_red)).wrap().selectable(true));
+            form.record_response(&resp, "power.validation_error", "status", err, None, Some(json!(err)), true, None);
         } else {
-            ui.label(tr(tokens.locale, "pw.solving"));
+            form.ui.label(tr(tokens.locale, "pw.solving"));
         }
         return;
     };
@@ -1281,36 +1090,23 @@ fn render_stage4_results(
                 .stroke(Stroke::new(1.0, tokens.border))
                 .corner_radius(CornerRadius::same(tokens.metrics.radius_md))
                 .inner_margin(Vec2::new(10.0, 8.0))
-                .show(ui, |ui| {
-                    ui.label(
+                .show(form.ui, |ui| {
+                    let mut card = FormCtx::modal(ui, tokens, form.meta);
+                    card.ui.label(
                         egui::RichText::new("Methods & Sample Size Narrative")
-                            .font(crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens))
+                            .font(crate::egui_shell::fonts::section_heading_font_id(card.ui.ctx(), tokens))
                             .strong()
                             .color(tokens.text_strong),
                     );
-                    ui.add_space(4.0);
-                    let resp = ui.label(egui::RichText::new(&narrative).color(tokens.text_primary));
-                    record_widget(
-                        ui,
-                        meta,
-                        &resp,
-                        "power.narrative.text",
-                        "label",
-                        &narrative,
-                        None,
-                        Some(json!(narrative)),
-                        true,
-                        None,
-                        ZLayer::ModalDialog,
-                        false,
-                        None,
-                    );
+                    card.ui.add_space(4.0);
+                    let resp = card.ui.label(egui::RichText::new(&narrative).color(tokens.text_primary));
+                    card.record_response(&resp, "power.narrative.text", "label", &narrative, None, Some(json!(narrative)), true, None);
                 });
-            ui.add_space(6.0);
+            form.ui.add_space(6.0);
             if render_modal_action_button(
-                ui,
+                form.ui,
                 tokens,
-                meta,
+                form.meta,
                 "power.copy_narrative",
                 if state.narrative_copied { "Copied to Clipboard ✓" } else { "Copy Narrative Report" },
                 false,
@@ -1329,25 +1125,26 @@ fn render_stage4_results(
             }
         }
         PowerResultsSubTab::PowerCurve => {
-            render_power_curve_plot(ui, res, state, tokens, meta);
+            render_power_curve_plot(&mut form, res, state);
         }
         PowerResultsSubTab::SensitivityMatrix => {
-            render_sensitivity_matrix_table(ui, pw, res, tokens, meta, intents);
+            render_sensitivity_matrix_table(&mut form, pw, res, intents);
         }
     }
 }
 
-fn render_power_curve_plot(ui: &mut Ui, res: &PowerAnalysisResult, state: &mut PowerStudioEguiState, tokens: &Tokens, meta: &mut FrameInspectMeta) {
-    render_section_title(ui, tokens, "Interactive Power vs. Sample Size Curve");
-    let w = ui.available_width().clamp_or_lo(200.0, 560.0);
+fn render_power_curve_plot(form: &mut FormCtx<'_>, res: &PowerAnalysisResult, state: &mut PowerStudioEguiState) {
+    let tokens = form.tokens;
+    form.section_title("Interactive Power vs. Sample Size Curve");
+    let w = form.ui.available_width().clamp_or_lo(200.0, 560.0);
     let h = 210.0_f32;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(6), tokens.panel_bg);
-    ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, tokens.border), StrokeKind::Inside);
+    let (rect, resp) = form.ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    form.ui.painter().rect_filled(rect, CornerRadius::same(6), tokens.panel_bg);
+    form.ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, tokens.border), StrokeKind::Inside);
 
     let plot = Rect::from_min_max(Pos2::new(rect.left() + 38.0, rect.top() + 14.0), Pos2::new(rect.right() - 14.0, rect.bottom() - 24.0));
-    ui.painter().line_segment([plot.left_bottom(), plot.right_bottom()], Stroke::new(1.0, tokens.text_muted));
-    ui.painter().line_segment([plot.left_top(), plot.left_bottom()], Stroke::new(1.0, tokens.text_muted));
+    form.ui.painter().line_segment([plot.left_bottom(), plot.right_bottom()], Stroke::new(1.0, tokens.text_muted));
+    form.ui.painter().line_segment([plot.left_top(), plot.left_bottom()], Stroke::new(1.0, tokens.text_muted));
 
     let min_n = res.power_curve.first().map_or(2.0, |p| p.n).max(1.0);
     let max_n = res.power_curve.last().map_or((res.n_per_group as f64 * 2.0).max(20.0), |p| p.n).max(min_n + 1.0);
@@ -1360,18 +1157,18 @@ fn render_power_curve_plot(ui: &mut Ui, res: &PowerAnalysisResult, state: &mut P
     // Target power horizontal threshold
     if let Some(tp) = res.target_power {
         let y_tp = plot.bottom() - (tp.clamp_or_lo(0.0, 1.0) as f32) * plot.height();
-        ui.painter().line_segment([Pos2::new(plot.left(), y_tp), Pos2::new(plot.right(), y_tp)], Stroke::new(1.0, tokens.accent));
+        form.ui.painter().line_segment([Pos2::new(plot.left(), y_tp), Pos2::new(plot.right(), y_tp)], Stroke::new(1.0, tokens.accent));
     }
 
     // Power curve polyline
     if res.power_curve.len() >= 2 {
         let pts: Vec<Pos2> = res.power_curve.iter().map(|pt| to_screen(pt.n, pt.power)).collect();
-        ui.painter().add(egui::Shape::line(pts, Stroke::new(2.2, tokens.accent)));
+        form.ui.painter().add(egui::Shape::line(pts, Stroke::new(2.2, tokens.accent)));
     }
 
     // Solved (n_per_group, achieved_power) focal dot
     let solved_pt = to_screen(res.n_per_group as f64, res.achieved_power);
-    ui.painter().circle_filled(solved_pt, 4.5, tokens.accent);
+    form.ui.painter().circle_filled(solved_pt, 4.5, tokens.accent);
 
     // Interactive pointer crosshair hover
     let mut hover_desc = format!("Solved: N = {}, Power = {:.1}%", res.n_per_group, res.achieved_power * 100.0);
@@ -1382,27 +1179,27 @@ fn render_power_curve_plot(ui: &mut Ui, res: &PowerAnalysisResult, state: &mut P
         if let Some(pt) = nearest {
             let hp = to_screen(pt.n, pt.power);
             state.hover_n = Some(pt.n.round().max(1.0) as u32);
-            ui.painter().line_segment([Pos2::new(hp.x, plot.top()), Pos2::new(hp.x, plot.bottom())], Stroke::new(1.0, tokens.border));
-            ui.painter().circle_filled(hp, 4.0, tokens.link_blue);
+            form.ui.painter().line_segment([Pos2::new(hp.x, plot.top()), Pos2::new(hp.x, plot.bottom())], Stroke::new(1.0, tokens.border));
+            form.ui.painter().circle_filled(hp, 4.0, tokens.link_blue);
             hover_desc = format!("N = {:.0}, Power = {:.1}%", pt.n, pt.power * 100.0);
         }
     }
 
-    ui.painter().text(
+    form.ui.painter().text(
         Pos2::new(plot.right(), plot.top() + 2.0),
         Align2::RIGHT_TOP,
         &hover_desc,
         FontId::proportional(tokens.metrics.font_ui_small_pt),
         tokens.text_strong,
     );
-    ui.painter().text(
+    form.ui.painter().text(
         Pos2::new(plot.left(), plot.bottom() + 4.0),
         Align2::LEFT_TOP,
         format!("N={min_n:.0}"),
         FontId::proportional(tokens.metrics.font_ui_small_pt),
         tokens.text_muted,
     );
-    ui.painter().text(
+    form.ui.painter().text(
         Pos2::new(plot.right(), plot.bottom() + 4.0),
         Align2::RIGHT_TOP,
         format!("N={max_n:.0}"),
@@ -1410,9 +1207,7 @@ fn render_power_curve_plot(ui: &mut Ui, res: &PowerAnalysisResult, state: &mut P
         tokens.text_muted,
     );
 
-    record_widget(
-        ui,
-        meta,
+    form.record_response(
         &resp,
         "power.curve_hover",
         "image",
@@ -1421,40 +1216,32 @@ fn render_power_curve_plot(ui: &mut Ui, res: &PowerAnalysisResult, state: &mut P
         Some(json!({ "hover_n": state.hover_n, "sensitivity_len": res.sensitivity_table.len() })),
         true,
         None,
-        ZLayer::ModalDialog,
-        false,
-        None,
     );
 }
 
-fn render_sensitivity_matrix_table(
-    ui: &mut Ui,
-    pw: &PowerWizardState,
-    res: &PowerAnalysisResult,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
-    render_section_title(ui, tokens, tr(tokens.locale, "pw.section.sensitivity"));
-    egui::Grid::new("power_sensitivity_grid").striped(true).num_columns(5).show(ui, |ui| {
+fn render_sensitivity_matrix_table(form: &mut FormCtx<'_>, pw: &PowerWizardState, res: &PowerAnalysisResult, intents: &mut PendingUiIntents) {
+    let tokens = form.tokens;
+    let en = ControlEnablement::enabled();
+    form.section_title(tr(tokens.locale, "pw.section.sensitivity"));
+    egui::Grid::new("power_sensitivity_grid").striped(true).num_columns(5).show(form.ui, |ui| {
+        let mut grid_form = FormCtx::modal(ui, tokens, form.meta);
         for hdr in ["α", "Power", "N/grp", "Total N", "Select"] {
-            ui.label(egui::RichText::new(hdr).strong().small().color(tokens.text_strong));
+            grid_form.ui.label(egui::RichText::new(hdr).strong().small().color(tokens.text_strong));
         }
-        ui.end_row();
+        grid_form.ui.end_row();
         for (idx, cell) in res.sensitivity_table.iter().enumerate() {
-            ui.label(egui::RichText::new(format!("{:.3}", cell.alpha)).small());
-            ui.label(egui::RichText::new(format!("{:.0}%", cell.target_power * 100.0)).small());
-            ui.label(egui::RichText::new(cell.sample_size.to_string()).small());
-            ui.label(egui::RichText::new(cell.total_n.to_string()).small());
+            grid_form.ui.label(egui::RichText::new(format!("{:.3}", cell.alpha)).small());
+            grid_form.ui.label(egui::RichText::new(format!("{:.0}%", cell.target_power * 100.0)).small());
+            grid_form.ui.label(egui::RichText::new(cell.sample_size.to_string()).small());
+            grid_form.ui.label(egui::RichText::new(cell.total_n.to_string()).small());
             let active = (pw.alpha - cell.alpha).abs() < 1e-4 && (pw.target_power - cell.target_power).abs() < 1e-3;
-            if render_modal_seg_btn(ui, tokens, meta, &format!("power.sensitivity.row.{idx}"), "Apply", active, &ControlEnablement::enabled()) {
-                let mut next = pw.clone();
-                next.alpha = cell.alpha;
-                next.target_power = cell.target_power;
-                let _ = next.recalculate();
-                intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
+            if grid_form.modal_seg_btn(&format!("power.sensitivity.row.{idx}"), "Apply", active, &en) {
+                edit_power_state(pw, intents, |next| {
+                    next.alpha = cell.alpha;
+                    next.target_power = cell.target_power;
+                });
             }
-            ui.end_row();
+            grid_form.ui.end_row();
         }
     });
 }
@@ -1467,9 +1254,10 @@ fn render_live_sidebar(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    render_section_title(ui, tokens, "Live Sensitivity Controls");
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    form.section_title("Live Sensitivity Controls");
     let alpha_out = render_scrub_unit_field(
-        ui,
+        form.ui,
         pw.alpha,
         &mut state.alpha_spinner,
         ScrubUnitFieldConfig {
@@ -1487,19 +1275,16 @@ fn render_live_sidebar(
             z_layer: ZLayer::ModalDialog,
         },
         tokens,
-        meta,
+        form.meta,
     );
     if let Some(next_alpha) = alpha_out.committed_value {
-        let mut next = pw.clone();
-        next.alpha = next_alpha.clamp_or_lo(0.001, 0.25);
-        let _ = next.recalculate();
-        intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
+        edit_power_state(pw, intents, |next| next.alpha = next_alpha.clamp_or_lo(0.001, 0.25));
     }
 
-    ui.add_space(4.0);
+    form.ui.add_space(4.0);
     let pwr_enabled = pw.solve_target != PowerSolveTarget::Power;
     let pwr_out = render_scrub_unit_field(
-        ui,
+        form.ui,
         pw.target_power * 100.0,
         &mut state.power_spinner,
         ScrubUnitFieldConfig {
@@ -1517,38 +1302,24 @@ fn render_live_sidebar(
             z_layer: ZLayer::ModalDialog,
         },
         tokens,
-        meta,
+        form.meta,
     );
     if let Some(next_pct) = pwr_out.committed_value {
-        let mut next = pw.clone();
-        next.target_power = (next_pct / 100.0).clamp_or_lo(0.50, 0.995);
-        let _ = next.recalculate();
-        intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
+        edit_power_state(pw, intents, |next| next.target_power = (next_pct / 100.0).clamp_or_lo(0.50, 0.995));
     }
 
     if pw.solve_target != PowerSolveTarget::SampleSize {
-        ui.add_space(4.0);
-        let step_n = render_stepper_row(
-            ui,
-            tokens,
-            meta,
-            StepperSpec {
-                id_prefix: "power.sidebar.n",
-                label: "Fixed N/group",
-                value_text: &format!("{:.0}", pw.sample_size),
-                enablement: &ControlEnablement::enabled(),
-            },
-        );
+        form.ui.add_space(4.0);
+        let step_n = form.stepper_row(StepperRowSpec::new("power.sidebar.n", "Fixed N/group", &format!("{:.0}", pw.sample_size)));
         if step_n != 0 {
-            let mut next = pw.clone();
-            next.sample_size = (next.sample_size + f64::from(step_n) * 2.0).clamp_or_lo(4.0, 10_000.0);
-            let _ = next.recalculate();
-            intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
+            edit_power_state(pw, intents, |next| {
+                next.sample_size = (next.sample_size + f64::from(step_n) * 2.0).clamp_or_lo(4.0, 10_000.0);
+            });
         }
     }
 
-    ui.add_space(8.0);
-    render_section_title(ui, tokens, "Solved Readout");
+    form.ui.add_space(8.0);
+    form.section_title("Solved Readout");
     if let Some(res) = &pw.result {
         for (lbl, val) in [
             ("Required N/group", res.n_per_group.to_string()),
@@ -1557,7 +1328,7 @@ fn render_live_sidebar(
             ("Standardized Effect", format!("{:.3}", res.effect_size)),
             ("Critical Threshold", format!("{:.3}", res.critical_value)),
         ] {
-            ui.horizontal(|ui| {
+            form.ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(lbl).small().color(tokens.text_muted));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(egui::RichText::new(val).small().strong().color(tokens.text_strong));
@@ -1598,16 +1369,15 @@ pub fn build_narrative_paragraph(pw: &PowerWizardState, res: &PowerAnalysisResul
             res.critical_value,
         ),
         PowerSolveTarget::DetectableEffect => format!(
-            "For a {} {} test at α = {:.3} with a fixed sample size of {} per group (total N = {}) targeting {:.1}% statistical power, the minimum detectable standardized effect is {} = {:.3} (achieved power = {:.1}%, critical threshold = {:.3}).",
+            "For a {} {} test at α = {:.3} targeting {:.1}% power with {} per group (total N = {}), the minimum detectable standardized effect is {} = {:.3} (critical threshold = {:.3}).",
             tail,
             res.family.label(),
             res.alpha,
+            pw.target_power * 100.0,
             res.n_per_group,
             res.total_n,
-            pw.target_power * 100.0,
             pw.family.default_effect_label(),
             res.effect_size,
-            res.achieved_power * 100.0,
             res.critical_value,
         ),
     }

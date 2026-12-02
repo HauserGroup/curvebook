@@ -1,0 +1,434 @@
+//! 7-tab `Nonlinear Curve Fitting` modal (plus MV `[Data]` tab) and 3-branch `Hook Constant`
+//! browser in `egui 0.37` (`R15.4`, `gui-layout-spec.md` §8.9).
+
+mod compare;
+mod constrain_initial;
+mod helpers;
+mod hook_picker;
+mod model_data;
+mod output;
+mod range_weight;
+
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+use curvebook_doc::{AnalysisKind, AnalysisSpec, NonlinearFitSpec, ProjectDocument, SheetId, TableArchetype};
+use curvebook_fit::{EquationCatalogEntry, list_builtin_equations};
+use egui::{Context, Key, Modifiers, Rect, Stroke, Vec2};
+
+use crate::UiApp;
+use crate::dialogs_canvas::ActiveDialog;
+use crate::i18n::{LocalePreset, normalize_locale, tr};
+use crate::inspect::ZLayer;
+use crate::modal_predicates::ControlEnablement;
+
+use super::form_ctx::{FormCtx, SegmentItem};
+use super::stat_anova_modal::{ClippedTextSpec, render_selectable_status_text};
+use super::stats_modals::{Wave4ModalShell, show_wave4_modal};
+use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+
+pub(crate) use helpers::collect_sheet_active_x_values;
+pub use hook_picker::render_hook_constant_modal;
+pub use output::{FitCiChoice, fit_ci_hover_help};
+
+use compare::render_fit_compare_tab;
+use constrain_initial::{render_fit_constrain_tab, render_fit_initial_tab};
+use helpers::{
+    clear_fit_parameter_drafts, compute_fit_alerts, edit_fit_draft, resolve_fit_source_sheet, resolve_parameter_names, sync_fit_modal_state,
+    sync_summary_parameter_for_fit,
+};
+use model_data::{FitModelTabCtx, render_fit_data_tab, render_fit_model_tab};
+use output::render_fit_output_tab;
+use range_weight::{render_fit_range_tab, render_fit_weight_tab};
+
+/// Core tabs of the `Nonlinear Curve Fitting` parameter modal (`gui-layout-spec.md` §8.9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FitModalTab {
+    Data,
+    #[default]
+    Model,
+    Compare,
+    Constrain,
+    InitialValues,
+    Range,
+    Weight,
+    Output,
+}
+
+impl FitModalTab {
+    /// Core 7 tabs in §8.9 order (`Data` prepended dynamically on MV tables).
+    pub const CORE_SEVEN: [Self; 7] = [Self::Model, Self::Compare, Self::Constrain, Self::InitialValues, Self::Range, Self::Weight, Self::Output];
+
+    /// Canonical tab slug (`fit.tab.<slug>`).
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Data => "data",
+            Self::Model => "model",
+            Self::Compare => "compare",
+            Self::Constrain => "constraints",
+            Self::InitialValues => "initial_values",
+            Self::Range => "weights_range",
+            Self::Weight => "weight",
+            Self::Output => "output",
+        }
+    }
+
+    /// Localized tab label across all 16 locales.
+    #[must_use]
+    pub fn localized_label(self, locale: &str) -> &'static str {
+        match self {
+            Self::Data => tr(locale, "fit.tab.data"),
+            Self::Model => tr(locale, "fit.tab.model"),
+            Self::Compare => tr(locale, "fit_params.tab.compare"),
+            Self::Constrain => tr(locale, "fit.tab.constrain"),
+            Self::InitialValues => tr(locale, "fit_params.tab.initial_values"),
+            Self::Range => tr(locale, "fit.tab.range"),
+            Self::Weight => tr(locale, "fit.tab.weight"),
+            Self::Output => tr(locale, "fit.tab.output"),
+        }
+    }
+
+    /// Map legacy `fit_params` or §8.9 tab slugs into [`FitModalTab`].
+    #[must_use]
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        match slug.trim().to_ascii_lowercase().as_str() {
+            "data" => Some(Self::Data),
+            "model" | "equation" => Some(Self::Model),
+            "compare" => Some(Self::Compare),
+            "constrain" | "constraints" => Some(Self::Constrain),
+            "initial_values" | "initial" => Some(Self::InitialValues),
+            "range" | "weights_range" => Some(Self::Range),
+            "weight" | "weights" => Some(Self::Weight),
+            "output" | "confidence" | "diagnostics" => Some(Self::Output),
+            _ => None,
+        }
+    }
+}
+
+/// Persistent transient UI state for `render_fit_modal` and `render_hook_constant_modal`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FitModalEguiState {
+    pub active_tab: FitModalTab,
+    pub model_search: String,
+    pub custom_equation_draft: String,
+    pub custom_dsl_enabled: bool,
+    pub hook_search_draft: String,
+    pub open_session_sheet_id: Option<String>,
+    pub r2_threshold_draft: String,
+    pub expand_info_branch: bool,
+    pub expand_analysis_branch: bool,
+    pub expand_document_branch: bool,
+    pub x_min_draft: String,
+    pub x_max_draft: String,
+    pub initial_override_drafts: BTreeMap<String, String>,
+    pub lower_bound_drafts: BTreeMap<String, String>,
+    pub upper_bound_drafts: BTreeMap<String, String>,
+    pub constant_drafts: BTreeMap<String, String>,
+    pub method_saved_as_default: bool,
+    pub saved_default_spec: Option<AnalysisSpec>,
+}
+
+/// Reset transient per-session drafts on `FitModalEguiState` while preserving `saved_default_spec`.
+pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
+    state.open_session_sheet_id = None;
+    state.model_search.clear();
+    state.hook_search_draft.clear();
+    state.custom_dsl_enabled = false;
+    state.custom_equation_draft.clear();
+    state.r2_threshold_draft.clear();
+    state.x_min_draft.clear();
+    state.x_max_draft.clear();
+    state.initial_override_drafts.clear();
+    state.lower_bound_drafts.clear();
+    state.upper_bound_drafts.clear();
+    state.constant_drafts.clear();
+}
+
+/// Frame geometry and modal capture report emitted by `fit_modal`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FitModalFrameReport {
+    pub modal_open: bool,
+    pub dialog_rect_pt: Option<Rect>,
+    pub outside_click_captured: bool,
+    pub outside_wheel_captured: bool,
+}
+
+pub(super) fn builtin_catalog() -> &'static [EquationCatalogEntry] {
+    static CATALOG: OnceLock<Vec<EquationCatalogEntry>> = OnceLock::new();
+    CATALOG.get_or_init(list_builtin_equations)
+}
+
+/// Return `true` when `ActiveDialog::EditAnalysisParameters` edits a `NonlinearRegression` spec.
+#[must_use]
+pub fn is_nonlinear_fit_dialog_active(app: &UiApp) -> bool {
+    let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog else {
+        return false;
+    };
+    if let Some(spec) = app.canvas_dialogs.edit_params.draft.as_ref() {
+        return matches!(spec.kind, AnalysisKind::NonlinearRegression(_));
+    }
+    app.document().result_sheet(result_sheet_id).is_some_and(|rs| matches!(rs.analysis.kind, AnalysisKind::NonlinearRegression(_)))
+}
+
+/// Render the 7-tab `Nonlinear Curve Fitting` modal when active.
+pub fn render_fit_modal(
+    ctx: &Context,
+    app: &UiApp,
+    state: &mut FitModalEguiState,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> FitModalFrameReport {
+    let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog else {
+        reset_session_drafts(state);
+        return FitModalFrameReport::default();
+    };
+    let doc = app.document();
+    let Some(spec) = app.canvas_dialogs.edit_params.draft.as_ref().or_else(|| doc.result_sheet(result_sheet_id).map(|rs| &rs.analysis)) else {
+        reset_session_drafts(state);
+        return FitModalFrameReport::default();
+    };
+    let AnalysisKind::NonlinearRegression(nl) = &spec.kind else {
+        reset_session_drafts(state);
+        return FitModalFrameReport::default();
+    };
+
+    sync_fit_modal_state(result_sheet_id, doc, &app.canvas_dialogs.edit_params, spec, nl, state, intents);
+    let is_mv = resolve_fit_source_sheet(doc, spec).is_some_and(|ds| matches!(ds.archetype, TableArchetype::MultipleVariables(_)));
+    let mut tabs = Vec::with_capacity(8);
+    if is_mv {
+        tabs.push(FitModalTab::Data);
+    }
+    tabs.extend(FitModalTab::CORE_SEVEN);
+    if !tabs.contains(&state.active_tab) {
+        state.active_tab = FitModalTab::Model;
+    }
+
+    let eq_label = if nl.custom_dsl.is_some() {
+        format!("Custom DSL: {}", nl.equation_id)
+    } else {
+        builtin_catalog().iter().find(|e| e.id == nl.equation_id).map_or_else(|| nl.equation_id.clone(), |e| e.name.clone())
+    };
+    let banner = format!("{eq_label}  |  {:?}  |  {} CI", nl.method, if nl.profile_likelihood_ci { "Profile-likelihood" } else { "Wald-t" });
+    let param_names = resolve_parameter_names(nl);
+    let locale_preset = &app.locale_preset;
+    let (alerts, blocking_error) = compute_fit_alerts(nl, &param_names, state, locale_preset);
+    let log_x_warning = if nl.custom_dsl.is_none()
+        && let Some(src) = spec.source_sheet_id.as_ref()
+    {
+        let xs = collect_sheet_active_x_values(doc, src, nl.x_range_filter, &nl.mv_x_columns);
+        curvebook_fit::detect_dose_response_x_scale_mismatch(&nl.equation_id, &xs)
+    } else {
+        None
+    };
+    let commit_en = blocking_error.as_deref().map_or_else(ControlEnablement::enabled, ControlEnablement::disabled);
+    let locale = normalize_locale(&app.locale);
+    let is_create = app.canvas_dialogs.edit_params.pending_create || doc.result_sheet(result_sheet_id).is_none();
+    let compact_footer = (ctx.content_rect().width() - 48.0).min(796.0) < 640.0;
+    let wants_kb_before = ctx.egui_wants_keyboard_input();
+
+    let capture = show_wave4_modal(
+        ctx,
+        tokens,
+        meta,
+        intents,
+        state,
+        Wave4ModalShell {
+            widget_id: "dialog.nonlinear_fit",
+            title: tr(locale, "fit.modal.title"),
+            subtitle_or_banner: Some(&banner),
+            banner_widget_id: "edit.resolved_test_banner",
+            max_width_pt: 820.0,
+            max_height_pt: 580.0,
+            use_body_scroll: false,
+            footer_reserve_pt: if compact_footer { 78.0 } else { 42.0 },
+        },
+        |ui, state, meta, intents| {
+            let mut form = FormCtx::modal(ui, tokens, meta);
+            form.ui.add_space(4.0);
+            if let Some(tab) = form.segmented_row(
+                tabs.iter()
+                    .map(|&tab| SegmentItem::new(format!("fit.tab.{}", tab.slug()), tab.localized_label(locale), tab, state.active_tab == tab)),
+            ) {
+                state.active_tab = tab;
+                intents.push(UiIntent::SetEditParamsActiveTab { tab: tab.slug().into() });
+            }
+            if let Some(warn) = &log_x_warning {
+                form.ui.add_space(4.0);
+                egui::Frame::NONE
+                    .fill(tokens.panel_bg)
+                    .stroke(Stroke::new(1.0, tokens.warning))
+                    .corner_radius(egui::CornerRadius::same(4))
+                    .inner_margin(Vec2::new(8.0, 5.0))
+                    .show(form.ui, |ui| {
+                        let mut frame_form = FormCtx::modal(ui, tokens, form.meta);
+                        let is_log_model = curvebook_fit::is_log_x_equation_id(&nl.equation_id);
+                        let alt_name = warn
+                            .suggested_equation_id
+                            .as_deref()
+                            .map(|alt_id| builtin_catalog().iter().find(|e| e.id == alt_id).map_or_else(|| alt_id.to_owned(), |e| e.name.clone()));
+                        let msg = if let Some(ref name) = alt_name {
+                            if is_log_model {
+                                format!("X-scale mismatch: {} Suggested non-log counterpart: {name}.", warn.reason)
+                            } else {
+                                format!("X-scale mismatch: {} Suggested log-transformed counterpart: {name}.", warn.reason)
+                            }
+                        } else {
+                            format!("X-scale mismatch: {} Transform X to log10(X) before fitting this log-X model.", warn.reason)
+                        };
+                        render_selectable_status_text(
+                            frame_form.ui,
+                            frame_form.meta,
+                            ClippedTextSpec {
+                                widget_id: "fit.warning.log_x_scale",
+                                role: "status",
+                                text: &msg,
+                                font_size: tokens.metrics.font_ui_small_pt,
+                                color: tokens.warning,
+                                z_layer: ZLayer::ModalDialog,
+                                tooltip: Some(&msg),
+                                record_meta: true,
+                            },
+                        );
+                        if let (Some(alt_id), Some(name)) = (&warn.suggested_equation_id, &alt_name) {
+                            let switch_wid = if is_log_model { "fit.warning.switch_non_log" } else { "fit.warning.switch_log" };
+                            if frame_form.modal_seg_btn(switch_wid, &format!("Switch to {name}"), false, &ControlEnablement::enabled()) {
+                                edit_fit_draft(spec, intents, |fit| {
+                                    fit.equation_id = alt_id.clone();
+                                    fit.custom_dsl = None;
+                                    fit.parameter_rules.clear();
+                                    sync_summary_parameter_for_fit(fit);
+                                });
+                                state.custom_dsl_enabled = false;
+                                clear_fit_parameter_drafts(state);
+                            }
+                        }
+                    });
+            }
+            if !alerts.is_empty() {
+                form.ui.add_space(4.0);
+                egui::Frame::NONE
+                    .fill(tokens.panel_bg)
+                    .stroke(Stroke::new(1.0, tokens.link_red))
+                    .corner_radius(egui::CornerRadius::same(4))
+                    .inner_margin(Vec2::new(8.0, 4.0))
+                    .show(form.ui, |ui| {
+                        for (idx, alert) in alerts.iter().enumerate() {
+                            render_selectable_status_text(
+                                ui,
+                                form.meta,
+                                ClippedTextSpec {
+                                    widget_id: &format!("fit.alert.{idx}"),
+                                    role: "status",
+                                    text: alert,
+                                    font_size: tokens.metrics.font_ui_small_pt,
+                                    color: tokens.link_red,
+                                    z_layer: ZLayer::ModalDialog,
+                                    tooltip: Some(alert),
+                                    record_meta: true,
+                                },
+                            );
+                        }
+                    });
+            }
+        },
+        |ui, state, avail_w, avail_h, meta, intents| {
+            let tab_ctx = FitTabCtx { result_sheet_id, doc, spec, nl, param_names: &param_names, locale_preset };
+            let scroll_w = (avail_w - 18.0).max(160.0);
+            egui::ScrollArea::vertical()
+                .id_salt(("wave4_body_scroll", "dialog.nonlinear_fit", result_sheet_id.as_str(), state.active_tab.slug()))
+                .max_height(avail_h)
+                .min_scrolled_height(avail_h)
+                .auto_shrink([false, false])
+                .scroll_source(egui::scroll_area::ScrollSource { mouse_wheel: true, scroll_bar: true, ..egui::scroll_area::ScrollSource::NONE })
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                .show(ui, |ui| {
+                    ui.set_width(scroll_w);
+                    ui.set_max_width(scroll_w);
+                    match state.active_tab {
+                        FitModalTab::Data => render_fit_data_tab(ui, doc, spec, nl, tokens, meta, intents),
+                        FitModalTab::Model => {
+                            render_fit_model_tab(ctx, ui, FitModelTabCtx { doc, spec, nl, param_names: &param_names }, state, tokens, meta, intents)
+                        }
+                        FitModalTab::Compare => render_fit_compare_tab(ui, spec, nl, locale, tokens, meta, intents),
+                        FitModalTab::Constrain => render_fit_constrain_tab(ctx, ui, &tab_ctx, state, tokens, meta, intents),
+                        FitModalTab::InitialValues => render_fit_initial_tab(ui, &tab_ctx, state, tokens, meta, intents),
+                        FitModalTab::Range => render_fit_range_tab(ui, &tab_ctx, state, tokens, meta, intents),
+                        FitModalTab::Weight => render_fit_weight_tab(ui, &tab_ctx, locale, tokens, meta, intents),
+                        FitModalTab::Output => render_fit_output_tab(ui, spec, nl, locale, state, tokens, meta, intents),
+                    }
+                });
+        },
+        |ui, footer_state, meta, intents| {
+            let footer_spec = super::ui_kit::AnalysisParamFooterSpec {
+                locale,
+                is_create_mode: is_create,
+                show_save_default: true,
+                saved_as_default: footer_state.method_saved_as_default,
+                show_method_reference: false,
+                method_reference_open: false,
+                ok_enablement: commit_en.clone(),
+                apply_enablement: commit_en.clone(),
+            };
+            match super::ui_kit::render_analysis_param_footer(ui, tokens, meta, &footer_spec) {
+                super::ui_kit::AnalysisParamFooterAction::None | super::ui_kit::AnalysisParamFooterAction::ToggleMethodReference => {}
+                super::ui_kit::AnalysisParamFooterAction::Cancel => {
+                    intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+                }
+                super::ui_kit::AnalysisParamFooterAction::SaveDefault => {
+                    footer_state.saved_default_spec = Some(spec.clone());
+                    footer_state.method_saved_as_default = true;
+                    intents.push(UiIntent::SaveEditParamsAsDefault);
+                }
+                super::ui_kit::AnalysisParamFooterAction::Apply => {
+                    intents.push(UiIntent::DialogButtonAction { action: String::from("apply") });
+                }
+                super::ui_kit::AnalysisParamFooterAction::Commit => {
+                    intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+                }
+            }
+        },
+    );
+
+    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+    } else if !wants_kb_before
+        && !ctx.egui_wants_keyboard_input()
+        && blocking_error.is_none()
+        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
+    {
+        intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+    } else if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Tab) || i.consume_key(Modifiers::CTRL, Key::PageDown)) {
+        step_fit_tab(&tabs, state, 1, intents);
+    } else if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) || i.consume_key(Modifiers::CTRL, Key::PageUp)) {
+        step_fit_tab(&tabs, state, -1, intents);
+    }
+
+    FitModalFrameReport {
+        modal_open: true,
+        dialog_rect_pt: capture.dialog_rect_pt,
+        outside_click_captured: capture.outside_click_captured,
+        outside_wheel_captured: capture.outside_wheel_captured,
+    }
+}
+
+pub(super) struct FitTabCtx<'a> {
+    pub(super) result_sheet_id: &'a SheetId,
+    pub(super) doc: &'a ProjectDocument,
+    pub(super) spec: &'a curvebook_doc::AnalysisSpec,
+    pub(super) nl: &'a NonlinearFitSpec,
+    pub(super) param_names: &'a [String],
+    pub(super) locale_preset: &'a LocalePreset,
+}
+
+fn step_fit_tab(tabs: &[FitModalTab], state: &mut FitModalEguiState, dir: isize, intents: &mut PendingUiIntents) {
+    if tabs.is_empty() {
+        return;
+    }
+    let len = tabs.len() as isize;
+    let cur = tabs.iter().position(|&t| t == state.active_tab).unwrap_or(0) as isize;
+    let next = tabs[(cur + dir).rem_euclid(len) as usize];
+    state.active_tab = next;
+    intents.push(UiIntent::SetEditParamsActiveTab { tab: next.slug().into() });
+}

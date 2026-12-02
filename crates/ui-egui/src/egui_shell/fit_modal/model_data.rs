@@ -1,0 +1,339 @@
+//! `[Data]` and `[Model]` tabs for the `Nonlinear Curve Fitting` modal.
+
+use curvebook_doc::{NonlinearFitSpec, ProjectDocument, TableArchetype};
+use curvebook_fit::{CompiledDslModel, DslEquationKind, EquationCatalogEntry, EquationCategory, ParametricModel, format_model_equation_tex};
+use egui::{Context, Id, Stroke, TextEdit, Ui, Vec2};
+
+use crate::i18n::tr;
+use crate::modal_predicates::ControlEnablement;
+
+use super::super::form_ctx::{FormCtx, SegmentItem};
+use super::super::stats_modals::{render_mv_role_badge, render_tex_equation_preview};
+use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+use super::helpers::{clear_fit_parameter_drafts, edit_fit_draft, resolve_fit_source_sheet, sync_summary_parameter_for_fit};
+use super::{FitModalEguiState, builtin_catalog};
+
+struct FitMvGridCtx<'a> {
+    doc: &'a ProjectDocument,
+    spec: &'a curvebook_doc::AnalysisSpec,
+    nl: &'a NonlinearFitSpec,
+    id_salt: &'a str,
+}
+
+fn render_fit_mv_mapping_grid(
+    ui: &mut Ui,
+    grid_ctx: &FitMvGridCtx<'_>,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> bool {
+    let FitMvGridCtx { doc, spec, nl, id_salt } = *grid_ctx;
+    let Some(ds) = resolve_fit_source_sheet(doc, spec) else {
+        return false;
+    };
+    let TableArchetype::MultipleVariables(mv) = &ds.archetype else {
+        return false;
+    };
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    form.section_title("Multiple-Variables Curve Mapping (X predictors, Y response, Grouping)");
+    let en = ControlEnablement::enabled();
+    egui::Grid::new(id_salt).num_columns(2).spacing([10.0, 4.0]).show(form.ui, |ui| {
+        for (idx, var) in mv.variables.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let mut row = FormCtx::modal(ui, tokens, form.meta);
+                render_mv_role_badge(row.ui, tokens, var.role, var.role_inferred);
+                row.ui.label(&var.title);
+                let eff_y = nl.effective_mv_y_columns();
+                if row.modal_seg_btn(&format!("fit.mv.y.{idx}"), "Y", nl.mv_y_column == Some(idx), &en) {
+                    edit_fit_draft(spec, intents, |fit| {
+                        fit.mv_y_column = Some(idx);
+                        fit.mv_y_columns.clear();
+                        fit.mv_x_columns.retain(|&c| c != idx);
+                    });
+                }
+                if row.modal_seg_btn(&format!("fit.mv.y_multi.{idx}"), "+Y", eff_y.contains(&idx) && nl.mv_y_columns.contains(&idx), &en) {
+                    edit_fit_draft(spec, intents, |fit| {
+                        if fit.mv_y_columns.is_empty()
+                            && let Some(prev) = fit.mv_y_column
+                        {
+                            fit.mv_y_columns.push(prev);
+                        }
+                        if let Some(p) = fit.mv_y_columns.iter().position(|&c| c == idx) {
+                            fit.mv_y_columns.remove(p);
+                        } else {
+                            fit.mv_y_columns.push(idx);
+                            fit.mv_y_columns.sort_unstable();
+                            fit.mv_x_columns.retain(|&c| c != idx);
+                        }
+                        fit.mv_y_column = fit.mv_y_columns.first().copied();
+                    });
+                }
+                if row.modal_seg_btn(&format!("fit.mv.x.{idx}"), "X", nl.mv_x_columns.contains(&idx), &en) {
+                    edit_fit_draft(spec, intents, |fit| {
+                        if let Some(p) = fit.mv_x_columns.iter().position(|&c| c == idx) {
+                            fit.mv_x_columns.remove(p);
+                        } else {
+                            fit.mv_x_columns.push(idx);
+                            fit.mv_x_columns.sort_unstable();
+                            fit.mv_y_columns.retain(|&c| c != idx);
+                            if fit.mv_y_column == Some(idx) {
+                                fit.mv_y_column = fit.mv_y_columns.first().copied();
+                            }
+                        }
+                    });
+                }
+                if row.modal_seg_btn(&format!("fit.mv.group.{idx}"), "Grp", nl.mv_group_columns.contains(&idx), &en) {
+                    edit_fit_draft(spec, intents, |fit| {
+                        if let Some(p) = fit.mv_group_columns.iter().position(|&c| c == idx) {
+                            fit.mv_group_columns.remove(p);
+                        } else {
+                            fit.mv_group_columns.push(idx);
+                            fit.mv_group_columns.sort_unstable();
+                        }
+                    });
+                }
+            });
+            if idx % 2 == 1 {
+                ui.end_row();
+            }
+        }
+    });
+    true
+}
+
+pub(super) fn render_fit_data_tab(
+    ui: &mut Ui,
+    doc: &ProjectDocument,
+    spec: &curvebook_doc::AnalysisSpec,
+    nl: &NonlinearFitSpec,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    if !render_fit_mv_mapping_grid(ui, &FitMvGridCtx { doc, spec, nl, id_salt: "fit_mv_data_grid" }, tokens, meta, intents) {
+        ui.label("All columns / datasets in the XY source table are available for fitting.");
+    }
+}
+
+pub(super) struct FitModelTabCtx<'a> {
+    pub(super) doc: &'a ProjectDocument,
+    pub(super) spec: &'a curvebook_doc::AnalysisSpec,
+    pub(super) nl: &'a NonlinearFitSpec,
+    pub(super) param_names: &'a [String],
+}
+
+pub(super) fn render_fit_model_tab(
+    ctx: &Context,
+    ui: &mut Ui,
+    model_ctx: FitModelTabCtx<'_>,
+    state: &mut FitModalEguiState,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let FitModelTabCtx { doc, spec, nl, param_names } = model_ctx;
+    if render_fit_mv_mapping_grid(ui, &FitMvGridCtx { doc, spec, nl, id_salt: "fit_mv_model_grid" }, tokens, meta, intents) {
+        ui.add_space(4.0);
+    }
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    let preview_params: Vec<(String, f64)> = param_names.iter().map(|p| (p.clone(), 1.0)).collect();
+    let tex = format_model_equation_tex(&nl.equation_id, nl.custom_dsl.as_deref(), &preview_params, false, 4);
+    form.section_title(tr(tokens.locale, "fit_params.eq.preview_heading"));
+    render_tex_equation_preview(form.ui, tokens, form.meta, "fit.eq.tex_preview", &tex, 13.5);
+
+    form.ui.add_space(4.0);
+    // Guidance Card
+    egui::Frame::NONE
+        .fill(tokens.panel_bg)
+        .stroke(Stroke::new(1.0, tokens.border))
+        .corner_radius(egui::CornerRadius::same(4))
+        .inner_margin(Vec2::new(8.0, 5.0))
+        .show(form.ui, |ui| {
+            let entry_opt = builtin_catalog().iter().find(|e| e.id == nl.equation_id);
+            let cat_str = entry_opt.map_or("Custom DSL Equation", |e| eq_category_label(e.category));
+            ui.label(
+                egui::RichText::new(format!("Guidance — {cat_str}  |  Parameters ({}): {}", param_names.len(), param_names.join(", ")))
+                    .small()
+                    .color(tokens.text_primary),
+            );
+        });
+
+    form.ui.add_space(6.0);
+    if let Some(use_dsl) = form.segmented_row([
+        SegmentItem::new("fit.eq.mode.builtin", "Built-in Library (117+)", false, !state.custom_dsl_enabled),
+        SegmentItem::new("fit.eq.custom_toggle", "Custom Equation DSL (Explicit / Implicit / ODE)", true, state.custom_dsl_enabled),
+    ]) {
+        state.custom_dsl_enabled = use_dsl;
+        if use_dsl {
+            edit_fit_draft(spec, intents, |fit| {
+                fit.custom_dsl = Some(state.custom_equation_draft.clone());
+                fit.parameter_rules.clear();
+                sync_summary_parameter_for_fit(fit);
+            });
+            clear_fit_parameter_drafts(state);
+        } else if nl.custom_dsl.is_some() {
+            edit_fit_draft(spec, intents, |fit| {
+                fit.custom_dsl = None;
+                fit.parameter_rules.clear();
+                sync_summary_parameter_for_fit(fit);
+            });
+            clear_fit_parameter_drafts(state);
+        }
+    }
+
+    form.ui.add_space(6.0);
+    if state.custom_dsl_enabled {
+        form.section_title("Custom Explicit / Implicit / ODE DSL Equation");
+        if let Some(preset_src) = form.segmented_row([
+            SegmentItem::new("fit.eq.dsl.explicit", "Explicit Example", "Y = Top * X / (Kd + X)", false),
+            SegmentItem::new("fit.eq.dsl.implicit", "Implicit F(X,Y)=0", "Y + Km * ln(Y / Y0) - Y0 + Vmax * X = 0", false),
+            SegmentItem::new("fit.eq.dsl.ode", "ODE System d[A]/dt", "d[A]/dt = -k_el * [A]\nY = [A]", false),
+        ]) {
+            state.custom_equation_draft = String::from(preset_src);
+            edit_fit_draft(spec, intents, |fit| {
+                fit.custom_dsl = Some(state.custom_equation_draft.clone());
+                fit.parameter_rules.clear();
+                sync_summary_parameter_for_fit(fit);
+            });
+            clear_fit_parameter_drafts(state);
+        }
+        let edit_resp = form.ui.add_sized(
+            Vec2::new(form.ui.available_width().max(180.0), 74.0),
+            TextEdit::multiline(&mut state.custom_equation_draft).id(Id::unique("fit.eq.custom_dsl")).code_editor(),
+        );
+        form.record_response(
+            &edit_resp,
+            "fit.eq.custom_dsl",
+            "textbox",
+            "Custom DSL Equation",
+            None,
+            Some(serde_json::json!(state.custom_equation_draft)),
+            true,
+            None,
+        );
+        if edit_resp.changed() {
+            edit_fit_draft(spec, intents, |fit| fit.custom_dsl = Some(state.custom_equation_draft.clone()));
+        }
+        match CompiledDslModel::compile("custom", &state.custom_equation_draft) {
+            Ok(compiled) => {
+                let kind_str = match compiled.kind() {
+                    DslEquationKind::Explicit => "Explicit algebraic",
+                    DslEquationKind::Implicit => "Implicit root-solve F(x,y)=0",
+                    DslEquationKind::OdeFirstOrder => "First-order RK45 ODE",
+                };
+                form.ui.label(
+                    egui::RichText::new(format!("Compiled OK ({kind_str}): params [{}]", compiled.param_names().join(", ")))
+                        .small()
+                        .color(tokens.link_green),
+                );
+            }
+            Err(err) => {
+                form.ui.label(egui::RichText::new(format!("DSL syntax note: {err}")).small().color(tokens.link_red));
+            }
+        }
+    } else {
+        let cat_filter_key = Id::unique("fit_modal.category_filter");
+        let mut active_cat: Option<EquationCategory> = ctx.data(|d| d.get_temp(cat_filter_key)).flatten();
+
+        form.horizontal(|row| {
+            let q_resp = row.ui.add_sized(
+                Vec2::new((row.ui.available_width() - 64.0).max(120.0), 22.0),
+                TextEdit::singleline(&mut state.model_search)
+                    .id(Id::unique("fit.eq.search"))
+                    .hint_text("Search 117+ equations (EC50, Michaelis, exponential, NIST)"),
+            );
+            row.record_response(
+                &q_resp,
+                "fit.eq.search",
+                "textbox",
+                "Search Equations",
+                None,
+                Some(serde_json::json!(state.model_search)),
+                true,
+                None,
+            );
+            if row.modal_seg_btn("fit.eq.search.clear", "Clear", false, &ControlEnablement::enabled()) {
+                state.model_search.clear();
+            }
+        });
+
+        form.ui.add_space(4.0);
+        let cat_items = std::iter::once(SegmentItem::new("fit.eq.cat.all", "All Categories", None, active_cat.is_none())).chain(
+            ALL_EQ_CATEGORIES
+                .iter()
+                .map(|&cat| SegmentItem::new(format!("fit.eq.cat.{cat:?}"), eq_category_label(cat), Some(cat), active_cat == Some(cat))),
+        );
+        if let Some(picked_cat) = form.segmented_row(cat_items) {
+            active_cat = if picked_cat == active_cat { None } else { picked_cat };
+            ctx.data_mut(|d| d.insert_temp(cat_filter_key, active_cat));
+        }
+
+        form.ui.add_space(4.0);
+        let q = state.model_search.trim().to_ascii_lowercase();
+        let matches: Vec<&EquationCatalogEntry> = builtin_catalog()
+            .iter()
+            .filter(|e| {
+                active_cat.is_none_or(|c| e.category == c)
+                    && (q.is_empty()
+                        || e.id.to_ascii_lowercase().contains(&q)
+                        || e.name.to_ascii_lowercase().contains(&q)
+                        || eq_category_label(e.category).to_ascii_lowercase().contains(&q))
+            })
+            .collect();
+        form.ui.label(
+            egui::RichText::new(format!("Showing {} of {} built-in equations", matches.len(), builtin_catalog().len()))
+                .small()
+                .color(tokens.text_muted),
+        );
+        let en = ControlEnablement::enabled();
+        for entry in matches {
+            let selected = nl.custom_dsl.is_none() && nl.equation_id == entry.id;
+            let lbl = format!("{} [{}]", entry.name, entry.param_names.join(", "));
+            if form.modal_radio(&format!("fit.eq.item.{}", entry.id), &lbl, selected, &en) {
+                edit_fit_draft(spec, intents, |fit| {
+                    fit.equation_id = entry.id.clone();
+                    fit.custom_dsl = None;
+                    fit.parameter_rules.clear();
+                    sync_summary_parameter_for_fit(fit);
+                });
+                clear_fit_parameter_drafts(state);
+            }
+        }
+    }
+}
+
+const ALL_EQ_CATEGORIES: [EquationCategory; 14] = [
+    EquationCategory::DoseResponseStimulation,
+    EquationCategory::DoseResponseInhibition,
+    EquationCategory::ReceptorBinding,
+    EquationCategory::EnzymeKinetics,
+    EquationCategory::Exponential,
+    EquationCategory::Polynomial,
+    EquationCategory::Gaussian,
+    EquationCategory::SineWave,
+    EquationCategory::Growth,
+    EquationCategory::Peak,
+    EquationCategory::StandardCurve,
+    EquationCategory::Radiobiology,
+    EquationCategory::NistBenchmark,
+    EquationCategory::UserDefined,
+];
+
+fn eq_category_label(cat: EquationCategory) -> &'static str {
+    match cat {
+        EquationCategory::DoseResponseStimulation => "Dose-Response (Stim)",
+        EquationCategory::DoseResponseInhibition => "Dose-Response (Inhib)",
+        EquationCategory::ReceptorBinding => "Binding",
+        EquationCategory::EnzymeKinetics => "Enzyme Kinetics",
+        EquationCategory::Exponential => "Exponential",
+        EquationCategory::Polynomial => "Polynomial",
+        EquationCategory::Gaussian => "Gaussian",
+        EquationCategory::SineWave => "Sine / Wave",
+        EquationCategory::Growth => "Growth",
+        EquationCategory::Peak => "Peak",
+        EquationCategory::StandardCurve => "Standard Curve",
+        EquationCategory::Radiobiology => "Radiobiology",
+        EquationCategory::NistBenchmark => "NIST StRD",
+        EquationCategory::UserDefined => "User-Defined",
+    }
+}

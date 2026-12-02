@@ -1631,30 +1631,6 @@ fn modal_clipped_text(form: &mut FormCtx<'_>, widget_id: &str, role: &str, text:
     });
 }
 
-pub(super) struct StepperSpec<'a> {
-    pub(super) id_prefix: &'a str,
-    pub(super) label: &'a str,
-    pub(super) value_text: &'a str,
-    pub(super) enablement: &'a ControlEnablement,
-}
-
-pub(super) fn render_stepper_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: StepperSpec<'_>) -> i8 {
-    super::form_ctx::FormCtx::modal(ui, tokens, meta)
-        .stepper_row(super::form_ctx::StepperRowSpec::new(spec.id_prefix, spec.label, spec.value_text).with_enablement(spec.enablement.clone()))
-}
-
-pub(super) fn render_section_title(ui: &mut Ui, tokens: &Tokens, title: &str) {
-    crate::egui_shell::ui_kit::plain_clipped_label(
-        ui,
-        title,
-        ui.available_width().max(40.0),
-        18.0,
-        FontId::proportional(11.5),
-        tokens.text_muted,
-        false,
-    );
-}
-
 pub(super) struct ClippedTextSpec<'a> {
     pub(super) widget_id: &'a str,
     pub(super) role: &'a str,
@@ -1716,10 +1692,7 @@ pub(super) fn render_selectable_status_text(ui: &mut Ui, meta: &mut FrameInspect
     resp
 }
 
-pub(super) use crate::egui_shell::ui_kit::{
-    record_widget, render_modal_checkbox, render_modal_checkbox_with_tooltip, render_modal_radio, render_modal_radio_with_tooltip,
-    render_modal_seg_btn, render_modal_seg_btn_with_tooltip, render_modal_textbox_row,
-};
+pub(super) use crate::egui_shell::ui_kit::{record_widget, render_modal_seg_btn};
 
 pub(super) fn column_titles_for_draft(doc: &ProjectDocument, src_id: Option<&SheetId>) -> Vec<String> {
     let Some(id) = src_id else {

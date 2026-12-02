@@ -1,0 +1,291 @@
+//! `[Output]` tab and confidence-interval hover help for the `Nonlinear Curve Fitting` modal.
+
+use curvebook_doc::{FitFlagRules, IdentifiabilityMode, NonlinearFitSpec, PValueFormat};
+use curvebook_math::SafeClamp;
+use egui::Ui;
+
+use crate::i18n::tr;
+use crate::modal_predicates::r9_pvalue_precision_spinner;
+
+use super::super::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec};
+use super::super::{FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
+use super::FitModalEguiState;
+use super::helpers::{edit_fit_draft, resolve_parameter_names, sync_summary_parameter_for_fit};
+
+/// Confidence-interval and curve-band choices on the Output tab of the Nonlinear Curve Fitting modal (`R10.49`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FitCiChoice {
+    ProfileLikelihood,
+    SymmetricWald,
+    Confidence90,
+    Confidence95,
+    Confidence99,
+    ConfidenceBands,
+    PredictionBands,
+}
+
+impl FitCiChoice {
+    /// Every confidence-interval and band choice on the Output tab.
+    pub const ALL: [Self; 7] = [
+        Self::ProfileLikelihood,
+        Self::SymmetricWald,
+        Self::Confidence90,
+        Self::Confidence95,
+        Self::Confidence99,
+        Self::ConfidenceBands,
+        Self::PredictionBands,
+    ];
+
+    /// Widget ID rendered for this choice in [`super::render_fit_modal`].
+    #[must_use]
+    pub const fn widget_id(self) -> &'static str {
+        match self {
+            Self::ProfileLikelihood => "fit.ci.profile",
+            Self::SymmetricWald => "fit.ci.wald",
+            Self::Confidence90 => "fit.conf.90",
+            Self::Confidence95 => "fit.conf.95",
+            Self::Confidence99 => "fit.conf.99",
+            Self::ConfidenceBands => "fit.out.conf_bands",
+            Self::PredictionBands => "fit.out.pred_bands",
+        }
+    }
+}
+
+/// Concise, localized one-line hover help explaining each confidence-interval and curve-band choice (`R10.49`).
+#[must_use]
+pub fn fit_ci_hover_help(locale: &str, choice: FitCiChoice) -> &'static str {
+    match choice {
+        FitCiChoice::ProfileLikelihood => tr(locale, "fit.ci.help.profile"),
+        FitCiChoice::SymmetricWald => tr(locale, "fit.ci.help.wald"),
+        FitCiChoice::Confidence90 => tr(locale, "fit.conf.help.90"),
+        FitCiChoice::Confidence95 => tr(locale, "fit.conf.help.95"),
+        FitCiChoice::Confidence99 => tr(locale, "fit.conf.help.99"),
+        FitCiChoice::ConfidenceBands => tr(locale, "fit.out.help.conf_bands"),
+        FitCiChoice::PredictionBands => tr(locale, "fit.out.help.pred_bands"),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum OutputToggle {
+    ConfBands,
+    PredBands,
+    Interp,
+    Unstable,
+    Normality,
+    ResidualsTab,
+    CovTab,
+}
+
+#[derive(Clone, Copy)]
+enum FlagToggle {
+    ShowSe,
+    FlagsEnable,
+    CreateSummaryGraph,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_fit_output_tab(
+    ui: &mut Ui,
+    spec: &curvebook_doc::AnalysisSpec,
+    nl: &NonlinearFitSpec,
+    locale: &str,
+    state: &mut FitModalEguiState,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    form.section_title("Confidence Intervals & Curve Bands");
+    if let Some(use_profile) = form.radio_grid(
+        [
+            RadioItem::new("fit.ci.profile", "Profile-likelihood asymmetrical CIs (recommended)", true)
+                .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::ProfileLikelihood)),
+            RadioItem::new("fit.ci.wald", "Symmetric Wald-t intervals", false).with_tooltip(fit_ci_hover_help(locale, FitCiChoice::SymmetricWald)),
+        ],
+        |&v| nl.profile_likelihood_ci == v,
+    ) {
+        edit_fit_draft(spec, intents, |fit| fit.profile_likelihood_ci = use_profile);
+    }
+
+    let conf_pct = spec.confidence_level.percent();
+    if let Some(pct) = form.segmented_row([
+        SegmentItem::new("fit.conf.90", "90% CI", 90.0_f64, (conf_pct - 90.0).abs() < 0.05)
+            .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::Confidence90)),
+        SegmentItem::new("fit.conf.95", "95% CI", 95.0, (conf_pct - 95.0).abs() < 0.05)
+            .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::Confidence95)),
+        SegmentItem::new("fit.conf.99", "99% CI", 99.0, (conf_pct - 99.0).abs() < 0.05)
+            .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::Confidence99)),
+    ]) && let Ok(level) = curvebook_doc::ConfidenceLevel::from_percent(pct)
+    {
+        intents.push(UiIntent::SetEditParamsConfidence { level });
+    }
+
+    form.ui.add_space(6.0);
+    form.section_title("Diagnostics, Interpolation & Output Tabs");
+    let unstable_checked = nl.effective_identifiability_mode() == Some(IdentifiabilityMode::IdentifyUnstableParameters);
+    form.check_list(
+        [
+            CheckItem::new("fit.out.conf_bands", "Plot 95% confidence bands", nl.confidence_bands, OutputToggle::ConfBands)
+                .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::ConfidenceBands)),
+            CheckItem::new("fit.out.pred_bands", "Plot 95% prediction bands", nl.prediction_bands, OutputToggle::PredBands)
+                .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::PredictionBands)),
+            CheckItem::new("fit.out.interp", "Interpolate unknowns from standard curve", nl.interpolate_unknowns, OutputToggle::Interp),
+            CheckItem::new("fit.out.unstable", "Identify unstable / ambiguous parameters", unstable_checked, OutputToggle::Unstable),
+            CheckItem::new("fit.out.normality", "Test normality of residuals + Runs test", nl.normality_of_residuals, OutputToggle::Normality),
+            CheckItem::new("fit.out.residuals_tab", "Emit Residuals diagnostics tab", nl.emit_residuals_tab, OutputToggle::ResidualsTab),
+            CheckItem::new("fit.out.cov_tab", "Emit Parameter Covariance Matrix tab", nl.emit_covariance_tab, OutputToggle::CovTab),
+        ],
+        |toggle| {
+            edit_fit_draft(spec, intents, |fit| match toggle {
+                OutputToggle::ConfBands => fit.confidence_bands = !nl.confidence_bands,
+                OutputToggle::PredBands => fit.prediction_bands = !nl.prediction_bands,
+                OutputToggle::Interp => fit.interpolate_unknowns = !nl.interpolate_unknowns,
+                OutputToggle::Unstable => {
+                    let next_val = !unstable_checked;
+                    fit.identify_unstable_parameters = next_val;
+                    fit.identifiability_mode = if next_val {
+                        Some(IdentifiabilityMode::IdentifyUnstableParameters)
+                    } else if fit.identifiability_mode == Some(IdentifiabilityMode::IdentifyUnstableParameters) {
+                        None
+                    } else {
+                        fit.identifiability_mode
+                    };
+                }
+                OutputToggle::Normality => fit.normality_of_residuals = !nl.normality_of_residuals,
+                OutputToggle::ResidualsTab => fit.emit_residuals_tab = !nl.emit_residuals_tab,
+                OutputToggle::CovTab => fit.emit_covariance_tab = !nl.emit_covariance_tab,
+            });
+        },
+    );
+    render_fit_identifiability_and_flags_controls(&mut form, spec, nl, locale, state, intents);
+
+    form.ui.add_space(6.0);
+    form.section_title("P-Value Display Formatting");
+    if let Some(slug) = form.segmented_row([
+        SegmentItem::new("fit.out.pval.four_decimal", "0.0001", "four_decimal", matches!(spec.p_value_format, PValueFormat::FourDecimal)),
+        SegmentItem::new("fit.out.pval.apa", "APA", "apa", matches!(spec.p_value_format, PValueFormat::Apa)),
+        SegmentItem::new("fit.out.pval.nejm", "NEJM", "nejm", matches!(spec.p_value_format, PValueFormat::Nejm)),
+        SegmentItem::new("fit.out.pval.custom", "Custom", "custom", matches!(spec.p_value_format, PValueFormat::Custom { .. })),
+    ]) {
+        intents.push(UiIntent::StatParams(StatParamsIntent::SetPValueFormat { slug: slug.to_owned() }));
+    }
+    let digits = match spec.p_value_format {
+        PValueFormat::FourDecimal => 4,
+        PValueFormat::Apa | PValueFormat::Nejm => 3,
+        PValueFormat::Custom { decimals, .. } => decimals,
+    };
+    let r9_en = r9_pvalue_precision_spinner(&spec.p_value_format);
+    let step =
+        form.stepper_row(StepperRowSpec::new("fit.out.pvalue.digits", "Custom P-Value Decimal Digits", &digits.to_string()).with_enablement(r9_en));
+    if step < 0 {
+        intents.push(UiIntent::StatParams(StatParamsIntent::StepPValueDigits { delta: -1 }));
+    } else if step > 0 {
+        intents.push(UiIntent::StatParams(StatParamsIntent::StepPValueDigits { delta: 1 }));
+    }
+}
+
+fn render_fit_identifiability_and_flags_controls(
+    form: &mut FormCtx<'_>,
+    spec: &curvebook_doc::AnalysisSpec,
+    nl: &NonlinearFitSpec,
+    locale: &str,
+    state: &mut FitModalEguiState,
+    intents: &mut PendingUiIntents,
+) {
+    form.ui.add_space(4.0);
+    form.modal_textbox_row(intents, "fit.diagnostics.r2.input", "Flag R² Below Threshold (0..1)", "e.g. 0.90", &mut state.r2_threshold_draft, 96.0);
+    form.ui.add_space(4.0);
+    form.section_title(tr(locale, "fit.ident.heading"));
+    let eff_ident = nl.effective_identifiability_mode();
+    if let Some(mode) = form.segmented_row([
+        SegmentItem::new(
+            "fit.ident.unstable",
+            tr(locale, "fit.ident.unstable"),
+            IdentifiabilityMode::IdentifyUnstableParameters,
+            eff_ident == Some(IdentifiabilityMode::IdentifyUnstableParameters),
+        ),
+        SegmentItem::new(
+            "fit.ident.ambiguous",
+            tr(locale, "fit.ident.ambiguous"),
+            IdentifiabilityMode::IdentifyAmbiguousFits,
+            eff_ident == Some(IdentifiabilityMode::IdentifyAmbiguousFits),
+        ),
+        SegmentItem::new(
+            "fit.ident.report_all",
+            tr(locale, "fit.ident.report_all"),
+            IdentifiabilityMode::ReportAll,
+            eff_ident == Some(IdentifiabilityMode::ReportAll),
+        ),
+    ]) {
+        edit_fit_draft(spec, intents, |fit| {
+            fit.identifiability_mode = Some(mode);
+            fit.identify_unstable_parameters = mode == IdentifiabilityMode::IdentifyUnstableParameters;
+        });
+    }
+
+    let flags_enabled = nl.fit_flag_rules.as_ref().is_some_and(FitFlagRules::has_any_rule);
+    form.check_list(
+        [
+            CheckItem::new("fit.out.show_se", tr(locale, "fit.out.show_se"), nl.should_show_standard_errors(), FlagToggle::ShowSe),
+            CheckItem::new("fit.flags.enable", tr(locale, "fit.flags.enable"), flags_enabled, FlagToggle::FlagsEnable),
+            CheckItem::new(
+                "fit.out.create_summary_graph",
+                tr(locale, "fit.out.create_summary_graph"),
+                nl.create_summary_graph,
+                FlagToggle::CreateSummaryGraph,
+            ),
+        ],
+        |toggle| {
+            edit_fit_draft(spec, intents, |fit| match toggle {
+                FlagToggle::ShowSe => fit.show_standard_errors = Some(!nl.should_show_standard_errors()),
+                FlagToggle::FlagsEnable => {
+                    fit.fit_flag_rules = if flags_enabled {
+                        None
+                    } else {
+                        Some(FitFlagRules {
+                            min_r_squared: fit.flag_r_squared_below.or(Some(0.8)),
+                            min_observations: Some(4),
+                            max_dependency: Some(0.999),
+                            min_normality_p: Some(0.05),
+                            min_runs_or_lof_p: Some(0.05),
+                            max_rout_outliers: Some(3),
+                            exclude_flagged_from_summary: false,
+                        })
+                    };
+                }
+                FlagToggle::CreateSummaryGraph => {
+                    fit.create_summary_graph = !nl.create_summary_graph;
+                    sync_summary_parameter_for_fit(fit);
+                }
+            });
+        },
+    );
+    if nl.create_summary_graph {
+        let summary_params = resolve_parameter_names(nl);
+        if !summary_params.is_empty() {
+            let active_summary_param = nl
+                .summary_parameter
+                .as_deref()
+                .filter(|p| summary_params.iter().any(|cand| cand == p))
+                .or_else(|| summary_params.first().map(String::as_str));
+            let en = crate::modal_predicates::ControlEnablement::enabled();
+            form.horizontal_wrapped(|row| {
+                row.ui.label(egui::RichText::new("Summary Parameter:").small().color(row.tokens.text_muted));
+                for param in &summary_params {
+                    if row.modal_seg_btn(&format!("fit.out.summary_param.{param}"), param, active_summary_param == Some(param.as_str()), &en) {
+                        edit_fit_draft(spec, intents, |fit| fit.summary_parameter = Some(param.clone()));
+                    }
+                }
+            });
+        }
+    }
+    let sig_display = nl.output_significant_digits.map_or_else(|| String::from("Auto"), |d| d.to_string());
+    let sig_step = form.stepper_row(StepperRowSpec::new("fit.out.sig_figs", tr(locale, "fit.out.sig_figs"), &sig_display));
+    if sig_step != 0 {
+        edit_fit_draft(spec, intents, |fit| {
+            let cur = fit.output_significant_digits.unwrap_or(4) as i16;
+            let updated = (cur + sig_step as i16).clamp_or_lo(1, 15) as u8;
+            fit.output_significant_digits = Some(updated);
+        });
+    }
+}
