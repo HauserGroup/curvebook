@@ -1,0 +1,140 @@
+#![forbid(unsafe_code)]
+//! Dependent-sheet delete confirmation parity across in-window Menu Bar and Command Palette (`R10.52`).
+
+use curvebook_doc::SheetId;
+use curvebook_engine::Session;
+use curvebook_engine::cmd::sheet::preview_sheet_delete_dependents;
+use curvebook_ui_egui::UiApp;
+use curvebook_ui_egui::egui_shell::command_palette::filter_palette_commands;
+use curvebook_ui_egui::egui_shell::driver::{EguiHumanPathDriver, TextBleedPolicy, build_driver_font_definitions};
+use curvebook_ui_egui::egui_shell::inspect_bridge::render_egui_shell_frame;
+use curvebook_ui_egui::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
+use curvebook_ui_egui::interaction::ViewportMetrics;
+use curvebook_ui_egui::theme::{UiThemeMode, UiThemeSpec};
+use egui::{Key, Modifiers};
+use serde_json::json;
+
+use crate::common::TestRes;
+
+struct DeleteConfirmHarnessState {
+    app: UiApp,
+}
+
+fn render_delete_confirm_harness(ui: &mut egui::Ui, meta: &mut FrameInspectMeta, state: &mut DeleteConfirmHarnessState) {
+    let mut intents = PendingUiIntents::new();
+    let mut views = std::mem::take(&mut state.app.egui_views);
+    let _ = render_egui_shell_frame(ui, &state.app, &mut views, meta, &mut intents);
+    state.app.egui_views = views;
+    let _ = intents.commit_if_settled(&mut state.app, ui.ctx().will_discard());
+}
+
+fn make_driver(app: UiApp) -> EguiHumanPathDriver<'static, DeleteConfirmHarnessState> {
+    let tokens = Tokens::from_theme_spec(&UiThemeSpec::for_mode(UiThemeMode::Light), "en");
+    let mut driver = EguiHumanPathDriver::with_tokens_and_fonts(
+        DeleteConfirmHarnessState { app },
+        ViewportMetrics::new(1440.0, 800.0, 1.0),
+        tokens,
+        build_driver_font_definitions(),
+        render_delete_confirm_harness,
+    );
+    driver.set_bleed_policy(TextBleedPolicy::AllowVerticalScrollClip);
+    driver
+}
+
+#[test]
+fn dependent_sheet_delete_confirmation_across_menu_bar_and_command_palette() -> TestRes {
+    let mut app = UiApp::new();
+    app.host_draws_menu_bar = false;
+    assert_eq!(app.set_locale("en"), "en");
+
+    // Create a DataSheet with auto_family (paired Info + Graph), a downstream ResultSheet, and a Layout embedding the Graph.
+    app.execute_command(
+        "sheet.createData",
+        json!({ "sheet_id": "ds-root", "title": "Assay Data", "kind": "column", "cols": 2, "rows": 3, "auto_family": true }),
+    )
+    .map_err(|e| e.to_string())?;
+    app.execute_command("table.setCells", json!({ "sheet_id": "ds-root", "rows": [[10.0, 20.0], [12.0, 22.0], [11.0, 21.0]] }))
+        .map_err(|e| e.to_string())?;
+    app.execute_command("analysis.run", json!({ "source_sheet_id": "ds-root", "kind": "descriptive_stats", "title": "Summary Stats" }))
+        .map_err(|e| e.to_string())?;
+    let graph_id = app.document().graph_sheets.first().map(|g| g.id.clone()).ok_or("missing auto graph")?;
+    let info_id = app.document().data_sheet(&SheetId::new("ds-root")).and_then(|d| d.info_sheet_id.clone()).ok_or("missing paired info")?;
+    let result_id = app.document().result_sheets.first().map(|r| r.id.clone()).ok_or("missing result")?;
+    app.execute_command("layout.create", json!({ "sheet_id": "lay-keep", "title": "Surviving Layout" })).map_err(|e| e.to_string())?;
+    app.execute_command("layout.addPanel", json!({ "sheet_id": "lay-keep", "graph_sheet_id": graph_id.as_str() })).map_err(|e| e.to_string())?;
+    // Also add an independent leaf DataSheet (no paired info, no auto graph).
+    app.execute_command(
+        "sheet.createData",
+        json!({ "sheet_id": "ds-leaf", "title": "Leaf Table", "kind": "column", "cols": 1, "rows": 2, "auto_family": false, "auto_graph": false }),
+    )
+    .map_err(|e| e.to_string())?;
+    app.execute_command("sheet.select", json!({ "sheet_id": "ds-root" })).map_err(|e| e.to_string())?;
+
+    let expected_deps = preview_sheet_delete_dependents(app.document(), &SheetId::new("ds-root"));
+    assert!(expected_deps.contains(&info_id), "paired unshared info must be in preview: {expected_deps:?}");
+    assert!(expected_deps.contains(&result_id), "downstream result must be in preview: {expected_deps:?}");
+    assert!(expected_deps.contains(&graph_id), "downstream graph must be in preview: {expected_deps:?}");
+    assert!(!expected_deps.contains(&SheetId::new("lay-keep")), "surviving layout must not be in preview: {expected_deps:?}");
+    assert!(!expected_deps.contains(&SheetId::new("ds-leaf")), "unrelated leaf must not be in preview: {expected_deps:?}");
+
+    let mut driver = make_driver(app);
+
+    // (a) Menu Bar Data -> Delete Sheet opens NavigatorDeleteConfirmState without mutating the document; Cancel preserves all sheets.
+    driver.click_widget_id("menu.data")?;
+    driver.click_widget_id("menu.sheet.delete")?;
+    let confirm = driver.state().app.egui_views.leading_dock.delete_confirm.clone().ok_or("expected delete_confirm modal from Menu Bar")?;
+    let listed_ids: Vec<SheetId> = confirm.dependents.iter().map(|(id, _)| id.clone()).collect();
+    assert_eq!(listed_ids, expected_deps, "modal dependents must exactly match engine cascade preview");
+    assert!(driver.state().app.document().data_sheet(&SheetId::new("ds-root")).is_some(), "document must not mutate before confirm");
+    assert!(driver.frame_meta().find_by_widget_id("dialog.nav_delete_confirm").is_some());
+
+    driver.click_widget_id("nav.delete_confirm.cancel")?;
+    assert!(driver.state().app.egui_views.leading_dock.delete_confirm.is_none());
+    assert!(driver.state().app.document().data_sheet(&SheetId::new("ds-root")).is_some());
+    assert!(driver.state().app.document().info_sheet(&info_id).is_some());
+    assert!(driver.state().app.document().result_sheet(&result_id).is_some());
+    assert!(driver.state().app.document().graph_sheet(&graph_id).is_some());
+
+    // (b) Command Palette "Delete Sheet" opens modal with exact list, and Confirm deletes exact listed set + root while keeping lay-keep & ds-leaf.
+    driver.click_widget_id("toolbar.command_palette")?;
+    driver.type_text("sheet.delete")?;
+    driver.press_egui_key(Key::Enter, Modifiers::NONE);
+    let confirm_pal =
+        driver.state().app.egui_views.leading_dock.delete_confirm.clone().ok_or("expected delete_confirm modal from Command Palette")?;
+    let pal_listed_ids: Vec<SheetId> = confirm_pal.dependents.iter().map(|(id, _)| id.clone()).collect();
+    assert_eq!(pal_listed_ids, expected_deps);
+
+    driver.click_widget_id("nav.delete_confirm.confirm")?;
+    assert!(driver.state().app.egui_views.leading_dock.delete_confirm.is_none());
+    let doc_after = driver.state().app.document();
+    assert!(doc_after.data_sheet(&SheetId::new("ds-root")).is_none());
+    for dep in &expected_deps {
+        assert!(doc_after.sheet_section(dep).is_none(), "expected dependent `{dep}` deleted");
+    }
+    assert!(doc_after.layout_sheet(&SheetId::new("lay-keep")).is_some(), "surviving layout must remain");
+    assert!(doc_after.data_sheet(&SheetId::new("ds-leaf")).is_some(), "unrelated leaf must remain");
+
+    // (c) Leaf delete executes directly with cascade: false without opening modal.
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "ds-leaf" })).map_err(|e| e.to_string())?;
+    driver.run_settled();
+    driver.click_widget_id("menu.data")?;
+    driver.click_widget_id("menu.sheet.delete")?;
+    assert!(driver.state().app.egui_views.leading_dock.delete_confirm.is_none(), "leaf delete should not open confirmation modal");
+    assert!(driver.state().app.document().data_sheet(&SheetId::new("ds-leaf")).is_none(), "leaf sheet should be deleted immediately");
+
+    // (d) With no active sheet (even when lay-keep still exists), Menu Bar and Command Palette entries for sheet.delete are disabled.
+    let mut no_active_doc = driver.state().app.document().clone();
+    no_active_doc.active_sheet_id = None;
+    *driver.state_mut().app.session_mut() = Session::from_document(no_active_doc);
+    driver.run_settled();
+    let tip = curvebook_ui_egui::menus::command_tooltip(&driver.state().app, "sheet.delete").ok_or("missing sheet.delete tooltip")?;
+    assert!(!tip.enabled, "sheet.delete tooltip must be disabled when active_sheet_id is None");
+    driver.click_widget_id("menu.data")?;
+    let menu_entry = driver.frame_meta().find_by_widget_id("menu.sheet.delete").ok_or("missing menu.sheet.delete")?;
+    assert!(!menu_entry.enabled, "menu.sheet.delete must be disabled when active_sheet_id is None");
+    let pal_rows = filter_palette_commands(&driver.state().app, "sheet.delete", 16);
+    let pal_del = pal_rows.iter().find(|r| r.command_id == "sheet.delete").ok_or("missing sheet.delete in palette rows")?;
+    assert!(!pal_del.enabled, "palette sheet.delete must be disabled when active_sheet_id is None");
+    assert!(driver.state().app.document().layout_sheet(&SheetId::new("lay-keep")).is_some(), "no fallback sheet may be deleted");
+    Ok(())
+}

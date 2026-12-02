@@ -1309,6 +1309,7 @@ pub enum HostDialogOpener {
     Checkpoints,
     CommandPalette,
     Preferences,
+    DeleteSheetConfirm,
 }
 
 /// Resolved desktop command dispatch plan produced by [`resolve_host_command_route`].
@@ -1484,8 +1485,13 @@ fn resolve_project_or_sheet_route(
             HostCommandRoute::ui_sheet("ui.analyze.open", resolve_result_sheet_id(doc).or_else(|| resolve_data_sheet_id(doc)))
         }
         "sheet.reorder" => HostCommandRoute::engine("sheet.reorder", build_sheet_reorder_params(doc)?),
-        "sheet.delete"
-        | "sheet.duplicate"
+        "sheet.delete" => {
+            let Some(active_id) = doc.active_sheet_id.clone() else {
+                return Err(String::from("no active sheet available for `sheet.delete`"));
+            };
+            HostCommandRoute::dialog(HostDialogOpener::DeleteSheetConfirm, Some(active_id), None)
+        }
+        "sheet.duplicate"
         | "sheet.duplicateFamily"
         | "sheet.freeze"
         | "sheet.unfreeze"
@@ -1877,6 +1883,19 @@ pub fn open_host_dialog(app: &mut UiApp, opener: HostDialogOpener, target_sheet_
             let shortcuts = app.shortcuts.clone();
             app.egui_views.app_modals.open_preferences(&shortcuts, None);
             Ok(json!({ "dialog": "Preferences" }))
+        }
+        HostDialogOpener::DeleteSheetConfirm => {
+            let sid =
+                parsed_target.or_else(|| doc.active_sheet_id.clone()).ok_or_else(|| String::from("no active sheet available for `sheet.delete`"))?;
+            let mut intents = crate::egui_shell::PendingUiIntents::default();
+            intents.push(crate::egui_shell::UiIntent::RequestDeleteSheet { sheet_id: sid.clone() });
+            intents.commit_if_settled(app, false).map_err(|err| err.to_string())?;
+            let confirmation_required = app.egui_views.leading_dock.delete_confirm.is_some();
+            Ok(json!({
+                "dialog": if confirmation_required { "NavigatorDeleteConfirm" } else { "DeletedSheet" },
+                "sheet_id": sid.as_str(),
+                "confirmation_required": confirmation_required,
+            }))
         }
     }
 }
