@@ -4,12 +4,10 @@
 //! non-regular files (directories, FIFOs, sockets, device nodes) via non-blocking metadata checks
 //! before reading, and guards stored `ExternalDelimitedFile` links during recalculation.
 
-#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use curvebook_doc::{ErrorCode, LinkSource};
-#[cfg(not(target_arch = "wasm32"))]
 use curvebook_platform::{PlatformError, WorkdirGuard, ensure_regular_file};
 use serde_json::{Value, json};
 
@@ -62,7 +60,6 @@ pub enum ExternalPathPolicy {
     #[default]
     Unconstrained,
     /// Confine all filesystem reads, writes, and stored external links strictly inside `WorkdirGuard`.
-    #[cfg(not(target_arch = "wasm32"))]
     Workdir(WorkdirGuard),
     /// Reject every external filesystem access (reads, writes, and stored external link refreshes).
     RejectExternal,
@@ -86,20 +83,17 @@ impl ExternalPathPolicy {
     /// # Errors
     /// Returns [`EngineError`] with [`ErrorCode::BadInput`] if `workdir` is not an accessible
     /// directory, or [`ErrorCode::IoError`] if canonicalization fails.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn workdir(workdir: &Path) -> Result<Self, EngineError> {
         Ok(Self::Workdir(WorkdirGuard::new(workdir)?))
     }
 
     /// Construct a policy from an already validated [`WorkdirGuard`].
-    #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
     pub const fn from_guard(guard: WorkdirGuard) -> Self {
         Self::Workdir(guard)
     }
 
     /// Active [`WorkdirGuard`], when this policy confines paths to a workspace directory.
-    #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
     pub const fn workdir_guard(&self) -> Option<&WorkdirGuard> {
         match self {
@@ -184,7 +178,6 @@ impl ExternalPathPolicy {
             match self {
                 Self::Unconstrained => {}
                 Self::RejectExternal => return Err(reject_external_err(path)),
-                #[cfg(not(target_arch = "wasm32"))]
                 Self::Workdir(guard) => {
                     let resolved = guard.resolve(path)?;
                     *path = resolved.to_string_lossy().into_owned();
@@ -206,27 +199,10 @@ impl ExternalPathPolicy {
     /// # Errors
     /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] on policy/escape violation,
     /// [`ErrorCode::BadInput`] for empty paths or non-regular files, [`ErrorCode::ResourceLimit`]
-    /// if size exceeds `max_bytes`, [`ErrorCode::IoError`] if reading fails, or
-    /// [`ErrorCode::UnsupportedFormat`] on `wasm32`.
+    /// if size exceeds `max_bytes`, or [`ErrorCode::IoError`] if reading fails.
     pub(crate) fn read_binary_file(&self, raw_path: &str, label: &str, max_bytes: usize) -> Result<Vec<u8>, EngineError> {
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = max_bytes;
-            if matches!(self, Self::RejectExternal) {
-                return Err(reject_external_err(raw_path));
-            }
-            Err(EngineError::with_code(
-                ErrorCode::UnsupportedFormat,
-                format!("reading {label} `{raw_path}` from filesystem is unavailable on wasm32"),
-            )
-            .with_remediation("Supply `bytes_base64` or run on a native target.")
-            .with_details(json!({ "path": raw_path })))
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let resolved = self.resolve_target_path(raw_path, label)?;
-            curvebook_platform::fs::read_regular_file_bytes(&resolved, max_bytes).map_err(|err| map_read_platform_err(err, raw_path, label))
-        }
+        let resolved = self.resolve_target_path(raw_path, label)?;
+        curvebook_platform::fs::read_regular_file_bytes(&resolved, max_bytes).map_err(|err| map_read_platform_err(err, raw_path, label))
     }
 
     /// Atomically write `bytes` to `raw_path`, creating parent directories when needed and enforcing
@@ -234,45 +210,21 @@ impl ExternalPathPolicy {
     ///
     /// # Errors
     /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] on policy/escape violation,
-    /// [`ErrorCode::BadInput`] if `raw_path` is empty or invalid, [`ErrorCode::IoError`] on
-    /// filesystem write failure, or [`ErrorCode::UnsupportedFormat`] on `wasm32`.
+    /// [`ErrorCode::BadInput`] if `raw_path` is empty or invalid, or [`ErrorCode::IoError`] on
+    /// filesystem write failure.
     pub(crate) fn write_atomic_bytes(&self, raw_path: &str, bytes: &[u8]) -> Result<(), EngineError> {
         validate_raw_path(raw_path, "output path")?;
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = bytes;
-            if matches!(self, Self::RejectExternal) {
-                return Err(reject_external_err(raw_path));
-            }
-            Err(EngineError::with_code(ErrorCode::UnsupportedFormat, format!("writing `{raw_path}` to local filesystem is unsupported on wasm32"))
-                .with_details(json!({ "path": raw_path })))
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let resolved = self.resolve_target_path(raw_path, "output path")?;
-            write_resolved_atomic(&resolved, raw_path, bytes)
-        }
+        let resolved = self.resolve_target_path(raw_path, "output path")?;
+        write_resolved_atomic(&resolved, raw_path, bytes)
     }
 
     /// Atomically write archive bytes to `raw_path` after verifying any pre-existing target file does
     /// not carry a `schema_version` newer than [`curvebook_doc::CURRENT_SCHEMA_VERSION`].
     pub(crate) fn write_atomic_archive_bytes(&self, raw_path: &str, bytes: &[u8]) -> Result<(), EngineError> {
         validate_raw_path(raw_path, "output path")?;
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = bytes;
-            if matches!(self, Self::RejectExternal) {
-                return Err(reject_external_err(raw_path));
-            }
-            Err(EngineError::with_code(ErrorCode::UnsupportedFormat, format!("writing `{raw_path}` to local filesystem is unsupported on wasm32"))
-                .with_details(json!({ "path": raw_path })))
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let resolved = self.resolve_target_path(raw_path, "output path")?;
-            curvebook_format::ensure_existing_archive_not_newer(&resolved)?;
-            write_resolved_atomic(&resolved, raw_path, bytes)
-        }
+        let resolved = self.resolve_target_path(raw_path, "output path")?;
+        curvebook_format::ensure_existing_archive_not_newer(&resolved)?;
+        write_resolved_atomic(&resolved, raw_path, bytes)
     }
 
     /// Resolve a `project.open` target path and determine whether it targets an unpacked directory.
@@ -280,59 +232,42 @@ impl ExternalPathPolicy {
     /// Rejects escapes, broken symlinks, and non-regular archive files before opening.
     pub(crate) fn resolve_project_open_target(&self, raw_path: &str, explicit_unpacked: bool) -> Result<(PathBuf, bool), EngineError> {
         let resolved = self.resolve_target_path(raw_path, "project")?;
-        #[cfg(target_arch = "wasm32")]
-        {
-            let use_unpacked = explicit_unpacked || has_unpacked_dir_suffix(&resolved);
-            Ok((resolved, use_unpacked))
+        let use_unpacked = explicit_unpacked || has_unpacked_dir_suffix(&resolved) || curvebook_format::is_unpacked_project_dir(&resolved);
+        if use_unpacked {
+            ensure_unpacked_dir_if_present(&resolved, raw_path)?;
+        } else {
+            ensure_regular_file(&resolved).map_err(|err| map_read_platform_err(err, raw_path, "project file"))?;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let use_unpacked = explicit_unpacked || has_unpacked_dir_suffix(&resolved) || curvebook_format::is_unpacked_project_dir(&resolved);
-            if use_unpacked {
-                ensure_unpacked_dir_if_present(&resolved, raw_path)?;
-            } else {
-                ensure_regular_file(&resolved).map_err(|err| map_read_platform_err(err, raw_path, "project file"))?;
-            }
-            Ok((resolved, use_unpacked))
-        }
+        Ok((resolved, use_unpacked))
     }
 
     /// Resolve a `project.save` target path and determine whether it targets an unpacked directory.
     pub(crate) fn resolve_project_save_target(&self, raw_path: &str, explicit_unpacked: bool) -> Result<(PathBuf, bool), EngineError> {
         let resolved = self.resolve_target_path(raw_path, "output path")?;
-        #[cfg(target_arch = "wasm32")]
-        {
-            let use_unpacked = explicit_unpacked || has_unpacked_dir_suffix(&resolved);
-            Ok((resolved, use_unpacked))
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let use_unpacked = explicit_unpacked || has_unpacked_dir_suffix(&resolved) || curvebook_format::is_unpacked_project_dir(&resolved);
-            if use_unpacked {
-                ensure_unpacked_dir_if_present(&resolved, raw_path)?;
-            } else if resolved.is_dir() {
-                if let Err(err @ curvebook_format::FormatError::UnsupportedSchemaVersion { .. }) =
-                    curvebook_format::ensure_existing_unpacked_dir_not_newer(&resolved)
-                {
-                    return Err(EngineError::from(err));
-                }
-                return Err(EngineError::with_code(
-                    ErrorCode::BadInput,
-                    format!(
-                        "output path `{raw_path}` is an existing directory; specify a `.curvebook` archive file, a `.curvebook.d` directory, or set `unpacked: true`"
-                    ),
-                )
-                .with_details(json!({ "path": raw_path })));
+        let use_unpacked = explicit_unpacked || has_unpacked_dir_suffix(&resolved) || curvebook_format::is_unpacked_project_dir(&resolved);
+        if use_unpacked {
+            ensure_unpacked_dir_if_present(&resolved, raw_path)?;
+        } else if resolved.is_dir() {
+            if let Err(err @ curvebook_format::FormatError::UnsupportedSchemaVersion { .. }) =
+                curvebook_format::ensure_existing_unpacked_dir_not_newer(&resolved)
+            {
+                return Err(EngineError::from(err));
             }
-            Ok((resolved, use_unpacked))
+            return Err(EngineError::with_code(
+                ErrorCode::BadInput,
+                format!(
+                    "output path `{raw_path}` is an existing directory; specify a `.curvebook` archive file, a `.curvebook.d` directory, or set `unpacked: true`"
+                ),
+            )
+            .with_details(json!({ "path": raw_path })));
         }
+        Ok((resolved, use_unpacked))
     }
 
     pub(crate) fn resolve_target_path(&self, raw_path: &str, label: &str) -> Result<PathBuf, EngineError> {
         validate_raw_path(raw_path, label)?;
         match self {
             Self::Unconstrained => Ok(PathBuf::from(raw_path)),
-            #[cfg(not(target_arch = "wasm32"))]
             Self::Workdir(guard) => guard.resolve(raw_path).map_err(EngineError::from),
             Self::RejectExternal => Err(reject_external_err(raw_path)),
         }
@@ -357,7 +292,6 @@ fn reject_external_err(raw_path: &str) -> EngineError {
         .with_details(json!({ "path": raw_path }))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn ensure_unpacked_dir_if_present(resolved: &Path, raw_path: &str) -> Result<(), EngineError> {
     if let Ok(meta) = fs::metadata(resolved)
         && !meta.is_dir()
@@ -368,7 +302,6 @@ fn ensure_unpacked_dir_if_present(resolved: &Path, raw_path: &str) -> Result<(),
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn read_io_err(raw_path: &str, label: &str, detail: &str) -> EngineError {
     EngineError::with_code(ErrorCode::IoError, format!("failed reading {label} `{raw_path}`: {detail}"))
         .with_remediation("Verify the path exists and is readable.")
@@ -376,7 +309,6 @@ fn read_io_err(raw_path: &str, label: &str, detail: &str) -> EngineError {
         .with_details(json!({ "path": raw_path }))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn map_read_platform_err(err: PlatformError, raw_path: &str, label: &str) -> EngineError {
     match err {
         PlatformError::Io { message, .. } => read_io_err(raw_path, label, &message),
@@ -387,7 +319,6 @@ fn map_read_platform_err(err: PlatformError, raw_path: &str, label: &str) -> Eng
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn write_resolved_atomic(resolved: &Path, display_path: &str, bytes: &[u8]) -> Result<(), EngineError> {
     if let Some(parent) = resolved.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent).map_err(|err| {
@@ -439,7 +370,6 @@ fn sanitize_path_field(policy: &ExternalPathPolicy, key: &str, val: &mut Value) 
             match policy {
                 ExternalPathPolicy::Unconstrained => Ok(()),
                 ExternalPathPolicy::RejectExternal => Err(reject_external_err(raw)),
-                #[cfg(not(target_arch = "wasm32"))]
                 ExternalPathPolicy::Workdir(guard) => {
                     let resolved = guard.resolve(raw)?;
                     *raw = resolved.to_string_lossy().into_owned();

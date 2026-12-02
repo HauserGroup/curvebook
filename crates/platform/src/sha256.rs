@@ -1,4 +1,4 @@
-//! Pure-Rust, `wasm32`-clean NIST FIPS PUB 180-4 SHA-256 cryptographic hash implementation.
+//! Pure-Rust NIST FIPS PUB 180-4 SHA-256 cryptographic hash implementation.
 //!
 //! Provides both the streaming [`Sha256`] hasher (`new` / `update` / `finalize`) and one-shot
 //! convenience functions [`sha256_bytes`] and [`sha256_hex`].

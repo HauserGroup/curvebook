@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
-#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use curvebook_doc::{
@@ -87,15 +86,8 @@ pub(super) fn recalculate_dirty_with_links(
 /// Format current system wall-clock time as `"unix:<seconds>"`.
 #[must_use]
 pub(super) fn current_utc_timestamp() -> String {
-    #[cfg(target_arch = "wasm32")]
-    {
-        String::from("unix:0")
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0_u64, |dur| dur.as_secs());
-        format!("unix:{secs}")
-    }
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0_u64, |dur| dur.as_secs());
+    format!("unix:{secs}")
 }
 
 /// Validate an optional caller-supplied merge timestamp (`unix:<seconds>` or ISO-8601 UTC),

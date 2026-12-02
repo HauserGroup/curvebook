@@ -9,7 +9,6 @@ use crate::archive::{
     MAX_ARCHIVE_FILE_BYTES, is_unpacked_project_dir, open_project_bytes, open_project_unpacked_dir, open_template_bytes, save_project_bytes,
     save_project_unpacked_dir, save_template_bytes, validate_data_sheet_floats,
 };
-#[cfg(not(target_arch = "wasm32"))]
 use crate::archive::{platform_read_regular_file, save_project_file, save_template_file};
 use crate::csv::{CsvOptions, MAX_CSV_FILE_BYTES, decode_delimited_text_bytes, export_datasheet_to_csv, import_csv_to_datasheet};
 use crate::error::{FormatError, ImportReport};
@@ -137,16 +136,8 @@ pub trait Importer: Send + Sync {
 
     /// Decode from a filesystem path (overridden by directory-backed formats such as `.curvebook.d`).
     fn import_path(&self, path: &Path, opts: &ImportOptions) -> Result<ImportPayload, FormatError> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let bytes = platform_read_regular_file(path, self.max_input_bytes())?;
-            self.import_bytes(&bytes, opts)
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (path, opts);
-            Err(FormatError::Io(String::from("filesystem import is not supported on wasm32")))
-        }
+        let bytes = platform_read_regular_file(path, self.max_input_bytes())?;
+        self.import_bytes(&bytes, opts)
     }
 }
 
@@ -160,22 +151,14 @@ pub trait Exporter: Send + Sync {
 
     /// Persist `source` to `path` atomically (overridden by directory-backed formats such as `.curvebook.d`).
     fn export_path(&self, source: ExportSource<'_>, path: &Path, opts: &ExportOptions) -> Result<(), FormatError> {
-        #[cfg(not(target_arch = "wasm32"))]
+        let bytes = self.export_bytes(source, opts)?;
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
         {
-            let bytes = self.export_bytes(source, opts)?;
-            if let Some(parent) = path.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent)?;
-            }
-            curvebook_platform::fs::write_atomic(path, &bytes)?;
-            Ok(())
+            std::fs::create_dir_all(parent)?;
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (source, path, opts);
-            Err(FormatError::Io(String::from("filesystem export is not supported on wasm32")))
-        }
+        curvebook_platform::fs::write_atomic(path, &bytes)?;
+        Ok(())
     }
 }
 
@@ -385,7 +368,6 @@ const DESC_TIFF: FormatDescriptor =
     FormatDescriptor { id: "tiff", label: "Tagged Image File Format", extensions: &["tiff", "tif"], kind: FormatKind::FigureRaster };
 const DESC_EMF: FormatDescriptor = FormatDescriptor { id: "emf", label: "Enhanced Metafile", extensions: &["emf"], kind: FormatKind::FigureVector };
 
-#[cfg(not(target_arch = "wasm32"))]
 fn ensure_parent_dir_exists(path: &Path) -> Result<(), FormatError> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -416,17 +398,9 @@ impl Exporter for CurveBookArchiveAdapter {
     }
 
     fn export_path(&self, source: ExportSource<'_>, path: &Path, _opts: &ExportOptions) -> Result<(), FormatError> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let doc = expect_document_source(source, DESC_ARCHIVE.id)?;
-            ensure_parent_dir_exists(path)?;
-            save_project_file(path, doc)
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (source, path);
-            Err(FormatError::Io(String::from("filesystem export is not supported on wasm32")))
-        }
+        let doc = expect_document_source(source, DESC_ARCHIVE.id)?;
+        ensure_parent_dir_exists(path)?;
+        save_project_file(path, doc)
     }
 }
 
@@ -480,17 +454,9 @@ impl Exporter for CbtemplateAdapter {
     }
 
     fn export_path(&self, source: ExportSource<'_>, path: &Path, _opts: &ExportOptions) -> Result<(), FormatError> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let doc = expect_document_source(source, DESC_TEMPLATE.id)?;
-            ensure_parent_dir_exists(path)?;
-            save_template_file(path, doc)
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (source, path);
-            Err(FormatError::Io(String::from("filesystem export is not supported on wasm32")))
-        }
+        let doc = expect_document_source(source, DESC_TEMPLATE.id)?;
+        ensure_parent_dir_exists(path)?;
+        save_template_file(path, doc)
     }
 }
 

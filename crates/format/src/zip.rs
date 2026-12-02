@@ -511,7 +511,6 @@ impl ZipArchive {
 
     /// Best-effort bounded read of only `names` from `bytes` without enforcing archive-wide entry
     /// counts or cumulative uncompressed budgets on unrelated entries.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn peek_named_entries_bounded(bytes: &[u8], names: &[&str], max_entry_bytes: u64) -> Result<BTreeMap<String, Vec<u8>>, FormatError> {
         let eocd = locate_eocd(bytes, None)?;
         let mut cursor = eocd.cd_offset;

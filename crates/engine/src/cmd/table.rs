@@ -2026,15 +2026,8 @@ pub struct ExcludeCellsWithReasonParams {
 }
 
 fn current_utc_timestamp() -> String {
-    #[cfg(target_arch = "wasm32")]
-    {
-        String::from("unix:0")
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |dur| dur.as_secs());
-        format!("unix:{secs}")
-    }
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |dur| dur.as_secs());
+    format!("unix:{secs}")
 }
 
 fn expand_exclusion_range(range: SheetCellRange, arch: &TableArchetype) -> Result<Vec<CellCoord>, EngineError> {

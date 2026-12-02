@@ -364,8 +364,7 @@ pub fn compile_sheet_scene(doc: &ProjectDocument, sheet_id: &SheetId) -> Result<
 ///
 /// # Errors
 /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] on policy violations,
-/// [`ErrorCode::BadInput`] for empty or invalid paths, [`ErrorCode::UnsupportedFormat`] on
-/// `wasm32`, or [`ErrorCode::IoError`] on I/O failure.
+/// [`ErrorCode::BadInput`] for empty or invalid paths, or [`ErrorCode::IoError`] on I/O failure.
 pub fn write_output_file(policy: &ExternalPathPolicy, path: &str, bytes: &[u8]) -> Result<(), EngineError> {
     policy.write_atomic_bytes(path, bytes)
 }

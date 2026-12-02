@@ -87,7 +87,6 @@ fn map_format_ingest_error(err: FormatError, pointer: &str) -> EngineError {
     EngineError::with_code(code, err.to_string()).with_details(json!({ "pointer": pointer }))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn read_image_file_bytes(raw_path: &str) -> Result<Vec<u8>, EngineError> {
     curvebook_platform::fs::read_regular_file_bytes(std::path::Path::new(raw_path), MAX_IMAGE_ASSET_BYTES).map_err(|err| {
         let code = match err {
@@ -100,15 +99,6 @@ fn read_image_file_bytes(raw_path: &str) -> Result<Vec<u8>, EngineError> {
         };
         EngineError::with_code(code, err.to_string()).with_details(json!({ "pointer": "/path" }))
     })
-}
-
-#[cfg(target_arch = "wasm32")]
-fn read_image_file_bytes(_raw_path: &str) -> Result<Vec<u8>, EngineError> {
-    Err(EngineError::with_code(
-        ErrorCode::BadInput,
-        "filesystem `path` reads are not supported on wasm32; pass `bytes_base64` or an existing `asset_id`",
-    )
-    .with_details(json!({ "pointer": "/path" })))
 }
 
 /// Resolve and ingest an image from exactly one of `path`, `bytes_base64`, or `asset_id`.

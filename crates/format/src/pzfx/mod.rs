@@ -16,7 +16,6 @@ pub mod export;
 pub mod import;
 pub(crate) mod richtext;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub use export::export_pzfx_file;
 pub use export::{
     PZFX_FEATURE_CORPUS_COVERAGE, PZFX_ROOT_ELEMENT, PzfxDataLayerDiff, PzfxDataLayerDifference, PzfxDroppedGroup, PzfxDroppedKind,

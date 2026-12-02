@@ -1,4 +1,4 @@
-//! Pure-Rust, `wasm32`-clean RFC 4648 standard Base64 encoder and bounded decoder.
+//! Pure-Rust RFC 4648 standard Base64 encoder and bounded decoder.
 //!
 //! Provides allocation-guarded decoding (`decode_capped`) that ignores ASCII whitespace,
 //! validates length and decoded-byte ceilings before allocating output buffers, and rejects

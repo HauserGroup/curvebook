@@ -1,9 +1,9 @@
 //! Proportional UI, tabular-numeral grid, and multi-script text shaping (`R10.9`).
 //!
-//! Provides the `L2` [`TextMeasurer`] boundary shared by desktop, headless, and web text
+//! Provides the `L2` [`TextMeasurer`] boundary shared by desktop and headless text
 //! pipelines alongside [`SystemFontSet`], a zero-bundled-font runtime measurer supporting
 //! `CURVEBOOK_FONTS_DIR` overrides, host SFNT/TTF/TTC discovery, and cleanroom Core-14 /
-//! vector-outline fallbacks (wasm-safe and `--no-default-features` safe).
+//! vector-outline fallbacks (`--no-default-features` safe).
 
 use curvebook_math::SafeClamp;
 use std::borrow::Cow;
@@ -22,13 +22,9 @@ use crate::metrics::{
 
 const BASE_UI_DPI: f64 = 96.0;
 const MAX_LOGICAL_SIZE_PX: f64 = 10_000.0;
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_HOST_FONT_BYTES: usize = 64 * 1024 * 1024;
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_DIR_FONTS: usize = 64;
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_DIR_TOTAL_BYTES: usize = 128 * 1024 * 1024;
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_DIR_MANIFEST_CANDIDATES: usize = 256;
 
 /// Semantic UI and scientific typography family categories (`R10.9`).
@@ -237,9 +233,7 @@ impl FontBytes {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum FontSourceTier {
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     HostScriptFallback,
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     HostPrimary,
     Bundled,
     EnvOverride,
@@ -277,7 +271,7 @@ impl LoadedFontFace {
 /// Discovers fonts in priority order:
 /// 1. Runtime `CURVEBOOK_FONTS_DIR` override (`fonts/manifest.txt`, `manifest.txt`, or font files)
 /// 2. Optional compile-time `BUNDLED_FONTS` when the `bundled-fonts` feature is enabled
-/// 3. Host OS SFNT/TTF/TTC fonts on native platforms (no-op on `wasm32`)
+/// 3. Host OS SFNT/TTF/TTC fonts
 /// 4. Deterministic cleanroom Core-14 metrics and `glyph_paths` vector outlines
 #[derive(Debug, Clone)]
 pub struct SystemFontSet {
@@ -293,7 +287,7 @@ impl Default for SystemFontSet {
 
 impl SystemFontSet {
     /// Construct a [`SystemFontSet`] using runtime `CURVEBOOK_FONTS_DIR`, optional `BUNDLED_FONTS`,
-    /// and host OS system fonts (or cleanroom fallback on `wasm32`).
+    /// and host OS system fonts.
     #[must_use]
     pub fn new() -> Self {
         Self::from_env_and_system()
@@ -311,18 +305,15 @@ impl SystemFontSet {
     #[must_use]
     pub fn from_env_and_system() -> Self {
         let mut faces = Vec::new();
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(env_dir) = std::env::var_os("CURVEBOOK_FONTS_DIR").filter(|v| !v.is_empty()) {
             load_faces_from_dir(std::path::Path::new(&env_dir), FontSourceTier::EnvOverride, &mut faces);
         }
         append_bundled_faces(&mut faces);
-        #[cfg(not(target_arch = "wasm32"))]
         faces.extend(cached_host_system_faces().iter().cloned());
         Self::from_loaded(faces)
     }
 
     /// Construct a [`SystemFontSet`] loading SFNT/TTF/TTC faces solely from `dir` (without host OS fallback).
-    #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
     pub fn from_fonts_dir(dir: &std::path::Path) -> Self {
         let mut faces = Vec::new();
@@ -330,7 +321,7 @@ impl SystemFontSet {
         Self::from_loaded(faces)
     }
 
-    /// Construct a [`SystemFontSet`] from caller-supplied in-memory SFNT/TTF/TTC buffers (wasm-safe).
+    /// Construct a [`SystemFontSet`] from caller-supplied in-memory SFNT/TTF/TTC buffers.
     #[must_use]
     pub fn from_sfnt_bytes(entries: &[(&str, &[u8])]) -> Self {
         let mut faces = Vec::new();
@@ -1073,7 +1064,6 @@ fn append_bundled_faces(out: &mut Vec<Arc<LoadedFontFace>>) {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn is_safe_relative_manifest_path(rel: &str) -> bool {
     if rel.is_empty() {
         return false;
@@ -1102,7 +1092,6 @@ fn is_safe_relative_manifest_path(rel: &str) -> bool {
     has_normal
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct DirFontLoadBudget {
     seen_canon: std::collections::HashSet<std::path::PathBuf>,
     loaded_files: usize,
@@ -1110,7 +1099,6 @@ struct DirFontLoadBudget {
     loaded_bytes: usize,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl DirFontLoadBudget {
     fn new() -> Self {
         Self { seen_canon: std::collections::HashSet::new(), loaded_files: 0, attempted_files: 0, loaded_bytes: 0 }
@@ -1121,7 +1109,6 @@ impl DirFontLoadBudget {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn resolve_contained_regular_file(root: &std::path::Path, root_canon: &std::path::Path, candidate: &std::path::Path) -> Option<std::path::PathBuf> {
     let rel = candidate.strip_prefix(root).ok()?;
     let mut cursor = root.to_path_buf();
@@ -1154,7 +1141,6 @@ fn resolve_contained_regular_file(root: &std::path::Path, root_canon: &std::path
     canon.starts_with(root_canon).then_some(canon)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn try_load_contained_font_file(
     root: &std::path::Path,
     root_canon: &std::path::Path,
@@ -1191,7 +1177,6 @@ fn try_load_contained_font_file(
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn load_faces_from_dir(dir: &std::path::Path, tier: FontSourceTier, out: &mut Vec<Arc<LoadedFontFace>>) {
     let Ok(dir_canon) = dir.canonicalize() else {
         return;
@@ -1234,7 +1219,6 @@ fn load_faces_from_dir(dir: &std::path::Path, tier: FontSourceTier, out: &mut Ve
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn collect_font_files_bounded(dir: &std::path::Path, depth: usize, out: &mut Vec<std::path::PathBuf>) {
     if depth > 3 || out.len() >= MAX_DIR_FONTS {
         return;
@@ -1260,14 +1244,12 @@ fn collect_font_files_bounded(dir: &std::path::Path, depth: usize, out: &mut Vec
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn is_sfnt_extension(path: &std::path::Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf") || ext.eq_ignore_ascii_case("ttc"))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn load_font_file(path: &std::path::Path, tier: FontSourceTier, is_script_fallback: bool, out: &mut Vec<Arc<LoadedFontFace>>) -> bool {
     let Some(bytes) = read_regular_bytes_bounded_impl(path, MAX_HOST_FONT_BYTES, true) else {
         return false;
@@ -1279,13 +1261,11 @@ fn load_font_file(path: &std::path::Path, tier: FontSourceTier, is_script_fallba
     out.len() > before
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn read_regular_text_no_symlink(path: &std::path::Path, max_bytes: usize) -> Result<String, ()> {
     let bytes = read_regular_bytes_bounded_impl(path, max_bytes, false).ok_or(())?;
     String::from_utf8(bytes).map_err(|_| ())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn read_regular_bytes_bounded_impl(path: &std::path::Path, max_bytes: usize, allow_symlinks: bool) -> Option<Vec<u8>> {
     use std::io::Read;
     let pre_meta = if allow_symlinks { std::fs::metadata(path).ok()? } else { std::fs::symlink_metadata(path).ok()? };
@@ -1307,13 +1287,11 @@ fn read_regular_bytes_bounded_impl(path: &std::path::Path, max_bytes: usize, all
     (bytes.len() <= max_bytes).then_some(bytes)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn cached_host_system_faces() -> &'static Vec<Arc<LoadedFontFace>> {
     static HOST_FACES: OnceLock<Vec<Arc<LoadedFontFace>>> = OnceLock::new();
     HOST_FACES.get_or_init(discover_host_system_faces)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn discover_host_system_faces() -> Vec<Arc<LoadedFontFace>> {
     const PRIMARY_CANDIDATES: &[&str] = &[
         // macOS sans / mono / serif

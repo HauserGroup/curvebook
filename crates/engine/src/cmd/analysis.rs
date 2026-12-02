@@ -855,7 +855,6 @@ fn resolve_user_equation_library(policy: &ExternalPathPolicy, dir_override: Opti
                     "external filesystem access to the user equation library is disabled by session path policy",
                 ));
             }
-            #[cfg(not(target_arch = "wasm32"))]
             ExternalPathPolicy::Workdir(guard) => UserEquationLibrary::new(guard.canonical_root().to_path_buf()).with_path_policy(policy.clone()),
             ExternalPathPolicy::Unconstrained => UserEquationLibrary::open_default()?,
         }

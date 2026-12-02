@@ -470,8 +470,7 @@ impl ExportedArtifact {
     ///
     /// # Errors
     /// Returns [`EngineError`] with [`ErrorCode::BadInput`] for blank paths, [`ErrorCode::PathEscape`]
-    /// on policy violations, [`ErrorCode::IoError`] on write failure, or [`ErrorCode::UnsupportedFormat`]
-    /// on `wasm32`.
+    /// on policy violations, or [`ErrorCode::IoError`] on write failure.
     pub fn write_if_requested(&self, policy: &ExternalPathPolicy, path: Option<&str>) -> Result<(), EngineError> {
         let Some(dest) = path else {
             return Ok(());
@@ -676,33 +675,24 @@ pub fn validate_ttf_font_bytes(bytes: &[u8], source_label: &str) -> Result<TrueT
 /// # Errors
 /// Returns [`EngineError`] with [`ErrorCode::BadInput`] for invalid regular files or SFNT binaries,
 /// [`ErrorCode::ResourceLimit`] if larger than [`MAX_FONT_FILE_BYTES`], or [`ErrorCode::IoError`]
-/// on read failures or `wasm32`.
+/// on read failures.
 pub fn load_validated_ttf_font_bytes(path: &Path) -> Result<Vec<u8>, EngineError> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let bytes = curvebook_platform::fs::read_regular_file_bytes(path, MAX_FONT_FILE_BYTES).map_err(|err| match err {
-            curvebook_platform::PlatformError::InvalidPath { reason } => {
-                EngineError::with_code(ErrorCode::BadInput, format!("invalid TrueType font `{}`: {reason}", path.display()))
-            }
-            other => EngineError::from(other),
-        })?;
-        let label = path.display().to_string();
-        let _info = validate_ttf_font_bytes(&bytes, &label)?;
-        Ok(bytes)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = path;
-        Err(EngineError::with_code(ErrorCode::IoError, "reading TrueType font files is not supported on wasm32"))
-    }
+    let bytes = curvebook_platform::fs::read_regular_file_bytes(path, MAX_FONT_FILE_BYTES).map_err(|err| match err {
+        curvebook_platform::PlatformError::InvalidPath { reason } => {
+            EngineError::with_code(ErrorCode::BadInput, format!("invalid TrueType font `{}`: {reason}", path.display()))
+        }
+        other => EngineError::from(other),
+    })?;
+    let label = path.display().to_string();
+    let _info = validate_ttf_font_bytes(&bytes, &label)?;
+    Ok(bytes)
 }
 
 /// Read and validate TrueType SFNT bytes under an explicit [`ExternalPathPolicy`].
 ///
 /// # Errors
 /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] on policy violations, [`ErrorCode::BadInput`]
-/// for invalid SFNT binaries or non-regular files, [`ErrorCode::ResourceLimit`] when oversized, or
-/// [`ErrorCode::UnsupportedFormat`] on `wasm32`.
+/// for invalid SFNT binaries or non-regular files, or [`ErrorCode::ResourceLimit`] when oversized.
 pub fn load_validated_ttf_font(policy: &ExternalPathPolicy, raw_path: &str) -> Result<Vec<u8>, EngineError> {
     let bytes = policy.read_binary_file(raw_path, "TrueType font", MAX_FONT_FILE_BYTES)?;
     let _info = validate_ttf_font_bytes(&bytes, raw_path)?;

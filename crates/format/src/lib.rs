@@ -65,7 +65,6 @@ pub use prism::{
     import_prism_bytes, import_prism_bytes_with_limits, load_cached_transform_table, preflight_archive_export, primary_input_data_sheet_uid,
     resolve_selected_data_sets, translate_analysis_parameters,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub use pzfx::export_pzfx_file;
 pub use pzfx::{
     BINARY_PZF_MAGIC, BINARY_PZF_UNSUPPORTED_MESSAGE, PZFX_FEATURE_CORPUS_COVERAGE, PZFX_ROOT_ELEMENT, PzfxDataLayerDiff, PzfxDataLayerDifference,
@@ -73,7 +72,6 @@ pub use pzfx::{
     PzfxFeatureCoverageStatus, binary_pzf_unsupported_error, compare_pzfx_data_layer, export_pzfx_bytes, import_pzfx_bytes, import_pzfx_str,
     is_binary_pzf_bytes, lookup_pzfx_feature_coverage, preflight_pzfx_export,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub use recovery::DirectoryJournalBackend;
 pub use recovery::{
     CURRENT_JOURNAL_VERSION, CURRENT_LOCK_VERSION, CrashRecoveryJournal, JOURNAL_FILE_NAME, JournalBackend, JournalLockLease, JournalOpRecord,

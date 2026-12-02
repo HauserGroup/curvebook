@@ -2,7 +2,6 @@
 
 use curvebook_math::SafeClamp;
 use std::collections::HashSet;
-#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -11,7 +10,6 @@ use curvebook_doc::{
     AnalysisKind, ErrorCode, GraphSheet, ImportedSnapshotSpec, MAX_TITLE_BYTES, MultiplicityMethod, ProjectDocument, ResultProvenance, ResultSheet,
     ResultStatus, SheetId, SubcolumnMode, TableArchetype, TableKind, XColumnMode, validate_project_cells, validate_sheet_cells,
 };
-#[cfg(not(target_arch = "wasm32"))]
 use curvebook_format::MAX_ARCHIVE_FILE_BYTES;
 use curvebook_format::registry::{Exporter, FormatKind, FormatRegistry, ImportOptions, ImportPayload, Importer};
 use curvebook_format::{
@@ -19,9 +17,7 @@ use curvebook_format::{
     compare_recomputed_against_reference, import_prism_bytes, import_pzfx_bytes, import_xlsx_bytes, is_binary_pzf_bytes,
     open_archive_bytes_with_warnings,
 };
-#[cfg(not(target_arch = "wasm32"))]
 use curvebook_format::{is_unpacked_project_dir, open_project_unpacked_dir_with_warnings};
-#[cfg(not(target_arch = "wasm32"))]
 use curvebook_platform::PlatformError;
 use serde_json::Value;
 
@@ -51,51 +47,35 @@ pub fn has_unpacked_dir_suffix(path: &Path) -> bool {
 /// arbitrary directories such as `.`.
 #[must_use]
 pub fn is_unpacked_project_path(path: &Path) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        has_unpacked_dir_suffix(path) || is_unpacked_project_dir(path)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        has_unpacked_dir_suffix(path)
-    }
+    has_unpacked_dir_suffix(path) || is_unpacked_project_dir(path)
 }
 
 /// Compute total file byte size inside an unpacked directory tree.
 ///
 /// # Errors
-/// Returns [`EngineError`] with [`ErrorCode::IoError`] if directory traversal or metadata lookup fails,
-/// or [`ErrorCode::UnsupportedFormat`] on `wasm32`.
+/// Returns [`EngineError`] with [`ErrorCode::IoError`] if directory traversal or metadata lookup fails.
 pub fn dir_size_bytes(root: &Path) -> Result<usize, EngineError> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let mut total = 0_u64;
-        let mut stack = vec![root.to_path_buf()];
-        while let Some(dir) = stack.pop() {
-            let entries = fs::read_dir(&dir).map_err(|err| {
-                EngineError::with_code(ErrorCode::IoError, format!("failed to read `{}`: {err}", dir.display())).with_retryable(true)
+    let mut total = 0_u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = fs::read_dir(&dir).map_err(|err| {
+            EngineError::with_code(ErrorCode::IoError, format!("failed to read `{}`: {err}", dir.display())).with_retryable(true)
+        })?;
+        for entry in entries {
+            let entry = entry.map_err(|err| {
+                EngineError::with_code(ErrorCode::IoError, format!("failed to inspect `{}`: {err}", dir.display())).with_retryable(true)
             })?;
-            for entry in entries {
-                let entry = entry.map_err(|err| {
-                    EngineError::with_code(ErrorCode::IoError, format!("failed to inspect `{}`: {err}", dir.display())).with_retryable(true)
-                })?;
-                let meta = entry.metadata().map_err(|err| {
-                    EngineError::with_code(ErrorCode::IoError, format!("failed to stat `{}`: {err}", entry.path().display())).with_retryable(true)
-                })?;
-                if meta.is_dir() {
-                    stack.push(entry.path());
-                } else {
-                    total = total.saturating_add(meta.len());
-                }
+            let meta = entry.metadata().map_err(|err| {
+                EngineError::with_code(ErrorCode::IoError, format!("failed to stat `{}`: {err}", entry.path().display())).with_retryable(true)
+            })?;
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else {
+                total = total.saturating_add(meta.len());
             }
         }
-        Ok(usize::try_from(total).unwrap_or(usize::MAX))
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = root;
-        Err(EngineError::with_code(ErrorCode::UnsupportedFormat, "directory inspection is not supported on wasm32"))
-    }
+    Ok(usize::try_from(total).unwrap_or(usize::MAX))
 }
 
 /// Resolve an [`Importer`] from `registry` using an explicit format keyword or path matching.
@@ -146,17 +126,13 @@ pub fn resolve_project_save_exporter<'a>(registry: &'a FormatRegistry, explicit:
             .exporter_by_format(fmt)
             .ok_or_else(|| EngineError::with_code(ErrorCode::UnsupportedFormat, format!("unsupported save format '{fmt}'")));
     }
-    #[cfg(not(target_arch = "wasm32"))]
     if !has_unpacked_dir_suffix(path) && !is_unpacked_project_dir(path) && path.is_dir() {
         return Err(EngineError::with_code(
             ErrorCode::BadInput,
             format!("save_file target `{}` is a directory without a `.curvebook.d` suffix", path.display()),
         ));
     }
-    #[cfg(not(target_arch = "wasm32"))]
     let allow_unpacked = has_unpacked_dir_suffix(path) || is_unpacked_project_dir(path);
-    #[cfg(target_arch = "wasm32")]
-    let allow_unpacked = has_unpacked_dir_suffix(path);
 
     if let Some(found) = registry.exporter_for_path(path)
         && matches!(found.descriptor().id, "curvebook" | "curvebook.d" | "cbtemplate")
@@ -167,7 +143,6 @@ pub fn resolve_project_save_exporter<'a>(registry: &'a FormatRegistry, explicit:
     registry.exporter_by_format("curvebook").ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "curvebook exporter unavailable"))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn read_regular_file_for_import(path: &Path, limit: usize) -> Result<Vec<u8>, EngineError> {
     curvebook_platform::fs::read_regular_file_bytes(path, limit).map_err(|err| match err {
         PlatformError::InvalidPath { reason } => EngineError::with_code(ErrorCode::BadInput, format!("invalid file `{}`: {reason}", path.display())),
@@ -179,7 +154,7 @@ fn read_regular_file_for_import(path: &Path, limit: usize) -> Result<Vec<u8>, En
 /// decoded [`ImportPayload`] plus optional buffered bytes for non-directory formats.
 ///
 /// # Errors
-/// Returns [`EngineError`] on invalid regular files, oversized files, decode failures, or `wasm32`.
+/// Returns [`EngineError`] on invalid regular files, oversized files, or decode failures.
 pub fn import_registered_path(
     importer: &dyn Importer,
     resolved_path: &Path,
@@ -189,17 +164,9 @@ pub fn import_registered_path(
         let payload = importer.import_path(resolved_path, import_opts)?;
         return Ok((payload, None));
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let raw_bytes = read_regular_file_for_import(resolved_path, importer.max_input_bytes())?;
-        let payload = importer.import_bytes(&raw_bytes, import_opts)?;
-        Ok((payload, Some(raw_bytes)))
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (resolved_path, import_opts);
-        Err(EngineError::with_code(ErrorCode::IoError, "filesystem operations are not supported on wasm32"))
-    }
+    let raw_bytes = read_regular_file_for_import(resolved_path, importer.max_input_bytes())?;
+    let payload = importer.import_bytes(&raw_bytes, import_opts)?;
+    Ok((payload, Some(raw_bytes)))
 }
 
 /// Load a [`ProjectDocument`] from a regular file or unpacked `.curvebook.d` directory, returning
@@ -268,24 +235,16 @@ pub fn load_project_from_path_with_xlsx_options(
     allow_delimited: bool,
     xlsx_options: Option<&XlsxImportOptions>,
 ) -> Result<(LoadedProject, usize), EngineError> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        if is_unpacked_project_path(path) {
-            let (mut doc, mut warnings) = open_project_unpacked_dir_with_warnings(path)?;
-            warnings.extend(normalize_loaded_document(&mut doc));
-            let total_bytes = dir_size_bytes(path)?;
-            return Ok((LoadedProject { doc, format_tag: "curvebook.d", warnings }, total_bytes));
-        }
-        let limit = FormatRegistry::default_registry().importer_for_path(path).map_or(MAX_ARCHIVE_FILE_BYTES, |importer| importer.max_input_bytes());
-        let bytes = read_regular_file_for_import(path, limit)?;
-        let loaded = load_project_from_bytes_with_xlsx_options(path, &bytes, allow_delimited, xlsx_options)?;
-        Ok((loaded, bytes.len()))
+    if is_unpacked_project_path(path) {
+        let (mut doc, mut warnings) = open_project_unpacked_dir_with_warnings(path)?;
+        warnings.extend(normalize_loaded_document(&mut doc));
+        let total_bytes = dir_size_bytes(path)?;
+        return Ok((LoadedProject { doc, format_tag: "curvebook.d", warnings }, total_bytes));
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (path, allow_delimited, xlsx_options);
-        Err(EngineError::with_code(ErrorCode::UnsupportedFormat, "filesystem project loading is not supported on wasm32"))
-    }
+    let limit = FormatRegistry::default_registry().importer_for_path(path).map_or(MAX_ARCHIVE_FILE_BYTES, |importer| importer.max_input_bytes());
+    let bytes = read_regular_file_for_import(path, limit)?;
+    let loaded = load_project_from_bytes_with_xlsx_options(path, &bytes, allow_delimited, xlsx_options)?;
+    Ok((loaded, bytes.len()))
 }
 
 /// Load a [`ProjectDocument`] from archive, template, `.xlsx`, `.prism`, `.pzfx`, JSON, or
