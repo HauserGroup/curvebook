@@ -2112,29 +2112,40 @@ fn dispatch_gui_invoke_menu(app: &mut UiApp, params: &Value) -> Result<Value, En
         return Err(EngineError::with_code(ErrorCode::Conflict, format!("menu command `{command_id}` is currently disabled")));
     }
 
-    let (is_ui, result, mutated) = match dispatch_ui_command_as_ui(app, command_id, &cmd_params)? {
-        Some(res) => (true, res, false),
-        None => {
-            if is_sort_ui_cmd {
-                if !sort_has_explicit_scope && let Some(reason) = crate::menus::tooltips::sort_rows_disabled_reason(app.session.document()) {
-                    return Err(EngineError::with_code(ErrorCode::Conflict, reason));
+    let (is_ui, result, mutated) = if is_sort_ui_cmd {
+        if !sort_has_explicit_scope && let Some(reason) = crate::menus::tooltips::sort_rows_disabled_reason(app.session.document()) {
+            return Err(EngineError::with_code(ErrorCode::Conflict, reason));
+        }
+        let sort_params = crate::control_io::host_routing::build_sort_rows_params(app, command_id, explicit_params);
+        let out = app.execute_session_ui_cmd("table.sortRows", sort_params)?;
+        (false, out.payload, out.mutated)
+    } else if command_id == "sheet.delete" && explicit_params.is_none() {
+        let sheet_id = app.session.document().active_sheet_id.clone().ok_or_else(|| bad_input_err("no active sheet available for `sheet.delete`"))?;
+        let mut intents = PendingUiIntents::new();
+        intents.push(UiIntent::RequestDeleteSheet { sheet_id });
+        let outcomes = intents.commit_if_settled(app, false)?;
+        match outcomes.into_iter().next() {
+            Some(crate::egui_shell::UiIntentOutcome::Engine { outcome, .. }) => (false, outcome.payload, outcome.mutated),
+            _ => (false, json!({ "confirm_open": app.egui_views.leading_dock.delete_confirm.is_some() }), false),
+        }
+    } else {
+        match dispatch_ui_command_as_ui(app, command_id, &cmd_params)? {
+            Some(res) => (true, res, false),
+            None => {
+                if command_id == "table.pasteTranspose" && explicit_params.is_none() {
+                    let mut intents = PendingUiIntents::new();
+                    intents.push(UiIntent::GridPasteTransposeFromClipboard { start_coord: None });
+                    let outcomes = intents.commit_if_settled(app, false)?;
+                    match outcomes.into_iter().next() {
+                        Some(crate::egui_shell::UiIntentOutcome::Engine { outcome, .. }) => (false, outcome.payload, outcome.mutated),
+                        _ => (false, json!({}), false),
+                    }
+                } else if cmd::registry().get(command_id).is_some() {
+                    let out = app.execute_session_ui_cmd(command_id, cmd_params)?;
+                    (false, out.payload, out.mutated)
+                } else {
+                    return Err(EngineError::with_code(ErrorCode::NotFound, format!("unknown menu command `{command_id}`")));
                 }
-                let sort_params = crate::control_io::host_routing::build_sort_rows_params(app, command_id, explicit_params);
-                let out = app.execute_session_ui_cmd("table.sortRows", sort_params)?;
-                (false, out.payload, out.mutated)
-            } else if command_id == "table.pasteTranspose" && explicit_params.is_none() {
-                let mut intents = PendingUiIntents::new();
-                intents.push(UiIntent::GridPasteTransposeFromClipboard { start_coord: None });
-                let outcomes = intents.commit_if_settled(app, false)?;
-                match outcomes.into_iter().next() {
-                    Some(crate::egui_shell::UiIntentOutcome::Engine { outcome, .. }) => (false, outcome.payload, outcome.mutated),
-                    _ => (false, json!({}), false),
-                }
-            } else if cmd::registry().get(command_id).is_some() {
-                let out = app.execute_session_ui_cmd(command_id, cmd_params)?;
-                (false, out.payload, out.mutated)
-            } else {
-                return Err(EngineError::with_code(ErrorCode::NotFound, format!("unknown menu command `{command_id}`")));
             }
         }
     };
@@ -3322,7 +3333,7 @@ pub fn render_egui_shell_frame_with_host(
         HybridModalSurface::EguiNavDeleteConfirm => {
             record_modal!(crate::egui_shell::leading_dock::render_navigator_delete_confirm_modal(
                 &ctx,
-                &app.locale,
+                app,
                 &mut views.leading_dock,
                 &tokens,
                 meta,
@@ -3334,12 +3345,14 @@ pub fn render_egui_shell_frame_with_host(
 
     // Catch-all boundary flush (`R17.10`, `#125`): if any intent was queued this frame while a
     // buffered small edit is still pending, flush the buffered edit FIRST so Undo, Save, Export,
-    // shortcuts, and sibling inspector actions always see the stepped value.
-    if !intents.is_empty()
-        && views.trailing_studio.has_effective_pending_edit(app.document())
-        && let Some((cmd_id, params)) = views.trailing_studio.take_pending_buffered_command(app.document())
-    {
-        intents.prepend_engine(cmd_id, params);
+    // shortcuts, and sibling inspector actions always see the stepped value. Skip when a new
+    // buffered edit was staged this frame (e.g. switching between two buffered controls) so the
+    // newly staged edit is not flushed out of order before the outgoing control's commit.
+    let staged_this_frame = views.trailing_studio.take_staged_this_frame();
+    if !staged_this_frame && !intents.is_empty() && views.trailing_studio.has_effective_pending_edit(app.document()) {
+        for (cmd_id, params) in views.trailing_studio.take_all_pending_buffered_commands(app.document()).into_iter().rev() {
+            intents.prepend_engine(cmd_id, params);
+        }
     }
 
     report

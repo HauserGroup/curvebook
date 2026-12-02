@@ -3,7 +3,7 @@
 //! Given one or more columns of valid probability values `p in [0.0, 1.0]` and a threshold
 //! `alpha` (for family-wise error rate procedures) or desired false discovery rate `Q` (for
 //! false-discovery-rate procedures) strictly in `(0.0, 1.0)`, computes multiplicity-adjusted
-//! *P* values (or *q*-values), rank mappings, and boolean discovery decisions across all seven
+//! *P* values (or *q*-values), rank mappings, and boolean discovery decisions across all nine
 //! classical procedures by delegating to [`crate::multiplicity`]:
 //!
 //! - **Bonferroni** (single-step FWER): Dunn, O. J. (1961). *Multiple comparisons among means*.
@@ -86,7 +86,7 @@ pub struct PValueStackColumnResult {
     pub column_label: String,
     /// Multiple-testing adjustment procedure applied to the column's valid *P* values.
     pub method: PValueStackMethod,
-    /// True when an FDR control procedure (Benjamini–Hochberg 1995, Benjamini–Yekutieli 2001, or Benjamini–Krieger–Yekutieli 2006) is used instead of FWER control (Bonferroni, Holm, Šídák, or Holm–Šídák).
+    /// True when an FDR control procedure (Benjamini–Hochberg 1995, Benjamini–Yekutieli 2001, or Benjamini–Krieger–Yekutieli 2006) is used instead of FWER control (Bonferroni, Holm, Hochberg, Hommel, Šídák, or Holm–Šídák).
     pub is_fdr: bool,
     /// Decision significance threshold (`alpha` for FWER procedures or target FDR `Q` for FDR procedures) in `(0, 1)`.
     pub threshold: f64,

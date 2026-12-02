@@ -148,7 +148,9 @@ pub(crate) fn engine_command_ui_enabled(doc: &curvebook_doc::ProjectDocument, co
             doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| sort_rows_disabled_reason_for_sheet(ds).is_none())
         }
         "sheet.addFloatingNote" => can_add_floating_note(doc),
-        "sheet.delete" => doc.active_sheet_id.as_ref().is_some_and(|id| doc.sheet_section(id).is_some()),
+        "sheet.delete" => {
+            doc.active_sheet_id.as_ref().is_some_and(|id| doc.sheet_section(id).is_some() && !doc.data_sheet(id).is_some_and(|ds| ds.frozen))
+        }
         _ => true,
     }
 }

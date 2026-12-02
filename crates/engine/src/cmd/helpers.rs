@@ -999,7 +999,8 @@ pub(super) fn deserialize_patch<T: DeserializeOwned>(val: &Value, context: &str)
 
 /// Parse a [`SubcolumnMode`] from an optional JSON value (string alias or serde-tagged object)
 /// and replicate count, preserving archetype-aware handling of `replicates == 1`
-/// ([`SubcolumnMode::Single`] for `Xy`, [`SubcolumnMode::RawReplicates(1)`] for `Grouped`).
+/// ([`SubcolumnMode::RawReplicates(1)`] for `Grouped` and `Nested`, [`SubcolumnMode::Single`]
+/// for all other archetypes).
 ///
 /// # Errors
 /// Returns [`EngineError`] with [`ErrorCode::BadInput`] if the mode string/object is invalid or
@@ -1011,8 +1012,8 @@ pub(crate) fn parse_subcolumn_mode(raw: Option<&Value>, replicates: usize, kind:
         }
         if reps == 1 {
             match kind {
-                Some(TableKind::Xy) | None => Ok(SubcolumnMode::Single),
-                Some(_) => Ok(SubcolumnMode::RawReplicates(1)),
+                Some(TableKind::Grouped | TableKind::Nested) => Ok(SubcolumnMode::RawReplicates(1)),
+                _ => Ok(SubcolumnMode::Single),
             }
         } else {
             Ok(SubcolumnMode::RawReplicates(reps))
@@ -1024,7 +1025,7 @@ pub(crate) fn parse_subcolumn_mode(raw: Option<&Value>, replicates: usize, kind:
             return Err(bad_input("`replicates` must be at least 1"));
         }
         return match kind {
-            Some(TableKind::Grouped) => Ok(SubcolumnMode::RawReplicates(replicates)),
+            Some(TableKind::Grouped | TableKind::Nested) => Ok(SubcolumnMode::RawReplicates(replicates)),
             _ if replicates > 1 => Ok(SubcolumnMode::RawReplicates(replicates)),
             _ => Ok(SubcolumnMode::Single),
         };

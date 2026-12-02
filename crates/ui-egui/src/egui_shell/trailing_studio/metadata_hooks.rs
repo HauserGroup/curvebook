@@ -183,8 +183,15 @@ pub(super) fn render_metadata_hooks_studio(
     });
 
     let sel_key = state.info_selected_constant.clone().unwrap_or_default();
-    if state.info_synced_key.as_ref().is_none_or(|(sid, nm)| sid != &info.id || !nm.eq_ignore_ascii_case(&sel_key)) {
+    let name_id = egui::Id::unique(("inspector_info_name", info.id.as_str()));
+    let val_id = egui::Id::unique(("inspector_info_val", info.id.as_str()));
+    let units_id = egui::Id::unique(("inspector_info_units", info.id.as_str()));
+    let any_info_input_focused = ui.ctx().memory(|m| m.has_focus(name_id) || m.has_focus(val_id) || m.has_focus(units_id));
+    let sheet_or_const_changed = state.info_synced_key.as_ref().is_none_or(|(sid, nm)| sid != &info.id || !nm.eq_ignore_ascii_case(&sel_key));
+    let seq_changed = state.info_synced_mutation_seq != app.mutation_seq();
+    if sheet_or_const_changed || (seq_changed && !any_info_input_focused) {
         state.info_synced_key = Some((info.id.clone(), sel_key.clone()));
+        state.info_synced_mutation_seq = app.mutation_seq();
         if let Some(c) = info.get_constant(&sel_key) {
             state.info_name_draft = c.name.clone();
             state.info_value_draft = format_localized_studio_constant(&c.value, &app.locale_preset);
@@ -202,7 +209,7 @@ pub(super) fn render_metadata_hooks_studio(
     let disabled_reason = (!ctx_in.enabled).then_some("modal dialog is active");
     let name_resp = ui.add_enabled(
         ctx_in.enabled,
-        egui::TextEdit::singleline(&mut state.info_name_draft).desired_width(ui.available_width()).hint_text("Constant name"),
+        egui::TextEdit::singleline(&mut state.info_name_draft).id(name_id).desired_width(ui.available_width()).hint_text("Constant name"),
     );
     FormCtx::workspace(ui, tokens, meta).record_response(
         &name_resp,
@@ -216,7 +223,10 @@ pub(super) fn render_metadata_hooks_studio(
     );
     let val_resp = ui.add_enabled(
         ctx_in.enabled,
-        egui::TextEdit::singleline(&mut state.info_value_draft).desired_width(ui.available_width()).hint_text("Value (number / text / YYYY-MM-DD)"),
+        egui::TextEdit::singleline(&mut state.info_value_draft)
+            .id(val_id)
+            .desired_width(ui.available_width())
+            .hint_text("Value (number / text / YYYY-MM-DD)"),
     );
     FormCtx::workspace(ui, tokens, meta).record_response(
         &val_resp,
@@ -230,7 +240,7 @@ pub(super) fn render_metadata_hooks_studio(
     );
     let units_resp = ui.add_enabled(
         ctx_in.enabled,
-        egui::TextEdit::singleline(&mut state.info_units_draft).desired_width(ui.available_width()).hint_text("Units (optional)"),
+        egui::TextEdit::singleline(&mut state.info_units_draft).id(units_id).desired_width(ui.available_width()).hint_text("Units (optional)"),
     );
     FormCtx::workspace(ui, tokens, meta).record_response(
         &units_resp,

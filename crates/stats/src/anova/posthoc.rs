@@ -1359,7 +1359,7 @@ pub(in crate::anova) fn compare_independent_contrast_family_with_memo(
     let m = entries.len();
     if matches!(proc_req, MultiplicityProcedure::DunnRankSum | MultiplicityProcedure::LinearTrend) {
         return Err(StatsError::IncompatibleAnalysisSpec {
-            expected: "parametric pairwise or vs-control contrast multiplicity procedure (None, TukeyKramer, NewmanKeuls, Dunnett, GamesHowell, TamhaneT2, DunnettT3, Bonferroni, Sidak, HolmBonferroni, HolmSidak, FisherLsd, or FDR)",
+            expected: "parametric pairwise or vs-control contrast multiplicity procedure (None, TukeyKramer, NewmanKeuls, Dunnett, GamesHowell, TamhaneT2, DunnettT3, Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, FisherLsd, or FDR)",
         });
     }
     if m == 0 {
@@ -2362,7 +2362,7 @@ fn evaluate_cell_pair_family(
         let proc_req = MultiplicityProcedure::from(mult_spec.method);
         if matches!(proc_req, MultiplicityProcedure::Dunnett { .. } | MultiplicityProcedure::NewmanKeuls | MultiplicityProcedure::Duncan) {
             return Err(StatsError::IncompatibleAnalysisSpec {
-                expected: "a multiplicity procedure supported for arbitrary cell-pair subsets (None, TukeyHsd, GamesHowell, Scheffe, Bonferroni, Sidak, HolmBonferroni, HolmSidak, TamhaneT2, DunnettT3, FisherLsd, or FDR); use Standard, PerSliceFamilies, TwoFactorFamilies, or SingleGrandFamily for Duncan/NewmanKeuls",
+                expected: "a multiplicity procedure supported for arbitrary cell-pair subsets (None, TukeyHsd, GamesHowell, Scheffe, Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, TamhaneT2, DunnettT3, FisherLsd, or FDR); use Standard, PerSliceFamilies, TwoFactorFamilies, or SingleGrandFamily for Duncan/NewmanKeuls",
             });
         }
         compare_independent_contrast_family_with_memo(

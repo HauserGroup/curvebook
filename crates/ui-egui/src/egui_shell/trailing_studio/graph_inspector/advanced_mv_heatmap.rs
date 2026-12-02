@@ -102,7 +102,14 @@ pub(super) fn render_heatmap_advanced(
     let min_id = Id::unique(("inspector_hm_min", gs.id.as_str()));
     let max_id = Id::unique(("inspector_hm_max", gs.id.as_str()));
     let inputs_focused = ui.ctx().memory(|m| m.has_focus(min_id) || m.has_focus(max_id));
-    if state.graph_inspector.heatmap_synced_key.as_ref() != Some(&sync_key) && !inputs_focused && state.graph_inspector.heatmap_range_error.is_none()
+    let sheet_changed = state.graph_inspector.heatmap_synced_key.as_ref().is_none_or(|(sid, _)| sid != &gs.id);
+    if sheet_changed {
+        state.graph_inspector.heatmap_range_error = None;
+    }
+    if sheet_changed
+        || (state.graph_inspector.heatmap_synced_key.as_ref() != Some(&sync_key)
+            && !inputs_focused
+            && state.graph_inspector.heatmap_range_error.is_none())
     {
         state.graph_inspector.heatmap_synced_key = Some(sync_key);
         state.graph_inspector.heatmap_auto_range = cur_clamp.is_none();
@@ -289,7 +296,9 @@ pub(super) fn render_heatmap_advanced(
     ui.add_space(tokens.metrics.space_sm);
     widgets::subheader(ui, "Heatmap Labels & Borders");
     let raw_hm_labels = gs.spec.heatmap_labels;
-    let hm_labels = overlay_pending_heatmap_labels(&gs.id, raw_hm_labels, state.pending_edit.as_ref());
+    let mut hm_labels = overlay_pending_heatmap_labels(&gs.id, raw_hm_labels, state.pending_edit.as_ref());
+    let mut hm_labels_dirty = false;
+    let mut hm_x_axis_angle: Option<f64> = None;
     if choice_row(
         ui,
         tokens,
@@ -308,9 +317,8 @@ pub(super) fn render_heatmap_advanced(
             tooltip_mode: TooltipMode::Standard,
         },
     ) {
-        let mut next = hm_labels;
-        next.annotate_cells = !next.annotate_cells;
-        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "heatmap_labels": next }));
+        hm_labels.annotate_cells = !hm_labels.annotate_cells;
+        hm_labels_dirty = true;
     }
 
     ui.add_space(gap);
@@ -339,9 +347,8 @@ pub(super) fn render_heatmap_advanced(
                     disabled_reason: None,
                 },
             ) {
-                let mut next = hm_labels;
-                next.row_labels = mode;
-                intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "heatmap_labels": next }));
+                hm_labels.row_labels = mode;
+                hm_labels_dirty = true;
             }
         }
     });
@@ -372,9 +379,8 @@ pub(super) fn render_heatmap_advanced(
                     disabled_reason: None,
                 },
             ) {
-                let mut next = hm_labels;
-                next.column_labels = mode;
-                intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "heatmap_labels": next }));
+                hm_labels.column_labels = mode;
+                hm_labels_dirty = true;
             }
         }
     });
@@ -406,11 +412,9 @@ pub(super) fn render_heatmap_advanced(
                     disabled_reason: None,
                 },
             ) {
-                let mut next = hm_labels;
-                next.column_angle = angle_variant;
-                let mut next_x = overlay_pending_axis(&gs.id, 0, &gs.spec.x_axis, state.pending_edit.as_ref());
-                next_x.tick_angle_deg = deg;
-                intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "heatmap_labels": next, "x_axis": next_x }));
+                hm_labels.column_angle = angle_variant;
+                hm_labels_dirty = true;
+                hm_x_axis_angle = Some(deg);
             }
         }
     });
@@ -443,14 +447,24 @@ pub(super) fn render_heatmap_advanced(
         }
         StudioSpinnerOutcome::Committed(v) => {
             state.clear_pending_for_control("inspector.graph.heatmap.cell_gap");
-            let mut next = overlay_pending_heatmap_labels(&gs.id, raw_hm_labels, state.pending_edit.as_ref());
-            next.cell_gap_pt = v.clamp_or_lo(0.0, 12.0);
-            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "heatmap_labels": next }));
+            hm_labels = overlay_pending_heatmap_labels(&gs.id, hm_labels, state.pending_edit.as_ref());
+            hm_labels.cell_gap_pt = v.clamp_or_lo(0.0, 12.0);
+            hm_labels_dirty = true;
         }
         StudioSpinnerOutcome::Cancelled => {
             state.clear_pending_for_control("inspector.graph.heatmap.cell_gap");
         }
         StudioSpinnerOutcome::Idle => {}
+    }
+
+    if hm_labels_dirty {
+        if let Some(deg) = hm_x_axis_angle {
+            let mut next_x = overlay_pending_axis(&gs.id, 0, &gs.spec.x_axis, state.pending_edit.as_ref());
+            next_x.tick_angle_deg = deg;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "heatmap_labels": hm_labels, "x_axis": next_x }));
+        } else {
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "heatmap_labels": hm_labels }));
+        }
     }
 }
 
@@ -567,7 +581,13 @@ pub(super) fn render_mv_advanced(
     let max_id = Id::unique(("inspector_mv_clamp_max", gs.id.as_str()));
     let clamp_focused = ui.ctx().memory(|m| m.has_focus(min_id) || m.has_focus(max_id));
     let sync_key = (gs.id.clone(), app.mutation_seq());
-    if state.graph_inspector.mv_synced_key.as_ref() != Some(&sync_key) && !clamp_focused && state.graph_inspector.mv_clamp_error.is_none() {
+    let sheet_changed = state.graph_inspector.mv_synced_key.as_ref().is_none_or(|(sid, _)| sid != &gs.id);
+    if sheet_changed {
+        state.graph_inspector.mv_clamp_error = None;
+    }
+    if sheet_changed
+        || (state.graph_inspector.mv_synced_key.as_ref() != Some(&sync_key) && !clamp_focused && state.graph_inspector.mv_clamp_error.is_none())
+    {
         state.graph_inspector.mv_synced_key = Some(sync_key);
         if let ColorChannelMapping::Continuous { domain_clamp: Some((lo, hi)), .. } = &enc.color {
             state.graph_inspector.mv_clamp_min_draft = format_localized_draft_f64(*lo, &app.locale_preset);

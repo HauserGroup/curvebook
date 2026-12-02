@@ -659,12 +659,12 @@ pub fn adjust_two_stage_bky(raw_p: &[f64], fdr_q: f64) -> Vec<f64> {
 }
 
 /// Apply a multiplicity procedure to a family of raw *p*-values (`None` / `FisherLsd` leave values
-/// clamped unadjusted; `Bonferroni`, `Sidak`, `HolmBonferroni`, `HolmSidak`, `BenjaminiHochbergFdr`,
-/// `BenjaminiYekutieliFdr`, and `TwoStageBkyFdr` apply their respective adjustments; ANOVA-only
-/// variants map conservatively to standalone FWER adjustments — `TamhaneT2` to Šídák, and
-/// `TukeyKramer`, `NewmanKeuls`, `Dunnett`, `DunnettT3`, `GamesHowell`, `DunnRankSum`, and
-/// `LinearTrend` to Bonferroni). Prefer [`try_adjust_p_values`] when ANOVA-only variants should be
-/// rejected with [`StatsError::IncompatibleAnalysisSpec`].
+/// clamped unadjusted; `Bonferroni`, `Sidak`, `HolmBonferroni`, `Hochberg`, `Hommel`, `HolmSidak`,
+/// `BenjaminiHochbergFdr`, `BenjaminiYekutieliFdr`, and `TwoStageBkyFdr` apply their respective
+/// adjustments; ANOVA-only variants map conservatively to standalone FWER adjustments — `TamhaneT2`
+/// to Šídák, and `TukeyKramer`, `NewmanKeuls`, `Dunnett`, `DunnettT3`, `GamesHowell`,
+/// `DunnRankSum`, and `LinearTrend` to Bonferroni). Prefer [`try_adjust_p_values`] when ANOVA-only
+/// variants should be rejected with [`StatsError::IncompatibleAnalysisSpec`].
 #[must_use]
 pub fn adjust_p_values(raw_p: &[f64], procedure: MultiplicityProcedure, threshold: f64) -> (Vec<f64>, bool) {
     match procedure {

@@ -1284,9 +1284,11 @@ impl UiApp {
         if status.available {
             if self.canvas_dialogs.status_banner.as_deref() == Some(fallback.as_str()) {
                 self.canvas_dialogs.status_banner = None;
+                self.canvas_dialogs.status_banner_remediation = None;
             }
         } else {
             self.canvas_dialogs.status_banner = Some(fallback);
+            self.canvas_dialogs.status_banner_remediation = None;
         }
         Ok(status)
     }
@@ -1427,6 +1429,7 @@ impl UiApp {
         } else {
             String::from("Prepared import warnings text (host clipboard unavailable in this session).")
         });
+        self.canvas_dialogs.status_banner_remediation = None;
         Ok((text, status))
     }
 
@@ -1693,6 +1696,7 @@ impl UiApp {
         }
         let path_opt = outcome.payload.get("path").and_then(serde_json::Value::as_str).map(std::path::Path::new);
         self.canvas_dialogs.status_banner = Some(format_pzfx_export_status_summary(path_opt, &outcome.payload, &outcome.warnings));
+        self.canvas_dialogs.status_banner_remediation = None;
     }
 
     /// Surface non-blocking analysis failure notices (e.g. non-converged nonlinear regressions
@@ -1703,6 +1707,7 @@ impl UiApp {
             && let Some(notice) = outcome.payload.get("failure_notice").and_then(serde_json::Value::as_str)
         {
             self.canvas_dialogs.status_banner = Some(notice.to_owned());
+            self.canvas_dialogs.status_banner_remediation = None;
             return;
         }
         if matches!(
@@ -1712,6 +1717,7 @@ impl UiApp {
             && self.canvas_dialogs.status_banner.as_deref().is_some_and(|banner| banner.starts_with(&format!("analysis `{sheet_id}` failed ")))
         {
             self.canvas_dialogs.status_banner = None;
+            self.canvas_dialogs.status_banner_remediation = None;
         }
     }
 
@@ -2034,6 +2040,9 @@ impl UiApp {
         session.set_path_policy(self.session.path_policy().clone());
 
         let rulers_visible = self.canvas_dialogs.rulers_visible;
+        let layout_prefs = self.workspace_layout_preferences();
+        let saved_descriptive_default = self.saved_descriptive_default().cloned();
+        let saved_stats_defaults = std::mem::take(&mut self.egui_views.stats_modals.saved_defaults);
         self.session = session;
         self.nav = WorkspaceNavState::default();
         self.grid = GridViewState::default();
@@ -2052,7 +2061,10 @@ impl UiApp {
         self.power_wizards_by_sheet.clear();
         {
             self.egui_views = egui_shell::EguiShellViewState::default();
+            self.egui_views.stats_modals.saved_defaults = saved_stats_defaults;
         }
+        self.apply_workspace_layout_preferences(layout_prefs);
+        self.set_saved_descriptive_default(saved_descriptive_default);
         self.batch_undo_log = None;
         self.mutation_seq.0 = self.mutation_seq.0.wrapping_add(1);
         self.sync_views();

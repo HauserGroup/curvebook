@@ -246,6 +246,14 @@ fn projected_cloned_sheet_cells(arch: &TableArchetype, override_replicates: Opti
     Ok(cells)
 }
 
+fn validate_create_subcolumn_mode(kind: TableKind, mode: SubcolumnMode) -> Result<(), EngineError> {
+    mode.validate()?;
+    if !kind.allows_subcolumn_mode(mode) {
+        return Err(DocError::IncompatibleSubcolumnMode { archetype: kind, mode }.into());
+    }
+    Ok(())
+}
+
 fn build_archetype_from_params(parsed: &CreateDataParams, existing_cells: usize) -> Result<TableArchetype, EngineError> {
     let kind = parse_table_kind(parsed.kind.as_deref().unwrap_or("xy"))?;
     let default_rows = match kind {
@@ -265,6 +273,7 @@ fn build_archetype_from_params(parsed: &CreateDataParams, existing_cells: usize)
     match kind {
         TableKind::Xy => {
             let submode = parse_subcolumn_mode(parsed.subcolumn_mode.as_ref(), replicates, Some(TableKind::Xy))?;
+            validate_create_subcolumn_mode(TableKind::Xy, submode)?;
             let x_mode = parse_x_mode(parsed.x_mode.as_ref())?;
             validate_sheet_and_project_budget(existing_cells, rows, cols, submode.subcolumn_count(), x_mode.subcolumn_count())?;
             let mut xy = XyTable::new_with_x_mode(x_mode, submode, cols, rows)?;
@@ -275,19 +284,29 @@ fn build_archetype_from_params(parsed: &CreateDataParams, existing_cells: usize)
             Ok(TableArchetype::Xy(xy))
         }
         TableKind::Column => {
-            let design = parse_column_design_hint(parsed.design_hint.as_ref())?;
-            let col = if parsed.subcolumn_mode.is_some() || replicates > 1 {
-                let submode = parse_subcolumn_mode(parsed.subcolumn_mode.as_ref(), replicates, Some(TableKind::Column))?;
-                validate_sheet_and_project_budget(existing_cells, rows, cols, submode.subcolumn_count(), 0)?;
-                ColumnTable::new_with_subcolumns(design, submode, cols, rows)?
+            let mut design = parse_column_design_hint(parsed.design_hint.as_ref())?;
+            let has_explicit_submode = parsed.subcolumn_mode.as_ref().is_some_and(|v| !v.is_null());
+            let submode = if has_explicit_submode || replicates != 1 {
+                parse_subcolumn_mode(parsed.subcolumn_mode.as_ref(), replicates, Some(TableKind::Column))?
             } else {
-                validate_sheet_and_project_budget(existing_cells, rows, cols, 1, 0)?;
-                ColumnTable::new(design, cols, rows)?
+                match design {
+                    ColumnDesignHint::PrecomputedError => SubcolumnMode::MeanSdN,
+                    ColumnDesignHint::UnpairedReplicates | ColumnDesignHint::PairedRepeatedMeasures => SubcolumnMode::Single,
+                }
             };
+            validate_create_subcolumn_mode(TableKind::Column, submode)?;
+            if submode.is_pre_summarized() {
+                design = ColumnDesignHint::PrecomputedError;
+            } else if design == ColumnDesignHint::PrecomputedError {
+                design = ColumnDesignHint::UnpairedReplicates;
+            }
+            validate_sheet_and_project_budget(existing_cells, rows, cols, submode.subcolumn_count(), 0)?;
+            let col = ColumnTable::new_with_subcolumns(design, submode, cols, rows)?;
             Ok(TableArchetype::Column(col))
         }
         TableKind::Grouped => {
             let submode = parse_subcolumn_mode(parsed.subcolumn_mode.as_ref(), replicates, Some(TableKind::Grouped))?;
+            validate_create_subcolumn_mode(TableKind::Grouped, submode)?;
             validate_sheet_and_project_budget(existing_cells, rows, cols, submode.subcolumn_count(), 0)?;
             let mut grp = GroupedTable::new(submode, cols, rows)?;
             if let Some(ref rf) = parsed.row_factor_title {
@@ -301,6 +320,8 @@ fn build_archetype_from_params(parsed: &CreateDataParams, existing_cells: usize)
             Ok(TableArchetype::Grouped(grp))
         }
         TableKind::Contingency => {
+            let submode = parse_subcolumn_mode(parsed.subcolumn_mode.as_ref(), replicates, Some(TableKind::Contingency))?;
+            validate_create_subcolumn_mode(TableKind::Contingency, submode)?;
             validate_sheet_and_project_budget(existing_cells, rows, cols, 1, 0)?;
             let mut cont = ContingencyTable::new(cols, rows)?;
             if let Some(ref rf) = parsed.row_factor_title {
@@ -314,6 +335,8 @@ fn build_archetype_from_params(parsed: &CreateDataParams, existing_cells: usize)
             Ok(TableArchetype::Contingency(cont))
         }
         TableKind::Survival => {
+            let submode = parse_subcolumn_mode(parsed.subcolumn_mode.as_ref(), replicates, Some(TableKind::Survival))?;
+            validate_create_subcolumn_mode(TableKind::Survival, submode)?;
             validate_sheet_and_project_budget(existing_cells, rows, cols, 1, 1)?;
             let mut surv = SurvivalTable::new(cols, rows)?;
             if let Some(ref tt) = parsed.time_title {
@@ -336,14 +359,23 @@ fn build_archetype_from_params(parsed: &CreateDataParams, existing_cells: usize)
             Ok(TableArchetype::Survival(surv))
         }
         TableKind::PartsOfWhole => {
+            let submode = parse_subcolumn_mode(parsed.subcolumn_mode.as_ref(), replicates, Some(TableKind::PartsOfWhole))?;
+            validate_create_subcolumn_mode(TableKind::PartsOfWhole, submode)?;
             validate_sheet_and_project_budget(existing_cells, rows, cols, 1, 0)?;
             Ok(TableArchetype::PartsOfWhole(PartsOfWholeTable::new(cols, rows)?))
         }
-        TableKind::MultipleVariables => build_multivariate_archetype(cols, rows, parsed.variables.as_deref(), existing_cells),
+        TableKind::MultipleVariables => {
+            let submode = parse_subcolumn_mode(parsed.subcolumn_mode.as_ref(), replicates, Some(TableKind::MultipleVariables))?;
+            validate_create_subcolumn_mode(TableKind::MultipleVariables, submode)?;
+            build_multivariate_archetype(cols, rows, parsed.variables.as_deref(), existing_cells)
+        }
         TableKind::Nested => {
-            validate_subcolumns(replicates)?;
-            validate_sheet_and_project_budget(existing_cells, rows, cols, replicates, 0)?;
-            Ok(TableArchetype::Nested(NestedTable::new(cols, replicates, rows)?))
+            let submode = parse_subcolumn_mode(parsed.subcolumn_mode.as_ref(), replicates, Some(TableKind::Nested))?;
+            validate_create_subcolumn_mode(TableKind::Nested, submode)?;
+            let nested_replicates = submode.subcolumn_count();
+            validate_subcolumns(nested_replicates)?;
+            validate_sheet_and_project_budget(existing_cells, rows, cols, nested_replicates, 0)?;
+            Ok(TableArchetype::Nested(NestedTable::new(cols, nested_replicates, rows)?))
         }
     }
 }

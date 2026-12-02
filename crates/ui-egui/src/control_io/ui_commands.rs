@@ -75,6 +75,11 @@ pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHan
 
 fn dispatch_ui_sort_rows(app: &mut UiApp, command_id: &str, params: &Value) -> Result<Value, ControlCallError> {
     let overrides = (!params.is_null()).then_some(params);
+    if !host_routing::sort_rows_has_explicit_scope(overrides)
+        && let Some(reason) = crate::menus::tooltips::sort_rows_disabled_reason(app.document())
+    {
+        return Err(ControlCallError::from(EngineError::with_code(ErrorCode::Conflict, reason)));
+    }
     let sort_params = host_routing::build_sort_rows_params(app, command_id, overrides);
     let outcome = app.execute_session_ui_cmd("table.sortRows", sort_params)?;
     app.sync_views();

@@ -183,17 +183,12 @@ fn gallery_action_button(ui: &mut egui::Ui, tokens: &Tokens, spec: GalleryBtnSpe
     resp
 }
 
-fn trigger_gallery_delete(
-    doc: &ProjectDocument,
-    locale: &str,
-    targets: &[SheetId],
-    views: &mut EguiShellViewState,
-    intents: &mut PendingUiIntents,
-    ctx: &egui::Context,
-) {
+fn trigger_gallery_delete(app: &UiApp, targets: &[SheetId], views: &mut EguiShellViewState, intents: &mut PendingUiIntents, ctx: &egui::Context) {
     if targets.is_empty() {
         return;
     }
+    let doc = app.document();
+    let locale = app.locale.as_str();
     let roots = super::leading_dock::deduplicate_delete_roots(doc, targets);
     let dependents = super::leading_dock::collect_multi_dependents(doc, &roots);
     if !dependents.is_empty() {
@@ -209,6 +204,7 @@ fn trigger_gallery_delete(
             title: summary,
             titles,
             dependents,
+            mutation_seq: app.mutation_seq(),
         });
         ctx.request_repaint();
     } else {
@@ -721,7 +717,7 @@ fn render_gallery_batch_toolbar(ui: &mut egui::Ui, app: &UiApp, spec: GalleryBat
                             let cmds = selected_data.iter().map(|id| (String::from(freeze_cmd), json!({ "sheet_id": id.as_str() }))).collect();
                             intents.push(UiIntent::EngineCommandGroup { commands: cmds });
                         }
-                        BatchAction::Delete => trigger_gallery_delete(doc, locale, selected_ordered, views, intents, bar.ctx()),
+                        BatchAction::Delete => trigger_gallery_delete(app, selected_ordered, views, intents, bar.ctx()),
                     }
                 }
             }
@@ -977,7 +973,7 @@ fn render_gallery_context_menu(
             }
             GalCtxAction::Print => intents.push(UiIntent::OpenPrintForSheets { sheet_ids: vec![menu.sheet_id.clone()] }),
             GalCtxAction::Delete => {
-                trigger_gallery_delete(doc, locale, &[menu.sheet_id], views, intents, ctx);
+                trigger_gallery_delete(app, &[menu.sheet_id], views, intents, ctx);
             }
         }
         views.center_stage.gallery_context_menu = None;

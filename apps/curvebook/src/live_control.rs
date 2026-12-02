@@ -837,6 +837,16 @@ impl CurveBookNativeApp {
                 continue;
             };
 
+            if self.close_dialog_open && parsed.method == "ui.invoke_menu" {
+                let _ = Self::send_live_engine_error(
+                    deferred.req,
+                    parsed.id,
+                    curvebook_doc::ErrorCode::Conflict,
+                    "cannot invoke menu command while unsaved changes dialog is open",
+                );
+                continue;
+            }
+
             let dispatch = match parsed.method.as_str() {
                 "ui.inspect" => {
                     let res = self.handle_live_ui_inspect(ctx, stamp, &parsed.params);
@@ -1192,6 +1202,14 @@ impl CurveBookNativeApp {
         )
     }
 
+    fn is_live_modal_backdrop_active(&self, win_id: crate::desktop_host::DesktopWindowId) -> bool {
+        self.close_dialog_open
+            || self.runtime.window(win_id).ok().is_some_and(|w| {
+                control_bridge::HybridCoexistenceArbiter::evaluate_with_views(w.app(), &w.app().egui_views, self.close_dialog_open)
+                    .modal_backdrop_active
+            })
+    }
+
     fn try_open_live_formula_bar(
         &mut self,
         req: LiveControlRequest,
@@ -1202,6 +1220,14 @@ impl CurveBookNativeApp {
         post_hook: &mut Option<LiveControlPostHook>,
     ) -> LiveActionDispatch {
         let win_id = self.active_window_id();
+        if self.is_live_modal_backdrop_active(win_id) {
+            return Self::send_live_engine_error(
+                req,
+                request_id,
+                curvebook_doc::ErrorCode::Conflict,
+                format!("cannot interact with `{wid}` while a modal dialog is open"),
+            );
+        }
         let baseline = self.capture_mutation_baseline();
         let badge_wid = format!("mv_formula.role_badge.{col}");
         if let Some(entry) = control_bridge::resolve_widget_rect_in_meta(&self.inspect_meta, &badge_wid)
@@ -1393,6 +1419,23 @@ impl CurveBookNativeApp {
             Ok(p) => p,
             Err(err) => return Self::send_live_engine_err_val(deferred.req, parsed.id, err),
         };
+        if self.close_dialog_open {
+            return Self::send_live_engine_error(
+                deferred.req,
+                parsed.id,
+                curvebook_doc::ErrorCode::Conflict,
+                "cannot switch tab while unsaved changes dialog is open",
+            );
+        }
+        let modal_backdrop_active = self.is_live_modal_backdrop_active(win_id);
+        if modal_backdrop_active && matches!(tab_params.target, control_bridge::ParsedSwitchTabTarget::Sheet(_)) {
+            return Self::send_live_engine_error(
+                deferred.req,
+                parsed.id,
+                curvebook_doc::ErrorCode::Conflict,
+                "cannot switch sheet while a modal dialog is open",
+            );
+        }
         let baseline = self.capture_mutation_baseline();
 
         if matches!(tab_params.target, control_bridge::ParsedSwitchTabTarget::Sheet(_))
@@ -1429,6 +1472,19 @@ impl CurveBookNativeApp {
                 let msg = entry.disabled_reason.clone().unwrap_or_else(|| format!("tab `{tab_label}` is disabled"));
                 return Self::send_live_engine_error(deferred.req, parsed.id, curvebook_doc::ErrorCode::Conflict, msg);
             }
+            if modal_backdrop_active
+                && (entry.widget_id.starts_with("result.tab.")
+                    || entry.widget_id.starts_with("nav.sheet.")
+                    || entry.widget_id.starts_with("studio.tab.")
+                    || entry.widget_id.starts_with("inspector.tab."))
+            {
+                return Self::send_live_engine_error(
+                    deferred.req,
+                    parsed.id,
+                    curvebook_doc::ErrorCode::Conflict,
+                    format!("cannot switch background tab `{}` while a modal dialog is open", entry.widget_id),
+                );
+            }
             let pos = entry.clipped_rect.center();
             let wid = entry.widget_id.clone();
             let response_payload = match tab_params.target {
@@ -1452,6 +1508,15 @@ impl CurveBookNativeApp {
                 &parsed.method,
                 PendingLiveUiActionKind::SwitchTab { response_payload },
                 batches,
+            );
+        }
+
+        if modal_backdrop_active {
+            return Self::send_live_engine_error(
+                deferred.req,
+                parsed.id,
+                curvebook_doc::ErrorCode::Conflict,
+                "cannot switch tab while a modal dialog is open",
             );
         }
 

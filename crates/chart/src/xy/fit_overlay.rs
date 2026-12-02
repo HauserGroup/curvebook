@@ -44,6 +44,18 @@ pub(super) fn resolve_fitted_overlay<'a>(
         ));
         return None;
     }
+    if let Some(res_src) = res.analysis.source_sheet_id.as_ref()
+        && *res_src != series.source_sheet_id
+    {
+        warnings.push(ChartWarning::new(
+            "mismatched_fitted_curve_source",
+            format!(
+                "regression result sheet '{}' targets source sheet '{}', not series source '{}'",
+                spec.result_sheet_id, res_src, series.source_sheet_id
+            ),
+        ));
+        return None;
+    }
     let Some(curve) = res.fitted_curves.iter().find(|fc| fc.data_set_index == series.data_set_index && !fc.equation_id.eq_ignore_ascii_case("ROC"))
     else {
         warnings.push(ChartWarning::new(
@@ -83,9 +95,11 @@ pub(super) fn resolve_fitted_overlay<'a>(
     } else {
         None
     };
-    let has_sibling_shade = all_series
-        .iter()
-        .any(|s| s.data_set_index >= 1 && s.regression_overlay.as_ref().is_some_and(|ov| ov.result_sheet_id == spec.result_sheet_id));
+    let has_sibling_shade = all_series.iter().any(|s| {
+        s.source_sheet_id == series.source_sheet_id
+            && s.data_set_index >= 1
+            && s.regression_overlay.as_ref().is_some_and(|ov| ov.result_sheet_id == spec.result_sheet_id)
+    });
     let distribution = resolve_distribution_overlay_meta(res, &effective_curve, has_sibling_shade);
     let outliers = if res.has_displayable_output() { res.eliminated_outliers.as_slice() } else { &[] };
     Some((FittedOverlayData { spec: effective_spec, curve: effective_curve, imported_label, distribution }, outliers))

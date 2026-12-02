@@ -144,8 +144,6 @@ Keep hosting strictly limited to the staged publish list ([What Pages publishes]
 4. Ensure **Settings → Pages → Source** is **GitHub Actions**, so `.github/workflows/pages.yml` publishes the staged site on pushes to `main`.
 5. Wait for GitHub Pages deployment to succeed, then verify `https://curvebook.org/`, `https://www.curvebook.org/` (redirect to apex), `/robots.txt`, `/faq.html`, `/open-pzfx-files.html`, `/privacy.html`, `/404.html`, `/llms.txt`, `/llms-full.txt`, `/sitemap.xml`, `/manual/`, `/manual/latest/get-started.html`, and `/manual/latest/troubleshooting.html#known-issues` live in a browser across desktop and narrow mobile widths (with zero meta-refresh redirects), and record the verification in [`history/release/pages-verification.md`](../history/release/pages-verification.md).
 
-The documentation site is separate from the unscheduled WASM application under `packaging/web/` (`R11`). Its server-header files are not a GitHub Pages configuration, and publishing `/docs` does not publish `curvebook-web`.
-
 ## Local verification
 
 Dated verification records for the initial landing page, the Classic coral restyle, and the privacy page are archived in [`history/release/pages-verification.md`](../history/release/pages-verification.md).

@@ -53,7 +53,6 @@ Both exports derive from `source/seven-pane-win95-1254.png` and stay below 128 K
 - **macOS:** use `curvebook-macos-512.png` for the runtime Dock/window icon; `curvebook.icns` is bundled into `CurveBook.app` (`CFBundleIconFile`).
 - **Windows:** `apps/curvebook/build.rs` and `packaging/windows/package.ps1` embed `curvebook.ico`; the 256 px hicolor PNG is used for installer artwork and the runtime icon.
 - **Linux & FreeBSD:** install `hicolor/` under `share/icons/`; retain `org.curvebook.CurveBook` for the desktop entry `Icon`, AppStream metadata, and Wayland app ID / X11 class.
-- **Web:** `apps/curvebook-web/index.html` copies `scalable`, `32x32`, and `256x256` from `hicolor/`.
 - **In-app branding:** use the 128 px hicolor PNG for the app bar and About box.
 
 ## Regenerating

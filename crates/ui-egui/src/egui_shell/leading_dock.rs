@@ -100,6 +100,7 @@ pub struct NavigatorDeleteConfirmState {
     pub title: String,
     pub titles: Vec<String>,
     pub dependents: Vec<(SheetId, String)>,
+    pub mutation_seq: u64,
 }
 
 /// Persistent `egui_shell` UI state for the Leading Dock (`Navigator` + `Family`).
@@ -243,8 +244,20 @@ struct NavigatorRowSpec<'a> {
     visible_ids: &'a [SheetId],
 }
 
+fn clear_inline_rename(state: &mut LeadingDockEguiState) {
+    state.renaming_sheet_id = None;
+    state.rename_draft.clear();
+    state.rename_initial_title.clear();
+    state.rename_just_started = false;
+}
+
 fn sync_navigator_selection(doc: &ProjectDocument, state: &mut LeadingDockEguiState) {
     state.selected_sheet_ids.retain(|id| doc_sheet_title(doc, id).is_some());
+    if let Some(renaming_id) = state.renaming_sheet_id.as_ref()
+        && doc_sheet_title(doc, renaming_id).is_none()
+    {
+        clear_inline_rename(state);
+    }
     if let Some(anchor) = state.selection_anchor_sheet_id.as_ref()
         && doc_sheet_title(doc, anchor).is_none()
     {
@@ -787,6 +800,11 @@ fn render_navigator_pane(
     ui.add_space(tokens.metrics.space_xs);
 
     let visible_ids = collect_visible_sheet_ids(app, state);
+    if let Some(renaming_id) = state.renaming_sheet_id.as_ref()
+        && !visible_ids.iter().any(|id| id == renaming_id)
+    {
+        clear_inline_rename(state);
+    }
     handle_navigator_keyboard(ui, app, state, &ctx_in, &visible_ids, intents);
 
     egui::ScrollArea::vertical().id_salt("leading_nav_scroll").animated(false).auto_shrink([false, false]).show(ui, |ui| {
@@ -3070,8 +3088,16 @@ fn render_navigator_context_menu(
                     let titles: Vec<String> = targets.iter().map(|id| doc_sheet_title(doc, id).unwrap_or(id.as_str()).to_owned()).collect();
                     let dependents = collect_multi_dependents(doc, &roots);
                     let summary = format!("{} {}", targets.len(), tr(locale, "nav.selected_suffix"));
-                    state.delete_confirm =
-                        Some(NavigatorDeleteConfirmState { sheet_id: roots[0].clone(), sheet_ids: roots, title: summary, titles, dependents });
+                    if let Some(first_root) = roots.first().cloned() {
+                        state.delete_confirm = Some(NavigatorDeleteConfirmState {
+                            sheet_id: first_root,
+                            sheet_ids: roots,
+                            title: summary,
+                            titles,
+                            dependents,
+                            mutation_seq: app.mutation_seq(),
+                        });
+                    }
                     ui.ctx().request_repaint();
                 }
                 _ => {}
@@ -3183,6 +3209,7 @@ fn render_navigator_context_menu(
                     title: title.clone(),
                     titles: vec![title],
                     dependents,
+                    mutation_seq: app.mutation_seq(),
                 });
                 ui.ctx().request_repaint();
             }
@@ -3196,15 +3223,48 @@ fn render_navigator_context_menu(
 
 pub(crate) fn render_navigator_delete_confirm_modal(
     ctx: &egui::Context,
-    locale: &str,
+    app: &UiApp,
     state: &mut LeadingDockEguiState,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> ModalCaptureReport {
-    let Some(confirm) = state.delete_confirm.clone() else {
+    let Some(mut confirm) = state.delete_confirm.clone() else {
         return ModalCaptureReport::default();
     };
+    let locale = app.locale.as_str();
+    let doc = app.document();
+    let current_seq = app.mutation_seq();
+    let mut dependents_changed = false;
+    if confirm.mutation_seq != current_seq {
+        let remaining: Vec<SheetId> =
+            confirm.sheet_ids.iter().filter(|id| doc_sheet_title(doc, id).is_some() && !is_sheet_frozen(doc, id)).cloned().collect();
+        let roots = deduplicate_delete_roots(doc, &remaining);
+        let Some(first_root) = roots.first().cloned() else {
+            state.delete_confirm = None;
+            return ModalCaptureReport::default();
+        };
+        let next_dependents = collect_multi_dependents(doc, &roots);
+        dependents_changed = next_dependents != confirm.dependents;
+        let next_titles: Vec<String> = roots.iter().map(|id| doc_sheet_title(doc, id).unwrap_or(id.as_str()).to_owned()).collect();
+        let next_title = if roots.len() == 1 {
+            doc_sheet_title(doc, &first_root).unwrap_or(first_root.as_str()).to_owned()
+        } else {
+            format!("{} {}", roots.len(), tr(locale, "nav.selected_suffix"))
+        };
+        confirm = NavigatorDeleteConfirmState {
+            sheet_id: first_root,
+            sheet_ids: roots,
+            title: next_title,
+            titles: next_titles,
+            dependents: next_dependents,
+            mutation_seq: current_seq,
+        };
+        state.delete_confirm = Some(confirm.clone());
+        if dependents_changed {
+            ctx.request_repaint();
+        }
+    }
 
     if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
         state.delete_confirm = None;
@@ -3310,14 +3370,14 @@ pub(crate) fn render_navigator_delete_confirm_modal(
         close_confirm = true;
     }
 
-    if execute_delete {
+    if execute_delete && !dependents_changed {
         let cmds: Vec<(String, serde_json::Value)> =
             confirm.sheet_ids.iter().map(|id| (String::from("sheet.delete"), json!({ "sheet_id": id.as_str(), "cascade": true }))).collect();
         if !cmds.is_empty() {
             intents.push(UiIntent::EngineCommandGroup { commands: cmds });
         }
     }
-    if close_confirm {
+    if close_confirm && (!execute_delete || !dependents_changed) {
         state.delete_confirm = None;
     }
     capture

@@ -14,9 +14,7 @@ use crate::dialogs_canvas::ActiveDialog;
 use crate::dialogs_canvas::ExportFigureFormat;
 use crate::i18n::{BETA_ACTIVE_LOCALES, LOCALES, normalize_locale};
 use crate::import_state::{ImportCommitMode, ImportOriginKind, SpreadsheetImportDestination, commit_import};
-use crate::interaction::{
-    InlineEditorTarget, KeyModifiers, UiEventOutcome, build_shortcut_candidates, clear_modal_text_buffers, sync_edit_params_text_buffers,
-};
+use crate::interaction::{InlineEditorTarget, KeyModifiers, UiEventOutcome, build_shortcut_candidates, clear_modal_text_buffers};
 use crate::menus::{TOOLBAR_BUTTONS, is_desktop_host_routed_command};
 use crate::power_wizard::PowerWizardStage;
 use crate::theme::UiThemeMode;
@@ -797,34 +795,77 @@ where
     F: FnOnce(&mut UiApp, &str) -> Result<UiEventOutcome, String>,
 {
     let dialog = app.canvas_dialogs.active_dialog.clone();
+    if dialog != ActiveDialog::None
+        && let Some(eval) = crate::modal_predicates::evaluate_dialog_button_for_app(app, "ok")
+        && !eval.enabled
+    {
+        return Err(eval.disabled_reason.unwrap_or_else(|| String::from("dialog button `ok` is currently disabled")));
+    }
     match dialog {
         ActiveDialog::None => Ok(UiEventOutcome { handled: false, action: String::from("dialog.none"), ..Default::default() }),
-        ActiveDialog::AnalyzeSheet { .. } => commit_analyze_dialog(app),
-        ActiveDialog::DuplicateAnalysisPrompt { existing_result_ids, .. } => {
-            let mut intent = app
-                .canvas_dialogs
-                .analyze
-                .resolve_selected_duplicate_intent(&existing_result_ids)
-                .ok_or_else(|| String::from("no selected analysis for duplicate confirmation"))?;
-            if let Some(obj) = intent.params.as_object_mut() {
-                obj.insert(String::from("allow_failed"), Value::Bool(true));
-            }
-            let action =
-                if intent.command_id == "analysis.updateParams" { "dialog.duplicate_modified_existing" } else { "dialog.duplicate_created_new" };
-            commit_modal_intent(app, &intent.command_id, intent.params, action)
+        ActiveDialog::AnalyzeSheet { .. } => {
+            let payload = crate::egui_shell::dialog_actions::commit_active_dialog_action(app, "ok", &Value::Null).map_err(|e| e.to_string())?;
+            let action = if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::DuplicateAnalysisPrompt { .. }) {
+                "dialog.duplicate_prompt"
+            } else if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }) {
+                "dialog.analyze_staged_settings"
+            } else {
+                "dialog.analyze_committed"
+            };
+            app.focus_widget_id = None;
+            Ok(UiEventOutcome {
+                handled: true,
+                action: String::from(action),
+                command_id: payload.get("command_id").and_then(Value::as_str).map(str::to_owned),
+                command_result: Some(payload),
+            })
         }
-        ActiveDialog::EditAnalysisParameters { .. } => commit_edit_params_dialog(app),
+        ActiveDialog::DuplicateAnalysisPrompt { .. } => {
+            let is_modify = app.canvas_dialogs.analyze.duplicate_choice == crate::dialogs_canvas::DuplicateChoice::ModifyExisting;
+            let payload = crate::egui_shell::dialog_actions::commit_active_dialog_action(app, "ok", &Value::Null).map_err(|e| e.to_string())?;
+            let action = if is_modify { "dialog.duplicate_modified_existing" } else { "dialog.duplicate_created_new" };
+            app.focus_widget_id = None;
+            Ok(UiEventOutcome {
+                handled: true,
+                action: String::from(action),
+                command_id: payload.get("command_id").and_then(Value::as_str).map(str::to_owned),
+                command_result: Some(payload),
+            })
+        }
+        ActiveDialog::EditAnalysisParameters { .. } => {
+            let payload = crate::egui_shell::dialog_actions::commit_active_dialog_action(app, "ok", &Value::Null).map_err(|e| e.to_string())?;
+            app.focus_widget_id = None;
+            Ok(UiEventOutcome {
+                handled: true,
+                action: String::from("dialog.edit_params_committed"),
+                command_id: payload.get("command_id").and_then(Value::as_str).map(str::to_owned),
+                command_result: Some(payload),
+            })
+        }
         ActiveDialog::CommandPalette => {
             let hits = app.canvas_dialogs.command_palette.matches_for_session(app.session());
             let selected = hits.get(app.canvas_dialogs.command_palette.selected_index).or_else(|| hits.first()).cloned();
-            app.canvas_dialogs.close_dialog();
+            let Some(hit) = selected else {
+                app.canvas_dialogs.close_dialog();
+                app.focus_widget_id = None;
+                app.interaction.text_field_buffers.remove("palette.query");
+                clear_modal_text_buffers(app);
+                return Ok(UiEventOutcome { handled: true, action: String::from("palette.no_match"), ..Default::default() });
+            };
+            if !hit.enabled {
+                return Err(format!("command `{}` is currently disabled", hit.id));
+            }
+            let _ = on_palette_command;
             app.focus_widget_id = None;
             app.interaction.text_field_buffers.remove("palette.query");
             clear_modal_text_buffers(app);
-            match selected {
-                Some(hit) => on_palette_command(app, hit.id),
-                None => Ok(UiEventOutcome { handled: true, action: String::from("palette.no_match"), ..Default::default() }),
-            }
+            let payload = crate::egui_shell::dialog_actions::commit_command_palette_action(app).map_err(|e| e.to_string())?;
+            Ok(UiEventOutcome {
+                handled: true,
+                action: format!("palette:{}", hit.id),
+                command_id: Some(hit.id.to_owned()),
+                command_result: Some(payload),
+            })
         }
         ActiveDialog::ExcludeWithReason { .. } => {
             let intent = app.canvas_dialogs.exclude_with_reason.commit_intent()?;
@@ -892,13 +933,13 @@ where
         ActiveDialog::Checkpoints => commit_checkpoints_dialog(app),
         ActiveDialog::PowerAndSampleSize => commit_power_wizard_dialog(app),
         ActiveDialog::ConvertArchetype { .. } => {
-            let out = app.commit_convert_archetype()?;
+            let payload = crate::egui_shell::dialog_actions::commit_active_dialog_action(app, "ok", &Value::Null).map_err(|e| e.to_string())?;
             app.focus_widget_id = None;
             Ok(UiEventOutcome {
                 handled: true,
                 action: String::from("dialog.convert_archetype"),
-                command_id: Some(out.command_id),
-                command_result: Some(out.payload),
+                command_id: Some(String::from("table.convertArchetype")),
+                command_result: Some(payload),
             })
         }
         ActiveDialog::ChangeGraphType { .. } => {
@@ -964,99 +1005,6 @@ where
         }
         _ => Ok(finish_modal_commit(app, "dialog.closed", None, None)),
     }
-}
-
-fn commit_analyze_dialog(app: &mut UiApp) -> Result<UiEventOutcome, String> {
-    let mut intent = match app.canvas_dialogs.analyze.try_build_run_intent(app.document()) {
-        Ok(intent) => intent,
-        Err(existing_ids) => {
-            let entry_id = app.canvas_dialogs.analyze.selected_entry_id.clone().unwrap_or_default();
-            let Some(src) = app.canvas_dialogs.analyze.source_sheet_id.clone().or_else(|| app.document().data_sheets.first().map(|ds| ds.id.clone()))
-            else {
-                return Err(String::from("no source data sheet selected"));
-            };
-            app.canvas_dialogs.active_dialog =
-                ActiveDialog::DuplicateAnalysisPrompt { source_sheet_id: src, existing_result_ids: existing_ids, pending_entry_id: entry_id };
-            return Ok(UiEventOutcome { handled: true, action: String::from("dialog.duplicate_prompt"), ..Default::default() });
-        }
-    };
-    if let Some(obj) = intent.params.as_object_mut() {
-        obj.insert(String::from("allow_failed"), Value::Bool(true));
-    }
-    commit_modal_intent(app, &intent.command_id, intent.params, "dialog.analyze_committed")
-}
-
-fn commit_edit_params_dialog(app: &mut UiApp) -> Result<UiEventOutcome, String> {
-    sync_edit_params_text_buffers(app);
-    crate::dialogs_canvas::sync_fit_parameter_inputs(app)?;
-    let was_pending_create = app.canvas_dialogs.edit_params.pending_create;
-    let pending_extract = app.canvas_dialogs.edit_params.pending_extract.clone();
-    let auto_graphs = crate::egui_shell::dialog_actions::collect_edit_params_auto_graph_flags(&app.canvas_dialogs.edit_params);
-    let create_normalize_graph = app.egui_views.transform_modals.create_new_graph
-        && app
-            .canvas_dialogs
-            .edit_params
-            .draft
-            .as_ref()
-            .is_some_and(|d| matches!(d.kind, curvebook_doc::AnalysisKind::Transform(curvebook_doc::TransformAnalysisSpec::Normalize { .. })));
-    let doc = app.document().clone();
-    let intents = app.canvas_dialogs.edit_params.commit_intents(Some(&doc));
-    let mut iter = intents.into_iter();
-    let mut primary = iter.next().ok_or_else(|| String::from("no draft parameters ready to commit"))?;
-    let primary_cmd = primary.command_id.clone();
-    let primary_payload = app.execute_atomic_group(|a| {
-        if was_pending_create
-            && let Some((src_id, tab_id)) = pending_extract
-            && a.document().result_sheet(&src_id).is_some_and(|rs| rs.analyzable_data.is_none())
-        {
-            let ext = a
-                .execute_command(
-                    "sheet.extractResultTab",
-                    json!({
-                        "result_sheet_id": src_id.as_str(),
-                        "tab_id": tab_id,
-                        "archetype": "auto",
-                        "auto_graph": false,
-                    }),
-                )
-                .map_err(|e| e.to_string())?;
-            let extracted_id =
-                ext.payload.get("sheet_id").and_then(Value::as_str).ok_or_else(|| String::from("extractResultTab did not return `sheet_id`"))?;
-            let sid = SheetId::try_new(extracted_id).map_err(|e| e.to_string())?;
-            if let Some(obj) = primary.params.as_object_mut() {
-                obj.insert(String::from("source_sheet_id"), Value::String(sid.as_str().to_owned()));
-            }
-        }
-        if matches!(primary.command_id.as_str(), "analysis.run" | "analysis.updateParams")
-            && let Some(obj) = primary.params.as_object_mut()
-        {
-            obj.insert(String::from("allow_failed"), Value::Bool(true));
-        }
-        let out = a.execute_command(&primary.command_id, primary.params).map_err(|e| e.to_string())?;
-        if out.payload.get("analysis_failed").and_then(Value::as_bool) != Some(true) {
-            for extra in iter {
-                let _ = a.execute_command(&extra.command_id, extra.params).map_err(|e| e.to_string())?;
-            }
-            if was_pending_create
-                && let Some(res_id_str) = out.payload.get("sheet_id").and_then(Value::as_str)
-                && let Ok(res_id) = SheetId::try_new(res_id_str)
-            {
-                crate::egui_shell::dialog_actions::spawn_post_create_auto_graphs(a, &res_id, auto_graphs, create_normalize_graph)
-                    .map_err(|e| e.to_string())?;
-            }
-        }
-        Ok::<_, String>(out.payload)
-    })?;
-    crate::dialogs_canvas::clear_fit_parameter_inputs(app);
-    app.canvas_dialogs.edit_params.clear_session();
-    if was_pending_create && let Some(new_id) = primary_payload.get("sheet_id").and_then(Value::as_str) {
-        let _ = app.execute_command("sheet.select", json!({ "sheet_id": new_id }));
-        if let Ok(sid) = SheetId::try_new(new_id) {
-            let doc_after = app.document().clone();
-            app.canvas_dialogs.on_sheet_selected_with_auto_modal(&doc_after, &sid, false);
-        }
-    }
-    Ok(finish_modal_commit(app, "dialog.edit_params_committed", Some(primary_cmd), Some(primary_payload)))
 }
 
 fn commit_export_figure_dialog(app: &mut UiApp, sheet_id: &SheetId) -> Result<UiEventOutcome, String> {
@@ -1470,7 +1418,7 @@ fn resolve_project_or_sheet_route(
         "project.instantiateTemplate" => HostCommandRoute::dialog(HostDialogOpener::WelcomeFromTemplate, None, None),
         "project.save" | "file.save" | "project.saveAs" | "file.save_as" => {
             let params = match session_file_path {
-                Some(path) => json!({ "path": path.to_string_lossy(), "unpacked": false }),
+                Some(path) => json!({ "path": path.to_string_lossy(), "unpacked": curvebook_format::is_unpacked_project_dir(path) }),
                 None => json!({ "return_bytes": true }),
             };
             HostCommandRoute::engine("project.save", params)
