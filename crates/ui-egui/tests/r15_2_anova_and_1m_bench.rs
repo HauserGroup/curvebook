@@ -443,6 +443,9 @@ fn run_egui_case_b_analyze_to_resultsheet(
     driver.click_widget_id("analyze.entry.stats.one_way_anova")?;
     driver.click_widget_id("modal.ok")?;
     driver.run_settled();
+    assert!(driver.state().app.canvas_dialogs.edit_params.pending_create);
+    driver.click_widget_id("modal.ok")?;
+    driver.run_settled();
 
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
     let rs_id = driver.state().app.document().active_sheet_id.clone().ok_or("missing ResultSheet id")?;
