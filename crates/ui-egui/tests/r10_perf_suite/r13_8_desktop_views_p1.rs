@@ -147,7 +147,8 @@ fn r13_2_format_graph_opacity_overlays_single_undo_survival_row_titles_and_spagh
     match drv.state().app.document().graph_sheet(&SheetId::new("g-surv")).ok_or("missing g-surv")?.spec.series[0].gdo {
         GraphicalDataObject::KaplanMeierStep { display_metric, staircase, error_display, show_greenwood_ci, .. } => {
             assert_eq!(display_metric, SurvivalDisplayMetric::PercentCumulativeEvent);
-            assert!(!staircase && error_display == Some(ErrorBarMetric::Sem) && show_greenwood_ci);
+            // SEM error bars replace the Greenwood band; only the 95% CI display shows it.
+            assert!(!staircase && error_display == Some(ErrorBarMetric::Sem) && !show_greenwood_ci);
         }
         ref other => return Err(format!("expected KaplanMeierStep, got {other:?}")),
     }
