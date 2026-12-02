@@ -1,7 +1,7 @@
 //! `cargo xtask contributors`: refresh `contributors/contributors.json` from `git log` and
 //! `contributors/people.toml` without external CI workflows or third-party crates.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
@@ -62,7 +62,7 @@ pub fn run(root: &Path) -> Result<(), String> {
             if date.is_empty() {
                 return Err(format!("contributors: empty HEAD commit date (refusing to overwrite {OUT_REL})"));
             }
-            let log = git_stdout(root, &["log", "--format=%an\x1f%ae"])
+            let log = git_stdout(root, &["log", "--format=%an%x1f%ae%x1f%(trailers:key=Co-authored-by,valueonly=true,separator=%x1f)"])
                 .map_err(|e| format!("contributors: failed to read git log (refusing to overwrite {OUT_REL}): {e}"))?;
             let (total, unattr, entries) = summarize_log(&log, &overrides);
             (sha, date, total, unattr, entries)
@@ -139,10 +139,18 @@ pub fn summarize_log(log: &str, overrides: &BTreeMap<String, PersonOverride>) ->
     let (mut counts, mut total, mut unattributed): (BTreeMap<String, (String, usize)>, usize, usize) = (BTreeMap::new(), 0, 0);
     for line in log.lines().filter(|l| !l.trim().is_empty()) {
         total += 1;
-        let (name, email) = line.split_once('\x1f').map_or((line.trim(), ""), |(n, e)| (n.trim(), e.trim()));
-        if let Some(login) = resolve_github_login(name, email, overrides) {
-            counts.entry(login.to_ascii_lowercase()).or_insert_with(|| (login, 0)).1 += 1;
-        } else {
+        let mut fields = line.split('\x1f');
+        let name = fields.next().map_or("", str::trim);
+        let email = fields.next().map_or("", str::trim);
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for (n, e) in std::iter::once((name, email)).chain(fields.filter(|s| !s.trim().is_empty()).map(parse_coauthor)) {
+            if let Some(login) = resolve_github_login(n, e, overrides)
+                && seen.insert(login.to_ascii_lowercase())
+            {
+                counts.entry(login.to_ascii_lowercase()).or_insert_with(|| (login, 0)).1 += 1;
+            }
+        }
+        if seen.is_empty() {
             unattributed += 1;
         }
     }
@@ -160,6 +168,16 @@ pub fn summarize_log(log: &str, overrides: &BTreeMap<String, PersonOverride>) ->
         .collect();
     entries.sort_by(|a, b| b.commits.cmp(&a.commits).then_with(|| a.login.cmp(&b.login)));
     (total, unattributed, entries)
+}
+
+fn parse_coauthor(raw: &str) -> (&str, &str) {
+    let s = raw.trim();
+    if let Some((name, rest)) = s.rsplit_once('<')
+        && let Some(email) = rest.trim().strip_suffix('>')
+    {
+        return (name.trim(), email.trim());
+    }
+    (s, "")
 }
 
 fn resolve_github_login(name: &str, email: &str, overrides: &BTreeMap<String, PersonOverride>) -> Option<String> {
@@ -223,19 +241,22 @@ mod tests {
     fn overrides_repo_slug_log_summary_and_fail_closed_git_guards() {
         let overrides =
             parse_people_toml("[people.ada-lovelace]\nreal_name = \"Ada Lovelace\"\ndisplay_name = \"Ada\"\n\n[people.quiet-dev]\nunlisted = true\n");
-        let log = "Ada Lovelace\x1f12345+ada-lovelace@users.noreply.github.com\nAda Lovelace\x1fada-lovelace@users.noreply.github.com\nQuiet\x1f999+quiet-dev@users.noreply.github.com\nLocal User\x1flocal@example.org\n";
+        let log = "Ada Lovelace\x1f12345+ada-lovelace@users.noreply.github.com\x1fAda Lovelace <12345+ada-lovelace@users.noreply.github.com>\x1fGrace Hopper <42+grace-hopper@users.noreply.github.com>\nAda Lovelace\x1fada-lovelace@users.noreply.github.com\nQuiet\x1f999+quiet-dev@users.noreply.github.com\nLocal User\x1flocal@example.org\n";
         let (total, unattributed, entries) = summarize_log(log, &overrides);
         assert_eq!(
             (total, unattributed, &entries),
             (
                 4,
                 1,
-                &vec![ContributorEntry {
-                    login: "ada-lovelace".into(),
-                    commits: 2,
-                    display_name: Some("Ada".into()),
-                    real_name: Some("Ada Lovelace".into())
-                }]
+                &vec![
+                    ContributorEntry {
+                        login: "ada-lovelace".into(),
+                        commits: 2,
+                        display_name: Some("Ada".into()),
+                        real_name: Some("Ada Lovelace".into())
+                    },
+                    ContributorEntry { login: "grace-hopper".into(), commits: 1, display_name: None, real_name: None },
+                ]
             )
         );
         let parsed: serde_json::Value = serde_json::from_str(&render_contributors_json(
