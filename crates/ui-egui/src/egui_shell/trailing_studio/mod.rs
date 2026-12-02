@@ -22,7 +22,7 @@ mod table_selection;
 
 use curvebook_doc::{
     AxisSpec, GraphAxisScale, HeatmapLabelSpec, LayoutItem, LayoutSheet, MultivariateGraphEncoding, ProjectDocument, RectPt, SheetId,
-    SizeChannelMapping, TableArchetype, VariableSource,
+    SizeChannelMapping, SubcolumnMode, TableArchetype, VariableSource,
 };
 use egui::{Color32, Pos2, Sense, Stroke, Vec2};
 use serde_json::{Map, Value, json};
@@ -209,6 +209,21 @@ pub struct LayoutPanelSizeDraft {
     pub editing_h: bool,
 }
 
+/// Pending inline confirmation for a guarded `table.setSubcolumnMode` edit in the Table Inspector (`R10.53`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingSubcolumnModeConfirm {
+    pub sheet_id: SheetId,
+    pub source_mode: SubcolumnMode,
+    pub target_mode: SubcolumnMode,
+    pub dropped_cells: usize,
+    pub dropped_exclusions: usize,
+    pub truncated_subcolumn_titles: usize,
+    pub semantic_reinterpretation: bool,
+    pub has_linked_regions: bool,
+    pub affected_point_overrides: usize,
+    pub warnings: Vec<String>,
+}
+
 /// Persistent `egui_shell` UI state for the Trailing Studio Dock.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrailingStudioEguiState {
@@ -231,6 +246,7 @@ pub struct TrailingStudioEguiState {
     pub mv_synced_source: Option<VariableSource>,
     pub mv_draft_dirty: bool,
     pub table_decimals: Option<u8>,
+    pub pending_subcolumn_confirm: Option<PendingSubcolumnModeConfirm>,
     pub info_selected_constant: Option<String>,
     pub info_name_draft: String,
     pub info_value_draft: String,
@@ -279,6 +295,7 @@ impl Default for TrailingStudioEguiState {
             mv_synced_source: None,
             mv_draft_dirty: false,
             table_decimals: None,
+            pending_subcolumn_confirm: None,
             info_selected_constant: None,
             info_name_draft: String::new(),
             info_value_draft: String::new(),

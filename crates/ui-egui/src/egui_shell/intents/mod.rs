@@ -3,7 +3,7 @@
 mod executors;
 mod stat_params;
 
-use curvebook_doc::{ConfidenceLevel, LevelOrderSpec, PValueStackMethod, SheetId, SheetSection, TableKind};
+use curvebook_doc::{ConfidenceLevel, LevelOrderSpec, PValueStackMethod, SheetId, SheetSection, SubcolumnMode, TableKind};
 use curvebook_engine::{CommandOutcome, EngineCommand, EngineError, Session};
 use curvebook_palette::CanvasPreviewFilter;
 
@@ -266,6 +266,16 @@ pub enum UiIntent {
     },
     SetConvertArchetypeTarget {
         target_kind: TableKind,
+    },
+    SetConvertArchetypeSubcolumnMode {
+        target_mode: SubcolumnMode,
+    },
+    RequestTableSubcolumnMode {
+        sheet_id: SheetId,
+        target_mode: SubcolumnMode,
+    },
+    ConfirmTableSubcolumnMode {
+        sheet_id: SheetId,
     },
     SetExcludeWithReason {
         reason_tag: Option<String>,

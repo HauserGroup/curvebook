@@ -1760,3 +1760,91 @@ fn issue_125_spinner_arrow_steps_single_undo_and_redo() -> TestRes {
 
     run.finish()
 }
+
+#[test]
+fn human_subcolumn_mode_editing_and_live_recalculation() -> TestRes {
+    let mut run = WorkflowRun::start("SUBCOL-EDIT");
+    let xy_id = run.create_table_via_welcome("welcome.arch.xy", "Replicate Editing Cohort", &[])?;
+
+    // Enter initial 3 rows of X and Y1 values (starts in SubcolumnMode::Single).
+    run.enter_x_cell(0, 0, "1")?;
+    run.enter_x_cell(1, 0, "2")?;
+    run.enter_x_cell(2, 0, "3")?;
+    run.click("grid.cell.0.0.0")?;
+    run.paste_clipboard("10\n20\n30")?;
+
+    // Lossless expand Single -> RawReplicates(2) -> RawReplicates(3) via Table Inspector.
+    run.click("inspector.table.subcol.raw_replicates")?;
+    let ds_after_2 = run.document().data_sheet(&xy_id).ok_or_else(|| String::from("missing XY sheet"))?;
+    ensure(
+        matches!(&ds_after_2.archetype, TableArchetype::Xy(t) if t.y_subcolumn_mode == SubcolumnMode::RawReplicates(2)),
+        "expected RawReplicates(2) after lossless expand",
+    )?;
+
+    run.click("inspector.table.subcol.replicates_inc")?;
+    let ds_after_3 = run.document().data_sheet(&xy_id).ok_or_else(|| String::from("missing XY sheet"))?;
+    ensure(
+        matches!(&ds_after_3.archetype, TableArchetype::Xy(t) if t.y_subcolumn_mode == SubcolumnMode::RawReplicates(3)),
+        "expected RawReplicates(3) after stepper increment",
+    )?;
+
+    // Populate subcolumns 1 and 2 so shrinking back to 2 drops 3 non-empty cells.
+    run.click("grid.cell.0.0.1")?;
+    run.paste_clipboard("12\t14\n22\t24\n32\t34")?;
+
+    // Run Descriptive Statistics so we have a reactive downstream ResultSheet.
+    let desc_id = run.run_analyze_entry("Descriptive", "analyze.entry.stats.descriptive")?;
+    run.select_sheet(&xy_id)?;
+
+    // Guarded shrink RawReplicates(3) -> RawReplicates(2): must show inline Apply / Cancel banner first.
+    run.click("inspector.table.subcol.replicates_dec")?;
+    let ds_pending = run.document().data_sheet(&xy_id).ok_or_else(|| String::from("missing XY sheet"))?;
+    ensure(
+        matches!(&ds_pending.archetype, TableArchetype::Xy(t) if t.y_subcolumn_mode == SubcolumnMode::RawReplicates(3)),
+        "guarded shrink must not mutate before inline confirmation",
+    )?;
+
+    // Cancel keeps RawReplicates(3) intact.
+    run.click("inspector.table.subcol.confirm_cancel")?;
+    let ds_canceled = run.document().data_sheet(&xy_id).ok_or_else(|| String::from("missing XY sheet"))?;
+    ensure(
+        matches!(&ds_canceled.archetype, TableArchetype::Xy(t) if t.y_subcolumn_mode == SubcolumnMode::RawReplicates(3)),
+        "cancel must preserve RawReplicates(3)",
+    )?;
+
+    // Request shrink again and confirm via inline Apply button.
+    run.click("inspector.table.subcol.replicates_dec")?;
+    run.click("inspector.table.subcol.confirm_apply")?;
+    let ds_shrunk = run.document().data_sheet(&xy_id).ok_or_else(|| String::from("missing XY sheet"))?;
+    ensure(
+        matches!(&ds_shrunk.archetype, TableArchetype::Xy(t) if t.y_subcolumn_mode == SubcolumnMode::RawReplicates(2)),
+        "confirm apply must shrink table to RawReplicates(2)",
+    )?;
+    let res_after = run.document().result_sheet(&desc_id).ok_or_else(|| String::from("missing descriptive result"))?;
+    ensure(res_after.status == ResultStatus::UpToDate, "downstream Descriptive result must recalculate cleanly after subcolumn shrink")?;
+
+    // Verify computed Descriptive stats on the reshaped 2-replicate XY table against a fresh headless oracle.
+    let mut ref_xy = XyTable::new(SubcolumnMode::RawReplicates(2), 2, 3).map_err(|e| e.to_string())?;
+    for (r, (x, y0, y1)) in [(1.0, 10.0, 12.0), (2.0, 20.0, 22.0), (3.0, 30.0, 32.0)].into_iter().enumerate() {
+        ref_xy.x_cells[r][0] = Cell::number(x);
+        ref_xy.data_sets[0].cells[r][0] = Cell::number(y0);
+        ref_xy.data_sets[0].cells[r][1] = Cell::number(y1);
+    }
+    let ref_ds = DataSheet::new("ref-subcol", "Replicate Editing Cohort", TableArchetype::Xy(ref_xy)).map_err(|e| e.to_string())?;
+    let desc_kind = serde_json::to_value(AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).map_err(|e| e.to_string())?;
+    run.verify_reference(
+        ReferenceSpec::for_result(desc_id.clone(), move |sess| {
+            sess.execute("analysis.run", json!({ "source_sheet_id": "ref-subcol", "sheet_id": "ref-res-subcol", "kind": desc_kind }))
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .with_reference_sheet(ref_ds)?
+        .ref_result_id(SheetId::new("ref-res-subcol"))
+        .scalar("Mean", Some(0), 1e-6, 1e-6),
+    )?;
+
+    // Live edit a cell in the reshaped 2-replicate table and verify downstream scalar delta.
+    run.live_edit(LiveEditTarget::sheet_grid_cell(xy_id, 0, 0, 1, "42"), LiveEditExpectation::scalar_changed(desc_id, "Mean", Some(0), 1.0))?;
+
+    run.finish()
+}
