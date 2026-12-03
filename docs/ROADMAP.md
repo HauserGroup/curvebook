@@ -30,6 +30,7 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 | **Microsoft Store (MSIX)** | [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution) | Packaging independent; submission needs `R10.13`, `R10.24` | Separate channel |
 | **Community translation sign-off** | [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate) (`es`, `da` reviewed; `12` `[Draft]` LTR/CJK locales remaining; `ar`/`he` RTL unlikely) | Native-speaker volunteers | Ongoing (non-blocking) |
 | **Flow cytometry standard files** | [`R17.13`](#r1713-read-fcs-31-and-32-flow-cytometry-files) (FCS) → [`R17.14`](#r1714-compensation-and-cytometry-display-transforms) (transforms) → [`R17.15`](#r1715-read-gating-ml-20-gates-and-assign-events-to-populations) (Gating-ML) → [`R17.16`](#r1716-population-statistics-tables-from-fcs-files-and-a-gating-file) (statistics tables) | Chain in order; `R17.16` builds on [`R17.12`](#r1712-extract--rearrange-long-format-tables-with-explicit-variable-roles) and [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) | Nice to have at some point |
+| **Website search** | [`R12.17`](#r1217-serve-the-website-through-cloudflare-and-update-the-privacy-wording) (Cloudflare proxy, privacy text) → [`R12.18`](#r1218-self-contained-rust-search-worker-not-yet-public) (self-contained Worker, spike first) → [`R12.19`](#r1219-search-box-on-every-page-and-a-live-search-route) (form and live route) | Cloudflare access and token (maintainer); `R12.17` and `R12.18` can run in parallel; `R12.19` needs both | Planned |
 | **Advanced graphing & visual backlog** | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta) | None | Deferred backlog |
 
 **Release gates:** **Alpha** (`v0.1.0-alpha.1`) and **Beta** (`v0.1.0-beta.1`) are complete. **1.0** requires Windows Authenticode signing ([`R8.11`](#r811-windows-authenticode-signing-after-beta)), cross-OS desktop smoke QA ([`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate)), a representative macOS manual walkthrough & first-time README check ([`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa)), and MCP Registry publication ([`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta)). Legacy `G1`–`G14`, `Slice 0`, `S1`–`S2`, `M0`–`M8+`, and `#known-defects` records live in [`history/legacy-ids-and-defects.md`](history/legacy-ids-and-defects.md).
@@ -312,6 +313,78 @@ Extends the existing two-group Gardner–Altman builder (`crates/chart/src/multi
 - [ ] Show the bootstrap sampling distribution of each effect as a half-violin with its BCa CI from `R26.5`, with effect size choices of mean difference, median difference, Hedges' *g*, and Cliff's δ.
 - [ ] Add Cumming-style multi-group plots: shared control, several independent two-group pairs, and paired or repeated-measures designs with slope lines, with raw data drawn as a swarm and effects on an aligned lower panel (Cumming 2012; Ho et al. 2019).
 - [ ] Verify through chart-suite layout invariants (axis alignment of zero difference with the control mean, CI endpoints matching `R26.5` results) and a GUI workflow; delta-delta and mini-meta-analysis stay out of scope.
+
+---
+
+## Planned — Website search (`R12.17`–`R12.19`)
+
+**Rules (`2026-12-03`):** Search answers on the server, so published pages stay script-free and cookie-free. A plain HTML form sends `GET /search?q=…` to a Cloudflare Worker routed only at `curvebook.org/search*`, and GitHub Pages keeps serving every other URL. All search code lives in `site/search-worker/`, its own Cargo workspace with its own lockfile, lints, `deny.toml`, and tests. A separate `.github/workflows/search.yml` builds, tests, and deploys it. The Worker reads the staged site HTML as a black box and never links to xtask or app code: a template change it cannot parse fails only `search.yml`, and the deployed search stays live. Worker code runs on Cloudflare only and is never shipped to users, so this does not revive browser delivery ([`R11`](#r11-usable-browser-app)). Search words are used only to build the results page and are not stored. Background: the 2026-12-03 documentation audit found the site hard to search without one.
+
+### R12.17 Serve the website through Cloudflare and update the privacy wording
+Owner: open · Status: todo · Was: documentation audit 2026-12-03 · Depends on: maintainer with Cloudflare access; confirmation that Cloudflare is acceptable as a web processor · Gate: none · Est. note: 3–5 h plus Cloudflare setup
+
+Cloudflare already runs DNS for `curvebook.org`, but its proxy is off. This item turns the proxy on, with no search yet, and makes the public privacy text name Cloudflare. It can ship alone.
+
+**Files:** `docs/privacy.html`, `docs/reference/privacy-security.md`, `xtask/src/docs_site/template.rs` (`FOOTER_TEXT`), the hand-written footers of the landing pages (`LANDING_PAGES` in `xtask/src/pages_site.rs`), `docs/404.html` (regenerated with `docs-site --sitemap`), `docs/release/github-pages.md`, `docs/history/release/pages-verification.md`.
+
+- [ ] Update the "GitHub Pages (this website)" paragraph in `privacy.html`, the website line in `privacy-security.md`, and the footer text so they say the site is served through Cloudflare, which sees requests and IP addresses. Merge before the proxy is switched on.
+- [ ] Add a "Cloudflare in front of GitHub Pages" section to `github-pages.md` with the settings checklist, the rollback (proxy off), and the verification steps.
+- [ ] Maintainer: turn the proxy on for the apex domain and `www`, set SSL/TLS to Full (strict), and keep GitHub's Enforce HTTPS on. Turn off every feature that injects scripts or cookies: Email Address Obfuscation, Rocket Loader, Web Analytics/RUM, Bot Fight Mode, Zaraz, and Always Online. Keep Workers Logs and Logpush off.
+- [ ] Verify live and record in `pages-verification.md`: pages contain no `<script`, send no `Set-Cookie`, and keep their CSP meta tag; `www` still redirects to the apex domain; the GitHub Pages certificate is valid, and still valid after its next renewal.
+
+### R12.18 Self-contained Rust search Worker, not yet public
+Owner: open · Status: todo · Was: documentation audit 2026-12-03 · Depends on: a Cloudflare API token scoped to editing Worker scripts, and a protected `search-worker` GitHub environment · Gate: none · Est. note: 24–36 h
+
+Builds and deploys the search to `*.workers.dev` only. It changes nothing outside `site/search-worker/` and `.github/workflows/search.yml`, so the root `Cargo.toml`, `Cargo.lock`, `ci.yml`, and `pages.yml` stay untouched.
+
+**Files:** `site/search-worker/` (`core/`, `indexer/`, `worker/`, `tests/golden.toml`, `deny.toml`, `.gitignore`, `README.md`), `.github/workflows/search.yml`.
+
+- [ ] **Spike first; merge nothing until it passes.** In a scratch worktree, check that a minimal `workers-rs` Worker built with `worker-build` for `wasm32-unknown-unknown` compiles under `#![forbid(unsafe_code)]`. If it does not, keep `forbid` in `core` and use a documented, scoped exception in the thin `worker` crate only. Check that the generated module and `.wasm` upload with a plain `curl` call to the Cloudflare script-upload API, without Node, npm, or `wrangler`. Measure bundle size, per-query CPU time, and startup time against current free-plan limits, and record the results here.
+- [ ] Set up the workspace: `[workspace.lints]` copied from the root (forbid unsafe; deny unwrap, expect, and panic), a `deny.toml` with the root licence allowlist plus a bans list of HTTP-client and telemetry crates, and a local `.gitignore` for `target/` and `build/`.
+- [ ] `core` (pure; only dependency `unicode-normalization`):
+  - a tokenizer that folds diacritics, lowercases, and keeps tokens such as `ec50` and `4pl`;
+  - a versioned binary index format with checked decoding that never panics;
+  - BM25 ranking with boosts for A–Z terms, headings, and page titles, plus prefix matching on the last query term;
+  - escaped results HTML with highlighted snippets;
+  - a pure `handle(query, index, shell)` that limits query length and term count, answers empty queries with tips and an A–Z link, and sets CSP, `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex`, and `Cache-Control: no-store` with no cookies.
+- [ ] `indexer` (native) reads the staged site through a documented HTML contract (`README.md`) and fails loudly if any marker is missing:
+  - each manual and landing page's title, H1, and `<h2 id>`/`<h3 id>` sections;
+  - the A–Z index entries and their categories;
+  - the `404.html` page around `<main id="main">`, which becomes the results-page shell.
+- [ ] `worker` (wasm32) embeds the index and shell, calls `core::handle` for GET and HEAD, and returns 405 for other methods.
+- [ ] Tests:
+  - tokenizer cases;
+  - BM25 against a hand-computed small example;
+  - index round trip and rejection of corrupt input;
+  - hostile-query `proptest` (never panics, input never echoed unescaped);
+  - indexer contract fixtures;
+  - golden queries against the real staged site ("welch", "ec50", "kaplan meier", "rout", "pzfx csv", "dunnett").
+- [ ] `search.yml`: top-level `permissions: contents: read` and every action pinned by SHA.
+  - **On pull requests touching `site/**`:** fmt, `clippy -D warnings`, `cargo test`, `cargo deny check`, a `wasm32` build, and the golden queries against a site staged with the existing `docs-site --build-manual` and `pages-stage` commands.
+  - **On `main`:** deploy to `*.workers.dev` from the `search-worker` environment with the scoped token.
+- [ ] Review result quality on `*.workers.dev`: the golden queries, an empty query, a 1,000-character query, and `<script>` as a query (it must come back escaped). Also check the response headers and CPU time.
+
+### R12.19 Search box on every page and a live search route
+Owner: open · Status: todo · Was: documentation audit 2026-12-03 · Depends on: [`R12.17`](#r1217-serve-the-website-through-cloudflare-and-update-the-privacy-wording), [`R12.18`](#r1218-self-contained-rust-search-worker-not-yet-public), maintainer approval for the gate edits below (AGENTS rule 8) · Gate: none · Est. note: 8–12 h
+
+Connects the search to the site. This is the only search item that changes the existing docs build and its gates.
+
+**Files:** `xtask/src/docs_site/template.rs` (`STRICT_CSP`, `write_main_site_header`), `xtask/src/docs_site/verify.rs`, `xtask/src/pages_site.rs`, the landing pages, `docs/404.html`, `docs/site.css`, `docs/release/github-pages.md`, `docs/privacy.html`, `docs/ci.md`, `.github/workflows/search.yml`.
+
+- [ ] Change `STRICT_CSP` from `form-action 'none'` to `form-action 'self'`, hand-edit the same meta tag in the landing pages, and regenerate `docs/404.html`.
+- [ ] Add `<form class="site-search" role="search" action="/search" method="get">` with a visually hidden label that screen readers announce, a `type="search"` input named `q`, and a submit button. Put it in `write_main_site_header` only when `SiteMeta.is_release_snapshot` is true, so preview and offline builds have none, and in the landing-page headers. Style it in `site.css` with existing tokens and focus outlines, on its own row below `760px`.
+- [ ] `verify.rs`: keep rejecting `<script>` and the other forbidden elements. Accept `<form>` only with exactly those attributes, at most once per page, and exempt that form's `/search` action from the root-absolute-link rule. Update the inline test fixtures.
+- [ ] `pages_site.rs`: treat the form's `/search` action as an off-site route in `resolve`, add `Disallow: /search` to `robots.txt`, and update the fixture expectations.
+- [ ] Policy text:
+  - `github-pages.md`: "zero forms" becomes "one search form to `/search`"; zero scripts is unchanged. Add an architecture note.
+  - `privacy.html`: describe the search form, and say search words are used only to build the results page and are not stored.
+  - `ci.md`: describe `search.yml`.
+- [ ] Maintainer: add the Worker route `curvebook.org/search*` (and `www`). Add a smoke check to `search.yml`: `/search?q=ec50` returns 200 with the expected manual link, no `<script`, and no `Set-Cookie`.
+- [ ] Verify:
+  - the header form at `1280`/`760`/`390`/`320 px`, with keyboard focus, `forced-colors`, and print;
+  - a live search from a manual page and from the homepage, on desktop and on a phone;
+  - record the result in `pages-verification.md`.
+  - Rollback: remove the Worker route, so `/search` falls through to the GitHub 404, which links to the A–Z index.
 
 ---
 
