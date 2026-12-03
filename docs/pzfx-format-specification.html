@@ -284,7 +284,7 @@
                 </tr>
                 <tr>
                   <th scope="row">Required table &amp; title JSON</th>
-                  <td><code>@class: "DriverReplicate"</code> / <code>"SeriesReplicate"</code> / <code>"VariableDataSet"</code>; explicit <code>decimalsLength</code> for non-integers (and <code>valueType: "int"</code> for integer <code>N</code>); <code>HIDE_ROW_TITLES</code> when row titles are hidden; <code>DATASETS_USES_OWN_TITLES</code> + <code>subColumnTitleType: "default"</code> + <code>SubColumnTitlesDataSet.format = "text_replicates"</code> for per-group subcolumn titles; <code>hh:mm:ss</code> CSV tokens for <code>timeSpan</code>; and non-overlapping <code>0..=len-1</code> rich-text ranges.</td>
+                  <td><code>@class: "DriverReplicate"</code> / <code>"SeriesReplicate"</code> / <code>"VariableDataSet"</code>; explicit <code>decimalsLength</code> for non-integers (for <code>DS_ATTR_X</code> <code>y_errorBar</code>, readers apply <code>replicates[0].decimalsLength</code> to both X and the X error bar, so set both to <code>max(x_decimals, err_decimals)</code>) and <code>valueType: "int"</code> for integer <code>N</code>; <code>HIDE_ROW_TITLES</code> when row titles are hidden; <code>DATASETS_USES_OWN_TITLES</code> + <code>subColumnTitleType: "default"</code> + <code>SubColumnTitlesDataSet.format = "text_replicates"</code> for per-group subcolumn titles; <code>hh:mm:ss</code> CSV tokens for <code>timeSpan</code>; and non-overlapping <code>0..=len-1</code> rich-text ranges.</td>
                 </tr>
                 <tr>
                   <th scope="row">Blocked / binary-only</th>

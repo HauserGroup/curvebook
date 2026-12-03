@@ -3344,3 +3344,63 @@ fn archive_reader_skips_unscoped_and_malformed_floating_notes() {
     assert!(imported.warnings.iter().any(|w| w.kind == ImportWarningKind::MissingMetadata && w.message.contains("`other`")));
     assert!(imported.warnings.iter().any(|w| w.kind == ImportWarningKind::MissingMetadata && w.source.ends_with("/invalid.json")));
 }
+
+#[test]
+fn archive_writer_shares_max_decimals_across_x_errorbar_replicates() {
+    let mut doc = ProjectDocument::new("Untitled Project").unwrap();
+
+    // 1. X has 1 decimal place (1.0, 2.5, 5.0) while Err. Bar has 2 (0.15, 0.25, 0.5).
+    let mut xy_mixed = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd }, SubcolumnMode::Single, 1, 3).unwrap();
+    xy_mixed.x_cells =
+        vec![vec![Cell::number(1.0), Cell::number(0.15)], vec![Cell::number(2.5), Cell::number(0.25)], vec![Cell::number(5.0), Cell::number(0.5)]];
+    xy_mixed.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::number(30.0)]];
+    doc.add_data_sheet(DataSheet::new("s-mixed", "Mixed X Err", TableArchetype::Xy(xy_mixed)).unwrap()).unwrap();
+
+    // 2. Integer X with finer Err. Bar (3 decimals).
+    let mut xy_int_x = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd }, SubcolumnMode::Single, 1, 2).unwrap();
+    xy_int_x.x_cells = vec![vec![Cell::number(1.0), Cell::number(0.125)], vec![Cell::number(2.0), Cell::number(0.25)]];
+    xy_int_x.data_sets[0].cells = vec![vec![Cell::number(5.0)], vec![Cell::number(8.0)]];
+    doc.add_data_sheet(DataSheet::new("s-int-x", "Int X Err", TableArchetype::Xy(xy_int_x)).unwrap()).unwrap();
+
+    // 3. Finer X (3 decimals) with integer Err. Bar.
+    let mut xy_int_err =
+        XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd }, SubcolumnMode::Single, 1, 2).unwrap();
+    xy_int_err.x_cells = vec![vec![Cell::number(1.125), Cell::number(1.0)], vec![Cell::number(2.5), Cell::number(2.0)]];
+    xy_int_err.data_sets[0].cells = vec![vec![Cell::number(5.0)], vec![Cell::number(8.0)]];
+    doc.add_data_sheet(DataSheet::new("s-int-err", "Int Err", TableArchetype::Xy(xy_int_err)).unwrap()).unwrap();
+
+    // 4. All-integer X and Err. Bar omits decimalsLength on both replicates.
+    let mut xy_all_int =
+        XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd }, SubcolumnMode::Single, 1, 2).unwrap();
+    xy_all_int.x_cells = vec![vec![Cell::number(1.0), Cell::number(1.0)], vec![Cell::number(2.0), Cell::number(2.0)]];
+    xy_all_int.data_sets[0].cells = vec![vec![Cell::number(5.0)], vec![Cell::number(8.0)]];
+    doc.add_data_sheet(DataSheet::new("s-all-int", "All Int", TableArchetype::Xy(xy_all_int)).unwrap()).unwrap();
+
+    let exported = curvebook_format::export_prism_bytes(&doc).unwrap();
+    let archive = ZipArchive::from_bytes(&exported.bytes).unwrap();
+    let j = |p: &str| serde_json::from_slice::<serde_json::Value>(archive.get(p).unwrap()).unwrap();
+    let doc_json = j("document.json");
+    let x_ds = |i: usize| {
+        let sheet_uid = doc_json["sheets"]["data"][i].as_str().unwrap();
+        let sheet = j(&format!("data/sheets/{sheet_uid}/sheet.json"));
+        assert_eq!(sheet["table"]["xDataSetFormat"], json!("y_errorBar"));
+        let x_uid = sheet["table"]["xDataSet"].as_str().unwrap();
+        j(&format!("data/sets/{x_uid}.json"))
+    };
+
+    for (idx, expected) in [(0, Some(2)), (1, Some(3)), (2, Some(3)), (3, None)] {
+        let ds = x_ds(idx);
+        assert_eq!(ds["format"], json!("y_errorBar"));
+        assert_eq!(ds["attributes"], json!(["DS_ATTR_X"]));
+        let expected_val = expected.map(|d| json!(d));
+        assert_eq!(ds["replicates"][0].get("decimalsLength").cloned(), expected_val, "sheet {idx} rep 0");
+        assert_eq!(ds["replicates"][1].get("decimalsLength").cloned(), expected_val, "sheet {idx} rep 1");
+    }
+
+    let re = import_prism_bytes(&exported.bytes).unwrap();
+    let TableArchetype::Xy(re_mixed) = &re.document.data_sheets[0].archetype else { panic!("expected Xy") };
+    assert_eq!(re_mixed.x_display_decimals, Some(2));
+    assert_eq!(re_mixed.x_cells[0][1].value, CellValue::Number(0.15));
+    assert_eq!(re_mixed.x_cells[1][1].value, CellValue::Number(0.25));
+    assert_eq!(re_mixed.x_cells[2][1].value, CellValue::Number(0.5));
+}

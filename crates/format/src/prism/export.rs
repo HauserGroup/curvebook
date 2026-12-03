@@ -1,6 +1,6 @@
 //! Clean-room data-only `.prism` structural archive writer (§6.3).
 //!
-//! Controlled clean-room write probes (Set C and Set D) confirmed that omitting
+//! Controlled clean-room write probes (Set C, Set D, and Set E) confirmed that omitting
 //! `data/tables/<uid>/data.dt` and `misc/used_fonts.bin` does not prevent external `.prism`
 //! readers from opening all eight data-table archetypes, linked info sheets, and sheet-level
 //! floating notes. Editable graphs and layouts still require proprietary `PCFFGRA4` binary blobs
@@ -986,12 +986,15 @@ fn write_xy_x_dataset(
                 .iter()
                 .map(|row| (0..emit_subs).map(|s| row.get(s).map_or_else(String::new, |c| format_cell_value_unmasked(c, csv_opts))).collect())
                 .collect();
+            // External `.prism` readers apply `replicates[0].decimalsLength` to both X and
+            // Err. Bar on `DS_ATTR_X` `y_errorBar` datasets, so share the max across both
+            // subcolumns to avoid rounding finer error-bar values on display.
+            let shared_dec = (0..emit_subs).filter_map(|s| resolve_replicate_decimals(xy.x_display_decimals, &csv_rows, s)).max();
             let mut reps = Vec::with_capacity(emit_subs);
             for s in 0..emit_subs {
                 let excl: Vec<usize> =
                     xy.x_cells.iter().enumerate().filter_map(|(r, row)| row.get(s).is_some_and(|c| c.excluded).then_some(r)).collect();
-                let dec = resolve_replicate_decimals(xy.x_display_decimals, &csv_rows, s);
-                reps.push(build_replicate_json("real", dec, row_count, &excl, &[]));
+                reps.push(build_replicate_json("real", shared_dec, row_count, &excl, &[]));
             }
             let x_json = json!({
                 "@class": "DataSet",
