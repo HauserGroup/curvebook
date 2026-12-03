@@ -59,6 +59,8 @@ fn km_spec_default() -> SurvivalAnalysisSpec {
         ratio_median_ci: false,
         mv_status_columns: Vec::new(),
         mv_group_columns: Vec::new(),
+        compute_rmst: false,
+        rmst_horizon: None,
     }
 }
 

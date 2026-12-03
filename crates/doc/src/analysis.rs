@@ -2246,6 +2246,12 @@ pub enum SurvivalAnalysisSpec {
         /// Optional multiple grouping column indices for stratified `MultipleVariables` Kaplan–Meier analysis.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         mv_group_columns: Vec<usize>,
+        /// When `true`, computes Restricted Mean Survival Time (RMST) per cohort and between-group RMST differences and ratios up to horizon `rmst_horizon` (or the default smallest cohort maximum follow-up time).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        compute_rmst: bool,
+        /// Optional restriction time horizon `tau > 0` for RMST; when `None`, defaults to the smallest of the analyzed cohorts' largest follow-up times.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rmst_horizon: Option<f64>,
     },
     /// Semi-parametric multivariable Cox proportional hazards model `h(t | X) = h_0(t) exp(X beta)` on a [`TableKind::MultipleVariables`] sheet (Cox 1972).
     CoxProportionalHazards {

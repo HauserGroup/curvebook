@@ -246,6 +246,8 @@ fn survival_km_and_cox_reports() {
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
         }),
     )
     .unwrap();
@@ -674,6 +676,8 @@ fn survival_multiplicity_plans() {
                 ratio_median_ci: false,
                 mv_status_columns: Vec::new(),
                 mv_group_columns: Vec::new(),
+                compute_rmst: false,
+                rmst_horizon: None,
             }),
         );
     }

@@ -339,6 +339,8 @@ fn sub_enum_variant_keys_are_all_registered_including_pcr_outcome_column() {
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
         }),
         AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
             time_column: 0,

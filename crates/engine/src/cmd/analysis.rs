@@ -2855,6 +2855,8 @@ fn is_key_allowed_for_kind(kind: &AnalysisKind, key: &str, mode: KeyValidationMo
                     | "ratio_median_ci"
                     | "mv_status_columns"
                     | "mv_group_columns"
+                    | "compute_rmst"
+                    | "rmst_horizon"
             ) || is_key_allowed_for_multiplicity(multiplicity, key, true, true)
         }
         AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { .. }) => matches!(
@@ -4469,6 +4471,8 @@ fn default_km_survival() -> SurvivalAnalysisSpec {
         ratio_median_ci: false,
         mv_status_columns: Vec::new(),
         mv_group_columns: Vec::new(),
+        compute_rmst: false,
+        rmst_horizon: None,
     }
 }
 

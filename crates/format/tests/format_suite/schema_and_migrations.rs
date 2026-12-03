@@ -969,6 +969,8 @@ fn r1_s06_06_nonfinite_floats_rejected_across_graphs_layouts_notes_and_analyses(
                 ratio_median_ci: false,
                 mv_status_columns: Vec::new(),
                 mv_group_columns: Vec::new(),
+                compute_rmst: false,
+                rmst_horizon: None,
             }),
         ),
         (

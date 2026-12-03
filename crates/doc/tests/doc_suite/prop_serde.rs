@@ -512,6 +512,8 @@ fn full_project_document_covers_all_eight_archetypes_specs_results_graphs_layout
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
         }),
         AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong }),
         AnalysisKind::GeneralizedLinearModel(GlmSpec {

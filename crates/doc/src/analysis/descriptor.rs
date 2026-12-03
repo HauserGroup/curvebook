@@ -942,6 +942,8 @@ pub const ALL_ANALYSIS_DESCRIPTORS: [AnalysisKindDescriptor; AnalysisKindId::COU
             "ratio_median_ci",
             "mv_status_columns",
             "mv_group_columns",
+            "compute_rmst",
+            "rmst_horizon",
             "formula",
             "covariate_profiles",
             "nested_comparison",

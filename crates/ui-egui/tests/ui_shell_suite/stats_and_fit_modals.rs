@@ -340,6 +340,8 @@ fn statistical_glm_cox_pca_clustering_survival_and_r9_modals() -> BoxRes {
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
         }),
     )?);
     let pre_id = SheetId::try_new("col-presum")?;
@@ -3472,6 +3474,8 @@ fn r10_28_wf06_chained_result_sheet_mv_survival_exposes_data_tab_and_role_picker
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
         }),
     );
 

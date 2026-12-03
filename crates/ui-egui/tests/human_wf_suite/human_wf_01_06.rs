@@ -849,6 +849,8 @@ fn wf06_human_prune_descriptive_survival_imputation_reactive() -> TestRes {
         ratio_median_ci: false,
         mv_status_columns: Vec::new(),
         mv_group_columns: Vec::new(),
+        compute_rmst: false,
+        rmst_horizon: None,
     }))
     .map_err(|e| e.to_string())?;
 

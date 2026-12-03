@@ -875,6 +875,8 @@ fn run_km_oracle(
             ratio_median_ci,
             mv_status_columns,
             mv_group_columns,
+            compute_rmst: false,
+            rmst_horizon: None,
         }),
     )
     .unwrap()

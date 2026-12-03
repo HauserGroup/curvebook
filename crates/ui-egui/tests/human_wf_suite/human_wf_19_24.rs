@@ -369,17 +369,25 @@ fn wf21_human_kaplan_meier_survival_logistic_and_r4() -> TestRes {
     run.select_sheet(&km_rs_id)?;
     run.open_cmd_t()?;
     run.click("edit.km.gehan")?;
+    run.click("edit.km.rmst")?;
+    ensure(run.frame_meta().find_by_widget_id("edit.km.rmst_horizon").is_some(), "WF-21 expected RMST horizon input when RMST is checked")?;
     run.commit_modal_ok()?;
     {
         let rs = run.document().result_sheet(&km_rs_id).ok_or("WF-21 missing KM ResultSheet")?;
         ensure(
             matches!(
                 rs.analysis.kind,
-                AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { log_rank_mantel_cox: true, gehan_breslow_wilcoxon: true, .. })
+                AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+                    log_rank_mantel_cox: true,
+                    gehan_breslow_wilcoxon: true,
+                    compute_rmst: true,
+                    ..
+                })
             ),
-            "WF-21 expected KM with Mantel-Cox + Gehan-Breslow-Wilcoxon",
+            "WF-21 expected KM with Mantel-Cox + Gehan-Breslow-Wilcoxon + RMST",
         )?;
         ensure(rs.tabs.iter().any(|t| t.kind == ResultTabKind::NumberAtRisk), "WF-21 missing NumberAtRisk tab")?;
+        ensure(rs.tabs.iter().any(|t| t.id == "km-rmst"), "WF-21 missing km-rmst tab")?;
     }
 
     // Verify Number-at-Risk track renders when viewing KM GraphSheet.
@@ -402,6 +410,8 @@ fn wf21_human_kaplan_meier_survival_logistic_and_r4() -> TestRes {
         ratio_median_ci: false,
         mv_status_columns: Vec::new(),
         mv_group_columns: Vec::new(),
+        compute_rmst: true,
+        rmst_horizon: None,
     }))
     .map_err(|e| e.to_string())?;
     run.verify_reference(
@@ -411,7 +421,10 @@ fn wf21_human_kaplan_meier_survival_logistic_and_r4() -> TestRes {
         .with_reference_sheet(ref_surv)?
         .scalar("Log-rank P value", None, 1e-12, 1e-12)
         .scalar("Hazard ratio (log-rank)", None, 1e-9, 1e-9)
-        .scalar("Log-rank chi-square", None, 1e-9, 1e-9),
+        .scalar("Log-rank chi-square", None, 1e-9, 1e-9)
+        .scalar("RMST horizon (tau)", None, 1e-12, 1e-12)
+        .scalar("RMST difference", None, 1e-12, 1e-12)
+        .scalar("RMST ratio", None, 1e-12, 1e-12),
     )?;
 
     // 2. Multiple Logistic Regression (`wf_datasets::glm_logistic`, 16 rows x 4 cols).

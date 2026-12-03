@@ -198,6 +198,8 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
             ratio_median_ci,
             mv_status_columns,
             mv_group_columns,
+            compute_rmst,
+            rmst_horizon,
         } => {
             let ci_mode = if *asymmetrical_greenwood_ci {
                 "asymmetrical log-log transformed Greenwood confidence intervals"
@@ -235,6 +237,21 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
             }
             if *ratio_median_ci {
                 runs.push(plain(" Ratio of median survival times with confidence interval was computed."));
+            }
+            if *compute_rmst {
+                let tau_desc = match rmst_horizon {
+                    Some(tau) => format!("a user-specified horizon tau = {}", format_exact_float(*tau)),
+                    None => match res.lookup_scalar("RMST horizon (tau)", None) {
+                        Some(tau) => format!(
+                            "the default horizon tau = {} (smallest cohort maximum follow-up time)",
+                            format_exact_float(tau)
+                        ),
+                        None => String::from("the default horizon (smallest cohort maximum follow-up time)"),
+                    },
+                };
+                runs.push(plain(format!(
+                    " Restricted mean survival time (RMST) up to {tau_desc} was estimated by integrating the Kaplan-Meier curve with Greenwood-type variance (Klein & Moeschberger 2003), with between-group RMST differences and log-scale RMST ratios (Royston & Parmar 2013; Uno et al. 2014)."
+                )));
             }
             if !mv_status_columns.is_empty() || !mv_group_columns.is_empty() {
                 runs.push(plain(format!(

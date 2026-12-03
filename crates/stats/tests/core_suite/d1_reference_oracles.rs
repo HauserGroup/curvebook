@@ -2193,6 +2193,8 @@ fn oracle_end_to_end_run_analysis_sheets() {
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
         }),
     )
     .unwrap();
@@ -2939,4 +2941,89 @@ fn issue_76_two_way_selected_pairs_d1_oracles_and_guards() {
         ),
         Err(StatsError::InvalidParameter { name: "selected_pairs", .. })
     ));
+}
+
+#[test]
+fn d1_kaplan_meier_rmst_matches_r_survival_oracle() {
+    use curvebook_stats::survival::{kaplan_meier_curve, kaplan_meier_rmst};
+
+    // Black-box D1 oracle values generated on R 4.5.2 with `survival::survfit(Surv(t, s) ~ 1)`
+    // and `summary(fit, rmean = tau)$table` (Klein & Moeschberger 2003; Royston & Parmar 2013;
+    // Uno et al. 2014).
+    let raw_a = [(1.0, true), (2.0, true), (2.0, true), (3.0, false), (4.0, true), (5.0, true), (6.0, false), (8.0, true), (10.0, false)];
+    let raw_b = [(2.0, true), (4.0, false), (5.0, true), (5.0, true), (6.0, false), (7.0, true), (8.0, true), (9.0, false), (12.0, false)];
+    let obs_a: Vec<SurvivalObservation> = raw_a
+        .iter()
+        .enumerate()
+        .map(|(row, &(time, ev))| SurvivalObservation { row, time, status: if ev { SurvivalStatus::Event } else { SurvivalStatus::Censored } })
+        .collect();
+    let obs_b: Vec<SurvivalObservation> = raw_b
+        .iter()
+        .enumerate()
+        .map(|(row, &(time, ev))| SurvivalObservation { row, time, status: if ev { SurvivalStatus::Event } else { SurvivalStatus::Censored } })
+        .collect();
+
+    let km_a = kaplan_meier_curve("Arm A", &obs_a, true, ConfidenceLevel::DEFAULT_95).unwrap();
+    let km_b = kaplan_meier_curve("Arm B", &obs_b, true, ConfidenceLevel::DEFAULT_95).unwrap();
+
+    // 1. Explicit horizon tau = 8.0
+    let rmst_8 = kaplan_meier_rmst(&[km_a.clone(), km_b.clone()], Some(8.0), ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(!rmst_8.tau_is_default);
+    assert_approx_eq(rmst_8.tau, 8.0, 1e-12, 0.0, "RMST tau=8");
+    assert_approx_eq(rmst_8.groups[0].rmst, 4.955_555_555_555_555, 1e-12, 1e-12, "RMST A tau=8");
+    assert_approx_eq(rmst_8.groups[0].se, 0.937_755_543_589_910, 1e-12, 1e-12, "RMST SE A tau=8");
+    assert_approx_eq(rmst_8.groups[0].ci.0, 3.117_588_463_816_551, 1e-10, 1e-10, "RMST CI lo A tau=8");
+    assert_approx_eq(rmst_8.groups[0].ci.1, 6.793_522_647_294_559, 1e-10, 1e-10, "RMST CI hi A tau=8");
+    assert_approx_eq(rmst_8.groups[1].rmst, 6.412_698_412_698_411, 1e-12, 1e-12, "RMST B tau=8");
+    assert_approx_eq(rmst_8.groups[1].se, 0.680_842_752_176_742, 1e-12, 1e-12, "RMST SE B tau=8");
+    assert_approx_eq(rmst_8.groups[1].ci.0, 5.078_271_139_296_868, 1e-10, 1e-10, "RMST CI lo B tau=8");
+    assert_approx_eq(rmst_8.groups[1].ci.1, 7.747_125_686_099_954, 1e-10, 1e-10, "RMST CI hi B tau=8");
+    assert_eq!(rmst_8.comparisons.len(), 1);
+    let cmp8 = &rmst_8.comparisons[0];
+    assert_approx_eq(cmp8.diff, -1.457_142_857_142_856, 1e-12, 1e-12, "RMST diff tau=8");
+    assert_approx_eq(cmp8.diff_se, 1.158_849_564_320_239, 1e-12, 1e-12, "RMST diff SE tau=8");
+    assert_approx_eq(cmp8.diff_ci.0, -3.728_446_266_710_457, 1e-10, 1e-10, "RMST diff CI lo tau=8");
+    assert_approx_eq(cmp8.diff_ci.1, 0.814_160_552_424_744, 1e-10, 1e-10, "RMST diff CI hi tau=8");
+    assert_approx_eq(cmp8.diff_p_value, 0.208_607_138_076_122, 1e-10, 1e-10, "RMST diff p tau=8");
+    assert_approx_eq(cmp8.ratio.unwrap(), 0.772_772_277_227_723, 1e-12, 1e-12, "RMST ratio tau=8");
+    assert_approx_eq(cmp8.ratio_ci.unwrap().0, 0.505_074_615_753_037, 1e-10, 1e-10, "RMST ratio CI lo tau=8");
+    assert_approx_eq(cmp8.ratio_ci.unwrap().1, 1.182_354_000_430_934, 1e-10, 1e-10, "RMST ratio CI hi tau=8");
+    assert_approx_eq(cmp8.ratio_p_value.unwrap(), 0.234_841_677_028_857, 1e-10, 1e-10, "RMST ratio p tau=8");
+
+    // 2. Default horizon tau = min(10.0, 12.0) = 10.0 via full ResultSheet pipeline
+    let sheet = survival_sheet("surv-rmst", &[("Arm A", &raw_a), ("Arm B", &raw_b)]);
+    let res = run_kind(
+        &sheet,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: MultiplicitySpec::default(),
+            mv_time_column: None,
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: true,
+            rmst_horizon: None,
+        }),
+    )
+    .unwrap();
+    let rmst_tab = res.tabs.iter().find(|t| t.id == "km-rmst").expect("km-rmst tab");
+    assert!(rmst_tab.footnotes.iter().any(|f| f.contains("tau = 10")));
+    assert_approx_eq(scalar(&res, "RMST horizon (tau)"), 10.0, 1e-12, 0.0, "default RMST tau=10");
+    assert_approx_eq(scalar(&res, "RMST (Arm A)"), 5.355_555_555_555_555, 1e-12, 1e-12, "sheet RMST A tau=10");
+    assert_approx_eq(scalar(&res, "RMST SE (Arm A)"), 1.133_628_622_872_295, 1e-12, 1e-12, "sheet RMST SE A tau=10");
+    assert_approx_eq(scalar(&res, "RMST (Arm B)"), 7.047_619_047_619_046, 1e-12, 1e-12, "sheet RMST B tau=10");
+    assert_approx_eq(scalar(&res, "RMST SE (Arm B)"), 0.920_801_064_060_680, 1e-12, 1e-12, "sheet RMST SE B tau=10");
+    assert_approx_eq(scalar(&res, "RMST difference"), -1.692_063_492_063_490, 1e-12, 1e-12, "sheet RMST diff tau=10");
+    assert_approx_eq(scalar(&res, "RMST difference SE"), 1.460_475_420_597_901, 1e-12, 1e-12, "sheet RMST diff SE tau=10");
+    assert_approx_eq(scalar(&res, "RMST difference P value"), 0.246_631_368_073_581, 1e-10, 1e-10, "sheet RMST diff p tau=10");
+    assert_approx_eq(scalar(&res, "RMST ratio"), 0.759_909_909_909_910, 1e-12, 1e-12, "sheet RMST ratio tau=10");
+    assert_approx_eq(scalar(&res, "RMST ratio P value"), 0.269_704_213_920_415, 1e-10, 1e-10, "sheet RMST ratio p tau=10");
 }
