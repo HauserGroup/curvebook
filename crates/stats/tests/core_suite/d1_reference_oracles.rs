@@ -3027,3 +3027,134 @@ fn d1_kaplan_meier_rmst_matches_r_survival_oracle() {
     assert_approx_eq(scalar(&res, "RMST ratio"), 0.759_909_909_909_910, 1e-12, 1e-12, "sheet RMST ratio tau=10");
     assert_approx_eq(scalar(&res, "RMST ratio P value"), 0.269_704_213_920_415, 1e-10, 1e-10, "sheet RMST ratio p tau=10");
 }
+
+#[test]
+fn oracle_brunner_munzel_matches_scipy_and_neubert_brunner_permutation() {
+    use curvebook_stats::two_group::{BrunnerMunzelPMethod, brunner_munzel, brunner_munzel_with_method};
+
+    // D1 Provenance: SciPy 1.x (`uv run --offline --python 3.13 --with scipy`,
+    // `scipy.stats.brunnermunzel(..., distribution='t')`) and Brunner & Munzel (2000) Table 1,
+    // plus exact combinatorial Neubert & Brunner (2007) studentized permutation enumeration.
+    struct BmOracleCase {
+        name: &'static str,
+        a: &'static [f64],
+        b: &'static [f64],
+        w: f64,
+        p2: f64,
+        p1: f64,
+        p_hat: f64,
+        se: f64,
+        df: f64,
+    }
+    let cases = [
+        BmOracleCase {
+            name: "Brunner & Munzel (2000) Table 1 pain scores",
+            a: &[1.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 4.0, 1.0, 1.0],
+            b: &[3.0, 3.0, 4.0, 3.0, 1.0, 2.0, 3.0, 1.0, 1.0, 5.0, 4.0],
+            w: 3.137_467_482_302_95,
+            p2: 0.005_786_208_666_151_47,
+            p1: 0.002_893_104_333_075_73,
+            p_hat: 0.788_961_038_961_039,
+            se: 0.092_100_090_468_168_6,
+            df: 17.682_841_979_481_5,
+        },
+        BmOracleCase {
+            name: "heteroscedastic unequal-n",
+            a: &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            b: &[3.1, 3.2, 3.3, 3.4, 3.5, 100.0, 200.0, 300.0],
+            w: 1.122_497_216_032_18,
+            p2: 0.290_638_601_648_767,
+            p1: 0.145_319_300_824_383,
+            p_hat: 0.687_5,
+            se: 0.167_038_276_195_265,
+            df: 9.020_618_556_701_03,
+        },
+        BmOracleCase {
+            name: "heavy cross-group ties",
+            a: &[1.0, 1.0, 2.0, 2.0, 3.0],
+            b: &[2.0, 2.0, 3.0, 3.0, 4.0, 4.0],
+            w: 2.806_067_666_331_57,
+            p2: 0.022_209_173_871_932_6,
+            p1: 0.011_104_586_935_966_3,
+            p_hat: 0.833_333_333_333_333,
+            se: 0.118_790_197_874_703,
+            df: 8.283_813_974_987_8,
+        },
+        BmOracleCase {
+            name: "one constant group (S1^2 = 0, S2^2 > 0)",
+            a: &[5.0, 5.0, 5.0, 5.0],
+            b: &[1.0, 3.0, 5.0, 7.0, 9.0],
+            w: 0.0,
+            p2: 1.0,
+            p1: 0.5,
+            p_hat: 0.5,
+            se: 0.223_606_797_749_979,
+            df: 4.0,
+        },
+        BmOracleCase {
+            name: "small n (3 vs 4)",
+            a: &[1.0, 3.0, 5.0],
+            b: &[2.0, 4.0, 6.0, 8.0],
+            w: 1.161_895_003_862_23,
+            p2: 0.298_235_448_309_579,
+            p1: 0.149_117_724_154_789,
+            p_hat: 0.75,
+            se: 0.215_165_741_455_968,
+            df: 4.948_453_608_247_42,
+        },
+    ];
+
+    for c in &cases {
+        let r2 = brunner_munzel(c.a, c.b, true, conf_95()).unwrap();
+        assert_approx_eq(r2.statistic, c.w, 1e-11, 1e-11, &format!("{} W", c.name));
+        assert_approx_eq(r2.p_value, c.p2, 1e-11, 1e-11, &format!("{} p2", c.name));
+        assert_approx_eq(r2.relative_effect, c.p_hat, 1e-12, 1e-12, &format!("{} p_hat", c.name));
+        assert_approx_eq(r2.se_p_hat, c.se, 1e-12, 1e-12, &format!("{} se", c.name));
+        assert_approx_eq(r2.df, c.df, 1e-11, 1e-11, &format!("{} df", c.name));
+        assert!((0.0..=1.0).contains(&r2.relative_effect_ci.0) && (0.0..=1.0).contains(&r2.relative_effect_ci.1));
+        assert!(r2.relative_effect_ci.0 <= r2.relative_effect && r2.relative_effect <= r2.relative_effect_ci.1);
+
+        let r1 = brunner_munzel(c.a, c.b, false, conf_95()).unwrap();
+        assert_approx_eq(r1.p_value, c.p1, 1e-11, 1e-11, &format!("{} p1", c.name));
+
+        // Swap symmetry: swapping (a, b) negates W, sends p_hat -> 1 - p_hat, preserves df & p.
+        let r_swap = brunner_munzel(c.b, c.a, true, conf_95()).unwrap();
+        assert_approx_eq(r_swap.statistic, -r2.statistic, 1e-12, 1e-12, &format!("{} swap W", c.name));
+        assert_approx_eq(r_swap.relative_effect, 1.0 - r2.relative_effect, 1e-12, 1e-12, &format!("{} swap p_hat", c.name));
+        assert_approx_eq(r_swap.p_value, r2.p_value, 1e-12, 1e-12, &format!("{} swap p2", c.name));
+    }
+
+    // Exact 95% Student-t CI for relative effect on Brunner & Munzel (2000) Table 1 pain scores
+    // (SciPy 1.18.1 `t.ppf(0.975, df=17.6828419794815) * se` around `p_hat = 0.788961038961039`).
+    let bm_t1 = brunner_munzel(cases[0].a, cases[0].b, true, conf_95()).unwrap();
+    assert_approx_eq(bm_t1.relative_effect_ci.0, 0.595_216_864_253_737, 1e-11, 1e-11, "Table 1 95% CI lo");
+    assert_approx_eq(bm_t1.relative_effect_ci.1, 0.982_705_213_668_342, 1e-11, 1e-11, "Table 1 95% CI hi");
+
+    // Exact studentized permutation oracle on complete separation (n_a = 5, n_b = 5 -> C(10, 5) = 252):
+    // Only 2 of 252 splits achieve complete separation (all A < B or all B < A).
+    let sep_a = [1.0, 2.0, 3.0, 4.0, 5.0];
+    let sep_b = [10.0, 11.0, 12.0, 13.0, 14.0];
+    let perm_2 = brunner_munzel_with_method(
+        &sep_a,
+        &sep_b,
+        true,
+        conf_95(),
+        BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 1_000, seed: 7 },
+    )
+    .unwrap();
+    assert!(perm_2.exact_permutation_used);
+    assert!(perm_2.complete_separation_adjusted);
+    assert_eq!(perm_2.permutations_evaluated, Some(252));
+    assert_approx_eq(perm_2.p_value, 2.0 / 252.0, 1e-14, 0.0, "exact permutation complete-sep 2-tail");
+
+    let perm_1 = brunner_munzel_with_method(
+        &sep_a,
+        &sep_b,
+        false,
+        conf_95(),
+        BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 1_000, seed: 7 },
+    )
+    .unwrap();
+    assert!(perm_1.exact_permutation_used);
+    assert_approx_eq(perm_1.p_value, 1.0 / 252.0, 1e-14, 0.0, "exact permutation complete-sep 1-tail");
+}

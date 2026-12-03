@@ -141,6 +141,7 @@ fn two_group_mv_categorical_grouping_and_validation() {
             compute_effect_sizes: es,
             mv_group_column: mv_g,
             mv_response_column: mv_r,
+            ..TwoGroupSpec::default()
         })
     };
 

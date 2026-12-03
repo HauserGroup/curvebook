@@ -1162,6 +1162,8 @@ pub enum TwoGroupMethod {
     LognormalUnpairedT,
     /// Unpaired nonparametric Mann–Whitney *U* / Wilcoxon rank-sum test with exact permutation *p*-values for small samples, tie-corrected normal approximation otherwise, and Hodges–Lehmann shift CI (Mann & Whitney 1947; Hodges & Lehmann 1963).
     MannWhitneyU,
+    /// Unpaired nonparametric Brunner–Munzel rank test for stochastic equality allowing unequal variances/shapes with Satterthwaite *t* or studentized permutation *p*-values (Brunner & Munzel 2000; Neubert & Brunner 2007).
+    BrunnerMunzel,
     /// Paired nonparametric Wilcoxon signed-rank test with Pratt zero handling, exact small-sample *p*-values, and Walsh-average pseudo-median CI (Wilcoxon 1945; Pratt 1959).
     WilcoxonSignedRank,
     /// Two-sample Kolmogorov–Smirnov supremum EDF distance test `D = sup_x |F_a(x) - F_b(x)|` with exact two-sample lattice *p*-values (Smirnov 1948; Hodges 1958).
@@ -1206,11 +1208,29 @@ pub struct TwoGroupSpec {
     /// Zero-based continuous outcome column index when running on a [`TableKind::MultipleVariables`] sheet; `None` on `Column` tables (or auto-selects the first continuous variable on `MultipleVariables`).
     #[serde(default)]
     pub mv_response_column: Option<usize>,
+    /// When `true` (used by [`TwoGroupMethod::BrunnerMunzel`]), computes the studentized permutation *p*-value (Neubert & Brunner 2007) instead of the asymptotic Student-*t* approximation.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub permutation_p: bool,
+    /// Optional Monte Carlo permutation budget (`100..=100_000`; default `10_000`) for [`TwoGroupMethod::BrunnerMunzel`] when `permutation_p` is `true` and exact combination enumeration `C(N, n_a)` exceeds this limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permutation_count: Option<u32>,
+    /// Optional deterministic 64-bit RNG seed for Monte Carlo studentized permutation draws in [`TwoGroupMethod::BrunnerMunzel`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permutation_seed: Option<u64>,
 }
 
 impl Default for TwoGroupSpec {
     fn default() -> Self {
-        Self { method: TwoGroupMethod::UnpairedT, two_tailed: true, compute_effect_sizes: true, mv_group_column: None, mv_response_column: None }
+        Self {
+            method: TwoGroupMethod::UnpairedT,
+            two_tailed: true,
+            compute_effect_sizes: true,
+            mv_group_column: None,
+            mv_response_column: None,
+            permutation_p: false,
+            permutation_count: None,
+            permutation_seed: None,
+        }
     }
 }
 
@@ -4599,6 +4619,7 @@ impl AnalysisKind {
                 TwoGroupMethod::RatioPairedT => String::from("Ratio paired t test"),
                 TwoGroupMethod::LognormalUnpairedT => String::from("Unpaired lognormal t test"),
                 TwoGroupMethod::MannWhitneyU => String::from("Mann-Whitney test"),
+                TwoGroupMethod::BrunnerMunzel => String::from("Brunner-Munzel test"),
                 TwoGroupMethod::WilcoxonSignedRank => String::from("Wilcoxon matched-pairs test"),
                 TwoGroupMethod::KolmogorovSmirnov => String::from("Kolmogorov-Smirnov test"),
                 TwoGroupMethod::OneSampleT { .. } => String::from("One-sample t test"),

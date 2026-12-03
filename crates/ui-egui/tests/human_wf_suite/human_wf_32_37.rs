@@ -175,6 +175,7 @@ T8\tTreated\t10.3\t52.0";
                 compute_effect_sizes: true,
                 mv_group_column: Some(1),
                 mv_response_column: Some(4),
+                ..curvebook_doc::TwoGroupSpec::default()
             }))
             .map_err(|e| e.to_string())?;
             sess.execute("analysis.run", json!({ "source_sheet_id": ref_mv_id.as_str(), "kind": k })).map_err(|e| e.to_string())?;
@@ -383,6 +384,7 @@ fn wf34_human_qpcr_ddct_calculated_variables_and_welch() -> TestRes {
                 compute_effect_sizes: true,
                 mv_group_column: Some(0),
                 mv_response_column: Some(8),
+                ..curvebook_doc::TwoGroupSpec::default()
             }))
             .map_err(|e| e.to_string())?;
             sess.execute("analysis.run", json!({ "source_sheet_id": ref_mv_id.as_str(), "kind": k })).map_err(|e| e.to_string())?;

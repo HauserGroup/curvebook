@@ -63,7 +63,7 @@ impl TwoGroupSubmethodMemory {
             TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT => {
                 self.saved_two_group_param_paired = method;
             }
-            TwoGroupMethod::MannWhitneyU | TwoGroupMethod::KolmogorovSmirnov => {
+            TwoGroupMethod::MannWhitneyU | TwoGroupMethod::BrunnerMunzel | TwoGroupMethod::KolmogorovSmirnov => {
                 self.saved_two_group_nonparam_unpaired = method;
             }
             TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest => {
@@ -126,6 +126,7 @@ pub(super) const fn two_group_is_gaussian(method: TwoGroupMethod) -> bool {
     !matches!(
         method,
         TwoGroupMethod::MannWhitneyU
+            | TwoGroupMethod::BrunnerMunzel
             | TwoGroupMethod::WilcoxonSignedRank
             | TwoGroupMethod::KolmogorovSmirnov
             | TwoGroupMethod::OneSampleWilcoxon { .. }

@@ -429,6 +429,7 @@ impl SummaryModeProcedure {
             | TwoGroupMethod::LognormalUnpairedT
             | TwoGroupMethod::LognormalWelchT
             | TwoGroupMethod::MannWhitneyU
+            | TwoGroupMethod::BrunnerMunzel
             | TwoGroupMethod::WilcoxonSignedRank
             | TwoGroupMethod::PairedSignTest
             | TwoGroupMethod::KolmogorovSmirnov

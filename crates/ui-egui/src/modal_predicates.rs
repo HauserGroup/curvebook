@@ -251,7 +251,9 @@ pub fn apply_r2_gaussian_toggle(kind: &mut AnalysisKind, assume_gaussian: bool, 
                     spec.method
                 }
                 TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT if assume_gaussian && matched => spec.method,
-                TwoGroupMethod::MannWhitneyU | TwoGroupMethod::KolmogorovSmirnov if !assume_gaussian && !matched => spec.method,
+                TwoGroupMethod::MannWhitneyU | TwoGroupMethod::BrunnerMunzel | TwoGroupMethod::KolmogorovSmirnov if !assume_gaussian && !matched => {
+                    spec.method
+                }
                 TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest if !assume_gaussian && matched => spec.method,
                 _ => match (assume_gaussian, matched) {
                     (true, false) => TwoGroupMethod::UnpairedT,
@@ -297,6 +299,7 @@ pub fn r4_two_group_nonparametric_options(method: TwoGroupMethod) -> ControlEnab
     let is_nonparametric = matches!(
         method,
         TwoGroupMethod::MannWhitneyU
+            | TwoGroupMethod::BrunnerMunzel
             | TwoGroupMethod::WilcoxonSignedRank
             | TwoGroupMethod::KolmogorovSmirnov
             | TwoGroupMethod::OneSampleWilcoxon { .. }

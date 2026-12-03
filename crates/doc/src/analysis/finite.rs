@@ -59,6 +59,7 @@ fn kind_first_non_finite_float(kind: &AnalysisKind) -> Option<String> {
             | TwoGroupMethod::LognormalUnpairedT
             | TwoGroupMethod::LognormalWelchT
             | TwoGroupMethod::MannWhitneyU
+            | TwoGroupMethod::BrunnerMunzel
             | TwoGroupMethod::WilcoxonSignedRank
             | TwoGroupMethod::KolmogorovSmirnov
             | TwoGroupMethod::PairedSignTest => None,

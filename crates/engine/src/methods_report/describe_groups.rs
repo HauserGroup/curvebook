@@ -40,6 +40,23 @@ pub(super) fn describe_two_group(s: &TwoGroupSpec, source_ds: Option<&DataSheet>
         TwoGroupMethod::MannWhitneyU => String::from(
             "A nonparametric two-sample Mann-Whitney U rank-sum test was performed with Hodges-Lehmann median difference estimation and rank-biserial / Cliff's delta effect sizes.",
         ),
+        TwoGroupMethod::BrunnerMunzel => {
+            if s.permutation_p {
+                let n_perm = s.permutation_count.unwrap_or(curvebook_stats::two_group::BRUNNER_MUNZEL_DEFAULT_PERMUTATIONS);
+                match s.permutation_seed {
+                    Some(seed) => format!(
+                        "A nonparametric two-sample Brunner-Munzel rank test allowing unequal variances and distribution shapes (Brunner & Munzel, 2000) was performed with a studentized permutation P value (Neubert & Brunner, 2007; up to {n_perm} permutations, seed {seed}) and relative effect p_hat = P(A < B) + 0.5*P(A = B)."
+                    ),
+                    None => format!(
+                        "A nonparametric two-sample Brunner-Munzel rank test allowing unequal variances and distribution shapes (Brunner & Munzel, 2000) was performed with a studentized permutation P value (Neubert & Brunner, 2007; up to {n_perm} permutations) and relative effect p_hat = P(A < B) + 0.5*P(A = B)."
+                    ),
+                }
+            } else {
+                String::from(
+                    "A nonparametric two-sample Brunner-Munzel rank test allowing unequal variances and distribution shapes (Brunner & Munzel, 2000) was performed with Satterthwaite Student-t approximation and relative effect p_hat = P(A < B) + 0.5*P(A = B).",
+                )
+            }
+        }
         TwoGroupMethod::WilcoxonSignedRank => String::from(
             "A nonparametric Wilcoxon matched-pairs signed-rank test was performed on paired differences with Hodges-Lehmann pseudomedian estimation.",
         ),

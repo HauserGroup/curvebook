@@ -726,6 +726,7 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
         effect_mode = match tg.method {
             TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT | TwoGroupMethod::RatioPairedT => EffectMode::GeometricMeanRatio,
             TwoGroupMethod::MannWhitneyU
+            | TwoGroupMethod::BrunnerMunzel
             | TwoGroupMethod::WilcoxonSignedRank
             | TwoGroupMethod::PairedSignTest
             | TwoGroupMethod::KolmogorovSmirnov => EffectMode::HodgesLehmannMedianDiff,

@@ -3257,6 +3257,7 @@ fn resolve_two_group_or_anova_shorthand(name: &str, params: &Value) -> Result<Op
         "lognormal_t" | "lognormal_unpaired_t" => two_group_kind(TwoGroupMethod::LognormalUnpairedT),
         "lognormal_welch_t" => two_group_kind(TwoGroupMethod::LognormalWelchT),
         "mann_whitney" | "mann_whitney_u" => two_group_kind(TwoGroupMethod::MannWhitneyU),
+        "brunner_munzel" => two_group_kind(TwoGroupMethod::BrunnerMunzel),
         "wilcoxon" | "wilcoxon_matched_pairs" | "wilcoxon_signed_rank" => two_group_kind(TwoGroupMethod::WilcoxonSignedRank),
         "paired_sign_test" | "paired_sign" | "sign_test" => two_group_kind(TwoGroupMethod::PairedSignTest),
         "kolmogorov_smirnov" | "ks" | "ks_two_sample" => two_group_kind(TwoGroupMethod::KolmogorovSmirnov),
@@ -3527,6 +3528,8 @@ const NULLABLE_KIND_FIELDS: &[&str] = &[
     "significant_digits",
     "mv_group_column",
     "mv_response_column",
+    "permutation_count",
+    "permutation_seed",
     "mv_time_column",
     "mv_status_column",
     "xy_compare_x_vs_y",
@@ -3619,6 +3622,8 @@ const INTEGER_OR_INT_VEC_FIELDS: &[&str] = &[
     "lowess_robustness_iters",
     "mv_group_column",
     "mv_response_column",
+    "permutation_count",
+    "permutation_seed",
     "mv_time_column",
     "mv_status_column",
     "mv_status_columns",
@@ -3741,6 +3746,16 @@ fn apply_custom_kind_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<
                     }
                     _ => {}
                 }
+            }
+            if let Some(count) = spec.permutation_count
+                && !(curvebook_stats::two_group::BRUNNER_MUNZEL_MIN_PERMUTATIONS..=curvebook_stats::two_group::BRUNNER_MUNZEL_MAX_PERMUTATIONS)
+                    .contains(&count)
+            {
+                return Err(bad_input(format!(
+                    "`permutation_count` must be between {} and {} (got {count})",
+                    curvebook_stats::two_group::BRUNNER_MUNZEL_MIN_PERMUTATIONS,
+                    curvebook_stats::two_group::BRUNNER_MUNZEL_MAX_PERMUTATIONS
+                )));
             }
         }
         AnalysisKind::MultipleRowTTests(spec) => {

@@ -224,6 +224,13 @@ fn resolve_two_group_banner(t: &curvebook_doc::TwoGroupSpec, alpha: f64) -> (Str
         TwoGroupMethod::RatioPairedT => "Ratio paired t-test",
         TwoGroupMethod::LognormalUnpairedT => "Lognormal unpaired t-test",
         TwoGroupMethod::MannWhitneyU => "Mann-Whitney U rank test",
+        TwoGroupMethod::BrunnerMunzel => {
+            if t.permutation_p {
+                "Brunner-Munzel rank test (permutation)"
+            } else {
+                "Brunner-Munzel rank test"
+            }
+        }
         TwoGroupMethod::WilcoxonSignedRank => "Wilcoxon signed-rank test",
         TwoGroupMethod::KolmogorovSmirnov => "Kolmogorov-Smirnov test",
         TwoGroupMethod::OneSampleT { .. } => "One-sample t-test",

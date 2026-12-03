@@ -1473,9 +1473,7 @@ fn report_accuracy_coercions_latex_safety_and_exclusion_audit_parity() {
             AnalysisKind::TwoGroupComparison(TwoGroupSpec {
                 method: TwoGroupMethod::KolmogorovSmirnov,
                 two_tailed: false,
-                compute_effect_sizes: true,
-                mv_group_column: None,
-                mv_response_column: None,
+                ..TwoGroupSpec::default()
             }),
         )
         .unwrap(),
@@ -1484,10 +1482,7 @@ fn report_accuracy_coercions_latex_safety_and_exclusion_audit_parity() {
             "col-2g",
             AnalysisKind::TwoGroupComparison(TwoGroupSpec {
                 method: TwoGroupMethod::MannWhitneyU,
-                two_tailed: true,
-                compute_effect_sizes: true,
-                mv_group_column: None,
-                mv_response_column: None,
+                ..TwoGroupSpec::default()
             }),
         )
         .unwrap(),
