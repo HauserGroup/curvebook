@@ -1,75 +1,25 @@
 //! Two-dimensional TeX equation typesetting, format determinism, model equation boxes, and logistic/fitted overlays.
 
-use super::common::assert_rect_bits_eq;
-use super::common::assert_scenes_bit_identical;
-use super::common::scene_texts;
-use curvebook_chart::ChartScene;
-use curvebook_chart::Path2D;
-use curvebook_chart::PathCmd;
-use curvebook_chart::PointPt;
-use curvebook_chart::ScenePrimitive;
-use curvebook_chart::compile_graph;
-use curvebook_chart::compile_layout;
-use curvebook_chart::equation_box::ModelEquationParams;
-use curvebook_chart::equation_box::is_parametric_equation_analysis;
-use curvebook_chart::equation_box::render_model_equation_annotation;
-use curvebook_chart::equation_box::render_tex_equation_box;
-use curvebook_chart::equation_box::resolve_model_equation_hit_bounds;
-use curvebook_chart::equation_box::resolve_model_equation_tex;
-use curvebook_chart::extract_fit_summary_entries;
-use curvebook_chart::preflight_check_scene;
+use super::common::{TestResult, assert_rect_bits_eq, assert_scenes_bit_identical, scene_texts};
+use curvebook_chart::equation_box::{
+    ModelEquationParams, is_parametric_equation_analysis, render_model_equation_annotation, render_tex_equation_box,
+    resolve_model_equation_hit_bounds, resolve_model_equation_tex,
+};
 use curvebook_chart::scales::resolve_template_hooks;
-use curvebook_doc::AnalysisKind;
-use curvebook_doc::AnalysisSpec;
-use curvebook_doc::Cell;
-use curvebook_doc::CurveSamplePoint;
-use curvebook_doc::DataSheet;
-use curvebook_doc::DiagnosticPlotKind;
-use curvebook_doc::EquationDisplayMode;
-use curvebook_doc::ErrorCode;
-use curvebook_doc::FittedCurveOverlay;
-use curvebook_doc::GlmFamily;
-use curvebook_doc::GlmSpec;
-use curvebook_doc::GraphAnnotation;
-use curvebook_doc::GraphKind;
-use curvebook_doc::GraphSheet;
-use curvebook_doc::IdentifiabilityMode;
-use curvebook_doc::LayoutItem;
-use curvebook_doc::LayoutSheet;
-use curvebook_doc::LayoutSpec;
-use curvebook_doc::LinearRegressionSpec;
-use curvebook_doc::MultipleVariablesTable;
-use curvebook_doc::NonlinearFitSpec;
-use curvebook_doc::ParameterRule;
-use curvebook_doc::ParameterScope;
-use curvebook_doc::ProjectDocument;
-use curvebook_doc::RectPt;
-use curvebook_doc::RectPt as DocRectPt;
-use curvebook_doc::RegressionOverlaySpec;
-use curvebook_doc::ResultCell;
-use curvebook_doc::ResultScalarEntry;
-use curvebook_doc::ResultSheet;
-use curvebook_doc::ResultStatus;
-use curvebook_doc::ResultTab;
-use curvebook_doc::ResultTabKind;
-use curvebook_doc::SheetId;
-use curvebook_doc::SimpleLogisticSpec;
-use curvebook_doc::SplineLowessSpec;
-use curvebook_doc::SubcolumnMode;
-use curvebook_doc::TableArchetype;
-use curvebook_doc::XyTable;
-use curvebook_fit::HookContext;
-use curvebook_fit::execute_analysis;
-use curvebook_fit::list_builtin_equations;
+use curvebook_chart::{
+    ChartScene, Path2D, PathCmd, PointPt, ScenePrimitive, compile_graph, compile_layout, extract_fit_summary_entries, preflight_check_scene,
+};
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, Cell, CurveSamplePoint, DataSheet, DiagnosticPlotKind, EquationDisplayMode, ErrorCode, FittedCurveOverlay, GlmFamily,
+    GlmSpec, GraphAnnotation, GraphKind, GraphSheet, IdentifiabilityMode, LayoutItem, LayoutSheet, LayoutSpec, LinearRegressionSpec,
+    MultipleVariablesTable, NonlinearFitSpec, ParameterRule, ParameterScope, ProjectDocument, RectPt, RectPt as DocRectPt, RegressionOverlaySpec,
+    ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId, SimpleLogisticSpec, SplineLowessSpec, SubcolumnMode,
+    TableArchetype, XyTable,
+};
+use curvebook_fit::{HookContext, execute_analysis, list_builtin_equations};
 use curvebook_palette::Rgba8;
 use curvebook_stats::run_analysis;
-use curvebook_text::BUNDLED_FONTS;
-use curvebook_text::RichText;
-use curvebook_text::has_bundled_fonts_feature;
-use curvebook_text::measure_text_pt;
-use curvebook_text::parse_markup;
-
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+use curvebook_text::{BUNDLED_FONTS, RichText, has_bundled_fonts_feature, measure_text_pt, parse_markup};
 
 fn assert_cleanroom_font_baseline() {
     if !has_bundled_fonts_feature() {

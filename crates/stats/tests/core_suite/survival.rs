@@ -86,6 +86,8 @@ fn audit_19_20_survival_rank_df_censored_status_times_and_pairwise() {
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
         })
     };
     let r01 = run_kind_sel(&sh0, km(MultiplicitySpec::default(), false), vec![0, 1]).unwrap();
@@ -137,6 +139,8 @@ fn audit_19_20_survival_rank_df_censored_status_times_and_pairwise() {
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
         });
         assert!(
             matches!(run_kind(&sh, mv_km), Err(StatsError::InvalidParameter { name: "survival_status", value }) if (value - bad_st).abs() < 1e-12)
@@ -473,6 +477,8 @@ fn km_kind() -> AnalysisKind {
         ratio_median_ci: false,
         mv_status_columns: Vec::new(),
         mv_group_columns: Vec::new(),
+        compute_rmst: false,
+        rmst_horizon: None,
     })
 }
 fn assert_two_arm_equivalent(reduced: &ResultSheet, two_arm: &ResultSheet, label: &str) {
@@ -717,6 +723,8 @@ fn r35_surv_oe_hr_genuine_mh_and_peto_oracles() {
                 ratio_median_ci: false,
                 mv_status_columns: Vec::new(),
                 mv_group_columns: Vec::new(),
+                compute_rmst: false,
+                rmst_horizon: None,
             }),
         )
         .unwrap()
@@ -876,4 +884,75 @@ fn wf39_cox_categorical_reference_levels_aic_covariance_and_breslow_overlays() {
             assert_approx(pt.y, base_curve.points[k].y.powf(exp_b).clamp_or_lo(0.0, 1.0), 1e-12, "covariate shifted survival S0^exp(beta)");
         }
     }
+}
+
+#[test]
+fn kaplan_meier_rmst_degenerate_and_edge_cases() {
+    use curvebook_stats::survival::{kaplan_meier_curve, kaplan_meier_rmst};
+
+    let obs_censored = [
+        SurvivalObservation { row: 0, time: 2.0, status: SurvivalStatus::Censored },
+        SurvivalObservation { row: 1, time: 5.0, status: SurvivalStatus::Censored },
+        SurvivalObservation { row: 2, time: 10.0, status: SurvivalStatus::Censored },
+    ];
+    let obs_tied = [
+        SurvivalObservation { row: 0, time: 3.0, status: SurvivalStatus::Event },
+        SurvivalObservation { row: 1, time: 3.0, status: SurvivalStatus::Event },
+        SurvivalObservation { row: 2, time: 3.0, status: SurvivalStatus::Censored },
+        SurvivalObservation { row: 3, time: 6.0, status: SurvivalStatus::Event },
+        SurvivalObservation { row: 4, time: 8.0, status: SurvivalStatus::Censored },
+    ];
+    let obs_group_c = [
+        SurvivalObservation { row: 0, time: 1.0, status: SurvivalStatus::Event },
+        SurvivalObservation { row: 1, time: 4.0, status: SurvivalStatus::Event },
+        SurvivalObservation { row: 2, time: 9.0, status: SurvivalStatus::Censored },
+    ];
+
+    let km_cens = kaplan_meier_curve("AllCensored", &obs_censored, true, ConfidenceLevel::DEFAULT_95).unwrap();
+    let km_tied = kaplan_meier_curve("Tied", &obs_tied, true, ConfidenceLevel::DEFAULT_95).unwrap();
+    let km_c = kaplan_meier_curve("GroupC", &obs_group_c, true, ConfidenceLevel::DEFAULT_95).unwrap();
+
+    // 1. Invalid tau: <= 0, non-finite, or beyond smallest group's max follow-up (8.0)
+    for bad_tau in [0.0, -2.5, f64::NAN, f64::INFINITY, 8.01, 10.0] {
+        assert!(
+            matches!(
+                kaplan_meier_rmst(&[km_cens.clone(), km_tied.clone()], Some(bad_tau), ConfidenceLevel::DEFAULT_95),
+                Err(StatsError::InvalidParameter { name: "rmst_horizon", .. })
+            ),
+            "expected InvalidParameter for bad tau={bad_tau}"
+        );
+    }
+
+    // 2. Zero events / all-censored data: RMST == tau, SE == 0, CI == (tau, tau), single group has no comparisons
+    let single_cens = kaplan_meier_rmst(&[km_cens.clone()], None, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(single_cens.tau_is_default);
+    assert_approx(single_cens.tau, 10.0, 1e-12, "single all-censored default tau");
+    assert_eq!(single_cens.groups.len(), 1);
+    assert!(single_cens.comparisons.is_empty(), "single group must produce no comparison rows");
+    assert_approx(single_cens.groups[0].rmst, 10.0, 1e-12, "all-censored RMST == tau");
+    assert_approx(single_cens.groups[0].se, 0.0, 1e-12, "all-censored SE == 0");
+    assert_approx(single_cens.groups[0].ci.0, 10.0, 1e-12, "all-censored CI lo");
+    assert_approx(single_cens.groups[0].ci.1, 10.0, 1e-12, "all-censored CI hi");
+
+    // 3. Two identical all-censored groups: diff == 0, p == 1, ratio == 1, p == 1
+    let two_cens = kaplan_meier_rmst(&[km_cens.clone(), km_cens.clone()], Some(5.0), ConfidenceLevel::DEFAULT_95).unwrap();
+    assert_eq!(two_cens.comparisons.len(), 1);
+    assert_approx(two_cens.comparisons[0].diff, 0.0, 1e-12, "zero-event diff");
+    assert_approx(two_cens.comparisons[0].diff_p_value, 1.0, 1e-12, "zero-event diff p");
+    assert_approx(two_cens.comparisons[0].ratio.unwrap(), 1.0, 1e-12, "zero-event ratio");
+    assert_approx(two_cens.comparisons[0].ratio_p_value.unwrap(), 1.0, 1e-12, "zero-event ratio p");
+
+    // 4. Tied times: hand-verified integral for obs_tied at tau = 8.0
+    // [0, 3): S=1.0 -> 3.0; at t=3: n=5, d=2, c=1 -> S=3/5=0.6;
+    // [3, 6): S=0.6 -> 1.8; at t=6: n=2, d=1 -> S=0.3;
+    // [6, 8): S=0.3 -> 0.6; total RMST = 5.4.
+    let single_tied = kaplan_meier_rmst(&[km_tied.clone()], None, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert_approx(single_tied.groups[0].rmst, 5.4, 1e-12, "tied RMST");
+    assert!(single_tied.groups[0].se > 0.0 && single_tied.groups[0].se.is_finite());
+
+    // 5. Three groups: default tau = min(10, 8, 9) = 8, 3 pairwise comparisons
+    let three = kaplan_meier_rmst(&[km_cens, km_tied, km_c], None, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert_approx(three.tau, 8.0, 1e-12, "3-group default tau");
+    assert_eq!(three.groups.len(), 3);
+    assert_eq!(three.comparisons.len(), 3);
 }

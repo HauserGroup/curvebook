@@ -321,6 +321,12 @@ pub struct MixedRemlResult {
     pub icc: f64,
     /// Maximized restricted log-likelihood $\ell_{\text{REML}}$.
     pub reml_log_lik: f64,
+    /// Akaike Information Criterion from full REML log-likelihood ($-2\ell_{\text{REML,full}} + 2(p + q)$; Wolfinger 1993; Pinheiro & Bates 2000).
+    #[serde(default)]
+    pub aic: f64,
+    /// Bayesian Information Criterion from full REML log-likelihood ($-2\ell_{\text{REML,full}} + \ln(N - p)(p + q)$; Wolfinger 1993; Pinheiro & Bates 2000).
+    #[serde(default)]
+    pub bic: f64,
     /// Likelihood-ratio chi-square $2(\ell_{\text{REML}} - \ell_{\text{REML,ols}}) \ge 0$ testing significance of the random intercept ($\sigma_{\text{random}}^2 > 0$).
     pub lrt_random_chi2: f64,
     /// *P* value testing zero random variance (`lrt_random_chi2`): 50:50 boundary mixture `0.5 * chi2_sf(lrt_chi2, 1)` when `sigma2_random > 0` (and `1.0` at `0`) under non-negative variance policies, or unhalved `chi2_sf(lrt_chi2, 1)` under `Unbounded`.
@@ -348,6 +354,12 @@ pub struct MultiVcRemlResult {
     pub sigma2_error: f64,
     /// Maximized restricted log-likelihood $\ell_{\text{REML}}$.
     pub reml_log_lik: f64,
+    /// Akaike Information Criterion from full REML log-likelihood ($-2\ell_{\text{REML,full}} + 2(p + q)$; Wolfinger 1993; Pinheiro & Bates 2000).
+    #[serde(default)]
+    pub aic: f64,
+    /// Bayesian Information Criterion from full REML log-likelihood ($-2\ell_{\text{REML,full}} + \ln(N - p)(p + q)$; Wolfinger 1993; Pinheiro & Bates 2000).
+    #[serde(default)]
+    pub bic: f64,
     /// Fixed-effect Wald/F terms aligned with `satterthwaite_df` and `kenward_roger_df`.
     pub fixed_terms: Vec<FactorialAnovaTerm>,
     /// Fai–Cornelius Satterthwaite denominator df per fixed effect.
@@ -395,6 +407,12 @@ pub struct UnstructuredRemlResult {
     pub mean_diagonal_variance: f64,
     /// Maximized restricted log-likelihood $\ell_{\text{REML}}$ under the unstructured positive-definite $\hat{\Sigma}$.
     pub reml_log_lik: f64,
+    /// Akaike Information Criterion from full REML log-likelihood ($-2\ell_{\text{REML,full}} + 2(p + q)$; Wolfinger 1993; Pinheiro & Bates 2000).
+    #[serde(default)]
+    pub aic: f64,
+    /// Bayesian Information Criterion from full REML log-likelihood ($-2\ell_{\text{REML,full}} + \ln(N - p)(p + q)$; Wolfinger 1993; Pinheiro & Bates 2000).
+    #[serde(default)]
+    pub bic: f64,
     /// Fixed-effect ANOVA *F*-terms with *P* values using the configured `df_method` (Kenward–Roger or Satterthwaite) and effect sizes.
     pub fixed_terms: Vec<FactorialAnovaTerm>,
     /// Fai–Cornelius Satterthwaite denominator df aligned with `fixed_terms`.
@@ -407,6 +425,45 @@ pub struct UnstructuredRemlResult {
     pub iterations: usize,
     /// Optional reason why covariance regularization/shrinkage fallback was engaged (`None` on unregularized interior convergence).
     pub fallback_reason: Option<UnstructuredFallbackReason>,
+}
+
+/// First-order autoregressive AR(1) repeated-measures REML covariance and fixed-effects output
+/// (`Cov(e_i, e_j) = sigma^2 * rho^|i - j|` on equally spaced timepoints;
+/// Wolfinger 1993; Pinheiro & Bates 2000; Kenward & Roger 1997; Fai & Cornelius 1996).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Ar1RemlResult {
+    /// Labels of active observed timepoints ordered consistently with the matrices below.
+    pub timepoint_labels: Vec<String>,
+    /// Original 0-based equally spaced timepoint indices retained (excluding any all-missing timepoints).
+    pub active_timepoint_indices: Vec<usize>,
+    /// Estimated residual variance $\hat{\sigma}^2 > 0$.
+    pub sigma2: f64,
+    /// Estimated lag-1 autocorrelation $\hat{\rho} \in (-1, 1)$.
+    pub rho: f64,
+    /// Estimated `t_obs x t_obs` positive-definite AR(1) covariance matrix $\hat{\sigma}^2 \hat{\rho}^{|i - j|}$.
+    pub covariance_matrix: Vec<Vec<f64>>,
+    /// Estimated `t_obs x t_obs` AR(1) correlation matrix $\hat{\rho}^{|i - j|}$.
+    pub correlation_matrix: Vec<Vec<f64>>,
+    /// Maximized restricted log-likelihood $\ell_{\text{REML}}$ under the AR(1) covariance structure.
+    pub reml_log_lik: f64,
+    /// Akaike Information Criterion from full REML log-likelihood ($-2\ell_{\text{REML,full}} + 2(p + 2)$; Wolfinger 1993; Pinheiro & Bates 2000).
+    pub aic: f64,
+    /// Bayesian Information Criterion from full REML log-likelihood ($-2\ell_{\text{REML,full}} + \ln(N - p)(p + 2)$; Wolfinger 1993; Pinheiro & Bates 2000).
+    pub bic: f64,
+    /// Fixed-effect ANOVA *F*-terms with *P* values using the configured `df_method` (Kenward–Roger or Satterthwaite).
+    pub fixed_terms: Vec<FactorialAnovaTerm>,
+    /// Fai–Cornelius Satterthwaite denominator df aligned with `fixed_terms`.
+    pub satterthwaite_df: Vec<f64>,
+    /// Kenward & Roger (1997) adjusted denominator df aligned with `fixed_terms`.
+    pub kenward_roger_df: Vec<f64>,
+    /// True when the transformed profile REML optimizer converged within the iteration budget.
+    pub converged: bool,
+    /// True when $\hat{\rho}$ converged at the transformed search boundary ($|\hat{\eta}| \ge \eta_{\max}$).
+    pub at_boundary: bool,
+    /// True when only two equally spaced timepoints are present (AR(1) is mathematically equivalent to Compound Symmetry).
+    pub two_timepoint_cs_equivalent: bool,
+    /// Number of optimization iterations performed.
+    pub iterations: usize,
 }
 
 /// Nested one-way ANOVA and optional two-group nested *t*-test output (REML/Satterthwaite/KR).

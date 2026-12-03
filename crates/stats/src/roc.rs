@@ -1,7 +1,7 @@
 //! Receiver Operating Characteristic (ROC) curve analysis: empirical ROC thresholds,
 //! trapezoidal AUC, DeLong (1988) exact structural-components SE/CI and two-curve comparison
-//! (correlated & uncorrelated), Hanley–McNeil SE, Youden's *J* optimal cutoff, PPV/NPV/LR+, and
-//! `ResultSheet` builders.
+//! (correlated & uncorrelated), Hanley–McNeil SE, Newcombe (2006) score-type CI, Youden's *J*
+//! optimal cutoff, PPV/NPV/LR+, and `ResultSheet` builders.
 //!
 //! References:
 //! - DeLong, E. R., DeLong, D. M., & Clarke-Pearson, D. L. (1988). Comparing the areas under two
@@ -10,6 +10,9 @@
 //! - Hanley, J. A., & McNeil, B. J. (1982). The meaning and use of the area under a receiver
 //!   operating characteristic (ROC) curve. *Radiology*, 143(1), 29-36.
 //!   `doi:10.1148/radiology.143.1.7063747`.
+//! - Newcombe, R. G. (2006). Confidence intervals for an effect size measure based on the
+//!   Mann–Whitney statistic. Part 2: Asymptotic methods and evaluation. *Statistics in Medicine*,
+//!   25(4), 559-573. `doi:10.1002/sim.2324`.
 //! - Youden, W. J. (1950). Index for rating diagnostic tests. *Cancer*, 3(1), 32-35.
 //!   `doi:10.1002/1097-0142(1950)3:1<32::aid-cncr2820030106>3.0.co;2-3`.
 
@@ -21,6 +24,7 @@ use curvebook_doc::{
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::{norm_two_sided_isf, norm_two_sided_p};
+use curvebook_math::roots::{RootOptions, brent_root};
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
@@ -105,14 +109,63 @@ pub struct RocComparisonResult {
 // Core Empirical ROC & DeLong (1988) Structural Components
 // ============================================================================
 
-/// Compute empirical ROC curve, trapezoidal AUC, DeLong (1988) exact SE/CI (or Hanley–McNeil),
-/// and optimal Youden *J* cutoff assuming higher test values indicate `cases`.
+/// Newcombe (2006, Part 2, Method 5) symmetric variance multiplier
+/// `K(theta) = 1 + n* * ((1 - theta) / (2 - theta) + theta / (1 + theta))`
+/// with `n* = (n0 + n1) / 2 - 1`.
+#[inline]
+fn newcombe_k(theta: f64, n_star: f64) -> f64 {
+    1.0 + n_star * ((1.0 - theta) / (2.0 - theta) + theta / (1.0 + theta))
+}
+
+/// Newcombe (2006, Part 2, Method 5) variance function
+/// `V(theta) = theta * (1 - theta) / (n0 * n1) * K(theta)`.
+#[inline]
+fn newcombe_variance(theta: f64, n0: f64, n1: f64) -> f64 {
+    let n_star = 0.5 * (n0 + n1) - 1.0;
+    (theta * (1.0 - theta) / (n0 * n1)) * newcombe_k(theta, n_star)
+}
+
+/// Solve Newcombe (2006, Part 2, Method 5) score-type confidence interval
+/// `(auc - theta)^2 = z^2 * V(theta)` on `[0, auc]` and `[auc, 1]` using Brent's method.
+///
+/// For `auc == 1.0` and `auc == 0.0`, the boundary factor `(1 - theta)` or `theta` is cancelled
+/// analytically so the non-trivial endpoint is solved strictly inside `(0, 1)` without a Wilson
+/// fallback.
+fn newcombe_score_ci(auc: f64, n0: f64, n1: f64, z_crit: f64) -> Result<(f64, f64), StatsError> {
+    let n_star = 0.5 * (n0 + n1) - 1.0;
+    let c = (z_crit * z_crit) / (n0 * n1);
+    let opts = RootOptions::default();
+
+    if auc <= 0.0 {
+        let hi = brent_root(|theta| theta - c * (1.0 - theta) * newcombe_k(theta, n_star), 0.0, 1.0, opts)?;
+        return Ok((0.0, hi.clamp_or_lo(0.0, 1.0)));
+    }
+    if auc >= 1.0 {
+        let lo = brent_root(|theta| (1.0 - theta) - c * theta * newcombe_k(theta, n_star), 0.0, 1.0, opts)?;
+        return Ok((lo.clamp_or_lo(0.0, 1.0), 1.0));
+    }
+
+    let score_fn = |theta: f64| {
+        let diff = auc - theta;
+        diff * diff - c * theta * (1.0 - theta) * newcombe_k(theta, n_star)
+    };
+    let lo = brent_root(score_fn, 0.0, auc, opts)?;
+    let hi = brent_root(score_fn, auc, 1.0, opts)?;
+    Ok((lo.clamp_or_lo(0.0, 1.0), hi.clamp_or_lo(0.0, 1.0)))
+}
+
+/// Compute empirical ROC curve, trapezoidal AUC, DeLong (1988) exact SE/CI, Hanley–McNeil SE/CI,
+/// or Newcombe (2006, Method 5) score-type CI, and optimal Youden *J* cutoff assuming higher test
+/// values indicate `cases`.
 ///
 /// DeLong's structural-components variance (`RocCiMethod::DeLong`) requires `controls.len() >= 2`
 /// and `cases.len() >= 2` because the component sample variances divide by `n - 1` (DeLong et al.
 /// 1988); single-subject groups return [`StatsError::InsufficientSampleSize`]. Under
 /// `RocCiMethod::HanleyMcNeil`, single-subject groups use the Hanley & McNeil (1982) SE together
-/// with a boundary-aware Wilson score CI and exact Mann–Whitney *U* rank-sum *P* value.
+/// with a boundary-aware Wilson score CI and exact Mann–Whitney *U* rank-sum *P* value. Under
+/// `RocCiMethod::Newcombe`, empty groups return [`StatsError::InsufficientSampleSize`] while
+/// single-subject groups (`n0 == 1` or `n1 == 1`) and boundary AUCs (`0.0` or `1.0`) are supported
+/// natively by the Newcombe (2006) score equation.
 pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMethod, confidence: ConfidenceLevel) -> Result<RocResult, StatsError> {
     validate_finite_slice(controls)?;
     validate_finite_slice(cases)?;
@@ -120,6 +173,9 @@ pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMetho
     let n1 = cases.len();
     if matches!(ci_method, RocCiMethod::DeLong) && (n0 < 2 || n1 < 2) {
         return Err(StatsError::InsufficientSampleSize { context: "DeLong ROC variance", required: 2, actual: n0.min(n1) });
+    }
+    if n0 == 0 || n1 == 0 {
+        return Err(StatsError::InsufficientSampleSize { context: "ROC curve groups", required: 1, actual: n0.min(n1) });
     }
     let n0f = n0 as f64;
     let n1f = n1 as f64;
@@ -211,11 +267,14 @@ pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMetho
             let num = auc * (1.0 - auc) + (n1f - 1.0) * (q1 - auc * auc) + (n0f - 1.0) * (q2 - auc * auc);
             (num / (n1f * n0f)).max(0.0).sqrt()
         }
+        RocCiMethod::Newcombe => newcombe_variance(auc, n0f, n1f).max(0.0).sqrt(),
     };
 
     let single_subject_group = n0 < 2 || n1 < 2;
     let z_crit = norm_two_sided_isf(confidence.alpha())?;
-    let ci = if se > 0.0 && !single_subject_group {
+    let ci = if matches!(ci_method, RocCiMethod::Newcombe) {
+        newcombe_score_ci(auc, n0f, n1f, z_crit)?
+    } else if se > 0.0 && !single_subject_group {
         ((auc - z_crit * se).clamp_or_lo(0.0, 1.0), (auc + z_crit * se).clamp_or_lo(0.0, 1.0))
     } else {
         // Complete separation, degenerate zero-variance ROC curve, or n == 1 small-sample group:
@@ -464,17 +523,29 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
         if res.auc >= 0.5 { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
         Some(format!("AUC = {:.4} ({} controls, {} cases)", res.auc, res.n_controls, res.n_cases)),
         if res.auc >= 0.5 {
-            "DeLong / Hanley-McNeil SE computed assuming higher values correspond to the positive (case) group."
+            match roc_spec.ci_method {
+                RocCiMethod::DeLong => "DeLong SE computed assuming higher values correspond to the positive (case) group.",
+                RocCiMethod::HanleyMcNeil => "Hanley-McNeil SE computed assuming higher values correspond to the positive (case) group.",
+                RocCiMethod::Newcombe => "Newcombe (2006) score CI computed assuming higher values correspond to the positive (case) group.",
+            }
         } else {
             "AUC < 0.5 indicates lower values occur in the positive group or discrimination is below chance."
         },
     ));
     if res.n_controls < 2 || res.n_cases < 2 {
+        let note = match roc_spec.ci_method {
+            RocCiMethod::Newcombe => {
+                "Single-subject group prevents DeLong variance estimation and normal Wald inference; Newcombe (2006) score CI and exact Mann-Whitney U P value are reported."
+            }
+            RocCiMethod::HanleyMcNeil | RocCiMethod::DeLong => {
+                "Single-subject group prevents DeLong variance estimation and normal Wald inference; Hanley-McNeil SE, Wilson score CI, and exact Mann-Whitney U P value are reported."
+            }
+        };
         out.checklist.push(checklist_item(
             "ROC small-sample inference",
             ChecklistStatus::Warn,
             Some(format!("{} controls, {} cases", res.n_controls, res.n_cases)),
-            "Single-subject group prevents DeLong variance estimation and normal Wald inference; Hanley-McNeil SE, Wilson score CI, and exact Mann-Whitney U P value are reported.",
+            note,
         ));
     }
 

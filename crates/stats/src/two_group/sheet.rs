@@ -12,6 +12,12 @@
 //! - Mann, H. B., & Whitney, D. R. (1947). On a test of whether one of two random variables is
 //!   stochastically larger than the other. *Annals of Mathematical Statistics* 18(1):50–60.
 //!   doi:10.1214/aoms/1177730491
+//! - Brunner, E., & Munzel, U. (2000). The nonparametric Behrens-Fisher problem: Asymptotic theory
+//!   and a small-sample approximation. *Biometrical Journal* 42(1):17–25.
+//!   doi:10.1002/(SICI)1521-4036(200001)42:1<17::AID-BIMJ17>3.0.CO;2-U
+//! - Neubert, K., & Brunner, E. (2007). A studentized permutation test for the non-parametric
+//!   Behrens-Fisher problem. *Computational Statistics & Data Analysis* 51(10):5192–5204.
+//!   doi:10.1016/j.csda.2006.08.024
 //! - Pratt, J. W. (1959). Remarks on zeros and ties in the Wilcoxon signed rank procedures.
 //!   *Journal of the American Statistical Association* 54(287):655–667. doi:10.1080/01621459.1959.10501526
 //! - Bland, J. M., & Altman, D. G. (1986). Statistical methods for assessing agreement between two
@@ -30,8 +36,9 @@ use curvebook_math::sum::SummaryMoments;
 use super::bland_altman::bland_altman;
 use super::multiple_row::{MultipleRowTestEntry, validate_raw_p_multiplicity_procedure};
 use super::nonparametric::{
-    MannWhitneyResult, PairedSignTestResult, TwoSampleKsResult, WilcoxonMatchedResult, ks_two_sample, mann_whitney_max_achievable_coverage_percent,
-    mann_whitney_u, paired_sign_test, wilcoxon_matched_pairs,
+    BRUNNER_MUNZEL_DEFAULT_PERMUTATIONS, BRUNNER_MUNZEL_DEFAULT_SEED, BrunnerMunzelPMethod, BrunnerMunzelResult, MannWhitneyResult,
+    PairedSignTestResult, TwoSampleKsResult, WilcoxonMatchedResult, brunner_munzel_with_method, ks_two_sample,
+    mann_whitney_max_achievable_coverage_percent, mann_whitney_u, paired_sign_test, wilcoxon_matched_pairs,
 };
 use super::parametric::{
     PairedTResult, UnpairedTResult, lognormal_unpaired_t_test, one_sample_t_test_from_summary, paired_t_test, ratio_paired_t_test, unpaired_t_test,
@@ -212,6 +219,11 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
                 let out = mann_whitney_u(&lvl_a.values, &lvl_b.values, tg.two_tailed, conf)?;
                 populate_mann_whitney_sheet(&mut res, pair, &out, fmt);
             }
+            TwoGroupMethod::BrunnerMunzel => {
+                let p_method = resolve_brunner_munzel_p_method(tg);
+                let out = brunner_munzel_with_method(&lvl_a.values, &lvl_b.values, tg.two_tailed, conf, p_method)?;
+                populate_brunner_munzel_sheet(&mut res, pair, &out, fmt);
+            }
             TwoGroupMethod::KolmogorovSmirnov => {
                 let out = ks_two_sample(&lvl_a.values, &lvl_b.values)?;
                 populate_ks_sheet(&mut res, pair, &out, fmt);
@@ -293,6 +305,13 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
             populate_mann_whitney_sheet(&mut res, pair, &out, fmt);
             res.observation_accounting = Some(unpaired_accounting());
             append_ignored_text_checklist_and_footnote(&mut res, "Mann-Whitney test", &unpaired_ignored());
+        }
+        TwoGroupMethod::BrunnerMunzel => {
+            let p_method = resolve_brunner_munzel_p_method(tg);
+            let out = brunner_munzel_with_method(&ca.values, &cb.values, tg.two_tailed, conf, p_method)?;
+            populate_brunner_munzel_sheet(&mut res, pair, &out, fmt);
+            res.observation_accounting = Some(unpaired_accounting());
+            append_ignored_text_checklist_and_footnote(&mut res, "Brunner-Munzel test", &unpaired_ignored());
         }
         TwoGroupMethod::WilcoxonSignedRank => {
             let report = extract_paired_values_with_report(sheet, ca.index, cb.index)?;
@@ -1746,6 +1765,103 @@ fn populate_mann_whitney_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, o
             "Exact permutation DP computed under the conditional null rank distribution; does not assume Gaussian normality."
         } else {
             "Asymptotic continuity-corrected tie-adjusted normal approximation used; does not assume Gaussian normality."
+        },
+    ));
+}
+
+fn resolve_brunner_munzel_p_method(tg: &TwoGroupSpec) -> BrunnerMunzelPMethod {
+    if tg.permutation_p {
+        BrunnerMunzelPMethod::StudentizedPermutation {
+            n_permutations: tg.permutation_count.unwrap_or(BRUNNER_MUNZEL_DEFAULT_PERMUTATIONS),
+            seed: tg.permutation_seed.unwrap_or(BRUNNER_MUNZEL_DEFAULT_SEED),
+        }
+    } else {
+        BrunnerMunzelPMethod::AsymptoticT
+    }
+}
+
+fn populate_brunner_munzel_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, out: &BrunnerMunzelResult, fmt: SheetFormatCtx) {
+    let GroupPairMeta { idx_a, idx_b, lbl_a, lbl_b } = pair;
+    let SheetFormatCtx { conf, p_fmt } = fmt;
+    let alpha = conf.alpha();
+    let pct = conf.percent();
+    let mut tab = KvTabBuilder::new("brunner-munzel", "Brunner-Munzel test", ResultTabKind::MainSummary, format!("{lbl_a} vs. {lbl_b}"))
+        .p("P value", out.p_value, p_fmt, alpha)
+        .num("Brunner-Munzel W", out.statistic)
+        .num("Degrees of freedom (df)", out.df)
+        .num("Relative effect (p_hat = P(A < B) + 0.5*P(A = B))", out.relative_effect)
+        .num("SE of relative effect", out.se_p_hat)
+        .ci(format!("{pct}% CI of relative effect"), out.relative_effect_ci.0, out.relative_effect_ci.1)
+        .num("Placement variance S1^2", out.s1_sq)
+        .num("Placement variance S2^2", out.s2_sq);
+    if out.permutation_p_value.is_some() {
+        tab.push_p("Asymptotic t P value", out.asymptotic_p_value, p_fmt, alpha)
+            .push_boolean("Exact permutation used", out.exact_permutation_used);
+        if let Some(eval_n) = out.permutations_evaluated {
+            tab.push_num("Permutations evaluated", eval_n as f64);
+        }
+    }
+    if out.all_tied {
+        tab.push_footnote("All observations across both groups are identical (p_hat = 0.5, W = 0, P = 1).");
+    } else if out.complete_separation_adjusted {
+        tab.push_footnote(
+            "Complete separation (p_hat = 0 or 1) yielded zero raw placement variance; Neubert & Brunner (2007) zero-variance adjustment (S1^2 = 1/(2*n_A), S2^2 = 1/(2*n_B)) was applied.",
+        );
+    }
+    if let Some(eval_n) = out.permutations_evaluated {
+        if out.exact_permutation_used {
+            tab.push_footnote(format!(
+                "Studentized permutation P value (Neubert & Brunner 2007) computed by exact enumeration over all {eval_n} group splits."
+            ));
+        } else {
+            let seed_txt = out.permutation_seed.map_or_else(String::new, |s| format!(" (seed = {s})"));
+            tab.push_footnote(format!(
+                "Studentized permutation P value (Neubert & Brunner 2007) computed via {eval_n} seeded Monte Carlo permutations{seed_txt} using (count + 1) / (B + 1)."
+            ));
+        }
+    }
+    res.tabs.push(tab.build());
+    push_scalar(res, "PValue", None, out.p_value);
+    push_scalar(res, "BrunnerMunzelW", None, out.statistic);
+    push_scalar(res, "RelativeEffect", None, out.relative_effect);
+    push_scalar(res, "DegreesOfFreedom", None, out.df);
+    res.pairwise_comparisons.push(PairwiseComparisonRecord {
+        group_a: idx_a,
+        group_b: idx_b,
+        label_a: lbl_a.to_owned(),
+        label_b: lbl_b.to_owned(),
+        estimate_diff: Some(out.relative_effect - 0.5),
+        raw_p_or_q: out.p_value,
+        is_fdr_q: false,
+        significant: out.p_value <= alpha,
+    });
+    if out.all_tied {
+        res.checklist.push(checklist_item(
+            "Brunner-Munzel rank dispersion",
+            ChecklistStatus::Warn,
+            Some(format!("n_A = {}, n_B = {}, all values tied", out.n_a, out.n_b)),
+            "All observations across both groups are identical; W = 0, p_hat = 0.5, and P = 1.",
+        ));
+    } else if out.complete_separation_adjusted {
+        res.checklist.push(checklist_item(
+            "Complete separation (zero-variance adjustment)",
+            ChecklistStatus::Warn,
+            Some(format!("n_A = {}, n_B = {}, p_hat = {:.4}", out.n_a, out.n_b, out.relative_effect)),
+            "Complete separation yields zero raw placement variance; Neubert & Brunner (2007) zero-variance adjustment (S1^2 = 1/(2*n_A), S2^2 = 1/(2*n_B)) was applied.",
+        ));
+    }
+    res.checklist.push(checklist_item(
+        "Nonparametric rank comparison (unequal variances)",
+        ChecklistStatus::Pass,
+        Some(if let Some(eval_n) = out.permutations_evaluated {
+            format!("n_A = {}, n_B = {}, df = {:.2}, permutations = {} (exact = {})", out.n_a, out.n_b, out.df, eval_n, out.exact_permutation_used)
+        } else {
+            format!("n_A = {}, n_B = {}, Satterthwaite df = {:.2}", out.n_a, out.n_b, out.df)
+        }),
+        if out.permutation_p_value.is_some() {
+            "Brunner-Munzel test with Neubert & Brunner (2007) studentized permutation P value; does not assume Gaussian normality or equal variances/shapes."
+        } else {
+            "Brunner-Munzel (2000) rank test with Satterthwaite Student-t approximation; does not assume Gaussian normality or equal variances/shapes."
         },
     ));
 }

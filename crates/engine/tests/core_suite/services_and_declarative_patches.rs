@@ -332,6 +332,9 @@ fn doc_enum_aliases_preserve_canonical_serialization_and_graph_patches_reject_un
     check_alias(ErrorBarMetric::Sem, "Sem", "sem");
     check_alias(CldOrdering::AscendingMean, "AscendingMean", "ascending");
     check_alias(GlmFamily::Logistic, "Logistic", "logistic");
+    check_alias(GlmFamily::NegativeBinomial, "NegativeBinomial", "negative_binomial");
+    check_alias(GlmFamily::NegativeBinomial, "NegativeBinomial", "negbin");
+    check_alias(GlmFamily::NegativeBinomial, "NegativeBinomial", "nb");
     check_alias(ClusterDistance::Euclidean, "Euclidean", "l2");
     check_alias(ClusterLinkage::Upgma, "Upgma", "average");
     check_alias(CoxTieMethod::Efron, "Efron", "efron");

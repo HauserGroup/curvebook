@@ -48,7 +48,7 @@ A locale is a new column in `catalog.tsv` (`build.rs` reads its header row dynam
 3. Wire the tag into `exact_locale_index` / `normalize_locale` (so regional variants resolve cleanly) and `locale_display_name` (native autonym).
 4. If it is a right-to-left language, check `is_rtl_locale` and the Beta vs. `1.0` RTL boundary (section 6). If it needs a different number or CSV convention, extend `LocalePreset::for_locale`.
 5. If it uses a script that no installed font may cover, add per-script handling in `curvebook-text` font selection (section 7) and, for CJK-style fallbacks, `system_cjk_font_candidates` in `crates/text/src/metrics.rs`.
-6. Update the hard-coded expectations in the `untranslated_report` test (it pins the expected locale list and totals) and in the locale-normalization tests. The test file is the authority on which assertions exist; read it before editing.
+6. Update the locale-normalization and Beta-active locale tests in `crates/ui-egui/src/i18n/tests.rs` (note that `untranslated_report` derives its key, locale, and command totals dynamically from `LOCALES`, `all_keys()`, `cmd::registry()`, and `UI_COMMANDS`). The test file is the authority on which assertions exist; read it before editing.
 7. Update [evidence/localization.md](evidence/localization.md) and the locale entry in [extending.md](extending.md#locale--ui-string) if the process changes. Do not add a count to prose.
 
 Fallback behaviour for an incomplete locale is described in section 5, but note that the `untranslated_report` test currently requires **zero** missing or empty entries in every registered locale, so a new locale cannot land partially translated.
@@ -102,9 +102,9 @@ Practical limits to document for users: a locale whose script has no installed f
 
 The same file also contains the `tr` literal-key scan and normalization tests, run by `cargo test -p curvebook-ui-egui`.
 
-Not covered today: the report cannot tell whether a non-English string was merely copied from English for scripts other than Cyrillic, Arabic, and Hebrew, and it does not look for user-visible literals that bypass `tr()`. A scan for untranslated user-visible literals is separate work coordinated with `R10.21`; do not treat the existing coverage report as that gate. Review new UI code for hard-coded text.
+Not covered by `untranslated_report` alone: the report cannot tell whether a non-English string was merely copied from English for scripts other than Cyrillic, Arabic, and Hebrew, and it does not look for user-visible literals that bypass `tr()`. In test and `test-support` builds (`R10.55`), `i18n::record_tr_or_misses` captures any `tr_or` catalog miss during UI rendering, and `ui_shell_suite::i18n_theme` renders the Trailing Studio surfaces under both `en` and `de` to assert zero `tr_or` misses and genuine German translations. Review new UI code for hard-coded text.
 
-Because `untranslated_report` pins expected totals as literal assertions, adding a key or a command requires updating those assertions; keep any such numbers out of prose docs.
+`untranslated_report` derives its expected locale, key, and command totals from `LOCALES`, `all_keys()`, `cmd::registry()`, and `UI_COMMANDS`, so adding keys or commands does not require updating pinned counts; keep mutable totals out of prose docs.
 
 ## 9. Review policy for machine-drafted translations
 

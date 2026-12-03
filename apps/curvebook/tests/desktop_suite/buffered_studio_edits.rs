@@ -14,7 +14,7 @@ use eframe::egui;
 use serde_json::json;
 
 use crate::common::{NativeHarness, TempDirGuard};
-use crate::r17_3_idle_repaint::{assert_settles_to_zero_idle_repaints, build_idle_app, step_one, wait_for_async_worker_settle};
+use crate::idle_repaint::{assert_settles_to_zero_idle_repaints, build_idle_app, step_one, wait_for_async_worker_settle};
 
 fn graph_series_symbol_size_pt(doc: &ProjectDocument, sheet_id: &str) -> Result<f64, String> {
     doc.graph_sheet(&SheetId::from(sheet_id))
@@ -284,5 +284,124 @@ fn immediate_os_close_request_flushes_pending_spinner_burst_and_prompts_unsaved(
     assert_eq!(win.app().session().undo_depth(), 1);
     let flushed_size = graph_series_symbol_size_pt(win.app().document(), "g-1")?;
     assert!((flushed_size - expected_stepped).abs() < 1e-6, "expected flushed size {expected_stepped}, got {flushed_size}");
+    Ok(())
+}
+
+#[test]
+fn spinner_buffered_edit_stays_pending_on_journal_failure_and_commits_on_recovery() -> Result<(), Box<dyn std::error::Error>> {
+    let mut s = Session::new();
+    s.execute("sheet.createData", json!({ "sheet_id": "xy-jfail", "kind": "xy", "cols": 1, "rows": 4, "auto_graph": false }))?;
+    s.execute("table.setXCells", json!({ "sheet_id": "xy-jfail", "values": [1.0, 2.0, 3.0, 4.0] }))?;
+    s.execute("table.setCells", json!({ "sheet_id": "xy-jfail", "rows": [[2.0], [4.0], [6.0], [8.0]] }))?;
+    s.execute("graph.create", json!({ "sheet_id": "g-jfail", "data_sheet_id": "xy-jfail", "title": "Journal Failure Graph" }))?;
+    let mut doc = s.document().clone();
+    doc.select_in_navigator(&SheetId::from("g-jfail"))?;
+
+    let (ctx, mut app, count, win_id, mut sim) = build_idle_app(Some(doc))?;
+    let (backend, handle) = crate::common::ToggleableFailingJournalBackend::new(false);
+    let (journal, _) = CrashRecoveryJournal::open_or_recover(backend, "r17-11-spinner", 60_000, 1_000)?;
+    {
+        let win = app.runtime_mut().window_mut(win_id)?;
+        win.attach_recovery_journal(journal);
+        win.checkpoint_recovery_journal()?;
+        win.app_mut().nav.inspector_open = true;
+        win.app_mut().sync_views();
+    }
+    wait_for_async_worker_settle(&ctx, &mut app, win_id, &count, &mut sim);
+
+    let key_press =
+        |key: egui::Key| egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+
+    // Focus the symbol-size spinner chip by clicking it then pressing Escape.
+    let spinner_pt =
+        app.inspect_meta().find_by_widget_id("inspector.graph.symbol_size_pt").ok_or("missing inspector.graph.symbol_size_pt")?.clipped_rect.center();
+    let _ = step_one(
+        &ctx,
+        &mut app,
+        &count,
+        &mut sim,
+        0.016,
+        vec![
+            egui::Event::PointerMoved(spinner_pt),
+            egui::Event::PointerButton { pos: spinner_pt, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+            egui::Event::PointerButton { pos: spinner_pt, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+        ],
+    );
+    let _ = step_one(&ctx, &mut app, &count, &mut sim, 0.016, vec![]);
+    let _ = step_one(&ctx, &mut app, &count, &mut sim, 0.016, vec![key_press(egui::Key::Escape)]);
+    let _ = step_one(&ctx, &mut app, &count, &mut sim, 0.016, vec![]);
+    let _ = step_one(&ctx, &mut app, &count, &mut sim, 0.016, vec![]);
+
+    let initial_size_pt = graph_series_symbol_size_pt(app.runtime().window(win_id)?.app().document(), "g-jfail")?;
+    let initial_seq = app.runtime().window(win_id)?.app().mutation_seq();
+
+    // 1. Nudge spinner 3x ArrowUp, then inject journal write failure before the pause expires.
+    for _ in 0..3 {
+        let _ = step_one(&ctx, &mut app, &count, &mut sim, 0.05, vec![key_press(egui::Key::ArrowUp)]);
+    }
+    handle.set_fail_writes(true);
+    let _ = step_one(&ctx, &mut app, &count, &mut sim, 0.6, vec![]);
+    let _ = step_one(&ctx, &mut app, &count, &mut sim, 0.016, vec![]);
+
+    // Document must remain unchanged, error banner must show, and the buffered edit must stay pending.
+    {
+        let win = app.runtime().window(win_id)?;
+        let size_now = graph_series_symbol_size_pt(win.app().document(), "g-jfail")?;
+        assert!((size_now - initial_size_pt).abs() < 1e-6, "document mutated despite journal failure: {size_now} vs {initial_size_pt}");
+        assert_eq!(win.app().session().undo_depth(), 0, "undo stack must roll back on journal failure");
+        assert!(!win.app().session().is_dirty(), "session must stay clean after rollback");
+        assert_eq!(win.app().mutation_seq(), initial_seq, "mutation_seq must not advance on rollback");
+        assert!(win.dirty_commands().is_empty(), "dirty_commands must not advance on rollback");
+        assert!(
+            win.app().egui_views.trailing_studio.has_effective_pending_edit(win.app().document()),
+            "buffered spinner edit must stay pending after failed journal flush"
+        );
+    }
+    assert!(
+        app.status_banner().is_some_and(|b| b.contains("injected journal write failure") || b.contains("recovery journal")),
+        "expected recovery-journal error banner, got {:?}",
+        app.status_banner()
+    );
+
+    // 2. Recover the journal backend: the next pause retries and commits the pending edit.
+    handle.set_fail_writes(false);
+    let _ = step_one(&ctx, &mut app, &count, &mut sim, 0.6, vec![]);
+    wait_for_async_worker_settle(&ctx, &mut app, win_id, &count, &mut sim);
+    {
+        let win = app.runtime().window(win_id)?;
+        let size_now = graph_series_symbol_size_pt(win.app().document(), "g-jfail")?;
+        assert!((size_now - (initial_size_pt + 3.0)).abs() < 1e-6, "expected committed size {}, got {size_now}", initial_size_pt + 3.0);
+        assert_eq!(win.app().session().undo_depth(), 1);
+        assert!(win.app().session().is_dirty());
+        assert!(!win.app().egui_views.trailing_studio.has_effective_pending_edit(win.app().document()));
+    }
+    assert!(app.status_banner().is_none(), "stale journal error banner should clear after successful retry");
+
+    // Verify the recovered backend actually persisted the committed symbol size.
+    let (recovered_session, _, _) = Session::open_with_recovery(handle.snapshot_backend()?, "r17-11-verify-1", 60_000, 200_000)?;
+    let recovered_size = graph_series_symbol_size_pt(recovered_session.document(), "g-jfail")?;
+    assert!((recovered_size - (initial_size_pt + 3.0)).abs() < 1e-6);
+
+    // 3. Second nudge fails to journal, then recovers and commits immediately on Enter.
+    for _ in 0..2 {
+        let _ = step_one(&ctx, &mut app, &count, &mut sim, 0.05, vec![key_press(egui::Key::ArrowUp)]);
+    }
+    handle.set_fail_writes(true);
+    let _ = step_one(&ctx, &mut app, &count, &mut sim, 0.6, vec![]);
+    {
+        let win = app.runtime().window(win_id)?;
+        assert_eq!(win.app().session().undo_depth(), 1);
+        assert!(win.app().egui_views.trailing_studio.has_effective_pending_edit(win.app().document()));
+    }
+    handle.set_fail_writes(false);
+    let _ = step_one(&ctx, &mut app, &count, &mut sim, 0.05, vec![key_press(egui::Key::Enter)]);
+    wait_for_async_worker_settle(&ctx, &mut app, win_id, &count, &mut sim);
+    {
+        let win = app.runtime().window(win_id)?;
+        let size_now = graph_series_symbol_size_pt(win.app().document(), "g-jfail")?;
+        assert!((size_now - (initial_size_pt + 5.0)).abs() < 1e-6, "expected Enter-retried size {}, got {size_now}", initial_size_pt + 5.0);
+        assert_eq!(win.app().session().undo_depth(), 2);
+        assert!(!win.app().egui_views.trailing_studio.has_effective_pending_edit(win.app().document()));
+    }
     Ok(())
 }

@@ -141,6 +141,7 @@ fn two_group_mv_categorical_grouping_and_validation() {
             compute_effect_sizes: es,
             mv_group_column: mv_g,
             mv_response_column: mv_r,
+            ..TwoGroupSpec::default()
         })
     };
 
@@ -347,6 +348,8 @@ fn kaplan_meier_mv_explicit_single_and_autodetect() {
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
         })
     };
 

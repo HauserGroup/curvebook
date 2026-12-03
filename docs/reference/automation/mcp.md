@@ -1,6 +1,6 @@
 # MCP server reference
 
-<!-- Audience: Tier 2 Technical Reference — JSON-RPC wire framing, attachment flags, tool annotations, resource URIs, and error payloads belong here; keep ../../mcp-for-beginners.md concise for scientists. -->
+<!-- Audience: Tier 2 Technical Reference (reference) — JSON-RPC wire framing, attachment flags, tool annotations, resource URIs, and error payloads belong here; keep ../../mcp-for-beginners.md concise for scientists. -->
 
 CurveBook's MCP server lets an MCP client, such as an AI assistant, run calculations, build graphs, inspect projects, and automate the user interface through the Model Context Protocol (MCP, JSON-RPC 2.0). The server communicates over stdio. It can work on files without a desktop window, or attach to a running desktop window that was started with `--control <port>`.
 

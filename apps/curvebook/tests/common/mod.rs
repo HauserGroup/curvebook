@@ -8,19 +8,23 @@ use std::io::{self, BufRead, BufReader, BufWriter, Cursor, ErrorKind, Read, Writ
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use curvebook::desktop_host::{DesktopHostConfig, DesktopHostRuntime, DesktopWindowId, DesktopWindowSession};
+use curvebook::desktop_host::{
+    DesktopHostConfig, DesktopHostRuntime, DesktopWindowId, DesktopWindowSession, NativeFileDialogAdapter, StubNativeFileDialogAdapter,
+};
 use curvebook::gui_window::{CurveBookNativeApp, LiveControlChannel, install_desktop_font_definitions};
 use curvebook::live_control::{LiveControlBridge, LiveControlServerGuard, serve_live_control_io, spawn_live_control_accept_loop};
 use curvebook_doc::{Cell, CellCoord, ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, SubcolumnMode, TableArchetype, XyTable};
 use curvebook_engine::Session;
-use curvebook_format::zip::ZipWriter;
+use curvebook_format::{save_project_file, zip::ZipWriter};
+use curvebook_testkit::wf_datasets::column_three_group;
 use curvebook_ui_egui::control_io::CONTROL_CLIENT_IDLE_TIMEOUT;
 use curvebook_ui_egui::interaction::ViewportMetrics;
-use curvebook_ui_egui::{ControlAuth, bind_control_tcp_listener};
+use curvebook_ui_egui::{ControlAuth, UiApp, bind_control_tcp_listener};
 use eframe::egui;
 use serde_json::Value;
 
@@ -60,14 +64,6 @@ impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
-}
-
-/// Generate a unique path under `std::env::temp_dir()`.
-#[must_use]
-pub fn unique_temp_path(prefix: &str, name: &str) -> PathBuf {
-    let seq = TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    std::env::temp_dir().join(format!("cb-{prefix}-{}-{seq}-{nanos}-{name}", std::process::id()))
 }
 
 /// Encode bytes as standard Base64 via `curvebook_platform::base64`.
@@ -193,24 +189,16 @@ impl NativeHarness {
 
     /// Click a logical position (move + primary press/release, then settle) and return viewport commands.
     pub fn click_pos(&mut self, pos: egui::Pos2) -> Vec<egui::ViewportCommand> {
-        let mut cmds = self.step_cmds(vec![
-            egui::Event::PointerMoved(pos),
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
-        ]);
+        let mut cmds = self.step_cmds(click_events(pos));
         cmds.extend(self.settle(3));
         cmds
     }
 
     /// Double-click a logical position (move + two press/release cycles, then 1 settle frame).
     pub fn double_click_pos(&mut self, pos: egui::Pos2) {
-        let _ = self.step_events(vec![
-            egui::Event::PointerMoved(pos),
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
-        ]);
+        let mut evs = click_events(pos);
+        evs.extend(click_events(pos).into_iter().skip(1));
+        let _ = self.step_events(evs);
         let _ = self.step_events(Vec::new());
     }
 
@@ -246,16 +234,7 @@ impl NativeHarness {
 
     /// Move pointer to `pos`, dispatch a `MouseWheel` event, and settle one frame.
     pub fn send_wheel(&mut self, pos: egui::Pos2, delta: egui::Vec2, modifiers: egui::Modifiers) {
-        let _ = self.step_events(vec![
-            egui::Event::PointerMoved(pos),
-            egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta,
-                modifiers,
-                phase: egui::TouchPhase::Move,
-                source: egui::MouseWheelSource::Wheel,
-            },
-        ]);
+        let _ = self.step_events(vec![egui::Event::PointerMoved(pos), wheel_ev(delta, modifiers)]);
         let _ = self.step_events(Vec::new());
     }
 
@@ -284,11 +263,70 @@ impl NativeHarness {
         cmds
     }
 
-    /// Send a single key press + release.
-    pub fn press_key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
-        let _ = self.step_events(vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
-        let _ = self.step_events(vec![egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers }]);
+    /// Borrow the active `UiApp` for `wid`.
+    pub fn ui_app(&self, wid: DesktopWindowId) -> Result<&UiApp, String> {
+        Ok(self.app.runtime().window(wid)?.app())
     }
+
+    /// Mutably borrow the active `UiApp` for `wid`.
+    pub fn ui_app_mut(&mut self, wid: DesktopWindowId) -> Result<&mut UiApp, String> {
+        Ok(self.app.runtime_mut().window_mut(wid)?.app_mut())
+    }
+
+    /// Drop one or more OS files onto the native app and settle 2 frames.
+    pub fn drop_files(&mut self, paths: &[&Path]) {
+        let handles: Vec<egui::DroppedFileHandle> =
+            paths.iter().map(|p| Arc::new(TestDroppedFile((*p).to_path_buf())) as egui::DroppedFileHandle).collect();
+        let _ = self.step_raw(egui::RawInput { dropped_files: handles, ..Default::default() });
+        self.settle(2);
+    }
+}
+
+/// Build a key-down `egui::Event`.
+#[must_use]
+pub fn key_ev(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+}
+
+/// Build a pointer-move + primary click/release event triple.
+#[must_use]
+pub fn click_events(pos: egui::Pos2) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+    ]
+}
+
+/// Build a point-unit `MouseWheel` event.
+#[must_use]
+pub fn wheel_ev(delta: egui::Vec2, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta,
+        modifiers,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    }
+}
+
+/// Minimal `egui::DroppedFile` wrapper reading bytes from a local path.
+#[derive(Debug)]
+pub struct TestDroppedFile(pub PathBuf);
+
+impl egui::DroppedFile for TestDroppedFile {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// Platform command modifiers (`Cmd` on macOS, `Ctrl` elsewhere).
+#[must_use]
+pub fn cmd_modifiers() -> egui::Modifiers {
+    egui::Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: !cfg!(target_os = "macos"), ..Default::default() }
 }
 
 /// Open a single window on a new [`DesktopHostRuntime`] with standard viewport sizing.
@@ -700,4 +738,279 @@ pub fn build_col_doc(sheet_id: &str, title: &str, cols: &[(&str, &[f64])]) -> Re
     let mut doc = ProjectDocument::default();
     doc.add_data_sheet(DataSheet::new(sheet_id, title, TableArchetype::Column(tbl))?)?;
     Ok(doc)
+}
+
+/// Spawn a [`DesktopHostRuntime`] + window wired to a [`StubNativeFileDialogAdapter`].
+pub fn spawn_runtime_with_adapter(
+    session: Session,
+) -> Result<(DesktopHostRuntime, DesktopWindowId, Arc<StubNativeFileDialogAdapter>), Box<dyn std::error::Error>> {
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+    let adapter = Arc::new(StubNativeFileDialogAdapter::new());
+    rt.set_file_dialog_adapter(Arc::clone(&adapter) as Arc<dyn NativeFileDialogAdapter>);
+    let wid = rt.open_window_with_session(session, ViewportMetrics::new(1280.0, 800.0, 1.0), false)?;
+    Ok((rt, wid, adapter))
+}
+
+/// Spawn a saved, occupied runtime containing `column_three_group()` ("base-assay").
+pub fn saved_occupied_runtime(dir: &Path, new_instance: bool) -> Result<(DesktopHostRuntime, DesktopWindowId, PathBuf), Box<dyn std::error::Error>> {
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(column_three_group().to_data_sheet("base-assay")?)?;
+    let saved = dir.join("existing.curvebook");
+    save_project_file(&saved, &doc)?;
+    let mut session = Session::from_document(doc);
+    session.set_file_path(Some(saved.clone()), true);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig { new_instance, ..DesktopHostConfig::default() });
+    let wid = rt.open_window_with_session(session, ViewportMetrics::new(1280.0, 800.0, 1.0), false)?;
+    Ok((rt, wid, saved))
+}
+
+/// Write a minimal XY `.pzfx` fixture, optionally including an unsupported `<Analysis/>` warning node.
+pub fn write_pzfx_xy_fixture(path: &Path, table_title: &str, with_warning_analysis: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let extra = if with_warning_analysis { r#"<Analysis ID="A1"/>"# } else { "" };
+    fs::write(
+        path,
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><PrismFile Version="2.0" Title="PZFX"><TableSequence><Table ID="Table0" TableType="XY" XFormat="numbers" Replicates="1"><Title>{table_title}</Title><XColumn><Title>Dose</Title><Subcolumn><d>1</d><d>2</d></Subcolumn></XColumn><YColumn><Title>Response</Title><Subcolumn><d>10.5</d><d>20.25</d></Subcolumn></YColumn></Table></TableSequence>{extra}</PrismFile>"#
+        ),
+    )?;
+    Ok(())
+}
+
+/// Write a OneWay column `.pzfx` fixture from `column_three_group()`.
+pub fn write_pzfx_column_fixture(path: &Path, title: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let fx = column_three_group();
+    let mut cols = String::new();
+    for (col_title, values) in fx.group_titles.iter().zip(&fx.columns) {
+        let cells: String = values.iter().map(|v| format!("<d>{v}</d>")).collect();
+        cols.push_str(&format!("<YColumn><Title>{col_title}</Title><Subcolumn>{cells}</Subcolumn></YColumn>"));
+    }
+    fs::write(
+        path,
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><PrismFile SchemaVersion="2"><TableSequence><Table ID="Table0" TableType="OneWay"><Title>{title}</Title>{cols}</Table></TableSequence></PrismFile>"#
+        ),
+    )?;
+    Ok(())
+}
+
+/// Write a `.prism` ZIP container fixture from a `ProjectDocument` plus optional extra ZIP entries.
+pub fn write_prism_zip_fixture(path: &Path, title: &str, doc: &ProjectDocument, extra: &[(&str, &str)]) -> Result<(), Box<dyn std::error::Error>> {
+    let manifest = format!(r#"{{"title":"{title}"}}"#);
+    let doc_json = serde_json::to_string(doc)?;
+    let mut entries: Vec<(&str, &str)> = vec![("manifest.json", &manifest), ("document.json", &doc_json)];
+    entries.extend_from_slice(extra);
+    fs::write(path, build_zip_entries(&entries)?)?;
+    Ok(())
+}
+
+/// Write an `.xlsx` ZIP fixture from `(sheet_name, rows)` specs plus an optional extra relationship/tab.
+pub fn write_xlsx_fixture(path: &Path, sheets: &[(&str, &[&[&str]])], extra_chart_tab: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+    let mut wb_sheets = String::new();
+    let mut rels_body = String::new();
+    let mut owned_sheets: Vec<(String, String)> = Vec::with_capacity(sheets.len());
+    for (idx, (name, rows)) in sheets.iter().enumerate() {
+        let sid = idx + 1;
+        wb_sheets.push_str(&format!(r#"<sheet name="{name}" sheetId="{sid}" r:id="rId{sid}"/>"#));
+        rels_body.push_str(&format!(
+            r#"<Relationship Id="rId{sid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{sid}.xml"/>"#
+        ));
+        let mut sdata = String::new();
+        for (r_idx, row) in rows.iter().enumerate() {
+            let er = r_idx + 1;
+            sdata.push_str(&format!(r#"<row r="{er}">"#));
+            for (c_idx, val) in row.iter().enumerate() {
+                let col_ch = char::from(b'A' + u8::try_from(c_idx).unwrap_or(0));
+                if val.parse::<f64>().is_ok() {
+                    sdata.push_str(&format!(r#"<c r="{col_ch}{er}"><v>{val}</v></c>"#));
+                } else {
+                    sdata.push_str(&format!(r#"<c r="{col_ch}{er}" t="inlineStr"><is><t>{val}</t></is></c>"#));
+                }
+            }
+            sdata.push_str("</row>");
+        }
+        owned_sheets.push((
+            format!("xl/worksheets/sheet{sid}.xml"),
+            format!(r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{sdata}</sheetData></worksheet>"#),
+        ));
+    }
+    if let Some(chart_name) = extra_chart_tab {
+        let cid = sheets.len() + 1;
+        wb_sheets.push_str(&format!(r#"<sheet name="{chart_name}" sheetId="{cid}" r:id="rId{cid}"/>"#));
+        rels_body.push_str(&format!(
+            r#"<Relationship Id="rId{cid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet" Target="chartsheets/sheet1.xml"/>"#
+        ));
+    }
+    let wb = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>{wb_sheets}</sheets></workbook>"#
+    );
+    let rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rels_body}</Relationships>"#
+    );
+    let mut entries: Vec<(&str, &str)> = vec![("xl/workbook.xml", &wb), ("xl/_rels/workbook.xml.rels", &rels)];
+    for (k, v) in &owned_sheets {
+        entries.push((k.as_str(), v.as_str()));
+    }
+    fs::write(path, build_zip_entries(&entries)?)?;
+    Ok(())
+}
+
+/// Step a single `1280x800` frame on `CurveBookNativeApp`, draining synthetic control events.
+pub fn step_window_frame(app: &mut CurveBookNativeApp, ctx: &egui::Context) {
+    let mut raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
+    app.drain_synthetic_events_into(&mut raw);
+    let mut out = ctx.run_ui(raw, |ui| app.step_ui(ui));
+    out.textures_delta.clear();
+}
+
+/// Connect to a loopback TCP address with 5s read timeout.
+pub fn connect_loopback_rw(addr: SocketAddr) -> Result<LoopbackIoPair, String> {
+    let s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|e| e.to_string())?;
+    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    let r = BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
+    Ok((r, BufWriter::new(s)))
+}
+
+/// Run a newline-delimited JSON control script against a live `CurveBookNativeApp` until completion.
+pub fn run_scripted_live_control(
+    native: &mut CurveBookNativeApp,
+    ctx: &egui::Context,
+    bridge: &LiveControlBridge,
+    script: String,
+    mut make_raw: impl FnMut(&egui::Context) -> egui::RawInput,
+) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+    let bridge_bg = bridge.clone();
+    let client = std::thread::spawn(move || -> Result<Vec<u8>, String> {
+        let mut reader = BufReader::new(Cursor::new(script.into_bytes()));
+        let mut out_bytes = Vec::new();
+        serve_live_control_io(&mut reader, &mut out_bytes, &bridge_bg, |_| {}).map_err(|e| e.to_string())?;
+        Ok(out_bytes)
+    });
+    let start = Instant::now();
+    while !client.is_finished() && start.elapsed() < Duration::from_secs(5) {
+        let raw = make_raw(ctx);
+        let mut out = ctx.run_ui(raw, |ui| native.step_ui(ui));
+        out.textures_delta.clear();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    bridge.signal_shutdown();
+    read_jsonl_values(&client.join().map_err(|_| "client thread panicked")??)
+}
+
+/// Dispatch one pre-authenticated JSON request through [`LiveControlBridge::dispatch_frame`].
+pub fn dispatch_via_bridge(bridge: &LiveControlBridge, req: &Value) -> Result<Value, Box<dyn std::error::Error>> {
+    let mut raw = serde_json::to_vec(req)?;
+    raw.push(b'\n');
+    let out = bridge.dispatch_frame(raw, true).ok_or("bridge channel closed")?;
+    Ok(serde_json::from_slice(&out.response_bytes)?)
+}
+
+/// Shared handle to inspect and toggle an injected [`ToggleableFailingJournalBackend`] (`R17.11`).
+#[derive(Clone)]
+pub struct FailingJournalHandle {
+    pub fail_writes: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub inner: std::sync::Arc<curvebook_platform::sync::Mutex<curvebook_format::MemoryJournalBackend>>,
+}
+
+impl FailingJournalHandle {
+    /// Set whether subsequent snapshot/WAL writes should fail with an I/O error.
+    pub fn set_fail_writes(&self, fail: bool) {
+        self.fail_writes.store(fail, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Clone the underlying [`curvebook_format::MemoryJournalBackend`] for crash-recovery checks.
+    pub fn snapshot_backend(&self) -> Result<curvebook_format::MemoryJournalBackend, String> {
+        self.inner.lock().map(|g| g.clone()).map_err(|_| String::from("failing journal mutex poisoned"))
+    }
+}
+
+/// In-memory [`curvebook_format::JournalBackend`] whose snapshot and WAL writes can be toggled
+/// between failing and succeeding at runtime for `R17.11` rollback & retry tests.
+pub struct ToggleableFailingJournalBackend {
+    fail_writes: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    inner: std::sync::Arc<curvebook_platform::sync::Mutex<curvebook_format::MemoryJournalBackend>>,
+}
+
+impl ToggleableFailingJournalBackend {
+    /// Construct a new backend paired with its [`FailingJournalHandle`].
+    #[must_use]
+    pub fn new(initial_fail_writes: bool) -> (Self, FailingJournalHandle) {
+        let fail_writes = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(initial_fail_writes));
+        let inner =
+            std::sync::Arc::new(curvebook_platform::sync::Mutex::named("r17_11_failing_journal", curvebook_format::MemoryJournalBackend::new()));
+        let handle = FailingJournalHandle { fail_writes: std::sync::Arc::clone(&fail_writes), inner: std::sync::Arc::clone(&inner) };
+        (Self { fail_writes, inner }, handle)
+    }
+
+    fn check_write_allowed(&self, op: &str) -> Result<(), curvebook_format::FormatError> {
+        if self.fail_writes.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(curvebook_format::FormatError::Io(format!("injected journal write failure during {op}")));
+        }
+        Ok(())
+    }
+
+    fn lock_inner(&self) -> Result<curvebook_platform::sync::MutexGuard<'_, curvebook_format::MemoryJournalBackend>, curvebook_format::FormatError> {
+        self.inner.lock().map_err(|_| curvebook_format::FormatError::Io(String::from("failing journal mutex poisoned")))
+    }
+}
+
+impl curvebook_format::JournalBackend for ToggleableFailingJournalBackend {
+    fn acquire_lease(
+        &mut self,
+        lease: &curvebook_format::JournalLockLease,
+        now_epoch_ms: u64,
+    ) -> Result<Option<curvebook_format::JournalLockLease>, curvebook_format::FormatError> {
+        self.lock_inner()?.acquire_lease(lease, now_epoch_ms)
+    }
+
+    fn renew_lease(&mut self, lease: &curvebook_format::JournalLockLease, now_epoch_ms: u64) -> Result<(), curvebook_format::FormatError> {
+        self.lock_inner()?.renew_lease(lease, now_epoch_ms)
+    }
+
+    fn release_lease(&mut self, owner_id: &str) -> Result<(), curvebook_format::FormatError> {
+        self.lock_inner()?.release_lease(owner_id)
+    }
+
+    fn read_lease(&self) -> Result<Option<curvebook_format::JournalLockLease>, curvebook_format::FormatError> {
+        self.lock_inner()?.read_lease()
+    }
+
+    fn write_snapshot_atomic(&mut self, bytes: &[u8]) -> Result<(), curvebook_format::FormatError> {
+        self.check_write_allowed("write_snapshot_atomic")?;
+        self.lock_inner()?.write_snapshot_atomic(bytes)
+    }
+
+    fn write_snapshot_with_seq(&mut self, bytes: &[u8], covered_seq: u64) -> Result<(), curvebook_format::FormatError> {
+        self.check_write_allowed("write_snapshot_with_seq")?;
+        self.lock_inner()?.write_snapshot_with_seq(bytes, covered_seq)
+    }
+
+    fn read_snapshot(&self) -> Result<Option<Vec<u8>>, curvebook_format::FormatError> {
+        self.lock_inner()?.read_snapshot()
+    }
+
+    fn read_snapshot_covered_seq(&self) -> Result<Option<u64>, curvebook_format::FormatError> {
+        self.lock_inner()?.read_snapshot_covered_seq()
+    }
+
+    fn clear_snapshot_covered_seq(&mut self) -> Result<(), curvebook_format::FormatError> {
+        self.lock_inner()?.clear_snapshot_covered_seq()
+    }
+
+    fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), curvebook_format::FormatError> {
+        self.check_write_allowed("append_journal_line")?;
+        self.lock_inner()?.append_journal_line(ndjson_line)
+    }
+
+    fn read_journal_bytes(&self) -> Result<Vec<u8>, curvebook_format::FormatError> {
+        self.lock_inner()?.read_journal_bytes()
+    }
+
+    fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), curvebook_format::FormatError> {
+        self.check_write_allowed("replace_journal_bytes_atomic")?;
+        self.lock_inner()?.replace_journal_bytes_atomic(bytes)
+    }
+
+    fn clear_journal(&mut self) -> Result<(), curvebook_format::FormatError> {
+        self.lock_inner()?.clear_journal()
+    }
 }

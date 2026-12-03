@@ -85,6 +85,7 @@ where
     let prev_mutation_seq = app.mutation_seq();
     let method = req.method.clone();
     let id = req.id.clone();
+    let rollback_snap = (!host_routing::is_read_only_control_method(&method) && method != "app.quit").then(|| app.snapshot_for_rollback());
     let mut steps = Vec::new();
     let mut rolled_back = false;
     let (mut response, action) = dispatch_request_inner(app, req, Some(&mut steps), Some(&mut rolled_back));
@@ -100,6 +101,9 @@ where
             request_ok: response.ok,
         };
         if let Err(err) = on_post_request(app, &hook_ctx) {
+            if let Some(snap) = rollback_snap {
+                app.restore_rollback_snapshot(snap);
+            }
             response = ControlResponse::err(id, err);
         }
     }

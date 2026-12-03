@@ -1017,6 +1017,38 @@ pub fn compute_poisson_diagnostics(
     })
 }
 
+/// Compute Negative Binomial (NB2, log link) row-level influence diagnostics (leverage, Pearson
+/// and deviance residuals, standardized residuals, Cook's distance, and DFBETAs) at dispersion
+/// parameter `theta` (`Var(Y) = mu + mu^2 / theta`). When `theta` is non-finite (Poisson limit),
+/// delegates to [`compute_poisson_diagnostics`].
+pub fn compute_negbin_diagnostics(
+    x: &DenseMatrix,
+    y: &[f64],
+    mus: &[f64],
+    cov_canonical: &DenseMatrix,
+    theta: f64,
+) -> Result<GlmRowDiagnostics, StatsError> {
+    if !theta.is_finite() {
+        return compute_poisson_diagnostics(x, y, mus, cov_canonical, 1.0);
+    }
+    let th = theta.max(1e-12);
+    compute_glm_row_diagnostics(x, y, mus, cov_canonical, 1.0, |yi, mui| {
+        let mu = mui.max(1e-12);
+        let var_y = mu + (mu * mu) / th;
+        let w = (th * mu) / (th + mu);
+        let rp = (yi - mu) / var_y.sqrt();
+        let dev_i = if yi > 0.0 {
+            let term1 = yi * (yi / mu).ln();
+            let term2 = (yi + th) * ((yi - mu) / (mu + th)).ln_1p();
+            (2.0 * (term1 - term2)).max(0.0)
+        } else {
+            (2.0 * th * (mu / th).ln_1p()).max(0.0)
+        };
+        let rd = if yi >= mu { dev_i.sqrt() } else { -dev_i.sqrt() };
+        (w.max(1e-12), rp, dev_i, rd)
+    })
+}
+
 /// Partition fitted logistic probabilities into Hosmer–Lemeshow quantile bins for observed-vs-expected
 /// calibration diagnostics (Hosmer & Lemeshow 2000).
 #[must_use]
@@ -1495,6 +1527,173 @@ pub fn profile_ci_poisson(
     let y_scale = y.iter().copied().fold(0.0_f64, f64::max).max(1.0);
     profile_ci_glm(x, y, beta_hat, se_hat, ll_max, thresh, step_mult, |z_rest, offset, b_warm| {
         solve_glm_offset_nuisance(z_rest, y, y_scale, b_warm, |b| eval_poisson_offset_ll(z_rest, offset, y, &ln_fact, b), |mu| mu.max(1e-12))
+    })
+}
+
+fn eval_negbin_offset_ll(
+    x_rest: &DenseMatrix,
+    offset: &[f64],
+    y: &[f64],
+    ln_gamma_const: &[f64],
+    theta: f64,
+    b_rest: &[f64],
+) -> Option<(f64, Vec<f64>)> {
+    let n = y.len();
+    let q = b_rest.len();
+    let mut ll = NeumaierSum::new();
+    let mut mus = Vec::with_capacity(n);
+    for r in 0..n {
+        let mut eta = offset[r];
+        for j in 0..q {
+            eta += x_rest.get(r, j).unwrap_or(0.0) * b_rest[j];
+        }
+        if !eta.is_finite() || eta > 700.0 || eta < -700.0 {
+            return None;
+        }
+        let mu = eta.exp();
+        if !mu.is_finite() {
+            return None;
+        }
+        let yr = y[r];
+        let term = ln_gamma_const[r] + yr * (eta - (mu + theta).ln()) - theta * (mu / theta).ln_1p();
+        if !term.is_finite() {
+            return None;
+        }
+        ll.add(term);
+        mus.push(mu);
+    }
+    Some((ll.total(), mus))
+}
+
+fn solve_negbin_offset_nuisance(
+    x_rest: &DenseMatrix,
+    offset: &[f64],
+    y: &[f64],
+    ln_gamma_const: &[f64],
+    theta: f64,
+    y_scale: f64,
+    b_warm: &mut [f64],
+) -> Option<f64> {
+    let n = y.len();
+    let q = b_warm.len();
+    let (mut ll_curr, mut means) = eval_negbin_offset_ll(x_rest, offset, y, ln_gamma_const, theta, b_warm)?;
+    if q == 0 {
+        return Some(ll_curr);
+    }
+    let grad_tol = 1e-7 * (n as f64).max(1.0) * y_scale;
+    let conv_grad_tol = 1e-10 * y_scale;
+    for _ in 0..80 {
+        let mut grad = vec![0.0_f64; q];
+        let mut info = vec![0.0_f64; q * q];
+        for r in 0..n {
+            let mu = means[r].max(1e-12);
+            let denom = theta + mu;
+            let score = (theta / denom) * (y[r] - mu);
+            let w = ((theta * mu) / denom).max(1e-12);
+            for j in 0..q {
+                let xrj = x_rest.get(r, j).unwrap_or(0.0);
+                grad[j] += xrj * score;
+                let wxj = w * xrj;
+                for k in j..q {
+                    let xrk = x_rest.get(r, k).unwrap_or(0.0);
+                    info[j * q + k] += wxj * xrk;
+                }
+            }
+        }
+        for j in 0..q {
+            for k in (j + 1)..q {
+                info[k * q + j] = info[j * q + k];
+            }
+        }
+        let max_grad = grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+        if !max_grad.is_finite() {
+            return None;
+        }
+        if max_grad < conv_grad_tol {
+            return Some(ll_curr);
+        }
+        let info_mat = DenseMatrix::from_row_major(q, q, info).ok()?;
+        let step = if let Ok(chol) = cholesky(&info_mat) {
+            chol.solve(&grad).ok()?
+        } else {
+            let (ls, _) = solve_linear_least_squares(&info_mat, &grad).ok()?;
+            ls.coefficients
+        };
+        let max_step = step.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+        if !max_step.is_finite() {
+            return None;
+        }
+        let max_eta = (0..n).map(|r| (0..q).map(|j| x_rest.get(r, j).unwrap_or(0.0) * step[j]).sum::<f64>().abs()).fold(0.0_f64, f64::max);
+        if !max_eta.is_finite() {
+            return None;
+        }
+        if max_eta < 1e-11 && max_step < 1e-11 {
+            return Some(ll_curr);
+        }
+        let mut scale = if max_eta > 8.0 { 8.0 / max_eta } else { 1.0 };
+        let mut accepted = false;
+        for _ in 0..24 {
+            let cand: Vec<f64> = b_warm.iter().zip(step.iter()).map(|(&b, &s)| b + scale * s).collect();
+            if let Some((ll_c, m_c)) = eval_negbin_offset_ll(x_rest, offset, y, ln_gamma_const, theta, &cand)
+                && ll_c >= ll_curr - 1e-12
+            {
+                let delta = (ll_c - ll_curr).abs();
+                b_warm.copy_from_slice(&cand);
+                ll_curr = ll_c;
+                means = m_c;
+                accepted = true;
+                if delta < 1e-12 && max_eta * scale < 1e-9 {
+                    return Some(ll_curr);
+                }
+                break;
+            }
+            scale *= 0.5;
+        }
+        if !accepted {
+            return (max_grad <= grad_tol).then_some(ll_curr);
+        }
+    }
+    let mut final_grad = vec![0.0_f64; q];
+    for r in 0..n {
+        let mu = means[r].max(1e-12);
+        let score = (theta / (theta + mu)) * (y[r] - mu);
+        for j in 0..q {
+            final_grad[j] += x_rest.get(r, j).unwrap_or(0.0) * score;
+        }
+    }
+    let final_max_grad = final_grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    (final_max_grad.is_finite() && final_max_grad <= grad_tol).then_some(ll_curr)
+}
+
+/// Compute Venzon–Moolgavkar (1988) profile-likelihood confidence intervals for every regression
+/// parameter in a Negative Binomial (NB2) GLM at fixed dispersion `theta` (matching `MASS::confint`
+/// on `glm.nb`). When `theta` is non-finite (Poisson limit), delegates to [`profile_ci_poisson`].
+#[allow(clippy::too_many_arguments)]
+pub fn profile_ci_negbin(
+    x: &DenseMatrix,
+    y: &[f64],
+    beta_hat: &[f64],
+    se_hat: &[f64],
+    theta: f64,
+    ll_max: f64,
+    confidence: ConfidenceLevel,
+) -> Result<Vec<(f64, f64)>, StatsError> {
+    if !theta.is_finite() {
+        return profile_ci_poisson(x, y, beta_hat, se_hat, ll_max, None, confidence);
+    }
+    let z = norm_two_sided_isf(confidence.alpha())?;
+    let thresh = ll_max - 0.5 * z * z;
+    let th = theta.max(1e-12);
+    let ln_gamma_th = curvebook_math::special::ln_gamma(th)?;
+    let mut ln_gamma_const = Vec::with_capacity(y.len());
+    for &yr in y {
+        let lg_yt = curvebook_math::special::ln_gamma(yr + th)?;
+        let lg_y1 = curvebook_math::special::ln_gamma(yr + 1.0)?;
+        ln_gamma_const.push(lg_yt - ln_gamma_th - lg_y1);
+    }
+    let y_scale = y.iter().copied().fold(0.0_f64, f64::max).max(1.0);
+    profile_ci_glm(x, y, beta_hat, se_hat, ll_max, thresh, z.max(1.0), |z_rest, offset, b_warm| {
+        solve_negbin_offset_nuisance(z_rest, offset, y, &ln_gamma_const, th, y_scale, b_warm)
     })
 }
 

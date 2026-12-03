@@ -789,6 +789,7 @@ fn render_analyze_entry_specific_options(form: &mut FormCtx<'_>, app: &UiApp, az
         let cov_lbl = match az.factorial_residual_covariance {
             curvebook_doc::ResidualCovariance::CompoundSymmetry => "Compound Symmetry",
             curvebook_doc::ResidualCovariance::Unstructured => "Unstructured",
+            curvebook_doc::ResidualCovariance::Ar1 => "AR(1)",
         };
         if form.modal_seg_btn("analyze.factorial.residual_covariance", cov_lbl, false, &cov_en) {
             intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("analyze.factorial.residual_covariance") });

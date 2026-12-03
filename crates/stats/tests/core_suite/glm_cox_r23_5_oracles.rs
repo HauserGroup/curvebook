@@ -81,6 +81,126 @@ fn make_glm_mv_sheet(id: &str, x1: &[f64], x2: &[f64], grp: &[String], w_custom:
     DataSheet::new(SheetId::new(id), id, TableArchetype::MultipleVariables(mv)).unwrap()
 }
 
+fn glm_base(family: GlmFamily, response_column: usize, ref_lvl: &str) -> GlmSpec {
+    GlmSpec { family, response_column, predictor_columns: vec![0, 1, 2], reference_levels: vec![(2, ref_lvl.into())], ..Default::default() }
+}
+
+fn run_glm(sheet: &DataSheet, spec: GlmSpec) -> Result<curvebook_doc::ResultSheet, StatsError> {
+    run_kind(sheet, AnalysisKind::GeneralizedLinearModel(spec))
+}
+
+fn load_glm_sheet(node: &JVal, id: &str, with_w: bool, grp_order: &[&str]) -> (DataSheet, usize) {
+    let data = node.get("data");
+    let new_data = node.get("new_data");
+    let mut x1 = json_f64_vec(data.get("x1"));
+    let mut x2 = json_f64_vec(data.get("x2"));
+    let mut grp = json_str_vec(data.get("grp"));
+    let y_train = json_f64_vec(data.get("y"));
+    let n_train = y_train.len();
+    let mut y_opts: Vec<Option<f64>> = y_train.into_iter().map(Some).collect();
+    x1.extend_from_slice(&json_f64_vec(new_data.get("x1")));
+    x2.extend_from_slice(&json_f64_vec(new_data.get("x2")));
+    grp.extend(json_str_vec(new_data.get("grp")));
+    y_opts.extend_from_slice(&[None, None]);
+    let w = with_w.then(|| {
+        let mut wv = json_f64_vec(data.get("w_custom"));
+        wv.extend_from_slice(&[1.0, 1.0]);
+        wv
+    });
+    (make_glm_mv_sheet(id, &x1, &x2, &grp, w.as_deref(), &y_opts, grp_order), n_train)
+}
+
+fn assert_json_scalars(res: &curvebook_doc::ResultSheet, oracle: &JVal, pairs: &[(&str, &str, f64, f64)], label: &str) {
+    for &(sk, jk, atol, rtol) in pairs {
+        assert_approx_eq(scalar(res, sk), f64_at(oracle, jk), atol, rtol, &format!("{label} {sk}"));
+    }
+}
+
+fn assert_lin_oos(res: &curvebook_doc::ResultSheet, oracle: &JVal, prefix: &str, tol: f64, label: &str) {
+    let oos_tab = tab_by_id(res, "glm-oos-predictions");
+    let k = |s: &str| if prefix.is_empty() { s.to_owned() } else { format!("{prefix}_{s}") };
+    let fit = json_f64_vec(oracle.get(&k("fit")));
+    let clo = json_f64_vec(oracle.get(&k("ci95_lo")));
+    let chi = json_f64_vec(oracle.get(&k("ci95_hi")));
+    let plo = json_f64_vec(oracle.get(&k("pi95_lo")));
+    let phi = json_f64_vec(oracle.get(&k("pi95_hi")));
+    for i in 0..2 {
+        assert_approx_eq(cell_num(&oos_tab.rows[i][0]), fit[i], tol, tol, &format!("{label} fit[{i}]"));
+        let (c0, c1) = cell_ci_finite(&oos_tab.rows[i][2]);
+        let (p0, p1) = cell_ci_finite(&oos_tab.rows[i][3]);
+        assert_approx_eq(c0, clo[i], tol, tol, &format!("{label} ci_lo[{i}]"));
+        assert_approx_eq(c1, chi[i], tol, tol, &format!("{label} ci_hi[{i}]"));
+        assert_approx_eq(p0, plo[i], tol, tol, &format!("{label} pi_lo[{i}]"));
+        assert_approx_eq(p1, phi[i], tol, tol, &format!("{label} pi_hi[{i}]"));
+    }
+}
+
+fn assert_glm_wald_params(res: &curvebook_doc::ResultSheet, oracle: &JVal, fam: &str, ratio: &str, tol: f64, check_wald_lbl: bool) {
+    let p_tab = tab_by_id(res, &format!("glm-{fam}-params"));
+    let r_tab = tab_by_id(res, &format!("glm-{fam}-ratios"));
+    let beta = json_f64_vec(oracle.get("beta"));
+    let se = json_f64_vec(oracle.get("se"));
+    let z = json_f64_vec(oracle.get("wald_z"));
+    let pv = json_f64_vec(oracle.get("p"));
+    let rat = json_f64_vec(oracle.get(ratio));
+    let se_rat = json_f64_vec(oracle.get(&format!("se_{ratio}_delta")));
+    let b_lo = json_f64_vec(oracle.get("beta_wald_ci95_lo"));
+    let b_hi = json_f64_vec(oracle.get("beta_wald_ci95_hi"));
+    let r_lo = json_f64_vec(oracle.get(&format!("{ratio}_wald_ci95_lo")));
+    let r_hi = json_f64_vec(oracle.get(&format!("{ratio}_wald_ci95_hi")));
+    for j in 0..beta.len() {
+        assert_approx_eq(cell_num(&p_tab.rows[j][0]), beta[j], tol, tol, &format!("{fam} beta[{j}]"));
+        assert_approx_eq(cell_num(&p_tab.rows[j][1]), se[j], tol, tol, &format!("{fam} se[{j}]"));
+        assert_approx_eq(cell_num(&p_tab.rows[j][2]), z[j], tol, tol, &format!("{fam} z[{j}]"));
+        assert_approx_eq(cell_p(&p_tab.rows[j][3]), pv[j], tol, 1e-6, &format!("{fam} p[{j}]"));
+        assert_approx_eq(cell_num(&p_tab.rows[j][4]), rat[j], tol, tol, &format!("{fam} {ratio}[{j}]"));
+        let (olo, ohi) = cell_ci_finite(&p_tab.rows[j][5]);
+        let (blo, bhi) = cell_ci_finite(&r_tab.rows[j][2]);
+        assert_approx_eq(olo, r_lo[j], tol, tol, &format!("{fam} {ratio} ci lo[{j}]"));
+        assert_approx_eq(ohi, r_hi[j], tol, tol, &format!("{fam} {ratio} ci hi[{j}]"));
+        assert_approx_eq(blo, b_lo[j], tol, tol, &format!("{fam} beta ci lo[{j}]"));
+        assert_approx_eq(bhi, b_hi[j], tol, tol, &format!("{fam} beta ci hi[{j}]"));
+        assert_approx_eq(cell_num(&r_tab.rows[j][4]), se_rat[j], tol, tol, &format!("{fam} SE({ratio})[{j}]"));
+        if check_wald_lbl {
+            assert_eq!(cell_text(&r_tab.rows[j][6]), "Wald");
+        }
+    }
+}
+
+fn assert_glm_diag_and_oos(
+    res: &curvebook_doc::ResultSheet,
+    fam: &str,
+    diag: &JVal,
+    oos: &JVal,
+    oos_key: &str,
+    n_train: usize,
+    (tol_d, tol_o): (f64, f64),
+) {
+    let d_tab = tab_by_id(res, &format!("glm-{fam}-diagnostics"));
+    assert_eq!(d_tab.rows.len(), n_train);
+    let lev = json_f64_vec(diag.get("leverage"));
+    let pr = json_f64_vec(diag.get("pearson_residuals"));
+    let dr = json_f64_vec(diag.get("deviance_residuals"));
+    let cd = json_f64_vec(diag.get("cooks_d"));
+    for i in 0..n_train {
+        assert_approx_eq(cell_num(&d_tab.rows[i][2]), pr[i], tol_d, tol_d, &format!("{fam} pearson[{i}]"));
+        assert_approx_eq(cell_num(&d_tab.rows[i][3]), dr[i], tol_d, tol_d, &format!("{fam} dev_r[{i}]"));
+        assert_approx_eq(cell_num(&d_tab.rows[i][6]), lev[i], 1e-7, 1e-7, &format!("{fam} lev[{i}]"));
+        assert_approx_eq(cell_num(&d_tab.rows[i][7]), cd[i], tol_d, tol_d, &format!("{fam} cook[{i}]"));
+    }
+    let oos_tab = tab_by_id(res, "glm-oos-predictions");
+    assert_eq!(oos_tab.rows.len(), 2);
+    let val = json_f64_vec(oos.get(oos_key));
+    let olo = json_f64_vec(oos.get("ci95_lo"));
+    let ohi = json_f64_vec(oos.get("ci95_hi"));
+    for i in 0..2 {
+        assert_approx_eq(cell_num(&oos_tab.rows[i][2]), val[i], tol_o, tol_o, &format!("{fam} oos {oos_key}[{i}]"));
+        let (lo, hi) = cell_ci_finite(&oos_tab.rows[i][3]);
+        assert_approx_eq(lo, olo[i], tol_o, tol_o, &format!("{fam} oos ci lo[{i}]"));
+        assert_approx_eq(hi, ohi[i], tol_o, tol_o, &format!("{fam} oos ci hi[{i}]"));
+    }
+}
+
 fn assert_lm_params_match(res: &curvebook_doc::ResultSheet, oracle: &JVal, tol: f64, label: &str) {
     let params = tab_by_id(res, "glm-linear-params");
     let beta = json_f64_vec(oracle.get("beta"));
@@ -99,12 +219,19 @@ fn assert_lm_params_match(res: &curvebook_doc::ResultSheet, oracle: &JVal, tol: 
         assert_approx_eq(c_lo, lo[j], tol, tol, &format!("{label} ci_lo[{j}]"));
         assert_approx_eq(c_hi, hi[j], tol, tol, &format!("{label} ci_hi[{j}]"));
     }
-    assert_approx_eq(scalar(res, "R squared"), f64_at(oracle, "r_squared"), tol, tol, &format!("{label} R^2"));
-    assert_approx_eq(scalar(res, "Adjusted R squared"), f64_at(oracle, "adj_r_squared"), tol, tol, &format!("{label} adj R^2"));
-    assert_approx_eq(scalar(res, "Residual SD (Sy.x)"), f64_at(oracle, "sigma"), tol, tol, &format!("{label} sigma"));
-    assert_approx_eq(scalar(res, "df residual"), f64_at(oracle, "df_residual"), 1e-12, 1e-12, &format!("{label} df_resid"));
-    assert_approx_eq(scalar(res, "AIC"), f64_at(oracle, "aic"), tol, tol, &format!("{label} AIC"));
-    assert_approx_eq(scalar(res, "AICc"), f64_at(oracle, "aicc"), tol, tol, &format!("{label} AICc"));
+    assert_json_scalars(
+        res,
+        oracle,
+        &[
+            ("R squared", "r_squared", tol, tol),
+            ("Adjusted R squared", "adj_r_squared", tol, tol),
+            ("Residual SD (Sy.x)", "sigma", tol, tol),
+            ("df residual", "df_residual", 1e-12, 1e-12),
+            ("AIC", "aic", tol, tol),
+            ("AICc", "aicc", tol, tol),
+        ],
+        label,
+    );
 }
 
 // ============================================================================
@@ -115,43 +242,13 @@ fn assert_lm_params_match(res: &curvebook_doc::ResultSheet, oracle: &JVal, tol: 
 fn oracle_linear_glm_interactions_poly_sqrt_noint_nested_wls_diagnostics_oos() {
     let root = oracle_root();
     let lin = root.get("r23_5_glm_5_4").get("linear_and_wls");
-    let data = lin.get("data");
-    let new_data = lin.get("new_data");
-
-    let mut x1 = json_f64_vec(data.get("x1"));
-    let mut x2 = json_f64_vec(data.get("x2"));
-    let mut grp = json_str_vec(data.get("grp"));
-    let mut w_custom = json_f64_vec(data.get("w_custom"));
-    let y_train = json_f64_vec(data.get("y"));
-    let n_train = y_train.len();
-    let mut y_opts: Vec<Option<f64>> = y_train.iter().copied().map(Some).collect();
-
-    // Append 2 blank-Y out-of-sample rows.
-    let nx1 = json_f64_vec(new_data.get("x1"));
-    let nx2 = json_f64_vec(new_data.get("x2"));
-    let ngrp = json_str_vec(new_data.get("grp"));
-    x1.extend_from_slice(&nx1);
-    x2.extend_from_slice(&nx2);
-    grp.extend(ngrp);
-    w_custom.extend_from_slice(&[1.0, 1.0]);
-    y_opts.extend_from_slice(&[None, None]);
-
-    let sheet = make_glm_mv_sheet("lin-r235", &x1, &x2, &grp, Some(&w_custom), &y_opts, &["A", "B"]);
+    let (sheet, n_train) = load_glm_sheet(lin, "lin-r235", true, &["A", "B"]);
+    let red_formula = ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(0), FormulaTerm::Main(1), FormulaTerm::Main(2)] };
 
     // 1A. Reduced OLS + influence diagnostics + OOS CI/PI + correlation matrix.
-    let red_formula = ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(0), FormulaTerm::Main(1), FormulaTerm::Main(2)] };
-    let res_red = run_kind(
+    let res_red = run_glm(
         &sheet,
-        AnalysisKind::GeneralizedLinearModel(GlmSpec {
-            family: GlmFamily::Linear,
-            response_column: 4,
-            predictor_columns: vec![0, 1, 2],
-            reference_levels: vec![(2, String::from("A"))],
-            compute_vif: true,
-            formula: Some(red_formula.clone()),
-            emit_influence_diagnostics: true,
-            ..Default::default()
-        }),
+        GlmSpec { compute_vif: true, formula: Some(red_formula.clone()), emit_influence_diagnostics: true, ..glm_base(GlmFamily::Linear, 4, "A") },
     )
     .unwrap();
     assert_all_sheet_numbers_finite(&res_red, "lin_red");
@@ -176,37 +273,18 @@ fn oracle_linear_glm_interactions_poly_sqrt_noint_nested_wls_diagnostics_oos() {
     let exp_stud = json_f64_vec(diag.get("studentized_residuals"));
     let exp_cook = json_f64_vec(diag.get("cooks_d"));
     for i in 0..n_train {
-        assert_approx_eq(cell_num(&d_tab.rows[i][2]), exp_raw[i], 1e-8, 1e-8, &format!("lin raw[{i}]"));
-        assert_approx_eq(cell_num(&d_tab.rows[i][3]), exp_std[i], 1e-8, 1e-8, &format!("lin std[{i}]"));
-        assert_approx_eq(cell_num(&d_tab.rows[i][4]), exp_stud[i], 1e-8, 1e-8, &format!("lin stud[{i}]"));
-        assert_approx_eq(cell_num(&d_tab.rows[i][5]), exp_lev[i], 1e-8, 1e-8, &format!("lin lev[{i}]"));
-        assert_approx_eq(cell_num(&d_tab.rows[i][6]), exp_cook[i], 1e-8, 1e-8, &format!("lin cook[{i}]"));
-    }
-    for (row_idx, key) in [(0usize, "dfbetas_row0"), (13, "dfbetas_row13"), (27, "dfbetas_row27")] {
-        let exp_dfb = json_f64_vec(diag.get(key));
-        for j in 0..4 {
-            assert_approx_eq(cell_num(&d_tab.rows[row_idx][7 + j]), exp_dfb[j], 1e-8, 1e-8, &format!("lin {key}[{j}]"));
+        for (col, exp) in [(2, exp_raw[i]), (3, exp_std[i]), (4, exp_stud[i]), (5, exp_lev[i]), (6, exp_cook[i])] {
+            assert_approx_eq(cell_num(&d_tab.rows[i][col]), exp, 1e-8, 1e-8, &format!("lin diag[{i}][{col}]"));
         }
     }
-
-    let oos = lin.get("oos_reduced");
-    let oos_tab = tab_by_id(&res_red, "glm-oos-predictions");
-    assert_eq!(oos_tab.kind, ResultTabKind::InterpolatedUnknowns);
-    assert_eq!(oos_tab.rows.len(), 2);
-    let exp_fit = json_f64_vec(oos.get("fit"));
-    let exp_ci_lo = json_f64_vec(oos.get("ci95_lo"));
-    let exp_ci_hi = json_f64_vec(oos.get("ci95_hi"));
-    let exp_pi_lo = json_f64_vec(oos.get("pi95_lo"));
-    let exp_pi_hi = json_f64_vec(oos.get("pi95_hi"));
-    for i in 0..2 {
-        assert_approx_eq(cell_num(&oos_tab.rows[i][0]), exp_fit[i], 1e-8, 1e-8, "lin oos fit");
-        let (clo, chi) = cell_ci_finite(&oos_tab.rows[i][2]);
-        let (plo, phi) = cell_ci_finite(&oos_tab.rows[i][3]);
-        assert_approx_eq(clo, exp_ci_lo[i], 1e-8, 1e-8, "lin oos ci lo");
-        assert_approx_eq(chi, exp_ci_hi[i], 1e-8, 1e-8, "lin oos ci hi");
-        assert_approx_eq(plo, exp_pi_lo[i], 1e-8, 1e-8, "lin oos pi lo");
-        assert_approx_eq(phi, exp_pi_hi[i], 1e-8, 1e-8, "lin oos pi hi");
+    for (row_idx, key) in [(0usize, "dfbetas_row0"), (13, "dfbetas_row13"), (27, "dfbetas_row27")] {
+        for (j, exp) in json_f64_vec(diag.get(key)).into_iter().enumerate() {
+            assert_approx_eq(cell_num(&d_tab.rows[row_idx][7 + j]), exp, 1e-8, 1e-8, &format!("lin {key}[{j}]"));
+        }
     }
+    assert_eq!(tab_by_id(&res_red, "glm-oos-predictions").kind, ResultTabKind::InterpolatedUnknowns);
+    assert_eq!(tab_by_id(&res_red, "glm-oos-predictions").rows.len(), 2);
+    assert_lin_oos(&res_red, lin.get("oos_reduced"), "", 1e-8, "lin_oos");
 
     // 1B. Full model (2-/3-way interactions + x1^2 + sqrt(x1)) + nested Extra-SS F vs reduced.
     let full_formula = ModelFormulaSpec {
@@ -223,63 +301,50 @@ fn oracle_linear_glm_interactions_poly_sqrt_noint_nested_wls_diagnostics_oos() {
             FormulaTerm::Interaction3(0, 1, 2),
         ],
     };
-    let res_full = run_kind(
+    let res_full = run_glm(
         &sheet,
-        AnalysisKind::GeneralizedLinearModel(GlmSpec {
-            family: GlmFamily::Linear,
-            response_column: 4,
-            predictor_columns: vec![0, 1, 2],
-            reference_levels: vec![(2, String::from("A"))],
+        GlmSpec {
             compute_vif: true,
             formula: Some(full_formula),
             nested_comparison: Some(red_formula.clone()),
-            ..Default::default()
-        }),
+            ..glm_base(GlmFamily::Linear, 4, "A")
+        },
     )
     .unwrap();
     assert_lm_params_match(&res_full, lin.get("full_interactions_poly_sqrt"), 1e-7, "lin_full");
     let nest = lin.get("nested_f_test");
-    assert_approx_eq(scalar(&res_full, "Nested F"), f64_at(nest, "f"), 1e-7, 1e-7, "lin nested F");
-    assert_approx_eq(scalar(&res_full, "Nested df1"), f64_at(nest, "df1"), 1e-12, 1e-12, "lin nested df1");
-    assert_approx_eq(scalar(&res_full, "Nested df2"), f64_at(nest, "df2"), 1e-12, 1e-12, "lin nested df2");
-    assert_approx_eq(scalar(&res_full, "Nested P value"), f64_at(nest, "p_value"), 1e-10, 1e-6, "lin nested P");
-    assert_approx_eq(scalar(&res_full, "Delta AICc (full - reduced)"), f64_at(nest, "delta_aicc_full_minus_red"), 1e-7, 1e-7, "lin delta AICc");
+    assert_json_scalars(
+        &res_full,
+        nest,
+        &[
+            ("Nested F", "f", 1e-7, 1e-7),
+            ("Nested df1", "df1", 1e-12, 1e-12),
+            ("Nested df2", "df2", 1e-12, 1e-12),
+            ("Nested P value", "p_value", 1e-10, 1e-6),
+            ("Delta AICc (full - reduced)", "delta_aicc_full_minus_red", 1e-7, 1e-7),
+        ],
+        "lin_nested",
+    );
     let nest_tab = tab_by_id(&res_full, "glm-nested-comparison");
     assert_eq!(nest_tab.kind, ResultTabKind::ModelComparison);
     assert_approx_eq(cell_num(row_cell(nest_tab, "Extra-SS F", 0)), f64_at(nest, "f"), 1e-7, 1e-7, "lin nested tab F");
 
-    // 1C. No-intercept model (`0 + x1 + x2 + grp` expanding grp[A], grp[B]).
+    // 1C. No-intercept model (`0 + x1 + x2 + grp`).
     let noint_formula = ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(0), FormulaTerm::Main(1), FormulaTerm::Main(2)] };
-    let res_noint = run_kind(
-        &sheet,
-        AnalysisKind::GeneralizedLinearModel(GlmSpec {
-            family: GlmFamily::Linear,
-            response_column: 4,
-            predictor_columns: vec![0, 1, 2],
-            reference_levels: vec![(2, String::from("A"))],
-            compute_vif: false,
-            formula: Some(noint_formula),
-            ..Default::default()
-        }),
-    )
-    .unwrap();
+    let res_noint = run_glm(&sheet, GlmSpec { formula: Some(noint_formula), ..glm_base(GlmFamily::Linear, 4, "A") }).unwrap();
     assert_lm_params_match(&res_noint, lin.get("no_intercept"), 1e-8, "lin_noint");
 
     // 1D. WLS custom weight column + leverage/Cook's D + OOS CI/PI.
     let wls_c = lin.get("wls_custom");
-    let res_wls_c = run_kind(
+    let res_wls_c = run_glm(
         &sheet,
-        AnalysisKind::GeneralizedLinearModel(GlmSpec {
-            family: GlmFamily::Linear,
-            response_column: 4,
-            predictor_columns: vec![0, 1, 2],
-            reference_levels: vec![(2, String::from("A"))],
+        GlmSpec {
             compute_vif: true,
             formula: Some(red_formula.clone()),
             weights: GlmWeightSpec::Column(3),
             emit_influence_diagnostics: true,
-            ..Default::default()
-        }),
+            ..glm_base(GlmFamily::Linear, 4, "A")
+        },
     )
     .unwrap();
     assert_lm_params_match(&res_wls_c, wls_c, 1e-8, "wls_custom");
@@ -290,67 +355,24 @@ fn oracle_linear_glm_interactions_poly_sqrt_noint_nested_wls_diagnostics_oos() {
         assert_approx_eq(cell_num(&wc_dtab.rows[i][5]), wc_lev[i], 1e-8, 1e-8, "wls_c lev");
         assert_approx_eq(cell_num(&wc_dtab.rows[i][6]), wc_cook[i], 1e-8, 1e-8, "wls_c cook");
     }
-    let wc_oos = tab_by_id(&res_wls_c, "glm-oos-predictions");
-    let wc_fit = json_f64_vec(wls_c.get("oos_fit"));
-    let wc_clo = json_f64_vec(wls_c.get("oos_ci95_lo"));
-    let wc_chi = json_f64_vec(wls_c.get("oos_ci95_hi"));
-    let wc_plo = json_f64_vec(wls_c.get("oos_pi95_lo"));
-    let wc_phi = json_f64_vec(wls_c.get("oos_pi95_hi"));
-    for i in 0..2 {
-        assert_approx_eq(cell_num(&wc_oos.rows[i][0]), wc_fit[i], 1e-8, 1e-8, "wls_c oos fit");
-        let (clo, chi) = cell_ci_finite(&wc_oos.rows[i][2]);
-        let (plo, phi) = cell_ci_finite(&wc_oos.rows[i][3]);
-        assert_approx_eq(clo, wc_clo[i], 1e-8, 1e-8, "wls_c oos ci lo");
-        assert_approx_eq(chi, wc_chi[i], 1e-8, 1e-8, "wls_c oos ci hi");
-        assert_approx_eq(plo, wc_plo[i], 1e-8, 1e-8, "wls_c oos pi lo");
-        assert_approx_eq(phi, wc_phi[i], 1e-8, 1e-8, "wls_c oos pi hi");
-    }
+    assert_lin_oos(&res_wls_c, wls_c, "oos", 1e-8, "wls_c_oos");
 
-    // 1E. WLS 1/Y^2 analytical scheme.
-    let res_wls_y2 = run_kind(
+    // 1E-1F. WLS analytical schemes + HC1 RobustSandwich covariance on Linear GLM.
+    let res_wls_y2 = run_glm(
         &sheet,
-        AnalysisKind::GeneralizedLinearModel(GlmSpec {
-            family: GlmFamily::Linear,
-            response_column: 4,
-            predictor_columns: vec![0, 1, 2],
-            reference_levels: vec![(2, String::from("A"))],
-            compute_vif: false,
-            formula: Some(red_formula.clone()),
+        GlmSpec {
+            formula: Some(red_formula),
             weights: GlmWeightSpec::Scheme(WeightingScheme::RelativeSquare),
-            ..Default::default()
-        }),
+            ..glm_base(GlmFamily::Linear, 4, "A")
+        },
     )
     .unwrap();
     assert_lm_params_match(&res_wls_y2, lin.get("wls_inv_y2"), 1e-8, "wls_inv_y2");
-
-    // 1F. Other analytical WLS schemes + HC1 RobustSandwich covariance on Linear GLM.
     for scheme in [WeightingScheme::Relative, WeightingScheme::GeneralPowerY(1.5), WeightingScheme::InverseX, WeightingScheme::InverseX2] {
-        let r = run_kind(
-            &sheet,
-            AnalysisKind::GeneralizedLinearModel(GlmSpec {
-                family: GlmFamily::Linear,
-                response_column: 4,
-                predictor_columns: vec![0, 1, 2],
-                reference_levels: vec![(2, String::from("A"))],
-                weights: GlmWeightSpec::Scheme(scheme),
-                ..Default::default()
-            }),
-        )
-        .unwrap();
+        let r = run_glm(&sheet, GlmSpec { weights: GlmWeightSpec::Scheme(scheme), ..glm_base(GlmFamily::Linear, 4, "A") }).unwrap();
         assert_all_sheet_numbers_finite(&r, "wls_scheme");
     }
-    let res_hc = run_kind(
-        &sheet,
-        AnalysisKind::GeneralizedLinearModel(GlmSpec {
-            family: GlmFamily::Linear,
-            response_column: 4,
-            predictor_columns: vec![0, 1, 2],
-            reference_levels: vec![(2, String::from("A"))],
-            dispersion_mode: GlmDispersionMode::RobustSandwich,
-            ..Default::default()
-        }),
-    )
-    .unwrap();
+    let res_hc = run_glm(&sheet, GlmSpec { dispersion_mode: GlmDispersionMode::RobustSandwich, ..glm_base(GlmFamily::Linear, 4, "A") }).unwrap();
     assert_all_sheet_numbers_finite(&res_hc, "lin_hc1");
     assert!(tab_by_id(&res_hc, "glm-linear-params").footnotes.iter().any(|f| f.contains("HC1")));
 }
@@ -363,132 +385,61 @@ fn oracle_linear_glm_interactions_poly_sqrt_noint_nested_wls_diagnostics_oos() {
 fn oracle_logistic_glm_interactions_noint_nested_profile_ci_diagnostics_oos_cutoffs_and_text_y() {
     let root = oracle_root();
     let log = root.get("r23_5_glm_5_4").get("logistic");
-    let data = log.get("data");
-    let new_data = log.get("new_data");
-
-    let mut x1 = json_f64_vec(data.get("x1"));
-    let mut x2 = json_f64_vec(data.get("x2"));
-    let mut grp = json_str_vec(data.get("grp"));
-    let y_train = json_f64_vec(data.get("y"));
-    let n_train = y_train.len();
-    let mut y_opts: Vec<Option<f64>> = y_train.iter().copied().map(Some).collect();
-    x1.extend_from_slice(&json_f64_vec(new_data.get("x1")));
-    x2.extend_from_slice(&json_f64_vec(new_data.get("x2")));
-    grp.extend(json_str_vec(new_data.get("grp")));
-    y_opts.extend_from_slice(&[None, None]);
-
-    let sheet = make_glm_mv_sheet("log-r235", &x1, &x2, &grp, None, &y_opts, &["Ctrl", "Exp"]);
+    let (sheet, n_train) = load_glm_sheet(log, "log-r235", false, &["Ctrl", "Exp"]);
     let red_formula = ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(0), FormulaTerm::Main(1), FormulaTerm::Main(2)] };
 
     // 2A. Reduced Logistic (Wald + diagnostics + OOS + ROC/calibration tabs).
-    let res_wald = run_kind(
+    let res_wald = run_glm(
         &sheet,
-        AnalysisKind::GeneralizedLinearModel(GlmSpec {
-            family: GlmFamily::Logistic,
-            response_column: 3,
-            predictor_columns: vec![0, 1, 2],
-            reference_levels: vec![(2, String::from("Ctrl"))],
+        GlmSpec {
             compute_vif: true,
             formula: Some(red_formula.clone()),
             emit_influence_diagnostics: true,
-            ..Default::default()
-        }),
+            ..glm_base(GlmFamily::Logistic, 3, "Ctrl")
+        },
     )
     .unwrap();
     assert_all_sheet_numbers_finite(&res_wald, "logit_red_wald");
     assert_diagnostics_only(&res_wald, "logit_red_wald");
 
     let red_o = log.get("reduced");
-    let p_tab = tab_by_id(&res_wald, "glm-logistic-params");
-    let r_tab = tab_by_id(&res_wald, "glm-logistic-ratios");
-    let beta = json_f64_vec(red_o.get("beta"));
-    let se = json_f64_vec(red_o.get("se"));
-    let z = json_f64_vec(red_o.get("wald_z"));
-    let pv = json_f64_vec(red_o.get("p"));
-    let or = json_f64_vec(red_o.get("or"));
-    let se_or = json_f64_vec(red_o.get("se_or_delta"));
-    let b_lo = json_f64_vec(red_o.get("beta_wald_ci95_lo"));
-    let b_hi = json_f64_vec(red_o.get("beta_wald_ci95_hi"));
-    let or_lo = json_f64_vec(red_o.get("or_wald_ci95_lo"));
-    let or_hi = json_f64_vec(red_o.get("or_wald_ci95_hi"));
-    for j in 0..4 {
-        assert_approx_eq(cell_num(&p_tab.rows[j][0]), beta[j], 1e-7, 1e-7, "logit beta");
-        assert_approx_eq(cell_num(&p_tab.rows[j][1]), se[j], 1e-7, 1e-7, "logit se");
-        assert_approx_eq(cell_num(&p_tab.rows[j][2]), z[j], 1e-7, 1e-7, "logit z");
-        assert_approx_eq(cell_p(&p_tab.rows[j][3]), pv[j], 1e-7, 1e-6, "logit p");
-        assert_approx_eq(cell_num(&p_tab.rows[j][4]), or[j], 1e-7, 1e-7, "logit OR");
-        let (olo, ohi) = cell_ci_finite(&p_tab.rows[j][5]);
-        assert_approx_eq(olo, or_lo[j], 1e-7, 1e-7, "logit OR CI lo");
-        assert_approx_eq(ohi, or_hi[j], 1e-7, 1e-7, "logit OR CI hi");
-        let (blo, bhi) = cell_ci_finite(&r_tab.rows[j][2]);
-        assert_approx_eq(blo, b_lo[j], 1e-7, 1e-7, "logit beta CI lo");
-        assert_approx_eq(bhi, b_hi[j], 1e-7, 1e-7, "logit beta CI hi");
-        assert_approx_eq(cell_num(&r_tab.rows[j][4]), se_or[j], 1e-7, 1e-7, "logit SE(OR) delta");
-        assert_eq!(cell_text(&r_tab.rows[j][6]), "Wald");
-    }
-    assert_approx_eq(scalar(&res_wald, "Residual deviance"), f64_at(red_o, "deviance"), 1e-7, 1e-7, "logit dev");
-    assert_approx_eq(scalar(&res_wald, "Null deviance"), f64_at(red_o, "null_deviance"), 1e-7, 1e-7, "logit null dev");
-    assert_approx_eq(scalar(&res_wald, "Log-likelihood (model)"), f64_at(red_o, "log_lik"), 1e-7, 1e-7, "logit ll");
-    assert_approx_eq(scalar(&res_wald, "AIC"), f64_at(red_o, "aic"), 1e-7, 1e-7, "logit aic");
-    assert_approx_eq(scalar(&res_wald, "AICc"), f64_at(red_o, "aicc"), 1e-7, 1e-7, "logit aicc");
-    assert_approx_eq(scalar(&res_wald, "Tjur R squared"), f64_at(red_o, "tjur_r2"), 1e-7, 1e-7, "logit tjur");
-    assert_approx_eq(scalar(&res_wald, "McFadden R squared"), f64_at(red_o, "mcfadden_r2"), 1e-7, 1e-7, "logit mcfadden");
-    assert_approx_eq(scalar(&res_wald, "Cox-Snell R squared"), f64_at(red_o, "cox_snell_r2"), 1e-7, 1e-7, "logit cox-snell");
-    assert_approx_eq(scalar(&res_wald, "Nagelkerke R squared"), f64_at(red_o, "nagelkerke_r2"), 1e-7, 1e-7, "logit nagelkerke");
-
-    // ROC & calibration tabs + correlation matrix.
+    assert_glm_wald_params(&res_wald, red_o, "logistic", "or", 1e-7, true);
+    assert_json_scalars(
+        &res_wald,
+        red_o,
+        &[
+            ("Residual deviance", "deviance", 1e-7, 1e-7),
+            ("Null deviance", "null_deviance", 1e-7, 1e-7),
+            ("Log-likelihood (model)", "log_lik", 1e-7, 1e-7),
+            ("AIC", "aic", 1e-7, 1e-7),
+            ("AICc", "aicc", 1e-7, 1e-7),
+            ("Tjur R squared", "tjur_r2", 1e-7, 1e-7),
+            ("McFadden R squared", "mcfadden_r2", 1e-7, 1e-7),
+            ("Cox-Snell R squared", "cox_snell_r2", 1e-7, 1e-7),
+            ("Nagelkerke R squared", "nagelkerke_r2", 1e-7, 1e-7),
+        ],
+        "logit",
+    );
     assert!(!tab_by_id(&res_wald, "glm-logistic-roc").rows.is_empty());
     assert!(!tab_by_id(&res_wald, "glm-logistic-calibration").rows.is_empty());
     assert_eq!(tab_by_id(&res_wald, "glm-logistic-correlation").rows.len(), 4);
 
-    // Row-level diagnostics (48 rows + DFBETAs).
     let diag = log.get("diagnostics_reduced");
+    assert_glm_diag_and_oos(&res_wald, "logistic", diag, log.get("oos_reduced"), "prob", n_train, (1e-6, 1e-7));
     let d_tab = tab_by_id(&res_wald, "glm-logistic-diagnostics");
-    assert_eq!(d_tab.rows.len(), n_train);
-    let exp_lev = json_f64_vec(diag.get("leverage"));
-    let exp_pr = json_f64_vec(diag.get("pearson_residuals"));
-    let exp_dr = json_f64_vec(diag.get("deviance_residuals"));
-    let exp_cd = json_f64_vec(diag.get("cooks_d"));
-    for i in 0..n_train {
-        assert_approx_eq(cell_num(&d_tab.rows[i][2]), exp_pr[i], 1e-6, 1e-6, &format!("logit pearson[{i}]"));
-        assert_approx_eq(cell_num(&d_tab.rows[i][3]), exp_dr[i], 1e-6, 1e-6, &format!("logit dev_r[{i}]"));
-        assert_approx_eq(cell_num(&d_tab.rows[i][6]), exp_lev[i], 1e-7, 1e-7, &format!("logit lev[{i}]"));
-        assert_approx_eq(cell_num(&d_tab.rows[i][7]), exp_cd[i], 1e-6, 1e-6, &format!("logit cook[{i}]"));
-    }
-    let dfb0 = json_f64_vec(diag.get("dfbetas_row0"));
-    let dfb_last = json_f64_vec(diag.get("dfbetas_last"));
-    for j in 0..4 {
-        assert_approx_eq(cell_num(&d_tab.rows[0][8 + j]), dfb0[j], 1e-4, 1e-3, "logit dfb0");
-        assert_approx_eq(cell_num(&d_tab.rows[n_train - 1][8 + j]), dfb_last[j], 1e-4, 1e-3, "logit dfb_last");
-    }
-
-    // OOS probabilities & CIs.
-    let oos = log.get("oos_reduced");
-    let oos_tab = tab_by_id(&res_wald, "glm-oos-predictions");
-    assert_eq!(oos_tab.rows.len(), 2);
-    let op = json_f64_vec(oos.get("prob"));
-    let olo = json_f64_vec(oos.get("ci95_lo"));
-    let ohi = json_f64_vec(oos.get("ci95_hi"));
-    for i in 0..2 {
-        assert_approx_eq(cell_num(&oos_tab.rows[i][2]), op[i], 1e-7, 1e-7, "logit oos prob");
-        let (lo, hi) = cell_ci_finite(&oos_tab.rows[i][3]);
-        assert_approx_eq(lo, olo[i], 1e-7, 1e-7, "logit oos ci lo");
-        assert_approx_eq(hi, ohi[i], 1e-7, 1e-7, "logit oos ci hi");
+    for (row_idx, key) in [(0, "dfbetas_row0"), (n_train - 1, "dfbetas_last")] {
+        for (j, exp) in json_f64_vec(diag.get(key)).into_iter().enumerate() {
+            assert_approx_eq(cell_num(&d_tab.rows[row_idx][8 + j]), exp, 1e-4, 1e-3, &format!("logit {key}[{j}]"));
+        }
     }
 
     // 2B. Profile-likelihood CIs (Venzon-Moolgavkar) matching MASS::confint.glm.
-    let res_prof = run_kind(
+    // `MASS::confint.glm` interpolates a coarse `del = zmax/5` profile grid with a cubic
+    // spline (~1.6e-4 spline error on the intercept; exact `uniroot` matches our Brent root
+    // to 11 digits, `|2(ll_max - ll_p) - chi2_1| < 1e-11`).
+    let res_prof = run_glm(
         &sheet,
-        AnalysisKind::GeneralizedLinearModel(GlmSpec {
-            family: GlmFamily::Logistic,
-            response_column: 3,
-            predictor_columns: vec![0, 1, 2],
-            reference_levels: vec![(2, String::from("Ctrl"))],
-            compute_vif: false,
-            formula: Some(red_formula.clone()),
-            ci_method: RegressionCiMethod::ProfileLikelihood,
-            ..Default::default()
-        }),
+        GlmSpec { formula: Some(red_formula.clone()), ci_method: RegressionCiMethod::ProfileLikelihood, ..glm_base(GlmFamily::Logistic, 3, "Ctrl") },
     )
     .unwrap();
     let rp_tab = tab_by_id(&res_prof, "glm-logistic-ratios");
@@ -500,9 +451,6 @@ fn oracle_logistic_glm_interactions_noint_nested_profile_ci_diagnostics_oos_cuto
     for j in 0..4 {
         let (blo, bhi) = cell_ci_finite(&rp_tab.rows[j][2]);
         let (olo, ohi) = cell_ci_finite(&pp_tab.rows[j][5]);
-        // `MASS::confint.glm` interpolates a coarse `del = zmax/5` profile grid with a cubic
-        // spline (~1.6e-4 spline error on the intercept; exact `uniroot` matches our Brent root
-        // to 11 digits, `|2(ll_max - ll_p) - chi2_1| < 1e-11`).
         assert_approx_eq(blo, pb_lo[j], 5e-4, 5e-4, "logit profile beta lo");
         assert_approx_eq(bhi, pb_hi[j], 5e-4, 5e-4, "logit profile beta hi");
         assert_approx_eq(olo, po_lo[j], 5e-4, 5e-4, "logit profile OR lo");
@@ -522,153 +470,94 @@ fn oracle_logistic_glm_interactions_noint_nested_profile_ci_diagnostics_oos_cuto
             FormulaTerm::Interaction2(0, 1),
         ],
     };
-    let res_full = run_kind(
-        &sheet,
-        AnalysisKind::GeneralizedLinearModel(GlmSpec {
-            family: GlmFamily::Logistic,
-            response_column: 3,
-            predictor_columns: vec![0, 1, 2],
-            reference_levels: vec![(2, String::from("Ctrl"))],
-            compute_vif: false,
-            formula: Some(full_formula),
-            nested_comparison: Some(red_formula.clone()),
-            ..Default::default()
-        }),
-    )
-    .unwrap();
+    let res_full =
+        run_glm(&sheet, GlmSpec { formula: Some(full_formula), nested_comparison: Some(red_formula), ..glm_base(GlmFamily::Logistic, 3, "Ctrl") })
+            .unwrap();
     let full_o = log.get("full_interaction_poly_sqrt");
     let fp_tab = tab_by_id(&res_full, "glm-logistic-params");
-    let f_beta = json_f64_vec(full_o.get("beta"));
-    let f_se = json_f64_vec(full_o.get("se"));
-    for j in 0..f_beta.len() {
-        assert_approx_eq(cell_num(&fp_tab.rows[j][0]), f_beta[j], 1e-5, 1e-5, &format!("logit full beta[{j}]"));
-        assert_approx_eq(cell_num(&fp_tab.rows[j][1]), f_se[j], 1e-5, 1e-5, &format!("logit full se[{j}]"));
+    for (j, (b, s)) in json_f64_vec(full_o.get("beta")).into_iter().zip(json_f64_vec(full_o.get("se"))).enumerate() {
+        assert_approx_eq(cell_num(&fp_tab.rows[j][0]), b, 1e-5, 1e-5, &format!("logit full beta[{j}]"));
+        assert_approx_eq(cell_num(&fp_tab.rows[j][1]), s, 1e-5, 1e-5, &format!("logit full se[{j}]"));
     }
-    let nest = log.get("nested_lrt");
-    assert_approx_eq(scalar(&res_full, "Nested LRT chi2"), f64_at(nest, "chi2"), 1e-6, 1e-6, "logit nest chi2");
-    assert_approx_eq(scalar(&res_full, "Nested LRT df"), f64_at(nest, "df"), 1e-12, 1e-12, "logit nest df");
-    assert_approx_eq(scalar(&res_full, "Nested LRT P"), f64_at(nest, "p_value"), 1e-6, 1e-6, "logit nest P");
-    assert_approx_eq(scalar(&res_full, "Delta AICc (full - reduced)"), f64_at(nest, "delta_aicc_full_minus_red"), 1e-6, 1e-6, "logit delta AICc");
+    assert_json_scalars(
+        &res_full,
+        log.get("nested_lrt"),
+        &[
+            ("Nested LRT chi2", "chi2", 1e-6, 1e-6),
+            ("Nested LRT df", "df", 1e-12, 1e-12),
+            ("Nested LRT P", "p_value", 1e-6, 1e-6),
+            ("Delta AICc (full - reduced)", "delta_aicc_full_minus_red", 1e-6, 1e-6),
+        ],
+        "logit_nest",
+    );
 
     // 2D. No-intercept logistic GLM.
     let noint_formula = ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(0), FormulaTerm::Main(1), FormulaTerm::Main(2)] };
-    let res_noint = run_kind(
-        &sheet,
-        AnalysisKind::GeneralizedLinearModel(GlmSpec {
-            family: GlmFamily::Logistic,
-            response_column: 3,
-            predictor_columns: vec![0, 1, 2],
-            reference_levels: vec![(2, String::from("Ctrl"))],
-            compute_vif: false,
-            formula: Some(noint_formula),
-            ..Default::default()
-        }),
-    )
-    .unwrap();
+    let res_noint = run_glm(&sheet, GlmSpec { formula: Some(noint_formula), ..glm_base(GlmFamily::Logistic, 3, "Ctrl") }).unwrap();
     let ni_o = log.get("no_intercept");
     let ni_tab = tab_by_id(&res_noint, "glm-logistic-params");
-    let ni_beta = json_f64_vec(ni_o.get("beta"));
-    for j in 0..4 {
-        assert_approx_eq(cell_num(&ni_tab.rows[j][0]), ni_beta[j], 1e-7, 1e-7, "logit noint beta");
+    for (j, b) in json_f64_vec(ni_o.get("beta")).into_iter().enumerate() {
+        assert_approx_eq(cell_num(&ni_tab.rows[j][0]), b, 1e-7, 1e-7, "logit noint beta");
     }
-    assert_approx_eq(scalar(&res_noint, "Null deviance"), f64_at(ni_o, "null_deviance"), 1e-7, 1e-7, "logit noint null dev");
-    assert_approx_eq(scalar(&res_noint, "McFadden R squared"), f64_at(ni_o, "mcfadden_r2"), 1e-7, 1e-7, "logit noint mcfadden");
-    assert_approx_eq(scalar(&res_noint, "Nagelkerke R squared"), f64_at(ni_o, "nagelkerke_r2"), 1e-7, 1e-7, "logit noint nagelkerke");
+    assert_json_scalars(
+        &res_noint,
+        ni_o,
+        &[
+            ("Null deviance", "null_deviance", 1e-7, 1e-7),
+            ("McFadden R squared", "mcfadden_r2", 1e-7, 1e-7),
+            ("Nagelkerke R squared", "nagelkerke_r2", 1e-7, 1e-7),
+        ],
+        "logit_noint",
+    );
 
     // 2E. Configurable classification cutoffs 0.3, 0.5, 0.7.
     let cls_o = log.get("classification_reduced");
     for (cut, key) in [(0.3, "cut_0_3"), (0.5, "cut_0_5"), (0.7, "cut_0_7")] {
-        let rc = run_kind(
-            &sheet,
-            AnalysisKind::GeneralizedLinearModel(GlmSpec {
-                family: GlmFamily::Logistic,
-                response_column: 3,
-                predictor_columns: vec![0, 1, 2],
-                reference_levels: vec![(2, String::from("Ctrl"))],
-                compute_vif: false,
-                classification_cutoff: Some(cut),
-                ..Default::default()
-            }),
-        )
-        .unwrap();
+        let rc = run_glm(&sheet, GlmSpec { classification_cutoff: Some(cut), ..glm_base(GlmFamily::Logistic, 3, "Ctrl") }).unwrap();
         let co = cls_o.get(key);
         let ctab = tab_by_id(&rc, "glm-logistic-classification");
         assert_approx_eq(cell_num(&ctab.rows[0][0]), cut, 1e-12, 1e-12, "cutoff");
-        assert_approx_eq(cell_num(&ctab.rows[0][1]), f64_at(co, "tp"), 1e-12, 1e-12, "tp");
-        assert_approx_eq(cell_num(&ctab.rows[0][2]), f64_at(co, "fp"), 1e-12, 1e-12, "fp");
-        assert_approx_eq(cell_num(&ctab.rows[0][3]), f64_at(co, "fn"), 1e-12, 1e-12, "fn");
-        assert_approx_eq(cell_num(&ctab.rows[0][4]), f64_at(co, "tn"), 1e-12, 1e-12, "tn");
-        assert_approx_eq(cell_num(&ctab.rows[0][5]), f64_at(co, "sensitivity"), 1e-10, 1e-10, "sens");
-        assert_approx_eq(cell_num(&ctab.rows[0][6]), f64_at(co, "specificity"), 1e-10, 1e-10, "spec");
-        assert_approx_eq(cell_num(&ctab.rows[0][7]), f64_at(co, "ppv"), 1e-10, 1e-10, "ppv");
-        assert_approx_eq(cell_num(&ctab.rows[0][8]), f64_at(co, "npv"), 1e-10, 1e-10, "npv");
-        assert_approx_eq(cell_num(&ctab.rows[0][9]), f64_at(co, "accuracy"), 1e-10, 1e-10, "acc");
+        for (col, k, tol) in [
+            (1, "tp", 1e-12),
+            (2, "fp", 1e-12),
+            (3, "fn", 1e-12),
+            (4, "tn", 1e-12),
+            (5, "sensitivity", 1e-10),
+            (6, "specificity", 1e-10),
+            (7, "ppv", 1e-10),
+            (8, "npv", 1e-10),
+            (9, "accuracy", 1e-10),
+        ] {
+            assert_approx_eq(cell_num(&ctab.rows[0][col]), f64_at(co, k), tol, tol, k);
+        }
     }
 
     // 2F. Text 2-level outcome encoding matches numeric {0, 1} fit identically + RobustSandwich + invalid cutoff guard.
-    let mut mv_txt = MultipleVariablesTable::new(4, x1.len()).unwrap();
-    mv_txt.variables[0].title = String::from("x1");
-    mv_txt.variables[1].title = String::from("x2");
-    mv_txt.variables[2].title = String::from("grp");
-    mv_txt.variables[2].lock_role(VariableRole::Categorical);
-    mv_txt.variables[2].level_order = explicit_levels(&["Ctrl", "Exp"]);
-    mv_txt.variables[3].title = String::from("outcome_txt");
-    mv_txt.variables[3].lock_role(VariableRole::Categorical);
-    mv_txt.variables[3].level_order = explicit_levels(&["No", "Yes"]);
-    for r in 0..x1.len() {
-        mv_txt.variables[0].cells[r] = Cell::number(x1[r]);
-        mv_txt.variables[1].cells[r] = Cell::number(x2[r]);
-        mv_txt.variables[2].cells[r] = Cell::text(grp[r].as_str());
-        mv_txt.variables[3].cells[r] = match y_opts[r] {
-            Some(1.0) => Cell::text("Yes"),
-            Some(_) => Cell::text("No"),
-            None => Cell::empty(),
-        };
+    let mut sh_txt = sheet.clone();
+    if let TableArchetype::MultipleVariables(ref mut mv_txt) = sh_txt.archetype {
+        mv_txt.variables[3].title = String::from("outcome_txt");
+        mv_txt.variables[3].lock_role(VariableRole::Categorical);
+        mv_txt.variables[3].level_order = explicit_levels(&["No", "Yes"]);
+        for c in &mut mv_txt.variables[3].cells {
+            *c = match c.value {
+                curvebook_doc::CellValue::Number(v) if (v - 1.0).abs() < 1e-12 => Cell::text("Yes"),
+                curvebook_doc::CellValue::Number(_) => Cell::text("No"),
+                _ => Cell::empty(),
+            };
+        }
     }
-    let sh_txt = DataSheet::new(SheetId::new("log-txt"), "log-txt", TableArchetype::MultipleVariables(mv_txt)).unwrap();
-    let res_txt = run_kind(
-        &sh_txt,
-        AnalysisKind::GeneralizedLinearModel(GlmSpec {
-            family: GlmFamily::Logistic,
-            response_column: 3,
-            predictor_columns: vec![0, 1, 2],
-            reference_levels: vec![(2, String::from("Ctrl"))],
-            compute_vif: false,
-            ..Default::default()
-        }),
-    )
-    .unwrap();
+    let res_txt = run_glm(&sh_txt, glm_base(GlmFamily::Logistic, 3, "Ctrl")).unwrap();
     let txt_tab = tab_by_id(&res_txt, "glm-logistic-params");
-    for j in 0..4 {
-        assert_approx_eq(cell_num(&txt_tab.rows[j][0]), beta[j], 1e-7, 1e-7, "text-Y beta");
+    for (j, b) in json_f64_vec(red_o.get("beta")).into_iter().enumerate() {
+        assert_approx_eq(cell_num(&txt_tab.rows[j][0]), b, 1e-7, 1e-7, "text-Y beta");
     }
     assert!(txt_tab.footnotes.iter().any(|f| f.contains("'Yes' = 1") && f.contains("'No' = 0")));
     assert_eq!(tab_by_id(&res_txt, "glm-oos-predictions").rows.len(), 2);
 
-    let res_sw = run_kind(
-        &sheet,
-        AnalysisKind::GeneralizedLinearModel(GlmSpec {
-            family: GlmFamily::Logistic,
-            response_column: 3,
-            predictor_columns: vec![0, 1, 2],
-            reference_levels: vec![(2, String::from("Ctrl"))],
-            dispersion_mode: GlmDispersionMode::RobustSandwich,
-            ..Default::default()
-        }),
-    )
-    .unwrap();
+    let res_sw = run_glm(&sheet, GlmSpec { dispersion_mode: GlmDispersionMode::RobustSandwich, ..glm_base(GlmFamily::Logistic, 3, "Ctrl") }).unwrap();
     assert_all_sheet_numbers_finite(&res_sw, "logit_hc1");
     assert!(matches!(
-        run_kind(
-            &sheet,
-            AnalysisKind::GeneralizedLinearModel(GlmSpec {
-                family: GlmFamily::Logistic,
-                response_column: 3,
-                predictor_columns: vec![0, 1, 2],
-                classification_cutoff: Some(1.0),
-                ..Default::default()
-            }),
-        ),
+        run_glm(&sheet, GlmSpec { classification_cutoff: Some(1.0), ..glm_base(GlmFamily::Logistic, 3, "Ctrl") }),
         Err(StatsError::InvalidParameter { name: "classification_cutoff", .. })
     ));
 }
@@ -681,114 +570,48 @@ fn oracle_logistic_glm_interactions_noint_nested_profile_ci_diagnostics_oos_cuto
 fn oracle_poisson_and_quasi_glm_interactions_nested_profile_ci_diagnostics_oos_and_sandwich() {
     let root = oracle_root();
     let pois = root.get("r23_5_glm_5_4").get("poisson_and_quasi");
-    let data = pois.get("data");
-    let new_data = pois.get("new_data");
-
-    let mut x1 = json_f64_vec(data.get("x1"));
-    let mut x2 = json_f64_vec(data.get("x2"));
-    let mut grp = json_str_vec(data.get("grp"));
-    let y_train = json_f64_vec(data.get("y"));
-    let n_train = y_train.len();
-    let mut y_opts: Vec<Option<f64>> = y_train.iter().copied().map(Some).collect();
-    x1.extend_from_slice(&json_f64_vec(new_data.get("x1")));
-    x2.extend_from_slice(&json_f64_vec(new_data.get("x2")));
-    grp.extend(json_str_vec(new_data.get("grp")));
-    y_opts.extend_from_slice(&[None, None]);
-
-    let sheet = make_glm_mv_sheet("pois-r235", &x1, &x2, &grp, None, &y_opts, &["Ctrl", "Treat"]);
+    let (sheet, n_train) = load_glm_sheet(pois, "pois-r235", false, &["Ctrl", "Treat"]);
     let red_formula = ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(0), FormulaTerm::Main(1), FormulaTerm::Main(2)] };
+    let full_formula = ModelFormulaSpec {
+        include_intercept: true,
+        terms: vec![FormulaTerm::Main(0), FormulaTerm::Main(1), FormulaTerm::Main(2), FormulaTerm::Sqrt(0), FormulaTerm::Interaction2(0, 2)],
+    };
 
     // 3A. Reduced Poisson (Wald + diagnostics + OOS).
-    let res_red = run_kind(
+    let res_red = run_glm(
         &sheet,
-        AnalysisKind::GeneralizedLinearModel(GlmSpec {
-            family: GlmFamily::Poisson,
-            response_column: 3,
-            predictor_columns: vec![0, 1, 2],
-            reference_levels: vec![(2, String::from("Ctrl"))],
+        GlmSpec {
             compute_vif: true,
             formula: Some(red_formula.clone()),
             emit_influence_diagnostics: true,
-            ..Default::default()
-        }),
+            ..glm_base(GlmFamily::Poisson, 3, "Ctrl")
+        },
     )
     .unwrap();
     assert_all_sheet_numbers_finite(&res_red, "pois_red");
     assert_diagnostics_only(&res_red, "pois_red");
 
     let red_o = pois.get("reduced");
-    let p_tab = tab_by_id(&res_red, "glm-poisson-params");
-    let r_tab = tab_by_id(&res_red, "glm-poisson-ratios");
-    let beta = json_f64_vec(red_o.get("beta"));
-    let se = json_f64_vec(red_o.get("se"));
-    let z = json_f64_vec(red_o.get("wald_z"));
-    let pv = json_f64_vec(red_o.get("p"));
-    let irr = json_f64_vec(red_o.get("irr"));
-    let se_irr = json_f64_vec(red_o.get("se_irr_delta"));
-    let b_lo = json_f64_vec(red_o.get("beta_wald_ci95_lo"));
-    let b_hi = json_f64_vec(red_o.get("beta_wald_ci95_hi"));
-    let irr_lo = json_f64_vec(red_o.get("irr_wald_ci95_lo"));
-    let irr_hi = json_f64_vec(red_o.get("irr_wald_ci95_hi"));
-    for j in 0..4 {
-        assert_approx_eq(cell_num(&p_tab.rows[j][0]), beta[j], 1e-8, 1e-8, "pois beta");
-        assert_approx_eq(cell_num(&p_tab.rows[j][1]), se[j], 1e-8, 1e-8, "pois se");
-        assert_approx_eq(cell_num(&p_tab.rows[j][2]), z[j], 1e-8, 1e-8, "pois z");
-        assert_approx_eq(cell_p(&p_tab.rows[j][3]), pv[j], 1e-8, 1e-6, "pois p");
-        assert_approx_eq(cell_num(&p_tab.rows[j][4]), irr[j], 1e-8, 1e-8, "pois irr");
-        let (ilo, ihi) = cell_ci_finite(&p_tab.rows[j][5]);
-        assert_approx_eq(ilo, irr_lo[j], 1e-8, 1e-8, "pois irr ci lo");
-        assert_approx_eq(ihi, irr_hi[j], 1e-8, 1e-8, "pois irr ci hi");
-        let (blo, bhi) = cell_ci_finite(&r_tab.rows[j][2]);
-        assert_approx_eq(blo, b_lo[j], 1e-8, 1e-8, "pois beta ci lo");
-        assert_approx_eq(bhi, b_hi[j], 1e-8, 1e-8, "pois beta ci hi");
-        assert_approx_eq(cell_num(&r_tab.rows[j][4]), se_irr[j], 1e-8, 1e-8, "pois SE(IRR)");
-    }
-    assert_approx_eq(scalar(&res_red, "Residual deviance"), f64_at(red_o, "deviance"), 1e-8, 1e-8, "pois dev");
-    assert_approx_eq(scalar(&res_red, "Null deviance"), f64_at(red_o, "null_deviance"), 1e-8, 1e-8, "pois null dev");
-    assert_approx_eq(scalar(&res_red, "Pearson chi-square"), f64_at(red_o, "pearson_chi2"), 1e-8, 1e-8, "pois pearson chi2");
-    assert_approx_eq(scalar(&res_red, "Pearson dispersion"), f64_at(red_o, "pearson_dispersion"), 1e-8, 1e-8, "pois disp");
-    assert_approx_eq(scalar(&res_red, "AIC"), f64_at(red_o, "aic"), 1e-8, 1e-8, "pois aic");
-    assert_approx_eq(scalar(&res_red, "AICc"), f64_at(red_o, "aicc"), 1e-8, 1e-8, "pois aicc");
-
-    let diag = pois.get("diagnostics_reduced");
-    let d_tab = tab_by_id(&res_red, "glm-poisson-diagnostics");
-    assert_eq!(d_tab.rows.len(), n_train);
-    let exp_lev = json_f64_vec(diag.get("leverage"));
-    let exp_pr = json_f64_vec(diag.get("pearson_residuals"));
-    let exp_dr = json_f64_vec(diag.get("deviance_residuals"));
-    let exp_cd = json_f64_vec(diag.get("cooks_d"));
-    for i in 0..n_train {
-        assert_approx_eq(cell_num(&d_tab.rows[i][2]), exp_pr[i], 1e-7, 1e-7, "pois pearson");
-        assert_approx_eq(cell_num(&d_tab.rows[i][3]), exp_dr[i], 1e-7, 1e-7, "pois dev_r");
-        assert_approx_eq(cell_num(&d_tab.rows[i][6]), exp_lev[i], 1e-7, 1e-7, "pois lev");
-        assert_approx_eq(cell_num(&d_tab.rows[i][7]), exp_cd[i], 1e-7, 1e-7, "pois cook");
-    }
-
-    let oos = pois.get("oos_reduced");
-    let oos_tab = tab_by_id(&res_red, "glm-oos-predictions");
-    let orate = json_f64_vec(oos.get("rate"));
-    let olo = json_f64_vec(oos.get("ci95_lo"));
-    let ohi = json_f64_vec(oos.get("ci95_hi"));
-    for i in 0..2 {
-        assert_approx_eq(cell_num(&oos_tab.rows[i][2]), orate[i], 1e-8, 1e-8, "pois oos rate");
-        let (lo, hi) = cell_ci_finite(&oos_tab.rows[i][3]);
-        assert_approx_eq(lo, olo[i], 1e-8, 1e-8, "pois oos lo");
-        assert_approx_eq(hi, ohi[i], 1e-8, 1e-8, "pois oos hi");
-    }
+    assert_glm_wald_params(&res_red, red_o, "poisson", "irr", 1e-8, false);
+    assert_json_scalars(
+        &res_red,
+        red_o,
+        &[
+            ("Residual deviance", "deviance", 1e-8, 1e-8),
+            ("Null deviance", "null_deviance", 1e-8, 1e-8),
+            ("Pearson chi-square", "pearson_chi2", 1e-8, 1e-8),
+            ("Pearson dispersion", "pearson_dispersion", 1e-8, 1e-8),
+            ("AIC", "aic", 1e-8, 1e-8),
+            ("AICc", "aicc", 1e-8, 1e-8),
+        ],
+        "pois",
+    );
+    assert_glm_diag_and_oos(&res_red, "poisson", pois.get("diagnostics_reduced"), pois.get("oos_reduced"), "rate", n_train, (1e-7, 1e-8));
 
     // 3B. Profile-likelihood CIs on reduced and full + nested deviance LRT.
-    let res_red_prof = run_kind(
+    let res_red_prof = run_glm(
         &sheet,
-        AnalysisKind::GeneralizedLinearModel(GlmSpec {
-            family: GlmFamily::Poisson,
-            response_column: 3,
-            predictor_columns: vec![0, 1, 2],
-            reference_levels: vec![(2, String::from("Ctrl"))],
-            compute_vif: false,
-            formula: Some(red_formula.clone()),
-            ci_method: RegressionCiMethod::ProfileLikelihood,
-            ..Default::default()
-        }),
+        GlmSpec { formula: Some(red_formula.clone()), ci_method: RegressionCiMethod::ProfileLikelihood, ..glm_base(GlmFamily::Poisson, 3, "Ctrl") },
     )
     .unwrap();
     let pr_tab = tab_by_id(&res_red_prof, "glm-poisson-ratios");
@@ -805,23 +628,14 @@ fn oracle_poisson_and_quasi_glm_interactions_nested_profile_ci_diagnostics_oos_a
         assert_approx_eq(ihi, pi_hi[j], 1e-4, 1e-4, "pois red prof irr hi");
     }
 
-    let full_formula = ModelFormulaSpec {
-        include_intercept: true,
-        terms: vec![FormulaTerm::Main(0), FormulaTerm::Main(1), FormulaTerm::Main(2), FormulaTerm::Sqrt(0), FormulaTerm::Interaction2(0, 2)],
-    };
-    let res_full = run_kind(
+    let res_full = run_glm(
         &sheet,
-        AnalysisKind::GeneralizedLinearModel(GlmSpec {
-            family: GlmFamily::Poisson,
-            response_column: 3,
-            predictor_columns: vec![0, 1, 2],
-            reference_levels: vec![(2, String::from("Ctrl"))],
-            compute_vif: false,
-            formula: Some(full_formula),
+        GlmSpec {
+            formula: Some(full_formula.clone()),
             nested_comparison: Some(red_formula.clone()),
             ci_method: RegressionCiMethod::ProfileLikelihood,
-            ..Default::default()
-        }),
+            ..glm_base(GlmFamily::Poisson, 3, "Ctrl")
+        },
     )
     .unwrap();
     let full_o = pois.get("full_interaction_sqrt");
@@ -838,26 +652,22 @@ fn oracle_poisson_and_quasi_glm_interactions_nested_profile_ci_diagnostics_oos_a
         assert_approx_eq(blo, fp_lo[j], 1e-4, 1e-4, "pois full prof beta lo");
         assert_approx_eq(bhi, fp_hi[j], 1e-4, 1e-4, "pois full prof beta hi");
     }
-    let nest = pois.get("nested_lrt");
-    assert_approx_eq(scalar(&res_full, "Nested LRT chi2"), f64_at(nest, "chi2"), 1e-7, 1e-7, "pois nest chi2");
-    assert_approx_eq(scalar(&res_full, "Nested LRT df"), f64_at(nest, "df"), 1e-12, 1e-12, "pois nest df");
-    assert_approx_eq(scalar(&res_full, "Nested LRT P"), f64_at(nest, "p_value"), 1e-7, 1e-6, "pois nest P");
-    assert_approx_eq(scalar(&res_full, "Delta AICc (full - reduced)"), f64_at(nest, "delta_aicc_full_minus_red"), 1e-7, 1e-7, "pois delta AICc");
+    assert_json_scalars(
+        &res_full,
+        pois.get("nested_lrt"),
+        &[
+            ("Nested LRT chi2", "chi2", 1e-7, 1e-7),
+            ("Nested LRT df", "df", 1e-12, 1e-12),
+            ("Nested LRT P", "p_value", 1e-7, 1e-6),
+            ("Delta AICc (full - reduced)", "delta_aicc_full_minus_red", 1e-7, 1e-7),
+        ],
+        "pois_nest",
+    );
 
-    // 3C. Quasi-Poisson dispersion scaling + Student-t inference + omnibus quasi-F, QAIC/QAICc,
-    //     dispersion-scaled standardized residuals, Student-t OOS CIs, and nested quasi-F (OS-4 / SM-2 / B-4).
-    let res_qp = run_kind(
+    // 3C. Quasi-Poisson dispersion scaling + Student-t inference + omnibus quasi-F, QAIC/QAICc (Burnham & Anderson 2002).
+    let res_qp = run_glm(
         &sheet,
-        AnalysisKind::GeneralizedLinearModel(GlmSpec {
-            family: GlmFamily::Poisson,
-            response_column: 3,
-            predictor_columns: vec![0, 1, 2],
-            reference_levels: vec![(2, String::from("Ctrl"))],
-            compute_vif: false,
-            dispersion_mode: GlmDispersionMode::QuasiPoisson,
-            emit_influence_diagnostics: true,
-            ..Default::default()
-        }),
+        GlmSpec { dispersion_mode: GlmDispersionMode::QuasiPoisson, emit_influence_diagnostics: true, ..glm_base(GlmFamily::Poisson, 3, "Ctrl") },
     )
     .unwrap();
     let qp_o = pois.get("quasi_poisson_reduced");
@@ -872,78 +682,64 @@ fn oracle_poisson_and_quasi_glm_interactions_nested_profile_ci_diagnostics_oos_a
         assert_approx_eq(cell_num(&qp_tab.rows[j][2]), qp_t[j], 1e-7, 1e-7, "qp t");
         assert_approx_eq(cell_p(&qp_tab.rows[j][3]), qp_p[j], 1e-7, 1e-6, "qp p");
     }
-    // Exact R 4.5.2 `anova(mq_null, mq_red, test = "F")` & Burnham & Anderson (2002) QAIC/QAICc.
-    assert_approx_eq(scalar(&res_qp, "Quasi-F"), 46.663_339_906_890, 1e-7, 1e-7, "qp omnibus F");
-    assert_approx_eq(scalar(&res_qp, "LR P value"), 1.321_573_889_94e-10, 1e-12, 1e-7, "qp omnibus F P");
-    assert_approx_eq(scalar(&res_qp, "QAIC"), 82.113_510_675_501, 1e-7, 1e-7, "qp QAIC");
-    assert_approx_eq(scalar(&res_qp, "QAICc"), 84.613_510_675_501, 1e-7, 1e-7, "qp QAICc");
+    for (k, exp, atol, rtol) in [
+        ("Quasi-F", 46.663_339_906_890, 1e-7, 1e-7),
+        ("LR P value", 1.321_573_889_94e-10, 1e-12, 1e-7),
+        ("QAIC", 82.113_510_675_501, 1e-7, 1e-7),
+        ("QAICc", 84.613_510_675_501, 1e-7, 1e-7),
+    ] {
+        assert_approx_eq(scalar(&res_qp, k), exp, atol, rtol, k);
+    }
 
-    // B-4: R 4.5.2 `rstandard(mq_red, type = "pearson" | "deviance")` & `cooks.distance(mq_red)`.
+    // B-4: R 4.5.2 `rstandard` & `cooks.distance`, OS-4: Student-t OOS CIs, SM-2: nested quasi-F.
     let qp_diag = tab_by_id(&res_qp, "glm-poisson-diagnostics");
-    let exp_qp_std_p = [-0.589_087_670_658, 0.343_626_290_202, -0.882_795_071_930];
-    let exp_qp_std_d = [-0.833_095_773_271, 0.328_339_997_080, -1.248_460_763_519];
-    let exp_qp_cook = [0.002_911_860_455, 0.002_005_668_413, 0.008_452_707_777];
-    for i in 0..3 {
-        assert_approx_eq(cell_num(&qp_diag.rows[i][4]), exp_qp_std_p[i], 1e-7, 1e-7, "qp rstandard pearson");
-        assert_approx_eq(cell_num(&qp_diag.rows[i][5]), exp_qp_std_d[i], 1e-7, 1e-7, "qp rstandard deviance");
-        assert_approx_eq(cell_num(&qp_diag.rows[i][7]), exp_qp_cook[i], 1e-7, 1e-7, "qp cooks D");
+    for (i, &(sp, sd, ck)) in [
+        (-0.589_087_670_658, -0.833_095_773_271, 0.002_911_860_455),
+        (0.343_626_290_202, 0.328_339_997_080, 0.002_005_668_413),
+        (-0.882_795_071_930, -1.248_460_763_519, 0.008_452_707_777),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_approx_eq(cell_num(&qp_diag.rows[i][4]), sp, 1e-7, 1e-7, "qp rstandard pearson");
+        assert_approx_eq(cell_num(&qp_diag.rows[i][5]), sd, 1e-7, 1e-7, "qp rstandard deviance");
+        assert_approx_eq(cell_num(&qp_diag.rows[i][7]), ck, 1e-7, 1e-7, "qp cooks D");
     }
-
-    // OS-4: R 4.5.2 Quasi-Poisson Student-t (df = 26) OOS predictions & CIs.
     let qp_oos = tab_by_id(&res_qp, "glm-oos-predictions");
-    let exp_qp_rate = [3.456_359_953_114, 15.070_236_425_806];
-    let exp_qp_lo = [2.330_007_655_849, 10.851_436_398_545];
-    let exp_qp_hi = [5.127_203_807_894, 20.929_213_201_686];
-    for i in 0..2 {
-        assert_approx_eq(cell_num(&qp_oos.rows[i][2]), exp_qp_rate[i], 1e-7, 1e-7, "qp oos rate");
+    for (i, &(rate, elo, ehi)) in
+        [(3.456_359_953_114, 2.330_007_655_849, 5.127_203_807_894), (15.070_236_425_806, 10.851_436_398_545, 20.929_213_201_686)].iter().enumerate()
+    {
+        assert_approx_eq(cell_num(&qp_oos.rows[i][2]), rate, 1e-7, 1e-7, "qp oos rate");
         let (lo, hi) = cell_ci_finite(&qp_oos.rows[i][3]);
-        assert_approx_eq(lo, exp_qp_lo[i], 1e-7, 1e-7, "qp oos ci lo");
-        assert_approx_eq(hi, exp_qp_hi[i], 1e-7, 1e-7, "qp oos ci hi");
+        assert_approx_eq(lo, elo, 1e-7, 1e-7, "qp oos ci lo");
+        assert_approx_eq(hi, ehi, 1e-7, 1e-7, "qp oos ci hi");
     }
 
-    // SM-2 / OS-4: Quasi-Poisson nested comparison vs R 4.5.2 `anova(mq_red, mq_full, test = "F")`.
-    let qp_full_formula = ModelFormulaSpec {
-        include_intercept: true,
-        terms: vec![FormulaTerm::Main(0), FormulaTerm::Main(1), FormulaTerm::Main(2), FormulaTerm::Sqrt(0), FormulaTerm::Interaction2(0, 2)],
-    };
-    let res_qp_full = run_kind(
+    let res_qp_full = run_glm(
         &sheet,
-        AnalysisKind::GeneralizedLinearModel(GlmSpec {
-            family: GlmFamily::Poisson,
-            response_column: 3,
-            predictor_columns: vec![0, 1, 2],
-            reference_levels: vec![(2, String::from("Ctrl"))],
-            compute_vif: false,
-            formula: Some(qp_full_formula),
+        GlmSpec {
+            formula: Some(full_formula),
             nested_comparison: Some(red_formula),
             dispersion_mode: GlmDispersionMode::QuasiPoisson,
-            ..Default::default()
-        }),
+            ..glm_base(GlmFamily::Poisson, 3, "Ctrl")
+        },
     )
     .unwrap();
-    assert_approx_eq(scalar(&res_qp_full, "Nested Quasi-F"), 1.140_997_621_211, 1e-7, 1e-7, "qp nested F");
-    assert_approx_eq(scalar(&res_qp_full, "Nested LRT df"), 2.0, 1e-12, 1e-12, "qp nested df1");
-    assert_approx_eq(scalar(&res_qp_full, "Nested LRT df2"), 24.0, 1e-12, 1e-12, "qp nested df2");
-    assert_approx_eq(scalar(&res_qp_full, "Nested LRT P"), 0.336_228_801_393, 1e-7, 1e-7, "qp nested F P");
+    for (k, exp, tol) in [
+        ("Nested Quasi-F", 1.140_997_621_211, 1e-7),
+        ("Nested LRT df", 2.0, 1e-12),
+        ("Nested LRT df2", 24.0, 1e-12),
+        ("Nested LRT P", 0.336_228_801_393, 1e-7),
+    ] {
+        assert_approx_eq(scalar(&res_qp_full, k), exp, tol, tol, k);
+    }
 
     // 3D. RobustSandwich HC1 on Poisson vs R 4.5.2 HC1 sandwich SEs (OS-4).
-    let res_hc = run_kind(
-        &sheet,
-        AnalysisKind::GeneralizedLinearModel(GlmSpec {
-            family: GlmFamily::Poisson,
-            response_column: 3,
-            predictor_columns: vec![0, 1, 2],
-            reference_levels: vec![(2, String::from("Ctrl"))],
-            dispersion_mode: GlmDispersionMode::RobustSandwich,
-            ..Default::default()
-        }),
-    )
-    .unwrap();
+    let res_hc = run_glm(&sheet, GlmSpec { dispersion_mode: GlmDispersionMode::RobustSandwich, ..glm_base(GlmFamily::Poisson, 3, "Ctrl") }).unwrap();
     assert_all_sheet_numbers_finite(&res_hc, "pois_hc1");
     let hc_tab = tab_by_id(&res_hc, "glm-poisson-params");
-    let exp_hc_se = [0.271_331_451_205, 0.044_910_831_343, 0.136_589_428_236, 0.120_325_356_956];
-    for j in 0..4 {
-        assert_approx_eq(cell_num(&hc_tab.rows[j][1]), exp_hc_se[j], 1e-7, 1e-7, "pois HC1 se");
+    for (j, exp) in [0.271_331_451_205, 0.044_910_831_343, 0.136_589_428_236, 0.120_325_356_956].into_iter().enumerate() {
+        assert_approx_eq(cell_num(&hc_tab.rows[j][1]), exp, 1e-7, 1e-7, "pois HC1 se");
     }
 }
 
@@ -1018,6 +814,74 @@ fn assert_cox_matches_oracle(res: &curvebook_doc::ResultSheet, oracle: &JVal, ch
     assert_approx_eq(scalar(res, "AICc"), f64_at(oracle, "aicc_by_events"), 1e-7, 1e-7, &format!("{label} aicc"));
 }
 
+fn run_cox_oracle(
+    sheet: &DataSheet,
+    tie_method: CoxTieMethod,
+    formula: Option<ModelFormulaSpec>,
+    profiles: Vec<CovariateProfile>,
+    nested_comparison: Option<ModelFormulaSpec>,
+    emit_cox_snell_residuals: bool,
+    ci_method: RegressionCiMethod,
+) -> Result<curvebook_doc::ResultSheet, StatsError> {
+    run_kind(
+        sheet,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+            time_column: 0,
+            status_column: 1,
+            predictor_columns: vec![2, 3, 4],
+            reference_levels: vec![(2, String::from("Ctrl"))],
+            tie_method,
+            formula,
+            covariate_profiles: profiles,
+            nested_comparison,
+            emit_cox_snell_residuals,
+            ci_method,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: SurvivalOtherValuePolicy::Exclude,
+        }),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_km_oracle(
+    sheet: &DataSheet,
+    log_rank_mantel_cox: bool,
+    gehan_breslow_wilcoxon: bool,
+    trend_test: bool,
+    mv_time_column: Option<usize>,
+    mv_status_column: Option<usize>,
+    mv_group_column: Option<usize>,
+    codes: Option<(f64, f64)>,
+    treat_other_as: SurvivalOtherValuePolicy,
+    ratio_median_ci: bool,
+    mv_status_columns: Vec<usize>,
+    mv_group_columns: Vec<usize>,
+) -> curvebook_doc::ResultSheet {
+    run_kind(
+        sheet,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox,
+            gehan_breslow_wilcoxon,
+            trend_test,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: MultiplicitySpec::default(),
+            mv_time_column,
+            mv_status_column,
+            mv_group_column,
+            event_code: codes.map(|c| c.0),
+            censored_code: codes.map(|c| c.1),
+            treat_other_as,
+            ratio_median_ci,
+            mv_status_columns,
+            mv_group_columns,
+            compute_rmst: false,
+            rmst_horizon: None,
+        }),
+    )
+    .unwrap()
+}
+
 #[test]
 fn oracle_cox_ph_formula_ties_profile_ci_nested_lrt_profiles_and_cox_snell() {
     let root = oracle_root();
@@ -1030,72 +894,19 @@ fn oracle_cox_ph_formula_ties_profile_ci_nested_lrt_profiles_and_cox_snell() {
         terms: vec![FormulaTerm::Main(2), FormulaTerm::Main(3), FormulaTerm::Sqrt(4), FormulaTerm::Interaction2(2, 3)],
     };
 
-    // 4A. Reduced Efron.
-    let res_red = run_kind(
-        &sheet,
-        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
-            time_column: 0,
-            status_column: 1,
-            predictor_columns: vec![2, 3, 4],
-            reference_levels: vec![(2, String::from("Ctrl"))],
-            tie_method: CoxTieMethod::Efron,
-            formula: Some(red_formula.clone()),
-            covariate_profiles: Vec::new(),
-            nested_comparison: None,
-            emit_cox_snell_residuals: false,
-            ci_method: RegressionCiMethod::Wald,
-            event_code: None,
-            censored_code: None,
-            treat_other_as: SurvivalOtherValuePolicy::Exclude,
-        }),
-    )
-    .unwrap();
-    assert_all_sheet_numbers_finite(&res_red, "cox_red_efron");
-    assert_diagnostics_only(&res_red, "cox_red_efron");
-    assert_cox_matches_oracle(&res_red, cox_km.get("cox_reduced_efron"), true, "cox_red_efron");
-
-    // 4B. Full Efron (Wald) vs Full Breslow (Wald).
-    let res_full_efron_wald = run_kind(
-        &sheet,
-        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
-            time_column: 0,
-            status_column: 1,
-            predictor_columns: vec![2, 3, 4],
-            reference_levels: vec![(2, String::from("Ctrl"))],
-            tie_method: CoxTieMethod::Efron,
-            formula: Some(full_formula.clone()),
-            covariate_profiles: Vec::new(),
-            nested_comparison: None,
-            emit_cox_snell_residuals: false,
-            ci_method: RegressionCiMethod::Wald,
-            event_code: None,
-            censored_code: None,
-            treat_other_as: SurvivalOtherValuePolicy::Exclude,
-        }),
-    )
-    .unwrap();
-    assert_cox_matches_oracle(&res_full_efron_wald, cox_km.get("cox_full_efron"), true, "cox_full_efron_wald");
-
-    let res_full_breslow = run_kind(
-        &sheet,
-        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
-            time_column: 0,
-            status_column: 1,
-            predictor_columns: vec![2, 3, 4],
-            reference_levels: vec![(2, String::from("Ctrl"))],
-            tie_method: CoxTieMethod::Breslow,
-            formula: Some(full_formula.clone()),
-            covariate_profiles: Vec::new(),
-            nested_comparison: None,
-            emit_cox_snell_residuals: false,
-            ci_method: RegressionCiMethod::Wald,
-            event_code: None,
-            censored_code: None,
-            treat_other_as: SurvivalOtherValuePolicy::Exclude,
-        }),
-    )
-    .unwrap();
-    assert_cox_matches_oracle(&res_full_breslow, cox_km.get("cox_full_breslow"), true, "cox_full_breslow");
+    // 4A-4B. Reduced Efron, Full Efron (Wald), and Full Breslow (Wald).
+    for (tie, form, key, check_fin) in [
+        (CoxTieMethod::Efron, &red_formula, "cox_reduced_efron", true),
+        (CoxTieMethod::Efron, &full_formula, "cox_full_efron", false),
+        (CoxTieMethod::Breslow, &full_formula, "cox_full_breslow", false),
+    ] {
+        let res = run_cox_oracle(&sheet, tie, Some(form.clone()), vec![], None, false, RegressionCiMethod::Wald).unwrap();
+        if check_fin {
+            assert_all_sheet_numbers_finite(&res, key);
+            assert_diagnostics_only(&res, key);
+        }
+        assert_cox_matches_oracle(&res, cox_km.get(key), true, key);
+    }
 
     // 4C. Full Efron with ProfileLikelihood CIs, nested LRT, 2 covariate profiles, and Cox-Snell/covariate residuals.
     let profiles = vec![
@@ -1110,25 +921,9 @@ fn oracle_cox_ph_formula_ties_profile_ci_nested_lrt_profiles_and_cox_snell() {
             categorical_values: vec![(2, String::from("Drug"))],
         },
     ];
-    let res_full_all = run_kind(
-        &sheet,
-        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
-            time_column: 0,
-            status_column: 1,
-            predictor_columns: vec![2, 3, 4],
-            reference_levels: vec![(2, String::from("Ctrl"))],
-            tie_method: CoxTieMethod::Efron,
-            formula: Some(full_formula),
-            covariate_profiles: profiles,
-            nested_comparison: Some(red_formula),
-            emit_cox_snell_residuals: true,
-            ci_method: RegressionCiMethod::ProfileLikelihood,
-            event_code: None,
-            censored_code: None,
-            treat_other_as: SurvivalOtherValuePolicy::Exclude,
-        }),
-    )
-    .unwrap();
+    let res_full_all =
+        run_cox_oracle(&sheet, CoxTieMethod::Efron, Some(full_formula), profiles, Some(red_formula), true, RegressionCiMethod::ProfileLikelihood)
+            .unwrap();
     assert_all_sheet_numbers_finite(&res_full_all, "cox_full_efron_all");
     let full_o = cox_km.get("cox_full_efron");
     assert_cox_matches_oracle(&res_full_all, full_o, false, "cox_full_efron_prof");
@@ -1149,13 +944,13 @@ fn oracle_cox_ph_formula_ties_profile_ci_nested_lrt_profiles_and_cox_snell() {
         assert_eq!(cell_text(&bc_tab.rows[j][7]), "Profile likelihood");
     }
 
-    // Nested Cox LRT.
-    let nest = cox_km.get("nested_lrt_efron");
-    assert_approx_eq(scalar(&res_full_all, "Cox nested LRT chi2"), f64_at(nest, "chi2"), 1e-7, 1e-7, "cox nest chi2");
-    assert_approx_eq(scalar(&res_full_all, "Cox nested LRT df"), f64_at(nest, "df"), 1e-12, 1e-12, "cox nest df");
-    assert_approx_eq(scalar(&res_full_all, "Cox nested LRT P"), f64_at(nest, "p_value"), 1e-7, 1e-6, "cox nest P");
-    let nest_tab = tab_by_id(&res_full_all, "cox-nested-comparison");
-    assert_eq!(nest_tab.kind, ResultTabKind::ModelComparison);
+    assert_json_scalars(
+        &res_full_all,
+        cox_km.get("nested_lrt_efron"),
+        &[("Cox nested LRT chi2", "chi2", 1e-7, 1e-7), ("Cox nested LRT df", "df", 1e-12, 1e-12), ("Cox nested LRT P", "p_value", 1e-7, 1e-6)],
+        "cox_nest",
+    );
+    assert_eq!(tab_by_id(&res_full_all, "cox-nested-comparison").kind, ResultTabKind::ModelComparison);
 
     // Covariate-profile predicted survival curves S(t | x_0) & H(t | x_0).
     let prof_o = cox_km.get("covariate_profile_survfit_efron");
@@ -1165,14 +960,13 @@ fn oracle_cox_ph_formula_ties_profile_ci_nested_lrt_profiles_and_cox_snell() {
     let h0 = json_f64_vec(prof_o.get("cumhaz_profile0"));
     let h1 = json_f64_vec(prof_o.get("cumhaz_profile1"));
     let prof_tab = tab_by_id(&res_full_all, "cox-profile-survival");
-    assert_eq!(prof_tab.rows.len(), ev_times.len() + 1); // t = 0 anchor + 22 event times
+    assert_eq!(prof_tab.rows.len(), ev_times.len() + 1);
     for (idx, &t_exp) in ev_times.iter().enumerate() {
         let row = &prof_tab.rows[idx + 1];
         assert_approx_eq(cell_num(&row[0]), t_exp, 1e-12, 1e-12, "profile time");
-        assert_approx_eq(cell_num(&row[1]), h0[idx], 1e-7, 1e-7, &format!("profile0 H[{idx}]"));
-        assert_approx_eq(cell_num(&row[2]), s0[idx], 1e-7, 1e-7, &format!("profile0 S[{idx}]"));
-        assert_approx_eq(cell_num(&row[3]), h1[idx], 1e-7, 1e-7, &format!("profile1 H[{idx}]"));
-        assert_approx_eq(cell_num(&row[4]), s1[idx], 1e-7, 1e-7, &format!("profile1 S[{idx}]"));
+        for (col, exp) in [(1, h0[idx]), (2, s0[idx]), (3, h1[idx]), (4, s1[idx])] {
+            assert_approx_eq(cell_num(&row[col]), exp, 1e-7, 1e-7, &format!("profile[{idx}][{col}]"));
+        }
     }
     assert!(res_full_all.fitted_curves.iter().any(|c| c.equation_id == "cox_profile:0"));
     assert!(res_full_all.fitted_curves.iter().any(|c| c.equation_id == "cox_profile:1"));
@@ -1203,42 +997,26 @@ fn oracle_km_median_ratio_reverse_km_custom_codes_and_multi_mv_stratification() 
     let sheet = make_cox_oracle_sheet(cox_km);
 
     // 5A. Standard two-arm KM + ratio of median survival + CI.
-    let res_km = run_kind(
-        &sheet,
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
-            log_rank_mantel_cox: true,
-            gehan_breslow_wilcoxon: false,
-            trend_test: false,
-            asymmetrical_greenwood_ci: true,
-            multiplicity: MultiplicitySpec::default(),
-            mv_time_column: Some(0),
-            mv_status_column: Some(1),
-            mv_group_column: Some(2),
-            event_code: None,
-            censored_code: None,
-            treat_other_as: SurvivalOtherValuePolicy::Exclude,
-            ratio_median_ci: true,
-            mv_status_columns: Vec::new(),
-            mv_group_columns: Vec::new(),
-        }),
-    )
-    .unwrap();
+    let res_km = run_km_oracle(&sheet, true, false, false, Some(0), Some(1), Some(2), None, SurvivalOtherValuePolicy::Exclude, true, vec![], vec![]);
     assert_all_sheet_numbers_finite(&res_km, "km_med_ratio");
     let km_o = cox_km.get("km_median_and_ratio");
     let sum_tab = tab_by_id(&res_km, "km-summary");
-    assert_approx_eq(cell_num(&sum_tab.rows[0][3]), f64_at(km_o, "ctrl_median"), 1e-12, 1e-12, "ctrl med");
-    assert_approx_eq(cell_num(&sum_tab.rows[1][3]), f64_at(km_o, "drug_median"), 1e-12, 1e-12, "drug med");
-    let (clo, chi) = cell_ci_finite(&sum_tab.rows[0][4]);
-    let (dlo, dhi) = cell_ci_finite(&sum_tab.rows[1][4]);
-    let exp_c_ci = json_f64_vec(km_o.get("ctrl_ci95"));
-    let exp_d_ci = json_f64_vec(km_o.get("drug_ci95"));
-    assert_approx_eq(clo, exp_c_ci[0], 1e-12, 1e-12, "ctrl med ci lo");
-    assert_approx_eq(chi, exp_c_ci[1], 1e-12, 1e-12, "ctrl med ci hi");
-    assert_approx_eq(dlo, exp_d_ci[0], 1e-12, 1e-12, "drug med ci lo");
-    assert_approx_eq(dhi, exp_d_ci[1], 1e-12, 1e-12, "drug med ci hi");
-
-    assert_approx_eq(scalar(&res_km, "Median survival ratio (A/B)"), f64_at(km_o, "ratio_ctrl_over_drug"), 1e-12, 1e-12, "ratio A/B");
-    assert_approx_eq(scalar(&res_km, "Median survival ratio (B/A)"), f64_at(km_o, "ratio_drug_over_ctrl"), 1e-12, 1e-12, "ratio B/A");
+    for (r, med_k, ci_k) in [(0, "ctrl_median", "ctrl_ci95"), (1, "drug_median", "drug_ci95")] {
+        assert_approx_eq(cell_num(&sum_tab.rows[r][3]), f64_at(km_o, med_k), 1e-12, 1e-12, med_k);
+        let (lo, hi) = cell_ci_finite(&sum_tab.rows[r][4]);
+        let exp_ci = json_f64_vec(km_o.get(ci_k));
+        assert_approx_eq(lo, exp_ci[0], 1e-12, 1e-12, ci_k);
+        assert_approx_eq(hi, exp_ci[1], 1e-12, 1e-12, ci_k);
+    }
+    assert_json_scalars(
+        &res_km,
+        km_o,
+        &[
+            ("Median survival ratio (A/B)", "ratio_ctrl_over_drug", 1e-12, 1e-12),
+            ("Median survival ratio (B/A)", "ratio_drug_over_ctrl", 1e-12, 1e-12),
+        ],
+        "km_ratio",
+    );
     let mr_tab = tab_by_id(&res_km, "km-median-ratio");
     let (r_lo, r_hi) = cell_ci_finite(&mr_tab.rows[0][1]);
     let (ir_lo, ir_hi) = cell_ci_finite(&mr_tab.rows[1][1]);
@@ -1248,103 +1026,67 @@ fn oracle_km_median_ratio_reverse_km_custom_codes_and_multi_mv_stratification() 
 
     // 5B. Reverse-KM median follow-up (Schemper & Smith 1996): event_code = 0, censored_code = 1.
     let rev_o = cox_km.get("reverse_km_median_followup");
-    let res_rev_all = run_kind(
+    let res_rev_all = run_km_oracle(
         &sheet,
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
-            log_rank_mantel_cox: false,
-            gehan_breslow_wilcoxon: false,
-            trend_test: false,
-            asymmetrical_greenwood_ci: true,
-            multiplicity: MultiplicitySpec::default(),
-            mv_time_column: Some(0),
-            mv_status_column: Some(1),
-            mv_group_column: None,
-            event_code: Some(0.0),
-            censored_code: Some(1.0),
-            treat_other_as: SurvivalOtherValuePolicy::Exclude,
-            ratio_median_ci: false,
-            mv_status_columns: Vec::new(),
-            mv_group_columns: Vec::new(),
-        }),
-    )
-    .unwrap();
+        false,
+        false,
+        false,
+        Some(0),
+        Some(1),
+        None,
+        Some((0.0, 1.0)),
+        SurvivalOtherValuePolicy::Exclude,
+        false,
+        vec![],
+        vec![],
+    );
     let rev_sum = tab_by_id(&res_rev_all, "km-summary");
     assert_approx_eq(cell_num(&rev_sum.rows[0][3]), f64_at(rev_o, "overall_median"), 1e-12, 1e-12, "rev KM overall median");
-    assert!(matches!(
-        rev_sum.rows[0][4],
-        ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Open }
-        if (lo - rev_o.get("overall_ci95").as_array()[0].as_f64().unwrap()).abs() < 1e-12
-    ));
+    assert!(
+        matches!(rev_sum.rows[0][4], ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Open } if (lo - rev_o.get("overall_ci95").as_array()[0].as_f64().unwrap()).abs() < 1e-12)
+    );
 
-    let res_rev_arms = run_kind(
+    let res_rev_arms = run_km_oracle(
         &sheet,
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
-            log_rank_mantel_cox: true,
-            gehan_breslow_wilcoxon: false,
-            trend_test: false,
-            asymmetrical_greenwood_ci: true,
-            multiplicity: MultiplicitySpec::default(),
-            mv_time_column: Some(0),
-            mv_status_column: Some(1),
-            mv_group_column: Some(2),
-            event_code: Some(0.0),
-            censored_code: Some(1.0),
-            treat_other_as: SurvivalOtherValuePolicy::Exclude,
-            ratio_median_ci: false,
-            mv_status_columns: Vec::new(),
-            mv_group_columns: Vec::new(),
-        }),
-    )
-    .unwrap();
+        true,
+        false,
+        false,
+        Some(0),
+        Some(1),
+        Some(2),
+        Some((0.0, 1.0)),
+        SurvivalOtherValuePolicy::Exclude,
+        false,
+        vec![],
+        vec![],
+    );
     let rev_arm_sum = tab_by_id(&res_rev_arms, "km-summary");
     assert_approx_eq(cell_num(&rev_arm_sum.rows[0][3]), f64_at(rev_o, "ctrl_median"), 1e-12, 1e-12, "rev KM ctrl median");
     assert_approx_eq(cell_num(&rev_arm_sum.rows[1][3]), f64_at(rev_o, "drug_median"), 1e-12, 1e-12, "rev KM drug median");
 
-    // Reverse-KM also works on SurvivalTable archetype directly.
     let data = cox_km.get("data");
-    let times = json_f64_vec(data.get("time"));
-    let statuses = json_f64_vec(data.get("status"));
-    let pairs: Vec<(f64, bool)> = times.iter().copied().zip(statuses.iter().map(|&s| s == 1.0)).collect();
+    let pairs: Vec<(f64, bool)> =
+        json_f64_vec(data.get("time")).into_iter().zip(json_f64_vec(data.get("status")).into_iter().map(|s| s == 1.0)).collect();
     let surv_tab = survival_sheet("rev-surv-tab", &[("All", &pairs)]);
-    let res_rev_st = run_kind(
-        &surv_tab,
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
-            log_rank_mantel_cox: false,
-            gehan_breslow_wilcoxon: false,
-            trend_test: false,
-            asymmetrical_greenwood_ci: true,
-            multiplicity: MultiplicitySpec::default(),
-            mv_time_column: None,
-            mv_status_column: None,
-            mv_group_column: None,
-            event_code: Some(0.0),
-            censored_code: Some(1.0),
-            treat_other_as: SurvivalOtherValuePolicy::Exclude,
-            ratio_median_ci: false,
-            mv_status_columns: Vec::new(),
-            mv_group_columns: Vec::new(),
-        }),
-    )
-    .unwrap();
+    let res_rev_st =
+        run_km_oracle(&surv_tab, false, false, false, None, None, None, Some((0.0, 1.0)), SurvivalOtherValuePolicy::Exclude, false, vec![], vec![]);
     assert_approx_eq(
         cell_num(&tab_by_id(&res_rev_st, "km-summary").rows[0][3]),
         f64_at(rev_o, "overall_median"),
         1e-12,
         1e-12,
-        "rev KM SurvivalTable overall median",
+        "rev KM SurvivalTable",
     );
 
     // 5C. SurvivalOtherValuePolicy (Exclude / Censor / Event) + multi-status & multi-group MV KM.
     let mut mv = MultipleVariablesTable::new(5, 8).unwrap();
-    mv.variables[0].title = String::from("Time");
-    mv.variables[1].title = String::from("OS");
-    mv.variables[2].title = String::from("PFS");
-    mv.variables[3].title = String::from("Arm");
+    for (i, t) in ["Time", "OS", "PFS", "Arm", "Stage"].iter().enumerate() {
+        mv.variables[i].title = (*t).to_owned();
+    }
     mv.variables[3].lock_role(VariableRole::Categorical);
-    mv.variables[4].title = String::from("Stage");
     mv.variables[4].lock_role(VariableRole::Categorical);
     let t_vals = [4.0, 6.0, 9.0, 12.0, 5.0, 8.0, 11.0, 15.0];
-    let os_vals = [1.0, 2.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0]; // row 1 has status = 2.0 ("other")
+    let os_vals = [1.0, 2.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0];
     let pfs_vals = [1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0];
     let arms = ["A", "A", "A", "A", "B", "B", "B", "B"];
     let stages = ["I", "I", "II", "II", "I", "I", "II", "II"];
@@ -1362,167 +1104,111 @@ fn oracle_km_median_ratio_reverse_km_custom_codes_and_multi_mv_stratification() 
         (SurvivalOtherValuePolicy::Censor, 8.0, 4.0, 4.0),
         (SurvivalOtherValuePolicy::Event, 8.0, 5.0, 3.0),
     ] {
-        let r_pol = run_kind(
-            &sh_multi,
-            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
-                log_rank_mantel_cox: false,
-                gehan_breslow_wilcoxon: false,
-                trend_test: false,
-                asymmetrical_greenwood_ci: true,
-                multiplicity: MultiplicitySpec::default(),
-                mv_time_column: Some(0),
-                mv_status_column: Some(1),
-                mv_group_column: None,
-                event_code: Some(1.0),
-                censored_code: Some(0.0),
-                treat_other_as: policy,
-                ratio_median_ci: false,
-                mv_status_columns: Vec::new(),
-                mv_group_columns: Vec::new(),
-            }),
-        )
-        .unwrap();
+        let r_pol = run_km_oracle(&sh_multi, false, false, false, Some(0), Some(1), None, Some((1.0, 0.0)), policy, false, vec![], vec![]);
         let st = tab_by_id(&r_pol, "km-summary");
         assert_approx_eq(cell_num(&st.rows[0][0]), exp_n, 1e-12, 1e-12, "policy N");
         assert_approx_eq(cell_num(&st.rows[0][1]), exp_ev, 1e-12, 1e-12, "policy events");
         assert_approx_eq(cell_num(&st.rows[0][2]), exp_cens, 1e-12, 1e-12, "policy censored");
     }
 
-    // Multi-status (OS + PFS) x Multi-group (Arm x Stage) => 2 * 4 = 8 strata.
-    // T1A-2: With both multiple status columns AND group columns, keep valid within-status
-    // between-group comparisons separately per endpoint and omit cross-endpoint pairs.
-    let res_multi = run_kind(
+    // Multi-status (OS + PFS) x Multi-group (Arm x Stage) => 8 strata; R 4.5.2 survival::survdiff oracles.
+    let res_multi = run_km_oracle(
         &sh_multi,
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
-            log_rank_mantel_cox: true,
-            gehan_breslow_wilcoxon: true,
-            trend_test: true,
-            asymmetrical_greenwood_ci: true,
-            multiplicity: MultiplicitySpec::default(),
-            mv_time_column: Some(0),
-            mv_status_column: None,
-            mv_group_column: None,
-            event_code: Some(1.0),
-            censored_code: Some(0.0),
-            treat_other_as: SurvivalOtherValuePolicy::Censor,
-            ratio_median_ci: true,
-            mv_status_columns: vec![1, 2],
-            mv_group_columns: vec![3, 4],
-        }),
-    )
-    .unwrap();
+        true,
+        true,
+        true,
+        Some(0),
+        None,
+        None,
+        Some((1.0, 0.0)),
+        SurvivalOtherValuePolicy::Censor,
+        true,
+        vec![1, 2],
+        vec![3, 4],
+    );
     assert_all_sheet_numbers_finite(&res_multi, "mv_km_multi");
     let m_sum = tab_by_id(&res_multi, "km-summary");
     assert_eq!(m_sum.rows.len(), 8);
-    assert!(m_sum.row_labels.iter().any(|l| l == "OS: A / I"));
-    assert!(m_sum.row_labels.iter().any(|l| l == "PFS: B / II"));
-    assert!(res_multi.tabs.iter().any(|t| t.id == "curve-comparison"), "grouped multi-status KM must emit within-status curve comparisons");
-    assert!(res_multi.tabs.iter().any(|t| t.id == "survival-pairwise"), "grouped multi-status KM must emit within-status pairwise tests");
-    // oracle: R 4.5.2 survival::survdiff(Surv(t, status == 1) ~ grp) on sh_multi
-    assert_approx_eq(res_multi.lookup_scalar("OS: Log-rank chi-square", None).unwrap(), 2.471278368031, 1e-9, 1e-9, "OS 4-group logrank chi2");
-    assert_approx_eq(res_multi.lookup_scalar("OS: Log-rank P value", None).unwrap(), 0.480504094523, 1e-9, 1e-9, "OS 4-group logrank p");
-    assert_approx_eq(res_multi.lookup_scalar("PFS: Log-rank chi-square", None).unwrap(), 8.440490172887, 1e-9, 1e-9, "PFS 4-group logrank chi2");
-    assert_approx_eq(res_multi.lookup_scalar("PFS: Log-rank P value", None).unwrap(), 0.037733502515, 1e-9, 1e-9, "PFS 4-group logrank p");
+    assert!(m_sum.row_labels.iter().any(|l| l == "OS: A / I") && m_sum.row_labels.iter().any(|l| l == "PFS: B / II"));
+    assert!(res_multi.tabs.iter().any(|t| t.id == "curve-comparison") && res_multi.tabs.iter().any(|t| t.id == "survival-pairwise"));
+    for (k, exp) in [
+        ("OS: Log-rank chi-square", 2.471278368031),
+        ("OS: Log-rank P value", 0.480504094523),
+        ("PFS: Log-rank chi-square", 8.440490172887),
+        ("PFS: Log-rank P value", 0.037733502515),
+    ] {
+        assert_approx_eq(res_multi.lookup_scalar(k, None).unwrap(), exp, 1e-9, 1e-9, k);
+    }
     let pw_tab = tab_by_id(&res_multi, "survival-pairwise");
-    assert_eq!(pw_tab.rows.len(), 12, "4 groups within OS (6 pairs) + 4 groups within PFS (6 pairs) = 12 pairs");
-    assert!(
-        pw_tab.row_labels.iter().all(|l| !(l.contains("OS:") && l.contains("PFS:"))),
-        "cross-endpoint OS vs PFS pairs must be omitted, got {:?}",
-        pw_tab.row_labels
-    );
+    assert_eq!(pw_tab.rows.len(), 12);
+    assert!(pw_tab.row_labels.iter().all(|l| !(l.contains("OS:") && l.contains("PFS:"))));
     assert!(res_multi.checklist.iter().any(|c| c.status == ChecklistStatus::Warn && c.assumption.contains("Paired multi-status endpoints")));
     assert!(m_sum.footnotes.iter().any(|f| f.contains("Multiple status columns")));
 
-    // 2-group multi-status (OS + PFS across Arm A vs B) emits per-endpoint logrank, HR, and median ratio matching R.
-    let res_multi_2grp = run_kind(
+    let res_multi_2grp = run_km_oracle(
         &sh_multi,
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
-            log_rank_mantel_cox: true,
-            gehan_breslow_wilcoxon: false,
-            trend_test: false,
-            asymmetrical_greenwood_ci: true,
-            multiplicity: MultiplicitySpec::default(),
-            mv_time_column: Some(0),
-            mv_status_column: None,
-            mv_group_column: None,
-            event_code: Some(1.0),
-            censored_code: Some(0.0),
-            treat_other_as: SurvivalOtherValuePolicy::Censor,
-            ratio_median_ci: true,
-            mv_status_columns: vec![1, 2],
-            mv_group_columns: vec![3],
-        }),
-    )
-    .unwrap();
-    // oracle: R 4.5.2 survival::survdiff(Surv(t, status == 1) ~ arm) on sh_multi
-    assert_approx_eq(res_multi_2grp.lookup_scalar("OS: Log-rank chi-square", None).unwrap(), 0.058616647128, 1e-9, 1e-9, "OS Arm logrank chi2");
-    assert_approx_eq(res_multi_2grp.lookup_scalar("OS: Log-rank P value", None).unwrap(), 0.808695897869, 1e-9, 1e-9, "OS Arm logrank p");
-    assert_approx_eq(res_multi_2grp.lookup_scalar("PFS: Log-rank chi-square", None).unwrap(), 0.365063625847, 1e-9, 1e-9, "PFS Arm logrank chi2");
-    assert_approx_eq(res_multi_2grp.lookup_scalar("PFS: Log-rank P value", None).unwrap(), 0.545707388017, 1e-9, 1e-9, "PFS Arm logrank p");
-    assert_eq!(tab_by_id(&res_multi_2grp, "hazard-ratio").rows.len(), 6, "3 HR estimator rows per status column (OS + PFS)");
-    let mr_tab = tab_by_id(&res_multi_2grp, "km-median-ratio");
-    assert!(mr_tab.rows.len() >= 2, "expected median ratio row(s) for OS and PFS, got {}", mr_tab.rows.len());
-    assert!(
-        mr_tab.row_labels.iter().all(|l| !(l.contains("OS:") && l.contains("PFS:"))),
-        "cross-endpoint median ratios must not be paired, got {:?}",
-        mr_tab.row_labels
+        true,
+        false,
+        false,
+        Some(0),
+        None,
+        None,
+        Some((1.0, 0.0)),
+        SurvivalOtherValuePolicy::Censor,
+        true,
+        vec![1, 2],
+        vec![3],
     );
+    for (k, exp) in [
+        ("OS: Log-rank chi-square", 0.058616647128),
+        ("OS: Log-rank P value", 0.808695897869),
+        ("PFS: Log-rank chi-square", 0.365063625847),
+        ("PFS: Log-rank P value", 0.545707388017),
+    ] {
+        assert_approx_eq(res_multi_2grp.lookup_scalar(k, None).unwrap(), exp, 1e-9, 1e-9, k);
+    }
+    assert_eq!(tab_by_id(&res_multi_2grp, "hazard-ratio").rows.len(), 6);
+    let mr_tab = tab_by_id(&res_multi_2grp, "km-median-ratio");
+    assert!(mr_tab.rows.len() >= 2 && mr_tab.row_labels.iter().all(|l| !(l.contains("OS:") && l.contains("PFS:"))));
 
-    // Ungrouped multi-status (OS + PFS without group columns): all cohorts are pure correlated endpoints,
-    // so independent comparison / HR / pairwise tabs remain suppressed.
-    let res_multi_ungrouped = run_kind(
+    let res_multi_ungrouped = run_km_oracle(
         &sh_multi,
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
-            log_rank_mantel_cox: true,
-            gehan_breslow_wilcoxon: true,
-            trend_test: false,
-            asymmetrical_greenwood_ci: true,
-            multiplicity: MultiplicitySpec::default(),
-            mv_time_column: Some(0),
-            mv_status_column: None,
-            mv_group_column: None,
-            event_code: Some(1.0),
-            censored_code: Some(0.0),
-            treat_other_as: SurvivalOtherValuePolicy::Censor,
-            ratio_median_ci: true,
-            mv_status_columns: vec![1, 2],
-            mv_group_columns: Vec::new(),
-        }),
-    )
-    .unwrap();
+        true,
+        true,
+        false,
+        Some(0),
+        None,
+        None,
+        Some((1.0, 0.0)),
+        SurvivalOtherValuePolicy::Censor,
+        true,
+        vec![1, 2],
+        vec![],
+    );
     for suppressed in ["curve-comparison", "hazard-ratio", "km-median-ratio", "survival-pairwise"] {
-        assert!(!res_multi_ungrouped.tabs.iter().any(|t| t.id == suppressed), "ungrouped multi-status KM must suppress {suppressed}");
+        assert!(!res_multi_ungrouped.tabs.iter().any(|t| t.id == suppressed), "must suppress {suppressed}");
     }
 
-    // B-2 / SM-14: Omitted row counts across multi-status columns must be deduplicated per subject
-    // row (NOT multiplied by status_cols.len()), and excluded group rows with negative time must be skipped.
     let mut sh_multi_excl = sh_multi.clone();
     if let TableArchetype::MultipleVariables(ref mut mvt) = sh_multi_excl.archetype {
         mvt.variables[0].cells[0] = Cell::number(-99.0);
         mvt.variables[3].cells[0].excluded = true;
     }
-    let res_multi_excl = run_kind(
+    let res_multi_excl = run_km_oracle(
         &sh_multi_excl,
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
-            log_rank_mantel_cox: true,
-            gehan_breslow_wilcoxon: false,
-            trend_test: false,
-            asymmetrical_greenwood_ci: true,
-            multiplicity: MultiplicitySpec::default(),
-            mv_time_column: Some(0),
-            mv_status_column: None,
-            mv_group_column: None,
-            event_code: Some(1.0),
-            censored_code: Some(0.0),
-            treat_other_as: SurvivalOtherValuePolicy::Censor,
-            ratio_median_ci: false,
-            mv_status_columns: vec![1, 2],
-            mv_group_columns: vec![3, 4],
-        }),
-    )
-    .unwrap();
-    let acc = res_multi_excl.observation_accounting.expect("multi-status KM must populate observation_accounting");
-    assert_eq!(acc.omitted_excluded, 1, "single excluded subject row must be counted once across 2 status columns, got {acc:?}");
+        true,
+        false,
+        false,
+        Some(0),
+        None,
+        None,
+        Some((1.0, 0.0)),
+        SurvivalOtherValuePolicy::Censor,
+        false,
+        vec![1, 2],
+        vec![3, 4],
+    );
+    assert_eq!(res_multi_excl.observation_accounting.expect("accounting").omitted_excluded, 1);
 }
 
 // ============================================================================

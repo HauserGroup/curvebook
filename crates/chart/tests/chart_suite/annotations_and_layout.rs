@@ -1,111 +1,34 @@
 //! Graph annotations, rendering budgets, fit-summary autoranging, embedded result tables, point brushing, and preflight.
 
-use super::common::all_points_finite;
-use super::common::scene_texts;
-use curvebook_chart::ChartScene;
-use curvebook_chart::CompileOptions;
-use curvebook_chart::PathCmd;
-use curvebook_chart::PointPt;
-use curvebook_chart::PositionedText;
-use curvebook_chart::RectPt;
-use curvebook_chart::ScenePrimitive;
-use curvebook_chart::SourceCellId;
-use curvebook_chart::TextAnchor;
-use curvebook_chart::compile_graph;
-use curvebook_chart::compile_graph_with_options;
-use curvebook_chart::compile_layout;
-use curvebook_chart::fit_summary::DEFAULT_FIGURE_TYPOGRAPHY;
-use curvebook_chart::fit_summary::FitSummaryPlacement;
-use curvebook_chart::fit_summary::FitSummarySpec;
-use curvebook_chart::fit_summary::MIN_USABLE_PLOT_WIDTH_PT;
-use curvebook_chart::fit_summary::PlacementStrategy;
-use curvebook_chart::fit_summary::evaluate_fit_summary_placement;
-use curvebook_chart::fit_summary::extract_fit_summary_entries;
-use curvebook_chart::fit_summary::measure_fit_summary_card;
-use curvebook_chart::preflight_check_scene;
-use curvebook_chart::scales::AxisOrientation;
-use curvebook_chart::scales::DEFAULT_AUTORANGE_HEADROOM;
-use curvebook_chart::scales::ResolvedAxis;
-use curvebook_chart::scales::segment_has_manual_limits;
-use curvebook_chart::scales::segment_is_auto_range;
-use curvebook_chart::select_point_override;
-use curvebook_doc::AnalysisKind;
-use curvebook_doc::AnalysisSpec;
-use curvebook_doc::AnnotationShapeKind;
-use curvebook_doc::AxisSegment;
-use curvebook_doc::AxisSpec;
-use curvebook_doc::BlandAltmanSpec;
-use curvebook_doc::Cell;
-use curvebook_doc::ColorChannelMapping;
-use curvebook_doc::ColumnDesignHint;
-use curvebook_doc::ColumnTable;
-use curvebook_doc::CropInsetsPt;
-use curvebook_doc::CurveSamplePoint;
-use curvebook_doc::DataSheet;
-use curvebook_doc::DescriptiveSpec;
-use curvebook_doc::DiagnosticPlotKind;
-use curvebook_doc::EmbeddedTableStyle;
-use curvebook_doc::FittedCurveOverlay;
-use curvebook_doc::GraphAnnotation;
-use curvebook_doc::GraphKind;
-use curvebook_doc::GraphSheet;
-use curvebook_doc::GraphicalDataObject;
-use curvebook_doc::GroupedTable;
-use curvebook_doc::JournalWidthPreset;
-use curvebook_doc::LayoutItem;
-use curvebook_doc::LayoutSheet;
-use curvebook_doc::LayoutSpec;
-use curvebook_doc::MAX_IMAGE_PIXELS;
-use curvebook_doc::MultipleRowTestsSpec;
-use curvebook_doc::MultipleVariablesTable;
-use curvebook_doc::MultiplicityMethod;
-use curvebook_doc::MultiplicitySpec;
-use curvebook_doc::MultivariateGraphEncoding;
-use curvebook_doc::MultivariatePlotMode;
-use curvebook_doc::NonlinearFitSpec;
-use curvebook_doc::OneWayAnovaSpec;
-use curvebook_doc::PointStyleOverride;
-use curvebook_doc::ProjectDocument;
-use curvebook_doc::ProjectImageAsset;
-use curvebook_doc::RectPt as DocRectPt;
-use curvebook_doc::RegressionOverlaySpec;
-use curvebook_doc::ResultCell;
-use curvebook_doc::ResultScalarEntry;
-use curvebook_doc::ResultSheet;
-use curvebook_doc::ResultStatus;
-use curvebook_doc::ResultTab;
-use curvebook_doc::ResultTabKind;
-use curvebook_doc::RocSpec;
-use curvebook_doc::SheetId;
-use curvebook_doc::SizeChannelMapping;
-use curvebook_doc::SizePt;
-use curvebook_doc::SubcolumnMode;
-use curvebook_doc::SurvivalAnalysisSpec;
-use curvebook_doc::TableArchetype;
-use curvebook_doc::XyTable;
-use curvebook_doc::content_addressed_asset_id;
+use std::io::Cursor;
+
+use super::common::{all_points_finite, scene_texts};
+use curvebook_chart::fit_summary::{
+    DEFAULT_FIGURE_TYPOGRAPHY, FitSummaryPlacement, FitSummarySpec, MIN_USABLE_PLOT_WIDTH_PT, PlacementStrategy, evaluate_fit_summary_placement,
+    extract_fit_summary_entries, measure_fit_summary_card,
+};
+use curvebook_chart::scales::{AxisOrientation, DEFAULT_AUTORANGE_HEADROOM, ResolvedAxis, segment_has_manual_limits, segment_is_auto_range};
+use curvebook_chart::{
+    ChartScene, CompileOptions, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SourceCellId, TextAnchor, compile_graph,
+    compile_graph_with_options, compile_layout, preflight_check_scene, select_point_override,
+};
 use curvebook_doc::graph::MAX_GRAPH_ANNOTATIONS;
 use curvebook_doc::result::ErrorCode;
-use curvebook_fit::HookContext;
-use curvebook_fit::execute_analysis;
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, AnnotationShapeKind, AxisSegment, AxisSpec, BlandAltmanSpec, Cell, ColorChannelMapping, ColumnDesignHint,
+    ColumnTable, CropInsetsPt, CurveSamplePoint, DataSheet, DescriptiveSpec, DiagnosticPlotKind, EmbeddedTableStyle, FittedCurveOverlay,
+    GraphAnnotation, GraphKind, GraphSheet, GraphicalDataObject, GroupedTable, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec,
+    MAX_IMAGE_PIXELS, MultipleRowTestsSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, MultivariateGraphEncoding,
+    MultivariatePlotMode, NonlinearFitSpec, OneWayAnovaSpec, PointStyleOverride, ProjectDocument, ProjectImageAsset, RectPt as DocRectPt,
+    RegressionOverlaySpec, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, RocSpec, SheetId, SizeChannelMapping,
+    SizePt, SubcolumnMode, SurvivalAnalysisSpec, TableArchetype, XyTable, content_addressed_asset_id,
+};
+use curvebook_fit::{HookContext, execute_analysis};
 use curvebook_math::AxisScale;
-use curvebook_palette::LineDashStyle;
-use curvebook_palette::MarkerFillMode;
-use curvebook_palette::MarkerShape;
-use curvebook_palette::MarkerStyle;
-use curvebook_palette::Rgba8;
-use curvebook_stats::two_group::run_bland_altman_analysis;
-use curvebook_stats::two_group::run_multiple_row_t_tests_analysis;
-use curvebook_text::RichSpan;
-use curvebook_text::RichText;
-use curvebook_text::SpanScript;
-use curvebook_text::SpanSlope;
-use curvebook_text::SpanWeight;
-use image::DynamicImage;
-use image::GrayImage;
-use image::ImageFormat;
-use image::Luma;
-use std::io::Cursor;
+use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
+use curvebook_stats::two_group::{run_bland_altman_analysis, run_multiple_row_t_tests_analysis};
+use curvebook_text::{RichSpan, RichText, SpanScript, SpanSlope, SpanWeight};
+use image::{DynamicImage, GrayImage, ImageFormat, Luma};
 
 fn build_sparse_dose_response_4pl() -> Result<(ProjectDocument, GraphSheet), Box<dyn std::error::Error>> {
     let mut doc = ProjectDocument::new("R205Sparse4PL")?;
@@ -816,6 +739,8 @@ fn fa_sec09_06_failed_results_and_strict_template_hooks() -> TestResult {
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
         }),
     )?)?;
     failed_km.status = ResultStatus::Failed { code: ErrorCode::BadInput, message: String::from("failed km") };

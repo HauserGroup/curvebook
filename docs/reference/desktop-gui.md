@@ -1,6 +1,6 @@
 # Your first curve fit in the desktop app (Beta)
 
-<!-- Audience: Tier 1 Scientist Guide (tutorial) — one task, one dataset, one path; keep sentences short and plain; put detailed options and schemas in tables.md, analyses.md, fitting.md, graphs.md, or files.md. Tutorial rules: docs/documentation-design.md §3 "Tutorial Rules (T1–T11)". -->
+<!-- Audience: Tier 1 Scientist Guide (tutorial) — one task, one dataset, one path; keep sentences short and plain; put detailed options and schemas in tables.md, analyses.md, fitting.md, graphs.md, or files.md. Tutorial rules: docs/documentation-design.md §3 "Tutorial rules (T1–T11)". -->
 <!-- Verified GUI path (steps 1–7): human_wf_import_export::desktop_tutorial_dose_response_exclude_export_and_file_save -->
 <!-- Expected values: log_agonist_vs_response_4pl fit of the dataset below through the engine that the verified path checks against; with the 98.5 replicate included LogEC50 = -7.2846, R squared = 0.95410, 21 points; with it excluded LogEC50 = -7.0031, R squared = 0.99980, EC50 = 9.930e-8 M, 20 points. -->
 

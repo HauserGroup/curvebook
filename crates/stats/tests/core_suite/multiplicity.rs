@@ -5,7 +5,7 @@ use crate::common::{assert_close, cell_num, cell_p, col_sheet, group_input, grou
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, CellValue, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, FactorialAnovaSpec, GroupedTable,
     MultipleRowTestsSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, PValueFormat,
-    PValueStackMethod, PValueStackSpec, PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind, SheetId, SubcolumnMode, TableArchetype,
+    PValueStackMethod, PValueStackSpec, PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind, SubcolumnMode, TableArchetype,
     VariableRole, XyTable,
 };
 use curvebook_math::MathError;
@@ -50,7 +50,8 @@ fn audit_40_81_multiplicity_bky_anova_rejection_domains_and_nan_guards() {
         MultiplicityProcedure::LinearTrend,
         MultiplicityProcedure::TamhaneT2,
     ];
-    let (ra, rb) = (vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0]], vec![vec![2.0, 3.0, 4.0], vec![8.0, 9.0, 10.0]]);
+    let ra = vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0]];
+    let rb = vec![vec![2.0, 3.0, 4.0], vec![8.0, 9.0, 10.0]];
     for proc in anova_procs {
         assert!(matches!(try_adjust_p_values(&raw3, proc, 0.05), Err(StatsError::IncompatibleAnalysisSpec { .. })));
         assert!(matches!(
@@ -261,7 +262,9 @@ fn audit_r1_s02_07_zero_variance_posthoc_and_bky_edge() {
             if r.mean_diff.abs() > 0.0 {
                 assert!(r.statistic.is_infinite() && r.raw_p == 0.0 && r.adjusted_p_or_q == 0.0 && r.significant);
             } else {
-                assert_eq!((r.statistic, r.raw_p, r.significant), (0.0, 1.0, false));
+                assert_eq!(r.statistic, 0.0);
+                assert_eq!(r.raw_p, 1.0);
+                assert!(!r.significant);
                 if matches!(proc, MultiplicityProcedure::TwoStageBkyFdr) {
                     assert_close(r.adjusted_p_or_q, 0.35, 1e-12, "BKY zero-var equal");
                 }
@@ -316,7 +319,9 @@ fn audit_r1_s02_07_zero_variance_posthoc_and_bky_edge() {
 #[test]
 fn multiplicity_aud05_08_09_bky_sub_1e6_and_welch_posthoc_scaling() {
     // AUD-05-08 (Benjamini, Krieger & Yekutieli 2006 Def. 6): sub-1e-6 fdr_q oracle & invalid q -> NaN.
-    let (q, mut raw_p, mut strong) = (1e-7_f64, vec![9.5e-8; 9], vec![1e-9; 5]);
+    let q = 1e-7_f64;
+    let mut raw_p = vec![9.5e-8; 9];
+    let mut strong = vec![1e-9; 5];
     raw_p.push(0.5);
     strong.extend([0.5; 5]);
     let exp_first = (10.0 * 9.5e-8 / 9.0) * (1.0 + q);
@@ -338,7 +343,8 @@ fn multiplicity_aud05_08_09_bky_sub_1e6_and_welch_posthoc_scaling() {
     let n1 = [group_input(0, "G1", 1.0, 10.0, 0.0), group_input(1, "G2", 1.0, 11.0, 0.0), group_input(2, "G3", 5.0, 12.0, 1.0)];
     let huge = [group_input(0, "A", 20.0, 0.0, 1e100), group_input(1, "B", 20.0, 1e100, 1e100)];
     let tiny = [group_input(0, "A", 20.0, 0.0, 1e-100), group_input(1, "B", 20.0, 1e-100, 1e-102)];
-    let (exp_se, exp_df) = (1e100 * (2.0_f64 / 20.0).sqrt(), (1.0 + 1e-4_f64).powi(2) / (1.0 / 19.0 + 1e-8_f64 / 19.0));
+    let exp_se = 1e100 * (2.0_f64 / 20.0).sqrt();
+    let exp_df = (1.0 + 1e-4_f64).powi(2) / (1.0 / 19.0 + 1e-8_f64 / 19.0);
     for proc in [MultiplicityProcedure::GamesHowell, MultiplicityProcedure::TamhaneT2, MultiplicityProcedure::DunnettT3] {
         assert!(matches!(
             compare_groups_with_procedure(&n1, 1.0, 4.0, proc, 0.05, true),
@@ -513,80 +519,57 @@ mod independent_oracle {
 #[test]
 fn hand_calculated_oracle_unsorted_with_ties_all_seven_methods() {
     // Unsorted vector with exact ties at 0.04: sorted values = [0.002, 0.015, 0.04, 0.04, 0.80].
+    // Citations: Bonferroni; Holm (1979); Sidak (1967); Holm-Sidak (1967/1979/1987);
+    // Benjamini-Hochberg (1995); Benjamini-Yekutieli (2001, H_5 = 137/60);
+    // Benjamini-Krieger-Yekutieli two-stage adaptive (2006, q'=0.05/1.05=0.047619..., r1=2, m0_hat=3, scale=0.63).
     let raw = [0.04, 0.002, 0.04, 0.80, 0.015];
     let threshold = 0.05;
-
-    // 1. Bonferroni
-    let bonf = analyze_pvalue_stack(&raw, PValueStackMethod::Bonferroni, threshold).unwrap();
-    let exp_bonf = [0.20, 0.01, 0.20, 1.0, 0.075];
-    for (r, &e) in bonf.rows.iter().zip(&exp_bonf) {
-        assert_pval_close(r.adjusted_p_or_q, e, "bonferroni");
-    }
-    assert_eq!(bonf.discovery_count, 1);
-    assert_eq!(bonf.rows.iter().map(|r| r.discovery).collect::<Vec<_>>(), vec![false, true, false, false, false]);
-
-    // 2. Holm (1979)
-    let holm = analyze_pvalue_stack(&raw, PValueStackMethod::HolmBonferroni, threshold).unwrap();
-    let exp_holm = [0.12, 0.01, 0.12, 0.80, 0.06];
-    for (r, &e) in holm.rows.iter().zip(&exp_holm) {
-        assert_pval_close(r.adjusted_p_or_q, e, "holm");
-    }
-    assert_eq!(holm.discovery_count, 1);
-
-    // 3. Sidak (1967)
-    let sidak = analyze_pvalue_stack(&raw, PValueStackMethod::Sidak, threshold).unwrap();
-    let exp_sidak = [1.0 - 0.96_f64.powi(5), 1.0 - 0.998_f64.powi(5), 1.0 - 0.96_f64.powi(5), 1.0 - 0.20_f64.powi(5), 1.0 - 0.985_f64.powi(5)];
-    for (r, &e) in sidak.rows.iter().zip(&exp_sidak) {
-        assert_pval_close(r.adjusted_p_or_q, e, "sidak");
-    }
-    assert_eq!(sidak.discovery_count, 1);
-
-    // 4. Holm-Sidak (1967 / 1979 / 1987)
-    let hs = analyze_pvalue_stack(&raw, PValueStackMethod::HolmSidak, threshold).unwrap();
     let hs_04 = 1.0 - 0.96_f64.powi(3);
-    let exp_hs = [hs_04, 1.0 - 0.998_f64.powi(5), hs_04, 0.80, 1.0 - 0.985_f64.powi(4)];
-    for (r, &e) in hs.rows.iter().zip(&exp_hs) {
-        assert_pval_close(r.adjusted_p_or_q, e, "holm_sidak");
-    }
-    assert_eq!(hs.discovery_count, 1);
-
-    // 5. Benjamini-Hochberg (1995)
-    let bh = analyze_pvalue_stack(&raw, PValueStackMethod::BenjaminiHochberg, threshold).unwrap();
-    let exp_bh = [0.05, 0.01, 0.05, 0.80, 0.0375];
-    for (r, &e) in bh.rows.iter().zip(&exp_bh) {
-        assert_pval_close(r.adjusted_p_or_q, e, "bh");
-    }
-    assert_eq!(bh.discovery_count, 4);
-    assert_eq!(bh.rows.iter().map(|r| r.discovery).collect::<Vec<_>>(), vec![true, true, true, false, true]);
-
-    // 6. Benjamini-Yekutieli (2001): H_5 = 137/60
-    let by = analyze_pvalue_stack(&raw, PValueStackMethod::BenjaminiYekutieli, threshold).unwrap();
     let h5 = 137.0_f64 / 60.0_f64;
-    let exp_by = [5.0 * h5 * 0.04 / 4.0, 5.0 * h5 * 0.002, 5.0 * h5 * 0.04 / 4.0, 1.0, 5.0 * h5 * 0.015 / 2.0];
-    for (r, &e) in by.rows.iter().zip(&exp_by) {
-        assert_pval_close(r.adjusted_p_or_q, e, "by");
-    }
-    assert_eq!(by.discovery_count, 1);
-
-    // 7. Benjamini-Krieger-Yekutieli two-stage adaptive (2006)
-    // Stage 1 at q' = 0.05 / 1.05 = 0.047619...: BH q at rank 2 is 0.0375 <= q',
-    // rank 4 is 0.05 > q', so r1 = 2, m0_hat = 3, scale = (1 + 0.05) * (3 / 5) = 0.63.
-    let bky = analyze_pvalue_stack(&raw, PValueStackMethod::TwoStageBky, threshold).unwrap();
     let scale = (1.0 + threshold) * (3.0 / 5.0);
     // Notice rank 4 (p=0.04) = 0.0315 < 0.04 and rank 3 (p=0.04) = 0.042 clamped by running_min to 0.0315.
-    let exp_bky = [5.0 * scale * 0.04 / 4.0, 5.0 * scale * 0.002, 5.0 * scale * 0.04 / 4.0, 5.0 * scale * 0.80 / 5.0, 5.0 * scale * 0.015 / 2.0];
-    for (r, &e) in bky.rows.iter().zip(&exp_bky) {
-        assert_pval_close(r.adjusted_p_or_q, e, "bky");
-    }
-    assert_eq!(bky.discovery_count, 4);
-
-    // Verify input-row order and competition rank mapping on ties.
-    for res in [&bonf, &holm, &sidak, &hs, &bh, &by, &bky] {
+    type PvalCase = (PValueStackMethod, &'static str, [f64; 5], usize, Option<[bool; 5]>);
+    let cases: &[PvalCase] = &[
+        (PValueStackMethod::Bonferroni, "bonferroni", [0.20, 0.01, 0.20, 1.0, 0.075], 1, Some([false, true, false, false, false])),
+        (PValueStackMethod::HolmBonferroni, "holm", [0.12, 0.01, 0.12, 0.80, 0.06], 1, None),
+        (
+            PValueStackMethod::Sidak,
+            "sidak",
+            [1.0 - 0.96_f64.powi(5), 1.0 - 0.998_f64.powi(5), 1.0 - 0.96_f64.powi(5), 1.0 - 0.20_f64.powi(5), 1.0 - 0.985_f64.powi(5)],
+            1,
+            None,
+        ),
+        (PValueStackMethod::HolmSidak, "holm_sidak", [hs_04, 1.0 - 0.998_f64.powi(5), hs_04, 0.80, 1.0 - 0.985_f64.powi(4)], 1, None),
+        (PValueStackMethod::BenjaminiHochberg, "bh", [0.05, 0.01, 0.05, 0.80, 0.0375], 4, Some([true, true, true, false, true])),
+        (
+            PValueStackMethod::BenjaminiYekutieli,
+            "by",
+            [5.0 * h5 * 0.04 / 4.0, 5.0 * h5 * 0.002, 5.0 * h5 * 0.04 / 4.0, 1.0, 5.0 * h5 * 0.015 / 2.0],
+            1,
+            None,
+        ),
+        (
+            PValueStackMethod::TwoStageBky,
+            "bky",
+            [5.0 * scale * 0.04 / 4.0, 5.0 * scale * 0.002, 5.0 * scale * 0.04 / 4.0, 5.0 * scale * 0.80 / 5.0, 5.0 * scale * 0.015 / 2.0],
+            4,
+            None,
+        ),
+    ];
+    for &(method, lbl, exp, exp_disc, exp_flags) in cases {
+        let res = analyze_pvalue_stack(&raw, method, threshold).unwrap();
+        for (r, &e) in res.rows.iter().zip(&exp) {
+            assert_pval_close(r.adjusted_p_or_q, e, lbl);
+        }
+        assert_eq!(res.discovery_count, exp_disc, "{lbl}");
+        if let Some(flags) = exp_flags {
+            assert_eq!(res.rows.iter().map(|r| r.discovery).collect::<Vec<_>>(), flags);
+        }
+        // Verify input-row order, competition rank mapping on ties, and tied rows 0 and 2 equality.
         assert_eq!(res.rows.iter().map(|r| r.input_index).collect::<Vec<_>>(), vec![0, 1, 2, 3, 4]);
         assert_eq!(res.rows.iter().map(|r| r.table_row_index).collect::<Vec<_>>(), vec![0, 1, 2, 3, 4]);
         assert_eq!(res.rows.iter().map(|r| r.rank).collect::<Vec<_>>(), vec![3, 1, 3, 5, 2]);
         assert_eq!(res.rows.iter().map(|r| r.sorted_order).collect::<Vec<_>>(), vec![3, 1, 4, 5, 2]);
-        // Tied rows 0 and 2 (both p = 0.04) must receive identical adjusted P/q and discovery flag.
         assert_pval_close(res.rows[0].adjusted_p_or_q, res.rows[2].adjusted_p_or_q, "tie adjusted equality");
         assert_eq!(res.rows[0].discovery, res.rows[2].discovery);
     }
@@ -934,135 +917,71 @@ pub(crate) fn assert_cld_invariants(res: &CldResult, groups: &[CldGroupInput], i
         }
     }
 }
-fn make_col_sheet(id: &str, groups: &[(&str, &[f64])]) -> DataSheet {
-    let max_rows = groups.iter().map(|(_, vals)| vals.len()).max().unwrap_or(1);
-    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, groups.len(), max_rows).expect("col table");
-    for (c, (name, vals)) in groups.iter().enumerate() {
-        col.data_sets[c].title = (*name).to_owned();
-        col.data_sets[c].cells = (0..max_rows).map(|r| vec![vals.get(r).map_or_else(Cell::empty, |&v| Cell::number(v))]).collect();
+fn run_piepho_ns_case(groups: &[CldGroupInput], ns_pairs: &[(usize, usize)], exp_letters: &[&str], exp_count: Option<usize>, label: &str) {
+    let n = groups.len();
+    let mut sig = vec![vec![false; n]; n];
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let is_sig = !ns_pairs.contains(&(i, j));
+            sig[i][j] = is_sig;
+            sig[j][i] = is_sig;
+        }
     }
-    DataSheet::new(SheetId::new(id), id, TableArchetype::Column(col)).expect("data sheet")
+    let res = compute_cld_from_matrix(groups, &sig, CldOptions::default()).expect(label);
+    assert_cld_invariants(&res, groups, |a, b| sig[a][b], CldOrdering::DescendingMean);
+    if let Some(c) = exp_count {
+        assert_eq!(res.letter_count, c, "{label}");
+    }
+    let letters: Vec<&str> = res.sorted_assignments.iter().map(|a| a.letters.as_str()).collect();
+    assert_eq!(letters, exp_letters, "{label}");
 }
 #[test]
 fn piepho_2004_standard_overlapping_monotonic_groups() {
-    // 5 means ranked descending: G0=50, G1=45, G2=40, G3=33, G4=20.
-    // Non-significant subsets: {0,1}, {1,2,3}, {3,4} -> classic monotonic letters: a, ab, b, bc, c.
-    let groups = vec![
-        CldGroupInput { index: 0, label: "T1".into(), mean: 50.0 },
-        CldGroupInput { index: 1, label: "T2".into(), mean: 45.0 },
-        CldGroupInput { index: 2, label: "T3".into(), mean: 40.0 },
-        CldGroupInput { index: 3, label: "T4".into(), mean: 33.0 },
-        CldGroupInput { index: 4, label: "T5".into(), mean: 20.0 },
-    ];
-    let ns_pairs = [(0, 1), (1, 2), (1, 3), (2, 3), (3, 4)];
-    let mut sig = vec![vec![false; 5]; 5];
-    for i in 0..5 {
-        for j in (i + 1)..5 {
-            let is_ns = ns_pairs.contains(&(i, j));
-            sig[i][j] = !is_ns;
-            sig[j][i] = !is_ns;
-        }
-    }
-
-    let res = compute_cld_from_matrix(&groups, &sig, CldOptions::default()).expect("piepho monotonic");
-    assert_cld_invariants(&res, &groups, |a, b| sig[a][b], CldOrdering::DescendingMean);
-
-    let letters: Vec<&str> = res.sorted_assignments.iter().map(|a| a.letters.as_str()).collect();
-    assert_eq!(letters, vec!["a", "ab", "b", "bc", "c"]);
+    // 5 means ranked descending: G0=50, G1=45, G2=40, G3=33, G4=20; NS subsets {0,1}, {1,2,3}, {3,4}.
+    let groups: Vec<CldGroupInput> =
+        [50.0, 45.0, 40.0, 33.0, 20.0].iter().enumerate().map(|(i, &mean)| CldGroupInput { index: i, label: format!("T{}", i + 1), mean }).collect();
+    run_piepho_ns_case(&groups, &[(0, 1), (1, 2), (1, 3), (2, 3), (3, 4)], &["a", "ab", "b", "bc", "c"], None, "piepho monotonic");
 }
 #[test]
 fn piepho_2004_non_monotonic_unbalanced_ties_oracle() {
-    // Motivating unbalanced / non-monotonic example (Piepho 2004, Section 1-2):
-    // Treatment T1 (high precision) > T2 (high precision) > T3 (low precision, small n).
-    // Even though T1 > T2 > T3, |T1 - T2| is significant while T1 vs T3 and T2 vs T3 are NOT significant.
-    // Naive interval/underline algorithms fail; Piepho insert-and-absorb produces T1=a, T2=b, T3=ab.
+    // Motivating unbalanced / non-monotonic example (Piepho 2004, Section 1-2): T1>T2>T3, only (T1,T2) sig -> T1=a, T2=b, T3=ab.
     let groups = vec![
         CldGroupInput { index: 2, label: "T3_uncertain".into(), mean: 10.0 },
         CldGroupInput { index: 0, label: "T1_high".into(), mean: 25.0 },
         CldGroupInput { index: 1, label: "T2_mid".into(), mean: 18.0 },
     ];
-    // Matrix indexed in `groups` slice order: 0->T3, 1->T1, 2->T2. Only pair (T1, T2) is significant.
     let mut sig = vec![vec![false; 3]; 3];
     sig[1][2] = true;
     sig[2][1] = true;
-
     let res = compute_cld_from_matrix(&groups, &sig, CldOptions::default()).expect("non-monotonic 3-group");
     assert_cld_invariants(&res, &groups, |a, b| (a == 0 && b == 1) || (a == 1 && b == 0), CldOrdering::DescendingMean);
-
-    assert_eq!(res.letters_for_group(0), Some("a")); // T1 (mean 25)
-    assert_eq!(res.letters_for_group(1), Some("b")); // T2 (mean 18)
-    assert_eq!(res.letters_for_group(2), Some("ab")); // T3 (mean 10) bridges T1 and T2
+    assert_eq!(res.letters_for_group(0), Some("a"));
+    assert_eq!(res.letters_for_group(1), Some("b"));
+    assert_eq!(res.letters_for_group(2), Some("ab"));
 }
 #[test]
 fn piepho_2004_four_group_non_monotonic_diamond_oracle() {
-    // Piepho (2004) 4-group non-transitive / non-monotonic graph:
-    // Ordered means: T1=40, T2=30, T3=20, T4=10.
-    // Non-significant edges form 4-cycle: (0,1), (0,2), (1,3), (2,3); while (0,3) and (1,2) ARE significant!
-    // Maximal cliques: {0,1}, {0,2}, {1,3}, {2,3} -> T1=ab, T2=ac, T3=bd, T4=cd.
+    // Piepho (2004) 4-group non-transitive / non-monotonic 4-cycle -> T1=ab, T2=ac, T3=bd, T4=cd.
     let groups: Vec<CldGroupInput> = (0..4).map(|i| CldGroupInput { index: i, label: format!("G{i}"), mean: (40 - 10 * i) as f64 }).collect();
-    let ns_edges = [(0, 1), (0, 2), (1, 3), (2, 3)];
-    let mut sig = vec![vec![false; 4]; 4];
-    for i in 0..4 {
-        for j in (i + 1)..4 {
-            let is_sig = !ns_edges.contains(&(i, j));
-            sig[i][j] = is_sig;
-            sig[j][i] = is_sig;
-        }
-    }
-
-    let res = compute_cld_from_matrix(&groups, &sig, CldOptions::default()).expect("4-cycle");
-    assert_cld_invariants(&res, &groups, |a, b| sig[a][b], CldOrdering::DescendingMean);
-    let letters: Vec<&str> = res.sorted_assignments.iter().map(|a| a.letters.as_str()).collect();
-    assert_eq!(letters, vec!["ab", "ac", "bd", "cd"]);
+    run_piepho_ns_case(&groups, &[(0, 1), (0, 2), (1, 3), (2, 3)], &["ab", "ac", "bd", "cd"], None, "4-cycle");
 }
 #[test]
 fn piepho_2004_sweeping_eliminates_redundant_maximal_clique() {
-    // Classic Piepho (2004) Section 3 sweeping case (6 treatments):
-    // Non-significant maximal cliques produced by insert-and-absorb are:
-    //   C0 = {0, 1, 2}, C1 = {1, 2, 3}, C2 = {1, 3, 5}, C3 = {2, 3, 4}
-    // Note NONE of the 4 cliques is a subset of another single clique, so absorption keeps all 4!
-    // However, every pair in {1, 2, 3} is covered elsewhere: (1,2) in C0, (1,3) in C2, (2,3) in C3.
-    // Sweeping removes {1, 2, 3}, compressing 4 letters down to minimal 3 letters (`a`, `b`, `c`)!
+    // Classic Piepho (2004) Section 3 sweeping case (6 treatments): sweeping removes {1,2,3} down to 3 letters.
     let groups: Vec<CldGroupInput> = (0..6).map(|i| CldGroupInput { index: i, label: format!("T{}", i + 1), mean: (100 - 10 * i) as f64 }).collect();
-    let ns_pairs = [(0, 1), (0, 2), (1, 2), (2, 3), (2, 4), (3, 4), (1, 3), (1, 5), (3, 5)];
-    let mut sig = vec![vec![false; 6]; 6];
-    for i in 0..6 {
-        for j in (i + 1)..6 {
-            let is_sig = !ns_pairs.contains(&(i, j));
-            sig[i][j] = is_sig;
-            sig[j][i] = is_sig;
-        }
-    }
-
-    let res = compute_cld_from_matrix(&groups, &sig, CldOptions::default()).expect("piepho sweeping");
-    assert_cld_invariants(&res, &groups, |a, b| sig[a][b], CldOrdering::DescendingMean);
-    assert_eq!(res.letter_count, 3, "sweeping must drop redundant clique {{1,2,3}} down to 3 letters");
-
-    let letters: Vec<&str> = res.sorted_assignments.iter().map(|a| a.letters.as_str()).collect();
-    // {0,1,2} -> a, {1,3,5} -> b, {2,3,4} -> c
-    assert_eq!(letters, vec!["a", "ab", "ac", "bc", "c", "b"]);
+    run_piepho_ns_case(
+        &groups,
+        &[(0, 1), (0, 2), (1, 2), (2, 3), (2, 4), (3, 4), (1, 3), (1, 5), (3, 5)],
+        &["a", "ab", "ac", "bc", "c", "b"],
+        Some(3),
+        "piepho sweeping",
+    );
 }
 #[test]
 fn piepho_2004_unequal_sample_sizes_multi_gap_oracle() {
-    // 6 treatments with an extreme-variance group in the middle (`T3` overlaps all neighbors except `T6`)
-    // producing non-contiguous overlap structure: {0,1,2}, {1,2,3}, {2,4}, {4,5}.
+    // 6 treatments with extreme-variance middle group: cliques {0,1,2}->a, {1,2,3}->b, {2,4}->c, {4,5}->d.
     let groups: Vec<CldGroupInput> = (0..6).map(|i| CldGroupInput { index: i, label: format!("Trt{i}"), mean: (60 - 8 * i) as f64 }).collect();
-    let ns_pairs = [(0, 1), (0, 2), (1, 2), (1, 3), (2, 3), (2, 4), (4, 5)];
-    let mut sig = vec![vec![false; 6]; 6];
-    for i in 0..6 {
-        for j in (i + 1)..6 {
-            let is_sig = !ns_pairs.contains(&(i, j));
-            sig[i][j] = is_sig;
-            sig[j][i] = is_sig;
-        }
-    }
-
-    let res = compute_cld_from_matrix(&groups, &sig, CldOptions::default()).expect("multi-gap");
-    assert_cld_invariants(&res, &groups, |a, b| sig[a][b], CldOrdering::DescendingMean);
-    // Cliques: {0,1,2}->a, {1,2,3}->b, {2,4}->c, {4,5}->d
-    assert_eq!(res.letter_count, 4);
-    let letters: Vec<&str> = res.sorted_assignments.iter().map(|a| a.letters.as_str()).collect();
-    assert_eq!(letters, vec!["a", "ab", "abc", "b", "cd", "d"]);
+    run_piepho_ns_case(&groups, &[(0, 1), (0, 2), (1, 2), (1, 3), (2, 3), (2, 4), (4, 5)], &["a", "ab", "abc", "b", "cd", "d"], Some(4), "multi-gap");
 }
 #[test]
 fn piepho_2004_twenty_variety_structural_benchmark_56_maximal_assignments() {
@@ -1240,7 +1159,7 @@ fn consumes_all_pairwise_multiplicity_procedures_and_alpha_override() {
 }
 #[test]
 fn consumes_anova_and_kruskal_wallis_dunn_result_sheets_and_rejects_dunnett() {
-    let sheet = make_col_sheet(
+    let sheet = col_sheet(
         "d_anova",
         &[
             ("Vehicle", &[10.0, 11.0, 9.5, 10.5, 10.2]),
@@ -1387,7 +1306,7 @@ fn piepho_aud05_30_complexity_cap_blocks_exponential_matching_graph() {
         compute_cld_from_matrix(&groups, &sig, CldOptions::default()),
         Err(StatsError::InvalidParameter { name: "cld_complexity_limit", value }) if value > MAX_CLD_COLUMNS as f64
     ));
-    let src = make_col_sheet("cld-cap", &[("A", &[1.0, 2.0])]);
+    let src = col_sheet("cld-cap", &[("A", &[1.0, 2.0])]);
     let mut rs = ResultSheet::new(AnalysisSpec::new("res-cld", src.id, AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
     for i in 0..n {
         for j in (i + 1)..n {

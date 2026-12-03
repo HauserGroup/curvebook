@@ -512,6 +512,8 @@ fn full_project_document_covers_all_eight_archetypes_specs_results_graphs_layout
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
         }),
         AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong }),
         AnalysisKind::GeneralizedLinearModel(GlmSpec {
@@ -1275,4 +1277,14 @@ fn fa_x2_01_import_filter_spec_baseline_and_predicate_serde_and_legacy_compat() 
     let restored_filter = &legacy_doc.data_sheets[0].linked_regions[0].spec.filter;
     assert_eq!(restored_filter.baseline, None);
     assert_eq!(restored_filter.exclude_row_predicate, None);
+}
+
+#[test]
+fn residual_covariance_ar1_serde_aliases_roundtrip() {
+    use curvebook_doc::ResidualCovariance;
+    for raw in ["\"Ar1\"", "\"ar1\"", "\"ar_1\"", "\"autoregressive\""] {
+        let parsed: ResidualCovariance = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed, ResidualCovariance::Ar1, "alias {raw} must deserialize to Ar1");
+    }
+    assert_json_roundtrip(&ResidualCovariance::Ar1);
 }

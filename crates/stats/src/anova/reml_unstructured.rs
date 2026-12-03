@@ -20,7 +20,7 @@ use curvebook_math::sum::SummaryMoments;
 
 use crate::anova::factorial::checked_dense_vec;
 use crate::anova::reml::{
-    OwnedRemlFisherMats, RemlContrastCore, RemlFisherQ, RemlTermContrast, eval_reml_wald_terms_for_df, invert_reml_info, scale_dense,
+    OwnedRemlFisherMats, RemlContrastCore, RemlFisherQ, RemlTermContrast, eval_reml_wald_terms_for_df, invert_reml_info, reml_aic_bic, scale_dense,
     symmetrize_dense, trace_product,
 };
 use crate::anova::results::{UnstructuredFallbackReason, UnstructuredRemlResult};
@@ -1169,6 +1169,8 @@ pub(in crate::anova) fn fit_unstructured_rm_reml_with_method_and_core(
     }
     let correlation_matrix = unstructured_corr_from_cov(&covariance_matrix);
     let reml_log_lik = st_final.ll - n_minus_p * prep.y_scale.ln();
+    let n_cov_params = if fallback_reason == Some(UnstructuredFallbackReason::SingleSubject) { 1 } else { k_params };
+    let (aic, bic) = reml_aic_bic(reml_log_lik, n_minus_p, prep.p_eff, n_cov_params);
 
     let res = UnstructuredRemlResult {
         timepoint_labels: prep.active_labels,
@@ -1177,6 +1179,8 @@ pub(in crate::anova) fn fit_unstructured_rm_reml_with_method_and_core(
         correlation_matrix,
         mean_diagonal_variance,
         reml_log_lik,
+        aic,
+        bic,
         fixed_terms,
         satterthwaite_df,
         kenward_roger_df,

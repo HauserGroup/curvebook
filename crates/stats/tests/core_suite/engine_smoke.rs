@@ -85,12 +85,13 @@ fn two_group_and_bland_altman_suite() {
         TwoGroupMethod::RatioPairedT,
         TwoGroupMethod::LognormalUnpairedT,
         TwoGroupMethod::MannWhitneyU,
+        TwoGroupMethod::BrunnerMunzel,
         TwoGroupMethod::WilcoxonSignedRank,
         TwoGroupMethod::KolmogorovSmirnov,
         TwoGroupMethod::OneSampleT { hypothetical: 12.0 },
         TwoGroupMethod::OneSampleWilcoxon { hypothetical: 12.0 },
     ] {
-        let sp = TwoGroupSpec { method, two_tailed: true, compute_effect_sizes: true, mv_group_column: None, mv_response_column: None };
+        let sp = TwoGroupSpec { method, two_tailed: true, compute_effect_sizes: true, ..TwoGroupSpec::default() };
         let res = run_kind(&sheet, AnalysisKind::TwoGroupComparison(sp)).unwrap();
         assert!(!res.tabs.is_empty() && !res.checklist.is_empty());
     }
@@ -294,6 +295,8 @@ fn categorical_survival_roc_glm_and_multivariate() {
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
         }),
     )
     .unwrap();

@@ -1,33 +1,19 @@
 //! Custom DSL compiler, VM budgets, implicit equations, and RK45 ODE integration tests.
 
-use crate::common::assert_dsl_compile_err;
-use crate::common::cfg_fast;
-use crate::common::cfg_fast_rules;
-use crate::common::dsl_compile;
-use crate::common::fit_default;
-use crate::common::fit_with;
-use crate::common::param_ds_val;
-use crate::common::param_val;
-use crate::common::rule_local_bounds;
-use crate::common::rule_shared_bounds;
-use crate::common::rule_shared_init;
-use crate::common::series_xy;
-use crate::library_and_equations::assert_valid_tex_text_escapes;
-use curvebook_fit::CompiledDslModel;
-use curvebook_fit::DslEquationKind;
-use curvebook_fit::ParametricModel;
-use curvebook_fit::dsl::DslWarningKind;
-use curvebook_fit::error::FitError;
-use curvebook_fit::error::FitStatus;
-use curvebook_fit::format_model_equation_tex_for_dataset;
-use curvebook_fit::integrate_rk45;
-use curvebook_fit::solver::SolverConfig;
-use curvebook_fit::solver::fit_nonlinear;
-use curvebook_fit::tex_format::format_model_equation_tex;
-use curvebook_fit::types::DataPoint;
-use curvebook_fit::types::HookContext;
-use curvebook_testkit::assert_approx_eq;
 use std::time::Instant;
+
+use crate::common::{
+    assert_dsl_compile_err, cfg_fast, cfg_fast_rules, dsl_compile, fit_default, fit_with, param_ds_val, param_val, rule_local_bounds,
+    rule_shared_bounds, rule_shared_init, series_xy,
+};
+use crate::library_and_equations::assert_valid_tex_text_escapes;
+use curvebook_fit::dsl::DslWarningKind;
+use curvebook_fit::error::{FitError, FitStatus};
+use curvebook_fit::solver::{SolverConfig, fit_nonlinear};
+use curvebook_fit::tex_format::format_model_equation_tex;
+use curvebook_fit::types::{DataPoint, HookContext};
+use curvebook_fit::{CompiledDslModel, DslEquationKind, ParametricModel, format_model_equation_tex_for_dataset, integrate_rk45};
+use curvebook_testkit::assert_approx_eq;
 
 #[test]
 fn audit_42_ode_preserves_dataset_prefixed_ic_and_t0_in_global_fit() {

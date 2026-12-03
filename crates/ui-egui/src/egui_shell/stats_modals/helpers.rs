@@ -437,6 +437,7 @@ pub(super) fn render_cov_structure_picker(
             .with_enablement(enablement.clone()),
         SegmentItem::new("edit.reml.un", "Unstructured", ResidualCovariance::Unstructured, current == ResidualCovariance::Unstructured)
             .with_enablement(enablement.clone()),
+        SegmentItem::new("edit.reml.ar1", "AR(1)", ResidualCovariance::Ar1, current == ResidualCovariance::Ar1).with_enablement(enablement.clone()),
     ]) {
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::FactorialAnova(f) = kind {

@@ -59,6 +59,7 @@ fn kind_first_non_finite_float(kind: &AnalysisKind) -> Option<String> {
             | TwoGroupMethod::LognormalUnpairedT
             | TwoGroupMethod::LognormalWelchT
             | TwoGroupMethod::MannWhitneyU
+            | TwoGroupMethod::BrunnerMunzel
             | TwoGroupMethod::WilcoxonSignedRank
             | TwoGroupMethod::KolmogorovSmirnov
             | TwoGroupMethod::PairedSignTest => None,
@@ -75,10 +76,11 @@ fn kind_first_non_finite_float(kind: &AnalysisKind) -> Option<String> {
             .find_map(|(idx, p)| non_finite(*p, || format!("analysis.expected_proportions[{idx}]")))
             .or_else(|| non_finite_opt(c.null_proportion, at("null_proportion"))),
         AnalysisKind::Survival(s) => match s {
-            SurvivalAnalysisSpec::KaplanMeier { multiplicity, event_code, censored_code, .. } => {
+            SurvivalAnalysisSpec::KaplanMeier { multiplicity, event_code, censored_code, rmst_horizon, .. } => {
                 non_finite(multiplicity.threshold, at("multiplicity.threshold"))
                     .or_else(|| non_finite_opt(*event_code, at("survival.event_code")))
                     .or_else(|| non_finite_opt(*censored_code, at("survival.censored_code")))
+                    .or_else(|| non_finite_opt(*rmst_horizon, at("survival.rmst_horizon")))
             }
             SurvivalAnalysisSpec::CoxProportionalHazards { covariate_profiles, event_code, censored_code, .. } => {
                 non_finite_opt(*event_code, at("survival.event_code"))

@@ -1,0 +1,41 @@
+//! Consolidated egui shell, grid, modal, ingestion, and i18n/a11y integration test suite.
+#![forbid(unsafe_code)]
+
+#[path = "../common/mod.rs"]
+mod common;
+#[path = "../human_wf_common/mod.rs"]
+mod human_wf_common;
+
+mod advanced_stats_ui;
+mod analysis_param_footers;
+mod analyze_settings_first;
+mod ancova_multivariate_ui;
+mod buffered_studio_edits;
+mod cjk_rtl_hidpi_desktop_qa;
+mod control_auth_and_panic;
+mod descriptive_custom_percentile_ui;
+mod dialogs_canvas;
+mod feedback_github_issue;
+mod form_ctx_parity;
+mod frequency_histogram_ui;
+mod graph_and_app_modals;
+mod graph_presets;
+mod grid_interactions;
+mod helpers;
+mod i18n_hidpi_a11y;
+mod i18n_theme;
+mod interaction_hidpi_qol;
+mod manual_menu_paths;
+mod menu_label_hygiene;
+mod modal_hover_help;
+mod popup_matrix;
+mod rm_sphericity_and_reduction_ui;
+mod rv_ledger_third_pass_ui;
+mod sheet_delete_confirm;
+mod shell_chrome;
+mod stage_and_split;
+mod stats_and_fit_modals;
+mod studio_and_footer;
+mod ui_parity_ux;
+mod welcome_and_nav;
+mod zz_overlap_probe;

@@ -1,106 +1,50 @@
-use super::common::all_points_finite;
-use super::common::scene_texts;
 use crate::annotations_and_layout::TestResult;
+use crate::common::{all_points_finite, col_sheet, scene_texts, scene_texts as find_texts};
 use crate::diagnostics_and_distributions::mv_encoding;
 use crate::scales_axes::{extract_y_tick_numbers, log10_axis};
-use curvebook_chart::ChartScene;
-use curvebook_chart::PathCmd;
-use curvebook_chart::PointPt;
-use curvebook_chart::ScenePrimitive;
-use curvebook_chart::compile_graph;
-use curvebook_doc::AdditionalTick;
-use curvebook_doc::AnalysisKind;
-use curvebook_doc::AnalysisSpec;
-use curvebook_doc::AnnotationShapeKind;
-use curvebook_doc::AreaFillSpec;
-use curvebook_doc::AxisSegment;
-use curvebook_doc::AxisThreshold;
-use curvebook_doc::BracketLabelMode;
-use curvebook_doc::BracketStyle;
-use curvebook_doc::BreakOrnament;
-use curvebook_doc::CartesianOrientation;
-use curvebook_doc::CategoricalTickSource;
-use curvebook_doc::Cell;
-use curvebook_doc::ColumnDesignHint;
-use curvebook_doc::ColumnTable;
-use curvebook_doc::CompactLetterDisplaySpec;
-use curvebook_doc::ConnectingLineStyle;
-use curvebook_doc::ConstantValue;
-use curvebook_doc::CurveSamplePoint;
-use curvebook_doc::DataSheet;
-use curvebook_doc::DemingErrorSpec;
-use curvebook_doc::EquationDisplayMode;
-use curvebook_doc::ErrorBarDirection;
-use curvebook_doc::ErrorBarMetric;
-use curvebook_doc::ErrorBarSpec;
-use curvebook_doc::FittedCurveOverlay;
-use curvebook_doc::FramePreset;
-use curvebook_doc::GraphAnnotation;
-use curvebook_doc::GraphKind;
-use curvebook_doc::GraphSheet;
-use curvebook_doc::GraphSpec;
-use curvebook_doc::GraphicalDataObject;
-use curvebook_doc::GroupedArrangement;
-use curvebook_doc::GroupedTable;
-use curvebook_doc::InfoConstant;
-use curvebook_doc::InfoSheet;
-use curvebook_doc::LineConnectionKind;
-use curvebook_doc::LinearRegressionSpec;
-use curvebook_doc::MultipleVariablesTable;
-use curvebook_doc::MultiplicityMethod;
-use curvebook_doc::MultiplicitySpec;
-use curvebook_doc::MultivariatePlotMode;
-use curvebook_doc::NestedTable;
-use curvebook_doc::NonlinearFitSpec;
-use curvebook_doc::OneWayAnovaSpec;
-use curvebook_doc::OneWayMethod;
-use curvebook_doc::PairwiseBracketSpec;
-use curvebook_doc::PairwiseComparisonRecord;
-use curvebook_doc::PairwiseDisplayMode;
-use curvebook_doc::PointStyleOverride;
-use curvebook_doc::ProjectDocument;
-use curvebook_doc::RectPt;
-use curvebook_doc::RectPt as DocRectPt;
-use curvebook_doc::RegressionOverlaySpec;
-use curvebook_doc::ReplicateLineMode;
-use curvebook_doc::ReplicateOverlayStyle;
-use curvebook_doc::ResultScalarEntry;
-use curvebook_doc::ResultSheet;
-use curvebook_doc::ResultStatus;
-use curvebook_doc::SeriesOffsetSpec;
-use curvebook_doc::SheetId;
-use curvebook_doc::SubcolumnMode;
-use curvebook_doc::SummaryMeasure;
-use curvebook_doc::TableArchetype;
-use curvebook_doc::TickLabelFormat;
-use curvebook_doc::VariableRole;
-use curvebook_doc::WhiskerMethod;
-use curvebook_doc::XColumnMode;
-use curvebook_doc::XyTable;
+use curvebook_chart::{ChartScene, PathCmd, PointPt, ScenePrimitive, compile_graph};
 use curvebook_doc::result::ErrorCode;
-use curvebook_fit::HookContext;
-use curvebook_fit::execute_analysis;
-use curvebook_math::AxisScale;
-use curvebook_math::ConfidenceLevel;
-use curvebook_math::PValueFormat;
-use curvebook_palette::LineDashStyle;
-use curvebook_palette::MarkerFillMode;
-use curvebook_palette::MarkerShape;
-use curvebook_palette::MarkerStyle;
-use curvebook_palette::PaletteId;
-use curvebook_palette::Rgba8;
+use curvebook_doc::{
+    AdditionalTick, AnalysisKind, AnalysisSpec, AnnotationShapeKind, AreaFillSpec, AxisSegment, AxisThreshold, BracketLabelMode, BracketStyle,
+    BreakOrnament, CartesianOrientation, CategoricalTickSource, Cell, ColumnDesignHint, ColumnTable, CompactLetterDisplaySpec, ConnectingLineStyle,
+    ConstantValue, CurveSamplePoint, DataSheet, DemingErrorSpec, EquationDisplayMode, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec,
+    FittedCurveOverlay, FramePreset, GraphAnnotation, GraphKind, GraphSheet, GraphSpec, GraphicalDataObject, GroupedArrangement, GroupedTable,
+    InfoConstant, InfoSheet, LineConnectionKind, LinearRegressionSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec,
+    MultivariatePlotMode, NestedTable, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, PairwiseBracketSpec, PairwiseComparisonRecord,
+    PairwiseDisplayMode, PointStyleOverride, ProjectDocument, RectPt, RectPt as DocRectPt, RegressionOverlaySpec, ReplicateLineMode,
+    ReplicateOverlayStyle, ResultScalarEntry, ResultSheet, ResultStatus, SeriesOffsetSpec, SheetId, SubcolumnMode, SummaryMeasure, TableArchetype,
+    TickLabelFormat, VariableRole, WhiskerMethod, XColumnMode, XyTable,
+};
+use curvebook_fit::{HookContext, execute_analysis};
+use curvebook_math::{AxisScale, ConfidenceLevel, PValueFormat};
+use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
 use std::error::Error;
 use std::time::Instant;
 
-fn find_texts(scene: &ChartScene) -> Vec<String> {
-    scene
-        .primitives
-        .iter()
-        .filter_map(|p| match p {
-            ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
-            _ => None,
-        })
-        .collect()
+fn legend_white_box_x_bounds(scene: &ChartScene) -> Option<(f64, f64)> {
+    scene.primitives.iter().find_map(|p| match p {
+        ScenePrimitive::Path { path, fill: Some(fill), stroke: Some(_), clip: None } if fill.color == Rgba8::rgba(255, 255, 255, 235) => {
+            let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
+            for cmd in &path.commands {
+                if let PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) = *cmd {
+                    min_x = min_x.min(pt.x);
+                    max_x = max_x.max(pt.x);
+                }
+            }
+            (min_x.is_finite() && max_x.is_finite()).then_some((min_x, max_x))
+        }
+        _ => None,
+    })
+}
+
+fn assert_legend_outside_plot(scene: &ChartScene, min_gap_pt: f64, label: &str) {
+    let (bx0, bx1) = legend_white_box_x_bounds(scene).unwrap_or_else(|| panic!("{label}: expected bordered legend rect"));
+    assert!(
+        bx0 > scene.plot_rect_pt.right() + min_gap_pt - 1e-6,
+        "{label} legend overlapped plot: legend=[{bx0:.1}, {bx1:.1}], plot_right={:.1}",
+        scene.plot_rect_pt.right()
+    );
+    assert!(bx1 <= scene.width_pt, "{label} legend overflowed canvas: bx1={bx1:.1}, width={:.1}", scene.width_pt);
 }
 
 #[test]
@@ -489,21 +433,19 @@ fn xy_broken_axes_split_curves_and_emit_log_warnings() {
 fn column_grouped_and_nested_all_gdos_and_arrangements() {
     // 1. Column table across BoxAndWhisker (with Tukey outlier), Violin (full & half), Bar+Beeswarm, AlignedDotPlot, FloatingBar
     let mut doc = ProjectDocument::new("Column & Violin").unwrap();
-    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 5, 8).unwrap();
-    let samples = [
-        [10.0, 12.0, 11.0, 13.0, 12.5, 11.5, 10.5, 42.0], // Box Tukey outlier at 42.0
-        [18.0, 20.0, 19.0, 22.0, 21.0, 23.0, 20.5, 19.5], // Violin full
-        [24.0, 25.0, 26.0, 28.0, 30.0, 27.0, 25.5, 29.0], // Half violin + points
-        [15.0, 16.0, 14.0, 17.0, 15.5, 16.5, 15.2, 16.8], // Bar + DeterministicBeeswarm
-        [30.0, 32.0, 31.0, 33.0, 29.0, 34.0, 31.5, 32.5], // AlignedDotPlot + FloatingBar check
-    ];
-    for (c, vals) in samples.iter().enumerate() {
-        col.data_sets[c].title = format!("G{}", c + 1);
-        for (r, &v) in vals.iter().enumerate() {
-            col.data_sets[c].cells[r][0] = Cell::number(v);
-        }
-    }
-    doc.add_data_sheet(DataSheet::new("d-col", "Column", TableArchetype::Column(col)).unwrap()).unwrap();
+    let col_ds = col_sheet(
+        "d-col",
+        "Column",
+        &[
+            ("G1", &[10.0, 12.0, 11.0, 13.0, 12.5, 11.5, 10.5, 42.0]), // Box Tukey outlier at 42.0
+            ("G2", &[18.0, 20.0, 19.0, 22.0, 21.0, 23.0, 20.5, 19.5]), // Violin full
+            ("G3", &[24.0, 25.0, 26.0, 28.0, 30.0, 27.0, 25.5, 29.0]), // Half violin + points
+            ("G4", &[15.0, 16.0, 14.0, 17.0, 15.5, 16.5, 15.2, 16.8]), // Bar + DeterministicBeeswarm
+            ("G5", &[30.0, 32.0, 31.0, 33.0, 29.0, 34.0, 31.5, 32.5]), // AlignedDotPlot + FloatingBar check
+        ],
+    )
+    .unwrap();
+    doc.add_data_sheet(col_ds).unwrap();
     let mut g_col = GraphSheet::new_uninitialized_for_data("g-col", doc.data_sheet(&SheetId::new("d-col")).unwrap()).unwrap();
     let palette = PaletteId::OkabeIto;
     g_col.spec.series[0].gdo = GraphicalDataObject::BoxAndWhisker {
@@ -861,33 +803,11 @@ fn model_equation_box_live_refresh_across_xy_and_column_graphs() {
 
 #[test]
 fn auto_legend_stays_outside_plot_rect_for_dose_response_and_column_labels() {
-    fn legend_box_x_bounds(scene: &curvebook_chart::ChartScene) -> Option<(f64, f64)> {
-        scene.primitives.iter().find_map(|p| match p {
-            ScenePrimitive::Path { path, fill: Some(fill), stroke: Some(_), clip: None }
-                if fill.color == curvebook_palette::Rgba8::rgba(255, 255, 255, 235) =>
-            {
-                let mut min_x = f64::INFINITY;
-                let mut max_x = f64::NEG_INFINITY;
-                for cmd in &path.commands {
-                    match *cmd {
-                        PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) => {
-                            min_x = min_x.min(pt.x);
-                            max_x = max_x.max(pt.x);
-                        }
-                        _ => {}
-                    }
-                }
-                (min_x.is_finite() && max_x.is_finite()).then_some((min_x, max_x))
-            }
-            _ => None,
-        })
-    }
-
     // 1. XY dose-response curve with realistic series titles (>8 chars) on default 360x260 canvas.
     let mut xy = XyTable::new(SubcolumnMode::Single, 3, 5).unwrap();
-    xy.data_sets[0].title = String::from("Wild-Type");
-    xy.data_sets[1].title = String::from("Variant R1");
-    xy.data_sets[2].title = String::from("Compound A (10 uM)");
+    for (i, t) in ["Wild-Type", "Variant R1", "Compound A (10 uM)"].into_iter().enumerate() {
+        xy.data_sets[i].title = String::from(t);
+    }
     for (row, x) in [-9.0, -8.0, -7.0, -6.0, -5.0].into_iter().enumerate() {
         xy.x_cells[row] = vec![Cell::number(x)];
         xy.data_sets[0].cells[row] = vec![Cell::number(10.0 + (row as f64) * 20.0)];
@@ -901,13 +821,7 @@ fn auto_legend_stays_outside_plot_rect_for_dose_response_and_column_labels() {
     graph.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
 
     let scene = compile_graph(&graph, &doc).unwrap();
-    let (bx0, bx1) = legend_box_x_bounds(&scene).expect("bordered legend rect");
-    assert!(
-        bx0 > scene.plot_rect_pt.right(),
-        "XY dose-response legend overlapped plot: legend=[{bx0:.1}, {bx1:.1}], plot_right={:.1}",
-        scene.plot_rect_pt.right()
-    );
-    assert!(bx1 <= scene.width_pt, "XY dose-response legend overflowed canvas: bx1={bx1:.1}, width={:.1}", scene.width_pt);
+    assert_legend_outside_plot(&scene, 0.0, "XY dose-response");
     for expected in ["Wild-Type", "Variant R1", "Compound A (10 uM)"] {
         let label_x = scene
             .primitives
@@ -924,65 +838,23 @@ fn auto_legend_stays_outside_plot_rect_for_dose_response_and_column_labels() {
     let long_label = "Compound A + 100 nM Inhibitor B";
     graph.spec.series[2].legend_label = Some(String::from(long_label));
     let long_scene = compile_graph(&graph, &doc).unwrap();
-    let (lbx0, lbx1) = legend_box_x_bounds(&long_scene).expect("bordered long legend rect");
-    assert!(
-        lbx0 > long_scene.plot_rect_pt.right(),
-        "long legend overlapped plot: legend=[{lbx0:.1}, {lbx1:.1}], plot_right={:.1}",
-        long_scene.plot_rect_pt.right()
-    );
-    assert!(lbx1 <= long_scene.width_pt, "long legend overflowed canvas: lbx1={lbx1:.1}, width={:.1}", long_scene.width_pt);
+    assert_legend_outside_plot(&long_scene, 0.0, "long");
     assert!(find_texts(&long_scene).iter().any(|t| t == long_label), "long legend label must not be truncated");
 
     // 3. Column graph with multi-word group titles also keeps auto legend outside-right.
-    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
-    col.data_sets[0].title = String::from("Vehicle Control");
-    col.data_sets[1].title = String::from("Inhibitor 100 nM");
-    for c in 0..2 {
-        for r in 0..3 {
-            col.data_sets[c].cells[r][0] = Cell::number((c * 10 + r + 5) as f64);
-        }
-    }
-    let ds_col = DataSheet::new("ds-col-leg", "Groups", TableArchetype::Column(col)).unwrap();
+    let ds_col = col_sheet("ds-col-leg", "Groups", &[("Vehicle Control", &[5.0, 6.0, 7.0]), ("Inhibitor 100 nM", &[15.0, 16.0, 17.0])]).unwrap();
     doc.add_data_sheet(ds_col.clone()).unwrap();
     let mut g_col = GraphSheet::new_uninitialized_for_data("g-col-leg", &ds_col).unwrap();
     g_col.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
-    let col_scene = compile_graph(&g_col, &doc).unwrap();
-    let (cbx0, cbx1) = legend_box_x_bounds(&col_scene).expect("bordered column legend rect");
-    assert!(
-        cbx0 > col_scene.plot_rect_pt.right(),
-        "column legend overlapped plot: legend=[{cbx0:.1}, {cbx1:.1}], plot_right={:.1}",
-        col_scene.plot_rect_pt.right()
-    );
-    assert!(cbx1 <= col_scene.width_pt, "column legend overflowed canvas: cbx1={cbx1:.1}, width={:.1}", col_scene.width_pt);
+    assert_legend_outside_plot(&compile_graph(&g_col, &doc).unwrap(), 0.0, "column");
 }
 
 #[test]
 fn auto_legend_respects_parts_of_whole_horizontal_overlays_grouped_and_y2() {
-    use curvebook_doc::{CartesianOrientation, GroupedTable, PartsOfWholeTable};
-
-    fn legend_box_x_bounds(scene: &curvebook_chart::ChartScene) -> Option<(f64, f64)> {
-        scene.primitives.iter().find_map(|p| match p {
-            ScenePrimitive::Path { path, fill: Some(fill), stroke: Some(_), clip: None }
-                if fill.color == curvebook_palette::Rgba8::rgba(255, 255, 255, 235) =>
-            {
-                let mut min_x = f64::INFINITY;
-                let mut max_x = f64::NEG_INFINITY;
-                for cmd in &path.commands {
-                    match *cmd {
-                        PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) => {
-                            min_x = min_x.min(pt.x);
-                            max_x = max_x.max(pt.x);
-                        }
-                        _ => {}
-                    }
-                }
-                (min_x.is_finite() && max_x.is_finite()).then_some((min_x, max_x))
-            }
-            _ => None,
-        })
-    }
+    use curvebook_doc::PartsOfWholeTable;
 
     let mut doc = ProjectDocument::default();
+    let bordered_legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
 
     // 1. Parts-of-Whole: formatted "Name (XX.X%)" legend must fit outside-right at full font size.
     let mut pow = PartsOfWholeTable::new(1, 2).unwrap();
@@ -991,11 +863,8 @@ fn auto_legend_respects_parts_of_whole_horizontal_overlays_grouped_and_y2() {
     let ds_pow = DataSheet::new("ds-pow", "Response", TableArchetype::PartsOfWhole(pow)).unwrap();
     doc.add_data_sheet(ds_pow.clone()).unwrap();
     let mut g_pow = GraphSheet::new_uninitialized_for_data("g-pow", &ds_pow).unwrap();
-    g_pow.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
-    let pow_scene = compile_graph(&g_pow, &doc).unwrap();
-    let (px0, px1) = legend_box_x_bounds(&pow_scene).expect("bordered parts-of-whole legend");
-    assert!(px0 > pow_scene.plot_rect_pt.right(), "PoW legend overlapped plot: [{px0:.1}, {px1:.1}] vs {:.1}", pow_scene.plot_rect_pt.right());
-    assert!(px1 <= pow_scene.width_pt, "PoW legend overflowed canvas: {px1:.1} > {:.1}", pow_scene.width_pt);
+    g_pow.spec.legend = bordered_legend;
+    assert_legend_outside_plot(&compile_graph(&g_pow, &doc).unwrap(), 0.0, "PoW");
 
     // 2. Grouped table with empty `spec.series` still reserves right margin for auto-built legend items.
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 2, 2).unwrap();
@@ -1010,24 +879,14 @@ fn auto_legend_respects_parts_of_whole_horizontal_overlays_grouped_and_y2() {
     doc.add_data_sheet(ds_grp.clone()).unwrap();
     let mut g_grp = GraphSheet::new_uninitialized_for_data("g-grp-empty-series", &ds_grp).unwrap();
     g_grp.spec.series.clear();
-    g_grp.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
-    let grp_scene = compile_graph(&g_grp, &doc).unwrap();
-    let (gx0, gx1) = legend_box_x_bounds(&grp_scene).expect("bordered grouped legend");
-    assert!(gx0 > grp_scene.plot_rect_pt.right(), "grouped legend overlapped plot: [{gx0:.1}, {gx1:.1}] vs {:.1}", grp_scene.plot_rect_pt.right());
-    assert!(gx1 <= grp_scene.width_pt, "grouped legend overflowed canvas: {gx1:.1} > {:.1}", grp_scene.width_pt);
+    g_grp.spec.legend = bordered_legend;
+    assert_legend_outside_plot(&compile_graph(&g_grp, &doc).unwrap(), 0.0, "grouped");
 
     // 3. Horizontal grouped chart with brackets/CLD offsets auto legend past the overlay band.
     let mut g_horiz = GraphSheet::new_uninitialized_for_data("g-grp-horiz", &ds_grp).unwrap();
     g_horiz.spec.orientation = CartesianOrientation::Horizontal;
-    g_horiz.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
-    let horiz_scene = compile_graph(&g_horiz, &doc).unwrap();
-    let (hx0, hx1) = legend_box_x_bounds(&horiz_scene).expect("bordered horizontal legend");
-    assert!(
-        hx0 > horiz_scene.plot_rect_pt.right(),
-        "horizontal legend overlapped plot: [{hx0:.1}, {hx1:.1}] vs {:.1}",
-        horiz_scene.plot_rect_pt.right()
-    );
-    assert!(hx1 <= horiz_scene.width_pt, "horizontal legend overflowed canvas: {hx1:.1} > {:.1}", horiz_scene.width_pt);
+    g_horiz.spec.legend = bordered_legend;
+    assert_legend_outside_plot(&compile_graph(&g_horiz, &doc).unwrap(), 0.0, "horizontal");
 
     // 4. Dual-Y2 XY chart places auto legend outside-right past the Y2 axis band.
     let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3).unwrap();
@@ -1043,15 +902,8 @@ fn auto_legend_respects_parts_of_whole_horizontal_overlays_grouped_and_y2() {
     let mut g_y2 = GraphSheet::new_uninitialized_for_data("g-y2-leg", &ds_y2).unwrap();
     g_y2.spec.y2_axis = Some(curvebook_doc::AxisSpec::linear("Y2"));
     g_y2.spec.series[1].bind_to_right_y2 = true;
-    g_y2.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
-    let y2_scene = compile_graph(&g_y2, &doc).unwrap();
-    let (yx0, yx1) = legend_box_x_bounds(&y2_scene).expect("bordered dual-Y2 legend");
-    assert!(
-        yx0 >= y2_scene.plot_rect_pt.right() + 48.0,
-        "dual-Y2 legend overlapped plot or Y2 band: [{yx0:.1}, {yx1:.1}], plot_right={:.1}",
-        y2_scene.plot_rect_pt.right()
-    );
-    assert!(yx1 <= y2_scene.width_pt, "dual-Y2 legend overflowed canvas: {yx1:.1} > {:.1}", y2_scene.width_pt);
+    g_y2.spec.legend = bordered_legend;
+    assert_legend_outside_plot(&compile_graph(&g_y2, &doc).unwrap(), 48.0, "dual-Y2");
 }
 
 #[test]
@@ -1454,19 +1306,11 @@ fn compile_beeswarm_n(n: usize, uniform_val: Option<f64>) -> TestRes<ChartScene>
     }
 
     let ds = DataSheet::new(SheetId::new("col_bs"), "Beeswarm", TableArchetype::Column(table))?;
-    let mut spec = GraphSpec::default_for_data_sheet(&ds);
-    spec.kind = GraphKind::Column;
+    let mut graph = GraphSheet::new_uninitialized_for_data(SheetId::new("g_bs"), &ds)?;
+    graph.initialized = true;
+    graph.spec.kind = GraphKind::Column;
     let mut doc = make_doc("Beeswarm")?;
     doc.add_data_sheet(ds)?;
-    let graph = GraphSheet {
-        id: SheetId::new("g_bs"),
-        title: String::from("Beeswarm"),
-        initialized: true,
-        spec,
-        floating_notes: Vec::new(),
-        color_tag: None,
-        origin: None,
-    };
     doc.add_graph_sheet(graph.clone())?;
     Ok(compile_graph(&graph, &doc)?)
 }
@@ -2312,39 +2156,50 @@ fn sec09_02_categorical_summary_student_t_ci_and_insufficient_n_warning() -> Tes
 
 #[test]
 fn sec09_02_categorical_summary_geom_mean_capless_log_clamp_before_after_and_overrides() -> TestResult {
+    let mv_cat_sheet = |id: &str, title: &str, cat_title: &str, val_title: &str, rows: &[(&str, f64)]| -> TestResult<DataSheet> {
+        let mut mv = MultipleVariablesTable::new(2, rows.len())?;
+        mv.variables[0].title = String::from(cat_title);
+        mv.variables[0].role = VariableRole::Categorical;
+        mv.variables[1].title = String::from(val_title);
+        mv.variables[1].role = VariableRole::Continuous;
+        for (r, &(grp, val)) in rows.iter().enumerate() {
+            mv.variables[0].cells[r] = Cell::text(grp);
+            mv.variables[1].cells[r] = Cell::number(val);
+        }
+        Ok(DataSheet::new(SheetId::new(id), title, TableArchetype::MultipleVariables(mv))?)
+    };
+    let mv_cat_graph = |id: &str, ds: &DataSheet, gdo: GraphicalDataObject, y_error_bars: Option<ErrorBarSpec>| -> TestResult<GraphSheet> {
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new(id), ds)?;
+        gs.initialized = true;
+        gs.spec.kind = GraphKind::MultipleVariables;
+        gs.spec.multivariate = Some(mv_encoding(MultivariatePlotMode::CategoricalSummary { gdo, y_error_bars }, 0, 1));
+        Ok(gs)
+    };
+
     // 1. GeometricMean warns & omits non-positive group while still rendering positive group.
-    let mut mv = MultipleVariablesTable::new(2, 5)?;
-    mv.variables[0].title = String::from("Arm");
-    mv.variables[0].role = VariableRole::Categorical;
-    mv.variables[1].title = String::from("Signal");
-    mv.variables[1].role = VariableRole::Continuous;
-    let rows = [("ZeroArm", 0.0), ("ZeroArm", 4.0), ("ZeroArm", 8.0), ("PosArm", 2.0), ("PosArm", 8.0)];
-    for (r, (grp, val)) in rows.into_iter().enumerate() {
-        mv.variables[0].cells[r] = Cell::text(grp);
-        mv.variables[1].cells[r] = Cell::number(val);
-    }
-    let ds = DataSheet::new(SheetId::new("mv-gm"), "GeomMean", TableArchetype::MultipleVariables(mv))?;
+    let ds = mv_cat_sheet(
+        "mv-gm",
+        "GeomMean",
+        "Arm",
+        "Signal",
+        &[("ZeroArm", 0.0), ("ZeroArm", 4.0), ("ZeroArm", 8.0), ("PosArm", 2.0), ("PosArm", 8.0)],
+    )?;
     let mut doc = make_doc("CatGM")?;
     doc.add_data_sheet(ds.clone())?;
 
     let bar_border = Rgba8::rgb(11, 22, 33);
-    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-gm"), &ds)?;
-    gs.initialized = true;
-    gs.spec.kind = GraphKind::MultipleVariables;
-    gs.spec.multivariate = Some(mv_encoding(
-        MultivariatePlotMode::CategoricalSummary {
-            gdo: GraphicalDataObject::BarWithReplicates {
-                summary: SummaryMeasure::GeometricMean,
-                fill_color: Rgba8::rgb(100, 140, 180),
-                border_color: bar_border,
-                border_width_pt: 1.0,
-                replicate_overlay: None,
-            },
-            y_error_bars: None,
+    let gs = mv_cat_graph(
+        "g-gm",
+        &ds,
+        GraphicalDataObject::BarWithReplicates {
+            summary: SummaryMeasure::GeometricMean,
+            fill_color: Rgba8::rgb(100, 140, 180),
+            border_color: bar_border,
+            border_width_pt: 1.0,
+            replicate_overlay: None,
         },
-        0,
-        1,
-    ));
+        None,
+    )?;
     let scene_gm = compile_graph(&gs, &doc)?;
     assert!(
         scene_gm.warnings.iter().any(|w| w.code == "non_positive_geometric_mean"),
@@ -2359,49 +2214,36 @@ fn sec09_02_categorical_summary_geom_mean_capless_log_clamp_before_after_and_ove
     assert_eq!(filled_bars, 1, "only PosArm should emit geometric mean bar; ZeroArm must be omitted (no arithmetic fallback)");
 
     // 2. Capless error bars (`cap_width_pt = 0.0`) & Log Y clamping when lower bound <= 0.
-    let mut mv_log = MultipleVariablesTable::new(2, 2)?;
-    mv_log.variables[0].title = String::from("Arm");
-    mv_log.variables[0].role = VariableRole::Categorical;
-    mv_log.variables[1].title = String::from("Conc");
-    mv_log.variables[1].role = VariableRole::Continuous;
-    mv_log.variables[0].cells[0] = Cell::text("LogArm");
-    mv_log.variables[1].cells[0] = Cell::number(1.0);
-    mv_log.variables[0].cells[1] = Cell::text("LogArm");
-    mv_log.variables[1].cells[1] = Cell::number(100.0); // mean=50.5, SD=70.00 -> raw_lo = -19.5 <= 0
-    let ds_log = DataSheet::new(SheetId::new("mv-log"), "LogCat", TableArchetype::MultipleVariables(mv_log))?;
+    // mean=50.5, SD=70.00 -> raw_lo = -19.5 <= 0
+    let ds_log = mv_cat_sheet("mv-log", "LogCat", "Arm", "Conc", &[("LogArm", 1.0), ("LogArm", 100.0)])?;
     doc.add_data_sheet(ds_log.clone())?;
 
     let log_eb_color = Rgba8::rgb(177, 44, 55);
-    let mut gs_log = GraphSheet::new_uninitialized_for_data(SheetId::new("g-log"), &ds_log)?;
-    gs_log.initialized = true;
-    gs_log.spec.kind = GraphKind::MultipleVariables;
-    gs_log.spec.y_axis = log10_axis("Conc");
-    gs_log.spec.multivariate = Some(mv_encoding(
-        MultivariatePlotMode::CategoricalSummary {
-            gdo: GraphicalDataObject::AlignedDotPlot {
-                summary: SummaryMeasure::Mean,
-                marker: MarkerStyle {
-                    shape: MarkerShape::Circle,
-                    fill_mode: MarkerFillMode::Filled,
-                    size_pt: 4.0,
-                    fill_color: Rgba8::BLACK,
-                    stroke_color: Rgba8::WHITE,
-                    stroke_width_pt: 0.5,
-                },
-                show_crossbar: true,
+    let mut gs_log = mv_cat_graph(
+        "g-log",
+        &ds_log,
+        GraphicalDataObject::AlignedDotPlot {
+            summary: SummaryMeasure::Mean,
+            marker: MarkerStyle {
+                shape: MarkerShape::Circle,
+                fill_mode: MarkerFillMode::Filled,
+                size_pt: 4.0,
+                fill_color: Rgba8::BLACK,
+                stroke_color: Rgba8::WHITE,
+                stroke_width_pt: 0.5,
             },
-            y_error_bars: Some(ErrorBarSpec {
-                metric: ErrorBarMetric::Sd,
-                direction: ErrorBarDirection::Both,
-                dash_style: LineDashStyle::Solid,
-                stroke_width_pt: 1.5,
-                cap_width_pt: 0.0,
-                color: Some(log_eb_color),
-            }),
+            show_crossbar: true,
         },
-        0,
-        1,
-    ));
+        Some(ErrorBarSpec {
+            metric: ErrorBarMetric::Sd,
+            direction: ErrorBarDirection::Both,
+            dash_style: LineDashStyle::Solid,
+            stroke_width_pt: 1.5,
+            cap_width_pt: 0.0,
+            color: Some(log_eb_color),
+        }),
+    )?;
+    gs_log.spec.y_axis = log10_axis("Conc");
     let scene_log = compile_graph(&gs_log, &doc)?;
     let log_eb_lines = line_segments_with_color(&scene_log, log_eb_color);
     let vertical_stems = log_eb_lines.iter().filter(|(a, b, _)| (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() > 2.0).count();
@@ -2410,42 +2252,28 @@ fn sec09_02_categorical_summary_geom_mean_capless_log_clamp_before_after_and_ove
     assert_eq!(horizontal_caps, 0, "cap_width_pt = 0.0 should emit capless stem with zero caps");
 
     // 3. BeforeAfterLines connecting stroke, custom marker, per-cell PointStyleOverride, hit_test_point, plus ScatterAndLine styling.
-    let mut mv_ba = MultipleVariablesTable::new(2, 4)?;
-    mv_ba.variables[0].title = String::from("Stage");
-    mv_ba.variables[0].role = VariableRole::Categorical;
-    mv_ba.variables[1].title = String::from("Measure");
-    mv_ba.variables[1].role = VariableRole::Continuous;
-    for (r, (st, val)) in [("Pre", 10.0), ("Pre", 12.0), ("Post", 20.0), ("Post", 24.0)].into_iter().enumerate() {
-        mv_ba.variables[0].cells[r] = Cell::text(st);
-        mv_ba.variables[1].cells[r] = Cell::number(val);
-    }
-    let ds_ba = DataSheet::new(SheetId::new("mv-ba"), "BeforeAfter", TableArchetype::MultipleVariables(mv_ba))?;
+    let ds_ba = mv_cat_sheet("mv-ba", "BeforeAfter", "Stage", "Measure", &[("Pre", 10.0), ("Pre", 12.0), ("Post", 20.0), ("Post", 24.0)])?;
     doc.add_data_sheet(ds_ba.clone())?;
 
     let conn_color = Rgba8::rgb(200, 10, 20);
     let override_color = Rgba8::rgb(0, 220, 110);
-    let mut gs_ba = GraphSheet::new_uninitialized_for_data(SheetId::new("g-ba"), &ds_ba)?;
-    gs_ba.initialized = true;
-    gs_ba.spec.kind = GraphKind::MultipleVariables;
-    gs_ba.spec.multivariate = Some(mv_encoding(
-        MultivariatePlotMode::CategoricalSummary {
-            gdo: GraphicalDataObject::BeforeAfterLines {
-                marker: Some(MarkerStyle {
-                    shape: MarkerShape::Square,
-                    fill_mode: MarkerFillMode::Filled,
-                    size_pt: 5.0,
-                    fill_color: Rgba8::rgb(50, 60, 70),
-                    stroke_color: Rgba8::WHITE,
-                    stroke_width_pt: 0.6,
-                }),
-                line_color: conn_color,
-                stroke_width_pt: 2.5,
-            },
-            y_error_bars: None,
+    let mut gs_ba = mv_cat_graph(
+        "g-ba",
+        &ds_ba,
+        GraphicalDataObject::BeforeAfterLines {
+            marker: Some(MarkerStyle {
+                shape: MarkerShape::Square,
+                fill_mode: MarkerFillMode::Filled,
+                size_pt: 5.0,
+                fill_color: Rgba8::rgb(50, 60, 70),
+                stroke_color: Rgba8::WHITE,
+                stroke_width_pt: 0.6,
+            }),
+            line_color: conn_color,
+            stroke_width_pt: 2.5,
         },
-        0,
-        1,
-    ));
+        None,
+    )?;
     gs_ba.spec.point_overrides = vec![PointStyleOverride {
         series_index: 1,
         point_index: 2, // row 2 -> Post 20.0
@@ -2477,34 +2305,29 @@ fn sec09_02_categorical_summary_geom_mean_capless_log_clamp_before_after_and_ove
     // ScatterAndLine custom stroke and marker color honoring
     let sl_line_color = Rgba8::rgb(14, 150, 210);
     let sl_marker_color = Rgba8::rgb(220, 120, 15);
-    let mut gs_sl = GraphSheet::new_uninitialized_for_data(SheetId::new("g-sl"), &ds_ba)?;
-    gs_sl.initialized = true;
-    gs_sl.spec.kind = GraphKind::MultipleVariables;
-    gs_sl.spec.multivariate = Some(mv_encoding(
-        MultivariatePlotMode::CategoricalSummary {
-            gdo: GraphicalDataObject::ScatterAndLine {
-                marker: Some(MarkerStyle {
-                    shape: MarkerShape::Circle,
-                    fill_mode: MarkerFillMode::Filled,
-                    size_pt: 6.0,
-                    fill_color: sl_marker_color,
-                    stroke_color: Rgba8::WHITE,
-                    stroke_width_pt: 0.5,
-                }),
-                line: Some(curvebook_doc::ConnectingLineStyle {
-                    kind: LineConnectionKind::PointToPoint,
-                    dash_style: LineDashStyle::Solid,
-                    stroke_width_pt: 2.2,
-                    color: sl_line_color,
-                }),
-                area_fill: None,
-                replicate_lines: curvebook_doc::ReplicateLineMode::default(),
-            },
-            y_error_bars: None,
+    let gs_sl = mv_cat_graph(
+        "g-sl",
+        &ds_ba,
+        GraphicalDataObject::ScatterAndLine {
+            marker: Some(MarkerStyle {
+                shape: MarkerShape::Circle,
+                fill_mode: MarkerFillMode::Filled,
+                size_pt: 6.0,
+                fill_color: sl_marker_color,
+                stroke_color: Rgba8::WHITE,
+                stroke_width_pt: 0.5,
+            }),
+            line: Some(ConnectingLineStyle {
+                kind: LineConnectionKind::PointToPoint,
+                dash_style: LineDashStyle::Solid,
+                stroke_width_pt: 2.2,
+                color: sl_line_color,
+            }),
+            area_fill: None,
+            replicate_lines: ReplicateLineMode::default(),
         },
-        0,
-        1,
-    ));
+        None,
+    )?;
     let scene_sl = compile_graph(&gs_sl, &doc)?;
     let sl_lines = line_segments_with_color(&scene_sl, sl_line_color);
     assert!(

@@ -698,6 +698,16 @@ impl ImportWarningsState {
     }
 }
 
+/// Full rollback snapshot of [`UiApp`] (both [`Session`] and UI shell state) for atomic
+/// commit-and-journal scopes (`R17.11`).
+#[derive(Debug, Clone)]
+pub struct UiAppRollbackSnapshot {
+    session: Session,
+    shell: UiShellSnapshot,
+    batch_undo_log: Option<BatchUndoTracker>,
+    recent_items: RecentItemsPreferences,
+}
+
 /// Top-level application shell facade owning [`Session`] and panel/tool view state.
 /// Compact rollback snapshot of UI shell state excluding `Session` and its undo history.
 #[derive(Debug, Clone, PartialEq)]
@@ -993,6 +1003,28 @@ impl UiApp {
         }
     }
 
+    /// Capture a full rollback snapshot of [`UiApp`] (including [`Session`], undo/redo history,
+    /// `mutation_seq`, `batch_undo_log`, `recent_items`, and all UI shell state) so a host-level
+    /// commit + journal write can roll back atomically on failure (`R17.11`).
+    #[must_use]
+    pub fn snapshot_for_rollback(&self) -> UiAppRollbackSnapshot {
+        UiAppRollbackSnapshot {
+            session: self.session.clone(),
+            shell: self.snapshot_ui_shell(),
+            batch_undo_log: self.batch_undo_log.clone(),
+            recent_items: self.recent_items.clone(),
+        }
+    }
+
+    /// Restore [`UiApp`] to a previously captured [`UiAppRollbackSnapshot`], resetting the
+    /// headless egui cache and syncing views.
+    pub fn restore_rollback_snapshot(&mut self, snap: UiAppRollbackSnapshot) {
+        self.session = snap.session;
+        self.batch_undo_log = snap.batch_undo_log;
+        self.recent_items = snap.recent_items;
+        self.restore_ui_shell(snap.shell);
+    }
+
     /// Restore UI shell fields captured by [`Self::snapshot_ui_shell`] without disturbing `Session`.
     pub(crate) fn restore_ui_shell(&mut self, snap: UiShellSnapshot) {
         self.theme = snap.theme;
@@ -1034,6 +1066,7 @@ impl UiApp {
         command_id: &str,
         op: impl FnOnce(&mut Session) -> Result<CommandOutcome, EngineError>,
     ) -> Result<CommandOutcome, EngineError> {
+        let had_fallback_before = tracker.as_deref().map(|t| t.fallback_session.is_some());
         if let Some(t) = tracker.as_deref_mut() {
             let is_undo_or_redo = matches!(command_id, "edit.undo" | "edit.redo");
             let may_mutate = is_undo_or_redo
@@ -1046,7 +1079,17 @@ impl UiApp {
                 || session.undo_depth() >= curvebook_engine::MAX_UNDO_ENTRIES;
             t.capture_fallback_baseline_before(session, force_fallback);
         }
-        let outcome = op(session)?;
+        let outcome = match op(session) {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                if had_fallback_before == Some(false)
+                    && let Some(t) = tracker
+                {
+                    t.fallback_session = None;
+                }
+                return Err(err);
+            }
+        };
         if outcome.mutated {
             mutation_seq.0 = mutation_seq.0.wrapping_add(1);
         }
@@ -1632,12 +1675,32 @@ impl UiApp {
 
     /// Execute an internal UI command (`Caller::Ui`) and refresh UI navigator and selection state.
     pub fn execute_command(&mut self, command_id: &str, params: serde_json::Value) -> Result<CommandOutcome, EngineError> {
+        self.execute_command_with_journal::<curvebook_format::MemoryJournalBackend>(None, command_id, params)
+    }
+
+    /// Execute an internal UI command (`Caller::Ui`), persisting mutating outcomes to `journal`
+    /// atomically via [`Session::execute_and_record`] so `mutation_seq`, `batch_undo_log`, recent
+    /// files, and views only advance when the journal write succeeds (`R17.11`).
+    pub fn execute_command_with_journal<B: curvebook_format::JournalBackend>(
+        &mut self,
+        journal: Option<&mut curvebook_format::CrashRecoveryJournal<B>>,
+        command_id: &str,
+        params: serde_json::Value,
+    ) -> Result<CommandOutcome, EngineError> {
         let recorded_path = matches!(command_id, "project.open" | "project.save" | "project.instantiateTemplate")
             .then(|| params.get("path").and_then(serde_json::Value::as_str).map(str::to_owned))
             .flatten();
-        let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
-            session.execute_as_ui(command_id, params)
-        })?;
+        let outcome =
+            Self::record_session_cmd_on(
+                &mut self.session,
+                self.batch_undo_log.as_mut(),
+                &mut self.mutation_seq,
+                command_id,
+                |session| match journal {
+                    Some(j) => session.execute_and_record(j, command_id, params),
+                    None => session.execute_as_ui(command_id, params),
+                },
+            )?;
         Ok(self.finish_ui_command_execution(command_id, recorded_path.as_deref(), true, outcome))
     }
 
@@ -1645,6 +1708,18 @@ impl UiApp {
     /// bookkeeping path as [`Self::execute_command`] (batch undo log, `mutation_seq`, recent files,
     /// export/analysis status banners, and `sync_views`).
     pub fn execute_typed(&mut self, cmd: curvebook_engine::EngineCommand) -> Result<CommandOutcome, EngineError> {
+        self.execute_typed_with_journal::<curvebook_format::MemoryJournalBackend>(None, cmd)
+    }
+
+    /// Execute a typed [`curvebook_engine::EngineCommand`] (`Caller::Ui`), persisting mutating
+    /// outcomes to `journal` atomically via [`Session::execute_typed_and_record`] so
+    /// `mutation_seq`, `batch_undo_log`, recent files, and views only advance when the journal
+    /// write succeeds (`R17.11`).
+    pub fn execute_typed_with_journal<B: curvebook_format::JournalBackend>(
+        &mut self,
+        journal: Option<&mut curvebook_format::CrashRecoveryJournal<B>>,
+        cmd: curvebook_engine::EngineCommand,
+    ) -> Result<CommandOutcome, EngineError> {
         let command_id = cmd.command_id();
         let recorded_path = match &cmd {
             curvebook_engine::EngineCommand::ProjectOpen(p) => p.path.clone(),
@@ -1652,9 +1727,17 @@ impl UiApp {
             curvebook_engine::EngineCommand::ProjectInstantiateTemplate(p) => p.path.clone(),
             _ => None,
         };
-        let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
-            session.execute_typed(cmd)
-        })?;
+        let outcome =
+            Self::record_session_cmd_on(
+                &mut self.session,
+                self.batch_undo_log.as_mut(),
+                &mut self.mutation_seq,
+                command_id,
+                |session| match journal {
+                    Some(j) => session.execute_typed_and_record(j, cmd),
+                    None => session.execute_typed(cmd),
+                },
+            )?;
         Ok(self.finish_ui_command_execution(command_id, recorded_path.as_deref(), true, outcome))
     }
 

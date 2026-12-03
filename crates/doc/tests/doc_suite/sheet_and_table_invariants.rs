@@ -32,10 +32,13 @@ fn fa_sec02_01_analysis_shorthand_alias_covers_all_families() -> TestRes {
         "multiple_logistic",
         "poisson_glm",
         "multiple_poisson",
+        "negbin_glm",
+        "negative_binomial_glm",
         "multiple_regression",
         "multiple_linear_regression",
         "logistic_regression",
         "poisson_regression",
+        "negative_binomial_regression",
     ] {
         assert_eq!(canonical_command_param_alias("analysis.run", &[], Some(glm_kind), "response_column"), None, "kind={glm_kind}");
         assert_eq!(canonical_command_param_alias("analysis.run", &[], Some(glm_kind), "target_column"), Some("response_column"), "kind={glm_kind}");

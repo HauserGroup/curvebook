@@ -1,7 +1,7 @@
 //! UI-only commands handled by the front-end shell (`curvebook-ui-egui`) rather than the headless
 //! document engine. Mirrored to `crates/mcp/src/ui_catalog.rs` by `cargo xtask ui-commands`.
 
-/// Structural importance tier for a UI action slot or command (`docs/design-language.md` §4).
+/// Structural importance tier for a UI action slot or command (`docs/interface-design.md` I4.1–I4.2).
 ///
 /// Toolbars shrink deterministically by dropping [`Self::Overflow`] slots into `"⋯"` first, then
 /// [`Self::Secondary`] slots, while preserving [`Self::Primary`] until last. Each panel or modal

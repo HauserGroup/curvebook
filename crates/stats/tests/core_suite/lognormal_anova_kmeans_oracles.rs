@@ -513,6 +513,24 @@ fn issue_75_normality_battery_emits_per_dataset_result_scalars() {
 // 2. One-Sample Ratio t, Unpaired Lognormal Welch & Equal-Var t
 // ============================================================================
 
+fn assert_ci_json(got: (f64, f64), v: &JVal, tol: f64, label: &str) {
+    let exp = json_f64_vec(v);
+    assert_approx_eq(got.0, exp[0], tol, tol, &format!("{label} lo"));
+    assert_approx_eq(got.1, exp[1], tol, tol, &format!("{label} hi"));
+}
+
+fn load_cell_grid_sheet(node: &JVal, id: &str, r_lbls: &[&str], c_lbls: &[&str], n_reps: usize) -> DataSheet {
+    let mut entries = Vec::new();
+    for (r, rl) in r_lbls.iter().enumerate() {
+        for (c, cl) in c_lbls.iter().enumerate() {
+            for (s, &v) in json_f64_vec(node.get("cells").get(&format!("{rl}:{cl}"))).iter().enumerate() {
+                entries.push((s, c, r, v));
+            }
+        }
+    }
+    grouped_sheet_entries(id, "Row", "Col", r_lbls, c_lbls, n_reps, &entries)
+}
+
 #[test]
 fn oracle_one_sample_ratio_t_and_unpaired_lognormal_t() {
     let root = oracle_root();
@@ -522,19 +540,18 @@ fn oracle_one_sample_ratio_t_and_unpaired_lognormal_t() {
     let vals = json_f64_vec(o1.get("values"));
     let mu0 = f64_at(o1, "hypothetical_geo_mean");
     let r1 = one_sample_ratio_t_test(&vals, mu0, true, ConfidenceLevel::DEFAULT_95).unwrap();
-    assert_approx_eq(r1.t_statistic, f64_at(o1, "t"), 1e-10, 1e-10, "1s ratio t");
-    assert_approx_eq(r1.df, f64_at(o1, "df"), 1e-12, 0.0, "1s ratio df");
-    assert_approx_eq(r1.p_value, f64_at(o1, "p_value"), 1e-10, 1e-10, "1s ratio p");
-    assert_approx_eq(r1.geometric_mean, f64_at(o1, "geo_mean"), 1e-10, 1e-10, "1s ratio GM");
-    assert_approx_eq(r1.geometric_sd_factor, f64_at(o1, "geo_sd_factor"), 1e-10, 1e-10, "1s ratio GSD");
-    let gm_ci = json_f64_vec(o1.get("geo_mean_ci95"));
-    assert_approx_eq(r1.geometric_mean_ci.0, gm_ci[0], 1e-10, 1e-10, "1s ratio GM CI lo");
-    assert_approx_eq(r1.geometric_mean_ci.1, gm_ci[1], 1e-10, 1e-10, "1s ratio GM CI hi");
-    assert_approx_eq(r1.ratio_gm_over_hypothetical, f64_at(o1, "ratio_gm_over_mu0"), 1e-10, 1e-10, "1s ratio GM/mu0");
-    let rat_ci = json_f64_vec(o1.get("ratio_ci95"));
-    assert_approx_eq(r1.ratio_ci.0, rat_ci[0], 1e-10, 1e-10, "1s ratio CI lo");
-    assert_approx_eq(r1.ratio_ci.1, rat_ci[1], 1e-10, 1e-10, "1s ratio CI hi");
-
+    for (act, key, rtol) in [
+        (r1.t_statistic, "t", 1e-10),
+        (r1.df, "df", 0.0),
+        (r1.p_value, "p_value", 1e-10),
+        (r1.geometric_mean, "geo_mean", 1e-10),
+        (r1.geometric_sd_factor, "geo_sd_factor", 1e-10),
+        (r1.ratio_gm_over_hypothetical, "ratio_gm_over_mu0", 1e-10),
+    ] {
+        assert_approx_eq(act, f64_at(o1, key), if rtol == 0.0 { 1e-12 } else { 1e-10 }, rtol, key);
+    }
+    assert_ci_json(r1.geometric_mean_ci, o1.get("geo_mean_ci95"), 1e-10, "1s ratio GM CI");
+    assert_ci_json(r1.ratio_ci, o1.get("ratio_ci95"), 1e-10, "1s ratio CI");
     assert!(one_sample_ratio_t_test(&[1.0, 0.0, 3.0], 2.0, true, ConfidenceLevel::DEFAULT_95).is_err());
     assert!(one_sample_ratio_t_test(&vals, 0.0, true, ConfidenceLevel::DEFAULT_95).is_err());
 
@@ -544,7 +561,7 @@ fn oracle_one_sample_ratio_t_and_unpaired_lognormal_t() {
         AnalysisKind::TwoGroupComparison(TwoGroupSpec {
             method: TwoGroupMethod::OneSampleRatioT { hypothetical: mu0 },
             two_tailed: true,
-            ..TwoGroupSpec::default()
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -556,33 +573,36 @@ fn oracle_one_sample_ratio_t_and_unpaired_lognormal_t() {
     let o2 = suite.get("unpaired_lognormal_t");
     let ga = json_f64_vec(o2.get("group_a"));
     let gb = json_f64_vec(o2.get("group_b"));
-
-    let rw = lognormal_welch_t_test(&gb, &ga, true, ConfidenceLevel::DEFAULT_95).unwrap();
     let ow = o2.get("welch_b_over_a");
-    assert_approx_eq(rw.t_statistic, f64_at(ow, "t"), 1e-10, 1e-10, "ln Welch t");
-    assert_approx_eq(rw.df, f64_at(ow, "df"), 1e-10, 1e-10, "ln Welch df");
-    assert_approx_eq(rw.p_value, f64_at(ow, "p_value"), 1e-10, 1e-10, "ln Welch p");
-    assert_approx_eq(rw.difference, f64_at(ow, "log_diff"), 1e-10, 1e-10, "ln Welch log_diff");
-    assert_approx_eq(rw.se_difference, f64_at(ow, "se_log_diff"), 1e-10, 1e-10, "ln Welch SE");
-    assert_approx_eq(rw.geometric_mean_ratio.unwrap(), f64_at(ow, "gm_ratio_b_over_a"), 1e-10, 1e-10, "ln Welch GMR");
-    let w_ci = json_f64_vec(ow.get("gm_ratio_ci95"));
-    assert_approx_eq(rw.geometric_mean_ratio_ci.unwrap().0, w_ci[0], 1e-10, 1e-10, "ln Welch GMR CI lo");
-    assert_approx_eq(rw.geometric_mean_ratio_ci.unwrap().1, w_ci[1], 1e-10, 1e-10, "ln Welch GMR CI hi");
+    let oe = o2.get("equal_var_b_over_a");
+    let rw = lognormal_welch_t_test(&gb, &ga, true, ConfidenceLevel::DEFAULT_95).unwrap();
+    for (act, key) in [
+        (rw.t_statistic, "t"),
+        (rw.df, "df"),
+        (rw.p_value, "p_value"),
+        (rw.difference, "log_diff"),
+        (rw.se_difference, "se_log_diff"),
+        (rw.geometric_mean_ratio.unwrap(), "gm_ratio_b_over_a"),
+    ] {
+        assert_approx_eq(act, f64_at(ow, key), 1e-10, 1e-10, key);
+    }
+    assert_ci_json(rw.geometric_mean_ratio_ci.unwrap(), ow.get("gm_ratio_ci95"), 1e-10, "ln Welch GMR CI");
 
     let re = lognormal_unpaired_t_test(&gb, &ga, true, ConfidenceLevel::DEFAULT_95).unwrap();
-    let oe = o2.get("equal_var_b_over_a");
-    assert_approx_eq(re.t_statistic, f64_at(oe, "t"), 1e-10, 1e-10, "ln Student t");
-    assert_approx_eq(re.df, f64_at(oe, "df"), 1e-12, 0.0, "ln Student df");
-    assert_approx_eq(re.p_value, f64_at(oe, "p_value"), 1e-10, 1e-10, "ln Student p");
-    assert_approx_eq(re.geometric_mean_ratio.unwrap(), f64_at(oe, "gm_ratio_b_over_a"), 1e-10, 1e-10, "ln Student GMR");
-    let e_ci = json_f64_vec(oe.get("gm_ratio_ci95"));
-    assert_approx_eq(re.geometric_mean_ratio_ci.unwrap().0, e_ci[0], 1e-10, 1e-10, "ln Student GMR CI lo");
-    assert_approx_eq(re.geometric_mean_ratio_ci.unwrap().1, e_ci[1], 1e-10, 1e-10, "ln Student GMR CI hi");
+    for (act, key, rtol) in [
+        (re.t_statistic, "t", 1e-10),
+        (re.df, "df", 0.0),
+        (re.p_value, "p_value", 1e-10),
+        (re.geometric_mean_ratio.unwrap(), "gm_ratio_b_over_a", 1e-10),
+    ] {
+        assert_approx_eq(act, f64_at(oe, key), if rtol == 0.0 { 1e-12 } else { 1e-10 }, rtol, key);
+    }
+    assert_ci_json(re.geometric_mean_ratio_ci.unwrap(), oe.get("gm_ratio_ci95"), 1e-10, "ln Student GMR CI");
 
     let s2 = col_sheet("ln_welch_col", &[("GroupB", &gb), ("GroupA", &ga)]);
     let res2 = run_kind(
         &s2,
-        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::LognormalWelchT, two_tailed: true, ..TwoGroupSpec::default() }),
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::LognormalWelchT, two_tailed: true, ..Default::default() }),
     )
     .unwrap();
     assert_all_sheet_numbers_finite(&res2, "LognormalWelchT column sheet");
@@ -590,16 +610,8 @@ fn oracle_one_sample_ratio_t_and_unpaired_lognormal_t() {
     assert_approx_eq(scalar(&res2, "PValue"), f64_at(ow, "p_value"), 1e-10, 1e-10, "sheet ln Welch p");
     assert_approx_eq(scalar(&res2, "GeometricMeanRatio"), f64_at(ow, "gm_ratio_b_over_a"), 1e-10, 1e-10, "sheet ln Welch GMR");
 
-    let mut grp_cells = Vec::new();
-    let mut val_cells = Vec::new();
-    for &v in &gb {
-        grp_cells.push(Cell::text("GroupB"));
-        val_cells.push(Cell::number(v));
-    }
-    for &v in &ga {
-        grp_cells.push(Cell::text("GroupA"));
-        val_cells.push(Cell::number(v));
-    }
+    let grp_cells: Vec<Cell> = gb.iter().map(|_| Cell::text("GroupB")).chain(ga.iter().map(|_| Cell::text("GroupA"))).collect();
+    let val_cells: Vec<Cell> = gb.iter().chain(&ga).map(|&v| Cell::number(v)).collect();
     let mv_s2 = mv_cells_sheet(
         "ln_welch_mv",
         &[("Group", Some(VariableRole::Categorical), &grp_cells), ("Value", Some(VariableRole::Continuous), &val_cells)],
@@ -611,7 +623,7 @@ fn oracle_one_sample_ratio_t_and_unpaired_lognormal_t() {
             two_tailed: true,
             mv_group_column: Some(0),
             mv_response_column: Some(1),
-            ..TwoGroupSpec::default()
+            ..Default::default()
         }),
     )
     .unwrap();
@@ -796,62 +808,26 @@ fn oracle_multiple_row_lognormal_and_ratio_paired() {
         [("unpaired_lognormal_equal_var", false, false), ("unpaired_lognormal_welch", false, true), ("ratio_paired", true, false)]
     {
         let sec = mr.get(section_key);
-        let res_hs =
-            multiple_row_lognormal_t_tests(&labels, &gb, &ga, paired, welch, MultiplicityProcedure::HolmSidak, 0.05, ConfidenceLevel::DEFAULT_95)
-                .unwrap();
-        let res_bh = multiple_row_lognormal_t_tests(
-            &labels,
-            &gb,
-            &ga,
-            paired,
-            welch,
-            MultiplicityProcedure::BenjaminiHochbergFdr,
-            0.05,
-            ConfidenceLevel::DEFAULT_95,
-        )
-        .unwrap();
-        let res_by = multiple_row_lognormal_t_tests(
-            &labels,
-            &gb,
-            &ga,
-            paired,
-            welch,
-            MultiplicityProcedure::BenjaminiYekutieliFdr,
-            0.05,
-            ConfidenceLevel::DEFAULT_95,
-        )
-        .unwrap();
-        let res_bky = multiple_row_lognormal_t_tests(
-            &labels,
-            &gb,
-            &ga,
-            paired,
-            welch,
-            MultiplicityProcedure::TwoStageBkyFdr,
-            0.05,
-            ConfidenceLevel::DEFAULT_95,
-        )
-        .unwrap();
-
+        let run_mr = |proc| multiple_row_lognormal_t_tests(&labels, &gb, &ga, paired, welch, proc, 0.05, ConfidenceLevel::DEFAULT_95).unwrap();
+        let res_hs = run_mr(MultiplicityProcedure::HolmSidak);
+        let res_bh = run_mr(MultiplicityProcedure::BenjaminiHochbergFdr);
+        let res_by = run_mr(MultiplicityProcedure::BenjaminiYekutieliFdr);
+        let res_bky = run_mr(MultiplicityProcedure::TwoStageBkyFdr);
         let exp_hs = json_f64_vec(sec.get("p_holm_sidak"));
         let exp_bh = json_f64_vec(sec.get("q_bh"));
         let exp_by = json_f64_vec(sec.get("q_by"));
-        let exp_bky_disc = f64_at(sec.get("bky_q05"), "stage2_discoveries") as usize;
-
         for (i, row_o) in sec.get("rows").as_array().iter().enumerate() {
-            assert_approx_eq(res_hs[i].statistic, f64_at(row_o, "t"), 1e-10, 1e-10, section_key);
-            assert_approx_eq(res_hs[i].df, f64_at(row_o, "df"), 1e-10, 1e-10, section_key);
-            assert_approx_eq(res_hs[i].raw_p, f64_at(row_o, "p_raw"), 1e-10, 1e-10, section_key);
-            assert_approx_eq(res_hs[i].geometric_mean_ratio, f64_at(row_o, "gm_ratio_b_over_a"), 1e-10, 1e-10, section_key);
-            let ci_o = json_f64_vec(row_o.get("gm_ratio_ci95"));
-            assert_approx_eq(res_hs[i].geometric_mean_ratio_ci.0, ci_o[0], 1e-10, 1e-10, "MR CI lo");
-            assert_approx_eq(res_hs[i].geometric_mean_ratio_ci.1, ci_o[1], 1e-10, 1e-10, "MR CI hi");
+            for (act, key) in
+                [(res_hs[i].statistic, "t"), (res_hs[i].df, "df"), (res_hs[i].raw_p, "p_raw"), (res_hs[i].geometric_mean_ratio, "gm_ratio_b_over_a")]
+            {
+                assert_approx_eq(act, f64_at(row_o, key), 1e-10, 1e-10, section_key);
+            }
+            assert_ci_json(res_hs[i].geometric_mean_ratio_ci, row_o.get("gm_ratio_ci95"), 1e-10, "MR CI");
             assert_approx_eq(res_hs[i].adjusted_p_or_q, exp_hs[i], 1e-10, 1e-10, "MR Holm-Sidak");
             assert_approx_eq(res_bh[i].adjusted_p_or_q, exp_bh[i], 1e-10, 1e-10, "MR BH");
             assert_approx_eq(res_by[i].adjusted_p_or_q, exp_by[i], 1e-10, 1e-10, "MR BY");
         }
-        let actual_bky_disc = res_bky.iter().filter(|e| e.significant).count();
-        assert_eq!(actual_bky_disc, exp_bky_disc, "{section_key} BKY discoveries");
+        assert_eq!(res_bky.iter().filter(|e| e.significant).count(), f64_at(sec.get("bky_q05"), "stage2_discoveries") as usize, "{section_key} BKY");
     }
 
     let row_refs_b: Vec<&[f64]> = gb.iter().map(Vec::as_slice).collect();
@@ -1194,17 +1170,7 @@ fn oracle_two_way_one_factor_families_spearman_formula_and_reml_policies() {
     let r23_4 = root.get("r23_4_anova_kmeans_power");
 
     let ofd = r23_4.get("two_way_one_factor_diff");
-    let mut entries = Vec::new();
-    for (r, r_lbl) in ["R1", "R2", "R3"].iter().enumerate() {
-        for (c, c_lbl) in ["C1", "C2", "C3"].iter().enumerate() {
-            let key = format!("{r_lbl}:{c_lbl}");
-            let vals = json_f64_vec(ofd.get("cells").get(&key));
-            for (s, &v) in vals.iter().enumerate() {
-                entries.push((s, c, r, v));
-            }
-        }
-    }
-    let sheet_3x3 = grouped_sheet_entries("ofd_3x3", "Row", "Col", &["R1", "R2", "R3"], &["C1", "C2", "C3"], 4, &entries);
+    let sheet_3x3 = load_cell_grid_sheet(ofd, "ofd_3x3", &["R1", "R2", "R3"], &["C1", "C2", "C3"], 4);
 
     // Tier 1a: CellsDifferingByOneFactor (m = 18) Sidak & Bonferroni
     for (method, p_field) in [(MultiplicityMethod::Sidak, "p_sidak_m18"), (MultiplicityMethod::Bonferroni, "p_bonf_m18")] {
@@ -1360,17 +1326,7 @@ fn oracle_two_way_one_factor_families_spearman_formula_and_reml_policies() {
     let het_tab_homo = tab_by_id(&r_homo, "heteroscedasticity");
     assert!(cell_p(&het_tab_homo.rows[0][3]) > 0.10, "homoscedastic 3x3 should not reject homoscedasticity");
 
-    let mut entries_2x2 = Vec::new();
-    for (r, r_lbl) in ["R1", "R2"].iter().enumerate() {
-        for (c, c_lbl) in ["C1", "C2"].iter().enumerate() {
-            let key = format!("{r_lbl}:{c_lbl}");
-            let vals = json_f64_vec(het_2x2.get("cells").get(&key));
-            for (s, &v) in vals.iter().enumerate() {
-                entries_2x2.push((s, c, r, v));
-            }
-        }
-    }
-    let sheet_het = grouped_sheet_entries("het_2x2", "Row", "Col", &["R1", "R2"], &["C1", "C2"], 5, &entries_2x2);
+    let sheet_het = load_cell_grid_sheet(het_2x2, "het_2x2", &["R1", "R2"], &["C1", "C2"], 5);
     let r_het =
         run_kind(&sheet_het, AnalysisKind::FactorialAnova(FactorialAnovaSpec { heteroscedasticity_test: true, ..FactorialAnovaSpec::default() }))
             .unwrap();
@@ -1461,92 +1417,41 @@ fn oracle_formula_design_and_reml_zero_variance_policies() {
     let neg_icc_subj = vec![0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4];
     let neg_icc_trt = [0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2];
     let neg_icc_y = vec![10.0, 15.0, 20.0, 12.0, 11.0, 22.0, 8.0, 19.0, 18.0, 14.0, 13.0, 18.0, 11.0, 17.0, 17.0];
-    let mut x_rows = Vec::with_capacity(neg_icc_y.len() * 3);
-    for &t in &neg_icc_trt {
-        x_rows.push(1.0);
-        x_rows.push(if t == 1 { 1.0 } else { 0.0 });
-        x_rows.push(if t == 2 { 1.0 } else { 0.0 });
-    }
+    let x_rows: Vec<f64> = neg_icc_trt.iter().flat_map(|&t| [1.0, f64::from(t == 1), f64::from(t == 2)]).collect();
     let x_mat = DenseMatrix::from_row_major(neg_icc_y.len(), 3, x_rows).unwrap();
     let terms = [("Treatment", 1_usize, 2_usize)];
-
-    let r_bound = fit_random_intercept_reml_with_policy(
-        &x_mat,
-        &neg_icc_y,
-        &neg_icc_subj,
-        &terms,
-        MixedModelDfMethod::Satterthwaite,
+    let policies = [
         RemlZeroVariancePolicy::BoundAtZero,
-    )
-    .unwrap();
-    assert!(r_bound.sigma2_random >= 0.0 && r_bound.sigma2_random < 1e-6);
-
-    let r_drop = fit_random_intercept_reml_with_policy(
-        &x_mat,
-        &neg_icc_y,
-        &neg_icc_subj,
-        &terms,
-        MixedModelDfMethod::Satterthwaite,
         RemlZeroVariancePolicy::DropZeroRandomTerm,
-    )
-    .unwrap();
-    assert_approx_eq(r_drop.sigma2_random, 0.0, 1e-12, 0.0, "DropZeroRandomTerm sigma2_random == 0");
-
-    let r_unbounded = fit_random_intercept_reml_with_policy(
-        &x_mat,
-        &neg_icc_y,
-        &neg_icc_subj,
-        &terms,
-        MixedModelDfMethod::Satterthwaite,
         RemlZeroVariancePolicy::Unbounded,
-    )
-    .unwrap();
-    assert!(r_unbounded.sigma2_random < 0.0, "Unbounded policy must allow negative sigma2_random, got {}", r_unbounded.sigma2_random);
-    assert!(r_unbounded.sigma2_error > 0.0 && r_unbounded.fixed_terms[0].f_statistic.unwrap().is_finite());
-
-    let r_legacy = fit_random_intercept_reml_with_policy(
-        &x_mat,
-        &neg_icc_y,
-        &neg_icc_subj,
-        &terms,
-        MixedModelDfMethod::Satterthwaite,
         RemlZeroVariancePolicy::LegacyFallback,
-    )
-    .unwrap();
-    assert!(r_legacy.sigma2_random >= 0.0 && r_legacy.fixed_terms[0].f_statistic.unwrap().is_finite());
+    ];
+    for policy in policies {
+        let r = fit_random_intercept_reml_with_policy(&x_mat, &neg_icc_y, &neg_icc_subj, &terms, MixedModelDfMethod::Satterthwaite, policy).unwrap();
+        assert!(r.sigma2_error > 0.0 && r.fixed_terms[0].f_statistic.unwrap().is_finite());
+        match policy {
+            RemlZeroVariancePolicy::BoundAtZero => assert!(r.sigma2_random >= 0.0 && r.sigma2_random < 1e-6),
+            RemlZeroVariancePolicy::DropZeroRandomTerm => assert_approx_eq(r.sigma2_random, 0.0, 1e-12, 0.0, "DropZeroRandomTerm"),
+            RemlZeroVariancePolicy::Unbounded => assert!(r.sigma2_random < 0.0, "Unbounded must allow negative sigma2_random"),
+            RemlZeroVariancePolicy::LegacyFallback => assert!(r.sigma2_random >= 0.0),
+        }
+    }
 
     // Multi-VC REML with all 4 policies (Z * Z^T block indicator matrix for Subject)
     let n_obs = neg_icc_y.len();
-    let mut zzt = vec![0.0_f64; n_obs * n_obs];
-    for i in 0..n_obs {
-        for j in 0..n_obs {
-            if neg_icc_subj[i] == neg_icc_subj[j] {
-                zzt[i * n_obs + j] = 1.0;
-            }
-        }
-    }
+    let subj_ref = &neg_icc_subj;
+    let zzt: Vec<f64> = (0..n_obs).flat_map(|i| (0..n_obs).map(move |j| f64::from(subj_ref[i] == subj_ref[j]))).collect();
     let k_subj = DenseMatrix::from_row_major(n_obs, n_obs, zzt).unwrap();
-    for policy in [
-        RemlZeroVariancePolicy::BoundAtZero,
-        RemlZeroVariancePolicy::DropZeroRandomTerm,
-        RemlZeroVariancePolicy::Unbounded,
-        RemlZeroVariancePolicy::LegacyFallback,
-    ] {
+    for policy in policies {
         let mfit =
             fit_multi_vc_reml_with_policy(&x_mat, &neg_icc_y, &[("Subject", k_subj.clone(), 5)], &terms, MixedModelDfMethod::Satterthwaite, policy)
                 .unwrap();
-        assert!(mfit.sigma2_error > 0.0);
-        assert!(mfit.fixed_terms[0].f_statistic.unwrap().is_finite());
+        assert!(mfit.sigma2_error > 0.0 && mfit.fixed_terms[0].f_statistic.unwrap().is_finite());
         let vc0 = mfit.variance_components[0].1;
-        if policy == RemlZeroVariancePolicy::Unbounded {
-            assert!(vc0 < 0.0, "Multi-VC Unbounded must allow negative VC, got {vc0}");
-        } else {
-            assert!(vc0 >= 0.0, "Non-unbounded Multi-VC must be >= 0, got {vc0}");
-        }
+        assert!(if policy == RemlZeroVariancePolicy::Unbounded { vc0 < 0.0 } else { vc0 >= 0.0 }, "{policy:?} vc0={vc0}");
     }
 
-    // Interior negative-ICC balanced case (0 < MS_subject < MS_error): both random-intercept and
-    // multi-VC Unbounded REML must agree on the exact closed-form (MS_subject - MS_error) / 3 < 0.
+    // Interior negative-ICC balanced case: RI and Multi-VC Unbounded REML must agree on closed-form (MS_subject - MS_error) / 3 < 0.
     let neg_interior_y = vec![10.0, 15.0, 20.0, 12.2, 11.2, 22.2, 7.8, 18.8, 17.8, 14.3, 13.3, 18.3, 10.7, 16.7, 16.7];
     let ri_int = fit_random_intercept_reml_with_policy(
         &x_mat,
@@ -1611,27 +1516,27 @@ fn oracle_kmeans_17_indices_hartigan_wong_gap_hierarchical_and_pca() {
     for (idx, k) in (2..=5).enumerate() {
         let m = &metrics[idx];
         let o = km.get("by_k").get(&format!("k{k}"));
-        assert_approx_eq(m.trace_w.unwrap(), f64_at(o, "trace_w"), 1e-9, 1e-9, "TraceW");
-        assert_approx_eq(m.ball_hall.unwrap(), f64_at(o, "ball_hall"), 1e-9, 1e-9, "Ball-Hall");
-        assert_approx_eq(m.calinski_harabasz.unwrap(), f64_at(o, "calinski_harabasz"), 1e-8, 1e-8, "Calinski-Harabasz");
-        assert_approx_eq(m.davies_bouldin.unwrap(), f64_at(o, "davies_bouldin"), 1e-9, 1e-9, "Davies-Bouldin");
-        assert_approx_eq(m.dunn.unwrap(), f64_at(o, "dunn"), 1e-9, 1e-9, "Dunn");
-        assert_approx_eq(m.silhouette.unwrap(), f64_at(o, "silhouette"), 1e-9, 1e-9, "Silhouette");
-        assert_approx_eq(m.c_index.unwrap(), f64_at(o, "c_index"), 1e-9, 1e-9, "C-Index");
-        assert_approx_eq(m.mcclain.unwrap(), f64_at(o, "mcclain_rao"), 1e-9, 1e-9, "McClain");
-        assert_approx_eq(m.ptbiserial.unwrap(), f64_at(o, "ptbiserial"), 1e-9, 1e-9, "Ptbiserial");
-        assert_approx_eq(m.ratkowsky.unwrap(), f64_at(o, "ratkowsky_lance"), 1e-9, 1e-9, "Ratkowsky");
-        assert_approx_eq(m.rubin.unwrap(), f64_at(o, "rubin"), 1e-6, 1e-6, "Rubin det(T)/det(W)");
-        assert_approx_eq(m.friedman.unwrap(), f64_at(o, "friedman"), 1e-6, 1e-6, "Friedman tr(W^-1 B)");
-        assert_approx_eq(m.marriot.unwrap(), f64_at(o, "marriot"), 1e-6, 1e-6, "Marriot k^2 det(W)");
-        if let Some(h_exp) = o.get("hartigan").as_f64() {
-            assert_approx_eq(m.hartigan.unwrap(), h_exp, 1e-8, 1e-8, "Hartigan");
+        for (act, key, tol) in [
+            (m.trace_w, "trace_w", 1e-9),
+            (m.ball_hall, "ball_hall", 1e-9),
+            (m.calinski_harabasz, "calinski_harabasz", 1e-8),
+            (m.davies_bouldin, "davies_bouldin", 1e-9),
+            (m.dunn, "dunn", 1e-9), // Dunn index
+            (m.silhouette, "silhouette", 1e-9),
+            (m.c_index, "c_index", 1e-9),
+            (m.mcclain, "mcclain_rao", 1e-9),
+            (m.ptbiserial, "ptbiserial", 1e-9),
+            (m.ratkowsky, "ratkowsky_lance", 1e-9),
+            (m.rubin, "rubin", 1e-6),
+            (m.friedman, "friedman", 1e-6),
+            (m.marriot, "marriot", 1e-6),
+        ] {
+            assert_approx_eq(act.unwrap(), f64_at(o, key), tol, tol, key);
         }
-        if let Some(kl_exp) = o.get("krzanowski_lai").as_f64() {
-            assert_approx_eq(m.krzanowski_lai.unwrap(), kl_exp, 1e-7, 1e-7, "Krzanowski-Lai");
-        }
-        if let Some(fr_exp) = o.get("frey").as_f64() {
-            assert_approx_eq(m.frey.unwrap(), fr_exp, 1e-8, 1e-8, "Frey");
+        for (act, key, tol) in [(m.hartigan, "hartigan", 1e-8), (m.krzanowski_lai, "krzanowski_lai", 1e-7), (m.frey, "frey", 1e-8)] {
+            if let Some(exp) = o.get(key).as_f64() {
+                assert_approx_eq(act.unwrap(), exp, tol, tol, key);
+            }
         }
     }
 
@@ -1973,16 +1878,7 @@ fn regression_rm_diagonal_pooling_and_two_factor_tukey_multi_slice() {
     //    and therefore be strictly more conservative than PerSliceFamilies on the 3x3 table.
     let root = oracle_root();
     let ofd = root.get("r23_4_anova_kmeans_power").get("two_way_one_factor_diff");
-    let mut entries_3x3 = Vec::new();
-    for (r, r_lbl) in ["R1", "R2", "R3"].iter().enumerate() {
-        for (c, c_lbl) in ["C1", "C2", "C3"].iter().enumerate() {
-            let key = format!("{r_lbl}:{c_lbl}");
-            for (s, &v) in json_f64_vec(ofd.get("cells").get(&key)).iter().enumerate() {
-                entries_3x3.push((s, c, r, v));
-            }
-        }
-    }
-    let sheet_3x3 = grouped_sheet_entries("f2_tukey", "Row", "Col", &["R1", "R2", "R3"], &["C1", "C2", "C3"], 4, &entries_3x3);
+    let sheet_3x3 = load_cell_grid_sheet(ofd, "f2_tukey", &["R1", "R2", "R3"], &["C1", "C2", "C3"], 4);
     let r_2fam_tukey = run_kind(
         &sheet_3x3,
         AnalysisKind::FactorialAnova(FactorialAnovaSpec {

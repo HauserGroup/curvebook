@@ -468,81 +468,7 @@ const SPECIAL_INTEGRATION_BINARIES: &[(&str, &str)] = &[
 // Bounded grandfathered allowlist of legacy `rNN_*` / `audit_*` / `wave*` / `gap_*` test files
 // with capped `#[test]` counts (`T2E-4` / Structural Fix #4). Never append or grow counts;
 // rename or remove entries over time.
-const GRANDFATHERED_LEGACY_TEST_FILES: &[(&str, usize)] = &[
-    ("apps/curvebook/tests/desktop_perf_suite/r10_29_desktop_import_export.rs", 8),
-    ("apps/curvebook/tests/desktop_perf_suite/r10_command_routing.rs", 10),
-    ("apps/curvebook/tests/desktop_perf_suite/r17_3_perf_scenarios.rs", 1),
-    ("apps/curvebook/tests/desktop_suite/audit_p8_sec19.rs", 6),
-    ("apps/curvebook/tests/desktop_suite/audit_r2_desktop_host.rs", 9),
-    ("apps/curvebook/tests/desktop_suite/audit_w1_sec19_s1.rs", 5),
-    ("apps/curvebook/tests/desktop_suite/gap_desktop_fixes.rs", 7),
-    ("apps/curvebook/tests/desktop_suite/r15_1_host_backend.rs", 8),
-    ("apps/curvebook/tests/desktop_suite/r15_2_live_control_grid.rs", 1),
-    ("apps/curvebook/tests/desktop_suite/r15_3_menus_chrome.rs", 5),
-    ("apps/curvebook/tests/desktop_suite/r17_1_dnd_and_paste.rs", 4),
-    ("apps/curvebook/tests/desktop_suite/r17_1_drop_import_prompt.rs", 5),
-    ("apps/curvebook/tests/desktop_suite/r17_3_idle_repaint.rs", 6),
-    ("apps/curvebook/tests/desktop_suite/r73_shared_window.rs", 5),
-    ("crates/ui-egui/tests/r10_perf_suite/r10_23_beta_desktop_gaps.rs", 3),
-    ("crates/ui-egui/tests/r10_perf_suite/r10_23_shortcuts_and_copy.rs", 6),
-    ("crates/ui-egui/tests/r10_perf_suite/r10_26_workflow_run_self_test.rs", 6),
-    ("crates/ui-egui/tests/r10_perf_suite/r10_27_gap_sweep_controls.rs", 4),
-    ("crates/ui-egui/tests/r10_perf_suite/r10_27_layout_theme_paths.rs", 3),
-    ("crates/ui-egui/tests/r10_perf_suite/r10_28_graph_gaps.rs", 6),
-    ("crates/ui-egui/tests/r10_perf_suite/r10_28_modal_gaps.rs", 7),
-    ("crates/ui-egui/tests/r10_perf_suite/r10_core_and_spike.rs", 6),
-    ("crates/ui-egui/tests/r10_perf_suite/r10_human_wf_scaffold_smoke.rs", 2),
-    ("crates/ui-egui/tests/r10_perf_suite/r10_phase7_gates.rs", 6),
-    ("crates/ui-egui/tests/r10_perf_suite/r10_w7_mv_ui.rs", 5),
-    ("crates/ui-egui/tests/r10_perf_suite/r10_w7_r36_rm_reml.rs", 6),
-    ("crates/ui-egui/tests/r10_perf_suite/r13_10_format_graph_controls.rs", 4),
-    ("crates/ui-egui/tests/r10_perf_suite/r13_8_desktop_views_p1.rs", 4),
-    ("crates/ui-egui/tests/r10_perf_suite/r13_8_desktop_views_p2.rs", 3),
-    ("crates/ui-egui/tests/r15_2_anova_and_1m_bench.rs", 3),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_da_06_hosts.rs", 4),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_p6_atomic_undo.rs", 4),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_p6_sec13.rs", 14),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_p6_sec14.rs", 12),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_p6_sec15.rs", 10),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_p7_sec16.rs", 11),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_p7_sec17.rs", 11),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_p7_sec18.rs", 16),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_p8_web_vws.rs", 3),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_r1_s4b_ui.rs", 3),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_r1_s4c_s10_09.rs", 5),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_r2_s10.rs", 7),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_w1_sec13_01.rs", 2),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_w1_sec18_01_export.rs", 3),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_w1_sec18_modals.rs", 5),
-    ("crates/ui-egui/tests/r15_shell_suite/gap_desktop_ui_fixes.rs", 10),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_1_driver_and_i18n.rs", 4),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_1_host_inspect_raster.rs", 10),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_2_anova_coexist.rs", 4),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_2_column_grid.rs", 13),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_3_stage_canvas.rs", 32),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_3_studio_footer.rs", 12),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_3_top_chrome.rs", 8),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_3_welcome_nav.rs", 13),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_4_graph_and_app_modals.rs", 9),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_4_grids_and_ingestion.rs", 10),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_4_r10_23_egui_gaps.rs", 6),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_4_stats_fit_power.rs", 21),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_6_phase1_pipeline.rs", 5),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_6_wave_b_grid_vars.rs", 4),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_6_wave_b_info_graph.rs", 6),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_6_wave_b_sci_modals.rs", 4),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_6_wave_b_shell_import_cleanup.rs", 5),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_7_gui_addendum.rs", 11),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_8_curated_menus.rs", 1),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_9_visual_design_tokens.rs", 9),
-    ("crates/ui-egui/tests/r15_shell_suite/r16_19_growable_dropdown.rs", 5),
-    ("crates/ui-egui/tests/r15_shell_suite/r17_1_xlsx_and_paste.rs", 4),
-    ("crates/ui-egui/tests/r15_shell_suite/r17_3_kittest_idle.rs", 1),
-    ("crates/ui-egui/tests/r15_shell_suite/r17_7_plate_auc_gui.rs", 2),
-    ("crates/ui-egui/tests/r15_shell_suite/r18_5_linear_deming.rs", 3),
-    ("crates/ui-egui/tests/r15_shell_suite/r18_7_spline_lowess.rs", 1),
-    ("crates/ui-egui/tests/r15_shell_suite/r19_2_levene_ui.rs", 2),
-];
+const GRANDFATHERED_LEGACY_TEST_FILES: &[(&str, usize)] = &[];
 
 const GRANDFATHERED_LEGACY_SRC_FILES: &[(&str, usize)] = &[
     ("crates/testkit/src/r13_datasets.rs", 2),
@@ -760,7 +686,6 @@ pub fn check_integration_test_binaries(root: &Path) -> Vec<HygieneViolation> {
             name.starts_with("r10_")
                 || name.starts_with("human_wf_")
                 || name.contains("perf")
-                || name == "r15_2_anova_and_1m_bench"
                 || SPECIAL_INTEGRATION_BINARIES.contains(&(pkg_rel.as_str(), name))
         };
         let mut general_bins = Vec::new();
@@ -1198,9 +1123,8 @@ mod tests {
         dir.write("crates/engine/tests/suite/gap_new.rs", "#[test] fn bad_gap() {}\n");
         dir.write("crates/engine/tests/suite/gap.rs", "#[test] fn bad_gap_bare() {}\n");
         dir.write("crates/engine/tests/r22_extra.rs", "#[test] fn t() {}\n");
-        // Within cap (1 #[test] + ignored comment #[test]) -> passes; second #[test] triggers cap growth failure.
-        let &(gf_path, _) = GRANDFATHERED_LEGACY_TEST_FILES.iter().find(|&&(_, cap)| cap == 1).expect("cap-1 grandfathered entry");
-        dir.write(gf_path, "// #[test]\n#[test] fn grandfathered() {}\n");
+        // Legacy test allowlist is empty: every wave/audit/gap test file is rejected outright.
+        assert!(GRANDFATHERED_LEGACY_TEST_FILES.is_empty(), "legacy test allowlist must stay empty");
         // src/** near-misses & violations (Rule 3 + gap_statistic algorithm exemption).
         dir.write("crates/chart/src/multivariate_layout/diagnostics/mod.rs", "mod gap_statistic;\n");
         dir.write("crates/chart/src/multivariate_layout/diagnostics/gap_statistic.rs", "pub fn gap_stat() {}\n");
@@ -1224,17 +1148,14 @@ mod tests {
         assert!(bin_viol.iter().any(|v| v.rule == "banned-test-filename" && v.path == "crates/engine/tests/suite/gap.rs"));
         assert!(bin_viol.iter().any(|v| v.rule == "banned-src-module" && v.path == "crates/engine/src/audit_new_src.rs"));
         assert!(bin_viol.iter().any(|v| v.rule == "banned-src-module" && v.path == "crates/engine/src/lib.rs"));
-        assert!(!bin_viol.iter().any(|v| v.path == gf_path
-            || v.path.ends_with("behavior_domain.rs")
+        assert!(!bin_viol.iter().any(|v| v.path.ends_with("behavior_domain.rs")
             || v.path.ends_with("gap_statistic.rs")
             || v.path.ends_with("diagnostics/mod.rs")
             || v.path.ends_with("doc/src/analysis.rs")));
 
-        // Exceeding grandfathered test caps in either tests/** or src/** inline mod must fail.
-        dir.write(gf_path, "#[test] fn a() {}\n#[test] fn b() {}\n");
+        // Exceeding grandfathered test caps in src/** inline mod must fail.
         dir.write("crates/doc/src/analysis.rs", "#[cfg(test)] mod r18_5_linear_spec_tests { #[test] fn a() {} #[test] fn b() {} }\n");
         let growth_viol = check_integration_test_binaries(dir.path());
-        assert!(growth_viol.iter().any(|v| v.rule == "grandfathered-test-growth" && v.path == gf_path), "{growth_viol:?}");
         assert!(growth_viol.iter().any(|v| v.rule == "grandfathered-test-growth" && v.path == "crates/doc/src/analysis.rs"), "{growth_viol:?}");
 
         // Verify linear-time whitespace preservation and accurate line mapping across large blanked spans.

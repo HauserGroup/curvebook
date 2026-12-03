@@ -25,7 +25,7 @@ All idle tests instrument `egui::Context::set_request_repaint_callback` (countin
    - `owner_dropped_on_its_own_worker_thread_does_not_self_join` & `async_failed_raster_clears_stale_texture_and_stops_polling`: **`2 passed; 0 failed`** (`0` idle repaint callbacks, `repaint_delay == Duration::MAX` after failed async raster, stale texture cleared).
 2. **`crates/ui-egui/tests/r15_shell_suite/r17_3_kittest_idle.rs`** (`egui_kittest::Harness` + `UiApp`):
    - `egui_kittest_surfaces_and_idle_dialog_emit_zero_ongoing_repaints`: **`1 passed; 0 failed`** in `0.36s` across Data Grid, Graph Canvas, Layout Canvas, and idle focused `AnalyzeSheet` dialog.
-3. **`apps/curvebook/tests/desktop_suite/r17_3_idle_repaint.rs`** (`CurveBookNativeApp` + `DesktopHostRuntime`):
+3. **`apps/curvebook/tests/desktop_suite/idle_repaint.rs`** (`CurveBookNativeApp` + `DesktopHostRuntime`):
    - `welcome_hub_and_data_sheets_settle_to_zero_idle_repaints`
    - `data_grid_scroll_hover_and_inline_edit_settle_to_zero_idle_repaints`
    - `graph_layout_split_and_uninitialized_canvases_settle_to_zero_idle_repaints`
@@ -74,11 +74,11 @@ CARGO_TARGET_DIR=/tmp/cb-r17-perf cargo test --release -p curvebook-ui-egui --te
 
 *(Root-cause diagnostic showed every second `Click` in `r15_2` fell 50 ms after the previous click, triggering inline edit, and the subsequent `ArrowDown` committed `table.setCell`, previously paying 43.541 ms to double-clone the 1M-cell `ProjectDocument` and re-scan 1,000 columns.)*
 
-### B. Five Real-Shaped Stress Scenarios (`apps/curvebook/tests/desktop_perf_suite/r17_3_perf_scenarios.rs`)
+### B. Five Real-Shaped Stress Scenarios (`apps/curvebook/tests/desktop_perf_suite/perf_scenarios.rs`)
 
 Command:
 ```sh
-CARGO_TARGET_DIR=/tmp/cb-r17-perf cargo test --release -p curvebook --test desktop_perf_suite r17_3_perf_scenarios -- --nocapture
+CARGO_TARGET_DIR=/tmp/cb-r17-perf cargo test --release -p curvebook --test desktop_perf_suite perf_scenarios -- --nocapture
 ```
 
 | Scenario | Metric | Before (`--release`) | After (`--release`) | Improvement |
@@ -93,10 +93,10 @@ CARGO_TARGET_DIR=/tmp/cb-r17-perf cargo test --release -p curvebook --test deskt
 
 ### C. Release Memory & CPU Instruction Profile (`/usr/bin/time -l`)
 
-Measured directly on the compiled release `r17_3_perf_scenarios` test binary (`stress_profile_all_five_scenarios`):
+Measured directly on the compiled release `perf_scenarios` test binary (`stress_profile_all_five_scenarios`):
 
 ```sh
-/usr/bin/time -l /tmp/cb-r17-perf/release/deps/r17_3_perf_scenarios-<hash> --exact stress_profile_all_five_scenarios
+/usr/bin/time -l /tmp/cb-r17-perf/release/deps/perf_scenarios-<hash> --exact stress_profile_all_five_scenarios
 ```
 
 | Metric | Before | After | Delta |
@@ -135,7 +135,7 @@ Verified commands in the worktree root (with `CARGO_TARGET_DIR=/tmp/cb-r17-perf`
 - `cargo xtask wasm`: `Finished web-release`, `web-bundle: CI readiness OK` (L0–L5 crates clean for `wasm32-unknown-unknown`, exited `0`).
 - `cargo test -p curvebook-format --tests`: all integration and unit tests passed.
 - `cargo test -p curvebook-engine`: all unit tests (including `fast_set_cell_delta_preserves_mv_role_exclusion_notes_and_rollback`) and integration suites passed.
-- `cargo test -p curvebook-ui-egui --lib raster_worker` (`2 passed`), `--test r17_3_kittest_idle` (`1 passed`), `cargo test -p curvebook --test r17_3_idle_repaint` (`5 passed`), `--test r17_3_perf_scenarios` (`1 passed`).
+- `cargo test -p curvebook-ui-egui --lib raster_worker` (`2 passed`), `--test r17_3_kittest_idle` (`1 passed`), `cargo test -p curvebook --test idle_repaint` (`5 passed`), `--test perf_scenarios` (`1 passed`).
 
 ## 5. Hardware & Cross-OS QA Caveat
 

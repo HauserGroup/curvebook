@@ -469,6 +469,46 @@ fn wf09_human_mann_whitney_and_wilcoxon_rank_invariance() -> TestRes {
         .scalar("PValue", None, 1e-9, 1e-9),
     )?;
 
+    // Part C: Brunner-Munzel unequal-variance rank test (with studentized permutation P value).
+    let bm_col = run.create_table_via_welcome("welcome.arch.column", "Heteroscedastic BM Cohort", &[])?;
+    run.enter_column_title(0, "Control")?;
+    run.enter_column_title(1, "Treated")?;
+    run.click("grid.cell.0.0.0")?;
+    run.paste_clipboard("1.0\t3.1\n2.0\t3.2\n3.0\t3.3\n4.0\t3.4\n5.0\t100.0\n6.0\t200.0")?;
+
+    let bm_res = run.run_analyze_entry("t test", "analyze.entry.stats.two_group")?;
+    run.open_cmd_t()?;
+    run.click("edit.tg.brunner_munzel")?;
+    run.click("edit.tg.bm_permutation_p")?;
+    run.commit_modal_ok()?;
+
+    let ref_bm_data: [&[Option<f64>]; 2] = [
+        &[Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0)],
+        &[Some(3.1), Some(3.2), Some(3.3), Some(3.4), Some(100.0), Some(200.0)],
+    ];
+    let ref_bm =
+        build_column_sheet("ref-bm", "Heteroscedastic BM Cohort", ColumnDesignHint::UnpairedReplicates, &["Control", "Treated"], &ref_bm_data)?;
+    let bm_kind = serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+        method: TwoGroupMethod::BrunnerMunzel,
+        permutation_p: true,
+        ..TwoGroupSpec::default()
+    }))
+    .map_err(|e| e.to_string())?;
+    run.verify_reference(
+        ReferenceSpec::for_result(bm_res.clone(), move |sess| {
+            sess.execute("analysis.run", json!({ "source_sheet_id": "ref-bm", "sheet_id": "ref-bm-res", "kind": bm_kind }))
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .with_reference_sheet(ref_bm)?
+        .ref_result_id(SheetId::new("ref-bm-res"))
+        .scalar("BrunnerMunzelW", None, 1e-9, 1e-9)
+        .scalar("RelativeEffect", None, 1e-9, 1e-9)
+        .scalar("PValue", None, 1e-9, 1e-9),
+    )?;
+    let _ = bm_col;
+    let _ = bm_res;
+
     // Stage 5a: Monotone outlier inflation (20.0 -> 20000.0) preserves rank statistics (scalar_invariant)!
     run.live_edit_all(
         LiveEditTarget::sheet_grid_cell(mw_col.clone(), 5, 1, 0, "20000.0"),

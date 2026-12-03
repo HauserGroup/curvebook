@@ -153,7 +153,7 @@ pub fn is_reml_mixed_effects_active(edit: &EditAnalysisParametersState, doc: &Pr
         AnalysisKind::OneWayAnova(a) => {
             matches!(a.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. })
                 && (a.mixed_effects_reml
-                    || a.residual_covariance == ResidualCovariance::Unstructured
+                    || a.residual_covariance != ResidualCovariance::CompoundSymmetry
                     || table_has_incomplete_rm_blocks(doc, spec.source_sheet_id.as_ref(), &spec.selected_data_sets))
         }
         AnalysisKind::FactorialAnova(f) => {
@@ -165,7 +165,7 @@ pub fn is_reml_mixed_effects_active(edit: &EditAnalysisParametersState, doc: &Pr
             };
             f.repeated_measures != RepeatedMeasuresDesign::None
                 && (f.mixed_effects_reml
-                    || f.residual_covariance == ResidualCovariance::Unstructured
+                    || f.residual_covariance != ResidualCovariance::CompoundSymmetry
                     || f.three_way
                     || (f.fit_reml_on_missing && has_incomplete_rm))
         }
@@ -251,7 +251,9 @@ pub fn apply_r2_gaussian_toggle(kind: &mut AnalysisKind, assume_gaussian: bool, 
                     spec.method
                 }
                 TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT if assume_gaussian && matched => spec.method,
-                TwoGroupMethod::MannWhitneyU | TwoGroupMethod::KolmogorovSmirnov if !assume_gaussian && !matched => spec.method,
+                TwoGroupMethod::MannWhitneyU | TwoGroupMethod::BrunnerMunzel | TwoGroupMethod::KolmogorovSmirnov if !assume_gaussian && !matched => {
+                    spec.method
+                }
                 TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest if !assume_gaussian && matched => spec.method,
                 _ => match (assume_gaussian, matched) {
                     (true, false) => TwoGroupMethod::UnpairedT,
@@ -297,6 +299,7 @@ pub fn r4_two_group_nonparametric_options(method: TwoGroupMethod) -> ControlEnab
     let is_nonparametric = matches!(
         method,
         TwoGroupMethod::MannWhitneyU
+            | TwoGroupMethod::BrunnerMunzel
             | TwoGroupMethod::WilcoxonSignedRank
             | TwoGroupMethod::KolmogorovSmirnov
             | TwoGroupMethod::OneSampleWilcoxon { .. }

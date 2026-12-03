@@ -194,7 +194,11 @@ fn resolve_factorial_anova_banner(app: &UiApp, f: &curvebook_doc::FactorialAnova
     };
     let reml_active = f.mixed_effects_reml || is_reml_mixed_effects_active(&app.canvas_dialogs.edit_params, app.document());
     let rm = if reml_active {
-        "REML mixed-effects"
+        match f.residual_covariance {
+            curvebook_doc::ResidualCovariance::CompoundSymmetry => "REML mixed-effects",
+            curvebook_doc::ResidualCovariance::Unstructured => "REML mixed-effects, Unstructured",
+            curvebook_doc::ResidualCovariance::Ar1 => "REML mixed-effects, AR(1)",
+        }
     } else {
         match f.repeated_measures {
             RepeatedMeasuresDesign::None => "Between-subjects",
@@ -224,6 +228,13 @@ fn resolve_two_group_banner(t: &curvebook_doc::TwoGroupSpec, alpha: f64) -> (Str
         TwoGroupMethod::RatioPairedT => "Ratio paired t-test",
         TwoGroupMethod::LognormalUnpairedT => "Lognormal unpaired t-test",
         TwoGroupMethod::MannWhitneyU => "Mann-Whitney U rank test",
+        TwoGroupMethod::BrunnerMunzel => {
+            if t.permutation_p {
+                "Brunner-Munzel rank test (permutation)"
+            } else {
+                "Brunner-Munzel rank test"
+            }
+        }
         TwoGroupMethod::WilcoxonSignedRank => "Wilcoxon signed-rank test",
         TwoGroupMethod::KolmogorovSmirnov => "Kolmogorov-Smirnov test",
         TwoGroupMethod::OneSampleT { .. } => "One-sample t-test",
@@ -321,15 +332,18 @@ pub fn resolve_stat_params_banner(app: &UiApp, spec: &curvebook_doc::AnalysisSpe
             let ci = match r.ci_method {
                 curvebook_doc::RocCiMethod::DeLong => "DeLong (1988)",
                 curvebook_doc::RocCiMethod::HanleyMcNeil => "Hanley-McNeil",
+                curvebook_doc::RocCiMethod::Newcombe => "Newcombe (2006) score",
             };
             (String::from("Parameters: ROC Curve Analysis"), format!("AUC + {ci} CI ({conf:.0}%)"))
         }
         AnalysisKind::Survival(surv) => resolve_survival_banner(surv),
         AnalysisKind::GeneralizedLinearModel(glm) => {
+            let locale = normalize_locale(&app.locale);
             let fam = match glm.family {
                 GlmFamily::Linear => "Gaussian Linear GLM (Identity)",
                 GlmFamily::Logistic => "Binomial Logistic GLM (Logit)",
                 GlmFamily::Poisson => "Poisson Count GLM (Log)",
+                GlmFamily::NegativeBinomial => tr(locale, "stat_params.glm.summary.negbin"),
             };
             (String::from("Parameters: Generalized Linear Model"), format!("{fam}, {} predictors", glm.predictor_columns.len()))
         }
@@ -841,6 +855,7 @@ fn render_stat_design_tab(
                     RadioItem::new("edit.glm.linear", "Gaussian (Identity link: Y = Xβ)", GlmFamily::Linear),
                     RadioItem::new("edit.glm.logistic", "Binomial Logistic (Logit link: odds ratios)", GlmFamily::Logistic),
                     RadioItem::new("edit.glm.poisson", "Poisson Count (Log link: rate ratios)", GlmFamily::Poisson),
+                    RadioItem::new("edit.glm.negbin", tr(tokens.locale, "stat_params.glm.family.negbin"), GlmFamily::NegativeBinomial),
                 ],
                 |&f| glm.family == f,
             ) {
@@ -933,7 +948,7 @@ fn render_stat_rm_tab(
             }
             form.ui.add_space(4.0);
             let reml_chk_en = if reml_active && !f.mixed_effects_reml {
-                ControlEnablement::disabled("Mixed-Effects REML is automatically required by incomplete RM blocks or unstructured covariance.")
+                ControlEnablement::disabled("Mixed-Effects REML is automatically required by incomplete RM blocks, unstructured, or AR(1) covariance.")
             } else {
                 fac_reml_ctrl_en.clone()
             };

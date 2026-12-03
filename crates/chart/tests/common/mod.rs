@@ -1,8 +1,14 @@
 use std::sync::mpsc;
 use std::time::Duration;
 
-use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, compile_graph};
-use curvebook_doc::{GraphSheet, ProjectDocument};
+use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, compile_graph, preflight_check_scene};
+use curvebook_doc::{
+    Cell, ColumnDesignHint, ColumnTable, DataSheet, DiagnosticPlotKind, GraphKind, GraphSheet, GraphSpec, MultipleVariablesTable, ProjectDocument,
+    ResultCell, ResultSheet, ResultTab, ResultTabKind, SheetId, SizePt, SubcolumnMode, TableArchetype, XyTable,
+};
+
+#[allow(dead_code)]
+pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[allow(dead_code)]
 pub fn compile_guarded(doc: ProjectDocument, graph: GraphSheet) -> ChartScene {
@@ -190,4 +196,169 @@ pub fn assert_scenes_bit_identical(a: &ChartScene, b: &ChartScene) {
             _ => assert_eq!(std::mem::discriminant(pa), std::mem::discriminant(pb), "primitive variant mismatch at {idx}"),
         }
     }
+}
+
+/// Compile a graph and verify all emitted scene primitives have finite coordinates.
+#[allow(dead_code)]
+pub fn compile_checked(graph: &GraphSheet, doc: &ProjectDocument, label: &str) -> TestResult<ChartScene> {
+    let scene = compile_graph(graph, doc).map_err(|e| format!("{label}: compile_graph failed: {e}"))?;
+    assert_all_primitives_finite(&scene);
+    Ok(scene)
+}
+
+/// Compile a graph twice and verify bit-identical determinism, finite primitives, and zero preflight issues.
+#[allow(dead_code)]
+pub fn compile_checked_deterministic(graph: &GraphSheet, doc: &ProjectDocument, label: &str) -> TestResult<ChartScene> {
+    let s1 = compile_graph(graph, doc)?;
+    let s2 = compile_graph(graph, doc)?;
+    assert_scenes_bit_identical(&s1, &s2);
+    assert_all_primitives_finite(&s1);
+    let preflight = preflight_check_scene(&s1);
+    assert!(preflight.is_empty(), "{label}: preflight issues: {preflight:?}");
+    Ok(s1)
+}
+
+/// Declarative scene-matrix test case: label, spec mutator, and scene assertion.
+#[allow(dead_code)]
+pub type SceneMatrixCase = (&'static str, fn(&mut GraphSpec), fn(&ChartScene));
+
+/// Run a table of declarative graph variants against a base graph and document.
+#[allow(dead_code)]
+pub fn run_scene_matrix(doc: &ProjectDocument, base_graph: &GraphSheet, deterministic: bool, cases: &[SceneMatrixCase]) -> TestResult {
+    for &(label, configure, check) in cases {
+        let mut graph = base_graph.clone();
+        configure(&mut graph.spec);
+        let scene = if deterministic { compile_checked_deterministic(&graph, doc, label)? } else { compile_checked(&graph, doc, label)? };
+        check(&scene);
+    }
+    Ok(())
+}
+
+/// Build a `ProjectDocument` populated with the given data sheets and result sheets.
+#[allow(dead_code)]
+pub fn doc_with_sheets(data_sheets: Vec<DataSheet>, result_sheets: Vec<ResultSheet>) -> TestResult<ProjectDocument> {
+    let mut doc = ProjectDocument::default();
+    for ds in data_sheets {
+        doc.add_data_sheet(ds)?;
+    }
+    for rs in result_sheets {
+        doc.add_result_sheet(rs)?;
+    }
+    Ok(doc)
+}
+
+/// Build a single-series XY `DataSheet` from `(x, y)` slices of equal length.
+#[allow(dead_code)]
+pub fn xy_single_sheet(id: &str, title: &str, xs: &[f64], ys: &[f64]) -> TestResult<DataSheet> {
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, xs.len())?;
+    for (r, (&x, &y)) in xs.iter().zip(ys).enumerate() {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    Ok(DataSheet::new(SheetId::new(id), title, TableArchetype::Xy(xy))?)
+}
+
+/// Build an unpaired `ColumnTable` `DataSheet` from named numeric columns.
+#[allow(dead_code)]
+pub fn col_sheet(id: &str, title: &str, cols: &[(&str, &[f64])]) -> TestResult<DataSheet> {
+    let rows = cols.iter().map(|(_, vals)| vals.len()).max().unwrap_or(0);
+    let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, cols.len(), rows)?;
+    for (c, (col_title, vals)) in cols.iter().enumerate() {
+        table.data_sets[c].title = String::from(*col_title);
+        for (r, &v) in vals.iter().enumerate() {
+            table.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    Ok(DataSheet::new(SheetId::new(id), title, TableArchetype::Column(table))?)
+}
+
+/// Build an all-numeric `MultipleVariablesTable` `DataSheet` from column titles and row slices.
+#[allow(dead_code)]
+pub fn mv_num_sheet(id: &str, title: &str, headers: &[&str], rows: &[&[f64]]) -> TestResult<DataSheet> {
+    let mut mv = MultipleVariablesTable::new(headers.len(), rows.len())?;
+    for (c, &h) in headers.iter().enumerate() {
+        mv.variables[c].title = String::from(h);
+    }
+    for (r, row) in rows.iter().enumerate() {
+        for (c, &v) in row.iter().enumerate() {
+            mv.variables[c].cells[r] = Cell::number(v);
+        }
+    }
+    Ok(DataSheet::new(SheetId::new(id), title, TableArchetype::MultipleVariables(mv))?)
+}
+
+/// Build an initialized `GraphSheet` targeting `source_id` with a standard 420x280 pt canvas.
+#[allow(dead_code)]
+pub fn graph_for(id: &str, ds: &DataSheet, source_id: SheetId, kind: GraphKind) -> TestResult<GraphSheet> {
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new(id), ds)?;
+    gs.initialized = true;
+    gs.spec.primary_source_sheet_id = source_id;
+    gs.spec.kind = kind;
+    gs.spec.canvas_size_pt = SizePt::new(420.0, 280.0);
+    Ok(gs)
+}
+
+/// Build an initialized diagnostic `GraphSheet` targeting `source_id` with default X/Y titles.
+#[allow(dead_code)]
+pub fn diag_graph(id: &str, ds: &DataSheet, source_id: SheetId, kind: DiagnosticPlotKind) -> TestResult<GraphSheet> {
+    let mut gs = graph_for(id, ds, source_id, GraphKind::Diagnostic(kind))?;
+    gs.spec.x_axis.title = String::from("X");
+    gs.spec.y_axis.title = String::from("Y");
+    Ok(gs)
+}
+
+/// Build a numeric `ResultTab` from headers, row labels, and numeric rows.
+#[allow(dead_code)]
+pub fn numeric_result_tab(id: &str, title: &str, kind: ResultTabKind, headers: &[&str], row_labels: &[&str], rows: &[&[f64]]) -> ResultTab {
+    ResultTab {
+        id: String::from(id),
+        title: String::from(title),
+        kind,
+        column_headers: headers.iter().map(|s| String::from(*s)).collect(),
+        row_labels: row_labels.iter().map(|s| String::from(*s)).collect(),
+        rows: rows.iter().map(|r| r.iter().map(|&value| ResultCell::Number { value, prefix: None, units: None }).collect()).collect(),
+        footnotes: Vec::new(),
+    }
+}
+
+/// Assert that `scene.warnings` contains every warning code in `expected_codes`.
+#[allow(dead_code)]
+pub fn assert_warning_codes(scene: &ChartScene, expected_codes: &[&str], ctx: &str) {
+    for &code in expected_codes {
+        assert!(scene.warnings.iter().any(|w| w.code == code), "{ctx}: expected warning `{code}`, got {:?}", scene.warnings);
+    }
+}
+
+/// Count semi-transparent closed tail-shading polygons clipped to the plot area.
+#[allow(dead_code)]
+pub fn shaded_tail_polygon_count(scene: &ChartScene) -> usize {
+    scene
+        .primitives
+        .iter()
+        .filter(|p| {
+            matches!(p, ScenePrimitive::Path { path, fill: Some(f), stroke: None, clip: Some(_) }
+                if f.color.a > 0 && f.color.a < 255 && path.commands.len() >= 5 && matches!(path.commands.last(), Some(PathCmd::Close)))
+        })
+        .count()
+}
+
+/// Return `(min_x, max_x)` of the unclipped stroked-and-filled legend frame rectangle, if present.
+#[allow(dead_code)]
+pub fn legend_box_x_bounds(scene: &ChartScene) -> Option<(f64, f64)> {
+    scene.primitives.iter().find_map(|p| match p {
+        ScenePrimitive::Path { path, fill: Some(_), stroke: Some(_), clip: None } if path.commands.len() == 5 => {
+            let xs: Vec<f64> = path
+                .commands
+                .iter()
+                .filter_map(|c| match *c {
+                    PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) => Some(pt.x),
+                    _ => None,
+                })
+                .collect();
+            let min_x = xs.iter().copied().fold(f64::INFINITY, f64::min);
+            let max_x = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            if (max_x - min_x) > 30.0 && (max_x - min_x) < scene.width_pt * 0.6 { Some((min_x, max_x)) } else { None }
+        }
+        _ => None,
+    })
 }

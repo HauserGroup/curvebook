@@ -3003,6 +3003,8 @@ fn translate_survival(content: Option<&JsonMap>, _blocking: &mut Vec<String>) ->
         ratio_median_ci: false,
         mv_status_columns: Vec::new(),
         mv_group_columns: Vec::new(),
+        compute_rmst: false,
+        rmst_horizon: None,
     })
 }
 

@@ -14,7 +14,9 @@ use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::rng::DeterministicRng;
 use curvebook_math::{ConfidenceLevel, MathError, SafeClamp};
 use curvebook_stats::StatsError;
-use curvebook_stats::regression::{multiple_linear_regression, multiple_logistic_regression, multiple_poisson_regression, passing_bablok_regression};
+use curvebook_stats::regression::{
+    multiple_linear_regression, multiple_logistic_regression, multiple_negbin_regression, multiple_poisson_regression, passing_bablok_regression,
+};
 use curvebook_testkit::assert_approx_eq;
 
 fn glm_kind(family: GlmFamily, resp: usize, preds: Vec<usize>, refs: Vec<(usize, String)>, vif: bool) -> AnalysisKind {
@@ -112,6 +114,7 @@ fn audit_13_15_64_86_96_120_glm_linear_reference_levels_and_wampler() {
             GlmFamily::Linear => multiple_linear_regression(&xm, &fy, &nm, true, false, conf).unwrap().terms[1].estimate,
             GlmFamily::Logistic => multiple_logistic_regression(&xm, &fy, &nm, false, conf).unwrap().terms[1].beta,
             GlmFamily::Poisson => multiple_poisson_regression(&xm, &fy, &nm, false, conf).unwrap().terms[1].beta,
+            GlmFamily::NegativeBinomial => multiple_negbin_regression(&xm, &fy, &nm, false, conf).unwrap().terms[1].beta,
         };
         assert_close(cell_num(&tab_by_id(&res, pid).rows[1][0]), exp_s, 1e-10, "XY replicate slope");
     }

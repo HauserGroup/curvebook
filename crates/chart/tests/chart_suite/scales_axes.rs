@@ -1,93 +1,28 @@
-use super::common::all_points_finite;
-use super::common::scene_texts;
 use crate::annotations_and_layout::TestResult;
-use crate::common::assert_all_primitives_finite;
-use crate::common::compile_guarded;
+use crate::common::{
+    SceneMatrixCase, all_points_finite, assert_all_primitives_finite, assert_warning_codes, col_sheet, compile_guarded, doc_with_sheets,
+    run_scene_matrix, scene_texts,
+};
 use crate::diagnostics_and_distributions::path_segments;
 use crate::xy_col::make_doc;
-use curvebook_chart::ChartScene;
-use curvebook_chart::FillPaint;
-use curvebook_chart::PathCmd;
-use curvebook_chart::PointPt;
-use curvebook_chart::RectPt;
-use curvebook_chart::ScenePrimitive;
-use curvebook_chart::TextAnchor;
-use curvebook_chart::compile_graph;
-use curvebook_chart::scales::AxisMapping;
-use curvebook_chart::scales::AxisOrientation;
-use curvebook_chart::scales::CategoricalTick;
-use curvebook_chart::scales::LOG_POSITIVE_FLOOR_DEFAULT;
-use curvebook_chart::scales::LegendEntry;
-use curvebook_chart::scales::MAX_TICKS_PER_SEGMENT;
-use curvebook_chart::scales::ResolvedAxis;
-use curvebook_chart::scales::ScaleDiagnostics;
-use curvebook_chart::scales::TickComputeConfig;
-use curvebook_chart::scales::TickKind;
-use curvebook_chart::scales::compute_axis_ticks;
-use curvebook_chart::scales::compute_axis_ticks_with_warnings;
-use curvebook_chart::scales::format_tick_rich;
-use curvebook_chart::scales::legend_entries_from_graph_spec;
-use curvebook_chart::scales::render_annotations;
-use curvebook_chart::scales::render_legend;
-use curvebook_chart::scales::resolve_template_hooks;
-use curvebook_chart::scales::scale_inverse;
-use curvebook_chart::scales::scale_transform;
-use curvebook_chart::scales::split_polyline_across_segments;
+use curvebook_chart::scales::{
+    AxisMapping, AxisOrientation, CategoricalTick, LOG_POSITIVE_FLOOR_DEFAULT, LegendEntry, MAX_TICKS_PER_SEGMENT, ResolvedAxis, ScaleDiagnostics,
+    TickComputeConfig, TickKind, compute_axis_ticks, compute_axis_ticks_with_warnings, format_tick_rich, legend_entries_from_graph_spec,
+    render_annotations, render_legend, resolve_template_hooks, scale_inverse, scale_transform, split_polyline_across_segments,
+};
 use curvebook_chart::scene::preflight_check_scene;
-use curvebook_doc::AnalysisKind;
-use curvebook_doc::AnalysisSpec;
-use curvebook_doc::AnnotationShapeKind;
-use curvebook_doc::AxisSegment;
-use curvebook_doc::AxisSpec;
-use curvebook_doc::AxisThreshold;
-use curvebook_doc::BreakOrnament;
-use curvebook_doc::CategoricalTickSource;
-use curvebook_doc::Cell;
-use curvebook_doc::CiBound;
-use curvebook_doc::ColumnDesignHint;
-use curvebook_doc::ColumnTable;
-use curvebook_doc::ConstantValue;
-use curvebook_doc::DataSheet;
-use curvebook_doc::DescriptiveSpec;
-use curvebook_doc::EquationDisplayMode;
-use curvebook_doc::ErrorBarDirection;
-use curvebook_doc::ErrorBarMetric;
-use curvebook_doc::ErrorBarSpec;
-use curvebook_doc::FramePreset;
-use curvebook_doc::GraphAnnotation;
-use curvebook_doc::GraphKind;
-use curvebook_doc::GraphSheet;
-use curvebook_doc::GraphSpec;
-use curvebook_doc::GroupedArrangement;
-use curvebook_doc::GroupedTable;
-use curvebook_doc::InfoSheet;
-use curvebook_doc::LegendSpec;
-use curvebook_doc::LogitDomain;
-use curvebook_doc::NonlinearFitSpec;
-use curvebook_doc::ProjectDocument;
-use curvebook_doc::RectPt as DocRectPt;
-use curvebook_doc::ResultCell;
-use curvebook_doc::ResultScalarEntry;
-use curvebook_doc::ResultSheet;
-use curvebook_doc::ResultStatus;
-use curvebook_doc::ResultTab;
-use curvebook_doc::ResultTabKind;
-use curvebook_doc::SheetId;
-use curvebook_doc::SizePt;
-use curvebook_doc::SubcolumnMode;
-use curvebook_doc::SurvivalTable;
-use curvebook_doc::TableArchetype;
-use curvebook_doc::TickDirection;
-use curvebook_doc::TickLabelFormat;
-use curvebook_doc::XyTable;
+use curvebook_chart::{ChartScene, FillPaint, PathCmd, PointPt, RectPt, ScenePrimitive, TextAnchor, compile_graph};
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, AnnotationShapeKind, AxisSegment, AxisSpec, AxisThreshold, BreakOrnament, CategoricalTickSource, Cell, CiBound,
+    ColumnDesignHint, ColumnTable, ConstantValue, DataSheet, DescriptiveSpec, EquationDisplayMode, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec,
+    FramePreset, GraphAnnotation, GraphKind, GraphSheet, GraphSpec, GroupedArrangement, GroupedTable, InfoSheet, LegendSpec, LogitDomain,
+    NonlinearFitSpec, ProjectDocument, RectPt as DocRectPt, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind,
+    SheetId, SizePt, SubcolumnMode, SurvivalTable, TableArchetype, TickDirection, TickLabelFormat, XyTable,
+};
 use curvebook_math::AxisScale;
 use curvebook_math::dist::norm_ppf;
-use curvebook_palette::LineDashStyle;
-use curvebook_palette::MarkerFillMode;
-use curvebook_palette::MarkerShape;
-use curvebook_palette::Rgba8;
-use curvebook_text::LocaleNumberPolicy;
-use curvebook_text::SpanScript;
+use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, Rgba8};
+use curvebook_text::{LocaleNumberPolicy, SpanScript};
 use proptest::prelude::*;
 
 #[allow(clippy::expect_used)]
@@ -657,53 +592,58 @@ fn tick_formatting_modes_and_rotated_labels_use_curvebook_text() {
 #[test]
 #[allow(clippy::expect_used)]
 fn all_frame_presets_render_expected_spines_ticks_and_origin_warnings() {
-    let (doc, mut graph) = build_sample_doc_and_graph();
-    graph.spec.canvas_size_pt = SizePt::new(360.0, 260.0);
-    graph.spec.x_axis.segments[0].min = Some(-5.0);
-    graph.spec.x_axis.segments[0].max = Some(5.0);
-    graph.spec.y_axis.segments[0].min = Some(-10.0);
-    graph.spec.y_axis.segments[0].max = Some(10.0);
+    let (doc, mut base) = build_sample_doc_and_graph();
+    base.spec.canvas_size_pt = SizePt::new(360.0, 260.0);
+    base.spec.x_axis.segments[0].min = Some(-5.0);
+    base.spec.x_axis.segments[0].max = Some(5.0);
+    base.spec.y_axis.segments[0].min = Some(-10.0);
+    base.spec.y_axis.segments[0].max = Some(10.0);
 
-    // OpenL
-    graph.spec.frame_preset = FramePreset::OpenL;
-    let s_open = compile_graph(&graph, &doc).expect("open");
-
-    // PlainBoxed
-    graph.spec.frame_preset = FramePreset::PlainBoxed;
-    let s_box = compile_graph(&graph, &doc).expect("box");
+    // OpenL vs PlainBoxed
+    let s_open = compile_graph(&base, &doc).expect("open");
+    let mut boxed = base.clone();
+    boxed.spec.frame_preset = FramePreset::PlainBoxed;
+    let s_box = compile_graph(&boxed, &doc).expect("box");
     assert_eq!(line_count_in_scene(&s_box), line_count_in_scene(&s_open) + 2);
 
-    // OffsetRangeTufte
-    graph.spec.frame_preset = FramePreset::OffsetRangeTufte;
-    let s_off = compile_graph(&graph, &doc).expect("offset");
-    assert!(line_count_in_scene(&s_off) > 2);
-
-    // DualYSecondaryRight
-    graph.spec.frame_preset = FramePreset::DualYSecondaryRight;
-    let mut y2 = AxisSpec::linear("Secondary Y2");
-    y2.segments[0].min = Some(0.0);
-    y2.segments[0].max = Some(100.0);
-    graph.spec.y2_axis = Some(y2);
-    let s_y2 = compile_graph(&graph, &doc).expect("y2");
-    assert!(s_y2.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == "Secondary Y2")));
-    graph.spec.y2_axis = None;
-
-    // OriginCrossing inside domain [-5, 5] x [-10, 10]
-    graph.spec.frame_preset = FramePreset::OriginCrossing;
-    let s_orig = compile_graph(&graph, &doc).expect("origin");
-    assert!(s_orig.warnings.is_empty());
-    let expected_ox = s_orig.plot_rect_pt.x + 0.5 * s_orig.plot_rect_pt.width;
-    assert!(s_orig.primitives.iter().any(|p| matches!(
-        p,
-        ScenePrimitive::Path { path, .. }
-            if path.commands.first() == Some(&PathCmd::MoveTo(PointPt::new(expected_ox, s_orig.plot_rect_pt.bottom())))
-    )));
-
-    // OriginCrossing outside domain emits warning cleanly
-    graph.spec.x_axis.segments[0].min = Some(1.0);
-    graph.spec.x_axis.segments[0].max = Some(5.0);
-    let s_orig_out = compile_graph(&graph, &doc).expect("origin outside");
-    assert!(s_orig_out.warnings.iter().any(|w| w.code == "origin_outside_x_domain"));
+    // Declarative scene matrix for remaining frame presets and origin-outside warning
+    let cases: [SceneMatrixCase; 4] = [
+        ("offset", |s| s.frame_preset = FramePreset::OffsetRangeTufte, |sc| assert!(line_count_in_scene(sc) > 2)),
+        (
+            "dual-y2",
+            |s| {
+                s.frame_preset = FramePreset::DualYSecondaryRight;
+                let mut y2 = AxisSpec::linear("Secondary Y2");
+                y2.segments[0].min = Some(0.0);
+                y2.segments[0].max = Some(100.0);
+                s.y2_axis = Some(y2);
+            },
+            |sc| assert!(sc.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == "Secondary Y2"))),
+        ),
+        (
+            "origin-inside",
+            |s| s.frame_preset = FramePreset::OriginCrossing,
+            |sc| {
+                assert!(sc.warnings.is_empty());
+                let expected_ox = sc.plot_rect_pt.x + 0.5 * sc.plot_rect_pt.width;
+                assert!(sc.primitives.iter().any(|p| matches!(
+                    p,
+                    ScenePrimitive::Path { path, .. }
+                        if path.commands.first() == Some(&PathCmd::MoveTo(PointPt::new(expected_ox, sc.plot_rect_pt.bottom())))
+                )));
+            },
+        ),
+        (
+            "origin-outside",
+            |s| {
+                s.frame_preset = FramePreset::OriginCrossing;
+                s.x_axis.segments[0].min = Some(1.0);
+                s.x_axis.segments[0].max = Some(5.0);
+            },
+            |sc| assert_warning_codes(sc, &["origin_outside_x_domain"], "origin outside"),
+        ),
+    ];
+    run_scene_matrix(&doc, &base, false, &cases).expect("frame preset matrix");
 }
 
 #[test]
@@ -917,69 +857,32 @@ fn render_annotations_supports_model_equation_boxes_with_stacked_fractions() {
 
 #[test]
 fn log_and_prob_tick_fallbacks_strip_incompatible_major_tick_interval() {
-    use curvebook_chart::scales::compute_axis_ticks_with_warnings;
     let policy = LocaleNumberPolicy::publication();
-    let mut cfg = TickComputeConfig { tick_format: TickLabelFormat::Decimal, policy: &policy, auto_log_minor_ticks: true, categorical_ticks: None };
-    let plot_rect = curvebook_chart::RectPt::new(40.0, 20.0, 200.0, 200.0);
+    let plot_rect = RectPt::new(40.0, 20.0, 200.0, 200.0);
 
-    // CUC-10: Log10 span < 1 decade ([0.02, 0.08]) with explicit decade interval = 1.0
-    // produces 0 real explicit decade ticks -> warns `major_tick_interval_ignored`, strips
-    // `major_tick_interval`, and emits clean sub-decade linear ticks (> 2 ticks, not `[lo, hi]`).
-    let mut seg_log10 =
-        AxisSegment { min: Some(0.02), max: Some(0.08), scale: AxisScale::Log10, major_tick_interval: Some(1.0), ..AxisSegment::default() };
-    let mut w_log10 = Vec::new();
-    let axis_log10 = ResolvedAxis::resolve(
-        &AxisSpec { segments: vec![seg_log10.clone()], ..AxisSpec::linear("Y") },
-        AxisOrientation::Vertical,
-        plot_rect,
-        None,
-        &mut w_log10,
-    );
-    let ticks_log10 = compute_axis_ticks_with_warnings(&axis_log10, cfg, &mut w_log10);
-    assert!(w_log10.iter().any(|w| w.code == "major_tick_interval_ignored"), "expected ignored warning: {w_log10:?}");
-    let majors_log10: Vec<f64> = ticks_log10.iter().filter(|t| t.kind == TickKind::Major).map(|t| t.value).collect();
-    assert!(majors_log10.len() >= 3, "sub-decade Log10 fallback must emit >= 3 clean ticks, got {majors_log10:?}");
-
-    // CUC-10: Log2 span ([2.2, 3.8]) with ignored interval = 2.0 also strips interval cleanly.
-    seg_log10.min = Some(2.2);
-    seg_log10.max = Some(3.8);
-    seg_log10.scale = AxisScale::Log2;
-    seg_log10.major_tick_interval = Some(2.0);
-    let mut w_log2 = Vec::new();
-    let axis_log2 = ResolvedAxis::resolve(
-        &AxisSpec { segments: vec![seg_log10], ..AxisSpec::linear("Y") },
-        AxisOrientation::Vertical,
-        plot_rect,
-        None,
-        &mut w_log2,
-    );
-    let ticks_log2 = compute_axis_ticks_with_warnings(&axis_log2, cfg, &mut w_log2);
-    assert!(w_log2.iter().any(|w| w.code == "major_tick_interval_ignored"));
-    let majors_log2: Vec<f64> = ticks_log2.iter().filter(|t| t.kind == TickKind::Major).map(|t| t.value).collect();
-    assert!(majors_log2.len() >= 3, "sub-octave Log2 fallback must emit >= 3 clean ticks, got {majors_log2:?}");
-
-    // CUC-10: Probit ([20.0, 30.0]) with out-of-range explicit step 200.0 ignores it and falls back cleanly.
-    cfg.auto_log_minor_ticks = false;
-    let mut w_prob = Vec::new();
-    let axis_probit = ResolvedAxis::resolve(
-        &AxisSpec {
-            segments: vec![AxisSegment {
-                min: Some(20.0),
-                max: Some(30.0),
-                scale: AxisScale::Probit,
-                major_tick_interval: Some(200.0),
-                ..AxisSegment::default()
-            }],
-            ..AxisSpec::linear("Y")
-        },
-        AxisOrientation::Vertical,
-        plot_rect,
-        None,
-        &mut w_prob,
-    );
-    let ticks_prob = compute_axis_ticks_with_warnings(&axis_probit, cfg, &mut w_prob);
-    assert!(w_prob.iter().any(|w| w.code == "major_tick_interval_ignored"));
-    assert!(ticks_prob.iter().filter(|t| t.kind == TickKind::Major).count() >= 2);
+    // CUC-10: sub-decade Log10, sub-octave Log2, and out-of-range Probit explicit steps warn
+    // `major_tick_interval_ignored`, strip `major_tick_interval`, and emit clean fallback ticks.
+    for (label, scale, min, max, step, auto_minor, min_majors) in [
+        ("Log10 sub-decade", AxisScale::Log10, 0.02, 0.08, 1.0, true, 3),
+        ("Log2 sub-octave", AxisScale::Log2, 2.2, 3.8, 2.0, true, 3),
+        ("Probit out-of-range", AxisScale::Probit, 20.0, 30.0, 200.0, false, 2),
+    ] {
+        let seg = AxisSegment { min: Some(min), max: Some(max), scale, major_tick_interval: Some(step), ..AxisSegment::default() };
+        let mut warnings = Vec::new();
+        let axis = ResolvedAxis::resolve(
+            &AxisSpec { segments: vec![seg], ..AxisSpec::linear("Y") },
+            AxisOrientation::Vertical,
+            plot_rect,
+            None,
+            &mut warnings,
+        );
+        let cfg =
+            TickComputeConfig { tick_format: TickLabelFormat::Decimal, policy: &policy, auto_log_minor_ticks: auto_minor, categorical_ticks: None };
+        let ticks = compute_axis_ticks_with_warnings(&axis, cfg, &mut warnings);
+        assert!(warnings.iter().any(|w| w.code == "major_tick_interval_ignored"), "{label}: expected ignored warning: {warnings:?}");
+        let majors: Vec<f64> = ticks.iter().filter(|t| t.kind == TickKind::Major).map(|t| t.value).collect();
+        assert!(majors.len() >= min_majors, "{label}: expected >= {min_majors} clean fallback ticks, got {majors:?}");
+    }
 }
 
 proptest! {
@@ -1330,16 +1233,29 @@ fn x_axis_tick_texts(scene: &ChartScene) -> Vec<(f64, PointPt)> {
         .collect()
 }
 
+fn surv_single_doc(id: &str, obs: &[(f64, f64)]) -> (ProjectDocument, GraphSheet) {
+    let mut surv = SurvivalTable::new(1, obs.len()).unwrap();
+    for (r, &(t, st)) in obs.iter().enumerate() {
+        surv.times[r] = Cell::number(t);
+        surv.cohorts[0].cells[r][0] = Cell::number(st);
+    }
+    let ds = DataSheet::new(id, "Survival", TableArchetype::Survival(surv)).unwrap();
+    let doc = doc_with_sheets(vec![ds.clone()], vec![]).unwrap();
+    let mut g = GraphSheet::new_uninitialized_for_data(format!("g-{id}"), &ds).unwrap();
+    g.initialized = true;
+    (doc, g)
+}
+
 fn build_xy_single_graph(points: &[(f64, f64)], x_scale: AxisScale, y_scale: AxisScale) -> (ProjectDocument, GraphSheet) {
-    let mut doc = ProjectDocument::new("XY Audit").unwrap();
     let mut xy = XyTable::new(SubcolumnMode::Single, 1, points.len()).unwrap();
     for (r, &(x, y)) in points.iter().enumerate() {
         xy.set_x_cell(r, Cell::number(x)).unwrap();
         xy.data_sets[0].cells[r][0] = Cell::number(y);
     }
     let ds = DataSheet::new("d-xy", "XY", TableArchetype::Xy(xy)).unwrap();
-    doc.add_data_sheet(ds.clone()).unwrap();
+    let doc = doc_with_sheets(vec![ds.clone()], vec![]).unwrap();
     let mut graph = GraphSheet::new_uninitialized_for_data("g-xy", &ds).unwrap();
+    graph.initialized = true;
     graph.spec.x_axis.segments = vec![AxisSegment { scale: x_scale, ..AxisSegment::default() }];
     graph.spec.y_axis.segments = vec![AxisSegment { scale: y_scale, ..AxisSegment::default() }];
     (doc, graph)
@@ -1384,15 +1300,7 @@ fn r1_s08_04_probit_and_logit_extremes_not_silently_dropped() {
     assert!(y_ticks_zoom.len() >= 2, "expected zoomed Probit Y ticks: {y_ticks_zoom:?}");
 
     // Survival chart with Probit Y axis repairs 0%/100% poles to valid interior bounds & draws curves cleanly.
-    let mut doc_surv = ProjectDocument::new("Surv Probit").unwrap();
-    let mut surv = SurvivalTable::new(1, 4).unwrap();
-    for (r, (t, status)) in [(2.0, 1.0), (4.0, 0.0), (6.0, 1.0), (10.0, 1.0)].into_iter().enumerate() {
-        surv.times[r] = Cell::number(t);
-        surv.cohorts[0].cells[r][0] = Cell::number(status);
-    }
-    let surv_ds = DataSheet::new("d-surv", "Survival", TableArchetype::Survival(surv)).unwrap();
-    doc_surv.add_data_sheet(surv_ds.clone()).unwrap();
-    let mut g_surv = GraphSheet::new_uninitialized_for_data("g-surv", &surv_ds).unwrap();
+    let (doc_surv, mut g_surv) = surv_single_doc("d-surv", &[(2.0, 1.0), (4.0, 0.0), (6.0, 1.0), (10.0, 1.0)]);
     g_surv.spec.y_axis.segments[0].scale = AxisScale::Probit;
     let scene_surv = compile_graph(&g_surv, &doc_surv).unwrap();
     assert!(all_points_finite(&scene_surv));
@@ -1483,15 +1391,7 @@ fn r1_s08_05_reversed_axis_ranges_honoured_on_xy_and_survival_cat() {
     assert!(scene_lr.plotted_points[0].center_pt.x > scene_lr.plotted_points[2].center_pt.x, "reversed Log10 X order must invert left-to-right");
 
     // Survival chart reversed Y (`min = 100, max = 0`): 100% survival maps below 0%.
-    let mut doc_surv = ProjectDocument::new("Surv Reversed").unwrap();
-    let mut surv = SurvivalTable::new(1, 3).unwrap();
-    for (r, (t, s)) in [(2.0, 1.0), (5.0, 1.0), (8.0, 1.0)].into_iter().enumerate() {
-        surv.times[r] = Cell::number(t);
-        surv.cohorts[0].cells[r][0] = Cell::number(s);
-    }
-    let surv_ds = DataSheet::new("d-surv-rev", "Survival", TableArchetype::Survival(surv)).unwrap();
-    doc_surv.add_data_sheet(surv_ds.clone()).unwrap();
-    let mut g_surv = GraphSheet::new_uninitialized_for_data("g-surv-rev", &surv_ds).unwrap();
+    let (doc_surv, mut g_surv) = surv_single_doc("d-surv-rev", &[(2.0, 1.0), (5.0, 1.0), (8.0, 1.0)]);
     g_surv.spec.y_axis.title = String::from("Survival (%)");
     g_surv.spec.y_axis.segments[0].min = Some(100.0);
     g_surv.spec.y_axis.segments[0].max = Some(0.0);
@@ -1523,11 +1423,7 @@ fn r1_s08_08_major_tick_interval_covers_full_span_and_handles_tiny_steps() {
     graph.spec.y_axis.segments[0].major_tick_interval = Some(1.0);
     let scene_dense = compile_graph(&graph, &doc).unwrap();
     assert!(all_points_finite(&scene_dense));
-    assert!(
-        scene_dense.warnings.iter().any(|w| w.code == "major_tick_interval_capped"),
-        "expected major_tick_interval_capped warning, got {:?}",
-        scene_dense.warnings
-    );
+    assert_warning_codes(&scene_dense, &["major_tick_interval_capped"], "dense interval");
     let y_dense: Vec<f64> = y_axis_tick_texts(&scene_dense).into_iter().map(|(v, _)| v).collect();
     let max_dense = y_dense.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     assert!((max_dense - 1000.0).abs() < 1e-6, "strided ticks must still reach 1000, got {max_dense}");
@@ -1540,18 +1436,10 @@ fn r1_s08_08_major_tick_interval_covers_full_span_and_handles_tiny_steps() {
     graph_tiny.spec.y_axis.segments[0].minor_ticks_per_interval = 2;
     let scene_tiny = compile_graph(&graph_tiny, &doc_tiny).unwrap();
     assert!(all_points_finite(&scene_tiny));
-    assert!(scene_tiny.warnings.iter().any(|w| w.code == "major_tick_interval_capped"));
+    assert_warning_codes(&scene_tiny, &["major_tick_interval_capped"], "tiny interval");
 
     // Survival chart `0..=1000` step `20` (51 ticks > old cap 32) covers full 1000 without silent stop at 640.
-    let mut doc_s = ProjectDocument::new("Surv Ticks").unwrap();
-    let mut surv = SurvivalTable::new(1, 2).unwrap();
-    surv.times[0] = Cell::number(500.0);
-    surv.cohorts[0].cells[0][0] = Cell::number(1.0);
-    surv.times[1] = Cell::number(900.0);
-    surv.cohorts[0].cells[1][0] = Cell::number(1.0);
-    let ds_s = DataSheet::new("d-surv-t", "Surv", TableArchetype::Survival(surv)).unwrap();
-    doc_s.add_data_sheet(ds_s.clone()).unwrap();
-    let mut g_s = GraphSheet::new_uninitialized_for_data("g-surv-t", &ds_s).unwrap();
+    let (doc_s, mut g_s) = surv_single_doc("d-surv-t", &[(500.0, 1.0), (900.0, 1.0)]);
     g_s.spec.x_axis.segments[0].min = Some(0.0);
     g_s.spec.x_axis.segments[0].max = Some(1000.0);
     g_s.spec.x_axis.segments[0].major_tick_interval = Some(20.0);
@@ -1562,17 +1450,7 @@ fn r1_s08_08_major_tick_interval_covers_full_span_and_handles_tiny_steps() {
 }
 
 fn xy_doc_with_points(points: &[(f64, f64)]) -> (ProjectDocument, GraphSheet) {
-    let mut doc = ProjectDocument::new("S4B-XY").unwrap();
-    let mut xy = XyTable::new(SubcolumnMode::Single, 1, points.len()).unwrap();
-    for (r, &(x, y)) in points.iter().enumerate() {
-        xy.set_x_cell(r, Cell::number(x)).unwrap();
-        xy.data_sets[0].cells[r][0] = Cell::number(y);
-    }
-    let ds = DataSheet::new("d-xy", "XY", TableArchetype::Xy(xy)).unwrap();
-    doc.add_data_sheet(ds.clone()).unwrap();
-    let mut graph = GraphSheet::new_uninitialized_for_data("g-xy", &ds).unwrap();
-    graph.initialized = true;
-    (doc, graph)
+    build_xy_single_graph(points, AxisScale::Linear, AxisScale::Linear)
 }
 
 #[test]
@@ -1620,38 +1498,23 @@ fn r1_s08_09_scales_and_compile_graph_share_guards_and_tick_engine() {
 
     let (xy_doc, mut xy_graph) = xy_doc_with_points(&[(1.0, 10.0), (2.0, 90.0)]);
     xy_graph.spec.y_axis = capped_y_spec.clone();
-
     let xy_scene = compile_guarded(xy_doc, xy_graph);
-    assert!(xy_scene.warnings.iter().any(|w| w.code == "major_tick_interval_capped"));
+    assert_warning_codes(&xy_scene, &["major_tick_interval_capped"], "XY capped");
     assert_all_primitives_finite(&xy_scene);
 
-    let mut col_doc = ProjectDocument::new("S4B-Col").unwrap();
-    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).unwrap();
-    for (r, v) in [10.0, 50.0, 90.0].into_iter().enumerate() {
-        col.data_sets[0].cells[r][0] = Cell::number(v);
-    }
-    let col_ds = DataSheet::new("d-col", "Col", TableArchetype::Column(col)).unwrap();
-    col_doc.add_data_sheet(col_ds.clone()).unwrap();
+    let col_ds = col_sheet("d-col", "Col", &[("A", &[10.0, 50.0, 90.0])]).unwrap();
+    let col_doc = doc_with_sheets(vec![col_ds.clone()], vec![]).unwrap();
     let mut col_graph = GraphSheet::new_uninitialized_for_data("g-col", &col_ds).unwrap();
     col_graph.initialized = true;
     col_graph.spec.y_axis = capped_y_spec.clone();
     let col_scene = compile_guarded(col_doc, col_graph);
-    assert!(col_scene.warnings.iter().any(|w| w.code == "major_tick_interval_capped"));
+    assert_warning_codes(&col_scene, &["major_tick_interval_capped"], "Column capped");
     assert_all_primitives_finite(&col_scene);
 
-    let mut surv_doc = ProjectDocument::new("S4B-Surv").unwrap();
-    let mut surv = SurvivalTable::new(1, 3).unwrap();
-    for (r, (t, s)) in [(2.0, 1.0), (5.0, 1.0), (10.0, 1.0)].into_iter().enumerate() {
-        surv.times[r] = Cell::number(t);
-        surv.cohorts[0].cells[r][0] = Cell::number(s);
-    }
-    let surv_ds = DataSheet::new("d-surv", "Surv", TableArchetype::Survival(surv)).unwrap();
-    surv_doc.add_data_sheet(surv_ds.clone()).unwrap();
-    let mut surv_graph = GraphSheet::new_uninitialized_for_data("g-surv", &surv_ds).unwrap();
-    surv_graph.initialized = true;
+    let (surv_doc, mut surv_graph) = surv_single_doc("d-surv", &[(2.0, 1.0), (5.0, 1.0), (10.0, 1.0)]);
     surv_graph.spec.y_axis = capped_y_spec;
     let surv_scene = compile_guarded(surv_doc, surv_graph);
-    assert!(surv_scene.warnings.iter().any(|w| w.code == "major_tick_interval_capped"));
+    assert_warning_codes(&surv_scene, &["major_tick_interval_capped"], "Survival capped");
     assert_all_primitives_finite(&surv_scene);
 
     // 3. Reversed explicit range `[100.0, 0.0]` preserved on `ResolvedAxis::resolve` and `compile_graph`.

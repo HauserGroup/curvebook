@@ -1,6 +1,6 @@
 # Privacy, security, licensing, and clean-room policy
 
-<!-- Audience: Tier 2 Technical Reference — zero-egress architecture, local IPC trust boundaries, dependency licence rules, and vulnerability reporting belong here; keep ../index.html and ../faq.html concise for scientists. -->
+<!-- Audience: Tier 2 Technical Reference (explanation) — zero-egress architecture, local IPC trust boundaries, dependency licence rules, and vulnerability reporting belong here; keep ../index.html and ../faq.html concise for scientists. -->
 
 CurveBook is built for confidential laboratory and clinical research data. The desktop app, the headless CLI, the MCP server, and the statistical libraries all run offline on your machine, with zero telemetry and zero network egress.
 

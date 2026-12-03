@@ -1,48 +1,22 @@
 //! Built-in equation library models, initial-guess heuristics, and TeX equation formatting tests.
 
-use crate::common::assert_converged;
-use crate::common::assert_grad_matches_fd;
-use crate::common::assert_params_approx;
-use crate::common::cfg_fast;
-use crate::common::cfg_rules;
-use crate::common::dataset_param_val;
-use crate::common::dsl_compile;
-use crate::common::exec_nl;
-use crate::common::find_derived;
-use crate::common::find_param_ds;
-use crate::common::fit_default;
-use crate::common::fit_with;
-use crate::common::linspace;
-use crate::common::nl_fast;
-use crate::common::param_ds_val;
-use crate::common::rule_const;
-use crate::common::rule_local;
-use crate::common::rule_local_init;
-use crate::common::series_eval;
-use crate::common::series_from_pts;
-use crate::common::series_xy;
-use crate::common::xy_pts;
-use crate::common::xy_sheet_single;
-use curvebook_doc::LinearRegressionSpec;
-use curvebook_doc::NonlinearFitSpec;
-use curvebook_doc::ParameterRule;
-use curvebook_doc::ParameterScope;
-use curvebook_fit::ParametricModel;
+use crate::common::{
+    assert_converged, assert_grad_matches_fd, assert_params_approx, cfg_fast, cfg_rules, dataset_param_val, dsl_compile, exec_nl, find_derived,
+    find_param_ds, fit_default, fit_with, linspace, nl_fast, param_ds_val, rule_const, rule_local, rule_local_init, series_eval, series_from_pts,
+    series_xy, xy_pts, xy_sheet_single,
+};
+use curvebook_doc::{LinearRegressionSpec, NonlinearFitSpec, ParameterRule, ParameterScope};
 use curvebook_fit::error::FitStatus;
-use curvebook_fit::format_linear_regression_equation_tex;
-use curvebook_fit::format_model_equation_tex_for_dataset;
-use curvebook_fit::format_polynomial_equation_tex;
-use curvebook_fit::get_builtin_model;
 use curvebook_fit::library::curves::CURVE_EQUATION_IDS;
 use curvebook_fit::library::pharma::PHARMA_EQUATION_IDS;
-use curvebook_fit::list_builtin_equations;
 use curvebook_fit::solver::SolverConfig;
 use curvebook_fit::tex_format::format_model_equation_tex;
-use curvebook_fit::types::DataPoint;
-use curvebook_fit::types::DatasetSeries;
-use curvebook_fit::types::EquationCategory;
-use curvebook_testkit::assert_approx_eq;
-use curvebook_testkit::log_relative_error;
+use curvebook_fit::types::{DataPoint, DatasetSeries, EquationCategory};
+use curvebook_fit::{
+    ParametricModel, format_linear_regression_equation_tex, format_model_equation_tex_for_dataset, format_polynomial_equation_tex, get_builtin_model,
+    list_builtin_equations,
+};
+use curvebook_testkit::{assert_approx_eq, log_relative_error};
 
 #[test]
 fn fa_sec07_09_tex_aliases_unknown_underscores_and_fallback_escaping() {

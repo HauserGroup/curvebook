@@ -66,7 +66,7 @@ fn fa_sec22_14_licenses_html_atomic_output_succeeds_offline() -> Result<(), Stri
 fn fa_x3_05_06_live_policy_gates_pass_and_ci_rs_hardening_present() -> Result<(), String> {
     let root = workspace_root()?;
     let ci_rs = fs::read_to_string(root.join("xtask/src/ci.rs")).map_err(|e| format!("read ci.rs: {e}"))?;
-    assert!(ci_rs.contains("binary(r15_2_anova_and_1m_bench)"), "FA-X3-05 filter term missing from ci.rs");
+    assert!(ci_rs.contains("binary(anova_and_1m_perf)"), "FA-X3-05 filter term missing from ci.rs");
     assert!(ci_rs.contains("workflows::is_ci_env()"), "FA-X3-06 non-full-gates CI guard missing from ci.rs");
 
     // Per R0.32, do not re-run full live-repository scans inside xtask integration tests
