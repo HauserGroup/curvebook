@@ -10,7 +10,7 @@ use curvebook_ui_egui::{UiApp, ViewportMetrics};
 use serde_json::json;
 
 use crate::common::{ShellTestState, make_shell_driver_with_state};
-use crate::r15_3_studio_footer::{click_studio_inspector, scroll_inspector_for_studio_test, seed_r10_40_inspector_app};
+use crate::studio_and_footer::{click_studio_inspector, scroll_inspector_for_studio_test, seed_r10_40_inspector_app};
 
 type BoxRes = Result<(), Box<dyn std::error::Error>>;
 
