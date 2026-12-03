@@ -10,6 +10,7 @@ mod cld_published_oracles;
 mod contingency_and_categorical;
 mod contracts_and_guards;
 mod d1_ancova_duncan_oracles;
+mod d1_core_gap_oracles;
 mod d1_edge_matrix;
 mod d1_extended_stats_oracles;
 mod d1_poisson_cox_result_sheets;

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod d1_core_gap_oracles;
 mod d1_distribution_tails;
 mod d1_hypergeom_and_survival_power;
 mod linalg_and_svd;
