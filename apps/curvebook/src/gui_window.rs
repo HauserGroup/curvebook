@@ -12,9 +12,7 @@ use curvebook_text::TrueTypeFont;
 #[cfg(test)]
 use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
 use curvebook_ui_egui::egui_shell::rasterizer::EguiScreenshotRegions;
-use curvebook_ui_egui::egui_shell::{
-    BatchErrorSummary, FrameInspectMeta, GeometryStamp, PendingUiIntents, Tokens, UiIntent, UiIntentOutcome, inspect_bridge,
-};
+use curvebook_ui_egui::egui_shell::{FrameInspectMeta, GeometryStamp, PendingUiIntents, Tokens, UiIntent, UiIntentOutcome, inspect_bridge};
 use curvebook_ui_egui::i18n;
 use curvebook_ui_egui::interaction::KeyModifiers;
 use curvebook_ui_egui::is_desktop_host_routed_command;
@@ -438,7 +436,11 @@ impl CurveBookNativeApp {
     }
 
     fn flush_pending_studio_edit(&mut self, window_id: DesktopWindowId) -> Result<(), String> {
-        let flush_res: Result<(), (String, Option<String>)> = {
+        self.flush_pending_studio_edit_at(window_id, None)
+    }
+
+    fn flush_pending_studio_edit_at(&mut self, window_id: DesktopWindowId, now_secs: Option<f64>) -> Result<(), String> {
+        let flush_res: Result<(), String> = {
             let Ok(win) = self.runtime.window_mut(window_id) else {
                 return Ok(());
             };
@@ -454,30 +456,80 @@ impl CurveBookNativeApp {
                 let Some((cmd_id, params)) = pending else {
                     break;
                 };
-                let prev_undo = win.app().session().undo_depth();
-                let prev_redo = win.app().session().redo_depth();
-                let prev_dirty = win.app().session().is_dirty();
-                let prev_mutation_seq = win.app().mutation_seq();
-                match win.app_mut().execute_command(cmd_id, params) {
+                match win.execute_and_journal(cmd_id, params) {
                     Ok(_) => {
-                        if let Err(err) = win.record_ui_mutation_checkpoint(Some(cmd_id), prev_undo, prev_redo, prev_dirty, prev_mutation_seq) {
-                            result = Err((err, None));
-                            break;
-                        }
+                        win.app_mut().egui_views.trailing_studio.acknowledge_flushed_edits();
                     }
                     Err(err) => {
-                        result = Err((err.message().to_owned(), err.remediation));
+                        win.app_mut().egui_views.trailing_studio.restore_failed_flush(now_secs);
+                        result = Err(err);
                         break;
                     }
                 }
             }
             result
         };
-        if let Err((message, remediation)) = flush_res {
-            self.set_window_status_banner_with_remediation(window_id, message.clone(), remediation);
+        if let Err(message) = flush_res {
+            self.set_window_status_banner(window_id, message.clone());
             return Err(message);
         }
         Ok(())
+    }
+
+    fn commit_remaining_ui_intents(
+        &mut self,
+        window_id: DesktopWindowId,
+        mut remaining_intents: PendingUiIntents,
+        now_secs: f64,
+    ) -> (
+        bool,
+        Option<curvebook_ui_egui::egui_shell::app_modals::UnsavedCloseAction>,
+        Option<curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext>,
+    ) {
+        if remaining_intents.is_empty() {
+            return (false, None, None);
+        }
+        let Ok(win) = self.runtime.window_mut(window_id) else {
+            return (false, None, None);
+        };
+        match win.commit_ui_intent_batch(&mut remaining_intents) {
+            Ok(batch) => {
+                win.app_mut().egui_views.trailing_studio.acknowledge_flushed_edits();
+                if self.pending_live_action.is_some() {
+                    self.pending_live_outcomes.extend(batch.outcomes().iter().cloned());
+                    if self.pending_live_error.is_none()
+                        && let Some(err) = batch.first_error()
+                    {
+                        self.pending_live_error = Some(err.clone());
+                    }
+                }
+                let locale = win.app().locale.clone();
+                let batch_err = batch.first_error_summary(&locale);
+                let unsaved_action = win.app_mut().egui_views.app_modals.pending_unsaved_action.take();
+                let unsaved_context = win.app_mut().egui_views.app_modals.pending_unsaved_context.take();
+                if let Some(err) = batch_err {
+                    self.set_window_status_banner_with_remediation(window_id, err.message, err.remediation);
+                } else {
+                    if self.status_banner.as_deref().is_some_and(|b| b.contains("recovery journal") || b.contains("recovery lease")) {
+                        self.clear_window_status_banner(window_id);
+                    }
+                    Self::update_status_banner_from_batch(&mut self.status_banner, &mut self.status_banner_remediation, batch.outcomes());
+                    if let Some(msg) = self.status_banner.clone() {
+                        let rem = self.status_banner_remediation.clone();
+                        self.set_window_status_banner_with_remediation(window_id, msg, rem);
+                    }
+                }
+                (true, unsaved_action, unsaved_context)
+            }
+            Err(journal_err) => {
+                win.app_mut().egui_views.trailing_studio.restore_failed_flush(Some(now_secs));
+                if self.pending_live_action.is_some() && self.pending_live_error.is_none() {
+                    self.pending_live_error = Some(curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, journal_err.clone()));
+                }
+                self.set_window_status_banner(window_id, journal_err);
+                (false, None, None)
+            }
+        }
     }
 
     fn commit_pending_intents(&mut self, ctx: &egui::Context, window_id: DesktopWindowId, will_discard: bool) -> bool {
@@ -485,9 +537,10 @@ impl CurveBookNativeApp {
             // Preserve pass-0 intents across discarded layout passes (`R15-GUI-05`) until settled.
             return false;
         }
-        if self.flush_pending_studio_edit(window_id).is_err() {
+        let now_secs = ctx.input(|i| i.time);
+        if self.flush_pending_studio_edit_at(window_id, Some(now_secs)).is_err() {
             self.pending_intents = PendingUiIntents::default();
-            return false;
+            return true;
         }
         let raw_intents = std::mem::take(&mut self.pending_intents);
 
@@ -575,51 +628,7 @@ impl CurveBookNativeApp {
             self.runtime.window(window_id).ok().map(|w| {
                 (curvebook_ui_egui::control_io::host_routing::capture_pref_fingerprint(w.app()), w.app().saved_descriptive_default().cloned())
             });
-        let mut unsaved_action = None;
-        let mut unsaved_context = None;
-        let mut intent_committed = false;
-        if !remaining_intents.is_empty()
-            && let Ok(win) = self.runtime.window_mut(window_id)
-        {
-            intent_committed = true;
-            let prev_undo = win.app().session().undo_depth();
-            let prev_redo = win.app().session().redo_depth();
-            let prev_dirty = win.app().session().is_dirty();
-            let prev_mutation_seq = win.app().mutation_seq();
-            let fallback_command_hint = remaining_intents.intents().iter().find_map(|intent| match intent {
-                UiIntent::Exec(cmd) => Some(cmd.command_id().to_owned()),
-                UiIntent::EngineCommand { command_id, .. } | UiIntent::UiCommand { command_id, .. } => Some(command_id.clone()),
-                _ => None,
-            });
-            let batch = remaining_intents.commit_all_if_settled(win.app_mut(), false);
-            if self.pending_live_action.is_some() {
-                self.pending_live_outcomes.extend(batch.outcomes().iter().cloned());
-                if self.pending_live_error.is_none()
-                    && let Some(err) = batch.first_error()
-                {
-                    self.pending_live_error = Some(err.clone());
-                }
-            }
-            let locale = win.app().locale.clone();
-            let mut batch_err = batch.first_error_summary(&locale);
-            let command_hint = batch.first_succeeded_command_id().map(str::to_owned).or(fallback_command_hint);
-            if let Err(err) = win.record_ui_mutation_checkpoint(command_hint.as_deref(), prev_undo, prev_redo, prev_dirty, prev_mutation_seq)
-                && batch_err.is_none()
-            {
-                batch_err = Some(BatchErrorSummary { message: err, remediation: None, extra_error_count: 0 });
-            }
-            unsaved_action = win.app_mut().egui_views.app_modals.pending_unsaved_action.take();
-            unsaved_context = win.app_mut().egui_views.app_modals.pending_unsaved_context.take();
-            if let Some(err) = batch_err {
-                self.set_window_status_banner_with_remediation(window_id, err.message, err.remediation);
-            } else {
-                Self::update_status_banner_from_batch(&mut self.status_banner, &mut self.status_banner_remediation, batch.outcomes());
-                if let Some(msg) = self.status_banner.clone() {
-                    let rem = self.status_banner_remediation.clone();
-                    self.set_window_status_banner_with_remediation(window_id, msg, rem);
-                }
-            }
-        }
+        let (intent_committed, unsaved_action, unsaved_context) = self.commit_remaining_ui_intents(window_id, remaining_intents, now_secs);
         self.flush_changed_window_preferences(ctx, window_id, prev_prefs, intent_committed);
         if let Some(action) = unsaved_action {
             self.apply_egui_unsaved_close_action(ctx, window_id, action, unsaved_context);
@@ -765,9 +774,15 @@ impl CurveBookNativeApp {
                             let locale = win.app().locale.clone();
                             let mut commit = PendingUiIntents::default();
                             commit.push(UiIntent::CommitImportDataPreview);
-                            let batch = commit.commit_all_if_settled(win.app_mut(), false);
-                            if let Some(summary) = batch.first_error_summary(&locale) {
-                                self.set_status_banner_with_remediation(summary.message, summary.remediation);
+                            match win.commit_ui_intent_batch(&mut commit) {
+                                Ok(batch) => {
+                                    if let Some(summary) = batch.first_error_summary(&locale) {
+                                        self.set_status_banner_with_remediation(summary.message, summary.remediation);
+                                    }
+                                }
+                                Err(err) => {
+                                    self.set_status_banner(err);
+                                }
                             }
                         }
                     }
