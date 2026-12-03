@@ -246,6 +246,8 @@ fn survival_km_and_cox_reports() {
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
         }),
     )
     .unwrap();
@@ -674,6 +676,8 @@ fn survival_multiplicity_plans() {
                 ratio_median_ci: false,
                 mv_status_columns: Vec::new(),
                 mv_group_columns: Vec::new(),
+                compute_rmst: false,
+                rmst_horizon: None,
             }),
         );
     }
@@ -1173,6 +1177,26 @@ fn factorial_rm_estimator_and_effect_sizes() {
             && !rep_r.contains("Partial eta-squared and eta-squared")
             && !rep_r.contains("omega-squared")
     );
+
+    ok_cmd(
+        &mut session,
+        "analysis.run",
+        json!({
+            "sheet_id": "res-rm-ar1",
+            "source_sheet_id": "grp-rm",
+            "kind": "two_way_anova",
+            "repeated_measures": "column",
+            "residual_covariance": "ar1",
+            "compute_effect_sizes": true
+        }),
+    );
+    let rep_ar1 = rep_txt(session.document(), "res-rm-ar1");
+    assert!(
+        rep_ar1.contains("AR(1)")
+            && rep_ar1.contains("REML")
+            && rep_ar1.contains("Partial eta-squared effect sizes were calculated")
+            && !rep_ar1.contains("Partial eta-squared and eta-squared")
+    );
 }
 
 #[test]
@@ -1469,9 +1493,7 @@ fn report_accuracy_coercions_latex_safety_and_exclusion_audit_parity() {
             AnalysisKind::TwoGroupComparison(TwoGroupSpec {
                 method: TwoGroupMethod::KolmogorovSmirnov,
                 two_tailed: false,
-                compute_effect_sizes: true,
-                mv_group_column: None,
-                mv_response_column: None,
+                ..TwoGroupSpec::default()
             }),
         )
         .unwrap(),
@@ -1480,10 +1502,7 @@ fn report_accuracy_coercions_latex_safety_and_exclusion_audit_parity() {
             "col-2g",
             AnalysisKind::TwoGroupComparison(TwoGroupSpec {
                 method: TwoGroupMethod::MannWhitneyU,
-                two_tailed: true,
-                compute_effect_sizes: true,
-                mv_group_column: None,
-                mv_response_column: None,
+                ..TwoGroupSpec::default()
             }),
         )
         .unwrap(),
@@ -1672,6 +1691,7 @@ fn statistical_fallback_and_scope_disclosure_accuracy() {
         ("glm-lin", GlmFamily::Linear, GlmDispersionMode::Canonical, false, "Student-t intervals"),
         ("glm-rob", GlmFamily::Logistic, GlmDispersionMode::RobustSandwich, false, "asymptotic Wald intervals"),
         ("glm-can", GlmFamily::Logistic, GlmDispersionMode::Canonical, true, "Venzon-Moolgavkar profile likelihood"),
+        ("glm-nb", GlmFamily::NegativeBinomial, GlmDispersionMode::Canonical, true, "Negative Binomial (NB2)"),
     ] {
         run_analysis(
             &mut s_glm,
@@ -1874,4 +1894,36 @@ fn statistical_fallback_and_scope_disclosure_accuracy() {
         &["entered medians and interquartile bounds"],
         &["arithmetic mean, SD, SEM, median, IQR, range"],
     );
+}
+
+#[test]
+fn roc_newcombe_shorthand_and_methods_report() {
+    let mut tbl = ColumnTable::new(ColumnDesignHint::default(), 2, 5).unwrap();
+    tbl.data_sets[0].title = String::from("Controls");
+    tbl.data_sets[1].title = String::from("Cases");
+    for (r, (&c, &k)) in [1.0, 2.0, 3.0, 4.0, 5.0].iter().zip([3.5, 4.5, 5.5, 6.5, 7.5].iter()).enumerate() {
+        tbl.data_sets[0].cells[r][0] = Cell::number(c);
+        tbl.data_sets[1].cells[r][0] = Cell::number(k);
+    }
+    let ds = DataSheet::new("col-roc", "ROC Study", TableArchetype::Column(tbl)).unwrap();
+    let mut session = session_with("ROC Newcombe", vec![ds]);
+
+    let out = session
+        .execute(
+            "analysis.run",
+            json!({
+                "source_sheet_id": "col-roc",
+                "sheet_id": "res-roc-newcombe",
+                "kind": "roc",
+                "ci_method": "newcombe",
+            }),
+        )
+        .unwrap();
+    let rs_id = out.payload["sheet_id"].as_str().unwrap_or("res-roc-newcombe");
+    let rs = session.document().result_sheet(&SheetId::new(rs_id)).unwrap();
+    assert!(matches!(rs.analysis.kind, AnalysisKind::RocCurve(r) if r.ci_method == curvebook_doc::RocCiMethod::Newcombe));
+
+    let md = generate_methods_report(session.document(), &SheetId::new(rs_id), ReportFormat::Markdown).unwrap();
+    assert!(md.contains("Newcombe (2006) score-type confidence interval"), "missing Newcombe prose: {md}");
+    assert_clean_room_prose(&md);
 }

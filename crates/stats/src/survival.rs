@@ -55,6 +55,14 @@
 //!   the yield of medical tests. *JAMA*, 247(18), 2543-2546. `doi:10.1001/jama.247.18.2543`.
 //! - Klein, J. P., & Moeschberger, M. L. (2003). *Survival Analysis: Techniques for Censored and
 //!   Truncated Data* (2nd ed.). New York: Springer.
+//! - Royston, P., & Parmar, M. K. B. (2013). Restricted mean survival time: an alternative to the
+//!   hazard ratio for the design and analysis of randomized trials with a time-to-event outcome.
+//!   *BMC Medical Research Methodology*, 13, 152. `doi:10.1186/1471-2288-13-152`.
+//! - Uno, H., Claggett, B., Tian, L., Inoue, E., Gallo, P., Miyata, T., Schrag, D., Takeuchi, M.,
+//!   Uyama, Y., Zhao, L., Skali, H., Solomon, S., Jacobus, S., Hughes, M., Packer, M., & Wei, L.-J.
+//!   (2014). Moving beyond the hazard ratio in quantifying the between-group difference in survival
+//!   analysis. *Journal of Clinical Oncology*, 32(22), 2380-2385.
+//!   `doi:10.1200/JCO.2014.55.2208`.
 //! - Therneau, T. M., & Grambsch, P. M. (2000). *Modeling Survival Data: Extending the Cox Model*.
 //!   New York: Springer. `doi:10.1007/978-1-4757-3294-8`.
 
@@ -132,6 +140,65 @@ pub struct KaplanMeierCohortResult {
     pub confidence_level: ConfidenceLevel,
     /// Chronologically ordered event/censoring steps across distinct follow-up times.
     pub steps: Vec<KaplanMeierStep>,
+}
+
+/// Per-cohort Restricted Mean Survival Time (RMST) up to horizon `tau` (Klein & Moeschberger 2003).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RmstGroupResult {
+    /// Cohort / group display label.
+    pub label: String,
+    /// Restriction time horizon `tau > 0`.
+    pub tau: f64,
+    /// Step-function integral $\int_0^\tau \hat{S}(t)\,dt$ of the Kaplan–Meier curve.
+    pub rmst: f64,
+    /// Greenwood-type asymptotic standard error $\mathrm{SE}[\widehat{\mathrm{RMST}}(\tau)]$.
+    pub se: f64,
+    /// Two-sided normal confidence interval `(lower, upper)` at `confidence_level`.
+    pub ci: (f64, f64),
+    /// Confidence level at which `ci` was constructed.
+    pub confidence_level: ConfidenceLevel,
+}
+
+/// Between-group RMST contrast (difference and ratio) for two independent cohorts at horizon `tau`
+/// (Royston & Parmar 2013; Uno et al. 2014).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RmstComparisonResult {
+    /// First cohort label (`A`).
+    pub label_a: String,
+    /// Second cohort label (`B`).
+    pub label_b: String,
+    /// Common restriction time horizon `tau > 0`.
+    pub tau: f64,
+    /// RMST difference $\widehat{\mathrm{RMST}}_A(\tau) - \widehat{\mathrm{RMST}}_B(\tau)$.
+    pub diff: f64,
+    /// Standard error $\sqrt{\widehat{\mathrm{Var}}(\widehat{\mathrm{RMST}}_A) + \widehat{\mathrm{Var}}(\widehat{\mathrm{RMST}}_B)}$.
+    pub diff_se: f64,
+    /// Two-sided normal confidence interval for `diff`.
+    pub diff_ci: (f64, f64),
+    /// Two-sided Wald *p*-value testing $H_0: \mathrm{RMST}_A(\tau) = \mathrm{RMST}_B(\tau)$.
+    pub diff_p_value: f64,
+    /// RMST ratio $\widehat{\mathrm{RMST}}_A(\tau) / \widehat{\mathrm{RMST}}_B(\tau)$ (`None` if $\widehat{\mathrm{RMST}}_B \le 0$).
+    pub ratio: Option<f64>,
+    /// Two-sided log-scale delta-method CI for `ratio` (`None` if either RMST is $\le 0$).
+    pub ratio_ci: Option<(f64, f64)>,
+    /// Two-sided Wald *p*-value on $\ln(\widehat{\mathrm{RMST}}_A / \widehat{\mathrm{RMST}}_B)$ (`None` if either RMST is $\le 0$).
+    pub ratio_p_value: Option<f64>,
+    /// Confidence level at which `diff_ci` and `ratio_ci` were constructed.
+    pub confidence_level: ConfidenceLevel,
+}
+
+/// Complete Restricted Mean Survival Time (RMST) analysis across one or more cohorts at a common
+/// horizon `tau`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RmstAnalysisResult {
+    /// Common restriction time horizon `tau > 0` actually used.
+    pub tau: f64,
+    /// `true` when `tau` was automatically set to the minimum of the cohorts' largest follow-up times.
+    pub tau_is_default: bool,
+    /// Per-cohort RMST estimates.
+    pub groups: Vec<RmstGroupResult>,
+    /// Pairwise between-group RMST differences and ratios (empty for a single cohort).
+    pub comparisons: Vec<RmstComparisonResult>,
 }
 
 /// Two-group hazard ratio summary from observed/expected (log-rank/Pike), Mantel–Haenszel
@@ -385,6 +452,182 @@ pub fn kaplan_meier_curve(
         confidence_level: confidence,
         steps,
     })
+}
+
+/// Resolve and validate the common RMST restriction horizon $\tau$ across one or more
+/// Kaplan–Meier cohorts.
+///
+/// When `requested_tau` is `None`, defaults to the smallest of the cohorts' largest follow-up
+/// times (Klein & Moeschberger 2003; Royston & Parmar 2013). Returns
+/// [`StatsError::InvalidParameter`] when $\tau$ is non-finite, $\le 0$, or exceeds any cohort's
+/// largest observed follow-up time.
+pub fn resolve_rmst_horizon(cohorts: &[KaplanMeierCohortResult], requested_tau: Option<f64>) -> Result<(f64, bool), StatsError> {
+    if cohorts.is_empty() {
+        return Err(StatsError::EmptyInput);
+    }
+    let mut max_common_tau = f64::INFINITY;
+    for km in cohorts {
+        let Some(last) = km.steps.last() else {
+            return Err(StatsError::EmptyInput);
+        };
+        if !last.time.is_finite() {
+            return Err(StatsError::InvalidParameter { name: "survival_time", value: last.time });
+        }
+        if last.time < max_common_tau {
+            max_common_tau = last.time;
+        }
+    }
+    match requested_tau {
+        Some(tau) => {
+            if !tau.is_finite() || tau <= 0.0 || tau > max_common_tau {
+                return Err(StatsError::InvalidParameter { name: "rmst_horizon", value: tau });
+            }
+            Ok((normalize_zero(tau), false))
+        }
+        None => {
+            if !max_common_tau.is_finite() || max_common_tau <= 0.0 {
+                return Err(StatsError::InvalidParameter { name: "rmst_horizon", value: max_common_tau });
+            }
+            Ok((normalize_zero(max_common_tau), true))
+        }
+    }
+}
+
+/// Compute Restricted Mean Survival Time (RMST) up to horizon `tau` for a single Kaplan–Meier
+/// cohort with Greenwood-type variance, standard error, and normal confidence interval.
+///
+/// # Mathematical basis
+///
+/// Following Klein & Moeschberger (2003, §4.5):
+///
+/// $$\widehat{\mathrm{RMST}}(\tau) = \int_0^{\tau} \hat{S}(t)\,dt, \qquad
+/// \widehat{\mathrm{Var}}[\widehat{\mathrm{RMST}}(\tau)] =
+/// \sum_{t_i < \tau,\; d_i > 0,\; n_i > d_i} \frac{d_i}{n_i (n_i - d_i)}
+/// \left(\int_{t_i}^{\tau} \hat{S}(t)\,dt\right)^2$$
+///
+/// When zero events occur before $\tau$ (including all-censored data), $\widehat{\mathrm{RMST}}(\tau) = \tau$
+/// and $\mathrm{SE} = 0$.
+pub fn kaplan_meier_rmst_group(km: &KaplanMeierCohortResult, tau: f64, confidence: ConfidenceLevel) -> Result<RmstGroupResult, StatsError> {
+    let Some(last) = km.steps.last() else {
+        return Err(StatsError::EmptyInput);
+    };
+    if !tau.is_finite() || tau <= 0.0 || tau > last.time {
+        return Err(StatsError::InvalidParameter { name: "rmst_horizon", value: tau });
+    }
+    let z_crit = norm_two_sided_isf(confidence.alpha())?;
+
+    let mut prev_t = 0.0_f64;
+    let mut prev_s = 1.0_f64;
+    let mut cum_area = 0.0_f64;
+    let mut event_terms: Vec<(f64, usize, usize)> = Vec::new();
+
+    for step in &km.steps {
+        if step.time >= tau {
+            break;
+        }
+        cum_area += prev_s * (step.time - prev_t);
+        if step.n_events > 0 && step.n_at_risk > step.n_events {
+            event_terms.push((cum_area, step.n_events, step.n_at_risk));
+        }
+        prev_t = step.time;
+        prev_s = step.survival;
+    }
+    let rmst = normalize_zero(cum_area + prev_s * (tau - prev_t));
+
+    let mut var = 0.0_f64;
+    for (cum_at_t, d_i, n_i) in event_terms {
+        let remaining = (rmst - cum_at_t).max(0.0);
+        let df = d_i as f64;
+        let nf = n_i as f64;
+        var += (df / (nf * (nf - df))) * remaining * remaining;
+    }
+    let se = normalize_zero(var.max(0.0).sqrt());
+    let ci = (normalize_zero(rmst - z_crit * se), normalize_zero(rmst + z_crit * se));
+
+    Ok(RmstGroupResult { label: km.label.clone(), tau: normalize_zero(tau), rmst, se, ci, confidence_level: confidence })
+}
+
+/// Compare two independent cohorts by RMST difference and RMST ratio at a common horizon `tau`
+/// (Royston & Parmar 2013; Uno et al. 2014).
+///
+/// The RMST difference uses $\mathrm{SE}(\hat{\Delta}) = \sqrt{\mathrm{SE}_A^2 + \mathrm{SE}_B^2}$
+/// with a two-sided normal CI and Wald test. The RMST ratio uses the delta method on the
+/// natural-log scale, $\mathrm{SE}(\ln \hat{R}) = \sqrt{(\mathrm{SE}_A / \hat{\mu}_A)^2 + (\mathrm{SE}_B / \hat{\mu}_B)^2}$,
+/// with exponentiated CI endpoints and a two-sided Wald test of $H_0: \ln R = 0$.
+pub fn compare_rmst_groups(a: &RmstGroupResult, b: &RmstGroupResult, confidence: ConfidenceLevel) -> Result<RmstComparisonResult, StatsError> {
+    if !a.tau.is_finite() || !b.tau.is_finite() || (a.tau - b.tau).abs() > 1e-12 * a.tau.abs().max(1.0) {
+        return Err(StatsError::InvalidParameter { name: "rmst_horizon", value: b.tau });
+    }
+    let z_crit = norm_two_sided_isf(confidence.alpha())?;
+    let diff = normalize_zero(a.rmst - b.rmst);
+    let diff_se = normalize_zero((a.se * a.se + b.se * b.se).sqrt());
+    let diff_ci = (normalize_zero(diff - z_crit * diff_se), normalize_zero(diff + z_crit * diff_se));
+    let diff_p_value = if diff_se > 0.0 {
+        norm_two_sided_p(diff / diff_se)
+    } else if diff.abs() <= 1e-15 {
+        1.0
+    } else {
+        0.0
+    };
+
+    let (ratio, ratio_ci, ratio_p_value) = if b.rmst > 0.0 {
+        let r = a.rmst / b.rmst;
+        if a.rmst > 0.0 {
+            let log_r = r.ln();
+            let rel_a = a.se / a.rmst;
+            let rel_b = b.se / b.rmst;
+            let log_se = (rel_a * rel_a + rel_b * rel_b).sqrt();
+            let lo = (log_r - z_crit * log_se).exp();
+            let hi = (log_r + z_crit * log_se).exp();
+            let p = if log_se > 0.0 {
+                norm_two_sided_p(log_r / log_se)
+            } else if log_r.abs() <= 1e-15 {
+                1.0
+            } else {
+                0.0
+            };
+            (Some(r), Some((lo, hi)), Some(p))
+        } else {
+            (Some(0.0), None, None)
+        }
+    } else {
+        (None, None, None)
+    };
+
+    Ok(RmstComparisonResult {
+        label_a: a.label.clone(),
+        label_b: b.label.clone(),
+        tau: a.tau,
+        diff,
+        diff_se,
+        diff_ci,
+        diff_p_value,
+        ratio,
+        ratio_ci,
+        ratio_p_value,
+        confidence_level: confidence,
+    })
+}
+
+/// Compute per-group RMST and pairwise between-group RMST contrasts across one or more cohorts at
+/// a common horizon `tau` (Klein & Moeschberger 2003; Royston & Parmar 2013; Uno et al. 2014).
+pub fn kaplan_meier_rmst(
+    cohorts: &[KaplanMeierCohortResult],
+    requested_tau: Option<f64>,
+    confidence: ConfidenceLevel,
+) -> Result<RmstAnalysisResult, StatsError> {
+    let (tau, tau_is_default) = resolve_rmst_horizon(cohorts, requested_tau)?;
+    let mut groups = Vec::with_capacity(cohorts.len());
+    for km in cohorts {
+        groups.push(kaplan_meier_rmst_group(km, tau, confidence)?);
+    }
+    let mut comparisons = Vec::new();
+    for i in 0..groups.len() {
+        for j in (i + 1)..groups.len() {
+            comparisons.push(compare_rmst_groups(&groups[i], &groups[j], confidence)?);
+        }
+    }
+    Ok(RmstAnalysisResult { tau, tau_is_default, groups, comparisons })
 }
 
 fn km_pointwise_ci(surv: f64, se: f64, greenwood_sum: f64, z_crit: f64, log_log: bool) -> (f64, f64) {
@@ -2094,6 +2337,8 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             ratio_median_ci,
             mv_status_columns,
             mv_group_columns,
+            compute_rmst,
+            rmst_horizon,
         } => {
             type TaggedKmCohort = (usize, String, Vec<SurvivalObservation>, Option<(usize, String)>);
             let (mut cohorts, mut accounting, ignored_non_numeric, multi_status) = match &sheet.archetype {
@@ -2273,6 +2518,10 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
                     confidence,
                     multi_status,
                 )?;
+            }
+
+            if *compute_rmst {
+                append_km_rmst_tab(&mut out, &endpoint_groups, &indices, &km_results, *rmst_horizon, p_fmt, confidence, multi_status)?;
             }
 
             let min_events = km_results.iter().map(|k| k.n_events).min().unwrap_or(0);
@@ -3718,6 +3967,115 @@ fn partition_km_comparison_endpoints(
         }
     }
     groups.into_iter().filter_map(|(_, title, positions)| (positions.len() >= 2).then_some((Some(title), positions))).collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_km_rmst_tab(
+    out: &mut ResultSheet,
+    endpoint_groups: &[(Option<String>, Vec<usize>)],
+    indices: &[usize],
+    km_results: &[KaplanMeierCohortResult],
+    requested_tau: Option<f64>,
+    p_fmt: PValueFormat,
+    confidence: ConfidenceLevel,
+    multi_status: bool,
+) -> Result<(), StatsError> {
+    let (tau, tau_is_default) = resolve_rmst_horizon(km_results, requested_tau)?;
+    let mut group_results = Vec::with_capacity(km_results.len());
+    for km in km_results {
+        group_results.push(kaplan_meier_rmst_group(km, tau, confidence)?);
+    }
+
+    let mut rmst_tab = TabBuilder::new("km-rmst", "Restricted mean survival time (RMST)", ResultTabKind::ParametersAndConfidenceIntervals).headers([
+        String::from("Estimate"),
+        String::from("SE"),
+        format!("{}% CI", confidence.percent()),
+        String::from("P value"),
+    ]);
+
+    push_scalar(out, "RMST horizon (tau)", None, tau);
+    rmst_tab.push_row("Horizon (tau)", [num_cell(tau), ResultCell::Empty, ResultCell::Empty, ResultCell::Empty]);
+
+    for (pos, g) in group_results.iter().enumerate() {
+        let c_idx = indices.get(pos).copied();
+        push_scalar(out, format!("RMST ({})", g.label), c_idx, g.rmst);
+        push_scalar(out, format!("RMST SE ({})", g.label), c_idx, g.se);
+        rmst_tab.push_row(
+            format!("RMST ({})", g.label),
+            [num_cell(g.rmst), num_cell(g.se), ci_cell(g.ci.0, g.ci.1), ResultCell::Empty],
+        );
+    }
+
+    if !endpoint_groups.is_empty() {
+        let single_two_group_pair = !multi_status && endpoint_groups.len() == 1 && endpoint_groups[0].1.len() == 2;
+        for (ep_title, positions) in endpoint_groups {
+            let prefix_label = |base: &str| -> String {
+                match ep_title.as_deref() {
+                    Some(t) => format!("{t}: {base}"),
+                    None => base.to_owned(),
+                }
+            };
+            for a_pos in 0..positions.len() {
+                for b_pos in (a_pos + 1)..positions.len() {
+                    let i = positions[a_pos];
+                    let j = positions[b_pos];
+                    let cmp = compare_rmst_groups(&group_results[i], &group_results[j], confidence)?;
+                    let diff_label = prefix_label(&format!("RMST difference ({} - {})", cmp.label_a, cmp.label_b));
+                    let ratio_label = prefix_label(&format!("RMST ratio ({} / {})", cmp.label_a, cmp.label_b));
+                    rmst_tab.push_row(
+                        diff_label.clone(),
+                        [
+                            num_cell(cmp.diff),
+                            num_cell(cmp.diff_se),
+                            ci_cell(cmp.diff_ci.0, cmp.diff_ci.1),
+                            p_cell_at_alpha(cmp.diff_p_value, p_fmt, confidence.alpha()),
+                        ],
+                    );
+                    rmst_tab.push_row(
+                        ratio_label.clone(),
+                        [
+                            opt_num_cell(cmp.ratio),
+                            ResultCell::Empty,
+                            opt_ci_cell(cmp.ratio_ci),
+                            cmp.ratio_p_value.map_or(ResultCell::Empty, |p| p_cell_at_alpha(p, p_fmt, confidence.alpha())),
+                        ],
+                    );
+                    if single_two_group_pair {
+                        push_scalar(out, "RMST difference", None, cmp.diff);
+                        push_scalar(out, "RMST difference SE", None, cmp.diff_se);
+                        push_scalar(out, "RMST difference P value", None, cmp.diff_p_value);
+                        if let Some(r) = cmp.ratio {
+                            push_scalar(out, "RMST ratio", None, r);
+                        }
+                        if let Some(p) = cmp.ratio_p_value {
+                            push_scalar(out, "RMST ratio P value", None, p);
+                        }
+                    } else {
+                        push_scalar(out, diff_label, None, cmp.diff);
+                        push_scalar(out, format!("{} P value", prefix_label(&format!("RMST difference ({} - {})", cmp.label_a, cmp.label_b))), None, cmp.diff_p_value);
+                        if let Some(r) = cmp.ratio {
+                            push_scalar(out, ratio_label, None, r);
+                        }
+                        if let Some(p) = cmp.ratio_p_value {
+                            push_scalar(out, format!("{} P value", prefix_label(&format!("RMST ratio ({} / {})", cmp.label_a, cmp.label_b))), None, p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let tau_note = if tau_is_default {
+        format!("Restriction horizon tau = {tau} (default: smallest of the analyzed cohorts' largest follow-up times).")
+    } else {
+        format!("Restriction horizon tau = {tau} (user-specified).")
+    };
+    rmst_tab.push_footnote(tau_note);
+    rmst_tab.push_footnote(
+        "Per-group RMST is the step-function integral of the Kaplan-Meier curve over [0, tau] with Greenwood-type variance (Klein & Moeschberger 2003). Between-group RMST differences (normal Wald CI and two-sided P) and RMST ratios (log-scale delta-method CI and two-sided P) follow Royston & Parmar (2013) and Uno et al. (2014).",
+    );
+    out.tabs.push(rmst_tab.build());
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

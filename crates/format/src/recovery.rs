@@ -1465,6 +1465,19 @@ impl<B: JournalBackend> CrashRecoveryJournal<B> {
         self.limits
     }
 
+    /// Transform the underlying [`JournalBackend`] while preserving the active lease, sequence
+    /// number, and replay/write limits.
+    pub fn map_backend<B2: JournalBackend>(self, f: impl FnOnce(B) -> B2) -> CrashRecoveryJournal<B2> {
+        CrashRecoveryJournal {
+            backend: f(self.backend),
+            lease: self.lease,
+            last_seq: self.last_seq,
+            limits: self.limits,
+            pending_record_count: self.pending_record_count,
+            pending_journal_bytes: self.pending_journal_bytes,
+        }
+    }
+
     fn ensure_lease_ownership(&self, action: &str) -> Result<(), FormatError> {
         let Some(existing) = self.backend.read_lease()? else {
             return Err(FormatError::Io(format!("cannot {action}: journal lock `{LOCKFILE_NAME}` is missing")));

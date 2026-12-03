@@ -303,8 +303,8 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
     AnalysisCatalogItem {
         id: "stats.glm",
         kind_id: AnalysisKindId::GeneralizedLinearModel,
-        label: "Multiple Regression (Linear / Logistic / Poisson)",
-        keywords: "multiple linear logistic poisson glm vif odds ratio variance inflation",
+        label: "Multiple Regression (Linear / Logistic / Poisson / Negative Binomial)",
+        keywords: "multiple linear logistic poisson negative binomial negbin nb2 overdispersed glm vif odds ratio rate ratio variance inflation",
         summary: "Multivariable modeling over Multiple Variables continuous and categorical predictors.",
     },
     AnalysisCatalogItem {
@@ -537,6 +537,8 @@ pub fn default_analysis_kind_for_id(id: &str) -> Option<AnalysisKind> {
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
         })),
         "stats.survival_cox" => Some(AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
             time_column: 0,

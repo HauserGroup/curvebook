@@ -1162,6 +1162,8 @@ pub enum TwoGroupMethod {
     LognormalUnpairedT,
     /// Unpaired nonparametric Mann–Whitney *U* / Wilcoxon rank-sum test with exact permutation *p*-values for small samples, tie-corrected normal approximation otherwise, and Hodges–Lehmann shift CI (Mann & Whitney 1947; Hodges & Lehmann 1963).
     MannWhitneyU,
+    /// Unpaired nonparametric Brunner–Munzel rank test for stochastic equality allowing unequal variances/shapes with Satterthwaite *t* or studentized permutation *p*-values (Brunner & Munzel 2000; Neubert & Brunner 2007).
+    BrunnerMunzel,
     /// Paired nonparametric Wilcoxon signed-rank test with Pratt zero handling, exact small-sample *p*-values, and Walsh-average pseudo-median CI (Wilcoxon 1945; Pratt 1959).
     WilcoxonSignedRank,
     /// Two-sample Kolmogorov–Smirnov supremum EDF distance test `D = sup_x |F_a(x) - F_b(x)|` with exact two-sample lattice *p*-values (Smirnov 1948; Hodges 1958).
@@ -1206,11 +1208,29 @@ pub struct TwoGroupSpec {
     /// Zero-based continuous outcome column index when running on a [`TableKind::MultipleVariables`] sheet; `None` on `Column` tables (or auto-selects the first continuous variable on `MultipleVariables`).
     #[serde(default)]
     pub mv_response_column: Option<usize>,
+    /// When `true` (used by [`TwoGroupMethod::BrunnerMunzel`]), computes the studentized permutation *p*-value (Neubert & Brunner 2007) instead of the asymptotic Student-*t* approximation.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub permutation_p: bool,
+    /// Optional Monte Carlo permutation budget (`100..=100_000`; default `10_000`) for [`TwoGroupMethod::BrunnerMunzel`] when `permutation_p` is `true` and exact combination enumeration `C(N, n_a)` exceeds this limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permutation_count: Option<u32>,
+    /// Optional deterministic 64-bit RNG seed for Monte Carlo studentized permutation draws in [`TwoGroupMethod::BrunnerMunzel`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permutation_seed: Option<u64>,
 }
 
 impl Default for TwoGroupSpec {
     fn default() -> Self {
-        Self { method: TwoGroupMethod::UnpairedT, two_tailed: true, compute_effect_sizes: true, mv_group_column: None, mv_response_column: None }
+        Self {
+            method: TwoGroupMethod::UnpairedT,
+            two_tailed: true,
+            compute_effect_sizes: true,
+            mv_group_column: None,
+            mv_response_column: None,
+            permutation_p: false,
+            permutation_count: None,
+            permutation_seed: None,
+        }
     }
 }
 
@@ -1819,7 +1839,7 @@ pub struct OneWayAnovaSpec {
     /// Denominator degrees-of-freedom method (`KenwardRoger` or `Satterthwaite`) used when REML mixed-effects estimation runs.
     #[serde(default)]
     pub df_method: MixedModelDfMethod,
-    /// Within-subject covariance structure (`CompoundSymmetry` vs `Unstructured`) fitted when REML mixed-effects estimation runs.
+    /// Within-subject covariance structure (`CompoundSymmetry`, `Unstructured`, or `Ar1`) fitted when REML mixed-effects estimation runs.
     #[serde(default)]
     pub residual_covariance: ResidualCovariance,
     /// When `true`, computes omnibus effect sizes (`eta^2`, `omega^2`, Cohen's `f`, with exact noncentral-*F* CIs for parametric ANOVA; `epsilon^2` / Kendall's `W` for rank tests).
@@ -1866,6 +1886,9 @@ pub enum ResidualCovariance {
     /// Unstructured positive-definite `t x t` covariance matrix (`t(t + 1) / 2` parameters via Cholesky REML).
     #[serde(alias = "unstructured", alias = "un", alias = "general")]
     Unstructured,
+    /// First-order autoregressive AR(1) covariance (`corr(i, j) = rho^|i - j|`) for equally spaced timepoints.
+    #[serde(alias = "ar1", alias = "ar_1", alias = "autoregressive")]
+    Ar1,
 }
 
 /// Sphericity epsilon adjustment applied to repeated-measures ANOVA *F*-test *p*-values.
@@ -2246,6 +2269,12 @@ pub enum SurvivalAnalysisSpec {
         /// Optional multiple grouping column indices for stratified `MultipleVariables` Kaplan–Meier analysis.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         mv_group_columns: Vec<usize>,
+        /// When `true`, computes Restricted Mean Survival Time (RMST) per cohort and between-group RMST differences and ratios up to horizon `rmst_horizon` (or the default smallest cohort maximum follow-up time).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        compute_rmst: bool,
+        /// Optional restriction time horizon `tau > 0` for RMST; when `None`, defaults to the smallest of the analyzed cohorts' largest follow-up times.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rmst_horizon: Option<f64>,
     },
     /// Semi-parametric multivariable Cox proportional hazards model `h(t | X) = h_0(t) exp(X beta)` on a [`TableKind::MultipleVariables`] sheet (Cox 1972).
     CoxProportionalHazards {
@@ -2294,12 +2323,14 @@ pub enum RocCiMethod {
     /// Nonparametric structural-components U-statistic variance of DeLong, DeLong, & Clarke-Pearson (1988).
     #[default]
     DeLong,
+    /// Score-type confidence interval of Newcombe (2006, Part 2, Method 5) using the symmetric Hanley–McNeil variance model.
+    Newcombe,
 }
 
 /// Receiver Operating Characteristic (ROC) curve analysis specification (`crates/stats::roc`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub struct RocSpec {
-    /// Variance estimator (`DeLong` or `HanleyMcNeil`) used for the AUC standard error, *z*-test against `0.5`, and confidence interval at [`AnalysisSpec::confidence_level`].
+    /// Confidence-interval estimator (`DeLong`, `HanleyMcNeil`, or `Newcombe`) used for the AUC standard error, *z*-test against `0.5`, and confidence interval at [`AnalysisSpec::confidence_level`].
     pub ci_method: RocCiMethod,
 }
 
@@ -2316,6 +2347,9 @@ pub enum GlmFamily {
     /// Poisson count error (`Y in {0, 1, 2, ...}`) with canonical log link `ln(E[Y | X]) = X beta` fitted by IRLS, reporting rate ratios `exp(beta_j)` and Pearson/deviance dispersion diagnostics.
     #[serde(alias = "poisson")]
     Poisson,
+    /// Negative Binomial NB2 count error (`Var(Y) = mu + mu^2 / theta`, `Y in {0, 1, 2, ...}`) with log link `ln(E[Y | X]) = X beta`, alternating IRLS for `beta` with profile-likelihood MLE for dispersion `theta` (Lawless 1987; Venables & Ripley 2002; Hilbe 2011).
+    #[serde(alias = "negative_binomial", alias = "negbin", alias = "nb")]
+    NegativeBinomial,
 }
 
 /// Observation weighting specification for [`GlmSpec`].
@@ -4591,6 +4625,7 @@ impl AnalysisKind {
                 TwoGroupMethod::RatioPairedT => String::from("Ratio paired t test"),
                 TwoGroupMethod::LognormalUnpairedT => String::from("Unpaired lognormal t test"),
                 TwoGroupMethod::MannWhitneyU => String::from("Mann-Whitney test"),
+                TwoGroupMethod::BrunnerMunzel => String::from("Brunner-Munzel test"),
                 TwoGroupMethod::WilcoxonSignedRank => String::from("Wilcoxon matched-pairs test"),
                 TwoGroupMethod::KolmogorovSmirnov => String::from("Kolmogorov-Smirnov test"),
                 TwoGroupMethod::OneSampleT { .. } => String::from("One-sample t test"),
@@ -4656,6 +4691,7 @@ impl AnalysisKind {
                 GlmFamily::Linear => String::from("Multiple linear regression"),
                 GlmFamily::Logistic => String::from("Multiple logistic regression"),
                 GlmFamily::Poisson => String::from("Multiple Poisson regression"),
+                GlmFamily::NegativeBinomial => String::from("Multiple negative binomial regression"),
             },
             Self::Multivariate(MultivariateSpec::Pca { pcr_outcome_column, .. }) => {
                 String::from(if pcr_outcome_column.is_some() { "Principal component regression" } else { "Principal component analysis" })

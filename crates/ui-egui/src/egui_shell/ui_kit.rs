@@ -782,7 +782,7 @@ pub(super) fn choice_row_with_tooltip(
     spec.enabled && resp.clicked()
 }
 
-/// Configuration for [`segmented_control`] (`docs/design-language.md` §4).
+/// Configuration for [`segmented_control`] (`docs/design-language.md` §7).
 pub(super) struct SegmentedOption<'a> {
     pub widget_id: &'a str,
     pub label: &'a str,
@@ -897,7 +897,7 @@ pub(super) fn underline_tab_bar(
     }
     let m = tokens.metrics;
     let mut clicked = None;
-    let avail_w = ui.available_width().max(m.min_hit_target_pt * (tabs.len() as f32));
+    let avail_w = ui.available_width().max(m.min_hit_target_pt);
     let tab_h = m.min_toolbar_target_pt;
     let gap = m.space_md;
     let total_gaps = gap * (tabs.len().saturating_sub(1) as f32);
@@ -913,58 +913,93 @@ pub(super) fn underline_tab_bar(
     let font_pt = if compact { m.font_ui_small_pt } else { m.font_ui_body_pt };
     let used_gap = if compact { m.space_xs } else { gap };
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = used_gap;
-        for (idx, tab) in tabs.iter().enumerate() {
-            let sel = idx == current;
-            let color = if sel { tokens.text_strong } else { tokens.text_muted };
-            let g = ui.painter().layout_no_wrap(tab.label.to_owned(), FontId::proportional(font_pt), color);
-            let w = (g.size().x + m.space_xs).max(m.min_hit_target_pt);
-            let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, tab_h), Sense::click());
-            let fg = if sel || resp.hovered() { tokens.text_strong } else { tokens.text_muted };
-            if !sel && resp.hovered() {
-                ui.painter().rect_filled(rect.shrink(m.space_xxs), CornerRadius::same(m.radius_sm), tokens.hover_bg);
-            }
-            let galley = ui.painter().layout_no_wrap(tab.label.to_owned(), FontId::proportional(font_pt), fg);
-            ui.painter().galley(Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5 - 1.0), galley, fg);
-            if sel {
-                ui.painter().rect_filled(
-                    Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - m.stroke_focus_pt), rect.right_bottom()),
-                    CornerRadius::same(1),
-                    tokens.accent,
-                );
-            }
-            let a11y_label = tab.label.to_owned();
-            resp.widget_info(move || WidgetInfo::selected(Role::Tab, true, sel, a11y_label.clone()));
-            if let Some(tip) = tab.tooltip {
-                resp = show_tooltip_for_control(&resp, tokens, tab.label, false, TooltipSpec::new(tab.label).with_summary(tip));
-            }
-            record_visible_viewport(
-                ui,
-                meta,
-                &resp,
-                FrameInspectEntryInput {
-                    widget_id: tab.widget_id,
-                    role: "tab",
-                    label: tab.label,
-                    command_id: None,
-                    value: Some(json!({ "selected": sel })),
-                    enabled: true,
-                    disabled_reason: None,
-                    z_layer,
-                    ellipsized: false,
-                    full_label: None,
-                },
-            );
-            if resp.clicked() {
-                clicked = Some(idx);
-            }
+    // Measure actual widths at `font_pt` and partition into rows strictly bounded by `avail_w`
+    // so long localized tab labels wrap cleanly without widening the parent dock (`R10.55`).
+    let tab_widths: Vec<f32> = tabs
+        .iter()
+        .map(|tab| {
+            let g = ui.painter().layout_no_wrap(tab.label.to_owned(), FontId::proportional(font_pt), tokens.text_primary);
+            (g.size().x + m.space_xs).max(m.min_hit_target_pt).min(avail_w)
+        })
+        .collect();
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut cur_row: Vec<usize> = Vec::new();
+    let mut cur_w = 0.0_f32;
+    for (idx, &w) in tab_widths.iter().enumerate() {
+        let next_w = if cur_row.is_empty() { w } else { cur_w + used_gap + w };
+        if !cur_row.is_empty() && next_w > avail_w {
+            rows.push(std::mem::take(&mut cur_row));
+            cur_w = w;
+            cur_row.push(idx);
+        } else {
+            cur_w = next_w;
+            cur_row.push(idx);
         }
-    });
+    }
+    if !cur_row.is_empty() {
+        rows.push(cur_row);
+    }
+
+    for row in rows {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = used_gap;
+            for idx in row {
+                let tab = &tabs[idx];
+                let sel = idx == current;
+                let w = tab_widths[idx];
+                let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, tab_h), Sense::click());
+                let fg = if sel || resp.hovered() { tokens.text_strong } else { tokens.text_muted };
+                if !sel && resp.hovered() {
+                    ui.painter().rect_filled(rect.shrink(m.space_xxs), CornerRadius::same(m.radius_sm), tokens.hover_bg);
+                }
+                let text_budget = (w - m.space_xs).max(m.space_md);
+                let (galley, ellipsized) = elided_galley(ui.painter(), tab.label, FontId::proportional(font_pt), fg, text_budget, false);
+                ui.painter().with_clip_rect(rect).galley(
+                    Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5 - 1.0),
+                    galley,
+                    fg,
+                );
+                if sel {
+                    ui.painter().rect_filled(
+                        Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - m.stroke_focus_pt), rect.right_bottom()),
+                        CornerRadius::same(1),
+                        tokens.accent,
+                    );
+                }
+                let a11y_label = tab.label.to_owned();
+                resp.widget_info(move || WidgetInfo::selected(Role::Tab, true, sel, a11y_label.clone()));
+                if let Some(tip) = tab.tooltip {
+                    resp = show_tooltip_for_control(&resp, tokens, tab.label, ellipsized, TooltipSpec::new(tab.label).with_summary(tip));
+                } else if ellipsized {
+                    resp = show_tooltip_for_control(&resp, tokens, tab.label, true, TooltipSpec::new(tab.label));
+                }
+                record_visible_viewport(
+                    ui,
+                    meta,
+                    &resp,
+                    FrameInspectEntryInput {
+                        widget_id: tab.widget_id,
+                        role: "tab",
+                        label: tab.label,
+                        command_id: None,
+                        value: Some(json!({ "selected": sel })),
+                        enabled: true,
+                        disabled_reason: None,
+                        z_layer,
+                        ellipsized,
+                        full_label: ellipsized.then_some(tab.label),
+                    },
+                );
+                if resp.clicked() {
+                    clicked = Some(idx);
+                }
+            }
+        });
+    }
     clicked
 }
 
-/// Render a borderless ghost action button with `FrameInspectMeta` recording (`docs/design-language.md` §4).
+/// Render a borderless ghost action button with `FrameInspectMeta` recording (`docs/design-language.md` §7).
 #[allow(dead_code, clippy::too_many_arguments)]
 pub(super) fn ghost_action_button(
     ui: &mut Ui,

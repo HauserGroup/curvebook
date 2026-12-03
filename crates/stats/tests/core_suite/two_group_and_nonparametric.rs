@@ -724,10 +724,109 @@ fn pillar2_paired_sign_test_and_presummarized_t_tests() {
             assert_close(scalar(&s_out, "PValue"), scalar(&raw_out, "PValue"), 1e-10, "pre-summarized P equivalence");
         }
     }
-    for bad_method in [TwoGroupMethod::PairedT, TwoGroupMethod::MannWhitneyU, TwoGroupMethod::WilcoxonSignedRank, TwoGroupMethod::PairedSignTest] {
+    for bad_method in [
+        TwoGroupMethod::PairedT,
+        TwoGroupMethod::MannWhitneyU,
+        TwoGroupMethod::BrunnerMunzel,
+        TwoGroupMethod::WilcoxonSignedRank,
+        TwoGroupMethod::PairedSignTest,
+    ] {
         assert!(matches!(
             run_kind(&sum_sd, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: bad_method, ..Default::default() })),
             Err(StatsError::RequiresRawReplicates)
         ));
     }
+}
+
+#[test]
+fn brunner_munzel_edge_cases_permutation_determinism_and_result_sheet() {
+    use curvebook_stats::two_group::{BrunnerMunzelPMethod, brunner_munzel, brunner_munzel_with_method};
+
+    // Insufficient sample size (n < 2 per group) and non-finite inputs.
+    assert!(matches!(brunner_munzel(&[1.0], &[2.0, 3.0], true, conf(95.0)), Err(StatsError::InsufficientSampleSize { required: 2, actual: 1, .. })));
+    assert!(matches!(brunner_munzel(&[1.0, 2.0], &[3.0], true, conf(95.0)), Err(StatsError::InsufficientSampleSize { required: 2, actual: 1, .. })));
+    assert!(brunner_munzel(&[1.0, f64::NAN], &[2.0, 3.0], true, conf(95.0)).is_err());
+    assert!(brunner_munzel(&[1.0, 2.0], &[f64::INFINITY, 3.0], true, conf(95.0)).is_err());
+
+    // Permutation count bounds (100..=100_000).
+    for bad_count in [0_u32, 99, 100_001] {
+        assert!(matches!(
+            brunner_munzel_with_method(
+                &[1.0, 2.0, 3.0],
+                &[2.0, 3.0, 4.0],
+                true,
+                conf(95.0),
+                BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: bad_count, seed: 1 },
+            ),
+            Err(StatsError::InvalidParameter { name: "permutation_count", .. })
+        ));
+    }
+
+    // All values tied: W = 0, p = 1, p_hat = 0.5, flagged.
+    let tied = brunner_munzel(&[7.0, 7.0, 7.0, 7.0], &[7.0, 7.0, 7.0, 7.0], true, conf(95.0)).unwrap();
+    assert!(tied.all_tied);
+    assert!(!tied.complete_separation_adjusted);
+    assert_close(tied.statistic, 0.0, 1e-15, "all-tied W");
+    assert_close(tied.p_value, 1.0, 1e-15, "all-tied p");
+    assert_close(tied.relative_effect, 0.5, 1e-15, "all-tied p_hat");
+
+    // Complete separation: Neubert & Brunner (2007) zero-variance adjustment, finite outputs, CI clamped to [0, 1].
+    let sep_sheet = col_sheet("bm-sep", &[("Ctrl", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("Drug", &[10.0, 11.0, 12.0, 13.0, 14.0])]);
+    let sep_res =
+        run_kind(&sep_sheet, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::BrunnerMunzel, ..Default::default() }))
+            .unwrap();
+    assert_close(scalar(&sep_res, "RelativeEffect"), 1.0, 1e-12, "complete-sep p_hat");
+    assert!(scalar(&sep_res, "BrunnerMunzelW").is_finite() && scalar(&sep_res, "BrunnerMunzelW") > 0.0);
+    assert!(sep_res.checklist.iter().any(|c| c.assumption.contains("Complete separation")));
+    assert!(sep_res.tabs[0].footnotes.iter().any(|f| f.contains("Neubert & Brunner (2007)")));
+
+    // Seeded Monte Carlo permutation (n_a = 12, n_b = 12 -> C(24, 12) = 2,704,156 > 500).
+    let mc_a: Vec<f64> = (0..12).map(|i| (i as f64) * 1.1).collect();
+    let mc_b: Vec<f64> = (0..12).map(|i| 3.5 + (i as f64) * 2.3).collect();
+    let mc1 = brunner_munzel_with_method(
+        &mc_a,
+        &mc_b,
+        true,
+        conf(95.0),
+        BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 500, seed: 42 },
+    )
+    .unwrap();
+    let mc2 = brunner_munzel_with_method(
+        &mc_a,
+        &mc_b,
+        true,
+        conf(95.0),
+        BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 500, seed: 42 },
+    )
+    .unwrap();
+    assert!(!mc1.exact_permutation_used);
+    assert_eq!(mc1.permutations_evaluated, Some(500));
+    assert_eq!(mc1.permutation_seed, Some(42));
+    assert_eq!(mc1.p_value.to_bits(), mc2.p_value.to_bits(), "same seed must be bit-identical");
+    assert!((mc1.p_value - mc1.asymptotic_p_value).abs() < 0.08, "MC permutation p should track asymptotic p");
+
+    // Monotone invariance: applying exp() leaves W, p_hat, df, and p_value unchanged.
+    let exp_a: Vec<f64> = mc_a.iter().map(|v| (v * 0.2).exp()).collect();
+    let exp_b: Vec<f64> = mc_b.iter().map(|v| (v * 0.2).exp()).collect();
+    let r_orig = brunner_munzel(&mc_a, &mc_b, true, conf(95.0)).unwrap();
+    let r_exp = brunner_munzel(&exp_a, &exp_b, true, conf(95.0)).unwrap();
+    assert_close(r_orig.statistic, r_exp.statistic, 1e-12, "monotone W invariance");
+    assert_close(r_orig.relative_effect, r_exp.relative_effect, 1e-12, "monotone p_hat invariance");
+    assert_close(r_orig.p_value, r_exp.p_value, 1e-12, "monotone p invariance");
+
+    // ResultSheet integration with permutation_p = true.
+    let mc_sheet = col_sheet("bm-mc", &[("A", &mc_a), ("B", &mc_b)]);
+    let mc_res = run_kind(
+        &mc_sheet,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::BrunnerMunzel,
+            permutation_p: true,
+            permutation_count: Some(500),
+            permutation_seed: Some(42),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert_close(scalar(&mc_res, "PValue"), mc1.p_value, 1e-15, "sheet MC permutation PValue");
+    assert_close(scalar(&mc_res, "BrunnerMunzelW"), mc1.statistic, 1e-15, "sheet BrunnerMunzelW");
 }

@@ -100,6 +100,8 @@ fn audit_32_unified_selected_data_sets_validation_matrix() {
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
         })],
         &[9],
         &[0, 0],
@@ -558,6 +560,8 @@ fn audit_82_alpha_aware_pvalue_stars_across_all_families() {
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
         }),
         99.0,
     )
@@ -724,6 +728,8 @@ fn audit_ignored_text_listwise_finite_and_diagnostics_only_contracts() {
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
         }),
     )
     .unwrap();

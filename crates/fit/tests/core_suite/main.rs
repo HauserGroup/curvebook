@@ -5,6 +5,7 @@
 pub(crate) mod common;
 
 mod comparison_and_ci;
+mod d1_core_gap_oracles;
 mod d1_custom_equations;
 mod d1_edge_matrix;
 mod d1_fit_uncertainty;

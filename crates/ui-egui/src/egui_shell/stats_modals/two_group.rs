@@ -19,6 +19,11 @@ use super::StatsModalsEguiState;
 use super::helpers::{render_dataset_checklist, render_mv_role_badge, resolve_source_data_sheet};
 
 const TWO_GROUP_HYP_ERR_KEY: &str = "edit.two_group.hypothetical";
+const TWO_GROUP_BM_COUNT_ERR_KEY: &str = "edit.tg.bm_permutation_count";
+const TWO_GROUP_BM_SEED_ERR_KEY: &str = "edit.tg.bm_permutation_seed";
+const BM_MIN_PERMS: u32 = 100;
+const BM_MAX_PERMS: u32 = 100_000;
+const BM_DEFAULT_PERMS: u32 = 10_000;
 
 fn edit_two_group(spec: &AnalysisSpec, intents: &mut PendingUiIntents, mutate: impl FnOnce(&mut TwoGroupSpec)) {
     edit_analysis_draft(spec, intents, |kind| {
@@ -41,6 +46,8 @@ pub(super) fn render_two_group_design(
 ) {
     let AnalysisKind::TwoGroupComparison(t) = &spec.kind else {
         state.numeric_field_errors.remove(TWO_GROUP_HYP_ERR_KEY);
+        state.numeric_field_errors.remove(TWO_GROUP_BM_COUNT_ERR_KEY);
+        state.numeric_field_errors.remove(TWO_GROUP_BM_SEED_ERR_KEY);
         return;
     };
     let doc = app.document();
@@ -90,6 +97,8 @@ pub(super) fn render_two_group_design(
             RadioItem::new("edit.tg.lognormal_welch", tr(locale, "two_group.method.lognormal_welch"), TwoGroupMethod::LognormalWelchT)
                 .with_enablement(lognormal_en.clone()),
             RadioItem::new("edit.tg.mann_whitney", "Mann-Whitney U", TwoGroupMethod::MannWhitneyU).with_enablement(unpaired_nonparam_en.clone()),
+            RadioItem::new("edit.tg.brunner_munzel", tr(locale, "two_group.method.brunner_munzel"), TwoGroupMethod::BrunnerMunzel)
+                .with_enablement(unpaired_nonparam_en.clone()),
             RadioItem::new("edit.tg.wilcoxon", "Wilcoxon signed-rank", TwoGroupMethod::WilcoxonSignedRank)
                 .with_enablement(paired_nonparam_en.clone()),
             RadioItem::new("edit.tg.ks", "Kolmogorov-Smirnov", TwoGroupMethod::KolmogorovSmirnov).with_enablement(unpaired_nonparam_en.clone()),
@@ -111,6 +120,7 @@ pub(super) fn render_two_group_design(
     }
 
     render_two_group_hypothetical_row(&mut form, app, state, spec, t.method, locale, intents);
+    render_brunner_munzel_permutation_controls(&mut form, state, spec, t, locale, intents);
     form.ui.add_space(4.0);
 
     let diff_en = r4_two_group_graph_differences(t.method);
@@ -261,5 +271,99 @@ fn render_two_group_hypothetical_row(
     if let Some(err) = state.numeric_field_errors.get(TWO_GROUP_HYP_ERR_KEY) {
         let err_resp = form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(form.tokens.error)).wrap().selectable(true));
         form.record_visible(&err_resp, "edit.two_group.hypothetical.error", "alert", err, None, None, true, None);
+    }
+}
+
+fn render_brunner_munzel_permutation_controls(
+    form: &mut FormCtx<'_>,
+    state: &mut StatsModalsEguiState,
+    spec: &AnalysisSpec,
+    t: &TwoGroupSpec,
+    locale: &str,
+    intents: &mut PendingUiIntents,
+) {
+    if t.method != TwoGroupMethod::BrunnerMunzel {
+        state.numeric_field_errors.remove(TWO_GROUP_BM_COUNT_ERR_KEY);
+        state.numeric_field_errors.remove(TWO_GROUP_BM_SEED_ERR_KEY);
+        return;
+    }
+    form.ui.add_space(4.0);
+    let perm_label = tr(locale, "two_group.bm.permutation_p");
+    form.check_list([CheckItem::new("edit.tg.bm_permutation_p", perm_label, t.permutation_p, ())], |()| {
+        edit_two_group(spec, intents, |tg| tg.permutation_p = !t.permutation_p);
+    });
+    if !t.permutation_p {
+        state.numeric_field_errors.remove(TWO_GROUP_BM_COUNT_ERR_KEY);
+        state.numeric_field_errors.remove(TWO_GROUP_BM_SEED_ERR_KEY);
+        return;
+    }
+    let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
+    let count_key = Id::unique(("edit_tg_bm_perm_count", sid));
+    let seed_key = Id::unique(("edit_tg_bm_perm_seed", sid));
+    let cur_count = t.permutation_count.unwrap_or(BM_DEFAULT_PERMS);
+    let mut count_draft: String = form.ui.ctx().data(|d| d.get_temp(count_key)).unwrap_or_else(|| format!("{cur_count}"));
+    let mut seed_draft: String =
+        form.ui.ctx().data(|d| d.get_temp(seed_key)).unwrap_or_else(|| t.permutation_seed.map_or_else(String::new, |s| format!("{s}")));
+    let count_label = tr(locale, "two_group.bm.permutation_count");
+    let seed_label = tr(locale, "two_group.bm.permutation_seed");
+
+    form.horizontal_wrapped(|row| {
+        row.ui.label(count_label);
+        let resp = row.ui.add_sized(Vec2::new(76.0, 22.0), TextEdit::singleline(&mut count_draft).id(count_key));
+        row.record_visible(&resp, TWO_GROUP_BM_COUNT_ERR_KEY, "textbox", count_label, None, Some(serde_json::json!(count_draft)), true, None);
+        if resp.changed() {
+            row.ui.ctx().data_mut(|d| d.insert_temp(count_key, count_draft.clone()));
+            let trimmed = count_draft.trim();
+            if let Ok(parsed) = trimmed.parse::<u32>()
+                && (BM_MIN_PERMS..=BM_MAX_PERMS).contains(&parsed)
+            {
+                state.numeric_field_errors.remove(TWO_GROUP_BM_COUNT_ERR_KEY);
+                edit_two_group(spec, intents, |tg| tg.permutation_count = Some(parsed));
+            } else {
+                state
+                    .numeric_field_errors
+                    .insert(String::from(TWO_GROUP_BM_COUNT_ERR_KEY), tr(locale, "two_group.bm.permutation_count_err").to_owned());
+            }
+        } else if !resp.has_focus() && !state.numeric_field_errors.contains_key(TWO_GROUP_BM_COUNT_ERR_KEY) {
+            let canonical = format!("{cur_count}");
+            if count_draft != canonical {
+                row.ui.ctx().data_mut(|d| d.insert_temp(count_key, canonical));
+            }
+        }
+
+        row.ui.add_space(8.0);
+        row.ui.label(seed_label);
+        let s_resp = row.ui.add_sized(Vec2::new(88.0, 22.0), TextEdit::singleline(&mut seed_draft).id(seed_key));
+        row.record_visible(&s_resp, TWO_GROUP_BM_SEED_ERR_KEY, "textbox", seed_label, None, Some(serde_json::json!(seed_draft)), true, None);
+        if s_resp.changed() {
+            row.ui.ctx().data_mut(|d| d.insert_temp(seed_key, seed_draft.clone()));
+            let trimmed = seed_draft.trim();
+            if trimmed.is_empty() {
+                state.numeric_field_errors.remove(TWO_GROUP_BM_SEED_ERR_KEY);
+                edit_two_group(spec, intents, |tg| tg.permutation_seed = None);
+            } else if let Ok(parsed) = trimmed.parse::<u64>() {
+                state.numeric_field_errors.remove(TWO_GROUP_BM_SEED_ERR_KEY);
+                edit_two_group(spec, intents, |tg| tg.permutation_seed = Some(parsed));
+            } else {
+                state
+                    .numeric_field_errors
+                    .insert(String::from(TWO_GROUP_BM_SEED_ERR_KEY), tr(locale, "two_group.bm.permutation_seed_err").to_owned());
+            }
+        } else if !s_resp.has_focus() && !state.numeric_field_errors.contains_key(TWO_GROUP_BM_SEED_ERR_KEY) {
+            let canonical = t.permutation_seed.map_or_else(String::new, |s| format!("{s}"));
+            if seed_draft != canonical {
+                row.ui.ctx().data_mut(|d| d.insert_temp(seed_key, canonical));
+            }
+        }
+    });
+
+    for (err_key, wid) in [
+        (TWO_GROUP_BM_COUNT_ERR_KEY, "edit.tg.bm_permutation_count.error"),
+        (TWO_GROUP_BM_SEED_ERR_KEY, "edit.tg.bm_permutation_seed.error"),
+    ] {
+        if let Some(err) = state.numeric_field_errors.get(err_key) {
+            let err_resp = form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(form.tokens.error)).wrap().selectable(true));
+            form.record_visible(&err_resp, wid, "alert", err, None, None, true, None);
+        }
     }
 }

@@ -84,6 +84,80 @@ fn audit_38_roc_single_subject_separation_and_paired_delong() {
     bad4.delong_v10[2] = f64::NAN;
     assert!(matches!(compare_roc_delong_paired(&ra, &bad4), Err(StatsError::Math(MathError::DomainError { .. }))));
 }
+
+#[test]
+fn roc_newcombe_degenerate_and_boundary_cases() {
+    let conf = ConfidenceLevel::DEFAULT_95;
+
+    // 1. Empty groups return InsufficientSampleSize cleanly (no NaN or division by zero).
+    assert!(matches!(
+        roc_curve_analysis(&[], &[1.0, 2.0], RocCiMethod::Newcombe, conf),
+        Err(StatsError::InsufficientSampleSize { required: 1, actual: 0, .. })
+    ));
+    assert!(matches!(
+        roc_curve_analysis(&[1.0, 2.0], &[], RocCiMethod::Newcombe, conf),
+        Err(StatsError::InsufficientSampleSize { required: 1, actual: 0, .. })
+    ));
+    assert!(matches!(
+        roc_curve_analysis(&[], &[1.0, 2.0], RocCiMethod::HanleyMcNeil, conf),
+        Err(StatsError::InsufficientSampleSize { required: 1, actual: 0, .. })
+    ));
+    assert!(matches!(
+        roc_curve_analysis(&[], &[1.0, 2.0], RocCiMethod::DeLong, conf),
+        Err(StatsError::InsufficientSampleSize { required: 2, actual: 0, .. })
+    ));
+
+    // 2. Non-finite inputs rejected.
+    assert!(roc_curve_analysis(&[1.0, f64::NAN], &[2.0, 3.0], RocCiMethod::Newcombe, conf).is_err());
+    assert!(roc_curve_analysis(&[1.0, 2.0], &[2.0, f64::INFINITY], RocCiMethod::Newcombe, conf).is_err());
+
+    // 3. Single-subject groups (n0 == 1 or n1 == 1) are supported natively without Wilson fallback.
+    let c10: Vec<f64> = (1..=10).map(f64::from).collect();
+    let nc_1case = roc_curve_analysis(&c10, &[9.5], RocCiMethod::Newcombe, conf).unwrap();
+    let hm_1case = roc_curve_analysis(&c10, &[9.5], RocCiMethod::HanleyMcNeil, conf).unwrap();
+    assert_close(nc_1case.auc, 0.9, 1e-12, "Newcombe single-case AUC");
+    assert_close(nc_1case.p_value_vs_05, 4.0 / 11.0, 1e-12, "Newcombe single-case exact MW P");
+    assert!(nc_1case.ci.0 > 0.0 && nc_1case.ci.0 < nc_1case.auc && nc_1case.ci.1 > nc_1case.auc && nc_1case.ci.1 < 1.0);
+    // Must differ from Hanley-McNeil's Wilson fallback on n_eff = 1.
+    assert!((nc_1case.ci.0 - hm_1case.ci.0).abs() > 0.1, "Newcombe single-case must not fall back to Wilson");
+
+    let nc_1ctrl = roc_curve_analysis(&[1.5], &c10, RocCiMethod::Newcombe, conf).unwrap();
+    assert_close(nc_1ctrl.auc, 0.9, 1e-12, "Newcombe single-control AUC");
+    assert_close(nc_1ctrl.ci.0, nc_1case.ci.0, 1e-12, "Newcombe symmetry in (n0, n1) lo");
+    assert_close(nc_1ctrl.ci.1, nc_1case.ci.1, 1e-12, "Newcombe symmetry in (n0, n1) hi");
+
+    let roc_sh = col_sheet("roc-nc-1", &[("Ctrl", &c10), ("Case", &[9.5])]);
+    let nc_out = run_kind(&roc_sh, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::Newcombe })).unwrap();
+    assert!(
+        nc_out.checklist.iter().any(|c| c.assumption == "ROC small-sample inference" && c.status == ChecklistStatus::Warn && c.explanation.contains("Newcombe")),
+        "expected Newcombe small-sample checklist warning"
+    );
+
+    // 4. Complete separation (AUC == 1.0) and reverse separation (AUC == 0.0) stay strictly inside [0, 1]
+    //    via analytical factoring without Wilson fallback, and satisfy exact reflection symmetry.
+    let (ctrl, case) = ([1.0, 2.0, 3.0, 4.0, 5.0], [10.0, 20.0, 30.0, 40.0, 50.0]);
+    let sep = roc_curve_analysis(&ctrl, &case, RocCiMethod::Newcombe, conf).unwrap();
+    let sep_hm = roc_curve_analysis(&ctrl, &case, RocCiMethod::HanleyMcNeil, conf).unwrap();
+    let rev = roc_curve_analysis(&case, &ctrl, RocCiMethod::Newcombe, conf).unwrap();
+    assert_close(sep.auc, 1.0, 1e-12, "sep AUC");
+    assert_close(sep.ci.1, 1.0, 1e-12, "sep CI hi");
+    assert!(sep.ci.0 > 0.0 && sep.ci.0 < 1.0);
+    assert!((sep.ci.0 - sep_hm.ci.0).abs() > 0.05, "Newcombe AUC=1 must not use Wilson fallback");
+    assert_close(rev.auc, 0.0, 1e-12, "rev AUC");
+    assert_close(rev.ci.0, 0.0, 1e-12, "rev CI lo");
+    assert_close(sep.ci.0 + rev.ci.1, 1.0, 1e-12, "Newcombe boundary reflection symmetry");
+
+    // 5. Heavy ties and all-tied (AUC == 0.5).
+    let tied = roc_curve_analysis(&[5.0; 5], &[5.0; 5], RocCiMethod::Newcombe, conf).unwrap();
+    assert_close(tied.auc, 0.5, 1e-12, "all-tied AUC");
+    assert_close(tied.p_value_vs_05, 1.0, 1e-12, "all-tied P");
+    assert_close(tied.ci.0 + tied.ci.1, 1.0, 1e-12, "all-tied symmetric CI");
+    assert!(tied.ci.0 > 0.0 && tied.ci.0 < 0.5 && tied.ci.1 > 0.5 && tied.ci.1 < 1.0);
+
+    let heavy = roc_curve_analysis(&[1.0, 1.0, 1.0, 2.0, 2.0, 2.0], &[1.0, 2.0, 2.0, 2.0, 3.0, 3.0], RocCiMethod::Newcombe, conf).unwrap();
+    assert_close(heavy.auc, 0.75, 1e-12, "heavy ties AUC");
+    assert!(heavy.ci.0 > 0.0 && heavy.ci.0 < heavy.auc && heavy.ci.1 > heavy.auc && heavy.ci.1 < 1.0);
+}
 #[test]
 fn audit_41_power_cohens_h_welch_allocation_bounds_and_mde() {
     // 1. Cohen's |h| <= pi & unreachable DetectableEffect (#41).

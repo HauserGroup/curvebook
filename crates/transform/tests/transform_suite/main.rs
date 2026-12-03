@@ -6,6 +6,7 @@ mod common;
 
 mod auc;
 mod auc_published_oracles;
+mod d1_core_gap_oracles;
 mod d1_curve_transforms;
 mod d1_formula_and_reduction;
 mod d1_normalization;

@@ -13,7 +13,7 @@ use curvebook_format::{
     import_pzfx_bytes, import_pzfx_str, is_binary_pzf_bytes,
 };
 
-use super::common::{PrismZipBuilder, PzfxTableBuilder as Tbl, PzfxXmlBuilder, build_zip_entries, pzfx_tables, xy_sheet};
+use super::common::{ExternalArchiveZipBuilder, PzfxTableBuilder as Tbl, PzfxXmlBuilder, build_zip_entries, pzfx_tables, xy_sheet};
 
 #[test]
 fn pzfx_no_n_two_subcolumn_summary_formats_map_sd_se_natively_and_warn_on_cv_y_and_x() {
@@ -190,7 +190,7 @@ fn external_indexed_archive_dialect_imports_headerless_csv_without_losing_first_
     // Minimized synthetic archive following the ID-indexed `.prism` structure.
     let headerless_csv = b"1.0,10.5,1.2,3\n2.0,22.0,1.8,3\n";
     let result_csv = b"0.991,4.25\n";
-    let root_builder = PrismZipBuilder::untitled()
+    let root_builder = ExternalArchiveZipBuilder::untitled()
         .sheet_title("tbl-uid-1", "Dose Curve")
         .register_analysis_uid("an-uid-1")
         .typed_sheet(

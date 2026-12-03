@@ -1,6 +1,6 @@
 # Control protocol, batch format, and engine errors
 
-<!-- Audience: Tier 2 Technical Reference — loopback --control wire protocol, curvebook.batch.v1 manifest keys, run scripts, and engine error categories belong here; keep ../get-started.md and ../../mcp-for-beginners.md concise for scientists. -->
+<!-- Audience: Tier 2 Technical Reference (reference) — loopback --control wire protocol, curvebook.batch.v1 manifest keys, run scripts, and engine error categories belong here; keep ../get-started.md and ../../mcp-for-beginners.md concise for scientists. -->
 
 Besides MCP, CurveBook offers three ways to script its work:
 

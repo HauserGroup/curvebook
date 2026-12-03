@@ -2,7 +2,7 @@
 //! Generated from `crates/ui-egui/src/menus/ui_commands.rs` by `cargo xtask ui-commands`.
 //! Do not edit by hand; re-run the xtask when that table changes.
 
-/// Structural importance tier for a UI action slot or command (`docs/design-language.md` §4).
+/// Structural importance tier for a UI action slot or command (`docs/interface-design.md` I4.1–I4.2).
 ///
 /// Toolbars shrink deterministically by dropping [`Self::Overflow`] slots into `"⋯"` first, then
 /// [`Self::Secondary`] slots, while preserving [`Self::Primary`] until last. Each panel or modal

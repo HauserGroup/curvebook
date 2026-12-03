@@ -39,7 +39,7 @@ use crate::scene::{ChartWarning, SourceCellId};
 // 2. All 13 DiagnosticPlotKinds
 // ============================================================================
 
-const GLM_DIAG_TAB_IDS: &[&str] = &["glm-linear-diagnostics", "glm-logistic-diagnostics", "glm-poisson-diagnostics"];
+const GLM_DIAG_TAB_IDS: &[&str] = &["glm-linear-diagnostics", "glm-logistic-diagnostics", "glm-poisson-diagnostics", "glm-negbin-diagnostics"];
 
 fn find_preferred_diag_tab(
     res: &ResultSheet,

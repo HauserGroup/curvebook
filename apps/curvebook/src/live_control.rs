@@ -672,14 +672,6 @@ impl CurveBookNativeApp {
         let _ = hook(win.app(), &hook_ctx);
     }
 
-    fn record_direct_live_mutation(&mut self, method: &str, baseline: (usize, usize, bool, u64)) {
-        let win_id = self.active_window_id();
-        if let Ok(win) = self.runtime.window_mut(win_id) {
-            win.app_mut().sync_views();
-            let _ = win.record_ui_mutation_checkpoint(Some(method), baseline.0, baseline.1, baseline.2, baseline.3);
-        }
-    }
-
     fn begin_pending_live_action(
         &mut self,
         req: LiveControlRequest,
@@ -1239,13 +1231,19 @@ impl CurveBookNativeApp {
         let Ok(win) = self.runtime.window_mut(win_id) else {
             return Self::send_live_engine_error(req, request_id, curvebook_doc::ErrorCode::InternalError, "missing active window");
         };
-        if !win.app().grid.formula_bar.active
-            && let Err(err) = curvebook_ui_egui::dispatch_ui_command(win.app_mut(), "ui.table.openFormulaBar", &serde_json::json!({ "col": col }))
-        {
-            return Self::send_live_engine_error(req, request_id, curvebook_doc::ErrorCode::Conflict, err);
-        }
-        let active = win.app().grid.formula_bar.active;
-        self.record_direct_live_mutation("ui.pointer_gesture", baseline);
+        let active = match win.run_direct_live_mutation("ui.pointer_gesture", |app| {
+            if !app.grid.formula_bar.active {
+                curvebook_ui_egui::dispatch_ui_command(app, "ui.table.openFormulaBar", &serde_json::json!({ "col": col }))
+                    .map_err(|err| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::Conflict, err))?;
+            }
+            Ok(app.grid.formula_bar.active)
+        }) {
+            Ok(active) => active,
+            Err(err) => {
+                self.invoke_live_post_hook(post_hook, "ui.pointer_gesture", baseline, false);
+                return Self::send_live_engine_err_val(req, request_id, err);
+            }
+        };
         Self::send_live_control_reply(
             req,
             request_id,
@@ -1440,15 +1438,23 @@ impl CurveBookNativeApp {
 
         if matches!(tab_params.target, control_bridge::ParsedSwitchTabTarget::Sheet(_))
             && let Ok(win) = self.runtime.window_mut(win_id)
+            && let Err(err) = win.run_direct_live_mutation("ui.switch_tab", |app| {
+                control_bridge::commit_active_grid_inline_edit(app);
+                Ok(())
+            })
         {
-            control_bridge::commit_active_grid_inline_edit(win.app_mut());
+            self.invoke_live_post_hook(post_hook, "ui.switch_tab", baseline, false);
+            return Self::send_live_engine_err_val(deferred.req, parsed.id, err);
         }
 
         if let control_bridge::ParsedSwitchTabTarget::Tab(tab_id) = tab_params.target {
-            let pw_res = self.runtime.window_mut(win_id).ok().map(|win| control_bridge::try_switch_power_wizard_stage(win.app_mut(), tab_id));
+            let pw_res = self
+                .runtime
+                .window_mut(win_id)
+                .ok()
+                .map(|win| win.run_direct_live_mutation("ui.switch_tab", |app| control_bridge::try_switch_power_wizard_stage(app, tab_id)));
             match pw_res {
                 Some(Ok(Some(res_json))) => {
-                    self.record_direct_live_mutation("ui.switch_tab", baseline);
                     Self::send_live_control_reply(deferred.req, parsed.id, Ok(res_json));
                     self.invoke_live_post_hook(post_hook, "ui.switch_tab", baseline, true);
                     return LiveActionDispatch::YieldFrame;
@@ -1528,21 +1534,29 @@ impl CurveBookNativeApp {
             && let Some(rs_id) = win.app().document().active_sheet_id.clone()
             && let Some(tab_id) = win.app().document().result_sheet(&rs_id).and_then(|rs| rs.tabs.get(idx)).map(|t| t.id.clone())
         {
-            win.app_mut().canvas_dialogs.result_view.active_tab_index = idx;
-            let out = serde_json::json!({
-                "switched": true,
-                "tab_id": tab_id,
-                "tab_index": idx,
-                "widget_id": format!("result.tab.{tab_id}"),
-            });
-            self.record_direct_live_mutation("ui.switch_tab", baseline);
-            Self::send_live_control_reply(deferred.req, parsed.id, Ok(out));
-            self.invoke_live_post_hook(post_hook, "ui.switch_tab", baseline, true);
-            return LiveActionDispatch::YieldFrame;
+            match win.run_direct_live_mutation("ui.switch_tab", |app| {
+                app.canvas_dialogs.result_view.active_tab_index = idx;
+                Ok(())
+            }) {
+                Ok(()) => {
+                    let out = serde_json::json!({
+                        "switched": true,
+                        "tab_id": tab_id,
+                        "tab_index": idx,
+                        "widget_id": format!("result.tab.{tab_id}"),
+                    });
+                    Self::send_live_control_reply(deferred.req, parsed.id, Ok(out));
+                    self.invoke_live_post_hook(post_hook, "ui.switch_tab", baseline, true);
+                    return LiveActionDispatch::YieldFrame;
+                }
+                Err(err) => {
+                    self.invoke_live_post_hook(post_hook, "ui.switch_tab", baseline, false);
+                    return Self::send_live_engine_err_val(deferred.req, parsed.id, err);
+                }
+            }
         }
-        match control_bridge::execute_switch_tab_fallback(win.app_mut(), &tab_params.target) {
+        match win.run_direct_live_mutation("ui.switch_tab", |app| control_bridge::execute_switch_tab_fallback(app, &tab_params.target)) {
             Ok(out) => {
-                self.record_direct_live_mutation("ui.switch_tab", baseline);
                 Self::send_live_control_reply(deferred.req, parsed.id, Ok(out));
                 self.invoke_live_post_hook(post_hook, "ui.switch_tab", baseline, true);
                 LiveActionDispatch::YieldFrame

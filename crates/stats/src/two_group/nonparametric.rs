@@ -1,8 +1,19 @@
 //! Nonparametric two-group hypothesis tests: Mann–Whitney *U* with Hodges–Lehmann shift and Moses
-//! CI, Wilcoxon matched-pairs signed-rank (classic and Pratt zero handling), exact paired sign
-//! test, and two-sample Kolmogorov–Smirnov test.
+//! CI, Brunner–Munzel rank test for unequal variances (asymptotic *t* and studentized permutation),
+//! Wilcoxon matched-pairs signed-rank (classic and Pratt zero handling), exact paired sign test,
+//! and two-sample Kolmogorov–Smirnov test.
 //!
 //! # References
+//!
+//! - Brunner, E., & Munzel, U. (2000). The nonparametric Behrens-Fisher problem: Asymptotic theory
+//!   and a small-sample approximation. *Biometrical Journal* 42(1):17–25.
+//!   doi:10.1002/(SICI)1521-4036(200001)42:1<17::AID-BIMJ17>3.0.CO;2-U
+//! - Neubert, K., & Brunner, E. (2007). A studentized permutation test for the non-parametric
+//!   Behrens-Fisher problem. *Computational Statistics & Data Analysis* 51(10):5192–5204.
+//!   doi:10.1016/j.csda.2006.08.024
+//! - Phipson, B., & Smyth, G. K. (2010). Permutation P-values should never be zero: Calculating
+//!   exact P-values when permutations are randomly drawn. *Statistical Applications in Genetics
+//!   and Molecular Biology* 9(1):Article 39. doi:10.2202/1544-6115.1585
 //!
 //! - Wilcoxon, F. (1945). Individual comparisons by ranking methods. *Biometrics Bulletin* 1(6):80–83.
 //!   doi:10.2307/3001968
@@ -38,7 +49,8 @@
 
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
-use curvebook_math::dist::{norm_sf, norm_two_sided_isf};
+use curvebook_math::dist::{norm_sf, norm_two_sided_isf, student_t_sf, student_t_two_sided_isf, student_t_two_sided_p};
+use curvebook_math::rng::DeterministicRng;
 use curvebook_math::special::inc_beta::reg_beta;
 use curvebook_math::sum::NeumaierSum;
 use serde::{Deserialize, Serialize};
@@ -741,4 +753,443 @@ fn ks_exact_smirnov_p(na: usize, nb: usize, d_obs: f64) -> f64 {
     let total = (1..=na).fold(1.0_f64, |acc, k| acc * ((nb + k) as f64) / (k as f64));
     let paths_strictly_below = dp[na][nb];
     (1.0 - paths_strictly_below / total).clamp_or_lo(0.0, 1.0)
+}
+
+/// Default Monte Carlo permutation draw count for the studentized Brunner–Munzel permutation test.
+pub const BRUNNER_MUNZEL_DEFAULT_PERMUTATIONS: u32 = 10_000;
+/// Minimum allowed Monte Carlo permutation draw count for the Brunner–Munzel permutation test.
+pub const BRUNNER_MUNZEL_MIN_PERMUTATIONS: u32 = 100;
+/// Maximum allowed Monte Carlo permutation draw count for the Brunner–Munzel permutation test.
+pub const BRUNNER_MUNZEL_MAX_PERMUTATIONS: u32 = 100_000;
+/// Default deterministic 64-bit RNG seed for Monte Carlo Brunner–Munzel permutation draws.
+pub const BRUNNER_MUNZEL_DEFAULT_SEED: u64 = 0x4252_554E_4E45_5231;
+
+/// *P*-value evaluation method for the Brunner–Munzel rank test (Brunner & Munzel 2000; Neubert & Brunner 2007).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum BrunnerMunzelPMethod {
+    /// Asymptotic Student-*t* approximation with Satterthwaite degrees of freedom (Brunner & Munzel 2000).
+    #[default]
+    AsymptoticT,
+    /// Studentized permutation test (Neubert & Brunner 2007): enumerates all `C(N, n_a)`
+    /// combinations exactly when `C(N, n_a) <= n_permutations`, and otherwise runs seeded Monte
+    /// Carlo permutations (`100..=100_000`) via `curvebook_math::rng::DeterministicRng`.
+    StudentizedPermutation {
+        /// Monte Carlo permutation count (bounded to `100..=100_000`; default `10_000`).
+        n_permutations: u32,
+        /// Deterministic 64-bit RNG seed for Monte Carlo draws.
+        seed: u64,
+    },
+}
+
+/// Result of the Brunner–Munzel two-sample rank test for unequal variances
+/// (Brunner & Munzel 2000; Neubert & Brunner 2007).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BrunnerMunzelResult {
+    /// Number of observations in group A.
+    pub n_a: usize,
+    /// Number of observations in group B.
+    pub n_b: usize,
+    /// Sample median of group A (Hyndman & Fan Type 6).
+    pub median_a: f64,
+    /// Sample median of group B (Hyndman & Fan Type 6).
+    pub median_b: f64,
+    /// Estimated relative effect `p_hat = P(A < B) + 0.5 * P(A = B)` in `[0, 1]`.
+    pub relative_effect: f64,
+    /// Within-group placement variance `S_1^2` for group A.
+    pub s1_sq: f64,
+    /// Within-group placement variance `S_2^2` for group B.
+    pub s2_sq: f64,
+    /// Estimated standard error `SE(p_hat) = sqrt(S_1^2 / (n_a * n_b^2) + S_2^2 / (n_b * n_a^2))`.
+    pub se_p_hat: f64,
+    /// Brunner–Munzel studentized rank statistic `W = (p_hat - 0.5) / SE(p_hat)`.
+    pub statistic: f64,
+    /// Satterthwaite approximate degrees of freedom `df`.
+    pub df: f64,
+    /// Primary *P* value testing `H_0: p = 0.5` (asymptotic Student-*t* or studentized permutation).
+    pub p_value: f64,
+    /// Asymptotic Student-*t* *P* value (always computed).
+    pub asymptotic_p_value: f64,
+    /// Studentized permutation *P* value when [`BrunnerMunzelPMethod::StudentizedPermutation`] was requested.
+    pub permutation_p_value: Option<f64>,
+    /// True if exact enumeration over all `C(N, n_a)` splits was used for the permutation *P* value.
+    pub exact_permutation_used: bool,
+    /// Number of permutation splits evaluated (exact `C(N, n_a)` or Monte Carlo draw count).
+    pub permutations_evaluated: Option<u64>,
+    /// Seed used for Monte Carlo permutation draws (`None` for asymptotic-only or exact enumeration).
+    pub permutation_seed: Option<u64>,
+    /// True for two-sided *P* value; false for directional observed-tail one-sided *P* value.
+    pub two_tailed: bool,
+    /// Two-sided `(1 - alpha)` Student-*t* confidence interval for `p_hat`, clamped to `[0, 1]`.
+    pub relative_effect_ci: (f64, f64),
+    /// True when all observations across both groups are identical (`p_hat = 0.5, W = 0, p = 1`).
+    pub all_tied: bool,
+    /// True when complete separation occurred (`p_hat == 0` or `p_hat == 1`) and the Neubert & Brunner
+    /// (2007) zero-variance adjustment (`S_1^2 = 1 / (2 * n_a)`, `S_2^2 = 1 / (2 * n_b)`) was applied.
+    pub complete_separation_adjusted: bool,
+}
+
+#[derive(Clone, Copy)]
+struct BmCoreStats {
+    relative_effect: f64,
+    s1_sq: f64,
+    s2_sq: f64,
+    se_p_hat: f64,
+    statistic: f64,
+    df: f64,
+    all_tied: bool,
+    complete_separation_adjusted: bool,
+}
+
+/// Compute placements `R_combined - R_internal` for a sorted subset of indices into `z_sorted`
+/// and return `(mean_placement, sample_variance)` in `O(m)` time with zero heap allocations.
+fn sorted_subset_placement_moments(z_sorted: &[f64], r_combined: &[f64], indices: &[usize], buf: &mut [f64]) -> (f64, f64) {
+    let m = indices.len();
+    if m == 0 {
+        return (0.0, 0.0);
+    }
+    let mut sum = NeumaierSum::new();
+    let mut i = 0;
+    while i < m {
+        let idx_i = indices[i];
+        let val = z_sorted[idx_i];
+        let mut j = i + 1;
+        while j < m && z_sorted[indices[j]] == val {
+            j += 1;
+        }
+        let mid_rank = 0.5 * ((i + 1 + j) as f64);
+        for k in i..j {
+            let p = r_combined[indices[k]] - mid_rank;
+            if let Some(slot) = buf.get_mut(k) {
+                *slot = p;
+            }
+            sum.add(p);
+        }
+        i = j;
+    }
+    let mf = m as f64;
+    let mean = sum.total() / mf;
+    if m < 2 {
+        return (mean, 0.0);
+    }
+    let mut ss = NeumaierSum::new();
+    for &p in buf.iter().take(m) {
+        let d = p - mean;
+        ss.add(d * d);
+    }
+    let var = (ss.total() / ((m - 1) as f64)).max(0.0);
+    (mean, var)
+}
+
+/// Evaluate Brunner–Munzel core statistics from pre-sorted combined values `z_sorted`, precomputed
+/// combined mid-ranks `r_combined`, and sorted group index slices `idx_a`, `idx_b`.
+fn bm_core_from_sorted_split(
+    z_sorted: &[f64],
+    r_combined: &[f64],
+    idx_a: &[usize],
+    idx_b: &[usize],
+    buf_a: &mut [f64],
+    buf_b: &mut [f64],
+) -> BmCoreStats {
+    let na = idx_a.len();
+    let nb = idx_b.len();
+    let naf = na as f64;
+    let nbf = nb as f64;
+
+    let (_mean_p1, s1_sq_raw) = sorted_subset_placement_moments(z_sorted, r_combined, idx_a, buf_a);
+    let (mean_p2, s2_sq_raw) = sorted_subset_placement_moments(z_sorted, r_combined, idx_b, buf_b);
+    let p_hat = (mean_p2 / naf).clamp_or_lo(0.0, 1.0);
+
+    let v1_raw = s1_sq_raw / (naf * nbf * nbf);
+    let v2_raw = s2_sq_raw / (nbf * naf * naf);
+    let v_sum_raw = v1_raw + v2_raw;
+
+    if v_sum_raw <= 1e-30 {
+        if (p_hat - 0.5).abs() <= 1e-12 {
+            return BmCoreStats {
+                relative_effect: 0.5,
+                s1_sq: 0.0,
+                s2_sq: 0.0,
+                se_p_hat: 0.0,
+                statistic: 0.0,
+                df: (na + nb - 2) as f64,
+                all_tied: true,
+                complete_separation_adjusted: false,
+            };
+        }
+        // Complete separation (p_hat == 0 or p_hat == 1): apply the Neubert & Brunner (2007)
+        // zero-variance adjustment S_1^2 = 1 / (2 * n_a), S_2^2 = 1 / (2 * n_b), yielding
+        // v_1 = v_2 = 1 / (2 * n_a^2 * n_b^2) < single-inversion variance 2 / (n_a^2 * n_b^2),
+        // preserving strict permutation monotonicity and finite Satterthwaite df.
+        let s1_adj = 0.5 / naf;
+        let s2_adj = 0.5 / nbf;
+        let v1 = s1_adj / (naf * nbf * nbf);
+        let v2 = s2_adj / (nbf * naf * naf);
+        let v_sum = v1 + v2;
+        let se = v_sum.sqrt();
+        let w = (p_hat - 0.5) / se;
+        let df_denom = (v1 * v1) / (naf - 1.0) + (v2 * v2) / (nbf - 1.0);
+        let df = if df_denom > 0.0 { (v_sum * v_sum) / df_denom } else { (na + nb - 2) as f64 };
+        return BmCoreStats {
+            relative_effect: p_hat,
+            s1_sq: s1_adj,
+            s2_sq: s2_adj,
+            se_p_hat: se,
+            statistic: w,
+            df,
+            all_tied: false,
+            complete_separation_adjusted: true,
+        };
+    }
+
+    let se = v_sum_raw.sqrt();
+    let w = (p_hat - 0.5) / se;
+    let df_denom = (v1_raw * v1_raw) / (naf - 1.0) + (v2_raw * v2_raw) / (nbf - 1.0);
+    let df = if df_denom > 0.0 { (v_sum_raw * v_sum_raw) / df_denom } else { (na + nb - 2) as f64 };
+    BmCoreStats {
+        relative_effect: p_hat,
+        s1_sq: s1_sq_raw,
+        s2_sq: s2_sq_raw,
+        se_p_hat: se,
+        statistic: w,
+        df,
+        all_tied: false,
+        complete_separation_adjusted: false,
+    }
+}
+
+/// Exact binomial coefficient `C(n, k)` if it fits within `cap`, otherwise `None`.
+fn binom_u64_le(n: usize, k: usize, cap: u64) -> Option<u64> {
+    let k = k.min(n.saturating_sub(k));
+    let mut acc: u128 = 1;
+    for i in 1..=k {
+        acc = acc.checked_mul((n - k + i) as u128)?;
+        acc /= i as u128;
+        if acc > u128::from(cap) {
+            return None;
+        }
+    }
+    u64::try_from(acc).ok()
+}
+
+/// Fill `idx_b` with the sorted complement of sorted `idx_a` inside `0..n`.
+fn fill_complement(n: usize, idx_a: &[usize], idx_b: &mut Vec<usize>) {
+    idx_b.clear();
+    let mut a_pos = 0;
+    for i in 0..n {
+        if a_pos < idx_a.len() && idx_a[a_pos] == i {
+            a_pos += 1;
+        } else {
+            idx_b.push(i);
+        }
+    }
+}
+
+/// Advance sorted combination `comb` of length `k` over `0..n` in lexicographic order.
+fn next_combination(comb: &mut [usize], n: usize) -> bool {
+    let k = comb.len();
+    for i in (0..k).rev() {
+        if comb[i] < n - k + i {
+            comb[i] += 1;
+            for j in (i + 1)..k {
+                comb[j] = comb[j - 1] + 1;
+            }
+            return true;
+        }
+    }
+    false
+}
+
+/// Evaluate whether a permuted statistic `w_perm` is at least as extreme as `w_obs`.
+#[inline]
+fn is_bm_perm_extreme(w_perm: f64, w_obs: f64, two_tailed: bool) -> bool {
+    const EPS: f64 = 1e-12;
+    if two_tailed {
+        w_perm.abs() + EPS >= w_obs.abs()
+    } else if w_obs >= 0.0 {
+        w_perm + EPS >= w_obs
+    } else {
+        w_perm - EPS <= w_obs
+    }
+}
+
+/// Brunner–Munzel rank test for stochastic equality allowing unequal variances and distribution
+/// shapes (Brunner & Munzel 2000), using the asymptotic Student-*t* approximation with
+/// Satterthwaite degrees of freedom.
+///
+/// Tests `H_0: p = P(A < B) + 0.5 * P(A = B) = 0.5` without assuming equal group variances or
+/// identical distribution shapes. Requires `n_a >= 2` and `n_b >= 2`.
+pub fn brunner_munzel(a: &[f64], b: &[f64], two_tailed: bool, confidence: ConfidenceLevel) -> Result<BrunnerMunzelResult, StatsError> {
+    brunner_munzel_with_method(a, b, two_tailed, confidence, BrunnerMunzelPMethod::AsymptoticT)
+}
+
+/// Brunner–Munzel rank test with explicit [`BrunnerMunzelPMethod`] selecting either the
+/// asymptotic Student-*t* approximation (Brunner & Munzel 2000) or the studentized permutation
+/// test of Neubert & Brunner (2007).
+///
+/// When [`BrunnerMunzelPMethod::StudentizedPermutation`] is selected, exact combination
+/// enumeration over all `C(n_a + n_b, n_a)` splits is used whenever `C(n_a + n_b, n_a) <=
+/// n_permutations`; otherwise `n_permutations` (bounded to `100..=100_000`) seeded Monte Carlo
+/// splits are drawn via [`DeterministicRng`] and evaluated with the Phipson & Smyth (2010)
+/// `(count + 1) / (B + 1)` estimator.
+pub fn brunner_munzel_with_method(
+    a: &[f64],
+    b: &[f64],
+    two_tailed: bool,
+    confidence: ConfidenceLevel,
+    p_method: BrunnerMunzelPMethod,
+) -> Result<BrunnerMunzelResult, StatsError> {
+    validate_finite_slice(a)?;
+    validate_finite_slice(b)?;
+    let na = a.len();
+    let nb = b.len();
+    if na < 2 || nb < 2 {
+        return Err(StatsError::InsufficientSampleSize { context: "Brunner-Munzel group", required: 2, actual: na.min(nb) });
+    }
+    if let BrunnerMunzelPMethod::StudentizedPermutation { n_permutations, .. } = p_method
+        && !(BRUNNER_MUNZEL_MIN_PERMUTATIONS..=BRUNNER_MUNZEL_MAX_PERMUTATIONS).contains(&n_permutations)
+    {
+        return Err(StatsError::InvalidParameter { name: "permutation_count", value: f64::from(n_permutations) });
+    }
+
+    let sa = sorted_finite(a);
+    let sb = sorted_finite(b);
+    let median_a = quantile_type6_sorted(&sa, 0.5).or_else(|| sa.first().copied()).ok_or(StatsError::EmptyInput)?;
+    let median_b = quantile_type6_sorted(&sb, 0.5).or_else(|| sb.first().copied()).ok_or(StatsError::EmptyInput)?;
+
+    // Build sorted combined array tagging each entry with its original group (true = A, false = B).
+    let n = na + nb;
+    let mut tagged: Vec<(f64, bool)> = Vec::with_capacity(n);
+    for &v in a {
+        tagged.push((v, true));
+    }
+    for &v in b {
+        tagged.push((v, false));
+    }
+    tagged.sort_by(|x, y| x.0.total_cmp(&y.0));
+
+    let z_sorted: Vec<f64> = tagged.iter().map(|&(v, _)| v).collect();
+    let mut r_combined = vec![0.0_f64; n];
+    let mut i = 0;
+    while i < n {
+        let mut j = i + 1;
+        while j < n && z_sorted[j] == z_sorted[i] {
+            j += 1;
+        }
+        let mid_rank = 0.5 * ((i + 1 + j) as f64);
+        for r in r_combined.iter_mut().take(j).skip(i) {
+            *r = mid_rank;
+        }
+        i = j;
+    }
+
+    let mut obs_idx_a = Vec::with_capacity(na);
+    let mut obs_idx_b = Vec::with_capacity(nb);
+    for (idx, &(_, is_a)) in tagged.iter().enumerate() {
+        if is_a {
+            obs_idx_a.push(idx);
+        } else {
+            obs_idx_b.push(idx);
+        }
+    }
+
+    let mut buf_a = vec![0.0_f64; na];
+    let mut buf_b = vec![0.0_f64; nb];
+    let core = bm_core_from_sorted_split(&z_sorted, &r_combined, &obs_idx_a, &obs_idx_b, &mut buf_a, &mut buf_b);
+
+    let (asymptotic_p_value, relative_effect_ci) = if core.all_tied {
+        (1.0, (0.5, 0.5))
+    } else {
+        let p_asym = if two_tailed {
+            student_t_two_sided_p(core.statistic, core.df)?
+        } else {
+            student_t_sf(core.statistic.abs(), core.df)?
+        };
+        let t_crit = student_t_two_sided_isf(confidence.alpha(), core.df)?;
+        let half_w = t_crit * core.se_p_hat;
+        let lo = (core.relative_effect - half_w).clamp_or_lo(0.0, 1.0);
+        let hi = (core.relative_effect + half_w).clamp_or_lo(0.0, 1.0);
+        (p_asym.clamp_or_lo(0.0, 1.0), (lo, hi))
+    };
+
+    let (p_value, permutation_p_value, exact_permutation_used, permutations_evaluated, permutation_seed) = match p_method {
+        BrunnerMunzelPMethod::AsymptoticT => (asymptotic_p_value, None, false, None, None),
+        BrunnerMunzelPMethod::StudentizedPermutation { n_permutations, seed } => {
+            if core.all_tied {
+                let exact_total = binom_u64_le(n, na, u64::from(n_permutations));
+                let (exact_flag, eval_n, used_seed) = match exact_total {
+                    Some(total) => (true, total, None),
+                    None => (false, u64::from(n_permutations), Some(seed)),
+                };
+                (1.0, Some(1.0), exact_flag, Some(eval_n), used_seed)
+            } else if let Some(total_combos) = binom_u64_le(n, na, u64::from(n_permutations)) {
+                let mut comb: Vec<usize> = (0..na).collect();
+                let mut comp: Vec<usize> = Vec::with_capacity(nb);
+                let mut extreme: u64 = 0;
+                loop {
+                    fill_complement(n, &comb, &mut comp);
+                    let perm_core = bm_core_from_sorted_split(&z_sorted, &r_combined, &comb, &comp, &mut buf_a, &mut buf_b);
+                    if is_bm_perm_extreme(perm_core.statistic, core.statistic, two_tailed) {
+                        extreme += 1;
+                    }
+                    if !next_combination(&mut comb, n) {
+                        break;
+                    }
+                }
+                let p_perm = ((extreme as f64) / (total_combos as f64)).clamp_or_lo(0.0, 1.0);
+                (p_perm, Some(p_perm), true, Some(total_combos), None)
+            } else {
+                let mut rng = DeterministicRng::from_seed(seed);
+                let mut order: Vec<usize> = (0..n).collect();
+                let mut in_a = vec![false; n];
+                let mut idx_a = Vec::with_capacity(na);
+                let mut idx_b = Vec::with_capacity(nb);
+                let mut extreme: u64 = 0;
+                for _ in 0..n_permutations {
+                    rng.shuffle(&mut order);
+                    in_a.fill(false);
+                    for &pos in order.iter().take(na) {
+                        in_a[pos] = true;
+                    }
+                    idx_a.clear();
+                    idx_b.clear();
+                    for (pos, &flag) in in_a.iter().enumerate() {
+                        if flag {
+                            idx_a.push(pos);
+                        } else {
+                            idx_b.push(pos);
+                        }
+                    }
+                    let perm_core = bm_core_from_sorted_split(&z_sorted, &r_combined, &idx_a, &idx_b, &mut buf_a, &mut buf_b);
+                    if is_bm_perm_extreme(perm_core.statistic, core.statistic, two_tailed) {
+                        extreme += 1;
+                    }
+                }
+                let p_perm = (((extreme + 1) as f64) / ((u64::from(n_permutations) + 1) as f64)).clamp_or_lo(0.0, 1.0);
+                (p_perm, Some(p_perm), false, Some(u64::from(n_permutations)), Some(seed))
+            }
+        }
+    };
+
+    Ok(BrunnerMunzelResult {
+        n_a: na,
+        n_b: nb,
+        median_a,
+        median_b,
+        relative_effect: core.relative_effect,
+        s1_sq: core.s1_sq,
+        s2_sq: core.s2_sq,
+        se_p_hat: core.se_p_hat,
+        statistic: core.statistic,
+        df: core.df,
+        p_value,
+        asymptotic_p_value,
+        permutation_p_value,
+        exact_permutation_used,
+        permutations_evaluated,
+        permutation_seed,
+        two_tailed,
+        relative_effect_ci,
+        all_tied: core.all_tied,
+        complete_separation_adjusted: core.complete_separation_adjusted,
+    })
 }

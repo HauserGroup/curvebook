@@ -14,7 +14,9 @@
 //! - **Open-source black-box statistical reference (`D1`):** Generated on `2026-11-13` using
 //!   `R version 4.5.2 (2025-10-31)` with base `stats 4.5.2`, `survival 3.8.3`, and `nlme 3.1.168`.
 
-use crate::common::{cell_ci_finite, col_sheet, col_sheet_cells, grouped_sheet, run_kind, run_kind_sel, scalar, survival_sheet, tab_by_id};
+use crate::common::{
+    cell_ci_finite, col_sheet, col_sheet_cells, grouped_sheet, mv_num_sheet, run_kind, run_kind_sel, scalar, survival_sheet, tab_by_id,
+};
 use curvebook_doc::{
     AnalysisKind, Cell, ColumnDesignHint, ConfidenceLevel, ContingencyMethod, ContingencySpec, CoxTieMethod, DataSheet, DescriptiveSpec,
     FactorialAnovaSpec, FactorialComparisonFamilyMode, GlmFamily, GlmSpec, LinearRegressionSpec, MultipleVariablesTable, MultiplicityMethod,
@@ -48,7 +50,7 @@ use curvebook_stats::multiplicity::{
 use curvebook_stats::multivariate::{
     LinkageMethod, correlation_matrix, hierarchical_clustering, kendall_tau_b, kmeans_pp, pca_analysis, pearson_correlation, spearman_correlation,
 };
-use curvebook_stats::regression::{multiple_linear_regression, multiple_logistic_regression, multiple_poisson_regression};
+use curvebook_stats::regression::{multiple_linear_regression, multiple_logistic_regression, multiple_negbin_regression, multiple_poisson_regression};
 use curvebook_stats::roc::{compare_roc_delong_paired, compare_roc_unpaired, roc_curve_analysis};
 use curvebook_stats::survival::{
     CoxSubject, compare_survival_curves, cox_ph_regression, kaplan_meier_curve, log_rank_trend_test, two_cohort_hazard_ratio,
@@ -1718,6 +1720,87 @@ fn oracle_roc_curve_auc_delong_and_hanley_mcneil() {
     assert!(!unp_cmp.correlated && unp_cmp.se_diff > paired_cmp.se_diff);
 }
 
+#[test]
+fn oracle_roc_curve_newcombe_score_ci() {
+    // D1 Provenance: Python 3.13 + mpmath (50-digit precision, findroot) solving Newcombe (2006,
+    // Stat Med 25(4):559-573, Part 2, Method 5, doi:10.1002/sim.2324), 2026-12-03.
+    let ctrl_a = [1.2, 1.8, 2.1, 2.5, 2.9, 3.3, 3.6, 4.1];
+    let case_a = [2.7, 3.4, 3.9, 4.4, 4.8, 5.2, 5.9, 6.3, 6.8, 7.4];
+
+    // 1. Standard 95% and 99% CIs on (n0=8, n1=10, AUC=0.9125) — naturally bounded inside (0, 1).
+    let nc_95 = roc_curve_analysis(&ctrl_a, &case_a, RocCiMethod::Newcombe, conf_95()).unwrap();
+    assert_approx_eq(nc_95.auc, 0.9125, 1e-12, 0.0, "Newcombe AUC");
+    assert_approx_eq(nc_95.se, 0.073_824_157_636_266_36, 1e-12, 1e-12, "Newcombe SE (95%)");
+    assert_approx_eq(nc_95.ci.0, 0.652_153_138_656_026_1, 1e-11, 1e-11, "Newcombe CI lo (95%)");
+    assert_approx_eq(nc_95.ci.1, 0.980_687_646_324_950_0, 1e-11, 1e-11, "Newcombe CI hi (95%)");
+
+    let nc_99 = roc_curve_analysis(&ctrl_a, &case_a, RocCiMethod::Newcombe, ConfidenceLevel::new(0.99).unwrap()).unwrap();
+    assert_approx_eq(nc_99.ci.0, 0.552_500_549_694_973_1, 1e-11, 1e-11, "Newcombe CI lo (99%)");
+    assert_approx_eq(nc_99.ci.1, 0.986_737_904_705_294_2, 1e-11, 1e-11, "Newcombe CI hi (99%)");
+
+    // 2. Worked examples: (n0=50, n1=50, AUC=0.9), (n0=10, n1=10, AUC=0.8), (n0=20, n1=5, AUC=0.8).
+    let ctrl_50: Vec<f64> = (0..50).map(f64::from).collect();
+    let mut case_50 = vec![100.0; 45];
+    case_50.extend(std::iter::repeat_n(-1.0, 5));
+    let nc_50 = roc_curve_analysis(&ctrl_50, &case_50, RocCiMethod::Newcombe, conf_95()).unwrap();
+    assert_approx_eq(nc_50.auc, 0.9, 1e-12, 0.0, "Newcombe worked 50/50 AUC");
+    assert_approx_eq(nc_50.se, 0.032_123_863_150_811_38, 1e-12, 1e-12, "Newcombe worked 50/50 SE");
+    assert_approx_eq(nc_50.ci.0, 0.815_916_351_642_687_2, 1e-11, 1e-11, "Newcombe worked 50/50 lo");
+    assert_approx_eq(nc_50.ci.1, 0.946_221_823_234_212_2, 1e-11, 1e-11, "Newcombe worked 50/50 hi");
+
+    let ctrl_10: Vec<f64> = (0..10).map(f64::from).collect();
+    let mut case_10 = vec![100.0; 8];
+    case_10.extend(std::iter::repeat_n(-1.0, 2));
+    let nc_10 = roc_curve_analysis(&ctrl_10, &case_10, RocCiMethod::Newcombe, conf_95()).unwrap();
+    assert_approx_eq(nc_10.auc, 0.8, 1e-12, 0.0, "Newcombe worked 10/10 AUC");
+    assert_approx_eq(nc_10.se, 0.101_980_390_271_855_7, 1e-12, 1e-12, "Newcombe worked 10/10 SE");
+    assert_approx_eq(nc_10.ci.0, 0.541_800_987_257_357_1, 1e-11, 1e-11, "Newcombe worked 10/10 lo");
+    assert_approx_eq(nc_10.ci.1, 0.925_519_815_922_747_6, 1e-11, 1e-11, "Newcombe worked 10/10 hi");
+
+    let ctrl_20: Vec<f64> = (0..20).map(f64::from).collect();
+    let case_5 = [100.0, 100.0, 100.0, 100.0, -1.0];
+    let nc_asym = roc_curve_analysis(&ctrl_20, &case_5, RocCiMethod::Newcombe, conf_95()).unwrap();
+    assert_approx_eq(nc_asym.auc, 0.8, 1e-12, 0.0, "Newcombe asym 20/5 AUC");
+    assert_approx_eq(nc_asym.se, 0.113_333_333_333_333_33, 1e-12, 1e-12, "Newcombe asym 20/5 SE");
+    assert_approx_eq(nc_asym.ci.0, 0.511_593_926_968_869_8, 1e-11, 1e-11, "Newcombe asym 20/5 lo");
+    assert_approx_eq(nc_asym.ci.1, 0.932_571_782_869_338_4, 1e-11, 1e-11, "Newcombe asym 20/5 hi");
+
+    // 3. Analytical boundary factoring at AUC == 1.0 and AUC == 0.0 (n0=5, n1=5).
+    let (sep_c, sep_k) = ([1.0, 2.0, 3.0, 4.0, 5.0], [10.0, 20.0, 30.0, 40.0, 50.0]);
+    let nc_sep = roc_curve_analysis(&sep_c, &sep_k, RocCiMethod::Newcombe, conf_95()).unwrap();
+    assert_approx_eq(nc_sep.auc, 1.0, 1e-12, 0.0, "Newcombe sep AUC");
+    assert_approx_eq(nc_sep.se, 0.0, 1e-12, 0.0, "Newcombe sep SE");
+    assert_approx_eq(nc_sep.ci.0, 0.642_702_823_931_043_1, 1e-11, 1e-11, "Newcombe sep lo");
+    assert_approx_eq(nc_sep.ci.1, 1.0, 1e-12, 0.0, "Newcombe sep hi");
+
+    let nc_rev = roc_curve_analysis(&sep_k, &sep_c, RocCiMethod::Newcombe, conf_95()).unwrap();
+    assert_approx_eq(nc_rev.auc, 0.0, 1e-12, 0.0, "Newcombe rev AUC");
+    assert_approx_eq(nc_rev.ci.0, 0.0, 1e-12, 0.0, "Newcombe rev lo");
+    assert_approx_eq(nc_rev.ci.1, 0.357_297_176_068_956_9, 1e-11, 1e-11, "Newcombe rev hi");
+
+    // 4. All-tied (AUC=0.5), heavy ties (AUC=0.75), and single-subject groups (n0=10,n1=1 and n0=1,n1=1).
+    let nc_tied = roc_curve_analysis(&[5.0; 5], &[5.0; 5], RocCiMethod::Newcombe, conf_95()).unwrap();
+    assert_approx_eq(nc_tied.se, 0.191_485_421_551_267_62, 1e-12, 1e-12, "Newcombe tied SE");
+    assert_approx_eq(nc_tied.ci.0, 0.205_613_057_289_471_42, 1e-11, 1e-11, "Newcombe tied lo");
+    assert_approx_eq(nc_tied.ci.1, 0.794_386_942_710_528_6, 1e-11, 1e-11, "Newcombe tied hi");
+
+    let nc_ties = roc_curve_analysis(&[1.0, 1.0, 1.0, 2.0, 2.0, 2.0], &[1.0, 2.0, 2.0, 2.0, 3.0, 3.0], RocCiMethod::Newcombe, conf_95()).unwrap();
+    assert_approx_eq(nc_ties.auc, 0.75, 1e-12, 0.0, "Newcombe heavy ties AUC");
+    assert_approx_eq(nc_ties.se, 0.146_892_412_848_250_8, 1e-12, 1e-12, "Newcombe heavy ties SE");
+    assert_approx_eq(nc_ties.ci.0, 0.415_687_534_613_062_7, 1e-11, 1e-11, "Newcombe heavy ties lo");
+    assert_approx_eq(nc_ties.ci.1, 0.920_966_813_733_780_7, 1e-11, 1e-11, "Newcombe heavy ties hi");
+
+    let c10: Vec<f64> = (1..=10).map(f64::from).collect();
+    let nc_single = roc_curve_analysis(&c10, &[9.5], RocCiMethod::Newcombe, conf_95()).unwrap();
+    assert_approx_eq(nc_single.se, 0.178_510_584_302_819_34, 1e-12, 1e-12, "Newcombe single-case SE");
+    assert_approx_eq(nc_single.ci.0, 0.325_292_682_853_379_7, 1e-11, 1e-11, "Newcombe single-case lo");
+    assert_approx_eq(nc_single.ci.1, 0.993_063_822_355_097_4, 1e-11, 1e-11, "Newcombe single-case hi");
+
+    let nc_1_1 = roc_curve_analysis(&[1.0], &[2.0], RocCiMethod::Newcombe, conf_95()).unwrap();
+    assert_approx_eq(nc_1_1.ci.0, 0.206_549_314_377_237_4, 1e-11, 1e-11, "Newcombe n0=1,n1=1 sep lo");
+    assert_approx_eq(nc_1_1.ci.1, 1.0, 1e-12, 0.0, "Newcombe n0=1,n1=1 sep hi");
+}
+
 // ============================================================================
 // 10. Kaplan-Meier, Greenwood CI, Number-at-Risk, Log-Rank, Gehan, Cox PH
 // ============================================================================
@@ -2112,6 +2195,8 @@ fn oracle_end_to_end_run_analysis_sheets() {
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
         }),
     )
     .unwrap();
@@ -2857,5 +2942,570 @@ fn issue_76_two_way_selected_pairs_d1_oracles_and_guards() {
             sel
         ),
         Err(StatsError::InvalidParameter { name: "selected_pairs", .. })
+    ));
+}
+
+#[test]
+fn d1_kaplan_meier_rmst_matches_r_survival_oracle() {
+    use curvebook_stats::survival::{kaplan_meier_curve, kaplan_meier_rmst};
+
+    // Black-box D1 oracle values generated on R 4.5.2 with `survival::survfit(Surv(t, s) ~ 1)`
+    // and `summary(fit, rmean = tau)$table` (Klein & Moeschberger 2003; Royston & Parmar 2013;
+    // Uno et al. 2014).
+    let raw_a = [(1.0, true), (2.0, true), (2.0, true), (3.0, false), (4.0, true), (5.0, true), (6.0, false), (8.0, true), (10.0, false)];
+    let raw_b = [(2.0, true), (4.0, false), (5.0, true), (5.0, true), (6.0, false), (7.0, true), (8.0, true), (9.0, false), (12.0, false)];
+    let obs_a: Vec<SurvivalObservation> = raw_a
+        .iter()
+        .enumerate()
+        .map(|(row, &(time, ev))| SurvivalObservation { row, time, status: if ev { SurvivalStatus::Event } else { SurvivalStatus::Censored } })
+        .collect();
+    let obs_b: Vec<SurvivalObservation> = raw_b
+        .iter()
+        .enumerate()
+        .map(|(row, &(time, ev))| SurvivalObservation { row, time, status: if ev { SurvivalStatus::Event } else { SurvivalStatus::Censored } })
+        .collect();
+
+    let km_a = kaplan_meier_curve("Arm A", &obs_a, true, ConfidenceLevel::DEFAULT_95).unwrap();
+    let km_b = kaplan_meier_curve("Arm B", &obs_b, true, ConfidenceLevel::DEFAULT_95).unwrap();
+
+    // 1. Explicit horizon tau = 8.0
+    let rmst_8 = kaplan_meier_rmst(&[km_a.clone(), km_b.clone()], Some(8.0), ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(!rmst_8.tau_is_default);
+    assert_approx_eq(rmst_8.tau, 8.0, 1e-12, 0.0, "RMST tau=8");
+    assert_approx_eq(rmst_8.groups[0].rmst, 4.955_555_555_555_555, 1e-12, 1e-12, "RMST A tau=8");
+    assert_approx_eq(rmst_8.groups[0].se, 0.937_755_543_589_910, 1e-12, 1e-12, "RMST SE A tau=8");
+    assert_approx_eq(rmst_8.groups[0].ci.0, 3.117_588_463_816_551, 1e-10, 1e-10, "RMST CI lo A tau=8");
+    assert_approx_eq(rmst_8.groups[0].ci.1, 6.793_522_647_294_559, 1e-10, 1e-10, "RMST CI hi A tau=8");
+    assert_approx_eq(rmst_8.groups[1].rmst, 6.412_698_412_698_411, 1e-12, 1e-12, "RMST B tau=8");
+    assert_approx_eq(rmst_8.groups[1].se, 0.680_842_752_176_742, 1e-12, 1e-12, "RMST SE B tau=8");
+    assert_approx_eq(rmst_8.groups[1].ci.0, 5.078_271_139_296_868, 1e-10, 1e-10, "RMST CI lo B tau=8");
+    assert_approx_eq(rmst_8.groups[1].ci.1, 7.747_125_686_099_954, 1e-10, 1e-10, "RMST CI hi B tau=8");
+    assert_eq!(rmst_8.comparisons.len(), 1);
+    let cmp8 = &rmst_8.comparisons[0];
+    assert_approx_eq(cmp8.diff, -1.457_142_857_142_856, 1e-12, 1e-12, "RMST diff tau=8");
+    assert_approx_eq(cmp8.diff_se, 1.158_849_564_320_239, 1e-12, 1e-12, "RMST diff SE tau=8");
+    assert_approx_eq(cmp8.diff_ci.0, -3.728_446_266_710_457, 1e-10, 1e-10, "RMST diff CI lo tau=8");
+    assert_approx_eq(cmp8.diff_ci.1, 0.814_160_552_424_744, 1e-10, 1e-10, "RMST diff CI hi tau=8");
+    assert_approx_eq(cmp8.diff_p_value, 0.208_607_138_076_122, 1e-10, 1e-10, "RMST diff p tau=8");
+    assert_approx_eq(cmp8.ratio.unwrap(), 0.772_772_277_227_723, 1e-12, 1e-12, "RMST ratio tau=8");
+    assert_approx_eq(cmp8.ratio_ci.unwrap().0, 0.505_074_615_753_037, 1e-10, 1e-10, "RMST ratio CI lo tau=8");
+    assert_approx_eq(cmp8.ratio_ci.unwrap().1, 1.182_354_000_430_934, 1e-10, 1e-10, "RMST ratio CI hi tau=8");
+    assert_approx_eq(cmp8.ratio_p_value.unwrap(), 0.234_841_677_028_857, 1e-10, 1e-10, "RMST ratio p tau=8");
+
+    // 2. Default horizon tau = min(10.0, 12.0) = 10.0 via full ResultSheet pipeline
+    let sheet = survival_sheet("surv-rmst", &[("Arm A", &raw_a), ("Arm B", &raw_b)]);
+    let res = run_kind(
+        &sheet,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: MultiplicitySpec::default(),
+            mv_time_column: None,
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: true,
+            rmst_horizon: None,
+        }),
+    )
+    .unwrap();
+    let rmst_tab = res.tabs.iter().find(|t| t.id == "km-rmst").expect("km-rmst tab");
+    assert!(rmst_tab.footnotes.iter().any(|f| f.contains("tau = 10")));
+    assert_approx_eq(scalar(&res, "RMST horizon (tau)"), 10.0, 1e-12, 0.0, "default RMST tau=10");
+    assert_approx_eq(scalar(&res, "RMST (Arm A)"), 5.355_555_555_555_555, 1e-12, 1e-12, "sheet RMST A tau=10");
+    assert_approx_eq(scalar(&res, "RMST SE (Arm A)"), 1.133_628_622_872_295, 1e-12, 1e-12, "sheet RMST SE A tau=10");
+    assert_approx_eq(scalar(&res, "RMST (Arm B)"), 7.047_619_047_619_046, 1e-12, 1e-12, "sheet RMST B tau=10");
+    assert_approx_eq(scalar(&res, "RMST SE (Arm B)"), 0.920_801_064_060_680, 1e-12, 1e-12, "sheet RMST SE B tau=10");
+    assert_approx_eq(scalar(&res, "RMST difference"), -1.692_063_492_063_490, 1e-12, 1e-12, "sheet RMST diff tau=10");
+    assert_approx_eq(scalar(&res, "RMST difference SE"), 1.460_475_420_597_901, 1e-12, 1e-12, "sheet RMST diff SE tau=10");
+    assert_approx_eq(scalar(&res, "RMST difference P value"), 0.246_631_368_073_581, 1e-10, 1e-10, "sheet RMST diff p tau=10");
+    assert_approx_eq(scalar(&res, "RMST ratio"), 0.759_909_909_909_910, 1e-12, 1e-12, "sheet RMST ratio tau=10");
+    assert_approx_eq(scalar(&res, "RMST ratio P value"), 0.269_704_213_920_415, 1e-10, 1e-10, "sheet RMST ratio p tau=10");
+}
+
+#[test]
+fn oracle_brunner_munzel_matches_scipy_and_neubert_brunner_permutation() {
+    use curvebook_stats::two_group::{BrunnerMunzelPMethod, brunner_munzel, brunner_munzel_with_method};
+
+    // D1 Provenance: SciPy 1.x (`uv run --offline --python 3.13 --with scipy`,
+    // `scipy.stats.brunnermunzel(..., distribution='t')`) and Brunner & Munzel (2000) Table 1,
+    // plus exact combinatorial Neubert & Brunner (2007) studentized permutation enumeration.
+    struct BmOracleCase {
+        name: &'static str,
+        a: &'static [f64],
+        b: &'static [f64],
+        w: f64,
+        p2: f64,
+        p1: f64,
+        p_hat: f64,
+        se: f64,
+        df: f64,
+    }
+    let cases = [
+        BmOracleCase {
+            name: "Brunner & Munzel (2000) Table 1 pain scores",
+            a: &[1.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 4.0, 1.0, 1.0],
+            b: &[3.0, 3.0, 4.0, 3.0, 1.0, 2.0, 3.0, 1.0, 1.0, 5.0, 4.0],
+            w: 3.137_467_482_302_95,
+            p2: 0.005_786_208_666_151_47,
+            p1: 0.002_893_104_333_075_73,
+            p_hat: 0.788_961_038_961_039,
+            se: 0.092_100_090_468_168_6,
+            df: 17.682_841_979_481_5,
+        },
+        BmOracleCase {
+            name: "heteroscedastic unequal-n",
+            a: &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            b: &[3.1, 3.2, 3.3, 3.4, 3.5, 100.0, 200.0, 300.0],
+            w: 1.122_497_216_032_18,
+            p2: 0.290_638_601_648_767,
+            p1: 0.145_319_300_824_383,
+            p_hat: 0.687_5,
+            se: 0.167_038_276_195_265,
+            df: 9.020_618_556_701_03,
+        },
+        BmOracleCase {
+            name: "heavy cross-group ties",
+            a: &[1.0, 1.0, 2.0, 2.0, 3.0],
+            b: &[2.0, 2.0, 3.0, 3.0, 4.0, 4.0],
+            w: 2.806_067_666_331_57,
+            p2: 0.022_209_173_871_932_6,
+            p1: 0.011_104_586_935_966_3,
+            p_hat: 0.833_333_333_333_333,
+            se: 0.118_790_197_874_703,
+            df: 8.283_813_974_987_8,
+        },
+        BmOracleCase {
+            name: "one constant group (S1^2 = 0, S2^2 > 0)",
+            a: &[5.0, 5.0, 5.0, 5.0],
+            b: &[1.0, 3.0, 5.0, 7.0, 9.0],
+            w: 0.0,
+            p2: 1.0,
+            p1: 0.5,
+            p_hat: 0.5,
+            se: 0.223_606_797_749_979,
+            df: 4.0,
+        },
+        BmOracleCase {
+            name: "small n (3 vs 4)",
+            a: &[1.0, 3.0, 5.0],
+            b: &[2.0, 4.0, 6.0, 8.0],
+            w: 1.161_895_003_862_23,
+            p2: 0.298_235_448_309_579,
+            p1: 0.149_117_724_154_789,
+            p_hat: 0.75,
+            se: 0.215_165_741_455_968,
+            df: 4.948_453_608_247_42,
+        },
+    ];
+
+    for c in &cases {
+        let r2 = brunner_munzel(c.a, c.b, true, conf_95()).unwrap();
+        assert_approx_eq(r2.statistic, c.w, 1e-11, 1e-11, &format!("{} W", c.name));
+        assert_approx_eq(r2.p_value, c.p2, 1e-11, 1e-11, &format!("{} p2", c.name));
+        assert_approx_eq(r2.relative_effect, c.p_hat, 1e-12, 1e-12, &format!("{} p_hat", c.name));
+        assert_approx_eq(r2.se_p_hat, c.se, 1e-12, 1e-12, &format!("{} se", c.name));
+        assert_approx_eq(r2.df, c.df, 1e-11, 1e-11, &format!("{} df", c.name));
+        assert!((0.0..=1.0).contains(&r2.relative_effect_ci.0) && (0.0..=1.0).contains(&r2.relative_effect_ci.1));
+        assert!(r2.relative_effect_ci.0 <= r2.relative_effect && r2.relative_effect <= r2.relative_effect_ci.1);
+
+        let r1 = brunner_munzel(c.a, c.b, false, conf_95()).unwrap();
+        assert_approx_eq(r1.p_value, c.p1, 1e-11, 1e-11, &format!("{} p1", c.name));
+
+        // Swap symmetry: swapping (a, b) negates W, sends p_hat -> 1 - p_hat, preserves df & p.
+        let r_swap = brunner_munzel(c.b, c.a, true, conf_95()).unwrap();
+        assert_approx_eq(r_swap.statistic, -r2.statistic, 1e-12, 1e-12, &format!("{} swap W", c.name));
+        assert_approx_eq(r_swap.relative_effect, 1.0 - r2.relative_effect, 1e-12, 1e-12, &format!("{} swap p_hat", c.name));
+        assert_approx_eq(r_swap.p_value, r2.p_value, 1e-12, 1e-12, &format!("{} swap p2", c.name));
+    }
+
+    // Exact 95% Student-t CI for relative effect on Brunner & Munzel (2000) Table 1 pain scores
+    // (SciPy 1.18.1 `t.ppf(0.975, df=17.6828419794815) * se` around `p_hat = 0.788961038961039`).
+    let bm_t1 = brunner_munzel(cases[0].a, cases[0].b, true, conf_95()).unwrap();
+    assert_approx_eq(bm_t1.relative_effect_ci.0, 0.595_216_864_253_737, 1e-11, 1e-11, "Table 1 95% CI lo");
+    assert_approx_eq(bm_t1.relative_effect_ci.1, 0.982_705_213_668_342, 1e-11, 1e-11, "Table 1 95% CI hi");
+
+    // Exact studentized permutation oracle on complete separation (n_a = 5, n_b = 5 -> C(10, 5) = 252):
+    // Only 2 of 252 splits achieve complete separation (all A < B or all B < A).
+    let sep_a = [1.0, 2.0, 3.0, 4.0, 5.0];
+    let sep_b = [10.0, 11.0, 12.0, 13.0, 14.0];
+    let perm_2 = brunner_munzel_with_method(
+        &sep_a,
+        &sep_b,
+        true,
+        conf_95(),
+        BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 1_000, seed: 7 },
+    )
+    .unwrap();
+    assert!(perm_2.exact_permutation_used);
+    assert!(perm_2.complete_separation_adjusted);
+    assert_eq!(perm_2.permutations_evaluated, Some(252));
+    assert_approx_eq(perm_2.p_value, 2.0 / 252.0, 1e-14, 0.0, "exact permutation complete-sep 2-tail");
+
+    let perm_1 = brunner_munzel_with_method(
+        &sep_a,
+        &sep_b,
+        false,
+        conf_95(),
+        BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 1_000, seed: 7 },
+    )
+    .unwrap();
+    assert!(perm_1.exact_permutation_used);
+    assert_approx_eq(perm_1.p_value, 1.0 / 252.0, 1e-14, 0.0, "exact permutation complete-sep 1-tail");
+}
+
+fn sum_contrast_one_way_design(timepoints: &[usize], n_levels: usize) -> DenseMatrix {
+    let n = timepoints.len();
+    let p = n_levels;
+    let mut data = vec![0.0_f64; n * p];
+    for (r, &tp) in timepoints.iter().enumerate() {
+        data[r * p] = 1.0;
+        if tp < n_levels - 1 {
+            data[r * p + 1 + tp] = 1.0;
+        } else {
+            for c in 1..p {
+                data[r * p + c] = -1.0;
+            }
+        }
+    }
+    DenseMatrix::from_row_major(n, p, data).unwrap()
+}
+
+#[test]
+fn d1_reml_ar1_and_aic_bic_oracles_balanced_and_unbalanced() {
+    use curvebook_doc::{MixedModelDfMethod, ResidualCovariance};
+    use curvebook_stats::anova::{
+        fit_ar1_rm_reml_with_df_method, fit_ar1_rm_reml_with_options, fit_random_intercept_reml_with_df_method,
+        fit_unstructured_rm_reml_with_df_method,
+    };
+
+    // Reference: R 4.5.2 nlme::gls(..., method="REML") with options(contrasts=c("contr.sum","contr.poly")).
+    // Dataset 1: Balanced 8 subjects x 4 equally spaced timepoints.
+    let y_bal: Vec<f64> = vec![
+        10.4, 12.1, 13.8, 14.5, 8.1, 9.4, 11.7, 13.9, 12.3, 13.9, 14.6, 15.1, 9.2, 11.5, 13.9, 15.8, 11.0, 12.2, 13.1, 13.4, 7.5, 8.9, 11.2, 13.6,
+        10.8, 11.7, 12.9, 14.8, 9.7, 11.0, 13.3, 14.1,
+    ];
+    let subj_bal: Vec<usize> = (0..8).flat_map(|s| [s; 4]).collect();
+    let tp_bal: Vec<usize> = (0..8).flat_map(|_| 0..4).collect();
+    let labels = vec![String::from("T1"), String::from("T2"), String::from("T3"), String::from("T4")];
+    let x_bal = sum_contrast_one_way_design(&tp_bal, 4);
+    let terms = [("Time", 1, 3)];
+
+    let cs_bal = fit_random_intercept_reml_with_df_method(&x_bal, &y_bal, &subj_bal, &terms, MixedModelDfMethod::Satterthwaite).unwrap();
+    let ar1_bal_sat =
+        fit_ar1_rm_reml_with_df_method(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, &terms, MixedModelDfMethod::Satterthwaite).unwrap();
+    let ar1_bal_kr = fit_ar1_rm_reml_with_df_method(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, &terms, MixedModelDfMethod::KenwardRoger).unwrap();
+    let un_bal =
+        fit_unstructured_rm_reml_with_df_method(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, &terms, MixedModelDfMethod::Satterthwaite).unwrap();
+
+    assert!(ar1_bal_sat.converged && !ar1_bal_sat.at_boundary && !ar1_bal_sat.two_timepoint_cs_equivalent);
+    assert_approx_eq(ar1_bal_sat.sigma2, 1.651_503_885_495, 1e-4, 1e-4, "Balanced AR1 sigma2");
+    assert_approx_eq(ar1_bal_sat.rho, 0.861_874_350_025, 1e-4, 1e-4, "Balanced AR1 rho");
+    assert_approx_eq(ar1_bal_sat.fixed_terms[0].f_statistic.unwrap(), 46.414_827_744_596, 1e-3, 1e-4, "Balanced AR1 F");
+    assert_approx_eq(cs_bal.aic, 101.567_822_455_596, 1e-3, 1e-4, "Balanced CS AIC");
+    assert_approx_eq(cs_bal.bic, 109.561_049_516_647, 1e-3, 1e-4, "Balanced CS BIC");
+    assert_approx_eq(ar1_bal_sat.aic, 88.079_965_749_661, 1e-3, 1e-4, "Balanced AR1 AIC");
+    assert_approx_eq(ar1_bal_sat.bic, 96.073_192_810_712, 1e-3, 1e-4, "Balanced AR1 BIC");
+    assert_approx_eq(un_bal.aic, 85.372_286_653_460, 1e-2, 1e-3, "Balanced UN AIC");
+    assert_approx_eq(un_bal.bic, 104.023_149_795_913, 1e-2, 1e-3, "Balanced UN BIC");
+    // AR(1) wins on BIC over both CS and UN for this AR(1) dataset.
+    assert!(ar1_bal_sat.bic < cs_bal.bic && ar1_bal_sat.bic < un_bal.bic);
+    assert!(ar1_bal_sat.satterthwaite_df[0].is_finite() && ar1_bal_sat.satterthwaite_df[0] >= 1.0);
+    assert!(ar1_bal_kr.kenward_roger_df[0].is_finite() && ar1_bal_kr.kenward_roger_df[0] >= 1.0);
+    assert!(ar1_bal_kr.fixed_terms[0].f_statistic.unwrap() > 0.0 && ar1_bal_kr.fixed_terms[0].p_value.unwrap() < 0.001);
+
+    // Dataset 2: Unbalanced (drop indices 1, 6, 19 -> interior gaps at t=1 for subj 0, t=2 for subj 1, t=3 for subj 4).
+    let drop_idx = [1_usize, 6, 19];
+    let mut y_unb = Vec::new();
+    let mut subj_unb = Vec::new();
+    let mut tp_unb = Vec::new();
+    for i in 0..y_bal.len() {
+        if !drop_idx.contains(&i) {
+            y_unb.push(y_bal[i]);
+            subj_unb.push(subj_bal[i]);
+            tp_unb.push(tp_bal[i]);
+        }
+    }
+    let x_unb = sum_contrast_one_way_design(&tp_unb, 4);
+
+    let cs_unb = fit_random_intercept_reml_with_df_method(&x_unb, &y_unb, &subj_unb, &terms, MixedModelDfMethod::Satterthwaite).unwrap();
+    let ar1_unb = fit_ar1_rm_reml_with_df_method(&x_unb, &y_unb, &subj_unb, &tp_unb, &labels, &terms, MixedModelDfMethod::Satterthwaite).unwrap();
+    let un_unb =
+        fit_unstructured_rm_reml_with_df_method(&x_unb, &y_unb, &subj_unb, &tp_unb, &labels, &terms, MixedModelDfMethod::Satterthwaite).unwrap();
+
+    assert_approx_eq(ar1_unb.sigma2, 1.612_987_044_408, 1e-4, 1e-4, "Unbalanced AR1 sigma2");
+    assert_approx_eq(ar1_unb.rho, 0.856_837_783_597, 1e-4, 1e-4, "Unbalanced AR1 rho");
+    assert_approx_eq(ar1_unb.fixed_terms[0].f_statistic.unwrap(), 46.931_422_430_879, 1e-3, 1e-4, "Unbalanced AR1 F");
+    assert_approx_eq(cs_unb.aic, 92.202_545_766_498, 1e-3, 1e-4, "Unbalanced CS AIC");
+    assert_approx_eq(cs_unb.bic, 99.515_800_715_707, 1e-3, 1e-4, "Unbalanced CS BIC");
+    assert_approx_eq(ar1_unb.aic, 82.827_989_056_369, 1e-3, 1e-4, "Unbalanced AR1 AIC");
+    assert_approx_eq(ar1_unb.bic, 90.141_244_005_578, 1e-3, 1e-4, "Unbalanced AR1 BIC");
+    assert_approx_eq(un_unb.aic, 82.821_860_797_596, 2e-2, 1e-3, "Unbalanced UN AIC");
+    assert_approx_eq(un_unb.bic, 99.886_122_345_751, 2e-2, 1e-3, "Unbalanced UN BIC");
+
+    // End-to-end ResultSheet check for CS, UN, and AR(1) emitting REML AIC and BIC scalars.
+    let cols: Vec<(&str, Vec<f64>)> = (0..4)
+        .map(|t| {
+            let vals: Vec<f64> = (0..8).map(|s| y_bal[s * 4 + t]).collect();
+            (labels[t].as_str(), vals)
+        })
+        .collect();
+    let col_slices: Vec<(&str, &[f64])> = cols.iter().map(|(l, v)| (*l, v.as_slice())).collect();
+    let sheet = col_sheet("ar1-bal", &col_slices);
+    for cov in [ResidualCovariance::CompoundSymmetry, ResidualCovariance::Unstructured, ResidualCovariance::Ar1] {
+        let rs = run_kind(
+            &sheet,
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+                mixed_effects_reml: true,
+                residual_covariance: cov,
+                ..OneWayAnovaSpec::default()
+            }),
+        )
+        .unwrap();
+        let aic = scalar(&rs, "REML AIC");
+        let bic = scalar(&rs, "REML BIC");
+        assert!(aic.is_finite() && bic.is_finite(), "{cov:?} must emit finite REML AIC & BIC");
+        if cov == ResidualCovariance::Ar1 {
+            assert_approx_eq(scalar(&rs, "REML rho (AR1)"), 0.861_874_350_025, 1e-4, 1e-4, "Sheet AR1 rho");
+            assert_approx_eq(aic, 88.079_965_749_661, 1e-3, 1e-4, "Sheet AR1 AIC");
+            assert_approx_eq(bic, 96.073_192_810_712, 1e-3, 1e-4, "Sheet AR1 BIC");
+            assert_eq!(tab_by_id(&rs, "ar1-reml").rows.len(), 5);
+        }
+    }
+
+    // Degenerate case 1: Unequal timepoint spacing refused with typed error (explicit positions & numeric labels).
+    let bad_pos = [0.0, 1.0, 3.0, 7.0];
+    assert!(matches!(
+        fit_ar1_rm_reml_with_options(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, Some(&bad_pos), &terms, MixedModelDfMethod::KenwardRoger, 80),
+        Err(StatsError::InvalidParameter { name: "ar1_timepoint_spacing", .. })
+    ));
+    let unequal_labels = vec![String::from("0"), String::from("1"), String::from("3"), String::from("7")];
+    assert!(matches!(
+        fit_ar1_rm_reml_with_df_method(&x_bal, &y_bal, &subj_bal, &tp_bal, &unequal_labels, &terms, MixedModelDfMethod::KenwardRoger),
+        Err(StatsError::InvalidParameter { name: "ar1_timepoint_spacing", .. })
+    ));
+
+    // Degenerate case 2: Non-convergence returns typed StatsError::NotConverged.
+    assert!(matches!(
+        fit_ar1_rm_reml_with_options(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, None, &terms, MixedModelDfMethod::KenwardRoger, 1),
+        Err(StatsError::NotConverged { algorithm: "ar1_reml" })
+    ));
+
+    // Degenerate case 3: Two timepoints -> AR(1) matches CompoundSymmetry and flags two_timepoint_cs_equivalent.
+    let y_2tp = vec![10.1, 12.2, 8.3, 10.5, 12.0, 14.1, 9.4, 11.7, 11.2, 13.1, 7.9, 10.2];
+    let subj_2tp = vec![0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5];
+    let tp_2tp = vec![0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1];
+    let lbl_2tp = vec![String::from("Pre"), String::from("Post")];
+    let x_2tp = sum_contrast_one_way_design(&tp_2tp, 2);
+    let terms_2tp = [("Time", 1, 1)];
+    let cs_2 = fit_random_intercept_reml_with_df_method(&x_2tp, &y_2tp, &subj_2tp, &terms_2tp, MixedModelDfMethod::KenwardRoger).unwrap();
+    let ar1_2 = fit_ar1_rm_reml_with_df_method(&x_2tp, &y_2tp, &subj_2tp, &tp_2tp, &lbl_2tp, &terms_2tp, MixedModelDfMethod::KenwardRoger).unwrap();
+    assert!(ar1_2.two_timepoint_cs_equivalent);
+    assert_approx_eq(ar1_2.rho, cs_2.icc, 1e-4, 1e-4, "2-tp AR1 rho == CS ICC");
+    assert_approx_eq(ar1_2.sigma2, cs_2.sigma2_random + cs_2.sigma2_error, 1e-4, 1e-4, "2-tp AR1 sigma2 == CS total var");
+    assert_approx_eq(ar1_2.reml_log_lik, cs_2.reml_log_lik, 1e-5, 1e-5, "2-tp AR1 logLik == CS logLik");
+    assert_approx_eq(ar1_2.aic, cs_2.aic, 1e-4, 1e-4, "2-tp AR1 AIC == CS AIC");
+    assert_approx_eq(ar1_2.bic, cs_2.bic, 1e-4, 1e-4, "2-tp AR1 BIC == CS BIC");
+    assert_approx_eq(ar1_2.fixed_terms[0].f_statistic.unwrap(), cs_2.fixed_terms[0].f_statistic.unwrap(), 1e-3, 1e-3, "2-tp AR1 F == CS F");
+    assert_approx_eq(ar1_2.satterthwaite_df[0], cs_2.satterthwaite_df[0], 1e-2, 1e-2, "2-tp AR1 Sat df == CS Sat df");
+    assert_approx_eq(ar1_2.kenward_roger_df[0], cs_2.kenward_roger_df[0], 1e-2, 1e-2, "2-tp AR1 KR df == CS KR df");
+
+    // Degenerate case 4: rho near +1 and rho near -1 stay strictly in (-1, 1), flag at_boundary, and stay finite.
+    let y_pos_extreme: Vec<f64> = (0..6)
+        .flat_map(|s| {
+            let base = (s as f64) * 50.0;
+            [base + 1.0, base + 2.0001, base + 3.0, base + 4.0001]
+        })
+        .collect();
+    let subj_6: Vec<usize> = (0..6).flat_map(|s| [s; 4]).collect();
+    let tp_6: Vec<usize> = (0..6).flat_map(|_| 0..4).collect();
+    let x_6 = sum_contrast_one_way_design(&tp_6, 4);
+    let fit_pos = fit_ar1_rm_reml_with_df_method(&x_6, &y_pos_extreme, &subj_6, &tp_6, &labels, &terms, MixedModelDfMethod::KenwardRoger).unwrap();
+    assert!(fit_pos.rho > 0.99 && fit_pos.rho < 1.0 && fit_pos.at_boundary && fit_pos.aic.is_finite() && fit_pos.bic.is_finite());
+
+    let y_neg_extreme: Vec<f64> = (0..6)
+        .flat_map(|s| {
+            let amp = (s as f64) * 20.0 + 10.0;
+            let sign = if s % 2 == 0 { 1.0 } else { -1.0 };
+            [sign * amp + 0.001, -sign * amp, sign * amp, -sign * amp - 0.001]
+        })
+        .collect();
+    let fit_neg = fit_ar1_rm_reml_with_df_method(&x_6, &y_neg_extreme, &subj_6, &tp_6, &labels, &terms, MixedModelDfMethod::KenwardRoger).unwrap();
+    assert!(fit_neg.rho < -0.99 && fit_neg.rho > -1.0 && fit_neg.at_boundary && fit_neg.aic.is_finite() && fit_neg.bic.is_finite());
+}
+
+#[test]
+fn d1_negative_binomial_nb2_regression_mass_oracles_and_degenerate_cases() {
+    // D1 black-box oracle cross-validated against R 4.5.2 `MASS::glm.nb`, `stats::glm`,
+    // `MASS::confint`, and Self & Liang (1987) 0.5*chi2_0 + 0.5*chi2_1 boundary-mixture LRT.
+    let x1 = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 0.1, 0.3, 0.5, 0.7, 0.9, 1.1, 1.3, 1.5, 1.7, 1.9];
+    let x2 = [0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0];
+    let y_od = [1.0, 7.0, 2.0, 14.0, 3.0, 5.0, 19.0, 8.0, 4.0, 38.0, 4.0, 1.0, 11.0, 2.0, 22.0, 6.0, 35.0, 9.0, 52.0, 16.0];
+    let n = y_od.len();
+    let mut flat = Vec::with_capacity(n * 3);
+    for i in 0..n {
+        flat.extend_from_slice(&[1.0, x1[i], x2[i]]);
+    }
+    let x_mat = DenseMatrix::from_row_major(n, 3, flat).unwrap();
+    let names = vec![String::from("Intercept"), String::from("x1"), String::from("x2")];
+
+    let nb = multiple_negbin_regression(&x_mat, &y_od, &names, true, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(nb.converged);
+    assert!(!nb.poisson_limit_reached);
+    assert_approx_eq(nb.theta, 4.629_573_950_997, 1e-4, 1e-4, "NB2 theta");
+    assert_approx_eq(nb.se_theta, 2.105_699_600_021, 1e-3, 1e-3, "NB2 SE(theta)");
+    assert_approx_eq(nb.log_lik_model, -58.871_395_192_068, 1e-6, 1e-6, "NB2 logLik");
+    assert_approx_eq(nb.log_lik_poisson, -72.563_041_695_884, 1e-6, 1e-6, "Poisson logLik");
+    assert_approx_eq(nb.deviance_null, 67.222_360_078_078, 1e-4, 1e-4, "NB2 null deviance");
+    assert_approx_eq(nb.deviance_residual, 18.095_623_492_537, 1e-4, 1e-4, "NB2 residual deviance");
+    assert_approx_eq(nb.pearson_chi2, 18.487_144_957_835, 1e-4, 1e-4, "NB2 Pearson chi2");
+    assert_approx_eq(nb.dispersion_pearson, 1.087_479_115_167, 1e-4, 1e-4, "NB2 Pearson dispersion");
+    assert_approx_eq(nb.aic, 125.742_790_384_135, 1e-5, 1e-5, "NB2 AIC");
+    assert_approx_eq(nb.aicc, 125.742_790_384_135 + (2.0 * 4.0 * 5.0) / 15.0, 1e-5, 1e-5, "NB2 AICc");
+    assert_approx_eq(nb.lrt_vs_poisson_chi2, 27.383_293_007_633, 1e-5, 1e-5, "NB2 vs Poisson LRT");
+    assert_approx_eq(nb.lrt_vs_poisson_p, 8.343_333_075_763e-8, 1e-10, 1e-4, "NB2 vs Poisson boundary-mixture P");
+
+    let exp_beta: [f64; 3] = [0.383_927_9, 1.258_168_9, 1.181_256_8];
+    let exp_se: [f64; 3] = [0.340_329_2, 0.236_727_6, 0.267_715_2];
+    let exp_wald_lo: [f64; 3] = [-0.283_105_0, 0.794_191_4, 0.656_544_5];
+    let exp_wald_hi: [f64; 3] = [1.050_961, 1.722_146, 1.705_969];
+    for j in 0..3 {
+        assert_approx_eq(nb.terms[j].beta, exp_beta[j], 1e-5, 1e-5, &format!("NB2 beta[{j}]"));
+        assert_approx_eq(nb.terms[j].se, exp_se[j], 1e-5, 1e-5, &format!("NB2 se[{j}]"));
+        assert_approx_eq(nb.terms[j].exp_beta, exp_beta[j].exp(), 1e-4, 1e-4, &format!("NB2 IRR[{j}]"));
+        assert_approx_eq(nb.terms[j].exp_beta_ci.0, exp_wald_lo[j].exp(), 1e-4, 1e-4, &format!("NB2 IRR Wald lo[{j}]"));
+        assert_approx_eq(nb.terms[j].exp_beta_ci.1, exp_wald_hi[j].exp(), 1e-4, 1e-4, &format!("NB2 IRR Wald hi[{j}]"));
+    }
+
+    // Sheet-level NB2 with Profile-Likelihood CIs + influence diagnostics cross-checked vs MASS::confint.
+    let mv_od = mv_num_sheet("nb-od", &[("Y", &y_od), ("x1", &x1), ("x2", &x2)]);
+    let res_nb_prof = run_kind(
+        &mv_od,
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::NegativeBinomial,
+            response_column: 0,
+            predictor_columns: vec![1, 2],
+            compute_vif: true,
+            ci_method: curvebook_doc::RegressionCiMethod::ProfileLikelihood,
+            emit_influence_diagnostics: true,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert_approx_eq(scalar(&res_nb_prof, "Dispersion (theta)"), 4.629_573_950_997, 1e-4, 1e-4, "sheet theta");
+    assert_approx_eq(scalar(&res_nb_prof, "SE(theta)"), 2.105_699_600_021, 1e-3, 1e-3, "sheet SE(theta)");
+    assert_approx_eq(scalar(&res_nb_prof, "LRT vs Poisson chi-square"), 27.383_293_007_633, 1e-5, 1e-5, "sheet LRT");
+    assert_approx_eq(scalar(&res_nb_prof, "LRT vs Poisson P value"), 8.343_333_075_763e-8, 1e-10, 1e-4, "sheet LRT P");
+    let ratios_tab = tab_by_id(&res_nb_prof, "glm-negbin-ratios");
+    let exp_prof_lo = [-0.307_169_9, 0.792_180_5, 0.659_573_7];
+    let exp_prof_hi = [1.049_336, 1.743_857, 1.711_356];
+    for j in 0..3 {
+        assert_ci_cell_approx(&ratios_tab.rows[j][2], exp_prof_lo[j], exp_prof_hi[j], 1e-3, &format!("NB2 profile beta CI[{j}]"));
+    }
+    assert!(res_nb_prof.tabs.iter().any(|t| t.id == "glm-negbin-diagnostics"));
+    assert!(res_nb_prof.tabs.iter().any(|t| t.id == "glm-negbin-residuals"));
+    assert!(res_nb_prof.tabs.iter().any(|t| t.id == "glm-negbin-correlation"));
+
+    // 2. Near-Poisson / underdispersed dataset: theta -> inf cleanly detected as Poisson limit.
+    let xp = [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 5.5];
+    let yp = [2.0, 3.0, 4.0, 6.0, 8.0, 11.0, 14.0, 19.0, 25.0, 33.0, 44.0, 58.0];
+    let mut flat_p = Vec::with_capacity(xp.len() * 2);
+    for &xv in &xp {
+        flat_p.extend_from_slice(&[1.0, xv]);
+    }
+    let x_pois = DenseMatrix::from_row_major(xp.len(), 2, flat_p).unwrap();
+    let names_p = vec![String::from("Intercept"), String::from("x1")];
+    let nb_lim = multiple_negbin_regression(&x_pois, &yp, &names_p, false, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(nb_lim.converged);
+    assert!(nb_lim.poisson_limit_reached);
+    assert!(nb_lim.theta.is_infinite());
+    assert!(nb_lim.se_theta.is_nan());
+    assert_approx_eq(nb_lim.terms[0].beta, 0.891_309_7, 1e-5, 1e-5, "Poisson-limit beta0");
+    assert_approx_eq(nb_lim.terms[1].beta, 0.578_943_7, 1e-5, 1e-5, "Poisson-limit beta1");
+    assert_approx_eq(nb_lim.lrt_vs_poisson_chi2, 0.0, 1e-12, 1e-12, "Poisson-limit LRT");
+    assert_approx_eq(nb_lim.lrt_vs_poisson_p, 1.0, 1e-12, 1e-12, "Poisson-limit LRT P");
+
+    let mv_p = mv_num_sheet("nb-lim", &[("Y", &yp), ("x1", &xp)]);
+    let res_lim = run_kind(
+        &mv_p,
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::NegativeBinomial,
+            response_column: 0,
+            predictor_columns: vec![1],
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert_approx_eq(scalar(&res_lim, "Poisson limit reached"), 1.0, 1e-12, 1e-12, "sheet Poisson limit flag");
+
+    // 3. Degenerate cases:
+    // (a) Constant positive counts -> Poisson limit cleanly, intercept = ln(5), slope = 0.
+    let y_const = [5.0; 12];
+    let nb_const = multiple_negbin_regression(&x_pois, &y_const, &names_p, false, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(nb_const.converged && nb_const.poisson_limit_reached);
+    assert_approx_eq(nb_const.terms[0].beta, 5.0_f64.ln(), 1e-6, 1e-6, "constant-y intercept");
+    assert_approx_eq(nb_const.terms[1].beta, 0.0, 1e-6, 1e-6, "constant-y slope");
+
+    // (b) All-zero outcomes -> typed InvalidParameter error.
+    let y_zero = [0.0; 12];
+    assert!(matches!(
+        multiple_negbin_regression(&x_pois, &y_zero, &names_p, false, ConfidenceLevel::DEFAULT_95),
+        Err(StatsError::InvalidParameter { name: "negbin_events", .. })
+    ));
+
+    // (c) Negative, non-integer, and NaN counts -> typed InvalidParameter error.
+    let mut y_neg = yp;
+    y_neg[0] = -1.0;
+    assert!(matches!(
+        multiple_negbin_regression(&x_pois, &y_neg, &names_p, false, ConfidenceLevel::DEFAULT_95),
+        Err(StatsError::InvalidParameter { name: "negbin_y", .. })
+    ));
+    let mut y_frac = yp;
+    y_frac[2] = 4.5;
+    assert!(matches!(
+        multiple_negbin_regression(&x_pois, &y_frac, &names_p, false, ConfidenceLevel::DEFAULT_95),
+        Err(StatsError::InvalidParameter { name: "negbin_y", .. })
+    ));
+    let mut y_nan = yp;
+    y_nan[1] = f64::NAN;
+    assert!(matches!(
+        multiple_negbin_regression(&x_pois, &y_nan, &names_p, false, ConfidenceLevel::DEFAULT_95),
+        Err(StatsError::InvalidParameter { name: "negbin_y", .. })
+    ));
+
+    // (d) Quasi-complete separation (all zeros in one binary group) -> typed NotConverged error.
+    let x_sep = DenseMatrix::from_row_major(
+        10,
+        2,
+        vec![1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+    )
+    .unwrap();
+    let y_sep = [6.0, 8.0, 5.0, 7.0, 9.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    assert!(matches!(
+        multiple_negbin_regression(&x_sep, &y_sep, &names_p, false, ConfidenceLevel::DEFAULT_95),
+        Err(StatsError::NotConverged { .. })
+    ));
+
+    // (e) QuasiPoisson dispersion mode rejected on NegativeBinomial family.
+    assert!(matches!(
+        run_kind(
+            &mv_od,
+            AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                family: GlmFamily::NegativeBinomial,
+                response_column: 0,
+                predictor_columns: vec![1, 2],
+                dispersion_mode: curvebook_doc::GlmDispersionMode::QuasiPoisson,
+                ..Default::default()
+            }),
+        ),
+        Err(StatsError::IncompatibleAnalysisSpec { .. })
     ));
 }

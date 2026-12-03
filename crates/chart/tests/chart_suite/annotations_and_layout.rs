@@ -739,6 +739,8 @@ fn fa_sec09_06_failed_results_and_strict_template_hooks() -> TestResult {
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
         }),
     )?)?;
     failed_km.status = ResultStatus::Failed { code: ErrorCode::BadInput, message: String::from("failed km") };

@@ -30,7 +30,7 @@ use serde_json::{Map, Value, json};
 use crate::UiApp;
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, ResponsiveShellLayout, Tokens, UiIntent};
-use crate::i18n::is_rtl_locale;
+use crate::i18n::{is_rtl_locale, tr};
 use crate::inspect::ZLayer;
 
 pub use graph_inspector::GraphInspectorEguiState;
@@ -194,6 +194,8 @@ pub struct PendingStudioEdit {
     pub op: PendingStudioEditOp,
     pub last_input_time: f64,
     pub is_stepper: bool,
+    pub flush_failed_once: bool,
+    pub reset_timer_on_next_frame: bool,
 }
 
 /// Live-preview draft held while dragging or typing Panel Width/Height in Page Layout Studio (`GAP-07-06`, `R17.10`).
@@ -274,6 +276,9 @@ pub struct TrailingStudioEguiState {
     pub snap_enabled: bool,
     pub panel_size_draft: Option<LayoutPanelSizeDraft>,
     pub pending_edit: Option<PendingStudioEdit>,
+    pub flushing_panel_size_draft: Option<LayoutPanelSizeDraft>,
+    pub flushing_pending_edit: Option<PendingStudioEdit>,
+    pub last_window_focused: Option<bool>,
     pub staged_this_frame: bool,
 }
 
@@ -325,6 +330,9 @@ impl Default for TrailingStudioEguiState {
             snap_enabled: true,
             panel_size_draft: None,
             pending_edit: None,
+            flushing_panel_size_draft: None,
+            flushing_pending_edit: None,
+            last_window_focused: None,
             staged_this_frame: false,
         }
     }
@@ -558,6 +566,8 @@ fn build_pending_op_command(doc: &ProjectDocument, op: &PendingStudioEditOp) -> 
                         op: op.clone(),
                         last_input_time: 0.0,
                         is_stepper: false,
+                        flush_failed_once: false,
+                        reset_timer_on_next_frame: false,
                     };
                     let next = overlay_pending_multivariate(&gs.id, base, Some(&dummy));
                     if next == *base {
@@ -633,20 +643,56 @@ impl TrailingStudioEguiState {
     }
 
     /// Take and build the engine command for any buffered studio edit (or dirty layout panel
-    /// size draft) against the live `doc`, clearing studio spinner `stepping` flags.
+    /// size draft) against the live `doc`, clearing studio spinner `stepping` flags and retaining
+    /// an in-flight backup so a failed journal write can restore it cleanly (`R17.11`).
     pub fn take_pending_buffered_command(&mut self, doc: &ProjectDocument) -> Option<(&'static str, Value)> {
         self.graph_inspector.clear_all_stepping();
         if let Some(pending) = self.pending_edit.take()
             && let Some(cmd) = build_pending_op_command(doc, &pending.op)
         {
+            self.flushing_pending_edit = Some(pending);
             return Some(cmd);
         }
+        self.take_panel_size_draft_for_flush(doc)
+    }
+
+    pub(super) fn take_panel_size_draft_for_flush(&mut self, doc: &ProjectDocument) -> Option<(&'static str, Value)> {
         if let Some(draft) = self.panel_size_draft.take()
             && let Some(cmd) = build_panel_size_draft_command(doc, &draft)
         {
+            self.flushing_panel_size_draft = Some(draft);
             return Some(cmd);
         }
         None
+    }
+
+    /// Clear in-flight buffered-edit backups once their flush commit and crash-recovery journal
+    /// write have succeeded (`R17.11`).
+    pub fn acknowledge_flushed_edits(&mut self) {
+        self.flushing_pending_edit = None;
+        self.flushing_panel_size_draft = None;
+    }
+
+    /// Restore any in-flight buffered edit whose flush commit or journal write failed so the next
+    /// pause, `Enter`, or focus change retries it instead of dropping it (`R17.11`).
+    pub fn restore_failed_flush(&mut self, now_secs: Option<f64>) {
+        if let Some(mut pending) = self.flushing_pending_edit.take() {
+            if let Some(now) = now_secs {
+                pending.last_input_time = now;
+                pending.reset_timer_on_next_frame = false;
+            } else {
+                pending.reset_timer_on_next_frame = true;
+            }
+            pending.flush_failed_once = true;
+            if self.pending_edit.is_none() {
+                self.pending_edit = Some(pending);
+            }
+        }
+        if let Some(draft) = self.flushing_panel_size_draft.take()
+            && self.panel_size_draft.is_none()
+        {
+            self.panel_size_draft = Some(draft);
+        }
     }
 
     /// Take and build all pending buffered commands (`pending_edit` and `panel_size_draft`)
@@ -696,6 +742,7 @@ impl TrailingStudioEguiState {
                     _ => {}
                 }
             } else if let Some((cmd_id, params)) = build_pending_op_command(app.document(), &existing.op) {
+                self.flushing_pending_edit = Some(existing);
                 intents.push_engine(cmd_id, params);
             }
         }
@@ -704,7 +751,15 @@ impl TrailingStudioEguiState {
             ui.ctx().request_repaint();
             return;
         }
-        self.pending_edit = Some(PendingStudioEdit { control_id, context, op, last_input_time: now, is_stepper });
+        self.pending_edit = Some(PendingStudioEdit {
+            control_id,
+            context,
+            op,
+            last_input_time: now,
+            is_stepper,
+            flush_failed_once: false,
+            reset_timer_on_next_frame: false,
+        });
         self.staged_this_frame = true;
         ui.ctx().request_repaint();
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(BUFFERED_EDIT_COMMIT_PAUSE_SECS));
@@ -835,6 +890,8 @@ pub(crate) fn render_trailing_studio_with_cache(
     let doc = app.document();
     let now = ui.input(|i| i.time);
     let window_focused = ui.ctx().input(|i| i.focused && !i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false))));
+    let focus_changed = state.last_window_focused.is_some_and(|prev| prev != window_focused);
+    state.last_window_focused = Some(window_focused);
     let current_ctx = state.current_edit_context(app, surface);
     let panel_hidden =
         !ctx_in.enabled || !ctx_in.layout.trailing_visible || ctx_in.layout.trailing_dock_w_pt <= 0.5 || ctx_in.layout.trailing_collapsed_to_rail;
@@ -857,8 +914,7 @@ pub(crate) fn render_trailing_studio_with_cache(
         if panel_hidden || !window_focused || switched_away || selected_item_changed {
             set_studio_panel_size_preview(ui.ctx(), None);
             if !ui.ctx().will_discard()
-                && let Some(draft) = state.panel_size_draft.take()
-                && let Some((cmd_id, params)) = build_panel_size_draft_command(doc, &draft)
+                && let Some((cmd_id, params)) = state.take_panel_size_draft_for_flush(doc)
             {
                 intents.push_engine(cmd_id, params);
             }
@@ -867,14 +923,24 @@ pub(crate) fn render_trailing_studio_with_cache(
         set_studio_panel_size_preview(ui.ctx(), None);
     }
 
-    // Sole timer owner & context/visibility/OS-focus flush for buffered small edits (`R17.10`, `#125`).
-    if let Some(ref pending) = state.pending_edit {
+    // Sole timer owner & context/visibility/OS-focus flush for buffered small edits (`R17.10`, `#125`, `R17.11`).
+    if let Some(ref mut pending) = state.pending_edit {
+        if pending.reset_timer_on_next_frame {
+            pending.last_input_time = now;
+            pending.reset_timer_on_next_frame = false;
+        }
         let context_changed = pending.context != current_ctx;
         let elapsed = (now - pending.last_input_time).max(0.0);
         let pause_expired = elapsed >= BUFFERED_EDIT_COMMIT_PAUSE_SECS;
-        let stepper_enter =
-            pending.is_stepper && !ui.ctx().egui_wants_keyboard_input() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        if panel_hidden || !window_focused || context_changed || pause_expired || stepper_enter {
+        let enter_pressed = (pending.is_stepper || pending.flush_failed_once)
+            && !ui.ctx().egui_wants_keyboard_input()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        let should_flush = if pending.flush_failed_once {
+            pause_expired || enter_pressed || focus_changed || context_changed
+        } else {
+            panel_hidden || !window_focused || context_changed || pause_expired || enter_pressed
+        };
+        if should_flush {
             if let Some((cmd_id, params)) = state.take_pending_buffered_command(doc) {
                 intents.push_engine(cmd_id, params);
             }
@@ -928,17 +994,19 @@ pub(crate) fn render_trailing_studio_with_cache(
             }
 
             // Shared 32 pt Panel Header (aligned flush with Navigator and Center Split pane headers).
+            let locale = ctx_in.tokens.locale;
             let header_h = ctx_in.tokens.metrics.panel_header_h;
             let (header_rect, hdr_region) = ui.allocate_exact_size(Vec2::new(ui.available_width(), header_h), Sense::hover());
             let hdr_enabled = ctx_in.enabled;
-            hdr_region.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Region, hdr_enabled, "Trailing Studio Header"));
+            let hdr_label = tr(locale, "inspector.header_region");
+            hdr_region.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Region, hdr_enabled, hdr_label));
             ui.painter().rect_filled(header_rect, egui::CornerRadius::ZERO, ctx_in.tokens.panel_bg);
             ui.painter().hline(header_rect.x_range(), header_rect.bottom(), Stroke::new(1.0, ctx_in.tokens.divider));
             FormCtx::workspace(ui, ctx_in.tokens, meta).record_response(
                 &hdr_region,
                 "inspector.panel_header",
                 "region",
-                "Trailing Studio Header",
+                hdr_label,
                 None,
                 None,
                 ctx_in.enabled,
@@ -952,7 +1020,7 @@ pub(crate) fn render_trailing_studio_with_cache(
             );
             hdr_ui.set_clip_rect(header_rect);
 
-            let base_title = surface_localized_title(ctx_in.tokens.locale, surface);
+            let base_title = surface_localized_title(locale, surface);
             let title_owned = if app.split.enabled
                 && let Some(target_title) = active_id.and_then(|id| crate::egui_shell::doc_sheet_title(doc, id))
             {
@@ -960,7 +1028,7 @@ pub(crate) fn render_trailing_studio_with_cache(
             } else {
                 base_title.to_owned()
             };
-            let right_reserve = if app.split.enabled { 84.0 } else { 32.0 };
+            let right_reserve = if app.split.enabled { 104.0 } else { 32.0 };
             let title_budget = (hdr_ui.available_width() - right_reserve).max(40.0);
             let mut job = egui::text::LayoutJob::simple_singleline(
                 title_owned.clone(),
@@ -1022,7 +1090,7 @@ pub(crate) fn render_trailing_studio_with_cache(
                 }
 
                 if app.split.enabled {
-                    let pin_label = if app.split.inspector_pinned { "Pinned" } else { "Pin" };
+                    let pin_label = if app.split.inspector_pinned { tr(locale, "inspector.pinned") } else { tr(locale, "inspector.pin") };
                     let (_, pin_clicked) = crate::egui_shell::ui_kit::ghost_action_button(
                         ui,
                         ctx_in.tokens,
@@ -1047,7 +1115,7 @@ pub(crate) fn render_trailing_studio_with_cache(
                 && active_id != Some(doc_active)
                 && let Some(active_title) = crate::egui_shell::doc_sheet_title(doc, doc_active)
             {
-                let switch_lbl = format!("Switch to {active_title}");
+                let switch_lbl = format!("{} {active_title}", tr(locale, "inspector.switch_to"));
                 egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
                     let (_, clicked) = crate::egui_shell::ui_kit::ghost_action_button(
                         ui,
@@ -1163,9 +1231,10 @@ fn render_trailing_dock_splitter(ui: &mut egui::Ui, ctx_in: TrailingStudioContex
         let hit_rect = split_rect.expand2(Vec2::new(slop, 0.0)).intersect(meta.viewport_rect);
         ui.set_clip_rect(hit_rect);
         let enabled = ctx_in.enabled;
+        let splitter_label = tr(tokens.locale, "inspector.dock_splitter");
         let sense = if enabled { Sense::click_and_drag() } else { Sense::hover() };
         let resp = ui.interact(hit_rect, ui.scope_id().with("inspector_dock_splitter"), sense);
-        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Splitter, enabled, "Inspector Dock Splitter"));
+        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Splitter, enabled, splitter_label));
         if enabled && (resp.hovered() || resp.dragged()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
@@ -1204,7 +1273,7 @@ fn render_trailing_dock_splitter(ui: &mut egui::Ui, ctx_in: TrailingStudioContex
             &resp,
             "inspector.dock_splitter",
             "splitter",
-            "Inspector Dock Splitter",
+            splitter_label,
             None,
             Some(json!({ "width_pt": ctx_in.layout.trailing_dock_w_pt })),
             enabled,

@@ -198,6 +198,8 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
             ratio_median_ci,
             mv_status_columns,
             mv_group_columns,
+            compute_rmst,
+            rmst_horizon,
         } => {
             let ci_mode = if *asymmetrical_greenwood_ci {
                 "asymmetrical log-log transformed Greenwood confidence intervals"
@@ -235,6 +237,21 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
             }
             if *ratio_median_ci {
                 runs.push(plain(" Ratio of median survival times with confidence interval was computed."));
+            }
+            if *compute_rmst {
+                let tau_desc = match rmst_horizon {
+                    Some(tau) => format!("a user-specified horizon tau = {}", format_exact_float(*tau)),
+                    None => match res.lookup_scalar("RMST horizon (tau)", None) {
+                        Some(tau) => format!(
+                            "the default horizon tau = {} (smallest cohort maximum follow-up time)",
+                            format_exact_float(tau)
+                        ),
+                        None => String::from("the default horizon (smallest cohort maximum follow-up time)"),
+                    },
+                };
+                runs.push(plain(format!(
+                    " Restricted mean survival time (RMST) up to {tau_desc} was estimated by integrating the Kaplan-Meier curve with Greenwood-type variance (Klein & Moeschberger 2003), with between-group RMST differences and log-scale RMST ratios (Royston & Parmar 2013; Uno et al. 2014)."
+                )));
             }
             if !mv_status_columns.is_empty() || !mv_group_columns.is_empty() {
                 runs.push(plain(format!(
@@ -372,6 +389,7 @@ pub(super) fn describe_roc(s: &RocSpec) -> Vec<ReportBlock> {
     let ci_method = match s.ci_method {
         RocCiMethod::DeLong => "DeLong nonparametric variance estimation",
         RocCiMethod::HanleyMcNeil => "Hanley-McNeil binomial standard-error approximation",
+        RocCiMethod::Newcombe => "Newcombe (2006) score-type confidence interval",
     };
     vec![ReportBlock::Paragraph(vec![plain(format!(
         "Diagnostic discrimination was quantified via Receiver Operating Characteristic (ROC) curve analysis, computing sensitivity, specificity, Youden's J optimal cutpoint, and area under the curve (AUC) with confidence intervals via {ci_method}."
@@ -388,6 +406,9 @@ pub(super) fn describe_glm(s: &GlmSpec, res: &ResultSheet, source_ds: Option<&Da
         }
         GlmFamily::Poisson => {
             "log-link Poisson regression via iteratively reweighted least squares (reporting incidence rate ratios with CIs, deviance, AICc, and Pearson dispersion)"
+        }
+        GlmFamily::NegativeBinomial => {
+            "log-link Negative Binomial (NB2) regression via alternating iteratively reweighted least squares and profile-likelihood dispersion estimation (reporting theta with SE, incidence rate ratios with CIs, deviance, AICc, and boundary-mixture Poisson-vs-NB likelihood ratio test)"
         }
     };
     let resp_lbl = column_title_at(source_ds, s.response_column);
@@ -417,7 +438,11 @@ pub(super) fn describe_glm(s: &GlmSpec, res: &ResultSheet, source_ds: Option<&Da
         if s.family == GlmFamily::Linear {
             runs.push(plain(" Parameter confidence intervals used Student-t intervals."));
         } else {
-            let tab_id = if s.family == GlmFamily::Logistic { "glm-logistic-ratios" } else { "glm-poisson-ratios" };
+            let tab_id = match s.family {
+                GlmFamily::Logistic => "glm-logistic-ratios",
+                GlmFamily::NegativeBinomial => "glm-negbin-ratios",
+                GlmFamily::Linear | GlmFamily::Poisson => "glm-poisson-ratios",
+            };
             let tab_ci = if res.is_computed_up_to_date() {
                 res.tabs.iter().find(|t| t.id == tab_id).and_then(|tab| {
                     let col_idx = tab.column_headers.iter().position(|h| h == "CI method")?;

@@ -254,7 +254,7 @@ pub(super) fn render_results_interpret_studio(
                 ui.add_space(3.0);
             }
             if shown == 0 {
-                widgets::dim_label(ui, tr(locale, "results.no_checklist"));
+                widgets::dim_name(ui, tr(locale, "results.no_checklist"));
             }
         }
         ResultsStudioTab::Methods => {

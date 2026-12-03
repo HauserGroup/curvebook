@@ -24,13 +24,13 @@ use curvebook_palette::Rgba8;
 use serde_json::json;
 
 use super::common::{
-    PrismZipBuilder, RawZipEntry, build_raw_zip, build_zip_entries, encode_rgba_png, prism_fdr_mc, prism_mc, prism_pairwise_result,
+    ExternalArchiveZipBuilder, RawZipEntry, build_raw_zip, build_zip_entries, encode_rgba_png, prism_fdr_mc, prism_mc, prism_pairwise_result,
     prism_post_test_params, prism_stat_mc,
 };
 
 #[test]
 fn external_archive_headerless_csv_row_titles_before_x_series_timespan_xerr_and_trailing_empty() {
-    let zip = PrismZipBuilder::new("Empirical Layout Study")
+    let zip = ExternalArchiveZipBuilder::new("Empirical Layout Study")
         .doc_meta("doc-1", "Document")
         .format_version("1-6-0")
         .sheet_attr("sh-rt-x", json!({ "title": "RowTitles Before X", "highlightColor": "#336699", "isFrozen": true }))
@@ -76,7 +76,7 @@ fn external_archive_headerless_csv_row_titles_before_x_series_timespan_xerr_and_
     // Verify RowTitles-before-X + trailing empty padding + color + frozen + decimals.
     let s1 = doc.data_sheet(&SheetId::new("sh-rt-x")).unwrap();
     assert_eq!(s1.title.as_str(), "RowTitles Before X");
-    assert_eq!(s1.frozen, true);
+    assert!(s1.frozen);
     assert_eq!(s1.color_tag, Some(Rgba8::rgb(0x33, 0x66, 0x99)));
     let TableArchetype::Xy(xy1) = &s1.archetype else { panic!("expected Xy") };
     assert_eq!(
@@ -129,7 +129,7 @@ fn external_archive_all_eight_archetypes_view_exclusion_exclusions_rich_text_and
             { "range": "5~8", "attributes": { "fontWeight": "bold" } }
         ]
     });
-    let zip = PrismZipBuilder::new("Eight Archetypes")
+    let zip = ExternalArchiveZipBuilder::new("Eight Archetypes")
         .format_version("1-6-1")
         .sheet_titles(&[
             ("s-xy", "XY"), ("s-col", "Column"), ("s-grp", "Grouped"), ("s-surv", "Survival"),
@@ -269,7 +269,7 @@ fn external_archive_data_formats_cv_to_sd_high_low_offset_swap_and_unknown_rejec
         // Unknown dataFormat -> skipped with UnsupportedTableType (never plain CSV fallback)
         ("s-unknown", "t-unknown", "y_exotic_future", "dy-unk", &["real"], None, "1,99.0\n"),
     ];
-    let mut b = PrismZipBuilder::untitled().format_version("1-6-0").dataset("dx", "X", &["real"]);
+    let mut b = ExternalArchiveZipBuilder::untitled().format_version("1-6-0").dataset("dx", "X", &["real"]);
     for &(uid, t_uid, fmt, ds, reps, rep_count, csv) in cases {
         let mut extra = json!({ "xDataSet": "dx" });
         if let Some(r) = rep_count {
@@ -313,7 +313,7 @@ fn external_archive_data_formats_cv_to_sd_high_low_offset_swap_and_unknown_rejec
 
 #[test]
 fn external_archive_whole_segment_id_matching_prevents_prefix_collision_and_skips_ambiguous() {
-    let zip = PrismZipBuilder::untitled()
+    let zip = ExternalArchiveZipBuilder::untitled()
         .column_sheet("id1", "t1", "y_single", &["ds1"], "11\n")
         .column_sheet("id10", "t10", "y_single", &["ds10"], "1010\n")
         .real_datasets(&[("ds1", "Col1"), ("ds10", "Col10")])
@@ -1358,7 +1358,7 @@ fn issue_75_normality_tests_crosswalk_links_and_comparison() {
 #[test]
 fn external_archive_analyses_3hop_preferred_result_snapshot() {
     // Unpromoted design (`MANN_WHITNEY`) stays an imported read-only 3-hop snapshot.
-    let zip = PrismZipBuilder::new("Analysis Project")
+    let zip = ExternalArchiveZipBuilder::new("Analysis Project")
         .sheet_title("d-src", "Groups")
         .sheet_attr("an-1", json!({ "title": "Mann-Whitney test of Groups", "highlightColor": "#228844" }))
         .column_sheet("d-src", "t-src", "y_single", &["ds-a", "ds-b"], "10,20\n12,22\n11,21\n")
@@ -1401,7 +1401,7 @@ fn external_archive_analyses_3hop_preferred_result_snapshot() {
 
 #[test]
 fn external_archive_promoted_analysis_imports_live_with_reference_and_3hop_fallback() {
-    let zip = PrismZipBuilder::new("Promoted Live Project")
+    let zip = ExternalArchiveZipBuilder::new("Promoted Live Project")
         .sheet_titles(&[("d-src", "Groups"), ("d-xy-rep", "Replicated XY"), ("an-blocked-out", "Outliers on Replicated XY")])
         .sheet_attr("an-live", json!({ "title": "Unpaired t test of Groups", "highlightColor": "#228844" }))
         .column_sheet("d-src", "t-src", "y_single", &["ds-a", "ds-b", "ds-c"], "10,20,30\n12,22,32\n11,21,31\n")
@@ -1462,7 +1462,7 @@ fn external_archive_promoted_analysis_imports_live_with_reference_and_3hop_fallb
 
 #[test]
 fn external_archive_graphs_layouts_preview_png_media_and_unread_opaque_chunks() {
-    let zip = PrismZipBuilder::new("Visual Previews")
+    let zip = ExternalArchiveZipBuilder::new("Visual Previews")
         .sheet_titles(&[("g1", "Dose Plot"), ("g2", "Corrupt Preview Plot")])
         .sheet_attr("l1", json!({ "title": "Figure 1", "highlightColor": "#112233" }))
         .graph("g1", json!({"uid": "g1", "title": "Dose Plot", "mediaCollection": [{ "representations": [{ "type": "bitmap", "format": "png", "uid": "m-extra" }] }]}))
@@ -1677,7 +1677,7 @@ fn external_interop_zip_normalization_and_post_normalization_collision_rejected(
 fn external_archive_rejects_pre_allocation_cell_budget_blowup_without_oom() {
     // 60,000 empty lines (~60 KiB) x 200 repeated datasets x 3 subcolumns = 36,000,000 cells,
     // which exceeds MAX_SHEET_CELLS / MAX_PROJECT_CELLS and must be rejected BEFORE dense allocation.
-    let zip = PrismZipBuilder::new("Budget Guard")
+    let zip = ExternalArchiveZipBuilder::new("Budget Guard")
         .typed_sheet("s-huge", "t-huge", "grouped", "y_replicates", json!({"replicatesCount": 3}), &vec!["ds-y"; 200], &"\n".repeat(60_000))
         .dataset("ds-y", "Col", &["real", "real", "real"])
         .build();
@@ -1721,7 +1721,7 @@ fn experimental_archive_writer_swaps_excluded_flags_for_upper_lower_limits() {
 
 #[test]
 fn external_archive_heterogeneous_per_dataset_replicate_widths_never_shift_columns() {
-    let zip = PrismZipBuilder::new("Heterogeneous Widths")
+    let zip = ExternalArchiveZipBuilder::new("Heterogeneous Widths")
         // Dataset 0 has 2 replicates, dataset 1 has 3 replicates (table replicatesCount=2 < max 3).
         .typed_sheet("s-rep", "t-rep", "grouped", "y_replicates", json!({"replicatesCount": 2}), &["ds-r2", "ds-r3"], "10,20,100,200,300\n")
         .dataset("ds-r2", "Two", &["real", "real"])
@@ -1775,8 +1775,9 @@ fn external_archive_rich_text_escapes_stars_and_dollars_preserving_plain_text() 
 #[test]
 fn external_archive_navigator_fallback_and_chained_analysis_source() {
     // 1. Layout-only archive with no `uiSettings.currentSheets` gets non-None navigator fallback.
-    let layout_only =
-        PrismZipBuilder::new("Layout Only").layout("lay-1", json!({"uid": "lay-1", "title": "Plate Fig"}), Some(encode_rgba_png(4, 4))).build();
+    let layout_only = ExternalArchiveZipBuilder::new("Layout Only")
+        .layout("lay-1", json!({"uid": "lay-1", "title": "Plate Fig"}), Some(encode_rgba_png(4, 4)))
+        .build();
     let layout_rep = import_prism_bytes(&layout_only).unwrap();
     assert_eq!(
         (layout_rep.document.layout_sheets.len(), &layout_rep.document.active_sheet_id, &layout_rep.document.family_anchor_sheet_id),
@@ -1784,7 +1785,7 @@ fn external_archive_navigator_fallback_and_chained_analysis_source() {
     );
 
     // 2. Chained analysis `an-2` referencing upstream analysis `an-1` preserves `source_sheet_id`.
-    let chained = PrismZipBuilder::new("Chained Analyses")
+    let chained = ExternalArchiveZipBuilder::new("Chained Analyses")
         .column_sheet("d-1", "t-1", "y_single", &["ds-1"], "1\n2\n3\n")
         .dataset("ds-1", "Y", &["real"])
         .analysis("an-1", json!({"uid": "an-1", "title": "Transform", "analysisClass": "TRNSFORM", "inputSheets": [{ "uid": "d-1", "title": "Raw" }]}), None, None)
@@ -1811,7 +1812,7 @@ fn external_archive_lazy_zip_index_exceeds_4096_entries_while_native_limits_and_
     assert_eq!(external_archive_zip_limits().max_total_uncompressed_bytes, ZipLimits::default().max_total_uncompressed_bytes);
     assert_eq!(external_archive_zip_limits().max_entry_uncompressed_bytes, ZipLimits::default().max_entry_uncompressed_bytes);
 
-    let mut b = PrismZipBuilder::new("Large Multi-Study Archive")
+    let mut b = ExternalArchiveZipBuilder::new("Large Multi-Study Archive")
         .format_version("1-6-0")
         .sheet_title("s-1", "Study 1")
         .column_sheet("s-1", "t-1", "y_single", &["ds-1"], "12.5\n25.0\n")
@@ -1948,7 +1949,7 @@ fn issue_81_rebuilds_editable_graphs_across_all_eight_archetypes_and_round_trips
     use curvebook_doc::GraphKind;
     use curvebook_format::{REBUILT_GRAPH_WARNING_LABEL, open_project_bytes, save_project_bytes};
 
-    let mut b = PrismZipBuilder::new("All Archetypes Rebuilt Graphs")
+    let mut b = ExternalArchiveZipBuilder::new("All Archetypes Rebuilt Graphs")
         .format_version("1-6-1")
         .sheet_attr("g-xy", json!({"title": "Dose Curve", "highlightColor": "#2255AAFF"}))
         .current_sheets(&["g-xy-multi"])
@@ -2086,7 +2087,7 @@ fn issue_81_imports_floating_notes_preserves_previews_and_warns_on_unresolvable_
     use curvebook_doc::GraphAnnotation;
     use curvebook_format::{REBUILT_GRAPH_WARNING_LABEL, open_project_bytes, save_project_bytes};
 
-    let zip = PrismZipBuilder::new("Notes Previews and Fallbacks")
+    let zip = ExternalArchiveZipBuilder::new("Notes Previews and Fallbacks")
         .sheet_titles(&[
             ("g-notes", "Annotated Plot"), ("g-mixed", "Partial Match Plot"),
             ("g-view-only", "Analysis View Only Plot"), ("g-empty", "No Inputs Plot"),
@@ -2185,7 +2186,7 @@ fn issue_81_respects_max_annotations_and_max_sheets_caps_non_fatally() {
     // 1. More than MAX_GRAPH_ANNOTATIONS floating notes on one graph are bounded cleanly at MAX_GRAPH_ANNOTATIONS.
     let note_count = MAX_GRAPH_ANNOTATIONS + 4;
     let note_uids: Vec<String> = (0..note_count).map(|i| format!("n-{i:03}")).collect();
-    let mut b = PrismZipBuilder::new("Bounded Notes")
+    let mut b = ExternalArchiveZipBuilder::new("Bounded Notes")
         .column_sheet("s-1", "t-1", "y_single", &["ds-1"], "1.0\n2.0\n")
         .dataset("ds-1", "Arm", &["real"])
         .graph("g-1", json!({ "uid": "g-1", "title": "Many Notes", "inputDataSets": ["ds-1"], "floatingNotes": note_uids }));
@@ -2199,8 +2200,11 @@ fn issue_81_respects_max_annotations_and_max_sheets_caps_non_fatally() {
 
     // 2. Exceeding MAX_SHEETS_PER_PROJECT while rebuilding graphs degrades cleanly with a warning instead of failing import.
     let graph_total = MAX_SHEETS_PER_PROJECT + 2;
-    let mut b_cap =
-        PrismZipBuilder::new("Sheet Cap Graphs").column_sheet("s-1", "t-1", "y_single", &["ds-1"], "3.0\n4.0\n").dataset("ds-1", "Arm", &["real"]);
+    let mut b_cap = ExternalArchiveZipBuilder::new("Sheet Cap Graphs").column_sheet("s-1", "t-1", "y_single", &["ds-1"], "3.0\n4.0\n").dataset(
+        "ds-1",
+        "Arm",
+        &["real"],
+    );
     for i in 0..graph_total {
         b_cap = b_cap.graph_with_inputs(&format!("g-{i:04}"), &format!("Plot {i}"), &["ds-1"], None);
     }
@@ -2668,7 +2672,7 @@ fn issue_79_transform_cached_view_table_crosswalk_verification() {
     // Build a synthetic external archive with an XY source sheet (2 replicates per dataset) and
     // a `TRNSFORM` (`1/X` & `1/Y`) whose cached 3-hop `result_sheets` view table holds the exact
     // reciprocal values for selected dataset index 1.
-    let archive_bytes = PrismZipBuilder::new("Transform Crosswalk")
+    let archive_bytes = ExternalArchiveZipBuilder::new("Transform Crosswalk")
         .register_data_uid("s-in")
         .analysis(
             "an-tr",
@@ -3111,7 +3115,7 @@ fn prism_auc_outliers_blocking_and_writer_fidelity_regression_checks() {
     assert_eq!(info_doc_json["uiSettings"]["currentSheetType"], "Info");
 
     // E-4: resolve_view_column_headers respects dataset-level series X and multi-subcolumn Y width.
-    let e4_zip = PrismZipBuilder::untitled()
+    let e4_zip = ExternalArchiveZipBuilder::untitled()
         .format_version("1-6-0")
         .analysis("an1", json!({"uid": "an1", "analysisClass": "CUSTOM", "preferredResultSheet": "rs1"}), None, None)
         .analysis_result_sheet("an1", "rs1", json!({"uid": "rs1", "name": "Result", "dataSheet": "v1"}))
@@ -3319,7 +3323,7 @@ fn archive_writer_reports_each_omitted_info_sheet_link_in_preflight() {
 
 #[test]
 fn archive_reader_skips_unscoped_and_malformed_floating_notes() {
-    let archive = PrismZipBuilder::untitled()
+    let archive = ExternalArchiveZipBuilder::untitled()
         .data_sheet_custom(
             "sheet",
             json!({

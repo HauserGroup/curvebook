@@ -91,7 +91,7 @@ pub(super) fn build_live_symbolic_formula(spec: &AnalysisSpec, doc: &ProjectDocu
             let lhs = match glm.family {
                 GlmFamily::Linear => y,
                 GlmFamily::Logistic => format!("logit(P({y}=1))"),
-                GlmFamily::Poisson => format!("log(E[{y}])"),
+                GlmFamily::Poisson | GlmFamily::NegativeBinomial => format!("log(E[{y}])"),
             };
             let preds = if glm.predictor_columns.is_empty() {
                 String::from("1")
@@ -436,8 +436,11 @@ pub(super) fn render_survival_design(
             trend_test,
             asymmetrical_greenwood_ci,
             mv_group_column,
+            compute_rmst,
+            rmst_horizon,
             ..
         } => {
+            let locale = form.tokens.locale;
             form.section_title("Survival Curve Comparison Tests");
             let grp_count = survival_group_count(doc, spec.source_sheet_id.as_ref(), *mv_group_column);
             let trend_en = r_km_trend_test(grp_count);
@@ -447,6 +450,7 @@ pub(super) fn render_survival_design(
                     CheckItem::new("edit.km.gehan", "Gehan-Breslow-Wilcoxon test", *gehan_breslow_wilcoxon, 1),
                     CheckItem::new("edit.km.trend", "Log-rank test for trend (>= 3 cohorts)", *trend_test, 2).with_enablement(trend_en),
                     CheckItem::new("edit.km.asym_ci", "Asymmetrical ln(-ln S(t)) Greenwood CI bounds", *asymmetrical_greenwood_ci, 3),
+                    CheckItem::new("edit.km.rmst", tr(locale, "stat_params.km.compute_rmst"), *compute_rmst, 4),
                 ],
                 |idx| {
                     edit_analysis_draft(spec, intents, |kind| {
@@ -455,6 +459,7 @@ pub(super) fn render_survival_design(
                             gehan_breslow_wilcoxon: gb,
                             trend_test: tt,
                             asymmetrical_greenwood_ci: ac,
+                            compute_rmst: rm,
                             ..
                         }) = kind
                         {
@@ -462,12 +467,35 @@ pub(super) fn render_survival_design(
                                 0 => *mc = !*mc,
                                 1 => *gb = !*gb,
                                 2 => *tt = !*tt,
-                                _ => *ac = !*ac,
+                                3 => *ac = !*ac,
+                                _ => *rm = !*rm,
                             }
                         }
                     });
                 },
             );
+            if *compute_rmst {
+                form.ui.add_space(4.0);
+                let mut updated_tau: Option<Option<f64>> = None;
+                form.ui.horizontal(|ui| {
+                    let mut row_form = FormCtx::modal(ui, form.tokens, form.meta);
+                    updated_tau = super::linear_regression::render_optional_numeric_input(
+                        &mut row_form,
+                        ("km_rmst_tau", spec.id.as_str()),
+                        "edit.km.rmst_horizon",
+                        tr(locale, "stat_params.km.rmst_horizon"),
+                        tr(locale, "stat_params.km.rmst_horizon_hint"),
+                        *rmst_horizon,
+                    );
+                });
+                if let Some(new_tau) = updated_tau {
+                    edit_analysis_draft(spec, intents, |kind| {
+                        if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { rmst_horizon: rh, .. }) = kind {
+                            *rh = new_tau;
+                        }
+                    });
+                }
+            }
             form.ui.add_space(6.0);
             render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
         }

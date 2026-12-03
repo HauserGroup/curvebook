@@ -554,10 +554,38 @@ fn wf42_human_poisson_count_glm_dispersion_and_vif() -> TestRes {
         vec![
             LiveEditExpectation::scalar_changed(rs_id.clone(), "Residual deviance", None, 1e-2),
             LiveEditExpectation::scalar_changed(rs_id.clone(), "AIC", None, 1e-2),
-            LiveEditExpectation::tab_cell_changed(rs_id, params_tab, 1, 0),
+            LiveEditExpectation::tab_cell_changed(rs_id.clone(), params_tab, 1, 0),
             LiveEditExpectation::graph_svg_changed(graph_id),
         ],
     )?;
+
+    // R26.1: Switch family to Negative Binomial (NB2) via the human GLM modal and verify NB2 outputs.
+    run.select_sheet(&rs_id)?;
+    run.open_cmd_t()?;
+    run.click("edit.tab.experimental_design")?;
+    run.click("edit.glm.negbin")?;
+    run.commit_modal_ok()?;
+    {
+        let rs = result_sheet(run.document(), &rs_id)?;
+        ensure(
+            matches!(
+                &rs.analysis.kind,
+                AnalysisKind::GeneralizedLinearModel(g)
+                    if g.family == GlmFamily::NegativeBinomial && g.predictor_columns == [1, 2, 3] && g.compute_vif
+            ),
+            format!("WF-42 expected NegativeBinomial GLM with predictors [1,2,3], got {:?}", rs.analysis.kind),
+        )?;
+        ensure(
+            rs.scalars.iter().any(|s| s.key == "LRT vs Poisson chi-square" && s.value.is_finite()),
+            "WF-42 NegativeBinomial GLM missing LRT vs Poisson chi-square scalar",
+        )?;
+        ensure(
+            rs.scalars.iter().any(|s| s.key == "LRT vs Poisson P value" && s.value.is_finite()),
+            "WF-42 NegativeBinomial GLM missing LRT vs Poisson P value scalar",
+        )?;
+    }
+    let _nb_params_tab = tab_index_by_id(run.document(), &rs_id, "glm-negbin-params")?;
+    let _nb_ratios_tab = tab_index_by_id(run.document(), &rs_id, "glm-negbin-ratios")?;
 
     run.finish()
 }

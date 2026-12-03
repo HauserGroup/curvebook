@@ -216,9 +216,11 @@ pub fn resolve_one_way_anova_banner(app: &UiApp) -> String {
         let omnibus = match a.method {
             OneWayMethod::OrdinaryAnova => "Ordinary one-way ANOVA",
             OneWayMethod::BrownForsytheAndWelch => "Brown\u{2013}Forsythe and Welch ANOVA",
-            OneWayMethod::RepeatedMeasures { .. } if reml_active => match a.df_method {
-                MixedModelDfMethod::KenwardRoger => "Mixed-effects REML (Kenward\u{2013}Roger)",
-                MixedModelDfMethod::Satterthwaite => "Mixed-effects REML (Satterthwaite)",
+            OneWayMethod::RepeatedMeasures { .. } if reml_active => match (a.residual_covariance, a.df_method) {
+                (ResidualCovariance::Ar1, MixedModelDfMethod::KenwardRoger) => "Mixed-effects REML (AR(1), Kenward\u{2013}Roger)",
+                (ResidualCovariance::Ar1, MixedModelDfMethod::Satterthwaite) => "Mixed-effects REML (AR(1), Satterthwaite)",
+                (_, MixedModelDfMethod::KenwardRoger) => "Mixed-effects REML (Kenward\u{2013}Roger)",
+                (_, MixedModelDfMethod::Satterthwaite) => "Mixed-effects REML (Satterthwaite)",
             },
             OneWayMethod::RepeatedMeasures { geisser_greenhouse: true } => "Repeated-measures one-way ANOVA + Geisser\u{2013}Greenhouse",
             OneWayMethod::RepeatedMeasures { geisser_greenhouse: false } => "Repeated-measures one-way ANOVA (Sphericity assumed)",
@@ -226,9 +228,11 @@ pub fn resolve_one_way_anova_banner(app: &UiApp) -> String {
             OneWayMethod::Friedman => "Friedman test",
             OneWayMethod::LognormalOrdinary => "Lognormal ordinary one-way ANOVA",
             OneWayMethod::LognormalWelchBf => "Lognormal Brown\u{2013}Forsythe and Welch ANOVA",
-            OneWayMethod::LognormalRepeatedMeasures { .. } if reml_active => match a.df_method {
-                MixedModelDfMethod::KenwardRoger => "Lognormal mixed-effects REML (Kenward\u{2013}Roger)",
-                MixedModelDfMethod::Satterthwaite => "Lognormal mixed-effects REML (Satterthwaite)",
+            OneWayMethod::LognormalRepeatedMeasures { .. } if reml_active => match (a.residual_covariance, a.df_method) {
+                (ResidualCovariance::Ar1, MixedModelDfMethod::KenwardRoger) => "Lognormal mixed-effects REML (AR(1), Kenward\u{2013}Roger)",
+                (ResidualCovariance::Ar1, MixedModelDfMethod::Satterthwaite) => "Lognormal mixed-effects REML (AR(1), Satterthwaite)",
+                (_, MixedModelDfMethod::KenwardRoger) => "Lognormal mixed-effects REML (Kenward\u{2013}Roger)",
+                (_, MixedModelDfMethod::Satterthwaite) => "Lognormal mixed-effects REML (Satterthwaite)",
             },
             OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true } => "Lognormal RM one-way ANOVA + Geisser\u{2013}Greenhouse",
             OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false } => "Lognormal RM one-way ANOVA (Sphericity assumed)",
@@ -1037,6 +1041,13 @@ fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, in
             tr(rc.locale, "reml.covariance.unstructured"),
             "unstructured",
             rc.anova.residual_covariance == ResidualCovariance::Unstructured,
+        )
+        .with_enablement(reml_en.clone()),
+        SegmentItem::new(
+            "edit.reml.cov.ar1",
+            tr(rc.locale, "reml.covariance.ar1"),
+            "ar1",
+            rc.anova.residual_covariance == ResidualCovariance::Ar1,
         )
         .with_enablement(reml_en),
     ]) {

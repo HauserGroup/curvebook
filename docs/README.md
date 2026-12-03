@@ -28,9 +28,9 @@ Read [AGENTS.md](../AGENTS.md), [known pitfalls](pitfalls.md), [engineering pitf
 | [Development](development.md) | Prerequisites, building from source, everyday commands, tests, coverage, and local configuration |
 | [Continuous integration](ci.md) | CI stages, shared test binaries, deadlines, and local verification |
 | [Architecture](architecture.md) | Crate layers and dependency boundaries |
-| [Design language](design-language.md) | Visual design: OKLab/OKLCH tokens, Gestalt surface tiers, data-first colour & perception rules, fixed scales, control chrome, and CI visual gates |
-| [Interface & usability design](interface-design.md) | Interaction & usability: platform conventions, 4-layer shortcuts, micro-copy & dialog footers, U1–U12 heuristics, Cognitive Dimensions, and Cognitive Walkthroughs |
-| [Documentation design](documentation-design.md) | User documentation: Diátaxis four-quadrant rules, audience tiers, tutorial rules T1–T11, symptom–cause–fix troubleshooting, menu-path sync, and release notes |
+| [Design language](design-language.md) | The only source of visual rules: colour, surfaces, spacing, type, controls, icons, motion, figure colour, and visual gates |
+| [Interface & usability design](interface-design.md) | Behaviour: platform conventions, keyboard, focus, dialogs, labels, messages, non-visual accessibility, and usability review (U1–U12) |
+| [Documentation design](documentation-design.md) | User manual: audiences and page types, writing rules, tutorial rules T1–T11, troubleshooting, label sync, and release notes |
 | [Extending CurveBook](extending.md) | Where and how to add commands, analyses, models, formats, cursors, locales, migrations, and assets |
 | [Command IDs](command-ids.md) and [command reference](commands.md) | Naming and replay stability; generated engine command catalog (`cargo xtask commands`) |
 | [File formats](file-formats.md) and [schemas](schemas/) | Persisted formats, versions, and migrations; generated JSON schemas (`cargo xtask schemas`) |

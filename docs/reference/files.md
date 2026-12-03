@@ -1,6 +1,6 @@
 # Files, persistence, crash recovery and interchange formats
 
-<!-- Audience: Tier 2 Technical Reference — exhaustive container schemas, recovery limits, and interchange details belong here; link to Tier 1 guides (../open-pzfx-files.html or get-started.md) for scientist walkthroughs. -->
+<!-- Audience: Tier 2 Technical Reference (reference) — exhaustive container schemas, recovery limits, and interchange details belong here; link to Tier 1 guides (../open-pzfx-files.html or get-started.md) for scientist walkthroughs. -->
 
 This technical reference specifies CurveBook's native project containers, schema versioning, write-ahead crash recovery, and the rules for importing and exporting other formats. For a plain-language guide to opening `.pzfx` and `.prism` files, see [Open `.pzfx` and `.prism` files](../open-pzfx-files.html). For setup, see [Get started and installation](get-started.md).
 

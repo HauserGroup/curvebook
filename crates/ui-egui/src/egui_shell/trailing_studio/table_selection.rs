@@ -7,13 +7,40 @@ use serde_json::json;
 
 use crate::UiApp;
 use crate::dialogs_canvas::{SUMMARY_SUBCOLUMN_MODES, sheet_subcolumn_mode, subcolumn_mode_label, subcolumn_mode_slug};
+use crate::egui_shell::data_grid::ResolvedGridSelection;
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::ui_kit::{TooltipSpec, show_tooltip};
 use crate::egui_shell::{ExcludedCellCountCache, FrameInspectMeta, PendingUiIntents, UiIntent, widgets};
-use crate::i18n::tr;
+use crate::i18n::{table_kind_label, tr};
 
 use super::helpers::{StudioButtonSpec, StudioChipSpec, studio_chip, studio_full_button};
 use super::{TrailingStudioContext, TrailingStudioEguiState};
+
+fn localized_selection_summary(locale: &str, selection: &ResolvedGridSelection) -> String {
+    match selection {
+        ResolvedGridSelection::Discontiguous(coords) => match coords.as_slice() {
+            [] => String::from(tr(locale, "inspector.table.no_cells_selected")),
+            [only] => {
+                format!("{} {}  •  {} {}", tr(locale, "inspector.drill_back.row"), only.row + 1, tr(locale, "inspector.drill_back.col"), only.col + 1)
+            }
+            many => format!("{} {}", many.len(), tr(locale, "inspector.table.selected_cells_discontiguous")),
+        },
+        ResolvedGridSelection::Ranges(ranges) => {
+            let (Some(first), Some(last)) = (ranges.first(), ranges.last()) else {
+                return String::from(tr(locale, "inspector.table.no_cells_selected"));
+            };
+            format!(
+                "{} {}..{}  •  {} {}..{}",
+                tr(locale, "welcome.field.rows"),
+                first.start.row + 1,
+                last.end.row + 1,
+                tr(locale, "inspector.table.cols"),
+                first.start.col + 1,
+                last.end.col + 1,
+            )
+        }
+    }
+}
 
 fn find_downstream_graph_for_data(doc: &ProjectDocument, ds_id: &SheetId) -> Option<SheetId> {
     doc.graph_sheets.iter().find(|g| &g.spec.primary_source_sheet_id == ds_id).map(|g| g.id.clone())
@@ -31,15 +58,16 @@ pub(super) fn render_table_selection_studio(
     intents: &mut PendingUiIntents,
 ) {
     let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
     let doc = app.document();
     let Some(ds) = ds else {
-        widgets::dim_label(ui, tr(tokens.locale, "inspector.no_active_sheet"));
+        widgets::dim_name(ui, tr(locale, "inspector.no_active_sheet"));
         if studio_full_button(
             ui,
             tokens,
             meta,
             &StudioButtonSpec {
-                label: "Open Data Table",
+                label: tr(locale, "inspector.table.open_data_table"),
                 tooltip: "Create or select a sheet from Navigator",
                 selected: false,
                 enabled: ctx_in.enabled && !doc.data_sheets.is_empty(),
@@ -55,7 +83,7 @@ pub(super) fn render_table_selection_studio(
         return;
     };
 
-    let arch_label = ds.kind().label();
+    let arch_label = table_kind_label(locale, ds.kind());
     ui.label(
         egui::RichText::new(format!("{}  •  {}×{}", arch_label, ds.archetype.row_count(), ds.archetype.column_count()))
             .size(11.5)
@@ -63,7 +91,7 @@ pub(super) fn render_table_selection_studio(
             .color(tokens.text_strong),
     );
     if ds.frozen {
-        ui.label(egui::RichText::new("Frozen (read-only)").size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
+        ui.label(egui::RichText::new(tr(locale, "convert.subcolumns.frozen_note")).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
     }
 
     let excluded_count = excluded_cache.data_sheet_excluded_count(doc, app.mutation_seq(), &ds.id);
@@ -109,10 +137,10 @@ pub(super) fn render_table_selection_studio(
     }
 
     ui.add_space(4.0);
-    widgets::subheader(ui, "Display Decimals");
+    widgets::subheader_name(ui, tr(locale, "inspector.table.display_decimals"));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-        for (opt, lbl) in [(None, "Auto"), (Some(0), "0"), (Some(1), "1"), (Some(2), "2"), (Some(3), "3"), (Some(4), "4")] {
+        for (opt, lbl) in [(None, tr(locale, "axes.auto")), (Some(0), "0"), (Some(1), "1"), (Some(2), "2"), (Some(3), "3"), (Some(4), "4")] {
             let wid = match opt {
                 None => String::from("inspector.table.decimals.auto"),
                 Some(d) => format!("inspector.table.decimals.{d}"),
@@ -129,7 +157,7 @@ pub(super) fn render_table_selection_studio(
                 &StudioChipSpec {
                     label: lbl,
                     tooltip: &tip,
-                    max_w: 46.0,
+                    max_w: if opt.is_none() { 96.0 } else { 46.0 },
                     selected: state.table_decimals == opt,
                     enabled: ctx_in.enabled,
                     border_override: None,
@@ -152,15 +180,21 @@ pub(super) fn render_table_selection_studio(
     }
 
     ui.add_space(6.0);
-    widgets::subheader(ui, "Selection & Graph Subset");
+    widgets::subheader_name(ui, tr(locale, "inspector.table.selection_subset"));
     let resolved_sel = crate::egui_shell::data_grid::resolve_grid_selection(app, ds);
     let selection_in_other_sheet = app.grid.selection_sheet_id.as_ref().is_some_and(|sid| sid != &ds.id);
     let sel_text = resolved_sel.as_ref().map_or_else(
-        || String::from(if selection_in_other_sheet { "No cells selected in this table" } else { "No cells selected" }),
-        |s| s.summary_label(),
+        || {
+            String::from(if selection_in_other_sheet {
+                tr(locale, "inspector.table.no_cells_in_table")
+            } else {
+                tr(locale, "inspector.table.no_cells_selected")
+            })
+        },
+        |s| localized_selection_summary(locale, s),
     );
     state.selected_subset_rows_summary = sel_text.clone();
-    widgets::dim_label(ui, &sel_text);
+    widgets::dim_name(ui, &sel_text);
 
     let has_selection = resolved_sel.is_some() && !ds.frozen;
     if studio_full_button(
@@ -168,7 +202,7 @@ pub(super) fn render_table_selection_studio(
         tokens,
         meta,
         &StudioButtonSpec {
-            label: "Exclude Selected Subset",
+            label: tr(locale, "inspector.table.exclude_subset"),
             tooltip: "Exclude selected rows and cells from downstream graphs and analyses",
             selected: false,
             enabled: ctx_in.enabled && has_selection,
@@ -187,7 +221,7 @@ pub(super) fn render_table_selection_studio(
         tokens,
         meta,
         &StudioButtonSpec {
-            label: "Include Selected Subset",
+            label: tr(locale, "inspector.table.include_subset"),
             tooltip: "Restore excluded selected cells to downstream graphs and analyses",
             selected: false,
             enabled: ctx_in.enabled && has_selection,
@@ -207,7 +241,7 @@ pub(super) fn render_table_selection_studio(
         tokens,
         meta,
         &StudioButtonSpec {
-            label: "Style Subset in Graph",
+            label: tr(locale, "inspector.table.style_subset"),
             tooltip: "Customize marker color, shape, and size for selected rows on downstream graph",
             selected: false,
             enabled: ctx_in.enabled && downstream_graph.is_some(),
@@ -223,12 +257,16 @@ pub(super) fn render_table_selection_studio(
 
     if !ds.linked_regions.is_empty() {
         ui.add_space(6.0);
-        widgets::subheader(ui, "Linked Data Regions");
+        widgets::subheader_name(ui, tr(locale, "inspector.table.linked_regions"));
         for (idx, reg) in ds.linked_regions.iter().enumerate() {
             let up_id = reg.spec.source.upstream_sheet_id().cloned();
             let broken = crate::egui_shell::data_grid::is_linked_region_broken(doc, reg);
             let upstream_exists = up_id.as_ref().is_some_and(|sid| doc.sheet_section(sid).is_some());
-            let label = if broken { format!("Broken: {}", reg.provenance_summary) } else { reg.provenance_summary.clone() };
+            let label = if broken {
+                format!("{}: {}", tr(locale, "inspector.table.link_broken"), reg.provenance_summary)
+            } else {
+                reg.provenance_summary.clone()
+            };
             let tooltip = if broken { "Upstream linked sheet is missing or failed" } else { "Jump to upstream linked source sheet" };
             let disabled_reason = if !upstream_exists && up_id.is_some() {
                 Some("upstream linked sheet is missing")
@@ -267,7 +305,7 @@ pub(super) fn render_table_selection_studio(
         tokens,
         meta,
         &StudioButtonSpec {
-            label: "Convert Table Format",
+            label: tr(locale, "cmd.ui.table.convertArchetype.open"),
             tooltip: "Open Table Format Converter",
             selected: false,
             enabled: ctx_in.enabled,
@@ -303,7 +341,7 @@ fn render_subcolumn_mode_section(
     }
 
     ui.add_space(6.0);
-    widgets::subheader(ui, tr(tokens.locale, "convert.subcolumns.section"));
+    widgets::subheader_name(ui, tr(tokens.locale, "convert.subcolumns.section"));
     let enabled = ctx_in.enabled && !ds.frozen;
     let disabled_reason = ds.frozen.then_some("sheet is frozen");
 
@@ -317,7 +355,7 @@ fn render_subcolumn_mode_section(
                 &StudioChipSpec {
                     label: lbl,
                     tooltip: tr(tokens.locale, "convert.subcolumns.column_single_only"),
-                    max_w: 110.0,
+                    max_w: 128.0,
                     selected: true,
                     enabled: false,
                     border_override: None,
@@ -327,7 +365,7 @@ fn render_subcolumn_mode_section(
                     disabled_reason: disabled_reason.or(Some("column tables store one value per dataset")),
                 },
             );
-            widgets::dim_label(ui, tr(tokens.locale, "convert.subcolumns.column_single_only"));
+            widgets::dim_name(ui, tr(tokens.locale, "convert.subcolumns.column_single_only"));
         } else {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
@@ -340,7 +378,7 @@ fn render_subcolumn_mode_section(
                         &StudioChipSpec {
                             label: lbl,
                             tooltip: lbl,
-                            max_w: 96.0,
+                            max_w: 124.0,
                             selected: matches!(current_mode, SubcolumnMode::Single),
                             enabled,
                             border_override: None,
@@ -363,7 +401,7 @@ fn render_subcolumn_mode_section(
                         &StudioChipSpec {
                             label: lbl,
                             tooltip: lbl,
-                            max_w: 96.0,
+                            max_w: 124.0,
                             selected: matches!(current_mode, SubcolumnMode::RawReplicates(_)),
                             enabled,
                             border_override: None,
@@ -495,7 +533,7 @@ fn render_subcolumn_mode_section(
                         &StudioChipSpec {
                             label: apply_lbl,
                             tooltip: tr(tokens.locale, "inspector.table.subcol.confirm_title"),
-                            max_w: 88.0,
+                            max_w: 116.0,
                             selected: true,
                             enabled,
                             border_override: Some(tokens.link_red),
@@ -515,7 +553,7 @@ fn render_subcolumn_mode_section(
                         &StudioChipSpec {
                             label: cancel_lbl,
                             tooltip: cancel_lbl,
-                            max_w: 88.0,
+                            max_w: 116.0,
                             selected: false,
                             enabled: ctx_in.enabled,
                             border_override: None,

@@ -1,6 +1,6 @@
 # Curve fitting and nonlinear regression reference
 
-<!-- Audience: Tier 2 Technical Reference — complete nonlinear regression algorithms, weighting formulas, constraints, diagnostics, DSL/ODE specs, and citations belong here; keep desktop-gui.md and get-started.md concise for beginners. -->
+<!-- Audience: Tier 2 Technical Reference (reference) — complete nonlinear regression algorithms, weighting formulas, constraints, diagnostics, DSL/ODE specs, and citations belong here; keep desktop-gui.md and get-started.md concise for beginners. -->
 
 This technical reference gives the exact regression objectives, weighting formulas, parameter constraints, uncertainty diagnostics, and rules for custom equations and ODEs. For an interactive walkthrough of running a curve fit and viewing its live graph, start with the [first curve-fit tutorial](desktop-gui.md).
 

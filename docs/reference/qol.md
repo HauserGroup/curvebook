@@ -1,6 +1,6 @@
 # Calculators and everyday tools
 
-<!-- Audience: Tier 2 Technical Reference — exhaustive quick-statistics formulas, quality-of-life commands, and guard rules belong here; link to Tier 1 guides (desktop-gui.md) for scientist walkthroughs. -->
+<!-- Audience: Tier 2 Technical Reference (reference) — exhaustive quick-statistics formulas, quality-of-life commands, and guard rules belong here; link to Tier 1 guides (desktop-gui.md) for scientist walkthroughs. -->
 
 This technical reference describes CurveBook's live selection statistics, its everyday workflow commands, and the guards that keep those workflows non-destructive. For where these tools live in the workspace, see [Using the desktop application](using-the-app.md).
 

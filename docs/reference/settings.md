@@ -1,6 +1,6 @@
 # Settings, shortcuts and languages
 
-<!-- Audience: Tier 2 Technical Reference — complete preferences schema keys, storage paths, shortcut scopes, and locale rules belong here; keep get-started.md and desktop-gui.md concise for scientists. -->
+<!-- Audience: Tier 2 Technical Reference (reference) — complete preferences schema keys, storage paths, shortcut scopes, and locale rules belong here; keep get-started.md and desktop-gui.md concise for scientists. -->
 
 CurveBook stores interface preferences and custom keyboard bindings locally, in plain versioned JSON files. There are no cloud accounts and no remote syncing. This reference lists the exact JSON keys, operating-system storage paths, shortcut scopes, and locale rules. For installation or everyday workspace controls, start with [Install CurveBook](get-started.md) or the [first curve-fit tutorial](desktop-gui.md).
 

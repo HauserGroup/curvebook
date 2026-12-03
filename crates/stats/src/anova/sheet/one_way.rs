@@ -31,7 +31,8 @@ use crate::anova::posthoc::{
     compare_independent_contrast_family, factorial_design_vector, mark_pair_significance, push_pairwise_outputs_with_footnote, zero_se_pair,
 };
 use crate::anova::reml::{
-    RemlContrastCore, cluster_ids_to_g_matrix, fit_multi_vc_reml_with_policy_and_core, fit_random_intercept_reml_with_policy_and_core,
+    RemlContrastCore, cluster_ids_to_g_matrix, fit_ar1_rm_reml_with_options_and_core, fit_multi_vc_reml_with_policy_and_core,
+    fit_random_intercept_reml_with_policy_and_core,
 };
 use crate::anova::reml_unstructured::fit_unstructured_rm_reml_with_method_and_core;
 use crate::anova::results::{FactorialAnovaTerm, OneWayAnovaResult, UnstructuredFallbackReason, VarianceHomogeneityResult};
@@ -465,6 +466,8 @@ pub(in crate::anova) fn emit_random_intercept_reml_with_policy(
     push_scalar(out, "REML sigma^2 (residual)", None, reml.sigma2_error);
     push_scalar(out, "REML ICC", None, reml.icc);
     push_scalar(out, "REML log-likelihood", None, reml.reml_log_lik);
+    push_scalar(out, "REML AIC", None, reml.aic);
+    push_scalar(out, "REML BIC", None, reml.bic);
     push_reml_df_scalars(out, &reml.fixed_terms, &reml.satterthwaite_df, &reml.kenward_roger_df);
 
     let mut vc_tab = TabBuilder::new("mixed-reml", "Mixed-effects REML variance components", ResultTabKind::ParametersAndConfidenceIntervals)
@@ -558,6 +561,8 @@ pub(in crate::anova) fn emit_multi_vc_rm_reml_with_policy(
     push_scalar(out, "REML sigma^2 (residual)", None, mres.sigma2_error);
     push_scalar(out, "REML ICC", None, icc_subj);
     push_scalar(out, "REML log-likelihood", None, mres.reml_log_lik);
+    push_scalar(out, "REML AIC", None, mres.aic);
+    push_scalar(out, "REML BIC", None, mres.bic);
     push_reml_df_scalars(out, &mres.fixed_terms, &mres.satterthwaite_df, &mres.kenward_roger_df);
 
     let mut vc_tab = TabBuilder::new("mixed-reml", "Mixed-effects REML variance components", ResultTabKind::ParametersAndConfidenceIntervals)
@@ -649,6 +654,8 @@ pub(in crate::anova) fn emit_unstructured_rm_reml(
     let (ures, core) = fit_unstructured_rm_reml_with_method_and_core(x_mat, y_vec, cluster_ids, tp_ids, tp_labels, term_slices, df_method)?;
     push_scalar(out, "REML mean diagonal variance", None, ures.mean_diagonal_variance);
     push_scalar(out, "REML log-likelihood", None, ures.reml_log_lik);
+    push_scalar(out, "REML AIC", None, ures.aic);
+    push_scalar(out, "REML BIC", None, ures.bic);
     push_reml_df_scalars(out, &ures.fixed_terms, &ures.satterthwaite_df, &ures.kenward_roger_df);
 
     let mut dropped_labels = Vec::new();
@@ -706,6 +713,100 @@ pub(in crate::anova) fn emit_unstructured_rm_reml(
     let df_sum: f64 = ures.fixed_terms.iter().map(|t| t.df).sum();
     let df_resid = ((y_vec.len() as f64) - 1.0 - df_sum).max(1.0);
     Ok((ures.fixed_terms, ures.mean_diagonal_variance, df_resid, core))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::anova) fn emit_ar1_rm_reml(
+    out: &mut ResultSheet,
+    x_mat: &DenseMatrix,
+    y_vec: &[f64],
+    cluster_ids: &[usize],
+    tp_ids: &[usize],
+    tp_labels: &[String],
+    term_slices: &[(&str, usize, usize)],
+    df_method: MixedModelDfMethod,
+) -> Result<(Vec<FactorialAnovaTerm>, f64, f64, RemlContrastCore), StatsError> {
+    let (ares, core) = fit_ar1_rm_reml_with_options_and_core(x_mat, y_vec, cluster_ids, tp_ids, tp_labels, None, term_slices, df_method, 80)?;
+    push_scalar(out, "REML sigma^2 (AR1)", None, ares.sigma2);
+    push_scalar(out, "REML rho (AR1)", None, ares.rho);
+    push_scalar(out, "REML log-likelihood", None, ares.reml_log_lik);
+    push_scalar(out, "REML AIC", None, ares.aic);
+    push_scalar(out, "REML BIC", None, ares.bic);
+    push_reml_df_scalars(out, &ares.fixed_terms, &ares.satterthwaite_df, &ares.kenward_roger_df);
+
+    let mut dropped_labels = Vec::new();
+    for (idx, lbl) in tp_labels.iter().enumerate() {
+        if !ares.active_timepoint_indices.contains(&idx) {
+            dropped_labels.push(lbl.clone());
+        }
+    }
+
+    let mut footnotes = Vec::new();
+    if !dropped_labels.is_empty() {
+        footnotes.push(format!("Excluded all-missing timepoint(s): {}.", dropped_labels.join(", ")));
+    }
+    if ares.two_timepoint_cs_equivalent {
+        footnotes.push(String::from(
+            "With two equally spaced timepoints, AR(1) covariance is mathematically equivalent to Compound Symmetry.",
+        ));
+    }
+    if ares.at_boundary {
+        footnotes.push(String::from(
+            "Lag-1 autocorrelation rho reached the bounded transformed search limit (|rho| near 1).",
+        ));
+    }
+
+    let mut param_tab = TabBuilder::new("ar1-reml", "Mixed-effects REML AR(1) covariance", ResultTabKind::ParametersAndConfidenceIntervals)
+        .headers(["Parameter", "Estimate"])
+        .row("Residual variance (sigma^2)", [text_cell("Residual variance (sigma^2)"), num_cell(ares.sigma2)])
+        .row("Autocorrelation (rho)", [text_cell("Autocorrelation (rho)"), num_cell(ares.rho)])
+        .row("REML log-likelihood", [text_cell("REML log-likelihood"), num_cell(ares.reml_log_lik)])
+        .row("AIC (REML)", [text_cell("AIC (REML)"), num_cell(ares.aic)])
+        .row("BIC (REML)", [text_cell("BIC (REML)"), num_cell(ares.bic)])
+        .footnotes(footnotes.clone());
+    let _ = &mut param_tab;
+    out.tabs.push(param_tab.build());
+
+    out.tabs.push(build_matrix_tab(
+        "ar1-reml-covariance",
+        "Estimated AR(1) residual covariance matrix (REML)",
+        &ares.timepoint_labels,
+        &ares.covariance_matrix,
+        footnotes.clone(),
+    ));
+    out.tabs.push(build_matrix_tab(
+        "ar1-reml-correlation",
+        "Estimated AR(1) residual correlation matrix (REML)",
+        &ares.timepoint_labels,
+        &ares.correlation_matrix,
+        footnotes,
+    ));
+
+    let status = if ares.at_boundary || !dropped_labels.is_empty() { ChecklistStatus::Warn } else { ChecklistStatus::Info };
+    let mut explanation = String::from(
+        "Fitted first-order autoregressive AR(1) repeated-measures residual covariance (corr = rho^|i-j|) by profile REML with Fai-Cornelius Satterthwaite and Kenward-Roger degrees of freedom.",
+    );
+    if ares.two_timepoint_cs_equivalent {
+        explanation.push_str(" Two equally spaced timepoints: mathematically equivalent to Compound Symmetry.");
+    }
+    if !dropped_labels.is_empty() {
+        explanation.push_str(&format!(" Excluded all-missing timepoint(s): {}.", dropped_labels.join(", ")));
+    }
+    if ares.at_boundary {
+        explanation.push_str(" Autocorrelation rho converged at the bounded search limit.");
+    }
+    out.checklist.push(checklist_item(
+        "AR(1) covariance REML",
+        status,
+        Some(format!(
+            "rho = {:.4}, sigma^2 = {:.4}, REML logL = {:.2}, AIC = {:.2}, BIC = {:.2}",
+            ares.rho, ares.sigma2, ares.reml_log_lik, ares.aic, ares.bic
+        )),
+        explanation,
+    ));
+
+    let df_resid = core.n_minus_p;
+    Ok((ares.fixed_terms, ares.sigma2, df_resid, core))
 }
 
 pub(in crate::anova) struct RemlEffectDesign {
@@ -790,6 +891,19 @@ pub(in crate::anova) fn run_rm_one_way_reml(
                 anova_spec.df_method,
             )?;
             (terms, ms_e, df_r, core, "unstructured repeated-measures residual covariance")
+        }
+        ResidualCovariance::Ar1 => {
+            let (terms, ms_e, df_r, core) = emit_ar1_rm_reml(
+                out,
+                &x_mat,
+                &scan.y_vec,
+                &scan.subj_ids,
+                &scan.cond_ids,
+                &cond_labels,
+                &term_slices,
+                anova_spec.df_method,
+            )?;
+            (terms, ms_e, df_r, core, "first-order autoregressive AR(1) repeated-measures residual covariance")
         }
         ResidualCovariance::CompoundSymmetry => {
             let (terms, ms_e, _, _, core) =
@@ -1044,7 +1158,10 @@ pub(in crate::anova) fn run_rm_one_way_anova_sheet(
         if scan.y_vec.is_empty() {
             return Err(StatsError::EmptyInput);
         }
-        if scan.incomplete_rows > 0 || anova_spec.mixed_effects_reml || anova_spec.residual_covariance == ResidualCovariance::Unstructured {
+        if scan.incomplete_rows > 0
+            || anova_spec.mixed_effects_reml
+            || anova_spec.residual_covariance != ResidualCovariance::CompoundSymmetry
+        {
             return run_rm_one_way_reml(col_tab, out, &indices, &scan, anova_spec, confidence, p_fmt);
         }
     }

@@ -1268,6 +1268,8 @@ fn fa_sec09_09_survival_censoring_nan_and_contingency_log() -> TestResult {
             ratio_median_ci: false,
             mv_status_columns: Vec::new(),
             mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
         }),
     )?)?;
     km_res.status = ResultStatus::UpToDate;

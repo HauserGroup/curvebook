@@ -1,9 +1,9 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
-mod prism_builder;
+mod external_archive_builder;
 mod pzfx_builder;
 
-pub use prism_builder::{PrismZipBuilder, prism_fdr_mc, prism_mc, prism_pairwise_result, prism_post_test_params, prism_stat_mc};
+pub use external_archive_builder::{ExternalArchiveZipBuilder, prism_fdr_mc, prism_mc, prism_pairwise_result, prism_post_test_params, prism_stat_mc};
 pub use pzfx_builder::{PzfxTableBuilder, PzfxXmlBuilder};
 
 use std::fs::{self, File};

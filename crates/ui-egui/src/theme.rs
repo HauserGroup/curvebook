@@ -16,7 +16,7 @@ pub const WCAG_AA_UI_MIN_RATIO: f64 = 3.0;
 pub const WCAG_AAA_TEXT_MIN_RATIO: f64 = 7.0;
 
 /// Canonical perceptual seeds from which all UI chrome, surface, state, and semantic tokens are
-/// generated as deterministic OKLab/OKLCH steps (`docs/design-language.md` §1–§2).
+/// generated as deterministic OKLab/OKLCH steps (`docs/design-language.md` §2–§3).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ThemeSeeds {
     /// Cool-slate neutral seed (`c <= 0.01`) keeping chrome neutral so colour belongs to the data.
