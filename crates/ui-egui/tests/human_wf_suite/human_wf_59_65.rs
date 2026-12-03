@@ -292,8 +292,14 @@ fn wf60_human_subset_regression_decoupled_points_and_red_outlier_override() -> T
     let readout = run.state().views.canvas_view.hover_readout.as_ref().ok_or("WF-60 expected canvas point hover readout")?;
     ensure(readout.value_summary.contains("Row 1"), format!("WF-60 hover readout must include Row 1, got `{}`", readout.value_summary))?;
 
-    // 2) Duplicate Y column via DataGrid context menu (`grid.ctx.duplicate_column`), title Col 1, and exclude outlier rows [6, 7] via Cmd+E.
+    // 2) Verify XY X-cell context menu disables Duplicate Column, then duplicate Y column via DataGrid context menu (`grid.ctx.duplicate_column`), title Col 1, and exclude outlier rows [6, 7] via Cmd+E.
     run.select_sheet(&sid)?;
+    let xcell0 = run.widget_center("grid.xcell.0.0")?;
+    run.click_at_button(xcell0, PointerButton::Secondary, KeyModifiers::default())?;
+    let dup_on_x =
+        run.frame_meta().find_by_widget_id("grid.ctx.duplicate_column").ok_or("WF-60 expected grid.ctx.duplicate_column in X-cell context menu")?;
+    ensure(!dup_on_x.enabled, "WF-60 duplicate_column must be disabled when right-clicking an XY X cell")?;
+    run.press_key("Escape", KeyModifiers::default())?;
     let cell00 = run.widget_center("grid.cell.0.0.0")?;
     run.click_at_button(cell00, PointerButton::Secondary, KeyModifiers::default())?;
     run.click("grid.ctx.duplicate_column")?;

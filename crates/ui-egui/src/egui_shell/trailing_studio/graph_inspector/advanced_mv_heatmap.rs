@@ -24,10 +24,7 @@ use super::super::helpers::{
     StudioChipSpec, StudioSpinnerOutcome, StudioTextInputSpec, format_localized_draft_f64, record_studio_error_label, studio_chip,
     studio_numeric_spinner, studio_text_input,
 };
-use super::super::{
-    PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState, overlay_pending_axis, overlay_pending_heatmap_labels,
-    overlay_pending_multivariate,
-};
+use super::super::{PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState};
 use super::InspectorMvOorPolicy;
 
 fn colormap_label(locale: &str, cmap: ColormapId) -> &'static str {
@@ -142,7 +139,7 @@ pub(super) fn render_heatmap_advanced(
                 meta,
                 &StudioChipSpec {
                     label: colormap_label(locale, cmap),
-                    tooltip: "Select heatmap colormap ramp",
+                    tooltip: tr(locale, "studio.tip.heatmap_colormap"),
                     max_w: 148.0,
                     selected: cur_cmap == cmap,
                     enabled: ctx_in.enabled,
@@ -194,7 +191,7 @@ pub(super) fn render_heatmap_advanced(
             checked: cur_rev,
             is_radio: false,
             enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
             font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::Workspace,
@@ -216,7 +213,7 @@ pub(super) fn render_heatmap_advanced(
             checked: state.graph_inspector.heatmap_auto_range,
             is_radio: false,
             enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
             font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::Workspace,
@@ -306,7 +303,7 @@ pub(super) fn render_heatmap_advanced(
     ui.add_space(tokens.metrics.space_sm);
     widgets::subheader_name(ui, tr(locale, "inspector.heatmap.labels_borders"));
     let raw_hm_labels = gs.spec.heatmap_labels;
-    let mut hm_labels = overlay_pending_heatmap_labels(&gs.id, raw_hm_labels, state.pending_edit.as_ref());
+    let mut hm_labels = state.overlay_heatmap_labels(&gs.id, raw_hm_labels);
     let mut hm_labels_dirty = false;
     let mut hm_x_axis_angle: Option<f64> = None;
     if choice_row(
@@ -319,7 +316,7 @@ pub(super) fn render_heatmap_advanced(
             checked: hm_labels.annotate_cells,
             is_radio: false,
             enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
             font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::Workspace,
@@ -346,7 +343,7 @@ pub(super) fn render_heatmap_advanced(
                 meta,
                 &StudioChipSpec {
                     label: tr(locale, key),
-                    tooltip: "Select heatmap row label source",
+                    tooltip: tr(locale, "studio.tip.heatmap_row_labels"),
                     max_w: 116.0,
                     selected: hm_labels.row_labels == mode,
                     enabled: ctx_in.enabled,
@@ -378,7 +375,7 @@ pub(super) fn render_heatmap_advanced(
                 meta,
                 &StudioChipSpec {
                     label: tr(locale, key),
-                    tooltip: "Select heatmap column label source",
+                    tooltip: tr(locale, "studio.tip.heatmap_col_labels"),
                     max_w: 124.0,
                     selected: hm_labels.column_labels == mode,
                     enabled: ctx_in.enabled,
@@ -411,7 +408,7 @@ pub(super) fn render_heatmap_advanced(
                 meta,
                 &StudioChipSpec {
                     label: lbl,
-                    tooltip: "Rotate heatmap column labels",
+                    tooltip: tr(locale, "studio.tip.heatmap_rotate_cols"),
                     max_w: 64.0,
                     selected,
                     enabled: ctx_in.enabled,
@@ -435,7 +432,7 @@ pub(super) fn render_heatmap_advanced(
         step_per_pt: 0.5,
         decimals: 1,
         enabled: ctx_in.enabled,
-        disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+        disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
         allow_unit_switch: false,
         ..ScrubUnitFieldConfig::new("inspector.graph.heatmap.cell_gap", tr(locale, "inspector.heatmap.tile_gap"), 0.0, 12.0)
     };
@@ -456,8 +453,8 @@ pub(super) fn render_heatmap_advanced(
             );
         }
         StudioSpinnerOutcome::Committed(v) => {
-            state.clear_pending_for_control("inspector.graph.heatmap.cell_gap");
-            hm_labels = overlay_pending_heatmap_labels(&gs.id, hm_labels, state.pending_edit.as_ref());
+            state.retain_pending_for_direct_commit("inspector.graph.heatmap.cell_gap");
+            hm_labels = state.overlay_heatmap_labels(&gs.id, hm_labels);
             hm_labels.cell_gap_pt = v.clamp_or_lo(0.0, 12.0);
             hm_labels_dirty = true;
         }
@@ -469,7 +466,7 @@ pub(super) fn render_heatmap_advanced(
 
     if hm_labels_dirty {
         if let Some(deg) = hm_x_axis_angle {
-            let mut next_x = overlay_pending_axis(&gs.id, 0, &gs.spec.x_axis, state.pending_edit.as_ref());
+            let mut next_x = state.overlay_axis(&gs.id, 0, &gs.spec.x_axis);
             next_x.tick_angle_deg = deg;
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "heatmap_labels": hm_labels, "x_axis": next_x }));
         } else {
@@ -579,7 +576,7 @@ pub(super) fn render_mv_advanced(
         widgets::dim_name(ui, tr(ctx_in.tokens.locale, "inspector.mv.no_encoding"));
         return;
     };
-    let mut enc = overlay_pending_multivariate(&gs.id, raw_enc, state.pending_edit.as_ref());
+    let mut enc = state.overlay_multivariate(&gs.id, raw_enc);
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
@@ -621,7 +618,7 @@ pub(super) fn render_mv_advanced(
             meta,
             &StudioChipSpec {
                 label: tr(locale, "fg.mv.bubble_scatter"),
-                tooltip: "Plot continuous X vs Y bubble scatter",
+                tooltip: tr(locale, "studio.tip.mv_bubble_scatter"),
                 max_w: 148.0,
                 selected: is_bubble,
                 enabled: ctx_in.enabled,
@@ -641,7 +638,7 @@ pub(super) fn render_mv_advanced(
             meta,
             &StudioChipSpec {
                 label: tr(locale, "fg.mv.categorical_summary"),
-                tooltip: "Summarize Y distribution across categorical X levels",
+                tooltip: tr(locale, "studio.tip.mv_cat_summary"),
                 max_w: 164.0,
                 selected: is_cat_summary,
                 enabled: ctx_in.enabled,
@@ -687,7 +684,7 @@ pub(super) fn render_mv_advanced(
             meta,
             &StudioChipSpec {
                 label: tr(locale, "inspector.mv.next_x_col"),
-                tooltip: "Cycle X variable column",
+                tooltip: tr(locale, "studio.tip.mv_cycle_x"),
                 max_w: 120.0,
                 selected: false,
                 enabled: ctx_in.enabled && !var_names.is_empty(),
@@ -709,7 +706,7 @@ pub(super) fn render_mv_advanced(
             meta,
             &StudioChipSpec {
                 label: tr(locale, "inspector.mv.next_y_col"),
-                tooltip: "Cycle Y variable column",
+                tooltip: tr(locale, "studio.tip.mv_cycle_y"),
                 max_w: 120.0,
                 selected: false,
                 enabled: ctx_in.enabled && !var_names.is_empty(),
@@ -740,7 +737,7 @@ pub(super) fn render_mv_advanced(
             meta,
             &StudioChipSpec {
                 label: tr(locale, "inspector.mv.uniform"),
-                tooltip: "Constant series color",
+                tooltip: tr(locale, "studio.tip.mv_color_const"),
                 max_w: 96.0,
                 selected: is_const,
                 enabled: ctx_in.enabled,
@@ -761,7 +758,7 @@ pub(super) fn render_mv_advanced(
             meta,
             &StudioChipSpec {
                 label: tr(locale, "inspector.mv.categorical"),
-                tooltip: "Color by categorical column",
+                tooltip: tr(locale, "studio.tip.mv_color_cat"),
                 max_w: 116.0,
                 selected: is_cat,
                 enabled: ctx_in.enabled,
@@ -782,7 +779,7 @@ pub(super) fn render_mv_advanced(
             meta,
             &StudioChipSpec {
                 label: tr(locale, "inspector.mv.continuous"),
-                tooltip: "Color by continuous variable ramp",
+                tooltip: tr(locale, "studio.tip.mv_color_cont"),
                 max_w: 116.0,
                 selected: is_cont,
                 enabled: ctx_in.enabled,
@@ -809,7 +806,7 @@ pub(super) fn render_mv_advanced(
             meta,
             &StudioChipSpec {
                 label: &col_btn_lbl,
-                tooltip: "Cycle color variable column",
+                tooltip: tr(locale, "studio.tip.mv_cycle_color"),
                 max_w: 140.0,
                 selected: false,
                 enabled: ctx_in.enabled && (is_cat || is_cont) && !var_names.is_empty(),
@@ -817,7 +814,7 @@ pub(super) fn render_mv_advanced(
                 widget_id: "inspector.graph.mv.color_col_next",
                 role: "button",
                 command_id: Some("graph.setSpec"),
-                disabled_reason: (!is_cat && !is_cont).then_some("Select Categorical or Continuous color mapping first"),
+                disabled_reason: (!is_cat && !is_cont).then_some(tr(locale, "studio.disabled.need_color_mapping")),
             },
         ) && !var_names.is_empty()
         {
@@ -872,7 +869,7 @@ pub(super) fn render_mv_advanced(
                     meta,
                     &StudioChipSpec {
                         label: lbl,
-                        tooltip: "Reorder selected categorical level",
+                        tooltip: tr(locale, "studio.tip.mv_reorder_cat"),
                         max_w: 80.0,
                         selected: false,
                         enabled: ctx_in.enabled,
@@ -914,7 +911,7 @@ pub(super) fn render_mv_advanced(
             checked: enc.show_confidence_ellipses,
             is_radio: false,
             enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
             font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::Workspace,
@@ -935,7 +932,7 @@ pub(super) fn render_mv_advanced(
             checked: enc.show_convex_hulls,
             is_radio: false,
             enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
             font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::Workspace,
@@ -1027,7 +1024,7 @@ pub(super) fn render_mv_advanced(
     }
 
     ui.add_space(gap);
-    let oor_disabled = (!is_cont_now).then_some("Switch Color Channel to Continuous first");
+    let oor_disabled = (!is_cont_now).then_some(tr(locale, "studio.disabled.switch_color_continuous"));
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
         if studio_chip(
@@ -1036,7 +1033,7 @@ pub(super) fn render_mv_advanced(
             meta,
             &StudioChipSpec {
                 label: tr(locale, "fg.mv.clamp_to_bounds"),
-                tooltip: "Clamp out-of-range values to Min/Max bounds",
+                tooltip: tr(locale, "studio.tip.mv_clamp_color"),
                 max_w: 148.0,
                 selected: is_cont_now && state.graph_inspector.mv_out_of_range == InspectorMvOorPolicy::ClampToBounds,
                 enabled: ctx_in.enabled && is_cont_now,
@@ -1063,7 +1060,7 @@ pub(super) fn render_mv_advanced(
             meta,
             &StudioChipSpec {
                 label: tr(locale, "fg.mv.auto_scale_no_clamp"),
-                tooltip: "Clear color domain clamp and auto-scale",
+                tooltip: tr(locale, "studio.tip.mv_clear_clamp"),
                 max_w: 160.0,
                 selected: is_cont_now && state.graph_inspector.mv_out_of_range == InspectorMvOorPolicy::Omit,
                 enabled: ctx_in.enabled && is_cont_now,
@@ -1119,7 +1116,7 @@ fn render_mv_symbol_sizing_controls(
             meta,
             &StudioChipSpec {
                 label: tr(locale, "inspector.mv.uniform"),
-                tooltip: "Fixed symbol radius",
+                tooltip: tr(locale, "studio.tip.mv_fixed_radius"),
                 max_w: 96.0,
                 selected: !is_var_size,
                 enabled: ctx_in.enabled,
@@ -1139,7 +1136,7 @@ fn render_mv_symbol_sizing_controls(
             meta,
             &StudioChipSpec {
                 label: tr(locale, "inspector.mv.continuous_var"),
-                tooltip: "Scale bubble radius by continuous variable",
+                tooltip: tr(locale, "studio.tip.mv_scale_radius"),
                 max_w: 136.0,
                 selected: is_var_size,
                 enabled: ctx_in.enabled,
@@ -1167,7 +1164,7 @@ fn render_mv_symbol_sizing_controls(
                 step_per_pt: 0.5,
                 decimals: 1,
                 enabled: ctx_in.enabled,
-                disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+                disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
                 allow_unit_switch: false,
                 ..ScrubUnitFieldConfig::new("inspector.graph.mv.constant_radius", tr(locale, "inspector.mv.radius"), 1.0, 24.0)
             };
@@ -1188,7 +1185,7 @@ fn render_mv_symbol_sizing_controls(
                     );
                 }
                 StudioSpinnerOutcome::Committed(val) => {
-                    state.clear_pending_for_control("inspector.graph.mv.constant_radius");
+                    state.retain_pending_for_direct_commit("inspector.graph.mv.constant_radius");
                     enc.size = SizeChannelMapping::Constant { radius_pt: val.clamp_or_lo(1.0, 24.0) };
                     enc_changed = true;
                 }
@@ -1205,7 +1202,7 @@ fn render_mv_symbol_sizing_controls(
                 meta,
                 &StudioChipSpec {
                     label: &format!("{}: #{} {}", tr(locale, "inspector.mv.size_col"), column + 1, var_name(var_names, column, locale)),
-                    tooltip: "Cycle continuous size variable column",
+                    tooltip: tr(locale, "studio.tip.mv_cycle_size"),
                     max_w: 160.0,
                     selected: false,
                     enabled: ctx_in.enabled && !var_names.is_empty(),
@@ -1238,7 +1235,7 @@ fn render_mv_symbol_sizing_controls(
                 step_per_pt: 0.5,
                 decimals: 1,
                 enabled: ctx_in.enabled,
-                disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+                disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
                 allow_unit_switch: false,
                 ..ScrubUnitFieldConfig::new("inspector.graph.mv.min_radius", tr(locale, "inspector.mv.min_radius"), 1.0, cur_min.max(24.0))
             };
@@ -1255,7 +1252,7 @@ fn render_mv_symbol_sizing_controls(
                     );
                 }
                 StudioSpinnerOutcome::Committed(min_val) => {
-                    state.clear_pending_for_control("inspector.graph.mv.min_radius");
+                    state.retain_pending_for_direct_commit("inspector.graph.mv.min_radius");
                     active_min = if min_val.is_finite() { min_val.clamp_or_lo(1.0, 24.0) } else { 2.5 };
                     active_max = active_max.max(active_min);
                     enc.size = SizeChannelMapping::Variable { column: active_col, min_radius_pt: active_min, max_radius_pt: active_max };
@@ -1272,7 +1269,7 @@ fn render_mv_symbol_sizing_controls(
                 step_per_pt: 0.5,
                 decimals: 1,
                 enabled: ctx_in.enabled,
-                disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+                disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
                 allow_unit_switch: false,
                 ..ScrubUnitFieldConfig::new("inspector.graph.mv.max_radius", tr(locale, "inspector.mv.max_radius"), 1.0, active_min.max(36.0))
             };
@@ -1289,7 +1286,7 @@ fn render_mv_symbol_sizing_controls(
                     );
                 }
                 StudioSpinnerOutcome::Committed(max_val) => {
-                    state.clear_pending_for_control("inspector.graph.mv.max_radius");
+                    state.retain_pending_for_direct_commit("inspector.graph.mv.max_radius");
                     let (lo, hi) = clamp_mv_max_radius_pt(active_min, max_val);
                     enc.size = SizeChannelMapping::Variable { column: active_col, min_radius_pt: lo, max_radius_pt: hi };
                     enc_changed = true;

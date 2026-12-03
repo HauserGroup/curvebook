@@ -784,3 +784,96 @@ mod merge_id_collision_remapping {
         assert_eq!(rs(&dest_sess, "res-1-2").status, ResultStatus::UpToDate);
     }
 }
+
+#[test]
+fn project_merge_keeps_unresolved_metadata_references_missing() {
+    use curvebook_chart::scales::resolve_template_hooks;
+    use curvebook_doc::ConstantValue;
+
+    let make_info_with_dose = |id: &str, dose: f64| {
+        let mut info = InfoSheet::new_preseeded(id, format!("Info {id}")).unwrap();
+        info.set_constant("Dose", ConstantValue::Number(dose), None).unwrap();
+        info
+    };
+    let make_xy_and_graph = |ds_id: &str, g_id: &str, title: &str| {
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2).unwrap();
+        xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]];
+        xy.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)]];
+        let ds = DataSheet::new(ds_id, ds_id, TableArchetype::Xy(xy)).unwrap();
+        let mut gspec = GraphSpec::default_for_data_sheet(&ds);
+        gspec.title = title.to_owned();
+        let gs = GraphSheet {
+            id: SheetId::new(g_id),
+            title: g_id.to_owned(),
+            initialized: true,
+            spec: gspec,
+            floating_notes: Vec::new(),
+            color_tag: None,
+            origin: None,
+        };
+        (ds, gs)
+    };
+
+    // Case 1a: Host graph has unresolved `{{info:source-2:Dose}}`, imported carries concrete `source-2`.
+    let mut host_a = ProjectDocument::new("Host A").unwrap();
+    let (hds_a, hgs_a) = make_xy_and_graph("host-data", "g-host", "Missing {{info:source-2:Dose}}");
+    host_a.add_data_sheet(hds_a).unwrap();
+    host_a.add_graph_sheet(hgs_a).unwrap();
+
+    let mut imp_a = ProjectDocument::new("Imp A").unwrap();
+    imp_a.add_info_sheet(make_info_with_dose("source-2", 42.0)).unwrap();
+    let (ids_a, igs_a) = make_xy_and_graph("imp-data", "g-imp", "Valid {{info:source-2:Dose}}");
+    imp_a.add_data_sheet(ids_a).unwrap();
+    imp_a.add_graph_sheet(igs_a).unwrap();
+
+    let mut sess_a = Session::from_document(host_a);
+    let imp_a_b64 = encode_base64(&save_project_bytes(&imp_a).unwrap());
+    sess_a.execute("project.merge", json!({ "bytes_base64": imp_a_b64 })).unwrap();
+    let doc_a = sess_a.document();
+    assert!(doc_a.info_sheet(&SheetId::new("source-2")).is_none(), "imported source-2 must be renumbered away from missing host ref");
+    let g_host_a = doc_a.graph_sheet(&SheetId::new("g-host")).unwrap();
+    assert_eq!(g_host_a.spec.title, "Missing {{info:source-2:Dose}}");
+    assert_eq!(resolve_template_hooks(&g_host_a.spec.title, doc_a, None), "Missing {{info:source-2:Dose}}");
+    let g_imp_a = doc_a.graph_sheet(&SheetId::new("g-imp")).unwrap();
+    assert_eq!(resolve_template_hooks(&g_imp_a.spec.title, doc_a, None), "Valid 42");
+
+    // Case 1b: Host has `source` + unresolved `{{info:source-2:Dose}}`; imported has colliding `source`.
+    let mut host_b = ProjectDocument::new("Host B").unwrap();
+    host_b.add_info_sheet(make_info_with_dose("source", 99.0)).unwrap();
+    let (hds_b, hgs_b) = make_xy_and_graph("host-data", "g-host", "Missing {{info:source-2:Dose}}");
+    host_b.add_data_sheet(hds_b).unwrap();
+    host_b.add_graph_sheet(hgs_b).unwrap();
+
+    let mut imp_b = ProjectDocument::new("Imp B").unwrap();
+    imp_b.add_info_sheet(make_info_with_dose("source", 77.0)).unwrap();
+    let (ids_b, igs_b) = make_xy_and_graph("imp-data", "g-imp", "Imp {{info:source:Dose}}");
+    imp_b.add_data_sheet(ids_b).unwrap();
+    imp_b.add_graph_sheet(igs_b).unwrap();
+
+    let mut sess_b = Session::from_document(host_b);
+    let imp_b_b64 = encode_base64(&save_project_bytes(&imp_b).unwrap());
+    sess_b.execute("project.merge", json!({ "bytes_base64": imp_b_b64 })).unwrap();
+    let doc_b = sess_b.document();
+    assert!(doc_b.info_sheet(&SheetId::new("source-2")).is_none(), "colliding source must skip unresolved source-2");
+    assert!(doc_b.info_sheet(&SheetId::new("source-3")).is_some());
+    let g_host_b = doc_b.graph_sheet(&SheetId::new("g-host")).unwrap();
+    assert_eq!(resolve_template_hooks(&g_host_b.spec.title, doc_b, None), "Missing {{info:source-2:Dose}}");
+
+    // Case 2: Imported graph has unresolved `{{info:source-2:Dose}}`, colliding `source` must skip `source-2`.
+    let mut host_c = ProjectDocument::new("Host C").unwrap();
+    host_c.add_info_sheet(make_info_with_dose("source", 11.0)).unwrap();
+
+    let mut imp_c = ProjectDocument::new("Imp C").unwrap();
+    imp_c.add_info_sheet(make_info_with_dose("source", 22.0)).unwrap();
+    let (ids_c, igs_c) = make_xy_and_graph("imp-data", "g-imp", "Missing {{info:source-2:Dose}}");
+    imp_c.add_data_sheet(ids_c).unwrap();
+    imp_c.add_graph_sheet(igs_c).unwrap();
+
+    let mut sess_c = Session::from_document(host_c);
+    let imp_c_b64 = encode_base64(&save_project_bytes(&imp_c).unwrap());
+    sess_c.execute("project.merge", json!({ "bytes_base64": imp_c_b64 })).unwrap();
+    let doc_c = sess_c.document();
+    assert!(doc_c.info_sheet(&SheetId::new("source-2")).is_none(), "colliding source must skip unresolved imported source-2");
+    let g_imp_c = doc_c.graph_sheet(&SheetId::new("g-imp")).unwrap();
+    assert_eq!(resolve_template_hooks(&g_imp_c.spec.title, doc_c, None), "Missing {{info:source-2:Dose}}");
+}

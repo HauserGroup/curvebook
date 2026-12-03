@@ -68,13 +68,13 @@ pub(super) fn render_table_selection_studio(
             meta,
             &StudioButtonSpec {
                 label: tr(locale, "inspector.table.open_data_table"),
-                tooltip: "Create or select a sheet from Navigator",
+                tooltip: tr(locale, "studio.tip.select_sheet_from_nav"),
                 selected: false,
                 enabled: ctx_in.enabled && !doc.data_sheets.is_empty(),
                 primary: false,
                 widget_id: "inspector.table.select_first",
                 command_id: Some("sheet.select"),
-                disabled_reason: doc.data_sheets.is_empty().then_some("no data sheets available"),
+                disabled_reason: doc.data_sheets.is_empty().then_some(tr(locale, "studio.disabled.no_data_sheets")),
             },
         ) && let Some(first) = doc.data_sheets.first()
         {
@@ -148,7 +148,7 @@ pub(super) fn render_table_selection_studio(
             let tip = match opt {
                 None => String::from("Show automatic decimal precision based on cell magnitude"),
                 Some(0) => String::from("Round displayed table values to whole numbers"),
-                Some(d) => format!("Display table values rounded to {d} decimal places"),
+                Some(d) => tr(locale, "studio.tip.table_decimals_n").replace("{n}", &d.to_string()),
             };
             if studio_chip(
                 ui,
@@ -203,13 +203,16 @@ pub(super) fn render_table_selection_studio(
         meta,
         &StudioButtonSpec {
             label: tr(locale, "inspector.table.exclude_subset"),
-            tooltip: "Exclude selected rows and cells from downstream graphs and analyses",
+            tooltip: tr(locale, "studio.tip.exclude_selected"),
             selected: false,
             enabled: ctx_in.enabled && has_selection,
             primary: false,
             widget_id: "inspector.table.exclude_subset",
             command_id: Some("table.excludeCells"),
-            disabled_reason: ds.frozen.then_some("sheet is frozen").or_else(|| (!has_selection).then_some("select cells first")),
+            disabled_reason: ds
+                .frozen
+                .then_some(tr(locale, "studio.disabled.sheet_frozen"))
+                .or_else(|| (!has_selection).then_some(tr(locale, "studio.disabled.select_cells_first"))),
         },
     ) && let Some(sel) = resolved_sel.as_ref()
     {
@@ -222,13 +225,16 @@ pub(super) fn render_table_selection_studio(
         meta,
         &StudioButtonSpec {
             label: tr(locale, "inspector.table.include_subset"),
-            tooltip: "Restore excluded selected cells to downstream graphs and analyses",
+            tooltip: tr(locale, "studio.tip.restore_excluded"),
             selected: false,
             enabled: ctx_in.enabled && has_selection,
             primary: false,
             widget_id: "inspector.table.include_subset",
             command_id: Some("table.excludeCells"),
-            disabled_reason: ds.frozen.then_some("sheet is frozen").or_else(|| (!has_selection).then_some("select cells first")),
+            disabled_reason: ds
+                .frozen
+                .then_some(tr(locale, "studio.disabled.sheet_frozen"))
+                .or_else(|| (!has_selection).then_some(tr(locale, "studio.disabled.select_cells_first"))),
         },
     ) && let Some(sel) = resolved_sel.as_ref()
     {
@@ -242,13 +248,13 @@ pub(super) fn render_table_selection_studio(
         meta,
         &StudioButtonSpec {
             label: tr(locale, "inspector.table.style_subset"),
-            tooltip: "Customize marker color, shape, and size for selected rows on downstream graph",
+            tooltip: tr(locale, "studio.tip.style_selected_rows"),
             selected: false,
             enabled: ctx_in.enabled && downstream_graph.is_some(),
             primary: false,
             widget_id: "inspector.table.style_subset",
             command_id: Some("ui.formatPoints.open"),
-            disabled_reason: downstream_graph.is_none().then_some("no downstream graph linked to this table"),
+            disabled_reason: downstream_graph.is_none().then_some(tr(locale, "studio.disabled.no_downstream_graph")),
         },
     ) && let Some(gid) = downstream_graph
     {
@@ -269,9 +275,9 @@ pub(super) fn render_table_selection_studio(
             };
             let tooltip = if broken { "Upstream linked sheet is missing or failed" } else { "Jump to upstream linked source sheet" };
             let disabled_reason = if !upstream_exists && up_id.is_some() {
-                Some("upstream linked sheet is missing")
+                Some(tr(locale, "studio.disabled.upstream_sheet_missing"))
             } else if up_id.is_none() {
-                Some("external or clipboard provenance")
+                Some(tr(locale, "studio.disabled.external_link_provenance"))
             } else {
                 None
             };
@@ -306,7 +312,7 @@ pub(super) fn render_table_selection_studio(
         meta,
         &StudioButtonSpec {
             label: tr(locale, "cmd.ui.table.convertArchetype.open"),
-            tooltip: "Open Table Format Converter",
+            tooltip: tr(locale, "studio.tip.convert_archetype"),
             selected: false,
             enabled: ctx_in.enabled,
             primary: false,
@@ -343,7 +349,7 @@ fn render_subcolumn_mode_section(
     ui.add_space(6.0);
     widgets::subheader_name(ui, tr(tokens.locale, "convert.subcolumns.section"));
     let enabled = ctx_in.enabled && !ds.frozen;
-    let disabled_reason = ds.frozen.then_some("sheet is frozen");
+    let disabled_reason = ds.frozen.then_some(tr(tokens.locale, "studio.disabled.sheet_frozen"));
 
     if !current_mode.is_pre_summarized() {
         if kind == TableKind::Column {
@@ -362,7 +368,7 @@ fn render_subcolumn_mode_section(
                     widget_id: "inspector.table.subcol.single",
                     role: "radio",
                     command_id: Some("table.setSubcolumnMode"),
-                    disabled_reason: disabled_reason.or(Some("column tables store one value per dataset")),
+                    disabled_reason: disabled_reason.or(Some(tr(tokens.locale, "studio.disabled.col_single_only"))),
                 },
             );
             widgets::dim_name(ui, tr(tokens.locale, "convert.subcolumns.column_single_only"));
@@ -427,7 +433,7 @@ fn render_subcolumn_mode_section(
                             .color(tokens.text_muted),
                     );
                     let can_dec = enabled && reps > 1;
-                    let dec_reason = disabled_reason.or_else(|| (reps <= 1).then_some("minimum 1 replicate"));
+                    let dec_reason = disabled_reason.or_else(|| (reps <= 1).then_some(tr(tokens.locale, "studio.disabled.min_one_replicate")));
                     if studio_chip(
                         ui,
                         tokens,

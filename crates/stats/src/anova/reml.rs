@@ -1660,7 +1660,7 @@ fn validate_ar1_spacing(timepoint_positions: Option<&[f64]>, timepoint_labels: &
         }
         return check_equal_spacing(pos);
     }
-    if timepoint_labels.len() >= 3 {
+    if timepoint_labels.len() >= 2 {
         let mut parsed = Vec::with_capacity(timepoint_labels.len());
         let mut all_numeric = true;
         for lbl in timepoint_labels {
@@ -1673,7 +1673,7 @@ fn validate_ar1_spacing(timepoint_positions: Option<&[f64]>, timepoint_labels: &
                 break;
             }
         }
-        if all_numeric && parsed.windows(2).all(|w| w[1] > w[0]) {
+        if all_numeric {
             check_equal_spacing(&parsed)?;
         }
     }
@@ -1781,7 +1781,7 @@ fn ar1_corr_block(grid_tps: &[usize], rho: f64) -> Result<DenseMatrix, StatsErro
     DenseMatrix::from_row_major(m, m, data).map_err(StatsError::from)
 }
 
-fn ar1_d1_block(grid_tps: &[usize], rho: f64) -> Result<DenseMatrix, StatsError> {
+fn ar1_d1_block(grid_tps: &[usize], rho: f64, wrt_rho_sq: bool) -> Result<DenseMatrix, StatsError> {
     let m = grid_tps.len();
     let mut d1 = checked_dense_vec(m, m)?;
     for a in 0..m {
@@ -1789,6 +1789,16 @@ fn ar1_d1_block(grid_tps: &[usize], rho: f64) -> Result<DenseMatrix, StatsError>
             let lag = grid_tps[a].abs_diff(grid_tps[b]);
             let v1 = if lag == 0 {
                 0.0
+            } else if wrt_rho_sq {
+                let k = lag / 2;
+                if k == 0 {
+                    0.0
+                } else if k == 1 {
+                    1.0
+                } else {
+                    let rho_sq = rho * rho;
+                    (k as f64) * rho_sq.powi(i32::try_from(k - 1).unwrap_or(i32::MAX))
+                }
             } else if lag == 1 {
                 1.0
             } else {
@@ -1850,6 +1860,7 @@ fn ar1_eval_profile(blocks: &[Ar1ClusterBlock], p_eff: usize, n_minus_p: f64, rh
     Ok((ll, sigma2, phi_rel, beta))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ar1_build_fisher_mats(
     blocks: &[Ar1ClusterBlock],
     p_eff: usize,
@@ -1858,6 +1869,7 @@ fn ar1_build_fisher_mats(
     sigma2: f64,
     phi: &DenseMatrix,
     rho_identifiable: bool,
+    rho_sign_unidentifiable: bool,
 ) -> Result<OwnedRemlFisherMats, StatsError> {
     if !rho_identifiable {
         let mut m0_data = checked_dense_vec(p_eff, p_eff)?;
@@ -1892,7 +1904,7 @@ fn ar1_build_fisher_mats(
     for block in blocks {
         let r_mat = ar1_corr_block(&block.grid_tps, rho)?;
         let w_c = cholesky(&r_mat)?.inverse()?;
-        let d1 = ar1_d1_block(&block.grid_tps, rho)?;
+        let d1 = ar1_d1_block(&block.grid_tps, rho, rho_sign_unidentifiable)?;
         let wr1 = w_c.matmul(&d1)?;
         let m_c = block.grid_tps.len();
         for i in 0..m_c {
@@ -2026,8 +2038,23 @@ pub(in crate::anova) fn fit_ar1_rm_reml_with_options_and_core(
 ) -> Result<(Ar1RemlResult, RemlContrastCore), StatsError> {
     let prep = ar1_prepare_clusters(x, y, cluster_ids, timepoint_ids, timepoint_labels, timepoint_positions, terms)?;
     let n_minus_p = (prep.n_obs - prep.p_eff) as f64;
-    let max_cluster_size = prep.blocks.iter().map(|b| b.grid_tps.len()).max().unwrap_or(0);
-    let rho_identifiable = max_cluster_size >= 2;
+    let mut has_any_lag = false;
+    let mut has_odd_lag = false;
+    for block in &prep.blocks {
+        let m = block.grid_tps.len();
+        if m >= 2 {
+            has_any_lag = true;
+            for a in 0..m {
+                for b in (a + 1)..m {
+                    if block.grid_tps[a].abs_diff(block.grid_tps[b]) % 2 == 1 {
+                        has_odd_lag = true;
+                    }
+                }
+            }
+        }
+    }
+    let rho_identifiable = has_any_lag;
+    let rho_sign_unidentifiable = has_any_lag && !has_odd_lag;
 
     let (eta_hat, rho_hat, (opt_ll, sigma2_scaled, phi_rel, beta_scaled), iterations, at_boundary) = if !rho_identifiable {
         let ev = ar1_eval_profile(&prep.blocks, prep.p_eff, n_minus_p, 0.0)?;
@@ -2042,12 +2069,15 @@ pub(in crate::anova) fn fit_ar1_rm_reml_with_options_and_core(
             Ok((rho, ev))
         };
 
-        let n_grid = 100_usize;
-        let step = (2.0 * AR1_ETA_MAX) / (n_grid as f64);
+        // When only even within-subject lags are observed, L_REML(rho) == L_REML(-rho);
+        // search the canonical non-negative domain [0, AR1_ETA_MAX] so `rho` is >= 0.
+        let eta_min = if rho_sign_unidentifiable { 0.0 } else { -AR1_ETA_MAX };
+        let n_grid = if rho_sign_unidentifiable { 50_usize } else { 100_usize };
+        let step = (AR1_ETA_MAX - eta_min) / (n_grid as f64);
         let mut best_eta = 0.0_f64;
         let mut best_ll = f64::NEG_INFINITY;
         for i in 0..=n_grid {
-            let eta = -AR1_ETA_MAX + (i as f64) * step;
+            let eta = eta_min + (i as f64) * step;
             if let Ok((_, (ll, _, _, _))) = eval_eta(eta)
                 && ll.is_finite()
                 && ll > best_ll
@@ -2060,7 +2090,7 @@ pub(in crate::anova) fn fit_ar1_rm_reml_with_options_and_core(
             return Err(StatsError::NotConverged { algorithm: "ar1_reml" });
         }
 
-        let mut a = (best_eta - step).max(-AR1_ETA_MAX);
+        let mut a = (best_eta - step).max(eta_min);
         let mut b = (best_eta + step).min(AR1_ETA_MAX);
         let phi_gold = 0.5 * (5.0_f64.sqrt() - 1.0);
         let mut c = b - phi_gold * (b - a);
@@ -2101,7 +2131,7 @@ pub(in crate::anova) fn fit_ar1_rm_reml_with_options_and_core(
         if !chosen_ev.0.is_finite() {
             return Err(StatsError::NotConverged { algorithm: "ar1_reml" });
         }
-        let boundary = chosen_eta.abs() >= AR1_ETA_MAX - 1e-3;
+        let boundary = if rho_sign_unidentifiable { chosen_eta >= AR1_ETA_MAX - 1e-3 } else { chosen_eta.abs() >= AR1_ETA_MAX - 1e-3 };
         (chosen_eta, chosen_rho, chosen_ev, iters_used, boundary)
     };
     let _ = eta_hat;
@@ -2115,7 +2145,8 @@ pub(in crate::anova) fn fit_ar1_rm_reml_with_options_and_core(
     let phi = scale_dense(&phi_rel, sigma2)?;
     let phi_scaled = scale_dense(&phi_rel, sigma2_scaled)?;
 
-    let fisher_scaled = ar1_build_fisher_mats(&prep.blocks, prep.p_eff, prep.n_obs, rho_hat, sigma2_scaled, &phi_scaled, rho_identifiable)?;
+    let fisher_scaled =
+        ar1_build_fisher_mats(&prep.blocks, prep.p_eff, prep.n_obs, rho_hat, sigma2_scaled, &phi_scaled, rho_identifiable, rho_sign_unidentifiable)?;
     let inv_scale2 = 1.0 / var_scale;
     let inv_scale4 = inv_scale2 * inv_scale2;
     let beta_scaled_for_wald: Vec<f64> = beta.iter().map(|&b| b / prep.y_scale).collect();
@@ -2140,11 +2171,16 @@ pub(in crate::anova) fn fit_ar1_rm_reml_with_options_and_core(
         covariance_matrix[i][i] = sigma2;
         for (j, &tj) in prep.active_tp_indices.iter().enumerate().skip(i + 1) {
             let lag = ti.abs_diff(tj);
-            let c_ij = rho_hat.powi(i32::try_from(lag).unwrap_or(i32::MAX));
+            let (c_ij, v_ij) = if rho_sign_unidentifiable && lag % 2 == 1 {
+                (f64::NAN, f64::NAN)
+            } else {
+                let c = rho_hat.powi(i32::try_from(lag).unwrap_or(i32::MAX));
+                (c, sigma2 * c)
+            };
             correlation_matrix[i][j] = c_ij;
             correlation_matrix[j][i] = c_ij;
-            covariance_matrix[i][j] = sigma2 * c_ij;
-            covariance_matrix[j][i] = sigma2 * c_ij;
+            covariance_matrix[i][j] = v_ij;
+            covariance_matrix[j][i] = v_ij;
         }
     }
 
@@ -2154,6 +2190,7 @@ pub(in crate::anova) fn fit_ar1_rm_reml_with_options_and_core(
         active_timepoint_indices: prep.active_tp_indices,
         sigma2,
         rho: rho_hat,
+        rho_sign_unidentifiable,
         covariance_matrix,
         correlation_matrix,
         reml_log_lik,

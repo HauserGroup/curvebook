@@ -954,6 +954,21 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
     Ok(json!({ "action": action, "mutated": primary_out.mutated, "closed": close, "payload": primary_out.payload }))
 }
 
+fn guard_dirty_palette_replacement(app: &mut UiApp, selected_id: &str, command_id: &str, params: &Value) -> Option<Result<Value, EngineError>> {
+    if !app.session.is_dirty() {
+        return None;
+    }
+    if matches!(command_id, "project.new" | "file.new") && params.get("force").and_then(Value::as_bool) != Some(true) {
+        app.egui_views.app_modals.unsaved_changes_context = crate::egui_shell::app_modals::UnsavedChangesPromptContext::NewProject;
+        app.egui_views.app_modals.unsaved_changes_open = true;
+        return Some(Ok(json!({ "action": "ok", "command_id": selected_id, "prompted_unsaved": true })));
+    }
+    if crate::control_io::host_routing::command_replaces_project(command_id, params) {
+        return Some(Err(EngineError::with_code(ErrorCode::Conflict, format!("command `{command_id}` requires unsaved-changes confirmation"))));
+    }
+    None
+}
+
 pub(crate) fn commit_command_palette_action(app: &mut UiApp) -> Result<Value, EngineError> {
     let hits = app.canvas_dialogs.command_palette.matches_for_session(app.session());
     let selected = hits
@@ -971,6 +986,20 @@ pub(crate) fn commit_command_palette_action(app: &mut UiApp) -> Result<Value, En
     if let Some(route) = super::command_palette::resolve_shell_command_route(app, selected.id, is_ui) {
         match route {
             super::command_palette::PaletteCommandRoute::DirectIntent(intent) => {
+                match &intent {
+                    super::UiIntent::Exec(cmd) => {
+                        let params = cmd.to_wire_json().unwrap_or(Value::Null);
+                        if let Some(guarded) = guard_dirty_palette_replacement(app, selected.id, cmd.command_id(), &params) {
+                            return guarded;
+                        }
+                    }
+                    super::UiIntent::EngineCommand { command_id, params } | super::UiIntent::UiCommand { command_id, params } => {
+                        if let Some(guarded) = guard_dirty_palette_replacement(app, selected.id, command_id, params) {
+                            return guarded;
+                        }
+                    }
+                    _ => {}
+                }
                 let mut intents = super::PendingUiIntents::new();
                 intents.push(intent);
                 let outcomes = intents.commit_if_settled(app, false)?;
@@ -982,6 +1011,9 @@ pub(crate) fn commit_command_palette_action(app: &mut UiApp) -> Result<Value, En
                 return Ok(json!({ "action": "ok", "command_id": selected.id, "mutated": mutated, "payload": payload }));
             }
             super::command_palette::PaletteCommandRoute::UiCommand { command_id, params } => {
+                if let Some(guarded) = guard_dirty_palette_replacement(app, selected.id, &command_id, &params) {
+                    return guarded;
+                }
                 if let Some(res) = dispatch_ui_command_as_ui(app, &command_id, &params)? {
                     return Ok(json!({ "action": "ok", "command_id": selected.id, "result": res }));
                 }
@@ -995,6 +1027,9 @@ pub(crate) fn commit_command_palette_action(app: &mut UiApp) -> Result<Value, En
                 return Ok(json!({ "action": "ok", "command_id": selected.id, "mutated": out.mutated, "payload": out.payload }));
             }
             super::command_palette::PaletteCommandRoute::EngineCommand { command_id, params } => {
+                if let Some(guarded) = guard_dirty_palette_replacement(app, selected.id, &command_id, &params) {
+                    return guarded;
+                }
                 let out = app.execute_command(&command_id, params)?;
                 return Ok(json!({ "action": "ok", "command_id": selected.id, "mutated": out.mutated, "payload": out.payload }));
             }
@@ -1002,17 +1037,17 @@ pub(crate) fn commit_command_palette_action(app: &mut UiApp) -> Result<Value, En
     }
     match crate::control_io::host_routing::resolve_host_command_route(app, app.session().file_path(), selected.id) {
         Ok(crate::control_io::host_routing::HostCommandRoute::UiCommand { ui_command_id, params }) => {
+            if let Some(guarded) = guard_dirty_palette_replacement(app, selected.id, &ui_command_id, &params) {
+                return guarded;
+            }
             if let Some(res) = dispatch_ui_command_as_ui(app, &ui_command_id, &params)? {
                 return Ok(json!({ "action": "ok", "command_id": selected.id, "result": res }));
             }
             Err(EngineError::with_code(ErrorCode::BadInput, format!("unsupported palette UI command `{ui_command_id}`")))
         }
         Ok(crate::control_io::host_routing::HostCommandRoute::EngineCommand { engine_command_id, params }) => {
-            if matches!(engine_command_id.as_str(), "project.new" | "file.new") && app.session.is_dirty() {
-                return Err(EngineError::with_code(
-                    ErrorCode::Conflict,
-                    format!("command `{engine_command_id}` requires unsaved-changes confirmation"),
-                ));
+            if let Some(guarded) = guard_dirty_palette_replacement(app, selected.id, &engine_command_id, &params) {
+                return guarded;
             }
             let out = app.execute_command(&engine_command_id, params)?;
             Ok(json!({ "action": "ok", "command_id": selected.id, "mutated": out.mutated, "payload": out.payload }))

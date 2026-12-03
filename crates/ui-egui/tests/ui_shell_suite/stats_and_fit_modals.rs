@@ -896,6 +896,123 @@ fn aud_10_analyze_picker_dataset_category_pstack_and_pcr_regressions() -> BoxRes
 }
 
 #[test]
+fn pvalue_stack_analyze_handoff_and_edit_params_commits_existing_result() -> TestRes {
+    use crate::common::set_textbox;
+    use curvebook_doc::{ColumnDesignHint, PValueStackMethod};
+    use curvebook_ui_egui::egui_shell::driver::accesskit_accessible_name;
+
+    let (doc, ds_id) = seed_column_doc(
+        "P-Value Adjustment",
+        "ds-pstack",
+        "P-Values",
+        ColumnDesignHint::UnpairedReplicates,
+        &[("P-Set A", &[0.001, 0.015, 0.200]), ("P-Set B", &[0.001, 0.003, 0.0035, 0.040, 0.500])],
+    )?;
+    let mut app = new_shell_app(doc);
+    app.execute_command("sheet.select", json!({ "sheet_id": ds_id.as_str() })).map_err(|e| e.to_string())?;
+    let mut h = EguiWfHarness::from_app(app, default_viewport());
+
+    // 1) Open Analyze -> select P-Value adjustment -> set Col A (Some(0)) & threshold 0.060.
+    h.click("toolbar.analyze")?;
+    set_textbox(&mut h.driver, "analyze.search", "stack")?;
+    h.click("analyze.entry.stats.pvalue_stack")?;
+    h.click("analyze.pvalue_stack.column")?;
+    ensure(h.app().canvas_dialogs.analyze.pvalue_stack_column == Some(0), "expected source column Some(0)")?;
+    h.click("analyze.pvalue_stack.threshold.inc")?;
+    ensure((h.app().canvas_dialogs.analyze.pvalue_stack_threshold - 0.06).abs() < 1e-6, "expected threshold 0.06")?;
+
+    // 2) Confirm Analyze -> hands off to Edit Parameters without creating a ResultSheet early.
+    h.click("modal.ok")?;
+    ensure(
+        matches!(h.app().canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }),
+        "expected EditAnalysisParameters after Analyze OK",
+    )?;
+    ensure(h.app().canvas_dialogs.edit_params.pending_create, "expected pending_create == true on handoff")?;
+    ensure(h.app().document().result_sheets.is_empty(), "must not create ResultSheet before Edit Parameters OK")?;
+    ensure(
+        matches!(
+            h.app().canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind),
+            Some(AnalysisKind::PValueStack(ps))
+                if ps.method == PValueStackMethod::BenjaminiHochberg
+                    && (ps.threshold - 0.06).abs() < 1e-6
+                    && ps.column == Some(0)
+        ),
+        "Edit Parameters draft must preserve handed-off P-value adjustment parameters",
+    )?;
+
+    // 3) Commit Edit Parameters -> creates 1 ResultSheet with Col A counts (m = 3, discoveries = 2).
+    h.click("modal.ok")?;
+    ensure(h.app().canvas_dialogs.active_dialog == ActiveDialog::None, "Edit Parameters OK must close modal")?;
+    ensure(h.app().document().result_sheets.len() == 1, "expected 1 ResultSheet after Edit Parameters OK")?;
+    let rs_id = h.app().document().result_sheets[0].id.clone();
+    {
+        let rs = h.app().document().result_sheet(&rs_id).ok_or("missing created ResultSheet")?;
+        ensure(rs.status == ResultStatus::UpToDate, format!("expected UpToDate, got {:?}", rs.status))?;
+        ensure((result_scalar(rs, "TotalInputCount").map_err(|e| e.to_string())? - 3.0).abs() < 1e-9, "expected initial TotalInputCount == 3")?;
+        ensure((result_scalar(rs, "TotalDiscoveries").map_err(|e| e.to_string())? - 2.0).abs() < 1e-9, "expected initial TotalDiscoveries == 2")?;
+    }
+
+    // 4) Reopen Edit Parameters on the existing ResultSheet -> change method, threshold, and column.
+    h.select_sheet(&rs_id)?;
+    h.click("toolbar.edit_params")?;
+    ensure(
+        matches!(&h.app().canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { result_sheet_id } if *result_sheet_id == rs_id),
+        "expected EditAnalysisParameters reopened on existing ResultSheet",
+    )?;
+    ensure(!h.app().canvas_dialogs.edit_params.pending_create, "expected pending_create == false on reopen")?;
+
+    // Change method to Bonferroni via dropdown.
+    h.click("edit.pvalue_stack.method")?;
+    let bonf_pt = {
+        let ak = h.driver.accesskit_tree().ok_or("missing AccessKit tree for dropdown")?;
+        let mut hit = None;
+        for (id, node) in &ak.nodes {
+            if !node.is_hidden()
+                && accesskit_accessible_name(node) == Some("Bonferroni")
+                && h.driver.frame_meta().find_by_accesskit_id(*id).is_none()
+                && let Some(b) = node.bounds()
+            {
+                #[allow(clippy::cast_possible_truncation)]
+                let r = egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32));
+                hit = Some(r.center());
+                break;
+            }
+        }
+        hit.ok_or("missing Bonferroni option in edit.pvalue_stack.method dropdown")?
+    };
+    h.driver.click_at(bonf_pt)?;
+
+    // Step threshold down from 0.060 to 0.020 (4 steps of -0.01).
+    for _ in 0..4 {
+        h.click("edit.pvalue_stack.threshold.dec")?;
+    }
+    // Cycle source column from Some(0) ("P-Set A") to Some(1) ("P-Set B").
+    h.click("edit.pvalue_stack.column")?;
+
+    // 5) Accept modal -> verify saved spec and recomputed counts on the SAME ResultSheet.
+    h.click("modal.ok")?;
+    ensure(h.app().canvas_dialogs.active_dialog == ActiveDialog::None, "modal must close after edit OK")?;
+    ensure(h.app().document().result_sheets.len() == 1, "must update existing ResultSheet without duplicating")?;
+    let rs_after = h.app().document().result_sheet(&rs_id).ok_or("missing updated ResultSheet")?;
+    ensure(rs_after.status == ResultStatus::UpToDate, format!("expected UpToDate after edit, got {:?}", rs_after.status))?;
+    ensure(
+        matches!(
+            &rs_after.analysis.kind,
+            AnalysisKind::PValueStack(ps)
+                if ps.method == PValueStackMethod::Bonferroni
+                    && (ps.threshold - 0.02).abs() < 1e-6
+                    && ps.column == Some(1)
+        ),
+        format!("unexpected updated PValueStackSpec: {:?}", rs_after.analysis.kind),
+    )?;
+    let input_after = result_scalar(rs_after, "TotalInputCount").map_err(|e| e.to_string())?;
+    let disc_after = result_scalar(rs_after, "TotalDiscoveries").map_err(|e| e.to_string())?;
+    ensure((input_after - 5.0).abs() < 1e-9, format!("expected recomputed TotalInputCount == 5, got {input_after}"))?;
+    ensure((disc_after - 3.0).abs() < 1e-9, format!("expected recomputed TotalDiscoveries == 3, got {disc_after}"))?;
+    Ok(())
+}
+
+#[test]
 fn aud_10_stat_params_locale_cancel_cox_multirow_and_mi_regressions() -> BoxRes {
     use crate::common::{set_textbox, sync_app_to_driver};
     use crate::helpers::{make_commit_driver, seed_column_app, seed_mv_app, seed_xy_app};
@@ -1580,6 +1697,77 @@ mod analyze_picker_and_fit_defer_tests {
         assert!(matches!(&rs.analysis.kind, AnalysisKind::TwoGroupComparison(t) if t.method == TwoGroupMethod::LognormalWelchT));
 
         verify_one_sample_ratio_validation_and_commit(&mut drv, &tg_res_id);
+    }
+
+    #[test]
+    fn brunner_munzel_explicit_alternative_selector_ui_and_commit() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::common::{ShellTestState, make_shell_driver_with_state, result_scalar, seed_column_doc};
+        use curvebook_doc::analysis::AlternativeHypothesis;
+        use curvebook_doc::{AnalysisKind, ColumnDesignHint, ResultStatus, SheetId, TwoGroupMethod, TwoGroupSpec};
+        use curvebook_engine::Session;
+        use curvebook_ui_egui::UiApp;
+        use curvebook_ui_egui::egui_shell::Tokens;
+        use curvebook_ui_egui::interaction::ViewportMetrics;
+        use serde_json::json;
+
+        let (doc, col_id) = seed_column_doc(
+            "Brunner-Munzel Alt UI",
+            "col-bm-alt",
+            "Assay",
+            ColumnDesignHint::UnpairedReplicates,
+            &[("A", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("B", &[10.0, 11.0, 12.0, 13.0, 14.0])],
+        )?;
+        let mut session = Session::from_document(doc);
+        let tg_val =
+            serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::BrunnerMunzel, ..Default::default() }))?;
+        let _ = session.execute("analysis.run", json!({ "sheet_id": "res-bm-alt", "source_sheet_id": col_id.as_str(), "kind": tg_val }))?;
+        let res_id = SheetId::try_new("res-bm-alt")?;
+
+        let mut app = UiApp::from_session(session);
+        app.sync_views();
+        let snap = app.document().clone();
+        assert!(app.canvas_dialogs.open_edit_parameters(&snap, &res_id));
+        let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+        let mut drv = make_shell_driver_with_state(
+            ShellTestState::new(app).with_commit_all().with_merge_passes(),
+            ViewportMetrics::new(1280.0, 820.0, 1.0),
+            tokens,
+        );
+
+        // Ambiguous generic "Two-tailed P value" checkbox is hidden for Brunner-Munzel; explicit 3-way selector is shown.
+        assert!(drv.frame_meta().find_by_widget_id("edit.tg.two_tailed").is_none());
+        assert!(drv.frame_meta().find_by_widget_id("edit.tg.bm_alt.two_sided").is_some());
+        assert!(drv.frame_meta().find_by_widget_id("edit.tg.bm_alt.greater").is_some());
+        assert!(drv.frame_meta().find_by_widget_id("edit.tg.bm_alt.less").is_some());
+
+        drv.click_widget_id("edit.tg.bm_alt.greater")?;
+        drv.click_widget_id("modal.apply")?;
+        let p_greater = result_scalar(drv.state().app.document().result_sheet(&res_id).ok_or("res-bm-alt")?, "PValue")?;
+        assert!(
+            matches!(
+                &drv.state().app.document().result_sheet(&res_id).ok_or("res-bm-alt")?.analysis.kind,
+                AnalysisKind::TwoGroupComparison(tg)
+                    if tg.alternative == Some(AlternativeHypothesis::Greater) && !tg.two_tailed
+            ),
+            "expected Greater + two_tailed=false"
+        );
+        assert!(p_greater < 0.05, "B > A must give small Greater P value, got {p_greater}");
+
+        drv.click_widget_id("edit.tg.bm_alt.less")?;
+        drv.click_widget_id("modal.ok")?;
+        let rs_less = drv.state().app.document().result_sheet(&res_id).ok_or("res-bm-alt")?;
+        assert_eq!(rs_less.status, ResultStatus::UpToDate);
+        let p_less = result_scalar(rs_less, "PValue")?;
+        assert!(
+            matches!(
+                &rs_less.analysis.kind,
+                AnalysisKind::TwoGroupComparison(tg)
+                    if tg.alternative == Some(AlternativeHypothesis::Less) && !tg.two_tailed
+            ),
+            "expected Less + two_tailed=false"
+        );
+        assert!(p_less > 0.95, "B > A must give large Less P value, got {p_less}");
+        Ok(())
     }
 
     #[test]

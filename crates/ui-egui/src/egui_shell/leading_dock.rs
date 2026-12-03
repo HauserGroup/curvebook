@@ -21,9 +21,7 @@ use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiInten
 use crate::inspect::ZLayer;
 use crate::menus::{command_tooltip, format_shortcut_for_platform};
 use crate::tr;
-use crate::workspace_nav::{
-    ActiveWorkspacePane, FamilyPaneNode, FamilyRelation, NavigatorEntry, NavigatorNestingMode, collect_downstream_dependents,
-};
+use crate::workspace_nav::{ActiveWorkspacePane, FamilyPaneNode, FamilyRelation, NavigatorEntry, NavigatorNestingMode};
 
 /// Quick kind filter chip in the Navigator filter header (`§4.1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -97,9 +95,11 @@ pub struct NavigatorContextMenuState {
 pub struct NavigatorDeleteConfirmState {
     pub sheet_id: SheetId,
     pub sheet_ids: Vec<SheetId>,
+    pub selected_targets: Vec<SheetId>,
     pub title: String,
     pub titles: Vec<String>,
     pub dependents: Vec<(SheetId, String)>,
+    pub affected_surviving: Vec<(SheetId, String)>,
     pub mutation_seq: u64,
 }
 
@@ -2935,32 +2935,42 @@ fn push_nav_section_ctx_entries<'a>(
     }
 }
 
-pub(super) fn collect_multi_dependents(doc: &ProjectDocument, root_ids: &[SheetId]) -> Vec<(SheetId, String)> {
-    let selected_set: BTreeSet<SheetId> = root_ids.iter().cloned().collect();
-    let mut deps = Vec::new();
-    let mut seen = BTreeSet::new();
-    for id in root_ids {
-        for dep_id in collect_downstream_dependents(doc, id) {
-            if !selected_set.contains(&dep_id) && seen.insert(dep_id.clone()) {
-                let dep_title = doc_sheet_title(doc, &dep_id).unwrap_or(dep_id.as_str()).to_owned();
-                deps.push((dep_id, dep_title));
-            }
-        }
-    }
-    deps
-}
-
-pub(super) fn deduplicate_delete_roots(doc: &ProjectDocument, targets: &[SheetId]) -> Vec<SheetId> {
-    let mut covered_by_other = BTreeSet::new();
-    for id in targets {
-        if matches!(doc.sheet_section(id), Some(SheetSection::Data | SheetSection::Analyses)) {
-            for dep in collect_downstream_dependents(doc, id) {
-                covered_by_other.insert(dep);
-            }
-        }
-    }
-    let roots: Vec<SheetId> = targets.iter().filter(|id| !covered_by_other.contains(*id)).cloned().collect();
-    if roots.is_empty() { targets.to_vec() } else { roots }
+pub(super) fn build_delete_confirm_state(
+    doc: &ProjectDocument,
+    targets: &[SheetId],
+    mutation_seq: u64,
+    locale: &str,
+) -> Option<(curvebook_engine::cmd::sheet::SheetDeletePlan, NavigatorDeleteConfirmState)> {
+    let plan = curvebook_engine::cmd::sheet::preview_sheet_delete_plan(doc, targets);
+    let first_root = plan.roots.first()?.clone();
+    let label_pairs = |ids: &[SheetId]| -> Vec<(SheetId, String)> {
+        ids.iter()
+            .map(|id| {
+                let title = doc_sheet_title(doc, id).unwrap_or(id.as_str()).to_owned();
+                (id.clone(), title)
+            })
+            .collect()
+    };
+    let dependents = label_pairs(&plan.deleted_dependents);
+    let affected_surviving = label_pairs(&plan.affected_surviving);
+    let titles: Vec<String> =
+        targets.iter().filter(|id| doc_sheet_title(doc, id).is_some()).map(|id| doc_sheet_title(doc, id).unwrap_or(id.as_str()).to_owned()).collect();
+    let title = if targets.len() <= 1 {
+        doc_sheet_title(doc, &first_root).unwrap_or(first_root.as_str()).to_owned()
+    } else {
+        format!("{} {}", targets.len(), tr(locale, "nav.selected_suffix"))
+    };
+    let confirm = NavigatorDeleteConfirmState {
+        sheet_id: first_root,
+        sheet_ids: plan.roots.clone(),
+        selected_targets: targets.to_vec(),
+        title,
+        titles,
+        dependents,
+        affected_surviving,
+        mutation_seq,
+    };
+    Some((plan, confirm))
 }
 
 fn render_navigator_context_menu(
@@ -3084,21 +3094,10 @@ fn render_navigator_context_menu(
                     }
                 }
                 NavCtxAction::Delete => {
-                    let roots = deduplicate_delete_roots(doc, &targets);
-                    let titles: Vec<String> = targets.iter().map(|id| doc_sheet_title(doc, id).unwrap_or(id.as_str()).to_owned()).collect();
-                    let dependents = collect_multi_dependents(doc, &roots);
-                    let summary = format!("{} {}", targets.len(), tr(locale, "nav.selected_suffix"));
-                    if let Some(first_root) = roots.first().cloned() {
-                        state.delete_confirm = Some(NavigatorDeleteConfirmState {
-                            sheet_id: first_root,
-                            sheet_ids: roots,
-                            title: summary,
-                            titles,
-                            dependents,
-                            mutation_seq: app.mutation_seq(),
-                        });
+                    if let Some((_, confirm)) = build_delete_confirm_state(doc, &targets, app.mutation_seq(), locale) {
+                        state.delete_confirm = Some(confirm);
+                        ui.ctx().request_repaint();
                     }
-                    ui.ctx().request_repaint();
                 }
                 _ => {}
             }
@@ -3109,7 +3108,7 @@ fn render_navigator_context_menu(
         return;
     }
 
-    let Some(title) = doc_sheet_title(doc, &menu.sheet_id).map(str::to_owned) else {
+    if doc_sheet_title(doc, &menu.sheet_id).is_none() {
         state.context_menu = None;
         return;
     };
@@ -3196,22 +3195,10 @@ fn render_navigator_context_menu(
             NavCtxAction::ExportFigure => intents.push_ui("ui.export.figure.open", json!({ "sheet_id": sid })),
             NavCtxAction::Print => intents.push_ui("ui.print.open", json!({ "sheet_id": sid })),
             NavCtxAction::Delete => {
-                let dependents = collect_downstream_dependents(doc, &menu.sheet_id)
-                    .into_iter()
-                    .map(|dep_id| {
-                        let dep_title = doc_sheet_title(doc, &dep_id).unwrap_or(dep_id.as_str()).to_owned();
-                        (dep_id, dep_title)
-                    })
-                    .collect();
-                state.delete_confirm = Some(NavigatorDeleteConfirmState {
-                    sheet_id: menu.sheet_id.clone(),
-                    sheet_ids: vec![menu.sheet_id],
-                    title: title.clone(),
-                    titles: vec![title],
-                    dependents,
-                    mutation_seq: app.mutation_seq(),
-                });
-                ui.ctx().request_repaint();
+                if let Some((_, confirm)) = build_delete_confirm_state(doc, std::slice::from_ref(&menu.sheet_id), app.mutation_seq(), locale) {
+                    state.delete_confirm = Some(confirm);
+                    ui.ctx().request_repaint();
+                }
             }
             NavCtxAction::CompareSplit | NavCtxAction::ExportBatchPdf => {}
         }
@@ -3238,28 +3225,13 @@ pub(crate) fn render_navigator_delete_confirm_modal(
     let mut dependents_changed = false;
     if confirm.mutation_seq != current_seq {
         let remaining: Vec<SheetId> =
-            confirm.sheet_ids.iter().filter(|id| doc_sheet_title(doc, id).is_some() && !is_sheet_frozen(doc, id)).cloned().collect();
-        let roots = deduplicate_delete_roots(doc, &remaining);
-        let Some(first_root) = roots.first().cloned() else {
+            confirm.selected_targets.iter().filter(|id| doc_sheet_title(doc, id).is_some() && !is_sheet_frozen(doc, id)).cloned().collect();
+        let Some((_, next_confirm)) = build_delete_confirm_state(doc, &remaining, current_seq, locale) else {
             state.delete_confirm = None;
             return ModalCaptureReport::default();
         };
-        let next_dependents = collect_multi_dependents(doc, &roots);
-        dependents_changed = next_dependents != confirm.dependents;
-        let next_titles: Vec<String> = roots.iter().map(|id| doc_sheet_title(doc, id).unwrap_or(id.as_str()).to_owned()).collect();
-        let next_title = if roots.len() == 1 {
-            doc_sheet_title(doc, &first_root).unwrap_or(first_root.as_str()).to_owned()
-        } else {
-            format!("{} {}", roots.len(), tr(locale, "nav.selected_suffix"))
-        };
-        confirm = NavigatorDeleteConfirmState {
-            sheet_id: first_root,
-            sheet_ids: roots,
-            title: next_title,
-            titles: next_titles,
-            dependents: next_dependents,
-            mutation_seq: current_seq,
-        };
+        dependents_changed = next_confirm.dependents != confirm.dependents || next_confirm.affected_surviving != confirm.affected_surviving;
+        confirm = next_confirm;
         state.delete_confirm = Some(confirm.clone());
         if dependents_changed {
             ctx.request_repaint();
@@ -3299,7 +3271,16 @@ pub(crate) fn render_navigator_delete_confirm_modal(
             for (_, dep_title) in &confirm.dependents {
                 ui.add(egui::Label::new(format!("• {dep_title}")).wrap());
             }
-        } else {
+        }
+        if !confirm.affected_surviving.is_empty() {
+            ui.add_space(tokens.metrics.space_sm);
+            ui.add(egui::Label::new("The following surviving sheet(s) will have associations, panels, or references detached:").wrap());
+            ui.add_space(tokens.metrics.space_xs);
+            for (_, aff_title) in &confirm.affected_surviving {
+                ui.add(egui::Label::new(format!("• {aff_title}")).wrap());
+            }
+        }
+        if confirm.dependents.is_empty() && confirm.affected_surviving.is_empty() {
             ui.add_space(tokens.metrics.space_xs);
             ui.add(egui::Label::new(egui::RichText::new("No downstream dependent sheets rely on this selection.").color(tokens.text_muted)).wrap());
         }

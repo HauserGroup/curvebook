@@ -25,7 +25,8 @@ pub use io::ensure_existing_archive_not_newer;
 pub(crate) use io::{clamp_peek_schema_version, platform_read_regular_file, validate_archive_save_limits};
 pub use migration::migrate_document_json;
 pub(crate) use streaming::{
-    BoundedJsonOutcome, StreamedDocumentOutcome, finalize_migrated_document, parse_bounded_json_outcome, parse_streamed_document_outcome,
+    BoundedJsonOutcome, StreamedDocumentOutcome, count_legacy_waffle_layouts_in_json, finalize_and_migrate_streamed_document,
+    parse_bounded_json_outcome, parse_streamed_document_outcome,
 };
 pub use unpacked::{
     ensure_existing_unpacked_dir_not_newer, is_unpacked_project_dir, open_project_unpacked_dir, open_project_unpacked_dir_with_warnings,

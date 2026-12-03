@@ -36,9 +36,19 @@ fn finish_engine_intent_side_effects(app: &mut UiApp, command_id: &str, prev_act
     }
 }
 
+fn prompt_unsaved_for_new_project(app: &mut UiApp) -> UiIntentOutcome {
+    app.egui_views.app_modals.unsaved_changes_context = crate::egui_shell::app_modals::UnsavedChangesPromptContext::NewProject;
+    app.egui_views.app_modals.unsaved_changes_open = true;
+    UiIntentOutcome::ShellUpdated
+}
+
 pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutcome, EngineError> {
     match intent {
         UiIntent::Exec(mut cmd) => {
+            if matches!(*cmd, curvebook_engine::EngineCommand::ProjectNew(_) | curvebook_engine::EngineCommand::FileNew(_)) && app.session.is_dirty()
+            {
+                return Ok(prompt_unsaved_for_new_project(app));
+            }
             if matches!(*cmd, curvebook_engine::EngineCommand::ProjectOpen(_)) && app.session.is_dirty() {
                 return Err(EngineError::with_code(ErrorCode::Conflict, "unsaved changes exist; save or discard before opening another project"));
             }
@@ -64,6 +74,12 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
             Ok(UiIntentOutcome::Engine { command_id, outcome })
         }
         UiIntent::EngineCommand { command_id, mut params } => {
+            if matches!(command_id.as_str(), "project.new" | "file.new")
+                && app.session.is_dirty()
+                && params.get("force").and_then(serde_json::Value::as_bool) != Some(true)
+            {
+                return Ok(prompt_unsaved_for_new_project(app));
+            }
             if command_id == "project.open" && app.session.is_dirty() && params.get("force").and_then(serde_json::Value::as_bool) != Some(true) {
                 return Err(EngineError::with_code(ErrorCode::Conflict, "unsaved changes exist; save or discard before opening another project"));
             }
@@ -249,24 +265,11 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
         }
         UiIntent::RequestDeleteSheet { sheet_id } => {
             let doc = app.session.document();
-            let dependents: Vec<(SheetId, String)> = curvebook_engine::cmd::sheet::preview_sheet_delete_dependents(doc, &sheet_id)
-                .into_iter()
-                .map(|dep_id| {
-                    let dep_title = super::super::doc_sheet_title(doc, &dep_id).unwrap_or(dep_id.as_str()).to_owned();
-                    (dep_id, dep_title)
-                })
-                .collect();
-            if !dependents.is_empty() {
-                let title = super::super::doc_sheet_title(doc, &sheet_id).unwrap_or(sheet_id.as_str()).to_owned();
-                let mutation_seq = app.mutation_seq();
-                app.egui_views.leading_dock.delete_confirm = Some(super::super::leading_dock::NavigatorDeleteConfirmState {
-                    sheet_id: sheet_id.clone(),
-                    sheet_ids: vec![sheet_id],
-                    title: title.clone(),
-                    titles: vec![title],
-                    dependents,
-                    mutation_seq,
-                });
+            if let Some((plan, confirm)) =
+                super::super::leading_dock::build_delete_confirm_state(doc, std::slice::from_ref(&sheet_id), app.mutation_seq(), &app.locale)
+                && (!plan.deleted_dependents.is_empty() || !plan.affected_surviving.is_empty())
+            {
+                app.egui_views.leading_dock.delete_confirm = Some(confirm);
                 Ok(UiIntentOutcome::ShellUpdated)
             } else {
                 let outcome = app.execute_session_ui_cmd("sheet.delete", serde_json::json!({ "sheet_id": sheet_id.as_str(), "cascade": true }))?;
@@ -1418,6 +1421,32 @@ fn apply_wave4_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                             }
                         } else {
                             // Hand off to desktop host Save As, then commit ImportDataOpenAsNewProject once clean.
+                            app.egui_views.app_modals.pending_unsaved_action = Some(action);
+                            app.egui_views.app_modals.pending_unsaved_context = Some(prompt_ctx);
+                        }
+                    }
+                }
+            } else if prompt_ctx == crate::egui_shell::app_modals::UnsavedChangesPromptContext::NewProject {
+                match action {
+                    crate::egui_shell::app_modals::UnsavedCloseAction::Cancel => {}
+                    crate::egui_shell::app_modals::UnsavedCloseAction::DontSave => {
+                        let outcome = app.execute_session_ui_cmd("project.new", serde_json::json!({}))?;
+                        return Ok(UiIntentOutcome::Engine { command_id: String::from("project.new"), outcome });
+                    }
+                    crate::egui_shell::app_modals::UnsavedCloseAction::Save => {
+                        if let Some(save_path) = app.session.file_path().map(|p| p.to_string_lossy().into_owned()) {
+                            let is_unpacked = app.session.file_path().is_some_and(curvebook_format::is_unpacked_project_dir);
+                            let _ =
+                                app.execute_typed(curvebook_engine::EngineCommand::ProjectSave(curvebook_engine::cmd::project::SaveProjectParams {
+                                    path: Some(save_path),
+                                    return_bytes: None,
+                                    unpacked: Some(is_unpacked),
+                                }))?;
+                            if !app.session.is_dirty() {
+                                let outcome = app.execute_session_ui_cmd("project.new", serde_json::json!({}))?;
+                                return Ok(UiIntentOutcome::Engine { command_id: String::from("project.new"), outcome });
+                            }
+                        } else {
                             app.egui_views.app_modals.pending_unsaved_action = Some(action);
                             app.egui_views.app_modals.pending_unsaved_context = Some(prompt_ctx);
                         }

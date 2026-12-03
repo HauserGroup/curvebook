@@ -3404,3 +3404,82 @@ fn archive_writer_shares_max_decimals_across_x_errorbar_replicates() {
     assert_eq!(re_mixed.x_cells[1][1].value, CellValue::Number(0.25));
     assert_eq!(re_mixed.x_cells[2][1].value, CellValue::Number(0.5));
 }
+
+#[test]
+fn import_prism_embedded_v8_mv_formula_migrates_and_roundtrips() {
+    use curvebook_doc::{CURRENT_SCHEMA_VERSION, MultipleVariablesTable, VariableColumn, VariableRole, VariableSource};
+    use curvebook_format::{ZipWriter, open_project_bytes, save_project_bytes};
+
+    let mut mv = MultipleVariablesTable::new(0, 1).unwrap();
+    mv.variables.push(VariableColumn {
+        title: String::from("A"),
+        role: VariableRole::Continuous,
+        role_inferred: false,
+        source: VariableSource::Entered,
+        cells: vec![Cell::number(10.0)],
+        display_decimals: None,
+        level_order: Default::default(),
+    });
+    let expected_val = 10.0_f64.ln() + (-1.5_f64).floor();
+    mv.variables.push(VariableColumn {
+        title: String::from("B"),
+        role: VariableRole::Calculated,
+        role_inferred: false,
+        source: VariableSource::Calculated { formula: String::from("log(A) + int(-1.5)") },
+        cells: vec![Cell::number(expected_val)],
+        display_decimals: None,
+        level_order: Default::default(),
+    });
+    let mut doc = ProjectDocument::new("Embedded V8 Archive").unwrap();
+    doc.add_data_sheet(DataSheet::new("mv-v8", "MV V8", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+    let mut doc_json = serde_json::to_value(&doc).unwrap();
+    doc_json["schema_version"] = json!(8);
+    let doc_bytes = serde_json::to_vec(&doc_json).unwrap();
+
+    let mut writer = ZipWriter::new();
+    writer.add_file("document.json", doc_bytes).unwrap();
+    let prism_bytes = writer.finish().unwrap();
+
+    let report = import_prism_bytes(&prism_bytes).unwrap();
+    assert_eq!(report.document.schema_version, CURRENT_SCHEMA_VERSION);
+    let TableArchetype::MultipleVariables(imported_mv) = &report.document.data_sheets[0].archetype else {
+        panic!("expected MultipleVariables");
+    };
+    assert_eq!(imported_mv.variables[1].source, VariableSource::Calculated { formula: String::from("ln(A) + floor(-1.5)") });
+    assert_eq!(imported_mv.variables[1].cells[0].active_number(), Some(expected_val));
+
+    let native_bytes = save_project_bytes(&report.document).unwrap();
+    let reopened = open_project_bytes(&native_bytes).unwrap();
+    let TableArchetype::MultipleVariables(reopened_mv) = &reopened.data_sheets[0].archetype else {
+        panic!("expected MultipleVariables");
+    };
+    assert_eq!(reopened_mv.variables[1].source, VariableSource::Calculated { formula: String::from("ln(A) + floor(-1.5)") });
+    assert_eq!(reopened_mv.variables[1].cells[0].active_number(), Some(expected_val));
+}
+
+#[test]
+fn import_prism_embedded_v9_oversized_title_normalizes_and_forwards_warnings() {
+    use curvebook_format::ZipWriter;
+
+    let mut doc = ProjectDocument::new("Embedded V9 Warnings").unwrap();
+    let mut ds =
+        DataSheet::new("ds-long", "Short", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap())).unwrap();
+    ds.title = "x".repeat(4_100);
+    doc.add_data_sheet(ds).unwrap();
+
+    let mut doc_json = serde_json::to_value(&doc).unwrap();
+    doc_json["schema_version"] = json!(9);
+    let doc_bytes = serde_json::to_vec(&doc_json).unwrap();
+
+    let mut writer = ZipWriter::new();
+    writer.add_file("document.json", doc_bytes).unwrap();
+    let prism_bytes = writer.finish().unwrap();
+
+    let report = import_prism_bytes(&prism_bytes).unwrap();
+    assert_eq!(report.document.data_sheets[0].title.len(), 4_096);
+    assert!(
+        !report.warnings.is_empty() && report.warnings.iter().any(|w| w.message.contains("4096") || w.message.contains("truncated")),
+        "expected title normalization warning in embedded .prism report, got: {:?}",
+        report.warnings
+    );
+}

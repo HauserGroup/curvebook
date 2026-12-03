@@ -513,6 +513,56 @@ fn command_palette_keyboard_nav_fuzzy_search_backdrop_capture_and_discard_guard(
 }
 
 #[test]
+fn command_palette_project_new_guards_dirty_project_across_human_and_shell_routes() -> TestRes {
+    use crate::common::commit_shell_intents;
+
+    // 1. Human Command Palette activation (`Enter` on `project.new`) on a dirty project.
+    let (mut app, _, _) = seed_xy_data_and_graph_app("ds-1", "gs-1")?;
+    exec(&mut app, "table.setCell", json!({ "sheet_id": "ds-1", "row": 0, "col": 0, "subcol": 0, "value": 99.0 }))?;
+    assert!(app.session().is_dirty(), "precondition: project must be dirty");
+    let sheet_count_before = app.document().data_sheets.len();
+    let title_before = app.document().title.clone();
+
+    let mut driver = make_default_driver(app);
+    driver.click_widget_id("toolbar.command_palette")?;
+    driver.type_text(">project.new")?;
+    driver.press_egui_key(Key::Enter, Modifiers::NONE);
+
+    assert!(driver.state().app.session().is_dirty(), "human palette activation must preserve dirty state");
+    assert_eq!(driver.state().app.document().data_sheets.len(), sheet_count_before, "human palette activation must preserve dirty sheets");
+    assert_eq!(driver.state().app.document().title, title_before);
+    assert!(
+        driver.state().app.egui_views.app_modals.unsaved_changes_open,
+        "human palette activation on dirty project.new must open unsaved-changes prompt"
+    );
+    assert!(driver.frame_meta().find_by_widget_id("dialog.unsaved_changes").is_some());
+
+    // Cancel preserves dirty project.
+    driver.click_widget_id("dialog.button.cancel")?;
+    assert!(!driver.state().app.egui_views.app_modals.unsaved_changes_open);
+    assert!(driver.state().app.session().is_dirty());
+    assert_eq!(driver.state().app.document().data_sheets.len(), sheet_count_before);
+
+    // 2. Shell Enter route (`DialogButtonAction("ok")` / `commit_command_palette_action`) on a dirty project.
+    driver.state_mut().app.canvas_dialogs.open_command_palette();
+    driver.state_mut().app.canvas_dialogs.command_palette.query = String::from("project.new");
+    driver.state_mut().app.canvas_dialogs.command_palette.selected_index = 0;
+    driver.state_mut().intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+    let res = commit_shell_intents(&mut driver);
+    assert!(res.is_ok(), "shell Enter route must prompt instead of erroring: {res:?}");
+    assert!(driver.state().app.session().is_dirty(), "shell Enter route must preserve dirty state");
+    assert_eq!(driver.state().app.document().data_sheets.len(), sheet_count_before, "shell Enter route must preserve dirty sheets");
+    assert!(driver.state().app.egui_views.app_modals.unsaved_changes_open, "shell Enter route on dirty project.new must open unsaved-changes prompt");
+
+    // Confirming Don't Save proceeds with `project.new`.
+    driver.click_widget_id("dialog.button.dont_save")?;
+    assert!(!driver.state().app.egui_views.app_modals.unsaved_changes_open);
+    assert_eq!(driver.state().app.document().title, "Untitled Project");
+    assert!(driver.state().app.document().data_sheets.is_empty());
+    Ok(())
+}
+
+#[test]
 fn da_05_06_top_chrome_popups_dismiss_on_escape() -> TestRes {
     let mut state = TopChromeHarnessState::new("en", true);
     seed_xy_graph(&mut state, "ds-esc", "gs-esc", 4)?;

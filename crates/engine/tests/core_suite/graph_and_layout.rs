@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 
 use crate::common::{
     TempDir, TempWorkspace, assert_bad_input, assert_bad_inputs, assert_bad_ptr_cases, assert_err_cases, assert_err_code, col_sheet, decode_base64,
-    ds, encode_base64, err_cmd, fill_to_cap, grouped_rep_sheet, gs, ls, mv_sheet, ok_cmd, ok_typed, redo_cmd, run_analysis, run_cmds,
+    ds, encode_base64, err_cmd, fill_to_cap, grouped_rep_sheet, gs, ls, mv_sheet, ok_cmd, ok_typed, redo_cmd, rs, run_analysis, run_cmds,
     run_wire_as_typed, save_and_reopen, session_with, undo_cmd, xy_sheet,
 };
 
@@ -2169,4 +2169,177 @@ fn s4_checkpoint_timestamp_and_overlay_and_keep_typography_floor() {
     assert_eq!(gs(&session, "g-xy").spec.series[0].regression_overlay.as_ref().map(|ov| ov.sample_segments), Some(256));
     // KeepTypographyPt canvas resize enforces intentional 0.25 pt print stroke floor on thin positive strokes.
     assert_eq!(gs(&session, "g-xy").spec.y_axis.stroke_width_pt, 0.25);
+}
+
+#[test]
+fn set_regression_overlay_preserves_other_sources_and_rejects_mismatched_targets() {
+    let mut session = session_with(
+        "Overlay Eligibility",
+        vec![
+            xy_sheet("xy-a", "A", "X", &[1.0, 2.0, 3.0, 4.0], &[("YA", &[2.0, 4.0, 6.0, 8.0])]),
+            xy_sheet("xy-b", "B", "X", &[1.0, 2.0, 3.0, 4.0], &[("YB0", &[10.0, 20.0, 30.0, 40.0]), ("YB1", &[5.0, 15.0, 25.0, 35.0])]),
+            xy_sheet("xy-c", "C", "X", &[1.0, 2.0, 3.0, 4.0], &[("YC", &[1.0, 1.0, 1.0, 1.0])]),
+        ],
+    );
+    run_wire_as_typed(
+        &mut session,
+        &[
+            ("fit.run", json!({ "sheet_id": "fit-a", "source_sheet_id": "xy-a", "kind": "linear" })),
+            ("fit.run", json!({ "sheet_id": "fit-b0", "source_sheet_id": "xy-b", "kind": "linear", "selected_data_sets": [0] })),
+            ("stats.run", json!({ "sheet_id": "stats-a", "source_sheet_id": "xy-a", "kind": "descriptive_stats" })),
+            ("graph.create", json!({ "sheet_id": "g-mix", "data_sheet_id": "xy-a", "kind": "xy" })),
+            (
+                "graph.setSeries",
+                json!({
+                    "sheet_id": "g-mix",
+                    "mode": "replace",
+                    "series": [
+                        { "source_sheet_id": "xy-a", "data_set_index": 0 },
+                        { "source_sheet_id": "xy-b", "data_set_index": 0 },
+                        { "source_sheet_id": "xy-b", "data_set_index": 1 }
+                    ]
+                }),
+            ),
+            ("graph.setRegressionOverlay", json!({ "sheet_id": "g-mix", "result_sheet_id": "fit-a", "series_index": 0 })),
+        ],
+    );
+
+    let out = ok_cmd(&mut session, "graph.setRegressionOverlay", json!({ "sheet_id": "g-mix", "result_sheet_id": "fit-b0", "all_series": true }));
+    assert_eq!(out.payload["updated_series_indices"], json!([1]));
+    assert_eq!(out.payload["updated_count"], json!(1));
+    assert_eq!(out.payload["preserved_series_indices"], json!([0, 2]));
+
+    let g = gs(&session, "g-mix");
+    assert_eq!(g.spec.series[0].regression_overlay.as_ref().map(|o| o.result_sheet_id.as_str()), Some("fit-a"));
+    assert_eq!(g.spec.series[1].regression_overlay.as_ref().map(|o| o.result_sheet_id.as_str()), Some("fit-b0"));
+    assert!(g.spec.series[2].regression_overlay.is_none());
+
+    let scene = compile_graph(g, session.document()).unwrap();
+    assert!(
+        scene.warnings.iter().all(|w| w.code != "mismatched_fitted_curve_source" && w.code != "missing_fitted_curve"),
+        "unexpected overlay warnings: {:?}",
+        scene.warnings
+    );
+
+    assert_err_cases(
+        &mut session,
+        &[
+            ("graph.setRegressionOverlay", json!({ "sheet_id": "g-mix", "result_sheet_id": "fit-b0", "series_index": 0 }), ErrorCode::Conflict),
+            ("graph.setRegressionOverlay", json!({ "sheet_id": "g-mix", "result_sheet_id": "fit-b0", "series_index": 2 }), ErrorCode::Conflict),
+            ("graph.setRegressionOverlay", json!({ "sheet_id": "g-mix", "result_sheet_id": "stats-a", "series_index": 0 }), ErrorCode::Conflict),
+            ("graph.setRegressionOverlay", json!({ "sheet_id": "g-mix", "result_sheet_id": "stats-a", "all_series": true }), ErrorCode::Conflict),
+        ],
+    );
+
+    ok_cmd(&mut session, "fit.run", json!({ "sheet_id": "fit-c", "source_sheet_id": "xy-c", "kind": "linear" }));
+    assert_err_code(
+        &mut session,
+        "graph.setRegressionOverlay",
+        json!({ "sheet_id": "g-mix", "result_sheet_id": "fit-c", "all_series": true }),
+        ErrorCode::Conflict,
+    );
+    assert_eq!(rs(&session, "fit-a").status, curvebook_doc::ResultStatus::UpToDate);
+}
+
+#[test]
+fn set_series_full_length_selector_patch_preserves_bindings_and_legends() {
+    let mut session = session_with(
+        "Series Selectors",
+        vec![
+            xy_sheet("xy-a", "Source A", "X", &[1.0, 2.0, 3.0], &[("YA", &[2.0, 4.0, 6.0])]),
+            xy_sheet("xy-b", "Source B", "X", &[1.0, 2.0, 3.0], &[("YB", &[3.0, 6.0, 9.0])]),
+            xy_sheet("xy-multi", "Multi", "X", &[1.0, 2.0, 3.0], &[("M0", &[1.0, 2.0, 3.0]), ("M1", &[4.0, 5.0, 6.0])]),
+        ],
+    );
+    run_wire_as_typed(
+        &mut session,
+        &[
+            ("graph.create", json!({ "sheet_id": "g-cross", "data_sheet_id": "xy-a", "kind": "xy" })),
+            (
+                "graph.setSeries",
+                json!({
+                    "sheet_id": "g-cross",
+                    "mode": "replace",
+                    "series": [
+                        { "source_sheet_id": "xy-a", "data_set_index": 0, "legend_label": "Legend A" },
+                        { "source_sheet_id": "xy-b", "data_set_index": 0, "legend_label": "Legend B" }
+                    ]
+                }),
+            ),
+            (
+                "graph.setSeries",
+                json!({
+                    "sheet_id": "g-cross",
+                    "series": [
+                        { "source_sheet_id": "xy-b", "data_set_index": 0, "color": "#00AA55" },
+                        { "source_sheet_id": "xy-a", "data_set_index": 0, "color": "#CC2200" }
+                    ]
+                }),
+            ),
+            ("graph.create", json!({ "sheet_id": "g-multi", "data_sheet_id": "xy-multi", "kind": "xy" })),
+            ("graph.setSeries", json!({ "sheet_id": "g-multi", "series_index": 0, "legend_label": "Legend M0" })),
+            ("graph.setSeries", json!({ "sheet_id": "g-multi", "series_index": 1, "legend_label": "Legend M1" })),
+            (
+                "graph.setSeries",
+                json!({
+                    "sheet_id": "g-multi",
+                    "series": [
+                        { "data_set_index": 1, "color": "#1144AA" },
+                        { "data_set_index": 0, "color": "#EE7700" }
+                    ]
+                }),
+            ),
+        ],
+    );
+
+    let series_color = |s: &SeriesSpec| match &s.gdo {
+        GraphicalDataObject::ScatterAndLine { marker, line, .. } => marker.map(|m| m.fill_color).or_else(|| line.map(|l| l.color)).unwrap(),
+        other => panic!("unexpected gdo: {other:?}"),
+    };
+
+    let gc = gs(&session, "g-cross");
+    assert_eq!(gc.spec.series[0].source_sheet_id.as_str(), "xy-a");
+    assert_eq!(gc.spec.series[0].legend_label.as_deref(), Some("Legend A"));
+    assert_eq!(series_color(&gc.spec.series[0]), Rgba8::rgb(0xCC, 0x22, 0x00));
+    assert_eq!(gc.spec.series[1].source_sheet_id.as_str(), "xy-b");
+    assert_eq!(gc.spec.series[1].legend_label.as_deref(), Some("Legend B"));
+    assert_eq!(series_color(&gc.spec.series[1]), Rgba8::rgb(0x00, 0xAA, 0x55));
+
+    let gm = gs(&session, "g-multi");
+    assert_eq!(gm.spec.series[0].data_set_index, 0);
+    assert_eq!(gm.spec.series[0].legend_label.as_deref(), Some("Legend M0"));
+    assert_eq!(series_color(&gm.spec.series[0]), Rgba8::rgb(0xEE, 0x77, 0x00));
+    assert_eq!(gm.spec.series[1].data_set_index, 1);
+    assert_eq!(gm.spec.series[1].legend_label.as_deref(), Some("Legend M1"));
+    assert_eq!(series_color(&gm.spec.series[1]), Rgba8::rgb(0x11, 0x44, 0xAA));
+}
+
+#[test]
+fn set_series_color_preserves_point_overrides_on_identical_series() {
+    let mut session = session_with("Identical Series Overrides", vec![xy_sheet("xy", "XY", "X", &[1.0, 2.0, 3.0], &[("Y", &[2.0, 4.0, 6.0])])]);
+    run_wire_as_typed(
+        &mut session,
+        &[
+            ("graph.create", json!({ "sheet_id": "g-dup", "data_sheet_id": "xy", "kind": "xy" })),
+            (
+                "graph.setSeries",
+                json!({
+                    "sheet_id": "g-dup",
+                    "mode": "replace",
+                    "series": [
+                        { "source_sheet_id": "xy", "data_set_index": 0, "legend_label": "Copy 0" },
+                        { "source_sheet_id": "xy", "data_set_index": 0, "legend_label": "Copy 1" }
+                    ]
+                }),
+            ),
+            ("graph.formatSelectedPoints", json!({ "sheet_id": "g-dup", "points": [{ "series_index": 1, "point_index": 1 }], "hidden": true })),
+            ("graph.setSeries", json!({ "sheet_id": "g-dup", "series_index": 1, "color": "#D55E00" })),
+        ],
+    );
+
+    let g = gs(&session, "g-dup");
+    assert_eq!(g.spec.point_overrides.len(), 1);
+    assert_eq!((g.spec.point_overrides[0].series_index, g.spec.point_overrides[0].point_index, g.spec.point_overrides[0].hidden), (1, 1, true));
+    let GraphicalDataObject::ScatterAndLine { marker, line, .. } = g.spec.series[1].gdo else { panic!("expected ScatterAndLine") };
+    assert_eq!(marker.map(|m| m.fill_color).or_else(|| line.map(|l| l.color)), Some(Rgba8::rgb(0xD5, 0x5E, 0x00)));
 }

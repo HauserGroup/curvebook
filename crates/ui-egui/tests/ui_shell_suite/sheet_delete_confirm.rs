@@ -138,3 +138,66 @@ fn dependent_sheet_delete_confirmation_across_menu_bar_and_command_palette() -> 
     assert!(driver.state().app.document().layout_sheet(&SheetId::new("lay-keep")).is_some(), "no fallback sheet may be deleted");
     Ok(())
 }
+
+#[test]
+fn paired_info_delete_prompts_affected_surviving_and_batch_table_plus_layout_deletes_both() -> TestRes {
+    use curvebook_ui_egui::interaction::PointerButton;
+
+    let mut app = UiApp::new();
+    app.host_draws_menu_bar = false;
+    assert_eq!(app.set_locale("en"), "en");
+
+    // Seed DataSheet with paired Info + Graph, plus a Layout embedding that Graph.
+    app.execute_command(
+        "sheet.createData",
+        json!({ "sheet_id": "ds-pair", "title": "Paired Data", "kind": "column", "cols": 1, "rows": 2, "auto_family": true }),
+    )
+    .map_err(|e| e.to_string())?;
+    let info_id = app.document().data_sheet(&SheetId::new("ds-pair")).and_then(|d| d.info_sheet_id.clone()).ok_or("missing paired info")?;
+    let graph_id = app.document().graph_sheets.first().map(|g| g.id.clone()).ok_or("missing paired graph")?;
+    app.execute_command("layout.create", json!({ "sheet_id": "lay-pair", "title": "Paired Layout" })).map_err(|e| e.to_string())?;
+    app.execute_command("layout.addPanel", json!({ "sheet_id": "lay-pair", "graph_sheet_id": graph_id.as_str() })).map_err(|e| e.to_string())?;
+    app.execute_command("sheet.select", json!({ "sheet_id": info_id.as_str() })).map_err(|e| e.to_string())?;
+
+    let mut driver = make_driver(app);
+
+    // CB-029: RequestDeleteSheet on paired Info opens confirmation listing ds-pair as affected surviving; Cancel preserves association.
+    driver.click_widget_id("menu.data")?;
+    driver.click_widget_id("menu.sheet.delete")?;
+    let confirm_info =
+        driver.state().app.egui_views.leading_dock.delete_confirm.clone().ok_or("expected delete_confirm modal for paired Info sheet")?;
+    assert!(confirm_info.dependents.is_empty(), "paired Info does not cascade-delete DataSheet");
+    assert!(
+        confirm_info.affected_surviving.iter().any(|(id, _)| *id == SheetId::new("ds-pair")),
+        "paired DataSheet must appear in affected_surviving: {:?}",
+        confirm_info.affected_surviving
+    );
+    assert!(driver.state().app.document().info_sheet(&info_id).is_some(), "Info sheet must remain before confirm");
+    driver.click_widget_id("nav.delete_confirm.cancel")?;
+    assert_eq!(
+        driver.state().app.document().data_sheet(&SheetId::new("ds-pair")).and_then(|d| d.info_sheet_id.as_ref()),
+        Some(&info_id),
+        "Cancel must preserve Info association"
+    );
+
+    // CB-030: Multi-selecting ds-pair + lay-pair in Navigator and deleting via context menu includes lay-pair in roots and deletes BOTH on confirm.
+    driver.state_mut().app.egui_views.leading_dock.selected_sheet_ids = [SheetId::new("ds-pair"), SheetId::new("lay-pair")].into_iter().collect();
+    driver.run_settled();
+    let ds_pos = driver.frame_meta().find_by_widget_id("nav.sheet.ds-pair").ok_or("missing nav.sheet.ds-pair")?.clipped_rect.center();
+    driver.click_at_button(ds_pos, PointerButton::Secondary, curvebook_ui_egui::interaction::KeyModifiers::default())?;
+    driver.click_widget_id("nav.ctx.delete")?;
+
+    let confirm_batch = driver.state().app.egui_views.leading_dock.delete_confirm.clone().ok_or("expected batch delete_confirm modal")?;
+    assert!(
+        confirm_batch.sheet_ids.contains(&SheetId::new("ds-pair")) && confirm_batch.sheet_ids.contains(&SheetId::new("lay-pair")),
+        "batch delete roots must retain explicitly selected layout alongside data table: {:?}",
+        confirm_batch.sheet_ids
+    );
+    driver.click_widget_id("nav.delete_confirm.confirm")?;
+
+    let doc_after = driver.state().app.document();
+    assert!(doc_after.data_sheet(&SheetId::new("ds-pair")).is_none(), "ds-pair must be deleted");
+    assert!(doc_after.graph_sheet(&graph_id).is_none(), "cascade graph must be deleted");
+    assert!(doc_after.layout_sheet(&SheetId::new("lay-pair")).is_none(), "explicitly selected layout must ALSO be deleted");
+    Ok(())
+}

@@ -10,7 +10,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use curvebook_doc::ErrorCode;
 use curvebook_engine::{ExternalPathPolicy, Session};
 use curvebook_format::recovery::{JournalLockLease, is_lease_reclaimable};
-use curvebook_format::{CrashRecoveryJournal, DirectoryJournalBackend, FormatError, JournalBackend, JournalRecoveryWarning, RecoveryReport};
+use curvebook_format::{
+    CrashRecoveryJournal, DirectoryJournalBackend, FormatError, JournalBackend, JournalRecoveryWarning, RecoveryReport, SnapshotPublishOutcome,
+};
 use curvebook_math::SafeClamp;
 
 use super::DesktopWindowId;
@@ -56,6 +58,10 @@ impl JournalBackend for BoxedJournalBackend {
 
     fn write_snapshot_with_seq(&mut self, bytes: &[u8], covered_seq: u64) -> Result<(), FormatError> {
         self.0.write_snapshot_with_seq(bytes, covered_seq)
+    }
+
+    fn write_snapshot_with_seq_outcome(&mut self, bytes: &[u8], covered_seq: u64) -> Result<SnapshotPublishOutcome, FormatError> {
+        self.0.write_snapshot_with_seq_outcome(bytes, covered_seq)
     }
 
     fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError> {

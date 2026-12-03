@@ -904,7 +904,19 @@ pub(in crate::anova) fn run_grouped_factorial(
                     ignored_non_numeric,
                 });
             }
-            return run_rm_grouped_reml(grouped, out, &selected_cols, &active_rows, &active_subs, fac_spec, has_missing_selected, &[], p_fmt, alpha);
+            return run_rm_grouped_reml(
+                grouped,
+                out,
+                &selected_cols,
+                &selected_cols,
+                &active_rows,
+                &active_subs,
+                fac_spec,
+                has_missing_selected,
+                &[],
+                p_fmt,
+                alpha,
+            );
         }
         let grouping = grouped.three_way_grouping.as_ref();
         let f1_name = grouping.map_or_else(|| String::from("Factor A"), |g| g.factor_1_name.clone());
@@ -1030,6 +1042,7 @@ pub(in crate::anova) fn run_grouped_factorial(
             return run_rm_grouped_reml(
                 grouped,
                 out,
+                &selected_cols,
                 &active_cols,
                 &active_rows,
                 &active_subs,
@@ -1353,10 +1366,33 @@ fn resolve_unstructured_rm_clusters(
     Ok(UnstructuredClusterSpec { cluster_ids, tp_ids, tp_labels })
 }
 
+fn declared_grouped_rows(grouped: &curvebook_doc::GroupedTable, selected_cols: &[usize], active_rows: &[usize]) -> Vec<usize> {
+    let first_active = active_rows.first().copied().unwrap_or(0);
+    let last_active = active_rows.last().copied().unwrap_or(0);
+    (0..grouped.row_count())
+        .filter(|&r| {
+            if active_rows.contains(&r) {
+                return true;
+            }
+            let has_title = grouped.row_titles.get(r).is_some_and(|s| !s.trim().is_empty());
+            let has_entry = selected_cols.iter().any(|&c| {
+                grouped
+                    .data_sets
+                    .get(c)
+                    .and_then(|ds| ds.cells.get(r))
+                    .is_some_and(|subs| subs.iter().any(|cell| cell.excluded || !cell.value.is_empty()))
+            });
+            let is_interior = r > first_active && r < last_active;
+            has_title || has_entry || is_interior
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(in crate::anova) fn run_rm_grouped_reml(
     grouped: &curvebook_doc::GroupedTable,
     out: &mut ResultSheet,
+    selected_cols: &[usize],
     active_cols: &[usize],
     active_rows: &[usize],
     active_subs: &[usize],
@@ -1372,6 +1408,13 @@ pub(in crate::anova) fn run_rm_grouped_reml(
         return Err(StatsError::InvalidParameter { name: "three_way_column_count", value: n_cols as f64 });
     }
     let is_three_way = fac_spec.three_way && n_cols == 4;
+
+    // Declared timepoint grid carries original positions (including all-missing interior/titled levels)
+    // separately from the compact fixed-effect design so AR(1) lags stay faithful to the grid.
+    let declared_rows = declared_grouped_rows(grouped, selected_cols, active_rows);
+    let declared_row_labels = grouped_row_levels_for(grouped, &declared_rows);
+    let declared_cols = selected_cols.to_vec();
+    let declared_col_labels: Vec<String> = declared_cols.iter().map(|&c| grouped.data_sets[c].title.clone()).collect();
 
     let mut obs_a = [false; 2];
     let mut obs_b = [false; 2];
@@ -1420,14 +1463,20 @@ pub(in crate::anova) fn run_rm_grouped_reml(
     let mut subj_col_ids = Vec::new();
     let mut row_ids = Vec::new();
     let mut col_ids = Vec::new();
+    let mut decl_obs_cells = Vec::new();
+    let mut decl_row_ids = Vec::new();
+    let mut decl_col_ids = Vec::new();
 
     for (s_pos, &orig_s) in active_subs.iter().enumerate() {
         for (r_pos, &orig_r) in active_rows.iter().enumerate() {
+            let decl_r = declared_rows.iter().position(|&r| r == orig_r).unwrap_or(r_pos);
             for (c_pos, &orig_c) in active_cols.iter().enumerate() {
                 let Some(v) = grouped.observation(orig_r, orig_c, orig_s).and_then(|cell| cell.active_number()) else {
                     continue;
                 };
+                let decl_c = declared_cols.iter().position(|&c| c == orig_c).unwrap_or(c_pos);
                 let cell = if is_three_way { vec![l1_remap[c_pos / 2], l2_remap[c_pos % 2], r_pos] } else { vec![r_pos, c_pos] };
+                let decl_cell = if is_three_way { vec![c_pos / 2, c_pos % 2, decl_r] } else { vec![decl_r, decl_c] };
                 obs_cells.push(cell.clone());
                 obs.push((cell, v));
                 y_vec.push(v);
@@ -1436,6 +1485,9 @@ pub(in crate::anova) fn run_rm_grouped_reml(
                 subj_col_ids.push(s_pos * n_cols + c_pos);
                 row_ids.push(r_pos);
                 col_ids.push(c_pos);
+                decl_obs_cells.push(decl_cell);
+                decl_row_ids.push(decl_r);
+                decl_col_ids.push(decl_c);
             }
         }
     }
@@ -1491,32 +1543,29 @@ pub(in crate::anova) fn run_rm_grouped_reml(
             (terms, ms_e, df_r, core, desc)
         }
         ResidualCovariance::Ar1 => {
+            let declared_factor_levels = if is_three_way {
+                let grouping = grouped.three_way_grouping.as_ref();
+                let raw_f1 = grouping.map_or_else(|| [String::from("A1"), String::from("A2")], |g| g.factor_1_levels.clone()).to_vec();
+                let raw_f2 = grouping.map_or_else(|| [String::from("B1"), String::from("B2")], |g| g.factor_2_levels.clone()).to_vec();
+                vec![raw_f1, raw_f2, declared_row_labels]
+            } else {
+                vec![declared_row_labels, declared_col_labels]
+            };
             let UnstructuredClusterSpec { cluster_ids, tp_ids, tp_labels } = resolve_unstructured_rm_clusters(
                 is_three_way,
                 fac_spec,
-                n_rows,
-                n_cols,
-                &obs_cells,
+                declared_rows.len(),
+                declared_cols.len(),
+                &decl_obs_cells,
                 &subj_ids,
                 &subj_row_ids,
                 &subj_col_ids,
-                &row_ids,
-                &col_ids,
-                &factor_levels,
+                &decl_row_ids,
+                &decl_col_ids,
+                &declared_factor_levels,
             )?;
             let (terms, ms_e, df_r, core) =
                 emit_ar1_rm_reml(out, &x_mat, &y_vec, &cluster_ids, &tp_ids, &tp_labels, &term_slices, fac_spec.df_method)?;
-            if !dropped_tp_labels.is_empty() {
-                let note = format!("Excluded all-missing timepoint(s): {}.", dropped_tp_labels.join(", "));
-                for tab in out.tabs.iter_mut().filter(|t| t.id == "ar1-reml" || t.id == "ar1-reml-covariance" || t.id == "ar1-reml-correlation") {
-                    tab.footnotes.push(note.clone());
-                }
-                if let Some(item) = out.checklist.iter_mut().find(|c| c.assumption == "AR(1) covariance REML") {
-                    item.status = ChecklistStatus::Warn;
-                    item.explanation.push(' ');
-                    item.explanation.push_str(&note);
-                }
-            }
             let df_lbl = match fac_spec.df_method {
                 MixedModelDfMethod::KenwardRoger => "Kenward-Roger",
                 MixedModelDfMethod::Satterthwaite => "Satterthwaite",

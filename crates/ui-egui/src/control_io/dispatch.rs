@@ -135,6 +135,43 @@ fn dispatch_request_inner(
     (response, ControlLoopAction::Continue)
 }
 
+fn project_save_recorded_params(params: Value, written_path: Option<&str>) -> Value {
+    let cleaned_path = written_path.map(str::trim).filter(|s| !s.is_empty());
+    let mut map = match params {
+        Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+    };
+    for key in [
+        "path",
+        "file_path",
+        "filePath",
+        "output_path",
+        "outputPath",
+        "destination_path",
+        "destinationPath",
+        "unpacked_dir",
+        "unpackedDir",
+        "dir",
+        "directory",
+    ] {
+        map.remove(key);
+    }
+    if let Some(path) = cleaned_path {
+        map.insert(String::from("path"), Value::String(path.to_owned()));
+    }
+    Value::Object(map)
+}
+
+fn build_recorded_engine_step(command_id: String, params: Value, outcome: &curvebook_engine::CommandOutcome) -> ControlRecordedStep {
+    let recorded_params = if command_id == "project.save" {
+        let written_path = outcome.payload.get("path").and_then(Value::as_str);
+        project_save_recorded_params(params, written_path)
+    } else {
+        params
+    };
+    ControlRecordedStep { command_id, params: recorded_params, mutated: outcome.mutated }
+}
+
 fn dispatch_gui_action_and_record(
     app: &mut UiApp,
     command_id: &str,
@@ -151,18 +188,9 @@ fn dispatch_gui_action_and_record(
             && value.get("command_id").and_then(Value::as_str) == Some("project.save")
             && !value.get("ui").and_then(Value::as_bool).unwrap_or(false)
         {
-            let mut recorded_params = params.get("params").cloned().unwrap_or(Value::Null);
-            if let Some(canonical) = app.session().file_path() {
-                let canonical_str = canonical.to_string_lossy().into_owned();
-                match &mut recorded_params {
-                    Value::Object(map) => {
-                        map.insert(String::from("path"), Value::String(canonical_str));
-                    }
-                    _ => {
-                        recorded_params = json!({ "path": canonical_str });
-                    }
-                }
-            }
+            let raw_params = params.get("params").cloned().unwrap_or(Value::Null);
+            let written_path = value.pointer("/payload/path").and_then(Value::as_str);
+            let recorded_params = project_save_recorded_params(raw_params, written_path);
             steps.push(ControlRecordedStep { command_id: String::from("project.save"), params: recorded_params, mutated: false });
         } else {
             let mutated = app.mutation_seq() != seq_before
@@ -215,7 +243,7 @@ fn dispatch_command_by_id(
     }
     let outcome = app.execute_control_command(command_id, params.clone())?;
     if let Some(steps) = recorded {
-        steps.push(ControlRecordedStep { command_id: command_id.to_owned(), params, mutated: outcome.mutated });
+        steps.push(build_recorded_engine_step(command_id.to_owned(), params, &outcome));
     }
     serde_json::to_value(outcome).map_err(|err| ControlCallError::from(format!("failed to serialize command outcome: {err}")))
 }
@@ -513,7 +541,7 @@ fn try_execute_pure_engine_atomic_batch(
             app.sync_views();
             if let Some(out_steps) = recorded {
                 for (step, outcome) in steps.into_iter().zip(outcomes) {
-                    out_steps.push(ControlRecordedStep { command_id: step.command_id, params: step.params, mutated: outcome.mutated });
+                    out_steps.push(build_recorded_engine_step(step.command_id, step.params, &outcome));
                 }
             }
             Some(Ok(json!({ "atomic": true, "count": results.len(), "results": results })))
@@ -658,7 +686,7 @@ fn handle_engine_execute(app: &mut UiApp, params: &Value, recorded: Option<&mut 
     };
     let outcome = app.execute_control_command(cmd_id, cmd_params.clone())?;
     if let Some(steps) = recorded {
-        steps.push(ControlRecordedStep { command_id: cmd_id.to_owned(), params: cmd_params, mutated: outcome.mutated });
+        steps.push(build_recorded_engine_step(cmd_id.to_owned(), cmd_params, &outcome));
     }
     serde_json::to_value(outcome).map_err(|err| ControlCallError::from(format!("failed to serialize engine outcome: {err}")))
 }

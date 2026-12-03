@@ -546,3 +546,75 @@ fn audit_aud05_power_min_n_asinh_partial_sensitivity_and_chisquare_cap() {
     }
     assert_eq!(solve_power(&PowerAnalysisRequest::chi_square(0.30, 1.0, 0.05, 0.80)).unwrap().total_n, 88);
 }
+
+#[test]
+fn cb004_cb005_roc_newcombe_score_pvalue_method_label_and_exact_singleton_mw() {
+    use curvebook_doc::ResultCell;
+    use curvebook_stats::roc::RocPValueMethod;
+
+    let conf = ConfidenceLevel::DEFAULT_95;
+
+    // 1. CB-004: Newcombe uses matching score test at null AUC = 0.5 and reports method explicitly.
+    let controls: Vec<f64> = (0..=9).map(f64::from).collect();
+    let cases = [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 4.5, -1.0, -2.0];
+    let nc = roc_curve_analysis(&controls, &cases, RocCiMethod::Newcombe, conf).unwrap();
+    assert_close(nc.auc, 0.75, 1e-12, "CB-004 AUC");
+    assert!(nc.ci.0 < 0.5 && nc.ci.1 > 0.5, "95% Newcombe score CI {:?} includes 0.5", nc.ci);
+    // oracle: Newcombe (2006) Part 2 Method 5 score variance at null AUC = 0.5 (21/1200; P = 2 * Phi(-0.25 / sqrt(0.0175)))
+    assert_close(nc.p_value_vs_05, 0.058_781_721_355_358_86, 1e-12, "CB-004 Newcombe score P at AUC = 0.5");
+    assert!(nc.p_value_vs_05 >= 0.05, "score P must agree with 95% score CI containing 0.5");
+    assert_eq!(nc.p_value_method, RocPValueMethod::NewcombeScoreTest);
+
+    let dl = roc_curve_analysis(&controls, &cases, RocCiMethod::DeLong, conf).unwrap();
+    let hm = roc_curve_analysis(&controls, &cases, RocCiMethod::HanleyMcNeil, conf).unwrap();
+    assert_eq!(dl.p_value_method, RocPValueMethod::DeLongZTest);
+    assert_eq!(hm.p_value_method, RocPValueMethod::HanleyMcNeilZTest);
+
+    let sh = col_sheet("cb004-roc", &[("Controls", &controls), ("Cases", &cases)]);
+    for (ci_method, expected_method) in [
+        (RocCiMethod::DeLong, RocPValueMethod::DeLongZTest),
+        (RocCiMethod::HanleyMcNeil, RocPValueMethod::HanleyMcNeilZTest),
+        (RocCiMethod::Newcombe, RocPValueMethod::NewcombeScoreTest),
+    ] {
+        let rs = run_kind(&sh, AnalysisKind::RocCurve(RocSpec { ci_method })).unwrap();
+        let tab = crate::common::tab_by_id(&rs, "roc-summary");
+        assert_eq!(tab.column_headers.last().map(String::as_str), Some("P-value method"));
+        assert_eq!(tab.rows[0].last(), Some(&ResultCell::Text(String::from(expected_method.label()))));
+        assert!(
+            rs.checklist
+                .iter()
+                .any(|c| c.assumption == "ROC significance test"
+                    && c.diagnostic_metric.as_deref().is_some_and(|m| m.contains(expected_method.label())))
+        );
+    }
+
+    // 2. CB-005: Exact O(N) singleton Mann-Whitney P for any N and arbitrary ties.
+    let c250: Vec<f64> = (1..=250).map(f64::from).collect();
+    for ci_method in [RocCiMethod::HanleyMcNeil, RocCiMethod::Newcombe] {
+        let res_hi = roc_curve_analysis(&c250, &[251.0], ci_method, conf).unwrap();
+        assert_close(res_hi.p_value_vs_05, 2.0 / 251.0, 1e-12, "CB-005 250 controls + 1 extreme case exact P");
+        assert_eq!(res_hi.p_value_method, RocPValueMethod::ExactMannWhitneyRankTest);
+
+        let res_lo = roc_curve_analysis(&[0.0], &c250, ci_method, conf).unwrap();
+        assert_close(res_lo.p_value_vs_05, 2.0 / 251.0, 1e-12, "CB-005 1 extreme control + 250 cases exact P");
+        assert_eq!(res_lo.p_value_method, RocPValueMethod::ExactMannWhitneyRankTest);
+    }
+
+    // Tied singleton cases: exact doubled-midrank verification.
+    let tied_ctrl = [1.0, 2.0, 3.0, 4.0];
+    let tied_res = roc_curve_analysis(&tied_ctrl, &[4.0], RocCiMethod::Newcombe, conf).unwrap();
+    assert_close(tied_res.p_value_vs_05, 3.0 / 5.0, 1e-12, "CB-005 tied singleton [1,2,3,4] vs [4]");
+    assert_eq!(tied_res.p_value_method, RocPValueMethod::ExactMannWhitneyRankTest);
+
+    // Large N = 301 with ties: exact singleton P = (count of tied-or-more-extreme ranks) / 301.
+    let mut c300_tied: Vec<f64> = (1..=295).map(f64::from).collect();
+    c300_tied.extend(std::iter::repeat_n(300.0, 5));
+    let res_301_tied = roc_curve_analysis(&c300_tied, &[300.0], RocCiMethod::HanleyMcNeil, conf).unwrap();
+    // 6 observations at 300.0 (lt=295, gt=0 -> |d|=295); lower tail has {1, 2, 3, 4, 5, 6} (all with |lt - gt| >= 295?
+    // Wait: for y=1..=6: |0-300|=300, |1-299|=298, |2-298|=296, |3-297|=294 < 295 -> 3 in lower + 6 at 300 = 9 / 301).
+    assert_close(res_301_tied.p_value_vs_05, 9.0 / 301.0, 1e-12, "CB-005 N=301 tied singleton exact P");
+    assert_eq!(res_301_tied.p_value_method, RocPValueMethod::ExactMannWhitneyRankTest);
+
+    let all_tied_251 = roc_curve_analysis(&vec![7.0; 250], &[7.0], RocCiMethod::Newcombe, conf).unwrap();
+    assert_close(all_tied_251.p_value_vs_05, 1.0, 1e-12, "CB-005 all-tied N=251 exact P");
+}

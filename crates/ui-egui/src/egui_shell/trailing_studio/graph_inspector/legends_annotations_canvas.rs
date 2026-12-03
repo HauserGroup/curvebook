@@ -48,7 +48,7 @@ pub(super) fn render_legends_tab(
             checked: legend.visible,
             is_radio: false,
             enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
             font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::Workspace,
@@ -70,7 +70,7 @@ pub(super) fn render_legends_tab(
             checked: legend.bordered,
             is_radio: false,
             enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
             font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::Workspace,
@@ -107,7 +107,7 @@ pub(super) fn render_legends_tab(
                 meta,
                 &StudioChipSpec {
                     label: lbl,
-                    tooltip: "Set legend position on graph",
+                    tooltip: tr(locale, "studio.tip.legend_pos"),
                     max_w: 120.0,
                     selected,
                     enabled: ctx_in.enabled && legend.visible,
@@ -115,7 +115,7 @@ pub(super) fn render_legends_tab(
                     widget_id: &format!("inspector.graph.legend_pos.{slug}"),
                     role: "button",
                     command_id: Some("graph.setSpec"),
-                    disabled_reason: (!legend.visible).then_some("Show legend first"),
+                    disabled_reason: (!legend.visible).then_some(tr(locale, "studio.tip.legend_show_first")),
                 },
             ) {
                 let mut next_leg = legend;
@@ -206,7 +206,7 @@ pub(super) fn render_annotations_tab(
                 meta,
                 &StudioButtonSpec {
                     label: &format!("✕ {summary}"),
-                    tooltip: "Remove annotation",
+                    tooltip: tr(locale, "studio.tip.remove_annotation"),
                     selected: false,
                     enabled: ctx_in.enabled,
                     primary: false,
@@ -229,13 +229,13 @@ pub(super) fn render_annotations_tab(
         meta,
         &StudioButtonSpec {
             label: tr(locale, "inspector.annotations.add_equation"),
-            tooltip: "Insert live regression equation callout",
+            tooltip: tr(locale, "studio.tip.insert_model_eq"),
             selected: false,
             enabled: ctx_in.enabled && !doc.result_sheets.is_empty(),
             primary: false,
             widget_id: "inspector.graph.add_equation",
             command_id: Some("ui.graph.insertModelEquation"),
-            disabled_reason: doc.result_sheets.is_empty().then_some("no result sheets available"),
+            disabled_reason: doc.result_sheets.is_empty().then_some(tr(locale, "studio.disabled.no_result_sheets")),
         },
     ) {
         intents.push_ui("ui.graph.insertModelEquation", json!({ "sheet_id": gs.id.as_str() }));
@@ -248,7 +248,7 @@ pub(super) fn render_annotations_tab(
         meta,
         &StudioButtonSpec {
             label: tr(locale, "cmd.ui.formatPoints.open"),
-            tooltip: "Customize individual brushed or selected data points",
+            tooltip: tr(locale, "studio.tip.format_points"),
             selected: false,
             enabled: ctx_in.enabled,
             primary: false,
@@ -279,7 +279,7 @@ pub(super) fn render_annotations_tab(
                 meta,
                 &StudioChipSpec {
                     label: lbl,
-                    tooltip: "Set pairwise significance display mode",
+                    tooltip: tr(locale, "studio.tip.pairwise_mode"),
                     max_w: 96.0,
                     selected: gs.spec.pairwise_display_mode == mode,
                     enabled: ctx_in.enabled,
@@ -426,7 +426,7 @@ pub(super) fn render_annotations_tab(
         meta,
         &StudioButtonSpec {
             label: tr(locale, "inspector.annotations.pairwise_cld"),
-            tooltip: "Open Pairwise Significance & CLD dialog",
+            tooltip: tr(locale, "studio.tip.pairwise_dialog"),
             selected: false,
             enabled: ctx_in.enabled,
             primary: false,
@@ -472,7 +472,7 @@ pub(super) fn render_annotations_tab(
                         meta,
                         &StudioChipSpec {
                             label: lbl,
-                            tooltip: "Switch model equation annotation display mode",
+                            tooltip: tr(locale, "studio.tip.eq_display_mode"),
                             max_w: 120.0,
                             selected: active_mode == mode,
                             enabled: ctx_in.enabled,
@@ -531,7 +531,7 @@ pub(super) fn render_canvas_tab(
                 meta,
                 &StudioChipSpec {
                     label: lbl,
-                    tooltip: "Set graph outer paper background fill",
+                    tooltip: tr(locale, "studio.tip.paper_bg"),
                     max_w: 84.0,
                     selected,
                     enabled: ctx_in.enabled,
@@ -564,7 +564,7 @@ pub(super) fn render_canvas_tab(
                 meta,
                 &StudioChipSpec {
                     label: lbl,
-                    tooltip: "Apply publication canvas preset",
+                    tooltip: tr(locale, "studio.tip.canvas_preset"),
                     max_w: 104.0,
                     selected: false,
                     enabled: ctx_in.enabled,
@@ -588,7 +588,7 @@ pub(super) fn render_canvas_tab(
         meta,
         &StudioButtonSpec {
             label: if is_gray { tr(locale, "inspector.canvas.grayscale_on") } else { tr(locale, "inspector.canvas.grayscale_off") },
-            tooltip: "Toggle grayscale publication readability preview",
+            tooltip: tr(locale, "studio.tip.grayscale_preview"),
             selected: is_gray,
             enabled: ctx_in.enabled,
             primary: false,
@@ -611,7 +611,7 @@ pub(super) fn render_canvas_tab(
         meta,
         &StudioButtonSpec {
             label: tr(locale, "cmd.ui.export.figure.open"),
-            tooltip: "Open Figure Export dialog (PDF / SVG / PNG)",
+            tooltip: tr(locale, "studio.tip.export_figure"),
             selected: false,
             enabled: ctx_in.enabled,
             primary: true,

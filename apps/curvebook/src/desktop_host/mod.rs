@@ -394,10 +394,28 @@ fn is_readonly_control_method(method: &str) -> bool {
     is_read_only_control_method(method) || method == "app.quit"
 }
 
+fn checkpoint_session_into_journal(
+    session: &Session,
+    journal: &mut CrashRecoveryJournal<BoxedJournalBackend>,
+    recovery_warnings: &mut Vec<JournalRecoveryWarning>,
+    context: &str,
+) -> Result<(), String> {
+    let snapshot_bytes = curvebook_format::save_project_bytes(session.document()).map_err(|err| format!("failed to {context}: {err}"))?;
+    let outcome = journal.checkpoint(&snapshot_bytes).map_err(|err| format!("failed to {context}: {err}"))?;
+    if !outcome.warnings.is_empty() {
+        for warning in &outcome.warnings {
+            eprintln!("curvebook recovery checkpoint warning: {}", warning.message);
+        }
+        recovery_warnings.extend(outcome.warnings);
+    }
+    Ok(())
+}
+
 fn apply_control_journal_steps(
     app: &UiApp,
     recovery_journal: &mut Option<CrashRecoveryJournal<BoxedJournalBackend>>,
     dirty_commands: &mut Vec<String>,
+    recovery_warnings: &mut Vec<JournalRecoveryWarning>,
     ctx: &ControlPostRequestContext<'_>,
 ) -> Result<(), String> {
     if let Some(journal) = recovery_journal.as_mut() {
@@ -417,7 +435,7 @@ fn apply_control_journal_steps(
                 if Session::command_requires_wal_checkpoint(&step.command_id) || step.command_id.starts_with("ui.") {
                     requires_final_checkpoint = true;
                 }
-            } else if step.command_id == "project.save" {
+            } else if step.command_id == "project.save" && extract_project_save_path(&step.params).is_some() {
                 recorded_any_step = true;
                 if !app.session().is_dirty() {
                     next_dirty_commands.clear();
@@ -458,7 +476,7 @@ fn apply_control_journal_steps(
             // `READS_FILESYSTEM`, `project.save`, a UI command, multi-step batch, or an unrecorded
             // mutation) must snapshot the final post-batch state ONCE without also appending
             // subsequent steps that would double-replay or partially persist on crash recovery.
-            app.session().checkpoint_journal(journal).map_err(|err| format!("failed to checkpoint control WAL batch `{}`: {err}", ctx.method))?;
+            checkpoint_session_into_journal(app.session(), journal, recovery_warnings, &format!("checkpoint control WAL batch `{}`", ctx.method))?;
         } else {
             for step in ctx.steps {
                 if step.mutated {
@@ -598,12 +616,10 @@ where
                 if !ctx.rolled_back {
                     for step in ctx.steps {
                         if step.command_id == "project.save" {
-                            // Preserve the canonicalized `session.file_path` written by
-                            // `run_project_save` rather than clobbering it with raw request
-                            // params (`AUD-13-23`).
-                            if let Some(path) =
-                                app_ref.session().file_path().map(Path::to_path_buf).or_else(|| extract_project_save_path(&step.params))
-                            {
+                            // Only record a saved path / clean transition when `project.save`
+                            // actually wrote to a file destination (recorded from `outcome.payload["path"]`).
+                            // Pathless `return_bytes: true` saves must leave dirty file-backed state intact.
+                            if let Some(path) = extract_project_save_path(&step.params) {
                                 last_saved_path = Some(path);
                                 clean_after_save = true;
                             }
@@ -840,9 +856,8 @@ impl DesktopWindowSession {
         if let Some(journal) = &mut self.recovery_journal {
             renew_journal_lease_on_command(journal)?;
         }
-        let outcome =
-            self.app.execute_command_with_journal(self.recovery_journal.as_mut(), command_id, params.clone()).map_err(|err| err.to_string())?;
-        self.finish_desktop_command_bookkeeping(command_id, &params, outcome)
+        let outcome = self.app.execute_command_with_journal(self.recovery_journal.as_mut(), command_id, params).map_err(|err| err.to_string())?;
+        self.finish_desktop_command_bookkeeping(command_id, outcome)
     }
 
     /// Execute a typed [`curvebook_engine::EngineCommand`] through
@@ -856,27 +871,21 @@ impl DesktopWindowSession {
             renew_journal_lease_on_command(journal)?;
         }
         let command_id = cmd.command_id();
-        let canonical_params = cmd.to_wire_json().map_err(|err| err.to_string())?;
         let outcome = self.app.execute_typed_with_journal(self.recovery_journal.as_mut(), cmd).map_err(|err| err.to_string())?;
-        self.finish_desktop_command_bookkeeping(command_id, &canonical_params, outcome)
+        self.finish_desktop_command_bookkeeping(command_id, outcome)
     }
 
-    fn finish_desktop_command_bookkeeping(
-        &mut self,
-        command_id: &str,
-        journal_params: &Value,
-        outcome: CommandOutcome,
-    ) -> Result<CommandOutcome, String> {
+    fn finish_desktop_command_bookkeeping(&mut self, command_id: &str, outcome: CommandOutcome) -> Result<CommandOutcome, String> {
         if outcome.mutated {
             if self.app.session().is_dirty() {
                 self.dirty_commands.push(command_id.to_owned());
             } else {
                 self.dirty_commands.clear();
             }
-        } else if command_id == "project.save" {
-            if self.app.session().file_path().is_none()
-                && let Some(saved_path) = extract_project_save_path(journal_params)
-            {
+        } else if command_id == "project.save"
+            && let Some(saved_path) = outcome.payload.get("path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from)
+        {
+            if self.app.session().file_path().is_none() {
                 self.app.session_mut().set_file_path(Some(saved_path), true);
             }
             if !self.app.session().is_dirty() {
@@ -898,8 +907,9 @@ impl DesktopWindowSession {
         let app = &mut self.app;
         let recovery_journal = &mut self.recovery_journal;
         let dirty_commands = &mut self.dirty_commands;
+        let recovery_warnings = &mut self.recovery_warnings;
         let mut on_post_request = |app_ref: &UiApp, hook_ctx: &ControlPostRequestContext<'_>| {
-            apply_control_journal_steps(app_ref, recovery_journal, dirty_commands, hook_ctx)
+            apply_control_journal_steps(app_ref, recovery_journal, dirty_commands, recovery_warnings, hook_ctx)
         };
         runner(app, &mut on_post_request)
     }
@@ -940,12 +950,12 @@ impl DesktopWindowSession {
     /// Persist a full `.curvebook` recovery snapshot and truncate replayed WAL entries.
     ///
     /// # Errors
-    /// Returns an error if writing the snapshot fails.
+    /// Returns an error if writing or publishing the snapshot fails before recovery recognizes it.
     pub fn checkpoint_recovery_journal(&mut self) -> Result<(), String> {
         let session = self.app.session();
         if let Some(journal) = &mut self.recovery_journal {
             renew_journal_lease_on_command(journal)?;
-            session.checkpoint_journal(journal).map_err(|err| format!("failed to checkpoint recovery journal: {err}"))?;
+            checkpoint_session_into_journal(session, journal, &mut self.recovery_warnings, "checkpoint recovery journal")?;
         }
         Ok(())
     }
@@ -1007,6 +1017,9 @@ impl DesktopWindowSession {
     ) -> Result<(), String> {
         if let Some(journal) = &mut self.recovery_journal {
             maybe_renew_journal_lease_periodically(journal);
+            if journal.has_pending_journal_cleanup() {
+                let _ = journal.retry_pending_cleanup();
+            }
         }
         let now_dirty = self.app.session().is_dirty();
         let mutated = self.app.mutation_seq() != prev_mutation_seq;
@@ -1036,6 +1049,9 @@ impl DesktopWindowSession {
     pub fn render_frame(&mut self) -> Result<DesktopFrameOutput, String> {
         if let Some(journal) = &mut self.recovery_journal {
             maybe_renew_journal_lease_periodically(journal);
+            if journal.has_pending_journal_cleanup() {
+                let _ = journal.retry_pending_cleanup();
+            }
         }
         let started = Instant::now();
         let target = self.viewport.to_render_target_spec(BASE_LOGICAL_DPI);

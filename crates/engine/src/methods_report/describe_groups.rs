@@ -14,12 +14,21 @@ use super::{
 };
 
 pub(super) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
-    let tail_text = if matches!(s.method, TwoGroupMethod::KolmogorovSmirnov) {
-        if s.two_tailed { "two-tailed" } else { "two-tailed (the two-sample Kolmogorov-Smirnov test always evaluates a two-sided D statistic)" }
-    } else if s.two_tailed {
-        "two-tailed"
-    } else {
-        "one-tailed"
+    let tail_text = match s.method {
+        TwoGroupMethod::KolmogorovSmirnov => {
+            if s.two_tailed {
+                "two-tailed"
+            } else {
+                "two-tailed (the two-sample Kolmogorov-Smirnov test always evaluates a two-sided D statistic)"
+            }
+        }
+        TwoGroupMethod::BrunnerMunzel => match s.effective_brunner_munzel_alternative() {
+            curvebook_doc::analysis::AlternativeHypothesis::TwoSided => "two-sided",
+            curvebook_doc::analysis::AlternativeHypothesis::Greater => "one-sided (pre-specified alternative: p = P(A < B) + 0.5*P(A = B) > 0.5)",
+            curvebook_doc::analysis::AlternativeHypothesis::Less => "one-sided (pre-specified alternative: p = P(A < B) + 0.5*P(A = B) < 0.5)",
+        },
+        _ if s.two_tailed => "two-tailed",
+        _ => "one-tailed",
     };
     let method_desc = match s.method {
         TwoGroupMethod::UnpairedT => String::from(
@@ -85,13 +94,21 @@ pub(super) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
 
     let mut runs = vec![plain(format!("Hypothesis testing was {tail_text}. {method_desc}"))];
     match s.method {
-        TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT | TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT
-            if s.compute_effect_sizes =>
-        {
+        TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT if s.compute_effect_sizes => {
             runs.push(plain(" Standardized effect size indices (Cohen's d, Hedges' g, Glass's delta, and R^2) were computed."));
         }
-        TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT if s.compute_effect_sizes => {
+        TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT if s.compute_effect_sizes => {
+            runs.push(plain(
+                " Standardized effect size indices (Cohen's d, Hedges' g, Glass's delta, and R^2) were computed on the natural-logarithm scale.",
+            ));
+        }
+        TwoGroupMethod::PairedT if s.compute_effect_sizes => {
             runs.push(plain(" Standardized paired effect size indices (Cohen's d_z and Hedges' g_z) were computed."));
+        }
+        TwoGroupMethod::RatioPairedT if s.compute_effect_sizes => {
+            runs.push(plain(
+                " Standardized paired effect size indices (Cohen's d_z and Hedges' g_z) were computed on natural-logarithm-transformed paired ratios.",
+            ));
         }
         TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleRatioT { .. } => {
             runs.push(plain(" Standardized effect size index (Hedges' g) was computed."));
@@ -115,7 +132,7 @@ pub(super) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
                     TwoGroupMethod::OneSampleT { .. } => "the sample SD",
                     _ => "the pooled SD",
                 };
-                format!("standardized equivalence bounds [{lo}, {hi}] (converted to raw units using {sd_basis})")
+                format!("standardized equivalence bounds [{lo}, {hi}] (Cohen's d standardized by {sd_basis} and evaluated via noncentral-t tails)")
             }
         };
         runs.push(plain(format!(
@@ -131,17 +148,33 @@ pub(super) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
             curvebook_doc::BootstrapCiMethod::Bca => "bias-corrected and accelerated (BCa)",
             curvebook_doc::BootstrapCiMethod::Percentile => "percentile",
         };
+        let scale_desc = if matches!(s.method, TwoGroupMethod::RatioPairedT | TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT) {
+            " on the primary natural-logarithm scale (reporting log-scale Hedges' g / g_z and back-transformed ratio CIs via exp)"
+        } else {
+            ""
+        };
         runs.push(plain(format!(
-            " Nonparametric {method_name} bootstrap confidence intervals (B = {} resamples, seed = {}; Efron, 1987; Efron & Tibshirani, 1993) were computed for location differences and standardized/dominance effect sizes.",
+            " Nonparametric {method_name} bootstrap confidence intervals (B = {} resamples, seed = {}; Efron, 1987; Efron & Tibshirani, 1993) were computed{scale_desc} for location differences and standardized/dominance effect sizes.",
             boot.resamples, boot.seed
         )));
     }
     if let Some(bf) = s.bayes_factor
         && curvebook_stats::two_group::two_group_method_supports_jzs_bayes_factor(s.method)
-        && (!up_to_date || res.tabs.iter().any(|t| t.id == "bayes-factor-robustness"))
+        && (!up_to_date || res.scalars.iter().any(|sc| sc.key == "Log10BF10") || res.tabs.iter().any(|t| t.id == "bayes-factor-robustness"))
     {
+        let rob_tab = res.tabs.iter().find(|t| t.id == "bayes-factor-robustness");
+        let unavailable_count = rob_tab
+            .map(|t| t.rows.iter().filter(|row| row.get(1).is_some_and(|cell| matches!(cell, ResultCell::Text(txt) if txt == "Unavailable"))).count())
+            .unwrap_or(0);
+        let curve_clause = match (rob_tab, unavailable_count) {
+            (None, _) if up_to_date => String::new(),
+            (_, 0) => String::from(", alongside a prior-sensitivity robustness curve spanning r = 0.1 to 2.0"),
+            (_, n) => format!(
+                ", alongside a prior-sensitivity robustness curve spanning r = 0.1 to 2.0 ({n} extreme sensitivity grid point(s) unavailable)"
+            ),
+        };
         runs.push(plain(format!(
-            " A default two-sided Jeffreys-Zellner-Siow (JZS) Bayes factor (Rouder et al., 2009; Jeffreys, 1961; Ly et al., 2016) was computed with Cauchy prior scale r = {} on standardized effect size delta, alongside a prior-sensitivity robustness curve spanning r = 0.1 to 2.0.",
+            " A default two-sided Jeffreys-Zellner-Siow (JZS) Bayes factor (Rouder et al., 2009; Jeffreys, 1961; Ly et al., 2016) was computed with Cauchy prior scale r = {} on standardized effect size delta{curve_clause}.",
             format_exact_float(bf.prior_scale_r)
         )));
     }

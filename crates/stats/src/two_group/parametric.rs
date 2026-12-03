@@ -36,11 +36,16 @@
 //! - Lakens, D. (2017). Equivalence tests: A practical primer for t tests, correlations, and
 //!   meta-analyses. *Social Psychological and Personality Science* 8(4):355–362.
 //!   doi:10.1177/1948550617697177
+//! - Goulet-Pelletier, J.-C., & Cousineau, D. (2018). A review of effect sizes and their
+//!   confidence intervals, Part I: The Cohen's *d* family. *The Quantitative Methods for Psychology*
+//!   14(4):242–265. doi:10.20982/tqmp.14.4.p242
+//! - Caldwell, A. R. (2022). Exploring equivalence testing with the updated TOSTER R package.
+//!   *PsyArXiv*. doi:10.31234/osf.io/ty8de
 
 use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
-use curvebook_math::dist::{student_t_cdf, student_t_sf, student_t_two_sided_isf, student_t_two_sided_p};
+use curvebook_math::dist::{nct_cdf, nct_sf, student_t_cdf, student_t_sf, student_t_two_sided_isf, student_t_two_sided_p};
 use curvebook_math::noncentral_t_ci;
 use curvebook_math::sum::{SummaryMoments, pearson_r};
 use serde::{Deserialize, Serialize};
@@ -766,10 +771,11 @@ struct TostContrastInput {
     df: f64,
     std_sd: f64,
     std_sd_label: &'static str,
+    ncp_scale: f64,
 }
 
 fn tost_from_contrast(input: TostContrastInput, eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<TostResult, StatsError> {
-    let TostContrastInput { method_label, estimate, se, df, std_sd, std_sd_label } = input;
+    let TostContrastInput { method_label, estimate, se, df, std_sd, std_sd_label, ncp_scale } = input;
     let alpha = validate_equivalence_spec(eq, confidence)?;
     if !estimate.is_finite() || !se.is_finite() || se <= 0.0 {
         return Err(StatsError::ZeroVariance { context: method_label });
@@ -784,21 +790,45 @@ fn tost_from_contrast(input: TostContrastInput, eq: EquivalenceSpec, confidence:
             if !std_sd.is_finite() || std_sd <= 0.0 {
                 return Err(StatsError::ZeroVariance { context: "TOST standardized bounds" });
             }
+            if !ncp_scale.is_finite() || ncp_scale <= 0.0 {
+                return Err(StatsError::InvalidParameter { name: "tost_ncp_scale", value: ncp_scale });
+            }
             (eq.lower * std_sd, eq.upper * std_sd, Some(std_sd), Some(std_sd_label))
         }
     };
 
     let t_lower = (estimate - raw_lower) / se;
     let t_upper = (estimate - raw_upper) / se;
-    let p_lower = student_t_sf(t_lower, df)?.clamp_or_lo(0.0, 1.0);
-    let p_upper = student_t_cdf(t_upper, df)?.clamp_or_lo(0.0, 1.0);
+    let nhst_t = estimate / se;
+    let (p_lower, p_upper) = match eq.unit {
+        EquivalenceBoundsUnit::Raw => (student_t_sf(t_lower, df)?.clamp_or_lo(0.0, 1.0), student_t_cdf(t_upper, df)?.clamp_or_lo(0.0, 1.0)),
+        EquivalenceBoundsUnit::Standardized => {
+            // Exact noncentral-t TOST for standardized Cohen's d margins (Steiger & Fouladi 1997;
+            // Goulet-Pelletier & Cousineau 2018; Caldwell 2022): under H_0k: delta = d_k,
+            // T = estimate / se ~ t(df, ncp = d_k * ncp_scale), accounting for sampling error in SD.
+            let ncp_lower = eq.lower * ncp_scale;
+            let ncp_upper = eq.upper * ncp_scale;
+            (nct_sf(nhst_t, df, ncp_lower)?.clamp_or_lo(0.0, 1.0), nct_cdf(nhst_t, df, ncp_upper)?.clamp_or_lo(0.0, 1.0))
+        }
+    };
     let p_tost = p_lower.max(p_upper);
 
-    let t_crit_tost = student_t_two_sided_isf(2.0 * alpha, df)?;
-    let ci_tost = (estimate - t_crit_tost * se, estimate + t_crit_tost * se);
     let ci_percent = (1.0 - 2.0 * alpha) * 100.0;
+    let ci_tost = match eq.unit {
+        EquivalenceBoundsUnit::Raw => {
+            let t_crit_tost = student_t_two_sided_isf(2.0 * alpha, df)?;
+            (estimate - t_crit_tost * se, estimate + t_crit_tost * se)
+        }
+        EquivalenceBoundsUnit::Standardized => {
+            if let Ok((ncp_lo, ncp_hi)) = noncentral_t_ci(nhst_t, df, ci_percent) {
+                ((ncp_lo / ncp_scale) * std_sd, (ncp_hi / ncp_scale) * std_sd)
+            } else {
+                let t_crit_tost = student_t_two_sided_isf(2.0 * alpha, df)?;
+                (estimate - t_crit_tost * se, estimate + t_crit_tost * se)
+            }
+        }
+    };
 
-    let nhst_t = estimate / se;
     let nhst_p_two_sided = student_t_two_sided_p(nhst_t, df)?.clamp_or_lo(0.0, 1.0);
 
     let decision = if p_tost < alpha {
@@ -833,10 +863,13 @@ fn tost_from_contrast(input: TostContrastInput, eq: EquivalenceSpec, confidence:
 }
 
 /// Evaluate TOST equivalence from an already-computed [`UnpairedTResult`] (raw or pre-summarized;
-/// Schuirmann 1987; Lakens 2017).
+/// Schuirmann 1987; Lakens 2017; Goulet-Pelletier & Cousineau 2018; Caldwell 2022).
 ///
-/// Standardized bounds (`EquivalenceBoundsUnit::Standardized`) are converted to raw units using
-/// the pooled standard deviation $s_p = \sqrt{((n_a - 1) s_a^2 + (n_b - 1) s_b^2) / (n_a + n_b - 2)}$.
+/// Standardized bounds (`EquivalenceBoundsUnit::Standardized`) convert via the pooled standard
+/// deviation $s_p = \sqrt{((n_a - 1) s_a^2 + (n_b - 1) s_b^2) / (n_a + n_b - 2)}$ and evaluate
+/// exact noncentral-*t* tails with `ncp = d_bound * sqrt(n_a * n_b / (n_a + n_b))` for pooled
+/// Student TOST, or Welch–Satterthwaite `df` with `ncp = d_bound * (s_p / SE_Welch)` for Welch
+/// TOST (Goulet-Pelletier & Cousineau 2018; Caldwell 2022).
 pub fn tost_from_unpaired_result(
     out: &UnpairedTResult,
     welch: bool,
@@ -854,9 +887,24 @@ pub fn tost_from_unpaired_result(
     } else {
         0.0
     };
+    let ncp_scale = if welch {
+        if out.se_difference > 0.0 { sp / out.se_difference } else { 0.0 }
+    } else {
+        let na = out.n_a as f64;
+        let nb = out.n_b as f64;
+        ((na * nb) / (na + nb)).sqrt()
+    };
     let label = if welch { "Welch's TOST" } else { "Unpaired Student TOST" };
     tost_from_contrast(
-        TostContrastInput { method_label: label, estimate: out.difference, se: out.se_difference, df: out.df, std_sd: sp, std_sd_label: "Pooled SD" },
+        TostContrastInput {
+            method_label: label,
+            estimate: out.difference,
+            se: out.se_difference,
+            df: out.df,
+            std_sd: sp,
+            std_sd_label: "Pooled SD",
+            ncp_scale,
+        },
         eq,
         confidence,
     )
@@ -864,8 +912,8 @@ pub fn tost_from_unpaired_result(
 
 /// Evaluate TOST equivalence from an already-computed [`PairedTResult`] (Schuirmann 1987; Lakens 2017).
 ///
-/// Standardized bounds (`EquivalenceBoundsUnit::Standardized`) are converted to raw units using
-/// the sample standard deviation of paired differences (`out.sd_of_differences`).
+/// Standardized bounds (`EquivalenceBoundsUnit::Standardized`) use the SD of paired differences
+/// (`out.sd_of_differences`) and exact noncentral-*t* tails with `ncp = d_bound * sqrt(n_pairs)`.
 pub fn tost_from_paired_result(out: &PairedTResult, eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<TostResult, StatsError> {
     tost_from_contrast(
         TostContrastInput {
@@ -875,6 +923,7 @@ pub fn tost_from_paired_result(out: &PairedTResult, eq: EquivalenceSpec, confide
             df: out.df,
             std_sd: out.sd_of_differences,
             std_sd_label: "SD of paired differences",
+            ncp_scale: (out.n_pairs as f64).sqrt(),
         },
         eq,
         confidence,
@@ -884,8 +933,8 @@ pub fn tost_from_paired_result(out: &PairedTResult, eq: EquivalenceSpec, confide
 /// Evaluate TOST equivalence from an already-computed [`OneSampleTResult`] (raw or pre-summarized;
 /// Schuirmann 1987; Lakens 2017).
 ///
-/// Standardized bounds (`EquivalenceBoundsUnit::Standardized`) are converted to raw units using
-/// the sample standard deviation (`out.sd`).
+/// Standardized bounds (`EquivalenceBoundsUnit::Standardized`) use the sample standard deviation
+/// (`out.sd`) and exact noncentral-*t* tails with `ncp = d_bound * sqrt(n)`.
 pub fn tost_from_one_sample_result(out: &OneSampleTResult, eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<TostResult, StatsError> {
     tost_from_contrast(
         TostContrastInput {
@@ -895,6 +944,7 @@ pub fn tost_from_one_sample_result(out: &OneSampleTResult, eq: EquivalenceSpec, 
             df: out.df,
             std_sd: out.sd,
             std_sd_label: "Sample SD",
+            ncp_scale: (out.n as f64).sqrt(),
         },
         eq,
         confidence,

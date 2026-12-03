@@ -10,10 +10,7 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, widgets};
 use crate::i18n::tr;
 
 use super::helpers::{MediaControlsSpec, StudioButtonSpec, StudioChipSpec, render_canvas_media_buttons, studio_chip, studio_full_button};
-use super::{
-    LayoutPanelSizeDraft, PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState, overlay_pending_layout_items,
-    set_studio_panel_size_preview,
-};
+use super::{LayoutPanelSizeDraft, PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState, set_studio_panel_size_preview};
 
 /// Auto-arrange `LiveGraph`/`LiveTable` panels inside the printable page bounds, expanding rows
 /// when `panel_count > rows * cols` so excess panels are never pushed off-page (`AUD-09-19`).
@@ -71,7 +68,7 @@ pub(super) fn render_page_layout_composer_studio(
             meta,
             &StudioChipSpec {
                 label: "85 mm",
-                tooltip: "Single-column journal width (85 mm)",
+                tooltip: tr(locale, "studio.tip.layout_preset_1col"),
                 max_w: 68.0,
                 selected: is_85,
                 enabled: ctx_in.enabled,
@@ -90,7 +87,7 @@ pub(super) fn render_page_layout_composer_studio(
             meta,
             &StudioChipSpec {
                 label: "114 mm",
-                tooltip: "1.5-column journal width (114 mm)",
+                tooltip: tr(locale, "studio.tip.layout_preset_15col"),
                 max_w: 68.0,
                 selected: is_114,
                 enabled: ctx_in.enabled,
@@ -109,7 +106,7 @@ pub(super) fn render_page_layout_composer_studio(
             meta,
             &StudioChipSpec {
                 label: "174 mm",
-                tooltip: "Double-column journal width (174 mm)",
+                tooltip: tr(locale, "studio.tip.layout_preset_2col"),
                 max_w: 68.0,
                 selected: is_174,
                 enabled: ctx_in.enabled,
@@ -128,7 +125,7 @@ pub(super) fn render_page_layout_composer_studio(
             meta,
             &StudioChipSpec {
                 label: "A4",
-                tooltip: "ISO A4 portrait (210 × 297 mm)",
+                tooltip: tr(locale, "studio.tip.layout_preset_a4"),
                 max_w: 48.0,
                 selected: false,
                 enabled: ctx_in.enabled,
@@ -147,7 +144,7 @@ pub(super) fn render_page_layout_composer_studio(
             meta,
             &StudioChipSpec {
                 label: tr(locale, "inspector.layout.preset_letter"),
-                tooltip: "US Letter portrait (8.5 × 11 in)",
+                tooltip: tr(locale, "studio.tip.layout_preset_letter"),
                 max_w: 92.0,
                 selected: false,
                 enabled: ctx_in.enabled,
@@ -173,7 +170,7 @@ pub(super) fn render_page_layout_composer_studio(
             meta,
             &StudioChipSpec {
                 label: tr(locale, "inspector.layout.portrait"),
-                tooltip: "Portrait page orientation",
+                tooltip: tr(locale, "studio.tip.layout_orient_portrait"),
                 max_w: 116.0,
                 selected: is_port,
                 enabled: ctx_in.enabled,
@@ -192,7 +189,7 @@ pub(super) fn render_page_layout_composer_studio(
             meta,
             &StudioChipSpec {
                 label: tr(locale, "inspector.layout.landscape"),
-                tooltip: "Landscape page orientation",
+                tooltip: tr(locale, "studio.tip.layout_orient_landscape"),
                 max_w: 116.0,
                 selected: !is_port,
                 enabled: ctx_in.enabled,
@@ -218,7 +215,7 @@ pub(super) fn render_page_layout_composer_studio(
             meta,
             &StudioChipSpec {
                 label: "-",
-                tooltip: "Decrease page margin (mm)",
+                tooltip: tr(locale, "studio.tip.layout_margin_dec"),
                 max_w: 28.0,
                 selected: false,
                 enabled: ctx_in.enabled && state.layout_margin_mm > 2,
@@ -244,7 +241,7 @@ pub(super) fn render_page_layout_composer_studio(
             meta,
             &StudioChipSpec {
                 label: "+",
-                tooltip: "Increase page margin (mm)",
+                tooltip: tr(locale, "studio.tip.layout_margin_inc"),
                 max_w: 28.0,
                 selected: false,
                 enabled: ctx_in.enabled && state.layout_margin_mm < 40,
@@ -280,9 +277,9 @@ pub(super) fn render_page_layout_composer_studio(
         for dpi in [300u16, 600, 1200] {
             let wid = format!("inspector.layout.dpi.{dpi}");
             let dpi_tip = match dpi {
-                300 => "300 DPI: standard print and screen export density",
-                600 => "600 DPI: high-resolution journal figure export density",
-                _ => "1200 DPI: ultra-sharp line art and fine symbol rasterization",
+                300 => tr(locale, "studio.tip.layout_dpi_300"),
+                600 => tr(locale, "studio.tip.layout_dpi_600"),
+                _ => tr(locale, "studio.tip.layout_dpi_1200"),
             };
             if studio_chip(
                 ui,
@@ -311,7 +308,7 @@ pub(super) fn render_page_layout_composer_studio(
             meta,
             &StudioChipSpec {
                 label: snap_lbl,
-                tooltip: "Snap dragged panels to page margins and neighbor edges",
+                tooltip: tr(locale, "studio.tip.layout_snap"),
                 max_w: 132.0,
                 selected: state.snap_enabled,
                 enabled: ctx_in.enabled,
@@ -340,7 +337,7 @@ pub(super) fn render_page_layout_composer_studio(
                 meta,
                 &StudioChipSpec {
                     label: lbl,
-                    tooltip: "Panel arrangement grid template",
+                    tooltip: tr(locale, "studio.tip.layout_grid"),
                     max_w: 46.0,
                     selected: sel,
                     enabled: ctx_in.enabled,
@@ -375,7 +372,7 @@ pub(super) fn render_page_layout_composer_studio(
         meta,
         &StudioButtonSpec {
             label: tr(locale, "inspector.layout.align_origins"),
-            tooltip: "Align adjacent plot origins across panels",
+            tooltip: tr(locale, "studio.tip.layout_align_origins"),
             selected: spec.align_plot_origins,
             enabled: ctx_in.enabled,
             primary: false,
@@ -402,7 +399,7 @@ pub(super) fn render_page_layout_composer_studio(
                 meta,
                 &StudioChipSpec {
                     label: lbl,
-                    tooltip: "Panel badge lettering",
+                    tooltip: tr(locale, "studio.tip.layout_badges"),
                     max_w: 88.0,
                     selected: spec.panel_badges == style,
                     enabled: ctx_in.enabled,
@@ -443,7 +440,7 @@ pub(super) fn render_page_layout_composer_studio(
                 meta,
                 &StudioChipSpec {
                     label: lbl,
-                    tooltip: "Reorder panel paint z-order depth",
+                    tooltip: tr(locale, "studio.tip.layout_reorder_z"),
                     max_w: 118.0,
                     selected: false,
                     enabled: can_reorder,
@@ -451,7 +448,7 @@ pub(super) fn render_page_layout_composer_studio(
                     widget_id: &wid,
                     role: "button",
                     command_id: Some("layout.reorderPanel"),
-                    disabled_reason: (!can_reorder).then_some("Place at least 2 panels to reorder z-order"),
+                    disabled_reason: (!can_reorder).then_some(tr(locale, "studio.disabled.need_two_panels")),
                 },
             ) {
                 intents
@@ -467,13 +464,13 @@ pub(super) fn render_page_layout_composer_studio(
         meta,
         &StudioButtonSpec {
             label: tr(locale, "cmd.ui.layout.equalizeScaling.open"),
-            tooltip: "Match plot scaling across live graph panels",
+            tooltip: tr(locale, "studio.tip.layout_equalize_scaling"),
             selected: false,
             enabled: ctx_in.enabled && has_live_graphs,
             primary: false,
             widget_id: "inspector.layout.equalize_scaling",
             command_id: Some("ui.layout.equalizeScaling.open"),
-            disabled_reason: (!has_live_graphs).then_some("Place at least 1 LiveGraph panel first"),
+            disabled_reason: (!has_live_graphs).then_some(tr(locale, "studio.disabled.need_one_live_graph")),
         },
     ) {
         intents.push_ui("ui.layout.equalizeScaling.open", json!({ "sheet_id": ls.id.as_str() }));
@@ -490,7 +487,7 @@ pub(super) fn render_page_layout_composer_studio(
         meta,
         &StudioButtonSpec {
             label: tr(locale, "cmd.ui.layout.composer.open"),
-            tooltip: "Open full Page Layout Composer dialog",
+            tooltip: tr(locale, "studio.tip.layout_composer"),
             selected: false,
             enabled: ctx_in.enabled,
             primary: false,
@@ -507,7 +504,7 @@ pub(super) fn render_page_layout_composer_studio(
         meta,
         &StudioButtonSpec {
             label: tr(locale, "cmd.ui.export.figure.open"),
-            tooltip: "Export layout page to PDF, SVG, or PNG",
+            tooltip: tr(locale, "studio.tip.layout_export"),
             selected: false,
             enabled: ctx_in.enabled,
             primary: true,
@@ -542,7 +539,7 @@ fn render_layout_add_panel_controls(
         for (idx, gs) in graphs.iter().enumerate() {
             let label = format!("+ {}", gs.title);
             let widget_id = format!("studio.layout.add_panel.{idx}");
-            let tip = format!("Add a panel for {} to this layout", gs.title);
+            let tip = tr(locale, "studio.tip.layout_add_panel").replace("{title}", &gs.title);
             if studio_chip(
                 ui,
                 tokens,
@@ -760,7 +757,7 @@ fn render_selected_panel_bounds_controls(
             state.panel_size_draft = None;
         }
         if (commit_w - bounds.width).abs() > 1e-6 || (commit_h - bounds.height).abs() > 1e-6 {
-            let mut next_items = overlay_pending_layout_items(ls, state.pending_edit.as_ref());
+            let mut next_items = state.overlay_layout_items(ls);
             if let Some(it) = next_items.iter_mut().find(|it| it.id() == item_id)
                 && let Some(b) = layout_item_bounds_mut(it)
             {

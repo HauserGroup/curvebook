@@ -287,7 +287,7 @@ pub(super) fn render_data_tab(
                 checked: all_raw_shown,
                 is_radio: false,
                 enabled: ctx_in.enabled,
-                disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+                disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
                 font_size: tokens.metrics.font_ui_body_pt,
                 row_height: tokens.metrics.min_hit_target_pt,
                 z_layer: ZLayer::Workspace,
@@ -339,7 +339,7 @@ pub(super) fn render_data_tab(
                 checked: gs.spec.survival_number_at_risk,
                 is_radio: false,
                 enabled: ctx_in.enabled,
-                disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+                disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
                 font_size: tokens.metrics.font_ui_body_pt,
                 row_height: tokens.metrics.min_hit_target_pt,
                 z_layer: ZLayer::Workspace,
@@ -381,7 +381,7 @@ pub(super) fn render_data_tab(
             meta,
             &StudioButtonSpec {
                 label: tr(locale, "inspector.graph.bubble_mv_encoding"),
-                tooltip: "Open Multivariate Bubble Plot settings",
+                tooltip: tr(locale, "studio.tip.mv_open_bubble_dialog"),
                 selected: false,
                 enabled: ctx_in.enabled,
                 primary: false,
@@ -399,7 +399,7 @@ pub(super) fn render_data_tab(
         meta,
         &StudioButtonSpec {
             label: tr(locale, "btn.apply_style_from"),
-            tooltip: "Clone graph styling from another sheet",
+            tooltip: tr(locale, "studio.tip.apply_style_from"),
             selected: false,
             enabled: ctx_in.enabled,
             primary: false,
@@ -409,6 +409,28 @@ pub(super) fn render_data_tab(
         },
     ) {
         intents.push_ui("ui.applyStyleFrom.open", json!({ "sheet_id": gs.id.as_str() }));
+    }
+}
+
+fn is_overlay_eligible_for_series(rs: &ResultSheet, series: &SeriesSpec) -> bool {
+    if matches!(rs.status, curvebook_doc::ResultStatus::Failed { .. }) {
+        return false;
+    }
+    let has_non_roc_curve = rs.fitted_curves.iter().any(|fc| !fc.equation_id.eq_ignore_ascii_case("ROC"));
+    let kind_ok = crate::egui_shell::dialog_actions::is_xy_overlay_compatible_result(rs)
+        || (matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::ImportedSnapshot(_)) && has_non_roc_curve);
+    if !kind_ok {
+        return false;
+    }
+    if rs.analysis.source_sheet_id.as_ref().is_some_and(|src| series.source_sheet_id != *src) {
+        return false;
+    }
+    if has_non_roc_curve {
+        rs.fitted_curves.iter().any(|fc| !fc.equation_id.eq_ignore_ascii_case("ROC") && fc.data_set_index == series.data_set_index)
+    } else if rs.status == curvebook_doc::ResultStatus::Dirty {
+        rs.analysis.selected_data_sets.is_empty() || rs.analysis.selected_data_sets.contains(&series.data_set_index)
+    } else {
+        false
     }
 }
 
@@ -430,8 +452,12 @@ fn render_regression_overlay_controls(
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
-    let compatible_fits: Vec<&ResultSheet> =
-        app.document().result_sheets.iter().filter(|rs| crate::egui_shell::dialog_actions::is_xy_overlay_compatible_result(rs)).collect();
+    let compatible_fits: Vec<&ResultSheet> = app
+        .document()
+        .result_sheets
+        .iter()
+        .filter(|rs| !targets.is_empty() && targets.iter().any(|s| is_overlay_eligible_for_series(rs, s)))
+        .collect();
     let any_overlay = targets.iter().any(|s| s.regression_overlay.is_some());
     if !compatible_fits.is_empty() || any_overlay {
         ui.add_space(tokens.metrics.space_md);
@@ -440,14 +466,16 @@ fn render_regression_overlay_controls(
         ui.horizontal_wrapped(|row| {
             row.spacing_mut().item_spacing = Vec2::splat(gap);
             for (idx, rs) in compatible_fits.iter().enumerate() {
-                let selected = targets.iter().all(|s| s.regression_overlay.as_ref().is_some_and(|o| o.result_sheet_id == rs.id));
+                let mut eligible = targets.iter().filter(|s| is_overlay_eligible_for_series(rs, s)).peekable();
+                let selected =
+                    eligible.peek().is_some() && eligible.all(|s| s.regression_overlay.as_ref().is_some_and(|o| o.result_sheet_id == rs.id));
                 if studio_chip(
                     row,
                     tokens,
                     meta,
                     &StudioChipSpec {
                         label: rs.title(),
-                        tooltip: "Attach fitted regression curve overlay to series",
+                        tooltip: tr(locale, "studio.tip.attach_overlay"),
                         max_w: 140.0,
                         selected,
                         enabled: ctx_in.enabled,
@@ -478,7 +506,7 @@ fn render_regression_overlay_controls(
                     meta,
                     &StudioChipSpec {
                         label: tr(locale, "fg.clear_overlay"),
-                        tooltip: "Remove regression curve overlay from series",
+                        tooltip: tr(locale, "studio.tip.clear_overlay"),
                         max_w: 120.0,
                         selected: false,
                         enabled: ctx_in.enabled,
@@ -515,7 +543,7 @@ fn render_regression_overlay_controls(
                 checked: true,
                 is_radio: false,
                 enabled: ctx_in.enabled,
-                disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+                disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
                 font_size: tokens.metrics.font_ui_body_pt,
                 row_height: tokens.metrics.min_hit_target_pt,
                 z_layer: ZLayer::Workspace,
@@ -572,7 +600,7 @@ fn render_series_selector(
                 meta,
                 &StudioSeriesChipSpec {
                     label: tr(locale, "fg.apply_globally"),
-                    tooltip: "Edit formatting for all series on this graph at once",
+                    tooltip: tr(locale, "studio.tip.all_series"),
                     max_w: 124.0,
                     selected: apply_all,
                     enabled,
@@ -597,7 +625,7 @@ fn render_series_selector(
                 meta,
                 &StudioSeriesChipSpec {
                     label: &base_lbl,
-                    tooltip: "Format only this series",
+                    tooltip: tr(locale, "studio.tip.single_series"),
                     max_w: 120.0,
                     selected: !apply_all && idx == sel_idx,
                     enabled,
@@ -707,7 +735,7 @@ fn render_grouped_arrangement_grid(
                     cell_w,
                     &StudioButtonSpec {
                         label: lbl,
-                        tooltip: "Grouped bar or point cluster arrangement",
+                        tooltip: tr(locale, "studio.tip.grouped_arrangement"),
                         selected: gs.spec.grouped_arrangement == arr,
                         enabled: ctx_in.enabled,
                         primary: false,
@@ -751,7 +779,7 @@ fn render_series_color_picker(
             label: tr(locale, "inspector.graph.color"),
             value_text: &value_text,
             is_mixed: uniform.is_none(),
-            tooltip: "Choose series color from palette or neutral inks",
+            tooltip: tr(locale, "studio.tip.palette_choose"),
             swatch,
             open: is_open,
             enabled: ctx_in.enabled,
@@ -850,7 +878,7 @@ fn render_symbol_controls(
     let active_shape_idx = uniform_shape.and_then(|sh| shapes.iter().position(|(s, _, _)| *s == sh)).unwrap_or(usize::MAX);
     let seg_opts: Vec<SegmentedOption<'_>> = shapes
         .iter()
-        .map(|(_, lbl, wid)| SegmentedOption { widget_id: wid, label: lbl, tooltip: Some("Set series marker shape"), value: None })
+        .map(|(_, lbl, wid)| SegmentedOption { widget_id: wid, label: lbl, tooltip: Some(tr(locale, "studio.tip.marker_shape")), value: None })
         .collect();
     if let Some(chosen_idx) = segmented_control(ui, tokens, meta, &seg_opts, active_shape_idx, ctx_in.enabled, ZLayer::Workspace) {
         let mut fields = Map::new();
@@ -894,7 +922,7 @@ fn render_symbol_controls(
             );
         }
         StudioSpinnerOutcome::Committed(size_pt) => {
-            state.clear_pending_for_control("inspector.graph.symbol_size_pt");
+            state.retain_pending_for_direct_commit("inspector.graph.symbol_size_pt");
             let mut fields = Map::new();
             fields.insert(String::from("marker"), json!({ "size_pt": size_pt }));
             push_series_patch(gs, sel_idx, apply_all, fields, intents);
@@ -922,7 +950,7 @@ fn render_symbol_controls(
             label: tr(locale, "fg.symbol_fill"),
             value_text: fill_text,
             is_mixed: uniform_fill.is_none(),
-            tooltip: "Choose symbol interior fill style",
+            tooltip: tr(locale, "studio.tip.marker_fill"),
             swatch: None,
             open: is_open,
             enabled: ctx_in.enabled && any_marker,
@@ -1016,7 +1044,7 @@ fn render_line_controls(
                 label: tr(locale, "fg.line_dash"),
                 value_text: style_text,
                 is_mixed: uniform_dash.is_none(),
-                tooltip: "Set connecting line dash pattern or hide line",
+                tooltip: tr(locale, "studio.tip.line_dash"),
                 swatch: None,
                 open: is_open,
                 enabled: ctx_in.enabled,
@@ -1116,7 +1144,7 @@ fn render_line_controls(
             );
         }
         StudioSpinnerOutcome::Committed(width_pt) => {
-            state.clear_pending_for_control("inspector.graph.line_width_pt");
+            state.retain_pending_for_direct_commit("inspector.graph.line_width_pt");
             let mut fields = Map::new();
             fields.insert(String::from("connecting_line"), json!({ "stroke_width_pt": width_pt }));
             push_series_patch(gs, sel_idx, apply_all, fields, intents);
@@ -1185,7 +1213,7 @@ fn render_bar_width_controls(
             );
         }
         StudioSpinnerOutcome::Committed(width_pt) => {
-            state.clear_pending_for_control("inspector.graph.bar_width_pt");
+            state.retain_pending_for_direct_commit("inspector.graph.bar_width_pt");
             let mut fields = Map::new();
             fields.insert(String::from("bar_width_pt"), json!(width_pt));
             push_series_patch(gs, sel_idx, apply_all, fields, intents);
@@ -1203,7 +1231,7 @@ fn render_bar_width_controls(
         meta,
         &StudioChipSpec {
             label: tr(locale, "fg.bar_width_auto"),
-            tooltip: "Reset bar width to automatic slot sizing",
+            tooltip: tr(locale, "studio.tip.bar_width_auto"),
             max_w: 112.0,
             selected: all_auto,
             enabled: ctx_in.enabled && !all_auto,
@@ -1211,7 +1239,7 @@ fn render_bar_width_controls(
             widget_id: "inspector.graph.bar_width_auto",
             role: "button",
             command_id: Some("graph.setSeries"),
-            disabled_reason: all_auto.then_some("Bar width is already set to Auto"),
+            disabled_reason: all_auto.then_some(tr(locale, "studio.disabled.bar_width_auto")),
         },
     ) {
         let mut fields = Map::new();
@@ -1252,7 +1280,7 @@ fn render_error_bar_controls(
             label: tr(locale, "inspector.graph.eb.metric"),
             value_text: metric_text,
             is_mixed: uniform_metric.is_none(),
-            tooltip: "Select Y error bar dispersion metric",
+            tooltip: tr(locale, "studio.tip.error_bar_metric"),
             swatch: None,
             open: is_open,
             enabled: ctx_in.enabled,
@@ -1322,7 +1350,12 @@ fn render_error_bar_controls(
         let active_dir = uniform_dir.and_then(|dir| dirs.iter().position(|(d, _, _)| *d == dir)).unwrap_or(usize::MAX);
         let opts: Vec<SegmentedOption<'_>> = dirs
             .iter()
-            .map(|(_, lbl, wid)| SegmentedOption { widget_id: wid, label: lbl, tooltip: Some("Set error bar direction"), value: None })
+            .map(|(_, lbl, wid)| SegmentedOption {
+                widget_id: wid,
+                label: lbl,
+                tooltip: Some(tr(locale, "studio.tip.error_bar_direction")),
+                value: None,
+            })
             .collect();
         if let Some(chosen) = segmented_control(ui, tokens, meta, &opts, active_dir, ctx_in.enabled, ZLayer::Workspace) {
             push_existing_error_bar_patch(gs, sel_idx, apply_all, json!({ "direction": dirs[chosen].0 }), intents);
@@ -1349,13 +1382,13 @@ fn render_graph_orientation_control(
         SegmentedOption {
             widget_id: "inspector.graph.orientation.vertical",
             label: tr(locale, "inspector.graph.orientation.vertical"),
-            tooltip: Some("Orient plot vertically"),
+            tooltip: Some(tr(locale, "studio.tip.orient_vertical")),
             value: Some(json!("vertical")),
         },
         SegmentedOption {
             widget_id: "inspector.graph.orientation.horizontal",
             label: tr(locale, "inspector.graph.orientation.horizontal"),
-            tooltip: Some("Orient plot horizontally"),
+            tooltip: Some(tr(locale, "studio.tip.orient_horizontal")),
             value: Some(json!("horizontal")),
         },
     ];
@@ -1416,7 +1449,7 @@ fn render_data_advanced_section(
                     quarter_w,
                     &StudioButtonSpec {
                         label: &lbl,
-                        tooltip: "Set series opacity percentage",
+                        tooltip: tr(locale, "studio.tip.series_opacity"),
                         selected: uniform_pct.is_some_and(|p| p.abs_diff(pct) <= 4),
                         enabled: ctx_in.enabled,
                         primary: false,
@@ -1446,7 +1479,7 @@ fn render_data_advanced_section(
                     checked: show_symbols,
                     is_radio: false,
                     enabled: ctx_in.enabled,
-                    disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+                    disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
                     font_size: tokens.metrics.font_ui_body_pt,
                     row_height: tokens.metrics.min_hit_target_pt,
                     z_layer: ZLayer::Workspace,
@@ -1511,7 +1544,7 @@ fn render_data_advanced_section(
                         half_w,
                         &StudioButtonSpec {
                             label: lbl,
-                            tooltip: "Switch series graphical representation",
+                            tooltip: tr(locale, "studio.tip.switch_gdo"),
                             selected,
                             enabled: ctx_in.enabled,
                             primary: false,
@@ -1568,7 +1601,7 @@ fn render_data_advanced_section(
                         meta,
                         &StudioChipSpec {
                             label: lbl,
-                            tooltip: "Connect replicate centers or individual subject trajectories",
+                            tooltip: tr(locale, "studio.tip.connect_replicates"),
                             max_w: 168.0,
                             selected: uniform_rl == Some(mode),
                             enabled: ctx_in.enabled,
@@ -1631,7 +1664,7 @@ fn render_data_advanced_section(
                     );
                 }
                 StudioSpinnerOutcome::Committed(w) => {
-                    state.clear_pending_for_control("inspector.graph.bar_border_width_pt");
+                    state.retain_pending_for_direct_commit("inspector.graph.bar_border_width_pt");
                     let mut fields = Map::new();
                     fields.insert(String::from("border_width_pt"), json!(w));
                     push_series_patch(gs, sel_idx, apply_all, fields, intents);
@@ -1681,7 +1714,7 @@ fn render_data_advanced_section(
                     );
                 }
                 StudioSpinnerOutcome::Committed(w) => {
-                    state.clear_pending_for_control("inspector.graph.error_bar_stroke_pt");
+                    state.retain_pending_for_direct_commit("inspector.graph.error_bar_stroke_pt");
                     push_existing_error_bar_patch(gs, sel_idx, apply_all, json!({ "stroke_width_pt": w }), intents);
                 }
                 StudioSpinnerOutcome::Cancelled => {
@@ -1711,7 +1744,7 @@ fn render_data_advanced_section(
                     checked: all_half,
                     is_radio: false,
                     enabled: ctx_in.enabled,
-                    disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+                    disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
                     font_size: tokens.metrics.font_ui_body_pt,
                     row_height: tokens.metrics.min_hit_target_pt,
                     z_layer: ZLayer::Workspace,
@@ -1767,7 +1800,7 @@ fn render_data_advanced_section(
                     half_w,
                     &StudioButtonSpec {
                         label: lbl,
-                        tooltip: "Bind series to Left Y or Right Y2 axis",
+                        tooltip: tr(tokens.locale, "studio.tip.series_axis_bind"),
                         selected: uniform_y2 == Some(y2_target),
                         enabled: ctx_in.enabled,
                         primary: false,
@@ -1790,7 +1823,7 @@ fn render_data_advanced_section(
             step_per_pt: 0.05,
             decimals: 2,
             enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
             allow_unit_switch: false,
             ..ScrubUnitFieldConfig::new("inspector.graph.series_offset_x", tr(locale, "inspector.graph.series_offset_x"), -1000.0, 1000.0)
         };
@@ -1813,7 +1846,7 @@ fn render_data_advanced_section(
                 );
             }
             StudioSpinnerOutcome::Committed(x_val) => {
-                state.clear_pending_for_control("inspector.graph.series_offset_x");
+                state.retain_pending_for_direct_commit("inspector.graph.series_offset_x");
                 let mut fields = Map::new();
                 fields.insert(String::from("offset"), json!({ "x_data": x_val }));
                 push_series_patch(gs, sel_idx, apply_all, fields, intents);
@@ -1838,7 +1871,7 @@ fn render_data_advanced_section(
                 checked: gs.spec.forest_show_pooled_diamond,
                 is_radio: false,
                 enabled: ctx_in.enabled,
-                disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+                disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
                 font_size: tokens.metrics.font_ui_body_pt,
                 row_height: tokens.metrics.min_hit_target_pt,
                 z_layer: ZLayer::Workspace,
@@ -1864,7 +1897,7 @@ fn render_data_advanced_section(
                 checked: gs.spec.estimation_paired_lines,
                 is_radio: false,
                 enabled: ctx_in.enabled,
-                disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+                disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
                 font_size: tokens.metrics.font_ui_body_pt,
                 row_height: tokens.metrics.min_hit_target_pt,
                 z_layer: ZLayer::Workspace,
@@ -1953,7 +1986,7 @@ fn render_advanced_palette_and_cvd(
                 meta,
                 &StudioChipSpec {
                     label: lbl,
-                    tooltip: "Simulate color vision deficiency on palette swatches",
+                    tooltip: tr(locale, "studio.tip.cvd_sim"),
                     max_w: 96.0,
                     selected: state.graph_inspector.cvd_preview == cvd,
                     enabled: ctx_in.enabled,

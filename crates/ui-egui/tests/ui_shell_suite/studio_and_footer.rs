@@ -3083,3 +3083,61 @@ fn wf64_bar_border_apply_globally_and_wf63_forest_pooled_diamond() -> TestRes {
     assert_eq!(gs(&drv, "g-forest")?.spec.forest_show_pooled_diamond, !initial_pooled);
     Ok(())
 }
+
+#[test]
+fn studio_regression_overlay_filters_by_source_and_dataset_compatibility() -> TestRes {
+    let mut app = UiApp::new();
+    exec_batch(
+        &mut app,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "xy-a", "title": "Table A", "kind": "xy", "cols": 2, "rows": 4, "auto_graph": false })),
+            ("table.setXCells", json!({ "sheet_id": "xy-a", "values": [1.0, 2.0, 3.0, 4.0] })),
+            ("table.setCells", json!({ "sheet_id": "xy-a", "rows": [[2.0, 10.0], [4.0, 20.0], [6.0, 30.0], [8.0, 40.0]] })),
+            ("sheet.createData", json!({ "sheet_id": "xy-b", "title": "Table B", "kind": "xy", "cols": 1, "rows": 4, "auto_graph": false })),
+            ("table.setXCells", json!({ "sheet_id": "xy-b", "values": [1.0, 2.0, 3.0, 4.0] })),
+            ("table.setCells", json!({ "sheet_id": "xy-b", "rows": [[5.0], [10.0], [15.0], [20.0]] })),
+            ("graph.create", json!({ "sheet_id": "g-a", "data_sheet_id": "xy-a", "title": "Graph A" })),
+            (
+                "analysis.run",
+                json!({ "sheet_id": "rs-a-ds1", "title": "Fit A DS1", "source_sheet_id": "xy-a", "kind": "linear_regression", "selected_data_sets": [1] }),
+            ),
+            (
+                "analysis.run",
+                json!({ "sheet_id": "rs-b-ds0", "title": "Fit B DS0", "source_sheet_id": "xy-b", "kind": "linear_regression", "selected_data_sets": [0] }),
+            ),
+        ],
+    )?;
+    // Also add a series from xy-b onto g-a to test multi-source selection behavior.
+    edit_doc(&mut app, |doc| {
+        let gs = doc.graph_sheet_mut(&SheetId::new("g-a")).ok_or("missing g-a")?;
+        let mut s_b = gs.spec.series[0].clone();
+        s_b.source_sheet_id = SheetId::new("xy-b");
+        s_b.data_set_index = 0;
+        gs.spec.series.push(s_b);
+        Ok(())
+    })?;
+    let mut drv = make_sync_commit_driver(app, 1280.0, 800.0);
+    open_graph_inspector_human(&mut drv, &SheetId::new("g-a"), "data")?;
+    ensure_inspector_advanced(&mut drv, "data")?;
+
+    // Series 0 (xy-a, dataset 0): neither rs-a-ds1 (dataset 1) nor rs-b-ds0 (xy-b) is compatible.
+    assert!(drv.frame_meta().find_by_widget_id("inspector.graph.overlay.attach.0").is_none(), "Series 0 (xy-a ds 0) must not show incompatible fits");
+
+    // Series 1 (xy-a, dataset 1): ONLY rs-a-ds1 is shown, and clicking attaches it.
+    click_studio_inspector(&mut drv, "inspector.graph.series.1")?;
+    let chip_ds1 =
+        drv.frame_meta().find_by_widget_id("inspector.graph.overlay.attach.0").ok_or("expected compatible Fit A DS1 chip on series 1")?.clone();
+    assert_eq!(chip_ds1.label, "Fit A DS1");
+    assert!(drv.frame_meta().find_by_widget_id("inspector.graph.overlay.attach.1").is_none());
+    click_studio_inspector(&mut drv, "inspector.graph.overlay.attach.0")?;
+    assert_eq!(gs(&drv, "g-a")?.spec.series[1].regression_overlay.as_ref().map(|o| o.result_sheet_id.as_str()), Some("rs-a-ds1"));
+
+    // Series 2 (xy-b, dataset 0): ONLY rs-b-ds0 is shown (not rs-a-ds1), and not marked selected.
+    click_studio_inspector(&mut drv, "inspector.graph.series.2")?;
+    let chip_b =
+        drv.frame_meta().find_by_widget_id("inspector.graph.overlay.attach.0").ok_or("expected compatible Fit B DS0 chip on series 2")?.clone();
+    assert_eq!(chip_b.label, "Fit B DS0");
+    assert_eq!(chip_b.value, Some(json!({ "selected": false })));
+    assert!(drv.frame_meta().find_by_widget_id("inspector.graph.overlay.attach.1").is_none());
+    Ok(())
+}

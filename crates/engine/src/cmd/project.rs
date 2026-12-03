@@ -51,18 +51,38 @@ impl RecalcSummary {
     }
 }
 
-/// Refresh internal/external linked regions and run full DAG recalculation under an explicit policy.
-pub(super) fn recalculate_with_links_under_policy(
+/// Refresh internal/external linked regions and run full DAG recalculation under an explicit policy,
+/// returning both the [`RecalcSummary`] and any structured link refresh warnings.
+pub(super) fn recalculate_with_links_under_policy_and_warnings(
     doc: &mut ProjectDocument,
     include_external_links: bool,
     policy: &ExternalPathPolicy,
     cancelled: Option<&AtomicBool>,
-) -> Result<RecalcSummary, EngineError> {
+) -> Result<(RecalcSummary, Vec<String>), EngineError> {
     let external_policy = include_external_links.then_some(policy);
     let (report, refreshed_links) = dag::recalculate_project_with_links_report(doc, external_policy, cancelled)?;
+    let link_warnings = report.warning_messages();
     prune_out_of_bounds_point_overrides(doc);
     let failed_result_sheets = dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
-    Ok(RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets })
+    Ok((RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets }, link_warnings))
+}
+
+/// Incrementally recalculate the dirty transitive closure of `dirty_seeds` (plus any pending
+/// `ResultStatus::Dirty` sheets) and refresh internal links without recomputing unrelated branches,
+/// returning both the [`RecalcSummary`] and any structured link refresh warnings.
+///
+/// External links are refreshed only when an explicit [`ExternalPathPolicy`] is provided (`AUD-02-18`).
+pub(super) fn recalculate_dirty_with_links_and_warnings(
+    doc: &mut ProjectDocument,
+    dirty_seeds: &[SheetId],
+    external_policy: Option<&ExternalPathPolicy>,
+    cancelled: Option<&AtomicBool>,
+) -> Result<(RecalcSummary, Vec<String>), EngineError> {
+    let (report, refreshed_links) = dag::recalculate_dirty_with_links_report(doc, dirty_seeds, external_policy, cancelled)?;
+    let link_warnings = report.warning_messages();
+    prune_out_of_bounds_point_overrides(doc);
+    let failed_result_sheets = dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
+    Ok((RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets }, link_warnings))
 }
 
 /// Incrementally recalculate the dirty transitive closure of `dirty_seeds` (plus any pending
@@ -75,10 +95,8 @@ pub(super) fn recalculate_dirty_with_links(
     external_policy: Option<&ExternalPathPolicy>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<RecalcSummary, EngineError> {
-    let (report, refreshed_links) = dag::recalculate_dirty_with_links_report(doc, dirty_seeds, external_policy, cancelled)?;
-    prune_out_of_bounds_point_overrides(doc);
-    let failed_result_sheets = dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
-    Ok(RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets })
+    let (summary, _) = recalculate_dirty_with_links_and_warnings(doc, dirty_seeds, external_policy, cancelled)?;
+    Ok(summary)
 }
 
 /// Format current system wall-clock time as `"unix:<seconds>"`.
@@ -219,6 +237,60 @@ fn collect_inline_hook_sheet_ids(text: &str, out: &mut HashSet<SheetId>) {
     }
 }
 
+fn collect_graph_referenced_sheet_ids(gs: &curvebook_doc::GraphSheet, refs: &mut HashSet<SheetId>) {
+    refs.insert(gs.spec.primary_source_sheet_id.clone());
+    for s in &gs.spec.series {
+        refs.insert(s.source_sheet_id.clone());
+        if let Some(ov) = &s.regression_overlay {
+            refs.insert(ov.result_sheet_id.clone());
+        }
+        if let Some(label) = &s.legend_label {
+            collect_inline_hook_sheet_ids(label, refs);
+        }
+    }
+    for cmp in &gs.spec.comparisons {
+        refs.insert(cmp.result_sheet_id.clone());
+        if let curvebook_doc::BracketLabelMode::Custom(label) = &cmp.label_mode {
+            collect_inline_hook_sheet_ids(label, refs);
+        }
+    }
+    if let Some(cld) = &gs.spec.compact_letter_display {
+        refs.insert(cld.result_sheet_id.clone());
+    }
+    for ann in &gs.spec.annotations {
+        match ann {
+            curvebook_doc::GraphAnnotation::EmbeddedResultTable { result_sheet_id, .. }
+            | curvebook_doc::GraphAnnotation::ModelEquation { result_sheet_id, .. } => {
+                refs.insert(result_sheet_id.clone());
+            }
+            curvebook_doc::GraphAnnotation::TextBox { markdown, .. } => collect_inline_hook_sheet_ids(markdown, refs),
+            _ => {}
+        }
+    }
+    for h in gs.spec.inline_hooks() {
+        if let Some(sid) = h.upstream_sheet_id() {
+            refs.insert(sid.clone());
+        }
+    }
+    collect_inline_hook_sheet_ids(&gs.spec.title, refs);
+    for axis in [&gs.spec.x_axis, &gs.spec.y_axis].into_iter().chain(gs.spec.y2_axis.as_ref()) {
+        collect_inline_hook_sheet_ids(&axis.title, refs);
+        for tick in &axis.additional_ticks {
+            if let Some(label) = &tick.label {
+                collect_inline_hook_sheet_ids(label, refs);
+            }
+        }
+        for thr in &axis.thresholds {
+            if let Some(label) = &thr.label {
+                collect_inline_hook_sheet_ids(label, refs);
+            }
+        }
+    }
+    for note in &gs.floating_notes {
+        collect_inline_hook_sheet_ids(&note.body_markdown, refs);
+    }
+}
+
 fn collect_all_referenced_sheet_ids(doc: &ProjectDocument) -> HashSet<SheetId> {
     let mut refs = HashSet::new();
     for ds in &doc.data_sheets {
@@ -258,43 +330,7 @@ fn collect_all_referenced_sheet_ids(doc: &ProjectDocument) -> HashSet<SheetId> {
         }
     }
     for gs in &doc.graph_sheets {
-        refs.insert(gs.spec.primary_source_sheet_id.clone());
-        for s in &gs.spec.series {
-            refs.insert(s.source_sheet_id.clone());
-            if let Some(ov) = &s.regression_overlay {
-                refs.insert(ov.result_sheet_id.clone());
-            }
-        }
-        for cmp in &gs.spec.comparisons {
-            refs.insert(cmp.result_sheet_id.clone());
-        }
-        if let Some(cld) = &gs.spec.compact_letter_display {
-            refs.insert(cld.result_sheet_id.clone());
-        }
-        for ann in &gs.spec.annotations {
-            match ann {
-                curvebook_doc::GraphAnnotation::EmbeddedResultTable { result_sheet_id, .. }
-                | curvebook_doc::GraphAnnotation::ModelEquation { result_sheet_id, .. } => {
-                    refs.insert(result_sheet_id.clone());
-                }
-                curvebook_doc::GraphAnnotation::TextBox { markdown, .. } => collect_inline_hook_sheet_ids(markdown, &mut refs),
-                _ => {}
-            }
-        }
-        for h in gs.spec.inline_hooks() {
-            if let Some(sid) = h.upstream_sheet_id() {
-                refs.insert(sid.clone());
-            }
-        }
-        collect_inline_hook_sheet_ids(&gs.spec.title, &mut refs);
-        collect_inline_hook_sheet_ids(&gs.spec.x_axis.title, &mut refs);
-        collect_inline_hook_sheet_ids(&gs.spec.y_axis.title, &mut refs);
-        if let Some(y2) = &gs.spec.y2_axis {
-            collect_inline_hook_sheet_ids(&y2.title, &mut refs);
-        }
-        for note in &gs.floating_notes {
-            collect_inline_hook_sheet_ids(&note.body_markdown, &mut refs);
-        }
+        collect_graph_referenced_sheet_ids(gs, &mut refs);
     }
     for ls in &doc.layout_sheets {
         for item in &ls.spec.items {
@@ -317,12 +353,13 @@ fn collect_all_referenced_sheet_ids(doc: &ProjectDocument) -> HashSet<SheetId> {
 }
 
 fn plan_dangling_host_collision_remap(
-    host: &ProjectDocument,
+    host_ids: &HashSet<String>,
     imported: &ProjectDocument,
+    extra_reserved: &HashSet<String>,
 ) -> Result<(BTreeMap<SheetId, SheetId>, Vec<String>), EngineError> {
-    let host_ids: HashSet<String> = collect_all_sheet_ids(host);
     let imported_ids: HashSet<String> = collect_all_sheet_ids(imported);
     let mut reserved: HashSet<String> = host_ids.union(&imported_ids).cloned().collect();
+    reserved.extend(extra_reserved.iter().cloned());
     let mut remap = BTreeMap::new();
     let mut warnings = Vec::new();
     let mut candidates: Vec<SheetId> = collect_all_referenced_sheet_ids(imported).into_iter().collect();
@@ -343,10 +380,16 @@ fn plan_dangling_host_collision_remap(
     Ok((remap, warnings))
 }
 
-fn plan_imported_id_remap(doc: &ProjectDocument, imported: &ProjectDocument) -> Result<HashMap<SheetId, SheetId>, EngineError> {
-    let doc_ids = collect_all_sheet_ids(doc);
+fn plan_imported_id_remap(
+    doc_ids: &HashSet<String>,
+    doc_refs: &HashSet<SheetId>,
+    imported: &ProjectDocument,
+    imported_refs: &HashSet<SheetId>,
+) -> Result<(HashMap<SheetId, SheetId>, HashSet<String>), EngineError> {
     let mut reserved = doc_ids.clone();
     reserved.extend(collect_all_sheet_ids(imported));
+    reserved.extend(doc_refs.iter().map(|id| id.as_str().to_owned()));
+    reserved.extend(imported_refs.iter().map(|id| id.as_str().to_owned()));
 
     let mut seen_imported: HashSet<String> = HashSet::with_capacity(imported.total_sheet_count());
     let mut id_map: HashMap<SheetId, SheetId> = HashMap::new();
@@ -361,13 +404,14 @@ fn plan_imported_id_remap(doc: &ProjectDocument, imported: &ProjectDocument) -> 
         .chain(imported.layout_sheets.iter().map(|s| &s.id))
     {
         let key = orig_id.as_str();
-        let needs_remap = doc_ids.contains(key) || !seen_imported.insert(key.to_owned());
+        let collides_with_host_ref = doc_refs.iter().any(|r| r.as_str() == key);
+        let needs_remap = doc_ids.contains(key) || collides_with_host_ref || !seen_imported.insert(key.to_owned());
         if needs_remap {
             let new_id = next_collision_free_sheet_id(orig_id, &mut reserved)?;
             id_map.entry(orig_id.clone()).or_insert(new_id);
         }
     }
-    Ok(id_map)
+    Ok((id_map, reserved))
 }
 
 /// Merge all sheets and referenced image assets from `imported` into `doc` using the single
@@ -413,15 +457,43 @@ fn merge_imported_document_with_remap_and_warnings(
         return Err(EngineError::from(DocError::TooManyImageAssets { count: total_assets, max: MAX_PROJECT_IMAGE_ASSETS }));
     }
 
-    let id_map = plan_imported_id_remap(doc, &imported)?;
-    let btree_map: BTreeMap<SheetId, SheetId> = id_map.into_iter().collect();
     curvebook_doc::pin_unscoped_info_hooks_in_document(&mut imported);
-    let (dangling_remap, dangling_warnings) = plan_dangling_host_collision_remap(doc, &imported)?;
+    let doc_ids = collect_all_sheet_ids(doc);
+    let doc_refs = collect_all_referenced_sheet_ids(doc);
+    let imp_ids = collect_all_sheet_ids(&imported);
+    let imp_refs = collect_all_referenced_sheet_ids(&imported);
+
+    let host_missing_before: Vec<SheetId> = doc_refs.iter().filter(|id| !doc_ids.contains(id.as_str())).cloned().collect();
+    let imp_missing_before: Vec<SheetId> = imp_refs.iter().filter(|id| !imp_ids.contains(id.as_str())).cloned().collect();
+
+    let (id_map, reserved_after_id_plan) = plan_imported_id_remap(&doc_ids, &doc_refs, &imported, &imp_refs)?;
+    let btree_map: BTreeMap<SheetId, SheetId> = id_map.into_iter().collect();
+    let (dangling_remap, dangling_warnings) = plan_dangling_host_collision_remap(&doc_ids, &imported, &reserved_after_id_plan)?;
     if !dangling_remap.is_empty() {
         curvebook_doc::remap_document_sheet_references(&mut imported, &dangling_remap);
     }
     if !btree_map.is_empty() {
         curvebook_doc::remap_document_sheet_ids(&mut imported, &btree_map);
+    }
+
+    let mut post_merge_ids = doc_ids;
+    post_merge_ids.extend(collect_all_sheet_ids(&imported));
+    for missing in &host_missing_before {
+        if post_merge_ids.contains(missing.as_str()) {
+            return Err(EngineError::with_code(
+                ErrorCode::Conflict,
+                format!("merge plan collided with unresolved host reference `{}`", missing.as_str()),
+            ));
+        }
+    }
+    for missing in &imp_missing_before {
+        let effective = dangling_remap.get(missing).unwrap_or(missing);
+        if post_merge_ids.contains(effective.as_str()) {
+            return Err(EngineError::with_code(
+                ErrorCode::Conflict,
+                format!("merge plan collided with unresolved imported reference `{}`", effective.as_str()),
+            ));
+        }
     }
 
     for asset in imported.image_assets {
@@ -899,7 +971,8 @@ pub struct RecalculateParams {
 pub(crate) fn exec_project_recalculate(ctx: &mut Ctx<'_>, parsed: RecalculateParams) -> Result<CommandOutcome, EngineError> {
     let include_external = parsed.include_external_links.unwrap_or(true);
     let recalc_policy = ctx.session.path_policy.clone();
-    let summary = recalculate_with_links_under_policy(&mut ctx.session.doc, include_external, &recalc_policy, Some(ctx.cancelled))?;
+    let (summary, link_warnings) =
+        recalculate_with_links_under_policy_and_warnings(&mut ctx.session.doc, include_external, &recalc_policy, Some(ctx.cancelled))?;
     let message = match summary.failure_note() {
         Some(note) => format!("recalculated project{note}"),
         None => String::from("recalculated project"),
@@ -913,7 +986,8 @@ pub(crate) fn exec_project_recalculate(ctx: &mut Ctx<'_>, parsed: RecalculatePar
             "failed_count": summary.failed_result_sheets.len(),
             "failed_result_sheets": summary.failed_json(),
         }),
-    ))
+    )
+    .with_warnings(link_warnings))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

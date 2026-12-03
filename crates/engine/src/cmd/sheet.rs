@@ -7,9 +7,9 @@ use curvebook_doc::{
     AnalysisKind, CellCoord, CloneDataSheetOptions, ColumnDesignHint, ColumnTable, ContingencyTable, DataSheet, DocError, ErrorCode, FloatingNote,
     GraphAnnotation, GraphSheet, GroupedTable, HookSource, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InfoSheet, InternalLinkKind,
     LayoutItem, LayoutSheet, LinkSource, MultipleVariablesTable, NestedTable, NoteId, PartsOfWholeTable, PlacementMode, ProjectDocument, RectPt,
-    ResultCell, ResultSheet, ResultStatus, ResultTab, SheetCellRange, SheetFolderKind, SheetId, SheetSection, SubcolumnMode, SurvivalTable,
-    TableArchetype, TableKind, VariableRole, XColumnMode, XyTable, extract_template_hooks, validate_cell_grid, validate_data_sets,
-    validate_project_cells, validate_rows, validate_sheet_cells, validate_subcolumns, validate_title,
+    ResultCell, ResultProvenance, ResultSheet, ResultStatus, ResultTab, SheetCellRange, SheetFolderKind, SheetId, SheetOrigin, SheetSection,
+    SubcolumnMode, SurvivalTable, TableArchetype, TableKind, VariableRole, XColumnMode, XyTable, extract_template_hooks, validate_cell_grid,
+    validate_data_sets, validate_project_cells, validate_rows, validate_sheet_cells, validate_subcolumns, validate_title,
 };
 use curvebook_palette::Rgba8;
 use curvebook_transform::{ImportPipelineOptions, ImportSourcePayload, apply_import_link_pipeline};
@@ -842,6 +842,150 @@ fn collect_downstream_for_delete(doc: &ProjectDocument, root_id: &SheetId, inclu
     }
 }
 
+/// Complete deletion plan for one or more explicitly selected root sheets under `sheet.delete { cascade: true }`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SheetDeletePlan {
+    /// Deduplicated root sheet IDs to pass to `sheet.delete { cascade: true }` in execution order.
+    /// Only sheets actually deleted by another selected root's cascade are omitted; surviving sheets
+    /// (such as layouts whose panels would merely be detached) remain in `roots`.
+    pub roots: Vec<SheetId>,
+    /// All sheets that will actually be deleted across the batch (both selected roots and cascade-deleted
+    /// dependents), in deterministic document order.
+    pub deleted_sheets: Vec<SheetId>,
+    /// Additional sheets not in the requested selection that will be cascade-deleted,
+    /// in deterministic document order.
+    pub deleted_dependents: Vec<SheetId>,
+    /// Surviving sheets (not in `deleted_sheets`) that will lose associations or have references,
+    /// overlays, hooks, or panels detached or recalculated when the deletion runs, in deterministic
+    /// document order.
+    pub affected_surviving: Vec<SheetId>,
+}
+
+fn all_sheet_ids_in_doc_order(doc: &ProjectDocument) -> impl Iterator<Item = &SheetId> {
+    doc.data_sheets
+        .iter()
+        .map(|s| &s.id)
+        .chain(doc.info_sheets.iter().map(|s| &s.id))
+        .chain(doc.result_sheets.iter().map(|s| &s.id))
+        .chain(doc.graph_sheets.iter().map(|s| &s.id))
+        .chain(doc.layout_sheets.iter().map(|s| &s.id))
+}
+
+fn single_root_cascade_set(doc: &ProjectDocument, root_id: &SheetId) -> HashSet<SheetId> {
+    let mut to_delete = HashSet::new();
+    let Some(section) = doc.sheet_section(root_id) else {
+        return to_delete;
+    };
+    to_delete.insert(root_id.clone());
+    if matches!(section, SheetSection::Data | SheetSection::Analyses) {
+        collect_downstream_for_delete(doc, root_id, true, &mut to_delete);
+    }
+    to_delete
+}
+
+fn sheet_is_affected_by_deletion(doc: &ProjectDocument, id: &SheetId, deleted_set: &HashSet<SheetId>) -> bool {
+    if let Some(ds) = doc.data_sheet(id) {
+        return ds.info_sheet_id.as_ref().is_some_and(|iid| deleted_set.contains(iid))
+            || ds.linked_regions.iter().any(|r| r.spec.source.upstream_sheet_id().is_some_and(|up| deleted_set.contains(up)));
+    }
+    if let Some(rs) = doc.result_sheet(id) {
+        if rs.analysis.source_sheet_id.as_ref().is_some_and(|src| deleted_set.contains(src)) {
+            return true;
+        }
+        if deleted_set.iter().any(|del_id| {
+            result_hooks_data_or_result_sheet(rs, del_id) || (doc.info_sheet(del_id).is_some() && result_hooks_info_sheet(doc, rs, del_id))
+        }) {
+            return true;
+        }
+        if let AnalysisKind::MonteCarloSimulation(mc) = &rs.analysis.kind {
+            if mc.downstream_result_sheet_id.as_ref().is_some_and(|down| deleted_set.contains(down)) {
+                return true;
+            }
+            if mc.tracked_scalars.iter().any(|s| s.result_sheet_id.as_ref().is_some_and(|rid| deleted_set.contains(rid))) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if let Some(gs) = doc.graph_sheet(id) {
+        return deleted_set.iter().any(|del_id| graph_references_sheet(doc, gs, del_id));
+    }
+    if let Some(ls) = doc.layout_sheet(id) {
+        return deleted_set.iter().any(|del_id| layout_references_sheet(doc, ls, del_id));
+    }
+    false
+}
+
+/// Preview the exact deletion plan for `targets` under `sheet.delete { cascade: true }`.
+///
+/// Unlike UI-side dependency graphs, this distinguishes sheets actually deleted by cascade
+/// (including unshared paired Info sheets) from surviving sheets whose references, associations,
+/// overlays, or panels are detached (such as Layouts embedding deleted Graphs, or Data/Analysis
+/// sheets bound to a deleted Info sheet).
+#[must_use]
+pub fn preview_sheet_delete_plan(doc: &ProjectDocument, targets: &[SheetId]) -> SheetDeletePlan {
+    let mut seen_targets: HashSet<SheetId> = HashSet::new();
+    let mut unique_targets: Vec<SheetId> = Vec::new();
+    for id in targets {
+        if doc.sheet_section(id).is_some() && seen_targets.insert(id.clone()) {
+            unique_targets.push(id.clone());
+        }
+    }
+    if unique_targets.is_empty() {
+        return SheetDeletePlan::default();
+    }
+
+    let single_cascades: HashMap<SheetId, HashSet<SheetId>> =
+        unique_targets.iter().map(|id| (id.clone(), single_root_cascade_set(doc, id))).collect();
+    let candidate_roots: Vec<SheetId> = unique_targets
+        .iter()
+        .filter(|id| {
+            !unique_targets.iter().any(|other| {
+                other != *id
+                    && single_cascades.get(other).is_some_and(|set| set.contains(*id))
+                    && !single_cascades.get(*id).is_some_and(|set| set.contains(other))
+            })
+        })
+        .cloned()
+        .collect();
+
+    // Order non-Info roots before Info roots so a shared Info sheet whose only remaining Data
+    // owners are also in the batch is cleaned up by the final Data root rather than causing a
+    // redundant `NotFound` delete call.
+    let mut ordered_candidates: Vec<SheetId> =
+        candidate_roots.iter().filter(|id| doc.sheet_section(id) != Some(SheetSection::Info)).cloned().collect();
+    ordered_candidates.extend(candidate_roots.iter().filter(|id| doc.sheet_section(id) == Some(SheetSection::Info)).cloned());
+
+    let mut roots: Vec<SheetId> = Vec::new();
+    let mut deleted_set: HashSet<SheetId> = HashSet::new();
+    for root_id in ordered_candidates {
+        if deleted_set.contains(&root_id) {
+            continue;
+        }
+        roots.push(root_id.clone());
+        deleted_set.insert(root_id.clone());
+        if matches!(doc.sheet_section(&root_id), Some(SheetSection::Data | SheetSection::Analyses)) {
+            collect_downstream_for_delete(doc, &root_id, true, &mut deleted_set);
+        }
+    }
+
+    let mut deleted_sheets = Vec::new();
+    let mut deleted_dependents = Vec::new();
+    let mut affected_surviving = Vec::new();
+    for id in all_sheet_ids_in_doc_order(doc) {
+        if deleted_set.contains(id) {
+            deleted_sheets.push(id.clone());
+            if !seen_targets.contains(id) {
+                deleted_dependents.push(id.clone());
+            }
+        } else if sheet_is_affected_by_deletion(doc, id, &deleted_set) {
+            affected_surviving.push(id.clone());
+        }
+    }
+
+    SheetDeletePlan { roots, deleted_sheets, deleted_dependents, affected_surviving }
+}
+
 /// Return the exact set of additional sheets deleted alongside `root_id` by
 /// `sheet.delete { sheet_id: root_id, cascade: true }`, in deterministic document order.
 ///
@@ -850,29 +994,7 @@ fn collect_downstream_for_delete(doc: &ProjectDocument, root_id: &SheetId, inclu
 /// references are merely detached.
 #[must_use]
 pub fn preview_sheet_delete_dependents(doc: &ProjectDocument, root_id: &SheetId) -> Vec<SheetId> {
-    let Some(section) = doc.sheet_section(root_id) else {
-        return Vec::new();
-    };
-    if !matches!(section, SheetSection::Data | SheetSection::Analyses) {
-        return Vec::new();
-    }
-    let mut to_delete: HashSet<SheetId> = HashSet::new();
-    to_delete.insert(root_id.clone());
-    collect_downstream_for_delete(doc, root_id, true, &mut to_delete);
-    to_delete.remove(root_id);
-    if to_delete.is_empty() {
-        return Vec::new();
-    }
-    doc.data_sheets
-        .iter()
-        .map(|s| &s.id)
-        .chain(doc.info_sheets.iter().map(|s| &s.id))
-        .chain(doc.result_sheets.iter().map(|s| &s.id))
-        .chain(doc.graph_sheets.iter().map(|s| &s.id))
-        .chain(doc.layout_sheets.iter().map(|s| &s.id))
-        .filter(|id| to_delete.contains(*id))
-        .cloned()
-        .collect()
+    preview_sheet_delete_plan(doc, std::slice::from_ref(root_id)).deleted_dependents
 }
 
 pub(crate) fn exec_sheet_delete(ctx: &mut Ctx<'_>, parsed: DeleteSheetParams) -> Result<CommandOutcome, EngineError> {
@@ -2008,6 +2130,9 @@ pub(crate) fn exec_sheet_extract_result_tab(ctx: &mut Ctx<'_>, parsed: ExtractRe
     };
 
     let mut sheet = DataSheet::new(target_id.clone(), title.clone(), archetype)?;
+    let is_imported_snapshot = res.is_imported()
+        || matches!(res.status, ResultStatus::Imported | ResultStatus::ImportedStale)
+        || matches!(res.analysis.kind, AnalysisKind::ImportedSnapshot(_));
     let link_kind = if res.analyzable_data.is_some() { InternalLinkKind::AnalyzableResultSheet } else { InternalLinkKind::TerminalResultSheet };
     let link_spec = ImportLinkSpec {
         source: LinkSource::InternalSheet {
@@ -2034,6 +2159,17 @@ pub(crate) fn exec_sheet_extract_result_tab(ctx: &mut Ctx<'_>, parsed: ExtractRe
     sheet.prune_stale_exclusion_notes();
     sheet.prune_stale_plate_well_origins();
     apply_result_tab_metadata_to_sheet(&mut sheet, &tab);
+    let mut warnings = Vec::new();
+    if is_imported_snapshot {
+        // Imported snapshots cannot supply reactive DAG inputs (`check_upstream_result_status`), so
+        // extract them as static copies with explicit provenance and no live `LinkedDataRegion`.
+        sheet.linked_regions.clear();
+        sheet.origin = res.origin.clone().or_else(|| match &res.provenance {
+            ResultProvenance::Imported { source_format, .. } => SheetOrigin::new(res_id.as_str(), source_format, "").ok(),
+            ResultProvenance::Computed => None,
+        });
+        warnings.push(format!("extracted imported result snapshot `{res_id}` as a static copy without a live link"));
+    }
 
     let mut reserved = HashSet::new();
     reserved.insert(target_id.as_str().to_owned());
@@ -2052,7 +2188,7 @@ pub(crate) fn exec_sheet_extract_result_tab(ctx: &mut Ctx<'_>, parsed: ExtractRe
     }
     let _ = crate::dag::topological_order(&ctx.session.doc)?;
 
-    Ok(CommandOutcome::mutated(
+    let mut outcome = CommandOutcome::mutated(
         "sheet.extractResultTab",
         format!("extracted tab `{}` from `{res_id}` into `{target_id}`", tab.id),
         json!({
@@ -2065,8 +2201,12 @@ pub(crate) fn exec_sheet_extract_result_tab(ctx: &mut Ctx<'_>, parsed: ExtractRe
             "rows_placed": report.rows_placed,
             "cols_placed": report.cols_placed,
             "graph_sheet_id": graph_id,
+            "linked": !is_imported_snapshot,
+            "static_copy": is_imported_snapshot,
         }),
-    ))
+    );
+    outcome.warnings = warnings;
+    Ok(outcome)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

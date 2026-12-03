@@ -438,11 +438,13 @@ pub struct Ar1RemlResult {
     pub active_timepoint_indices: Vec<usize>,
     /// Estimated residual variance $\hat{\sigma}^2 > 0$.
     pub sigma2: f64,
-    /// Estimated lag-1 autocorrelation $\hat{\rho} \in (-1, 1)$.
+    /// Estimated lag-1 autocorrelation $\hat{\rho} \in (-1, 1)$ (canonical non-negative $|\hat{\rho}|$ when `rho_sign_unidentifiable` is true).
     pub rho: f64,
-    /// Estimated `t_obs x t_obs` positive-definite AR(1) covariance matrix $\hat{\sigma}^2 \hat{\rho}^{|i - j|}$.
+    /// True when all observed within-subject lags are even (so the sign of $\rho$ and odd-lag correlations are unidentifiable).
+    pub rho_sign_unidentifiable: bool,
+    /// Estimated `t_obs x t_obs` positive-definite AR(1) covariance matrix $\hat{\sigma}^2 \hat{\rho}^{|i - j|}$ (odd-lag entries are `f64::NAN` when `rho_sign_unidentifiable` is true).
     pub covariance_matrix: Vec<Vec<f64>>,
-    /// Estimated `t_obs x t_obs` AR(1) correlation matrix $\hat{\rho}^{|i - j|}$.
+    /// Estimated `t_obs x t_obs` AR(1) correlation matrix $\hat{\rho}^{|i - j|}$ (odd-lag entries are `f64::NAN` when `rho_sign_unidentifiable` is true).
     pub correlation_matrix: Vec<Vec<f64>>,
     /// Maximized restricted log-likelihood $\ell_{\text{REML}}$ under the AR(1) covariance structure.
     pub reml_log_lik: f64,

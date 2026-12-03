@@ -271,15 +271,17 @@ pub struct MultipleNegBinResult {
     pub theta: f64,
     /// Asymptotic standard error $\text{SE}(\hat{\theta}) = I_{\text{obs}}(\hat{\theta})^{-1/2}$ (`f64::NAN` at the Poisson limit).
     pub se_theta: f64,
+    /// Freely estimated intercept-only null-model dispersion $\hat{\theta}_0 > 0$ (`f64::INFINITY` at the Poisson limit).
+    pub theta_null: f64,
     /// Ordered coefficient, IRR ($\exp(\beta)$), Wald *z*/*P*/CI, and VIF records (`len == p`).
     pub terms: Vec<GlmTermEstimate>,
-    /// Null intercept-only NB2 log-likelihood $\ell_0$ evaluated at $\hat{\theta}$.
+    /// Freely maximized null NB2 log-likelihood $\ell_0(\hat{\beta}_0, \hat{\theta}_0)$ used for the omnibus LR test.
     pub log_lik_null: f64,
     /// Fitted NB2 model log-likelihood $\ell(\hat{\beta}, \hat{\theta})$.
     pub log_lik_model: f64,
     /// Nested Poisson GLM log-likelihood $\ell_{\text{Poisson}}(\hat{\beta}_{\text{Pois}})$ on the same design.
     pub log_lik_poisson: f64,
-    /// Null NB2 deviance evaluated at $\hat{\theta}$.
+    /// Conditional null NB2 deviance evaluated at the full-model dispersion $\hat{\theta}$ (matching `MASS::glm.nb$null.deviance`).
     pub deviance_null: f64,
     /// Residual NB2 deviance $2 \sum [y_i \ln(y_i / \hat{\mu}_i) - (y_i + \hat{\theta}) \ln((y_i + \hat{\theta})/(\hat{\mu}_i + \hat{\theta}))] \ge 0$.
     pub deviance_residual: f64,
@@ -289,7 +291,7 @@ pub struct MultipleNegBinResult {
     pub df_residual: f64,
     /// NB2 Pearson dispersion $\hat{\phi}_{\text{NB}} = \text{pearson\_chi2} / \text{df\_residual}$ (ideally near `1.0`).
     pub dispersion_pearson: f64,
-    /// Omnibus Likelihood Ratio $\chi^2 = \text{deviance\_null} - \text{deviance\_residual} \ge 0$.
+    /// Omnibus Likelihood Ratio $\chi^2 = 2 (\ell_{\text{NB}} - \ell_0(\hat{\beta}_0, \hat{\theta}_0)) \ge 0$ against the freely fitted null NB2 model.
     pub lr_chi2: f64,
     /// Numerator degrees of freedom for the omnibus test (`max(p - 1, 1)`).
     pub lr_df: f64,
@@ -1860,22 +1862,19 @@ fn multiple_negbin_regression_with_options(
 
     let beta = uncenter_beta(&beta_z, &means, &scales, has_const_intercept);
     let mu_null = if has_const_intercept { y_mean } else { 1.0 };
-    let (ll_null, dev_null) = if poisson_limit_reached {
+    // Conditional null deviance evaluated at the full-model dispersion `theta_hat` (MASS::glm.nb$null.deviance).
+    let dev_null = if poisson_limit_reached {
         let ln_mu0 = mu_null.ln();
-        let mut l0 = NeumaierSum::new();
         let mut hd0 = NeumaierSum::new();
-        for (&yr, &lnf) in y_counts.iter().zip(ln_fact.iter()) {
-            l0.add(yr * ln_mu0 - mu_null - lnf);
+        for &yr in y_counts {
             if yr > 0.0 {
                 hd0.add(yr * (yr.ln() - ln_mu0) - (yr - mu_null));
             } else {
                 hd0.add(mu_null);
             }
         }
-        (l0.total(), (2.0 * hd0.total()).max(0.0))
+        (2.0 * hd0.total()).max(0.0)
     } else {
-        let mu_null_vec = vec![mu_null; n];
-        let l0 = nb2_log_lik_at_theta(y_counts, &mu_null_vec, &ln_fact, theta_hat).unwrap_or(f64::NAN);
         let mut hd0 = NeumaierSum::new();
         for &yr in y_counts {
             if yr > 0.0 {
@@ -1884,9 +1883,27 @@ fn multiple_negbin_regression_with_options(
                 hd0.add(theta_hat * (mu_null / theta_hat).ln_1p());
             }
         }
-        (l0, (2.0 * hd0.total()).max(0.0))
+        (2.0 * hd0.total()).max(0.0)
     };
     let dev_resid = (2.0 * hd_curr).max(0.0);
+
+    // Freely fit the intercept-only (or beta=0) null NB2 model over its own dispersion `theta_null`
+    // for the omnibus likelihood-ratio test (matching `MASS::glm.nb` `anova(null, full)`).
+    let (ll_null, theta_null) = if p == 1 && has_const_intercept {
+        (ll_curr, theta_hat)
+    } else {
+        let ln_mu0 = mu_null.ln();
+        let mut l0_pois = NeumaierSum::new();
+        for (&yr, &lnf) in y_counts.iter().zip(ln_fact.iter()) {
+            l0_pois.add(yr * ln_mu0 - mu_null - lnf);
+        }
+        let ll_pois_null = l0_pois.total();
+        let mu_null_vec = vec![mu_null; n];
+        match estimate_theta_mle(y_counts, &mu_null_vec, &ln_fact, ll_pois_null, None) {
+            ThetaMleEstimate::PoissonLimit => (ll_pois_null, f64::INFINITY),
+            ThetaMleEstimate::Finite { theta, log_lik, .. } => (log_lik, theta),
+        }
+    };
 
     // Fisher information & Pearson chi-square at final (mu, theta).
     let mut info_weights = Vec::with_capacity(n);
@@ -1932,7 +1949,7 @@ fn multiple_negbin_regression_with_options(
     )?;
     let terms = build_glm_term_estimates(term_names, &beta, &se_effective, &beta_cis, &vifs, None)?;
 
-    let lr_chi2 = (dev_null - dev_resid).max(0.0);
+    let lr_chi2 = if p == 1 && has_const_intercept { 0.0 } else { (2.0 * (ll_curr - ll_null)).max(0.0) };
     let lr_df = if has_const_intercept { (p - 1).max(1) as f64 } else { p as f64 };
     let lr_p = chi2_sf(lr_chi2, lr_df)?;
 
@@ -1953,6 +1970,7 @@ fn multiple_negbin_regression_with_options(
         poisson_limit_reached,
         theta: theta_hat,
         se_theta,
+        theta_null,
         terms,
         log_lik_null: ll_null,
         log_lik_model: ll_curr,
@@ -4394,9 +4412,12 @@ fn populate_negbin_glm_sheet(
     if res.se_theta.is_finite() {
         push_scalar(out, "SE(theta)", None, res.se_theta);
     }
+    if res.theta_null.is_finite() {
+        push_scalar(out, "Null dispersion (theta_0)", None, res.theta_null);
+    }
     push_scalar(out, "LRT vs Poisson chi-square", None, res.lrt_vs_poisson_chi2);
     push_scalar(out, "LRT vs Poisson P value", None, res.lrt_vs_poisson_p);
-    push_scalar(out, "Null deviance", None, res.deviance_null);
+    push_scalar(out, "Conditional null deviance (at full theta)", None, res.deviance_null);
     push_scalar(out, "Residual deviance", None, res.deviance_residual);
     push_scalar(out, "Pearson chi-square", None, res.pearson_chi2);
     push_scalar(out, "df residual", None, res.df_residual);
@@ -4428,6 +4449,16 @@ fn populate_negbin_glm_sheet(
             "NB2 dispersion theta = {:.4} (SE = {:.4}); Poisson vs NB2 LRT chi2 = {:.4}, boundary-mixture P = {p_lrt_fmt} (Self & Liang 1987).",
             res.theta, res.se_theta, res.lrt_vs_poisson_chi2
         ));
+    }
+    if res.theta_null.is_finite() {
+        params_tab.push_footnote(format!(
+            "Omnibus LR test compares the full NB2 model against the freely fitted intercept-only NB2 model (theta_0 = {:.4}); conditional null deviance is evaluated at the full-model theta.",
+            res.theta_null
+        ));
+    } else {
+        params_tab.push_footnote(
+            "Omnibus LR test compares the full NB2 model against the freely fitted intercept-only null model (Poisson limit); conditional null deviance is evaluated at the full-model theta.",
+        );
     }
     if glm_spec.ci_method == RegressionCiMethod::ProfileLikelihood && !bundle.used_profile_ci {
         params_tab.push_footnote("Profile-likelihood CIs require a canonical NB2 fit; asymptotic Wald CIs reported instead.");

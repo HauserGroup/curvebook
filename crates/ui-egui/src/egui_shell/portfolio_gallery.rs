@@ -189,27 +189,15 @@ fn trigger_gallery_delete(app: &UiApp, targets: &[SheetId], views: &mut EguiShel
     }
     let doc = app.document();
     let locale = app.locale.as_str();
-    let roots = super::leading_dock::deduplicate_delete_roots(doc, targets);
-    let dependents = super::leading_dock::collect_multi_dependents(doc, &roots);
-    if !dependents.is_empty() {
-        let titles: Vec<String> = targets.iter().map(|id| doc_sheet_title(doc, id).unwrap_or(id.as_str()).to_owned()).collect();
-        let summary = if targets.len() == 1 {
-            doc_sheet_title(doc, &roots[0]).unwrap_or(roots[0].as_str()).to_owned()
-        } else {
-            format!("{} {}", targets.len(), tr(locale, "nav.selected_suffix"))
-        };
-        views.leading_dock.delete_confirm = Some(super::leading_dock::NavigatorDeleteConfirmState {
-            sheet_id: roots[0].clone(),
-            sheet_ids: roots,
-            title: summary,
-            titles,
-            dependents,
-            mutation_seq: app.mutation_seq(),
-        });
+    let Some((plan, confirm)) = super::leading_dock::build_delete_confirm_state(doc, targets, app.mutation_seq(), locale) else {
+        return;
+    };
+    if !plan.deleted_dependents.is_empty() || !plan.affected_surviving.is_empty() {
+        views.leading_dock.delete_confirm = Some(confirm);
         ctx.request_repaint();
     } else {
         let cmds: Vec<(String, serde_json::Value)> =
-            roots.iter().map(|id| (String::from("sheet.delete"), json!({ "sheet_id": id.as_str(), "cascade": true }))).collect();
+            plan.roots.iter().map(|id| (String::from("sheet.delete"), json!({ "sheet_id": id.as_str(), "cascade": true }))).collect();
         intents.push(UiIntent::EngineCommandGroup { commands: cmds });
     }
 }

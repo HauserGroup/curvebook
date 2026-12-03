@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use curvebook_doc::{
-    AnalysisKind, ColorChannelMapping, DataSetColumn, DataSheet, DocError, HookSource, InternalLinkKind, LinkSource, MAX_DATA_SETS,
+    AnalysisKind, BaselineKind, ColorChannelMapping, DataSetColumn, DataSheet, DocError, HookSource, InternalLinkKind, LinkSource, MAX_DATA_SETS,
     MultipleVariablesTable, MultiplicityMethod, MultivariateSpec, NormalizeAnchor, ParameterScope, PointStyleOverride, ProjectDocument,
     SheetCellRange, SheetId, SizeChannelMapping, SubcolumnMode, SurvivalAnalysisSpec, TableArchetype, TableKind, TransformAnalysisSpec, VariableRole,
     XColumnMode,
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::super::Ctx;
 use super::super::helpers::{bad_input, column_subcolumn_count, ensure_sheet_not_frozen, parse_sheet_id};
-use super::super::project::recalculate_dirty_with_links;
+use super::super::project::recalculate_dirty_with_links_and_warnings;
 use super::{parse_target_archetype_kind, validate_project_cell_budget_after_change};
 use crate::{CommandOutcome, EngineError, ErrorCode, dag};
 
@@ -79,7 +79,7 @@ pub(crate) fn exec_convert_archetype(ctx: &mut Ctx<'_>, p: ConvertArchetypeParam
         let base_preview = preview_datasheet_conversion(target_ds, target_kind)?;
         let impact = plan_conversion_impacts(doc, target_ds, target_kind);
         let preview_val = build_enriched_conversion_preview(&base_preview, &impact);
-        return Ok(CommandOutcome::read_only(
+        let mut outcome = CommandOutcome::read_only(
             "table.convertArchetype",
             format!("previewed conversion of `{}`", sheet_id.as_str()),
             json!({
@@ -87,7 +87,9 @@ pub(crate) fn exec_convert_archetype(ctx: &mut Ctx<'_>, p: ConvertArchetypeParam
                 "preview_only": true,
                 "preview": preview_val,
             }),
-        ));
+        );
+        outcome.warnings = collect_conversion_warnings(&base_preview, &impact);
+        return Ok(outcome);
     }
 
     ensure_sheet_not_frozen(target_ds)?;
@@ -102,6 +104,13 @@ pub(crate) fn exec_convert_archetype(ctx: &mut Ctx<'_>, p: ConvertArchetypeParam
             impact.incoming_links_dropped
         )));
     }
+    if !impact.broken_link_ids.is_empty() && !allow_lossy {
+        return Err(bad_input(format!(
+            "lossy conversion of `{}` detaches {} live outgoing link(s); pass `allow_lossy: true` to detach them",
+            sheet_id.as_str(),
+            impact.broken_link_ids.len()
+        )));
+    }
     converted.id = sheet_id.clone();
     validate_project_cell_budget_after_change(doc, Some(&sheet_id), converted.archetype.allocated_cell_slots())?;
     preserve_mappable_incoming_links(&old_ds, &mut converted, &impact.col_plan);
@@ -111,10 +120,10 @@ pub(crate) fn exec_convert_archetype(ctx: &mut Ctx<'_>, p: ConvertArchetypeParam
         *slot = converted;
     }
     apply_conversion_dependents(doc, &sheet_id, &impact);
-    let mut recalc = recalculate_dirty_with_links(doc, std::slice::from_ref(&sheet_id), None, Some(ctx.cancelled))?;
+    let (mut recalc, link_warnings) = recalculate_dirty_with_links_and_warnings(doc, std::slice::from_ref(&sheet_id), None, Some(ctx.cancelled))?;
     finalize_broken_dependents(doc, &impact, &mut recalc);
     let preview_val = build_enriched_conversion_preview(&base_preview, &impact);
-    Ok(CommandOutcome::mutated(
+    let mut outcome = CommandOutcome::mutated(
         "table.convertArchetype",
         format!("converted `{}` to {:?}", sheet_id.as_str(), target_kind),
         json!({
@@ -126,7 +135,11 @@ pub(crate) fn exec_convert_archetype(ctx: &mut Ctx<'_>, p: ConvertArchetypeParam
             "failed_count": recalc.failed_result_sheets.len(),
             "failed_result_sheets": recalc.failed_json(),
         }),
-    ))
+    );
+    let mut all_warnings = collect_conversion_warnings(&base_preview, &impact);
+    all_warnings.extend(link_warnings);
+    outcome.warnings = all_warnings;
+    Ok(outcome)
 }
 
 #[derive(Debug, Clone)]
@@ -927,16 +940,45 @@ fn remap_transform_kind_columns(spec: &mut TransformAnalysisSpec, plan: &Convers
                 plan.map_one_or_oob(column, "Normalize hundred_anchor control column", err);
             }
         }
-        TransformAnalysisSpec::RemoveBaseline { baseline_columns, .. } => {
-            *baseline_columns = plan.map_col_list_or_oob(baseline_columns, "RemoveBaseline baseline_columns", err);
+        TransformAnalysisSpec::RemoveBaseline { baseline_columns, baseline_kind, .. } => {
+            if let Some(kind) = baseline_kind.as_mut() {
+                match kind {
+                    BaselineKind::ColumnsRowWise(cols) => {
+                        *cols = plan.map_col_list_or_oob(cols, "RemoveBaseline baseline_kind ColumnsRowWise", err);
+                    }
+                    BaselineKind::ColumnsMean(cols) => {
+                        *cols = plan.map_col_list_or_oob(cols, "RemoveBaseline baseline_kind ColumnsMean", err);
+                    }
+                    BaselineKind::PairedEveryOtherColumn => {
+                        let preserves_pairing = plan.preserves_cell_shape
+                            && plan.cols.iter().enumerate().all(|(i, target)| matches!(target, ColMapTarget::Exact(new_c) if *new_c == i));
+                        if !preserves_pairing && err.is_none() {
+                            *err =
+                                Some(String::from("RemoveBaseline PairedEveryOtherColumn positional pairing cannot be preserved after conversion"));
+                        }
+                    }
+                    BaselineKind::Constant(_)
+                    | BaselineKind::RowRangeMean { .. }
+                    | BaselineKind::FirstAndLastLinear { .. }
+                    | BaselineKind::OlsLinearWithX { .. } => {}
+                }
+                let mut scratch_err = None;
+                *baseline_columns = plan.map_col_list_or_oob(baseline_columns, "RemoveBaseline baseline_columns", &mut scratch_err);
+            } else {
+                *baseline_columns = plan.map_col_list_or_oob(baseline_columns, "RemoveBaseline baseline_columns", err);
+            }
         }
         TransformAnalysisSpec::RandomSample { stratify_column, .. } => {
             plan.map_opt_or_oob(stratify_column, "RandomSample stratify_column", err);
         }
+        TransformAnalysisSpec::SelectAndTransform { subject_column, row_title_column, contingency_count_column, .. } => {
+            plan.map_opt_or_oob(subject_column, "SelectAndTransform subject_column", err);
+            plan.map_opt_or_oob(row_title_column, "SelectAndTransform row_title_column", err);
+            plan.map_opt_or_oob(contingency_count_column, "SelectAndTransform contingency_count_column", err);
+        }
         TransformAnalysisSpec::Math { .. }
         | TransformAnalysisSpec::Transpose { .. }
         | TransformAnalysisSpec::PruneRows { .. }
-        | TransformAnalysisSpec::SelectAndTransform { .. }
         | TransformAnalysisSpec::Simulate { .. } => {}
     }
 }
@@ -1386,14 +1428,19 @@ fn plan_conversion_impacts(doc: &ProjectDocument, old_ds: &DataSheet, target_kin
     }
 }
 
+fn collect_conversion_warnings(base: &curvebook_transform::ConversionPreview, impact: &ConversionImpact) -> Vec<String> {
+    let mut merged_warnings = base.warnings.clone();
+    merged_warnings.extend(impact.warnings.iter().cloned());
+    merged_warnings
+}
+
 fn build_enriched_conversion_preview(base: &curvebook_transform::ConversionPreview, impact: &ConversionImpact) -> Value {
     let mut val = serde_json::to_value(base).unwrap_or_else(|_| json!({}));
     if let Some(obj) = val.as_object_mut() {
-        if impact.incoming_links_lost {
+        if impact.incoming_links_lost || !impact.broken_link_ids.is_empty() {
             obj.insert(String::from("lossy"), Value::Bool(true));
         }
-        let mut merged_warnings = base.warnings.clone();
-        merged_warnings.extend(impact.warnings.iter().cloned());
+        let merged_warnings = collect_conversion_warnings(base, impact);
         obj.insert(String::from("warnings"), Value::Array(merged_warnings.into_iter().map(Value::String).collect()));
     }
     val

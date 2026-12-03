@@ -99,13 +99,14 @@ fn migrate_v8_to_v9(value: &mut serde_json::Value) -> Result<(), FormatError> {
     Ok(())
 }
 
-pub(super) fn migrate_v8_streamed_data_sheets(data_sheets: &mut [DataSheet]) {
+pub(super) fn migrate_v8_streamed_data_sheets(data_sheets: &mut [DataSheet], warnings: &mut Vec<String>) {
     for ds in data_sheets {
         if let curvebook_doc::TableArchetype::MultipleVariables(mv) = &mut ds.archetype {
             for var in &mut mv.variables {
                 if let curvebook_doc::VariableSource::Calculated { formula } = &mut var.source {
-                    let (rewritten, _) = migrate_v8_formula_str(formula);
+                    let (rewritten, advisories) = migrate_v8_formula_str(formula);
                     *formula = rewritten;
+                    warnings.extend(advisories);
                 }
             }
         }

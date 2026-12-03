@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::common::{
     append_ignored_text_checklist_and_footnote, build_tab, checklist_item, ci_cell, enforce_summary_mode_matrix, extract_numeric_columns,
-    init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, try_resolve_selected_indices,
+    init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices,
     validate_finite_slice,
 };
 use crate::error::StatsError;
@@ -61,6 +61,35 @@ pub struct RocOperatingPoint {
     pub likelihood_ratio_neg: Option<f64>,
 }
 
+/// Statistical test used to compute `RocResult::p_value_vs_05` against $H_0: \text{AUC} = 0.5$.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RocPValueMethod {
+    /// Two-sided normal *z*-test using the DeLong (1988) structural-components SE at the observed AUC.
+    DeLongZTest,
+    /// Two-sided normal *z*-test using the Hanley & McNeil (1982) SE at the observed AUC.
+    HanleyMcNeilZTest,
+    /// Two-sided Newcombe (2006) score test inverting the score variance at null $\text{AUC} = 0.5$.
+    NewcombeScoreTest,
+    /// Exact two-sided Mann–Whitney / Wilcoxon rank-sum permutation test (used for single-subject groups or degenerate zero-SE curves within the exact budget).
+    ExactMannWhitneyRankTest,
+    /// Tie-corrected asymptotic Mann–Whitney normal approximation (used for non-singleton zero-SE curves exceeding the exact permutation budget).
+    AsymptoticMannWhitneyRankTest,
+}
+
+impl RocPValueMethod {
+    /// Human-readable label identifying the significance test used for `P value (vs. 0.5)`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::DeLongZTest => "DeLong z-test",
+            Self::HanleyMcNeilZTest => "Hanley-McNeil z-test",
+            Self::NewcombeScoreTest => "Newcombe score test at AUC = 0.5",
+            Self::ExactMannWhitneyRankTest => "Exact Mann-Whitney rank test",
+            Self::AsymptoticMannWhitneyRankTest => "Asymptotic Mann-Whitney rank test",
+        }
+    }
+}
+
 /// Complete ROC curve analysis for `cases` vs. `controls`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RocResult {
@@ -70,12 +99,14 @@ pub struct RocResult {
     pub n_cases: usize,
     /// Empirical trapezoidal area under the ROC curve in `[0, 1]` (equivalent to the Mann–Whitney *U* concordance statistic).
     pub auc: f64,
-    /// Standard error of `auc` via DeLong, DeLong & Clarke-Pearson (1988) or Hanley & McNeil (1982) as selected.
+    /// Standard error of `auc` via DeLong, DeLong & Clarke-Pearson (1988), Hanley & McNeil (1982), or Newcombe (2006) as selected.
     pub se: f64,
-    /// Two-sided confidence interval `(lower, upper)` in `[0, 1]` at configured `ConfidenceLevel` (normal Wald on `auc` when `se > 0`, falling back to boundary-aware Wilson score on `min(n_controls, n_cases)` under complete separation or when a single-subject group is analyzed with `hanley_mc_neil`).
+    /// Two-sided confidence interval `(lower, upper)` in `[0, 1]` at configured `ConfidenceLevel`.
     pub ci: (f64, f64),
-    /// Two-sided *P* value testing $H_0: \text{AUC} = 0.5$ (`norm_two_sided_p((auc - 0.5) / se)` when `se > 0`, else two-sided Mann–Whitney *U* / exact rank-sum tail under complete separation).
+    /// Two-sided *P* value testing $H_0: \text{AUC} = 0.5$ via the test identified by `p_value_method`.
     pub p_value_vs_05: f64,
+    /// Significance test used to compute `p_value_vs_05`.
+    pub p_value_method: RocPValueMethod,
     /// Operating point maximizing Youden's *J* index (`sensitivity + specificity - 1`) across candidate thresholds.
     pub optimal_cutoff: RocOperatingPoint,
     /// Full empirical staircase operating points ordered descending in `cutoff` from `(0, 0)` to `(1, 1)`.
@@ -152,6 +183,65 @@ fn newcombe_score_ci(auc: f64, n0: f64, n1: f64, z_crit: f64) -> Result<(f64, f6
     let lo = brent_root(score_fn, 0.0, auc, opts)?;
     let hi = brent_root(score_fn, auc, 1.0, opts)?;
     Ok((lo.clamp_or_lo(0.0, 1.0), hi.clamp_or_lo(0.0, 1.0)))
+}
+
+/// Exact two-sided Mann–Whitney *U* / Wilcoxon rank-sum *P* value when one group has size 1
+/// (`n0 == 1` or `n1 == 1`).
+///
+/// Under the conditional permutation null over all `N = n0 + n1` pooled observations, each
+/// observation `y` has exact doubled midrank `2 * R(y) - 1 = a + b + 1` where `[a, b]` is its
+/// 0-based sorted tie-group interval. Uses `O(N)` selection (`select_nth_unstable_by`) with zero
+/// permutation table and handles arbitrary ties and any `N >= 2`.
+fn exact_singleton_mw_p_value(controls: &[f64], cases: &[f64]) -> Result<f64, StatsError> {
+    let n0 = controls.len();
+    let n1 = cases.len();
+    if n0 != 1 && n1 != 1 {
+        return Err(StatsError::InvalidParameter { name: "singleton_group_size", value: n0.min(n1) as f64 });
+    }
+    let n = n0 + n1;
+    if n < 2 {
+        return Err(StatsError::InsufficientSampleSize { context: "singleton ROC exact P value", required: 2, actual: n });
+    }
+    let normalize = |v: f64| if v == 0.0 { 0.0 } else { v };
+    let single_raw = if n1 == 1 { cases.first() } else { controls.first() };
+    let x_single = normalize(*single_raw.ok_or(StatsError::EmptyInput)?);
+    let mut pooled: Vec<f64> = controls.iter().chain(cases.iter()).map(|&v| normalize(v)).collect();
+
+    let count_tie_bounds = |vals: &[f64], pivot: f64| -> (usize, usize, usize) {
+        let mut lt = 0_usize;
+        let mut eq = 0_usize;
+        for &v in vals {
+            match v.total_cmp(&pivot) {
+                std::cmp::Ordering::Less => lt += 1,
+                std::cmp::Ordering::Equal => eq += 1,
+                std::cmp::Ordering::Greater => {}
+            }
+        }
+        (lt, eq, vals.len() - lt - eq)
+    };
+
+    let (lt_s, _, gt_s) = count_tie_bounds(&pooled, x_single);
+    let target = lt_s.abs_diff(gt_s);
+    if target == 0 {
+        return Ok(1.0);
+    }
+
+    let t_lo = n - target;
+    let k_lo = t_lo / 2;
+    let (_, pivot_lo, _) = pooled.select_nth_unstable_by(k_lo, f64::total_cmp);
+    let v_lo = *pivot_lo;
+    let (a_lo, eq_lo, _) = count_tie_bounds(&pooled, v_lo);
+    let lower_count = if 2 * a_lo + eq_lo <= t_lo { a_lo + eq_lo } else { a_lo };
+
+    let t_hi = n + target;
+    let k_hi = (t_hi - 1) / 2;
+    let (_, pivot_hi, _) = pooled.select_nth_unstable_by(k_hi, f64::total_cmp);
+    let v_hi = *pivot_hi;
+    let (a_hi, eq_hi, gt_hi) = count_tie_bounds(&pooled, v_hi);
+    let upper_count = if 2 * a_hi + eq_hi >= t_hi { gt_hi + eq_hi } else { gt_hi };
+
+    let total_extreme = lower_count + upper_count;
+    Ok(((total_extreme as f64) / (n as f64)).clamp_or_lo(0.0, 1.0))
 }
 
 /// Compute empirical ROC curve, trapezoidal AUC, DeLong (1988) exact SE/CI, Hanley–McNeil SE/CI,
@@ -286,24 +376,51 @@ pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMetho
         let half = (z_crit / denom) * ((auc * (1.0 - auc) / n_eff) + z2 / (4.0 * n_eff * n_eff)).sqrt();
         ((center - half).clamp_or_lo(0.0, 1.0), (center + half).clamp_or_lo(0.0, 1.0))
     };
-    let p_value_vs_05 = if se > 0.0 && !single_subject_group {
-        norm_two_sided_p((auc - 0.5) / se)
+    let (p_value_vs_05, p_value_method) = if single_subject_group {
+        (exact_singleton_mw_p_value(controls, cases)?, RocPValueMethod::ExactMannWhitneyRankTest)
+    } else if matches!(ci_method, RocCiMethod::Newcombe) {
+        // Invert the same Newcombe (2006) score variance at null AUC = 0.5 so score CI and P-value agree.
+        let se_05 = newcombe_variance(0.5, n0f, n1f).max(0.0).sqrt();
+        let p = if (auc - 0.5).abs() <= 1e-12 || se_05 <= 0.0 { 1.0 } else { norm_two_sided_p((auc - 0.5) / se_05) };
+        (p, RocPValueMethod::NewcombeScoreTest)
+    } else if se > 0.0 {
+        let method = match ci_method {
+            RocCiMethod::DeLong => RocPValueMethod::DeLongZTest,
+            RocCiMethod::HanleyMcNeil => RocPValueMethod::HanleyMcNeilZTest,
+            RocCiMethod::Newcombe => RocPValueMethod::NewcombeScoreTest,
+        };
+        (norm_two_sided_p((auc - 0.5) / se), method)
     } else if (auc - 0.5).abs() <= 1e-12 {
-        1.0
+        let first_val = controls.first().copied().unwrap_or(0.0);
+        let all_equal = controls.iter().chain(cases.iter()).all(|&v| v == first_val);
+        let method =
+            if all_equal || n0 + n1 <= 250 { RocPValueMethod::ExactMannWhitneyRankTest } else { RocPValueMethod::AsymptoticMannWhitneyRankTest };
+        (1.0, method)
     } else {
-        // Exact / tie-adjusted two-sided Mann-Whitney P against H0: AUC = 0.5 under separation or single-subject group.
+        // Exact / tie-adjusted two-sided Mann-Whitney P against H0: AUC = 0.5 under separation.
         match crate::two_group::mann_whitney_u(controls, cases, true, confidence) {
-            Ok(mw) => mw.p_value,
-            Err(_) => {
-                let total = n0 + n1;
-                if single_subject_group { (2.0 / (total as f64)).clamp_or_lo(0.0, 1.0) } else { 1.0 }
+            Ok(mw) => {
+                (mw.p_value, if mw.exact_p_used { RocPValueMethod::ExactMannWhitneyRankTest } else { RocPValueMethod::AsymptoticMannWhitneyRankTest })
             }
+            Err(_) => (1.0, RocPValueMethod::ExactMannWhitneyRankTest),
         }
     };
 
     let optimal_cutoff = points.iter().skip(1).max_by(|a, b| a.youden_j.total_cmp(&b.youden_j)).cloned().unwrap_or_else(|| points[0].clone());
 
-    Ok(RocResult { n_controls: n0, n_cases: n1, auc, se, ci, p_value_vs_05, optimal_cutoff, points, delong_v10: v10, delong_v01: v01 })
+    Ok(RocResult {
+        n_controls: n0,
+        n_cases: n1,
+        auc,
+        se,
+        ci,
+        p_value_vs_05,
+        p_value_method,
+        optimal_cutoff,
+        points,
+        delong_v10: v10,
+        delong_v01: v01,
+    })
 }
 
 /// Compare two correlated ROC curves evaluated on the **same** controls and cases (DeLong, DeLong
@@ -448,6 +565,7 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
         String::from("Sensitivity"),
         String::from("Specificity"),
         String::from("Youden J"),
+        String::from("P-value method"),
     ];
     let summary_row = vec![
         num_cell(res.auc),
@@ -458,15 +576,23 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
         num_cell(res.optimal_cutoff.sensitivity),
         num_cell(res.optimal_cutoff.specificity),
         num_cell(res.optimal_cutoff.youden_j),
+        text_cell(res.p_value_method.label()),
     ];
-    out.tabs.push(build_tab(
+    let ci_method_label = match roc_spec.ci_method {
+        RocCiMethod::DeLong => "DeLong (1988)",
+        RocCiMethod::HanleyMcNeil => "Hanley-McNeil (1982)",
+        RocCiMethod::Newcombe => "Newcombe (2006) score",
+    };
+    let mut summary_tab = build_tab(
         "roc-summary",
         "ROC curve summary",
         ResultTabKind::MainSummary,
         summary_headers,
         vec![format!("{} vs. {}", cases.label, controls.label)],
         vec![summary_row],
-    ));
+    );
+    summary_tab.footnotes.push(format!("CI estimator: {ci_method_label}; P value (vs. 0.5): {}.", res.p_value_method.label()));
+    out.tabs.push(summary_tab);
 
     let coord_headers = vec![
         String::from("Cutoff"),
@@ -532,13 +658,31 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
             "AUC < 0.5 indicates lower values occur in the positive group or discrimination is below chance."
         },
     ));
+    out.checklist.push(checklist_item(
+        "ROC significance test",
+        ChecklistStatus::Info,
+        Some(format!("{} (P = {:.4})", res.p_value_method.label(), res.p_value_vs_05)),
+        match res.p_value_method {
+            RocPValueMethod::DeLongZTest => "Significance test against H0: AUC = 0.5 used the two-sided DeLong (1988) z-test.",
+            RocPValueMethod::HanleyMcNeilZTest => "Significance test against H0: AUC = 0.5 used the two-sided Hanley-McNeil (1982) z-test.",
+            RocPValueMethod::NewcombeScoreTest => {
+                "Significance test against H0: AUC = 0.5 inverted the Newcombe (2006) score variance evaluated at the null AUC = 0.5 so the P value agrees with the score CI."
+            }
+            RocPValueMethod::ExactMannWhitneyRankTest => {
+                "Significance test against H0: AUC = 0.5 used the exact two-sided Mann-Whitney rank test."
+            }
+            RocPValueMethod::AsymptoticMannWhitneyRankTest => {
+                "Significance test against H0: AUC = 0.5 used the tie-corrected asymptotic Mann-Whitney rank test."
+            }
+        },
+    ));
     if res.n_controls < 2 || res.n_cases < 2 {
         let note = match roc_spec.ci_method {
             RocCiMethod::Newcombe => {
-                "Single-subject group prevents DeLong variance estimation and normal Wald inference; Newcombe (2006) score CI and exact Mann-Whitney U P value are reported."
+                "Single-subject group prevents DeLong variance estimation and normal Wald inference; Newcombe (2006) score CI and exact Mann-Whitney rank test P value are reported."
             }
             RocCiMethod::HanleyMcNeil | RocCiMethod::DeLong => {
-                "Single-subject group prevents DeLong variance estimation and normal Wald inference; Hanley-McNeil SE, Wilson score CI, and exact Mann-Whitney U P value are reported."
+                "Single-subject group prevents DeLong variance estimation and normal Wald inference; Hanley-McNeil SE, Wilson score CI, and exact Mann-Whitney rank test P value are reported."
             }
         };
         out.checklist.push(checklist_item(

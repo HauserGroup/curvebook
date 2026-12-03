@@ -594,7 +594,7 @@ pub fn render_scrub_unit_field(
     let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
     let row_top = ui.cursor().top();
     if !state.editing && !state.dragging && (row_top >= vis_clip.bottom() || row_top + row_h <= vis_clip.top()) {
-        if state.stepping {
+        if state.stepping && !cfg.buffer_keyboard_steps {
             state.stepping = false;
             let finalized = state.drag_current_value.clamp_or_lo(min_val, max_val);
             if (finalized - clamped_in).abs() > 1e-9 {

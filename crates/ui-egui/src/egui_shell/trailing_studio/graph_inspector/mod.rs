@@ -319,27 +319,27 @@ pub(in crate::egui_shell::trailing_studio) fn render_graph_studio_tabs(
         crate::egui_shell::ui_kit::UnderlineTabSpec {
             widget_id: "inspector.graph.tab.data",
             label: tr(locale, "stat_params.tab.data"),
-            tooltip: Some("Data & Series"),
+            tooltip: Some(tr(locale, "studio.tip.tab_data")),
         },
         crate::egui_shell::ui_kit::UnderlineTabSpec {
             widget_id: "inspector.graph.tab.axes",
             label: tr(locale, "toolbar.axes"),
-            tooltip: Some("Axes & Frame"),
+            tooltip: Some(tr(locale, "studio.tip.tab_axes")),
         },
         crate::egui_shell::ui_kit::UnderlineTabSpec {
             widget_id: "inspector.graph.tab.legends",
             label: tr(locale, "inspector.graph.tab.legend"),
-            tooltip: Some("Legend placement, visibility, and labels"),
+            tooltip: Some(tr(locale, "studio.tip.tab_legends")),
         },
         crate::egui_shell::ui_kit::UnderlineTabSpec {
             widget_id: "inspector.graph.tab.annotations",
             label: tr(locale, "inspector.graph.tab.annotations"),
-            tooltip: Some("Annotations & Equation Display"),
+            tooltip: Some(tr(locale, "studio.tip.tab_annotations")),
         },
         crate::egui_shell::ui_kit::UnderlineTabSpec {
             widget_id: "inspector.graph.tab.canvas",
             label: tr(locale, "inspector.graph.tab.canvas"),
-            tooltip: Some("Canvas & Export"),
+            tooltip: Some(tr(locale, "studio.tip.tab_canvas")),
         },
     ];
     let cur_tab_idx = tab_kinds.iter().position(|&k| k == state.graph_tab).unwrap_or(0);

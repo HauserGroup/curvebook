@@ -774,3 +774,53 @@ fn wf43_xy_trapezoidal_auc_raw_and_presummarized() {
     let one_sheet = DataSheet::new(SheetId::new("xy-1"), "XY 1pt", TableArchetype::Xy(xy_one)).unwrap();
     assert!(!run_kind(&one_sheet, desc).unwrap().scalars.iter().any(|s| s.key == "Trapezoidal AUC"));
 }
+
+#[test]
+fn cb012_negbin_omnibus_lrt_fits_null_dispersion_freely() {
+    use curvebook_doc::{GlmFamily, GlmSpec, ModelFormulaSpec};
+
+    // D1 oracle: R 4.5.2 `MASS::glm.nb`:
+    // g0 = c(6,2,2,0,2,1,3,7,13,0,0,10); g1 = c(19,3,10,7,6,5,5,3,21,8,6,2)
+    // m_full <- MASS::glm.nb(y ~ g); m_null <- MASS::glm.nb(y ~ 1); anova(m_null, m_full)
+    let g0 = [6.0, 2.0, 2.0, 0.0, 2.0, 1.0, 3.0, 7.0, 13.0, 0.0, 0.0, 10.0];
+    let g1 = [19.0, 3.0, 10.0, 7.0, 6.0, 5.0, 5.0, 3.0, 21.0, 8.0, 6.0, 2.0];
+    let mut y = Vec::with_capacity(24);
+    let mut x1 = Vec::with_capacity(24);
+    y.extend_from_slice(&g0);
+    x1.extend(std::iter::repeat_n(0.0, 12));
+    y.extend_from_slice(&g1);
+    x1.extend(std::iter::repeat_n(1.0, 12));
+
+    let x_mat = design_matrix(&[&x1]);
+    let names = vec![String::from("Intercept"), String::from("Group")];
+    let nb = multiple_negbin_regression(&x_mat, &y, &names, false, ConfidenceLevel::DEFAULT_95).unwrap();
+    // oracle: R 4.5.2 MASS::glm.nb(y ~ g) vs MASS::glm.nb(y ~ 1) anova(m_null, m_full)
+    assert_approx(nb.theta_null, 1.377_715_805_706, 1e-6, "CB-012 NB2 null theta");
+    assert_approx(nb.lr_chi2, 3.707_041_764_670, 1e-6, "CB-012 NB2 omnibus LR chi2");
+    assert_approx(nb.lr_p, 0.054_183_341_541, 1e-6, "CB-012 NB2 omnibus LR P");
+
+    // Sheet entry point matches and agrees with intercept-only nested LRT.
+    let sheet = mv_num_sheet("cb012-nb", &[("Y", &y), ("Group", &x1)]);
+    let rs = run_kind(
+        &sheet,
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::NegativeBinomial,
+            response_column: 0,
+            predictor_columns: vec![1],
+            nested_comparison: Some(ModelFormulaSpec { include_intercept: true, terms: vec![] }),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    // oracle: R 4.5.2 MASS::glm.nb(y ~ g) vs MASS::glm.nb(y ~ 1) anova(m_null, m_full)
+    assert_approx(scalar_value(&rs, "Null dispersion (theta_0)", None), 1.377_715_805_706, 1e-6, "sheet NB2 theta_null");
+    assert_approx(scalar_value(&rs, "LR chi-square", None), 3.707_041_764_670, 1e-6, "sheet NB2 LR chi2");
+    assert_approx(scalar_value(&rs, "LR P value", None), 0.054_183_341_541, 1e-6, "sheet NB2 LR P");
+    assert_approx(
+        scalar_value(&rs, "Nested LRT chi2", None),
+        scalar_value(&rs, "LR chi-square", None),
+        1e-10,
+        "NB2 omnibus == intercept-only nested LRT",
+    );
+    assert!(rs.scalars.iter().any(|s| s.key == "Conditional null deviance (at full theta)"));
+}

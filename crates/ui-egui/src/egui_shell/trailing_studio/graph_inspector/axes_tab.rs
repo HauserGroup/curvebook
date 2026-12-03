@@ -23,7 +23,7 @@ use super::super::helpers::{
     StudioButtonSpec, StudioChipSpec, StudioLengthSpinnerSpec, StudioSpinnerOutcome, StudioTextInputSpec, format_localized_draft_f64,
     record_studio_error_label, studio_chip, studio_disclosure_button, studio_full_button, studio_length_spinner_pt, studio_text_input,
 };
-use super::super::{PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState, overlay_pending_axis};
+use super::super::{PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState};
 use super::push_axis_update;
 
 fn parse_optional_bound(raw: &str, label: &str, preset: &LocalePreset) -> Result<Option<f64>, String> {
@@ -157,7 +157,7 @@ pub(super) fn render_axes_tab(
                 meta,
                 &StudioChipSpec {
                     label: lbl,
-                    tooltip: "Select target axis",
+                    tooltip: tr(locale, "studio.tip.axis_target"),
                     max_w: 54.0,
                     selected: state.graph_axis_target == idx,
                     enabled: ctx_in.enabled,
@@ -185,7 +185,7 @@ pub(super) fn render_axes_tab(
             meta,
             &StudioButtonSpec {
                 label: tr(locale, "axes.enable_y2"),
-                tooltip: "Enable secondary Right Y2 axis and Dual Y frame",
+                tooltip: tr(locale, "studio.tip.axis_enable_y2"),
                 selected: false,
                 enabled: ctx_in.enabled,
                 primary: true,
@@ -217,7 +217,7 @@ pub(super) fn render_axes_tab(
         2 => gs.spec.y2_axis.as_ref().unwrap_or(&default_y2),
         _ => &gs.spec.y_axis,
     };
-    let mut axis_batch = AxisEditBatch::new(overlay_pending_axis(&gs.id, target, raw_target_axis, state.pending_edit.as_ref()));
+    let mut axis_batch = AxisEditBatch::new(state.overlay_axis(&gs.id, target, raw_target_axis));
     let seg_count = axis_batch.axis.segments.len().max(1);
     let seg_idx = state.graph_inspector.axes_selected_segment.min(seg_count - 1);
     state.graph_inspector.axes_selected_segment = seg_idx;
@@ -297,7 +297,7 @@ pub(super) fn render_axes_tab(
                 meta,
                 &StudioChipSpec {
                     label: lbl,
-                    tooltip: "Set axis scale transform",
+                    tooltip: tr(locale, "studio.tip.axis_scale"),
                     max_w: 76.0,
                     selected: cur_scale == sc,
                     enabled: ctx_in.enabled,
@@ -360,7 +360,7 @@ pub(super) fn render_axes_tab(
             meta,
             &StudioChipSpec {
                 label: auto_lbl,
-                tooltip: "Reset segment bounds to automatic range",
+                tooltip: tr(locale, "studio.tip.axis_auto_range"),
                 max_w: 64.0,
                 selected: is_auto,
                 enabled: ctx_in.enabled && !is_auto,
@@ -368,7 +368,7 @@ pub(super) fn render_axes_tab(
                 widget_id: "inspector.graph.axes.auto",
                 role: "button",
                 command_id: Some("graph.setAxes"),
-                disabled_reason: is_auto.then_some("Axis range is already set to Auto"),
+                disabled_reason: is_auto.then_some(tr(locale, "studio.disabled.axis_auto")),
             },
         ) {
             state.graph_inspector.axis_min_draft.clear();
@@ -489,7 +489,7 @@ pub(super) fn render_axes_tab(
                 meta,
                 &StudioChipSpec {
                     label: lbl,
-                    tooltip: "Set frame spine arrangement",
+                    tooltip: tr(locale, "studio.tip.axis_frame_spine"),
                     max_w: 96.0,
                     selected: gs.spec.frame_preset == fp,
                     enabled: ctx_in.enabled,
@@ -596,7 +596,7 @@ fn render_categorical_guard_banner(
                     checked: state.graph_inspector.guard_confirmed,
                     is_radio: false,
                     enabled: ctx_in.enabled,
-                    disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+                    disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
                     font_size: tokens.metrics.font_ui_small_pt,
                     row_height: tokens.metrics.min_hit_target_pt,
                     z_layer: ZLayer::Workspace,
@@ -616,7 +616,7 @@ fn render_categorical_guard_banner(
                     meta,
                     &StudioChipSpec {
                         label: tr(locale, "axes.guard.confirm_btn"),
-                        tooltip: "Confirm switching categorical axis to numeric scale",
+                        tooltip: tr(locale, "studio.tip.axis_cat_to_num_confirm"),
                         max_w: 168.0,
                         selected: can_confirm,
                         enabled: can_confirm,
@@ -624,7 +624,7 @@ fn render_categorical_guard_banner(
                         widget_id: "inspector.graph.axes.guard.confirm_btn",
                         role: "button",
                         command_id: Some("graph.setAxes"),
-                        disabled_reason: (!can_confirm).then_some("Check confirmation above first"),
+                        disabled_reason: (!can_confirm).then_some(tr(locale, "studio.disabled.check_confirm_first")),
                     },
                 ) {
                     let mut next_axis = axis_batch.axis.clone();
@@ -651,7 +651,7 @@ fn render_categorical_guard_banner(
                     meta,
                     &StudioChipSpec {
                         label: tr(locale, "axes.guard.cancel_btn"),
-                        tooltip: "Keep categorical axis labels",
+                        tooltip: tr(locale, "studio.tip.axis_keep_cat"),
                         max_w: 136.0,
                         selected: false,
                         enabled: ctx_in.enabled,
@@ -700,7 +700,7 @@ fn render_axes_advanced_section(
             meta,
             &StudioButtonSpec {
                 label: tr(locale, "inspector.axes.disable_y2"),
-                tooltip: "Remove secondary Right Y2 axis",
+                tooltip: tr(tokens.locale, "studio.tip.axis_remove_y2"),
                 selected: false,
                 enabled: ctx_in.enabled,
                 primary: false,
@@ -733,7 +733,7 @@ fn render_axes_advanced_section(
                 meta,
                 &StudioChipSpec {
                     label: lbl,
-                    tooltip: "Set specialized axis scale transform",
+                    tooltip: tr(tokens.locale, "studio.tip.axis_scale_specialized"),
                     max_w: 116.0,
                     selected: cur_scale == sc,
                     enabled: ctx_in.enabled,
@@ -770,7 +770,7 @@ fn render_axes_advanced_section(
                     meta,
                     &StudioChipSpec {
                         label: lbl,
-                        tooltip: "Select categorical tick label source",
+                        tooltip: tr(tokens.locale, "studio.tip.axis_cat_label_source"),
                         max_w: 128.0,
                         selected: cur_src == src,
                         enabled: ctx_in.enabled,
@@ -794,7 +794,7 @@ fn render_axes_advanced_section(
             meta,
             &StudioButtonSpec {
                 label: tr(locale, "axes.categorical.switch_btn"),
-                tooltip: "Switch categorical axis to continuous numeric scale",
+                tooltip: tr(tokens.locale, "studio.tip.axis_cat_to_num_prompt"),
                 selected: false,
                 enabled: ctx_in.enabled,
                 primary: false,
@@ -824,7 +824,7 @@ fn render_axes_advanced_section(
                     meta,
                     &StudioChipSpec {
                         label: &lbl,
-                        tooltip: "Select axis segment to edit bounds, scale, and ticks",
+                        tooltip: tr(tokens.locale, "studio.tip.axis_segment_select"),
                         max_w: 76.0,
                         selected: seg_idx == idx,
                         enabled: ctx_in.enabled,
@@ -851,7 +851,7 @@ fn render_axes_advanced_section(
             meta,
             &StudioChipSpec {
                 label: tr(locale, "axes.add_segment"),
-                tooltip: "Add discontinuous axis segment (up to 3)",
+                tooltip: tr(tokens.locale, "studio.tip.axis_add_segment"),
                 max_w: 136.0,
                 selected: false,
                 enabled: ctx_in.enabled && can_add,
@@ -859,7 +859,7 @@ fn render_axes_advanced_section(
                 widget_id: "inspector.graph.axes.segment.add",
                 role: "button",
                 command_id: Some("graph.setAxes"),
-                disabled_reason: (!can_add).then_some("Maximum 3 axis segments supported"),
+                disabled_reason: (!can_add).then_some(tr(tokens.locale, "studio.disabled.max_segments")),
             },
         ) {
             let mut next_axis = axis_batch.axis.clone();
@@ -882,7 +882,7 @@ fn render_axes_advanced_section(
             meta,
             &StudioChipSpec {
                 label: tr(locale, "axes.remove_segment"),
-                tooltip: "Remove last axis segment",
+                tooltip: tr(tokens.locale, "studio.tip.axis_remove_segment"),
                 max_w: 136.0,
                 selected: false,
                 enabled: ctx_in.enabled && can_remove,
@@ -890,7 +890,7 @@ fn render_axes_advanced_section(
                 widget_id: "inspector.graph.axes.segment.remove",
                 role: "button",
                 command_id: Some("graph.setAxes"),
-                disabled_reason: (!can_remove).then_some("At least 1 segment required"),
+                disabled_reason: (!can_remove).then_some(tr(tokens.locale, "studio.disabled.min_one_segment")),
             },
         ) {
             let mut next_axis = axis_batch.axis.clone();
@@ -962,7 +962,7 @@ fn render_axes_advanced_section(
                     meta,
                     &StudioChipSpec {
                         label: lbl,
-                        tooltip: "Set broken axis ornament style",
+                        tooltip: tr(tokens.locale, "studio.tip.axis_break_ornament"),
                         max_w: 104.0,
                         selected: axis_batch.axis.break_ornament == orn,
                         enabled: ctx_in.enabled,
@@ -1015,8 +1015,8 @@ fn render_axes_advanced_section(
                 );
             }
             StudioSpinnerOutcome::Committed(gap_w) => {
-                state.clear_pending_for_control("inspector.graph.axes.gap_width_pt");
-                let mut next_axis = overlay_pending_axis(&gs.id, target, &axis_batch.axis, state.pending_edit.as_ref());
+                state.retain_pending_for_direct_commit("inspector.graph.axes.gap_width_pt");
+                let mut next_axis = state.overlay_axis(&gs.id, target, &axis_batch.axis);
                 next_axis.gap_width_pt = gap_w;
                 axis_batch.stage(next_axis);
             }
@@ -1047,7 +1047,7 @@ fn render_axes_advanced_section(
                 meta,
                 &StudioChipSpec {
                     label: lbl,
-                    tooltip: "Set numeric tick label format",
+                    tooltip: tr(tokens.locale, "studio.tip.axis_num_format"),
                     max_w: 104.0,
                     selected: axis_batch.axis.tick_format == fmt,
                     enabled: ctx_in.enabled,
@@ -1088,7 +1088,7 @@ fn render_axes_advanced_section(
                 meta,
                 &StudioChipSpec {
                     label: tr(locale, key),
-                    tooltip: "Set tick mark direction relative to spine",
+                    tooltip: tr(tokens.locale, "studio.tip.axis_tick_direction"),
                     max_w: 96.0,
                     selected: axis_batch.axis.tick_direction == dir,
                     enabled: ctx_in.enabled,
@@ -1117,7 +1117,7 @@ fn render_axes_advanced_section(
             checked: axis_batch.axis.show_tick_labels,
             is_radio: false,
             enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
             font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::Workspace,
@@ -1141,8 +1141,8 @@ fn render_axes_advanced_section(
         }
     });
     let commit_minor_ticks = |next_val: u8, state: &mut TrailingStudioEguiState, axis_batch: &mut AxisEditBatch| {
-        state.clear_pending_for_control("inspector.graph.axes.minor_ticks");
-        let mut next_axis = overlay_pending_axis(&gs.id, target, &axis_batch.axis, state.pending_edit.as_ref());
+        state.retain_pending_for_direct_commit("inspector.graph.axes.minor_ticks");
+        let mut next_axis = state.overlay_axis(&gs.id, target, &axis_batch.axis);
         if let Some(seg) = next_axis.segments.get_mut(seg_idx) {
             seg.minor_ticks_per_interval = next_val;
             if seg.scale == GraphAxisScale::Log10 && next_val == 0 {
@@ -1160,7 +1160,7 @@ fn render_axes_advanced_section(
             meta,
             &StudioChipSpec {
                 label: "-",
-                tooltip: "Decrease minor ticks per interval",
+                tooltip: tr(tokens.locale, "studio.tip.axis_minor_dec"),
                 max_w: 28.0,
                 selected: false,
                 enabled: ctx_in.enabled && state.graph_inspector.axis_minor_ticks_draft > 0,
@@ -1168,7 +1168,7 @@ fn render_axes_advanced_section(
                 widget_id: "inspector.graph.axes.minor_ticks.minus",
                 role: "button",
                 command_id: Some("graph.setAxes"),
-                disabled_reason: (state.graph_inspector.axis_minor_ticks_draft == 0).then_some("Minimum 0 minor ticks"),
+                disabled_reason: (state.graph_inspector.axis_minor_ticks_draft == 0).then_some(tr(tokens.locale, "studio.disabled.min_minor_ticks")),
             },
         ) {
             let next_v = state.graph_inspector.axis_minor_ticks_draft.saturating_sub(1);
@@ -1224,7 +1224,7 @@ fn render_axes_advanced_section(
             meta,
             &StudioChipSpec {
                 label: "+",
-                tooltip: "Increase minor ticks per interval",
+                tooltip: tr(tokens.locale, "studio.tip.axis_minor_inc"),
                 max_w: 28.0,
                 selected: false,
                 enabled: ctx_in.enabled && state.graph_inspector.axis_minor_ticks_draft < 10,
@@ -1232,7 +1232,7 @@ fn render_axes_advanced_section(
                 widget_id: "inspector.graph.axes.minor_ticks.plus",
                 role: "button",
                 command_id: Some("graph.setAxes"),
-                disabled_reason: (state.graph_inspector.axis_minor_ticks_draft >= 10).then_some("Maximum 10 minor ticks"),
+                disabled_reason: (state.graph_inspector.axis_minor_ticks_draft >= 10).then_some(tr(tokens.locale, "studio.disabled.max_minor_ticks")),
             },
         ) {
             let next_v = state.graph_inspector.axis_minor_ticks_draft.saturating_add(1).min(10);
@@ -1300,8 +1300,8 @@ fn render_axes_advanced_section(
             );
         }
         StudioSpinnerOutcome::Committed(sw) => {
-            state.clear_pending_for_control("inspector.graph.axes.stroke_width_pt");
-            let mut next_axis = overlay_pending_axis(&gs.id, target, &axis_batch.axis, state.pending_edit.as_ref());
+            state.retain_pending_for_direct_commit("inspector.graph.axes.stroke_width_pt");
+            let mut next_axis = state.overlay_axis(&gs.id, target, &axis_batch.axis);
             next_axis.stroke_width_pt = sw;
             axis_batch.stage(next_axis);
         }
@@ -1323,7 +1323,7 @@ fn render_axes_advanced_section(
                 meta,
                 &StudioChipSpec {
                     label: &lbl,
-                    tooltip: "Rotate axis tick labels",
+                    tooltip: tr(tokens.locale, "studio.tip.axis_rotate_ticks"),
                     max_w: 60.0,
                     selected: (axis_batch.axis.tick_angle_deg - deg).abs() < 0.1,
                     enabled: ctx_in.enabled,
@@ -1385,7 +1385,7 @@ fn render_additional_ticks_and_thresholds(
                 meta,
                 &StudioButtonSpec {
                     label: &btn_lbl,
-                    tooltip: "Delete additional tick",
+                    tooltip: tr(locale, "studio.tip.axis_del_tick"),
                     selected: false,
                     enabled: ctx_in.enabled,
                     primary: false,
@@ -1417,7 +1417,7 @@ fn render_additional_ticks_and_thresholds(
                 meta,
                 &StudioButtonSpec {
                     label: btn_lbl.trim(),
-                    tooltip: "Delete threshold or shaded zone",
+                    tooltip: tr(locale, "studio.tip.axis_del_threshold"),
                     selected: false,
                     enabled: ctx_in.enabled,
                     primary: false,
@@ -1481,7 +1481,7 @@ fn render_additional_ticks_and_thresholds(
             checked: state.graph_inspector.add_tick_draw_gridline,
             is_radio: false,
             enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
             font_size: tokens.metrics.font_ui_small_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::Workspace,
@@ -1501,7 +1501,7 @@ fn render_additional_ticks_and_thresholds(
             checked: state.graph_inspector.add_tick_show_line,
             is_radio: false,
             enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
             font_size: tokens.metrics.font_ui_small_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::Workspace,
@@ -1521,7 +1521,7 @@ fn render_additional_ticks_and_thresholds(
             checked: state.graph_inspector.add_tick_shaded_zone,
             is_radio: false,
             enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
             font_size: tokens.metrics.font_ui_small_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::Workspace,
@@ -1560,7 +1560,7 @@ fn render_additional_ticks_and_thresholds(
         meta,
         &StudioButtonSpec {
             label: tr(locale, "axes.add_tick.save"),
-            tooltip: "Add custom tick, gridline, threshold, or shaded zone to axis",
+            tooltip: tr(locale, "studio.tip.axis_add_tick"),
             selected: false,
             enabled: ctx_in.enabled,
             primary: false,
