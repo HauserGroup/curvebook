@@ -21,9 +21,9 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 
 | Track | Open items | Depends on | Horizon |
 |---|---|---|---|
-| **Verification guards** | [`R28.1`](#r281-results-state-the-method-that-actually-ran) (method record + inference checks), [`R28.2`](#r282-data-editing-commands-declare-and-keep-to-what-they-change) (row integrity, then command footprints) | 2026-12-03 audit fixes; `R28.1` and `R28.2` independent; Phase 2 of each decided after its Phase 1 | Current focus |
 | **Desktop usability & docs finish** | [`R10.56`](#r1056-keyboard-navigation-and-accessible-cells-in-results-tables)–[`R10.58`](#r1058-desktop-notices-that-stay-with-their-project-and-work-with-screen-readers), [`R10.60`](#r1060-bring-the-desktop-in-line-with-the-design-specs) | [`R10.44`](history/roadmap/r10.md#r1044-settings-first-analyze-flow-usability-u3)–[`R10.55`](history/roadmap/r10.md#r1055-translate-studio-inspector-labels-and-catch-silent-english-fallbacks), [`R10.59`](history/roadmap/r10.md#r1059-make-the-design-specs-exact-single-sourced-and-checkable), [`R12.15`](history/roadmap/r12.md#r1215-tutorial-first-desktop-getting-started-page-and-tutorial-writing-rule), [`R17.10`](history/roadmap/r17.md#r1710-group-repeated-small-edits-into-one-undo-step)–[`R17.11`](history/roadmap/r17.md#r1711-keep-desktop-edits-recoverable-when-the-journal-write-fails) (done) | Current focus |
 | **Interface declutter** | [`R27.1`](#r271-one-home-per-action-inventory-and-duplicate-control-guard) (inventory + guard) → [`R27.2`](#r272-result-sheets-one-parameters-button-and-one-place-for-assumption-warnings)–[`R27.4`](#r274-project-navigator-one-way-to-create-a-sheet-and-decide-the-family-panes-role); [`R27.5`](#r275-results-tables-never-hide-p-values-or-test-statistics), [`R27.6`](#r276-merge-near-duplicate-menu-items) (independent of `R27.1`); [`R27.7`](#r277-reshoot-site-screenshots-from-realistic-defaults) (screenshots) | Sequence `R27.2` → `R27.3` → `R27.4` on `top_chrome.rs`; coordinate `R27.2` and `R27.5` on `results_view.rs` (disjoint functions or sequence); `R27.7` after `R27.2`–`R27.5`; [`R10.55`](history/roadmap/r10.md#r1055-translate-studio-inspector-labels-and-catch-silent-english-fallbacks) (done); coordinate with [`R10.56`](#r1056-keyboard-navigation-and-accessible-cells-in-results-tables) (`R27.5`), [`R10.57`](#r1057-project-navigator-tree-leftright-keys-and-expanded-state) (`R27.4`), [`R10.58`](#r1058-desktop-notices-that-stay-with-their-project-and-work-with-screen-readers) (`R27.2`), [`R10.60`](#r1060-bring-the-desktop-in-line-with-the-design-specs) (U9 baseline, `Paste Special`, Freeze/Unfreeze labels, I6.3 ellipses), and [`R16.37`](#r1637-split-oversized-modules-by-responsibility)/[`R16.38`](#r1638-measure-then-decide-on-splitting-ui-egui) (shared ≥ 2,000-line `ui-egui` files) | Current focus |
+| **Verification guards** | [`R28.1`](#r281-results-state-the-method-that-actually-ran) (persisted method summary + inference checks), [`R28.2`](#r282-data-edits-keep-observations-aligned-and-calculated-values-intact) (row alignment + value preservation) | `249ec13` (done); `R28.2` row-insertion and paste checks land with fixes for the open audit findings; `R28.1` and `R28.2` independent | Current focus |
 | **Desktop & engine maintainability** | [`R16.31`](#r1631-re-home-legacy-tests-and-modules) (`13` source allowlist entries), [`R16.32`](#r1632-retire-deprecated-wire-parameter-aliases) (release note), [`R16.37`](#r1637-split-oversized-modules-by-responsibility) (`37b`/`37c` remaining splits), [`R16.38`](#r1638-measure-then-decide-on-splitting-ui-egui), [`R16.39`](#r1639-compact-and-prune-integration-tests) (Phase 4 `mcp`/`cli`) | [`R16.22`](history/roadmap/r16.md#r1622-typed-engine-command-enum-and-in-process-execution-path)–[`R16.30`](history/roadmap/r16.md#r1630-forms-rollout), [`R16.33`](history/roadmap/r16.md#r1633-one-import-state-model)–[`R16.36`](history/roadmap/r16.md#r1636-slim-xtask), [`R16.40`](history/roadmap/r16.md#r1640-reconcile-and-archive-landed-streamlining-items) (done); `R16.39` amends `R16.31`; `R16.38` after `R16.37` `ui-egui` splits | Current focus |
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout), [`R17.9`](#r179-word-and-powerpoint-export) (`.docx`/`.pptx`), [`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options), [`R17.12`](#r1712-extract--rearrange-long-format-tables-with-explicit-variable-roles) (long-format reshape) | Independent | Current focus |
 | **Modern statistical methods** | Optional [`R26.7`](#r267-bootstrap-estimation-plots-optional), [`R26.11`](#r2611-publication-grade-volcano-plots-at-omics-scale-optional) | [`R26.1`](history/roadmap/r26.md#r261-negative-binomial-regression-for-overdispersed-counts)–[`R26.6`](history/roadmap/r26.md#r266-bayes-factors-for-t-tests), [`R26.8`](history/roadmap/r26.md#r268-complete-the-standard-p-value-adjustment-set)–[`R26.10`](history/roadmap/r26.md#r2610-ar1-covariance-for-reml-mixed-models) (done) | Optional |
@@ -34,61 +34,6 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 | **Advanced graphing & visual backlog** | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta) | None | Deferred backlog |
 
 **Release gates:** **Alpha** (`v0.1.0-alpha.1`) and **Beta** (`v0.1.0-beta.1`) are complete. **1.0** requires Windows Authenticode signing ([`R8.11`](#r811-windows-authenticode-signing-after-beta)), cross-OS desktop smoke QA ([`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate)), a representative macOS manual walkthrough & first-time README check ([`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa)), and MCP Registry publication ([`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta)). Legacy `G1`–`G14`, `Slice 0`, `S1`–`S2`, `M0`–`M8+`, and `#known-defects` records live in [`history/legacy-ids-and-defects.md`](history/legacy-ids-and-defects.md).
-
----
-
-## Current focus — Verification guards (`R28`)
-
-The code audit of `2026-12-03` found two repeating kinds of defect that existing tests did not catch. The `D1` reference tests check numbers on ordinary inputs, but not fallback paths, labels, or cells a command was not asked to change.
-
-- **A result's label does not match how it was calculated.** A routine falls back to an approximate *p*-value but the result still says "exact", an interval and *p*-value come from different methods without saying so, or the alternative hypothesis is chosen after seeing the data.
-- **A command changes cells or links it was not meant to touch.** Inserting rows, pasting, refreshing a linked file, renaming a variable, or converting a table can move observations onto other records, overwrite typed cells, or point formulas at another column, without a warning.
-
-Both items add checks inside the existing suites (no new `xtask` subcommand and no new top-level test binary). Land the audit fixes first so these checks start from corrected behaviour rather than recording today's bugs as expected results. Durability and desktop-state defects (journal cleanup after publication, buffered edits, dirty state after saving to bytes) need fault-injection tests instead and are not covered here.
-
-**Phases.** Each item starts with a small Phase 1 that covers most of the audit's P1 findings. Phase 2 is decided afterwards, from what Phase 1 catches in the following weeks of PRs: if the checks catch real defects or new methods and commands keep landing at the current pace, do Phase 2; otherwise close the item with the Phase 1 checks as the standing rule. Record the decision and its evidence in the item before archiving it.
-
-### R28.1 Results state the method that actually ran
-Owner: open · Status: todo · Was: code audit 2026-12-03 (label/calculation mismatches) · Depends on: the 2026-12-03 audit statistics fixes · Gate: none · Est. note: Phase 1 15–20 h; Phase 2 15–25 h if pursued
-
-Result notes and the methods report are built as free text from the analysis settings (`ResultTab::footnotes`), so a routine can fall back to another method without the label following. ROC, for example, discarded the Mann–Whitney `exact_p_used` flag and kept reporting an exact *p*-value.
-
-**Files:** `crates/stats/src/` (two-group, nonparametric, ROC, and equivalence result builders in Phase 1; ANOVA/REML, contingency, survival, Bayes factor, and multiplicity in Phase 2), `crates/doc/src/analysis.rs`, `crates/engine/src/methods_report/`, `crates/stats/tests/core_suite/`, `docs/development.md#tests--numerical-verification`.
-
-**Phase 1**
-
-- [ ] **In-memory method record.** Each covered inference routine returns a typed record of what ran: exact or approximate (with the reason for any fallback), how the *p*-value was computed, the alternative, the null value, the interval method, and the estimand. Result notes and the methods report for those routines are generated from it, never from the requested settings. The record is not persisted, so there is no schema change.
-- [ ] **Check against the claimed method.** In one new domain module of `crates/stats/tests/core_suite/`, choose each reference calculation from what the record says ran, not from what the settings asked for. Force every fallback on purpose (for example, exceed the exact-enumeration budget) and assert the record and the value both match the method actually used.
-- [ ] **Coverage enforced by the compiler.** Write the coverage table as an exhaustive `match` over the method enums (`AlternativeHypothesis`, `RocPValueMethod`, interval methods, and so on) with no `_` arm, so a new variant does not compile until it has a case. Record the rule in [`development.md`](development.md#tests--numerical-verification).
-- [ ] **False-positive rate where it is cheap.** For permutation tests (including Brunner–Munzel), TOST, and ROC, assert the rate of significant (or "equivalent") results under the null boundary stays within α, using exact enumeration or numerical integration only.
-- [ ] Confirm the checks fail on the pre-fix behaviour of audit findings `CB-004`–`CB-006`, `CB-010`, and `CB-017` (for example by temporarily reverting each fix locally), and record the result in the PR.
-
-**Phase 2 (decide after Phase 1)**
-
-- [ ] **Extend the record** to ANOVA/REML, contingency, survival, Bayes factor, and multiplicity results. If it is persisted, version the change with a forward migration and regenerate schemas.
-- [ ] **Interval and *p*-value agree.** Where a method claims they correspond, assert that *p* < α exactly when the interval excludes the null value.
-- [ ] **Harder false-positive-rate cases** (REML, NB2 likelihood-ratio tests) with seeded simulation only where no exact method exists, sized to run in seconds and deterministic. Do not `#[ignore]` slow cases; make them smaller.
-- [ ] **Invariance checks.** Shifting or scaling all values, reordering rows that carry explicit labels, and adding an all-missing row leave results unchanged or change them in the documented way. Confirm they fail on the pre-fix behaviour of `CB-002`, `CB-003`, `CB-012`, `CB-016`, and `CB-026`.
-
-### R28.2 Data-editing commands declare and keep to what they change
-Owner: open · Status: todo · Was: code audit 2026-12-03 (silent edits outside the target) · Depends on: the 2026-12-03 audit engine fixes · Gate: none · Est. note: Phase 1 15–20 h; Phase 2 20–30 h if pursued
-
-`Effects` records only whether a command changes the document, not which part. The random command-sequence tests in `command_sweep_props.rs` check for panics, rollback on error, and undo/redo equality, but not whether a successful command changed something outside its target.
-
-**Files:** `crates/engine/tests/core_suite/command_sweep_props.rs`, `crates/engine/tests/common/`, `crates/testkit/src/` (if shared); in Phase 2 also `crates/engine/src/cmd/{mod.rs,effects.rs}`, data-editing command handlers, and `docs/extending.md`.
-
-**Phase 1**
-
-- [ ] **Small seeded document.** Build a reusable test document with a linked file, calculated variables, excluded rows with reasons, a paired Info sheet, a graph with per-point overrides, and an imported result snapshot. Tag each data row with a hidden test-only identifier. Keep it small so the random command-sequence tests stay fast.
-- [ ] **Rows stay whole.** After row insertion, paste, link refresh, import into an existing table, and table conversion, every original row's values and exclusion flag still appear together, or the command reports otherwise in `CommandOutcome::warnings`. Cover these with both hand-written scenarios and the random command-sequence `proptest!`.
-- [ ] **Value-preserving commands.** Mark rename, reorder, restyle, and lossless conversion commands as value-preserving in the test, and assert every calculated cell and result value is identical before and after them. Compare evaluated values, not cached derived state.
-- [ ] Confirm the checks fail on the pre-fix behaviour of audit findings `CB-028`, `CB-032`–`CB-034`, `CB-038`–`CB-040`, and `CB-042`, and record the result in the PR.
-
-**Phase 2 (decide after Phase 1)**
-
-- [ ] **Footprint.** Add an optional `footprint` function to `CommandSpec` that returns the sheets, columns, rows, links, and graph series a command may change for given parameters and document. Document it in [`extending.md`](extending.md) as required for new data-editing commands.
-- [ ] **Changes stay inside the footprint.** Compare the document before and after each successful command in the random command-sequence `proptest!`. Any stored change outside the footprint fails unless it appears in `CommandOutcome::warnings` or the command needed `allow_lossy` / `MAY_DISCARD_DATA`. Confirm it fails on the pre-fix behaviour of `CB-008`, `CB-015`, `CB-023`, `CB-027`, `CB-029`, `CB-030`, `CB-035`, `CB-036`, and `CB-043`.
-- [ ] **Ratchet.** A test iterates `cmd::registry()` and fails for any command that changes the document without a footprint, apart from a named list of existing commands that may only shrink.
 
 ---
 
@@ -238,6 +183,47 @@ Owner: open · Status: todo · Was: interface clutter audit 2026-12-03 · Depend
 - [ ] Record the purpose and expected pane and overlay state of each image. Use default pane visibility and overlays for general workspace views. Use split view or an extra overlay when the image demonstrates that feature. Remove all three hand-written `status_banner` overrides in `doc_screenshots.rs`.
 - [ ] Regenerate with `cargo xtask screenshots`. Inspect each changed image at its published size and verify that it shows its intended panes and overlays, has legible values and controls, and matches every description, caption, and alt text that references it — including `ASSETS.md` (`docs/images/workspace-*.png` rows), `docs/reference/using-the-app.md` (screenshot alt text referencing the Family tree and inline diagnostic banner), README, site, and manual pages. Update those descriptions when pictured content changes.
 - [ ] Run `cargo xtask screenshots --check` and `cargo run -p xtask --features docs-site -- docs-site --check` after visual review.
+
+---
+
+## Current focus — Verification guards (`R28`)
+
+The code audit of `2026-12-03` found two repeating kinds of defect that the `D1` reference tests did not catch, because those tests check numbers on ordinary inputs, not fallback paths, labels, or what an edit does to the rest of the document. Fixes for findings `CB-001`–`CB-035` landed in `249ec13`. These items add standing checks so the same kinds of defect fail a test before merge.
+
+- **A result's label does not match how it was calculated.** A routine falls back to another method but the result and methods report still describe the requested one, or an interval and *p*-value come from different methods without saying so.
+- **A data edit breaks observations or calculated values it was not asked to change.** Inserting or sorting rows can separate a value from its exclusion flag or point style, a link refresh can overwrite typed cells, and renaming or converting can change what formulas compute.
+
+Both items extend the existing suites (no new `xtask` subcommand, no new top-level test binary, no new `CommandSpec` field). Durability and desktop-state defects (journal cleanup after publication, buffered edits, dirty state after saving to bytes) need fault-injection tests instead and are out of scope. Per-command footprint declarations and Monte Carlo false-positive-rate checks for asymptotic tests (REML, NB2 likelihood ratio) were considered and rejected: footprints would duplicate each command's targeting and dependency logic, and simulations fast enough for CI are too coarse to catch regressions.
+
+### R28.1 Results state the method that actually ran
+Owner: open · Status: todo · Was: code audit 2026-12-03 (label/calculation mismatches) · Depends on: `249ec13` (done) · Gate: none · Est. note: 12–16 h
+
+The methods report reads the stored `ResultSheet` and analysis spec, so it describes what was requested rather than what ran. `describe_roc` takes only the `RocSpec` and keeps citing DeLong when the single-observation path uses another method; `describe_two_group` does not say whether Brunner–Munzel or Mann–Whitney used exact enumeration, Monte Carlo, or an approximation; and `describe_one_way_anova` recovers exactness by matching table header and footnote strings.
+
+**Files:** `crates/doc/src/{result.rs,error.rs}`, `crates/format/src/` (migration), `crates/stats/src/` (two-group, nonparametric including Kruskal–Wallis, ROC, and equivalence result builders), `crates/engine/src/methods_report/`, `crates/stats/tests/core_suite/` (one new domain module plus `prop_stats.rs`), `docs/schemas/`, `docs/file-formats.md`, `docs/development.md#tests--numerical-verification`.
+
+- [ ] **Persisted method summary.** Add an optional `executed_methods` field to `ResultSheet` (`#[serde(default, skip_serializing_if = "Option::is_none")]`, like `observation_accounting`): a short list of typed per-family records holding only choices resolved at run time (exact, Monte Carlo, or approximate with the fallback reason; *p*-value method; interval method; estimand), not a copy of the spec. Add the additive schema step with a forward migration and regenerate schemas. Fill it for two-group, nonparametric (including Kruskal–Wallis), ROC, and equivalence results.
+- [ ] **Methods report reads it.** When the summary is present, `describe_roc`, `describe_two_group`, and the one-way ANOVA nonparametric path describe what ran from it, and the header/footnote string matching is deleted. Keep spec-based text only for sheets without a summary (`Dirty`, `Imported`, or saved before the schema step).
+- [ ] **Forced fallbacks.** In one new domain module, force each fallback on purpose (for example, exceed the exact-enumeration budget) and assert the numeric value matches an independent calculation of the method recorded, and that the result sheet and methods report name that method, including after a save-and-reopen round trip. Write the coverage table as an exhaustive `match` over the closed method enums (`AlternativeHypothesis`, `RocPValueMethod`, and the interval and exactness enums) with no `_` arm. This catches new variants only; new spec flags or new fallbacks inside an existing variant still need review. Record the rule in [`development.md`](development.md#tests--numerical-verification).
+- [ ] **Exact false-positive rate at the null boundary** for the Brunner–Munzel exact permutation test, standardized TOST, and the single-observation ROC rank test, by exact enumeration or numerical integration only.
+- [ ] **Interval and *p*-value agree** for the families where they invert the same test: Student, Welch, paired, and one-sample *t*; TOST with its (1 − 2α) interval; the Newcombe ROC score test and interval; and ordinary least-squares Wald *t*. Do not assert this for pairs that legitimately differ (GLM Wald versus likelihood ratio, permutation *p* with a *t* interval, asymptotic Moses interval with an exact Mann–Whitney *p*).
+- [ ] **Invariance checks in `prop_stats.rs`:** BCa intervals shift with a common offset, RMST scales with the time unit, an all-missing grouped timepoint keeps AR(1) lags, reordering labelled timepoints leaves the fit unchanged, and log-scale bootstrap intervals are equivariant under rescaling.
+- [ ] Confirm the new checks fail on the pre-`249ec13` behaviour of `CB-002`–`CB-006`, `CB-010`, `CB-016`, `CB-017`, and `CB-020` (for example by reverting each fix locally), and record the result in the PR.
+
+### R28.2 Data edits keep observations aligned and calculated values intact
+Owner: open · Status: todo · Was: code audit 2026-12-03 (silent edits outside the target) · Depends on: `249ec13` (done); the row-insertion and paste checks land together with fixes for the open audit findings they expose (inserting a row through an adjacent column shifting linked observations, an overwriting paste inheriting the replaced cell's exclusion reason, a structured paste altering text and dropping exclusion flags, CSV import into an existing table placing its header in the data) · Gate: none · Est. note: 8–12 h
+
+The random command-sequence tests in `command_sweep_props.rs` check for panics, rollback on error, and undo/redo equality, but not whether a successful edit changed something it should not have. Its `SweepStep` generator does not cover paste, sort, archetype conversion, or rename, and `seed_rich_fixture` lacks links, exclusion notes, point styles, and imported snapshots.
+
+**Files:** `crates/engine/tests/core_suite/{command_sweep_props.rs,table_conversion_and_mutations.rs,dag_and_links.rs}`, `crates/engine/tests/common/`.
+
+- [ ] **Richer fixture.** Extend `seed_rich_fixture` (or a shared helper in `crates/engine/tests/common/`) with a linked region, a calculated variable, an excluded cell with a reason in `exclusion_notes`, a paired Info sheet, a graph with per-point style overrides, and an imported result snapshot.
+- [ ] **Rows stay aligned.** As deterministic scenario tables across the paired archetypes (XY, Grouped, Multiple Variables; Column tables are unpaired and excluded): `table.paste` in insert mode, `table.importCsv` into an existing table, and `table.sortRows` keep each untouched row's value, exclusion flag, exclusion note, and point override together, with no silent drops. An overwriting paste takes its exclusion state from the pasted data, not from the replaced cell.
+- [ ] **Link refresh stays in its region.** Refreshing a linked file never writes outside its linked region and never overwrites typed cells (`CB-028`).
+- [ ] **Value-preserving edits.** `sheet.rename`, `sheet.reorder`, graph restyling, renames of headers not used as AR(1) timepoints, renames of variables used by formulas, and lossless `table.convertArchetype` leave every evaluated cell and result scalar identical.
+- [ ] **Lossy edits ask first.** A conversion that detaches a live link requires `allow_lossy`, and deleting a sheet that removes paired Info metadata reports it in the preview plan. Do not accept a free-text `CommandOutcome::warnings` entry as permission for a lossy change.
+- [ ] Add `table.paste` (insert mode), `table.sortRows`, `table.convertArchetype`, and `sheet.rename` to `SweepStep`, checking the alignment and value-preservation invariants after each step on a small fixture so the suite stays fast.
+- [ ] Confirm the checks fail on the pre-`249ec13` behaviour of `CB-028`, `CB-029`, and `CB-032`–`CB-034`, and record the result in the PR.
 
 ---
 
