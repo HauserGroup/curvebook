@@ -45,7 +45,7 @@ The i18n coverage test passes while parts of the graph inspector stay in English
 
 - [ ] Move the literal labels in `graph_inspector/data_tab.rs` (starting with the survival **Number at Risk** toggle) into catalog keys, then the other `graph_inspector/*` files and `page_layout.rs`. Every new key needs all locale columns: reviewed `es` and `da` text, and `[Draft]` text for the rest (see [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate)).
 - [ ] Replace the pinned totals in `i18n/tests.rs` with values derived from `LOCALES`, `all_keys()`, `cmd::registry()`, and `UI_COMMANDS`. Keep the duplicate-key, missing-translation, and command-label coverage checks.
-- [ ] Add a guard so this cannot recur unnoticed. Recommended: in test-support builds, record every `tr_or` / label lookup that misses the catalog, render the Studio inspector panels under `de` in `r15_shell_suite`, and assert no misses. Typing Studio labels as catalog keys is the stricter follow-up; record which was chosen.
+- [ ] Add a guard so this cannot recur unnoticed. Recommended: in test-support builds, record every `tr_or` / label lookup that misses the catalog, render the Studio inspector panels under `de` in `ui_shell_suite`, and assert no misses. Typing Studio labels as catalog keys is the stricter follow-up; record which was chosen.
 - [ ] Verify `cargo xtask i18n-report` and the affected shell and human-path suites.
 
 ### R10.56 Keyboard navigation and accessible cells in results tables

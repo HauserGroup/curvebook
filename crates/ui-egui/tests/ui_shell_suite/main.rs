@@ -1,4 +1,4 @@
-//! Consolidated R15–R18 egui shell, grid, modal, and ingestion integration test suite.
+//! Consolidated egui shell, grid, modal, ingestion, and i18n/a11y integration test suite.
 #![forbid(unsafe_code)]
 
 #[path = "../common/mod.rs"]

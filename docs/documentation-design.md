@@ -66,7 +66,7 @@ Entries in [`reference/troubleshooting.md`](reference/troubleshooting.md) must f
 ## 5. Menu-Path & Label Sync Rules
 
 - **One concept, one label (U3 & U12):** menu items, button labels, dialog titles, and `Analyze` entries in the manual must match the live desktop app (`crates/ui-egui/src/menus/` and `crates/ui-egui/locales/catalog.tsv`) character for character, including Title Case and en dashes (`–`) in multi-person eponyms ([`interface-design.md` §2](interface-design.md#2-micro-copy-labeling--analysis-parameter-dialog-footers)).
-- **Automated verification:** [`crates/ui-egui/tests/r15_shell_suite/manual_menu_paths.rs`](../crates/ui-egui/tests/r15_shell_suite/manual_menu_paths.rs) parses bold **Menu › Item** paths across `docs/reference/**/*.md` and fails if any path drifts from the live menu bar or `Analyze` catalog. Run `cargo test --locked -p curvebook-ui-egui --test r15_shell_suite manual_menu_paths` whenever changing menus, labels, or manual steps.
+- **Automated verification:** [`crates/ui-egui/tests/ui_shell_suite/manual_menu_paths.rs`](../crates/ui-egui/tests/ui_shell_suite/manual_menu_paths.rs) parses bold **Menu › Item** paths across `docs/reference/**/*.md` and fails if any path drifts from the live menu bar or `Analyze` catalog. Run `cargo test --locked -p curvebook-ui-egui --test ui_shell_suite manual_menu_paths` whenever changing menus, labels, or manual steps.
 
 ---
 
