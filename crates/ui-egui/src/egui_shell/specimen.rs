@@ -1,4 +1,4 @@
-//! Dev-only visual design & structural hierarchy specimen screen (`docs/design-language.md` §7).
+//! Dev-only visual design & structural hierarchy specimen screen (`docs/design-language.md` §11–§12).
 //!
 //! Renders CurveBook's OKLab/OKLCH derived surface/accent/status tokens, data-only series strip,
 //! ranked action toolbar (`Primary` / `Secondary` / `Overflow`), button states, form inputs,

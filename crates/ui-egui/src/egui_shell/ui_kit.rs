@@ -782,7 +782,7 @@ pub(super) fn choice_row_with_tooltip(
     spec.enabled && resp.clicked()
 }
 
-/// Configuration for [`segmented_control`] (`docs/design-language.md` §4).
+/// Configuration for [`segmented_control`] (`docs/design-language.md` §7).
 pub(super) struct SegmentedOption<'a> {
     pub widget_id: &'a str,
     pub label: &'a str,
@@ -964,7 +964,7 @@ pub(super) fn underline_tab_bar(
     clicked
 }
 
-/// Render a borderless ghost action button with `FrameInspectMeta` recording (`docs/design-language.md` §4).
+/// Render a borderless ghost action button with `FrameInspectMeta` recording (`docs/design-language.md` §7).
 #[allow(dead_code, clippy::too_many_arguments)]
 pub(super) fn ghost_action_button(
     ui: &mut Ui,

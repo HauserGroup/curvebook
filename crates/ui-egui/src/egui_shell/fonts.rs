@@ -46,7 +46,7 @@ const APPLE_SYMBOLS_FONT_SCALE: f32 = 1.25;
 const BOLD_AVAILABLE_DATA_KEY: &str = "curvebook_bold_face_loaded";
 const NUMERAL_FAMILY_LOADED_DATA_KEY: &str = "curvebook_numeral_family_loaded";
 
-/// Strategy chosen at runtime for [`ALIGNED_NUMERAL_FONT_FAMILY`] (`docs/design-language.md` §3).
+/// Strategy chosen at runtime for [`ALIGNED_NUMERAL_FONT_FAMILY`] (`docs/design-language.md` V5.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NumeralFontStrategy {
     /// Primary proportional system sans face has uniform ASCII `'0'..='9'` advance widths.
@@ -172,7 +172,7 @@ pub fn section_heading_font_id(ctx: &egui::Context, tokens: &super::Tokens) -> e
 }
 
 /// Aligned `13 pt` numeral font (`type.numeral`) backed by the runtime `'0'..='9'` advance-width
-/// check (`docs/design-language.md` §3).
+/// check (`docs/design-language.md` V5.5).
 #[must_use]
 pub fn aligned_numeral_font_id(ctx: &egui::Context, tokens: &super::Tokens) -> egui::FontId {
     if has_aligned_numeral_font(ctx) {

@@ -1,6 +1,6 @@
 # Install CurveBook
 
-<!-- Audience: Tier 1 Scientist Guide — keep sentences short and plain; put command-line, checksum, and troubleshooting details in automation/cli.md, privacy-security.md, or troubleshooting.md. -->
+<!-- Audience: Tier 1 Scientist Guide (how-to) — keep sentences short and plain; put command-line, checksum, and troubleshooting details in automation/cli.md, privacy-security.md, or troubleshooting.md. -->
 
 CurveBook is free and runs on your own computer. It works offline and never sends your data anywhere. Installing it takes about two minutes.
 

@@ -224,7 +224,7 @@ A single uncluttered horizontal bar (`38 pt` across all platforms) divided by su
    - **Drag-reorder within section:** Reorders sheets deterministically without mutating stable `SheetId`s.
    - **Drag an Analysis (`ResultSheet`) onto another compatible `DataSheet`:** Opens the `Retarget Analysis` confirmation preview and rebinds the entire downstream analysis + graph lineage to the target data table.
 
-### 4.2 Lower Pane — Scoped Lineage ("Family") Tree (`~35%` height, `Cmd/Ctrl+Shift+F`)
+### 4.2 Lower Pane — Scoped Lineage ("Family") Tree (`~35%` height, `Cmd/Ctrl+Shift+L`)
 
 Separated from the Project Navigator by a `1 pt` `divider` centered inside a `4 pt` (`8 pt` hit-slop) splitter:
 - Displays **only** the connected topological subgraph of the current Family anchor (`doc.family_anchor_sheet_id`):
@@ -639,7 +639,7 @@ Includes cross-jump buttons (`Change Graph Type`, `Format Axes`) plus `Cancel`, 
    - Controls: `Target Scope` (active sheet vs selected gallery sheets), `Format` (`PDF`, `SVG`, `EMF`, `PNG`, `TIFF` matching `crates/render/src/emf.rs` and `crates/engine/src/cmd/export.rs`), `Physical Width` (`Actual Size` vs journal preset `85 / 114 / 174 mm` or custom `mm`/`in`/`px`), `Resolution (DPI)` (`300`, `600`, `1200`), `Color Space` (`sRGB`, `Grayscale`, `CMYK`), `Background` (`Opaque` vs `Transparent`), and `TIFF Compression` (`LZW` / `Deflate` / `None`).
    - **Conditional Gating:** Selecting pure vector formats (`PDF`, `SVG`) disables raster-only `DPI` and `TIFF Compression` controls with explanatory tooltips (while `EMF` preserves vector/device-context scaling); selecting formats without alpha (`PDF`, `EMF`) disables `Transparent` background.
 2. **`Application Preferences` Modal:**
-   - Five clean sidebar categories: `Workspace & Navigation` (5-Folder vs Nested `Data+Results` tree, default split behavior, sheet-switch zoom policy), `Units & Typography` (`mm` vs `in`, UI/table/note font size scale, en-dash minus signs `−` on axes), `Default Graphs & Palettes` (default error-bar metric, Okabe-Ito / colorblind-safe default scheme, missing-error-bar alerts), `Statistical & Regional Defaults` (default $\alpha$, CI level, P-value style, date-parsing order), and `Keyboard Shortcuts` (searchable conflict-checked rebinding editor persisted in `preferences.json`).
+   - Five clean sidebar categories: `Workspace & Navigation` (5-Folder vs Nested `Data+Results` tree, default split behavior, sheet-switch zoom policy), `Units & Typography` (`mm` vs `in`, UI/table/note font size scale, true minus signs `−` (U+2212) on axes), `Default Graphs & Palettes` (default error-bar metric, Okabe-Ito / colorblind-safe default scheme, missing-error-bar alerts), `Statistical & Regional Defaults` (default $\alpha$, CI level, P-value style, date-parsing order), and `Keyboard Shortcuts` (searchable conflict-checked rebinding editor persisted in `preferences.json`).
 
 ---
 
@@ -662,15 +662,9 @@ Includes cross-jump buttons (`Change Graph Type`, `Format Axes`) plus `Cancel`, 
 | `font.ui_body` / `ui_small` | `13 pt` / `11.5 pt` | System SFNT proportional family discovered via `fontdb` (`memmap` off) + CJK/deterministic SFNT symbol fallback chain (zero bundled font binaries; RTL desktop GUI mirroring unscheduled / unlikely per `R8.12`) |
 | `font.grid_numeral` | `13 pt` | Runtime ASCII `'0'..='9'` advance-width check on the resolved primary sans face (`R20.2`): uses `13 pt` primary sans when equal-width, or falls back to uniform-digit system sans / cap-height-matched monospace strictly for aligned numeric columns |
 
-### 9.2 Theme & Semantic Color Tokens (`WCAG 2.2 AA` by WCAG2ICT Analogy)
+### 9.2 Theme & Semantic Color Tokens
 
-All three shipped themes (`Light`, `Dark`, `HighContrast`) derive from `ThemeSeeds` in `crates/ui-egui/src/theme.rs` and apply WCAG 2.2 criteria to desktop software by analogy per W3C WCAG2ICT guidance (`>= 4.5:1` body text in `Light`/`Dark`, `>= 7.0:1` AAA in `HighContrast`, and **SC 1.4.11 Level AA `>= 3.0:1` non-text contrast** across every visual cue required to identify interactive components and their states—rest, hover, pressed, selected, checked, focused, error—explicitly tested per theme rather than assuming a `1 pt` border establishes conformance):
-- **Three Opaque Neutral Surface Tiers:** `surface_chrome` (`app_bar`, `panel_bg`), `surface_recessed` (segmented tracks, filter wells, `canvas_mat`), and `surface_content` (`surface_bg`, contiguous grid, `paper_white`), stepping **lighter** on elevation in `Dark` mode and retaining explicit structural borders in `HighContrast`.
-- **Strokes, Selection & Scoped Accent:** quiet `divider` vs. editable `input_border`; emphasized (`active_bg`) vs. unfocused (`selection_unemphasized_bg`) selection; `hover_bg`; and a restrained single accent (`focus_ring`, single `Primary` CTA fill behind `on_accent`, active selection cue, `2 pt` focused split-pane header bar, and clickable text links via `ui_kit::link_button` (`text_link`)—zero exceptions for static table headers, `NUM` pills, section headings, frozen/status labels, `+ New` rows, or full-pane whitespace cages).
-- **Data Provenance & Roles:**
-  - Variable Role Badges: `NUM` (neutral `text_strong` on `surface_recessed` + `border`), `CAT` (amber/vermilion), `LBL` (slate), `FX=` (emerald/teal).
-  - Provenance Borders & Excluded Cells: `link_blue` (strictly borders/dots, never text), `link_green`, `link_red` (broken/stale external link paired with broken-link glyph and dashed pattern), `excluded_cell_text` (neutral muted slate + italic + strikethrough + corner triangle; WCAG AA in `Light`/`Dark`, AAA in `HighContrast`).
-  - Default Chart Series Palette (decoupled in `crates/palette`): 8-color **Okabe–Ito** colorblind-safe categorical palette (`#000000`, `#E69F00`, `#56B4E9`, `#009E73`, `#F0E442`, `#0072B2`, `#D55E00`, `#CC79A7`) + perceptually uniform **Viridis / Cividis / Diverging Blue-White-Vermilion** colormaps.
+Colour, surface tiers, contrast, and figure palettes are specified only in [`../design-language.md`](../design-language.md) (§2 Colour, §3 Surfaces and elevation, §10 Figures and data colour).
 
 ### 9.3 Attributed Upstream UI Adaptation & Clean-Room Rewrite Boundaries
 
@@ -711,105 +705,4 @@ Every desktop layout change in `crates/ui-egui` and `apps/curvebook` must pass t
 
 ## 10. Visual Design Rules
 
-> **Status:** Accepted and implemented (`R15.9` baseline and `R20.1`–`R20.22` refinements). See [`../design-language.md`](../design-language.md) for the canonical single-theme visual system, three opaque neutral surface tiers, strict single-accent budget, standard control kit, and `xtask` / specimen enforcement gates. All tokens live in `LayoutMetrics` (`crates/ui-egui/src/egui_shell/layout.rs`), `Tokens` (`crates/ui-egui/src/egui_shell/tokens.rs`), `UiThemeSpec` (`crates/ui-egui/src/theme.rs`), and `crates/ui-egui/src/egui_shell/fonts.rs`; all sizes are logical points at `1.0x`.
-
-### 10.1 Spacing Scale
-
-All padding, gaps, and margins follow a `4`-point rhythm (`space.sm = 6 pt` retained as a transitional compact step). Any off-scale value needs a code comment explaining why.
-
-| Token | Value | Use |
-|---|---|---|
-| `space.xxs` | `2 pt` | Micro-inset inside a compact control or badge |
-| `space.xs` | `4 pt` | Between an icon and its label, or tightly coupled controls |
-| `space.sm` | `6 pt` | Transitional compact dock/form step alongside the `4 pt` / `8 pt` rhythm |
-| `space.md` | `8 pt` | Between controls in a group, form rows, and dock/card/popover padding |
-| `space.lg` | `12 pt` | Between groups in a panel, dialog margins, and one nesting indent |
-| `space.xl` | `16 pt` | Between major sections in a dialog or inspector |
-| `space.xxl` | `24 pt` | Outer margins on Welcome and empty states |
-
-**Rules**
-
-1. **Groups are set apart by space first.** Inter-group spacing is at least twice intra-group spacing. Add a `1 pt` `divider` line only when spacing alone cannot separate regions.
-2. **Surfaces before boxes.** Do not nest bordered frames inside bordered panels; use opaque surface contrast, spacing, and a bold section heading instead.
-3. **Padding by container.** Keep dock padding compact (`space.md` or transitional `space.sm`) and dialog margins comfortable (`space.lg`) so narrow docks preserve content width.
-4. Gaps that fall off the scale (such as `3 pt` or `10 pt`) move to the nearest token on the scale.
-
-### 10.2 Type Scale & Text Hierarchy
-
-Strictly **four UI type sizes**:
-
-| Token | Size & weight | Use |
-|---|---|---|
-| `type.small` | `11.5 pt` regular | Smallest UI text: secondary labels, status bar, badges, hints (`font_ui_small_pt`) |
-| `type.body` | `13 pt` regular | Default text for labels, controls, and menus (`font_ui_body_pt`) |
-| `type.section` | `13 pt` bold, `text_strong` | Group headings inside panels and dialogs |
-| `type.numeral` | `13 pt` aligned | Data-grid cells and result-table numbers (`R20.2` runtime `'0'..='9'` advance-width check on primary sans, falling back to uniform-digit sans or cap-height-matched monospace) |
-| `type.title` | `15 pt` regular, `text_strong` | Panel and dialog titles |
-| `type.display` | `18 pt` regular | Welcome screen and empty-state headlines only |
-
-**Bold face:** Font setup loads the bold face of the same system UI family alongside regular (system fonts only; zero bundled font binaries per §9.1). If no bold face is found, `type.section` falls back to `14 pt` regular.
-
-**Rules**
-
-1. **At most three text sizes on one panel at a time.** Section headings differ from body text by weight, not size.
-2. **Each typographic cue has one job.** Size marks titles, weight marks section headings and the active item in a list, and `text_muted` marks secondary text. Never bold whole paragraphs.
-3. **Numbers** are right-aligned with aligned digit columns per §9.1 and §8.2.
-4. **Capitalisation & writing (English).** Title Case for menus, buttons, tabs, and panel/dialog titles; sentence case for descriptions, hints, tooltips, affirmative checkbox noun phrases (`Data points`), and messages. Variable-role badges (`NUM`, `CAT`, `LBL`, `FX=`) and archetype badges (`XY`) stay uppercase. Never put `…` or `...` on buttons, menus, or text-input placeholders; reserve `…` strictly for truncated text and active progress copy (`Listening…`, `Solving…`), and `⋯` for overflow triggers (`R20.15`). Reserve `•` strictly for unsaved dirty state.
-5. **Minimum size.** No UI text below `type.small` (`11.5 pt`). Exported chart typography follows `crates/chart` format settings independently (`R20.5`).
-6. **Blue means clickable link (zero exceptions).** Blue foreground text (`text_link`, rendered through `ui_kit::link_button` with `PointingHand` cursor, hover underline, and `>= 24 pt` target height) is strictly reserved for interactive navigation links (`R20.14`). Section headings (`type.section`), `NUM` role badges, static headers (`X`, `XY`), frozen/provenance counts, and status/warning text use neutral (`text_strong`, `text_primary`, `text_muted`) or semantic (`link_green`, `warning`, `error`, `stale`) tokens, enforced by `cargo xtask design-tokens`.
-
-### 10.3 Corner Radius, Strokes & Elevation
-
-| Token | Value | Use |
-|---|---|---|
-| `radius.sm` | `2 pt` | Badges, cell highlights |
-| `radius.md` | `4 pt` | Buttons, inputs, segmented tracks, list rows |
-| `radius.lg` | `6 pt` | Popups, menus, cards, dialogs |
-
-- **Strokes:** Quiet `1 pt` `divider` for pane seams, header baselines, and contiguous grid lines; higher-contrast `1 pt` `input_border` strictly on editable text/numeric inputs and dropdowns; `2 pt` `stroke_focus_pt` strictly for keyboard `focus_ring`, active underline-tab indicators, and the focused split-pane header bar.
-- **Opaque surface hierarchy & elevation:**
-  - **Chrome (`surface_chrome`):** top bars, docks, and footer (borderless ghost actions at rest).
-  - **Recessed (`surface_recessed`):** segmented-control tracks, inset wells, and figure `canvas_mat`.
-  - **Content (`surface_content`):** contiguous data grids, result sheets, notes, and figure `paper_white`.
-  - **Floating (`surface_content` + `border` + soft shadow):** menus, popovers, tooltips.
-  - **Modal (`scrim` backdrop + soft shadow):** dialogs.
-  - In `Dark` mode, elevated tiers step **lighter** in OKLab lightness; in `HighContrast`, explicit structural borders reinforce every surface tier. Shadows never appear on inline panel content.
-- Radii that fall off the scale move to the nearest token; pill/switch tracks use half their height.
-
-### 10.4 Alignment, Density & Grouping
-
-1. **Shared panel-header baseline & one left edge per panel:** Navigator, Center Split panes, and Trailing Studio align horizontally on the shared `chrome.panel_header_h` baseline (`32 pt` provisional). Within each panel, labels, headings, and controls share one vertical left edge; indent only for nesting (`space.lg` per level).
-2. **Inspector forms:** Labels sit in a left column sized to the longest label in the group (`widgets::dim_label_width`, `widgets::label_row`), capped at `40%` of panel width; labels exceeding that cap stack cleanly above their control instead of truncating.
-3. **Rows & standard control types:** Controls in a row share vertical centers and text baselines. Use borderless ghost actions in toolbars/footers, equal-width segmented tracks for short exclusive choices, borderless underline tabs with full words in panels/inspectors, and leading-aligned affirmative checkboxes in panel/dialog bodies (never checkboxes in top toolbars).
-4. **Compact density without shrinking hit targets:** Reclaim space by retiring duplicate chrome and box soup rather than shrinking targets below §9.1 minimums (`24 × 24 pt` / `28 pt` toolbars).
-5. **One primary action per surface:** Dialog footers order consistently leading-to-trailing: `Cancel`, `Apply` (when present), then the single `Primary` action. A destructive action is never the Return-key default.
-6. **Progressive disclosure:** Advanced options collapse into vector disclosure sections rather than adding extra columns.
-
-### 10.5 Iconography & Imagery
-
-1. **Sizes & weights:** `16 pt` in toolbars and the action strip, `14 pt` beside text, `12 pt` in badges; crisp `1.5 pt` vector line weight for disclosure triangles (inward collapsed, downward expanded) and sidebar collapse/expand controls.
-2. **Original frameless vector icons:** All icons use the `icon` colour token and come from CurveBook's own vector icon set ([`../../ASSETS.md`](../../ASSETS.md)). Sheet-kind icons stay frameless (never checkmark-in-box or slash-in-box squares, and never dot-like Unicode bullets for disclosures).
-3. **Icon-only buttons** always supply a tooltip and an accessible name (§9.4).
-4. **State is never shown by colour alone:** Pair colour with a distinct icon, stroke pattern, typography style, or text label (including broken-link glyphs and dashed provenance borders).
-
-### 10.6 Motion & State Feedback
-
-1. **Distinct interactive states (`WCAG 2.2 SC 1.4.11 Level AA`):** Every interactive widget distinguishes rest, hover, pressed, focused, selected (emphasized vs. unemphasized across panes), and disabled states using canonical theme tokens (`hover_bg`, `active_bg`, `selection_unemphasized_bg`, `focus_ring`, `text_disabled`), with every necessary cue clearing `>= 3:1` contrast per theme.
-2. **Visible keyboard focus:** Shown by the `2 pt` `focus_ring` on the active widget or grid cell (plus the `2 pt` top accent bar on the focused split-pane header and transient `F6` landmark cue).
-3. **Short, functional motion:** At most `150 ms` for hover, expand, and collapse. Data, grid, and chart updates render immediately without animation.
-4. When a reduced-motion preference is active, all transitions become immediate.
-
-### 10.7 Visual Review Checklist
-
-Before a GUI change counts as done, inspect screenshots at `1280 × 800 pt` (default window), `1440 × 600 pt`, and `640 × 420 pt` (plus increased `ui_scale > 1.0` where text/header density is affected), across `Light`, `Dark`, and `HighContrast`:
-
-- [ ] Surface tiers establish hierarchy without "box soup" (resting `1 pt` borders appear on inputs/dropdowns, not every toolbar/footer button or spreadsheet cell).
-- [ ] Navigator, Center Split panes, and Trailing Studio align cleanly on the shared panel-header baseline, with one left edge per panel and no nested framed boxes.
-- [ ] Every gap and padding follows §10.1 (`4`-point rhythm; inter-group gap `>= 2×` intra-group gap), and no UI text falls below `11.5 pt` or uses more than three sizes per panel.
-- [ ] Section headings are bold, English labels follow §10.2 capitalisation, checkboxes use affirmative noun phrases, no trailing `…` or `...` appears on buttons, menus, or text-input placeholders (`…` is reserved strictly for truncated text and active progress copy), and `•` marks unsaved dirty state only.
-- [ ] Each surface has at most one primary accent action, blue foreground text appears strictly on clickable `ui_kit::link_button` links (never static headers, `NUM` pills, section headings, frozen/status badges, or `+ New` rows), and dialog footers read `Cancel`, `Apply`, `Primary`.
-- [ ] In Split Comparison, command target, keyboard focus, and Inspector target/pin are visually unambiguous, and split `DataSheet` panes render the full contiguous `DataGrid`.
-- [ ] Disclosure triangles and frameless sheet icons are crisp vector glyphs at uniform size, and every icon-only button has a tooltip and accessible name.
-- [ ] Interface colours come exclusively from `Tokens` (plotted data/palette swatches exempt), no state relies on colour alone, disabled controls remain distinct across all themes, and nothing truncates without an ellipsis and full tooltip (§9.4).
-
-This checklist reviews appearance only. It is not evidence that a person can complete a workflow through the GUI ([`../pitfalls.md`](../pitfalls.md) #6). For the landed visual overhaul record, see [`R20` in `docs/history/roadmap/r20.md`](../history/roadmap/r20.md#r20-desktop-gui-visual-system--layout-overhaul).
+Visual rules (spacing, type, radii and strokes, controls, icons, motion) and the visual review checklist are specified only in [`../design-language.md`](../design-language.md). This spec covers shell regions, breakpoints, and per-surface layout; when it states a size, the value comes from `LayoutMetrics` and the rule from the design language.

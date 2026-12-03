@@ -192,7 +192,7 @@ const CONTRIBUTOR_GITHUB_GUIDES: &[(&str, &str, &str)] = &[
     (
         "CurveBook design language",
         "docs/design-language.md",
-        "OKLab/OKLCH perceptual colour tokens, fixed scales, ActionRank priority hierarchy, and UI gates.",
+        "Visual rules: OKLab/OKLCH colour tokens, surfaces, fixed scales, controls, figure colour, and UI gates.",
     ),
     ("CI stages and gates", "docs/ci.md", "Repository cargo xtask ci stage matrix, budgets, and compliance scanners."),
     (

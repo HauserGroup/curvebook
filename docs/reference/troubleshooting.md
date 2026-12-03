@@ -1,6 +1,6 @@
 # Troubleshooting, error codes, and known issues
 
-<!-- Audience: Tier 2 Technical Reference — OS security workarounds, GPU/MCP diagnostics, error code tables, and Beta known issues belong here; keep get-started.md and faq.html concise for scientists. -->
+<!-- Audience: Tier 2 Technical Reference (how-to) — OS security workarounds, GPU/MCP diagnostics, error code tables, and Beta known issues belong here; keep get-started.md and faq.html concise for scientists. -->
 
 <!-- Entry pattern (adapted from The Good Docs Project troubleshooting template, MIT-0): a heading that names what the reader sees, then **Cause:** in one or two sentences, then **Fix:** as numbered steps. Keep every existing {#anchor}; other pages link to them. -->
 

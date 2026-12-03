@@ -1,6 +1,6 @@
 # Graphs, page layouts and export capabilities
 
-<!-- Audience: Tier 2 Technical Reference — exhaustive graph families, axis scales, annotations, layout rules, and export limits belong here; link to Tier 1 guides (desktop-gui.md) for scientist walkthroughs. -->
+<!-- Audience: Tier 2 Technical Reference (reference) — exhaustive graph families, axis scales, annotations, layout rules, and export limits belong here; link to Tier 1 guides (desktop-gui.md) for scientist walkthroughs. -->
 
 This technical reference describes CurveBook's graph families, styling overrides, axis scales, annotations, colour palettes, page layouts, and the limits that apply to vector and raster export. For a hands-on start, try the [first curve-fit tutorial](desktop-gui.md); for a multi-panel figure, follow [Make a publication figure](workflows/make-a-publication-figure.md).
 
