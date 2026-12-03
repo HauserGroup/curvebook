@@ -652,6 +652,12 @@ impl EditAnalysisParametersState {
                 }
                 AnalysisKind::TwoGroupComparison(t) => {
                     t.method = this.two_group_memory.resolve(assume_gaussian, matched, Some(t.method));
+                    if !matches!(
+                        t.method,
+                        TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT | TwoGroupMethod::PairedT | TwoGroupMethod::OneSampleT { .. }
+                    ) {
+                        t.equivalence = None;
+                    }
                 }
                 _ => {}
             }

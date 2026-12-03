@@ -243,7 +243,8 @@ fn resolve_two_group_banner(t: &curvebook_doc::TwoGroupSpec, alpha: f64) -> (Str
         TwoGroupMethod::OneSampleRatioT { .. } => "One-sample ratio t-test",
         TwoGroupMethod::LognormalWelchT => "Lognormal Welch t-test",
     };
-    (String::from("Parameters: Two-Group / One-Sample Test"), format!("{m} ({tail}, α={alpha:.3})"))
+    let tost_suffix = if t.equivalence.is_some() { " + TOST" } else { "" };
+    (String::from("Parameters: Two-Group / One-Sample Test"), format!("{m}{tost_suffix} ({tail}, α={alpha:.3})"))
 }
 
 fn resolve_linear_regression_banner(lin: &curvebook_doc::LinearRegressionSpec) -> (String, String) {

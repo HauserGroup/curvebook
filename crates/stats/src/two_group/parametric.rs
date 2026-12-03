@@ -30,10 +30,17 @@
 //! - Rosenthal, R. (1991). *Meta-Analytic Procedures for Social Research* (rev. ed.). Sage.
 //! - Bland, J. M., & Altman, D. G. (1996). Statistics notes: The use of transformation when comparing
 //!   two means. *BMJ* 312(7039):1153. doi:10.1136/bmj.312.7039.1153
+//! - Schuirmann, D. J. (1987). A comparison of the Two One-Sided Tests Procedure and the Power
+//!   Approach for assessing the equivalence of average bioavailability. *Journal of Pharmacokinetics
+//!   and Biopharmaceutics* 15(6):657–680. doi:10.1007/BF01068419
+//! - Lakens, D. (2017). Equivalence tests: A practical primer for t tests, correlations, and
+//!   meta-analyses. *Social Psychological and Personality Science* 8(4):355–362.
+//!   doi:10.1177/1948550617697177
 
+use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
-use curvebook_math::dist::{student_t_cdf, student_t_sf, student_t_two_sided_p};
+use curvebook_math::dist::{student_t_cdf, student_t_sf, student_t_two_sided_isf, student_t_two_sided_p};
 use curvebook_math::noncentral_t_ci;
 use curvebook_math::sum::{SummaryMoments, pearson_r};
 use serde::{Deserialize, Serialize};
@@ -636,4 +643,277 @@ pub fn ratio_paired_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: C
     out.geometric_mean_ratio = Some(out.mean_of_differences.exp());
     out.geometric_mean_ratio_ci = Some((out.ci.0.exp(), out.ci.1.exp()));
     Ok(out)
+}
+
+// ============================================================================
+// TOST Equivalence Testing (Schuirmann 1987; Lakens 2017)
+// ============================================================================
+
+/// Plain-language conclusion of a Two One-Sided Tests (TOST) equivalence test at level `alpha`
+/// (Schuirmann 1987; Lakens 2017).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TostDecision {
+    /// Both one-sided tests reject non-equivalence (`p_tost < alpha`; the `(1 - 2 * alpha)` CI lies strictly inside `(raw_lower, raw_upper)`).
+    Equivalent,
+    /// Equivalence is not established (`p_tost >= alpha`) and either the `(1 - 2 * alpha)` CI lies completely outside the equivalence bounds or the two-sided null hypothesis of zero contrast is rejected (`nhst_p_two_sided < alpha`).
+    NotEquivalent,
+    /// Neither equivalence (`p_tost >= alpha`) nor a statistically significant departure (`nhst_p_two_sided >= alpha` with CI overlapping the equivalence bounds) is established.
+    Inconclusive,
+}
+
+impl TostDecision {
+    /// Plain-language label for result sheets and reports.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Equivalent => "Equivalent",
+            Self::NotEquivalent => "Not equivalent",
+            Self::Inconclusive => "Inconclusive",
+        }
+    }
+}
+
+/// Complete output of a parametric Two One-Sided Tests (TOST) equivalence procedure
+/// (Schuirmann 1987, doi:10.1007/BF01068419; Lakens 2017, doi:10.1177/1948550617697177).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TostResult {
+    /// Descriptive test method label (`"Unpaired Student TOST"`, `"Welch's TOST"`, `"Paired TOST"`, or `"One-sample TOST"`).
+    pub method_label: &'static str,
+    /// Point estimate of the contrast (`mean_a - mean_b`, `mean(a - b)`, or `mean - hypothetical`).
+    pub estimate: f64,
+    /// Standard error of `estimate`.
+    pub se: f64,
+    /// Degrees of freedom (`n_a + n_b - 2`, Welch–Satterthwaite `df`, `n_pairs - 1`, or `n - 1`).
+    pub df: f64,
+    /// User-specified equivalence bounds `(lower, upper)` in `bounds_unit`.
+    pub specified_bounds: (f64, f64),
+    /// Scale unit of `specified_bounds` (`Raw` vs `Standardized`).
+    pub bounds_unit: EquivalenceBoundsUnit,
+    /// Standardizing SD used to convert standardized bounds to raw units (pooled SD for two-sample, SD of paired differences for paired, sample SD for one-sample), or `None` when `bounds_unit == EquivalenceBoundsUnit::Raw`.
+    pub standardizing_sd: Option<f64>,
+    /// Explicit description of the standardizing SD used when `bounds_unit == EquivalenceBoundsUnit::Standardized`.
+    pub standardizing_sd_label: Option<&'static str>,
+    /// Effective equivalence bounds `(raw_lower, raw_upper)` in raw data units.
+    pub raw_bounds: (f64, f64),
+    /// Lower-bound one-sided *t* statistic `(estimate - raw_lower) / se` testing $H_{01}: \Delta \le \Delta_L$.
+    pub t_lower: f64,
+    /// Lower-bound one-sided *p*-value $P(T_{\text{df}} \ge t_{\text{lower}})$.
+    pub p_lower: f64,
+    /// Upper-bound one-sided *t* statistic `(estimate - raw_upper) / se` testing $H_{02}: \Delta \ge \Delta_U$.
+    pub t_upper: f64,
+    /// Upper-bound one-sided *p*-value $P(T_{\text{df}} \le t_{\text{upper}})$.
+    pub p_upper: f64,
+    /// Overall TOST equivalence *p*-value $\max(p_{\text{lower}}, p_{\text{upper}})$.
+    pub p_tost: f64,
+    /// One-sided significance level $\alpha = 1 - \text{confidence\_level}$.
+    pub alpha: f64,
+    /// Two-sided TOST confidence interval percentage $(1 - 2\alpha) \times 100$ (e.g. `90.0` at $\alpha = 0.05$).
+    pub ci_percent: f64,
+    /// Two-sided $(1 - 2\alpha)$ confidence interval `(ci_lo, ci_hi)` for `estimate` (directly comparable to `raw_bounds`).
+    pub ci_tost: (f64, f64),
+    /// Two-sided NHST *p*-value for $H_0: \Delta = 0$, paired with `p_tost` to distinguish `"Not equivalent"` from `"Inconclusive"` (Lakens 2017).
+    pub nhst_p_two_sided: f64,
+    /// Plain-language equivalence decision (`"Equivalent"`, `"Not equivalent"`, or `"Inconclusive"`).
+    pub decision: TostDecision,
+}
+
+fn validate_equivalence_spec(eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<f64, StatsError> {
+    if !eq.lower.is_finite() {
+        return Err(StatsError::InvalidParameter { name: "equivalence.lower", value: eq.lower });
+    }
+    if !eq.upper.is_finite() {
+        return Err(StatsError::InvalidParameter { name: "equivalence.upper", value: eq.upper });
+    }
+    if eq.lower >= eq.upper {
+        return Err(StatsError::InvalidParameter { name: "equivalence_bounds_order", value: eq.lower });
+    }
+    let alpha = confidence.alpha();
+    if !alpha.is_finite() || alpha <= 0.0 || alpha >= 0.5 {
+        return Err(StatsError::InvalidParameter { name: "equivalence_alpha", value: alpha });
+    }
+    Ok(alpha)
+}
+
+struct TostContrastInput {
+    method_label: &'static str,
+    estimate: f64,
+    se: f64,
+    df: f64,
+    std_sd: f64,
+    std_sd_label: &'static str,
+}
+
+fn tost_from_contrast(input: TostContrastInput, eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<TostResult, StatsError> {
+    let TostContrastInput { method_label, estimate, se, df, std_sd, std_sd_label } = input;
+    let alpha = validate_equivalence_spec(eq, confidence)?;
+    if !estimate.is_finite() || !se.is_finite() || se <= 0.0 {
+        return Err(StatsError::ZeroVariance { context: method_label });
+    }
+    if !df.is_finite() || df <= 0.0 {
+        return Err(StatsError::InvalidParameter { name: "tost_df", value: df });
+    }
+
+    let (raw_lower, raw_upper, standardizing_sd, standardizing_sd_label) = match eq.unit {
+        EquivalenceBoundsUnit::Raw => (eq.lower, eq.upper, None, None),
+        EquivalenceBoundsUnit::Standardized => {
+            if !std_sd.is_finite() || std_sd <= 0.0 {
+                return Err(StatsError::ZeroVariance { context: "TOST standardized bounds" });
+            }
+            (eq.lower * std_sd, eq.upper * std_sd, Some(std_sd), Some(std_sd_label))
+        }
+    };
+
+    let t_lower = (estimate - raw_lower) / se;
+    let t_upper = (estimate - raw_upper) / se;
+    let p_lower = student_t_sf(t_lower, df)?.clamp_or_lo(0.0, 1.0);
+    let p_upper = student_t_cdf(t_upper, df)?.clamp_or_lo(0.0, 1.0);
+    let p_tost = p_lower.max(p_upper);
+
+    let t_crit_tost = student_t_two_sided_isf(2.0 * alpha, df)?;
+    let ci_tost = (estimate - t_crit_tost * se, estimate + t_crit_tost * se);
+    let ci_percent = (1.0 - 2.0 * alpha) * 100.0;
+
+    let nhst_t = estimate / se;
+    let nhst_p_two_sided = student_t_two_sided_p(nhst_t, df)?.clamp_or_lo(0.0, 1.0);
+
+    let decision = if p_tost < alpha {
+        TostDecision::Equivalent
+    } else if ci_tost.1 <= raw_lower || ci_tost.0 >= raw_upper || nhst_p_two_sided < alpha {
+        TostDecision::NotEquivalent
+    } else {
+        TostDecision::Inconclusive
+    };
+
+    Ok(TostResult {
+        method_label,
+        estimate,
+        se,
+        df,
+        specified_bounds: (eq.lower, eq.upper),
+        bounds_unit: eq.unit,
+        standardizing_sd,
+        standardizing_sd_label,
+        raw_bounds: (raw_lower, raw_upper),
+        t_lower,
+        p_lower,
+        t_upper,
+        p_upper,
+        p_tost,
+        alpha,
+        ci_percent,
+        ci_tost,
+        nhst_p_two_sided,
+        decision,
+    })
+}
+
+/// Evaluate TOST equivalence from an already-computed [`UnpairedTResult`] (raw or pre-summarized;
+/// Schuirmann 1987; Lakens 2017).
+///
+/// Standardized bounds (`EquivalenceBoundsUnit::Standardized`) are converted to raw units using
+/// the pooled standard deviation $s_p = \sqrt{((n_a - 1) s_a^2 + (n_b - 1) s_b^2) / (n_a + n_b - 2)}$.
+pub fn tost_from_unpaired_result(
+    out: &UnpairedTResult,
+    welch: bool,
+    eq: EquivalenceSpec,
+    confidence: ConfidenceLevel,
+) -> Result<TostResult, StatsError> {
+    let df_pool = (out.n_a + out.n_b).saturating_sub(2) as f64;
+    let s_max = out.sd_a.max(out.sd_b);
+    let sp = if s_max > 0.0 && df_pool > 0.0 {
+        let sa = out.sd_a / s_max;
+        let sb = out.sd_b / s_max;
+        let na_m1 = out.n_a.saturating_sub(1) as f64;
+        let nb_m1 = out.n_b.saturating_sub(1) as f64;
+        s_max * ((na_m1 * sa * sa + nb_m1 * sb * sb) / df_pool).sqrt()
+    } else {
+        0.0
+    };
+    let label = if welch { "Welch's TOST" } else { "Unpaired Student TOST" };
+    tost_from_contrast(
+        TostContrastInput { method_label: label, estimate: out.difference, se: out.se_difference, df: out.df, std_sd: sp, std_sd_label: "Pooled SD" },
+        eq,
+        confidence,
+    )
+}
+
+/// Evaluate TOST equivalence from an already-computed [`PairedTResult`] (Schuirmann 1987; Lakens 2017).
+///
+/// Standardized bounds (`EquivalenceBoundsUnit::Standardized`) are converted to raw units using
+/// the sample standard deviation of paired differences (`out.sd_of_differences`).
+pub fn tost_from_paired_result(out: &PairedTResult, eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<TostResult, StatsError> {
+    tost_from_contrast(
+        TostContrastInput {
+            method_label: "Paired TOST",
+            estimate: out.mean_of_differences,
+            se: out.sem_of_differences,
+            df: out.df,
+            std_sd: out.sd_of_differences,
+            std_sd_label: "SD of paired differences",
+        },
+        eq,
+        confidence,
+    )
+}
+
+/// Evaluate TOST equivalence from an already-computed [`OneSampleTResult`] (raw or pre-summarized;
+/// Schuirmann 1987; Lakens 2017).
+///
+/// Standardized bounds (`EquivalenceBoundsUnit::Standardized`) are converted to raw units using
+/// the sample standard deviation (`out.sd`).
+pub fn tost_from_one_sample_result(out: &OneSampleTResult, eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<TostResult, StatsError> {
+    tost_from_contrast(
+        TostContrastInput {
+            method_label: "One-sample TOST",
+            estimate: out.discrepancy,
+            se: out.sem,
+            df: out.df,
+            std_sd: out.sd,
+            std_sd_label: "Sample SD",
+        },
+        eq,
+        confidence,
+    )
+}
+
+/// Unpaired Student *t* Two One-Sided Tests (TOST) equivalence procedure (Schuirmann 1987; Lakens 2017).
+///
+/// Evaluates $H_{01}: (\mu_a - \mu_b) \le \Delta_L$ and $H_{02}: (\mu_a - \mu_b) \ge \Delta_U$
+/// using pooled variance on $n_a + n_b - 2$ degrees of freedom at one-sided level $\alpha = 1 - \text{confidence}$.
+/// Standardized bounds are converted via pooled SD.
+pub fn tost_unpaired_student(a: &[f64], b: &[f64], eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<TostResult, StatsError> {
+    validate_equivalence_spec(eq, confidence)?;
+    let out = unpaired_t_test(a, b, true, confidence)?;
+    tost_from_unpaired_result(&out, false, eq, confidence)
+}
+
+/// Unpaired Welch *t* Two One-Sided Tests (TOST) equivalence procedure (Schuirmann 1987; Lakens 2017).
+///
+/// Evaluates $H_{01}: (\mu_a - \mu_b) \le \Delta_L$ and $H_{02}: (\mu_a - \mu_b) \ge \Delta_U$
+/// using unpooled standard error and Welch–Satterthwaite fractional degrees of freedom at one-sided
+/// level $\alpha = 1 - \text{confidence}$. Standardized bounds are converted via pooled SD.
+pub fn tost_welch(a: &[f64], b: &[f64], eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<TostResult, StatsError> {
+    validate_equivalence_spec(eq, confidence)?;
+    let out = welch_t_test(a, b, true, confidence)?;
+    tost_from_unpaired_result(&out, true, eq, confidence)
+}
+
+/// Paired *t* Two One-Sided Tests (TOST) equivalence procedure on within-subject differences `a_i - b_i`
+/// (Schuirmann 1987; Lakens 2017).
+///
+/// Standardized bounds are converted via the sample SD of paired differences.
+pub fn tost_paired(a: &[f64], b: &[f64], eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<TostResult, StatsError> {
+    validate_equivalence_spec(eq, confidence)?;
+    let out = paired_t_test(a, b, true, confidence)?;
+    tost_from_paired_result(&out, eq, confidence)
+}
+
+/// One-sample *t* Two One-Sided Tests (TOST) equivalence procedure comparing `mean(values) - hypothetical`
+/// against equivalence bounds `[lower, upper]` (Schuirmann 1987; Lakens 2017).
+///
+/// Standardized bounds are converted via the sample SD.
+pub fn tost_one_sample(values: &[f64], hypothetical: f64, eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<TostResult, StatsError> {
+    validate_equivalence_spec(eq, confidence)?;
+    let out = crate::column::one_sample_t_test(values, hypothetical, true, confidence)?;
+    tost_from_one_sample_result(&out, eq, confidence)
 }

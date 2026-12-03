@@ -1189,6 +1189,40 @@ pub enum TwoGroupMethod {
     LognormalWelchT,
 }
 
+/// Scale unit for TOST equivalence bounds (`EquivalenceSpec`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum EquivalenceBoundsUnit {
+    /// Bounds expressed in raw data units of the contrast (`mean_a - mean_b`, paired difference, or `mean - hypothetical`).
+    #[default]
+    #[serde(alias = "raw")]
+    Raw,
+    /// Standardized bounds expressed in Cohen's *d* units, converted to raw units via pooled SD (unpaired), SD of differences (paired), or sample SD (one-sample).
+    #[serde(alias = "standardized", alias = "cohens_d", alias = "d")]
+    Standardized,
+}
+
+/// Two One-Sided Tests (TOST) equivalence interval specification (Schuirmann 1987; Lakens 2017).
+///
+/// Tests $H_{01}: \Delta \le \text{lower}$ and $H_{02}: \Delta \ge \text{upper}$ at one-sided level
+/// $\alpha = 1 - \text{confidence\_level}$, equivalent to checking whether the $(1 - 2\alpha)$
+/// confidence interval lies strictly within $(\text{lower}, \text{upper})$.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EquivalenceSpec {
+    /// Lower equivalence bound ($\Delta_L < \Delta_U$).
+    pub lower: f64,
+    /// Upper equivalence bound ($\Delta_U > \Delta_L$).
+    pub upper: f64,
+    /// Whether `lower` and `upper` are in raw data units or standardized SD units.
+    #[serde(default)]
+    pub unit: EquivalenceBoundsUnit,
+}
+
+impl Default for EquivalenceSpec {
+    fn default() -> Self {
+        Self { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw }
+    }
+}
+
 /// Two-group (or one-sample) hypothesis test specification (`Column` or `MultipleVariables` sheets).
 ///
 /// Confidence intervals for mean differences, Hodges–Lehmann shifts, geometric mean ratios, and
@@ -1217,6 +1251,9 @@ pub struct TwoGroupSpec {
     /// Optional deterministic 64-bit RNG seed for Monte Carlo studentized permutation draws in [`TwoGroupMethod::BrunnerMunzel`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permutation_seed: Option<u64>,
+    /// Optional Two One-Sided Tests (TOST) equivalence testing bounds for parametric *t*-tests (`UnpairedT`, `WelchT`, `PairedT`, `OneSampleT`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equivalence: Option<EquivalenceSpec>,
 }
 
 impl Default for TwoGroupSpec {
@@ -1230,6 +1267,7 @@ impl Default for TwoGroupSpec {
             permutation_p: false,
             permutation_count: None,
             permutation_seed: None,
+            equivalence: None,
         }
     }
 }

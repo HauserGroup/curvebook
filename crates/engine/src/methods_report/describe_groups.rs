@@ -1,11 +1,11 @@
 //! Group comparison, ANOVA, ANCOVA, nested, agreement, variance, and multiplicity narratives.
 
 use curvebook_doc::{
-    AncovaSpec, BlandAltmanSpec, Cell, DataSheet, FactorialAnovaSpec, FactorialComparisonFamilyMode, LeveneCenter, LeveneTestSpec,
-    LognormalRowTestMode, ManovaSpec, MixedModelDfMethod, MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec, NestedAnalysisSpec,
-    OneWayAnovaSpec, OneWayMethod, PValueStackMethod, PValueStackSpec, RemlZeroVariancePolicy, RepeatedMeasuresDesign, ResidualCovariance,
-    ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind, RmSphericityCorrection, SumOfSquaresType, TableArchetype, TwoGroupMethod,
-    TwoGroupSpec,
+    AncovaSpec, BlandAltmanSpec, Cell, DataSheet, EquivalenceBoundsUnit, FactorialAnovaSpec, FactorialComparisonFamilyMode, LeveneCenter,
+    LeveneTestSpec, LognormalRowTestMode, ManovaSpec, MixedModelDfMethod, MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec,
+    NestedAnalysisSpec, OneWayAnovaSpec, OneWayMethod, PValueStackMethod, PValueStackSpec, RemlZeroVariancePolicy, RepeatedMeasuresDesign,
+    ResidualCovariance, ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind, RmSphericityCorrection, SumOfSquaresType, TableArchetype,
+    TwoGroupMethod, TwoGroupSpec,
 };
 
 use super::{
@@ -97,6 +97,24 @@ pub(super) fn describe_two_group(s: &TwoGroupSpec, source_ds: Option<&DataSheet>
             runs.push(plain(" Standardized effect size index (Hedges' g) was computed."));
         }
         _ => {}
+    }
+    if let Some(eq) = s.equivalence {
+        let lo = format_exact_float(eq.lower);
+        let hi = format_exact_float(eq.upper);
+        let bounds_desc = match eq.unit {
+            EquivalenceBoundsUnit::Raw => format!("raw equivalence bounds [{lo}, {hi}]"),
+            EquivalenceBoundsUnit::Standardized => {
+                let sd_basis = match s.method {
+                    TwoGroupMethod::PairedT => "the SD of paired differences",
+                    TwoGroupMethod::OneSampleT { .. } => "the sample SD",
+                    _ => "the pooled SD",
+                };
+                format!("standardized equivalence bounds [{lo}, {hi}] (converted to raw units using {sd_basis})")
+            }
+        };
+        runs.push(plain(format!(
+            " Equivalence was evaluated using the Two One-Sided Tests (TOST) procedure (Schuirmann, 1987; Lakens, 2017) with {bounds_desc}, reporting both one-sided t statistics and P values, the overall TOST P value max(p_lower, p_upper), and the (1 - 2*alpha) equivalence confidence interval."
+        )));
     }
     if let (Some(g), Some(r)) = (s.mv_group_column, s.mv_response_column) {
         let g_lbl = column_title_at(source_ds, g);

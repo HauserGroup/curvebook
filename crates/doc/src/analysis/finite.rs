@@ -48,22 +48,27 @@ fn kind_first_non_finite_float(kind: &AnalysisKind) -> Option<String> {
             OutlierSpec::Grubbs { alpha, .. } => non_finite(*alpha, at("outlier.alpha")),
             OutlierSpec::Rout { fdr_q_percent } => non_finite(*fdr_q_percent, at("outlier.fdr_q_percent")),
         },
-        AnalysisKind::TwoGroupComparison(t) => match t.method {
-            TwoGroupMethod::OneSampleT { hypothetical }
-            | TwoGroupMethod::OneSampleWilcoxon { hypothetical }
-            | TwoGroupMethod::OneSampleRatioT { hypothetical } => non_finite(hypothetical, at("hypothetical")),
-            TwoGroupMethod::UnpairedT
-            | TwoGroupMethod::WelchT
-            | TwoGroupMethod::PairedT
-            | TwoGroupMethod::RatioPairedT
-            | TwoGroupMethod::LognormalUnpairedT
-            | TwoGroupMethod::LognormalWelchT
-            | TwoGroupMethod::MannWhitneyU
-            | TwoGroupMethod::BrunnerMunzel
-            | TwoGroupMethod::WilcoxonSignedRank
-            | TwoGroupMethod::KolmogorovSmirnov
-            | TwoGroupMethod::PairedSignTest => None,
-        },
+        AnalysisKind::TwoGroupComparison(t) => {
+            let method_err = match t.method {
+                TwoGroupMethod::OneSampleT { hypothetical }
+                | TwoGroupMethod::OneSampleWilcoxon { hypothetical }
+                | TwoGroupMethod::OneSampleRatioT { hypothetical } => non_finite(hypothetical, at("hypothetical")),
+                TwoGroupMethod::UnpairedT
+                | TwoGroupMethod::WelchT
+                | TwoGroupMethod::PairedT
+                | TwoGroupMethod::RatioPairedT
+                | TwoGroupMethod::LognormalUnpairedT
+                | TwoGroupMethod::LognormalWelchT
+                | TwoGroupMethod::MannWhitneyU
+                | TwoGroupMethod::BrunnerMunzel
+                | TwoGroupMethod::WilcoxonSignedRank
+                | TwoGroupMethod::KolmogorovSmirnov
+                | TwoGroupMethod::PairedSignTest => None,
+            };
+            method_err.or_else(|| {
+                t.equivalence.and_then(|eq| non_finite(eq.lower, at("equivalence.lower")).or_else(|| non_finite(eq.upper, at("equivalence.upper"))))
+            })
+        }
         AnalysisKind::MultipleRowTTests(s) => non_finite(s.multiplicity.threshold, at("multiplicity.threshold")),
         AnalysisKind::OneWayAnova(s) => non_finite(s.multiplicity.threshold, at("multiplicity.threshold")),
         AnalysisKind::FactorialAnova(s) => non_finite(s.multiplicity.threshold, at("multiplicity.threshold")),

@@ -1,6 +1,6 @@
 //! Two-group comparison design controls (`TwoGroupComparison`).
 
-use curvebook_doc::{AnalysisKind, AnalysisSpec, TableArchetype, TwoGroupMethod, TwoGroupSpec};
+use curvebook_doc::{AnalysisKind, AnalysisSpec, EquivalenceBoundsUnit, EquivalenceSpec, TableArchetype, TwoGroupMethod, TwoGroupSpec};
 use egui::{Id, TextEdit, Ui, Vec2};
 
 use crate::UiApp;
@@ -21,9 +21,22 @@ use super::helpers::{render_dataset_checklist, render_mv_role_badge, resolve_sou
 const TWO_GROUP_HYP_ERR_KEY: &str = "edit.two_group.hypothetical";
 const TWO_GROUP_BM_COUNT_ERR_KEY: &str = "edit.tg.bm_permutation_count";
 const TWO_GROUP_BM_SEED_ERR_KEY: &str = "edit.tg.bm_permutation_seed";
+const TWO_GROUP_TOST_LOWER_ERR_KEY: &str = "edit.tg.tost_lower";
+const TWO_GROUP_TOST_UPPER_ERR_KEY: &str = "edit.tg.tost_upper";
+const TWO_GROUP_TOST_ORDER_ERR_KEY: &str = "edit.tg.tost_order";
 const BM_MIN_PERMS: u32 = 100;
 const BM_MAX_PERMS: u32 = 100_000;
 const BM_DEFAULT_PERMS: u32 = 10_000;
+
+const fn method_supports_tost(method: TwoGroupMethod) -> bool {
+    matches!(method, TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT | TwoGroupMethod::PairedT | TwoGroupMethod::OneSampleT { .. })
+}
+
+fn clear_tost_errors(state: &mut StatsModalsEguiState) {
+    state.numeric_field_errors.remove(TWO_GROUP_TOST_LOWER_ERR_KEY);
+    state.numeric_field_errors.remove(TWO_GROUP_TOST_UPPER_ERR_KEY);
+    state.numeric_field_errors.remove(TWO_GROUP_TOST_ORDER_ERR_KEY);
+}
 
 fn edit_two_group(spec: &AnalysisSpec, intents: &mut PendingUiIntents, mutate: impl FnOnce(&mut TwoGroupSpec)) {
     edit_analysis_draft(spec, intents, |kind| {
@@ -48,6 +61,7 @@ pub(super) fn render_two_group_design(
         state.numeric_field_errors.remove(TWO_GROUP_HYP_ERR_KEY);
         state.numeric_field_errors.remove(TWO_GROUP_BM_COUNT_ERR_KEY);
         state.numeric_field_errors.remove(TWO_GROUP_BM_SEED_ERR_KEY);
+        clear_tost_errors(state);
         return;
     };
     let doc = app.document();
@@ -116,11 +130,20 @@ pub(super) fn render_two_group_design(
         |m| std::mem::discriminant(&t.method) == std::mem::discriminant(m),
     ) {
         state.numeric_field_errors.remove(TWO_GROUP_HYP_ERR_KEY);
-        edit_two_group(spec, intents, |tg| tg.method = method);
+        if !method_supports_tost(method) {
+            clear_tost_errors(state);
+        }
+        edit_two_group(spec, intents, |tg| {
+            tg.method = method;
+            if !method_supports_tost(method) {
+                tg.equivalence = None;
+            }
+        });
     }
 
     render_two_group_hypothetical_row(&mut form, app, state, spec, t.method, locale, intents);
     render_brunner_munzel_permutation_controls(&mut form, state, spec, t, locale, intents);
+    render_tost_equivalence_controls(&mut form, app, state, spec, t, locale, intents);
     form.ui.add_space(4.0);
 
     let diff_en = r4_two_group_graph_differences(t.method);
@@ -360,6 +383,141 @@ fn render_brunner_munzel_permutation_controls(
     for (err_key, wid) in
         [(TWO_GROUP_BM_COUNT_ERR_KEY, "edit.tg.bm_permutation_count.error"), (TWO_GROUP_BM_SEED_ERR_KEY, "edit.tg.bm_permutation_seed.error")]
     {
+        if let Some(err) = state.numeric_field_errors.get(err_key) {
+            let err_resp = form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(form.tokens.error)).wrap().selectable(true));
+            form.record_visible(&err_resp, wid, "alert", err, None, None, true, None);
+        }
+    }
+}
+
+fn render_tost_equivalence_controls(
+    form: &mut FormCtx<'_>,
+    app: &UiApp,
+    state: &mut StatsModalsEguiState,
+    spec: &AnalysisSpec,
+    t: &TwoGroupSpec,
+    locale: &str,
+    intents: &mut PendingUiIntents,
+) {
+    if !method_supports_tost(t.method) {
+        clear_tost_errors(state);
+        return;
+    }
+    form.ui.add_space(4.0);
+    let enable_label = tr(locale, "two_group.tost.enable");
+    let enabled = t.equivalence.is_some();
+    form.check_list([CheckItem::new("edit.tg.tost_enable", enable_label, enabled, ())], |()| {
+        if enabled {
+            clear_tost_errors(state);
+            edit_two_group(spec, intents, |tg| tg.equivalence = None);
+        } else {
+            edit_two_group(spec, intents, |tg| tg.equivalence = Some(EquivalenceSpec::default()));
+        }
+    });
+    let Some(eq) = t.equivalence else {
+        clear_tost_errors(state);
+        return;
+    };
+
+    let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
+    let lo_key = Id::unique(("edit_tg_tost_lower", sid));
+    let hi_key = Id::unique(("edit_tg_tost_upper", sid));
+    let mut lo_draft: String = form.ui.ctx().data(|d| d.get_temp(lo_key)).unwrap_or_else(|| format!("{}", eq.lower));
+    let mut hi_draft: String = form.ui.ctx().data(|d| d.get_temp(hi_key)).unwrap_or_else(|| format!("{}", eq.upper));
+    let lo_label = tr(locale, "two_group.tost.lower");
+    let hi_label = tr(locale, "two_group.tost.upper");
+    let raw_label = tr(locale, "two_group.tost.unit_raw");
+    let std_label = tr(locale, "two_group.tost.unit_standardized");
+
+    let mut bounds_changed = false;
+    form.horizontal_wrapped(|row| {
+        row.ui.label(lo_label);
+        let lo_resp = row.ui.add_sized(Vec2::new(72.0, 22.0), TextEdit::singleline(&mut lo_draft).id(lo_key));
+        row.record_visible(&lo_resp, TWO_GROUP_TOST_LOWER_ERR_KEY, "textbox", lo_label, None, Some(serde_json::json!(lo_draft)), true, None);
+        if lo_resp.changed() {
+            row.ui.ctx().data_mut(|d| d.insert_temp(lo_key, lo_draft.clone()));
+            bounds_changed = true;
+        } else if !lo_resp.has_focus()
+            && !state.numeric_field_errors.contains_key(TWO_GROUP_TOST_LOWER_ERR_KEY)
+            && !state.numeric_field_errors.contains_key(TWO_GROUP_TOST_ORDER_ERR_KEY)
+        {
+            let canonical = format!("{}", eq.lower);
+            if lo_draft != canonical {
+                row.ui.ctx().data_mut(|d| d.insert_temp(lo_key, canonical));
+            }
+        }
+
+        row.ui.add_space(6.0);
+        row.ui.label(hi_label);
+        let hi_resp = row.ui.add_sized(Vec2::new(72.0, 22.0), TextEdit::singleline(&mut hi_draft).id(hi_key));
+        row.record_visible(&hi_resp, TWO_GROUP_TOST_UPPER_ERR_KEY, "textbox", hi_label, None, Some(serde_json::json!(hi_draft)), true, None);
+        if hi_resp.changed() {
+            row.ui.ctx().data_mut(|d| d.insert_temp(hi_key, hi_draft.clone()));
+            bounds_changed = true;
+        } else if !hi_resp.has_focus()
+            && !state.numeric_field_errors.contains_key(TWO_GROUP_TOST_UPPER_ERR_KEY)
+            && !state.numeric_field_errors.contains_key(TWO_GROUP_TOST_ORDER_ERR_KEY)
+        {
+            let canonical = format!("{}", eq.upper);
+            if hi_draft != canonical {
+                row.ui.ctx().data_mut(|d| d.insert_temp(hi_key, canonical));
+            }
+        }
+
+        row.ui.add_space(6.0);
+        let en = ControlEnablement::enabled();
+        if row.modal_seg_btn("edit.tg.tost_unit.raw", raw_label, eq.unit == EquivalenceBoundsUnit::Raw, &en) {
+            edit_two_group(spec, intents, |tg| {
+                if let Some(ref mut e) = tg.equivalence {
+                    e.unit = EquivalenceBoundsUnit::Raw;
+                }
+            });
+        }
+        if row.modal_seg_btn("edit.tg.tost_unit.standardized", std_label, eq.unit == EquivalenceBoundsUnit::Standardized, &en) {
+            edit_two_group(spec, intents, |tg| {
+                if let Some(ref mut e) = tg.equivalence {
+                    e.unit = EquivalenceBoundsUnit::Standardized;
+                }
+            });
+        }
+    });
+
+    if bounds_changed {
+        let parsed_lo = parse_localized_number_input(&lo_draft, &app.locale_preset).filter(|v| v.is_finite());
+        let parsed_hi = parse_localized_number_input(&hi_draft, &app.locale_preset).filter(|v| v.is_finite());
+        let num_err = tr(locale, "two_group.tost.number_err");
+        if parsed_lo.is_none() {
+            state.numeric_field_errors.insert(String::from(TWO_GROUP_TOST_LOWER_ERR_KEY), num_err.to_owned());
+        } else {
+            state.numeric_field_errors.remove(TWO_GROUP_TOST_LOWER_ERR_KEY);
+        }
+        if parsed_hi.is_none() {
+            state.numeric_field_errors.insert(String::from(TWO_GROUP_TOST_UPPER_ERR_KEY), num_err.to_owned());
+        } else {
+            state.numeric_field_errors.remove(TWO_GROUP_TOST_UPPER_ERR_KEY);
+        }
+        if let (Some(lo), Some(hi)) = (parsed_lo, parsed_hi) {
+            if lo < hi {
+                state.numeric_field_errors.remove(TWO_GROUP_TOST_ORDER_ERR_KEY);
+                edit_two_group(spec, intents, |tg| {
+                    if let Some(ref mut e) = tg.equivalence {
+                        e.lower = lo;
+                        e.upper = hi;
+                    }
+                });
+            } else {
+                state.numeric_field_errors.insert(String::from(TWO_GROUP_TOST_ORDER_ERR_KEY), tr(locale, "two_group.tost.order_err").to_owned());
+            }
+        } else {
+            state.numeric_field_errors.remove(TWO_GROUP_TOST_ORDER_ERR_KEY);
+        }
+    }
+
+    for (err_key, wid) in [
+        (TWO_GROUP_TOST_LOWER_ERR_KEY, "edit.tg.tost_lower.error"),
+        (TWO_GROUP_TOST_UPPER_ERR_KEY, "edit.tg.tost_upper.error"),
+        (TWO_GROUP_TOST_ORDER_ERR_KEY, "edit.tg.tost_order.error"),
+    ] {
         if let Some(err) = state.numeric_field_errors.get(err_key) {
             let err_resp = form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(form.tokens.error)).wrap().selectable(true));
             form.record_visible(&err_resp, wid, "alert", err, None, None, true, None);

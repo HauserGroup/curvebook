@@ -24,11 +24,18 @@
 //!   methods of clinical measurement. *Lancet* 327(8476):307–310. doi:10.1016/S0140-6736(86)90837-8
 //! - Bland, J. M., & Altman, D. G. (1999). Measuring agreement in method comparison studies.
 //!   *Statistical Methods in Medical Research* 8(2):135–160. doi:10.1177/096228029900800204
+//! - Schuirmann, D. J. (1987). A comparison of the Two One-Sided Tests Procedure and the Power
+//!   Approach for assessing the equivalence of average bioavailability. *Journal of Pharmacokinetics
+//!   and Biopharmaceutics* 15(6):657–680. doi:10.1007/BF01068419
+//! - Lakens, D. (2017). Equivalence tests: A practical primer for t tests, correlations, and
+//!   meta-analyses. *Social Psychological and Personality Science* 8(4):355–362.
+//!   doi:10.1177/1948550617697177
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, BlandAltmanSpec, Cell, CellValue, ChecklistItem, ChecklistStatus, CurveSamplePoint, DataSheet, FittedCurveOverlay,
-    LognormalRowTestMode, MultipleRowTestsSpec, MultipleVariablesTable, ObservationAccounting, ObservationAccountingKind, PValueFormat,
-    PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole, XColumnMode,
+    AnalysisKind, AnalysisSpec, BlandAltmanSpec, Cell, CellValue, ChecklistItem, ChecklistStatus, CurveSamplePoint, DataSheet, EquivalenceBoundsUnit,
+    FittedCurveOverlay, LognormalRowTestMode, MultipleRowTestsSpec, MultipleVariablesTable, ObservationAccounting, ObservationAccountingKind,
+    PValueFormat, PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole,
+    XColumnMode,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::sum::SummaryMoments;
@@ -41,7 +48,8 @@ use super::nonparametric::{
     mann_whitney_max_achievable_coverage_percent, mann_whitney_u, paired_sign_test, wilcoxon_matched_pairs,
 };
 use super::parametric::{
-    PairedTResult, UnpairedTResult, lognormal_unpaired_t_test, one_sample_t_test_from_summary, paired_t_test, ratio_paired_t_test, unpaired_t_test,
+    PairedTResult, TostDecision, TostResult, UnpairedTResult, lognormal_unpaired_t_test, one_sample_t_test_from_summary, paired_t_test,
+    ratio_paired_t_test, tost_from_one_sample_result, tost_from_paired_result, tost_from_unpaired_result, unpaired_t_test,
     unpaired_t_test_from_summary, welch_t_test, welch_t_test_from_summary,
 };
 use crate::column::{OneSampleTResult, shapiro_wilk, summarize_pre_summarized_points, wilcoxon_max_achievable_coverage_percent};
@@ -106,6 +114,13 @@ pub fn run_two_group_analysis(sheet: &DataSheet, spec: &AnalysisSpec, tg: &TwoGr
 
 fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &TwoGroupSpec) -> Result<ResultSheet, StatsError> {
     enforce_summary_mode_matrix(sheet, &AnalysisKind::TwoGroupComparison(*tg))?;
+    if tg.equivalence.is_some()
+        && !matches!(tg.method, TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT | TwoGroupMethod::PairedT | TwoGroupMethod::OneSampleT { .. })
+    {
+        return Err(StatsError::IncompatibleAnalysisSpec {
+            expected: "TOST equivalence testing is supported for UnpairedT, WelchT, PairedT, and OneSampleT",
+        });
+    }
     let mut res = init_result_sheet(spec)?;
     let conf = spec.confidence_level;
     let p_fmt = spec.p_value_format;
@@ -124,6 +139,10 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
                 let (label, mean, sd, n) = extract_pre_summarized_group(col_tab, first_idx, conf)?;
                 let out = one_sample_t_test_from_summary(mean, sd, n, hypothetical, tg.two_tailed, conf)?;
                 populate_one_sample_t_sheet_impl(&mut res, &label, None, &out, fmt);
+                if let Some(eq) = tg.equivalence {
+                    let tost = tost_from_one_sample_result(&out, eq, conf)?;
+                    populate_tost_sheet(&mut res, &label, &tost, fmt);
+                }
                 return Ok(res);
             }
             TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT => {
@@ -137,13 +156,18 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
                 let (idx_a, idx_b) = (indices[0], indices[1]);
                 let (lbl_a, mean_a, sd_a, n_a) = extract_pre_summarized_group(col_tab, idx_a, conf)?;
                 let (lbl_b, mean_b, sd_b, n_b) = extract_pre_summarized_group(col_tab, idx_b, conf)?;
-                let out = if matches!(tg.method, TwoGroupMethod::WelchT) {
+                let is_welch = matches!(tg.method, TwoGroupMethod::WelchT);
+                let out = if is_welch {
                     welch_t_test_from_summary((mean_a, sd_a, n_a), (mean_b, sd_b, n_b), tg.two_tailed, conf)?
                 } else {
                     unpaired_t_test_from_summary((mean_a, sd_a, n_a), (mean_b, sd_b, n_b), tg.two_tailed, conf)?
                 };
                 let pair = GroupPairMeta { idx_a, idx_b, lbl_a: &lbl_a, lbl_b: &lbl_b };
                 populate_unpaired_t_sheet_impl(&mut res, pair, &out, tg.compute_effect_sizes, fmt, false);
+                if let Some(eq) = tg.equivalence {
+                    let tost = tost_from_unpaired_result(&out, is_welch, eq, conf)?;
+                    populate_tost_sheet(&mut res, &format!("{lbl_a} vs. {lbl_b}"), &tost, fmt);
+                }
                 return Ok(res);
             }
             _ => return Err(StatsError::RequiresRawReplicates),
@@ -157,6 +181,10 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
             let first = cols.first().ok_or(StatsError::EmptyInput)?;
             let out = crate::column::one_sample_t_test(&first.values, hypothetical, tg.two_tailed, conf)?;
             populate_one_sample_t_sheet_impl(&mut res, &first.label, Some(&first.values), &out, fmt);
+            if let Some(eq) = tg.equivalence {
+                let tost = tost_from_one_sample_result(&out, eq, conf)?;
+                populate_tost_sheet(&mut res, &first.label, &tost, fmt);
+            }
             res.observation_accounting = Some(unpaired_observation_accounting(first.values.len(), first.non_numeric_count, first.excluded_count));
             if first.non_numeric_count > 0 {
                 append_ignored_text_checklist_and_footnote(&mut res, "one-sample t test", &[(first.label.clone(), first.non_numeric_count)]);
@@ -203,11 +231,19 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
             TwoGroupMethod::UnpairedT => {
                 let out = unpaired_t_test(&lvl_a.values, &lvl_b.values, tg.two_tailed, conf)?;
                 populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
+                if let Some(eq) = tg.equivalence {
+                    let tost = tost_from_unpaired_result(&out, false, eq, conf)?;
+                    populate_tost_sheet(&mut res, &format!("{} vs. {}", lvl_a.label, lvl_b.label), &tost, fmt);
+                }
                 append_unpaired_normality_checklist(&mut res.checklist, &lvl_a.values, &lvl_b.values, false, conf.alpha());
             }
             TwoGroupMethod::WelchT => {
                 let out = welch_t_test(&lvl_a.values, &lvl_b.values, tg.two_tailed, conf)?;
                 populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
+                if let Some(eq) = tg.equivalence {
+                    let tost = tost_from_unpaired_result(&out, true, eq, conf)?;
+                    populate_tost_sheet(&mut res, &format!("{} vs. {}", lvl_a.label, lvl_b.label), &tost, fmt);
+                }
                 append_unpaired_normality_checklist(&mut res.checklist, &lvl_a.values, &lvl_b.values, false, conf.alpha());
             }
             TwoGroupMethod::LognormalUnpairedT => {
@@ -268,6 +304,10 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
         TwoGroupMethod::UnpairedT => {
             let out = unpaired_t_test(&ca.values, &cb.values, tg.two_tailed, conf)?;
             populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
+            if let Some(eq) = tg.equivalence {
+                let tost = tost_from_unpaired_result(&out, false, eq, conf)?;
+                populate_tost_sheet(&mut res, &format!("{} vs. {}", ca.label, cb.label), &tost, fmt);
+            }
             append_unpaired_normality_checklist(&mut res.checklist, &ca.values, &cb.values, false, conf.alpha());
             res.observation_accounting = Some(unpaired_accounting());
             append_ignored_text_checklist_and_footnote(&mut res, "unpaired t test", &unpaired_ignored());
@@ -275,6 +315,10 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
         TwoGroupMethod::WelchT => {
             let out = welch_t_test(&ca.values, &cb.values, tg.two_tailed, conf)?;
             populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
+            if let Some(eq) = tg.equivalence {
+                let tost = tost_from_unpaired_result(&out, true, eq, conf)?;
+                populate_tost_sheet(&mut res, &format!("{} vs. {}", ca.label, cb.label), &tost, fmt);
+            }
             append_unpaired_normality_checklist(&mut res.checklist, &ca.values, &cb.values, false, conf.alpha());
             res.observation_accounting = Some(unpaired_accounting());
             append_ignored_text_checklist_and_footnote(&mut res, "Welch t test", &unpaired_ignored());
@@ -290,6 +334,10 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
             let report = extract_paired_values_with_report(sheet, ca.index, cb.index)?;
             let out = paired_t_test(&report.xs, &report.ys, tg.two_tailed, conf)?;
             populate_paired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
+            if let Some(eq) = tg.equivalence {
+                let tost = tost_from_paired_result(&out, eq, conf)?;
+                populate_tost_sheet(&mut res, &format!("{} vs. {}", ca.label, cb.label), &tost, fmt);
+            }
             append_paired_normality_checklist(&mut res.checklist, &report.xs, &report.ys, false, conf.alpha());
             report_paired_extraction(&mut res, "Paired t test", &ca.label, &cb.label, &report);
         }
@@ -2124,5 +2172,83 @@ fn populate_one_sample_w_sheet(res: &mut ResultSheet, label: &str, out: &crate::
         ChecklistStatus::Info,
         Some(format!("n_nonzero = {}", out.n_nonzero)),
         "One-sample Wilcoxon test assumes observations are symmetrically distributed around the population median.",
+    ));
+}
+
+fn populate_tost_sheet(res: &mut ResultSheet, header: &str, tost: &TostResult, fmt: SheetFormatCtx) {
+    let SheetFormatCtx { p_fmt, .. } = fmt;
+    let unit_label = match tost.bounds_unit {
+        EquivalenceBoundsUnit::Raw => "Raw data units",
+        EquivalenceBoundsUnit::Standardized => "Standardized (Cohen's d)",
+    };
+    let mut tab = KvTabBuilder::new("tost-equivalence", "TOST Equivalence Test", ResultTabKind::MainSummary, header)
+        .text("TOST method", tost.method_label)
+        .text("Equivalence decision", tost.decision.label())
+        .p("TOST P value (max)", tost.p_tost, p_fmt, tost.alpha)
+        .num("Lower bound t (t_lower)", tost.t_lower)
+        .p("Lower bound P (p_lower)", tost.p_lower, p_fmt, tost.alpha)
+        .num("Upper bound t (t_upper)", tost.t_upper)
+        .p("Upper bound P (p_upper)", tost.p_upper, p_fmt, tost.alpha)
+        .num("df", tost.df)
+        .ci(format!("{:.4}% TOST CI", tost.ci_percent).replace(".0000%", "%"), tost.ci_tost.0, tost.ci_tost.1)
+        .num("Lower equivalence bound (raw)", tost.raw_bounds.0)
+        .num("Upper equivalence bound (raw)", tost.raw_bounds.1)
+        .text("Bounds unit", unit_label);
+    if let (Some(sd), Some(sd_label)) = (tost.standardizing_sd, tost.standardizing_sd_label) {
+        tab.push_num("Specified lower bound (d)", tost.specified_bounds.0)
+            .push_num("Specified upper bound (d)", tost.specified_bounds.1)
+            .push_num("Standardizing SD", sd)
+            .push_text("Standardizing SD basis", sd_label);
+        tab.push_footnote(format!(
+            "Standardized equivalence bounds [{}, {}] were converted to raw units [{:.6}, {:.6}] using {sd_label} = {:.6} (Schuirmann 1987; Lakens 2017).",
+            tost.specified_bounds.0, tost.specified_bounds.1, tost.raw_bounds.0, tost.raw_bounds.1, sd
+        ));
+    } else {
+        tab.push_footnote(format!(
+            "Two One-Sided Tests (TOST) evaluated equivalence within raw bounds [{}, {}] at one-sided alpha = {:.4} (Schuirmann 1987; Lakens 2017).",
+            tost.raw_bounds.0, tost.raw_bounds.1, tost.alpha
+        ));
+    }
+    res.tabs.push(tab.build());
+
+    push_scalar(res, "TostPValue", None, tost.p_tost);
+    push_scalar(res, "TostTLower", None, tost.t_lower);
+    push_scalar(res, "TostPLower", None, tost.p_lower);
+    push_scalar(res, "TostTUpper", None, tost.t_upper);
+    push_scalar(res, "TostPUpper", None, tost.p_upper);
+    push_scalar(res, "TostDf", None, tost.df);
+    push_scalar(res, "TostCiLower", None, tost.ci_tost.0);
+    push_scalar(res, "TostCiUpper", None, tost.ci_tost.1);
+    push_scalar(res, "TostBoundLowerRaw", None, tost.raw_bounds.0);
+    push_scalar(res, "TostBoundUpperRaw", None, tost.raw_bounds.1);
+
+    let (status, explanation) = match tost.decision {
+        TostDecision::Equivalent => (
+            ChecklistStatus::Pass,
+            format!(
+                "Equivalent: both one-sided tests rejected non-equivalence (p_TOST < {:.4}) and the {:.1}% CI lies strictly inside [{:.4}, {:.4}].",
+                tost.alpha, tost.ci_percent, tost.raw_bounds.0, tost.raw_bounds.1
+            ),
+        ),
+        TostDecision::NotEquivalent => (
+            ChecklistStatus::Info,
+            format!(
+                "Not equivalent: equivalence was not established (p_TOST = {:.4}) and the contrast departs from the null or falls outside [{:.4}, {:.4}].",
+                tost.p_tost, tost.raw_bounds.0, tost.raw_bounds.1
+            ),
+        ),
+        TostDecision::Inconclusive => (
+            ChecklistStatus::Warn,
+            format!(
+                "Inconclusive: neither equivalence (p_TOST = {:.4}) nor a statistically significant difference (p = {:.4}) was established; the {:.1}% CI overlaps [{:.4}, {:.4}].",
+                tost.p_tost, tost.nhst_p_two_sided, tost.ci_percent, tost.raw_bounds.0, tost.raw_bounds.1
+            ),
+        ),
+    };
+    res.checklist.push(checklist_item(
+        "TOST equivalence conclusion",
+        status,
+        Some(format!("{} (p_TOST = {:.4})", tost.decision.label(), tost.p_tost)),
+        explanation,
     ));
 }

@@ -13,9 +13,9 @@
 use std::collections::BTreeSet;
 
 use curvebook_doc::{
-    AnalysisKind, Cell, ColumnDesignHint, ColumnTable, DataSheet, FactorialAnovaSpec, GraphKind, GraphSheet, GraphicalDataObject, GroupedArrangement,
-    GroupedTable, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, PValueFormat, ProjectDocument, SheetId, SubcolumnMode,
-    SumOfSquaresType, TableArchetype, TwoGroupMethod, TwoGroupSpec,
+    AnalysisKind, Cell, ColumnDesignHint, ColumnTable, DataSheet, EquivalenceBoundsUnit, EquivalenceSpec, FactorialAnovaSpec, GraphKind, GraphSheet,
+    GraphicalDataObject, GroupedArrangement, GroupedTable, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, PValueFormat,
+    ProjectDocument, SheetId, SubcolumnMode, SumOfSquaresType, TableArchetype, TwoGroupMethod, TwoGroupSpec,
 };
 use curvebook_ui_egui::interaction::KeyModifiers;
 use serde_json::json;
@@ -247,11 +247,48 @@ fn wf07_human_unpaired_student_and_welch_t_test_with_predicates() -> TestRes {
         .scalar("t", None, 1e-6, 1e-6)
         .scalar("PValue", None, 1e-9, 1e-9),
     )?;
-    // Switch back to Welch for Stage 5 live edit so non-default Welch stays active.
+    // Switch back to Welch and enable TOST equivalence testing via GUI controls, verifying against headless oracle.
     run.select_sheet(&res_id)?;
     run.open_cmd_t()?;
     run.click("edit.two_group.welch")?;
+    run.click("edit.tg.tost_enable")?;
+    run.replace_textbox("edit.tg.tost_lower", "-2.0")?;
+    run.replace_textbox("edit.tg.tost_upper", "2.0")?;
+    run.click("edit.tg.tost_unit.standardized")?;
+    run.click("edit.tg.tost_unit.raw")?;
     run.commit_modal_ok()?;
+
+    let mut ref_tost_sheet =
+        build_column_sheet("ref-wf07-tost", "Unpaired Dose Cohort", ColumnDesignHint::UnpairedReplicates, &["Control", "Treatment"], &ref_col_data)?;
+    ref_tost_sheet.id = SheetId::new("ref-wf07-tost");
+    let tost_welch_kind = serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+        method: TwoGroupMethod::WelchT,
+        equivalence: Some(EquivalenceSpec { lower: -2.0, upper: 2.0, unit: EquivalenceBoundsUnit::Raw }),
+        ..TwoGroupSpec::default()
+    }))
+    .map_err(|e| e.to_string())?;
+    run.verify_reference(
+        ReferenceSpec::for_result(res_id.clone(), move |sess| {
+            sess.execute(
+                "analysis.run",
+                json!({
+                    "source_sheet_id": "ref-wf07-tost",
+                    "sheet_id": "ref-res-tost",
+                    "kind": tost_welch_kind,
+                    "confidence_percent": 99.0
+                }),
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })
+        .with_reference_sheet(ref_tost_sheet)?
+        .ref_result_id(SheetId::new("ref-res-tost"))
+        .scalar("TostPValue", None, 1e-9, 1e-9)
+        .scalar("TostTLower", None, 1e-6, 1e-6)
+        .scalar("TostTUpper", None, 1e-6, 1e-6)
+        .scalar("TostCiLower", None, 1e-6, 1e-6)
+        .scalar("TostCiUpper", None, 1e-6, 1e-6),
+    )?;
 
     // Stage 5: Live grid cell edit AND Cmd+E exclusion both update Welch ResultSheet + Graph SVG reactively.
     run.live_edit_all(

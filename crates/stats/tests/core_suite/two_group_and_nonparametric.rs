@@ -819,3 +819,91 @@ fn brunner_munzel_edge_cases_permutation_determinism_and_result_sheet() {
     assert_close(scalar(&mc_res, "PValue"), mc1.p_value, 1e-15, "sheet MC permutation PValue");
     assert_close(scalar(&mc_res, "BrunnerMunzelW"), mc1.statistic, 1e-15, "sheet BrunnerMunzelW");
 }
+
+#[test]
+fn tost_equivalence_decisions_and_sheets() {
+    use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
+    use curvebook_stats::two_group::{TostDecision, tost_one_sample, tost_paired, tost_unpaired_student, tost_welch};
+
+    let a = [10.1, 10.4, 9.9, 10.2, 10.0, 10.3, 9.8, 10.1];
+    let b_close = [10.0, 10.3, 10.1, 10.2, 9.9, 10.2, 10.0, 10.1];
+    let b_far = [14.1, 14.4, 13.9, 14.2, 14.0, 14.3, 13.8, 14.1];
+    let b_wide = [8.5, 11.8, 9.1, 11.4, 9.6, 10.9, 8.9, 11.5];
+
+    // Decision states: Equivalent, Not equivalent, Inconclusive.
+    let eq = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw };
+    assert_eq!(tost_unpaired_student(&a, &b_close, eq, conf(95.0)).unwrap().decision, TostDecision::Equivalent);
+    assert_eq!(tost_unpaired_student(&a, &b_far, eq, conf(95.0)).unwrap().decision, TostDecision::NotEquivalent);
+    assert_eq!(tost_unpaired_student(&a, &b_wide, eq, conf(95.0)).unwrap().decision, TostDecision::Inconclusive);
+
+    // Standardized SD labels across Welch, Paired, and One-sample.
+    let eq_std = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Standardized };
+    let tw = tost_welch(&a, &b_close, eq_std, conf(95.0)).unwrap();
+    assert_eq!(tw.standardizing_sd_label, Some("Pooled SD"));
+    assert!(tw.standardizing_sd.unwrap() > 0.0);
+
+    let tp = tost_paired(&a, &b_close, eq_std, conf(95.0)).unwrap();
+    assert_eq!(tp.standardizing_sd_label, Some("SD of paired differences"));
+    assert!(tp.standardizing_sd.unwrap() > 0.0);
+
+    let to = tost_one_sample(&a, 10.0, eq_std, conf(95.0)).unwrap();
+    assert_eq!(to.standardizing_sd_label, Some("Sample SD"));
+    assert!(to.standardizing_sd.unwrap() > 0.0);
+
+    // ResultSheet integration across UnpairedT, WelchT, PairedT, and OneSampleT.
+    let sheet = col_sheet("tost-sheet", &[("A", &a), ("B", &b_close)]);
+    for method in [TwoGroupMethod::UnpairedT, TwoGroupMethod::WelchT, TwoGroupMethod::PairedT, TwoGroupMethod::OneSampleT { hypothetical: 10.0 }] {
+        let res = run_kind(&sheet, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, equivalence: Some(eq), ..Default::default() })).unwrap();
+        assert!(res.tabs.iter().any(|t| t.id == "tost-equivalence"), "missing TOST tab for {method:?}");
+        assert!(scalar(&res, "TostPValue").is_finite());
+        assert!(scalar(&res, "TostTLower").is_finite());
+        assert!(scalar(&res, "TostTUpper").is_finite());
+        assert!(scalar(&res, "TostCiLower") < scalar(&res, "TostCiUpper"));
+    }
+}
+
+#[test]
+fn tost_equivalence_degenerate_error_cases() {
+    use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
+    use curvebook_stats::two_group::{tost_one_sample, tost_paired, tost_unpaired_student, tost_welch};
+
+    let a = [10.1, 10.4, 9.9, 10.2, 10.0, 10.3, 9.8, 10.1];
+    let b_close = [10.0, 10.3, 10.1, 10.2, 9.9, 10.2, 10.0, 10.1];
+    let eq = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw };
+
+    // Degenerate bounds: lower >= upper, non-finite bounds, invalid alpha.
+    for bad_eq in [
+        EquivalenceSpec { lower: 0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw },
+        EquivalenceSpec { lower: 0.8, upper: -0.8, unit: EquivalenceBoundsUnit::Raw },
+        EquivalenceSpec { lower: f64::NAN, upper: 0.5, unit: EquivalenceBoundsUnit::Raw },
+        EquivalenceSpec { lower: -0.5, upper: f64::INFINITY, unit: EquivalenceBoundsUnit::Raw },
+    ] {
+        assert!(matches!(tost_unpaired_student(&a, &b_close, bad_eq, conf(95.0)), Err(StatsError::InvalidParameter { .. })));
+        assert!(matches!(tost_welch(&a, &b_close, bad_eq, conf(95.0)), Err(StatsError::InvalidParameter { .. })));
+        assert!(matches!(tost_paired(&a, &b_close, bad_eq, conf(95.0)), Err(StatsError::InvalidParameter { .. })));
+        assert!(matches!(tost_one_sample(&a, 10.0, bad_eq, conf(95.0)), Err(StatsError::InvalidParameter { .. })));
+    }
+    assert!(matches!(tost_unpaired_student(&a, &b_close, eq, conf(40.0)), Err(StatsError::InvalidParameter { name: "equivalence_alpha", .. })));
+
+    let const_x = [5.0, 5.0, 5.0, 5.0];
+    assert!(matches!(tost_unpaired_student(&const_x, &const_x, eq, conf(95.0)), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(tost_welch(&const_x, &const_x, eq, conf(95.0)), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(tost_paired(&const_x, &const_x, eq, conf(95.0)), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(tost_one_sample(&const_x, 5.0, eq, conf(95.0)), Err(StatsError::ZeroVariance { .. })));
+
+    let single = [10.0];
+    assert!(matches!(tost_unpaired_student(&single, &b_close, eq, conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
+    assert!(matches!(tost_welch(&a, &single, eq, conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
+    assert!(matches!(tost_paired(&single, &single, eq, conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
+    assert!(matches!(tost_one_sample(&single, 10.0, eq, conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
+
+    // Non-parametric methods reject equivalence spec cleanly.
+    let sheet = col_sheet("tost-reject", &[("A", &a), ("B", &b_close)]);
+    assert!(matches!(
+        run_kind(
+            &sheet,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::MannWhitneyU, equivalence: Some(eq), ..Default::default() })
+        ),
+        Err(StatsError::IncompatibleAnalysisSpec { .. })
+    ));
+}

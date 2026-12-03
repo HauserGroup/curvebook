@@ -3494,3 +3494,81 @@ fn d1_negative_binomial_nb2_regression_mass_oracles_and_degenerate_cases() {
         Err(StatsError::IncompatibleAnalysisSpec { .. })
     ));
 }
+
+#[test]
+fn d1_oracle_tost_equivalence_r_4_5_2() {
+    // D1 Provenance: R 4.5.2 (2025-10-31) `stats::t.test` with shifted `mu` for lower/upper
+    // one-sided hypotheses and `conf.level = 0.90` (`alpha = 0.05`, `1 - 2*alpha = 0.90`),
+    // cross-checked against Schuirmann (1987) and Lakens (2017).
+    use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
+    use curvebook_stats::two_group::{TostDecision, tost_one_sample, tost_paired, tost_unpaired_student, tost_welch};
+
+    let a = [10.1, 10.4, 9.9, 10.2, 10.0, 10.3, 9.8, 10.1];
+    let b = [9.2, 11.1, 10.4, 9.5, 10.8, 10.0, 11.4, 9.6, 10.2, 10.7];
+    let eq_raw_08 = EquivalenceSpec { lower: -0.8, upper: 0.8, unit: EquivalenceBoundsUnit::Raw };
+
+    // 1. Unequal-variance unpaired Welch TOST (bounds [-0.8, 0.8], alpha = 0.05)
+    let w = tost_welch(&a, &b, eq_raw_08, conf_95()).unwrap();
+    assert_approx_eq(w.t_lower, 2.547_817_555_741_47, 1e-10, 1e-10, "Welch TOST t_lo");
+    assert_approx_eq(w.p_lower, 0.013_831_425_800_534_1, 1e-10, 1e-10, "Welch TOST p_lo");
+    assert_approx_eq(w.t_upper, -4.134_982_590_465_66, 1e-10, 1e-10, "Welch TOST t_hi");
+    assert_approx_eq(w.p_upper, 0.000_882_677_388_388_361, 1e-10, 1e-10, "Welch TOST p_hi");
+    assert_approx_eq(w.df, 10.676_938_789_884_1, 1e-10, 1e-10, "Welch TOST df");
+    assert_approx_eq(w.p_tost, 0.013_831_425_800_534_1, 1e-10, 1e-10, "Welch TOST p_tost");
+    assert_approx_eq(w.ci_tost.0, -0.621_165_457_211_744, 1e-10, 1e-10, "Welch TOST ci90 lo");
+    assert_approx_eq(w.ci_tost.1, 0.241_165_457_211_745, 1e-10, 1e-10, "Welch TOST ci90 hi");
+    assert_eq!(w.decision, TostDecision::Equivalent);
+
+    // 2. Unequal-variance unpaired Student TOST (bounds [-0.8, 0.8], alpha = 0.05)
+    let s = tost_unpaired_student(&a, &b, eq_raw_08, conf_95()).unwrap();
+    assert_approx_eq(s.t_lower, 2.302_988_743_921_49, 1e-10, 1e-10, "Student TOST t_lo");
+    assert_approx_eq(s.p_lower, 0.017_519_487_355_391_3, 1e-10, 1e-10, "Student TOST p_lo");
+    assert_approx_eq(s.t_upper, -3.737_637_469_643_07, 1e-10, 1e-10, "Student TOST t_hi");
+    assert_approx_eq(s.p_upper, 0.000_896_987_603_748_951, 1e-10, 1e-10, "Student TOST p_hi");
+    assert_approx_eq(s.df, 16.0, 1e-12, 0.0, "Student TOST df");
+    assert_approx_eq(s.p_tost, 0.017_519_487_355_391_3, 1e-10, 1e-10, "Student TOST p_tost");
+    assert_approx_eq(s.ci_tost.0, -0.652_437_797_553_047, 1e-10, 1e-10, "Student TOST ci90 lo");
+    assert_approx_eq(s.ci_tost.1, 0.272_437_797_553_048, 1e-10, 1e-10, "Student TOST ci90 hi");
+    assert_eq!(s.decision, TostDecision::Equivalent);
+
+    // 3. Standardized bounds d in [-0.5, 0.5] (Student, pooled SD)
+    let eq_std_05 = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Standardized };
+    let sd_res = tost_unpaired_student(&a, &b, eq_std_05, conf_95()).unwrap();
+    assert_approx_eq(sd_res.standardizing_sd.unwrap(), 0.558_401_737_103_315, 1e-10, 1e-10, "Student TOST pooled SD");
+    assert_eq!(sd_res.standardizing_sd_label, Some("Pooled SD"));
+    assert_approx_eq(sd_res.raw_bounds.0, -0.279_200_868_551_658, 1e-10, 1e-10, "Student TOST std raw lo");
+    assert_approx_eq(sd_res.raw_bounds.1, 0.279_200_868_551_658, 1e-10, 1e-10, "Student TOST std raw hi");
+    assert_approx_eq(sd_res.t_lower, 0.336_768_190_528_67, 1e-10, 1e-10, "Student TOST std t_lo");
+    assert_approx_eq(sd_res.p_lower, 0.370_334_219_611_111, 1e-10, 1e-10, "Student TOST std p_lo");
+    assert_approx_eq(sd_res.t_upper, -1.771_416_916_250_25, 1e-10, 1e-10, "Student TOST std t_hi");
+    assert_approx_eq(sd_res.p_upper, 0.047_767_072_697_369_8, 1e-10, 1e-10, "Student TOST std p_hi");
+    assert_approx_eq(sd_res.p_tost, 0.370_334_219_611_111, 1e-10, 1e-10, "Student TOST std p_tost");
+    assert_eq!(sd_res.decision, TostDecision::Inconclusive);
+
+    // 4. Paired TOST (bounds [-0.4, 0.4], alpha = 0.05)
+    let p2 = [10.3, 10.2, 10.1, 10.0, 10.2, 10.1, 9.9, 10.3];
+    let eq_raw_04 = EquivalenceSpec { lower: -0.4, upper: 0.4, unit: EquivalenceBoundsUnit::Raw };
+    let p = tost_paired(&a, &p2, eq_raw_04, conf_95()).unwrap();
+    assert_approx_eq(p.t_lower, 5.138_005_755_058_42, 1e-10, 1e-10, "Paired TOST t_lo");
+    assert_approx_eq(p.p_lower, 0.000_670_848_563_181_011, 1e-10, 1e-10, "Paired TOST p_lo");
+    assert_approx_eq(p.t_upper, -6.201_041_428_518_77, 1e-10, 1e-10, "Paired TOST t_hi");
+    assert_approx_eq(p.p_upper, 0.000_222_401_190_624_077, 1e-10, 1e-10, "Paired TOST p_hi");
+    assert_approx_eq(p.df, 7.0, 1e-12, 0.0, "Paired TOST df");
+    assert_approx_eq(p.p_tost, 0.000_670_848_563_181_011, 1e-10, 1e-10, "Paired TOST p_tost");
+    assert_approx_eq(p.ci_tost.0, -0.171_167_570_081_832, 1e-10, 1e-10, "Paired TOST ci90 lo");
+    assert_approx_eq(p.ci_tost.1, 0.096_167_570_081_832_2, 1e-10, 1e-10, "Paired TOST ci90 hi");
+    assert_eq!(p.decision, TostDecision::Equivalent);
+
+    // 5. One-sample TOST (mu0 = 10.0, bounds [-0.5, 0.5], alpha = 0.05)
+    let eq_raw_05 = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw };
+    let o = tost_one_sample(&a, 10.0, eq_raw_05, conf_95()).unwrap();
+    assert_approx_eq(o.t_lower, 8.485_281_374_238_57, 1e-10, 1e-10, "One-sample TOST t_lo");
+    assert_approx_eq(o.p_lower, 3.123_215_447_092_71e-5, 1e-10, 1e-10, "One-sample TOST p_lo");
+    assert_approx_eq(o.t_upper, -5.656_854_249_492_39, 1e-10, 1e-10, "One-sample TOST t_hi");
+    assert_approx_eq(o.p_upper, 0.000_384_490_774_505_389, 1e-10, 1e-10, "One-sample TOST p_hi");
+    assert_approx_eq(o.df, 7.0, 1e-12, 0.0, "One-sample TOST df");
+    assert_approx_eq(o.p_tost, 0.000_384_490_774_505_389, 1e-10, 1e-10, "One-sample TOST p_tost");
+    assert_approx_eq(10.0 + o.ci_tost.0, 9.966_033_062_084_99, 1e-10, 1e-10, "One-sample TOST mean ci90 lo");
+    assert_approx_eq(10.0 + o.ci_tost.1, 10.233_966_937_915, 1e-10, 1e-10, "One-sample TOST mean ci90 hi");
+    assert_eq!(o.decision, TostDecision::Equivalent);
+}

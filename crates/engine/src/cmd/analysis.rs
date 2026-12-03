@@ -3758,6 +3758,23 @@ fn apply_custom_kind_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<
                     curvebook_stats::two_group::BRUNNER_MUNZEL_MAX_PERMUTATIONS
                 )));
             }
+            if let Some(eq) = spec.equivalence {
+                if !eq.lower.is_finite() || !eq.upper.is_finite() {
+                    return Err(bad_input("`equivalence` lower and upper bounds must be finite numbers"));
+                }
+                if eq.lower >= eq.upper {
+                    return Err(bad_input(format!(
+                        "`equivalence.lower` ({}) must be strictly less than `equivalence.upper` ({})",
+                        eq.lower, eq.upper
+                    )));
+                }
+                if !matches!(
+                    spec.method,
+                    TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT | TwoGroupMethod::PairedT | TwoGroupMethod::OneSampleT { .. }
+                ) {
+                    return Err(bad_input("`equivalence` (TOST) is only supported for UnpairedT, WelchT, PairedT, and OneSampleT"));
+                }
+            }
         }
         AnalysisKind::MultipleRowTTests(spec) => {
             apply_enum_field(norm, "lognormal_mode", &mut spec.lognormal_mode, "`lognormal_mode`")?;

@@ -76,6 +76,12 @@
 //!   methods of clinical measurement. *Lancet* 327(8476):307–310. doi:10.1016/S0140-6736(86)90837-8
 //! - Bland, J. M., & Altman, D. G. (1999). Measuring agreement in method comparison studies.
 //!   *Statistical Methods in Medical Research* 8(2):135–160. doi:10.1177/096228029900800204
+//! - Schuirmann, D. J. (1987). A comparison of the Two One-Sided Tests Procedure and the Power
+//!   Approach for assessing the equivalence of average bioavailability. *Journal of Pharmacokinetics
+//!   and Biopharmaceutics* 15(6):657–680. doi:10.1007/BF01068419
+//! - Lakens, D. (2017). Equivalence tests: A practical primer for t tests, correlations, and
+//!   meta-analyses. *Social Psychological and Personality Science* 8(4):355–362.
+//!   doi:10.1177/1948550617697177
 //!
 //! Module layout: variance-homogeneity tests (`variance`), parametric *t*-tests and standardized
 //! effect sizes (`parametric`), nonparametric rank/sign/KS tests (`nonparametric`), Bland–Altman
@@ -101,8 +107,9 @@ pub use nonparametric::{
     brunner_munzel, brunner_munzel_with_method, ks_two_sample, mann_whitney_u, mann_whitney_u_with_method, paired_sign_test, wilcoxon_matched_pairs,
 };
 pub use parametric::{
-    PairedTResult, TwoGroupEffectSizes, UnpairedTResult, lognormal_unpaired_t_test, one_sample_t_test_from_summary, paired_t_test,
-    ratio_paired_t_test, unpaired_t_test, unpaired_t_test_from_summary, welch_t_test, welch_t_test_from_summary,
+    PairedTResult, TostDecision, TostResult, TwoGroupEffectSizes, UnpairedTResult, lognormal_unpaired_t_test, one_sample_t_test_from_summary,
+    paired_t_test, ratio_paired_t_test, tost_from_one_sample_result, tost_from_paired_result, tost_from_unpaired_result, tost_one_sample,
+    tost_paired, tost_unpaired_student, tost_welch, unpaired_t_test, unpaired_t_test_from_summary, welch_t_test, welch_t_test_from_summary,
 };
 pub use sheet::{run_bland_altman_analysis, run_multiple_row_t_tests_analysis, run_two_group_analysis};
 pub(crate) use variance::levene_variance_core;

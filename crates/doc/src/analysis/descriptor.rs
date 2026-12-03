@@ -657,6 +657,7 @@ pub const ALL_ANALYSIS_DESCRIPTORS: [AnalysisKindDescriptor; AnalysisKindId::COU
             "permutation_p",
             "permutation_count",
             "permutation_seed",
+            "equivalence",
         ],
         supports_multiplicity: false,
         supports_info_hooks: false,
