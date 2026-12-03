@@ -465,30 +465,6 @@ const SPECIAL_INTEGRATION_BINARIES: &[(&str, &str)] = &[
     ("xtask", "docs_site"),
 ];
 
-// Bounded grandfathered allowlist of legacy `rNN_*` / `audit_*` / `wave*` / `gap_*` test files
-// with capped `#[test]` counts (`T2E-4` / Structural Fix #4). Never append or grow counts;
-// rename or remove entries over time.
-const GRANDFATHERED_LEGACY_TEST_FILES: &[(&str, usize)] = &[];
-
-const GRANDFATHERED_LEGACY_SRC_FILES: &[(&str, usize)] = &[
-    ("crates/testkit/src/r13_datasets.rs", 2),
-    ("crates/ui-egui/src/dialogs_canvas/r13_dialogs.rs", 0),
-    ("crates/ui-egui/src/egui_shell/graph_modals/r13_modals.rs", 0),
-    ("crates/ui-egui/src/egui_shell/stats_modals/r9_modals.rs", 0),
-];
-
-const GRANDFATHERED_LEGACY_SRC_MODS: &[(&str, &str, usize)] = &[
-    ("apps/curvebook/src/desktop_host.rs", "wave_b_host_tests", 11),
-    ("crates/doc/src/analysis.rs", "r18_5_linear_spec_tests", 1),
-    ("crates/testkit/src/lib.rs", "r13_datasets", 0),
-    ("crates/transform/src/archetype_convert.rs", "audit_w1_convert_tests", 9),
-    ("crates/transform/src/import.rs", "audit_w1_import_tests", 6),
-    ("crates/transform/src/plate_and_tidy.rs", "audit_w1_plate_tidy_tests", 3),
-    ("crates/ui-egui/src/dialogs_canvas/mod.rs", "r13_dialogs", 0),
-    ("crates/ui-egui/src/egui_shell/graph_modals/mod.rs", "r13_modals", 0),
-    ("crates/ui-egui/src/egui_shell/stats_modals/mod.rs", "r9_modals", 0),
-];
-
 fn is_banned_test_stem(stem: &str) -> bool {
     // Tibshirani, Walther & Hastie (2001) Gap statistic is a domain statistical method name, not a gap-fix module.
     if stem == "gap_statistic" {
@@ -519,36 +495,6 @@ fn is_banned_test_stem(stem: &str) -> bool {
     false
 }
 
-fn count_test_attrs(src: &str) -> usize {
-    count_test_attrs_blanked(&blank_comments_and_literals(src))
-}
-
-fn count_test_attrs_blanked(blanked: &str) -> usize {
-    let bytes = blanked.as_bytes();
-    let (mut count, mut i) = (0usize, 0usize);
-    while i < bytes.len() {
-        if bytes[i] == b'#' {
-            let mut p = i + 1;
-            while p < bytes.len() && bytes[p].is_ascii_whitespace() {
-                p += 1;
-            }
-            if bytes.get(p) == Some(&b'[')
-                && let Some(close) = find_matching_delim(bytes, p, b'[', b']')
-            {
-                let inner: String = blanked.get(p + 1..close).unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect();
-                let attr_path = inner.split_once('(').map_or(inner.as_str(), |(head, _)| head);
-                if attr_path == "test" || attr_path.ends_with("::test") {
-                    count += 1;
-                }
-                i = close + 1;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    count
-}
-
 fn check_banned_src_modules(root: &Path, pkg_rel: &str, violations: &mut Vec<HygieneViolation>) {
     let src_dir = root.join(pkg_rel).join("src");
     if !is_real_dir(&src_dir) {
@@ -567,28 +513,13 @@ fn check_banned_src_modules(root: &Path, pkg_rel: &str, violations: &mut Vec<Hyg
         if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
             && is_banned_test_stem(stem)
         {
-            match GRANDFATHERED_LEGACY_SRC_FILES.iter().find(|&&(p, _)| p == rel.as_str()) {
-                Some(&(_, cap)) => {
-                    if count_test_attrs(&src) > cap {
-                        push_hyg(
-                            violations,
-                            rel.clone(),
-                            1,
-                            "grandfathered-test-growth",
-                            "grandfathered legacy src file exceeded #[test] cap; move new tests to a domain-named test module",
-                        );
-                    }
-                }
-                None => {
-                    push_hyg(
-                        violations,
-                        rel.clone(),
-                        1,
-                        "banned-src-module",
-                        "source file uses banned `rNN_`/`audit_`/`wave*`/`rem_`/`gap_` prefix; name modules after domain behaviour",
-                    );
-                }
-            }
+            push_hyg(
+                violations,
+                rel.clone(),
+                1,
+                "banned-src-module",
+                "source file uses banned `rNN_`/`audit_`/`wave*`/`rem_`/`gap_` prefix; name modules after domain behaviour",
+            );
         }
 
         let blanked = blank_comments_and_literals(&src);
@@ -620,37 +551,13 @@ fn check_banned_src_modules(root: &Path, pkg_rel: &str, violations: &mut Vec<Hyg
                     p += 1;
                 }
                 if !mod_name.is_empty() && matches!(bytes.get(p), Some(b';' | b'{')) && is_banned_test_stem(mod_name) {
-                    let inline_body = if bytes.get(p) == Some(&b'{')
-                        && let Some(close) = find_matching_delim(bytes, p, b'{', b'}')
-                    {
-                        blanked.get(p + 1..close)
-                    } else {
-                        None
-                    };
-                    match GRANDFATHERED_LEGACY_SRC_MODS.iter().find(|&&(f, m, _)| f == rel.as_str() && m == mod_name) {
-                        Some(&(_, _, cap)) => {
-                            if let Some(body) = inline_body
-                                && count_test_attrs_blanked(body) > cap
-                            {
-                                push_hyg(
-                                    violations,
-                                    rel.clone(),
-                                    mod_line,
-                                    "grandfathered-test-growth",
-                                    "grandfathered legacy module exceeded #[test] cap; move new tests to a domain-named test module",
-                                );
-                            }
-                        }
-                        None => {
-                            push_hyg(
-                                violations,
-                                rel.clone(),
-                                mod_line,
-                                "banned-src-module",
-                                "module uses banned `rNN_`/`audit_`/`wave*`/`rem_`/`gap_` prefix; name modules after domain behaviour",
-                            );
-                        }
-                    }
+                    push_hyg(
+                        violations,
+                        rel.clone(),
+                        mod_line,
+                        "banned-src-module",
+                        "module uses banned `rNN_`/`audit_`/`wave*`/`rem_`/`gap_` prefix; name modules after domain behaviour",
+                    );
                 }
                 i = p;
                 continue;
@@ -725,30 +632,13 @@ pub fn check_integration_test_binaries(root: &Path) -> Vec<HygieneViolation> {
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
             let Ok(rel) = rel_slash(root, &path) else { continue };
             if is_banned_test_stem(stem) {
-                match GRANDFATHERED_LEGACY_TEST_FILES.iter().find(|&&(p, _)| p == rel.as_str()) {
-                    Some(&(_, cap)) => {
-                        if let Ok(src) = std::fs::read_to_string(&path)
-                            && count_test_attrs(&src) > cap
-                        {
-                            push_hyg(
-                                &mut violations,
-                                rel,
-                                1,
-                                "grandfathered-test-growth",
-                                "grandfathered legacy test file exceeded #[test] cap; add new tests to a domain-named test module",
-                            );
-                        }
-                    }
-                    None => {
-                        push_hyg(
-                            &mut violations,
-                            rel,
-                            1,
-                            "banned-test-filename",
-                            "test file uses banned `rNN_`/`audit_`/`wave*`/`rem_`/`gap_` prefix; name test modules after domain behaviour",
-                        );
-                    }
-                }
+                push_hyg(
+                    &mut violations,
+                    rel,
+                    1,
+                    "banned-test-filename",
+                    "test file uses banned `rNN_`/`audit_`/`wave*`/`rem_`/`gap_` prefix; name test modules after domain behaviour",
+                );
             }
         }
     }
@@ -1123,9 +1013,7 @@ mod tests {
         dir.write("crates/engine/tests/suite/gap_new.rs", "#[test] fn bad_gap() {}\n");
         dir.write("crates/engine/tests/suite/gap.rs", "#[test] fn bad_gap_bare() {}\n");
         dir.write("crates/engine/tests/r22_extra.rs", "#[test] fn t() {}\n");
-        // Legacy test allowlist is empty: every wave/audit/gap test file is rejected outright.
-        assert!(GRANDFATHERED_LEGACY_TEST_FILES.is_empty(), "legacy test allowlist must stay empty");
-        // src/** near-misses & violations (Rule 3 + gap_statistic algorithm exemption).
+        // src/** near-misses & violations (Rule 3 + gap_statistic algorithm exemption; zero allowlists).
         dir.write("crates/chart/src/multivariate_layout/diagnostics/mod.rs", "mod gap_statistic;\n");
         dir.write("crates/chart/src/multivariate_layout/diagnostics/gap_statistic.rs", "pub fn gap_stat() {}\n");
         dir.write("crates/doc/src/analysis.rs", "#[cfg(test)] mod r18_5_linear_spec_tests { #[test] fn ok() {} }\n");
@@ -1140,23 +1028,20 @@ mod tests {
         let lint = check_lint_policy(dir.path());
         assert!(lint.iter().any(|h| h.path == "Cargo.toml") && lint.iter().any(|h| h.path == "crates/format/src/lib.rs"));
         let bin_viol = check_integration_test_binaries(dir.path());
-        assert_eq!(bin_viol.len(), 8, "{bin_viol:?}");
+        assert_eq!(bin_viol.len(), 9, "{bin_viol:?}");
         assert!(bin_viol.iter().any(|v| v.rule == "test-binary-sprawl" && v.path == "crates/engine/tests/r22_extra.rs"));
         assert!(bin_viol.iter().any(|v| v.rule == "banned-test-filename" && v.path == "crates/engine/tests/suite/r99_new.rs"));
         assert!(bin_viol.iter().any(|v| v.rule == "banned-test-filename" && v.path == "crates/engine/tests/suite/audit_new.rs"));
         assert!(bin_viol.iter().any(|v| v.rule == "banned-test-filename" && v.path == "crates/engine/tests/suite/gap_new.rs"));
         assert!(bin_viol.iter().any(|v| v.rule == "banned-test-filename" && v.path == "crates/engine/tests/suite/gap.rs"));
+        assert!(bin_viol.iter().any(|v| v.rule == "banned-src-module" && v.path == "crates/doc/src/analysis.rs"));
         assert!(bin_viol.iter().any(|v| v.rule == "banned-src-module" && v.path == "crates/engine/src/audit_new_src.rs"));
         assert!(bin_viol.iter().any(|v| v.rule == "banned-src-module" && v.path == "crates/engine/src/lib.rs"));
-        assert!(!bin_viol.iter().any(|v| v.path.ends_with("behavior_domain.rs")
-            || v.path.ends_with("gap_statistic.rs")
-            || v.path.ends_with("diagnostics/mod.rs")
-            || v.path.ends_with("doc/src/analysis.rs")));
-
-        // Exceeding grandfathered test caps in src/** inline mod must fail.
-        dir.write("crates/doc/src/analysis.rs", "#[cfg(test)] mod r18_5_linear_spec_tests { #[test] fn a() {} #[test] fn b() {} }\n");
-        let growth_viol = check_integration_test_binaries(dir.path());
-        assert!(growth_viol.iter().any(|v| v.rule == "grandfathered-test-growth" && v.path == "crates/doc/src/analysis.rs"), "{growth_viol:?}");
+        assert!(
+            !bin_viol
+                .iter()
+                .any(|v| v.path.ends_with("behavior_domain.rs") || v.path.ends_with("gap_statistic.rs") || v.path.ends_with("diagnostics/mod.rs"))
+        );
 
         // Verify linear-time whitespace preservation and accurate line mapping across large blanked spans.
         let padded = format!("let x = 1;\n{}\nstd\n  ::  net::TcpStream\n{}", " ".repeat(64_000), " \n".repeat(4_000));

@@ -25,9 +25,9 @@ pub mod dd;
 pub mod harness;
 pub mod metrics;
 pub mod nist_strd;
-pub mod r13_datasets;
 pub mod sha256;
 pub mod wf_datasets;
+pub mod wf_extended_datasets;
 
 pub use dd::{DoubleDouble, oracle_univariate_f64};
 pub use harness::{

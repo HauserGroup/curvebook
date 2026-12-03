@@ -6,11 +6,11 @@ mod analysis_catalog;
 mod analyze_dialog;
 mod command_palette;
 mod edit_params;
+mod graph_layout_dialogs;
 mod graph_overlays;
 mod graph_type;
 mod layout_export;
 mod print_dialog;
-mod r13_dialogs;
 mod results_hooks;
 pub(crate) use results_hooks::format_compact_f64;
 mod workspace_dialogs;
@@ -39,6 +39,7 @@ pub use analyze_dialog::{
 pub use command_palette::{CommandOrigin, CommandPaletteEntry, CommandPaletteState};
 pub use edit_params::{EditAnalysisParametersState, TwoGroupSubmethodMemory};
 pub(crate) use edit_params::{clear_fit_parameter_inputs, sync_fit_parameter_inputs};
+pub use graph_layout_dialogs::{CreateGraphDialogState, EqualizeScalingDialogState, FormatEmbeddedTableDialogState, FormatImageDialogState};
 pub use graph_overlays::{
     ApplyStyleFromState, BubblePlotInspectorState, PairwiseComparisonsState, build_auto_add_brackets_intent, graph_supports_pairwise_result,
     resolve_bracket_target_graphs, resolve_compatible_pairwise_results,
@@ -46,7 +47,6 @@ pub use graph_overlays::{
 pub use graph_type::{ChangeGraphTypeState, GRAPH_TYPE_OPTIONS, GraphTypeOption, ThumbnailGlyphKind};
 pub use layout_export::{CsvExportOptionsState, CsvExportTargetKind, ExportFigureFormat, ExportFigureState, PageLayoutComposerState};
 pub use print_dialog::PrintDialogState;
-pub use r13_dialogs::{CreateGraphDialogState, EqualizeScalingDialogState, FormatEmbeddedTableDialogState, FormatImageDialogState};
 pub(crate) use results_hooks::data_column_title;
 pub use results_hooks::{
     AvailableHookOption, ChangeDataAnalyzedState, ChecklistSeverityFilter, ConstantHookPickerState, HookTargetKind, ResultSheetViewState,

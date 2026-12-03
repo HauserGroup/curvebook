@@ -6,7 +6,7 @@
 //!   frame time (`<= 16.67 ms`) and input-to-paint latency (`<= 50 ms`) benchmarks at `1280×800`
 //!   across `1.0x` and `2.0x` DPI in `--release`.
 //! - Legacy `r10_1` One-Way ANOVA human-path + CJK/IME + undo/`ops.journal` parity baseline
-//!   (never modifying or weakening `r10_core_and_spike.rs`).
+//!   (never modifying or weakening `r10_perf_suite/perf_gates.rs`).
 //! - Native `egui` `EguiHumanPathDriver` port of `r10_1` + `ui.inspect` parity + CJK/IME commit +
 //!   undo/`ops.journal` parity (activated once Wave 2 `data_grid` & `stat_anova_modal` merge).
 

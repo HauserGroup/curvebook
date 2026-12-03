@@ -6,12 +6,12 @@
 use curvebook_math::SafeClamp;
 mod apply_style;
 mod bubble_plot;
+mod canvas_modals;
 mod change_graph_type;
 mod helpers;
 mod insert_equation;
 mod page_layout;
 mod pairwise;
-mod r13_modals;
 mod selected_points;
 mod state;
 
@@ -28,12 +28,12 @@ use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 use apply_style::render_apply_style_body;
 use bubble_plot::render_bubble_plot_body;
+use canvas_modals::{render_create_graph_body, render_equalize_scaling_body, render_format_embedded_table_body, render_format_image_body};
 use change_graph_type::render_change_graph_type_body;
 use helpers::{ButtonEntry, GraphModalCtx, record_button, reset_all_graph_modal_transient_state};
 use insert_equation::render_insert_equation_body;
 use page_layout::render_page_layout_body;
 use pairwise::render_pairwise_body;
-use r13_modals::{render_create_graph_body, render_equalize_scaling_body, render_format_embedded_table_body, render_format_image_body};
 use selected_points::render_format_selected_points_body;
 
 pub(super) use helpers::{LengthSpinnerSpec, render_length_spinner_pt};

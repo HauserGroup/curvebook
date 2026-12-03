@@ -2459,7 +2459,7 @@ fn validate_title_slice(titles: &[String]) -> Result<(), TransformError> {
 }
 
 #[cfg(test)]
-mod audit_w1_convert_tests {
+mod conversion_tests {
     use curvebook_doc::{
         Cell, CellCoord, DataSheet, DocError, GroupedTable, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, LinkedDataRegion,
         MAX_SUBCOLUMNS, SequenceProgression, SheetCellRange, SubcolumnMode, TableArchetype, ThreeWayColumnGrouping, VariableRole, XColumnMode,
