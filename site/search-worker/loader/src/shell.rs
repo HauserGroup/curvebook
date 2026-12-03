@@ -7,7 +7,7 @@
 //! dropped so the results page shows exactly one search box, the one the Worker puts in `<main>`.
 
 use crate::LoaderError;
-use crate::extract::ORIGIN;
+use crate::extract::{ORIGIN, has_uri_scheme};
 use crate::html::{Kind, Tag, tokenize};
 
 pub const TITLE_SLOT: &str = "{{TITLE}}";
@@ -28,8 +28,7 @@ fn absolute(value: &str) -> Option<String> {
     if let Some(path) = v.strip_prefix('/') {
         return Some(format!("{ORIGIN}/{path}"));
     }
-    let scheme = v.split_once(':').is_some_and(|(s, _)| !s.contains('/'));
-    (!scheme).then(|| format!("{ORIGIN}/{v}"))
+    (!has_uri_scheme(v)).then(|| format!("{ORIGIN}/{v}"))
 }
 
 fn rewrite(tag: &Tag) -> Option<Tag> {
@@ -77,21 +76,30 @@ pub fn build_shell(html: &str) -> Result<String, LoaderError> {
             Kind::Start(tag) if tag.name == "meta" && tag.attr("http-equiv").is_some_and(|v| v.eq_ignore_ascii_case("content-security-policy")) => {
                 found_csp = true;
             }
-            Kind::Start(tag) if tag.name == "meta" && tag.attr("name") == Some("description") => {}
+            Kind::Start(tag) if tag.name == "meta" && tag.attr("name").is_some_and(|v| v.eq_ignore_ascii_case("description")) => {}
             Kind::Start(tag) if tag.name == "title" => {
-                found_title = true;
+                if tag.is_void() || std::mem::replace(&mut found_title, true) {
+                    return Err(contract("expected a single non-empty <title> element"));
+                }
                 out.push_str(t.source(html));
                 out.push_str(TITLE_SLOT);
                 skip = Some((tag.name.clone(), 1));
             }
             Kind::Start(tag) if tag.name == "main" => {
-                found_main = true;
+                if tag.is_void() || std::mem::replace(&mut found_main, true) {
+                    return Err(contract("expected a single non-empty <main> element"));
+                }
                 out.push_str(&rewrite(tag).map_or_else(|| t.source(html).to_owned(), |r| r.to_html()));
                 out.push_str(MAIN_SLOT);
                 skip = Some((tag.name.clone(), 1));
             }
             Kind::Start(tag) if tag.name == "form" && tag.has_class("site-search") => {
-                skip = Some((tag.name.clone(), 1));
+                if !tag.is_void() {
+                    skip = Some((tag.name.clone(), 1));
+                }
+            }
+            Kind::Start(tag) if tag.name == "form" => {
+                return Err(contract("unexpected <form> outside class=\"site-search\""));
             }
             Kind::Start(tag) => match rewrite(tag) {
                 Some(r) => out.push_str(&r.to_html()),

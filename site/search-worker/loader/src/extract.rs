@@ -23,7 +23,7 @@ pub struct Section {
     pub title: String,
     pub heading: String,
     pub body: String,
-    pub terms: String,
+    pub category: String,
     pub kind: SectionKind,
 }
 
@@ -32,6 +32,13 @@ pub struct Section {
 pub enum SectionKind {
     Page,
     Az,
+}
+
+/// True if `v` begins with an RFC 3986 URI scheme (`ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"`).
+pub(crate) fn has_uri_scheme(v: &str) -> bool {
+    let Some((scheme, _)) = v.split_once(':') else { return false };
+    let bytes = scheme.as_bytes();
+    bytes.first().is_some_and(u8::is_ascii_alphabetic) && bytes.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
 }
 
 /// The absolute URL of a staged file, e.g. `manual/latest/fitting.html`.
@@ -51,10 +58,11 @@ pub fn resolve(base_rel: &str, href: &str) -> Option<String> {
     if let Some(abs) = href.strip_prefix('/') {
         return (!abs.starts_with('/')).then(|| format!("{ORIGIN}/{abs}"));
     }
-    if href.contains(':') {
+    if has_uri_scheme(href) {
         return None;
     }
     let (path, fragment) = href.split_once('#').map_or((href, None), |(p, f)| (p, Some(f)));
+    let (path, query) = path.split_once('?').map_or((path, None), |(p, q)| (p, Some(q)));
     let mut parts: Vec<&str> = base_rel.split('/').collect();
     parts.pop();
     for seg in path.split('/') {
@@ -67,6 +75,10 @@ pub fn resolve(base_rel: &str, href: &str) -> Option<String> {
         }
     }
     let mut url = format!("{ORIGIN}/{}", parts.join("/"));
+    if let Some(q) = query {
+        url.push('?');
+        url.push_str(q);
+    }
     if let Some(f) = fragment {
         url.push('#');
         url.push_str(f);
@@ -82,24 +94,30 @@ fn contract(page: &str, detail: impl Into<String>) -> LoaderError {
     LoaderError::Contract { page: page.to_owned(), detail: detail.into() }
 }
 
-/// The token range strictly inside the first `<main>` element.
+/// The token range strictly inside the sole top-level `<main>` element.
 fn main_range(page: &str, tokens: &[Token]) -> Result<(usize, usize), LoaderError> {
     let open =
         tokens.iter().position(|t| matches!(&t.kind, Kind::Start(tag) if tag.name == "main")).ok_or_else(|| contract(page, "no <main> element"))?;
     let mut depth = 0usize;
+    let mut close = None;
     for (i, t) in tokens.iter().enumerate().skip(open + 1) {
         match &t.kind {
             Kind::Start(tag) if tag.name == "main" && !tag.is_void() => depth += 1,
             Kind::End(name) if name == "main" => {
                 if depth == 0 {
-                    return Ok((open + 1, i));
+                    close = Some(i);
+                    break;
                 }
                 depth -= 1;
             }
             _ => {}
         }
     }
-    Err(contract(page, "<main> is never closed"))
+    let close = close.ok_or_else(|| contract(page, "<main> is never closed"))?;
+    if tokens.get(close + 1..).unwrap_or(&[]).iter().any(|t| matches!(&t.kind, Kind::Start(tag) if tag.name == "main")) {
+        return Err(contract(page, "more than one <main> element"));
+    }
+    Ok((open + 1, close))
 }
 
 /// Elements whose text is navigation, decoration or hidden UI rather than content.
@@ -241,6 +259,9 @@ pub fn extract_page(rel_path: &str, html: &str) -> Result<Vec<Section>, LoaderEr
     if title.is_empty() {
         return Err(contract(rel_path, "no <h1> inside <main>"));
     }
+    if sections.is_empty() {
+        return Err(contract(rel_path, "no indexable content inside <main>"));
+    }
     for s in &mut sections {
         s.title.clone_from(&title);
     }
@@ -260,32 +281,60 @@ fn push_section(sections: &mut Vec<Section>, open: Open) {
     if body.is_empty() && open.heading.is_empty() {
         return;
     }
-    sections.push(Section { id: 0, url: open.url, title: String::new(), heading: open.heading, body, terms: String::new(), kind: SectionKind::Page });
+    sections.push(Section {
+        id: 0,
+        url: open.url,
+        title: String::new(),
+        heading: open.heading,
+        body,
+        category: String::new(),
+        kind: SectionKind::Page,
+    });
 }
 
 /// Extracts one entry per `<li><a href>term</a> <span class="badge">category</span></li>` (term in
-/// `heading`, category in `terms`) from
-/// the A–Z index page. List items without a badge (the letter jump links) are not entries.
+/// `heading`, category in `category`) from the A–Z index page. Navigation, hidden elements, and
+/// list items without a badge (such as letter jump links) are skipped.
 pub fn extract_az(rel_path: &str, html: &str) -> Result<Vec<Section>, LoaderError> {
     let tokens = tokenize(html).map_err(|e| html_error(rel_path, e))?;
     let (from, to) = main_range(rel_path, &tokens)?;
     let mut entries = Vec::new();
     let (mut href, mut term, mut badge) = (None::<String>, String::new(), String::new());
-    let (mut in_link, mut in_badge) = (false, false);
+    let (mut in_li, mut in_link, mut badge_depth) = (false, false, 0usize);
+    let mut skip: Option<(String, usize)> = None;
     for t in tokens.get(from..to).unwrap_or(&[]) {
+        if let Some((name, depth)) = skip.as_mut() {
+            match &t.kind {
+                Kind::Start(tag) if tag.name == *name && !tag.is_void() => *depth += 1,
+                Kind::End(end) if end == name => {
+                    *depth -= 1;
+                    if *depth == 0 {
+                        skip = None;
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
         match &t.kind {
+            Kind::Start(tag) if skipped(tag) => {
+                if !tag.is_void() {
+                    skip = Some((tag.name.clone(), 1));
+                }
+            }
             Kind::Start(tag) if tag.name == "li" => {
                 (href, term, badge) = (None, String::new(), String::new());
-                (in_link, in_badge) = (false, false);
+                (in_li, in_link, badge_depth) = (true, false, 0);
             }
-            Kind::Start(tag) if tag.name == "a" && href.is_none() => {
+            Kind::Start(tag) if in_li && tag.name == "a" && href.is_none() => {
                 href = tag.attr("href").map(str::to_owned);
                 in_link = true;
             }
-            Kind::Start(tag) if tag.name == "span" && tag.has_class("badge") => in_badge = true,
+            Kind::Start(tag) if in_li && tag.name == "span" && badge_depth > 0 => badge_depth += 1,
+            Kind::Start(tag) if in_li && tag.name == "span" && tag.has_class("badge") => badge_depth = 1,
             Kind::End(name) if name == "a" => in_link = false,
-            Kind::End(name) if name == "span" => in_badge = false,
-            Kind::End(name) if name == "li" => {
+            Kind::End(name) if name == "span" && badge_depth > 0 => badge_depth -= 1,
+            Kind::End(name) if name == "li" && in_li => {
                 let (term_text, badge_text) = (squash(&term), squash(&badge));
                 if let Some(url) = href.as_deref().filter(|_| !term_text.is_empty() && !badge_text.is_empty()).and_then(|h| resolve(rel_path, h)) {
                     entries.push(Section {
@@ -294,14 +343,14 @@ pub fn extract_az(rel_path: &str, html: &str) -> Result<Vec<Section>, LoaderErro
                         title: String::new(),
                         heading: term_text,
                         body: String::new(),
-                        terms: badge_text,
+                        category: badge_text,
                         kind: SectionKind::Az,
                     });
                 }
-                href = None;
+                (in_li, in_link, badge_depth, href) = (false, false, 0, None);
             }
             Kind::Text if in_link => term.push_str(&decode(t.source(html))),
-            Kind::Text if in_badge => badge.push_str(&decode(t.source(html))),
+            Kind::Text if badge_depth > 0 => badge.push_str(&decode(t.source(html))),
             _ => {}
         }
     }

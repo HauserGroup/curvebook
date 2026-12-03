@@ -22,11 +22,12 @@ const SHELL =
 
 const P = 'https://curvebook.org/manual/latest'
 const SECTIONS = [
-  { id: 0, url: `${P}/analyses.html#two-group`, title: 'Statistical analyses', heading: 'Two-group comparisons', body: "Welch's t test does not assume equal variances. Use it by default.", terms: '', kind: 'page' },
-  { id: 1, url: `${P}/analyses.html#anova`, title: 'Statistical analyses', heading: 'One-way ANOVA', body: 'Holm–Šídák and Scheffé corrections follow the ANOVA. Dunnett compares with a control.', terms: '', kind: 'page' },
-  { id: 2, url: `${P}/workflows/km.html#run`, title: 'Kaplan–Meier survival', heading: 'Run the analysis', body: 'Kaplan–Meier curves with log-rank tests and <script> in prose.', terms: '', kind: 'page' },
-  { id: 3, url: `${P}/registry/equations.html#eq-4pl`, title: '', heading: 'Four-parameter logistic <4PL>', body: '', terms: 'Fit Equation (Dose-Response)', kind: 'az' },
-  { id: 4, url: `${P}/registry/equations.html#eq-4pl`, title: '', heading: 'four_parameter_logistic', body: '', terms: 'Fit Equation (Dose-Response)', kind: 'az' }
+  { id: 0, url: `${P}/analyses.html#two-group`, title: 'Statistical analyses', heading: 'Two-group comparisons', body: "Welch's t test does not assume equal variances. Use it by default.", category: '', kind: 'page' },
+  { id: 1, url: `${P}/analyses.html#anova`, title: 'Statistical analyses', heading: 'One-way ANOVA', body: 'Holm–Šídák and Scheffé corrections follow the ANOVA. Dunnett compares with a control.', category: '', kind: 'page' },
+  { id: 2, url: `${P}/workflows/km.html#run`, title: 'Kaplan–Meier survival', heading: 'Run the analysis', body: 'Kaplan–Meier curves with log-rank tests and <script> in prose.', category: '', kind: 'page' },
+  { id: 3, url: `${P}/registry/equations.html#eq-4pl`, title: '', heading: 'Four-parameter logistic <4PL>', body: '', category: 'Fit Equation (Dose-Response)', kind: 'az' },
+  { id: 4, url: `${P}/registry/equations.html#eq-4pl`, title: '', heading: 'four_parameter_logistic', body: '', category: 'Fit Equation (Dose-Response)', kind: 'az' },
+  { id: 5, url: `${P}/analyses.html#two-group`, title: '', heading: "Welch's t test", body: '', category: 'Analysis', kind: 'az' }
 ]
 
 function makeIndex (sections = SECTIONS) {
@@ -43,11 +44,17 @@ const search = async (q) => {
   return { res, html: await res.text() }
 }
 
-test('query is trimmed, collapsed and capped', () => {
+test('query is trimmed, collapsed, control-stripped and capped by code points', () => {
   assert.equal(normaliseQuery('  kaplan \n\t meier  '), 'kaplan meier')
   assert.equal(normaliseQuery(null), '')
+  assert.equal(normaliseQuery(' '.repeat(300) + 'welch'), 'welch')
+  assert.equal(normaliseQuery('welch\x00\x07test'), 'welch test')
   assert.equal(normaliseQuery('a '.repeat(50)).split(' ').length, MAX_QUERY_TERMS)
   assert.ok(normaliseQuery('x'.repeat(1000)).length <= MAX_QUERY_CHARS)
+  // Surrogate pair at the 200-code-point boundary is never split into a lone surrogate.
+  const emoji = normaliseQuery('a'.repeat(MAX_QUERY_CHARS - 1) + '🧪tail')
+  assert.equal(Array.from(emoji).length, MAX_QUERY_CHARS)
+  assert.ok(emoji.endsWith('🧪'))
 })
 
 test('escapeHtml escapes markup and quotes', () => {
@@ -83,13 +90,13 @@ test('all words first, then any word', () => {
   assert.deepEqual([strict.allWords, strict.hits[0]?.id], [true, 0])
   const loose = runSearch(index, 'welch dunnett')
   assert.equal(loose.allWords, false)
-  assert.deepEqual(loose.hits.map((h) => h.id).sort(), [0, 1])
+  assert.deepEqual(loose.hits.map((h) => h.url).sort(), [`${P}/analyses.html#anova`, `${P}/analyses.html#two-group`])
 })
 
-test('results are unique per URL and capped per page and overall', () => {
+test('results are unique per URL, enriched with page snippets, and capped per page and overall', () => {
   const many = []
   for (let page = 0; page < 10; page++) {
-    for (let s = 0; s < 5; s++) many.push({ id: many.length, url: `${P}/p${page}.html#s${s}`, title: `Page ${page}`, heading: `Section ${s}`, body: 'common word here', terms: '', kind: 'page' })
+    for (let s = 0; s < 5; s++) many.push({ id: many.length, url: `${P}/p${page}.html#s${s}`, title: `Page ${page}`, heading: `Section ${s}`, body: 'common word here', category: '', kind: 'page' })
   }
   const { hits, total } = runSearch(makeIndex(many), 'common')
   assert.equal(hits.length, MAX_RESULTS)
@@ -99,12 +106,19 @@ test('results are unique per URL and capped per page and overall', () => {
   assert.ok([...perPage.values()].every((n) => n <= MAX_PER_PAGE))
   const az = runSearch(makeIndex(), 'logistic').hits
   assert.equal(az.length, 1, 'two A–Z names for one target collapse to one result')
+  assert.equal(az[0].category, 'Fit Equation (Dose-Response)')
+  // When an A–Z entry shares a URL with a page section, the winning hit keeps the page snippet body.
+  const welch = runSearch(makeIndex(), 'welch').hits
+  assert.equal(welch.length, 1)
+  assert.match(welch[0].body, /equal variances/)
 })
 
-test('snippets escape text and mark matched words', () => {
+test('snippets escape text, handle NFD combining marks, and mark matched words', () => {
   const snippet = makeSnippet('Use <b>Šídák</b> & friends. ' + 'filler '.repeat(80) + 'end', new Set(['sidak']))
   assert.match(snippet, /^Use &lt;b&gt;<mark>Šídák<\/mark>&lt;\/b&gt; &amp; friends\./)
   assert.ok(snippet.endsWith(' …'))
+  const nfd = makeSnippet('Use ' + 'Šídák'.normalize('NFD') + ' here.', new Set(['sidak']))
+  assert.equal(nfd, 'Use <mark>' + 'Šídák'.normalize('NFD') + '</mark> here.')
   const late = makeSnippet('lead '.repeat(100) + 'target tail', new Set(['target']))
   assert.ok(late.startsWith('… ') && late.includes('<mark>target</mark>'))
   assert.equal(makeSnippet('', new Set(['x'])), '')
@@ -119,8 +133,9 @@ test('every response carries the security headers and no cookie', async () => {
   assert.match(SECURITY_HEADERS['Content-Security-Policy'], /frame-ancestors 'none'/)
 })
 
-test('status codes: 404 for unknown paths, 405 with Allow, HEAD without a body', async () => {
+test('status codes: 404 for unknown paths, 405 with Allow, HEAD without a body, /search/ accepted', async () => {
   assert.equal((await get('/favicon.ico')).status, 404)
+  assert.equal((await get('/search/?q=welch')).status, 200)
   const post = await get('/search', { method: 'POST', body: 'q=x' })
   assert.deepEqual([post.status, post.headers.get('allow')], [405, 'GET, HEAD'])
   const head = await get('/search?q=welch', { method: 'HEAD' })
@@ -149,16 +164,19 @@ test('stored text is escaped in results', async () => {
   assert.ok(!km.includes('<script>') && km.includes('&lt;script&gt;'))
 })
 
-test('results page: one form, prefilled, inside the shell, with links out', async () => {
+test('results page: one form, prefilled, inside the shell article card, with links out', async () => {
   const { res, html } = await search('welch')
   assert.equal(res.status, 200)
   assert.equal(html.match(/<form/g).length, 1)
+  assert.ok(html.includes('<article class="overview doc-body">'))
   assert.ok(html.includes('action="/search"') && html.includes('value="welch"'))
-  assert.ok(html.includes(`<a href="${P}/analyses.html#two-group">Statistical analyses — Two-group comparisons</a>`))
+  assert.ok(html.includes(`<a href="${P}/analyses.html#two-group">`))
   assert.ok(html.includes("<mark>Welch</mark>'s") || html.includes('<mark>Welch</mark>&#39;s'))
   assert.ok(html.startsWith('<!doctype html>') && html.includes('<footer>f</footer>'))
   assert.ok(!/http-equiv="Content-Security-Policy"/i.test(html))
   assert.ok(!html.includes('{{'))
+  const azHtml = (await search('4pl')).html
+  assert.ok(azHtml.includes('<span class="badge">Fit Equation (Dose-Response)</span>'))
 })
 
 test('empty and no-result pages point to the A–Z index', async () => {

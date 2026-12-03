@@ -2,12 +2,15 @@
 // so tests run it in Node without Cloudflare. Search words are used only to build the response;
 // nothing here stores or logs them.
 
-import { SEARCH_OPTIONS, foldTerm } from './options.mjs'
+import { SEARCH_OPTIONS, WORD_RUN, foldTerm } from './options.mjs'
 
 export const MAX_QUERY_CHARS = 200
 export const MAX_QUERY_TERMS = 8
 export const MAX_RESULTS = 20
 const SNIPPET_CHARS = 220
+const MAX_SNIPPET_OVERRUN = 40
+const MAX_RAW_INPUT = 4096
+const CONTROL_CHARS = /[\u0000-\u001F\u007F]+/g
 
 const SITE = 'https://curvebook.org'
 const AZ_URL = `${SITE}/manual/latest/az-index.html`
@@ -22,14 +25,14 @@ export const SECURITY_HEADERS = Object.freeze({
   'X-Content-Type-Options': 'nosniff'
 })
 
-const ROUTES = new Set(['/', '/search', '/robots.txt'])
+const ROUTES = new Set(['/', '/search', '/search/', '/robots.txt'])
 const ALLOWED_METHODS = 'GET, HEAD'
 
 // Used only if the loader's shell module is missing or broken.
 const FALLBACK_SHELL =
   '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
   '<meta name="robots" content="noindex"><title>{{TITLE}}</title><link rel="stylesheet" href="https://curvebook.org/site.css"></head>' +
-  '<body><main id="main" tabindex="-1">{{MAIN}}</main></body></html>'
+  '<body><div class="site-shell"><main id="main" tabindex="-1">{{MAIN}}</main></div></body></html>'
 
 export function escapeHtml (value) {
   return String(value)
@@ -40,13 +43,12 @@ export function escapeHtml (value) {
     .replace(/'/g, '&#39;')
 }
 
-/** Trims, collapses whitespace, and caps the query at MAX_QUERY_CHARS and MAX_QUERY_TERMS. */
+/** Strips control characters, trims, collapses whitespace, and caps terms and Unicode code points. */
 export function normaliseQuery (raw) {
-  const words = String(raw ?? '').slice(0, MAX_QUERY_CHARS).split(/\s+/u).filter(Boolean)
-  return words.slice(0, MAX_QUERY_TERMS).join(' ')
+  const clean = String(raw ?? '').trim().slice(0, MAX_RAW_INPUT).replace(CONTROL_CHARS, ' ')
+  const words = clean.split(/\s+/u).filter(Boolean).slice(0, MAX_QUERY_TERMS)
+  return Array.from(words.join(' ')).slice(0, MAX_QUERY_CHARS).join('').trim()
 }
-
-const WORD = /[\p{L}\p{N}]+/gu
 
 /**
  * Escaped snippet of `body` around the first word that matched, with matched words in <mark>.
@@ -54,26 +56,33 @@ const WORD = /[\p{L}\p{N}]+/gu
  */
 export function makeSnippet (body, matched) {
   if (!body) return ''
-  const words = [...body.matchAll(WORD)].map((m) => ({ start: m.index, end: m.index + m[0].length, hit: matched.has(foldTerm(m[0])) }))
+  const words = [...body.matchAll(WORD_RUN)].map((m) => ({
+    start: m.index,
+    end: m.index + m[0].length,
+    hit: matched.has(foldTerm(m[0]))
+  }))
   const first = words.find((w) => w.hit)
   let start = 0
   if (first && first.start > SNIPPET_CHARS / 3) {
-    const want = first.start - Math.floor(SNIPPET_CHARS / 3)
-    const boundary = words.find((w) => w.start >= want)
-    start = boundary ? boundary.start : first.start
+    const ideal = Math.min(first.start - Math.floor(SNIPPET_CHARS / 3), Math.max(0, body.length - SNIPPET_CHARS))
+    const boundary = words.find((w) => w.start >= ideal)
+    start = boundary ? Math.min(boundary.start, first.start) : first.start
   }
   let end = Math.min(body.length, start + SNIPPET_CHARS)
   if (end < body.length) {
     const cut = words.find((w) => w.end >= end)
-    end = cut ? cut.end : end
+    if (cut) end = Math.min(cut.end, start + SNIPPET_CHARS + MAX_SNIPPET_OVERRUN, body.length)
   }
   let html = start > 0 ? '… ' : ''
   let at = start
   for (const w of words) {
     if (w.end <= start || w.start >= end) continue
     if (!w.hit) continue
-    html += escapeHtml(body.slice(at, w.start)) + '<mark>' + escapeHtml(body.slice(w.start, w.end)) + '</mark>'
-    at = w.end
+    const ws = Math.max(w.start, at)
+    const we = Math.min(w.end, end)
+    if (we <= ws) continue
+    html += escapeHtml(body.slice(at, ws)) + '<mark>' + escapeHtml(body.slice(ws, we)) + '</mark>'
+    at = we
   }
   html += escapeHtml(body.slice(at, end))
   if (end < body.length) html += ' …'
@@ -82,14 +91,14 @@ export function makeSnippet (body, matched) {
 
 function fill (shell, title, main) {
   // Function replacers, so `$` sequences in the inserted text are never interpreted.
-  return shell.replace('{{TITLE}}', () => escapeHtml(title)).replace('{{MAIN}}', () => main)
+  return shell.replace('{{TITLE}}', () => escapeHtml(title)).replace('{{MAIN}}', () => `<article class="overview doc-body">${main}</article>`)
 }
 
 function searchForm (query) {
   return (
     '<form class="search-page-form" role="search" action="/search" method="get">' +
-    '<label for="search-q">Search the CurveBook website and manual</label> ' +
-    `<input type="search" id="search-q" name="q" maxlength="${MAX_QUERY_CHARS}" value="${escapeHtml(query)}"> ` +
+    '<label class="visually-hidden" for="search-q">Search the CurveBook website and manual</label>' +
+    `<input type="search" id="search-q" name="q" maxlength="${MAX_QUERY_CHARS}" value="${escapeHtml(query)}">` +
     '<button type="submit">Search</button>' +
     '</form>' +
     '<p class="search-note">Search runs on Cloudflare. Your search words are used only to build this page and are not stored.</p>'
@@ -105,8 +114,9 @@ function resultItem (hit) {
   const heading = hit.heading ?? ''
   const label = title && heading ? `${title} — ${heading}` : title || heading
   const path = hit.url.replace(/^https:\/\/curvebook\.org/, '') || '/'
-  const kind = hit.kind === 'az' ? ' <span class="badge">A–Z</span>' : ''
-  const snippet = makeSnippet(hit.body ?? '', new Set(hit.terms))
+  const badgeText = hit.kind === 'az' ? (hit.category || 'A–Z') : ''
+  const kind = badgeText ? ` <span class="badge">${escapeHtml(badgeText)}</span>` : ''
+  const snippet = makeSnippet(hit.body ?? '', new Set(hit.terms ?? []))
   return (
     `<li><a href="${escapeHtml(hit.url)}">${escapeHtml(label)}</a>${kind}` +
     `<br><small>${escapeHtml(path)}</small>` +
@@ -118,15 +128,26 @@ function resultItem (hit) {
 export const MAX_PER_PAGE = 3
 
 /**
- * Keeps the best-scoring hit per URL (the A–Z index lists some targets under two names) and at
- * most MAX_PER_PAGE sections of any one page, so one long page cannot fill the results.
+ * Keeps the best-scoring hit per URL (enriching snippetless A–Z hits with the matching page
+ * section's body and title when both match) and caps results at MAX_PER_PAGE sections per page.
  */
 function diversify (hits) {
-  const seen = new Set()
+  const byUrl = new Map()
+  const unique = []
+  for (const h of hits) {
+    const existing = byUrl.get(h.url)
+    if (!existing) {
+      const copy = { ...h, terms: [...(h.terms ?? [])] }
+      byUrl.set(h.url, copy)
+      unique.push(copy)
+    } else if (!existing.body && h.body) {
+      existing.body = h.body
+      if (!existing.title && h.title) existing.title = h.title
+      existing.terms = [...new Set([...existing.terms, ...(h.terms ?? [])])]
+    }
+  }
   const perPage = new Map()
-  return hits.filter((h) => {
-    if (seen.has(h.url)) return false
-    seen.add(h.url)
+  return unique.filter((h) => {
     const page = h.url.split('#')[0]
     const n = perPage.get(page) ?? 0
     perPage.set(page, n + 1)
@@ -146,19 +167,33 @@ function renderSearch (index, shell, rawQuery) {
   if (!query) {
     return {
       status: 200,
-      html: fill(shell, 'Search — CurveBook', searchForm('') + '<h1 id="page-title">Search the documentation</h1><p>Type a word or phrase, such as <em>Welch</em>, <em>EC50</em> or <em>Kaplan–Meier</em>.</p>' + fallbackLinks())
+      html: fill(
+        shell,
+        'Search — CurveBook',
+        '<h1 id="page-title" tabindex="-1">Search the documentation</h1>' +
+          searchForm('') +
+          '<p>Type a word or phrase, such as <em>Welch</em>, <em>EC50</em> or <em>Kaplan–Meier</em>.</p>' +
+          fallbackLinks()
+      )
     }
   }
   const { hits, total, allWords } = runSearch(index, query)
-  const heading = `<h1 id="page-title">Results for “${escapeHtml(query)}”</h1>`
+  const heading = `<h1 id="page-title" tabindex="-1">Results for “${escapeHtml(query)}”</h1>`
   if (hits.length === 0) {
-    return { status: 200, html: fill(shell, `No results for ${query} — CurveBook search`, searchForm(query) + heading + '<p>No pages matched.</p>' + fallbackLinks()) }
+    return {
+      status: 200,
+      html: fill(shell, `No results for ${query} — CurveBook search`, heading + searchForm(query) + '<p>No pages matched.</p>' + fallbackLinks())
+    }
   }
   const shown = total > hits.length ? `Showing the best ${hits.length} of ${total} matches` : `${total} ${total === 1 ? 'match' : 'matches'}`
   const note = allWords ? '' : ' No section has every word, so these match some of them.'
   return {
     status: 200,
-    html: fill(shell, `${query} — CurveBook search`, searchForm(query) + heading + `<p>${shown}.${note}</p><ol class="search-results">${hits.map(resultItem).join('')}</ol>` + fallbackLinks())
+    html: fill(
+      shell,
+      `${query} — CurveBook search`,
+      heading + searchForm(query) + `<p>${shown}.${note}</p><ol class="search-results">${hits.map(resultItem).join('')}</ol>` + fallbackLinks()
+    )
   }
 }
 
@@ -179,7 +214,12 @@ export function createHandler ({ index, shellHtml }) {
       const url = new URL(request.url)
       const method = request.method
       if (!ROUTES.has(url.pathname)) {
-        return respond(method, 404, fill(shell, 'Not found — CurveBook search', '<h1 id="page-title">Not found</h1>' + searchForm('') + fallbackLinks()), html)
+        return respond(
+          method,
+          404,
+          fill(shell, 'Not found — CurveBook search', '<h1 id="page-title" tabindex="-1">Not found</h1>' + searchForm('') + fallbackLinks()),
+          html
+        )
       }
       if (method !== 'GET' && method !== 'HEAD') {
         return respond(method, 405, 'Method not allowed\n', 'text/plain; charset=utf-8', { Allow: ALLOWED_METHODS })
@@ -188,13 +228,23 @@ export function createHandler ({ index, shellHtml }) {
         return respond(method, 200, 'User-agent: *\nDisallow: /\n', 'text/plain; charset=utf-8')
       }
       if (!index) {
-        return respond(method, 503, fill(shell, 'Search unavailable — CurveBook', '<h1 id="page-title">Search is unavailable</h1><p>Search is not working right now.</p>' + fallbackLinks()), html)
+        return respond(
+          method,
+          503,
+          fill(shell, 'Search unavailable — CurveBook', '<h1 id="page-title" tabindex="-1">Search is unavailable</h1><p>Search is not working right now.</p>' + fallbackLinks()),
+          html
+        )
       }
       try {
         const page = renderSearch(index, shell, url.searchParams.get('q'))
         return respond(method, page.status, page.html, html)
       } catch {
-        return respond(method, 503, fill(shell, 'Search unavailable — CurveBook', '<h1 id="page-title">Search is unavailable</h1><p>Something went wrong with this search.</p>' + fallbackLinks()), html)
+        return respond(
+          method,
+          503,
+          fill(shell, 'Search unavailable — CurveBook', '<h1 id="page-title" tabindex="-1">Search is unavailable</h1><p>Something went wrong with this search.</p>' + fallbackLinks()),
+          html
+        )
       }
     }
   }

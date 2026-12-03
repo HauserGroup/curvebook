@@ -25,11 +25,90 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  test:
+  plan:
+    name: Resolve deploy commit
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_deploy: ${{ steps.resolve.outputs.should_deploy }}
+      ref: ${{ steps.resolve.outputs.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Choose safe commit to test and deploy
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          WR_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import os
+          import subprocess
+
+          PAGES_PREFIXES = ("docs/", "xtask/", "crates/", ".github/actions/ci-setup/")
+          PAGES_EXACT = {"apps/curvebook-cli/src/cli_catalog.rs", "Cargo.toml", ".github/workflows/pages.yml"}
+
+          def touches_pages(base_ref: str, head_ref: str) -> bool:
+              if not base_ref or set(base_ref) == {"0"}:
+                  return False
+              out = subprocess.check_output(
+                  ["git", "-c", "core.quotepath=false", "diff", "--name-only", base_ref, head_ref],
+                  text=True,
+              )
+              for p in (line.strip() for line in out.splitlines() if line.strip()):
+                  if p.startswith(PAGES_PREFIXES) or p in PAGES_EXACT:
+                      return True
+              return False
+
+          event = os.environ["EVENT_NAME"]
+          main_head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+
+          if event == "workflow_dispatch":
+              if os.environ["GITHUB_REF"] != "refs/heads/main":
+                  print("should_deploy=false")
+                  print("ref=")
+              else:
+                  print("should_deploy=true")
+                  print(f"ref={os.environ['GITHUB_SHA']}")
+          elif event == "push":
+              # If this push also triggers Pages, wait for the workflow_run after Pages succeeds so
+              # the search index never runs ahead of the published site.
+              if touches_pages(os.environ.get("PUSH_BEFORE", ""), os.environ["GITHUB_SHA"]):
+                  print("should_deploy=false")
+                  print("ref=")
+              else:
+                  print("should_deploy=true")
+                  print(f"ref={os.environ['GITHUB_SHA']}")
+          elif event == "workflow_run":
+              wr_sha = os.environ["WR_HEAD_SHA"]
+              # If main moved ahead only via search-only commits (no Pages changes), deploy main so
+              # an older Pages completion never reverts a newer Worker fix.
+              is_ancestor = subprocess.run(
+                  ["git", "merge-base", "--is-ancestor", wr_sha, main_head],
+                  check=False,
+              ).returncode == 0
+              target = main_head if (is_ancestor and not touches_pages(wr_sha, main_head)) else wr_sha
+              print("should_deploy=true")
+              print(f"ref={target}")
+          else:
+              print("should_deploy=false")
+              print("ref=")
+          PY
+
+  test:
+    needs: plan
+    if: needs.plan.outputs.should_deploy == 'true'
     uses: ./.github/workflows/search.yml
     with:
-      ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      ref: ${{ needs.plan.outputs.ref }}
       upload-bundle: true
 
   deploy:
@@ -50,19 +129,46 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$CLOUDFLARE_API_TOKEN" && test -n "$CLOUDFLARE_ACCOUNT_ID"
+          if ! [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[0-9a-fA-F]{32}$ ]]; then
+            echo "error: CLOUDFLARE_ACCOUNT_ID must be a 32-character hex ID" >&2
+            exit 1
+          fi
+          case "$CLOUDFLARE_API_TOKEN" in
+            *$'\n'*|*$'\r'*|*'"'*|*'\\'*)
+              echo "error: CLOUDFLARE_API_TOKEN contains invalid characters" >&2
+              exit 1
+              ;;
+          esac
           cd bundle
           umask 077
           # The token goes into a private curl config file, never onto the command line.
           cfg="$RUNNER_TEMP/cloudflare.curl"
+          meta="$RUNNER_TEMP/metadata.json"
+          resp="$RUNNER_TEMP/response.json"
+          trap 'rm -f "$cfg" "$meta" "$resp"' EXIT
           printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN" > "$cfg"
-          trap 'rm -f "$cfg"' EXIT
-          printf '%s' '{"main_module":"index.mjs","compatibility_date":"2026-12-01","observability":{"enabled":false},"logpush":false}' > "$RUNNER_TEMP/metadata.json"
-          parts=(-F "metadata=@$RUNNER_TEMP/metadata.json;type=application/json")
+          printf '%s' '{"main_module":"index.mjs","compatibility_date":"2026-12-01","observability":{"enabled":false},"logpush":false}' > "$meta"
+          parts=(-F "metadata=@$meta;type=application/json")
           for m in index.mjs search.mjs options.mjs vendor/minisearch.mjs index-data.mjs shell.mjs; do
             test -f "$m"
             parts+=(-F "$m=@$m;filename=$m;type=application/javascript+module")
           done
-          curl -sS --fail-with-body -K "$cfg" -X PUT \
+          http_code="$(curl -sS -K "$cfg" -X PUT \
             "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/curvebook-search" \
-            "${parts[@]}" -o "$RUNNER_TEMP/response.json"
-          python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print("success:", r.get("success")); sys.exit(0 if r.get("success") else 1)' "$RUNNER_TEMP/response.json"
+            "${parts[@]}" -o "$resp" -w '%{http_code}')"
+          python3 - "$http_code" "$resp" <<'PY'
+          import json
+          import sys
+
+          code = int(sys.argv[1])
+          try:
+              data = json.load(open(sys.argv[2], encoding="utf-8"))
+          except Exception as exc:
+              print(f"Cloudflare API HTTP {code}: non-JSON response ({exc})", file=sys.stderr)
+              sys.exit(1)
+          ok = 200 <= code < 300 and bool(data.get("success"))
+          print(f"Cloudflare API HTTP {code}, success: {data.get('success')}")
+          if not ok:
+              print("errors:", json.dumps(data.get("errors", [])), file=sys.stderr)
+              sys.exit(1)
+          PY

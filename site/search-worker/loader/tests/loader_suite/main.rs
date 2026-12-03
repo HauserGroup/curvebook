@@ -88,27 +88,43 @@ fn switching_section_is_excluded_and_its_marker_is_required() {
 fn page_contract_errors() {
     let no_main = "<html><body><h1>x</h1></body></html>";
     assert!(matches!(extract_page("a.html", no_main), Err(LoaderError::Contract { detail, .. }) if detail.contains("<main>")));
+    let two_mains = "<html><main><h1>x</h1><p>a</p></main><main><p>b</p></main></html>";
+    assert!(matches!(extract_page("a.html", two_mains), Err(LoaderError::Contract { detail, .. }) if detail.contains("more than one")));
     let unclosed = "<html><main><h1>x</h1>";
     assert!(matches!(extract_page("a.html", unclosed), Err(LoaderError::Contract { .. })));
     let no_h1 = page("<p>body only</p>");
     assert!(matches!(extract_page("a.html", &no_h1), Err(LoaderError::Contract { detail, .. }) if detail.contains("h1")));
+    let no_body = page("<h1>Heading only</h1>");
+    assert!(matches!(extract_page("a.html", &no_body), Err(LoaderError::Contract { detail, .. }) if detail.contains("content")));
     assert!(matches!(extract_page("a.html", "<main><!-- open"), Err(LoaderError::Html { .. })));
     assert!(matches!(extract_page("a.html", "<main><a href=\"x>"), Err(LoaderError::Html { .. })));
 }
 
 #[test]
+fn html_raw_text_and_abrupt_comments_follow_html5() {
+    // `</titlebar>` inside `<title>` must not prematurely terminate `<title>`.
+    let html = "<!doctype html><html><head><title>A </titlebar> B</title></head><body><!--><main><h1>Ok</h1><p>Body.</p></main></body></html>";
+    let s = extract_page("manual/latest/raw.html", html).unwrap();
+    assert_eq!(s.len(), 1);
+    assert_eq!((s[0].title.as_str(), s[0].body.as_str()), ("Ok", "Body."));
+    let tokens = tokenize(html).unwrap();
+    assert!(tokens.iter().any(|t| matches!(t.kind, curvebook_search_loader::html::Kind::Text) && t.source(html) == "A </titlebar> B"));
+}
+
+#[test]
 fn az_entries_need_a_badge_and_resolve_relative_links() {
     let html = page(
-        "<h1>A–Z</h1><ul class=\"az-letters\"><li><a href=\"#letter-A\">A</a></li><li><span>Y</span></li></ul>\
+        "<nav class=\"breadcrumbs\"><ol><li><a href=\"index.html\">Manual</a> <span class=\"badge\">Noise</span></li></ol></nav>\
+         <h1>A–Z</h1><a href=\"stray.html\">Stray</a><ul class=\"az-letters\"><li><a href=\"#letter-A\">A</a></li><li><span>Y</span></li></ul>\
          <h2 id=\"letter-A\">A</h2><ul>\
-         <li><a href=\"registry/equations.html#eq-agonist\">[Agonist] vs. response</a> <span class=\"badge\">Fit Equation (Dose-Response — Stimulation)</span></li>\
+         <li><a href=\"registry/equations.html#eq-agonist\">[Agonist] vs. response<span aria-hidden=\"true\">→</span></a> <span class=\"badge\">Fit <span>Equation</span> (Dose-Response — Stimulation)</span></li>\
          <li><a href=\"analyses.html#welch\">Welch&#39;s t test</a> <span class=\"badge\">Analysis</span></li>\
          <li><a href=\"../../faq.html\">FAQ</a> <span class=\"badge\">Page</span></li></ul>",
     );
     let e = extract_az("manual/latest/az-index.html", &html).unwrap();
     assert_eq!(e.len(), 3);
     assert_eq!(e[0].url, "https://curvebook.org/manual/latest/registry/equations.html#eq-agonist");
-    assert_eq!((e[0].heading.as_str(), e[0].terms.as_str()), ("[Agonist] vs. response", "Fit Equation (Dose-Response — Stimulation)"));
+    assert_eq!((e[0].heading.as_str(), e[0].category.as_str()), ("[Agonist] vs. response", "Fit Equation (Dose-Response — Stimulation)"));
     assert!(e.iter().all(|x| x.title.is_empty() && x.body.is_empty()));
     assert_eq!((e[1].heading.as_str(), e[1].kind), ("Welch's t test", SectionKind::Az));
     assert_eq!(e[2].url, "https://curvebook.org/faq.html");
@@ -125,8 +141,13 @@ fn urls_resolve_against_the_staged_path() {
     assert_eq!(resolve("manual/latest/a.html", "./b.html").as_deref(), Some("https://curvebook.org/manual/latest/b.html"));
     assert_eq!(resolve("manual/latest/a.html", "#top").as_deref(), Some("https://curvebook.org/manual/latest/a.html#top"));
     assert_eq!(resolve("manual/latest/a.html", "/faq.html").as_deref(), Some("https://curvebook.org/faq.html"));
+    assert_eq!(
+        resolve("manual/latest/az-index.html", "registry/commands.html#cmd:create").as_deref(),
+        Some("https://curvebook.org/manual/latest/registry/commands.html#cmd:create")
+    );
     assert_eq!(resolve("a.html", "../../escape.html"), None);
     assert_eq!(resolve("a.html", "mailto:x@example.org"), None);
+    assert_eq!(resolve("a.html", "javascript:alert(1)"), None);
     assert_eq!(resolve("a.html", "//evil.example/x"), None);
 }
 
@@ -181,7 +202,10 @@ fn shell_missing_markers_are_errors() {
     for (marker, broken) in [
         ("csp", NOT_FOUND.replace("http-equiv=\"Content-Security-Policy\"", "name=\"x\"")),
         ("title", NOT_FOUND.replace("<title>Page not found (404) — CurveBook</title>", "")),
+        ("dup-title", NOT_FOUND.replace("</head>", "<title>Two</title></head>")),
         ("main", NOT_FOUND.replace("<main id=\"main\" tabindex=\"-1\">", "<div>").replace("<main>odd nesting</main>", "")),
+        ("dup-main", NOT_FOUND.replace("<footer>", "<main>Two</main><footer>")),
+        ("unexpected-form", NOT_FOUND.replace("class=\"site-search\"", "class=\"other\"")),
         ("slot", NOT_FOUND.replace("gone", "{{gone}}")),
         ("unclosed", NOT_FOUND.replace("</main>\n<footer>", "").replace("</main><footer>", "<footer>").replace("<main>odd nesting</main>", "")),
     ] {

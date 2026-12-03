@@ -75,11 +75,21 @@ fn read(path: &Path) -> Result<String, LoaderError> {
     fs::read_to_string(path).map_err(|e| io_error(path, &e))
 }
 
-fn collect_html(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), LoaderError> {
-    let mut entries: Vec<PathBuf> = fs::read_dir(dir).map_err(|e| io_error(dir, &e))?.filter_map(|e| e.ok().map(|e| e.path())).collect();
+fn read_dir_sorted(dir: &Path) -> Result<Vec<PathBuf>, LoaderError> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|e| io_error(dir, &e))? {
+        entries.push(entry.map_err(|e| io_error(dir, &e))?.path());
+    }
     entries.sort();
-    for path in entries {
+    Ok(entries)
+}
+
+fn collect_html(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), LoaderError> {
+    for path in read_dir_sorted(dir)? {
         let meta = fs::symlink_metadata(&path).map_err(|e| io_error(&path, &e))?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         if meta.is_dir() {
             collect_html(root, &path, out)?;
         } else if meta.is_file()
@@ -97,10 +107,9 @@ fn collect_html(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), Lo
 /// The staged pages that are indexed, sorted: root landing pages, then the manual.
 pub fn indexed_pages(site: &Path) -> Result<Vec<String>, LoaderError> {
     let mut pages = Vec::new();
-    let mut root: Vec<PathBuf> = fs::read_dir(site).map_err(|e| io_error(site, &e))?.filter_map(|e| e.ok().map(|e| e.path())).collect();
-    root.sort();
-    for path in root {
-        if path.is_file()
+    for path in read_dir_sorted(site)? {
+        let meta = fs::symlink_metadata(&path).map_err(|e| io_error(&path, &e))?;
+        if meta.file_type().is_file()
             && let Some(name) = path.file_name().and_then(|n| n.to_str())
             && is_indexed_page(name)
         {
@@ -108,7 +117,8 @@ pub fn indexed_pages(site: &Path) -> Result<Vec<String>, LoaderError> {
         }
     }
     let manual = site.join(MANUAL_DIR);
-    if !manual.is_dir() {
+    let manual_ok = fs::symlink_metadata(&manual).is_ok_and(|m| m.file_type().is_dir());
+    if !manual_ok {
         return Err(LoaderError::Contract { page: MANUAL_DIR.to_owned(), detail: String::from("manual directory is missing") });
     }
     collect_html(site, &manual, &mut pages)?;
@@ -144,11 +154,19 @@ pub fn build(site: &Path) -> Result<Output, LoaderError> {
 /// Writes `bytes` to `path` through a synced sibling temp file and a rename.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), LoaderError> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("out");
-    let tmp = path.with_file_name(format!(".{name}.tmp"));
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
     let mut file = fs::File::create(&tmp).map_err(|e| io_error(&tmp, &e))?;
-    file.write_all(bytes).and_then(|()| file.sync_all()).map_err(|e| io_error(&tmp, &e))?;
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(io_error(&tmp, &e));
+    }
     drop(file);
-    fs::rename(&tmp, path).map_err(|e| io_error(path, &e))
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(io_error(path, &e));
+    }
+    Ok(())
 }
 
 /// Builds from `site` and writes `sections.json` and `shell.html` into `out`.

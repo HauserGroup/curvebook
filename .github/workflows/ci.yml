@@ -84,10 +84,11 @@ jobs:
           docs_only = bool(files) and all(is_docs_only_path(p) for p in files)
           needs_freebsd = any(p in FREEBSD_EXACT or p.startswith("packaging/freebsd/") for p in files)
           needs_win_arm64 = any(p in WIN_ARM64_EXACT or p.startswith("packaging/windows/") for p in files)
-          # Search tests (search.yml): its own code, the site templates, and the landing pages it reads.
-          SEARCH_PREFIXES = ("site/search-worker/", "xtask/src/docs_site/", ".github/workflows/search")
+          # Search tests (search.yml): search code, site templates/publishing, brand list, landing pages, and manual guides.
+          SEARCH_PREFIXES = ("site/search-worker/", "xtask/src/docs_site/", ".github/workflows/search", "docs/reference/")
+          SEARCH_EXACT = {"xtask/src/pages_site.rs", "xtask/src/brands.rs", "docs/mcp-for-beginners.md"}
           needs_search = any(
-              p.startswith(SEARCH_PREFIXES) or p == "xtask/src/pages_site.rs" or (p.startswith("docs/") and p.endswith(".html") and p.count("/") == 1)
+              p.startswith(SEARCH_PREFIXES) or p in SEARCH_EXACT or (p.startswith("docs/") and p.endswith(".html") and p.count("/") == 1)
               for p in files
           )
           print(f"docs_only={'true' if docs_only else 'false'}")

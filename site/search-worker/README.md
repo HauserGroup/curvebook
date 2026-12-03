@@ -41,18 +41,18 @@ The loader relies on the markup below. If any of it is missing, the loader stops
 
 | Contract | Used for |
 |---|---|
-| Every indexed page has exactly one `<main>` with an `<h1>` inside it. | The page title |
+| Every indexed page has exactly one `<main>` with an `<h1>` and indexable content inside it. | The page title and sections |
 | `<h2 id>` and `<h3 id>` start sections; text before the first one is the page intro. | One result per section, linked to `page.html#id` |
 | `<nav>`, `<details class="toc">`, `<script>`, `<style>`, `<button>`, `<form>`, `<svg>`, and elements with `popover`, `hidden` or `aria-hidden="true"` are skipped. | Keeps navigation, the citation dialog and decoration out of results |
 | The homepage section that names competitors is `<section aria-labelledby="switching-title">`. If `switching-title` appears anywhere without that marker, the loader refuses. | Competitor names are allowed only on the homepage itself (`docs/clean-room.md`) |
 | `manual/latest/az-index.html` lists entries as `<li><a href>term</a> <span class="badge">category</span></li>`. | One result per A–Z entry |
-| `404.html` has a CSP `<meta http-equiv>`, a `<title>` and a `<main>`, and contains no `{{`. | The results-page shell |
+| `404.html` has a CSP `<meta http-equiv>`, a single `<title>`, a single `<main>`, no unexpected `<form>`, and contains no `{{`. | The results-page shell |
 
 **How the shell is built from `404.html`:**
 - root-absolute and relative links become `https://curvebook.org/…`;
 - the CSP meta and the description meta are removed, because the Worker sends its own CSP header;
-- the header search form (`form.site-search`) is removed;
-- `<title>` and `<main>` become the `{{TITLE}}` and `{{MAIN}}` slots.
+- the header search form (`form.site-search`) is removed (any other `<form>` is a hard error);
+- `<title>` and `<main>` become the `{{TITLE}}` and `{{MAIN}}` slots, and the Worker wraps `<main>` content in `<article class="overview doc-body">`.
 
 The results page therefore always has exactly one search box: the one the Worker puts in `<main>`.
 
@@ -91,7 +91,7 @@ node site/search-worker/worker/build-index.mjs site/search-worker/out
 ```
 
 ```bash
-node --test site/search-worker/worker/test/
+node --test site/search-worker/worker/test/*.test.mjs
 ```
 
 The golden test (`worker/test/golden.test.mjs`) runs real queries against `out/bundle/index.mjs`, and checks the output for competitor names using the list in `xtask/src/brands.rs`. Locally it is skipped until the bundle exists. In CI a missing bundle fails it.
@@ -104,11 +104,11 @@ cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo
 
 ## CI and deployment
 
-- **`.github/workflows/search.yml`** is reusable and holds all the tests. When a change touches `site/search-worker/`, `xtask/src/docs_site/`, `xtask/src/pages_site.rs` or a landing page, `ci.yml` calls it, and the required "Workspace CI gate" waits for it.
-- **`.github/workflows/search-deploy.yml`** first runs the tests on the exact commit. Then a job in the `search-worker` environment uploads the bundle with `curl` to the Workers script-upload API, as the Worker `curvebook-search`. It runs:
-  - after the Pages workflow succeeds on `main`;
-  - on pushes to `main` that touch this directory;
-  - by hand.
+- **`.github/workflows/search.yml`** is reusable and holds all the tests. When a change touches `site/search-worker/`, `xtask/src/docs_site/`, `xtask/src/pages_site.rs`, `xtask/src/brands.rs`, a landing page, or a published manual Markdown guide, `ci.yml` calls it, and the required "Workspace CI gate" waits for it.
+- **`.github/workflows/search-deploy.yml`** resolves a safe commit first, runs the tests on it, and then uploads the bundle with `curl` from the `search-worker` environment to the Workers script-upload API as the Worker `curvebook-search`. It runs:
+  - after the Pages workflow succeeds on `main` (and includes newer search-only commits on `main` without running ahead of a newer Pages change);
+  - on pushes to `main` that touch only search code or workflows without triggering Pages;
+  - by hand on `main`.
 - **The token** is written to a private `curl` config file and never placed on the command line.
 
 **Setup:**

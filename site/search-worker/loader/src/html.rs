@@ -114,9 +114,9 @@ pub fn tokenize(html: &str) -> Result<Vec<Token>, HtmlError> {
         }
         push_text(&mut tokens, text_start, lt);
         let end = if html.get(lt..).is_some_and(|s| s.starts_with("<!--")) {
-            let close = find_from(html, lt + 4, "-->").ok_or(HtmlError { offset: lt, detail: "unclosed comment" })?;
-            tokens.push(Token { kind: Kind::Markup, start: lt, end: close + 3 });
-            close + 3
+            let close_end = find_comment_end(html, lt + 4).ok_or(HtmlError { offset: lt, detail: "unclosed comment" })?;
+            tokens.push(Token { kind: Kind::Markup, start: lt, end: close_end });
+            close_end
         } else if matches!(next, Some(b'!' | b'?')) {
             let close = find_from(html, lt, ">").ok_or(HtmlError { offset: lt, detail: "unclosed markup declaration" })?;
             tokens.push(Token { kind: Kind::Markup, start: lt, end: close + 1 });
@@ -129,10 +129,10 @@ pub fn tokenize(html: &str) -> Result<Vec<Token>, HtmlError> {
         } else {
             let (tag, tag_end) = parse_start_tag(html, lt)?;
             let raw = !tag.self_closing && RAW_TEXT.contains(&tag.name.as_str());
-            let close_needle = format!("</{}", tag.name);
+            let raw_name = tag.name.clone();
             tokens.push(Token { kind: Kind::Start(tag), start: lt, end: tag_end });
             if raw {
-                let close = find_ci_from(html, tag_end, &close_needle).ok_or(HtmlError { offset: lt, detail: "unclosed raw-text element" })?;
+                let close = find_raw_close_tag(html, tag_end, &raw_name).ok_or(HtmlError { offset: lt, detail: "unclosed raw-text element" })?;
                 push_text(&mut tokens, tag_end, close);
                 close
             } else {
@@ -156,9 +156,33 @@ fn find_from(html: &str, from: usize, needle: &str) -> Option<usize> {
     html.get(from..).and_then(|s| s.find(needle)).map(|i| i + from)
 }
 
-fn find_ci_from(html: &str, from: usize, needle: &str) -> Option<usize> {
-    let hay = html.get(from..)?.to_ascii_lowercase();
-    hay.find(needle).map(|i| i + from)
+/// HTML5 comment-end scanner (handles abruptly-closed `<!-->` and `<!--->` as well as `-->` and `--!>`).
+fn find_comment_end(html: &str, after_open: usize) -> Option<usize> {
+    let mut state = 0u8;
+    for (rel, &b) in html.as_bytes().get(after_open..)?.iter().enumerate() {
+        state = match (state, b) {
+            (0 | 1 | 4 | 5, b'>') => return Some(after_open + rel + 1),
+            (0, b'-') => 1,
+            (1 | 3 | 4, b'-') => 4,
+            (2 | 5, b'-') => 3,
+            (4, b'!') => 5,
+            _ => 2,
+        };
+    }
+    None
+}
+
+/// Finds `</tag_lower` followed by `>`, `/`, or ASCII whitespace (so `</titlebar>` cannot close `<title>`).
+fn find_raw_close_tag(html: &str, from: usize, tag_lower: &str) -> Option<usize> {
+    let b = html.as_bytes();
+    let t = tag_lower.as_bytes();
+    let end = b.len().checked_sub(2 + t.len())?;
+    (from..=end).find(|&i| {
+        b.get(i) == Some(&b'<')
+            && b.get(i + 1) == Some(&b'/')
+            && b.get(i + 2..i + 2 + t.len()).is_some_and(|s| s.eq_ignore_ascii_case(t))
+            && matches!(b.get(i + 2 + t.len()), Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n' | b'\x0c'))
+    })
 }
 
 /// Reads a tag or attribute name starting at `at`; returns it lower-cased and the end offset.

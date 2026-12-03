@@ -6,6 +6,8 @@ const DIACRITICS = /\p{Diacritic}/gu
 // MiniSearch's default splits on spaces and punctuation only; also split on symbols (`<`, `>`,
 // `+`, `=`, `±`, `≥`), so "<4PL>" or "a+b" index as words.
 const SEPARATORS = /[\n\r\p{Z}\p{P}\p{S}]+/u
+/** Matches the exact non-separator token runs produced by `INDEX_OPTIONS.tokenize` (including combining marks). */
+export const WORD_RUN = /[^\n\r\p{Z}\p{P}\p{S}]+/gu
 
 /** Lower-cases and folds accents, so "sidak" matches "Šídák" and "scheffe" matches "Scheffé". */
 export function foldTerm (term) {
@@ -14,8 +16,9 @@ export function foldTerm (term) {
 
 export const INDEX_OPTIONS = {
   idField: 'id',
-  fields: ['title', 'heading', 'body', 'terms'],
-  storeFields: ['url', 'title', 'heading', 'body', 'kind'],
+  // Named `category` (never `terms`) so stored fields never collide with MiniSearch's built-in `result.terms`.
+  fields: ['title', 'heading', 'body', 'category'],
+  storeFields: ['url', 'title', 'heading', 'body', 'category', 'kind'],
   // Empty fields are left out of both the index and the stored fields, so A–Z entries (no title,
   // no body) do not drag down the average field lengths that BM25 normalises against.
   extractField: (doc, field) => (doc[field] === '' ? undefined : doc[field]),
@@ -28,7 +31,7 @@ export const INDEX_OPTIONS = {
 
 /** Search options for the strict pass; `combineWith` is switched to 'OR' when it finds nothing. */
 export const SEARCH_OPTIONS = {
-  boost: { title: 4, heading: 3, terms: 1, body: 1 },
+  boost: { title: 4, heading: 3, category: 1, body: 1 },
   // Prefix matching only for the word still being typed, and never for one-letter words.
   prefix: (term, i, terms) => i === terms.length - 1 && term.length >= 2,
   // Typo tolerance only where a typo leaves enough letters to mean something.

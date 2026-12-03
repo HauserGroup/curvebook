@@ -54,7 +54,7 @@ function brandWords () {
 test('no competitor names in anything the Worker can serve', { skip }, () => {
   // Visible text only: URL slugs and link targets are anchors, not names shown to readers.
   const sections = JSON.parse(readFileSync(join(outDir, 'sections.json'), 'utf8'))
-  const text = sections.map((s) => [s.title, s.heading, s.body, s.terms].join('\n')).join('\n')
+  const text = sections.map((s) => [s.title, s.heading, s.body, s.category].join('\n')).join('\n')
   const served = text + readFileSync(join(outDir, 'shell.html'), 'utf8').replace(/(href|src)="[^"]*"/g, '')
   for (const word of brandWords()) {
     const pattern = new RegExp(`(?<![.\\p{L}\\p{N}_])${word}(?![\\p{L}\\p{N}_])`, 'iu')

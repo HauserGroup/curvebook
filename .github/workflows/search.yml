@@ -57,7 +57,7 @@ jobs:
           cargo run --locked --manifest-path site/search-worker/loader/Cargo.toml -- target/site-stage site/search-worker/out
           node site/search-worker/worker/build-index.mjs site/search-worker/out
       - name: Test the Worker against the bundle
-        run: node --test site/search-worker/worker/test/
+        run: node --test site/search-worker/worker/test/*.test.mjs
       - name: Upload the bundle
         if: inputs.upload-bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

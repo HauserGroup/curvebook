@@ -3,7 +3,7 @@
 // reads <dir>/sections.json and <dir>/shell.html, and writes <dir>/bundle/ with the Worker
 // modules plus index-data.mjs (the serialised MiniSearch index) and shell.mjs.
 
-import { mkdirSync, readFileSync, writeFileSync, copyFileSync, renameSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync, copyFileSync, renameSync, realpathSync, rmSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
@@ -13,9 +13,14 @@ import { INDEX_OPTIONS } from './options.mjs'
 export const WORKER_MODULES = ['index.mjs', 'search.mjs', 'options.mjs', 'vendor/minisearch.mjs']
 
 function writeAtomic (path, text) {
-  const tmp = `${path}.tmp`
-  writeFileSync(tmp, text)
-  renameSync(tmp, path)
+  const tmp = `${path}.${process.pid}.tmp`
+  try {
+    writeFileSync(tmp, text)
+    renameSync(tmp, path)
+  } catch (err) {
+    rmSync(tmp, { force: true })
+    throw err
+  }
 }
 
 export function buildBundle (outDir) {
@@ -41,7 +46,8 @@ export function buildBundle (outDir) {
   return { sections: sections.length, sizes }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+const isMain = process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])
+if (isMain) {
   const outDir = process.argv[2]
   if (!outDir) {
     console.error('usage: node build-index.mjs <loader-out-dir>')
