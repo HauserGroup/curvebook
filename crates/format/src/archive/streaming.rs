@@ -1555,8 +1555,18 @@ fn parse_streamed_document_outcome_with_mode(doc_bytes: &[u8], mode: ValidationM
     }
 }
 
-pub(crate) fn finalize_migrated_document(migrated_meta: serde_json::Value, heavy: StreamedHeavyParts) -> Result<ProjectDocument, FormatError> {
-    finalize_migrated_document_with_mode(migrated_meta, heavy, ValidationMode::Normalize, &mut Vec::new())
+pub(crate) fn finalize_and_migrate_streamed_document(
+    migrated_meta: serde_json::Value,
+    heavy: StreamedHeavyParts,
+    doc_version: u32,
+    mode: ValidationMode,
+    warnings: &mut Vec<String>,
+) -> Result<ProjectDocument, FormatError> {
+    let mut doc = finalize_migrated_document_with_mode(migrated_meta, heavy, mode, warnings)?;
+    if doc_version <= 8 {
+        migrate_v8_streamed_data_sheets(&mut doc.data_sheets, warnings);
+    }
+    Ok(doc)
 }
 
 fn finalize_migrated_document_with_mode(
@@ -1588,7 +1598,7 @@ fn finalize_migrated_document_with_mode(
     Ok(doc)
 }
 
-fn count_legacy_waffle_layouts_in_json(value: &serde_json::Value) -> usize {
+pub(crate) fn count_legacy_waffle_layouts_in_json(value: &serde_json::Value) -> usize {
     let mut count = 0_usize;
     let Some(graphs) = value.get("graph_sheets").and_then(serde_json::Value::as_array) else {
         return 0;
@@ -1652,10 +1662,7 @@ pub(super) fn parse_and_migrate_document_with_mode(
             warnings.push(format!("normalized {waffle_count} legacy `Waffle10x10` Parts-of-Whole series to `Donut` layout"));
         }
         let migrated_value = migrate_document_json(streamed.meta_doc, doc_version)?;
-        let mut doc = finalize_migrated_document_with_mode(migrated_value, streamed.heavy, mode, &mut warnings)?;
-        if doc_version <= 8 {
-            migrate_v8_streamed_data_sheets(&mut doc.data_sheets);
-        }
+        let doc = finalize_and_migrate_streamed_document(migrated_value, streamed.heavy, doc_version, mode, &mut warnings)?;
         Ok((doc, warnings))
     }
 }

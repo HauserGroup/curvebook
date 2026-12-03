@@ -866,7 +866,15 @@ fn r1_x2_01_failed_recompute_clears_stale_outputs_and_consumers_reject_failed() 
     });
     let mut dag_doc = s2.document().clone();
     dag_doc.add_data_sheet(linked_ds).unwrap();
-    assert!(recalculate_project_with_report(&mut dag_doc).unwrap_err().to_string().contains("failed"));
+    let linked_rep = recalculate_project_with_report(&mut dag_doc).unwrap();
+    assert!(
+        linked_rep.link_warnings.iter().any(|w| w.target_sheet_id == SheetId::new("d-linked") && w.message.contains("failed")),
+        "expected unavailable upstream link warning in {linked_rep:?}"
+    );
+    let refreshed_linked = dag_doc.data_sheet(&SheetId::new("d-linked")).unwrap();
+    assert!(refreshed_linked.linked_regions[0].provenance_summary.starts_with("[Unavailable]"));
+    assert_eq!(refreshed_linked.cell(CellCoord::new(0, 0, 0)).unwrap().value, CellValue::Empty);
+    assert_eq!(refreshed_linked.cell(CellCoord::new(1, 0, 0)).unwrap().value, CellValue::Empty);
 }
 
 #[test]
@@ -1454,4 +1462,327 @@ fn rv90_info_linked_data_sheets_maintained_across_create_duplicate_and_delete() 
 
     ok_cmd(&mut session, "sheet.delete", json!({ "sheet_id": "d1-copy" }));
     assert_eq!(session.document().info_sheet(&info_id).unwrap().linked_data_sheets, vec![SheetId::new("d1"), SheetId::new("d2")]);
+}
+
+#[test]
+fn link_expansion_blocks_overwrite_of_manual_cells_and_neighboring_links() {
+    let make_col_cells = |id: &str, title: &str, vals: &[Option<f64>]| {
+        let mut tbl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, vals.len()).unwrap();
+        tbl.data_sets[0].title = String::from("A");
+        tbl.data_sets[0].cells = vals.iter().map(|v| vec![v.map_or_else(Cell::empty, Cell::number)]).collect();
+        DataSheet::new(id, title, TableArchetype::Column(tbl)).unwrap()
+    };
+
+    // Probe (a): growing CSV link from 2 rows to 4 rows into manual 999 cell at row 2 (1-based row 3).
+    let dir = TempDir::new("cb028-expansion");
+    let csv_a = dir.child("grow_a.csv");
+    fs::write(&csv_a, "10\n20\n").unwrap();
+
+    let mut s_a = session_with("CB-028 Probe A", vec![make_col_cells("dst", "Target", &[None, None, Some(999.0), None])]);
+    run_wire_as_typed(
+        &mut s_a,
+        &[
+            ("table.pasteLink", json!({ "target_sheet_id": "dst", "source_path": csv_a.to_string_lossy(), "delimiter": "," })),
+            ("stats.run", json!({ "sheet_id": "desc-a", "source_sheet_id": "dst", "kind": "descriptive_stats" })),
+        ],
+    );
+    let expected_mean_a = (10.0 + 20.0 + 999.0) / 3.0;
+    approx_eq(rs(&s_a, "desc-a").lookup_scalar("Mean", Some(0)).unwrap(), expected_mean_a, 1e-10, "initial mean a");
+    assert_eq!(ds(&s_a, "dst").linked_regions[0].target_range, SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)));
+
+    fs::write(&csv_a, "100\n200\n300\n400\n").unwrap();
+    let recalc_a = ok_cmd(&mut s_a, "project.recalculate", json!({ "include_external_links": true }));
+    assert_eq!(recalc_a.payload["refreshed_links"], json!(0));
+    assert!(recalc_a.warnings.iter().any(|w| w.contains("populated")), "expected conflict warning in {:?}", recalc_a.warnings);
+    assert_eq!(col_opt_nums(&s_a, "dst", 0), vec![Some(10.0), Some(20.0), Some(999.0), None]);
+    assert_eq!(ds(&s_a, "dst").linked_regions[0].target_range, SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)));
+    assert!(ds(&s_a, "dst").linked_regions[0].provenance_summary.starts_with("[Conflict]"));
+    approx_eq(rs(&s_a, "desc-a").lookup_scalar("Mean", Some(0)).unwrap(), expected_mean_a, 1e-10, "preserved mean a");
+
+    // Probe (b): growing link 1 (rows 0..=1) into neighboring link 2 starting at row 3 (1-based row 4).
+    let csv_b1 = dir.child("b1.csv");
+    let csv_b2 = dir.child("b2.csv");
+    fs::write(&csv_b1, "1\n2\n").unwrap();
+    fs::write(&csv_b2, "50\n60\n").unwrap();
+    let mut s_b = session_with("CB-028 Probe B", vec![make_col_cells("dst-b", "Target B", &[None; 5])]);
+    run_wire_as_typed(
+        &mut s_b,
+        &[
+            (
+                "table.pasteLink",
+                json!({ "target_sheet_id": "dst-b", "source_path": csv_b1.to_string_lossy(), "delimiter": ",", "start_row": 0, "link_id": "lnk-1" }),
+            ),
+            (
+                "table.pasteLink",
+                json!({ "target_sheet_id": "dst-b", "source_path": csv_b2.to_string_lossy(), "delimiter": ",", "start_row": 3, "link_id": "lnk-2" }),
+            ),
+            ("stats.run", json!({ "sheet_id": "desc-b", "source_sheet_id": "dst-b", "kind": "descriptive_stats" })),
+        ],
+    );
+    let expected_mean_b = (1.0 + 2.0 + 50.0 + 60.0) / 4.0;
+    approx_eq(rs(&s_b, "desc-b").lookup_scalar("Mean", Some(0)).unwrap(), expected_mean_b, 1e-10, "initial mean b");
+
+    fs::write(&csv_b1, "11\n22\n33\n44\n").unwrap();
+    let recalc_b = ok_cmd(&mut s_b, "project.recalculate", json!({ "include_external_links": true }));
+    assert_eq!(recalc_b.payload["refreshed_links"], json!(1), "only lnk-2 should refresh cleanly");
+    assert!(recalc_b.warnings.iter().any(|w| w.contains("lnk-2")), "expected overlap warning in {:?}", recalc_b.warnings);
+    assert_eq!(col_opt_nums(&s_b, "dst-b", 0), vec![Some(1.0), Some(2.0), None, Some(50.0), Some(60.0)]);
+    assert_eq!(ds(&s_b, "dst-b").linked_regions[0].target_range, SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)));
+    assert_eq!(ds(&s_b, "dst-b").linked_regions[1].target_range, SheetCellRange::new(CellCoord::new(3, 0, 0), CellCoord::new(4, 0, 0)));
+    assert!(ds(&s_b, "dst-b").linked_regions[0].provenance_summary.starts_with("[Conflict]"));
+    approx_eq(rs(&s_b, "desc-b").lookup_scalar("Mean", Some(0)).unwrap(), expected_mean_b, 1e-10, "preserved mean b");
+
+    // Probe (c): filtered internal link (`unstack_group_column: 0`) auto-growing from 2 rows to 4 rows into manual 999 cell.
+    let src_ds = mv_sheet(
+        "src-c",
+        "Source C",
+        &[],
+        &[
+            ("Group", None, &[Cell::text("A"), Cell::text("A"), Cell::empty(), Cell::empty()]),
+            ("Val", None, &[Cell::number(10.0), Cell::number(20.0), Cell::empty(), Cell::empty()]),
+        ],
+    );
+    let dst_c = make_col_cells("dst-c", "Target C", &[None, None, Some(999.0), None]);
+    let mut s_c = session_with("CB-028 Probe C", vec![src_ds, dst_c]);
+    run_wire_as_typed(
+        &mut s_c,
+        &[
+            (
+                "table.pasteLink",
+                json!({
+                    "target_sheet_id": "dst-c",
+                    "source_sheet_id": "src-c",
+                    "source_range": { "start": { "row": 0, "col": 0 }, "end": { "row": 3, "col": 1 } },
+                    "filter": { "unstack_group_column": 0 }
+                }),
+            ),
+            ("stats.run", json!({ "sheet_id": "desc-c", "source_sheet_id": "dst-c", "kind": "descriptive_stats" })),
+        ],
+    );
+    let expected_mean_c = (10.0 + 20.0 + 999.0) / 3.0;
+    approx_eq(rs(&s_c, "desc-c").lookup_scalar("Mean", Some(0)).unwrap(), expected_mean_c, 1e-10, "initial mean c");
+    assert_eq!(ds(&s_c, "dst-c").linked_regions[0].target_range, SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)));
+
+    run_wire_as_typed(
+        &mut s_c,
+        &[
+            ("table.setCell", json!({ "sheet_id": "src-c", "row": 2, "col": 0, "value": "A" })),
+            ("table.setCell", json!({ "sheet_id": "src-c", "row": 2, "col": 1, "value": 30.0 })),
+            ("table.setCell", json!({ "sheet_id": "src-c", "row": 3, "col": 0, "value": "A" })),
+        ],
+    );
+    let edit_c_conflict = ok_cmd(&mut s_c, "table.setCell", json!({ "sheet_id": "src-c", "row": 3, "col": 1, "value": 40.0 }));
+    assert!(edit_c_conflict.warnings.iter().any(|w| w.contains("populated")), "expected conflict warning in {:?}", edit_c_conflict.warnings);
+    // Upstream edit succeeds while conflicting link growth is blocked, preserving 999, ownership range, and mean.
+    assert_eq!(cell_num(&s_c, "src-c", 2, 1, 0), Some(30.0));
+    assert_eq!(cell_num(&s_c, "src-c", 3, 1, 0), Some(40.0));
+    assert_eq!(col_opt_nums(&s_c, "dst-c", 0), vec![Some(10.0), Some(20.0), Some(999.0), None]);
+    assert_eq!(ds(&s_c, "dst-c").linked_regions[0].target_range, SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)));
+    assert!(ds(&s_c, "dst-c").linked_regions[0].provenance_summary.starts_with("[Conflict]"));
+    approx_eq(rs(&s_c, "desc-c").lookup_scalar("Mean", Some(0)).unwrap(), expected_mean_c, 1e-10, "preserved mean c");
+
+    // Verify `RecalcReport::link_warnings` directly on a dirty recalculation pass.
+    let mut doc_warn = s_c.document().clone();
+    let warn_rep = dag::recalculate_dirty_with_report(&mut doc_warn, &[SheetId::new("src-c")]).unwrap();
+    assert!(
+        warn_rep
+            .link_warnings
+            .iter()
+            .any(|w| { w.target_sheet_id == SheetId::new("dst-c") && w.kind == dag::LinkRefreshWarningKind::ExpansionConflict }),
+        "expected ExpansionConflict warning in {warn_rep:?}"
+    );
+}
+
+#[test]
+fn linked_result_tab_allows_source_edit_into_failed_state_and_recovers() {
+    let mut s = session_with("CB-031 Result Tab Link", vec![col_sheet("src", "Source", &[("Values", &[1.0, 2.0, 3.0])])]);
+    run_wire_as_typed(
+        &mut s,
+        &[
+            ("stats.run", json!({ "sheet_id": "t1", "source_sheet_id": "src", "kind": "one_sample_t", "hypothetical": 0.0 })),
+            ("sheet.extractResultTab", json!({ "result_sheet_id": "t1", "sheet_id": "dst-tab", "archetype": "multiple_variables" })),
+        ],
+    );
+    // Find a numeric column in the extracted result tab (e.g. "Value" / column 1) to run downstream descriptive stats.
+    let TableArchetype::MultipleVariables(init_mv) = &ds(&s, "dst-tab").archetype else { panic!("expected MV") };
+    let num_col = init_mv
+        .variables
+        .iter()
+        .position(|v| v.cells.iter().any(|c| c.active_number().is_some()))
+        .expect("numeric column in extracted one_sample_t tab");
+    ok_cmd(
+        &mut s,
+        "stats.run",
+        json!({ "sheet_id": "desc", "source_sheet_id": "dst-tab", "kind": "descriptive_stats", "selected_data_sets": [num_col] }),
+    );
+    assert_eq!(rs(&s, "t1").status, ResultStatus::UpToDate);
+    assert_eq!(rs(&s, "desc").status, ResultStatus::UpToDate);
+    let init_mean = rs(&s, "desc").lookup_scalar("Mean", Some(num_col)).unwrap();
+    assert!(init_mean.is_finite());
+
+    // Edit source from [1, 2, 3] -> [1, 1, 1] (zero variance -> t1 becomes Failed).
+    // Valid source edit MUST NOT be rolled back!
+    ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "src", "row": 1, "col": 0, "value": 1.0 }));
+    let edit_to_equal = ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "src", "row": 2, "col": 0, "value": 1.0 }));
+    assert!(edit_to_equal.warnings.iter().any(|w| w.contains("unavailable")), "expected unavailable-link warning in {:?}", edit_to_equal.warnings);
+    assert_eq!(col_opt_nums(&s, "src", 0), vec![Some(1.0), Some(1.0), Some(1.0)]);
+    assert!(matches!(rs(&s, "t1").status, ResultStatus::Failed { .. }));
+    assert!(ds(&s, "dst-tab").linked_regions[0].provenance_summary.starts_with("[Unavailable]"));
+    assert_eq!(ds(&s, "dst-tab").cell(CellCoord::new(0, num_col, 0)).unwrap().value, CellValue::Empty);
+    assert!(matches!(rs(&s, "desc").status, ResultStatus::Failed { .. }), "downstream analysis must fail rather than consume stale values");
+
+    // Explicit project.recalculate also succeeds cleanly without crashing.
+    ok_cmd(&mut s, "project.recalculate", json!({}));
+    assert!(matches!(rs(&s, "desc").status, ResultStatus::Failed { .. }));
+
+    // Creating a new pasteLink targeting a Failed result sheet is still rejected at creation time.
+    let mut target_new = col_sheet("fresh-dst", "Fresh", &[("A", &[0.0])]);
+    let mut doc_with_fresh = s.document().clone();
+    doc_with_fresh.add_data_sheet(std::mem::replace(&mut target_new, col_sheet("tmp", "tmp", &[]))).unwrap();
+    let mut s_create = Session::from_document(doc_with_fresh);
+    assert!(s_create.execute("table.pasteLink", json!({ "target_sheet_id": "fresh-dst", "source_sheet_id": "t1" })).is_err());
+    assert_err_code(
+        &mut s_create,
+        "table.pasteLink",
+        json!({
+            "target_sheet_id": "fresh-dst",
+            "source_sheet_id": "t1",
+            "source_range": { "start": { "row": 0, "col": 0 }, "end": { "row": 0, "col": 0 } }
+        }),
+        ErrorCode::BadInput,
+    );
+
+    // Edit source back to valid data [1, 2, 4] -> link refreshes and downstream analysis recovers cleanly.
+    run_wire_as_typed(
+        &mut s,
+        &[
+            ("table.setCell", json!({ "sheet_id": "src", "row": 1, "col": 0, "value": 2.0 })),
+            ("table.setCell", json!({ "sheet_id": "src", "row": 2, "col": 0, "value": 4.0 })),
+        ],
+    );
+    assert_eq!(rs(&s, "t1").status, ResultStatus::UpToDate);
+    assert!(!ds(&s, "dst-tab").linked_regions[0].provenance_summary.starts_with("[Unavailable]"));
+    assert_eq!(rs(&s, "desc").status, ResultStatus::UpToDate);
+    let recovered_mean = rs(&s, "desc").lookup_scalar("Mean", Some(num_col)).unwrap();
+    assert!((recovered_mean - init_mean).abs() > 1e-6, "recovered mean should reflect [1, 2, 4]");
+}
+
+#[test]
+fn extract_result_tab_on_imported_snapshot_creates_static_copy_and_recalc_succeeds() {
+    let mut doc = ProjectDocument::new("CB-035 Imported Extract").unwrap();
+    doc.add_data_sheet(col_sheet("d1", "Cohort", &[("A", &[1.0, 2.0, 3.0])])).unwrap();
+    let spec = AnalysisSpec::new_imported_snapshot("imp-1", Some(SheetId::new("d1")), "Legacy Summary").unwrap();
+    let mut imp = ResultSheet::new_imported(spec, "prism", "Legacy Summary", "Imported snapshot").unwrap();
+    imp.tabs.push(ResultTab {
+        id: String::from("main"),
+        title: String::from("Main"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Mean"), String::from("N")],
+        row_labels: vec![String::from("Group A")],
+        rows: vec![vec![ResultCell::Number { value: 2.0, prefix: None, units: None }, ResultCell::Integer(3)]],
+        footnotes: Vec::new(),
+    });
+    doc.add_result_sheet(imp).unwrap();
+
+    let mut s = Session::from_document(doc);
+    let ext = ok_cmd(
+        &mut s,
+        "sheet.extractResultTab",
+        json!({ "result_sheet_id": "imp-1", "tab_id": "main", "sheet_id": "ext-static", "auto_graph": true }),
+    );
+    assert_eq!(ext.payload["linked"], json!(false));
+    assert_eq!(ext.payload["static_copy"], json!(true));
+    assert!(!ext.warnings.is_empty(), "expected static-copy notice in warnings");
+    let extracted = ds(&s, "ext-static");
+    assert!(extracted.linked_regions.is_empty(), "imported snapshot extract must not create a live link");
+    assert!(extracted.origin.is_some(), "imported snapshot extract must retain provenance origin");
+    assert_eq!(cell_num(&s, "ext-static", 0, 0, 0), Some(2.0));
+    assert_eq!(cell_num(&s, "ext-static", 0, 1, 0), Some(3.0));
+
+    // Subsequent project.recalculate must succeed cleanly.
+    ok_cmd(&mut s, "project.recalculate", json!({}));
+    assert_eq!(cell_num(&s, "ext-static", 0, 0, 0), Some(2.0));
+}
+
+#[test]
+fn sheet_delete_plan_exposes_info_associations_and_keeps_explicit_layouts_in_batch_roots() {
+    use curvebook_engine::cmd::sheet::{preview_sheet_delete_dependents, preview_sheet_delete_plan};
+
+    let mut s = Session::new();
+    run_wire_as_typed(
+        &mut s,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "d1", "kind": "column", "cols": 1, "rows": 2, "auto_family": true })),
+            ("table.setCells", json!({ "sheet_id": "d1", "rows": [[1.0], [2.0]] })),
+            ("analysis.run", json!({ "sheet_id": "r1", "source_sheet_id": "d1", "kind": "descriptive_stats" })),
+        ],
+    );
+    let info_id = ds(&s, "d1").info_sheet_id.clone().unwrap();
+    ok_cmd(&mut s, "sheet.duplicate", json!({ "sheet_id": info_id.as_str(), "new_sheet_id": "info-unused" }));
+    let graph_id = s.document().graph_sheets[0].id.clone();
+    run_wire_as_typed(
+        &mut s,
+        &[
+            ("layout.create", json!({ "sheet_id": "lay-1", "title": "Layout 1" })),
+            ("layout.addPanel", json!({ "sheet_id": "lay-1", "graph_sheet_id": graph_id.as_str() })),
+        ],
+    );
+
+    // CB-029: deleting paired Info sheet keeps `deleted_dependents` empty but exposes `affected_surviving`.
+    let info_plan = preview_sheet_delete_plan(s.document(), std::slice::from_ref(&info_id));
+    assert!(info_plan.deleted_dependents.is_empty());
+    assert!(info_plan.affected_surviving.contains(&SheetId::new("d1")));
+    let unused_plan = preview_sheet_delete_plan(s.document(), &[SheetId::new("info-unused")]);
+    assert!(unused_plan.deleted_dependents.is_empty() && unused_plan.affected_surviving.is_empty());
+
+    // Single d1 delete preview matches `preview_sheet_delete_dependents` and lists `lay-1` as `affected_surviving`.
+    let d1_plan = preview_sheet_delete_plan(s.document(), &[SheetId::new("d1")]);
+    assert_eq!(d1_plan.deleted_dependents, preview_sheet_delete_dependents(s.document(), &SheetId::new("d1")));
+    assert_eq!(d1_plan.affected_surviving, vec![SheetId::new("lay-1")]);
+
+    // CB-030: batch selecting `[d1, lay-1]` keeps `lay-1` in `plan.roots` so cascade does not leave it behind.
+    let batch_plan = preview_sheet_delete_plan(s.document(), &[SheetId::new("d1"), SheetId::new("lay-1")]);
+    assert_eq!(batch_plan.roots, vec![SheetId::new("d1"), SheetId::new("lay-1")]);
+    assert!(batch_plan.affected_surviving.is_empty());
+    assert!(batch_plan.deleted_sheets.contains(&SheetId::new("lay-1")));
+    for root in &batch_plan.roots {
+        ok_cmd(&mut s, "sheet.delete", json!({ "sheet_id": root.as_str(), "cascade": true }));
+    }
+    assert!(s.document().data_sheet(&SheetId::new("d1")).is_none());
+    assert!(s.document().layout_sheet(&SheetId::new("lay-1")).is_none());
+    assert!(s.document().graph_sheet(&graph_id).is_none());
+    assert!(s.document().info_sheet(&info_id).is_none());
+}
+
+#[test]
+fn brunner_munzel_permutation_respects_dag_cooperative_cancellation() {
+    use curvebook_doc::analysis::AlternativeHypothesis;
+    use curvebook_doc::{TwoGroupMethod, TwoGroupSpec};
+    use std::sync::atomic::AtomicBool;
+
+    let mut doc = ProjectDocument::new("CB-019 BM Cancel").unwrap();
+    doc.add_data_sheet(col_sheet("d-bm", "Groups", &[("Ctrl", &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]), ("Drug", &[7.0, 8.0, 9.0, 10.0, 11.0, 12.0])]))
+        .unwrap();
+    let bm_spec = TwoGroupSpec {
+        method: TwoGroupMethod::BrunnerMunzel,
+        two_tailed: true,
+        alternative: Some(AlternativeHypothesis::TwoSided),
+        compute_effect_sizes: false,
+        mv_group_column: None,
+        mv_response_column: None,
+        permutation_p: true,
+        permutation_count: Some(500),
+        ..TwoGroupSpec::default()
+    };
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new("res-bm", "d-bm", AnalysisKind::TwoGroupComparison(bm_spec)).unwrap()).unwrap()).unwrap();
+
+    let cancelled = AtomicBool::new(true);
+    let err = dag::recalculate_project_with_report_cancellable(&mut doc, Some(&cancelled)).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Cancelled);
+    assert_eq!(doc.result_sheet(&SheetId::new("res-bm")).unwrap().status, ResultStatus::Dirty);
+
+    let active = AtomicBool::new(false);
+    let rep = dag::recalculate_project_with_report_cancellable(&mut doc, Some(&active)).unwrap();
+    assert!(rep.updated_result_sheets.contains(&SheetId::new("res-bm")));
+    assert_eq!(doc.result_sheet(&SheetId::new("res-bm")).unwrap().status, ResultStatus::UpToDate);
 }

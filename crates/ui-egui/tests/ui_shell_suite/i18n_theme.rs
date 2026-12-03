@@ -959,7 +959,10 @@ fn studio_inspector_de_renders_zero_tr_or_misses_and_translates_all_surfaces() {
         ),
     ];
 
-    let render_one = |locale: &str, sheet_id: &str, cfg: &ConfigureFn| -> (StudioContextSurface, BTreeMap<String, String>, Vec<String>) {
+    let render_one = |locale: &str,
+                      sheet_id: &str,
+                      cfg: &ConfigureFn|
+     -> (StudioContextSurface, BTreeMap<String, String>, BTreeMap<String, String>, Vec<String>) {
         let mut app = base_app.clone();
         select_sheet(&mut app, sheet_id);
         app.locale = locale.to_owned();
@@ -993,16 +996,16 @@ fn studio_inspector_de_renders_zero_tr_or_misses_and_translates_all_surfaces() {
             });
             out.textures_delta.clear();
         });
-        let labels: BTreeMap<String, String> = meta
-            .entries
-            .into_iter()
-            .filter(|e| e.widget_id.starts_with("inspector."))
-            .map(|e| {
-                let text = e.full_label.unwrap_or(e.label);
-                (e.widget_id, text)
-            })
-            .collect();
-        (surface_out, labels, misses)
+        let mut labels = BTreeMap::new();
+        let mut disabled_reasons = BTreeMap::new();
+        for e in meta.entries.into_iter().filter(|e| e.widget_id.starts_with("inspector.")) {
+            if let Some(reason) = e.disabled_reason.filter(|t| !t.trim().is_empty()) {
+                disabled_reasons.insert(e.widget_id.clone(), reason);
+            }
+            let text = e.full_label.unwrap_or(e.label);
+            labels.insert(e.widget_id, text);
+        }
+        (surface_out, labels, disabled_reasons, misses)
     };
 
     let mut total_translated = 0usize;
@@ -1010,8 +1013,8 @@ fn studio_inspector_de_renders_zero_tr_or_misses_and_translates_all_surfaces() {
     let mut untranslated_violations: Vec<String> = Vec::new();
 
     for (name, sheet_id, expected_surface, cfg) in &scenarios {
-        let (en_surface, en_labels, en_misses) = render_one("en", sheet_id, cfg);
-        let (de_surface, de_labels, de_misses) = render_one("de", sheet_id, cfg);
+        let (en_surface, en_labels, en_disabled, en_misses) = render_one("en", sheet_id, cfg);
+        let (de_surface, de_labels, de_disabled, de_misses) = render_one("de", sheet_id, cfg);
         assert_eq!(en_surface, *expected_surface, "{name}: unexpected en surface");
         assert_eq!(de_surface, *expected_surface, "{name}: unexpected de surface");
         for m in en_misses {
@@ -1031,6 +1034,14 @@ fn studio_inspector_de_renders_zero_tr_or_misses_and_translates_all_surfaces() {
                 }
             }
         }
+        for (wid, de_reason) in &de_disabled {
+            if let Some(en_reason) = en_disabled.get(wid)
+                && de_reason == en_reason
+                && !is_allowed_studio_invariant_label(wid, de_reason)
+            {
+                untranslated_violations.push(format!("{name}: {wid} disabled_reason stayed English (`{de_reason}`)"));
+            }
+        }
         assert!(scenario_translated > 0, "{name}: expected at least one translated Studio label in de (saw {} entries)", de_labels.len());
         total_translated += scenario_translated;
     }
@@ -1038,4 +1049,25 @@ fn studio_inspector_de_renders_zero_tr_or_misses_and_translates_all_surfaces() {
     assert!(all_misses.is_empty(), "Studio tr_or catalog misses detected:\n{}", all_misses.join("\n"));
     assert!(untranslated_violations.is_empty(), "Studio labels remained untranslated in de:\n{}", untranslated_violations.join("\n"));
     assert!(total_translated >= 80, "expected broad translated Studio coverage across all 7 surfaces, got {total_translated}");
+
+    // Verify an actually rendered German hover tooltip on a Studio button (`inspector.graph.overlay.attach.0`).
+    let mut hover_app = base_app.clone();
+    select_sheet(&mut hover_app, "g-xy");
+    hover_app.set_locale("de");
+    hover_app.nav.inspector_open = true;
+    hover_app.egui_views.trailing_studio.graph_tab = GraphStudioTab::Data;
+    hover_app.egui_views.trailing_studio.graph_inspector.data_advanced_open = true;
+    let mut driver = crate::common::make_default_driver(hover_app);
+    crate::studio_and_footer::scroll_inspector_for_studio_test(&mut driver, "inspector.graph.overlay.attach.0")
+        .expect("scroll overlay attach chip into view");
+    driver.hover_widget_id("inspector.graph.overlay.attach.0").expect("hover attach overlay chip");
+    let visible_tips = driver.visible_tooltip_texts();
+    assert!(
+        visible_tips.iter().any(|t| t.contains("Angepasste Regressionskurve")),
+        "expected German rendered hover tooltip for overlay attach chip, got {visible_tips:?}"
+    );
+    assert!(
+        visible_tips.iter().all(|t| !t.contains("Attach fitted regression curve overlay to series")),
+        "rendered German hover tooltip must not retain English text: {visible_tips:?}"
+    );
 }

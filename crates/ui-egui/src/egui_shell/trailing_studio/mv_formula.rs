@@ -188,7 +188,7 @@ fn render_mv_variable_selector(
 ) {
     let tokens = ctx_in.tokens;
     let editable = ctx_in.enabled && !ds.frozen;
-    let frozen_reason = ds.frozen.then_some("data sheet is frozen (read-only)");
+    let frozen_reason = ds.frozen.then_some(tr(tokens.locale, "studio.disabled.sheet_frozen_ro"));
     let col_count = mv.variables.len();
     let creating_new_col = active_col == col_count;
     widgets::subheader_name(ui, tr(tokens.locale, "mv.panel.var_name"));
@@ -235,7 +235,7 @@ fn render_mv_variable_selector(
             meta,
             &StudioChipSpec {
                 label: &new_col_lbl,
-                tooltip: "Create a new calculated variable column without overwriting existing data",
+                tooltip: tr(tokens.locale, "studio.tip.mv_new_calc"),
                 max_w: 92.0,
                 selected: creating_new_col,
                 enabled: editable,
@@ -300,7 +300,7 @@ fn render_mv_function_reference(
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let editable = ctx_in.enabled && !ds.frozen;
-    let frozen_reason = ds.frozen.then_some("data sheet is frozen (read-only)");
+    let frozen_reason = ds.frozen.then_some(tr(locale, "studio.disabled.sheet_frozen_ro"));
     ui.add_space(tokens.metrics.space_xs);
     widgets::subheader_name(ui, tr(locale, "mv.panel.func_ref"));
     let filter_hint = tr(locale, "mv.panel.search_funcs");
@@ -320,7 +320,7 @@ fn render_mv_function_reference(
         None,
         Some(json!(state.mv_fn_filter)),
         ctx_in.enabled,
-        (!ctx_in.enabled).then_some("modal dialog is active"),
+        (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
     );
     let filter_lower = state.mv_fn_filter.trim().to_ascii_lowercase();
     let fn_scroll_h = 4.0 * (SECTION_BTN_H + tokens.metrics.space_xs);
@@ -397,7 +397,7 @@ pub(super) fn render_mv_formula_studio(
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let editable = ctx_in.enabled && !ds.frozen;
-    let frozen_reason = ds.frozen.then_some("data sheet is frozen (read-only)");
+    let frozen_reason = ds.frozen.then_some(tr(locale, "studio.disabled.sheet_frozen_ro"));
     let col_count = mv.variables.len();
     // Allow `state.mv_selected_col == col_count` to represent creating a brand-new calculated column (`AUD-09-18`).
     if state.mv_selected_col > col_count {
@@ -509,7 +509,9 @@ pub(super) fn render_mv_formula_studio(
                         meta,
                         &StudioChipSpec {
                             label: &lbl,
-                            tooltip: &format!("Outlined operand column `{}` ({})", hl.variable_title, hl.color_hex),
+                            tooltip: &tr(locale, "studio.tip.mv_operand_outline")
+                                .replace("{col}", &hl.variable_title)
+                                .replace("{color}", &hl.color_hex),
                             max_w: ui.available_width(),
                             selected: false,
                             enabled: true,
@@ -528,7 +530,7 @@ pub(super) fn render_mv_formula_studio(
         let is_calculated_col =
             !creating_new_col && mv.variables.get(active_col).is_some_and(|v| matches!(v.source, VariableSource::Calculated { .. }));
         let can_apply = editable && !state.mv_formula_draft.trim().is_empty() && formula_status.is_ok();
-        let apply_reason = frozen_reason.or_else(|| (!can_apply).then_some("enter a valid non-circular formula"));
+        let apply_reason = frozen_reason.or_else(|| (!can_apply).then_some(tr(locale, "studio.disabled.mv_enter_formula_apply")));
         let apply_label = if creating_new_col { tr(locale, "inspector.mv.add_calculated_col") } else { tr(locale, "inspector.mv.apply_formula") };
         ui.add_space(4.0);
         if studio_full_button(
@@ -537,11 +539,7 @@ pub(super) fn render_mv_formula_studio(
             meta,
             &StudioButtonSpec {
                 label: apply_label,
-                tooltip: if creating_new_col {
-                    "Append a new calculated variable column (table.setCalculatedVariable)"
-                } else {
-                    "Save calculated variable formula onto the selected column (table.setCalculatedVariable)"
-                },
+                tooltip: if creating_new_col { tr(locale, "studio.tip.mv_save_append") } else { tr(locale, "studio.tip.mv_save_formula") },
                 selected: false,
                 enabled: can_apply,
                 primary: true,
@@ -605,14 +603,14 @@ pub(super) fn render_mv_formula_studio(
         // never overwrite entered data in-place or hit self-cycle errors (`AUD-09-18`).
         if is_entered_col {
             let can_add_new = editable && !state.mv_formula_draft.trim().is_empty() && syntax_status.is_ok();
-            let add_reason = frozen_reason.or_else(|| (!can_add_new).then_some("enter a valid formula expression"));
+            let add_reason = frozen_reason.or_else(|| (!can_add_new).then_some(tr(locale, "studio.disabled.mv_enter_formula_add")));
             if studio_full_button(
                 ui,
                 tokens,
                 meta,
                 &StudioButtonSpec {
                     label: tr(locale, "inspector.mv.add_new_calculated_col"),
-                    tooltip: "Append a new calculated column without overwriting the focused entered column",
+                    tooltip: tr(locale, "studio.tip.mv_append_calc"),
                     selected: false,
                     enabled: can_add_new,
                     primary: false,
@@ -648,7 +646,7 @@ pub(super) fn render_mv_formula_studio(
                     meta,
                     &StudioChipSpec {
                         label: &format!("[{}]", var.title),
-                        tooltip: "Insert variable reference into formula",
+                        tooltip: tr(locale, "studio.tip.mv_insert_var"),
                         max_w,
                         selected: false,
                         enabled: editable,
@@ -685,7 +683,7 @@ pub(super) fn render_mv_formula_studio(
         meta,
         &StudioButtonSpec {
             label: tr(locale, "inspector.mv.manage_all_vars"),
-            tooltip: "Open full Variable Manager & Formula Bar",
+            tooltip: tr(locale, "studio.tip.mv_open_formula_bar"),
             selected: false,
             enabled: ctx_in.enabled,
             primary: false,
@@ -723,7 +721,7 @@ fn render_mv_role_and_levels_tab(
         return;
     };
     let editable = ctx_in.enabled && !ds.frozen;
-    let frozen_reason = ds.frozen.then_some("data sheet is frozen (read-only)");
+    let frozen_reason = ds.frozen.then_some(tr(locale, "studio.disabled.sheet_frozen_ro"));
     let cur_role = var.role;
     ui.label(egui::RichText::new(format!("{} ({})", var.title, role_label(locale, cur_role))).size(12.0).strong().color(tokens.text_strong));
     ui.horizontal_wrapped(|ui| {
@@ -735,14 +733,15 @@ fn render_mv_role_and_levels_tab(
         ] {
             let wid = format!("inspector.mv.role.{slug}");
             let role_enabled = editable && cur_role != VariableRole::Calculated;
-            let role_reason = frozen_reason.or_else(|| (cur_role == VariableRole::Calculated).then_some("calculated columns lock Calculated role"));
+            let role_reason =
+                frozen_reason.or_else(|| (cur_role == VariableRole::Calculated).then_some(tr(locale, "studio.disabled.mv_calc_role_locked")));
             let r = studio_chip(
                 ui,
                 tokens,
                 meta,
                 &StudioChipSpec {
                     label: lbl,
-                    tooltip: "Assign variable semantic role",
+                    tooltip: tr(locale, "studio.tip.mv_assign_role"),
                     max_w: 124.0,
                     selected: cur_role == r_kind,
                     enabled: role_enabled,
@@ -785,7 +784,7 @@ fn render_mv_role_and_levels_tab(
                     meta,
                     &StudioChipSpec {
                         label: lbl,
-                        tooltip: "Set categorical level ordering",
+                        tooltip: tr(locale, "studio.tip.mv_level_order"),
                         max_w: 104.0,
                         selected: active,
                         enabled: editable,
@@ -821,14 +820,14 @@ fn render_mv_role_and_levels_tab(
         }
         ui.add(to_edit);
         let can_recode = editable && !state.mv_recode_from.trim().is_empty() && !state.mv_recode_to.trim().is_empty();
-        let recode_reason = frozen_reason.or_else(|| (!can_recode).then_some("enter source and target level names"));
+        let recode_reason = frozen_reason.or_else(|| (!can_recode).then_some(tr(locale, "studio.disabled.mv_enter_recode_levels")));
         if studio_full_button(
             ui,
             tokens,
             meta,
             &StudioButtonSpec {
                 label: tr(locale, "inspector.mv.recode_level"),
-                tooltip: "Apply categorical level recoding (table.recodeLevels)",
+                tooltip: tr(locale, "studio.tip.mv_apply_recode"),
                 selected: false,
                 enabled: can_recode,
                 primary: false,

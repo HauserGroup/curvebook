@@ -605,3 +605,50 @@ fn wf29_row_descriptive_stats_across_archetypes() {
     assert_approx(cell_num(&grp_tab.rows[0][1]), 4.0, 1e-12, "Grouped Day 1 Mean");
     assert_approx(cell_num(&grp_tab.rows[1][1]), 15.0, 1e-12, "Grouped Day 2 Mean");
 }
+
+#[test]
+fn cb016_bca_median_interval_is_translation_invariant_under_large_offset() {
+    use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec};
+    use curvebook_stats::bootstrap::{bca_jackknife_acceleration, bootstrap_one_sample_median};
+
+    let base = [0.0, 1.0, 2.0, 4.0, 20.0];
+    let offset = 1.0e15;
+    let shifted: Vec<f64> = base.iter().map(|&v| v + offset).collect();
+
+    // Direct jackknife acceleration is invariant under additive offset and zero on constant inputs.
+    let jack_base = [3.0, 3.0, 2.5, 1.5, 1.5];
+    let jack_shifted: Vec<f64> = jack_base.iter().map(|&v| v + offset).collect();
+    let a_base = bca_jackknife_acceleration(&jack_base).unwrap();
+    let a_shift = bca_jackknife_acceleration(&jack_shifted).unwrap();
+    // oracle: Efron (1987) / Efron & Tibshirani (1993, eq. 14.15) analytical jackknife acceleration of [3, 3, 2.5, 1.5, 1.5]
+    assert_approx(a_base, 0.015_767_793_929_029_69, 1e-12, "CB-016 analytical jackknife acceleration");
+    assert_approx(a_shift, a_base, 1e-12, "CB-016 shifted jackknife acceleration");
+    assert_approx(bca_jackknife_acceleration(&[offset; 5]).unwrap(), 0.0, 1e-15, "constant 1e15 jackknife -> a = 0");
+
+    // Direct bootstrap_one_sample_median BCa interval translates cleanly by +1e15.
+    let spec = BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 2_000, seed: 2026 };
+    let ci_base = bootstrap_one_sample_median(&base, ConfidenceLevel::DEFAULT_95, spec).unwrap();
+    let ci_shift = bootstrap_one_sample_median(&shifted, ConfidenceLevel::DEFAULT_95, spec).unwrap();
+    assert_approx(ci_shift.acceleration_a.unwrap(), ci_base.acceleration_a.unwrap(), 1e-12, "CB-016 median BCa acceleration");
+    assert_approx(ci_shift.lower - offset, ci_base.lower, 1e-9, "CB-016 median BCa lower");
+    assert_approx(ci_shift.upper - offset, ci_base.upper, 1e-9, "CB-016 median BCa upper");
+
+    // Descriptive statistics sheet median bootstrap CI path also preserves translation invariance.
+    let sh_base = col_sheet("cb016-base", &[("X", &base)]);
+    let sh_shift = col_sheet("cb016-shift", &[("X", &shifted)]);
+    let desc_kind = AnalysisKind::DescriptiveStats(DescriptiveSpec { bootstrap_ci: Some(spec), ..DescriptiveSpec::default() });
+    let rs_base = run_kind(&sh_base, desc_kind.clone()).unwrap();
+    let rs_shift = run_kind(&sh_shift, desc_kind).unwrap();
+    assert_approx(
+        scalar_ds(&rs_shift, "BootstrapMedianLower", Some(0)) - offset,
+        scalar_ds(&rs_base, "BootstrapMedianLower", Some(0)),
+        1e-9,
+        "CB-016 descriptive BootstrapMedianLower",
+    );
+    assert_approx(
+        scalar_ds(&rs_shift, "BootstrapMedianUpper", Some(0)) - offset,
+        scalar_ds(&rs_base, "BootstrapMedianUpper", Some(0)),
+        1e-9,
+        "CB-016 descriptive BootstrapMedianUpper",
+    );
+}

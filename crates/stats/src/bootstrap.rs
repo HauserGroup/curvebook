@@ -127,6 +127,31 @@ fn min_valid_bootstrap_replicates(requested: usize) -> usize {
     (requested / 4).max(20).min(requested)
 }
 
+fn slice_min_max(xs: &[f64]) -> Option<(f64, f64)> {
+    let &first = xs.first()?;
+    let mut lo = first;
+    let mut hi = first;
+    for &v in &xs[1..] {
+        lo = lo.min(v);
+        hi = hi.max(v);
+    }
+    Some((lo, hi))
+}
+
+fn accumulate_centered_jackknife_moments(xs: &[f64], anchor: f64, inv_span: f64, scale_factor: f64) -> Result<(f64, f64), StatsError> {
+    let centered: Vec<f64> = xs.iter().map(|&v| (v - anchor) * inv_span).collect();
+    let mean = SummaryMoments::from_slice(&centered)?.mean;
+    let mut sum_sq = NeumaierSum::new();
+    let mut sum_cu = NeumaierSum::new();
+    for &v in &centered {
+        let u = scale_factor * (mean - v);
+        let u2 = u * u;
+        sum_sq.add(u2);
+        sum_cu.add(u2 * u);
+    }
+    Ok((sum_sq.total(), sum_cu.total()))
+}
+
 /// Compute the one-sample jackknife acceleration constant
 /// `a = sum((theta_bar - theta_i)^3) / (6 * (sum((theta_bar - theta_i)^2))^(3/2))`
 /// (Efron 1987; Efron & Tibshirani 1993, eq. 14.15).
@@ -141,29 +166,22 @@ pub fn bca_jackknife_acceleration(jackknife_estimates: &[f64]) -> Result<f64, St
     if n < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "BCa jackknife acceleration", required: 2, actual: n });
     }
-    let (mut lo, mut hi) = (jackknife_estimates[0], jackknife_estimates[0]);
-    for &v in &jackknife_estimates[1..] {
-        lo = lo.min(v);
-        hi = hi.max(v);
-    }
-    let scale = lo.abs().max(hi.abs());
-    // Constant (or rounding-flat) jackknife replicates have zero true variance; guarding here
-    // prevents 1-ULP `(n * c) / n - c` rounding error from being amplified by scale-invariant
-    // `s3 / (6 * s2^1.5)` into `±1 / (6 * sqrt(n))`.
-    if hi - lo <= 64.0 * f64::EPSILON * scale {
+    let Some((lo, hi)) = slice_min_max(jackknife_estimates) else {
+        return Err(StatsError::EmptyInput);
+    };
+    if hi <= lo {
         return Ok(0.0);
     }
-    let mean = SummaryMoments::from_slice(jackknife_estimates)?.mean;
-    let mut sum_sq = NeumaierSum::new();
-    let mut sum_cu = NeumaierSum::new();
-    for &theta_i in jackknife_estimates {
-        let u = mean - theta_i;
-        let u2 = u * u;
-        sum_sq.add(u2);
-        sum_cu.add(u2 * u);
+    let span = hi - lo;
+    if !span.is_finite() {
+        return Err(StatsError::InvalidParameter { name: "bca_jackknife_moments", value: span });
     }
-    let s2 = sum_sq.total();
-    let s3 = sum_cu.total();
+    if span <= 0.0 {
+        return Ok(0.0);
+    }
+    // Center at `lo` and normalize by `span = hi - lo` before computing moments so additive
+    // offsets (`x + 1e15`) cannot distort flatness checks or lose precision in `mean - theta_i`.
+    let (s2, s3) = accumulate_centered_jackknife_moments(jackknife_estimates, lo, 1.0 / span, 1.0)?;
     if !s2.is_finite() || !s3.is_finite() {
         return Err(StatsError::InvalidParameter { name: "bca_jackknife_moments", value: s2 });
     }
@@ -199,41 +217,28 @@ pub fn bca_two_sample_jackknife_acceleration(jack_a: &[f64], jack_b: &[f64]) -> 
     let scale_a = na_f - 1.0;
     let scale_b = nb_f - 1.0;
 
-    let is_flat = |xs: &[f64]| -> bool {
-        let (mut lo, mut hi) = (xs[0], xs[0]);
-        for &v in &xs[1..] {
-            lo = lo.min(v);
-            hi = hi.max(v);
-        }
-        hi - lo <= 64.0 * f64::EPSILON * lo.abs().max(hi.abs())
+    let Some((lo_a, hi_a)) = slice_min_max(jack_a) else {
+        return Err(StatsError::EmptyInput);
     };
-
-    let mut sq_a = NeumaierSum::new();
-    let mut cu_a = NeumaierSum::new();
-    if !is_flat(jack_a) {
-        let mean_a = SummaryMoments::from_slice(jack_a)?.mean;
-        for &t in jack_a {
-            let infl = scale_a * (mean_a - t);
-            let i2 = infl * infl;
-            sq_a.add(i2);
-            cu_a.add(i2 * infl);
-        }
+    let Some((lo_b, hi_b)) = slice_min_max(jack_b) else {
+        return Err(StatsError::EmptyInput);
+    };
+    let span_a = if hi_a > lo_a { hi_a - lo_a } else { 0.0 };
+    let span_b = if hi_b > lo_b { hi_b - lo_b } else { 0.0 };
+    if !span_a.is_finite() || !span_b.is_finite() {
+        return Err(StatsError::InvalidParameter { name: "bca_two_sample_jackknife", value: span_a.max(span_b) });
     }
-
-    let mut sq_b = NeumaierSum::new();
-    let mut cu_b = NeumaierSum::new();
-    if !is_flat(jack_b) {
-        let mean_b = SummaryMoments::from_slice(jack_b)?.mean;
-        for &t in jack_b {
-            let infl = scale_b * (mean_b - t);
-            let i2 = infl * infl;
-            sq_b.add(i2);
-            cu_b.add(i2 * infl);
-        }
+    let max_span = span_a.max(span_b);
+    if max_span <= 0.0 {
+        return Ok(0.0);
     }
+    let inv_span = 1.0 / max_span;
 
-    let s2 = sq_a.total() / (na_f * na_f) + sq_b.total() / (nb_f * nb_f);
-    let s3 = cu_a.total() / (na_f * na_f * na_f) + cu_b.total() / (nb_f * nb_f * nb_f);
+    let (sq_a, cu_a) = if span_a > 0.0 { accumulate_centered_jackknife_moments(jack_a, lo_a, inv_span, scale_a)? } else { (0.0, 0.0) };
+    let (sq_b, cu_b) = if span_b > 0.0 { accumulate_centered_jackknife_moments(jack_b, lo_b, inv_span, scale_b)? } else { (0.0, 0.0) };
+
+    let s2 = sq_a / (na_f * na_f) + sq_b / (nb_f * nb_f);
+    let s3 = cu_a / (na_f * na_f * na_f) + cu_b / (nb_f * nb_f * nb_f);
     if !s2.is_finite() || !s3.is_finite() {
         return Err(StatsError::InvalidParameter { name: "bca_two_sample_jackknife", value: s2 });
     }

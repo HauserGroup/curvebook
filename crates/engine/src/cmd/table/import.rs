@@ -68,13 +68,20 @@ pub(super) fn resolve_initial_link_source_payload(
 ) -> Result<Option<OwnedSourcePayload>, EngineError> {
     match source {
         LinkSource::Clipboard => Ok(None),
-        LinkSource::InternalSheet { sheet_id, kind, tab_id, .. } => Ok(dag::resolve_internal_link_source(doc, sheet_id, *kind, tab_id.as_deref())
-            .map(|resolved| match resolved {
+        LinkSource::InternalSheet { sheet_id, kind, tab_id, .. } => {
+            if doc.data_sheet(sheet_id).is_none()
+                && let Some(src_rs) = doc.result_sheet(sheet_id)
+                && let Err((code, detail)) = dag::check_upstream_result_status(src_rs, sheet_id)
+            {
+                return Err(EngineError::with_code(code, format!("cannot create live link to `{sheet_id}`: {detail}")));
+            }
+            Ok(dag::resolve_internal_link_source(doc, sheet_id, *kind, tab_id.as_deref()).map(|resolved| match resolved {
                 dag::ResolvedInternalLinkSource::Data { sheet, propagate_titles } => {
                     OwnedSourcePayload::Data { sheet: Box::new(sheet.clone()), propagate_titles }
                 }
                 dag::ResolvedInternalLinkSource::Result(rs) => OwnedSourcePayload::Result(Box::new(rs.clone())),
-            })),
+            }))
+        }
         LinkSource::ExternalDelimitedFile { path, delimiter, decimal_separator } => {
             let text = policy.read_delimited_text_file(path, "linked file", MAX_CSV_FILE_BYTES)?;
             Ok(Some(OwnedSourcePayload::Delimited { text, delimiter: *delimiter, decimal_separator: *decimal_separator }))

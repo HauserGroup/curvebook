@@ -64,7 +64,7 @@ pub(super) fn render_data_point_drill_back_studio(
         meta,
         &StudioButtonSpec {
             label: &back_lbl,
-            tooltip: "Clear brushed point selection",
+            tooltip: tr(locale, "studio.tip.drill_clear"),
             selected: false,
             enabled: ctx_in.enabled,
             primary: false,
@@ -154,9 +154,9 @@ pub(super) fn render_data_point_drill_back_studio(
         if currently_excluded { tr(locale, "inspector.drill_back.include_point") } else { tr(locale, "inspector.drill_back.exclude_point") };
     let exclude_enabled = ctx_in.enabled && src_exists && !ds_frozen;
     let exclude_disabled_reason = if !src_exists {
-        Some("source sheet no longer exists")
+        Some(tr(locale, "studio.disabled.source_sheet_missing"))
     } else if ds_frozen {
-        Some("source sheet is frozen")
+        Some(tr(locale, "studio.disabled.source_sheet_frozen"))
     } else {
         None
     };
@@ -166,7 +166,7 @@ pub(super) fn render_data_point_drill_back_studio(
         meta,
         &StudioButtonSpec {
             label: exclude_lbl,
-            tooltip: "Toggle exclusion flag for this datum cell (table.excludeCells)",
+            tooltip: tr(locale, "studio.tip.drill_exclude"),
             selected: currently_excluded,
             enabled: exclude_enabled,
             primary: false,
@@ -204,13 +204,13 @@ pub(super) fn render_data_point_drill_back_studio(
         meta,
         &StudioButtonSpec {
             label: tr(locale, "inspector.drill_back.format_point"),
-            tooltip: "Customize individual point color, shape, and size",
+            tooltip: tr(locale, "studio.tip.drill_format_point"),
             selected: false,
             enabled: format_enabled,
             primary: false,
             widget_id: "inspector.drill_back.format_point",
             command_id: Some("ui.formatPoints.open"),
-            disabled_reason: (ctx_in.enabled && resolved_series_idx.is_none()).then_some("brushed cell is not a plotted series on this graph"),
+            disabled_reason: (ctx_in.enabled && resolved_series_idx.is_none()).then_some(tr(locale, "studio.disabled.brushed_not_on_graph")),
         },
     ) && let Some(series_idx) = resolved_series_idx
     {
@@ -240,13 +240,13 @@ pub(super) fn render_data_point_drill_back_studio(
         meta,
         &StudioButtonSpec {
             label: tr(tokens.locale, "inspector.drill_back.go"),
-            tooltip: "Navigate to source data table and select exact cell",
+            tooltip: tr(locale, "studio.tip.drill_jump"),
             selected: false,
             enabled: ctx_in.enabled && src_exists,
             primary: true,
             widget_id: "inspector.drill_back.jump",
             command_id: Some("sheet.select"),
-            disabled_reason: (!src_exists).then_some("source sheet no longer exists"),
+            disabled_reason: (!src_exists).then_some(tr(locale, "studio.disabled.source_sheet_missing")),
         },
     ) {
         intents.push_engine("sheet.select", json!({ "sheet_id": brushed.sheet_id.as_str() }));

@@ -1082,3 +1082,438 @@ fn tost_decision_requires_ci_strictly_outside_bounds_for_not_equivalent() {
     assert!(outside.ci_tost.0 >= 1.0);
     assert_eq!(outside.decision, TostDecision::NotEquivalent);
 }
+
+#[test]
+fn cb006_brunner_munzel_directional_alternatives_control_fpr_and_swap_symmetry() {
+    use curvebook_doc::analysis::AlternativeHypothesis;
+    use curvebook_stats::two_group::{BrunnerMunzelPMethod, brunner_munzel, brunner_munzel_with_alternative};
+
+    // 1. Reversing group order swaps Greater <-> Less P-values exactly (asymptotic & exact perm).
+    let a = [1.0, 2.0, 3.5, 4.0, 5.0, 6.0];
+    let b = [4.5, 6.5, 7.0, 8.0, 9.0, 10.0];
+    for p_method in [BrunnerMunzelPMethod::AsymptoticT, BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 1_000, seed: 7 }] {
+        let g_ab = brunner_munzel_with_alternative(&a, &b, AlternativeHypothesis::Greater, conf(95.0), p_method).unwrap();
+        let l_ab = brunner_munzel_with_alternative(&a, &b, AlternativeHypothesis::Less, conf(95.0), p_method).unwrap();
+        let g_ba = brunner_munzel_with_alternative(&b, &a, AlternativeHypothesis::Greater, conf(95.0), p_method).unwrap();
+        let l_ba = brunner_munzel_with_alternative(&b, &a, AlternativeHypothesis::Less, conf(95.0), p_method).unwrap();
+
+        assert_close(g_ab.p_value, l_ba.p_value, 1e-12, "swap Greater(A,B) == Less(B,A)");
+        assert_close(l_ab.p_value, g_ba.p_value, 1e-12, "swap Less(A,B) == Greater(B,A)");
+        assert!(g_ab.p_value < 0.05, "B > A so Greater(A,B) should be small: {}", g_ab.p_value);
+        assert!(l_ab.p_value > 0.95, "B > A so Less(A,B) should be large: {}", l_ab.p_value);
+    }
+
+    // Legacy two_tailed = false maps to invariant Greater (never data-snooped sign(W)).
+    let legacy_ba = brunner_munzel(&b, &a, false, conf(95.0)).unwrap();
+    let explicit_g_ba =
+        brunner_munzel_with_alternative(&b, &a, AlternativeHypothesis::Greater, conf(95.0), BrunnerMunzelPMethod::AsymptoticT).unwrap();
+    assert_close(legacy_ba.p_value, explicit_g_ba.p_value, 1e-15, "legacy two_tailed=false maps to fixed Greater");
+
+    // 2. Exhaustive 924-permutation exchangeable-null check (12 distinct values, 6 vs 6 -> C(12,6) = 924).
+    let pool: [f64; 12] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0];
+    let mut comb = [0_usize, 1, 2, 3, 4, 5];
+    let mut total = 0_usize;
+    let mut rej_asym_two = 0_usize;
+    let mut rej_asym_greater = 0_usize;
+    let mut rej_asym_less = 0_usize;
+    let mut rej_perm_two = 0_usize;
+    let mut rej_perm_greater = 0_usize;
+    let mut rej_perm_less = 0_usize;
+
+    let perm_method = BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 1_000, seed: 1 };
+    loop {
+        let mut ga = Vec::with_capacity(6);
+        let mut gb = Vec::with_capacity(6);
+        let mut c_idx = 0;
+        for (idx, &val) in pool.iter().enumerate() {
+            if c_idx < 6 && comb[c_idx] == idx {
+                ga.push(val);
+                c_idx += 1;
+            } else {
+                gb.push(val);
+            }
+        }
+        total += 1;
+
+        if brunner_munzel_with_alternative(&ga, &gb, AlternativeHypothesis::TwoSided, conf(95.0), BrunnerMunzelPMethod::AsymptoticT).unwrap().p_value
+            <= 0.05
+        {
+            rej_asym_two += 1;
+        }
+        if brunner_munzel_with_alternative(&ga, &gb, AlternativeHypothesis::Greater, conf(95.0), BrunnerMunzelPMethod::AsymptoticT).unwrap().p_value
+            <= 0.05
+        {
+            rej_asym_greater += 1;
+        }
+        if brunner_munzel_with_alternative(&ga, &gb, AlternativeHypothesis::Less, conf(95.0), BrunnerMunzelPMethod::AsymptoticT).unwrap().p_value
+            <= 0.05
+        {
+            rej_asym_less += 1;
+        }
+        if brunner_munzel_with_alternative(&ga, &gb, AlternativeHypothesis::TwoSided, conf(95.0), perm_method).unwrap().p_value <= 0.05 {
+            rej_perm_two += 1;
+        }
+        if brunner_munzel_with_alternative(&ga, &gb, AlternativeHypothesis::Greater, conf(95.0), perm_method).unwrap().p_value <= 0.05 {
+            rej_perm_greater += 1;
+        }
+        if brunner_munzel_with_alternative(&ga, &gb, AlternativeHypothesis::Less, conf(95.0), perm_method).unwrap().p_value <= 0.05 {
+            rej_perm_less += 1;
+        }
+
+        // Advance 6-combination of 0..12.
+        let mut advanced = false;
+        for i in (0..6).rev() {
+            if comb[i] < 12 - 6 + i {
+                comb[i] += 1;
+                for j in (i + 1)..6 {
+                    comb[j] = comb[j - 1] + 1;
+                }
+                advanced = true;
+                break;
+            }
+        }
+        if !advanced {
+            break;
+        }
+    }
+    assert_eq!(total, 924);
+    for (label, count) in [("perm two-sided", rej_perm_two), ("perm greater", rej_perm_greater), ("perm less", rej_perm_less)] {
+        let fpr = (count as f64) / (total as f64);
+        assert!(fpr <= 0.05 + 1e-12, "{label} FPR {fpr:.4} ({count}/{total}) exceeded 5%");
+    }
+    // Exact studentized permutation controls FPR <= 5% for two-sided, Greater, and Less.
+    for (label, count) in [("perm two-sided", rej_perm_two), ("perm greater", rej_perm_greater), ("perm less", rej_perm_less)] {
+        let fpr = (count as f64) / (total as f64);
+        assert!(fpr <= 0.05 + 1e-12, "{label} FPR {fpr:.4} ({count}/{total}) exceeded 5%");
+    }
+    // Pre-specified one-sided asymptotic alternatives reject symmetrically and stay <= 5% (unlike
+    // post-hoc tail snooping, which rejected rej_asym_greater + rej_asym_less = 90/924 = 9.74%).
+    assert_eq!(rej_asym_greater, rej_asym_less, "exchangeable 6v6 null must give symmetric Greater/Less counts");
+    assert!(rej_asym_two < rej_asym_greater + rej_asym_less);
+    assert!((rej_asym_greater as f64) / (total as f64) <= 0.05 + 1e-12, "asym one-sided FPR {}/{total} exceeded 5%", rej_asym_greater);
+
+    // 3. ResultSheet integration with explicit alternative on TwoGroupSpec.
+    let sheet = col_sheet("bm-alt-sheet", &[("A", &b), ("B", &a)]);
+    let res_less = run_kind(
+        &sheet,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::BrunnerMunzel,
+            two_tailed: false,
+            alternative: Some(AlternativeHypothesis::Less),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let res_greater = run_kind(
+        &sheet,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::BrunnerMunzel,
+            two_tailed: false,
+            alternative: Some(AlternativeHypothesis::Greater),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert!(scalar(&res_less, "PValue") < 0.05);
+    assert!(scalar(&res_greater, "PValue") > 0.95);
+    let tab = res_less.tabs.first().unwrap();
+    assert!(tab.row_labels.iter().any(|l| l == "Hypothesis alternative"));
+}
+
+#[test]
+fn cb019_brunner_munzel_permutation_work_budget_and_cooperative_cancellation() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use curvebook_doc::AnalysisSpec;
+    use curvebook_doc::analysis::AlternativeHypothesis;
+    use curvebook_stats::two_group::{BRUNNER_MUNZEL_MAX_PERMUTATION_WORK, BrunnerMunzelPMethod, brunner_munzel_with_options};
+    use curvebook_stats::{CancellableStatsError, run_analysis_cancellable};
+
+    // 1. Combined work budget rejection (n_total * n_permutations > BRUNNER_MUNZEL_MAX_PERMUTATION_WORK).
+    let big_a: Vec<f64> = (0..600).map(|i| i as f64).collect();
+    let big_b: Vec<f64> = (0..600).map(|i| (i as f64) + 0.5).collect();
+    let planned_work = 1_200_u64 * 100_000_u64;
+    assert!(planned_work > BRUNNER_MUNZEL_MAX_PERMUTATION_WORK);
+    let budget_err = brunner_munzel_with_options(
+        &big_a,
+        &big_b,
+        AlternativeHypothesis::TwoSided,
+        conf(95.0),
+        BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 100_000, seed: 42 },
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(budget_err, CancellableStatsError::Stats(StatsError::InvalidParameter { name: "permutation_work_budget", .. })),
+        "expected permutation_work_budget error, got {budget_err:?}"
+    );
+
+    // 2. Immediate deterministic cooperative cancellation via pre-set flag (direct & dispatch).
+    let small_a = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let small_b = [2.5, 3.5, 4.5, 5.5, 6.5, 7.5];
+    let pre_cancelled = AtomicBool::new(true);
+    let err_exact = brunner_munzel_with_options(
+        &small_a,
+        &small_b,
+        AlternativeHypothesis::TwoSided,
+        conf(95.0),
+        BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 1_000, seed: 1 },
+        Some(&pre_cancelled),
+    )
+    .unwrap_err();
+    assert_eq!(err_exact, CancellableStatsError::Cancelled);
+
+    let mc_a: Vec<f64> = (0..12).map(|i| i as f64).collect();
+    let mc_b: Vec<f64> = (0..12).map(|i| (i as f64) + 0.3).collect();
+    let err_mc = brunner_munzel_with_options(
+        &mc_a,
+        &mc_b,
+        AlternativeHypothesis::TwoSided,
+        conf(95.0),
+        BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 1_000, seed: 1 },
+        Some(&pre_cancelled),
+    )
+    .unwrap_err();
+    assert_eq!(err_mc, CancellableStatsError::Cancelled);
+
+    let sheet = col_sheet("bm-cancel", &[("A", &mc_a), ("B", &mc_b)]);
+    let spec = AnalysisSpec::new(
+        "res-bm-cancel",
+        "bm-cancel",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::BrunnerMunzel,
+            permutation_p: true,
+            permutation_count: Some(1_000),
+            permutation_seed: Some(7),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert_eq!(run_analysis_cancellable(&sheet, &spec, Some(&pre_cancelled)).unwrap_err(), CancellableStatsError::Cancelled);
+
+    // 3. Mid-loop cooperative cancellation stops a long Monte Carlo permutation run cleanly.
+    let mid_a: Vec<f64> = (0..200).map(|i| i as f64).collect();
+    let mid_b: Vec<f64> = (0..200).map(|i| (i as f64) + 0.5).collect();
+    let mid_flag = AtomicBool::new(false);
+    let mid_outcome = std::thread::scope(|s| {
+        let handle = s.spawn(|| {
+            brunner_munzel_with_options(
+                &mid_a,
+                &mid_b,
+                AlternativeHypothesis::TwoSided,
+                conf(95.0),
+                BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 100_000, seed: 11 },
+                Some(&mid_flag),
+            )
+        });
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        mid_flag.store(true, Ordering::Relaxed);
+        handle.join().unwrap()
+    });
+    assert_eq!(mid_outcome.unwrap_err(), CancellableStatsError::Cancelled);
+}
+
+#[test]
+fn cb010_standardized_tost_uses_noncentral_t_and_controls_boundary_type1_error() {
+    use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
+    use curvebook_math::dist::nct_cdf;
+    use curvebook_math::rng::DeterministicRng;
+    use curvebook_stats::two_group::{
+        TostDecision, one_sample_t_test_from_summary, tost_from_one_sample_result, tost_one_sample, tost_paired, tost_unpaired_student, tost_welch,
+    };
+
+    // 1. Audit probe: n = 50, SD = 1, mean = 5.3 / sqrt(50), null = 0, bounds = [-1, 1] standardized.
+    //    Exact noncentral-t p_upper = pt(5.3, 49, ncp = sqrt(50)) = 0.056668... (> 0.05 -> NOT Equivalent).
+    let n = 50.0_f64;
+    let mean = 5.3 / n.sqrt();
+    let one_res = one_sample_t_test_from_summary(mean, 1.0, n, 0.0, true, conf(95.0)).unwrap();
+    let eq_std = EquivalenceSpec { lower: -1.0, upper: 1.0, unit: EquivalenceBoundsUnit::Standardized };
+    let tost = tost_from_one_sample_result(&one_res, eq_std, conf(95.0)).unwrap();
+    let expected_p_upper = nct_cdf(5.3, 49.0, n.sqrt()).unwrap();
+    // oracle: R stats::pt(5.3, df = 49, ncp = sqrt(50)) = 0.0566678319658756
+    assert_close(expected_p_upper, 0.056_667_831_965_875_6, 1e-11, "nct oracle at audit probe");
+    assert_close(tost.p_upper, expected_p_upper, 1e-12, "standardized TOST p_upper");
+    assert_close(tost.p_tost, expected_p_upper, 1e-12, "standardized TOST p_tost");
+    assert!(tost.p_tost > 0.05, "audit probe must NOT reject non-equivalence: {}", tost.p_tost);
+    assert_ne!(tost.decision, TostDecision::Equivalent);
+    assert_eq!(tost.decision, TostDecision::Inconclusive);
+
+    // 2. Verify exact noncentral-t values for d1_oracle_tost_equivalence_r_4_5_2 standardized case
+    //    and dual CI consistency across OneSample, Paired, Pooled Student, and Welch TOST.
+    let a = [10.1, 10.4, 9.9, 10.2, 10.0, 10.3, 9.8, 10.1];
+    let b = [9.2, 11.1, 10.4, 9.5, 10.8, 10.0, 11.4, 9.6, 10.2, 10.7];
+    let eq_05 = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Standardized };
+    for res in [
+        tost_one_sample(&a, 10.0, eq_05, conf(95.0)).unwrap(),
+        tost_paired(&a, &[10.3, 10.2, 10.1, 10.0, 10.2, 10.1, 9.9, 10.3], eq_05, conf(95.0)).unwrap(),
+        tost_unpaired_student(&a, &b, eq_05, conf(95.0)).unwrap(),
+        tost_welch(&a, &b, eq_05, conf(95.0)).unwrap(),
+    ] {
+        let equiv_by_p = res.p_tost < res.alpha;
+        let equiv_by_ci = res.ci_tost.0 > res.raw_bounds.0 && res.ci_tost.1 < res.raw_bounds.1;
+        assert_eq!(equiv_by_p, equiv_by_ci, "CI and p_tost must agree for {}", res.method_label);
+    }
+
+    // 3. Monte Carlo Type I error check at boundary d = 1.0 (bounds [-1.0, 1.0], alpha = 0.05):
+    //    Under central-t, n=50 had ~6.75% FPR; noncentral-t controls FPR near 5%.
+    let mut rng = DeterministicRng::from_seed(0x544F_5354_5F44_3100);
+    let mut next_normal = || -> f64 {
+        let u1 = rng.next_f64().max(1e-15_f64);
+        let u2 = rng.next_f64();
+        (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
+    };
+    let n_sim = 2_000_usize;
+    let mut rej_one = 0_usize;
+    let mut rej_paired = 0_usize;
+    let mut rej_student = 0_usize;
+    let mut rej_welch = 0_usize;
+    for _ in 0..n_sim {
+        let x_one: Vec<f64> = (0..50).map(|_| 1.0 + next_normal()).collect();
+        if tost_one_sample(&x_one, 0.0, eq_std, conf(95.0)).unwrap().decision == TostDecision::Equivalent {
+            rej_one += 1;
+        }
+        let x_p1: Vec<f64> = (0..30).map(|_| 1.0 + next_normal()).collect();
+        let x_p2 = vec![0.0_f64; 30];
+        if tost_paired(&x_p1, &x_p2, eq_std, conf(95.0)).unwrap().decision == TostDecision::Equivalent {
+            rej_paired += 1;
+        }
+        let x_s1: Vec<f64> = (0..20).map(|_| 1.0 + next_normal()).collect();
+        let x_s2: Vec<f64> = (0..30).map(|_| next_normal()).collect();
+        if tost_unpaired_student(&x_s1, &x_s2, eq_std, conf(95.0)).unwrap().decision == TostDecision::Equivalent {
+            rej_student += 1;
+        }
+        // Heteroscedastic Welch boundary: sd_a = 1.0, sd_b = 3.0 -> pooled pop sd = sqrt((19*1 + 29*9)/48)
+        let sp_pop = ((19.0 * 1.0 + 29.0 * 9.0) / 48.0_f64).sqrt();
+        let x_w1: Vec<f64> = (0..20).map(|_| sp_pop + next_normal()).collect();
+        let x_w2: Vec<f64> = (0..30).map(|_| 3.0 * next_normal()).collect();
+        if tost_welch(&x_w1, &x_w2, eq_std, conf(95.0)).unwrap().decision == TostDecision::Equivalent {
+            rej_welch += 1;
+        }
+    }
+    for (name, rej) in [("one-sample", rej_one), ("paired", rej_paired), ("student", rej_student), ("welch", rej_welch)] {
+        let fpr = (rej as f64) / (n_sim as f64);
+        assert!(fpr <= 0.06, "{name} standardized TOST boundary FPR {fpr:.4} ({rej}/{n_sim}) too high");
+    }
+}
+
+#[test]
+fn cb017_ratio_and_lognormal_bootstrap_resample_on_primary_log_scale() {
+    use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec};
+    use curvebook_stats::two_group::ratio_paired_t_test;
+
+    // 1. Audit dataset for RatioPairedT: A = [2, 3, 4, 100, 2], B = [1, 1, 2, 200, 1].
+    //    Primary Hedges' gz on ln(A / B) is +0.576291..., whereas untransformed diffs give -0.330438.
+    let a = [2.0, 3.0, 4.0, 100.0, 2.0];
+    let b = [1.0, 1.0, 2.0, 200.0, 1.0];
+    let boot = BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 200, seed: 42 };
+
+    let primary = ratio_paired_t_test(&a, &b, true, conf(95.0)).unwrap();
+    let expected_gz = primary.hedges_gz.unwrap();
+    assert!(expected_gz > 0.57 && expected_gz < 0.58, "unexpected primary gz: {expected_gz}");
+
+    let sheet = col_sheet("cb017-ratio", &[("A", &a), ("B", &b)]);
+    let res = run_kind(
+        &sheet,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::RatioPairedT, bootstrap_ci: Some(boot), ..Default::default() }),
+    )
+    .unwrap();
+
+    let boot_tab = res.tabs.iter().find(|t| t.id == "bootstrap-ci").expect("bootstrap-ci tab");
+    let gz_idx = boot_tab.row_labels.iter().position(|l| l == "Hedges' gz (ln scale)").expect("Hedges' gz (ln scale) row");
+    let boot_gz = match boot_tab.rows[gz_idx][0] {
+        curvebook_doc::ResultCell::Number { value: v, .. } => v,
+        ref other => panic!("expected numeric Hedges' gz cell, got {other:?}"),
+    };
+    assert_close(boot_gz, expected_gz, 1e-12, "bootstrap Hedges' gz matches primary ratio paired t-test");
+
+    let gmr_idx = boot_tab.row_labels.iter().position(|l| l == "Geometric mean of ratios (A / B)").expect("Geometric mean of ratios row");
+    let boot_gmr = match boot_tab.rows[gmr_idx][0] {
+        curvebook_doc::ResultCell::Number { value: v, .. } => v,
+        ref other => panic!("expected numeric GMR cell, got {other:?}"),
+    };
+    assert_close(boot_gmr, primary.geometric_mean_ratio.unwrap(), 1e-12, "bootstrap GMR matches primary GMR");
+    assert_close(scalar(&res, "BootstrapGeometricMeanRatioLower"), scalar(&res, "BootstrapMeanDiffLower").exp(), 1e-12, "GMR lower == exp(ln lower)");
+    assert_close(scalar(&res, "BootstrapGeometricMeanRatioUpper"), scalar(&res, "BootstrapMeanDiffUpper").exp(), 1e-12, "GMR upper == exp(ln upper)");
+
+    // 2. Unpaired lognormal variants also resample on ln scale and match primary Hedges' g (ln scale).
+    let ua = [2.0, 4.0, 8.0, 16.0, 32.0];
+    let ub = [1.0, 2.0, 4.0, 8.0, 100.0];
+    let usheet = col_sheet("cb017-lognormal", &[("A", &ua), ("B", &ub)]);
+    for method in [TwoGroupMethod::LognormalUnpairedT, TwoGroupMethod::LognormalWelchT] {
+        let ures =
+            run_kind(&usheet, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, bootstrap_ci: Some(boot), ..Default::default() })).unwrap();
+        let u_boot_tab = ures.tabs.iter().find(|t| t.id == "bootstrap-ci").unwrap();
+        let g_idx = u_boot_tab.row_labels.iter().position(|l| l == "Hedges' g (ln scale)").unwrap();
+        let boot_g = match u_boot_tab.rows[g_idx][0] {
+            curvebook_doc::ResultCell::Number { value: v, .. } => v,
+            ref other => panic!("expected numeric Hedges' g cell, got {other:?}"),
+        };
+        assert_close(boot_g, scalar(&ures, "HedgesG"), 1e-12, "unpaired lognormal bootstrap Hedges' g matches primary");
+        assert!(u_boot_tab.row_labels.iter().any(|l| l == "Geometric mean ratio (A / B)"));
+    }
+}
+
+#[test]
+fn cb021_jzs_bayes_factor_extreme_wide_prior_monotone_and_matches_limit() {
+    use curvebook_stats::two_group::jzs_t_bayes_factor;
+
+    // t = 0, N = 20, df = 19, r = 1e308 vs 1.7e308:
+    // Analytical large-r limit at t = 0: BF10 ~ sqrt(2 / (pi * N)) / r.
+    let r1 = 1e308_f64;
+    let r2 = 1.7e308_f64;
+    let bf1 = jzs_t_bayes_factor(0.0, 20.0, 19.0, r1).unwrap();
+    let bf2 = jzs_t_bayes_factor(0.0, 20.0, 19.0, r2).unwrap();
+
+    assert!(bf1.log_bf10.is_finite());
+    assert!(bf2.log_bf10.is_finite());
+    assert!(bf2.log_bf10 < bf1.log_bf10, "widening prior from {r1:e} to {r2:e} must strictly decrease ln(BF10)");
+    assert!(bf2.bf10 < bf1.bf10, "widening prior from {r1:e} to {r2:e} must strictly decrease BF10");
+
+    let limit1 = 0.5 * (2.0 / (std::f64::consts::PI * 20.0)).ln() - r1.ln();
+    let limit2 = 0.5 * (2.0 / (std::f64::consts::PI * 20.0)).ln() - r2.ln();
+    assert_close(bf1.log_bf10, limit1, 1e-10, "ln(BF10) at r=1e308 matches analytical large-scale limit");
+    assert_close(bf2.log_bf10, limit2, 1e-10, "ln(BF10) at r=1.7e308 matches analytical large-scale limit");
+}
+
+#[test]
+fn cb025_jzs_sensitivity_grid_failure_preserves_selected_prior_result() {
+    use curvebook_doc::{BayesFactorSpec, ChecklistStatus, ResultCell};
+    use curvebook_stats::two_group::jzs_t_bayes_factor;
+
+    // Audit dataset: [1 - 1e-8, 1 + 1e-8] vs hypothetical = 0 with r = 1e8 (t = 1e8, N = 2, df = 1).
+    let vals = [1.0 - 1e-8, 1.0 + 1e-8];
+    let direct = jzs_t_bayes_factor(1e8, 2.0, 1.0, 1e8).unwrap();
+    assert!(direct.bf10 > 3.0e7 && direct.bf10 < 4.0e7, "unexpected direct BF10: {}", direct.bf10);
+
+    let sheet = col_sheet("cb025-jzs", &[("X", &vals)]);
+    let res = run_kind(
+        &sheet,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::OneSampleT { hypothetical: 0.0 },
+            bayes_factor: Some(BayesFactorSpec { prior_scale_r: 1e8 }),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+
+    // Selected-prior result MUST be published on main tab and scalars even when sensitivity points fail.
+    let sheet_bf10 = scalar(&res, "BF10");
+    assert!((sheet_bf10 - direct.bf10).abs() <= 1e-7 * direct.bf10, "selected-prior BF10 mismatch: sheet={sheet_bf10} vs direct={}", direct.bf10);
+    assert_close(scalar(&res, "BayesFactorPriorScaleR"), 1e8, 1e-12, "selected prior scale preserved");
+    let main_tab = res.tabs.first().unwrap();
+    assert!(main_tab.row_labels.iter().any(|l| l == "Bayes factor (BF10)"));
+
+    let rob_tab = res.tabs.iter().find(|t| t.id == "bayes-factor-robustness").expect("robustness tab present");
+    let has_selected_row = rob_tab.rows.iter().any(|row| {
+        matches!(row[0], ResultCell::Number { value: r, .. } if (r - 1e8).abs() <= 1.0)
+            && matches!(row[1], ResultCell::Number { value: v, .. } if v > 3.0e7)
+    });
+    assert!(has_selected_row, "robustness tab must include the successful r=1e8 point");
+
+    let unavailable_rows = rob_tab.rows.iter().filter(|row| matches!(&row[1], ResultCell::Text(s) if s == "Unavailable")).count();
+    assert!(unavailable_rows > 0, "expected failing extreme sensitivity grid point(s) to be marked Unavailable");
+    assert!(
+        res.checklist.iter().any(|c| c.assumption == "JZS Bayes factor sensitivity grid" && c.status == ChecklistStatus::Warn),
+        "expected checklist warning naming failed sensitivity points"
+    );
+}

@@ -887,3 +887,58 @@ fn pathless_or_post_mutated_save_and_live_quit_drain() -> Result<(), Box<dyn std
     );
     Ok(())
 }
+
+#[test]
+fn pathless_return_bytes_save_preserves_dirty_state_and_disk_file() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDirGuard::new("cb009-pathless-save")?;
+    let save_path = tmp.child("saved-study.curvebook");
+    let auth = ControlAuth::generate()?;
+    let (mut rt, wid) = open_host_window(false, false, None, 1024.0, 640.0)?;
+    {
+        let win = rt.window_mut(wid)?;
+        win.execute_and_journal("sheet.createData", json!({ "sheet_id": "d1", "title": "Study", "kind": "column", "cols": 1, "rows": 2 }))?;
+        win.execute_and_journal("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 10.0 }))?;
+        win.execute_and_journal("project.save", json!({ "path": save_path.to_string_lossy() }))?;
+        assert!(!win.has_unsaved_changes());
+    }
+    let disk_before = fs::read(&save_path)?;
+
+    // Mutate the file-backed window so it becomes dirty.
+    {
+        let win = rt.window_mut(wid)?;
+        win.execute_and_journal("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 99.0 }))?;
+        assert!(win.has_unsaved_changes() && win.app().session().is_dirty());
+    }
+
+    // Dispatch pathless `project.save` with `return_bytes: true` across direct, `command.run`,
+    // `engine.execute`, and `ui.invoke_menu` control frames.
+    for (idx, req) in [
+        json!({ "id": "rb-1", "method": "project.save", "params": { "return_bytes": true } }),
+        json!({ "id": "rb-2", "method": "command.run", "params": { "command": "project.save", "params": { "return_bytes": true } } }),
+        json!({ "id": "rb-3", "method": "engine.execute", "params": { "command_id": "project.save", "params": { "return_bytes": true } } }),
+        json!({ "id": "rb-4", "method": "ui.invoke_menu", "params": { "command_id": "project.save", "params": { "return_bytes": true } } }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut raw = serde_json::to_vec(&req)?;
+        raw.push(b'\n');
+        let win = rt.window_mut(wid)?;
+        let out = win.dispatch_live_control_frame_with_hook(&raw, &auth, true, |_, _| Ok(()))?;
+        let resp: Value = serde_json::from_slice(&out.response_bytes)?;
+        assert_eq!(resp["ok"], json!(true), "req {idx} failed: {resp}");
+        assert_eq!(resp["result"]["payload"]["path"], Value::Null, "req {idx} must report null path");
+        let b64 = resp["result"]["payload"]["bytes_base64"].as_str().ok_or("missing bytes_base64")?;
+        let decoded = decode_base64(b64)?;
+        let in_mem_doc = curvebook_format::open_project_bytes(&decoded)?;
+        assert_eq!(
+            in_mem_doc.data_sheet(&SheetId::new("d1")).and_then(|d| d.cell(CellCoord::new(0, 0, 0))).and_then(|c| c.active_number()),
+            Some(99.0)
+        );
+        assert_eq!(fs::read(&save_path)?, disk_before, "disk archive must remain unchanged after req {idx}");
+        assert!(win.has_unsaved_changes(), "window must remain dirty after pathless return_bytes save {idx}");
+        assert!(win.app().session().is_dirty());
+        assert!(win.window_title().contains(" *"));
+    }
+    Ok(())
+}

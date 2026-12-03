@@ -3474,10 +3474,11 @@ fn d1_oracle_tost_equivalence_r_4_5_2() {
     assert_approx_eq(sd_res.raw_bounds.0, -0.279_200_868_551_658, 1e-10, 1e-10, "Student TOST std raw lo");
     assert_approx_eq(sd_res.raw_bounds.1, 0.279_200_868_551_658, 1e-10, 1e-10, "Student TOST std raw hi");
     assert_approx_eq(sd_res.t_lower, 0.336_768_190_528_67, 1e-10, 1e-10, "Student TOST std t_lo");
-    assert_approx_eq(sd_res.p_lower, 0.370_334_219_611_111, 1e-10, 1e-10, "Student TOST std p_lo");
+    // Standardized TOST uses exact noncentral-t p-values (R `stats::pt(t_obs, df, ncp = d * sqrt(n_eff))`).
+    assert_approx_eq(sd_res.p_lower, 0.364_966_424_487_391, 1e-10, 1e-10, "Student TOST std p_lo");
     assert_approx_eq(sd_res.t_upper, -1.771_416_916_250_25, 1e-10, 1e-10, "Student TOST std t_hi");
-    assert_approx_eq(sd_res.p_upper, 0.047_767_072_697_369_8, 1e-10, 1e-10, "Student TOST std p_hi");
-    assert_approx_eq(sd_res.p_tost, 0.370_334_219_611_111, 1e-10, 1e-10, "Student TOST std p_tost");
+    assert_approx_eq(sd_res.p_upper, 0.040_347_891_426_800_7, 1e-10, 1e-10, "Student TOST std p_hi");
+    assert_approx_eq(sd_res.p_tost, 0.364_966_424_487_391, 1e-10, 1e-10, "Student TOST std p_tost");
     assert_eq!(sd_res.decision, TostDecision::Inconclusive);
 
     // 4. Paired TOST (bounds [-0.4, 0.4], alpha = 0.05)

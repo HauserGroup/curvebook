@@ -4,7 +4,7 @@
 use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, BaselineOperation, Cell, CellCoord, CellValue, CiBound, ColorChannelMapping, ConstantValue, DataSheet,
+    AnalysisKind, AnalysisSpec, BaselineKind, BaselineOperation, Cell, CellCoord, CellValue, CiBound, ColorChannelMapping, ConstantValue, DataSheet,
     DerivedColumnFormula, GraphSheet, GraphSpec, HookSource, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InfoSheet, InternalLinkKind,
     LevelOrderKind, LevelOrderSpec, LinkSource, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode, NestedTable,
     NonlinearFitSpec, NormalizeAnchor, ParameterRule, ParameterScope, ProjectDocument, ResultCell, ResultSheet, ResultStatus, ResultTab,
@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::common::{
     TempWorkspace, assert_bad_input, assert_bad_inputs, assert_err_cases, assert_err_code, col_sheet, ds, grouped_rep_sheet, gs, info, mv_sheet,
-    ok_cmd, ok_typed, redo_cmd, rs, run_wire_as_typed, scalar, session_with, undo_cmd, xy_sheet,
+    ok_cmd, ok_typed, redo_cmd, rs, run_wire_as_typed, save_and_reopen, scalar, session_with, undo_cmd, xy_sheet,
 };
 
 fn mv_table<'a>(session: &'a Session, id: &str) -> &'a MultipleVariablesTable {
@@ -1478,4 +1478,127 @@ fn r2_s05_01_table_paste_and_clear_prune_exclusion_notes() {
     assert_eq!((ds(&session, "col-pr").exclusion_notes.len(), ds(&session, "col-pr").exclusion_notes[0].coord), (1, CellCoord::new(1, 0, 0)));
     ok_cmd(&mut session, "table.clearCells", json!({ "sheet_id": "col-pr", "all": true }));
     assert!(ds(&session, "col-pr").exclusion_notes.is_empty());
+}
+
+#[test]
+fn mv_rename_collision_with_formula_dependency_rejected_and_values_preserved() {
+    let dir = TempWorkspace::new("mv-rename-collision");
+    let mv = mv_sheet("mv-1", "Cohort", &[], &[("Control", None, &num_cells(&[100.0, 200.0])), ("Treatment", None, &num_cells(&[10.0, 20.0]))]);
+    let mut session = session_with("MV Rename Collision", vec![mv]);
+    ok_cmd(&mut session, "table.setCalculatedVariable", json!({ "sheet_id": "mv-1", "title": "Double", "formula": "=[Treatment] * 2" }));
+    assert_eq!(
+        (mv_table(&session, "mv-1").variables[2].cells[0].active_number(), mv_table(&session, "mv-1").variables[2].cells[1].active_number()),
+        (Some(20.0), Some(40.0))
+    );
+
+    assert_err_cases(
+        &mut session,
+        &[
+            ("table.setTitles", json!({ "sheet_id": "mv-1", "col": 1, "title": "Control" }), ErrorCode::Conflict),
+            ("table.setTitles", json!({ "sheet_id": "mv-1", "col": 1, "title": "control" }), ErrorCode::Conflict),
+            ("table.setTitles", json!({ "sheet_id": "mv-1", "titles": ["Control", "Control"] }), ErrorCode::Conflict),
+            ("table.setTitles", json!({ "sheet_id": "mv-1", "col": 0, "title": "Treatment" }), ErrorCode::Conflict),
+        ],
+    );
+
+    let mv_after = mv_table(&session, "mv-1");
+    assert_eq!((mv_after.variables[0].title.as_str(), mv_after.variables[1].title.as_str()), ("Control", "Treatment"));
+    assert!(
+        matches!(&mv_after.variables[2].source, VariableSource::Calculated { formula } if formula.trim_start_matches('=').trim() == "[Treatment] * 2")
+    );
+    assert_eq!((mv_after.variables[2].cells[0].active_number(), mv_after.variables[2].cells[1].active_number()), (Some(20.0), Some(40.0)));
+
+    let mut reopened = save_and_reopen(&mut session, &dir.workdir.join("mv-rename.curvebook"));
+    ok_cmd(&mut reopened, "project.recalculate", json!({}));
+    let mv_reopened = mv_table(&reopened, "mv-1");
+    assert_eq!((mv_reopened.variables[2].cells[0].active_number(), mv_reopened.variables[2].cells[1].active_number()), (Some(20.0), Some(40.0)));
+}
+
+#[test]
+fn convert_archetype_detaching_outgoing_live_link_requires_allow_lossy_and_warns() {
+    let mut session = session_with(
+        "Outgoing Link Lossy",
+        vec![col_sheet("src", "Source", &[("Time", &[1.0, 2.0, 3.0]), ("Signal", &[10.0, 20.0, 30.0])]), col_sheet("dst", "Dest", &[("Copy", &[])])],
+    );
+    ok_cmd(
+        &mut session,
+        "table.pasteLink",
+        json!({
+            "source_sheet_id": "src",
+            "target_sheet_id": "dst",
+            "source_range": { "start": { "row": 0, "col": 0 }, "end": { "row": 2, "col": 0 } },
+            "start_row": 0,
+            "start_col": 0,
+            "link_id": "out-x"
+        }),
+    );
+
+    let preview_out = ok_cmd(&mut session, "table.convertArchetype", json!({ "sheet_id": "src", "target_kind": "XY", "preview_only": true }));
+    assert_eq!(preview_out.payload["preview"]["lossy"], json!(true));
+    let preview_warnings = preview_out.payload["preview"]["warnings"].as_array().unwrap();
+    assert!(preview_warnings.iter().any(|w| w.as_str().is_some_and(|s| s.contains("out-x"))));
+    assert!(preview_out.warnings.iter().any(|s| s.contains("out-x")));
+
+    assert_bad_inputs(
+        &mut session,
+        &[
+            ("table.convertArchetype", json!({ "sheet_id": "src", "target_kind": "XY" })),
+            ("table.convertArchetype", json!({ "sheet_id": "src", "target_kind": "XY", "allow_lossy": false })),
+        ],
+    );
+    assert_eq!(ds(&session, "src").kind(), TableKind::Column);
+    assert_eq!(ds(&session, "dst").linked_regions.len(), 1);
+
+    let converted = ok_cmd(&mut session, "table.convertArchetype", json!({ "sheet_id": "src", "target_kind": "XY", "allow_lossy": true }));
+    assert_eq!(converted.payload["preview"]["lossy"], json!(true));
+    assert!(converted.warnings.iter().any(|s| s.contains("out-x")));
+    assert_eq!(ds(&session, "src").kind(), TableKind::Xy);
+    assert!(ds(&session, "dst").linked_regions.is_empty());
+}
+
+#[test]
+fn convert_column_to_xy_remaps_baseline_columns_and_baseline_kind() {
+    let mut doc = ProjectDocument::new("Baseline Convert").unwrap();
+    doc.add_data_sheet(col_sheet("col-1", "Assay", &[("Time", &[0.0, 1.0, 2.0]), ("Background", &[1.0, 2.0, 3.0]), ("Signal", &[11.0, 14.0, 17.0])]))
+        .unwrap();
+
+    let add_rb = |doc: &mut ProjectDocument, id: &str, baseline_columns: Vec<usize>, baseline_kind: Option<BaselineKind>| {
+        let mut spec = AnalysisSpec::new(
+            id,
+            "col-1",
+            AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
+                baseline_columns,
+                operation: BaselineOperation::Difference,
+                baseline_kind,
+                retain_unselected_columns: false,
+            }),
+        )
+        .unwrap();
+        spec.selected_data_sets = vec![2];
+        doc.add_result_sheet(ResultSheet::new(spec).unwrap()).unwrap();
+    };
+    add_rb(&mut doc, "rb-cols-only", vec![1], None);
+    add_rb(&mut doc, "rb-kind-rowwise", vec![1], Some(BaselineKind::ColumnsRowWise(vec![1])));
+    add_rb(&mut doc, "rb-kind-only-empty-cols", vec![], Some(BaselineKind::ColumnsRowWise(vec![1])));
+    add_rb(&mut doc, "rb-moved-to-x", vec![], Some(BaselineKind::ColumnsRowWise(vec![0])));
+
+    let mut session = Session::from_document(doc);
+    ok_cmd(&mut session, "project.recalculate", json!({}));
+    for rid in ["rb-cols-only", "rb-kind-rowwise", "rb-kind-only-empty-cols"] {
+        let derived = rs(&session, rid).analyzable_data.as_ref().unwrap();
+        let vals: Vec<Option<f64>> = (0..3).map(|r| derived.archetype.data_cell(CellCoord::new(r, 0, 0)).and_then(Cell::active_number)).collect();
+        assert_eq!(vals, vec![Some(10.0), Some(12.0), Some(14.0)]);
+    }
+
+    ok_cmd(&mut session, "table.convertArchetype", json!({ "sheet_id": "col-1", "target_kind": "XY", "allow_lossy": true }));
+    ok_cmd(&mut session, "project.recalculate", json!({}));
+
+    for rid in ["rb-cols-only", "rb-kind-rowwise", "rb-kind-only-empty-cols"] {
+        let rsheet = rs(&session, rid);
+        assert_eq!(rsheet.status, ResultStatus::UpToDate, "expected {rid} UpToDate");
+        let derived = rsheet.analyzable_data.as_ref().unwrap();
+        let vals: Vec<Option<f64>> = (0..3).map(|r| derived.archetype.data_cell(CellCoord::new(r, 0, 0)).and_then(Cell::active_number)).collect();
+        assert_eq!(vals, vec![Some(10.0), Some(12.0), Some(14.0)], "baseline values shifted for {rid}");
+    }
+    assert!(matches!(rs(&session, "rb-moved-to-x").status, ResultStatus::Failed { .. }));
 }

@@ -416,13 +416,86 @@ fn r1_s06_02_snapshot_covered_seq_prevents_double_apply_across_mid_checkpoint_cr
         (legacy.record_command(json!({"op":"inc","delta":1})).unwrap(), legacy.record_command(json!({"op":"inc","delta":2})).unwrap()),
         (1, 2)
     );
-    assert!(legacy.checkpoint(b"SNAPSHOT-SEQ-2").is_err());
+    let legacy_outcome = legacy.checkpoint(b"SNAPSHOT-SEQ-2").unwrap();
+    assert!(
+        legacy_outcome.pending_journal_cleanup
+            && legacy_outcome.covered_seq == 2
+            && !legacy_outcome.is_clean()
+            && legacy_outcome.warnings.iter().any(|w| w.kind == "checkpoint_journal_cleanup_pending")
+    );
     let (reopened_legacy, leg_rep) = CrashRecoveryJournal::open_or_recover(legacy.abandon(), "legacy-2", 2_000, 4_000).unwrap();
     assert!(
         leg_rep.snapshot.as_deref() == Some(b"SNAPSHOT-SEQ-2".as_slice())
             && leg_rep.snapshot_covered_seq == Some(2)
             && leg_rep.recovered_commands.is_empty()
             && reopened_legacy.next_seq() >= 3
+    );
+
+    // Directory-backed post-publication clear_journal failure also commits and recovers the exact snapshot.
+    struct FailClearDirBackend(DirectoryJournalBackend);
+    impl JournalBackend for FailClearDirBackend {
+        fn acquire_lease(&mut self, l: &JournalLockLease, t: u64) -> Result<Option<JournalLockLease>, FormatError> {
+            self.0.acquire_lease(l, t)
+        }
+        fn renew_lease(&mut self, l: &JournalLockLease, t: u64) -> Result<(), FormatError> {
+            self.0.renew_lease(l, t)
+        }
+        fn release_lease(&mut self, o: &str) -> Result<(), FormatError> {
+            self.0.release_lease(o)
+        }
+        fn read_lease(&self) -> Result<Option<JournalLockLease>, FormatError> {
+            self.0.read_lease()
+        }
+        fn write_snapshot_atomic(&mut self, b: &[u8]) -> Result<(), FormatError> {
+            self.0.write_snapshot_atomic(b)
+        }
+        fn write_snapshot_with_seq(&mut self, b: &[u8], seq: u64) -> Result<(), FormatError> {
+            self.0.write_snapshot_with_seq(b, seq)
+        }
+        fn write_snapshot_with_seq_outcome(&mut self, b: &[u8], seq: u64) -> Result<curvebook_format::SnapshotPublishOutcome, FormatError> {
+            self.0.write_snapshot_with_seq_outcome(b, seq)
+        }
+        fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError> {
+            self.0.read_snapshot()
+        }
+        fn read_snapshot_covered_seq(&self) -> Result<Option<u64>, FormatError> {
+            self.0.read_snapshot_covered_seq()
+        }
+        fn read_snapshot_covered_seq_for(&self, b: &[u8]) -> Result<Option<u64>, FormatError> {
+            self.0.read_snapshot_covered_seq_for(b)
+        }
+        fn clear_snapshot_covered_seq(&mut self) -> Result<(), FormatError> {
+            self.0.clear_snapshot_covered_seq()
+        }
+        fn append_journal_line(&mut self, s: &str) -> Result<(), FormatError> {
+            self.0.append_journal_line(s)
+        }
+        fn read_journal_bytes(&self) -> Result<Vec<u8>, FormatError> {
+            self.0.read_journal_bytes()
+        }
+        fn replace_journal_bytes_atomic(&mut self, b: &[u8]) -> Result<(), FormatError> {
+            self.0.replace_journal_bytes_atomic(b)
+        }
+        fn clear_journal(&mut self) -> Result<(), FormatError> {
+            Err(FormatError::Io(String::from("simulated dir clear_journal failure")))
+        }
+    }
+    let fail_clear_dir = TempDirGuard::new("s06-02-dir-fail-clear").unwrap();
+    let (mut dir_fail_j, _) = CrashRecoveryJournal::open_or_recover(
+        FailClearDirBackend(DirectoryJournalBackend::open_dir(fail_clear_dir.path()).unwrap()),
+        "df-1",
+        2_000,
+        1_000,
+    )
+    .unwrap();
+    dir_fail_j.record_command(json!({ "op": "before-commit" })).unwrap();
+    let dir_outcome = dir_fail_j.checkpoint(b"DIR-COMMITTED-SNAP").unwrap();
+    assert!(dir_outcome.pending_journal_cleanup && dir_outcome.covered_seq == 1 && dir_fail_j.has_pending_journal_cleanup());
+    drop(dir_fail_j.abandon());
+    let (_reopened_df, df_rep) = open_dir_journal(fail_clear_dir.path(), "df-2", 2_000, 4_000).unwrap();
+    assert_eq!(
+        (df_rep.snapshot.as_deref(), df_rep.snapshot_covered_seq, df_rep.recovered_commands),
+        (Some(b"DIR-COMMITTED-SNAP".as_slice()), Some(1), Vec::new())
     );
 
     let dir = TempDirGuard::new("s06-02-covered-seq").unwrap();

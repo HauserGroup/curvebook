@@ -66,6 +66,15 @@ pub struct JzsRobustnessPoint {
     pub log10_bf10: f64,
 }
 
+/// Independent evaluation outcome for one point on the JZS Bayes-factor prior-sensitivity grid.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JzsRobustnessPointOutcome {
+    /// Cauchy prior scale `r > 0`.
+    pub prior_scale_r: f64,
+    /// Result of evaluating [`jzs_t_bayes_factor`] at `prior_scale_r`.
+    pub result: Result<JzsBayesFactorResult, StatsError>,
+}
+
 /// Returns `true` when `method` has a standard JZS Bayes factor form (one-sample, paired, or
 /// pooled unpaired Student *t*-test, including log-scale Student *t*-tests). Welch unequal-variance
 /// *t*-tests and nonparametric tests return `false`.
@@ -113,10 +122,15 @@ pub fn jzs_t_bayes_factor(t: f64, effective_n: f64, df: f64, prior_scale_r: f64)
     // - `r` cancels analytically out of the inverse-gamma mixing prior, avoiding underflow at tiny `r`.
     // - Substituting u = sqrt(1 - s) multiplies by |ds/du| = 2u, canceling the (1 - s)^(-1/2)
     //   endpoint singularity at s = 1 so the integrand is C^infinity on [0, 1] for all r > 0.
-    let eff_n_r2 = (effective_n * prior_scale_r) * prior_scale_r;
-    let kappa_lik = if eff_n_r2 > 0.0 && abs_t > 0.0 {
-        let ratio = abs_t / (effective_n.sqrt() * prior_scale_r);
-        if ratio.is_finite() { (ratio * ratio).clamp_or_lo(2.0 / 3.0, 1e150) } else { 1e150 }
+    let kappa_lik = if abs_t > 0.0 {
+        let ln_ratio = abs_t.ln() - 0.5 * effective_n.ln() - prior_scale_r.ln();
+        if ln_ratio >= 172.0 {
+            1e150
+        } else if ln_ratio <= -172.0 {
+            2.0 / 3.0
+        } else {
+            (2.0 * ln_ratio).exp().clamp_or_lo(2.0 / 3.0, 1e150)
+        }
     } else {
         2.0 / 3.0
     };
@@ -157,13 +171,7 @@ pub fn jzs_t_bayes_factor(t: f64, effective_n: f64, df: f64, prior_scale_r: f64)
     Ok(JzsBayesFactorResult { bf10, bf01, log_bf10, log10_bf10, prior_scale_r, effective_n, df })
 }
 
-/// Evaluate the JZS Bayes-factor robustness curve across [`JZS_ROBUSTNESS_GRID_R`] (spanning
-/// `r = 0.1` to `2.0`, including `sqrt(2)/2`, `1.0`, `sqrt(2)`) plus `selected_r` if not already
-/// on the grid, sorted by ascending `r`.
-///
-/// # Errors
-/// Propagates any validation or quadrature error from [`jzs_t_bayes_factor`].
-pub fn jzs_robustness_curve(t: f64, effective_n: f64, df: f64, selected_r: f64) -> Result<Vec<JzsRobustnessPoint>, StatsError> {
+fn robustness_grid_scales(selected_r: f64) -> Result<Vec<f64>, StatsError> {
     if !selected_r.is_finite() || selected_r <= 0.0 {
         return Err(StatsError::InvalidParameter { name: "bayes_factor.prior_scale_r", value: selected_r });
     }
@@ -172,6 +180,17 @@ pub fn jzs_robustness_curve(t: f64, effective_n: f64, df: f64, selected_r: f64) 
         scales.push(selected_r);
         scales.sort_by(f64::total_cmp);
     }
+    Ok(scales)
+}
+
+/// Evaluate the JZS Bayes-factor robustness curve across [`JZS_ROBUSTNESS_GRID_R`] (spanning
+/// `r = 0.1` to `2.0`, including `sqrt(2)/2`, `1.0`, `sqrt(2)`) plus `selected_r` if not already
+/// on the grid, sorted by ascending `r`.
+///
+/// # Errors
+/// Propagates any validation or quadrature error from [`jzs_t_bayes_factor`].
+pub fn jzs_robustness_curve(t: f64, effective_n: f64, df: f64, selected_r: f64) -> Result<Vec<JzsRobustnessPoint>, StatsError> {
+    let scales = robustness_grid_scales(selected_r)?;
     let mut points = Vec::with_capacity(scales.len());
     for r in scales {
         let bf = jzs_t_bayes_factor(t, effective_n, df, r)?;
@@ -180,47 +199,97 @@ pub fn jzs_robustness_curve(t: f64, effective_n: f64, df: f64, selected_r: f64) 
     Ok(points)
 }
 
+/// Evaluate each point on the JZS Bayes-factor robustness grid independently so an extreme
+/// sensitivity preset failure does not suppress the selected-prior result or other valid points.
+///
+/// When `selected_result` is provided, it is reused directly for `selected_r`.
+///
+/// # Errors
+/// Returns [`StatsError::InvalidParameter`] if `t`, `effective_n`, `df`, or `selected_r` fail
+/// input validation.
+pub fn jzs_robustness_curve_partial(
+    t: f64,
+    effective_n: f64,
+    df: f64,
+    selected_r: f64,
+    selected_result: Option<JzsBayesFactorResult>,
+) -> Result<Vec<JzsRobustnessPointOutcome>, StatsError> {
+    if !t.is_finite() {
+        return Err(StatsError::InvalidParameter { name: "bayes_factor_t", value: t });
+    }
+    if !effective_n.is_finite() || effective_n <= 0.0 {
+        return Err(StatsError::InvalidParameter { name: "bayes_factor_effective_n", value: effective_n });
+    }
+    if !df.is_finite() || df < 1.0 {
+        return Err(StatsError::InvalidParameter { name: "bayes_factor_df", value: df });
+    }
+    let scales = robustness_grid_scales(selected_r)?;
+    let mut outcomes = Vec::with_capacity(scales.len());
+    for r in scales {
+        let result = if let Some(sel) = selected_result
+            && (r - selected_r).abs() <= 1e-9
+        {
+            Ok(sel)
+        } else {
+            jzs_t_bayes_factor(t, effective_n, df, r)
+        };
+        outcomes.push(JzsRobustnessPointOutcome { prior_scale_r: r, result });
+    }
+    Ok(outcomes)
+}
+
+/// Evaluate `ln(1 + q^2)` accurately from `ln(q)` without overflow or premature squaring underflow.
+#[inline]
+fn ln_1p_sq_from_log(ln_q: f64) -> f64 {
+    if ln_q < -16.0 {
+        if ln_q < -372.0 { 0.0 } else { (2.0 * ln_q).exp() }
+    } else if ln_q < 345.0 {
+        let q = ln_q.exp();
+        (q * q).ln_1p()
+    } else {
+        2.0 * ln_q
+    }
+}
+
 /// Evaluate `ln(integrand(g(u)) * |dg/du|) - L_0` where `g(u) = r^2 * kappa * (1 - u^2) / u^2`
 /// on `u in [0, 1)`.
 ///
-/// Using `h = hypot(u, sqrt(N * s) * r * sqrt(kappa))` computes `sqrt(u^2 + N r^2 kappa s)`
-/// without intermediate overflow or underflow across the full `f64` exponent range, while the
-/// `2 * (u / h)` Jacobian factor remains bounded in `[0, 2]` even as `r -> 0`.
+/// Evaluates `h = sqrt(u^2 + N * r^2 * kappa * s)` and `ln(u / h)` entirely in log space so
+/// extreme `r` (up to `f64::MAX`) and tiny `r` (down to subnormals) never overflow intermediate
+/// products before `hypot`.
 fn log_integrand(u: f64, kappa: f64, abs_t: f64, effective_n: f64, df: f64, r: f64) -> f64 {
-    if !(0.0..1.0).contains(&u) {
+    if !(0.0..1.0).contains(&u) || u <= 0.0 {
         return f64::NEG_INFINITY;
     }
     let s = (1.0 - u) * (1.0 + u);
     if s <= 0.0 {
         return f64::NEG_INFINITY;
     }
-    let sqrt_term = (effective_n * s).sqrt() * (r * kappa.sqrt());
-    if !sqrt_term.is_finite() {
+    let ln_u = u.ln();
+    let ln_s = s.ln();
+    let ln_kappa = kappa.ln();
+    let ln_sqrt_term = 0.5 * (effective_n.ln() + ln_s + ln_kappa) + r.ln();
+    if !ln_sqrt_term.is_finite() {
         return f64::NEG_INFINITY;
     }
-    let u_over_h = if u == 0.0 {
-        if sqrt_term == 0.0 { 1.0 } else { return f64::NEG_INFINITY }
+    let ln_h = if ln_u >= ln_sqrt_term {
+        let diff = 2.0 * (ln_sqrt_term - ln_u);
+        let corr = if diff < -745.0 { 0.0 } else { 0.5 * diff.exp().ln_1p() };
+        ln_u + corr
     } else {
-        let h = u.hypot(sqrt_term);
-        if h <= 0.0 || !h.is_finite() {
-            return f64::NEG_INFINITY;
-        }
-        u / h
+        let diff = 2.0 * (ln_u - ln_sqrt_term);
+        let corr = if diff < -745.0 { 0.0 } else { 0.5 * diff.exp().ln_1p() };
+        ln_sqrt_term + corr
     };
+    let ln_u_over_h = ln_u - ln_h;
 
     let half_nu_plus_1 = 0.5 * (df + 1.0);
     let log_null_vs_alt = if abs_t == 0.0 {
         0.0
     } else {
-        let q0 = abs_t / df.sqrt();
-        let q_alt = q0 * u_over_h;
-        if q0 < 1e150 {
-            half_nu_plus_1 * ((q0 * q0).ln_1p() - (q_alt * q_alt).ln_1p())
-        } else {
-            let ln_null = 2.0 * (abs_t.ln() - 0.5 * df.ln());
-            let ln_alt = if q_alt < 1e150 { (q_alt * q_alt).ln_1p() } else { 2.0 * q_alt.ln() };
-            half_nu_plus_1 * (ln_null - ln_alt)
-        }
+        let ln_q0 = abs_t.ln() - 0.5 * df.ln();
+        let ln_q_alt = ln_q0 + ln_u_over_h;
+        half_nu_plus_1 * (ln_1p_sq_from_log(ln_q0) - ln_1p_sq_from_log(ln_q_alt))
     };
 
     let prior_exp = -0.5 * (u * u) / (kappa * s);
@@ -229,7 +298,7 @@ fn log_integrand(u: f64, kappa: f64, abs_t: f64, effective_n: f64, df: f64, r: f
     }
 
     let half_ln_2pi = 0.5 * (2.0 * PI).ln();
-    (2.0 * u_over_h).ln() - 0.5 * kappa.ln() - 1.5 * s.ln() - half_ln_2pi + prior_exp + log_null_vs_alt
+    (std::f64::consts::LN_2 + ln_u_over_h) - 0.5 * ln_kappa - 1.5 * ln_s - half_ln_2pi + prior_exp + log_null_vs_alt
 }
 
 /// Re-center the dimensionless scale `kappa` once so the integrand mode sits near `u = 1/sqrt(2)`.

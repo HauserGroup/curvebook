@@ -585,3 +585,151 @@ fn control_requests_roll_back_ui_and_journal_when_journal_write_fails() -> Resul
     assert_eq!(ds.cell(CellCoord::new(1, 0, 0)).and_then(|c| c.active_number()), Some(34.5));
     Ok(())
 }
+
+#[test]
+fn desktop_post_publication_clear_journal_failure_preserves_edit_and_matches_recovery() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct ClearFailDirBackend {
+        inner: DirectoryJournalBackend,
+        fail_clear: Arc<AtomicBool>,
+        fail_snapshot: Arc<AtomicBool>,
+    }
+    impl JournalBackend for ClearFailDirBackend {
+        fn acquire_lease(
+            &mut self,
+            lease: &curvebook_format::JournalLockLease,
+            now_epoch_ms: u64,
+        ) -> Result<Option<curvebook_format::JournalLockLease>, curvebook_format::FormatError> {
+            self.inner.acquire_lease(lease, now_epoch_ms)
+        }
+        fn renew_lease(&mut self, lease: &curvebook_format::JournalLockLease, now_epoch_ms: u64) -> Result<(), curvebook_format::FormatError> {
+            self.inner.renew_lease(lease, now_epoch_ms)
+        }
+        fn release_lease(&mut self, owner_id: &str) -> Result<(), curvebook_format::FormatError> {
+            self.inner.release_lease(owner_id)
+        }
+        fn read_lease(&self) -> Result<Option<curvebook_format::JournalLockLease>, curvebook_format::FormatError> {
+            self.inner.read_lease()
+        }
+        fn write_snapshot_atomic(&mut self, bytes: &[u8]) -> Result<(), curvebook_format::FormatError> {
+            if self.fail_snapshot.load(Ordering::Acquire) {
+                return Err(curvebook_format::FormatError::Io(String::from("injected pre-pub snapshot failure")));
+            }
+            self.inner.write_snapshot_atomic(bytes)
+        }
+        fn write_snapshot_with_seq(&mut self, bytes: &[u8], covered_seq: u64) -> Result<(), curvebook_format::FormatError> {
+            if self.fail_snapshot.load(Ordering::Acquire) {
+                return Err(curvebook_format::FormatError::Io(String::from("injected pre-pub snapshot failure")));
+            }
+            self.inner.write_snapshot_with_seq(bytes, covered_seq)
+        }
+        fn write_snapshot_with_seq_outcome(
+            &mut self,
+            bytes: &[u8],
+            covered_seq: u64,
+        ) -> Result<curvebook_format::SnapshotPublishOutcome, curvebook_format::FormatError> {
+            if self.fail_snapshot.load(Ordering::Acquire) {
+                return Err(curvebook_format::FormatError::Io(String::from("injected pre-pub snapshot failure")));
+            }
+            self.inner.write_snapshot_with_seq_outcome(bytes, covered_seq)
+        }
+        fn read_snapshot(&self) -> Result<Option<Vec<u8>>, curvebook_format::FormatError> {
+            self.inner.read_snapshot()
+        }
+        fn read_snapshot_covered_seq(&self) -> Result<Option<u64>, curvebook_format::FormatError> {
+            self.inner.read_snapshot_covered_seq()
+        }
+        fn read_snapshot_covered_seq_for(&self, snapshot_bytes: &[u8]) -> Result<Option<u64>, curvebook_format::FormatError> {
+            self.inner.read_snapshot_covered_seq_for(snapshot_bytes)
+        }
+        fn clear_snapshot_covered_seq(&mut self) -> Result<(), curvebook_format::FormatError> {
+            self.inner.clear_snapshot_covered_seq()
+        }
+        fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), curvebook_format::FormatError> {
+            self.inner.append_journal_line(ndjson_line)
+        }
+        fn read_journal_bytes(&self) -> Result<Vec<u8>, curvebook_format::FormatError> {
+            self.inner.read_journal_bytes()
+        }
+        fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), curvebook_format::FormatError> {
+            self.inner.replace_journal_bytes_atomic(bytes)
+        }
+        fn clear_journal(&mut self) -> Result<(), curvebook_format::FormatError> {
+            if self.fail_clear.load(Ordering::Acquire) {
+                return Err(curvebook_format::FormatError::Io(String::from("injected post-pub clear_journal failure")));
+            }
+            self.inner.clear_journal()
+        }
+    }
+
+    let dir = TempDirGuard::new("cb001-desktop-post-pub")?;
+    let recovery_dir = dir.child("recovery");
+    let viewport = ViewportMetrics::new(1024.0, 640.0, 1.0);
+    let fail_clear = Arc::new(AtomicBool::new(false));
+    let fail_snapshot = Arc::new(AtomicBool::new(false));
+
+    let backend = ClearFailDirBackend {
+        inner: DirectoryJournalBackend::open_dir(&recovery_dir)?,
+        fail_clear: Arc::clone(&fail_clear),
+        fail_snapshot: Arc::clone(&fail_snapshot),
+    };
+    let (journal, _) = CrashRecoveryJournal::open_or_recover(backend, "cb001-owner-1", 1_000, 1_000)?;
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: None, ..DesktopHostConfig::default() });
+    let wid = rt.open_window(None, viewport)?;
+    {
+        let win = rt.window_mut(wid)?;
+        win.attach_recovery_journal(journal);
+        win.execute_and_journal("sheet.createData", json!({ "sheet_id": "s1", "kind": "column", "cols": 1, "rows": 2 }))?;
+        win.execute_and_journal("table.setCell", json!({ "sheet_id": "s1", "row": 0, "col": 0, "value": 10.0 }))?;
+        win.execute_and_journal("table.setCell", json!({ "sheet_id": "s1", "row": 0, "col": 0, "value": 20.0 }))?;
+    }
+
+    // 1. Pre-publication failure must roll back in-memory state (recovery won't recognize it).
+    fail_snapshot.store(true, Ordering::Release);
+    {
+        let win = rt.window_mut(wid)?;
+        assert!(win.execute_and_journal("edit.undo", json!({})).is_err());
+        let ds = win.app().document().data_sheet(&SheetId::new("s1")).ok_or("missing s1")?;
+        assert_eq!(ds.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()), Some(20.0));
+    }
+    fail_snapshot.store(false, Ordering::Release);
+
+    // 2. Post-publication clear_journal failure must preserve the matching edit (`edit.undo` -> 10.0)
+    //    and a UI-intent checkpoint (`99.0`) on the desktop window AND match recovery on reopen.
+    fail_clear.store(true, Ordering::Release);
+    {
+        let win = rt.window_mut(wid)?;
+        win.execute_and_journal("edit.undo", json!({}))?;
+        let ds_after_undo = win.app().document().data_sheet(&SheetId::new("s1")).ok_or("missing s1")?;
+        assert_eq!(ds_after_undo.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()), Some(10.0));
+    }
+    let mut h = NativeHarness::new(CurveBookNativeApp::new(rt, wid, None));
+    h.settle(2);
+    let cell_pos = h.app.inspect_meta().find_by_widget_id("grid.cell.1.0.0").ok_or("missing grid.cell.1.0.0")?.clipped_rect.center();
+    h.double_click_pos(cell_pos);
+    let _ = h.step_events(vec![
+        egui::Event::Text(String::from("99.0")),
+        egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
+    ]);
+    let _ = h.step_events(Vec::new());
+    {
+        let win = h.app.runtime().window(wid)?;
+        let ds = win.app().document().data_sheet(&SheetId::new("s1")).ok_or("missing s1")?;
+        assert_eq!(ds.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()), Some(10.0));
+        assert_eq!(ds.cell(CellCoord::new(1, 0, 0)).and_then(|c| c.active_number()), Some(99.0));
+        assert!(win.has_unsaved_changes());
+        assert!(win.recovery_warnings().iter().any(|w| w.kind == "checkpoint_journal_cleanup_pending"));
+    }
+    // Simulate unexpected exit (drop without clean close), then reopen the recovery dir.
+    drop(h);
+
+    let mut rec_rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+    let rec_wid = rec_rt.recover_window_from_dir(recovery_dir, viewport, 10_000)?;
+    let rec_ds = rec_rt.window(rec_wid)?.app().document().data_sheet(&SheetId::new("s1")).ok_or("missing recovered s1")?;
+    assert_eq!(rec_ds.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()), Some(10.0));
+    assert_eq!(rec_ds.cell(CellCoord::new(1, 0, 0)).and_then(|c| c.active_number()), Some(99.0));
+    rec_rt.close_all_force()?;
+    Ok(())
+}

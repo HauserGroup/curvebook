@@ -207,7 +207,7 @@ pub(super) fn render_metadata_hooks_studio(
     }
 
     ui.add_space(4.0);
-    let disabled_reason = (!ctx_in.enabled).then_some("modal dialog is active");
+    let disabled_reason = (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"));
     let const_name_lbl = tr(locale, "inspector.info.constant_name");
     let name_resp = ui.add_enabled(
         ctx_in.enabled,
@@ -270,7 +270,7 @@ pub(super) fn render_metadata_hooks_studio(
                 meta,
                 &StudioChipSpec {
                     label: kind_lbl,
-                    tooltip: "Constant value kind",
+                    tooltip: tr(locale, "studio.tip.const_kind"),
                     max_w: 88.0,
                     selected: state.info_kind_draft == idx,
                     enabled: ctx_in.enabled,
@@ -298,11 +298,11 @@ pub(super) fn render_metadata_hooks_studio(
         FormCtx::workspace(ui, tokens, meta).record_response(&err_resp, "inspector.info.value_error", "text", err_lbl, None, None, true, None);
     }
     let save_disabled_reason = if !name_ok {
-        Some("constant name cannot be empty")
+        Some(tr(locale, "studio.disabled.const_name_empty"))
     } else if !date_ok {
-        Some("constant date must match YYYY-MM-DD")
+        Some(tr(locale, "studio.disabled.const_date_format"))
     } else if !value_ok {
-        Some("constant numeric value must be a finite number")
+        Some(tr(locale, "studio.disabled.const_num_finite"))
     } else {
         None
     };
@@ -313,7 +313,7 @@ pub(super) fn render_metadata_hooks_studio(
         meta,
         &StudioButtonSpec {
             label: tr(locale, "inspector.info.save_constant"),
-            tooltip: "Store or update constant on InfoSheet (info.setConstant)",
+            tooltip: tr(locale, "studio.tip.save_constant"),
             selected: false,
             enabled: ctx_in.enabled && name_ok && value_ok,
             primary: true,
@@ -355,7 +355,7 @@ pub(super) fn render_metadata_hooks_studio(
             meta,
             &StudioButtonSpec {
                 label: &remove_lbl,
-                tooltip: "Delete selected constant (info.removeConstant)",
+                tooltip: tr(locale, "studio.tip.delete_constant"),
                 selected: false,
                 enabled: ctx_in.enabled,
                 primary: false,
@@ -391,7 +391,7 @@ pub(super) fn render_metadata_hooks_studio(
                 meta,
                 &StudioButtonSpec {
                     label: &lbl,
-                    tooltip: "Jump to downstream referencing sheet",
+                    tooltip: tr(locale, "studio.tip.hook_jump"),
                     selected: false,
                     enabled: ctx_in.enabled,
                     primary: false,
@@ -415,7 +415,7 @@ pub(super) fn render_metadata_hooks_studio(
             meta,
             &StudioButtonSpec {
                 label: tr(locale, "inspector.info.insert_model_hook"),
-                tooltip: "Insert hooked equation or callout onto active graph",
+                tooltip: tr(locale, "studio.tip.hook_insert"),
                 selected: false,
                 enabled: ctx_in.enabled,
                 primary: false,

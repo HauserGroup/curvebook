@@ -220,7 +220,17 @@ fn resolve_factorial_anova_banner(app: &UiApp, f: &curvebook_doc::FactorialAnova
 }
 
 fn resolve_two_group_banner(t: &curvebook_doc::TwoGroupSpec, alpha: f64, is_pre_summarized: bool) -> (String, String) {
-    let tail = if t.two_tailed { "two-tailed" } else { "one-tailed" };
+    let tail = if t.method == TwoGroupMethod::BrunnerMunzel {
+        match t.effective_brunner_munzel_alternative() {
+            curvebook_doc::analysis::AlternativeHypothesis::TwoSided => "two-sided",
+            curvebook_doc::analysis::AlternativeHypothesis::Greater => "one-sided Greater (B > A)",
+            curvebook_doc::analysis::AlternativeHypothesis::Less => "one-sided Less (B < A)",
+        }
+    } else if t.two_tailed {
+        "two-tailed"
+    } else {
+        "one-tailed"
+    };
     let m = match t.method {
         TwoGroupMethod::UnpairedT => "Unpaired Student t-test",
         TwoGroupMethod::WelchT => "Welch's unpaired t-test",

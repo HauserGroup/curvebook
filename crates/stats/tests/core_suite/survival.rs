@@ -970,3 +970,48 @@ fn kaplan_meier_rmst_degenerate_and_edge_cases() {
     assert_eq!(three.groups.len(), 3);
     assert_eq!(three.comparisons.len(), 3);
 }
+
+#[test]
+fn cb020_rmst_scaling_avoids_intermediate_variance_overflow_and_underflow() {
+    use curvebook_stats::survival::{kaplan_meier_curve, kaplan_meier_rmst};
+
+    let build_cohorts = |scale: f64| {
+        let obs_a = [
+            SurvivalObservation { row: 0, time: 1.0 * scale, status: SurvivalStatus::Event },
+            SurvivalObservation { row: 1, time: 2.0 * scale, status: SurvivalStatus::Event },
+            SurvivalObservation { row: 2, time: 3.0 * scale, status: SurvivalStatus::Censored },
+            SurvivalObservation { row: 3, time: 4.0 * scale, status: SurvivalStatus::Censored },
+        ];
+        let obs_b = [
+            SurvivalObservation { row: 0, time: 1.5 * scale, status: SurvivalStatus::Event },
+            SurvivalObservation { row: 1, time: 3.0 * scale, status: SurvivalStatus::Event },
+            SurvivalObservation { row: 2, time: 3.5 * scale, status: SurvivalStatus::Censored },
+            SurvivalObservation { row: 3, time: 4.0 * scale, status: SurvivalStatus::Censored },
+        ];
+        let km_a = kaplan_meier_curve("A", &obs_a, false, ConfidenceLevel::DEFAULT_95).unwrap();
+        let km_b = kaplan_meier_curve("B", &obs_b, false, ConfidenceLevel::DEFAULT_95).unwrap();
+        kaplan_meier_rmst(&[km_a, km_b], Some(4.0 * scale), ConfidenceLevel::DEFAULT_95).unwrap()
+    };
+
+    let ref_1 = build_cohorts(1.0);
+    // Analytical check at scale = 1.0 for Arm A:
+    // t=1: n=4, d=1, S=0.75; t=2: n=3, d=1, S=0.50; tau=4:
+    // RMST_A = 1*1 + 0.75*1 + 0.50*2 = 2.75.
+    // Remaining tail areas: I(1..4) = 1.75, I(2..4) = 1.00.
+    // Var = (1/(4*3))*1.75^2 + (1/(3*2))*1.00^2 = 49/192 + 1/6 = 81/192 = 27/64 -> SE = sqrt(27/64).
+    assert_approx(ref_1.groups[0].rmst, 2.75, 1e-12, "analytical two-event RMST_A");
+    assert_approx(ref_1.groups[0].se, (27.0_f64 / 64.0).sqrt(), 1e-12, "analytical two-event SE_A");
+
+    for scale in [1.0e155_f64, 1.0e-155_f64] {
+        let res = build_cohorts(scale);
+        assert!(res.groups[0].se.is_finite() && res.groups[0].se > 0.0, "SE_A finite & >0 at scale {scale:e}");
+        assert!(res.groups[1].se.is_finite() && res.groups[1].se > 0.0, "SE_B finite & >0 at scale {scale:e}");
+        assert!(res.comparisons[0].diff_se.is_finite() && res.comparisons[0].diff_se > 0.0, "diff_se finite & >0 at scale {scale:e}");
+        assert!((res.groups[0].rmst / scale - ref_1.groups[0].rmst).abs() < 1e-12, "RMST_A scales at {scale:e}");
+        assert!((res.groups[0].se / scale - ref_1.groups[0].se).abs() < 1e-12, "SE_A scales at {scale:e}");
+        assert!((res.groups[1].se / scale - ref_1.groups[1].se).abs() < 1e-12, "SE_B scales at {scale:e}");
+        assert!((res.comparisons[0].diff_se / scale - ref_1.comparisons[0].diff_se).abs() < 1e-12, "diff_se scales at {scale:e}");
+        assert_approx(res.comparisons[0].diff_p_value, ref_1.comparisons[0].diff_p_value, 1e-12, "diff P invariant");
+        assert_approx(res.comparisons[0].ratio_p_value.unwrap(), ref_1.comparisons[0].ratio_p_value.unwrap(), 1e-12, "ratio P invariant");
+    }
+}

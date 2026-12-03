@@ -188,7 +188,7 @@ pub(super) fn render_results_interpret_studio(
                     meta,
                     &StudioChipSpec {
                         label: tr(locale, "results.filter_all"),
-                        tooltip: "Show all assumption checks",
+                        tooltip: tr(locale, "studio.tip.assumptions_all"),
                         max_w: 90.0,
                         selected: !state.results_severity_flagged_only,
                         enabled: ctx_in.enabled,
@@ -207,7 +207,7 @@ pub(super) fn render_results_interpret_studio(
                     meta,
                     &StudioChipSpec {
                         label: tr(locale, "results.filter_flagged"),
-                        tooltip: "Show warnings and violations only",
+                        tooltip: tr(locale, "studio.tip.assumptions_flagged"),
                         max_w: 90.0,
                         selected: state.results_severity_flagged_only,
                         enabled: ctx_in.enabled,
@@ -273,13 +273,13 @@ pub(super) fn render_results_interpret_studio(
         meta,
         &StudioButtonSpec {
             label: tr(locale, "results.parameters"),
-            tooltip: "Edit upstream analysis parameters and recalculate",
+            tooltip: tr(locale, "studio.tip.edit_upstream_params"),
             selected: false,
             enabled: ctx_in.enabled,
             primary: false,
             widget_id: "inspector.results.edit_params",
             command_id: Some("ui.editParams.open"),
-            disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
+            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
         },
         edit_params_sc.as_deref(),
     ) {
@@ -308,18 +308,8 @@ fn render_methods_tab(
         ui.spacing_mut().item_spacing.x = 4.0;
         let half_w = ((ui.available_width() - 4.0) / 2.0).max(56.0);
         let scopes = [
-            (
-                "methods",
-                "inspector.methods.scope.methods",
-                tr(locale, "results.methods_scope_methods"),
-                "Manuscript-ready statistical methods paragraph",
-            ),
-            (
-                "full",
-                "inspector.methods.scope.full",
-                tr(locale, "results.methods_scope_full"),
-                "Complete ARRIVE/ICMJE report with provenance, tables, and diagnostics",
-            ),
+            ("methods", "inspector.methods.scope.methods", tr(locale, "results.methods_scope_methods"), tr(locale, "studio.tip.methods_scope_brief")),
+            ("full", "inspector.methods.scope.full", tr(locale, "results.methods_scope_full"), tr(locale, "studio.tip.methods_scope_full")),
         ];
         for (slug, wid, lbl, tip) in scopes {
             if studio_chip(
@@ -361,7 +351,7 @@ fn render_methods_tab(
                 meta,
                 &StudioChipSpec {
                     label: lbl,
-                    tooltip: "Methods export format",
+                    tooltip: tr(locale, "studio.tip.methods_format"),
                     max_w: 48.0,
                     selected: sel,
                     enabled: ctx_in.enabled,
@@ -433,7 +423,7 @@ fn render_methods_tab(
             copy_w,
             &StudioButtonSpec {
                 label: copy_lbl,
-                tooltip: "Copy report text to clipboard",
+                tooltip: tr(locale, "studio.tip.copy_report"),
                 selected: false,
                 enabled: ctx_in.enabled,
                 primary: true,
@@ -463,7 +453,7 @@ fn render_methods_tab(
             save_w,
             &StudioButtonSpec {
                 label: save_lbl,
-                tooltip: "Save report to file",
+                tooltip: tr(locale, "studio.tip.save_report"),
                 selected: false,
                 enabled: ctx_in.enabled,
                 primary: false,
@@ -525,7 +515,7 @@ fn render_methods_tab(
                 None,
                 Some(json!(report)),
                 ctx_in.enabled,
-                (!ctx_in.enabled).then_some("modal dialog is active"),
+                (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
             );
         },
     );

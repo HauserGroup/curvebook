@@ -229,7 +229,7 @@ pub(super) fn render_collapsed_rail(
             meta,
             &StudioChipSpec {
                 label: if is_rtl_locale(locale) { "»" } else { "«" },
-                tooltip: "Expand Studio",
+                tooltip: tr(locale, "studio.tip.expand_studio"),
                 max_w: 26.0,
                 selected: false,
                 enabled,
@@ -237,7 +237,7 @@ pub(super) fn render_collapsed_rail(
                 widget_id: "inspector.expand_rail",
                 role: "button",
                 command_id: Some("ui.inspector.toggle"),
-                disabled_reason: (!enabled).then_some("modal dialog is active"),
+                disabled_reason: (!enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active")),
             },
             expand_sc.as_deref(),
         );
@@ -316,7 +316,7 @@ pub(super) fn render_canvas_media_buttons(
         meta,
         &StudioButtonSpec {
             label: tr(locale, "r13.canvas.grid_overlay"),
-            tooltip: "Toggle non-exported visual alignment grid",
+            tooltip: tr(locale, "studio.tip.media_grid_overlay"),
             selected: app.canvas_dialogs.grid_overlay_visible,
             enabled: ctx_in.enabled,
             primary: false,
@@ -337,7 +337,7 @@ pub(super) fn render_canvas_media_buttons(
             meta,
             &StudioChipSpec {
                 label: tr(locale, "r13.canvas.insert_image"),
-                tooltip: "Insert PNG, JPEG, or TIFF image from file",
+                tooltip: tr(locale, "studio.tip.media_insert_image"),
                 max_w: 116.0,
                 selected: false,
                 enabled: ctx_in.enabled,
@@ -356,7 +356,7 @@ pub(super) fn render_canvas_media_buttons(
             meta,
             &StudioChipSpec {
                 label: tr(locale, "r13.canvas.paste_image"),
-                tooltip: "Paste image bytes from clipboard",
+                tooltip: tr(locale, "studio.tip.media_paste_image"),
                 max_w: 110.0,
                 selected: false,
                 enabled: ctx_in.enabled,
@@ -379,7 +379,7 @@ pub(super) fn render_canvas_media_buttons(
             meta,
             &StudioButtonSpec {
                 label: tr(locale, "r13.canvas.format_image"),
-                tooltip: "Edit image placement, rotation, 4-edge crop, and border",
+                tooltip: tr(locale, "studio.tip.media_format_image"),
                 selected: false,
                 enabled: ctx_in.enabled,
                 primary: false,
@@ -400,7 +400,7 @@ pub(super) fn render_canvas_media_buttons(
             meta,
             &StudioButtonSpec {
                 label: tr(locale, "r13.canvas.format_embedded_table"),
-                tooltip: "Format embedded result table borders, gridlines, font, and fill",
+                tooltip: tr(locale, "studio.tip.media_format_table"),
                 selected: false,
                 enabled: ctx_in.enabled,
                 primary: false,
@@ -487,7 +487,7 @@ pub(super) fn studio_disclosure_button(
         None,
         Some(json!({ "expanded": open })),
         enabled,
-        (!enabled).then_some("modal dialog is active"),
+        (!enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active")),
     );
     enabled && resp.clicked()
 }
@@ -613,7 +613,7 @@ pub(super) fn studio_series_chip(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut 
         None,
         Some(json!({ "selected": spec.selected })),
         spec.enabled,
-        (!spec.enabled).then_some("modal dialog is active"),
+        (!spec.enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active")),
         ellipsized,
     );
     spec.enabled && resp.clicked()
@@ -710,7 +710,7 @@ pub(super) fn studio_palette_card(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut
         Some("graph.setSpec"),
         Some(json!({ "selected": spec.selected })),
         spec.enabled,
-        (!spec.enabled).then_some("modal dialog is active"),
+        (!spec.enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active")),
         ellipsized,
     );
     spec.enabled && resp.clicked()
@@ -872,7 +872,7 @@ pub(super) fn studio_menu_trigger(
         spec.command_id,
         Some(json!(spec.value_text)),
         spec.enabled,
-        (!spec.enabled).then_some("modal dialog is active"),
+        (!spec.enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active")),
     );
     let clicked = spec.enabled && resp.clicked();
     (resp, clicked)
@@ -914,7 +914,7 @@ pub(super) fn studio_text_input(
         None,
         Some(json!(text.as_str())),
         spec.enabled,
-        (!spec.enabled).then_some("modal dialog is active"),
+        (!spec.enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active")),
     );
     resp
 }
@@ -966,7 +966,7 @@ pub(super) fn studio_length_spinner_pt(
         step_per_pt: step_disp,
         decimals: dec,
         enabled: spec.enabled,
-        disabled_reason: (!spec.enabled).then_some("modal dialog is active"),
+        disabled_reason: (!spec.enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active")),
         allow_unit_switch: spec.allow_unit_switch,
         buffer_keyboard_steps: true,
         z_layer: ZLayer::Workspace,

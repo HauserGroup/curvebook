@@ -74,8 +74,9 @@ pub use pzfx::{
 };
 pub use recovery::DirectoryJournalBackend;
 pub use recovery::{
-    CURRENT_JOURNAL_VERSION, CURRENT_LOCK_VERSION, CrashRecoveryJournal, JOURNAL_FILE_NAME, JournalBackend, JournalLockLease, JournalOpRecord,
-    JournalRecoveryWarning, LOCKFILE_NAME, MemoryJournalBackend, RecoveryReport, SNAPSHOT_FILE_NAME, compute_record_crc32,
+    CURRENT_JOURNAL_VERSION, CURRENT_LOCK_VERSION, CheckpointOutcome, CrashRecoveryJournal, JOURNAL_FILE_NAME, JournalBackend, JournalLockLease,
+    JournalOpRecord, JournalRecoveryWarning, LOCKFILE_NAME, MemoryJournalBackend, RecoveryReport, SNAPSHOT_FILE_NAME, SnapshotPublishOutcome,
+    compute_record_crc32,
 };
 pub use registry::{
     DESC_PLATE_MAP, ExportOptions, ExportSource, Exporter, FormatDescriptor, FormatKind, FormatRegistry, ImportOptions, ImportPayload, Importer,

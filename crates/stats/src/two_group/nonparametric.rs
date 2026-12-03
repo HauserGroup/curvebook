@@ -47,13 +47,18 @@
 //! - Hodges, J. L. (1958). The significance probability of the Smirnov two-sample test.
 //!   *Arkiv för Matematik* 3(5):469–486. doi:10.1007/BF02589501
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
-use curvebook_math::dist::{norm_sf, norm_two_sided_isf, student_t_sf, student_t_two_sided_isf, student_t_two_sided_p};
+use curvebook_math::dist::{norm_sf, norm_two_sided_isf, student_t_cdf, student_t_sf, student_t_two_sided_isf, student_t_two_sided_p};
 use curvebook_math::rng::DeterministicRng;
 use curvebook_math::special::inc_beta::reg_beta;
 use curvebook_math::sum::NeumaierSum;
 use serde::{Deserialize, Serialize};
+
+use crate::CancellableStatsError;
 
 use crate::column::{exact_binomial_median_ci, hodges_lehmann_one_sample_with_coverage, ks_asymptotic_p, wilcoxon_exact_p};
 use crate::common::{
@@ -761,8 +766,12 @@ pub const BRUNNER_MUNZEL_DEFAULT_PERMUTATIONS: u32 = 10_000;
 pub const BRUNNER_MUNZEL_MIN_PERMUTATIONS: u32 = 100;
 /// Maximum allowed Monte Carlo permutation draw count for the Brunner–Munzel permutation test.
 pub const BRUNNER_MUNZEL_MAX_PERMUTATIONS: u32 = 100_000;
+/// Maximum combined permutation work budget `n_total * permutations` (`100_000_000`) accepted by
+/// studentized Brunner–Munzel permutation tests (matching bootstrap's work-budget discipline).
+pub const BRUNNER_MUNZEL_MAX_PERMUTATION_WORK: u64 = 100_000_000;
 /// Default deterministic 64-bit RNG seed for Monte Carlo Brunner–Munzel permutation draws.
 pub const BRUNNER_MUNZEL_DEFAULT_SEED: u64 = 0x4252_554E_4E45_5231;
+const BRUNNER_MUNZEL_CANCEL_CHECK_INTERVAL: u64 = 64;
 
 /// *P*-value evaluation method for the Brunner–Munzel rank test (Brunner & Munzel 2000; Neubert & Brunner 2007).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -817,8 +826,10 @@ pub struct BrunnerMunzelResult {
     pub permutations_evaluated: Option<u64>,
     /// Seed used for Monte Carlo permutation draws (`None` for asymptotic-only or exact enumeration).
     pub permutation_seed: Option<u64>,
-    /// True for two-sided *P* value; false for directional observed-tail one-sided *P* value.
+    /// True when `alternative` is [`AlternativeHypothesis::TwoSided`]; false for one-sided [`AlternativeHypothesis::Greater`] or [`AlternativeHypothesis::Less`].
     pub two_tailed: bool,
+    /// Pre-specified hypothesis alternative (`TwoSided`, `Greater`, or `Less`) tested by `p_value`.
+    pub alternative: AlternativeHypothesis,
     /// Two-sided `(1 - alpha)` Student-*t* confidence interval for `p_hat`, clamped to `[0, 1]`.
     pub relative_effect_ci: (f64, f64),
     /// True when all observations across both groups are identical (`p_hat = 0.5, W = 0, p = 1`).
@@ -999,17 +1010,25 @@ fn next_combination(comb: &mut [usize], n: usize) -> bool {
     false
 }
 
-/// Evaluate whether a permuted statistic `w_perm` is at least as extreme as `w_obs`.
+/// Evaluate whether a permuted statistic `w_perm` is at least as extreme as `w_obs` under the
+/// pre-specified [`AlternativeHypothesis`].
 #[inline]
-fn is_bm_perm_extreme(w_perm: f64, w_obs: f64, two_tailed: bool) -> bool {
+fn is_bm_perm_extreme(w_perm: f64, w_obs: f64, alternative: AlternativeHypothesis) -> bool {
     const EPS: f64 = 1e-12;
-    if two_tailed {
-        w_perm.abs() + EPS >= w_obs.abs()
-    } else if w_obs >= 0.0 {
-        w_perm + EPS >= w_obs
-    } else {
-        w_perm - EPS <= w_obs
+    match alternative {
+        AlternativeHypothesis::TwoSided => w_perm.abs() + EPS >= w_obs.abs(),
+        AlternativeHypothesis::Greater => w_perm + EPS >= w_obs,
+        AlternativeHypothesis::Less => w_perm - EPS <= w_obs,
     }
+}
+
+#[inline]
+fn is_cancelled(flag: Option<&AtomicBool>) -> bool {
+    flag.is_some_and(|f| f.load(Ordering::Relaxed))
+}
+
+const fn legacy_two_tailed_to_alternative(two_tailed: bool) -> AlternativeHypothesis {
+    if two_tailed { AlternativeHypothesis::TwoSided } else { AlternativeHypothesis::Greater }
 }
 
 /// Brunner–Munzel rank test for stochastic equality allowing unequal variances and distribution
@@ -1017,20 +1036,19 @@ fn is_bm_perm_extreme(w_perm: f64, w_obs: f64, two_tailed: bool) -> bool {
 /// Satterthwaite degrees of freedom.
 ///
 /// Tests `H_0: p = P(A < B) + 0.5 * P(A = B) = 0.5` without assuming equal group variances or
-/// identical distribution shapes. Requires `n_a >= 2` and `n_b >= 2`.
+/// identical distribution shapes. Requires `n_a >= 2` and `n_b >= 2`. When `two_tailed` is `false`,
+/// uses the fixed pre-specified upper-tail alternative [`AlternativeHypothesis::Greater`] (`H_1: p > 0.5`).
 pub fn brunner_munzel(a: &[f64], b: &[f64], two_tailed: bool, confidence: ConfidenceLevel) -> Result<BrunnerMunzelResult, StatsError> {
-    brunner_munzel_with_method(a, b, two_tailed, confidence, BrunnerMunzelPMethod::AsymptoticT)
+    brunner_munzel_with_alternative(a, b, legacy_two_tailed_to_alternative(two_tailed), confidence, BrunnerMunzelPMethod::AsymptoticT)
 }
 
 /// Brunner–Munzel rank test with explicit [`BrunnerMunzelPMethod`] selecting either the
 /// asymptotic Student-*t* approximation (Brunner & Munzel 2000) or the studentized permutation
 /// test of Neubert & Brunner (2007).
 ///
-/// When [`BrunnerMunzelPMethod::StudentizedPermutation`] is selected, exact combination
-/// enumeration over all `C(n_a + n_b, n_a)` splits is used whenever `C(n_a + n_b, n_a) <=
-/// n_permutations`; otherwise `n_permutations` (bounded to `100..=100_000`) seeded Monte Carlo
-/// splits are drawn via [`DeterministicRng`] and evaluated with the Phipson & Smyth (2010)
-/// `(count + 1) / (B + 1)` estimator.
+/// When `two_tailed` is `false`, evaluates the invariant upper-tail one-sided alternative
+/// [`AlternativeHypothesis::Greater`]; use [`brunner_munzel_with_alternative`] or
+/// [`brunner_munzel_with_options`] to choose [`AlternativeHypothesis::Less`] explicitly.
 pub fn brunner_munzel_with_method(
     a: &[f64],
     b: &[f64],
@@ -1038,18 +1056,69 @@ pub fn brunner_munzel_with_method(
     confidence: ConfidenceLevel,
     p_method: BrunnerMunzelPMethod,
 ) -> Result<BrunnerMunzelResult, StatsError> {
+    brunner_munzel_with_alternative(a, b, legacy_two_tailed_to_alternative(two_tailed), confidence, p_method)
+}
+
+/// Brunner–Munzel rank test with an explicit pre-specified [`AlternativeHypothesis`] and
+/// [`BrunnerMunzelPMethod`].
+pub fn brunner_munzel_with_alternative(
+    a: &[f64],
+    b: &[f64],
+    alternative: AlternativeHypothesis,
+    confidence: ConfidenceLevel,
+    p_method: BrunnerMunzelPMethod,
+) -> Result<BrunnerMunzelResult, StatsError> {
+    match brunner_munzel_with_options(a, b, alternative, confidence, p_method, None) {
+        Ok(res) => Ok(res),
+        Err(CancellableStatsError::Stats(err)) => Err(err),
+        Err(CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "brunner_munzel_cancelled" }),
+    }
+}
+
+/// Brunner–Munzel rank test with an explicit pre-specified [`AlternativeHypothesis`],
+/// [`BrunnerMunzelPMethod`], combined permutation work-budget enforcement, and cooperative
+/// cancellation checked at bounded intervals inside both exact and Monte Carlo permutation loops.
+///
+/// When [`BrunnerMunzelPMethod::StudentizedPermutation`] is selected, exact combination
+/// enumeration over all `C(n_a + n_b, n_a)` splits is used whenever `C(n_a + n_b, n_a) <=
+/// n_permutations`; otherwise `n_permutations` (bounded to `100..=100_000`, with combined work
+/// `n_total * evaluations <= BRUNNER_MUNZEL_MAX_PERMUTATION_WORK`) seeded Monte Carlo splits are
+/// drawn via [`DeterministicRng`] and evaluated with the Phipson & Smyth (2010)
+/// `(count + 1) / (B + 1)` estimator.
+pub fn brunner_munzel_with_options(
+    a: &[f64],
+    b: &[f64],
+    alternative: AlternativeHypothesis,
+    confidence: ConfidenceLevel,
+    p_method: BrunnerMunzelPMethod,
+    cancelled: Option<&AtomicBool>,
+) -> Result<BrunnerMunzelResult, CancellableStatsError> {
+    if is_cancelled(cancelled) {
+        return Err(CancellableStatsError::Cancelled);
+    }
     validate_finite_slice(a)?;
     validate_finite_slice(b)?;
     let na = a.len();
     let nb = b.len();
     if na < 2 || nb < 2 {
-        return Err(StatsError::InsufficientSampleSize { context: "Brunner-Munzel group", required: 2, actual: na.min(nb) });
+        return Err(StatsError::InsufficientSampleSize { context: "Brunner-Munzel group", required: 2, actual: na.min(nb) }.into());
     }
-    if let BrunnerMunzelPMethod::StudentizedPermutation { n_permutations, .. } = p_method
-        && !(BRUNNER_MUNZEL_MIN_PERMUTATIONS..=BRUNNER_MUNZEL_MAX_PERMUTATIONS).contains(&n_permutations)
-    {
-        return Err(StatsError::InvalidParameter { name: "permutation_count", value: f64::from(n_permutations) });
-    }
+    let n = na + nb;
+    let exact_total = match p_method {
+        BrunnerMunzelPMethod::AsymptoticT => None,
+        BrunnerMunzelPMethod::StudentizedPermutation { n_permutations, .. } => {
+            if !(BRUNNER_MUNZEL_MIN_PERMUTATIONS..=BRUNNER_MUNZEL_MAX_PERMUTATIONS).contains(&n_permutations) {
+                return Err(StatsError::InvalidParameter { name: "permutation_count", value: f64::from(n_permutations) }.into());
+            }
+            let exact = binom_u64_le(n, na, u64::from(n_permutations));
+            let planned_evals = exact.unwrap_or_else(|| u64::from(n_permutations));
+            let work = (n as u64).saturating_mul(planned_evals);
+            if work > BRUNNER_MUNZEL_MAX_PERMUTATION_WORK {
+                return Err(StatsError::InvalidParameter { name: "permutation_work_budget", value: work as f64 }.into());
+            }
+            exact
+        }
+    };
 
     let sa = sorted_finite(a);
     let sb = sorted_finite(b);
@@ -1057,7 +1126,6 @@ pub fn brunner_munzel_with_method(
     let median_b = quantile_type6_sorted(&sb, 0.5).or_else(|| sb.first().copied()).ok_or(StatsError::EmptyInput)?;
 
     // Build sorted combined array tagging each entry with its original group (true = A, false = B).
-    let n = na + nb;
     let mut tagged: Vec<(f64, bool)> = Vec::with_capacity(n);
     for &v in a {
         tagged.push((v, true));
@@ -1099,7 +1167,11 @@ pub fn brunner_munzel_with_method(
     let (asymptotic_p_value, relative_effect_ci) = if core.all_tied {
         (1.0, (0.5, 0.5))
     } else {
-        let p_asym = if two_tailed { student_t_two_sided_p(core.statistic, core.df)? } else { student_t_sf(core.statistic.abs(), core.df)? };
+        let p_asym = match alternative {
+            AlternativeHypothesis::TwoSided => student_t_two_sided_p(core.statistic, core.df)?,
+            AlternativeHypothesis::Greater => student_t_sf(core.statistic, core.df)?,
+            AlternativeHypothesis::Less => student_t_cdf(core.statistic, core.df)?,
+        };
         let t_crit = student_t_two_sided_isf(confidence.alpha(), core.df)?;
         let half_w = t_crit * core.se_p_hat;
         let lo = (core.relative_effect - half_w).clamp_or_lo(0.0, 1.0);
@@ -1111,20 +1183,24 @@ pub fn brunner_munzel_with_method(
         BrunnerMunzelPMethod::AsymptoticT => (asymptotic_p_value, None, false, None, None),
         BrunnerMunzelPMethod::StudentizedPermutation { n_permutations, seed } => {
             if core.all_tied {
-                let exact_total = binom_u64_le(n, na, u64::from(n_permutations));
                 let (exact_flag, eval_n, used_seed) = match exact_total {
                     Some(total) => (true, total, None),
                     None => (false, u64::from(n_permutations), Some(seed)),
                 };
                 (1.0, Some(1.0), exact_flag, Some(eval_n), used_seed)
-            } else if let Some(total_combos) = binom_u64_le(n, na, u64::from(n_permutations)) {
+            } else if let Some(total_combos) = exact_total {
                 let mut comb: Vec<usize> = (0..na).collect();
                 let mut comp: Vec<usize> = Vec::with_capacity(nb);
                 let mut extreme: u64 = 0;
+                let mut iter: u64 = 0;
                 loop {
+                    if iter.is_multiple_of(BRUNNER_MUNZEL_CANCEL_CHECK_INTERVAL) && is_cancelled(cancelled) {
+                        return Err(CancellableStatsError::Cancelled);
+                    }
+                    iter += 1;
                     fill_complement(n, &comb, &mut comp);
                     let perm_core = bm_core_from_sorted_split(&z_sorted, &r_combined, &comb, &comp, &mut buf_a, &mut buf_b);
-                    if is_bm_perm_extreme(perm_core.statistic, core.statistic, two_tailed) {
+                    if is_bm_perm_extreme(perm_core.statistic, core.statistic, alternative) {
                         extreme += 1;
                     }
                     if !next_combination(&mut comb, n) {
@@ -1140,7 +1216,10 @@ pub fn brunner_munzel_with_method(
                 let mut idx_a = Vec::with_capacity(na);
                 let mut idx_b = Vec::with_capacity(nb);
                 let mut extreme: u64 = 0;
-                for _ in 0..n_permutations {
+                for iter in 0..u64::from(n_permutations) {
+                    if iter.is_multiple_of(BRUNNER_MUNZEL_CANCEL_CHECK_INTERVAL) && is_cancelled(cancelled) {
+                        return Err(CancellableStatsError::Cancelled);
+                    }
                     rng.shuffle(&mut order);
                     in_a.fill(false);
                     for &pos in order.iter().take(na) {
@@ -1156,7 +1235,7 @@ pub fn brunner_munzel_with_method(
                         }
                     }
                     let perm_core = bm_core_from_sorted_split(&z_sorted, &r_combined, &idx_a, &idx_b, &mut buf_a, &mut buf_b);
-                    if is_bm_perm_extreme(perm_core.statistic, core.statistic, two_tailed) {
+                    if is_bm_perm_extreme(perm_core.statistic, core.statistic, alternative) {
                         extreme += 1;
                     }
                 }
@@ -1183,7 +1262,8 @@ pub fn brunner_munzel_with_method(
         exact_permutation_used,
         permutations_evaluated,
         permutation_seed,
-        two_tailed,
+        two_tailed: matches!(alternative, AlternativeHypothesis::TwoSided),
+        alternative,
         relative_effect_ci,
         all_tied: core.all_tied,
         complete_separation_adjusted: core.complete_separation_adjusted,

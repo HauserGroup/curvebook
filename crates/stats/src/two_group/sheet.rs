@@ -38,6 +38,9 @@
 //!   hypothesis tests: Explanation, extension, and application in psychology. *Journal of
 //!   Mathematical Psychology* 72:19–32.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BlandAltmanSpec, BootstrapCiMethod, BootstrapCiSpec, Cell, CellValue, ChecklistItem, ChecklistStatus,
     CurveSamplePoint, DataSheet, EquivalenceBoundsUnit, FittedCurveOverlay, LognormalRowTestMode, MultipleRowTestsSpec, MultipleVariablesTable,
@@ -48,14 +51,14 @@ use curvebook_math::ConfidenceLevel;
 use curvebook_math::sum::SummaryMoments;
 
 use super::bayes::{
-    JZS_DEFAULT_PRIOR_SCALE_R, JZS_ULTRAWIDE_PRIOR_SCALE_R, JZS_WIDE_PRIOR_SCALE_R, jzs_robustness_curve, jzs_t_bayes_factor,
+    JZS_DEFAULT_PRIOR_SCALE_R, JZS_ULTRAWIDE_PRIOR_SCALE_R, JZS_WIDE_PRIOR_SCALE_R, jzs_robustness_curve_partial, jzs_t_bayes_factor,
     two_group_method_supports_jzs_bayes_factor,
 };
 use super::bland_altman::bland_altman;
 use super::multiple_row::{MultipleRowTestEntry, validate_raw_p_multiplicity_procedure};
 use super::nonparametric::{
     BRUNNER_MUNZEL_DEFAULT_PERMUTATIONS, BRUNNER_MUNZEL_DEFAULT_SEED, BrunnerMunzelPMethod, BrunnerMunzelResult, MannWhitneyResult,
-    PairedSignTestResult, TwoSampleKsResult, WilcoxonMatchedResult, brunner_munzel_with_method, ks_two_sample,
+    PairedSignTestResult, TwoSampleKsResult, WilcoxonMatchedResult, brunner_munzel_with_options, ks_two_sample,
     mann_whitney_max_achievable_coverage_percent, mann_whitney_u, paired_sign_test, wilcoxon_matched_pairs,
 };
 use super::parametric::{
@@ -63,6 +66,7 @@ use super::parametric::{
     ratio_paired_t_test, tost_from_one_sample_result, tost_from_paired_result, tost_from_unpaired_result, two_group_method_supports_bootstrap_ci,
     two_group_method_supports_tost, unpaired_t_test, unpaired_t_test_from_summary, welch_t_test, welch_t_test_from_summary,
 };
+use crate::CancellableStatsError;
 use crate::bootstrap::{bootstrap_two_group_paired, bootstrap_two_group_unpaired, validate_bootstrap_spec};
 use crate::column::{OneSampleTResult, shapiro_wilk, summarize_pre_summarized_points, wilcoxon_max_achievable_coverage_percent};
 use crate::common::{
@@ -119,7 +123,24 @@ fn extract_pre_summarized_group(
 
 /// Execute [`TwoGroupSpec`] on a [`DataSheet`] and emit a complete [`ResultSheet`].
 pub fn run_two_group_analysis(sheet: &DataSheet, spec: &AnalysisSpec, tg: &TwoGroupSpec) -> Result<ResultSheet, StatsError> {
-    let mut res = run_two_group_analysis_inner(sheet, spec, tg)?;
+    match run_two_group_analysis_cancellable(sheet, spec, tg, None) {
+        Ok(res) => Ok(res),
+        Err(CancellableStatsError::Stats(err)) => Err(err),
+        Err(CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "cancelled" }),
+    }
+}
+
+/// Execute [`TwoGroupSpec`] on a [`DataSheet`] with cooperative cancellation via `cancelled`.
+pub fn run_two_group_analysis_cancellable(
+    sheet: &DataSheet,
+    spec: &AnalysisSpec,
+    tg: &TwoGroupSpec,
+    cancelled: Option<&AtomicBool>,
+) -> Result<ResultSheet, CancellableStatsError> {
+    if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(CancellableStatsError::Cancelled);
+    }
+    let mut res = run_two_group_analysis_inner(sheet, spec, tg, cancelled)?;
     sanitize_result_sheet_floats(&mut res)?;
     Ok(res)
 }
@@ -190,7 +211,6 @@ fn append_jzs_bayes_factor_outputs(
     two_tailed: bool,
 ) -> Result<(), StatsError> {
     let bf = jzs_t_bayes_factor(t_stat, effective_n, df, prior_scale_r)?;
-    let curve = jzs_robustness_curve(t_stat, effective_n, df, prior_scale_r)?;
 
     if let Some(main_tab) = res.tabs.first_mut() {
         main_tab.row_labels.push(String::from("Bayes factor (BF10)"));
@@ -223,49 +243,92 @@ fn append_jzs_bayes_factor_outputs(
     }
     push_scalar(res, "BayesFactorPriorScaleR", None, bf.prior_scale_r);
 
+    let curve = jzs_robustness_curve_partial(t_stat, effective_n, df, prior_scale_r, Some(bf))?;
     let mut rob_tab = TabBuilder::new("bayes-factor-robustness", "Bayes Factor Robustness (BF vs r)", ResultTabKind::CurveCoordinates).headers([
         "Prior scale (r)",
         "BF10",
         "BF01",
         "log10(BF10)",
     ]);
-    for pt in &curve {
-        let tag = if (pt.prior_scale_r - JZS_DEFAULT_PRIOR_SCALE_R).abs() <= 1e-9 {
-            format!("r = {:.4} (medium)", pt.prior_scale_r)
-        } else if (pt.prior_scale_r - JZS_WIDE_PRIOR_SCALE_R).abs() <= 1e-9 {
-            format!("r = {:.4} (wide)", pt.prior_scale_r)
-        } else if (pt.prior_scale_r - JZS_ULTRAWIDE_PRIOR_SCALE_R).abs() <= 1e-9 {
-            format!("r = {:.4} (ultrawide)", pt.prior_scale_r)
+    let mut failed_points: Vec<String> = Vec::new();
+    for entry in &curve {
+        let r = entry.prior_scale_r;
+        let tag = if (r - JZS_DEFAULT_PRIOR_SCALE_R).abs() <= 1e-9 {
+            format!("r = {:.4} (medium)", r)
+        } else if (r - JZS_WIDE_PRIOR_SCALE_R).abs() <= 1e-9 {
+            format!("r = {:.4} (wide)", r)
+        } else if (r - JZS_ULTRAWIDE_PRIOR_SCALE_R).abs() <= 1e-9 {
+            format!("r = {:.4} (ultrawide)", r)
         } else {
-            format!("r = {:.4}", pt.prior_scale_r)
+            format!("r = {:.4}", r)
         };
-        rob_tab.push_row(
-            tag,
-            vec![
-                num_cell(pt.prior_scale_r),
-                bayes_factor_cell(pt.bf10, pt.log10_bf10),
-                bayes_factor_cell(pt.bf01, -pt.log10_bf10),
-                num_cell(pt.log10_bf10),
-            ],
-        );
+        match &entry.result {
+            Ok(pt) => {
+                rob_tab.push_row(
+                    tag,
+                    vec![
+                        num_cell(pt.prior_scale_r),
+                        bayes_factor_cell(pt.bf10, pt.log10_bf10),
+                        bayes_factor_cell(pt.bf01, -pt.log10_bf10),
+                        num_cell(pt.log10_bf10),
+                    ],
+                );
+            }
+            Err(err) => {
+                failed_points.push(format!("{tag}: {err}"));
+                rob_tab.push_row(
+                    tag,
+                    vec![
+                        num_cell(r),
+                        ResultCell::Text(String::from("Unavailable")),
+                        ResultCell::Text(String::from("Unavailable")),
+                        ResultCell::Text(String::from("Unavailable")),
+                    ],
+                );
+            }
+        }
     }
     rob_tab.push_footnote(
         "Prior-sensitivity curve evaluating the two-sided JZS Bayes factor BF10 across Cauchy prior scales r from 0.1 to 2.0 (including standard presets sqrt(2)/2, 1.0, and sqrt(2)).",
     );
+    if !failed_points.is_empty() {
+        let joined = failed_points.join("; ");
+        let msg = format!(
+            "Selected-prior Bayes factor (r = {:.4}) succeeded, while {} sensitivity grid point(s) could not be evaluated: {joined}.",
+            bf.prior_scale_r,
+            failed_points.len()
+        );
+        rob_tab.push_footnote(msg.clone());
+        if let Some(main_tab) = res.tabs.first_mut() {
+            main_tab.footnotes.push(msg.clone());
+        }
+        res.checklist.push(checklist_item(
+            "JZS Bayes factor sensitivity grid",
+            ChecklistStatus::Warn,
+            Some(format!("{} unavailable sensitivity point(s)", failed_points.len())),
+            msg,
+        ));
+    }
     res.tabs.push(rob_tab.build());
     Ok(())
 }
 
-fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &TwoGroupSpec) -> Result<ResultSheet, StatsError> {
+fn run_two_group_analysis_inner(
+    sheet: &DataSheet,
+    spec: &AnalysisSpec,
+    tg: &TwoGroupSpec,
+    cancelled: Option<&AtomicBool>,
+) -> Result<ResultSheet, CancellableStatsError> {
     enforce_summary_mode_matrix(sheet, &AnalysisKind::TwoGroupComparison(*tg))?;
     if let Some(eq) = tg.equivalence {
         if !two_group_method_supports_tost(tg.method) {
             return Err(StatsError::IncompatibleAnalysisSpec {
                 expected: "TOST equivalence testing is supported for UnpairedT, WelchT, PairedT, and OneSampleT",
-            });
+            }
+            .into());
         }
         if !eq.lower.is_finite() || !eq.upper.is_finite() || eq.lower >= eq.upper {
-            return Err(StatsError::InvalidParameter { name: "equivalence_bounds", value: eq.lower });
+            return Err(StatsError::InvalidParameter { name: "equivalence_bounds", value: eq.lower }.into());
         }
     }
     if let Some(boot_spec) = tg.bootstrap_ci {
@@ -273,10 +336,11 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
         if !two_group_method_supports_bootstrap_ci(tg.method) {
             return Err(StatsError::IncompatibleAnalysisSpec {
                 expected: "bootstrap confidence intervals are supported only for two-group comparisons (not one-sample tests)",
-            });
+            }
+            .into());
         }
         if sheet.archetype.primary_subcolumn_mode().is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized) {
-            return Err(StatsError::RequiresRawReplicates);
+            return Err(StatsError::RequiresRawReplicates.into());
         }
     }
     let bf_prior_r = validate_bayes_factor_spec(tg)?;
@@ -292,7 +356,7 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
             TwoGroupMethod::OneSampleT { hypothetical } => {
                 let indices = try_resolve_selected_indices(&spec.selected_data_sets, col_tab.data_sets.len())?;
                 if !spec.selected_data_sets.is_empty() && indices.len() != 1 {
-                    return Err(StatsError::InvalidParameter { name: "selected_data_sets", value: indices.len() as f64 });
+                    return Err(StatsError::InvalidParameter { name: "selected_data_sets", value: indices.len() as f64 }.into());
                 }
                 let &first_idx = indices.first().ok_or(StatsError::EmptyInput)?;
                 let (label, mean, sd, n) = extract_pre_summarized_group(col_tab, first_idx, conf)?;
@@ -309,10 +373,12 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
             TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT => {
                 let indices = try_resolve_selected_indices(&spec.selected_data_sets, col_tab.data_sets.len())?;
                 if !spec.selected_data_sets.is_empty() && indices.len() != 2 {
-                    return Err(StatsError::InvalidParameter { name: "selected_data_sets", value: indices.len() as f64 });
+                    return Err(StatsError::InvalidParameter { name: "selected_data_sets", value: indices.len() as f64 }.into());
                 }
                 if indices.len() < 2 {
-                    return Err(StatsError::InsufficientSampleSize { context: "two-group comparison columns", required: 2, actual: indices.len() });
+                    return Err(
+                        StatsError::InsufficientSampleSize { context: "two-group comparison columns", required: 2, actual: indices.len() }.into()
+                    );
                 }
                 let (idx_a, idx_b) = (indices[0], indices[1]);
                 let (lbl_a, mean_a, sd_a, n_a) = extract_pre_summarized_group(col_tab, idx_a, conf)?;
@@ -334,7 +400,7 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
                 }
                 return Ok(res);
             }
-            _ => return Err(StatsError::RequiresRawReplicates),
+            _ => return Err(StatsError::RequiresRawReplicates.into()),
         }
     }
 
@@ -387,13 +453,15 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
         _ => {}
     }
 
+    let is_lognormal = matches!(tg.method, TwoGroupMethod::RatioPairedT | TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT);
+
     if let Some(mv_in) = resolve_mv_two_group_inputs(sheet, spec, tg)? {
         let MvTwoGroupExtraction { group_a: lvl_a, group_b: lvl_b, skipped_missing, ignored_non_numeric, accounting } = mv_in;
         if matches!(
             tg.method,
             TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest
         ) {
-            return Err(StatsError::InvalidParameter { name: "paired_method_on_mv_categorical_grouping", value: 0.0 });
+            return Err(StatsError::InvalidParameter { name: "paired_method_on_mv_categorical_grouping", value: 0.0 }.into());
         }
         let pair = GroupPairMeta { idx_a: 0, idx_b: 1, lbl_a: &lvl_a.label, lbl_b: &lvl_b.label };
         match tg.method {
@@ -442,7 +510,8 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
             }
             TwoGroupMethod::BrunnerMunzel => {
                 let p_method = resolve_brunner_munzel_p_method(tg);
-                let out = brunner_munzel_with_method(&lvl_a.values, &lvl_b.values, tg.two_tailed, conf, p_method)?;
+                let alternative = tg.effective_brunner_munzel_alternative();
+                let out = brunner_munzel_with_options(&lvl_a.values, &lvl_b.values, alternative, conf, p_method, cancelled)?;
                 populate_brunner_munzel_sheet(&mut res, pair, &out, fmt);
             }
             TwoGroupMethod::KolmogorovSmirnov => {
@@ -466,14 +535,14 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
         append_listwise_filtered_checklist_and_footnote(&mut res, "Two-group comparison", skipped_missing, lvl_a.values.len() + lvl_b.values.len());
         append_ignored_text_checklist_and_footnote(&mut res, "two-group comparison", &ignored_non_numeric);
         if let Some(boot_spec) = tg.bootstrap_ci {
-            append_two_group_bootstrap_tab(&mut res, pair, &lvl_a.values, &lvl_b.values, false, boot_spec, conf)?;
+            append_two_group_bootstrap_tab(&mut res, pair, &lvl_a.values, &lvl_b.values, false, is_lognormal, boot_spec, conf)?;
         }
         return Ok(res);
     }
 
     let cols = extract_two_group_wide_columns(sheet, &spec.selected_data_sets)?;
     if cols.len() < 2 {
-        return Err(StatsError::InsufficientSampleSize { context: "two-group comparison columns", required: 2, actual: cols.len() });
+        return Err(StatsError::InsufficientSampleSize { context: "two-group comparison columns", required: 2, actual: cols.len() }.into());
     }
     let (ca, cb) = (&cols[0], &cols[1]);
     let pair = GroupPairMeta { idx_a: ca.index, idx_b: cb.index, lbl_a: &ca.label, lbl_b: &cb.label };
@@ -558,7 +627,8 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
         }
         TwoGroupMethod::BrunnerMunzel => {
             let p_method = resolve_brunner_munzel_p_method(tg);
-            let out = brunner_munzel_with_method(&ca.values, &cb.values, tg.two_tailed, conf, p_method)?;
+            let alternative = tg.effective_brunner_munzel_alternative();
+            let out = brunner_munzel_with_options(&ca.values, &cb.values, alternative, conf, p_method, cancelled)?;
             populate_brunner_munzel_sheet(&mut res, pair, &out, fmt);
             res.observation_accounting = Some(unpaired_accounting());
             append_ignored_text_checklist_and_footnote(&mut res, "Brunner-Munzel test", &unpaired_ignored());
@@ -594,27 +664,38 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
     }
     if let Some(boot_spec) = tg.bootstrap_ci {
         if let Some((px, py)) = paired_bootstrap_data {
-            append_two_group_bootstrap_tab(&mut res, pair, &px, &py, true, boot_spec, conf)?;
+            append_two_group_bootstrap_tab(&mut res, pair, &px, &py, true, is_lognormal, boot_spec, conf)?;
         } else {
-            append_two_group_bootstrap_tab(&mut res, pair, &ca.values, &cb.values, false, boot_spec, conf)?;
+            append_two_group_bootstrap_tab(&mut res, pair, &ca.values, &cb.values, false, is_lognormal, boot_spec, conf)?;
         }
     }
     Ok(res)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_two_group_bootstrap_tab(
     res: &mut ResultSheet,
     pair: GroupPairMeta<'_>,
     vals_a: &[f64],
     vals_b: &[f64],
     paired: bool,
+    is_lognormal: bool,
     boot_spec: BootstrapCiSpec,
     conf: ConfidenceLevel,
 ) -> Result<(), StatsError> {
-    let summary = if paired {
-        bootstrap_two_group_paired(vals_a, vals_b, conf, boot_spec)?
+    let (log_a, log_b);
+    let (sample_a, sample_b) = if is_lognormal {
+        let param_name = if paired { "ratio_paired_x" } else { "lognormal_x" };
+        log_a = validate_and_ln_transform(vals_a, param_name)?;
+        log_b = validate_and_ln_transform(vals_b, param_name)?;
+        (log_a.as_slice(), log_b.as_slice())
     } else {
-        bootstrap_two_group_unpaired(vals_a, vals_b, conf, boot_spec)?
+        (vals_a, vals_b)
+    };
+    let summary = if paired {
+        bootstrap_two_group_paired(sample_a, sample_b, conf, boot_spec)?
+    } else {
+        bootstrap_two_group_unpaired(sample_a, sample_b, conf, boot_spec)?
     };
     let method_label = match boot_spec.method {
         BootstrapCiMethod::Bca => "BCa (bias-corrected and accelerated)",
@@ -630,56 +711,165 @@ fn append_two_group_bootstrap_tab(
         "Seed",
     ]);
 
+    let scale_note = if is_lognormal { " on natural-logarithm-transformed observations (with back-transformed ratio intervals via exp)" } else { "" };
     let mut footnotes: Vec<String> = vec![format!(
-        "Nonparametric bootstrap CIs for {} vs. {} ({}, B = {}, seed = {}; Efron 1987; Efron & Tibshirani 1993).",
-        pair.lbl_a, pair.lbl_b, method_label, boot_spec.resamples, boot_spec.seed
+        "Nonparametric bootstrap CIs for {} vs. {}{} ({}, B = {}, seed = {}; Efron 1987; Efron & Tibshirani 1993).",
+        pair.lbl_a, pair.lbl_b, scale_note, method_label, boot_spec.resamples, boot_spec.seed
     )];
 
-    let mut push_metric = |label: &str, scalar_prefix: &str, outcome: &Result<crate::bootstrap::BootstrapCiResult, String>| match outcome {
-        Ok(ci) => {
+    #[allow(clippy::too_many_arguments)]
+    fn push_metric(
+        tab: &mut TabBuilder,
+        res: &mut ResultSheet,
+        footnotes: &mut Vec<String>,
+        method_label: &str,
+        resamples: u32,
+        seed: u64,
+        label: &str,
+        scalar_prefix: &str,
+        outcome: &Result<crate::bootstrap::BootstrapCiResult, String>,
+    ) {
+        match outcome {
+            Ok(ci) => {
+                tab.push_row(
+                    label,
+                    [
+                        num_cell(ci.estimate),
+                        num_cell(ci.bootstrap_se),
+                        opt_ci_cell(Some((ci.lower, ci.upper))),
+                        ResultCell::Text(String::from(method_label)),
+                        count_cell(ci.resamples as usize),
+                        ResultCell::Text(ci.seed.to_string()),
+                    ],
+                );
+                push_scalar(res, format!("{scalar_prefix}Lower"), None, ci.lower);
+                push_scalar(res, format!("{scalar_prefix}Upper"), None, ci.upper);
+                push_scalar(res, format!("{scalar_prefix}Se"), None, ci.bootstrap_se);
+                if ci.dropped_resamples > 0 {
+                    footnotes.push(format!("{label}: {} degenerate resample(s) out of {} were omitted.", ci.dropped_resamples, ci.resamples));
+                }
+            }
+            Err(reason) => {
+                tab.push_row(
+                    label,
+                    [
+                        ResultCell::Empty,
+                        ResultCell::Empty,
+                        ResultCell::Text(format!("N/A ({reason})")),
+                        ResultCell::Text(String::from(method_label)),
+                        count_cell(resamples as usize),
+                        ResultCell::Text(seed.to_string()),
+                    ],
+                );
+                footnotes.push(format!("{label}: {reason}"));
+            }
+        }
+    }
+
+    let mean_label = match (paired, is_lognormal) {
+        (true, true) => "Mean of ln ratios (ln(A / B))",
+        (false, true) => "Difference of ln means (ln A - ln B)",
+        (true, false) => "Mean of paired differences (A - B)",
+        (false, false) => "Mean difference (A - B)",
+    };
+    let median_label = match (paired, is_lognormal) {
+        (true, true) => "Median of ln ratios (ln(A / B))",
+        (false, true) => "Median difference (ln scale)",
+        (true, false) => "Median of paired differences (A - B)",
+        (false, false) => "Median difference (A - B)",
+    };
+    let hedges_label = match (paired, is_lognormal) {
+        (true, true) => "Hedges' gz (ln scale)",
+        (false, true) => "Hedges' g (ln scale)",
+        (true, false) => "Hedges' gz",
+        (false, false) => "Hedges' g",
+    };
+
+    push_metric(
+        &mut tab,
+        res,
+        &mut footnotes,
+        method_label,
+        boot_spec.resamples,
+        boot_spec.seed,
+        mean_label,
+        "BootstrapMeanDiff",
+        &summary.mean_difference,
+    );
+    if is_lognormal && let Ok(ci) = summary.mean_difference {
+        let ratio_est = ci.estimate.exp();
+        let ratio_lo = ci.lower.exp();
+        let ratio_hi = ci.upper.exp();
+        if ratio_est.is_finite() && ratio_lo.is_finite() && ratio_hi.is_finite() {
+            let ratio_label = if paired { "Geometric mean of ratios (A / B)" } else { "Geometric mean ratio (A / B)" };
             tab.push_row(
-                label,
+                ratio_label,
                 [
-                    num_cell(ci.estimate),
-                    num_cell(ci.bootstrap_se),
-                    opt_ci_cell(Some((ci.lower, ci.upper))),
+                    num_cell(ratio_est),
+                    ResultCell::Empty,
+                    opt_ci_cell(Some((ratio_lo, ratio_hi))),
                     ResultCell::Text(String::from(method_label)),
                     count_cell(ci.resamples as usize),
                     ResultCell::Text(ci.seed.to_string()),
                 ],
             );
-            push_scalar(res, format!("{scalar_prefix}Lower"), None, ci.lower);
-            push_scalar(res, format!("{scalar_prefix}Upper"), None, ci.upper);
-            push_scalar(res, format!("{scalar_prefix}Se"), None, ci.bootstrap_se);
-            if ci.dropped_resamples > 0 {
-                footnotes.push(format!("{label}: {} degenerate resample(s) out of {} were omitted.", ci.dropped_resamples, ci.resamples));
-            }
+            push_scalar(res, "BootstrapGeometricMeanRatioLower", None, ratio_lo);
+            push_scalar(res, "BootstrapGeometricMeanRatioUpper", None, ratio_hi);
         }
-        Err(reason) => {
-            tab.push_row(
-                label,
-                [
-                    ResultCell::Empty,
-                    ResultCell::Empty,
-                    ResultCell::Text(format!("N/A ({reason})")),
-                    ResultCell::Text(String::from(method_label)),
-                    count_cell(boot_spec.resamples as usize),
-                    ResultCell::Text(boot_spec.seed.to_string()),
-                ],
-            );
-            footnotes.push(format!("{label}: {reason}"));
-        }
-    };
-
-    push_metric(if paired { "Mean of paired differences (A - B)" } else { "Mean difference (A - B)" }, "BootstrapMeanDiff", &summary.mean_difference);
+    }
     push_metric(
-        if paired { "Median of paired differences (A - B)" } else { "Median difference (A - B)" },
+        &mut tab,
+        res,
+        &mut footnotes,
+        method_label,
+        boot_spec.resamples,
+        boot_spec.seed,
+        median_label,
         "BootstrapMedianDiff",
         &summary.median_difference,
     );
-    push_metric(if paired { "Hedges' gz" } else { "Hedges' g" }, "BootstrapHedgesG", &summary.hedges_g);
+    if is_lognormal && let Ok(ci) = summary.median_difference {
+        let ratio_est = ci.estimate.exp();
+        let ratio_lo = ci.lower.exp();
+        let ratio_hi = ci.upper.exp();
+        if ratio_est.is_finite() && ratio_lo.is_finite() && ratio_hi.is_finite() {
+            let ratio_label = if paired { "Median of ratios (A / B)" } else { "Ratio of geometric medians (exp(diff of ln medians))" };
+            tab.push_row(
+                ratio_label,
+                [
+                    num_cell(ratio_est),
+                    ResultCell::Empty,
+                    opt_ci_cell(Some((ratio_lo, ratio_hi))),
+                    ResultCell::Text(String::from(method_label)),
+                    count_cell(ci.resamples as usize),
+                    ResultCell::Text(ci.seed.to_string()),
+                ],
+            );
+        }
+    }
+    push_metric(
+        &mut tab,
+        res,
+        &mut footnotes,
+        method_label,
+        boot_spec.resamples,
+        boot_spec.seed,
+        hedges_label,
+        "BootstrapHedgesG",
+        &summary.hedges_g,
+    );
     if let Some(ref cliffs) = summary.cliffs_delta {
-        push_metric("Cliff's delta", "BootstrapCliffsDelta", cliffs);
+        push_metric(
+            &mut tab,
+            res,
+            &mut footnotes,
+            method_label,
+            boot_spec.resamples,
+            boot_spec.seed,
+            "Cliff's delta",
+            "BootstrapCliffsDelta",
+            cliffs,
+        );
     }
 
     for note in footnotes {
@@ -1999,9 +2189,10 @@ fn populate_paired_t_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, out: 
         tab.push_num("Geometric mean of ratios (A / B)", gmr).push_opt_ci(format!("{pct}% CI of ratio"), out.geometric_mean_ratio_ci);
     }
     if include_es {
-        tab.push_num("Cohen's dz", out.cohens_dz)
-            .push_opt_num("Hedges' gz", out.hedges_gz)
-            .push_opt_ci(format!("{pct}% CI of Hedges' gz"), out.hedges_gz_ci);
+        let suffix = if out.geometric_mean_ratio.is_some() { " (ln scale)" } else { "" };
+        tab.push_num(format!("Cohen's dz{suffix}"), out.cohens_dz)
+            .push_opt_num(format!("Hedges' gz{suffix}"), out.hedges_gz)
+            .push_opt_ci(format!("{pct}% CI of Hedges' gz{suffix}"), out.hedges_gz_ci);
     }
     res.tabs.push(tab.build());
     push_scalar(res, "PValue", None, out.p_value);
@@ -2135,8 +2326,14 @@ fn populate_brunner_munzel_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>,
     let SheetFormatCtx { conf, p_fmt } = fmt;
     let alpha = conf.alpha();
     let pct = conf.percent();
+    let alt_label = match out.alternative {
+        AlternativeHypothesis::TwoSided => "Two-sided (H1: p != 0.5)",
+        AlternativeHypothesis::Greater => "One-sided: Greater (H1: p > 0.5, B > A)",
+        AlternativeHypothesis::Less => "One-sided: Less (H1: p < 0.5, A > B)",
+    };
     let mut tab = KvTabBuilder::new("brunner-munzel", "Brunner-Munzel test", ResultTabKind::MainSummary, format!("{lbl_a} vs. {lbl_b}"))
         .p("P value", out.p_value, p_fmt, alpha)
+        .text("Hypothesis alternative", alt_label)
         .num("Brunner-Munzel W", out.statistic)
         .num("Degrees of freedom (df)", out.df)
         .num("Relative effect (p_hat = P(A < B) + 0.5*P(A = B))", out.relative_effect)
@@ -2149,6 +2346,9 @@ fn populate_brunner_munzel_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>,
         if let Some(eval_n) = out.permutations_evaluated {
             tab.push_num("Permutations evaluated", eval_n as f64);
         }
+    }
+    if out.alternative != AlternativeHypothesis::TwoSided {
+        tab.push_footnote(format!("Evaluated for the pre-specified directional alternative: {alt_label}."));
     }
     if out.all_tied {
         tab.push_footnote("All observations across both groups are identical (p_hat = 0.5, W = 0, P = 1).");
@@ -2497,13 +2697,15 @@ fn populate_tost_sheet(res: &mut ResultSheet, header: &str, tost: &TostResult, f
         .num("Upper equivalence bound (raw)", tost.raw_bounds.1)
         .text("Bounds unit", unit_label);
     if let (Some(sd), Some(sd_label)) = (tost.standardizing_sd, tost.standardizing_sd_label) {
+        let ci_label = format!("{:.4}% TOST CI (Cohen's d)", tost.ci_percent).replace(".0000%", "%");
         tab.push_num("Specified lower bound (d)", tost.specified_bounds.0)
             .push_num("Specified upper bound (d)", tost.specified_bounds.1)
+            .push_ci(ci_label, tost.ci_tost.0 / sd, tost.ci_tost.1 / sd)
             .push_num("Standardizing SD", sd)
             .push_text("Standardizing SD basis", sd_label);
         tab.push_footnote(format!(
-            "Standardized equivalence bounds [{}, {}] were converted to raw units [{:.6}, {:.6}] using {sd_label} = {:.6} (Schuirmann 1987; Lakens 2017).",
-            tost.specified_bounds.0, tost.specified_bounds.1, tost.raw_bounds.0, tost.raw_bounds.1, sd
+            "Standardized equivalence bounds [{}, {}] ({sd_label} = {:.6}, raw-unit display bounds [{:.6}, {:.6}]) were evaluated via noncentral-t tails and noncentral-t (1 - 2*alpha) confidence limits accounting for sampling variability in {sd_label} (Steiger & Fouladi 1997; Lakens 2017; Goulet-Pelletier & Cousineau 2018).",
+            tost.specified_bounds.0, tost.specified_bounds.1, sd, tost.raw_bounds.0, tost.raw_bounds.1
         ));
     } else {
         tab.push_footnote(format!(

@@ -15,9 +15,9 @@ use curvebook_doc::{
 };
 
 use crate::archive::{
-    BoundedJsonOutcome, MAX_ARCHIVE_FILE_BYTES, StreamedDocumentOutcome, clamp_peek_schema_version, finalize_migrated_document,
-    migrate_document_json, parse_bounded_json_outcome, parse_streamed_document_outcome, validate_archive_save_limits,
-    validate_project_document_with_mode,
+    BoundedJsonOutcome, MAX_ARCHIVE_FILE_BYTES, StreamedDocumentOutcome, clamp_peek_schema_version, count_legacy_waffle_layouts_in_json,
+    finalize_and_migrate_streamed_document, migrate_document_json, parse_bounded_json_outcome, parse_streamed_document_outcome,
+    validate_archive_save_limits, validate_project_document_with_mode,
 };
 use crate::csv::{CsvOptions, import_csv_to_datasheet_with_budget, parse_cell_token, parse_delimited_records};
 use crate::error::{FormatError, ImportReport, ImportWarning, ImportWarningKind};
@@ -207,13 +207,17 @@ fn route_document_json(zip_index: &mut ZipIndex<'_>, root_prefix: &str, warnings
             }
         },
     };
+    let mut doc_warnings = streamed.warnings;
+    let waffle_count = count_legacy_waffle_layouts_in_json(&streamed.meta_doc);
+    if waffle_count > 0 {
+        doc_warnings.push(format!("normalized {waffle_count} legacy `Waffle10x10` Parts-of-Whole series to `Donut` layout"));
+    }
     let migrated = migrate_document_json(streamed.meta_doc, version)?;
     precheck_migrated_image_assets(&migrated)?;
-    let mut doc = finalize_migrated_document(migrated, streamed.heavy)?;
+    let mut doc = finalize_and_migrate_streamed_document(migrated, streamed.heavy, version, ValidationMode::Normalize, &mut doc_warnings)?;
     doc.data_sheets.iter().try_fold(0_usize, accumulate_project_cells)?;
     hydrate_embedded_image_assets(zip_index, root_prefix, &mut doc)?;
     sanitize_invalid_document_sheet_ids(&mut doc, warnings);
-    let mut doc_warnings = Vec::new();
     validate_project_document_with_mode(&mut doc, ValidationMode::Normalize, &mut doc_warnings)?;
     for msg in doc_warnings {
         warnings.push(ImportWarning::new(ImportWarningKind::TruncatedMetadata, ".prism", msg));

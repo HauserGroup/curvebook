@@ -534,14 +534,30 @@ pub fn kaplan_meier_rmst_group(km: &KaplanMeierCohortResult, tau: f64, confidenc
     }
     let rmst = normalize_zero(cum_area + prev_s * (tau - prev_t));
 
-    let mut var = 0.0_f64;
+    // Accumulate weighted tail-area norm on a normalized scale so large horizons (e.g. 1e155)
+    // cannot overflow and tiny horizons (e.g. 1e-155) cannot underflow intermediate squares.
+    let mut max_rem = 0.0_f64;
+    let mut rems: Vec<(f64, usize, usize)> = Vec::with_capacity(event_terms.len());
     for (cum_at_t, d_i, n_i) in event_terms {
         let remaining = (rmst - cum_at_t).max(0.0);
-        let df = d_i as f64;
-        let nf = n_i as f64;
-        var += (df / (nf * (nf - df))) * remaining * remaining;
+        if remaining > max_rem {
+            max_rem = remaining;
+        }
+        rems.push((remaining, d_i, n_i));
     }
-    let se = normalize_zero(var.max(0.0).sqrt());
+    let se = if max_rem > 0.0 {
+        let inv_scale = 1.0 / max_rem;
+        let mut norm_var = 0.0_f64;
+        for (remaining, d_i, n_i) in rems {
+            let r = remaining * inv_scale;
+            let df = d_i as f64;
+            let nf = n_i as f64;
+            norm_var += (df / (nf * (nf - df))) * r * r;
+        }
+        normalize_zero(max_rem * norm_var.max(0.0).sqrt())
+    } else {
+        0.0
+    };
     let ci = (normalize_zero(rmst - z_crit * se), normalize_zero(rmst + z_crit * se));
 
     Ok(RmstGroupResult { label: km.label.clone(), tau: normalize_zero(tau), rmst, se, ci, confidence_level: confidence })
@@ -555,16 +571,17 @@ pub fn kaplan_meier_rmst_group(km: &KaplanMeierCohortResult, tau: f64, confidenc
 /// natural-log scale, $\mathrm{SE}(\ln \hat{R}) = \sqrt{(\mathrm{SE}_A / \hat{\mu}_A)^2 + (\mathrm{SE}_B / \hat{\mu}_B)^2}$,
 /// with exponentiated CI endpoints and a two-sided Wald test of $H_0: \ln R = 0$.
 pub fn compare_rmst_groups(a: &RmstGroupResult, b: &RmstGroupResult, confidence: ConfidenceLevel) -> Result<RmstComparisonResult, StatsError> {
-    if !a.tau.is_finite() || !b.tau.is_finite() || (a.tau - b.tau).abs() > 1e-12 * a.tau.abs().max(1.0) {
+    if !a.tau.is_finite() || !b.tau.is_finite() || (a.tau - b.tau).abs() > 1e-12 * a.tau.abs().max(b.tau.abs()) {
         return Err(StatsError::InvalidParameter { name: "rmst_horizon", value: b.tau });
     }
     let z_crit = norm_two_sided_isf(confidence.alpha())?;
     let diff = normalize_zero(a.rmst - b.rmst);
-    let diff_se = normalize_zero((a.se * a.se + b.se * b.se).sqrt());
+    let diff_se = normalize_zero(a.se.hypot(b.se));
     let diff_ci = (normalize_zero(diff - z_crit * diff_se), normalize_zero(diff + z_crit * diff_se));
+    let diff_tol = 1e-15 * a.rmst.abs().max(b.rmst.abs());
     let diff_p_value = if diff_se > 0.0 {
         norm_two_sided_p(diff / diff_se)
-    } else if diff.abs() <= 1e-15 {
+    } else if diff.abs() <= diff_tol {
         1.0
     } else {
         0.0
@@ -576,7 +593,7 @@ pub fn compare_rmst_groups(a: &RmstGroupResult, b: &RmstGroupResult, confidence:
             let log_r = r.ln();
             let rel_a = a.se / a.rmst;
             let rel_b = b.se / b.rmst;
-            let log_se = (rel_a * rel_a + rel_b * rel_b).sqrt();
+            let log_se = rel_a.hypot(rel_b);
             let lo = (log_r - z_crit * log_se).exp();
             let hi = (log_r + z_crit * log_se).exp();
             let p = if log_se > 0.0 {

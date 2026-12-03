@@ -3348,7 +3348,7 @@ pub fn render_egui_shell_frame_with_host(
     // shortcuts, and sibling inspector actions always see the stepped value. Skip when a new
     // buffered edit was staged this frame (e.g. switching between two buffered controls) so the
     // newly staged edit is not flushed out of order before the outgoing control's commit.
-    let staged_this_frame = views.trailing_studio.take_staged_this_frame();
+    let staged_this_frame = views.trailing_studio.is_staged_this_frame();
     if !staged_this_frame && !intents.is_empty() && views.trailing_studio.has_effective_pending_edit(app.document()) {
         for (cmd_id, params) in views.trailing_studio.take_all_pending_buffered_commands(app.document()).into_iter().rev() {
             intents.prepend_engine(cmd_id, params);

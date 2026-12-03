@@ -18,6 +18,28 @@ use curvebook_transform::{
 
 use crate::{EngineError, ExternalPathPolicy};
 
+/// Kind of non-fatal link refresh diagnostic recorded during a DAG recalculation pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkRefreshWarningKind {
+    /// Expanding a linked region would overwrite populated non-owned cells or another linked region.
+    ExpansionConflict,
+    /// Upstream [`ResultSheet`] is currently unavailable (`Failed` or `Dirty`), so linked cells were cleared.
+    UpstreamResultUnavailable,
+}
+
+/// Non-fatal diagnostic recorded when a [`curvebook_doc::LinkedDataRegion`] could not refresh cleanly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkRefreshWarning {
+    /// Data sheet owning the linked region.
+    pub target_sheet_id: SheetId,
+    /// Identifier of the affected linked region.
+    pub region_id: String,
+    /// Classification of the link refresh issue.
+    pub kind: LinkRefreshWarningKind,
+    /// Human-readable diagnostic message suitable for `CommandOutcome.warnings`.
+    pub message: String,
+}
+
 /// Summary of a deterministic topological recalculation pass across a [`ProjectDocument`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecalcReport {
@@ -33,6 +55,8 @@ pub struct RecalcReport {
     pub failed_result_sheets: Vec<SheetId>,
     /// Downstream graph sheets whose styling, GDOs, axis breaks, brackets, and annotations were preserved.
     pub preserved_graph_sheets: Vec<SheetId>,
+    /// Non-fatal warnings for linked regions blocked by expansion conflicts or unavailable upstream results.
+    pub link_warnings: Vec<LinkRefreshWarning>,
 }
 
 impl RecalcReport {
@@ -40,6 +64,12 @@ impl RecalcReport {
     #[must_use]
     pub fn total_updated(&self) -> usize {
         self.updated_data_sheets.len() + self.updated_result_sheets.len()
+    }
+
+    /// Human-readable warning messages for link refresh conflicts and unavailable upstream links.
+    #[must_use]
+    pub fn warning_messages(&self) -> Vec<String> {
+        self.link_warnings.iter().map(|w| w.message.clone()).collect()
     }
 }
 
@@ -824,9 +854,8 @@ fn evaluate_data_sheet_node(
     }
 
     let before_active = crate::cmd::helpers::snapshot_active_series_lengths(working, &sheet_id);
-    let had_links = !ds.linked_regions.is_empty();
     let info_sheet_id = ds.info_sheet_id.clone();
-    let refreshed = refresh_data_sheet_links(working, ds_idx, external_policy, cancelled)?;
+    let refreshed = refresh_data_sheet_links(working, ds_idx, report, external_policy, cancelled)?;
     check_recalc_cancelled(cancelled)?;
 
     // Resolve Info constants strictly from this sheet's bound `info_sheet_id` (never fall back to `info_sheets.first()`).
@@ -838,7 +867,7 @@ fn evaluate_data_sheet_node(
     let eval_cols = evaluate_data_sheet_calculated_variables(ds_mut, info_opt.as_ref())
         .map_err(|err| EngineError::new(format!("calculated variables on sheet `{sheet_id}` failed: {err}")))?;
 
-    if had_links || !eval_cols.is_empty() {
+    if refreshed > 0 || !eval_cols.is_empty() {
         crate::cmd::helpers::prune_shortened_series_overrides(working, &sheet_id, &before_active);
         report.updated_data_sheets.push(sheet_id);
     }
@@ -1025,39 +1054,136 @@ pub(crate) fn resolve_internal_link_source<'a>(
     }
 }
 
+const UNAVAILABLE_PROVENANCE_PREFIX: &str = "[Unavailable] ";
+const CONFLICT_PROVENANCE_PREFIX: &str = "[Conflict] ";
+
+fn strip_link_status_prefix(summary: &str) -> &str {
+    let stripped = summary.strip_prefix(UNAVAILABLE_PROVENANCE_PREFIX).unwrap_or(summary);
+    stripped.strip_prefix(CONFLICT_PROVENANCE_PREFIX).unwrap_or(stripped)
+}
+
+fn with_link_status_prefix(summary: &str, prefix: &str) -> String {
+    let base = strip_link_status_prefix(summary);
+    format!("{prefix}{base}")
+}
+
+fn normalized_range_bounds(range: SheetCellRange) -> (usize, usize, (usize, usize), (usize, usize)) {
+    let min_row = range.start.row.min(range.end.row);
+    let max_row = range.start.row.max(range.end.row);
+    let a = (range.start.col, range.start.subcol);
+    let b = (range.end.col, range.end.subcol);
+    (min_row, max_row, a.min(b), a.max(b))
+}
+
+fn coord_in_sheet_range(range: SheetCellRange, coord: CellCoord) -> bool {
+    let (min_row, max_row, min_cs, max_cs) = normalized_range_bounds(range);
+    let cs = (coord.col, coord.subcol);
+    coord.row >= min_row && coord.row <= max_row && cs >= min_cs && cs <= max_cs
+}
+
+fn subcolumn_count_for_col(arch: &TableArchetype, col: usize) -> usize {
+    match arch {
+        TableArchetype::Xy(t) => t.y_subcolumn_mode.subcolumn_count().max(1),
+        TableArchetype::Column(t) => t.subcolumn_mode.subcolumn_count().max(1),
+        TableArchetype::Grouped(t) => t.subcolumn_mode.subcolumn_count().max(1),
+        TableArchetype::Nested(t) => t.groups.get(col).map_or(1, |g| g.biological_unit_count().max(1)),
+        _ => 1,
+    }
+}
+
+fn find_link_expansion_conflict(
+    before: &DataSheet,
+    reg_idx: usize,
+    old_range: SheetCellRange,
+    new_range: SheetCellRange,
+    staged_arch: &TableArchetype,
+) -> Option<String> {
+    let region_id = before.linked_regions.get(reg_idx).map_or("", |r| r.id.as_str());
+    let (min_row, max_row, (min_col, min_sub), (max_col, max_sub)) = normalized_range_bounds(new_range);
+    for r in min_row..=max_row {
+        for c in min_col..=max_col {
+            let col_subs = subcolumn_count_for_col(staged_arch, c);
+            let s_start = if c == min_col { min_sub } else { 0 };
+            let s_end = if c == max_col { max_sub.min(col_subs.saturating_sub(1)) } else { col_subs.saturating_sub(1) };
+            for s in s_start..=s_end {
+                let coord = CellCoord::new(r, c, s);
+                if coord_in_sheet_range(old_range, coord) {
+                    continue;
+                }
+                for (other_idx, other) in before.linked_regions.iter().enumerate() {
+                    if other_idx != reg_idx && coord_in_sheet_range(other.target_range, coord) {
+                        return Some(format!(
+                            "linked region `{region_id}` expansion on `{}` blocked: overlaps linked region `{}` at row {}, col {}",
+                            before.id,
+                            other.id,
+                            coord.row + 1,
+                            coord.col + 1
+                        ));
+                    }
+                }
+                if let Some(existing) = before.archetype.data_cell(coord)
+                    && (!existing.is_empty() || existing.excluded)
+                {
+                    return Some(format!(
+                        "linked region `{region_id}` expansion on `{}` blocked: cell at row {}, col {} is already populated",
+                        before.id,
+                        coord.row + 1,
+                        coord.col + 1
+                    ));
+                }
+            }
+        }
+    }
+    None
+}
+
 enum ResolvedRefreshSource<'a> {
     InternalData { sheet: &'a DataSheet, propagate_titles: bool },
     InternalResult(&'a ResultSheet),
     Delimited { text: String, delimiter: char, decimal_separator: char },
 }
 
+enum RefreshSourceResolution<'a> {
+    MissingOrStatic,
+    UnavailableResult { detail: String },
+    Ready(ResolvedRefreshSource<'a>),
+}
+
 fn resolve_refresh_source<'a>(
     working: &'a ProjectDocument,
-    target_id: &SheetId,
-    region_id: &str,
     source: &LinkSource,
     external_policy: Option<&ExternalPathPolicy>,
-) -> Result<Option<ResolvedRefreshSource<'a>>, EngineError> {
+) -> Result<RefreshSourceResolution<'a>, EngineError> {
     match source {
-        LinkSource::Clipboard => Ok(None),
+        LinkSource::Clipboard => Ok(RefreshSourceResolution::MissingOrStatic),
         LinkSource::InternalSheet { sheet_id, kind, tab_id, .. } => {
             if working.data_sheet(sheet_id).is_none()
                 && let Some(src_rs) = working.result_sheet(sheet_id)
                 && let Err((_, detail)) = check_upstream_result_status(src_rs, sheet_id)
             {
-                return Err(EngineError::new(format!("linked region `{region_id}` refresh on sheet `{target_id}` failed: {detail}")));
+                if src_rs.is_imported() || matches!(src_rs.status, ResultStatus::Imported | ResultStatus::ImportedStale) {
+                    return Err(EngineError::new(detail));
+                }
+                return Ok(RefreshSourceResolution::UnavailableResult { detail });
             }
-            Ok(resolve_internal_link_source(working, sheet_id, *kind, tab_id.as_deref()).map(|resolved| match resolved {
-                ResolvedInternalLinkSource::Data { sheet, propagate_titles } => ResolvedRefreshSource::InternalData { sheet, propagate_titles },
-                ResolvedInternalLinkSource::Result(src_rs) => ResolvedRefreshSource::InternalResult(src_rs),
-            }))
+            Ok(match resolve_internal_link_source(working, sheet_id, *kind, tab_id.as_deref()) {
+                Some(ResolvedInternalLinkSource::Data { sheet, propagate_titles }) => {
+                    RefreshSourceResolution::Ready(ResolvedRefreshSource::InternalData { sheet, propagate_titles })
+                }
+                Some(ResolvedInternalLinkSource::Result(src_rs)) => RefreshSourceResolution::Ready(ResolvedRefreshSource::InternalResult(src_rs)),
+                None => RefreshSourceResolution::MissingOrStatic,
+            })
         }
         LinkSource::ExternalDelimitedFile { path, delimiter, decimal_separator } => {
             let Some(policy) = external_policy else {
-                return Ok(None);
+                return Ok(RefreshSourceResolution::MissingOrStatic);
             };
             let text = policy.read_delimited_text_file(path, "linked file", MAX_CSV_FILE_BYTES)?;
-            Ok(Some(ResolvedRefreshSource::Delimited { text, delimiter: *delimiter, decimal_separator: *decimal_separator }))
+            Ok(RefreshSourceResolution::Ready(ResolvedRefreshSource::Delimited {
+                text,
+                delimiter: *delimiter,
+                decimal_separator: *decimal_separator,
+            }))
         }
     }
 }
@@ -1066,63 +1192,102 @@ fn refresh_single_region(
     working: &ProjectDocument,
     target: &mut DataSheet,
     reg_idx: usize,
+    report: &mut RecalcReport,
     external_policy: Option<&ExternalPathPolicy>,
 ) -> Result<bool, EngineError> {
     let Some(region) = target.linked_regions.get(reg_idx).cloned() else {
         return Ok(false);
     };
-    let Some(resolved) = resolve_refresh_source(working, &target.id, &region.id, &region.spec.source, external_policy)? else {
-        return Ok(false);
+    let resolved = match resolve_refresh_source(working, &region.spec.source, external_policy)? {
+        RefreshSourceResolution::MissingOrStatic => return Ok(false),
+        RefreshSourceResolution::UnavailableResult { detail } => {
+            clear_cell_range(target, region.target_range);
+            target.prune_stale_exclusion_notes();
+            target.prune_stale_plate_well_origins();
+            if let Some(slot) = target.linked_regions.get_mut(reg_idx) {
+                slot.provenance_summary = with_link_status_prefix(&region.provenance_summary, UNAVAILABLE_PROVENANCE_PREFIX);
+            }
+            report.link_warnings.push(LinkRefreshWarning {
+                target_sheet_id: target.id.clone(),
+                region_id: region.id.clone(),
+                kind: LinkRefreshWarningKind::UpstreamResultUnavailable,
+                message: format!("linked region `{}` on sheet `{}` is unavailable: {detail}", region.id, target.id),
+            });
+            return Ok(false);
+        }
+        RefreshSourceResolution::Ready(resolved) => resolved,
     };
 
+    let clean_provenance = strip_link_status_prefix(&region.provenance_summary).to_owned();
     let refresh_spec = make_refresh_spec(&region.spec, region.target_range.start);
     let opts = ImportPipelineOptions {
         baseline: region.spec.filter.baseline,
         exclude_coords: Vec::new(),
         exclude_row_predicate: region.spec.filter.exclude_row_predicate.clone(),
         link_id: Some(region.id.clone()),
-        provenance_summary: Some(region.provenance_summary.clone()),
+        provenance_summary: Some(clean_provenance),
     };
 
-    clear_cell_range(target, region.target_range);
+    // Preview the new footprint on a staged copy so conflicts or errors never corrupt `target`.
+    let mut staged = target.clone();
+    clear_cell_range(&mut staged, region.target_range);
 
-    let saved_regions = std::mem::take(&mut target.linked_regions);
+    let saved_regions = std::mem::take(&mut staged.linked_regions);
     let pipe_res = match &resolved {
         ResolvedRefreshSource::InternalData { sheet, .. } => {
-            apply_import_link_pipeline(target, &refresh_spec, ImportSourcePayload::InternalData(sheet), &opts, None)
+            apply_import_link_pipeline(&mut staged, &refresh_spec, ImportSourcePayload::InternalData(sheet), &opts, None)
         }
         ResolvedRefreshSource::InternalResult(src_rs) => {
-            apply_import_link_pipeline(target, &refresh_spec, ImportSourcePayload::InternalResult(src_rs), &opts, None)
+            apply_import_link_pipeline(&mut staged, &refresh_spec, ImportSourcePayload::InternalResult(src_rs), &opts, None)
         }
         ResolvedRefreshSource::Delimited { text, delimiter, decimal_separator } => {
             let payload = ImportSourcePayload::DelimitedText { text, delimiter: *delimiter, decimal_separator: *decimal_separator };
-            apply_import_link_pipeline(target, &refresh_spec, payload, &opts, None)
+            apply_import_link_pipeline(&mut staged, &refresh_spec, payload, &opts, None)
         }
     };
-    target.linked_regions = saved_regions;
+    staged.linked_regions = saved_regions;
 
-    let report = pipe_res.map_err(|err| EngineError::new(format!("linked region `{}` refresh on sheet `{}` failed: {err}", region.id, target.id)))?;
-    target.prune_stale_exclusion_notes();
-    target.prune_stale_plate_well_origins();
+    let pipe_report =
+        pipe_res.map_err(|err| EngineError::new(format!("linked region `{}` refresh on sheet `{}` failed: {err}", region.id, target.id)))?;
+    if pipe_report.rows_placed > 0
+        && pipe_report.cols_placed > 0
+        && let Some(conflict_msg) = find_link_expansion_conflict(target, reg_idx, region.target_range, pipe_report.target_range, &staged.archetype)
+    {
+        if let Some(slot) = target.linked_regions.get_mut(reg_idx) {
+            slot.provenance_summary = with_link_status_prefix(&region.provenance_summary, CONFLICT_PROVENANCE_PREFIX);
+        }
+        report.link_warnings.push(LinkRefreshWarning {
+            target_sheet_id: target.id.clone(),
+            region_id: region.id,
+            kind: LinkRefreshWarningKind::ExpansionConflict,
+            message: conflict_msg,
+        });
+        return Ok(false);
+    }
+
+    staged.prune_stale_exclusion_notes();
+    staged.prune_stale_plate_well_origins();
     if let ResolvedRefreshSource::InternalData { sheet, propagate_titles: true } = resolved {
-        propagate_internal_source_titles(target, &refresh_spec, report.target_range.start.col, sheet);
+        propagate_internal_source_titles(&mut staged, &refresh_spec, pipe_report.target_range.start.col, sheet);
     } else if let ResolvedRefreshSource::InternalResult(src_rs) = resolved
         && region.id.starts_with("result-tab-")
         && let LinkSource::InternalSheet { tab_id, .. } = &refresh_spec.source
         && let Some(tab) = tab_id.as_ref().and_then(|tid| src_rs.tabs.iter().find(|t| &t.id == tid)).or_else(|| src_rs.tabs.first())
     {
-        crate::cmd::helpers::apply_result_tab_metadata_to_sheet(target, tab);
+        crate::cmd::helpers::apply_result_tab_metadata_to_sheet(&mut staged, tab);
     }
-    if let Some(slot) = target.linked_regions.get_mut(reg_idx) {
-        slot.target_range = report.target_range;
-        slot.provenance_summary = report.provenance_summary;
+    if let Some(slot) = staged.linked_regions.get_mut(reg_idx) {
+        slot.target_range = pipe_report.target_range;
+        slot.provenance_summary = pipe_report.provenance_summary;
     }
+    *target = staged;
     Ok(true)
 }
 
 fn refresh_data_sheet_links(
     working: &mut ProjectDocument,
     ds_idx: usize,
+    report: &mut RecalcReport,
     external_policy: Option<&ExternalPathPolicy>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<usize, EngineError> {
@@ -1139,7 +1304,7 @@ fn refresh_data_sheet_links(
     let mut refreshed = 0usize;
     for reg_idx in 0..region_count {
         check_recalc_cancelled(cancelled)?;
-        if refresh_single_region(working, &mut target, reg_idx, external_policy)? {
+        if refresh_single_region(working, &mut target, reg_idx, report, external_policy)? {
             refreshed = refreshed.saturating_add(1);
         }
     }
@@ -1163,7 +1328,7 @@ pub(crate) fn clear_failed_result_sheet(target: &mut ResultSheet, code: ErrorCod
     target.status = ResultStatus::Failed { code, message };
 }
 
-fn check_upstream_result_status(res: &ResultSheet, context_id: &SheetId) -> Result<(), (ErrorCode, String)> {
+pub(crate) fn check_upstream_result_status(res: &ResultSheet, context_id: &SheetId) -> Result<(), (ErrorCode, String)> {
     if res.is_imported() {
         return Err((
             ErrorCode::BadInput,
@@ -1384,7 +1549,13 @@ fn recompute_result_sheet(
                     source_ds.id
                 ))
             } else {
-                curvebook_stats::run_analysis(&source_ds, &existing.analysis).map_err(|err| err.to_string())
+                match curvebook_stats::run_analysis_cancellable(&source_ds, &existing.analysis, cancelled) {
+                    Ok(rs) => Ok(rs),
+                    Err(curvebook_stats::CancellableStatsError::Cancelled) => {
+                        return Err(EngineError::with_code(ErrorCode::Cancelled, "statistical analysis cancelled by caller").with_retryable(true));
+                    }
+                    Err(curvebook_stats::CancellableStatsError::Stats(err)) => Err(err.to_string()),
+                }
             }
         }
         AnalysisRecomputeStrategy::MonteCarloEngine => {

@@ -391,6 +391,40 @@ impl RecoveryReport {
     }
 }
 
+/// Outcome of durably publishing a snapshot (and its covered journal sequence) before any
+/// post-publication journal cleanup.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SnapshotPublishOutcome {
+    /// Non-fatal warnings recorded when post-publication metadata finalization or directory sync
+    /// failed after recovery already recognizes the published snapshot.
+    pub warnings: Vec<JournalRecoveryWarning>,
+}
+
+/// Structured commit outcome returned by [`CrashRecoveryJournal::checkpoint`].
+///
+/// Durable publication of the new snapshot (and its covered journal sequence) is the explicit
+/// transaction boundary: pre-publication errors return `Err` so callers roll back, whereas
+/// post-publication metadata finalization or `ops.journal` truncation failures return
+/// `Ok(CheckpointOutcome)` with retryable cleanup/warning details so callers preserve the
+/// matching in-memory edit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckpointOutcome {
+    /// Highest journal sequence number durably covered by the published snapshot.
+    pub covered_seq: u64,
+    /// `true` when post-publication `ops.journal` truncation failed and remains retryable.
+    pub pending_journal_cleanup: bool,
+    /// Non-fatal post-publication warnings (metadata finalization/dir sync or retryable cleanup).
+    pub warnings: Vec<JournalRecoveryWarning>,
+}
+
+impl CheckpointOutcome {
+    /// Whether the checkpoint committed with zero post-publication warnings or pending cleanup.
+    #[must_use]
+    pub fn is_clean(&self) -> bool {
+        !self.pending_journal_cleanup && self.warnings.is_empty()
+    }
+}
+
 /// Storage backend abstraction for [`CrashRecoveryJournal`].
 pub trait JournalBackend {
     /// Atomically acquire an exclusive lease, evicting a pre-existing lease only if it is stale.
@@ -412,6 +446,13 @@ pub trait JournalBackend {
     fn write_snapshot_with_seq(&mut self, bytes: &[u8], covered_seq: u64) -> Result<(), FormatError> {
         let _ = covered_seq;
         self.write_snapshot_atomic(bytes)
+    }
+
+    /// Atomically replace `snapshot.curvebook` and bind `covered_seq` to the new snapshot bytes,
+    /// returning post-publication metadata/sync warnings if recovery already recognizes the snapshot.
+    fn write_snapshot_with_seq_outcome(&mut self, bytes: &[u8], covered_seq: u64) -> Result<SnapshotPublishOutcome, FormatError> {
+        self.write_snapshot_with_seq(bytes, covered_seq)?;
+        Ok(SnapshotPublishOutcome::default())
     }
 
     /// Read baseline `snapshot.curvebook` bytes if present.
@@ -971,6 +1012,48 @@ impl DirectoryJournalBackend {
         Ok(None)
     }
 
+    fn write_snapshot_with_seq_impl(
+        &mut self,
+        bytes: &[u8],
+        covered_seq: u64,
+        finalize_meta: impl FnOnce(&Path, &Path, &Path) -> Result<(), FormatError>,
+    ) -> Result<SnapshotPublishOutcome, FormatError> {
+        let snapshot_len = u64::try_from(bytes.len()).map_err(|_| FormatError::Io(String::from("snapshot length overflow")))?;
+        let meta = SnapshotMeta { format_version: CURRENT_SNAPSHOT_META_VERSION, covered_seq, snapshot_crc32: crc32fast::hash(bytes), snapshot_len };
+        let meta_bytes = serde_json::to_vec(&meta)?;
+        let pending_path = self.pending_snapshot_meta_path();
+        let meta_path = self.snapshot_meta_path();
+        let _ = ensure_missing_or_non_symlink_regular_file(&meta_path)?;
+        write_non_symlink_atomic(&pending_path, &meta_bytes)?;
+
+        let mut warnings = Vec::new();
+        if let Err(err) = write_non_symlink_atomic(&self.snapshot_path(), bytes) {
+            let recognized = matches!(self.read_snapshot(), Ok(Some(ref on_disk)) if on_disk.as_slice() == bytes)
+                && matches!(self.read_snapshot_covered_seq_for(bytes), Ok(Some(seq)) if seq == covered_seq);
+            if !recognized {
+                return Err(err);
+            }
+            warnings.push(JournalRecoveryWarning {
+                line: 0,
+                kind: String::from("snapshot_post_publish_sync_warning"),
+                message: format!("snapshot committed for seq {covered_seq}, but post-publish directory sync failed (retryable): {err}"),
+            });
+        }
+
+        // Transaction boundary crossed: `snapshot.curvebook` and `snapshot.pending.meta.json`
+        // match on disk, so recovery already recognizes the new snapshot and `covered_seq`.
+        if let Err(err) = finalize_meta(&pending_path, &meta_path, &self.dir) {
+            warnings.push(JournalRecoveryWarning {
+                line: 0,
+                kind: String::from("snapshot_metadata_finalize_warning"),
+                message: format!(
+                    "snapshot committed for seq {covered_seq}, but finalizing `{SNAPSHOT_META_FILE_NAME}` or syncing dir failed (retryable): {err}"
+                ),
+            });
+        }
+        Ok(SnapshotPublishOutcome { warnings })
+    }
+
     fn try_create_file_exclusively(&self, target_path: &Path, stem: &str, bytes: &[u8], durable: bool) -> Result<bool, FormatError> {
         let tmp_path = self.next_unique_sibling_path(stem);
         let tmp_guard = TempFileUnlinkGuard::new(tmp_path.clone());
@@ -1256,17 +1339,17 @@ impl JournalBackend for DirectoryJournalBackend {
     }
 
     fn write_snapshot_with_seq(&mut self, bytes: &[u8], covered_seq: u64) -> Result<(), FormatError> {
-        let snapshot_len = u64::try_from(bytes.len()).map_err(|_| FormatError::Io(String::from("snapshot length overflow")))?;
-        let meta = SnapshotMeta { format_version: CURRENT_SNAPSHOT_META_VERSION, covered_seq, snapshot_crc32: crc32fast::hash(bytes), snapshot_len };
-        let meta_bytes = serde_json::to_vec(&meta)?;
-        let pending_path = self.pending_snapshot_meta_path();
-        let meta_path = self.snapshot_meta_path();
-        let _ = ensure_missing_or_non_symlink_regular_file(&meta_path)?;
-        write_non_symlink_atomic(&pending_path, &meta_bytes)?;
-        write_non_symlink_atomic(&self.snapshot_path(), bytes)?;
-        std::fs::rename(&pending_path, &meta_path)?;
-        curvebook_platform::fs::sync_dir(&self.dir)?;
+        let outcome = self.write_snapshot_with_seq_outcome(bytes, covered_seq)?;
+        self.pending_warnings.extend(outcome.warnings);
         Ok(())
+    }
+
+    fn write_snapshot_with_seq_outcome(&mut self, bytes: &[u8], covered_seq: u64) -> Result<SnapshotPublishOutcome, FormatError> {
+        self.write_snapshot_with_seq_impl(bytes, covered_seq, |pending_path, meta_path, dir| {
+            std::fs::rename(pending_path, meta_path)?;
+            curvebook_platform::fs::sync_dir(dir)?;
+            Ok(())
+        })
     }
 
     fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError> {
@@ -1283,10 +1366,13 @@ impl JournalBackend for DirectoryJournalBackend {
     fn read_snapshot_covered_seq_for(&self, snapshot_bytes: &[u8]) -> Result<Option<u64>, FormatError> {
         let actual_crc = crc32fast::hash(snapshot_bytes);
         let actual_len = u64::try_from(snapshot_bytes.len()).map_err(|_| FormatError::Io(String::from("snapshot length overflow")))?;
-        if let Some(seq) = self.read_matching_snapshot_meta(&self.snapshot_meta_path(), actual_crc, actual_len)? {
-            return Ok(Some(seq));
-        }
-        self.read_matching_snapshot_meta(&self.pending_snapshot_meta_path(), actual_crc, actual_len)
+        let finalized = self.read_matching_snapshot_meta(&self.snapshot_meta_path(), actual_crc, actual_len)?;
+        let pending = self.read_matching_snapshot_meta(&self.pending_snapshot_meta_path(), actual_crc, actual_len)?;
+        Ok(match (finalized, pending) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        })
     }
 
     fn clear_snapshot_covered_seq(&mut self) -> Result<(), FormatError> {
@@ -1410,6 +1496,8 @@ pub struct CrashRecoveryJournal<B: JournalBackend> {
     limits: JournalLimits,
     pending_record_count: usize,
     pending_journal_bytes: usize,
+    published_covered_seq: Option<u64>,
+    pending_journal_cleanup: bool,
 }
 
 impl<B: JournalBackend> CrashRecoveryJournal<B> {
@@ -1446,6 +1534,7 @@ impl<B: JournalBackend> CrashRecoveryJournal<B> {
         let last_seq = recovered_state.last_seq;
         let pending_record_count = recovered_state.remaining_record_count;
         let pending_journal_bytes = recovered_state.remaining_journal_bytes;
+        let published_covered_seq = recovered_state.snapshot_covered_seq;
         let report = RecoveryReport {
             snapshot: recovered_state.snapshot,
             snapshot_covered_seq: recovered_state.snapshot_covered_seq,
@@ -1457,12 +1546,31 @@ impl<B: JournalBackend> CrashRecoveryJournal<B> {
             recovered_from_stale_lock,
             active_lease: lease.clone(),
         };
-        Ok((Self { backend, lease, last_seq, limits, pending_record_count, pending_journal_bytes }, report))
+        Ok((
+            Self {
+                backend,
+                lease,
+                last_seq,
+                limits,
+                pending_record_count,
+                pending_journal_bytes,
+                published_covered_seq,
+                pending_journal_cleanup: false,
+            },
+            report,
+        ))
     }
 
     /// Return the active [`JournalLimits`] enforced for replay and command appends.
     pub fn limits(&self) -> JournalLimits {
         self.limits
+    }
+
+    /// Whether a previous checkpoint left covered records in `ops.journal` because post-publication
+    /// truncation failed and awaits retry.
+    #[must_use]
+    pub const fn has_pending_journal_cleanup(&self) -> bool {
+        self.pending_journal_cleanup
     }
 
     /// Transform the underlying [`JournalBackend`] while preserving the active lease, sequence
@@ -1475,6 +1583,8 @@ impl<B: JournalBackend> CrashRecoveryJournal<B> {
             limits: self.limits,
             pending_record_count: self.pending_record_count,
             pending_journal_bytes: self.pending_journal_bytes,
+            published_covered_seq: self.published_covered_seq,
+            pending_journal_cleanup: self.pending_journal_cleanup,
         }
     }
 
@@ -1525,9 +1635,12 @@ impl<B: JournalBackend> CrashRecoveryJournal<B> {
         Ok(seq)
     }
 
-    fn publish_snapshot_and_optional_marker(&mut self, snapshot_bytes: &[u8]) -> Result<Option<PublishedSnapshotMarker>, FormatError> {
+    fn publish_snapshot_and_optional_marker(
+        &mut self,
+        snapshot_bytes: &[u8],
+    ) -> Result<(Option<PublishedSnapshotMarker>, Vec<JournalRecoveryWarning>), FormatError> {
         let covered_seq = self.last_seq;
-        self.backend.write_snapshot_with_seq(snapshot_bytes, covered_seq)?;
+        let publish_outcome = self.backend.write_snapshot_with_seq_outcome(snapshot_bytes, covered_seq)?;
         let backend_stored_seq = self.backend.read_snapshot_covered_seq_for(snapshot_bytes)? == Some(covered_seq);
         if covered_seq > 0 && !backend_stored_seq {
             let marker_seq = self.last_seq.checked_add(1).ok_or_else(|| FormatError::Io(String::from("journal sequence number overflow")))?;
@@ -1535,27 +1648,59 @@ impl<B: JournalBackend> CrashRecoveryJournal<B> {
             let line = marker.to_ndjson_line()?;
             self.backend.append_journal_line(&line)?;
             let line_bytes = if line.ends_with('\n') { line.len() } else { line.len().saturating_add(1) };
-            return Ok(Some(PublishedSnapshotMarker { seq: marker_seq, line_bytes }));
+            return Ok((Some(PublishedSnapshotMarker { seq: marker_seq, line_bytes }), publish_outcome.warnings));
         }
-        Ok(None)
+        Ok((None, publish_outcome.warnings))
     }
 
     /// Persist an atomic snapshot checkpoint binding the covered journal sequence BEFORE
     /// truncating `ops.journal`.
-    pub fn checkpoint(&mut self, snapshot_bytes: &[u8]) -> Result<(), FormatError> {
+    ///
+    /// Snapshot publication (where recovery recognizes the new snapshot and covered sequence) is the
+    /// explicit transaction boundary: pre-publication errors return `Err`, while post-publication
+    /// metadata finalization or `ops.journal` truncation failures return `Ok(CheckpointOutcome)`
+    /// with retryable cleanup/warning status.
+    pub fn checkpoint(&mut self, snapshot_bytes: &[u8]) -> Result<CheckpointOutcome, FormatError> {
         self.ensure_lease_ownership("checkpoint journal")?;
-        let appended_marker = self.publish_snapshot_and_optional_marker(snapshot_bytes)?;
+        let covered_seq = self.last_seq;
+        let (appended_marker, mut warnings) = self.publish_snapshot_and_optional_marker(snapshot_bytes)?;
+        self.published_covered_seq = Some(covered_seq);
         if let Err(err) = self.backend.clear_journal() {
             if let Some(marker) = appended_marker {
                 self.last_seq = marker.seq;
                 self.pending_record_count = self.pending_record_count.saturating_add(1);
                 self.pending_journal_bytes = self.pending_journal_bytes.saturating_add(marker.line_bytes);
+                self.published_covered_seq = Some(marker.seq);
             }
-            return Err(err);
+            self.pending_journal_cleanup = true;
+            warnings.push(JournalRecoveryWarning {
+                line: 0,
+                kind: String::from("checkpoint_journal_cleanup_pending"),
+                message: format!("snapshot committed for seq {covered_seq}, but truncating `{JOURNAL_FILE_NAME}` failed (retryable): {err}"),
+            });
+            return Ok(CheckpointOutcome { covered_seq, pending_journal_cleanup: true, warnings });
         }
         self.pending_record_count = 0;
         self.pending_journal_bytes = 0;
-        Ok(())
+        self.pending_journal_cleanup = false;
+        Ok(CheckpointOutcome { covered_seq, pending_journal_cleanup: false, warnings })
+    }
+
+    /// Retry post-publication `ops.journal` truncation when an earlier [`Self::checkpoint`] left
+    /// covered records on disk and no newer uncheckpointed commands have been appended since.
+    ///
+    /// Returns `Ok(true)` if pending cleanup ran and succeeded, `Ok(false)` if no safe cleanup
+    /// is pending, or `Err` if lease verification or journal removal fails.
+    pub fn retry_pending_cleanup(&mut self) -> Result<bool, FormatError> {
+        if !self.pending_journal_cleanup || self.published_covered_seq != Some(self.last_seq) {
+            return Ok(false);
+        }
+        self.ensure_lease_ownership("retry journal cleanup")?;
+        self.backend.clear_journal()?;
+        self.pending_record_count = 0;
+        self.pending_journal_bytes = 0;
+        self.pending_journal_cleanup = false;
+        Ok(true)
     }
 
     /// Refresh the active writer lease timestamp to `now_epoch_ms`.
@@ -2028,15 +2173,41 @@ mod tests {
         assert_eq!(journal.record_command(serde_json::json!({"op": "a"})).unwrap(), 1);
         journal.backend_mut().events.clear();
 
-        // Failed checkpoint on legacy backend appends marker before clear_journal and advances next_seq.
-        assert!(journal.checkpoint(b"SNAP-1").is_err());
+        // Post-publication clear_journal failure on legacy backend appends marker and returns
+        // committed outcome with retryable pending cleanup instead of Err.
+        let outcome = journal.checkpoint(b"SNAP-1").unwrap();
+        assert!(outcome.pending_journal_cleanup && outcome.covered_seq == 1 && !outcome.is_clean());
+        assert!(journal.has_pending_journal_cleanup());
         assert_eq!(journal.backend().events, vec!["write_snapshot_atomic", "append_journal_line", "clear_journal"]);
         assert_eq!(journal.next_seq(), 3);
 
-        // Clean close on legacy backend publishes snapshot -> marker -> clear_journal -> release_lease.
+        // Once clear_journal recovers, retry_pending_cleanup clears the covered journal entries.
         journal.backend_mut().fail_clear = false;
+        journal.backend_mut().events.clear();
+        assert!(journal.retry_pending_cleanup().unwrap());
+        assert!(!journal.has_pending_journal_cleanup());
+        assert_eq!(journal.backend().events, vec!["clear_journal"]);
+
+        // Clean close on legacy backend publishes snapshot -> marker -> clear_journal -> release_lease.
         journal.backend_mut().events.clear();
         let closed = journal.close_cleanly(b"SNAP-2").unwrap();
         assert_eq!(closed.events, vec!["write_snapshot_atomic", "append_journal_line", "clear_journal", "release_lease"]);
+    }
+
+    #[test]
+    fn directory_backend_post_publication_metadata_finalize_failure_commits_with_warning() {
+        let dir = std::env::temp_dir().join(format!("cb-recovery-post-pub-meta-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut backend = DirectoryJournalBackend::open_dir(&dir).unwrap();
+        let snap = b"POST-PUB-SNAPSHOT-BYTES";
+
+        let outcome =
+            backend.write_snapshot_with_seq_impl(snap, 11, |_, _, _| Err(FormatError::Io(String::from("simulated rename/sync failure")))).unwrap();
+        assert_eq!(outcome.warnings.len(), 1);
+        assert_eq!(outcome.warnings[0].kind, "snapshot_metadata_finalize_warning");
+        assert_eq!(backend.read_snapshot().unwrap().as_deref(), Some(snap.as_slice()));
+        assert_eq!(backend.read_snapshot_covered_seq_for(snap).unwrap(), Some(11));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

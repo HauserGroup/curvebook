@@ -1032,3 +1032,66 @@ fn native_rfd_image_picker_inserts_png_on_graph_and_layout() -> Result<(), Box<d
     );
     Ok(())
 }
+
+#[test]
+fn embedded_v8_archive_import_migrates_formula_recomputes_and_roundtrips() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{Cell, DataSheet, MultipleVariablesTable, ProjectDocument, TableArchetype, VariableColumn, VariableRole, VariableSource};
+    use curvebook_format::ZipWriter;
+
+    let tmp = TempDirGuard::new("cb013-v8-archive")?;
+    let archive_path = tmp.child("embedded-v8.prism");
+    let saved_path = tmp.child("migrated.curvebook");
+
+    let mut mv = MultipleVariablesTable::new(0, 1)?;
+    mv.variables.push(VariableColumn {
+        title: String::from("A"),
+        role: VariableRole::Continuous,
+        role_inferred: false,
+        source: VariableSource::Entered,
+        cells: vec![Cell::number(10.0)],
+        display_decimals: None,
+        level_order: Default::default(),
+    });
+    mv.variables.push(VariableColumn {
+        title: String::from("B"),
+        role: VariableRole::Calculated,
+        role_inferred: false,
+        source: VariableSource::Calculated { formula: String::from("log(A) + int(-1.5)") },
+        cells: vec![Cell::number(0.0)],
+        display_decimals: None,
+        level_order: Default::default(),
+    });
+    let mut doc = ProjectDocument::new("Embedded V8 Calc")?;
+    doc.add_data_sheet(DataSheet::new("mv-v8", "MV V8", TableArchetype::MultipleVariables(mv))?)?;
+    let mut doc_json = serde_json::to_value(&doc)?;
+    doc_json["schema_version"] = json!(8);
+    let doc_bytes = serde_json::to_vec(&doc_json)?;
+    let mut writer = ZipWriter::new();
+    writer.add_file("document.json", doc_bytes)?;
+    fs::write(&archive_path, writer.finish()?)?;
+
+    let (mut rt, wid, _) = spawn_runtime_with_adapter(Session::new())?;
+    {
+        let win = rt.window_mut(wid)?;
+        win.execute_and_journal("table.importPrism", json!({ "path": archive_path.to_string_lossy() }))?;
+        win.execute_and_journal("project.recalculate", json!({}))?;
+        let expected_val = 10.0_f64.ln() + (-1.5_f64).floor();
+        let TableArchetype::MultipleVariables(imported_mv) = &win.app().document().data_sheets[0].archetype else {
+            return Err("expected MultipleVariables".into());
+        };
+        assert_eq!(imported_mv.variables[1].source, VariableSource::Calculated { formula: String::from("ln(A) + floor(-1.5)") });
+        let actual_val = imported_mv.variables[1].cells[0].active_number().ok_or("missing recomputed value")?;
+        assert!((actual_val - expected_val).abs() < 1e-12, "expected {expected_val}, got {actual_val}");
+
+        win.execute_and_journal("project.save", json!({ "path": saved_path.to_string_lossy() }))?;
+        win.execute_and_journal("project.new", json!({}))?;
+        win.execute_and_journal("project.open", json!({ "path": saved_path.to_string_lossy() }))?;
+        let TableArchetype::MultipleVariables(reopened_mv) = &win.app().document().data_sheets[0].archetype else {
+            return Err("expected MultipleVariables after reopen".into());
+        };
+        assert_eq!(reopened_mv.variables[1].source, VariableSource::Calculated { formula: String::from("ln(A) + floor(-1.5)") });
+        let reopened_val = reopened_mv.variables[1].cells[0].active_number().ok_or("missing reopened value")?;
+        assert!((reopened_val - expected_val).abs() < 1e-12);
+    }
+    Ok(())
+}

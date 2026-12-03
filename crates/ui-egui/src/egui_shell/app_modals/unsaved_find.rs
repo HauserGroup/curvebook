@@ -50,14 +50,18 @@ pub(super) fn render_unsaved_modal(
         intents,
         |_, _, _| {},
         |ui, _, _| {
-            let prompt_txt = if state.unsaved_changes_context == UnsavedChangesPromptContext::ImportDataOpenAsNewProject {
-                crate::i18n::tr_or_fallback(
+            let prompt_txt = match state.unsaved_changes_context {
+                UnsavedChangesPromptContext::ImportDataOpenAsNewProject => crate::i18n::tr_or_fallback(
                     locale,
                     "dialog.unsaved.import_new_project_prompt",
                     "You have unsaved changes. Save before replacing the current project with imported data?",
-                )
-            } else {
-                tr(locale, "w6.view.shell.unsaved_prompt")
+                ),
+                UnsavedChangesPromptContext::NewProject => crate::i18n::tr_or_fallback(
+                    locale,
+                    "dialog.unsaved.new_project_prompt",
+                    "You have unsaved changes. Save before creating a new project?",
+                ),
+                UnsavedChangesPromptContext::WindowClose => tr(locale, "w6.view.shell.unsaved_prompt"),
             };
             ui.add(egui::Label::new(prompt_txt).wrap());
         },

@@ -1,5 +1,6 @@
 //! Two-group comparison design controls (`TwoGroupComparison`).
 
+use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BayesFactorSpec, BootstrapCiMethod, BootstrapCiSpec, EquivalenceBoundsUnit, EquivalenceSpec, TableArchetype,
     TwoGroupMethod, TwoGroupSpec,
@@ -144,6 +145,9 @@ pub(super) fn render_two_group_design(
         edit_two_group(spec, intents, |tg| {
             tg.method = method;
             crate::modal_predicates::sanitize_two_group_method_options(tg);
+            if tg.method != TwoGroupMethod::BrunnerMunzel {
+                tg.alternative = None;
+            }
         });
     }
 
@@ -170,8 +174,28 @@ pub(super) fn render_two_group_design(
         BootstrapCi,
         DialogClick(&'static str),
     }
-    let mut check_items = vec![
-        CheckItem::new("edit.tg.two_tailed", "Two-tailed P value", t.two_tailed, TwoGroupOption::TwoTailed),
+    let mut check_items = Vec::new();
+    if t.method == TwoGroupMethod::BrunnerMunzel {
+        form.section_title("Alternative Hypothesis");
+        let bm_alt = t.effective_brunner_munzel_alternative();
+        if let Some(alt) = form.radio_grid(
+            [
+                RadioItem::new("edit.tg.bm_alt.two_sided", "Two-sided (p != 0.5)", AlternativeHypothesis::TwoSided),
+                RadioItem::new("edit.tg.bm_alt.greater", "Greater (B > A)", AlternativeHypothesis::Greater),
+                RadioItem::new("edit.tg.bm_alt.less", "Less (B < A)", AlternativeHypothesis::Less),
+            ],
+            |a| *a == bm_alt,
+        ) {
+            edit_two_group(spec, intents, |tg| {
+                tg.alternative = Some(alt);
+                tg.two_tailed = matches!(alt, AlternativeHypothesis::TwoSided);
+            });
+        }
+        form.ui.add_space(4.0);
+    } else {
+        check_items.push(CheckItem::new("edit.tg.two_tailed", "Two-tailed P value", t.two_tailed, TwoGroupOption::TwoTailed));
+    }
+    check_items.extend([
         CheckItem::new("edit.compute_effect_sizes", "Effect sizes (Cohen's d)", t.compute_effect_sizes, TwoGroupOption::EffectSizes),
         CheckItem::new("edit.two_group.welch", "Welch's correction", welch_checked, TwoGroupOption::DialogClick("edit.two_group.welch"))
             .with_enablement(welch_en),
@@ -198,7 +222,7 @@ pub(super) fn render_two_group_design(
             TwoGroupOption::DialogClick("edit.two_group.hodges_lehmann"),
         )
         .with_enablement(np_en),
-    ];
+    ]);
     if supports_tost {
         check_items.push(CheckItem::new(
             "edit.tg.tost_enable",
@@ -216,7 +240,10 @@ pub(super) fn render_two_group_design(
         ));
     }
     form.check_list(check_items, |opt| match opt {
-        TwoGroupOption::TwoTailed => edit_two_group(spec, intents, |tg| tg.two_tailed = !t.two_tailed),
+        TwoGroupOption::TwoTailed => edit_two_group(spec, intents, |tg| {
+            tg.two_tailed = !t.two_tailed;
+            tg.alternative = None;
+        }),
         TwoGroupOption::EffectSizes => edit_two_group(spec, intents, |tg| tg.compute_effect_sizes = !t.compute_effect_sizes),
         TwoGroupOption::BayesFactor => {
             if t.bayes_factor.is_some() {

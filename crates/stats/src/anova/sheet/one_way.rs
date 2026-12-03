@@ -729,6 +729,9 @@ pub(in crate::anova) fn emit_ar1_rm_reml(
     let (ares, core) = fit_ar1_rm_reml_with_options_and_core(x_mat, y_vec, cluster_ids, tp_ids, tp_labels, None, term_slices, df_method, 80)?;
     push_scalar(out, "REML sigma^2 (AR1)", None, ares.sigma2);
     push_scalar(out, "REML rho (AR1)", None, ares.rho);
+    if ares.rho_sign_unidentifiable {
+        push_scalar(out, "REML rho^2 (AR1 even-lag)", None, ares.rho * ares.rho);
+    }
     push_scalar(out, "REML log-likelihood", None, ares.reml_log_lik);
     push_scalar(out, "REML AIC", None, ares.aic);
     push_scalar(out, "REML BIC", None, ares.bic);
@@ -748,20 +751,29 @@ pub(in crate::anova) fn emit_ar1_rm_reml(
     if ares.two_timepoint_cs_equivalent {
         footnotes.push(String::from("With two equally spaced timepoints, AR(1) covariance is mathematically equivalent to Compound Symmetry."));
     }
+    if ares.rho_sign_unidentifiable {
+        footnotes.push(String::from(
+            "Only even within-subject time lags were observed; the sign of rho and odd-lag correlations/covariances are unidentifiable (identical REML likelihood for +rho and -rho). Reported |rho| is the canonical non-negative representative alongside identifiable even-lag correlation rho^2; odd-lag matrix entries are blank (unidentifiable).",
+        ));
+    }
     if ares.at_boundary {
         footnotes.push(String::from("Lag-1 autocorrelation rho reached the bounded transformed search limit (|rho| near 1)."));
     }
 
+    let rho_row_label = if ares.rho_sign_unidentifiable { "Autocorrelation (|rho|; sign unidentifiable)" } else { "Autocorrelation (rho)" };
     let mut param_tab = TabBuilder::new("ar1-reml", "Mixed-effects REML AR(1) covariance", ResultTabKind::ParametersAndConfidenceIntervals)
         .headers(["Parameter", "Estimate"])
         .row("Residual variance (sigma^2)", [text_cell("Residual variance (sigma^2)"), num_cell(ares.sigma2)])
-        .row("Autocorrelation (rho)", [text_cell("Autocorrelation (rho)"), num_cell(ares.rho)])
-        .row("REML log-likelihood", [text_cell("REML log-likelihood"), num_cell(ares.reml_log_lik)])
-        .row("AIC (REML)", [text_cell("AIC (REML)"), num_cell(ares.aic)])
-        .row("BIC (REML)", [text_cell("BIC (REML)"), num_cell(ares.bic)])
-        .footnotes(footnotes.clone());
-    let _ = &mut param_tab;
-    out.tabs.push(param_tab.build());
+        .row(rho_row_label, [text_cell(rho_row_label), num_cell(ares.rho)]);
+    if ares.rho_sign_unidentifiable {
+        param_tab.push_row("Even-lag correlation (rho^2)", [text_cell("Even-lag correlation (rho^2)"), num_cell(ares.rho * ares.rho)]);
+    }
+    param_tab
+        .push_row("REML log-likelihood", [text_cell("REML log-likelihood"), num_cell(ares.reml_log_lik)])
+        .push_row("AIC (REML)", [text_cell("AIC (REML)"), num_cell(ares.aic)])
+        .push_row("BIC (REML)", [text_cell("BIC (REML)"), num_cell(ares.bic)]);
+    let param_tab = param_tab.footnotes(footnotes.clone()).build();
+    out.tabs.push(param_tab);
 
     out.tabs.push(build_matrix_tab(
         "ar1-reml-covariance",
@@ -778,12 +790,18 @@ pub(in crate::anova) fn emit_ar1_rm_reml(
         footnotes,
     ));
 
-    let status = if ares.at_boundary || !dropped_labels.is_empty() { ChecklistStatus::Warn } else { ChecklistStatus::Info };
+    let status =
+        if ares.at_boundary || !dropped_labels.is_empty() || ares.rho_sign_unidentifiable { ChecklistStatus::Warn } else { ChecklistStatus::Info };
     let mut explanation = String::from(
         "Fitted first-order autoregressive AR(1) repeated-measures residual covariance (corr = rho^|i-j|) by profile REML with Fai-Cornelius Satterthwaite and Kenward-Roger degrees of freedom.",
     );
     if ares.two_timepoint_cs_equivalent {
         explanation.push_str(" Two equally spaced timepoints: mathematically equivalent to Compound Symmetry.");
+    }
+    if ares.rho_sign_unidentifiable {
+        explanation.push_str(
+            " Only even within-subject lags were observed, so the sign of rho and odd-lag entries are unidentifiable; |rho| is reported as the canonical non-negative representative and even-lag correlation rho^2 is identifiable.",
+        );
     }
     if !dropped_labels.is_empty() {
         explanation.push_str(&format!(" Excluded all-missing timepoint(s): {}.", dropped_labels.join(", ")));
@@ -791,15 +809,23 @@ pub(in crate::anova) fn emit_ar1_rm_reml(
     if ares.at_boundary {
         explanation.push_str(" Autocorrelation rho converged at the bounded search limit.");
     }
-    out.checklist.push(checklist_item(
-        "AR(1) covariance REML",
-        status,
-        Some(format!(
+    let metric = if ares.rho_sign_unidentifiable {
+        format!(
+            "|rho| = {:.4} (sign unidentifiable), rho^2 = {:.4}, sigma^2 = {:.4}, REML logL = {:.2}, AIC = {:.2}, BIC = {:.2}",
+            ares.rho,
+            ares.rho * ares.rho,
+            ares.sigma2,
+            ares.reml_log_lik,
+            ares.aic,
+            ares.bic
+        )
+    } else {
+        format!(
             "rho = {:.4}, sigma^2 = {:.4}, REML logL = {:.2}, AIC = {:.2}, BIC = {:.2}",
             ares.rho, ares.sigma2, ares.reml_log_lik, ares.aic, ares.bic
-        )),
-        explanation,
-    ));
+        )
+    };
+    out.checklist.push(checklist_item("AR(1) covariance REML", status, Some(metric), explanation));
 
     let df_resid = core.n_minus_p;
     Ok((ares.fixed_terms, ares.sigma2, df_resid, core))

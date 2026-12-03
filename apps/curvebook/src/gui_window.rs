@@ -436,22 +436,31 @@ impl CurveBookNativeApp {
     }
 
     fn flush_pending_studio_edit(&mut self, window_id: DesktopWindowId) -> Result<(), String> {
-        self.flush_pending_studio_edit_at(window_id, None)
+        self.flush_studio_edits_at(window_id, None, false)
     }
 
-    fn flush_pending_studio_edit_at(&mut self, window_id: DesktopWindowId, now_secs: Option<f64>) -> Result<(), String> {
+    fn flush_studio_edits_at(&mut self, window_id: DesktopWindowId, now_secs: Option<f64>, queued_only: bool) -> Result<(), String> {
         let flush_res: Result<(), String> = {
             let Ok(win) = self.runtime.window_mut(window_id) else {
                 return Ok(());
             };
             let mut result = Ok(());
-            for _ in 0..8 {
-                if !win.app().egui_views.trailing_studio.has_effective_pending_edit(win.app().document()) {
+            for _ in 0..64 {
+                let has_pending = if queued_only {
+                    win.app().egui_views.trailing_studio.has_queued_pending_edits(win.app().document())
+                } else {
+                    win.app().egui_views.trailing_studio.has_effective_pending_edit(win.app().document())
+                };
+                if !has_pending {
                     break;
                 }
                 let pending = {
                     let doc = win.app().document().clone();
-                    win.app_mut().egui_views.trailing_studio.take_pending_buffered_command(&doc)
+                    if queued_only {
+                        win.app_mut().egui_views.trailing_studio.take_next_queued_buffered_command(&doc)
+                    } else {
+                        win.app_mut().egui_views.trailing_studio.take_pending_buffered_command(&doc)
+                    }
                 };
                 let Some((cmd_id, params)) = pending else {
                     break;
@@ -538,7 +547,12 @@ impl CurveBookNativeApp {
             return false;
         }
         let now_secs = ctx.input(|i| i.time);
-        if self.flush_pending_studio_edit_at(window_id, Some(now_secs)).is_err() {
+        let staged_this_frame =
+            self.runtime.window_mut(window_id).ok().is_some_and(|win| win.app_mut().egui_views.trailing_studio.take_staged_this_frame());
+        if self.flush_studio_edits_at(window_id, Some(now_secs), staged_this_frame).is_err() {
+            if let Ok(win) = self.runtime.window_mut(window_id) {
+                win.app_mut().egui_views.trailing_studio.restore_failed_flush(Some(now_secs));
+            }
             self.pending_intents = PendingUiIntents::default();
             return true;
         }
@@ -765,7 +779,7 @@ impl CurveBookNativeApp {
         prompt_context: Option<curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext>,
     ) {
         use curvebook_ui_egui::egui_shell::app_modals::{UnsavedChangesPromptContext, UnsavedCloseAction};
-        if prompt_context == Some(UnsavedChangesPromptContext::ImportDataOpenAsNewProject) {
+        if matches!(prompt_context, Some(UnsavedChangesPromptContext::ImportDataOpenAsNewProject | UnsavedChangesPromptContext::NewProject)) {
             if action == UnsavedCloseAction::Save {
                 match self.handle_native_save(window_id, false) {
                     Ok(()) => {
@@ -773,7 +787,11 @@ impl CurveBookNativeApp {
                         if !still_dirty && let Ok(win) = self.runtime.window_mut(window_id) {
                             let locale = win.app().locale.clone();
                             let mut commit = PendingUiIntents::default();
-                            commit.push(UiIntent::CommitImportDataPreview);
+                            if prompt_context == Some(UnsavedChangesPromptContext::NewProject) {
+                                commit.push_engine("project.new", serde_json::json!({}));
+                            } else {
+                                commit.push(UiIntent::CommitImportDataPreview);
+                            }
                             match win.commit_ui_intent_batch(&mut commit) {
                                 Ok(batch) => {
                                     if let Some(summary) = batch.first_error_summary(&locale) {

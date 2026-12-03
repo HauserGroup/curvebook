@@ -110,14 +110,15 @@ mod tests;
 pub use crate::lognormal::{OneSampleRatioTResult, lognormal_welch_t_test, one_sample_ratio_t_test};
 pub use bayes::{
     JZS_DEFAULT_PRIOR_SCALE_R, JZS_ROBUSTNESS_GRID_R, JZS_ULTRAWIDE_PRIOR_SCALE_R, JZS_WIDE_PRIOR_SCALE_R, JzsBayesFactorResult, JzsRobustnessPoint,
-    jzs_robustness_curve, jzs_t_bayes_factor, two_group_method_supports_jzs_bayes_factor,
+    JzsRobustnessPointOutcome, jzs_robustness_curve, jzs_robustness_curve_partial, jzs_t_bayes_factor, two_group_method_supports_jzs_bayes_factor,
 };
 pub use bland_altman::{BlandAltmanResult, bland_altman};
 pub use multiple_row::{MultipleRowTestEntry, multiple_row_t_tests};
 pub use nonparametric::{
-    BRUNNER_MUNZEL_DEFAULT_PERMUTATIONS, BRUNNER_MUNZEL_DEFAULT_SEED, BRUNNER_MUNZEL_MAX_PERMUTATIONS, BRUNNER_MUNZEL_MIN_PERMUTATIONS,
-    BrunnerMunzelPMethod, BrunnerMunzelResult, MannWhitneyPMethod, MannWhitneyResult, PairedSignTestResult, TwoSampleKsResult, WilcoxonMatchedResult,
-    brunner_munzel, brunner_munzel_with_method, ks_two_sample, mann_whitney_u, mann_whitney_u_with_method, paired_sign_test, wilcoxon_matched_pairs,
+    BRUNNER_MUNZEL_DEFAULT_PERMUTATIONS, BRUNNER_MUNZEL_DEFAULT_SEED, BRUNNER_MUNZEL_MAX_PERMUTATION_WORK, BRUNNER_MUNZEL_MAX_PERMUTATIONS,
+    BRUNNER_MUNZEL_MIN_PERMUTATIONS, BrunnerMunzelPMethod, BrunnerMunzelResult, MannWhitneyPMethod, MannWhitneyResult, PairedSignTestResult,
+    TwoSampleKsResult, WilcoxonMatchedResult, brunner_munzel, brunner_munzel_with_alternative, brunner_munzel_with_method,
+    brunner_munzel_with_options, ks_two_sample, mann_whitney_u, mann_whitney_u_with_method, paired_sign_test, wilcoxon_matched_pairs,
 };
 pub use parametric::{
     PairedTResult, TostDecision, TostResult, TwoGroupEffectSizes, UnpairedTResult, lognormal_unpaired_t_test, one_sample_t_test_from_summary,
@@ -125,6 +126,6 @@ pub use parametric::{
     tost_paired, tost_unpaired_student, tost_welch, two_group_method_supports_bootstrap_ci, two_group_method_supports_tost, unpaired_t_test,
     unpaired_t_test_from_summary, welch_t_test, welch_t_test_from_summary,
 };
-pub use sheet::{run_bland_altman_analysis, run_multiple_row_t_tests_analysis, run_two_group_analysis};
+pub use sheet::{run_bland_altman_analysis, run_multiple_row_t_tests_analysis, run_two_group_analysis, run_two_group_analysis_cancellable};
 pub(crate) use variance::levene_variance_core;
 pub use variance::{LeveneTestResult, VarianceFTestResult, f_test_variances, levene_variance_test};

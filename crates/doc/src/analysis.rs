@@ -1291,6 +1291,22 @@ impl Default for BayesFactorSpec {
     }
 }
 
+/// Explicit pre-specified hypothesis alternative for directional two-group rank tests
+/// (specifically [`TwoGroupMethod::BrunnerMunzel`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum AlternativeHypothesis {
+    /// Two-sided alternative (`H_1: p != 0.5`).
+    #[default]
+    #[serde(alias = "two_sided", alias = "two-sided")]
+    TwoSided,
+    /// Upper-tail one-sided alternative (`H_1: p > 0.5`, i.e., `P(A < B) + 0.5 * P(A = B) > 0.5`, `W > 0`).
+    #[serde(alias = "greater")]
+    Greater,
+    /// Lower-tail one-sided alternative (`H_1: p < 0.5`, i.e., `P(A < B) + 0.5 * P(A = B) < 0.5`, `W < 0`).
+    #[serde(alias = "less")]
+    Less,
+}
+
 /// Two-group (or one-sample) hypothesis test specification (`Column` or `MultipleVariables` sheets).
 ///
 /// Confidence intervals for mean differences, Hodges–Lehmann shifts, geometric mean ratios, and
@@ -1300,8 +1316,15 @@ impl Default for BayesFactorSpec {
 pub struct TwoGroupSpec {
     /// Parametric or nonparametric test kernel.
     pub method: TwoGroupMethod,
-    /// `true` for a two-sided *p*-value; `false` for a directional one-sided *p*-value in the direction of the observed contrast.
+    /// `true` for a two-sided *p*-value; `false` for a one-sided *p*-value (for [`TwoGroupMethod::BrunnerMunzel`], prefer [`Self::alternative`] to specify direction in advance).
     pub two_tailed: bool,
+    /// Explicit directional alternative (`TwoSided`, `Greater`, or `Less`) for [`TwoGroupMethod::BrunnerMunzel`].
+    ///
+    /// When `None`, `two_tailed: true` selects [`AlternativeHypothesis::TwoSided`] and legacy
+    /// `two_tailed: false` maps to the fixed upper-tail alternative [`AlternativeHypothesis::Greater`]
+    /// (`H_1: p > 0.5`), preventing post-hoc tail selection after observing the data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alternative: Option<AlternativeHypothesis>,
     /// When `true`, computes standardized effect sizes (Cohen's `d`, Hedges' bias-corrected `g`, Glass's `Delta` with Steiger 2004 noncentral-*t* CIs on pooled `df = n_a + n_b - 2`, or rank-biserial / Cliff's `delta` for rank tests, plus `r^2`).
     pub compute_effect_sizes: bool,
     /// Zero-based two-level categorical grouping column index when running on a [`TableKind::MultipleVariables`] sheet; `None` on `Column` tables (or auto-selects the first binary categorical variable on `MultipleVariables`).
@@ -1337,6 +1360,7 @@ impl Default for TwoGroupSpec {
         Self {
             method: TwoGroupMethod::UnpairedT,
             two_tailed: true,
+            alternative: None,
             compute_effect_sizes: true,
             mv_group_column: None,
             mv_response_column: None,
@@ -1346,6 +1370,27 @@ impl Default for TwoGroupSpec {
             equivalence: None,
             bootstrap_ci: None,
             bayes_factor: None,
+        }
+    }
+}
+
+impl TwoGroupSpec {
+    /// Resolve the pre-specified [`AlternativeHypothesis`] for [`TwoGroupMethod::BrunnerMunzel`].
+    ///
+    /// Returns `self.alternative` when present; otherwise maps `two_tailed: true` to
+    /// [`AlternativeHypothesis::TwoSided`] and legacy `two_tailed: false` to the invariant
+    /// upper-tail alternative [`AlternativeHypothesis::Greater`].
+    #[must_use]
+    pub const fn effective_brunner_munzel_alternative(&self) -> AlternativeHypothesis {
+        match self.alternative {
+            Some(alt) => alt,
+            None => {
+                if self.two_tailed {
+                    AlternativeHypothesis::TwoSided
+                } else {
+                    AlternativeHypothesis::Greater
+                }
+            }
         }
     }
 }

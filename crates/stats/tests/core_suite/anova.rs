@@ -2166,3 +2166,231 @@ fn pillar2_factorial_anova_multiplicity_wiring() {
     let res_none = run_kind(&sheet, AnalysisKind::FactorialAnova(FactorialAnovaSpec::default())).unwrap();
     assert!(res_none.pairwise_comparisons.is_empty() && !res_none.tabs.iter().any(|t| t.kind == ResultTabKind::MultipleComparisons));
 }
+
+fn cb002_gap_grouped_sheet(row_labels: [&str; 4]) -> DataSheet {
+    let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(4), 2, 4).unwrap();
+    g.row_factor_title = String::from("Time");
+    g.column_factor_title = String::from("Group");
+    g.row_titles = row_labels.iter().map(|&s| String::from(s)).collect();
+    g.data_sets[0].title = String::from("Ctrl");
+    g.data_sets[1].title = String::from("Treat");
+    let ctrl_vals = [
+        [10.0, 11.2, 9.8, 10.6],
+        [11.4, 12.6, 11.0, 12.1],
+        [0.0; 4], // row 2 left completely blank
+        [14.0, 15.1, 13.7, 14.8],
+    ];
+    let treat_vals = [
+        [10.5, 9.9, 11.1, 10.2],
+        [12.8, 12.1, 13.5, 12.6],
+        [0.0; 4], // row 2 left completely blank
+        [17.2, 16.4, 18.0, 17.0],
+    ];
+    for r in [0_usize, 1, 3] {
+        for s in 0..4 {
+            g.data_sets[0].cells[r][s] = Cell::number(ctrl_vals[r][s]);
+            g.data_sets[1].cells[r][s] = Cell::number(treat_vals[r][s]);
+        }
+    }
+    DataSheet::new("cb002-grp", "CB-002 Grouped AR1", TableArchetype::Grouped(g)).unwrap()
+}
+
+#[test]
+fn cb002_grouped_ar1_preserves_declared_grid_across_blank_timepoints() {
+    use curvebook_doc::{MixedModelDfMethod, RepeatedMeasuresDesign, ResidualCovariance};
+
+    let ar1_fac_spec = AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+        repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+        residual_covariance: ResidualCovariance::Ar1,
+        fit_reml_on_missing: true,
+        mixed_effects_reml: true,
+        df_method: MixedModelDfMethod::KenwardRoger,
+        ..Default::default()
+    });
+
+    // Both numeric labels ["0", "1", "2", "3"] and text labels ["T0", "T1", "T2", "T3"] succeed
+    // with blank row 2 and compute identical AR(1) parameters and lags (corr(T1, T3) = rho^2).
+    let res_num = run_kind(&cb002_gap_grouped_sheet(["0", "1", "2", "3"]), ar1_fac_spec.clone()).unwrap();
+    let res_txt = run_kind(&cb002_gap_grouped_sheet(["T0", "T1", "T2", "T3"]), ar1_fac_spec).unwrap();
+    let rho_num = scalar(&res_num, "REML rho (AR1)");
+    let rho_txt = scalar(&res_txt, "REML rho (AR1)");
+    assert_close(rho_num, rho_txt, 1e-12, "CB-002 numeric vs text AR1 rho");
+    assert!(rho_txt.abs() > 0.05 && rho_txt.abs() < 1.0, "expected non-trivial rho, got {rho_txt}");
+
+    let corr_tab = tab_by_id(&res_txt, "ar1-reml-correlation");
+    assert_eq!(corr_tab.row_labels, vec!["T0", "T1", "T3"]);
+    assert_close(cell_num(&corr_tab.rows[0][1]), rho_txt, 1e-12, "corr(T0, T1) = rho");
+    assert_close(cell_num(&corr_tab.rows[1][2]), rho_txt * rho_txt, 1e-12, "corr(T1, T3) = rho^2");
+    assert_close(cell_num(&corr_tab.rows[0][2]), rho_txt.powi(3), 1e-12, "corr(T0, T3) = rho^3");
+    assert!(corr_tab.footnotes.iter().any(|f| f.contains("Excluded all-missing timepoint(s): T2.")));
+
+    // Also verify ColumnFactorMatched with an all-missing interior column ["0", "1", "2", "3"].
+    let mut g_col = GroupedTable::new(SubcolumnMode::RawReplicates(4), 4, 2).unwrap();
+    g_col.row_titles = vec![String::from("Ctrl"), String::from("Treat")];
+    for (c, lbl) in ["0", "1", "2", "3"].iter().enumerate() {
+        g_col.data_sets[c].title = String::from(*lbl);
+    }
+    for (c, vals) in [(0, [10.0, 11.0, 9.5, 10.5]), (1, [11.5, 12.4, 10.9, 11.9]), (3, [14.2, 15.1, 13.8, 14.9])] {
+        for s in 0..4 {
+            g_col.data_sets[c].cells[0][s] = Cell::number(vals[s]);
+            g_col.data_sets[c].cells[1][s] = Cell::number(vals[s] + 1.5);
+        }
+    }
+    let res_col_gap = run_kind(
+        &DataSheet::new("cb002-col", "CB-002 Col AR1", TableArchetype::Grouped(g_col)).unwrap(),
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            repeated_measures: RepeatedMeasuresDesign::ColumnFactorMatched,
+            residual_covariance: ResidualCovariance::Ar1,
+            fit_reml_on_missing: true,
+            mixed_effects_reml: true,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let rho_col = scalar(&res_col_gap, "REML rho (AR1)");
+    let corr_col_tab = tab_by_id(&res_col_gap, "ar1-reml-correlation");
+    assert_eq!(corr_col_tab.row_labels, vec!["0", "1", "3"]);
+    assert_close(cell_num(&corr_col_tab.rows[1][2]), rho_col * rho_col, 1e-12, "ColFactor corr(1, 3) = rho^2");
+}
+
+#[test]
+fn cb003_ar1_spacing_rejects_unordered_and_duplicate_numeric_labels() {
+    use curvebook_doc::{RepeatedMeasuresDesign, ResidualCovariance};
+
+    let one_way_ar1 = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+        mixed_effects_reml: true,
+        residual_covariance: ResidualCovariance::Ar1,
+        ..OneWayAnovaSpec::default()
+    });
+    for bad_labels in [&["0", "3", "1", "4"][..], &["0", "1", "1", "4"][..]] {
+        let sh = col_sheet(
+            "bad-ar1-4",
+            &[
+                (bad_labels[0], &[1.0, 2.0, 3.0, 4.0]),
+                (bad_labels[1], &[2.1, 2.9, 4.1, 4.8]),
+                (bad_labels[2], &[3.2, 4.0, 5.1, 5.9]),
+                (bad_labels[3], &[4.0, 5.2, 6.0, 7.1]),
+            ],
+        );
+        assert!(
+            matches!(run_kind(&sh, one_way_ar1.clone()), Err(StatsError::InvalidParameter { name: "ar1_timepoint_spacing", .. })),
+            "expected ar1_timepoint_spacing error for labels {bad_labels:?}"
+        );
+    }
+    for bad_len2 in [&["5", "1"][..], &["1", "1"][..]] {
+        let sh2 = col_sheet("bad-ar1-2", &[(bad_len2[0], &[1.0, 2.0, 3.0, 4.0]), (bad_len2[1], &[2.2, 3.1, 4.2, 5.1])]);
+        assert!(
+            matches!(run_kind(&sh2, one_way_ar1.clone()), Err(StatsError::InvalidParameter { name: "ar1_timepoint_spacing", .. })),
+            "expected ar1_timepoint_spacing error for len-2 labels {bad_len2:?}"
+        );
+    }
+    let good_len2 = col_sheet("good-ar1-2", &[("0", &[1.0, 2.0, 3.0, 4.0]), ("2", &[2.2, 3.1, 4.2, 5.1])]);
+    assert!(run_kind(&good_len2, one_way_ar1).is_ok());
+
+    let ar1_fac_spec = AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+        repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+        residual_covariance: ResidualCovariance::Ar1,
+        fit_reml_on_missing: true,
+        mixed_effects_reml: true,
+        ..Default::default()
+    });
+    assert!(matches!(
+        run_kind(&cb002_gap_grouped_sheet(["0", "3", "1", "4"]), ar1_fac_spec.clone()),
+        Err(StatsError::InvalidParameter { name: "ar1_timepoint_spacing", .. })
+    ));
+    assert!(matches!(
+        run_kind(&cb002_gap_grouped_sheet(["0", "1", "1", "4"]), ar1_fac_spec),
+        Err(StatsError::InvalidParameter { name: "ar1_timepoint_spacing", .. })
+    ));
+}
+
+#[test]
+fn cb026_ar1_flags_sign_and_odd_lag_unidentifiability_on_even_lag_design() {
+    use curvebook_doc::{MixedModelDfMethod, ResidualCovariance};
+    use curvebook_stats::anova::fit_ar1_rm_reml_with_df_method;
+
+    let mut y_even = Vec::new();
+    let mut subj_even = Vec::new();
+    let mut tp_even = Vec::new();
+    let even_02 = [(10.0, 12.0), (14.0, 16.1), (8.0, 9.9), (18.0, 20.0), (12.0, 14.0)];
+    let even_13 = [(11.0, 13.1), (15.0, 17.0), (9.0, 11.1), (17.0, 19.0), (13.0, 15.0)];
+    for (i, &(y0, y2)) in even_02.iter().enumerate() {
+        y_even.extend_from_slice(&[y0, y2]);
+        subj_even.extend_from_slice(&[i, i]);
+        tp_even.extend_from_slice(&[0, 2]);
+    }
+    for (i, &(y1, y3)) in even_13.iter().enumerate() {
+        let s = even_02.len() + i;
+        y_even.extend_from_slice(&[y1, y3]);
+        subj_even.extend_from_slice(&[s, s]);
+        tp_even.extend_from_slice(&[1, 3]);
+    }
+    let labels4 = vec![String::from("T0"), String::from("T1"), String::from("T2"), String::from("T3")];
+    let n_even = y_even.len();
+    let mut x_even_data = vec![0.0_f64; n_even * 4];
+    for (r, &tp) in tp_even.iter().enumerate() {
+        x_even_data[r * 4] = 1.0;
+        if tp < 3 {
+            x_even_data[r * 4 + 1 + tp] = 1.0;
+        } else {
+            x_even_data[r * 4 + 1] = -1.0;
+            x_even_data[r * 4 + 2] = -1.0;
+            x_even_data[r * 4 + 3] = -1.0;
+        }
+    }
+    let x_even = DenseMatrix::from_row_major(n_even, 4, x_even_data).unwrap();
+    let fit_even =
+        fit_ar1_rm_reml_with_df_method(&x_even, &y_even, &subj_even, &tp_even, &labels4, &[("Time", 1, 3)], MixedModelDfMethod::KenwardRoger)
+            .unwrap();
+    assert!(fit_even.rho_sign_unidentifiable);
+    assert!(fit_even.rho >= 0.0, "canonical rho must be non-negative when sign is unidentifiable, got {}", fit_even.rho);
+    let rho2 = fit_even.rho * fit_even.rho;
+    assert_close(fit_even.correlation_matrix[0][2], rho2, 1e-12, "even-lag corr(0, 2) = rho^2");
+    assert_close(fit_even.correlation_matrix[1][3], rho2, 1e-12, "even-lag corr(1, 3) = rho^2");
+    assert!(fit_even.correlation_matrix[0][1].is_nan(), "odd-lag corr(0, 1) must be NaN (unidentifiable)");
+    assert!(fit_even.correlation_matrix[1][2].is_nan(), "odd-lag corr(1, 2) must be NaN (unidentifiable)");
+    assert!(fit_even.covariance_matrix[0][1].is_nan(), "odd-lag cov(0, 1) must be NaN (unidentifiable)");
+
+    let mut c_t0 = vec![f64::NAN; 10];
+    let mut c_t1 = vec![f64::NAN; 10];
+    let mut c_t2 = vec![f64::NAN; 10];
+    let mut c_t3 = vec![f64::NAN; 10];
+    for (i, &(y0, y2)) in even_02.iter().enumerate() {
+        c_t0[i] = y0;
+        c_t2[i] = y2;
+    }
+    for (i, &(y1, y3)) in even_13.iter().enumerate() {
+        c_t1[5 + i] = y1;
+        c_t3[5 + i] = y3;
+    }
+    let mut col_even = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 4, 10).unwrap();
+    for (col_idx, (lbl, vals)) in [("T0", c_t0), ("T1", c_t1), ("T2", c_t2), ("T3", c_t3)].into_iter().enumerate() {
+        col_even.data_sets[col_idx].title = String::from(lbl);
+        for (r, v) in vals.into_iter().enumerate() {
+            col_even.data_sets[col_idx].cells[r][0] = if v.is_finite() { Cell::number(v) } else { Cell::empty() };
+        }
+    }
+    let even_sheet = DataSheet::new("cb026-even", "CB-026 Even Lags", TableArchetype::Column(col_even)).unwrap();
+    let one_way_ar1 = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+        mixed_effects_reml: true,
+        residual_covariance: ResidualCovariance::Ar1,
+        ..OneWayAnovaSpec::default()
+    });
+    let rs_even = run_kind(&even_sheet, one_way_ar1).unwrap();
+    let sheet_rho = scalar(&rs_even, "REML rho (AR1)");
+    let sheet_rho2 = scalar(&rs_even, "REML rho^2 (AR1 even-lag)");
+    assert!(sheet_rho >= 0.0);
+    assert_close(sheet_rho2, sheet_rho * sheet_rho, 1e-12, "sheet even-lag rho^2");
+    let even_corr_tab = tab_by_id(&rs_even, "ar1-reml-correlation");
+    assert_close(cell_num(&even_corr_tab.rows[0][2]), sheet_rho2, 1e-12, "sheet corr(T0, T2) = rho^2");
+    assert_eq!(even_corr_tab.rows[0][1], ResultCell::Empty, "odd-lag cell (T0, T1) must be blank");
+    assert_eq!(even_corr_tab.rows[1][2], ResultCell::Empty, "odd-lag cell (T1, T2) must be blank");
+    assert!(rs_even.checklist.iter().any(|c| {
+        c.assumption == "AR(1) covariance REML"
+            && c.status == ChecklistStatus::Warn
+            && c.explanation.contains("sign")
+            && c.explanation.contains("odd-lag")
+    }));
+}

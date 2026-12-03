@@ -86,6 +86,7 @@ pub enum UnsavedChangesPromptContext {
     #[default]
     WindowClose,
     ImportDataOpenAsNewProject,
+    NewProject,
 }
 
 /// Snapshot of live preferences captured on modal open so `Cancel` / `Escape` reverts live previews.

@@ -1,16 +1,17 @@
 //! Data-table cell, title, exclusion, paste/link, CSV/project import, and archetype commands (Wave 9B).
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use curvebook_doc::{
     AnalysisKind, BaselineOperation, Cell, CellCoord, CellExclusionNote, CellValue, ColumnEqualsFilter, DataSetColumn, DataSheet, GraphKind,
     GraphSpec, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LevelOrderKind, LevelOrderSpec, LinkSource, MAX_PROJECT_CELLS, MAX_SHEET_CELLS,
     MultipleVariablesTable, NestedGroupColumn, NestedTable, PlacementMode, ProjectDocument, ResultSheet, SheetCellRange, SheetId, SubcolumnMode,
     SurvivalAnalysisSpec, TableArchetype, TableKind, TransformAnalysisSpec, VariableColumn, VariableRole, VariableSource, XColumnMode,
-    format_linked_paste_tsv_cell, validate_project_cells, validate_rows, validate_title,
+    default_column_label, format_linked_paste_tsv_cell, validate_project_cells, validate_rows, validate_title,
 };
 use curvebook_format::{CsvOptions, export_datasheet_to_csv, try_export_result_sheet_tidy_csv};
+use curvebook_transform::formula::{DependencyTarget, extract_dependencies, parse_formula};
 use curvebook_transform::{
     ImportPipelineOptions, ImportPipelineReport, ImportSourcePayload, TargetArchetypeKind, apply_import_link_pipeline,
     evaluate_data_sheet_calculated_variables, unlink_calculated_variable, validate_no_formula_cycle,
@@ -25,7 +26,7 @@ use super::helpers::{
     snapshot_active_series_lengths, x_subcolumn_count,
 };
 use super::params::deserialize_strict;
-use super::project::recalculate_dirty_with_links;
+use super::project::recalculate_dirty_with_links_and_warnings;
 use super::{CommandSpec, Ctx};
 use crate::{CommandOutcome, EngineError, ErrorCode};
 
@@ -827,22 +828,28 @@ pub(crate) fn fast_set_cell_outcome(id: &SheetId, coord: CellCoord) -> CommandOu
     )
 }
 
+struct TableRecalcOutcome {
+    recalculated_sheets: usize,
+    refreshed_links: usize,
+    link_warnings: Vec<String>,
+}
+
 fn mutate_doc_data_sheet_and_recalc<T>(
     ctx: &mut Ctx<'_>,
     raw_id: &str,
     prune_overrides: bool,
     f: impl FnOnce(&mut ProjectDocument, &SheetId) -> Result<T, EngineError>,
-) -> Result<(SheetId, T, super::project::RecalcSummary), EngineError> {
+) -> Result<(SheetId, T, TableRecalcOutcome), EngineError> {
     let id = parse_sheet_id(raw_id)?;
     let doc = &mut ctx.session.doc;
     let before_active = prune_overrides.then(|| snapshot_active_series_lengths(doc, &id));
     let _ = require_unfrozen_data_sheet_mut(doc, &id)?;
     let out = f(doc, &id)?;
-    let recalc = recalculate_dirty_with_links(doc, std::slice::from_ref(&id), None, Some(ctx.cancelled))?;
+    let (recalc, link_warnings) = recalculate_dirty_with_links_and_warnings(doc, std::slice::from_ref(&id), None, Some(ctx.cancelled))?;
     if let Some(before) = before_active.as_ref() {
         prune_shortened_series_overrides(doc, &id, before);
     }
-    Ok((id, out, recalc))
+    Ok((id, out, TableRecalcOutcome { recalculated_sheets: recalc.recalculated_sheets, refreshed_links: recalc.refreshed_links, link_warnings }))
 }
 
 fn mutate_data_sheet_and_recalc<T>(
@@ -850,7 +857,7 @@ fn mutate_data_sheet_and_recalc<T>(
     raw_id: &str,
     prune_overrides: bool,
     f: impl FnOnce(&mut DataSheet) -> Result<T, EngineError>,
-) -> Result<(SheetId, T, super::project::RecalcSummary), EngineError> {
+) -> Result<(SheetId, T, TableRecalcOutcome), EngineError> {
     mutate_doc_data_sheet_and_recalc(ctx, raw_id, prune_overrides, |doc, id| {
         let ds = require_unfrozen_data_sheet_mut(doc, id)?;
         f(ds)
@@ -877,7 +884,8 @@ pub(crate) fn exec_set_cell(ctx: &mut Ctx<'_>, p: SetCellParams) -> Result<Comma
             "recalculated_sheets": recalc.recalculated_sheets,
             "refreshed_links": recalc.refreshed_links,
         }),
-    ))
+    )
+    .with_warnings(recalc.link_warnings))
 }
 
 // ---------------------------------------------------------------------------
@@ -961,7 +969,8 @@ pub(crate) fn exec_set_cells(ctx: &mut Ctx<'_>, p: SetCellsParams) -> Result<Com
             "recalculated_sheets": recalc.recalculated_sheets,
             "refreshed_links": recalc.refreshed_links,
         }),
-    ))
+    )
+    .with_warnings(recalc.link_warnings))
 }
 
 // ---------------------------------------------------------------------------
@@ -1047,7 +1056,8 @@ pub(crate) fn exec_set_x_cells(ctx: &mut Ctx<'_>, p: SetXCellsParams) -> Result<
             "recalculated_sheets": recalc.recalculated_sheets,
             "refreshed_links": recalc.refreshed_links,
         }),
-    ))
+    )
+    .with_warnings(recalc.link_warnings))
 }
 
 // ---------------------------------------------------------------------------
@@ -1105,7 +1115,8 @@ pub(crate) fn exec_set_row_titles(ctx: &mut Ctx<'_>, p: SetRowTitlesParams) -> R
             "recalculated_sheets": recalc.recalculated_sheets,
             "refreshed_links": recalc.refreshed_links,
         }),
-    ))
+    )
+    .with_warnings(recalc.link_warnings))
 }
 
 // ---------------------------------------------------------------------------
@@ -1150,6 +1161,108 @@ pub(crate) fn exec_set_group_titles(ctx: &mut Ctx<'_>, p: SetTitlesParams) -> Re
 
 pub(crate) fn exec_set_titles(ctx: &mut Ctx<'_>, p: SetTitlesParams) -> Result<CommandOutcome, EngineError> {
     exec_set_titles_with_id("table.setTitles", ctx, p)
+}
+
+fn resolve_mv_title_index(titles: &[String], name: &str) -> Option<usize> {
+    let needle = name.trim();
+    if let Some(pos) = titles.iter().position(|t| t.trim() == needle) {
+        return Some(pos);
+    }
+    if let Some(pos) = titles.iter().position(|t| t.trim().eq_ignore_ascii_case(needle)) {
+        return Some(pos);
+    }
+    (0..titles.len()).find(|&i| default_column_label(i).eq_ignore_ascii_case(needle))
+}
+
+fn collect_downstream_mv_formulas(doc: &ProjectDocument, sheet_id: &SheetId) -> Vec<String> {
+    let mut out = Vec::new();
+    for rs in &doc.result_sheets {
+        if rs.analysis.source_sheet_id.as_ref() == Some(sheet_id)
+            && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, .. }) = &rs.analysis.kind
+        {
+            if let Some(f) = filter_formula {
+                out.push(f.clone());
+            }
+            for dc in derived_columns {
+                out.push(dc.formula.clone());
+            }
+        }
+    }
+    out
+}
+
+fn validate_mv_title_edits_no_formula_collision(
+    mv: &MultipleVariablesTable,
+    downstream_formulas: &[String],
+    old_titles: &[String],
+    proposed_titles: &[String],
+) -> Result<(), EngineError> {
+    if old_titles == proposed_titles {
+        return Ok(());
+    }
+    let mut formulas: Vec<&str> = mv
+        .variables
+        .iter()
+        .filter_map(|v| match &v.source {
+            VariableSource::Calculated { formula } => Some(formula.as_str()),
+            VariableSource::Entered => None,
+        })
+        .collect();
+    formulas.extend(downstream_formulas.iter().map(String::as_str));
+    if formulas.is_empty() {
+        return Ok(());
+    }
+
+    let mut referenced_cols = BTreeSet::new();
+    for formula in formulas {
+        if let Ok(expr) = parse_formula(formula) {
+            for dep in extract_dependencies(&expr) {
+                if let DependencyTarget::ColumnName(name) = dep
+                    && let Some(col_idx) = resolve_mv_title_index(old_titles, &name)
+                {
+                    referenced_cols.insert(col_idx);
+                }
+            }
+        }
+    }
+
+    for &dep_col in &referenced_cols {
+        let Some(old_raw) = old_titles.get(dep_col) else {
+            continue;
+        };
+        let Some(new_raw) = proposed_titles.get(dep_col) else {
+            continue;
+        };
+        let old_trimmed = old_raw.trim();
+        let new_trimmed = new_raw.trim();
+        if !old_trimmed.is_empty() && new_trimmed.is_empty() {
+            return Err(EngineError::with_code(
+                ErrorCode::Conflict,
+                format!("cannot clear title of variable `{old_trimmed}` (column {dep_col}) because it is referenced by a calculated formula"),
+            )
+            .with_remediation("Provide a non-empty, unique variable title."));
+        }
+        let effective_name = if new_trimmed.is_empty() { default_column_label(dep_col) } else { new_trimmed.to_owned() };
+        for (other_col, other_raw) in proposed_titles.iter().enumerate() {
+            if other_col == dep_col {
+                continue;
+            }
+            let other_trimmed = other_raw.trim();
+            let collides = if other_trimmed.is_empty() {
+                default_column_label(other_col).eq_ignore_ascii_case(&effective_name)
+            } else {
+                other_trimmed.eq_ignore_ascii_case(&effective_name)
+            };
+            if collides {
+                return Err(EngineError::with_code(
+                    ErrorCode::Conflict,
+                    format!("variable title `{effective_name}` would collide between column {other_col} and formula-referenced column {dep_col}"),
+                )
+                .with_remediation("Choose unique variable titles for columns referenced by calculated formulas."));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn propagate_mv_variable_renames(doc: &mut ProjectDocument, sheet_id: &SheetId, old_titles: &[String]) {
@@ -1235,9 +1348,10 @@ fn exec_set_titles_with_id(command_id: &str, ctx: &mut Ctx<'_>, p: SetTitlesPara
     }
     let raw_id = p.sheet_id.clone();
     let (id, updated, recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
+        let downstream_formulas = collect_downstream_mv_formulas(doc, id);
         let (old_mv_titles, updated): (Option<Vec<String>>, usize) = {
             let ds = require_unfrozen_data_sheet_mut(doc, id)?;
-            let old = match &ds.archetype {
+            let old: Option<Vec<String>> = match &ds.archetype {
                 TableArchetype::MultipleVariables(mv) => Some(mv.variables.iter().map(|v| v.title.clone()).collect()),
                 _ => None,
             };
@@ -1257,6 +1371,28 @@ fn exec_set_titles_with_id(command_id: &str, ctx: &mut Ctx<'_>, p: SetTitlesPara
             }
             if let Some(row_titles) = p.row_titles.as_deref() {
                 validate_row_title_batch(&ds.archetype, 0, row_titles)?;
+            }
+
+            if let TableArchetype::MultipleVariables(mv) = &ds.archetype
+                && let Some(ref old_titles) = old
+                && (p.titles.is_some() || p.title.is_some())
+            {
+                let mut proposed_titles = old_titles.clone();
+                if let Some(ref titles) = p.titles {
+                    let start_col = p.start_col.unwrap_or(0);
+                    for (offset, title) in titles.iter().enumerate() {
+                        let col = start_col.checked_add(offset).ok_or_else(|| bad_input("column index overflow"))?;
+                        let slot = proposed_titles.get_mut(col).ok_or_else(|| bad_input(format!("variable {col} out of range")))?;
+                        *slot = title.clone();
+                    }
+                } else if let Some(ref title) = p.title {
+                    let col = p.col.ok_or_else(|| {
+                        bad_input("missing required `col` for single `title` update").with_remediation("Provide `col` (or pass a `titles` array).")
+                    })?;
+                    let slot = proposed_titles.get_mut(col).ok_or_else(|| bad_input(format!("variable {col} out of range")))?;
+                    *slot = title.clone();
+                }
+                validate_mv_title_edits_no_formula_collision(mv, &downstream_formulas, old_titles, &proposed_titles)?;
             }
 
             let mut updated = 0usize;
@@ -1307,7 +1443,8 @@ fn exec_set_titles_with_id(command_id: &str, ctx: &mut Ctx<'_>, p: SetTitlesPara
             "recalculated_sheets": recalc.recalculated_sheets,
             "refreshed_links": recalc.refreshed_links,
         }),
-    ))
+    )
+    .with_warnings(recalc.link_warnings))
 }
 
 // ---------------------------------------------------------------------------
@@ -1378,7 +1515,8 @@ pub(crate) fn exec_set_subcolumn_titles(ctx: &mut Ctx<'_>, p: SetSubcolumnTitles
             "recalculated_sheets": recalc.recalculated_sheets,
             "refreshed_links": recalc.refreshed_links,
         }),
-    ))
+    )
+    .with_warnings(recalc.link_warnings))
 }
 
 // ---------------------------------------------------------------------------
@@ -1541,7 +1679,8 @@ pub(crate) fn exec_exclude_cells(ctx: &mut Ctx<'_>, p: ExcludeCellsParams) -> Re
             "recalculated_sheets": recalc.recalculated_sheets,
             "refreshed_links": recalc.refreshed_links,
         }),
-    ))
+    )
+    .with_warnings(recalc.link_warnings))
 }
 
 // ---------------------------------------------------------------------------
@@ -1687,7 +1826,8 @@ pub(crate) fn exec_exclude_cells_with_reason(ctx: &mut Ctx<'_>, p: ExcludeCellsW
             "recalculated_sheets": recalc.recalculated_sheets,
             "refreshed_links": recalc.refreshed_links,
         }),
-    ))
+    )
+    .with_warnings(recalc.link_warnings))
 }
 
 // ---------------------------------------------------------------------------
@@ -1952,7 +2092,8 @@ pub(crate) fn exec_clear_cells(ctx: &mut Ctx<'_>, p: ClearCellsParams) -> Result
             "recalculated_sheets": recalc.recalculated_sheets,
             "refreshed_links": recalc.refreshed_links,
         }),
-    ))
+    )
+    .with_warnings(recalc.link_warnings))
 }
 
 // ---------------------------------------------------------------------------
@@ -2233,7 +2374,7 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
         })
     };
     let message = if force_transposed { "pasted transposed table data" } else { "pasted table data" };
-    Ok(CommandOutcome::mutated(command_id, message, payload))
+    Ok(CommandOutcome::mutated(command_id, message, payload).with_warnings(recalc.link_warnings))
 }
 
 pub(crate) fn exec_paste(ctx: &mut Ctx<'_>, p: PasteParams) -> Result<CommandOutcome, EngineError> {
@@ -2719,6 +2860,7 @@ pub(crate) fn exec_sort_rows(ctx: &mut Ctx<'_>, p: SortRowsParams) -> Result<Com
             pinned_entry_order_cols.join(", ")
         ));
     }
+    warnings.extend(recalc.link_warnings);
     Ok(CommandOutcome::mutated(
         "table.sortRows",
         "sorted table rows",
@@ -2892,7 +3034,8 @@ pub(crate) fn exec_set_variable_role(ctx: &mut Ctx<'_>, p: SetVariableRoleParams
             "role_inferred": role_inferred,
             "recalculated_sheets": recalc.recalculated_sheets,
         }),
-    ))
+    )
+    .with_warnings(recalc.link_warnings))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -3060,7 +3203,8 @@ pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Re
             "updated_reference_levels": updated_reference_levels,
             "recalculated_sheets": recalc.recalculated_sheets,
         }),
-    ))
+    )
+    .with_warnings(recalc.link_warnings))
 }
 
 fn recode_reference_pairs(reference_levels: &mut [(usize, String)], col_idx: usize, mappings: &[(String, String)]) -> usize {
@@ -3262,7 +3406,8 @@ pub(crate) fn exec_set_categorical_order(ctx: &mut Ctx<'_>, p: SetCategoricalOrd
             "levels": applied_levels,
             "recalculated_sheets": recalc.recalculated_sheets,
         }),
-    ))
+    )
+    .with_warnings(recalc.link_warnings))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -3373,7 +3518,8 @@ pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVa
             "formula": formula,
             "recalculated_sheets": recalc.recalculated_sheets,
         }),
-    ))
+    )
+    .with_warnings(recalc.link_warnings))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -3460,7 +3606,8 @@ pub(crate) fn exec_unlink_calculated_variable(ctx: &mut Ctx<'_>, p: UnlinkCalcul
             "role": format!("{final_role:?}"),
             "recalculated_sheets": recalc.recalculated_sheets,
         }),
-    ))
+    )
+    .with_warnings(recalc.link_warnings))
 }
 
 // ---------------------------------------------------------------------------

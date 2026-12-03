@@ -8,8 +8,8 @@ use curvebook_doc::{
     GraphAxisScale, GraphKind, GraphSheet, GraphSpec, GraphicalDataObject, GroupedArrangement, HeatmapLabelSpec, HistogramBinAlignment,
     HistogramDisplayStyle, HistogramMultiSeriesMode, HistogramSpec, LevelOrderSpec, LineConnectionKind, MAX_SHEETS_PER_PROJECT,
     MultivariateGraphEncoding, MultivariatePlotMode, PairwiseBracketSpec, PairwiseComparisonRecord, PairwiseDisplayMode, PointStyleOverride,
-    ProjectDocument, RectPt, RegressionOverlaySpec, ReplicateLineMode, SeriesSpec, SizeChannelMapping, SizePt, SummaryMeasure, SurvivalDisplayMetric,
-    TickLabelFormat,
+    ProjectDocument, RectPt, RegressionOverlaySpec, ReplicateLineMode, ResultSheet, ResultStatus, SeriesSpec, SheetId, SizeChannelMapping, SizePt,
+    SummaryMeasure, SurvivalDisplayMetric, TickLabelFormat,
 };
 use curvebook_math::LogitDomain;
 use curvebook_math::SafeClamp;
@@ -1708,23 +1708,56 @@ pub(crate) fn exec_graph_set_additional_ticks(ctx: &mut Ctx<'_>, params: GraphSe
     ))
 }
 
+fn bindings_match(a: &SeriesSpec, b: &SeriesSpec) -> bool {
+    a.source_sheet_id == b.source_sheet_id && a.data_set_index == b.data_set_index
+}
+
 fn reconcile_point_overrides_on_series_change(doc: &ProjectDocument, old_series: &[SeriesSpec], spec: &mut GraphSpec) {
     if spec.point_overrides.is_empty() || old_series == spec.series.as_slice() {
         return;
     }
     let retained_series = spec.series.clone();
     let spec_snapshot = spec.clone();
-    if old_series.is_empty() {
+    let unchanged_bindings = old_series.is_empty()
+        || (old_series.len() == retained_series.len() && old_series.iter().zip(&retained_series).all(|(a, b)| bindings_match(a, b)));
+    if unchanged_bindings {
         spec.point_overrides.retain(|ov| validate_point_override_in_bounds(doc, &spec_snapshot, ov.series_index, ov.point_index, ov.subcol).is_ok());
         return;
     }
+
+    // Two-pass 1-to-1 slot mapping: preserve identical slot+binding pairs first, then match
+    // remaining reordered slots by occurrence of `(source_sheet_id, data_set_index)`.
+    let mut slot_map: Vec<Option<usize>> = vec![None; old_series.len()];
+    let mut new_used = vec![false; retained_series.len()];
+    for (old_idx, prev) in old_series.iter().enumerate() {
+        if retained_series.get(old_idx).is_some_and(|cur| bindings_match(prev, cur)) {
+            if let Some(slot) = slot_map.get_mut(old_idx) {
+                *slot = Some(old_idx);
+            }
+            if let Some(used) = new_used.get_mut(old_idx) {
+                *used = true;
+            }
+        }
+    }
+    for (old_idx, prev) in old_series.iter().enumerate() {
+        if slot_map.get(old_idx).copied().flatten().is_some() {
+            continue;
+        }
+        if let Some(new_idx) =
+            retained_series.iter().enumerate().position(|(ni, cur)| !new_used.get(ni).copied().unwrap_or(false) && bindings_match(prev, cur))
+        {
+            if let Some(slot) = slot_map.get_mut(old_idx) {
+                *slot = Some(new_idx);
+            }
+            if let Some(used) = new_used.get_mut(new_idx) {
+                *used = true;
+            }
+        }
+    }
+
     let mut remapped = Vec::with_capacity(spec.point_overrides.len());
     for mut ov in std::mem::take(&mut spec.point_overrides) {
-        let Some(prev) = old_series.get(ov.series_index) else {
-            continue;
-        };
-        let Some(new_idx) = retained_series.iter().position(|s| s.source_sheet_id == prev.source_sheet_id && s.data_set_index == prev.data_set_index)
-        else {
+        let Some(new_idx) = slot_map.get(ov.series_index).copied().flatten() else {
             continue;
         };
         ov.series_index = new_idx;
@@ -1821,6 +1854,86 @@ fn parse_item_usize_index(item: &Value, key: &str, pos: usize) -> Result<Option<
     Ok(Some(idx))
 }
 
+fn resolve_patch_item_target(series: &[SeriesSpec], used_slots: &mut [bool], item: &Value, pos: usize) -> Result<usize, EngineError> {
+    let existing_len = series.len();
+    if let Some(explicit_idx) = parse_item_usize_index(item, "series_index", pos)? {
+        if explicit_idx >= existing_len {
+            return Err(EngineError::with_code(
+                ErrorCode::BadInput,
+                format!("`series[{pos}].series_index` ({explicit_idx}) out of bounds ({existing_len} series)"),
+            )
+            .with_details(json!({ "pointer": format!("/series/{pos}/series_index") })));
+        }
+        if let Some(slot_flag) = used_slots.get_mut(explicit_idx) {
+            *slot_flag = true;
+        }
+        return Ok(explicit_idx);
+    }
+
+    let source_filter = match item.get("source_sheet_id") {
+        Some(raw) if !raw.is_null() => {
+            let s = raw.as_str().ok_or_else(|| {
+                EngineError::with_code(ErrorCode::BadInput, format!("`series[{pos}].source_sheet_id` must be a string"))
+                    .with_details(json!({ "pointer": format!("/series/{pos}/source_sheet_id") }))
+            })?;
+            Some(parse_sheet_id(s)?)
+        }
+        _ => None,
+    };
+
+    if let Some(ds_idx) = parse_item_usize_index(item, "data_set_index", pos)? {
+        let matched = if let Some(ref src) = source_filter {
+            series
+                .iter()
+                .enumerate()
+                .position(|(i, s)| !used_slots.get(i).copied().unwrap_or(false) && s.source_sheet_id == *src && s.data_set_index == ds_idx)
+                .or_else(|| series.iter().position(|s| s.source_sheet_id == *src && s.data_set_index == ds_idx))
+                .or_else(|| {
+                    let mut ds_matches = series
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, s)| !used_slots.get(*i).copied().unwrap_or(false) && s.data_set_index == ds_idx)
+                        .map(|(i, _)| i);
+                    let first = ds_matches.next()?;
+                    if ds_matches.next().is_none() { Some(first) } else { None }
+                })
+        } else {
+            series
+                .iter()
+                .enumerate()
+                .position(|(i, s)| !used_slots.get(i).copied().unwrap_or(false) && s.data_set_index == ds_idx)
+                .or_else(|| series.iter().position(|s| s.data_set_index == ds_idx))
+        };
+        let idx = matched.ok_or_else(|| {
+            let msg = match source_filter {
+                Some(src) => format!(
+                    "`series[{pos}]` (`source_sheet_id`: `{src}`, `data_set_index`: {ds_idx}) does not match any existing series on this graph"
+                ),
+                None => format!("`series[{pos}].data_set_index` ({ds_idx}) does not match any existing series on this graph"),
+            };
+            EngineError::with_code(ErrorCode::BadInput, msg).with_details(json!({ "pointer": format!("/series/{pos}/data_set_index") }))
+        })?;
+        if let Some(slot_flag) = used_slots.get_mut(idx) {
+            *slot_flag = true;
+        }
+        return Ok(idx);
+    }
+
+    if let Some(ref src) = source_filter
+        && let Some(idx) = series.iter().enumerate().position(|(i, s)| !used_slots.get(i).copied().unwrap_or(false) && s.source_sheet_id == *src)
+    {
+        if let Some(slot_flag) = used_slots.get_mut(idx) {
+            *slot_flag = true;
+        }
+        return Ok(idx);
+    }
+
+    if let Some(slot_flag) = used_slots.get_mut(pos) {
+        *slot_flag = true;
+    }
+    Ok(pos)
+}
+
 fn apply_series_array_update(spec: &mut GraphSpec, series_list: &[Value], replace_mode: bool) -> Result<(), EngineError> {
     if replace_mode {
         let mut updated_vec = Vec::with_capacity(series_list.len());
@@ -1850,54 +1963,18 @@ fn apply_series_array_update(spec: &mut GraphSpec, series_list: &[Value], replac
         .with_details(json!({ "pointer": "/series", "patch_len": series_list.len(), "series_count": existing_len })));
     }
 
+    let mut used_slots = vec![false; existing_len];
+    let mut targets = Vec::with_capacity(series_list.len());
     for (pos, item) in series_list.iter().enumerate() {
         if !item.is_object() {
             return Err(EngineError::with_code(ErrorCode::BadInput, format!("`series[{pos}]` must be an object"))
                 .with_details(json!({ "pointer": format!("/series/{pos}") })));
         }
-        let target_idx = if let Some(explicit_idx) = parse_item_usize_index(item, "series_index", pos)? {
-            if explicit_idx >= existing_len {
-                return Err(EngineError::with_code(
-                    ErrorCode::BadInput,
-                    format!("`series[{pos}].series_index` ({explicit_idx}) out of bounds ({existing_len} series)"),
-                )
-                .with_details(json!({ "pointer": format!("/series/{pos}/series_index") })));
-            }
-            explicit_idx
-        } else if series_list.len() < existing_len
-            && let Some(ds_idx) = parse_item_usize_index(item, "data_set_index", pos)?
-        {
-            let source_filter = match item.get("source_sheet_id") {
-                Some(raw) if !raw.is_null() => {
-                    let s = raw.as_str().ok_or_else(|| {
-                        EngineError::with_code(ErrorCode::BadInput, format!("`series[{pos}].source_sheet_id` must be a string"))
-                            .with_details(json!({ "pointer": format!("/series/{pos}/source_sheet_id") }))
-                    })?;
-                    Some(parse_sheet_id(s)?)
-                }
-                _ => None,
-            };
-            let matched = if let Some(ref src) = source_filter {
-                spec.series.iter().position(|s| s.source_sheet_id == *src && s.data_set_index == ds_idx).or_else(|| {
-                    let mut ds_matches = spec.series.iter().enumerate().filter(|(_, s)| s.data_set_index == ds_idx).map(|(i, _)| i);
-                    let first = ds_matches.next()?;
-                    if ds_matches.next().is_none() { Some(first) } else { None }
-                })
-            } else {
-                spec.series.iter().position(|s| s.data_set_index == ds_idx)
-            };
-            matched.ok_or_else(|| {
-                let msg = match source_filter {
-                    Some(src) => format!(
-                        "`series[{pos}]` (`source_sheet_id`: `{src}`, `data_set_index`: {ds_idx}) does not match any existing series on this graph"
-                    ),
-                    None => format!("`series[{pos}].data_set_index` ({ds_idx}) does not match any existing series on this graph"),
-                };
-                EngineError::with_code(ErrorCode::BadInput, msg).with_details(json!({ "pointer": format!("/series/{pos}/data_set_index") }))
-            })?
-        } else {
-            pos
-        };
+        let target_idx = resolve_patch_item_target(&spec.series, &mut used_slots, item, pos)?;
+        targets.push((target_idx, item));
+    }
+
+    for (target_idx, item) in targets {
         if let Some(slot) = spec.series.get_mut(target_idx) {
             apply_single_series_patch(slot, item, true)?;
         }
@@ -1905,11 +1982,85 @@ fn apply_series_array_update(spec: &mut GraphSpec, series_list: &[Value], replac
     Ok(())
 }
 
+const fn is_xy_overlay_compatible_kind(kind: &AnalysisKind) -> bool {
+    matches!(
+        kind,
+        AnalysisKind::LinearRegression(_)
+            | AnalysisKind::NonlinearRegression(_)
+            | AnalysisKind::FitSplineLowess(_)
+            | AnalysisKind::SimpleLogisticRegression(_)
+            | AnalysisKind::PassingBablok(_)
+    )
+}
+
+struct OverlayEligibility {
+    result_sheet_id: SheetId,
+    source_sheet_id: Option<SheetId>,
+    eligible_data_sets: Option<Vec<usize>>,
+}
+
+impl OverlayEligibility {
+    fn from_result_sheet(res: &ResultSheet) -> Result<Self, EngineError> {
+        if matches!(res.status, ResultStatus::Failed { .. }) {
+            return Err(EngineError::with_code(
+                ErrorCode::Conflict,
+                format!("regression result sheet `{}` is in a failed state and cannot be attached as an overlay", res.id),
+            ));
+        }
+        let fitted_ds: Vec<usize> =
+            res.fitted_curves.iter().filter(|fc| !fc.equation_id.eq_ignore_ascii_case("ROC")).map(|fc| fc.data_set_index).collect();
+        let is_compat_kind = is_xy_overlay_compatible_kind(&res.analysis.kind);
+        let is_imported_with_curves = matches!(res.analysis.kind, AnalysisKind::ImportedSnapshot(_)) && !fitted_ds.is_empty();
+        if !is_compat_kind && !is_imported_with_curves {
+            return Err(EngineError::with_code(ErrorCode::Conflict, format!("result sheet `{}` does not produce an XY regression overlay", res.id)));
+        }
+        let eligible_data_sets = if !fitted_ds.is_empty() {
+            Some(fitted_ds)
+        } else if res.status == ResultStatus::Dirty {
+            if res.analysis.selected_data_sets.is_empty() { None } else { Some(res.analysis.selected_data_sets.clone()) }
+        } else {
+            Some(Vec::new())
+        };
+        Ok(Self { result_sheet_id: res.id.clone(), source_sheet_id: res.analysis.source_sheet_id.clone(), eligible_data_sets })
+    }
+
+    fn matches_series(&self, series: &SeriesSpec) -> bool {
+        self.source_sheet_id.as_ref().is_none_or(|src| series.source_sheet_id == *src)
+            && self.eligible_data_sets.as_ref().is_none_or(|ds_list| ds_list.contains(&series.data_set_index))
+    }
+
+    fn validate_series(&self, idx: usize, series: &SeriesSpec) -> Result<(), EngineError> {
+        if let Some(ref fit_src) = self.source_sheet_id
+            && series.source_sheet_id != *fit_src
+        {
+            return Err(EngineError::with_code(
+                ErrorCode::Conflict,
+                format!(
+                    "series {idx} targets source `{}`, but regression result `{}` targets source `{fit_src}`",
+                    series.source_sheet_id, self.result_sheet_id
+                ),
+            ));
+        }
+        if let Some(ref ds_list) = self.eligible_data_sets
+            && !ds_list.contains(&series.data_set_index)
+        {
+            return Err(EngineError::with_code(
+                ErrorCode::Conflict,
+                format!(
+                    "series {idx} binds data_set_index {}, which has no fitted curve in regression result `{}`",
+                    series.data_set_index, self.result_sheet_id
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn exec_graph_set_regression_overlay(ctx: &mut Ctx<'_>, params: GraphSetRegressionOverlayParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let clear = params.clear.unwrap_or(false);
 
-    let (overlay, overlay_source_sheet_id) = if clear {
+    let (overlay, eligibility) = if clear {
         (None, None)
     } else {
         let res_raw = params.result_sheet_id.as_deref().ok_or_else(|| {
@@ -1919,7 +2070,7 @@ pub(crate) fn exec_graph_set_regression_overlay(ctx: &mut Ctx<'_>, params: Graph
         })?;
         let res_id = parse_sheet_id(res_raw)?;
         let res_sheet = require_result_sheet(ctx.session.document(), &res_id)?;
-        let source_sheet_id = res_sheet.analysis.source_sheet_id.clone();
+        let elig = OverlayEligibility::from_result_sheet(res_sheet)?;
         let sample_segments = params.sample_segments.unwrap_or(256).clamp_or_lo(256, 1024);
         (
             Some(RegressionOverlaySpec {
@@ -1929,32 +2080,103 @@ pub(crate) fn exec_graph_set_regression_overlay(ctx: &mut Ctx<'_>, params: Graph
                 show_prediction_band: params.show_prediction_band.unwrap_or(false),
                 shaded_ribbon: params.shaded_ribbon.unwrap_or(false),
             }),
-            source_sheet_id,
+            Some(elig),
         )
     };
 
-    mutate_graph_sheet(&mut ctx.session.doc, &id, true, true, |_, spec| {
+    let (updated_indices, preserved_indices) = mutate_graph_sheet(&mut ctx.session.doc, &id, true, true, |_, spec| {
         if spec.series.is_empty() {
             return Err(EngineError::with_code(ErrorCode::Conflict, format!("graph `{id}` has no series to bind a regression overlay")));
         }
 
         if params.all_series.unwrap_or(false) {
-            for s in &mut spec.series {
-                s.regression_overlay = overlay.clone();
+            let mut updated = Vec::new();
+            let mut preserved = Vec::new();
+            for (idx, s) in spec.series.iter_mut().enumerate() {
+                let eligible = eligibility.as_ref().is_none_or(|e| e.matches_series(s));
+                if eligible {
+                    s.regression_overlay = overlay.clone();
+                    updated.push(idx);
+                } else {
+                    preserved.push(idx);
+                }
+            }
+            if updated.is_empty()
+                && let Some(ref elig) = eligibility
+            {
+                return Err(EngineError::with_code(
+                    ErrorCode::Conflict,
+                    format!("no series on graph `{id}` match regression result `{}`", elig.result_sheet_id),
+                ));
+            }
+            return Ok((updated, preserved));
+        }
+
+        let idx = if let Some(ref elig) = eligibility {
+            if let Some(explicit_idx) = params.series_index {
+                if explicit_idx >= spec.series.len() {
+                    return Err(EngineError::with_code(
+                        ErrorCode::BadInput,
+                        format!("`series_index` {explicit_idx} out of bounds ({} series)", spec.series.len()),
+                    )
+                    .with_details(json!({ "pointer": "/series_index" })));
+                }
+                if let Some(ds_idx) = params.data_set_index
+                    && spec.series.get(explicit_idx).is_some_and(|s| s.data_set_index != ds_idx)
+                {
+                    return Err(EngineError::with_code(
+                        ErrorCode::BadInput,
+                        format!("series {explicit_idx} does not bind `data_set_index` {ds_idx}"),
+                    )
+                    .with_details(json!({ "pointer": "/data_set_index" })));
+                }
+                if let Some(s) = spec.series.get(explicit_idx) {
+                    elig.validate_series(explicit_idx, s)?;
+                }
+                explicit_idx
+            } else if let Some(ds_idx) = params.data_set_index {
+                if let Some(found) = spec.series.iter().position(|s| s.data_set_index == ds_idx && elig.matches_series(s)) {
+                    found
+                } else if let Some(conflict_idx) = spec.series.iter().position(|s| s.data_set_index == ds_idx) {
+                    if let Some(s) = spec.series.get(conflict_idx) {
+                        elig.validate_series(conflict_idx, s)?;
+                    }
+                    return Err(EngineError::with_code(
+                        ErrorCode::Conflict,
+                        format!("no series on graph `{id}` with `data_set_index` {ds_idx} matches regression result `{}`", elig.result_sheet_id),
+                    ));
+                } else {
+                    return Err(EngineError::with_code(ErrorCode::NotFound, format!("no series bound to `data_set_index` {ds_idx}")));
+                }
+            } else {
+                spec.series.iter().position(|s| elig.matches_series(s)).ok_or_else(|| {
+                    EngineError::with_code(
+                        ErrorCode::Conflict,
+                        format!("no series on graph `{id}` match regression result `{}`", elig.result_sheet_id),
+                    )
+                })?
             }
         } else {
-            let idx = resolve_series_target_index(spec, params.series_index, params.data_set_index, overlay_source_sheet_id.as_ref())?;
-            if let Some(s) = spec.series.get_mut(idx) {
-                s.regression_overlay = overlay;
-            }
+            resolve_series_target_index(spec, params.series_index, params.data_set_index, None)?
+        };
+
+        if let Some(s) = spec.series.get_mut(idx) {
+            s.regression_overlay = overlay;
         }
-        Ok(())
+        let preserved: Vec<usize> = (0..spec.series.len()).filter(|&i| i != idx).collect();
+        Ok((vec![idx], preserved))
     })?;
 
     Ok(CommandOutcome::mutated(
         "graph.setRegressionOverlay",
         format!("updated regression overlay on `{id}`"),
-        json!({ "sheet_id": id.as_str(), "cleared": clear }),
+        json!({
+            "sheet_id": id.as_str(),
+            "cleared": clear,
+            "updated_series_indices": updated_indices,
+            "updated_count": updated_indices.len(),
+            "preserved_series_indices": preserved_indices,
+        }),
     ))
 }
 
