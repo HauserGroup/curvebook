@@ -21,8 +21,8 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 
 | Track | Open items | Depends on | Horizon |
 |---|---|---|---|
-| **Desktop usability & docs finish** | [`R10.51`](#r1051-pairwise-significance-brackets-in-annotations-and-one-click-from-anova-results)–[`R10.54`](#r1054-excluded-source-cell-indicator-on-downstream-result-sheets) | [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3)–[`R10.45`](#r1045-one-footer-for-analysis-parameter-dialogs-usability-u3), [`R12.15`](#r1215-tutorial-first-desktop-getting-started-page-and-tutorial-writing-rule), [`R17.10`](#r1710-group-repeated-small-edits-into-one-undo-step) (done) | Current focus |
-| **Desktop & engine maintainability** | [`R16.25`](#r1625-finish-the-typed-command-cutover)–[`R16.38`](#r1638-measure-then-decide-on-splitting-ui-egui) | [`R16.22`](history/roadmap/r16.md#r1622-typed-engine-command-enum-and-in-process-execution-path)–[`R16.24`](history/roadmap/r16.md#r1624-unify-live-and-headless-control-dispatch-and-decompose-desktop-host) (done); `R16.25` stage 1 & `R16.26` first; `R16.30` after `R16.28` + `R16.37a`; `R16.31` after `R16.29`; `R16.32` after `R16.25`; `R16.33`/`R16.34` after `R16.27`; `R16.38` last | Current focus |
+| **Desktop usability & docs finish** | [`R10.51`](#r1051-pairwise-significance-brackets-in-annotations-and-one-click-from-anova-results)–[`R10.57`](#r1057-project-navigator-tree-leftright-keys-and-expanded-state), [`R17.11`](#r1711-keep-desktop-edits-recoverable-when-the-journal-write-fails) (recovery journal) | [`R10.44`](#r1044-settings-first-analyze-flow-usability-u3)–[`R10.45`](#r1045-one-footer-for-analysis-parameter-dialogs-usability-u3), [`R12.15`](#r1215-tutorial-first-desktop-getting-started-page-and-tutorial-writing-rule), [`R17.10`](#r1710-group-repeated-small-edits-into-one-undo-step) (done) | Current focus |
+| **Desktop & engine maintainability** | [`R16.25`](#r1625-finish-the-typed-command-cutover)–[`R16.38`](#r1638-measure-then-decide-on-splitting-ui-egui), [`R16.40`](#r1640-reconcile-and-archive-landed-streamlining-items) | [`R16.22`](history/roadmap/r16.md#r1622-typed-engine-command-enum-and-in-process-execution-path)–[`R16.24`](history/roadmap/r16.md#r1624-unify-live-and-headless-control-dispatch-and-decompose-desktop-host) (done); `R16.25` stage 1 & `R16.26` first; `R16.30` after `R16.28` + `R16.37a`; `R16.31` after `R16.29`; `R16.32` after `R16.25`; `R16.33`/`R16.34` after `R16.27`; `R16.38` last; `R16.40` next (`R16.25`–`R16.37` landed but not yet archived) | Current focus |
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout), [`R17.9`](#r179-word-and-powerpoint-export) (`.docx`/`.pptx`), [`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options) | Independent | Current focus |
 | **Modern statistical methods** | [`R26.1`](#r261-negative-binomial-regression-for-overdispersed-counts)–[`R26.6`](#r266-bayes-factors-for-t-tests), [`R26.9`](#r269-newcombe-score-interval-for-the-roc-auc)–[`R26.10`](#r2610-ar1-covariance-for-reml-mixed-models); optional [`R26.7`](#r267-bootstrap-estimation-plots-optional) | `R26.7` needs `R26.5` | Current focus |
 | **1.0 signing, QA & MCP publish** | [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta) | Next public release for `R14.5`; Windows/Linux desktops for `R10.24` | **1.0 gate** |
@@ -91,6 +91,43 @@ The status footer only reports `Excl=N` for the active cell selection on a `Data
 - [ ] Cache total excluded-cell count per source `DataSheet` (keyed by `mutation_seq`) and display a neutral indicator pill (e.g., `3 excluded in source`) beside **View Source Data** in `crates/ui-egui/src/egui_shell/results_view.rs` and in `crates/ui-egui/src/egui_shell/trailing_studio/table_selection.rs` whenever the count is non-zero.
 - [ ] Add a UI parity test confirming the indicator appears when an upstream cell is excluded and clears when restored.
 
+### R10.55 Translate Studio inspector labels and catch silent English fallbacks
+Owner: open · Status: todo · Was: opportunity review 2026-12-03 · Depends on: none · Gate: none · Est. note: 6–10 h
+
+The i18n coverage test passes while parts of the graph inspector stay in English in every locale. `ui_kit::choice_row_with_tooltip` draws `ChoiceRowSpec::label` without translating it, and `widgets::subheader` passes its text to `i18n::tr_or`, which returns the text unchanged when it is not a catalog key. On 2026-12-03, **Number at Risk**, **Palette**, **Grouped Arrangement**, **Symbol**, **Orientation**, **Data points**, **Fitted curve overlay**, and **Show symbols** had no entry in `crates/ui-egui/locales/catalog.tsv`, and `trailing_studio/` held about 62 literal `label: "…"` call sites. The coverage test in `crates/ui-egui/src/i18n/tests.rs` also pins catalog, command, and locale totals, so every new key forces unrelated test edits.
+
+**Files:** `crates/ui-egui/src/egui_shell/trailing_studio/{graph_inspector/*,page_layout.rs}`, `crates/ui-egui/src/egui_shell/{ui_kit.rs,widgets.rs}`, `crates/ui-egui/src/i18n.rs`, `crates/ui-egui/src/i18n/tests.rs`, `crates/ui-egui/locales/catalog.tsv`.
+
+- [ ] Move the literal labels in `graph_inspector/data_tab.rs` (starting with the survival **Number at Risk** toggle) into catalog keys, then the other `graph_inspector/*` files and `page_layout.rs`. Every new key needs all locale columns: reviewed `es` and `da` text, and `[Draft]` text for the rest (see [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate)).
+- [ ] Replace the pinned totals in `i18n/tests.rs` with values derived from `LOCALES`, `all_keys()`, `cmd::registry()`, and `UI_COMMANDS`. Keep the duplicate-key, missing-translation, and command-label coverage checks.
+- [ ] Add a guard so this cannot recur unnoticed. Recommended: in test-support builds, record every `tr_or` / label lookup that misses the catalog, render the Studio inspector panels under `de` in `r15_shell_suite`, and assert no misses. Typing Studio labels as catalog keys is the stricter follow-up; record which was chosen.
+- [ ] Verify `cargo xtask i18n-report` and the affected shell and human-path suites.
+
+### R10.56 Keyboard navigation and accessible cells in results tables
+Owner: open · Status: todo · Was: opportunity review 2026-12-03 · Depends on: none · Gate: none · Est. note: 14–20 h
+
+A results cell's AccessKit name is its value alone, or `R{n}C{m}` when empty (`record_result_cell_meta` in `crates/ui-egui/src/egui_shell/results_view.rs`), so a screen reader hears a number without its row or column. The table has no arrow-key handling (only `Ctrl+PageUp`/`PageDown` to switch tabs), so selection and range copy need a pointer. Which rows are visible after collapsing sections is worked out separately in the render loop, `visible_row_index_for_raw_row`, and `expand_section_containing_row`.
+
+**Files:** `crates/ui-egui/src/egui_shell/results_view.rs`, `crates/ui-egui/src/dialogs_canvas/` (`copy_result_table_to_clipboard`), `crates/ui-egui/src/lib.rs` (`copy_active_result_selection_tsv`).
+
+- [ ] Add one visible-row mapping (raw row index plus section flag, honouring collapsed sections) and use it for drawing, Find scrolling, and keyboard movement, deleting the separate copies.
+- [ ] Add keyboard navigation: arrow keys, `Shift`+arrow range extension, `Home`/`End`, and `PageUp`/`PageDown`, moving by visible row and scrolling the target cell into view.
+- [ ] Expose table semantics through AccessKit (`accesskit_node_builder`, as in `widgets.rs`): column and row header roles, row and column indices, a cell label combining column header, row label, and value, and the selected state.
+- [ ] Copy the selected range in visible-row terms. Decide and record whether hidden rows inside a collapsed section are copied (recommended: no, copy what is shown).
+- [ ] Test through a human-path test: a keyboard range selection across a scroll boundary, copied and checked against the headless result. Add a unit check of the AccessKit cell and header labels.
+
+### R10.57 Project Navigator tree: Left/Right keys and expanded state
+Owner: open · Status: todo · Was: opportunity review 2026-12-03 · Depends on: none · Gate: none · Est. note: 8–12 h
+
+`handle_navigator_keyboard` in `crates/ui-egui/src/egui_shell/leading_dock.rs` handles only Up and Down, and moves the active sheet, so section headers cannot take keyboard focus and Left/Right do nothing. Section headers report `WidgetInfo::selected(Role::TreeItem, …, !collapsed)`, so assistive technology hears "selected" when a section is open. Collapse state is split between `app.nav.folders[].collapsed` (sections) and the dock-local `nested_collapsed_parents` (nested sheets).
+
+**Files:** `crates/ui-egui/src/egui_shell/leading_dock.rs`, the `app.nav` navigator model, `UiIntent::ToggleNavigatorSection`.
+
+- [ ] Hold section and nested-sheet expansion in one tree state (recommended: move `nested_collapsed_parents` into `app.nav`), and use it for drawing the disclosure triangle, keyboard handling, and accessibility.
+- [ ] Add a Navigator focus cursor that can rest on a section header or a sheet; only landing on a sheet changes the active sheet. Right expands a collapsed item or moves to its first child; Left collapses an expanded item or moves to its parent.
+- [ ] Report expansion with AccessKit `set_expanded` on section headers and nested parents (as in `widgets.rs`), and stop reporting it as selection.
+- [ ] Test through a human-path test that walks headers and sheets by keyboard, collapses and expands a section, and checks the AccessKit expanded state.
+
 ### R12.15 Tutorial-first desktop getting-started page and tutorial writing rule
 Owner: maintainers · Status: done (tutorial, writing rules, and workflow guides landed in `ace4869`; cropped per-step screenshots and **File › Save** human-path test completed in PR #148) · Was: Maintainer request 2026-12-01 · Depends on: [`R12.2`](history/roadmap/r12.md#r122-example-workflow-guides), [`R12.7`](history/roadmap/r12.md#r127-desktop-application-user-guide) (done) · Gate: none
 
@@ -109,6 +146,18 @@ Drags and typed values already save once per gesture, and multi-step commands co
 - [x] Check the desktop GUI for other controls that save on every press or click (steppers, +/− buttons, keyboard moves of annotations or layout items) and buffer them the same way. List what was found and changed in the PR.
 - [x] Test through a human-path test: several presses, then one Undo restores the original value and one Redo restores the final value.
 - Out of scope (decided 2026-12-01): time-window grouping inside the engine undo stack. Its interactions with redo, save state, crash-recovery replay, and MCP/CLI callers carry too much risk for the gain.
+
+### R17.11 Keep desktop edits recoverable when the journal write fails
+Owner: open · Status: todo · Was: opportunity review 2026-12-03 · Depends on: [`R17.10`](#r1710-group-repeated-small-edits-into-one-undo-step) (done) · Gate: none · Est. note: 12–18 h
+
+The desktop host applies an edit first and writes the crash-recovery journal second, so a failed journal write leaves the edit visible in memory but not recoverable after a crash. This happens on all three desktop paths: menu commands (`execute_and_journal` / `execute_typed_and_journal` in `apps/curvebook/src/desktop_host/mod.rs`), GUI intent batches (`commit_all_if_settled` followed by `record_ui_mutation_checkpoint` in `apps/curvebook/src/gui_window.rs`), and live control requests (`apply_control_journal_steps`). The engine already rolls back on journal failure (`Session::execute_and_record`, `execute_typed_and_record`, and `execute_atomic_group` in `crates/engine/src/lib.rs`), but the desktop host does not use it.
+
+**Files:** `apps/curvebook/src/{desktop_host/mod.rs,desktop_host/file_ops.rs,gui_window.rs,live_control.rs}`, `crates/ui-egui/src/lib.rs` (`UiApp::execute_command` / `execute_typed`), `crates/ui-egui/src/egui_shell/trailing_studio/mod.rs` (buffered small edits).
+
+- [ ] Route menu commands through the engine's journal-aware execution, adding a `UiApp` entry point that takes the journal so `mutation_seq`, the batch undo log, and recent files only advance when the journal write succeeds.
+- [ ] Commit each GUI intent batch and its journal checkpoint as one rollback scope that also restores `UiApp`-level state. Apply the same rule to live control requests.
+- [ ] Keep a buffered small edit (`R17.10` spinners and steppers) pending when its flush fails to journal, so the next pause, `Enter`, or focus change retries it instead of dropping it.
+- [ ] Test through a human-path test with an injected failing `JournalBackend`: nudge a spinner, then check the document is unchanged, an error banner shows, and the value commits once the backend recovers. Add host-level tests for the menu and control paths.
 
 ---
 
@@ -269,6 +318,16 @@ Owner: open · Status: todo · Was: Codebase streamlining plan 2026-12-02 · Dep
 
 - [ ] Measure clean and incremental rebuild plus test-link times after touching one modal file (before and after `R16.30`–`R16.37`) and record the timings and threshold decision.
 - [ ] If incremental compile/link times remain above threshold, extract `curvebook-ui-kit` first, then control/OS integration, then grid/import, updating [`docs/architecture.md`](architecture.md) and `xtask/src/layers.rs`; otherwise close with the recorded numbers.
+
+### R16.40 Reconcile and archive landed streamlining items
+Owner: open · Status: todo · Was: opportunity review 2026-12-03 · Depends on: none · Gate: none · Est. note: 1–2 h
+
+Commits for [`R16.25`](#r1625-finish-the-typed-command-cutover)–[`R16.37`](#r1637-split-oversized-modules-by-responsibility) (`702e14c` through `ecb628f`) are on `main`, but every one of those items is still marked `todo` here. Readers and agents may pick up work that is already done, and [`R16.38`](#r1638-measure-then-decide-on-splitting-ui-egui) looks blocked when it is not. (`R16.39` is reserved on the open `docs/roadmap-r16-39` branch.)
+
+**Files:** `docs/ROADMAP.md`, `docs/history/roadmap/r16.md`, inbound links to the archived anchors.
+
+- [ ] Check each `R16.25`–`R16.37` checkbox against `main`, marking `[x]` with the landing commit only where the code confirms it (for example, `xtask/src/layers.rs` still referenced `GRANDFATHERED` allowlists on 2026-12-03, which `R16.31` set out to delete). Carry any unfinished sub-task into a new follow-up item.
+- [ ] Move the completed items to `docs/history/roadmap/r16.md`, update the archive index, the Order and dependencies table, the streamlining baseline note, and inbound links, then verify `cargo xtask status` and `cargo xtask pending`.
 
 ---
 
