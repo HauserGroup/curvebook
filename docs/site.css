@@ -175,6 +175,57 @@ h4 code {
   text-decoration: none;
 }
 
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+.site-search {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.site-search input[type="search"] {
+  width: 12rem;
+  min-width: 0;
+  min-height: 36px;
+  padding: .3rem .6rem;
+  font: inherit;
+  font-size: .875rem;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+}
+.site-search input[type="search"]:focus-visible {
+  outline: 2px solid var(--title);
+  outline-offset: 2px;
+}
+.site-search button {
+  min-height: 36px;
+  padding: .3rem .8rem;
+  font: inherit;
+  font-size: .875rem;
+  font-weight: 500;
+  color: var(--title);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.site-search button:hover {
+  color: var(--link-hover);
+  border-color: var(--title);
+}
+
 .version-banner {
   display: flex;
   flex-wrap: wrap;
@@ -1304,10 +1355,20 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   .download-content { padding: 1.4rem 1.5rem; gap: 1.25rem 1.4rem; }
 }
 
+@media (max-width: 979px) {
+  .site-search input[type="search"] { width: 9rem; }
+}
+
 @media (max-width: 760px) {
   .site-nav {
     margin-left: 0;
   }
+  /* The search form takes its own row below the wordmark and navigation. */
+  .site-search {
+    order: 3;
+    flex: 1 0 100%;
+  }
+  .site-search input[type="search"] { flex: 1 1 auto; width: auto; }
   /* Manual header: navigation links scroll sideways on one row below the wordmark. */
   .site-shell.is-manual .site-nav {
     order: 2;
@@ -1357,6 +1418,8 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
     align-items: center;
   }
   .downloads .panel-title { padding: .55rem 1rem; }
+  .site-search input[type="search"],
+  .site-search button { min-height: 44px; }
   .download-content { padding: 1.15rem 1rem; gap: 1.25rem; }
   .release-status { padding: 1rem 0 0; border-left: 0; border-top: 1px solid var(--border); }
   .site-footer { margin-top: 1.75rem; padding: 1rem 0 .25rem; }
@@ -1396,6 +1459,8 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   }
   .overview > .downloads { border: 0; border-top: 1px solid CanvasText; }
   .site-nav a[aria-current="page"] { border-bottom: 2px solid Highlight; }
+  .site-search input[type="search"],
+  .site-search button { border: 1px solid CanvasText; }
   .sidebar-list a[aria-current="page"],
   .sidebar-list a.is-active { border-left: 3px solid Highlight; }
   .switching-section:target,
@@ -1411,6 +1476,7 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   .site-shell.is-manual { width: 100%; max-width: none; padding: 0; }
   .site-header { border-bottom: 2px solid #000000; }
   .skip-link,
+  .site-search,
   .site-nav,
   .version-banner-links,
   .manual-sidebar,

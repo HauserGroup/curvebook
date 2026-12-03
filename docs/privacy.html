@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="CurveBook Privacy Policy: CurveBook runs locally, collects no personal data, sends no telemetry or crash reports, makes no network connections, and includes no auto-updater.">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; connect-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action https://search.curvebook.org; connect-src 'none'">
   <meta name="color-scheme" content="light">
   <title>Privacy Policy — CurveBook</title>
   <link rel="canonical" href="https://curvebook.org/privacy.html">
@@ -40,6 +40,11 @@
           <a href="faq.html">FAQ</a>
           <a href="https://github.com/HauserGroup/curvebook">GitHub <span aria-hidden="true">↗</span></a>
         </nav>
+        <form class="site-search" role="search" action="https://search.curvebook.org/search" method="get">
+          <label class="visually-hidden" for="site-search-q">Search the CurveBook site</label>
+          <input type="search" id="site-search-q" name="q" maxlength="200">
+          <button type="submit">Search</button>
+        </form>
       </div>
     </header>
 
@@ -125,7 +130,7 @@
           <ul>
             <li><strong>Microsoft Store:</strong> Downloading, licensing, and receiving Store-delivered package updates for the Windows MSIX distribution (<code>JakobSture.CurveBook</code>) are governed by Microsoft’s Privacy Statement and your Windows privacy settings. CurveBook adds no Store telemetry or in-app tracking SDKs.</li>
             <li><strong>GitHub Releases and repository hosting:</strong> Downloads of installers, archives, <code>SHA256SUMS.txt</code>, and Sigstore build provenance attestations from <a href="https://github.com/HauserGroup/curvebook">github.com/HauserGroup/curvebook <span aria-hidden="true">↗</span></a> are governed by GitHub’s Privacy Statement. The same statement covers browsing repository files and participating in issues or discussions.</li>
-            <li><strong>GitHub Pages (this website):</strong> <code>index.html</code>, <code>privacy.html</code>, and the reference manual under <code>manual/</code> are static HTML and CSS pages with no JavaScript, cookies, forms, analytics, or external asset requests. They are served with <code>Referrer-Policy: no-referrer</code> and a strict <code>Content-Security-Policy</code>. As the web host, GitHub Pages logs visitor IP addresses for security and operational reliability under GitHub’s Privacy Statement.</li>
+            <li><strong>GitHub Pages (this website):</strong> <code>index.html</code>, <code>privacy.html</code>, and the reference manual under <code>manual/</code> are static HTML and CSS pages with no JavaScript, cookies, analytics, or external asset requests. Each page has one search box. If you use it, your browser sends your search words and your IP address to Cloudflare, which serves <code>search.curvebook.org</code>. The search words are used only to build the results page and are not stored. If you do not search, your browser never contacts Cloudflare. They are served with <code>Referrer-Policy: no-referrer</code> and a strict <code>Content-Security-Policy</code>. As the web host, GitHub Pages logs visitor IP addresses for security and operational reliability under GitHub’s Privacy Statement.</li>
           </ul>
         </section>
       </div>

@@ -9,7 +9,7 @@ use curvebook_platform::read_regular_file_bytes;
 
 use super::markdown::parse_fence_open;
 use super::sitemap::GeneratedSite;
-use super::template::STRICT_CSP;
+use super::template::{SEARCH_ACTION, STRICT_CSP};
 use crate::scan_util::{
     collect_files_no_symlinks, extract_html_tag_name, find_html_comment_end, find_html_tag_close, has_ext_ci, is_html_tag_start, is_real_dir,
     is_regular_file, parse_html_tag_attributes, read_dir_paths_sorted, rel_slash_lossy, skip_html_raw_or_rcdata_element, walk_file_paths,
@@ -32,6 +32,7 @@ struct PageFacts {
     has_skip_link: bool,
     has_main_landmark: bool,
     has_h1: bool,
+    has_search_form: bool,
 }
 
 impl PageFacts {
@@ -235,8 +236,13 @@ fn scan_html_tags(rel_path: &str, html: &str, facts: &mut PageFacts) -> Result<(
             }
             continue;
         }
-        if matches!(tag_lower.as_str(), "script" | "style" | "base" | "form" | "iframe" | "object" | "embed") {
+        if matches!(tag_lower.as_str(), "script" | "style" | "base" | "iframe" | "object" | "embed") {
             return Err(format!("{rel_path}: forbidden HTML element `<{tag_lower}>`"));
+        }
+        if tag_lower == "form" {
+            // The single search form is the only allowed form and the only allowed external `action` (`R12.19`).
+            check_search_form(rel_path, &parse_html_tag_attributes(trimmed), facts)?;
+            continue;
         }
         facts.has_h1 |= tag_lower == "h1";
         code_depth += usize::from(matches!(tag_lower.as_str(), "code" | "pre") && !trimmed.ends_with('/'));
@@ -251,6 +257,24 @@ fn scan_html_tags(rel_path: &str, html: &str, facts: &mut PageFacts) -> Result<(
     }
     if code_depth == 0 {
         check_unrendered_markup(rel_path, rest)?;
+    }
+    Ok(())
+}
+
+fn check_search_form(rel_path: &str, attrs: &[(String, String)], facts: &mut PageFacts) -> Result<(), String> {
+    let get = |name: &str| attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim());
+    let exact = attrs.len() == 4
+        && get("class") == Some("site-search")
+        && get("role") == Some("search")
+        && get("action") == Some(SEARCH_ACTION)
+        && get("method").is_some_and(|m| m.eq_ignore_ascii_case("get"));
+    if !exact {
+        return Err(format!(
+            "{rel_path}: forbidden HTML element `<form>` (only `<form class=\"site-search\" role=\"search\" action=\"{SEARCH_ACTION}\" method=\"get\">` is allowed)"
+        ));
+    }
+    if std::mem::replace(&mut facts.has_search_form, true) {
+        return Err(format!("{rel_path}: more than one search `<form>`"));
     }
     Ok(())
 }
@@ -1369,6 +1393,36 @@ mod tests {
         assert!(verify_target_with_cache(Path::new("."), Path::new("."), false, &facts, "a.html", "b.html#ok", &mut cache).is_ok());
         assert!(verify_target_with_cache(Path::new("."), Path::new("."), false, &facts, "a.html", "/privacy.html", &mut cache).is_err());
         assert!(verify_target_with_cache(Path::new("."), Path::new("."), false, &facts, "a.html", "#", &mut cache).is_ok());
+    }
+
+    #[test]
+    fn search_form_is_the_only_allowed_form() {
+        let form = super::super::template::SEARCH_FORM_HTML;
+        let good = render_test_page("index.html", "Test", "<p>Clean body.</p>");
+        let with = |html: &str| good.replace("<p>Clean body.</p>", html);
+        assert!(audit_single_html("ok.html", &with(form)).is_ok());
+        let published = super::super::template::render_manual_versions_index("latest", "v0.1.0", &[]);
+        assert_eq!(published.matches("<form ").count(), 1);
+        assert!(audit_single_html("manual/index.html", &published).is_ok());
+        assert!(audit_single_html("bad.html", &with(&format!("{form}{form}"))).unwrap_err().contains("more than one"));
+        let action = "action=\"https://search.curvebook.org/search\"";
+        for bad in [
+            form.replace(action, "action=\"https://evil.example/search\""),
+            form.replace(action, "action=\"/search\""),
+            form.replace(action, "action=\"https://search.curvebook.org/search?x=1\""),
+            form.replace("method=\"get\"", "method=\"post\""),
+            form.replace("<form ", "<form target=\"_blank\" "),
+            form.replace("<form ", "<form autocomplete=\"off\" "),
+            form.replace(" role=\"search\"", ""),
+            form.replace("class=\"site-search\"", "class=\"other\""),
+            form.replace("<button type=\"submit\">", "<button type=\"submit\" formaction=\"https://evil.example/\">"),
+            form.replace("<input ", "<input src=\"https://evil.example/a.png\" "),
+            format!("{form}<link rel=\"stylesheet\" href=\"https://search.curvebook.org/a.css\">"),
+            format!("{form}<script>x()</script>"),
+            "<form action=\"https://search.curvebook.org/search\"></form>".to_owned(),
+        ] {
+            assert!(audit_single_html("bad.html", &with(&bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]

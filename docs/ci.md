@@ -107,6 +107,11 @@ and performs no document mutation.
    - `.github/workflows/ci.yml` job `prune-caches`: `actions: write` (deleting superseded rolling CI cache entries on `main`);
    - `.github/workflows/pages.yml` job `deploy`: `pages: write`, `id-token: write` (deploying the staged documentation site).
 
+## Website search workflows
+
+- `.github/workflows/search.yml` is a reusable workflow that tests the search code in `site/search-worker/` (loader tests, index build, Node tests, and a bundle-size report). `ci.yml` calls it from the `search` job whenever `classify` sets `needs_search`, and `gate` requires it in that case.
+- `.github/workflows/search-deploy.yml` deploys the Worker to Cloudflare. It runs after the Pages workflow succeeds on `main`, on pushes that touch `site/search-worker/**`, and by hand. It reruns the tests first, and the deploy job uses the `search-worker` environment. See [`release/github-pages.md`](release/github-pages.md#search-on-searchcurvebookorg).
+
 ## Local verification policy
 
 1. **Use scoped checks while iterating.** Run the tests, lints, oracle assertions, and generated-file or policy checks affected by the change; for inner-loop iteration on foundational crates, `cargo xtask ci quick --direct` runs `policy`, Clippy, and tests for only the directly modified packages without expanding to transitive reverse dependents. Documentation and workflow edits normally need their corresponding checks, not a workspace rebuild.

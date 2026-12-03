@@ -6,7 +6,8 @@ use std::fmt::Write as _;
 use super::markdown::{TocHeading, escape_html as eh, extract_leading_h1, push_html_escaped};
 use super::sitemap::NavGroup;
 
-pub const STRICT_CSP: &str = "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; connect-src 'none'";
+pub const STRICT_CSP: &str =
+    "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action https://search.curvebook.org; connect-src 'none'";
 pub const SOCIAL_IMAGE_ALT: &str = "CurveBook dark-theme Page Layout Composer showing a two-panel publication figure with a 4PL dose-response curve, potency bar chart with significance brackets, embedded summary table, and millimeter rulers.";
 pub const SOCIAL_IMAGE_WIDTH: &str = "1440";
 pub const SOCIAL_IMAGE_HEIGHT: &str = "900";
@@ -118,7 +119,11 @@ fn write_doc_open(out: &mut String, h: &DocHead<'_>) {
     );
 }
 
-fn write_main_site_header(out: &mut String, assets: &str, home_href: &str, docs_href: &str, docs_current: bool) {
+/// The one search form allowed on published pages (`R12.19`); `verify.rs` accepts exactly this shape.
+pub const SEARCH_ACTION: &str = "https://search.curvebook.org/search";
+pub const SEARCH_FORM_HTML: &str = "        <form class=\"site-search\" role=\"search\" action=\"https://search.curvebook.org/search\" method=\"get\">\n          <label class=\"visually-hidden\" for=\"site-search-q\">Search the CurveBook site</label>\n          <input type=\"search\" id=\"site-search-q\" name=\"q\" maxlength=\"200\">\n          <button type=\"submit\">Search</button>\n        </form>\n";
+
+fn write_main_site_header(out: &mut String, assets: &str, home_href: &str, docs_href: &str, docs_current: bool, show_search: bool) {
     let (a, h, d, cur) = (eh(assets), eh(home_href), eh(docs_href), if docs_current { " aria-current=\"page\"" } else { "" });
     let _ = write!(
         out,
@@ -127,7 +132,11 @@ fn write_main_site_header(out: &mut String, assets: &str, home_href: &str, docs_
     for (file, label) in [("open-pzfx-files.html", ".pzfx &amp; .prism"), ("linux.html", "Linux"), ("faq.html", "FAQ")] {
         let _ = writeln!(out, "          <a href=\"{a}{file}\">{label}</a>");
     }
-    out.push_str("          <a href=\"https://github.com/HauserGroup/curvebook\">GitHub <span aria-hidden=\"true\">↗</span></a>\n        </nav>\n      </div>\n    </header>\n");
+    out.push_str("          <a href=\"https://github.com/HauserGroup/curvebook\">GitHub <span aria-hidden=\"true\">↗</span></a>\n        </nav>\n");
+    if show_search {
+        out.push_str(SEARCH_FORM_HTML);
+    }
+    out.push_str("      </div>\n    </header>\n");
 }
 
 fn write_doc_close(out: &mut String, privacy_href: &str, privacy_label: &str, extra_links: &str, commit_sha: Option<&str>) {
@@ -219,7 +228,7 @@ fn render_article_heading_toc_body(spec: &PageSpec<'_>, out: &mut String) {
 
 fn render_header(spec: &PageSpec<'_>, root: &str, assets: &str, out: &mut String) {
     if spec.meta.is_release_snapshot {
-        write_main_site_header(out, assets, &format!("{assets}index.html"), &format!("{root}index.html"), true);
+        write_main_site_header(out, assets, &format!("{assets}index.html"), &format!("{root}index.html"), true, true);
         return;
     }
     let (a, r) = (eh(assets), eh(root));
@@ -437,7 +446,7 @@ pub fn render_manual_versions_index(latest_dir: &str, version_label: &str, avail
             shell_class: "site-shell",
         },
     );
-    write_main_site_header(&mut out, "../", "../index.html", &target, true);
+    write_main_site_header(&mut out, "../", "../index.html", &target, true, true);
     let _ = writeln!(
         out,
         "    <main id=\"main\" tabindex=\"-1\">\n      <article class=\"overview doc-body\">\n        <h1 id=\"page-title\" tabindex=\"-1\">CurveBook reference manual</h1>\n        <p class=\"lead\">Choose the latest manual or an archived release snapshot.</p>\n        <p class=\"primary-action\"><a class=\"button primary\" href=\"{}\">Open latest manual ({}) <span aria-hidden=\"true\">→</span></a></p>",
@@ -473,7 +482,7 @@ pub fn render_not_found_page(base_path: &str) -> String {
             shell_class: "site-shell",
         },
     );
-    write_main_site_header(&mut out, base_path, base_path, &format!("{base_path}manual/latest/index.html"), false);
+    write_main_site_header(&mut out, base_path, base_path, &format!("{base_path}manual/latest/index.html"), false, true);
     let _ = write!(
         out,
         "    <main id=\"main\" tabindex=\"-1\">\n      <article class=\"overview doc-body\">\n        <p class=\"eyebrow\">HTTP 404</p>\n        <h1 id=\"page-title\" tabindex=\"-1\">Page not found.</h1>\n        <p class=\"lead\">The page you requested does not exist on the CurveBook site, or it moved when documentation URLs were updated.</p>\n        <div class=\"action-row\">\n          <a class=\"button primary\" href=\"{b}\">CurveBook home</a>\n          <a class=\"button secondary\" href=\"{b}manual/latest/get-started.html\">Get started <span aria-hidden=\"true\">→</span></a>\n        </div>\n        <h2>Helpful links</h2>\n        <ul>\n"
@@ -482,6 +491,7 @@ pub fn render_not_found_page(base_path: &str) -> String {
         ("manual/latest/get-started.html", "Install CurveBook", "installers, checksums, and first run."),
         ("open-pzfx-files.html", "Open <code>.pzfx</code> and <code>.prism</code> files", "inspect tables and export to CSV."),
         ("faq.html", "FAQ and quick facts", "licence, platforms, formats, and offline guarantees."),
+        ("manual/latest/az-index.html", "A–Z index", "every command, analysis, and format in one list."),
     ] {
         let _ = writeln!(out, "          <li><a href=\"{b}{rel}\">{link_html}</a> — {desc}</li>");
     }
