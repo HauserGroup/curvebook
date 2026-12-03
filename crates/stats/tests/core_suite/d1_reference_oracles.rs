@@ -14,18 +14,20 @@
 //! - **Open-source black-box statistical reference (`D1`):** Generated on `2026-11-13` using
 //!   `R version 4.5.2 (2025-10-31)` with base `stats 4.5.2`, `survival 3.8.3`, and `nlme 3.1.168`.
 
+use crate::common::{cell_ci_finite, col_sheet, col_sheet_cells, grouped_sheet, run_kind, run_kind_sel, scalar, survival_sheet, tab_by_id};
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, ConfidenceLevel, ContingencyMethod, ContingencySpec, ContingencyTable,
-    CoxTieMethod, DataSheet, DescriptiveSpec, FactorialAnovaSpec, FactorialComparisonFamilyMode, GlmFamily, GlmSpec, GroupedTable,
-    LinearRegressionSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NestedTable,
-    OneWayAnovaSpec, OneWayMethod, RepeatedMeasuresDesign, ResultCell, ResultTabKind, RocCiMethod, RocSpec, SubcolumnMode, SumOfSquaresType,
-    SummarizedPoint, SurvivalAnalysisSpec, SurvivalObservation, SurvivalStatus, SurvivalTable, TableArchetype, TwoGroupSpec,
+    AnalysisKind, Cell, ColumnDesignHint, ConfidenceLevel, ContingencyMethod, ContingencySpec, CoxTieMethod, DataSheet, DescriptiveSpec,
+    FactorialAnovaSpec, FactorialComparisonFamilyMode, GlmFamily, GlmSpec, LinearRegressionSpec, MultipleVariablesTable, MultiplicityMethod,
+    MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NestedTable, OneWayAnovaSpec, OneWayMethod, RepeatedMeasuresDesign, ResultCell,
+    ResultTabKind, RocCiMethod, RocSpec, SubcolumnMode, SumOfSquaresType, SummarizedPoint, SurvivalAnalysisSpec, SurvivalObservation, SurvivalStatus,
+    TableArchetype, TwoGroupSpec,
 };
 use curvebook_math::DenseMatrix;
 use curvebook_math::dist::{
     dunnett_two_sided_crit_loadings, dunnett_two_sided_p_loadings, max_studentized_range_sf, norm_two_sided_p, student_t_two_sided_isf,
     student_t_two_sided_p,
 };
+use curvebook_stats::StatsError;
 use curvebook_stats::anova::{
     FactorialObservations, KruskalWallisPMethod, compute_anova_effect_sizes, fit_factorial_anova, fit_random_intercept_reml, fit_rm_two_way_anova,
     friedman_test, kruskal_wallis_test, kruskal_wallis_test_with_method, nested_one_way_anova, ordinary_one_way_anova, ordinary_one_way_from_summary,
@@ -55,7 +57,6 @@ use curvebook_stats::two_group::{
     MannWhitneyPMethod, bland_altman, f_test_variances, ks_two_sample, levene_variance_test, lognormal_unpaired_t_test, mann_whitney_u,
     mann_whitney_u_with_method, multiple_row_t_tests, paired_t_test, ratio_paired_t_test, unpaired_t_test, welch_t_test, wilcoxon_matched_pairs,
 };
-use curvebook_stats::{StatsError, run_analysis};
 use curvebook_testkit::nist_strd::{
     all_offline_anova_benchmarks, all_offline_linear_regression_benchmarks, all_offline_univariate_benchmarks, corpus_available,
     default_nist_strd_dir, load_corpus_anova_all, load_corpus_linear_all, load_corpus_univariate_all,
@@ -82,8 +83,38 @@ fn conf_95() -> ConfidenceLevel {
     ConfidenceLevel::DEFAULT_95
 }
 
-fn scalar_val(sheet: &curvebook_doc::ResultSheet, key: &str) -> f64 {
-    sheet.scalars.iter().find(|s| s.key == key).map(|s| s.value).unwrap_or_else(|| panic!("missing scalar `{key}`"))
+fn mult_spec(method: MultiplicityMethod, ci: bool, ctrl: Option<usize>, pairs: Option<Vec<(usize, usize)>>) -> MultiplicitySpec {
+    MultiplicitySpec { method, threshold: 0.05, report_confidence_intervals: ci, control_column: ctrl, selected_pairs: pairs }
+}
+
+fn run_ow(sheet: &DataSheet, method: OneWayMethod, mult: MultiplicitySpec, selected: Vec<usize>) -> Result<curvebook_doc::ResultSheet, StatsError> {
+    let kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec { method, compute_effect_sizes: false, multiplicity: mult, ..OneWayAnovaSpec::default() });
+    run_kind_sel(sheet, kind, selected)
+}
+
+fn run_fac_sel(
+    sheet: &DataSheet,
+    mult: MultiplicitySpec,
+    control_factor: Option<usize>,
+    mode: FactorialComparisonFamilyMode,
+    rm: RepeatedMeasuresDesign,
+    selected: Vec<usize>,
+) -> Result<curvebook_doc::ResultSheet, StatsError> {
+    let kind = AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+        repeated_measures: rm,
+        multiplicity: mult,
+        control_factor,
+        comparison_family_mode: mode,
+        compute_effect_sizes: false,
+        ..FactorialAnovaSpec::default()
+    });
+    run_kind_sel(sheet, kind, selected)
+}
+
+fn assert_ci_cell_approx(cell: &ResultCell, exp_lo: f64, exp_hi: f64, tol: f64, label: &str) {
+    let (lo, hi) = cell_ci_finite(cell);
+    assert_approx_eq(lo, exp_lo, tol, tol, &format!("{label} CI lo"));
+    assert_approx_eq(hi, exp_hi, tol, tol, &format!("{label} CI hi"));
 }
 
 // ============================================================================
@@ -164,7 +195,8 @@ fn oracle_descriptive_quantiles_ratios_median_ci_and_exclusions() {
     // P(1 <= X_bin <= 8) = 1 - 2*(1 + 10)/1024 = 1 - 22/1024 = 0.978515625 (97.8515625% >= 95%)
     let seq: Vec<f64> = (1..=10).map(|v| v as f64).collect();
     let mci = exact_binomial_median_ci(&seq, conf_95()).unwrap();
-    assert_eq!((mci.lower_rank_1based, mci.upper_rank_1based), (2, 9));
+    assert_eq!(mci.lower_rank_1based, 2);
+    assert_eq!(mci.upper_rank_1based, 9);
     assert_approx_eq(mci.lower, 2.0, 1e-15, 0.0, "median ci lower");
     assert_approx_eq(mci.upper, 9.0, 1e-15, 0.0, "median ci upper");
     assert_approx_eq(mci.actual_confidence_percent, 97.851_562_5, 1e-9, 0.0, "actual conf%");
@@ -181,19 +213,12 @@ fn oracle_descriptive_quantiles_ratios_median_ci_and_exclusions() {
     assert_approx_eq(pooled.sd.unwrap(), (92.0_f64 / 9.0).sqrt(), 1e-12, 1e-12, "pooled sd");
 
     // Non-destructive `*` exclusion via run_analysis
-    let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 5).unwrap();
-    table.data_sets[0].title = String::from("Group");
-    *table.data_sets[0].cell_mut(0, 0).unwrap() = Cell::number(10.0);
-    *table.data_sets[0].cell_mut(1, 0).unwrap() = Cell::number(12.0);
-    *table.data_sets[0].cell_mut(2, 0).unwrap() = Cell::parse_import_token("*9999.0", '.', true);
-    *table.data_sets[0].cell_mut(3, 0).unwrap() = Cell::number(14.0);
-    *table.data_sets[0].cell_mut(4, 0).unwrap() = Cell::excluded_number(5000.0);
-    let sheet = DataSheet::new("d1", "Excl", TableArchetype::Column(table)).unwrap();
-    let mut spec = AnalysisSpec::new("r1", "d1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
-    spec.selected_data_sets = vec![0];
-    let res = run_analysis(&sheet, &spec).unwrap();
-    assert_approx_eq(scalar_val(&res, "Mean"), 12.0, 1e-12, 0.0, "excluded points omitted from mean");
-    assert_approx_eq(scalar_val(&res, "N"), 3.0, 1e-12, 0.0, "excluded points omitted from N");
+    let excl_cells =
+        [Cell::number(10.0), Cell::number(12.0), Cell::parse_import_token("*9999.0", '.', true), Cell::number(14.0), Cell::excluded_number(5000.0)];
+    let sheet = col_sheet_cells("d1", ColumnDesignHint::UnpairedReplicates, &[("Group", &excl_cells)]);
+    let res = run_kind_sel(&sheet, AnalysisKind::DescriptiveStats(DescriptiveSpec::default()), vec![0]).unwrap();
+    assert_approx_eq(scalar(&res, "Mean"), 12.0, 1e-12, 0.0, "excluded points omitted from mean");
+    assert_approx_eq(scalar(&res, "N"), 3.0, 1e-12, 0.0, "excluded points omitted from N");
 }
 
 #[test]
@@ -202,50 +227,50 @@ fn oracle_descriptive_type6_percentiles_visibility_and_precision_validation() {
 
     // D1 Provenance: R 4.5.2 `quantile(x, probs, type = 6)` (Hyndman & Fan 1996 Definition 6).
     let x7 = [1.5, 2.2, 3.7, 5.1, 8.9, 13.4, 21.0];
-    let s7_80 = summarize_column("X7", &x7, 0, conf_95(), Some(80.0)).unwrap();
-    assert_approx_eq(s7_80.custom_lower_percentile.unwrap().1, 1.92, 1e-13, 0.0, "n=7 Type 6 P20");
-    assert_approx_eq(s7_80.custom_upper_percentile.unwrap().1, 16.44, 1e-13, 0.0, "n=7 Type 6 P80");
+    let x10 = [2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0];
+    struct PctCase<'a> {
+        name: &'a str,
+        vals: &'a [f64],
+        p_hi: f64,
+        exp_lo: f64,
+        exp_hi: f64,
+        citation: &'a str,
+    }
+    let cases = [
+        PctCase { name: "X7_80", vals: &x7, p_hi: 80.0, exp_lo: 1.92, exp_hi: 16.44, citation: "R 4.5.2 Hyndman & Fan 1996 Type 6 n=7 P20/P80" },
+        PctCase { name: "X10_75", vals: &x10, p_hi: 75.0, exp_lo: 5.5, exp_hi: 16.5, citation: "R 4.5.2 Hyndman & Fan 1996 Type 6 n=10 P25/P75" },
+        PctCase {
+            name: "X10_95",
+            vals: &x10,
+            p_hi: 95.0,
+            exp_lo: 2.0,
+            exp_hi: 20.0,
+            citation: "R 4.5.2 Hyndman & Fan 1996 Type 6 n=10 P5/P95 clamped",
+        },
+    ];
+    for c in &cases {
+        let s = summarize_column(c.name, c.vals, 0, conf_95(), Some(c.p_hi)).unwrap();
+        assert_approx_eq(s.custom_lower_percentile.unwrap().1, c.exp_lo, 1e-13, 0.0, c.citation);
+        assert_approx_eq(s.custom_upper_percentile.unwrap().1, c.exp_hi, 1e-13, 0.0, c.citation);
+    }
     let s7_75 = summarize_column("X7", &x7, 0, conf_95(), Some(75.0)).unwrap();
     assert_approx_eq(s7_75.custom_lower_percentile.unwrap().1, s7_75.q1, 1e-13, 0.0, "n=7 Type 6 P25 == Q1");
     assert_approx_eq(s7_75.custom_upper_percentile.unwrap().1, s7_75.q3, 1e-13, 0.0, "n=7 Type 6 P75 == Q3");
 
-    let x10 = [2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0];
-    let s10_75 = summarize_column("X10", &x10, 0, conf_95(), Some(75.0)).unwrap();
-    assert_approx_eq(s10_75.custom_lower_percentile.unwrap().1, 5.5, 1e-13, 0.0, "n=10 Type 6 P25");
-    assert_approx_eq(s10_75.custom_upper_percentile.unwrap().1, 16.5, 1e-13, 0.0, "n=10 Type 6 P75");
-    let s10_95 = summarize_column("X10", &x10, 0, conf_95(), Some(95.0)).unwrap();
-    assert_approx_eq(s10_95.custom_lower_percentile.unwrap().1, 2.0, 1e-13, 0.0, "n=10 Type 6 P5 clamped");
-    assert_approx_eq(s10_95.custom_upper_percentile.unwrap().1, 20.0, 1e-13, 0.0, "n=10 Type 6 P95 clamped");
-
     // Degenerate / invalid input guards.
     assert!(matches!(summarize_column("Empty", &[], 0, conf_95(), None), Err(StatsError::EmptyInput)));
-    assert!(matches!(
-        summarize_column("NaN", &[1.0, f64::NAN, 3.0], 0, conf_95(), None),
-        Err(StatsError::Math(curvebook_math::MathError::DomainError { .. }))
-    ));
-    assert!(matches!(
-        summarize_column("Inf", &[1.0, f64::INFINITY, 3.0], 0, conf_95(), None),
-        Err(StatsError::Math(curvebook_math::MathError::DomainError { .. }))
-    ));
+    for bad in [&[1.0, f64::NAN, 3.0][..], &[1.0, f64::INFINITY, 3.0]] {
+        assert!(matches!(summarize_column("Bad", bad, 0, conf_95(), None), Err(StatsError::Math(curvebook_math::MathError::DomainError { .. }))));
+    }
     let s10_50 = summarize_column("X10", &x10, 0, conf_95(), Some(50.0)).unwrap();
     assert_approx_eq(s10_50.custom_lower_percentile.unwrap().1, s10_50.median, 1e-13, 0.0, "n=10 P50 == median");
     assert_approx_eq(s10_50.custom_upper_percentile.unwrap().1, s10_50.median, 1e-13, 0.0, "n=10 P50 upper == median");
     for bad_p in [49.9, 100.0, 0.0, -5.0, f64::NAN, f64::INFINITY] {
-        assert!(
-            matches!(summarize_column("BadP", &x10, 0, conf_95(), Some(bad_p)), Err(StatsError::InvalidParameter { .. })),
-            "expected InvalidParameter for P={bad_p}"
-        );
+        assert!(matches!(summarize_column("BadP", &x10, 0, conf_95(), Some(bad_p)), Err(StatsError::InvalidParameter { .. })), "P={bad_p}");
     }
 
     // Per-metric visibility toggles and significant_digits bounds via run_analysis.
-    let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, x10.len()).unwrap();
-    table.data_sets[0].title = String::from("Assay");
-    for (r, &v) in x10.iter().enumerate() {
-        *table.data_sets[0].cell_mut(r, 0).unwrap() = Cell::number(v);
-    }
-    let sheet = DataSheet::new("d-vis", "Visibility", TableArchetype::Column(table)).unwrap();
-
-    // Baseline run with all 12 metric groups enabled proves every hidden-row assertion below is non-vacuous.
+    let sheet = col_sheet("d-vis", &[("Assay", &x10)]);
     let target_hidden_rows = [
         "Harmonic mean",
         "95% CI of Harmonic mean",
@@ -256,34 +281,25 @@ fn oracle_descriptive_type6_percentiles_visibility_and_precision_validation() {
         "Excess kurtosis",
     ];
     let sd_ci_footnote = "CI of SD uses exact chi-square variance bounds";
-    let base_spec = AnalysisSpec::new(
-        "r-vis-all",
-        "d-vis",
-        AnalysisKind::DescriptiveStats(DescriptiveSpec { custom_upper_percentile: Some(90.0), ..DescriptiveSpec::default() }),
-    )
-    .unwrap();
-    let base_res = run_analysis(&sheet, &base_spec).unwrap();
-    let base_tab = base_res.tabs.iter().find(|t| t.id == "desc-summary").expect("baseline desc-summary tab");
+    let base_res =
+        run_kind(&sheet, AnalysisKind::DescriptiveStats(DescriptiveSpec { custom_upper_percentile: Some(90.0), ..Default::default() })).unwrap();
+    let base_tab = tab_by_id(&base_res, "desc-summary");
     for lbl in target_hidden_rows {
-        assert!(base_tab.row_labels.iter().any(|l| l == lbl), "baseline desc-summary must include `{lbl}`");
+        assert!(base_tab.row_labels.iter().any(|l| l == lbl), "baseline missing `{lbl}`");
     }
-    assert!(base_tab.footnotes.iter().any(|f| f.contains(sd_ci_footnote)), "baseline desc-summary must include SD CI footnote (`{sd_ci_footnote}`)");
+    assert!(base_tab.footnotes.iter().any(|f| f.contains(sd_ci_footnote)));
 
     let mut vis = DescriptiveMetricVisibility::all();
-    vis.harmonic_mean = false;
-    vis.quadratic_mean = false;
-    vis.ci_of_sd = false;
-    vis.skewness_kurtosis = false;
+    (vis.harmonic_mean, vis.quadratic_mean, vis.ci_of_sd, vis.skewness_kurtosis) = (false, false, false, false);
     let desc_spec = DescriptiveSpec {
         visible_metrics: vis,
         significant_digits: Some(4),
         custom_upper_percentile: Some(90.0),
         save_as_default: true,
-        ..DescriptiveSpec::default()
+        ..Default::default()
     };
-    let spec = AnalysisSpec::new("r-vis", "d-vis", AnalysisKind::DescriptiveStats(desc_spec)).unwrap();
-    let res = run_analysis(&sheet, &spec).unwrap();
-    let tab = res.tabs.iter().find(|t| t.id == "desc-summary").expect("desc-summary tab");
+    let res = run_kind(&sheet, AnalysisKind::DescriptiveStats(desc_spec)).unwrap();
+    let tab = tab_by_id(&res, "desc-summary");
     for present in ["Number of values", "Excluded values", "Mean", "10% Percentile (Type 6)", "90% Percentile (Type 6)", "Geometric mean"] {
         assert!(tab.row_labels.iter().any(|l| l == present), "expected row `{present}`");
     }
@@ -309,51 +325,26 @@ fn oracle_descriptive_type6_percentiles_visibility_and_precision_validation() {
         sum: false,
     };
     assert_eq!(none_vis.hidden_count(), 12);
-    let spec_min = AnalysisSpec::new(
-        "r-min",
-        "d-vis",
-        AnalysisKind::DescriptiveStats(DescriptiveSpec { visible_metrics: none_vis, ..DescriptiveSpec::default() }),
-    )
-    .unwrap();
-    let res_min = run_analysis(&sheet, &spec_min).unwrap();
-    let tab_min = res_min.tabs.iter().find(|t| t.id == "desc-summary").expect("desc-summary tab");
-    assert_eq!(tab_min.row_labels, vec!["Number of values", "Excluded values"]);
+    let res_min = run_kind(&sheet, AnalysisKind::DescriptiveStats(DescriptiveSpec { visible_metrics: none_vis, ..Default::default() })).unwrap();
+    assert_eq!(tab_by_id(&res_min, "desc-summary").row_labels, vec!["Number of values", "Excluded values"]);
 
-    // significant_digits validation rejects out-of-range values cleanly.
     for bad_digits in [0_u8, 16_u8] {
-        let bad_spec = AnalysisSpec::new(
-            "r-bad-sig",
-            "d-vis",
-            AnalysisKind::DescriptiveStats(DescriptiveSpec { significant_digits: Some(bad_digits), ..DescriptiveSpec::default() }),
-        )
-        .unwrap();
-        assert!(matches!(run_analysis(&sheet, &bad_spec), Err(StatsError::InvalidParameter { name: "significant_digits", .. })));
+        let kind = AnalysisKind::DescriptiveStats(DescriptiveSpec { significant_digits: Some(bad_digits), ..Default::default() });
+        assert!(matches!(run_kind(&sheet, kind), Err(StatsError::InvalidParameter { name: "significant_digits", .. })));
     }
 }
 
 #[test]
 fn descriptive_integer_counts_emit_exact_result_cell_integer() {
-    let mut col_123 = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 125).unwrap();
-    for r in 0..123 {
-        col_123.data_sets[0].cells[r][0] = Cell::number(12.0);
-    }
-    col_123.data_sets[0].cells[123][0] = Cell::excluded_number(99.0);
-    col_123.data_sets[0].cells[124][0] = Cell::excluded_number(100.0);
-    let ds_123 = DataSheet::new("d-123", "Samples123", TableArchetype::Column(col_123)).unwrap();
-    let spec_123 = AnalysisSpec::new(
-        "r-123",
-        "d-123",
-        AnalysisKind::DescriptiveStats(DescriptiveSpec { significant_digits: Some(2), ..DescriptiveSpec::default() }),
-    )
-    .unwrap();
-    let res_123 = run_analysis(&ds_123, &spec_123).unwrap();
-    let tab_123 = res_123.tabs.iter().find(|t| t.id == "desc-summary").expect("desc-summary tab");
-    let n_idx = tab_123.row_labels.iter().position(|l| l == "Number of values").unwrap();
-    let ex_idx = tab_123.row_labels.iter().position(|l| l == "Excluded values").unwrap();
-    let mean_idx = tab_123.row_labels.iter().position(|l| l == "Mean").unwrap();
-    assert_eq!(tab_123.rows[n_idx][0], ResultCell::Integer(123));
-    assert_eq!(tab_123.rows[ex_idx][0], ResultCell::Integer(2));
-    assert!(matches!(tab_123.rows[mean_idx][0], ResultCell::Number { value, .. } if (value - 12.0).abs() < 1e-12));
+    let mut cells = vec![Cell::number(12.0); 123];
+    cells.extend([Cell::excluded_number(99.0), Cell::excluded_number(100.0)]);
+    let ds_123 = col_sheet_cells("d-123", ColumnDesignHint::UnpairedReplicates, &[("S", &cells)]);
+    let res_123 = run_kind(&ds_123, AnalysisKind::DescriptiveStats(DescriptiveSpec { significant_digits: Some(2), ..Default::default() })).unwrap();
+    let tab_123 = tab_by_id(&res_123, "desc-summary");
+    let row_of = |lbl: &str| &tab_123.rows[tab_123.row_labels.iter().position(|l| l == lbl).unwrap()][0];
+    assert_eq!(*row_of("Number of values"), ResultCell::Integer(123));
+    assert_eq!(*row_of("Excluded values"), ResultCell::Integer(2));
+    assert!(matches!(*row_of("Mean"), ResultCell::Number { value, .. } if (value - 12.0).abs() < 1e-12));
 }
 
 // ============================================================================
@@ -596,108 +587,195 @@ fn issue_71_mann_whitney_exact_dp_untied_and_tied_oracles() {
     // - Above-budget asymptotic fallback (`N = 260 > 250`): R 4.5.2 `stats::wilcox.test(..., exact = FALSE, correct = TRUE)`
     //   (Hollander, Wolfe & Chicken 2014, ch. 4).
 
-    // 1. Untied N = 45 (23 vs 22) and N = 108 (46 vs 62): exact DP above old N = 40 cutoff.
-    let a45: Vec<f64> = (0..23).map(|i| (2 * i + 1) as f64).collect();
-    let b45: Vec<f64> = (1..=8).map(|i| (2 * i) as f64).chain((23..=36).map(|i| (2 * i) as f64)).collect();
-    let mw45_2 = mann_whitney_u(&a45, &b45, true, conf_95()).unwrap();
-    let mw45_1 = mann_whitney_u(&a45, &b45, false, conf_95()).unwrap();
-    assert!(mw45_2.exact_p_used && mw45_1.exact_p_used);
-    assert_approx_eq(mw45_2.u_a, 148.0, 1e-12, 0.0, "N=45 untied U_a");
-    assert_approx_eq(mw45_2.p_value, 0.016_601_200_621_972_425, 1e-12, 1e-12, "N=45 untied R exact 2-tail");
-    assert_approx_eq(mw45_1.p_value, 0.008_300_600_310_986_213, 1e-12, 1e-12, "N=45 untied R exact 1-tail");
-    assert_approx_eq(mann_whitney_u(&b45, &a45, true, conf_95()).unwrap().p_value, mw45_2.p_value, 1e-13, 1e-13, "N=45 swap");
-
-    let a108: Vec<f64> = (0..46).map(|i| (2 * i + 1) as f64).collect();
-    let b108: Vec<f64> = (1..=25).map(|i| (2 * i) as f64).chain((46..=82).map(|i| (2 * i) as f64)).collect();
-    let mw108 = mann_whitney_u(&a108, &b108, true, conf_95()).unwrap();
-    assert!(mw108.exact_p_used);
-    assert_approx_eq(mw108.u_a, 825.0, 1e-12, 0.0, "N=108 untied U_a");
-    assert_approx_eq(mw108.p_value, 0.000_148_080_809_947_160_62, 1e-12, 1e-12, "N=108 untied R exact 2-tail");
-
-    // 2. Tied N = 19..60: exact Streitberg-Röhmel conditional permutation DP (including asymmetric
-    //    tied distributions where `P(|S - E| >= |S_obs - E|) != 2 * min(lo, hi)` and empty opposite tail).
-    let t_a = [4.0, 5.0, 5.0, 7.0, 8.0, 9.0, 10.0, 10.0, 12.0, 14.0];
-    let t_b = [2.0, 3.0, 5.0, 5.0, 6.0, 7.0, 7.0, 8.0, 11.0];
-    let mw19_2 = mann_whitney_u(&t_a, &t_b, true, conf_95()).unwrap();
-    let mw19_1 = mann_whitney_u(&t_a, &t_b, false, conf_95()).unwrap();
-    assert!(mw19_2.exact_p_used && mw19_1.exact_p_used);
-    assert_approx_eq(mw19_2.p_value, 6260.0 / 46189.0, 1e-12, 1e-12, "N=19 tied exact 2-tail");
-    assert_approx_eq(mw19_1.p_value, 284.0 / 4199.0, 1e-12, 1e-12, "N=19 tied exact 1-tail");
-    assert_approx_eq(mann_whitney_u(&t_b, &t_a, true, conf_95()).unwrap().p_value, mw19_2.p_value, 1e-13, 1e-13, "N=19 swap 2-tail");
-    assert_approx_eq(mann_whitney_u(&t_b, &t_a, false, conf_95()).unwrap().p_value, mw19_1.p_value, 1e-13, 1e-13, "N=19 swap 1-tail");
-
-    // Heavy-tie N = 20 where exact p = 1.0 (normal approximation deviates substantially).
-    let a20 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 5.0];
-    let b20 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 3.0];
-    let mw20_2 = mann_whitney_u(&a20, &b20, true, conf_95()).unwrap();
-    let mw20_1 = mann_whitney_u(&a20, &b20, false, conf_95()).unwrap();
-    assert!(mw20_2.exact_p_used && mw20_1.exact_p_used);
-    assert_approx_eq(mw20_2.p_value, 1.0, 1e-12, 1e-12, "N=20 heavy-tie exact 2-tail");
-    assert_approx_eq(mw20_1.p_value, 0.5, 1e-12, 1e-12, "N=20 heavy-tie exact 1-tail");
-
-    // Skewed-tie N = 20 where opposite tail `exp - obs_dev < k * min_r` is strictly empty (`p2 == p1 == 1/114`).
-    let a_sk = [0.0, 0.0, 10.0, 20.0, 30.0];
-    let b_sk = [0.0; 15];
-    let mw_sk_2 = mann_whitney_u(&a_sk, &b_sk, true, conf_95()).unwrap();
-    let mw_sk_1 = mann_whitney_u(&a_sk, &b_sk, false, conf_95()).unwrap();
-    assert!(mw_sk_2.exact_p_used && mw_sk_1.exact_p_used);
-    assert_approx_eq(mw_sk_2.p_value, 1.0 / 114.0, 1e-12, 1e-12, "N=20 skewed empty-tail 2-tail");
-    assert_approx_eq(mw_sk_1.p_value, 1.0 / 114.0, 1e-12, 1e-12, "N=20 skewed empty-tail 1-tail");
-    assert_approx_eq(mann_whitney_u(&b_sk, &a_sk, true, conf_95()).unwrap().p_value, 1.0 / 114.0, 1e-12, 1e-12, "skewed empty-tail swap");
-
-    // Asymmetric tied N = 24 cases where both tails are non-empty and unequal.
-    let a24 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0];
-    let b24 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5];
-    let mw24_2 = mann_whitney_u(&a24, &b24, true, conf_95()).unwrap();
-    let mw24_1 = mann_whitney_u(&a24, &b24, false, conf_95()).unwrap();
-    assert!(mw24_2.exact_p_used && mw24_1.exact_p_used);
-    assert_approx_eq(mw24_2.p_value, 173.0 / 966.0, 1e-12, 1e-12, "N=24 skewed exact 2-tail");
-    assert_approx_eq(mw24_1.p_value, 65.0 / 966.0, 1e-12, 1e-12, "N=24 skewed exact 1-tail");
-
-    let a24b = [1.0, 1.0, 1.0, 2.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
-    let b24b = [1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0, 4.0, 5.0];
-    let mw24b_2 = mann_whitney_u(&a24b, &b24b, true, conf_95()).unwrap();
-    let mw24b_1 = mann_whitney_u(&a24b, &b24b, false, conf_95()).unwrap();
-    assert!(mw24b_2.exact_p_used && mw24b_1.exact_p_used);
-    assert_approx_eq(mw24b_2.p_value, 45_891.0 / 832_048.0, 1e-12, 1e-12, "N=24 asym exact 2-tail");
-    assert_approx_eq(mw24b_1.p_value, 35_279.0 / 1_248_072.0, 1e-12, 1e-12, "N=24 asym exact 1-tail");
-
-    // Larger tied N = 60 discrete ordinal scores.
-    let a60: Vec<f64> = (0..25).map(|i| (i % 6) as f64).collect();
-    let b60: Vec<f64> = (0..35).map(|i| ((i % 6) + usize::from(i % 3 == 0)) as f64).collect();
-    let mw60_2 = mann_whitney_u(&a60, &b60, true, conf_95()).unwrap();
-    let mw60_1 = mann_whitney_u(&a60, &b60, false, conf_95()).unwrap();
-    assert!(mw60_2.exact_p_used && mw60_1.exact_p_used);
-    assert_approx_eq(mw60_2.p_value, 0.399_625_726_545_443_15, 1e-12, 1e-12, "N=60 discrete ordinal exact 2-tail");
-    assert_approx_eq(mw60_1.p_value, 0.199_550_214_718_174_1, 1e-12, 1e-12, "N=60 discrete ordinal exact 1-tail");
-
-    // Near-budget untied exact MW N = 200 (95 vs 105) -> R 4.5.2 `stats::wilcox.test(..., exact = TRUE)`.
-    let a200: Vec<f64> = (0..95).map(|i| (2 * i + 1) as f64).collect();
-    let b200: Vec<f64> = (1..=40).map(|i| (2 * i) as f64).chain((95..=159).map(|i| (2 * i) as f64)).collect();
-    let mw200_2 = mann_whitney_u(&a200, &b200, true, conf_95()).unwrap();
-    let mw200_1 = mann_whitney_u(&a200, &b200, false, conf_95()).unwrap();
-    assert!(mw200_2.exact_p_used && mw200_1.exact_p_used, "N=200 untied must stay within exact DP budget");
-    assert_approx_eq(mw200_2.u_a, 2_980.0, 1e-12, 0.0, "N=200 untied U_a");
-    assert_approx_eq(mw200_2.p_value, 5.914_269_068_716_662e-7, 1e-14, 1e-11, "N=200 untied R exact 2-tail");
-    assert_approx_eq(mw200_1.p_value, 2.957_134_534_358_331e-7, 1e-14, 1e-11, "N=200 untied R exact 1-tail");
-
-    // Near-budget tied exact MW N = 120 (50 vs 70 discrete 8-level scores) -> exact Streitberg-Röhmel DP.
-    let a120: Vec<f64> = (0..50).map(|i| (i % 8) as f64).collect();
-    let b120: Vec<f64> = (0..70).map(|i| ((i % 8) + usize::from(i % 4 == 0)) as f64).collect();
-    let mw120_2 = mann_whitney_u(&a120, &b120, true, conf_95()).unwrap();
-    let mw120_1 = mann_whitney_u(&a120, &b120, false, conf_95()).unwrap();
-    assert!(mw120_2.exact_p_used && mw120_1.exact_p_used, "N=120 tied must stay within exact DP budget");
-    assert_approx_eq(mw120_2.p_value, 0.475_745_260_746_708_03, 1e-11, 1e-11, "N=120 tied exact 2-tail");
-    assert_approx_eq(mw120_1.p_value, 0.237_858_150_566_633_04, 1e-11, 1e-11, "N=120 tied exact 1-tail");
-
-    // 3. Above budget (N = 260 > 250): automatically falls back to tie-/continuity-corrected normal
-    //    matching R 4.5.2 `wilcox.test(..., exact = FALSE, correct = TRUE)`.
-    let a260: Vec<f64> = (0..130).map(|i| i as f64).collect();
-    let b260: Vec<f64> = (0..130).map(|i| i as f64 + 15.0).collect();
-    let mw260 = mann_whitney_u(&a260, &b260, true, conf_95()).unwrap();
-    assert!(!mw260.exact_p_used, "N=260 > 250 must fall back to asymptotic normal");
-    assert_approx_eq(mw260.u_a, 6612.5, 1e-12, 0.0, "N=260 U_a");
-    assert_approx_eq(mw260.p_value, 0.002_445_420_453_906_451_3, 1e-10, 1e-10, "N=260 R asymp cc 2-tail");
+    struct MwOracleCase {
+        name: &'static str,
+        citation: &'static str,
+        a: Vec<f64>,
+        b: Vec<f64>,
+        exact: bool,
+        exp_u_a: Option<f64>,
+        exp_p2: f64,
+        exp_p1: Option<f64>,
+        tol_abs: f64,
+        tol_rel: f64,
+        check_swap: bool,
+    }
+    let cases = [
+        MwOracleCase {
+            name: "N=45 untied",
+            citation: "R 4.5.2 wilcox.test exact=TRUE (Mann & Whitney 1947)",
+            a: (0..23).map(|i| (2 * i + 1) as f64).collect(),
+            b: (1..=8).map(|i| (2 * i) as f64).chain((23..=36).map(|i| (2 * i) as f64)).collect(),
+            exact: true,
+            exp_u_a: Some(148.0),
+            exp_p2: 0.016_601_200_621_972_425,
+            exp_p1: Some(0.008_300_600_310_986_213),
+            tol_abs: 1e-12,
+            tol_rel: 1e-12,
+            check_swap: true,
+        },
+        MwOracleCase {
+            name: "N=108 untied",
+            citation: "R 4.5.2 wilcox.test exact=TRUE (Mann & Whitney 1947)",
+            a: (0..46).map(|i| (2 * i + 1) as f64).collect(),
+            b: (1..=25).map(|i| (2 * i) as f64).chain((46..=82).map(|i| (2 * i) as f64)).collect(),
+            exact: true,
+            exp_u_a: Some(825.0),
+            exp_p2: 0.000_148_080_809_947_160_62,
+            exp_p1: None,
+            tol_abs: 1e-12,
+            tol_rel: 1e-12,
+            check_swap: false,
+        },
+        MwOracleCase {
+            name: "N=19 tied",
+            citation: "Streitberg & Röhmel (1986) conditional permutation DP",
+            a: vec![4.0, 5.0, 5.0, 7.0, 8.0, 9.0, 10.0, 10.0, 12.0, 14.0],
+            b: vec![2.0, 3.0, 5.0, 5.0, 6.0, 7.0, 7.0, 8.0, 11.0],
+            exact: true,
+            exp_u_a: None,
+            exp_p2: 6260.0 / 46189.0,
+            exp_p1: Some(284.0 / 4199.0),
+            tol_abs: 1e-12,
+            tol_rel: 1e-12,
+            check_swap: true,
+        },
+        MwOracleCase {
+            name: "N=20 heavy-tie",
+            citation: "Streitberg & Röhmel (1986) exact p=1.0",
+            a: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 5.0],
+            b: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 3.0],
+            exact: true,
+            exp_u_a: None,
+            exp_p2: 1.0,
+            exp_p1: Some(0.5),
+            tol_abs: 1e-12,
+            tol_rel: 1e-12,
+            check_swap: false,
+        },
+        MwOracleCase {
+            name: "N=20 skewed empty-tail",
+            citation: "Streitberg & Röhmel (1986) empty opposite tail p2=p1=1/114",
+            a: vec![0.0, 0.0, 10.0, 20.0, 30.0],
+            b: vec![0.0; 15],
+            exact: true,
+            exp_u_a: None,
+            exp_p2: 1.0 / 114.0,
+            exp_p1: Some(1.0 / 114.0),
+            tol_abs: 1e-12,
+            tol_rel: 1e-12,
+            check_swap: true,
+        },
+        MwOracleCase {
+            name: "N=24 skewed",
+            citation: "Streitberg & Röhmel (1986) asymmetric tied N=24",
+            a: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0],
+            b: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5],
+            exact: true,
+            exp_u_a: None,
+            exp_p2: 173.0 / 966.0,
+            exp_p1: Some(65.0 / 966.0),
+            tol_abs: 1e-12,
+            tol_rel: 1e-12,
+            check_swap: false,
+        },
+        MwOracleCase {
+            name: "N=24 asym",
+            citation: "Streitberg & Röhmel (1986) asymmetric tied N=24b",
+            a: vec![1.0, 1.0, 1.0, 2.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0],
+            b: vec![1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0, 4.0, 5.0],
+            exact: true,
+            exp_u_a: None,
+            exp_p2: 45_891.0 / 832_048.0,
+            exp_p1: Some(35_279.0 / 1_248_072.0),
+            tol_abs: 1e-12,
+            tol_rel: 1e-12,
+            check_swap: false,
+        },
+        MwOracleCase {
+            name: "N=60 discrete ordinal",
+            citation: "Streitberg & Röhmel (1986) tied N=60",
+            a: (0..25).map(|i| (i % 6) as f64).collect(),
+            b: (0..35).map(|i| ((i % 6) + usize::from(i % 3 == 0)) as f64).collect(),
+            exact: true,
+            exp_u_a: None,
+            exp_p2: 0.399_625_726_545_443_15,
+            exp_p1: Some(0.199_550_214_718_174_1),
+            tol_abs: 1e-12,
+            tol_rel: 1e-12,
+            check_swap: false,
+        },
+        MwOracleCase {
+            name: "N=200 untied",
+            citation: "R 4.5.2 wilcox.test exact=TRUE near-budget N=200",
+            a: (0..95).map(|i| (2 * i + 1) as f64).collect(),
+            b: (1..=40).map(|i| (2 * i) as f64).chain((95..=159).map(|i| (2 * i) as f64)).collect(),
+            exact: true,
+            exp_u_a: Some(2_980.0),
+            exp_p2: 5.914_269_068_716_662e-7,
+            exp_p1: Some(2.957_134_534_358_331e-7),
+            tol_abs: 1e-14,
+            tol_rel: 1e-11,
+            check_swap: false,
+        },
+        MwOracleCase {
+            name: "N=120 tied",
+            citation: "Streitberg & Röhmel (1986) near-budget N=120",
+            a: (0..50).map(|i| (i % 8) as f64).collect(),
+            b: (0..70).map(|i| ((i % 8) + usize::from(i % 4 == 0)) as f64).collect(),
+            exact: true,
+            exp_u_a: None,
+            exp_p2: 0.475_745_260_746_708_03,
+            exp_p1: Some(0.237_858_150_566_633_04),
+            tol_abs: 1e-11,
+            tol_rel: 1e-11,
+            check_swap: false,
+        },
+        MwOracleCase {
+            name: "N=260 above-budget asymp",
+            citation: "R 4.5.2 wilcox.test exact=FALSE correct=TRUE (Hollander, Wolfe & Chicken 2014)",
+            a: (0..130).map(|i| i as f64).collect(),
+            b: (0..130).map(|i| i as f64 + 15.0).collect(),
+            exact: false,
+            exp_u_a: Some(6612.5),
+            exp_p2: 0.002_445_420_453_906_451_3,
+            exp_p1: None,
+            tol_abs: 1e-10,
+            tol_rel: 1e-10,
+            check_swap: false,
+        },
+    ];
+    for c in &cases {
+        let mw2 = mann_whitney_u(&c.a, &c.b, true, conf_95()).unwrap();
+        assert_eq!(mw2.exact_p_used, c.exact, "{} ({})", c.name, c.citation);
+        if let Some(u) = c.exp_u_a {
+            assert_approx_eq(mw2.u_a, u, 1e-12, 0.0, &format!("{} U_a", c.name));
+        }
+        assert_approx_eq(mw2.p_value, c.exp_p2, c.tol_abs, c.tol_rel, &format!("{} 2-tail", c.name));
+        if let Some(p1) = c.exp_p1 {
+            let mw1 = mann_whitney_u(&c.a, &c.b, false, conf_95()).unwrap();
+            assert_eq!(mw1.exact_p_used, c.exact, "{} 1-tail exact flag", c.name);
+            assert_approx_eq(mw1.p_value, p1, c.tol_abs, c.tol_rel, &format!("{} 1-tail", c.name));
+            if c.check_swap {
+                assert_approx_eq(
+                    mann_whitney_u(&c.b, &c.a, false, conf_95()).unwrap().p_value,
+                    mw1.p_value,
+                    1e-13,
+                    1e-13,
+                    &format!("{} swap 1-tail", c.name),
+                );
+            }
+        }
+        if c.check_swap {
+            assert_approx_eq(
+                mann_whitney_u(&c.b, &c.a, true, conf_95()).unwrap().p_value,
+                mw2.p_value,
+                1e-13,
+                1e-13,
+                &format!("{} swap 2-tail", c.name),
+            );
+        }
+    }
 }
 
 // ============================================================================
@@ -918,88 +996,145 @@ fn issue_72_kruskal_wallis_exact_permutation_and_dunn_oracles() {
     //   `stats::wilcox.test(..., exact = TRUE)` and `stats::kruskal.test`.
     // - Dunn (1964) tie-corrected pairwise rank-sum z and Bonferroni adjustment (Zar 2010, ch. 10).
 
-    // 1. k = 2 untied (matches R wilcox.test exact = TRUE) and tied (matches mann_whitney_u exact).
-    let a2 = [1.0, 3.0, 5.0, 7.0, 9.0, 11.0];
-    let b2 = [2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0];
-    let kw2 = kruskal_wallis_test(&[&a2, &b2]).unwrap();
-    assert!(kw2.exact_p_used, "k=2 N=14 must use exact permutation DP");
-    assert_approx_eq(kw2.p_value, 0.282_384_282_384_282_4, 1e-12, 1e-12, "k=2 exact R wilcox.test p");
+    struct KwOracleCase {
+        name: &'static str,
+        citation: &'static str,
+        groups: Vec<Vec<f64>>,
+        exact: bool,
+        exp_h: Option<f64>,
+        exp_p: f64,
+        tol: f64,
+        check_perm: bool,
+    }
+    let cases = [
+        KwOracleCase {
+            name: "k=2 N=14 untied",
+            citation: "R 4.5.2 wilcox.test exact=TRUE",
+            groups: vec![vec![1.0, 3.0, 5.0, 7.0, 9.0, 11.0], vec![2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0]],
+            exact: true,
+            exp_h: None,
+            exp_p: 0.282_384_282_384_282_4,
+            tol: 1e-12,
+            check_perm: false,
+        },
+        KwOracleCase {
+            name: "KW1952 (3,3,3) H=7.2",
+            citation: "Kruskal & Wallis (1952) Table 6.1",
+            groups: vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0], vec![7.0, 8.0, 9.0]],
+            exact: true,
+            exp_h: Some(7.2),
+            exp_p: 1.0 / 280.0,
+            tol: 1e-12,
+            check_perm: false,
+        },
+        KwOracleCase {
+            name: "KW1952 (3,3,3) H=268/45",
+            citation: "Kruskal & Wallis (1952) Table 6.1",
+            groups: vec![vec![1.0, 2.0, 5.0], vec![3.0, 4.0, 6.0], vec![7.0, 8.0, 9.0]],
+            exact: true,
+            exp_h: Some(268.0 / 45.0),
+            exp_p: 0.025,
+            tol: 1e-12,
+            check_perm: false,
+        },
+        KwOracleCase {
+            name: "k=3 (5,5,5) heavy-tie",
+            citation: "Baglivo, Olivier & Pagano (1992) exact DP",
+            groups: vec![vec![0.0, 0.0, 0.0, 1.0, 2.0], vec![0.0, 0.0, 1.0, 2.0, 3.0], vec![0.0, 1.0, 2.0, 3.0, 4.0]],
+            exact: true,
+            exp_h: None,
+            exp_p: 6631.0 / 21_021.0,
+            tol: 1e-12,
+            check_perm: true,
+        },
+        KwOracleCase {
+            name: "k=3 (3,9,9) N=21",
+            citation: "Meyer & Seaman (2013) exact DP",
+            groups: vec![
+                vec![1.0, 2.0, 5.0],
+                vec![3.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0],
+                vec![7.0, 9.0, 11.0, 13.0, 15.0, 17.0, 19.0, 20.0, 21.0],
+            ],
+            exact: true,
+            exp_h: None,
+            exp_p: 182_103.0 / 32_332_300.0,
+            tol: 1e-12,
+            check_perm: true,
+        },
+        KwOracleCase {
+            name: "k=4 (3,4,4,4) MITM",
+            citation: "Iman, Quade & Alexander (1975) exact MITM",
+            groups: vec![vec![1.0, 2.0, 4.0], vec![3.0, 5.0, 7.0, 8.0], vec![6.0, 9.0, 10.0, 12.0], vec![11.0, 13.0, 14.0, 15.0]],
+            exact: true,
+            exp_h: None,
+            exp_p: 487.0 / 2_627_625.0,
+            tol: 1e-12,
+            check_perm: true,
+        },
+        KwOracleCase {
+            name: "k=4 (4,4,4,4) tied",
+            citation: "Baglivo, Olivier & Pagano (1992) exact DP",
+            groups: vec![vec![1.0, 2.0, 2.0, 4.0], vec![2.0, 3.0, 5.0, 6.0], vec![5.0, 7.0, 8.0, 8.0], vec![8.0, 9.0, 10.0, 11.0]],
+            exact: true,
+            exp_h: None,
+            exp_p: 2.0 / 18_375.0,
+            tol: 1e-12,
+            check_perm: false,
+        },
+        KwOracleCase {
+            name: "k=5 (3,3,3,3,3) max-sep",
+            citation: "Meyer & Seaman (2013) B&B+MITM",
+            groups: vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0], vec![7.0, 8.0, 9.0], vec![10.0, 11.0, 12.0], vec![13.0, 14.0, 15.0]],
+            exact: true,
+            exp_h: Some(13.5),
+            exp_p: 1.0 / 1_401_400.0,
+            tol: 1e-12,
+            check_perm: false,
+        },
+        KwOracleCase {
+            name: "k=5 (3,3,3,3,3) H=11.5",
+            citation: "Meyer & Seaman (2013) B&B+MITM",
+            groups: vec![vec![1.0, 2.0, 5.0], vec![3.0, 4.0, 8.0], vec![6.0, 7.0, 11.0], vec![9.0, 10.0, 13.0], vec![12.0, 14.0, 15.0]],
+            exact: true,
+            exp_h: Some(11.5),
+            exp_p: 71.0 / 53_900.0,
+            tol: 1e-12,
+            check_perm: false,
+        },
+        KwOracleCase {
+            name: "k=3 N=30 above-budget",
+            citation: "R 4.5.2 kruskal.test chi^2(2)",
+            groups: vec![
+                (1..=10).map(f64::from).collect(),
+                (0..10).map(|i| (3 + 2 * i) as f64).collect(),
+                (0..10).map(|i| (6 + 2 * i) as f64).collect(),
+            ],
+            exact: false,
+            exp_h: Some(11.716_956_327_985_745),
+            exp_p: 0.002_855_586_111_375_120_3,
+            tol: 1e-10,
+            check_perm: false,
+        },
+    ];
+    for c in &cases {
+        let slices: Vec<&[f64]> = c.groups.iter().map(Vec::as_slice).collect();
+        let kw = kruskal_wallis_test(&slices).unwrap();
+        assert_eq!(kw.exact_p_used, c.exact, "{} ({})", c.name, c.citation);
+        if let Some(h) = c.exp_h {
+            assert_approx_eq(kw.h_statistic, h, c.tol, if c.exact { 0.0 } else { c.tol }, &format!("{} H", c.name));
+        }
+        assert_approx_eq(kw.p_value, c.exp_p, c.tol, c.tol, &format!("{} p", c.name));
+        if c.check_perm {
+            let mut rot = slices.clone();
+            rot.rotate_left(1);
+            assert_approx_eq(kw.p_value, kruskal_wallis_test(&rot).unwrap().p_value, 1e-13, 1e-13, &format!("{} perm invariance", c.name));
+        }
+    }
     let at2 = [1.0, 2.0, 2.0, 5.0, 7.0];
     let bt2 = [2.0, 4.0, 5.0, 8.0, 9.0, 10.0];
     let kw2_t = kruskal_wallis_test(&[&at2, &bt2]).unwrap();
-    let mw2_t = mann_whitney_u(&at2, &bt2, true, conf_95()).unwrap();
     assert!(kw2_t.exact_p_used);
-    assert_approx_eq(kw2_t.p_value, mw2_t.p_value, 1e-12, 1e-12, "k=2 tied KW equals two-sided exact MW");
-
-    // 2. k = 3 classic Kruskal & Wallis (1952) Table 6.1 (3,3,3): H = 7.2 -> 1/280, H = 5.9556 -> 1/40.
-    let kw3_max = kruskal_wallis_test(&[&[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0], &[7.0, 8.0, 9.0]]).unwrap();
-    assert!(kw3_max.exact_p_used);
-    assert_approx_eq(kw3_max.h_statistic, 7.2, 1e-12, 0.0, "KW1952 (3,3,3) H=7.2");
-    assert_approx_eq(kw3_max.p_value, 1.0 / 280.0, 1e-12, 1e-12, "KW1952 (3,3,3) exact p=1/280");
-
-    let kw3_mid = kruskal_wallis_test(&[&[1.0, 2.0, 5.0], &[3.0, 4.0, 6.0], &[7.0, 8.0, 9.0]]).unwrap();
-    assert!(kw3_mid.exact_p_used);
-    assert_approx_eq(kw3_mid.h_statistic, 268.0 / 45.0, 1e-12, 0.0, "KW1952 (3,3,3) H=268/45");
-    assert_approx_eq(kw3_mid.p_value, 0.025, 1e-12, 1e-12, "KW1952 (3,3,3) exact p=1/40");
-
-    // k = 3 heavy ties (5,5,5) and unbalanced (3,9,9) N = 21 + group-order permutation invariance.
-    let h1 = [0.0, 0.0, 0.0, 1.0, 2.0];
-    let h2 = [0.0, 0.0, 1.0, 2.0, 3.0];
-    let h3 = [0.0, 1.0, 2.0, 3.0, 4.0];
-    let kw3_tie = kruskal_wallis_test(&[&h1, &h2, &h3]).unwrap();
-    let kw3_tie_perm = kruskal_wallis_test(&[&h3, &h1, &h2]).unwrap();
-    assert!(kw3_tie.exact_p_used);
-    assert_approx_eq(kw3_tie.p_value, 6631.0 / 21_021.0, 1e-12, 1e-12, "k=3 (5,5,5) heavy-tie exact p");
-    assert_approx_eq(kw3_tie.p_value, kw3_tie_perm.p_value, 1e-13, 1e-13, "k=3 group-order invariance");
-
-    let u1 = [1.0, 2.0, 5.0];
-    let u2 = [3.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0];
-    let u3 = [7.0, 9.0, 11.0, 13.0, 15.0, 17.0, 19.0, 20.0, 21.0];
-    let kw3_21 = kruskal_wallis_test(&[&u1, &u2, &u3]).unwrap();
-    let kw3_21_perm = kruskal_wallis_test(&[&u2, &u3, &u1]).unwrap();
-    assert!(kw3_21.exact_p_used);
-    assert_approx_eq(kw3_21.p_value, 182_103.0 / 32_332_300.0, 1e-12, 1e-12, "k=3 (3,9,9) N=21 exact p");
-    assert_approx_eq(kw3_21.p_value, kw3_21_perm.p_value, 1e-13, 1e-13, "k=3 (3,9,9) group-order invariance");
-
-    // 3. k = 4 meet-in-the-middle exact: (3,4,4,4) untied + group-order invariance.
-    let q1 = [1.0, 2.0, 4.0];
-    let q2 = [3.0, 5.0, 7.0, 8.0];
-    let q3 = [6.0, 9.0, 10.0, 12.0];
-    let q4 = [11.0, 13.0, 14.0, 15.0];
-    let kw4 = kruskal_wallis_test(&[&q1, &q2, &q3, &q4]).unwrap();
-    let kw4_perm = kruskal_wallis_test(&[&q3, &q1, &q4, &q2]).unwrap();
-    assert!(kw4.exact_p_used, "k=4 (3,4,4,4) must use exact meet-in-the-middle");
-    assert_approx_eq(kw4.p_value, 487.0 / 2_627_625.0, 1e-12, 1e-12, "k=4 (3,4,4,4) exact p");
-    assert_approx_eq(kw4.p_value, kw4_perm.p_value, 1e-13, 1e-13, "k=4 group-order invariance");
-
-    // k = 4 tied exact permutation DP: (4,4,4,4) with ties across boundary groups -> exact Fraction 2 / 18375.
-    let kt1 = [1.0, 2.0, 2.0, 4.0];
-    let kt2 = [2.0, 3.0, 5.0, 6.0];
-    let kt3 = [5.0, 7.0, 8.0, 8.0];
-    let kt4 = [8.0, 9.0, 10.0, 11.0];
-    let kw4_tied = kruskal_wallis_test(&[&kt1, &kt2, &kt3, &kt4]).unwrap();
-    assert!(kw4_tied.exact_p_used, "k=4 (4,4,4,4) tied must use exact DP");
-    assert_approx_eq(kw4_tied.p_value, 2.0 / 18_375.0, 1e-12, 1e-12, "k=4 (4,4,4,4) tied exact p=2/18375");
-
-    // 4. k = 5 symmetry-canonicalized branch-and-bound + MITM: (3,3,3,3,3) max-sep & non-trivial.
-    let kw5_max = kruskal_wallis_test(&[&[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0], &[7.0, 8.0, 9.0], &[10.0, 11.0, 12.0], &[13.0, 14.0, 15.0]]).unwrap();
-    assert!(kw5_max.exact_p_used, "k=5 (3,3,3,3,3) must use exact permutation");
-    assert_approx_eq(kw5_max.h_statistic, 13.5, 1e-12, 0.0, "k=5 (3,3,3,3,3) max H");
-    assert_approx_eq(kw5_max.p_value, 1.0 / 1_401_400.0, 1e-12, 1e-12, "k=5 (3,3,3,3,3) exact max-sep p");
-
-    let kw5_mid = kruskal_wallis_test(&[&[1.0, 2.0, 5.0], &[3.0, 4.0, 8.0], &[6.0, 7.0, 11.0], &[9.0, 10.0, 13.0], &[12.0, 14.0, 15.0]]).unwrap();
-    assert!(kw5_mid.exact_p_used);
-    assert_approx_eq(kw5_mid.h_statistic, 11.5, 1e-12, 0.0, "k=5 (3,3,3,3,3) H=11.5");
-    assert_approx_eq(kw5_mid.p_value, 71.0 / 53_900.0, 1e-12, 1e-12, "k=5 (3,3,3,3,3) exact p=71/53900");
-
-    // 5. Above budget (k = 3, N = 30 > 25): automatically falls back to chi^2(2) matching R 4.5.2.
-    let big1: Vec<f64> = (1..=10).map(f64::from).collect();
-    let big2: Vec<f64> = (0..10).map(|i| (3 + 2 * i) as f64).collect();
-    let big3: Vec<f64> = (0..10).map(|i| (6 + 2 * i) as f64).collect();
-    let kw_big = kruskal_wallis_test(&[&big1, &big2, &big3]).unwrap();
-    assert!(!kw_big.exact_p_used, "k=3 N=30 > 25 must fall back to chi^2(2)");
-    assert_approx_eq(kw_big.h_statistic, 11.716_956_327_985_745, 1e-10, 1e-10, "N=30 R KW H");
-    assert_approx_eq(kw_big.p_value, 0.002_855_586_111_375_120_3, 1e-10, 1e-10, "N=30 R KW chi2 p");
+    assert_approx_eq(kw2_t.p_value, mann_whitney_u(&at2, &bt2, true, conf_95()).unwrap().p_value, 1e-12, 1e-12, "k=2 tied KW == exact MW");
 
     // 6. Dunn (1964) tie-corrected pairwise rank-sum z & Bonferroni adjustment on unequal (3, 5, 4).
     let d0 = [1.0, 2.0, 2.0];
@@ -1143,20 +1278,16 @@ fn oracle_rm_two_way_reml_mixed_and_nested_anova() {
         vec![vec![11.5, 12.6, 14.2, 13.8], vec![13.5, 14.7, 16.6, 16.0], vec![15.4, 16.4, 18.1, 17.5]],
     ];
 
-    let (both, _) = fit_rm_two_way_anova(&rm2_data, "Dose", "Time", RepeatedMeasuresDesign::BothFactorsMatched).unwrap();
-    assert_approx_eq(both.terms[0].f_statistic.unwrap(), 16_176.550_46, 1e-4, 1e-5, "RM2 Both F_A");
-    assert_approx_eq(both.terms[1].f_statistic.unwrap(), 4_401.769_23, 1e-4, 1e-5, "RM2 Both F_B");
-    assert_approx_eq(both.terms[2].f_statistic.unwrap(), 21.498_01, 1e-4, 1e-5, "RM2 Both F_AB");
-
-    let (col_rm, _) = fit_rm_two_way_anova(&rm2_data, "Dose", "Time", RepeatedMeasuresDesign::ColumnFactorMatched).unwrap();
-    assert_approx_eq(col_rm.terms[0].f_statistic.unwrap(), 29.302_42, 1e-4, 1e-5, "RM2 Col F_A");
-    assert_approx_eq(col_rm.terms[1].f_statistic.unwrap(), 5_984.104_58, 1e-4, 1e-5, "RM2 Col F_B");
-    assert_approx_eq(col_rm.terms[2].f_statistic.unwrap(), 17.633_99, 1e-4, 1e-5, "RM2 Col F_AB");
-
-    let (row_rm, _) = fit_rm_two_way_anova(&rm2_data, "Dose", "Time", RepeatedMeasuresDesign::RowFactorMatched).unwrap();
-    assert_approx_eq(row_rm.terms[0].f_statistic.unwrap(), 19_591.600_00, 1e-4, 1e-5, "RM2 Row F_A");
-    assert_approx_eq(row_rm.terms[1].f_statistic.unwrap(), 13.509_93, 1e-4, 1e-5, "RM2 Row F_B");
-    assert_approx_eq(row_rm.terms[2].f_statistic.unwrap(), 19.985_19, 1e-4, 1e-5, "RM2 Row F_AB");
+    for (design, exp_f, label) in [
+        (RepeatedMeasuresDesign::BothFactorsMatched, [16_176.550_46, 4_401.769_23, 21.498_01], "RM2 Both"),
+        (RepeatedMeasuresDesign::ColumnFactorMatched, [29.302_42, 5_984.104_58, 17.633_99], "RM2 Col"),
+        (RepeatedMeasuresDesign::RowFactorMatched, [19_591.600_00, 13.509_93, 19.985_19], "RM2 Row"),
+    ] {
+        let (res, _) = fit_rm_two_way_anova(&rm2_data, "Dose", "Time", design).unwrap();
+        for (i, &ef) in exp_f.iter().enumerate() {
+            assert_approx_eq(res.terms[i].f_statistic.unwrap(), ef, 1e-4, 1e-5, &format!("{label} F[{i}]"));
+        }
+    }
 
     // REML Mixed-Effects (unbalanced cluster sizes) vs nlme::lme
     let y_reml = vec![10.1, 10.4, 9.9, 12.2, 12.5, 11.9, 12.1, 8.8, 9.1, 14.2, 14.5, 14.0, 16.1, 15.8, 16.4, 13.0, 13.3, 12.7, 13.1];
@@ -1635,40 +1766,67 @@ fn oracle_kaplan_meier_greenwood_and_cox_ph() {
     let subjects: Vec<CoxSubject> = (0..12).map(|i| CoxSubject { time: cox_times[i], event: cox_ev[i], x: vec![cox_trt[i], cox_age[i]] }).collect();
     let names = vec![String::from("trt"), String::from("age")];
 
-    let c_br = cox_ph_regression(&subjects, &names, CoxTieMethod::Breslow, conf_95()).unwrap();
-    assert!(c_br.converged);
-    assert_approx_eq(c_br.log_lik_null, -14.999_052_057_417_689, 1e-9, 1e-9, "Cox Breslow null logLik");
-    assert_approx_eq(c_br.log_lik_model, -13.460_038_715_032_649, 1e-9, 1e-9, "Cox Breslow model logLik");
-    assert_approx_eq(c_br.covariates[0].beta, -0.214_780_549_246_195_4, 1e-7, 1e-7, "Cox Breslow beta trt");
-    assert_approx_eq(c_br.covariates[1].beta, 0.114_820_791_877_411_6, 1e-7, 1e-7, "Cox Breslow beta age");
-    assert_approx_eq(c_br.covariates[0].se, 0.743_819_048_494_277_9, 1e-7, 1e-7, "Cox Breslow se trt");
-    assert_approx_eq(c_br.covariates[1].se, 0.074_251_054_864_112_9, 1e-7, 1e-7, "Cox Breslow se age");
-    assert_approx_eq(c_br.concordance.unwrap(), 2.0 / 3.0, 1e-9, 0.0, "Cox C-index");
-
-    let c_ef = cox_ph_regression(&subjects, &names, CoxTieMethod::Efron, conf_95()).unwrap();
-    assert!(c_ef.converged);
-    assert_approx_eq(c_ef.log_lik_null, -14.794_257_644_771_676, 1e-9, 1e-9, "Cox Efron null logLik");
-    assert_approx_eq(c_ef.log_lik_model, -13.165_056_313_512_805, 1e-9, 1e-9, "Cox Efron model logLik");
-    assert_approx_eq(c_ef.covariates[0].beta, -0.172_781_250_260_603_3, 1e-7, 1e-7, "Cox Efron beta trt");
-    assert_approx_eq(c_ef.covariates[1].beta, 0.119_425_996_222_400_5, 1e-7, 1e-7, "Cox Efron beta age");
-    assert_approx_eq(c_ef.covariates[0].se, 0.746_341_656_196_286, 1e-7, 1e-7, "Cox Efron se trt");
-    assert_approx_eq(c_ef.covariates[1].se, 0.075_004_256_292_423_3, 1e-7, 1e-7, "Cox Efron se age");
-    assert_approx_eq(c_ef.concordance.unwrap(), 2.0 / 3.0, 1e-9, 0.0, "Cox Efron C-index");
-    assert!(c_ef.global_schoenfeld_p.is_finite() && c_ef.global_schoenfeld_p > 0.3);
-
-    let c_ex = cox_ph_regression(&subjects, &names, CoxTieMethod::Exact, conf_95()).unwrap();
-    assert!(c_ex.converged);
-    assert_approx_eq(c_ex.log_lik_null, -13.407_963_283_651_783, 1e-9, 1e-9, "Cox Exact null logLik");
-    assert_approx_eq(c_ex.log_lik_model, -11.760_219_020_924_108, 1e-9, 1e-9, "Cox Exact model logLik");
-    assert_approx_eq(c_ex.covariates[0].beta, -0.182_610_805_280_124_4, 1e-7, 1e-7, "Cox Exact beta trt");
-    assert_approx_eq(c_ex.covariates[1].beta, 0.124_846_432_400_133_9, 1e-7, 1e-7, "Cox Exact beta age");
-    assert_approx_eq(c_ex.covariates[0].se, 0.793_932_752_616_092_9, 1e-7, 1e-7, "Cox Exact se trt");
-    assert_approx_eq(c_ex.covariates[1].se, 0.079_739_928_081_494_77, 1e-7, 1e-7, "Cox Exact se age");
-    assert_approx_eq(c_ex.likelihood_ratio_chi2, 3.295_488_525_455_351, 1e-7, 1e-7, "Cox Exact LR");
-    assert_approx_eq(c_ex.score_chi2, 3.035_931_093_670_372_5, 1e-6, 1e-6, "Cox Exact Score");
-    assert_approx_eq(c_ex.wald_chi2, 2.735_096_419_031_38, 1e-6, 1e-6, "Cox Exact Wald");
-    assert_approx_eq(c_ex.concordance.unwrap(), 2.0 / 3.0, 1e-9, 0.0, "Cox Exact C-index");
-    assert!(c_ex.global_schoenfeld_p.is_finite() && c_ex.global_schoenfeld_p > 0.2);
+    struct CoxTieCase {
+        name: &'static str,
+        method: CoxTieMethod,
+        ll_null: f64,
+        ll_model: f64,
+        beta: [f64; 2],
+        se: [f64; 2],
+        extra_chi2: Option<(f64, f64, f64)>,
+        min_schoenfeld_p: Option<f64>,
+    }
+    let cox_cases = [
+        CoxTieCase {
+            name: "Cox Breslow",
+            method: CoxTieMethod::Breslow,
+            ll_null: -14.999_052_057_417_689,
+            ll_model: -13.460_038_715_032_649,
+            beta: [-0.214_780_549_246_195_4, 0.114_820_791_877_411_6],
+            se: [0.743_819_048_494_277_9, 0.074_251_054_864_112_9],
+            extra_chi2: None,
+            min_schoenfeld_p: None,
+        },
+        CoxTieCase {
+            name: "Cox Efron",
+            method: CoxTieMethod::Efron,
+            ll_null: -14.794_257_644_771_676,
+            ll_model: -13.165_056_313_512_805,
+            beta: [-0.172_781_250_260_603_3, 0.119_425_996_222_400_5],
+            se: [0.746_341_656_196_286, 0.075_004_256_292_423_3],
+            extra_chi2: None,
+            min_schoenfeld_p: Some(0.3),
+        },
+        CoxTieCase {
+            name: "Cox Exact",
+            method: CoxTieMethod::Exact,
+            ll_null: -13.407_963_283_651_783,
+            ll_model: -11.760_219_020_924_108,
+            beta: [-0.182_610_805_280_124_4, 0.124_846_432_400_133_9],
+            se: [0.793_932_752_616_092_9, 0.079_739_928_081_494_77],
+            extra_chi2: Some((3.295_488_525_455_351, 3.035_931_093_670_372_5, 2.735_096_419_031_38)),
+            min_schoenfeld_p: Some(0.2),
+        },
+    ];
+    for c in &cox_cases {
+        let fit = cox_ph_regression(&subjects, &names, c.method, conf_95()).unwrap();
+        assert!(fit.converged, "{}", c.name);
+        assert_approx_eq(fit.log_lik_null, c.ll_null, 1e-9, 1e-9, &format!("{} null logLik", c.name));
+        assert_approx_eq(fit.log_lik_model, c.ll_model, 1e-9, 1e-9, &format!("{} model logLik", c.name));
+        for j in 0..2 {
+            assert_approx_eq(fit.covariates[j].beta, c.beta[j], 1e-7, 1e-7, &format!("{} beta[{j}]", c.name));
+            assert_approx_eq(fit.covariates[j].se, c.se[j], 1e-7, 1e-7, &format!("{} se[{j}]", c.name));
+        }
+        assert_approx_eq(fit.concordance.unwrap(), 2.0 / 3.0, 1e-9, 0.0, &format!("{} C-index", c.name));
+        if let Some((lr, sc, wd)) = c.extra_chi2 {
+            assert_approx_eq(fit.likelihood_ratio_chi2, lr, 1e-7, 1e-7, &format!("{} LR", c.name));
+            assert_approx_eq(fit.score_chi2, sc, 1e-6, 1e-6, &format!("{} Score", c.name));
+            assert_approx_eq(fit.wald_chi2, wd, 1e-6, 1e-6, &format!("{} Wald", c.name));
+        }
+        if let Some(min_p) = c.min_schoenfeld_p {
+            assert!(fit.global_schoenfeld_p.is_finite() && fit.global_schoenfeld_p > min_p);
+        }
+    }
 }
 
 #[test]
@@ -1912,72 +2070,33 @@ fn oracle_multivariate_correlations_pca_and_clustering() {
 
 #[test]
 fn oracle_end_to_end_run_analysis_sheets() {
-    // 1. Two-group unpaired t-test sheet
-    let mut col_t = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 7).unwrap();
-    col_t.data_sets[0].title = String::from("Group A");
-    col_t.data_sets[1].title = String::from("Group B");
-    for (r, &v) in [23.1, 25.4, 21.8, 24.0, 26.2, 22.7].iter().enumerate() {
-        *col_t.data_sets[0].cell_mut(r, 0).unwrap() = Cell::number(v);
-    }
-    for (r, &v) in [18.5, 20.1, 17.9, 21.3, 19.2, 18.8, 20.6].iter().enumerate() {
-        *col_t.data_sets[1].cell_mut(r, 0).unwrap() = Cell::number(v);
-    }
-    let s_col = DataSheet::new("col-1", "Two Group", TableArchetype::Column(col_t)).unwrap();
-    let sp_t = AnalysisSpec::new("res-t", "col-1", AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
-    let res_t = run_analysis(&s_col, &sp_t).unwrap();
-    assert_approx_eq(scalar_val(&res_t, "t"), 5.447_846_144_605_422, 1e-10, 1e-10, "sheet Student t");
-    assert_approx_eq(scalar_val(&res_t, "PValue"), 0.000_201_493_168_147, 1e-10, 1e-10, "sheet Student p");
-
-    // Verify curve fitting returns documented IncompatibleTable inside curvebook-stats
-    let sp_fit = AnalysisSpec::new("res-fit", "col-1", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).unwrap();
-    assert!(matches!(run_analysis(&s_col, &sp_fit), Err(StatsError::IncompatibleTable { .. })));
+    // 1. Two-group unpaired t-test sheet + documented IncompatibleTable for curve fitting
+    let s_col = col_sheet("col-1", &[("Group A", &[23.1, 25.4, 21.8, 24.0, 26.2, 22.7]), ("Group B", &[18.5, 20.1, 17.9, 21.3, 19.2, 18.8, 20.6])]);
+    let res_t = run_kind(&s_col, AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
+    assert_approx_eq(scalar(&res_t, "t"), 5.447_846_144_605_422, 1e-10, 1e-10, "sheet Student t");
+    assert_approx_eq(scalar(&res_t, "PValue"), 0.000_201_493_168_147, 1e-10, 1e-10, "sheet Student p");
+    assert!(matches!(run_kind(&s_col, AnalysisKind::LinearRegression(LinearRegressionSpec::default())), Err(StatsError::IncompatibleTable { .. })));
 
     // 2. One-way ANOVA + Dunnett via run_analysis
-    let mut col_ow = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 5).unwrap();
-    for (c, grp) in [[6.2, 6.5, 6.8, 7.1, 6.4], [7.9, 8.3, 8.0, 8.6, 8.2], [9.4, 9.8, 9.1, 9.6, 9.5]].iter().enumerate() {
-        for (r, &v) in grp.iter().enumerate() {
-            *col_ow.data_sets[c].cell_mut(r, 0).unwrap() = Cell::number(v);
-        }
-    }
-    let s_ow = DataSheet::new("ow-1", "OneWay", TableArchetype::Column(col_ow)).unwrap();
-    let sp_ow = AnalysisSpec::new(
-        "res-ow",
-        "ow-1",
+    let s_ow = col_sheet("ow-1", &[("A", &[6.2, 6.5, 6.8, 7.1, 6.4]), ("B", &[7.9, 8.3, 8.0, 8.6, 8.2]), ("C", &[9.4, 9.8, 9.1, 9.6, 9.5])]);
+    let res_ow = run_kind(
+        &s_ow,
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
             method: OneWayMethod::OrdinaryAnova,
             compute_effect_sizes: true,
-            multiplicity: MultiplicitySpec {
-                method: MultiplicityMethod::Dunnett { control_column: 0 },
-                threshold: 0.05,
-                report_confidence_intervals: true,
-                control_column: None,
-                selected_pairs: None,
-            },
-            ..OneWayAnovaSpec::default()
+            multiplicity: mult_spec(MultiplicityMethod::Dunnett { control_column: 0 }, true, None, None),
+            ..Default::default()
         }),
     )
     .unwrap();
-    let res_ow = run_analysis(&s_ow, &sp_ow).unwrap();
     assert_eq!(res_ow.pairwise_comparisons.len(), 2);
 
     // 3. Survival table with NumberAtRisk tab (14 rows: 7 Arm A + 7 Arm B)
-    let mut surv = SurvivalTable::new(2, 14).unwrap();
-    surv.cohorts[0].title = String::from("Arm A");
-    surv.cohorts[1].title = String::from("Arm B");
-    let arm_a = [(2.0, 1.0), (4.0, 1.0), (6.0, 1.0), (6.0, 0.0), (8.0, 1.0), (12.0, 1.0), (15.0, 0.0)];
-    let arm_b = [(3.0, 1.0), (7.0, 0.0), (9.0, 1.0), (11.0, 1.0), (14.0, 0.0), (18.0, 1.0), (22.0, 0.0)];
-    for (r, (ta, ea)) in arm_a.into_iter().enumerate() {
-        surv.times[r] = Cell::number(ta);
-        *surv.cohorts[0].cell_mut(r, 0).unwrap() = Cell::number(ea);
-    }
-    for (r, (tb, eb)) in arm_b.into_iter().enumerate() {
-        surv.times[7 + r] = Cell::number(tb);
-        *surv.cohorts[1].cell_mut(7 + r, 0).unwrap() = Cell::number(eb);
-    }
-    let s_surv = DataSheet::new("surv-1", "Surv", TableArchetype::Survival(surv)).unwrap();
-    let sp_surv = AnalysisSpec::new(
-        "res-surv",
-        "surv-1",
+    let arm_a = [(2.0, true), (4.0, true), (6.0, true), (6.0, false), (8.0, true), (12.0, true), (15.0, false)];
+    let arm_b = [(3.0, true), (7.0, false), (9.0, true), (11.0, true), (14.0, false), (18.0, true), (22.0, false)];
+    let s_surv = survival_sheet("surv-1", &[("Arm A", &arm_a), ("Arm B", &arm_b)]);
+    let res_surv = run_kind(
+        &s_surv,
         AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
             log_rank_mantel_cox: true,
             gehan_breslow_wilcoxon: true,
@@ -1996,35 +2115,24 @@ fn oracle_end_to_end_run_analysis_sheets() {
         }),
     )
     .unwrap();
-    let res_surv = run_analysis(&s_surv, &sp_surv).unwrap();
     assert!(res_surv.tabs.iter().any(|t| t.kind == ResultTabKind::NumberAtRisk));
 
-    // 4. Column sheet -> ROC curve & MultipleVariables sheet -> Logistic GLM & PCA
-    let mut col_roc = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 10).unwrap();
-    col_roc.data_sets[0].title = String::from("Control");
-    col_roc.data_sets[1].title = String::from("Case");
-    let ctrl_a = [1.2, 1.8, 2.1, 2.5, 2.9, 3.3, 3.6, 4.1];
-    let case_a = [2.7, 3.4, 3.9, 4.4, 4.8, 5.2, 5.9, 6.3, 6.8, 7.4];
-    for (i, &v) in ctrl_a.iter().enumerate() {
-        *col_roc.data_sets[0].cell_mut(i, 0).unwrap() = Cell::number(v);
-    }
-    for (j, &v) in case_a.iter().enumerate() {
-        *col_roc.data_sets[1].cell_mut(j, 0).unwrap() = Cell::number(v);
-    }
-    let s_roc = DataSheet::new("roc-1", "ROC", TableArchetype::Column(col_roc)).unwrap();
-    let sp_roc = AnalysisSpec::new("res-roc", "roc-1", AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong })).unwrap();
-    let res_roc = run_analysis(&s_roc, &sp_roc).unwrap();
-    assert_approx_eq(scalar_val(&res_roc, "Area under ROC curve (AUC)"), 0.9125, 1e-11, 0.0, "sheet ROC AUC");
+    // 4. Column sheet -> ROC curve
+    let s_roc =
+        col_sheet("roc-1", &[("Control", &[1.2, 1.8, 2.1, 2.5, 2.9, 3.3, 3.6, 4.1]), ("Case", &[2.7, 3.4, 3.9, 4.4, 4.8, 5.2, 5.9, 6.3, 6.8, 7.4])]);
+    let res_roc = run_kind(&s_roc, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong })).unwrap();
+    assert_approx_eq(scalar(&res_roc, "Area under ROC curve (AUC)"), 0.9125, 1e-11, 0.0, "sheet ROC AUC");
 }
 
 #[test]
 fn oracle_end_to_end_run_analysis_multifactor_mv_and_nested() {
+    use crate::common::{contingency_sheet, grouped_sheet_fill, nested_sheet};
     let ctrl_a = [1.2, 1.8, 2.1, 2.5, 2.9, 3.3, 3.6, 4.1];
     let case_a = [2.7, 3.4, 3.9, 4.4, 4.8, 5.2, 5.9, 6.3, 6.8, 7.4];
     let mut mv = MultipleVariablesTable::new(3, 18).unwrap();
-    mv.variables[0].title = String::from("Marker");
-    mv.variables[1].title = String::from("Outcome");
-    mv.variables[2].title = String::from("Covariate");
+    for (i, t) in ["Marker", "Outcome", "Covariate"].iter().enumerate() {
+        mv.variables[i].title = (*t).to_owned();
+    }
     for (i, &v) in ctrl_a.iter().enumerate() {
         mv.variables[0].cells[i] = Cell::number(v);
         mv.variables[1].cells[i] = Cell::number(0.0);
@@ -2038,65 +2146,29 @@ fn oracle_end_to_end_run_analysis_multifactor_mv_and_nested() {
     }
     let s_mv = DataSheet::new("mv-1", "MV", TableArchetype::MultipleVariables(mv)).unwrap();
 
-    // 5. Three-way GroupedTable + Missing-value RM Two-Way REML fallback + Nested Table + Contingency Table
-    let mut g3 = GroupedTable::new(SubcolumnMode::RawReplicates(2), 4, 2).unwrap();
-    g3.row_factor_title = String::from("Time");
-    g3.row_titles = vec![String::from("Early"), String::from("Late")];
-    for c in 0..4 {
-        for r in 0..2 {
-            for s in 0..2 {
-                let y = 10.0 + (c as f64) * 2.0 + (r as f64) * 3.0 + (s as f64) * 0.2;
-                *g3.data_sets[c].cell_mut(r, s).unwrap() = Cell::number(y);
-            }
-        }
-    }
-    let s_g3 = DataSheet::new("g3-1", "ThreeWay", TableArchetype::Grouped(g3)).unwrap();
-    let sp_g3 = AnalysisSpec::new(
-        "res-g3",
-        "g3-1",
-        AnalysisKind::FactorialAnova(FactorialAnovaSpec { three_way: true, max_interaction_order: 3, ..FactorialAnovaSpec::default() }),
-    )
-    .unwrap();
-    let res_g3 = run_analysis(&s_g3, &sp_g3).unwrap();
+    // 5. Three-way GroupedTable + Missing-value RM Two-Way REML fallback + Contingency + GLM + PCA + Nested
+    let s_g3 = grouped_sheet_fill("g3-1", 4, 2, 2, |c, r, s| Some(10.0 + c as f64 * 2.0 + r as f64 * 3.0 + s as f64 * 0.2));
+    let res_g3 =
+        run_kind(&s_g3, AnalysisKind::FactorialAnova(FactorialAnovaSpec { three_way: true, max_interaction_order: 3, ..Default::default() }))
+            .unwrap();
     assert!(res_g3.tabs.iter().any(|t| t.title == "Three-way ANOVA"));
 
-    // GroupedTable with missing replicate -> REML mixed-effects fallback
-    let mut g_rm = GroupedTable::new(SubcolumnMode::RawReplicates(4), 2, 2).unwrap();
-    for s in 0..4 {
-        for r in 0..2 {
-            for c in 0..2 {
-                if s == 3 && r == 1 && c == 1 {
-                    continue;
-                }
-                *g_rm.data_sets[c].cell_mut(r, s).unwrap() = Cell::number(5.0 + (s as f64) + (r as f64) * 2.0 + (c as f64) * 3.0);
-            }
-        }
-    }
-    let s_rm = DataSheet::new("grm-1", "MissingRM", TableArchetype::Grouped(g_rm)).unwrap();
-    let sp_rm = AnalysisSpec::new(
-        "res-grm",
-        "grm-1",
+    let s_rm =
+        grouped_sheet_fill("grm-1", 2, 2, 4, |c, r, s| (s != 3 || r != 1 || c != 1).then_some(5.0 + s as f64 + r as f64 * 2.0 + c as f64 * 3.0));
+    let res_rm = run_kind(
+        &s_rm,
         AnalysisKind::FactorialAnova(FactorialAnovaSpec {
             repeated_measures: RepeatedMeasuresDesign::BothFactorsMatched,
             fit_reml_on_missing: true,
-            ..FactorialAnovaSpec::default()
+            ..Default::default()
         }),
     )
     .unwrap();
-    let res_rm = run_analysis(&s_rm, &sp_rm).unwrap();
     assert!(res_rm.scalars.iter().any(|s| s.key == "REML ICC"));
 
-    // Contingency sheet Fisher exact
-    let mut ctab = ContingencyTable::new(2, 2).unwrap();
-    for (r, row) in [[14u64, 6], [5, 15]].iter().enumerate() {
-        for (c, &v) in row.iter().enumerate() {
-            *ctab.data_sets[c].cell_mut(r, 0).unwrap() = Cell::number(v as f64);
-        }
-    }
-    let s_cont = DataSheet::new("cont-1", "Cont", TableArchetype::Contingency(ctab)).unwrap();
-    let sp_cont = AnalysisSpec::new(
-        "res-cont",
-        "cont-1",
+    let s_cont = contingency_sheet("cont-1", &[&[14, 6], &[5, 15]]);
+    let res_cont = run_kind(
+        &s_cont,
         AnalysisKind::Contingency(ContingencySpec {
             method: ContingencyMethod::FisherExact,
             compute_odds_and_risk_ratios: true,
@@ -2107,30 +2179,23 @@ fn oracle_end_to_end_run_analysis_multifactor_mv_and_nested() {
         }),
     )
     .unwrap();
-    let res_cont = run_analysis(&s_cont, &sp_cont).unwrap();
-    assert_approx_eq(scalar_val(&res_cont, "Fisher's exact P"), 0.010_386_702_198_9, 1e-10, 1e-10, "sheet Fisher p");
+    assert_approx_eq(scalar(&res_cont, "Fisher's exact P"), 0.010_386_702_198_9, 1e-10, 1e-10, "sheet Fisher p");
 
-    // Verify GLM Logistic through run_analysis on MultipleVariablesTable
-    let sp_glm = AnalysisSpec::new(
-        "res-glm",
-        "mv-1",
+    let res_glm = run_kind(
+        &s_mv,
         AnalysisKind::GeneralizedLinearModel(GlmSpec {
             family: GlmFamily::Logistic,
             response_column: 1,
             predictor_columns: vec![0, 2],
-            reference_levels: Vec::new(),
             compute_vif: true,
             ..Default::default()
         }),
     )
     .unwrap();
-    let res_glm = run_analysis(&s_mv, &sp_glm).unwrap();
     assert!(res_glm.scalars.iter().any(|s| s.key == "McFadden R squared"));
 
-    // Verify Multivariate PCA through run_analysis
-    let sp_pca = AnalysisSpec::new(
-        "res-pca",
-        "mv-1",
+    let res_pca = run_kind(
+        &s_mv,
         AnalysisKind::Multivariate(MultivariateSpec::Pca {
             standardize: true,
             parallel_analysis_seed: Some(9),
@@ -2140,270 +2205,104 @@ fn oracle_end_to_end_run_analysis_multifactor_mv_and_nested() {
         }),
     )
     .unwrap();
-    let res_pca = run_analysis(&s_mv, &sp_pca).unwrap();
     assert!(res_pca.tabs.iter().any(|t| !t.rows.is_empty()));
 
-    // Verify Nested sheet through run_analysis
-    let mut nt = NestedTable::new(2, 3, 3).unwrap();
-    for g in 0..2 {
-        for u in 0..3 {
-            for r in 0..3 {
-                nt.groups[g].cells[r][u] = Cell::number(10.0 * (g as f64 + 1.0) + (u as f64) * 0.5 + (r as f64) * 0.1);
-            }
-        }
-    }
-    let s_nt = DataSheet::new("nt-1", "Nested", TableArchetype::Nested(nt)).unwrap();
-    let sp_nt = AnalysisSpec::new(
-        "res-nt",
+    let s_nt = nested_sheet(
         "nt-1",
-        AnalysisKind::NestedComparison(NestedAnalysisSpec { two_group_t_test: true, ..NestedAnalysisSpec::default() }),
-    )
-    .unwrap();
-    let res_nt = run_analysis(&s_nt, &sp_nt).unwrap();
+        &[
+            ("G0", &[&[10.0, 10.1, 10.2], &[10.5, 10.6, 10.7], &[11.0, 11.1, 11.2]]),
+            ("G1", &[&[20.0, 20.1, 20.2], &[20.5, 20.6, 20.7], &[21.0, 21.1, 21.2]]),
+        ],
+    );
+    let res_nt = run_kind(&s_nt, AnalysisKind::NestedComparison(NestedAnalysisSpec { two_group_t_test: true, ..Default::default() })).unwrap();
     assert!(res_nt.scalars.iter().any(|s| s.key == "Nested t"));
-    let _ = ResultCell::Empty;
 }
 
 #[test]
 fn issue_78_one_way_control_vs_all_bonferroni_sidak_holm_sidak_and_unadjusted_oracles() {
     // Textbook D1 oracles for many-to-one control-versus-all families (m = k - 1):
-    // - Bonferroni single-step: min(1, m * p), CI alpha_comp = alpha / m (Dunn 1961, JASA 56:52-64)
-    // - Šidák single-step: 1 - (1 - p)^m, CI alpha_comp = 1 - (1 - alpha)^(1/m) (Šidák 1967, JASA 62:626-633)
-    // - Holm–Šidák step-down: running max of 1 - (1 - p_(r))^(m - r + 1) (Holm 1979; Holland & Copenhaver 1987)
-    // - Unadjusted Fisher LSD: p_adj = p_raw, CI alpha_comp = alpha (Fisher 1935)
+    // - Bonferroni: min(1, m*p), CI alpha/m (Dunn 1961, JASA 56:52-64)
+    // - Šidák: 1-(1-p)^m, CI 1-(1-alpha)^(1/m) (Šidák 1967, JASA 62:626-633)
+    // - Holm–Šidák step-down (Holm 1979; Holland & Copenhaver 1987)
+    // - Unadjusted Fisher LSD (Fisher 1935)
     let groups_raw: &[(&str, &[f64])] = &[
         ("TrtA", &[14.2, 15.1, 13.8, 14.9, 15.5]),
         ("Ctrl", &[10.1, 10.8, 9.7, 10.4, 11.0]),
         ("TrtB", &[11.9, 12.6, 11.4, 12.2, 12.9]),
         ("TrtC", &[10.6, 11.1, 10.2, 10.9, 11.3]),
     ];
-    let mut ct = ColumnTable::new(ColumnDesignHint::default(), 4, 5).unwrap();
-    for (c, (title, vals)) in groups_raw.iter().enumerate() {
-        ct.data_sets[c].title = (*title).to_owned();
-        for (r, &v) in vals.iter().enumerate() {
-            ct.data_sets[c].cells[r][0] = Cell::number(v);
-        }
-    }
-    let sheet = DataSheet::new("col-78", "ControlVsAll", TableArchetype::Column(ct)).unwrap();
-
-    // Compute independent reference pooled MSE, df, raw two-sided Student t p-values, and SEs.
-    let k = 4_usize;
-    let n = 5.0_f64;
-    let df = (k * 5 - k) as f64; // 16.0
-    let means: Vec<f64> = groups_raw.iter().map(|(_, v)| v.iter().sum::<f64>() / n).collect();
-    let ss_within: f64 = groups_raw.iter().enumerate().map(|(i, (_, v))| v.iter().map(|&x| (x - means[i]).powi(2)).sum::<f64>()).sum();
-    let mse = ss_within / df;
-    let se = (mse * (2.0 / n)).sqrt();
+    let sheet = col_sheet("col-78", groups_raw);
+    let df = 16.0_f64;
     let ctrl = 1_usize;
     let treats = [0_usize, 2, 3];
-    let raw_p: Vec<f64> = treats.iter().map(|&t| student_t_two_sided_p((means[t] - means[ctrl]) / se, df).unwrap()).collect();
     let m = 3.0_f64;
+    let means: Vec<f64> = groups_raw.iter().map(|(_, v)| v.iter().sum::<f64>() / 5.0).collect();
+    let ss_within: f64 = groups_raw.iter().enumerate().map(|(i, (_, v))| v.iter().map(|&x| (x - means[i]).powi(2)).sum::<f64>()).sum();
+    let se = ((ss_within / df) * (2.0 / 5.0)).sqrt();
+    let raw_p: Vec<f64> = treats.iter().map(|&t| student_t_two_sided_p((means[t] - means[ctrl]) / se, df).unwrap()).collect();
 
-    let run_one = |mult: MultiplicitySpec, selected: Vec<usize>| {
-        let mut sp = AnalysisSpec::new(
-            "res-78",
-            "col-78",
-            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::OrdinaryAnova,
-                compute_effect_sizes: false,
-                multiplicity: mult,
-                ..OneWayAnovaSpec::default()
-            }),
-        )
-        .unwrap();
-        sp.selected_data_sets = selected;
-        run_analysis(&sheet, &sp)
-    };
-
-    // 1. Bonferroni (m = 3 vs control col 1)
-    let res_bonf = run_one(
-        MultiplicitySpec {
-            method: MultiplicityMethod::Bonferroni,
-            threshold: 0.05,
-            report_confidence_intervals: true,
-            control_column: Some(ctrl),
-            selected_pairs: None,
-        },
-        vec![],
-    )
-    .unwrap();
-    assert_eq!(res_bonf.pairwise_comparisons.len(), 3);
-    let t_bonf = student_t_two_sided_isf(0.05 / m, df).unwrap();
-    let mc_bonf = res_bonf.tabs.iter().find(|t| t.id == "multiple-comparisons").unwrap();
-    for (idx, &tr) in treats.iter().enumerate() {
-        let rec = &res_bonf.pairwise_comparisons[idx];
-        assert_eq!((rec.group_a, rec.group_b), (tr, ctrl));
-        assert_approx_eq(rec.raw_p_or_q, (m * raw_p[idx]).min(1.0), 1e-12, 1e-12, "Bonferroni vs-ctrl p");
-        let diff = means[tr] - means[ctrl];
-        if let ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(lo), upper: curvebook_doc::CiBound::Finite(hi) } =
-            mc_bonf.rows[idx][6]
-        {
-            assert_approx_eq(lo, diff - t_bonf * se, 1e-10, 1e-10, "Bonferroni vs-ctrl CI lo");
-            assert_approx_eq(hi, diff + t_bonf * se, 1e-10, 1e-10, "Bonferroni vs-ctrl CI hi");
-        } else {
-            panic!("expected finite Bonferroni CI");
-        }
-    }
-
-    // 2. Šidák (m = 3 vs control col 1)
-    let res_sid = run_one(
-        MultiplicitySpec {
-            method: MultiplicityMethod::Sidak,
-            threshold: 0.05,
-            report_confidence_intervals: true,
-            control_column: Some(ctrl),
-            selected_pairs: None,
-        },
-        vec![],
-    )
-    .unwrap();
-    assert_eq!(res_sid.pairwise_comparisons.len(), 3);
-    let t_sid = student_t_two_sided_isf(1.0 - (1.0 - 0.05_f64).powf(1.0 / m), df).unwrap();
-    let mc_sid = res_sid.tabs.iter().find(|t| t.id == "multiple-comparisons").unwrap();
-    for (idx, &tr) in treats.iter().enumerate() {
-        let want_p = 1.0 - (1.0 - raw_p[idx]).powf(m);
-        assert_approx_eq(res_sid.pairwise_comparisons[idx].raw_p_or_q, want_p, 1e-12, 1e-12, "Sidak vs-ctrl p");
-        let diff = means[tr] - means[ctrl];
-        if let ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(lo), upper: curvebook_doc::CiBound::Finite(hi) } =
-            mc_sid.rows[idx][6]
-        {
-            assert_approx_eq(lo, diff - t_sid * se, 1e-10, 1e-10, "Sidak vs-ctrl CI lo");
-            assert_approx_eq(hi, diff + t_sid * se, 1e-10, 1e-10, "Sidak vs-ctrl CI hi");
-        } else {
-            panic!("expected finite Sidak CI");
-        }
-    }
-
-    // 3. Holm–Šidák step-down (m = 3 vs control col 1)
-    let res_hs = run_one(
-        MultiplicitySpec {
-            method: MultiplicityMethod::HolmSidak,
-            threshold: 0.05,
-            report_confidence_intervals: false,
-            control_column: Some(ctrl),
-            selected_pairs: None,
-        },
-        vec![],
-    )
-    .unwrap();
     let mut ord: Vec<usize> = (0..3).collect();
     ord.sort_by(|&a, &b| raw_p[a].total_cmp(&raw_p[b]));
     let mut want_hs = [0.0_f64; 3];
     let mut run_max = 0.0_f64;
     for (rank, &idx) in ord.iter().enumerate() {
-        let mult_r = (3 - rank) as f64;
-        run_max = run_max.max(1.0 - (1.0 - raw_p[idx]).powf(mult_r)).min(1.0);
+        run_max = run_max.max(1.0 - (1.0 - raw_p[idx]).powf((3 - rank) as f64)).min(1.0);
         want_hs[idx] = run_max;
     }
-    for idx in 0..3 {
-        assert_approx_eq(res_hs.pairwise_comparisons[idx].raw_p_or_q, want_hs[idx], 1e-12, 1e-12, "Holm-Sidak vs-ctrl p");
-    }
 
-    // 4. Unadjusted Fisher LSD (m = 3 vs control col 1)
-    let res_lsd = run_one(
-        MultiplicitySpec {
-            method: MultiplicityMethod::FisherLsd,
-            threshold: 0.05,
-            report_confidence_intervals: true,
-            control_column: Some(ctrl),
-            selected_pairs: None,
-        },
-        vec![],
-    )
-    .unwrap();
-    assert_eq!(res_lsd.pairwise_comparisons.len(), 3);
-    let t_lsd = student_t_two_sided_isf(0.05, df).unwrap();
-    let mc_lsd = res_lsd.tabs.iter().find(|t| t.id == "multiple-comparisons").unwrap();
-    for (idx, &tr) in treats.iter().enumerate() {
-        assert_approx_eq(res_lsd.pairwise_comparisons[idx].raw_p_or_q, raw_p[idx], 1e-12, 1e-12, "Fisher LSD vs-ctrl p");
-        let diff = means[tr] - means[ctrl];
-        if let ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(lo), upper: curvebook_doc::CiBound::Finite(hi) } =
-            mc_lsd.rows[idx][6]
-        {
-            assert_approx_eq(lo, diff - t_lsd * se, 1e-10, 1e-10, "Fisher LSD vs-ctrl CI lo");
-            assert_approx_eq(hi, diff + t_lsd * se, 1e-10, 1e-10, "Fisher LSD vs-ctrl CI hi");
-        } else {
-            panic!("expected finite Fisher LSD CI");
+    let family_cases: &[(MultiplicityMethod, &str, Vec<f64>, Option<f64>)] = &[
+        (MultiplicityMethod::Bonferroni, "Bonferroni", raw_p.iter().map(|&p| (m * p).min(1.0)).collect(), Some(0.05 / m)),
+        (MultiplicityMethod::Sidak, "Sidak", raw_p.iter().map(|&p| 1.0 - (1.0 - p).powf(m)).collect(), Some(1.0 - (1.0 - 0.05_f64).powf(1.0 / m))),
+        (MultiplicityMethod::HolmSidak, "Holm-Sidak", want_hs.to_vec(), None),
+        (MultiplicityMethod::FisherLsd, "Fisher LSD", raw_p.clone(), Some(0.05)),
+    ];
+    for (method, label, exp_p, ci_alpha) in family_cases {
+        let res = run_ow(&sheet, OneWayMethod::OrdinaryAnova, mult_spec(*method, ci_alpha.is_some(), Some(ctrl), None), vec![]).unwrap();
+        assert_eq!(res.pairwise_comparisons.len(), 3, "{label}");
+        let mc = ci_alpha.map(|_| tab_by_id(&res, "multiple-comparisons"));
+        let t_crit = ci_alpha.map(|a| student_t_two_sided_isf(a, df).unwrap());
+        for (idx, &tr) in treats.iter().enumerate() {
+            let rec = &res.pairwise_comparisons[idx];
+            assert_eq!(rec.group_a, tr);
+            assert_eq!(rec.group_b, ctrl);
+            assert_approx_eq(rec.raw_p_or_q, exp_p[idx], 1e-12, 1e-12, &format!("{label} vs-ctrl p"));
+            if let (Some(tab), Some(tc)) = (mc, t_crit) {
+                let diff = means[tr] - means[ctrl];
+                assert_ci_cell_approx(&tab.rows[idx][6], diff - tc * se, diff + tc * se, 1e-10, label);
+            }
         }
     }
 
     // 5. Subset selection preserves sheet data-set index; excluded control & incompatible methods error.
-    let res_sub = run_one(
-        MultiplicitySpec {
-            method: MultiplicityMethod::Bonferroni,
-            threshold: 0.05,
-            report_confidence_intervals: false,
-            control_column: Some(1),
-            selected_pairs: None,
-        },
-        vec![3, 1, 0],
-    )
-    .unwrap();
+    let res_sub =
+        run_ow(&sheet, OneWayMethod::OrdinaryAnova, mult_spec(MultiplicityMethod::Bonferroni, false, Some(1), None), vec![3, 1, 0]).unwrap();
     assert_eq!(res_sub.pairwise_comparisons.len(), 2);
     assert!(res_sub.pairwise_comparisons.iter().all(|p| p.group_b == 1));
-    assert!(
-        run_one(
-            MultiplicitySpec {
-                method: MultiplicityMethod::Bonferroni,
-                threshold: 0.05,
-                report_confidence_intervals: false,
-                control_column: Some(2),
-                selected_pairs: None
-            },
-            vec![3, 1, 0],
-        )
-        .is_err()
-    );
-    for bad_method in [MultiplicityMethod::TukeyHsd, MultiplicityMethod::GamesHowell, MultiplicityMethod::LinearTrend, MultiplicityMethod::None] {
+    assert!(run_ow(&sheet, OneWayMethod::OrdinaryAnova, mult_spec(MultiplicityMethod::Bonferroni, false, Some(2), None), vec![3, 1, 0]).is_err());
+    for bad in [MultiplicityMethod::TukeyHsd, MultiplicityMethod::GamesHowell, MultiplicityMethod::LinearTrend, MultiplicityMethod::None] {
         assert!(matches!(
-            run_one(
-                MultiplicitySpec {
-                    method: bad_method,
-                    threshold: 0.05,
-                    report_confidence_intervals: false,
-                    control_column: Some(1),
-                    selected_pairs: None
-                },
-                vec![],
-            ),
+            run_ow(&sheet, OneWayMethod::OrdinaryAnova, mult_spec(bad, false, Some(1), None), vec![]),
             Err(StatsError::IncompatibleAnalysisSpec { .. })
         ));
     }
 
     // 6. RM one-way (sphericity-assumed, GG paired contrasts, and REML) honors control_column (m = 3).
-    // Cross-validated against R 4.5.2 `aov(y ~ g + Error(s/g))` & `t.test` with step-down Holm-Šídák (`k = 3, 2, 1`; largest p at rank 3 uses k = 1).
+    // Cross-validated against R 4.5.2 `aov(y ~ g + Error(s/g))` & `t.test` with step-down Holm-Šídák.
     let rm_hs_sph = [2.386_641_159_927e-15, 4.966_206_732_296e-11, 1.582_348_967_340e-4];
     let rm_hs_gg = [2.239_935_407_743e-6, 1.711_154_229_734e-6, 1.016_662_617_289e-3];
-    for (gg, reml) in [(false, false), (true, false), (false, true)] {
-        let sp_rm = AnalysisSpec::new(
-            "res-rm-78",
-            "col-78",
-            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: gg },
-                mixed_effects_reml: reml,
-                compute_effect_sizes: false,
-                multiplicity: MultiplicitySpec {
-                    method: MultiplicityMethod::HolmSidak,
-                    threshold: 0.05,
-                    report_confidence_intervals: false,
-                    control_column: Some(ctrl),
-                    selected_pairs: None,
-                },
-                ..OneWayAnovaSpec::default()
-            }),
-        )
-        .unwrap();
-        let res_rm = run_analysis(&sheet, &sp_rm).unwrap();
-        assert_eq!(res_rm.pairwise_comparisons.len(), 3, "RM (gg={gg}, reml={reml}) vs-control count");
+    for (gg, reml, exp, rel) in [(false, false, &rm_hs_sph, 1e-8), (true, false, &rm_hs_gg, 1e-8), (false, true, &rm_hs_sph, 1e-6)] {
+        let kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: gg },
+            mixed_effects_reml: reml,
+            compute_effect_sizes: false,
+            multiplicity: mult_spec(MultiplicityMethod::HolmSidak, false, Some(ctrl), None),
+            ..Default::default()
+        });
+        let res_rm = run_kind(&sheet, kind).unwrap();
+        assert_eq!(res_rm.pairwise_comparisons.len(), 3, "RM (gg={gg}, reml={reml})");
         for (idx, p) in res_rm.pairwise_comparisons.iter().enumerate() {
             assert_eq!(p.group_b, ctrl);
-            if !reml {
-                let exp = if gg { rm_hs_gg[idx] } else { rm_hs_sph[idx] };
-                assert_approx_eq(p.raw_p_or_q, exp, 1e-16, 1e-8, &format!("RM (gg={gg}) Holm-Sidak[{idx}]"));
-            } else {
-                // On balanced complete 4x5 block, REML reduces identically to sphericity-assumed RM ANOVA.
-                assert_approx_eq(p.raw_p_or_q, rm_hs_sph[idx], 1e-16, 1e-6, &format!("RM REML Holm-Sidak[{idx}]"));
-            }
+            assert_approx_eq(p.raw_p_or_q, exp[idx], 1e-16, rel, &format!("RM (gg={gg}, reml={reml})[{idx}]"));
         }
     }
 }
@@ -2421,102 +2320,40 @@ fn issue_78_nonparametric_dunn_and_welch_dunnett_t3_control_vs_all_oracles() {
         ("Ctrl", &[10.0, 12.0, 12.0, 14.0, 15.0]),
         ("G3", &[18.0, 20.0, 22.0, 24.0, 26.0]),
     ];
-    let mut ct = ColumnTable::new(ColumnDesignHint::default(), 4, 5).unwrap();
-    for (c, (title, vals)) in kw_groups.iter().enumerate() {
-        ct.data_sets[c].title = (*title).to_owned();
-        for (r, &v) in vals.iter().enumerate() {
-            ct.data_sets[c].cells[r][0] = Cell::number(v);
-        }
-    }
-    let sheet = DataSheet::new("np-78", "Nonparam", TableArchetype::Column(ct)).unwrap();
-
-    // Exact Kruskal–Wallis + Dunn (1964) with ties (5.0 x2, 7.0 x2, 12.0 x2 => sum(t^3 - t) = 3 * 6 = 18).
+    let sheet = col_sheet("np-78", kw_groups);
     let flat: Vec<f64> = kw_groups.iter().flat_map(|(_, v)| v.iter().copied()).collect();
     let ranks = curvebook_math::average_ranks(&flat);
-    let tie_sum_t3_minus_t = 18.0_f64;
-    let total_n = 20.0_f64;
-    let tie_factor = total_n * (total_n + 1.0) / 12.0 - tie_sum_t3_minus_t / (12.0 * (total_n - 1.0));
-    let se_kw = (tie_factor * (1.0 / 5.0 + 1.0 / 5.0)).sqrt();
+    let tie_factor = 20.0_f64 * 21.0 / 12.0 - 18.0 / (12.0 * 19.0);
+    let se_kw = (tie_factor * 0.4).sqrt();
     let mean_ranks: Vec<f64> = (0..4).map(|g| ranks[g * 5..(g + 1) * 5].iter().sum::<f64>() / 5.0).collect();
 
-    let sp_kw_dunn = AnalysisSpec::new(
-        "res-kw-dunn",
-        "np-78",
-        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::KruskalWallis,
-            compute_effect_sizes: false,
-            multiplicity: MultiplicitySpec {
-                method: MultiplicityMethod::DunnRankSum,
-                threshold: 0.05,
-                report_confidence_intervals: false,
-                control_column: Some(2),
-                selected_pairs: None,
-            },
-            ..OneWayAnovaSpec::default()
-        }),
-    )
-    .unwrap();
-    let res_kw_dunn = run_analysis(&sheet, &sp_kw_dunn).unwrap();
-    assert_eq!(res_kw_dunn.pairwise_comparisons.len(), 3);
-    for (idx, &tr) in [0_usize, 1, 3].iter().enumerate() {
-        let z = (mean_ranks[tr] - mean_ranks[2]).abs() / se_kw;
-        let want_bonf = (3.0 * norm_two_sided_p(z)).min(1.0);
-        assert_eq!((res_kw_dunn.pairwise_comparisons[idx].group_a, res_kw_dunn.pairwise_comparisons[idx].group_b), (tr, 2));
-        assert_approx_eq(res_kw_dunn.pairwise_comparisons[idx].raw_p_or_q, want_bonf, 1e-12, 1e-12, "KW Dunn vs-ctrl Bonferroni");
+    for (mult, scale, label) in
+        [(MultiplicityMethod::DunnRankSum, 3.0_f64, "KW Dunn Bonferroni"), (MultiplicityMethod::FisherLsd, 1.0, "KW Dunn unadj")]
+    {
+        let res = run_ow(&sheet, OneWayMethod::KruskalWallis, mult_spec(mult, false, Some(2), None), vec![]).unwrap();
+        assert_eq!(res.pairwise_comparisons.len(), 3);
+        for (idx, &tr) in [0_usize, 1, 3].iter().enumerate() {
+            let z = (mean_ranks[tr] - mean_ranks[2]).abs() / se_kw;
+            assert_eq!(res.pairwise_comparisons[idx].group_a, tr);
+            assert_eq!(res.pairwise_comparisons[idx].group_b, 2);
+            assert_approx_eq(res.pairwise_comparisons[idx].raw_p_or_q, (scale * norm_two_sided_p(z)).min(1.0), 1e-12, 1e-12, label);
+        }
     }
 
-    // Unadjusted Dunn vs control (FisherLsd + control_column: Some(2))
-    let sp_kw_unadj = AnalysisSpec::new(
-        "res-kw-unadj",
-        "np-78",
-        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::KruskalWallis,
-            compute_effect_sizes: false,
-            multiplicity: MultiplicitySpec {
-                method: MultiplicityMethod::FisherLsd,
-                threshold: 0.05,
-                report_confidence_intervals: false,
-                control_column: Some(2),
-                selected_pairs: None,
-            },
-            ..OneWayAnovaSpec::default()
-        }),
-    )
-    .unwrap();
-    let res_kw_unadj = run_analysis(&sheet, &sp_kw_unadj).unwrap();
-    assert_eq!(res_kw_unadj.pairwise_comparisons.len(), 3);
-    for (idx, &tr) in [0_usize, 1, 3].iter().enumerate() {
-        let z = (mean_ranks[tr] - mean_ranks[2]).abs() / se_kw;
-        assert_approx_eq(res_kw_unadj.pairwise_comparisons[idx].raw_p_or_q, norm_two_sided_p(z), 1e-12, 1e-12, "KW Dunn vs-ctrl unadjusted");
-    }
-
-    // Friedman + Dunn (1964) vs control col 0 (no within-row ties across 5 blocks x 4 cols => SE = sqrt(k*(k+1)/(6*n)))
-    let sp_fr = AnalysisSpec::new(
-        "res-fr-dunn",
-        "np-78",
-        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::Friedman,
-            compute_effect_sizes: false,
-            multiplicity: MultiplicitySpec {
-                method: MultiplicityMethod::DunnRankSum,
-                threshold: 0.05,
-                report_confidence_intervals: false,
-                control_column: Some(0),
-                selected_pairs: None,
-            },
-            ..OneWayAnovaSpec::default()
-        }),
-    )
-    .unwrap();
-    let res_fr = run_analysis(&sheet, &sp_fr).unwrap();
+    // Friedman + Dunn (1964) vs control col 0 (no within-row ties across 5 blocks x 4 cols => SE = sqrt(2/3)).
+    let res_fr = run_ow(&sheet, OneWayMethod::Friedman, mult_spec(MultiplicityMethod::DunnRankSum, false, Some(0), None), vec![]).unwrap();
     assert_eq!(res_fr.pairwise_comparisons.len(), 3);
-    // In every row: G1 < G0 < Ctrl < G3 => ranks [2, 1, 3, 4] in all 5 blocks; SE = sqrt(4*5 / 30) = sqrt(2/3).
     let se_fr = (4.0_f64 * 5.0 / (6.0 * 5.0)).sqrt();
-    let expected_diffs: [f64; 3] = [1.0 - 2.0, 3.0 - 2.0, 4.0 - 2.0];
-    for (idx, (&tr, &d)) in [1_usize, 2, 3].iter().zip(expected_diffs.iter()).enumerate() {
-        let want_p = (3.0 * norm_two_sided_p(d.abs() / se_fr)).min(1.0);
-        assert_eq!((res_fr.pairwise_comparisons[idx].group_a, res_fr.pairwise_comparisons[idx].group_b), (tr, 0));
-        assert_approx_eq(res_fr.pairwise_comparisons[idx].raw_p_or_q, want_p, 1e-12, 1e-12, "Friedman Dunn vs-ctrl Bonferroni");
+    for (idx, (&tr, &d)) in [1_usize, 2, 3].iter().zip([1.0_f64 - 2.0, 3.0 - 2.0, 4.0 - 2.0].iter()).enumerate() {
+        assert_eq!(res_fr.pairwise_comparisons[idx].group_a, tr);
+        assert_eq!(res_fr.pairwise_comparisons[idx].group_b, 0);
+        assert_approx_eq(
+            res_fr.pairwise_comparisons[idx].raw_p_or_q,
+            (3.0 * norm_two_sided_p(d.abs() / se_fr)).min(1.0),
+            1e-12,
+            1e-12,
+            "Friedman Dunn",
+        );
     }
 
     // Heteroscedastic Brown–Forsythe / Welch + Dunnett T3 (Dunnett 1980, m = 3) & Tamhane T2 (Tamhane 1979, m = 3)
@@ -2526,111 +2363,48 @@ fn issue_78_nonparametric_dunn_and_welch_dunnett_t3_control_vs_all_oracles() {
         ("Trt2", &[16.0, 19.5, 14.0, 18.2, 17.3]),
         ("Trt3", &[10.4, 11.1, 10.2, 10.9, 10.6]),
     ];
-    let mut wt = ColumnTable::new(ColumnDesignHint::default(), 4, 5).unwrap();
-    for (c, (title, vals)) in w_groups.iter().enumerate() {
-        wt.data_sets[c].title = (*title).to_owned();
-        for (r, &v) in vals.iter().enumerate() {
-            wt.data_sets[c].cells[r][0] = Cell::number(v);
-        }
-    }
-    let w_sheet = DataSheet::new("w-78", "Welch", TableArchetype::Column(wt)).unwrap();
-    let sp_t3_ctrl = AnalysisSpec::new(
-        "res-t3-ctrl",
-        "w-78",
-        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::BrownForsytheAndWelch,
-            compute_effect_sizes: false,
-            multiplicity: MultiplicitySpec {
-                method: MultiplicityMethod::DunnettT3,
-                threshold: 0.05,
-                report_confidence_intervals: true,
-                control_column: Some(0),
-                selected_pairs: None,
-            },
-            ..OneWayAnovaSpec::default()
-        }),
-    )
-    .unwrap();
-    let res_t3_ctrl = run_analysis(&w_sheet, &sp_t3_ctrl).unwrap();
-    assert_eq!(res_t3_ctrl.pairwise_comparisons.len(), 3);
-    let ctrl_vals = w_groups[0].1;
-    let m0 = ctrl_vals.iter().sum::<f64>() / 5.0;
-    let v0 = ctrl_vals.iter().map(|&x| (x - m0).powi(2)).sum::<f64>() / 4.0;
+    let w_sheet = col_sheet("w-78", w_groups);
+    let res_t3 =
+        run_ow(&w_sheet, OneWayMethod::BrownForsytheAndWelch, mult_spec(MultiplicityMethod::DunnettT3, true, Some(0), None), vec![]).unwrap();
+    let res_t2 =
+        run_ow(&w_sheet, OneWayMethod::BrownForsytheAndWelch, mult_spec(MultiplicityMethod::TamhaneT2, true, Some(0), None), vec![]).unwrap();
+    assert_eq!(res_t3.pairwise_comparisons.len(), 3);
+    assert_eq!(res_t2.pairwise_comparisons.len(), 3);
+    let m0 = w_groups[0].1.iter().sum::<f64>() / 5.0;
+    let v0 = w_groups[0].1.iter().map(|&x| (x - m0).powi(2)).sum::<f64>() / 4.0;
     for (idx, tr) in (1..4).enumerate() {
-        let tv = w_groups[tr].1;
-        let mt = tv.iter().sum::<f64>() / 5.0;
-        let vt = tv.iter().map(|&x| (x - mt).powi(2)).sum::<f64>() / 4.0;
+        let mt = w_groups[tr].1.iter().sum::<f64>() / 5.0;
+        let vt = w_groups[tr].1.iter().map(|&x| (x - mt).powi(2)).sum::<f64>() / 4.0;
         let se = (vt / 5.0 + v0 / 5.0).sqrt();
         let df_w = (vt / 5.0 + v0 / 5.0).powi(2) / ((vt / 5.0).powi(2) / 4.0 + (v0 / 5.0).powi(2) / 4.0);
-        let t_abs = ((mt - m0) / se).abs();
-        let want_t3 = max_studentized_range_sf(std::f64::consts::SQRT_2 * t_abs, 3, 2, df_w).unwrap();
-        assert_approx_eq(res_t3_ctrl.pairwise_comparisons[idx].raw_p_or_q, want_t3, 1e-10, 1e-10, "Dunnett T3 vs-ctrl SMM m=3");
-    }
-
-    // Tamhane T2 vs control (Šidák over m = 3)
-    let sp_t2_ctrl = AnalysisSpec::new(
-        "res-t2-ctrl",
-        "w-78",
-        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            method: OneWayMethod::BrownForsytheAndWelch,
-            compute_effect_sizes: false,
-            multiplicity: MultiplicitySpec {
-                method: MultiplicityMethod::TamhaneT2,
-                threshold: 0.05,
-                report_confidence_intervals: true,
-                control_column: Some(0),
-                selected_pairs: None,
-            },
-            ..OneWayAnovaSpec::default()
-        }),
-    )
-    .unwrap();
-    let res_t2_ctrl = run_analysis(&w_sheet, &sp_t2_ctrl).unwrap();
-    assert_eq!(res_t2_ctrl.pairwise_comparisons.len(), 3);
-    for (idx, tr) in (1..4).enumerate() {
-        let tv = w_groups[tr].1;
-        let mt = tv.iter().sum::<f64>() / 5.0;
-        let vt = tv.iter().map(|&x| (x - mt).powi(2)).sum::<f64>() / 4.0;
-        let se = (vt / 5.0 + v0 / 5.0).sqrt();
-        let df_w = (vt / 5.0 + v0 / 5.0).powi(2) / ((vt / 5.0).powi(2) / 4.0 + (v0 / 5.0).powi(2) / 4.0);
-        let rp = student_t_two_sided_p((mt - m0) / se, df_w).unwrap();
-        let want_t2 = 1.0 - (1.0 - rp).powi(3);
-        assert_approx_eq(res_t2_ctrl.pairwise_comparisons[idx].raw_p_or_q, want_t2, 1e-12, 1e-12, "Tamhane T2 vs-ctrl Sidak m=3");
+        let want_t3 = max_studentized_range_sf(std::f64::consts::SQRT_2 * ((mt - m0) / se).abs(), 3, 2, df_w).unwrap();
+        let want_t2 = 1.0 - (1.0 - student_t_two_sided_p((mt - m0) / se, df_w).unwrap()).powi(3);
+        assert_approx_eq(res_t3.pairwise_comparisons[idx].raw_p_or_q, want_t3, 1e-10, 1e-10, "Dunnett T3 vs-ctrl SMM m=3");
+        assert_approx_eq(res_t2.pairwise_comparisons[idx].raw_p_or_q, want_t2, 1e-12, 1e-12, "Tamhane T2 vs-ctrl Sidak m=3");
     }
 }
 
 #[test]
 fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
     // Textbook D1 oracles for two-way factorial control-versus-all comparisons:
-    // - Per-slice Dunnett (1955, JASA 50:1096-1121): exact multivariate-t with m = k - 1 loadings
-    //   1/sqrt(2) per slice (n_slices = 1) on residual df.
-    // - Single-family pooled Šidák (1967) / Bonferroni (Dunn 1961) / Holm–Šidák (Holm 1979) over
-    //   m = R * (C - 1) comparisons (TwoFactorFamilies).
-    // - Marginal means (Standard) targeting only the designated control_factor.
-    // - Sheet-index remapping with a leading blank row and skipped col 0 in selected_data_sets.
-    let mut gt = GroupedTable::new(SubcolumnMode::RawReplicates(3), 5, 3).unwrap();
-    gt.row_factor_title = String::from("Time");
-    gt.column_factor_title = String::from("Drug");
-    gt.row_titles = vec![String::from("Blank"), String::from("T1"), String::from("T2")];
-    let col_titles = ["Skipped", "Vehicle", "Dose1", "Dose2", "Dose3"];
-    for (c, t) in col_titles.iter().enumerate() {
-        gt.data_sets[c].title = (*t).to_owned();
-    }
-    // Row 0 is blank; active rows are [1, 2]. Col 0 is skipped via selected_data_sets = [1, 2, 3, 4].
+    // - Per-slice Dunnett (1955, JASA 50:1096-1121); pooled Šidák (1967) / Bonferroni (Dunn 1961) / Holm–Šidák (Holm 1979)
+    // - Marginal means (Standard) targeting control_factor; sheet-index remapping with leading blank row & skipped col 0.
     let cells: [[[f64; 3]; 4]; 2] = [
         [[10.0, 10.6, 9.4], [12.1, 12.8, 11.7], [15.4, 16.0, 14.8], [11.0, 11.4, 10.6]],
         [[20.0, 20.5, 19.5], [20.8, 21.3, 20.3], [26.2, 27.0, 25.4], [23.1, 23.8, 22.4]],
     ];
-    for (r_idx, row_cells) in cells.iter().enumerate() {
-        for (c_idx, reps) in row_cells.iter().enumerate() {
-            for (s, &val) in reps.iter().enumerate() {
-                gt.data_sets[c_idx + 1].cells[r_idx + 1][s] = Cell::number(val);
-            }
-        }
-    }
-    let sheet = DataSheet::new("grp-78", "TwoWayCtrl", TableArchetype::Grouped(gt)).unwrap();
-
-    // Exact residual MS and df for balanced 2 x 4 x 3 design: df_resid = 2 * 4 * (3 - 1) = 16.
+    let sheet = grouped_sheet(
+        "grp-78",
+        SubcolumnMode::RawReplicates(3),
+        &["Blank", "T1", "T2"],
+        &[
+            ("Skipped", &[&[], &[], &[]]),
+            ("Vehicle", &[&[], &cells[0][0], &cells[1][0]]),
+            ("Dose1", &[&[], &cells[0][1], &cells[1][1]]),
+            ("Dose2", &[&[], &cells[0][2], &cells[1][2]]),
+            ("Dose3", &[&[], &cells[0][3], &cells[1][3]]),
+        ],
+    );
     let mut cell_means = [[0.0_f64; 4]; 2];
     let mut ss_resid = 0.0_f64;
     for r in 0..2 {
@@ -2641,165 +2415,97 @@ fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
         }
     }
     let df_resid = 16.0_f64;
-    let ms_resid = ss_resid / df_resid;
+    let ms_resid = ss_resid / 16.0;
     let se_cell = (ms_resid * (2.0 / 3.0)).sqrt();
+    let sel = vec![1, 2, 3, 4];
+    let loadings = [std::f64::consts::FRAC_1_SQRT_2; 3];
 
-    let run_fac = |mult: MultiplicitySpec, ctrl_factor: Option<usize>, mode: FactorialComparisonFamilyMode| {
-        let mut sp = AnalysisSpec::new(
-            "res-fac-78",
-            "grp-78",
-            AnalysisKind::FactorialAnova(FactorialAnovaSpec {
-                multiplicity: mult,
-                control_factor: ctrl_factor,
-                comparison_family_mode: mode,
-                compute_effect_sizes: false,
-                ..FactorialAnovaSpec::default()
-            }),
-        )
-        .unwrap();
-        sp.selected_data_sets = vec![1, 2, 3, 4];
-        run_analysis(&sheet, &sp)
-    };
-
-    // 1. Per-slice Dunnett (1955) columns-within-rows against sheet col 1 ("Vehicle").
-    let res_dun = run_fac(
-        MultiplicitySpec {
-            method: MultiplicityMethod::Dunnett { control_column: 1 },
-            threshold: 0.05,
-            report_confidence_intervals: true,
-            control_column: None,
-            selected_pairs: None,
-        },
+    // 1. Per-slice Dunnett (1955) vs sheet col 1 ("Vehicle").
+    let res_dun = run_fac_sel(
+        &sheet,
+        mult_spec(MultiplicityMethod::Dunnett { control_column: 1 }, true, None, None),
         Some(1),
         FactorialComparisonFamilyMode::PerSliceFamilies,
+        RepeatedMeasuresDesign::None,
+        sel.clone(),
     )
     .unwrap();
     assert_eq!(res_dun.pairwise_comparisons.len(), 6);
-    let loadings = [std::f64::consts::FRAC_1_SQRT_2; 3];
     let d_crit = dunnett_two_sided_crit_loadings(0.05, df_resid, &loadings).unwrap();
-    let tab_dun = res_dun.tabs.iter().find(|t| t.id == "multiple-comparisons-per-slice-factor-2").unwrap();
-    let mut row_i = 0_usize;
-    for r in 0..2 {
-        for tr in 1..4 {
-            let diff = cell_means[r][tr] - cell_means[r][0];
-            let t_abs = (diff / se_cell).abs();
-            let want_p = dunnett_two_sided_p_loadings(t_abs, df_resid, &loadings).unwrap();
-            assert_approx_eq(res_dun.pairwise_comparisons[row_i].raw_p_or_q, want_p, 1e-10, 1e-10, "2-way per-slice Dunnett p");
-            if let ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(lo), upper: curvebook_doc::CiBound::Finite(hi) } =
-                tab_dun.rows[row_i][6]
-            {
-                assert_approx_eq(lo, diff - d_crit * se_cell, 1e-9, 1e-9, "2-way per-slice Dunnett CI lo");
-                assert_approx_eq(hi, diff + d_crit * se_cell, 1e-9, 1e-9, "2-way per-slice Dunnett CI hi");
-            } else {
-                panic!("expected finite 2-way Dunnett CI");
-            }
-            row_i += 1;
-        }
+    let tab_dun = tab_by_id(&res_dun, "multiple-comparisons-per-slice-factor-2");
+    for (row_i, (r, tr)) in (0..2).flat_map(|r| (1..4).map(move |tr| (r, tr))).enumerate() {
+        let diff = cell_means[r][tr] - cell_means[r][0];
+        let want_p = dunnett_two_sided_p_loadings((diff / se_cell).abs(), df_resid, &loadings).unwrap();
+        assert_approx_eq(res_dun.pairwise_comparisons[row_i].raw_p_or_q, want_p, 1e-10, 1e-10, "2-way per-slice Dunnett p");
+        assert_ci_cell_approx(&tab_dun.rows[row_i][6], diff - d_crit * se_cell, diff + d_crit * se_cell, 1e-9, "2-way Dunnett");
     }
 
-    // 2. Single-family (TwoFactorFamilies) Šidák (1967) across all m = 2 * 3 = 6 comparisons.
-    let res_single = run_fac(
-        MultiplicitySpec {
-            method: MultiplicityMethod::Sidak,
-            threshold: 0.05,
-            report_confidence_intervals: false,
-            control_column: Some(1),
-            selected_pairs: None,
-        },
+    // 2. Single-family Šidák (1967) m = 6 & 3. Row-factor Fisher LSD & 4. Marginal Dunnett & 5. RM ColumnFactorMatched Dunnett.
+    let res_single = run_fac_sel(
+        &sheet,
+        mult_spec(MultiplicityMethod::Sidak, false, Some(1), None),
         Some(1),
         FactorialComparisonFamilyMode::TwoFactorFamilies,
+        RepeatedMeasuresDesign::None,
+        sel.clone(),
     )
     .unwrap();
     assert_eq!(res_single.pairwise_comparisons.len(), 6);
-    row_i = 0;
-    for r in 0..2 {
-        for tr in 1..4 {
-            let diff = cell_means[r][tr] - cell_means[r][0];
-            let rp = student_t_two_sided_p(diff / se_cell, df_resid).unwrap();
-            let want_p = 1.0 - (1.0 - rp).powi(6);
-            assert_approx_eq(res_single.pairwise_comparisons[row_i].raw_p_or_q, want_p, 1e-12, 1e-12, "2-way single-family Sidak m=6");
-            row_i += 1;
-        }
+    for (row_i, (r, tr)) in (0..2).flat_map(|r| (1..4).map(move |tr| (r, tr))).enumerate() {
+        let rp = student_t_two_sided_p((cell_means[r][tr] - cell_means[r][0]) / se_cell, df_resid).unwrap();
+        assert_approx_eq(res_single.pairwise_comparisons[row_i].raw_p_or_q, 1.0 - (1.0 - rp).powi(6), 1e-12, 1e-12, "2-way single-family Sidak m=6");
     }
 
-    // 3. Per-slice unadjusted (FisherLsd) rows-within-columns against sheet row 1 ("T1") (m = 1 per slice).
-    let res_row_lsd = run_fac(
-        MultiplicitySpec {
-            method: MultiplicityMethod::FisherLsd,
-            threshold: 0.05,
-            report_confidence_intervals: false,
-            control_column: Some(1),
-            selected_pairs: None,
-        },
+    let res_row_lsd = run_fac_sel(
+        &sheet,
+        mult_spec(MultiplicityMethod::FisherLsd, false, Some(1), None),
         Some(0),
         FactorialComparisonFamilyMode::PerSliceFamilies,
+        RepeatedMeasuresDesign::None,
+        sel.clone(),
     )
     .unwrap();
     assert_eq!(res_row_lsd.pairwise_comparisons.len(), 4);
     for c in 0..4 {
-        let diff = cell_means[1][c] - cell_means[0][c];
-        let want_p = student_t_two_sided_p(diff / se_cell, df_resid).unwrap();
+        let want_p = student_t_two_sided_p((cell_means[1][c] - cell_means[0][c]) / se_cell, df_resid).unwrap();
         assert_approx_eq(res_row_lsd.pairwise_comparisons[c].raw_p_or_q, want_p, 1e-12, 1e-12, "2-way row-factor Fisher LSD");
     }
 
-    // 4. Marginal means (Standard) Dunnett targeting column factor only (sheet col 1 = "Vehicle").
-    let res_marg = run_fac(
-        MultiplicitySpec {
-            method: MultiplicityMethod::Dunnett { control_column: 1 },
-            threshold: 0.05,
-            report_confidence_intervals: false,
-            control_column: None,
-            selected_pairs: None,
-        },
+    let res_marg = run_fac_sel(
+        &sheet,
+        mult_spec(MultiplicityMethod::Dunnett { control_column: 1 }, false, None, None),
         Some(1),
         FactorialComparisonFamilyMode::Standard,
+        RepeatedMeasuresDesign::None,
+        sel.clone(),
     )
     .unwrap();
-    assert!(res_marg.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-b"));
-    assert!(!res_marg.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-a"));
+    assert!(
+        res_marg.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-b")
+            && !res_marg.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-a")
+    );
     let se_marg = (ms_resid * (2.0 / 6.0)).sqrt();
     for tr in 1..4 {
-        let m_tr = 0.5 * (cell_means[0][tr] + cell_means[1][tr]);
-        let m_ctrl = 0.5 * (cell_means[0][0] + cell_means[1][0]);
-        let want_p = dunnett_two_sided_p_loadings(((m_tr - m_ctrl) / se_marg).abs(), df_resid, &loadings).unwrap();
+        let diff = 0.5 * (cell_means[0][tr] + cell_means[1][tr]) - 0.5 * (cell_means[0][0] + cell_means[1][0]);
+        let want_p = dunnett_two_sided_p_loadings((diff / se_marg).abs(), df_resid, &loadings).unwrap();
         assert_approx_eq(res_marg.pairwise_comparisons[tr - 1].raw_p_or_q, want_p, 1e-10, 1e-10, "2-way marginal Dunnett p");
     }
 
-    // 5. Two-way RM balanced (ColumnFactorMatched) per-slice Dunnett executes cleanly.
-    let mut sp_rm = AnalysisSpec::new(
-        "res-fac-rm-78",
-        "grp-78",
-        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
-            repeated_measures: RepeatedMeasuresDesign::ColumnFactorMatched,
-            multiplicity: MultiplicitySpec {
-                method: MultiplicityMethod::Dunnett { control_column: 1 },
-                threshold: 0.05,
-                report_confidence_intervals: true,
-                control_column: None,
-                selected_pairs: None,
-            },
-            control_factor: Some(1),
-            comparison_family_mode: FactorialComparisonFamilyMode::PerSliceFamilies,
-            compute_effect_sizes: false,
-            ..FactorialAnovaSpec::default()
-        }),
+    // Exact R 4.5.2 `aov(y ~ row*col + Error(subj/col))`: Col x Subject(Row) MS_e = 1/60, df = 12, se = sqrt(2*MS_e/3)
+    let res_rm = run_fac_sel(
+        &sheet,
+        mult_spec(MultiplicityMethod::Dunnett { control_column: 1 }, true, None, None),
+        Some(1),
+        FactorialComparisonFamilyMode::PerSliceFamilies,
+        RepeatedMeasuresDesign::ColumnFactorMatched,
+        sel.clone(),
     )
     .unwrap();
-    sp_rm.selected_data_sets = vec![1, 2, 3, 4];
-    let res_rm = run_analysis(&sheet, &sp_rm).unwrap();
     assert_eq!(res_rm.pairwise_comparisons.len(), 6);
-    // Exact R 4.5.2 `aov(y ~ row*col + Error(subj/col))`: Col x Subject(Row) MS_e = 1/60, df = 12, se = sqrt(2*MS_e/3)
-    let df_rm_2w = 12.0_f64;
-    let se_rm_2w = 0.105_409_255_338_946_3_f64;
-    let mut rm_row_i = 0_usize;
-    for r in 0..2 {
-        for tr in 1..4 {
-            let diff = cell_means[r][tr] - cell_means[r][0];
-            let t_stat = (diff / se_rm_2w).abs();
-            let want_p = dunnett_two_sided_p_loadings(t_stat, df_rm_2w, &loadings).unwrap();
-            assert_approx_eq(res_rm.pairwise_comparisons[rm_row_i].raw_p_or_q, want_p, 1e-13, 1e-9, "2-way RM per-slice Dunnett p");
-            rm_row_i += 1;
-        }
+    for (row_i, (r, tr)) in (0..2).flat_map(|r| (1..4).map(move |tr| (r, tr))).enumerate() {
+        let want_p =
+            dunnett_two_sided_p_loadings(((cell_means[r][tr] - cell_means[r][0]) / 0.105_409_255_338_946_3_f64).abs(), 12.0, &loadings).unwrap();
+        assert_approx_eq(res_rm.pairwise_comparisons[row_i].raw_p_or_q, want_p, 1e-13, 1e-9, "2-way RM per-slice Dunnett p");
     }
 
     // 6. Guard checks: invalid family modes, OOB control_factor, and skipped control column error.
@@ -2809,45 +2515,36 @@ fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
         FactorialComparisonFamilyMode::PreselectedPairs,
     ] {
         assert!(matches!(
-            run_fac(
-                MultiplicitySpec {
-                    method: MultiplicityMethod::Sidak,
-                    threshold: 0.05,
-                    report_confidence_intervals: false,
-                    control_column: Some(1),
-                    selected_pairs: None
-                },
+            run_fac_sel(
+                &sheet,
+                mult_spec(MultiplicityMethod::Sidak, false, Some(1), None),
                 Some(1),
                 bad_mode,
+                RepeatedMeasuresDesign::None,
+                sel.clone()
             ),
             Err(StatsError::IncompatibleAnalysisSpec { .. })
         ));
     }
     assert!(matches!(
-        run_fac(
-            MultiplicitySpec {
-                method: MultiplicityMethod::Sidak,
-                threshold: 0.05,
-                report_confidence_intervals: false,
-                control_column: Some(0),
-                selected_pairs: None
-            },
+        run_fac_sel(
+            &sheet,
+            mult_spec(MultiplicityMethod::Sidak, false, Some(0), None),
             Some(1),
             FactorialComparisonFamilyMode::PerSliceFamilies,
+            RepeatedMeasuresDesign::None,
+            sel.clone()
         ),
         Err(StatsError::InvalidParameter { name: "control_column", .. })
     ));
     assert!(matches!(
-        run_fac(
-            MultiplicitySpec {
-                method: MultiplicityMethod::Sidak,
-                threshold: 0.05,
-                report_confidence_intervals: false,
-                control_column: Some(1),
-                selected_pairs: None
-            },
+        run_fac_sel(
+            &sheet,
+            mult_spec(MultiplicityMethod::Sidak, false, Some(1), None),
             Some(2),
             FactorialComparisonFamilyMode::PerSliceFamilies,
+            RepeatedMeasuresDesign::None,
+            sel
         ),
         Err(StatsError::InvalidParameter { name: "control_factor", .. })
     ));
@@ -2855,158 +2552,63 @@ fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
 
 #[test]
 fn issue_76_one_way_selected_pairs_d1_oracles_and_guards() {
-    // D1 textbook references:
-    // - Hsu (1996), Multiple Comparisons: Theory and Methods (planned m-pair family adjustment).
-    // - Dunn (1961), JASA 56:52-64 (Bonferroni single-step FWER); Dunn (1964), Technometrics 6:241-252 (rank-sum).
-    // - Sidak (1967), JASA 62:626-633 (Sidak single-step FWER & simultaneous CI).
-    // - Holm (1979), Scand. J. Stat. 6:65-70 & Holland & Copenhaver (1987), Biometrics 43:417-423 (Holm-Sidak).
-    // - Fisher (1935), The Design of Experiments (unadjusted LSD).
-    // - Tamhane (1979), JASA 74:471-480 (T2); Dunnett (1980), JASA 75:796-800 (T3); Zar (2010), ch. 12 (Friedman).
-    use curvebook_doc::CiBound;
-    let mut tab = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 5, 4).unwrap();
-    // Col 0 is an excluded decoy column to verify sheet-index -> position remapping under selected_data_sets.
-    let cols: [(&str, &[f64]); 5] = [
-        ("Decoy", &[999.0, 998.0, 997.0, 996.0]),
-        ("G1", &[10.0, 11.0, 9.5, 10.5]),
-        ("G2", &[14.0, 13.5, 14.5, 14.0]),
-        ("G3", &[12.0, 12.2, 11.8, 12.0]),
-        ("G4", &[18.0, 19.0, 17.5, 18.5]),
-    ];
-    for (ci, (title, vals)) in cols.iter().enumerate() {
-        tab.data_sets[ci].title = String::from(*title);
-        for (ri, &v) in vals.iter().enumerate() {
-            tab.data_sets[ci].cells[ri][0] = Cell::number(v);
-        }
-    }
-    let sheet = DataSheet::new("col-76", "Selected pairs 1W", TableArchetype::Column(tab)).unwrap();
-
-    // Analysed subset: columns [1, 2, 3, 4] (k = 4, n = 4 each, df_within = 12).
-    // Planned family: m = 3 chosen pairs [(1, 2), (2, 4), (1, 4)] out of 6 total pairs.
+    // D1 textbook references: Hsu (1996); Dunn (1961, JASA 56:52-64; 1964, Technometrics 6:241-252);
+    // Sidak (1967, JASA 62:626-633); Holm (1979) & Holland & Copenhaver (1987); Fisher (1935);
+    // Tamhane (1979, JASA 74:471-480); Dunnett (1980, JASA 75:796-800); Zar (2010), ch. 12.
+    let sheet = col_sheet(
+        "col-76",
+        &[
+            ("Decoy", &[999.0, 998.0, 997.0, 996.0]),
+            ("G1", &[10.0, 11.0, 9.5, 10.5]),
+            ("G2", &[14.0, 13.5, 14.5, 14.0]),
+            ("G3", &[12.0, 12.2, 11.8, 12.0]),
+            ("G4", &[18.0, 19.0, 17.5, 18.5]),
+        ],
+    );
     let chosen = vec![(1_usize, 2_usize), (2, 4), (1, 4)];
     let means = [10.25_f64, 14.0, 12.0, 18.25];
     let sds = [0.6454972243679028_f64, 0.408248290463863, 0.16329931618554522, 0.6454972243679028];
-    let ss_within: f64 = sds.iter().map(|s| 3.0 * s * s).sum();
-    let ms_within = ss_within / 12.0;
-    let se_pooled = (ms_within * (1.0 / 4.0 + 1.0 / 4.0)).sqrt();
-    let df_within = 12.0;
-
-    let run_one = |method: OneWayMethod, mult: MultiplicitySpec, selected: Vec<usize>| {
-        let mut sp = AnalysisSpec::new(
-            "res-76",
-            "col-76",
-            AnalysisKind::OneWayAnova(OneWayAnovaSpec { method, compute_effect_sizes: false, multiplicity: mult, ..OneWayAnovaSpec::default() }),
-        )
-        .unwrap();
-        sp.selected_data_sets = selected;
-        run_analysis(&sheet, &sp)
-    };
-
-    // Expected raw two-sided Student t p-values for chosen pairs [(G1,G2), (G2,G4), (G1,G4)].
+    let se_pooled = ((sds.iter().map(|s| 3.0 * s * s).sum::<f64>() / 12.0) * 0.5).sqrt();
+    let df_within = 12.0_f64;
+    let m = 3.0_f64;
     let raw_diffs = [means[0] - means[1], means[1] - means[3], means[0] - means[3]];
     let raw_p: Vec<f64> = raw_diffs.iter().map(|&d| student_t_two_sided_p(d / se_pooled, df_within).unwrap()).collect();
-    let m = 3.0_f64;
 
-    // 1. Ordinary ANOVA + Bonferroni (m = 3): p_adj = min(1, m * p), simultaneous CI at alpha / m.
-    let res_bonf = run_one(
-        OneWayMethod::OrdinaryAnova,
-        MultiplicitySpec {
-            method: MultiplicityMethod::Bonferroni,
-            threshold: 0.05,
-            report_confidence_intervals: true,
-            control_column: None,
-            selected_pairs: Some(chosen.clone()),
-        },
-        vec![1, 2, 3, 4],
-    )
-    .unwrap();
-    assert_eq!(res_bonf.pairwise_comparisons.len(), 3);
-    let tc_bonf = student_t_two_sided_isf(0.05 / m, df_within).unwrap();
-    let tab_bonf = res_bonf.tabs.iter().find(|t| t.id == "multiple-comparisons").unwrap();
-    for (idx, (&(ga, gb), &rp)) in chosen.iter().zip(raw_p.iter()).enumerate() {
-        let rec = &res_bonf.pairwise_comparisons[idx];
-        assert_eq!((rec.group_a, rec.group_b), (ga, gb));
-        assert_approx_eq(rec.raw_p_or_q, (m * rp).min(1.0), 1e-12, 1e-12, "Bonferroni m=3 p");
-        let ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } = tab_bonf.rows[idx][6] else {
-            panic!("expected finite Bonferroni CI");
-        };
-        assert_approx_eq(lo, raw_diffs[idx] - tc_bonf * se_pooled, 1e-10, 1e-10, "Bonferroni CI lo");
-        assert_approx_eq(hi, raw_diffs[idx] + tc_bonf * se_pooled, 1e-10, 1e-10, "Bonferroni CI hi");
-    }
-
-    // 2. Ordinary ANOVA + Sidak (m = 3): p_adj = 1 - (1 - p)^m, simultaneous CI at 1 - (1 - alpha)^(1/m).
-    let res_sidak = run_one(
-        OneWayMethod::OrdinaryAnova,
-        MultiplicitySpec {
-            method: MultiplicityMethod::Sidak,
-            threshold: 0.05,
-            report_confidence_intervals: true,
-            control_column: None,
-            selected_pairs: Some(chosen.clone()),
-        },
-        vec![1, 2, 3, 4],
-    )
-    .unwrap();
-    assert_eq!(res_sidak.pairwise_comparisons.len(), 3);
-    let alpha_sidak = 1.0 - (1.0 - 0.05_f64).powf(1.0 / m);
-    let tc_sidak = student_t_two_sided_isf(alpha_sidak, df_within).unwrap();
-    let tab_sidak = res_sidak.tabs.iter().find(|t| t.id == "multiple-comparisons").unwrap();
-    for (idx, &rp) in raw_p.iter().enumerate() {
-        let want_p = 1.0 - (1.0 - rp).powf(m);
-        assert_approx_eq(res_sidak.pairwise_comparisons[idx].raw_p_or_q, want_p, 1e-12, 1e-12, "Sidak m=3 p");
-        let ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } = tab_sidak.rows[idx][6] else {
-            panic!("expected finite Sidak CI");
-        };
-        assert_approx_eq(lo, raw_diffs[idx] - tc_sidak * se_pooled, 1e-10, 1e-10, "Sidak CI lo");
-        assert_approx_eq(hi, raw_diffs[idx] + tc_sidak * se_pooled, 1e-10, 1e-10, "Sidak CI hi");
-    }
-
-    // 3. Ordinary ANOVA + Holm-Sidak (m = 3 step-down) and Fisher's LSD (unadjusted).
-    let res_hs = run_one(
-        OneWayMethod::OrdinaryAnova,
-        MultiplicitySpec {
-            method: MultiplicityMethod::HolmSidak,
-            threshold: 0.05,
-            report_confidence_intervals: false,
-            control_column: None,
-            selected_pairs: Some(chosen.clone()),
-        },
-        vec![1, 2, 3, 4],
-    )
-    .unwrap();
     let mut order: Vec<usize> = (0..3).collect();
     order.sort_by(|&a, &b| raw_p[a].total_cmp(&raw_p[b]));
     let mut running = 0.0_f64;
     let mut want_hs = [0.0_f64; 3];
     for (rank, &idx) in order.iter().enumerate() {
-        let rem = (3 - rank) as f64;
-        running = running.max(1.0 - (1.0 - raw_p[idx]).powf(rem)).min(1.0);
+        running = running.max(1.0 - (1.0 - raw_p[idx]).powf((3 - rank) as f64)).min(1.0);
         want_hs[idx] = running;
     }
-    for (idx, &wp) in want_hs.iter().enumerate() {
-        assert_approx_eq(res_hs.pairwise_comparisons[idx].raw_p_or_q, wp, 1e-12, 1e-12, "Holm-Sidak m=3 p");
-    }
 
-    let res_lsd = run_one(
-        OneWayMethod::OrdinaryAnova,
-        MultiplicitySpec {
-            method: MultiplicityMethod::FisherLsd,
-            threshold: 0.05,
-            report_confidence_intervals: true,
-            control_column: None,
-            selected_pairs: Some(chosen.clone()),
-        },
-        vec![1, 2, 3, 4],
-    )
-    .unwrap();
-    let tc_lsd = student_t_two_sided_isf(0.05, df_within).unwrap();
-    let tab_lsd = res_lsd.tabs.iter().find(|t| t.id == "multiple-comparisons").unwrap();
-    for (idx, &rp) in raw_p.iter().enumerate() {
-        assert_approx_eq(res_lsd.pairwise_comparisons[idx].raw_p_or_q, rp, 1e-12, 1e-12, "Fisher LSD selected p");
-        let ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } = tab_lsd.rows[idx][6] else {
-            panic!("expected finite LSD CI");
-        };
-        assert_approx_eq(lo, raw_diffs[idx] - tc_lsd * se_pooled, 1e-10, 1e-10, "LSD CI lo");
-        assert_approx_eq(hi, raw_diffs[idx] + tc_lsd * se_pooled, 1e-10, 1e-10, "LSD CI hi");
+    let cases: &[(MultiplicityMethod, &str, Vec<f64>, Option<f64>)] = &[
+        (MultiplicityMethod::Bonferroni, "Bonferroni m=3", raw_p.iter().map(|&p| (m * p).min(1.0)).collect(), Some(0.05 / m)),
+        (
+            MultiplicityMethod::Sidak,
+            "Sidak m=3",
+            raw_p.iter().map(|&p| 1.0 - (1.0 - p).powf(m)).collect(),
+            Some(1.0 - (1.0 - 0.05_f64).powf(1.0 / m)),
+        ),
+        (MultiplicityMethod::HolmSidak, "Holm-Sidak m=3", want_hs.to_vec(), None),
+        (MultiplicityMethod::FisherLsd, "Fisher LSD", raw_p.clone(), Some(0.05)),
+    ];
+    for (method, label, exp_p, ci_alpha) in cases {
+        let res = run_ow(&sheet, OneWayMethod::OrdinaryAnova, mult_spec(*method, ci_alpha.is_some(), None, Some(chosen.clone())), vec![1, 2, 3, 4])
+            .unwrap();
+        assert_eq!(res.pairwise_comparisons.len(), 3, "{label}");
+        let tab = ci_alpha.map(|_| tab_by_id(&res, "multiple-comparisons"));
+        let tc = ci_alpha.map(|a| student_t_two_sided_isf(a, df_within).unwrap());
+        for (idx, &(ga, gb)) in chosen.iter().enumerate() {
+            let rec = &res.pairwise_comparisons[idx];
+            assert_eq!(rec.group_a, ga);
+            assert_eq!(rec.group_b, gb);
+            assert_approx_eq(rec.raw_p_or_q, exp_p[idx], 1e-12, 1e-12, label);
+            if let (Some(t), Some(c)) = (tab, tc) {
+                assert_ci_cell_approx(&t.rows[idx][6], raw_diffs[idx] - c * se_pooled, raw_diffs[idx] + c * se_pooled, 1e-10, label);
+            }
+        }
     }
 }
 
@@ -3014,68 +2616,42 @@ fn issue_76_one_way_selected_pairs_d1_oracles_and_guards() {
 fn issue_76_one_way_selected_pairs_rm_nonparam_welch_and_guards() {
     // RM (sphericity-assumed, GG paired contrasts df = n - 1, REML), Kruskal-Wallis Dunn (Dunn 1964),
     // Friedman Dunn (Zar 2010), Welch Tamhane T2 (1979) / Dunnett T3 (1980), and validation guards.
-    let mut tab = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 5, 4).unwrap();
-    let cols: [(&str, &[f64]); 5] = [
-        ("Decoy", &[999.0, 998.0, 997.0, 996.0]),
-        ("G1", &[10.0, 11.0, 9.5, 10.5]),
-        ("G2", &[14.0, 13.5, 14.5, 14.0]),
-        ("G3", &[12.0, 12.2, 11.8, 12.0]),
-        ("G4", &[18.0, 19.0, 17.5, 18.5]),
-    ];
-    for (ci, (title, vals)) in cols.iter().enumerate() {
-        tab.data_sets[ci].title = String::from(*title);
-        for (ri, &v) in vals.iter().enumerate() {
-            tab.data_sets[ci].cells[ri][0] = Cell::number(v);
-        }
-    }
-    let sheet = DataSheet::new("col-76-b", "Selected pairs 1W RM/NP/Welch", TableArchetype::Column(tab)).unwrap();
+    let sheet = col_sheet(
+        "col-76-b",
+        &[
+            ("Decoy", &[999.0, 998.0, 997.0, 996.0]),
+            ("G1", &[10.0, 11.0, 9.5, 10.5]),
+            ("G2", &[14.0, 13.5, 14.5, 14.0]),
+            ("G3", &[12.0, 12.2, 11.8, 12.0]),
+            ("G4", &[18.0, 19.0, 17.5, 18.5]),
+        ],
+    );
     let means = [10.25_f64, 14.0, 12.0, 18.25];
     let sds = [0.6454972243679028_f64, 0.408248290463863, 0.16329931618554522, 0.6454972243679028];
-    let run_one = |method: OneWayMethod, mult: MultiplicitySpec, selected: Vec<usize>| {
-        let mut sp = AnalysisSpec::new(
-            "res-76-b",
-            "col-76-b",
-            AnalysisKind::OneWayAnova(OneWayAnovaSpec { method, compute_effect_sizes: false, multiplicity: mult, ..OneWayAnovaSpec::default() }),
-        )
-        .unwrap();
-        sp.selected_data_sets = selected;
-        run_analysis(&sheet, &sp)
-    };
+    let sel = vec![1, 2, 3, 4];
+    let pairs2 = vec![(1_usize, 2_usize), (3, 4)];
 
     // 4. RM one-way (sphericity-assumed, GG paired contrasts, and REML) with m = 2 chosen pairs.
-    let pairs2 = vec![(1_usize, 2_usize), (3, 4)];
     for (gg, reml) in [(false, false), (true, false), (false, true)] {
-        let mut sp = AnalysisSpec::new(
-            "res-rm-76",
-            "col-76-b",
-            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: gg },
-                mixed_effects_reml: reml,
-                compute_effect_sizes: false,
-                multiplicity: MultiplicitySpec {
-                    method: MultiplicityMethod::Sidak,
-                    threshold: 0.05,
-                    report_confidence_intervals: true,
-                    control_column: None,
-                    selected_pairs: Some(pairs2.clone()),
-                },
-                ..OneWayAnovaSpec::default()
-            }),
-        )
-        .unwrap();
-        sp.selected_data_sets = vec![1, 2, 3, 4];
-        let res_rm = run_analysis(&sheet, &sp).unwrap();
+        let kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: gg },
+            mixed_effects_reml: reml,
+            compute_effect_sizes: false,
+            multiplicity: mult_spec(MultiplicityMethod::Sidak, true, None, Some(pairs2.clone())),
+            ..Default::default()
+        });
+        let res_rm = run_kind_sel(&sheet, kind, sel.clone()).unwrap();
         assert_eq!(res_rm.pairwise_comparisons.len(), 2, "RM gg={gg} reml={reml}");
-        assert_eq!((res_rm.pairwise_comparisons[0].group_a, res_rm.pairwise_comparisons[0].group_b), (1, 2));
-        assert_eq!((res_rm.pairwise_comparisons[1].group_a, res_rm.pairwise_comparisons[1].group_b), (3, 4));
+        assert_eq!(res_rm.pairwise_comparisons[0].group_a, 1);
+        assert_eq!(res_rm.pairwise_comparisons[0].group_b, 2);
+        assert_eq!(res_rm.pairwise_comparisons[1].group_a, 3);
+        assert_eq!(res_rm.pairwise_comparisons[1].group_b, 4);
         if gg && !reml {
             let diffs = [-4.0_f64, -2.5, -5.0, -3.5];
-            let md: f64 = diffs.iter().sum::<f64>() / 4.0;
-            let sd = (diffs.iter().map(|x| (x - md).powi(2)).sum::<f64>() / 3.0).sqrt();
-            let se = sd / 2.0;
-            let rp = student_t_two_sided_p(md / se, 3.0).unwrap();
-            let want_sidak = 1.0 - (1.0 - rp).powi(2);
-            assert_approx_eq(res_rm.pairwise_comparisons[0].raw_p_or_q, want_sidak, 1e-11, 1e-11, "RM GG Sidak m=2");
+            let md = diffs.iter().sum::<f64>() / 4.0;
+            let se = (diffs.iter().map(|x| (x - md).powi(2)).sum::<f64>() / 3.0).sqrt() / 2.0;
+            let want = 1.0 - (1.0 - student_t_two_sided_p(md / se, 3.0).unwrap()).powi(2);
+            assert_approx_eq(res_rm.pairwise_comparisons[0].raw_p_or_q, want, 1e-11, 1e-11, "RM GG Sidak m=2");
         } else {
             // Balanced complete 4x4 block: sphericity-assumed RM & REML use R `aov` MS_e = 0.248333333333, df = 9.
             assert_approx_eq(res_rm.pairwise_comparisons[0].raw_p_or_q, 4.253_165_082_569e-6, 1e-12, 1e-6, "RM spher/REML Sidak2(0,1)");
@@ -3084,124 +2660,61 @@ fn issue_76_one_way_selected_pairs_rm_nonparam_welch_and_guards() {
     }
 
     // 5. Kruskal-Wallis Dunn (m = 2 Bonferroni & unadjusted FisherLsd) and Friedman Dunn (m = 2).
-    let res_kw = run_one(
-        OneWayMethod::KruskalWallis,
-        MultiplicitySpec {
-            method: MultiplicityMethod::DunnRankSum,
-            threshold: 0.05,
-            report_confidence_intervals: false,
-            control_column: None,
-            selected_pairs: Some(pairs2.clone()),
-        },
-        vec![1, 2, 3, 4],
-    )
-    .unwrap();
-    let res_kw_raw = run_one(
-        OneWayMethod::KruskalWallis,
-        MultiplicitySpec {
-            method: MultiplicityMethod::FisherLsd,
-            threshold: 0.05,
-            report_confidence_intervals: false,
-            control_column: None,
-            selected_pairs: Some(pairs2.clone()),
-        },
-        vec![1, 2, 3, 4],
-    )
-    .unwrap();
+    let res_kw =
+        run_ow(&sheet, OneWayMethod::KruskalWallis, mult_spec(MultiplicityMethod::DunnRankSum, false, None, Some(pairs2.clone())), sel.clone())
+            .unwrap();
+    let res_kw_raw =
+        run_ow(&sheet, OneWayMethod::KruskalWallis, mult_spec(MultiplicityMethod::FisherLsd, false, None, Some(pairs2.clone())), sel.clone())
+            .unwrap();
     assert_eq!(res_kw.pairwise_comparisons.len(), 2);
     assert_eq!(res_kw_raw.pairwise_comparisons.len(), 2);
     for idx in 0..2 {
-        let rp = res_kw_raw.pairwise_comparisons[idx].raw_p_or_q;
-        assert_approx_eq(res_kw.pairwise_comparisons[idx].raw_p_or_q, (2.0 * rp).min(1.0), 1e-12, 1e-12, "KW Dunn m=2");
+        assert_approx_eq(
+            res_kw.pairwise_comparisons[idx].raw_p_or_q,
+            (2.0 * res_kw_raw.pairwise_comparisons[idx].raw_p_or_q).min(1.0),
+            1e-12,
+            1e-12,
+            "KW Dunn m=2",
+        );
     }
 
-    let res_fried = run_one(
-        OneWayMethod::Friedman,
-        MultiplicitySpec {
-            method: MultiplicityMethod::DunnRankSum,
-            threshold: 0.05,
-            report_confidence_intervals: false,
-            control_column: None,
-            selected_pairs: Some(pairs2.clone()),
-        },
-        vec![1, 2, 3, 4],
-    )
-    .unwrap();
+    let res_fried =
+        run_ow(&sheet, OneWayMethod::Friedman, mult_spec(MultiplicityMethod::DunnRankSum, false, None, Some(pairs2.clone())), sel.clone()).unwrap();
     assert_eq!(res_fried.pairwise_comparisons.len(), 2);
-    // Within-block ranks: [1, 3, 2, 4] in every block -> Zar (2010) Friedman Dunn SE = sqrt(4*5/(6*4)), m=2 Bonf p = 5.691947383262e-2.
-    assert_approx_eq(res_fried.pairwise_comparisons[0].raw_p_or_q, 5.691_947_383_262e-2, 1e-11, 1e-11, "Friedman Dunn m=2 (G1,G2)");
-    assert_approx_eq(res_fried.pairwise_comparisons[1].raw_p_or_q, 5.691_947_383_262e-2, 1e-11, 1e-11, "Friedman Dunn m=2 (G3,G4)");
+    // Zar (2010) Friedman Dunn SE = sqrt(4*5/(6*4)), m=2 Bonf p = 5.691947383262e-2.
+    for idx in 0..2 {
+        assert_approx_eq(res_fried.pairwise_comparisons[idx].raw_p_or_q, 5.691_947_383_262e-2, 1e-11, 1e-11, "Friedman Dunn m=2");
+    }
 
     // 6. Brown-Forsythe / Welch with Tamhane T2 and Dunnett T3 over m = 2 pairs.
-    let res_t2 = run_one(
-        OneWayMethod::BrownForsytheAndWelch,
-        MultiplicitySpec {
-            method: MultiplicityMethod::TamhaneT2,
-            threshold: 0.05,
-            report_confidence_intervals: true,
-            control_column: None,
-            selected_pairs: Some(pairs2.clone()),
-        },
-        vec![1, 2, 3, 4],
-    )
-    .unwrap();
+    let res_t2 =
+        run_ow(&sheet, OneWayMethod::BrownForsytheAndWelch, mult_spec(MultiplicityMethod::TamhaneT2, true, None, Some(pairs2.clone())), sel.clone())
+            .unwrap();
+    let res_t3 =
+        run_ow(&sheet, OneWayMethod::BrownForsytheAndWelch, mult_spec(MultiplicityMethod::DunnettT3, true, None, Some(pairs2)), sel.clone()).unwrap();
     assert_eq!(res_t2.pairwise_comparisons.len(), 2);
+    assert_eq!(res_t3.pairwise_comparisons.len(), 2);
     let v0 = sds[0] * sds[0] / 4.0;
     let v1 = sds[1] * sds[1] / 4.0;
-    let se_w = (v0 + v1).sqrt();
     let df_w = (v0 + v1).powi(2) / (v0 * v0 / 3.0 + v1 * v1 / 3.0);
-    let rp_w = student_t_two_sided_p((means[0] - means[1]) / se_w, df_w).unwrap();
+    let rp_w = student_t_two_sided_p((means[0] - means[1]) / (v0 + v1).sqrt(), df_w).unwrap();
     assert_approx_eq(res_t2.pairwise_comparisons[0].raw_p_or_q, 1.0 - (1.0 - rp_w).powi(2), 1e-12, 1e-12, "Welch Tamhane T2 m=2");
-
-    let res_t3 = run_one(
-        OneWayMethod::BrownForsytheAndWelch,
-        MultiplicitySpec {
-            method: MultiplicityMethod::DunnettT3,
-            threshold: 0.05,
-            report_confidence_intervals: true,
-            control_column: None,
-            selected_pairs: Some(pairs2.clone()),
-        },
-        vec![1, 2, 3, 4],
-    )
-    .unwrap();
-    assert_eq!(res_t3.pairwise_comparisons.len(), 2);
     // R 4.5.2 exact SMM M=2 integral (`nu = 5.068965517241, |t| = 9.819805060620`) -> P = 3.277069442151e-4.
     assert_approx_eq(res_t3.pairwise_comparisons[0].raw_p_or_q, 3.277_069_442_151e-4, 1e-9, 1e-6, "Welch Dunnett T3 m=2 (G1,G2)");
 
-    // 7. Validation guards: empty, self-pair, duplicate (including reversed), OOB/excluded, mutual exclusivity, incompatible methods.
+    // 7. Validation guards: empty, self-pair, duplicate, OOB/excluded, mutual exclusivity, incompatible methods.
     assert!(matches!(
-        run_one(
-            OneWayMethod::OrdinaryAnova,
-            MultiplicitySpec { method: MultiplicityMethod::Bonferroni, selected_pairs: Some(vec![]), ..MultiplicitySpec::default() },
-            vec![1, 2, 3, 4],
-        ),
+        run_ow(&sheet, OneWayMethod::OrdinaryAnova, mult_spec(MultiplicityMethod::Bonferroni, false, None, Some(vec![])), sel.clone()),
         Err(StatsError::EmptyInput)
     ));
     for bad_pairs in [vec![(1, 1)], vec![(1, 2), (2, 1)], vec![(0, 1)], vec![(1, 9)]] {
-        assert!(
-            matches!(
-                run_one(
-                    OneWayMethod::OrdinaryAnova,
-                    MultiplicitySpec { method: MultiplicityMethod::Sidak, selected_pairs: Some(bad_pairs), ..MultiplicitySpec::default() },
-                    vec![1, 2, 3, 4],
-                ),
-                Err(StatsError::InvalidParameter { name: "selected_pairs", .. })
-            ),
-            "expected InvalidParameter for bad selected_pairs"
-        );
+        assert!(matches!(
+            run_ow(&sheet, OneWayMethod::OrdinaryAnova, mult_spec(MultiplicityMethod::Sidak, false, None, Some(bad_pairs)), sel.clone()),
+            Err(StatsError::InvalidParameter { name: "selected_pairs", .. })
+        ));
     }
     assert!(matches!(
-        run_one(
-            OneWayMethod::OrdinaryAnova,
-            MultiplicitySpec {
-                method: MultiplicityMethod::Bonferroni,
-                control_column: Some(1),
-                selected_pairs: Some(vec![(1, 2)]),
-                ..MultiplicitySpec::default()
-            },
-            vec![1, 2, 3, 4],
-        ),
+        run_ow(&sheet, OneWayMethod::OrdinaryAnova, mult_spec(MultiplicityMethod::Bonferroni, false, Some(1), Some(vec![(1, 2)])), sel.clone()),
         Err(StatsError::IncompatibleAnalysisSpec { .. })
     ));
     for bad_method in [
@@ -3212,168 +2725,136 @@ fn issue_76_one_way_selected_pairs_rm_nonparam_welch_and_guards() {
         MultiplicityMethod::NewmanKeuls,
         MultiplicityMethod::LinearTrend,
     ] {
-        assert!(
-            matches!(
-                run_one(
-                    OneWayMethod::OrdinaryAnova,
-                    MultiplicitySpec { method: bad_method, selected_pairs: Some(vec![(1, 2)]), ..MultiplicitySpec::default() },
-                    vec![1, 2, 3, 4],
-                ),
-                Err(StatsError::IncompatibleAnalysisSpec { .. })
-            ),
-            "expected IncompatibleAnalysisSpec for {bad_method:?} + selected_pairs"
-        );
+        assert!(matches!(
+            run_ow(&sheet, OneWayMethod::OrdinaryAnova, mult_spec(bad_method, false, None, Some(vec![(1, 2)])), sel.clone()),
+            Err(StatsError::IncompatibleAnalysisSpec { .. })
+        ));
     }
 }
 
 #[test]
 fn issue_76_two_way_selected_pairs_d1_oracles_and_guards() {
-    // Clean-room 2-row x 5-col GroupedTable (col 0 excluded via selected_data_sets = [1, 2, 3, 4]).
-    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 5, 2).unwrap();
-    grp.row_titles = vec![String::from("R0"), String::from("R1")];
-    let cell_vals: [[&[f64]; 2]; 5] = [
-        [&[900.0, 901.0, 902.0], &[910.0, 911.0, 912.0]], // col 0 (excluded decoy)
-        [&[10.0, 11.0, 9.0], &[12.0, 13.0, 11.0]],        // col 1 -> pos 0
-        [&[14.0, 15.0, 13.0], &[18.0, 19.0, 17.0]],       // col 2 -> pos 1
-        [&[16.0, 17.0, 15.0], &[20.0, 21.0, 19.0]],       // col 3 -> pos 2
-        [&[22.0, 23.0, 21.0], &[28.0, 29.0, 27.0]],       // col 4 -> pos 3
-    ];
-    let names = ["Skip", "C0", "C1", "C2", "C3"];
-    for (ci, name) in names.iter().enumerate() {
-        grp.data_sets[ci].title = String::from(*name);
-        for (ri, row) in cell_vals[ci].iter().enumerate() {
-            for (si, &v) in row.iter().enumerate() {
-                grp.data_sets[ci].cells[ri][si] = Cell::number(v);
-            }
-        }
-    }
-    let sheet = DataSheet::new("grp-76", "Two-Way Selected Pairs", TableArchetype::Grouped(grp)).unwrap();
-    // Each active cell has variance 1.0 (3 replicates, df = 2 each) -> pooled MS_resid = 1.0, df_resid = 16.
-    let ms_resid = 1.0_f64;
+    let sheet = grouped_sheet(
+        "grp-76",
+        SubcolumnMode::RawReplicates(3),
+        &["R0", "R1"],
+        &[
+            ("Skip", &[&[900.0, 901.0, 902.0], &[910.0, 911.0, 912.0]]),
+            ("C0", &[&[10.0, 11.0, 9.0], &[12.0, 13.0, 11.0]]),
+            ("C1", &[&[14.0, 15.0, 13.0], &[18.0, 19.0, 17.0]]),
+            ("C2", &[&[16.0, 17.0, 15.0], &[20.0, 21.0, 19.0]]),
+            ("C3", &[&[22.0, 23.0, 21.0], &[28.0, 29.0, 27.0]]),
+        ],
+    );
     let df_resid = 16.0_f64;
+    let sel = vec![1, 2, 3, 4];
     let cell_means = [[10.0, 14.0, 16.0, 22.0], [12.0, 18.0, 20.0, 28.0]];
+    let pairs = vec![(1, 2), (3, 4)];
 
-    let run_fac = |mult: MultiplicitySpec, factor: Option<usize>, mode: FactorialComparisonFamilyMode| {
-        let mut sp = AnalysisSpec::new(
-            "res-fac-76",
-            "grp-76",
-            AnalysisKind::FactorialAnova(FactorialAnovaSpec {
-                multiplicity: mult,
-                control_factor: factor,
-                comparison_family_mode: mode,
-                compute_effect_sizes: false,
-                ..FactorialAnovaSpec::default()
-            }),
-        )
-        .unwrap();
-        sp.selected_data_sets = vec![1, 2, 3, 4];
-        run_analysis(&sheet, &sp)
-    };
-
-    // 1. Standard marginal means on column factor (factor 1): chosen sheet col pairs [(1, 2), (3, 4)] -> m = 2.
-    let res_marg = run_fac(
-        MultiplicitySpec {
-            method: MultiplicityMethod::Sidak,
-            threshold: 0.05,
-            report_confidence_intervals: true,
-            control_column: None,
-            selected_pairs: Some(vec![(1, 2), (3, 4)]),
-        },
+    // 1. Standard marginal means on column factor (factor 1): m = 2.
+    let res_marg = run_fac_sel(
+        &sheet,
+        mult_spec(MultiplicityMethod::Sidak, true, None, Some(pairs.clone())),
         Some(1),
         FactorialComparisonFamilyMode::Standard,
+        RepeatedMeasuresDesign::None,
+        sel.clone(),
     )
     .unwrap();
-    assert!(res_marg.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-b"));
-    assert!(!res_marg.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-a"));
-    let se_marg = (ms_resid * (2.0 / 6.0)).sqrt();
-    let marg_diffs = [
+    assert!(
+        res_marg.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-b")
+            && !res_marg.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-a")
+    );
+    let se_marg = (2.0_f64 / 6.0).sqrt();
+    for (idx, diff) in [
         0.5 * (cell_means[0][0] + cell_means[1][0]) - 0.5 * (cell_means[0][1] + cell_means[1][1]),
         0.5 * (cell_means[0][2] + cell_means[1][2]) - 0.5 * (cell_means[0][3] + cell_means[1][3]),
-    ];
-    for (idx, &diff) in marg_diffs.iter().enumerate() {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let rp = student_t_two_sided_p(diff / se_marg, df_resid).unwrap();
         assert_approx_eq(res_marg.pairwise_comparisons[idx].raw_p_or_q, 1.0 - (1.0 - rp).powi(2), 1e-11, 1e-11, "2-way marginal Sidak m=2");
     }
 
-    // 2. PerSliceFamilies (2 rows x 2 chosen col pairs -> each slice adjusted with m = 2) vs TwoFactorFamilies (single family m = 4).
-    let res_slice = run_fac(
-        MultiplicitySpec {
-            method: MultiplicityMethod::Bonferroni,
-            threshold: 0.05,
-            report_confidence_intervals: false,
-            control_column: None,
-            selected_pairs: Some(vec![(1, 2), (3, 4)]),
-        },
+    // 2. PerSliceFamilies (m = 2) vs TwoFactorFamilies (m = 4).
+    let res_slice = run_fac_sel(
+        &sheet,
+        mult_spec(MultiplicityMethod::Bonferroni, false, None, Some(pairs.clone())),
         Some(1),
         FactorialComparisonFamilyMode::PerSliceFamilies,
+        RepeatedMeasuresDesign::None,
+        sel.clone(),
     )
     .unwrap();
-    let res_single = run_fac(
-        MultiplicitySpec {
-            method: MultiplicityMethod::Bonferroni,
-            threshold: 0.05,
-            report_confidence_intervals: false,
-            control_column: None,
-            selected_pairs: Some(vec![(1, 2), (3, 4)]),
-        },
+    let res_single = run_fac_sel(
+        &sheet,
+        mult_spec(MultiplicityMethod::Bonferroni, false, None, Some(pairs)),
         Some(1),
         FactorialComparisonFamilyMode::TwoFactorFamilies,
+        RepeatedMeasuresDesign::None,
+        sel.clone(),
     )
     .unwrap();
     assert_eq!(res_slice.pairwise_comparisons.len(), 4);
     assert_eq!(res_single.pairwise_comparisons.len(), 4);
-    let se_cell = (ms_resid * (2.0 / 3.0)).sqrt();
-    let expected_slice_diffs = [
+    let se_cell = (2.0_f64 / 3.0).sqrt();
+    for (idx, diff) in [
         cell_means[0][0] - cell_means[0][1],
         cell_means[0][2] - cell_means[0][3],
         cell_means[1][0] - cell_means[1][1],
         cell_means[1][2] - cell_means[1][3],
-    ];
-    for (idx, &diff) in expected_slice_diffs.iter().enumerate() {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let rp = student_t_two_sided_p(diff / se_cell, df_resid).unwrap();
         assert_approx_eq(res_slice.pairwise_comparisons[idx].raw_p_or_q, (2.0 * rp).min(1.0), 1e-11, 1e-11, "PerSlice m=2");
         assert_approx_eq(res_single.pairwise_comparisons[idx].raw_p_or_q, (4.0 * rp).min(1.0), 1e-11, 1e-11, "TwoFactor single family m=4");
     }
 
-    // 3. Row-factor selected pairs (control_factor = Some(0), pair (0, 1)) under Standard & RM ColumnFactorMatched.
-    let res_row = run_fac(
-        MultiplicitySpec {
-            method: MultiplicityMethod::Sidak,
-            threshold: 0.05,
-            report_confidence_intervals: false,
-            control_column: None,
-            selected_pairs: Some(vec![(0, 1)]),
-        },
+    // 3. Row-factor selected pairs (control_factor = Some(0), pair (0, 1)).
+    let res_row = run_fac_sel(
+        &sheet,
+        mult_spec(MultiplicityMethod::Sidak, false, None, Some(vec![(0, 1)])),
         Some(0),
         FactorialComparisonFamilyMode::Standard,
+        RepeatedMeasuresDesign::None,
+        sel.clone(),
     )
     .unwrap();
-    assert!(res_row.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-a"));
-    assert!(!res_row.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-b"));
+    assert!(
+        res_row.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-a") && !res_row.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-b")
+    );
     assert_eq!(res_row.pairwise_comparisons.len(), 5, "1 marginal A pair + 4 simple-effect A pairs");
-    // Row 0 mean = 15.5, Row 1 mean = 19.5 (diff = -4.0, n_row = 12, se = sqrt(1/6)), df = 16 -> 2*pt(-4*sqrt(6), 16).
     assert_approx_eq(res_row.pairwise_comparisons[0].raw_p_or_q, 3.646_242_140_251_772_4e-8, 1e-14, 1e-9, "2-way Row factor R0-R1 p");
 
-    // 4. Guard checks: incompatible family modes, skipped column pair, OOB factor.
+    // 4. Guard checks: incompatible family modes, skipped column pair.
     for bad_mode in [
         FactorialComparisonFamilyMode::CellsDifferingByOneFactor,
         FactorialComparisonFamilyMode::SingleGrandFamily,
         FactorialComparisonFamilyMode::PreselectedPairs,
     ] {
         assert!(matches!(
-            run_fac(
-                MultiplicitySpec { method: MultiplicityMethod::Sidak, selected_pairs: Some(vec![(1, 2)]), ..MultiplicitySpec::default() },
+            run_fac_sel(
+                &sheet,
+                mult_spec(MultiplicityMethod::Sidak, false, None, Some(vec![(1, 2)])),
                 Some(1),
                 bad_mode,
+                RepeatedMeasuresDesign::None,
+                sel.clone()
             ),
             Err(StatsError::IncompatibleAnalysisSpec { .. })
         ));
     }
     assert!(matches!(
-        run_fac(
-            MultiplicitySpec { method: MultiplicityMethod::Sidak, selected_pairs: Some(vec![(0, 1)]), ..MultiplicitySpec::default() },
+        run_fac_sel(
+            &sheet,
+            mult_spec(MultiplicityMethod::Sidak, false, None, Some(vec![(0, 1)])),
             Some(1),
             FactorialComparisonFamilyMode::PerSliceFamilies,
+            RepeatedMeasuresDesign::None,
+            sel
         ),
         Err(StatsError::InvalidParameter { name: "selected_pairs", .. })
     ));

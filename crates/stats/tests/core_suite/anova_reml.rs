@@ -1,10 +1,10 @@
 //! REML mixed-effects, unstructured covariance, compound-symmetry, Satterthwaite & Kenward-Roger,
 //! split-plot, nested, and repeated-measures ANOVA D1 oracle tests.
 
-use crate::common::{grouped_sheet_fill, run_kind};
+use crate::common::{cell_num, col_sheet_opts, grouped_sheet_entries, grouped_sheet_fill, nested_sheet, nested_table, run_kind, scalar, tab_by_id};
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, ChecklistStatus, ColumnDesignHint, ColumnTable, ConfidenceLevel, DataSheet, FactorialAnovaSpec, GroupedTable,
-    MixedModelDfMethod, MultiplicityMethod, MultiplicitySpec, NestedAnalysisSpec, NestedTable, OneWayAnovaSpec, OneWayMethod, RepeatedMeasuresDesign,
+    MixedModelDfMethod, MultiplicityMethod, MultiplicitySpec, NestedAnalysisSpec, OneWayAnovaSpec, OneWayMethod, RepeatedMeasuresDesign,
     ResidualCovariance, ResultCell, ResultTabKind, SheetId, SubcolumnMode, SumOfSquaresType, TableArchetype,
 };
 use curvebook_math::linalg::{DenseMatrix, sym_eigen};
@@ -13,9 +13,50 @@ use curvebook_stats::anova::{
     FactorialObservations, RmSphericityCorrection, UnstructuredFallbackReason, compute_anova_effect_sizes, compute_anova_effect_sizes_for_n,
     fit_factorial_anova, fit_multi_vc_reml, fit_random_intercept_reml, fit_rm_two_way_anova, fit_rm_two_way_anova_with_sphericity,
     fit_rm_two_way_split_plot_anova, fit_unstructured_rm_reml, kruskal_wallis_test, nested_one_way_anova_with_df_method, run_factorial_anova,
-    run_nested_analysis, run_one_way_anova, variance_homogeneity_tests,
+    run_nested_analysis, variance_homogeneity_tests,
 };
 use curvebook_testkit::assert_approx_eq;
+
+fn assert_scalars(res: &curvebook_doc::ResultSheet, checks: &[(&str, f64, f64, f64)], label: &str) {
+    for &(k, exp, atol, rtol) in checks {
+        assert_approx_eq(scalar(res, k), exp, atol, rtol, &format!("{label} {k}"));
+    }
+}
+
+fn grouped_from_opt_2x<const C: usize>(
+    id: &str,
+    row_f: &str,
+    col_f: &str,
+    row_lbls: &[&str],
+    col_lbls: &[&str],
+    grid: &[[[Option<f64>; C]; 2]],
+) -> DataSheet {
+    let mut entries = Vec::new();
+    for (s, subj) in grid.iter().enumerate() {
+        for (r, row) in subj.iter().enumerate() {
+            for (c, cell) in row.iter().enumerate() {
+                if let Some(y) = *cell {
+                    entries.push((s, c, r, y));
+                }
+            }
+        }
+    }
+    grouped_sheet_entries(id, row_f, col_f, row_lbls, col_lbls, grid.len(), &entries)
+}
+
+fn build_3way_opt_grid(id: &str, grid: &[[[Option<f64>; 3]; 4]]) -> DataSheet {
+    let mut entries = Vec::new();
+    for (s, subj) in grid.iter().enumerate() {
+        for (ab, row) in subj.iter().enumerate() {
+            for (r, cell) in row.iter().enumerate() {
+                if let Some(y) = *cell {
+                    entries.push((s, ab / 2, ab % 2, r, y));
+                }
+            }
+        }
+    }
+    build_3way_grouped(id, 3, grid.len(), &entries)
+}
 
 fn sum_contrast_one_way_matrix(tps: &[usize], t_levels: usize) -> DenseMatrix {
     let mut raw = Vec::with_capacity(tps.len() * t_levels);
@@ -117,58 +158,37 @@ fn r34_oracle_1_balanced_rm_matches_nlme_gls_and_exact_hotelling_t2_with_scale_i
 #[test]
 fn r34_oracle_2_missing_cell_heteroscedastic_rm_matches_nlme_gls_and_dominates_cs() {
     // D1 Provenance: R 4.5.2 nlme::gls + KR97 on C=12, t=4 unbalanced RM with 7 missing cells (2026-11-16).
-    let obs: &[(usize, usize, f64)] = &[
-        (0, 0, 6.371),
-        (0, 1, 6.651),
-        (0, 3, 9.574),
-        (1, 0, 4.435),
-        (1, 2, 9.777),
-        (1, 3, 7.115),
-        (2, 0, 5.363),
-        (2, 1, 7.627),
-        (2, 2, 10.596),
-        (2, 3, 2.325),
-        (3, 0, 5.633),
-        (3, 1, 9.024),
-        (3, 2, 8.210),
-        (4, 1, 7.437),
-        (4, 2, 12.021),
-        (4, 3, 11.144),
-        (5, 0, 4.894),
-        (5, 1, 3.420),
-        (5, 2, 6.838),
-        (5, 3, 7.632),
-        (6, 0, 6.512),
-        (6, 1, 5.200),
-        (6, 2, 9.971),
-        (7, 0, 4.905),
-        (7, 1, 9.395),
-        (7, 2, 14.174),
-        (7, 3, 9.209),
-        (8, 0, 7.018),
-        (8, 2, 13.745),
-        (8, 3, 6.576),
-        (9, 0, 4.937),
-        (9, 1, 4.772),
-        (9, 2, 7.882),
-        (9, 3, 10.215),
-        (10, 0, 6.305),
-        (10, 1, 8.417),
-        (10, 3, 7.816),
-        (11, 0, 7.287),
-        (11, 1, 11.380),
-        (11, 2, 9.445),
-        (11, 3, 11.357),
+    let grid: [[Option<f64>; 4]; 12] = [
+        [Some(6.371), Some(6.651), None, Some(9.574)],
+        [Some(4.435), None, Some(9.777), Some(7.115)],
+        [Some(5.363), Some(7.627), Some(10.596), Some(2.325)],
+        [Some(5.633), Some(9.024), Some(8.210), None],
+        [None, Some(7.437), Some(12.021), Some(11.144)],
+        [Some(4.894), Some(3.420), Some(6.838), Some(7.632)],
+        [Some(6.512), Some(5.200), Some(9.971), None],
+        [Some(4.905), Some(9.395), Some(14.174), Some(9.209)],
+        [Some(7.018), None, Some(13.745), Some(6.576)],
+        [Some(4.937), Some(4.772), Some(7.882), Some(10.215)],
+        [Some(6.305), Some(8.417), None, Some(7.816)],
+        [Some(7.287), Some(11.380), Some(9.445), Some(11.357)],
     ];
-    let c_ids: Vec<usize> = obs.iter().map(|r| r.0).collect();
-    let t_ids: Vec<usize> = obs.iter().map(|r| r.1).collect();
-    let y: Vec<f64> = obs.iter().map(|r| r.2).collect();
+    let mut c_ids = Vec::new();
+    let mut t_ids = Vec::new();
+    let mut y = Vec::new();
+    for (s, row) in grid.iter().enumerate() {
+        for (t, cell) in row.iter().enumerate() {
+            if let Some(v) = *cell {
+                c_ids.push(s);
+                t_ids.push(t);
+                y.push(v);
+            }
+        }
+    }
     let labels: Vec<String> = (1..=4).map(|k| format!("T{k}")).collect();
     let x = sum_contrast_one_way_matrix(&t_ids, 4);
 
     let fit = fit_unstructured_rm_reml(&x, &y, &c_ids, &t_ids, &labels, &[("Time", 1, 3)]).unwrap();
-    assert!(fit.converged);
-    assert_eq!(fit.fallback_reason, None);
+    assert!(fit.converged && fit.fallback_reason.is_none());
     assert_approx_eq(fit.reml_log_lik, -46.162_436_773_863_48, 5e-4, 1e-4, "Oracle2 logLik");
     assert_approx_eq(fit.fixed_terms[0].f_statistic.unwrap(), 11.868_177_295_447_34, 1e-3, 1e-4, "Oracle2 F_KR");
     assert_approx_eq(fit.satterthwaite_df[0], 9.503_088_829_482_67, 1e-3, 1e-4, "Oracle2 nu_Sat");
@@ -193,7 +213,6 @@ fn r34_oracle_2_missing_cell_heteroscedastic_rm_matches_nlme_gls_and_dominates_c
             assert_approx_eq(fit.correlation_matrix[i][j], exp_corr[i][j], 2e-3, 1e-3, &format!("Oracle2 Corr[{i},{j}]"));
         }
     }
-
     // Nested-model dominance: unstructured REML log-likelihood strictly beats CompoundSymmetry.
     let cs = fit_random_intercept_reml(&x, &y, &c_ids, &[("Time", 1, 3)]).unwrap();
     assert!(fit.reml_log_lik > cs.reml_log_lik, "unstructured REML logLik ({}) must exceed CS logLik ({})", fit.reml_log_lik, cs.reml_log_lik);
@@ -202,120 +221,48 @@ fn r34_oracle_2_missing_cell_heteroscedastic_rm_matches_nlme_gls_and_dominates_c
 fn r34_oracle_3_split_plot_column_matched_grouped_table_matches_nlme_gls() {
     // D1 Provenance: R 4.5.2 nlme::gls + KR97 on 2-row x 4-col split-plot GroupedTable
     // (10 subjects per treatment arm, ColumnFactorMatched across 4 timepoints, 7 missing cells).
-    let obs: &[(usize, usize, usize, f64)] = &[
-        (0, 0, 0, 10.171),
-        (0, 1, 0, 13.426),
-        (0, 3, 0, 17.120),
-        (0, 0, 1, 10.884),
-        (0, 1, 1, 15.643),
-        (0, 2, 1, 16.751),
-        (0, 3, 1, 20.484),
-        (1, 0, 0, 10.070),
-        (1, 2, 0, 14.463),
-        (1, 3, 0, 15.590),
-        (1, 0, 1, 10.855),
-        (1, 1, 1, 14.308),
-        (1, 2, 1, 15.984),
-        (1, 3, 1, 21.195),
-        (2, 0, 0, 9.710),
-        (2, 1, 0, 12.086),
-        (2, 2, 0, 12.644),
-        (2, 3, 0, 12.735),
-        (2, 0, 1, 10.598),
-        (2, 2, 1, 17.078),
-        (2, 3, 1, 17.842),
-        (3, 0, 0, 9.309),
-        (3, 1, 0, 12.388),
-        (3, 2, 0, 13.784),
-        (3, 3, 0, 16.505),
-        (3, 0, 1, 10.892),
-        (3, 1, 1, 14.090),
-        (3, 2, 1, 17.046),
-        (3, 3, 1, 21.430),
-        (4, 0, 0, 9.709),
-        (4, 1, 0, 10.177),
-        (4, 2, 0, 16.678),
-        (4, 3, 0, 17.488),
-        (4, 1, 1, 15.533),
-        (4, 2, 1, 19.722),
-        (4, 3, 1, 23.565),
-        (5, 0, 0, 9.403),
-        (5, 1, 0, 13.275),
-        (5, 2, 0, 13.249),
-        (5, 3, 0, 16.850),
-        (5, 1, 1, 15.501),
-        (5, 2, 1, 20.713),
-        (5, 3, 1, 24.633),
-        (6, 0, 0, 10.600),
-        (6, 1, 0, 12.199),
-        (6, 2, 0, 15.613),
-        (6, 3, 0, 15.496),
-        (6, 0, 1, 8.493),
-        (6, 1, 1, 13.399),
-        (6, 2, 1, 17.897),
-        (6, 3, 1, 22.537),
-        (7, 0, 0, 7.567),
-        (7, 1, 0, 7.726),
-        (7, 2, 0, 10.380),
-        (7, 3, 0, 12.727),
-        (7, 0, 1, 10.500),
-        (7, 2, 1, 17.632),
-        (7, 3, 1, 22.337),
-        (8, 0, 0, 9.685),
-        (8, 1, 0, 11.566),
-        (8, 2, 0, 13.797),
-        (8, 3, 0, 18.048),
-        (8, 0, 1, 9.104),
-        (8, 1, 1, 13.709),
-        (8, 2, 1, 19.417),
-        (8, 3, 1, 26.140),
-        (9, 0, 0, 10.399),
-        (9, 1, 0, 12.358),
-        (9, 3, 0, 14.740),
-        (9, 0, 1, 10.717),
-        (9, 1, 1, 15.023),
-        (9, 2, 1, 17.997),
-        (9, 3, 1, 22.298),
+    let grid: [[[Option<f64>; 4]; 2]; 10] = [
+        [[Some(10.171), Some(13.426), None, Some(17.120)], [Some(10.884), Some(15.643), Some(16.751), Some(20.484)]],
+        [[Some(10.070), None, Some(14.463), Some(15.590)], [Some(10.855), Some(14.308), Some(15.984), Some(21.195)]],
+        [[Some(9.710), Some(12.086), Some(12.644), Some(12.735)], [Some(10.598), None, Some(17.078), Some(17.842)]],
+        [[Some(9.309), Some(12.388), Some(13.784), Some(16.505)], [Some(10.892), Some(14.090), Some(17.046), Some(21.430)]],
+        [[Some(9.709), Some(10.177), Some(16.678), Some(17.488)], [None, Some(15.533), Some(19.722), Some(23.565)]],
+        [[Some(9.403), Some(13.275), Some(13.249), Some(16.850)], [None, Some(15.501), Some(20.713), Some(24.633)]],
+        [[Some(10.600), Some(12.199), Some(15.613), Some(15.496)], [Some(8.493), Some(13.399), Some(17.897), Some(22.537)]],
+        [[Some(7.567), Some(7.726), Some(10.380), Some(12.727)], [Some(10.500), None, Some(17.632), Some(22.337)]],
+        [[Some(9.685), Some(11.566), Some(13.797), Some(18.048)], [Some(9.104), Some(13.709), Some(19.417), Some(26.140)]],
+        [[Some(10.399), Some(12.358), None, Some(14.740)], [Some(10.717), Some(15.023), Some(17.997), Some(22.298)]],
     ];
-    let mut grouped = GroupedTable::new(SubcolumnMode::RawReplicates(10), 4, 2).unwrap();
-    grouped.row_factor_title = String::from("Group");
-    grouped.column_factor_title = String::from("Timepoint");
-    grouped.row_titles = vec![String::from("Control"), String::from("Treated")];
-    for c in 0..4 {
-        grouped.data_sets[c].title = format!("W{}", c + 1);
-    }
-    for &(s, c, r, y) in obs {
-        grouped.data_sets[c].cells[r][s] = Cell::number(y);
-    }
-
-    let ds_id = SheetId::new("g-split-un");
-    let sheet = DataSheet::new(ds_id.clone(), "SplitPlot Unstructured", TableArchetype::Grouped(grouped)).unwrap();
-    let fac_spec = FactorialAnovaSpec {
-        repeated_measures: RepeatedMeasuresDesign::ColumnFactorMatched,
-        residual_covariance: ResidualCovariance::Unstructured,
-        ..FactorialAnovaSpec::default()
-    };
-    let spec = AnalysisSpec::new("an-split-un", ds_id, AnalysisKind::FactorialAnova(fac_spec.clone())).unwrap();
-    let res = run_factorial_anova(&sheet, &spec, &fac_spec).unwrap();
-    let scalar = |k: &str| res.scalars.iter().find(|s| s.key == k).map(|s| s.value).unwrap();
-
-    assert_approx_eq(scalar("REML log-likelihood"), -58.855_282_374_891_84, 5e-4, 1e-4, "SplitPlot logLik");
-    assert_approx_eq(scalar("Group: F"), 49.402_631_992_718_19, 1e-2, 1e-4, "SplitPlot F_Group");
-    assert_approx_eq(scalar("Group: Satterthwaite df"), 17.946_724_786_416_87, 1e-2, 5e-4, "SplitPlot Sat_Group");
-    assert_approx_eq(scalar("Group: Kenward-Roger df"), 17.946_724_786_416_87, 1e-2, 5e-4, "SplitPlot KR_Group");
-    assert_approx_eq(scalar("Group: P"), 1.495_365_4e-6, 1e-7, 2e-3, "SplitPlot P_Group");
-
-    assert_approx_eq(scalar("Timepoint: F"), 110.198_796_574_603_78, 2e-2, 1e-4, "SplitPlot F_Time");
-    assert_approx_eq(scalar("Timepoint: Satterthwaite df"), 16.942_325_765_385_55, 1e-2, 5e-4, "SplitPlot Sat_Time");
-    assert_approx_eq(scalar("Timepoint: Kenward-Roger df"), 14.805_710_844_222_21, 1e-2, 5e-4, "SplitPlot KR_Time");
-    assert_approx_eq(scalar("Timepoint: P"), 2.363_291e-10, 1e-11, 5e-3, "SplitPlot P_Time");
-
-    assert_approx_eq(scalar("Group × Timepoint: F"), 11.142_726_923_477_96, 5e-3, 2e-4, "SplitPlot F_Inter");
-    assert_approx_eq(scalar("Group × Timepoint: Kenward-Roger df"), 14.805_710_844_222_2, 1e-2, 5e-4, "SplitPlot KR_Inter");
-    assert_approx_eq(scalar("Group × Timepoint: P"), 0.000_439_08, 2e-6, 2e-3, "SplitPlot P_Inter");
-
-    let cov_tab = res.tabs.iter().find(|t| t.id == "unstructured-reml-covariance").unwrap();
-    let corr_tab = res.tabs.iter().find(|t| t.id == "unstructured-reml-correlation").unwrap();
+    let sheet = grouped_from_opt_2x("g-split-un", "Group", "Timepoint", &["Control", "Treated"], &["W1", "W2", "W3", "W4"], &grid);
+    let res = run_kind(
+        &sheet,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            repeated_measures: RepeatedMeasuresDesign::ColumnFactorMatched,
+            residual_covariance: ResidualCovariance::Unstructured,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert_scalars(
+        &res,
+        &[
+            ("REML log-likelihood", -58.855_282_374_891_84, 5e-4, 1e-4),
+            ("Group: F", 49.402_631_992_718_19, 1e-2, 1e-4),
+            ("Group: Satterthwaite df", 17.946_724_786_416_87, 1e-2, 5e-4),
+            ("Group: Kenward-Roger df", 17.946_724_786_416_87, 1e-2, 5e-4),
+            ("Group: P", 1.495_365_4e-6, 1e-7, 2e-3),
+            ("Timepoint: F", 110.198_796_574_603_78, 2e-2, 1e-4),
+            ("Timepoint: Satterthwaite df", 16.942_325_765_385_55, 1e-2, 5e-4),
+            ("Timepoint: Kenward-Roger df", 14.805_710_844_222_21, 1e-2, 5e-4),
+            ("Timepoint: P", 2.363_291e-10, 1e-11, 5e-3),
+            ("Group × Timepoint: F", 11.142_726_923_477_96, 5e-3, 2e-4),
+            ("Group × Timepoint: Kenward-Roger df", 14.805_710_844_222_2, 1e-2, 5e-4),
+            ("Group × Timepoint: P", 0.000_439_08, 2e-6, 2e-3),
+        ],
+        "SplitPlot",
+    );
+    let cov_tab = tab_by_id(&res, "unstructured-reml-covariance");
+    let corr_tab = tab_by_id(&res, "unstructured-reml-correlation");
     assert_eq!(cov_tab.kind, ResultTabKind::CovarianceMatrix);
     assert_eq!(corr_tab.kind, ResultTabKind::CovarianceMatrix);
     let cov_grid = extract_cov_grid(cov_tab);
@@ -328,114 +275,46 @@ fn r34_oracle_3_split_plot_column_matched_grouped_table_matches_nlme_gls() {
 fn r34_oracle_4_both_factors_matched_2x3_6x6_unstructured_matches_nlme_gls() {
     // D1 Provenance: R 4.5.2 nlme::gls + KR97 on BothFactorsMatched 2x3 GroupedTable
     // (14 subjects, full 6x6 unstructured covariance, 9 missing observations).
-    let obs: &[(usize, usize, usize, f64)] = &[
-        (0, 0, 0, 7.034),
-        (0, 1, 0, 11.573),
-        (0, 2, 0, 14.216),
-        (0, 1, 1, 16.038),
-        (0, 2, 1, 19.509),
-        (1, 0, 0, 8.222),
-        (1, 1, 0, 10.990),
-        (1, 0, 1, 8.423),
-        (1, 1, 1, 12.663),
-        (1, 2, 1, 17.032),
-        (2, 0, 0, 8.868),
-        (2, 1, 0, 10.872),
-        (2, 2, 0, 15.615),
-        (2, 0, 1, 8.718),
-        (2, 2, 1, 19.966),
-        (3, 0, 0, 6.123),
-        (3, 1, 0, 9.059),
-        (3, 2, 0, 12.362),
-        (3, 0, 1, 6.961),
-        (3, 1, 1, 11.742),
-        (3, 2, 1, 17.050),
-        (4, 1, 0, 10.251),
-        (4, 2, 0, 12.603),
-        (4, 0, 1, 7.597),
-        (4, 1, 1, 14.295),
-        (4, 2, 1, 22.086),
-        (5, 0, 0, 8.405),
-        (5, 1, 0, 13.860),
-        (5, 2, 0, 14.557),
-        (5, 1, 1, 17.447),
-        (5, 2, 1, 20.801),
-        (6, 0, 0, 7.540),
-        (6, 1, 0, 10.918),
-        (6, 2, 0, 11.508),
-        (6, 0, 1, 7.745),
-        (6, 1, 1, 13.331),
-        (6, 2, 1, 14.999),
-        (7, 0, 0, 7.563),
-        (7, 1, 0, 10.242),
-        (7, 2, 0, 11.894),
-        (7, 0, 1, 7.775),
-        (7, 1, 1, 12.527),
-        (8, 0, 0, 7.548),
-        (8, 1, 0, 10.290),
-        (8, 2, 0, 10.397),
-        (8, 0, 1, 6.201),
-        (8, 1, 1, 12.830),
-        (8, 2, 1, 16.790),
-        (9, 0, 0, 7.288),
-        (9, 1, 0, 11.150),
-        (9, 2, 0, 12.040),
-        (9, 0, 1, 7.811),
-        (9, 2, 1, 18.316),
-        (10, 0, 0, 7.618),
-        (10, 1, 0, 10.046),
-        (10, 2, 0, 13.116),
-        (10, 0, 1, 7.533),
-        (10, 1, 1, 12.023),
-        (10, 2, 1, 16.636),
-        (11, 0, 0, 7.201),
-        (11, 1, 0, 9.008),
-        (11, 2, 0, 12.377),
-        (11, 1, 1, 15.046),
-        (11, 2, 1, 17.786),
-        (12, 0, 0, 7.379),
-        (12, 1, 0, 11.322),
-        (12, 2, 0, 16.306),
-        (12, 0, 1, 9.373),
-        (12, 1, 1, 16.168),
-        (12, 2, 1, 18.091),
-        (13, 0, 0, 8.052),
-        (13, 1, 0, 9.900),
-        (13, 0, 1, 8.792),
-        (13, 1, 1, 14.031),
-        (13, 2, 1, 18.186),
+    let grid: [[[Option<f64>; 3]; 2]; 14] = [
+        [[Some(7.034), Some(11.573), Some(14.216)], [None, Some(16.038), Some(19.509)]],
+        [[Some(8.222), Some(10.990), None], [Some(8.423), Some(12.663), Some(17.032)]],
+        [[Some(8.868), Some(10.872), Some(15.615)], [Some(8.718), None, Some(19.966)]],
+        [[Some(6.123), Some(9.059), Some(12.362)], [Some(6.961), Some(11.742), Some(17.050)]],
+        [[None, Some(10.251), Some(12.603)], [Some(7.597), Some(14.295), Some(22.086)]],
+        [[Some(8.405), Some(13.860), Some(14.557)], [None, Some(17.447), Some(20.801)]],
+        [[Some(7.540), Some(10.918), Some(11.508)], [Some(7.745), Some(13.331), Some(14.999)]],
+        [[Some(7.563), Some(10.242), Some(11.894)], [Some(7.775), Some(12.527), None]],
+        [[Some(7.548), Some(10.290), Some(10.397)], [Some(6.201), Some(12.830), Some(16.790)]],
+        [[Some(7.288), Some(11.150), Some(12.040)], [Some(7.811), None, Some(18.316)]],
+        [[Some(7.618), Some(10.046), Some(13.116)], [Some(7.533), Some(12.023), Some(16.636)]],
+        [[Some(7.201), Some(9.008), Some(12.377)], [None, Some(15.046), Some(17.786)]],
+        [[Some(7.379), Some(11.322), Some(16.306)], [Some(9.373), Some(16.168), Some(18.091)]],
+        [[Some(8.052), Some(9.900), None], [Some(8.792), Some(14.031), Some(18.186)]],
     ];
-    let mut grouped = GroupedTable::new(SubcolumnMode::RawReplicates(14), 3, 2).unwrap();
-    grouped.row_factor_title = String::from("Drug");
-    grouped.column_factor_title = String::from("Dose");
-    grouped.row_titles = vec![String::from("Veh"), String::from("Act")];
-    grouped.data_sets[0].title = String::from("Low");
-    grouped.data_sets[1].title = String::from("Mid");
-    grouped.data_sets[2].title = String::from("High");
-    for &(s, c, r, y) in obs {
-        grouped.data_sets[c].cells[r][s] = Cell::number(y);
-    }
-
-    let ds_id = SheetId::new("g-both-un");
-    let sheet = DataSheet::new(ds_id.clone(), "BothMatched Unstructured", TableArchetype::Grouped(grouped)).unwrap();
-    let fac_spec = FactorialAnovaSpec {
-        repeated_measures: RepeatedMeasuresDesign::BothFactorsMatched,
-        residual_covariance: ResidualCovariance::Unstructured,
-        ..FactorialAnovaSpec::default()
-    };
-    let spec = AnalysisSpec::new("an-both-un", ds_id, AnalysisKind::FactorialAnova(fac_spec.clone())).unwrap();
-    let res = run_factorial_anova(&sheet, &spec, &fac_spec).unwrap();
-    let scalar = |k: &str| res.scalars.iter().find(|s| s.key == k).map(|s| s.value).unwrap();
-
-    assert_approx_eq(scalar("REML log-likelihood"), -43.645_038_667_826_17, 1e-3, 1e-4, "BothMatched logLik");
-    assert_approx_eq(scalar("Drug: F"), 140.500_151_804_572_8, 5e-2, 5e-4, "BothMatched F_Drug");
-    assert_approx_eq(scalar("Drug: Kenward-Roger df"), 12.719_849_702_508_15, 1e-2, 5e-4, "BothMatched KR_Drug");
-    assert_approx_eq(scalar("Dose: F"), 304.884_669_175_560_1, 1e-1, 5e-4, "BothMatched F_Dose");
-    assert_approx_eq(scalar("Dose: Kenward-Roger df"), 11.711_779_481_914_91, 1e-2, 1e-3, "BothMatched KR_Dose");
-    assert_approx_eq(scalar("Drug × Dose: F"), 32.334_661_362_381_35, 2e-2, 5e-4, "BothMatched F_Inter");
-    assert_approx_eq(scalar("Drug × Dose: Kenward-Roger df"), 11.545_660_806_703_91, 1e-2, 1e-3, "BothMatched KR_Inter");
-
-    let cov_tab = res.tabs.iter().find(|t| t.id == "unstructured-reml-covariance").unwrap();
+    let sheet = grouped_from_opt_2x("g-both-un", "Drug", "Dose", &["Veh", "Act"], &["Low", "Mid", "High"], &grid);
+    let res = run_kind(
+        &sheet,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            repeated_measures: RepeatedMeasuresDesign::BothFactorsMatched,
+            residual_covariance: ResidualCovariance::Unstructured,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert_scalars(
+        &res,
+        &[
+            ("REML log-likelihood", -43.645_038_667_826_17, 1e-3, 1e-4),
+            ("Drug: F", 140.500_151_804_572_8, 5e-2, 5e-4),
+            ("Drug: Kenward-Roger df", 12.719_849_702_508_15, 1e-2, 5e-4),
+            ("Dose: F", 304.884_669_175_560_1, 1e-1, 5e-4),
+            ("Dose: Kenward-Roger df", 11.711_779_481_914_91, 1e-2, 1e-3),
+            ("Drug × Dose: F", 32.334_661_362_381_35, 2e-2, 5e-4),
+            ("Drug × Dose: Kenward-Roger df", 11.545_660_806_703_91, 1e-2, 1e-3),
+        ],
+        "BothMatched",
+    );
+    let cov_tab = tab_by_id(&res, "unstructured-reml-covariance");
     assert_eq!(cov_tab.column_headers.len(), 6);
     let cov_grid = extract_cov_grid(cov_tab);
     assert_approx_eq(cov_grid[0][0], 0.461_167_598_399_404, 2e-3, 2e-3, "BothMatched Sigma[0,0]");
@@ -789,7 +668,10 @@ fn r34_aud05_unstructured_caps_and_mcar_indefinite_scatter() {
     let labels4: Vec<String> = (0..4).map(|i| format!("T{i}")).collect();
     for trial in 0..800_u64 {
         let mut st = 0x1000_0000_0000_0000_u64.wrapping_add(trial.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let (mut grid, mut c_ids, mut t_ids, mut y) = ([[None; 4]; 15], Vec::new(), Vec::new(), Vec::new());
+        let mut grid = [[None; 4]; 15];
+        let mut c_ids = Vec::new();
+        let mut t_ids = Vec::new();
+        let mut y = Vec::new();
         for (s, row) in grid.iter_mut().enumerate() {
             for (t, cell) in row.iter_mut().enumerate() {
                 let val = 10.0 + t as f64 + lcg_next_norm(&mut st);
@@ -812,7 +694,8 @@ fn r34_aud05_unstructured_caps_and_mcar_indefinite_scatter() {
         let mut cov_raw = vec![0.0_f64; 16];
         for i in 0..4 {
             for j in i..4 {
-                let (mut acc, mut cnt) = (0.0, 0_usize);
+                let mut acc = 0.0;
+                let mut cnt = 0_usize;
                 for row in &grid {
                     if let (Some(vi), Some(vj)) = (row[i], row[j]) {
                         acc += (vi - means[i]) * (vj - means[j]);
@@ -877,7 +760,9 @@ fn r34_aud05_trailing_rows_and_bfgs_restart() {
     let l_true: [[f64; 5]; 5] =
         [[0.5, 0.0, 0.0, 0.0, 0.0], [0.4, 0.7, 0.0, 0.0, 0.0], [-0.6, 0.5, 1.0, 0.0, 0.0], [0.8, -0.7, 0.8, 1.4, 0.0], [-1.0, 0.9, -1.1, 1.2, 2.0]];
     let mut st = 0xABCD_1234_9876_5432_u64;
-    let (mut c5, mut t5, mut y5) = (Vec::new(), Vec::new(), Vec::new());
+    let mut c5 = Vec::new();
+    let mut t5 = Vec::new();
+    let mut y5 = Vec::new();
     for s in 0..30_usize {
         let z: [f64; 5] = std::array::from_fn(|_| lcg_next_norm(&mut st));
         for (t, l_row) in l_true.iter().enumerate() {
@@ -1135,77 +1020,57 @@ fn r35_1b_rm_two_way_reml_fallback_4_stratum_and_boundary_oracle() {
 fn r35_2_nested_posthoc_uses_hierarchical_group_mean_variance_oracle() {
     // D1 Provenance: R 4.5.2 + Sokal & Rohlf / Montgomery hierarchical group-mean variance
     // Var(mean_g) = sigma_u^2 * sum_j(n_{gj}^2) / N_g^2 + sigma_e^2 / N_g on balanced AND unbalanced nested tables.
-    let mut nt = NestedTable::new(3, 4, 5).unwrap();
-    let groups_vals = [
-        [[10.1, 10.3, 9.8, 10.0, 10.2], [14.2, 14.5, 13.9, 14.1, 14.3], [8.4, 8.6, 8.1, 8.5, 8.3], [19.1, 19.3, 18.8, 19.0, 19.2]],
-        [[15.2, 15.5, 14.9, 15.1, 15.4], [18.1, 18.4, 17.9, 18.2, 18.0], [12.3, 12.6, 12.1, 12.4, 12.2], [21.4, 21.7, 21.1, 21.5, 21.3]],
-        [[22.1, 22.4, 21.8, 22.0, 22.3], [26.2, 26.5, 25.9, 26.1, 26.4], [19.5, 19.8, 19.2, 19.6, 19.4], [31.0, 31.3, 30.8, 31.1, 31.2]],
-    ];
-    for g in 0..3 {
-        nt.groups[g].title = format!("G{}", g + 1);
-        for b in 0..4 {
-            for r in 0..5 {
-                nt.groups[g].cells[r][b] = Cell::number(groups_vals[g][b][r]);
-            }
-        }
-    }
-
-    let ds_id = SheetId::new("n-posthoc");
-    let sheet = DataSheet::new(ds_id.clone(), "Nested 3x4x5", TableArchetype::Nested(nt)).unwrap();
-    let nspec = NestedAnalysisSpec {
+    let sheet = nested_sheet(
+        "n-posthoc",
+        &[
+            ("G1", &[&[10.1, 10.3, 9.8, 10.0, 10.2], &[14.2, 14.5, 13.9, 14.1, 14.3], &[8.4, 8.6, 8.1, 8.5, 8.3], &[19.1, 19.3, 18.8, 19.0, 19.2]]),
+            (
+                "G2",
+                &[&[15.2, 15.5, 14.9, 15.1, 15.4], &[18.1, 18.4, 17.9, 18.2, 18.0], &[12.3, 12.6, 12.1, 12.4, 12.2], &[21.4, 21.7, 21.1, 21.5, 21.3]],
+            ),
+            (
+                "G3",
+                &[&[22.1, 22.4, 21.8, 22.0, 22.3], &[26.2, 26.5, 25.9, 26.1, 26.4], &[19.5, 19.8, 19.2, 19.6, 19.4], &[31.0, 31.3, 30.8, 31.1, 31.2]],
+            ),
+        ],
+    );
+    let nest_spec = |method| NestedAnalysisSpec {
         two_group_t_test: false,
-        multiplicity: MultiplicitySpec {
-            method: MultiplicityMethod::TukeyHsd,
-            threshold: 0.05,
-            report_confidence_intervals: true,
-            control_column: None,
-            selected_pairs: None,
-        },
+        multiplicity: MultiplicitySpec { method, threshold: 0.05, report_confidence_intervals: true, control_column: None, selected_pairs: None },
         ..NestedAnalysisSpec::default()
     };
-    let spec = AnalysisSpec::new("an-nest-tuk", ds_id, AnalysisKind::NestedComparison(nspec.clone())).unwrap();
-    let res = run_nested_analysis(&sheet, &spec, &nspec).unwrap();
+    let tuk_spec = nest_spec(MultiplicityMethod::TukeyHsd);
+    let res = run_nested_analysis(
+        &sheet,
+        &AnalysisSpec::new("an-nest-tuk", sheet.id.clone(), AnalysisKind::NestedComparison(tuk_spec.clone())).unwrap(),
+        &tuk_spec,
+    )
+    .unwrap();
 
     // Verify exact Tukey-adjusted p-values from exact REML variance components (s2_u = 21.15008333,
     // s2_e = 0.04525, tau = 467.4) and hierarchical SE_diff = 3.252625 on df_KR = 9.0:
     // G1-G2 p_tukey = 0.494566037034, G1-G3 p_tukey = 0.013762765366, G2-G3 p_tukey = 0.085206640850.
     assert_eq!(res.pairwise_comparisons.len(), 3);
-    assert_approx_eq(res.pairwise_comparisons[0].raw_p_or_q, 0.494_566_037_034, 1e-5, 1e-4, "Nested Tukey G1-G2");
-    assert_approx_eq(res.pairwise_comparisons[1].raw_p_or_q, 0.013_762_765_366, 1e-5, 1e-4, "Nested Tukey G1-G3");
-    assert_approx_eq(res.pairwise_comparisons[2].raw_p_or_q, 0.085_206_640_850, 1e-5, 1e-4, "Nested Tukey G2-G3");
+    for (i, &(exp, lbl)) in
+        [(0.494_566_037_034, "Nested Tukey G1-G2"), (0.013_762_765_366, "Nested Tukey G1-G3"), (0.085_206_640_850, "Nested Tukey G2-G3")]
+            .iter()
+            .enumerate()
+    {
+        assert_approx_eq(res.pairwise_comparisons[i].raw_p_or_q, exp, 1e-5, 1e-4, lbl);
+    }
 
     // Unbalanced nested table: 3 groups with (4, 3, 5) biological subclusters and varying technical replicates (2..5).
-    let mut nt_unb = NestedTable::new(3, 5, 5).unwrap();
-    let unb_data: [&[&[f64]]; 3] = [
-        &[&[10.1, 10.3, 9.8], &[14.2, 14.5, 13.9, 14.1], &[8.4, 8.6], &[19.1, 19.3, 18.8, 19.0, 19.2]],
-        &[&[15.2, 15.5, 14.9, 15.1], &[18.1, 18.4, 17.9], &[12.3, 12.6, 12.1]],
-        &[&[22.1, 22.4], &[26.2, 26.5, 25.9, 26.1], &[19.5, 19.8, 19.2], &[31.0, 31.3, 30.8], &[24.0, 24.2, 23.9, 24.1]],
-    ];
-    for (g, clusters) in unb_data.iter().enumerate() {
-        nt_unb.groups[g].title = format!("U{}", g + 1);
-        for (b, reps) in clusters.iter().enumerate() {
-            for (r, &v) in reps.iter().enumerate() {
-                nt_unb.groups[g].cells[r][b] = Cell::number(v);
-            }
-        }
-    }
-    let ds_unb = SheetId::new("n-unb-post");
-    let sheet_unb = DataSheet::new(ds_unb.clone(), "Nested Unbalanced", TableArchetype::Nested(nt_unb)).unwrap();
-
-    let tuk_spec = NestedAnalysisSpec {
-        two_group_t_test: false,
-        multiplicity: MultiplicitySpec {
-            method: MultiplicityMethod::TukeyHsd,
-            threshold: 0.05,
-            report_confidence_intervals: true,
-            control_column: None,
-            selected_pairs: None,
-        },
-        ..NestedAnalysisSpec::default()
-    };
+    let sheet_unb = nested_sheet(
+        "n-unb-post",
+        &[
+            ("U1", &[&[10.1, 10.3, 9.8], &[14.2, 14.5, 13.9, 14.1], &[8.4, 8.6], &[19.1, 19.3, 18.8, 19.0, 19.2]]),
+            ("U2", &[&[15.2, 15.5, 14.9, 15.1], &[18.1, 18.4, 17.9], &[12.3, 12.6, 12.1]]),
+            ("U3", &[&[22.1, 22.4], &[26.2, 26.5, 25.9, 26.1], &[19.5, 19.8, 19.2], &[31.0, 31.3, 30.8], &[24.0, 24.2, 23.9, 24.1]]),
+        ],
+    );
     let res_tuk = run_nested_analysis(
         &sheet_unb,
-        &AnalysisSpec::new("an-unb-tuk", ds_unb.clone(), AnalysisKind::NestedComparison(tuk_spec.clone())).unwrap(),
+        &AnalysisSpec::new("an-unb-tuk", sheet_unb.id.clone(), AnalysisKind::NestedComparison(tuk_spec.clone())).unwrap(),
         &tuk_spec,
     )
     .unwrap();
@@ -1213,25 +1078,25 @@ fn r35_2_nested_posthoc_uses_hierarchical_group_mean_variance_oracle() {
     // U1-U2: diff=-2.257205, SE_KR=3.217393, df_KR=8.9994 -> p_tukey = 0.768597853075
     // U1-U3: diff=-11.645277, SE_KR=2.825930, df_KR=9.0002 -> p_tukey = 0.006581384112
     // U2-U3: diff=-9.388071, SE_KR=3.076434, df_KR=8.9996 -> p_tukey = 0.033357239531
-    assert_approx_eq(res_tuk.pairwise_comparisons[0].raw_p_or_q, 0.768_597_853_075, 1e-5, 1e-4, "Unbal Nested REML GLS Tukey U1-U2");
-    assert_approx_eq(res_tuk.pairwise_comparisons[1].raw_p_or_q, 0.006_581_384_112, 1e-5, 1e-4, "Unbal Nested REML GLS Tukey U1-U3");
-    assert_approx_eq(res_tuk.pairwise_comparisons[2].raw_p_or_q, 0.033_357_239_531, 1e-5, 1e-4, "Unbal Nested REML GLS Tukey U2-U3");
+    for (i, &(exp, lbl)) in [
+        (0.768_597_853_075, "Unbal Nested REML GLS Tukey U1-U2"),
+        (0.006_581_384_112, "Unbal Nested REML GLS Tukey U1-U3"),
+        (0.033_357_239_531, "Unbal Nested REML GLS Tukey U2-U3"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_approx_eq(res_tuk.pairwise_comparisons[i].raw_p_or_q, exp, 1e-5, 1e-4, lbl);
+    }
 
     // Games-Howell assumes flat independent unequal-variance samples and is incompatible with nested REML (AUD-05-20).
-    let gh_spec = NestedAnalysisSpec {
-        two_group_t_test: false,
-        multiplicity: MultiplicitySpec {
-            method: MultiplicityMethod::GamesHowell,
-            threshold: 0.05,
-            report_confidence_intervals: true,
-            control_column: None,
-            selected_pairs: None,
-        },
-        ..NestedAnalysisSpec::default()
-    };
-    let err_gh =
-        run_nested_analysis(&sheet_unb, &AnalysisSpec::new("an-unb-gh", ds_unb, AnalysisKind::NestedComparison(gh_spec.clone())).unwrap(), &gh_spec)
-            .unwrap_err();
+    let gh_spec = nest_spec(MultiplicityMethod::GamesHowell);
+    let err_gh = run_nested_analysis(
+        &sheet_unb,
+        &AnalysisSpec::new("an-unb-gh", sheet_unb.id.clone(), AnalysisKind::NestedComparison(gh_spec.clone())).unwrap(),
+        &gh_spec,
+    )
+    .unwrap_err();
     assert!(matches!(err_gh, curvebook_stats::StatsError::IncompatibleAnalysisSpec { .. }), "expected IncompatibleAnalysisSpec, got {err_gh:?}");
 }
 // ============================================================================
@@ -1921,14 +1786,8 @@ fn issue_73_negative_icc_unequal_split_plot_keeps_separate_strata_and_partial_su
     .unwrap_err();
     assert!(matches!(err, curvebook_stats::StatsError::InsufficientSampleSize { .. }), "expected InsufficientSampleSize, got {err:?}");
 }
-fn scalar_val(sheet: &curvebook_doc::ResultSheet, key: &str) -> f64 {
-    sheet.scalars.iter().find(|s| s.key == key).expect("missing scalar").value
-}
 fn full_reml_loglik(sheet: &curvebook_doc::ResultSheet, n_minus_p: usize) -> f64 {
-    scalar_val(sheet, "REML log-likelihood") - 0.5 * (n_minus_p as f64) * std::f64::consts::TAU.ln()
-}
-fn find_tab<'a>(sheet: &'a curvebook_doc::ResultSheet, id: &str) -> &'a curvebook_doc::ResultTab {
-    sheet.tabs.iter().find(|t| t.id == id).expect("missing tab")
+    scalar(sheet, "REML log-likelihood") - 0.5 * (n_minus_p as f64) * std::f64::consts::TAU.ln()
 }
 fn build_3way_grouped(id: &str, n_rows: usize, n_subs: usize, entries: &[(usize, usize, usize, usize, f64)]) -> DataSheet {
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(n_subs), 4, n_rows).unwrap();
@@ -1953,31 +1812,17 @@ fn build_3way_grouped(id: &str, n_rows: usize, n_subs: usize, entries: &[(usize,
 fn r36_1a_one_way_rm_missing_cell_cs_and_un_kr_vs_satterthwaite() {
     // D1 Provenance: R 4.5.2 nlme::lme + nlme::gls + KR97/FC96 exact equations on 8 subjects x 4 conditions
     // with 4 missing cells (28 active observations retained, zero listwise deletion).
-    let rows: [[Option<f64>; 4]; 8] = [
-        [Some(10.2), Some(13.1), Some(17.8), Some(23.3)],
-        [Some(12.5), None, Some(20.4), Some(23.4)],
-        [Some(9.1), Some(12.5), None, Some(21.4)],
-        [Some(14.8), Some(17.6), Some(22.7), None],
-        [Some(11.0), Some(15.3), Some(19.3), Some(23.0)],
-        [None, Some(16.3), Some(21.1), Some(26.8)],
-        [Some(13.1), Some(16.5), Some(19.9), Some(25.1)],
-        [Some(10.7), Some(13.7), Some(18.6), Some(22.6)],
-    ];
-    let mut tab = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 4, 8).unwrap();
-    for (c, lbl) in ["C1", "C2", "C3", "C4"].into_iter().enumerate() {
-        tab.data_sets[c].title = String::from(lbl);
-    }
-    for (r, row) in rows.iter().enumerate() {
-        for (c, cell_val) in row.iter().enumerate() {
-            if let Some(v) = cell_val {
-                tab.data_sets[c].cells[r][0] = Cell::number(*v);
-            }
-        }
-    }
-    let sheet = DataSheet::new("col-rm-miss", "RM 1-way Missing", TableArchetype::Column(tab)).unwrap();
-
-    // Compound Symmetry: Kenward-Roger vs Satterthwaite
-    let cs_kr_spec = OneWayAnovaSpec {
+    let sheet = col_sheet_opts(
+        "col-rm-miss",
+        ColumnDesignHint::PairedRepeatedMeasures,
+        &[
+            ("C1", &[Some(10.2), Some(12.5), Some(9.1), Some(14.8), Some(11.0), None, Some(13.1), Some(10.7)]),
+            ("C2", &[Some(13.1), None, Some(12.5), Some(17.6), Some(15.3), Some(16.3), Some(16.5), Some(13.7)]),
+            ("C3", &[Some(17.8), Some(20.4), None, Some(22.7), Some(19.3), Some(21.1), Some(19.9), Some(18.6)]),
+            ("C4", &[Some(23.3), Some(23.4), Some(21.4), None, Some(23.0), Some(26.8), Some(25.1), Some(22.6)]),
+        ],
+    );
+    let base = OneWayAnovaSpec {
         method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
         mixed_effects_reml: false,
         df_method: MixedModelDfMethod::KenwardRoger,
@@ -1991,60 +1836,64 @@ fn r36_1a_one_way_rm_missing_cell_cs_and_un_kr_vs_satterthwaite() {
             selected_pairs: None,
         },
     };
-    let res_cs_kr =
-        run_one_way_anova(&sheet, &AnalysisSpec::new("r-cs-kr", "col-rm-miss", AnalysisKind::OneWayAnova(cs_kr_spec.clone())).unwrap(), &cs_kr_spec)
-            .unwrap();
-    assert_approx_eq(scalar_val(&res_cs_kr, "REML sigma^2 (subject)"), 3.300_460_2, 1e-4, 1e-4, "CS s2_u");
-    assert_approx_eq(scalar_val(&res_cs_kr, "REML sigma^2 (residual)"), 0.324_461_3, 1e-4, 1e-4, "CS s2_e");
+    // Compound Symmetry: Kenward-Roger vs Satterthwaite
+    let res_cs_kr = run_kind(&sheet, AnalysisKind::OneWayAnova(base.clone())).unwrap();
     assert_approx_eq(full_reml_loglik(&res_cs_kr, 24), -38.315_895_215_860, 1e-4, 1e-4, "CS logL");
-    assert_approx_eq(scalar_val(&res_cs_kr, "F (treatment)"), 581.752_888_868, 1e-2, 1e-4, "CS F_kr");
-    assert_approx_eq(scalar_val(&res_cs_kr, "Denominator df"), 17.053_837_215_8, 1e-4, 1e-4, "CS nu_kr");
-    assert_approx_eq(scalar_val(&res_cs_kr, "P value"), 2.285_118_176_84e-17, 1e-18, 1e-2, "CS p_kr");
-
-    let cs_sat_spec = OneWayAnovaSpec { df_method: MixedModelDfMethod::Satterthwaite, ..cs_kr_spec.clone() };
-    let res_cs_sat = run_one_way_anova(
-        &sheet,
-        &AnalysisSpec::new("r-cs-sat", "col-rm-miss", AnalysisKind::OneWayAnova(cs_sat_spec.clone())).unwrap(),
-        &cs_sat_spec,
-    )
-    .unwrap();
-    assert_approx_eq(scalar_val(&res_cs_sat, "F (treatment)"), 582.490_167_364, 1e-2, 1e-4, "CS F_sat");
-    assert_approx_eq(scalar_val(&res_cs_sat, "Denominator df"), 17.053_837_215_8, 1e-4, 1e-4, "CS nu_sat");
-    assert_approx_eq(scalar_val(&res_cs_sat, "P value"), 2.260_820_951_21e-17, 1e-18, 1e-2, "CS p_sat");
+    assert_scalars(
+        &res_cs_kr,
+        &[
+            ("REML sigma^2 (subject)", 3.300_460_2, 1e-4, 1e-4),
+            ("REML sigma^2 (residual)", 0.324_461_3, 1e-4, 1e-4),
+            ("F (treatment)", 581.752_888_868, 1e-2, 1e-4),
+            ("Denominator df", 17.053_837_215_8, 1e-4, 1e-4),
+            ("P value", 2.285_118_176_84e-17, 1e-18, 1e-2),
+        ],
+        "CS KR",
+    );
+    let res_cs_sat =
+        run_kind(&sheet, AnalysisKind::OneWayAnova(OneWayAnovaSpec { df_method: MixedModelDfMethod::Satterthwaite, ..base.clone() })).unwrap();
+    assert_scalars(
+        &res_cs_sat,
+        &[
+            ("F (treatment)", 582.490_167_364, 1e-2, 1e-4),
+            ("Denominator df", 17.053_837_215_8, 1e-4, 1e-4),
+            ("P value", 2.260_820_951_21e-17, 1e-18, 1e-2),
+        ],
+        "CS Sat",
+    );
 
     // Check pairwise SE uses Phi_A under KenwardRoger vs Phi under Satterthwaite (C1 vs C2)
-    let tab_kr = find_tab(&res_cs_kr, "multiple-comparisons");
-    let tab_sat = find_tab(&res_cs_sat, "multiple-comparisons");
-    let extract_num = |cell: &curvebook_doc::ResultCell| match cell {
-        curvebook_doc::ResultCell::Number { value, .. } => *value,
-        other => panic!("expected numeric cell, got {other:?}"),
-    };
-    assert_approx_eq(extract_num(&tab_kr.rows[0][0]), -3.152_531_750_124, 1e-4, 1e-4, "C1-C2 diff");
-    assert_approx_eq(extract_num(&tab_kr.rows[0][1]), 0.311_941_300_358, 1e-4, 1e-4, "C1-C2 SE_kr");
-    assert_approx_eq(extract_num(&tab_sat.rows[0][1]), 0.311_743_820_256, 1e-4, 1e-4, "C1-C2 SE_sat");
-    assert!(extract_num(&tab_kr.rows[0][1]) > extract_num(&tab_sat.rows[0][1]), "KR Phi_A contrast SE exceeds unadjusted Satterthwaite SE");
+    let tab_kr = tab_by_id(&res_cs_kr, "multiple-comparisons");
+    let tab_sat = tab_by_id(&res_cs_sat, "multiple-comparisons");
+    assert_approx_eq(cell_num(&tab_kr.rows[0][0]), -3.152_531_750_124, 1e-4, 1e-4, "C1-C2 diff");
+    assert_approx_eq(cell_num(&tab_kr.rows[0][1]), 0.311_941_300_358, 1e-4, 1e-4, "C1-C2 SE_kr");
+    assert_approx_eq(cell_num(&tab_sat.rows[0][1]), 0.311_743_820_256, 1e-4, 1e-4, "C1-C2 SE_sat");
+    assert!(cell_num(&tab_kr.rows[0][1]) > cell_num(&tab_sat.rows[0][1]));
 
     // Unstructured covariance REML: Kenward-Roger vs Satterthwaite
-    let un_kr_spec = OneWayAnovaSpec { residual_covariance: ResidualCovariance::Unstructured, mixed_effects_reml: true, ..cs_kr_spec };
-    let res_un_kr =
-        run_one_way_anova(&sheet, &AnalysisSpec::new("r-un-kr", "col-rm-miss", AnalysisKind::OneWayAnova(un_kr_spec.clone())).unwrap(), &un_kr_spec)
-            .unwrap();
+    let un_kr = OneWayAnovaSpec { residual_covariance: ResidualCovariance::Unstructured, mixed_effects_reml: true, ..base };
+    let res_un_kr = run_kind(&sheet, AnalysisKind::OneWayAnova(un_kr.clone())).unwrap();
     assert_approx_eq(full_reml_loglik(&res_un_kr, 24), -34.152_798_436_130, 5e-3, 1e-3, "UN logL");
-    assert_approx_eq(scalar_val(&res_un_kr, "F (treatment)"), 812.949_026_884, 5.0, 1e-2, "UN F_kr");
-    assert_approx_eq(scalar_val(&res_un_kr, "Denominator df"), 4.290_821_230_31, 5e-2, 2e-2, "UN nu_kr");
-    assert_approx_eq(scalar_val(&res_un_kr, "P value"), 2.357_026_109_16e-6, 1e-6, 1e-1, "UN p_kr");
-
-    let un_sat_spec = OneWayAnovaSpec { df_method: MixedModelDfMethod::Satterthwaite, ..un_kr_spec };
-    let res_un_sat = run_one_way_anova(
-        &sheet,
-        &AnalysisSpec::new("r-un-sat", "col-rm-miss", AnalysisKind::OneWayAnova(un_sat_spec.clone())).unwrap(),
-        &un_sat_spec,
-    )
-    .unwrap();
-    assert_approx_eq(scalar_val(&res_un_sat, "F (treatment)"), 1_501.174_588_51, 10.0, 1e-2, "UN F_sat");
-    assert_approx_eq(scalar_val(&res_un_sat, "Denominator df"), 6.166_466_330_75, 5e-2, 2e-2, "UN nu_sat");
-    assert_approx_eq(scalar_val(&res_un_sat, "P value"), 3.264_001_962_56e-9, 1e-9, 2e-1, "UN p_sat");
-    assert!(find_tab(&res_un_kr, "unstructured-reml-covariance").rows.len() == 4);
+    assert_scalars(
+        &res_un_kr,
+        &[
+            ("F (treatment)", 812.949_026_884, 5.0, 1e-2),
+            ("Denominator df", 4.290_821_230_31, 5e-2, 2e-2),
+            ("P value", 2.357_026_109_16e-6, 1e-6, 1e-1),
+        ],
+        "UN KR",
+    );
+    let res_un_sat = run_kind(&sheet, AnalysisKind::OneWayAnova(OneWayAnovaSpec { df_method: MixedModelDfMethod::Satterthwaite, ..un_kr })).unwrap();
+    assert_scalars(
+        &res_un_sat,
+        &[
+            ("F (treatment)", 1_501.174_588_51, 10.0, 1e-2),
+            ("Denominator df", 6.166_466_330_75, 5e-2, 2e-2),
+            ("P value", 3.264_001_962_56e-9, 1e-9, 2e-1),
+        ],
+        "UN Sat",
+    );
+    assert_eq!(tab_by_id(&res_un_kr, "unstructured-reml-covariance").rows.len(), 4);
 }
 #[test]
 fn r36_1b_one_way_rm_incomplete_blocks_without_complete_rows_and_dunnett_linear_trend() {
@@ -2061,7 +1910,6 @@ fn r36_1b_one_way_rm_incomplete_blocks_without_complete_rows_and_dunnett_linear_
     }
     tab.data_sets[0].cells[4][0] = Cell::text("bad");
     let sheet = DataSheet::new("bib", "Incomplete Block RM", TableArchetype::Column(tab)).unwrap();
-
     for mult in [MultiplicityMethod::Dunnett { control_column: 0 }, MultiplicityMethod::LinearTrend, MultiplicityMethod::Sidak] {
         let ow = OneWayAnovaSpec {
             method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
@@ -2072,10 +1920,10 @@ fn r36_1b_one_way_rm_incomplete_blocks_without_complete_rows_and_dunnett_linear_
                 control_column: None,
                 selected_pairs: None,
             },
-            ..OneWayAnovaSpec::default()
+            ..Default::default()
         };
-        let res = run_one_way_anova(&sheet, &AnalysisSpec::new("res-bib", "bib", AnalysisKind::OneWayAnova(ow.clone())).unwrap(), &ow).unwrap();
-        assert!(scalar_val(&res, "F (treatment)") > 50.0);
+        let res = run_kind(&sheet, AnalysisKind::OneWayAnova(ow)).unwrap();
+        assert!(scalar(&res, "F (treatment)") > 50.0);
         assert!(res.checklist.iter().any(|c| c.assumption == "Mixed-effects REML (repeated measures)"));
         assert!(res.checklist.iter().any(|c| c.assumption == "Numeric input validation"));
     }
@@ -2083,43 +1931,14 @@ fn r36_1b_one_way_rm_incomplete_blocks_without_complete_rows_and_dunnett_linear_
 #[test]
 fn r36_2a_two_way_rm_missing_cell_kr_vs_satterthwaite_oracle() {
     // D1 Provenance: R 4.5.2 multi-VC REML + KR97/FC96 equations on missing-cell 2x3 BothFactorsMatched.
-    let entries: [(usize, usize, usize, f64); 27] = [
-        (0, 0, 0, 9.9659),
-        (0, 0, 1, 14.0083),
-        (0, 0, 2, 13.8722),
-        (0, 1, 0, 10.4537),
-        (0, 1, 1, 16.3022),
-        (1, 0, 0, 8.8173),
-        (1, 0, 1, 11.3453),
-        (1, 0, 2, 13.1113),
-        (1, 1, 0, 12.6787),
-        (1, 1, 1, 17.4580),
-        (1, 1, 2, 20.5969),
-        (2, 0, 0, 12.3430),
-        (2, 0, 2, 16.2707),
-        (2, 1, 0, 15.2863),
-        (2, 1, 1, 18.8319),
-        (2, 1, 2, 22.0324),
-        (3, 0, 0, 11.4375),
-        (3, 0, 1, 12.0762),
-        (3, 0, 2, 14.6184),
-        (3, 1, 0, 13.9670),
-        (3, 1, 1, 16.1428),
-        (3, 1, 2, 19.4481),
-        (4, 0, 0, 8.0685),
-        (4, 0, 1, 11.0429),
-        (4, 0, 2, 12.0059),
-        (4, 1, 1, 15.3861),
-        (4, 1, 2, 17.7235),
+    let grid: [[[Option<f64>; 3]; 2]; 5] = [
+        [[Some(9.9659), Some(14.0083), Some(13.8722)], [Some(10.4537), Some(16.3022), None]],
+        [[Some(8.8173), Some(11.3453), Some(13.1113)], [Some(12.6787), Some(17.4580), Some(20.5969)]],
+        [[Some(12.3430), None, Some(16.2707)], [Some(15.2863), Some(18.8319), Some(22.0324)]],
+        [[Some(11.4375), Some(12.0762), Some(14.6184)], [Some(13.9670), Some(16.1428), Some(19.4481)]],
+        [[Some(8.0685), Some(11.0429), Some(12.0059)], [None, Some(15.3861), Some(17.7235)]],
     ];
-    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(5), 3, 2).unwrap();
-    grp.row_factor_title = String::from("R");
-    grp.column_factor_title = String::from("C");
-    for &(s, r, c, y) in &entries {
-        grp.data_sets[c].cells[r][s] = Cell::number(y);
-    }
-    let sheet = DataSheet::new("g2-miss", "2way RM Missing", TableArchetype::Grouped(grp)).unwrap();
-
+    let sheet = grouped_from_opt_2x("g2-miss", "R", "C", &["R1", "R2"], &["C1", "C2", "C3"], &grid);
     let kr_spec = FactorialAnovaSpec {
         repeated_measures: RepeatedMeasuresDesign::BothFactorsMatched,
         df_method: MixedModelDfMethod::KenwardRoger,
@@ -2130,387 +1949,294 @@ fn r36_2a_two_way_rm_missing_cell_kr_vs_satterthwaite_oracle() {
             control_column: None,
             selected_pairs: None,
         },
-        ..FactorialAnovaSpec::default()
+        ..Default::default()
     };
-    let res_kr =
-        run_factorial_anova(&sheet, &AnalysisSpec::new("r2-kr", "g2-miss", AnalysisKind::FactorialAnova(kr_spec.clone())).unwrap(), &kr_spec)
-            .unwrap();
+    let res_kr = run_kind(&sheet, AnalysisKind::FactorialAnova(kr_spec.clone())).unwrap();
     assert_approx_eq(full_reml_loglik(&res_kr, 21), -36.702_826_105_5, 1e-3, 1e-4, "2way ll");
-    assert_approx_eq(scalar_val(&res_kr, "R: F"), 46.700_229_028_1, 5e-2, 2e-3, "2way R F_kr");
-    assert_approx_eq(scalar_val(&res_kr, "R: Kenward-Roger df"), 3.986_169_249_5, 1e-2, 2e-3, "2way R nu_kr");
-    assert_approx_eq(scalar_val(&res_kr, "C: F"), 67.661_882_535_8, 5e-2, 2e-3, "2way C F_kr");
-    assert_approx_eq(scalar_val(&res_kr, "C: Kenward-Roger df"), 7.979_950_762_8, 1e-2, 2e-3, "2way C nu_kr");
-    assert_approx_eq(scalar_val(&res_kr, "R × C: F"), 80.706_295_074_0, 5e-2, 2e-3, "2way RC F_kr");
-    assert_approx_eq(scalar_val(&res_kr, "R × C: Kenward-Roger df"), 5.201_208_068_1, 1e-2, 2e-3, "2way RC nu_kr");
-
-    let sat_spec = FactorialAnovaSpec { df_method: MixedModelDfMethod::Satterthwaite, ..kr_spec };
+    assert_scalars(
+        &res_kr,
+        &[
+            ("R: F", 46.700_229_028_1, 5e-2, 2e-3),
+            ("R: Kenward-Roger df", 3.986_169_249_5, 1e-2, 2e-3),
+            ("C: F", 67.661_882_535_8, 5e-2, 2e-3),
+            ("C: Kenward-Roger df", 7.979_950_762_8, 1e-2, 2e-3),
+            ("R × C: F", 80.706_295_074_0, 5e-2, 2e-3),
+            ("R × C: Kenward-Roger df", 5.201_208_068_1, 1e-2, 2e-3),
+        ],
+        "2way KR",
+    );
     let res_sat =
-        run_factorial_anova(&sheet, &AnalysisSpec::new("r2-sat", "g2-miss", AnalysisKind::FactorialAnova(sat_spec.clone())).unwrap(), &sat_spec)
-            .unwrap();
-    assert_approx_eq(scalar_val(&res_sat, "R: F"), 46.712_646_549_3, 5e-2, 2e-3, "2way R F_sat");
-    assert_approx_eq(scalar_val(&res_sat, "C: F"), 67.760_929_325_5, 5e-2, 2e-3, "2way C F_sat");
-    assert_approx_eq(scalar_val(&res_sat, "R × C: F"), 82.590_502_408_8, 5e-2, 2e-3, "2way RC F_sat");
-    assert_approx_eq(scalar_val(&res_sat, "R × C: P"), 0.000_114_617_3, 1e-5, 5e-3, "2way RC p_sat");
+        run_kind(&sheet, AnalysisKind::FactorialAnova(FactorialAnovaSpec { df_method: MixedModelDfMethod::Satterthwaite, ..kr_spec })).unwrap();
+    assert_scalars(
+        &res_sat,
+        &[
+            ("R: F", 46.712_646_549_3, 5e-2, 2e-3),
+            ("C: F", 67.760_929_325_5, 5e-2, 2e-3),
+            ("R × C: F", 82.590_502_408_8, 5e-2, 2e-3),
+            ("R × C: P", 0.000_114_617_3, 1e-5, 5e-3),
+        ],
+        "2way Sat",
+    );
 }
 #[test]
 fn r36_3a_three_way_rm_balanced_matches_aov_and_missing_cell_reml_oracles() {
     // 1. Balanced 2x2x3 BothFactorsMatched vs R `aov(y ~ A * B * C + Error(Sf / (A * B * C)))`.
-    let bm_missing: [(usize, usize, usize, usize, f64); 57] = [
-        (0, 0, 0, 0, 16.9200),
-        (0, 0, 0, 1, 18.3602),
-        (0, 0, 0, 2, 23.6879),
-        (0, 0, 1, 0, 11.3935),
-        (0, 0, 1, 1, 12.9154),
-        (0, 0, 1, 2, 14.6740),
-        (0, 1, 0, 0, 21.1499),
-        (0, 1, 0, 1, 24.9756),
-        (0, 1, 1, 0, 18.6939),
-        (0, 1, 1, 1, 22.7535),
-        (0, 1, 1, 2, 28.1073),
-        (1, 0, 0, 0, 15.6432),
-        (1, 0, 0, 1, 18.4454),
-        (1, 0, 0, 2, 25.1337),
-        (1, 0, 1, 0, 10.6218),
-        (1, 0, 1, 1, 11.8531),
-        (1, 0, 1, 2, 16.8192),
-        (1, 1, 0, 0, 18.9141),
-        (1, 1, 0, 1, 25.4360),
-        (1, 1, 0, 2, 32.0080),
-        (1, 1, 1, 0, 18.3193),
-        (1, 1, 1, 1, 23.0788),
-        (1, 1, 1, 2, 28.5433),
-        (2, 0, 0, 0, 20.5139),
-        (2, 0, 0, 1, 21.2541),
-        (2, 0, 0, 2, 26.8844),
-        (2, 0, 1, 0, 14.0286),
-        (2, 0, 1, 2, 18.1492),
-        (2, 1, 0, 0, 23.6995),
-        (2, 1, 0, 1, 25.9707),
-        (2, 1, 0, 2, 31.1525),
-        (2, 1, 1, 0, 19.3956),
-        (2, 1, 1, 1, 20.0019),
-        (2, 1, 1, 2, 28.6880),
-        (3, 0, 0, 0, 12.9297),
-        (3, 0, 0, 1, 14.8166),
-        (3, 0, 0, 2, 16.6393),
-        (3, 0, 1, 0, 9.8128),
-        (3, 0, 1, 1, 11.3597),
-        (3, 0, 1, 2, 12.2192),
-        (3, 1, 0, 0, 20.4947),
-        (3, 1, 0, 1, 24.8722),
-        (3, 1, 0, 2, 28.4321),
-        (3, 1, 1, 0, 16.6024),
-        (3, 1, 1, 1, 23.0644),
-        (3, 1, 1, 2, 26.9585),
-        (4, 0, 0, 0, 11.7466),
-        (4, 0, 0, 1, 13.9697),
-        (4, 0, 0, 2, 16.7769),
-        (4, 0, 1, 0, 11.1308),
-        (4, 0, 1, 1, 13.2638),
-        (4, 0, 1, 2, 13.9137),
-        (4, 1, 0, 0, 16.1815),
-        (4, 1, 0, 1, 22.9875),
-        (4, 1, 0, 2, 27.3009),
-        (4, 1, 1, 1, 24.3865),
-        (4, 1, 1, 2, 27.9729),
+    let bm_grid: [[[Option<f64>; 3]; 4]; 5] = [
+        [
+            [Some(16.9200), Some(18.3602), Some(23.6879)],
+            [Some(11.3935), Some(12.9154), Some(14.6740)],
+            [Some(21.1499), Some(24.9756), None],
+            [Some(18.6939), Some(22.7535), Some(28.1073)],
+        ],
+        [
+            [Some(15.6432), Some(18.4454), Some(25.1337)],
+            [Some(10.6218), Some(11.8531), Some(16.8192)],
+            [Some(18.9141), Some(25.4360), Some(32.0080)],
+            [Some(18.3193), Some(23.0788), Some(28.5433)],
+        ],
+        [
+            [Some(20.5139), Some(21.2541), Some(26.8844)],
+            [Some(14.0286), None, Some(18.1492)],
+            [Some(23.6995), Some(25.9707), Some(31.1525)],
+            [Some(19.3956), Some(20.0019), Some(28.6880)],
+        ],
+        [
+            [Some(12.9297), Some(14.8166), Some(16.6393)],
+            [Some(9.8128), Some(11.3597), Some(12.2192)],
+            [Some(20.4947), Some(24.8722), Some(28.4321)],
+            [Some(16.6024), Some(23.0644), Some(26.9585)],
+        ],
+        [
+            [Some(11.7466), Some(13.9697), Some(16.7769)],
+            [Some(11.1308), Some(13.2638), Some(13.9137)],
+            [Some(16.1815), Some(22.9875), Some(27.3009)],
+            [None, Some(24.3865), Some(27.9729)],
+        ],
     ];
-    let mut bal_all = bm_missing.to_vec();
-    bal_all.extend_from_slice(&[(0, 1, 0, 2, 33.3716), (2, 0, 1, 1, 11.1727), (4, 1, 1, 0, 16.8932)]);
-    let sheet_bal = build_3way_grouped("g3-bal", 3, 5, &bal_all);
+    let mut bal_grid = bm_grid;
+    (bal_grid[0][2][2], bal_grid[2][1][1], bal_grid[4][3][0]) = (Some(33.3716), Some(11.1727), Some(16.8932));
     let fac_bal = FactorialAnovaSpec {
         three_way: true,
         max_interaction_order: 3,
         repeated_measures: RepeatedMeasuresDesign::BothFactorsMatched,
         df_method: MixedModelDfMethod::KenwardRoger,
-        ..FactorialAnovaSpec::default()
+        ..Default::default()
     };
-    let res_bal =
-        run_factorial_anova(&sheet_bal, &AnalysisSpec::new("r3-bal", "g3-bal", AnalysisKind::FactorialAnova(fac_bal.clone())).unwrap(), &fac_bal)
-            .unwrap();
     // Verify mixed-effects REML ran (not OLS!) and matches R aov(y ~ A*B*C + Error(S/(A*B*C))) F-ratios + df2.
+    let res_bal = run_kind(&build_3way_opt_grid("g3-bal", &bal_grid), AnalysisKind::FactorialAnova(fac_bal.clone())).unwrap();
     assert!(res_bal.checklist.iter().any(|c| c.assumption == "Three-way repeated-measures mixed-effects REML"));
-    assert_approx_eq(scalar_val(&res_bal, "A: F"), 142.8, 1.0, 1e-2, "3way bal aov A F");
-    assert_approx_eq(scalar_val(&res_bal, "B: F"), 13.39, 0.2, 2e-2, "3way bal aov B F");
-    assert_approx_eq(scalar_val(&res_bal, "C: F"), 53.68, 0.5, 1e-2, "3way bal aov C F");
-    assert_approx_eq(scalar_val(&res_bal, "A × B: F"), 27.34, 0.3, 1.5e-2, "3way bal aov AB F");
-    assert_approx_eq(scalar_val(&res_bal, "A × C: F"), 37.49, 0.4, 1.5e-2, "3way bal aov AC F");
-    assert_approx_eq(scalar_val(&res_bal, "B × C: F"), 1.58, 0.05, 3e-2, "3way bal aov BC F");
-    assert_approx_eq(scalar_val(&res_bal, "A × B × C: F"), 8.169, 0.15, 2e-2, "3way bal aov ABC F");
-    assert_approx_eq(scalar_val(&res_bal, "A: Kenward-Roger df"), 4.0, 0.05, 2e-2, "3way bal A df2");
-    assert_approx_eq(scalar_val(&res_bal, "A × B × C: Kenward-Roger df"), 8.0, 0.1, 2e-2, "3way bal ABC df2");
+    assert_scalars(
+        &res_bal,
+        &[
+            ("A: F", 142.8, 1.0, 1e-2),
+            ("B: F", 13.39, 0.2, 2e-2),
+            ("C: F", 53.68, 0.5, 1e-2),
+            ("A × B: F", 27.34, 0.3, 1.5e-2),
+            ("A × C: F", 37.49, 0.4, 1.5e-2),
+            ("B × C: F", 1.58, 0.05, 3e-2),
+            ("A × B × C: F", 8.169, 0.15, 2e-2),
+            ("A: Kenward-Roger df", 4.0, 0.05, 2e-2),
+            ("A × B × C: Kenward-Roger df", 8.0, 0.1, 2e-2),
+        ],
+        "3way bal",
+    );
 
     // 2. Missing-cell 3-way BothFactorsMatched (KR vs Satterthwaite)
-    let sheet_bm = build_3way_grouped("g3-bm", 3, 5, &bm_missing);
-    let res_bm_kr =
-        run_factorial_anova(&sheet_bm, &AnalysisSpec::new("r3-bm-kr", "g3-bm", AnalysisKind::FactorialAnova(fac_bal.clone())).unwrap(), &fac_bal)
-            .unwrap();
-    let fac_bm_sat = FactorialAnovaSpec { df_method: MixedModelDfMethod::Satterthwaite, ..fac_bal };
-    let res_bm_sat = run_factorial_anova(
-        &sheet_bm,
-        &AnalysisSpec::new("r3-bm-sat", "g3-bm", AnalysisKind::FactorialAnova(fac_bm_sat.clone())).unwrap(),
-        &fac_bm_sat,
-    )
-    .unwrap();
+    let sheet_bm = build_3way_opt_grid("g3-bm", &bm_grid);
+    let res_bm_kr = run_kind(&sheet_bm, AnalysisKind::FactorialAnova(fac_bal.clone())).unwrap();
+    let res_bm_sat =
+        run_kind(&sheet_bm, AnalysisKind::FactorialAnova(FactorialAnovaSpec { df_method: MixedModelDfMethod::Satterthwaite, ..fac_bal })).unwrap();
     assert_approx_eq(full_reml_loglik(&res_bm_kr, 45), -103.397_091_838_6, 5e-2, 1e-3, "3way BM miss logL");
-    assert_approx_eq(scalar_val(&res_bm_kr, "A: F"), 117.587_643_836_9, 0.5, 5e-3, "3way BM A F_kr");
-    assert_approx_eq(scalar_val(&res_bm_sat, "A: F"), 117.949_434_951_3, 0.5, 5e-3, "3way BM A F_sat");
-    assert_approx_eq(scalar_val(&res_bm_kr, "A × B × C: F"), 5.430_849_430_6, 0.1, 2e-2, "3way BM ABC F_kr");
-    assert_approx_eq(scalar_val(&res_bm_sat, "A × B × C: F"), 5.870_874_720_6, 0.1, 2e-2, "3way BM ABC F_sat");
-    assert_approx_eq(scalar_val(&res_bm_kr, "A × B × C: Kenward-Roger df"), 6.838_687_054_0, 0.1, 2e-2, "3way BM ABC nu_kr");
-    assert!(scalar_val(&res_bm_kr, "A × B × C: F") < scalar_val(&res_bm_sat, "A × B × C: F"));
+    assert_scalars(
+        &res_bm_kr,
+        &[
+            ("A: F", 117.587_643_836_9, 0.5, 5e-3),
+            ("A × B × C: F", 5.430_849_430_6, 0.1, 2e-2),
+            ("A × B × C: Kenward-Roger df", 6.838_687_054_0, 0.1, 2e-2),
+        ],
+        "3way BM KR",
+    );
+    assert_scalars(&res_bm_sat, &[("A: F", 117.949_434_951_3, 0.5, 5e-3), ("A × B × C: F", 5.870_874_720_6, 0.1, 2e-2)], "3way BM Sat");
+    assert!(scalar(&res_bm_kr, "A × B × C: F") < scalar(&res_bm_sat, "A × B × C: F"));
 
     // 3. Missing-cell 3-way RowFactorMatched (nlme::lme 1-RI)
-    let row_entries: [(usize, usize, usize, usize, f64); 46] = [
-        (0, 0, 0, 0, 23.0321),
-        (0, 0, 0, 1, 26.1816),
-        (0, 0, 0, 2, 28.8704),
-        (0, 0, 1, 0, 17.9364),
-        (0, 0, 1, 1, 21.5687),
-        (0, 0, 1, 2, 22.9444),
-        (0, 1, 0, 0, 29.0022),
-        (0, 1, 0, 1, 34.4595),
-        (0, 1, 0, 2, 39.6467),
-        (0, 1, 1, 0, 15.8327),
-        (0, 1, 1, 1, 21.2345),
-        (0, 1, 1, 2, 27.0730),
-        (1, 0, 0, 0, 17.4298),
-        (1, 0, 0, 1, 20.0810),
-        (1, 0, 0, 2, 25.2134),
-        (1, 0, 1, 0, 14.9865),
-        (1, 0, 1, 1, 18.6131),
-        (1, 1, 0, 0, 28.3633),
-        (1, 1, 0, 1, 31.2354),
-        (1, 1, 0, 2, 35.8566),
-        (1, 1, 1, 0, 15.4142),
-        (1, 1, 1, 1, 19.9441),
-        (1, 1, 1, 2, 26.0109),
-        (2, 0, 0, 0, 22.4867),
-        (2, 0, 0, 1, 23.8358),
-        (2, 0, 0, 2, 27.1156),
-        (2, 0, 1, 0, 12.1584),
-        (2, 0, 1, 1, 14.6118),
-        (2, 0, 1, 2, 16.0175),
-        (2, 1, 0, 0, 24.2345),
-        (2, 1, 0, 1, 28.3376),
-        (2, 1, 0, 2, 33.6210),
-        (2, 1, 1, 0, 16.7254),
-        (2, 1, 1, 1, 23.2862),
-        (2, 1, 1, 2, 27.7153),
-        (3, 0, 0, 0, 23.3082),
-        (3, 0, 0, 1, 26.5692),
-        (3, 0, 0, 2, 28.8356),
-        (3, 0, 1, 0, 16.1434),
-        (3, 0, 1, 1, 17.9904),
-        (3, 0, 1, 2, 20.1032),
-        (3, 1, 0, 1, 29.6669),
-        (3, 1, 0, 2, 33.7543),
-        (3, 1, 1, 0, 12.2167),
-        (3, 1, 1, 1, 17.0602),
-        (3, 1, 1, 2, 22.7469),
+    let row_grid: [[[Option<f64>; 3]; 4]; 4] = [
+        [
+            [Some(23.0321), Some(26.1816), Some(28.8704)],
+            [Some(17.9364), Some(21.5687), Some(22.9444)],
+            [Some(29.0022), Some(34.4595), Some(39.6467)],
+            [Some(15.8327), Some(21.2345), Some(27.0730)],
+        ],
+        [
+            [Some(17.4298), Some(20.0810), Some(25.2134)],
+            [Some(14.9865), Some(18.6131), None],
+            [Some(28.3633), Some(31.2354), Some(35.8566)],
+            [Some(15.4142), Some(19.9441), Some(26.0109)],
+        ],
+        [
+            [Some(22.4867), Some(23.8358), Some(27.1156)],
+            [Some(12.1584), Some(14.6118), Some(16.0175)],
+            [Some(24.2345), Some(28.3376), Some(33.6210)],
+            [Some(16.7254), Some(23.2862), Some(27.7153)],
+        ],
+        [
+            [Some(23.3082), Some(26.5692), Some(28.8356)],
+            [Some(16.1434), Some(17.9904), Some(20.1032)],
+            [None, Some(29.6669), Some(33.7543)],
+            [Some(12.2167), Some(17.0602), Some(22.7469)],
+        ],
     ];
-    let sheet_row3 = build_3way_grouped("g3-row", 3, 4, &row_entries);
+    let sheet_row3 = build_3way_opt_grid("g3-row", &row_grid);
     let fac_row3_kr = FactorialAnovaSpec {
         three_way: true,
         max_interaction_order: 3,
         repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
         df_method: MixedModelDfMethod::KenwardRoger,
-        ..FactorialAnovaSpec::default()
+        ..Default::default()
     };
-    let res_r3_kr = run_factorial_anova(
-        &sheet_row3,
-        &AnalysisSpec::new("r3-row-kr", "g3-row", AnalysisKind::FactorialAnova(fac_row3_kr.clone())).unwrap(),
-        &fac_row3_kr,
-    )
-    .unwrap();
-    assert_approx_eq(scalar_val(&res_r3_kr, "REML sigma^2 (subject)"), 6.049_066_5, 1e-3, 1e-4, "3way RowMatched s2_u");
-    assert_approx_eq(scalar_val(&res_r3_kr, "REML sigma^2 (residual)"), 0.458_338_8, 1e-4, 1e-4, "3way RowMatched s2_e");
+    let res_r3_kr = run_kind(&sheet_row3, AnalysisKind::FactorialAnova(fac_row3_kr.clone())).unwrap();
     assert_approx_eq(full_reml_loglik(&res_r3_kr, 34), -77.552_128_821_380, 1e-3, 1e-4, "3way RowMatched ll");
-    assert_approx_eq(scalar_val(&res_r3_kr, "C: F"), 443.047_922_680_8, 5e-2, 2e-4, "3way RowMatched C F_kr");
-    assert_approx_eq(scalar_val(&res_r3_kr, "C: Kenward-Roger df"), 22.040_346_094_8, 5e-3, 2e-4, "3way RowMatched C nu_kr");
-    assert_approx_eq(scalar_val(&res_r3_kr, "A × B × C: F"), 5.969_181_579_7, 5e-3, 5e-4, "3way RowMatched ABC F_kr");
-
-    let fac_row3_sat = FactorialAnovaSpec { df_method: MixedModelDfMethod::Satterthwaite, ..fac_row3_kr };
-    let res_r3_sat = run_factorial_anova(
-        &sheet_row3,
-        &AnalysisSpec::new("r3-row-sat", "g3-row", AnalysisKind::FactorialAnova(fac_row3_sat.clone())).unwrap(),
-        &fac_row3_sat,
-    )
-    .unwrap();
-    assert_approx_eq(scalar_val(&res_r3_sat, "C: F"), 443.350_654_817_5, 5e-2, 2e-4, "3way RowMatched C F_sat");
-    assert_approx_eq(scalar_val(&res_r3_sat, "A × B × C: F"), 5.973_029_066_8, 5e-3, 5e-4, "3way RowMatched ABC F_sat");
+    assert_scalars(
+        &res_r3_kr,
+        &[
+            ("REML sigma^2 (subject)", 6.049_066_5, 1e-3, 1e-4),
+            ("REML sigma^2 (residual)", 0.458_338_8, 1e-4, 1e-4),
+            ("C: F", 443.047_922_680_8, 5e-2, 2e-4),
+            ("C: Kenward-Roger df", 22.040_346_094_8, 5e-3, 2e-4),
+            ("A × B × C: F", 5.969_181_579_7, 5e-3, 5e-4),
+        ],
+        "3way RowMatched KR",
+    );
+    let res_r3_sat =
+        run_kind(&sheet_row3, AnalysisKind::FactorialAnova(FactorialAnovaSpec { df_method: MixedModelDfMethod::Satterthwaite, ..fac_row3_kr }))
+            .unwrap();
+    assert_scalars(&res_r3_sat, &[("C: F", 443.350_654_817_5, 5e-2, 2e-4), ("A × B × C: F", 5.973_029_066_8, 5e-3, 5e-4)], "3way RowMatched Sat");
 
     // 4. Missing-cell 3-way ColumnFactorMatched (C between, A & B within: 4-stratum REML)
-    let col_entries: [(usize, usize, usize, usize, f64); 46] = [
-        (0, 0, 0, 0, 17.0093),
-        (0, 0, 1, 0, 14.6233),
-        (0, 1, 0, 0, 20.9341),
-        (0, 1, 1, 0, 19.1894),
-        (0, 0, 0, 1, 20.8985),
-        (0, 0, 1, 1, 18.3574),
-        (0, 1, 0, 1, 24.7166),
-        (0, 0, 0, 2, 17.5348),
-        (0, 0, 1, 2, 14.2037),
-        (0, 1, 0, 2, 22.1836),
-        (0, 1, 1, 2, 19.7769),
-        (1, 0, 0, 0, 21.2883),
-        (1, 0, 1, 0, 18.9603),
-        (1, 1, 0, 0, 23.2783),
-        (1, 1, 1, 0, 20.5139),
-        (1, 0, 0, 1, 22.3124),
-        (1, 0, 1, 1, 19.3157),
-        (1, 1, 0, 1, 25.8352),
-        (1, 1, 1, 1, 24.5702),
-        (1, 0, 0, 2, 24.3353),
-        (1, 0, 1, 2, 21.3751),
-        (1, 1, 0, 2, 30.9468),
-        (1, 1, 1, 2, 29.2637),
-        (2, 0, 0, 0, 19.8226),
-        (2, 0, 1, 0, 19.7749),
-        (2, 1, 0, 0, 24.8286),
-        (2, 1, 1, 0, 24.4400),
-        (2, 0, 0, 1, 18.8383),
-        (2, 0, 1, 1, 16.1727),
-        (2, 1, 0, 1, 23.8787),
-        (2, 1, 1, 1, 20.7195),
-        (2, 0, 0, 2, 17.6145),
-        (2, 1, 0, 2, 21.2005),
-        (2, 1, 1, 2, 20.4334),
-        (3, 0, 0, 0, 17.2483),
-        (3, 0, 1, 0, 16.3552),
-        (3, 1, 0, 0, 21.1269),
-        (3, 1, 1, 0, 19.8088),
-        (3, 0, 0, 1, 21.2226),
-        (3, 0, 1, 1, 18.5399),
-        (3, 1, 0, 1, 25.4615),
-        (3, 1, 1, 1, 23.7585),
-        (3, 0, 0, 2, 25.8465),
-        (3, 0, 1, 2, 22.4818),
-        (3, 1, 0, 2, 30.5300),
-        (3, 1, 1, 2, 28.9179),
+    let col_grid: [[[Option<f64>; 3]; 4]; 4] = [
+        [
+            [Some(17.0093), Some(20.8985), Some(17.5348)],
+            [Some(14.6233), Some(18.3574), Some(14.2037)],
+            [Some(20.9341), Some(24.7166), Some(22.1836)],
+            [Some(19.1894), None, Some(19.7769)],
+        ],
+        [
+            [Some(21.2883), Some(22.3124), Some(24.3353)],
+            [Some(18.9603), Some(19.3157), Some(21.3751)],
+            [Some(23.2783), Some(25.8352), Some(30.9468)],
+            [Some(20.5139), Some(24.5702), Some(29.2637)],
+        ],
+        [
+            [Some(19.8226), Some(18.8383), Some(17.6145)],
+            [Some(19.7749), Some(16.1727), None],
+            [Some(24.8286), Some(23.8787), Some(21.2005)],
+            [Some(24.4400), Some(20.7195), Some(20.4334)],
+        ],
+        [
+            [Some(17.2483), Some(21.2226), Some(25.8465)],
+            [Some(16.3552), Some(18.5399), Some(22.4818)],
+            [Some(21.1269), Some(25.4615), Some(30.5300)],
+            [Some(19.8088), Some(23.7585), Some(28.9179)],
+        ],
     ];
-    let sheet_col3 = build_3way_grouped("g3-col", 3, 4, &col_entries);
+    let sheet_col3 = build_3way_opt_grid("g3-col", &col_grid);
     let fac_col3_kr = FactorialAnovaSpec {
         three_way: true,
         max_interaction_order: 3,
         repeated_measures: RepeatedMeasuresDesign::ColumnFactorMatched,
         df_method: MixedModelDfMethod::KenwardRoger,
-        ..FactorialAnovaSpec::default()
+        ..Default::default()
     };
-    let res_c3_kr = run_factorial_anova(
+    let res_c3_kr = run_kind(&sheet_col3, AnalysisKind::FactorialAnova(fac_col3_kr.clone())).unwrap();
+    let res_c3_sat = run_kind(
         &sheet_col3,
-        &AnalysisSpec::new("r3-col-kr", "g3-col", AnalysisKind::FactorialAnova(fac_col3_kr.clone())).unwrap(),
-        &fac_col3_kr,
-    )
-    .unwrap();
-    let fac_col3_sat = FactorialAnovaSpec { df_method: MixedModelDfMethod::Satterthwaite, ..fac_col3_kr };
-    let res_c3_sat = run_factorial_anova(
-        &sheet_col3,
-        &AnalysisSpec::new("r3-col-sat", "g3-col", AnalysisKind::FactorialAnova(fac_col3_sat.clone())).unwrap(),
-        &fac_col3_sat,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec { df_method: MixedModelDfMethod::Satterthwaite, ..fac_col3_kr.clone() }),
     )
     .unwrap();
     assert_approx_eq(full_reml_loglik(&res_c3_kr, 34), -74.452_993_542_4, 1e-2, 1e-3, "3way ColMatched ll");
-    assert_approx_eq(scalar_val(&res_c3_kr, "A: F"), 229.295_783_810_4, 0.5, 2e-3, "3way ColMatched A F_kr");
-    assert_approx_eq(scalar_val(&res_c3_sat, "A: F"), 230.346_425_330_9, 0.5, 2e-3, "3way ColMatched A F_sat");
-    assert_approx_eq(scalar_val(&res_c3_kr, "A × B: Kenward-Roger df"), 7.761_397_416_0, 2e-2, 2e-3, "3way ColMatched AB nu_kr");
-    assert_approx_eq(scalar_val(&res_c3_kr, "A × B × C: F"), 4.354_847_308_6, 2e-2, 3e-3, "3way ColMatched ABC F_kr");
-    assert_approx_eq(scalar_val(&res_c3_sat, "A × B × C: F"), 4.453_185_150_4, 2e-2, 3e-3, "3way ColMatched ABC F_sat");
-    assert!(res_c3_kr.pairwise_comparisons.is_empty()); // Default multiplicity is None -> verify post-hoc too!
+    assert_scalars(
+        &res_c3_kr,
+        &[
+            ("A: F", 229.295_783_810_4, 0.5, 2e-3),
+            ("A × B: Kenward-Roger df", 7.761_397_416_0, 2e-2, 2e-3),
+            ("A × B × C: F", 4.354_847_308_6, 2e-2, 3e-3),
+        ],
+        "3way ColMatched KR",
+    );
+    assert_scalars(&res_c3_sat, &[("A: F", 230.346_425_330_9, 0.5, 2e-3), ("A × B × C: F", 4.453_185_150_4, 2e-2, 3e-3)], "3way ColMatched Sat");
+    assert!(res_c3_kr.pairwise_comparisons.is_empty());
 
-    let fac_col3_post = FactorialAnovaSpec {
-        multiplicity: MultiplicitySpec {
-            method: MultiplicityMethod::Bonferroni,
-            threshold: 0.05,
-            report_confidence_intervals: true,
-            control_column: None,
-            selected_pairs: None,
-        },
-        ..FactorialAnovaSpec {
-            three_way: true,
-            max_interaction_order: 3,
-            repeated_measures: RepeatedMeasuresDesign::ColumnFactorMatched,
-            ..FactorialAnovaSpec::default()
-        }
-    };
-    let res_c3_post = run_factorial_anova(
+    let res_c3_post = run_kind(
         &sheet_col3,
-        &AnalysisSpec::new("r3-col-post", "g3-col", AnalysisKind::FactorialAnova(fac_col3_post.clone())).unwrap(),
-        &fac_col3_post,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            multiplicity: MultiplicitySpec {
+                method: MultiplicityMethod::Bonferroni,
+                threshold: 0.05,
+                report_confidence_intervals: true,
+                control_column: None,
+                selected_pairs: None,
+            },
+            ..fac_col3_kr
+        }),
     )
     .unwrap();
-    assert!(!res_c3_post.pairwise_comparisons.is_empty(), "3-way REML Bonferroni comparisons should be generated");
-    assert!(find_tab(&res_c3_post, "multiple-comparisons-factor-3").rows.len() == 3);
+    assert!(!res_c3_post.pairwise_comparisons.is_empty());
+    assert_eq!(tab_by_id(&res_c3_post, "multiple-comparisons-factor-3").rows.len(), 3);
 }
 #[test]
 fn r36_4a_nested_t_test_and_one_way_kr_vs_satterthwaite_oracles() {
     // 1. Unbalanced 2-group Nested t-test
-    let mut nt2 = NestedTable::new(2, 4, 5).unwrap();
-    let d2: [&[&[f64]]; 2] = [
-        &[&[10.1, 10.5, 9.8], &[13.2, 13.6, 12.9, 13.4], &[8.6, 8.9], &[15.0, 15.3, 14.8, 15.1, 14.9]],
-        &[&[17.2, 17.5, 16.9, 17.4], &[20.1, 20.4], &[16.0, 16.3, 15.8]],
-    ];
-    for (g, cl) in d2.iter().enumerate() {
-        nt2.groups[g].title = format!("G{}", g + 1);
-        for (b, reps) in cl.iter().enumerate() {
-            for (r, &v) in reps.iter().enumerate() {
-                nt2.groups[g].cells[r][b] = Cell::number(v);
-            }
-        }
-    }
+    let nt2 = nested_table(&[
+        ("G1", &[&[10.1, 10.5, 9.8], &[13.2, 13.6, 12.9, 13.4], &[8.6, 8.9], &[15.0, 15.3, 14.8, 15.1, 14.9]]),
+        ("G2", &[&[17.2, 17.5, 16.9, 17.4], &[20.1, 20.4], &[16.0, 16.3, 15.8]]),
+    ]);
     let kr_2 = nested_one_way_anova_with_df_method(&nt2, true, MixedModelDfMethod::KenwardRoger).unwrap();
     let sat_2 = nested_one_way_anova_with_df_method(&nt2, true, MixedModelDfMethod::Satterthwaite).unwrap();
-    assert_approx_eq(kr_2.variance_subclusters, 6.782_804_22, 1e-4, 1e-4, "Nested t s2_u");
-    assert_approx_eq(kr_2.variance_error, 0.068_056_99, 1e-5, 1e-4, "Nested t s2_e");
-    assert_approx_eq(kr_2.f_among_groups, 9.206_036_723_618_7, 1e-3, 1e-4, "Nested t F_kr");
-    assert_approx_eq(sat_2.f_among_groups, 9.206_048_042_097_0, 1e-3, 1e-4, "Nested t F_sat");
-    assert_approx_eq(kr_2.p_among_groups, 0.028_938_818_347_4, 1e-5, 1e-3, "Nested t p_kr");
-    assert_approx_eq(sat_2.p_among_groups, 0.028_938_756_611_3, 1e-5, 1e-3, "Nested t p_sat");
-    assert_approx_eq(kr_2.df2_groups_kenward_roger, 5.000_678_651_584_8, 1e-4, 1e-4, "Nested t nu_kr");
-    assert_approx_eq(sat_2.df2_groups_satterthwaite, 5.000_678_651_584_8, 1e-4, 1e-4, "Nested t nu_sat");
-    assert!(kr_2.f_among_groups < sat_2.f_among_groups, "KR Phi_A scales F below unadjusted Satterthwaite F");
+    for (act, exp, atol, rtol, lbl) in [
+        (kr_2.variance_subclusters, 6.782_804_22, 1e-4, 1e-4, "s2_u"),
+        (kr_2.variance_error, 0.068_056_99, 1e-5, 1e-4, "s2_e"),
+        (kr_2.f_among_groups, 9.206_036_723_618_7, 1e-3, 1e-4, "F_kr"),
+        (sat_2.f_among_groups, 9.206_048_042_097_0, 1e-3, 1e-4, "F_sat"),
+        (kr_2.p_among_groups, 0.028_938_818_347_4, 1e-5, 1e-3, "p_kr"),
+        (sat_2.p_among_groups, 0.028_938_756_611_3, 1e-5, 1e-3, "p_sat"),
+        (kr_2.df2_groups_kenward_roger, 5.000_678_651_584_8, 1e-4, 1e-4, "nu_kr"),
+        (sat_2.df2_groups_satterthwaite, 5.000_678_651_584_8, 1e-4, 1e-4, "nu_sat"),
+    ] {
+        assert_approx_eq(act, exp, atol, rtol, &format!("Nested t {lbl}"));
+    }
+    assert!(kr_2.f_among_groups < sat_2.f_among_groups);
 
     // Verify run_nested_analysis propagates df_method to F, P, Nested t, and Group denominator df
     let s_nt2 = DataSheet::new("nt2", "Nested t", TableArchetype::Nested(nt2)).unwrap();
-    let res_n2_sat = run_nested_analysis(
+    let res_n2_sat = run_kind(
         &s_nt2,
-        &AnalysisSpec::new(
-            "rn2-sat",
-            "nt2",
-            AnalysisKind::NestedComparison(NestedAnalysisSpec {
-                two_group_t_test: true,
-                df_method: MixedModelDfMethod::Satterthwaite,
-                multiplicity: MultiplicitySpec::default(),
-            }),
-        )
-        .unwrap(),
-        &NestedAnalysisSpec { two_group_t_test: true, df_method: MixedModelDfMethod::Satterthwaite, multiplicity: MultiplicitySpec::default() },
+        AnalysisKind::NestedComparison(NestedAnalysisSpec {
+            two_group_t_test: true,
+            df_method: MixedModelDfMethod::Satterthwaite,
+            multiplicity: MultiplicitySpec::default(),
+        }),
     )
     .unwrap();
-    assert_approx_eq(scalar_val(&res_n2_sat, "F (among groups)"), sat_2.f_among_groups, 1e-9, 1e-9, "run_nested_analysis Sat F");
-    assert_approx_eq(scalar_val(&res_n2_sat, "Nested t"), sat_2.t_nested.unwrap(), 1e-9, 1e-9, "run_nested_analysis Sat t");
+    assert_approx_eq(scalar(&res_n2_sat, "F (among groups)"), sat_2.f_among_groups, 1e-9, 1e-9, "run_nested_analysis Sat F");
+    assert_approx_eq(scalar(&res_n2_sat, "Nested t"), sat_2.t_nested.unwrap(), 1e-9, 1e-9, "run_nested_analysis Sat t");
 
     // 2. Unbalanced 3-group Nested 1-way ANOVA
-    let mut nt3 = NestedTable::new(3, 5, 5).unwrap();
-    let d3: [&[&[f64]]; 3] = [
-        &[&[10.1, 10.3, 9.8], &[14.2, 14.5, 13.9, 14.1], &[8.4, 8.6], &[19.1, 19.3, 18.8, 19.0, 19.2]],
-        &[&[15.2, 15.5, 14.9, 15.1], &[18.1, 18.4, 17.9], &[12.3, 12.6, 12.1]],
-        &[&[22.1, 22.4], &[26.2, 26.5, 25.9, 26.1], &[19.5, 19.8, 19.2], &[31.0, 31.3, 30.8], &[24.0, 24.2, 23.9, 24.1]],
-    ];
-    for (g, cl) in d3.iter().enumerate() {
-        nt3.groups[g].title = format!("U{}", g + 1);
-        for (b, reps) in cl.iter().enumerate() {
-            for (r, &v) in reps.iter().enumerate() {
-                nt3.groups[g].cells[r][b] = Cell::number(v);
-            }
-        }
-    }
+    let nt3 = nested_table(&[
+        ("U1", &[&[10.1, 10.3, 9.8], &[14.2, 14.5, 13.9, 14.1], &[8.4, 8.6], &[19.1, 19.3, 18.8, 19.0, 19.2]]),
+        ("U2", &[&[15.2, 15.5, 14.9, 15.1], &[18.1, 18.4, 17.9], &[12.3, 12.6, 12.1]]),
+        ("U3", &[&[22.1, 22.4], &[26.2, 26.5, 25.9, 26.1], &[19.5, 19.8, 19.2], &[31.0, 31.3, 30.8], &[24.0, 24.2, 23.9, 24.1]]),
+    ]);
     let kr_3 = nested_one_way_anova_with_df_method(&nt3, false, MixedModelDfMethod::KenwardRoger).unwrap();
     let sat_3 = nested_one_way_anova_with_df_method(&nt3, false, MixedModelDfMethod::Satterthwaite).unwrap();
-    assert_approx_eq(kr_3.variance_subclusters, 17.728_777_49, 1e-3, 1e-4, "Nested 3grp s2_u");
-    assert_approx_eq(kr_3.variance_error, 0.054_006_13, 1e-4, 1e-4, "Nested 3grp s2_e");
-    assert_approx_eq(kr_3.f_among_groups, 9.615_621_346_361_93, 1e-3, 1e-4, "Nested 3grp F_kr");
-    assert_approx_eq(sat_3.f_among_groups, 9.615_621_834_891_68, 1e-3, 1e-4, "Nested 3grp F_sat");
-    assert_approx_eq(kr_3.df2_groups_kenward_roger, 8.999_766_557_901_31, 1e-3, 1e-4, "Nested 3grp nu_kr");
-    assert_approx_eq(sat_3.df2_groups_satterthwaite, 8.999_766_562_454_09, 1e-3, 1e-4, "Nested 3grp nu_sat");
-    assert_approx_eq(kr_3.p_among_groups, 0.005_832_164_062_51, 1e-5, 1e-3, "Nested 3grp p_kr");
+    for (act, exp, atol, rtol, lbl) in [
+        (kr_3.variance_subclusters, 17.728_777_49, 1e-3, 1e-4, "s2_u"),
+        (kr_3.variance_error, 0.054_006_13, 1e-4, 1e-4, "s2_e"),
+        (kr_3.f_among_groups, 9.615_621_346_361_93, 1e-3, 1e-4, "F_kr"),
+        (sat_3.f_among_groups, 9.615_621_834_891_68, 1e-3, 1e-4, "F_sat"),
+        (kr_3.df2_groups_kenward_roger, 8.999_766_557_901_31, 1e-3, 1e-4, "nu_kr"),
+        (sat_3.df2_groups_satterthwaite, 8.999_766_562_454_09, 1e-3, 1e-4, "nu_sat"),
+        (kr_3.p_among_groups, 0.005_832_164_062_51, 1e-5, 1e-3, "p_kr"),
+    ] {
+        assert_approx_eq(act, exp, atol, rtol, &format!("Nested 3grp {lbl}"));
+    }
 }
