@@ -11,7 +11,7 @@ mod external_archive_interop;
 mod interop_and_export;
 mod issue_59_pzfx_decimal_comma;
 mod prop_format;
-mod pzfx_and_prism_hardening;
+mod pzfx_and_external_archive_hardening;
 mod pzfx_full_roundtrip;
 mod pzfx_interop_defects;
 mod recovery_and_interop_parity;

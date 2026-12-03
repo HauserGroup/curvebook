@@ -29,12 +29,28 @@ use super::super::helpers::{
 use super::super::{PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState};
 use super::{GraphInspectorPopup, advanced_mv_heatmap, push_per_series_patches, push_series_patch, series_primary_color, set_series_primary_color};
 
-const COMMON_PALETTES: [(PaletteId, &str); 4] = [
-    (PaletteId::OkabeIto, "Okabe-Ito"),
-    (PaletteId::PaulTolBright, "Tol Bright"),
-    (PaletteId::PaulTolMuted, "Tol Muted"),
-    (PaletteId::MonochromePrint, "Mono"),
-];
+const COMMON_PALETTES: [PaletteId; 4] = [PaletteId::OkabeIto, PaletteId::PaulTolBright, PaletteId::PaulTolMuted, PaletteId::MonochromePrint];
+
+fn common_palette_label(locale: &str, pal: PaletteId) -> &'static str {
+    match pal {
+        PaletteId::OkabeIto => "Okabe-Ito",
+        PaletteId::PaulTolBright => "Tol Bright",
+        PaletteId::PaulTolMuted => "Tol Muted",
+        PaletteId::MonochromePrint => tr(locale, "inspector.palette.mono"),
+        _ => advanced_palette_label(locale, pal),
+    }
+}
+
+fn advanced_palette_label(locale: &str, pal: PaletteId) -> &'static str {
+    match pal {
+        PaletteId::OkabeIto => tr(locale, "inspector.palette.okabe_ito_cvd"),
+        PaletteId::PaulTolBright => "Paul Tol Bright",
+        PaletteId::PaulTolMuted => "Paul Tol Muted",
+        PaletteId::PaulTolHighContrast => tr(locale, "inspector.palette.paul_tol_high_contrast"),
+        PaletteId::PaulTolVibrant => "Paul Tol Vibrant",
+        PaletteId::MonochromePrint => tr(locale, "inspector.palette.monochrome_print"),
+    }
+}
 
 fn current_series_marker(series: &SeriesSpec) -> Option<MarkerStyle> {
     match &series.gdo {
@@ -94,37 +110,37 @@ const fn extract_series_alpha_byte(gdo: &GraphicalDataObject) -> u8 {
     }
 }
 
-const fn marker_fill_label(mode: MarkerFillMode) -> &'static str {
+fn marker_fill_label(locale: &str, mode: MarkerFillMode) -> &'static str {
     match mode {
-        MarkerFillMode::Filled => "Filled",
-        MarkerFillMode::Open => "Open",
-        MarkerFillMode::SemiFilledTop => "Semi-Top",
-        MarkerFillMode::SemiFilledBottom => "Semi-Bottom",
-        MarkerFillMode::SemiFilledLeft => "Semi-Left",
-        MarkerFillMode::SemiFilledRight => "Semi-Right",
+        MarkerFillMode::Filled => tr(locale, "inspector.graph.fill.filled"),
+        MarkerFillMode::Open => tr(locale, "inspector.graph.fill.open"),
+        MarkerFillMode::SemiFilledTop => tr(locale, "inspector.graph.fill.semi_top"),
+        MarkerFillMode::SemiFilledBottom => tr(locale, "inspector.graph.fill.semi_bottom"),
+        MarkerFillMode::SemiFilledLeft => tr(locale, "inspector.graph.fill.semi_left"),
+        MarkerFillMode::SemiFilledRight => tr(locale, "inspector.graph.fill.semi_right"),
     }
 }
 
-const fn line_dash_label(dash: LineDashStyle) -> &'static str {
+fn line_dash_label(locale: &str, dash: LineDashStyle) -> &'static str {
     match dash {
-        LineDashStyle::Solid => "Solid",
-        LineDashStyle::Dashed => "Dashed",
-        LineDashStyle::Dotted => "Dotted",
-        LineDashStyle::LongDash => "Long Dash",
-        LineDashStyle::DashDot => "Dash-Dot",
-        LineDashStyle::DashDotDot => "Dash-Dot-Dot",
+        LineDashStyle::Solid => tr(locale, "inspector.graph.line_dash.solid"),
+        LineDashStyle::Dashed => tr(locale, "inspector.graph.line_dash.dashed"),
+        LineDashStyle::Dotted => tr(locale, "inspector.graph.line_dash.dotted"),
+        LineDashStyle::LongDash => tr(locale, "inspector.graph.line_dash.long_dash"),
+        LineDashStyle::DashDot => tr(locale, "inspector.graph.line_dash.dash_dot"),
+        LineDashStyle::DashDotDot => tr(locale, "inspector.graph.line_dash.dash_dot_dot"),
     }
 }
 
-const fn error_bar_metric_label(metric: Option<ErrorBarMetric>) -> &'static str {
+fn error_bar_metric_label(locale: &str, metric: Option<ErrorBarMetric>) -> &'static str {
     match metric {
-        None => "Off",
+        None => tr(locale, "import_preview.filter.none"),
         Some(ErrorBarMetric::Sd) => "SD",
         Some(ErrorBarMetric::Sem) => "SEM",
-        Some(ErrorBarMetric::ConfidenceInterval95) => "95% CI",
+        Some(ErrorBarMetric::ConfidenceInterval95) => tr(locale, "inspector.graph.eb.ci95"),
         Some(ErrorBarMetric::InterquartileRange) => "IQR",
-        Some(ErrorBarMetric::Range) => "Range",
-        Some(ErrorBarMetric::ExplicitSubcolumns) => "Explicit",
+        Some(ErrorBarMetric::Range) => tr(locale, "inspector.graph.eb.range"),
+        Some(ErrorBarMetric::ExplicitSubcolumns) => tr(locale, "inspector.graph.eb.explicit"),
     }
 }
 
@@ -267,7 +283,7 @@ pub(super) fn render_data_tab(
             meta,
             ChoiceRowSpec {
                 widget_id: "inspector.graph.show_raw_data",
-                label: "Data points",
+                label: tr(locale, "inspector.graph.show_raw_data"),
                 checked: all_raw_shown,
                 is_radio: false,
                 enabled: ctx_in.enabled,
@@ -297,14 +313,14 @@ pub(super) fn render_data_tab(
 
     if !is_heatmap {
         ui.add_space(gap);
-        widgets::subheader(ui, "Palette");
+        widgets::subheader_name(ui, tr(locale, "inspector.graph.palette"));
         ui.add_space(gap);
         render_common_palette_grid(ui, gs, tokens, ctx_in.enabled, meta, intents);
     }
 
     if matches!(gs.spec.kind, GraphKind::Column | GraphKind::Grouped) {
         ui.add_space(section_gap);
-        widgets::subheader(ui, "Grouped Arrangement");
+        widgets::subheader_name(ui, tr(locale, "inspector.graph.grouped_arrangement"));
         ui.add_space(gap);
         render_grouped_arrangement_grid(ui, gs, ctx_in, meta, intents);
     }
@@ -319,7 +335,7 @@ pub(super) fn render_data_tab(
             meta,
             ChoiceRowSpec {
                 widget_id: "inspector.graph.survival_number_at_risk",
-                label: "Number at Risk",
+                label: tr(locale, "inspector.graph.survival_number_at_risk"),
                 checked: gs.spec.survival_number_at_risk,
                 is_radio: false,
                 enabled: ctx_in.enabled,
@@ -364,7 +380,7 @@ pub(super) fn render_data_tab(
             tokens,
             meta,
             &StudioButtonSpec {
-                label: "Bubble & MV Encoding",
+                label: tr(locale, "inspector.graph.bubble_mv_encoding"),
                 tooltip: "Open Multivariate Bubble Plot settings",
                 selected: false,
                 enabled: ctx_in.enabled,
@@ -382,7 +398,7 @@ pub(super) fn render_data_tab(
         tokens,
         meta,
         &StudioButtonSpec {
-            label: "Apply Style From",
+            label: tr(locale, "btn.apply_style_from"),
             tooltip: "Clone graph styling from another sheet",
             selected: false,
             enabled: ctx_in.enabled,
@@ -419,7 +435,7 @@ fn render_regression_overlay_controls(
     let any_overlay = targets.iter().any(|s| s.regression_overlay.is_some());
     if !compatible_fits.is_empty() || any_overlay {
         ui.add_space(tokens.metrics.space_md);
-        widgets::dim_label(ui, tr(locale, "fg.regression_overlay"));
+        widgets::dim_name(ui, tr(locale, "fg.regression_overlay"));
         ui.add_space(gap);
         ui.horizontal_wrapped(|row| {
             row.spacing_mut().item_spacing = Vec2::splat(gap);
@@ -463,7 +479,7 @@ fn render_regression_overlay_controls(
                     &StudioChipSpec {
                         label: tr(locale, "fg.clear_overlay"),
                         tooltip: "Remove regression curve overlay from series",
-                        max_w: 96.0,
+                        max_w: 120.0,
                         selected: false,
                         enabled: ctx_in.enabled,
                         border_override: None,
@@ -495,7 +511,7 @@ fn render_regression_overlay_controls(
             meta,
             ChoiceRowSpec {
                 widget_id: "inspector.graph.hide_fitted_curve",
-                label: "Fitted curve overlay",
+                label: tr(locale, "inspector.graph.fitted_curve_overlay"),
                 checked: true,
                 is_radio: false,
                 enabled: ctx_in.enabled,
@@ -515,11 +531,12 @@ fn render_regression_overlay_controls(
 }
 
 fn render_series_section_header(ui: &mut egui::Ui, gs: &GraphSheet, sel_idx: usize, apply_all: bool, tokens: &Tokens) {
+    let locale = tokens.locale;
     let count = gs.spec.series.len();
     ui.horizontal(|row| {
-        widgets::subheader(row, "Series");
+        widgets::subheader_name(row, tr(locale, "inspector.graph.series"));
         if count > 1 {
-            let scope_text = if apply_all { format!("All {count}") } else { format!("{} of {count}", sel_idx + 1) };
+            let scope_text = if apply_all { format!("{} ({count})", tr(locale, "results.filter_all")) } else { format!("{} / {count}", sel_idx + 1) };
             row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
                 r.label(egui::RichText::new(scope_text).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
             });
@@ -556,7 +573,7 @@ fn render_series_selector(
                 &StudioSeriesChipSpec {
                     label: tr(locale, "fg.apply_globally"),
                     tooltip: "Edit formatting for all series on this graph at once",
-                    max_w: 112.0,
+                    max_w: 124.0,
                     selected: apply_all,
                     enabled,
                     swatch: SeriesChipSwatch::Multi(&multi_swatches),
@@ -570,7 +587,7 @@ fn render_series_selector(
         }
 
         for (idx, s) in gs.spec.series.iter().enumerate() {
-            let base_lbl = s.legend_label.clone().unwrap_or_else(|| format!("Series {}", idx + 1));
+            let base_lbl = s.legend_label.clone().unwrap_or_else(|| format!("{} {}", tr(locale, "inspector.graph.series"), idx + 1));
             let rgba = series_primary_color(s);
             let swatch = rgba8_to_color32(rgba.with_alpha(255));
             let wid = format!("inspector.graph.series.{idx}");
@@ -625,12 +642,13 @@ fn render_common_palette_grid(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
     let card_w = ((ui.available_width() - gap) * 0.5).max(80.0);
     for pair in COMMON_PALETTES.chunks(2) {
         ui.horizontal(|row| {
             row.spacing_mut().item_spacing.x = gap;
-            for &(pal, lbl) in pair {
+            for &pal in pair {
                 let wid = format!("inspector.graph.palette.{pal:?}");
                 let swatches = [
                     rgba8_to_color32(pal.color_at(0).with_alpha(255)),
@@ -644,7 +662,7 @@ fn render_common_palette_grid(
                     meta,
                     &StudioPaletteCardSpec {
                         widget_id: &wid,
-                        label: lbl,
+                        label: common_palette_label(locale, pal),
                         tooltip: pal.label(),
                         swatches,
                         width: card_w,
@@ -668,13 +686,14 @@ fn render_grouped_arrangement_grid(
     intents: &mut PendingUiIntents,
 ) {
     let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
     let cell_w = ((ui.available_width() - gap) * 0.5).max(72.0);
     let options = [
-        (GroupedArrangement::Interleaved, "Interleaved"),
-        (GroupedArrangement::Separated, "Separated"),
-        (GroupedArrangement::Stacked, "Stacked"),
-        (GroupedArrangement::Superimposed, "Superimposed"),
+        (GroupedArrangement::Interleaved, tr(locale, "inspector.graph.arr.interleaved")),
+        (GroupedArrangement::Separated, tr(locale, "inspector.graph.arr.separated")),
+        (GroupedArrangement::Stacked, tr(locale, "inspector.graph.arr.stacked")),
+        (GroupedArrangement::Superimposed, tr(locale, "inspector.graph.arr.superimposed")),
     ];
     for pair in options.chunks(2) {
         ui.horizontal(|row| {
@@ -718,8 +737,9 @@ fn render_series_color_picker(
     intents: &mut PendingUiIntents,
 ) {
     let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
     let uniform = uniform_rgb(targets);
-    let value_text = uniform.map_or_else(|| String::from("Mixed"), |c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b));
+    let value_text = uniform.map_or_else(|| tr(locale, "inspector.mixed").to_owned(), |c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b));
     let swatch = uniform.map(|c| rgba8_to_color32(c.with_alpha(255)));
     let is_open = state.graph_inspector.active_popup == Some(GraphInspectorPopup::SeriesColor);
     let (resp, clicked) = studio_menu_trigger(
@@ -728,8 +748,9 @@ fn render_series_color_picker(
         meta,
         &StudioMenuTriggerSpec {
             widget_id: "inspector.graph.series_color",
-            label: "Color",
+            label: tr(locale, "inspector.graph.color"),
             value_text: &value_text,
+            is_mixed: uniform.is_none(),
             tooltip: "Choose series color from palette or neutral inks",
             swatch,
             open: is_open,
@@ -741,6 +762,7 @@ fn render_series_color_picker(
         state.graph_inspector.active_popup = if is_open { None } else { Some(GraphInspectorPopup::SeriesColor) };
     }
     if state.graph_inspector.active_popup == Some(GraphInspectorPopup::SeriesColor) && ctx_in.enabled {
+        let swatch_lbl = tr(locale, "inspector.graph.swatch");
         let mut choices: Vec<(String, String, Rgba8)> = gs
             .spec
             .palette
@@ -748,10 +770,14 @@ fn render_series_color_picker(
             .iter()
             .take(8)
             .enumerate()
-            .map(|(i, &c)| (format!("inspector.graph.color.{i}"), format!("Swatch {} (#{:02X}{:02X}{:02X})", i + 1, c.r, c.g, c.b), c))
+            .map(|(i, &c)| (format!("inspector.graph.color.{i}"), format!("{swatch_lbl} {} (#{:02X}{:02X}{:02X})", i + 1, c.r, c.g, c.b), c))
             .collect();
-        choices.push((String::from("inspector.graph.color.black"), String::from("Black (#000000)"), Rgba8::BLACK));
-        choices.push((String::from("inspector.graph.color.gray"), String::from("Gray (#777777)"), Rgba8::rgb(119, 119, 119)));
+        choices.push((String::from("inspector.graph.color.black"), format!("{} (#000000)", tr(locale, "inspector.color.black")), Rgba8::BLACK));
+        choices.push((
+            String::from("inspector.graph.color.gray"),
+            format!("{} (#777777)", tr(locale, "inspector.color.gray")),
+            Rgba8::rgb(119, 119, 119),
+        ));
 
         let entries: Vec<ActionMenuEntry<'_>> = choices
             .iter()
@@ -772,7 +798,7 @@ fn render_series_color_picker(
             ActionMenuSpec::dropdown(
                 egui::Id::unique(("inspector_graph_color_popup", gs.id.as_str())),
                 "popup.inspector.graph.series_color",
-                "Series Color",
+                tr(locale, "inspector.graph.series_color"),
                 ActionMenuAnchor::Trigger(resp.rect),
             ),
             &entries,
@@ -811,7 +837,7 @@ fn render_symbol_controls(
     let any_marker = sample_marker.is_some();
     let marker = sample_marker.unwrap_or_default();
 
-    widgets::subheader(ui, "Symbol");
+    widgets::subheader_name(ui, tr(locale, "inspector.graph.symbol"));
     ui.add_space(gap);
 
     let shapes = [
@@ -883,9 +909,9 @@ fn render_symbol_controls(
     let is_open = state.graph_inspector.active_popup == Some(GraphInspectorPopup::SymbolFill);
     let uniform_fill = uniform_by(targets, |s| current_series_marker(s).map(|m| m.fill_mode));
     let fill_text = match uniform_fill {
-        Some(Some(mode)) => marker_fill_label(mode),
-        Some(None) => "Hidden",
-        None => "Mixed",
+        Some(Some(mode)) => marker_fill_label(locale, mode),
+        Some(None) => tr(locale, "inspector.graph.fill.hidden"),
+        None => tr(locale, "inspector.mixed"),
     };
     let (resp, clicked) = studio_menu_trigger(
         ui,
@@ -895,6 +921,7 @@ fn render_symbol_controls(
             widget_id: "inspector.graph.symbol_fill",
             label: tr(locale, "fg.symbol_fill"),
             value_text: fill_text,
+            is_mixed: uniform_fill.is_none(),
             tooltip: "Choose symbol interior fill style",
             swatch: None,
             open: is_open,
@@ -907,17 +934,17 @@ fn render_symbol_controls(
     }
     if state.graph_inspector.active_popup == Some(GraphInspectorPopup::SymbolFill) && ctx_in.enabled {
         let modes = [
-            ("inspector.graph.fill.filled", "Filled", MarkerFillMode::Filled),
-            ("inspector.graph.fill.open", "Open", MarkerFillMode::Open),
-            ("inspector.graph.fill.semi_top", "Semi-Top", MarkerFillMode::SemiFilledTop),
-            ("inspector.graph.fill.semi_bottom", "Semi-Bottom", MarkerFillMode::SemiFilledBottom),
+            ("inspector.graph.fill.filled", MarkerFillMode::Filled),
+            ("inspector.graph.fill.open", MarkerFillMode::Open),
+            ("inspector.graph.fill.semi_top", MarkerFillMode::SemiFilledTop),
+            ("inspector.graph.fill.semi_bottom", MarkerFillMode::SemiFilledBottom),
         ];
         let entries: Vec<ActionMenuEntry<'_>> = modes
             .iter()
-            .map(|(wid, lbl, m)| {
+            .map(|(wid, m)| {
                 let checked = uniform_fill == Some(Some(*m));
                 ActionMenuEntry::Item(
-                    ActionMenuItem::menu_item(wid, lbl)
+                    ActionMenuItem::menu_item(wid, marker_fill_label(locale, *m))
                         .command_id(Some("graph.setSeries"))
                         .selected(checked)
                         .icon(Some(ActionMenuIcon::Check(checked))),
@@ -931,13 +958,13 @@ fn render_symbol_controls(
             ActionMenuSpec::dropdown(
                 egui::Id::unique(("inspector_graph_fill_popup", gs.id.as_str())),
                 "popup.inspector.graph.symbol_fill",
-                "Symbol Fill",
+                tr(locale, "inspector.graph.symbol_fill"),
                 ActionMenuAnchor::Trigger(resp.rect),
             ),
             &entries,
         );
         if let Some(hit) = out.clicked_entry
-            && let Some(&(_, _, mode)) = modes.get(hit)
+            && let Some(&(_, mode)) = modes.get(hit)
         {
             let mut fields = Map::new();
             fields.insert(String::from("marker"), json!({ "fill_mode": mode }));
@@ -969,16 +996,16 @@ fn render_line_controls(
     let sample_line = current_series_line(series).or_else(|| targets.iter().find_map(current_series_line));
     let any_scatter = targets.iter().any(|s| matches!(s.gdo, GraphicalDataObject::ScatterAndLine { .. }));
 
-    widgets::subheader(ui, "Line");
+    widgets::subheader_name(ui, tr(locale, "inspector.graph.line"));
     ui.add_space(gap);
 
     if any_scatter {
         let is_open = state.graph_inspector.active_popup == Some(GraphInspectorPopup::LineStyle);
         let uniform_dash = uniform_by(targets, |s| current_series_line(s).map(|(d, _)| d));
         let style_text = match uniform_dash {
-            Some(Some(dash)) => line_dash_label(dash),
-            Some(None) => "None",
-            None => "Mixed",
+            Some(Some(dash)) => line_dash_label(locale, dash),
+            Some(None) => tr(locale, "r13.common.none"),
+            None => tr(locale, "inspector.mixed"),
         };
         let (resp, clicked) = studio_menu_trigger(
             ui,
@@ -988,6 +1015,7 @@ fn render_line_controls(
                 widget_id: "inspector.graph.line_dash",
                 label: tr(locale, "fg.line_dash"),
                 value_text: style_text,
+                is_mixed: uniform_dash.is_none(),
                 tooltip: "Set connecting line dash pattern or hide line",
                 swatch: None,
                 open: is_open,
@@ -999,16 +1027,17 @@ fn render_line_controls(
             state.graph_inspector.active_popup = if is_open { None } else { Some(GraphInspectorPopup::LineStyle) };
         }
         if state.graph_inspector.active_popup == Some(GraphInspectorPopup::LineStyle) && ctx_in.enabled {
-            let options: [(&str, &str, Option<LineDashStyle>); 5] = [
-                ("inspector.graph.line_dash.solid", "Solid", Some(LineDashStyle::Solid)),
-                ("inspector.graph.line_dash.dashed", "Dashed", Some(LineDashStyle::Dashed)),
-                ("inspector.graph.line_dash.dotted", "Dotted", Some(LineDashStyle::Dotted)),
-                ("inspector.graph.line_dash.long_dash", "Long Dash", Some(LineDashStyle::LongDash)),
-                ("inspector.graph.line_dash.none", "None", None),
+            let options: [(&str, Option<LineDashStyle>); 5] = [
+                ("inspector.graph.line_dash.solid", Some(LineDashStyle::Solid)),
+                ("inspector.graph.line_dash.dashed", Some(LineDashStyle::Dashed)),
+                ("inspector.graph.line_dash.dotted", Some(LineDashStyle::Dotted)),
+                ("inspector.graph.line_dash.long_dash", Some(LineDashStyle::LongDash)),
+                ("inspector.graph.line_dash.none", None),
             ];
             let entries: Vec<ActionMenuEntry<'_>> = options
                 .iter()
-                .map(|(wid, lbl, opt)| {
+                .map(|(wid, opt)| {
+                    let lbl = opt.map_or_else(|| tr(locale, "r13.common.none"), |d| line_dash_label(locale, d));
                     let checked = uniform_dash == Some(*opt);
                     ActionMenuEntry::Item(
                         ActionMenuItem::menu_item(wid, lbl)
@@ -1025,13 +1054,13 @@ fn render_line_controls(
                 ActionMenuSpec::dropdown(
                     egui::Id::unique(("inspector_graph_line_popup", gs.id.as_str())),
                     "popup.inspector.graph.line_dash",
-                    "Line Style",
+                    tr(locale, "inspector.graph.line_style"),
                     ActionMenuAnchor::Trigger(resp.rect),
                 ),
                 &entries,
             );
             if let Some(hit) = out.clicked_entry
-                && let Some(&(_, _, opt)) = options.get(hit)
+                && let Some(&(_, opt)) = options.get(hit)
             {
                 let mut fields = Map::new();
                 match opt {
@@ -1058,7 +1087,7 @@ fn render_line_controls(
         meta,
         &StudioLengthSpinnerSpec {
             widget_id: "inspector.graph.line_width_pt",
-            label: "Width",
+            label: tr(locale, "inspector.width"),
             command_id: Some("graph.setSeries"),
             value_pt: cur_width,
             min_pt: 0.25,
@@ -1119,7 +1148,7 @@ fn render_bar_width_controls(
     let disp_w = series.bar_width_override_pt.or_else(|| targets.iter().find_map(|s| s.bar_width_override_pt)).unwrap_or(24.0);
     let all_auto = targets.iter().all(|s| s.bar_width_override_pt.is_none());
 
-    widgets::subheader(ui, tr(locale, "fg.bar_width"));
+    widgets::subheader_name(ui, tr(locale, "fg.bar_width"));
     ui.add_space(gap);
     match studio_length_spinner_pt(
         ui,
@@ -1127,7 +1156,7 @@ fn render_bar_width_controls(
         meta,
         &StudioLengthSpinnerSpec {
             widget_id: "inspector.graph.bar_width_pt",
-            label: "Width",
+            label: tr(locale, "inspector.width"),
             command_id: Some("graph.setSeries"),
             value_pt: disp_w,
             min_pt: 2.0,
@@ -1204,12 +1233,13 @@ fn render_error_bar_controls(
     intents: &mut PendingUiIntents,
 ) {
     let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
     let uniform_metric = uniform_by(targets, |s| s.y_error_bars.map(|e| e.metric));
     let any_eb = targets.iter().any(|s| s.y_error_bars.is_some());
-    let metric_text = uniform_metric.map_or("Mixed", error_bar_metric_label);
+    let metric_text = uniform_metric.map_or_else(|| tr(locale, "inspector.mixed"), |m| error_bar_metric_label(locale, m));
 
-    widgets::subheader(ui, "Error Bars");
+    widgets::subheader_name(ui, tr(locale, "w5.graph_type.error_bars"));
     ui.add_space(gap);
 
     let is_open = state.graph_inspector.active_popup == Some(GraphInspectorPopup::ErrorBarMetric);
@@ -1219,8 +1249,9 @@ fn render_error_bar_controls(
         meta,
         &StudioMenuTriggerSpec {
             widget_id: "inspector.graph.eb_metric",
-            label: "Metric",
+            label: tr(locale, "inspector.graph.eb.metric"),
             value_text: metric_text,
+            is_mixed: uniform_metric.is_none(),
             tooltip: "Select Y error bar dispersion metric",
             swatch: None,
             open: is_open,
@@ -1233,19 +1264,19 @@ fn render_error_bar_controls(
     }
     if state.graph_inspector.active_popup == Some(GraphInspectorPopup::ErrorBarMetric) && ctx_in.enabled {
         let options = [
-            ("inspector.graph.eb.off", "Off", None),
-            ("inspector.graph.eb.sd", "SD", Some(ErrorBarMetric::Sd)),
-            ("inspector.graph.eb.sem", "SEM", Some(ErrorBarMetric::Sem)),
-            ("inspector.graph.eb.ci95", "95% CI", Some(ErrorBarMetric::ConfidenceInterval95)),
-            ("inspector.graph.eb.iqr", "IQR", Some(ErrorBarMetric::InterquartileRange)),
-            ("inspector.graph.eb.range", "Range", Some(ErrorBarMetric::Range)),
+            ("inspector.graph.eb.off", None),
+            ("inspector.graph.eb.sd", Some(ErrorBarMetric::Sd)),
+            ("inspector.graph.eb.sem", Some(ErrorBarMetric::Sem)),
+            ("inspector.graph.eb.ci95", Some(ErrorBarMetric::ConfidenceInterval95)),
+            ("inspector.graph.eb.iqr", Some(ErrorBarMetric::InterquartileRange)),
+            ("inspector.graph.eb.range", Some(ErrorBarMetric::Range)),
         ];
         let entries: Vec<ActionMenuEntry<'_>> = options
             .iter()
-            .map(|(wid, lbl, m)| {
+            .map(|(wid, m)| {
                 let checked = uniform_metric == Some(*m);
                 ActionMenuEntry::Item(
-                    ActionMenuItem::menu_item(wid, lbl)
+                    ActionMenuItem::menu_item(wid, error_bar_metric_label(locale, *m))
                         .command_id(Some("graph.setSeries"))
                         .selected(checked)
                         .icon(Some(ActionMenuIcon::Check(checked))),
@@ -1259,13 +1290,13 @@ fn render_error_bar_controls(
             ActionMenuSpec::dropdown(
                 egui::Id::unique(("inspector_graph_eb_popup", gs.id.as_str())),
                 "popup.inspector.graph.eb_metric",
-                "Error Bar Metric",
+                tr(locale, "inspector.graph.eb.metric_title"),
                 ActionMenuAnchor::Trigger(resp.rect),
             ),
             &entries,
         );
         if let Some(hit) = out.clicked_entry
-            && let Some(&(_, _, opt)) = options.get(hit)
+            && let Some(&(_, opt)) = options.get(hit)
         {
             let val = match opt {
                 None => Value::Null,
@@ -1283,9 +1314,9 @@ fn render_error_bar_controls(
     if any_eb {
         ui.add_space(gap);
         let dirs = [
-            (ErrorBarDirection::Both, "Both", "inspector.graph.eb_dir.both"),
-            (ErrorBarDirection::UpperOnly, "Upper", "inspector.graph.eb_dir.upper"),
-            (ErrorBarDirection::LowerOnly, "Lower", "inspector.graph.eb_dir.lower"),
+            (ErrorBarDirection::Both, tr(locale, "r13.axes.dir_both"), "inspector.graph.eb_dir.both"),
+            (ErrorBarDirection::UpperOnly, tr(locale, "inspector.graph.eb_dir.upper"), "inspector.graph.eb_dir.upper"),
+            (ErrorBarDirection::LowerOnly, tr(locale, "inspector.graph.eb_dir.lower"), "inspector.graph.eb_dir.lower"),
         ];
         let uniform_dir = uniform_eb_direction(targets);
         let active_dir = uniform_dir.and_then(|dir| dirs.iter().position(|(d, _, _)| *d == dir)).unwrap_or(usize::MAX);
@@ -1310,19 +1341,20 @@ fn render_graph_orientation_control(
         return;
     }
     let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
     ui.add_space(tokens.metrics.space_md);
-    widgets::subheader(ui, "Orientation");
+    widgets::subheader_name(ui, tr(locale, "inspector.graph.orientation"));
     ui.add_space(tokens.metrics.space_xs);
     let opts = [
         SegmentedOption {
             widget_id: "inspector.graph.orientation.vertical",
-            label: "Vertical",
+            label: tr(locale, "inspector.graph.orientation.vertical"),
             tooltip: Some("Orient plot vertically"),
             value: Some(json!("vertical")),
         },
         SegmentedOption {
             widget_id: "inspector.graph.orientation.horizontal",
-            label: "Horizontal",
+            label: tr(locale, "inspector.graph.orientation.horizontal"),
             tooltip: Some("Orient plot horizontally"),
             value: Some(json!("horizontal")),
         },
@@ -1367,7 +1399,7 @@ fn render_data_advanced_section(
         let targets: &[SeriesSpec] = if apply_all { &gs.spec.series } else { std::slice::from_ref(series) };
 
         // Opacity
-        widgets::dim_label(ui, tr(locale, "fg.opacity"));
+        widgets::dim_name(ui, tr(locale, "fg.opacity"));
         ui.add_space(gap);
         let uniform_pct = uniform_by(targets, |s| ((f64::from(extract_series_alpha_byte(&s.gdo)) / 255.0) * 100.0).round() as u8);
         let quarter_w = ((ui.available_width() - gap * 3.0) * 0.25).max(48.0);
@@ -1410,7 +1442,7 @@ fn render_data_advanced_section(
                 meta,
                 ChoiceRowSpec {
                     widget_id: "inspector.graph.show_symbols",
-                    label: "Show symbols",
+                    label: tr(locale, "inspector.graph.show_symbols"),
                     checked: show_symbols,
                     is_radio: false,
                     enabled: ctx_in.enabled,
@@ -1463,14 +1495,15 @@ fn render_data_advanced_section(
             let all_scatter = targets.iter().all(|s| matches!(s.gdo, GraphicalDataObject::ScatterAndLine { .. }));
             let all_bar = targets.iter().all(|s| matches!(s.gdo, GraphicalDataObject::BarWithReplicates { .. }));
             ui.add_space(group_gap);
-            widgets::dim_label(ui, "Series Display");
+            widgets::dim_name(ui, tr(locale, "inspector.graph.series_display"));
             ui.add_space(gap);
             let half_w = ((ui.available_width() - gap) * 0.5).max(80.0);
             ui.horizontal(|row| {
                 row.spacing_mut().item_spacing.x = gap;
-                for (slug, lbl, target_bar, selected) in
-                    [("scatter_line", "Scatter / Line", false, all_scatter), ("bar_replicates", "Bar with Replicates", true, all_bar)]
-                {
+                for (slug, lbl, target_bar, selected) in [
+                    ("scatter_line", tr(locale, "inspector.graph.display.scatter_line"), false, all_scatter),
+                    ("bar_replicates", tr(locale, "inspector.graph.display.bar_replicates"), true, all_bar),
+                ] {
                     if studio_sized_button(
                         row,
                         tokens,
@@ -1517,13 +1550,17 @@ fn render_data_advanced_section(
             })
             .flatten();
             ui.add_space(group_gap);
-            widgets::dim_label(ui, "Connecting Line Mode");
+            widgets::dim_name(ui, tr(locale, "inspector.graph.connecting_line_mode"));
             ui.add_space(gap);
             ui.horizontal_wrapped(|row| {
                 row.spacing_mut().item_spacing = Vec2::splat(gap);
                 for (slug, lbl, mode) in [
-                    ("summary_center", "Summary center", ReplicateLineMode::SummaryCenter),
-                    ("individual_trajectories", "Individual trajectories", ReplicateLineMode::IndividualReplicateTrajectories),
+                    ("summary_center", tr(locale, "inspector.graph.replicate_lines.summary_center"), ReplicateLineMode::SummaryCenter),
+                    (
+                        "individual_trajectories",
+                        tr(locale, "inspector.graph.replicate_lines.individual"),
+                        ReplicateLineMode::IndividualReplicateTrajectories,
+                    ),
                 ] {
                     if studio_chip(
                         row,
@@ -1532,7 +1569,7 @@ fn render_data_advanced_section(
                         &StudioChipSpec {
                             label: lbl,
                             tooltip: "Connect replicate centers or individual subject trajectories",
-                            max_w: 140.0,
+                            max_w: 168.0,
                             selected: uniform_rl == Some(mode),
                             enabled: ctx_in.enabled,
                             border_override: None,
@@ -1670,7 +1707,7 @@ fn render_data_advanced_section(
                 meta,
                 ChoiceRowSpec {
                     widget_id: "inspector.graph.half_violin_with_points",
-                    label: "Half-Violin + Points (Raincloud)",
+                    label: tr(locale, "inspector.graph.half_violin_raincloud"),
                     checked: all_half,
                     is_radio: false,
                     enabled: ctx_in.enabled,
@@ -1714,13 +1751,15 @@ fn render_data_advanced_section(
 
         // Series Y Axis Binding (Left Y / Right Y2)
         ui.add_space(group_gap);
-        widgets::dim_label(ui, tr(locale, "fg.series_y_axis"));
+        widgets::dim_name(ui, tr(locale, "fg.series_y_axis"));
         ui.add_space(gap);
         let uniform_y2 = uniform_by(targets, |s| s.bind_to_right_y2);
         let half_w = ((ui.available_width() - gap) * 0.5).max(72.0);
         ui.horizontal(|row| {
             row.spacing_mut().item_spacing.x = gap;
-            for (slug, lbl, y2_target) in [("left_y", "Left Y", false), ("right_y2", "Right Y2", true)] {
+            for (slug, lbl, y2_target) in
+                [("left_y", tr(locale, "inspector.graph.axis.left_y"), false), ("right_y2", tr(locale, "inspector.graph.axis.right_y2"), true)]
+            {
                 if studio_sized_button(
                     row,
                     tokens,
@@ -1753,7 +1792,7 @@ fn render_data_advanced_section(
             enabled: ctx_in.enabled,
             disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
             allow_unit_switch: false,
-            ..ScrubUnitFieldConfig::new("inspector.graph.series_offset_x", "Horizontal Nudge (X)", -1000.0, 1000.0)
+            ..ScrubUnitFieldConfig::new("inspector.graph.series_offset_x", tr(locale, "inspector.graph.series_offset_x"), -1000.0, 1000.0)
         };
         match studio_numeric_spinner(ui, tokens, meta, series.offset.x_data, &mut state.graph_inspector.series_offset_x_spinner, off_cfg) {
             StudioSpinnerOutcome::Pending(x_val) => {
@@ -1795,7 +1834,7 @@ fn render_data_advanced_section(
             meta,
             ChoiceRowSpec {
                 widget_id: "inspector.graph.forest_show_pooled_diamond",
-                label: "Show pooled summary diamond",
+                label: tr(locale, "inspector.graph.forest_pooled_diamond"),
                 checked: gs.spec.forest_show_pooled_diamond,
                 is_radio: false,
                 enabled: ctx_in.enabled,
@@ -1821,7 +1860,7 @@ fn render_data_advanced_section(
             meta,
             ChoiceRowSpec {
                 widget_id: "inspector.graph.estimation_paired_lines",
-                label: "Connect matched pairs with slope lines",
+                label: tr(locale, "inspector.graph.estimation_paired_lines"),
                 checked: gs.spec.estimation_paired_lines,
                 is_radio: false,
                 enabled: ctx_in.enabled,
@@ -1850,8 +1889,9 @@ fn render_advanced_palette_and_cvd(
     intents: &mut PendingUiIntents,
 ) {
     let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
-    widgets::dim_label(ui, "All Color Palettes");
+    widgets::dim_name(ui, tr(locale, "inspector.graph.all_palettes"));
     ui.add_space(gap);
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
@@ -1862,9 +1902,9 @@ fn render_advanced_palette_and_cvd(
                 tokens,
                 meta,
                 &StudioChipSpec {
-                    label: pal.label(),
+                    label: advanced_palette_label(locale, pal),
                     tooltip: pal.label(),
-                    max_w: 112.0,
+                    max_w: 148.0,
                     selected: gs.spec.palette == pal,
                     enabled: ctx_in.enabled,
                     border_override: None,
@@ -1896,16 +1936,16 @@ fn render_advanced_palette_and_cvd(
     });
 
     ui.add_space(tokens.metrics.space_sm);
-    widgets::dim_label(ui, "CVD Swatch Preview");
+    widgets::dim_name(ui, tr(locale, "inspector.graph.cvd_preview"));
     ui.add_space(gap);
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
         for (slug, lbl, cvd) in [
-            ("none", "Normal", None),
-            ("protan", "Protan", Some(CvdKind::Protanopia)),
-            ("deutan", "Deutan", Some(CvdKind::Deuteranopia)),
-            ("tritan", "Tritan", Some(CvdKind::Tritanopia)),
-            ("achroma", "Grayscale", Some(CvdKind::Achromatopsia)),
+            ("none", tr(locale, "inspector.cvd.normal"), None),
+            ("protan", tr(locale, "inspector.cvd.protan"), Some(CvdKind::Protanopia)),
+            ("deutan", tr(locale, "inspector.cvd.deutan"), Some(CvdKind::Deuteranopia)),
+            ("tritan", tr(locale, "inspector.cvd.tritan"), Some(CvdKind::Tritanopia)),
+            ("achroma", tr(locale, "inspector.cvd.grayscale"), Some(CvdKind::Achromatopsia)),
         ] {
             if studio_chip(
                 row,
@@ -1914,7 +1954,7 @@ fn render_advanced_palette_and_cvd(
                 &StudioChipSpec {
                     label: lbl,
                     tooltip: "Simulate color vision deficiency on palette swatches",
-                    max_w: 76.0,
+                    max_w: 96.0,
                     selected: state.graph_inspector.cvd_preview == cvd,
                     enabled: ctx_in.enabled,
                     border_override: None,

@@ -30,6 +30,16 @@ use super::super::{
 };
 use super::InspectorMvOorPolicy;
 
+fn colormap_label(locale: &str, cmap: ColormapId) -> &'static str {
+    match cmap {
+        ColormapId::Viridis => "Viridis",
+        ColormapId::Cividis => tr(locale, "inspector.colormap.cividis_cvd"),
+        ColormapId::Plasma => "Plasma",
+        ColormapId::DivergingBlueRed => tr(locale, "inspector.colormap.diverging_blue_red"),
+        ColormapId::Grayscale => tr(locale, "inspector.cvd.grayscale"),
+    }
+}
+
 fn current_heatmap_ramp(gs: &GraphSheet) -> (ColormapId, bool, Option<(f64, f64)>) {
     if let Some(enc) = &gs.spec.multivariate
         && let ColorChannelMapping::Continuous { ramp, domain_clamp, .. } = &enc.color
@@ -122,7 +132,7 @@ pub(super) fn render_heatmap_advanced(
         }
     }
 
-    widgets::subheader(ui, "Heatmap Color Mapping");
+    widgets::subheader_name(ui, tr(locale, "inspector.heatmap.color_mapping"));
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
         for &cmap in &ColormapId::ALL {
@@ -131,9 +141,9 @@ pub(super) fn render_heatmap_advanced(
                 tokens,
                 meta,
                 &StudioChipSpec {
-                    label: cmap.label(),
+                    label: colormap_label(locale, cmap),
                     tooltip: "Select heatmap colormap ramp",
-                    max_w: 96.0,
+                    max_w: 148.0,
                     selected: cur_cmap == cmap,
                     enabled: ctx_in.enabled,
                     border_override: None,
@@ -234,7 +244,7 @@ pub(super) fn render_heatmap_advanced(
         let mut validate_range = false;
         ui.horizontal_wrapped(|row| {
             row.spacing_mut().item_spacing = Vec2::splat(gap);
-            row.label("Min:");
+            row.label(format!("{}:", tr(locale, "axes.min")));
             let min_r = studio_text_input(
                 row,
                 tokens,
@@ -243,13 +253,13 @@ pub(super) fn render_heatmap_advanced(
                 &StudioTextInputSpec {
                     id: min_id,
                     widget_id: "inspector.graph.heatmap.min",
-                    label: "Heatmap Min",
-                    hint: "Min",
+                    label: tr(locale, "inspector.heatmap.min"),
+                    hint: tr(locale, "axes.min"),
                     width: 68.0,
                     enabled: ctx_in.enabled,
                 },
             );
-            row.label("Max:");
+            row.label(format!("{}:", tr(locale, "axes.max")));
             let max_r = studio_text_input(
                 row,
                 tokens,
@@ -258,8 +268,8 @@ pub(super) fn render_heatmap_advanced(
                 &StudioTextInputSpec {
                     id: max_id,
                     widget_id: "inspector.graph.heatmap.max",
-                    label: "Heatmap Max",
-                    hint: "Max",
+                    label: tr(locale, "inspector.heatmap.max"),
+                    hint: tr(locale, "axes.max"),
                     width: 68.0,
                     enabled: ctx_in.enabled,
                 },
@@ -294,7 +304,7 @@ pub(super) fn render_heatmap_advanced(
 
     // Heatmap Labels & Borders
     ui.add_space(tokens.metrics.space_sm);
-    widgets::subheader(ui, "Heatmap Labels & Borders");
+    widgets::subheader_name(ui, tr(locale, "inspector.heatmap.labels_borders"));
     let raw_hm_labels = gs.spec.heatmap_labels;
     let mut hm_labels = overlay_pending_heatmap_labels(&gs.id, raw_hm_labels, state.pending_edit.as_ref());
     let mut hm_labels_dirty = false;
@@ -322,7 +332,7 @@ pub(super) fn render_heatmap_advanced(
     }
 
     ui.add_space(gap);
-    widgets::dim_label(ui, tr(locale, "r13.heatmap.row_labels"));
+    widgets::dim_name(ui, tr(locale, "r13.heatmap.row_labels"));
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
         for (slug, key, mode) in [
@@ -337,7 +347,7 @@ pub(super) fn render_heatmap_advanced(
                 &StudioChipSpec {
                     label: tr(locale, key),
                     tooltip: "Select heatmap row label source",
-                    max_w: 92.0,
+                    max_w: 116.0,
                     selected: hm_labels.row_labels == mode,
                     enabled: ctx_in.enabled,
                     border_override: None,
@@ -354,7 +364,7 @@ pub(super) fn render_heatmap_advanced(
     });
 
     ui.add_space(gap);
-    widgets::dim_label(ui, tr(locale, "r13.heatmap.col_labels"));
+    widgets::dim_name(ui, tr(locale, "r13.heatmap.col_labels"));
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
         for (slug, key, mode) in [
@@ -369,7 +379,7 @@ pub(super) fn render_heatmap_advanced(
                 &StudioChipSpec {
                     label: tr(locale, key),
                     tooltip: "Select heatmap column label source",
-                    max_w: 96.0,
+                    max_w: 124.0,
                     selected: hm_labels.column_labels == mode,
                     enabled: ctx_in.enabled,
                     border_override: None,
@@ -386,13 +396,13 @@ pub(super) fn render_heatmap_advanced(
     });
 
     ui.add_space(gap);
-    widgets::dim_label(ui, tr(locale, "fg.heatmap.tick_angle"));
+    widgets::dim_name(ui, tr(locale, "fg.heatmap.tick_angle"));
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
         for (lbl, deg, angle_variant) in [
-            ("0 deg", 0.0_f64, HeatmapColumnLabelAngle::Horizontal0),
-            ("45 deg", 45.0_f64, HeatmapColumnLabelAngle::Angled45),
-            ("90 deg", 90.0_f64, HeatmapColumnLabelAngle::Vertical90),
+            ("0°", 0.0_f64, HeatmapColumnLabelAngle::Horizontal0),
+            ("45°", 45.0_f64, HeatmapColumnLabelAngle::Angled45),
+            ("90°", 90.0_f64, HeatmapColumnLabelAngle::Vertical90),
         ] {
             let selected = hm_labels.column_angle == angle_variant;
             if studio_chip(
@@ -427,7 +437,7 @@ pub(super) fn render_heatmap_advanced(
         enabled: ctx_in.enabled,
         disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
         allow_unit_switch: false,
-        ..ScrubUnitFieldConfig::new("inspector.graph.heatmap.cell_gap", "Tile Gap", 0.0, 12.0)
+        ..ScrubUnitFieldConfig::new("inspector.graph.heatmap.cell_gap", tr(locale, "inspector.heatmap.tile_gap"), 0.0, 12.0)
     };
     match studio_numeric_spinner(ui, tokens, meta, raw_hm_labels.cell_gap_pt, &mut state.graph_inspector.heatmap_gap_spinner, gap_cfg) {
         StudioSpinnerOutcome::Pending(v) => {
@@ -514,8 +524,8 @@ fn collect_mv_levels(doc: &ProjectDocument, gs: &GraphSheet, enc: &MultivariateG
     (Vec::new(), true)
 }
 
-fn var_name(names: &[String], idx: usize) -> &str {
-    names.get(idx).map_or("Var", String::as_str)
+fn var_name<'a>(names: &'a [String], idx: usize, locale: &str) -> &'a str {
+    names.get(idx).map_or_else(|| tr(locale, "inspector.mv.var_fallback"), String::as_str)
 }
 
 fn clamp_mv_max_radius_pt(min_radius_pt: f64, max_val: f64) -> (f64, f64) {
@@ -566,7 +576,7 @@ pub(super) fn render_mv_advanced(
     intents: &mut PendingUiIntents,
 ) {
     let Some(raw_enc) = gs.spec.multivariate.as_ref() else {
-        widgets::dim_label(ui, "No Multivariate encoding attached.");
+        widgets::dim_name(ui, tr(ctx_in.tokens.locale, "inspector.mv.no_encoding"));
         return;
     };
     let mut enc = overlay_pending_multivariate(&gs.id, raw_enc, state.pending_edit.as_ref());
@@ -600,7 +610,7 @@ pub(super) fn render_mv_advanced(
     }
 
     // Plot Mode
-    widgets::subheader(ui, "Multivariate Channels");
+    widgets::subheader_name(ui, tr(locale, "inspector.mv.channels"));
     let is_bubble = matches!(enc.plot_mode, MultivariatePlotMode::BubbleScatter);
     let is_cat_summary = matches!(enc.plot_mode, MultivariatePlotMode::CategoricalSummary { .. });
     ui.horizontal_wrapped(|row| {
@@ -612,7 +622,7 @@ pub(super) fn render_mv_advanced(
             &StudioChipSpec {
                 label: tr(locale, "fg.mv.bubble_scatter"),
                 tooltip: "Plot continuous X vs Y bubble scatter",
-                max_w: 118.0,
+                max_w: 148.0,
                 selected: is_bubble,
                 enabled: ctx_in.enabled,
                 border_override: None,
@@ -632,7 +642,7 @@ pub(super) fn render_mv_advanced(
             &StudioChipSpec {
                 label: tr(locale, "fg.mv.categorical_summary"),
                 tooltip: "Summarize Y distribution across categorical X levels",
-                max_w: 136.0,
+                max_w: 164.0,
                 selected: is_cat_summary,
                 enabled: ctx_in.enabled,
                 border_override: None,
@@ -659,9 +669,15 @@ pub(super) fn render_mv_advanced(
 
     // X / Y variables
     ui.add_space(gap);
-    widgets::dim_label(
+    widgets::dim_name(
         ui,
-        &format!("X: #{} {} · Y: #{} {}", enc.x_column + 1, var_name(&var_names, enc.x_column), enc.y_column + 1, var_name(&var_names, enc.y_column)),
+        &format!(
+            "X: #{} {} · Y: #{} {}",
+            enc.x_column + 1,
+            var_name(&var_names, enc.x_column, locale),
+            enc.y_column + 1,
+            var_name(&var_names, enc.y_column, locale)
+        ),
     );
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
@@ -670,9 +686,9 @@ pub(super) fn render_mv_advanced(
             tokens,
             meta,
             &StudioChipSpec {
-                label: "Next X Col",
+                label: tr(locale, "inspector.mv.next_x_col"),
                 tooltip: "Cycle X variable column",
-                max_w: 96.0,
+                max_w: 120.0,
                 selected: false,
                 enabled: ctx_in.enabled && !var_names.is_empty(),
                 border_override: None,
@@ -692,9 +708,9 @@ pub(super) fn render_mv_advanced(
             tokens,
             meta,
             &StudioChipSpec {
-                label: "Next Y Col",
+                label: tr(locale, "inspector.mv.next_y_col"),
                 tooltip: "Cycle Y variable column",
-                max_w: 96.0,
+                max_w: 120.0,
                 selected: false,
                 enabled: ctx_in.enabled && !var_names.is_empty(),
                 border_override: None,
@@ -712,7 +728,7 @@ pub(super) fn render_mv_advanced(
 
     // Color channel mapping
     ui.add_space(gap);
-    widgets::dim_label(ui, "Color Channel");
+    widgets::dim_name(ui, tr(locale, "inspector.mv.color_channel"));
     let is_const = matches!(enc.color, ColorChannelMapping::Constant(_));
     let is_cat = matches!(enc.color, ColorChannelMapping::Categorical { .. });
     let is_cont = matches!(enc.color, ColorChannelMapping::Continuous { .. });
@@ -723,9 +739,9 @@ pub(super) fn render_mv_advanced(
             tokens,
             meta,
             &StudioChipSpec {
-                label: "Uniform",
+                label: tr(locale, "inspector.mv.uniform"),
                 tooltip: "Constant series color",
-                max_w: 76.0,
+                max_w: 96.0,
                 selected: is_const,
                 enabled: ctx_in.enabled,
                 border_override: None,
@@ -744,9 +760,9 @@ pub(super) fn render_mv_advanced(
             tokens,
             meta,
             &StudioChipSpec {
-                label: "Categorical",
+                label: tr(locale, "inspector.mv.categorical"),
                 tooltip: "Color by categorical column",
-                max_w: 92.0,
+                max_w: 116.0,
                 selected: is_cat,
                 enabled: ctx_in.enabled,
                 border_override: None,
@@ -765,9 +781,9 @@ pub(super) fn render_mv_advanced(
             tokens,
             meta,
             &StudioChipSpec {
-                label: "Continuous",
+                label: tr(locale, "inspector.mv.continuous"),
                 tooltip: "Color by continuous variable ramp",
-                max_w: 92.0,
+                max_w: 116.0,
                 selected: is_cont,
                 enabled: ctx_in.enabled,
                 border_override: None,
@@ -783,9 +799,9 @@ pub(super) fn render_mv_advanced(
         }
         let col_btn_lbl = match &enc.color {
             ColorChannelMapping::Categorical { column, .. } | ColorChannelMapping::Continuous { column, .. } => {
-                format!("Color: #{} {}", column + 1, var_name(&var_names, *column))
+                format!("{}: #{} {}", tr(locale, "inspector.graph.color"), column + 1, var_name(&var_names, *column, locale))
             }
-            ColorChannelMapping::Constant(_) => String::from("Next Color Col"),
+            ColorChannelMapping::Constant(_) => tr(locale, "inspector.mv.next_color_col").to_owned(),
         };
         if studio_chip(
             row,
@@ -832,15 +848,23 @@ pub(super) fn render_mv_advanced(
             .unwrap_or_default();
         state.graph_inspector.mv_selected_level = Some(sel_level.clone());
         ui.add_space(gap);
-        widgets::dim_label(ui, &format!("Levels ({}): {}", if level_is_x { "X" } else { "Color" }, levels.join(" › ")));
+        widgets::dim_name(
+            ui,
+            &format!(
+                "{} ({}): {}",
+                tr(locale, "inspector.mv.levels"),
+                if level_is_x { "X" } else { tr(locale, "inspector.graph.color") },
+                levels.join(" › ")
+            ),
+        );
         ui.horizontal_wrapped(|row| {
             row.spacing_mut().item_spacing = Vec2::splat(gap);
             for (wid, op, lbl) in [
-                ("inspector.graph.mv.level_cycle", "cycle", "Next"),
-                ("inspector.graph.mv.level_top", "top", "Top"),
-                ("inspector.graph.mv.level_up", "up", "Up"),
-                ("inspector.graph.mv.level_down", "down", "Down"),
-                ("inspector.graph.mv.level_end", "end", "End"),
+                ("inspector.graph.mv.level_cycle", "cycle", tr(locale, "inspector.mv.level.next")),
+                ("inspector.graph.mv.level_top", "top", tr(locale, "inspector.mv.level.top")),
+                ("inspector.graph.mv.level_up", "up", tr(locale, "inspector.mv.level.up")),
+                ("inspector.graph.mv.level_down", "down", tr(locale, "inspector.mv.level.down")),
+                ("inspector.graph.mv.level_end", "end", tr(locale, "inspector.mv.level.end")),
             ] {
                 if studio_chip(
                     row,
@@ -849,7 +873,7 @@ pub(super) fn render_mv_advanced(
                     &StudioChipSpec {
                         label: lbl,
                         tooltip: "Reorder selected categorical level",
-                        max_w: 58.0,
+                        max_w: 80.0,
                         selected: false,
                         enabled: ctx_in.enabled,
                         border_override: None,
@@ -879,7 +903,7 @@ pub(super) fn render_mv_advanced(
 
     // Layer Overlays
     ui.add_space(gap);
-    widgets::dim_label(ui, "Layer Overlays");
+    widgets::dim_name(ui, tr(locale, "inspector.mv.layer_overlays"));
     if choice_row(
         ui,
         tokens,
@@ -934,13 +958,13 @@ pub(super) fn render_mv_advanced(
         state.graph_inspector.mv_clamp_error = None;
     }
     ui.add_space(gap);
-    widgets::dim_label(ui, "Color Domain Clamp");
+    widgets::dim_name(ui, tr(locale, "inspector.mv.color_domain_clamp"));
     let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
     let mut validate_clamp = false;
     let mut commit_clamp = false;
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
-        row.label("Min:");
+        row.label(format!("{}:", tr(locale, "axes.min")));
         let min_r = studio_text_input(
             row,
             tokens,
@@ -949,13 +973,13 @@ pub(super) fn render_mv_advanced(
             &StudioTextInputSpec {
                 id: min_id,
                 widget_id: "inspector.graph.mv.color_clamp_min",
-                label: "Clamp Min",
-                hint: "Auto",
+                label: tr(locale, "inspector.mv.clamp_min"),
+                hint: tr(locale, "axes.auto"),
                 width: 68.0,
                 enabled: ctx_in.enabled && is_cont_now,
             },
         );
-        row.label("Max:");
+        row.label(format!("{}:", tr(locale, "axes.max")));
         let max_r = studio_text_input(
             row,
             tokens,
@@ -964,8 +988,8 @@ pub(super) fn render_mv_advanced(
             &StudioTextInputSpec {
                 id: max_id,
                 widget_id: "inspector.graph.mv.color_clamp_max",
-                label: "Clamp Max",
-                hint: "Auto",
+                label: tr(locale, "inspector.mv.clamp_max"),
+                hint: tr(locale, "axes.auto"),
                 width: 68.0,
                 enabled: ctx_in.enabled && is_cont_now,
             },
@@ -1013,7 +1037,7 @@ pub(super) fn render_mv_advanced(
             &StudioChipSpec {
                 label: tr(locale, "fg.mv.clamp_to_bounds"),
                 tooltip: "Clamp out-of-range values to Min/Max bounds",
-                max_w: 118.0,
+                max_w: 148.0,
                 selected: is_cont_now && state.graph_inspector.mv_out_of_range == InspectorMvOorPolicy::ClampToBounds,
                 enabled: ctx_in.enabled && is_cont_now,
                 border_override: None,
@@ -1040,7 +1064,7 @@ pub(super) fn render_mv_advanced(
             &StudioChipSpec {
                 label: tr(locale, "fg.mv.auto_scale_no_clamp"),
                 tooltip: "Clear color domain clamp and auto-scale",
-                max_w: 128.0,
+                max_w: 160.0,
                 selected: is_cont_now && state.graph_inspector.mv_out_of_range == InspectorMvOorPolicy::Omit,
                 enabled: ctx_in.enabled && is_cont_now,
                 border_override: None,
@@ -1080,11 +1104,12 @@ fn render_mv_symbol_sizing_controls(
     intents: &mut PendingUiIntents,
 ) -> bool {
     let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
     let mut enc_changed = false;
 
     ui.add_space(gap);
-    widgets::dim_label(ui, "Symbol Sizing");
+    widgets::dim_name(ui, tr(locale, "inspector.mv.symbol_sizing"));
     let is_var_size = matches!(enc.size, SizeChannelMapping::Variable { .. });
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
@@ -1093,9 +1118,9 @@ fn render_mv_symbol_sizing_controls(
             tokens,
             meta,
             &StudioChipSpec {
-                label: "Uniform",
+                label: tr(locale, "inspector.mv.uniform"),
                 tooltip: "Fixed symbol radius",
-                max_w: 84.0,
+                max_w: 96.0,
                 selected: !is_var_size,
                 enabled: ctx_in.enabled,
                 border_override: None,
@@ -1113,9 +1138,9 @@ fn render_mv_symbol_sizing_controls(
             tokens,
             meta,
             &StudioChipSpec {
-                label: "Continuous Var",
+                label: tr(locale, "inspector.mv.continuous_var"),
                 tooltip: "Scale bubble radius by continuous variable",
-                max_w: 112.0,
+                max_w: 136.0,
                 selected: is_var_size,
                 enabled: ctx_in.enabled,
                 border_override: None,
@@ -1144,7 +1169,7 @@ fn render_mv_symbol_sizing_controls(
                 enabled: ctx_in.enabled,
                 disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
                 allow_unit_switch: false,
-                ..ScrubUnitFieldConfig::new("inspector.graph.mv.constant_radius", "Radius", 1.0, 24.0)
+                ..ScrubUnitFieldConfig::new("inspector.graph.mv.constant_radius", tr(locale, "inspector.mv.radius"), 1.0, 24.0)
             };
             match studio_numeric_spinner(ui, tokens, meta, raw_radius_pt, &mut state.graph_inspector.mv_min_radius_spinner, cfg) {
                 StudioSpinnerOutcome::Pending(val) => {
@@ -1179,7 +1204,7 @@ fn render_mv_symbol_sizing_controls(
                 tokens,
                 meta,
                 &StudioChipSpec {
-                    label: &format!("Size Col: #{} {}", column + 1, var_name(var_names, column)),
+                    label: &format!("{}: #{} {}", tr(locale, "inspector.mv.size_col"), column + 1, var_name(var_names, column, locale)),
                     tooltip: "Cycle continuous size variable column",
                     max_w: 160.0,
                     selected: false,
@@ -1215,7 +1240,7 @@ fn render_mv_symbol_sizing_controls(
                 enabled: ctx_in.enabled,
                 disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
                 allow_unit_switch: false,
-                ..ScrubUnitFieldConfig::new("inspector.graph.mv.min_radius", "Min Radius", 1.0, cur_min.max(24.0))
+                ..ScrubUnitFieldConfig::new("inspector.graph.mv.min_radius", tr(locale, "inspector.mv.min_radius"), 1.0, cur_min.max(24.0))
             };
             match studio_numeric_spinner(ui, tokens, meta, cur_min, &mut state.graph_inspector.mv_min_radius_spinner, min_cfg) {
                 StudioSpinnerOutcome::Pending(min_val) => {
@@ -1249,7 +1274,7 @@ fn render_mv_symbol_sizing_controls(
                 enabled: ctx_in.enabled,
                 disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
                 allow_unit_switch: false,
-                ..ScrubUnitFieldConfig::new("inspector.graph.mv.max_radius", "Max Radius", 1.0, active_min.max(36.0))
+                ..ScrubUnitFieldConfig::new("inspector.graph.mv.max_radius", tr(locale, "inspector.mv.max_radius"), 1.0, active_min.max(36.0))
             };
             match studio_numeric_spinner(ui, tokens, meta, cur_max, &mut state.graph_inspector.mv_max_radius_spinner, max_cfg) {
                 StudioSpinnerOutcome::Pending(max_val) => {

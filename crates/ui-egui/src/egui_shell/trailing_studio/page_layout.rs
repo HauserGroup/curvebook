@@ -52,13 +52,13 @@ pub(super) fn render_page_layout_composer_studio(
     intents: &mut PendingUiIntents,
 ) {
     let tokens = ctx_in.tokens;
-    let locale = &tokens.locale;
+    let locale = tokens.locale;
     let spec = &ls.spec;
 
     ui.label(egui::RichText::new(format!("{:.1} × {:.1} {:?}", spec.width, spec.height, spec.unit)).size(11.5).strong().color(tokens.text_strong));
 
     ui.add_space(4.0);
-    widgets::subheader(ui, "Journal Column Presets");
+    widgets::subheader_name(ui, tr(locale, "inspector.layout.journal_presets"));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
         let is_85 = (spec.width - 85.0).abs() < 0.5;
@@ -146,9 +146,9 @@ pub(super) fn render_page_layout_composer_studio(
             tokens,
             meta,
             &StudioChipSpec {
-                label: "Letter",
+                label: tr(locale, "inspector.layout.preset_letter"),
                 tooltip: "US Letter portrait (8.5 × 11 in)",
-                max_w: 58.0,
+                max_w: 92.0,
                 selected: false,
                 enabled: ctx_in.enabled,
                 border_override: None,
@@ -163,18 +163,18 @@ pub(super) fn render_page_layout_composer_studio(
     });
 
     ui.add_space(4.0);
-    widgets::subheader(ui, "Orientation & Margins");
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
+    widgets::subheader_name(ui, tr(locale, "inspector.layout.orientation_margins"));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
         let is_port = spec.orientation == PageOrientation::Portrait;
         if studio_chip(
             ui,
             tokens,
             meta,
             &StudioChipSpec {
-                label: "Portrait",
+                label: tr(locale, "inspector.layout.portrait"),
                 tooltip: "Portrait page orientation",
-                max_w: 74.0,
+                max_w: 116.0,
                 selected: is_port,
                 enabled: ctx_in.enabled,
                 border_override: None,
@@ -191,9 +191,9 @@ pub(super) fn render_page_layout_composer_studio(
             tokens,
             meta,
             &StudioChipSpec {
-                label: "Landscape",
+                label: tr(locale, "inspector.layout.landscape"),
                 tooltip: "Landscape page orientation",
-                max_w: 84.0,
+                max_w: 116.0,
                 selected: !is_port,
                 enabled: ctx_in.enabled,
                 border_override: None,
@@ -274,7 +274,7 @@ pub(super) fn render_page_layout_composer_studio(
     }
 
     ui.add_space(4.0);
-    widgets::subheader(ui, "DPI & Snap");
+    widgets::subheader_name(ui, tr(locale, "inspector.layout.dpi_snap"));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
         for dpi in [300u16, 600, 1200] {
@@ -304,7 +304,7 @@ pub(super) fn render_page_layout_composer_studio(
                 state.layout_dpi = dpi;
             }
         }
-        let snap_lbl = if state.snap_enabled { "Snap: On" } else { "Snap: Off" };
+        let snap_lbl = if state.snap_enabled { tr(locale, "inspector.layout.snap_on") } else { tr(locale, "inspector.layout.snap_off") };
         if studio_chip(
             ui,
             tokens,
@@ -312,7 +312,7 @@ pub(super) fn render_page_layout_composer_studio(
             &StudioChipSpec {
                 label: snap_lbl,
                 tooltip: "Snap dragged panels to page margins and neighbor edges",
-                max_w: 68.0,
+                max_w: 132.0,
                 selected: state.snap_enabled,
                 enabled: ctx_in.enabled,
                 border_override: None,
@@ -328,7 +328,7 @@ pub(super) fn render_page_layout_composer_studio(
     });
 
     ui.add_space(4.0);
-    widgets::subheader(ui, tr(locale, "inspector.layout.grid"));
+    widgets::subheader_name(ui, tr(locale, "inspector.layout.grid"));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
         for (rows, cols, lbl) in [(1u8, 1u8, "1×1"), (1, 2, "1×2"), (2, 1, "2×1"), (2, 2, "2×2"), (2, 3, "2×3")] {
@@ -368,7 +368,7 @@ pub(super) fn render_page_layout_composer_studio(
     });
 
     ui.add_space(4.0);
-    widgets::subheader(ui, "Panel Alignment & Badges");
+    widgets::subheader_name(ui, tr(locale, "inspector.layout.alignment_badges"));
     if studio_full_button(
         ui,
         tokens,
@@ -388,12 +388,12 @@ pub(super) fn render_page_layout_composer_studio(
             .push_engine("layout.alignOrigins", json!({ "sheet_id": ls.id.as_str(), "align": !spec.align_plot_origins, "normalize_bounds": true }));
     }
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
         for (style, slug, lbl) in [
             (PanelBadgeStyle::UpperCaseLetters, "uppercase", "A, B"),
             (PanelBadgeStyle::LowerCaseLetters, "lowercase", "a, b"),
-            (PanelBadgeStyle::None, "none", "None"),
+            (PanelBadgeStyle::None, "none", tr(locale, "r13.common.none")),
         ] {
             let wid = format!("inspector.layout.badge.{slug}");
             if studio_chip(
@@ -403,7 +403,7 @@ pub(super) fn render_page_layout_composer_studio(
                 &StudioChipSpec {
                     label: lbl,
                     tooltip: "Panel badge lettering",
-                    max_w: 54.0,
+                    max_w: 88.0,
                     selected: spec.panel_badges == style,
                     enabled: ctx_in.enabled,
                     border_override: None,
@@ -427,14 +427,14 @@ pub(super) fn render_page_layout_composer_studio(
     render_selected_panel_bounds_controls(ui, app, ls, target_panel_idx, state, ctx_in, meta, intents);
 
     ui.add_space(6.0);
-    widgets::subheader(ui, "Panel Z-Order & Scaling");
+    widgets::subheader_name(ui, tr(locale, "inspector.layout.zorder_scaling"));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
         for (slug, lbl, action_str) in [
-            ("front", "Front", "bring_to_front"),
-            ("forward", "Forward", "bring_forward"),
-            ("backward", "Backward", "send_backward"),
-            ("back", "Back", "send_to_back"),
+            ("front", tr(locale, "inspector.layout.zorder_front"), "bring_to_front"),
+            ("forward", tr(locale, "inspector.layout.zorder_forward"), "bring_forward"),
+            ("backward", tr(locale, "inspector.layout.zorder_backward"), "send_backward"),
+            ("back", tr(locale, "inspector.layout.zorder_back"), "send_to_back"),
         ] {
             let wid = format!("inspector.layout.zorder.{slug}");
             if studio_chip(
@@ -444,7 +444,7 @@ pub(super) fn render_page_layout_composer_studio(
                 &StudioChipSpec {
                     label: lbl,
                     tooltip: "Reorder panel paint z-order depth",
-                    max_w: 56.0,
+                    max_w: 118.0,
                     selected: false,
                     enabled: can_reorder,
                     border_override: None,
@@ -466,7 +466,7 @@ pub(super) fn render_page_layout_composer_studio(
         tokens,
         meta,
         &StudioButtonSpec {
-            label: "Equalize Scaling",
+            label: tr(locale, "cmd.ui.layout.equalizeScaling.open"),
             tooltip: "Match plot scaling across live graph panels",
             selected: false,
             enabled: ctx_in.enabled && has_live_graphs,
@@ -489,7 +489,7 @@ pub(super) fn render_page_layout_composer_studio(
         tokens,
         meta,
         &StudioButtonSpec {
-            label: "Layout Composer",
+            label: tr(locale, "cmd.ui.layout.composer.open"),
             tooltip: "Open full Page Layout Composer dialog",
             selected: false,
             enabled: ctx_in.enabled,
@@ -506,7 +506,7 @@ pub(super) fn render_page_layout_composer_studio(
         tokens,
         meta,
         &StudioButtonSpec {
-            label: "Export Figure",
+            label: tr(locale, "cmd.ui.export.figure.open"),
             tooltip: "Export layout page to PDF, SVG, or PNG",
             selected: false,
             enabled: ctx_in.enabled,
@@ -529,11 +529,12 @@ fn render_layout_add_panel_controls(
     intents: &mut PendingUiIntents,
 ) {
     let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
     ui.add_space(6.0);
-    widgets::subheader(ui, "Add Graph Panel");
+    widgets::subheader_name(ui, tr(locale, "inspector.layout.add_graph_panel"));
     let graphs = &app.document().graph_sheets;
     if graphs.is_empty() {
-        ui.label(egui::RichText::new("No graph sheets in document.").small().color(tokens.text_muted));
+        ui.label(egui::RichText::new(tr(locale, "inspector.layout.no_graph_sheets")).small().color(tokens.text_muted));
         return;
     }
     ui.horizontal_wrapped(|ui| {
@@ -622,18 +623,21 @@ fn render_selected_panel_bounds_controls(
         flush_existing_draft(state, intents);
     }
 
+    let locale = ctx_in.tokens.locale;
     ui.add_space(6.0);
-    widgets::subheader(ui, "Selected Panel Size");
+    widgets::subheader_name(ui, tr(locale, "inspector.layout.selected_panel_size"));
     let mut w_pt = matching_draft.as_ref().map_or(bounds.width, |d| d.width_pt);
     let mut h_pt = matching_draft.as_ref().map_or(bounds.height, |d| d.height_pt);
-    let (w_sized, h_sized) = ui
-        .horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-            let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
-            let spin_size = Vec2::new(68.0, 24.0);
-            ui.label("W:");
+    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+    let spin_size = Vec2::new(68.0, 24.0);
+    let panel_width_lbl = tr(locale, "inspector.layout.panel_width");
+    let panel_height_lbl = tr(locale, "inspector.layout.panel_height");
+    let w_sized = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(format!("{}:", tr(locale, "inspector.width")));
             let w_top = ui.cursor().top();
-            let w_sized = if w_top >= vis_clip.bottom() || w_top + spin_size.y <= vis_clip.top() {
+            if w_top >= vis_clip.bottom() || w_top + spin_size.y <= vis_clip.top() {
                 ui.allocate_space(spin_size);
                 None
             } else {
@@ -642,13 +646,13 @@ fn render_selected_panel_bounds_controls(
                         ui.add_sized(spin_size, egui::DragValue::new(&mut w_pt).range(24.0..=2000.0).speed(1.0).suffix(" pt"))
                     })
                     .inner;
-                resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, "Panel Width (pt)"));
+                resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, panel_width_lbl));
                 if resp.rect.intersect(vis_clip).is_positive() {
                     crate::egui_shell::form_ctx::FormCtx::workspace(ui, ctx_in.tokens, meta).record_visible(
                         &resp,
                         "inspector.layout.panel.width_pt",
                         "spinbutton",
-                        "Panel Width (pt)",
+                        panel_width_lbl,
                         Some("layout.setSpec"),
                         Some(json!({ "width_pt": w_pt, "panel_index": target_panel_idx })),
                         enabled,
@@ -656,11 +660,15 @@ fn render_selected_panel_bounds_controls(
                     );
                 }
                 Some(resp)
-            };
-
-            ui.label("H:");
+            }
+        })
+        .inner;
+    let h_sized = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(format!("{}:", tr(locale, "inspector.height")));
             let h_top = ui.cursor().top();
-            let h_sized = if h_top >= vis_clip.bottom() || h_top + spin_size.y <= vis_clip.top() {
+            if h_top >= vis_clip.bottom() || h_top + spin_size.y <= vis_clip.top() {
                 ui.allocate_space(spin_size);
                 None
             } else {
@@ -669,13 +677,13 @@ fn render_selected_panel_bounds_controls(
                         ui.add_sized(spin_size, egui::DragValue::new(&mut h_pt).range(24.0..=2000.0).speed(1.0).suffix(" pt"))
                     })
                     .inner;
-                resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, "Panel Height (pt)"));
+                resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, panel_height_lbl));
                 if resp.rect.intersect(vis_clip).is_positive() {
                     crate::egui_shell::form_ctx::FormCtx::workspace(ui, ctx_in.tokens, meta).record_visible(
                         &resp,
                         "inspector.layout.panel.height_pt",
                         "spinbutton",
-                        "Panel Height (pt)",
+                        panel_height_lbl,
                         Some("layout.setSpec"),
                         Some(json!({ "height_pt": h_pt, "panel_index": target_panel_idx })),
                         enabled,
@@ -683,8 +691,7 @@ fn render_selected_panel_bounds_controls(
                     );
                 }
                 Some(resp)
-            };
-            (w_sized, h_sized)
+            }
         })
         .inner;
 

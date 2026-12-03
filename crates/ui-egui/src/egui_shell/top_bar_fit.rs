@@ -4,7 +4,7 @@
 // Adapted from upstream MIT OR Apache-2.0 pure-egui helpers; see ATTRIBUTION.md and NOTICE.
 
 //! Deterministic top-bar right-group width fitting solver and rank-ordered toolbar overflow solver
-//! (`docs/planning/gui-layout-spec.md` §3.1, `docs/design-language.md` §4).
+//! (`docs/implementation/gui-layout-spec.md` §3.1, `docs/interface-design.md` I4.2).
 
 use crate::menus::ActionRank;
 
@@ -106,7 +106,7 @@ pub struct RankedToolbarFit {
     pub used_width_pt: f32,
 }
 
-/// Deterministic priority-based toolbar overflow solver (`docs/design-language.md` §4).
+/// Deterministic priority-based toolbar overflow solver (`docs/interface-design.md` I4.2).
 ///
 /// Drops [`ActionRank::Overflow`] items into `"⋯"` first (from trailing to leading), then
 /// [`ActionRank::Secondary`], keeping [`ActionRank::Primary`] visible until last while preserving

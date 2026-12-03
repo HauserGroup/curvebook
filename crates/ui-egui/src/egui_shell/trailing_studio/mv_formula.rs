@@ -168,12 +168,12 @@ pub(in crate::egui_shell) fn unique_new_calc_title(mv: &MultipleVariablesTable, 
     format!("Calc {}", mv.variables.len() + 1)
 }
 
-fn role_label(role: VariableRole) -> &'static str {
+fn role_label(locale: &str, role: VariableRole) -> &'static str {
     match role {
-        VariableRole::Continuous => "Continuous",
-        VariableRole::Categorical => "Categorical",
-        VariableRole::Label => "Label",
-        VariableRole::Calculated => "Calculated",
+        VariableRole::Continuous => tr(locale, "inspector.mv.continuous"),
+        VariableRole::Categorical => tr(locale, "inspector.mv.categorical"),
+        VariableRole::Label => tr(locale, "inspector.label"),
+        VariableRole::Calculated => tr(locale, "inspector.mv.role_calculated"),
     }
 }
 
@@ -191,7 +191,7 @@ fn render_mv_variable_selector(
     let frozen_reason = ds.frozen.then_some("data sheet is frozen (read-only)");
     let col_count = mv.variables.len();
     let creating_new_col = active_col == col_count;
-    widgets::subheader(ui, tr(tokens.locale, "mv.panel.var_name"));
+    widgets::subheader_name(ui, tr(tokens.locale, "mv.panel.var_name"));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xs);
         let max_w = (ui.available_width() * 0.48).max(60.0);
@@ -228,14 +228,15 @@ fn render_mv_variable_selector(
                 };
             }
         }
+        let new_col_lbl = format!("+ {}", tr(tokens.locale, "toolbar.new"));
         let new_col_clicked = studio_chip(
             ui,
             tokens,
             meta,
             &StudioChipSpec {
-                label: "+ New",
+                label: &new_col_lbl,
                 tooltip: "Create a new calculated variable column without overwriting existing data",
-                max_w: 68.0,
+                max_w: 92.0,
                 selected: creating_new_col,
                 enabled: editable,
                 border_override: None,
@@ -297,11 +298,11 @@ fn render_mv_function_reference(
     meta: &mut FrameInspectMeta,
 ) {
     let tokens = ctx_in.tokens;
-    let locale = &tokens.locale;
+    let locale = tokens.locale;
     let editable = ctx_in.enabled && !ds.frozen;
     let frozen_reason = ds.frozen.then_some("data sheet is frozen (read-only)");
     ui.add_space(tokens.metrics.space_xs);
-    widgets::subheader(ui, tr(locale, "mv.panel.func_ref"));
+    widgets::subheader_name(ui, tr(locale, "mv.panel.func_ref"));
     let filter_hint = tr(locale, "mv.panel.search_funcs");
     let mut fn_filter_edit = egui::TextEdit::singleline(&mut state.mv_fn_filter).desired_width(ui.available_width()).hint_text(filter_hint);
     if !ctx_in.enabled {
@@ -368,7 +369,7 @@ fn render_mv_function_reference(
                 }
             });
             if !matched_any {
-                widgets::dim_label(ui, tr(locale, "mv.panel.no_matching_funcs"));
+                widgets::dim_name(ui, tr(locale, "mv.panel.no_matching_funcs"));
             }
         });
     });
@@ -394,7 +395,7 @@ pub(super) fn render_mv_formula_studio(
     intents: &mut PendingUiIntents,
 ) {
     let tokens = ctx_in.tokens;
-    let locale = &tokens.locale;
+    let locale = tokens.locale;
     let editable = ctx_in.enabled && !ds.frozen;
     let frozen_reason = ds.frozen.then_some("data sheet is frozen (read-only)");
     let col_count = mv.variables.len();
@@ -424,18 +425,20 @@ pub(super) fn render_mv_formula_studio(
     let creating_new_col = active_col == col_count;
 
     ui.add_space(4.0);
-    let sub_tabs = [tr(locale, "mv.editor_btn"), "Role & Levels"];
-    if let Some(next_sub) = widgets::tab_bar(ui, &sub_tabs, state.mv_sub_tab) {
+    let sub_tabs = [tr(locale, "mv.editor_btn"), tr(locale, "inspector.mv.role_and_levels")];
+    if let Some(next_sub) = widgets::tab_bar_names(ui, &sub_tabs, state.mv_sub_tab) {
         state.mv_sub_tab = next_sub;
     }
     ui.add_space(4.0);
     if ds.frozen {
-        ui.colored_label(tokens.text_muted, "Frozen (read-only): formula and role edits are locked.");
+        ui.colored_label(tokens.text_muted, tr(locale, "inspector.mv.frozen_locked"));
         ui.add_space(2.0);
     }
 
     if state.mv_sub_tab == 0 {
-        let mut resp_title = egui::TextEdit::singleline(&mut state.mv_title_draft).desired_width(ui.available_width()).hint_text("Variable title");
+        let mut resp_title = egui::TextEdit::singleline(&mut state.mv_title_draft)
+            .desired_width(ui.available_width())
+            .hint_text(tr(locale, "inspector.mv.variable_title_hint"));
         if !editable {
             resp_title = resp_title.interactive(false);
         }
@@ -444,7 +447,7 @@ pub(super) fn render_mv_formula_studio(
         }
 
         ui.add_space(4.0);
-        widgets::subheader(ui, "f(x) =");
+        widgets::subheader_name(ui, "f(x) =");
         let mut formula_edit = egui::TextEdit::singleline(&mut state.mv_formula_draft).desired_width(ui.available_width()).hint_text("= [Dose] * 2");
         if !editable {
             formula_edit = formula_edit.interactive(false);
@@ -457,7 +460,7 @@ pub(super) fn render_mv_formula_studio(
             &f_resp,
             "inspector.mv.formula_input",
             "textbox",
-            "f(x) formula",
+            tr(locale, "inspector.mv.formula_label"),
             Some("table.setCalculatedVariable"),
             Some(json!(state.mv_formula_draft)),
             editable,
@@ -468,19 +471,23 @@ pub(super) fn render_mv_formula_studio(
         state.mv_operand_highlights = resolve_formula_operand_highlights(&mv.variables, &state.mv_formula_draft);
 
         // Live validation + cycle badge
+        let valid_msg = || {
+            format!(
+                "{} • {}: {}",
+                tr(locale, "inspector.mv.formula_valid"),
+                tr(locale, "inspector.mv.operand_highlights"),
+                state.mv_operand_highlights.len()
+            )
+        };
         let syntax_status = if state.mv_formula_draft.trim().is_empty() {
-            Ok("Enter an expression referencing [Columns]".to_owned())
+            Ok(tr(locale, "inspector.mv.formula_empty_hint").to_owned())
         } else {
-            parse_formula(&state.mv_formula_draft)
-                .map(|_| format!("Valid formula • {} operand highlight(s)", state.mv_operand_highlights.len()))
-                .map_err(|e| e.to_string())
+            parse_formula(&state.mv_formula_draft).map(|_| valid_msg()).map_err(|e| e.to_string())
         };
         let formula_status = if state.mv_formula_draft.trim().is_empty() || creating_new_col {
             syntax_status.clone()
         } else {
-            validate_no_formula_cycle(mv, active_col, &state.mv_formula_draft)
-                .map(|()| format!("Valid formula • {} operand highlight(s)", state.mv_operand_highlights.len()))
-                .map_err(|e| e.to_string())
+            validate_no_formula_cycle(mv, active_col, &state.mv_formula_draft).map(|()| valid_msg()).map_err(|e| e.to_string())
         };
         match &formula_status {
             Ok(msg) => ui.label(egui::RichText::new(msg).size(tokens.metrics.font_ui_small_pt).color(tokens.link_green)),
@@ -490,7 +497,7 @@ pub(super) fn render_mv_formula_studio(
         // Colored operand column outline chips
         if !state.mv_operand_highlights.is_empty() {
             ui.add_space(2.0);
-            widgets::dim_label(ui, "Operand Highlights");
+            widgets::dim_name(ui, tr(locale, "inspector.mv.operand_highlights"));
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xs);
                 for (i, hl) in state.mv_operand_highlights.iter().enumerate() {
@@ -522,7 +529,7 @@ pub(super) fn render_mv_formula_studio(
             !creating_new_col && mv.variables.get(active_col).is_some_and(|v| matches!(v.source, VariableSource::Calculated { .. }));
         let can_apply = editable && !state.mv_formula_draft.trim().is_empty() && formula_status.is_ok();
         let apply_reason = frozen_reason.or_else(|| (!can_apply).then_some("enter a valid non-circular formula"));
-        let apply_label = if creating_new_col { "Add Calculated Column" } else { "Apply Formula" };
+        let apply_label = if creating_new_col { tr(locale, "inspector.mv.add_calculated_col") } else { tr(locale, "inspector.mv.apply_formula") };
         ui.add_space(4.0);
         if studio_full_button(
             ui,
@@ -604,7 +611,7 @@ pub(super) fn render_mv_formula_studio(
                 tokens,
                 meta,
                 &StudioButtonSpec {
-                    label: "Add as New Calculated Column",
+                    label: tr(locale, "inspector.mv.add_new_calculated_col"),
                     tooltip: "Append a new calculated column without overwriting the focused entered column",
                     selected: false,
                     enabled: can_add_new,
@@ -628,7 +635,7 @@ pub(super) fn render_mv_formula_studio(
         }
 
         ui.add_space(6.0);
-        widgets::subheader(ui, tr(locale, "mv.panel.column_vars"));
+        widgets::subheader_name(ui, tr(locale, "mv.panel.column_vars"));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xs);
             let max_w = (ui.available_width() * 0.48).max(56.0);
@@ -677,7 +684,7 @@ pub(super) fn render_mv_formula_studio(
         tokens,
         meta,
         &StudioButtonSpec {
-            label: "Manage All Variables",
+            label: tr(locale, "inspector.mv.manage_all_vars"),
             tooltip: "Open full Variable Manager & Formula Bar",
             selected: false,
             enabled: ctx_in.enabled,
@@ -708,23 +715,23 @@ fn render_mv_role_and_levels_tab(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let active_col = state.mv_selected_col;
-    let Some(var) = mv.variables.get(active_col) else {
-        widgets::dim_label(ui, "Apply or create this new calculated variable in Formula Editor before assigning its role or levels.");
-        return;
-    };
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
+    let active_col = state.mv_selected_col;
+    let Some(var) = mv.variables.get(active_col) else {
+        widgets::dim_name(ui, tr(locale, "inspector.mv.create_before_role"));
+        return;
+    };
     let editable = ctx_in.enabled && !ds.frozen;
     let frozen_reason = ds.frozen.then_some("data sheet is frozen (read-only)");
     let cur_role = var.role;
-    ui.label(egui::RichText::new(format!("{} ({})", var.title, role_label(cur_role))).size(12.0).strong().color(tokens.text_strong));
+    ui.label(egui::RichText::new(format!("{} ({})", var.title, role_label(locale, cur_role))).size(12.0).strong().color(tokens.text_strong));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xs);
         for (slug, lbl, r_kind) in [
-            ("continuous", "Continuous", VariableRole::Continuous),
-            ("categorical", "Categorical", VariableRole::Categorical),
-            ("label", "Label", VariableRole::Label),
+            ("continuous", tr(locale, "inspector.mv.continuous"), VariableRole::Continuous),
+            ("categorical", tr(locale, "inspector.mv.categorical"), VariableRole::Categorical),
+            ("label", tr(locale, "inspector.label"), VariableRole::Label),
         ] {
             let wid = format!("inspector.mv.role.{slug}");
             let role_enabled = editable && cur_role != VariableRole::Calculated;
@@ -736,7 +743,7 @@ fn render_mv_role_and_levels_tab(
                 &StudioChipSpec {
                     label: lbl,
                     tooltip: "Assign variable semantic role",
-                    max_w: 88.0,
+                    max_w: 124.0,
                     selected: cur_role == r_kind,
                     enabled: role_enabled,
                     border_override: None,
@@ -754,14 +761,22 @@ fn render_mv_role_and_levels_tab(
 
     if cur_role == VariableRole::Categorical {
         ui.add_space(6.0);
-        widgets::subheader(ui, tr(locale, "mv.vars.order_mode"));
+        widgets::subheader_name(ui, tr(locale, "mv.vars.order_mode"));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xs);
             for (order_slug, lbl, active) in [
-                ("entry_order", "Entry", matches!(var.level_order.order, LevelOrderKind::EntryOrder)),
+                ("entry_order", tr(locale, "inspector.mv.order_entry"), matches!(var.level_order.order, LevelOrderKind::EntryOrder)),
                 ("alphabetical", "A-Z", matches!(var.level_order.order, LevelOrderKind::Alphabetical)),
-                ("frequency_descending", "Freq ↓", matches!(var.level_order.order, LevelOrderKind::FrequencyDescending)),
-                ("frequency_ascending", "Freq ↑", matches!(var.level_order.order, LevelOrderKind::FrequencyAscending)),
+                (
+                    "frequency_descending",
+                    tr(locale, "inspector.mv.order_freq_desc"),
+                    matches!(var.level_order.order, LevelOrderKind::FrequencyDescending),
+                ),
+                (
+                    "frequency_ascending",
+                    tr(locale, "inspector.mv.order_freq_asc"),
+                    matches!(var.level_order.order, LevelOrderKind::FrequencyAscending),
+                ),
             ] {
                 let wid = format!("inspector.mv.order.{order_slug}");
                 let r = studio_chip(
@@ -771,7 +786,7 @@ fn render_mv_role_and_levels_tab(
                     &StudioChipSpec {
                         label: lbl,
                         tooltip: "Set categorical level ordering",
-                        max_w: 74.0,
+                        max_w: 104.0,
                         selected: active,
                         enabled: editable,
                         border_override: None,
@@ -791,12 +806,16 @@ fn render_mv_role_and_levels_tab(
         });
 
         ui.add_space(4.0);
-        let mut from_edit = egui::TextEdit::singleline(&mut state.mv_recode_from).desired_width(ui.available_width()).hint_text("Recode from level");
+        let mut from_edit = egui::TextEdit::singleline(&mut state.mv_recode_from)
+            .desired_width(ui.available_width())
+            .hint_text(tr(locale, "inspector.mv.recode_from_hint"));
         if !editable {
             from_edit = from_edit.interactive(false);
         }
         ui.add(from_edit);
-        let mut to_edit = egui::TextEdit::singleline(&mut state.mv_recode_to).desired_width(ui.available_width()).hint_text("Recode to level");
+        let mut to_edit = egui::TextEdit::singleline(&mut state.mv_recode_to)
+            .desired_width(ui.available_width())
+            .hint_text(tr(locale, "inspector.mv.recode_to_hint"));
         if !editable {
             to_edit = to_edit.interactive(false);
         }
@@ -808,7 +827,7 @@ fn render_mv_role_and_levels_tab(
             tokens,
             meta,
             &StudioButtonSpec {
-                label: "Recode Level",
+                label: tr(locale, "inspector.mv.recode_level"),
                 tooltip: "Apply categorical level recoding (table.recodeLevels)",
                 selected: false,
                 enabled: can_recode,

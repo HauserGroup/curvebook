@@ -1,6 +1,6 @@
 # Glossary
 
-<!-- Audience: Tier 2 Technical Reference — concise technical definitions of CurveBook statistical, numerical, graphing, and software terms belong here; link to Tier 1 guides (get-started.md or desktop-gui.md) for scientist walkthroughs. -->
+<!-- Audience: Tier 2 Technical Reference (reference) — concise technical definitions of CurveBook statistical, numerical, graphing, and software terms belong here; link to Tier 1 guides (get-started.md or desktop-gui.md) for scientist walkthroughs. -->
 
 This glossary defines the statistical, numerical, graphing, and software terms used throughout CurveBook's reference manual. If you are new to CurveBook, start with [Get started and installation](get-started.md) or the [first curve-fit tutorial](desktop-gui.md).
 

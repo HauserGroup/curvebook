@@ -13,6 +13,10 @@ Fixes #
 
 <!-- Exact commands, statistical/oracle dataset checks, and interactive UI/CLI/MCP checks run after your final edit. -->
 
+## Usability
+
+<!-- Required when this PR adds or changes a dialog, menu, analysis flow, shortcut, or user-facing message (docs/interface-design.md §11.2): which of U1–U12 and which I-rules it affects, how it meets them, and any Cognitive Dimensions or walkthrough risk. Otherwise write "Not applicable". -->
+
 ## Not verified
 
 <!-- State explicitly what was skipped, requires another OS, or waits on downstream tasks. Write "None" if everything applicable ran cleanly. -->

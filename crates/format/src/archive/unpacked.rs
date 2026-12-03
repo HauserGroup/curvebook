@@ -43,7 +43,7 @@ fn stage_unpacked_entry_file(
 
 /// Inspect any existing unpacked `.curvebook.d/` directory at `dir` (and any pending crash
 /// recovery snapshots under `.curvebook.tx/`) and refuse if any `schema_version` exceeds
-/// [`CURRENT_SCHEMA_VERSION`].
+/// [`curvebook_doc::CURRENT_SCHEMA_VERSION`].
 pub fn ensure_existing_unpacked_dir_not_newer(dir: &Path) -> Result<(), FormatError> {
     match std::fs::metadata(dir) {
         Ok(meta) if meta.is_dir() => {

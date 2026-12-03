@@ -1,6 +1,6 @@
 # Using the desktop application
 
-<!-- Audience: Tier 2 Technical Reference — complete desktop workspace, navigator, menu, dialog, accessibility, and capability-to-GUI map; keep desktop-gui.md concise for first-time scientists. -->
+<!-- Audience: Tier 2 Technical Reference (reference) — complete desktop workspace, navigator, menu, dialog, accessibility, and capability-to-GUI map; keep desktop-gui.md concise for first-time scientists. -->
 <!-- Verified human-path tests (gui-workflows §6.2): human_wf_01_06, human_wf_07_12, human_wf_13_18, human_wf_19_24, human_wf_25_31, human_wf_32_37, human_wf_38_43, human_wf_44_50, human_wf_51_58, human_wf_59_65, and human_wf_import_export. -->
 
 This guide explains every part of the CurveBook desktop workspace, how to manage sheets and projects, how menus, dialogs, and accessibility features work, and where to reach each scientific capability in the interface. If you are new to CurveBook, start with the [first curve-fit tutorial](desktop-gui.md). For installation and download verification, see [Install CurveBook](get-started.md).

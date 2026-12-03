@@ -1,6 +1,6 @@
 # Using CurveBook with your AI assistant
 
-<!-- Audience: Tier 1 Scientist Guide — keep sentences short and plain; put full MCP tool schemas, flags, and protocol details in docs/reference/automation/mcp.md. -->
+<!-- Audience: Tier 1 Scientist Guide (tutorial) — keep sentences short and plain; put full MCP tool schemas, flags, and protocol details in docs/reference/automation/mcp.md. -->
 
 Connect CurveBook to your AI assistant to run analyses, fit curves, and make graphs in plain English. CurveBook runs offline on your computer and saves standard `.curvebook` files you can open in the [desktop app](reference/desktop-gui.md).
 

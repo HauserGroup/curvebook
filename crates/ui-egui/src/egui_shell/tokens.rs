@@ -1,5 +1,5 @@
 //! Canonical WCAG 2.2 AA/AAA seed-derived theme, semantic status, scientific palette,
-//! and typography tokens for `egui_shell` (`docs/design-language.md` §5).
+//! and typography tokens for `egui_shell` (`docs/design-language.md` §2–§6).
 
 use curvebook_math::SafeClamp;
 use curvebook_palette::{
@@ -35,7 +35,7 @@ pub const fn color32_to_rgba8(color: Color32) -> Rgba8 {
     Rgba8::rgba(color.r(), color.g(), color.b(), color.a()) // design-token-exempt: canonical Color32 -> Rgba8 bridge
 }
 
-/// Canonical 8-color Okabe-Ito categorical series palette (`gui-layout-spec.md` §9.2).
+/// Canonical 8-color Okabe-Ito categorical series palette (`docs/design-language.md` V10.1).
 pub const OKABE_ITO_SERIES_PALETTE: [Color32; 8] = [
     rgba8_to_color32(OKABE_ITO_BLACK),
     rgba8_to_color32(OKABE_ITO_ORANGE),
@@ -56,7 +56,7 @@ pub const BLUE_WHITE_VERMILION_STOPS: [Color32; 3] =
 pub struct ScientificPaletteTokens;
 
 impl ScientificPaletteTokens {
-    /// Okabe-Ito 8-color series palette (`gui-layout-spec.md` §9.2).
+    /// Okabe-Ito 8-color series palette (`docs/design-language.md` V10.1).
     #[must_use]
     pub const fn okabe_ito_series() -> [Color32; 8] {
         OKABE_ITO_SERIES_PALETTE
