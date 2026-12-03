@@ -54,14 +54,16 @@ pub(super) fn render_data_point_drill_back_studio(
     intents: &mut PendingUiIntents,
 ) {
     let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
     let doc = app.document();
 
+    let back_lbl = format!("← {}", tr(locale, "inspector.drill_back.back"));
     if studio_full_button(
         ui,
         tokens,
         meta,
         &StudioButtonSpec {
-            label: "← Back to Graph Inspector",
+            label: &back_lbl,
             tooltip: "Clear brushed point selection",
             selected: false,
             enabled: ctx_in.enabled,
@@ -75,7 +77,7 @@ pub(super) fn render_data_point_drill_back_studio(
     }
 
     let Some(brushed) = app.brushed_cell.clone() else {
-        widgets::dim_label(ui, "Click any plotted point to inspect its source cell.");
+        widgets::dim_name(ui, tr(locale, "inspector.drill_back.empty_hint"));
         return;
     };
 
@@ -91,7 +93,7 @@ pub(super) fn render_data_point_drill_back_studio(
     let cell_opt = src_ds.and_then(|d| d.cell(curvebook_doc::CellCoord::new(brushed.row, brushed.col, brushed.subcol)));
     let currently_excluded = cell_opt.is_some_and(|c| c.excluded);
     let raw_val = cell_opt.map_or(String::from("—"), |c| match &c.value {
-        curvebook_doc::CellValue::Empty => String::from("(empty)"),
+        curvebook_doc::CellValue::Empty => String::from(tr(locale, "inspector.drill_back.empty_cell")),
         curvebook_doc::CellValue::Number(v) => format!("{v:.6}"),
         curvebook_doc::CellValue::Text(t) => t.clone(),
     });
@@ -106,32 +108,50 @@ pub(super) fn render_data_point_drill_back_studio(
             let small = tokens.metrics.font_ui_small_pt;
             ui.label(egui::RichText::new(src_title).size(12.0).strong().color(tokens.text_strong));
             ui.label(
-                egui::RichText::new(format!("Row {}  •  Col {}  •  Sub {}", brushed.row + 1, brushed.col + 1, brushed.subcol + 1))
-                    .size(small)
-                    .color(tokens.text_primary),
+                egui::RichText::new(format!(
+                    "{} {}  •  {} {}  •  {} {}",
+                    tr(locale, "inspector.drill_back.row"),
+                    brushed.row + 1,
+                    tr(locale, "inspector.drill_back.col"),
+                    brushed.col + 1,
+                    tr(locale, "inspector.drill_back.subcol"),
+                    brushed.subcol + 1,
+                ))
+                .size(small)
+                .color(tokens.text_primary),
             );
-            ui.label(egui::RichText::new(format!("Value: {raw_val}")).size(small).color(tokens.text_primary));
+            ui.label(egui::RichText::new(format!("{}: {raw_val}", tr(locale, "inspector.value"))).size(small).color(tokens.text_primary));
             if let Some(pt) = matched_pt {
-                ui.label(egui::RichText::new(format!("Series: {}", pt.series_label)).size(small).color(tokens.text_muted));
-                ui.label(egui::RichText::new(pt.value_summary.clone()).size(small).color(tokens.text_primary));
                 ui.label(
-                    egui::RichText::new(format!("Canvas: ({:.1}, {:.1}) pt", (pt.x_pt_tenths as f64) * 0.1, (pt.y_pt_tenths as f64) * 0.1))
+                    egui::RichText::new(format!("{}: {}", tr(locale, "inspector.graph.series"), pt.series_label))
                         .size(small)
                         .color(tokens.text_muted),
                 );
+                ui.label(egui::RichText::new(pt.value_summary.clone()).size(small).color(tokens.text_primary));
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{}: ({:.1}, {:.1}) pt",
+                        tr(locale, "inspector.graph.tab.canvas"),
+                        (pt.x_pt_tenths as f64) * 0.1,
+                        (pt.y_pt_tenths as f64) * 0.1
+                    ))
+                    .size(small)
+                    .color(tokens.text_muted),
+                );
             }
             if !brushed_on_graph {
-                ui.label(egui::RichText::new("Not plotted on this graph").size(small).color(tokens.text_muted));
+                ui.label(egui::RichText::new(tr(locale, "inspector.drill_back.not_plotted")).size(small).color(tokens.text_muted));
             }
             if currently_excluded {
-                ui.label(egui::RichText::new("Status: Excluded from analyses").size(small).strong().color(tokens.link_red));
+                ui.label(egui::RichText::new(tr(locale, "inspector.drill_back.excluded_status")).size(small).strong().color(tokens.link_red));
             }
         });
 
     ui.add_space(6.0);
     let src_exists = src_ds.is_some();
     let ds_frozen = src_ds.is_some_and(|d| d.frozen);
-    let exclude_lbl = if currently_excluded { "Include Point" } else { "Exclude Point" };
+    let exclude_lbl =
+        if currently_excluded { tr(locale, "inspector.drill_back.include_point") } else { tr(locale, "inspector.drill_back.exclude_point") };
     let exclude_enabled = ctx_in.enabled && src_exists && !ds_frozen;
     let exclude_disabled_reason = if !src_exists {
         Some("source sheet no longer exists")
@@ -183,7 +203,7 @@ pub(super) fn render_data_point_drill_back_studio(
         tokens,
         meta,
         &StudioButtonSpec {
-            label: "Format Selected Point",
+            label: tr(locale, "inspector.drill_back.format_point"),
             tooltip: "Customize individual point color, shape, and size",
             selected: false,
             enabled: format_enabled,

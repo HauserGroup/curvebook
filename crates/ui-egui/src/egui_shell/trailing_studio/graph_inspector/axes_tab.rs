@@ -145,7 +145,7 @@ pub(super) fn render_axes_tab(
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
 
-    widgets::subheader(ui, "Axis & Frame");
+    widgets::subheader_name(ui, tr(locale, "inspector.axes.heading"));
     let mut pending_target_switch: Option<u8> = None;
     ui.horizontal(|row| {
         row.spacing_mut().item_spacing.x = gap;
@@ -177,7 +177,7 @@ pub(super) fn render_axes_tab(
     let target = state.graph_axis_target;
     if target == 2 && gs.spec.y2_axis.is_none() {
         ui.add_space(gap);
-        widgets::dim_label(ui, "Secondary Right Y2 axis is currently disabled.");
+        widgets::dim_name(ui, tr(locale, "inspector.axes.y2_disabled_note"));
         ui.add_space(gap);
         if studio_full_button(
             ui,
@@ -247,7 +247,7 @@ pub(super) fn render_axes_tab(
 
     // 1. Axis Title (common)
     ui.add_space(gap);
-    widgets::dim_label(ui, tr(locale, "axes.title_label"));
+    widgets::dim_name(ui, tr(locale, "axes.title_label"));
     let title_w = ui.available_width().max(80.0);
     let title_resp = studio_text_input(
         ui,
@@ -258,7 +258,7 @@ pub(super) fn render_axes_tab(
             id: title_id,
             widget_id: "inspector.graph.axes.title",
             label: tr(locale, "axes.title_label"),
-            hint: "Axis title",
+            hint: tr(locale, "inspector.axes.title_hint"),
             width: title_w,
             enabled: ctx_in.enabled,
         },
@@ -281,13 +281,16 @@ pub(super) fn render_axes_tab(
     // 2. Common Scale Transform (`Linear`, `Log10`, `Log2`, `Ln`)
     let cur_scale = axis_batch.axis.segments.get(seg_idx).map_or(GraphAxisScale::Linear, |s| s.scale);
     ui.add_space(gap);
-    widgets::dim_label(ui, tr(locale, "axes.scale.heading"));
+    widgets::dim_name(ui, tr(locale, "axes.scale.heading"));
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
-        for (sc, lbl) in
-            [(GraphAxisScale::Linear, "Linear"), (GraphAxisScale::Log10, "Log10"), (GraphAxisScale::Log2, "Log2"), (GraphAxisScale::Ln, "Ln")]
-        {
-            let wid = format!("inspector.graph.scale.{lbl}");
+        for (sc, slug, lbl) in [
+            (GraphAxisScale::Linear, "Linear", tr(locale, "inspector.axes.scale.linear")),
+            (GraphAxisScale::Log10, "Log10", "Log10"),
+            (GraphAxisScale::Log2, "Log2", "Log2"),
+            (GraphAxisScale::Ln, "Ln", "Ln"),
+        ] {
+            let wid = format!("inspector.graph.scale.{slug}");
             if studio_chip(
                 row,
                 tokens,
@@ -295,7 +298,7 @@ pub(super) fn render_axes_tab(
                 &StudioChipSpec {
                     label: lbl,
                     tooltip: "Set axis scale transform",
-                    max_w: 58.0,
+                    max_w: 76.0,
                     selected: cur_scale == sc,
                     enabled: ctx_in.enabled,
                     border_override: None,
@@ -312,7 +315,7 @@ pub(super) fn render_axes_tab(
 
     // 3. Bounds / Range (`Min`, `Max`, `Auto`)
     ui.add_space(gap);
-    widgets::dim_label(ui, "Range");
+    widgets::dim_name(ui, tr(locale, "inspector.axes.range"));
     let seg = axis_batch.axis.segments.get(seg_idx).cloned().unwrap_or_default();
     let auto_lbl = tr(locale, "axes.auto");
     let mut validate_bounds = false;
@@ -358,7 +361,7 @@ pub(super) fn render_axes_tab(
             &StudioChipSpec {
                 label: auto_lbl,
                 tooltip: "Reset segment bounds to automatic range",
-                max_w: 54.0,
+                max_w: 64.0,
                 selected: is_auto,
                 enabled: ctx_in.enabled && !is_auto,
                 border_override: None,
@@ -421,7 +424,7 @@ pub(super) fn render_axes_tab(
 
     // 4. Major Tick Interval
     ui.add_space(gap);
-    widgets::dim_label(ui, "Major Tick Interval");
+    widgets::dim_name(ui, tr(locale, "inspector.axes.major_tick_interval"));
     let major_w = ui.available_width().clamp_or_lo(72.0, 120.0);
     let major_resp = studio_text_input(
         ui,
@@ -431,7 +434,7 @@ pub(super) fn render_axes_tab(
         &StudioTextInputSpec {
             id: major_id,
             widget_id: "inspector.graph.axes.major_tick_interval",
-            label: "Major Tick Interval",
+            label: tr(locale, "inspector.axes.major_tick_interval"),
             hint: auto_lbl,
             width: major_w,
             enabled: ctx_in.enabled,
@@ -469,15 +472,15 @@ pub(super) fn render_axes_tab(
 
     // 5. Frame Preset (common)
     ui.add_space(gap);
-    widgets::dim_label(ui, tr(locale, "axes.frame.heading"));
+    widgets::dim_name(ui, tr(locale, "axes.frame.heading"));
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
         for (fp, lbl) in [
-            (FramePreset::OpenL, "Open L"),
+            (FramePreset::OpenL, tr(locale, "inspector.axes.frame.open_l")),
             (FramePreset::OffsetRangeTufte, "Tufte"),
-            (FramePreset::PlainBoxed, "Boxed"),
-            (FramePreset::DualYSecondaryRight, "Dual Y"),
-            (FramePreset::OriginCrossing, "Origin"),
+            (FramePreset::PlainBoxed, tr(locale, "inspector.axes.frame.boxed")),
+            (FramePreset::DualYSecondaryRight, tr(locale, "inspector.axes.frame.dual_y")),
+            (FramePreset::OriginCrossing, tr(locale, "inspector.axes.frame.origin")),
         ] {
             let wid = format!("inspector.graph.frame.{fp:?}");
             if studio_chip(
@@ -487,7 +490,7 @@ pub(super) fn render_axes_tab(
                 &StudioChipSpec {
                     label: lbl,
                     tooltip: "Set frame spine arrangement",
-                    max_w: 68.0,
+                    max_w: 96.0,
                     selected: gs.spec.frame_preset == fp,
                     enabled: ctx_in.enabled,
                     border_override: None,
@@ -614,7 +617,7 @@ fn render_categorical_guard_banner(
                     &StudioChipSpec {
                         label: tr(locale, "axes.guard.confirm_btn"),
                         tooltip: "Confirm switching categorical axis to numeric scale",
-                        max_w: 150.0,
+                        max_w: 168.0,
                         selected: can_confirm,
                         enabled: can_confirm,
                         border_override: None,
@@ -649,7 +652,7 @@ fn render_categorical_guard_banner(
                     &StudioChipSpec {
                         label: tr(locale, "axes.guard.cancel_btn"),
                         tooltip: "Keep categorical axis labels",
-                        max_w: 112.0,
+                        max_w: 136.0,
                         selected: false,
                         enabled: ctx_in.enabled,
                         border_override: None,
@@ -696,7 +699,7 @@ fn render_axes_advanced_section(
             tokens,
             meta,
             &StudioButtonSpec {
-                label: "Disable Right Y2 Axis",
+                label: tr(locale, "inspector.axes.disable_y2"),
                 tooltip: "Remove secondary Right Y2 axis",
                 selected: false,
                 enabled: ctx_in.enabled,
@@ -714,14 +717,15 @@ fn render_axes_advanced_section(
     }
 
     // Specialized Scales (`Logit`, `Probit`, `Reciprocal`)
-    widgets::dim_label(ui, "Specialized Scales");
+    widgets::dim_name(ui, tr(locale, "inspector.axes.specialized_scales"));
+    let logit_prop_lbl = format!("{} (0..1)", tr(locale, "inspector.axes.scale.logit"));
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
         for (sc, lbl, wid) in [
-            (GraphAxisScale::Logit(LogitDomain::Percent), "Logit", "inspector.graph.scale.Logit"),
-            (GraphAxisScale::Logit(LogitDomain::Proportion), "Logit (0..1)", "inspector.graph.scale.LogitProportion"),
-            (GraphAxisScale::Probit, "Probit", "inspector.graph.scale.Probit"),
-            (GraphAxisScale::Reciprocal, "Reciprocal", "inspector.graph.scale.Reciprocal"),
+            (GraphAxisScale::Logit(LogitDomain::Percent), tr(locale, "inspector.axes.scale.logit"), "inspector.graph.scale.Logit"),
+            (GraphAxisScale::Logit(LogitDomain::Proportion), logit_prop_lbl.as_str(), "inspector.graph.scale.LogitProportion"),
+            (GraphAxisScale::Probit, tr(locale, "inspector.axes.scale.probit"), "inspector.graph.scale.Probit"),
+            (GraphAxisScale::Reciprocal, tr(locale, "inspector.axes.scale.reciprocal"), "inspector.graph.scale.Reciprocal"),
         ] {
             if studio_chip(
                 row,
@@ -730,7 +734,7 @@ fn render_axes_advanced_section(
                 &StudioChipSpec {
                     label: lbl,
                     tooltip: "Set specialized axis scale transform",
-                    max_w: 96.0,
+                    max_w: 116.0,
                     selected: cur_scale == sc,
                     enabled: ctx_in.enabled,
                     border_override: None,
@@ -748,7 +752,7 @@ fn render_axes_advanced_section(
     // Categorical Tick Source (when categorical)
     if is_categorical {
         ui.add_space(gap);
-        widgets::dim_label(ui, tr(locale, "axes.categorical.heading"));
+        widgets::dim_name(ui, tr(locale, "axes.categorical.heading"));
         let cur_src = match axis_batch.axis.tick_format {
             TickLabelFormat::Categorical(src) => src,
             _ => CategoricalTickSource::RowTitles,
@@ -756,9 +760,9 @@ fn render_axes_advanced_section(
         ui.horizontal_wrapped(|row| {
             row.spacing_mut().item_spacing = Vec2::splat(gap);
             for (slug, lbl, src) in [
-                ("row_titles", "Row Titles", CategoricalTickSource::RowTitles),
-                ("column_titles", "Column Titles", CategoricalTickSource::ColumnTitles),
-                ("row_numbers", "Row Numbers", CategoricalTickSource::RowNumbers),
+                ("row_titles", tr(locale, "r13.heatmap.row_titles"), CategoricalTickSource::RowTitles),
+                ("column_titles", tr(locale, "r13.heatmap.col_titles"), CategoricalTickSource::ColumnTitles),
+                ("row_numbers", tr(locale, "r13.heatmap.row_numbers"), CategoricalTickSource::RowNumbers),
             ] {
                 if studio_chip(
                     row,
@@ -767,7 +771,7 @@ fn render_axes_advanced_section(
                     &StudioChipSpec {
                         label: lbl,
                         tooltip: "Select categorical tick label source",
-                        max_w: 108.0,
+                        max_w: 128.0,
                         selected: cur_src == src,
                         enabled: ctx_in.enabled,
                         border_override: None,
@@ -808,12 +812,12 @@ fn render_axes_advanced_section(
 
     // Discontinuous / Broken Axis Segments (1..=3)
     ui.add_space(gap);
-    widgets::subheader(ui, &format!("Broken Axis Segments ({})", axis_batch.axis.segments.len()));
+    widgets::subheader_name(ui, &format!("{} ({})", tr(locale, "inspector.axes.broken_segments"), axis_batch.axis.segments.len()));
     if axis_batch.axis.segments.len() >= 2 {
         ui.horizontal_wrapped(|row| {
             row.spacing_mut().item_spacing = Vec2::splat(gap);
             for idx in 0..axis_batch.axis.segments.len() {
-                let lbl = format!("Seg {}", idx + 1);
+                let lbl = format!("{} {}", tr(locale, "inspector.axes.seg_short"), idx + 1);
                 if studio_chip(
                     row,
                     tokens,
@@ -821,7 +825,7 @@ fn render_axes_advanced_section(
                     &StudioChipSpec {
                         label: &lbl,
                         tooltip: "Select axis segment to edit bounds, scale, and ticks",
-                        max_w: 58.0,
+                        max_w: 76.0,
                         selected: seg_idx == idx,
                         enabled: ctx_in.enabled,
                         border_override: None,
@@ -848,7 +852,7 @@ fn render_axes_advanced_section(
             &StudioChipSpec {
                 label: tr(locale, "axes.add_segment"),
                 tooltip: "Add discontinuous axis segment (up to 3)",
-                max_w: 112.0,
+                max_w: 136.0,
                 selected: false,
                 enabled: ctx_in.enabled && can_add,
                 border_override: None,
@@ -879,7 +883,7 @@ fn render_axes_advanced_section(
             &StudioChipSpec {
                 label: tr(locale, "axes.remove_segment"),
                 tooltip: "Remove last axis segment",
-                max_w: 118.0,
+                max_w: 136.0,
                 selected: false,
                 enabled: ctx_in.enabled && can_remove,
                 border_override: None,
@@ -904,7 +908,7 @@ fn render_axes_advanced_section(
     if axis_batch.axis.segments.len() >= 2 {
         // Segment Length Share
         ui.add_space(gap);
-        widgets::dim_label(ui, "Segment Length Share");
+        widgets::dim_name(ui, tr(locale, "inspector.axes.segment_length_share"));
         let cur_share = axis_batch.axis.segments.get(seg_idx).map_or(1.0, |s| s.length_share);
         let share_resp = studio_text_input(
             ui,
@@ -914,7 +918,7 @@ fn render_axes_advanced_section(
             &StudioTextInputSpec {
                 id: share_id,
                 widget_id: "inspector.graph.axes.length_share",
-                label: "Segment Length Share",
+                label: tr(locale, "inspector.axes.segment_length_share"),
                 hint: "1",
                 width: 84.0,
                 enabled: ctx_in.enabled,
@@ -943,13 +947,14 @@ fn render_axes_advanced_section(
 
         // Break Ornament & Gap Width
         ui.add_space(gap);
-        widgets::dim_label(ui, "Break Style");
+        widgets::dim_name(ui, tr(locale, "inspector.axes.break_style"));
+        let slash_lbl = format!("// {}", tr(locale, "inspector.axes.break.slash"));
         ui.horizontal_wrapped(|row| {
             row.spacing_mut().item_spacing = Vec2::splat(gap);
             for (slug, lbl, orn) in [
-                ("slash", "// Slash", BreakOrnament::DoubleSlash),
-                ("zigzag", "Zigzag", BreakOrnament::Zigzag),
-                ("blank", "Blank", BreakOrnament::BlankGap),
+                ("slash", slash_lbl.as_str(), BreakOrnament::DoubleSlash),
+                ("zigzag", tr(locale, "inspector.axes.break.zigzag"), BreakOrnament::Zigzag),
+                ("blank", tr(locale, "inspector.axes.break.blank_gap"), BreakOrnament::BlankGap),
             ] {
                 if studio_chip(
                     row,
@@ -958,7 +963,7 @@ fn render_axes_advanced_section(
                     &StudioChipSpec {
                         label: lbl,
                         tooltip: "Set broken axis ornament style",
-                        max_w: 76.0,
+                        max_w: 104.0,
                         selected: axis_batch.axis.break_ornament == orn,
                         enabled: ctx_in.enabled,
                         border_override: None,
@@ -1024,16 +1029,17 @@ fn render_axes_advanced_section(
 
     // Tick Format, Direction, Show Tick Labels, Minor Ticks
     ui.add_space(gap);
-    widgets::subheader(ui, tr(locale, "axes.ticks.heading"));
+    widgets::subheader_name(ui, tr(locale, "axes.ticks.heading"));
+    let abs_lbl = format!("|x| {}", tr(locale, "inspector.axes.tick_fmt.abs"));
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
         for (slug, lbl, fmt) in [
-            ("decimal", "Decimal", TickLabelFormat::Decimal),
+            ("decimal", tr(locale, "inspector.axes.tick_fmt.decimal"), TickLabelFormat::Decimal),
             ("power10", "10^x", TickLabelFormat::PowerOfTenSuperscript),
             ("sci_e", "1e-3", TickLabelFormat::ScientificE),
-            ("antilog", "Antilog", TickLabelFormat::Antilog),
-            ("si", "SI Prefix", TickLabelFormat::EngineeringSi),
-            ("abs_decimal", "|x| Abs", TickLabelFormat::AbsoluteDecimal),
+            ("antilog", tr(locale, "inspector.axes.tick_fmt.antilog"), TickLabelFormat::Antilog),
+            ("si", tr(locale, "inspector.axes.tick_fmt.si_prefix"), TickLabelFormat::EngineeringSi),
+            ("abs_decimal", abs_lbl.as_str(), TickLabelFormat::AbsoluteDecimal),
         ] {
             if studio_chip(
                 row,
@@ -1042,7 +1048,7 @@ fn render_axes_advanced_section(
                 &StudioChipSpec {
                     label: lbl,
                     tooltip: "Set numeric tick label format",
-                    max_w: 72.0,
+                    max_w: 104.0,
                     selected: axis_batch.axis.tick_format == fmt,
                     enabled: ctx_in.enabled,
                     border_override: None,
@@ -1067,7 +1073,7 @@ fn render_axes_advanced_section(
     });
 
     ui.add_space(gap);
-    widgets::dim_label(ui, tr(locale, "r13.axes.tick_direction"));
+    widgets::dim_name(ui, tr(locale, "r13.axes.tick_direction"));
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
         for (slug, key, dir) in [
@@ -1083,7 +1089,7 @@ fn render_axes_advanced_section(
                 &StudioChipSpec {
                     label: tr(locale, key),
                     tooltip: "Set tick mark direction relative to spine",
-                    max_w: 72.0,
+                    max_w: 96.0,
                     selected: axis_batch.axis.tick_direction == dir,
                     enabled: ctx_in.enabled,
                     border_override: None,
@@ -1126,7 +1132,7 @@ fn render_axes_advanced_section(
 
     // Minor Ticks per Interval
     ui.add_space(gap);
-    widgets::dim_label(ui, "Minor Ticks per Interval");
+    widgets::dim_name(ui, tr(locale, "inspector.axes.minor_ticks_per_interval"));
     let raw_minor_ticks = raw_target_axis.segments.get(seg_idx).map_or(0, |s| {
         if s.scale == GraphAxisScale::Log10 && s.minor_ticks_per_interval == 0 && s.auto_log_minor_ticks {
             8
@@ -1179,7 +1185,7 @@ fn render_axes_advanced_section(
             &StudioTextInputSpec {
                 id: minor_id,
                 widget_id: "inspector.graph.axes.minor_ticks_per_interval",
-                label: "Minor Ticks per Interval",
+                label: tr(locale, "inspector.axes.minor_ticks_per_interval"),
                 hint: "0",
                 width: 44.0,
                 enabled: ctx_in.enabled,
@@ -1265,7 +1271,7 @@ fn render_axes_advanced_section(
         meta,
         &StudioLengthSpinnerSpec {
             widget_id: "inspector.graph.axes.stroke_width_pt",
-            label: "Axis Spine Width",
+            label: tr(locale, "inspector.axes.spine_width"),
             command_id: Some("graph.setAxes"),
             value_pt: raw_target_axis.stroke_width_pt,
             min_pt: 0.25,
@@ -1306,11 +1312,11 @@ fn render_axes_advanced_section(
     }
 
     ui.add_space(gap);
-    widgets::dim_label(ui, "Tick Label Angle");
+    widgets::dim_name(ui, tr(locale, "inspector.axes.tick_label_angle"));
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
         for deg in [0.0_f64, -45.0_f64, 45.0_f64, 90.0_f64] {
-            let lbl = format!("{} deg", deg as i32);
+            let lbl = format!("{}°", deg as i32);
             if studio_chip(
                 row,
                 tokens,
@@ -1355,14 +1361,22 @@ fn render_additional_ticks_and_thresholds(
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
     let axis_snapshot = axis_batch.axis.clone();
-    widgets::subheader(ui, &format!("Additional Ticks & Gridlines ({} / {})", axis_snapshot.additional_ticks.len(), axis_snapshot.thresholds.len()));
+    widgets::subheader_name(
+        ui,
+        &format!(
+            "{} ({} / {})",
+            tr(locale, "inspector.axes.additional_ticks_gridlines"),
+            axis_snapshot.additional_ticks.len(),
+            axis_snapshot.thresholds.len()
+        ),
+    );
 
     if axis_snapshot.additional_ticks.is_empty() && axis_snapshot.thresholds.is_empty() {
-        widgets::dim_label(ui, "No additional ticks or thresholds yet.");
+        widgets::dim_name(ui, tr(locale, "inspector.axes.additional_ticks_empty"));
     } else {
         for (idx, tick) in axis_snapshot.additional_ticks.iter().enumerate() {
-            let lbl_part = tick.label.as_deref().unwrap_or("auto");
-            let grid_part = if tick.draw_gridline { " + grid" } else { "" };
+            let lbl_part = tick.label.as_deref().unwrap_or_else(|| tr(locale, "axes.auto"));
+            let grid_part = if tick.draw_gridline { format!(" + {}", tr(locale, "inspector.axes.grid_short")) } else { String::new() };
             let val_s = format_localized_draft_f64(tick.value, &app.locale_preset);
             let btn_lbl = format!("✕ {val_s} [{lbl_part}]{grid_part}");
             if studio_full_button(
@@ -1392,9 +1406,9 @@ fn render_additional_ticks_and_thresholds(
             let span = match th.shade_to {
                 Some(end) => {
                     let end_s = format_localized_draft_f64(end, &app.locale_preset);
-                    format!("{val_s}..{end_s} (shaded)")
+                    format!("{val_s}..{end_s} ({})", tr(locale, "inspector.axes.threshold.shaded"))
                 }
-                None => format!("{val_s} (line)"),
+                None => format!("{val_s} ({})", tr(locale, "inspector.axes.threshold.line")),
             };
             let btn_lbl = format!("✕ {span} {}", th.label.as_deref().unwrap_or(""));
             if studio_full_button(
@@ -1435,8 +1449,8 @@ fn render_additional_ticks_and_thresholds(
             &StudioTextInputSpec {
                 id: val_id,
                 widget_id: "inspector.graph.axes.add_tick.value",
-                label: "Additional Tick Value",
-                hint: "Value",
+                label: tr(locale, "inspector.axes.add_tick.value_label"),
+                hint: tr(locale, "inspector.value"),
                 width: 72.0,
                 enabled: ctx_in.enabled,
             },
@@ -1449,8 +1463,8 @@ fn render_additional_ticks_and_thresholds(
             &StudioTextInputSpec {
                 id: lbl_id,
                 widget_id: "inspector.graph.axes.add_tick.label",
-                label: "Additional Tick Label",
-                hint: "Label",
+                label: tr(locale, "inspector.axes.add_tick.label_label"),
+                hint: tr(locale, "inspector.label"),
                 width: 96.0,
                 enabled: ctx_in.enabled,
             },
@@ -1527,8 +1541,8 @@ fn render_additional_ticks_and_thresholds(
             &StudioTextInputSpec {
                 id: end_id,
                 widget_id: "inspector.graph.axes.add_tick.end_value",
-                label: "Shade To Value",
-                hint: "End Value",
+                label: tr(locale, "inspector.axes.add_tick.shade_to"),
+                hint: tr(locale, "inspector.axes.add_tick.end_value"),
                 width: 96.0,
                 enabled: ctx_in.enabled,
             },
