@@ -53,10 +53,11 @@ fn wcag_contrast_meets_aa_for_light_dark_and_high_contrast() {
 
 #[test]
 fn all_locales_are_complete_and_genuinely_translated() {
-    let expected = ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr", "da", "ar", "he"];
-    assert_eq!((LOCALES, LOCALES.len(), catalog_len(), missing_translations().is_empty()), (&expected[..], 17, 1328, true));
+    assert!(!LOCALES.is_empty() && LOCALES[0] == "en");
 
     let keys: Vec<&'static str> = all_keys().collect();
+    assert!(!keys.is_empty());
+    assert_eq!((catalog_len(), missing_translations().is_empty()), (keys.len(), true));
     assert_eq!(keys.len(), keys.iter().copied().collect::<HashSet<_>>().len());
 
     let required_keys = [
@@ -447,4 +448,594 @@ fn localized_failed_fit_banners_and_import_preview_render_non_english_strings() 
         assert_eq!(load_btn.label, expected_load_btn);
         assert_eq!(load_btn.disabled_reason.as_deref(), Some(expected_path_err));
     }
+}
+
+fn is_allowed_studio_invariant_label(widget_id: &str, label: &str) -> bool {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    // User-authored dataset/series/variable/constant/graph/formula-function chips carry user or math identifiers.
+    if widget_id.starts_with("inspector.mv.fn.")
+        || widget_id.starts_with("inspector.mv.var.")
+        || widget_id.starts_with("inspector.mv.insert_var.")
+        || widget_id.starts_with("inspector.info.const.")
+        || widget_id.starts_with("inspector.layout.add.")
+        || widget_id.starts_with("inspector.graph.mv.level.")
+        || widget_id.starts_with("inspector.graph.series.")
+            && widget_id.strip_prefix("inspector.graph.series.").is_some_and(|s| s.chars().all(|c| c.is_ascii_digit()))
+    {
+        return true;
+    }
+    // Pure symbols, punctuation, numeric/unit/hex/percentage/ratio/angle tokens.
+    if matches!(
+        trimmed,
+        "«" | "»"
+            | "-"
+            | "+"
+            | "●"
+            | "■"
+            | "▲"
+            | "◆"
+            | "•"
+            | "fx"
+            | "⊞"
+            | "ⓘ"
+            | "✓"
+            | "◈"
+            | "⌖"
+            | "▤"
+            | "f(x) ="
+            | "X"
+            | "Y"
+            | "Y2"
+            | "A4"
+            | "25%"
+            | "50%"
+            | "75%"
+            | "100%"
+            | "85 mm"
+            | "88 mm"
+            | "114 mm"
+            | "130 mm"
+            | "174 mm"
+            | "180 mm"
+            | "300 DPI"
+            | "600 DPI"
+            | "1200 DPI"
+            | "1×1"
+            | "1×2"
+            | "2×1"
+            | "2×2"
+            | "2×3"
+            | "0°"
+            | "-45°"
+            | "45°"
+            | "90°"
+            | "A, B"
+            | "a, b"
+            | "A"
+            | "B"
+            | "(A)"
+            | "(a)"
+            | "Log10"
+            | "Log2"
+            | "Ln"
+            | "10^x"
+            | "1e-3"
+            | "SD"
+            | "SEM"
+            | "IQR"
+            | "CLD"
+            | "Txt"
+            | "MD"
+            | "TeX"
+            // Proper palette / author names.
+            | "Okabe-Ito"
+            | "Tol Bright"
+            | "Tol Muted"
+            | "Paul Tol Bright"
+            | "Paul Tol Muted"
+            | "Paul Tol Vibrant"
+            | "Viridis"
+            | "Plasma"
+            | "Tufte"
+            // Authentic German/English scientific cognates identical in both languages.
+            | "Auto"
+            | "Min"
+            | "Max"
+            | "Linear"
+            | "Logit"
+            | "Logit (0..1)"
+            | "Probit"
+            | "Antilog"
+            | "Normal"
+            | "Deutan"
+            | "Protan"
+            | "Tritan"
+            | "Radius"
+            | "Text"
+            // Text annotation row whose kind ("Text") is a German cognate and whose body ("Note") is fixture text.
+            | "✕ Text: Note"
+    ) {
+        return true;
+    }
+    // Pure numeric, hex color, or "N / M" counter strings (no Latin letters except hex digits after '#').
+    if trimmed.strip_prefix('#').is_some_and(|hex| hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit())) {
+        return true;
+    }
+    if !trimmed.chars().any(|c| c.is_alphabetic()) {
+        return true;
+    }
+    // Explicit fixture sheet/series/constant names if rendered standalone.
+    matches!(
+        trimmed,
+        "Wildtype"
+            | "Mutant"
+            | "Control"
+            | "Low"
+            | "High"
+            | "Male"
+            | "Female"
+            | "Dose (mg)"
+            | "Treatment"
+            | "PatientID"
+            | "LogDose"
+            | "VehicleMass"
+            | "XY Dose"
+            | "Column Assay"
+            | "Grouped Factorial"
+            | "KM Survival"
+            | "MV Study"
+            | "Assay Notes"
+            | "DoseGraph"
+            | "DoseGraphY2"
+            | "SurvGraph"
+            | "GrpGraph"
+            | "ViolinGraph"
+            | "ForestGraph"
+            | "EstGraph"
+            | "HeatGraph"
+            | "MvGraph"
+            | "MainLayout"
+            | "Conc (nM)"
+            | "Days"
+            | "FitRes"
+    )
+}
+
+#[test]
+fn studio_inspector_de_renders_zero_tr_or_misses_and_translates_all_surfaces() {
+    use std::collections::BTreeMap;
+
+    use curvebook_doc::{
+        AdditionalTick, AnalysisKind, AnnotationShapeKind, AxisSegment, AxisSpec, AxisThreshold, ColorChannelMapping, CurveSamplePoint,
+        DiagnosticPlotKind, FittedCurveOverlay, GraphAnnotation, GraphAxisScale, GraphKind, GraphicalDataObject, LayoutItem, LayoutSpec,
+        MultivariateGraphEncoding, MultivariatePlotMode, NonlinearFitSpec, RectPt, RegressionOverlaySpec, ResultStatus, SheetId, SizeChannelMapping,
+        SourceCellId,
+    };
+    use curvebook_palette::{LineDashStyle, PaletteId};
+    use curvebook_ui_egui::egui_shell::trailing_studio::{
+        GraphStudioTab, ResultsStudioTab, StudioContextSurface, TrailingStudioContext, TrailingStudioEguiState, render_trailing_studio,
+    };
+    use curvebook_ui_egui::egui_shell::{FrameInspectMeta, LayoutMetrics, PendingUiIntents, ShellLayoutInput, Tokens, fonts};
+    use curvebook_ui_egui::i18n::record_tr_or_misses;
+
+    use crate::common::ShellFixture;
+
+    let mut layout_spec = LayoutSpec::default();
+    layout_spec.items.push(LayoutItem::LiveGraph {
+        id: String::from("panel-1"),
+        graph_sheet_id: SheetId::new("g-xy"),
+        bounds_pt: RectPt::new(18.0, 20.0, 220.0, 160.0),
+        scale_percent: 100.0,
+        badge_override: None,
+    });
+    layout_spec.items.push(LayoutItem::LiveGraph {
+        id: String::from("panel-2"),
+        graph_sheet_id: SheetId::new("g-grp"),
+        bounds_pt: RectPt::new(252.0, 20.0, 220.0, 160.0),
+        scale_percent: 100.0,
+        badge_override: None,
+    });
+
+    let base_app = ShellFixture::all_eight_archetypes()
+        .with_result("rs-fit", "FitRes", "ds-xy", AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("linear")), |res| {
+            res.analysis.custom_title = Some(String::from("FitRes"));
+            res.status = ResultStatus::UpToDate;
+            res.checklist.clear();
+            res.fitted_curves.push(FittedCurveOverlay {
+                data_set_index: 0,
+                equation_id: String::from("linear"),
+                converged: true,
+                ambiguous: false,
+                points: vec![
+                    CurveSamplePoint { x: 10.0, y: 98.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+                    CurveSamplePoint { x: 40.0, y: 62.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+                ],
+            });
+        })
+        .with_graph_custom("g-xy", "DoseGraph", "ds-xy", |g| {
+            g.initialized = true;
+            g.spec.kind = GraphKind::Xy;
+            if let Some(s0) = g.spec.series.first_mut() {
+                s0.regression_overlay = Some(RegressionOverlaySpec {
+                    result_sheet_id: SheetId::new("rs-fit"),
+                    sample_segments: 32,
+                    show_confidence_band: false,
+                    show_prediction_band: false,
+                    shaded_ribbon: false,
+                });
+            }
+            g.spec.y_axis.segments = vec![
+                AxisSegment { min: Some(0.0), max: Some(50.0), scale: GraphAxisScale::Linear, length_share: 1.0, ..AxisSegment::default() },
+                AxisSegment { min: Some(60.0), max: Some(120.0), scale: GraphAxisScale::Linear, length_share: 1.0, ..AxisSegment::default() },
+            ];
+            g.spec.y_axis.additional_ticks.push(AdditionalTick { value: 25.0, label: Some(String::from("IC50")), draw_gridline: true });
+            g.spec.y_axis.thresholds.push(AxisThreshold {
+                value: 80.0,
+                shade_to: Some(100.0),
+                color: Rgba8::rgb(200, 60, 60),
+                dash_style: LineDashStyle::Dashed,
+                stroke_width_pt: 1.0,
+                label: Some(String::from("Cut")),
+            });
+            g.spec.y2_axis = None;
+        })
+        .with_graph_custom("g-xy-y2", "DoseGraphY2", "ds-xy", |g| {
+            g.initialized = true;
+            g.spec.kind = GraphKind::Xy;
+            g.spec.y2_axis = Some(AxisSpec::linear("Y2"));
+            g.spec.annotations.push(GraphAnnotation::TextBox {
+                bounds_pt: RectPt::new(20.0, 20.0, 80.0, 24.0),
+                markdown: String::from("Note"),
+                bordered: true,
+            });
+            g.spec.annotations.push(GraphAnnotation::LineOrArrow {
+                start_pt: (10.0, 10.0),
+                end_pt: (40.0, 40.0),
+                arrowhead: true,
+                dash: LineDashStyle::Solid,
+                color: Rgba8::BLACK,
+            });
+            g.spec.annotations.push(GraphAnnotation::Shape {
+                kind: AnnotationShapeKind::Rectangle,
+                bounds_pt: RectPt::new(30.0, 30.0, 40.0, 20.0),
+                stroke_color: Rgba8::BLACK,
+                stroke_width_pt: 1.0,
+                dash: LineDashStyle::Solid,
+                fill_color: None,
+            });
+        })
+        .with_graph("g-surv", "SurvGraph", "ds-surv", Some(GraphKind::Survival), true)
+        .with_graph("g-grp", "GrpGraph", "ds-grp", Some(GraphKind::Grouped), true)
+        .with_graph_custom("g-violin", "ViolinGraph", "ds-col", |g| {
+            g.initialized = true;
+            g.spec.kind = GraphKind::Column;
+            for s in &mut g.spec.series {
+                s.gdo = GraphicalDataObject::Violin {
+                    fill_color: Rgba8::rgb(40, 120, 220),
+                    stroke_color: Rgba8::BLACK,
+                    clip_to_observed_range: true,
+                    show_median_and_quartiles: true,
+                    half_violin_with_points: false,
+                };
+            }
+        })
+        .with_graph("g-forest", "ForestGraph", "ds-col", Some(GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot)), true)
+        .with_graph("g-est", "EstGraph", "ds-col", Some(GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot)), true)
+        .with_graph("g-hm", "HeatGraph", "ds-mv", Some(GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap)), true)
+        .with_graph_custom("g-mv", "MvGraph", "ds-mv", |g| {
+            g.initialized = true;
+            g.spec.kind = GraphKind::MultipleVariables;
+            g.spec.multivariate = Some(MultivariateGraphEncoding {
+                plot_mode: MultivariatePlotMode::BubbleScatter,
+                x_column: 0,
+                y_column: 3,
+                color: ColorChannelMapping::Categorical { column: 1, palette: PaletteId::OkabeIto, level_order_override: None },
+                size: SizeChannelMapping::Variable { column: 0, min_radius_pt: 3.0, max_radius_pt: 12.0 },
+                label_column: Some(2),
+                x_level_order_override: None,
+                show_convex_hulls: true,
+                show_confidence_ellipses: true,
+            });
+        })
+        .with_layout("l-main", "MainLayout", layout_spec)
+        .into_app();
+
+    let ctx = egui::Context::default();
+    fonts::install_font_definitions(&ctx, fonts::build_egui_font_definitions().definitions);
+    let shell_layout = LayoutMetrics::CANONICAL.solve_shell_layout(ShellLayoutInput {
+        viewport_w_pt: 1280.0,
+        viewport_h_pt: 4800.0,
+        empty_workspace: false,
+        navigator_open: true,
+        inspector_open: true,
+        family_open: false,
+        leading_user_collapsed: false,
+        trailing_user_collapsed: false,
+        leading_width_override_pt: None,
+        trailing_width_override_pt: None,
+        host_draws_menu_bar: false,
+        is_rtl: false,
+    });
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 4800.0));
+
+    type ConfigureFn = Box<dyn Fn(&mut UiApp, &mut TrailingStudioEguiState)>;
+    let select_sheet = |app: &mut UiApp, sheet_id: &str| {
+        app.execute_command("sheet.select", serde_json::json!({ "sheet_id": sheet_id })).unwrap();
+    };
+    let scenarios: Vec<(&str, &str, StudioContextSurface, ConfigureFn)> = vec![
+        (
+            "GraphInspector::Data(XY+Overlay+Advanced)",
+            "g-xy",
+            StudioContextSurface::GraphInspector,
+            Box::new(|_app, st| {
+                st.graph_tab = GraphStudioTab::Data;
+                st.graph_inspector.data_advanced_open = true;
+            }),
+        ),
+        (
+            "GraphInspector::Data(Survival+NumberAtRisk)",
+            "g-surv",
+            StudioContextSurface::GraphInspector,
+            Box::new(|_app, st| {
+                st.graph_tab = GraphStudioTab::Data;
+                st.graph_inspector.data_advanced_open = false;
+            }),
+        ),
+        (
+            "GraphInspector::Data(Grouped+Orientation+Advanced)",
+            "g-grp",
+            StudioContextSurface::GraphInspector,
+            Box::new(|_app, st| {
+                st.graph_tab = GraphStudioTab::Data;
+                st.graph_inspector.data_advanced_open = true;
+            }),
+        ),
+        (
+            "GraphInspector::Data(Violin)",
+            "g-violin",
+            StudioContextSurface::GraphInspector,
+            Box::new(|_app, st| {
+                st.graph_tab = GraphStudioTab::Data;
+                st.graph_inspector.data_advanced_open = true;
+            }),
+        ),
+        (
+            "GraphInspector::Data(Forest)",
+            "g-forest",
+            StudioContextSurface::GraphInspector,
+            Box::new(|_app, st| {
+                st.graph_tab = GraphStudioTab::Data;
+                st.graph_inspector.data_advanced_open = true;
+            }),
+        ),
+        (
+            "GraphInspector::Data(Estimation)",
+            "g-est",
+            StudioContextSurface::GraphInspector,
+            Box::new(|_app, st| {
+                st.graph_tab = GraphStudioTab::Data;
+                st.graph_inspector.data_advanced_open = true;
+            }),
+        ),
+        (
+            "GraphInspector::Data(Heatmap+Advanced)",
+            "g-hm",
+            StudioContextSurface::GraphInspector,
+            Box::new(|_app, st| {
+                st.graph_tab = GraphStudioTab::Data;
+                st.graph_inspector.data_advanced_open = true;
+            }),
+        ),
+        (
+            "GraphInspector::Data(MV+Advanced)",
+            "g-mv",
+            StudioContextSurface::GraphInspector,
+            Box::new(|_app, st| {
+                st.graph_tab = GraphStudioTab::Data;
+                st.graph_inspector.data_advanced_open = true;
+            }),
+        ),
+        (
+            "GraphInspector::Axes(Y+Broken+Advanced)",
+            "g-xy",
+            StudioContextSurface::GraphInspector,
+            Box::new(|_app, st| {
+                st.graph_tab = GraphStudioTab::Axes;
+                st.graph_axis_target = 1;
+                st.graph_inspector.axes_advanced_open = true;
+            }),
+        ),
+        (
+            "GraphInspector::Axes(Y2-Disabled)",
+            "g-xy",
+            StudioContextSurface::GraphInspector,
+            Box::new(|_app, st| {
+                st.graph_tab = GraphStudioTab::Axes;
+                st.graph_axis_target = 2;
+                st.graph_inspector.axes_advanced_open = true;
+            }),
+        ),
+        (
+            "GraphInspector::Axes(Y2-Enabled)",
+            "g-xy-y2",
+            StudioContextSurface::GraphInspector,
+            Box::new(|_app, st| {
+                st.graph_tab = GraphStudioTab::Axes;
+                st.graph_axis_target = 2;
+                st.graph_inspector.axes_advanced_open = true;
+            }),
+        ),
+        (
+            "GraphInspector::Axes(CategoricalGuard)",
+            "g-grp",
+            StudioContextSurface::GraphInspector,
+            Box::new(|_app, st| {
+                st.graph_tab = GraphStudioTab::Axes;
+                st.graph_axis_target = 0;
+                st.graph_inspector.axes_advanced_open = true;
+                st.graph_inspector.guard_pending_axis = Some(0);
+                st.graph_inspector.guard_pending_scale = Some(GraphAxisScale::Linear);
+            }),
+        ),
+        (
+            "GraphInspector::Legends",
+            "g-xy",
+            StudioContextSurface::GraphInspector,
+            Box::new(|_app, st| {
+                st.graph_tab = GraphStudioTab::Legends;
+            }),
+        ),
+        (
+            "GraphInspector::Annotations(Empty+Advanced)",
+            "g-xy",
+            StudioContextSurface::GraphInspector,
+            Box::new(|_app, st| {
+                st.graph_tab = GraphStudioTab::Annotations;
+                st.graph_inspector.annotations_advanced_open = true;
+            }),
+        ),
+        (
+            "GraphInspector::Annotations(Populated+Advanced)",
+            "g-xy-y2",
+            StudioContextSurface::GraphInspector,
+            Box::new(|_app, st| {
+                st.graph_tab = GraphStudioTab::Annotations;
+                st.graph_inspector.annotations_advanced_open = true;
+            }),
+        ),
+        (
+            "GraphInspector::Canvas",
+            "g-xy",
+            StudioContextSurface::GraphInspector,
+            Box::new(|_app, st| {
+                st.graph_tab = GraphStudioTab::Canvas;
+            }),
+        ),
+        ("PageLayoutComposer(SelectedPanel)", "l-main", StudioContextSurface::PageLayoutComposer, Box::new(|_app, _st| {})),
+        ("TableSelection", "ds-col", StudioContextSurface::TableSelection, Box::new(|_app, _st| {})),
+        (
+            "DataPointDrillBack",
+            "g-xy",
+            StudioContextSurface::DataPointDrillBack,
+            Box::new(|app, _st| {
+                app.brushed_cell = Some(SourceCellId { sheet_id: SheetId::new("ds-xy"), row: 0, col: 0, subcol: 0 });
+            }),
+        ),
+        ("MetadataHooks", "info-1", StudioContextSurface::MetadataHooks, Box::new(|_app, _st| {})),
+        (
+            "MultipleVariablesFormula(Editor)",
+            "ds-mv",
+            StudioContextSurface::MultipleVariablesFormula,
+            Box::new(|_app, st| {
+                st.mv_sub_tab = 0;
+            }),
+        ),
+        (
+            "MultipleVariablesFormula(RoleAndLevels)",
+            "ds-mv",
+            StudioContextSurface::MultipleVariablesFormula,
+            Box::new(|_app, st| {
+                st.mv_sub_tab = 1;
+            }),
+        ),
+        (
+            "ResultsInterpret(Assumptions-Empty)",
+            "rs-fit",
+            StudioContextSurface::ResultsInterpret,
+            Box::new(|_app, st| {
+                st.results_tab = ResultsStudioTab::Assumptions;
+            }),
+        ),
+        (
+            "ResultsInterpret(Methods)",
+            "rs-fit",
+            StudioContextSurface::ResultsInterpret,
+            Box::new(|_app, st| {
+                st.results_tab = ResultsStudioTab::Methods;
+            }),
+        ),
+    ];
+
+    let render_one = |locale: &str, sheet_id: &str, cfg: &ConfigureFn| -> (StudioContextSurface, BTreeMap<String, String>, Vec<String>) {
+        let mut app = base_app.clone();
+        select_sheet(&mut app, sheet_id);
+        app.locale = locale.to_owned();
+        app.locale_preset = LocalePreset::for_locale(locale);
+        let mut st = TrailingStudioEguiState::default();
+        cfg(&mut app, &mut st);
+        let tokens = Tokens::from_theme_spec(&app.theme, locale);
+        tokens.apply_to_ctx(&ctx);
+        let mut meta = FrameInspectMeta { viewport_rect: screen, ..Default::default() };
+        let mut intents = PendingUiIntents::default();
+        let mut surface_out = StudioContextSurface::TableSelection;
+        let (_, misses) = record_tr_or_misses(|| {
+            let mut out = ctx.run_ui(egui::RawInput { time: Some(1.0), screen_rect: Some(screen), ..Default::default() }, |ui| {
+                meta.viewport_rect = screen;
+                let report = render_trailing_studio(
+                    ui,
+                    &app,
+                    &mut st,
+                    TrailingStudioContext {
+                        tokens: &tokens,
+                        layout: shell_layout,
+                        enabled: true,
+                        focused: true,
+                        selected_panel_index: Some(0),
+                        selected_graph_annotation: None,
+                    },
+                    &mut meta,
+                    &mut intents,
+                );
+                surface_out = report.surface;
+            });
+            out.textures_delta.clear();
+        });
+        let labels: BTreeMap<String, String> = meta
+            .entries
+            .into_iter()
+            .filter(|e| e.widget_id.starts_with("inspector."))
+            .map(|e| {
+                let text = e.full_label.unwrap_or(e.label);
+                (e.widget_id, text)
+            })
+            .collect();
+        (surface_out, labels, misses)
+    };
+
+    let mut total_translated = 0usize;
+    let mut all_misses: Vec<String> = Vec::new();
+    let mut untranslated_violations: Vec<String> = Vec::new();
+
+    for (name, sheet_id, expected_surface, cfg) in &scenarios {
+        let (en_surface, en_labels, en_misses) = render_one("en", sheet_id, cfg);
+        let (de_surface, de_labels, de_misses) = render_one("de", sheet_id, cfg);
+        assert_eq!(en_surface, *expected_surface, "{name}: unexpected en surface");
+        assert_eq!(de_surface, *expected_surface, "{name}: unexpected de surface");
+        for m in en_misses {
+            all_misses.push(format!("{name} [en]: {m}"));
+        }
+        for m in de_misses {
+            all_misses.push(format!("{name} [de]: {m}"));
+        }
+
+        let mut scenario_translated = 0usize;
+        for (wid, de_lbl) in &de_labels {
+            if let Some(en_lbl) = en_labels.get(wid) {
+                if de_lbl != en_lbl {
+                    scenario_translated += 1;
+                } else if !is_allowed_studio_invariant_label(wid, de_lbl) {
+                    untranslated_violations.push(format!("{name}: {wid} stayed English (`{de_lbl}`)"));
+                }
+            }
+        }
+        assert!(scenario_translated > 0, "{name}: expected at least one translated Studio label in de (saw {} entries)", de_labels.len());
+        total_translated += scenario_translated;
+    }
+
+    assert!(all_misses.is_empty(), "Studio tr_or catalog misses detected:\n{}", all_misses.join("\n"));
+    assert!(untranslated_violations.is_empty(), "Studio labels remained untranslated in de:\n{}", untranslated_violations.join("\n"));
+    assert!(total_translated >= 80, "expected broad translated Studio coverage across all 7 surfaces, got {total_translated}");
 }

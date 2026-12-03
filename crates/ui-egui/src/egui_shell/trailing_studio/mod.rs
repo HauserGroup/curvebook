@@ -30,7 +30,7 @@ use serde_json::{Map, Value, json};
 use crate::UiApp;
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, ResponsiveShellLayout, Tokens, UiIntent};
-use crate::i18n::is_rtl_locale;
+use crate::i18n::{is_rtl_locale, tr};
 use crate::inspect::ZLayer;
 
 pub use graph_inspector::GraphInspectorEguiState;
@@ -994,17 +994,19 @@ pub(crate) fn render_trailing_studio_with_cache(
             }
 
             // Shared 32 pt Panel Header (aligned flush with Navigator and Center Split pane headers).
+            let locale = ctx_in.tokens.locale;
             let header_h = ctx_in.tokens.metrics.panel_header_h;
             let (header_rect, hdr_region) = ui.allocate_exact_size(Vec2::new(ui.available_width(), header_h), Sense::hover());
             let hdr_enabled = ctx_in.enabled;
-            hdr_region.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Region, hdr_enabled, "Trailing Studio Header"));
+            let hdr_label = tr(locale, "inspector.header_region");
+            hdr_region.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Region, hdr_enabled, hdr_label));
             ui.painter().rect_filled(header_rect, egui::CornerRadius::ZERO, ctx_in.tokens.panel_bg);
             ui.painter().hline(header_rect.x_range(), header_rect.bottom(), Stroke::new(1.0, ctx_in.tokens.divider));
             FormCtx::workspace(ui, ctx_in.tokens, meta).record_response(
                 &hdr_region,
                 "inspector.panel_header",
                 "region",
-                "Trailing Studio Header",
+                hdr_label,
                 None,
                 None,
                 ctx_in.enabled,
@@ -1018,7 +1020,7 @@ pub(crate) fn render_trailing_studio_with_cache(
             );
             hdr_ui.set_clip_rect(header_rect);
 
-            let base_title = surface_localized_title(ctx_in.tokens.locale, surface);
+            let base_title = surface_localized_title(locale, surface);
             let title_owned = if app.split.enabled
                 && let Some(target_title) = active_id.and_then(|id| crate::egui_shell::doc_sheet_title(doc, id))
             {
@@ -1026,7 +1028,7 @@ pub(crate) fn render_trailing_studio_with_cache(
             } else {
                 base_title.to_owned()
             };
-            let right_reserve = if app.split.enabled { 84.0 } else { 32.0 };
+            let right_reserve = if app.split.enabled { 104.0 } else { 32.0 };
             let title_budget = (hdr_ui.available_width() - right_reserve).max(40.0);
             let mut job = egui::text::LayoutJob::simple_singleline(
                 title_owned.clone(),
@@ -1088,7 +1090,7 @@ pub(crate) fn render_trailing_studio_with_cache(
                 }
 
                 if app.split.enabled {
-                    let pin_label = if app.split.inspector_pinned { "Pinned" } else { "Pin" };
+                    let pin_label = if app.split.inspector_pinned { tr(locale, "inspector.pinned") } else { tr(locale, "inspector.pin") };
                     let (_, pin_clicked) = crate::egui_shell::ui_kit::ghost_action_button(
                         ui,
                         ctx_in.tokens,
@@ -1113,7 +1115,7 @@ pub(crate) fn render_trailing_studio_with_cache(
                 && active_id != Some(doc_active)
                 && let Some(active_title) = crate::egui_shell::doc_sheet_title(doc, doc_active)
             {
-                let switch_lbl = format!("Switch to {active_title}");
+                let switch_lbl = format!("{} {active_title}", tr(locale, "inspector.switch_to"));
                 egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
                     let (_, clicked) = crate::egui_shell::ui_kit::ghost_action_button(
                         ui,
@@ -1229,9 +1231,10 @@ fn render_trailing_dock_splitter(ui: &mut egui::Ui, ctx_in: TrailingStudioContex
         let hit_rect = split_rect.expand2(Vec2::new(slop, 0.0)).intersect(meta.viewport_rect);
         ui.set_clip_rect(hit_rect);
         let enabled = ctx_in.enabled;
+        let splitter_label = tr(tokens.locale, "inspector.dock_splitter");
         let sense = if enabled { Sense::click_and_drag() } else { Sense::hover() };
         let resp = ui.interact(hit_rect, ui.scope_id().with("inspector_dock_splitter"), sense);
-        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Splitter, enabled, "Inspector Dock Splitter"));
+        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Splitter, enabled, splitter_label));
         if enabled && (resp.hovered() || resp.dragged()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
@@ -1270,7 +1273,7 @@ fn render_trailing_dock_splitter(ui: &mut egui::Ui, ctx_in: TrailingStudioContex
             &resp,
             "inspector.dock_splitter",
             "splitter",
-            "Inspector Dock Splitter",
+            splitter_label,
             None,
             Some(json!({ "width_pt": ctx_in.layout.trailing_dock_w_pt })),
             enabled,

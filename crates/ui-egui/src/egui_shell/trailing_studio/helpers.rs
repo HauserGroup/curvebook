@@ -183,27 +183,14 @@ pub(super) fn studio_sized_button_with_shortcut(
 }
 
 pub(super) fn surface_localized_title(locale: &str, surface: StudioContextSurface) -> &'static str {
-    let key = match surface {
-        StudioContextSurface::MultipleVariablesFormula => "mv.editor_btn",
-        StudioContextSurface::MetadataHooks => "nav.info",
-        StudioContextSurface::ResultsInterpret => "results.interpret",
-        StudioContextSurface::DataPointDrillBack => "inspector.section.drill_back",
-        _ => "",
-    };
-    if !key.is_empty() {
-        let translated = tr(locale, key);
-        if translated != key && !translated.is_empty() {
-            return translated;
-        }
-    }
     match surface {
-        StudioContextSurface::MultipleVariablesFormula => "MV Formula Studio",
-        StudioContextSurface::TableSelection => "Table & Selection",
-        StudioContextSurface::MetadataHooks => "Metadata & Hooks",
-        StudioContextSurface::ResultsInterpret => "Interpret & Diagnostics",
-        StudioContextSurface::GraphInspector => "Graph Inspector",
-        StudioContextSurface::DataPointDrillBack => "Data Point Drill-Back",
-        StudioContextSurface::PageLayoutComposer => "Page Layout Composer",
+        StudioContextSurface::MultipleVariablesFormula => tr(locale, "mv.editor_btn"),
+        StudioContextSurface::TableSelection => tr(locale, "inspector.surface.table_selection"),
+        StudioContextSurface::MetadataHooks => tr(locale, "inspector.surface.metadata_hooks"),
+        StudioContextSurface::ResultsInterpret => tr(locale, "results.interpret"),
+        StudioContextSurface::GraphInspector => tr(locale, "inspector.surface.graph_inspector"),
+        StudioContextSurface::DataPointDrillBack => tr(locale, "inspector.section.drill_back"),
+        StudioContextSurface::PageLayoutComposer => tr(locale, "cmd.ui.layout.composer.open"),
     }
 }
 
@@ -733,6 +720,7 @@ pub(super) struct StudioMenuTriggerSpec<'a> {
     pub(super) widget_id: &'a str,
     pub(super) label: &'a str,
     pub(super) value_text: &'a str,
+    pub(super) is_mixed: bool,
     pub(super) tooltip: &'a str,
     pub(super) swatch: Option<Color32>,
     pub(super) open: bool,
@@ -842,7 +830,7 @@ pub(super) fn studio_menu_trigger(
         ui.painter().line_segment([Pos2::new(chev_x - 3.0, chev_y - 1.5), Pos2::new(chev_x, chev_y + 2.0)], chev_stroke);
         ui.painter().line_segment([Pos2::new(chev_x, chev_y + 2.0), Pos2::new(chev_x + 3.0, chev_y - 1.5)], chev_stroke);
 
-        let is_mixed = spec.value_text == "Mixed";
+        let is_mixed = spec.is_mixed;
         let fg = if !spec.enabled {
             tokens.text_disabled
         } else if is_mixed {

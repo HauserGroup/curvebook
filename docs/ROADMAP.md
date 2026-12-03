@@ -37,16 +37,16 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 ## Current focus — Desktop usability, docs & undo polish
 
 ### R10.55 Translate Studio inspector labels and catch silent English fallbacks
-Owner: open · Status: todo · Was: opportunity review 2026-12-03 · Depends on: none · Gate: none · Est. note: 6–10 h
+Owner: agent · Status: in progress · Was: opportunity review 2026-12-03 · Depends on: none · Gate: none · Est. note: 6–10 h
 
 The i18n coverage test passes while parts of the graph inspector stay in English in every locale. `ui_kit::choice_row_with_tooltip` draws `ChoiceRowSpec::label` without translating it, and `widgets::subheader` passes its text to `i18n::tr_or`, which returns the text unchanged when it is not a catalog key. On 2026-12-03, **Number at Risk**, **Palette**, **Grouped Arrangement**, **Symbol**, **Orientation**, **Data points**, **Fitted curve overlay**, and **Show symbols** had no entry in `crates/ui-egui/locales/catalog.tsv`, and `trailing_studio/` held about 62 literal `label: "…"` call sites. The coverage test in `crates/ui-egui/src/i18n/tests.rs` also pins catalog, command, and locale totals, so every new key forces unrelated test edits.
 
 **Files:** `crates/ui-egui/src/egui_shell/trailing_studio/{graph_inspector/*,page_layout.rs}`, `crates/ui-egui/src/egui_shell/{ui_kit.rs,widgets.rs}`, `crates/ui-egui/src/i18n.rs`, `crates/ui-egui/src/i18n/tests.rs`, `crates/ui-egui/locales/catalog.tsv`.
 
-- [ ] Move the literal labels in `graph_inspector/data_tab.rs` (starting with the survival **Number at Risk** toggle) into catalog keys, then the other `graph_inspector/*` files and `page_layout.rs`. Every new key needs all locale columns: reviewed `es` and `da` text, and `[Draft]` text for the rest (see [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate)).
-- [ ] Replace the pinned totals in `i18n/tests.rs` with values derived from `LOCALES`, `all_keys()`, `cmd::registry()`, and `UI_COMMANDS`. Keep the duplicate-key, missing-translation, and command-label coverage checks.
-- [ ] Add a guard so this cannot recur unnoticed. Recommended: in test-support builds, record every `tr_or` / label lookup that misses the catalog, render the Studio inspector panels under `de` in `ui_shell_suite`, and assert no misses. Typing Studio labels as catalog keys is the stricter follow-up; record which was chosen.
-- [ ] Verify `cargo xtask i18n-report` and the affected shell and human-path suites.
+- [x] Move the literal labels in `graph_inspector/data_tab.rs` (starting with the survival **Number at Risk** toggle) into catalog keys, then the other `graph_inspector/*` files and `page_layout.rs` (plus sibling Studio surfaces in `trailing_studio/`). Every new key supplies all registered locale columns; `es` and `da` additions are recorded as pending native-speaker review in `docs/evidence/localization.md` per `docs/localization.md` §9.
+- [x] Replace the pinned totals in `i18n/tests.rs` (and the 5 duplicate `ui_shell_suite` pin sites) with values derived from `LOCALES`, `all_keys()`, `cmd::registry()`, and `UI_COMMANDS`. Keep the duplicate-key, missing-translation, non-Latin script, and command-label coverage checks.
+- [x] Add a guard so this cannot recur unnoticed. Chosen approach: test-support `i18n::record_tr_or_misses` RAII thread-local recorder (zero-cost in production builds) paired with `widgets::subheader_name` / `widgets::tab_bar_names` / `widgets::dim_name` and `ui_shell_suite::i18n_theme::studio_inspector_de_renders_zero_tr_or_misses_and_translates_all_surfaces`, which renders all 7 Studio surfaces across 24 scenarios in `en` and `de` and asserts zero `tr_or` misses and genuine German translations (with a minimal explicit allowlist for language-invariant symbols, math/unit tokens, proper palette names, and authentic German cognates). Typing Studio labels as catalog keys remains a possible future follow-up.
+- [x] Verify `cargo xtask i18n-report` and the affected shell and human-path suites.
 
 ### R10.56 Keyboard navigation and accessible cells in results tables
 Owner: open · Status: todo · Was: opportunity review 2026-12-03 · Depends on: none · Gate: none · Est. note: 14–20 h

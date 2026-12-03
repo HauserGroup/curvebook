@@ -858,10 +858,15 @@ pub fn label_row(ui: &mut Ui, label: &str, label_width: f32, add: impl FnOnce(&m
 
 /// Panel section sub-header styled with `type.section` (`13 pt` bold or `14 pt` regular fallback).
 pub fn subheader(ui: &mut Ui, text: &str) {
-    let t = Tokens::get(ui.ctx());
     let shown = tr_text(ui, text).into_owned();
+    subheader_name(ui, &shown);
+}
+
+/// Literal or pre-translated panel section sub-header styled with `type.section` without re-querying `i18n::tr_or`.
+pub fn subheader_name(ui: &mut Ui, text: &str) {
+    let t = Tokens::get(ui.ctx());
     let font = super::fonts::section_heading_font_id(ui.ctx(), &t);
-    ui.label(egui::RichText::new(shown).font(font).color(t.text_strong));
+    ui.label(egui::RichText::new(text).font(font).color(t.text_strong));
 }
 
 /// Label rendered with a dotted underline acting as an interactive link button.
@@ -957,6 +962,13 @@ pub fn bottom_bar(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 
 /// Underline tab strip returning the clicked tab index if changed.
 pub fn tab_bar(ui: &mut Ui, tabs: &[&str], current: usize) -> Option<usize> {
+    let translated: Vec<String> = tabs.iter().map(|tab| tr_text(ui, tab).into_owned()).collect();
+    let refs: Vec<&str> = translated.iter().map(String::as_str).collect();
+    tab_bar_names(ui, &refs, current)
+}
+
+/// Underline tab strip taking literal or pre-translated labels without re-querying `i18n::tr_or`.
+pub fn tab_bar_names(ui: &mut Ui, tabs: &[&str], current: usize) -> Option<usize> {
     let t = Tokens::get(ui.ctx());
     let m = t.metrics;
     let mut clicked = None;
@@ -964,7 +976,7 @@ pub fn tab_bar(ui: &mut Ui, tabs: &[&str], current: usize) -> Option<usize> {
         ui.spacing_mut().item_spacing.x = m.space_xl;
         for (i, tab) in tabs.iter().enumerate() {
             let sel = i == current;
-            let label = tr_text(ui, tab).into_owned();
+            let label = (*tab).to_owned();
             let galley = ui.painter().layout_no_wrap(label.clone(), egui::FontId::proportional(m.font_ui_body_pt), t.text_primary);
             let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x, m.min_toolbar_target_pt), Sense::click());
             let color = if sel || resp.hovered() { t.text_strong } else { t.text_muted };

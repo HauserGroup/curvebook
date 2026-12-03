@@ -235,11 +235,82 @@ pub fn tr_or_fallback<'a>(locale: &str, key: &str, fallback: &'a str) -> &'a str
     try_tr(canonical, key).or_else(|| try_tr("en", key)).unwrap_or(fallback)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+std::thread_local! {
+    static TR_OR_MISSES: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn record_tr_or_miss_if_active(key: &str) {
+    if key.is_empty() {
+        return;
+    }
+    let _ = TR_OR_MISSES.try_with(|slot| {
+        if let Ok(mut guard) = slot.try_borrow_mut()
+            && let Some(misses) = guard.as_mut()
+        {
+            misses.push(key.to_owned());
+        }
+    });
+}
+
+#[cfg(any(test, feature = "test-support"))]
+struct TrOrMissGuard {
+    previous: Option<Vec<String>>,
+    restored: bool,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl TrOrMissGuard {
+    fn finish(mut self) -> Vec<String> {
+        self.restored = true;
+        let prev = self.previous.take();
+        TR_OR_MISSES
+            .try_with(|slot| slot.try_borrow_mut().ok().and_then(|mut guard| std::mem::replace(&mut *guard, prev)))
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for TrOrMissGuard {
+    fn drop(&mut self) {
+        if self.restored {
+            return;
+        }
+        let prev = self.previous.take();
+        let _ = TR_OR_MISSES.try_with(|slot| {
+            if let Ok(mut guard) = slot.try_borrow_mut() {
+                *guard = prev;
+            }
+        });
+    }
+}
+
+/// Record every non-empty key that misses the localization catalog inside [`tr_or`] while `f` runs.
+///
+/// Active only in test and `test-support` builds (`R10.55`). An RAII guard restores any outer
+/// recorder state even if `f` unwinds, so panics never poison thread-local storage.
+#[cfg(any(test, feature = "test-support"))]
+pub fn record_tr_or_misses<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
+    let previous = TR_OR_MISSES.try_with(|slot| slot.try_borrow_mut().ok().and_then(|mut guard| guard.replace(Vec::new()))).ok().flatten();
+    let guard = TrOrMissGuard { previous, restored: false };
+    let result = f();
+    (result, guard.finish())
+}
+
 /// Look up a localized string, returning `key` unchanged if it is not registered in [`CATALOG`] or [`EXTRA_SHARD_CATALOGS`].
 #[must_use]
 pub fn tr_or<'a>(locale: &str, key: &'a str) -> Cow<'a, str> {
     let resolved = tr(locale, key);
-    if resolved.is_empty() { Cow::Borrowed(key) } else { Cow::Borrowed(resolved) }
+    if resolved.is_empty() {
+        #[cfg(any(test, feature = "test-support"))]
+        record_tr_or_miss_if_active(key);
+        Cow::Borrowed(key)
+    } else {
+        Cow::Borrowed(resolved)
+    }
 }
 
 /// Look up the localized command label strictly for `(locale, command_id)` (`cmd.<command_id>`).

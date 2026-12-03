@@ -9,7 +9,7 @@ use crate::UiApp;
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, widgets};
 use crate::grid_view::parse_localized_number_input;
-use crate::i18n::LocalePreset;
+use crate::i18n::{LocalePreset, tr};
 
 use super::helpers::{StudioButtonSpec, StudioChipSpec, studio_chip, studio_full_button};
 use super::{InfoDownstreamRef, TrailingStudioContext, TrailingStudioEguiState};
@@ -145,9 +145,10 @@ pub(super) fn render_metadata_hooks_studio(
     intents: &mut PendingUiIntents,
 ) -> usize {
     let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
     let doc = app.document();
 
-    widgets::subheader(ui, "Constants & Hooks");
+    widgets::subheader_name(ui, tr(locale, "inspector.info.constants_hooks"));
     if state.info_selected_constant.as_ref().is_none_or(|name| info.get_constant(name).is_none()) {
         state.info_selected_constant = info.constants.first().map(|c| c.name.clone());
     }
@@ -207,15 +208,16 @@ pub(super) fn render_metadata_hooks_studio(
 
     ui.add_space(4.0);
     let disabled_reason = (!ctx_in.enabled).then_some("modal dialog is active");
+    let const_name_lbl = tr(locale, "inspector.info.constant_name");
     let name_resp = ui.add_enabled(
         ctx_in.enabled,
-        egui::TextEdit::singleline(&mut state.info_name_draft).id(name_id).desired_width(ui.available_width()).hint_text("Constant name"),
+        egui::TextEdit::singleline(&mut state.info_name_draft).id(name_id).desired_width(ui.available_width()).hint_text(const_name_lbl),
     );
     FormCtx::workspace(ui, tokens, meta).record_response(
         &name_resp,
         "inspector.info.name_input",
         "textbox",
-        "Constant name",
+        const_name_lbl,
         None,
         Some(json!(state.info_name_draft)),
         ctx_in.enabled,
@@ -226,13 +228,13 @@ pub(super) fn render_metadata_hooks_studio(
         egui::TextEdit::singleline(&mut state.info_value_draft)
             .id(val_id)
             .desired_width(ui.available_width())
-            .hint_text("Value (number / text / YYYY-MM-DD)"),
+            .hint_text(tr(locale, "inspector.info.value_hint")),
     );
     FormCtx::workspace(ui, tokens, meta).record_response(
         &val_resp,
         "inspector.info.value_input",
         "textbox",
-        "Constant value",
+        tr(locale, "inspector.info.constant_value"),
         None,
         Some(json!(state.info_value_draft)),
         ctx_in.enabled,
@@ -240,22 +242,27 @@ pub(super) fn render_metadata_hooks_studio(
     );
     let units_resp = ui.add_enabled(
         ctx_in.enabled,
-        egui::TextEdit::singleline(&mut state.info_units_draft).id(units_id).desired_width(ui.available_width()).hint_text("Units (optional)"),
+        egui::TextEdit::singleline(&mut state.info_units_draft)
+            .id(units_id)
+            .desired_width(ui.available_width())
+            .hint_text(tr(locale, "inspector.info.units_hint")),
     );
     FormCtx::workspace(ui, tokens, meta).record_response(
         &units_resp,
         "inspector.info.units_input",
         "textbox",
-        "Units",
+        tr(locale, "inspector.info.units"),
         None,
         Some(json!(state.info_units_draft)),
         ctx_in.enabled,
         disabled_reason,
     );
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        for (idx, kind_lbl) in [(0u8, "Num"), (1, "Text"), (2, "Date")] {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+        for (idx, kind_lbl) in
+            [(0u8, tr(locale, "inspector.info.kind_number")), (1, tr(locale, "inspector.text")), (2, tr(locale, "inspector.info.kind_date"))]
+        {
             let wid = format!("inspector.info.kind.{idx}");
             if studio_chip(
                 ui,
@@ -264,7 +271,7 @@ pub(super) fn render_metadata_hooks_studio(
                 &StudioChipSpec {
                     label: kind_lbl,
                     tooltip: "Constant value kind",
-                    max_w: 52.0,
+                    max_w: 88.0,
                     selected: state.info_kind_draft == idx,
                     enabled: ctx_in.enabled,
                     border_override: None,
@@ -305,7 +312,7 @@ pub(super) fn render_metadata_hooks_studio(
         tokens,
         meta,
         &StudioButtonSpec {
-            label: "Save Constant",
+            label: tr(locale, "inspector.info.save_constant"),
             tooltip: "Store or update constant on InfoSheet (info.setConstant)",
             selected: false,
             enabled: ctx_in.enabled && name_ok && value_ok,
@@ -341,7 +348,7 @@ pub(super) fn render_metadata_hooks_studio(
         && info.get_constant(&existing_name).is_some()
         && state.info_name_draft.trim().eq_ignore_ascii_case(&existing_name)
     {
-        let remove_lbl = format!("Remove \"{existing_name}\"");
+        let remove_lbl = format!("{} \"{existing_name}\"", tr(locale, "inspector.info.remove_constant"));
         if studio_full_button(
             ui,
             tokens,
@@ -362,14 +369,21 @@ pub(super) fn render_metadata_hooks_studio(
     }
 
     ui.add_space(6.0);
-    widgets::subheader(ui, "Referenced By");
+    widgets::subheader_name(ui, tr(locale, "inspector.info.referenced_by"));
     let refs = collect_info_downstream_references(doc, info);
     let ref_count = refs.len();
     if refs.is_empty() {
-        widgets::dim_label(ui, "No downstream sheets hook this InfoSheet yet.");
+        widgets::dim_name(ui, tr(locale, "inspector.info.no_references"));
     } else {
         for (idx, item) in refs.iter().enumerate() {
-            let lbl = format!("[{}] {} — {}", item.section_tag, item.target_title, item.binding_summary);
+            let section_lbl = match item.section_tag {
+                "Data" => tr(locale, "menu.data"),
+                "Result" => tr(locale, "nav.results"),
+                "Graph" => tr(locale, "menu.graph"),
+                "Layout" => tr(locale, "menu.graph.layout"),
+                other => other,
+            };
+            let lbl = format!("[{section_lbl}] {} — {}", item.target_title, item.binding_summary);
             let wid = format!("inspector.info.ref.{idx}");
             if studio_full_button(
                 ui,
@@ -400,7 +414,7 @@ pub(super) fn render_metadata_hooks_studio(
             tokens,
             meta,
             &StudioButtonSpec {
-                label: "Insert Model / Hook Box",
+                label: tr(locale, "inspector.info.insert_model_hook"),
                 tooltip: "Insert hooked equation or callout onto active graph",
                 selected: false,
                 enabled: ctx_in.enabled,

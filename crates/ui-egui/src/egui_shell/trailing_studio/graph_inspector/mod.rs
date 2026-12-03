@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 use crate::UiApp;
 use crate::egui_shell::unit_spinners::{ScrubUnitFieldState, ScrubUnitKind};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
+use crate::i18n::tr;
 
 use super::{GraphStudioTab, TrailingStudioContext, TrailingStudioEguiState};
 
@@ -312,21 +313,34 @@ pub(in crate::egui_shell::trailing_studio) fn render_graph_studio_tabs(
     enabled: bool,
     meta: &mut FrameInspectMeta,
 ) {
+    let locale = tokens.locale;
     let tab_kinds = [GraphStudioTab::Data, GraphStudioTab::Axes, GraphStudioTab::Legends, GraphStudioTab::Annotations, GraphStudioTab::Canvas];
     let tab_specs = [
-        crate::egui_shell::ui_kit::UnderlineTabSpec { widget_id: "inspector.graph.tab.data", label: "Data", tooltip: Some("Data & Series") },
-        crate::egui_shell::ui_kit::UnderlineTabSpec { widget_id: "inspector.graph.tab.axes", label: "Axes", tooltip: Some("Axes & Frame") },
+        crate::egui_shell::ui_kit::UnderlineTabSpec {
+            widget_id: "inspector.graph.tab.data",
+            label: tr(locale, "stat_params.tab.data"),
+            tooltip: Some("Data & Series"),
+        },
+        crate::egui_shell::ui_kit::UnderlineTabSpec {
+            widget_id: "inspector.graph.tab.axes",
+            label: tr(locale, "toolbar.axes"),
+            tooltip: Some("Axes & Frame"),
+        },
         crate::egui_shell::ui_kit::UnderlineTabSpec {
             widget_id: "inspector.graph.tab.legends",
-            label: "Legend",
+            label: tr(locale, "inspector.graph.tab.legend"),
             tooltip: Some("Legend placement, visibility, and labels"),
         },
         crate::egui_shell::ui_kit::UnderlineTabSpec {
             widget_id: "inspector.graph.tab.annotations",
-            label: "Annotations",
+            label: tr(locale, "inspector.graph.tab.annotations"),
             tooltip: Some("Annotations & Equation Display"),
         },
-        crate::egui_shell::ui_kit::UnderlineTabSpec { widget_id: "inspector.graph.tab.canvas", label: "Canvas", tooltip: Some("Canvas & Export") },
+        crate::egui_shell::ui_kit::UnderlineTabSpec {
+            widget_id: "inspector.graph.tab.canvas",
+            label: tr(locale, "inspector.graph.tab.canvas"),
+            tooltip: Some("Canvas & Export"),
+        },
     ];
     let cur_tab_idx = tab_kinds.iter().position(|&k| k == state.graph_tab).unwrap_or(0);
     if let Some(clicked_idx) =

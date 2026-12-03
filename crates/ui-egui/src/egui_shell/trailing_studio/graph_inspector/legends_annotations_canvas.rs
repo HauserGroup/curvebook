@@ -34,8 +34,9 @@ pub(super) fn render_legends_tab(
     intents: &mut PendingUiIntents,
 ) {
     let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
-    widgets::subheader(ui, "Legend Configuration");
+    widgets::subheader_name(ui, tr(locale, "inspector.legend.heading"));
     let mut legend = gs.spec.legend;
     if choice_row(
         ui,
@@ -43,7 +44,7 @@ pub(super) fn render_legends_tab(
         meta,
         ChoiceRowSpec {
             widget_id: "inspector.graph.legend_visible",
-            label: "Show legend",
+            label: tr(locale, "inspector.legend.show"),
             checked: legend.visible,
             is_radio: false,
             enabled: ctx_in.enabled,
@@ -65,7 +66,7 @@ pub(super) fn render_legends_tab(
         meta,
         ChoiceRowSpec {
             widget_id: "inspector.graph.legend_border",
-            label: "Legend border box",
+            label: tr(locale, "inspector.legend.border_box"),
             checked: legend.bordered,
             is_radio: false,
             enabled: ctx_in.enabled,
@@ -82,15 +83,15 @@ pub(super) fn render_legends_tab(
     }
 
     ui.add_space(gap);
-    widgets::dim_label(ui, "Legend Position");
+    widgets::dim_name(ui, tr(locale, "inspector.legend.position"));
     let cw = gs.spec.canvas_size_pt.width;
     let ch = gs.spec.canvas_size_pt.height;
     let presets = [
-        ("auto", "Auto", None),
-        ("top_right", "Top Right", Some(((cw - 110.0).max(20.0), 28.0))),
-        ("top_left", "Top Left", Some((62.0, 28.0))),
-        ("bottom_right", "Bottom Right", Some(((cw - 110.0).max(20.0), (ch - 64.0).max(32.0)))),
-        ("bottom_left", "Bottom Left", Some((62.0, (ch - 64.0).max(32.0)))),
+        ("auto", tr(locale, "axes.auto"), None),
+        ("top_right", tr(locale, "inspector.legend.pos.top_right"), Some(((cw - 110.0).max(20.0), 28.0))),
+        ("top_left", tr(locale, "inspector.legend.pos.top_left"), Some((62.0, 28.0))),
+        ("bottom_right", tr(locale, "inspector.legend.pos.bottom_right"), Some(((cw - 110.0).max(20.0), (ch - 64.0).max(32.0)))),
+        ("bottom_left", tr(locale, "inspector.legend.pos.bottom_left"), Some((62.0, (ch - 64.0).max(32.0)))),
     ];
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
@@ -107,7 +108,7 @@ pub(super) fn render_legends_tab(
                 &StudioChipSpec {
                     label: lbl,
                     tooltip: "Set legend position on graph",
-                    max_w: 96.0,
+                    max_w: 120.0,
                     selected,
                     enabled: ctx_in.enabled && legend.visible,
                     border_override: None,
@@ -128,7 +129,7 @@ pub(super) fn render_legends_tab(
     let sel_idx = state.graph_series_index;
     if let Some(series) = gs.spec.series.get(sel_idx) {
         ui.add_space(gap);
-        widgets::dim_label(ui, &format!("Series {} Legend Label", sel_idx + 1));
+        widgets::dim_name(ui, &format!("{} ({} {})", tr(locale, "inspector.legend.series_label"), tr(locale, "inspector.graph.series"), sel_idx + 1));
         let lbl_id = Id::unique(("inspector_legend_label", gs.id.as_str(), sel_idx));
         let sync_key = (gs.id.clone(), sel_idx, app.mutation_seq());
         if state.graph_inspector.legend_synced_key.as_ref() != Some(&sync_key) && !ui.ctx().memory(|m| m.has_focus(lbl_id)) {
@@ -144,8 +145,8 @@ pub(super) fn render_legends_tab(
             &StudioTextInputSpec {
                 id: lbl_id,
                 widget_id: "inspector.graph.legend_label",
-                label: "Series Legend Label",
-                hint: "Auto (column title)",
+                label: tr(locale, "inspector.legend.series_label"),
+                hint: tr(locale, "inspector.legend.label_hint"),
                 width: w,
                 enabled: ctx_in.enabled,
             },
@@ -175,24 +176,28 @@ pub(super) fn render_annotations_tab(
     let gap = tokens.metrics.space_xs;
     let doc = app.document();
 
-    widgets::subheader(ui, &format!("Annotations ({})", gs.spec.annotations.len()));
+    widgets::subheader_name(ui, &format!("{} ({})", tr(locale, "inspector.graph.tab.annotations"), gs.spec.annotations.len()));
     if gs.spec.annotations.is_empty() {
-        widgets::dim_label(ui, "No annotations on this graph yet.");
+        widgets::dim_name(ui, tr(locale, "inspector.annotations.empty"));
     } else {
         for (idx, ann) in gs.spec.annotations.iter().enumerate() {
             let summary = match ann {
-                GraphAnnotation::TextBox { markdown, .. } => format!("Text: {markdown}"),
+                GraphAnnotation::TextBox { markdown, .. } => format!("{}: {markdown}", tr(locale, "inspector.text")),
                 GraphAnnotation::LineOrArrow { arrowhead, .. } => {
                     if *arrowhead {
-                        String::from("Arrow")
+                        tr(locale, "inspector.annotations.kind.arrow").to_owned()
                     } else {
-                        String::from("Line")
+                        tr(locale, "inspector.graph.line").to_owned()
                     }
                 }
-                GraphAnnotation::Shape { kind, .. } => format!("Shape: {kind:?}"),
-                GraphAnnotation::EmbeddedResultTable { result_sheet_id, .. } => format!("Table: {}", result_sheet_id.as_str()),
-                GraphAnnotation::ModelEquation { result_sheet_id, .. } => format!("Equation: {}", result_sheet_id.as_str()),
-                GraphAnnotation::EmbeddedImage { asset_id, .. } => format!("Image: {asset_id}"),
+                GraphAnnotation::Shape { kind, .. } => format!("{}: {kind:?}", tr(locale, "inspector.annotations.kind.shape")),
+                GraphAnnotation::EmbeddedResultTable { result_sheet_id, .. } => {
+                    format!("{}: {}", tr(locale, "import_preview.table_generic"), result_sheet_id.as_str())
+                }
+                GraphAnnotation::ModelEquation { result_sheet_id, .. } => {
+                    format!("{}: {}", tr(locale, "inspector.annotations.kind.equation"), result_sheet_id.as_str())
+                }
+                GraphAnnotation::EmbeddedImage { asset_id, .. } => format!("{}: {asset_id}", tr(locale, "inspector.annotations.kind.image")),
             };
             let wid = format!("inspector.graph.annot.remove.{idx}");
             if studio_full_button(
@@ -223,7 +228,7 @@ pub(super) fn render_annotations_tab(
         tokens,
         meta,
         &StudioButtonSpec {
-            label: "+ Add Model Equation",
+            label: tr(locale, "inspector.annotations.add_equation"),
             tooltip: "Insert live regression equation callout",
             selected: false,
             enabled: ctx_in.enabled && !doc.result_sheets.is_empty(),
@@ -242,7 +247,7 @@ pub(super) fn render_annotations_tab(
         tokens,
         meta,
         &StudioButtonSpec {
-            label: "Format Selected Points",
+            label: tr(locale, "cmd.ui.formatPoints.open"),
             tooltip: "Customize individual brushed or selected data points",
             selected: false,
             enabled: ctx_in.enabled,
@@ -259,15 +264,15 @@ pub(super) fn render_annotations_tab(
     ui.add_space(tokens.metrics.space_sm);
     widgets::divider(ui);
     ui.add_space(gap);
-    widgets::subheader(ui, "Pairwise Significance & CLD");
+    widgets::subheader_name(ui, tr(locale, "inspector.annotations.pairwise_heading"));
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
-        for (mode, lbl) in [
-            (PairwiseDisplayMode::BracketsOnly, "Brackets"),
-            (PairwiseDisplayMode::CompactLetterDisplayOnly, "CLD"),
-            (PairwiseDisplayMode::BracketsAndCompactLetterDisplay, "Both"),
+        for (mode, slug, lbl) in [
+            (PairwiseDisplayMode::BracketsOnly, "Brackets", tr(locale, "inspector.annotations.pw.brackets")),
+            (PairwiseDisplayMode::CompactLetterDisplayOnly, "CLD", "CLD"),
+            (PairwiseDisplayMode::BracketsAndCompactLetterDisplay, "Both", tr(locale, "inspector.annotations.pw.both")),
         ] {
-            let wid = format!("inspector.graph.pw.{lbl}");
+            let wid = format!("inspector.graph.pw.{slug}");
             if studio_chip(
                 row,
                 tokens,
@@ -275,7 +280,7 @@ pub(super) fn render_annotations_tab(
                 &StudioChipSpec {
                     label: lbl,
                     tooltip: "Set pairwise significance display mode",
-                    max_w: 68.0,
+                    max_w: 96.0,
                     selected: gs.spec.pairwise_display_mode == mode,
                     enabled: ctx_in.enabled,
                     border_override: None,
@@ -393,7 +398,7 @@ pub(super) fn render_annotations_tab(
         && let Some(rs) = doc.result_sheet(&prompt_rs_id)
     {
         ui.add_space(gap);
-        widgets::dim_label(ui, tr(locale, "inspector.graph.pairwise_no_significant"));
+        widgets::dim_name(ui, tr(locale, "inspector.graph.pairwise_no_significant"));
         if studio_full_button(
             ui,
             tokens,
@@ -420,7 +425,7 @@ pub(super) fn render_annotations_tab(
         tokens,
         meta,
         &StudioButtonSpec {
-            label: "Pairwise & CLD",
+            label: tr(locale, "inspector.annotations.pairwise_cld"),
             tooltip: "Open Pairwise Significance & CLD dialog",
             selected: false,
             enabled: ctx_in.enabled,
@@ -449,7 +454,7 @@ pub(super) fn render_annotations_tab(
 
     if state.graph_inspector.annotations_advanced_open {
         ui.add_space(gap);
-        widgets::dim_label(ui, tr(locale, "fg.annotations.heading"));
+        widgets::dim_name(ui, tr(locale, "fg.annotations.heading"));
         let cur_eq_mode = gs.spec.annotations.iter().find_map(|ann| match ann {
             GraphAnnotation::ModelEquation { mode, .. } => Some(*mode),
             _ => None,
@@ -457,9 +462,10 @@ pub(super) fn render_annotations_tab(
         if let Some(active_mode) = cur_eq_mode {
             ui.horizontal_wrapped(|row| {
                 row.spacing_mut().item_spacing = Vec2::splat(gap);
-                for (slug, lbl, mode) in
-                    [("substituted", "Substituted", EquationDisplayMode::Substituted), ("symbolic", "Symbolic", EquationDisplayMode::Symbolic)]
-                {
+                for (slug, lbl, mode) in [
+                    ("substituted", tr(locale, "inspector.annotations.eq.substituted"), EquationDisplayMode::Substituted),
+                    ("symbolic", tr(locale, "inspector.annotations.eq.symbolic"), EquationDisplayMode::Symbolic),
+                ] {
                     if studio_chip(
                         row,
                         tokens,
@@ -467,7 +473,7 @@ pub(super) fn render_annotations_tab(
                         &StudioChipSpec {
                             label: lbl,
                             tooltip: "Switch model equation annotation display mode",
-                            max_w: 96.0,
+                            max_w: 120.0,
                             selected: active_mode == mode,
                             enabled: ctx_in.enabled,
                             border_override: None,
@@ -488,7 +494,7 @@ pub(super) fn render_annotations_tab(
                 }
             });
         } else {
-            widgets::dim_label(ui, tr(locale, "fg.annotations.empty"));
+            widgets::dim_name(ui, tr(locale, "fg.annotations.empty"));
         }
     }
 }
@@ -502,19 +508,20 @@ pub(super) fn render_canvas_tab(
     intents: &mut PendingUiIntents,
 ) {
     let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
-    widgets::subheader(ui, "Canvas & Publication Presets");
-    widgets::dim_label(ui, &format!("{:.1} × {:.1} pt", gs.spec.canvas_size_pt.width, gs.spec.canvas_size_pt.height));
+    widgets::subheader_name(ui, tr(locale, "inspector.canvas.heading"));
+    widgets::dim_name(ui, &format!("{:.1} × {:.1} pt", gs.spec.canvas_size_pt.width, gs.spec.canvas_size_pt.height));
 
     ui.add_space(gap);
-    widgets::dim_label(ui, "Paper Background");
+    widgets::dim_name(ui, tr(locale, "inspector.canvas.paper_background"));
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
         for (slug, lbl, fill_val) in [
-            ("white", "White", Some(Rgba8::WHITE)),
-            ("cream", "Cream", Some(PAPER_CREAM)),
-            ("slate", "Slate", Some(PAPER_SLATE)),
-            ("transparent", "None", None),
+            ("white", tr(locale, "r13.fg.paper_white"), Some(Rgba8::WHITE)),
+            ("cream", tr(locale, "r13.fg.paper_cream"), Some(PAPER_CREAM)),
+            ("slate", tr(locale, "inspector.canvas.paper_slate"), Some(PAPER_SLATE)),
+            ("transparent", tr(locale, "r13.common.none"), None),
         ] {
             let wid = format!("inspector.graph.paper_fill.{slug}");
             let selected = gs.spec.paper_fill == fill_val;
@@ -525,7 +532,7 @@ pub(super) fn render_canvas_tab(
                 &StudioChipSpec {
                     label: lbl,
                     tooltip: "Set graph outer paper background fill",
-                    max_w: 54.0,
+                    max_w: 84.0,
                     selected,
                     enabled: ctx_in.enabled,
                     border_override: None,
@@ -544,9 +551,12 @@ pub(super) fn render_canvas_tab(
     ui.add_space(gap);
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
-        for (preset, lbl) in
-            [("SingleColumn88mm", "88 mm"), ("ColumnAndHalf130mm", "130 mm"), ("DoubleColumn180mm", "180 mm"), ("Slide16x9", "16:9 Slide")]
-        {
+        for (preset, lbl) in [
+            ("SingleColumn88mm", "88 mm"),
+            ("ColumnAndHalf130mm", "130 mm"),
+            ("DoubleColumn180mm", "180 mm"),
+            ("Slide16x9", tr(locale, "inspector.canvas.preset.slide_16x9")),
+        ] {
             let wid = format!("inspector.graph.canvas_preset.{preset}");
             if studio_chip(
                 row,
@@ -555,7 +565,7 @@ pub(super) fn render_canvas_tab(
                 &StudioChipSpec {
                     label: lbl,
                     tooltip: "Apply publication canvas preset",
-                    max_w: 72.0,
+                    max_w: 104.0,
                     selected: false,
                     enabled: ctx_in.enabled,
                     border_override: None,
@@ -577,7 +587,7 @@ pub(super) fn render_canvas_tab(
         tokens,
         meta,
         &StudioButtonSpec {
-            label: if is_gray { "Grayscale Print Preview: On" } else { "Grayscale Print Preview: Off" },
+            label: if is_gray { tr(locale, "inspector.canvas.grayscale_on") } else { tr(locale, "inspector.canvas.grayscale_off") },
             tooltip: "Toggle grayscale publication readability preview",
             selected: is_gray,
             enabled: ctx_in.enabled,
@@ -600,7 +610,7 @@ pub(super) fn render_canvas_tab(
         tokens,
         meta,
         &StudioButtonSpec {
-            label: "Export Figure",
+            label: tr(locale, "cmd.ui.export.figure.open"),
             tooltip: "Open Figure Export dialog (PDF / SVG / PNG)",
             selected: false,
             enabled: ctx_in.enabled,
