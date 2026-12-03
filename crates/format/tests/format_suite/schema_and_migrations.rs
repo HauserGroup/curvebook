@@ -105,6 +105,7 @@ fn build_v8_plate_project() -> Result<ProjectDocument, FormatError> {
         },
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 1, 0)),
         provenance_summary: String::from("Filtered channel Em 460"),
+        owned_cells: None,
     })?;
     doc.add_data_sheet(col_sheet)?;
 
@@ -475,7 +476,7 @@ fn rejects_svg_policy_corrupt_assets_and_tampered_checksums() {
 
 #[test]
 fn v7_to_v8_migration_and_v7_forward_cap_rejection() -> TestResult {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 10);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
 
     // 1. Golden v7 project document (no `plate_well_origins`, no `row_match`) upgrades cleanly to current schema.
     let mut baseline_doc = ProjectDocument::new("Legacy v7 Study")?;
@@ -497,6 +498,7 @@ fn v7_to_v8_migration_and_v7_forward_cap_rejection() -> TestResult {
         },
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
         provenance_summary: String::from("Legacy CSV"),
+        owned_cells: None,
     })?;
     baseline_doc.add_data_sheet(ds)?;
 

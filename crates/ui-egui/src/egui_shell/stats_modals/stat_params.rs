@@ -220,16 +220,39 @@ fn resolve_factorial_anova_banner(app: &UiApp, f: &curvebook_doc::FactorialAnova
 }
 
 fn resolve_two_group_banner(t: &curvebook_doc::TwoGroupSpec, alpha: f64, is_pre_summarized: bool) -> (String, String) {
-    let tail = if t.method == TwoGroupMethod::BrunnerMunzel {
-        match t.effective_brunner_munzel_alternative() {
+    let tail = match t.method {
+        TwoGroupMethod::BrunnerMunzel => match t.effective_alternative() {
             curvebook_doc::analysis::AlternativeHypothesis::TwoSided => "two-sided",
             curvebook_doc::analysis::AlternativeHypothesis::Greater => "one-sided Greater (B > A)",
             curvebook_doc::analysis::AlternativeHypothesis::Less => "one-sided Less (B < A)",
+        },
+        TwoGroupMethod::OneSampleRatioT { .. } => match t.effective_alternative() {
+            curvebook_doc::analysis::AlternativeHypothesis::TwoSided => "two-sided",
+            curvebook_doc::analysis::AlternativeHypothesis::Greater => "one-sided Greater (GM > hypothetical)",
+            curvebook_doc::analysis::AlternativeHypothesis::Less => "one-sided Less (GM < hypothetical)",
+        },
+        TwoGroupMethod::OneSampleT { .. } => match t.effective_alternative() {
+            curvebook_doc::analysis::AlternativeHypothesis::TwoSided => "two-sided",
+            curvebook_doc::analysis::AlternativeHypothesis::Greater => "one-sided Greater (mean > hypothetical)",
+            curvebook_doc::analysis::AlternativeHypothesis::Less => "one-sided Less (mean < hypothetical)",
+        },
+        TwoGroupMethod::UnpairedT
+        | TwoGroupMethod::WelchT
+        | TwoGroupMethod::PairedT
+        | TwoGroupMethod::RatioPairedT
+        | TwoGroupMethod::LognormalUnpairedT
+        | TwoGroupMethod::LognormalWelchT => match t.effective_alternative() {
+            curvebook_doc::analysis::AlternativeHypothesis::TwoSided => "two-sided",
+            curvebook_doc::analysis::AlternativeHypothesis::Greater => "one-sided Greater (A > B)",
+            curvebook_doc::analysis::AlternativeHypothesis::Less => "one-sided Less (A < B)",
+        },
+        _ => {
+            if t.two_tailed {
+                "two-tailed"
+            } else {
+                "one-tailed"
+            }
         }
-    } else if t.two_tailed {
-        "two-tailed"
-    } else {
-        "one-tailed"
     };
     let m = match t.method {
         TwoGroupMethod::UnpairedT => "Unpaired Student t-test",
@@ -672,7 +695,7 @@ pub fn render_stat_params_modal(
             subtitle_or_banner: Some(&banner),
             banner_widget_id: "edit.resolved_test_banner",
             max_width_pt: 780.0,
-            max_height_pt: 570.0,
+            max_height_pt: 610.0,
             use_body_scroll: true,
             footer_reserve_pt: if compact_footer { 78.0 } else { 42.0 },
         },

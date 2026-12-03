@@ -1110,3 +1110,103 @@ fn wf65_human_spaghetti_plot_replicate_trajectories_vs_subject_traces() -> TestR
     run.select_sheet(&g_rep_id)?;
     run.finish()
 }
+
+#[test]
+fn wf66_human_estimation_plot_bootstrap_and_cumming_modes() -> TestRes {
+    use curvebook_doc::{EstimationComparisonMode, EstimationEffectSize};
+
+    let mut run = WorkflowRun::start("WF-66");
+
+    // Stage 1: Create 3-group Column table and populate observations.
+    let col_id = run.create_table_via_welcome("welcome.arch.column", "Dose Estimation", &[])?;
+    let est_gs_id = graph_for_source(run.document(), &col_id)?;
+    let titles = ["Baseline", "LowDose", "HighDose"];
+    let vals = [[10.0, 10.6, 11.1, 10.3, 10.9], [13.2, 13.8, 14.3, 13.5, 14.0], [17.5, 18.2, 18.9, 17.8, 18.4]];
+    for (c, t) in titles.iter().enumerate() {
+        run.enter_column_title(c, t)?;
+        for (r, &v) in vals[c].iter().enumerate() {
+            run.enter_grid_cell(r, c, 0, &format!("{v:.1}"))?;
+        }
+    }
+
+    // Stage 2: Switch graph type to EstimationPlot and operate R26.7 Inspector controls.
+    run.select_sheet(&est_gs_id)?;
+    run.click("toolbar.graph_type")?;
+    run.click("graph_type.show_all")?;
+    run.click("graph_type.card.diag.estimation_plot")?;
+    run.commit_modal_ok()?;
+
+    run.click("toolbar.format")?;
+    run.inspector_click("inspector.graph.estimation_effect_size")?;
+    run.inspector_click("inspector.graph.estimation_effect_size.hedges_g")?;
+    run.inspector_click("inspector.graph.estimation_comparison_mode")?;
+    run.inspector_click("inspector.graph.estimation_comparison_mode.paired_repeated")?;
+    run.inspector_click("inspector.graph.estimation_paired_lines")?;
+    // Toggle bootstrap half-violin off and back on to exercise both states cleanly.
+    run.inspector_click("inspector.graph.estimation_show_bootstrap")?;
+    ensure(
+        !run.document().graph_sheet(&est_gs_id).ok_or("WF-66 missing graph")?.spec.estimation.show_bootstrap_curve,
+        "WF-66 expected show_bootstrap_curve toggle false",
+    )?;
+    run.inspector_click("inspector.graph.estimation_show_bootstrap")?;
+
+    // Stage 3: Check compiled EstimationPlot scene & SVG rendering.
+    let gs_est = run.document().graph_sheet(&est_gs_id).ok_or("WF-66 missing graph after inspector")?;
+    ensure(
+        gs_est.spec.estimation.effect_size == EstimationEffectSize::HedgesG
+            && gs_est.spec.estimation.comparison_mode == EstimationComparisonMode::PairedRepeated
+            && gs_est.spec.estimation.show_bootstrap_curve
+            && gs_est.spec.estimation.paired_lines,
+        "WF-66 EstimationPlot Inspector state mismatch",
+    )?;
+    let _svg = graph_svg(run.document(), est_gs_id.as_str())?;
+
+    // Stage 4: Verify against headless Session reference oracle.
+    let mut ref_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 5).map_err(|e| e.to_string())?;
+    for (c, t) in titles.iter().enumerate() {
+        ref_col.data_sets[c].title = (*t).to_owned();
+        for (r, &v) in vals[c].iter().enumerate() {
+            ref_col.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    let ref_sheet = DataSheet::new("ref-est-66", "Dose Estimation", TableArchetype::Column(ref_col)).map_err(|e| e.to_string())?;
+    run.verify_reference(
+        ReferenceSpec::for_graph(est_gs_id.clone(), |sess| {
+            sess.execute(
+                "graph.create",
+                json!({
+                    "sheet_id": "ref-g-est-66",
+                    "data_sheet_id": "ref-est-66",
+                    "kind": { "Diagnostic": "EstimationPlot" },
+                    "initialized": true
+                }),
+            )
+            .map_err(|e| e.to_string())?;
+            sess.execute(
+                "graph.setSpec",
+                json!({
+                    "sheet_id": "ref-g-est-66",
+                    "estimation": {
+                        "effect_size": "HedgesG",
+                        "comparison_mode": "PairedRepeated",
+                        "show_bootstrap_curve": true,
+                        "paired_lines": true
+                    },
+                    "estimation_paired_lines": true
+                }),
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })
+        .with_reference_sheet(ref_sheet)?
+        .ref_graph_id(SheetId::new("ref-g-est-66"))
+        .check_graph(|gui_gs, ref_gs| {
+            ensure(gui_gs.spec.estimation == ref_gs.spec.estimation, "WF-66 estimation spec mismatch vs ref")?;
+            ensure(gui_gs.spec.estimation_paired_lines == ref_gs.spec.estimation_paired_lines, "WF-66 paired_lines mismatch vs ref")
+        }),
+    )?;
+
+    // Stage 5: LiveEdit source cell recomputes bootstrap contrast SVG.
+    run.live_edit(LiveEditTarget::sheet_grid_cell(col_id, 0, 2, 0, "28.5"), LiveEditExpectation::graph_svg_changed(est_gs_id))?;
+    run.finish()
+}

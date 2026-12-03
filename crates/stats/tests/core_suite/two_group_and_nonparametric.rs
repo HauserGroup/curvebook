@@ -1517,3 +1517,602 @@ fn cb025_jzs_sensitivity_grid_failure_preserves_selected_prior_result() {
         "expected checklist warning naming failed sensitivity points"
     );
 }
+
+fn next_comb(comb: &mut [usize], n: usize) -> bool {
+    let k = comb.len();
+    for i in (0..k).rev() {
+        if comb[i] < n - k + i {
+            comb[i] += 1;
+            for j in (i + 1)..k {
+                comb[j] = comb[j - 1] + 1;
+            }
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn brunner_munzel_exact_permutation_null_fpr_bounded_by_alpha() {
+    use curvebook_doc::analysis::AlternativeHypothesis;
+    use curvebook_stats::two_group::{BrunnerMunzelPMethod, brunner_munzel_with_alternative};
+
+    // Under exchangeability (H0: F_A = F_B), conditional on the pooled multiset of size N = n_a + n_b,
+    // all C(N, n_a) group assignments are equally likely. Exact studentized permutation enumeration
+    // must keep the exact Type I error rate P(p <= alpha) <= alpha for TwoSided, Greater, and Less.
+    let scenarios: &[(&str, &[f64], usize)] = &[
+        ("balanced_4_4_untied", &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], 4),
+        ("unbalanced_3_4_untied", &[1.0, 2.5, 4.0, 5.5, 7.0, 9.0, 12.0], 3),
+        ("balanced_4_4_tied", &[1.0, 1.0, 2.0, 3.0, 3.0, 3.0, 4.0, 5.0], 4),
+    ];
+    let alphas = [0.01_f64, 0.05, 0.10];
+    let alternatives = [AlternativeHypothesis::TwoSided, AlternativeHypothesis::Greater, AlternativeHypothesis::Less];
+    let p_method = BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 1_000, seed: 42 };
+
+    for &(label, pooled, na) in scenarios {
+        let n = pooled.len();
+        for &alt in &alternatives {
+            let mut comb: Vec<usize> = (0..na).collect();
+            let mut p_values = Vec::new();
+            loop {
+                let mut a = Vec::with_capacity(na);
+                let mut b = Vec::with_capacity(n - na);
+                let mut pos = 0;
+                for (idx, &val) in pooled.iter().enumerate() {
+                    if pos < na && comb[pos] == idx {
+                        a.push(val);
+                        pos += 1;
+                    } else {
+                        b.push(val);
+                    }
+                }
+                let res = brunner_munzel_with_alternative(&a, &b, alt, conf(95.0), p_method).unwrap();
+                assert!(res.exact_permutation_used, "{label} {alt:?}: expected exact enumeration");
+                assert!((0.0..=1.0).contains(&res.p_value), "{label} {alt:?}: p out of [0,1]: {}", res.p_value);
+                p_values.push(res.p_value);
+                if !next_comb(&mut comb, n) {
+                    break;
+                }
+            }
+            let total = p_values.len() as f64;
+            for &alpha in &alphas {
+                let rejections = p_values.iter().filter(|&&p| p <= alpha + 1e-12).count() as f64;
+                let exact_fpr = rejections / total;
+                assert!(
+                    exact_fpr <= alpha + 1e-12,
+                    "{label} {alt:?} alpha={alpha}: exact null FPR {exact_fpr:.6} exceeded alpha ({rejections}/{total})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
+    use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
+    use curvebook_math::dist::nct_cdf;
+    use curvebook_math::roots::{RootOptions, brent_root};
+    use curvebook_stats::two_group::{
+        PairedTResult, TostDecision, one_sample_t_test_from_summary, tost_from_one_sample_result, tost_from_paired_result, tost_from_unpaired_result,
+        unpaired_t_test_from_summary,
+    };
+
+    // Under the normal model, the standardized TOST pivot T = estimate / se follows the exact
+    // noncentral-t distribution t(df, ncp = delta * ncp_scale). At the null equivalence boundaries
+    // delta = delta_L and delta = delta_U, the exact Type I error rate is
+    //   P_{delta}(t_crit_L < T < t_crit_U) = F_{t(df, delta * ncp_scale)}(t_crit_U) - F_{t(df, delta * ncp_scale)}(t_crit_L)
+    // whenever t_crit_L < t_crit_U (and 0 otherwise). Verify this stays <= alpha exactly (no Monte Carlo).
+    let check_boundary_fpr = |label: &str,
+                              df: f64,
+                              ncp_scale: f64,
+                              eq: EquivalenceSpec,
+                              alpha: f64,
+                              expect_nonempty: bool,
+                              eval: &dyn Fn(f64) -> curvebook_stats::two_group::TostResult| {
+        let opts = RootOptions::default();
+        let lo_bound = (eq.lower * ncp_scale).min(eq.upper * ncp_scale) - 40.0;
+        let hi_bound = (eq.lower * ncp_scale).max(eq.upper * ncp_scale) + 40.0;
+        let t_crit_l = brent_root(|t| eval(t).p_lower - alpha, lo_bound, hi_bound, opts).unwrap();
+        let t_crit_u = brent_root(|t| eval(t).p_upper - alpha, lo_bound, hi_bound, opts).unwrap();
+
+        let (fpr_at_lower, fpr_at_upper) = if t_crit_l < t_crit_u {
+            // Confirm the actual TOST decision boundary matches (t_crit_l, t_crit_u).
+            let eps = 1e-4_f64.min(0.25 * (t_crit_u - t_crit_l));
+            assert_eq!(eval(t_crit_l + eps).decision, TostDecision::Equivalent, "{label}: inside lower edge must declare Equivalent");
+            assert_ne!(eval(t_crit_l - eps).decision, TostDecision::Equivalent, "{label}: outside lower edge must not declare Equivalent");
+            assert_eq!(eval(t_crit_u - eps).decision, TostDecision::Equivalent, "{label}: inside upper edge must declare Equivalent");
+            assert_ne!(eval(t_crit_u + eps).decision, TostDecision::Equivalent, "{label}: outside upper edge must not declare Equivalent");
+
+            let ncp_l = eq.lower * ncp_scale;
+            let ncp_u = eq.upper * ncp_scale;
+            let fpr_l = nct_cdf(t_crit_u, df, ncp_l).unwrap() - nct_cdf(t_crit_l, df, ncp_l).unwrap();
+            let fpr_u = nct_cdf(t_crit_u, df, ncp_u).unwrap() - nct_cdf(t_crit_l, df, ncp_u).unwrap();
+            (fpr_l, fpr_u)
+        } else {
+            // Empty rejection region: verify midpoint is not Equivalent.
+            let mid = 0.5 * (t_crit_l + t_crit_u);
+            assert_ne!(eval(mid).decision, TostDecision::Equivalent, "{label}: empty rejection region must not declare Equivalent");
+            (0.0, 0.0)
+        };
+
+        assert!(fpr_at_lower >= 0.0 && fpr_at_lower <= alpha + 1e-12, "{label}: exact FPR at delta_L = {fpr_at_lower} > alpha={alpha}");
+        assert!(fpr_at_upper >= 0.0 && fpr_at_upper <= alpha + 1e-12, "{label}: exact FPR at delta_U = {fpr_at_upper} > alpha={alpha}");
+        if expect_nonempty {
+            assert!(fpr_at_lower > 0.0 && fpr_at_lower < alpha, "{label}: expected 0 < FPR(delta_L) < alpha, got {fpr_at_lower}");
+            assert!(fpr_at_upper > 0.0 && fpr_at_upper < alpha, "{label}: expected 0 < FPR(delta_U) < alpha, got {fpr_at_upper}");
+        }
+    };
+
+    let configs: &[(&str, f64, f64, f64)] = &[
+        ("sym_0.5_a0.05", -0.5, 0.5, 95.0),
+        ("asym_a0.05", -0.4, 0.6, 95.0),
+        ("sym_0.5_a0.01", -0.5, 0.5, 99.0),
+        ("sym_0.5_a0.10", -0.5, 0.5, 90.0),
+    ];
+
+    for &(tag, lo, hi, conf_pct) in configs {
+        let c = conf(conf_pct);
+        let alpha = c.alpha();
+        let eq = EquivalenceSpec { lower: lo, upper: hi, unit: EquivalenceBoundsUnit::Standardized };
+
+        // 1. Unpaired Student TOST (large n_a=60, n_b=65 -> non-empty rejection region even at alpha=0.01;
+        //    small n_a=n_b=5 -> empty rejection region -> exact FPR == 0 <= alpha).
+        for (na, nb, expect_nonempty) in [(60_usize, 65_usize, true), (5_usize, 5_usize, false)] {
+            let df = (na + nb - 2) as f64;
+            let ncp_scale = ((na * nb) as f64 / (na + nb) as f64).sqrt();
+            let se = 1.0 / ncp_scale;
+            check_boundary_fpr(&format!("student_{na}_{nb}_{tag}"), df, ncp_scale, eq, alpha, expect_nonempty, &|t| {
+                let summary = unpaired_t_test_from_summary((t * se, 1.0, na as f64), (0.0, 1.0, nb as f64), true, c).unwrap();
+                tost_from_unpaired_result(&summary, false, eq, c).unwrap()
+            });
+        }
+
+        // 2. Paired TOST (n = 40 -> non-empty rejection region across all tested alphas).
+        {
+            let n = 40_usize;
+            let df = (n - 1) as f64;
+            let ncp_scale = (n as f64).sqrt();
+            let se = 1.0 / ncp_scale;
+            check_boundary_fpr(&format!("paired_{n}_{tag}"), df, ncp_scale, eq, alpha, true, &|t| {
+                let dummy = PairedTResult {
+                    method_label: "Paired t test",
+                    n_pairs: n,
+                    mean_of_differences: t * se,
+                    sd_of_differences: 1.0,
+                    sem_of_differences: se,
+                    ci: (0.0, 0.0),
+                    t_statistic: t,
+                    df,
+                    p_value: 0.5,
+                    two_tailed: true,
+                    alternative: curvebook_doc::analysis::AlternativeHypothesis::TwoSided,
+                    pairing_r: None,
+                    pairing_p: None,
+                    cohens_dz: t * se,
+                    hedges_gz: None,
+                    hedges_gz_ci: None,
+                    geometric_mean_ratio: None,
+                    geometric_mean_ratio_ci: None,
+                };
+                tost_from_paired_result(&dummy, eq, c).unwrap()
+            });
+        }
+
+        // 3. One-sample TOST (n = 40 -> non-empty rejection region across all tested alphas).
+        {
+            let n = 40_usize;
+            let df = (n - 1) as f64;
+            let ncp_scale = (n as f64).sqrt();
+            let se = 1.0 / ncp_scale;
+            check_boundary_fpr(&format!("one_sample_{n}_{tag}"), df, ncp_scale, eq, alpha, true, &|t| {
+                let summary = one_sample_t_test_from_summary(t * se, 1.0, n as f64, 0.0, true, c).unwrap();
+                tost_from_one_sample_result(&summary, eq, c).unwrap()
+            });
+        }
+    }
+}
+
+#[test]
+fn parametric_t_and_tost_ci_pvalue_inversion_duality() {
+    use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
+    use curvebook_stats::column::one_sample_t_test;
+    use curvebook_stats::two_group::{
+        TostDecision, paired_t_test, tost_one_sample, tost_paired, tost_unpaired_student, tost_welch, unpaired_t_test, welch_t_test,
+    };
+
+    let conf_levels = [conf(90.0), conf(95.0), conf(99.0)];
+
+    // Helper: assert exact two-sided p < alpha <=> 0 outside (ci.0, ci.1) away from exact floating boundary.
+    let assert_t_duality = |label: &str, p: f64, ci: (f64, f64), alpha: f64| {
+        assert!((p - alpha).abs() > 1e-10, "{label}: test case sits on exact boundary p={p} == alpha={alpha}");
+        let excludes_zero = ci.0 > 0.0 || ci.1 < 0.0;
+        let rejects = p < alpha;
+        assert_eq!(rejects, excludes_zero, "{label}: p={p:.12} vs alpha={alpha} disagreed with CI {ci:?}");
+    };
+
+    // 1. Unpaired Student t and Welch t across shifts spanning non-significant and significant regimes (both signs).
+    let base_a = [10.0, 11.2, 9.8, 10.5, 11.0, 9.5, 10.3, 10.7];
+    let base_b = [10.0, 12.1, 8.4, 10.2, 11.8, 8.9, 10.6, 9.4, 11.3, 9.1];
+    for &shift in &[-2.5, -0.9, -0.2, 0.2, 0.9, 2.5] {
+        let shifted_a: Vec<f64> = base_a.iter().map(|&x| x + shift).collect();
+        for &c in &conf_levels {
+            let alpha = c.alpha();
+            let st = unpaired_t_test(&shifted_a, &base_b, true, c).unwrap();
+            assert_t_duality(&format!("student shift={shift} conf={}", c.percent()), st.p_value, st.ci, alpha);
+
+            let wt = welch_t_test(&shifted_a, &base_b, true, c).unwrap();
+            assert_t_duality(&format!("welch shift={shift} conf={}", c.percent()), wt.p_value, wt.ci, alpha);
+        }
+    }
+
+    // 2. Paired t and one-sample t across shifts spanning non-significant and significant regimes.
+    let paired_base = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    let paired_noise = [0.4, -0.6, 0.2, -0.3, 0.5, -0.4, 0.1, -0.5];
+    for &shift in &[-1.2, -0.35, -0.05, 0.05, 0.35, 1.2] {
+        let b: Vec<f64> = paired_base.iter().zip(paired_noise.iter()).map(|(&x, &e)| x + shift + e).collect();
+        let diffs: Vec<f64> = paired_base.iter().zip(b.iter()).map(|(&x, &y)| x - y).collect();
+        for &c in &conf_levels {
+            let alpha = c.alpha();
+            let pt = paired_t_test(&paired_base, &b, true, c).unwrap();
+            assert_t_duality(&format!("paired shift={shift} conf={}", c.percent()), pt.p_value, pt.ci, alpha);
+
+            let os = one_sample_t_test(&diffs, 0.0, true, c).unwrap();
+            assert_t_duality(&format!("one_sample shift={shift} conf={}", c.percent()), os.p_value, os.ci, alpha);
+        }
+    }
+
+    // 3. TOST with its (1 - 2*alpha) interval: p_tost < alpha <=> ci_tost strictly inside raw_bounds.
+    //    Holds for both Raw and Standardized bounds across Student, Welch, Paired, and One-sample TOST.
+    let assert_tost_duality = |label: &str, res: &curvebook_stats::two_group::TostResult| {
+        assert!((res.p_tost - res.alpha).abs() > 1e-10, "{label}: sits on exact boundary p_tost={} == alpha={}", res.p_tost, res.alpha);
+        let ci_inside = res.ci_tost.0 > res.raw_bounds.0 && res.ci_tost.1 < res.raw_bounds.1;
+        let equivalent = res.p_tost < res.alpha;
+        assert_eq!(equivalent, res.decision == TostDecision::Equivalent, "{label}: decision disagrees with p_tost < alpha");
+        assert_eq!(
+            equivalent, ci_inside,
+            "{label}: p_tost={:.12} vs alpha={} disagreed with (1-2a) CI {:?} inside bounds {:?}",
+            res.p_tost, res.alpha, res.ci_tost, res.raw_bounds
+        );
+    };
+
+    for &unit in &[EquivalenceBoundsUnit::Raw, EquivalenceBoundsUnit::Standardized] {
+        let eq = EquivalenceSpec { lower: -1.5, upper: 1.5, unit };
+        for &shift in &[-1.8, -0.7, 0.0, 0.7, 1.8] {
+            let shifted_a: Vec<f64> = base_a.iter().map(|&x| x + shift).collect();
+            let paired_b: Vec<f64> = paired_base.iter().zip(paired_noise.iter()).map(|(&x, &e)| x + shift + e).collect();
+            let diffs: Vec<f64> = paired_base.iter().zip(paired_b.iter()).map(|(&x, &y)| x - y).collect();
+            for &c in &conf_levels {
+                assert_tost_duality(
+                    &format!("tost_student {unit:?} shift={shift} conf={}", c.percent()),
+                    &tost_unpaired_student(&shifted_a, &base_b, eq, c).unwrap(),
+                );
+                assert_tost_duality(
+                    &format!("tost_welch {unit:?} shift={shift} conf={}", c.percent()),
+                    &tost_welch(&shifted_a, &base_b, eq, c).unwrap(),
+                );
+                assert_tost_duality(
+                    &format!("tost_paired {unit:?} shift={shift} conf={}", c.percent()),
+                    &tost_paired(&paired_base, &paired_b, eq, c).unwrap(),
+                );
+                assert_tost_duality(
+                    &format!("tost_one_sample {unit:?} shift={shift} conf={}", c.percent()),
+                    &tost_one_sample(&diffs, 0.0, eq, c).unwrap(),
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn r26_7_r26_11_kde_oracle_bootstrap_distributions_and_multiple_row_log2fc() {
+    use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec, EstimationEffectSize, LognormalRowTestMode};
+    use curvebook_math::sum::SummaryMoments;
+    use curvebook_stats::bootstrap::{
+        BootstrapDensityCurve, bootstrap_two_group_effect_distribution, bootstrap_two_group_paired, bootstrap_two_group_unpaired,
+        gaussian_kde_profile_sorted,
+    };
+    use curvebook_stats::common::quartiles_hinge;
+
+    // 1. Gaussian KDE direct Silverman (1986) oracle & numerical stability.
+    let mut raw = [1.0e12 + 1.0, 1.0e12 + 2.5, 1.0e12 + 3.0, 1.0e12 + 4.5, 1.0e12 + 7.0];
+    raw.sort_by(f64::total_cmp);
+    let curve: BootstrapDensityCurve = gaussian_kde_profile_sorted(&raw, 17, false, None).expect("KDE curve");
+    assert_eq!(curve.points.len(), 17);
+    let peak_d = curve.points.iter().map(|&(_, d)| d).fold(0.0_f64, f64::max);
+    assert_close(peak_d, 1.0, 1e-12, "KDE peak normalized to 1");
+    for w in curve.points.windows(2) {
+        assert!(w[1].0 > w[0].0, "support must be strictly increasing");
+    }
+    // Verify interior grid point density matches direct Silverman rule-of-thumb kernel formula.
+    let centered: Vec<f64> = raw.iter().map(|&v| v - raw[0]).collect();
+    let sd = SummaryMoments::from_slice(&centered).unwrap().sample_sd().unwrap();
+    let (q1, _, q3) = quartiles_hinge(&raw).unwrap();
+    let spread = sd.min((q3 - q1) / 1.34);
+    let h = 0.9 * spread * (raw.len() as f64).powf(-0.2);
+    assert_close(curve.bandwidth, h, 1e-12, "KDE bandwidth h");
+    let eval_at = |x: f64| -> f64 {
+        raw.iter()
+            .map(|&obs| {
+                let z = (x - obs) / h;
+                (-0.5 * z * z).exp()
+            })
+            .sum::<f64>()
+    };
+    let max_raw = curve.points.iter().map(|&(x, _)| eval_at(x)).fold(0.0_f64, f64::max);
+    for &(x, d) in &curve.points {
+        assert_close(d, eval_at(x) / max_raw, 1e-12, "Silverman KDE oracle parity");
+    }
+
+    // Large-N fast-path (n = 6,000 > 5,000) matches direct kernel evaluation closely.
+    let large: Vec<f64> = (0..6_000).map(|i| (i as f64) * 0.01).collect();
+    let fast_curve = gaussian_kde_profile_sorted(&large, 32, false, None).expect("large KDE");
+    let sd_l = SummaryMoments::from_slice(&large).unwrap().sample_sd().unwrap();
+    let (q1_l, _, q3_l) = quartiles_hinge(&large).unwrap();
+    let h_l = 0.9 * sd_l.min((q3_l - q1_l) / 1.34) * (large.len() as f64).powf(-0.2);
+    let direct_l = |x: f64| -> f64 { large.iter().map(|&v| (-0.5 * ((x - v) / h_l).powi(2)).exp()).sum::<f64>() };
+    let max_l = fast_curve.points.iter().map(|&(x, _)| direct_l(x)).fold(0.0_f64, f64::max);
+    assert_close(fast_curve.points[16].1, direct_l(fast_curve.points[16].0) / max_l, 5e-4, "512-bin KDE fast path");
+
+    // Degenerate KDE cases.
+    assert!(gaussian_kde_profile_sorted(&[1.0], 16, false, None).is_none());
+    assert!(gaussian_kde_profile_sorted(&[2.0, 2.0, 2.0], 16, false, None).is_none());
+    assert!(gaussian_kde_profile_sorted(&[1.0, 2.0, f64::NAN], 16, false, None).is_none());
+    assert!(gaussian_kde_profile_sorted(&[1.0, 2.0, 3.0], 16, false, Some((5.0, 4.0))).is_none());
+
+    // 2. bootstrap_two_group_effect_distribution parity with R26.5 BCa kernels + ResultSheet reuse.
+    let a = [10.0, 11.4, 14.4, 10.7, 13.6, 12.6, 11.2, 10.9];
+    let b = [12.2, 15.0, 15.8, 14.5, 16.1, 13.8, 14.9, 15.7];
+    let spec = BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 2_000, seed: 42 };
+    let unpaired_sum = bootstrap_two_group_unpaired(&a, &b, conf(95.0), spec).unwrap();
+    for (effect, expected_ci) in [
+        (EstimationEffectSize::MeanDifference, unpaired_sum.mean_difference.as_ref().unwrap()),
+        (EstimationEffectSize::MedianDifference, unpaired_sum.median_difference.as_ref().unwrap()),
+        (EstimationEffectSize::HedgesG, unpaired_sum.hedges_g.as_ref().unwrap()),
+        (EstimationEffectSize::CliffsDelta, unpaired_sum.cliffs_delta.as_ref().unwrap().as_ref().unwrap()),
+    ] {
+        let dist = bootstrap_two_group_effect_distribution(&a, &b, false, effect, conf(95.0), spec).unwrap();
+        assert_close(dist.ci.estimate, expected_ci.estimate, 1e-12, "unpaired est parity");
+        assert_close(dist.ci.lower, expected_ci.lower, 1e-12, "unpaired lo parity");
+        assert_close(dist.ci.upper, expected_ci.upper, 1e-12, "unpaired hi parity");
+        assert_eq!(dist.density.as_ref().unwrap().points.len(), 64);
+    }
+    let paired_sum = bootstrap_two_group_paired(&a, &b, conf(95.0), spec).unwrap();
+    let paired_ci = paired_sum.mean_difference.as_ref().unwrap();
+    let paired_dist = bootstrap_two_group_effect_distribution(&a, &b, true, EstimationEffectSize::MeanDifference, conf(95.0), spec).unwrap();
+    assert_close(paired_dist.ci.lower, paired_ci.lower, 1e-12, "paired lo parity");
+    assert_close(paired_dist.ci.upper, paired_ci.upper, 1e-12, "paired hi parity");
+
+    let tg_sheet = col_sheet("bs-res", &[("Control", &a), ("Treated", &b)]);
+    let tg_res = run_kind(&tg_sheet, AnalysisKind::TwoGroupComparison(TwoGroupSpec { bootstrap_ci: Some(spec), ..TwoGroupSpec::default() })).unwrap();
+    assert_eq!(tg_res.bootstrap_distributions.len(), 4, "TwoGroup unpaired result caches 4 bootstrap curves");
+
+    // 3. MultipleRowTTests lognormal / ratio-paired log2 Fold Change column (index 5).
+    let ctrl_gene0 = [4.0, 4.0, 4.0];
+    let trt_gene0 = [16.0, 16.0, 16.0]; // ratio = 4.0 -> log2FC = -2.0 (ln(4) - ln(16) = -ln(4) -> log2(4/16) = -2)
+    let ctrl_gene1 = [8.0, 8.0, 8.0];
+    let trt_gene1 = [2.0, 2.0, 2.0]; // ratio = 4.0 -> log2FC = +2.0
+    let mut mr_grp = curvebook_doc::GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 2).unwrap();
+    mr_grp.data_sets[0].title = String::from("Ctrl");
+    mr_grp.data_sets[1].title = String::from("Treated");
+    mr_grp.row_titles = vec![String::from("Down4x"), String::from("Up4x")];
+    for rep in 0..3 {
+        mr_grp.data_sets[0].cells[0][rep] = Cell::number(ctrl_gene0[rep] + ((rep as f64) - 1.0) * 0.05);
+        mr_grp.data_sets[1].cells[0][rep] = Cell::number(trt_gene0[rep] + ((rep as f64) - 1.0) * 0.05);
+        mr_grp.data_sets[0].cells[1][rep] = Cell::number(ctrl_gene1[rep] + ((rep as f64) - 1.0) * 0.05);
+        mr_grp.data_sets[1].cells[1][rep] = Cell::number(trt_gene1[rep] + ((rep as f64) - 1.0) * 0.05);
+    }
+    let mr_sheet = DataSheet::new(SheetId::new("mr-lognorm"), "Gene Screen", TableArchetype::Grouped(mr_grp)).unwrap();
+    for mode in [LognormalRowTestMode::Lognormal, LognormalRowTestMode::RatioPaired] {
+        let mr_res =
+            run_kind(&mr_sheet, AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec { lognormal_mode: mode, ..MultipleRowTestsSpec::default() }))
+                .unwrap();
+        let tab = tab_by_id(&mr_res, "multiple-row-comparisons");
+        assert_eq!(tab.column_headers.get(5).map(String::as_str), Some("log2 Fold Change"));
+        let log2_r0 = cell_num(&tab.rows[0][5]);
+        let log2_r1 = cell_num(&tab.rows[1][5]);
+        assert_close(log2_r0, -2.0, 0.02, "row 0 log2FC (~ -2)");
+        assert_close(log2_r1, 2.0, 0.02, "row 1 log2FC (~ +2)");
+        assert_close(mr_res.pairwise_comparisons[0].estimate_diff.unwrap(), log2_r0, 1e-12, "pairwise estimate_diff == log2FC");
+    }
+}
+
+#[test]
+fn cb051_two_group_descriptor_exposes_alternative_key_and_effective_helper() {
+    use curvebook_doc::analysis::{AlternativeHypothesis, AnalysisKindId};
+
+    let desc = AnalysisKindId::TwoGroupComparison.descriptor();
+    assert!(desc.canonical_param_keys.contains(&"alternative"), "TwoGroupComparison must accept 'alternative' parameter key");
+
+    let legacy_one = TwoGroupSpec { two_tailed: false, alternative: None, ..Default::default() };
+    assert_eq!(legacy_one.effective_alternative(), AlternativeHypothesis::Greater);
+    assert_eq!(legacy_one.effective_brunner_munzel_alternative(), AlternativeHypothesis::Greater);
+
+    let legacy_two = TwoGroupSpec { two_tailed: true, alternative: None, ..Default::default() };
+    assert_eq!(legacy_two.effective_alternative(), AlternativeHypothesis::TwoSided);
+
+    let explicit_less = TwoGroupSpec { two_tailed: true, alternative: Some(AlternativeHypothesis::Less), ..Default::default() };
+    assert_eq!(explicit_less.effective_alternative(), AlternativeHypothesis::Less);
+    assert_eq!(explicit_less.effective_brunner_munzel_alternative(), AlternativeHypothesis::Less);
+
+    let explicit_two = TwoGroupSpec { two_tailed: false, alternative: Some(AlternativeHypothesis::TwoSided), ..Default::default() };
+    assert_eq!(explicit_two.effective_alternative(), AlternativeHypothesis::TwoSided);
+}
+
+#[test]
+fn cb057_parametric_t_tests_directional_alternatives_prevent_tail_snooping() {
+    use curvebook_doc::analysis::AlternativeHypothesis;
+    use curvebook_stats::column::one_sample_t_test_with_alternative;
+    use curvebook_stats::two_group::{
+        lognormal_unpaired_t_test_with_alternative, one_sample_t_test_from_summary_with_alternative, paired_t_test_with_alternative,
+        ratio_paired_t_test_with_alternative, unpaired_t_test_from_summary_with_alternative, unpaired_t_test_with_alternative,
+        welch_t_test_from_summary_with_alternative, welch_t_test_with_alternative,
+    };
+
+    // 1. One-sample t-test (raw & summary): x < 0 vs sign-reversed -x > 0.
+    let x_neg = [-4.2, -3.5, -2.8, -3.9, -3.1, -4.0];
+    let x_pos: Vec<f64> = x_neg.iter().map(|v| -v).collect();
+    let c95 = conf(95.0);
+
+    let o1_two = one_sample_t_test_with_alternative(&x_neg, 0.0, AlternativeHypothesis::TwoSided, c95).unwrap();
+    let o1_gr = one_sample_t_test_with_alternative(&x_neg, 0.0, AlternativeHypothesis::Greater, c95).unwrap();
+    let o1_le = one_sample_t_test_with_alternative(&x_neg, 0.0, AlternativeHypothesis::Less, c95).unwrap();
+    let o1_leg = one_sample_t_test(&x_neg, 0.0, false, c95).unwrap();
+    let o1_flip_gr = one_sample_t_test_with_alternative(&x_pos, 0.0, AlternativeHypothesis::Greater, c95).unwrap();
+    let o1_flip_le = one_sample_t_test_with_alternative(&x_pos, 0.0, AlternativeHypothesis::Less, c95).unwrap();
+
+    assert!(o1_neg_check(&o1_gr, &o1_le, &o1_two, &o1_leg));
+    assert_close(o1_gr.p_value, o1_flip_le.p_value, 1e-13, "1-sample sign flip swaps Greater <-> Less");
+    assert_close(o1_le.p_value, o1_flip_gr.p_value, 1e-13, "1-sample sign flip swaps Less <-> Greater");
+
+    fn o1_neg_check(
+        gr: &curvebook_stats::column::OneSampleTResult,
+        le: &curvebook_stats::column::OneSampleTResult,
+        two: &curvebook_stats::column::OneSampleTResult,
+        legacy: &curvebook_stats::column::OneSampleTResult,
+    ) -> bool {
+        gr.t_statistic < 0.0
+            && le.p_value < 0.05
+            && gr.p_value > 0.95
+            && (gr.p_value + le.p_value - 1.0).abs() < 1e-13
+            && (two.p_value - 2.0 * le.p_value).abs() < 1e-13
+            && (legacy.p_value - gr.p_value).abs() < 1e-15
+            && legacy.alternative == AlternativeHypothesis::Greater
+    }
+
+    let s1_two = one_sample_t_test_from_summary_with_alternative(-3.5, 0.5, 6.0, 0.0, AlternativeHypothesis::TwoSided, c95).unwrap();
+    let s1_gr = one_sample_t_test_from_summary_with_alternative(-3.5, 0.5, 6.0, 0.0, AlternativeHypothesis::Greater, c95).unwrap();
+    let s1_le = one_sample_t_test_from_summary_with_alternative(-3.5, 0.5, 6.0, 0.0, AlternativeHypothesis::Less, c95).unwrap();
+    let s1_leg = one_sample_t_test_from_summary(-3.5, 0.5, 6.0, 0.0, false, c95).unwrap();
+    assert!(o1_neg_check(&s1_gr, &s1_le, &s1_two, &s1_leg));
+
+    // 2. Two-group parametric direct APIs: a < b (t < 0), plus swapped (b, a).
+    let a = [1.0, 1.4, 1.8, 2.2, 2.6, 3.0];
+    let b = [4.0, 4.5, 5.0, 5.5, 6.2, 7.1];
+
+    let u_two = unpaired_t_test_with_alternative(&a, &b, AlternativeHypothesis::TwoSided, c95).unwrap();
+    let u_gr = unpaired_t_test_with_alternative(&a, &b, AlternativeHypothesis::Greater, c95).unwrap();
+    let u_le = unpaired_t_test_with_alternative(&a, &b, AlternativeHypothesis::Less, c95).unwrap();
+    let u_leg = unpaired_t_test(&a, &b, false, c95).unwrap();
+    let u_swap_gr = unpaired_t_test_with_alternative(&b, &a, AlternativeHypothesis::Greater, c95).unwrap();
+    assert!(u_gr.t_statistic < 0.0 && u_le.p_value < 0.05 && u_gr.p_value > 0.95);
+    assert_close(u_gr.p_value + u_le.p_value, 1.0, 1e-13, "unpaired p_greater + p_less == 1");
+    assert_close(u_two.p_value, 2.0 * u_le.p_value, 1e-13, "unpaired two-sided = 2 * min tail");
+    assert_close(u_leg.p_value, u_gr.p_value, 1e-15, "unpaired legacy false -> Greater");
+    assert_close(u_le.p_value, u_swap_gr.p_value, 1e-13, "unpaired swap flips Less <-> Greater");
+
+    let w_gr = welch_t_test_with_alternative(&a, &b, AlternativeHypothesis::Greater, c95).unwrap();
+    let w_le = welch_t_test_with_alternative(&a, &b, AlternativeHypothesis::Less, c95).unwrap();
+    let w_leg = welch_t_test(&a, &b, false, c95).unwrap();
+    let w_swap_gr = welch_t_test_with_alternative(&b, &a, AlternativeHypothesis::Greater, c95).unwrap();
+    assert!(w_gr.t_statistic < 0.0 && w_le.p_value < 0.05 && w_gr.p_value > 0.95);
+    assert_close(w_gr.p_value + w_le.p_value, 1.0, 1e-13, "Welch p_greater + p_less == 1");
+    assert_close(w_leg.p_value, w_gr.p_value, 1e-15, "Welch legacy false -> Greater");
+    assert_close(w_le.p_value, w_swap_gr.p_value, 1e-13, "Welch swap flips Less <-> Greater");
+
+    let su_gr = unpaired_t_test_from_summary_with_alternative((2.0, 0.7, 6.0), (5.3, 1.1, 6.0), AlternativeHypothesis::Greater, c95).unwrap();
+    let su_le = unpaired_t_test_from_summary_with_alternative((2.0, 0.7, 6.0), (5.3, 1.1, 6.0), AlternativeHypothesis::Less, c95).unwrap();
+    assert_close(su_gr.p_value + su_le.p_value, 1.0, 1e-13, "summary unpaired p_greater + p_less == 1");
+    assert!(su_le.p_value < 0.05 && su_gr.p_value > 0.95);
+
+    let sw_gr = welch_t_test_from_summary_with_alternative((2.0, 0.7, 6.0), (5.3, 1.1, 6.0), AlternativeHypothesis::Greater, c95).unwrap();
+    let sw_le = welch_t_test_from_summary_with_alternative((2.0, 0.7, 6.0), (5.3, 1.1, 6.0), AlternativeHypothesis::Less, c95).unwrap();
+    assert_close(sw_gr.p_value + sw_le.p_value, 1.0, 1e-13, "summary Welch p_greater + p_less == 1");
+    assert!(sw_le.p_value < 0.05 && sw_gr.p_value > 0.95);
+
+    let lu_gr = lognormal_unpaired_t_test_with_alternative(&a, &b, AlternativeHypothesis::Greater, c95).unwrap();
+    let lu_le = lognormal_unpaired_t_test_with_alternative(&a, &b, AlternativeHypothesis::Less, c95).unwrap();
+    let lu_swap_gr = lognormal_unpaired_t_test_with_alternative(&b, &a, AlternativeHypothesis::Greater, c95).unwrap();
+    assert!(lu_gr.t_statistic < 0.0 && lu_le.p_value < 0.05 && lu_gr.p_value > 0.95);
+    assert_close(lu_gr.p_value + lu_le.p_value, 1.0, 1e-13, "lognormal unpaired p_greater + p_less == 1");
+    assert_close(lu_le.p_value, lu_swap_gr.p_value, 1e-13, "lognormal unpaired swap flips Less <-> Greater");
+
+    let p_gr = paired_t_test_with_alternative(&a, &b, AlternativeHypothesis::Greater, c95).unwrap();
+    let p_le = paired_t_test_with_alternative(&a, &b, AlternativeHypothesis::Less, c95).unwrap();
+    let p_leg = paired_t_test(&a, &b, false, c95).unwrap();
+    let p_swap_gr = paired_t_test_with_alternative(&b, &a, AlternativeHypothesis::Greater, c95).unwrap();
+    assert!(p_gr.t_statistic < 0.0 && p_le.p_value < 0.05 && p_gr.p_value > 0.95);
+    assert_close(p_gr.p_value + p_le.p_value, 1.0, 1e-13, "paired p_greater + p_less == 1");
+    assert_close(p_leg.p_value, p_gr.p_value, 1e-15, "paired legacy false -> Greater");
+    assert_close(p_le.p_value, p_swap_gr.p_value, 1e-13, "paired swap flips Less <-> Greater");
+
+    let rp_gr = ratio_paired_t_test_with_alternative(&a, &b, AlternativeHypothesis::Greater, c95).unwrap();
+    let rp_le = ratio_paired_t_test_with_alternative(&a, &b, AlternativeHypothesis::Less, c95).unwrap();
+    let rp_swap_gr = ratio_paired_t_test_with_alternative(&b, &a, AlternativeHypothesis::Greater, c95).unwrap();
+    assert!(rp_gr.t_statistic < 0.0 && rp_le.p_value < 0.05 && rp_gr.p_value > 0.95);
+    assert_close(rp_gr.p_value + rp_le.p_value, 1.0, 1e-13, "ratio paired p_greater + p_less == 1");
+    assert_close(rp_le.p_value, rp_swap_gr.p_value, 1e-13, "ratio paired swap flips Less <-> Greater");
+
+    // 3. ResultSheet dispatch across every parametric one-sample and two-group method:
+    //    must expose directional Hypothesis alternative row & footnote and satisfy p_gr + p_le == 1.
+    let sheet_1s = col_sheet("cb057-1s", &[("Y", &[1.0, 1.2, 1.5, 1.1, 1.3, 1.4])]);
+    for (method, tab_id) in [
+        (TwoGroupMethod::OneSampleT { hypothetical: 5.0 }, "one-sample-t"),
+        (TwoGroupMethod::OneSampleRatioT { hypothetical: 5.0 }, "one-sample-ratio-t"),
+    ] {
+        let r_gr = run_kind(
+            &sheet_1s,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method,
+                two_tailed: false,
+                alternative: Some(AlternativeHypothesis::Greater),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let r_le = run_kind(
+            &sheet_1s,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method,
+                two_tailed: false,
+                alternative: Some(AlternativeHypothesis::Less),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let p_gr = scalar(&r_gr, "PValue");
+        let p_le = scalar(&r_le, "PValue");
+        assert!(p_le < 0.05 && p_gr > 0.95, "{tab_id}: expected opposite tails gr={p_gr} le={p_le}");
+        assert_close(p_gr + p_le, 1.0, 1e-12, &format!("{tab_id} p_gr + p_le == 1"));
+        let tab_le = tab_by_id(&r_le, tab_id);
+        assert!(matches!(row_cell(tab_le, "Hypothesis alternative", 0), ResultCell::Text(s) if s.contains("Less")));
+        assert!(tab_le.footnotes.iter().any(|f| f.contains("pre-specified directional alternative")));
+    }
+
+    let sheet_2g = col_sheet("cb057-2g", &[("A", &a), ("B", &b)]);
+    for (method, tab_id) in [
+        (TwoGroupMethod::UnpairedT, "two-group"),
+        (TwoGroupMethod::WelchT, "two-group"),
+        (TwoGroupMethod::LognormalUnpairedT, "two-group"),
+        (TwoGroupMethod::LognormalWelchT, "two-group"),
+        (TwoGroupMethod::PairedT, "paired-t"),
+        (TwoGroupMethod::RatioPairedT, "paired-t"),
+    ] {
+        let r_gr = run_kind(
+            &sheet_2g,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method,
+                two_tailed: false,
+                alternative: Some(AlternativeHypothesis::Greater),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let r_le = run_kind(
+            &sheet_2g,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method,
+                two_tailed: false,
+                alternative: Some(AlternativeHypothesis::Less),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let p_gr = scalar(&r_gr, "PValue");
+        let p_le = scalar(&r_le, "PValue");
+        assert!(p_le < 0.05 && p_gr > 0.95, "{method:?}: expected opposite tails gr={p_gr} le={p_le}");
+        assert_close(p_gr + p_le, 1.0, 1e-12, &format!("{method:?} p_gr + p_le == 1"));
+        let tab_gr = tab_by_id(&r_gr, tab_id);
+        assert!(matches!(row_cell(tab_gr, "Hypothesis alternative", 0), ResultCell::Text(s) if s.contains("Greater")));
+        assert!(tab_gr.footnotes.iter().any(|f| f.contains("pre-specified directional alternative")));
+    }
+}

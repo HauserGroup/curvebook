@@ -16,4 +16,5 @@ mod point_brushing_preflight;
 mod scales_axes;
 mod survival_diagnostics_and_multivariate;
 mod ticks_and_diag_parity;
+mod volcano_plot;
 mod xy_col;

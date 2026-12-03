@@ -123,6 +123,7 @@ fn fa_sec02_02_datasheet_shift_rows_down_updates_exclusions_and_links() -> TestR
         },
         target_range: SheetCellRange::new(CellCoord::new(2, 0, 0), CellCoord::new(4, 1, 0)),
         provenance_summary: String::from("Clipboard"),
+        owned_cells: None,
     })?;
 
     ds.shift_rows_down(1, 3, 5);

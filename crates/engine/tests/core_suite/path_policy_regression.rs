@@ -32,6 +32,7 @@ fn build_doc_with_external_link(external_path: &str) -> ProjectDocument {
         },
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
         provenance_summary: String::from("stored external link"),
+        owned_cells: None,
     });
     doc
 }
@@ -506,6 +507,7 @@ mod fifo_and_oversized_file_guards {
                 },
                 target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
                 provenance_summary: String::from("fifo link"),
+                owned_cells: None,
             });
         }
         let res = run_with_timeout(timeout, move || {
@@ -594,6 +596,7 @@ mod fifo_and_oversized_file_guards {
                 },
                 target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
                 provenance_summary: String::from("oversized link"),
+                owned_cells: None,
             });
         }
         let mut s = Session::from_document(doc).with_path_policy(ExternalPathPolicy::Unconstrained);

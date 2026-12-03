@@ -585,6 +585,7 @@ fn center_stage_qol7_bottom_banners_diagnostic_clipping_and_linked() -> BoxRes {
                     placement: ImportPlacementSpec::default(),
                 },
                 target_range: range,
+                owned_cells: None,
                 provenance_summary: String::from("From Source Cohort"),
             });
         })

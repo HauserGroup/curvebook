@@ -7,8 +7,8 @@ use curvebook_doc::{
     AnalysisSpec, CURRENT_SCHEMA_VERSION, CellExclusionNote, ChecklistItem, DataSheet, DocError, FittedCurveOverlay, FloatingNote, GraphSheet,
     ImageMimeKind, InfoSheet, LayoutSheet, LinkedDataRegion, MAX_PROJECT_IMAGE_ASSETS, MAX_RESULT_TAB_CELLS, MAX_ROWS, MAX_SHEET_CELLS,
     MAX_SHEETS_PER_PROJECT, NamedCheckpoint, ObservationAccounting, PairwiseComparisonRecord, PlateCellOrigin, ProjectDocument, ProjectImageAsset,
-    ResultCellDetail, ResultProvenance, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, SheetId, SheetOrigin, SourceCellId, TableArchetype,
-    ValidationMode, validate_project_cells, validate_title_with_mode,
+    ResultBootstrapDistribution, ResultCellDetail, ResultProvenance, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, SheetId, SheetOrigin,
+    SourceCellId, TableArchetype, ValidationMode, validate_project_cells, validate_title_with_mode,
 };
 use curvebook_math::SafeClamp;
 
@@ -177,6 +177,8 @@ pub(crate) struct StreamedResultHeavyParts {
     pub(crate) fitted_curves: Vec<FittedCurveOverlay>,
     pub(crate) has_eliminated_outliers: bool,
     pub(crate) eliminated_outliers: Vec<SourceCellId>,
+    pub(crate) has_bootstrap_distributions: bool,
+    pub(crate) bootstrap_distributions: Vec<ResultBootstrapDistribution>,
 }
 
 pub(crate) struct StreamedHeavyParts {
@@ -1125,6 +1127,15 @@ impl<'de> serde::de::DeserializeSeed<'de> for ResultSheetMigrationSeed<'_> {
                             heavy.has_eliminated_outliers = true;
                             meta_obj.insert(key, serde_json::Value::Array(Vec::new()));
                         }
+                        "bootstrap_distributions" => {
+                            heavy.bootstrap_distributions = map.next_value_seed(BoundedTypedSeed::<Vec<ResultBootstrapDistribution>>::new(
+                                self.0,
+                                MAX_SHEET_CELLS,
+                                max_tab_total,
+                            ))?;
+                            heavy.has_bootstrap_distributions = true;
+                            meta_obj.insert(key, serde_json::Value::Array(Vec::new()));
+                        }
                         _ => {
                             let val = map.next_value_seed(BoundedValueSeed(&mut self.0.dom_budget))?;
                             meta_obj.insert(key, val);
@@ -1269,6 +1280,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                 let mut checklist: Option<Vec<ChecklistItem>> = None;
                 let mut cell_details: Option<Vec<ResultCellDetail>> = None;
                 let mut observation_accounting: Option<Option<ObservationAccounting>> = None;
+                let mut bootstrap_distributions: Option<Vec<ResultBootstrapDistribution>> = None;
                 let mut floating_notes: Option<Vec<FloatingNote>> = None;
                 let mut color_tag: Option<Option<curvebook_palette::Rgba8>> = None;
                 let mut origin: Option<Option<SheetOrigin>> = None;
@@ -1312,6 +1324,13 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                             observation_accounting =
                                 Some(map.next_value_seed(BoundedTypedSeed::<Option<ObservationAccounting>>::new(self.0, 100_000, 200_000))?);
                         }
+                        "bootstrap_distributions" => {
+                            bootstrap_distributions = Some(map.next_value_seed(BoundedTypedSeed::<Vec<ResultBootstrapDistribution>>::new(
+                                self.0,
+                                MAX_ROWS,
+                                max_heavy_total,
+                            ))?);
+                        }
                         "floating_notes" => {
                             floating_notes = Some(map.next_value_seed(BoundedTypedSeed::<Vec<FloatingNote>>::new(self.0, 10_000, 100_000))?);
                         }
@@ -1337,6 +1356,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                     checklist: checklist.ok_or_else(|| serde::de::Error::missing_field("checklist"))?,
                     cell_details: cell_details.unwrap_or_default(),
                     observation_accounting: observation_accounting.unwrap_or(None),
+                    bootstrap_distributions: bootstrap_distributions.unwrap_or_default(),
                     floating_notes: floating_notes.ok_or_else(|| serde::de::Error::missing_field("floating_notes"))?,
                     color_tag: color_tag.unwrap_or(None),
                     origin: origin.unwrap_or(None),
@@ -1591,6 +1611,9 @@ fn finalize_migrated_document_with_mode(
         }
         if parts.has_eliminated_outliers {
             rs.eliminated_outliers = parts.eliminated_outliers;
+        }
+        if parts.has_bootstrap_distributions {
+            rs.bootstrap_distributions = parts.bootstrap_distributions;
         }
         rs.validate_with_mode(mode, warnings)?;
     }

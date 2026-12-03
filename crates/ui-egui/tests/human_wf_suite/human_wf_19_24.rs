@@ -685,6 +685,22 @@ fn wf22_human_pca_clustering_glm_volcano_format_points() -> TestRes {
         ensure(!vg.spec.point_overrides.is_empty(), "WF-22 Format Selected Points must persist point_overrides")?;
     }
 
+    // Exercise R26.11 Volcano Inspector controls on the Volcano graph.
+    run.select_sheet(&volc_gs_id)?;
+    run.click("toolbar.format")?;
+    run.inspector_click("inspector.graph.volcano_label_rank.significance")?;
+    run.inspector_click("inspector.graph.volcano_show_hit_counts")?;
+    run.inspector_click("inspector.graph.volcano_label_mode.pinned_only")?;
+    {
+        let vg = run.document().graph_sheet(&volc_gs_id).ok_or("WF-22 missing Volcano graph after inspector")?;
+        ensure(
+            vg.spec.volcano.label_rank_by == curvebook_doc::VolcanoLabelRank::Significance
+                && !vg.spec.volcano.show_hit_counts
+                && vg.spec.volcano.label_mode == curvebook_doc::VolcanoLabelMode::PinnedOnly,
+            "WF-22 Volcano Inspector controls must update GraphSpec.volcano",
+        )?;
+    }
+
     let mut ref_grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 5).map_err(|e| e.to_string())?;
     ref_grp.data_sets[0].title = String::from("Ctrl");
     ref_grp.data_sets[1].title = String::from("Treated");
@@ -710,12 +726,22 @@ fn wf22_human_pca_clustering_glm_volcano_format_points() -> TestRes {
     run.verify_reference(
         ReferenceSpec::for_result(mrt_id.clone(), move |sess| {
             sess.execute("analysis.run", json!({ "source_sheet_id": "ref-wf22-grp", "kind": mrt_val })).map_err(|e| e.to_string())?;
+            let created = sess
+                .execute(
+                    "graph.create",
+                    json!({
+                        "data_sheet_id": "ref-wf22-grp",
+                        "kind": GraphKind::Diagnostic(DiagnosticPlotKind::Volcano),
+                        "initialized": true
+                    }),
+                )
+                .map_err(|e| e.to_string())?;
+            let ref_vg_id = created.payload["sheet_id"].as_str().ok_or("missing ref volcano sheet_id")?.to_owned();
             sess.execute(
-                "graph.create",
+                "graph.setSpec",
                 json!({
-                    "data_sheet_id": "ref-wf22-grp",
-                    "kind": GraphKind::Diagnostic(DiagnosticPlotKind::Volcano),
-                    "initialized": true
+                    "sheet_id": ref_vg_id,
+                    "volcano": { "label_rank_by": "Significance", "show_hit_counts": false, "label_mode": "PinnedOnly" }
                 }),
             )
             .map(|_| ())
@@ -725,7 +751,10 @@ fn wf22_human_pca_clustering_glm_volcano_format_points() -> TestRes {
         .scalar("MinRawP", None, 1e-12, 1e-12)
         .scalar("Discoveries", None, 0.0, 0.0)
         .with_graph(volc_gs_id.clone())
-        .check_graph(|gui_gs, _ref_gs| ensure(gui_gs.spec.kind == GraphKind::Diagnostic(DiagnosticPlotKind::Volcano), "Volcano GraphKind mismatch")),
+        .check_graph(|gui_gs, ref_gs| {
+            ensure(gui_gs.spec.kind == GraphKind::Diagnostic(DiagnosticPlotKind::Volcano), "Volcano GraphKind mismatch")?;
+            ensure(gui_gs.spec.volcano == ref_gs.spec.volcano, "Volcano spec mismatch vs ref")
+        }),
     )?;
 
     // Stage 5 LiveEdit across both MV features and Volcano source sheet.

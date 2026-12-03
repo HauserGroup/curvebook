@@ -2184,7 +2184,7 @@ pub(in crate::anova) fn fit_ar1_rm_reml_with_options_and_core(
         }
     }
 
-    let two_timepoint_cs_equivalent = t_obs == 2;
+    let two_timepoint_cs_equivalent = t_obs == 2 && rho_hat >= 0.0;
     let res = Ar1RemlResult {
         timepoint_labels: prep.active_labels,
         active_timepoint_indices: prep.active_tp_indices,

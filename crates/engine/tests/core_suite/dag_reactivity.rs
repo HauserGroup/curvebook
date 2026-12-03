@@ -664,6 +664,7 @@ fn cycle_detection_and_atomic_rollback_across_all_topologies() {
         spec: internal_link(src, kind, 1, 0, PlacementMode::Overwrite, false),
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
         provenance_summary: format!("{src}->dst"),
+        owned_cells: None,
     };
 
     // a) Direct 2-node DataSheet link cycle (A <-> B)

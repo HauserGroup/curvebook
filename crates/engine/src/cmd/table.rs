@@ -4,11 +4,11 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use curvebook_doc::{
-    AnalysisKind, BaselineOperation, Cell, CellCoord, CellExclusionNote, CellValue, ColumnEqualsFilter, DataSetColumn, DataSheet, GraphKind,
-    GraphSpec, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LevelOrderKind, LevelOrderSpec, LinkSource, MAX_PROJECT_CELLS, MAX_SHEET_CELLS,
-    MultipleVariablesTable, NestedGroupColumn, NestedTable, PlacementMode, ProjectDocument, ResultSheet, SheetCellRange, SheetId, SubcolumnMode,
-    SurvivalAnalysisSpec, TableArchetype, TableKind, TransformAnalysisSpec, VariableColumn, VariableRole, VariableSource, XColumnMode,
-    default_column_label, format_linked_paste_tsv_cell, validate_project_cells, validate_rows, validate_title,
+    AnalysisKind, BaselineOperation, Cell, CellCoord, CellExclusionNote, CellValue, ColumnEqualsFilter, DataSetColumn, DataSheet, DocError,
+    GraphKind, GraphSpec, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LevelOrderKind, LevelOrderSpec, LinkSource, MAX_PROJECT_CELLS,
+    MAX_SHEET_CELLS, MultipleVariablesTable, NestedGroupColumn, NestedTable, PlacementMode, ProjectDocument, ResultSheet, SheetCellRange, SheetId,
+    SubcolumnMode, SurvivalAnalysisSpec, TableArchetype, TableKind, TransformAnalysisSpec, VariableColumn, VariableRole, VariableSource, XColumnMode,
+    default_column_label, validate_project_cells, validate_rows, validate_title,
 };
 use curvebook_format::{CsvOptions, export_datasheet_to_csv, try_export_result_sheet_tidy_csv};
 use curvebook_transform::formula::{DependencyTarget, extract_dependencies, parse_formula};
@@ -1042,6 +1042,17 @@ pub(crate) fn exec_set_x_cells(ctx: &mut Ctx<'_>, p: SetXCellsParams) -> Result<
     let raw_id = p.sheet_id.clone();
     let updates = collect_set_x_updates(p)?;
     let (id, edited_count, recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, true, |ds| {
+        if let TableArchetype::Xy(xy) = &ds.archetype
+            && matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. })
+        {
+            let row = updates.first().map_or(0, |(r, _, _)| *r);
+            return Err(EngineError::from(DocError::InvalidCellValue {
+                archetype: TableKind::Xy,
+                row,
+                col: 0,
+                reason: "generated X sequence cannot be edited directly; switch X mode to explicit values first",
+            }));
+        }
         for (row, subcol, cell) in &updates {
             ds.set_x_or_time_cell(*row, *subcol, cell.clone())?;
         }
@@ -1174,7 +1185,7 @@ fn resolve_mv_title_index(titles: &[String], name: &str) -> Option<usize> {
     (0..titles.len()).find(|&i| default_column_label(i).eq_ignore_ascii_case(needle))
 }
 
-fn collect_downstream_mv_formulas(doc: &ProjectDocument, sheet_id: &SheetId) -> Vec<String> {
+pub(crate) fn collect_downstream_mv_formulas(doc: &ProjectDocument, sheet_id: &SheetId) -> Vec<String> {
     let mut out = Vec::new();
     for rs in &doc.result_sheets {
         if rs.analysis.source_sheet_id.as_ref() == Some(sheet_id)
@@ -1191,7 +1202,7 @@ fn collect_downstream_mv_formulas(doc: &ProjectDocument, sheet_id: &SheetId) -> 
     out
 }
 
-fn validate_mv_title_edits_no_formula_collision(
+pub(crate) fn validate_mv_title_edits_no_formula_collision(
     mv: &MultipleVariablesTable,
     downstream_formulas: &[String],
     old_titles: &[String],
@@ -1214,6 +1225,7 @@ fn validate_mv_title_edits_no_formula_collision(
     }
 
     let mut referenced_cols = BTreeSet::new();
+    let mut resolved_refs: Vec<(String, usize)> = Vec::new();
     for formula in formulas {
         if let Ok(expr) = parse_formula(formula) {
             for dep in extract_dependencies(&expr) {
@@ -1221,6 +1233,7 @@ fn validate_mv_title_edits_no_formula_collision(
                     && let Some(col_idx) = resolve_mv_title_index(old_titles, &name)
                 {
                     referenced_cols.insert(col_idx);
+                    resolved_refs.push((name, col_idx));
                 }
             }
         }
@@ -1260,6 +1273,28 @@ fn validate_mv_title_edits_no_formula_collision(
                 )
                 .with_remediation("Choose unique variable titles for columns referenced by calculated formulas."));
             }
+        }
+    }
+
+    for (ref_name, orig_col) in resolved_refs {
+        let ref_trimmed = ref_name.trim();
+        let old_trimmed = old_titles.get(orig_col).map_or("", |s| s.trim());
+        let new_trimmed = proposed_titles.get(orig_col).map_or("", |s| s.trim());
+        let is_rewritten_by_propagate = !old_trimmed.is_empty()
+            && !new_trimmed.is_empty()
+            && old_trimmed == ref_trimmed
+            && !old_titles.get(..orig_col).is_some_and(|prevs| prevs.iter().any(|prev| prev.trim() == old_trimmed));
+        let post_rename_token = if is_rewritten_by_propagate { new_trimmed } else { ref_trimmed };
+        let rebounds_to = resolve_mv_title_index(proposed_titles, post_rename_token);
+        if rebounds_to != Some(orig_col) {
+            let msg = match rebounds_to {
+                Some(other_col) => format!(
+                    "variable reference `{ref_trimmed}` in a calculated formula would silently rebind from column {orig_col} to column {other_col}"
+                ),
+                None => format!("variable reference `{ref_trimmed}` in a calculated formula would no longer resolve to column {orig_col}"),
+            };
+            return Err(EngineError::with_code(ErrorCode::Conflict, msg)
+                .with_remediation("Choose unique variable titles that do not shadow formula references or positional column labels."));
         }
     }
     Ok(())
@@ -1987,10 +2022,21 @@ fn clear_all_cells_in_sheet(ds: &mut DataSheet, clear_x: bool) -> Result<usize, 
     let mut cleared = 0usize;
     for r in 0..rows {
         if clear_x && matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Survival(_)) {
-            let x_subcols = x_subcolumn_count(&ds.archetype);
-            for s in 0..x_subcols {
-                ds.set_x_or_time_cell(r, s, Cell::empty())?;
-                cleared = cleared.saturating_add(1);
+            if let TableArchetype::Xy(xy) = &mut ds.archetype
+                && matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. })
+            {
+                if let Some(slot) = xy.x_cells.get_mut(r).and_then(|v| v.first_mut())
+                    && slot.excluded
+                {
+                    slot.excluded = false;
+                    cleared = cleared.saturating_add(1);
+                }
+            } else {
+                let x_subcols = x_subcolumn_count(&ds.archetype);
+                for s in 0..x_subcols {
+                    ds.set_x_or_time_cell(r, s, Cell::empty())?;
+                    cleared = cleared.saturating_add(1);
+                }
             }
         }
         for c in 0..cols {
@@ -2177,17 +2223,55 @@ pub struct PasteParams {
     pub placement: PlacementFields,
 }
 
-fn serialize_2d_rows_as_tsv(rows_arr: &[Vec<Value>], decimal_separator: char) -> Result<String, EngineError> {
-    let mut lines = Vec::with_capacity(rows_arr.len());
+fn parse_2d_rows_as_grid(rows_arr: &[Vec<Value>], decimal_separator: char, parse_asterisk_exclusions: bool) -> Result<Vec<Vec<Cell>>, EngineError> {
+    let mut grid = Vec::with_capacity(rows_arr.len());
     for row_cells in rows_arr {
-        let mut tokens = Vec::with_capacity(row_cells.len());
+        let mut row = Vec::with_capacity(row_cells.len());
         for cell_val in row_cells {
-            let cell = parse_cell_value_with_options(cell_val, decimal_separator, true)?;
-            tokens.push(format_linked_paste_tsv_cell(&cell));
+            row.push(parse_cell_value_with_options(cell_val, decimal_separator, parse_asterisk_exclusions)?);
         }
-        lines.push(tokens.join("\t"));
+        grid.push(row);
     }
-    Ok(lines.join("\n"))
+    Ok(grid)
+}
+
+fn clear_overwritten_exclusion_notes(
+    orig_ds: &DataSheet,
+    staged: &mut DataSheet,
+    spec: &ImportLinkSpec,
+    payload: &ImportSourcePayload<'_>,
+    opts: &ImportPipelineOptions,
+    report: &ImportPipelineReport,
+) -> Result<(), EngineError> {
+    if orig_ds.exclusion_notes.is_empty() || report.rows_placed == 0 || report.cols_placed == 0 || spec.placement.mode != PlacementMode::Overwrite {
+        return Ok(());
+    }
+    let mut surviving = Vec::with_capacity(staged.exclusion_notes.len());
+    for note in staged.exclusion_notes.drain(..) {
+        if !coord_in_sheet_range(report.target_range, note.coord) {
+            surviving.push(note);
+            continue;
+        }
+        let orig_cell = orig_ds.archetype.data_cell(note.coord);
+        let new_cell = staged.archetype.data_cell(note.coord);
+        if orig_cell != new_cell {
+            continue;
+        }
+        if let Some(old_cell) = orig_cell {
+            let mut probe = orig_ds.clone();
+            if let Some(slot) = probe.archetype.data_cell_mut(note.coord) {
+                slot.excluded = !old_cell.excluded;
+            }
+            if apply_import_link_pipeline(&mut probe, spec, payload.clone(), opts, None).is_ok()
+                && probe.archetype.data_cell(note.coord).is_some_and(|c| c.excluded == old_cell.excluded)
+            {
+                continue;
+            }
+        }
+        surviving.push(note);
+    }
+    staged.exclusion_notes = surviving;
+    Ok(())
 }
 
 fn apply_paste_payload(
@@ -2202,14 +2286,15 @@ fn apply_paste_payload(
         TableArchetype::MultipleVariables(mv) if mv.variables.iter().any(|v| matches!(v.source, VariableSource::Calculated { .. }))
     );
     let needs_budget_stage = other_project_cells > MAX_PROJECT_CELLS.saturating_sub(MAX_SHEET_CELLS);
-    if !has_calc_mv && ds.linked_regions.is_empty() && !needs_budget_stage {
+    if !has_calc_mv && ds.linked_regions.is_empty() && !needs_budget_stage && ds.exclusion_notes.is_empty() {
         let report = apply_import_link_pipeline(ds, spec, payload, opts, None)?;
         ds.prune_stale_exclusion_notes();
         ds.prune_stale_plate_well_origins();
         return Ok(report);
     }
     let mut staged = ds.clone();
-    let report = apply_import_link_pipeline(&mut staged, spec, payload, opts, None)?;
+    let report = apply_import_link_pipeline(&mut staged, spec, payload.clone(), opts, None)?;
+    clear_overwritten_exclusion_notes(ds, &mut staged, spec, &payload, opts, &report)?;
     staged.prune_stale_exclusion_notes();
     staged.prune_stale_plate_well_origins();
     validate_project_cells(other_project_cells, staged.archetype.allocated_cell_slots())?;
@@ -2218,12 +2303,16 @@ fn apply_paste_payload(
     }
     if report.rows_placed > 0 && report.cols_placed > 0 {
         ensure_range_outside_linked_regions(ds, report.target_range, "paste")?;
-        if matches!(spec.placement.mode, curvebook_doc::PlacementMode::InsertRows) {
-            let shift_span = curvebook_doc::SheetCellRange::new(
-                CellCoord::new(spec.placement.anchor.row, report.target_range.start.col, report.target_range.start.subcol),
-                CellCoord::new(usize::MAX, report.target_range.end.col, report.target_range.end.subcol),
-            );
-            ensure_range_outside_linked_regions(ds, shift_span, "insert rows into")?;
+    }
+    if matches!(spec.placement.mode, curvebook_doc::PlacementMode::InsertRows) && report.rows_placed > 0 {
+        for region in &ds.linked_regions {
+            if region.is_empty_footprint() {
+                continue;
+            }
+            let bounds = normalize_range_bounds(region.target_range);
+            if bounds.min_row < spec.placement.anchor.row && spec.placement.anchor.row <= bounds.max_row {
+                return Err(linked_region_conflict_error(&ds.id, region, "insert rows across", None));
+            }
         }
     }
     *ds = staged;
@@ -2323,8 +2412,8 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
             apply_paste_payload(ds, &spec, payload, &opts, other_project_cells)?
         } else if let Some(rows_arr) = p.rows.as_ref() {
             let dec = parse_explicit_decimal_opt(p.decimal_separator.as_deref())?.unwrap_or('.');
-            let tsv = serialize_2d_rows_as_tsv(rows_arr, dec)?;
-            let payload = ImportSourcePayload::DelimitedText { text: &tsv, delimiter: '\t', decimal_separator: '.' };
+            let grid = parse_2d_rows_as_grid(rows_arr, dec, spec.filter.parse_asterisk_exclusions)?;
+            let payload = ImportSourcePayload::TypedGrid(&grid);
             apply_paste_payload(ds, &spec, payload, &opts, other_project_cells)?
         } else {
             return Err(
@@ -2565,8 +2654,17 @@ fn resolve_sort_row_bounds(total_rows: usize, row_start: Option<usize>, row_end:
 
 fn ensure_rows_outside_linked_regions(ds: &DataSheet, r_start: usize, r_end: usize) -> Result<(), EngineError> {
     for region in &ds.linked_regions {
-        let bounds = normalize_range_bounds(region.target_range);
-        if bounds.min_row <= r_end && r_start <= bounds.max_row {
+        if region.is_empty_footprint() {
+            continue;
+        }
+        let overlaps = match &region.owned_cells {
+            Some(coords) => coords.iter().any(|c| c.row >= r_start && c.row <= r_end),
+            None => {
+                let bounds = normalize_range_bounds(region.target_range);
+                bounds.min_row <= r_end && r_start <= bounds.max_row
+            }
+        };
+        if overlaps {
             return Err(linked_region_conflict_error(&ds.id, region, "sort rows overlapping", None));
         }
     }
@@ -3138,7 +3236,7 @@ fn ensure_coord_outside_linked_regions_except(
         if skip_region_id == Some(region.id.as_str()) {
             continue;
         }
-        if coord_in_sheet_range(region.target_range, coord) {
+        if region.owns_coord(coord) {
             return Err(linked_region_conflict_error(&ds.id, region, action, Some(coord)));
         }
     }
@@ -3161,7 +3259,14 @@ fn ensure_coords_outside_linked_regions(ds: &DataSheet, coords: impl IntoIterato
 
 fn ensure_range_outside_linked_regions(ds: &DataSheet, range: curvebook_doc::SheetCellRange, action: &str) -> Result<(), EngineError> {
     for region in &ds.linked_regions {
-        if ranges_overlap(region.target_range, range) {
+        if region.is_empty_footprint() {
+            continue;
+        }
+        let overlaps = match &region.owned_cells {
+            Some(coords) => coords.iter().any(|&coord| coord_in_sheet_range(range, coord)),
+            None => ranges_overlap(region.target_range, range),
+        };
+        if overlaps {
             return Err(linked_region_conflict_error(&ds.id, region, action, None));
         }
     }

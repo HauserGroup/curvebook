@@ -450,6 +450,7 @@ fn audit_29_pzfx_and_prism_validate_and_sanitize_invalid_sheet_ids() {
         },
         target_range: zero_range,
         provenance_summary: String::from("upstream link"),
+        owned_cells: None,
     });
     let res = result_sheet_with_kind(bad_res.as_str(), bad_data.as_str(), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()));
     let gs = GraphSheet::new_uninitialized_for_data(bad_graph.clone(), &ds).unwrap();

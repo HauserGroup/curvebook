@@ -17,8 +17,8 @@ use curvebook_stats::column::summarize_pre_summarized_points;
 
 pub(crate) use brackets_cld::{ResolvedCldLabels, cld_reserved_top_margin_pt, render_cld_labels, resolve_cld_overlay};
 pub(crate) use items::{
-    BoxWhiskerRenderCfg, FloatingBarRenderCfg, ReplicateDotCtx, ViolinRenderCfg, emit_replicate_dots_oriented, render_box_whisker_obs,
-    render_floating_bar_bounds, render_violin_obs,
+    BoxWhiskerRenderCfg, FloatingBarRenderCfg, HalfViolinSpec, ReplicateDotCtx, ViolinRenderCfg, emit_half_violin_polygon,
+    emit_replicate_dots_oriented, render_box_whisker_obs, render_floating_bar_bounds, render_violin_obs,
 };
 
 use brackets_cld::{count_active_brackets, item_summary_value, render_pairwise_brackets};

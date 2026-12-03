@@ -220,6 +220,10 @@ pub struct LinkedDataRegion {
     pub target_range: SheetCellRange,
     /// Human-readable provenance caption displayed in the inspector/status bar.
     pub provenance_summary: String,
+    /// Optional sparse/empty owned-cell footprint (`Some(vec![])` = empty footprint owning no cells;
+    /// `Some(coords)` = exact owned coordinates for ragged/uneven links; `None` = dense `target_range`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned_cells: Option<Vec<CellCoord>>,
 }
 
 impl LinkedDataRegion {
@@ -227,6 +231,27 @@ impl LinkedDataRegion {
     #[must_use]
     pub const fn border_color(&self) -> Option<LinkBorderColor> {
         self.spec.source.border_color()
+    }
+
+    /// Whether this link currently resolves to an empty footprint (owning zero cells).
+    #[must_use]
+    pub fn is_empty_footprint(&self) -> bool {
+        self.owned_cells.as_ref().is_some_and(Vec::is_empty)
+    }
+
+    /// Whether `coord` is owned by this linked region (respecting empty and sparse/ragged footprints).
+    #[must_use]
+    pub fn owns_coord(&self, coord: CellCoord) -> bool {
+        if let Some(coords) = &self.owned_cells {
+            return coords.contains(&coord);
+        }
+        let min_r = self.target_range.start.row.min(self.target_range.end.row);
+        let max_r = self.target_range.start.row.max(self.target_range.end.row);
+        let a_cs = (self.target_range.start.col, self.target_range.start.subcol);
+        let b_cs = (self.target_range.end.col, self.target_range.end.subcol);
+        let (min_cs, max_cs) = if a_cs <= b_cs { (a_cs, b_cs) } else { (b_cs, a_cs) };
+        let cs = (coord.col, coord.subcol);
+        coord.row >= min_r && coord.row <= max_r && cs >= min_cs && cs <= max_cs
     }
 }
 
@@ -574,9 +599,19 @@ impl DataSheet {
     }
 
     /// Mutate an independent `X` (`Xy`) or elapsed-time (`Survival`, `subcol == 0`) cell
-    /// (enforces freeze state and bounds).
+    /// (enforces freeze state, non-generated X mode, and bounds).
     pub fn set_x_or_time_cell(&mut self, row: usize, subcol: usize, cell: Cell) -> Result<(), DocError> {
         self.ensure_mutable()?;
+        if let TableArchetype::Xy(xy) = &self.archetype
+            && matches!(xy.x_mode, crate::archetypes::XColumnMode::GeneratedSequence { .. })
+        {
+            return Err(DocError::InvalidCellValue {
+                archetype: TableKind::Xy,
+                row,
+                col: 0,
+                reason: "generated X sequence cannot be edited directly; switch X mode to explicit values first",
+            });
+        }
         let Some(slot) = self.archetype.x_or_time_cell_mut(row, subcol) else {
             return Err(DocError::CellOutOfBounds { row, col: 0, subcol });
         };
@@ -666,6 +701,13 @@ impl DataSheet {
             }
             if region.spec.placement.anchor.row >= start_row {
                 region.spec.placement.anchor.row = region.spec.placement.anchor.row.saturating_add(insert_rows);
+            }
+            if let Some(coords) = &mut region.owned_cells {
+                for coord in coords {
+                    if coord.row >= start_row {
+                        coord.row = coord.row.saturating_add(insert_rows);
+                    }
+                }
             }
         }
     }

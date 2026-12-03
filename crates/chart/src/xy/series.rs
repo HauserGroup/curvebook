@@ -537,6 +537,26 @@ fn collect_xy_domain_values(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -
     (x_vals, y_vals, y2_vals)
 }
 
+fn is_xy_summary_row_hidden(graph_spec: &GraphSpec, spec: &SeriesSpec, data: &ExtractedXySeries, row: usize) -> bool {
+    if !data.replicates.is_empty() && spec.y_error_bars.is_none() {
+        let mut has_row_rep = false;
+        let mut all_reps_hidden = true;
+        for &(_, _, rep_row, subcol) in &data.replicates {
+            if rep_row == row {
+                has_row_rep = true;
+                if !crate::is_point_hidden(graph_spec, data.series_index, row, Some(subcol)) {
+                    all_reps_hidden = false;
+                    break;
+                }
+            }
+        }
+        if has_row_rep {
+            return all_reps_hidden;
+        }
+    }
+    crate::is_point_hidden(graph_spec, data.series_index, row, Some(0))
+}
+
 fn render_xy_series(
     scene: &mut ChartScene,
     graph_spec: &GraphSpec,
@@ -603,6 +623,9 @@ fn render_xy_series(
     let mut warned_y_domain = false;
 
     for pt in &data.points {
+        if is_xy_summary_row_hidden(graph_spec, spec, data, pt.row) {
+            continue;
+        }
         let shifted_x = pt.x_center + dx_data;
         let Some((sx, px)) = x_axis.map_value(shifted_x) else {
             if !warned_x_domain && is_out_of_axis_domain(x_axis, shifted_x) {
@@ -674,6 +697,7 @@ fn render_xy_series(
         });
         render_replicate_trajectories(
             scene,
+            graph_spec,
             data,
             &ReplicateTrajectoryCtx {
                 x_axis,
@@ -699,6 +723,9 @@ fn render_xy_series(
         _ => marker_opt.map_or(data.default_color, |m| m.stroke_color),
     };
     for pt in &data.points {
+        if is_xy_summary_row_hidden(graph_spec, spec, data, pt.row) {
+            continue;
+        }
         let shifted_x = pt.x_center + dx_data;
         if let (Some(eb), Some((_, px))) = (&spec.y_error_bars, x_axis.map_value(shifted_x)) {
             let start_idx = scene.primitives.len();
@@ -843,7 +870,7 @@ struct ReplicateTrajectoryCtx<'a> {
     clip: RectPt,
 }
 
-fn render_replicate_trajectories(scene: &mut ChartScene, data: &ExtractedXySeries, ctx: &ReplicateTrajectoryCtx<'_>) {
+fn render_replicate_trajectories(scene: &mut ChartScene, graph_spec: &GraphSpec, data: &ExtractedXySeries, ctx: &ReplicateTrajectoryCtx<'_>) {
     let &ReplicateTrajectoryCtx { x_axis, y_axis, line_style, offsets, emit_meta, clip } = ctx;
     let (dx_data, dx_pt, dy_pt) = offsets;
     let mut subcols: Vec<usize> = data.replicates.iter().map(|&(_, _, _, sc)| sc).collect();
@@ -855,7 +882,9 @@ fn render_replicate_trajectories(scene: &mut ChartScene, data: &ExtractedXySerie
 
     let mut cell_lookup: std::collections::BTreeMap<(usize, usize), (f64, f64)> = std::collections::BTreeMap::new();
     for &(rx, ry, row, subcol) in &data.replicates {
-        cell_lookup.insert((row, subcol), (rx, ry));
+        if !crate::is_point_hidden(graph_spec, data.series_index, row, Some(subcol)) {
+            cell_lookup.insert((row, subcol), (rx, ry));
+        }
     }
 
     let mut ordered_rows = data.active_x_rows.clone();

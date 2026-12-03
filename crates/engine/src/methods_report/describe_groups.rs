@@ -13,23 +13,86 @@ use super::{
     push_selected_pairs_clause,
 };
 
-pub(super) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
-    let tail_text = match s.method {
+fn brunner_munzel_permutation_info(res: &ResultSheet) -> Option<(bool, u64)> {
+    if !res.is_computed_up_to_date() {
+        return None;
+    }
+    let tab = res.tabs.iter().find(|t| t.id == "brunner-munzel")?;
+    let exact_idx = tab.row_labels.iter().position(|lbl| lbl == "Exact permutation used")?;
+    let exact = match tab.rows.get(exact_idx)?.first() {
+        Some(ResultCell::Boolean(b)) => *b,
+        _ => return None,
+    };
+    let eval_idx = tab.row_labels.iter().position(|lbl| lbl == "Permutations evaluated")?;
+    let eval_f = tab.rows.get(eval_idx)?.first()?.as_f64().filter(|v| v.is_finite() && *v >= 0.0)?;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let eval_n = eval_f.round() as u64;
+    Some((exact, eval_n))
+}
+
+fn two_group_tail_text(s: &TwoGroupSpec) -> String {
+    use curvebook_doc::analysis::AlternativeHypothesis;
+
+    let alt = s.effective_alternative();
+    let two_sided_rank = matches!(alt, AlternativeHypothesis::TwoSided);
+    match s.method {
         TwoGroupMethod::KolmogorovSmirnov => {
-            if s.two_tailed {
-                "two-tailed"
+            if two_sided_rank {
+                String::from("two-tailed")
             } else {
-                "two-tailed (the two-sample Kolmogorov-Smirnov test always evaluates a two-sided D statistic)"
+                String::from("two-tailed (the two-sample Kolmogorov-Smirnov test always evaluates a two-sided D statistic)")
             }
         }
-        TwoGroupMethod::BrunnerMunzel => match s.effective_brunner_munzel_alternative() {
-            curvebook_doc::analysis::AlternativeHypothesis::TwoSided => "two-sided",
-            curvebook_doc::analysis::AlternativeHypothesis::Greater => "one-sided (pre-specified alternative: p = P(A < B) + 0.5*P(A = B) > 0.5)",
-            curvebook_doc::analysis::AlternativeHypothesis::Less => "one-sided (pre-specified alternative: p = P(A < B) + 0.5*P(A = B) < 0.5)",
+        TwoGroupMethod::BrunnerMunzel => match alt {
+            AlternativeHypothesis::TwoSided => String::from("two-sided"),
+            AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: p = P(A < B) + 0.5*P(A = B) > 0.5)"),
+            AlternativeHypothesis::Less => String::from("one-sided (pre-specified alternative: p = P(A < B) + 0.5*P(A = B) < 0.5)"),
         },
-        _ if s.two_tailed => "two-tailed",
-        _ => "one-tailed",
-    };
+        TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT => match alt {
+            AlternativeHypothesis::TwoSided => String::from("two-sided"),
+            AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: mean(A) - mean(B) > 0)"),
+            AlternativeHypothesis::Less => String::from("one-sided (pre-specified alternative: mean(A) - mean(B) < 0)"),
+        },
+        TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT => match alt {
+            AlternativeHypothesis::TwoSided => String::from("two-sided"),
+            AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: geometric mean ratio A / B > 1, ln A - ln B > 0)"),
+            AlternativeHypothesis::Less => String::from("one-sided (pre-specified alternative: geometric mean ratio A / B < 1, ln A - ln B < 0)"),
+        },
+        TwoGroupMethod::PairedT => match alt {
+            AlternativeHypothesis::TwoSided => String::from("two-sided"),
+            AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: mean paired difference (A - B) > 0)"),
+            AlternativeHypothesis::Less => String::from("one-sided (pre-specified alternative: mean paired difference (A - B) < 0)"),
+        },
+        TwoGroupMethod::RatioPairedT => match alt {
+            AlternativeHypothesis::TwoSided => String::from("two-sided"),
+            AlternativeHypothesis::Greater => {
+                String::from("one-sided (pre-specified alternative: geometric mean paired ratio (A / B) > 1, ln(A / B) > 0)")
+            }
+            AlternativeHypothesis::Less => {
+                String::from("one-sided (pre-specified alternative: geometric mean paired ratio (A / B) < 1, ln(A / B) < 0)")
+            }
+        },
+        TwoGroupMethod::OneSampleT { hypothetical } => match alt {
+            AlternativeHypothesis::TwoSided => String::from("two-sided"),
+            AlternativeHypothesis::Greater => format!("one-sided (pre-specified alternative: mean > {})", format_exact_float(hypothetical)),
+            AlternativeHypothesis::Less => format!("one-sided (pre-specified alternative: mean < {})", format_exact_float(hypothetical)),
+        },
+        TwoGroupMethod::OneSampleRatioT { hypothetical } => match alt {
+            AlternativeHypothesis::TwoSided => String::from("two-sided"),
+            AlternativeHypothesis::Greater => {
+                format!("one-sided (pre-specified alternative: geometric mean > {})", format_exact_float(hypothetical))
+            }
+            AlternativeHypothesis::Less => {
+                format!("one-sided (pre-specified alternative: geometric mean < {})", format_exact_float(hypothetical))
+            }
+        },
+        _ if two_sided_rank => String::from("two-tailed"),
+        _ => String::from("one-tailed"),
+    }
+}
+
+pub(super) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
+    let tail_text = two_group_tail_text(s);
     let method_desc = match s.method {
         TwoGroupMethod::UnpairedT => String::from(
             "An unpaired Student's t-test assuming equal population variances was performed, accompanied by an F-test and Levene's median test for variance homogeneity.",
@@ -51,15 +114,23 @@ pub(super) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
         ),
         TwoGroupMethod::BrunnerMunzel => {
             if s.permutation_p {
-                let n_perm = s.permutation_count.unwrap_or(curvebook_stats::two_group::BRUNNER_MUNZEL_DEFAULT_PERMUTATIONS);
-                match s.permutation_seed {
-                    Some(seed) => format!(
-                        "A nonparametric two-sample Brunner-Munzel rank test allowing unequal variances and distribution shapes (Brunner & Munzel, 2000) was performed with a studentized permutation P value (Neubert & Brunner, 2007; up to {n_perm} permutations, seed {seed}) and relative effect p_hat = P(A < B) + 0.5*P(A = B)."
-                    ),
-                    None => format!(
-                        "A nonparametric two-sample Brunner-Munzel rank test allowing unequal variances and distribution shapes (Brunner & Munzel, 2000) was performed with a studentized permutation P value (Neubert & Brunner, 2007; up to {n_perm} permutations) and relative effect p_hat = P(A < B) + 0.5*P(A = B)."
-                    ),
-                }
+                let perm_clause = match brunner_munzel_permutation_info(res) {
+                    Some((true, eval_n)) => format!("exact enumeration over all {eval_n} group splits"),
+                    Some((false, eval_n)) => match s.permutation_seed {
+                        Some(seed) => format!("{eval_n} seeded Monte Carlo permutations, seed {seed}"),
+                        None => format!("{eval_n} seeded Monte Carlo permutations"),
+                    },
+                    None => {
+                        let n_perm = s.permutation_count.unwrap_or(curvebook_stats::two_group::BRUNNER_MUNZEL_DEFAULT_PERMUTATIONS);
+                        match s.permutation_seed {
+                            Some(seed) => format!("up to {n_perm} permutations, seed {seed}"),
+                            None => format!("up to {n_perm} permutations"),
+                        }
+                    }
+                };
+                format!(
+                    "A nonparametric two-sample Brunner-Munzel rank test allowing unequal variances and distribution shapes (Brunner & Munzel, 2000) was performed with a studentized permutation P value (Neubert & Brunner, 2007; {perm_clause}) and relative effect p_hat = P(A < B) + 0.5*P(A = B)."
+                )
             } else {
                 String::from(
                     "A nonparametric two-sample Brunner-Munzel rank test allowing unequal variances and distribution shapes (Brunner & Munzel, 2000) was performed with Satterthwaite Student-t approximation and relative effect p_hat = P(A < B) + 0.5*P(A = B).",

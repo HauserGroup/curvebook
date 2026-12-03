@@ -1304,3 +1304,217 @@ fn analysis_update_params_clears_nullable_tost_bootstrap_and_bayes_factor_option
         AnalysisKind::DescriptiveStats(ref spec) if spec.bootstrap_ci.is_none()
     ));
 }
+
+#[test]
+fn cb036_analysis_run_overwrite_rejects_imported_snapshot_without_mutation() {
+    let mut doc = ProjectDocument::new("CB-036").unwrap();
+    doc.add_data_sheet(seed_two_group_col("col2")).unwrap();
+
+    let mut snap_spec = AnalysisSpec::new(
+        "res-imp",
+        "col2",
+        AnalysisKind::ImportedSnapshot(curvebook_doc::ImportedSnapshotSpec { original_kind_label: String::from("Imported Fit") }),
+    )
+    .unwrap();
+    snap_spec.custom_title = Some(String::from("Imported Label"));
+    let mut snap = curvebook_doc::ResultSheet::new_imported(snap_spec, "prism", "Imported Fit", "snapshot").unwrap();
+    snap.tabs.push(curvebook_doc::ResultTab {
+        id: String::from("cached"),
+        title: String::from("Cached"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Metric"), String::from("Val")],
+        row_labels: vec![String::from("Row 1")],
+        rows: vec![vec![ResultCell::Text(String::from("EC50")), ResultCell::Number { value: 42.5, prefix: None, units: None }]],
+        footnotes: Vec::new(),
+    });
+    doc.add_result_sheet(snap).unwrap();
+
+    let mut session = Session::from_document(doc);
+    let err = session
+        .execute(
+            "analysis.run",
+            json!({
+                "sheet_id": "res-imp",
+                "source_sheet_id": "col2",
+                "kind": "descriptive_stats",
+                "title": "Mutated Title",
+                "overwrite": true,
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+
+    let preserved = rs(&session, "res-imp");
+    assert!(preserved.is_imported());
+    assert!(matches!(preserved.analysis.kind, AnalysisKind::ImportedSnapshot(_)));
+    assert_eq!(preserved.analysis.effective_title(), "Imported Label");
+    assert_eq!(preserved.tabs[0].rows[0][1], ResultCell::Number { value: 42.5, prefix: None, units: None });
+}
+
+#[test]
+fn cb041_project_wide_analysis_run_honors_allow_failed() {
+    let mut doc = ProjectDocument::new("CB-041").unwrap();
+    doc.add_data_sheet(seed_two_group_col("col-ok")).unwrap();
+    doc.add_data_sheet(col_sheet("col-empty", "Empty", &[("A", &[]), ("B", &[])])).unwrap();
+
+    let ok_spec = AnalysisSpec::new("res-ok", "col-ok", AnalysisKind::DescriptiveStats(Default::default())).unwrap();
+    let fail_spec = AnalysisSpec::new("res-fail", "col-empty", AnalysisKind::OneWayAnova(Default::default())).unwrap();
+    doc.add_result_sheet(curvebook_doc::ResultSheet::new(ok_spec).unwrap()).unwrap();
+    doc.add_result_sheet(curvebook_doc::ResultSheet::new(fail_spec).unwrap()).unwrap();
+
+    let mut session = Session::from_document(doc);
+
+    // Default allow_failed = false must return structured SolverFailed error with failed sheet details.
+    let err = session.execute("analysis.run", json!({})).unwrap_err();
+    assert_eq!(err.code, ErrorCode::SolverFailed);
+    let details = err.details.expect("CB-041 error must carry failed sheet details");
+    assert_eq!(details["failed_count"], json!(1));
+    assert_eq!(details["failed_result_sheets"][0]["sheet_id"], json!("res-fail"));
+    assert!(details["failed_result_sheets"][0]["message"].as_str().is_some_and(|m| !m.is_empty()));
+
+    // allow_failed = true succeeds and reports failed sheet IDs and reasons in payload + warnings.
+    let out = session.execute("analysis.run", json!({ "allow_failed": true })).unwrap();
+    assert_eq!(out.payload["failed_count"], json!(1));
+    assert_eq!(out.payload["failed_result_sheets"][0]["sheet_id"], json!("res-fail"));
+    assert!(out.payload["failed_result_sheets"][0]["message"].as_str().is_some_and(|m| !m.is_empty()));
+    assert!(out.warnings.iter().any(|w| w.contains("res-fail")));
+    assert_eq!(rs(&session, "res-ok").status, ResultStatus::UpToDate);
+    assert!(matches!(rs(&session, "res-fail").status, ResultStatus::Failed { .. }));
+}
+
+#[test]
+fn cb054_result_summary_payload_preserves_multi_dataset_scalars() {
+    let mut doc = ProjectDocument::new("CB-054").unwrap();
+    doc.add_data_sheet(col_sheet("two", "Two", &[("Ctrl", &[9.0, 10.0, 11.0]), ("Drug", &[19.0, 20.0, 21.0])])).unwrap();
+    let mut session = Session::from_document(doc);
+
+    let out = session.execute("stats.run", json!({ "sheet_id": "res-desc2", "source_sheet_id": "two", "kind": "descriptive_stats" })).unwrap();
+    let res = rs(&session, "res-desc2");
+
+    // Backwards-compatible scalars map stays intact.
+    assert!(out.payload["scalars"]["Mean"]["value"].is_number());
+    assert_eq!(out.payload["scalars_count"], json!(res.scalars.len()));
+
+    // Lossless dataset-qualified collections preserve every dataset's Mean with zero silent overwrite.
+    let entries = out.payload["scalar_entries"].as_array().expect("scalar_entries array");
+    assert_eq!(entries.len(), res.scalars.len());
+    assert_approx_eq(out.payload["scalars_by_dataset"]["0"]["Mean"]["value"].as_f64().unwrap(), 10.0, 1e-12, 1e-12, "dataset 0 Mean");
+    assert_approx_eq(out.payload["scalars_by_dataset"]["1"]["Mean"]["value"].as_f64().unwrap(), 20.0, 1e-12, 1e-12, "dataset 1 Mean");
+    assert!(entries.iter().any(|e| e["key"] == "Mean" && e["data_set_index"] == 0));
+    assert!(entries.iter().any(|e| e["key"] == "Mean" && e["data_set_index"] == 1));
+}
+
+#[test]
+fn cb058_mv_two_group_defaults_and_explicit_count_validation() {
+    let mv3 = mv_sheet(
+        "mv3",
+        "MV 3 Numeric",
+        &[],
+        &[
+            (
+                "A",
+                Some(VariableRole::Continuous),
+                &[Cell::number(10.0), Cell::number(11.0), Cell::number(9.5), Cell::number(10.5), Cell::number(10.0)],
+            ),
+            (
+                "B",
+                Some(VariableRole::Continuous),
+                &[Cell::number(14.0), Cell::number(15.0), Cell::number(13.5), Cell::number(14.5), Cell::number(14.0)],
+            ),
+            (
+                "C",
+                Some(VariableRole::Continuous),
+                &[Cell::number(20.0), Cell::number(21.0), Cell::number(19.5), Cell::number(20.5), Cell::number(20.0)],
+            ),
+        ],
+    );
+    let mut session = session_with("CB-058", vec![mv3]);
+
+    // Omitted selection picks 1 column for one-sample and 2 columns for two-group.
+    ok_cmd(&mut session, "stats.run", json!({ "sheet_id": "mv-1s", "source_sheet_id": "mv3", "kind": "one_sample_t", "hypothetical": 10.0 }));
+    assert_eq!(rs(&session, "mv-1s").status, ResultStatus::UpToDate);
+    assert_eq!(rs(&session, "mv-1s").analysis.selected_data_sets, vec![0]);
+
+    ok_cmd(&mut session, "stats.run", json!({ "sheet_id": "mv-2g", "source_sheet_id": "mv3", "kind": "unpaired_t" }));
+    assert_eq!(rs(&session, "mv-2g").status, ResultStatus::UpToDate);
+    assert_eq!(rs(&session, "mv-2g").analysis.selected_data_sets, vec![0, 1]);
+
+    // Invalid explicit counts report BadInput (InvalidInput), never SolverFailed, even with allow_failed: true.
+    assert_bad_inputs(
+        &mut session,
+        &[
+            ("stats.run", json!({ "source_sheet_id": "mv3", "kind": "one_sample_t", "selected_data_sets": [0, 1] })),
+            ("stats.run", json!({ "source_sheet_id": "mv3", "kind": "one_sample_t", "selected_data_sets": [0, 1], "allow_failed": true })),
+            ("stats.run", json!({ "source_sheet_id": "mv3", "kind": "unpaired_t", "selected_data_sets": [0, 1, 2] })),
+            ("stats.run", json!({ "source_sheet_id": "mv3", "kind": "unpaired_t", "selected_data_sets": [0, 1, 2], "allow_failed": true })),
+        ],
+    );
+}
+
+#[test]
+fn cb051_cb057_two_group_alternative_wiring_across_shorthand_and_update_params() {
+    let mut session = session_with("CB-051 CB-057", vec![seed_two_group_col("col2")]);
+
+    // Shorthand stats.run with brunner_munzel + alternative.
+    ok_cmd(&mut session, "stats.run", json!({ "sheet_id": "bm-less", "source_sheet_id": "col2", "kind": "brunner_munzel", "alternative": "less" }));
+    assert!(matches!(
+        rs(&session, "bm-less").analysis.kind,
+        AnalysisKind::TwoGroupComparison(ref spec)
+            if spec.alternative == Some(curvebook_doc::analysis::AlternativeHypothesis::Less) && !spec.two_tailed
+    ));
+
+    // Shorthand stats.run with unpaired_t + alternative.
+    ok_cmd(&mut session, "stats.run", json!({ "sheet_id": "t-greater", "source_sheet_id": "col2", "kind": "unpaired_t", "alternative": "greater" }));
+    assert!(matches!(
+        rs(&session, "t-greater").analysis.kind,
+        AnalysisKind::TwoGroupComparison(ref spec)
+            if spec.alternative == Some(curvebook_doc::analysis::AlternativeHypothesis::Greater) && !spec.two_tailed
+    ));
+
+    // analysis.updateParams top-level alternative.
+    ok_cmd(&mut session, "analysis.updateParams", json!({ "sheet_id": "t-greater", "alternative": "two_sided" }));
+    assert!(matches!(
+        rs(&session, "t-greater").analysis.kind,
+        AnalysisKind::TwoGroupComparison(ref spec)
+            if spec.alternative == Some(curvebook_doc::analysis::AlternativeHypothesis::TwoSided) && spec.two_tailed
+    ));
+
+    // analysis.updateParams inside params.
+    ok_cmd(&mut session, "analysis.updateParams", json!({ "sheet_id": "t-greater", "params": { "alternative": "less" } }));
+    assert!(matches!(
+        rs(&session, "t-greater").analysis.kind,
+        AnalysisKind::TwoGroupComparison(ref spec)
+            if spec.alternative == Some(curvebook_doc::analysis::AlternativeHypothesis::Less) && !spec.two_tailed
+    ));
+
+    // Updating alternative: null clears explicit override cleanly (both top-level and inside params).
+    ok_cmd(&mut session, "analysis.updateParams", json!({ "sheet_id": "t-greater", "params": { "alternative": null } }));
+    assert!(matches!(
+        rs(&session, "t-greater").analysis.kind,
+        AnalysisKind::TwoGroupComparison(ref spec) if spec.alternative.is_none()
+    ));
+
+    ok_cmd(&mut session, "analysis.updateParams", json!({ "sheet_id": "bm-less", "alternative": null }));
+    assert!(matches!(
+        rs(&session, "bm-less").analysis.kind,
+        AnalysisKind::TwoGroupComparison(ref spec) if spec.alternative.is_none()
+    ));
+
+    // Updating two_tailed without alternative clears stale explicit alternative override.
+    ok_cmd(&mut session, "analysis.updateParams", json!({ "sheet_id": "t-greater", "alternative": "less" }));
+    ok_cmd(&mut session, "analysis.updateParams", json!({ "sheet_id": "t-greater", "two_tailed": true }));
+    assert!(matches!(
+        rs(&session, "t-greater").analysis.kind,
+        AnalysisKind::TwoGroupComparison(ref spec)
+            if spec.alternative.is_none() && spec.effective_alternative() == curvebook_doc::analysis::AlternativeHypothesis::TwoSided
+    ));
+
+    // Invalid alternative value is rejected as BadInput.
+    assert_bad_inputs(
+        &mut session,
+        &[
+            ("stats.run", json!({ "source_sheet_id": "col2", "kind": "unpaired_t", "alternative": "bogus" })),
+            ("analysis.updateParams", json!({ "sheet_id": "t-greater", "alternative": "bogus" })),
+        ],
+    );
+}

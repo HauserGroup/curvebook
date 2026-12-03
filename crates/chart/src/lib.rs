@@ -91,6 +91,12 @@ pub fn apply_point_override(ov: &curvebook_doc::PointStyleOverride, mut base: Ma
     Some(base)
 }
 
+/// Return `true` when the resolved [`curvebook_doc::PointStyleOverride`] for `(series_index, point_index, subcol)` hides the point.
+#[must_use]
+pub(crate) fn is_point_hidden(spec: &GraphSpec, series_index: usize, point_index: usize, subcol: Option<usize>) -> bool {
+    select_point_override(&spec.point_overrides, series_index, point_index, subcol, |ov| ov.subcol).is_some_and(|ov| ov.hidden)
+}
+
 /// Apply any [`curvebook_doc::PointStyleOverride`] for `(series_index, point_index, subcol)` onto `base`.
 ///
 /// Returns `None` when the point override hides the point (`hidden == true`).
@@ -132,6 +138,90 @@ pub(crate) fn resolve_overridden_marker_for_col(
         return Some(base);
     };
     resolve_overridden_marker_for_cell(spec, series_index, point_index, subcol, base)
+}
+
+/// Pre-indexed `O(1)` lookup table for [`curvebook_doc::PointStyleOverride`] and series bindings,
+/// eliminating `O(N * M)` scans on high-density scatter plots (such as 50k-feature Volcano plots).
+pub(crate) struct PointOverrideIndex<'a> {
+    empty: bool,
+    overrides: std::collections::HashMap<(usize, usize, Option<usize>), &'a curvebook_doc::PointStyleOverride>,
+    series_by_col: std::collections::HashMap<(&'a curvebook_doc::SheetId, usize), usize>,
+    has_series: bool,
+}
+
+impl<'a> PointOverrideIndex<'a> {
+    /// Build an index from `spec` (`O(1)` zero-allocation fast path when `point_overrides` is empty).
+    #[must_use]
+    pub(crate) fn new(spec: &'a GraphSpec) -> Self {
+        if spec.point_overrides.is_empty() {
+            return Self {
+                empty: true,
+                overrides: std::collections::HashMap::new(),
+                series_by_col: std::collections::HashMap::new(),
+                has_series: !spec.series.is_empty(),
+            };
+        }
+        let mut overrides = std::collections::HashMap::with_capacity(spec.point_overrides.len());
+        for ov in &spec.point_overrides {
+            overrides.insert((ov.series_index, ov.point_index, ov.subcol), ov);
+        }
+        let mut series_by_col = std::collections::HashMap::with_capacity(spec.series.len());
+        for (idx, s) in spec.series.iter().enumerate() {
+            series_by_col.entry((&s.source_sheet_id, s.data_set_index)).or_insert(idx);
+        }
+        Self { empty: false, overrides, series_by_col, has_series: !spec.series.is_empty() }
+    }
+
+    /// Return `true` when any override exists for `(sheet_id, col, point_index, subcol)`.
+    #[inline]
+    #[must_use]
+    pub(crate) fn has_override_for_col(&self, sheet_id: &curvebook_doc::SheetId, col: usize, point_index: usize, subcol: Option<usize>) -> bool {
+        if self.empty {
+            return false;
+        }
+        let Some(series_index) = self.series_index_for_col(sheet_id, col) else {
+            return false;
+        };
+        if let Some(sc) = subcol
+            && self.overrides.contains_key(&(series_index, point_index, Some(sc)))
+        {
+            return true;
+        }
+        self.overrides.contains_key(&(series_index, point_index, None))
+    }
+
+    #[inline]
+    fn series_index_for_col(&self, sheet_id: &curvebook_doc::SheetId, col: usize) -> Option<usize> {
+        if !self.has_series { Some(col) } else { self.series_by_col.get(&(sheet_id, col)).copied() }
+    }
+
+    /// Resolve the effective marker style in `O(1)` time, returning `None` if hidden.
+    #[inline]
+    #[must_use]
+    pub(crate) fn resolve_marker_for_col(
+        &self,
+        sheet_id: &curvebook_doc::SheetId,
+        col: usize,
+        point_index: usize,
+        subcol: Option<usize>,
+        base: MarkerStyle,
+    ) -> Option<MarkerStyle> {
+        if self.empty {
+            return Some(base);
+        }
+        let Some(series_index) = self.series_index_for_col(sheet_id, col) else {
+            return Some(base);
+        };
+        if let Some(sc) = subcol
+            && let Some(ov) = self.overrides.get(&(series_index, point_index, Some(sc)))
+        {
+            return apply_point_override(ov, base);
+        }
+        if let Some(ov) = self.overrides.get(&(series_index, point_index, None)) {
+            return apply_point_override(ov, base);
+        }
+        Some(base)
+    }
 }
 
 /// High-level graph families corresponding to typed scientific data tables.

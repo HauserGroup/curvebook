@@ -14,7 +14,6 @@ use std::collections::BTreeMap;
 use curvebook_doc::{
     ErrorBarDirection, GraphSpec, GraphicalDataObject, ReplicateOverlayStyle, SubcolumnMode, SummaryMeasure, TableArchetype, WhiskerMethod,
 };
-use curvebook_math::sum::SummaryMoments;
 use curvebook_math::{quantile_type6_sorted, sorted_finite};
 use curvebook_palette::{LineDashStyle, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_stats::common::quartiles_hinge;
@@ -1064,56 +1063,72 @@ pub(crate) fn render_violin_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], c
     Some(extent_pt)
 }
 
-fn build_kde_profile(sorted: &[f64], q1: f64, q3: f64, clip_to_observed: bool, y_axis: &SegmentedAxis) -> Vec<(f64, f64)> {
-    let n = sorted.len();
-    let min_v = sorted[0];
-    let max_v = sorted[n - 1];
-    let sd = SummaryMoments::from_slice(sorted).ok().and_then(|m| m.sample_sd().ok()).unwrap_or(0.0);
-    let iqr = (q3 - q1).max(0.0);
-    let spread = if sd > 0.0 && iqr > 0.0 {
-        sd.min(iqr / 1.34)
-    } else if sd > 0.0 {
-        sd
-    } else {
-        (max_v - min_v).abs() * 0.25
-    };
-    let h = if spread > 0.0 { 0.9 * spread * (n as f64).powf(-0.2) } else { (min_v.abs() * 0.05).max(0.1) };
+pub(crate) struct HalfViolinSpec<'a> {
+    pub profile: &'a [(f64, f64)],
+    pub base_coord_pt: f64,
+    pub signed_max_width_pt: f64,
+    pub val_axis: &'a SegmentedAxis,
+    pub is_horizontal: bool,
+    pub fill: FillPaint,
+    pub stroke: Option<StrokePaint>,
+    pub clip: RectPt,
+}
 
-    let mut lo = if clip_to_observed { min_v } else { min_v - 2.0 * h };
-    let mut hi = if clip_to_observed { max_v } else { max_v + 2.0 * h };
-    if !y_axis.segments.is_empty() {
+pub(crate) fn emit_half_violin_polygon(scene: &mut ChartScene, spec: &HalfViolinSpec<'_>) {
+    let mut outer_pts: Vec<PointPt> = Vec::with_capacity(spec.profile.len());
+    let mut base_pts: Vec<PointPt> = Vec::with_capacity(spec.profile.len());
+    for &(yv, norm_d) in spec.profile {
+        if let Some((_, pv)) = spec.val_axis.map_value(yv) {
+            let dx = norm_d * spec.signed_max_width_pt;
+            outer_pts.push(oriented_pt(spec.base_coord_pt, spec.is_horizontal, dx, pv));
+            base_pts.push(oriented_pt(spec.base_coord_pt, spec.is_horizontal, 0.0, pv));
+        }
+    }
+    if outer_pts.len() >= 2 {
+        let mut contour = Vec::with_capacity(outer_pts.len() + base_pts.len());
+        contour.extend_from_slice(&outer_pts);
+        for &bp in base_pts.iter().rev() {
+            contour.push(bp);
+        }
+        scene.primitives.push(ScenePrimitive::Path {
+            path: polygon_path(&contour),
+            fill: Some(spec.fill),
+            stroke: spec.stroke,
+            clip: Some(spec.clip),
+        });
+    }
+}
+
+fn build_kde_profile(sorted: &[f64], _q1: f64, _q3: f64, clip_to_observed: bool, y_axis: &SegmentedAxis) -> Vec<(f64, f64)> {
+    let n = sorted.len();
+    if n < 2 {
+        return Vec::new();
+    }
+    let min_v = sorted[0];
+    let domain_clamp = if !y_axis.segments.is_empty() {
         let axis_min = y_axis.segments.iter().map(|s| s.domain_min.min(s.domain_max)).fold(f64::INFINITY, f64::min);
         let axis_max = y_axis.segments.iter().map(|s| s.domain_min.max(s.domain_max)).fold(f64::NEG_INFINITY, f64::max);
-        if y_axis.segments.iter().any(|s| is_log_like(s.scale)) {
-            let floor_v = if min_v > 0.0 { axis_min.max(min_v * 0.85) } else { axis_min };
-            lo = lo.max(floor_v);
-        } else {
-            lo = lo.max(axis_min);
-        }
-        hi = hi.min(axis_max);
+        let lo = if y_axis.segments.iter().any(|s| is_log_like(s.scale)) && min_v > 0.0 { axis_min.max(min_v * 0.85) } else { axis_min };
+        Some((lo, axis_max))
+    } else {
+        None
+    };
+    if let Some(curve) = curvebook_stats::bootstrap::gaussian_kde_profile_sorted(sorted, KDE_SAMPLES, clip_to_observed, domain_clamp) {
+        return curve.points;
+    }
+    // Fallback band when observations are constant within the clamped domain.
+    let max_v = sorted[n - 1];
+    let pad = (min_v.abs() * 0.05).max(0.1);
+    let mut lo = if clip_to_observed { min_v } else { min_v - 2.0 * pad };
+    let mut hi = if clip_to_observed { max_v } else { max_v + 2.0 * pad };
+    if let Some((c_lo, c_hi)) = domain_clamp {
+        lo = lo.max(c_lo);
+        hi = hi.min(c_hi);
     }
     if hi <= lo {
         return Vec::new();
     }
-
-    let inv_norm = 1.0 / ((n as f64) * h * (2.0 * std::f64::consts::PI).sqrt());
-    let mut raw = Vec::with_capacity(KDE_SAMPLES);
-    let mut max_d = 0.0_f64;
-    for i in 0..KDE_SAMPLES {
-        let y = lo + (hi - lo) * ((i as f64) / ((KDE_SAMPLES - 1) as f64));
-        let mut sum_k = 0.0;
-        for &obs in sorted {
-            let z = (y - obs) / h;
-            sum_k += (-0.5 * z * z).exp();
-        }
-        let d = sum_k * inv_norm;
-        max_d = max_d.max(d);
-        raw.push((y, d));
-    }
-    if max_d <= 0.0 {
-        return raw.into_iter().map(|(y, _)| (y, 0.2)).collect();
-    }
-    raw.into_iter().map(|(y, d)| (y, d / max_d)).collect()
+    (0..KDE_SAMPLES).map(|i| (lo + (hi - lo) * ((i as f64) / ((KDE_SAMPLES - 1) as f64)), 0.2)).collect()
 }
 
 fn interpolate_profile_width(profile: &[(f64, f64)], target_y: f64) -> f64 {

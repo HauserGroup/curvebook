@@ -777,7 +777,13 @@ fn linked_data_region_schema() -> SchemaNode {
     let range = object_schema(vec![("start", ref_schema("CellCoord")), ("end", ref_schema("CellCoord"))], &["start", "end"], false);
     let link_spec = SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() };
     object_schema(
-        vec![("id", string_schema().with_min_length(1)), ("spec", link_spec), ("target_range", range), ("provenance_summary", string_schema())],
+        vec![
+            ("id", string_schema().with_min_length(1)),
+            ("spec", link_spec),
+            ("target_range", range),
+            ("provenance_summary", string_schema()),
+            ("owned_cells", nullable_schema(array_schema(ref_schema("CellCoord")))),
+        ],
         &["id", "spec", "target_range", "provenance_summary"],
         false,
     )
@@ -978,6 +984,8 @@ fn graph_spec_schema() -> SchemaNode {
             ("x_axis", axis.clone()),
             ("y_axis", axis.clone()),
             ("y2_axis", nullable_schema(axis)),
+            ("estimation", SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() }),
+            ("volcano", SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() }),
         ],
         &[
             "kind",
@@ -1128,6 +1136,10 @@ fn result_sheet_schema() -> SchemaNode {
             ("checklist", array_schema(ref_schema(ChecklistItem::schema_name()))),
             ("cell_details", array_schema(ref_schema("ResultCellDetail"))),
             ("observation_accounting", nullable_schema(ref_schema("ObservationAccounting"))),
+            (
+                "bootstrap_distributions",
+                array_schema(SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() }),
+            ),
             ("floating_notes", floating_notes_array_schema()),
             ("color_tag", nullable_schema(ref_schema("Rgba8"))),
             ("origin", nullable_schema(ref_schema(SheetOrigin::schema_name()))),

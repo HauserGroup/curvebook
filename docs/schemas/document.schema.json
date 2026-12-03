@@ -606,6 +606,9 @@
         "canvas_size_pt": {
           "$ref": "#/$defs/SizePt"
         },
+        "estimation": {
+          "type": "object"
+        },
         "paper_fill": {
           "anyOf": [
             {
@@ -623,6 +626,9 @@
           "description": "Title text capped at 4,096 UTF-8 bytes by runtime validate_title (JSON Schema maxLength bounds code points; multi-byte characters also count toward the 4,096 UTF-8 byte ceiling).",
           "maxLength": 4096,
           "type": "string"
+        },
+        "volcano": {
+          "type": "object"
         },
         "x_axis": {
           "additionalProperties": true,
@@ -1005,6 +1011,15 @@
         "id": {
           "minLength": 1,
           "type": "string"
+        },
+        "owned_cells": {
+          "items": {
+            "$ref": "#/$defs/CellCoord"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "provenance_summary": {
           "type": "string"
@@ -1843,6 +1858,12 @@
             }
           ]
         },
+        "bootstrap_distributions": {
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
         "cell_details": {
           "items": {
             "$ref": "#/$defs/ResultCellDetail"
@@ -2395,7 +2416,7 @@
       "type": "array"
     },
     "schema_version": {
-      "maximum": 10,
+      "maximum": 11,
       "minimum": 1,
       "type": "integer"
     },

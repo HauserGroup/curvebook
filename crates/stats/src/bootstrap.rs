@@ -18,8 +18,15 @@
 //!   `doi:10.3102/10769986006002107`.
 //! - Cliff, N. (1993). Dominance statistics: Ordinal analyses to answer ordinal questions.
 //!   *Psychological Bulletin*, 114(3), 494-509. `doi:10.1037/0033-2909.114.3.494`.
+//! - Silverman, B. W. (1986). *Density Estimation for Statistics and Data Analysis*. Chapman & Hall,
+//!   eq. 3.31 (Gaussian kernel density rule-of-thumb bandwidth `0.9 * min(s, IQR / 1.34) * n^(-1/5)`).
+//! - Cumming, G. (2012). *Understanding the New Statistics: Effect Sizes, Confidence Intervals, and
+//!   Meta-Analysis*. Routledge. `doi:10.4324/9780203807002`.
+//! - Ho, J., Tumkaya, T., Aryal, S., Choi, H., & Claridge-Chang, A. (2019). Moving beyond
+//!   *P* values: data analysis with estimation graphics. *Nature Methods*, 16(7), 565-566.
+//!   `doi:10.1038/s41592-019-0470-3`.
 
-use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec};
+use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec, EstimationEffectSize};
 use curvebook_math::dist::{norm_cdf, norm_ppf};
 use curvebook_math::rng::DeterministicRng;
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
@@ -27,7 +34,7 @@ use curvebook_math::{ConfidenceLevel, SafeClamp};
 use serde::{Deserialize, Serialize};
 
 use crate::column::hedges_j_factor;
-use crate::common::{quantile_sorted, sorted_finite, validate_finite_slice};
+use crate::common::{quantile_sorted, quartiles_hinge, sorted_finite, validate_finite_slice};
 use crate::error::StatsError;
 
 /// Maximum observations per sample/group accepted by nonparametric bootstrap resampling (`20,000`),
@@ -82,6 +89,43 @@ pub struct BootstrapCiResult {
     pub bias_correction_z0: Option<f64>,
     /// BCa jackknife acceleration constant `a` (`Some` for `Bca`, `None` for `Percentile`).
     pub acceleration_a: Option<f64>,
+}
+
+/// Pre-evaluated normalized Gaussian kernel density curve (Silverman 1986, eq. 3.31).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BootstrapDensityCurve {
+    /// Monotonic `(value, normalized_density)` pairs with peak density normalized to `1.0`.
+    pub points: Vec<(f64, f64)>,
+    /// Silverman rule-of-thumb Gaussian kernel bandwidth `h`.
+    pub bandwidth: f64,
+    /// Minimum finite observation / replicate in the sample.
+    pub support_min: f64,
+    /// Maximum finite observation / replicate in the sample.
+    pub support_max: f64,
+}
+
+/// Combined bootstrap confidence interval summary and pre-evaluated sampling density curve (`R26.7`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BootstrapDistributionResult {
+    /// Deterministic Percentile or BCa confidence interval result.
+    pub ci: BootstrapCiResult,
+    /// Pre-evaluated Gaussian KDE over valid bootstrap replicates (`None` when variance is zero).
+    pub density: Option<BootstrapDensityCurve>,
+}
+
+/// Bundle of two-group bootstrap confidence intervals and density curves for location and effect-size contrasts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TwoGroupBootstrapDistributions {
+    /// Bootstrap CI + density for the mean difference.
+    pub mean_difference: Result<BootstrapDistributionResult, String>,
+    /// Bootstrap CI + density for the median difference.
+    pub median_difference: Result<BootstrapDistributionResult, String>,
+    /// Bootstrap CI + density for Hedges' *g* / `g_z`.
+    pub hedges_g: Result<BootstrapDistributionResult, String>,
+    /// Bootstrap CI + density for Cliff's *delta* (`None` for paired designs).
+    pub cliffs_delta: Option<Result<BootstrapDistributionResult, String>>,
+    /// Specification used (`method`, `resamples`, `seed`).
+    pub spec: BootstrapCiSpec,
 }
 
 /// Bundle of two-group bootstrap confidence intervals for location and effect-size contrasts.
@@ -299,14 +343,131 @@ pub fn bca_adjusted_quantiles(prop_less: f64, acceleration: f64, confidence: Con
     Ok(BcaParameters { z0, acceleration, alpha1, alpha2 })
 }
 
-fn finalize_bootstrap_interval(
+/// Default sample grid count for pre-evaluated bootstrap KDE curves (`64`).
+pub const DEFAULT_BOOTSTRAP_KDE_SAMPLES: usize = 64;
+
+/// Evaluate a normalized Gaussian kernel density profile on a sorted finite slice using
+/// Silverman's (1986, eq. 3.31) rule-of-thumb bandwidth `h = 0.9 * min(s, IQR / 1.34) * n^(-1/5)`.
+///
+/// Returns `None` when fewer than 2 finite observations exist, `samples < 2`, the sample has zero
+/// spread (`min == max`), or `domain_clamp` leaves an empty interval.
+#[must_use]
+pub fn gaussian_kde_profile_sorted(
+    sorted: &[f64],
+    samples: usize,
+    clip_to_observed: bool,
+    domain_clamp: Option<(f64, f64)>,
+) -> Option<BootstrapDensityCurve> {
+    let n = sorted.len();
+    if n < 2 || samples < 2 || sorted.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let min_v = *sorted.first()?;
+    let max_v = *sorted.last()?;
+    if !min_v.is_finite() || !max_v.is_finite() || max_v <= min_v {
+        return None;
+    }
+    let (q1, _, q3) = quartiles_hinge(sorted)?;
+    // Center at min_v before computing variance so large constant offsets (e.g. 1e12 + eps)
+    // do not suffer catastrophic cancellation.
+    let centered: Vec<f64> = sorted.iter().map(|&v| v - min_v).collect();
+    let sd = SummaryMoments::from_slice(&centered).ok().and_then(|m| m.sample_sd().ok()).unwrap_or(0.0);
+    let iqr = (q3 - q1).max(0.0);
+    let spread = if sd > 0.0 && iqr > 0.0 {
+        sd.min(iqr / 1.34)
+    } else if sd > 0.0 {
+        sd
+    } else {
+        (max_v - min_v) * 0.25
+    };
+    let h = if spread > 0.0 { 0.9 * spread * (n as f64).powf(-0.2) } else { (max_v - min_v) * 0.1 };
+    if !h.is_finite() || h <= 0.0 {
+        return None;
+    }
+
+    let mut lo = if clip_to_observed { min_v } else { min_v - 2.0 * h };
+    let mut hi = if clip_to_observed { max_v } else { max_v + 2.0 * h };
+    if let Some((clamp_lo, clamp_hi)) = domain_clamp {
+        if clamp_lo.is_finite() {
+            lo = lo.max(clamp_lo);
+        }
+        if clamp_hi.is_finite() {
+            hi = hi.min(clamp_hi);
+        }
+    }
+    if !lo.is_finite() || !hi.is_finite() || hi <= lo {
+        return None;
+    }
+
+    let inv_norm = 1.0 / ((n as f64) * h * (2.0 * std::f64::consts::PI).sqrt());
+    let inv_h = 1.0 / h;
+    let mut raw = Vec::with_capacity(samples);
+    let mut max_d = 0.0_f64;
+
+    if n <= 5_000 {
+        for i in 0..samples {
+            let y = lo + (hi - lo) * ((i as f64) / ((samples - 1) as f64));
+            let mut sum_k = 0.0_f64;
+            for &obs in sorted {
+                let z = (y - obs) * inv_h;
+                sum_k += (-0.5 * z * z).exp();
+            }
+            let d = sum_k * inv_norm;
+            max_d = max_d.max(d);
+            raw.push((y, d));
+        }
+    } else {
+        // Linear-binned KDE approximation (512 bins over [min_v, max_v]) keeps O(N + G * B) fast for huge replicate counts.
+        const BINS: usize = 512;
+        let span = max_v - min_v;
+        let mut weights = [0.0_f64; BINS];
+        let mut centers = [0.0_f64; BINS];
+        let bin_w = span / ((BINS - 1) as f64);
+        for (b, c) in centers.iter_mut().enumerate() {
+            *c = min_v + (b as f64) * bin_w;
+        }
+        for &obs in sorted {
+            let pos = ((obs - min_v) / bin_w).clamp_or_lo(0.0, (BINS - 1) as f64);
+            let idx = (pos.floor() as usize).min(BINS - 2);
+            let frac = (pos - (idx as f64)).clamp_or_lo(0.0, 1.0);
+            if let Some(slot) = weights.get_mut(idx) {
+                *slot += 1.0 - frac;
+            }
+            if let Some(slot) = weights.get_mut(idx + 1) {
+                *slot += frac;
+            }
+        }
+        for i in 0..samples {
+            let y = lo + (hi - lo) * ((i as f64) / ((samples - 1) as f64));
+            let mut sum_k = 0.0_f64;
+            for (&c, &w) in centers.iter().zip(weights.iter()) {
+                if w > 0.0 {
+                    let z = (y - c) * inv_h;
+                    sum_k += w * (-0.5 * z * z).exp();
+                }
+            }
+            let d = sum_k * inv_norm;
+            max_d = max_d.max(d);
+            raw.push((y, d));
+        }
+    }
+
+    if !max_d.is_finite() || max_d <= 0.0 {
+        return None;
+    }
+    let points = raw.into_iter().map(|(y, d)| (y, (d / max_d).clamp_or_lo(0.0, 1.0))).collect();
+    Some(BootstrapDensityCurve { points, bandwidth: h, support_min: min_v, support_max: max_v })
+}
+
+fn finalize_bootstrap_interval_core(
     estimate: f64,
     mut replicates: Vec<f64>,
     dropped_resamples: u32,
     confidence: ConfidenceLevel,
     spec: BootstrapCiSpec,
     acceleration: Option<f64>,
-) -> Result<BootstrapCiResult, StatsError> {
+    want_density: bool,
+) -> Result<(BootstrapCiResult, Option<BootstrapDensityCurve>), StatsError> {
     if !estimate.is_finite() {
         return Err(StatsError::InvalidParameter { name: "bootstrap_estimate", value: estimate });
     }
@@ -338,7 +499,8 @@ fn finalize_bootstrap_interval(
         return Err(StatsError::InvalidParameter { name: "bootstrap_ci_bound", value: lo });
     }
     let (lower, upper) = if lo <= hi { (lo, hi) } else { (hi, lo) };
-    Ok(BootstrapCiResult {
+    let density = if want_density { gaussian_kde_profile_sorted(&replicates, DEFAULT_BOOTSTRAP_KDE_SAMPLES, true, None) } else { None };
+    let ci = BootstrapCiResult {
         estimate,
         lower,
         upper,
@@ -350,7 +512,8 @@ fn finalize_bootstrap_interval(
         confidence_percent: confidence.percent(),
         bias_correction_z0,
         acceleration_a,
-    })
+    };
+    Ok((ci, density))
 }
 
 fn bca_one_sample_acceleration_partial(jack: &[f64]) -> Result<f64, StatsError> {
@@ -366,13 +529,14 @@ fn bca_two_sample_acceleration_partial(jack_a: &[f64], jack_b: &[f64]) -> Result
     }
 }
 
-fn bootstrap_ci_one_sample_impl<F, J>(
+fn bootstrap_ci_one_sample_core<F, J>(
     values: &[f64],
     confidence: ConfidenceLevel,
     spec: BootstrapCiSpec,
     mut stat: F,
     jackknife_accel: J,
-) -> Result<BootstrapCiResult, StatsError>
+    want_density: bool,
+) -> Result<(BootstrapCiResult, Option<BootstrapDensityCurve>), StatsError>
 where
     F: FnMut(&mut [f64]) -> Result<f64, StatsError>,
     J: FnOnce(&[f64]) -> Result<f64, StatsError>,
@@ -428,17 +592,32 @@ where
         BootstrapCiMethod::Bca => Some(jackknife_accel(values)?),
     };
 
-    finalize_bootstrap_interval(estimate, replicates, dropped, confidence, spec, acceleration)
+    finalize_bootstrap_interval_core(estimate, replicates, dropped, confidence, spec, acceleration, want_density)
 }
 
-fn bootstrap_ci_two_sample_impl<F, J>(
+fn bootstrap_ci_one_sample_impl<F, J>(
+    values: &[f64],
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+    stat: F,
+    jackknife_accel: J,
+) -> Result<BootstrapCiResult, StatsError>
+where
+    F: FnMut(&mut [f64]) -> Result<f64, StatsError>,
+    J: FnOnce(&[f64]) -> Result<f64, StatsError>,
+{
+    bootstrap_ci_one_sample_core(values, confidence, spec, stat, jackknife_accel, false).map(|(ci, _)| ci)
+}
+
+fn bootstrap_ci_two_sample_core<F, J>(
     group_a: &[f64],
     group_b: &[f64],
     confidence: ConfidenceLevel,
     spec: BootstrapCiSpec,
     mut stat: F,
     jackknife_accel: J,
-) -> Result<BootstrapCiResult, StatsError>
+    want_density: bool,
+) -> Result<(BootstrapCiResult, Option<BootstrapDensityCurve>), StatsError>
 where
     F: FnMut(&mut [f64], &mut [f64]) -> Result<f64, StatsError>,
     J: FnOnce(&[f64], &[f64]) -> Result<f64, StatsError>,
@@ -505,7 +684,22 @@ where
         BootstrapCiMethod::Bca => Some(jackknife_accel(group_a, group_b)?),
     };
 
-    finalize_bootstrap_interval(estimate, replicates, dropped, confidence, spec, acceleration)
+    finalize_bootstrap_interval_core(estimate, replicates, dropped, confidence, spec, acceleration, want_density)
+}
+
+fn bootstrap_ci_two_sample_impl<F, J>(
+    group_a: &[f64],
+    group_b: &[f64],
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+    stat: F,
+    jackknife_accel: J,
+) -> Result<BootstrapCiResult, StatsError>
+where
+    F: FnMut(&mut [f64], &mut [f64]) -> Result<f64, StatsError>,
+    J: FnOnce(&[f64], &[f64]) -> Result<f64, StatsError>,
+{
+    bootstrap_ci_two_sample_core(group_a, group_b, confidence, spec, stat, jackknife_accel, false).map(|(ci, _)| ci)
 }
 
 /// Compute a deterministic one-sample bootstrap confidence interval (`Percentile` or `Bca`)
@@ -706,7 +900,7 @@ where
         }
     };
 
-    finalize_bootstrap_interval(estimate, replicates, dropped, confidence, spec, acceleration)
+    finalize_bootstrap_interval_core(estimate, replicates, dropped, confidence, spec, acceleration, false).map(|(ci, _)| ci)
 }
 
 // ============================================================================
@@ -992,6 +1186,174 @@ fn derive_bootstrap_sub_seed(base_seed: u64, offset: u64) -> u64 {
     base_seed.wrapping_add(offset) & BootstrapCiSpec::MAX_SEED
 }
 
+fn dist_result(res: Result<(BootstrapCiResult, Option<BootstrapDensityCurve>), StatsError>) -> Result<BootstrapDistributionResult, String> {
+    res.map(|(ci, density)| BootstrapDistributionResult { ci, density }).map_err(|e| e.to_string())
+}
+
+fn unpaired_effect_dist_raw(
+    group_a: &[f64],
+    group_b: &[f64],
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+    effect: EstimationEffectSize,
+    want_density: bool,
+) -> Result<(BootstrapCiResult, Option<BootstrapDensityCurve>), StatsError> {
+    match effect {
+        EstimationEffectSize::MeanDifference => bootstrap_ci_two_sample_core(
+            group_a,
+            group_b,
+            confidence,
+            spec,
+            |a, b| two_group_mean_diff_stat(a, b),
+            |ga, gb| {
+                let mb = SummaryMoments::from_slice(gb)?.mean;
+                let ma = SummaryMoments::from_slice(ga)?.mean;
+                let jack_a: Vec<f64> = jackknife_one_sample_means(ga)?.into_iter().map(|m| m - mb).collect();
+                let jack_b: Vec<f64> = jackknife_one_sample_means(gb)?.into_iter().map(|m| ma - m).collect();
+                bca_two_sample_acceleration_partial(&jack_a, &jack_b)
+            },
+            want_density,
+        ),
+        EstimationEffectSize::MedianDifference => bootstrap_ci_two_sample_core(
+            group_a,
+            group_b,
+            confidence,
+            BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 1), ..spec },
+            |a, b| Ok(median_in_place(a)? - median_in_place(b)?),
+            |ga, gb| {
+                let med_a = sample_median_stat(ga)?;
+                let med_b = sample_median_stat(gb)?;
+                let jack_a: Vec<f64> = jackknife_one_sample_medians(ga).into_iter().map(|m| m - med_b).collect();
+                let jack_b: Vec<f64> = jackknife_one_sample_medians(gb).into_iter().map(|m| med_a - m).collect();
+                bca_two_sample_acceleration_partial(&jack_a, &jack_b)
+            },
+            want_density,
+        ),
+        EstimationEffectSize::HedgesG => bootstrap_ci_two_sample_core(
+            group_a,
+            group_b,
+            confidence,
+            BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 2), ..spec },
+            |a, b| two_group_hedges_g_stat(a, b),
+            jackknife_two_group_hedges_g_accel,
+            want_density,
+        ),
+        EstimationEffectSize::CliffsDelta => bootstrap_ci_two_sample_core(
+            group_a,
+            group_b,
+            confidence,
+            BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 3), ..spec },
+            |a, b| cliffs_delta_in_place(a, b),
+            jackknife_two_group_cliffs_delta_accel,
+            want_density,
+        ),
+    }
+}
+
+fn paired_effect_dist_raw(
+    diffs: &[f64],
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+    effect: EstimationEffectSize,
+    want_density: bool,
+) -> Result<(BootstrapCiResult, Option<BootstrapDensityCurve>), StatsError> {
+    match effect {
+        EstimationEffectSize::MeanDifference => bootstrap_ci_one_sample_core(
+            diffs,
+            confidence,
+            spec,
+            |d| sample_mean_stat(d),
+            |vals| {
+                let jack = jackknife_one_sample_means(vals)?;
+                bca_one_sample_acceleration_partial(&jack)
+            },
+            want_density,
+        ),
+        EstimationEffectSize::MedianDifference => bootstrap_ci_one_sample_core(
+            diffs,
+            confidence,
+            BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 1), ..spec },
+            median_in_place,
+            |vals| {
+                let jack = jackknife_one_sample_medians(vals);
+                bca_one_sample_acceleration_partial(&jack)
+            },
+            want_density,
+        ),
+        EstimationEffectSize::HedgesG => bootstrap_ci_one_sample_core(
+            diffs,
+            confidence,
+            BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 2), ..spec },
+            |d| paired_hedges_gz_from_diffs(d),
+            jackknife_paired_hedges_gz_accel,
+            want_density,
+        ),
+        EstimationEffectSize::CliffsDelta => {
+            Err(StatsError::IncompatibleAnalysisSpec { expected: "Cliff's delta requires an unpaired two-group comparison" })
+        }
+    }
+}
+
+/// Compute a single two-group bootstrap confidence interval and pre-evaluated sampling density curve
+/// for `effect` using the exact `R26.5` resampling kernels and sub-seeds (`R26.7`).
+pub fn bootstrap_two_group_effect_distribution(
+    group_a: &[f64],
+    group_b: &[f64],
+    paired: bool,
+    effect: EstimationEffectSize,
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+) -> Result<BootstrapDistributionResult, StatsError> {
+    validate_bootstrap_spec(spec)?;
+    validate_finite_slice(group_a)?;
+    validate_finite_slice(group_b)?;
+    let (ci, density) = if paired {
+        if group_a.len() != group_b.len() {
+            return Err(StatsError::DimensionMismatch { expected: group_a.len(), actual: group_b.len() });
+        }
+        let diffs: Vec<f64> = group_a.iter().zip(group_b.iter()).map(|(&x, &y)| x - y).collect();
+        paired_effect_dist_raw(&diffs, confidence, spec, effect, true)?
+    } else {
+        unpaired_effect_dist_raw(group_a, group_b, confidence, spec, effect, true)?
+    };
+    Ok(BootstrapDistributionResult { ci, density })
+}
+
+/// Compute unpaired two-group bootstrap confidence intervals and density curves in one pass (`R26.7`).
+pub fn bootstrap_two_group_unpaired_with_distributions(
+    group_a: &[f64],
+    group_b: &[f64],
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+) -> Result<TwoGroupBootstrapDistributions, StatsError> {
+    validate_bootstrap_spec(spec)?;
+    let mean_difference = dist_result(unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::MeanDifference, true));
+    let median_difference = dist_result(unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::MedianDifference, true));
+    let hedges_g = dist_result(unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::HedgesG, true));
+    let cliffs_delta = Some(dist_result(unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::CliffsDelta, true)));
+    Ok(TwoGroupBootstrapDistributions { mean_difference, median_difference, hedges_g, cliffs_delta, spec })
+}
+
+/// Compute paired two-group bootstrap confidence intervals and density curves in one pass (`R26.7`).
+pub fn bootstrap_two_group_paired_with_distributions(
+    group_a: &[f64],
+    group_b: &[f64],
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+) -> Result<TwoGroupBootstrapDistributions, StatsError> {
+    validate_bootstrap_spec(spec)?;
+    validate_finite_slice(group_a)?;
+    validate_finite_slice(group_b)?;
+    if group_a.len() != group_b.len() {
+        return Err(StatsError::DimensionMismatch { expected: group_a.len(), actual: group_b.len() });
+    }
+    let diffs: Vec<f64> = group_a.iter().zip(group_b.iter()).map(|(&x, &y)| x - y).collect();
+    let mean_difference = dist_result(paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::MeanDifference, true));
+    let median_difference = dist_result(paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::MedianDifference, true));
+    let hedges_g = dist_result(paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::HedgesG, true));
+    Ok(TwoGroupBootstrapDistributions { mean_difference, median_difference, hedges_g, cliffs_delta: None, spec })
+}
+
 /// Compute bootstrap CIs for unpaired two-group mean difference, median difference, Hedges' *g*,
 /// and Cliff's *delta* using distinct deterministic sub-seeds derived from `spec.seed`, with
 /// closed-form `O(n)` / `O(n log n)` BCa jackknife acceleration.
@@ -1002,65 +1364,20 @@ pub fn bootstrap_two_group_unpaired(
     spec: BootstrapCiSpec,
 ) -> Result<TwoGroupBootstrapSummary, StatsError> {
     validate_bootstrap_spec(spec)?;
-    let mean_spec = spec;
-    let median_spec = BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 1), ..spec };
-    let hedges_spec = BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 2), ..spec };
-    let cliffs_spec = BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 3), ..spec };
-
-    let mean_difference = bootstrap_ci_two_sample_impl(
-        group_a,
-        group_b,
-        confidence,
-        mean_spec,
-        |a, b| two_group_mean_diff_stat(a, b),
-        |ga, gb| {
-            let mb = SummaryMoments::from_slice(gb)?.mean;
-            let ma = SummaryMoments::from_slice(ga)?.mean;
-            let jack_a: Vec<f64> = jackknife_one_sample_means(ga)?.into_iter().map(|m| m - mb).collect();
-            let jack_b: Vec<f64> = jackknife_one_sample_means(gb)?.into_iter().map(|m| ma - m).collect();
-            bca_two_sample_acceleration_partial(&jack_a, &jack_b)
-        },
-    )
-    .map_err(|e| e.to_string());
-
-    let median_difference = bootstrap_ci_two_sample_impl(
-        group_a,
-        group_b,
-        confidence,
-        median_spec,
-        |a, b| Ok(median_in_place(a)? - median_in_place(b)?),
-        |ga, gb| {
-            let med_a = sample_median_stat(ga)?;
-            let med_b = sample_median_stat(gb)?;
-            let jack_a: Vec<f64> = jackknife_one_sample_medians(ga).into_iter().map(|m| m - med_b).collect();
-            let jack_b: Vec<f64> = jackknife_one_sample_medians(gb).into_iter().map(|m| med_a - m).collect();
-            bca_two_sample_acceleration_partial(&jack_a, &jack_b)
-        },
-    )
-    .map_err(|e| e.to_string());
-
-    let hedges_g = bootstrap_ci_two_sample_impl(
-        group_a,
-        group_b,
-        confidence,
-        hedges_spec,
-        |a, b| two_group_hedges_g_stat(a, b),
-        jackknife_two_group_hedges_g_accel,
-    )
-    .map_err(|e| e.to_string());
-
+    let mean_difference = unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::MeanDifference, false)
+        .map(|(ci, _)| ci)
+        .map_err(|e| e.to_string());
+    let median_difference = unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::MedianDifference, false)
+        .map(|(ci, _)| ci)
+        .map_err(|e| e.to_string());
+    let hedges_g = unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::HedgesG, false)
+        .map(|(ci, _)| ci)
+        .map_err(|e| e.to_string());
     let cliffs_delta = Some(
-        bootstrap_ci_two_sample_impl(
-            group_a,
-            group_b,
-            confidence,
-            cliffs_spec,
-            |a, b| cliffs_delta_in_place(a, b),
-            jackknife_two_group_cliffs_delta_accel,
-        )
-        .map_err(|e| e.to_string()),
+        unpaired_effect_dist_raw(group_a, group_b, confidence, spec, EstimationEffectSize::CliffsDelta, false)
+            .map(|(ci, _)| ci)
+            .map_err(|e| e.to_string()),
     );
-
     Ok(TwoGroupBootstrapSummary { mean_difference, median_difference, hedges_g, cliffs_delta, spec })
 }
 
@@ -1080,28 +1397,12 @@ pub fn bootstrap_two_group_paired(
         return Err(StatsError::DimensionMismatch { expected: group_a.len(), actual: group_b.len() });
     }
     let diffs: Vec<f64> = group_a.iter().zip(group_b.iter()).map(|(&x, &y)| x - y).collect();
-    let mean_spec = spec;
-    let median_spec = BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 1), ..spec };
-    let hedges_spec = BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 2), ..spec };
-
-    let mean_difference = bootstrap_ci_one_sample_impl(
-        &diffs,
-        confidence,
-        mean_spec,
-        |d| sample_mean_stat(d),
-        |vals| {
-            let jack = jackknife_one_sample_means(vals)?;
-            bca_one_sample_acceleration_partial(&jack)
-        },
-    )
-    .map_err(|e| e.to_string());
-
-    let median_difference = bootstrap_one_sample_median(&diffs, confidence, median_spec).map_err(|e| e.to_string());
-
+    let mean_difference =
+        paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::MeanDifference, false).map(|(ci, _)| ci).map_err(|e| e.to_string());
+    let median_difference =
+        paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::MedianDifference, false).map(|(ci, _)| ci).map_err(|e| e.to_string());
     let hedges_g =
-        bootstrap_ci_one_sample_impl(&diffs, confidence, hedges_spec, |d| paired_hedges_gz_from_diffs(d), jackknife_paired_hedges_gz_accel)
-            .map_err(|e| e.to_string());
-
+        paired_effect_dist_raw(&diffs, confidence, spec, EstimationEffectSize::HedgesG, false).map(|(ci, _)| ci).map_err(|e| e.to_string());
     Ok(TwoGroupBootstrapSummary { mean_difference, median_difference, hedges_g, cliffs_delta: None, spec })
 }
 

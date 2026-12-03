@@ -37,6 +37,8 @@ pub struct ImportPipelineOptions {
 pub enum ImportSourcePayload<'a> {
     /// Upstream in-project [`DataSheet`] referenced by [`LinkSource::InternalSheet`].
     InternalData(&'a DataSheet),
+    /// Upstream in-project [`DataSheet`] without propagating source column/row titles (used for derived analyzable tabs).
+    InternalDataWithoutTitles(&'a DataSheet),
     /// Upstream in-project [`ResultSheet`] (analyzable or terminal tab) referenced by [`LinkSource::InternalSheet`].
     InternalResult(&'a ResultSheet),
     /// Raw CSV/TSV or clipboard delimited text buffer paired with field and decimal separators.
@@ -48,6 +50,8 @@ pub enum ImportSourcePayload<'a> {
         /// Decimal point character (`'.'` or `','`).
         decimal_separator: char,
     },
+    /// Pre-parsed structured 2D grid of [`Cell`]s (preserving newlines, quotes, and explicit exclusion flags).
+    TypedGrid(&'a [Vec<Cell>]),
 }
 
 /// Summary of a completed 4-stage import pipeline run.
@@ -59,6 +63,8 @@ pub struct ImportPipelineReport {
     pub cols_placed: usize,
     /// Inclusive destination [`SheetCellRange`] populated on the target [`DataSheet`].
     pub target_range: SheetCellRange,
+    /// Optional sparse/empty owned-cell footprint (`Some(vec![])` for empty links, `Some(coords)` for ragged rows, `None` for dense rectangles).
+    pub owned_cells: Option<Vec<CellCoord>>,
     /// Human-readable provenance summary string recorded for any attached [`LinkedDataRegion`].
     pub provenance_summary: String,
 }
@@ -167,20 +173,22 @@ pub fn apply_import_link_pipeline(
         return Err(TransformError::CircularDependency { cycle: vec![target.id.to_string(), target.id.to_string()] });
     }
 
-    // Stage 1: Extract raw grid.
-    let is_delimited = matches!(payload, ImportSourcePayload::DelimitedText { .. });
-    let (raw_grid, mut header_row) = extract_stage1(&spec.source, &spec.filter, payload)?;
+    // Stage 1: Extract raw grid and any source column/row headers.
+    let is_tabular_header_source = matches!(payload, ImportSourcePayload::DelimitedText { .. } | ImportSourcePayload::TypedGrid(_));
+    let has_internal_row_titles = matches!(payload, ImportSourcePayload::InternalData(_)) && spec.filter.unstack_group_column.is_none();
+    let ExtractedStage1 { grid: raw_grid, col_headers: mut header_row, mut row_headers } = extract_stage1(&spec.source, &spec.filter, payload)?;
 
     // Stage 2: Row/column window, decimation, unstacking, baseline, and exclusion rules.
     let promote_first_row_header =
-        is_delimited && spec.placement.propagate_title_header && !spec.placement.transpose && spec.filter.unstack_group_column.is_none();
+        is_tabular_header_source && spec.placement.propagate_title_header && !spec.placement.transpose && spec.filter.unstack_group_column.is_none();
     let promote_post_transpose_header =
-        is_delimited && spec.placement.propagate_title_header && spec.placement.transpose && spec.filter.unstack_group_column.is_none();
-    let mut shaped = apply_stage2_filter(raw_grid, &spec.filter, opts, &mut header_row, promote_first_row_header, info_sheet.as_deref())?;
+        is_tabular_header_source && spec.placement.propagate_title_header && spec.placement.transpose && spec.filter.unstack_group_column.is_none();
+    let mut shaped =
+        apply_stage2_filter(raw_grid, &spec.filter, opts, &mut header_row, &mut row_headers, promote_first_row_header, info_sheet.as_deref())?;
 
     // Stage 3: Orientation (transpose), blank-skipping, and placement at anchor.
     if spec.placement.skip_contiguous_blanks {
-        shaped = collapse_contiguous_blank_rows(shaped);
+        shaped = collapse_contiguous_blank_rows_with_headers(shaped, &mut row_headers);
     }
     if spec.placement.transpose {
         let transpose_rows = shaped.len();
@@ -194,14 +202,23 @@ pub fn apply_import_link_pipeline(
         // Delimited horizontal tables carry series titles in column 0, which becomes row 0 after transpose.
         if promote_post_transpose_header && header_row.is_empty() && !shaped.is_empty() {
             header_row = shaped.remove(0);
+        } else if has_internal_row_titles {
+            header_row = row_headers;
         }
     }
 
-    // Validate all propagated column titles before mutating `target`.
-    let propagate_headers = spec.placement.propagate_title_header && (!spec.placement.transpose || promote_post_transpose_header);
+    let rows_placed = shaped.len();
+    let cols_placed = shaped.iter().map(Vec::len).max().unwrap_or(0);
+    let header_only_clipboard = matches!(spec.source, LinkSource::Clipboard) && rows_placed == 0 && !header_row.is_empty();
+    let header_col_limit = if header_only_clipboard { header_row.len() } else { cols_placed };
+
+    // Validate all propagated column titles that fall within non-empty placed columns before mutating `target`.
+    let propagate_headers = spec.placement.propagate_title_header
+        && ((rows_placed > 0 && cols_placed > 0) || header_only_clipboard)
+        && (!spec.placement.transpose || promote_post_transpose_header || has_internal_row_titles);
     let validated_headers: Vec<Option<String>> = if propagate_headers {
-        let mut titles = Vec::with_capacity(header_row.len());
-        for hdr in &header_row {
+        let mut titles = Vec::with_capacity(header_col_limit.min(header_row.len()));
+        for hdr in header_row.iter().take(header_col_limit) {
             let title_opt = header_cell_title(hdr);
             if let Some(ref title) = title_opt {
                 validate_title(title)?;
@@ -213,15 +230,14 @@ pub fn apply_import_link_pipeline(
         Vec::new()
     };
 
-    let rows_placed = shaped.len();
-    let cols_placed = shaped.iter().map(Vec::len).max().unwrap_or(0);
-    let target_range = place_grid(target, &shaped, spec.placement.mode, spec.placement.anchor)?;
+    let (target_range, owned_cells) = place_grid(target, &shaped, spec.placement.mode, spec.placement.anchor)?;
 
     if propagate_headers {
         let base_col = target_range.start.col;
         let base_sub = target_range.start.subcol;
         for (offset, title_opt) in validated_headers.iter().enumerate() {
             if let Some(title) = title_opt.as_deref()
+                && (header_only_clipboard || shaped.iter().any(|row| row.get(offset).is_some()))
                 && let Ok((col, 0)) = advance_col_sub(&target.archetype, base_col, base_sub, offset)
             {
                 set_column_title_if_possible(&mut target.archetype, col, title);
@@ -241,6 +257,7 @@ pub fn apply_import_link_pipeline(
             spec: persisted_spec,
             target_range,
             provenance_summary: provenance_summary.clone(),
+            owned_cells: owned_cells.clone(),
         })?;
     }
     if let Some(ref mut info) = info_sheet {
@@ -250,7 +267,7 @@ pub fn apply_import_link_pipeline(
         info.notes_markdown.push_str(&format!("- Import `{}`: {provenance_summary}", target.title));
     }
 
-    Ok(ImportPipelineReport { rows_placed, cols_placed, target_range, provenance_summary })
+    Ok(ImportPipelineReport { rows_placed, cols_placed, target_range, owned_cells, provenance_summary })
 }
 
 fn internal_col_max_sub(arch: &TableArchetype, col: usize) -> usize {
@@ -295,20 +312,38 @@ fn validate_internal_data_extract_budget(sheet: &DataSheet, range: SheetCellRang
     check_transform_cell_budget(row_span.checked_mul(width), "internal data import")
 }
 
-fn extract_stage1(
-    source: &LinkSource,
-    filter: &ImportFilterSpec,
-    payload: ImportSourcePayload<'_>,
-) -> Result<(Vec<Vec<Cell>>, Vec<Cell>), TransformError> {
+struct ExtractedStage1 {
+    grid: Vec<Vec<Cell>>,
+    col_headers: Vec<Cell>,
+    row_headers: Vec<Cell>,
+}
+
+impl ExtractedStage1 {
+    fn grid_only(grid: Vec<Vec<Cell>>) -> Self {
+        Self { grid, col_headers: Vec::new(), row_headers: Vec::new() }
+    }
+}
+
+fn extract_stage1(source: &LinkSource, filter: &ImportFilterSpec, payload: ImportSourcePayload<'_>) -> Result<ExtractedStage1, TransformError> {
     match (source, payload) {
         (LinkSource::InternalSheet { range, .. }, ImportSourcePayload::InternalData(sheet)) => {
             validate_internal_data_extract_budget(sheet, *range)?;
-            Ok((sheet.extract_cell_grid(*range), Vec::new()))
+            let grid = sheet.extract_cell_grid(*range);
+            let (col_headers, row_headers) = if grid.is_empty() { (Vec::new(), Vec::new()) } else { extract_internal_source_headers(sheet, *range) };
+            Ok(ExtractedStage1 { grid, col_headers, row_headers })
+        }
+        (LinkSource::InternalSheet { range, .. }, ImportSourcePayload::InternalDataWithoutTitles(sheet)) => {
+            validate_internal_data_extract_budget(sheet, *range)?;
+            Ok(ExtractedStage1::grid_only(sheet.extract_cell_grid(*range)))
         }
         (LinkSource::InternalSheet { tab_id, range, .. }, ImportSourcePayload::InternalResult(res)) => {
             let tab = if let Some(tid) = tab_id { res.tabs.iter().find(|t| &t.id == tid) } else { res.tabs.first() };
             let Some(tab) = tab else {
-                return Err(TransformError::InvalidInput { message: String::from("referenced ResultTab not found") });
+                let available: Vec<&str> = res.tabs.iter().map(|t| t.id.as_str()).collect();
+                let missing = tab_id.as_deref().unwrap_or("<default>");
+                return Err(TransformError::InvalidInput {
+                    message: format!("referenced ResultTab `{missing}` not found on `{}` (available: {})", res.id, available.join(", ")),
+                });
             };
             let col_count = tab.rows.iter().map(Vec::len).max().unwrap_or(0).max(tab.column_headers.len());
             if tab.rows.is_empty()
@@ -318,7 +353,7 @@ fn extract_stage1(
                 || range.start.row >= tab.rows.len()
                 || range.start.col >= col_count
             {
-                return Ok((Vec::new(), Vec::new()));
+                return Ok(ExtractedStage1::grid_only(Vec::new()));
             }
             let end_r = range.end.row.min(tab.rows.len() - 1);
             let end_c = range.end.col.min(col_count - 1);
@@ -335,21 +370,90 @@ fn extract_stage1(
                 grid.push(row_cells);
             }
             let headers = (range.start.col..=end_c).map(|c| tab.column_headers.get(c).map_or_else(Cell::empty, |h| Cell::text(h.clone()))).collect();
-            Ok((grid, headers))
+            Ok(ExtractedStage1 { grid, col_headers: headers, row_headers: Vec::new() })
         }
         (LinkSource::ExternalDelimitedFile { delimiter, decimal_separator, .. }, ImportSourcePayload::DelimitedText { text, .. }) => {
-            Ok((parse_delimited_text_with_blanks(text, *delimiter, *decimal_separator, filter.parse_asterisk_exclusions, true)?, Vec::new()))
+            Ok(ExtractedStage1::grid_only(parse_delimited_text_with_blanks(
+                text,
+                *delimiter,
+                *decimal_separator,
+                filter.parse_asterisk_exclusions,
+                true,
+            )?))
         }
-        (LinkSource::Clipboard, ImportSourcePayload::DelimitedText { text, delimiter, decimal_separator }) => {
-            Ok((parse_delimited_text_with_blanks(text, delimiter, decimal_separator, filter.parse_asterisk_exclusions, true)?, Vec::new()))
-        }
-        (LinkSource::Clipboard, ImportSourcePayload::InternalData(sheet)) => {
+        (LinkSource::Clipboard, ImportSourcePayload::DelimitedText { text, delimiter, decimal_separator }) => Ok(ExtractedStage1::grid_only(
+            parse_delimited_text_with_blanks(text, delimiter, decimal_separator, filter.parse_asterisk_exclusions, true)?,
+        )),
+        (LinkSource::Clipboard, ImportSourcePayload::InternalData(sheet) | ImportSourcePayload::InternalDataWithoutTitles(sheet)) => {
             let full = SheetCellRange::new(CellCoord::default(), CellCoord::new(usize::MAX, usize::MAX, usize::MAX));
             validate_internal_data_extract_budget(sheet, full)?;
-            Ok((sheet.extract_cell_grid(full), Vec::new()))
+            Ok(ExtractedStage1::grid_only(sheet.extract_cell_grid(full)))
+        }
+        (LinkSource::Clipboard, ImportSourcePayload::TypedGrid(grid)) => {
+            let total_cells = grid.iter().try_fold(0_usize, |acc, r| acc.checked_add(r.len()));
+            check_transform_cell_budget(total_cells, "typed grid paste")?;
+            Ok(ExtractedStage1::grid_only(grid.to_vec()))
         }
         _ => Err(TransformError::InvalidInput { message: String::from("mismatched LinkSource and ImportSourcePayload") }),
     }
+}
+
+fn source_col_title_cell(arch: &TableArchetype, col: usize) -> Cell {
+    let raw = match arch {
+        TableArchetype::Xy(t) => t.data_sets.get(col).map(|d| d.title.as_str()),
+        TableArchetype::Column(t) => t.data_sets.get(col).map(|d| d.title.as_str()),
+        TableArchetype::Grouped(t) => t.data_sets.get(col).map(|d| d.title.as_str()),
+        TableArchetype::Contingency(t) => t.data_sets.get(col).map(|d| d.title.as_str()),
+        TableArchetype::PartsOfWhole(t) => t.data_sets.get(col).map(|d| d.title.as_str()),
+        TableArchetype::Survival(t) => t.cohorts.get(col).map(|d| d.title.as_str()),
+        TableArchetype::MultipleVariables(t) => t.variables.get(col).map(|v| v.title.as_str()),
+        TableArchetype::Nested(t) => t.groups.get(col).map(|g| g.title.as_str()),
+    };
+    raw.map(str::trim).filter(|s| !s.is_empty()).map_or_else(Cell::empty, Cell::text)
+}
+
+fn source_row_title_cell(arch: &TableArchetype, row: usize) -> Cell {
+    let titles = match arch {
+        TableArchetype::Xy(t) => &t.row_titles,
+        TableArchetype::Column(t) => &t.row_titles,
+        TableArchetype::Grouped(t) => &t.row_titles,
+        TableArchetype::Contingency(t) => &t.row_titles,
+        TableArchetype::Survival(t) => &t.row_titles,
+        TableArchetype::PartsOfWhole(t) => &t.slice_labels,
+        TableArchetype::MultipleVariables(t) => &t.row_titles,
+        TableArchetype::Nested(t) => &t.row_titles,
+    };
+    titles.get(row).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(Cell::empty, Cell::text)
+}
+
+fn extract_internal_source_headers(sheet: &DataSheet, range: SheetCellRange) -> (Vec<Cell>, Vec<Cell>) {
+    let row_count = sheet.archetype.row_count();
+    let col_count = sheet.archetype.column_count();
+    if row_count == 0
+        || col_count == 0
+        || range.end.row < range.start.row
+        || range.end.col < range.start.col
+        || range.start.row >= row_count
+        || range.start.col >= col_count
+    {
+        return (Vec::new(), Vec::new());
+    }
+    let end_row = range.end.row.min(row_count - 1);
+    let end_col = range.end.col.min(col_count - 1);
+    let mut col_headers = Vec::new();
+    for c in range.start.col..=end_col {
+        let max_sub = internal_col_max_sub(&sheet.archetype, c);
+        let s_min = if c == range.start.col { range.start.subcol } else { 0 };
+        let s_max = if c == range.end.col { range.end.subcol.min(max_sub) } else { max_sub };
+        if s_max < s_min {
+            continue;
+        }
+        for s in s_min..=s_max {
+            col_headers.push(if s == 0 { source_col_title_cell(&sheet.archetype, c) } else { Cell::empty() });
+        }
+    }
+    let row_headers = (range.start.row..=end_row).map(|r| source_row_title_cell(&sheet.archetype, r)).collect();
+    (col_headers, row_headers)
 }
 
 fn format_ci_bound(bound: CiBound, is_lower: bool) -> String {
@@ -457,6 +561,7 @@ fn apply_stage2_filter(
     filter: &ImportFilterSpec,
     opts: &ImportPipelineOptions,
     header_row: &mut Vec<Cell>,
+    row_headers: &mut Vec<Cell>,
     promote_first_row_header: bool,
     info_sheet: Option<&InfoSheet>,
 ) -> Result<Vec<Vec<Cell>>, TransformError> {
@@ -466,9 +571,18 @@ fn apply_stage2_filter(
         }
         if r0 >= grid.len() {
             grid.clear();
+            row_headers.clear();
         } else {
             let end = r1.min(grid.len() - 1);
             grid = grid[r0..=end].to_vec();
+            if !row_headers.is_empty() {
+                if r0 >= row_headers.len() {
+                    row_headers.clear();
+                } else {
+                    let h_end = r1.min(row_headers.len() - 1);
+                    *row_headers = row_headers[r0..=h_end].to_vec();
+                }
+            }
         }
     }
 
@@ -496,6 +610,9 @@ fn apply_stage2_filter(
 
     if promote_first_row_header && header_row.is_empty() && !grid.is_empty() {
         *header_row = grid.remove(0);
+        if !row_headers.is_empty() {
+            let _ = row_headers.remove(0);
+        }
     }
 
     if let Some(ref row_match) = filter.row_match {
@@ -507,7 +624,8 @@ fn apply_stage2_filter(
         }
         let needle = row_match.equals.trim();
         let mut kept = Vec::with_capacity(grid.len());
-        for mut row in grid {
+        let mut kept_row_headers = if row_headers.is_empty() { Vec::new() } else { Vec::with_capacity(row_headers.len()) };
+        for (idx, mut row) in grid.into_iter().enumerate() {
             let matches = row.get(row_match.column).is_some_and(|cell| cell_display_trimmed(cell) == needle);
             if !matches {
                 continue;
@@ -516,8 +634,14 @@ fn apply_stage2_filter(
                 row.remove(row_match.column);
             }
             kept.push(row);
+            if let Some(hdr) = row_headers.get(idx) {
+                kept_row_headers.push(hdr.clone());
+            }
         }
         grid = kept;
+        if !row_headers.is_empty() {
+            *row_headers = kept_row_headers;
+        }
         if row_match.drop_column && row_match.column < header_row.len() {
             header_row.remove(row_match.column);
         }
@@ -528,12 +652,16 @@ fn apply_stage2_filter(
             return Err(TransformError::InvalidSpec { message: String::from("decimate_every_k must be >= 1") });
         }
         grid = grid.into_iter().step_by(k).collect();
+        if !row_headers.is_empty() {
+            *row_headers = std::mem::take(row_headers).into_iter().step_by(k).collect();
+        }
     }
 
     if let Some(group_col) = filter.unstack_group_column {
         let (unstacked, hdr) = unstack_grid_by_group(&grid, group_col)?;
         grid = unstacked;
         *header_row = hdr;
+        row_headers.clear();
     }
 
     if let Some((base_col, op)) = opts.baseline.or(filter.baseline) {
@@ -737,21 +865,33 @@ fn apply_row_exclusion_predicate(
     Ok(())
 }
 
-fn collapse_contiguous_blank_rows(grid: Vec<Vec<Cell>>) -> Vec<Vec<Cell>> {
+fn collapse_contiguous_blank_rows_with_headers(grid: Vec<Vec<Cell>>, row_headers: &mut Vec<Cell>) -> Vec<Vec<Cell>> {
     let mut out = Vec::with_capacity(grid.len());
+    let mut kept_headers = if row_headers.is_empty() { Vec::new() } else { Vec::with_capacity(row_headers.len()) };
     let mut prev_blank = false;
-    for row in grid {
+    for (idx, row) in grid.into_iter().enumerate() {
         let is_blank = row.iter().all(Cell::is_empty);
         if is_blank && prev_blank {
             continue;
         }
         prev_blank = is_blank;
         out.push(row);
+        if let Some(hdr) = row_headers.get(idx) {
+            kept_headers.push(hdr.clone());
+        }
+    }
+    if !row_headers.is_empty() {
+        *row_headers = kept_headers;
     }
     out
 }
 
-fn place_grid(target: &mut DataSheet, grid: &[Vec<Cell>], mode: PlacementMode, anchor: CellCoord) -> Result<SheetCellRange, TransformError> {
+fn place_grid(
+    target: &mut DataSheet,
+    grid: &[Vec<Cell>],
+    mode: PlacementMode,
+    anchor: CellCoord,
+) -> Result<(SheetCellRange, Option<Vec<CellCoord>>), TransformError> {
     let existing_rows = target.archetype.row_count();
     let start_row = match mode {
         PlacementMode::Overwrite | PlacementMode::InsertRows => anchor.row,
@@ -768,23 +908,19 @@ fn place_grid(target: &mut DataSheet, grid: &[Vec<Cell>], mode: PlacementMode, a
             message: format!("anchor.subcol {} out of bounds for target subcolumn count {anchor_subs}", anchor.subcol),
         });
     }
-    if grid.is_empty() {
+    let max_row_width = grid.iter().map(Vec::len).max().unwrap_or(0);
+    if grid.is_empty() || max_row_width == 0 {
         let pos = CellCoord::new(start_row, start_col, anchor.subcol);
-        return Ok(SheetCellRange::new(pos, pos));
+        return Ok((SheetCellRange::new(pos, pos), Some(Vec::new())));
     }
 
     let needed_rows =
         if mode == PlacementMode::InsertRows { existing_rows.max(start_row).checked_add(grid.len()) } else { start_row.checked_add(grid.len()) }
             .ok_or_else(|| TransformError::InvalidSpec { message: String::from("target row offset overflow") })?;
-    let max_row_width = grid.iter().map(Vec::len).max().unwrap_or(0);
     let needed_cols = validate_grid_col_bounds(&target.archetype, start_col, anchor.subcol, max_row_width)?;
     let target_rows = existing_rows.max(needed_rows);
-    if max_row_width > 0 {
-        let min_cols = needed_cols.max(target.archetype.column_count());
-        ensure_sheet_columns(&mut target.archetype, min_cols, target_rows)?;
-    } else {
-        ensure_sheet_rows(&mut target.archetype, target_rows)?;
-    }
+    let min_cols = needed_cols.max(target.archetype.column_count());
+    ensure_sheet_columns(&mut target.archetype, min_cols, target_rows)?;
     if mode == PlacementMode::InsertRows && start_row < existing_rows {
         target.shift_rows_down(start_row, grid.len(), existing_rows);
         target.exclusion_notes.sort_by_key(|n| n.coord);
@@ -793,6 +929,7 @@ fn place_grid(target: &mut DataSheet, grid: &[Vec<Cell>], mode: PlacementMode, a
 
     let track_origins = !target.plate_well_origins.is_empty();
     let mut overwritten_coords = BTreeSet::new();
+    let mut written_coords = Vec::new();
     let mut end_col_sub = (start_col, anchor.subcol);
     for (dr, row_cells) in grid.iter().enumerate() {
         let r = start_row + dr;
@@ -810,6 +947,7 @@ fn place_grid(target: &mut DataSheet, grid: &[Vec<Cell>], mode: PlacementMode, a
             let coord = CellCoord::new(r, col, subcol);
             if let Some(slot) = target.archetype.data_cell_mut(coord) {
                 *slot = cell.clone();
+                written_coords.push(coord);
                 if track_origins {
                     overwritten_coords.insert(coord);
                 }
@@ -823,9 +961,7 @@ fn place_grid(target: &mut DataSheet, grid: &[Vec<Cell>], mode: PlacementMode, a
         target.plate_well_origins.retain(|o| !overwritten_coords.contains(&o.coord));
     }
 
-    if max_row_width > 0
-        && let TableArchetype::MultipleVariables(mv) = &mut target.archetype
-    {
+    if let TableArchetype::MultipleVariables(mv) = &mut target.archetype {
         for col in start_col..=end_col_sub.0 {
             if let Some(var) = mv.variables.get_mut(col) {
                 var.refresh_inferred_role();
@@ -835,9 +971,14 @@ fn place_grid(target: &mut DataSheet, grid: &[Vec<Cell>], mode: PlacementMode, a
     target.prune_stale_exclusion_notes();
     target.prune_stale_plate_well_origins();
 
-    Ok(SheetCellRange::new(
-        CellCoord::new(start_row, start_col, anchor.subcol),
-        CellCoord::new(start_row + grid.len() - 1, end_col_sub.0, end_col_sub.1),
+    let is_ragged = grid.iter().any(|row| row.len() != max_row_width);
+    let owned_cells = is_ragged.then_some(written_coords);
+    Ok((
+        SheetCellRange::new(
+            CellCoord::new(start_row, start_col, anchor.subcol),
+            CellCoord::new(start_row + grid.len() - 1, end_col_sub.0, end_col_sub.1),
+        ),
+        owned_cells,
     ))
 }
 
@@ -1324,6 +1465,7 @@ mod import_pipeline_tests {
             spec: clip(Ifs::default(), Ips { anchor: Cc::new(2, 1, 0), ..Default::default() }),
             target_range: rng((2, 1, 0), (3, 1, 0)),
             provenance_summary: String::from("existing"),
+            owned_cells: None,
         });
         let spec = clip(Ifs::default(), Ips { mode: PlacementMode::InsertRows, anchor: Cc::new(0, 0, 0), ..Default::default() });
         csv(&mut target, &spec, "1\n2\n3\n").unwrap();

@@ -306,3 +306,122 @@ fn r14_7_methods_report_version_and_optional_doi_across_formats() -> Result<(), 
     }
     Ok(())
 }
+
+#[test]
+fn roc_and_brunner_munzel_methods_report_states_actual_method_and_falls_back_when_stale() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{RocCiMethod, RocSpec, TwoGroupMethod, TwoGroupSpec};
+
+    let make_col = |id: &str, a: &[f64], b: &[f64]| -> Result<DataSheet, Box<dyn std::error::Error>> {
+        let rows = a.len().max(b.len());
+        let mut tbl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, rows)?;
+        tbl.data_sets[0].title = String::from("Controls");
+        tbl.data_sets[1].title = String::from("Cases");
+        for (r, &v) in a.iter().enumerate() {
+            tbl.data_sets[0].cells[r][0] = Cell::number(v);
+        }
+        for (r, &v) in b.iter().enumerate() {
+            tbl.data_sets[1].cells[r][0] = Cell::number(v);
+        }
+        Ok(DataSheet::new(id, id, TableArchetype::Column(tbl))?)
+    };
+
+    let mut doc = ProjectDocument::new("Actual Method Report")?;
+    doc.add_data_sheet(make_col("ds-roc-1", &[1.0], &[2.0, 3.0, 4.0])?)?;
+    doc.add_data_sheet(make_col("ds-roc-sep-sm", &[1.0, 2.0, 3.0, 4.0], &[10.0, 11.0, 12.0, 13.0])?)?;
+    let ctrl_lg: Vec<f64> = (1..=130).map(f64::from).collect();
+    let case_lg: Vec<f64> = (1001..=1130).map(f64::from).collect();
+    doc.add_data_sheet(make_col("ds-roc-sep-lg", &ctrl_lg, &case_lg)?)?;
+    doc.add_data_sheet(make_col("ds-bm-exact", &[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0])?)?;
+    let bm_a: Vec<f64> = (1..=12).map(f64::from).collect();
+    let bm_b: Vec<f64> = (101..=112).map(f64::from).collect();
+    doc.add_data_sheet(make_col("ds-bm-mc", &bm_a, &bm_b)?)?;
+
+    let mut session = crate::Session::from_document(doc);
+    let run = |sess: &mut crate::Session, sid: &str, src: &str, kind: AnalysisKind| -> Result<(), Box<dyn std::error::Error>> {
+        let spec = AnalysisSpec::new(sid, src, kind)?;
+        sess.execute("analysis.run", serde_json::json!({ "spec": spec }))?;
+        Ok(())
+    };
+
+    run(&mut session, "res-roc-hm-1", "ds-roc-1", AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil }))?;
+    run(&mut session, "res-roc-delong-sm", "ds-roc-sep-sm", AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong }))?;
+    run(&mut session, "res-roc-delong-lg", "ds-roc-sep-lg", AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong }))?;
+    run(
+        &mut session,
+        "res-bm-exact",
+        "ds-bm-exact",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::BrunnerMunzel,
+            permutation_p: true,
+            permutation_count: Some(500),
+            permutation_seed: Some(42),
+            ..Default::default()
+        }),
+    )?;
+    run(
+        &mut session,
+        "res-bm-mc",
+        "ds-bm-mc",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::BrunnerMunzel,
+            permutation_p: true,
+            permutation_count: Some(500),
+            permutation_seed: Some(42),
+            ..Default::default()
+        }),
+    )?;
+
+    let methods_text = |d: &ProjectDocument, id: &str| -> Result<String, Box<dyn std::error::Error>> {
+        Ok(generate_methods_report_with_scope(d, &SheetId::new(id), ReportFormat::PlainText, ReportScope::Methods)?)
+    };
+
+    // 1. Single-observation Hanley-McNeil ROC -> Wilson score interval + exact Mann-Whitney rank test.
+    let hm_1 = methods_text(session.document(), "res-roc-hm-1")?;
+    assert!(hm_1.contains("Wilson score interval"), "missing Wilson score interval:\n{hm_1}");
+    assert!(hm_1.contains("exact Mann-Whitney rank test"), "missing exact Mann-Whitney:\n{hm_1}");
+    assert!(!hm_1.contains("Hanley-McNeil"), "must not claim Hanley-McNeil when fallback ran:\n{hm_1}");
+
+    // 2. Zero-SE complete-separation DeLong ROC -> Wilson score interval + exact/asymptotic Mann-Whitney.
+    let dl_sm = methods_text(session.document(), "res-roc-delong-sm")?;
+    assert!(dl_sm.contains("Wilson score interval") && dl_sm.contains("exact Mann-Whitney rank test"), "small DeLong:\n{dl_sm}");
+    assert!(!dl_sm.contains("DeLong"), "must not claim DeLong when fallback ran:\n{dl_sm}");
+
+    let dl_lg = methods_text(session.document(), "res-roc-delong-lg")?;
+    assert!(dl_lg.contains("Wilson score interval") && dl_lg.contains("asymptotic Mann-Whitney rank test"), "large DeLong:\n{dl_lg}");
+    assert!(!dl_lg.contains("DeLong"), "must not claim DeLong when fallback ran:\n{dl_lg}");
+
+    // 3. Brunner-Munzel exact enumeration vs. seeded Monte Carlo.
+    let bm_exact = methods_text(session.document(), "res-bm-exact")?;
+    assert!(bm_exact.contains("exact enumeration over all 20 group splits"), "exact BM:\n{bm_exact}");
+    assert!(!bm_exact.contains("up to 500 permutations") && !bm_exact.contains("Monte Carlo"), "exact BM:\n{bm_exact}");
+
+    let bm_mc = methods_text(session.document(), "res-bm-mc")?;
+    assert!(bm_mc.contains("500 seeded Monte Carlo permutations, seed 42"), "MC BM:\n{bm_mc}");
+    assert!(!bm_mc.contains("up to 500 permutations") && !bm_mc.contains("exact enumeration"), "MC BM:\n{bm_mc}");
+
+    // 4. Dirty and Imported sheets fall back to spec-based wording.
+    for status in [ResultStatus::Dirty, ResultStatus::Imported] {
+        let mut stale_doc = session.document().clone();
+        stale_doc.result_sheet_mut(&SheetId::new("res-roc-hm-1")).ok_or("missing res-roc-hm-1")?.status = status.clone();
+        stale_doc.result_sheet_mut(&SheetId::new("res-roc-delong-sm")).ok_or("missing res-roc-delong-sm")?.status = status.clone();
+        stale_doc.result_sheet_mut(&SheetId::new("res-bm-exact")).ok_or("missing res-bm-exact")?.status = status.clone();
+
+        let stale_hm = methods_text(&stale_doc, "res-roc-hm-1")?;
+        assert!(
+            stale_hm.contains("Hanley-McNeil binomial standard-error approximation") && !stale_hm.contains("Wilson score"),
+            "{status:?} ROC HM fallback:\n{stale_hm}"
+        );
+        let stale_dl = methods_text(&stale_doc, "res-roc-delong-sm")?;
+        assert!(
+            stale_dl.contains("DeLong nonparametric variance estimation") && !stale_dl.contains("Wilson score"),
+            "{status:?} ROC DeLong fallback:\n{stale_dl}"
+        );
+        let stale_bm = methods_text(&stale_doc, "res-bm-exact")?;
+        assert!(
+            stale_bm.contains("up to 500 permutations, seed 42") && !stale_bm.contains("exact enumeration"),
+            "{status:?} BM fallback:\n{stale_bm}"
+        );
+    }
+
+    Ok(())
+}

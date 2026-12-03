@@ -518,6 +518,7 @@ fn seed_full_workspace_app() -> Result<UiApp, String> {
                         placement: ImportPlacementSpec::default(),
                     },
                     target_range: SheetCellRange::new(CellCoord::new(0, 2, 0), CellCoord::new(3, 2, 0)),
+                    owned_cells: None,
                     provenance_summary: "Linked from PK Multiple Variables".into(),
                 });
             }
@@ -1800,6 +1801,7 @@ fn fa_sec17_04_frozen_headers_shortcuts_links_and_mv_studio_guards() -> TestRes 
                 id: String::from("link-mv"),
                 spec: ImportLinkSpec { source: LinkSource::Clipboard, filter: Default::default(), placement: Default::default() },
                 target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
+                owned_cells: None,
                 provenance_summary: String::from("Imported Paste"),
             })
             .map_err(|e| e.to_string())?;

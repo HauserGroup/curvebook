@@ -651,6 +651,7 @@ pub const ALL_ANALYSIS_DESCRIPTORS: [AnalysisKindDescriptor; AnalysisKindId::COU
         canonical_param_keys: &[
             "method",
             "two_tailed",
+            "alternative",
             "compute_effect_sizes",
             "mv_group_column",
             "mv_response_column",

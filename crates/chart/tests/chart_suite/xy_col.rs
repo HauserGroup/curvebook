@@ -2337,3 +2337,173 @@ fn sec09_02_categorical_summary_geom_mean_capless_log_clamp_before_after_and_ove
     assert!(!path_fill_spans_with_color(&scene_sl, sl_marker_color).is_empty(), "ScatterAndLine must honor custom marker fill_color");
     Ok(())
 }
+
+#[test]
+fn xy_hidden_point_override_omits_marker_error_bars_and_line_vertex() -> TestResult {
+    // 1. Pre-summarized XY series with markers, connecting line, Y error bars + caps, and upstream regression.
+    let mut xy = XyTable::new(SubcolumnMode::MeanSdN, 1, 3)?;
+    xy.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]];
+    xy.data_sets[0].cells = vec![
+        vec![Cell::number(10.0), Cell::number(2.0), Cell::number(3.0)],
+        vec![Cell::number(30.0), Cell::number(4.0), Cell::number(3.0)],
+        vec![Cell::number(50.0), Cell::number(3.0), Cell::number(3.0)],
+    ];
+    let ds = DataSheet::new("xy-hide-ds", "XY Hide", TableArchetype::Xy(xy))?;
+
+    let mut reg_spec = AnalysisSpec::new("res-hide-reg", "xy-hide-ds", AnalysisKind::LinearRegression(LinearRegressionSpec::default()))?;
+    reg_spec.selected_data_sets = vec![0];
+    let res = execute_analysis(&reg_spec, &ds, &HookContext::default())?;
+    let baseline_slope = res.scalars.iter().find(|s| s.key == "Slope").map(|s| s.value).ok_or("missing Slope")?;
+    assert!((baseline_slope - 20.0).abs() < 1e-9);
+
+    let line_color = Rgba8::rgb(20, 110, 200);
+    let eb_color = Rgba8::rgb(190, 40, 40);
+    let marker_color = Rgba8::rgb(30, 150, 70);
+
+    let mut gs = GraphSheet::new_uninitialized_for_data("g-xy-hide", &ds)?;
+    gs.spec.series[0].gdo = GraphicalDataObject::ScatterAndLine {
+        marker: Some(MarkerStyle {
+            shape: MarkerShape::Circle,
+            fill_mode: MarkerFillMode::Filled,
+            size_pt: 6.0,
+            fill_color: marker_color,
+            stroke_color: marker_color,
+            stroke_width_pt: 0.5,
+        }),
+        line: Some(ConnectingLineStyle {
+            kind: LineConnectionKind::PointToPoint,
+            dash_style: LineDashStyle::Solid,
+            stroke_width_pt: 1.8,
+            color: line_color,
+        }),
+        area_fill: None,
+        replicate_lines: ReplicateLineMode::default(),
+    };
+    gs.spec.series[0].y_error_bars = Some(ErrorBarSpec {
+        metric: ErrorBarMetric::Sd,
+        direction: ErrorBarDirection::Both,
+        dash_style: LineDashStyle::Solid,
+        stroke_width_pt: 1.2,
+        cap_width_pt: 8.0,
+        color: Some(eb_color),
+    });
+
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+    doc.add_result_sheet(res)?;
+    doc.add_graph_sheet(gs.clone())?;
+
+    let plotted_line_segments = |scene: &ChartScene, color: Rgba8| -> Vec<(PointPt, PointPt)> {
+        let mut out = Vec::new();
+        for prim in &scene.primitives {
+            let ScenePrimitive::Path { path, fill: None, stroke: Some(st), clip: Some(c) } = prim else {
+                continue;
+            };
+            if st.color != color || *c != scene.plot_rect_pt {
+                continue;
+            }
+            let mut cur: Option<PointPt> = None;
+            for &cmd in &path.commands {
+                match cmd {
+                    PathCmd::MoveTo(p) => cur = Some(p),
+                    PathCmd::LineTo(p) => {
+                        if let Some(prev) = cur {
+                            out.push((prev, p));
+                        }
+                        cur = Some(p);
+                    }
+                    PathCmd::QuadTo { to, .. } | PathCmd::CubicTo { to, .. } => cur = Some(to),
+                    PathCmd::Close => {}
+                }
+            }
+        }
+        out
+    };
+
+    let visible_scene = compile_graph(&gs, &doc)?;
+    assert_eq!(visible_scene.plotted_points.len(), 3);
+    let p1 = visible_scene.plotted_points.iter().find(|p| p.source_cell.row == 1).ok_or("missing visible row 1")?.center_pt;
+    assert_eq!(plotted_line_segments(&visible_scene, line_color).len(), 2, "unhidden 3-point series must have 2 connecting segments");
+    let visible_eb = plotted_line_segments(&visible_scene, eb_color);
+    let visible_stems = visible_eb.iter().filter(|(a, b)| (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() > 2.0).count();
+    let visible_caps = visible_eb.iter().filter(|(a, b)| (a.y - b.y).abs() < 1e-6 && (a.x - b.x).abs() > 2.0).count();
+    assert_eq!((visible_stems, visible_caps), (3, 6), "expected 3 error-bar stems and 6 caps before hiding");
+    let count_plotted_marker_fills = |scene: &ChartScene| -> usize {
+        scene
+            .primitives
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p,
+                    ScenePrimitive::Path { fill: Some(f), clip: Some(c), .. } if f.color == marker_color && *c == scene.plot_rect_pt
+                )
+            })
+            .count()
+    };
+    assert_eq!(count_plotted_marker_fills(&visible_scene), 3);
+
+    // Hide middle observation (series=0, point=1).
+    gs.spec.point_overrides.push(PointStyleOverride { series_index: 0, point_index: 1, hidden: true, ..PointStyleOverride::default() });
+    let hidden_scene = compile_graph(&gs, &doc)?;
+
+    assert_eq!(hidden_scene.plotted_points.len(), 2, "hidden point must be omitted from plotted_points");
+    assert!(!hidden_scene.plotted_points.iter().any(|p| p.source_cell.row == 1));
+    assert_eq!(count_plotted_marker_fills(&hidden_scene), 2, "hidden point marker fill must be omitted");
+
+    let hidden_eb = plotted_line_segments(&hidden_scene, eb_color);
+    let hidden_stems = hidden_eb.iter().filter(|(a, b)| (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() > 2.0).count();
+    let hidden_caps = hidden_eb.iter().filter(|(a, b)| (a.y - b.y).abs() < 1e-6 && (a.x - b.x).abs() > 2.0).count();
+    assert_eq!((hidden_stems, hidden_caps), (2, 4), "hidden point error bar stem and caps must be omitted: {hidden_eb:?}");
+    assert!(
+        !hidden_eb.iter().any(|(a, b)| (0.5 * (a.x + b.x) - p1.x).abs() < 0.5),
+        "no error bar or cap may remain near hidden x={}: {hidden_eb:?}",
+        p1.x
+    );
+
+    let hidden_lines = plotted_line_segments(&hidden_scene, line_color);
+    assert_eq!(hidden_lines.len(), 1, "connecting line must skip hidden middle vertex instead of bending through it: {hidden_lines:?}");
+    assert!(
+        !hidden_lines.iter().any(|(a, b)| (a.x - p1.x).abs() < 0.5 || (b.x - p1.x).abs() < 0.5),
+        "connecting line must not contain a vertex at hidden point x={}: {hidden_lines:?}",
+        p1.x
+    );
+
+    // Re-running analysis confirms hiding a graph point never excludes it from statistical analysis.
+    let res_after = execute_analysis(&reg_spec, &ds, &HookContext::default())?;
+    let slope_after = res_after.scalars.iter().find(|s| s.key == "Slope").map(|s| s.value).ok_or("missing Slope after")?;
+    assert!((slope_after - baseline_slope).abs() < 1e-12);
+
+    // 2. Spaghetti replicate trajectory: hiding (row=1, subcol=0) omits vertex & breaks only subcol=0's trajectory.
+    let mut xy_rep = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 3)?;
+    xy_rep.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)]];
+    xy_rep.data_sets[0].cells = vec![
+        vec![Cell::number(10.0), Cell::number(20.0)],
+        vec![Cell::number(25.0), Cell::number(35.0)],
+        vec![Cell::number(40.0), Cell::number(50.0)],
+    ];
+    let ds_rep = DataSheet::new("xy-spag-ds", "XY Spag", TableArchetype::Xy(xy_rep))?;
+    let spag_line_color = Rgba8::rgb(130, 50, 170);
+    let mut gs_spag = GraphSheet::new_uninitialized_for_data("g-xy-spag", &ds_rep)?;
+    gs_spag.spec.series[0].y_error_bars = None;
+    gs_spag.spec.series[0].gdo = GraphicalDataObject::ScatterAndLine {
+        marker: Some(MarkerStyle::default()),
+        line: Some(ConnectingLineStyle {
+            kind: LineConnectionKind::PointToPoint,
+            dash_style: LineDashStyle::Solid,
+            stroke_width_pt: 1.5,
+            color: spag_line_color,
+        }),
+        area_fill: None,
+        replicate_lines: ReplicateLineMode::IndividualReplicateTrajectories,
+    };
+    gs_spag.spec.point_overrides = vec![PointStyleOverride { series_index: 0, point_index: 1, subcol: Some(0), hidden: true, ..Default::default() }];
+    doc.add_data_sheet(ds_rep)?;
+    doc.add_graph_sheet(gs_spag.clone())?;
+    let spag_scene = compile_graph(&gs_spag, &doc)?;
+    assert_eq!(spag_scene.plotted_points.len(), 5, "only row=1 subcol=0 replicate marker should be hidden");
+    assert!(!spag_scene.plotted_points.iter().any(|p| p.source_cell.row == 1 && p.source_cell.subcol == 0));
+    // Replicate 0 is broken around row 1 (leaving singletons -> 0 segments); Replicate 1 stays intact (2 segments).
+    let spag_segs = plotted_line_segments(&spag_scene, spag_line_color);
+    assert_eq!(spag_segs.len(), 2, "only unhidden replicate trajectory 1 should keep its 2 segments: {spag_segs:?}");
+    Ok(())
+}

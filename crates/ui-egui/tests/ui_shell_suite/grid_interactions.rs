@@ -312,6 +312,7 @@ fn linked_region(id: &str, src_sheet: &str, src_range: SheetCellRange, target_ra
             placement: ImportPlacementSpec::default(),
         },
         target_range,
+        owned_cells: None,
         provenance_summary: summary.to_owned(),
     }
 }
@@ -874,6 +875,7 @@ fn aud_07_and_09_grid_selection_linked_subcol_paste_dup_and_discard_regressions(
         id: "link-sub0".into(),
         spec: ImportLinkSpec { source: LinkSource::Clipboard {}, filter: ImportFilterSpec::default(), placement: ImportPlacementSpec::default() },
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
+        owned_cells: None,
         provenance_summary: "sub0".into(),
     });
     gdoc.data_sheets.push(gds);

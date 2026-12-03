@@ -121,10 +121,13 @@ pub use nonparametric::{
     brunner_munzel_with_options, ks_two_sample, mann_whitney_u, mann_whitney_u_with_method, paired_sign_test, wilcoxon_matched_pairs,
 };
 pub use parametric::{
-    PairedTResult, TostDecision, TostResult, TwoGroupEffectSizes, UnpairedTResult, lognormal_unpaired_t_test, one_sample_t_test_from_summary,
-    paired_t_test, ratio_paired_t_test, tost_from_one_sample_result, tost_from_paired_result, tost_from_unpaired_result, tost_one_sample,
-    tost_paired, tost_unpaired_student, tost_welch, two_group_method_supports_bootstrap_ci, two_group_method_supports_tost, unpaired_t_test,
-    unpaired_t_test_from_summary, welch_t_test, welch_t_test_from_summary,
+    PairedTResult, TostDecision, TostResult, TwoGroupEffectSizes, UnpairedTResult, lognormal_unpaired_t_test,
+    lognormal_unpaired_t_test_with_alternative, one_sample_t_test_from_summary, one_sample_t_test_from_summary_with_alternative, paired_t_test,
+    paired_t_test_with_alternative, ratio_paired_t_test, ratio_paired_t_test_with_alternative, tost_from_one_sample_result, tost_from_paired_result,
+    tost_from_unpaired_result, tost_one_sample, tost_paired, tost_unpaired_student, tost_welch, two_group_method_supports_bootstrap_ci,
+    two_group_method_supports_tost, unpaired_t_test, unpaired_t_test_from_summary, unpaired_t_test_from_summary_with_alternative,
+    unpaired_t_test_with_alternative, welch_t_test, welch_t_test_from_summary, welch_t_test_from_summary_with_alternative,
+    welch_t_test_with_alternative,
 };
 pub use sheet::{run_bland_altman_analysis, run_multiple_row_t_tests_analysis, run_two_group_analysis, run_two_group_analysis_cancellable};
 pub(crate) use variance::levene_variance_core;

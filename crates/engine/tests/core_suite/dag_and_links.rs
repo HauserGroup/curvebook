@@ -863,6 +863,7 @@ fn r1_x2_01_failed_recompute_clears_stale_outputs_and_consumers_reject_failed() 
         },
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 1, 0)),
         provenance_summary: "from tr".into(),
+        owned_cells: None,
     });
     let mut dag_doc = s2.document().clone();
     dag_doc.add_data_sheet(linked_ds).unwrap();
@@ -1785,4 +1786,364 @@ fn brunner_munzel_permutation_respects_dag_cooperative_cancellation() {
     let rep = dag::recalculate_project_with_report_cancellable(&mut doc, Some(&active)).unwrap();
     assert!(rep.updated_result_sheets.contains(&SheetId::new("res-bm")));
     assert_eq!(doc.result_sheet(&SheetId::new("res-bm")).unwrap().status, ResultStatus::UpToDate);
+}
+
+#[test]
+fn external_link_refresh_reads_paired_info_without_duplicating_audit_notes() {
+    // CB-037: Refresh evaluates `exclude_row_predicate` against paired Info constants without appending duplicate `- Import ...` notes.
+    let tmp = TempDir::new("cb037-info-refresh");
+    let csv_path = tmp.child("assay.csv");
+    fs::write(&csv_path, "Val\n10\n20\n30\n").unwrap();
+
+    let mut s = Session::new();
+    run_wire_as_typed(
+        &mut s,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "dst", "kind": "column", "cols": 1, "rows": 3, "auto_family": true })),
+            ("info.setConstant", json!({ "sheet_id": "dst", "name": "Limit", "value": 15.0 })),
+            (
+                "table.pasteLink",
+                json!({
+                    "target_sheet_id": "dst",
+                    "link_id": "csv-info",
+                    "source_path": csv_path.to_string_lossy(),
+                    "delimiter": ",",
+                    "propagate_title_header": true,
+                    "exclude_row_predicate": "= [Val] > Info(\"Limit\")",
+                }),
+            ),
+        ],
+    );
+
+    let info_id = ds(&s, "dst").info_sheet_id.clone().expect("paired info sheet");
+    let count_import_notes = |session: &Session| -> usize {
+        session.document().info_sheet(&info_id).unwrap().notes_markdown.lines().filter(|l| l.starts_with("- Import ")).count()
+    };
+    let excluded_flags =
+        |session: &Session| -> Vec<bool> { (0..3).map(|r| ds(session, "dst").cell(CellCoord::new(r, 0, 0)).unwrap().excluded).collect() };
+
+    assert_eq!(excluded_flags(&s), vec![false, true, true]);
+    assert_eq!(count_import_notes(&s), 1);
+
+    ok_cmd(&mut s, "project.recalculate", json!({ "include_external_links": true }));
+    assert_eq!(excluded_flags(&s), vec![false, true, true]);
+    assert_eq!(count_import_notes(&s), 1, "unchanged refresh must not append duplicate Info notes");
+
+    ok_cmd(&mut s, "info.setConstant", json!({ "sheet_id": info_id.as_str(), "name": "Limit", "value": 25.0 }));
+    ok_cmd(&mut s, "project.recalculate", json!({ "include_external_links": true }));
+    assert_eq!(excluded_flags(&s), vec![false, false, true], "updated Info(Limit) must re-evaluate link exclusion");
+    assert_eq!(count_import_notes(&s), 1, "Info-driven refresh must not append duplicate Info notes");
+}
+
+#[test]
+fn import_csv_into_existing_table_honors_has_header_and_header_rows_consistently() {
+    // CB-042: `table.importCsv` into an existing table (`replace: false`) parses header rows on static, linked, and refresh passes.
+    let tmp = TempDir::new("cb042-headers");
+    let csv_path = tmp.child("two_headers.csv");
+    fs::write(&csv_path, "Tier,Tier\nLow,High\n11,22\n33,44\n").unwrap();
+
+    let mut s = Session::new();
+    run_wire_as_typed(
+        &mut s,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "st", "kind": "column", "cols": 2, "rows": 2 })),
+            ("table.importCsv", json!({ "sheet_id": "st", "csv": "Ctrl,Drug\n10,20\n30,40\n", "has_header": true, "replace": false })),
+            ("sheet.createData", json!({ "sheet_id": "lnk", "kind": "column", "cols": 2, "rows": 2 })),
+            ("table.importCsv", json!({ "sheet_id": "lnk", "path": csv_path.to_string_lossy(), "header_rows": 2, "replace": false, "link": true })),
+            ("sheet.createData", json!({ "sheet_id": "skip-only", "kind": "column", "cols": 2, "rows": 1 })),
+            ("table.setGroupTitles", json!({ "sheet_id": "skip-only", "titles": ["KeepA", "KeepB"] })),
+            (
+                "table.importCsv",
+                json!({ "sheet_id": "skip-only", "csv": "DropA,DropB\n5,6\n", "has_header": true, "propagate_title_header": false, "replace": false }),
+            ),
+        ],
+    );
+
+    assert_eq!(col_opt_nums(&s, "st", 0), vec![Some(10.0), Some(30.0)]);
+    assert_eq!(col_opt_nums(&s, "st", 1), vec![Some(20.0), Some(40.0)]);
+    let TableArchetype::Column(ref st_col) = ds(&s, "st").archetype else { panic!("expected Column") };
+    assert_eq!((st_col.data_sets[0].title.as_str(), st_col.data_sets[1].title.as_str()), ("Ctrl", "Drug"));
+
+    assert_eq!(col_opt_nums(&s, "lnk", 0), vec![Some(11.0), Some(33.0)]);
+    assert_eq!(col_opt_nums(&s, "lnk", 1), vec![Some(22.0), Some(44.0)]);
+    ok_cmd(&mut s, "project.recalculate", json!({ "include_external_links": true }));
+    assert_eq!(col_opt_nums(&s, "lnk", 0), vec![Some(11.0), Some(33.0)]);
+    assert_eq!(col_opt_nums(&s, "lnk", 1), vec![Some(22.0), Some(44.0)]);
+
+    assert_eq!(col_opt_nums(&s, "skip-only", 0), vec![Some(5.0)]);
+    let TableArchetype::Column(ref skip_col) = ds(&s, "skip-only").archetype else { panic!("expected Column") };
+    assert_eq!((skip_col.data_sets[0].title.as_str(), skip_col.data_sets[1].title.as_str()), ("KeepA", "KeepB"));
+}
+
+#[test]
+fn import_csv_replace_with_link_registers_live_link_and_refreshes() {
+    // CB-043: `table.importCsv` with `replace: true` and `link: true` registers a live link that refreshes on file updates.
+    let tmp = TempDir::new("cb043-replace-link");
+    let csv_path = tmp.child("series.csv");
+    fs::write(&csv_path, "Val\n10\n20\n").unwrap();
+
+    let mut s = Session::new();
+    run_wire_as_typed(
+        &mut s,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "rep-lnk", "kind": "column", "cols": 1, "rows": 3 })),
+            ("table.setCells", json!({ "sheet_id": "rep-lnk", "rows": [[99.0], [98.0], [97.0]] })),
+            (
+                "table.importCsv",
+                json!({ "sheet_id": "rep-lnk", "path": csv_path.to_string_lossy(), "replace": true, "link": true, "has_header": true }),
+            ),
+        ],
+    );
+
+    assert_eq!(ds(&s, "rep-lnk").linked_regions.len(), 1);
+    assert_eq!(col_opt_nums(&s, "rep-lnk", 0), vec![Some(10.0), Some(20.0)]);
+
+    fs::write(&csv_path, "Val\n30\n40\n").unwrap();
+    ok_cmd(&mut s, "project.recalculate", json!({ "include_external_links": true }));
+    assert_eq!(col_opt_nums(&s, "rep-lnk", 0), vec![Some(30.0), Some(40.0)]);
+
+    assert_bad_input(&mut s, "table.importCsv", json!({ "sheet_id": "rep-lnk", "csv": "Val\n1\n2\n", "replace": true, "link": true }));
+}
+
+#[test]
+fn removing_linked_optional_result_tab_via_update_params_reports_dependency_and_rolls_back() {
+    // CB-044: Toggling off `bootstrap_ci` when a linked table references `bootstrap-ci` fails with Conflict details and rolls back.
+    let mut s = Session::new();
+    run_wire_as_typed(
+        &mut s,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "d-src", "kind": "column", "cols": 2, "rows": 5 })),
+            ("table.setCells", json!({ "sheet_id": "d-src", "rows": [[10.0, 20.0], [11.0, 22.0], [12.0, 24.0], [13.0, 26.0], [14.0, 28.0]] })),
+            (
+                "analysis.run",
+                json!({
+                    "sheet_id": "res-tg",
+                    "source_sheet_id": "d-src",
+                    "kind": "unpaired_t",
+                    "bootstrap_ci": { "resamples": 200, "seed": 42 },
+                }),
+            ),
+            ("sheet.extractResultTab", json!({ "result_sheet_id": "res-tg", "tab_id": "bootstrap-ci", "sheet_id": "tab-boot" })),
+        ],
+    );
+    let region_id = ds(&s, "tab-boot").linked_regions[0].id.clone();
+
+    let err = s.execute("analysis.updateParams", json!({ "sheet_id": "res-tg", "params": { "bootstrap_ci": null } })).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+    let msg = err.to_string();
+    assert!(msg.contains("bootstrap-ci") && msg.contains("tab-boot") && msg.contains(&region_id), "unexpected error: {msg}");
+    assert!(err.remediation.is_some());
+    assert_eq!(err.details.as_ref().and_then(|d| d["missing_tab_id"].as_str()), Some("bootstrap-ci"));
+    assert_eq!(err.details.as_ref().and_then(|d| d["dependent_sheet_id"].as_str()), Some("tab-boot"));
+    assert_eq!(err.details.as_ref().and_then(|d| d["region_id"].as_str()), Some(region_id.as_str()));
+
+    assert!(rs(&s, "res-tg").tabs.iter().any(|t| t.id == "bootstrap-ci"));
+    assert_eq!(ds(&s, "tab-boot").linked_regions.len(), 1);
+}
+
+#[test]
+fn empty_and_uneven_linked_footprints_never_clear_manual_cells() {
+    // CB-048: Empty links and uneven rows preserve unowned manual `999` cells across creation, unchanged refresh, and manual edits.
+    let tmp = TempDir::new("cb048-sparse-empty");
+    let empty_csv = tmp.child("empty.csv");
+    let uneven_csv = tmp.child("uneven.csv");
+    fs::write(&empty_csv, "").unwrap();
+    fs::write(&uneven_csv, "10,20\n30\n").unwrap();
+
+    let mut s = Session::new();
+    run_wire_as_typed(
+        &mut s,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "dst-empty-csv", "kind": "column", "cols": 2, "rows": 2 })),
+            ("table.setCells", json!({ "sheet_id": "dst-empty-csv", "rows": [[999.0, 0.0], [0.0, 0.0]] })),
+            ("table.importCsv", json!({ "sheet_id": "dst-empty-csv", "path": empty_csv.to_string_lossy(), "has_header": false, "link": true })),
+            ("sheet.createData", json!({ "sheet_id": "src-filt", "kind": "column", "cols": 1, "rows": 2 })),
+            ("table.setCells", json!({ "sheet_id": "src-filt", "rows": [["Ctrl"], ["Ctrl"]] })),
+            ("sheet.createData", json!({ "sheet_id": "dst-empty-int", "kind": "column", "cols": 1, "rows": 2 })),
+            ("table.setCells", json!({ "sheet_id": "dst-empty-int", "rows": [[999.0], [0.0]] })),
+            (
+                "table.pasteLink",
+                json!({
+                    "target_sheet_id": "dst-empty-int",
+                    "source_sheet_id": "src-filt",
+                    "filter": { "row_match": { "column": 0, "equals": "Treated", "drop_column": true } },
+                }),
+            ),
+            ("sheet.createData", json!({ "sheet_id": "dst-uneven", "kind": "column", "cols": 2, "rows": 2 })),
+            ("table.setCells", json!({ "sheet_id": "dst-uneven", "rows": [[0.0, 0.0], [0.0, 999.0]] })),
+            ("table.importCsv", json!({ "sheet_id": "dst-uneven", "path": uneven_csv.to_string_lossy(), "has_header": false, "link": true })),
+        ],
+    );
+
+    assert!(ds(&s, "dst-empty-csv").linked_regions[0].is_empty_footprint());
+    assert!(ds(&s, "dst-empty-int").linked_regions[0].is_empty_footprint());
+    assert_eq!(cell_num(&s, "dst-empty-csv", 0, 0, 0), Some(999.0));
+    assert_eq!(cell_num(&s, "dst-empty-int", 0, 0, 0), Some(999.0));
+    assert_eq!(cell_num(&s, "dst-uneven", 0, 0, 0), Some(10.0));
+    assert_eq!(cell_num(&s, "dst-uneven", 0, 1, 0), Some(20.0));
+    assert_eq!(cell_num(&s, "dst-uneven", 1, 0, 0), Some(30.0));
+    assert_eq!(cell_num(&s, "dst-uneven", 1, 1, 0), Some(999.0));
+
+    ok_cmd(&mut s, "project.recalculate", json!({ "include_external_links": true }));
+    assert_eq!(cell_num(&s, "dst-empty-csv", 0, 0, 0), Some(999.0));
+    assert_eq!(cell_num(&s, "dst-empty-int", 0, 0, 0), Some(999.0));
+    assert_eq!(cell_num(&s, "dst-uneven", 1, 1, 0), Some(999.0));
+
+    // Manual edits into unowned slots succeed cleanly.
+    ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "dst-empty-csv", "row": 0, "col": 0, "value": 888.0 }));
+    ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "dst-uneven", "row": 1, "col": 1, "value": 777.0 }));
+    assert_eq!(cell_num(&s, "dst-empty-csv", 0, 0, 0), Some(888.0));
+    assert_eq!(cell_num(&s, "dst-uneven", 1, 1, 0), Some(777.0));
+}
+
+#[test]
+fn import_csv_surfaces_downstream_link_expansion_warnings() {
+    // CB-049: `table.importCsv` uses `recalculate_dirty_with_links_and_warnings` and returns downstream link warnings.
+    let mut s = Session::new();
+    run_wire_as_typed(
+        &mut s,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "src", "kind": "column", "cols": 1, "rows": 2 })),
+            ("table.setCells", json!({ "sheet_id": "src", "rows": [[1.0], [2.0]] })),
+            ("sheet.createData", json!({ "sheet_id": "dst", "kind": "column", "cols": 1, "rows": 4 })),
+            ("table.setCells", json!({ "sheet_id": "dst", "rows": [[0.0], [0.0], [999.0], [0.0]] })),
+            (
+                "table.pasteLink",
+                json!({
+                    "target_sheet_id": "dst",
+                    "source_sheet_id": "src",
+                    "link_id": "down-link",
+                    "source_range": { "start": { "row": 0, "col": 0 }, "end": { "row": 100, "col": 0 } },
+                }),
+            ),
+        ],
+    );
+
+    let out = ok_cmd(&mut s, "table.importCsv", json!({ "sheet_id": "src", "replace": true, "archetype": "column", "csv": "A\n10\n20\n30\n40\n" }));
+    assert!(
+        out.warnings.iter().any(|w| w.contains("down-link") && w.contains("dst")),
+        "expected downstream expansion conflict warning in Outcome.warnings, got: {:?}",
+        out.warnings
+    );
+    assert_eq!(cell_num(&s, "dst", 2, 0, 0), Some(999.0));
+}
+
+#[test]
+fn linked_header_refresh_only_updates_owned_cols_and_blocks_formula_collisions() {
+    // CB-050: Header refresh leaves non-owned columns alone and blocks calculated-formula collisions / positional-alias rebinds.
+    let tmp = TempDir::new("cb050-headers");
+    let part_csv = tmp.child("part.csv");
+    let mv_csv = tmp.child("mv.csv");
+    fs::write(&part_csv, "H0,H1,Outside\n10,20\n").unwrap();
+    fs::write(&mv_csv, "Dose,Ctrl\n1,10\n2,20\n").unwrap();
+
+    let mut s = Session::new();
+    run_wire_as_typed(
+        &mut s,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "part", "kind": "column", "cols": 3, "rows": 2 })),
+            ("table.setGroupTitles", json!({ "sheet_id": "part", "titles": ["C0", "C1", "KeepMe"] })),
+            ("table.importCsv", json!({ "sheet_id": "part", "path": part_csv.to_string_lossy(), "has_header": true, "link": true })),
+            ("sheet.createData", json!({ "sheet_id": "mv-hdr", "kind": "multiple_variables", "cols": 4, "rows": 2 })),
+            ("table.importCsv", json!({ "sheet_id": "mv-hdr", "path": mv_csv.to_string_lossy(), "has_header": true, "link": true })),
+            ("table.setCalculatedVariable", json!({ "sheet_id": "mv-hdr", "col": 2, "title": "Scaled", "formula": "= [Dose] * 2" })),
+            ("table.setCalculatedVariable", json!({ "sheet_id": "mv-hdr", "col": 3, "title": "PosB", "formula": "= [B] + 1" })),
+        ],
+    );
+
+    let TableArchetype::Column(ref part_col) = ds(&s, "part").archetype else { panic!("expected Column") };
+    assert_eq!(part_col.data_sets[0].title, "H0");
+    assert_eq!(part_col.data_sets[1].title, "H1");
+    assert_eq!(part_col.data_sets[2].title, "KeepMe");
+    ok_cmd(&mut s, "project.recalculate", json!({ "include_external_links": true }));
+    let TableArchetype::Column(ref part_col2) = ds(&s, "part").archetype else { panic!("expected Column") };
+    assert_eq!(part_col2.data_sets[2].title, "KeepMe");
+
+    // Positional-alias shadow: renaming col 0 -> "B" would silently rebind `= [B] + 1` from col 1 to col 0.
+    fs::write(&mv_csv, "B,Ctrl\n3,30\n4,40\n").unwrap();
+    let rec_alias = ok_cmd(&mut s, "project.recalculate", json!({ "include_external_links": true }));
+    assert!(!rec_alias.warnings.is_empty(), "expected conflict warning for positional alias rebind");
+    let TableArchetype::MultipleVariables(ref mv_after_alias) = ds(&s, "mv-hdr").archetype else { panic!("expected MV") };
+    assert_eq!((mv_after_alias.variables[0].title.as_str(), mv_after_alias.variables[1].title.as_str()), ("Dose", "Ctrl"));
+    assert_eq!(cell_num(&s, "mv-hdr", 0, 2, 0), Some(2.0));
+    assert_eq!(cell_num(&s, "mv-hdr", 0, 3, 0), Some(11.0));
+    assert!(ds(&s, "mv-hdr").linked_regions[0].provenance_summary.starts_with("[Conflict]"));
+
+    // Ordinary title break: renaming Dose -> NewDose without formula rewrite must also block cleanly.
+    fs::write(&mv_csv, "NewDose,Ctrl\n3,30\n4,40\n").unwrap();
+    let rec_break = ok_cmd(&mut s, "project.recalculate", json!({ "include_external_links": true }));
+    assert!(!rec_break.warnings.is_empty(), "expected conflict warning when formula-referenced header changes");
+    let TableArchetype::MultipleVariables(ref mv_after_break) = ds(&s, "mv-hdr").archetype else { panic!("expected MV") };
+    assert_eq!(mv_after_break.variables[0].title, "Dose");
+    assert_eq!(cell_num(&s, "mv-hdr", 0, 2, 0), Some(2.0));
+}
+
+#[test]
+fn internal_link_propagates_filtered_and_transposed_source_titles() {
+    // CB-059: Internal source column/row titles follow `col_window`, `row_match` (`drop_column`), and `transpose` at creation & refresh.
+    let mut s = Session::new();
+    run_wire_as_typed(
+        &mut s,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "src", "kind": "column", "cols": 3, "rows": 2 })),
+            ("table.setGroupTitles", json!({ "sheet_id": "src", "titles": ["Dose", "Unused", "Response"] })),
+            ("table.setTitles", json!({ "sheet_id": "src", "row_titles": ["RowKeep", "RowSkip"] })),
+            ("table.setCells", json!({ "sheet_id": "src", "rows": [[1.0, "keep", 10.0], [2.0, "skip", 20.0]] })),
+            ("sheet.createData", json!({ "sheet_id": "dst-cw", "kind": "column", "cols": 1, "rows": 2 })),
+            (
+                "table.pasteLink",
+                json!({
+                    "target_sheet_id": "dst-cw",
+                    "source_sheet_id": "src",
+                    "propagate_title_header": true,
+                    "filter": { "col_window": [2, 2] },
+                }),
+            ),
+            ("sheet.createData", json!({ "sheet_id": "dst-rm", "kind": "column", "cols": 2, "rows": 1 })),
+            (
+                "table.pasteLink",
+                json!({
+                    "target_sheet_id": "dst-rm",
+                    "source_sheet_id": "src",
+                    "propagate_title_header": true,
+                    "filter": { "row_match": { "column": 1, "equals": "keep", "drop_column": true } },
+                }),
+            ),
+            ("sheet.createData", json!({ "sheet_id": "dst-tx", "kind": "column", "cols": 1, "rows": 3 })),
+            (
+                "table.pasteLink",
+                json!({
+                    "target_sheet_id": "dst-tx",
+                    "source_sheet_id": "src",
+                    "propagate_title_header": true,
+                    "transpose": true,
+                    "filter": { "row_match": { "column": 1, "equals": "keep", "drop_column": true } },
+                }),
+            ),
+        ],
+    );
+
+    let TableArchetype::Column(ref cw0) = ds(&s, "dst-cw").archetype else { panic!("expected Column") };
+    assert_eq!(cw0.data_sets[0].title, "Response");
+
+    let TableArchetype::Column(ref rm0) = ds(&s, "dst-rm").archetype else { panic!("expected Column") };
+    assert_eq!((rm0.data_sets[0].title.as_str(), rm0.data_sets[1].title.as_str()), ("Dose", "Response"));
+
+    let TableArchetype::Column(ref tx0) = ds(&s, "dst-tx").archetype else { panic!("expected Column") };
+    assert_eq!(tx0.data_sets[0].title, "RowKeep");
+
+    // Rename source titles and verify refresh keeps filtered/dropped/transposed titles in sync.
+    run_wire_as_typed(
+        &mut s,
+        &[
+            ("table.setGroupTitles", json!({ "sheet_id": "src", "titles": ["Conc", "Unused", "Effect"] })),
+            ("table.setTitles", json!({ "sheet_id": "src", "row_titles": ["SampleKeep", "RowSkip"] })),
+        ],
+    );
+    let TableArchetype::Column(ref cw1) = ds(&s, "dst-cw").archetype else { panic!("expected Column") };
+    assert_eq!(cw1.data_sets[0].title, "Effect");
+    let TableArchetype::Column(ref rm1) = ds(&s, "dst-rm").archetype else { panic!("expected Column") };
+    assert_eq!((rm1.data_sets[0].title.as_str(), rm1.data_sets[1].title.as_str()), ("Conc", "Effect"));
+    let TableArchetype::Column(ref tx1) = ds(&s, "dst-tx").archetype else { panic!("expected Column") };
+    assert_eq!(tx1.data_sets[0].title, "SampleKeep");
 }
