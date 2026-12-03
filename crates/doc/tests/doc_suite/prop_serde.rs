@@ -196,6 +196,7 @@ fn full_project_document_covers_all_eight_archetypes_specs_results_graphs_layout
             },
             target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 1, 2)),
             provenance_summary: String::from("CSV import"),
+            owned_cells: None,
         })
         .unwrap();
     proj.add_data_sheet(xy_sheet.clone()).unwrap();
@@ -1264,6 +1265,7 @@ fn fa_x2_01_import_filter_spec_baseline_and_predicate_serde_and_legacy_compat() 
         },
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 1, 0)),
         provenance_summary: String::from("CSV link"),
+        owned_cells: None,
     })
     .unwrap();
     doc.add_data_sheet(dst).unwrap();

@@ -105,6 +105,7 @@ fn build_v8_plate_project() -> Result<ProjectDocument, FormatError> {
         },
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 1, 0)),
         provenance_summary: String::from("Filtered channel Em 460"),
+        owned_cells: None,
     })?;
     doc.add_data_sheet(col_sheet)?;
 
@@ -497,6 +498,7 @@ fn v7_to_v8_migration_and_v7_forward_cap_rejection() -> TestResult {
         },
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
         provenance_summary: String::from("Legacy CSV"),
+        owned_cells: None,
     })?;
     baseline_doc.add_data_sheet(ds)?;
 

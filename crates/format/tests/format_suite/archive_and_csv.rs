@@ -174,6 +174,7 @@ fn detects_circular_hook_and_import_link_cycles_and_bounds() {
         },
         target_range: SheetCellRange::default(),
         provenance_summary: format!("{target}->{id}"),
+        owned_cells: None,
     };
     let mut doc = ProjectDocument::new("Cycle Test").unwrap();
     let (mut ds_a, mut ds_b) = (col_sheet("data-a", 1, 2), col_sheet("data-b", 1, 2));

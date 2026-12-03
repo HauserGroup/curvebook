@@ -1095,3 +1095,46 @@ fn embedded_v8_archive_import_migrates_formula_recomputes_and_roundtrips() -> Re
     }
     Ok(())
 }
+
+#[test]
+fn native_export_rejects_missing_or_incompatible_explicit_sheet_id_before_dialog() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("cb046-export-sheet-hint")?;
+    let (mut rt, wid, adapter) = open_rich_export_window(None)?;
+    let fallback_svg = dir.child("fallback.svg");
+    let empty_hint_svg = dir.child("empty-hint.svg");
+    let unexpected_out = dir.child("should-not-write.svg");
+
+    // Seed an unused response: missing/incompatible explicit IDs must fail BEFORE adapter.pick runs.
+    adapter.push_response("graph.exportSvg", Some(unexpected_out.clone()));
+
+    let err_missing = rt
+        .dispatch_native_file_command_with_params(wid, "graph.exportSvg", &json!({ "sheet_id": "missing-graph" }))
+        .expect_err("explicit missing sheet_id must return an error");
+    assert!(err_missing.contains("missing-graph") && err_missing.contains("not found"), "unexpected error: {err_missing}");
+    assert!(adapter.requests().is_empty(), "file picker must not open on missing sheet_id");
+    assert!(!unexpected_out.exists(), "must not write output on error");
+
+    let err_wrong_type = rt
+        .dispatch_native_file_command_with_params(wid, "graph.exportSvg", &json!({ "sheet_id": "ds-rich" }))
+        .expect_err("explicit data-sheet id on graph.exportSvg must fail instead of falling back");
+    assert!(err_wrong_type.contains("ds-rich"), "unexpected error: {err_wrong_type}");
+    assert!(adapter.requests().is_empty(), "file picker must not open on wrong-type sheet_id");
+    assert!(!unexpected_out.exists());
+
+    let err_result_wrong_type = rt
+        .dispatch_native_file_command_with_params(wid, "result.generateReport", &json!({ "result_sheet_id": "g-rich" }))
+        .expect_err("explicit graph id on result.generateReport must fail instead of falling back");
+    assert!(err_result_wrong_type.contains("g-rich"), "unexpected error: {err_result_wrong_type}");
+    assert!(adapter.requests().is_empty(), "file picker must not open on wrong-type result_sheet_id");
+
+    // Confirm omitted and empty hints still fall back cleanly on export.svg.
+    adapter.push_response("export.svg", Some(fallback_svg.clone()));
+    let omitted_res = rt.dispatch_native_file_command_with_params(wid, "export.svg", &json!({}))?;
+    assert!(omitted_res.is_some() && fallback_svg.exists(), "omitted sheet_id should fall back");
+
+    // Empty hint on export.svg should also fall back to active/first renderable sheet.
+    adapter.push_response("export.svg", Some(empty_hint_svg.clone()));
+    let empty_res = rt.dispatch_native_file_command_with_params(wid, "export.svg", &json!({ "sheet_id": "" }))?;
+    assert!(empty_res.is_some() && empty_hint_svg.exists(), "empty sheet_id should fall back");
+    Ok(())
+}

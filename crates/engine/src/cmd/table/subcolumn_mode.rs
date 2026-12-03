@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::super::Ctx;
 use super::super::helpers::{bad_input, ensure_sheet_not_frozen, parse_sheet_id, parse_subcolumn_mode, prune_out_of_bounds_point_overrides};
-use super::super::project::recalculate_dirty_with_links;
+use super::super::project::recalculate_dirty_with_links_and_warnings;
 use super::validate_project_cell_budget_after_change;
 use crate::{CommandOutcome, EngineError, ErrorCode};
 
@@ -51,6 +51,8 @@ struct SubcolumnModePreview {
     truncated_subcolumn_titles: usize,
     semantic_reinterpretation: bool,
     has_linked_regions: bool,
+    detached_incoming_link_ids: Vec<String>,
+    detached_outgoing_link_ids: Vec<String>,
     affected_point_overrides: usize,
     warnings: Vec<String>,
 }
@@ -62,6 +64,9 @@ impl SubcolumnModePreview {
             || self.truncated_subcolumn_titles > 0
             || self.semantic_reinterpretation
             || self.has_linked_regions
+            || self.affected_point_overrides > 0
+            || !self.detached_incoming_link_ids.is_empty()
+            || !self.detached_outgoing_link_ids.is_empty()
     }
 
     fn guard_summary(&self) -> String {
@@ -78,8 +83,17 @@ impl SubcolumnModePreview {
         if self.semantic_reinterpretation {
             reasons.push(String::from("reinterprets existing subcolumn semantics"));
         }
-        if self.has_linked_regions {
+        if !self.detached_incoming_link_ids.is_empty() {
+            reasons.push(format!("detaches incoming live link(s) [{}]", self.detached_incoming_link_ids.join(", ")));
+        }
+        if !self.detached_outgoing_link_ids.is_empty() {
+            reasons.push(format!("detaches outgoing live link(s) [{}]", self.detached_outgoing_link_ids.join(", ")));
+        }
+        if self.has_linked_regions && self.detached_incoming_link_ids.is_empty() && self.detached_outgoing_link_ids.is_empty() {
             reasons.push(String::from("table participates in live linked region(s)"));
+        }
+        if self.affected_point_overrides > 0 {
+            reasons.push(format!("prunes {} point style override(s)", self.affected_point_overrides));
         }
         reasons.join("; ")
     }
@@ -97,6 +111,48 @@ fn current_mode_and_datasets(ds: &DataSheet) -> Result<(TableKind, SubcolumnMode
         _ => Err(bad_input(format!("table `{}` has archetype `{:?}` which does not support `table.setSubcolumnMode`", ds.id.as_str(), ds.kind()))
             .with_remediation("`table.setSubcolumnMode` is supported on XY, Column, and Grouped data tables.")),
     }
+}
+
+fn range_hits_removed_subcolumn(range: curvebook_doc::SheetCellRange, anchor_subcol: Option<usize>, old_k: usize, new_k: usize) -> bool {
+    if new_k >= old_k {
+        return false;
+    }
+    let min_col = range.start.col.min(range.end.col);
+    let max_col = range.start.col.max(range.end.col);
+    let max_subcol = range.start.subcol.max(range.end.subcol);
+    max_subcol >= new_k || anchor_subcol.is_some_and(|s| s >= new_k) || min_col < max_col
+}
+
+fn collect_affected_incoming_links(ds: &DataSheet, old_k: usize, new_k: usize) -> Vec<String> {
+    if new_k >= old_k {
+        return Vec::new();
+    }
+    ds.linked_regions
+        .iter()
+        .filter(|r| range_hits_removed_subcolumn(r.target_range, Some(r.spec.placement.anchor.subcol), old_k, new_k))
+        .map(|r| r.id.clone())
+        .collect()
+}
+
+fn collect_affected_outgoing_links(doc: &ProjectDocument, source_id: &SheetId, old_k: usize, new_k: usize) -> Vec<(SheetId, String)> {
+    if new_k >= old_k {
+        return Vec::new();
+    }
+    let mut affected = Vec::new();
+    for other in &doc.data_sheets {
+        if other.id == *source_id {
+            continue;
+        }
+        for region in &other.linked_regions {
+            if let LinkSource::InternalSheet { sheet_id, kind: InternalLinkKind::DataSheet, range, .. } = &region.spec.source
+                && *sheet_id == *source_id
+                && range_hits_removed_subcolumn(*range, None, old_k, new_k)
+            {
+                affected.push((other.id.clone(), region.id.clone()));
+            }
+        }
+    }
+    affected
 }
 
 fn has_outgoing_links_from(doc: &ProjectDocument, source_id: &SheetId) -> bool {
@@ -192,6 +248,9 @@ fn compute_preview(
 
     let semantic_reinterpretation = !no_op && current_mode.has_semantic_reinterpretation_to(target_mode);
     let has_linked_regions = !no_op && (!ds.linked_regions.is_empty() || has_outgoing_links_from(doc, &ds.id));
+    let detached_incoming_link_ids = if no_op { Vec::new() } else { collect_affected_incoming_links(ds, old_k, new_k) };
+    let detached_outgoing_targets = if no_op { Vec::new() } else { collect_affected_outgoing_links(doc, &ds.id, old_k, new_k) };
+    let detached_outgoing_link_ids: Vec<String> = detached_outgoing_targets.iter().map(|(_, rid)| rid.clone()).collect();
     let affected_point_overrides = if no_op { 0 } else { count_affected_point_overrides(doc, &ds.id, new_k) };
 
     let mut warnings = Vec::new();
@@ -207,14 +266,33 @@ fn compute_preview(
     if semantic_reinterpretation {
         warnings.push(format!("Changing mode from {current_mode:?} to {target_mode:?} reinterprets existing subcolumn meanings in place."));
     }
-    if has_linked_regions {
+    if !detached_incoming_link_ids.is_empty() {
+        warnings.push(format!(
+            "Shrinking subcolumns from {old_k} to {new_k} removes target subcolumn(s) and will detach incoming live link(s): {}.",
+            detached_incoming_link_ids.join(", ")
+        ));
+    }
+    if !detached_outgoing_link_ids.is_empty() {
+        warnings.push(format!(
+            "Shrinking subcolumns from {old_k} to {new_k} removes source subcolumn(s) and will detach outgoing live link(s): {}.",
+            detached_outgoing_link_ids.join(", ")
+        ));
+    }
+    if has_linked_regions && detached_incoming_link_ids.is_empty() && detached_outgoing_link_ids.is_empty() {
         warnings.push(format!("Table `{}` participates in live linked region(s) whose subcolumn layout may be affected.", ds.id.as_str()));
     }
     if affected_point_overrides > 0 {
         warnings.push(format!("{affected_point_overrides} graph point style override(s) reference removed subcolumn(s) and will be pruned."));
     }
 
-    let lossy = dropped_cells > 0 || dropped_exclusions > 0 || truncated_subcolumn_titles > 0 || semantic_reinterpretation || has_linked_regions;
+    let lossy = dropped_cells > 0
+        || dropped_exclusions > 0
+        || truncated_subcolumn_titles > 0
+        || semantic_reinterpretation
+        || has_linked_regions
+        || affected_point_overrides > 0
+        || !detached_incoming_link_ids.is_empty()
+        || !detached_outgoing_link_ids.is_empty();
 
     SubcolumnModePreview {
         source_mode: current_mode,
@@ -230,6 +308,8 @@ fn compute_preview(
         truncated_subcolumn_titles,
         semantic_reinterpretation,
         has_linked_regions,
+        detached_incoming_link_ids,
+        detached_outgoing_link_ids,
         affected_point_overrides,
         warnings,
     }
@@ -299,7 +379,8 @@ pub(crate) fn exec_set_subcolumn_mode(ctx: &mut Ctx<'_>, p: SetSubcolumnModePara
                 "no_op": preview.no_op,
                 "preview": preview_val,
             }),
-        ));
+        )
+        .with_warnings(preview.warnings));
     }
 
     ensure_sheet_not_frozen(target_ds)?;
@@ -327,6 +408,8 @@ pub(crate) fn exec_set_subcolumn_mode(ctx: &mut Ctx<'_>, p: SetSubcolumnModePara
         ))
         .with_remediation("Inspect the impact with `preview_only: true` and re-run with `allow_lossy: true` to confirm."));
     }
+
+    let outgoing_targets = collect_affected_outgoing_links(doc, &sheet_id, current_mode.subcolumn_count(), new_k);
 
     let ds_mut = doc
         .data_sheets
@@ -369,12 +452,26 @@ pub(crate) fn exec_set_subcolumn_mode(ctx: &mut Ctx<'_>, p: SetSubcolumnModePara
         }
     }
 
+    if !preview.detached_incoming_link_ids.is_empty() {
+        ds_mut.linked_regions.retain(|r| !preview.detached_incoming_link_ids.iter().any(|id| id == &r.id));
+    }
     ds_mut.prune_stale_exclusion_notes();
     ds_mut.prune_stale_plate_well_origins();
     ds_mut.archetype.validate()?;
 
+    if !outgoing_targets.is_empty() {
+        for other in &mut doc.data_sheets {
+            if other.id == sheet_id {
+                continue;
+            }
+            other.linked_regions.retain(|r| !outgoing_targets.iter().any(|(target_id, rid)| *target_id == other.id && *rid == r.id));
+        }
+    }
+
     prune_out_of_bounds_point_overrides(doc);
-    let recalc = recalculate_dirty_with_links(doc, std::slice::from_ref(&sheet_id), None, Some(ctx.cancelled))?;
+    let (recalc, link_warnings) = recalculate_dirty_with_links_and_warnings(doc, std::slice::from_ref(&sheet_id), None, Some(ctx.cancelled))?;
+    let mut warnings = preview.warnings;
+    warnings.extend(link_warnings);
 
     Ok(CommandOutcome::mutated(
         "table.setSubcolumnMode",
@@ -389,5 +486,6 @@ pub(crate) fn exec_set_subcolumn_mode(ctx: &mut Ctx<'_>, p: SetSubcolumnModePara
             "failed_count": recalc.failed_result_sheets.len(),
             "failed_result_sheets": recalc.failed_json(),
         }),
-    ))
+    )
+    .with_warnings(warnings))
 }

@@ -3891,6 +3891,7 @@ mod tests {
                     placement: Default::default(),
                 },
                 target_range: curvebook_doc::SheetCellRange::new(curvebook_doc::CellCoord::new(0, 0, 0), curvebook_doc::CellCoord::new(1, 0, 0)),
+                owned_cells: None,
                 provenance_summary: String::from("Linked"),
             })
             .map_err(|e| e.to_string())?;

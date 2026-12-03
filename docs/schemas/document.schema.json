@@ -1012,6 +1012,15 @@
           "minLength": 1,
           "type": "string"
         },
+        "owned_cells": {
+          "items": {
+            "$ref": "#/$defs/CellCoord"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "provenance_summary": {
           "type": "string"
         },

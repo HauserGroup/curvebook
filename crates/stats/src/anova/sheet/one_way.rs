@@ -748,8 +748,15 @@ pub(in crate::anova) fn emit_ar1_rm_reml(
     if !dropped_labels.is_empty() {
         footnotes.push(format!("Excluded all-missing timepoint(s): {}.", dropped_labels.join(", ")));
     }
+    let two_timepoints = ares.timepoint_labels.len() == 2;
     if ares.two_timepoint_cs_equivalent {
-        footnotes.push(String::from("With two equally spaced timepoints, AR(1) covariance is mathematically equivalent to Compound Symmetry."));
+        footnotes.push(String::from(
+            "With two equally spaced timepoints and non-negative correlation (rho >= 0), AR(1) covariance is mathematically equivalent to Compound Symmetry.",
+        ));
+    } else if two_timepoints {
+        footnotes.push(String::from(
+            "With two equally spaced timepoints and negative correlation (rho < 0), AR(1) permits negative within-subject correlation whereas random-intercept Compound Symmetry constrains subject variance >= 0.",
+        ));
     }
     if ares.rho_sign_unidentifiable {
         footnotes.push(String::from(
@@ -796,7 +803,11 @@ pub(in crate::anova) fn emit_ar1_rm_reml(
         "Fitted first-order autoregressive AR(1) repeated-measures residual covariance (corr = rho^|i-j|) by profile REML with Fai-Cornelius Satterthwaite and Kenward-Roger degrees of freedom.",
     );
     if ares.two_timepoint_cs_equivalent {
-        explanation.push_str(" Two equally spaced timepoints: mathematically equivalent to Compound Symmetry.");
+        explanation.push_str(" Two equally spaced timepoints (rho >= 0): mathematically equivalent to Compound Symmetry.");
+    } else if two_timepoints {
+        explanation.push_str(
+            " Two equally spaced timepoints with negative correlation (rho < 0): AR(1) permits negative within-subject correlation whereas random-intercept Compound Symmetry constrains subject variance >= 0.",
+        );
     }
     if ares.rho_sign_unidentifiable {
         explanation.push_str(

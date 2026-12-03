@@ -91,6 +91,12 @@ pub fn apply_point_override(ov: &curvebook_doc::PointStyleOverride, mut base: Ma
     Some(base)
 }
 
+/// Return `true` when the resolved [`curvebook_doc::PointStyleOverride`] for `(series_index, point_index, subcol)` hides the point.
+#[must_use]
+pub(crate) fn is_point_hidden(spec: &GraphSpec, series_index: usize, point_index: usize, subcol: Option<usize>) -> bool {
+    select_point_override(&spec.point_overrides, series_index, point_index, subcol, |ov| ov.subcol).is_some_and(|ov| ov.hidden)
+}
+
 /// Apply any [`curvebook_doc::PointStyleOverride`] for `(series_index, point_index, subcol)` onto `base`.
 ///
 /// Returns `None` when the point override hides the point (`hidden == true`).

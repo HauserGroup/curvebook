@@ -873,10 +873,14 @@ pub(super) fn join_export_rollback_problems(err: String, problems: &[String]) ->
     if problems.is_empty() { err } else { format!("{err}; rollback incomplete: {}", problems.join("; ")) }
 }
 
-pub(super) fn resolve_native_export_sheet_id_with_hint(doc: &ProjectDocument, kind: NativeExportTargetKind, hint: Option<&str>) -> Option<SheetId> {
-    if let Some(raw) = hint
-        && let Ok(id) = SheetId::try_new(raw)
-    {
+pub(super) fn resolve_native_export_sheet_id_with_hint(
+    doc: &ProjectDocument,
+    kind: NativeExportTargetKind,
+    hint: Option<&str>,
+    command_id: &str,
+) -> Result<SheetId, String> {
+    if let Some(raw) = hint.map(str::trim).filter(|s| !s.is_empty()) {
+        let id = SheetId::try_new(raw).map_err(|_| format!("invalid target sheet id `{raw}` for `{command_id}`"))?;
         let valid = match kind {
             NativeExportTargetKind::Renderable => is_renderable_sheet(doc, &id),
             NativeExportTargetKind::Graph => doc.graph_sheet(&id).is_some(),
@@ -885,10 +889,20 @@ pub(super) fn resolve_native_export_sheet_id_with_hint(doc: &ProjectDocument, ki
             NativeExportTargetKind::Result => doc.result_sheet(&id).is_some(),
         };
         if valid {
-            return Some(id);
+            return Ok(id);
         }
+        let exists = doc.data_sheet(&id).is_some()
+            || doc.info_sheet(&id).is_some()
+            || doc.result_sheet(&id).is_some()
+            || doc.graph_sheet(&id).is_some()
+            || doc.layout_sheet(&id).is_some();
+        return Err(if exists {
+            format!("sheet `{raw}` is not a valid target for `{command_id}`")
+        } else {
+            format!("sheet `{raw}` was not found for `{command_id}`")
+        });
     }
-    resolve_native_export_sheet_id(doc, kind)
+    resolve_native_export_sheet_id(doc, kind).ok_or_else(|| format!("no matching sheet available for `{command_id}`"))
 }
 
 pub(super) fn resolve_native_export_sheet_id(doc: &ProjectDocument, kind: NativeExportTargetKind) -> Option<SheetId> {

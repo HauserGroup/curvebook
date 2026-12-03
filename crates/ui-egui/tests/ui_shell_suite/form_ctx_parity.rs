@@ -192,7 +192,9 @@ fn two_group_modal_settled_meta_and_accesskit_parity() -> TestRes {
     assert_entry_contract(&driver, "edit.tg.unpaired_t", "radio", true, None);
     assert_entry_contract(&driver, "edit.tg.welch_t", "radio", true, None);
     assert_entry_contract(&driver, "edit.tg.one_sample_t", "radio", true, None);
-    assert_entry_contract(&driver, "edit.tg.two_tailed", "checkbox", true, None);
+    assert_entry_contract(&driver, "edit.tg.alt.two_sided", "radio", true, None);
+    assert_entry_contract(&driver, "edit.tg.alt.greater", "radio", true, None);
+    assert_entry_contract(&driver, "edit.tg.alt.less", "radio", true, None);
     assert_entry_contract(&driver, "edit.compute_effect_sizes", "checkbox", true, None);
     assert_entry_contract(&driver, "edit.two_group.welch", "checkbox", true, None);
     assert_entry_contract(&driver, "edit.two_group.graph_differences", "checkbox", false, None);

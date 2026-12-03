@@ -462,7 +462,7 @@ pub struct Ar1RemlResult {
     pub converged: bool,
     /// True when $\hat{\rho}$ converged at the transformed search boundary ($|\hat{\eta}| \ge \eta_{\max}$).
     pub at_boundary: bool,
-    /// True when only two equally spaced timepoints are present (AR(1) is mathematically equivalent to Compound Symmetry).
+    /// True when only two equally spaced timepoints are present with non-negative autocorrelation ($\hat{\rho} \ge 0$), making AR(1) mathematically equivalent to non-negative random-intercept Compound Symmetry.
     pub two_timepoint_cs_equivalent: bool,
     /// Number of optimization iterations performed.
     pub iterations: usize,

@@ -1126,6 +1126,14 @@ fn exec_analysis_with_domain(
 
     if doc.sheet_section(&sheet_id).is_some() {
         if overwrite && let Some(existing) = doc.result_sheet_mut(&sheet_id) {
+            if existing.is_imported() {
+                return Err(EngineError::with_code(
+                    ErrorCode::Conflict,
+                    format!("imported result sheet `{sheet_id}` is a read-only snapshot and cannot be overwritten"),
+                )
+                .with_remediation("Choose a unique `sheet_id` instead of overwriting the imported snapshot.")
+                .with_details(json!({ "sheet_id": sheet_id.as_str() })));
+            }
             existing.analysis = spec;
         } else {
             return Err(EngineError::with_code(
@@ -1177,8 +1185,45 @@ fn run_existing_or_project_analysis(
         outcome.warnings = summary.warnings;
         return Ok(outcome);
     }
-    let recalculated = dag::recalculate_project_with_report_cancellable(doc, Some(cancelled))?.total_updated();
-    Ok(CommandOutcome::mutated(command_id, "recalculated analyses", json!({ "recalculated_sheets": recalculated })))
+    let report = dag::recalculate_project_with_report_cancellable(doc, Some(cancelled))?;
+    let recalculated = report.total_updated();
+    let failed_sheets = dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
+    let failed_json: Vec<Value> = failed_sheets.iter().map(dag::FailedResultSheet::to_json).collect();
+    if !allow_failed && let Some(first) = failed_sheets.first() {
+        let code = if failed_sheets.len() == 1 { map_analysis_failure_code(first.code, &first.message) } else { ErrorCode::SolverFailed };
+        let ids: Vec<&str> = failed_sheets.iter().map(|f| f.sheet_id.as_str()).collect();
+        let message = if failed_sheets.len() == 1 {
+            format!("analysis `{}` failed ({code}): {}", first.sheet_id, first.message)
+        } else {
+            format!("{} analysis sheet(s) failed ({}): {}", failed_sheets.len(), ids.join(", "), first.message)
+        };
+        return Err(EngineError::with_code(code, message)
+            .with_remediation("Fix failing analysis inputs or pass `allow_failed: true` to ignore analysis errors.")
+            .with_details(json!({
+                "recalculated_sheets": recalculated,
+                "failed_count": failed_sheets.len(),
+                "failed_result_sheets": failed_json,
+            })));
+    }
+    let mut warnings: Vec<String> = failed_sheets.iter().map(|f| format!("analysis `{}` failed ({}): {}", f.sheet_id, f.code, f.message)).collect();
+    warnings.extend(report.warning_messages());
+    let message = if failed_sheets.is_empty() {
+        String::from("recalculated analyses")
+    } else {
+        let ids: Vec<&str> = failed_sheets.iter().map(|f| f.sheet_id.as_str()).collect();
+        format!("recalculated analyses with {} failed result sheet(s): {}", failed_sheets.len(), ids.join(", "))
+    };
+    let mut outcome = CommandOutcome::mutated(
+        command_id,
+        message,
+        json!({
+            "recalculated_sheets": recalculated,
+            "failed_count": failed_sheets.len(),
+            "failed_result_sheets": failed_json,
+        }),
+    );
+    outcome.warnings = warnings;
+    Ok(outcome)
 }
 
 pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpdateParams) -> Result<CommandOutcome, EngineError> {
@@ -1465,10 +1510,18 @@ fn reconcile_updated_nonlinear_equation_id(
     }
 }
 
+fn map_analysis_failure_code(code: ErrorCode, message: &str) -> ErrorCode {
+    if code == ErrorCode::SolverFailed && (message.contains("paired_selected_columns") || message.contains("selected_data_sets")) {
+        ErrorCode::BadInput
+    } else {
+        code
+    }
+}
+
 fn handle_result_status_for_outcome(res: &ResultSheet, allow_failed: bool) -> Result<Option<String>, EngineError> {
     match &res.status {
         ResultStatus::Failed { code, message } => {
-            let mapped = if *code == ErrorCode::SolverFailed && message.contains("paired_selected_columns") { ErrorCode::BadInput } else { *code };
+            let mapped = map_analysis_failure_code(*code, message);
             let notice = format!("analysis `{}` failed ({mapped}): {message}", res.id);
             if allow_failed && mapped != ErrorCode::BadInput {
                 Ok(Some(notice))
@@ -1614,8 +1667,24 @@ fn result_outcome_warnings(res: &ResultSheet) -> Vec<String> {
 }
 
 fn result_summary_payload(res: &ResultSheet, recalculated: usize) -> Value {
-    let scalars: Map<String, Value> =
-        res.scalars.iter().map(|s| (s.key.clone(), json!({ "data_set_index": s.data_set_index, "value": s.value, "units": s.units }))).collect();
+    let mut scalars: Map<String, Value> = Map::new();
+    let mut scalar_entries: Vec<Value> = Vec::with_capacity(res.scalars.len());
+    let mut scalars_by_dataset: Map<String, Value> = Map::new();
+    for s in &res.scalars {
+        let entry = json!({ "data_set_index": s.data_set_index, "value": s.value, "units": s.units });
+        scalars.insert(s.key.clone(), entry.clone());
+        scalar_entries.push(json!({
+            "key": s.key,
+            "data_set_index": s.data_set_index,
+            "value": s.value,
+            "units": s.units,
+        }));
+        let bucket_key = s.data_set_index.map_or_else(|| String::from("global"), |idx| idx.to_string());
+        let bucket = scalars_by_dataset.entry(bucket_key).or_insert_with(|| Value::Object(Map::new()));
+        if let Value::Object(bucket_map) = bucket {
+            bucket_map.insert(s.key.clone(), entry);
+        }
+    }
     let mut payload = json!({
         "sheet_id": res.id.as_str(),
         "source_sheet_id": res.analysis.source_sheet_id.as_ref().map(SheetId::as_str),
@@ -1625,6 +1694,8 @@ fn result_summary_payload(res: &ResultSheet, recalculated: usize) -> Value {
         "tabs_count": res.tabs.len(),
         "scalars_count": res.scalars.len(),
         "scalars": scalars,
+        "scalar_entries": scalar_entries,
+        "scalars_by_dataset": scalars_by_dataset,
         "pairwise_comparisons_count": res.pairwise_comparisons.len(),
         "fitted_curves_count": res.fitted_curves.len(),
     });
@@ -1805,6 +1876,7 @@ fn validate_and_resolve_spec_for_sheet(source_ds: &DataSheet, spec: &mut Analysi
     if let Some(explicit_empty_selection) = persist_mv_defaults {
         persist_default_mv_columns(source_ds, spec, explicit_empty_selection);
     }
+    validate_two_group_selected_columns(source_ds, spec)?;
     resolve_xy_bland_altman_mode(source_ds, spec);
     validate_analysis_spec_semantics(spec)?;
     validate_bootstrap_sheet_compatibility(source_ds, spec)?;
@@ -2620,8 +2692,8 @@ fn persist_mv_two_group_defaults(mv: &MultipleVariablesTable, selected: &mut Vec
     if matches!(tg.method, TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. }) {
         if tg.mv_response_column.is_none() && selected.is_empty() {
             let num_cols: Vec<usize> = pool.into_iter().filter(|&i| mv.variables.get(i).is_some_and(is_mv_numeric_var)).collect();
-            if !num_cols.is_empty() {
-                *selected = num_cols;
+            if let Some(&first_num) = num_cols.first() {
+                *selected = vec![first_num];
             }
         }
         return;
@@ -2655,9 +2727,59 @@ fn persist_mv_two_group_defaults(mv: &MultipleVariablesTable, selected: &mut Vec
     {
         tg.mv_group_column = Some(*only_cat);
         tg.mv_response_column = Some(r_col);
-    } else if selected.is_empty() && !num_cols.is_empty() {
-        *selected = num_cols;
+    } else if selected.is_empty()
+        && let [first, second, ..] = num_cols.as_slice()
+    {
+        *selected = vec![*first, *second];
     }
+}
+
+fn validate_two_group_selected_columns(source_ds: &DataSheet, spec: &AnalysisSpec) -> Result<(), EngineError> {
+    let AnalysisKind::TwoGroupComparison(tg) = &spec.kind else {
+        return Ok(());
+    };
+    if spec.selected_data_sets.is_empty() {
+        return Ok(());
+    }
+    let is_one_sample =
+        matches!(tg.method, TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. });
+    match &source_ds.archetype {
+        TableArchetype::Column(_) => {
+            let expected = if is_one_sample { 1 } else { 2 };
+            if spec.selected_data_sets.len() != expected {
+                return Err(bad_input(format!(
+                    "`selected_data_sets` for two-group/one-sample test `{:?}` on Column tables must select exactly {expected} column(s) (got {})",
+                    tg.method,
+                    spec.selected_data_sets.len()
+                )));
+            }
+        }
+        TableArchetype::MultipleVariables(mv) => {
+            if is_one_sample {
+                if tg.mv_response_column.is_none() {
+                    let num_count = spec.selected_data_sets.iter().filter(|&&i| mv.variables.get(i).is_some_and(is_mv_numeric_var)).count();
+                    if num_count != 1 {
+                        return Err(bad_input(format!(
+                            "`selected_data_sets` for `{:?}` on Multiple Variables tables must select exactly 1 numeric column (got {num_count})",
+                            tg.method,
+                        )));
+                    }
+                }
+            } else if tg.mv_group_column.is_none() && tg.mv_response_column.is_none() {
+                let cat_count =
+                    spec.selected_data_sets.iter().filter(|&&i| mv.variables.get(i).is_some_and(|v| v.role == VariableRole::Categorical)).count();
+                let num_count = spec.selected_data_sets.iter().filter(|&&i| mv.variables.get(i).is_some_and(is_mv_numeric_var)).count();
+                if cat_count == 0 && num_count != 2 {
+                    return Err(bad_input(format!(
+                        "`selected_data_sets` for `{:?}` on Multiple Variables tables without a categorical grouping column must select exactly 2 numeric columns (got {num_count})",
+                        tg.method,
+                    )));
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn pick_default_mv_fit_col(mv: &MultipleVariablesTable, candidates: impl Iterator<Item = usize>) -> Option<usize> {
@@ -3625,6 +3747,7 @@ const NULLABLE_KIND_FIELDS: &[&str] = &[
     "significant_digits",
     "mv_group_column",
     "mv_response_column",
+    "alternative",
     "permutation_count",
     "permutation_seed",
     "equivalence",
@@ -3833,10 +3956,23 @@ fn apply_custom_kind_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<
             }
         }
         AnalysisKind::TwoGroupComparison(spec) => {
-            if opt_bool_checked(norm, "two_tailed")?.is_none()
-                && let Some(one_tailed) = opt_bool_checked(norm, "one_tailed")?
-            {
+            let has_two_tailed = opt_bool_checked(norm, "two_tailed")?;
+            let has_one_tailed = opt_bool_checked(norm, "one_tailed")?;
+            if let Some(two_tailed) = has_two_tailed {
+                spec.two_tailed = two_tailed;
+            } else if let Some(one_tailed) = has_one_tailed {
                 spec.two_tailed = !one_tailed;
+            }
+            if norm.get("alternative").is_some() {
+                apply_opt_enum_field(norm, "alternative", &mut spec.alternative, "`alternative`")?;
+                if let Some(alt) = spec.alternative
+                    && has_two_tailed.is_none()
+                    && has_one_tailed.is_none()
+                {
+                    spec.two_tailed = matches!(alt, curvebook_doc::analysis::AlternativeHypothesis::TwoSided);
+                }
+            } else if has_two_tailed.is_some() || has_one_tailed.is_some() {
+                spec.alternative = None;
             }
             if let Some(h) = opt_f64_checked(norm, "hypothetical")? {
                 match &mut spec.method {
@@ -4312,6 +4448,7 @@ fn apply_nonlinear_custom_overrides(spec: &mut NonlinearFitSpec, norm: &Value) -
 
 const CUSTOM_HANDLED_PATCH_KEYS: &[&str] = &[
     "method",
+    "alternative",
     "multiplicity",
     "tie_method",
     "reference_levels",

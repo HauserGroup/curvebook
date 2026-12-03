@@ -29,6 +29,7 @@ fn make_link(id: &str, source: LinkSource, start: CellCoord, end: CellCoord, sum
         id: id.into(),
         spec: ImportLinkSpec { source, filter: ImportFilterSpec::default(), placement: ImportPlacementSpec::default() },
         target_range: SheetCellRange::new(start, end),
+        owned_cells: None,
         provenance_summary: summary.into(),
     }
 }

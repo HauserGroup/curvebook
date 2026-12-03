@@ -30,23 +30,69 @@ fn brunner_munzel_permutation_info(res: &ResultSheet) -> Option<(bool, u64)> {
     Some((exact, eval_n))
 }
 
-pub(super) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
-    let tail_text = match s.method {
+fn two_group_tail_text(s: &TwoGroupSpec) -> String {
+    use curvebook_doc::analysis::AlternativeHypothesis;
+
+    let alt = s.effective_alternative();
+    let two_sided_rank = matches!(alt, AlternativeHypothesis::TwoSided);
+    match s.method {
         TwoGroupMethod::KolmogorovSmirnov => {
-            if s.two_tailed {
-                "two-tailed"
+            if two_sided_rank {
+                String::from("two-tailed")
             } else {
-                "two-tailed (the two-sample Kolmogorov-Smirnov test always evaluates a two-sided D statistic)"
+                String::from("two-tailed (the two-sample Kolmogorov-Smirnov test always evaluates a two-sided D statistic)")
             }
         }
-        TwoGroupMethod::BrunnerMunzel => match s.effective_brunner_munzel_alternative() {
-            curvebook_doc::analysis::AlternativeHypothesis::TwoSided => "two-sided",
-            curvebook_doc::analysis::AlternativeHypothesis::Greater => "one-sided (pre-specified alternative: p = P(A < B) + 0.5*P(A = B) > 0.5)",
-            curvebook_doc::analysis::AlternativeHypothesis::Less => "one-sided (pre-specified alternative: p = P(A < B) + 0.5*P(A = B) < 0.5)",
+        TwoGroupMethod::BrunnerMunzel => match alt {
+            AlternativeHypothesis::TwoSided => String::from("two-sided"),
+            AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: p = P(A < B) + 0.5*P(A = B) > 0.5)"),
+            AlternativeHypothesis::Less => String::from("one-sided (pre-specified alternative: p = P(A < B) + 0.5*P(A = B) < 0.5)"),
         },
-        _ if s.two_tailed => "two-tailed",
-        _ => "one-tailed",
-    };
+        TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT => match alt {
+            AlternativeHypothesis::TwoSided => String::from("two-sided"),
+            AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: mean(A) - mean(B) > 0)"),
+            AlternativeHypothesis::Less => String::from("one-sided (pre-specified alternative: mean(A) - mean(B) < 0)"),
+        },
+        TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT => match alt {
+            AlternativeHypothesis::TwoSided => String::from("two-sided"),
+            AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: geometric mean ratio A / B > 1, ln A - ln B > 0)"),
+            AlternativeHypothesis::Less => String::from("one-sided (pre-specified alternative: geometric mean ratio A / B < 1, ln A - ln B < 0)"),
+        },
+        TwoGroupMethod::PairedT => match alt {
+            AlternativeHypothesis::TwoSided => String::from("two-sided"),
+            AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: mean paired difference (A - B) > 0)"),
+            AlternativeHypothesis::Less => String::from("one-sided (pre-specified alternative: mean paired difference (A - B) < 0)"),
+        },
+        TwoGroupMethod::RatioPairedT => match alt {
+            AlternativeHypothesis::TwoSided => String::from("two-sided"),
+            AlternativeHypothesis::Greater => {
+                String::from("one-sided (pre-specified alternative: geometric mean paired ratio (A / B) > 1, ln(A / B) > 0)")
+            }
+            AlternativeHypothesis::Less => {
+                String::from("one-sided (pre-specified alternative: geometric mean paired ratio (A / B) < 1, ln(A / B) < 0)")
+            }
+        },
+        TwoGroupMethod::OneSampleT { hypothetical } => match alt {
+            AlternativeHypothesis::TwoSided => String::from("two-sided"),
+            AlternativeHypothesis::Greater => format!("one-sided (pre-specified alternative: mean > {})", format_exact_float(hypothetical)),
+            AlternativeHypothesis::Less => format!("one-sided (pre-specified alternative: mean < {})", format_exact_float(hypothetical)),
+        },
+        TwoGroupMethod::OneSampleRatioT { hypothetical } => match alt {
+            AlternativeHypothesis::TwoSided => String::from("two-sided"),
+            AlternativeHypothesis::Greater => {
+                format!("one-sided (pre-specified alternative: geometric mean > {})", format_exact_float(hypothetical))
+            }
+            AlternativeHypothesis::Less => {
+                format!("one-sided (pre-specified alternative: geometric mean < {})", format_exact_float(hypothetical))
+            }
+        },
+        _ if two_sided_rank => String::from("two-tailed"),
+        _ => String::from("one-tailed"),
+    }
+}
+
+pub(super) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
+    let tail_text = two_group_tail_text(s);
     let method_desc = match s.method {
         TwoGroupMethod::UnpairedT => String::from(
             "An unpaired Student's t-test assuming equal population variances was performed, accompanied by an F-test and Levene's median test for variance homogeneity.",

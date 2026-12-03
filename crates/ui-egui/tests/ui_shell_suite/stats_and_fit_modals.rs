@@ -1771,6 +1771,90 @@ mod analyze_picker_and_fit_defer_tests {
     }
 
     #[test]
+    fn t_tests_explicit_alternative_selector_ui_and_commit() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::common::{ShellTestState, make_shell_driver_with_state, result_scalar, seed_column_doc};
+        use curvebook_doc::analysis::AlternativeHypothesis;
+        use curvebook_doc::{AnalysisKind, ColumnDesignHint, ResultStatus, SheetId, TwoGroupMethod, TwoGroupSpec};
+        use curvebook_engine::Session;
+        use curvebook_ui_egui::UiApp;
+        use curvebook_ui_egui::egui_shell::Tokens;
+        use curvebook_ui_egui::interaction::ViewportMetrics;
+        use serde_json::json;
+
+        let (doc, col_id) = seed_column_doc(
+            "T-Test Alt UI",
+            "col-tt-alt",
+            "Assay",
+            ColumnDesignHint::UnpairedReplicates,
+            &[("A", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("B", &[10.0, 11.0, 12.0, 13.0, 14.0])],
+        )?;
+        let mut session = Session::from_document(doc);
+        let tg_val =
+            serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..Default::default() }))?;
+        let _ = session.execute("analysis.run", json!({ "sheet_id": "res-tt-alt", "source_sheet_id": col_id.as_str(), "kind": tg_val }))?;
+        let res_id = SheetId::try_new("res-tt-alt")?;
+
+        let mut app = UiApp::from_session(session);
+        app.sync_views();
+        let snap = app.document().clone();
+        assert!(app.canvas_dialogs.open_edit_parameters(&snap, &res_id));
+        let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+        let mut drv = make_shell_driver_with_state(
+            ShellTestState::new(app).with_commit_all().with_merge_passes(),
+            ViewportMetrics::new(1280.0, 820.0, 1.0),
+            tokens,
+        );
+
+        // Unpaired t hides ambiguous checkbox and shows explicit 3-way A vs B direction selector.
+        assert!(drv.frame_meta().find_by_widget_id("edit.tg.two_tailed").is_none());
+        assert!(drv.frame_meta().find_by_widget_id("edit.tg.alt.two_sided").is_some());
+        assert!(drv.frame_meta().find_by_widget_id("edit.tg.alt.greater").is_some());
+        assert!(drv.frame_meta().find_by_widget_id("edit.tg.alt.less").is_some());
+
+        drv.click_widget_id("edit.tg.alt.greater")?;
+        drv.click_widget_id("modal.apply")?;
+        let p_greater = result_scalar(drv.state().app.document().result_sheet(&res_id).ok_or("res-tt-alt")?, "PValue")?;
+        assert!(
+            matches!(
+                &drv.state().app.document().result_sheet(&res_id).ok_or("res-tt-alt")?.analysis.kind,
+                AnalysisKind::TwoGroupComparison(tg)
+                    if tg.alternative == Some(AlternativeHypothesis::Greater) && !tg.two_tailed
+            ),
+            "expected Greater + two_tailed=false"
+        );
+        assert!(p_greater > 0.99, "A < B under H1: A > B must yield large P value, got {p_greater}");
+
+        drv.click_widget_id("edit.tg.alt.less")?;
+        drv.click_widget_id("modal.apply")?;
+        let p_less = result_scalar(drv.state().app.document().result_sheet(&res_id).ok_or("res-tt-alt")?, "PValue")?;
+        assert!(
+            matches!(
+                &drv.state().app.document().result_sheet(&res_id).ok_or("res-tt-alt")?.analysis.kind,
+                AnalysisKind::TwoGroupComparison(tg)
+                    if tg.alternative == Some(AlternativeHypothesis::Less) && !tg.two_tailed
+            ),
+            "expected Less + two_tailed=false"
+        );
+        assert!(p_less < 0.001, "A < B under H1: A < B must yield small P value, got {p_less}");
+
+        // One-sample t also exposes explicit Greater/Less against hypothetical mean (A mean=3 > 0).
+        drv.click_widget_id("edit.tg.one_sample_t")?;
+        assert!(drv.frame_meta().find_by_widget_id("edit.tg.two_tailed").is_none());
+        drv.click_widget_id("edit.tg.alt.greater")?;
+        drv.click_widget_id("modal.apply")?;
+        let p_os_greater = result_scalar(drv.state().app.document().result_sheet(&res_id).ok_or("res-tt-alt")?, "PValue")?;
+        assert!(p_os_greater < 0.01, "mean=3 > 0 under H1: mean > 0 must yield small P value, got {p_os_greater}");
+
+        drv.click_widget_id("edit.tg.alt.less")?;
+        drv.click_widget_id("modal.ok")?;
+        let rs_os_less = drv.state().app.document().result_sheet(&res_id).ok_or("res-tt-alt")?;
+        assert_eq!(rs_os_less.status, ResultStatus::UpToDate);
+        let p_os_less = result_scalar(rs_os_less, "PValue")?;
+        assert!(p_os_less > 0.99, "mean=3 > 0 under H1: mean < 0 must yield large P value, got {p_os_less}");
+        Ok(())
+    }
+
+    #[test]
     fn multiple_row_lognormal_and_ratio_paired_ui_round_trip() {
         use crate::common::{ShellTestState, make_shell_driver_with_state};
         use curvebook_doc::{

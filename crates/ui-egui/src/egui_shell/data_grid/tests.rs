@@ -76,6 +76,7 @@ fn linked_region_guard_opens_on_double_click_and_blocks_outside_clicks() {
             id: String::from("link-1"),
             spec: ImportLinkSpec { source: LinkSource::Clipboard, filter: Default::default(), placement: Default::default() },
             target_range: SheetCellRange::new(curvebook_doc::CellCoord::new(0, 0, 0), curvebook_doc::CellCoord::new(2, 1, 0)),
+            owned_cells: None,
             provenance_summary: String::from("Raw Plate › A1:B3"),
         })
         .expect("add link");
@@ -112,6 +113,7 @@ fn linked_region_popover_unlink_detaches_only_targeted_region() {
             id: String::from("link-1"),
             spec: ImportLinkSpec { source: LinkSource::Clipboard, filter: Default::default(), placement: Default::default() },
             target_range: SheetCellRange::new(curvebook_doc::CellCoord::new(0, 0, 0), curvebook_doc::CellCoord::new(2, 0, 0)),
+            owned_cells: None,
             provenance_summary: String::from("Plate A › A1:A3"),
         })
         .expect("add link-1");
@@ -119,6 +121,7 @@ fn linked_region_popover_unlink_detaches_only_targeted_region() {
             id: String::from("link-2"),
             spec: ImportLinkSpec { source: LinkSource::Clipboard, filter: Default::default(), placement: Default::default() },
             target_range: SheetCellRange::new(curvebook_doc::CellCoord::new(0, 2, 0), curvebook_doc::CellCoord::new(2, 2, 0)),
+            owned_cells: None,
             provenance_summary: String::from("Plate B › C1:C3"),
         })
         .expect("add link-2");
