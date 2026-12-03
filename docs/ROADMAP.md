@@ -22,6 +22,7 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 | Track | Open items | Depends on | Horizon |
 |---|---|---|---|
 | **Desktop usability & docs finish** | [`R10.55`](#r1055-translate-studio-inspector-labels-and-catch-silent-english-fallbacks)–[`R10.58`](#r1058-desktop-notices-that-stay-with-their-project-and-work-with-screen-readers), [`R17.11`](#r1711-keep-desktop-edits-recoverable-when-the-journal-write-fails) (recovery journal) | [`R10.44`](history/roadmap/r10.md#r1044-settings-first-analyze-flow-usability-u3)–[`R10.54`](history/roadmap/r10.md#r1054-excluded-source-cell-indicator-on-downstream-result-sheets), [`R12.15`](history/roadmap/r12.md#r1215-tutorial-first-desktop-getting-started-page-and-tutorial-writing-rule), [`R17.10`](history/roadmap/r17.md#r1710-group-repeated-small-edits-into-one-undo-step) (done) | Current focus |
+| **Interface declutter** | [`R27.1`](#r271-one-home-per-action-inventory-step-counts-and-a-duplicate-control-guard) (inventory + guard) → [`R27.2`](#r272-result-sheets-one-parameters-button-and-one-place-for-assumption-warnings)–[`R27.6`](#r276-merge-near-duplicate-menu-items) → [`R27.7`](#r277-reshoot-site-screenshots-from-realistic-defaults) (screenshots) | `R27.2` and `R27.3` both edit the `top_chrome.rs` toolbar table, so land them in sequence; `R27.7` after `R27.2`–`R27.5`; coordinate `R27.3` with [`R10.55`](#r1055-translate-studio-inspector-labels-and-catch-silent-english-fallbacks) and `R27.2` with [`R10.58`](#r1058-desktop-notices-that-stay-with-their-project-and-work-with-screen-readers) | Current focus |
 | **Desktop & engine maintainability** | [`R16.31`](#r1631-re-home-legacy-tests-and-modules) (`apps/curvebook`, `ui-egui`, source allowlists), [`R16.32`](#r1632-retire-deprecated-wire-parameter-aliases) (release note), [`R16.37`](#r1637-split-oversized-modules-by-responsibility) (`37b`/`37c` remaining splits), [`R16.38`](#r1638-measure-then-decide-on-splitting-ui-egui), [`R16.39`](#r1639-compact-and-prune-integration-tests) | [`R16.22`](history/roadmap/r16.md#r1622-typed-engine-command-enum-and-in-process-execution-path)–[`R16.30`](history/roadmap/r16.md#r1630-forms-rollout), [`R16.33`](history/roadmap/r16.md#r1633-one-import-state-model)–[`R16.36`](history/roadmap/r16.md#r1636-slim-xtask), [`R16.40`](history/roadmap/r16.md#r1640-reconcile-and-archive-landed-streamlining-items) (done); `R16.39` amends `R16.31`; `R16.38` after `R16.37` `ui-egui` splits | Current focus |
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout), [`R17.9`](#r179-word-and-powerpoint-export) (`.docx`/`.pptx`), [`R10.33`](#r1033-advanced-importpaste-special-live-link-persistence--export-figure-options), [`R17.12`](#r1712-extract--rearrange-long-format-tables-with-explicit-variable-roles) (long-format reshape) | Independent | Current focus |
 | **Modern statistical methods** | [`R26.1`](#r261-negative-binomial-regression-for-overdispersed-counts)–[`R26.6`](#r266-bayes-factors-for-t-tests), [`R26.9`](#r269-newcombe-score-interval-for-the-roc-auc)–[`R26.10`](#r2610-ar1-covariance-for-reml-mixed-models); optional [`R26.7`](#r267-bootstrap-estimation-plots-optional) | `R26.7` needs `R26.5` | Current focus |
@@ -98,6 +99,96 @@ The desktop host applies an edit first and writes the crash-recovery journal sec
 - [ ] Commit each GUI intent batch and its journal checkpoint as one rollback scope that also restores `UiApp`-level state. Apply the same rule to live control requests.
 - [ ] Keep a buffered small edit (`R17.10` spinners and steppers) pending when its flush fails to journal, so the next pause, `Enter`, or focus change retries it instead of dropping it.
 - [ ] Test through a human-path test with an injected failing `JournalBackend`: nudge a spinner, then check the document is unchanged, an error banner shows, and the value commits once the backend recovers. Add host-level tests for the menu and control paths.
+
+---
+
+## Current focus — Interface declutter (`R27`)
+
+A 2026-12-03 review of the menus, the contextual toolbar, and the 2026-12-02 site screenshots found that feature breadth is not the problem: the menu bar is a normal size for a scientific graphing app, and the Analyze and New Data Table dialogs already use progressive disclosure well. The friction comes from **the same action shown in several places on one screen**, panels that show every control at once, and numbers cut off when panes are narrow. These break [`interface-design.md` §4](interface-design.md#4-usability-guidelines-u1u12) **U10** ("No two controls do the same thing in the same place") and weaken **U8** and **U9**.
+
+The review also found that `crates/ui-egui/examples/doc_screenshots.rs` deliberately turns on split view, the Family pane, the fit equation and parameter table, brackets plus compact letters, and a hand-written status banner for the site images. Those images show the busiest setup rather than the defaults (`app.family_open` defaults to `false`), so they are not evidence that defaults are cluttered. `R27.7` fixes the images; the other items act only on what the source confirms.
+
+**Rules for every `R27` item:** keep the action reachable (menu bar, command palette, and shortcut stay); when a control is removed, redirect any test that clicks it to the surviving control rather than deleting the test ([`AGENTS.md`](../AGENTS.md) §3 Testing Discipline); state the affected U-guidelines in the PR ([`interface-design.md` §7](interface-design.md#7-review-rule)); and regenerate derived files if a registry changes (`cargo xtask ui-commands`).
+
+### R27.1 One home per action: inventory, step counts, and a duplicate-control guard
+Owner: open · Status: todo · Was: interface clutter review 2026-12-03 · Depends on: none · Gate: none · Est. note: 8–12 h
+
+There is no record of which commands appear in which on-screen controls, and no check that stops a new pane, banner, or toolbar entry from repeating one that is already visible. The U9 step counts for the five key tasks in [`interface-design.md` §4](interface-design.md#key-tasks-for-step-counts-u9) have not been taken, so the other `R27` items have no baseline to improve on.
+
+**Files:** `crates/ui-egui/src/egui_shell/frame_meta.rs` (per-widget `command_id`), `crates/ui-egui/tests/ui_shell_suite/`, `docs/interface-design.md` §4, `docs/evidence/user-interface.md`.
+
+- [ ] Starting from an empty project at 1440×900 with default panes, walk each sheet context (empty workspace, data, Multiple Variables, result, graph, layout, info) and list every visible control by `command_id`, grouped by region (toolbar, pane header, navigator, inspector/Interpret panel, banner, footer). Record the duplicates in `docs/evidence/user-interface.md`.
+- [ ] Count clicks, key presses, and decisions for the five U9 key tasks and record them next to the inventory as the `R27` baseline.
+- [ ] State the rule in [`interface-design.md` §4](interface-design.md#4-usability-guidelines-u1u12) under U10: within one frame, a command has at most one visible on-screen control; the menu bar, command palette, and shortcuts do not count. Allowed exceptions are listed with a reason.
+- [ ] Add a guard in `ui_shell_suite`: render each sheet context from `FrameInspectMeta` and fail when a `command_id` appears on more than one visible, enabled widget, apart from the listed exceptions. Land it with today's duplicates as named exceptions, so each later `R27` item removes its entries.
+
+### R27.2 Result sheets: one Parameters button and one place for assumption warnings
+Owner: open · Status: todo · Was: interface clutter review 2026-12-03 · Depends on: [`R27.1`](#r271-one-home-per-action-inventory-step-counts-and-a-duplicate-control-guard) · Gate: none · Est. note: 10–14 h
+
+On a result sheet, **Parameters** (`ui.editParams.open`) is drawn three times: as the primary toolbar action (`Tier2SheetContext::ResultSheet` in `collect_tier2_actions`, `top_chrome.rs`), in the results pane header (`results_view.rs`, `results.parameters`), and as a button in the Interpret panel (`results_interpret.rs`). An assumption warning also appears three times: the bottom banner with **Inspect Details** and **Why?** (`center_stage.rs`), the Interpret panel list, and the **Inspect Diagnostics** toolbar action. **Copy Methods Report** sits in the toolbar as well as `Analyze ›` and `File › Export ›`.
+
+**Files:** `crates/ui-egui/src/egui_shell/{top_chrome.rs,results_view.rs,center_stage.rs}`, `crates/ui-egui/src/egui_shell/trailing_studio/results_interpret.rs`.
+
+- [ ] Keep **Parameters** in the toolbar only. Remove the pane-header and Interpret-panel buttons, keeping the shortcut hint in the toolbar tooltip.
+- [ ] Give each warning one place: the Interpret panel when it is open, the bottom banner only when it is hidden. Merge **Why?** and **Inspect Details** into one action that opens the Interpret panel at that item.
+- [ ] Reduce the result-sheet toolbar to **Parameters**, **Data Analyzed**, and the **Analyze** overflow. **Copy Methods Report** and **Inspect Diagnostics** stay in the `Analyze` menu and command palette.
+- [ ] Recount U9 key task 2 (one-way ANOVA with Tukey and brackets) and remove the `R27.1` guard exceptions this item clears. The banner wording and severity work stays in [`R10.58`](#r1058-desktop-notices-that-stay-with-their-project-and-work-with-screen-readers).
+
+### R27.3 Graph and layout sheets: drop repeated toolbar actions and group the Layout Composer
+Owner: open · Status: todo · Was: interface clutter review 2026-12-03 · Depends on: [`R27.1`](#r271-one-home-per-action-inventory-step-counts-and-a-duplicate-control-guard); land after [`R27.2`](#r272-result-sheets-one-parameters-button-and-one-place-for-assumption-warnings) (shared `top_chrome.rs` table) · Gate: none · Est. note: 12–16 h
+
+On a graph sheet, the toolbar **Format** (`ui.inspector.open`) does nothing visible while the inspector is already open. On a layout sheet, **Layout Composer** and **Export Figure** are in both the toolbar and the Page Layout Composer panel (`trailing_studio/page_layout.rs`), and **Rulers** is in both the toolbar and the footer (`status_footer.rs`). The toolbar **Page Preset** has a hard-coded English label and always applies the 130 mm preset, while the panel already offers journal column presets. The Page Layout Composer panel shows every page, arrangement, z-order, and insert control at once, and its z-order labels truncate ("Back…").
+
+**Files:** `crates/ui-egui/src/egui_shell/{top_chrome.rs,status_footer.rs}`, `crates/ui-egui/src/egui_shell/trailing_studio/page_layout.rs`, `crates/ui-egui/locales/catalog.tsv`.
+
+- [ ] Graph toolbar: show **Format** only while the inspector is hidden.
+- [ ] Layout toolbar: keep **Layout Composer** (primary) and **Export Figure**; drop **Rulers** (footer and `View` menu keep it) and **Page Preset** (the panel's presets replace it). Remove **Layout Composer** and **Export Figure** from the panel.
+- [ ] Group the panel into collapsible sections: **Page** (size, orientation, margins, DPI, snap), **Arrange** (grid, align, badges, z-order, equal scaling), and **Insert** (graph panels, images, embedded table). Remember the open/closed state per window. Use z-order labels that fit (for example icon buttons with tooltips) and catalog keys for every label (shared with [`R10.55`](#r1055-translate-studio-inspector-labels-and-catch-silent-english-fallbacks)).
+- [ ] Recount U9 key tasks 1 and 5 and remove the `R27.1` guard exceptions this item clears.
+
+### R27.4 Project Navigator: one way to create a sheet, and decide the Family pane's role
+Owner: open · Status: todo · Was: interface clutter review 2026-12-03 · Depends on: [`R27.1`](#r271-one-home-per-action-inventory-step-counts-and-a-duplicate-control-guard) · Gate: none · Est. note: 8–12 h
+
+Each navigator section ends with a **+ New …** row (`leading_dock.rs`), repeating the toolbar **New** button and the `Insert` menu. **+ New Analysis** under Results repeats **Analyze**. When open, the Family pane lists the same sheets as the navigator, so two lists of the same items sit next to each other. Coordinate with [`R10.57`](#r1057-project-navigator-tree-leftright-keys-and-expanded-state), which edits the same file.
+
+**Files:** `crates/ui-egui/src/egui_shell/leading_dock.rs`, `crates/ui-egui/src/lib.rs` (`family_open`), `crates/ui-egui/src/menus/menu_bar.rs` (`View` menu).
+
+- [ ] Replace the per-section **+ New …** rows with one compact **+** on each section header (accessible name "New data table", "New graph", and so on). Drop the Results-section row, since **Analyze** owns that action.
+- [ ] Decide and record the Family pane's role. Recommended: fold it into the navigator as a "Show related sheets" filter on the selected sheet, retiring the second list; otherwise keep it closed by default and draw it only when the selected sheet has relatives.
+- [ ] Update the human-path tests that click the removed rows so they use the surviving control.
+
+### R27.5 Results tables never hide p-values or test statistics
+Owner: open · Status: todo · Was: interface clutter review 2026-12-03 · Depends on: none · Gate: none · Est. note: 6–10 h
+
+When the results pane is narrow (for example beside a graph in split view), numeric cells truncate with an ellipsis ("0.001…", "< 0.00…"), hiding the value the user came for. Numbers must never be cut off silently.
+
+**Files:** `crates/ui-egui/src/egui_shell/results_view.rs` (column widths, `format_result_cell_semantic_localized`).
+
+- [ ] Give numeric columns a minimum width that fits their formatted value under the active `p_value_format` and significant figures. When the pane cannot fit all columns, scroll horizontally instead of truncating, keeping the row-label column pinned.
+- [ ] Allow truncation only in text columns, with the full text in a tooltip and in the AccessKit name (shared with [`R10.56`](#r1056-keyboard-navigation-and-accessible-cells-in-results-tables)).
+- [ ] Test through a human-path test at a narrow split ratio: every rendered p-value and statistic equals the headless formatted value, with no ellipsis.
+
+### R27.6 Merge near-duplicate menu items
+Owner: open · Status: todo · Was: interface clutter review 2026-12-03 · Depends on: none · Gate: none · Est. note: 4–6 h
+
+The menu bar is a reasonable size, but some entries split one idea into several items: `Data › Freeze` and `Unfreeze`; `Graph › Format` and `Format Points`; five paste commands in `Edit`; and three exclusion commands in `Edit`.
+
+**Files:** `crates/ui-egui/src/menus/menu_bar.rs`, `crates/ui-egui/src/menus/{ui_commands.rs,tooltips.rs}`, `crates/ui-egui/locales/catalog.tsv`, `crates/mcp/src/ui_catalog.rs` (regenerated).
+
+- [ ] Show one **Freeze Sheet** / **Unfreeze Sheet** item whose label follows the sheet's state.
+- [ ] Move **Paste Transposed**, **Paste Link**, **Paste Result Table**, and **Paste Image** into an `Edit › Paste Special ▸` submenu, keeping **Cut**, **Copy**, and **Paste** at the top level.
+- [ ] Group the exclusion commands under `Edit › Exclusions ▸`, and decide whether **Format Points** stays a menu item or becomes an inspector section.
+- [ ] Keep every command ID unchanged so shortcuts, MCP, and scripts keep working. Run `cargo xtask ui-commands --check`.
+
+### R27.7 Reshoot site screenshots from realistic defaults
+Owner: open · Status: todo · Was: interface clutter review 2026-12-03 · Depends on: [`R27.2`](#r272-result-sheets-one-parameters-button-and-one-place-for-assumption-warnings)–[`R27.5`](#r275-results-tables-never-hide-p-values-or-test-statistics) · Gate: none · Est. note: 3–5 h
+
+`doc_screenshots.rs` builds the site images with split view, the Family pane, fit equation and parameter table, brackets plus compact letters, and a hand-written status banner reading "One-Way ANOVA | Tukey Post-Hoc | CLD & Brackets | QOL-7 Diagnostics". The banner shows an internal ID (breaking U2) and the images present CurveBook as busier than its defaults.
+
+**Files:** `crates/ui-egui/examples/doc_screenshots.rs`, `docs/images/workspace-*.png`, `docs/images/tutorial-step*.png`.
+
+- [ ] Build each scene with default pane visibility and default overlays, opening split view or extra overlays only where a page is explaining that feature, and drop the hand-written banner.
+- [ ] Regenerate the images and pass `cargo xtask screenshots --check` and `cargo xtask docs-site --check`.
 
 ---
 
