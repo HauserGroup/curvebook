@@ -427,3 +427,161 @@ fn clean_open_save_clears_dirty_and_recovery_blocks_fs_wal_preserving_stale_leas
     let _ = seeded.close_journal_cleanly(final_journal)?;
     Ok(())
 }
+
+#[test]
+fn menu_commands_roll_back_state_and_bookkeeping_when_journal_write_fails() -> Result<(), Box<dyn std::error::Error>> {
+    let td = TempDirGuard::new("r17-11-menu")?;
+    let archive = td.child("recent-check.curvebook");
+    save_project_file(&archive, &crate::common::build_col_doc("d-open", "Opened", &[("A", &[1.0])])?)?;
+
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: None, ..DesktopHostConfig::default() });
+    let wid = rt.open_window(None, ViewportMetrics::default())?;
+    let (backend, handle) = crate::common::ToggleableFailingJournalBackend::new(false);
+    let (journal, _) = CrashRecoveryJournal::open_or_recover(backend, "r17-11-menu", 60_000, 1_000)?;
+    {
+        let win = rt.window_mut(wid)?;
+        win.attach_recovery_journal(journal);
+        win.checkpoint_recovery_journal()?;
+    }
+
+    // Fail journal writes: wire `execute_and_journal`, typed `execute_typed_and_journal`, and
+    // `project.open` must all roll back document, undo stack, `mutation_seq`, `dirty_commands`,
+    // and `recent_items`.
+    handle.set_fail_writes(true);
+    {
+        let win = rt.window_mut(wid)?;
+        let seq_before = win.app().mutation_seq();
+        assert!(
+            win.execute_and_journal("sheet.createData", json!({ "sheet_id": "d-wire", "kind": "column", "cols": 1, "rows": 2 })).is_err(),
+            "wire menu command must fail when journal write fails"
+        );
+        assert!(win.app().document().data_sheets.is_empty());
+        assert_eq!(win.app().session().undo_depth(), 0);
+        assert_eq!(win.app().mutation_seq(), seq_before);
+        assert!(win.dirty_commands().is_empty());
+        assert!(!win.has_unsaved_changes());
+
+        assert!(
+            win.execute_typed_and_journal(curvebook_engine::EngineCommand::SheetCreateData(curvebook_engine::cmd::sheet::CreateDataParams {
+                sheet_id: Some(String::from("d-typed")),
+                title: Some(String::from("Typed")),
+                kind: Some(String::from("column")),
+                cols: Some(1),
+                rows: Some(2),
+                auto_graph: Some(false),
+                ..Default::default()
+            }))
+            .is_err(),
+            "typed menu command must fail when journal write fails"
+        );
+        assert!(win.app().document().data_sheets.is_empty());
+        assert_eq!(win.app().session().undo_depth(), 0);
+        assert_eq!(win.app().mutation_seq(), seq_before);
+        assert!(win.dirty_commands().is_empty());
+
+        assert!(
+            win.execute_and_journal("project.open", json!({ "path": archive.display().to_string() })).is_err(),
+            "project.open must roll back when journal checkpoint fails"
+        );
+        assert!(win.app().document().data_sheets.is_empty());
+        assert!(win.app().recent_items().files.is_empty(), "recent_items must not advance when journal write fails");
+        assert_eq!(win.app().mutation_seq(), seq_before);
+    }
+
+    // Recover journal writes: both wire and typed paths succeed and persist to the journal.
+    handle.set_fail_writes(false);
+    {
+        let win = rt.window_mut(wid)?;
+        win.execute_and_journal("sheet.createData", json!({ "sheet_id": "d-wire", "kind": "column", "cols": 1, "rows": 2 }))?;
+        win.execute_typed_and_journal(curvebook_engine::EngineCommand::TableSetCell(curvebook_engine::cmd::table::SetCellParams {
+            sheet_id: String::from("d-wire"),
+            coord: curvebook_engine::cmd::table::CoordInput { coord: None, row: Some(0), col: Some(0), subcol: None },
+            cell: curvebook_engine::cmd::table::CellPayloadFields {
+                value: json!(42.5),
+                decimal_separator: None,
+                parse_asterisk_exclusion: None,
+                excluded: None,
+            },
+        }))?;
+        assert_eq!(win.app().session().undo_depth(), 2);
+        assert_eq!(win.dirty_commands(), &["sheet.createData", "table.setCell"]);
+    }
+
+    let (recovered, _, _) = Session::open_with_recovery(handle.snapshot_backend()?, "r17-11-menu-rec", 60_000, 200_000)?;
+    let ds = recovered.document().data_sheet(&SheetId::new("d-wire")).ok_or("missing recovered d-wire")?;
+    assert_eq!(ds.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()), Some(42.5));
+    Ok(())
+}
+
+#[test]
+fn control_requests_roll_back_ui_and_journal_when_journal_write_fails() -> Result<(), Box<dyn std::error::Error>> {
+    let auth = ControlAuth::from_token("test-r17-11-control-rollback-token")?;
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig { recovery_root: None, ..DesktopHostConfig::default() });
+    let wid = rt.open_window(None, ViewportMetrics::default())?;
+    let (backend, handle) = crate::common::ToggleableFailingJournalBackend::new(false);
+    let (journal, _) = CrashRecoveryJournal::open_or_recover(backend, "r17-11-ctrl", 60_000, 1_000)?;
+    {
+        let win = rt.window_mut(wid)?;
+        win.attach_recovery_journal(journal);
+        win.execute_and_journal("sheet.createData", json!({ "sheet_id": "d-ctrl", "kind": "column", "cols": 1, "rows": 3 }))?;
+        win.execute_and_journal("table.setCell", json!({ "sheet_id": "d-ctrl", "row": 0, "col": 0, "value": 10.0 }))?;
+        win.checkpoint_recovery_journal()?;
+    }
+
+    let baseline_wal_len = handle.snapshot_backend()?.read_journal_bytes()?.len();
+    handle.set_fail_writes(true);
+    {
+        let win = rt.window_mut(wid)?;
+        let seq_before = win.app().mutation_seq();
+        let undo_before = win.app().session().undo_depth();
+        let dirty_before = win.dirty_commands().to_vec();
+
+        let reqs = [
+            json!({ "id": "c1", "method": "command.run", "token": auth.as_str(), "command": "table.setCell", "params": { "sheet_id": "d-ctrl", "row": 0, "col": 0, "value": 99.0 } }),
+            json!({ "id": "c2", "method": "engine.execute", "token": auth.as_str(), "params": { "command_id": "table.setCell", "params": { "sheet_id": "d-ctrl", "row": 1, "col": 0, "value": 88.0 } } }),
+            json!({ "id": "c3", "method": "command.batch", "token": auth.as_str(), "params": { "atomic": true, "commands": [
+                { "command": "table.setCell", "params": { "sheet_id": "d-ctrl", "row": 0, "col": 0, "value": 77.0 } },
+                { "command": "table.setCell", "params": { "sheet_id": "d-ctrl", "row": 1, "col": 0, "value": 66.0 } }
+            ] } }),
+        ];
+        let (lines, quit) = send_control_lines(win, &auth, &reqs)?;
+        assert!(!quit && lines.len() == 3);
+        assert_eq!(lines.iter().map(|v| v["ok"].as_bool()).collect::<Vec<_>>(), vec![Some(false), Some(false), Some(false)]);
+
+        // Also test live control frame dispatch rollback.
+        let frame_req = format!(
+            "{}\n",
+            json!({ "id": "c4", "method": "command.run", "token": auth.as_str(), "command": "table.setCell", "params": { "sheet_id": "d-ctrl", "row": 2, "col": 0, "value": 55.0 } })
+        );
+        let frame_out = win.dispatch_live_control_frame_with_hook(frame_req.as_bytes(), &auth, true, |_, _| Ok(()))?;
+        let frame_resp: Value = serde_json::from_slice(&frame_out.response_bytes)?;
+        assert_eq!(frame_resp["ok"], json!(false));
+
+        let ds = win.app().document().data_sheet(&SheetId::new("d-ctrl")).ok_or("missing d-ctrl")?;
+        assert_eq!(ds.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()), Some(10.0));
+        assert_eq!(ds.cell(CellCoord::new(1, 0, 0)).and_then(|c| c.active_number()), None);
+        assert_eq!(ds.cell(CellCoord::new(2, 0, 0)).and_then(|c| c.active_number()), None);
+        assert_eq!(win.app().mutation_seq(), seq_before);
+        assert_eq!(win.app().session().undo_depth(), undo_before);
+        assert_eq!(win.dirty_commands(), dirty_before.as_slice());
+        assert_eq!(handle.snapshot_backend()?.read_journal_bytes()?.len(), baseline_wal_len);
+    }
+
+    // Recover journal writes: multi-step batch succeeds and is recoverable.
+    handle.set_fail_writes(false);
+    {
+        let win = rt.window_mut(wid)?;
+        let reqs = [json!({ "id": "c5", "method": "command.batch", "token": auth.as_str(), "params": { "atomic": true, "commands": [
+            { "command": "table.setCell", "params": { "sheet_id": "d-ctrl", "row": 0, "col": 0, "value": 12.5 } },
+            { "command": "table.setCell", "params": { "sheet_id": "d-ctrl", "row": 1, "col": 0, "value": 34.5 } }
+        ] } })];
+        let (lines, quit) = send_control_lines(win, &auth, &reqs)?;
+        assert!(!quit && lines.len() == 1 && lines[0]["ok"] == json!(true));
+    }
+
+    let (recovered, _, _) = Session::open_with_recovery(handle.snapshot_backend()?, "r17-11-ctrl-rec", 60_000, 200_000)?;
+    let ds = recovered.document().data_sheet(&SheetId::new("d-ctrl")).ok_or("missing recovered d-ctrl")?;
+    assert_eq!(ds.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()), Some(12.5));
+    assert_eq!(ds.cell(CellCoord::new(1, 0, 0)).and_then(|c| c.active_number()), Some(34.5));
+    Ok(())
+}

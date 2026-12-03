@@ -701,3 +701,114 @@ pub fn build_col_doc(sheet_id: &str, title: &str, cols: &[(&str, &[f64])]) -> Re
     doc.add_data_sheet(DataSheet::new(sheet_id, title, TableArchetype::Column(tbl))?)?;
     Ok(doc)
 }
+
+/// Shared handle to inspect and toggle an injected [`ToggleableFailingJournalBackend`] (`R17.11`).
+#[derive(Clone)]
+pub struct FailingJournalHandle {
+    pub fail_writes: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub inner: std::sync::Arc<curvebook_platform::sync::Mutex<curvebook_format::MemoryJournalBackend>>,
+}
+
+impl FailingJournalHandle {
+    /// Set whether subsequent snapshot/WAL writes should fail with an I/O error.
+    pub fn set_fail_writes(&self, fail: bool) {
+        self.fail_writes.store(fail, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Clone the underlying [`curvebook_format::MemoryJournalBackend`] for crash-recovery checks.
+    pub fn snapshot_backend(&self) -> Result<curvebook_format::MemoryJournalBackend, String> {
+        self.inner.lock().map(|g| g.clone()).map_err(|_| String::from("failing journal mutex poisoned"))
+    }
+}
+
+/// In-memory [`curvebook_format::JournalBackend`] whose snapshot and WAL writes can be toggled
+/// between failing and succeeding at runtime for `R17.11` rollback & retry tests.
+pub struct ToggleableFailingJournalBackend {
+    fail_writes: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    inner: std::sync::Arc<curvebook_platform::sync::Mutex<curvebook_format::MemoryJournalBackend>>,
+}
+
+impl ToggleableFailingJournalBackend {
+    /// Construct a new backend paired with its [`FailingJournalHandle`].
+    #[must_use]
+    pub fn new(initial_fail_writes: bool) -> (Self, FailingJournalHandle) {
+        let fail_writes = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(initial_fail_writes));
+        let inner =
+            std::sync::Arc::new(curvebook_platform::sync::Mutex::named("r17_11_failing_journal", curvebook_format::MemoryJournalBackend::new()));
+        let handle = FailingJournalHandle { fail_writes: std::sync::Arc::clone(&fail_writes), inner: std::sync::Arc::clone(&inner) };
+        (Self { fail_writes, inner }, handle)
+    }
+
+    fn check_write_allowed(&self, op: &str) -> Result<(), curvebook_format::FormatError> {
+        if self.fail_writes.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(curvebook_format::FormatError::Io(format!("injected journal write failure during {op}")));
+        }
+        Ok(())
+    }
+
+    fn lock_inner(&self) -> Result<curvebook_platform::sync::MutexGuard<'_, curvebook_format::MemoryJournalBackend>, curvebook_format::FormatError> {
+        self.inner.lock().map_err(|_| curvebook_format::FormatError::Io(String::from("failing journal mutex poisoned")))
+    }
+}
+
+impl curvebook_format::JournalBackend for ToggleableFailingJournalBackend {
+    fn acquire_lease(
+        &mut self,
+        lease: &curvebook_format::JournalLockLease,
+        now_epoch_ms: u64,
+    ) -> Result<Option<curvebook_format::JournalLockLease>, curvebook_format::FormatError> {
+        self.lock_inner()?.acquire_lease(lease, now_epoch_ms)
+    }
+
+    fn renew_lease(&mut self, lease: &curvebook_format::JournalLockLease, now_epoch_ms: u64) -> Result<(), curvebook_format::FormatError> {
+        self.lock_inner()?.renew_lease(lease, now_epoch_ms)
+    }
+
+    fn release_lease(&mut self, owner_id: &str) -> Result<(), curvebook_format::FormatError> {
+        self.lock_inner()?.release_lease(owner_id)
+    }
+
+    fn read_lease(&self) -> Result<Option<curvebook_format::JournalLockLease>, curvebook_format::FormatError> {
+        self.lock_inner()?.read_lease()
+    }
+
+    fn write_snapshot_atomic(&mut self, bytes: &[u8]) -> Result<(), curvebook_format::FormatError> {
+        self.check_write_allowed("write_snapshot_atomic")?;
+        self.lock_inner()?.write_snapshot_atomic(bytes)
+    }
+
+    fn write_snapshot_with_seq(&mut self, bytes: &[u8], covered_seq: u64) -> Result<(), curvebook_format::FormatError> {
+        self.check_write_allowed("write_snapshot_with_seq")?;
+        self.lock_inner()?.write_snapshot_with_seq(bytes, covered_seq)
+    }
+
+    fn read_snapshot(&self) -> Result<Option<Vec<u8>>, curvebook_format::FormatError> {
+        self.lock_inner()?.read_snapshot()
+    }
+
+    fn read_snapshot_covered_seq(&self) -> Result<Option<u64>, curvebook_format::FormatError> {
+        self.lock_inner()?.read_snapshot_covered_seq()
+    }
+
+    fn clear_snapshot_covered_seq(&mut self) -> Result<(), curvebook_format::FormatError> {
+        self.lock_inner()?.clear_snapshot_covered_seq()
+    }
+
+    fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), curvebook_format::FormatError> {
+        self.check_write_allowed("append_journal_line")?;
+        self.lock_inner()?.append_journal_line(ndjson_line)
+    }
+
+    fn read_journal_bytes(&self) -> Result<Vec<u8>, curvebook_format::FormatError> {
+        self.lock_inner()?.read_journal_bytes()
+    }
+
+    fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), curvebook_format::FormatError> {
+        self.check_write_allowed("replace_journal_bytes_atomic")?;
+        self.lock_inner()?.replace_journal_bytes_atomic(bytes)
+    }
+
+    fn clear_journal(&mut self) -> Result<(), curvebook_format::FormatError> {
+        self.lock_inner()?.clear_journal()
+    }
+}

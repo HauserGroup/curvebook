@@ -11,8 +11,8 @@ use crate::i18n::tr;
 
 use super::helpers::{MediaControlsSpec, StudioButtonSpec, StudioChipSpec, render_canvas_media_buttons, studio_chip, studio_full_button};
 use super::{
-    LayoutPanelSizeDraft, PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState, build_panel_size_draft_command,
-    overlay_pending_layout_items, set_studio_panel_size_preview,
+    LayoutPanelSizeDraft, PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState, overlay_pending_layout_items,
+    set_studio_panel_size_preview,
 };
 
 /// Auto-arrange `LiveGraph`/`LiveTable` panels inside the printable page bounds, expanding rows
@@ -593,9 +593,7 @@ fn render_selected_panel_bounds_controls(
     intents: &mut PendingUiIntents,
 ) {
     let flush_existing_draft = |state: &mut TrailingStudioEguiState, intents: &mut PendingUiIntents| {
-        if let Some(draft) = state.panel_size_draft.take()
-            && let Some((cmd_id, params)) = build_panel_size_draft_command(app.document(), &draft)
-        {
+        if let Some((cmd_id, params)) = state.take_panel_size_draft_for_flush(app.document()) {
             intents.push_engine(cmd_id, params);
         }
     };

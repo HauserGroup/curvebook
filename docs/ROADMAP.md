@@ -74,16 +74,16 @@ Owner: open · Status: todo · Was: opportunity review 2026-12-03 · Depends on:
 - [ ] Test through a human-path test that walks headers and sheets by keyboard, collapses and expands a section, and checks the AccessKit expanded state.
 
 ### R17.11 Keep desktop edits recoverable when the journal write fails
-Owner: open · Status: todo · Was: opportunity review 2026-12-03 · Depends on: [`R17.10`](history/roadmap/r17.md#r1710-group-repeated-small-edits-into-one-undo-step) (done) · Gate: none · Est. note: 12–18 h
+Owner: bugfix/R17.11-desktop-journal-rollback · Status: in progress · Was: opportunity review 2026-12-03 · Depends on: [`R17.10`](history/roadmap/r17.md#r1710-group-repeated-small-edits-into-one-undo-step) (done) · Gate: none · Est. note: 12–18 h
 
 The desktop host applies an edit first and writes the crash-recovery journal second, so a failed journal write leaves the edit visible in memory but not recoverable after a crash. This happens on all three desktop paths: menu commands (`execute_and_journal` / `execute_typed_and_journal` in `apps/curvebook/src/desktop_host/mod.rs`), GUI intent batches (`commit_all_if_settled` followed by `record_ui_mutation_checkpoint` in `apps/curvebook/src/gui_window.rs`), and live control requests (`apply_control_journal_steps`). The engine already rolls back on journal failure (`Session::execute_and_record`, `execute_typed_and_record`, and `execute_atomic_group` in `crates/engine/src/lib.rs`), but the desktop host does not use it.
 
 **Files:** `apps/curvebook/src/{desktop_host/mod.rs,desktop_host/file_ops.rs,gui_window.rs,live_control.rs}`, `crates/ui-egui/src/lib.rs` (`UiApp::execute_command` / `execute_typed`), `crates/ui-egui/src/egui_shell/trailing_studio/mod.rs` (buffered small edits).
 
-- [ ] Route menu commands through the engine's journal-aware execution, adding a `UiApp` entry point that takes the journal so `mutation_seq`, the batch undo log, and recent files only advance when the journal write succeeds.
-- [ ] Commit each GUI intent batch and its journal checkpoint as one rollback scope that also restores `UiApp`-level state. Apply the same rule to live control requests.
-- [ ] Keep a buffered small edit (`R17.10` spinners and steppers) pending when its flush fails to journal, so the next pause, `Enter`, or focus change retries it instead of dropping it.
-- [ ] Test through a human-path test with an injected failing `JournalBackend`: nudge a spinner, then check the document is unchanged, an error banner shows, and the value commits once the backend recovers. Add host-level tests for the menu and control paths.
+- [x] Route menu commands through the engine's journal-aware execution, adding a `UiApp` entry point that takes the journal so `mutation_seq`, the batch undo log, and recent files only advance when the journal write succeeds.
+- [x] Commit each GUI intent batch and its journal checkpoint as one rollback scope that also restores `UiApp`-level state. Apply the same rule to live control requests.
+- [x] Keep a buffered small edit (`R17.10` spinners and steppers) pending when its flush fails to journal, so the next pause, `Enter`, or focus change retries it instead of dropping it.
+- [x] Test through a human-path test with an injected failing `JournalBackend`: nudge a spinner, then check the document is unchanged, an error banner shows, and the value commits once the backend recovers. Add host-level tests for the menu and control paths.
 
 ---
 

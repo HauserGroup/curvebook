@@ -2,6 +2,7 @@
 
 //! Crash-recovery journal lease management, stale-directory discovery, and isolated journal allocation.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,10 +10,94 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use curvebook_doc::ErrorCode;
 use curvebook_engine::{ExternalPathPolicy, Session};
 use curvebook_format::recovery::{JournalLockLease, is_lease_reclaimable};
-use curvebook_format::{CrashRecoveryJournal, DirectoryJournalBackend, JournalBackend, RecoveryReport};
+use curvebook_format::{CrashRecoveryJournal, DirectoryJournalBackend, FormatError, JournalBackend, JournalRecoveryWarning, RecoveryReport};
 use curvebook_math::SafeClamp;
 
 use super::DesktopWindowId;
+
+/// Type-erased [`JournalBackend`] owned by [`super::DesktopWindowSession`] so production windows
+/// use [`DirectoryJournalBackend`] while tests can inject custom or failing backends (`R17.11`).
+pub struct BoxedJournalBackend(Box<dyn JournalBackend + Send>);
+
+impl BoxedJournalBackend {
+    /// Wrap any `Send + 'static` [`JournalBackend`] implementation.
+    #[must_use]
+    pub fn new<B: JournalBackend + Send + 'static>(backend: B) -> Self {
+        Self(Box::new(backend))
+    }
+}
+
+impl fmt::Debug for BoxedJournalBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("BoxedJournalBackend(..)")
+    }
+}
+
+impl JournalBackend for BoxedJournalBackend {
+    fn acquire_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<Option<JournalLockLease>, FormatError> {
+        self.0.acquire_lease(lease, now_epoch_ms)
+    }
+
+    fn renew_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<(), FormatError> {
+        self.0.renew_lease(lease, now_epoch_ms)
+    }
+
+    fn release_lease(&mut self, owner_id: &str) -> Result<(), FormatError> {
+        self.0.release_lease(owner_id)
+    }
+
+    fn read_lease(&self) -> Result<Option<JournalLockLease>, FormatError> {
+        self.0.read_lease()
+    }
+
+    fn write_snapshot_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+        self.0.write_snapshot_atomic(bytes)
+    }
+
+    fn write_snapshot_with_seq(&mut self, bytes: &[u8], covered_seq: u64) -> Result<(), FormatError> {
+        self.0.write_snapshot_with_seq(bytes, covered_seq)
+    }
+
+    fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError> {
+        self.0.read_snapshot()
+    }
+
+    fn read_snapshot_covered_seq(&self) -> Result<Option<u64>, FormatError> {
+        self.0.read_snapshot_covered_seq()
+    }
+
+    fn read_snapshot_covered_seq_for(&self, snapshot_bytes: &[u8]) -> Result<Option<u64>, FormatError> {
+        self.0.read_snapshot_covered_seq_for(snapshot_bytes)
+    }
+
+    fn clear_snapshot_covered_seq(&mut self) -> Result<(), FormatError> {
+        self.0.clear_snapshot_covered_seq()
+    }
+
+    fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), FormatError> {
+        self.0.append_journal_line(ndjson_line)
+    }
+
+    fn read_journal_bytes(&self) -> Result<Vec<u8>, FormatError> {
+        self.0.read_journal_bytes()
+    }
+
+    fn open_journal_stream(&self, max_bytes: usize) -> Result<Option<Box<dyn std::io::BufRead + '_>>, FormatError> {
+        self.0.open_journal_stream(max_bytes)
+    }
+
+    fn take_recovery_warnings(&mut self) -> Vec<JournalRecoveryWarning> {
+        self.0.take_recovery_warnings()
+    }
+
+    fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+        self.0.replace_journal_bytes_atomic(bytes)
+    }
+
+    fn clear_journal(&mut self) -> Result<(), FormatError> {
+        self.0.clear_journal()
+    }
+}
 
 pub(super) const DEFAULT_RECOVERY_LOCK_TTL_MS: u64 = 5 * 60 * 1000;
 
@@ -41,16 +126,16 @@ pub(super) fn recovery_owner_for_window(window_id: DesktopWindowId) -> String {
 const RECOVERY_LEASE_MAX_RENEW_INTERVAL_MS: u64 = 30_000;
 const WALL_CLOCK_EPOCH_MIN_MS: u64 = 1_000_000_000_000;
 
-fn lease_renewal_timestamp(journal: &CrashRecoveryJournal<DirectoryJournalBackend>) -> u64 {
+fn lease_renewal_timestamp<B: JournalBackend>(journal: &CrashRecoveryJournal<B>) -> u64 {
     if journal.lease().acquired_epoch_ms >= WALL_CLOCK_EPOCH_MIN_MS { current_epoch_ms() } else { journal.lease().acquired_epoch_ms }
 }
 
-pub(super) fn renew_journal_lease_on_command(journal: &mut CrashRecoveryJournal<DirectoryJournalBackend>) -> Result<(), String> {
+pub(super) fn renew_journal_lease_on_command<B: JournalBackend>(journal: &mut CrashRecoveryJournal<B>) -> Result<(), String> {
     let ts = lease_renewal_timestamp(journal);
     journal.renew_lease(ts).map_err(|err| format!("failed to renew recovery lease: {err}"))
 }
 
-pub(super) fn maybe_renew_journal_lease_periodically(journal: &mut CrashRecoveryJournal<DirectoryJournalBackend>) {
+pub(super) fn maybe_renew_journal_lease_periodically<B: JournalBackend>(journal: &mut CrashRecoveryJournal<B>) {
     if journal.lease().acquired_epoch_ms < WALL_CLOCK_EPOCH_MIN_MS {
         return;
     }
@@ -63,7 +148,7 @@ pub(super) fn maybe_renew_journal_lease_periodically(journal: &mut CrashRecovery
     }
 }
 
-pub(super) fn abort_journal_lease_best_effort(journal: CrashRecoveryJournal<DirectoryJournalBackend>) {
+pub(super) fn abort_journal_lease_best_effort<B: JournalBackend>(journal: CrashRecoveryJournal<B>) {
     let owner_id = journal.lease().owner_id.clone();
     let mut backend = journal.abandon();
     let _ = backend.release_lease(&owner_id);
