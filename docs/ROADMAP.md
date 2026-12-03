@@ -439,7 +439,7 @@ Prepares the Cloudflare side and documents it. The apex site does not change, an
 - [ ] After the first `R12.18` deploy, attach `search.curvebook.org` as the Worker's custom domain. Confirm `https://curvebook.org/` still answers `server: GitHub.com` with no `cf-ray` header, and record the result in `docs/history/release/pages-verification.md`.
 
 ### R12.18 Search loader and in-memory Worker
-Owner: open · Status: todo · Was: documentation audit 2026-12-03 · Depends on: [`R12.17`](#r1217-set-up-searchcurvebookorg-on-cloudflare) for deployment only (code and tests do not need it) · Gate: none · Est. note: 16–24 h
+Owner: Claude · Status: in progress · Was: documentation audit 2026-12-03 · Depends on: [`R12.17`](#r1217-set-up-searchcurvebookorg-on-cloudflare) for deployment only (code and tests do not need it) · Gate: none · Est. note: 16–24 h
 
 Builds, tests and deploys the search. It is reachable at the Worker's `*.workers.dev` address until `R12.17` attaches the custom domain. Outside `site/search-worker/` it touches only the search workflows, `ci.yml` (`classify`, a `search` job and `gate`), `dependabot.yml`, `ATTRIBUTION.md`, and the workflow-pinning allowlist test in `xtask/tests/xtask_suite/policy_and_security.rs`.
 
