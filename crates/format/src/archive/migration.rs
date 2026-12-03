@@ -70,6 +70,7 @@ result_sheet_migration_step!(
     migrate_v4_to_v5 => 5,
     migrate_v5_to_v6 => 6,
     migrate_v6_to_v7 => 7,
+    migrate_v9_to_v10 => 10,
 );
 
 fn migrate_v7_to_v8(value: &mut serde_json::Value) -> Result<(), FormatError> {
@@ -95,11 +96,6 @@ fn migrate_v8_to_v9(value: &mut serde_json::Value) -> Result<(), FormatError> {
             migrate_v8_data_sheet_json_to_v9(ds);
         }
     }
-    Ok(())
-}
-
-fn migrate_v9_to_v10(value: &mut serde_json::Value) -> Result<(), FormatError> {
-    migrate_result_sheet_step(value, 10);
     Ok(())
 }
 

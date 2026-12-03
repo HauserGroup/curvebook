@@ -652,12 +652,7 @@ impl EditAnalysisParametersState {
                 }
                 AnalysisKind::TwoGroupComparison(t) => {
                     t.method = this.two_group_memory.resolve(assume_gaussian, matched, Some(t.method));
-                    if !matches!(
-                        t.method,
-                        TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT | TwoGroupMethod::PairedT | TwoGroupMethod::OneSampleT { .. }
-                    ) {
-                        t.equivalence = None;
-                    }
+                    crate::modal_predicates::sanitize_two_group_method_options(t);
                 }
                 _ => {}
             }
@@ -695,6 +690,7 @@ impl EditAnalysisParametersState {
             }
             AnalysisKind::TwoGroupComparison(t) => {
                 t.method = this.two_group_memory.resolve(this.assume_gaussian, matched, Some(t.method));
+                crate::modal_predicates::sanitize_two_group_method_options(t);
             }
             AnalysisKind::FactorialAnova(f) => {
                 f.repeated_measures = if matched { RepeatedMeasuresDesign::RowFactorMatched } else { RepeatedMeasuresDesign::None };
@@ -931,9 +927,7 @@ impl EditAnalysisParametersState {
                         (TwoGroupMethod::WelchT | TwoGroupMethod::UnpairedT, false) => TwoGroupMethod::UnpairedT,
                         (other, false) => other,
                     };
-                    if enabled {
-                        two.bayes_factor = None;
-                    }
+                    crate::modal_predicates::sanitize_two_group_method_options(two);
                     true
                 }
                 _ => false,

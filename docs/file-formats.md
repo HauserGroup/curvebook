@@ -59,15 +59,12 @@ Schema v9 (`migrate_v8_to_v9`, all additive with `serde(default)`) adds:
 - Two-subcolumn no-`N` summary modes `SubcolumnMode::{MeanSd, MeanSem}` across XY (Y and `XColumnMode::Numbers`), Column, and Grouped tables, plus `MeanLowHigh`, `UpperLowerLimits`, and `MedianIqr` on `ColumnTable` governed by the canonical summary-mode matrix, and
 - `origin: Option<SheetOrigin>` on all five sheet structs for removable navigator origin badges on merged sheets (wired into `DataSheetVisitor`, `RawResultSheet`, and cleared in `strip_project_data_for_template`).
 
-Schema v10 (`CURRENT_SCHEMA_VERSION = 10`, `migrate_v9_to_v10`, all additive with `serde(default)`) adds `R26` modern statistical method spec extensions:
-- `GlmFamily::NegativeBinomial` (NB2 log-link overdispersed count regression; `R26.1`),
+Schema v10 (`CURRENT_SCHEMA_VERSION = 10`, `migrate_v9_to_v10`, all additive with `serde(default)`) adds the `R26` Wave 2 statistical method spec extensions:
 - `TwoGroupSpec::equivalence` (`Option<EquivalenceSpec>` with `EquivalenceBoundsUnit::{Raw, Standardized}` for TOST equivalence testing; `R26.2`),
-- `SurvivalAnalysisSpec::KaplanMeier::{compute_rmst, rmst_horizon}` (restricted mean survival time up to horizon τ; `R26.3`),
-- `TwoGroupMethod::BrunnerMunzel` and `TwoGroupSpec::{permutation_p, permutation_count, permutation_seed}` (Brunner–Munzel unequal-variance rank test and studentized permutation; `R26.4`),
-- `TwoGroupSpec::bootstrap_ci` and `DescriptiveSpec::bootstrap_ci` (`Option<BootstrapCiSpec>` with `BootstrapCiMethod::{Percentile, Bca}`; `R26.5`),
-- `TwoGroupSpec::bayes_factor` (`Option<BayesFactorSpec>` for default two-sided JZS Bayes factors; `R26.6`),
-- `RocCiMethod::Newcombe` (Newcombe 2006 score-type ROC AUC confidence interval; `R26.9`), and
-- `ResidualCovariance::Ar1` (first-order autoregressive REML residual covariance for equally spaced repeated measures; `R26.10`).
+- `TwoGroupSpec::bootstrap_ci` and `DescriptiveSpec::bootstrap_ci` (`Option<BootstrapCiSpec>` with `BootstrapCiMethod::{Percentile, Bca}`, bounded resamples, and deterministic seed; `R26.5`), and
+- `TwoGroupSpec::bayes_factor` (`Option<BayesFactorSpec>` for default two-sided JZS Bayes factors; `R26.6`).
+
+*(Note: the earlier `R26` Wave 1 additive `serde(default)` extensions — `GlmFamily::NegativeBinomial` (`R26.1`), `SurvivalAnalysisSpec::KaplanMeier::{compute_rmst, rmst_horizon}` (`R26.3`), `TwoGroupMethod::BrunnerMunzel` and `TwoGroupSpec::{permutation_p, permutation_count, permutation_seed}` (`R26.4`), `RocCiMethod::Newcombe` (`R26.9`), and `ResidualCovariance::Ar1` (`R26.10`) — landed on `main` prior to the `v10` bump and may therefore also appear in `v9` files written by pre-bump builds.)*
 
 Projects saved under `v0` through `v9` migrate forward cleanly (`v9 -> v10`), while older `v9` binaries refuse `v10` archives cleanly with `FormatError::UnsupportedSchemaVersion`.
 

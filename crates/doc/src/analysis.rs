@@ -1105,7 +1105,7 @@ pub struct BootstrapCiSpec {
     pub method: BootstrapCiMethod,
     /// Number of bootstrap resamples `B` (bounded to `200..=50_000`; default `2_000`).
     pub resamples: u32,
-    /// Deterministic 64-bit RNG seed for exact cross-platform reproducibility (default `42`).
+    /// Deterministic 64-bit RNG seed for exact cross-platform reproducibility (bounded to `0..=MAX_SEED` so scalar/JSON `f64` publication is lossless; default `42`).
     pub seed: u64,
 }
 
@@ -1116,8 +1116,11 @@ impl BootstrapCiSpec {
     pub const DEFAULT_RESAMPLES: u32 = 2_000;
     /// Maximum allowed bootstrap resample count (`50_000`).
     pub const MAX_RESAMPLES: u32 = 50_000;
-    /// Default deterministic 64-bit RNG seed (`42`).
+    /// Default deterministic RNG seed (`42`).
     pub const DEFAULT_SEED: u64 = 42;
+    /// Maximum allowed RNG seed (`2^53 - 1 = 9_007_199_254_740_991`), guaranteeing exact lossless
+    /// representation in IEEE-754 `f64` scalars and JSON numbers.
+    pub const MAX_SEED: u64 = (1_u64 << 53) - 1;
 }
 
 impl Default for BootstrapCiSpec {

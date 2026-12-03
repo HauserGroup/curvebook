@@ -63,7 +63,7 @@ use curvebook_math::sum::{NeumaierSum, SummaryMoments, lag1_autocorrelation};
 use curvebook_math::{ConfidenceLevel, MathError, SafeClamp, normalize_zero};
 use serde::{Deserialize, Serialize};
 
-use crate::bootstrap::{BootstrapCiResult, bootstrap_ci_one_sample, sample_median_stat, validate_bootstrap_spec};
+use crate::bootstrap::{BootstrapCiResult, bootstrap_one_sample_median, validate_bootstrap_spec};
 use crate::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, checklist_item, count_cell, enforce_summary_mode_matrix, init_result_sheet,
     is_ignored_non_numeric_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_opt_scalar, push_scalar, quantile_type6_sorted,
@@ -186,6 +186,9 @@ pub struct DescriptiveSummary {
     /// Optional deterministic nonparametric bootstrap confidence interval for the median (`None` when not requested or degenerate).
     #[serde(default)]
     pub median_bootstrap_ci: Option<BootstrapCiResult>,
+    /// Reason why `median_bootstrap_ci` could not be computed when requested (`None` when not requested or succeeded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub median_bootstrap_ci_error: Option<String>,
     /// Percent coefficient of variation `100 * sd / |mean|` (`None` when `n < 2` or `mean == 0.0`).
     pub cv_percent: Option<f64>,
     /// Geometric mean $\exp(\frac{1}{n}\sum \ln x_i)$ (`None` if any value is `<= 0.0`).
@@ -292,6 +295,7 @@ pub fn summarize_column(
         mean_ci,
         median_ci,
         median_bootstrap_ci: None,
+        median_bootstrap_ci_error: None,
         cv_percent,
         geometric_mean,
         geometric_sd_factor,
@@ -1826,21 +1830,21 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
         Ok(res)
     };
     if !pooled_series.is_empty() {
-        if desc.normality_only {
+        if desc.normality_only || desc.bootstrap_ci.is_some() {
             return Err(StatsError::RequiresRawReplicates);
         }
         populate_pooled_descriptive_sheet(&mut res, &pooled_series, conf, desc, p_fmt)?;
         return finalize(res, pooled_series.iter().map(|p| p.points.len()).sum());
     }
     if !no_n_series.is_empty() {
-        if desc.normality_only {
+        if desc.normality_only || desc.bootstrap_ci.is_some() {
             return Err(StatsError::RequiresRawReplicates);
         }
         populate_spread_only_descriptive_sheet(&mut res, &no_n_series, desc)?;
         return finalize(res, no_n_series.iter().map(|s| s.rows.len()).sum());
     }
     if !interval_series.is_empty() {
-        if desc.normality_only {
+        if desc.normality_only || desc.bootstrap_ci.is_some() {
             return Err(StatsError::RequiresRawReplicates);
         }
         populate_interval_summary_descriptive_sheet(&mut res, &interval_series, desc)?;
@@ -1853,7 +1857,10 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
         if !desc.normality_only
             && let Some(boot_spec) = desc.bootstrap_ci
         {
-            s.median_bootstrap_ci = bootstrap_ci_one_sample(&series.values, conf, boot_spec, sample_median_stat).ok();
+            match bootstrap_one_sample_median(&series.values, conf, boot_spec) {
+                Ok(ci) => s.median_bootstrap_ci = Some(ci),
+                Err(err) => s.median_bootstrap_ci_error = Some(err.to_string()),
+            }
         }
         summaries.push(s);
     }
@@ -1876,7 +1883,9 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
             }
             if let Some(boot_spec) = desc.bootstrap_ci {
                 push_scalar(&mut res, "BootstrapResamples", ds_idx, f64::from(boot_spec.resamples));
-                push_scalar(&mut res, "BootstrapSeed", ds_idx, boot_spec.seed as f64);
+                if boot_spec.seed <= BootstrapCiSpec::MAX_SEED {
+                    push_scalar(&mut res, "BootstrapSeed", ds_idx, boot_spec.seed as f64);
+                }
             }
         }
     }
@@ -2613,7 +2622,11 @@ fn build_descriptive_tab(
         };
         tab.push_row(
             format!("{pct}% Bootstrap CI of Median ({method_label})"),
-            summaries.iter().map(|s| opt_ci_cell(s.median_bootstrap_ci.map(|b| (b.lower, b.upper)))),
+            summaries.iter().map(|s| match (&s.median_bootstrap_ci, &s.median_bootstrap_ci_error) {
+                (Some(b), _) => opt_ci_cell(Some((b.lower, b.upper))),
+                (None, Some(reason)) => text_cell(format!("N/A ({reason})")),
+                (None, None) => opt_ci_cell(None),
+            }),
         )
         .push_row("Bootstrap SE of Median", summaries.iter().map(|s| opt_num_cell(s.median_bootstrap_ci.map(|b| b.bootstrap_se))))
         .push_row("Bootstrap resamples (B)", summaries.iter().map(|_| count_cell(boot_spec.resamples as usize)))
@@ -2622,6 +2635,18 @@ fn build_descriptive_tab(
             "{pct}% Bootstrap CI of Median uses deterministic nonparametric resampling ({method_label}, B = {}, seed = {}; Efron 1987; Efron & Tibshirani 1993).",
             boot_spec.resamples, boot_spec.seed
         ));
+        for s in summaries {
+            if let Some(ref reason) = s.median_bootstrap_ci_error {
+                tab.push_footnote(format!("{}: Bootstrap CI of median unavailable ({reason}).", s.label));
+            } else if let Some(b) = s.median_bootstrap_ci
+                && b.dropped_resamples > 0
+            {
+                tab.push_footnote(format!(
+                    "{}: {} degenerate bootstrap resample(s) out of {} were omitted.",
+                    s.label, b.dropped_resamples, b.resamples
+                ));
+            }
+        }
     }
     if visible.cv_percent {
         tab.push_row("Coefficient of variation (%)", summaries.iter().map(|s| opt_num_cell(s.cv_percent)));

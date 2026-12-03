@@ -13,7 +13,7 @@ use super::{
     push_selected_pairs_clause,
 };
 
-pub(super) fn describe_two_group(s: &TwoGroupSpec, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
+pub(super) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let tail_text = if matches!(s.method, TwoGroupMethod::KolmogorovSmirnov) {
         if s.two_tailed { "two-tailed" } else { "two-tailed (the two-sample Kolmogorov-Smirnov test always evaluates a two-sided D statistic)" }
     } else if s.two_tailed {
@@ -98,7 +98,13 @@ pub(super) fn describe_two_group(s: &TwoGroupSpec, source_ds: Option<&DataSheet>
         }
         _ => {}
     }
-    if let Some(eq) = s.equivalence {
+    let is_pre_summarized =
+        source_ds.and_then(|ds| ds.archetype.primary_subcolumn_mode()).is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized);
+    let up_to_date = res.is_computed_up_to_date();
+    if let Some(eq) = s.equivalence
+        && curvebook_stats::two_group::two_group_method_supports_tost(s.method)
+        && (!up_to_date || res.tabs.iter().any(|t| t.id == "tost-equivalence"))
+    {
         let lo = format_exact_float(eq.lower);
         let hi = format_exact_float(eq.upper);
         let bounds_desc = match eq.unit {
@@ -116,7 +122,11 @@ pub(super) fn describe_two_group(s: &TwoGroupSpec, source_ds: Option<&DataSheet>
             " Equivalence was evaluated using the Two One-Sided Tests (TOST) procedure (Schuirmann, 1987; Lakens, 2017) with {bounds_desc}, reporting both one-sided t statistics and P values, the overall TOST P value max(p_lower, p_upper), and the (1 - 2*alpha) equivalence confidence interval."
         )));
     }
-    if let Some(boot) = s.bootstrap_ci {
+    if let Some(boot) = s.bootstrap_ci
+        && curvebook_stats::two_group::two_group_method_supports_bootstrap_ci(s.method)
+        && !is_pre_summarized
+        && (!up_to_date || res.tabs.iter().any(|t| t.id == "bootstrap-ci"))
+    {
         let method_name = match boot.method {
             curvebook_doc::BootstrapCiMethod::Bca => "bias-corrected and accelerated (BCa)",
             curvebook_doc::BootstrapCiMethod::Percentile => "percentile",
@@ -128,6 +138,7 @@ pub(super) fn describe_two_group(s: &TwoGroupSpec, source_ds: Option<&DataSheet>
     }
     if let Some(bf) = s.bayes_factor
         && curvebook_stats::two_group::two_group_method_supports_jzs_bayes_factor(s.method)
+        && (!up_to_date || res.tabs.iter().any(|t| t.id == "bayes-factor-robustness"))
     {
         runs.push(plain(format!(
             " A default two-sided Jeffreys-Zellner-Siow (JZS) Bayes factor (Rouder et al., 2009; Jeffreys, 1961; Ly et al., 2016) was computed with Cauchy prior scale r = {} on standardized effect size delta, alongside a prior-sensitivity robustness curve spanning r = 0.1 to 2.0.",

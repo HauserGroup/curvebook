@@ -262,13 +262,25 @@ pub fn apply_r2_gaussian_toggle(kind: &mut AnalysisKind, assume_gaussian: bool, 
                     (false, true) => TwoGroupMethod::WilcoxonSignedRank,
                 },
             };
-            if !curvebook_stats::two_group::two_group_method_supports_jzs_bayes_factor(spec.method) {
-                spec.bayes_factor = None;
-            }
+            sanitize_two_group_method_options(spec);
         }
         _ => {
             let _ = control_col;
         }
+    }
+}
+
+/// Clear optional two-group sub-specs (`equivalence`, `bayes_factor`, `bootstrap_ci`) that are
+/// not supported by the currently selected `spec.method`.
+pub(crate) fn sanitize_two_group_method_options(spec: &mut curvebook_doc::TwoGroupSpec) {
+    if !curvebook_stats::two_group::two_group_method_supports_tost(spec.method) {
+        spec.equivalence = None;
+    }
+    if !curvebook_stats::two_group::two_group_method_supports_jzs_bayes_factor(spec.method) {
+        spec.bayes_factor = None;
+    }
+    if !curvebook_stats::two_group::two_group_method_supports_bootstrap_ci(spec.method) {
+        spec.bootstrap_ci = None;
     }
 }
 
@@ -990,11 +1002,30 @@ fn evaluate_edit_params_button(
     }
     let shape_id = doc.result_sheet(result_sheet_id).map_or(spec.source_sheet_id.as_ref(), |_| Some(result_sheet_id));
     let (rows, cols, _max_sub) = source_table_shape(doc, shape_id);
+    let is_pre_summarized = spec
+        .source_sheet_id
+        .as_ref()
+        .and_then(|src| doc.data_sheet(src))
+        .is_some_and(|ds| ds.archetype.primary_subcolumn_mode().is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized));
     if let AnalysisKind::TwoGroupComparison(two) = &spec.kind {
         if let TwoGroupMethod::OneSampleRatioT { hypothetical } = two.method
             && (!hypothetical.is_finite() || hypothetical <= 0.0)
         {
             return ControlEnablement::disabled("Hypothetical geometric mean must be strictly greater than 0.");
+        }
+        if two.equivalence.is_some() && !curvebook_stats::two_group::two_group_method_supports_tost(two.method) {
+            return ControlEnablement::disabled("TOST equivalence testing is only available for Student, Welch, Paired, and One-sample t-tests.");
+        }
+        if let Some(boot) = two.bootstrap_ci {
+            if !curvebook_stats::two_group::two_group_method_supports_bootstrap_ci(two.method) {
+                return ControlEnablement::disabled("Bootstrap confidence intervals are only available for two-group comparisons.");
+            }
+            if is_pre_summarized {
+                return ControlEnablement::disabled("Bootstrap confidence intervals require raw replicate observations.");
+            }
+            if boot.seed > curvebook_doc::BootstrapCiSpec::MAX_SEED {
+                return ControlEnablement::disabled("Bootstrap RNG seed must not exceed 2^53 - 1.");
+            }
         }
         if let Some(bf) = two.bayes_factor {
             let gate = r4_two_group_bayes_factor(two.method);
@@ -1004,6 +1035,17 @@ fn evaluate_edit_params_button(
             if !bf.prior_scale_r.is_finite() || bf.prior_scale_r <= 0.0 {
                 return ControlEnablement::disabled("JZS prior scale r must be a finite number strictly greater than 0.");
             }
+        }
+    }
+    if let AnalysisKind::DescriptiveStats(desc) = &spec.kind
+        && !desc.normality_only
+        && let Some(boot) = desc.bootstrap_ci
+    {
+        if is_pre_summarized {
+            return ControlEnablement::disabled("Bootstrap confidence intervals require raw replicate observations.");
+        }
+        if boot.seed > curvebook_doc::BootstrapCiSpec::MAX_SEED {
+            return ControlEnablement::disabled("Bootstrap RNG seed must not exceed 2^53 - 1.");
         }
     }
     if let AnalysisKind::Contingency(cont) = &spec.kind {

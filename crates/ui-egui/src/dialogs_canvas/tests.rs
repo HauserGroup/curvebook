@@ -1315,4 +1315,64 @@ mod aud09_remediation_tests {
             assert_eq!(sess.document().graph_sheet(&sid).unwrap().spec, preview_spec, "preview vs engine mismatch for {option_id}");
         }
     }
+
+    #[test]
+    fn paired_toggle_and_method_switches_clear_incompatible_tost_bf_and_bootstrap() {
+        use curvebook_doc::{BayesFactorSpec, BootstrapCiSpec, EquivalenceSpec};
+
+        // Scenario 1: Paired quadrant remembers RatioPairedT; toggling paired on from UnpairedT+TOST clears TOST.
+        let mut ep = EditAnalysisParametersState::default();
+        ep.open_for_result(&mk_rs(
+            "res-tost",
+            "col-1",
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::RatioPairedT, ..Default::default() }),
+        ));
+        ep.set_paired_or_matched(false);
+        ep.update_draft_kind(|k| {
+            if let AnalysisKind::TwoGroupComparison(t) = k {
+                t.method = TwoGroupMethod::UnpairedT;
+                t.equivalence = Some(EquivalenceSpec::default());
+                return true;
+            }
+            false
+        });
+        ep.set_paired_or_matched(true);
+        let AnalysisKind::TwoGroupComparison(t) = &ep.draft.as_ref().unwrap().kind else {
+            panic!("expected TwoGroupComparison");
+        };
+        assert_eq!(t.method, TwoGroupMethod::RatioPairedT);
+        assert_eq!(t.equivalence, None, "toggling paired to RatioPairedT must clear TOST equivalence");
+
+        // Scenario 2: Unpaired quadrant remembers WelchT; toggling paired off from PairedT+BF clears bayes_factor.
+        let mut ep2 = EditAnalysisParametersState::default();
+        ep2.open_for_result(&mk_rs(
+            "res-bf",
+            "col-1",
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..Default::default() }),
+        ));
+        ep2.set_paired_or_matched(true);
+        ep2.update_draft_kind(|k| {
+            if let AnalysisKind::TwoGroupComparison(t) = k {
+                t.method = TwoGroupMethod::PairedT;
+                t.bayes_factor = Some(BayesFactorSpec::default());
+                return true;
+            }
+            false
+        });
+        ep2.set_paired_or_matched(false);
+        let AnalysisKind::TwoGroupComparison(t2) = &ep2.draft.as_ref().unwrap().kind else {
+            panic!("expected TwoGroupComparison");
+        };
+        assert_eq!(t2.method, TwoGroupMethod::WelchT);
+        assert_eq!(t2.bayes_factor, None, "toggling paired off to WelchT must clear bayes_factor");
+
+        // Scenario 3: sanitize_two_group_method_options clears bootstrap_ci on one-sample methods.
+        let mut one_sample = TwoGroupSpec {
+            method: TwoGroupMethod::OneSampleT { hypothetical: 0.0 },
+            bootstrap_ci: Some(BootstrapCiSpec::default()),
+            ..Default::default()
+        };
+        crate::modal_predicates::sanitize_two_group_method_options(&mut one_sample);
+        assert_eq!(one_sample.bootstrap_ci, None);
+    }
 }

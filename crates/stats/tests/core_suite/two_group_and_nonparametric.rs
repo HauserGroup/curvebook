@@ -907,3 +907,119 @@ fn tost_equivalence_degenerate_error_cases() {
         Err(StatsError::IncompatibleAnalysisSpec { .. })
     ));
 }
+
+#[test]
+fn two_group_bootstrap_rejected_for_one_sample_and_presummarized() {
+    use curvebook_doc::{BootstrapCiSpec, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, SubcolumnMode, TableArchetype};
+
+    let raw = col_sheet("raw-boot", &[("A", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("B", &[2.0, 3.0, 4.0, 5.0, 6.0])]);
+    for method in [
+        TwoGroupMethod::OneSampleT { hypothetical: 0.0 },
+        TwoGroupMethod::OneSampleWilcoxon { hypothetical: 0.0 },
+        TwoGroupMethod::OneSampleRatioT { hypothetical: 1.0 },
+    ] {
+        assert!(matches!(
+            run_kind(
+                &raw,
+                AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, bootstrap_ci: Some(BootstrapCiSpec::default()), ..Default::default() })
+            ),
+            Err(StatsError::IncompatibleAnalysisSpec { .. })
+        ));
+    }
+
+    let mut tbl = ColumnTable::new(ColumnDesignHint::default(), 2, 1).unwrap();
+    tbl.subcolumn_mode = SubcolumnMode::MeanSdN;
+    tbl.data_sets[0].cells[0] = vec![curvebook_doc::Cell::number(10.0), curvebook_doc::Cell::number(1.5), curvebook_doc::Cell::number(12.0)];
+    tbl.data_sets[1].cells[0] = vec![curvebook_doc::Cell::number(12.0), curvebook_doc::Cell::number(1.4), curvebook_doc::Cell::number(12.0)];
+    let summary_sheet = DataSheet::new("sum-boot", "Pre-Summarized", TableArchetype::Column(tbl)).unwrap();
+
+    assert!(matches!(
+        run_kind(
+            &summary_sheet,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method: TwoGroupMethod::UnpairedT,
+                bootstrap_ci: Some(BootstrapCiSpec::default()),
+                ..Default::default()
+            })
+        ),
+        Err(StatsError::RequiresRawReplicates)
+    ));
+    assert!(matches!(
+        run_kind(
+            &summary_sheet,
+            AnalysisKind::DescriptiveStats(DescriptiveSpec { bootstrap_ci: Some(BootstrapCiSpec::default()), ..Default::default() })
+        ),
+        Err(StatsError::RequiresRawReplicates)
+    ));
+}
+
+#[test]
+fn tost_runtime_failure_preserves_t_test_and_overwhelming_bf10_displays_text_cell() {
+    use curvebook_doc::{
+        AnalysisSpec, BayesFactorSpec, ChecklistStatus, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, EquivalenceBoundsUnit,
+        EquivalenceSpec, ResultCell, SubcolumnMode, TableArchetype,
+    };
+
+    // 1. TOST at 50% confidence (alpha = 0.5) degrades with warning instead of discarding the t-test.
+    let sheet = col_sheet("tost-degrade", &[("A", &[10.0, 10.2, 9.8, 10.1, 9.9]), ("B", &[10.1, 10.3, 9.7, 10.0, 10.2])]);
+    let mut spec = AnalysisSpec::new(
+        "res-tost-50",
+        "tost-degrade",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::UnpairedT,
+            equivalence: Some(EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw }),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    spec.set_confidence_percent(50.0).unwrap();
+    let res = curvebook_stats::run_analysis(&sheet, &spec).unwrap();
+    assert!(res.tabs.iter().any(|t| t.id == "two-group"), "primary t-test tab must be preserved");
+    assert!(!res.tabs.iter().any(|t| t.id == "tost-equivalence"), "TOST tab must be omitted on alpha >= 0.5");
+    assert!(res.scalars.iter().any(|s| s.key == "PValue"));
+    assert!(res.checklist.iter().any(|c| c.assumption == "TOST equivalence test" && c.status == ChecklistStatus::Warn));
+
+    // 2. Overwhelming BF10 (ln BF10 > 709) renders "> 1e308 (...)" text cell instead of blank cell,
+    //    and publishes finite Log10BF10 scalar.
+    let mut tbl = ColumnTable::new(ColumnDesignHint::default(), 2, 1).unwrap();
+    tbl.subcolumn_mode = SubcolumnMode::MeanSdN;
+    tbl.data_sets[0].cells[0] = vec![curvebook_doc::Cell::number(0.0), curvebook_doc::Cell::number(1.0), curvebook_doc::Cell::number(1000.0)];
+    tbl.data_sets[1].cells[0] = vec![curvebook_doc::Cell::number(5.0), curvebook_doc::Cell::number(1.0), curvebook_doc::Cell::number(1000.0)];
+    let huge_t_sheet = DataSheet::new("bf-overflow", "Huge t", TableArchetype::Column(tbl)).unwrap();
+    let bf_res = run_kind(
+        &huge_t_sheet,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::UnpairedT,
+            bayes_factor: Some(BayesFactorSpec::default()),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let main_tab = bf_res.tabs.first().unwrap();
+    let bf10_idx = main_tab.row_labels.iter().position(|l| l == "Bayes factor (BF10)").unwrap();
+    assert!(
+        matches!(&main_tab.rows[bf10_idx][0], ResultCell::Text(s) if s.starts_with("> 1e308")),
+        "expected overflow text cell, got {:?}",
+        main_tab.rows[bf10_idx][0]
+    );
+    let rob_tab = bf_res.tabs.iter().find(|t| t.id == "bayes-factor-robustness").unwrap();
+    assert!(rob_tab.rows.iter().all(|row| matches!(&row[1], ResultCell::Text(s) if s.starts_with("> 1e308"))));
+    let log10_bf = bf_res.scalars.iter().find(|s| s.key == "Log10BF10").expect("Log10BF10 scalar must be present");
+    assert!(log10_bf.value.is_finite() && log10_bf.value > 308.0);
+
+    // 3. Descriptive bootstrap failure shows "N/A (reason)" and per-column footnote instead of blank cell.
+    let tie_sheet = col_sheet("desc-boot-na", &[("Tied", &[1.0, 1.0, 1.0, 1.0, 5.0])]);
+    let desc_res = run_kind(
+        &tie_sheet,
+        AnalysisKind::DescriptiveStats(DescriptiveSpec { bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec::default()), ..Default::default() }),
+    )
+    .unwrap();
+    let desc_tab = desc_res.tabs.iter().find(|t| t.id == "desc-summary").unwrap();
+    let ci_row_idx = desc_tab.row_labels.iter().position(|l| l.contains("Bootstrap CI of Median")).unwrap();
+    assert!(
+        matches!(&desc_tab.rows[ci_row_idx][0], ResultCell::Text(s) if s.starts_with("N/A (")),
+        "expected N/A explanation cell, got {:?}",
+        desc_tab.rows[ci_row_idx][0]
+    );
+    assert!(desc_tab.footnotes.iter().any(|f| f.contains("Tied: Bootstrap CI of median unavailable")));
+}

@@ -717,6 +717,31 @@ pub struct TostResult {
     pub decision: TostDecision,
 }
 
+/// Returns `true` when `method` supports Two One-Sided Tests (TOST) equivalence testing
+/// (`UnpairedT`, `WelchT`, `PairedT`, or `OneSampleT`).
+#[must_use]
+pub const fn two_group_method_supports_tost(method: curvebook_doc::TwoGroupMethod) -> bool {
+    matches!(
+        method,
+        curvebook_doc::TwoGroupMethod::UnpairedT
+            | curvebook_doc::TwoGroupMethod::WelchT
+            | curvebook_doc::TwoGroupMethod::PairedT
+            | curvebook_doc::TwoGroupMethod::OneSampleT { .. }
+    )
+}
+
+/// Returns `true` when `method` supports two-group nonparametric bootstrap confidence intervals
+/// (all two-group comparisons; one-sample tests are excluded).
+#[must_use]
+pub const fn two_group_method_supports_bootstrap_ci(method: curvebook_doc::TwoGroupMethod) -> bool {
+    !matches!(
+        method,
+        curvebook_doc::TwoGroupMethod::OneSampleT { .. }
+            | curvebook_doc::TwoGroupMethod::OneSampleWilcoxon { .. }
+            | curvebook_doc::TwoGroupMethod::OneSampleRatioT { .. }
+    )
+}
+
 fn validate_equivalence_spec(eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<f64, StatsError> {
     if !eq.lower.is_finite() {
         return Err(StatsError::InvalidParameter { name: "equivalence.lower", value: eq.lower });

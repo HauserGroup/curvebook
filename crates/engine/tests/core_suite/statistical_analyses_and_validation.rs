@@ -1125,3 +1125,114 @@ fn rv88_shorthand_analysis_params_reject_wrong_json_types() {
     );
     assert_bad_input(&mut session, "analysis.updateParams", json!({ "sheet_id": "g-ok", "params": { "alpha": "0.05" } }));
 }
+
+#[test]
+fn raw_spec_validates_tost_bayes_factor_and_bootstrap_constraints() {
+    let mut sum_tbl = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::default(), 2, 1).unwrap();
+    sum_tbl.subcolumn_mode = curvebook_doc::SubcolumnMode::MeanSdN;
+    sum_tbl.data_sets[0].cells[0] = vec![curvebook_doc::Cell::number(10.0), curvebook_doc::Cell::number(1.0), curvebook_doc::Cell::number(8.0)];
+    sum_tbl.data_sets[1].cells[0] = vec![curvebook_doc::Cell::number(12.0), curvebook_doc::Cell::number(1.2), curvebook_doc::Cell::number(8.0)];
+    let sum_sheet = curvebook_doc::DataSheet::new("d-sum", "Summary", curvebook_doc::TableArchetype::Column(sum_tbl)).unwrap();
+
+    let mut session = session_with(
+        "RawSpecValidation",
+        vec![col_sheet("d-raw", "Raw", &[("A", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("B", &[2.0, 3.5, 4.5, 5.5, 6.5])]), sum_sheet],
+    );
+
+    let run_raw = |s: &mut Session, src: &str, kind: AnalysisKind| s.execute("analysis.run", json!({ "source_sheet_id": src, "kind": kind }));
+
+    // WelchT + bayes_factor rejected on raw spec path
+    assert!(
+        run_raw(
+            &mut session,
+            "d-raw",
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method: TwoGroupMethod::WelchT,
+                bayes_factor: Some(curvebook_doc::BayesFactorSpec::default()),
+                ..Default::default()
+            })
+        )
+        .is_err()
+    );
+
+    // Unordered equivalence bounds rejected on raw spec path
+    assert!(
+        run_raw(
+            &mut session,
+            "d-raw",
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method: TwoGroupMethod::UnpairedT,
+                equivalence: Some(curvebook_doc::EquivalenceSpec { lower: 2.0, upper: -2.0, unit: curvebook_doc::EquivalenceBoundsUnit::Raw }),
+                ..Default::default()
+            })
+        )
+        .is_err()
+    );
+
+    // Non-positive prior scale r rejected on raw spec path
+    assert!(
+        run_raw(
+            &mut session,
+            "d-raw",
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method: TwoGroupMethod::UnpairedT,
+                bayes_factor: Some(curvebook_doc::BayesFactorSpec { prior_scale_r: -0.5 }),
+                ..Default::default()
+            })
+        )
+        .is_err()
+    );
+
+    // One-sample bootstrap_ci rejected on raw spec path
+    assert!(
+        run_raw(
+            &mut session,
+            "d-raw",
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method: TwoGroupMethod::OneSampleT { hypothetical: 0.0 },
+                bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec::default()),
+                ..Default::default()
+            })
+        )
+        .is_err()
+    );
+
+    // Pre-summarized bootstrap_ci rejected for both TwoGroup and DescriptiveStats
+    assert!(
+        run_raw(
+            &mut session,
+            "d-sum",
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method: TwoGroupMethod::UnpairedT,
+                bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec::default()),
+                ..Default::default()
+            })
+        )
+        .is_err()
+    );
+    assert!(
+        run_raw(
+            &mut session,
+            "d-sum",
+            AnalysisKind::DescriptiveStats(curvebook_doc::DescriptiveSpec {
+                bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec::default()),
+                ..Default::default()
+            })
+        )
+        .is_err()
+    );
+
+    // Seed exceeding 2^53 - 1 rejected on raw spec path
+    assert!(
+        run_raw(
+            &mut session,
+            "d-raw",
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method: TwoGroupMethod::UnpairedT,
+                bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec { seed: curvebook_doc::BootstrapCiSpec::MAX_SEED + 1, ..Default::default() }),
+                ..Default::default()
+            })
+        )
+        .is_err()
+    );
+}

@@ -36,7 +36,7 @@
 //! - Jeffreys, H. (1961). *Theory of Probability* (3rd ed.). Oxford University Press.
 //! - Ly, A., Verhagen, J., & Wagenmakers, E.-J. (2016). Harold Jeffreys's default Bayes factor
 //!   hypothesis tests: Explanation, extension, and application in psychology. *Journal of
-//!   Mathematical Psychology* 72:19–32. doi:10.1016/j.jmp.2016.01.003
+//!   Mathematical Psychology* 72:19–32.
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BlandAltmanSpec, BootstrapCiMethod, BootstrapCiSpec, Cell, CellValue, ChecklistItem, ChecklistStatus,
@@ -60,8 +60,8 @@ use super::nonparametric::{
 };
 use super::parametric::{
     PairedTResult, TostDecision, TostResult, UnpairedTResult, lognormal_unpaired_t_test, one_sample_t_test_from_summary, paired_t_test,
-    ratio_paired_t_test, tost_from_one_sample_result, tost_from_paired_result, tost_from_unpaired_result, unpaired_t_test,
-    unpaired_t_test_from_summary, welch_t_test, welch_t_test_from_summary,
+    ratio_paired_t_test, tost_from_one_sample_result, tost_from_paired_result, tost_from_unpaired_result, two_group_method_supports_bootstrap_ci,
+    two_group_method_supports_tost, unpaired_t_test, unpaired_t_test_from_summary, welch_t_test, welch_t_test_from_summary,
 };
 use crate::bootstrap::{bootstrap_two_group_paired, bootstrap_two_group_unpaired, validate_bootstrap_spec};
 use crate::column::{OneSampleTResult, shapiro_wilk, summarize_pre_summarized_points, wilcoxon_max_achievable_coverage_percent};
@@ -140,6 +140,47 @@ fn validate_bayes_factor_spec(tg: &TwoGroupSpec) -> Result<Option<f64>, StatsErr
     Ok(Some(bf.prior_scale_r))
 }
 
+fn bayes_factor_cell(val: f64, log10_val: f64) -> ResultCell {
+    if val.is_finite() {
+        num_cell(val)
+    } else if val.is_sign_positive() && log10_val.is_finite() {
+        ResultCell::Text(format!("> 1e308 (10^{log10_val:.2})"))
+    } else {
+        ResultCell::Text(String::from("> 1e308"))
+    }
+}
+
+fn append_tost_or_warn(res: &mut ResultSheet, header: &str, outcome: Result<TostResult, StatsError>, fmt: SheetFormatCtx) {
+    match outcome {
+        Ok(tost) => populate_tost_sheet(res, header, &tost, fmt),
+        Err(err) => {
+            if let Some(main_tab) = res.tabs.first_mut() {
+                main_tab.footnotes.push(format!("TOST equivalence test unavailable: {err}"));
+            }
+            res.checklist.push(checklist_item(
+                "TOST equivalence test",
+                ChecklistStatus::Warn,
+                Some(String::from("Unavailable")),
+                format!("TOST equivalence test could not be computed ({err}); primary t-test results are preserved."),
+            ));
+        }
+    }
+}
+
+fn append_jzs_bayes_factor_or_warn(res: &mut ResultSheet, t_stat: f64, effective_n: f64, df: f64, prior_scale_r: f64, two_tailed: bool) {
+    if let Err(err) = append_jzs_bayes_factor_outputs(res, t_stat, effective_n, df, prior_scale_r, two_tailed) {
+        if let Some(main_tab) = res.tabs.first_mut() {
+            main_tab.footnotes.push(format!("JZS Bayes factor unavailable: {err}"));
+        }
+        res.checklist.push(checklist_item(
+            "JZS Bayes factor",
+            ChecklistStatus::Warn,
+            Some(String::from("Unavailable")),
+            format!("JZS Bayes factor could not be computed ({err}); primary t-test results are preserved."),
+        ));
+    }
+}
+
 fn append_jzs_bayes_factor_outputs(
     res: &mut ResultSheet,
     t_stat: f64,
@@ -153,9 +194,9 @@ fn append_jzs_bayes_factor_outputs(
 
     if let Some(main_tab) = res.tabs.first_mut() {
         main_tab.row_labels.push(String::from("Bayes factor (BF10)"));
-        main_tab.rows.push(vec![num_cell(bf.bf10)]);
+        main_tab.rows.push(vec![bayes_factor_cell(bf.bf10, bf.log10_bf10)]);
         main_tab.row_labels.push(String::from("Bayes factor (BF01)"));
-        main_tab.rows.push(vec![num_cell(bf.bf01)]);
+        main_tab.rows.push(vec![bayes_factor_cell(bf.bf01, -bf.log10_bf10)]);
         main_tab.row_labels.push(String::from("log10(BF10)"));
         main_tab.rows.push(vec![num_cell(bf.log10_bf10)]);
         main_tab.row_labels.push(String::from("JZS Cauchy prior scale (r)"));
@@ -165,11 +206,21 @@ fn append_jzs_bayes_factor_outputs(
             "Default two-sided JZS Bayes factor (Rouder et al. 2009; Jeffreys 1961; Ly, Verhagen & Wagenmakers 2016) with Cauchy prior scale r = {:.4} on standardized effect size delta (N_eff = {:.4}, df = {:.4}).{sided_note}",
             bf.prior_scale_r, bf.effective_n, bf.df
         ));
+        if !bf.bf10.is_finite() || !bf.bf01.is_finite() {
+            main_tab.footnotes.push(format!(
+                "BF10 or BF01 exceeds IEEE-754 double precision (~1.8e308); use the exact finite log10(BF10) = {:.4} (scalar `Log10BF10`).",
+                bf.log10_bf10
+            ));
+        }
     }
 
-    push_scalar(res, "BF10", None, bf.bf10);
-    push_scalar(res, "BF01", None, bf.bf01);
     push_scalar(res, "Log10BF10", None, bf.log10_bf10);
+    if bf.bf10.is_finite() {
+        push_scalar(res, "BF10", None, bf.bf10);
+    }
+    if bf.bf01.is_finite() {
+        push_scalar(res, "BF01", None, bf.bf01);
+    }
     push_scalar(res, "BayesFactorPriorScaleR", None, bf.prior_scale_r);
 
     let mut rob_tab = TabBuilder::new("bayes-factor-robustness", "Bayes Factor Robustness (BF vs r)", ResultTabKind::CurveCoordinates).headers([
@@ -188,7 +239,15 @@ fn append_jzs_bayes_factor_outputs(
         } else {
             format!("r = {:.4}", pt.prior_scale_r)
         };
-        rob_tab.push_row(tag, vec![num_cell(pt.prior_scale_r), num_cell(pt.bf10), num_cell(pt.bf01), num_cell(pt.log10_bf10)]);
+        rob_tab.push_row(
+            tag,
+            vec![
+                num_cell(pt.prior_scale_r),
+                bayes_factor_cell(pt.bf10, pt.log10_bf10),
+                bayes_factor_cell(pt.bf01, -pt.log10_bf10),
+                num_cell(pt.log10_bf10),
+            ],
+        );
     }
     rob_tab.push_footnote(
         "Prior-sensitivity curve evaluating the two-sided JZS Bayes factor BF10 across Cauchy prior scales r from 0.1 to 2.0 (including standard presets sqrt(2)/2, 1.0, and sqrt(2)).",
@@ -199,15 +258,26 @@ fn append_jzs_bayes_factor_outputs(
 
 fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &TwoGroupSpec) -> Result<ResultSheet, StatsError> {
     enforce_summary_mode_matrix(sheet, &AnalysisKind::TwoGroupComparison(*tg))?;
-    if tg.equivalence.is_some()
-        && !matches!(tg.method, TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT | TwoGroupMethod::PairedT | TwoGroupMethod::OneSampleT { .. })
-    {
-        return Err(StatsError::IncompatibleAnalysisSpec {
-            expected: "TOST equivalence testing is supported for UnpairedT, WelchT, PairedT, and OneSampleT",
-        });
+    if let Some(eq) = tg.equivalence {
+        if !two_group_method_supports_tost(tg.method) {
+            return Err(StatsError::IncompatibleAnalysisSpec {
+                expected: "TOST equivalence testing is supported for UnpairedT, WelchT, PairedT, and OneSampleT",
+            });
+        }
+        if !eq.lower.is_finite() || !eq.upper.is_finite() || eq.lower >= eq.upper {
+            return Err(StatsError::InvalidParameter { name: "equivalence_bounds", value: eq.lower });
+        }
     }
     if let Some(boot_spec) = tg.bootstrap_ci {
         validate_bootstrap_spec(boot_spec)?;
+        if !two_group_method_supports_bootstrap_ci(tg.method) {
+            return Err(StatsError::IncompatibleAnalysisSpec {
+                expected: "bootstrap confidence intervals are supported only for two-group comparisons (not one-sample tests)",
+            });
+        }
+        if sheet.archetype.primary_subcolumn_mode().is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized) {
+            return Err(StatsError::RequiresRawReplicates);
+        }
     }
     let bf_prior_r = validate_bayes_factor_spec(tg)?;
     let mut res = init_result_sheet(spec)?;
@@ -229,11 +299,10 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
                 let out = one_sample_t_test_from_summary(mean, sd, n, hypothetical, tg.two_tailed, conf)?;
                 populate_one_sample_t_sheet_impl(&mut res, &label, None, &out, fmt);
                 if let Some(eq) = tg.equivalence {
-                    let tost = tost_from_one_sample_result(&out, eq, conf)?;
-                    populate_tost_sheet(&mut res, &label, &tost, fmt);
+                    append_tost_or_warn(&mut res, &label, tost_from_one_sample_result(&out, eq, conf), fmt);
                 }
                 if let Some(r) = bf_prior_r {
-                    append_jzs_bayes_factor_outputs(&mut res, out.t_statistic, n, out.df, r, tg.two_tailed)?;
+                    append_jzs_bayes_factor_or_warn(&mut res, out.t_statistic, n, out.df, r, tg.two_tailed);
                 }
                 return Ok(res);
             }
@@ -257,12 +326,11 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
                 let pair = GroupPairMeta { idx_a, idx_b, lbl_a: &lbl_a, lbl_b: &lbl_b };
                 populate_unpaired_t_sheet_impl(&mut res, pair, &out, tg.compute_effect_sizes, fmt, false);
                 if let Some(eq) = tg.equivalence {
-                    let tost = tost_from_unpaired_result(&out, is_welch, eq, conf)?;
-                    populate_tost_sheet(&mut res, &format!("{lbl_a} vs. {lbl_b}"), &tost, fmt);
+                    append_tost_or_warn(&mut res, &format!("{lbl_a} vs. {lbl_b}"), tost_from_unpaired_result(&out, is_welch, eq, conf), fmt);
                 }
                 if let Some(r) = bf_prior_r {
                     let n_eff = (n_a * n_b) / (n_a + n_b);
-                    append_jzs_bayes_factor_outputs(&mut res, out.t_statistic, n_eff, out.df, r, tg.two_tailed)?;
+                    append_jzs_bayes_factor_or_warn(&mut res, out.t_statistic, n_eff, out.df, r, tg.two_tailed);
                 }
                 return Ok(res);
             }
@@ -278,11 +346,10 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
             let out = crate::column::one_sample_t_test(&first.values, hypothetical, tg.two_tailed, conf)?;
             populate_one_sample_t_sheet_impl(&mut res, &first.label, Some(&first.values), &out, fmt);
             if let Some(eq) = tg.equivalence {
-                let tost = tost_from_one_sample_result(&out, eq, conf)?;
-                populate_tost_sheet(&mut res, &first.label, &tost, fmt);
+                append_tost_or_warn(&mut res, &first.label, tost_from_one_sample_result(&out, eq, conf), fmt);
             }
             if let Some(r) = bf_prior_r {
-                append_jzs_bayes_factor_outputs(&mut res, out.t_statistic, out.n as f64, out.df, r, tg.two_tailed)?;
+                append_jzs_bayes_factor_or_warn(&mut res, out.t_statistic, out.n as f64, out.df, r, tg.two_tailed);
             }
             res.observation_accounting = Some(unpaired_observation_accounting(first.values.len(), first.non_numeric_count, first.excluded_count));
             if first.non_numeric_count > 0 {
@@ -309,7 +376,7 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
             let out = one_sample_ratio_t_test(&first.values, hypothetical, tg.two_tailed, conf)?;
             populate_one_sample_ratio_t_sheet(&mut res, &first.label, &first.values, &out, fmt);
             if let Some(r) = bf_prior_r {
-                append_jzs_bayes_factor_outputs(&mut res, out.t_statistic, out.n as f64, out.df, r, tg.two_tailed)?;
+                append_jzs_bayes_factor_or_warn(&mut res, out.t_statistic, out.n as f64, out.df, r, tg.two_tailed);
             }
             res.observation_accounting = Some(unpaired_observation_accounting(first.values.len(), first.non_numeric_count, first.excluded_count));
             if first.non_numeric_count > 0 {
@@ -334,12 +401,16 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
                 let out = unpaired_t_test(&lvl_a.values, &lvl_b.values, tg.two_tailed, conf)?;
                 populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
                 if let Some(eq) = tg.equivalence {
-                    let tost = tost_from_unpaired_result(&out, false, eq, conf)?;
-                    populate_tost_sheet(&mut res, &format!("{} vs. {}", lvl_a.label, lvl_b.label), &tost, fmt);
+                    append_tost_or_warn(
+                        &mut res,
+                        &format!("{} vs. {}", lvl_a.label, lvl_b.label),
+                        tost_from_unpaired_result(&out, false, eq, conf),
+                        fmt,
+                    );
                 }
                 if let Some(r) = bf_prior_r {
                     let n_eff = (out.n_a as f64 * out.n_b as f64) / (out.n_a as f64 + out.n_b as f64);
-                    append_jzs_bayes_factor_outputs(&mut res, out.t_statistic, n_eff, out.df, r, tg.two_tailed)?;
+                    append_jzs_bayes_factor_or_warn(&mut res, out.t_statistic, n_eff, out.df, r, tg.two_tailed);
                 }
                 append_unpaired_normality_checklist(&mut res.checklist, &lvl_a.values, &lvl_b.values, false, conf.alpha());
             }
@@ -347,8 +418,12 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
                 let out = welch_t_test(&lvl_a.values, &lvl_b.values, tg.two_tailed, conf)?;
                 populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
                 if let Some(eq) = tg.equivalence {
-                    let tost = tost_from_unpaired_result(&out, true, eq, conf)?;
-                    populate_tost_sheet(&mut res, &format!("{} vs. {}", lvl_a.label, lvl_b.label), &tost, fmt);
+                    append_tost_or_warn(
+                        &mut res,
+                        &format!("{} vs. {}", lvl_a.label, lvl_b.label),
+                        tost_from_unpaired_result(&out, true, eq, conf),
+                        fmt,
+                    );
                 }
                 append_unpaired_normality_checklist(&mut res.checklist, &lvl_a.values, &lvl_b.values, false, conf.alpha());
             }
@@ -357,7 +432,7 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
                 populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
                 if let Some(r) = bf_prior_r {
                     let n_eff = (out.n_a as f64 * out.n_b as f64) / (out.n_a as f64 + out.n_b as f64);
-                    append_jzs_bayes_factor_outputs(&mut res, out.t_statistic, n_eff, out.df, r, tg.two_tailed)?;
+                    append_jzs_bayes_factor_or_warn(&mut res, out.t_statistic, n_eff, out.df, r, tg.two_tailed);
                 }
                 append_unpaired_normality_checklist(&mut res.checklist, &lvl_a.values, &lvl_b.values, true, conf.alpha());
             }
@@ -419,12 +494,11 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
             let out = unpaired_t_test(&ca.values, &cb.values, tg.two_tailed, conf)?;
             populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
             if let Some(eq) = tg.equivalence {
-                let tost = tost_from_unpaired_result(&out, false, eq, conf)?;
-                populate_tost_sheet(&mut res, &format!("{} vs. {}", ca.label, cb.label), &tost, fmt);
+                append_tost_or_warn(&mut res, &format!("{} vs. {}", ca.label, cb.label), tost_from_unpaired_result(&out, false, eq, conf), fmt);
             }
             if let Some(r) = bf_prior_r {
                 let n_eff = (out.n_a as f64 * out.n_b as f64) / (out.n_a as f64 + out.n_b as f64);
-                append_jzs_bayes_factor_outputs(&mut res, out.t_statistic, n_eff, out.df, r, tg.two_tailed)?;
+                append_jzs_bayes_factor_or_warn(&mut res, out.t_statistic, n_eff, out.df, r, tg.two_tailed);
             }
             append_unpaired_normality_checklist(&mut res.checklist, &ca.values, &cb.values, false, conf.alpha());
             res.observation_accounting = Some(unpaired_accounting());
@@ -434,8 +508,7 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
             let out = welch_t_test(&ca.values, &cb.values, tg.two_tailed, conf)?;
             populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
             if let Some(eq) = tg.equivalence {
-                let tost = tost_from_unpaired_result(&out, true, eq, conf)?;
-                populate_tost_sheet(&mut res, &format!("{} vs. {}", ca.label, cb.label), &tost, fmt);
+                append_tost_or_warn(&mut res, &format!("{} vs. {}", ca.label, cb.label), tost_from_unpaired_result(&out, true, eq, conf), fmt);
             }
             append_unpaired_normality_checklist(&mut res.checklist, &ca.values, &cb.values, false, conf.alpha());
             res.observation_accounting = Some(unpaired_accounting());
@@ -446,7 +519,7 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
             populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
             if let Some(r) = bf_prior_r {
                 let n_eff = (out.n_a as f64 * out.n_b as f64) / (out.n_a as f64 + out.n_b as f64);
-                append_jzs_bayes_factor_outputs(&mut res, out.t_statistic, n_eff, out.df, r, tg.two_tailed)?;
+                append_jzs_bayes_factor_or_warn(&mut res, out.t_statistic, n_eff, out.df, r, tg.two_tailed);
             }
             append_unpaired_normality_checklist(&mut res.checklist, &ca.values, &cb.values, true, conf.alpha());
             res.observation_accounting = Some(unpaired_accounting());
@@ -457,11 +530,10 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
             let out = paired_t_test(&report.xs, &report.ys, tg.two_tailed, conf)?;
             populate_paired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
             if let Some(eq) = tg.equivalence {
-                let tost = tost_from_paired_result(&out, eq, conf)?;
-                populate_tost_sheet(&mut res, &format!("{} vs. {}", ca.label, cb.label), &tost, fmt);
+                append_tost_or_warn(&mut res, &format!("{} vs. {}", ca.label, cb.label), tost_from_paired_result(&out, eq, conf), fmt);
             }
             if let Some(r) = bf_prior_r {
-                append_jzs_bayes_factor_outputs(&mut res, out.t_statistic, out.n_pairs as f64, out.df, r, tg.two_tailed)?;
+                append_jzs_bayes_factor_or_warn(&mut res, out.t_statistic, out.n_pairs as f64, out.df, r, tg.two_tailed);
             }
             append_paired_normality_checklist(&mut res.checklist, &report.xs, &report.ys, false, conf.alpha());
             report_paired_extraction(&mut res, "Paired t test", &ca.label, &cb.label, &report);
@@ -472,7 +544,7 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
             let out = ratio_paired_t_test(&report.xs, &report.ys, tg.two_tailed, conf)?;
             populate_paired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
             if let Some(r) = bf_prior_r {
-                append_jzs_bayes_factor_outputs(&mut res, out.t_statistic, out.n_pairs as f64, out.df, r, tg.two_tailed)?;
+                append_jzs_bayes_factor_or_warn(&mut res, out.t_statistic, out.n_pairs as f64, out.df, r, tg.two_tailed);
             }
             append_paired_normality_checklist(&mut res.checklist, &report.xs, &report.ys, true, conf.alpha());
             report_paired_extraction(&mut res, "Ratio paired t test", &ca.label, &cb.label, &report);
@@ -579,6 +651,9 @@ fn append_two_group_bootstrap_tab(
             push_scalar(res, format!("{scalar_prefix}Lower"), None, ci.lower);
             push_scalar(res, format!("{scalar_prefix}Upper"), None, ci.upper);
             push_scalar(res, format!("{scalar_prefix}Se"), None, ci.bootstrap_se);
+            if ci.dropped_resamples > 0 {
+                footnotes.push(format!("{label}: {} degenerate resample(s) out of {} were omitted.", ci.dropped_resamples, ci.resamples));
+            }
         }
         Err(reason) => {
             tab.push_row(
@@ -612,7 +687,9 @@ fn append_two_group_bootstrap_tab(
     }
     res.tabs.push(tab.build());
     push_scalar(res, "BootstrapResamples", None, f64::from(boot_spec.resamples));
-    push_scalar(res, "BootstrapSeed", None, boot_spec.seed as f64);
+    if boot_spec.seed <= BootstrapCiSpec::MAX_SEED {
+        push_scalar(res, "BootstrapSeed", None, boot_spec.seed as f64);
+    }
     Ok(())
 }
 

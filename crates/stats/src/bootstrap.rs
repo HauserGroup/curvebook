@@ -30,6 +30,19 @@ use crate::column::hedges_j_factor;
 use crate::common::{quantile_sorted, sorted_finite, validate_finite_slice};
 use crate::error::StatsError;
 
+/// Maximum observations per sample/group accepted by nonparametric bootstrap resampling (`20,000`),
+/// preventing unbounded runtime on very large tables.
+pub const MAX_BOOTSTRAP_SAMPLE_SIZE: usize = 20_000;
+
+/// Maximum resample draw work budget `B * n_total` (`100,000,000`) accepted by bootstrap resampling.
+pub const MAX_BOOTSTRAP_RESAMPLE_WORK: u64 = 100_000_000;
+
+/// Maximum per-group sample size accepted by the generic closure-based O(n)-evaluation BCa
+/// jackknife (`2,000`). Built-in kernels (`sample_mean`, `sample_median`, two-group contrasts)
+/// use closed-form `O(n)` / `O(n log n)` jackknife accelerators and support up to
+/// [`MAX_BOOTSTRAP_SAMPLE_SIZE`].
+pub const MAX_BCA_GENERIC_JACKKNIFE_SIZE: usize = 2_000;
+
 /// Exact BCa bias-correction, acceleration, and adjusted quantile probabilities.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct BcaParameters {
@@ -52,13 +65,16 @@ pub struct BootstrapCiResult {
     pub lower: f64,
     /// Upper endpoint of the bootstrap confidence interval.
     pub upper: f64,
-    /// Bootstrap standard error (sample SD of the `B` bootstrap replicates).
+    /// Bootstrap standard error (sample SD of the valid bootstrap replicates).
     pub bootstrap_se: f64,
     /// Bootstrap interval method (`Percentile` or `Bca`).
     pub method: BootstrapCiMethod,
-    /// Number of bootstrap resamples `B` executed.
+    /// Number of bootstrap resamples `B` requested.
     pub resamples: u32,
-    /// Deterministic 64-bit RNG seed used for exact reproducibility.
+    /// Number of degenerate (non-finite or erroring) bootstrap resamples omitted (R `boot` `NA` handling).
+    #[serde(default)]
+    pub dropped_resamples: u32,
+    /// Deterministic RNG seed used for exact reproducibility (bounded to `0..=BootstrapCiSpec::MAX_SEED`).
     pub seed: u64,
     /// Nominal confidence level percentage (for example `95.0`).
     pub confidence_percent: f64,
@@ -84,12 +100,31 @@ pub struct TwoGroupBootstrapSummary {
 }
 
 /// Validate that [`BootstrapCiSpec::resamples`] lies within the bounded budget
-/// `BootstrapCiSpec::MIN_RESAMPLES..=BootstrapCiSpec::MAX_RESAMPLES`.
+/// `BootstrapCiSpec::MIN_RESAMPLES..=BootstrapCiSpec::MAX_RESAMPLES` and [`BootstrapCiSpec::seed`]
+/// does not exceed [`BootstrapCiSpec::MAX_SEED`].
 pub fn validate_bootstrap_spec(spec: BootstrapCiSpec) -> Result<(), StatsError> {
     if !(BootstrapCiSpec::MIN_RESAMPLES..=BootstrapCiSpec::MAX_RESAMPLES).contains(&spec.resamples) {
         return Err(StatsError::InvalidParameter { name: "bootstrap_resamples", value: f64::from(spec.resamples) });
     }
+    if spec.seed > BootstrapCiSpec::MAX_SEED {
+        return Err(StatsError::InvalidParameter { name: "bootstrap_seed", value: spec.seed as f64 });
+    }
     Ok(())
+}
+
+fn validate_bootstrap_budget(spec: BootstrapCiSpec, max_group_n: usize, total_n: usize) -> Result<(), StatsError> {
+    if max_group_n > MAX_BOOTSTRAP_SAMPLE_SIZE {
+        return Err(StatsError::InvalidParameter { name: "bootstrap_sample_size", value: max_group_n as f64 });
+    }
+    let work = u64::from(spec.resamples).saturating_mul(total_n as u64);
+    if work > MAX_BOOTSTRAP_RESAMPLE_WORK {
+        return Err(StatsError::InvalidParameter { name: "bootstrap_work_budget", value: work as f64 });
+    }
+    Ok(())
+}
+
+fn min_valid_bootstrap_replicates(requested: usize) -> usize {
+    (requested / 4).max(20).min(requested)
 }
 
 /// Compute the one-sample jackknife acceleration constant
@@ -237,6 +272,7 @@ pub fn bca_adjusted_quantiles(prop_less: f64, acceleration: f64, confidence: Con
 fn finalize_bootstrap_interval(
     estimate: f64,
     mut replicates: Vec<f64>,
+    dropped_resamples: u32,
     confidence: ConfidenceLevel,
     spec: BootstrapCiSpec,
     acceleration: Option<f64>,
@@ -279,6 +315,7 @@ fn finalize_bootstrap_interval(
         bootstrap_se,
         method: spec.method,
         resamples: spec.resamples,
+        dropped_resamples,
         seed: spec.seed,
         confidence_percent: confidence.percent(),
         bias_correction_z0,
@@ -286,8 +323,170 @@ fn finalize_bootstrap_interval(
     })
 }
 
+fn bca_one_sample_acceleration_partial(jack: &[f64]) -> Result<f64, StatsError> {
+    if jack.len() < 2 { Ok(0.0) } else { bca_jackknife_acceleration(jack) }
+}
+
+fn bca_two_sample_acceleration_partial(jack_a: &[f64], jack_b: &[f64]) -> Result<f64, StatsError> {
+    match (jack_a.len() >= 2, jack_b.len() >= 2) {
+        (true, true) => bca_two_sample_jackknife_acceleration(jack_a, jack_b),
+        (true, false) => bca_jackknife_acceleration(jack_a),
+        (false, true) => bca_jackknife_acceleration(jack_b),
+        (false, false) => Ok(0.0),
+    }
+}
+
+fn bootstrap_ci_one_sample_impl<F, J>(
+    values: &[f64],
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+    mut stat: F,
+    jackknife_accel: J,
+) -> Result<BootstrapCiResult, StatsError>
+where
+    F: FnMut(&mut [f64]) -> Result<f64, StatsError>,
+    J: FnOnce(&[f64]) -> Result<f64, StatsError>,
+{
+    validate_bootstrap_spec(spec)?;
+    validate_finite_slice(values)?;
+    let n = values.len();
+    if n < 2 {
+        return Err(StatsError::InsufficientSampleSize { context: "bootstrap CI", required: 2, actual: n });
+    }
+    validate_bootstrap_budget(spec, n, n)?;
+
+    let mut obs_buf = values.to_vec();
+    let estimate = stat(&mut obs_buf)?;
+    if !estimate.is_finite() {
+        return Err(StatsError::InvalidParameter { name: "bootstrap_estimate", value: estimate });
+    }
+
+    let b = spec.resamples as usize;
+    let mut rng = DeterministicRng::from_seed(spec.seed);
+    let mut sample_buf = vec![0.0_f64; n];
+    let mut replicates = Vec::with_capacity(b);
+    let mut dropped: u32 = 0;
+    let mut last_err: Option<StatsError> = None;
+    for _ in 0..b {
+        for slot in &mut sample_buf {
+            let idx = rng.gen_index(n).ok_or(StatsError::EmptyInput)?;
+            *slot = values[idx];
+        }
+        match stat(&mut sample_buf) {
+            Ok(val) if val.is_finite() => replicates.push(val),
+            Ok(val) => {
+                dropped = dropped.saturating_add(1);
+                last_err = Some(StatsError::InvalidParameter { name: "bootstrap_resample_stat", value: val });
+            }
+            Err(err) => {
+                dropped = dropped.saturating_add(1);
+                last_err = Some(err);
+            }
+        }
+    }
+    let min_valid = min_valid_bootstrap_replicates(b);
+    if replicates.len() < min_valid {
+        return Err(last_err.unwrap_or(StatsError::InsufficientSampleSize {
+            context: "valid bootstrap replicates",
+            required: min_valid,
+            actual: replicates.len(),
+        }));
+    }
+
+    let acceleration = match spec.method {
+        BootstrapCiMethod::Percentile => None,
+        BootstrapCiMethod::Bca => Some(jackknife_accel(values)?),
+    };
+
+    finalize_bootstrap_interval(estimate, replicates, dropped, confidence, spec, acceleration)
+}
+
+fn bootstrap_ci_two_sample_impl<F, J>(
+    group_a: &[f64],
+    group_b: &[f64],
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+    mut stat: F,
+    jackknife_accel: J,
+) -> Result<BootstrapCiResult, StatsError>
+where
+    F: FnMut(&mut [f64], &mut [f64]) -> Result<f64, StatsError>,
+    J: FnOnce(&[f64], &[f64]) -> Result<f64, StatsError>,
+{
+    validate_bootstrap_spec(spec)?;
+    validate_finite_slice(group_a)?;
+    validate_finite_slice(group_b)?;
+    let na = group_a.len();
+    let nb = group_b.len();
+    if na < 2 {
+        return Err(StatsError::InsufficientSampleSize { context: "two-sample bootstrap CI (group A)", required: 2, actual: na });
+    }
+    if nb < 2 {
+        return Err(StatsError::InsufficientSampleSize { context: "two-sample bootstrap CI (group B)", required: 2, actual: nb });
+    }
+    validate_bootstrap_budget(spec, na.max(nb), na.saturating_add(nb))?;
+
+    let mut obs_a = group_a.to_vec();
+    let mut obs_b = group_b.to_vec();
+    let estimate = stat(&mut obs_a, &mut obs_b)?;
+    if !estimate.is_finite() {
+        return Err(StatsError::InvalidParameter { name: "bootstrap_estimate", value: estimate });
+    }
+
+    let b = spec.resamples as usize;
+    let mut rng = DeterministicRng::from_seed(spec.seed);
+    let mut buf_a = vec![0.0_f64; na];
+    let mut buf_b = vec![0.0_f64; nb];
+    let mut replicates = Vec::with_capacity(b);
+    let mut dropped: u32 = 0;
+    let mut last_err: Option<StatsError> = None;
+    for _ in 0..b {
+        for slot in &mut buf_a {
+            let idx = rng.gen_index(na).ok_or(StatsError::EmptyInput)?;
+            *slot = group_a[idx];
+        }
+        for slot in &mut buf_b {
+            let idx = rng.gen_index(nb).ok_or(StatsError::EmptyInput)?;
+            *slot = group_b[idx];
+        }
+        match stat(&mut buf_a, &mut buf_b) {
+            Ok(val) if val.is_finite() => replicates.push(val),
+            Ok(val) => {
+                dropped = dropped.saturating_add(1);
+                last_err = Some(StatsError::InvalidParameter { name: "bootstrap_resample_stat", value: val });
+            }
+            Err(err) => {
+                dropped = dropped.saturating_add(1);
+                last_err = Some(err);
+            }
+        }
+    }
+    let min_valid = min_valid_bootstrap_replicates(b);
+    if replicates.len() < min_valid {
+        return Err(last_err.unwrap_or(StatsError::InsufficientSampleSize {
+            context: "valid bootstrap replicates",
+            required: min_valid,
+            actual: replicates.len(),
+        }));
+    }
+
+    let acceleration = match spec.method {
+        BootstrapCiMethod::Percentile => None,
+        BootstrapCiMethod::Bca => Some(jackknife_accel(group_a, group_b)?),
+    };
+
+    finalize_bootstrap_interval(estimate, replicates, dropped, confidence, spec, acceleration)
+}
+
 /// Compute a deterministic one-sample bootstrap confidence interval (`Percentile` or `Bca`)
 /// for an arbitrary scalar statistic `stat: Fn(&[f64]) -> Result<f64, StatsError>`.
+///
+/// Degenerate (non-finite or erroring) bootstrap replicates are omitted (matching R `boot` `NA`
+/// handling) and counted in [`BootstrapCiResult::dropped_resamples`]; the call fails only if
+/// fewer than `max(20, B / 4)` valid replicates remain. For BCa with an arbitrary closure,
+/// `values.len()` is bounded to [`MAX_BCA_GENERIC_JACKKNIFE_SIZE`] to prevent quadratic blow-up;
+/// use [`bootstrap_one_sample_median`] or [`bootstrap_two_group_unpaired`]/[`bootstrap_two_group_paired`]
+/// for built-in `O(n)` / `O(n log n)` jackknife acceleration up to [`MAX_BOOTSTRAP_SAMPLE_SIZE`].
 pub fn bootstrap_ci_one_sample<F>(
     values: &[f64],
     confidence: ConfidenceLevel,
@@ -297,57 +496,34 @@ pub fn bootstrap_ci_one_sample<F>(
 where
     F: Fn(&[f64]) -> Result<f64, StatsError>,
 {
-    validate_bootstrap_spec(spec)?;
-    validate_finite_slice(values)?;
-    let n = values.len();
-    if n < 2 {
-        return Err(StatsError::InsufficientSampleSize { context: "bootstrap CI", required: 2, actual: n });
+    if spec.method == BootstrapCiMethod::Bca && values.len() > MAX_BCA_GENERIC_JACKKNIFE_SIZE {
+        return Err(StatsError::InvalidParameter { name: "bca_jackknife_sample_size", value: values.len() as f64 });
     }
-
-    let estimate = stat(values)?;
-    if !estimate.is_finite() {
-        return Err(StatsError::InvalidParameter { name: "bootstrap_estimate", value: estimate });
-    }
-
-    let b = spec.resamples as usize;
-    let mut rng = DeterministicRng::from_seed(spec.seed);
-    let mut sample_buf = vec![0.0_f64; n];
-    let mut replicates = Vec::with_capacity(b);
-    for _ in 0..b {
-        for slot in &mut sample_buf {
-            let idx = rng.gen_index(n).ok_or(StatsError::EmptyInput)?;
-            *slot = values[idx];
-        }
-        let val = stat(&sample_buf)?;
-        if !val.is_finite() {
-            return Err(StatsError::InvalidParameter { name: "bootstrap_resample_stat", value: val });
-        }
-        replicates.push(val);
-    }
-
-    let acceleration = match spec.method {
-        BootstrapCiMethod::Percentile => None,
-        BootstrapCiMethod::Bca => {
+    bootstrap_ci_one_sample_impl(
+        values,
+        confidence,
+        spec,
+        |buf| stat(buf),
+        |vals| {
+            let n = vals.len();
             let mut jack_buf = Vec::with_capacity(n - 1);
             let mut jack_estimates = Vec::with_capacity(n);
             for skip in 0..n {
                 jack_buf.clear();
-                for (idx, &v) in values.iter().enumerate() {
+                for (idx, &v) in vals.iter().enumerate() {
                     if idx != skip {
                         jack_buf.push(v);
                     }
                 }
-                let val = stat(&jack_buf)?;
-                if !val.is_finite() {
-                    return Err(StatsError::InvalidParameter { name: "bootstrap_jackknife_stat", value: val });
+                if let Ok(val) = stat(&jack_buf)
+                    && val.is_finite()
+                {
+                    jack_estimates.push(val);
                 }
-                jack_estimates.push(val);
             }
-            Some(bca_jackknife_acceleration(&jack_estimates)?)
-        }
-    };
-
-    finalize_bootstrap_interval(estimate, replicates, confidence, spec, acceleration)
+            bca_one_sample_acceleration_partial(&jack_estimates)
+        },
+    )
 }
 
 /// Compute a deterministic unpaired two-sample bootstrap confidence interval (`Percentile` or `Bca`),
@@ -362,82 +538,51 @@ pub fn bootstrap_ci_two_sample<F>(
 where
     F: Fn(&[f64], &[f64]) -> Result<f64, StatsError>,
 {
-    validate_bootstrap_spec(spec)?;
-    validate_finite_slice(group_a)?;
-    validate_finite_slice(group_b)?;
-    let na = group_a.len();
-    let nb = group_b.len();
-    if na < 2 {
-        return Err(StatsError::InsufficientSampleSize { context: "two-sample bootstrap CI (group A)", required: 2, actual: na });
+    if spec.method == BootstrapCiMethod::Bca && group_a.len().max(group_b.len()) > MAX_BCA_GENERIC_JACKKNIFE_SIZE {
+        return Err(StatsError::InvalidParameter { name: "bca_jackknife_sample_size", value: group_a.len().max(group_b.len()) as f64 });
     }
-    if nb < 2 {
-        return Err(StatsError::InsufficientSampleSize { context: "two-sample bootstrap CI (group B)", required: 2, actual: nb });
-    }
-
-    let estimate = stat(group_a, group_b)?;
-    if !estimate.is_finite() {
-        return Err(StatsError::InvalidParameter { name: "bootstrap_estimate", value: estimate });
-    }
-
-    let b = spec.resamples as usize;
-    let mut rng = DeterministicRng::from_seed(spec.seed);
-    let mut buf_a = vec![0.0_f64; na];
-    let mut buf_b = vec![0.0_f64; nb];
-    let mut replicates = Vec::with_capacity(b);
-    for _ in 0..b {
-        for slot in &mut buf_a {
-            let idx = rng.gen_index(na).ok_or(StatsError::EmptyInput)?;
-            *slot = group_a[idx];
-        }
-        for slot in &mut buf_b {
-            let idx = rng.gen_index(nb).ok_or(StatsError::EmptyInput)?;
-            *slot = group_b[idx];
-        }
-        let val = stat(&buf_a, &buf_b)?;
-        if !val.is_finite() {
-            return Err(StatsError::InvalidParameter { name: "bootstrap_resample_stat", value: val });
-        }
-        replicates.push(val);
-    }
-
-    let acceleration = match spec.method {
-        BootstrapCiMethod::Percentile => None,
-        BootstrapCiMethod::Bca => {
+    bootstrap_ci_two_sample_impl(
+        group_a,
+        group_b,
+        confidence,
+        spec,
+        |a, b| stat(a, b),
+        |ga, gb| {
+            let na = ga.len();
+            let nb = gb.len();
             let mut jack_a_buf = Vec::with_capacity(na - 1);
             let mut jack_a = Vec::with_capacity(na);
             for skip in 0..na {
                 jack_a_buf.clear();
-                for (idx, &v) in group_a.iter().enumerate() {
+                for (idx, &v) in ga.iter().enumerate() {
                     if idx != skip {
                         jack_a_buf.push(v);
                     }
                 }
-                let val = stat(&jack_a_buf, group_b)?;
-                if !val.is_finite() {
-                    return Err(StatsError::InvalidParameter { name: "bootstrap_jackknife_stat", value: val });
+                if let Ok(val) = stat(&jack_a_buf, gb)
+                    && val.is_finite()
+                {
+                    jack_a.push(val);
                 }
-                jack_a.push(val);
             }
             let mut jack_b_buf = Vec::with_capacity(nb - 1);
             let mut jack_b = Vec::with_capacity(nb);
             for skip in 0..nb {
                 jack_b_buf.clear();
-                for (idx, &v) in group_b.iter().enumerate() {
+                for (idx, &v) in gb.iter().enumerate() {
                     if idx != skip {
                         jack_b_buf.push(v);
                     }
                 }
-                let val = stat(group_a, &jack_b_buf)?;
-                if !val.is_finite() {
-                    return Err(StatsError::InvalidParameter { name: "bootstrap_jackknife_stat", value: val });
+                if let Ok(val) = stat(ga, &jack_b_buf)
+                    && val.is_finite()
+                {
+                    jack_b.push(val);
                 }
-                jack_b.push(val);
             }
-            Some(bca_two_sample_jackknife_acceleration(&jack_a, &jack_b)?)
-        }
-    };
-
-    finalize_bootstrap_interval(estimate, replicates, confidence, spec, acceleration)
+            bca_two_sample_acceleration_partial(&jack_a, &jack_b)
+        },
+    )
 }
 
 /// Compute a deterministic paired two-sample bootstrap confidence interval (`Percentile` or `Bca`),
@@ -462,6 +607,10 @@ where
     if n < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "paired bootstrap CI", required: 2, actual: n });
     }
+    validate_bootstrap_budget(spec, n, n)?;
+    if spec.method == BootstrapCiMethod::Bca && n > MAX_BCA_GENERIC_JACKKNIFE_SIZE {
+        return Err(StatsError::InvalidParameter { name: "bca_jackknife_sample_size", value: n as f64 });
+    }
 
     let estimate = stat(group_a, group_b)?;
     if !estimate.is_finite() {
@@ -473,17 +622,33 @@ where
     let mut buf_a = vec![0.0_f64; n];
     let mut buf_b = vec![0.0_f64; n];
     let mut replicates = Vec::with_capacity(b);
+    let mut dropped: u32 = 0;
+    let mut last_err: Option<StatsError> = None;
     for _ in 0..b {
         for i in 0..n {
             let idx = rng.gen_index(n).ok_or(StatsError::EmptyInput)?;
             buf_a[i] = group_a[idx];
             buf_b[i] = group_b[idx];
         }
-        let val = stat(&buf_a, &buf_b)?;
-        if !val.is_finite() {
-            return Err(StatsError::InvalidParameter { name: "bootstrap_resample_stat", value: val });
+        match stat(&buf_a, &buf_b) {
+            Ok(val) if val.is_finite() => replicates.push(val),
+            Ok(val) => {
+                dropped = dropped.saturating_add(1);
+                last_err = Some(StatsError::InvalidParameter { name: "bootstrap_resample_stat", value: val });
+            }
+            Err(err) => {
+                dropped = dropped.saturating_add(1);
+                last_err = Some(err);
+            }
         }
-        replicates.push(val);
+    }
+    let min_valid = min_valid_bootstrap_replicates(b);
+    if replicates.len() < min_valid {
+        return Err(last_err.unwrap_or(StatsError::InsufficientSampleSize {
+            context: "valid bootstrap replicates",
+            required: min_valid,
+            actual: replicates.len(),
+        }));
     }
 
     let acceleration = match spec.method {
@@ -501,17 +666,200 @@ where
                         jack_b.push(group_b[idx]);
                     }
                 }
-                let val = stat(&jack_a, &jack_b)?;
-                if !val.is_finite() {
-                    return Err(StatsError::InvalidParameter { name: "bootstrap_jackknife_stat", value: val });
+                if let Ok(val) = stat(&jack_a, &jack_b)
+                    && val.is_finite()
+                {
+                    jack_estimates.push(val);
                 }
-                jack_estimates.push(val);
             }
-            Some(bca_jackknife_acceleration(&jack_estimates)?)
+            Some(bca_one_sample_acceleration_partial(&jack_estimates)?)
         }
     };
 
-    finalize_bootstrap_interval(estimate, replicates, confidence, spec, acceleration)
+    finalize_bootstrap_interval(estimate, replicates, dropped, confidence, spec, acceleration)
+}
+
+// ============================================================================
+// Fast O(n) / O(n log n) Built-In Kernels & Closed-Form Jackknife Accelerators
+// ============================================================================
+
+fn median_in_place(buf: &mut [f64]) -> Result<f64, StatsError> {
+    let n = buf.len();
+    if n == 0 {
+        return Err(StatsError::EmptyInput);
+    }
+    let mid = n / 2;
+    let (left, pivot, _) = buf.select_nth_unstable_by(mid, f64::total_cmp);
+    if n % 2 == 1 {
+        Ok(*pivot)
+    } else {
+        let lo = left.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        Ok(lo + 0.5 * (*pivot - lo))
+    }
+}
+
+fn jackknife_one_sample_means(values: &[f64]) -> Result<Vec<f64>, StatsError> {
+    let n = values.len();
+    let mean = SummaryMoments::from_slice(values)?.mean;
+    let denom = (n - 1) as f64;
+    Ok(values.iter().map(|&x| mean - (x - mean) / denom).collect())
+}
+
+fn jackknife_one_sample_medians(values: &[f64]) -> Vec<f64> {
+    let sorted = sorted_finite(values);
+    let n = sorted.len();
+    let k = n / 2;
+    let mut jack = Vec::with_capacity(n);
+    if n % 2 == 1 {
+        let med_lo = sorted[k] + 0.5 * (sorted[k + 1] - sorted[k]);
+        let med_mid = sorted[k - 1] + 0.5 * (sorted[k + 1] - sorted[k - 1]);
+        let med_hi = sorted[k - 1] + 0.5 * (sorted[k] - sorted[k - 1]);
+        jack.resize(k, med_lo);
+        jack.push(med_mid);
+        jack.resize(n, med_hi);
+    } else {
+        jack.resize(k, sorted[k]);
+        jack.resize(n, sorted[k - 1]);
+    }
+    jack
+}
+
+fn jackknife_paired_hedges_gz_accel(diffs: &[f64]) -> Result<f64, StatsError> {
+    let n = diffs.len();
+    // Leave-one-out paired Hedges' gz has df = n - 2; exact Hedges' J(df) requires df >= 2 (n >= 4).
+    if n < 4 {
+        return Ok(0.0);
+    }
+    let m = SummaryMoments::from_slice(diffs)?;
+    let nf = n as f64;
+    let nm1 = (n - 1) as f64;
+    let nm2 = (n - 2) as f64;
+    let j_loo = hedges_j_factor(nm2)?;
+    let mut jack = Vec::with_capacity(n);
+    for &d in diffs {
+        let delta = d - m.mean;
+        let mean_i = m.mean - delta / nm1;
+        let css_i = m.css - (nf / nm1) * delta * delta;
+        if css_i > 0.0 && css_i.is_finite() {
+            let gz_i = j_loo * (mean_i / (css_i / nm2).sqrt());
+            if gz_i.is_finite() {
+                jack.push(gz_i);
+            }
+        }
+    }
+    bca_one_sample_acceleration_partial(&jack)
+}
+
+fn jackknife_two_group_hedges_g_accel(a: &[f64], b: &[f64]) -> Result<f64, StatsError> {
+    let ma = SummaryMoments::from_slice(a)?;
+    let mb = SummaryMoments::from_slice(b)?;
+    let na = a.len();
+    let nb = b.len();
+    let df_loo = (na + nb - 3) as f64;
+    // Exact Hedges' J(df) requires df >= 2 (gamma((df - 1)/2) has a pole at df = 1).
+    if df_loo < 2.0 {
+        return Ok(0.0);
+    }
+    let j_loo = hedges_j_factor(df_loo)?;
+    let naf = na as f64;
+    let nam1 = (na - 1) as f64;
+    let mut jack_a = Vec::with_capacity(na);
+    for &x in a {
+        let delta = x - ma.mean;
+        let mean_ai = ma.mean - delta / nam1;
+        let css_ai = (ma.css - (naf / nam1) * delta * delta).max(0.0);
+        let sp_sq = (css_ai + mb.css) / df_loo;
+        if sp_sq > 0.0 && sp_sq.is_finite() {
+            let g_i = j_loo * (mean_ai - mb.mean) / sp_sq.sqrt();
+            if g_i.is_finite() {
+                jack_a.push(g_i);
+            }
+        }
+    }
+    let nbf = nb as f64;
+    let nbm1 = (nb - 1) as f64;
+    let mut jack_b = Vec::with_capacity(nb);
+    for &y in b {
+        let delta = y - mb.mean;
+        let mean_bi = mb.mean - delta / nbm1;
+        let css_bi = (mb.css - (nbf / nbm1) * delta * delta).max(0.0);
+        let sp_sq = (ma.css + css_bi) / df_loo;
+        if sp_sq > 0.0 && sp_sq.is_finite() {
+            let g_i = j_loo * (ma.mean - mean_bi) / sp_sq.sqrt();
+            if g_i.is_finite() {
+                jack_b.push(g_i);
+            }
+        }
+    }
+    bca_two_sample_acceleration_partial(&jack_a, &jack_b)
+}
+
+fn jackknife_two_group_cliffs_delta_accel(a: &[f64], b: &[f64]) -> Result<f64, StatsError> {
+    let na = a.len();
+    let nb = b.len();
+    let a_sorted = sorted_finite(a);
+    let b_sorted = sorted_finite(b);
+    let mut diff_a = Vec::with_capacity(na);
+    let mut total_diff: i64 = 0;
+    for &x in a {
+        let lo = b_sorted.partition_point(|&y| y < x);
+        let hi = b_sorted.partition_point(|&y| y <= x);
+        let d = (lo as i64) - ((nb - hi) as i64);
+        diff_a.push(d);
+        total_diff += d;
+    }
+    let denom_a = ((na - 1) as f64) * (nb as f64);
+    let jack_a: Vec<f64> = diff_a.into_iter().map(|d| ((total_diff - d) as f64) / denom_a).collect();
+
+    let denom_b = (na as f64) * ((nb - 1) as f64);
+    let mut jack_b = Vec::with_capacity(nb);
+    for &y in b {
+        let lo = a_sorted.partition_point(|&x| x < y);
+        let hi = a_sorted.partition_point(|&x| x <= y);
+        let d = ((na - hi) as i64) - (lo as i64);
+        jack_b.push(((total_diff - d) as f64) / denom_b);
+    }
+    bca_two_sample_acceleration_partial(&jack_a, &jack_b)
+}
+
+/// Fast one-sample bootstrap CI for the sample median using `O(n)` in-place selection per resample
+/// and an exact `O(n log n)` closed-form BCa jackknife (safe up to [`MAX_BOOTSTRAP_SAMPLE_SIZE`]).
+pub fn bootstrap_one_sample_median(values: &[f64], confidence: ConfidenceLevel, spec: BootstrapCiSpec) -> Result<BootstrapCiResult, StatsError> {
+    bootstrap_ci_one_sample_impl(values, confidence, spec, median_in_place, |vals| {
+        let jack = jackknife_one_sample_medians(vals);
+        bca_one_sample_acceleration_partial(&jack)
+    })
+}
+
+fn paired_hedges_gz_from_diffs(diffs: &[f64]) -> Result<f64, StatsError> {
+    let n = diffs.len();
+    if n < 3 {
+        return Err(StatsError::InsufficientSampleSize { context: "paired Hedges' gz bootstrap", required: 3, actual: n });
+    }
+    let m = SummaryMoments::from_slice(diffs)?;
+    let sd = m.sample_sd()?;
+    if !sd.is_finite() || sd <= 0.0 {
+        return Err(StatsError::ZeroVariance { context: "paired Hedges' gz SD" });
+    }
+    let j = hedges_j_factor((n - 1) as f64)?;
+    Ok(j * (m.mean / sd))
+}
+
+fn cliffs_delta_in_place(a: &[f64], b: &mut [f64]) -> Result<f64, StatsError> {
+    if a.is_empty() || b.is_empty() {
+        return Err(StatsError::EmptyInput);
+    }
+    b.sort_by(f64::total_cmp);
+    let mut gt: u64 = 0;
+    let mut lt: u64 = 0;
+    for &x in a {
+        let lo = b.partition_point(|&y| y < x);
+        let hi = b.partition_point(|&y| y <= x);
+        gt += lo as u64;
+        lt += (b.len() - hi) as u64;
+    }
+    let denom = (a.len() as f64) * (b.len() as f64);
+    Ok(((gt as f64) - (lt as f64)) / denom)
 }
 
 // ============================================================================
@@ -569,17 +917,11 @@ pub fn paired_hedges_gz_stat(a: &[f64], b: &[f64]) -> Result<f64, StatsError> {
         return Err(StatsError::DimensionMismatch { expected: a.len(), actual: b.len() });
     }
     let n = a.len();
-    if n < 2 {
-        return Err(StatsError::InsufficientSampleSize { context: "paired Hedges' gz bootstrap", required: 2, actual: n });
+    if n < 3 {
+        return Err(StatsError::InsufficientSampleSize { context: "paired Hedges' gz bootstrap", required: 3, actual: n });
     }
     let diffs: Vec<f64> = a.iter().zip(b.iter()).map(|(&x, &y)| x - y).collect();
-    let m = SummaryMoments::from_slice(&diffs)?;
-    let sd = m.sample_sd()?;
-    if !sd.is_finite() || sd <= 0.0 {
-        return Err(StatsError::ZeroVariance { context: "paired Hedges' gz SD" });
-    }
-    let j = hedges_j_factor((n - 1) as f64)?;
-    Ok(j * (m.mean / sd))
+    paired_hedges_gz_from_diffs(&diffs)
 }
 
 /// Unpaired Cliff's dominance *delta* `(count(a_i > b_j) - count(a_i < b_j)) / (n_a * n_b)` in `[-1, 1]` (Cliff 1993).
@@ -608,8 +950,13 @@ pub fn two_group_cliffs_delta_stat(a: &[f64], b: &[f64]) -> Result<f64, StatsErr
     Ok(((gt as f64) - (lt as f64)) / denom)
 }
 
+fn derive_bootstrap_sub_seed(base_seed: u64, offset: u64) -> u64 {
+    base_seed.wrapping_add(offset) & BootstrapCiSpec::MAX_SEED
+}
+
 /// Compute bootstrap CIs for unpaired two-group mean difference, median difference, Hedges' *g*,
-/// and Cliff's *delta* using distinct deterministic sub-seeds derived from `spec.seed`.
+/// and Cliff's *delta* using distinct deterministic sub-seeds derived from `spec.seed`, with
+/// closed-form `O(n)` / `O(n log n)` BCa jackknife acceleration.
 pub fn bootstrap_two_group_unpaired(
     group_a: &[f64],
     group_b: &[f64],
@@ -618,21 +965,70 @@ pub fn bootstrap_two_group_unpaired(
 ) -> Result<TwoGroupBootstrapSummary, StatsError> {
     validate_bootstrap_spec(spec)?;
     let mean_spec = spec;
-    let median_spec = BootstrapCiSpec { seed: spec.seed.wrapping_add(1), ..spec };
-    let hedges_spec = BootstrapCiSpec { seed: spec.seed.wrapping_add(2), ..spec };
-    let cliffs_spec = BootstrapCiSpec { seed: spec.seed.wrapping_add(3), ..spec };
+    let median_spec = BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 1), ..spec };
+    let hedges_spec = BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 2), ..spec };
+    let cliffs_spec = BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 3), ..spec };
 
-    let mean_difference = bootstrap_ci_two_sample(group_a, group_b, confidence, mean_spec, two_group_mean_diff_stat).map_err(|e| e.to_string());
-    let median_difference = bootstrap_ci_two_sample(group_a, group_b, confidence, median_spec, two_group_median_diff_stat).map_err(|e| e.to_string());
-    let hedges_g = bootstrap_ci_two_sample(group_a, group_b, confidence, hedges_spec, two_group_hedges_g_stat).map_err(|e| e.to_string());
-    let cliffs_delta =
-        Some(bootstrap_ci_two_sample(group_a, group_b, confidence, cliffs_spec, two_group_cliffs_delta_stat).map_err(|e| e.to_string()));
+    let mean_difference = bootstrap_ci_two_sample_impl(
+        group_a,
+        group_b,
+        confidence,
+        mean_spec,
+        |a, b| two_group_mean_diff_stat(a, b),
+        |ga, gb| {
+            let mb = SummaryMoments::from_slice(gb)?.mean;
+            let ma = SummaryMoments::from_slice(ga)?.mean;
+            let jack_a: Vec<f64> = jackknife_one_sample_means(ga)?.into_iter().map(|m| m - mb).collect();
+            let jack_b: Vec<f64> = jackknife_one_sample_means(gb)?.into_iter().map(|m| ma - m).collect();
+            bca_two_sample_acceleration_partial(&jack_a, &jack_b)
+        },
+    )
+    .map_err(|e| e.to_string());
+
+    let median_difference = bootstrap_ci_two_sample_impl(
+        group_a,
+        group_b,
+        confidence,
+        median_spec,
+        |a, b| Ok(median_in_place(a)? - median_in_place(b)?),
+        |ga, gb| {
+            let med_a = sample_median_stat(ga)?;
+            let med_b = sample_median_stat(gb)?;
+            let jack_a: Vec<f64> = jackknife_one_sample_medians(ga).into_iter().map(|m| m - med_b).collect();
+            let jack_b: Vec<f64> = jackknife_one_sample_medians(gb).into_iter().map(|m| med_a - m).collect();
+            bca_two_sample_acceleration_partial(&jack_a, &jack_b)
+        },
+    )
+    .map_err(|e| e.to_string());
+
+    let hedges_g = bootstrap_ci_two_sample_impl(
+        group_a,
+        group_b,
+        confidence,
+        hedges_spec,
+        |a, b| two_group_hedges_g_stat(a, b),
+        jackknife_two_group_hedges_g_accel,
+    )
+    .map_err(|e| e.to_string());
+
+    let cliffs_delta = Some(
+        bootstrap_ci_two_sample_impl(
+            group_a,
+            group_b,
+            confidence,
+            cliffs_spec,
+            |a, b| cliffs_delta_in_place(a, b),
+            jackknife_two_group_cliffs_delta_accel,
+        )
+        .map_err(|e| e.to_string()),
+    );
 
     Ok(TwoGroupBootstrapSummary { mean_difference, median_difference, hedges_g, cliffs_delta, spec })
 }
 
 /// Compute bootstrap CIs for paired two-group mean difference, median difference, and Hedges' `g_z`
-/// using distinct deterministic sub-seeds derived from `spec.seed`.
+/// using distinct deterministic sub-seeds derived from `spec.seed`, with closed-form `O(n)` /
+/// `O(n log n)` BCa jackknife acceleration.
 pub fn bootstrap_two_group_paired(
     group_a: &[f64],
     group_b: &[f64],
@@ -640,21 +1036,33 @@ pub fn bootstrap_two_group_paired(
     spec: BootstrapCiSpec,
 ) -> Result<TwoGroupBootstrapSummary, StatsError> {
     validate_bootstrap_spec(spec)?;
+    validate_finite_slice(group_a)?;
+    validate_finite_slice(group_b)?;
+    if group_a.len() != group_b.len() {
+        return Err(StatsError::DimensionMismatch { expected: group_a.len(), actual: group_b.len() });
+    }
+    let diffs: Vec<f64> = group_a.iter().zip(group_b.iter()).map(|(&x, &y)| x - y).collect();
     let mean_spec = spec;
-    let median_spec = BootstrapCiSpec { seed: spec.seed.wrapping_add(1), ..spec };
-    let hedges_spec = BootstrapCiSpec { seed: spec.seed.wrapping_add(2), ..spec };
+    let median_spec = BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 1), ..spec };
+    let hedges_spec = BootstrapCiSpec { seed: derive_bootstrap_sub_seed(spec.seed, 2), ..spec };
 
-    let mean_difference = bootstrap_ci_paired(group_a, group_b, confidence, mean_spec, |a, b| {
-        let diffs: Vec<f64> = a.iter().zip(b.iter()).map(|(&x, &y)| x - y).collect();
-        sample_mean_stat(&diffs)
-    })
+    let mean_difference = bootstrap_ci_one_sample_impl(
+        &diffs,
+        confidence,
+        mean_spec,
+        |d| sample_mean_stat(d),
+        |vals| {
+            let jack = jackknife_one_sample_means(vals)?;
+            bca_one_sample_acceleration_partial(&jack)
+        },
+    )
     .map_err(|e| e.to_string());
-    let median_difference = bootstrap_ci_paired(group_a, group_b, confidence, median_spec, |a, b| {
-        let diffs: Vec<f64> = a.iter().zip(b.iter()).map(|(&x, &y)| x - y).collect();
-        sample_median_stat(&diffs)
-    })
-    .map_err(|e| e.to_string());
-    let hedges_g = bootstrap_ci_paired(group_a, group_b, confidence, hedges_spec, paired_hedges_gz_stat).map_err(|e| e.to_string());
+
+    let median_difference = bootstrap_one_sample_median(&diffs, confidence, median_spec).map_err(|e| e.to_string());
+
+    let hedges_g =
+        bootstrap_ci_one_sample_impl(&diffs, confidence, hedges_spec, |d| paired_hedges_gz_from_diffs(d), jackknife_paired_hedges_gz_accel)
+            .map_err(|e| e.to_string());
 
     Ok(TwoGroupBootstrapSummary { mean_difference, median_difference, hedges_g, cliffs_delta: None, spec })
 }
@@ -707,5 +1115,120 @@ mod tests {
         assert_eq!(r1.upper.to_bits(), r2.upper.to_bits());
         assert_eq!(r1.seed, 2026);
         assert_eq!(r1.resamples, 1_000);
+    }
+
+    #[test]
+    fn small_sample_hedges_g_and_gz_drop_degenerate_resamples_and_handle_n2() {
+        let spec = BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 2_000, seed: 42 };
+        // Paired n = 5 distinct differences: ~96% chance of >= 1 constant resample across B=2000.
+        let pa = [10.0, 12.0, 15.0, 11.0, 14.0];
+        let pb = [8.5, 9.2, 11.0, 10.1, 10.5];
+        let paired = bootstrap_two_group_paired(&pa, &pb, ConfidenceLevel::DEFAULT_95, spec).unwrap();
+        let gz = paired.hedges_g.expect("paired Hedges' gz should drop occasional zero-variance resamples");
+        assert!(gz.lower < gz.upper && gz.estimate.is_finite());
+
+        // Unpaired n = 3 per group: both-constant resamples occur regularly across B=2000.
+        let ua = [10.0, 11.5, 13.0];
+        let ub = [7.0, 8.2, 9.5];
+        let unpaired = bootstrap_two_group_unpaired(&ua, &ub, ConfidenceLevel::DEFAULT_95, spec).unwrap();
+        let g = unpaired.hedges_g.expect("unpaired n=3 Hedges' g should succeed by dropping constant resamples");
+        assert!(g.lower < g.upper && g.dropped_resamples > 0);
+
+        // Unpaired n = 2 per group with BCa: leave-one-out has group size 1, handled cleanly.
+        let ua2 = [10.0, 12.0];
+        let ub2 = [6.0, 8.5];
+        let unpaired_n2 = bootstrap_two_group_unpaired(&ua2, &ub2, ConfidenceLevel::DEFAULT_95, spec).unwrap();
+        assert!(unpaired_n2.mean_difference.is_ok());
+        assert!(unpaired_n2.hedges_g.is_ok(), "unpaired n=2 Hedges' g BCa should succeed: {:?}", unpaired_n2.hedges_g);
+
+        // Paired n = 2: Hedges' J(df = 1) is mathematically undefined (requires n >= 3),
+        // while mean_difference still succeeds cleanly; paired n = 3 (df_loo = 1) falls back to a = 0.0 (BC) and succeeds.
+        let pa2 = [10.0, 14.0];
+        let pb2 = [7.0, 9.0];
+        let paired_n2 = bootstrap_two_group_paired(&pa2, &pb2, ConfidenceLevel::DEFAULT_95, spec).unwrap();
+        assert!(paired_n2.mean_difference.is_ok());
+        assert!(paired_n2.hedges_g.is_err());
+
+        let pa3 = [10.0, 12.5, 15.0];
+        let pb3 = [7.0, 8.8, 10.2];
+        let paired_n3 = bootstrap_two_group_paired(&pa3, &pb3, ConfidenceLevel::DEFAULT_95, spec).unwrap();
+        assert!(paired_n3.hedges_g.is_ok(), "paired n=3 Hedges' gz BCa should succeed: {:?}", paired_n3.hedges_g);
+    }
+
+    #[test]
+    fn fast_closed_form_jackknifes_match_generic_leave_one_out() {
+        let a = [1.2, 1.5, 2.1, 2.8, 3.4, 5.0, 7.2, 12.5, 18.0, 31.4];
+        let b = [0.8, 1.9, 2.5, 3.1, 4.4, 6.2, 8.0, 10.5, 15.0];
+        let spec = BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 600, seed: 123 };
+
+        // One-sample median fast path vs generic path.
+        let fast_med = bootstrap_one_sample_median(&a, ConfidenceLevel::DEFAULT_95, spec).unwrap();
+        let gen_med = bootstrap_ci_one_sample(&a, ConfidenceLevel::DEFAULT_95, spec, sample_median_stat).unwrap();
+        assert!((fast_med.lower - gen_med.lower).abs() < 1e-12);
+        assert!((fast_med.upper - gen_med.upper).abs() < 1e-12);
+        assert!((fast_med.acceleration_a.unwrap() - gen_med.acceleration_a.unwrap()).abs() < 1e-12);
+
+        // Unpaired two-group fast paths vs generic paths.
+        let summary = bootstrap_two_group_unpaired(&a, &b, ConfidenceLevel::DEFAULT_95, spec).unwrap();
+        let gen_mean = bootstrap_ci_two_sample(&a, &b, ConfidenceLevel::DEFAULT_95, spec, two_group_mean_diff_stat).unwrap();
+        let fast_mean = summary.mean_difference.unwrap();
+        assert!((fast_mean.lower - gen_mean.lower).abs() < 1e-12);
+        assert!((fast_mean.upper - gen_mean.upper).abs() < 1e-12);
+        assert!((fast_mean.acceleration_a.unwrap() - gen_mean.acceleration_a.unwrap()).abs() < 1e-12);
+
+        let gen_g =
+            bootstrap_ci_two_sample(&a, &b, ConfidenceLevel::DEFAULT_95, BootstrapCiSpec { seed: spec.seed + 2, ..spec }, two_group_hedges_g_stat)
+                .unwrap();
+        let fast_g = summary.hedges_g.unwrap();
+        assert!((fast_g.lower - gen_g.lower).abs() < 1e-12);
+        assert!((fast_g.upper - gen_g.upper).abs() < 1e-12);
+        assert!((fast_g.acceleration_a.unwrap() - gen_g.acceleration_a.unwrap()).abs() < 1e-11);
+
+        let gen_cd = bootstrap_ci_two_sample(
+            &a,
+            &b,
+            ConfidenceLevel::DEFAULT_95,
+            BootstrapCiSpec { seed: spec.seed + 3, ..spec },
+            two_group_cliffs_delta_stat,
+        )
+        .unwrap();
+        let fast_cd = summary.cliffs_delta.unwrap().unwrap();
+        assert!((fast_cd.lower - gen_cd.lower).abs() < 1e-12);
+        assert!((fast_cd.upper - gen_cd.upper).abs() < 1e-12);
+        assert!((fast_cd.acceleration_a.unwrap() - gen_cd.acceleration_a.unwrap()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn bootstrap_enforces_sample_size_budget_and_exact_seed_limit() {
+        let spec = BootstrapCiSpec::default();
+        // Exceeds MAX_BOOTSTRAP_SAMPLE_SIZE -> immediate typed error.
+        let huge = vec![1.0_f64; MAX_BOOTSTRAP_SAMPLE_SIZE + 1];
+        assert!(matches!(
+            bootstrap_one_sample_median(&huge, ConfidenceLevel::DEFAULT_95, spec),
+            Err(StatsError::InvalidParameter { name: "bootstrap_sample_size", .. })
+        ));
+        // Generic BCa jackknife rejects > MAX_BCA_GENERIC_JACKKNIFE_SIZE.
+        let med_large: Vec<f64> = (0..(MAX_BCA_GENERIC_JACKKNIFE_SIZE + 10)).map(|i| i as f64).collect();
+        assert!(matches!(
+            bootstrap_ci_one_sample(&med_large, ConfidenceLevel::DEFAULT_95, spec, sample_median_stat),
+            Err(StatsError::InvalidParameter { name: "bca_jackknife_sample_size", .. })
+        ));
+        // Fast O(n log n) median bootstrap handles n > MAX_BCA_GENERIC_JACKKNIFE_SIZE quickly.
+        let fast_large = bootstrap_one_sample_median(
+            &med_large,
+            ConfidenceLevel::DEFAULT_95,
+            BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 250, seed: 42 },
+        )
+        .unwrap();
+        assert!(fast_large.lower < fast_large.upper);
+
+        // Seed > 2^53 - 1 rejected; seed == 2^53 - 1 accepted and exact in f64.
+        assert!(matches!(
+            validate_bootstrap_spec(BootstrapCiSpec { seed: BootstrapCiSpec::MAX_SEED + 1, ..spec }),
+            Err(StatsError::InvalidParameter { name: "bootstrap_seed", .. })
+        ));
+        let max_seed_spec = BootstrapCiSpec { seed: BootstrapCiSpec::MAX_SEED, resamples: 200, ..spec };
+        let res = bootstrap_one_sample_median(&[1.0, 2.0, 3.0, 4.0, 5.0, 7.0], ConfidenceLevel::DEFAULT_95, max_seed_spec).unwrap();
+        assert_eq!((res.seed as f64) as u64, BootstrapCiSpec::MAX_SEED);
     }
 }

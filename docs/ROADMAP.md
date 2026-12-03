@@ -220,7 +220,7 @@ Count outcomes in biology (cells, colonies, events) are usually overdispersed. `
 - [x] Decide on and record whether zero-inflated or hurdle variants (Lambert 1992) join this item or stay parked — **decision (2026-12-03):** zero-inflated (ZIP/ZINB) and hurdle count models stay [parked](#parked).
 
 ### R26.2 Equivalence testing with two one-sided tests
-Owner: landed (`7b22352`) · Status: done · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 8–12 h
+Owner: pending merge (`feat/r26-schema-v10-and-wave2`) · Status: done · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 8–12 h
 
 - [x] Add TOST (Schuirmann 1987; Lakens 2017) to one-sample, paired, and unpaired (Student and Welch) two-group comparisons, with lower and upper equivalence bounds in raw units or as a standardized effect. Report both one-sided *t*, df, and *p*, the overall TOST *p*, the 1 − 2α CI, and a plain-language decision. Standardized bounds use the pooled SD, and the result says so.
 - [x] Define degenerate cases: bounds not strictly ordered or non-finite, zero variance, and *n* < 2 (typed errors).
@@ -244,7 +244,7 @@ Owner: landed (`bfb0690`) · Status: done · Was: statistics gap review 2026-12-
 - [x] GUI: test choice on the two-group dialog; extend the nonparametric two-group workflow.
 
 ### R26.5 Bootstrap confidence intervals (percentile and BCa)
-Owner: landed (`f7db051`) · Status: done · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 12–18 h
+Owner: pending merge (`feat/r26-schema-v10-and-wave2`) · Status: done · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 12–18 h
 
 - [x] Add a shared seeded, bounded, deterministic resampling helper (reusing `crates/math/src/rng.rs`) with percentile and bias-corrected and accelerated (BCa) intervals: bias correction z₀ and jackknife acceleration *a* (Efron 1987; Efron & Tibshirani 1993; DiCiccio & Efron 1996). Store the seed and resample count with the result so reruns reproduce it exactly.
 - [x] Offer bootstrap CIs for mean and median differences, Hedges' *g*, and Cliff's δ in two-group comparisons, and for the median in descriptive statistics.
@@ -253,7 +253,7 @@ Owner: landed (`f7db051`) · Status: done · Was: statistics gap review 2026-12-
 - [x] GUI: "Bootstrap CI" option with resample count and seed on the two-group and descriptive-statistics dialogs.
 
 ### R26.6 Bayes factors for t-tests
-Owner: landed (`c623e17`) · Status: done · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 8–14 h
+Owner: pending merge (`feat/r26-schema-v10-and-wave2`) · Status: done · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 8–14 h
 
 - [x] Add the default JZS Bayes factor (Rouder et al. 2009; Jeffreys 1961; Ly, Verhagen & Wagenmakers 2016) to one-sample, paired, and pooled two-sample *t* tests, computed from *t*, effective *N*, and df by one-dimensional adaptive quadrature in log space (`crates/math/src/quad.rs`). Report BF₁₀, BF₀₁, and log₁₀ BF with the Cauchy prior scale *r* (default √2/2, presets 1 and √2) always shown, plus a BF-vs-*r* robustness curve. Welch tests show the option disabled with a reason (no standard JZS form).
 - [x] Define degenerate cases: *t* = 0, very large \|*t*\| (no overflow, via log space), df < 1, zero variance, and *r* ≤ 0 or non-finite (typed errors).

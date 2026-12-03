@@ -32,10 +32,6 @@ const BM_MIN_PERMS: u32 = 100;
 const BM_MAX_PERMS: u32 = 100_000;
 const BM_DEFAULT_PERMS: u32 = 10_000;
 
-const fn method_supports_tost(method: TwoGroupMethod) -> bool {
-    matches!(method, TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT | TwoGroupMethod::PairedT | TwoGroupMethod::OneSampleT { .. })
-}
-
 fn clear_tost_errors(state: &mut StatsModalsEguiState) {
     state.numeric_field_errors.remove(TWO_GROUP_TOST_LOWER_ERR_KEY);
     state.numeric_field_errors.remove(TWO_GROUP_TOST_UPPER_ERR_KEY);
@@ -135,28 +131,32 @@ pub(super) fn render_two_group_design(
         |m| std::mem::discriminant(&t.method) == std::mem::discriminant(m),
     ) {
         state.numeric_field_errors.remove(TWO_GROUP_HYP_ERR_KEY);
-        if !method_supports_tost(method) {
+        if !curvebook_stats::two_group::two_group_method_supports_tost(method) {
             clear_tost_errors(state);
         }
         if !curvebook_stats::two_group::two_group_method_supports_jzs_bayes_factor(method) {
             state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
         }
+        if !curvebook_stats::two_group::two_group_method_supports_bootstrap_ci(method) {
+            clear_bootstrap_ci_errors(state, "edit.tg");
+        }
         edit_two_group(spec, intents, |tg| {
             tg.method = method;
-            if !method_supports_tost(method) {
-                tg.equivalence = None;
-            }
-            if !curvebook_stats::two_group::two_group_method_supports_jzs_bayes_factor(method) {
-                tg.bayes_factor = None;
-            }
+            crate::modal_predicates::sanitize_two_group_method_options(tg);
         });
     }
 
     render_two_group_hypothetical_row(&mut form, app, state, spec, t.method, locale, intents);
     render_brunner_munzel_permutation_controls(&mut form, state, spec, t, locale, intents);
-    render_tost_equivalence_controls(&mut form, app, state, spec, t, locale, intents);
     form.ui.add_space(4.0);
 
+    let is_pre_summarized = spec
+        .source_sheet_id
+        .as_ref()
+        .and_then(|src| resolve_source_data_sheet(doc, src))
+        .is_some_and(|ds| ds.archetype.primary_subcolumn_mode().is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized));
+    let supports_tost = curvebook_stats::two_group::two_group_method_supports_tost(t.method);
+    let supports_boot = curvebook_stats::two_group::two_group_method_supports_bootstrap_ci(t.method) && !is_pre_summarized;
     let diff_en = r4_two_group_graph_differences(t.method);
     let np_en = r4_two_group_nonparametric_options(t.method);
     let bf_en = r4_two_group_bayes_factor(t.method);
@@ -165,53 +165,93 @@ pub(super) fn render_two_group_design(
         TwoTailed,
         EffectSizes,
         BayesFactor,
+        TostEquivalence,
+        BootstrapCi,
         DialogClick(&'static str),
     }
-    form.check_list(
-        [
-            CheckItem::new("edit.tg.two_tailed", "Two-tailed P value", t.two_tailed, TwoGroupOption::TwoTailed),
-            CheckItem::new("edit.compute_effect_sizes", "Effect sizes (Cohen's d)", t.compute_effect_sizes, TwoGroupOption::EffectSizes),
-            CheckItem::new("edit.two_group.welch", "Welch's correction", welch_checked, TwoGroupOption::DialogClick("edit.two_group.welch"))
-                .with_enablement(welch_en),
-            CheckItem::new(
-                "edit.two_group.bayes_factor",
-                tr(locale, "two_group.bayes_factor"),
-                t.bayes_factor.is_some() && bf_en.enabled,
-                TwoGroupOption::BayesFactor,
-            )
-            .with_enablement(bf_en.clone()),
-            CheckItem::new(
-                "edit.two_group.graph_differences",
-                "Graph differences",
-                ep.graph_differences,
-                TwoGroupOption::DialogClick("edit.two_group.graph_differences"),
-            )
-            .with_enablement(diff_en),
-            CheckItem::new("edit.two_group.graph_ranks", "Graph ranks", ep.graph_ranks, TwoGroupOption::DialogClick("edit.two_group.graph_ranks"))
-                .with_enablement(np_en.clone()),
-            CheckItem::new(
-                "edit.two_group.hodges_lehmann",
-                "Hodges-Lehmann CI",
-                ep.hodges_lehmann_ci,
-                TwoGroupOption::DialogClick("edit.two_group.hodges_lehmann"),
-            )
-            .with_enablement(np_en),
-        ],
-        |opt| match opt {
-            TwoGroupOption::TwoTailed => edit_two_group(spec, intents, |tg| tg.two_tailed = !t.two_tailed),
-            TwoGroupOption::EffectSizes => edit_two_group(spec, intents, |tg| tg.compute_effect_sizes = !t.compute_effect_sizes),
-            TwoGroupOption::BayesFactor => {
-                if t.bayes_factor.is_some() {
-                    state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
-                    edit_two_group(spec, intents, |tg| tg.bayes_factor = None);
-                } else {
-                    edit_two_group(spec, intents, |tg| tg.bayes_factor = Some(BayesFactorSpec::default()));
-                }
+    let mut check_items = vec![
+        CheckItem::new("edit.tg.two_tailed", "Two-tailed P value", t.two_tailed, TwoGroupOption::TwoTailed),
+        CheckItem::new("edit.compute_effect_sizes", "Effect sizes (Cohen's d)", t.compute_effect_sizes, TwoGroupOption::EffectSizes),
+        CheckItem::new("edit.two_group.welch", "Welch's correction", welch_checked, TwoGroupOption::DialogClick("edit.two_group.welch"))
+            .with_enablement(welch_en),
+        CheckItem::new(
+            "edit.two_group.bayes_factor",
+            tr(locale, "two_group.bayes_factor"),
+            t.bayes_factor.is_some() && bf_en.enabled,
+            TwoGroupOption::BayesFactor,
+        )
+        .with_enablement(bf_en.clone()),
+        CheckItem::new(
+            "edit.two_group.graph_differences",
+            "Graph differences",
+            ep.graph_differences,
+            TwoGroupOption::DialogClick("edit.two_group.graph_differences"),
+        )
+        .with_enablement(diff_en),
+        CheckItem::new("edit.two_group.graph_ranks", "Graph ranks", ep.graph_ranks, TwoGroupOption::DialogClick("edit.two_group.graph_ranks"))
+            .with_enablement(np_en.clone()),
+        CheckItem::new(
+            "edit.two_group.hodges_lehmann",
+            "Hodges-Lehmann CI",
+            ep.hodges_lehmann_ci,
+            TwoGroupOption::DialogClick("edit.two_group.hodges_lehmann"),
+        )
+        .with_enablement(np_en),
+    ];
+    if supports_tost {
+        check_items.push(CheckItem::new(
+            "edit.tg.tost_enable",
+            tr(locale, "two_group.tost.enable"),
+            t.equivalence.is_some(),
+            TwoGroupOption::TostEquivalence,
+        ));
+    }
+    if supports_boot {
+        check_items.push(CheckItem::new(
+            "edit.tg.bootstrap_ci",
+            tr(locale, "bootstrap.enable"),
+            t.bootstrap_ci.is_some(),
+            TwoGroupOption::BootstrapCi,
+        ));
+    }
+    form.check_list(check_items, |opt| match opt {
+        TwoGroupOption::TwoTailed => edit_two_group(spec, intents, |tg| tg.two_tailed = !t.two_tailed),
+        TwoGroupOption::EffectSizes => edit_two_group(spec, intents, |tg| tg.compute_effect_sizes = !t.compute_effect_sizes),
+        TwoGroupOption::BayesFactor => {
+            if t.bayes_factor.is_some() {
+                state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
+                edit_two_group(spec, intents, |tg| tg.bayes_factor = None);
+            } else {
+                edit_two_group(spec, intents, |tg| tg.bayes_factor = Some(BayesFactorSpec::default()));
             }
-            TwoGroupOption::DialogClick(wid) => intents.push(UiIntent::DialogWidgetClick { widget_id: String::from(wid) }),
-        },
-    );
+        }
+        TwoGroupOption::TostEquivalence => {
+            if t.equivalence.is_some() {
+                clear_tost_errors(state);
+                edit_two_group(spec, intents, |tg| tg.equivalence = None);
+            } else {
+                edit_two_group(spec, intents, |tg| tg.equivalence = Some(EquivalenceSpec::default()));
+            }
+        }
+        TwoGroupOption::BootstrapCi => {
+            if t.bootstrap_ci.is_some() {
+                clear_bootstrap_ci_errors(state, "edit.tg");
+                edit_two_group(spec, intents, |tg| tg.bootstrap_ci = None);
+            } else {
+                edit_two_group(spec, intents, |tg| tg.bootstrap_ci = Some(BootstrapCiSpec::default()));
+            }
+        }
+        TwoGroupOption::DialogClick(wid) => intents.push(UiIntent::DialogWidgetClick { widget_id: String::from(wid) }),
+    });
+    render_tost_equivalence_fields(&mut form, app, state, spec, t, locale, intents);
     render_bayes_factor_controls(&mut form, app, state, spec, t, &bf_en, locale, intents);
+    if supports_boot {
+        render_bootstrap_ci_fields(&mut form, state, spec, t.bootstrap_ci, "edit.tg", locale, |updated| {
+            edit_two_group(spec, intents, |tg| tg.bootstrap_ci = updated);
+        });
+    } else {
+        clear_bootstrap_ci_errors(state, "edit.tg");
+    }
 
     if let Some(ds) = spec.source_sheet_id.as_ref().and_then(|src| resolve_source_data_sheet(doc, src))
         && let TableArchetype::MultipleVariables(mv) = &ds.archetype
@@ -251,15 +291,6 @@ pub(super) fn render_two_group_design(
                 }
             }
         });
-    }
-    let is_one_sample =
-        matches!(t.method, TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. });
-    if !is_one_sample {
-        render_bootstrap_ci_controls(&mut form, state, spec, t.bootstrap_ci, "edit.tg", locale, |updated| {
-            edit_two_group(spec, intents, |tg| tg.bootstrap_ci = updated);
-        });
-    } else {
-        clear_bootstrap_ci_errors(state, "edit.tg");
     }
     form.ui.add_space(4.0);
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
@@ -428,7 +459,7 @@ fn render_brunner_munzel_permutation_controls(
     }
 }
 
-fn render_tost_equivalence_controls(
+fn render_tost_equivalence_fields(
     form: &mut FormCtx<'_>,
     app: &UiApp,
     state: &mut StatsModalsEguiState,
@@ -437,25 +468,15 @@ fn render_tost_equivalence_controls(
     locale: &str,
     intents: &mut PendingUiIntents,
 ) {
-    if !method_supports_tost(t.method) {
+    if !curvebook_stats::two_group::two_group_method_supports_tost(t.method) {
         clear_tost_errors(state);
         return;
     }
-    form.ui.add_space(4.0);
-    let enable_label = tr(locale, "two_group.tost.enable");
-    let enabled = t.equivalence.is_some();
-    form.check_list([CheckItem::new("edit.tg.tost_enable", enable_label, enabled, ())], |()| {
-        if enabled {
-            clear_tost_errors(state);
-            edit_two_group(spec, intents, |tg| tg.equivalence = None);
-        } else {
-            edit_two_group(spec, intents, |tg| tg.equivalence = Some(EquivalenceSpec::default()));
-        }
-    });
     let Some(eq) = t.equivalence else {
         clear_tost_errors(state);
         return;
     };
+    form.ui.add_space(2.0);
 
     let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
     let lo_key = Id::unique(("edit_tg_tost_lower", sid));
@@ -569,7 +590,7 @@ pub(super) fn clear_bootstrap_ci_errors(state: &mut StatsModalsEguiState, prefix
 }
 
 /// Shared Bootstrap CI controls (enable checkbox, BCa/Percentile method selector, resample count
-/// `B`, and deterministic RNG seed) used by Two-Group and Descriptive Statistics parameter dialogs.
+/// `B`, and deterministic RNG seed) used by Descriptive Statistics parameter dialogs.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_bootstrap_ci_controls(
     form: &mut FormCtx<'_>,
@@ -580,8 +601,6 @@ pub(super) fn render_bootstrap_ci_controls(
     locale: &str,
     mut on_change: impl FnMut(Option<BootstrapCiSpec>),
 ) {
-    let resamples_err_key = format!("{prefix}.bootstrap_resamples");
-    let seed_err_key = format!("{prefix}.bootstrap_seed");
     let toggle_id = format!("{prefix}.bootstrap_ci");
     let enable_label = tr(locale, "bootstrap.enable");
     form.ui.add_space(4.0);
@@ -592,10 +611,26 @@ pub(super) fn render_bootstrap_ci_controls(
             on_change(Some(BootstrapCiSpec::default()));
         }
     });
+    render_bootstrap_ci_fields(form, state, spec, current, prefix, locale, on_change);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_bootstrap_ci_fields(
+    form: &mut FormCtx<'_>,
+    state: &mut StatsModalsEguiState,
+    spec: &AnalysisSpec,
+    current: Option<BootstrapCiSpec>,
+    prefix: &str,
+    locale: &str,
+    mut on_change: impl FnMut(Option<BootstrapCiSpec>),
+) {
+    let resamples_err_key = format!("{prefix}.bootstrap_resamples");
+    let seed_err_key = format!("{prefix}.bootstrap_seed");
     let Some(boot) = current else {
         clear_bootstrap_ci_errors(state, prefix);
         return;
     };
+    form.ui.add_space(2.0);
 
     let bca_id = format!("{prefix}.bootstrap_bca");
     let perc_id = format!("{prefix}.bootstrap_percentile");
@@ -646,11 +681,15 @@ pub(super) fn render_bootstrap_ci_controls(
         if s_resp.changed() {
             row.ui.ctx().data_mut(|d| d.insert_temp(seed_key, seed_draft.clone()));
             let trimmed = seed_draft.trim();
-            if let Ok(parsed) = trimmed.parse::<u64>() {
+            if let Ok(parsed) = trimmed.parse::<u64>()
+                && parsed <= BootstrapCiSpec::MAX_SEED
+            {
                 state.numeric_field_errors.remove(&seed_err_key);
                 on_change(Some(BootstrapCiSpec { seed: parsed, ..boot }));
             } else {
-                state.numeric_field_errors.insert(seed_err_key.clone(), tr(locale, "bootstrap.seed_err").to_owned());
+                state
+                    .numeric_field_errors
+                    .insert(seed_err_key.clone(), format!("{} (0..={})", tr(locale, "bootstrap.seed_err"), BootstrapCiSpec::MAX_SEED));
             }
         } else if !s_resp.has_focus() && !state.numeric_field_errors.contains_key(&seed_err_key) {
             let canonical = format!("{}", boot.seed);

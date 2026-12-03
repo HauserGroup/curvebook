@@ -10,7 +10,7 @@
 //! - Jeffreys, H. (1961). *Theory of Probability* (3rd ed.). Oxford University Press.
 //! - Ly, A., Verhagen, J., & Wagenmakers, E.-J. (2016). Harold Jeffreys's default Bayes factor
 //!   hypothesis tests: Explanation, extension, and application in psychology. *Journal of
-//!   Mathematical Psychology* 72:19–32. doi:10.1016/j.jmp.2016.01.003
+//!   Mathematical Psychology* 72:19–32.
 
 use std::f64::consts::{FRAC_1_SQRT_2, LN_10, PI, SQRT_2};
 

@@ -391,4 +391,23 @@ fn non_finite_linear_regression_and_result_pvalue_rejected() {
         assert!(matches!(make_p_sheet(bad).validate(), Err(DocError::InvalidCellValue { reason: "result.tabs.rows.p_value", .. })), "{bad:?}");
     }
     make_p_sheet(0.0123).validate().unwrap();
+
+    // Bayes factor finite-float check reports only NaN/±Inf, not finite non-positive values.
+    for finite_r in [-1.0, 0.0, std::f64::consts::FRAC_1_SQRT_2] {
+        let mut s = AnalysisSpec::new(
+            "tg-bf-finite",
+            "data-1",
+            AnalysisKind::TwoGroupComparison(curvebook_doc::TwoGroupSpec {
+                bayes_factor: Some(curvebook_doc::BayesFactorSpec { prior_scale_r: finite_r }),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(s.first_non_finite_float(), None, "finite prior_scale_r={finite_r} must not fail finite check");
+        s.kind = AnalysisKind::TwoGroupComparison(curvebook_doc::TwoGroupSpec {
+            bayes_factor: Some(curvebook_doc::BayesFactorSpec { prior_scale_r: f64::NAN }),
+            ..Default::default()
+        });
+        assert_eq!(s.first_non_finite_float().as_deref(), Some("analysis.bayes_factor.prior_scale_r"));
+    }
 }

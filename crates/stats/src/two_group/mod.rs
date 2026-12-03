@@ -88,7 +88,7 @@
 //! - Jeffreys, H. (1961). *Theory of Probability* (3rd ed.). Oxford University Press.
 //! - Ly, A., Verhagen, J., & Wagenmakers, E.-J. (2016). Harold Jeffreys's default Bayes factor
 //!   hypothesis tests: Explanation, extension, and application in psychology. *Journal of
-//!   Mathematical Psychology* 72:19–32. doi:10.1016/j.jmp.2016.01.003
+//!   Mathematical Psychology* 72:19–32.
 //!
 //! Module layout: default JZS Bayes factors (`bayes`), variance-homogeneity tests (`variance`),
 //! parametric *t*-tests and standardized effect sizes (`parametric`), nonparametric rank/sign/KS
@@ -122,7 +122,8 @@ pub use nonparametric::{
 pub use parametric::{
     PairedTResult, TostDecision, TostResult, TwoGroupEffectSizes, UnpairedTResult, lognormal_unpaired_t_test, one_sample_t_test_from_summary,
     paired_t_test, ratio_paired_t_test, tost_from_one_sample_result, tost_from_paired_result, tost_from_unpaired_result, tost_one_sample,
-    tost_paired, tost_unpaired_student, tost_welch, unpaired_t_test, unpaired_t_test_from_summary, welch_t_test, welch_t_test_from_summary,
+    tost_paired, tost_unpaired_student, tost_welch, two_group_method_supports_bootstrap_ci, two_group_method_supports_tost, unpaired_t_test,
+    unpaired_t_test_from_summary, welch_t_test, welch_t_test_from_summary,
 };
 pub use sheet::{run_bland_altman_analysis, run_multiple_row_t_tests_analysis, run_two_group_analysis};
 pub(crate) use variance::levene_variance_core;
