@@ -13,33 +13,43 @@ use curvebook_format::{
     import_pzfx_bytes, import_pzfx_str, is_binary_pzf_bytes,
 };
 
-use super::common::{build_zip_entries, pzfx_tables, xy_sheet};
+use super::common::{PrismZipBuilder, PzfxTableBuilder as Tbl, PzfxXmlBuilder, build_zip_entries, pzfx_tables, xy_sheet};
 
 #[test]
 fn pzfx_no_n_two_subcolumn_summary_formats_map_sd_se_natively_and_warn_on_cv_y_and_x() {
-    let xml = pzfx_tables(concat!(
-        "<Table ID=\"col-sd\" TableType=\"OneWay\" YFormat=\"SD\">",
-        "<YColumn Subcolumns=\"2\"><Title>Dose</Title><Subcolumn><d>12.0</d></Subcolumn><Subcolumn><d>1.5</d></Subcolumn></YColumn></Table>",
-        "<Table ID=\"xy-se\" TableType=\"XY\" YFormat=\"SE\">",
-        "<XColumn Subcolumns=\"1\"><Subcolumn><d>1</d></Subcolumn></XColumn>",
-        "<YColumn Subcolumns=\"2\"><Title>Resp</Title><Subcolumn><d>50</d></Subcolumn><Subcolumn><d>2.5</d></Subcolumn></YColumn></Table>",
-        "<Table ID=\"grp-cv\" TableType=\"TwoWay\" YFormat=\"CV\">",
-        "<YColumn Subcolumns=\"2\"><Title>Arm</Title><Subcolumn><d>20</d></Subcolumn><Subcolumn><d>10</d></Subcolumn></YColumn></Table>",
-        "<Table ID=\"col-sd-empty\" TableType=\"Column\" YFormat=\"SD\">",
-        "<YColumn Subcolumns=\"2\"><Title>EmptySD</Title></YColumn></Table>",
-        "<Table ID=\"xy-xerr-corpus\" TableType=\"XY\" XFormat=\"error\">",
-        "<XColumn Subcolumns=\"2\"><Title>Conc</Title><Subcolumn><d>3.0</d></Subcolumn><Subcolumn><d>0.25</d></Subcolumn></XColumn>",
-        "<YColumn Subcolumns=\"1\"><Title>Y</Title><Subcolumn><d>60</d></Subcolumn></YColumn></Table>",
-        "<Table ID=\"xy-xerr-sd\" TableType=\"XY\" XFormat=\"err\" XEVFormat=\"SD\">",
-        "<XColumn Subcolumns=\"2\"><Title>Time</Title><Subcolumn><d>5.0</d></Subcolumn><Subcolumn><d>0.5</d></Subcolumn></XColumn>",
-        "<YColumn Subcolumns=\"1\"><Title>Y</Title><Subcolumn><d>100</d></Subcolumn></YColumn></Table>",
-        "<Table ID=\"xy-xerr-se\" TableType=\"XY\" XFormat=\"err\" XEVFormat=\"SE\">",
-        "<XColumn Subcolumns=\"2\"><Title>Conc</Title><Subcolumn><d>2.0</d></Subcolumn><Subcolumn><d>0.2</d></Subcolumn></XColumn>",
-        "<YColumn Subcolumns=\"1\"><Title>Y</Title><Subcolumn><d>80</d></Subcolumn></YColumn></Table>",
-        "<Table ID=\"xy-xerr-cv\" TableType=\"XY\" XFormat=\"err\" XEVFormat=\"CV\">",
-        "<XColumn Subcolumns=\"2\"><Title>Dil</Title><Subcolumn><d>4.0</d></Subcolumn><Subcolumn><d>5.0</d></Subcolumn></XColumn>",
-        "<YColumn Subcolumns=\"1\"><Title>Y</Title><Subcolumn><d>40</d></Subcolumn></YColumn></Table>",
-    ));
+    let xml = PzfxXmlBuilder::new()
+        .table(Tbl::new("col-sd", "OneWay").y_format("SD").y_col(&[("Subcolumns", "2")], Some("Dose"), &[&["12.0"], &["1.5"]]))
+        .table(Tbl::new("xy-se", "XY").y_format("SE").x_single(None, &["1"]).y_col(&[("Subcolumns", "2")], Some("Resp"), &[&["50"], &["2.5"]]))
+        .table(Tbl::new("grp-cv", "TwoWay").y_format("CV").y_col(&[("Subcolumns", "2")], Some("Arm"), &[&["20"], &["10"]]))
+        .table(Tbl::new("col-sd-empty", "Column").y_format("SD").y_col(&[("Subcolumns", "2")], Some("EmptySD"), &[]))
+        .table(
+            Tbl::new("xy-xerr-corpus", "XY")
+                .x_format("error")
+                .x_col(&[("Subcolumns", "2")], Some("Conc"), &[&["3.0"], &["0.25"]])
+                .y_single(Some("Y"), &["60"]),
+        )
+        .table(
+            Tbl::new("xy-xerr-sd", "XY")
+                .x_format("err")
+                .attr("XEVFormat", "SD")
+                .x_col(&[("Subcolumns", "2")], Some("Time"), &[&["5.0"], &["0.5"]])
+                .y_single(Some("Y"), &["100"]),
+        )
+        .table(
+            Tbl::new("xy-xerr-se", "XY")
+                .x_format("err")
+                .attr("XEVFormat", "SE")
+                .x_col(&[("Subcolumns", "2")], Some("Conc"), &[&["2.0"], &["0.2"]])
+                .y_single(Some("Y"), &["80"]),
+        )
+        .table(
+            Tbl::new("xy-xerr-cv", "XY")
+                .x_format("err")
+                .attr("XEVFormat", "CV")
+                .x_col(&[("Subcolumns", "2")], Some("Dil"), &[&["4.0"], &["5.0"]])
+                .y_single(Some("Y"), &["40"]),
+        )
+        .build();
     let report = import_pzfx_str(&xml).unwrap();
     let doc = &report.document;
 
@@ -54,111 +64,102 @@ fn pzfx_no_n_two_subcolumn_summary_formats_map_sd_se_natively_and_warn_on_cv_y_a
             }
             TableArchetype::Xy(xy) => {
                 assert_eq!(xy.y_subcolumn_mode, expected_mode, "{id}");
-                assert_eq!(xy.data_sets[0].cell(0, 2), None, "{id} must have 2 subcolumns");
+                assert_eq!(xy.data_sets[0].cell(0, 2), None, "{id}");
             }
             other => panic!("unexpected archetype for {id}: {other:?}"),
         }
-        assert!(!report.warnings.iter().any(|w| w.source == id), "expected native 2-subcolumn `{id}` without warnings, got: {:?}", report.warnings);
+        assert!(!report.warnings.iter().any(|w| w.source == id), "unexpected warnings on `{id}`: {:?}", report.warnings);
     }
 
-    let TableArchetype::Grouped(ref grp_cv) = doc.data_sheet(&SheetId::new("grp-cv")).unwrap().archetype else {
-        panic!("expected Grouped for grp-cv");
-    };
-    assert_eq!(grp_cv.subcolumn_mode, SubcolumnMode::MeanCvN);
-    assert_eq!(grp_cv.data_sets[0].cell(0, 1).unwrap().active_number(), Some(10.0));
-    assert_eq!(grp_cv.data_sets[0].cell(0, 2).unwrap().value, CellValue::Empty);
-    assert!(
-        report.warnings.iter().any(|w| w.kind == ImportWarningKind::MissingMetadata && w.source == "grp-cv" && w.message.contains("without N")),
-        "expected CV MissingMetadata warning on `grp-cv`, got: {:?}",
-        report.warnings
+    let TableArchetype::Grouped(ref grp_cv) = doc.data_sheet(&SheetId::new("grp-cv")).unwrap().archetype else { panic!("expected Grouped") };
+    assert_eq!(
+        (grp_cv.subcolumn_mode, grp_cv.data_sets[0].cell(0, 1).unwrap().active_number(), &grp_cv.data_sets[0].cell(0, 2).unwrap().value),
+        (SubcolumnMode::MeanCvN, Some(10.0), &CellValue::Empty)
     );
+    assert!(report.warnings.iter().any(|w| w.kind == ImportWarningKind::MissingMetadata && w.source == "grp-cv" && w.message.contains("without N")));
 
     for (id, expected_x_mode) in
         [("xy-xerr-corpus", SubcolumnMode::MeanSd), ("xy-xerr-sd", SubcolumnMode::MeanSd), ("xy-xerr-se", SubcolumnMode::MeanSem)]
     {
-        let TableArchetype::Xy(ref xy) = doc.data_sheet(&SheetId::new(id)).unwrap().archetype else {
-            panic!("expected XY for {id}");
-        };
+        let TableArchetype::Xy(ref xy) = doc.data_sheet(&SheetId::new(id)).unwrap().archetype else { panic!("expected XY for {id}") };
         assert_eq!(xy.x_mode, XColumnMode::Numbers { subcolumn_mode: expected_x_mode }, "{id}");
-        assert_eq!(xy.x_cells[0].len(), 2, "{id} must have 2 X subcolumns");
+        assert_eq!(xy.x_cells[0].len(), 2, "{id}");
         assert!(!report.warnings.iter().any(|w| w.source == id), "unexpected warnings on `{id}`: {:?}", report.warnings);
     }
 
-    let TableArchetype::Xy(ref xy_cv) = doc.data_sheet(&SheetId::new("xy-xerr-cv")).unwrap().archetype else {
-        panic!("expected XY for xy-xerr-cv");
-    };
+    let TableArchetype::Xy(ref xy_cv) = doc.data_sheet(&SheetId::new("xy-xerr-cv")).unwrap().archetype else { panic!("expected XY") };
     assert_eq!(xy_cv.x_mode, XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanCvN });
     assert_eq!(xy_cv.x_cells[0][2].value, CellValue::Empty);
     assert!(
-        report.warnings.iter().any(|w| w.kind == ImportWarningKind::MissingMetadata && w.source == "xy-xerr-cv" && w.message.contains("XColumn")),
-        "expected XColumn MissingMetadata warning on `xy-xerr-cv`, got: {:?}",
-        report.warnings
+        report.warnings.iter().any(|w| w.kind == ImportWarningKind::MissingMetadata && w.source == "xy-xerr-cv" && w.message.contains("XColumn"))
     );
 }
 
 #[test]
 fn pzfx_contradicting_declared_subcolumns_emit_typed_warnings_and_follow_declared_count() {
-    let xml = pzfx_tables(concat!(
-        "<Table ID=\"y-sd-decl3\" TableType=\"XY\" YFormat=\"SD\">",
-        "<XColumn Subcolumns=\"1\"><Subcolumn><d>1</d></Subcolumn></XColumn>",
-        "<YColumn Subcolumns=\"3\"><Title>Full</Title><Subcolumn><d>10</d></Subcolumn><Subcolumn><d>1</d></Subcolumn><Subcolumn><d>6</d></Subcolumn></YColumn></Table>",
-        "<Table ID=\"y-sdn-decl2\" TableType=\"Column\" YFormat=\"SDN\">",
-        "<YColumn Subcolumns=\"2\"><Title>Short</Title><Subcolumn><d>10</d></Subcolumn><Subcolumn><d>1</d></Subcolumn></YColumn></Table>",
-        "<Table ID=\"y-sd-decl1\" TableType=\"XY\" YFormat=\"SD\">",
-        "<XColumn Subcolumns=\"1\"><Subcolumn><d>1</d></Subcolumn></XColumn>",
-        "<YColumn Subcolumns=\"1\"><Title>One</Title><Subcolumn><d>9</d></Subcolumn></YColumn></Table>",
-        "<Table ID=\"y-rep-decl2\" TableType=\"XY\" YFormat=\"replicates\" Replicates=\"3\">",
-        "<XColumn Subcolumns=\"1\"><Subcolumn><d>1</d></Subcolumn></XColumn>",
-        "<YColumn Subcolumns=\"2\"><Title>Two</Title><Subcolumn><d>5</d></Subcolumn><Subcolumn><d>6</d></Subcolumn></YColumn></Table>",
-        "<Table ID=\"y-single-decl2\" TableType=\"XY\" YFormat=\"single\">",
-        "<XColumn Subcolumns=\"1\"><Subcolumn><d>1</d></Subcolumn></XColumn>",
-        "<YColumn Subcolumns=\"2\"><Title>Two</Title><Subcolumn><d>5</d></Subcolumn><Subcolumn><d>6</d></Subcolumn></YColumn></Table>",
-        "<Table ID=\"x-sd-decl3\" TableType=\"XY\" XFormat=\"err\" XEVFormat=\"SD\">",
-        "<XColumn Subcolumns=\"3\"><Subcolumn><d>1</d></Subcolumn><Subcolumn><d>0.1</d></Subcolumn><Subcolumn><d>4</d></Subcolumn></XColumn>",
-        "<YColumn Subcolumns=\"1\"><Subcolumn><d>7</d></Subcolumn></YColumn></Table>",
-        "<Table ID=\"x-sdn-decl2\" TableType=\"XY\" XFormat=\"err\" XEVFormat=\"SDN\">",
-        "<XColumn Subcolumns=\"2\"><Subcolumn><d>1</d></Subcolumn><Subcolumn><d>0.1</d></Subcolumn></XColumn>",
-        "<YColumn Subcolumns=\"1\"><Subcolumn><d>7</d></Subcolumn></YColumn></Table>",
-        "<Table ID=\"x-sd-decl1\" TableType=\"XY\" XFormat=\"err\" XEVFormat=\"SD\">",
-        "<XColumn Subcolumns=\"1\"><Subcolumn><d>1</d></Subcolumn></XColumn>",
-        "<YColumn Subcolumns=\"1\"><Subcolumn><d>7</d></Subcolumn></YColumn></Table>",
-    ));
+    let xml = PzfxXmlBuilder::new()
+        .table(Tbl::new("y-sd-decl3", "XY").y_format("SD").x_single(None, &["1"]).y_col(
+            &[("Subcolumns", "3")],
+            Some("Full"),
+            &[&["10"], &["1"], &["6"]],
+        ))
+        .table(Tbl::new("y-sdn-decl2", "Column").y_format("SDN").y_col(&[("Subcolumns", "2")], Some("Short"), &[&["10"], &["1"]]))
+        .table(Tbl::new("y-sd-decl1", "XY").y_format("SD").x_single(None, &["1"]).y_single(Some("One"), &["9"]))
+        .table(Tbl::new("y-rep-decl2", "XY").y_format("replicates").replicates(3).x_single(None, &["1"]).y_col(
+            &[("Subcolumns", "2")],
+            Some("Two"),
+            &[&["5"], &["6"]],
+        ))
+        .table(Tbl::new("y-single-decl2", "XY").y_format("single").x_single(None, &["1"]).y_col(
+            &[("Subcolumns", "2")],
+            Some("Two"),
+            &[&["5"], &["6"]],
+        ))
+        .table(
+            Tbl::new("x-sd-decl3", "XY")
+                .x_format("err")
+                .attr("XEVFormat", "SD")
+                .x_col(&[("Subcolumns", "3")], None, &[&["1"], &["0.1"], &["4"]])
+                .y_single(None, &["7"]),
+        )
+        .table(
+            Tbl::new("x-sdn-decl2", "XY")
+                .x_format("err")
+                .attr("XEVFormat", "SDN")
+                .x_col(&[("Subcolumns", "2")], None, &[&["1"], &["0.1"]])
+                .y_single(None, &["7"]),
+        )
+        .table(Tbl::new("x-sd-decl1", "XY").x_format("err").attr("XEVFormat", "SD").x_single(None, &["1"]).y_single(None, &["7"]))
+        .build();
     let report = import_pzfx_str(&xml).unwrap();
     let doc = &report.document;
 
     for id in ["y-sd-decl3", "y-sdn-decl2", "y-sd-decl1", "y-rep-decl2", "y-single-decl2", "x-sd-decl3", "x-sdn-decl2", "x-sd-decl1"] {
         assert!(
             report.warnings.iter().any(|w| w.kind == ImportWarningKind::CoercedValue && w.source == id && w.message.contains("contradicts")),
-            "expected contradiction CoercedValue warning on `{id}`, got: {:?}",
-            report.warnings
+            "{id}"
         );
     }
-
-    let TableArchetype::Xy(ref y_sd3) = doc.data_sheet(&SheetId::new("y-sd-decl3")).unwrap().archetype else { panic!("expected XY") };
-    assert_eq!(y_sd3.y_subcolumn_mode, SubcolumnMode::MeanSdN);
-    assert_eq!(y_sd3.data_sets[0].cell(0, 2).unwrap().active_number(), Some(6.0));
+    let xy_of = |id: &str| match &doc.data_sheet(&SheetId::new(id)).unwrap().archetype {
+        TableArchetype::Xy(xy) => xy,
+        _ => panic!("expected XY for {id}"),
+    };
+    assert_eq!(
+        (xy_of("y-sd-decl3").y_subcolumn_mode, xy_of("y-sd-decl3").data_sets[0].cell(0, 2).unwrap().active_number()),
+        (SubcolumnMode::MeanSdN, Some(6.0))
+    );
     assert!(!report.warnings.iter().any(|w| w.kind == ImportWarningKind::MissingMetadata && w.source == "y-sd-decl3"));
-
     assert!(report.warnings.iter().any(|w| w.kind == ImportWarningKind::MissingMetadata && w.source == "y-sdn-decl2"));
-
-    let TableArchetype::Xy(ref y_sd1) = doc.data_sheet(&SheetId::new("y-sd-decl1")).unwrap().archetype else { panic!("expected XY") };
-    assert_eq!(y_sd1.y_subcolumn_mode, SubcolumnMode::Single);
-
-    let TableArchetype::Xy(ref y_rep2) = doc.data_sheet(&SheetId::new("y-rep-decl2")).unwrap().archetype else { panic!("expected XY") };
-    assert_eq!(y_rep2.y_subcolumn_mode, SubcolumnMode::RawReplicates(2));
-
-    let TableArchetype::Xy(ref y_s2) = doc.data_sheet(&SheetId::new("y-single-decl2")).unwrap().archetype else { panic!("expected XY") };
-    assert_eq!(y_s2.y_subcolumn_mode, SubcolumnMode::RawReplicates(2));
-
-    let TableArchetype::Xy(ref x_sd3) = doc.data_sheet(&SheetId::new("x-sd-decl3")).unwrap().archetype else { panic!("expected XY") };
-    assert_eq!(x_sd3.x_mode, XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSdN });
-    assert_eq!(x_sd3.x_cells[0][2].active_number(), Some(4.0));
+    assert_eq!(xy_of("y-sd-decl1").y_subcolumn_mode, SubcolumnMode::Single);
+    assert_eq!(xy_of("y-rep-decl2").y_subcolumn_mode, SubcolumnMode::RawReplicates(2));
+    assert_eq!(xy_of("y-single-decl2").y_subcolumn_mode, SubcolumnMode::RawReplicates(2));
+    assert_eq!(
+        (&xy_of("x-sd-decl3").x_mode, xy_of("x-sd-decl3").x_cells[0][2].active_number()),
+        (&XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSdN }, Some(4.0))
+    );
     assert!(!report.warnings.iter().any(|w| w.kind == ImportWarningKind::MissingMetadata && w.source == "x-sd-decl3"));
-
     assert!(report.warnings.iter().any(|w| w.kind == ImportWarningKind::MissingMetadata && w.source == "x-sdn-decl2"));
-
-    let TableArchetype::Xy(ref x_sd1) = doc.data_sheet(&SheetId::new("x-sd-decl1")).unwrap().archetype else { panic!("expected XY") };
-    assert_eq!(x_sd1.x_mode, XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single });
+    assert_eq!(xy_of("x-sd-decl1").x_mode, XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single });
 }
 
 #[test]
@@ -186,67 +187,57 @@ fn binary_pcff_pzf_bytes_are_refused_before_utf8_decode_and_pzf_is_never_registe
 
 #[test]
 fn external_indexed_archive_dialect_imports_headerless_csv_without_losing_first_row() {
-    // Minimized synthetic archive following the ID-indexed `.prism` structure: `document.json` with
-    // `sheets.data`/`sheets.analyses` and `sheetAttributesMap`, per-sheet `sheet.json`, dataset JSONs,
-    // and headerless `data.csv`.
-    let external_doc_json = br#"{
-        "sheets": { "data": ["tbl-uid-1"], "analyses": ["an-uid-1"] },
-        "sheetAttributesMap": { "tbl-uid-1": { "title": "Dose Curve" } }
-    }"#;
-    let sheet_json = br#"{
-        "title": "Dose Curve",
-        "table": {
-            "uid": "grid-uid-1",
-            "format": "xy",
-            "dataFormat": "y_sd_n",
-            "xDataSet": "ds-x",
-            "xDataSetFormat": "y_single",
-            "dataSets": ["ds-y1"]
-        }
-    }"#;
-    let ds_x_json = br#"{"@class":"DataSet","uid":"ds-x","title":"Conc","format":"y_single","replicates":[{"valueType":"real"}]}"#;
-    let ds_y1_json = br#"{"@class":"DataSet","uid":"ds-y1","title":"Response","format":"y_sd_n","replicates":[{"valueType":"real"},{"valueType":"real"},{"valueType":"int"}]}"#;
+    // Minimized synthetic archive following the ID-indexed `.prism` structure.
     let headerless_csv = b"1.0,10.5,1.2,3\n2.0,22.0,1.8,3\n";
     let result_csv = b"0.991,4.25\n";
-
-    // Root `document.json` imports cleanly with row 0 intact (never losing headerless first row).
-    let root_zip = build_zip_entries(&[
-        ("document.json", external_doc_json),
-        ("data/sheets/tbl-uid-1/sheet.json", sheet_json),
-        ("data/sets/ds-x.json", ds_x_json),
-        ("data/sets/ds-y1.json", ds_y1_json),
-        ("data/tables/grid-uid-1/data.csv", headerless_csv),
-        ("analyses/an-uid-1/result.csv", result_csv),
-    ]);
+    let root_builder = PrismZipBuilder::untitled()
+        .sheet_title("tbl-uid-1", "Dose Curve")
+        .register_analysis_uid("an-uid-1")
+        .typed_sheet(
+            "tbl-uid-1",
+            "grid-uid-1",
+            "xy",
+            "y_sd_n",
+            serde_json::json!({"xDataSet": "ds-x", "xDataSetFormat": "y_single"}),
+            &["ds-y1"],
+            "1.0,10.5,1.2,3\n2.0,22.0,1.8,3\n",
+        )
+        .dataset("ds-x", "Conc", &["real"])
+        .dataset("ds-y1", "Response", &["real", "real", "int"])
+        .entry("analyses/an-uid-1/result.csv", result_csv.as_slice());
+    let root_entries = root_builder.into_entries();
+    let root_zip = build_zip_entries(&root_entries.iter().map(|(k, v)| (k.as_str(), v.as_slice())).collect::<Vec<_>>());
     let rep = import_prism_bytes(&root_zip).unwrap();
     assert_eq!(rep.document.data_sheets.len(), 1);
     let ds = &rep.document.data_sheets[0];
     assert_eq!(ds.title, "Dose Curve");
-    let TableArchetype::Xy(xy) = &ds.archetype else {
-        panic!("expected XY table, got {:?}", ds.archetype);
-    };
-    assert_eq!(xy.y_subcolumn_mode, SubcolumnMode::MeanSdN);
-    assert_eq!(xy.row_count(), 2);
-    assert_eq!(xy.x_value_at(0), Some(1.0));
-    assert_eq!(xy.x_value_at(1), Some(2.0));
-    assert_eq!(xy.data_sets[0].title, "Response");
-    assert_eq!(xy.data_sets[0].cell(0, 0).unwrap().value, CellValue::Number(10.5));
-    assert_eq!(xy.data_sets[0].cell(0, 1).unwrap().value, CellValue::Number(1.2));
-    assert_eq!(xy.data_sets[0].cell(0, 2).unwrap().value, CellValue::Number(3.0));
-    assert_eq!(xy.data_sets[0].cell(1, 0).unwrap().value, CellValue::Number(22.0));
+    let TableArchetype::Xy(xy) = &ds.archetype else { panic!("expected XY table, got {:?}", ds.archetype) };
+    assert_eq!(
+        (xy.y_subcolumn_mode, xy.row_count(), xy.x_value_at(0), xy.x_value_at(1), xy.data_sets[0].title.as_str()),
+        (SubcolumnMode::MeanSdN, 2, Some(1.0), Some(2.0), "Response")
+    );
+    assert_eq!(
+        (
+            &xy.data_sets[0].cell(0, 0).unwrap().value,
+            &xy.data_sets[0].cell(0, 1).unwrap().value,
+            &xy.data_sets[0].cell(0, 2).unwrap().value,
+            &xy.data_sets[0].cell(1, 0).unwrap().value,
+        ),
+        (&CellValue::Number(10.5), &CellValue::Number(1.2), &CellValue::Number(3.0), &CellValue::Number(22.0))
+    );
 
     // Nested `data/document.json` (found anywhere by filename) also routes to the external importer.
-    let nested_zip = build_zip_entries(&[
-        ("data/document.json", external_doc_json),
-        ("data/sheets/tbl-uid-1/sheet.json", sheet_json),
-        ("data/sets/ds-x.json", ds_x_json),
-        ("data/sets/ds-y1.json", ds_y1_json),
-        ("data/tables/grid-uid-1/data.csv", headerless_csv),
-        ("preview.png", b"\x89PNG\r\n\x1a\n"),
-    ]);
+    let mut nested_entries: Vec<(String, Vec<u8>)> = root_entries
+        .iter()
+        .filter(|(k, _)| k != "analyses/an-uid-1/result.csv")
+        .map(|(k, v)| (if k == "document.json" { "data/document.json".into() } else { k.clone() }, v.clone()))
+        .collect();
+    nested_entries.push(("preview.png".into(), b"\x89PNG\r\n\x1a\n".to_vec()));
+    let nested_zip = build_zip_entries(&nested_entries.iter().map(|(k, v)| (k.as_str(), v.as_slice())).collect::<Vec<_>>());
     let nested_rep = import_prism_bytes(&nested_zip).unwrap();
     assert_eq!(nested_rep.document.data_sheets.len(), 1);
     assert_eq!(nested_rep.document.data_sheets[0].archetype.row_count(), 2);
+    let sheet_json = &root_entries.iter().find(|(k, _)| k == "data/sheets/tbl-uid-1/sheet.json").unwrap().1;
 
     // `sheetAttributesMap`-only and `sheets.analyses`-only variants stay on the external path and
     // never fall back to `import_csv_pass` for unindexed CSVs.
@@ -299,66 +290,36 @@ fn external_indexed_archive_dialect_imports_headerless_csv_without_losing_first_
 fn pzfx_table_and_info_sequence_ordering_stays_linear_and_enforces_sheet_cap_early() {
     use curvebook_doc::{DocError, MAX_SHEETS_PER_PROJECT};
 
-    // 1. Exceeding MAX_SHEETS_PER_PROJECT tables with many unmatched <TableSequence><Ref/> entries
-    //    must fail fast with DocError::TooManySheets instead of executing an O(|refs| * |tables|) scan.
-    let mut over_tables_xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?><PrismFile><TableSequence>");
-    for _ in 0..5_000 {
-        over_tables_xml.push_str("<Ref ID=\"missing\"/>");
-    }
-    over_tables_xml.push_str("</TableSequence>");
-    for i in 0..=MAX_SHEETS_PER_PROJECT {
-        over_tables_xml.push_str(&format!("<Table ID=\"T{i}\" TableType=\"OneWay\"/>"));
-    }
-    over_tables_xml.push_str("</PrismFile>");
-    let err = import_pzfx_str(&over_tables_xml).unwrap_err();
-    assert!(
-        matches!(err, FormatError::Doc(DocError::TooManySheets { max, .. }) if max == MAX_SHEETS_PER_PROJECT),
-        "expected TooManySheets on >MAX_SHEETS_PER_PROJECT tables, got {err:?}"
+    // 1. Exceeding MAX_SHEETS_PER_PROJECT tables/infos with many unmatched <Ref/> entries fails fast.
+    let missing_5k = "<Ref ID=\"missing\"/>".repeat(5_000);
+    let over_tables_xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><PrismFile><TableSequence>{missing_5k}</TableSequence>{}</PrismFile>",
+        (0..=MAX_SHEETS_PER_PROJECT).map(|i| format!("<Table ID=\"T{i}\" TableType=\"OneWay\"/>")).collect::<String>()
     );
+    assert!(matches!(import_pzfx_str(&over_tables_xml), Err(FormatError::Doc(DocError::TooManySheets { max, .. })) if max == MAX_SHEETS_PER_PROJECT));
 
-    // 2. Exceeding MAX_SHEETS_PER_PROJECT infos with many unmatched <InfoSequence><Ref/> entries
-    //    must also fail fast with DocError::TooManySheets.
-    let mut over_infos_xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?><PrismFile><InfoSequence>");
-    for _ in 0..5_000 {
-        over_infos_xml.push_str("<Ref ID=\"missing\"/>");
-    }
-    over_infos_xml.push_str("</InfoSequence>");
-    for i in 0..=MAX_SHEETS_PER_PROJECT {
-        over_infos_xml.push_str(&format!("<Info ID=\"I{i}\"><Title>Info {i}</Title></Info>"));
-    }
-    over_infos_xml.push_str("</PrismFile>");
-    let info_err = import_pzfx_str(&over_infos_xml).unwrap_err();
-    assert!(
-        matches!(info_err, FormatError::Doc(DocError::TooManySheets { max, .. }) if max == MAX_SHEETS_PER_PROJECT),
-        "expected TooManySheets on >MAX_SHEETS_PER_PROJECT infos, got {info_err:?}"
+    let over_infos_xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><PrismFile><InfoSequence>{missing_5k}</InfoSequence>{}</PrismFile>",
+        (0..=MAX_SHEETS_PER_PROJECT).map(|i| format!("<Info ID=\"I{i}\"><Title>Info {i}</Title></Info>")).collect::<String>()
     );
+    assert!(matches!(import_pzfx_str(&over_infos_xml), Err(FormatError::Doc(DocError::TooManySheets { max, .. })) if max == MAX_SHEETS_PER_PROJECT));
 
-    // 3. Valid document with many unmatched <Ref/> entries + duplicate-ID tables/infos preserves
-    //    exact FIFO ordering for duplicate IDs in linear time.
-    let mut ordered_xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?><PrismFile><InfoSequence>");
-    for _ in 0..10_000 {
-        ordered_xml.push_str("<Ref ID=\"no-such-info\"/>");
-    }
-    ordered_xml.push_str("<Ref ID=\"I_DUP\"/><Ref ID=\"I_B\"/><Ref ID=\"I_DUP\"/></InfoSequence>");
-    ordered_xml.push_str("<Info ID=\"I_B\"><Title>Info B</Title></Info>");
-    ordered_xml.push_str("<Info ID=\"I_DUP\"><Title>Info Dup 1</Title></Info>");
-    ordered_xml.push_str("<Info ID=\"I_DUP\"><Title>Info Dup 2</Title></Info>");
-    ordered_xml.push_str("<TableSequence>");
-    for _ in 0..10_000 {
-        ordered_xml.push_str("<Ref ID=\"no-such-table\"/>");
-    }
-    ordered_xml.push_str("<Ref ID=\"T_DUP\"/><Ref ID=\"T_B\"/><Ref ID=\"T_DUP\"/></TableSequence>");
-    ordered_xml.push_str(
-        "<Table ID=\"T_B\" TableType=\"OneWay\"><Title>Table B</Title><YColumn Subcolumns=\"1\"><Subcolumn><d>1</d></Subcolumn></YColumn></Table>",
-    );
-    ordered_xml.push_str("<Table ID=\"T_DUP\" TableType=\"OneWay\"><Title>Table Dup 1</Title><YColumn Subcolumns=\"1\"><Subcolumn><d>2</d></Subcolumn></YColumn></Table>");
-    ordered_xml.push_str("<Table ID=\"T_DUP\" TableType=\"OneWay\"><Title>Table Dup 2</Title><YColumn Subcolumns=\"1\"><Subcolumn><d>3</d></Subcolumn></YColumn></Table></PrismFile>");
-
+    // 3. Valid document with many unmatched <Ref/> entries + duplicate-ID tables/infos preserves FIFO ordering.
+    let ordered_xml = PzfxXmlBuilder::new()
+        .raw_child(format!(
+            "<InfoSequence>{}<Ref ID=\"I_DUP\"/><Ref ID=\"I_B\"/><Ref ID=\"I_DUP\"/></InfoSequence>\
+             <Info ID=\"I_B\"><Title>Info B</Title></Info><Info ID=\"I_DUP\"><Title>Info Dup 1</Title></Info><Info ID=\"I_DUP\"><Title>Info Dup 2</Title></Info>\
+             <TableSequence>{}<Ref ID=\"T_DUP\"/><Ref ID=\"T_B\"/><Ref ID=\"T_DUP\"/></TableSequence>",
+            "<Ref ID=\"no-such-info\"/>".repeat(10_000),
+            "<Ref ID=\"no-such-table\"/>".repeat(10_000),
+        ))
+        .table(Tbl::new("T_B", "OneWay").title("Table B").y_single(None, &["1"]))
+        .table(Tbl::new("T_DUP", "OneWay").title("Table Dup 1").y_single(None, &["2"]))
+        .table(Tbl::new("T_DUP", "OneWay").title("Table Dup 2").y_single(None, &["3"]))
+        .build();
     let rep = import_pzfx_str(&ordered_xml).unwrap();
-    let info_titles: Vec<&str> = rep.document.info_sheets.iter().map(|s| s.title.as_str()).collect();
-    assert_eq!(info_titles, vec!["Info Dup 1", "Info B", "Info Dup 2"]);
-    let table_titles: Vec<&str> = rep.document.data_sheets.iter().map(|s| s.title.as_str()).collect();
-    assert_eq!(table_titles, vec!["Table Dup 1", "Table B", "Table Dup 2"]);
+    assert_eq!(rep.document.info_sheets.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), vec!["Info Dup 1", "Info B", "Info Dup 2"]);
+    assert_eq!(rep.document.data_sheets.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), vec!["Table Dup 1", "Table B", "Table Dup 2"]);
 }
 
 #[test]

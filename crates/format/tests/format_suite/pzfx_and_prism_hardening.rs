@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::error::Error;
 
 use crate::common::{
-    RawZipEntry, build_raw_zip, build_zip_entries, callout_item, encode_rgba_png, live_graph_item, make_array_bomb_json, param_rule, pzfx_doc,
-    pzfx_tables, result_sheet_with_kind, xy_sheet,
+    PzfxTableBuilder as Tbl, PzfxXmlBuilder, RawZipEntry, build_raw_zip, build_zip_entries, callout_item, encode_rgba_png, live_graph_item,
+    make_array_bomb_json, param_rule, pzfx_doc, result_sheet_with_kind, xy_sheet,
 };
 use curvebook_doc::{
     AnalysisKind, CURRENT_SCHEMA_VERSION, Cell, CellCoord, CellValue, ColumnDesignHint, ColumnTable, ConstantValue, DataSheet, DocError,
@@ -45,26 +45,22 @@ fn assert_warnings_present(warnings: &[ImportWarning], expected: &[(Option<Impor
 
 #[test]
 fn pzfx_hardens_evformat_exclusions_sdn_plusminus_asymmetric_limits_and_titles() {
-    let xml = concat!(
-        "\u{FEFF}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
-        "<PrismFile PrismXMLVersion=\"5.00\" Title=\"Attr Project &copy; 2026\"><Notes>Root project note</Notes>",
-        "<InfoSequence><Info ID=\"info-1\" Title=\"Protocol Info\">",
-        "<Constant><Name>Conc &frac12;</Name><Value>2,5</Value><Units>uM</Units></Constant>",
-        "<Note>Step 1 &rarr; Step 2</Note><Description><![CDATA[Check <= 10 & >= 1]]></Description></Info></InfoSequence>",
-        "<TableSequence>",
-        "<Table ID=\"xy-ev\" TableType=\"XY\" YFormat=\"replicates\" Replicates=\"2\" EVFormat=\"AsteriskAfterNumber\">",
-        "<Title>Asterisk Excluded Replicates</Title><Note>Exclude spiked sample</Note>",
-        "<XColumn Title=\"Time (min)\"><Subcolumn><d>1</d><d>2</d></Subcolumn></XColumn>",
-        "<YColumn Title=\"Signal\"><Subcolumn><d>10.0</d><d>12.5*</d></Subcolumn><Subcolumn><d>10.5</d><d Excluded=\"true\">14.0</d></Subcolumn></YColumn></Table>",
-        "<Table ID=\"col-sdn\" TableType=\"OneWay\" YFormat=\"SDN\" EVFormat=\"AsteriskBeforeNumber\"><Title>SDN Summary</Title>",
-        "<YColumn Subcolumns=\"3\"><Title>Dose</Title><Subcolumn><d>5.0</d></Subcolumn><Subcolumn><d>0.5</d></Subcolumn><Subcolumn><d>*3</d></Subcolumn></YColumn></Table>",
-        "<Table ID=\"grp-rf\" TableType=\"Grouped\" Replicates=\"1\">",
-        "<RowTitlesColumn><Title>Genotype</Title><d>WT</d><d>KO</d></RowTitlesColumn>",
-        "<YColumn Excluded=\"yes\"><Title>Masked</Title><d>*9.5</d><d>11.0</d></YColumn></Table>",
-        "</TableSequence></PrismFile>",
-    );
+    let xml = PzfxXmlBuilder::new()
+        .with_bom()
+        .root_attr("PrismXMLVersion", "5.00")
+        .root_attr("Title", "Attr Project &copy; 2026")
+        .raw_child("<Notes>Root project note</Notes><InfoSequence><Info ID=\"info-1\" Title=\"Protocol Info\"><Constant><Name>Conc &frac12;</Name><Value>2,5</Value><Units>uM</Units></Constant><Note>Step 1 &rarr; Step 2</Note><Description><![CDATA[Check <= 10 & >= 1]]></Description></Info></InfoSequence>")
+        .table(
+            Tbl::new("xy-ev", "XY").y_format("replicates").replicates(2).ev_format("AsteriskAfterNumber")
+                .title("Asterisk Excluded Replicates").raw_child("<Note>Exclude spiked sample</Note>")
+                .x_col(&[("Title", "Time (min)")], None, &[&["1", "2"]])
+                .raw_child("<YColumn Title=\"Signal\"><Subcolumn><d>10.0</d><d>12.5*</d></Subcolumn><Subcolumn><d>10.5</d><d Excluded=\"true\">14.0</d></Subcolumn></YColumn>"),
+        )
+        .table(Tbl::new("col-sdn", "OneWay").y_format("SDN").ev_format("AsteriskBeforeNumber").title("SDN Summary").y_col(&[("Subcolumns", "3")], Some("Dose"), &[&["5.0"], &["0.5"], &["*3"]]))
+        .table(Tbl::new("grp-rf", "Grouped").replicates(1).row_titles(Some("Genotype"), &["WT", "KO"]).raw_child("<YColumn Excluded=\"yes\"><Title>Masked</Title><d>*9.5</d><d>11.0</d></YColumn>"))
+        .build();
 
-    let report = import_pzfx_str(xml).unwrap();
+    let report = import_pzfx_str(&xml).unwrap();
     let doc = &report.document;
     assert_eq!((doc.title.as_str(), doc.info_sheets.len()), ("Attr Project \u{00A9} 2026", 1));
 
@@ -96,14 +92,12 @@ fn pzfx_hardens_evformat_exclusions_sdn_plusminus_asymmetric_limits_and_titles()
 
 #[test]
 fn pzfx_hardens_plusminus_asymmetric_limits_and_missing_n_summary_modes() {
-    let xml = pzfx_tables(concat!(
-        "<Table ID=\"xy-pm\" TableType=\"XY\" YFormat=\"PlusMinus\"><XColumn><d>1</d><d>2</d></XColumn>",
-        "<YColumn Title=\"SymErr\"><Subcolumn><d>10</d><d>20</d></Subcolumn><Subcolumn><d>1.5</d><d>2.5</d></Subcolumn></YColumn></Table>",
-        "<Table ID=\"grp-ul\" TableType=\"Grouped\" YFormat=\"upper-lower-limits\"><YColumn>",
-        "<Subcolumn><Title>Mean</Title><d>50</d></Subcolumn><Subcolumn><Title>Upper CI</Title><d>62</d></Subcolumn><Subcolumn><Title>Lower CI</Title><d>38</d></Subcolumn></YColumn></Table>",
-        "<Table ID=\"col-ul-coerce\" TableType=\"Column\" YFormat=\"upper-lower-limits\"><YColumn><Subcolumn><d>50</d></Subcolumn><Subcolumn><d>38</d></Subcolumn><Subcolumn><d>62</d></Subcolumn></YColumn></Table>",
-        "<Table ID=\"col-sd2\" TableType=\"Column\" YFormat=\"SEM\"><YColumn Title=\"MissingN\"><Subcolumn><d>8</d></Subcolumn><Subcolumn><d>0.4</d></Subcolumn></YColumn></Table>",
-    ));
+    let xml = PzfxXmlBuilder::new()
+        .table(Tbl::new("xy-pm", "XY").y_format("PlusMinus").raw_child("<XColumn><d>1</d><d>2</d></XColumn>").y_col(&[], Some("SymErr"), &[&["10", "20"], &["1.5", "2.5"]]))
+        .table(Tbl::new("grp-ul", "Grouped").y_format("upper-lower-limits").raw_child("<YColumn><Subcolumn><Title>Mean</Title><d>50</d></Subcolumn><Subcolumn><Title>Upper CI</Title><d>62</d></Subcolumn><Subcolumn><Title>Lower CI</Title><d>38</d></Subcolumn></YColumn>"))
+        .table(Tbl::new("col-ul-coerce", "Column").y_format("upper-lower-limits").y_col(&[], None, &[&["50"], &["38"], &["62"]]))
+        .table(Tbl::new("col-sd2", "Column").y_format("SEM").y_col(&[], Some("MissingN"), &[&["8"], &["0.4"]]))
+        .build();
     let report = import_pzfx_str(&xml).unwrap();
     let doc = &report.document;
 
@@ -154,17 +148,16 @@ fn pzfx_hardens_plusminus_asymmetric_limits_and_missing_n_summary_modes() {
 
 #[test]
 fn pzfx_hardens_xformat_locale_numbers_placeholders_hugetables_and_unsupported_sections() {
-    let xml = concat!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><PrismFile SchemaVersion=\"14.2\"><TableSequence>",
-        "<Table ID=\"xy-text\" TableType=\"XY\" XFormat=\"labels\"><XColumn><Subcolumn><d>Vehicle</d><d>DrugA</d></Subcolumn></XColumn><YColumn><Subcolumn><d>1,25</d><d>\u{2212}3,5e-1</d></Subcolumn></YColumn></Table>",
-        "<Table ID=\"xy-date\" TableType=\"XY\" XFormat=\"date\"><XColumn Title=\"Sample Day\"><Subcolumn><d>2026-01-15</d><d>2026-02-01</d></Subcolumn></XColumn><YColumn><Subcolumn><d>42</d><d>#N/A</d></Subcolumn></YColumn></Table>",
-        "<Table ID=\"xy-seq\" TableType=\"XY\" XFormat=\"sequence\" Replicates=\"oops\"><XColumn><X0>1,5</X0><DeltaX>0,25</DeltaX></XColumn><YColumn Subcolumns=\"0\"><Subcolumn><d>1.250</d><d>1,234.56</d></Subcolumn></YColumn></Table>",
-        "<Table ID=\"cont-bad\" TableType=\"Contingency\"><YColumn Title=\"Counts\"><Subcolumn><d>-2</d><d>3.5</d></Subcolumn></YColumn></Table>",
-        "<Table ID=\"surv-bad\" TableType=\"Survival\"><XColumn><Subcolumn><d>-5</d></Subcolumn></XColumn><YColumn Title=\"ArmA\"><Subcolumn><d>2</d></Subcolumn></YColumn></Table>",
-        "</TableSequence><HugeTableSequence><HugeTable ID=\"huge-1\"><Title>Large MultiVar</Title><YColumn><Subcolumn><d>1</d><d>x</d></Subcolumn></YColumn></HugeTable></HugeTableSequence>",
-        "<AnalysisSequence><Analysis/></AnalysisSequence><UserEquations><Equation Name=\"Hill\"/></UserEquations><Graph ID=\"g1\"/><Script ID=\"s1\"/></PrismFile>",
-    );
-    let report = import_pzfx_str(xml).unwrap();
+    let xml = PzfxXmlBuilder::new()
+        .root_attr("SchemaVersion", "14.2")
+        .table(Tbl::new("xy-text", "XY").x_format("labels").x_col(&[], None, &[&["Vehicle", "DrugA"]]).y_col(&[], None, &[&["1,25", "\u{2212}3,5e-1"]]))
+        .table(Tbl::new("xy-date", "XY").x_format("date").x_col(&[("Title", "Sample Day")], None, &[&["2026-01-15", "2026-02-01"]]).y_col(&[], None, &[&["42", "#N/A"]]))
+        .table(Tbl::new("xy-seq", "XY").x_format("sequence").attr("Replicates", "oops").raw_child("<XColumn><X0>1,5</X0><DeltaX>0,25</DeltaX></XColumn>").y_col(&[("Subcolumns", "0")], None, &[&["1.250", "1,234.56"]]))
+        .table(Tbl::new("cont-bad", "Contingency").y_col(&[("Title", "Counts")], None, &[&["-2", "3.5"]]))
+        .table(Tbl::new("surv-bad", "Survival").x_col(&[], None, &[&["-5"]]).y_col(&[("Title", "ArmA")], None, &[&["2"]]))
+        .raw_child("<HugeTableSequence><HugeTable ID=\"huge-1\"><Title>Large MultiVar</Title><YColumn><Subcolumn><d>1</d><d>x</d></Subcolumn></YColumn></HugeTable></HugeTableSequence><AnalysisSequence><Analysis/></AnalysisSequence><UserEquations><Equation Name=\"Hill\"/></UserEquations><Graph ID=\"g1\"/><Script ID=\"s1\"/>")
+        .build();
+    let report = import_pzfx_str(&xml).unwrap();
     let doc = &report.document;
 
     let TableArchetype::Xy(ref xy_text) = sheet(doc, "xy-text").archetype else { panic!("expected XY") };

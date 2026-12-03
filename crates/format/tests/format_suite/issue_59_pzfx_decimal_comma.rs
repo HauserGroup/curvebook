@@ -6,27 +6,24 @@
 
 use super::common;
 
-use common::{pzfx_doc, pzfx_tables};
+use common::{PzfxTableBuilder as Tbl, PzfxXmlBuilder, pzfx_tables};
 use curvebook_doc::{Cell, CellValue, ConstantValue, SubcolumnMode, TableArchetype};
 use curvebook_format::{CsvOptions, ImportWarningKind, export_datasheet_to_csv, import_pzfx_str};
 
 #[test]
 fn issue_59_pzfx_decimal_comma_xy_and_info_parse_as_numbers() {
-    let xml = pzfx_doc(
-        r#"<InfoSequence><Info ID="info-1"><Title>Assay Metadata</Title>
-    <Constant><Name>HotNM</Name><Value>2,5</Value><Units>nM</Units></Constant>
-    <Constant><Name>Count</Name><Value>1,000,000</Value></Constant>
-  </Info></InfoSequence>
-  <TableSequence>
-    <Table ID="Table0" XFormat="numbers" YFormat="replicates" Replicates="1" TableType="XY"><Title>comma decimals</Title>
-      <XColumn Width="60" Subcolumns="1" Decimals="1"><Title></Title><Subcolumn><d>-9</d><d>-8,5</d><d>-8</d><d>-7,5</d><d>-7</d><d>-6,5</d><d>-6</d></Subcolumn></XColumn>
-      <YColumn Width="60" Decimals="3" Subcolumns="1"><Title>Response</Title><Subcolumn><d>0,10</d><d>0,15</d><d>0,30</d><d>0,55</d><d>0,80</d><d>0,92</d><d>0,97</d></Subcolumn></YColumn>
-    </Table>
-    <Table ID="Seq0" XFormat="sequence" X0="-9,5" DeltaX="0,5" TableType="XY"><Title>sequence comma attrs</Title>
-      <YColumn Decimals="2" Subcolumns="1"><Title>Signal</Title><Subcolumn><d>1,25e-2</d><d>2,50e-2</d></Subcolumn></YColumn>
-    </Table>
-  </TableSequence>"#,
-    );
+    let xml = PzfxXmlBuilder::new()
+        .raw_child(r#"<InfoSequence><Info ID="info-1"><Title>Assay Metadata</Title><Constant><Name>HotNM</Name><Value>2,5</Value><Units>nM</Units></Constant><Constant><Name>Count</Name><Value>1,000,000</Value></Constant></Info></InfoSequence>"#)
+        .table(
+            Tbl::new("Table0", "XY").x_format("numbers").y_format("replicates").replicates(1).title("comma decimals")
+                .x_col(&[("Width", "60"), ("Subcolumns", "1"), ("Decimals", "1")], Some(""), &[&["-9", "-8,5", "-8", "-7,5", "-7", "-6,5", "-6"]])
+                .y_col(&[("Width", "60"), ("Decimals", "3"), ("Subcolumns", "1")], Some("Response"), &[&["0,10", "0,15", "0,30", "0,55", "0,80", "0,92", "0,97"]]),
+        )
+        .table(
+            Tbl::new("Seq0", "XY").x_format("sequence").attr("X0", "-9,5").attr("DeltaX", "0,5").title("sequence comma attrs")
+                .y_col(&[("Decimals", "2"), ("Subcolumns", "1")], Some("Signal"), &[&["1,25e-2", "2,50e-2"]]),
+        )
+        .build();
     let report = import_pzfx_str(&xml).expect("import decimal-comma pzfx");
     assert!(report.warnings.is_empty(), "unexpected warnings: {:?}", report.warnings);
 

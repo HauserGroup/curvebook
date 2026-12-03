@@ -18,11 +18,7 @@ use curvebook_format::{
 };
 use curvebook_palette::Rgba8;
 
-use super::common::{TempDirGuard, encode_rgba_png, result_sheet_with_kind};
-
-fn wrap_vendor_root(attrs: &str, body: &str) -> String {
-    format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<{PZFX_ROOT_ELEMENT} PrismXMLVersion=\"5.00\"{attrs}>{body}</{PZFX_ROOT_ELEMENT}>")
-}
+use super::common::{PzfxTableBuilder as Tbl, PzfxXmlBuilder, TempDirGuard, encode_rgba_png, result_sheet_with_kind};
 
 fn encode_utf16(s: &str, le: bool, bom: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len() * 2 + 2);
@@ -37,12 +33,19 @@ fn encode_utf16(s: &str, le: bool, bom: bool) -> Vec<u8> {
 
 #[test]
 fn pzfx_import_detects_utf8_utf16_and_legacy_single_byte_encodings_and_rejects_unknown() {
-    let body = "<TableSequence><Ref ID=\"t1\" Selected=\"1\"/></TableSequence>\
-         <Table ID=\"t1\" TableType=\"OneWay\" XFormat=\"none\"><Title>Dose \u{00B5}M</Title>\
-         <YColumn Width=\"81\" Decimals=\"2\" Subcolumns=\"1\"><Title>Caf\u{00E9}</Title><Subcolumn><d>4.5</d></Subcolumn></YColumn></Table>";
-    let utf8_xml = wrap_vendor_root("", body);
-    let utf16_xml =
-        format!("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<{PZFX_ROOT_ELEMENT} PrismXMLVersion=\"5.00\">{body}</{PZFX_ROOT_ELEMENT}>");
+    let mk = |enc: &str| {
+        PzfxXmlBuilder::vendor_root()
+            .encoding(enc)
+            .table_sequence(false, &[("t1", true)])
+            .table(Tbl::new("t1", "OneWay").x_format("none").title("Dose \u{00B5}M").y_col(
+                &[("Width", "81"), ("Decimals", "2"), ("Subcolumns", "1")],
+                Some("Caf\u{00E9}"),
+                &[&["4.5"]],
+            ))
+            .build()
+    };
+    let utf8_xml = mk("UTF-8");
+    let utf16_xml = mk("UTF-16");
 
     let mut utf8_bom = vec![0xEF, 0xBB, 0xBF];
     utf8_bom.extend_from_slice(utf8_xml.as_bytes());
@@ -131,58 +134,34 @@ fn pzfx_import_unwraps_xslt_namespaces_skips_opaque_template_and_reports_trailin
 
 #[test]
 fn pzfx_import_handles_hugetable_table1024_ext_table_types_mvtype_xformat_time_subcol_titles_per_table_info_and_colors() {
-    let xml = wrap_vendor_root(
-        "",
-        r##"
-        <InfoSequence Selected="1">
-          <Ref ID="info-global"/>
-          <Ref ID="info-embedded" Selected="1"/>
-        </InfoSequence>
-        <Info ID="info-global">
-          <Title>Global Protocol</Title>
-          <Notes>Use <Font Face="Symbol">m</Font>M stock<BR/>Line 2</Notes>
-          <Constant><Name>Experiment Date</Name><Value>2026-04-15</Value></Constant>
-          <Constant><Name>NonIsoDate</Name><Value>04/15/2026</Value></Constant>
-        </Info>
-        <TableSequence>
-          <Ref ID="t-nested"/>
-          <Ref ID="t-mv"/>
-          <Ref ID="t-time"/>
-        </TableSequence>
-        <HugeTable ID="t-nested" TableType="TwoWay" ExtTableType="Nested" XFormat="none" YFormat="replicates" Replicates="2" Highlighted="4" EVFormat="AsteriskAfterNumber">
-          <Title><b>Nested</b> <Font Face="Symbol">a</Font></Title>
-          <Info ID="info-embedded">
-            <Title>Nested Table Notes</Title>
-            <Notes>Per-table metadata</Notes>
-            <Constant><Name>Assay Date</Name><Value>2026-05-01</Value></Constant>
-          </Info>
-          <FloatingNote ID="fn-1" Color="Blue" Left="24" Top="40" Width="180" Height="90"><Font>Sticky<BR/>line two</Font></FloatingNote>
-          <SubColumnTitles OwnSet="1">
-            <Subcolumn><d>Mouse A</d></Subcolumn>
-            <Subcolumn><d>Mouse B</d></Subcolumn>
-            <Subcolumn><d>Mouse C</d></Subcolumn>
-            <Subcolumn><d>Mouse D</d></Subcolumn>
-          </SubColumnTitles>
-          <YColumn Width="81" Decimals="3" Subcolumns="2"><Title>Ctrl</Title><Subcolumn><d>1.1</d></Subcolumn><Subcolumn><d>1.2</d></Subcolumn></YColumn>
-          <YColumn Width="81" Decimals="3" Subcolumns="2"><Title>Drug</Title><Subcolumn><d>2.1</d></Subcolumn><Subcolumn><d>2.2</d></Subcolumn></YColumn>
-        </HugeTable>
-        <Table1024 ID="t-mv" TableType="OneWay" ExtTableType="MultipleVariables" XFormat="none" EVFormat="AsteriskAfterNumber">
-          <Title>MultiVar 1024</Title>
-          <YColumn Width="81" Decimals="0" Subcolumns="1" MVType="Categorical"><Title>GroupCode</Title><Subcolumn><d>1</d><d>2</d></Subcolumn></YColumn>
-          <YColumn Width="81" Decimals="4" Subcolumns="1" MVType="Continues"><Title>Biomarker</Title><Subcolumn><d>12.5</d><d>18.25</d></Subcolumn></YColumn>
-        </Table1024>
-        <Table ID="t-time" TableType="XY" XFormat="time" YFormat="SD" EVFormat="AsteriskAfterNumber">
-          <Title>Time Series</Title>
-          <SubColumnTitles OwnSet="0">
-            <Subcolumn><d>Avg</d></Subcolumn>
-            <Subcolumn><d>StdDev</d></Subcolumn>
-          </SubColumnTitles>
-          <XColumn Width="81" Decimals="1" Subcolumns="1"><Title>Elapsed (h)</Title><Subcolumn><d>0</d><d>1.5</d></Subcolumn></XColumn>
-          <XAdvancedColumn Width="81" Decimals="1" Subcolumns="1" Version="1"><Title>Elapsed (h)</Title><Subcolumn><d>00:00:00</d><d>01:30:00</d></Subcolumn></XAdvancedColumn>
-          <YColumn Width="81" Decimals="2" Subcolumns="2"><Title>Signal</Title><Subcolumn><d>10</d><d>25</d></Subcolumn><Subcolumn><d>0.5</d><d>1.2</d></Subcolumn></YColumn>
-        </Table>
-        "##,
-    );
+    let xml = PzfxXmlBuilder::vendor_root()
+        .info_sequence(true, &[("info-global", false), ("info-embedded", true)])
+        .raw_child(r##"<Info ID="info-global"><Title>Global Protocol</Title><Notes>Use <Font Face="Symbol">m</Font>M stock<BR/>Line 2</Notes><Constant><Name>Experiment Date</Name><Value>2026-04-15</Value></Constant><Constant><Name>NonIsoDate</Name><Value>04/15/2026</Value></Constant></Info>"##)
+        .table_sequence(false, &[("t-nested", false), ("t-mv", false), ("t-time", false)])
+        .table(
+            Tbl::huge("t-nested", "TwoWay").ext_type("Nested").x_format("none").y_format("replicates").replicates(2).attr("Highlighted", "4").ev_format("AsteriskAfterNumber")
+                .title(r##"<b>Nested</b> <Font Face="Symbol">a</Font>"##)
+                .raw_child(r##"<Info ID="info-embedded"><Title>Nested Table Notes</Title><Notes>Per-table metadata</Notes><Constant><Name>Assay Date</Name><Value>2026-05-01</Value></Constant></Info>"##)
+                .raw_child(r##"<FloatingNote ID="fn-1" Color="Blue" Left="24" Top="40" Width="180" Height="90"><Font>Sticky<BR/>line two</Font></FloatingNote>"##)
+                .raw_child(r##"<SubColumnTitles OwnSet="1"><Subcolumn><d>Mouse A</d></Subcolumn><Subcolumn><d>Mouse B</d></Subcolumn><Subcolumn><d>Mouse C</d></Subcolumn><Subcolumn><d>Mouse D</d></Subcolumn></SubColumnTitles>"##)
+                .y_col(&[("Width", "81"), ("Decimals", "3"), ("Subcolumns", "2")], Some("Ctrl"), &[&["1.1"], &["1.2"]])
+                .y_col(&[("Width", "81"), ("Decimals", "3"), ("Subcolumns", "2")], Some("Drug"), &[&["2.1"], &["2.2"]]),
+        )
+        .table(
+            Tbl::table1024("t-mv", "OneWay").ext_type("MultipleVariables").x_format("none").ev_format("AsteriskAfterNumber")
+                .title("MultiVar 1024")
+                .y_col(&[("Width", "81"), ("Decimals", "0"), ("Subcolumns", "1"), ("MVType", "Categorical")], Some("GroupCode"), &[&["1", "2"]])
+                .y_col(&[("Width", "81"), ("Decimals", "4"), ("Subcolumns", "1"), ("MVType", "Continues")], Some("Biomarker"), &[&["12.5", "18.25"]]),
+        )
+        .table(
+            Tbl::new("t-time", "XY").x_format("time").y_format("SD").ev_format("AsteriskAfterNumber")
+                .title("Time Series")
+                .raw_child(r##"<SubColumnTitles OwnSet="0"><Subcolumn><d>Avg</d></Subcolumn><Subcolumn><d>StdDev</d></Subcolumn></SubColumnTitles>"##)
+                .x_col(&[("Width", "81"), ("Decimals", "1"), ("Subcolumns", "1")], Some("Elapsed (h)"), &[&["0", "1.5"]])
+                .raw_child(r##"<XAdvancedColumn Width="81" Decimals="1" Subcolumns="1" Version="1"><Title>Elapsed (h)</Title><Subcolumn><d>00:00:00</d><d>01:30:00</d></Subcolumn></XAdvancedColumn>"##)
+                .y_col(&[("Width", "81"), ("Decimals", "2"), ("Subcolumns", "2")], Some("Signal"), &[&["10", "25"], &["0.5", "1.2"]]),
+        )
+        .build();
 
     let report = import_pzfx_str(&xml).unwrap();
     let doc = &report.document;
@@ -831,48 +810,22 @@ fn pzfx_roundtrip_preserves_tag_wrapped_titles_and_richtext_escapes_without_whit
     // Tag-only titles/row titles/nested group titles (zero top-level text outside child tags)
     // plus `<Font>`-split triggers, `<BR/>`, and empty trailing `<Font/>` must round-trip with
     // zero whitespace or escape drift through pretty-printed `export_pzfx_bytes`.
-    let xml = wrap_vendor_root(
-        "",
-        r#"
-        <TableSequence Selected="1">
-          <Ref ID="t-rt" Selected="1"/>
-          <Ref ID="t-nest"/>
-        </TableSequence>
-        <Table ID="t-rt" TableType="XY" XFormat="numbers" YFormat="replicates" Replicates="2" EVFormat="AsteriskAfterNumber">
-          <Title><B>Tag Only Table</B></Title>
-          <RowTitlesColumn Width="81">
-            <Subcolumn>
-              <d><B>Row Bold</B></d>
-              <d><SUP>**</SUP></d>
-              <d><B>Group</B> <Font>*</Font><Font>*</Font></d>
-              <d><B>Line1</B>_<BR/>Line2</d>
-              <d><B>Item</B> A_<Font> 1</Font><Font/></d>
-            </Subcolumn>
-          </RowTitlesColumn>
-          <SubColumnTitles OwnSet="0">
-            <Subcolumn><d><I>Rep One</I></d></Subcolumn>
-            <Subcolumn><d><B>Rep</B> <Font>*</Font><Font>*</Font></d></Subcolumn>
-          </SubColumnTitles>
-          <XColumn Width="81" Decimals="2" Subcolumns="1">
-            <Title><I>Time Axis</I></Title>
-            <Subcolumn><d>1</d><d>2</d><d>3</d><d>4</d><d>5</d></Subcolumn>
-          </XColumn>
-          <YColumn Width="81" Decimals="2" Subcolumns="2">
-            <Title><B><I>Control</I></B></Title>
-            <Subcolumn><d>10</d><d>20</d><d>30</d><d>40</d><d>50</d></Subcolumn>
-            <Subcolumn><d>11</d><d>21</d><d>31</d><d>41</d><d>51</d></Subcolumn>
-          </YColumn>
-        </Table>
-        <Table ID="t-nest" TableType="TwoWay" ExtTableType="Nested" XFormat="none" YFormat="replicates" Replicates="2" EVFormat="AsteriskAfterNumber">
-          <Title>Nested Rich Titles</Title>
-          <YColumn Width="81" Decimals="2" Subcolumns="2">
-            <Title><B>WT Group</B></Title>
-            <Subcolumn><d>1.5</d></Subcolumn>
-            <Subcolumn><d>2.5</d></Subcolumn>
-          </YColumn>
-        </Table>
-        "#,
-    );
+    let xml = PzfxXmlBuilder::vendor_root()
+        .table_sequence(true, &[("t-rt", true), ("t-nest", false)])
+        .table(
+            Tbl::new("t-rt", "XY").x_format("numbers").y_format("replicates").replicates(2).ev_format("AsteriskAfterNumber")
+                .title("<B>Tag Only Table</B>")
+                .raw_child(r#"<RowTitlesColumn Width="81"><Subcolumn><d><B>Row Bold</B></d><d><SUP>**</SUP></d><d><B>Group</B> <Font>*</Font><Font>*</Font></d><d><B>Line1</B>_<BR/>Line2</d><d><B>Item</B> A_<Font> 1</Font><Font/></d></Subcolumn></RowTitlesColumn>"#)
+                .raw_child(r#"<SubColumnTitles OwnSet="0"><Subcolumn><d><I>Rep One</I></d></Subcolumn><Subcolumn><d><B>Rep</B> <Font>*</Font><Font>*</Font></d></Subcolumn></SubColumnTitles>"#)
+                .x_col(&[("Width", "81"), ("Decimals", "2"), ("Subcolumns", "1")], Some("<I>Time Axis</I>"), &[&["1", "2", "3", "4", "5"]])
+                .y_col(&[("Width", "81"), ("Decimals", "2"), ("Subcolumns", "2")], Some("<B><I>Control</I></B>"), &[&["10", "20", "30", "40", "50"], &["11", "21", "31", "41", "51"]]),
+        )
+        .table(
+            Tbl::new("t-nest", "TwoWay").ext_type("Nested").x_format("none").y_format("replicates").replicates(2).ev_format("AsteriskAfterNumber")
+                .title("Nested Rich Titles")
+                .y_col(&[("Width", "81"), ("Decimals", "2"), ("Subcolumns", "2")], Some("<B>WT Group</B>"), &[&["1.5"], &["2.5"]]),
+        )
+        .build();
 
     let first = import_pzfx_str(&xml).unwrap();
     let exported = export_pzfx_bytes(&first.document).unwrap();
@@ -892,26 +845,20 @@ fn pzfx_roundtrip_preserves_tag_wrapped_titles_and_richtext_escapes_without_whit
 
 #[test]
 fn pzfx_roundtrip_preserves_xformat_time_with_empty_title_and_distinct_unit_label() {
-    let xml = wrap_vendor_root(
-        "",
-        r#"
-        <TableSequence Selected="1">
-          <Ref ID="t-empty-time" Selected="1"/>
-          <Ref ID="t-adv-time"/>
-        </TableSequence>
-        <Table ID="t-empty-time" TableType="XY" XFormat="time" EVFormat="AsteriskAfterNumber">
-          <Title>Empty Time Title</Title>
-          <XColumn Width="81" Decimals="1" Subcolumns="1"><Title/><Subcolumn><d>0</d><d>5</d></Subcolumn></XColumn>
-          <YColumn Width="81" Decimals="2" Subcolumns="1"><Title>Signal</Title><Subcolumn><d>1</d><d>2</d></Subcolumn></YColumn>
-        </Table>
-        <Table ID="t-adv-time" TableType="XY" XFormat="time" EVFormat="AsteriskAfterNumber">
-          <Title>Advanced Time Title</Title>
-          <XColumn Width="81" Decimals="1" Subcolumns="1"><Title/><Subcolumn><d>0</d><d>10</d></Subcolumn></XColumn>
-          <XAdvancedColumn Width="81" Decimals="1" Subcolumns="1"><Title>Elapsed (min)</Title><Subcolumn><d>00:00</d><d>00:10</d></Subcolumn></XAdvancedColumn>
-          <YColumn Width="81" Decimals="2" Subcolumns="1"><Title>Response</Title><Subcolumn><d>3</d><d>4</d></Subcolumn></YColumn>
-        </Table>
-        "#,
-    );
+    let xml = PzfxXmlBuilder::vendor_root()
+        .table_sequence(true, &[("t-empty-time", true), ("t-adv-time", false)])
+        .table(
+            Tbl::new("t-empty-time", "XY").x_format("time").ev_format("AsteriskAfterNumber").title("Empty Time Title")
+                .x_col(&[("Width", "81"), ("Decimals", "1"), ("Subcolumns", "1")], Some(""), &[&["0", "5"]])
+                .y_col(&[("Width", "81"), ("Decimals", "2"), ("Subcolumns", "1")], Some("Signal"), &[&["1", "2"]]),
+        )
+        .table(
+            Tbl::new("t-adv-time", "XY").x_format("time").ev_format("AsteriskAfterNumber").title("Advanced Time Title")
+                .x_col(&[("Width", "81"), ("Decimals", "1"), ("Subcolumns", "1")], Some(""), &[&["0", "10"]])
+                .raw_child(r#"<XAdvancedColumn Width="81" Decimals="1" Subcolumns="1"><Title>Elapsed (min)</Title><Subcolumn><d>00:00</d><d>00:10</d></Subcolumn></XAdvancedColumn>"#)
+                .y_col(&[("Width", "81"), ("Decimals", "2"), ("Subcolumns", "1")], Some("Response"), &[&["3", "4"]]),
+        )
+        .build();
 
     let first = import_pzfx_str(&xml).unwrap();
     let TableArchetype::Xy(ref xy0) = first.document.data_sheets[0].archetype else { panic!("expected XY") };
