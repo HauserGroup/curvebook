@@ -208,7 +208,11 @@ fn handle_schematic_toggle(app: &mut UiApp) -> Result<(), EngineError> {
         }
         AnalysisKind::FactorialAnova(f) => {
             if f.repeated_measures != RepeatedMeasuresDesign::None {
-                let next = if f.residual_covariance == ResidualCovariance::CompoundSymmetry { "unstructured" } else { "compound_symmetry" };
+                let next = match f.residual_covariance {
+                    ResidualCovariance::CompoundSymmetry => "unstructured",
+                    ResidualCovariance::Unstructured => "ar1",
+                    ResidualCovariance::Ar1 => "compound_symmetry",
+                };
                 return set_factorial_residual_cov(app, next);
             }
             let src = app.canvas_dialogs.edit_params.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
@@ -316,6 +320,7 @@ fn set_factorial_residual_cov(app: &mut UiApp, raw: &str) -> Result<(), EngineEr
     let cov = match norm.as_str() {
         "compoundsymmetry" | "cs" | "randomintercept" => ResidualCovariance::CompoundSymmetry,
         "unstructured" | "un" | "general" => ResidualCovariance::Unstructured,
+        "ar1" | "autoregressive" => ResidualCovariance::Ar1,
         _ => return Err(conflict(format!("unknown residual covariance structure `{raw}`"))),
     };
     app.canvas_dialogs.edit_params.set_residual_covariance(cov);

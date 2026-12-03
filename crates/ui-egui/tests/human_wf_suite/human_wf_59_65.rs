@@ -662,6 +662,23 @@ fn wf62_human_five_design_nested_paired_and_rm_anova_trial_comparison() -> TestR
     ensure(matches!(rm_row_rs.status, ResultStatus::UpToDate), "WF-62 RM row factor not UpToDate")?;
     ensure(format!("{:?}", rm_row_rs.tabs) != rm_both_tabs, "WF-62 RM both vs row factor must differ")?;
 
+    // Switch repeated-measures covariance structure to AR(1) via GUI modal and verify REML AR(1) outputs.
+    run.open_cmd_t()?;
+    run.click("edit.tab.repeated_measures")?;
+    run.click("edit.reml.ar1")?;
+    run.commit_modal_ok()?;
+    {
+        let rm_ar1_rs = run.document().result_sheet(&rm_res).ok_or("WF-62 rm ar1")?;
+        ensure(matches!(rm_ar1_rs.status, ResultStatus::UpToDate), "WF-62 RM AR(1) not UpToDate")?;
+        ensure(rm_ar1_rs.tabs.iter().any(|t| t.id == "ar1-reml"), "WF-62 RM AR(1) must emit ar1-reml tab")?;
+        ensure(
+            rm_ar1_rs.scalars.iter().any(|s| s.key == "REML rho (AR1)" && s.value.is_finite())
+                && rm_ar1_rs.scalars.iter().any(|s| s.key == "REML AIC" && s.value.is_finite())
+                && rm_ar1_rs.scalars.iter().any(|s| s.key == "REML BIC" && s.value.is_finite()),
+            "WF-62 RM AR(1) must emit finite REML rho, AIC, and BIC scalars",
+        )?;
+    }
+
     // Stage 4: verify Nested t-test, Paired t-test, and Two-Way RM ANOVA against headless Session oracles.
     let mut ref_nest = NestedTable::new(2, fx.nested_subjects_per_group, fx.nested_reps_per_subject).map_err(|e| e.to_string())?;
     for (g, subs) in fx.nested_values.iter().enumerate() {
@@ -695,6 +712,7 @@ fn wf62_human_five_design_nested_paired_and_rm_anova_trial_comparison() -> TestR
     let ref_rm_sheet = DataSheet::new("ref-rm-62", fx.rm_title, TableArchetype::Grouped(ref_rm)).map_err(|e| e.to_string())?;
     let rm_row_kind = serde_json::to_value(AnalysisKind::FactorialAnova(curvebook_doc::FactorialAnovaSpec {
         repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+        residual_covariance: curvebook_doc::ResidualCovariance::Ar1,
         ..curvebook_doc::FactorialAnovaSpec::default()
     }))
     .map_err(|e| e.to_string())?;
@@ -706,8 +724,11 @@ fn wf62_human_five_design_nested_paired_and_rm_anova_trial_comparison() -> TestR
         })
         .with_reference_sheet(ref_rm_sheet)?
         .ref_result_id(SheetId::new("ref-rm-res-62"))
-        .scalar("MS residual", None, 1e-6, 1e-6)
-        .tab_cell(0, 0, 2, 1e-6, 1e-6),
+        .scalar("REML rho (AR1)", None, 1e-6, 1e-6)
+        .scalar("REML AIC", None, 1e-6, 1e-6)
+        .scalar("REML BIC", None, 1e-6, 1e-6)
+        .tab_cell(0, 0, 1, 1e-6, 1e-6)
+        .tab_cell(0, 1, 1, 1e-6, 1e-6),
     )?;
 
     // Stage 5: live edit in nested replicate cell recomputes Nested t-test P value & summary tab.

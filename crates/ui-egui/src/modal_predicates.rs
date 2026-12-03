@@ -153,7 +153,7 @@ pub fn is_reml_mixed_effects_active(edit: &EditAnalysisParametersState, doc: &Pr
         AnalysisKind::OneWayAnova(a) => {
             matches!(a.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. })
                 && (a.mixed_effects_reml
-                    || a.residual_covariance == ResidualCovariance::Unstructured
+                    || a.residual_covariance != ResidualCovariance::CompoundSymmetry
                     || table_has_incomplete_rm_blocks(doc, spec.source_sheet_id.as_ref(), &spec.selected_data_sets))
         }
         AnalysisKind::FactorialAnova(f) => {
@@ -165,7 +165,7 @@ pub fn is_reml_mixed_effects_active(edit: &EditAnalysisParametersState, doc: &Pr
             };
             f.repeated_measures != RepeatedMeasuresDesign::None
                 && (f.mixed_effects_reml
-                    || f.residual_covariance == ResidualCovariance::Unstructured
+                    || f.residual_covariance != ResidualCovariance::CompoundSymmetry
                     || f.three_way
                     || (f.fit_reml_on_missing && has_incomplete_rm))
         }

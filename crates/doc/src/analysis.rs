@@ -1839,7 +1839,7 @@ pub struct OneWayAnovaSpec {
     /// Denominator degrees-of-freedom method (`KenwardRoger` or `Satterthwaite`) used when REML mixed-effects estimation runs.
     #[serde(default)]
     pub df_method: MixedModelDfMethod,
-    /// Within-subject covariance structure (`CompoundSymmetry` vs `Unstructured`) fitted when REML mixed-effects estimation runs.
+    /// Within-subject covariance structure (`CompoundSymmetry`, `Unstructured`, or `Ar1`) fitted when REML mixed-effects estimation runs.
     #[serde(default)]
     pub residual_covariance: ResidualCovariance,
     /// When `true`, computes omnibus effect sizes (`eta^2`, `omega^2`, Cohen's `f`, with exact noncentral-*F* CIs for parametric ANOVA; `epsilon^2` / Kendall's `W` for rank tests).
@@ -1886,6 +1886,9 @@ pub enum ResidualCovariance {
     /// Unstructured positive-definite `t x t` covariance matrix (`t(t + 1) / 2` parameters via Cholesky REML).
     #[serde(alias = "unstructured", alias = "un", alias = "general")]
     Unstructured,
+    /// First-order autoregressive AR(1) covariance (`corr(i, j) = rho^|i - j|`) for equally spaced timepoints.
+    #[serde(alias = "ar1", alias = "ar_1", alias = "autoregressive")]
+    Ar1,
 }
 
 /// Sphericity epsilon adjustment applied to repeated-measures ANOVA *F*-test *p*-values.

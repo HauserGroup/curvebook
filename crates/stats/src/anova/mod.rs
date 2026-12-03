@@ -82,6 +82,13 @@
 //!   51(4):1440–1450. doi:10.2307/2533274
 //! - Pinheiro, J. C., & Bates, D. M. (1996). Unconstrained parametrizations for variance-covariance
 //!   matrices. *Statistics and Computing* 6(3):289–296. doi:10.1007/BF00140873
+//! - Pinheiro, J. C., & Bates, D. M. (2000). *Mixed-Effects Models in S and S-PLUS*. Springer.
+//! - Wolfinger, R. (1993). Covariance structure selection in general mixed models.
+//!   *Communications in Statistics - Simulation and Computation* 22(4):1079–1106.
+//!   doi:10.1080/03610919308813143
+//! - Kenward, M. G., & Roger, J. H. (2009). An improved approximation to the precision of fixed
+//!   effects from restricted maximum likelihood. *Computational Statistics & Data Analysis*
+//!   53(7):2583–2595. doi:10.1016/j.csda.2008.12.013
 //! - Lindstrom, M. J., & Bates, D. M. (1988). Newton-Raphson and EM algorithms for linear
 //!   mixed-effects models for repeated-measures data. *Journal of the American Statistical
 //!   Association* 83(404):1014–1022. doi:10.1080/01621459.1988.10478693
@@ -118,13 +125,13 @@ pub use nested::{nested_one_way_anova, nested_one_way_anova_with_df_method};
 pub use nonparametric::{KruskalWallisPMethod, friedman_test, kruskal_wallis_test, kruskal_wallis_test_with_method};
 pub use one_way::{ordinary_one_way_anova, ordinary_one_way_from_summary, rm_one_way_anova, unequal_variance_one_way_anova};
 pub use reml::{
-    fit_multi_vc_reml, fit_multi_vc_reml_with_df_method, fit_multi_vc_reml_with_policy, fit_random_intercept_reml,
-    fit_random_intercept_reml_with_df_method, fit_random_intercept_reml_with_policy,
+    fit_ar1_rm_reml, fit_ar1_rm_reml_with_df_method, fit_ar1_rm_reml_with_options, fit_multi_vc_reml, fit_multi_vc_reml_with_df_method,
+    fit_multi_vc_reml_with_policy, fit_random_intercept_reml, fit_random_intercept_reml_with_df_method, fit_random_intercept_reml_with_policy,
 };
 pub use reml_unstructured::{fit_unstructured_rm_reml, fit_unstructured_rm_reml_with_df_method};
 pub use results::{
-    AnovaEffectSizes, FactorialAnovaResult, FactorialAnovaTerm, FriedmanResult, KruskalWallisResult, MixedRemlResult, MultiVcRemlResult,
-    NestedAnovaResult, OneWayAnovaResult, RmOneWayAnovaResult, RmSphericityCorrection, RmThreeWayAnovaResult, RmTwoWayAnovaResult,
+    AnovaEffectSizes, Ar1RemlResult, FactorialAnovaResult, FactorialAnovaTerm, FriedmanResult, KruskalWallisResult, MixedRemlResult,
+    MultiVcRemlResult, NestedAnovaResult, OneWayAnovaResult, RmOneWayAnovaResult, RmSphericityCorrection, RmThreeWayAnovaResult, RmTwoWayAnovaResult,
     RmTwoWaySphericities, SphericityResult, UnequalVarianceAnovaResult, UnstructuredFallbackReason, UnstructuredRemlResult,
     VarianceHomogeneityResult,
 };

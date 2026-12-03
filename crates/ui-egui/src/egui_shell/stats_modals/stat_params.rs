@@ -194,7 +194,11 @@ fn resolve_factorial_anova_banner(app: &UiApp, f: &curvebook_doc::FactorialAnova
     };
     let reml_active = f.mixed_effects_reml || is_reml_mixed_effects_active(&app.canvas_dialogs.edit_params, app.document());
     let rm = if reml_active {
-        "REML mixed-effects"
+        match f.residual_covariance {
+            curvebook_doc::ResidualCovariance::CompoundSymmetry => "REML mixed-effects",
+            curvebook_doc::ResidualCovariance::Unstructured => "REML mixed-effects, Unstructured",
+            curvebook_doc::ResidualCovariance::Ar1 => "REML mixed-effects, AR(1)",
+        }
     } else {
         match f.repeated_measures {
             RepeatedMeasuresDesign::None => "Between-subjects",
@@ -941,7 +945,7 @@ fn render_stat_rm_tab(
             }
             form.ui.add_space(4.0);
             let reml_chk_en = if reml_active && !f.mixed_effects_reml {
-                ControlEnablement::disabled("Mixed-Effects REML is automatically required by incomplete RM blocks or unstructured covariance.")
+                ControlEnablement::disabled("Mixed-Effects REML is automatically required by incomplete RM blocks, unstructured, or AR(1) covariance.")
             } else {
                 fac_reml_ctrl_en.clone()
             };

@@ -212,7 +212,7 @@ struct AnalysisStatsExtrasSchema {
     multiplicity: Option<String>,
     /// Repeated-measures matching for factorial ANOVA (`none`, `row`, `column`, `both`).
     repeated_measures: Option<String>,
-    /// REML residual covariance structure for repeated-measures ANOVA (`compound_symmetry`, `unstructured`).
+    /// REML residual covariance structure for repeated-measures ANOVA (`compound_symmetry`, `unstructured`, `ar1`).
     residual_covariance: Option<String>,
     /// REML denominator degrees-of-freedom method (`kenward_roger`, `satterthwaite`).
     df_method: Option<String>,

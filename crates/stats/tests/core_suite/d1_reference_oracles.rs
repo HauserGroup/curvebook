@@ -3158,3 +3158,184 @@ fn oracle_brunner_munzel_matches_scipy_and_neubert_brunner_permutation() {
     assert!(perm_1.exact_permutation_used);
     assert_approx_eq(perm_1.p_value, 1.0 / 252.0, 1e-14, 0.0, "exact permutation complete-sep 1-tail");
 }
+
+fn sum_contrast_one_way_design(timepoints: &[usize], n_levels: usize) -> DenseMatrix {
+    let n = timepoints.len();
+    let p = n_levels;
+    let mut data = vec![0.0_f64; n * p];
+    for (r, &tp) in timepoints.iter().enumerate() {
+        data[r * p] = 1.0;
+        if tp < n_levels - 1 {
+            data[r * p + 1 + tp] = 1.0;
+        } else {
+            for c in 1..p {
+                data[r * p + c] = -1.0;
+            }
+        }
+    }
+    DenseMatrix::from_row_major(n, p, data).unwrap()
+}
+
+#[test]
+fn d1_reml_ar1_and_aic_bic_oracles_balanced_and_unbalanced() {
+    use curvebook_doc::{MixedModelDfMethod, ResidualCovariance};
+    use curvebook_stats::anova::{
+        fit_ar1_rm_reml_with_df_method, fit_ar1_rm_reml_with_options, fit_random_intercept_reml_with_df_method,
+        fit_unstructured_rm_reml_with_df_method,
+    };
+
+    // Reference: R 4.5.2 nlme::gls(..., method="REML") with options(contrasts=c("contr.sum","contr.poly")).
+    // Dataset 1: Balanced 8 subjects x 4 equally spaced timepoints.
+    let y_bal: Vec<f64> = vec![
+        10.4, 12.1, 13.8, 14.5, 8.1, 9.4, 11.7, 13.9, 12.3, 13.9, 14.6, 15.1, 9.2, 11.5, 13.9, 15.8, 11.0, 12.2, 13.1, 13.4, 7.5, 8.9, 11.2, 13.6,
+        10.8, 11.7, 12.9, 14.8, 9.7, 11.0, 13.3, 14.1,
+    ];
+    let subj_bal: Vec<usize> = (0..8).flat_map(|s| [s; 4]).collect();
+    let tp_bal: Vec<usize> = (0..8).flat_map(|_| 0..4).collect();
+    let labels = vec![String::from("T1"), String::from("T2"), String::from("T3"), String::from("T4")];
+    let x_bal = sum_contrast_one_way_design(&tp_bal, 4);
+    let terms = [("Time", 1, 3)];
+
+    let cs_bal = fit_random_intercept_reml_with_df_method(&x_bal, &y_bal, &subj_bal, &terms, MixedModelDfMethod::Satterthwaite).unwrap();
+    let ar1_bal_sat =
+        fit_ar1_rm_reml_with_df_method(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, &terms, MixedModelDfMethod::Satterthwaite).unwrap();
+    let ar1_bal_kr = fit_ar1_rm_reml_with_df_method(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, &terms, MixedModelDfMethod::KenwardRoger).unwrap();
+    let un_bal =
+        fit_unstructured_rm_reml_with_df_method(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, &terms, MixedModelDfMethod::Satterthwaite).unwrap();
+
+    assert!(ar1_bal_sat.converged && !ar1_bal_sat.at_boundary && !ar1_bal_sat.two_timepoint_cs_equivalent);
+    assert_approx_eq(ar1_bal_sat.sigma2, 1.651_503_885_495, 1e-4, 1e-4, "Balanced AR1 sigma2");
+    assert_approx_eq(ar1_bal_sat.rho, 0.861_874_350_025, 1e-4, 1e-4, "Balanced AR1 rho");
+    assert_approx_eq(ar1_bal_sat.fixed_terms[0].f_statistic.unwrap(), 46.414_827_744_596, 1e-3, 1e-4, "Balanced AR1 F");
+    assert_approx_eq(cs_bal.aic, 101.567_822_455_596, 1e-3, 1e-4, "Balanced CS AIC");
+    assert_approx_eq(cs_bal.bic, 109.561_049_516_647, 1e-3, 1e-4, "Balanced CS BIC");
+    assert_approx_eq(ar1_bal_sat.aic, 88.079_965_749_661, 1e-3, 1e-4, "Balanced AR1 AIC");
+    assert_approx_eq(ar1_bal_sat.bic, 96.073_192_810_712, 1e-3, 1e-4, "Balanced AR1 BIC");
+    assert_approx_eq(un_bal.aic, 85.372_286_653_460, 1e-2, 1e-3, "Balanced UN AIC");
+    assert_approx_eq(un_bal.bic, 104.023_149_795_913, 1e-2, 1e-3, "Balanced UN BIC");
+    // AR(1) wins on BIC over both CS and UN for this AR(1) dataset.
+    assert!(ar1_bal_sat.bic < cs_bal.bic && ar1_bal_sat.bic < un_bal.bic);
+    assert!(ar1_bal_sat.satterthwaite_df[0].is_finite() && ar1_bal_sat.satterthwaite_df[0] >= 1.0);
+    assert!(ar1_bal_kr.kenward_roger_df[0].is_finite() && ar1_bal_kr.kenward_roger_df[0] >= 1.0);
+    assert!(ar1_bal_kr.fixed_terms[0].f_statistic.unwrap() > 0.0 && ar1_bal_kr.fixed_terms[0].p_value.unwrap() < 0.001);
+
+    // Dataset 2: Unbalanced (drop indices 1, 6, 19 -> interior gaps at t=1 for subj 0, t=2 for subj 1, t=3 for subj 4).
+    let drop_idx = [1_usize, 6, 19];
+    let mut y_unb = Vec::new();
+    let mut subj_unb = Vec::new();
+    let mut tp_unb = Vec::new();
+    for i in 0..y_bal.len() {
+        if !drop_idx.contains(&i) {
+            y_unb.push(y_bal[i]);
+            subj_unb.push(subj_bal[i]);
+            tp_unb.push(tp_bal[i]);
+        }
+    }
+    let x_unb = sum_contrast_one_way_design(&tp_unb, 4);
+
+    let cs_unb = fit_random_intercept_reml_with_df_method(&x_unb, &y_unb, &subj_unb, &terms, MixedModelDfMethod::Satterthwaite).unwrap();
+    let ar1_unb = fit_ar1_rm_reml_with_df_method(&x_unb, &y_unb, &subj_unb, &tp_unb, &labels, &terms, MixedModelDfMethod::Satterthwaite).unwrap();
+    let un_unb =
+        fit_unstructured_rm_reml_with_df_method(&x_unb, &y_unb, &subj_unb, &tp_unb, &labels, &terms, MixedModelDfMethod::Satterthwaite).unwrap();
+
+    assert_approx_eq(ar1_unb.sigma2, 1.612_987_044_408, 1e-4, 1e-4, "Unbalanced AR1 sigma2");
+    assert_approx_eq(ar1_unb.rho, 0.856_837_783_597, 1e-4, 1e-4, "Unbalanced AR1 rho");
+    assert_approx_eq(ar1_unb.fixed_terms[0].f_statistic.unwrap(), 46.931_422_430_879, 1e-3, 1e-4, "Unbalanced AR1 F");
+    assert_approx_eq(cs_unb.aic, 92.202_545_766_498, 1e-3, 1e-4, "Unbalanced CS AIC");
+    assert_approx_eq(cs_unb.bic, 99.515_800_715_707, 1e-3, 1e-4, "Unbalanced CS BIC");
+    assert_approx_eq(ar1_unb.aic, 82.827_989_056_369, 1e-3, 1e-4, "Unbalanced AR1 AIC");
+    assert_approx_eq(ar1_unb.bic, 90.141_244_005_578, 1e-3, 1e-4, "Unbalanced AR1 BIC");
+    assert_approx_eq(un_unb.aic, 82.821_860_797_596, 2e-2, 1e-3, "Unbalanced UN AIC");
+    assert_approx_eq(un_unb.bic, 99.886_122_345_751, 2e-2, 1e-3, "Unbalanced UN BIC");
+
+    // End-to-end ResultSheet check for CS, UN, and AR(1) emitting REML AIC and BIC scalars.
+    let cols: Vec<(&str, Vec<f64>)> = (0..4)
+        .map(|t| {
+            let vals: Vec<f64> = (0..8).map(|s| y_bal[s * 4 + t]).collect();
+            (labels[t].as_str(), vals)
+        })
+        .collect();
+    let col_slices: Vec<(&str, &[f64])> = cols.iter().map(|(l, v)| (*l, v.as_slice())).collect();
+    let sheet = col_sheet("ar1-bal", &col_slices);
+    for cov in [ResidualCovariance::CompoundSymmetry, ResidualCovariance::Unstructured, ResidualCovariance::Ar1] {
+        let rs = run_kind(
+            &sheet,
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+                mixed_effects_reml: true,
+                residual_covariance: cov,
+                ..OneWayAnovaSpec::default()
+            }),
+        )
+        .unwrap();
+        let aic = scalar(&rs, "REML AIC");
+        let bic = scalar(&rs, "REML BIC");
+        assert!(aic.is_finite() && bic.is_finite(), "{cov:?} must emit finite REML AIC & BIC");
+        if cov == ResidualCovariance::Ar1 {
+            assert_approx_eq(scalar(&rs, "REML rho (AR1)"), 0.861_874_350_025, 1e-4, 1e-4, "Sheet AR1 rho");
+            assert_approx_eq(aic, 88.079_965_749_661, 1e-3, 1e-4, "Sheet AR1 AIC");
+            assert_approx_eq(bic, 96.073_192_810_712, 1e-3, 1e-4, "Sheet AR1 BIC");
+            assert_eq!(tab_by_id(&rs, "ar1-reml").rows.len(), 5);
+        }
+    }
+
+    // Degenerate case 1: Unequal timepoint spacing refused with typed error (explicit positions & numeric labels).
+    let bad_pos = [0.0, 1.0, 3.0, 7.0];
+    assert!(matches!(
+        fit_ar1_rm_reml_with_options(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, Some(&bad_pos), &terms, MixedModelDfMethod::KenwardRoger, 80),
+        Err(StatsError::InvalidParameter { name: "ar1_timepoint_spacing", .. })
+    ));
+    let unequal_labels = vec![String::from("0"), String::from("1"), String::from("3"), String::from("7")];
+    assert!(matches!(
+        fit_ar1_rm_reml_with_df_method(&x_bal, &y_bal, &subj_bal, &tp_bal, &unequal_labels, &terms, MixedModelDfMethod::KenwardRoger),
+        Err(StatsError::InvalidParameter { name: "ar1_timepoint_spacing", .. })
+    ));
+
+    // Degenerate case 2: Non-convergence returns typed StatsError::NotConverged.
+    assert!(matches!(
+        fit_ar1_rm_reml_with_options(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, None, &terms, MixedModelDfMethod::KenwardRoger, 1),
+        Err(StatsError::NotConverged { algorithm: "ar1_reml" })
+    ));
+
+    // Degenerate case 3: Two timepoints -> AR(1) matches CompoundSymmetry and flags two_timepoint_cs_equivalent.
+    let y_2tp = vec![10.1, 12.2, 8.3, 10.5, 12.0, 14.1, 9.4, 11.7, 11.2, 13.1, 7.9, 10.2];
+    let subj_2tp = vec![0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5];
+    let tp_2tp = vec![0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1];
+    let lbl_2tp = vec![String::from("Pre"), String::from("Post")];
+    let x_2tp = sum_contrast_one_way_design(&tp_2tp, 2);
+    let terms_2tp = [("Time", 1, 1)];
+    let cs_2 = fit_random_intercept_reml_with_df_method(&x_2tp, &y_2tp, &subj_2tp, &terms_2tp, MixedModelDfMethod::KenwardRoger).unwrap();
+    let ar1_2 = fit_ar1_rm_reml_with_df_method(&x_2tp, &y_2tp, &subj_2tp, &tp_2tp, &lbl_2tp, &terms_2tp, MixedModelDfMethod::KenwardRoger).unwrap();
+    assert!(ar1_2.two_timepoint_cs_equivalent);
+    assert_approx_eq(ar1_2.rho, cs_2.icc, 1e-4, 1e-4, "2-tp AR1 rho == CS ICC");
+    assert_approx_eq(ar1_2.sigma2, cs_2.sigma2_random + cs_2.sigma2_error, 1e-4, 1e-4, "2-tp AR1 sigma2 == CS total var");
+    assert_approx_eq(ar1_2.reml_log_lik, cs_2.reml_log_lik, 1e-5, 1e-5, "2-tp AR1 logLik == CS logLik");
+    assert_approx_eq(ar1_2.aic, cs_2.aic, 1e-4, 1e-4, "2-tp AR1 AIC == CS AIC");
+    assert_approx_eq(ar1_2.bic, cs_2.bic, 1e-4, 1e-4, "2-tp AR1 BIC == CS BIC");
+    assert_approx_eq(ar1_2.fixed_terms[0].f_statistic.unwrap(), cs_2.fixed_terms[0].f_statistic.unwrap(), 1e-3, 1e-3, "2-tp AR1 F == CS F");
+    assert_approx_eq(ar1_2.satterthwaite_df[0], cs_2.satterthwaite_df[0], 1e-2, 1e-2, "2-tp AR1 Sat df == CS Sat df");
+    assert_approx_eq(ar1_2.kenward_roger_df[0], cs_2.kenward_roger_df[0], 1e-2, 1e-2, "2-tp AR1 KR df == CS KR df");
+
+    // Degenerate case 4: rho near +1 and rho near -1 stay strictly in (-1, 1), flag at_boundary, and stay finite.
+    let y_pos_extreme: Vec<f64> = (0..6)
+        .flat_map(|s| {
+            let base = (s as f64) * 50.0;
+            [base + 1.0, base + 2.0001, base + 3.0, base + 4.0001]
+        })
+        .collect();
+    let subj_6: Vec<usize> = (0..6).flat_map(|s| [s; 4]).collect();
+    let tp_6: Vec<usize> = (0..6).flat_map(|_| 0..4).collect();
+    let x_6 = sum_contrast_one_way_design(&tp_6, 4);
+    let fit_pos = fit_ar1_rm_reml_with_df_method(&x_6, &y_pos_extreme, &subj_6, &tp_6, &labels, &terms, MixedModelDfMethod::KenwardRoger).unwrap();
+    assert!(fit_pos.rho > 0.99 && fit_pos.rho < 1.0 && fit_pos.at_boundary && fit_pos.aic.is_finite() && fit_pos.bic.is_finite());
+
+    let y_neg_extreme: Vec<f64> = (0..6)
+        .flat_map(|s| {
+            let amp = (s as f64) * 20.0 + 10.0;
+            let sign = if s % 2 == 0 { 1.0 } else { -1.0 };
+            [sign * amp + 0.001, -sign * amp, sign * amp, -sign * amp - 0.001]
+        })
+        .collect();
+    let fit_neg = fit_ar1_rm_reml_with_df_method(&x_6, &y_neg_extreme, &subj_6, &tp_6, &labels, &terms, MixedModelDfMethod::KenwardRoger).unwrap();
+    assert!(fit_neg.rho < -0.99 && fit_neg.rho > -1.0 && fit_neg.at_boundary && fit_neg.aic.is_finite() && fit_neg.bic.is_finite());
+}

@@ -1155,10 +1155,10 @@ fn try_toggle_dialog_widget_click(app: &mut UiApp, wid: &str) -> Result<Option<V
                 "analyze.cluster.dendrogram" => az.clustering_dendrogram = !az.clustering_dendrogram,
                 "analyze.curve_calculus.create_graph" => az.curve_calculus_create_graph = !az.curve_calculus_create_graph,
                 "analyze.factorial.residual_covariance" => {
-                    az.factorial_residual_covariance = if az.factorial_residual_covariance == ResidualCovariance::Unstructured {
-                        ResidualCovariance::CompoundSymmetry
-                    } else {
-                        ResidualCovariance::Unstructured
+                    az.factorial_residual_covariance = match az.factorial_residual_covariance {
+                        ResidualCovariance::CompoundSymmetry => ResidualCovariance::Unstructured,
+                        ResidualCovariance::Unstructured => ResidualCovariance::Ar1,
+                        ResidualCovariance::Ar1 => ResidualCovariance::CompoundSymmetry,
                     };
                 }
                 _ => return Ok(None),

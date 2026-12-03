@@ -27,7 +27,8 @@ use crate::anova::rm_two_way::{
     apply_rm_sphericity_p, fit_rm_three_way_anova_with_posthoc, fit_rm_two_way_anova_with_posthoc, fit_rm_two_way_split_plot_with_posthoc,
 };
 use crate::anova::sheet::one_way::{
-    RemlEffectDesign, build_reml_effect_design, emit_multi_vc_rm_reml_with_policy, emit_random_intercept_reml_with_policy, emit_unstructured_rm_reml,
+    RemlEffectDesign, build_reml_effect_design, emit_ar1_rm_reml, emit_multi_vc_rm_reml_with_policy, emit_random_intercept_reml_with_policy,
+    emit_unstructured_rm_reml,
 };
 use crate::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, count_cell,
@@ -818,7 +819,7 @@ pub(in crate::anova) fn run_grouped_factorial(
             let has_missing_selected = observed_cells < total_cells;
             if has_missing_selected
                 && !fac_spec.fit_reml_on_missing
-                && fac_spec.residual_covariance != ResidualCovariance::Unstructured
+                && fac_spec.residual_covariance == ResidualCovariance::CompoundSymmetry
                 && !fac_spec.mixed_effects_reml
             {
                 return Err(StatsError::InsufficientSampleSize {
@@ -829,7 +830,7 @@ pub(in crate::anova) fn run_grouped_factorial(
             }
             let use_classical_balanced_rm = !has_missing_selected
                 && !fac_spec.mixed_effects_reml
-                && fac_spec.residual_covariance != ResidualCovariance::Unstructured
+                && fac_spec.residual_covariance == ResidualCovariance::CompoundSymmetry
                 && (fac_spec.three_way_rm_factors.is_some() || fac_spec.sphericity_correction != RmSphericityCorrection::None)
                 && active_rows.len() >= 2
                 && active_subs.len() >= 2;
@@ -981,7 +982,7 @@ pub(in crate::anova) fn run_grouped_factorial(
         };
         if has_missing_selected
             && !fac_spec.fit_reml_on_missing
-            && fac_spec.residual_covariance != ResidualCovariance::Unstructured
+            && fac_spec.residual_covariance == ResidualCovariance::CompoundSymmetry
             && !fac_spec.mixed_effects_reml
         {
             return Err(StatsError::InsufficientSampleSize {
@@ -991,10 +992,10 @@ pub(in crate::anova) fn run_grouped_factorial(
             });
         }
         if (has_missing_selected && fac_spec.fit_reml_on_missing)
-            || fac_spec.residual_covariance == ResidualCovariance::Unstructured
+            || fac_spec.residual_covariance != ResidualCovariance::CompoundSymmetry
             || fac_spec.mixed_effects_reml
         {
-            let dropped_tp_labels = if fac_spec.residual_covariance == ResidualCovariance::Unstructured {
+            let dropped_tp_labels = if fac_spec.residual_covariance != ResidualCovariance::CompoundSymmetry {
                 match fac_spec.repeated_measures {
                     RepeatedMeasuresDesign::ColumnFactorMatched => {
                         selected_cols.iter().filter(|c| !active_cols.contains(c)).map(|&c| grouped.data_sets[c].title.clone()).collect()
@@ -1448,46 +1449,92 @@ pub(in crate::anova) fn run_rm_grouped_reml(
     let p_total = x_mat.ncols();
     let term_slices: Vec<(&str, usize, usize)> = term_ranges.iter().map(|(n, s, l)| (n.as_str(), *s, *l)).collect();
 
-    let (fixed_terms, sigma2_e, df_residual, reml_core, estimator_desc) = if fac_spec.residual_covariance == ResidualCovariance::Unstructured {
-        let UnstructuredClusterSpec { cluster_ids, tp_ids, tp_labels } = resolve_unstructured_rm_clusters(
-            is_three_way,
-            fac_spec,
-            n_rows,
-            n_cols,
-            &obs_cells,
-            &subj_ids,
-            &subj_row_ids,
-            &subj_col_ids,
-            &row_ids,
-            &col_ids,
-            &factor_levels,
-        )?;
-        let (terms, ms_e, df_r, core) =
-            emit_unstructured_rm_reml(out, &x_mat, &y_vec, &cluster_ids, &tp_ids, &tp_labels, &term_slices, fac_spec.df_method)?;
-        if !dropped_tp_labels.is_empty() {
-            let note = format!("Excluded all-missing timepoint(s): {}.", dropped_tp_labels.join(", "));
-            for tab in out.tabs.iter_mut().filter(|t| t.id == "unstructured-reml-covariance" || t.id == "unstructured-reml-correlation") {
-                tab.footnotes.push(note.clone());
+    let (fixed_terms, sigma2_e, df_residual, reml_core, estimator_desc) = match fac_spec.residual_covariance {
+        ResidualCovariance::Unstructured => {
+            let UnstructuredClusterSpec { cluster_ids, tp_ids, tp_labels } = resolve_unstructured_rm_clusters(
+                is_three_way,
+                fac_spec,
+                n_rows,
+                n_cols,
+                &obs_cells,
+                &subj_ids,
+                &subj_row_ids,
+                &subj_col_ids,
+                &row_ids,
+                &col_ids,
+                &factor_levels,
+            )?;
+            let (terms, ms_e, df_r, core) =
+                emit_unstructured_rm_reml(out, &x_mat, &y_vec, &cluster_ids, &tp_ids, &tp_labels, &term_slices, fac_spec.df_method)?;
+            if !dropped_tp_labels.is_empty() {
+                let note = format!("Excluded all-missing timepoint(s): {}.", dropped_tp_labels.join(", "));
+                for tab in out.tabs.iter_mut().filter(|t| t.id == "unstructured-reml-covariance" || t.id == "unstructured-reml-correlation") {
+                    tab.footnotes.push(note.clone());
+                }
+                if let Some(item) = out.checklist.iter_mut().find(|c| c.assumption == "Unstructured covariance REML") {
+                    item.status = ChecklistStatus::Warn;
+                    item.explanation.push(' ');
+                    item.explanation.push_str(&note);
+                }
             }
-            if let Some(item) = out.checklist.iter_mut().find(|c| c.assumption == "Unstructured covariance REML") {
-                item.status = ChecklistStatus::Warn;
-                item.explanation.push(' ');
-                item.explanation.push_str(&note);
-            }
+            let df_lbl = match fac_spec.df_method {
+                MixedModelDfMethod::KenwardRoger => "Kenward-Roger",
+                MixedModelDfMethod::Satterthwaite => "Satterthwaite",
+            };
+            let desc = format!("Linear mixed-effects REML (Unstructured, {df_lbl} df)");
+            out.checklist.push(checklist_item(
+                "Repeated-measures estimator",
+                ChecklistStatus::Info,
+                Some(desc.clone()),
+                format!("Fitted unstructured covariance REML with {df_lbl} degrees of freedom."),
+            ));
+            (terms, ms_e, df_r, core, desc)
         }
-        let df_lbl = match fac_spec.df_method {
-            MixedModelDfMethod::KenwardRoger => "Kenward-Roger",
-            MixedModelDfMethod::Satterthwaite => "Satterthwaite",
-        };
-        let desc = format!("Linear mixed-effects REML (Unstructured, {df_lbl} df)");
-        out.checklist.push(checklist_item(
-            "Repeated-measures estimator",
-            ChecklistStatus::Info,
-            Some(desc.clone()),
-            format!("Fitted unstructured covariance REML with {df_lbl} degrees of freedom."),
-        ));
-        (terms, ms_e, df_r, core, desc)
-    } else {
+        ResidualCovariance::Ar1 => {
+            let UnstructuredClusterSpec { cluster_ids, tp_ids, tp_labels } = resolve_unstructured_rm_clusters(
+                is_three_way,
+                fac_spec,
+                n_rows,
+                n_cols,
+                &obs_cells,
+                &subj_ids,
+                &subj_row_ids,
+                &subj_col_ids,
+                &row_ids,
+                &col_ids,
+                &factor_levels,
+            )?;
+            let (terms, ms_e, df_r, core) =
+                emit_ar1_rm_reml(out, &x_mat, &y_vec, &cluster_ids, &tp_ids, &tp_labels, &term_slices, fac_spec.df_method)?;
+            if !dropped_tp_labels.is_empty() {
+                let note = format!("Excluded all-missing timepoint(s): {}.", dropped_tp_labels.join(", "));
+                for tab in out
+                    .tabs
+                    .iter_mut()
+                    .filter(|t| t.id == "ar1-reml" || t.id == "ar1-reml-covariance" || t.id == "ar1-reml-correlation")
+                {
+                    tab.footnotes.push(note.clone());
+                }
+                if let Some(item) = out.checklist.iter_mut().find(|c| c.assumption == "AR(1) covariance REML") {
+                    item.status = ChecklistStatus::Warn;
+                    item.explanation.push(' ');
+                    item.explanation.push_str(&note);
+                }
+            }
+            let df_lbl = match fac_spec.df_method {
+                MixedModelDfMethod::KenwardRoger => "Kenward-Roger",
+                MixedModelDfMethod::Satterthwaite => "Satterthwaite",
+            };
+            let desc = format!("Linear mixed-effects REML (AR(1), {df_lbl} df)");
+            out.checklist.push(checklist_item(
+                "Repeated-measures estimator",
+                ChecklistStatus::Info,
+                Some(desc.clone()),
+                format!("Fitted AR(1) covariance REML with {df_lbl} degrees of freedom."),
+            ));
+            (terms, ms_e, df_r, core, desc)
+        }
+        ResidualCovariance::CompoundSymmetry => {
         let vc_policy = fac_spec.reml_zero_variance_policy;
         let (fixed_terms, sigma2_e, reml_ll, icc_subj, core) = if is_three_way {
             fit_three_way_cs_reml(out, &x_mat, &y_vec, &obs_cells, &subj_ids, &factor_names, &factor_levels, &term_slices, fac_spec, p_fmt, alpha)?
@@ -1562,6 +1609,7 @@ pub(in crate::anova) fn run_rm_grouped_reml(
         ));
         let df_res = core.n_minus_p;
         (fixed_terms, sigma2_e, df_res, core, desc)
+        }
     };
 
     let ym = SummaryMoments::from_slice(&y_vec)?;
@@ -1804,7 +1852,7 @@ pub(in crate::anova) fn run_multifactor_mv(
 ) -> Result<GroupedFactorialOutcome, StatsError> {
     if fac_spec.repeated_measures != RepeatedMeasuresDesign::None
         || fac_spec.mixed_effects_reml
-        || fac_spec.residual_covariance == ResidualCovariance::Unstructured
+        || fac_spec.residual_covariance != ResidualCovariance::CompoundSymmetry
     {
         return Err(StatsError::IncompatibleAnalysisSpec {
             expected: "independent-observations OLS multifactor ANOVA on MultipleVariablesTable (repeated_measures = None, mixed_effects_reml = false, residual_covariance = CompoundSymmetry)",

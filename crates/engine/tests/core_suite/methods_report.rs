@@ -1177,6 +1177,26 @@ fn factorial_rm_estimator_and_effect_sizes() {
             && !rep_r.contains("Partial eta-squared and eta-squared")
             && !rep_r.contains("omega-squared")
     );
+
+    ok_cmd(
+        &mut session,
+        "analysis.run",
+        json!({
+            "sheet_id": "res-rm-ar1",
+            "source_sheet_id": "grp-rm",
+            "kind": "two_way_anova",
+            "repeated_measures": "column",
+            "residual_covariance": "ar1",
+            "compute_effect_sizes": true
+        }),
+    );
+    let rep_ar1 = rep_txt(session.document(), "res-rm-ar1");
+    assert!(
+        rep_ar1.contains("AR(1)")
+            && rep_ar1.contains("REML")
+            && rep_ar1.contains("Partial eta-squared effect sizes were calculated")
+            && !rep_ar1.contains("Partial eta-squared and eta-squared")
+    );
 }
 
 #[test]

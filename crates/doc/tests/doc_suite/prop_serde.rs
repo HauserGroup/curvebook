@@ -1278,3 +1278,13 @@ fn fa_x2_01_import_filter_spec_baseline_and_predicate_serde_and_legacy_compat() 
     assert_eq!(restored_filter.baseline, None);
     assert_eq!(restored_filter.exclude_row_predicate, None);
 }
+
+#[test]
+fn residual_covariance_ar1_serde_aliases_roundtrip() {
+    use curvebook_doc::ResidualCovariance;
+    for raw in ["\"Ar1\"", "\"ar1\"", "\"ar_1\"", "\"autoregressive\""] {
+        let parsed: ResidualCovariance = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed, ResidualCovariance::Ar1, "alias {raw} must deserialize to Ar1");
+    }
+    assert_json_roundtrip(&ResidualCovariance::Ar1);
+}

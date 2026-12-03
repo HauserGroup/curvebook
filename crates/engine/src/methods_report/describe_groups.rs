@@ -163,11 +163,15 @@ enum RmEstimator {
     ClassicalBalancedOls,
     CompoundSymmetryReml,
     UnstructuredReml,
+    Ar1Reml,
 }
 
 fn resolve_one_way_rm_estimator(s: &OneWayAnovaSpec, res: &ResultSheet) -> RmEstimator {
     if !matches!(s.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. }) {
         return RmEstimator::None;
+    }
+    if res.tabs.iter().any(|t| t.id == "ar1-reml" || t.id == "ar1-reml-covariance" || t.id == "ar1-reml-correlation") {
+        return RmEstimator::Ar1Reml;
     }
     if res.tabs.iter().any(|t| t.id == "unstructured-reml-covariance" || t.id == "unstructured-reml-correlation") {
         return RmEstimator::UnstructuredReml;
@@ -180,12 +184,16 @@ fn resolve_one_way_rm_estimator(s: &OneWayAnovaSpec, res: &ResultSheet) -> RmEst
     {
         return RmEstimator::ClassicalBalancedOls;
     }
-    if s.residual_covariance == ResidualCovariance::Unstructured {
-        RmEstimator::UnstructuredReml
-    } else if s.mixed_effects_reml {
-        RmEstimator::CompoundSymmetryReml
-    } else {
-        RmEstimator::ClassicalBalancedOls
+    match s.residual_covariance {
+        ResidualCovariance::Ar1 => RmEstimator::Ar1Reml,
+        ResidualCovariance::Unstructured => RmEstimator::UnstructuredReml,
+        ResidualCovariance::CompoundSymmetry => {
+            if s.mixed_effects_reml {
+                RmEstimator::CompoundSymmetryReml
+            } else {
+                RmEstimator::ClassicalBalancedOls
+            }
+        }
     }
 }
 
@@ -250,6 +258,9 @@ pub(super) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, sou
         OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse } => {
             let df_lbl = df_method_label(s.df_method);
             match resolve_one_way_rm_estimator(s, res) {
+                RmEstimator::Ar1Reml => vec![plain(format!(
+                    "Strictly positive matched observations were natural-logarithm transformed and analyzed via a mixed-effects REML model with first-order autoregressive AR(1) residual covariance (corr = rho^|i-j|) and {df_lbl} degrees of freedom, reporting back-transformed geometric mean ratios."
+                ))],
                 RmEstimator::UnstructuredReml => vec![plain(format!(
                     "Strictly positive matched observations were natural-logarithm transformed and analyzed via a mixed-effects REML model with unstructured residual covariance and {df_lbl} degrees of freedom, reporting back-transformed geometric mean ratios."
                 ))],
@@ -272,7 +283,7 @@ pub(super) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, sou
         }
         OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } => {
             let rm_est = resolve_one_way_rm_estimator(s, res);
-            let is_reml = matches!(rm_est, RmEstimator::CompoundSymmetryReml | RmEstimator::UnstructuredReml);
+            let is_reml = matches!(rm_est, RmEstimator::CompoundSymmetryReml | RmEstimator::UnstructuredReml | RmEstimator::Ar1Reml);
             if !is_reml || s.compute_effect_sizes {
                 runs.push(plain(" Variance-explained effect size (partial eta-squared) was computed."));
             }
@@ -292,6 +303,9 @@ pub(super) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, sou
 fn describe_rm_one_way_header(s: &OneWayAnovaSpec, res: &ResultSheet, geisser_greenhouse: bool) -> Vec<TextRun> {
     let df_lbl = df_method_label(s.df_method);
     match resolve_one_way_rm_estimator(s, res) {
+        RmEstimator::Ar1Reml => vec![plain(format!(
+            "Matched subject blocks were analyzed via a mixed-effects REML model with first-order autoregressive AR(1) residual covariance (corr = rho^|i-j|) and {df_lbl} degrees of freedom."
+        ))],
         RmEstimator::UnstructuredReml => vec![plain(format!(
             "Matched subject blocks were analyzed via a mixed-effects REML model with unstructured residual covariance and {df_lbl} degrees of freedom."
         ))],
@@ -603,6 +617,9 @@ fn resolve_factorial_rm_estimator(s: &FactorialAnovaSpec, res: &ResultSheet, sou
             .iter()
             .any(|c| c.assumption == "Repeated-measures estimator" && c.diagnostic_metric.as_deref().is_some_and(|m| m.contains(needle)))
     };
+    if res.tabs.iter().any(|t| t.id == "ar1-reml" || t.id == "ar1-reml-covariance" || t.id == "ar1-reml-correlation") || has_est_diag("AR(1)") {
+        return RmEstimator::Ar1Reml;
+    }
     if res.tabs.iter().any(|t| t.id == "unstructured-reml-covariance" || t.id == "unstructured-reml-correlation") || has_est_diag("Unstructured") {
         return RmEstimator::UnstructuredReml;
     }
@@ -611,6 +628,9 @@ fn resolve_factorial_rm_estimator(s: &FactorialAnovaSpec, res: &ResultSheet, sou
     }
     if res.tabs.iter().any(|t| t.id == "rm-sphericity") || has_est_diag("Classical") {
         return RmEstimator::ClassicalBalancedOls;
+    }
+    if s.residual_covariance == ResidualCovariance::Ar1 {
+        return RmEstimator::Ar1Reml;
     }
     if s.residual_covariance == ResidualCovariance::Unstructured {
         return RmEstimator::UnstructuredReml;
@@ -649,6 +669,9 @@ pub(super) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet
     let rm_estimator = resolve_factorial_rm_estimator(s, res, source_ds);
     let reml_text = match rm_estimator {
         RmEstimator::None => String::new(),
+        RmEstimator::Ar1Reml => format!(
+            " Repeated-measures correlations were modeled with a first-order autoregressive AR(1) residual covariance structure (corr = rho^|i-j|) estimated by restricted maximum likelihood (REML) with {df_lbl} degrees of freedom."
+        ),
         RmEstimator::UnstructuredReml => format!(
             " Repeated-measures correlations were modeled with an unstructured residual covariance matrix estimated by Cholesky restricted maximum likelihood (REML) with {df_lbl} degrees of freedom."
         ),
@@ -728,7 +751,7 @@ pub(super) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet
         }
     }
     if s.compute_effect_sizes {
-        let is_reml = matches!(rm_estimator, RmEstimator::UnstructuredReml | RmEstimator::CompoundSymmetryReml);
+        let is_reml = matches!(rm_estimator, RmEstimator::UnstructuredReml | RmEstimator::CompoundSymmetryReml | RmEstimator::Ar1Reml);
         runs.push(plain(if is_reml {
             " Partial eta-squared effect sizes were calculated (total eta-squared is omitted for REML mixed-effects fits)."
         } else {

@@ -157,11 +157,11 @@ pub(super) fn draft_forces_reml_mode(spec: &AnalysisSpec) -> bool {
     match &spec.kind {
         AnalysisKind::OneWayAnova(a) => {
             matches!(a.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. })
-                && (a.mixed_effects_reml || a.residual_covariance == ResidualCovariance::Unstructured)
+                && (a.mixed_effects_reml || a.residual_covariance != ResidualCovariance::CompoundSymmetry)
         }
         AnalysisKind::FactorialAnova(f) => {
             f.repeated_measures != RepeatedMeasuresDesign::None
-                && (f.mixed_effects_reml || f.residual_covariance == ResidualCovariance::Unstructured || f.three_way)
+                && (f.mixed_effects_reml || f.residual_covariance != ResidualCovariance::CompoundSymmetry || f.three_way)
         }
         _ => false,
     }
@@ -839,7 +839,7 @@ impl EditAnalysisParametersState {
         }
         self.try_update_draft_kind(|k| match k {
             AnalysisKind::OneWayAnova(a) => {
-                if a.mixed_effects_reml || a.residual_covariance == ResidualCovariance::Unstructured {
+                if a.mixed_effects_reml || a.residual_covariance != ResidualCovariance::CompoundSymmetry {
                     return Err(String::from("Sphericity corrections are disabled when Mixed-Effects REML is active."));
                 }
                 a.method = if matches!(a.method, OneWayMethod::LognormalRepeatedMeasures { .. }) {
