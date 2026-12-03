@@ -2,7 +2,7 @@
 //! §8.11A & §8.12, `R15.3`).
 
 use curvebook_math::SafeClamp;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 
@@ -1240,9 +1240,10 @@ fn render_graph_hud_overlays(
     }
 
     // 1. Highlight any active brushed points (`UiApp::brushed_points`)
-    for brushed in &app.brushed_points {
+    if !app.brushed_points.is_empty() {
+        let brushed_set: HashSet<&curvebook_doc::SourceCellId> = app.brushed_points.iter().collect();
         for pt in &scene.plotted_points {
-            if &pt.source_cell == brushed {
+            if brushed_set.contains(&pt.source_cell) {
                 let center = scene_to_screen(pt.center_pt);
                 let r = ((pt.radius_pt as f32) * sx + 4.0).clamp_or_lo(6.0, 16.0);
                 painter.circle_stroke(center, r, Stroke::new(2.0, tokens.focus_ring));
@@ -1448,10 +1449,18 @@ fn update_canvas_hover_dwell(ui: &egui::Ui, state: &mut CanvasViewEguiState, key
 fn hit_test_point_indexed(scene: &ChartScene, pt: PointPt, tol_pt: f64) -> Option<(usize, &curvebook_chart::PlottedPointMeta)> {
     let mut best: Option<(usize, f64, &curvebook_chart::PlottedPointMeta)> = None;
     for (idx, meta) in scene.plotted_points.iter().enumerate() {
-        let d = (meta.center_pt.x - pt.x).hypot(meta.center_pt.y - pt.y);
         let max_r = meta.radius_pt.max(tol_pt);
-        if d <= max_r && best.is_none_or(|(_, bd, _)| d < bd) {
-            best = Some((idx, d, meta));
+        let dx = (meta.center_pt.x - pt.x).abs();
+        if dx > max_r {
+            continue;
+        }
+        let dy = (meta.center_pt.y - pt.y).abs();
+        if dy > max_r {
+            continue;
+        }
+        let d2 = dx * dx + dy * dy;
+        if d2 <= max_r * max_r && best.is_none_or(|(_, bd2, _)| d2 < bd2) {
+            best = Some((idx, d2, meta));
         }
     }
     best.map(|(i, _, m)| (i, m))

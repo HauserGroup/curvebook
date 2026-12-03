@@ -490,6 +490,7 @@ pub fn strip_project_data_for_template(doc: &ProjectDocument) -> Result<ProjectD
         res.pairwise_comparisons.clear();
         res.fitted_curves.clear();
         res.eliminated_outliers.clear();
+        res.bootstrap_distributions.clear();
         res.checklist.clear();
         res.cell_details.clear();
         res.observation_accounting = None;

@@ -451,3 +451,90 @@ fn inspect_existing_unpacked_entry_reuses_same_size_buffer_and_handles_missing()
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v11_estimation_volcano_and_bootstrap_distributions_roundtrip_and_migration() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, BootstrapCiMethod, BootstrapCiSpec, EstimationComparisonMode, EstimationEffectSize, EstimationPlotSpec,
+        GraphKind, GraphSheet, ResultBootstrapDistribution, SheetId, TwoGroupSpec, VolcanoLabelMode, VolcanoLabelRank, VolcanoNsRenderMode,
+        VolcanoSpec,
+    };
+    use curvebook_palette::Rgba8;
+
+    let mut doc = ProjectDocument::new("Schema v11 Test").unwrap();
+    let ds = test_col_sheet("ds1", "Groups", 12.0);
+    doc.add_data_sheet(ds.clone()).unwrap();
+
+    let mut res = curvebook_doc::ResultSheet::new(
+        AnalysisSpec::new(SheetId::new("res1"), SheetId::new("ds1"), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap(),
+    )
+    .unwrap();
+    res.status = curvebook_doc::ResultStatus::UpToDate;
+    res.bootstrap_distributions.push(ResultBootstrapDistribution {
+        metric: String::from("mean_diff"),
+        estimate: -4.0,
+        lower: -5.2,
+        upper: -2.8,
+        bootstrap_se: 0.6,
+        confidence_percent: 95.0,
+        resamples: 2_000,
+        seed: 42,
+        method: BootstrapCiMethod::Bca,
+        density_points: vec![(-6.0, 0.1), (-4.0, 1.0), (-2.0, 0.1)],
+        support_min: -6.0,
+        support_max: -2.0,
+    });
+    doc.add_result_sheet(res).unwrap();
+
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g1"), &ds).unwrap();
+    gs.spec.kind = GraphKind::Diagnostic(curvebook_doc::DiagnosticPlotKind::Volcano);
+    gs.spec.estimation = EstimationPlotSpec {
+        effect_size: EstimationEffectSize::HedgesG,
+        comparison_mode: EstimationComparisonMode::PairedRepeated,
+        show_bootstrap_curve: false,
+        paired_lines: true,
+        bootstrap: BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 2_500, seed: 99 },
+    };
+    gs.spec.estimation_paired_lines = true;
+    gs.spec.volcano = VolcanoSpec {
+        p_threshold: Some(0.01),
+        fc_lower: Some(-1.5),
+        fc_upper: Some(1.5),
+        label_mode: VolcanoLabelMode::TopN,
+        label_rank_by: VolcanoLabelRank::Significance,
+        top_n_labels: 20,
+        pinned_labels: vec![String::from("TP53"), String::from("EGFR")],
+        up_color: Some(Rgba8::rgb(200, 30, 30)),
+        down_color: None,
+        ns_color: None,
+        ns_alpha: 0.35,
+        show_hit_counts: true,
+        ns_render_mode: VolcanoNsRenderMode::Raster,
+    };
+    doc.add_graph_sheet(gs).unwrap();
+
+    assert_eq!(CURRENT_SCHEMA_VERSION, 11);
+    let bytes = super::save_project_bytes(&doc).unwrap();
+    let reopened = super::open_project_bytes(&bytes).unwrap();
+    assert_eq!(reopened.graph_sheets[0].spec.estimation, doc.graph_sheets[0].spec.estimation);
+    assert_eq!(reopened.graph_sheets[0].spec.volcano, doc.graph_sheets[0].spec.volcano);
+    assert_eq!(reopened.result_sheets[0].bootstrap_distributions, doc.result_sheets[0].bootstrap_distributions);
+
+    // .cbtemplate must strip bootstrap_distributions just like analysis tabs.
+    let tpl_bytes = super::save_template_bytes(&doc).unwrap();
+    let tpl_reopened = super::open_template_bytes(&tpl_bytes).unwrap();
+    assert!(tpl_reopened.result_sheets[0].bootstrap_distributions.is_empty(), "template must strip bootstrap_distributions");
+
+    // v10 -> v11 migration syncs legacy estimation_paired_lines into estimation.paired_lines.
+    let mut raw_val = serde_json::to_value(&doc).unwrap();
+    raw_val["schema_version"] = serde_json::json!(10);
+    raw_val["graph_sheets"][0].as_object_mut().unwrap()["spec"].as_object_mut().unwrap().remove("estimation");
+    raw_val["graph_sheets"][0].as_object_mut().unwrap()["spec"].as_object_mut().unwrap().remove("volcano");
+    let migrated = super::migration::migrate_document_json(raw_val, 10).unwrap();
+    let mig_doc: ProjectDocument = serde_json::from_value(migrated).unwrap();
+    assert!(mig_doc.graph_sheets[0].spec.estimation.paired_lines);
+
+    // Forward version v12 must be rejected cleanly.
+    let future_val = serde_json::json!({ "schema_version": CURRENT_SCHEMA_VERSION + 1 });
+    assert!(super::migration::migrate_document_json(future_val, CURRENT_SCHEMA_VERSION + 1).is_err());
+}

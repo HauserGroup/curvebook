@@ -67,7 +67,7 @@ pub fn truncate_utf8_to_bytes(raw: &str, max_bytes: usize) -> &str {
 pub const MAX_DISPLAY_DECIMALS: u8 = 15;
 
 /// Current `.curvebook` document schema version.
-pub const CURRENT_SCHEMA_VERSION: u32 = 10;
+pub const CURRENT_SCHEMA_VERSION: u32 = 11;
 
 /// Validate a title string against [`MAX_TITLE_BYTES`].
 pub fn validate_title(title: &str) -> Result<(), DocError> {

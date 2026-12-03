@@ -1,62 +1,272 @@
-//! Volcano plot (`-log10(p)` vs `log2FC`) and Bland-Altman agreement diagnostic plot builders.
+//! Volcano plot (`-log10(p)` / `-log10(q)` vs `log2FC` / difference) at omics scale
+//! and Bland–Altman agreement diagnostic plot builders (`R26.11`).
+
+use std::collections::{HashMap, HashSet};
 
 use curvebook_doc::{
-    AnalysisKind, DataSheet, GraphSheet, GraphSpec, ProjectDocument, ResultCell, ResultSheet, ResultTab, ResultTabKind, TableArchetype,
+    AnalysisKind, CropInsetsPt, DataSheet, GraphSheet, GraphSpec, ImageMimeKind, LognormalRowTestMode, MAX_VOLCANO_AUTO_LABELS, ProjectDocument,
+    ResultCell, ResultSheet, ResultTab, ResultTabKind, TableArchetype, VolcanoLabelMode, VolcanoLabelRank, VolcanoNsRenderMode,
 };
-use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::norm_two_sided_isf;
 use curvebook_math::sum::sample_sd;
-use curvebook_palette::{LineDashStyle, MarkerStyle, Rgba8};
+use curvebook_math::{ConfidenceLevel, SafeClamp};
+use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_stats::two_group::bland_altman;
-use curvebook_text::{RichText, parse_markup};
+use curvebook_text::RichText;
 
 use super::super::multivariate::cell_token;
 use super::scatter_common::{
     DiagScatterStyle, apply_default_axis_titles, diag_circle_marker, diag_points_xy_extents, emit_diag_scatter_points, emit_empty_diagnostic,
-    emit_horizontal_ref_line, emit_overridden_diag_point, emit_vertical_ref_line, layout_diag_xy_frame,
+    emit_horizontal_ref_line, emit_vertical_ref_line, layout_diag_xy_frame,
 };
 use super::{
     DiagPoint, active_xy_pairs_with_sources, find_header_col, find_matching_result_checked, find_matching_result_where,
     find_matching_result_where_checked, has_blocked_matching_result, resolve_analysis_source_data_sheet, resolve_source_data_sheet_checked,
     result_cell_num, result_cell_p_or_num,
 };
-use crate::scene::{ChartError, ChartScene, ChartWarning, PointPt, PositionedText, ScenePrimitive, SourceCellId, TextAnchor};
-use crate::survival_cat::{LegendEntry, PlotMarginConfig, draw_legend_entries, solid_stroke};
+use crate::PointOverrideIndex;
+use crate::markers::emit_marker;
+use crate::scales::label_layout::{LabelRepelConfig, RepelLabelInput, place_repelled_labels};
+use crate::scene::{
+    ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, SourceCellId,
+    TextAnchor,
+};
+use crate::survival_cat::{LegendEntry, PlotMarginConfig, draw_legend_entries, solid_stroke, text_metrics};
 use crate::xy::format_point_value;
+
+const VOLCANO_NS_RASTER_THRESHOLD: usize = 2_500;
+const VOLCANO_P_ZERO_FLOOR: f64 = 1e-300;
+const VOLCANO_MAX_OBSTACLE_HITS: usize = 128;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VolcanoYMetric {
+    RawP,
+    AdjustedP,
+    FdrQ,
+    PreTransformedNegLog10,
+}
+
+impl VolcanoYMetric {
+    fn axis_title(self) -> &'static str {
+        match self {
+            Self::FdrQ => "-log10(q)",
+            Self::AdjustedP => "-log10(adj. P)",
+            Self::RawP | Self::PreTransformedNegLog10 => "-log10(P)",
+        }
+    }
+
+    fn summary_label(self) -> &'static str {
+        match self {
+            Self::FdrQ => "-log10q",
+            Self::AdjustedP => "-log10adjP",
+            Self::RawP | Self::PreTransformedNegLog10 => "-log10P",
+        }
+    }
+}
 
 struct VolcanoPoint {
     diag: DiagPoint,
     significant: Option<bool>,
+    p_zero_capped: bool,
 }
 
 struct VolcanoExtracted {
     points: Vec<VolcanoPoint>,
     is_difference_units: bool,
+    y_metric: VolcanoYMetric,
 }
 
-// 2b. Volcano Plot (-log10(p) vs log2FC or Difference + Threshold Crosshairs)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VolcanoClass {
+    Up,
+    Down,
+    Ns,
+}
+
+// 2b. Volcano Plot (-log10(p) / -log10(q) vs log2FC or Difference + Omics-Scale Hygiene)
+
+fn resolve_volcano_p_zero_ceiling(points: &mut [VolcanoPoint], p_thresh: f64, warnings: &mut Vec<ChartWarning>) -> Option<f64> {
+    let mut y_finite_max = 0.0_f64;
+    let mut capped_count = 0_usize;
+    for pt in points.iter() {
+        if pt.p_zero_capped {
+            capped_count += 1;
+        } else if pt.diag.y.is_finite() {
+            y_finite_max = y_finite_max.max(pt.diag.y);
+        }
+    }
+    if capped_count == 0 {
+        return None;
+    }
+    let ceil_val = if y_finite_max > 0.0 { (y_finite_max * 1.08).max(p_thresh + 1.0) } else { (p_thresh + 1.0).max(10.0) };
+    for pt in points.iter_mut() {
+        if pt.p_zero_capped {
+            pt.diag.y = ceil_val;
+        }
+    }
+    warnings.push(ChartWarning::new(
+        "volcano_p_zero_capped",
+        format!("{capped_count} feature(s) with underflow p = 0 capped at ceiling {}", format_point_value(ceil_val)),
+    ));
+    Some(ceil_val)
+}
+
+fn classify_volcano_points(
+    pts: &[VolcanoPoint],
+    fc_cuts_opt: Option<(f64, f64)>,
+    p_thresh: f64,
+    use_result_sig: bool,
+) -> (Vec<VolcanoClass>, usize, usize, usize) {
+    let mut classes = Vec::with_capacity(pts.len());
+    let (mut n_up, mut n_down, mut n_ns) = (0_usize, 0_usize, 0_usize);
+    for pt in pts {
+        let (fc, neg_log_p) = (pt.diag.x, pt.diag.y);
+        let is_sig = if use_result_sig && let Some(sig) = pt.significant { sig } else { neg_log_p >= p_thresh };
+        let cls = match fc_cuts_opt {
+            Some((_, fc_pos)) if is_sig && fc >= fc_pos => {
+                n_up += 1;
+                VolcanoClass::Up
+            }
+            Some((fc_neg, _)) if is_sig && fc <= fc_neg => {
+                n_down += 1;
+                VolcanoClass::Down
+            }
+            Some(_) => {
+                n_ns += 1;
+                VolcanoClass::Ns
+            }
+            None if is_sig && fc > 0.0 => {
+                n_up += 1;
+                VolcanoClass::Up
+            }
+            None if is_sig && fc < 0.0 => {
+                n_down += 1;
+                VolcanoClass::Down
+            }
+            None => {
+                n_ns += 1;
+                VolcanoClass::Ns
+            }
+        };
+        classes.push(cls);
+    }
+    (classes, n_up, n_down, n_ns)
+}
+
+fn emit_volcano_ns_cloud(scene: &mut ChartScene, ns_raster_coords: &[(f64, f64)], mode: VolcanoNsRenderMode, ns_col: Rgba8, plot_rect: RectPt) {
+    let use_raster_ns = match mode {
+        VolcanoNsRenderMode::Raster => !ns_raster_coords.is_empty(),
+        VolcanoNsRenderMode::Vector => false,
+        VolcanoNsRenderMode::Auto => ns_raster_coords.len() > VOLCANO_NS_RASTER_THRESHOLD,
+    };
+    if use_raster_ns {
+        if let Some(raster_prim) = rasterize_volcano_ns_cloud(ns_raster_coords, plot_rect, ns_col, 1.8) {
+            scene.primitives.push(raster_prim);
+        }
+        return;
+    }
+    if ns_raster_coords.is_empty() {
+        return;
+    }
+    let mut seen_cells: HashSet<(i32, i32)> = HashSet::with_capacity(ns_raster_coords.len().min(4096));
+    let deduplicate = ns_raster_coords.len() > 400;
+    let ns_marker = MarkerStyle {
+        shape: MarkerShape::Circle,
+        fill_mode: MarkerFillMode::Filled,
+        size_pt: 3.6,
+        fill_color: ns_col,
+        stroke_color: ns_col,
+        stroke_width_pt: 0.0,
+    };
+    for &(px, py) in ns_raster_coords {
+        if deduplicate {
+            let cell = ((px * 2.0).round() as i32, (py * 2.0).round() as i32);
+            if !seen_cells.insert(cell) {
+                continue;
+            }
+        }
+        emit_marker(&mut scene.primitives, PointPt::new(px, py), &ns_marker, Some(plot_rect));
+    }
+}
+
+fn emit_volcano_legend_or_counts(
+    scene: &mut ChartScene,
+    frame_graph: &GraphSheet,
+    doc: &ProjectDocument,
+    labels: (String, String, String),
+    colors: (Rgba8, Rgba8, Rgba8),
+    show_hit_counts: bool,
+) {
+    let (up_lbl, down_lbl, ns_lbl) = labels;
+    let (up_col, down_col, ns_col) = colors;
+    let r = scene.plot_rect_pt;
+    if frame_graph.spec.legend.visible {
+        let entries = vec![
+            LegendEntry {
+                label: up_lbl,
+                color: up_col,
+                marker: Some(MarkerStyle { fill_color: up_col, stroke_color: up_col, size_pt: 5.0, ..MarkerStyle::default() }),
+                dash: None,
+                is_line: false,
+            },
+            LegendEntry {
+                label: down_lbl,
+                color: down_col,
+                marker: Some(MarkerStyle { fill_color: down_col, stroke_color: down_col, size_pt: 5.0, ..MarkerStyle::default() }),
+                dash: None,
+                is_line: false,
+            },
+            LegendEntry {
+                label: ns_lbl,
+                color: ns_col,
+                marker: Some(MarkerStyle { fill_color: ns_col, stroke_color: ns_col, size_pt: 4.5, ..MarkerStyle::default() }),
+                dash: None,
+                is_line: false,
+            },
+        ];
+        draw_legend_entries(scene, &frame_graph.spec, &entries, doc);
+    } else if show_hit_counts {
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: RichText::plain(format!("{up_lbl} · {down_lbl} · {ns_lbl}")),
+            anchor_pt: PointPt::new(r.right() - 4.0, r.y + 10.0),
+            anchor: TextAnchor::End,
+            font_size_pt: 7.5,
+            rotation_deg: 0.0,
+            color: Rgba8::rgb(45, 52, 64),
+        }));
+    }
+}
 
 pub(in crate::multivariate_layout) fn compile_volcano(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
-    let extracted = extract_volcano_points(graph, doc, &mut scene.warnings);
-    let pts = extracted.points;
-    if pts.is_empty() {
+    let mut extracted = extract_volcano_points(graph, doc, &mut scene.warnings);
+    if extracted.points.is_empty() {
         return emit_empty_diagnostic(scene, "empty_volcano", "no fold-change / p-value observations for volcano plot");
     }
 
     let mr_res = find_matching_result_where(graph, doc, |r| matches!(r.analysis.kind, AnalysisKind::MultipleRowTTests(_)));
-    let mr_threshold = mr_res.and_then(|r| match &r.analysis.kind {
-        AnalysisKind::MultipleRowTTests(mr)
-            if mr.multiplicity.threshold.is_finite() && mr.multiplicity.threshold > 0.0 && mr.multiplicity.threshold < 1.0 =>
-        {
-            Some(-mr.multiplicity.threshold.log10())
-        }
+    let mr_spec = mr_res.and_then(|r| match &r.analysis.kind {
+        AnalysisKind::MultipleRowTTests(mr) => Some(mr),
         _ => None,
     });
-    let is_difference_units = extracted.is_difference_units || mr_res.is_some();
+    let mr_threshold = mr_spec
+        .filter(|mr| mr.multiplicity.threshold.is_finite() && mr.multiplicity.threshold > 0.0 && mr.multiplicity.threshold < 1.0)
+        .map(|mr| -mr.multiplicity.threshold.log10());
+    let is_difference_units = if let Some(mr) = mr_spec { mr.lognormal_mode == LognormalRowTestMode::None } else { extracted.is_difference_units };
+
+    let volc = &graph.spec.volcano;
     let has_user_x_thresholds = !graph.spec.x_axis.thresholds.is_empty();
     let has_user_y_thresholds = !graph.spec.y_axis.thresholds.is_empty();
     let (fc_cuts_opt, default_p_thresh) = volcano_thresholds(&graph.spec, is_difference_units);
-    let p_thresh = if !has_user_y_thresholds { mr_threshold.unwrap_or(default_p_thresh) } else { default_p_thresh };
+    let p_thresh = if let Some(p) = volc.p_threshold.filter(|p| p.is_finite() && *p > 0.0 && *p < 1.0) {
+        -p.log10()
+    } else if has_user_y_thresholds {
+        default_p_thresh
+    } else {
+        mr_threshold.unwrap_or(default_p_thresh)
+    };
+
+    let y_ceil = resolve_volcano_p_zero_ceiling(&mut extracted.points, p_thresh, &mut scene.warnings);
+    let pts = extracted.points;
     let (x_min, x_max) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.diag.x), b.max(p.diag.x)));
     let (y_min, y_max) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.diag.y), b.max(p.diag.y)));
     let raw_x_abs = x_min.abs().max(x_max.abs());
@@ -71,19 +281,80 @@ pub(in crate::multivariate_layout) fn compile_volcano(graph: &GraphSheet, doc: &
         }
     };
 
-    let frame_graph =
-        apply_default_axis_titles(graph, if is_difference_units { "Difference (A - B)" } else { "log2 Fold Change" }, "-log10(P)", true);
-    let info_id = doc.paired_info_sheet_id(&frame_graph.spec.primary_source_sheet_id);
-    let volcano_legend_labels = ["Up-regulated", "Down-regulated", "Not significant"];
-    let legend_box_width_pt = crate::scales::auto_legend_box_width_pt(&frame_graph.spec.legend, volcano_legend_labels, doc, info_id);
+    let default_x_title = if is_difference_units { "Difference (A - B)" } else { "log2 Fold Change" };
+    let default_y_title = extracted.y_metric.axis_title();
+    let mut frame_graph = apply_default_axis_titles(graph, default_x_title, default_y_title, true);
+    let primary_row_factor = resolve_source_data_sheet_checked(graph, doc, &mut Vec::new()).and_then(|ds| match &ds.archetype {
+        TableArchetype::Grouped(g) => Some(g.row_factor_title.as_str()),
+        _ => None,
+    });
+    if matches!(frame_graph.spec.x_axis.title.trim(), "Row" | "Row factor")
+        || primary_row_factor.is_some_and(|rf| frame_graph.spec.x_axis.title == rf)
+    {
+        frame_graph.spec.x_axis.title = String::from(default_x_title);
+    }
+
+    let up_col = volc.up_color.unwrap_or(Rgba8::rgb(213, 94, 0));
+    let down_col = volc.down_color.unwrap_or(Rgba8::rgb(0, 114, 178));
+    let ns_col = volc.ns_color.unwrap_or(Rgba8::rgb(145, 153, 163)).with_alpha((volc.ns_alpha.clamp_or_lo(0.05, 1.0) * 255.0).round() as u8);
+
+    let (classes, n_up, n_down, n_ns) = classify_volcano_points(&pts, fc_cuts_opt, p_thresh, volc.p_threshold.is_none() && !has_user_y_thresholds);
+    let up_lbl = if volc.show_hit_counts { format!("Up ({n_up})") } else { String::from("Up") };
+    let down_lbl = if volc.show_hit_counts { format!("Down ({n_down})") } else { String::from("Down") };
+    let ns_lbl = if volc.show_hit_counts { format!("NS ({n_ns})") } else { String::from("NS") };
+    let legend_box_width_pt =
+        crate::scales::auto_legend_box_width_pt(&frame_graph.spec.legend, [up_lbl.as_str(), down_lbl.as_str(), ns_lbl.as_str()], doc, None);
+
+    let y_hi = (y_max.max(p_thresh + 0.5)) * 1.1;
     let (x_axis, y_axis) = layout_diag_xy_frame(
         scene,
         &frame_graph,
         doc,
         (-x_abs, x_abs),
-        (0.0_f64.min(y_min), (y_max.max(p_thresh + 0.5)) * 1.1),
-        PlotMarginConfig { has_legend: true, legend_box_width_pt, ..PlotMarginConfig::default() },
+        (0.0_f64.min(y_min), y_hi),
+        PlotMarginConfig { has_legend: frame_graph.spec.legend.visible, legend_box_width_pt, ..PlotMarginConfig::default() },
     );
+
+    let r = scene.plot_rect_pt;
+    let override_idx = PointOverrideIndex::new(&graph.spec);
+    let x_summary_prefix = if is_difference_units { "Difference" } else { "log2FC" };
+    let y_summary_prefix = extracted.y_metric.summary_label();
+
+    let mut ns_raster_coords: Vec<(f64, f64)> = Vec::new();
+    let mut vector_indices: Vec<usize> = Vec::new();
+    let mut mapped_xy: Vec<Option<(f64, f64)>> = Vec::with_capacity(pts.len());
+    scene.plotted_points.reserve(pts.len());
+
+    for (idx, (pt, &cls)) in pts.iter().zip(classes.iter()).enumerate() {
+        let (Some((_, px)), Some((_, py))) = (x_axis.map_value(pt.diag.x), y_axis.map_value(pt.diag.y)) else {
+            mapped_xy.push(None);
+            continue;
+        };
+        mapped_xy.push(Some((px, py)));
+        let has_override =
+            override_idx.has_override_for_col(&pt.diag.source.sheet_id, pt.diag.source.col, pt.diag.source.row, Some(pt.diag.source.subcol));
+        if cls != VolcanoClass::Ns || pt.p_zero_capped || has_override {
+            vector_indices.push(idx);
+        } else {
+            ns_raster_coords.push((px, py));
+        }
+        if !has_override {
+            let summary = if pt.p_zero_capped {
+                format!("{x_summary_prefix}={}, p = 0 (capped)", format_point_value(pt.diag.x))
+            } else {
+                format!("{x_summary_prefix}={}, {y_summary_prefix}={}", format_point_value(pt.diag.x), format_point_value(pt.diag.y))
+            };
+            scene.plotted_points.push(PlottedPointMeta {
+                center_pt: PointPt::new(px, py),
+                radius_pt: if cls == VolcanoClass::Ns { 3.0 } else { 3.5 },
+                source_cell: pt.diag.source.clone(),
+                series_label: pt.diag.series_label.clone(),
+                value_summary: summary,
+            });
+        }
+    }
+
+    emit_volcano_ns_cloud(scene, &ns_raster_coords, volc.ns_render_mode, ns_col, r);
 
     let crosshair_stroke = solid_stroke(Rgba8::rgb(110, 118, 128), 1.0, LineDashStyle::Dashed);
     if let Some((fc_neg, fc_pos)) = fc_cuts_opt {
@@ -94,72 +365,280 @@ pub(in crate::multivariate_layout) fn compile_volcano(graph: &GraphSheet, doc: &
         emit_vertical_ref_line(scene, &x_axis, 0.0, crosshair_stroke);
     }
     emit_horizontal_ref_line(scene, &y_axis, p_thresh, crosshair_stroke);
+    if let Some(ceil_y) = y_ceil {
+        emit_horizontal_ref_line(scene, &y_axis, ceil_y, solid_stroke(Rgba8::rgba(120, 128, 140, 165), 0.75, LineDashStyle::Dotted));
+    }
 
-    let up_col = Rgba8::rgb(213, 94, 0);
-    let down_col = Rgba8::rgb(0, 114, 178);
-    let ns_col = Rgba8::rgb(145, 153, 163);
-    let x_summary_prefix = if is_difference_units { "Difference" } else { "log2FC" };
-    for pt in &pts {
-        let (fc, neg_log_p) = (pt.diag.x, pt.diag.y);
-        let (Some((_, px)), Some((_, py))) = (x_axis.map_value(fc), y_axis.map_value(neg_log_p)) else {
+    for &idx in &vector_indices {
+        let pt = &pts[idx];
+        let cls = classes[idx];
+        let Some((px, py)) = mapped_xy[idx] else {
             continue;
         };
-        let is_sig = if !has_user_y_thresholds && let Some(sig) = pt.significant { sig } else { neg_log_p >= p_thresh };
-        let (is_up, is_down) = match fc_cuts_opt {
-            Some((fc_neg, fc_pos)) => (is_sig && fc >= fc_pos, is_sig && fc <= fc_neg),
-            None => (is_sig && fc > 0.0, is_sig && fc < 0.0),
+        let col = match cls {
+            VolcanoClass::Up => up_col,
+            VolcanoClass::Down => down_col,
+            VolcanoClass::Ns => ns_col,
         };
-        let col = if is_up {
-            up_col
-        } else if is_down {
-            down_col
-        } else {
-            ns_col
-        };
-        let base_marker = diag_circle_marker(col, if is_up || is_down { 5.0 } else { 3.8 }, 0.4);
-        let summary = format!("{x_summary_prefix}={}, -log10P={}", format_point_value(fc), format_point_value(neg_log_p));
-        if !emit_overridden_diag_point(scene, &graph.spec, &pt.diag, PointPt::new(px, py), base_marker, summary) {
-            continue;
+        let mut base_marker =
+            diag_circle_marker(col, if cls == VolcanoClass::Ns { 3.8 } else { 5.0 }, if cls == VolcanoClass::Ns { 0.0 } else { 0.4 });
+        if pt.p_zero_capped {
+            base_marker.shape = MarkerShape::TriangleUp;
+            base_marker.size_pt = 6.0;
         }
-        if (is_up || is_down)
-            && let Some(lbl) = &pt.diag.label
-        {
-            scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                rich: parse_markup(lbl),
-                anchor_pt: PointPt::new(px + 4.0, py - 3.0),
-                anchor: TextAnchor::Start,
-                font_size_pt: 7.0,
-                rotation_deg: 0.0,
-                color: Rgba8::BLACK,
-            }));
+        let Some(marker) = override_idx.resolve_marker_for_col(
+            &pt.diag.source.sheet_id,
+            pt.diag.source.col,
+            pt.diag.source.row,
+            Some(pt.diag.source.subcol),
+            base_marker,
+        ) else {
+            continue;
+        };
+        let center_pt = PointPt::new(px, py);
+        emit_marker(&mut scene.primitives, center_pt, &marker, Some(r));
+        if override_idx.has_override_for_col(&pt.diag.source.sheet_id, pt.diag.source.col, pt.diag.source.row, Some(pt.diag.source.subcol)) {
+            let summary = if pt.p_zero_capped {
+                format!("{x_summary_prefix}={}, p = 0 (capped)", format_point_value(pt.diag.x))
+            } else {
+                format!("{x_summary_prefix}={}, {y_summary_prefix}={}", format_point_value(pt.diag.x), format_point_value(pt.diag.y))
+            };
+            scene.plotted_points.push(PlottedPointMeta {
+                center_pt,
+                radius_pt: (marker.size_pt * 0.5).max(3.0),
+                source_cell: pt.diag.source.clone(),
+                series_label: pt.diag.series_label.clone(),
+                value_summary: summary,
+            });
         }
     }
 
-    let entries = vec![
-        LegendEntry {
-            label: String::from("Up-regulated"),
-            color: up_col,
-            marker: Some(MarkerStyle { fill_color: up_col, stroke_color: up_col, size_pt: 5.0, ..MarkerStyle::default() }),
-            dash: None,
-            is_line: false,
-        },
-        LegendEntry {
-            label: String::from("Down-regulated"),
-            color: down_col,
-            marker: Some(MarkerStyle { fill_color: down_col, stroke_color: down_col, size_pt: 5.0, ..MarkerStyle::default() }),
-            dash: None,
-            is_line: false,
-        },
-        LegendEntry {
-            label: String::from("Not significant"),
-            color: ns_col,
-            marker: Some(MarkerStyle { fill_color: ns_col, stroke_color: ns_col, size_pt: 4.5, ..MarkerStyle::default() }),
-            dash: None,
-            is_line: false,
-        },
-    ];
-    draw_legend_entries(scene, &frame_graph.spec, &entries, doc);
+    emit_volcano_labels(scene, graph, &pts, &classes, &mapped_xy, r);
+    emit_volcano_legend_or_counts(scene, &frame_graph, doc, (up_lbl, down_lbl, ns_lbl), (up_col, down_col, ns_col), volc.show_hit_counts);
+
     Ok(())
+}
+
+fn rasterize_volcano_ns_cloud(coords: &[(f64, f64)], plot_rect: RectPt, color: Rgba8, radius_pt: f64) -> Option<ScenePrimitive> {
+    if coords.is_empty() || plot_rect.width <= 1.0 || plot_rect.height <= 1.0 || color.a == 0 {
+        return None;
+    }
+    // 300 DPI rasterization capped at 2048 px on the longest side keeps RGBA payloads bounded.
+    let base_scale: f64 = 300.0 / 72.0;
+    let max_dim_pt = plot_rect.width.max(plot_rect.height);
+    let scale = base_scale.min(2048.0 / max_dim_pt).max(1.0);
+    let px_w = (plot_rect.width * scale).ceil().clamp_or_lo(1.0, 2048.0) as u32;
+    let px_h = (plot_rect.height * scale).ceil().clamp_or_lo(1.0, 2048.0) as u32;
+    let buf_len = (px_w as usize).checked_mul(px_h as usize)?.checked_mul(4)?;
+    let mut rgba = vec![0_u8; buf_len];
+
+    let r_px = (radius_pt * scale).max(1.2);
+    let r_outer = r_px + 0.75;
+    let r_inner = (r_px - 0.5).max(0.0);
+    let src_a_base = f64::from(color.a) / 255.0;
+    let sr = f64::from(color.r);
+    let sg = f64::from(color.g);
+    let sb = f64::from(color.b);
+    let w_usize = px_w as usize;
+    let h_usize = px_h as usize;
+
+    for &(pt_x, pt_y) in coords {
+        let cx = (pt_x - plot_rect.x) * scale;
+        let cy = (pt_y - plot_rect.y) * scale;
+        if cx < -r_outer || cy < -r_outer || cx > (px_w as f64) + r_outer || cy > (px_h as f64) + r_outer {
+            continue;
+        }
+        let x0 = (cx - r_outer).floor().max(0.0) as usize;
+        let x1 = ((cx + r_outer).ceil() as usize).min(w_usize.saturating_sub(1));
+        let y0 = (cy - r_outer).floor().max(0.0) as usize;
+        let y1 = ((cy + r_outer).ceil() as usize).min(h_usize.saturating_sub(1));
+
+        for py in y0..=y1 {
+            let dy = (py as f64 + 0.5) - cy;
+            let row_base = py * w_usize;
+            for px in x0..=x1 {
+                let dx = (px as f64 + 0.5) - cx;
+                let d = dx.hypot(dy);
+                if d >= r_outer {
+                    continue;
+                }
+                let cov = if d <= r_inner { 1.0 } else { ((r_outer - d) / (r_outer - r_inner)).clamp_or_lo(0.0, 1.0) };
+                let sa = src_a_base * cov;
+                if sa <= 1e-4 {
+                    continue;
+                }
+                let idx = (row_base + px) * 4;
+                if let Some(pixel) = rgba.get_mut(idx..idx + 4) {
+                    let da = f64::from(pixel[3]) / 255.0;
+                    let out_a = sa + da * (1.0 - sa);
+                    if out_a > 1e-6 {
+                        let dr = f64::from(pixel[0]);
+                        let dg = f64::from(pixel[1]);
+                        let db = f64::from(pixel[2]);
+                        pixel[0] = ((sr * sa + dr * da * (1.0 - sa)) / out_a).round().clamp_or_lo(0.0, 255.0) as u8;
+                        pixel[1] = ((sg * sa + dg * da * (1.0 - sa)) / out_a).round().clamp_or_lo(0.0, 255.0) as u8;
+                        pixel[2] = ((sb * sa + db * da * (1.0 - sa)) / out_a).round().clamp_or_lo(0.0, 255.0) as u8;
+                        pixel[3] = (out_a * 255.0).round().clamp_or_lo(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+    }
+
+    Some(ScenePrimitive::RasterImage(SceneRasterImage {
+        asset_id: String::from("volcano-ns-cloud"),
+        media_type: ImageMimeKind::Png,
+        pixel_size: (px_w, px_h),
+        rgba,
+        bounds_pt: plot_rect,
+        crop: CropInsetsPt::default(),
+        rotation_deg: 0.0,
+        clip: Some(plot_rect),
+    }))
+}
+
+fn emit_volcano_labels(
+    scene: &mut ChartScene,
+    graph: &GraphSheet,
+    pts: &[VolcanoPoint],
+    classes: &[VolcanoClass],
+    mapped_xy: &[Option<(f64, f64)>],
+    plot_rect: RectPt,
+) {
+    let volc = &graph.spec.volcano;
+    if volc.label_mode == VolcanoLabelMode::None {
+        return;
+    }
+
+    let mut pinned_exact: HashSet<&str> = HashSet::new();
+    let mut pinned_lower: HashSet<String> = HashSet::new();
+    for raw in &volc.pinned_labels {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            pinned_exact.insert(trimmed);
+            pinned_lower.insert(trimmed.to_ascii_lowercase());
+        }
+    }
+
+    let mut chosen_indices: Vec<(usize, f64)> = Vec::new();
+    let mut seen: HashSet<usize> = HashSet::new();
+
+    // 1. Always collect explicit pinned labels first (even if NS).
+    if !pinned_exact.is_empty() {
+        for (idx, pt) in pts.iter().enumerate() {
+            if mapped_xy[idx].is_none() {
+                continue;
+            }
+            if let Some(ref lbl) = pt.diag.label {
+                let t = lbl.trim();
+                if (pinned_exact.contains(t) || pinned_lower.contains(&t.to_ascii_lowercase())) && seen.insert(idx) {
+                    // Give pinned labels highest priority so they remain stable.
+                    chosen_indices.push((idx, 1e9 + pt.diag.y));
+                }
+            }
+        }
+    }
+
+    // 2. Select Top-N significant hits when `TopN` mode is active.
+    let top_n = usize::from(volc.top_n_labels.min(MAX_VOLCANO_AUTO_LABELS));
+    if volc.label_mode == VolcanoLabelMode::TopN && top_n > 0 {
+        let mut sig_ranked: Vec<(usize, f64)> = pts
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, pt)| {
+                if classes[idx] == VolcanoClass::Ns || mapped_xy[idx].is_none() || seen.contains(&idx) {
+                    return None;
+                }
+                let lbl = pt.diag.label.as_ref()?.trim();
+                if lbl.is_empty() {
+                    return None;
+                }
+                let score = match volc.label_rank_by {
+                    VolcanoLabelRank::Combined => pt.diag.y * pt.diag.x.abs().max(0.1),
+                    VolcanoLabelRank::Significance => pt.diag.y,
+                    VolcanoLabelRank::EffectSize => pt.diag.x.abs(),
+                };
+                Some((idx, score))
+            })
+            .collect();
+        sig_ranked.sort_by(|&(ia, sa), &(ib, sb)| {
+            sb.total_cmp(&sa)
+                .then_with(|| pts[ia].diag.label.as_deref().unwrap_or("").cmp(pts[ib].diag.label.as_deref().unwrap_or("")))
+                .then_with(|| ia.cmp(&ib))
+        });
+        for (idx, score) in sig_ranked.into_iter().take(top_n) {
+            if seen.insert(idx) {
+                chosen_indices.push((idx, score));
+            }
+        }
+    }
+
+    if chosen_indices.is_empty() {
+        return;
+    }
+
+    // Collect only significant hit anchors (capped) as point obstacles so layout stays < 1 ms at 50k points.
+    let mut obstacles: Vec<PointPt> = Vec::with_capacity(VOLCANO_MAX_OBSTACLE_HITS);
+    for (idx, _) in &chosen_indices {
+        if obstacles.len() >= VOLCANO_MAX_OBSTACLE_HITS {
+            break;
+        }
+        if let Some((px, py)) = mapped_xy[*idx] {
+            obstacles.push(PointPt::new(px, py));
+        }
+    }
+    for (idx, &cls) in classes.iter().enumerate() {
+        if obstacles.len() >= VOLCANO_MAX_OBSTACLE_HITS {
+            break;
+        }
+        if cls != VolcanoClass::Ns
+            && !seen.contains(&idx)
+            && let Some((px, py)) = mapped_xy[idx]
+        {
+            obstacles.push(PointPt::new(px, py));
+        }
+    }
+
+    let font_size_pt = 7.0_f64;
+    let mut repel_inputs: Vec<RepelLabelInput> = Vec::with_capacity(chosen_indices.len());
+    let mut labels: Vec<String> = Vec::with_capacity(chosen_indices.len());
+    for &(idx, prio) in &chosen_indices {
+        let Some((px, py)) = mapped_xy[idx] else {
+            continue;
+        };
+        let Some(ref lbl) = pts[idx].diag.label else {
+            continue;
+        };
+        let tm = text_metrics(lbl, font_size_pt);
+        repel_inputs.push(RepelLabelInput {
+            anchor_pt: PointPt::new(px, py),
+            width_pt: tm.width_pt + 2.0,
+            height_pt: tm.height_pt().max(8.5),
+            priority: prio,
+        });
+        labels.push(lbl.clone());
+    }
+
+    let placements = place_repelled_labels(plot_rect, &repel_inputs, &obstacles, LabelRepelConfig::default());
+    let leader_stroke = solid_stroke(Rgba8::rgba(95, 104, 118, 175), 0.65, LineDashStyle::Solid);
+    for ((inp, pl), lbl) in repel_inputs.iter().zip(placements.iter()).zip(labels) {
+        if let Some(end_pt) = pl.leader_end_pt {
+            scene.primitives.push(ScenePrimitive::Path {
+                path: Path2D::line(inp.anchor_pt, end_pt),
+                fill: None,
+                stroke: Some(leader_stroke),
+                clip: Some(plot_rect),
+            });
+        }
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: RichText::plain(lbl),
+            anchor_pt: pl.text_anchor_pt,
+            anchor: TextAnchor::Start,
+            font_size_pt,
+            rotation_deg: 0.0,
+            color: Rgba8::BLACK,
+        }));
+    }
 }
 
 /// `true` when an effect-column header names a log2 fold change (`log2FC`, `log2 fold change`, `logFC`).
@@ -169,32 +648,53 @@ fn is_log2_fold_change_header(header: &str) -> bool {
 }
 
 fn volcano_thresholds(spec: &GraphSpec, is_difference_units: bool) -> (Option<(f64, f64)>, f64) {
-    let mut fc_cuts: Vec<f64> = spec.x_axis.thresholds.iter().map(|t| t.value).filter(|v| v.is_finite()).collect();
-    fc_cuts.sort_by(f64::total_cmp);
-    let cuts = match fc_cuts.as_slice() {
-        [neg, pos, ..] => Some((*neg, *pos)),
-        [one] => Some((-one.abs(), one.abs())),
-        [] => (!is_difference_units).then_some((-1.0, 1.0)),
+    let volc = &spec.volcano;
+    let cuts = match (volc.fc_lower, volc.fc_upper) {
+        (Some(lo), Some(hi)) => Some((lo, hi)),
+        (Some(lo), None) => Some((-lo.abs(), lo.abs())),
+        (None, Some(hi)) => Some((-hi.abs(), hi.abs())),
+        (None, None) => {
+            let mut fc_cuts: Vec<f64> = spec.x_axis.thresholds.iter().map(|t| t.value).filter(|v| v.is_finite()).collect();
+            fc_cuts.sort_by(f64::total_cmp);
+            match fc_cuts.as_slice() {
+                [neg, pos, ..] => Some((*neg, *pos)),
+                [one] => Some((-one.abs(), one.abs())),
+                [] => (!is_difference_units).then_some((-1.0, 1.0)),
+            }
+        }
     };
     let p_cut = spec.y_axis.thresholds.first().map_or_else(|| -(0.05_f64.log10()), |t| t.value);
     (cuts, p_cut)
 }
 
-fn parse_source_row_hint(tab: &ResultTab, tab_idx: usize, ds_opt: Option<&DataSheet>) -> usize {
+fn build_row_title_map(ds_opt: Option<&DataSheet>) -> HashMap<&str, usize> {
+    let mut map = HashMap::new();
+    let Some(ds) = ds_opt else {
+        return map;
+    };
+    let titles: &[String] = match &ds.archetype {
+        TableArchetype::Xy(xy) => &xy.row_titles,
+        TableArchetype::Column(col) => &col.row_titles,
+        TableArchetype::Grouped(g) => &g.row_titles,
+        TableArchetype::MultipleVariables(mv) => &mv.row_titles,
+        _ => &[],
+    };
+    map.reserve(titles.len());
+    for (idx, t) in titles.iter().enumerate() {
+        let trimmed = t.trim();
+        if !trimmed.is_empty() {
+            map.entry(trimmed).or_insert(idx);
+        }
+    }
+    map
+}
+
+fn parse_source_row_hint(tab: &ResultTab, tab_idx: usize, row_title_map: &HashMap<&str, usize>) -> usize {
     if let Some(lbl) = tab.row_labels.get(tab_idx).map(|s| s.trim())
         && !lbl.is_empty()
     {
-        if let Some(ds) = ds_opt {
-            let titles: &[String] = match &ds.archetype {
-                TableArchetype::Xy(xy) => &xy.row_titles,
-                TableArchetype::Column(col) => &col.row_titles,
-                TableArchetype::Grouped(g) => &g.row_titles,
-                TableArchetype::MultipleVariables(mv) => &mv.row_titles,
-                _ => &[],
-            };
-            if let Some(pos) = titles.iter().position(|t| t.trim() == lbl) {
-                return pos;
-            }
+        if let Some(&pos) = row_title_map.get(lbl) {
+            return pos;
         }
         if let Some(num) = lbl.strip_prefix("Row ").and_then(|rest| rest.trim().parse::<usize>().ok())
             && num >= 1
@@ -205,8 +705,21 @@ fn parse_source_row_hint(tab: &ResultTab, tab_idx: usize, ds_opt: Option<&DataSh
     tab_idx
 }
 
+fn infer_y_metric_from_header(header: &str) -> VolcanoYMetric {
+    let low = header.to_ascii_lowercase();
+    if low.contains("-log10") {
+        VolcanoYMetric::PreTransformedNegLog10
+    } else if low.contains("q value") || low.contains("q-value") || low.contains("q_val") || low.contains("fdr") || low == "q" {
+        VolcanoYMetric::FdrQ
+    } else if low.contains("adj") || low.contains("p / q") {
+        VolcanoYMetric::AdjustedP
+    } else {
+        VolcanoYMetric::RawP
+    }
+}
+
 fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> VolcanoExtracted {
-    let empty = VolcanoExtracted { points: Vec::new(), is_difference_units: false };
+    let empty = VolcanoExtracted { points: Vec::new(), is_difference_units: false, y_metric: VolcanoYMetric::RawP };
     if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, |r| matches!(r.analysis.kind, AnalysisKind::MultipleRowTTests(_)))
         .or_else(|| find_matching_result_checked(graph, doc, warnings))
         && (matches!(res.analysis.kind, AnalysisKind::MultipleRowTTests(_)) || doc.result_sheet(&graph.spec.primary_source_sheet_id).is_some())
@@ -214,10 +727,12 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
         let ds_id = res.analysis.source_sheet_id.clone().unwrap_or_else(|| graph.spec.primary_source_sheet_id.clone());
         let ds_opt = resolve_analysis_source_data_sheet(res, graph, doc);
         let default_col = graph.spec.series.first().map_or(0, |s| s.data_set_index);
-        let is_mr = matches!(res.analysis.kind, AnalysisKind::MultipleRowTTests(_));
-        // `PairwiseComparisonRecord::estimate_diff` is an additive contrast on the data scale (mean
-        // difference, Hodges-Lehmann shift, ...) for every producer, never a log2 fold change, so
-        // these points always use difference units (no +/-1 log2FC cut lines or wording).
+        let (is_mr, is_mr_lognormal) = match &res.analysis.kind {
+            AnalysisKind::MultipleRowTTests(mr) => (true, mr.lognormal_mode != LognormalRowTestMode::None),
+            _ => (false, false),
+        };
+
+        let mut pairs_fdr = false;
         let from_pairs: Vec<VolcanoPoint> = res
             .pairwise_comparisons
             .iter()
@@ -226,7 +741,11 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                 if !diff.is_finite() || !rec.raw_p_or_q.is_finite() || rec.raw_p_or_q < 0.0 {
                     return None;
                 }
-                let neg_log_p = -crate::clamp_f64_safe(rec.raw_p_or_q, 1e-300, 1.0).log10();
+                if rec.is_fdr_q {
+                    pairs_fdr = true;
+                }
+                let p_zero_capped = rec.raw_p_or_q == 0.0 || rec.raw_p_or_q < VOLCANO_P_ZERO_FLOOR;
+                let neg_log_p = if p_zero_capped { 0.0 } else { -rec.raw_p_or_q.min(1.0).log10() };
                 let lbl = (!rec.label_a.trim().is_empty()).then(|| rec.label_a.clone());
                 let series_label = lbl.clone().unwrap_or_else(|| graph.spec.title.clone());
                 Some(VolcanoPoint {
@@ -238,11 +757,19 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                         series_label,
                     },
                     significant: Some(rec.significant),
+                    p_zero_capped,
                 })
             })
             .collect();
         if !from_pairs.is_empty() {
-            return VolcanoExtracted { points: from_pairs, is_difference_units: true };
+            let y_metric = if pairs_fdr {
+                VolcanoYMetric::FdrQ
+            } else if is_mr {
+                VolcanoYMetric::AdjustedP
+            } else {
+                VolcanoYMetric::RawP
+            };
+            return VolcanoExtracted { points: from_pairs, is_difference_units: !is_mr_lognormal, y_metric };
         }
 
         if let Some(tab) = res
@@ -251,19 +778,36 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
             .find(|t| t.kind == ResultTabKind::MultipleComparisons)
             .or_else(|| res.tabs.iter().find(|t| t.kind == ResultTabKind::MainSummary))
         {
-            let diff_col = find_header_col(&tab.column_headers, |h| {
-                h.contains("diff") || h.contains("log2") || h.contains("fold") || h == "fc" || h.contains("effect")
-            });
+            let diff_col = find_header_col(&tab.column_headers, |h| h.contains("log2"))
+                .or_else(|| find_header_col(&tab.column_headers, |h| h.contains("diff") || h.contains("fold") || h == "fc" || h.contains("effect")));
             let p_col =
                 find_header_col(&tab.column_headers, |h| h.contains("adj") || h.contains("q value") || h.contains("q-value") || h.contains("p / q"))
                     .or_else(|| find_header_col(&tab.column_headers, |h| h.contains("raw p") || h.contains("p value") || h.contains("p-value")))
                     .or_else(|| tab.rows.first().and_then(|r| r.iter().position(|c| matches!(c, ResultCell::PValue { .. }))));
             let sig_col = find_header_col(&tab.column_headers, |h| h == "significant" || h.contains("discover"));
             if let (Some(dc), Some(pc)) = (diff_col, p_col) {
-                let already_neg_log = tab.column_headers.get(pc).is_some_and(|h| h.to_ascii_lowercase().contains("-log10"));
-                // Only a column that is explicitly a log2 fold change gets log2FC wording and the
-                // default +/-1 cut lines; any other effect column is plotted in difference units.
+                let p_hdr = tab.column_headers.get(pc).map_or("", String::as_str);
+                let already_neg_log = p_hdr.to_ascii_lowercase().contains("-log10");
+                let y_metric = if is_mr && p_hdr.to_ascii_lowercase().contains("p / q") {
+                    if let AnalysisKind::MultipleRowTTests(mr) = &res.analysis.kind {
+                        if matches!(
+                            curvebook_stats::multiplicity::MultiplicityProcedure::from(mr.multiplicity.method),
+                            curvebook_stats::multiplicity::MultiplicityProcedure::BenjaminiHochbergFdr
+                                | curvebook_stats::multiplicity::MultiplicityProcedure::BenjaminiYekutieliFdr
+                                | curvebook_stats::multiplicity::MultiplicityProcedure::TwoStageBkyFdr
+                        ) {
+                            VolcanoYMetric::FdrQ
+                        } else {
+                            VolcanoYMetric::AdjustedP
+                        }
+                    } else {
+                        VolcanoYMetric::AdjustedP
+                    }
+                } else {
+                    infer_y_metric_from_header(p_hdr)
+                };
                 let hdr_is_log2_fc = tab.column_headers.get(dc).is_some_and(|h| is_log2_fold_change_header(h));
+                let row_title_map = build_row_title_map(ds_opt);
                 let from_tab: Vec<VolcanoPoint> = tab
                     .rows
                     .iter()
@@ -271,10 +815,11 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                     .filter_map(|(i, row)| {
                         let diff = result_cell_num(row.get(dc)?)?;
                         let p_raw = result_cell_p_or_num(row.get(pc)?)?;
-                        let neg_log_p = if already_neg_log {
-                            p_raw
+                        let (neg_log_p, p_zero_capped) = if already_neg_log {
+                            (p_raw, false)
                         } else if p_raw >= 0.0 {
-                            -crate::clamp_f64_safe(p_raw, 1e-300, 1.0).log10()
+                            let capped = p_raw == 0.0 || p_raw < VOLCANO_P_ZERO_FLOOR;
+                            (if capped { 0.0 } else { -p_raw.min(1.0).log10() }, capped)
                         } else {
                             return None;
                         };
@@ -283,7 +828,7 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                             _ => None,
                         });
                         let lbl = tab.row_labels.get(i).filter(|s| !s.trim().is_empty()).cloned();
-                        let row_idx = parse_source_row_hint(tab, i, ds_opt);
+                        let row_idx = parse_source_row_hint(tab, i, &row_title_map);
                         let series_label = lbl.clone().unwrap_or_else(|| graph.spec.title.clone());
                         Some(VolcanoPoint {
                             diag: DiagPoint {
@@ -294,11 +839,16 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                                 series_label,
                             },
                             significant,
+                            p_zero_capped,
                         })
                     })
                     .collect();
                 if !from_tab.is_empty() {
-                    return VolcanoExtracted { points: from_tab, is_difference_units: is_mr || !hdr_is_log2_fc };
+                    return VolcanoExtracted {
+                        points: from_tab,
+                        is_difference_units: if is_mr { !is_mr_lognormal } else { !hdr_is_log2_fc },
+                        y_metric,
+                    };
                 }
             }
         }
@@ -315,11 +865,16 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                 let y_idx = graph.spec.multivariate.as_ref().map_or(1, |m| m.y_column);
                 let lbl_idx = graph.spec.multivariate.as_ref().and_then(|m| m.label_column);
                 if let (Some(xc), Some(yc)) = (mv.variables.get(x_idx), mv.variables.get(y_idx)) {
-                    let mut raw = Vec::new();
+                    let mut raw = Vec::with_capacity(mv.row_count());
                     for r in 0..mv.row_count() {
-                        if let (Some(x), Some(y)) = (xc.cells.get(r).and_then(|c| c.active_number()), yc.cells.get(r).and_then(|c| c.active_number()))
-                        {
-                            let lbl = lbl_idx.and_then(|li| mv.variables.get(li)).and_then(|c| cell_token(c, r));
+                        if let (Some(x), Some(y)) = (
+                            xc.cells.get(r).and_then(|c| c.active_number()).filter(|v| v.is_finite()),
+                            yc.cells.get(r).and_then(|c| c.active_number()).filter(|v| v.is_finite()),
+                        ) {
+                            let lbl = lbl_idx
+                                .and_then(|li| mv.variables.get(li))
+                                .and_then(|c| cell_token(c, r))
+                                .or_else(|| mv.row_titles.get(r).filter(|s| !s.trim().is_empty()).cloned());
                             raw.push(VolcanoPoint {
                                 diag: DiagPoint {
                                     x,
@@ -329,30 +884,53 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                                     series_label: yc.title.clone(),
                                 },
                                 significant: None,
+                                p_zero_capped: false,
                             });
                         }
                     }
                     let y_title_low = yc.title.to_ascii_lowercase();
-                    let looks_raw_p = !y_title_low.contains("log") && !raw.is_empty() && raw.iter().all(|pt| pt.diag.y > 0.0 && pt.diag.y <= 1.0);
+                    let looks_raw_p = !y_title_low.contains("log") && !raw.is_empty() && raw.iter().all(|pt| pt.diag.y >= 0.0 && pt.diag.y <= 1.0);
                     if looks_raw_p {
                         for pt in &mut raw {
-                            pt.diag.y = -pt.diag.y.max(1e-300).log10();
+                            if pt.diag.y == 0.0 || pt.diag.y < VOLCANO_P_ZERO_FLOOR {
+                                pt.diag.y = 0.0;
+                                pt.p_zero_capped = true;
+                            } else {
+                                pt.diag.y = -pt.diag.y.log10();
+                            }
                         }
                     }
+                    let y_metric = infer_y_metric_from_header(&yc.title);
                     let x_title_low = xc.title.to_ascii_lowercase();
                     let is_diff = x_title_low.contains("diff") && !x_title_low.contains("log2") && !x_title_low.contains("fold");
-                    return VolcanoExtracted { points: raw, is_difference_units: is_diff };
+                    return VolcanoExtracted { points: raw, is_difference_units: is_diff, y_metric };
                 }
             }
             TableArchetype::Xy(xy) => {
-                let pts = active_xy_pairs_with_sources(&ds.id, xy, 0)
+                let mut pts: Vec<VolcanoPoint> = active_xy_pairs_with_sources(&ds.id, xy, 0)
                     .into_iter()
-                    .map(|(x, y, source, series_label)| VolcanoPoint {
-                        diag: DiagPoint { x, y, label: None, source, series_label },
-                        significant: None,
+                    .map(|(x, y, source, series_label)| {
+                        let label = xy.row_titles.get(source.row).filter(|s| !s.trim().is_empty()).cloned();
+                        VolcanoPoint { diag: DiagPoint { x, y, label, source, series_label }, significant: None, p_zero_capped: false }
                     })
                     .collect();
-                return VolcanoExtracted { points: pts, is_difference_units: false };
+                let y_hdr = xy.data_sets.first().map_or("", |d| d.title.as_str());
+                let y_low = y_hdr.to_ascii_lowercase();
+                let looks_raw_p = !y_low.contains("log") && !pts.is_empty() && pts.iter().all(|pt| pt.diag.y >= 0.0 && pt.diag.y <= 1.0);
+                if looks_raw_p {
+                    for pt in &mut pts {
+                        if pt.diag.y == 0.0 || pt.diag.y < VOLCANO_P_ZERO_FLOOR {
+                            pt.diag.y = 0.0;
+                            pt.p_zero_capped = true;
+                        } else {
+                            pt.diag.y = -pt.diag.y.log10();
+                        }
+                    }
+                }
+                let y_metric = infer_y_metric_from_header(y_hdr);
+                let x_low = xy.x_title.to_ascii_lowercase();
+                let is_diff = x_low.contains("diff") && !x_low.contains("log2") && !x_low.contains("fold");
+                return VolcanoExtracted { points: pts, is_difference_units: is_diff, y_metric };
             }
             _ => {}
         }

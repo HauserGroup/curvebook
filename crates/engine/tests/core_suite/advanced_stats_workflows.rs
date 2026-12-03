@@ -157,3 +157,83 @@ fn manova_competing_risks_cmh_scheffe_and_estimation_plot_end_to_end() {
     assert!(s.document().graph_sheet(&SheetId::new("g-est")).unwrap().spec.estimation_paired_lines);
     ok_cmd(&mut s, "graph.preflightCheck", json!({ "sheet_id": "g-est" }));
 }
+
+#[test]
+fn estimation_and_volcano_set_spec_and_20k_hybrid_svg_pdf_export() {
+    let ds_est =
+        col_sheet("col-est-spec", "Estimation Spec", &[("Control", &[10.0, 11.2, 12.0, 10.6, 11.8]), ("Treated", &[13.4, 14.5, 15.1, 13.8, 14.9])]);
+    let mut s_est = session_with("Estimation Spec", vec![ds_est]);
+    ok_cmd(&mut s_est, "graph.create", json!({ "sheet_id": "g-est", "data_sheet_id": "col-est-spec", "title": "Estimation" }));
+    ok_cmd(
+        &mut s_est,
+        "graph.setKind",
+        json!({ "sheet_id": "g-est", "option_id": "diag.estimation_plot", "kind": { "Diagnostic": "EstimationPlot" } }),
+    );
+    ok_cmd(&mut s_est, "graph.setSpec", json!({ "sheet_id": "g-est", "estimation_paired_lines": true }));
+    assert!(s_est.document().graph_sheet(&SheetId::new("g-est")).unwrap().spec.estimation_paired_lines);
+    assert!(s_est.document().graph_sheet(&SheetId::new("g-est")).unwrap().spec.estimation.paired_lines);
+    ok_cmd(
+        &mut s_est,
+        "graph.setSpec",
+        json!({
+            "sheet_id": "g-est",
+            "estimation": { "effect_size": "HedgesG", "comparison_mode": "PairedRepeated", "show_bootstrap_curve": false, "paired_lines": false }
+        }),
+    );
+    let est_spec = s_est.document().graph_sheet(&SheetId::new("g-est")).unwrap().spec.estimation;
+    assert_eq!(est_spec.effect_size, curvebook_doc::EstimationEffectSize::HedgesG);
+    assert!(!s_est.document().graph_sheet(&SheetId::new("g-est")).unwrap().spec.estimation_paired_lines);
+    assert!(
+        s_est.execute("graph.setSpec", json!({ "sheet_id": "g-est", "estimation": { "bootstrap": { "resamples": 0 } } })).is_err(),
+        "invalid zero bootstrap resamples must fail validation"
+    );
+    ok_cmd(&mut s_est, "graph.preflightCheck", json!({ "sheet_id": "g-est" }));
+
+    // --- 20,000-point Volcano GraphSheet: setSpec validation, hybrid RasterImage compile, SVG (< 400 KiB), and PDF export ---
+    let mut xy_volc = curvebook_doc::XyTable::new(curvebook_doc::SubcolumnMode::Single, 1, 20_000).unwrap();
+    xy_volc.x_title = String::from("log2 Fold Change");
+    xy_volc.data_sets[0].title = String::from("P Value");
+    xy_volc.row_titles = (0..20_000).map(|i| format!("Gene_{i:05}")).collect();
+    for i in 0..20_000 {
+        let log2fc = (((i % 200) as f64) - 100.0) * 0.03;
+        let p = if i < 20 { 1e-6 * ((i + 1) as f64) } else { 0.25 + ((i % 70) as f64) * 0.01 };
+        xy_volc.set_x_cell(i, Cell::number(log2fc)).unwrap();
+        xy_volc.data_sets[0].cells[i][0] = Cell::number(p);
+    }
+    let ds_volc = DataSheet::new(SheetId::new("xy-volc-20k"), "Omics Screen", TableArchetype::Xy(xy_volc)).unwrap();
+    let mut s_volc = session_with("Volcano 20k", vec![ds_volc]);
+    ok_cmd(&mut s_volc, "graph.create", json!({ "sheet_id": "g-volc-20k", "data_sheet_id": "xy-volc-20k", "title": "Omics Volcano" }));
+    ok_cmd(&mut s_volc, "graph.setKind", json!({ "sheet_id": "g-volc-20k", "option_id": "diag.volcano", "kind": { "Diagnostic": "Volcano" } }));
+    ok_cmd(
+        &mut s_volc,
+        "graph.setSpec",
+        json!({
+            "sheet_id": "g-volc-20k",
+            "volcano": {
+                "p_threshold": 0.05,
+                "fc_lower": -1.0,
+                "fc_upper": 1.0,
+                "label_mode": "TopN",
+                "top_n_labels": 10,
+                "pinned_labels": ["Gene_00000"],
+                "ns_render_mode": "Auto"
+            }
+        }),
+    );
+    assert!(
+        s_volc.execute("graph.setSpec", json!({ "sheet_id": "g-volc-20k", "volcano": { "p_threshold": 1.5 } })).is_err(),
+        "out-of-range volcano p_threshold must fail validation"
+    );
+
+    let gs_volc = s_volc.document().graph_sheet(&SheetId::new("g-volc-20k")).unwrap();
+    let scene = curvebook_chart::compile_graph(gs_volc, s_volc.document()).expect("compile 20k volcano");
+    assert!(
+        scene.primitives.iter().any(|p| matches!(p, curvebook_chart::ScenePrimitive::RasterImage(_))),
+        "20k volcano in Auto mode must use RasterImage for NS cloud"
+    );
+    let svg = curvebook_svg::render_svg(&scene, &curvebook_svg::SvgExportOptions::default()).expect("render 20k SVG");
+    assert!(svg.len() < 400 * 1024, "20k volcano SVG size {} bytes exceeded 400 KiB budget", svg.len());
+    assert!(svg.contains("<image") && svg.contains("Gene_00000"), "SVG must contain NS raster image and crisp vector hit labels");
+    let pdf = curvebook_pdf::render_pdf(&scene, &curvebook_pdf::PdfExportOptions::default()).expect("render 20k PDF");
+    assert!(pdf.starts_with(b"%PDF-"), "PDF export must produce a valid PDF document");
+}

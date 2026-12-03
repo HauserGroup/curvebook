@@ -1,30 +1,33 @@
-//! Dual-axis Gardner–Altman estimation plot builder for two-group comparisons.
+//! Gardner–Altman (1986) and Cumming (2012) / Ho et al. (2019) bootstrap estimation plot builder.
 //!
-//! Renders individual observations and group means/CIs on a primary left axis alongside
-//! an aligned floating difference axis on the right sharing the exact data-unit scale so
-//! `0` on the difference axis aligns horizontally with Group B's mean and `Δ = mean(A) - mean(B)`
-//! aligns horizontally with Group A's mean. Supports paired slope lines for matched designs.
+//! Renders two-group Gardner–Altman dual-axis figures (raw data + mean/CI alongside a scale-matched
+//! floating difference axis with shaded BCa bootstrap half-violin) as well as stacked two-panel
+//! Cumming estimation graphics for multi-group shared-control, paired/repeated-measures, adjacent-pairs,
+//! standardized effect sizes (Hedges' *g* / `g_z`, Cliff's *delta*), and horizontal orientations.
 //!
 //! # References
 //!
 //! - Gardner, M. J., & Altman, D. G. (1986). Confidence intervals rather than *P* values:
 //!   estimation rather than hypothesis testing. *BMJ* 292(6522):746–750.
-//!   doi:10.1136/bmj.292.6522.746
+//!   `doi:10.1136/bmj.292.6522.746`
+//! - Cumming, G. (2012). *Understanding the New Statistics: Effect Sizes, Confidence Intervals, and
+//!   Meta-Analysis*. Routledge. `doi:10.4324/9780203807002`
 //! - Ho, J., Tumkaya, T., Aryal, S., Choi, H., & Claridge-Chang, A. (2019). Moving beyond
 //!   *P* values: data analysis with estimation graphics. *Nature Methods* 16(7):565–566.
-//!   doi:10.1038/s41592-019-0470-3
+//!   `doi:10.1038/s41592-019-0470-3`
 
-use curvebook_math::SafeClamp;
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, VecDeque};
 
 use curvebook_doc::{
-    AnalysisKind, AxisScale, AxisSegment, AxisSpec, DataSheet, GraphSheet, ProjectDocument, TableArchetype, TwoGroupMethod, VariableRole,
+    AnalysisKind, AxisScale, AxisSegment, AxisSpec, BootstrapCiSpec, CartesianOrientation, DataSheet, EstimationComparisonMode, EstimationEffectSize,
+    GraphSheet, ProjectDocument, ResultSheet, TableArchetype, TwoGroupMethod, VariableRole,
 };
-use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::student_t_two_sided_isf;
 use curvebook_math::sum::SummaryMoments;
-use curvebook_math::{quantile_type6_sorted, sorted_finite};
+use curvebook_math::{ConfidenceLevel, SafeClamp, quantile_type6_sorted, sorted_finite};
 use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
+use curvebook_stats::bootstrap::{BootstrapDensityCurve, BootstrapDistributionResult, bootstrap_two_group_effect_distribution};
 use curvebook_stats::column::exact_binomial_median_ci;
 use curvebook_stats::common::quartiles_hinge;
 use curvebook_stats::two_group::{
@@ -35,17 +38,193 @@ use curvebook_text::{LocaleNumberPolicy, RichText, parse_markup};
 use super::super::multivariate::{cell_token, column_categorical_levels};
 use super::scatter_common::{diag_circle_marker, emit_empty_diagnostic, emit_vertical_whisker};
 use super::{
-    collect_ds_active_values_with_sources, find_matching_result_where_checked, has_blocked_matching_result, resolve_analysis_source_data_sheet,
-    resolve_source_data_sheet_checked,
+    collect_ds_active_values_with_sources, find_matching_result_where, find_matching_result_where_checked, has_blocked_matching_result,
+    resolve_analysis_source_data_sheet, resolve_source_data_sheet_checked,
 };
+use crate::column_grouped::{HalfViolinSpec, emit_half_violin_polygon};
 use crate::markers::emit_marker;
 use crate::scales::{compute_segment_tick_values, format_tick_rich};
 use crate::scene::{
-    ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, PositionedText, RectPt, ScenePrimitive, SourceCellId, StrokePaint,
-    TextAnchor,
+    ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PlottedPointMeta, PointPt, PositionedText, RectPt, ScenePrimitive, SourceCellId,
+    StrokePaint, TextAnchor,
 };
-use crate::survival_cat::{PlotMarginConfig, SegmentedFrameSpec, layout_and_render_segmented_chrome, solid_stroke, text_metrics};
-use crate::xy::{SegmentedAxis, format_point_value, is_log_like};
+use crate::survival_cat::{
+    PlotMarginConfig, SegmentedFrameSpec, layout_and_render_segmented_chrome, solid_stroke, text_metrics, update_plot_rect_for_labels,
+};
+use crate::xy::{ChromeAxes, SegmentedAxis, format_point_value, is_log_like, render_cartesian_chrome_full};
+
+const BOOTSTRAP_CACHE_CAPACITY: usize = 64;
+
+type BootstrapCacheEntry = (u64, Result<BootstrapDistributionResult, String>);
+
+thread_local! {
+    static BOOTSTRAP_DIST_CACHE: RefCell<VecDeque<BootstrapCacheEntry>> =
+        RefCell::new(VecDeque::with_capacity(BOOTSTRAP_CACHE_CAPACITY));
+}
+
+fn fnv1a_step(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn bootstrap_cache_key(
+    paired: bool,
+    effect: EstimationEffectSize,
+    is_lognormal: bool,
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+    a: &[f64],
+    b: &[f64],
+) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    h = fnv1a_step(h, &[u8::from(paired), effect as u8, u8::from(is_lognormal), spec.method as u8]);
+    h = fnv1a_step(h, &confidence.percent().to_bits().to_le_bytes());
+    h = fnv1a_step(h, &spec.resamples.to_le_bytes());
+    h = fnv1a_step(h, &spec.seed.to_le_bytes());
+    h = fnv1a_step(h, &(a.len() as u64).to_le_bytes());
+    for &v in a {
+        h = fnv1a_step(h, &v.to_bits().to_le_bytes());
+    }
+    h = fnv1a_step(h, &(b.len() as u64).to_le_bytes());
+    for &v in b {
+        h = fnv1a_step(h, &v.to_bits().to_le_bytes());
+    }
+    h
+}
+
+fn lookup_cached_bootstrap(key: u64) -> Option<Result<BootstrapDistributionResult, String>> {
+    BOOTSTRAP_DIST_CACHE.with(|cell| {
+        let Ok(mut cache) = cell.try_borrow_mut() else {
+            return None;
+        };
+        if let Some(pos) = cache.iter().position(|(k, _)| *k == key)
+            && let Some(entry) = cache.remove(pos)
+        {
+            let cloned = entry.1.clone();
+            cache.push_front(entry);
+            return Some(cloned);
+        }
+        None
+    })
+}
+
+fn store_cached_bootstrap(key: u64, val: Result<BootstrapDistributionResult, String>) {
+    BOOTSTRAP_DIST_CACHE.with(|cell| {
+        let Ok(mut cache) = cell.try_borrow_mut() else {
+            return;
+        };
+        if cache.iter().any(|(k, _)| *k == key) {
+            return;
+        }
+        if cache.len() >= BOOTSTRAP_CACHE_CAPACITY {
+            let _ = cache.pop_back();
+        }
+        cache.push_front((key, val));
+    });
+}
+
+fn metric_key_for_effect(effect: EstimationEffectSize, is_lognormal: bool) -> &'static str {
+    match (effect, is_lognormal) {
+        (EstimationEffectSize::MeanDifference, true) => "geom_ratio",
+        (EstimationEffectSize::MeanDifference, false) => "mean_diff",
+        (EstimationEffectSize::MedianDifference, _) => "median_diff",
+        (EstimationEffectSize::HedgesG, _) => "hedges_g",
+        (EstimationEffectSize::CliffsDelta, _) => "cliffs_delta",
+    }
+}
+
+fn lookup_result_sheet_bootstrap(
+    res: Option<&ResultSheet>,
+    effect: EstimationEffectSize,
+    is_lognormal: bool,
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+) -> Option<BootstrapDistributionResult> {
+    let rs = res?;
+    if !rs.is_computed_up_to_date() {
+        return None;
+    }
+    let key = metric_key_for_effect(effect, is_lognormal);
+    let rec = rs.bootstrap_distributions.iter().find(|d| {
+        d.metric == key
+            && d.method == spec.method
+            && d.resamples == spec.resamples
+            && d.seed == spec.seed
+            && (d.confidence_percent - confidence.percent()).abs() <= 1e-9
+    })?;
+    let ci = curvebook_stats::bootstrap::BootstrapCiResult {
+        estimate: rec.estimate,
+        lower: rec.lower,
+        upper: rec.upper,
+        bootstrap_se: rec.bootstrap_se,
+        method: rec.method,
+        resamples: rec.resamples,
+        dropped_resamples: 0,
+        seed: rec.seed,
+        confidence_percent: rec.confidence_percent,
+        bias_correction_z0: None,
+        acceleration_a: None,
+    };
+    let density = (rec.density_points.len() >= 2).then(|| BootstrapDensityCurve {
+        points: rec.density_points.clone(),
+        bandwidth: 0.0,
+        support_min: rec.support_min,
+        support_max: rec.support_max,
+    });
+    Some(BootstrapDistributionResult { ci, density })
+}
+
+struct BootstrapQuery<'a> {
+    linked_res: Option<&'a ResultSheet>,
+    a: &'a [f64],
+    b: &'a [f64],
+    paired: bool,
+    effect: EstimationEffectSize,
+    is_lognormal: bool,
+    confidence: ConfidenceLevel,
+    spec: BootstrapCiSpec,
+}
+
+fn resolve_bootstrap_distribution(q: &BootstrapQuery<'_>) -> Result<BootstrapDistributionResult, String> {
+    if let Some(found) = lookup_result_sheet_bootstrap(q.linked_res, q.effect, q.is_lognormal, q.confidence, q.spec) {
+        return Ok(found);
+    }
+    let key = bootstrap_cache_key(q.paired, q.effect, q.is_lognormal, q.confidence, q.spec, q.a, q.b);
+    if let Some(hit) = lookup_cached_bootstrap(key) {
+        return hit;
+    }
+
+    let computed = if q.is_lognormal && matches!(q.effect, EstimationEffectSize::MeanDifference | EstimationEffectSize::MedianDifference) {
+        if q.a.iter().any(|&v| v <= 0.0) || q.b.iter().any(|&v| v <= 0.0) {
+            Err(String::from("lognormal bootstrap requires strictly positive values"))
+        } else {
+            let la: Vec<f64> = q.a.iter().map(|v| v.ln()).collect();
+            let lb: Vec<f64> = q.b.iter().map(|v| v.ln()).collect();
+            bootstrap_two_group_effect_distribution(&la, &lb, q.paired, q.effect, q.confidence, q.spec)
+                .map(|mut dist| {
+                    dist.ci.estimate = dist.ci.estimate.exp();
+                    dist.ci.lower = dist.ci.lower.exp();
+                    dist.ci.upper = dist.ci.upper.exp();
+                    if let Some(ref mut d) = dist.density {
+                        d.support_min = d.support_min.exp();
+                        d.support_max = d.support_max.exp();
+                        for pt in &mut d.points {
+                            pt.0 = pt.0.exp();
+                        }
+                    }
+                    dist
+                })
+                .map_err(|e| e.to_string())
+        }
+    } else {
+        bootstrap_two_group_effect_distribution(q.a, q.b, q.paired, q.effect, q.confidence, q.spec).map_err(|e| e.to_string())
+    };
+    store_cached_bootstrap(key, computed.clone());
+    computed
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EffectMode {
@@ -54,6 +233,7 @@ enum EffectMode {
     HodgesLehmannMedianDiff,
 }
 
+#[derive(Clone)]
 struct ObsPoint {
     value: f64,
     source: SourceCellId,
@@ -70,11 +250,10 @@ struct EstimationGroup {
 struct EstimationData {
     group_a: EstimationGroup,
     group_b: EstimationGroup,
-    /// Effect estimate comparing Group A vs Group B (matching the linked result sheet):
-    /// `mean(A) - mean(B)` (or HL median diff `A - B`) for additive/nonparametric modes,
-    /// or `geom_mean(A) / geom_mean(B)` for `GeometricMeanRatio`.
+    /// Effect estimate comparing Group A vs Group B (matching the linked result sheet).
     diff: f64,
     diff_ci: Option<(f64, f64)>,
+    diff_density: Option<BootstrapDensityCurve>,
     confidence: ConfidenceLevel,
     paired: bool,
     draw_paired_lines: bool,
@@ -83,12 +262,76 @@ struct EstimationData {
     paired_links: Vec<(f64, f64)>,
 }
 
-/// Compile a dual-axis Gardner–Altman estimation plot into `scene`.
+fn effective_paired_lines(graph: &GraphSheet) -> bool {
+    graph.spec.estimation.paired_lines || graph.spec.estimation_paired_lines
+}
+
+/// Compile a Gardner–Altman or Cumming bootstrap estimation plot into `scene`.
 pub(in crate::multivariate_layout) fn compile_estimation_plot(
     graph: &GraphSheet,
     doc: &ProjectDocument,
     scene: &mut ChartScene,
 ) -> Result<(), ChartError> {
+    if should_use_cumming_layout(graph, doc) {
+        return compile_cumming_estimation(graph, doc, scene);
+    }
+    compile_gardner_altman(graph, doc, scene)
+}
+
+fn should_use_cumming_layout(graph: &GraphSheet, doc: &ProjectDocument) -> bool {
+    if graph.spec.orientation == CartesianOrientation::Horizontal {
+        return true;
+    }
+    if matches!(graph.spec.estimation.effect_size, EstimationEffectSize::HedgesG | EstimationEffectSize::CliffsDelta) {
+        return true;
+    }
+    let group_count = count_candidate_groups(graph, doc);
+    if group_count >= 3 {
+        return true;
+    }
+    false
+}
+
+fn count_candidate_groups(graph: &GraphSheet, doc: &ProjectDocument) -> usize {
+    let mut dummy = Vec::new();
+    if let Some(res) =
+        find_matching_result_where(graph, doc, |r| matches!(r.analysis.kind, AnalysisKind::TwoGroupComparison(_) | AnalysisKind::OneWayAnova(_)))
+    {
+        if matches!(res.analysis.kind, AnalysisKind::TwoGroupComparison(_)) {
+            return 2;
+        }
+        if !res.analysis.selected_data_sets.is_empty() {
+            return res.analysis.selected_data_sets.len();
+        }
+        if let Some(ds) = resolve_analysis_source_data_sheet(res, graph, doc) {
+            return count_ds_groups(ds, graph);
+        }
+    }
+    if let Some(ds) = resolve_source_data_sheet_checked(graph, doc, &mut dummy) {
+        return count_ds_groups(ds, graph);
+    }
+    2
+}
+
+fn count_ds_groups(ds: &DataSheet, graph: &GraphSheet) -> usize {
+    match &ds.archetype {
+        TableArchetype::Column(col) => col.data_sets.len(),
+        TableArchetype::Grouped(g) => g.data_sets.len(),
+        TableArchetype::MultipleVariables(mv) => {
+            let cat_idx = graph
+                .spec
+                .multivariate
+                .as_ref()
+                .map(|m| m.x_column)
+                .filter(|&i| mv.variables.get(i).is_some_and(|v| v.role == VariableRole::Categorical))
+                .or_else(|| mv.variables.iter().position(|v| v.role == VariableRole::Categorical));
+            if let Some(ci) = cat_idx { column_categorical_levels(&mv.variables[ci], None).len() } else { mv.variables.len() }
+        }
+        _ => 2,
+    }
+}
+
+fn compile_gardner_altman(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
     let Some(data) = extract_estimation_data(graph, doc, &mut scene.warnings) else {
         return emit_empty_diagnostic(
             scene,
@@ -112,6 +355,7 @@ pub(in crate::multivariate_layout) fn compile_estimation_plot(
         && data.group_b.mean > 0.0
         && data.diff > 0.0
         && data.diff_ci.is_none_or(|(lo, _)| lo > 0.0)
+        && data.diff_density.as_ref().is_none_or(|d| d.support_min > 0.0)
         && data.group_a.obs.iter().chain(data.group_b.obs.iter()).all(|o| o.value > 0.0);
     if !matches!(requested_scale, AxisScale::Linear) && !can_use_log {
         scene.warnings.push(ChartWarning::new(
@@ -123,9 +367,6 @@ pub(in crate::multivariate_layout) fn compile_estimation_plot(
     let active_y_scale = frame_graph.spec.y_axis.segments.first().map_or(AxisScale::Linear, |s| s.scale);
     let use_log_y = is_log_like(active_y_scale);
 
-    // Shared vertical data domain must cover all raw points, group CIs, and the shifted effect CI
-    // (`mean_b + diff_ci_lo ..= mean_b + diff_ci_hi` for additive/HL, or `mean_b * ratio` for geometric ratio)
-    // plus `mean_b` itself so the right floating axis sits cleanly inside the same vertical scale.
     let mut y_min = f64::INFINITY;
     let mut y_max = f64::NEG_INFINITY;
     let mut include_y = |v: f64| {
@@ -145,6 +386,10 @@ pub(in crate::multivariate_layout) fn compile_estimation_plot(
         include_y(effect_anchor_value(&data, diff_ci_lo));
         include_y(effect_anchor_value(&data, diff_ci_hi));
     }
+    if let Some(ref dens) = data.diff_density {
+        include_y(effect_anchor_value(&data, dens.support_min));
+        include_y(effect_anchor_value(&data, dens.support_max));
+    }
     if !y_min.is_finite() || !y_max.is_finite() {
         y_min = if use_log_y { 0.1 } else { 0.0 };
         y_max = 1.0;
@@ -159,9 +404,7 @@ pub(in crate::multivariate_layout) fn compile_estimation_plot(
         (y_min - y_pad, y_max + y_pad)
     };
 
-    // Reserve right panel budget for the floating difference axis, effect whisker, tick labels, and title.
     let right_budget_pt = crate::clamp_f64_safe(scene.width_pt * 0.36, 72.0, 165.0);
-    // Estimation plot has its own right floating axis; suppress standard y2 axis chrome on the left frame.
     frame_graph.spec.y2_axis = None;
     if frame_graph.spec.x_axis.title == "X" {
         frame_graph.spec.x_axis.title.clear();
@@ -196,7 +439,6 @@ pub(in crate::multivariate_layout) fn compile_estimation_plot(
     let col_a = graph.spec.palette.color_at(0);
     let col_b = graph.spec.palette.color_at(1);
 
-    // 1. Paired slope lines (behind markers) when visual paired lines are active.
     if data.draw_paired_lines && !data.paired_links.is_empty() {
         let slope_stroke = solid_stroke(Rgba8::rgba(95, 105, 118, 165), 0.9, LineDashStyle::Solid);
         for &(va, vb) in &data.paired_links {
@@ -211,7 +453,6 @@ pub(in crate::multivariate_layout) fn compile_estimation_plot(
         }
     }
 
-    // 2. Raw observations (aligned at x_a/x_b when paired slope lines active, deterministic beeswarm otherwise).
     emit_group_observations(
         scene,
         graph,
@@ -227,7 +468,6 @@ pub(in crate::multivariate_layout) fn compile_estimation_plot(
         GroupStripStyle { cx: xb_pt, max_half_w: slot_half_w, clip: left_r, color: col_b, paired: data.draw_paired_lines },
     );
 
-    // 3. Per-group center + (1 - alpha) CI summary overlays.
     let bar_offset = if data.draw_paired_lines {
         (slot_half_w * 0.72).clamp_or_lo(7.0, 14.0)
     } else if slot_half_w >= 14.0 {
@@ -240,14 +480,12 @@ pub(in crate::multivariate_layout) fn compile_estimation_plot(
     emit_group_mean_ci(scene, &data.group_a, mean_a_x, &y_axis, left_r, col_a, data.draw_paired_lines);
     emit_group_mean_ci(scene, &data.group_b, mean_b_x, &y_axis, left_r, col_b, data.draw_paired_lines);
 
-    // 4. Right-hand floating effect axis sharing exact `y_axis` scale anchored at `group_b.mean`.
     let right_avail_x0 = left_r.right() + 10.0;
     let right_avail_x1 = (scene.width_pt - 8.0).max(right_avail_x0 + 24.0);
     let right_w = right_avail_x1 - right_avail_x0;
     let effect_x = right_avail_x0 + (right_w * 0.22).clamp_or_lo(10.0, 26.0);
-    let right_spine_x = (effect_x + (right_w * 0.22).clamp_or_lo(12.0, 24.0)).min(right_avail_x1 - 22.0);
+    let right_spine_x = (effect_x + (right_w * 0.28).clamp_or_lo(14.0, 32.0)).min(right_avail_x1 - 22.0);
 
-    // Horizontal dashed alignment lines linking Group B baseline -> 0 (or 1) and Group A / effect -> Δ (or Ratio).
     let align_stroke = solid_stroke(Rgba8::rgb(90, 98, 108), 0.9, LineDashStyle::Dashed);
     let full_span_clip = RectPt::new(left_r.x, left_r.y, (right_spine_x - left_r.x).max(1.0) + 2.0, left_r.height);
     if let Some((_, y_zero_pt)) = y_axis.map_value(data.group_b.mean) {
@@ -267,7 +505,6 @@ pub(in crate::multivariate_layout) fn compile_estimation_plot(
         });
     }
 
-    // Floating difference/ratio axis spine, ticks, and title.
     render_floating_difference_axis(scene, graph, &data, &y_axis, FloatingAxisLayout { left_r, effect_x, right_spine_x, right_avail_x1 });
 
     Ok(())
@@ -433,12 +670,15 @@ fn render_floating_difference_axis(
     };
     let baseline = if is_ratio { 1.0_f64 } else { 0.0_f64 };
 
-    // Effect span covers baseline (0 or 1), effect, and any finite CI, bounded within the left axis window.
     let mut d_lo = baseline.min(data.diff);
     let mut d_hi = baseline.max(data.diff);
     if let Some((diff_ci_lo, diff_ci_hi)) = data.diff_ci {
         d_lo = d_lo.min(diff_ci_lo);
         d_hi = d_hi.max(diff_ci_hi);
+    }
+    if let Some(ref dens) = data.diff_density {
+        d_lo = d_lo.min(dens.support_min);
+        d_hi = d_hi.max(dens.support_max);
     }
     if is_ratio && is_log {
         d_lo = (d_lo / 1.12).max(max_diff_lo);
@@ -487,7 +727,6 @@ fn render_floating_difference_axis(
         clip: None,
     });
 
-    // Right-hand ticks & labels mapped via `y_axis(anchor(tick_val))` to guarantee exact scale parity.
     let policy = LocaleNumberPolicy::default();
     let mut max_lbl_w = 0.0_f64;
     for tv in &tick_vals {
@@ -512,7 +751,6 @@ fn render_floating_difference_axis(
         }
     }
 
-    // Right floating axis title (vertical, rotated +90 deg).
     let right_title = graph.spec.y2_axis.as_ref().map(|a| a.title.trim()).filter(|t| !t.is_empty()).map(String::from).unwrap_or_else(|| {
         match (data.effect_mode, data.paired) {
             (EffectMode::GeometricMeanRatio, true) => format!("Ratio of paired geometric means ({} / {})", data.group_a.label, data.group_b.label),
@@ -538,8 +776,30 @@ fn render_floating_difference_axis(
         color: Rgba8::BLACK,
     }));
 
-    // Effect estimate marker and vertical CI whisker on the floating axis (omit whisker when CI is unavailable).
-    let eff_clip = RectPt::new(effect_x - 14.0, left_r.y - 6.0, 28.0, left_r.height + 12.0);
+    // Shaded bootstrap half-violin behind the BCa CI whisker and point dot (`R26.7`).
+    let half_violin_w = (right_spine_x - effect_x - 3.0).clamp_or_lo(10.0, 26.0);
+    let eff_clip = RectPt::new(effect_x - 14.0, left_r.y - 6.0, 14.0 + half_violin_w + 4.0, left_r.height + 12.0);
+    if graph.spec.estimation.show_bootstrap_curve
+        && let Some(ref dens) = data.diff_density
+        && dens.points.len() >= 2
+    {
+        let mapped_profile: Vec<(f64, f64)> = dens.points.iter().map(|&(v, d)| (effect_anchor_value(data, v), d)).collect();
+        let violin_col = graph.spec.palette.color_at(0);
+        emit_half_violin_polygon(
+            scene,
+            &HalfViolinSpec {
+                profile: &mapped_profile,
+                base_coord_pt: effect_x,
+                signed_max_width_pt: half_violin_w,
+                val_axis: y_axis,
+                is_horizontal: false,
+                fill: FillPaint::solid(violin_col.with_alpha(95)),
+                stroke: Some(StrokePaint::solid(violin_col.with_alpha(190), 0.85)),
+                clip: eff_clip,
+            },
+        );
+    }
+
     if let Some((diff_ci_lo, diff_ci_hi)) = data.diff_ci
         && let (Some((_, y_ci_lo)), Some((_, y_ci_hi))) =
             (y_axis.map_value(effect_anchor_value(data, diff_ci_lo)), y_axis.map_value(effect_anchor_value(data, diff_ci_hi)))
@@ -551,7 +811,6 @@ fn render_floating_difference_axis(
         emit_marker(&mut scene.primitives, PointPt::new(effect_x, y_eff_pt), &eff_marker, Some(eff_clip));
     }
 
-    // Concise effect-size footer under the difference panel aligned with the X-axis ticks.
     let ci_suffix = if data.diff_ci.is_some() { format!(", {:.0}% CI", data.confidence.percent().round()) } else { String::new() };
     let (prefix, op) = match data.effect_mode {
         EffectMode::GeometricMeanRatio => ("Ratio", "/"),
@@ -698,6 +957,8 @@ fn summarize_unpaired_estimation(
 fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Option<EstimationData> {
     let mut confidence = ConfidenceLevel::DEFAULT_95;
     let mut linked_method: Option<TwoGroupMethod> = None;
+    let mut linked_boot_spec: Option<BootstrapCiSpec> = None;
+    let mut linked_res_opt: Option<&ResultSheet> = None;
     let mut stat_paired: Option<bool> = None;
     let mut welch = false;
     let mut effect_mode = EffectMode::ArithmeticMeanDiff;
@@ -706,17 +967,21 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
     let mut mv_resp_col: Option<usize> = None;
     let mut source_ds: Option<&DataSheet> = None;
 
+    let want_paired_lines = effective_paired_lines(graph);
+
     if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, |r| matches!(r.analysis.kind, AnalysisKind::TwoGroupComparison(_)))
         && let AnalysisKind::TwoGroupComparison(tg) = &res.analysis.kind
     {
+        linked_res_opt = Some(res);
         confidence = res.analysis.confidence_level;
         linked_method = Some(tg.method);
+        linked_boot_spec = tg.bootstrap_ci;
         let method_paired = matches!(
             tg.method,
             TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest
         );
         stat_paired = Some(method_paired);
-        if !method_paired && graph.spec.estimation_paired_lines {
+        if !method_paired && want_paired_lines {
             warnings.push(ChartWarning::new(
                 "paired_lines_ignored_for_unpaired_test",
                 format!("paired slope lines ignored because linked {:?} analysis is unpaired", tg.method),
@@ -748,8 +1013,12 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
         return None;
     }
 
-    let is_paired = stat_paired.unwrap_or(graph.spec.estimation_paired_lines);
-    let draw_paired_lines = is_paired && graph.spec.estimation_paired_lines;
+    if graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference && effect_mode == EffectMode::ArithmeticMeanDiff {
+        effect_mode = EffectMode::HodgesLehmannMedianDiff;
+    }
+
+    let is_paired = stat_paired.unwrap_or(want_paired_lines);
+    let draw_paired_lines = is_paired && want_paired_lines;
 
     let ds = source_ds.or_else(|| resolve_source_data_sheet_checked(graph, doc, warnings))?;
     let (label_a, mut obs_a, label_b, mut obs_b, mut paired_links) =
@@ -759,11 +1028,59 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
         retain_positive_lognormal_observations(&mut obs_a, &mut obs_b, &mut paired_links, is_paired, warnings);
     }
 
-    let (center_a, ci_a_lo, ci_a_hi, center_b, ci_b_lo, ci_b_hi, diff, diff_ci) = if is_paired {
+    let (center_a, ci_a_lo, ci_a_hi, center_b, ci_b_lo, ci_b_hi, mut diff, mut diff_ci) = if is_paired {
         summarize_paired_estimation(&paired_links, confidence, effect_mode, linked_method)?
     } else {
         summarize_unpaired_estimation(&obs_a, &obs_b, confidence, effect_mode, welch)?
     };
+
+    let use_bootstrap =
+        linked_boot_spec.is_some() || linked_res_opt.is_none() || graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference;
+
+    let mut diff_density: Option<BootstrapDensityCurve> = None;
+    if use_bootstrap {
+        let boot_spec = linked_boot_spec.unwrap_or(graph.spec.estimation.bootstrap);
+        let is_lognormal = effect_mode == EffectMode::GeometricMeanRatio;
+        let (vals_a, vals_b): (Vec<f64>, Vec<f64>) = if is_paired {
+            (paired_links.iter().map(|&(a, _)| a).collect(), paired_links.iter().map(|&(_, b)| b).collect())
+        } else {
+            (obs_a.iter().map(|o| o.value).collect(), obs_b.iter().map(|o| o.value).collect())
+        };
+        let eff_kind =
+            if graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference || effect_mode == EffectMode::HodgesLehmannMedianDiff {
+                EstimationEffectSize::MedianDifference
+            } else {
+                EstimationEffectSize::MeanDifference
+            };
+        let query = BootstrapQuery {
+            linked_res: linked_res_opt,
+            a: &vals_a,
+            b: &vals_b,
+            paired: is_paired,
+            effect: eff_kind,
+            is_lognormal,
+            confidence,
+            spec: boot_spec,
+        };
+        match resolve_bootstrap_distribution(&query) {
+            Ok(dist) => {
+                // Only override parametric CI when bootstrap CI was explicitly requested on the linked
+                // analysis or the graph is unlinked / explicitly showing MedianDifference.
+                if linked_boot_spec.is_some()
+                    || linked_res_opt.is_none()
+                    || graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference
+                {
+                    diff = dist.ci.estimate;
+                    diff_ci = Some((dist.ci.lower, dist.ci.upper));
+                }
+                diff_density = dist.density;
+            }
+            Err(_) => {
+                // Constant differences / zero variance fall back cleanly to the parametric CI without failing.
+            }
+        }
+    }
+
     if diff_ci.is_none() {
         warnings.push(ChartWarning::new(
             "estimation_plot_ci_unavailable",
@@ -779,6 +1096,7 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
         group_b: EstimationGroup { label: label_b, obs: obs_b, mean: center_b, ci_lo: ci_b_lo, ci_hi: ci_b_hi },
         diff,
         diff_ci,
+        diff_density,
         confidence,
         paired: is_paired,
         draw_paired_lines,
@@ -786,6 +1104,786 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
         paired_links: if is_paired { paired_links } else { Vec::new() },
     })
 }
+
+// ============================================================================
+// Cumming Multi-Group & Standardized Contrast Estimation Layout (R26.7)
+// ============================================================================
+
+struct CummingGroup {
+    label: String,
+    obs: Vec<ObsPoint>,
+    center: f64,
+    spread_lo: f64,
+    spread_hi: f64,
+    x_pos: f64,
+    color: Rgba8,
+}
+
+struct CummingContrast {
+    /// Index into `groups` beneath which this contrast's half-violin & CI whisker sits.
+    plot_group_idx: usize,
+    estimate: f64,
+    ci: Option<(f64, f64)>,
+    density: Option<BootstrapDensityCurve>,
+    color: Rgba8,
+}
+
+struct CummingData {
+    groups: Vec<CummingGroup>,
+    contrasts: Vec<CummingContrast>,
+    /// Paired line polylines (list of `(group_idx, value)` segments for each matched subject).
+    paired_trajectories: Vec<Vec<(usize, f64)>>,
+    effect: EstimationEffectSize,
+    paired: bool,
+    draw_paired_lines: bool,
+    x_bounds: (f64, f64),
+    cat_coords: Vec<(f64, String)>,
+}
+
+fn compute_cumming_bounds(data: &CummingData) -> ((f64, f64), (f64, f64), &'static str) {
+    let mut raw_min = f64::INFINITY;
+    let mut raw_max = f64::NEG_INFINITY;
+    for g in &data.groups {
+        for o in &g.obs {
+            raw_min = raw_min.min(o.value);
+            raw_max = raw_max.max(o.value);
+        }
+        raw_min = raw_min.min(g.spread_lo).min(g.center);
+        raw_max = raw_max.max(g.spread_hi).max(g.center);
+    }
+    if !raw_min.is_finite() || !raw_max.is_finite() {
+        raw_min = 0.0;
+        raw_max = 1.0;
+    }
+    let raw_span = raw_max - raw_min;
+    let raw_pad = if raw_span > 1e-12 { raw_span * 0.12 } else { raw_min.abs().max(1.0) * 0.15 };
+    let raw_bounds = (raw_min - raw_pad, raw_max + raw_pad);
+
+    let mut eff_min = 0.0_f64;
+    let mut eff_max = 0.0_f64;
+    for c in &data.contrasts {
+        eff_min = eff_min.min(c.estimate);
+        eff_max = eff_max.max(c.estimate);
+        if let Some((lo, hi)) = c.ci {
+            eff_min = eff_min.min(lo);
+            eff_max = eff_max.max(hi);
+        }
+        if let Some(ref d) = c.density {
+            eff_min = eff_min.min(d.support_min);
+            eff_max = eff_max.max(d.support_max);
+        }
+    }
+    let eff_span = eff_max - eff_min;
+    let eff_pad = if eff_span > 1e-12 { eff_span * 0.14 } else { 0.5 };
+    let mut eff_bounds = (eff_min - eff_pad, eff_max + eff_pad);
+    if data.effect == EstimationEffectSize::CliffsDelta {
+        eff_bounds.0 = eff_bounds.0.clamp_or_lo(-1.05, -0.05);
+        eff_bounds.1 = eff_bounds.1.clamp_or_lo(0.05, 1.05);
+    }
+
+    let contrast_title = match (data.effect, data.paired) {
+        (EstimationEffectSize::MeanDifference, true) => "Paired mean difference",
+        (EstimationEffectSize::MeanDifference, false) => "Mean difference",
+        (EstimationEffectSize::MedianDifference, true) => "Paired median difference",
+        (EstimationEffectSize::MedianDifference, false) => "Median difference",
+        (EstimationEffectSize::HedgesG, true) => "Hedges' g_z",
+        (EstimationEffectSize::HedgesG, false) => "Hedges' g",
+        (EstimationEffectSize::CliffsDelta, _) => "Cliff's \u{03b4}",
+    };
+    (raw_bounds, eff_bounds, contrast_title)
+}
+
+fn emit_cumming_paired_trajectories(
+    scene: &mut ChartScene,
+    data: &CummingData,
+    x_axis: &SegmentedAxis,
+    y_axis: &SegmentedAxis,
+    is_horizontal: bool,
+    clip: RectPt,
+) {
+    if !data.draw_paired_lines {
+        return;
+    }
+    let slope_stroke = solid_stroke(Rgba8::rgba(95, 105, 118, 155), 0.85, LineDashStyle::Solid);
+    for traj in &data.paired_trajectories {
+        let mut pts = Vec::with_capacity(traj.len());
+        for &(gi, v) in traj {
+            let mapped = if is_horizontal {
+                x_axis.map_value(v).zip(y_axis.map_value(data.groups[gi].x_pos))
+            } else {
+                x_axis.map_value(data.groups[gi].x_pos).zip(y_axis.map_value(v))
+            };
+            if let Some(((_, px), (_, py))) = mapped {
+                pts.push(PointPt::new(px, py));
+            }
+        }
+        for win in pts.windows(2) {
+            scene.primitives.push(ScenePrimitive::Path {
+                path: Path2D::line(win[0], win[1]),
+                fill: None,
+                stroke: Some(slope_stroke),
+                clip: Some(clip),
+            });
+        }
+    }
+}
+
+fn emit_cumming_contrasts(
+    scene: &mut ChartScene,
+    graph: &GraphSheet,
+    data: &CummingData,
+    eff_axes: (&SegmentedAxis, &SegmentedAxis),
+    is_horizontal: bool,
+    eff_rect: RectPt,
+) {
+    let (eff_x_axis, eff_y_axis) = eff_axes;
+    let zero_line = if is_horizontal {
+        eff_x_axis.map_value(0.0).map(|(_, x0)| (PointPt::new(x0, eff_rect.y), PointPt::new(x0, eff_rect.bottom())))
+    } else {
+        eff_y_axis.map_value(0.0).map(|(_, y0)| (PointPt::new(eff_rect.x, y0), PointPt::new(eff_rect.right(), y0)))
+    };
+    if let Some((p0, p1)) = zero_line {
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::line(p0, p1),
+            fill: None,
+            stroke: Some(solid_stroke(Rgba8::rgb(95, 105, 118), 0.9, LineDashStyle::Dashed)),
+            clip: Some(eff_rect),
+        });
+    }
+
+    let n_groups = data.groups.len().max(2) as f64;
+    let max_half_extent = if is_horizontal {
+        ((eff_rect.height / n_groups) * 0.42).clamp_or_lo(10.0, 26.0)
+    } else {
+        ((eff_rect.width / n_groups) * 0.42).clamp_or_lo(10.0, 28.0)
+    };
+    for c in &data.contrasts {
+        let group_x = data.groups[c.plot_group_idx].x_pos;
+        let Some((_, base_coord)) = (if is_horizontal { eff_y_axis.map_value(group_x) } else { eff_x_axis.map_value(group_x) }) else {
+            continue;
+        };
+        let val_axis = if is_horizontal { eff_x_axis } else { eff_y_axis };
+        if graph.spec.estimation.show_bootstrap_curve
+            && let Some(ref dens) = c.density
+            && dens.points.len() >= 2
+        {
+            emit_half_violin_polygon(
+                scene,
+                &HalfViolinSpec {
+                    profile: &dens.points,
+                    base_coord_pt: base_coord,
+                    signed_max_width_pt: if is_horizontal { -max_half_extent } else { max_half_extent },
+                    val_axis,
+                    is_horizontal,
+                    fill: FillPaint::solid(c.color.with_alpha(95)),
+                    stroke: Some(StrokePaint::solid(c.color.with_alpha(190), 0.85)),
+                    clip: eff_rect,
+                },
+            );
+        }
+        if let Some((ci_lo, ci_hi)) = c.ci
+            && let (Some((_, p_lo)), Some((_, p_hi))) = (val_axis.map_value(ci_lo), val_axis.map_value(ci_hi))
+        {
+            if is_horizontal {
+                scene.primitives.push(ScenePrimitive::Path {
+                    path: Path2D::line(PointPt::new(p_lo, base_coord), PointPt::new(p_hi, base_coord)),
+                    fill: None,
+                    stroke: Some(StrokePaint::solid(Rgba8::BLACK, 2.0)),
+                    clip: Some(eff_rect),
+                });
+            } else {
+                emit_vertical_whisker(scene, base_coord, p_lo, p_hi, 3.2, StrokePaint::solid(Rgba8::BLACK, 2.0), eff_rect);
+            }
+        }
+        if let Some((_, p_est)) = val_axis.map_value(c.estimate) {
+            let center = if is_horizontal { PointPt::new(p_est, base_coord) } else { PointPt::new(base_coord, p_est) };
+            let marker = diag_circle_marker(Rgba8::BLACK, 6.2, 0.85);
+            emit_marker(&mut scene.primitives, center, &marker, Some(eff_rect));
+        }
+    }
+}
+
+fn compile_cumming_horizontal(
+    graph: &GraphSheet,
+    doc: &ProjectDocument,
+    scene: &mut ChartScene,
+    data: &CummingData,
+    bounds: ((f64, f64), (f64, f64), &str, &str),
+) {
+    let (raw_bounds, eff_bounds, raw_y_title, contrast_title) = bounds;
+    let mut frame_cfg = graph.clone();
+    frame_cfg.spec.y2_axis = None;
+    frame_cfg.spec.y_axis.title.clear();
+    frame_cfg.spec.x_axis.title = raw_y_title.to_owned();
+    let _ = update_plot_rect_for_labels(scene, &frame_cfg.spec, &data.cat_coords, PlotMarginConfig::default());
+    let union_r = scene.plot_rect_pt;
+    let gap_pt = 16.0_f64;
+    let raw_w = ((union_r.width - gap_pt) * 0.57).max(40.0);
+    let eff_w = (union_r.width - gap_pt - raw_w).max(36.0);
+    let raw_rect = RectPt::new(union_r.x, union_r.y, raw_w, union_r.height);
+    let eff_rect = RectPt::new(raw_rect.right() + gap_pt, union_r.y, eff_w, union_r.height);
+
+    let mut left_graph = frame_cfg.clone();
+    left_graph.spec.x_axis.segments = vec![AxisSegment::default()];
+    left_graph.spec.y_axis.segments = vec![AxisSegment::default()];
+    let raw_x_axis = SegmentedAxis::build_exact(&left_graph.spec.x_axis, raw_rect.x, raw_rect.right(), raw_bounds);
+    let cat_y_axis = SegmentedAxis::build_exact(&left_graph.spec.y_axis, raw_rect.bottom(), raw_rect.y, data.x_bounds);
+    scene.plot_rect_pt = raw_rect;
+    render_cartesian_chrome_full(
+        scene,
+        &left_graph,
+        doc,
+        &ChromeAxes { x: &raw_x_axis, y: &cat_y_axis, y2: None, cat_x: None, cat_y: Some(&data.cat_coords) },
+    );
+
+    let mut right_graph = frame_cfg;
+    right_graph.spec.title.clear();
+    right_graph.spec.x_axis.title = contrast_title.to_owned();
+    right_graph.spec.x_axis.segments = vec![AxisSegment::default()];
+    right_graph.spec.y_axis.segments = vec![AxisSegment::default()];
+    right_graph.spec.y_axis.show_tick_labels = false;
+    let eff_x_axis = SegmentedAxis::build_exact(&right_graph.spec.x_axis, eff_rect.x, eff_rect.right(), eff_bounds);
+    let eff_y_axis = SegmentedAxis::build_exact(&right_graph.spec.y_axis, eff_rect.bottom(), eff_rect.y, data.x_bounds);
+    scene.plot_rect_pt = eff_rect;
+    render_cartesian_chrome_full(
+        scene,
+        &right_graph,
+        doc,
+        &ChromeAxes { x: &eff_x_axis, y: &eff_y_axis, y2: None, cat_x: None, cat_y: Some(&data.cat_coords) },
+    );
+
+    emit_cumming_paired_trajectories(scene, data, &raw_x_axis, &cat_y_axis, true, raw_rect);
+    let slot_h = if data.groups.len() >= 2 { ((raw_rect.height / (data.groups.len() as f64)) * 0.28).clamp_or_lo(5.0, 18.0) } else { 12.0 };
+    for g in &data.groups {
+        if let Some((_, cy)) = cat_y_axis.map_value(g.x_pos) {
+            emit_cumming_raw_group(
+                scene,
+                &CummingRawGroupSlot {
+                    graph,
+                    group: g,
+                    val_axis: &raw_x_axis,
+                    center_coord: cy,
+                    slot_half_span: slot_h,
+                    clip: raw_rect,
+                    paired: data.draw_paired_lines,
+                    is_horizontal: true,
+                },
+            );
+        }
+    }
+    emit_cumming_contrasts(scene, graph, data, (&eff_x_axis, &eff_y_axis), true, eff_rect);
+    scene.plot_rect_pt = union_r;
+}
+
+fn compile_cumming_estimation(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene) -> Result<(), ChartError> {
+    let Some(data) = extract_cumming_data(graph, doc, &mut scene.warnings) else {
+        return emit_empty_diagnostic(
+            scene,
+            "empty_estimation_plot",
+            "insufficient multi-group observations (need at least 2 finite values per group) for estimation plot",
+        );
+    };
+    let (raw_bounds, eff_bounds, contrast_title) = compute_cumming_bounds(&data);
+    let raw_y_title = if graph.spec.y_axis.title == "Y" || graph.spec.y_axis.title.trim().is_empty() {
+        String::from("Value")
+    } else {
+        graph.spec.y_axis.title.clone()
+    };
+
+    if graph.spec.orientation == CartesianOrientation::Horizontal {
+        compile_cumming_horizontal(graph, doc, scene, &data, (raw_bounds, eff_bounds, &raw_y_title, contrast_title));
+        return Ok(());
+    }
+
+    let policy = LocaleNumberPolicy::default();
+    let mut preview_spec = graph.spec.clone();
+    preview_spec.y2_axis = None;
+    preview_spec.y_axis.title = raw_y_title.clone();
+    preview_spec.x_axis.title.clear();
+    let y_raw_preview = SegmentedAxis::build_exact(&AxisSpec::linear(&raw_y_title), scene.height_pt - 40.0, 20.0, raw_bounds);
+    let y_eff_preview = SegmentedAxis::build_exact(&AxisSpec::linear(contrast_title), scene.height_pt - 40.0, 20.0, eff_bounds);
+    let y_preview_ticks: Vec<(f64, String)> =
+        y_raw_preview.preview_tick_labels(&policy).into_iter().chain(y_eff_preview.preview_tick_labels(&policy)).map(|lbl| (0.0, lbl)).collect();
+    let _ = update_plot_rect_for_labels(scene, &preview_spec, &y_preview_ticks, PlotMarginConfig::default());
+    let union_r = scene.plot_rect_pt;
+
+    let panel_gap = 16.0_f64;
+    let raw_h = ((union_r.height - panel_gap) * 0.56).max(36.0);
+    let eff_h = (union_r.height - panel_gap - raw_h).max(32.0);
+    let raw_rect = RectPt::new(union_r.x, union_r.y, union_r.width, raw_h);
+    let eff_rect = RectPt::new(union_r.x, raw_rect.bottom() + panel_gap, union_r.width, eff_h);
+
+    let mut top_graph = graph.clone();
+    top_graph.spec.y2_axis = None;
+    top_graph.spec.y_axis.title = raw_y_title;
+    top_graph.spec.y_axis.segments = vec![AxisSegment::default()];
+    top_graph.spec.x_axis.title.clear();
+    top_graph.spec.x_axis.show_tick_labels = false;
+    top_graph.spec.x_axis.segments = vec![AxisSegment::default()];
+    let top_x_axis = SegmentedAxis::build_exact(&top_graph.spec.x_axis, raw_rect.x, raw_rect.right(), data.x_bounds);
+    let top_y_axis = SegmentedAxis::build_exact(&top_graph.spec.y_axis, raw_rect.bottom(), raw_rect.y, raw_bounds);
+    scene.plot_rect_pt = raw_rect;
+    render_cartesian_chrome_full(
+        scene,
+        &top_graph,
+        doc,
+        &ChromeAxes { x: &top_x_axis, y: &top_y_axis, y2: None, cat_x: Some(&data.cat_coords), cat_y: None },
+    );
+
+    let mut bot_graph = graph.clone();
+    bot_graph.spec.title.clear();
+    bot_graph.spec.y2_axis = None;
+    bot_graph.spec.y_axis.title = String::from(contrast_title);
+    bot_graph.spec.y_axis.segments = vec![AxisSegment::default()];
+    if bot_graph.spec.x_axis.title == "X" {
+        bot_graph.spec.x_axis.title.clear();
+    }
+    bot_graph.spec.x_axis.segments = vec![AxisSegment::default()];
+    let bot_x_axis = SegmentedAxis::build_exact(&bot_graph.spec.x_axis, eff_rect.x, eff_rect.right(), data.x_bounds);
+    let bot_y_axis = SegmentedAxis::build_exact(&bot_graph.spec.y_axis, eff_rect.bottom(), eff_rect.y, eff_bounds);
+    scene.plot_rect_pt = eff_rect;
+    render_cartesian_chrome_full(
+        scene,
+        &bot_graph,
+        doc,
+        &ChromeAxes { x: &bot_x_axis, y: &bot_y_axis, y2: None, cat_x: Some(&data.cat_coords), cat_y: None },
+    );
+
+    emit_cumming_paired_trajectories(scene, &data, &top_x_axis, &top_y_axis, false, raw_rect);
+    let slot_half_w = ((raw_rect.width / (data.groups.len().max(2) as f64)) * 0.24).clamp_or_lo(5.0, 18.0);
+    for g in &data.groups {
+        if let Some((_, cx)) = top_x_axis.map_value(g.x_pos) {
+            emit_cumming_raw_group(
+                scene,
+                &CummingRawGroupSlot {
+                    graph,
+                    group: g,
+                    val_axis: &top_y_axis,
+                    center_coord: cx,
+                    slot_half_span: slot_half_w,
+                    clip: raw_rect,
+                    paired: data.draw_paired_lines,
+                    is_horizontal: false,
+                },
+            );
+        }
+    }
+    emit_cumming_contrasts(scene, graph, &data, (&bot_x_axis, &bot_y_axis), false, eff_rect);
+    scene.plot_rect_pt = union_r;
+    Ok(())
+}
+
+struct CummingRawGroupSlot<'a> {
+    graph: &'a GraphSheet,
+    group: &'a CummingGroup,
+    val_axis: &'a SegmentedAxis,
+    center_coord: f64,
+    slot_half_span: f64,
+    clip: RectPt,
+    paired: bool,
+    is_horizontal: bool,
+}
+
+fn emit_cumming_raw_group(scene: &mut ChartScene, slot: &CummingRawGroupSlot<'_>) {
+    let mut mapped: Vec<(usize, f64, &ObsPoint)> = Vec::with_capacity(slot.group.obs.len());
+    for (idx, obs) in slot.group.obs.iter().enumerate() {
+        if let Some((_, pv)) = slot.val_axis.map_value(obs.value) {
+            mapped.push((idx, pv, obs));
+        }
+    }
+    let dot_r = 2.2_f64;
+    let offsets = if slot.paired { vec![0.0_f64; mapped.len()] } else { compute_beeswarm_x_offsets(&mapped, dot_r * 2.1, slot.slot_half_span) };
+    let base_marker = diag_circle_marker(slot.group.color.with_alpha(205), dot_r * 2.0, 0.4);
+    for ((_, pv, obs), off) in mapped.into_iter().zip(offsets) {
+        let Some(marker) = crate::resolve_overridden_marker_for_col(
+            &slot.graph.spec,
+            &obs.source.sheet_id,
+            obs.source.col,
+            obs.source.row,
+            Some(obs.source.subcol),
+            base_marker,
+        ) else {
+            continue;
+        };
+        let center_pt = if slot.is_horizontal { PointPt::new(pv, slot.center_coord + off) } else { PointPt::new(slot.center_coord + off, pv) };
+        emit_marker(&mut scene.primitives, center_pt, &marker, Some(slot.clip));
+        scene.plotted_points.push(PlottedPointMeta {
+            center_pt,
+            radius_pt: (marker.size_pt * 0.5).max(3.0),
+            source_cell: obs.source.clone(),
+            series_label: slot.group.label.clone(),
+            value_summary: format!("{} = {}", slot.group.label, format_point_value(obs.value)),
+        });
+    }
+
+    let gap_half = 2.2_f64;
+    let bar_stroke = StrokePaint::solid(Rgba8::rgb(35, 40, 48), 1.4);
+    let Some((_, v_c)) = slot.val_axis.map_value(slot.group.center) else {
+        return;
+    };
+    let Some((_, v_lo)) = slot.val_axis.map_value(slot.group.spread_lo) else {
+        return;
+    };
+    let Some((_, v_hi)) = slot.val_axis.map_value(slot.group.spread_hi) else {
+        return;
+    };
+    if slot.is_horizontal {
+        let bar_y = (slot.center_coord - if slot.paired { 7.0 } else { slot.slot_half_span + 4.0 }).max(slot.clip.y + 3.0);
+        if v_lo < v_c - gap_half {
+            scene.primitives.push(ScenePrimitive::Path {
+                path: Path2D::line(PointPt::new(v_lo, bar_y), PointPt::new(v_c - gap_half, bar_y)),
+                fill: None,
+                stroke: Some(bar_stroke),
+                clip: Some(slot.clip),
+            });
+        }
+        if v_hi > v_c + gap_half {
+            scene.primitives.push(ScenePrimitive::Path {
+                path: Path2D::line(PointPt::new(v_c + gap_half, bar_y), PointPt::new(v_hi, bar_y)),
+                fill: None,
+                stroke: Some(bar_stroke),
+                clip: Some(slot.clip),
+            });
+        }
+    } else {
+        let bar_x = (slot.center_coord + if slot.paired { 7.0 } else { slot.slot_half_span + 4.0 }).min(slot.clip.right() - 3.0);
+        if v_hi < v_c - gap_half {
+            scene.primitives.push(ScenePrimitive::Path {
+                path: Path2D::line(PointPt::new(bar_x, v_hi), PointPt::new(bar_x, v_c - gap_half)),
+                fill: None,
+                stroke: Some(bar_stroke),
+                clip: Some(slot.clip),
+            });
+        }
+        if v_lo > v_c + gap_half {
+            scene.primitives.push(ScenePrimitive::Path {
+                path: Path2D::line(PointPt::new(bar_x, v_c + gap_half), PointPt::new(bar_x, v_lo)),
+                fill: None,
+                stroke: Some(bar_stroke),
+                clip: Some(slot.clip),
+            });
+        }
+    }
+}
+
+fn summarize_group_center_spread(vals: &[f64], use_median: bool) -> (f64, f64, f64) {
+    if use_median {
+        let sorted = sorted_finite(vals);
+        if let Some((q1, med, q3)) = quartiles_hinge(&sorted) {
+            return (med, q1, q3);
+        }
+    }
+    if let Ok(m) = SummaryMoments::from_slice(vals) {
+        let sd = m.sample_sd().unwrap_or(0.0);
+        return (m.mean, m.mean - sd, m.mean + sd);
+    }
+    (0.0, 0.0, 0.0)
+}
+
+struct CummingLinkContext<'a> {
+    confidence: ConfidenceLevel,
+    linked_boot_spec: Option<BootstrapCiSpec>,
+    linked_res_opt: Option<&'a ResultSheet>,
+    linked_two_group_paired: Option<bool>,
+    selected_cols: Option<Vec<usize>>,
+    source_ds: Option<&'a DataSheet>,
+}
+
+fn resolve_cumming_link_context<'a>(
+    graph: &GraphSheet,
+    doc: &'a ProjectDocument,
+    warnings: &mut Vec<ChartWarning>,
+) -> Option<CummingLinkContext<'a>> {
+    let mut ctx = CummingLinkContext {
+        confidence: ConfidenceLevel::DEFAULT_95,
+        linked_boot_spec: None,
+        linked_res_opt: None,
+        linked_two_group_paired: None,
+        selected_cols: None,
+        source_ds: None,
+    };
+    if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, |r| {
+        matches!(r.analysis.kind, AnalysisKind::TwoGroupComparison(_) | AnalysisKind::OneWayAnova(_))
+    }) {
+        ctx.confidence = res.analysis.confidence_level;
+        match &res.analysis.kind {
+            AnalysisKind::TwoGroupComparison(tg) => {
+                ctx.linked_res_opt = Some(res);
+                ctx.linked_boot_spec = tg.bootstrap_ci;
+                ctx.linked_two_group_paired = Some(matches!(
+                    tg.method,
+                    TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest
+                ));
+                if res.analysis.selected_data_sets.len() >= 2 {
+                    ctx.selected_cols = Some(vec![res.analysis.selected_data_sets[0], res.analysis.selected_data_sets[1]]);
+                }
+            }
+            AnalysisKind::OneWayAnova(_) if !res.analysis.selected_data_sets.is_empty() => {
+                ctx.selected_cols = Some(res.analysis.selected_data_sets.clone());
+            }
+            _ => {}
+        }
+        ctx.source_ds = resolve_analysis_source_data_sheet(res, graph, doc);
+    } else if has_blocked_matching_result(graph, doc, |r| {
+        matches!(r.analysis.kind, AnalysisKind::TwoGroupComparison(_) | AnalysisKind::OneWayAnova(_))
+    }) {
+        return None;
+    }
+    Some(ctx)
+}
+
+fn collect_cumming_raw_groups(graph: &GraphSheet, ds: &DataSheet, selected_cols: Option<&[usize]>) -> Option<Vec<(String, Vec<ObsPoint>)>> {
+    let mut raw_groups: Vec<(String, Vec<ObsPoint>)> = Vec::new();
+    match &ds.archetype {
+        TableArchetype::Column(col) if col.data_sets.len() >= 2 => {
+            let indices: Vec<usize> = selected_cols
+                .map_or_else(|| (0..col.data_sets.len()).collect(), |s| s.iter().copied().filter(|&i| i < col.data_sets.len()).collect());
+            for ci in indices {
+                let (vals, lbl) = collect_ds_active_values_with_sources(ds, ci);
+                let obs: Vec<ObsPoint> = vals.into_iter().map(|(value, source)| ObsPoint { value, source }).collect();
+                if obs.len() >= 2 {
+                    raw_groups.push((lbl, obs));
+                }
+            }
+        }
+        TableArchetype::Grouped(g) if g.data_sets.len() >= 2 => {
+            let indices: Vec<usize> =
+                selected_cols.map_or_else(|| (0..g.data_sets.len()).collect(), |s| s.iter().copied().filter(|&i| i < g.data_sets.len()).collect());
+            for ci in indices {
+                let (vals, lbl) = collect_ds_active_values_with_sources(ds, ci);
+                let obs: Vec<ObsPoint> = vals.into_iter().map(|(value, source)| ObsPoint { value, source }).collect();
+                if obs.len() >= 2 {
+                    raw_groups.push((lbl, obs));
+                }
+            }
+        }
+        TableArchetype::MultipleVariables(mv) if mv.variables.len() >= 2 => {
+            let cat_idx = graph
+                .spec
+                .multivariate
+                .as_ref()
+                .map(|m| m.x_column)
+                .filter(|&i| mv.variables.get(i).is_some_and(|v| v.role == VariableRole::Categorical))
+                .or_else(|| mv.variables.iter().position(|v| v.role == VariableRole::Categorical));
+            if let Some(ci) = cat_idx {
+                let ri = graph.spec.multivariate.as_ref().map(|m| m.y_column).filter(|&i| i < mv.variables.len() && i != ci).or_else(|| {
+                    mv.variables
+                        .iter()
+                        .enumerate()
+                        .position(|(i, v)| i != ci && matches!(v.role, VariableRole::Continuous | VariableRole::Calculated))
+                })?;
+                for lvl in column_categorical_levels(&mv.variables[ci], None) {
+                    let mut obs = Vec::new();
+                    for r in 0..mv.row_count() {
+                        if cell_token(&mv.variables[ci], r).as_deref() == Some(lvl.as_str())
+                            && let Some(val) = mv.variables[ri].cells.get(r).and_then(|c| c.active_number()).filter(|v| v.is_finite())
+                        {
+                            obs.push(ObsPoint { value: val, source: SourceCellId { sheet_id: ds.id.clone(), row: r, col: ri, subcol: 0 } });
+                        }
+                    }
+                    if obs.len() >= 2 {
+                        raw_groups.push((lvl, obs));
+                    }
+                }
+            } else {
+                for vi in 0..mv.variables.len() {
+                    let (vals, lbl) = collect_ds_active_values_with_sources(ds, vi);
+                    let obs: Vec<ObsPoint> = vals.into_iter().map(|(value, source)| ObsPoint { value, source }).collect();
+                    if obs.len() >= 2 {
+                        raw_groups.push((lbl, obs));
+                    }
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(raw_groups)
+}
+
+fn build_cumming_contrasts(
+    groups: &[CummingGroup],
+    contrast_pairs: &[(usize, usize, usize)],
+    is_paired: bool,
+    effective_effect: EstimationEffectSize,
+    ctx: &CummingLinkContext<'_>,
+    boot_spec: BootstrapCiSpec,
+    warnings: &mut Vec<ChartWarning>,
+) -> Vec<CummingContrast> {
+    let use_median = matches!(effective_effect, EstimationEffectSize::MedianDifference | EstimationEffectSize::CliffsDelta);
+    let mut contrasts = Vec::with_capacity(contrast_pairs.len());
+    for &(ctrl_idx, test_idx, plot_idx) in contrast_pairs {
+        let (vals_test, vals_ctrl): (Vec<f64>, Vec<f64>) = if is_paired {
+            let mut ctrl_by_row: BTreeMap<usize, f64> = BTreeMap::new();
+            for o in &groups[ctrl_idx].obs {
+                ctrl_by_row.insert(o.source.row, o.value);
+            }
+            let (mut vt, mut vc) = (Vec::new(), Vec::new());
+            for o in &groups[test_idx].obs {
+                if let Some(&cv) = ctrl_by_row.get(&o.source.row) {
+                    vt.push(o.value);
+                    vc.push(cv);
+                }
+            }
+            (vt, vc)
+        } else {
+            (groups[test_idx].obs.iter().map(|o| o.value).collect(), groups[ctrl_idx].obs.iter().map(|o| o.value).collect())
+        };
+
+        if vals_test.len() < 2 || vals_ctrl.len() < 2 {
+            warnings.push(ChartWarning::new(
+                "estimation_bootstrap_degenerate",
+                format!("insufficient matched observations for contrast {} vs {}", groups[test_idx].label, groups[ctrl_idx].label),
+            ));
+            continue;
+        }
+
+        let use_linked_res = if groups.len() == 2 { ctx.linked_res_opt } else { None };
+        let query = BootstrapQuery {
+            linked_res: use_linked_res,
+            a: &vals_test,
+            b: &vals_ctrl,
+            paired: is_paired,
+            effect: effective_effect,
+            is_lognormal: false,
+            confidence: ctx.confidence,
+            spec: boot_spec,
+        };
+        match resolve_bootstrap_distribution(&query) {
+            Ok(dist) => contrasts.push(CummingContrast {
+                plot_group_idx: plot_idx,
+                estimate: dist.ci.estimate,
+                ci: Some((dist.ci.lower, dist.ci.upper)),
+                density: dist.density,
+                color: groups[plot_idx].color,
+            }),
+            Err(reason) => {
+                warnings.push(ChartWarning::new(
+                    "estimation_bootstrap_degenerate",
+                    format!("bootstrap CI unavailable for {} vs {}: {reason}", groups[test_idx].label, groups[ctrl_idx].label),
+                ));
+                let fallback_est = if use_median {
+                    groups[test_idx].center - groups[ctrl_idx].center
+                } else {
+                    let mt = SummaryMoments::from_slice(&vals_test).map(|m| m.mean).unwrap_or(0.0);
+                    let mc = SummaryMoments::from_slice(&vals_ctrl).map(|m| m.mean).unwrap_or(0.0);
+                    mt - mc
+                };
+                if fallback_est.is_finite() && effective_effect != EstimationEffectSize::HedgesG {
+                    contrasts.push(CummingContrast {
+                        plot_group_idx: plot_idx,
+                        estimate: fallback_est,
+                        ci: None,
+                        density: None,
+                        color: groups[plot_idx].color,
+                    });
+                }
+            }
+        }
+    }
+    contrasts
+}
+
+fn extract_cumming_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Option<CummingData> {
+    let est_spec = &graph.spec.estimation;
+    let ctx = resolve_cumming_link_context(graph, doc, warnings)?;
+    let ds = ctx.source_ds.or_else(|| resolve_source_data_sheet_checked(graph, doc, warnings))?;
+    let mut raw_groups = collect_cumming_raw_groups(graph, ds, ctx.selected_cols.as_deref())?;
+    if raw_groups.len() < 2 {
+        return None;
+    }
+
+    let mode = est_spec.comparison_mode;
+    let is_adjacent = mode == EstimationComparisonMode::AdjacentPairs;
+    if is_adjacent && raw_groups.len() % 2 == 1 {
+        warnings.push(ChartWarning::new("estimation_adjacent_trailing_column", "adjacent-pairs mode ignored trailing unpaired column"));
+        raw_groups.pop();
+    }
+    if raw_groups.len() < 2 {
+        return None;
+    }
+
+    let want_paired_lines = effective_paired_lines(graph);
+    let is_paired = match mode {
+        EstimationComparisonMode::PairedRepeated => true,
+        EstimationComparisonMode::Auto => ctx.linked_two_group_paired.unwrap_or(want_paired_lines),
+        EstimationComparisonMode::SharedControl | EstimationComparisonMode::AdjacentPairs => false,
+    };
+    let draw_paired_lines = is_paired && (want_paired_lines || mode == EstimationComparisonMode::PairedRepeated);
+
+    let use_median = matches!(est_spec.effect_size, EstimationEffectSize::MedianDifference | EstimationEffectSize::CliffsDelta);
+    let mut x_positions: Vec<f64> = Vec::with_capacity(raw_groups.len());
+    let mut cur_x = 0.0_f64;
+    for idx in 0..raw_groups.len() {
+        if idx > 0 {
+            cur_x += if is_adjacent && idx % 2 == 0 { 1.45 } else { 1.0 };
+        }
+        x_positions.push(cur_x);
+    }
+
+    let mut groups: Vec<CummingGroup> = Vec::with_capacity(raw_groups.len());
+    let mut cat_coords: Vec<(f64, String)> = Vec::with_capacity(raw_groups.len());
+    for (idx, (label, obs)) in raw_groups.into_iter().enumerate() {
+        let vals: Vec<f64> = obs.iter().map(|o| o.value).collect();
+        let (center, spread_lo, spread_hi) = summarize_group_center_spread(&vals, use_median);
+        let color = if is_adjacent { graph.spec.palette.color_at(idx / 2) } else { graph.spec.palette.color_at(idx) };
+        let x_pos = x_positions[idx];
+        cat_coords.push((x_pos, label.clone()));
+        groups.push(CummingGroup { label, obs, center, spread_lo, spread_hi, x_pos, color });
+    }
+    let x_bounds = (-0.55, x_positions.last().copied().unwrap_or(1.0) + 0.55);
+
+    let contrast_pairs: Vec<(usize, usize, usize)> = if is_adjacent {
+        (0..(groups.len() / 2)).map(|m| (2 * m, 2 * m + 1, 2 * m + 1)).collect()
+    } else if groups.len() == 2 && mode == EstimationComparisonMode::Auto && ctx.linked_res_opt.is_some() {
+        vec![(1, 0, 0)]
+    } else {
+        (1..groups.len()).map(|j| (0, j, j)).collect()
+    };
+
+    let mut paired_trajectories: Vec<Vec<(usize, f64)>> = Vec::new();
+    if is_paired {
+        let mut by_row: BTreeMap<usize, Vec<(usize, f64)>> = BTreeMap::new();
+        for (gi, g) in groups.iter().enumerate() {
+            for o in &g.obs {
+                by_row.entry(o.source.row).or_default().push((gi, o.value));
+            }
+        }
+        for (_, mut segs) in by_row {
+            if segs.len() >= 2 {
+                segs.sort_by_key(|&(gi, _)| gi);
+                paired_trajectories.push(segs);
+            }
+        }
+    }
+
+    let mut effective_effect = est_spec.effect_size;
+    if is_paired && effective_effect == EstimationEffectSize::CliffsDelta {
+        warnings.push(ChartWarning::new(
+            "cliffs_delta_unpaired_only",
+            "Cliff's delta requires an unpaired comparison; falling back to paired median difference",
+        ));
+        effective_effect = EstimationEffectSize::MedianDifference;
+    }
+
+    let contrasts = build_cumming_contrasts(
+        &groups,
+        &contrast_pairs,
+        is_paired,
+        effective_effect,
+        &ctx,
+        ctx.linked_boot_spec.unwrap_or(est_spec.bootstrap),
+        warnings,
+    );
+    if contrasts.is_empty() {
+        return None;
+    }
+
+    Some(CummingData { groups, contrasts, paired_trajectories, effect: effective_effect, paired: is_paired, draw_paired_lines, x_bounds, cat_coords })
+}
+
+// ============================================================================
+// Shared Extraction Helpers
+// ============================================================================
 
 type ExtractedTwoGroups = (String, Vec<ObsPoint>, String, Vec<ObsPoint>, Vec<(f64, f64)>);
 
@@ -838,7 +1936,6 @@ fn pair_mv_groups(
                 by_id_b.entry(id).or_default().push(pt);
             }
         }
-        // Reverse each bucket so `.pop()` consumes in original row order.
         for bucket in by_id_b.values_mut() {
             bucket.reverse();
         }
@@ -989,7 +2086,6 @@ fn extract_two_groups_from_sheet(
                 let obs_b = raw_b.into_iter().map(|(pt, _)| pt).collect();
                 return Some((la, obs_a, lb, obs_b, Vec::new()));
             }
-            // Fallback: two numeric columns treated directly as Group A and Group B.
             let (ca, cb) = preferred_cols.filter(|&(a, b)| a < mv.variables.len() && b < mv.variables.len() && a != b).unwrap_or((0, 1));
             if paired {
                 Some(extract_paired_col_pair(

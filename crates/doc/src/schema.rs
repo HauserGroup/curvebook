@@ -978,6 +978,8 @@ fn graph_spec_schema() -> SchemaNode {
             ("x_axis", axis.clone()),
             ("y_axis", axis.clone()),
             ("y2_axis", nullable_schema(axis)),
+            ("estimation", SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() }),
+            ("volcano", SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() }),
         ],
         &[
             "kind",
@@ -1128,6 +1130,10 @@ fn result_sheet_schema() -> SchemaNode {
             ("checklist", array_schema(ref_schema(ChecklistItem::schema_name()))),
             ("cell_details", array_schema(ref_schema("ResultCellDetail"))),
             ("observation_accounting", nullable_schema(ref_schema("ObservationAccounting"))),
+            (
+                "bootstrap_distributions",
+                array_schema(SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() }),
+            ),
             ("floating_notes", floating_notes_array_schema()),
             ("color_tag", nullable_schema(ref_schema("Rgba8"))),
             ("origin", nullable_schema(ref_schema(SheetOrigin::schema_name()))),
