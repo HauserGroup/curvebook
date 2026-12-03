@@ -5323,7 +5323,7 @@ fn parse_strict_number_with_unit(expr: &str, original_title: &str) -> Result<f64
 }
 
 #[cfg(test)]
-mod r18_5_linear_spec_tests {
+mod linear_spec_tests {
     use super::{AnalysisKind, DemingErrorSpec, LeveneCenter, LeveneTestSpec, LinearRegressionSpec};
     use crate::error::CURRENT_SCHEMA_VERSION;
 

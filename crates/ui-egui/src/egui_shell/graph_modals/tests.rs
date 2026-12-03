@@ -15,13 +15,13 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::i18n::LocalePreset;
 
 use super::bubble_plot::cycle_bubble_color_column;
-use super::change_graph_type::{flatten_path_subpaths, get_or_compile_preview, triangulate_polygon_ear_clip};
-use super::helpers::convert_committed_length_to_pt;
-use super::page_layout::{arrange_layout_grid_oriented, next_unique_callout_id, oriented_page_size_pt};
-use super::r13_modals::{
+use super::canvas_modals::{
     apply_format_image_height, apply_format_image_width, apply_format_image_x, apply_format_image_y, clamp_image_crop_to_bounds,
     format_drag_value_localized, format_image_unit_suffix, parse_drag_value_localized, signed_points_to_unit, signed_unit_to_points,
 };
+use super::change_graph_type::{flatten_path_subpaths, get_or_compile_preview, triangulate_polygon_ear_clip};
+use super::helpers::convert_committed_length_to_pt;
+use super::page_layout::{arrange_layout_grid_oriented, next_unique_callout_id, oriented_page_size_pt};
 use super::{GraphModalEguiState, GraphTypeFamily, evaluate_graph_modal_button, render_graph_modal, reset_graph_modal_on_close};
 
 fn build_xy_app() -> (UiApp, SheetId, SheetId) {

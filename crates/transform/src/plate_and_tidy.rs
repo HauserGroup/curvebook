@@ -2245,7 +2245,7 @@ fn make_sheet_id(prefix: &str, title: &str) -> String {
 }
 
 #[cfg(test)]
-mod audit_w1_plate_tidy_tests {
+mod tidy_pivot_tests {
     use curvebook_doc::{DataSheet, DocError, MAX_SUBCOLUMNS};
 
     use super::{TidyColumnMapping, pivot_tidy_long_to_datasheet};

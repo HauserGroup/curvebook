@@ -18,7 +18,7 @@ use curvebook_doc::{
 use curvebook_pdf::{PdfExportOptions, render_pdf};
 use curvebook_render::{RasterImage, RenderTargetSpec, encode_png, render_scene};
 use curvebook_svg::{SvgExportOptions, render_svg};
-use curvebook_testkit::r13_datasets::{
+use curvebook_testkit::wf_extended_datasets::{
     wf51_inhibitor_triplicate_xy, wf52_sparse_agonist_4pl_xy, wf53_three_arm_survival, wf54_dual_axis_mean_sd_n_xy, wf55_multisite_grouped_cohort,
     wf56_exponential_growth_xy, wf57_schematic_rgba, wf58_descriptive_column,
 };

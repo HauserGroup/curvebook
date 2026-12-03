@@ -5,13 +5,13 @@
 mod analyze_picker;
 mod contingency;
 mod curve_ops;
+mod data_generation;
 mod descriptive_outlier;
 mod factorial_mv;
 mod helpers;
 mod linear_regression;
 mod model_formula;
 mod nested_row_t;
-mod r9_modals;
 mod result_viewer;
 mod stat_params;
 mod two_group;
@@ -25,8 +25,8 @@ use egui::Rect;
 use super::inspect_bridge::ModalCaptureReport;
 
 pub use analyze_picker::{render_analyze_sheet_modal, render_change_data_analyzed_modal, render_duplicate_analysis_modal};
+pub use data_generation::render_dialogs_r9_modal;
 pub(super) use helpers::{Wave4ModalShell, render_modal_action_button, render_mv_role_badge, render_tex_equation_preview, show_wave4_modal};
-pub use r9_modals::render_dialogs_r9_modal;
 pub use result_viewer::render_result_viewer_modal;
 pub use stat_params::{render_stat_params_modal, resolve_stat_params_banner};
 

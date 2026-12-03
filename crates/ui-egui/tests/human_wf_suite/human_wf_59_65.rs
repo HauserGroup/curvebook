@@ -15,7 +15,7 @@ use curvebook_doc::{
 };
 use curvebook_palette::LineDashStyle;
 use curvebook_svg::{SvgExportOptions, render_svg};
-use curvebook_testkit::r13_datasets::{
+use curvebook_testkit::wf_extended_datasets::{
     wf59_paired_before_after_and_inset, wf60_subset_linear_with_outliers_xy, wf61_multivariate_biomarker_grouped, wf62_five_design_trial,
     wf63_meta_analysis_forest_grouped, wf64_demographics_pyramid_grouped, wf65_longitudinal_spaghetti_xy,
 };
