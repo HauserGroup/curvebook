@@ -468,36 +468,7 @@ const SPECIAL_INTEGRATION_BINARIES: &[(&str, &str)] = &[
 // Bounded grandfathered allowlist of legacy `rNN_*` / `audit_*` / `wave*` / `gap_*` test files
 // with capped `#[test]` counts (`T2E-4` / Structural Fix #4). Never append or grow counts;
 // rename or remove entries over time.
-const GRANDFATHERED_LEGACY_TEST_FILES: &[(&str, usize)] = &[
-    ("crates/ui-egui/tests/r10_perf_suite/r10_26_workflow_run_self_test.rs", 6),
-    ("crates/ui-egui/tests/r10_perf_suite/r10_27_gap_sweep_controls.rs", 4),
-    ("crates/ui-egui/tests/r10_perf_suite/r10_28_graph_gaps.rs", 6),
-    ("crates/ui-egui/tests/r10_perf_suite/r10_28_modal_gaps.rs", 7),
-    ("crates/ui-egui/tests/r10_perf_suite/r10_core_and_spike.rs", 6),
-    ("crates/ui-egui/tests/r10_perf_suite/r10_human_wf_scaffold_smoke.rs", 2),
-    ("crates/ui-egui/tests/r10_perf_suite/r10_phase7_gates.rs", 6),
-    ("crates/ui-egui/tests/r10_perf_suite/r10_w7_r36_rm_reml.rs", 6),
-    ("crates/ui-egui/tests/r10_perf_suite/r13_8_desktop_views_p1.rs", 4),
-    ("crates/ui-egui/tests/r10_perf_suite/r13_8_desktop_views_p2.rs", 3),
-    ("crates/ui-egui/tests/r15_2_anova_and_1m_bench.rs", 3),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_da_06_hosts.rs", 4),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_p6_sec14.rs", 12),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_p7_sec18.rs", 16),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_p8_web_vws.rs", 3),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_r2_s10.rs", 7),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_w1_sec13_01.rs", 2),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_w1_sec18_01_export.rs", 3),
-    ("crates/ui-egui/tests/r15_shell_suite/audit_w1_sec18_modals.rs", 5),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_1_driver_and_i18n.rs", 4),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_1_host_inspect_raster.rs", 10),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_2_anova_coexist.rs", 4),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_4_graph_and_app_modals.rs", 9),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_4_stats_fit_power.rs", 21),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_6_wave_b_sci_modals.rs", 4),
-    ("crates/ui-egui/tests/r15_shell_suite/r18_5_linear_deming.rs", 3),
-    ("crates/ui-egui/tests/r15_shell_suite/r18_7_spline_lowess.rs", 1),
-    ("crates/ui-egui/tests/r15_shell_suite/r19_2_levene_ui.rs", 2),
-];
+const GRANDFATHERED_LEGACY_TEST_FILES: &[(&str, usize)] = &[];
 
 const GRANDFATHERED_LEGACY_SRC_FILES: &[(&str, usize)] = &[
     ("crates/testkit/src/r13_datasets.rs", 2),
@@ -715,7 +686,6 @@ pub fn check_integration_test_binaries(root: &Path) -> Vec<HygieneViolation> {
             name.starts_with("r10_")
                 || name.starts_with("human_wf_")
                 || name.contains("perf")
-                || name == "r15_2_anova_and_1m_bench"
                 || SPECIAL_INTEGRATION_BINARIES.contains(&(pkg_rel.as_str(), name))
         };
         let mut general_bins = Vec::new();

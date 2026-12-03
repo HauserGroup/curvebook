@@ -6,7 +6,7 @@ use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
 use curvebook_ui_egui::interaction::ViewportMetrics;
 use serde_json::json;
 
-use super::r15_4_stats_fit_power::{make_driver, seed_rich_project_app};
+use super::stats_and_fit_modals::{make_driver, seed_rich_project_app};
 
 type BoxRes = Result<(), Box<dyn std::error::Error>>;
 

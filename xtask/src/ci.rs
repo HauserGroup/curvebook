@@ -13,7 +13,7 @@ use crate::{
 // Keep genuine benchmark, throughput, and anti-DoS wall-clock suites off the parallel correctness
 // runner while letting pure functional GUI/routing/shaping suites (`human_wf_suite`, `r10_ui_shaping`,
 // `desktop_suite`, and non-benchmark `r10_perf_suite` modules) execute in parallel in `ci tests` and `ci quick`.
-pub(crate) const PERFORMANCE_FILTER: &str = "(binary(*perf*) & not binary(r10_perf_suite)) | binary(r15_2_anova_and_1m_bench) | (binary(r10_perf_suite) & (test(/^grid_perf_s1::spike_s1_/) | test(=r10_phase7_gates::r10_22_b1_cold_startup_under_3s_budget) | test(=r10_phase7_gates::r10_22_b2_mv_categorical_summary_10k_rows_20plus_levels_latency)))";
+pub(crate) const PERFORMANCE_FILTER: &str = "(binary(*perf*) & not binary(r10_perf_suite)) | binary(anova_and_1m_perf) | (binary(r10_perf_suite) & (test(/^grid_perf_s1::spike_s1_/) | test(=perf_gates::r10_22_b1_cold_startup_under_3s_budget) | test(=perf_gates::r10_22_b2_mv_categorical_summary_10k_rows_20plus_levels_latency)))";
 const HOSTED_STAGES: &[&str] = &["policy", "lint", "tests", "doctests", "features", "performance"];
 
 pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
@@ -261,7 +261,7 @@ mod tests {
     fn performance_filter_serializes_benchmarks_without_sweeping_functional_gui_suites() {
         for needle in [
             "binary(*perf*)",
-            "binary(r15_2_anova_and_1m_bench)",
+            "binary(anova_and_1m_perf)",
             "test(/^grid_perf_s1::spike_s1_/)",
             "r10_22_b1_cold_startup_under_3s_budget",
             "r10_22_b2_mv_categorical_summary_10k_rows_20plus_levels_latency",

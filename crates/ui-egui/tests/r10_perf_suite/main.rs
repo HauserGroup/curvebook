@@ -7,14 +7,5 @@ mod common;
 mod human_wf_common;
 
 mod grid_perf_s1;
-mod r10_26_workflow_run_self_test;
-mod r10_27_gap_sweep_controls;
-mod r10_28_graph_gaps;
-mod r10_28_modal_gaps;
-mod r10_core_and_spike;
-mod r10_human_wf_scaffold_smoke;
-mod r10_phase7_gates;
-mod r10_w7_r36_rm_reml;
-mod r13_8_desktop_views_p1;
-mod r13_8_desktop_views_p2;
+mod perf_gates;
 mod suite_helpers;

@@ -258,7 +258,7 @@ jobs:
           save-if: ${{ github.event_name != 'schedule' }}
       - name: Run 1M-cell Column Go/No-Go release benchmark
         if: matrix.arch == 'x86_64'
-        run: cargo test --release --locked -p curvebook-ui-egui --test r15_2_anova_and_1m_bench r15_2_gonogo_1m_column_matched_benchmark_release -- --ignored --exact --nocapture
+        run: cargo test --release --locked -p curvebook-ui-egui --test anova_and_1m_perf r15_2_gonogo_1m_column_matched_benchmark_release -- --ignored --exact --nocapture
       - name: Run release throughput and CLI perf budget gates
         if: matrix.arch == 'x86_64'
         run: |

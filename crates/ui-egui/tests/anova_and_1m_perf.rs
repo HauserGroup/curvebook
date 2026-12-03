@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-//! Wave 2 (`R15.2`) QA & Go/No-Go benchmark suite (`crates/ui-egui/tests/r15_2_anova_and_1m_bench.rs`):
+//! Wave 2 (`R15.2`) QA & Go/No-Go benchmark suite (`crates/ui-egui/tests/anova_and_1m_perf.rs`):
 //! - Legacy baseline & `egui` matched `1,000,000`-cell `Column` (`1,000 cols × 1,000 rows × 1 subcol`)
 //!   frame time (`<= 16.67 ms`) and input-to-paint latency (`<= 50 ms`) benchmarks at `1280×800`
 //!   across `1.0x` and `2.0x` DPI in `--release`.
@@ -281,7 +281,7 @@ fn run_egui_1m_column_benchmark(dpi_scale: f64, steady_frames: usize, input_even
 }
 
 #[test]
-#[ignore = "Wave 2 Go/No-Go 1M-cell Column release benchmark; run with `cargo test --release -p curvebook-ui-egui --test r15_2_anova_and_1m_bench -- --nocapture --ignored`"]
+#[ignore = "Wave 2 Go/No-Go 1M-cell Column release benchmark; run with `cargo test --release -p curvebook-ui-egui --test anova_and_1m_perf -- --nocapture --ignored`"]
 fn r15_2_gonogo_1m_column_matched_benchmark_release() {
     if cfg!(debug_assertions) {
         panic!("Go/No-Go 1M benchmark MUST run in --release mode");
