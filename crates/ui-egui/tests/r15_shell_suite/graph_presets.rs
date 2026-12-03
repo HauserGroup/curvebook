@@ -44,9 +44,9 @@ fn r16_20_desktop_picker_and_headless_set_kind_parity_undo_and_rejection() -> Te
     fn seed_pair() -> Result<(UiApp, Session), String> {
         let mut sess = Session::new();
         for (cmd, params) in [
-            ("sheet.createData", json!({ "sheet_id": "ds-xy", "title": "XY", "archetype": "xy", "cols": 2, "rows": 4, "replicates": 2 })),
-            ("sheet.createData", json!({ "sheet_id": "ds-grp", "title": "Grouped", "archetype": "grouped", "cols": 2, "rows": 3, "replicates": 3 })),
-            ("sheet.createData", json!({ "sheet_id": "ds-col", "title": "Column", "archetype": "column", "cols": 2, "rows": 5 })),
+            ("sheet.createData", json!({ "sheet_id": "ds-xy", "title": "XY", "kind": "xy", "cols": 2, "rows": 4, "replicates": 2 })),
+            ("sheet.createData", json!({ "sheet_id": "ds-grp", "title": "Grouped", "kind": "grouped", "cols": 2, "rows": 3, "replicates": 3 })),
+            ("sheet.createData", json!({ "sheet_id": "ds-col", "title": "Column", "kind": "column", "cols": 2, "rows": 5 })),
             ("graph.create", json!({ "sheet_id": "g-xy", "data_sheet_id": "ds-xy", "kind": "xy" })),
             ("graph.create", json!({ "sheet_id": "g-grp", "data_sheet_id": "ds-grp", "kind": "grouped" })),
             ("graph.create", json!({ "sheet_id": "g-hist", "data_sheet_id": "ds-col", "kind": "column" })),

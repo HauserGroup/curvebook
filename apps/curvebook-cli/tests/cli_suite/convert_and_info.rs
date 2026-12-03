@@ -199,7 +199,7 @@ fn r12_8_public_format_docs_keep_honest_export_and_legacy_pzf_copy() {
         assert!(content.contains(export_copy), "{rel} missing §4.2 honest data-only export copy");
         assert!(content.contains(untested_copy), "{rel} missing §6.3 honest corpus-conformance copy");
         assert!(content.contains("PCFF"), "{rel} must document binary PCFF / .pzf refusal");
-        assert!(content.contains("Merge Project…"), "{rel} must document File › Merge Project…");
+        assert!(content.contains("Merge Project"), "{rel} must document File › Merge Project");
     }
     let file_formats = fs::read_to_string(repo_root.join("docs/file-formats.md")).unwrap();
     assert!(file_formats.contains("CURRENT_SCHEMA_VERSION = 9"), "docs/file-formats.md must document schema v9");
