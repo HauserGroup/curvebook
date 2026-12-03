@@ -22,7 +22,7 @@ const MIGRATION_STEPS: &[VersionStep] = &[
 
 const _: () = assert!(MIGRATION_STEPS.len() == CURRENT_SCHEMA_VERSION as usize);
 
-/// Migrate a deserialized JSON [`ProjectDocument`] forward step-by-step from `from_version` to
+/// Migrate a deserialized JSON [`curvebook_doc::ProjectDocument`] forward step-by-step from `from_version` to
 /// [`CURRENT_SCHEMA_VERSION`], filling backwards-compatible optional fields and rejecting unsupported
 /// future major schemas cleanly.
 pub fn migrate_document_json(value: serde_json::Value, from_version: u32) -> Result<serde_json::Value, FormatError> {
