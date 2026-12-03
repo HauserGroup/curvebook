@@ -1768,7 +1768,7 @@ pub(crate) fn exec_graph_set_series(ctx: &mut Ctx<'_>, params: GraphSetSeriesPar
             let patch_val = Value::Object(params.patch_fields);
             let parsed_patch = parse_series_patch(&patch_val, false)?;
             if params.series_index.is_some() || params.data_set_index.is_some() || has_patch {
-                let target_idx = resolve_series_target_index(spec, params.series_index, params.data_set_index)?;
+                let target_idx = resolve_series_target_index(spec, params.series_index, params.data_set_index, None)?;
                 if let Some(s) = spec.series.get_mut(target_idx) {
                     apply_parsed_series_patch(s, &parsed_patch)?;
                 }
@@ -1867,12 +1867,33 @@ fn apply_series_array_update(spec: &mut GraphSpec, series_list: &[Value], replac
         } else if series_list.len() < existing_len
             && let Some(ds_idx) = parse_item_usize_index(item, "data_set_index", pos)?
         {
-            spec.series.iter().position(|s| s.data_set_index == ds_idx).ok_or_else(|| {
-                EngineError::with_code(
-                    ErrorCode::BadInput,
-                    format!("`series[{pos}].data_set_index` ({ds_idx}) does not match any existing series on this graph"),
-                )
-                .with_details(json!({ "pointer": format!("/series/{pos}/data_set_index") }))
+            let source_filter = match item.get("source_sheet_id") {
+                Some(raw) if !raw.is_null() => {
+                    let s = raw.as_str().ok_or_else(|| {
+                        EngineError::with_code(ErrorCode::BadInput, format!("`series[{pos}].source_sheet_id` must be a string"))
+                            .with_details(json!({ "pointer": format!("/series/{pos}/source_sheet_id") }))
+                    })?;
+                    Some(parse_sheet_id(s)?)
+                }
+                _ => None,
+            };
+            let matched = if let Some(ref src) = source_filter {
+                spec.series.iter().position(|s| s.source_sheet_id == *src && s.data_set_index == ds_idx).or_else(|| {
+                    let mut ds_matches = spec.series.iter().enumerate().filter(|(_, s)| s.data_set_index == ds_idx).map(|(i, _)| i);
+                    let first = ds_matches.next()?;
+                    if ds_matches.next().is_none() { Some(first) } else { None }
+                })
+            } else {
+                spec.series.iter().position(|s| s.data_set_index == ds_idx)
+            };
+            matched.ok_or_else(|| {
+                let msg = match source_filter {
+                    Some(src) => format!(
+                        "`series[{pos}]` (`source_sheet_id`: `{src}`, `data_set_index`: {ds_idx}) does not match any existing series on this graph"
+                    ),
+                    None => format!("`series[{pos}].data_set_index` ({ds_idx}) does not match any existing series on this graph"),
+                };
+                EngineError::with_code(ErrorCode::BadInput, msg).with_details(json!({ "pointer": format!("/series/{pos}/data_set_index") }))
             })?
         } else {
             pos
@@ -1888,8 +1909,8 @@ pub(crate) fn exec_graph_set_regression_overlay(ctx: &mut Ctx<'_>, params: Graph
     let id = parse_sheet_id(&params.sheet_id)?;
     let clear = params.clear.unwrap_or(false);
 
-    let overlay = if clear {
-        None
+    let (overlay, overlay_source_sheet_id) = if clear {
+        (None, None)
     } else {
         let res_raw = params.result_sheet_id.as_deref().ok_or_else(|| {
             EngineError::with_code(ErrorCode::BadInput, "missing required parameter `result_sheet_id`")
@@ -1897,15 +1918,19 @@ pub(crate) fn exec_graph_set_regression_overlay(ctx: &mut Ctx<'_>, params: Graph
                 .with_details(json!({ "pointer": "/result_sheet_id" }))
         })?;
         let res_id = parse_sheet_id(res_raw)?;
-        let _ = require_result_sheet(ctx.session.document(), &res_id)?;
+        let res_sheet = require_result_sheet(ctx.session.document(), &res_id)?;
+        let source_sheet_id = res_sheet.analysis.source_sheet_id.clone();
         let sample_segments = params.sample_segments.unwrap_or(256).clamp_or_lo(256, 1024);
-        Some(RegressionOverlaySpec {
-            result_sheet_id: res_id,
-            sample_segments,
-            show_confidence_band: params.show_confidence_band.unwrap_or(false),
-            show_prediction_band: params.show_prediction_band.unwrap_or(false),
-            shaded_ribbon: params.shaded_ribbon.unwrap_or(false),
-        })
+        (
+            Some(RegressionOverlaySpec {
+                result_sheet_id: res_id,
+                sample_segments,
+                show_confidence_band: params.show_confidence_band.unwrap_or(false),
+                show_prediction_band: params.show_prediction_band.unwrap_or(false),
+                shaded_ribbon: params.shaded_ribbon.unwrap_or(false),
+            }),
+            source_sheet_id,
+        )
     };
 
     mutate_graph_sheet(&mut ctx.session.doc, &id, true, true, |_, spec| {
@@ -1918,7 +1943,7 @@ pub(crate) fn exec_graph_set_regression_overlay(ctx: &mut Ctx<'_>, params: Graph
                 s.regression_overlay = overlay.clone();
             }
         } else {
-            let idx = resolve_series_target_index(spec, params.series_index, params.data_set_index)?;
+            let idx = resolve_series_target_index(spec, params.series_index, params.data_set_index, overlay_source_sheet_id.as_ref())?;
             if let Some(s) = spec.series.get_mut(idx) {
                 s.regression_overlay = overlay;
             }
@@ -2939,7 +2964,12 @@ fn default_series_like(spec: &GraphSpec, data_set_index: usize) -> SeriesSpec {
     }
 }
 
-fn resolve_series_target_index(spec: &GraphSpec, series_index: Option<usize>, data_set_index: Option<usize>) -> Result<usize, EngineError> {
+fn resolve_series_target_index(
+    spec: &GraphSpec,
+    series_index: Option<usize>,
+    data_set_index: Option<usize>,
+    source_sheet_id: Option<&curvebook_doc::SheetId>,
+) -> Result<usize, EngineError> {
     if let Some(idx) = series_index {
         if idx >= spec.series.len() {
             return Err(EngineError::with_code(ErrorCode::BadInput, format!("`series_index` {idx} out of bounds ({} series)", spec.series.len()))
@@ -2951,11 +2981,19 @@ fn resolve_series_target_index(spec: &GraphSpec, series_index: Option<usize>, da
         return spec
             .series
             .iter()
-            .position(|s| s.data_set_index == ds_idx)
-            .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("no series bound to `data_set_index` {ds_idx}")));
+            .position(|s| s.data_set_index == ds_idx && source_sheet_id.is_none_or(|src| s.source_sheet_id == *src))
+            .ok_or_else(|| match source_sheet_id {
+                Some(src) => EngineError::with_code(ErrorCode::NotFound, format!("no series bound to source `{src}` and `data_set_index` {ds_idx}")),
+                None => EngineError::with_code(ErrorCode::NotFound, format!("no series bound to `data_set_index` {ds_idx}")),
+            });
     }
     if spec.series.is_empty() {
         return Err(EngineError::with_code(ErrorCode::Conflict, "graph has no series configured"));
+    }
+    if let Some(src) = source_sheet_id
+        && let Some(idx) = spec.series.iter().position(|s| s.source_sheet_id == *src)
+    {
+        return Ok(idx);
     }
     Ok(0)
 }

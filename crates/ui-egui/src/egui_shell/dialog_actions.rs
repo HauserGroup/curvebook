@@ -125,22 +125,40 @@ fn commit_import_project_mode_action(app: &mut UiApp, merge: bool) -> Result<Val
     Ok(json!({ "action": "ok", "command_id": exec_cmd, "merge": merge, "closed": true, "mutated": out.mutated, "payload": out.payload }))
 }
 
-fn commit_save_edit_params_default_action(app: &mut UiApp) -> Value {
+pub(crate) fn save_edit_params_as_default(app: &mut UiApp) {
     sync_edit_params_text_buffers(app);
+    let _ = crate::dialogs_canvas::sync_fit_parameter_inputs(app);
     if let Some(mut spec) = app.canvas_dialogs.edit_params.draft.clone() {
-        if let AnalysisKind::DescriptiveStats(ref mut desc) = spec.kind {
-            desc.save_as_default = false;
-            if !desc.normality_only {
-                app.set_saved_descriptive_default(Some(desc.clone()));
+        match &mut spec.kind {
+            AnalysisKind::OneWayAnova(_) => {
+                app.egui_views.anova_modal.saved_default_spec = Some(spec.clone());
+                app.egui_views.anova_modal.method_saved_as_default = true;
             }
+            AnalysisKind::NonlinearRegression(_) => {
+                app.egui_views.fit_modal.saved_default_spec = Some(spec.clone());
+                app.egui_views.fit_modal.method_saved_as_default = true;
+            }
+            AnalysisKind::DescriptiveStats(desc) => {
+                desc.save_as_default = false;
+                if !desc.normality_only {
+                    app.set_saved_descriptive_default(Some(desc.clone()));
+                }
+            }
+            _ => {}
         }
         let key = super::stats_modals::saved_default_kind_key(&spec.kind);
         app.egui_views.stats_modals.saved_defaults.retain(|d| super::stats_modals::saved_default_kind_key(&d.kind) != key);
         app.egui_views.stats_modals.saved_defaults.push(spec);
         app.egui_views.stats_modals.method_saved_as_default = true;
     } else {
+        app.egui_views.anova_modal.method_saved_as_default = true;
         app.egui_views.stats_modals.method_saved_as_default = true;
+        app.egui_views.fit_modal.method_saved_as_default = true;
     }
+}
+
+fn commit_save_edit_params_default_action(app: &mut UiApp) -> Value {
+    save_edit_params_as_default(app);
     json!({ "action": "save_default", "saved": true })
 }
 
@@ -625,17 +643,30 @@ fn auto_attach_fit_overlay_if_linked_xy_unattached(app: &mut UiApp, res_id: &She
         }) else {
             return Ok(());
         };
-        let matching_indices: Vec<usize> =
-            graph.spec.series.iter().enumerate().filter(|(_, s)| fitted_data_sets.contains(&s.data_set_index)).map(|(i, _)| i).collect();
+        let matching_indices: Vec<usize> = graph
+            .spec
+            .series
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.source_sheet_id == *src_id && fitted_data_sets.contains(&s.data_set_index))
+            .map(|(i, _)| i)
+            .collect();
         if matching_indices.is_empty() {
             return Ok(());
         }
         let all_series = matching_indices.len() == graph.spec.series.len();
-        let show_confidence_band = !matches!(&rs.analysis.kind, AnalysisKind::NonlinearRegression(nl) if nl.method == FitMethod::RobustCauchy);
-        (graph.id.clone(), all_series, matching_indices, show_confidence_band)
+        let (show_confidence_band, show_prediction_band) = match &rs.analysis.kind {
+            AnalysisKind::NonlinearRegression(nl) => {
+                (nl.confidence_bands && nl.method != FitMethod::RobustCauchy, nl.prediction_bands && nl.method != FitMethod::RobustCauchy)
+            }
+            AnalysisKind::LinearRegression(lr) => (lr.confidence_bands, lr.prediction_bands),
+            AnalysisKind::SimpleLogisticRegression(sl) => (sl.confidence_bands, false),
+            _ => (true, false),
+        };
+        (graph.id.clone(), all_series, matching_indices, show_confidence_band, show_prediction_band)
     };
 
-    let (graph_id, all_series, matching_indices, show_confidence_band) = plan;
+    let (graph_id, all_series, matching_indices, show_confidence_band, show_prediction_band) = plan;
     if all_series {
         let _ = app.execute_command(
             "graph.setRegressionOverlay",
@@ -643,7 +674,7 @@ fn auto_attach_fit_overlay_if_linked_xy_unattached(app: &mut UiApp, res_id: &She
                 "sheet_id": graph_id.as_str(),
                 "result_sheet_id": res_id.as_str(),
                 "show_confidence_band": show_confidence_band,
-                "show_prediction_band": false,
+                "show_prediction_band": show_prediction_band,
                 "all_series": true,
             }),
         )?;
@@ -655,7 +686,7 @@ fn auto_attach_fit_overlay_if_linked_xy_unattached(app: &mut UiApp, res_id: &She
                     "sheet_id": graph_id.as_str(),
                     "result_sheet_id": res_id.as_str(),
                     "show_confidence_band": show_confidence_band,
-                    "show_prediction_band": false,
+                    "show_prediction_band": show_prediction_band,
                     "series_index": series_index,
                 }),
             )?;
@@ -923,24 +954,75 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
     Ok(json!({ "action": action, "mutated": primary_out.mutated, "closed": close, "payload": primary_out.payload }))
 }
 
-fn commit_command_palette_action(app: &mut UiApp) -> Result<Value, EngineError> {
+pub(crate) fn commit_command_palette_action(app: &mut UiApp) -> Result<Value, EngineError> {
     let hits = app.canvas_dialogs.command_palette.matches_for_session(app.session());
     let selected = hits
         .get(app.canvas_dialogs.command_palette.selected_index)
         .or_else(|| hits.first())
         .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, "no matching command in palette"))?
         .clone();
-    if let Some(res) = dispatch_ui_command_as_ui(app, selected.id, &Value::Null)? {
-        if app.canvas_dialogs.active_dialog == ActiveDialog::CommandPalette {
-            app.canvas_dialogs.close_dialog();
-        }
-        return Ok(json!({ "action": "ok", "command_id": selected.id, "result": res }));
+    if !selected.enabled {
+        return Err(disabled_err(format!("command `{}` is currently disabled", selected.id)));
     }
-    let out = app.execute_command(selected.id, Value::Null)?;
     if app.canvas_dialogs.active_dialog == ActiveDialog::CommandPalette {
         app.canvas_dialogs.close_dialog();
     }
-    Ok(json!({ "action": "ok", "command_id": selected.id, "mutated": out.mutated, "payload": out.payload }))
+    let is_ui = matches!(selected.origin, crate::dialogs_canvas::CommandOrigin::Ui);
+    if let Some(route) = super::command_palette::resolve_shell_command_route(app, selected.id, is_ui) {
+        match route {
+            super::command_palette::PaletteCommandRoute::DirectIntent(intent) => {
+                let mut intents = super::PendingUiIntents::new();
+                intents.push(intent);
+                let outcomes = intents.commit_if_settled(app, false)?;
+                let (mutated, payload) = match outcomes.into_iter().next() {
+                    Some(super::UiIntentOutcome::Engine { outcome, .. }) => (outcome.mutated, outcome.payload),
+                    Some(super::UiIntentOutcome::Ui { result, .. }) => (false, result.unwrap_or(Value::Null)),
+                    _ => (false, Value::Null),
+                };
+                return Ok(json!({ "action": "ok", "command_id": selected.id, "mutated": mutated, "payload": payload }));
+            }
+            super::command_palette::PaletteCommandRoute::UiCommand { command_id, params } => {
+                if let Some(res) = dispatch_ui_command_as_ui(app, &command_id, &params)? {
+                    return Ok(json!({ "action": "ok", "command_id": selected.id, "result": res }));
+                }
+                if crate::menus::is_desktop_host_routed_command(&command_id) {
+                    return Err(EngineError::with_code(
+                        ErrorCode::Conflict,
+                        format!("command `{command_id}` requires desktop host confirmation or file dialog"),
+                    ));
+                }
+                let out = app.execute_command(&command_id, params)?;
+                return Ok(json!({ "action": "ok", "command_id": selected.id, "mutated": out.mutated, "payload": out.payload }));
+            }
+            super::command_palette::PaletteCommandRoute::EngineCommand { command_id, params } => {
+                let out = app.execute_command(&command_id, params)?;
+                return Ok(json!({ "action": "ok", "command_id": selected.id, "mutated": out.mutated, "payload": out.payload }));
+            }
+        }
+    }
+    match crate::control_io::host_routing::resolve_host_command_route(app, app.session().file_path(), selected.id) {
+        Ok(crate::control_io::host_routing::HostCommandRoute::UiCommand { ui_command_id, params }) => {
+            if let Some(res) = dispatch_ui_command_as_ui(app, &ui_command_id, &params)? {
+                return Ok(json!({ "action": "ok", "command_id": selected.id, "result": res }));
+            }
+            Err(EngineError::with_code(ErrorCode::BadInput, format!("unsupported palette UI command `{ui_command_id}`")))
+        }
+        Ok(crate::control_io::host_routing::HostCommandRoute::EngineCommand { engine_command_id, params }) => {
+            if matches!(engine_command_id.as_str(), "project.new" | "file.new") && app.session.is_dirty() {
+                return Err(EngineError::with_code(
+                    ErrorCode::Conflict,
+                    format!("command `{engine_command_id}` requires unsaved-changes confirmation"),
+                ));
+            }
+            let out = app.execute_command(&engine_command_id, params)?;
+            Ok(json!({ "action": "ok", "command_id": selected.id, "mutated": out.mutated, "payload": out.payload }))
+        }
+        Ok(
+            crate::control_io::host_routing::HostCommandRoute::UiDialogOpener { .. }
+            | crate::control_io::host_routing::HostCommandRoute::HostAction { .. },
+        ) => Err(EngineError::with_code(ErrorCode::Conflict, format!("command `{}` requires a desktop host action or dialog opener", selected.id))),
+        Err(msg) => Err(bad_input(msg)),
+    }
 }
 
 fn commit_single_intent(app: &mut UiApp, intent: Option<curvebook_tools::ToolCommandIntent>, close: bool) -> Result<Value, EngineError> {

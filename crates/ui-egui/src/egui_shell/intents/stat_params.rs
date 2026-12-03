@@ -12,8 +12,8 @@ use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, DuplicateChoice, EditAnalysisParametersState};
 use crate::modal_predicates::{
     is_reml_mixed_effects_active, r1_paired_or_matched_allowed, r1_sphericity_or_reml_control, r1b_post_hoc_option_enabled,
-    r1b_sphericity_correction, r2_assume_gaussian_allowed, r2_one_way_lognormal_allowed, r2_parametric_post_hoc_method, r3_control_column_picker,
-    r4_two_group_diagnostics, r6_contingency_ci_selector, r7_correlation_heatmap_toggle, r9_pvalue_precision_spinner, source_table_shape,
+    r1b_sphericity_correction, r2_assume_gaussian_allowed, r2_one_way_lognormal_allowed, r3_control_column_picker, r4_two_group_diagnostics,
+    r6_contingency_ci_selector, r7_correlation_heatmap_toggle, r9_pvalue_precision_spinner, source_table_shape,
 };
 
 fn conflict(msg: impl Into<String>) -> EngineError {
@@ -326,9 +326,8 @@ fn set_multiplicity_method(app: &mut UiApp, raw: &str) -> Result<(), EngineError
     let ep = &app.canvas_dialogs.edit_params;
     let method = parse_mult_method(raw, ep.control_column)?;
     if matches!(ep.draft.as_ref().map(|d| &d.kind), Some(AnalysisKind::MultipleRowTTests(_))) {
-        let nonparam = matches!(ep.draft.as_ref().map(|d| &d.kind), Some(AnalysisKind::MultipleRowTTests(m)) if m.nonparametric);
-        if !r2_parametric_post_hoc_method(!nonparam, method).enabled {
-            return Err(conflict("Parametric multiplicity disabled in nonparametric mode."));
+        if !crate::modal_predicates::r1b_is_reml_allowed_post_hoc(method) {
+            return Err(conflict(format!("Multiple-row t-tests only support raw-p multiplicity adjustments (not `{method:?}`).")));
         }
         if let Some(spec) = &mut app.canvas_dialogs.edit_params.draft
             && let AnalysisKind::MultipleRowTTests(mut mr) = spec.kind.clone()

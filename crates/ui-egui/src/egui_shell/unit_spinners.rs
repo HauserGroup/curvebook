@@ -226,6 +226,7 @@ struct ScrubChipBounds {
     focus_chip_flag: Id,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_scrub_text_editor(
     ui: &mut Ui,
     bounds: &ScrubChipBounds,
@@ -234,6 +235,7 @@ fn render_scrub_text_editor(
     tokens: &Tokens,
     state: &mut ScrubUnitFieldState,
     committed_value: &mut Option<f64>,
+    step_cancelled: &mut bool,
 ) {
     let edit_id = Id::unique(("scrub_unit_edit", cfg.widget_id));
     let row_h = tokens.metrics.min_hit_target_pt;
@@ -257,6 +259,8 @@ fn render_scrub_text_editor(
     if escape_pressed {
         state.editing = false;
         state.draft_text.clear();
+        state.drag_current_value = bounds.clamped_in;
+        *step_cancelled = true;
         ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_chip_flag, true));
         ui.ctx().request_repaint();
     } else if enter_pressed || edit.lost_focus() {
@@ -345,12 +349,15 @@ fn render_scrub_value_chip(
         if val_btn.hovered() && !state.dragging {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
-        apply_drag_interaction(&val_btn, ui, cfg, bounds, state, committed_value);
+        apply_drag_interaction(&val_btn, ui, cfg, bounds, state, committed_value, step_cancelled);
 
         let has_chip_focus = val_btn.has_focus() || just_focused;
         let kb_activate = has_chip_focus && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space));
         if val_btn.clicked() && !kb_activate && !state.dragging {
-            state.stepping = false;
+            if state.stepping {
+                state.stepping = false;
+                *step_cancelled = true;
+            }
             state.editing = true;
             state.draft_text = formatted;
             ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_edit_flag, true));
@@ -559,12 +566,23 @@ pub fn render_scrub_unit_field(
     let mut step_cancelled = false;
     let mut unit_switched_conversion = false;
 
-    if !cfg.enabled && state.stepping {
-        state.stepping = false;
-        let finalized = state.drag_current_value.clamp_or_lo(min_val, max_val);
-        if (finalized - clamped_in).abs() > 1e-9 {
-            state.last_committed_value = Some(finalized);
-            committed_value = Some(finalized);
+    if !cfg.enabled {
+        if state.stepping {
+            state.stepping = false;
+            let finalized = state.drag_current_value.clamp_or_lo(min_val, max_val);
+            if (finalized - clamped_in).abs() > 1e-9 {
+                state.last_committed_value = Some(finalized);
+                committed_value = Some(finalized);
+            }
+        }
+        if state.dragging {
+            state.dragging = false;
+            state.drag_current_value = clamped_in;
+            state.drag_accum_dx_pt = 0.0;
+        }
+        if state.editing {
+            state.editing = false;
+            state.draft_text.clear();
         }
     }
 
@@ -641,9 +659,12 @@ pub fn render_scrub_unit_field(
                 if ellipsized {
                     let _ = super::ui_kit::show_tooltip(&label_btn, tokens, super::ui_kit::TooltipSpec::new(cfg.label));
                 }
-                apply_drag_interaction(&label_btn, ui, cfg, &bounds, state, &mut committed_value);
+                apply_drag_interaction(&label_btn, ui, cfg, &bounds, state, &mut committed_value, &mut step_cancelled);
                 if cfg.enabled && label_btn.clicked() && !state.dragging {
-                    state.stepping = false;
+                    if state.stepping {
+                        state.stepping = false;
+                        step_cancelled = true;
+                    }
                     state.editing = true;
                     state.draft_text = format_display_number(bounds.active_display, bounds.decimals, &preset);
                     ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_edit_flag, true));
@@ -652,7 +673,7 @@ pub fn render_scrub_unit_field(
             }
 
             if state.editing && cfg.enabled {
-                render_scrub_text_editor(ui, &bounds, &cfg, &preset, tokens, state, &mut committed_value);
+                render_scrub_text_editor(ui, &bounds, &cfg, &preset, tokens, state, &mut committed_value, &mut step_cancelled);
             } else {
                 render_scrub_value_chip(ui, &bounds, cfg, &preset, tokens, state, &mut committed_value, &mut pending_step_value, &mut step_cancelled);
             }
@@ -758,6 +779,7 @@ fn apply_drag_interaction(
     bounds: &ScrubChipBounds,
     state: &mut ScrubUnitFieldState,
     committed_value: &mut Option<f64>,
+    step_cancelled: &mut bool,
 ) {
     let ScrubChipBounds { min_val, max_val, clamped_in, .. } = *bounds;
     if !cfg.enabled {
@@ -775,7 +797,10 @@ fn apply_drag_interaction(
     }
     if resp.drag_started() {
         let start_val = if state.stepping { state.drag_current_value.clamp_or_lo(min_val, max_val) } else { clamped_in };
-        state.stepping = false;
+        if state.stepping {
+            state.stepping = false;
+            *step_cancelled = true;
+        }
         state.dragging = true;
         state.editing = false;
         state.drag_anchor_value = start_val;

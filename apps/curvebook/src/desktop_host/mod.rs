@@ -2714,8 +2714,13 @@ impl DesktopHostRuntime {
             }
             DesktopCommandRoute::UiDialogOpener { kind, target_sheet_id, query } => {
                 let win = self.window_mut(window_id)?;
+                let prev_undo = win.app.session().undo_depth();
+                let prev_redo = win.app.session().redo_depth();
+                let prev_dirty = win.app.session().is_dirty();
+                let prev_mutation_seq = win.app.mutation_seq();
                 let payload = open_desktop_dialog(&mut win.app, kind, target_sheet_id.as_deref(), query.as_deref())?;
                 win.app.sync_views();
+                win.record_ui_mutation_checkpoint(Some(trimmed), prev_undo, prev_redo, prev_dirty, prev_mutation_seq)?;
                 Ok(DesktopEventOutcome::command(window_id, "menu.dialog_opened", trimmed, Some(payload)))
             }
             DesktopCommandRoute::EngineCommand { engine_command_id, params } => {

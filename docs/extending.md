@@ -58,7 +58,7 @@ Follow the existing seams below whenever adding a capability. Every user-facing 
 ### Checked shared-state lock (`curvebook_platform::sync`)
 
 - **Where:** `crates/platform/src/sync.rs` (`Mutex`, `RwLock`, `LockError`, `LockLimits`), enforced workspace-wide by `disallowed-types` in [`clippy.toml`](../clippy.toml)
-- **How:** Prefer single-owner state or message passing first. When shared mutable state across threads is genuinely needed, wrap it in `curvebook_platform::sync::Mutex::named` or `RwLock::named` instead of `std::sync::{Mutex, RwLock}` (never place `#[allow(clippy::disallowed_types)]` outside `crates/platform/src/sync.rs`). Keep guards short-lived (never perform rendering, I/O, or callbacks while holding a lock), label intentionally long critical sections with `lock_long_job` / `read_long_job` / `write_long_job`, surface or recover from `LockError::{WouldDeadlock, TimedOut, Poisoned}` without `unwrap()` / `catch_unwind`, and verify `cargo xtask ci wasm` stays green (the wrapper avoids `Instant::now()` and watchdog threads on `wasm32-unknown-unknown`).
+- **How:** Prefer single-owner state or message passing first. When shared mutable state across threads is genuinely needed, wrap it in `curvebook_platform::sync::Mutex::named` or `RwLock::named` instead of `std::sync::{Mutex, RwLock}` (never place `#[allow(clippy::disallowed_types)]` outside `crates/platform/src/sync.rs`). Keep guards short-lived (never perform rendering, I/O, or callbacks while holding a lock), label intentionally long critical sections with `lock_long_job` / `read_long_job` / `write_long_job`, and surface or recover from `LockError::{WouldDeadlock, TimedOut, Poisoned}` without `unwrap()` / `catch_unwind`.
 
 ### Persisted-file version / migration
 

@@ -88,16 +88,28 @@ fn sync_axis_drafts_from_spec(app: &UiApp, gs: &GraphSheet, target: u8, seg_idx:
     gi.axis_length_share_error = None;
 }
 
-fn apply_scale_with_guard(
-    gs: &GraphSheet,
-    target: u8,
-    seg_idx: usize,
-    target_axis: &AxisSpec,
-    scale: GraphAxisScale,
-    state: &mut TrailingStudioEguiState,
-    intents: &mut PendingUiIntents,
-) {
-    let is_categorical = matches!(target_axis.tick_format, TickLabelFormat::Categorical(_));
+/// Same-frame accumulator for whole-struct `graph.setAxes` edits so a later focus-loss commit
+/// (e.g. a stepping or text-editing spinner) composes onto sibling edits emitted earlier in the
+/// same frame instead of overwriting them from stale `raw_target_axis`.
+struct AxisEditBatch {
+    axis: AxisSpec,
+    dirty: bool,
+    y2_disabled: bool,
+}
+
+impl AxisEditBatch {
+    fn new(axis: AxisSpec) -> Self {
+        Self { axis, dirty: false, y2_disabled: false }
+    }
+
+    fn stage(&mut self, next: AxisSpec) {
+        self.axis = next;
+        self.dirty = true;
+    }
+}
+
+fn apply_scale_with_guard(target: u8, seg_idx: usize, axis_batch: &mut AxisEditBatch, scale: GraphAxisScale, state: &mut TrailingStudioEguiState) {
+    let is_categorical = matches!(axis_batch.axis.tick_format, TickLabelFormat::Categorical(_));
     if is_categorical {
         state.graph_inspector.guard_pending_axis = Some(target);
         state.graph_inspector.guard_pending_scale = Some(scale);
@@ -105,7 +117,7 @@ fn apply_scale_with_guard(
         state.graph_inspector.guard_confirmed = false;
         return;
     }
-    let mut next_axis = target_axis.clone();
+    let mut next_axis = axis_batch.axis.clone();
     if let Some(seg) = next_axis.segments.get_mut(seg_idx) {
         seg.scale = scale;
         if seg.min.is_some_and(|v| !is_valid_seeded_min_for_scale(v, scale)) {
@@ -116,7 +128,7 @@ fn apply_scale_with_guard(
         }
     }
     if next_axis.validate().is_ok() {
-        push_axis_update(gs, target, &next_axis, intents);
+        axis_batch.stage(next_axis);
     }
 }
 
@@ -205,9 +217,8 @@ pub(super) fn render_axes_tab(
         2 => gs.spec.y2_axis.as_ref().unwrap_or(&default_y2),
         _ => &gs.spec.y_axis,
     };
-    let effective_axis = overlay_pending_axis(&gs.id, target, raw_target_axis, state.pending_edit.as_ref());
-    let target_axis: &AxisSpec = &effective_axis;
-    let seg_count = target_axis.segments.len().max(1);
+    let mut axis_batch = AxisEditBatch::new(overlay_pending_axis(&gs.id, target, raw_target_axis, state.pending_edit.as_ref()));
+    let seg_count = axis_batch.axis.segments.len().max(1);
     let seg_idx = state.graph_inspector.axes_selected_segment.min(seg_count - 1);
     state.graph_inspector.axes_selected_segment = seg_idx;
 
@@ -229,7 +240,7 @@ pub(super) fn render_axes_tab(
         state.graph_inspector.clear_categorical_guard();
     }
     if sheet_or_axis_or_seg_changed || (key_changed && !any_axis_input_focused) {
-        sync_axis_drafts_from_spec(app, gs, target, seg_idx, target_axis, state);
+        sync_axis_drafts_from_spec(app, gs, target, seg_idx, &axis_batch.axis, state);
     }
 
     let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
@@ -254,21 +265,21 @@ pub(super) fn render_axes_tab(
     );
     if ctx_in.enabled
         && (title_resp.lost_focus() || (enter_pressed && title_resp.has_focus()))
-        && state.graph_inspector.axis_title_draft != target_axis.title
+        && state.graph_inspector.axis_title_draft != axis_batch.axis.title
     {
-        let mut next_axis = target_axis.clone();
+        let mut next_axis = axis_batch.axis.clone();
         next_axis.title = state.graph_inspector.axis_title_draft.clone();
-        push_axis_update(gs, target, &next_axis, intents);
+        axis_batch.stage(next_axis);
     }
 
     // Inline Categorical Guard banner when triggered
     if state.graph_inspector.guard_pending_axis == Some(target) {
         ui.add_space(gap);
-        render_categorical_guard_banner(ui, gs, target, seg_idx, target_axis, state, ctx_in, meta, intents);
+        render_categorical_guard_banner(ui, seg_idx, &mut axis_batch, state, ctx_in, meta);
     }
 
     // 2. Common Scale Transform (`Linear`, `Log10`, `Log2`, `Ln`)
-    let cur_scale = target_axis.segments.get(seg_idx).map_or(GraphAxisScale::Linear, |s| s.scale);
+    let cur_scale = axis_batch.axis.segments.get(seg_idx).map_or(GraphAxisScale::Linear, |s| s.scale);
     ui.add_space(gap);
     widgets::dim_label(ui, tr(locale, "axes.scale.heading"));
     ui.horizontal_wrapped(|row| {
@@ -294,7 +305,7 @@ pub(super) fn render_axes_tab(
                     disabled_reason: None,
                 },
             ) {
-                apply_scale_with_guard(gs, target, seg_idx, target_axis, sc, state, intents);
+                apply_scale_with_guard(target, seg_idx, &mut axis_batch, sc, state);
             }
         }
     });
@@ -302,7 +313,7 @@ pub(super) fn render_axes_tab(
     // 3. Bounds / Range (`Min`, `Max`, `Auto`)
     ui.add_space(gap);
     widgets::dim_label(ui, "Range");
-    let seg = target_axis.segments.get(seg_idx).cloned().unwrap_or_default();
+    let seg = axis_batch.axis.segments.get(seg_idx).cloned().unwrap_or_default();
     let auto_lbl = tr(locale, "axes.auto");
     let mut validate_bounds = false;
     let mut commit_bounds = false;
@@ -360,12 +371,12 @@ pub(super) fn render_axes_tab(
             state.graph_inspector.axis_min_draft.clear();
             state.graph_inspector.axis_max_draft.clear();
             state.graph_inspector.axis_bounds_error = None;
-            let mut next_axis = target_axis.clone();
+            let mut next_axis = axis_batch.axis.clone();
             if let Some(s) = next_axis.segments.get_mut(seg_idx) {
                 s.min = None;
                 s.max = None;
             }
-            push_axis_update(gs, target, &next_axis, intents);
+            axis_batch.stage(next_axis);
         } else {
             if min_r.changed() || max_r.changed() {
                 validate_bounds = true;
@@ -388,13 +399,13 @@ pub(super) fn render_axes_tab(
                 Ok(()) => {
                     state.graph_inspector.axis_bounds_error = None;
                     if commit_bounds && (seg.min != lo_opt || seg.max != hi_opt) {
-                        let mut next_axis = target_axis.clone();
+                        let mut next_axis = axis_batch.axis.clone();
                         if let Some(s) = next_axis.segments.get_mut(seg_idx) {
                             s.min = lo_opt;
                             s.max = hi_opt;
                         }
                         if next_axis.validate().is_ok() {
-                            push_axis_update(gs, target, &next_axis, intents);
+                            axis_batch.stage(next_axis);
                         }
                     }
                 }
@@ -433,20 +444,20 @@ pub(super) fn render_axes_tab(
         if trimmed.is_empty() {
             state.graph_inspector.axis_major_interval_error = None;
             if major_commit && seg.major_tick_interval.is_some() {
-                let mut next_axis = target_axis.clone();
+                let mut next_axis = axis_batch.axis.clone();
                 if let Some(s) = next_axis.segments.get_mut(seg_idx) {
                     s.major_tick_interval = None;
                 }
-                push_axis_update(gs, target, &next_axis, intents);
+                axis_batch.stage(next_axis);
             }
         } else if let Some(val) = parse_localized_number_input(trimmed, &app.locale_preset).filter(|v| v.is_finite() && *v > 0.0) {
             state.graph_inspector.axis_major_interval_error = None;
             if major_commit && seg.major_tick_interval != Some(val) {
-                let mut next_axis = target_axis.clone();
+                let mut next_axis = axis_batch.axis.clone();
                 if let Some(s) = next_axis.segments.get_mut(seg_idx) {
                     s.major_tick_interval = Some(val);
                 }
-                push_axis_update(gs, target, &next_axis, intents);
+                axis_batch.stage(next_axis);
             }
         } else {
             state.graph_inspector.axis_major_interval_error = Some(format!("Invalid major tick interval `{trimmed}` (must be > 0)"));
@@ -526,7 +537,7 @@ pub(super) fn render_axes_tab(
             target,
             seg_idx,
             raw_target_axis,
-            target_axis,
+            &mut axis_batch,
             share_id,
             minor_id,
             enter_pressed,
@@ -538,8 +549,12 @@ pub(super) fn render_axes_tab(
         );
     }
 
+    if axis_batch.dirty && !axis_batch.y2_disabled {
+        push_axis_update(gs, target, &axis_batch.axis, intents);
+    }
+
     if let Some(next_seg) = pending_seg_switch {
-        state.graph_inspector.axes_selected_segment = next_seg.min(target_axis.segments.len().saturating_sub(1));
+        state.graph_inspector.axes_selected_segment = next_seg.min(axis_batch.axis.segments.len().saturating_sub(1));
         state.graph_inspector.axes_synced_key = None;
     }
     if let Some(next_t) = pending_target_switch {
@@ -553,14 +568,11 @@ pub(super) fn render_axes_tab(
 #[allow(clippy::too_many_arguments)]
 fn render_categorical_guard_banner(
     ui: &mut egui::Ui,
-    gs: &GraphSheet,
-    target: u8,
     seg_idx: usize,
-    target_axis: &AxisSpec,
+    axis_batch: &mut AxisEditBatch,
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
@@ -612,7 +624,7 @@ fn render_categorical_guard_banner(
                         disabled_reason: (!can_confirm).then_some("Check confirmation above first"),
                     },
                 ) {
-                    let mut next_axis = target_axis.clone();
+                    let mut next_axis = axis_batch.axis.clone();
                     next_axis.tick_format = state.graph_inspector.guard_pending_tick_format.unwrap_or(TickLabelFormat::Decimal);
                     if let Some(sc) = state.graph_inspector.guard_pending_scale
                         && let Some(seg) = next_axis.segments.get_mut(seg_idx)
@@ -626,7 +638,7 @@ fn render_categorical_guard_banner(
                         }
                     }
                     if next_axis.validate().is_ok() {
-                        push_axis_update(gs, target, &next_axis, intents);
+                        axis_batch.stage(next_axis);
                     }
                     state.graph_inspector.clear_categorical_guard();
                 }
@@ -661,7 +673,7 @@ fn render_axes_advanced_section(
     target: u8,
     seg_idx: usize,
     raw_target_axis: &AxisSpec,
-    target_axis: &AxisSpec,
+    axis_batch: &mut AxisEditBatch,
     share_id: Id,
     minor_id: Id,
     enter_pressed: bool,
@@ -674,8 +686,8 @@ fn render_axes_advanced_section(
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
-    let is_categorical = matches!(target_axis.tick_format, TickLabelFormat::Categorical(_));
-    let cur_scale = target_axis.segments.get(seg_idx).map_or(GraphAxisScale::Linear, |s| s.scale);
+    let is_categorical = matches!(axis_batch.axis.tick_format, TickLabelFormat::Categorical(_));
+    let cur_scale = axis_batch.axis.segments.get(seg_idx).map_or(GraphAxisScale::Linear, |s| s.scale);
 
     // Disable Right Y2 when active
     if target == 2 && gs.spec.y2_axis.is_some() {
@@ -694,6 +706,8 @@ fn render_axes_advanced_section(
                 disabled_reason: None,
             },
         ) {
+            axis_batch.y2_disabled = true;
+            axis_batch.dirty = false;
             intents.push_engine("graph.setAxes", json!({ "sheet_id": gs.id.as_str(), "y2_axis": Value::Null }));
         }
         ui.add_space(gap);
@@ -726,7 +740,7 @@ fn render_axes_advanced_section(
                     disabled_reason: None,
                 },
             ) {
-                apply_scale_with_guard(gs, target, seg_idx, target_axis, sc, state, intents);
+                apply_scale_with_guard(target, seg_idx, axis_batch, sc, state);
             }
         }
     });
@@ -735,7 +749,7 @@ fn render_axes_advanced_section(
     if is_categorical {
         ui.add_space(gap);
         widgets::dim_label(ui, tr(locale, "axes.categorical.heading"));
-        let cur_src = match target_axis.tick_format {
+        let cur_src = match axis_batch.axis.tick_format {
             TickLabelFormat::Categorical(src) => src,
             _ => CategoricalTickSource::RowTitles,
         };
@@ -763,9 +777,9 @@ fn render_axes_advanced_section(
                         disabled_reason: None,
                     },
                 ) {
-                    let mut next_axis = target_axis.clone();
+                    let mut next_axis = axis_batch.axis.clone();
                     next_axis.tick_format = TickLabelFormat::Categorical(src);
-                    push_axis_update(gs, target, &next_axis, intents);
+                    axis_batch.stage(next_axis);
                 }
             }
         });
@@ -794,11 +808,11 @@ fn render_axes_advanced_section(
 
     // Discontinuous / Broken Axis Segments (1..=3)
     ui.add_space(gap);
-    widgets::subheader(ui, &format!("Broken Axis Segments ({})", target_axis.segments.len()));
-    if target_axis.segments.len() >= 2 {
+    widgets::subheader(ui, &format!("Broken Axis Segments ({})", axis_batch.axis.segments.len()));
+    if axis_batch.axis.segments.len() >= 2 {
         ui.horizontal_wrapped(|row| {
             row.spacing_mut().item_spacing = Vec2::splat(gap);
-            for idx in 0..target_axis.segments.len() {
+            for idx in 0..axis_batch.axis.segments.len() {
                 let lbl = format!("Seg {}", idx + 1);
                 if studio_chip(
                     row,
@@ -826,7 +840,7 @@ fn render_axes_advanced_section(
 
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
-        let can_add = target_axis.segments.len() < 3;
+        let can_add = axis_batch.axis.segments.len() < 3;
         if studio_chip(
             row,
             tokens,
@@ -844,7 +858,7 @@ fn render_axes_advanced_section(
                 disabled_reason: (!can_add).then_some("Maximum 3 axis segments supported"),
             },
         ) {
-            let mut next_axis = target_axis.clone();
+            let mut next_axis = axis_batch.axis.clone();
             let next_seg = if let Some(prev) = next_axis.segments.last() {
                 let seeded =
                     prev.max.filter(|&hi| hi.is_finite() && prev.min.is_none_or(|lo| lo < hi) && is_valid_seeded_min_for_scale(hi, prev.scale));
@@ -854,10 +868,10 @@ fn render_axes_advanced_section(
             };
             next_axis.segments.push(next_seg);
             if next_axis.validate().is_ok() {
-                push_axis_update(gs, target, &next_axis, intents);
+                axis_batch.stage(next_axis);
             }
         }
-        let can_remove = target_axis.segments.len() > 1;
+        let can_remove = axis_batch.axis.segments.len() > 1;
         if studio_chip(
             row,
             tokens,
@@ -875,23 +889,23 @@ fn render_axes_advanced_section(
                 disabled_reason: (!can_remove).then_some("At least 1 segment required"),
             },
         ) {
-            let mut next_axis = target_axis.clone();
+            let mut next_axis = axis_batch.axis.clone();
             next_axis.segments.pop();
             let new_max = next_axis.segments.len().saturating_sub(1);
             if state.graph_inspector.axes_selected_segment > new_max {
                 state.graph_inspector.axes_selected_segment = new_max;
             }
             if next_axis.validate().is_ok() {
-                push_axis_update(gs, target, &next_axis, intents);
+                axis_batch.stage(next_axis);
             }
         }
     });
 
-    if target_axis.segments.len() >= 2 {
+    if axis_batch.axis.segments.len() >= 2 {
         // Segment Length Share
         ui.add_space(gap);
         widgets::dim_label(ui, "Segment Length Share");
-        let cur_share = target_axis.segments.get(seg_idx).map_or(1.0, |s| s.length_share);
+        let cur_share = axis_batch.axis.segments.get(seg_idx).map_or(1.0, |s| s.length_share);
         let share_resp = studio_text_input(
             ui,
             tokens,
@@ -913,11 +927,11 @@ fn render_axes_advanced_section(
             if let Some(val) = parse_localized_number_input(trimmed, &app.locale_preset).filter(|v| v.is_finite() && *v > 0.0) {
                 state.graph_inspector.axis_length_share_error = None;
                 if share_commit && (cur_share - val).abs() > 1e-12 {
-                    let mut next_axis = target_axis.clone();
+                    let mut next_axis = axis_batch.axis.clone();
                     if let Some(s) = next_axis.segments.get_mut(seg_idx) {
                         s.length_share = val;
                     }
-                    push_axis_update(gs, target, &next_axis, intents);
+                    axis_batch.stage(next_axis);
                 }
             } else {
                 state.graph_inspector.axis_length_share_error = Some(format!("Invalid segment length share `{trimmed}` (must be > 0)"));
@@ -945,7 +959,7 @@ fn render_axes_advanced_section(
                         label: lbl,
                         tooltip: "Set broken axis ornament style",
                         max_w: 76.0,
-                        selected: target_axis.break_ornament == orn,
+                        selected: axis_batch.axis.break_ornament == orn,
                         enabled: ctx_in.enabled,
                         border_override: None,
                         widget_id: &format!("inspector.graph.axes.break_ornament.{slug}"),
@@ -954,9 +968,9 @@ fn render_axes_advanced_section(
                         disabled_reason: None,
                     },
                 ) {
-                    let mut next_axis = target_axis.clone();
+                    let mut next_axis = axis_batch.axis.clone();
                     next_axis.break_ornament = orn;
-                    push_axis_update(gs, target, &next_axis, intents);
+                    axis_batch.stage(next_axis);
                 }
             }
         });
@@ -997,9 +1011,9 @@ fn render_axes_advanced_section(
             }
             StudioSpinnerOutcome::Committed(gap_w) => {
                 state.clear_pending_for_control("inspector.graph.axes.gap_width_pt");
-                let mut next_axis = overlay_pending_axis(&gs.id, target, raw_target_axis, state.pending_edit.as_ref());
+                let mut next_axis = overlay_pending_axis(&gs.id, target, &axis_batch.axis, state.pending_edit.as_ref());
                 next_axis.gap_width_pt = gap_w;
-                push_axis_update(gs, target, &next_axis, intents);
+                axis_batch.stage(next_axis);
             }
             StudioSpinnerOutcome::Cancelled => {
                 state.clear_pending_for_control("inspector.graph.axes.gap_width_pt");
@@ -1029,7 +1043,7 @@ fn render_axes_advanced_section(
                     label: lbl,
                     tooltip: "Set numeric tick label format",
                     max_w: 72.0,
-                    selected: target_axis.tick_format == fmt,
+                    selected: axis_batch.axis.tick_format == fmt,
                     enabled: ctx_in.enabled,
                     border_override: None,
                     widget_id: &format!("inspector.graph.axes.tick_format.{slug}"),
@@ -1044,9 +1058,9 @@ fn render_axes_advanced_section(
                     state.graph_inspector.guard_pending_tick_format = Some(fmt);
                     state.graph_inspector.guard_confirmed = false;
                 } else {
-                    let mut next_axis = target_axis.clone();
+                    let mut next_axis = axis_batch.axis.clone();
                     next_axis.tick_format = fmt;
-                    push_axis_update(gs, target, &next_axis, intents);
+                    axis_batch.stage(next_axis);
                 }
             }
         }
@@ -1070,7 +1084,7 @@ fn render_axes_advanced_section(
                     label: tr(locale, key),
                     tooltip: "Set tick mark direction relative to spine",
                     max_w: 72.0,
-                    selected: target_axis.tick_direction == dir,
+                    selected: axis_batch.axis.tick_direction == dir,
                     enabled: ctx_in.enabled,
                     border_override: None,
                     widget_id: &format!("inspector.graph.axes.tick_dir.{slug}"),
@@ -1079,9 +1093,9 @@ fn render_axes_advanced_section(
                     disabled_reason: None,
                 },
             ) {
-                let mut next_axis = target_axis.clone();
+                let mut next_axis = axis_batch.axis.clone();
                 next_axis.tick_direction = dir;
-                push_axis_update(gs, target, &next_axis, intents);
+                axis_batch.stage(next_axis);
             }
         }
     });
@@ -1094,20 +1108,20 @@ fn render_axes_advanced_section(
         ChoiceRowSpec {
             widget_id: "inspector.graph.axes.show_tick_labels",
             label: tr(locale, "r13.axes.show_tick_labels"),
-            checked: target_axis.show_tick_labels,
+            checked: axis_batch.axis.show_tick_labels,
             is_radio: false,
             enabled: ctx_in.enabled,
             disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
             font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::Workspace,
-            value: Value::Bool(target_axis.show_tick_labels),
+            value: Value::Bool(axis_batch.axis.show_tick_labels),
             tooltip_mode: TooltipMode::Standard,
         },
     ) {
-        let mut next_axis = target_axis.clone();
+        let mut next_axis = axis_batch.axis.clone();
         next_axis.show_tick_labels = !next_axis.show_tick_labels;
-        push_axis_update(gs, target, &next_axis, intents);
+        axis_batch.stage(next_axis);
     }
 
     // Minor Ticks per Interval
@@ -1120,16 +1134,16 @@ fn render_axes_advanced_section(
             s.minor_ticks_per_interval.min(10)
         }
     });
-    let commit_minor_ticks = |next_val: u8, state: &mut TrailingStudioEguiState, intents: &mut PendingUiIntents| {
+    let commit_minor_ticks = |next_val: u8, state: &mut TrailingStudioEguiState, axis_batch: &mut AxisEditBatch| {
         state.clear_pending_for_control("inspector.graph.axes.minor_ticks");
-        let mut next_axis = overlay_pending_axis(&gs.id, target, raw_target_axis, state.pending_edit.as_ref());
+        let mut next_axis = overlay_pending_axis(&gs.id, target, &axis_batch.axis, state.pending_edit.as_ref());
         if let Some(seg) = next_axis.segments.get_mut(seg_idx) {
             seg.minor_ticks_per_interval = next_val;
             if seg.scale == GraphAxisScale::Log10 && next_val == 0 {
                 seg.auto_log_minor_ticks = false;
             }
         }
-        push_axis_update(gs, target, &next_axis, intents);
+        axis_batch.stage(next_axis);
     };
     let mut staged_minor_ticks: Option<u8> = None;
     ui.horizontal(|row| {
@@ -1179,7 +1193,7 @@ fn render_axes_advanced_section(
                     state.graph_inspector.axis_minor_ticks_draft = 0;
                     state.graph_inspector.axis_minor_ticks_text = String::from("0");
                     state.graph_inspector.axis_minor_ticks_error = None;
-                    commit_minor_ticks(0, state, intents);
+                    commit_minor_ticks(0, state, axis_batch);
                 } else {
                     state.graph_inspector.axis_minor_ticks_error = Some(String::from("Enter integer 0..=10"));
                 }
@@ -1189,7 +1203,7 @@ fn render_axes_advanced_section(
                     state.graph_inspector.axis_minor_ticks_draft = v;
                     state.graph_inspector.axis_minor_ticks_error = None;
                     if m_commit {
-                        commit_minor_ticks(v, state, intents);
+                        commit_minor_ticks(v, state, axis_batch);
                     }
                 } else {
                     state.graph_inspector.axis_minor_ticks_error = Some(format!("Minor ticks `{trimmed}` exceeds maximum 10."));
@@ -1281,9 +1295,9 @@ fn render_axes_advanced_section(
         }
         StudioSpinnerOutcome::Committed(sw) => {
             state.clear_pending_for_control("inspector.graph.axes.stroke_width_pt");
-            let mut next_axis = overlay_pending_axis(&gs.id, target, raw_target_axis, state.pending_edit.as_ref());
+            let mut next_axis = overlay_pending_axis(&gs.id, target, &axis_batch.axis, state.pending_edit.as_ref());
             next_axis.stroke_width_pt = sw;
-            push_axis_update(gs, target, &next_axis, intents);
+            axis_batch.stage(next_axis);
         }
         StudioSpinnerOutcome::Cancelled => {
             state.clear_pending_for_control("inspector.graph.axes.stroke_width_pt");
@@ -1305,7 +1319,7 @@ fn render_axes_advanced_section(
                     label: &lbl,
                     tooltip: "Rotate axis tick labels",
                     max_w: 60.0,
-                    selected: (target_axis.tick_angle_deg - deg).abs() < 0.1,
+                    selected: (axis_batch.axis.tick_angle_deg - deg).abs() < 0.1,
                     enabled: ctx_in.enabled,
                     border_override: None,
                     widget_id: &format!("inspector.graph.axes.tick_angle.{}", deg as i32),
@@ -1314,16 +1328,16 @@ fn render_axes_advanced_section(
                     disabled_reason: None,
                 },
             ) {
-                let mut next_axis = target_axis.clone();
+                let mut next_axis = axis_batch.axis.clone();
                 next_axis.tick_angle_deg = deg;
-                push_axis_update(gs, target, &next_axis, intents);
+                axis_batch.stage(next_axis);
             }
         }
     });
 
     // Additional Ticks, Gridlines & Reference Thresholds / Shaded Zones
     ui.add_space(tokens.metrics.space_sm);
-    render_additional_ticks_and_thresholds(ui, app, gs, target, target_axis, state, ctx_in, meta, intents);
+    render_additional_ticks_and_thresholds(ui, app, gs, target, axis_batch, state, ctx_in, meta);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1332,21 +1346,21 @@ fn render_additional_ticks_and_thresholds(
     app: &UiApp,
     gs: &GraphSheet,
     target: u8,
-    target_axis: &AxisSpec,
+    axis_batch: &mut AxisEditBatch,
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
-    widgets::subheader(ui, &format!("Additional Ticks & Gridlines ({} / {})", target_axis.additional_ticks.len(), target_axis.thresholds.len()));
+    let axis_snapshot = axis_batch.axis.clone();
+    widgets::subheader(ui, &format!("Additional Ticks & Gridlines ({} / {})", axis_snapshot.additional_ticks.len(), axis_snapshot.thresholds.len()));
 
-    if target_axis.additional_ticks.is_empty() && target_axis.thresholds.is_empty() {
+    if axis_snapshot.additional_ticks.is_empty() && axis_snapshot.thresholds.is_empty() {
         widgets::dim_label(ui, "No additional ticks or thresholds yet.");
     } else {
-        for (idx, tick) in target_axis.additional_ticks.iter().enumerate() {
+        for (idx, tick) in axis_snapshot.additional_ticks.iter().enumerate() {
             let lbl_part = tick.label.as_deref().unwrap_or("auto");
             let grid_part = if tick.draw_gridline { " + grid" } else { "" };
             let val_s = format_localized_draft_f64(tick.value, &app.locale_preset);
@@ -1366,14 +1380,14 @@ fn render_additional_ticks_and_thresholds(
                     disabled_reason: None,
                 },
             ) {
-                let mut next_axis = target_axis.clone();
+                let mut next_axis = axis_batch.axis.clone();
                 if idx < next_axis.additional_ticks.len() {
                     next_axis.additional_ticks.remove(idx);
-                    push_axis_update(gs, target, &next_axis, intents);
+                    axis_batch.stage(next_axis);
                 }
             }
         }
-        for (idx, th) in target_axis.thresholds.iter().enumerate() {
+        for (idx, th) in axis_snapshot.thresholds.iter().enumerate() {
             let val_s = format_localized_draft_f64(th.value, &app.locale_preset);
             let span = match th.shade_to {
                 Some(end) => {
@@ -1398,10 +1412,10 @@ fn render_additional_ticks_and_thresholds(
                     disabled_reason: None,
                 },
             ) {
-                let mut next_axis = target_axis.clone();
+                let mut next_axis = axis_batch.axis.clone();
                 if idx < next_axis.thresholds.len() {
                     next_axis.thresholds.remove(idx);
-                    push_axis_update(gs, target, &next_axis, intents);
+                    axis_batch.stage(next_axis);
                 }
             }
         }
@@ -1545,7 +1559,7 @@ fn render_additional_ticks_and_thresholds(
             Some(val) => {
                 let label_opt = (!state.graph_inspector.add_tick_label_draft.trim().is_empty())
                     .then(|| state.graph_inspector.add_tick_label_draft.trim().to_owned());
-                let mut next_axis = target_axis.clone();
+                let mut next_axis = axis_batch.axis.clone();
                 if state.graph_inspector.add_tick_show_line || state.graph_inspector.add_tick_shaded_zone {
                     let shade_to = if state.graph_inspector.add_tick_shaded_zone {
                         match parse_localized_number_input(&state.graph_inspector.add_tick_end_value_draft, &app.locale_preset)
@@ -1576,7 +1590,7 @@ fn render_additional_ticks_and_thresholds(
                         draw_gridline: state.graph_inspector.add_tick_draw_gridline,
                     });
                 }
-                push_axis_update(gs, target, &next_axis, intents);
+                axis_batch.stage(next_axis);
                 state.graph_inspector.add_tick_error = None;
                 state.graph_inspector.add_tick_value_draft.clear();
                 state.graph_inspector.add_tick_end_value_draft.clear();

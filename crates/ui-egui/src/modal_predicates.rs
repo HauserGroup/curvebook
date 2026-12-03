@@ -72,7 +72,7 @@ pub fn r1b_sphericity_correction(paired_or_matched: bool, reml_active: bool) -> 
 }
 
 /// Whether a multiplicity adjustment is supported under Mixed-Effects REML (`KenwardRoger` / `Satterthwaite`):
-/// Bonferroni, Sidak, Holm-Bonferroni, Holm-Sidak, FDR (BH/BKY/BY), Fisher's LSD, or None.
+/// Bonferroni, Sidak, Holm-Bonferroni, Hochberg, Hommel, Holm-Sidak, FDR (BH/BKY/BY), Fisher's LSD, or None.
 #[must_use]
 pub fn r1b_is_reml_allowed_post_hoc(method: MultiplicityMethod) -> bool {
     matches!(
@@ -115,7 +115,7 @@ pub fn r1b_post_hoc_option_enabled(assume_gaussian: bool, reml_active: bool, met
     }
     if reml_active && !r1b_is_reml_allowed_post_hoc(method) {
         return ControlEnablement::disabled(
-            "Mixed-Effects REML (Kenward-Roger / Satterthwaite) restricts post-hoc comparisons to Bonferroni, Sidak, Holm-Sidak, FDR, and Fisher's LSD.",
+            "Mixed-Effects REML (Kenward-Roger / Satterthwaite) restricts post-hoc comparisons to Bonferroni, Sidak, Holm-Bonferroni, Hochberg, Hommel, Holm-Sidak, FDR, and Fisher's LSD.",
         );
     }
     ControlEnablement::enabled()
@@ -646,7 +646,9 @@ fn evaluate_pairwise_widget(pw: &PairwiseComparisonsState, widget_id: &str) -> C
         "pairwise.cld_ordering"
         | "pairwise.cld_uppercase"
         | "pairwise.cld_alpha_override"
+        | "pairwise.cld_font_size"
         | "pairwise.cld_font_size_pt"
+        | "pairwise.cld_offset"
         | "pairwise.cld_offset_pt" => {
             if pw.cld_enabled {
                 ControlEnablement::enabled()
@@ -1019,65 +1021,34 @@ fn evaluate_edit_params_widget(
     if norm.contains("repeatedmeasures") && norm.contains("tab") {
         return r1_repeated_measures_tab(edit.paired_or_matched);
     }
-    if norm.contains("geissergreenhouse") || norm.contains("assumesphericity") || norm == "editsphericity" || norm == "sphericity" {
+    if widget_id.starts_with("edit.fac.sphericity.")
+        || norm.contains("geissergreenhouse")
+        || norm.contains("assumesphericity")
+        || norm == "editsphericity"
+        || norm == "sphericity"
+    {
         return r1b_sphericity_correction(edit.paired_or_matched, reml_active);
     }
-    if norm.contains("reml") || norm.contains("dfkenwardroger") || norm.contains("dfsatterthwaite") || norm.contains("residualcov") {
+    let is_df_button = matches!(widget_id, "edit.rm.df.kr" | "edit.rm.df.sat") || norm.contains("dfkenwardroger") || norm.contains("dfsatterthwaite");
+    if is_df_button {
+        if matches!(edit.draft.as_ref().map(|s| &s.kind), Some(AnalysisKind::NestedComparison(_))) {
+            return ControlEnablement::enabled();
+        }
         return r1_sphericity_or_reml_control(edit.paired_or_matched);
     }
-    if norm.contains("dunn") && !norm.contains("dunnett") {
-        return r1b_post_hoc_option_enabled(edit.assume_gaussian, reml_active, MultiplicityMethod::DunnRankSum);
+    if norm.contains("reml") || norm.contains("residualcov") {
+        return r1_sphericity_or_reml_control(edit.paired_or_matched);
     }
-    if norm.contains("tukey") {
-        return r1b_post_hoc_option_enabled(edit.assume_gaussian, reml_active, MultiplicityMethod::TukeyHsd);
-    }
-    if norm.contains("dunnett") {
-        return r1b_post_hoc_option_enabled(edit.assume_gaussian, reml_active, MultiplicityMethod::Dunnett { control_column: 0 });
-    }
-    if norm.contains("gameshowell") {
-        return r1b_post_hoc_option_enabled(edit.assume_gaussian, reml_active, MultiplicityMethod::GamesHowell);
-    }
-    if norm.contains("holmbonferroni") {
-        return r1b_post_hoc_option_enabled(edit.assume_gaussian, reml_active, MultiplicityMethod::HolmBonferroni);
-    }
-    if norm.contains("hochberg") {
-        return r1b_post_hoc_option_enabled(edit.assume_gaussian, reml_active, MultiplicityMethod::Hochberg);
-    }
-    if norm.contains("hommel") {
-        return r1b_post_hoc_option_enabled(edit.assume_gaussian, reml_active, MultiplicityMethod::Hommel);
-    }
-    if norm.contains("bonferroni") {
-        return r1b_post_hoc_option_enabled(edit.assume_gaussian, reml_active, MultiplicityMethod::Bonferroni);
-    }
-    if norm.contains("duncan") {
-        return r1b_post_hoc_option_enabled(edit.assume_gaussian, reml_active, MultiplicityMethod::Duncan);
-    }
-    if norm.contains("holmsidak") {
-        return r1b_post_hoc_option_enabled(edit.assume_gaussian, reml_active, MultiplicityMethod::HolmSidak);
-    }
-    if norm.contains("sidak") {
-        return r1b_post_hoc_option_enabled(edit.assume_gaussian, reml_active, MultiplicityMethod::Sidak);
-    }
-    if norm.contains("fisherlsd") || norm.contains("lsd") {
-        return r1b_post_hoc_option_enabled(edit.assume_gaussian, reml_active, MultiplicityMethod::FisherLsd);
-    }
-    if norm.contains("scheffe") {
-        return r1b_post_hoc_option_enabled(edit.assume_gaussian, reml_active, MultiplicityMethod::Scheffe);
-    }
-    if norm.contains("posthoc") {
-        return r2_post_hoc_option_enabled(edit.assume_gaussian, true);
-    }
-    if norm.contains("controlcolumn") {
-        let method = match edit.draft.as_ref().map(|s| &s.kind) {
-            Some(AnalysisKind::OneWayAnova(a)) => a.multiplicity.method,
-            Some(AnalysisKind::FactorialAnova(f)) => f.multiplicity.method,
-            Some(AnalysisKind::NestedComparison(n)) => n.multiplicity.method,
-            Some(AnalysisKind::Ancova(a)) => a.multiplicity.method,
-            _ => MultiplicityMethod::None,
-        };
-        return r3_control_column_picker(edit.compare_against_control, method);
+    if let Some(en) = evaluate_edit_params_post_hoc_widget(edit, widget_id, &norm, reml_active) {
+        return en;
     }
     if let Some(AnalysisKind::TwoGroupComparison(two)) = edit.draft.as_ref().map(|s| &s.kind) {
+        if widget_id == "edit.tg.welch_t" {
+            return ControlEnablement::enabled();
+        }
+        if widget_id == "edit.tg.lognormal_welch" {
+            return r2_two_group_lognormal_allowed(doc, edit.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref()));
+        }
         if norm.contains("tabdiagnostics") || norm.starts_with("editdiag") {
             return r4_two_group_diagnostics(two.method);
         }
@@ -1087,11 +1058,12 @@ fn evaluate_edit_params_widget(
         if norm.contains("graphranks") || norm.contains("hodgeslehmann") {
             return r4_two_group_nonparametric_options(two.method);
         }
-        if norm.contains("welch") {
+        if widget_id == "edit.two_group.welch" || (norm.contains("welch") && !widget_id.starts_with("edit.tg.")) {
             return r4_two_group_welch_correction(two.method);
         }
     }
-    if norm.contains("contingency")
+    if norm.starts_with("editcont")
+        || norm.contains("contingency")
         || norm.contains("cochranarmitage")
         || norm.starts_with("editci")
         || norm.contains("baptistapike")
@@ -1127,8 +1099,11 @@ fn evaluate_edit_params_widget(
             || norm.contains("relativerisk")
             || norm.contains("attributablerisk")
             || norm.contains("sensitivity")
-            || norm.contains("fisher")
             || norm.contains("mcnemar")
+            || norm.contains("yates")
+            || norm.contains("barnard")
+            || norm.contains("orrr")
+            || norm.contains("sensspec")
         {
             return r5_contingency_2x2_effect_sizes(rows, cols);
         }
@@ -1136,14 +1111,24 @@ fn evaluate_edit_params_widget(
     if norm.contains("heatmap") {
         return r7_correlation_heatmap_toggle(edit.correlation_all_pairs);
     }
-    if norm.contains("subcolumnagg") || norm.contains("replicatesubcolumn") {
+    if norm.contains("subcolumnagg")
+        || norm.contains("replicatesubcolumn")
+        || widget_id.starts_with("edit.freq.agg.")
+        || matches!(widget_id, "edit.desc.row_means" | "edit.desc.per_subcol" | "edit.desc.pooled")
+    {
         return r8_subcolumn_aggregation(max_sub);
     }
-    if (norm == "editkmtrendtest" || norm == "editkmlogrankfortrend" || norm == "trendtest")
+    if (norm == "editkmtrend" || norm == "editkmtrendtest" || norm == "editkmlogrankfortrend" || norm == "trendtest")
         && let Some(spec) = &edit.draft
         && let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { mv_group_column, .. }) = spec.kind
     {
         return r_km_trend_test(survival_group_count(doc, spec.source_sheet_id.as_ref(), mv_group_column));
+    }
+    if let Some(rest) = widget_id.strip_prefix("edit.pcr.outcome.")
+        && let Ok(col_idx) = rest.parse::<usize>()
+    {
+        let selected = edit.draft.as_ref().map_or(&[][..], |d| d.selected_data_sets.as_slice());
+        return r10_pcr_outcome_column(col_idx, selected);
     }
     if (norm.contains("pvaluedigits") || norm.contains("pvaluespinner"))
         && let Some(spec) = &edit.draft
@@ -1151,6 +1136,100 @@ fn evaluate_edit_params_widget(
         return r9_pvalue_precision_spinner(&spec.p_value_format);
     }
     ControlEnablement::enabled()
+}
+
+fn evaluate_edit_params_post_hoc_widget(
+    edit: &EditAnalysisParametersState,
+    widget_id: &str,
+    norm: &str,
+    reml_active: bool,
+) -> Option<ControlEnablement> {
+    if widget_id.starts_with("edit.post_hoc.control_col.") || norm.contains("controlcolumn") {
+        let method = match edit.draft.as_ref().map(|s| &s.kind) {
+            Some(AnalysisKind::OneWayAnova(a)) => a.multiplicity.method,
+            Some(AnalysisKind::FactorialAnova(f)) => f.multiplicity.method,
+            Some(AnalysisKind::NestedComparison(n)) => n.multiplicity.method,
+            Some(AnalysisKind::Ancova(a)) => a.multiplicity.method,
+            _ => MultiplicityMethod::None,
+        };
+        return Some(r3_control_column_picker(edit.compare_against_control, method));
+    }
+    if let Some(slug) = widget_id.strip_prefix("edit.post_hoc.") {
+        let method = match slug {
+            "none" => Some(MultiplicityMethod::None),
+            "tukey" => Some(MultiplicityMethod::TukeyHsd),
+            "dunnett" => Some(MultiplicityMethod::Dunnett { control_column: 0 }),
+            "games_howell" => Some(MultiplicityMethod::GamesHowell),
+            "tamhane_t2" => Some(MultiplicityMethod::TamhaneT2),
+            "bonferroni" => Some(MultiplicityMethod::Bonferroni),
+            "sidak" => Some(MultiplicityMethod::Sidak),
+            "holm_bonferroni" => Some(MultiplicityMethod::HolmBonferroni),
+            "hochberg" => Some(MultiplicityMethod::Hochberg),
+            "hommel" => Some(MultiplicityMethod::Hommel),
+            "holm_sidak" => Some(MultiplicityMethod::HolmSidak),
+            "fisher_lsd" | "lsd" => Some(MultiplicityMethod::FisherLsd),
+            "scheffe" => Some(MultiplicityMethod::Scheffe),
+            "newman_keuls" => Some(MultiplicityMethod::NewmanKeuls),
+            "duncan" => Some(MultiplicityMethod::Duncan),
+            "linear_trend" => Some(MultiplicityMethod::LinearTrend),
+            "dunn" => Some(MultiplicityMethod::DunnRankSum),
+            "bh" => Some(MultiplicityMethod::BenjaminiHochbergFdr),
+            "bky" => Some(MultiplicityMethod::TwoStageBkyFdr),
+            "by" => Some(MultiplicityMethod::BenjaminiYekutieliFdr),
+            _ => None,
+        };
+        if let Some(m) = method {
+            return Some(r1b_post_hoc_option_enabled(edit.assume_gaussian, reml_active, m));
+        }
+    }
+    let long_form_method = if norm.contains("benjaminihochberg") {
+        Some(MultiplicityMethod::BenjaminiHochbergFdr)
+    } else if norm.contains("twostagebky") {
+        Some(MultiplicityMethod::TwoStageBkyFdr)
+    } else if norm.contains("benjaminiyekutieli") {
+        Some(MultiplicityMethod::BenjaminiYekutieliFdr)
+    } else if norm.contains("dunn") && !norm.contains("dunnett") {
+        Some(MultiplicityMethod::DunnRankSum)
+    } else if norm.contains("tukey") {
+        Some(MultiplicityMethod::TukeyHsd)
+    } else if norm.contains("dunnett") {
+        Some(MultiplicityMethod::Dunnett { control_column: 0 })
+    } else if norm.contains("gameshowell") {
+        Some(MultiplicityMethod::GamesHowell)
+    } else if norm.contains("tamhanet2") {
+        Some(MultiplicityMethod::TamhaneT2)
+    } else if norm.contains("holmbonferroni") {
+        Some(MultiplicityMethod::HolmBonferroni)
+    } else if norm.contains("hochberg") && !norm.contains("benjamini") {
+        Some(MultiplicityMethod::Hochberg)
+    } else if norm.contains("hommel") {
+        Some(MultiplicityMethod::Hommel)
+    } else if norm.contains("bonferroni") {
+        Some(MultiplicityMethod::Bonferroni)
+    } else if norm.contains("newmankeuls") {
+        Some(MultiplicityMethod::NewmanKeuls)
+    } else if norm.contains("duncan") {
+        Some(MultiplicityMethod::Duncan)
+    } else if norm.contains("lineartrend") {
+        Some(MultiplicityMethod::LinearTrend)
+    } else if norm.contains("holmsidak") {
+        Some(MultiplicityMethod::HolmSidak)
+    } else if norm.contains("sidak") {
+        Some(MultiplicityMethod::Sidak)
+    } else if norm.contains("fisherlsd") || norm.contains("lsd") {
+        Some(MultiplicityMethod::FisherLsd)
+    } else if norm.contains("scheffe") {
+        Some(MultiplicityMethod::Scheffe)
+    } else {
+        None
+    };
+    if let Some(m) = long_form_method {
+        return Some(r1b_post_hoc_option_enabled(edit.assume_gaussian, reml_active, m));
+    }
+    if norm.contains("posthoc") {
+        return Some(r2_post_hoc_option_enabled(edit.assume_gaussian, true));
+    }
+    None
 }
 
 fn evaluate_analyze_widget(

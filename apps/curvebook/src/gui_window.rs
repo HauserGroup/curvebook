@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_text::TrueTypeFont;
+#[cfg(test)]
 use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
 use curvebook_ui_egui::egui_shell::rasterizer::EguiScreenshotRegions;
 use curvebook_ui_egui::egui_shell::{
@@ -269,7 +270,7 @@ impl CurveBookNativeApp {
         if let Ok(win) = self.runtime.window(window_id) {
             let chrome = win.chrome_state();
             if let Err(err) = self.mac_menu_host.sync_from_chrome(&chrome) {
-                self.status_banner = Some(err);
+                self.set_status_banner(err);
             }
         }
     }
@@ -282,7 +283,7 @@ impl CurveBookNativeApp {
             if !chrome.menu_bar_visible
                 && let Err(err) = self.mac_menu_host.attach_to_nsapp_for_windowed_host(&chrome)
             {
-                self.status_banner = Some(err);
+                self.set_status_banner(err);
             }
         }
     }
@@ -303,7 +304,7 @@ impl CurveBookNativeApp {
     fn poll_pending_device_lost(&mut self) {
         let diagnostic = self.pending_device_lost.as_ref().and_then(|slot| slot.lock().ok().and_then(|mut guard| guard.take()));
         if let Some(msg) = diagnostic {
-            self.status_banner = Some(msg.clone());
+            self.set_status_banner(msg.clone());
             if self.interactive_graphics_dialogs {
                 show_native_graphics_error_dialog("CurveBook Graphics Device Lost", &msg);
             }
@@ -363,6 +364,34 @@ impl CurveBookNativeApp {
         &self.inspect_meta
     }
 
+    fn set_status_banner(&mut self, message: String) {
+        self.set_status_banner_with_remediation(message, None);
+    }
+
+    fn set_status_banner_with_remediation(&mut self, message: String, remediation: Option<String>) {
+        let remediation = remediation.and_then(|s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
+        });
+        self.status_banner = Some(message);
+        self.status_banner_remediation = remediation;
+        self.status_banner_copied_text = None;
+    }
+
+    fn clear_status_banner(&mut self) {
+        self.status_banner = None;
+        self.status_banner_remediation = None;
+        self.status_banner_copied_text = None;
+    }
+
+    fn clear_window_status_banner(&mut self, window_id: DesktopWindowId) {
+        self.clear_status_banner();
+        if let Ok(win) = self.runtime.window_mut(window_id) {
+            win.app_mut().canvas_dialogs.status_banner = None;
+            win.app_mut().canvas_dialogs.status_banner_remediation = None;
+        }
+    }
+
     pub(crate) fn set_window_status_banner(&mut self, window_id: DesktopWindowId, message: String) {
         self.set_window_status_banner_with_remediation(window_id, message, None);
     }
@@ -378,8 +407,7 @@ impl CurveBookNativeApp {
             win.app_mut().canvas_dialogs.status_banner = Some(message.clone());
             win.app_mut().canvas_dialogs.status_banner_remediation = remediation.clone();
         }
-        self.status_banner = Some(message);
-        self.status_banner_remediation = remediation;
+        self.set_status_banner_with_remediation(message, remediation);
     }
 
     fn dispatch_spreadsheet_import_requests(&mut self, window_id: DesktopWindowId, requests: Vec<curvebook_ui_egui::SpreadsheetImportRequest>) {
@@ -414,26 +442,36 @@ impl CurveBookNativeApp {
             let Ok(win) = self.runtime.window_mut(window_id) else {
                 return Ok(());
             };
-            if !win.app().egui_views.trailing_studio.has_effective_pending_edit(win.app().document()) {
-                return Ok(());
-            }
-            let pending = {
-                let doc = win.app().document().clone();
-                win.app_mut().egui_views.trailing_studio.take_pending_buffered_command(&doc)
-            };
-            let Some((cmd_id, params)) = pending else {
-                return Ok(());
-            };
-            let prev_undo = win.app().session().undo_depth();
-            let prev_redo = win.app().session().redo_depth();
-            let prev_dirty = win.app().session().is_dirty();
-            let prev_mutation_seq = win.app().mutation_seq();
-            match win.app_mut().execute_command(cmd_id, params) {
-                Ok(_) => {
-                    win.record_ui_mutation_checkpoint(Some(cmd_id), prev_undo, prev_redo, prev_dirty, prev_mutation_seq).map_err(|err| (err, None))
+            let mut result = Ok(());
+            for _ in 0..8 {
+                if !win.app().egui_views.trailing_studio.has_effective_pending_edit(win.app().document()) {
+                    break;
                 }
-                Err(err) => Err((err.message().to_owned(), err.remediation)),
+                let pending = {
+                    let doc = win.app().document().clone();
+                    win.app_mut().egui_views.trailing_studio.take_pending_buffered_command(&doc)
+                };
+                let Some((cmd_id, params)) = pending else {
+                    break;
+                };
+                let prev_undo = win.app().session().undo_depth();
+                let prev_redo = win.app().session().redo_depth();
+                let prev_dirty = win.app().session().is_dirty();
+                let prev_mutation_seq = win.app().mutation_seq();
+                match win.app_mut().execute_command(cmd_id, params) {
+                    Ok(_) => {
+                        if let Err(err) = win.record_ui_mutation_checkpoint(Some(cmd_id), prev_undo, prev_redo, prev_dirty, prev_mutation_seq) {
+                            result = Err((err, None));
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        result = Err((err.message().to_owned(), err.remediation));
+                        break;
+                    }
+                }
             }
+            result
         };
         if let Err((message, remediation)) = flush_res {
             self.set_window_status_banner_with_remediation(window_id, message.clone(), remediation);
@@ -729,13 +767,12 @@ impl CurveBookNativeApp {
                             commit.push(UiIntent::CommitImportDataPreview);
                             let batch = commit.commit_all_if_settled(win.app_mut(), false);
                             if let Some(summary) = batch.first_error_summary(&locale) {
-                                self.status_banner = Some(summary.message);
-                                self.status_banner_remediation = summary.remediation;
+                                self.set_status_banner_with_remediation(summary.message, summary.remediation);
                             }
                         }
                     }
                     Err(err) => {
-                        self.status_banner = Some(err);
+                        self.set_status_banner(err);
                     }
                 }
             }
@@ -752,21 +789,21 @@ impl CurveBookNativeApp {
                             Ok(outcome) => self.apply_close_outcome(Some(ctx), &outcome),
                             Err(err) => {
                                 self.quit_in_progress = false;
-                                self.status_banner = Some(err);
+                                self.set_status_banner(err);
                             }
                         }
                     }
                 }
                 Err(err) => {
                     self.quit_in_progress = false;
-                    self.status_banner = Some(err);
+                    self.set_status_banner(err);
                 }
             },
             UnsavedCloseAction::DontSave => match self.runtime.dispatch(DesktopHostEvent::WindowCloseRequested { window_id, force: true }) {
                 Ok(outcome) => self.apply_close_outcome(Some(ctx), &outcome),
                 Err(err) => {
                     self.quit_in_progress = false;
-                    self.status_banner = Some(err);
+                    self.set_status_banner(err);
                 }
             },
             UnsavedCloseAction::Cancel => {
@@ -944,6 +981,10 @@ impl CurveBookNativeApp {
         self.last_title.clear();
         self.hovered_paths_active = false;
         self.close_dialog_open = false;
+        self.clear_status_banner();
+        self.pending_workspace_layout_persist = false;
+        self.pending_intents = PendingUiIntents::default();
+        self.discarded_carry_passes = 0;
         #[cfg(target_os = "macos")]
         {
             self.last_mac_menu_fingerprint = None;
@@ -977,6 +1018,13 @@ impl CurveBookNativeApp {
 
     fn apply_window_switcher_action(&mut self, ctx: &egui::Context, switch_target: Option<DesktopWindowId>, close_target: Option<DesktopWindowId>) {
         if let Some(target_id) = switch_target {
+            if let Some(prev_id) = self.runtime.focused_window_id()
+                && prev_id != target_id
+                && self.flush_pending_studio_edit(prev_id).is_err()
+            {
+                ctx.request_repaint();
+                return;
+            }
             if let Ok(changed) = self.runtime.focus_window(target_id)
                 && changed
             {
@@ -994,7 +1042,7 @@ impl CurveBookNativeApp {
             }
             match self.runtime.dispatch(DesktopHostEvent::WindowCloseRequested { window_id: target_id, force: false }) {
                 Ok(outcome) => self.apply_close_outcome(Some(ctx), &outcome),
-                Err(err) => self.status_banner = Some(err),
+                Err(err) => self.set_status_banner(err),
             }
             ctx.request_repaint();
         }
@@ -1066,7 +1114,7 @@ impl CurveBookNativeApp {
                 }
                 Err(err) => {
                     self.quit_in_progress = false;
-                    self.status_banner = Some(err);
+                    self.set_status_banner(err);
                 }
             }
         }
@@ -1100,7 +1148,7 @@ impl CurveBookNativeApp {
             }
             Err(err) => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.status_banner = Some(err);
+                self.set_status_banner(err);
                 self.close_dialog_open = true;
             }
         }
@@ -1131,8 +1179,7 @@ impl CurveBookNativeApp {
             ctx_ref.request_repaint();
             return true;
         }
-        self.status_banner = None;
-        self.status_banner_remediation = None;
+        self.clear_window_status_banner(window_id);
         if self.flush_pending_studio_edit(window_id).is_err() {
             return false;
         }
@@ -1146,9 +1193,6 @@ impl CurveBookNativeApp {
         if let Some(native_result) = self.try_handle_native_file_command_with_params(window_id, command_id, params) {
             match native_result {
                 Ok(completed) => {
-                    if self.active_window_id() != window_id {
-                        self.on_active_window_switched();
-                    }
                     return completed;
                 }
                 Err(err) => {
@@ -1158,6 +1202,11 @@ impl CurveBookNativeApp {
             }
         }
         if matches!(command_id, "app.quit" | "file.quit") {
+            for win_id in self.runtime.window_ids() {
+                if self.flush_pending_studio_edit(win_id).is_err() {
+                    return false;
+                }
+            }
             self.quit_in_progress = true;
         } else if matches!(command_id, "window.close" | "file.close") {
             self.quit_in_progress = false;
@@ -1200,15 +1249,15 @@ impl CurveBookNativeApp {
             Ok(None) => return None,
             Err(err) => return Some(Err(err)),
         };
-        if outcome.opened_window_id.is_some() {
+        if outcome.opened_window_id.is_some() || self.active_window_id() != window_id {
             self.on_active_window_switched();
         }
         if let Some(summary) = outcome.command_result.as_ref().and_then(|res| res.get("status_summary")).and_then(serde_json::Value::as_str) {
-            self.status_banner = Some(summary.to_owned());
+            self.set_status_banner(summary.to_owned());
         } else if let Some(warnings) = outcome.command_result.as_ref().and_then(|res| res.get("warnings")).and_then(serde_json::Value::as_array) {
             let warning_lines: Vec<String> = warnings.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
             if let Some(warn_banner) = curvebook_ui_egui::format_figure_export_warnings_banner(&warning_lines) {
-                self.status_banner = Some(warn_banner);
+                self.set_status_banner(warn_banner);
             }
         }
         let completed = !outcome.action.starts_with("native_file_dialog.cancelled:");
@@ -1273,12 +1322,11 @@ impl CurveBookNativeApp {
         self.hovered_paths_active = false;
         let _ = self.runtime.dispatch(DesktopHostEvent::FileHoverCancelled { window_id });
         if modal_open_before {
-            self.status_banner = Some(String::from("Cannot drop files while a dialog is open. Close or finish the current dialog first."));
+            self.set_status_banner(String::from("Cannot drop files while a dialog is open. Close or finish the current dialog first."));
             return true;
         }
 
-        self.status_banner = None;
-        self.status_banner_remediation = None;
+        self.clear_window_status_banner(window_id);
         acted = true;
         // Track the active drop target across a multi-file batch so dropping a project + CSV
         // routes follow-up files into the newly opened project window, join all errors rather than
@@ -1300,6 +1348,12 @@ impl CurveBookNativeApp {
                 ));
                 break;
             }
+            if let Err(err) = self.flush_pending_studio_edit(target_window_id) {
+                if !drop_errors.is_empty() {
+                    drop_errors.push(err);
+                }
+                break;
+            }
             match self.runtime.dispatch(DesktopHostEvent::FileDropped { window_id: target_window_id, path: file.path().to_path_buf() }) {
                 Ok(outcome) => {
                     if let Some(opened_id) = outcome.opened_window_id {
@@ -1313,7 +1367,7 @@ impl CurveBookNativeApp {
             }
         }
         if !drop_errors.is_empty() {
-            self.status_banner = Some(drop_errors.join("; "));
+            self.set_status_banner(drop_errors.join("; "));
         }
         acted
     }
@@ -1358,18 +1412,25 @@ impl CurveBookNativeApp {
     /// window's shared shell state into the desktop toast before the shell draws, so each notice
     /// is shown once rather than duplicated across both the toast and the status footer (`R0.36`).
     fn adopt_figure_export_warning(&mut self, window_id: DesktopWindowId) {
-        if let Ok(win) = self.runtime.window_mut(window_id) {
-            if let Some(warning) = win.app_mut().canvas_dialogs.figure_export_warning.take() {
-                self.status_banner = Some(warning);
-                self.status_banner_remediation = None;
-            }
-            if !win.app().egui_views.launcher_open
-                && win.app().document().total_sheet_count() > 0
-                && let Some(banner) = win.app_mut().canvas_dialogs.status_banner.take()
-            {
-                self.status_banner = Some(banner);
-                self.status_banner_remediation = win.app_mut().canvas_dialogs.status_banner_remediation.take();
-            }
+        let (warning, shell_banner) = if let Ok(win) = self.runtime.window_mut(window_id) {
+            let warning = win.app_mut().canvas_dialogs.figure_export_warning.take();
+            let shell_banner = if !win.app().egui_views.launcher_open && win.app().document().total_sheet_count() > 0 {
+                win.app_mut().canvas_dialogs.status_banner.take().map(|banner| {
+                    let rem = win.app_mut().canvas_dialogs.status_banner_remediation.take();
+                    (banner, rem)
+                })
+            } else {
+                None
+            };
+            (warning, shell_banner)
+        } else {
+            (None, None)
+        };
+        if let Some(warning) = warning {
+            self.set_status_banner(warning);
+        }
+        if let Some((banner, rem)) = shell_banner {
+            self.set_status_banner_with_remediation(banner, rem);
         }
     }
 
@@ -1454,9 +1515,7 @@ impl CurveBookNativeApp {
             }
         }
         if dismiss {
-            self.status_banner = None;
-            self.status_banner_remediation = None;
-            self.status_banner_copied_text = None;
+            self.clear_window_status_banner(window_id);
         }
     }
 
@@ -1489,11 +1548,11 @@ impl CurveBookNativeApp {
     fn apply_clipboard_outcome_status(&mut self, outcome: &DesktopEventOutcome) {
         let os_status = outcome.command_result.as_ref().and_then(|v| v.get("os_clipboard"));
         if let Some(err) = os_status.and_then(|s| s.get("error")).and_then(serde_json::Value::as_str) {
-            self.status_banner = Some(format!("OS clipboard error: {err}"));
+            self.set_status_banner(format!("OS clipboard error: {err}"));
         } else if os_status.and_then(|s| s.get("available")).and_then(serde_json::Value::as_bool) == Some(false)
             && let Some(detail) = os_status.and_then(|s| s.get("detail")).and_then(serde_json::Value::as_str)
         {
-            self.status_banner = Some(format!("OS clipboard unavailable: {detail}"));
+            self.set_status_banner(format!("OS clipboard unavailable: {detail}"));
         }
     }
 
@@ -1556,11 +1615,7 @@ impl CurveBookNativeApp {
         let (dialog_inactive, inline_active, shortcut_cmd, should_fit_sheet_on_cmd_zero) =
             self.runtime.window(window_id).ok().map_or((false, false, None, false), |w| {
                 let app = w.app();
-                let dialog_ok = !self.close_dialog_open
-                    && app.canvas_dialogs.active_dialog == ActiveDialog::None
-                    && !app.nav.welcome.open
-                    && !app.grid.import.open
-                    && !app.grid.variables_dialog.open;
+                let dialog_ok = !self.close_dialog_open && !app.has_open_modal() && !app.nav.welcome.open;
                 if !dialog_ok {
                     return (false, app.inline_editor.active, None, false);
                 }

@@ -146,8 +146,8 @@ pub(super) fn render_table_selection_studio(
     });
 
     if let Some(current_mode) = sheet_subcolumn_mode(ds) {
-        render_subcolumn_mode_section(ui, ds, current_mode, state, ctx_in, meta, intents);
-    } else if state.pending_subcolumn_confirm.as_ref().is_some_and(|p| p.sheet_id == ds.id) {
+        render_subcolumn_mode_section(ui, ds, current_mode, app.mutation_seq(), state, ctx_in, meta, intents);
+    } else {
         state.pending_subcolumn_confirm = None;
     }
 
@@ -281,10 +281,12 @@ pub(super) fn render_table_selection_studio(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_subcolumn_mode_section(
     ui: &mut egui::Ui,
     ds: &DataSheet,
     current_mode: SubcolumnMode,
+    mutation_seq: u64,
     state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
@@ -292,7 +294,11 @@ fn render_subcolumn_mode_section(
 ) {
     let tokens = ctx_in.tokens;
     let kind = ds.kind();
-    if state.pending_subcolumn_confirm.as_ref().is_some_and(|p| p.sheet_id != ds.id || p.source_mode != current_mode || ds.frozen) {
+    if state
+        .pending_subcolumn_confirm
+        .as_ref()
+        .is_some_and(|p| p.sheet_id != ds.id || p.source_mode != current_mode || p.mutation_seq != mutation_seq || ds.frozen)
+    {
         state.pending_subcolumn_confirm = None;
     }
 

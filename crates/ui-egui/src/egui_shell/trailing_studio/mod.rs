@@ -223,6 +223,7 @@ pub struct PendingSubcolumnModeConfirm {
     pub has_linked_regions: bool,
     pub affected_point_overrides: usize,
     pub warnings: Vec<String>,
+    pub mutation_seq: u64,
 }
 
 /// Persistent `egui_shell` UI state for the Trailing Studio Dock.
@@ -254,6 +255,7 @@ pub struct TrailingStudioEguiState {
     pub info_units_draft: String,
     pub info_kind_draft: u8,
     pub info_synced_key: Option<(SheetId, String)>,
+    pub info_synced_mutation_seq: u64,
     pub results_severity_flagged_only: bool,
     pub methods_format: String,
     pub methods_scope: String,
@@ -272,6 +274,7 @@ pub struct TrailingStudioEguiState {
     pub snap_enabled: bool,
     pub panel_size_draft: Option<LayoutPanelSizeDraft>,
     pub pending_edit: Option<PendingStudioEdit>,
+    pub staged_this_frame: bool,
 }
 
 impl Default for TrailingStudioEguiState {
@@ -303,6 +306,7 @@ impl Default for TrailingStudioEguiState {
             info_units_draft: String::new(),
             info_kind_draft: 0,
             info_synced_key: None,
+            info_synced_mutation_seq: 0,
             results_severity_flagged_only: false,
             methods_format: String::from("markdown"),
             methods_scope: String::from("methods"),
@@ -321,6 +325,7 @@ impl Default for TrailingStudioEguiState {
             snap_enabled: true,
             panel_size_draft: None,
             pending_edit: None,
+            staged_this_frame: false,
         }
     }
 }
@@ -644,6 +649,23 @@ impl TrailingStudioEguiState {
         None
     }
 
+    /// Take and build all pending buffered commands (`pending_edit` and `panel_size_draft`)
+    /// against the live `doc`, clearing studio spinner `stepping` flags.
+    pub fn take_all_pending_buffered_commands(&mut self, doc: &ProjectDocument) -> Vec<(&'static str, Value)> {
+        let mut cmds = Vec::new();
+        while let Some(cmd) = self.take_pending_buffered_command(doc) {
+            cmds.push(cmd);
+        }
+        cmds
+    }
+
+    /// Returns `true` if `stage_pending_edit` staged a buffered edit during the current frame,
+    /// resetting the frame-scoped flag so callers do not prematurely flush a newly staged edit
+    /// ahead of the previous control's flush command.
+    pub fn take_staged_this_frame(&mut self) -> bool {
+        std::mem::take(&mut self.staged_this_frame)
+    }
+
     /// Stage or update a buffered small edit, preserving the original anchor across repeated
     /// inputs on the same `(control_id, context)`. Returning to anchor clears `pending_edit`
     /// with 0 commits.
@@ -679,9 +701,12 @@ impl TrailingStudioEguiState {
         }
         if op.is_noop() {
             self.pending_edit = None;
+            ui.ctx().request_repaint();
             return;
         }
         self.pending_edit = Some(PendingStudioEdit { control_id, context, op, last_input_time: now, is_stepper });
+        self.staged_this_frame = true;
+        ui.ctx().request_repaint();
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(BUFFERED_EDIT_COMMIT_PAUSE_SECS));
     }
 
@@ -803,6 +828,7 @@ pub(crate) fn render_trailing_studio_with_cache(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> TrailingStudioFrameReport {
+    state.staged_this_frame = false;
     set_studio_snap_enabled(ui.ctx(), state.snap_enabled);
     set_studio_table_decimals(ui.ctx(), state.table_decimals);
     let surface = resolve_studio_surface(app);

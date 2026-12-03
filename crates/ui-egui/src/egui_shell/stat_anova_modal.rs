@@ -441,7 +441,7 @@ pub fn render_one_way_anova_modal(
         action_rank: None,
     });
 
-    handle_modal_capture_and_keyboard(ctx, actual_dialog_rect, ep, state, intents, &mut report, wants_kb_before);
+    handle_modal_capture_and_keyboard(ctx, actual_dialog_rect, ep, state, intents, &mut report, !wants_kb_before && ok_enablement.enabled);
     report
 }
 
@@ -518,7 +518,7 @@ fn handle_modal_capture_and_keyboard(
     state: &mut AnovaModalEguiState,
     intents: &mut PendingUiIntents,
     report: &mut AnovaModalFrameReport,
-    wants_kb_before: bool,
+    enter_allowed: bool,
 ) {
     let pointer_pos = ctx.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()));
     let outside_pointer = pointer_pos.is_some_and(|p| !dialog_rect.contains(p));
@@ -550,8 +550,7 @@ fn handle_modal_capture_and_keyboard(
         return;
     }
 
-    let wants_text = wants_kb_before || ctx.egui_wants_keyboard_input();
-    if !wants_text && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+    if enter_allowed && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
         return;
     }
