@@ -1498,7 +1498,7 @@ fn estimate_theta_mle(y_counts: &[f64], mus: &[f64], ln_fact: &[f64], ll_poisson
 
     // Damped Newton-Raphson on u = ln(theta), where d ell / du = theta * U(theta)
     // and -d^2 ell / du^2 = theta^2 * I_obs(theta) - theta * U(theta).
-    let mut u = best_u.clamp(u_min, u_max);
+    let mut u = best_u.clamp_or_lo(u_min, u_max);
     let mut ll_curr = best_ll;
     let mut converged = false;
     for _ in 0..40 {
@@ -1519,11 +1519,11 @@ fn estimate_theta_mle(y_counts: &[f64], mus: &[f64], ln_fact: &[f64], ll_poisson
         } else {
             break;
         };
-        let raw_step = (g_u / denom).clamp(-3.0, 3.0);
+        let raw_step = (g_u / denom).clamp_or_lo(-3.0, 3.0);
         let mut scale = 1.0_f64;
         let mut accepted = false;
         for _ in 0..20 {
-            let cand_u = (u + scale * raw_step).clamp(u_min, u_max);
+            let cand_u = (u + scale * raw_step).clamp_or_lo(u_min, u_max);
             if let Some(ll_c) = nb2_log_lik_at_theta(y_counts, mus, ln_fact, cand_u.exp())
                 && ll_c >= ll_curr - 1.0e-12
             {
@@ -1608,11 +1608,7 @@ fn eval_negbin_half_dev(z_mat: &DenseMatrix, y_counts: &[f64], theta: f64, b: &[
         if !mu.is_finite() {
             return None;
         }
-        let contrib = if yr > 0.0 {
-            yr * (yr.ln() - eta) - (yr + theta) * ((yr - mu) / (mu + theta)).ln_1p()
-        } else {
-            theta * (mu / theta).ln_1p()
-        };
+        let contrib = if yr > 0.0 { yr * (yr.ln() - eta) - (yr + theta) * ((yr - mu) / (mu + theta)).ln_1p() } else { theta * (mu / theta).ln_1p() };
         if !contrib.is_finite() {
             return None;
         }
@@ -1857,9 +1853,7 @@ fn multiple_negbin_regression_with_options(
     }
 
     // Recompute half-deviance at final (beta_z, theta_hat) so deviance is exact at final theta.
-    if !poisson_limit_reached
-        && let Some((hd_final, mus_final, _)) = eval_negbin_half_dev(&z_mat, y_counts, theta_hat, &beta_z)
-    {
+    if !poisson_limit_reached && let Some((hd_final, mus_final, _)) = eval_negbin_half_dev(&z_mat, y_counts, theta_hat, &beta_z) {
         hd_curr = hd_final;
         mus = mus_final;
     }
@@ -1899,11 +1893,8 @@ fn multiple_negbin_regression_with_options(
     let mut pearson_acc = NeumaierSum::new();
     for (&yr, &mur) in y_counts.iter().zip(mus.iter()) {
         let mu_c = mur.max(1e-12);
-        let (w_i, var_i) = if poisson_limit_reached {
-            (mur.max(0.0), mu_c)
-        } else {
-            ((theta_hat * mu_c) / (theta_hat + mu_c), mu_c + (mu_c * mu_c) / theta_hat)
-        };
+        let (w_i, var_i) =
+            if poisson_limit_reached { (mur.max(0.0), mu_c) } else { ((theta_hat * mu_c) / (theta_hat + mu_c), mu_c + (mu_c * mu_c) / theta_hat) };
         info_weights.push(w_i);
         pearson_acc.add((yr - mu_c).powi(2) / var_i);
     }
@@ -1948,11 +1939,7 @@ fn multiple_negbin_regression_with_options(
     // Self & Liang (1987) boundary mixture LRT: H0: 1/theta = 0 (Poisson) vs H1: 1/theta > 0 (NB2).
     // Null distribution is 0.5 * chi2_0 + 0.5 * chi2_1 => P = 0.5 * chi2_sf(lrt, 1) for lrt > 0, 1.0 at 0.
     let raw_lrt = if poisson_limit_reached { 0.0 } else { (2.0 * (ll_curr - ll_poisson)).max(0.0) };
-    let (lrt_vs_poisson_chi2, lrt_vs_poisson_p) = if raw_lrt > 1.0e-12 {
-        (raw_lrt, 0.5 * chi2_sf(raw_lrt, 1.0)?)
-    } else {
-        (0.0, 1.0)
-    };
+    let (lrt_vs_poisson_chi2, lrt_vs_poisson_p) = if raw_lrt > 1.0e-12 { (raw_lrt, 0.5 * chi2_sf(raw_lrt, 1.0)?) } else { (0.0, 1.0) };
 
     // Information criteria include theta as an estimated parameter (k = p + 1, matching MASS::glm.nb).
     let k_params = (p + 1) as f64;
@@ -4431,11 +4418,7 @@ fn populate_negbin_glm_sheet(
         confidence,
         p_fmt,
     );
-    let p_lrt_fmt = if res.lrt_vs_poisson_p < 1.0e-4 {
-        format!("{:.3e}", res.lrt_vs_poisson_p)
-    } else {
-        format!("{:.4}", res.lrt_vs_poisson_p)
-    };
+    let p_lrt_fmt = if res.lrt_vs_poisson_p < 1.0e-4 { format!("{:.3e}", res.lrt_vs_poisson_p) } else { format!("{:.4}", res.lrt_vs_poisson_p) };
     if res.poisson_limit_reached {
         params_tab.push_footnote(
             "Profile-likelihood MLE reached the Poisson limit (theta -> inf); no overdispersion detected and estimates match Poisson GLM.",
@@ -4480,11 +4463,8 @@ fn populate_negbin_glm_sheet(
         } else {
             let th = res.theta.max(1e-12);
             let p_r = (yi - mui) / (mu + (mu * mu) / th).sqrt();
-            let d_sq = if yi > 0.0 {
-                2.0 * (yi * (yi / mu).ln() - (yi + th) * ((yi - mu) / (mu + th)).ln_1p())
-            } else {
-                2.0 * th * (mu / th).ln_1p()
-            };
+            let d_sq =
+                if yi > 0.0 { 2.0 * (yi * (yi / mu).ln() - (yi + th) * ((yi - mu) / (mu + th)).ln_1p()) } else { 2.0 * th * (mu / th).ln_1p() };
             (p_r, d_sq)
         };
         let dev_res = if yi >= mui { dev_sq.max(0.0).sqrt() } else { -dev_sq.max(0.0).sqrt() };
@@ -4540,8 +4520,13 @@ fn populate_negbin_glm_sheet(
         let beta_vec: Vec<f64> = res.terms.iter().map(|t| t.beta).collect();
         let preds = predict_poisson_oos(oos_x, &beta_vec, &bundle.cov_effective, bundle.crit_val)?;
         let pct = confidence.percent();
-        let mut oos_tab = TabBuilder::new("glm-oos-predictions", "Out-of-sample Negative Binomial GLM predictions", ResultTabKind::InterpolatedUnknowns)
-            .headers([String::from("Linear predictor"), String::from("SE (eta)"), String::from("Predicted count"), format!("{pct}% CI (count)")]);
+        let mut oos_tab =
+            TabBuilder::new("glm-oos-predictions", "Out-of-sample Negative Binomial GLM predictions", ResultTabKind::InterpolatedUnknowns).headers([
+                String::from("Linear predictor"),
+                String::from("SE (eta)"),
+                String::from("Predicted count"),
+                format!("{pct}% CI (count)"),
+            ]);
         for (lbl, pr) in design.oos_row_labels.iter().zip(preds.iter()) {
             oos_tab.push_row(lbl.clone(), [num_cell(pr.eta), num_cell(pr.se_eta), num_cell(pr.rate), finite_ci_cell(pr.rate_ci.0, pr.rate_ci.1)]);
         }

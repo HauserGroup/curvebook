@@ -219,7 +219,7 @@ fn resolve_factorial_anova_banner(app: &UiApp, f: &curvebook_doc::FactorialAnova
     (String::from("Parameters: Factorial / Multifactor ANOVA"), format!("{kind} ANOVA ({rm}{sph}, {ss})"))
 }
 
-fn resolve_two_group_banner(t: &curvebook_doc::TwoGroupSpec, alpha: f64) -> (String, String) {
+fn resolve_two_group_banner(t: &curvebook_doc::TwoGroupSpec, alpha: f64, is_pre_summarized: bool) -> (String, String) {
     let tail = if t.two_tailed { "two-tailed" } else { "one-tailed" };
     let m = match t.method {
         TwoGroupMethod::UnpairedT => "Unpaired Student t-test",
@@ -243,7 +243,21 @@ fn resolve_two_group_banner(t: &curvebook_doc::TwoGroupSpec, alpha: f64) -> (Str
         TwoGroupMethod::OneSampleRatioT { .. } => "One-sample ratio t-test",
         TwoGroupMethod::LognormalWelchT => "Lognormal Welch t-test",
     };
-    (String::from("Parameters: Two-Group / One-Sample Test"), format!("{m} ({tail}, α={alpha:.3})"))
+    let tost_suffix = if t.equivalence.is_some() && curvebook_stats::two_group::two_group_method_supports_tost(t.method) { " + TOST" } else { "" };
+    let boot = match t.bootstrap_ci {
+        Some(b) if curvebook_stats::two_group::two_group_method_supports_bootstrap_ci(t.method) && !is_pre_summarized => match b.method {
+            curvebook_doc::BootstrapCiMethod::Bca => format!(" + Bootstrap BCa (B={})", b.resamples),
+            curvebook_doc::BootstrapCiMethod::Percentile => format!(" + Bootstrap Percentile (B={})", b.resamples),
+        },
+        _ => String::new(),
+    };
+    let bf_suffix = match t.bayes_factor {
+        Some(bf) if curvebook_stats::two_group::two_group_method_supports_jzs_bayes_factor(t.method) => {
+            format!(", JZS BF r={:.3}", bf.prior_scale_r)
+        }
+        _ => String::new(),
+    };
+    (String::from("Parameters: Two-Group / One-Sample Test"), format!("{m}{tost_suffix} ({tail}, α={alpha:.3}{bf_suffix}){boot}"))
 }
 
 fn resolve_linear_regression_banner(lin: &curvebook_doc::LinearRegressionSpec) -> (String, String) {
@@ -294,19 +308,30 @@ fn resolve_row_t_banner(m: &curvebook_doc::MultipleRowTestsSpec) -> (String, Str
     (String::from("Parameters: Multiple Row t-Tests"), format!("{test} row tests + {}", multiplicity_short_label(m.multiplicity.method)))
 }
 
-fn resolve_descriptive_banner(d: &curvebook_doc::DescriptiveSpec) -> (String, String) {
+fn resolve_descriptive_banner(d: &curvebook_doc::DescriptiveSpec, is_pre_summarized: bool) -> (String, String) {
     let title = if d.normality_only {
         String::from("Parameters: Normality & Lognormality Tests")
     } else {
         String::from("Parameters: Descriptive Statistics")
     };
     let qq = if d.emit_qq_tabs || d.normality_only { " + Normal & Lognormal Q-Q" } else { "" };
+    let boot = if d.normality_only || is_pre_summarized {
+        String::new()
+    } else {
+        match d.bootstrap_ci {
+            Some(b) => match b.method {
+                curvebook_doc::BootstrapCiMethod::Bca => format!(" + Bootstrap BCa (B={})", b.resamples),
+                curvebook_doc::BootstrapCiMethod::Percentile => format!(" + Bootstrap Percentile (B={})", b.resamples),
+            },
+            None => String::new(),
+        }
+    };
     let summary = if d.normality_only {
         format!("{:?} | Normality & lognormality battery{qq}", d.aggregation)
     } else if d.run_normality_battery {
-        format!("{:?} + Normality battery{qq}", d.aggregation)
+        format!("{:?} + Normality battery{qq}{boot}", d.aggregation)
     } else {
-        format!("{:?}{qq}", d.aggregation)
+        format!("{:?}{qq}{boot}", d.aggregation)
     };
     (title, summary)
 }
@@ -316,8 +341,13 @@ fn resolve_descriptive_banner(d: &curvebook_doc::DescriptiveSpec) -> (String, St
 pub fn resolve_stat_params_banner(app: &UiApp, spec: &curvebook_doc::AnalysisSpec) -> (String, String) {
     let conf = spec.confidence_level.percent();
     let alpha = (1.0 - conf / 100.0).max(0.0001);
+    let is_pre_summarized = spec
+        .source_sheet_id
+        .as_ref()
+        .and_then(|src| resolve_source_data_sheet(app.document(), src))
+        .is_some_and(|ds| ds.archetype.primary_subcolumn_mode().is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized));
     match &spec.kind {
-        AnalysisKind::TwoGroupComparison(t) => resolve_two_group_banner(t, alpha),
+        AnalysisKind::TwoGroupComparison(t) => resolve_two_group_banner(t, alpha, is_pre_summarized),
         AnalysisKind::FactorialAnova(f) => resolve_factorial_anova_banner(app, f),
         AnalysisKind::NestedComparison(n) => (
             String::from("Parameters: Nested Comparison"),
@@ -348,7 +378,7 @@ pub fn resolve_stat_params_banner(app: &UiApp, spec: &curvebook_doc::AnalysisSpe
             (String::from("Parameters: Generalized Linear Model"), format!("{fam}, {} predictors", glm.predictor_columns.len()))
         }
         AnalysisKind::Multivariate(mv) => resolve_multivariate_banner(mv, alpha),
-        AnalysisKind::DescriptiveStats(d) => resolve_descriptive_banner(d),
+        AnalysisKind::DescriptiveStats(d) => resolve_descriptive_banner(d, is_pre_summarized),
         AnalysisKind::OutlierDetection(o) => {
             let desc = match o {
                 OutlierSpec::Rout { fdr_q_percent } => format!("ROUT (Q = {fdr_q_percent:.2}%)"),
@@ -948,7 +978,9 @@ fn render_stat_rm_tab(
             }
             form.ui.add_space(4.0);
             let reml_chk_en = if reml_active && !f.mixed_effects_reml {
-                ControlEnablement::disabled("Mixed-Effects REML is automatically required by incomplete RM blocks, unstructured, or AR(1) covariance.")
+                ControlEnablement::disabled(
+                    "Mixed-Effects REML is automatically required by incomplete RM blocks, unstructured, or AR(1) covariance.",
+                )
             } else {
                 fac_reml_ctrl_en.clone()
             };

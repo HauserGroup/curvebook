@@ -20,14 +20,8 @@ use crate::survival_cat::{PlotMarginConfig, update_plot_rect_for_labels};
 /// Maximum cells for automatic numeric value annotations inside correlation matrix tiles.
 const MAX_PARAM_CORR_ANNOTATED_CELLS: usize = 625;
 
-const DIRECT_CORR_TAB_IDS: &[&str] = &[
-    "glm-linear-correlation",
-    "glm-logistic-correlation",
-    "glm-poisson-correlation",
-    "glm-negbin-correlation",
-    "cox-covariance",
-    "corr-matrix-r",
-];
+const DIRECT_CORR_TAB_IDS: &[&str] =
+    &["glm-linear-correlation", "glm-logistic-correlation", "glm-poisson-correlation", "glm-negbin-correlation", "cox-covariance", "corr-matrix-r"];
 
 struct ParamCorrMatrix {
     row_labels: Vec<String>,

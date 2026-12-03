@@ -773,8 +773,7 @@ fn brunner_munzel_edge_cases_permutation_determinism_and_result_sheet() {
     // Complete separation: Neubert & Brunner (2007) zero-variance adjustment, finite outputs, CI clamped to [0, 1].
     let sep_sheet = col_sheet("bm-sep", &[("Ctrl", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("Drug", &[10.0, 11.0, 12.0, 13.0, 14.0])]);
     let sep_res =
-        run_kind(&sep_sheet, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::BrunnerMunzel, ..Default::default() }))
-            .unwrap();
+        run_kind(&sep_sheet, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::BrunnerMunzel, ..Default::default() })).unwrap();
     assert_close(scalar(&sep_res, "RelativeEffect"), 1.0, 1e-12, "complete-sep p_hat");
     assert!(scalar(&sep_res, "BrunnerMunzelW").is_finite() && scalar(&sep_res, "BrunnerMunzelW") > 0.0);
     assert!(sep_res.checklist.iter().any(|c| c.assumption.contains("Complete separation")));
@@ -783,22 +782,12 @@ fn brunner_munzel_edge_cases_permutation_determinism_and_result_sheet() {
     // Seeded Monte Carlo permutation (n_a = 12, n_b = 12 -> C(24, 12) = 2,704,156 > 500).
     let mc_a: Vec<f64> = (0..12).map(|i| (i as f64) * 1.1).collect();
     let mc_b: Vec<f64> = (0..12).map(|i| 3.5 + (i as f64) * 2.3).collect();
-    let mc1 = brunner_munzel_with_method(
-        &mc_a,
-        &mc_b,
-        true,
-        conf(95.0),
-        BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 500, seed: 42 },
-    )
-    .unwrap();
-    let mc2 = brunner_munzel_with_method(
-        &mc_a,
-        &mc_b,
-        true,
-        conf(95.0),
-        BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 500, seed: 42 },
-    )
-    .unwrap();
+    let mc1 =
+        brunner_munzel_with_method(&mc_a, &mc_b, true, conf(95.0), BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 500, seed: 42 })
+            .unwrap();
+    let mc2 =
+        brunner_munzel_with_method(&mc_a, &mc_b, true, conf(95.0), BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 500, seed: 42 })
+            .unwrap();
     assert!(!mc1.exact_permutation_used);
     assert_eq!(mc1.permutations_evaluated, Some(500));
     assert_eq!(mc1.permutation_seed, Some(42));
@@ -829,4 +818,257 @@ fn brunner_munzel_edge_cases_permutation_determinism_and_result_sheet() {
     .unwrap();
     assert_close(scalar(&mc_res, "PValue"), mc1.p_value, 1e-15, "sheet MC permutation PValue");
     assert_close(scalar(&mc_res, "BrunnerMunzelW"), mc1.statistic, 1e-15, "sheet BrunnerMunzelW");
+}
+
+#[test]
+fn tost_equivalence_decisions_and_sheets() {
+    use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
+    use curvebook_stats::two_group::{TostDecision, tost_one_sample, tost_paired, tost_unpaired_student, tost_welch};
+
+    let a = [10.1, 10.4, 9.9, 10.2, 10.0, 10.3, 9.8, 10.1];
+    let b_close = [10.0, 10.3, 10.1, 10.2, 9.9, 10.2, 10.0, 10.1];
+    let b_far = [14.1, 14.4, 13.9, 14.2, 14.0, 14.3, 13.8, 14.1];
+    let b_wide = [8.5, 11.8, 9.1, 11.4, 9.6, 10.9, 8.9, 11.5];
+
+    // Decision states: Equivalent, Not equivalent, Inconclusive.
+    let eq = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw };
+    assert_eq!(tost_unpaired_student(&a, &b_close, eq, conf(95.0)).unwrap().decision, TostDecision::Equivalent);
+    assert_eq!(tost_unpaired_student(&a, &b_far, eq, conf(95.0)).unwrap().decision, TostDecision::NotEquivalent);
+    assert_eq!(tost_unpaired_student(&a, &b_wide, eq, conf(95.0)).unwrap().decision, TostDecision::Inconclusive);
+
+    // Standardized SD labels across Welch, Paired, and One-sample.
+    let eq_std = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Standardized };
+    let tw = tost_welch(&a, &b_close, eq_std, conf(95.0)).unwrap();
+    assert_eq!(tw.standardizing_sd_label, Some("Pooled SD"));
+    assert!(tw.standardizing_sd.unwrap() > 0.0);
+
+    let tp = tost_paired(&a, &b_close, eq_std, conf(95.0)).unwrap();
+    assert_eq!(tp.standardizing_sd_label, Some("SD of paired differences"));
+    assert!(tp.standardizing_sd.unwrap() > 0.0);
+
+    let to = tost_one_sample(&a, 10.0, eq_std, conf(95.0)).unwrap();
+    assert_eq!(to.standardizing_sd_label, Some("Sample SD"));
+    assert!(to.standardizing_sd.unwrap() > 0.0);
+
+    // ResultSheet integration across UnpairedT, WelchT, PairedT, and OneSampleT.
+    let sheet = col_sheet("tost-sheet", &[("A", &a), ("B", &b_close)]);
+    for method in [TwoGroupMethod::UnpairedT, TwoGroupMethod::WelchT, TwoGroupMethod::PairedT, TwoGroupMethod::OneSampleT { hypothetical: 10.0 }] {
+        let res = run_kind(&sheet, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, equivalence: Some(eq), ..Default::default() })).unwrap();
+        assert!(res.tabs.iter().any(|t| t.id == "tost-equivalence"), "missing TOST tab for {method:?}");
+        assert!(scalar(&res, "TostPValue").is_finite());
+        assert!(scalar(&res, "TostTLower").is_finite());
+        assert!(scalar(&res, "TostTUpper").is_finite());
+        assert!(scalar(&res, "TostCiLower") < scalar(&res, "TostCiUpper"));
+    }
+}
+
+#[test]
+fn tost_equivalence_degenerate_error_cases() {
+    use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
+    use curvebook_stats::two_group::{tost_one_sample, tost_paired, tost_unpaired_student, tost_welch};
+
+    let a = [10.1, 10.4, 9.9, 10.2, 10.0, 10.3, 9.8, 10.1];
+    let b_close = [10.0, 10.3, 10.1, 10.2, 9.9, 10.2, 10.0, 10.1];
+    let eq = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw };
+
+    // Degenerate bounds: lower >= upper, non-finite bounds, invalid alpha.
+    for bad_eq in [
+        EquivalenceSpec { lower: 0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw },
+        EquivalenceSpec { lower: 0.8, upper: -0.8, unit: EquivalenceBoundsUnit::Raw },
+        EquivalenceSpec { lower: f64::NAN, upper: 0.5, unit: EquivalenceBoundsUnit::Raw },
+        EquivalenceSpec { lower: -0.5, upper: f64::INFINITY, unit: EquivalenceBoundsUnit::Raw },
+    ] {
+        assert!(matches!(tost_unpaired_student(&a, &b_close, bad_eq, conf(95.0)), Err(StatsError::InvalidParameter { .. })));
+        assert!(matches!(tost_welch(&a, &b_close, bad_eq, conf(95.0)), Err(StatsError::InvalidParameter { .. })));
+        assert!(matches!(tost_paired(&a, &b_close, bad_eq, conf(95.0)), Err(StatsError::InvalidParameter { .. })));
+        assert!(matches!(tost_one_sample(&a, 10.0, bad_eq, conf(95.0)), Err(StatsError::InvalidParameter { .. })));
+    }
+    assert!(matches!(tost_unpaired_student(&a, &b_close, eq, conf(40.0)), Err(StatsError::InvalidParameter { name: "equivalence_alpha", .. })));
+
+    let const_x = [5.0, 5.0, 5.0, 5.0];
+    assert!(matches!(tost_unpaired_student(&const_x, &const_x, eq, conf(95.0)), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(tost_welch(&const_x, &const_x, eq, conf(95.0)), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(tost_paired(&const_x, &const_x, eq, conf(95.0)), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(tost_one_sample(&const_x, 5.0, eq, conf(95.0)), Err(StatsError::ZeroVariance { .. })));
+
+    let single = [10.0];
+    assert!(matches!(tost_unpaired_student(&single, &b_close, eq, conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
+    assert!(matches!(tost_welch(&a, &single, eq, conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
+    assert!(matches!(tost_paired(&single, &single, eq, conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
+    assert!(matches!(tost_one_sample(&single, 10.0, eq, conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
+
+    // Non-parametric methods reject equivalence spec cleanly.
+    let sheet = col_sheet("tost-reject", &[("A", &a), ("B", &b_close)]);
+    assert!(matches!(
+        run_kind(
+            &sheet,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::MannWhitneyU, equivalence: Some(eq), ..Default::default() })
+        ),
+        Err(StatsError::IncompatibleAnalysisSpec { .. })
+    ));
+}
+
+#[test]
+fn two_group_bootstrap_rejected_for_one_sample_and_presummarized() {
+    use curvebook_doc::{BootstrapCiSpec, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, SubcolumnMode, TableArchetype};
+
+    let raw = col_sheet("raw-boot", &[("A", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("B", &[2.0, 3.0, 4.0, 5.0, 6.0])]);
+    for method in [
+        TwoGroupMethod::OneSampleT { hypothetical: 0.0 },
+        TwoGroupMethod::OneSampleWilcoxon { hypothetical: 0.0 },
+        TwoGroupMethod::OneSampleRatioT { hypothetical: 1.0 },
+    ] {
+        assert!(matches!(
+            run_kind(
+                &raw,
+                AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, bootstrap_ci: Some(BootstrapCiSpec::default()), ..Default::default() })
+            ),
+            Err(StatsError::IncompatibleAnalysisSpec { .. })
+        ));
+    }
+
+    let mut tbl = ColumnTable::new(ColumnDesignHint::default(), 2, 1).unwrap();
+    tbl.subcolumn_mode = SubcolumnMode::MeanSdN;
+    tbl.data_sets[0].cells[0] = vec![curvebook_doc::Cell::number(10.0), curvebook_doc::Cell::number(1.5), curvebook_doc::Cell::number(12.0)];
+    tbl.data_sets[1].cells[0] = vec![curvebook_doc::Cell::number(12.0), curvebook_doc::Cell::number(1.4), curvebook_doc::Cell::number(12.0)];
+    let summary_sheet = DataSheet::new("sum-boot", "Pre-Summarized", TableArchetype::Column(tbl)).unwrap();
+
+    assert!(matches!(
+        run_kind(
+            &summary_sheet,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method: TwoGroupMethod::UnpairedT,
+                bootstrap_ci: Some(BootstrapCiSpec::default()),
+                ..Default::default()
+            })
+        ),
+        Err(StatsError::RequiresRawReplicates)
+    ));
+    assert!(matches!(
+        run_kind(
+            &summary_sheet,
+            AnalysisKind::DescriptiveStats(DescriptiveSpec { bootstrap_ci: Some(BootstrapCiSpec::default()), ..Default::default() })
+        ),
+        Err(StatsError::RequiresRawReplicates)
+    ));
+}
+
+#[test]
+fn tost_runtime_failure_preserves_t_test_and_overwhelming_bf10_displays_text_cell() {
+    use curvebook_doc::{
+        AnalysisSpec, BayesFactorSpec, ChecklistStatus, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, EquivalenceBoundsUnit,
+        EquivalenceSpec, ResultCell, SubcolumnMode, TableArchetype,
+    };
+
+    // 1. TOST at 50% confidence (alpha = 0.5) degrades with warning instead of discarding the t-test.
+    let sheet = col_sheet("tost-degrade", &[("A", &[10.0, 10.2, 9.8, 10.1, 9.9]), ("B", &[10.1, 10.3, 9.7, 10.0, 10.2])]);
+    let mut spec = AnalysisSpec::new(
+        "res-tost-50",
+        "tost-degrade",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::UnpairedT,
+            equivalence: Some(EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw }),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    spec.set_confidence_percent(50.0).unwrap();
+    let res = curvebook_stats::run_analysis(&sheet, &spec).unwrap();
+    assert!(res.tabs.iter().any(|t| t.id == "two-group"), "primary t-test tab must be preserved");
+    assert!(!res.tabs.iter().any(|t| t.id == "tost-equivalence"), "TOST tab must be omitted on alpha >= 0.5");
+    assert!(res.scalars.iter().any(|s| s.key == "PValue"));
+    assert!(res.checklist.iter().any(|c| c.assumption == "TOST equivalence test" && c.status == ChecklistStatus::Warn));
+
+    // 2. Overwhelming BF10 (ln BF10 > 709) renders "> 1e308 (...)" text cell instead of blank cell,
+    //    and publishes finite Log10BF10 scalar.
+    let mut tbl = ColumnTable::new(ColumnDesignHint::default(), 2, 1).unwrap();
+    tbl.subcolumn_mode = SubcolumnMode::MeanSdN;
+    tbl.data_sets[0].cells[0] = vec![curvebook_doc::Cell::number(0.0), curvebook_doc::Cell::number(1.0), curvebook_doc::Cell::number(1000.0)];
+    tbl.data_sets[1].cells[0] = vec![curvebook_doc::Cell::number(5.0), curvebook_doc::Cell::number(1.0), curvebook_doc::Cell::number(1000.0)];
+    let huge_t_sheet = DataSheet::new("bf-overflow", "Huge t", TableArchetype::Column(tbl)).unwrap();
+    let bf_res = run_kind(
+        &huge_t_sheet,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::UnpairedT,
+            bayes_factor: Some(BayesFactorSpec::default()),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let main_tab = bf_res.tabs.first().unwrap();
+    let bf10_idx = main_tab.row_labels.iter().position(|l| l == "Bayes factor (BF10)").unwrap();
+    assert!(
+        matches!(&main_tab.rows[bf10_idx][0], ResultCell::Text(s) if s.starts_with("> 1e308")),
+        "expected overflow text cell, got {:?}",
+        main_tab.rows[bf10_idx][0]
+    );
+    let rob_tab = bf_res.tabs.iter().find(|t| t.id == "bayes-factor-robustness").unwrap();
+    assert!(rob_tab.rows.iter().all(|row| matches!(&row[1], ResultCell::Text(s) if s.starts_with("> 1e308"))));
+    let log10_bf = bf_res.scalars.iter().find(|s| s.key == "Log10BF10").expect("Log10BF10 scalar must be present");
+    assert!(log10_bf.value.is_finite() && log10_bf.value > 308.0);
+
+    // 3. Descriptive bootstrap failure shows "N/A (reason)" and per-column footnote instead of blank cell.
+    let tie_sheet = col_sheet("desc-boot-na", &[("Tied", &[1.0, 1.0, 1.0, 1.0, 5.0])]);
+    let desc_res = run_kind(
+        &tie_sheet,
+        AnalysisKind::DescriptiveStats(DescriptiveSpec { bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec::default()), ..Default::default() }),
+    )
+    .unwrap();
+    let desc_tab = desc_res.tabs.iter().find(|t| t.id == "desc-summary").unwrap();
+    let ci_row_idx = desc_tab.row_labels.iter().position(|l| l.contains("Bootstrap CI of Median")).unwrap();
+    assert!(
+        matches!(&desc_tab.rows[ci_row_idx][0], ResultCell::Text(s) if s.starts_with("N/A (")),
+        "expected N/A explanation cell, got {:?}",
+        desc_tab.rows[ci_row_idx][0]
+    );
+    assert!(desc_tab.footnotes.iter().any(|f| f.contains("Tied: Bootstrap CI of median unavailable")));
+}
+
+#[test]
+fn tost_decision_requires_ci_strictly_outside_bounds_for_not_equivalent() {
+    use curvebook_doc::{ConfidenceLevel, EquivalenceBoundsUnit, EquivalenceSpec};
+    use curvebook_stats::two_group::{TostDecision, tost_unpaired_student};
+
+    // 1. Asymmetric bounds [1.0, 3.0] (not containing 0): estimate (mean A - mean B) ~ 2.85 is
+    //    inside the bounds, the 90% CI overlaps the upper bound 3.0, and NHST p < 0.05 (diff != 0).
+    //    Because the 90% CI overlaps [1.0, 3.0], the decision MUST be Inconclusive, NOT NotEquivalent.
+    let base = [0.0, 0.5, -0.5, 0.2, -0.2, 0.8, -0.8, 0.1, -0.1, 0.0];
+    let shifted_asym = [2.85, 3.65, 2.05, 3.15, 2.35, 3.75, 1.95, 3.05, 2.45, 2.85];
+    let asym = tost_unpaired_student(
+        &shifted_asym,
+        &base,
+        EquivalenceSpec { lower: 1.0, upper: 3.0, unit: EquivalenceBoundsUnit::Raw },
+        ConfidenceLevel::DEFAULT_95,
+    )
+    .unwrap();
+    assert!(asym.nhst_p_two_sided < 0.05, "NHST should reject 0 for asymmetric example");
+    assert!(asym.ci_tost.0 > 1.0 && asym.ci_tost.0 < 3.0 && asym.ci_tost.1 > 3.0, "expected 90% CI overlapping upper bound: {:?}", asym.ci_tost);
+    assert_eq!(asym.decision, TostDecision::Inconclusive, "overlapping 90% CI must be Inconclusive, not NotEquivalent");
+
+    // 2. Symmetric bounds [-1.0, 1.0]: estimate ~ 0.90 with 90% CI overlapping 1.0 and NHST p < 0.05.
+    //    Must also be Inconclusive because equivalence values inside [-1.0, 1.0] remain plausible.
+    let base2 = [0.0, 0.4, -0.4, 0.2, -0.2, 0.5, -0.5, 0.1, -0.1, 0.0];
+    let shifted_sym = [0.9, 1.4, 0.4, 1.1, 0.7, 1.5, 0.3, 1.0, 0.8, 0.9];
+    let sym = tost_unpaired_student(
+        &shifted_sym,
+        &base2,
+        EquivalenceSpec { lower: -1.0, upper: 1.0, unit: EquivalenceBoundsUnit::Raw },
+        ConfidenceLevel::DEFAULT_95,
+    )
+    .unwrap();
+    assert!(sym.nhst_p_two_sided < 0.05);
+    assert!(sym.ci_tost.0 > 0.0 && sym.ci_tost.0 < 1.0 && sym.ci_tost.1 > 1.0, "expected 90% CI overlapping upper bound 1.0: {:?}", sym.ci_tost);
+    assert_eq!(sym.decision, TostDecision::Inconclusive);
+
+    // 3. CI strictly above upper bound -> NotEquivalent.
+    let shifted_outside = [4.0, 4.2, 3.8, 4.1, 3.9, 4.3, 3.7, 4.0, 4.1, 3.9];
+    let outside = tost_unpaired_student(
+        &shifted_outside,
+        &base2,
+        EquivalenceSpec { lower: -1.0, upper: 1.0, unit: EquivalenceBoundsUnit::Raw },
+        ConfidenceLevel::DEFAULT_95,
+    )
+    .unwrap();
+    assert!(outside.ci_tost.0 >= 1.0);
+    assert_eq!(outside.decision, TostDecision::NotEquivalent);
 }

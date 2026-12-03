@@ -1099,11 +1099,7 @@ pub fn brunner_munzel_with_method(
     let (asymptotic_p_value, relative_effect_ci) = if core.all_tied {
         (1.0, (0.5, 0.5))
     } else {
-        let p_asym = if two_tailed {
-            student_t_two_sided_p(core.statistic, core.df)?
-        } else {
-            student_t_sf(core.statistic.abs(), core.df)?
-        };
+        let p_asym = if two_tailed { student_t_two_sided_p(core.statistic, core.df)? } else { student_t_sf(core.statistic.abs(), core.df)? };
         let t_crit = student_t_two_sided_isf(confidence.alpha(), core.df)?;
         let half_w = t_crit * core.se_p_hat;
         let lo = (core.relative_effect - half_w).clamp_or_lo(0.0, 1.0);

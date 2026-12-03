@@ -1500,10 +1500,7 @@ fn report_accuracy_coercions_latex_safety_and_exclusion_audit_parity() {
         AnalysisSpec::new(
             "res-mw",
             "col-2g",
-            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
-                method: TwoGroupMethod::MannWhitneyU,
-                ..TwoGroupSpec::default()
-            }),
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::MannWhitneyU, ..TwoGroupSpec::default() }),
         )
         .unwrap(),
         ba_spec,
@@ -1926,4 +1923,69 @@ fn roc_newcombe_shorthand_and_methods_report() {
     let md = generate_methods_report(session.document(), &SheetId::new(rs_id), ReportFormat::Markdown).unwrap();
     assert!(md.contains("Newcombe (2006) score-type confidence interval"), "missing Newcombe prose: {md}");
     assert_clean_room_prose(&md);
+}
+
+#[test]
+fn methods_report_gates_unavailable_tost_and_descriptive_bootstrap() {
+    let mut tbl = ColumnTable::new(ColumnDesignHint::default(), 2, 5).unwrap();
+    tbl.data_sets[0].title = String::from("Tied");
+    tbl.data_sets[1].title = String::from("Other");
+    for (r, (&a, &b)) in [1.0, 1.0, 1.0, 1.0, 5.0].iter().zip([2.0, 2.5, 3.0, 3.5, 4.0].iter()).enumerate() {
+        tbl.data_sets[0].cells[r][0] = Cell::number(a);
+        tbl.data_sets[1].cells[r][0] = Cell::number(b);
+    }
+    let ds = DataSheet::new("col-gate", "Gating", TableArchetype::Column(tbl)).unwrap();
+    let mut session = session_with("Methods Gate", vec![ds]);
+
+    // Descriptive bootstrap on single heavily-tied column where BCa fails: must not claim CIs "were computed".
+    session
+        .execute(
+            "analysis.run",
+            json!({
+                "source_sheet_id": "col-gate",
+                "sheet_id": "res-desc-na",
+                "selected_data_sets": [0],
+                "kind": {
+                    "DescriptiveStats": {
+                        "bootstrap_ci": { "method": "Bca", "resamples": 200, "seed": 42 }
+                    }
+                }
+            }),
+        )
+        .unwrap();
+    assert_report_contains(
+        session.document(),
+        "res-desc-na",
+        ReportFormat::PlainText,
+        &["could not be computed for the observed data"],
+        &["were computed"],
+    );
+
+    // Two-group TOST at 50% confidence (alpha = 0.5): TOST degrades cleanly and report omits TOST sentence.
+    session
+        .execute(
+            "analysis.run",
+            json!({
+                "source_sheet_id": "col-gate",
+                "sheet_id": "res-tost-50",
+                "confidence_percent": 50.0,
+                "kind": AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                    method: TwoGroupMethod::UnpairedT,
+                    equivalence: Some(curvebook_doc::EquivalenceSpec {
+                        lower: -1.0,
+                        upper: 1.0,
+                        unit: curvebook_doc::EquivalenceBoundsUnit::Raw,
+                    }),
+                    ..Default::default()
+                }),
+            }),
+        )
+        .unwrap();
+    assert_report_contains(
+        session.document(),
+        "res-tost-50",
+        ReportFormat::PlainText,
+        &["unpaired Student's t-test"],
+        &["Two One-Sided Tests (TOST)"],
+    );
 }

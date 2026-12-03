@@ -167,8 +167,6 @@ fn newcombe_score_ci(auc: f64, n0: f64, n1: f64, z_crit: f64) -> Result<(f64, f6
 /// single-subject groups (`n0 == 1` or `n1 == 1`) and boundary AUCs (`0.0` or `1.0`) are supported
 /// natively by the Newcombe (2006) score equation.
 pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMethod, confidence: ConfidenceLevel) -> Result<RocResult, StatsError> {
-    validate_finite_slice(controls)?;
-    validate_finite_slice(cases)?;
     let n0 = controls.len();
     let n1 = cases.len();
     if matches!(ci_method, RocCiMethod::DeLong) && (n0 < 2 || n1 < 2) {
@@ -177,6 +175,8 @@ pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMetho
     if n0 == 0 || n1 == 0 {
         return Err(StatsError::InsufficientSampleSize { context: "ROC curve groups", required: 1, actual: n0.min(n1) });
     }
+    validate_finite_slice(controls)?;
+    validate_finite_slice(cases)?;
     let n0f = n0 as f64;
     let n1f = n1 as f64;
 

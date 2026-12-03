@@ -594,7 +594,7 @@ fn v9_archive_migration_selection_clearing_and_template_stripping() {
         strip_project_data_for_template, validate_project_document,
     };
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 9);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 10);
     let doc = build_v9_provenance_fixture();
 
     // Direct archive round-trip AND streaming visitor path (schema_version omitted in document.json).
@@ -615,11 +615,14 @@ fn v9_archive_migration_selection_clearing_and_template_stripping() {
     let streamed_zip = build_zip_entries(&[("document.json", &streamed_bytes), ("manifest.json", &serde_json::to_vec(&streamed_manifest).unwrap())]);
     assert_eq!(open_project_bytes(&streamed_zip).unwrap(), doc);
 
-    // v8 -> v9 migration step upgrades schema_version to 9.
+    // v8 -> v9 -> v10 migration steps upgrade schema_version to CURRENT_SCHEMA_VERSION.
     let base_v8 = sample_column_project("V8 Legacy");
     let mut v8_val = serde_json::to_value(&base_v8).unwrap();
     v8_val["schema_version"] = json!(8_u32);
-    assert_eq!(migrate_document_json(v8_val, 8).unwrap()["schema_version"], json!(9_u32));
+    assert_eq!(migrate_document_json(v8_val, 8).unwrap()["schema_version"], json!(CURRENT_SCHEMA_VERSION));
+    let mut v9_val = serde_json::to_value(&base_v8).unwrap();
+    v9_val["schema_version"] = json!(9_u32);
+    assert_eq!(migrate_document_json(v9_val, 9).unwrap()["schema_version"], json!(CURRENT_SCHEMA_VERSION));
 
     // Dangling active_sheet_id & family_anchor_sheet_id cleared on archive AND unpacked-dir load with warnings.
     let mut dangling_val = serde_json::to_value(&base_v8).unwrap();
@@ -806,7 +809,7 @@ fn v8_to_v9_migrations_remove_baseline_and_legacy_formulas() {
     });
 
     let doc: curvebook_doc::ProjectDocument = serde_json::from_value(migrate_document_json(v8_doc, 8).unwrap()).unwrap();
-    assert_eq!(doc.schema_version, 9);
+    assert_eq!(doc.schema_version, CURRENT_SCHEMA_VERSION);
 
     let AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { retain_unselected_columns, .. }) = &doc.result_sheets[0].analysis.kind else {
         panic!("expected RemoveBaseline");
@@ -1108,4 +1111,114 @@ fn w3a_template_transitive_prune_waffle_migration_wal_limits_and_checkpoint_budg
         j.record_command(serde_json::json!({ "command_id": "sheet.rename", "params": { "title": "a".repeat(200) } })),
         Err(FormatError::JournalLimitExceeded { .. })
     ));
+}
+
+#[test]
+fn schema_v10_wave2_options_roundtrip_and_v9_strict_streaming_validation() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, BayesFactorSpec, BootstrapCiMethod, BootstrapCiSpec, DescriptiveSpec, EquivalenceBoundsUnit, EquivalenceSpec,
+        MAX_TITLE_BYTES, NamedCheckpoint, ResultSheet, TwoGroupMethod, TwoGroupSpec,
+    };
+    use curvebook_format::{open_project_bytes_with_warnings, save_project_bytes, validate_project_document};
+
+    assert_eq!(CURRENT_SCHEMA_VERSION, 10);
+
+    // 1. Round-trip v10 TwoGroupSpec (equivalence, bootstrap_ci, bayes_factor) and DescriptiveSpec (bootstrap_ci).
+    let mut doc = sample_column_project("V10 Wave2 Roundtrip");
+    let src_id = doc.data_sheets[0].id.as_str().to_owned();
+    let expected_eq = EquivalenceSpec { lower: -1.25, upper: 1.75, unit: EquivalenceBoundsUnit::Standardized };
+    let expected_boot = BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 2_500, seed: 98_765 };
+    let expected_bf = BayesFactorSpec { prior_scale_r: 1.0 };
+    let tg_spec = AnalysisSpec::new(
+        "res-tg-v10",
+        src_id.as_str(),
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::UnpairedT,
+            equivalence: Some(expected_eq),
+            bootstrap_ci: Some(expected_boot),
+            bayes_factor: Some(expected_bf),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let desc_spec = AnalysisSpec::new(
+        "res-desc-v10",
+        src_id.as_str(),
+        AnalysisKind::DescriptiveStats(DescriptiveSpec { bootstrap_ci: Some(expected_boot), ..Default::default() }),
+    )
+    .unwrap();
+    doc.add_result_sheet(ResultSheet::new(tg_spec).unwrap()).unwrap();
+    doc.add_result_sheet(ResultSheet::new(desc_spec).unwrap()).unwrap();
+
+    let saved = save_project_bytes(&doc).unwrap();
+    let (reopened, warnings) = open_project_bytes_with_warnings(&saved).unwrap();
+    assert!(warnings.is_empty(), "clean v10 round-trip must emit no warnings: {warnings:?}");
+    assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
+    let reopened_tg = reopened.result_sheet(&curvebook_doc::SheetId::new("res-tg-v10")).unwrap();
+    match &reopened_tg.analysis.kind {
+        AnalysisKind::TwoGroupComparison(spec) => {
+            assert_eq!(spec.equivalence, Some(expected_eq));
+            assert_eq!(spec.bootstrap_ci, Some(expected_boot));
+            assert_eq!(spec.bayes_factor, Some(expected_bf));
+        }
+        other => panic!("expected TwoGroupComparison, got {other:?}"),
+    }
+    let reopened_desc = reopened.result_sheet(&curvebook_doc::SheetId::new("res-desc-v10")).unwrap();
+    match &reopened_desc.analysis.kind {
+        AnalysisKind::DescriptiveStats(spec) => assert_eq!(spec.bootstrap_ci, Some(expected_boot)),
+        other => panic!("expected DescriptiveStats, got {other:?}"),
+    }
+
+    // 2. Forward refusal: schema version CURRENT_SCHEMA_VERSION + 1 (11) must be rejected.
+    let mut future_val = serde_json::to_value(&doc).unwrap();
+    future_val["schema_version"] = json!(CURRENT_SCHEMA_VERSION + 1);
+    let future_doc_bytes = serde_json::to_vec(&future_val).unwrap();
+    let future_manifest = json!({
+        "format": "curvebook-archive",
+        "schema_version": CURRENT_SCHEMA_VERSION + 1,
+        "kind": "Project",
+        "title": doc.title,
+        "document_crc32": crc32fast::hash(&future_doc_bytes),
+        "sheets": []
+    });
+    let future_manifest_bytes = serde_json::to_vec(&future_manifest).unwrap();
+    let future_zip = build_zip_entries(&[("manifest.json", &future_manifest_bytes), ("document.json", &future_doc_bytes)]);
+    assert!(matches!(open_project_bytes(&future_zip), Err(FormatError::UnsupportedSchemaVersion { .. })));
+
+    // 3. Strict vs Normalize streaming validation on a v9 document with an oversized DataSheet title:
+    //    - Strict mode (via checkpoint validation in validate_project_document) MUST reject it.
+    //    - Normalize mode (via open_project_bytes_with_warnings) truncates it with a warning.
+    let base_v9 = sample_column_project("V9 Strict Check");
+    let mut v9_val = serde_json::to_value(&base_v9).unwrap();
+    v9_val["schema_version"] = json!(9);
+    v9_val["data_sheets"][0]["title"] = json!("X".repeat(MAX_TITLE_BYTES + 16));
+    let v9_json = serde_json::to_string(&v9_val).unwrap();
+
+    let mut host = ProjectDocument::new("Strict Host").unwrap();
+    host.checkpoints.push(NamedCheckpoint {
+        id: String::from("cp-v9-oversized"),
+        name: String::from("Legacy v9"),
+        note: String::new(),
+        created_utc: String::from("2026-12-03T00:00:00Z"),
+        snapshot_json: v9_json.clone(),
+    });
+    assert!(
+        validate_project_document(&host).is_err(),
+        "ValidationMode::Strict must reject oversized DataSheet title in v9 streamed document instead of silently normalizing"
+    );
+
+    let v9_manifest = json!({
+        "format": "curvebook-archive",
+        "schema_version": 9,
+        "kind": "Project",
+        "title": base_v9.title,
+        "document_crc32": crc32fast::hash(v9_json.as_bytes()),
+        "sheets": []
+    });
+    let v9_manifest_bytes = serde_json::to_vec(&v9_manifest).unwrap();
+    let v9_zip = build_zip_entries(&[("manifest.json", &v9_manifest_bytes), ("document.json", v9_json.as_bytes())]);
+    let (norm_doc, norm_warnings) = open_project_bytes_with_warnings(&v9_zip).unwrap();
+    assert_eq!(norm_doc.schema_version, CURRENT_SCHEMA_VERSION);
+    assert!(norm_doc.data_sheets[0].title.len() <= MAX_TITLE_BYTES);
+    assert!(norm_warnings.iter().any(|w| w.contains("truncated oversized")), "expected truncation warning, got {norm_warnings:?}");
 }

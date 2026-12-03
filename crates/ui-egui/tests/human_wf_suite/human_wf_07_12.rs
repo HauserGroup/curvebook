@@ -13,9 +13,9 @@
 use std::collections::BTreeSet;
 
 use curvebook_doc::{
-    AnalysisKind, Cell, ColumnDesignHint, ColumnTable, DataSheet, FactorialAnovaSpec, GraphKind, GraphSheet, GraphicalDataObject, GroupedArrangement,
-    GroupedTable, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, PValueFormat, ProjectDocument, SheetId, SubcolumnMode,
-    SumOfSquaresType, TableArchetype, TwoGroupMethod, TwoGroupSpec,
+    AnalysisKind, BayesFactorSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, EquivalenceBoundsUnit, EquivalenceSpec, FactorialAnovaSpec,
+    GraphKind, GraphSheet, GraphicalDataObject, GroupedArrangement, GroupedTable, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec,
+    OneWayMethod, PValueFormat, ProjectDocument, SheetId, SubcolumnMode, SumOfSquaresType, TableArchetype, TwoGroupMethod, TwoGroupSpec,
 };
 use curvebook_ui_egui::interaction::KeyModifiers;
 use serde_json::json;
@@ -135,12 +135,24 @@ fn wf07_human_unpaired_student_and_welch_t_test_with_predicates() -> TestRes {
     run.click("edit.pvalue.digits.dec")?;
     run.click("edit.tab.experimental_design")?;
     run.click("edit.two_group.welch")?;
+    run.click("edit.tg.bootstrap_ci")?;
+    if widget_enabled(&run, "edit.two_group.bayes_factor")? {
+        return Err(String::from("R4f: edit.two_group.bayes_factor must be disabled on Welch's t-test"));
+    }
+    let bf_welch_reason = widget_disabled_reason(&run, "edit.two_group.bayes_factor")?;
+    if !bf_welch_reason.to_ascii_lowercase().contains("welch") {
+        return Err(format!("R4f: expected Welch explanation for disabled Bayes factor, got `{bf_welch_reason}`"));
+    }
     run.commit_modal_ok()?;
 
     // Verify Welch t-test configuration, Student -> Welch parity, and linked scatter-bar graph + bracket.
     let rs = run.document().result_sheet(&res_id).ok_or_else(|| String::from("missing WF-07 ResultSheet"))?;
-    if !matches!(rs.analysis.kind, AnalysisKind::TwoGroupComparison(ref s) if s.method == TwoGroupMethod::WelchT) {
-        return Err(format!("expected WelchT after GUI toggle, got {:?}", rs.analysis.kind));
+    if !matches!(
+        rs.analysis.kind,
+        AnalysisKind::TwoGroupComparison(ref s)
+            if s.method == TwoGroupMethod::WelchT && s.bootstrap_ci == Some(curvebook_doc::BootstrapCiSpec::default())
+    ) {
+        return Err(format!("expected WelchT + default BootstrapCiSpec after GUI toggle, got {:?}", rs.analysis.kind));
     }
     if (rs.analysis.confidence_level.percent() - 99.0).abs() > 1e-6 {
         return Err(format!("expected 99% CI, got {:?}", rs.analysis.confidence_level));
@@ -163,9 +175,12 @@ fn wf07_human_unpaired_student_and_welch_t_test_with_predicates() -> TestRes {
     ];
     let ref_sheet =
         build_column_sheet("ref-wf07", "Unpaired Dose Cohort", ColumnDesignHint::UnpairedReplicates, &["Control", "Treatment"], &ref_col_data)?;
-    let welch_kind =
-        serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..TwoGroupSpec::default() }))
-            .map_err(|e| e.to_string())?;
+    let welch_kind = serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+        method: TwoGroupMethod::WelchT,
+        bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec::default()),
+        ..TwoGroupSpec::default()
+    }))
+    .map_err(|e| e.to_string())?;
     let mut ref_student_sheet = ref_sheet.clone();
     ref_student_sheet.id = SheetId::new("ref-wf07-stu");
 
@@ -201,6 +216,11 @@ fn wf07_human_unpaired_student_and_welch_t_test_with_predicates() -> TestRes {
         .ref_graph_id(SheetId::new("ref-g-wf07"))
         .scalar("t", None, 1e-6, 1e-6)
         .scalar("PValue", None, 1e-9, 1e-9)
+        .scalar("BootstrapMeanDiffLower", None, 1e-12, 1e-12)
+        .scalar("BootstrapMeanDiffUpper", None, 1e-12, 1e-12)
+        .scalar("BootstrapHedgesGLower", None, 1e-12, 1e-12)
+        .scalar("BootstrapResamples", None, 1e-12, 1e-12)
+        .scalar("BootstrapSeed", None, 1e-12, 1e-12)
         .tab_cell(0, 1, 0, 1e-5, 1e-5)
         .tab_cell(0, 2, 0, 1e-5, 1e-5)
         .check_graph(|gui_gs, ref_gs| {
@@ -219,15 +239,27 @@ fn wf07_human_unpaired_student_and_welch_t_test_with_predicates() -> TestRes {
         }),
     )?;
 
-    // Also verify Student t baseline directly against Student oracle on a sibling table created cleanly? No: switch Welch -> Student -> Welch
-    // or verify Welch live_edit + Student math parity on Student toggle!
+    // Switch to pooled Unpaired Student t + enable JZS Bayes factor (wide preset r = 1.0) and verify against headless oracle.
     run.select_sheet(&res_id)?;
     run.open_cmd_t()?;
     run.click("edit.tg.unpaired_t")?;
+    if !widget_enabled(&run, "edit.two_group.bayes_factor")? {
+        return Err(String::from("R4f: edit.two_group.bayes_factor must be enabled on pooled Unpaired Student t-test"));
+    }
+    run.click("edit.two_group.bayes_factor")?;
+    run.click("edit.tg.bf_preset_wide")?;
     run.commit_modal_ok()?;
-    let stu_kind =
-        serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..TwoGroupSpec::default() }))
-            .map_err(|e| e.to_string())?;
+    let stu_rs = run.document().result_sheet(&res_id).ok_or_else(|| String::from("missing WF-07 Student ResultSheet"))?;
+    if !stu_rs.tabs.iter().any(|tab| tab.id == "bayes-factor-robustness") {
+        return Err(String::from("expected bayes-factor-robustness tab when JZS Bayes factor is enabled"));
+    }
+    let stu_kind = serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+        method: TwoGroupMethod::UnpairedT,
+        bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec::default()),
+        bayes_factor: Some(BayesFactorSpec { prior_scale_r: 1.0 }),
+        ..TwoGroupSpec::default()
+    }))
+    .map_err(|e| e.to_string())?;
     run.verify_reference(
         ReferenceSpec::for_result(res_id.clone(), move |sess| {
             sess.execute(
@@ -245,13 +277,62 @@ fn wf07_human_unpaired_student_and_welch_t_test_with_predicates() -> TestRes {
         .with_reference_sheet(ref_student_sheet)?
         .ref_result_id(SheetId::new("ref-res-stu"))
         .scalar("t", None, 1e-6, 1e-6)
-        .scalar("PValue", None, 1e-9, 1e-9),
+        .scalar("PValue", None, 1e-9, 1e-9)
+        .scalar("BootstrapMeanDiffLower", None, 1e-12, 1e-12)
+        .scalar("BootstrapMeanDiffUpper", None, 1e-12, 1e-12)
+        .scalar("BootstrapHedgesGLower", None, 1e-12, 1e-12)
+        .scalar("BootstrapResamples", None, 1e-12, 1e-12)
+        .scalar("BootstrapSeed", None, 1e-12, 1e-12)
+        .scalar("BF10", None, 1e-6, 1e-6)
+        .scalar("BF01", None, 1e-6, 1e-6)
+        .scalar("Log10BF10", None, 1e-6, 1e-6)
+        .scalar("BayesFactorPriorScaleR", None, 1e-12, 1e-12),
     )?;
-    // Switch back to Welch for Stage 5 live edit so non-default Welch stays active.
+    // Switch back to Welch (disabling Bayes factor) and enable TOST equivalence testing via GUI controls, verifying against headless oracle.
     run.select_sheet(&res_id)?;
     run.open_cmd_t()?;
     run.click("edit.two_group.welch")?;
+    if widget_enabled(&run, "edit.two_group.bayes_factor")? {
+        return Err(String::from("R4f: switching back to Welch must disable edit.two_group.bayes_factor"));
+    }
+    run.click("edit.tg.tost_enable")?;
+    run.replace_textbox("edit.tg.tost_lower", "-2.0")?;
+    run.replace_textbox("edit.tg.tost_upper", "2.0")?;
+    run.click("edit.tg.tost_unit.standardized")?;
+    run.click("edit.tg.tost_unit.raw")?;
     run.commit_modal_ok()?;
+
+    let mut ref_tost_sheet =
+        build_column_sheet("ref-wf07-tost", "Unpaired Dose Cohort", ColumnDesignHint::UnpairedReplicates, &["Control", "Treatment"], &ref_col_data)?;
+    ref_tost_sheet.id = SheetId::new("ref-wf07-tost");
+    let tost_welch_kind = serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+        method: TwoGroupMethod::WelchT,
+        equivalence: Some(EquivalenceSpec { lower: -2.0, upper: 2.0, unit: EquivalenceBoundsUnit::Raw }),
+        ..TwoGroupSpec::default()
+    }))
+    .map_err(|e| e.to_string())?;
+    run.verify_reference(
+        ReferenceSpec::for_result(res_id.clone(), move |sess| {
+            sess.execute(
+                "analysis.run",
+                json!({
+                    "source_sheet_id": "ref-wf07-tost",
+                    "sheet_id": "ref-res-tost",
+                    "kind": tost_welch_kind,
+                    "confidence_percent": 99.0
+                }),
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })
+        .with_reference_sheet(ref_tost_sheet)?
+        .ref_result_id(SheetId::new("ref-res-tost"))
+        .scalar("TostPValue", None, 1e-9, 1e-9)
+        .scalar("TostTLower", None, 1e-6, 1e-6)
+        .scalar("TostTUpper", None, 1e-6, 1e-6)
+        .scalar("TostCiLower", None, 1e-6, 1e-6)
+        .scalar("TostCiUpper", None, 1e-6, 1e-6),
+    )?;
 
     // Stage 5: Live grid cell edit AND Cmd+E exclusion both update Welch ResultSheet + Graph SVG reactively.
     run.live_edit_all(

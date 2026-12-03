@@ -76,12 +76,27 @@
 //!   methods of clinical measurement. *Lancet* 327(8476):307–310. doi:10.1016/S0140-6736(86)90837-8
 //! - Bland, J. M., & Altman, D. G. (1999). Measuring agreement in method comparison studies.
 //!   *Statistical Methods in Medical Research* 8(2):135–160. doi:10.1177/096228029900800204
+//! - Schuirmann, D. J. (1987). A comparison of the Two One-Sided Tests Procedure and the Power
+//!   Approach for assessing the equivalence of average bioavailability. *Journal of Pharmacokinetics
+//!   and Biopharmaceutics* 15(6):657–680. doi:10.1007/BF01068419
+//! - Lakens, D. (2017). Equivalence tests: A practical primer for t tests, correlations, and
+//!   meta-analyses. *Social Psychological and Personality Science* 8(4):355–362.
+//!   doi:10.1177/1948550617697177
+//! - Rouder, J. N., Speckman, P. L., Sun, D., Morey, R. D., & Iverson, G. (2009). Bayesian *t*
+//!   tests for accepting and rejecting the null hypothesis. *Psychonomic Bulletin & Review*
+//!   16(2):225–237. doi:10.3758/PBR.16.2.225
+//! - Jeffreys, H. (1961). *Theory of Probability* (3rd ed.). Oxford University Press.
+//! - Ly, A., Verhagen, J., & Wagenmakers, E.-J. (2016). Harold Jeffreys's default Bayes factor
+//!   hypothesis tests: Explanation, extension, and application in psychology. *Journal of
+//!   Mathematical Psychology* 72:19–32.
 //!
-//! Module layout: variance-homogeneity tests (`variance`), parametric *t*-tests and standardized
-//! effect sizes (`parametric`), nonparametric rank/sign/KS tests (`nonparametric`), Bland–Altman
-//! method comparison (`bland_altman`), row-wise multiple testing (`multiple_row`), and the
-//! `ResultSheet` builders (`sheet`). Every public item is re-exported here.
+//! Module layout: default JZS Bayes factors (`bayes`), variance-homogeneity tests (`variance`),
+//! parametric *t*-tests and standardized effect sizes (`parametric`), nonparametric rank/sign/KS
+//! tests (`nonparametric`), Bland–Altman method comparison (`bland_altman`), row-wise multiple
+//! testing (`multiple_row`), and the `ResultSheet` builders (`sheet`). Every public item is
+//! re-exported here.
 
+mod bayes;
 mod bland_altman;
 mod multiple_row;
 mod nonparametric;
@@ -93,17 +108,22 @@ mod variance;
 mod tests;
 
 pub use crate::lognormal::{OneSampleRatioTResult, lognormal_welch_t_test, one_sample_ratio_t_test};
+pub use bayes::{
+    JZS_DEFAULT_PRIOR_SCALE_R, JZS_ROBUSTNESS_GRID_R, JZS_ULTRAWIDE_PRIOR_SCALE_R, JZS_WIDE_PRIOR_SCALE_R, JzsBayesFactorResult, JzsRobustnessPoint,
+    jzs_robustness_curve, jzs_t_bayes_factor, two_group_method_supports_jzs_bayes_factor,
+};
 pub use bland_altman::{BlandAltmanResult, bland_altman};
 pub use multiple_row::{MultipleRowTestEntry, multiple_row_t_tests};
 pub use nonparametric::{
     BRUNNER_MUNZEL_DEFAULT_PERMUTATIONS, BRUNNER_MUNZEL_DEFAULT_SEED, BRUNNER_MUNZEL_MAX_PERMUTATIONS, BRUNNER_MUNZEL_MIN_PERMUTATIONS,
-    BrunnerMunzelPMethod, BrunnerMunzelResult, MannWhitneyPMethod, MannWhitneyResult, PairedSignTestResult, TwoSampleKsResult,
-    WilcoxonMatchedResult, brunner_munzel, brunner_munzel_with_method, ks_two_sample, mann_whitney_u, mann_whitney_u_with_method,
-    paired_sign_test, wilcoxon_matched_pairs,
+    BrunnerMunzelPMethod, BrunnerMunzelResult, MannWhitneyPMethod, MannWhitneyResult, PairedSignTestResult, TwoSampleKsResult, WilcoxonMatchedResult,
+    brunner_munzel, brunner_munzel_with_method, ks_two_sample, mann_whitney_u, mann_whitney_u_with_method, paired_sign_test, wilcoxon_matched_pairs,
 };
 pub use parametric::{
-    PairedTResult, TwoGroupEffectSizes, UnpairedTResult, lognormal_unpaired_t_test, one_sample_t_test_from_summary, paired_t_test,
-    ratio_paired_t_test, unpaired_t_test, unpaired_t_test_from_summary, welch_t_test, welch_t_test_from_summary,
+    PairedTResult, TostDecision, TostResult, TwoGroupEffectSizes, UnpairedTResult, lognormal_unpaired_t_test, one_sample_t_test_from_summary,
+    paired_t_test, ratio_paired_t_test, tost_from_one_sample_result, tost_from_paired_result, tost_from_unpaired_result, tost_one_sample,
+    tost_paired, tost_unpaired_student, tost_welch, two_group_method_supports_bootstrap_ci, two_group_method_supports_tost, unpaired_t_test,
+    unpaired_t_test_from_summary, welch_t_test, welch_t_test_from_summary,
 };
 pub use sheet::{run_bland_altman_analysis, run_multiple_row_t_tests_analysis, run_two_group_analysis};
 pub(crate) use variance::levene_variance_core;

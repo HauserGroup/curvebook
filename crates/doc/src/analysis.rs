@@ -1085,6 +1085,50 @@ impl Default for DescriptiveMetricVisibility {
     }
 }
 
+/// Nonparametric bootstrap confidence interval construction method (Efron 1987; Efron & Tibshirani 1993; DiCiccio & Efron 1996).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum BootstrapCiMethod {
+    /// Percentile bootstrap interval using the empirical `alpha/2` and `1 - alpha/2` quantiles of the bootstrap distribution.
+    #[serde(alias = "percentile", alias = "perc")]
+    Percentile,
+    /// Bias-corrected and accelerated (BCa) bootstrap interval adjusting for median bias `z_0` and jackknife acceleration `a` (Efron 1987; default).
+    #[default]
+    #[serde(alias = "bca", alias = "BCa")]
+    Bca,
+}
+
+/// Deterministic seeded nonparametric bootstrap confidence interval specification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct BootstrapCiSpec {
+    /// Bootstrap interval method (`Bca` default or `Percentile`).
+    pub method: BootstrapCiMethod,
+    /// Number of bootstrap resamples `B` (bounded to `200..=50_000`; default `2_000`).
+    pub resamples: u32,
+    /// Deterministic 64-bit RNG seed for exact cross-platform reproducibility (bounded to `0..=MAX_SEED` so scalar/JSON `f64` publication is lossless; default `42`).
+    pub seed: u64,
+}
+
+impl BootstrapCiSpec {
+    /// Minimum allowed bootstrap resample count (`200`).
+    pub const MIN_RESAMPLES: u32 = 200;
+    /// Default bootstrap resample count (`2_000`).
+    pub const DEFAULT_RESAMPLES: u32 = 2_000;
+    /// Maximum allowed bootstrap resample count (`50_000`).
+    pub const MAX_RESAMPLES: u32 = 50_000;
+    /// Default deterministic RNG seed (`42`).
+    pub const DEFAULT_SEED: u64 = 42;
+    /// Maximum allowed RNG seed (`2^53 - 1 = 9_007_199_254_740_991`), guaranteeing exact lossless
+    /// representation in IEEE-754 `f64` scalars and JSON numbers.
+    pub const MAX_SEED: u64 = (1_u64 << 53) - 1;
+}
+
+impl Default for BootstrapCiSpec {
+    fn default() -> Self {
+        Self { method: BootstrapCiMethod::Bca, resamples: Self::DEFAULT_RESAMPLES, seed: Self::DEFAULT_SEED }
+    }
+}
+
 /// Column descriptive statistics, normality/lognormality battery, and optional one-sample location test specification.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -1112,6 +1156,9 @@ pub struct DescriptiveSpec {
     /// When `true`, persists this descriptive statistics configuration as the user's preferred default for subsequent Descriptive Statistics analyses.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub save_as_default: bool,
+    /// Optional deterministic bootstrap confidence interval specification for the sample median (Percentile or BCa; `None` omits bootstrap median CIs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bootstrap_ci: Option<BootstrapCiSpec>,
 }
 
 impl Default for DescriptiveSpec {
@@ -1126,6 +1173,7 @@ impl Default for DescriptiveSpec {
             visible_metrics: DescriptiveMetricVisibility::default(),
             significant_digits: None,
             save_as_default: false,
+            bootstrap_ci: None,
         }
     }
 }
@@ -1189,6 +1237,60 @@ pub enum TwoGroupMethod {
     LognormalWelchT,
 }
 
+/// Scale unit for TOST equivalence bounds (`EquivalenceSpec`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum EquivalenceBoundsUnit {
+    /// Bounds expressed in raw data units of the contrast (`mean_a - mean_b`, paired difference, or `mean - hypothetical`).
+    #[default]
+    #[serde(alias = "raw")]
+    Raw,
+    /// Standardized bounds expressed in Cohen's *d* units, converted to raw units via pooled SD (unpaired), SD of differences (paired), or sample SD (one-sample).
+    #[serde(alias = "standardized", alias = "cohens_d", alias = "d")]
+    Standardized,
+}
+
+/// Two One-Sided Tests (TOST) equivalence interval specification (Schuirmann 1987; Lakens 2017).
+///
+/// Tests $H_{01}: \Delta \le \text{lower}$ and $H_{02}: \Delta \ge \text{upper}$ at one-sided level
+/// $\alpha = 1 - \text{confidence\_level}$, equivalent to checking whether the $(1 - 2\alpha)$
+/// confidence interval lies strictly within $(\text{lower}, \text{upper})$.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EquivalenceSpec {
+    /// Lower equivalence bound ($\Delta_L < \Delta_U$).
+    pub lower: f64,
+    /// Upper equivalence bound ($\Delta_U > \Delta_L$).
+    pub upper: f64,
+    /// Whether `lower` and `upper` are in raw data units or standardized SD units.
+    #[serde(default)]
+    pub unit: EquivalenceBoundsUnit,
+}
+
+impl Default for EquivalenceSpec {
+    fn default() -> Self {
+        Self { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw }
+    }
+}
+
+const fn default_jzs_prior_scale_r() -> f64 {
+    std::f64::consts::FRAC_1_SQRT_2
+}
+
+/// Configuration for the default two-sided Jeffreys–Zellner–Siow (JZS) Bayes factor on
+/// one-sample, paired, and pooled unpaired *t*-tests (Rouder et al. 2009; Jeffreys 1961;
+/// Ly, Verhagen & Wagenmakers 2016).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BayesFactorSpec {
+    /// Cauchy prior scale `r > 0` on standardized effect size `delta` (default `sqrt(2) / 2 ≈ 0.7071`).
+    #[serde(default = "default_jzs_prior_scale_r")]
+    pub prior_scale_r: f64,
+}
+
+impl Default for BayesFactorSpec {
+    fn default() -> Self {
+        Self { prior_scale_r: default_jzs_prior_scale_r() }
+    }
+}
+
 /// Two-group (or one-sample) hypothesis test specification (`Column` or `MultipleVariables` sheets).
 ///
 /// Confidence intervals for mean differences, Hodges–Lehmann shifts, geometric mean ratios, and
@@ -1217,6 +1319,17 @@ pub struct TwoGroupSpec {
     /// Optional deterministic 64-bit RNG seed for Monte Carlo studentized permutation draws in [`TwoGroupMethod::BrunnerMunzel`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permutation_seed: Option<u64>,
+    /// Optional Two One-Sided Tests (TOST) equivalence testing bounds for parametric *t*-tests (`UnpairedT`, `WelchT`, `PairedT`, `OneSampleT`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equivalence: Option<EquivalenceSpec>,
+    /// Optional deterministic bootstrap confidence interval specification for two-group location and effect-size contrasts (mean difference, median difference, Hedges' `g`, and Cliff's `delta`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bootstrap_ci: Option<BootstrapCiSpec>,
+    /// Optional default two-sided JZS Bayes factor configuration (Rouder et al. 2009) for
+    /// one-sample, paired, and pooled unpaired *t*-tests; unsupported for Welch unequal-variance
+    /// *t*-tests and nonparametric tests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bayes_factor: Option<BayesFactorSpec>,
 }
 
 impl Default for TwoGroupSpec {
@@ -1230,6 +1343,9 @@ impl Default for TwoGroupSpec {
             permutation_p: false,
             permutation_count: None,
             permutation_seed: None,
+            equivalence: None,
+            bootstrap_ci: None,
+            bayes_factor: None,
         }
     }
 }
@@ -5168,7 +5284,7 @@ mod r18_5_linear_spec_tests {
 
     #[test]
     fn linear_regression_spec_backward_compat_and_deming_error_spec() {
-        assert_eq!(CURRENT_SCHEMA_VERSION, 9);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 10);
 
         let levene_default: LeveneTestSpec = serde_json::from_str("{}").unwrap();
         assert_eq!(levene_default.center, LeveneCenter::Median);

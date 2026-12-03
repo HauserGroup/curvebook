@@ -190,6 +190,24 @@ pub(super) fn render_descriptive_design(
                 }
             });
         });
+        let is_pre_summarized = spec
+            .source_sheet_id
+            .as_ref()
+            .and_then(|src| super::helpers::resolve_source_data_sheet(doc, src))
+            .is_some_and(|ds| ds.archetype.primary_subcolumn_mode().is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized));
+        if !is_pre_summarized {
+            super::two_group::render_bootstrap_ci_controls(&mut form, state, spec, d.bootstrap_ci, "edit.desc", locale, |updated| {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::DescriptiveStats(ds) = kind {
+                        ds.bootstrap_ci = updated;
+                    }
+                });
+            });
+        } else {
+            super::two_group::clear_bootstrap_ci_state(form.ui.ctx(), state, spec, "edit.desc");
+        }
+    } else {
+        super::two_group::clear_bootstrap_ci_state(form.ui.ctx(), state, spec, "edit.desc");
     }
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
 }

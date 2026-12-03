@@ -31,6 +31,7 @@
 #![deny(missing_docs)]
 
 pub mod anova;
+pub mod bootstrap;
 pub mod categorical;
 pub mod cld;
 pub mod column;

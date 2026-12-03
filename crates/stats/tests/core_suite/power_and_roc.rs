@@ -129,7 +129,10 @@ fn roc_newcombe_degenerate_and_boundary_cases() {
     let roc_sh = col_sheet("roc-nc-1", &[("Ctrl", &c10), ("Case", &[9.5])]);
     let nc_out = run_kind(&roc_sh, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::Newcombe })).unwrap();
     assert!(
-        nc_out.checklist.iter().any(|c| c.assumption == "ROC small-sample inference" && c.status == ChecklistStatus::Warn && c.explanation.contains("Newcombe")),
+        nc_out
+            .checklist
+            .iter()
+            .any(|c| c.assumption == "ROC small-sample inference" && c.status == ChecklistStatus::Warn && c.explanation.contains("Newcombe")),
         "expected Newcombe small-sample checklist warning"
     );
 

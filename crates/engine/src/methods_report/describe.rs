@@ -32,7 +32,7 @@ pub(super) fn describe_analysis_kind(
     source_ds: Option<&DataSheet>,
 ) -> Vec<ReportBlock> {
     match &spec.kind {
-        AnalysisKind::TwoGroupComparison(s) => describe_two_group(s, source_ds),
+        AnalysisKind::TwoGroupComparison(s) => describe_two_group(s, res, source_ds),
         AnalysisKind::MultipleRowTTests(s) => describe_multiple_row_tests(s, res),
         AnalysisKind::OneWayAnova(s) => describe_one_way_anova(s, res, source_ds),
         AnalysisKind::Ancova(s) => describe_ancova(s, res, source_ds),
@@ -322,8 +322,26 @@ fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Optio
     } else {
         String::new()
     };
+    let boot_note = s.bootstrap_ci.map_or_else(String::new, |boot| {
+        let method_name = match boot.method {
+            curvebook_doc::BootstrapCiMethod::Bca => "bias-corrected and accelerated (BCa)",
+            curvebook_doc::BootstrapCiMethod::Percentile => "percentile",
+        };
+        let computed = !res.is_computed_up_to_date() || res.scalars.iter().any(|sc| sc.key == "BootstrapMedianLower");
+        if computed {
+            format!(
+                " Nonparametric {method_name} bootstrap confidence intervals for the sample median were computed (B = {} resamples, seed = {}; Efron, 1987; Efron & Tibshirani, 1993).",
+                boot.resamples, boot.seed
+            )
+        } else {
+            format!(
+                " Nonparametric {method_name} bootstrap confidence intervals for the sample median were requested (B = {} resamples, seed = {}) but could not be computed for the observed data.",
+                boot.resamples, boot.seed
+            )
+        }
+    });
     plain_para(format!(
-        "Descriptive statistics (mean, SD, SEM, median, IQR, range, geometric mean, and confidence intervals) summarized {agg}.{pct_note}{norm}{qq_note}{hypo}{sig_note}{vis_note}"
+        "Descriptive statistics (mean, SD, SEM, median, IQR, range, geometric mean, and confidence intervals) summarized {agg}.{pct_note}{norm}{qq_note}{hypo}{boot_note}{sig_note}{vis_note}"
     ))
 }
 

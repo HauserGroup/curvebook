@@ -50,7 +50,9 @@ use curvebook_stats::multiplicity::{
 use curvebook_stats::multivariate::{
     LinkageMethod, correlation_matrix, hierarchical_clustering, kendall_tau_b, kmeans_pp, pca_analysis, pearson_correlation, spearman_correlation,
 };
-use curvebook_stats::regression::{multiple_linear_regression, multiple_logistic_regression, multiple_negbin_regression, multiple_poisson_regression};
+use curvebook_stats::regression::{
+    multiple_linear_regression, multiple_logistic_regression, multiple_negbin_regression, multiple_poisson_regression,
+};
 use curvebook_stats::roc::{compare_roc_delong_paired, compare_roc_unpaired, roc_curve_analysis};
 use curvebook_stats::survival::{
     CoxSubject, compare_survival_curves, cox_ph_regression, kaplan_meier_curve, log_rank_trend_test, two_cohort_hazard_ratio,
@@ -1732,9 +1734,9 @@ fn oracle_roc_curve_newcombe_score_ci() {
     assert_approx_eq(nc_95.auc, 0.9125, 1e-12, 0.0, "Newcombe AUC");
     assert_approx_eq(nc_95.se, 0.073_824_157_636_266_36, 1e-12, 1e-12, "Newcombe SE (95%)");
     assert_approx_eq(nc_95.ci.0, 0.652_153_138_656_026_1, 1e-11, 1e-11, "Newcombe CI lo (95%)");
-    assert_approx_eq(nc_95.ci.1, 0.980_687_646_324_950_0, 1e-11, 1e-11, "Newcombe CI hi (95%)");
+    assert_approx_eq(nc_95.ci.1, 0.980_687_646_324_95, 1e-11, 1e-11, "Newcombe CI hi (95%)");
 
-    let nc_99 = roc_curve_analysis(&ctrl_a, &case_a, RocCiMethod::Newcombe, ConfidenceLevel::new(0.99).unwrap()).unwrap();
+    let nc_99 = roc_curve_analysis(&ctrl_a, &case_a, RocCiMethod::Newcombe, ConfidenceLevel::new(99.0).unwrap()).unwrap();
     assert_approx_eq(nc_99.ci.0, 0.552_500_549_694_973_1, 1e-11, 1e-11, "Newcombe CI lo (99%)");
     assert_approx_eq(nc_99.ci.1, 0.986_737_904_705_294_2, 1e-11, 1e-11, "Newcombe CI hi (99%)");
 
@@ -1770,7 +1772,7 @@ fn oracle_roc_curve_newcombe_score_ci() {
     let nc_sep = roc_curve_analysis(&sep_c, &sep_k, RocCiMethod::Newcombe, conf_95()).unwrap();
     assert_approx_eq(nc_sep.auc, 1.0, 1e-12, 0.0, "Newcombe sep AUC");
     assert_approx_eq(nc_sep.se, 0.0, 1e-12, 0.0, "Newcombe sep SE");
-    assert_approx_eq(nc_sep.ci.0, 0.642_702_823_931_043_1, 1e-11, 1e-11, "Newcombe sep lo");
+    assert_approx_eq(nc_sep.ci.0, 0.642_702_823_931_043, 1e-11, 1e-11, "Newcombe sep lo");
     assert_approx_eq(nc_sep.ci.1, 1.0, 1e-12, 0.0, "Newcombe sep hi");
 
     let nc_rev = roc_curve_analysis(&sep_k, &sep_c, RocCiMethod::Newcombe, conf_95()).unwrap();
@@ -1781,7 +1783,7 @@ fn oracle_roc_curve_newcombe_score_ci() {
     // 4. All-tied (AUC=0.5), heavy ties (AUC=0.75), and single-subject groups (n0=10,n1=1 and n0=1,n1=1).
     let nc_tied = roc_curve_analysis(&[5.0; 5], &[5.0; 5], RocCiMethod::Newcombe, conf_95()).unwrap();
     assert_approx_eq(nc_tied.se, 0.191_485_421_551_267_62, 1e-12, 1e-12, "Newcombe tied SE");
-    assert_approx_eq(nc_tied.ci.0, 0.205_613_057_289_471_42, 1e-11, 1e-11, "Newcombe tied lo");
+    assert_approx_eq(nc_tied.ci.0, 0.205_613_057_289_471_4, 1e-11, 1e-11, "Newcombe tied lo");
     assert_approx_eq(nc_tied.ci.1, 0.794_386_942_710_528_6, 1e-11, 1e-11, "Newcombe tied hi");
 
     let nc_ties = roc_curve_analysis(&[1.0, 1.0, 1.0, 2.0, 2.0, 2.0], &[1.0, 2.0, 2.0, 2.0, 3.0, 3.0], RocCiMethod::Newcombe, conf_95()).unwrap();
@@ -3023,7 +3025,7 @@ fn d1_kaplan_meier_rmst_matches_r_survival_oracle() {
     assert_approx_eq(scalar(&res, "RMST SE (Arm A)"), 1.133_628_622_872_295, 1e-12, 1e-12, "sheet RMST SE A tau=10");
     assert_approx_eq(scalar(&res, "RMST (Arm B)"), 7.047_619_047_619_046, 1e-12, 1e-12, "sheet RMST B tau=10");
     assert_approx_eq(scalar(&res, "RMST SE (Arm B)"), 0.920_801_064_060_680, 1e-12, 1e-12, "sheet RMST SE B tau=10");
-    assert_approx_eq(scalar(&res, "RMST difference"), -1.692_063_492_063_490, 1e-12, 1e-12, "sheet RMST diff tau=10");
+    assert_approx_eq(scalar(&res, "RMST difference"), -1.692_063_492_063_49, 1e-12, 1e-12, "sheet RMST diff tau=10");
     assert_approx_eq(scalar(&res, "RMST difference SE"), 1.460_475_420_597_901, 1e-12, 1e-12, "sheet RMST diff SE tau=10");
     assert_approx_eq(scalar(&res, "RMST difference P value"), 0.246_631_368_073_581, 1e-10, 1e-10, "sheet RMST diff p tau=10");
     assert_approx_eq(scalar(&res, "RMST ratio"), 0.759_909_909_909_910, 1e-12, 1e-12, "sheet RMST ratio tau=10");
@@ -3136,27 +3138,17 @@ fn oracle_brunner_munzel_matches_scipy_and_neubert_brunner_permutation() {
     // Only 2 of 252 splits achieve complete separation (all A < B or all B < A).
     let sep_a = [1.0, 2.0, 3.0, 4.0, 5.0];
     let sep_b = [10.0, 11.0, 12.0, 13.0, 14.0];
-    let perm_2 = brunner_munzel_with_method(
-        &sep_a,
-        &sep_b,
-        true,
-        conf_95(),
-        BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 1_000, seed: 7 },
-    )
-    .unwrap();
+    let perm_2 =
+        brunner_munzel_with_method(&sep_a, &sep_b, true, conf_95(), BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 1_000, seed: 7 })
+            .unwrap();
     assert!(perm_2.exact_permutation_used);
     assert!(perm_2.complete_separation_adjusted);
     assert_eq!(perm_2.permutations_evaluated, Some(252));
     assert_approx_eq(perm_2.p_value, 2.0 / 252.0, 1e-14, 0.0, "exact permutation complete-sep 2-tail");
 
-    let perm_1 = brunner_munzel_with_method(
-        &sep_a,
-        &sep_b,
-        false,
-        conf_95(),
-        BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 1_000, seed: 7 },
-    )
-    .unwrap();
+    let perm_1 =
+        brunner_munzel_with_method(&sep_a, &sep_b, false, conf_95(), BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 1_000, seed: 7 })
+            .unwrap();
     assert!(perm_1.exact_permutation_used);
     assert_approx_eq(perm_1.p_value, 1.0 / 252.0, 1e-14, 0.0, "exact permutation complete-sep 1-tail");
 }
@@ -3199,8 +3191,7 @@ fn d1_reml_ar1_and_aic_bic_oracles_balanced_and_unbalanced() {
     let terms = [("Time", 1, 3)];
 
     let cs_bal = fit_random_intercept_reml_with_df_method(&x_bal, &y_bal, &subj_bal, &terms, MixedModelDfMethod::Satterthwaite).unwrap();
-    let ar1_bal_sat =
-        fit_ar1_rm_reml_with_df_method(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, &terms, MixedModelDfMethod::Satterthwaite).unwrap();
+    let ar1_bal_sat = fit_ar1_rm_reml_with_df_method(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, &terms, MixedModelDfMethod::Satterthwaite).unwrap();
     let ar1_bal_kr = fit_ar1_rm_reml_with_df_method(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, &terms, MixedModelDfMethod::KenwardRoger).unwrap();
     let un_bal =
         fit_unstructured_rm_reml_with_df_method(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, &terms, MixedModelDfMethod::Satterthwaite).unwrap();
@@ -3482,17 +3473,11 @@ fn d1_negative_binomial_nb2_regression_mass_oracles_and_degenerate_cases() {
     ));
 
     // (d) Quasi-complete separation (all zeros in one binary group) -> typed NotConverged error.
-    let x_sep = DenseMatrix::from_row_major(
-        10,
-        2,
-        vec![1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
-    )
-    .unwrap();
+    let x_sep =
+        DenseMatrix::from_row_major(10, 2, vec![1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0])
+            .unwrap();
     let y_sep = [6.0, 8.0, 5.0, 7.0, 9.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    assert!(matches!(
-        multiple_negbin_regression(&x_sep, &y_sep, &names_p, false, ConfidenceLevel::DEFAULT_95),
-        Err(StatsError::NotConverged { .. })
-    ));
+    assert!(matches!(multiple_negbin_regression(&x_sep, &y_sep, &names_p, false, ConfidenceLevel::DEFAULT_95), Err(StatsError::NotConverged { .. })));
 
     // (e) QuasiPoisson dispersion mode rejected on NegativeBinomial family.
     assert!(matches!(
@@ -3507,5 +3492,429 @@ fn d1_negative_binomial_nb2_regression_mass_oracles_and_degenerate_cases() {
             }),
         ),
         Err(StatsError::IncompatibleAnalysisSpec { .. })
+    ));
+}
+
+#[test]
+fn d1_oracle_tost_equivalence_r_4_5_2() {
+    // D1 Provenance: R 4.5.2 (2025-10-31) `stats::t.test` with shifted `mu` for lower/upper
+    // one-sided hypotheses and `conf.level = 0.90` (`alpha = 0.05`, `1 - 2*alpha = 0.90`),
+    // cross-checked against Schuirmann (1987) and Lakens (2017).
+    use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
+    use curvebook_stats::two_group::{TostDecision, tost_one_sample, tost_paired, tost_unpaired_student, tost_welch};
+
+    let a = [10.1, 10.4, 9.9, 10.2, 10.0, 10.3, 9.8, 10.1];
+    let b = [9.2, 11.1, 10.4, 9.5, 10.8, 10.0, 11.4, 9.6, 10.2, 10.7];
+    let eq_raw_08 = EquivalenceSpec { lower: -0.8, upper: 0.8, unit: EquivalenceBoundsUnit::Raw };
+
+    // 1. Unequal-variance unpaired Welch TOST (bounds [-0.8, 0.8], alpha = 0.05)
+    let w = tost_welch(&a, &b, eq_raw_08, conf_95()).unwrap();
+    assert_approx_eq(w.t_lower, 2.547_817_555_741_47, 1e-10, 1e-10, "Welch TOST t_lo");
+    assert_approx_eq(w.p_lower, 0.013_831_425_800_534_1, 1e-10, 1e-10, "Welch TOST p_lo");
+    assert_approx_eq(w.t_upper, -4.134_982_590_465_66, 1e-10, 1e-10, "Welch TOST t_hi");
+    assert_approx_eq(w.p_upper, 0.000_882_677_388_388_361, 1e-10, 1e-10, "Welch TOST p_hi");
+    assert_approx_eq(w.df, 10.676_938_789_884_1, 1e-10, 1e-10, "Welch TOST df");
+    assert_approx_eq(w.p_tost, 0.013_831_425_800_534_1, 1e-10, 1e-10, "Welch TOST p_tost");
+    assert_approx_eq(w.ci_tost.0, -0.621_165_457_211_744, 1e-10, 1e-10, "Welch TOST ci90 lo");
+    assert_approx_eq(w.ci_tost.1, 0.241_165_457_211_745, 1e-10, 1e-10, "Welch TOST ci90 hi");
+    assert_eq!(w.decision, TostDecision::Equivalent);
+
+    // 2. Unequal-variance unpaired Student TOST (bounds [-0.8, 0.8], alpha = 0.05)
+    let s = tost_unpaired_student(&a, &b, eq_raw_08, conf_95()).unwrap();
+    assert_approx_eq(s.t_lower, 2.302_988_743_921_49, 1e-10, 1e-10, "Student TOST t_lo");
+    assert_approx_eq(s.p_lower, 0.017_519_487_355_391_3, 1e-10, 1e-10, "Student TOST p_lo");
+    assert_approx_eq(s.t_upper, -3.737_637_469_643_07, 1e-10, 1e-10, "Student TOST t_hi");
+    assert_approx_eq(s.p_upper, 0.000_896_987_603_748_951, 1e-10, 1e-10, "Student TOST p_hi");
+    assert_approx_eq(s.df, 16.0, 1e-12, 0.0, "Student TOST df");
+    assert_approx_eq(s.p_tost, 0.017_519_487_355_391_3, 1e-10, 1e-10, "Student TOST p_tost");
+    assert_approx_eq(s.ci_tost.0, -0.652_437_797_553_047, 1e-10, 1e-10, "Student TOST ci90 lo");
+    assert_approx_eq(s.ci_tost.1, 0.272_437_797_553_048, 1e-10, 1e-10, "Student TOST ci90 hi");
+    assert_eq!(s.decision, TostDecision::Equivalent);
+
+    // 3. Standardized bounds d in [-0.5, 0.5] (Student, pooled SD)
+    let eq_std_05 = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Standardized };
+    let sd_res = tost_unpaired_student(&a, &b, eq_std_05, conf_95()).unwrap();
+    assert_approx_eq(sd_res.standardizing_sd.unwrap(), 0.558_401_737_103_315, 1e-10, 1e-10, "Student TOST pooled SD");
+    assert_eq!(sd_res.standardizing_sd_label, Some("Pooled SD"));
+    assert_approx_eq(sd_res.raw_bounds.0, -0.279_200_868_551_658, 1e-10, 1e-10, "Student TOST std raw lo");
+    assert_approx_eq(sd_res.raw_bounds.1, 0.279_200_868_551_658, 1e-10, 1e-10, "Student TOST std raw hi");
+    assert_approx_eq(sd_res.t_lower, 0.336_768_190_528_67, 1e-10, 1e-10, "Student TOST std t_lo");
+    assert_approx_eq(sd_res.p_lower, 0.370_334_219_611_111, 1e-10, 1e-10, "Student TOST std p_lo");
+    assert_approx_eq(sd_res.t_upper, -1.771_416_916_250_25, 1e-10, 1e-10, "Student TOST std t_hi");
+    assert_approx_eq(sd_res.p_upper, 0.047_767_072_697_369_8, 1e-10, 1e-10, "Student TOST std p_hi");
+    assert_approx_eq(sd_res.p_tost, 0.370_334_219_611_111, 1e-10, 1e-10, "Student TOST std p_tost");
+    assert_eq!(sd_res.decision, TostDecision::Inconclusive);
+
+    // 4. Paired TOST (bounds [-0.4, 0.4], alpha = 0.05)
+    let p2 = [10.3, 10.2, 10.1, 10.0, 10.2, 10.1, 9.9, 10.3];
+    let eq_raw_04 = EquivalenceSpec { lower: -0.4, upper: 0.4, unit: EquivalenceBoundsUnit::Raw };
+    let p = tost_paired(&a, &p2, eq_raw_04, conf_95()).unwrap();
+    assert_approx_eq(p.t_lower, 5.138_005_755_058_42, 1e-10, 1e-10, "Paired TOST t_lo");
+    assert_approx_eq(p.p_lower, 0.000_670_848_563_181_011, 1e-10, 1e-10, "Paired TOST p_lo");
+    assert_approx_eq(p.t_upper, -6.201_041_428_518_77, 1e-10, 1e-10, "Paired TOST t_hi");
+    assert_approx_eq(p.p_upper, 0.000_222_401_190_624_077, 1e-10, 1e-10, "Paired TOST p_hi");
+    assert_approx_eq(p.df, 7.0, 1e-12, 0.0, "Paired TOST df");
+    assert_approx_eq(p.p_tost, 0.000_670_848_563_181_011, 1e-10, 1e-10, "Paired TOST p_tost");
+    assert_approx_eq(p.ci_tost.0, -0.171_167_570_081_832, 1e-10, 1e-10, "Paired TOST ci90 lo");
+    assert_approx_eq(p.ci_tost.1, 0.096_167_570_081_832_2, 1e-10, 1e-10, "Paired TOST ci90 hi");
+    assert_eq!(p.decision, TostDecision::Equivalent);
+
+    // 5. One-sample TOST (mu0 = 10.0, bounds [-0.5, 0.5], alpha = 0.05)
+    let eq_raw_05 = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw };
+    let o = tost_one_sample(&a, 10.0, eq_raw_05, conf_95()).unwrap();
+    assert_approx_eq(o.t_lower, 8.485_281_374_238_57, 1e-10, 1e-10, "One-sample TOST t_lo");
+    assert_approx_eq(o.p_lower, 3.123_215_447_092_71e-5, 1e-10, 1e-10, "One-sample TOST p_lo");
+    assert_approx_eq(o.t_upper, -5.656_854_249_492_39, 1e-10, 1e-10, "One-sample TOST t_hi");
+    assert_approx_eq(o.p_upper, 0.000_384_490_774_505_389, 1e-10, 1e-10, "One-sample TOST p_hi");
+    assert_approx_eq(o.df, 7.0, 1e-12, 0.0, "One-sample TOST df");
+    assert_approx_eq(o.p_tost, 0.000_384_490_774_505_389, 1e-10, 1e-10, "One-sample TOST p_tost");
+    assert_approx_eq(10.0 + o.ci_tost.0, 9.966_033_062_084_99, 1e-10, 1e-10, "One-sample TOST mean ci90 lo");
+    assert_approx_eq(10.0 + o.ci_tost.1, 10.233_966_937_915, 1e-10, 1e-10, "One-sample TOST mean ci90 hi");
+    assert_eq!(o.decision, TostDecision::Equivalent);
+}
+
+#[test]
+fn d1_oracle_bootstrap_bca_and_percentile() {
+    use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec, DescriptiveSpec, TwoGroupMethod, TwoGroupSpec};
+    use curvebook_math::rng::DeterministicRng;
+    use curvebook_stats::bootstrap::{
+        bca_adjusted_quantiles, bca_jackknife_acceleration, bootstrap_ci_one_sample, bootstrap_ci_two_sample, sample_mean_stat,
+        two_group_mean_diff_stat,
+    };
+
+    // 1. Exact deterministic BCa math vs mpmath (dps = 30, tol = 1e-12; Efron 1987).
+    let x = [1.2, 1.5, 2.1, 2.8, 3.4, 5.0, 7.2, 12.5, 18.0, 31.4];
+    let theta_hat = sample_mean_stat(&x).unwrap();
+    assert_approx_eq(theta_hat, 8.51, 1e-12, 1e-12, "skewed sample theta_hat");
+
+    let mut jack = Vec::with_capacity(x.len());
+    for skip in 0..x.len() {
+        let sub: Vec<f64> = x.iter().enumerate().filter_map(|(i, &v)| (i != skip).then_some(v)).collect();
+        jack.push(sample_mean_stat(&sub).unwrap());
+    }
+    let accel = bca_jackknife_acceleration(&jack).unwrap();
+    assert_approx_eq(accel, 0.078_167_712_878_558_81, 1e-12, 1e-12, "mpmath exact jackknife acceleration a");
+
+    // Case A: prop_less = 10/20 = 0.5
+    let case_a = bca_adjusted_quantiles(0.5, accel, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert_approx_eq(case_a.z0, 0.0, 1e-12, 1e-12, "BCa Case A z0");
+    assert_approx_eq(case_a.alpha1, 0.044_605_116_410_466_26, 1e-12, 1e-12, "BCa Case A alpha1");
+    assert_approx_eq(case_a.alpha2, 0.989_681_754_402_134_2, 1e-12, 1e-12, "BCa Case A alpha2");
+
+    // Case B: prop_less = 13/20 = 0.65
+    let case_b = bca_adjusted_quantiles(0.65, accel, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert_approx_eq(case_b.z0, 0.385_320_466_407_567_6, 1e-12, 1e-12, "BCa Case B z0");
+    assert_approx_eq(case_b.alpha1, 0.154_636_735_272_730_7, 1e-12, 1e-12, "BCa Case B alpha1");
+    assert_approx_eq(case_b.alpha2, 0.999_437_156_408_063_3, 1e-12, 1e-12, "BCa Case B alpha2");
+
+    // 2. Monte Carlo cross-check vs R 4.5.2 boot::boot.ci (B = 9999, documented MC tol ~0.15 for skewed n=10).
+    let perc_x = bootstrap_ci_one_sample(
+        &x,
+        ConfidenceLevel::DEFAULT_95,
+        BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 9_999, seed: 2026 },
+        sample_mean_stat,
+    )
+    .unwrap();
+    assert_approx_eq(perc_x.lower, 3.53, 0.15, 0.15, "R boot.ci percentile lower");
+    assert_approx_eq(perc_x.upper, 14.91, 0.15, 0.15, "R boot.ci percentile upper");
+
+    let bca_x = bootstrap_ci_one_sample(
+        &x,
+        ConfidenceLevel::DEFAULT_95,
+        BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 9_999, seed: 2026 },
+        sample_mean_stat,
+    )
+    .unwrap();
+    assert_approx_eq(bca_x.lower, 4.205_136_613_669_6, 0.15, 0.15, "R boot.ci BCa lower");
+    assert_approx_eq(bca_x.upper, 16.942_942_731_065_5, 0.25, 0.25, "R boot.ci BCa upper");
+    assert!(bca_x.lower > perc_x.lower && bca_x.upper > perc_x.upper, "BCa shifts right-skewed CI upward");
+
+    // 3. Monte Carlo cross-check vs SciPy 1.18.1 scipy.stats.bootstrap on two-group difference (diff = 3.23, tol ~0.08).
+    let g1 = [10.1, 11.3, 9.8, 12.4, 10.9, 11.7, 10.2, 13.0, 9.5, 11.8];
+    let g2 = [12.5, 14.1, 13.2, 15.8, 14.0, 13.9, 16.2, 14.7, 13.5, 15.1];
+    let perc_2g = bootstrap_ci_two_sample(
+        &g2,
+        &g1,
+        ConfidenceLevel::DEFAULT_95,
+        BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 9_999, seed: 2026 },
+        two_group_mean_diff_stat,
+    )
+    .unwrap();
+    assert_approx_eq(perc_2g.estimate, 3.23, 1e-12, 1e-12, "two-group diff");
+    assert_approx_eq(perc_2g.lower, 2.26, 0.08, 0.08, "SciPy bootstrap percentile lower");
+    assert_approx_eq(perc_2g.upper, 4.20, 0.08, 0.08, "SciPy bootstrap percentile upper");
+
+    let bca_2g = bootstrap_ci_two_sample(
+        &g2,
+        &g1,
+        ConfidenceLevel::DEFAULT_95,
+        BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 9_999, seed: 2026 },
+        two_group_mean_diff_stat,
+    )
+    .unwrap();
+    assert_approx_eq(bca_2g.lower, 2.27, 0.08, 0.08, "SciPy bootstrap BCa lower");
+    assert_approx_eq(bca_2g.upper, 4.21, 0.08, 0.08, "SciPy bootstrap BCa upper");
+
+    // 4. Seeded coverage simulation on normal N(10, 2^2) and skewed LogNormal(0, 0.6^2) data.
+    let mut rng = DeterministicRng::from_seed(0x5232_3635_434F_5631);
+    let trials = 120_usize;
+    let n_sim = 25_usize;
+    let mut covered_norm = 0_usize;
+    let mut covered_skew = 0_usize;
+    let true_skew_mean = (0.5 * 0.6_f64 * 0.6_f64).exp();
+    for t in 0..trials {
+        let norm_sample: Vec<f64> = (0..n_sim).map(|_| rng.normal(10.0, 2.0).unwrap()).collect();
+        let ci_n = bootstrap_ci_one_sample(
+            &norm_sample,
+            ConfidenceLevel::DEFAULT_95,
+            BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 400, seed: 1000 + t as u64 },
+            sample_mean_stat,
+        )
+        .unwrap();
+        if ci_n.lower <= 10.0 && 10.0 <= ci_n.upper {
+            covered_norm += 1;
+        }
+
+        let skew_sample: Vec<f64> = (0..n_sim).map(|_| rng.normal(0.0, 0.6).unwrap().exp()).collect();
+        let ci_s = bootstrap_ci_one_sample(
+            &skew_sample,
+            ConfidenceLevel::DEFAULT_95,
+            BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 400, seed: 2000 + t as u64 },
+            sample_mean_stat,
+        )
+        .unwrap();
+        if ci_s.lower <= true_skew_mean && true_skew_mean <= ci_s.upper {
+            covered_skew += 1;
+        }
+    }
+    let cov_norm = (covered_norm as f64) / (trials as f64);
+    let cov_skew = (covered_skew as f64) / (trials as f64);
+    assert!((0.86..=0.99).contains(&cov_norm), "unexpected normal BCa 95% coverage: {cov_norm:.3}");
+    assert!((0.84..=0.99).contains(&cov_skew), "unexpected skewed BCa 95% coverage: {cov_skew:.3}");
+
+    // 5. End-to-end ResultSheet wiring on TwoGroupComparison and DescriptiveStats.
+    let col_sheet = col_sheet("boot-d1", &[("G2", &g2), ("G1", &g1)]);
+    let boot_spec = BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 500, seed: 77 };
+    let res_tg = run_kind(
+        &col_sheet,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, bootstrap_ci: Some(boot_spec), ..TwoGroupSpec::default() }),
+    )
+    .unwrap();
+    let boot_tab = res_tg.tabs.iter().find(|t| t.id == "bootstrap-ci").expect("bootstrap-ci tab");
+    assert_eq!(boot_tab.row_labels.len(), 4, "mean diff, median diff, Hedges g, Cliff's delta");
+    assert_approx_eq(scalar(&res_tg, "BootstrapResamples"), 500.0, 1e-12, 1e-12, "two-group resamples scalar");
+    assert_approx_eq(scalar(&res_tg, "BootstrapSeed"), 77.0, 1e-12, 1e-12, "two-group seed scalar");
+    assert!(scalar(&res_tg, "BootstrapMeanDiffLower") < scalar(&res_tg, "BootstrapMeanDiffUpper"));
+    assert!(scalar(&res_tg, "BootstrapHedgesGLower") < scalar(&res_tg, "BootstrapHedgesGUpper"));
+    assert!(scalar(&res_tg, "BootstrapCliffsDeltaLower") <= scalar(&res_tg, "BootstrapCliffsDeltaUpper"));
+
+    let res_desc =
+        run_kind(&col_sheet, AnalysisKind::DescriptiveStats(DescriptiveSpec { bootstrap_ci: Some(boot_spec), ..DescriptiveSpec::default() }))
+            .unwrap();
+    let desc_tab = res_desc.tabs.iter().find(|t| t.id == "desc-summary").expect("desc-summary tab");
+    assert!(desc_tab.row_labels.iter().any(|l| l.contains("Bootstrap CI of Median (BCa)")));
+    assert!(desc_tab.row_labels.iter().any(|l| l == "Bootstrap resamples (B)"));
+    assert!(desc_tab.row_labels.iter().any(|l| l == "Bootstrap seed"));
+    assert!(
+        crate::common::scalar_ds(&res_desc, "BootstrapMedianLower", Some(0)) <= crate::common::scalar_ds(&res_desc, "BootstrapMedianUpper", Some(0))
+    );
+}
+
+#[test]
+fn d1_jzs_bayes_factors_match_mpmath_and_rouder_oracles() {
+    use curvebook_doc::{BayesFactorSpec, TwoGroupMethod, TwoGroupSpec};
+    use curvebook_stats::two_group::{
+        JZS_DEFAULT_PRIOR_SCALE_R, JZS_ROBUSTNESS_GRID_R, JZS_ULTRAWIDE_PRIOR_SCALE_R, JZS_WIDE_PRIOR_SCALE_R, jzs_robustness_curve,
+        jzs_t_bayes_factor,
+    };
+
+    // 1. Verified 30-digit mpmath.quad log-space + Rouder et al. (2009) oracle cases.
+    // Recommended tolerance: 1e-7 relative on BF10/BF01, 1e-7 absolute on log10(BF10).
+    type JzsCase = (&'static str, f64, f64, f64, f64, f64, f64, Option<f64>);
+    let cases: [JzsCase; 9] = [
+        (
+            "t=0 N=20 df=19 medium",
+            0.0,
+            20.0,
+            19.0,
+            JZS_DEFAULT_PRIOR_SCALE_R,
+            0.232_326_294_376_465_1,
+            4.304_291_094_918_36,
+            Some(-0.633_901_634_554_661),
+        ),
+        (
+            "t=2 N=20 df=19 medium",
+            2.0,
+            20.0,
+            19.0,
+            JZS_DEFAULT_PRIOR_SCALE_R,
+            1.205_772_601_585_995,
+            0.829_343_774_012_334_6,
+            Some(0.081_265_411_296_457_01),
+        ),
+        (
+            "t=2 N=20 df=19 wide",
+            2.0,
+            20.0,
+            19.0,
+            JZS_WIDE_PRIOR_SCALE_R,
+            0.983_150_655_075_492_5,
+            1.017_138_110_865_841,
+            Some(-0.007_379_927_076_659_895),
+        ),
+        (
+            "t=2 N=20 df=19 ultrawide",
+            2.0,
+            20.0,
+            19.0,
+            JZS_ULTRAWIDE_PRIOR_SCALE_R,
+            0.761_034_378_159_029_1,
+            1.314_001_086_809_032,
+            Some(-0.118_595_724_428_457_7),
+        ),
+        ("Rouder 2009 p.231 t=2.03 N=80 df=79 r=1", 2.03, 80.0, 79.0, JZS_WIDE_PRIOR_SCALE_R, 0.642_076_488_071_957_2, 1.557_446_844_071_217, None),
+        (
+            "Two-sample n1=15 n2=25 t=3.2",
+            3.2,
+            9.375,
+            38.0,
+            JZS_DEFAULT_PRIOR_SCALE_R,
+            13.544_858_532_112_56,
+            0.073_828_751_893_507_74,
+            Some(1.131_774_473_448_646),
+        ),
+        (
+            "Large |t|=25 N=30 df=29",
+            25.0,
+            30.0,
+            29.0,
+            JZS_DEFAULT_PRIOR_SCALE_R,
+            9.948_959_258_879_715e17,
+            1.0 / 9.948_959_258_879_715e17,
+            Some(17.997_777_652_427_57),
+        ),
+        (
+            "Extreme |t|=50 N=50 df=49",
+            50.0,
+            50.0,
+            49.0,
+            JZS_DEFAULT_PRIOR_SCALE_R,
+            1.294_824_185_171_517e40,
+            1.0 / 1.294_824_185_171_517e40,
+            Some(40.112_210_802_708_01),
+        ),
+        ("Small df=1 t=1.5 N=2", 1.5, 2.0, 1.0, JZS_DEFAULT_PRIOR_SCALE_R, 0.891_287_699_519_621, 1.121_972_176_367_936, None),
+    ];
+
+    for (label, t, n_eff, df, r, exp_bf10, exp_bf01, exp_log10) in cases {
+        let got = jzs_t_bayes_factor(t, n_eff, df, r).unwrap();
+        assert_approx_eq(got.bf10, exp_bf10, 0.0, 1e-7, &format!("{label} BF10"));
+        assert_approx_eq(got.bf01, exp_bf01, 0.0, 1e-7, &format!("{label} BF01"));
+        if let Some(l10) = exp_log10 {
+            assert_approx_eq(got.log10_bf10, l10, 1e-7, 0.0, &format!("{label} log10(BF10)"));
+        }
+        // Symmetry in sign of t.
+        let neg = jzs_t_bayes_factor(-t, n_eff, df, r).unwrap();
+        assert_approx_eq(neg.log_bf10, got.log_bf10, 1e-12, 1e-12, &format!("{label} symmetry"));
+    }
+
+    // Check explicit log_BF10 values for extreme |t| cases.
+    let big25 = jzs_t_bayes_factor(25.0, 30.0, 29.0, JZS_DEFAULT_PRIOR_SCALE_R).unwrap();
+    assert_approx_eq(big25.log_bf10, 41.441_414_529_501_1, 1e-7, 1e-7, "t=25 log_BF10");
+    let big50 = jzs_t_bayes_factor(50.0, 50.0, 49.0, JZS_DEFAULT_PRIOR_SCALE_R).unwrap();
+    assert_approx_eq(big50.log_bf10, 92.361_778_641_350_2, 1e-7, 1e-7, "t=50 log_BF10");
+
+    // 2. Robustness curve spans [0.1, 2.0], includes presets and custom r in ascending order.
+    let curve = jzs_robustness_curve(2.0, 20.0, 19.0, 0.6).unwrap();
+    assert_eq!(curve.len(), JZS_ROBUSTNESS_GRID_R.len() + 1);
+    assert_approx_eq(curve[0].prior_scale_r, 0.1, 1e-12, 0.0, "robustness min r");
+    assert_approx_eq(curve[curve.len() - 1].prior_scale_r, 2.0, 1e-12, 0.0, "robustness max r");
+    assert!(curve.windows(2).all(|w| w[0].prior_scale_r < w[1].prior_scale_r));
+    assert!(curve.iter().any(|p| (p.prior_scale_r - 0.6).abs() < 1e-12));
+
+    // 3. ResultSheet end-to-end for pooled unpaired, paired, and one-sample t-tests.
+    let two_group_sheet = col_sheet(
+        "bf-two-group",
+        &[("A", &[10.1, 10.4, 9.9, 10.2, 10.0, 10.3, 9.8, 10.1]), ("B", &[10.6, 11.1, 10.8, 10.9, 11.2, 10.7, 11.0, 10.8])],
+    );
+    let pooled = run_kind(
+        &two_group_sheet,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::UnpairedT,
+            bayes_factor: Some(BayesFactorSpec::default()),
+            ..TwoGroupSpec::default()
+        }),
+    )
+    .unwrap();
+    let t_val = scalar(&pooled, "t");
+    let exp_pooled = jzs_t_bayes_factor(t_val, 4.0, 14.0, JZS_DEFAULT_PRIOR_SCALE_R).unwrap();
+    assert_approx_eq(scalar(&pooled, "BF10"), exp_pooled.bf10, 0.0, 1e-7, "sheet pooled BF10");
+    assert_approx_eq(scalar(&pooled, "BF01"), exp_pooled.bf01, 0.0, 1e-7, "sheet pooled BF01");
+    assert_approx_eq(scalar(&pooled, "Log10BF10"), exp_pooled.log10_bf10, 1e-7, 0.0, "sheet pooled log10(BF10)");
+    assert_approx_eq(scalar(&pooled, "BayesFactorPriorScaleR"), JZS_DEFAULT_PRIOR_SCALE_R, 1e-12, 0.0, "sheet prior r");
+    assert!(pooled.tabs.iter().any(|tab| tab.id == "bayes-factor-robustness"));
+
+    let paired = run_kind(
+        &two_group_sheet,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::PairedT,
+            bayes_factor: Some(BayesFactorSpec { prior_scale_r: 1.0 }),
+            ..TwoGroupSpec::default()
+        }),
+    )
+    .unwrap();
+    let exp_paired = jzs_t_bayes_factor(scalar(&paired, "t"), 8.0, 7.0, 1.0).unwrap();
+    assert_approx_eq(scalar(&paired, "BF10"), exp_paired.bf10, 0.0, 1e-7, "sheet paired BF10");
+
+    let one_sample = run_kind(
+        &two_group_sheet,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::OneSampleT { hypothetical: 10.0 },
+            bayes_factor: Some(BayesFactorSpec::default()),
+            ..TwoGroupSpec::default()
+        }),
+    )
+    .unwrap();
+    let exp_one = jzs_t_bayes_factor(scalar(&one_sample, "t"), 8.0, 7.0, JZS_DEFAULT_PRIOR_SCALE_R).unwrap();
+    assert_approx_eq(scalar(&one_sample, "BF10"), exp_one.bf10, 0.0, 1e-7, "sheet one-sample BF10");
+
+    // 4. Degenerate & unsupported cases return typed errors.
+    assert!(matches!(
+        jzs_t_bayes_factor(1.0, 10.0, 0.5, JZS_DEFAULT_PRIOR_SCALE_R),
+        Err(StatsError::InvalidParameter { name: "bayes_factor_df", .. })
+    ));
+    assert!(matches!(
+        jzs_t_bayes_factor(1.0, 0.0, 9.0, JZS_DEFAULT_PRIOR_SCALE_R),
+        Err(StatsError::InvalidParameter { name: "bayes_factor_effective_n", .. })
+    ));
+    assert!(matches!(jzs_t_bayes_factor(1.0, 10.0, 9.0, 0.0), Err(StatsError::InvalidParameter { name: "bayes_factor.prior_scale_r", .. })));
+    assert!(matches!(jzs_t_bayes_factor(1.0, 10.0, 9.0, -0.5), Err(StatsError::InvalidParameter { name: "bayes_factor.prior_scale_r", .. })));
+    assert!(matches!(jzs_t_bayes_factor(1.0, 10.0, 9.0, f64::NAN), Err(StatsError::InvalidParameter { name: "bayes_factor.prior_scale_r", .. })));
+    assert!(matches!(
+        jzs_t_bayes_factor(f64::INFINITY, 10.0, 9.0, JZS_DEFAULT_PRIOR_SCALE_R),
+        Err(StatsError::InvalidParameter { name: "bayes_factor_t", .. })
+    ));
+    assert!(matches!(
+        run_kind(
+            &two_group_sheet,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method: TwoGroupMethod::WelchT,
+                bayes_factor: Some(BayesFactorSpec::default()),
+                ..TwoGroupSpec::default()
+            }),
+        ),
+        Err(StatsError::InvalidParameter { name: "bayes_factor_unsupported_for_welch_t", .. })
+    ));
+    let zero_var_sheet = col_sheet("bf-zero-var", &[("A", &[5.0, 5.0, 5.0, 5.0]), ("B", &[5.0, 5.0, 5.0, 5.0])]);
+    assert!(matches!(
+        run_kind(
+            &zero_var_sheet,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method: TwoGroupMethod::UnpairedT,
+                bayes_factor: Some(BayesFactorSpec::default()),
+                ..TwoGroupSpec::default()
+            }),
+        ),
+        Err(StatsError::ZeroVariance { .. })
     ));
 }

@@ -4000,10 +4000,7 @@ fn append_km_rmst_tab(
         let c_idx = indices.get(pos).copied();
         push_scalar(out, format!("RMST ({})", g.label), c_idx, g.rmst);
         push_scalar(out, format!("RMST SE ({})", g.label), c_idx, g.se);
-        rmst_tab.push_row(
-            format!("RMST ({})", g.label),
-            [num_cell(g.rmst), num_cell(g.se), ci_cell(g.ci.0, g.ci.1), ResultCell::Empty],
-        );
+        rmst_tab.push_row(format!("RMST ({})", g.label), [num_cell(g.rmst), num_cell(g.se), ci_cell(g.ci.0, g.ci.1), ResultCell::Empty]);
     }
 
     if !endpoint_groups.is_empty() {
@@ -4052,12 +4049,22 @@ fn append_km_rmst_tab(
                         }
                     } else {
                         push_scalar(out, diff_label, None, cmp.diff);
-                        push_scalar(out, format!("{} P value", prefix_label(&format!("RMST difference ({} - {})", cmp.label_a, cmp.label_b))), None, cmp.diff_p_value);
+                        push_scalar(
+                            out,
+                            format!("{} P value", prefix_label(&format!("RMST difference ({} - {})", cmp.label_a, cmp.label_b))),
+                            None,
+                            cmp.diff_p_value,
+                        );
                         if let Some(r) = cmp.ratio {
                             push_scalar(out, ratio_label, None, r);
                         }
                         if let Some(p) = cmp.ratio_p_value {
-                            push_scalar(out, format!("{} P value", prefix_label(&format!("RMST ratio ({} / {})", cmp.label_a, cmp.label_b))), None, p);
+                            push_scalar(
+                                out,
+                                format!("{} P value", prefix_label(&format!("RMST ratio ({} / {})", cmp.label_a, cmp.label_b))),
+                                None,
+                                p,
+                            );
                         }
                     }
                 }

@@ -1043,13 +1043,8 @@ fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, in
             rc.anova.residual_covariance == ResidualCovariance::Unstructured,
         )
         .with_enablement(reml_en.clone()),
-        SegmentItem::new(
-            "edit.reml.cov.ar1",
-            tr(rc.locale, "reml.covariance.ar1"),
-            "ar1",
-            rc.anova.residual_covariance == ResidualCovariance::Ar1,
-        )
-        .with_enablement(reml_en),
+        SegmentItem::new("edit.reml.cov.ar1", tr(rc.locale, "reml.covariance.ar1"), "ar1", rc.anova.residual_covariance == ResidualCovariance::Ar1)
+            .with_enablement(reml_en),
     ]) {
         intents.push(UiIntent::StatParams(super::StatParamsIntent::SetResidualCovariance { cov: String::from(cov) }));
     }

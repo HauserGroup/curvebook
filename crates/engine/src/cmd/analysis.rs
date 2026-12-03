@@ -1807,6 +1807,7 @@ fn validate_and_resolve_spec_for_sheet(source_ds: &DataSheet, spec: &mut Analysi
     }
     resolve_xy_bland_altman_mode(source_ds, spec);
     validate_analysis_spec_semantics(spec)?;
+    validate_bootstrap_sheet_compatibility(source_ds, spec)?;
     validate_xy_analysis_spec(source_ds, spec)?;
     validate_multiple_row_tests_spec(source_ds, spec)
 }
@@ -2271,6 +2272,12 @@ fn validate_analysis_spec_semantics(spec: &AnalysisSpec) -> Result<(), EngineErr
             {
                 return Err(bad_input(format!("`significant_digits` ({d}) must lie in 1..=15")));
             }
+            if let Some(boot) = desc.bootstrap_ci {
+                validate_bootstrap_ci_spec(boot)?;
+            }
+        }
+        AnalysisKind::TwoGroupComparison(tg) => {
+            validate_two_group_spec_semantics(tg)?;
         }
         AnalysisKind::FitSplineLowess(sp) => validate_spline_lowess_spec_semantics(sp)?,
         AnalysisKind::AreaUnderCurve(auc) => validate_area_under_curve_spec_semantics(auc)?,
@@ -2288,6 +2295,83 @@ fn validate_analysis_spec_semantics(spec: &AnalysisSpec) -> Result<(), EngineErr
         _ => {}
     }
     Ok(())
+}
+
+fn validate_bootstrap_ci_spec(boot: curvebook_doc::BootstrapCiSpec) -> Result<(), EngineError> {
+    if !(curvebook_doc::BootstrapCiSpec::MIN_RESAMPLES..=curvebook_doc::BootstrapCiSpec::MAX_RESAMPLES).contains(&boot.resamples) {
+        return Err(bad_input(format!(
+            "`bootstrap_ci.resamples` must be between {} and {} (got {})",
+            curvebook_doc::BootstrapCiSpec::MIN_RESAMPLES,
+            curvebook_doc::BootstrapCiSpec::MAX_RESAMPLES,
+            boot.resamples
+        )));
+    }
+    if boot.seed > curvebook_doc::BootstrapCiSpec::MAX_SEED {
+        return Err(bad_input(format!(
+            "`bootstrap_ci.seed` must be <= {} (2^53 - 1) for exact scalar representation (got {})",
+            curvebook_doc::BootstrapCiSpec::MAX_SEED,
+            boot.seed
+        )));
+    }
+    Ok(())
+}
+
+fn validate_two_group_spec_semantics(spec: &TwoGroupSpec) -> Result<(), EngineError> {
+    if let Some(count) = spec.permutation_count
+        && !(curvebook_stats::two_group::BRUNNER_MUNZEL_MIN_PERMUTATIONS..=curvebook_stats::two_group::BRUNNER_MUNZEL_MAX_PERMUTATIONS)
+            .contains(&count)
+    {
+        return Err(bad_input(format!(
+            "`permutation_count` must be between {} and {} (got {count})",
+            curvebook_stats::two_group::BRUNNER_MUNZEL_MIN_PERMUTATIONS,
+            curvebook_stats::two_group::BRUNNER_MUNZEL_MAX_PERMUTATIONS
+        )));
+    }
+    if let Some(eq) = spec.equivalence {
+        if !eq.lower.is_finite() || !eq.upper.is_finite() {
+            return Err(bad_input("`equivalence` lower and upper bounds must be finite numbers"));
+        }
+        if eq.lower >= eq.upper {
+            return Err(bad_input(format!("`equivalence.lower` ({}) must be strictly less than `equivalence.upper` ({})", eq.lower, eq.upper)));
+        }
+        if !curvebook_stats::two_group::two_group_method_supports_tost(spec.method) {
+            return Err(bad_input("`equivalence` (TOST) is only supported for UnpairedT, WelchT, PairedT, and OneSampleT"));
+        }
+    }
+    if let Some(boot) = spec.bootstrap_ci {
+        validate_bootstrap_ci_spec(boot)?;
+        if !curvebook_stats::two_group::two_group_method_supports_bootstrap_ci(spec.method) {
+            return Err(bad_input("`bootstrap_ci` is only supported for two-group comparisons (not one-sample tests)"));
+        }
+    }
+    if let Some(bf) = spec.bayes_factor {
+        if matches!(spec.method, TwoGroupMethod::WelchT | TwoGroupMethod::LognormalWelchT) {
+            return Err(bad_input("`bayes_factor` is not supported for Welch unequal-variance t-tests (no standard JZS form)"));
+        }
+        if !curvebook_stats::two_group::two_group_method_supports_jzs_bayes_factor(spec.method) {
+            return Err(bad_input("`bayes_factor` is only supported for one-sample, paired, and pooled unpaired Student t-tests"));
+        }
+        if !bf.prior_scale_r.is_finite() || bf.prior_scale_r <= 0.0 {
+            return Err(bad_input("`bayes_factor.prior_scale_r` must be a finite number strictly greater than 0"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_bootstrap_sheet_compatibility(source_ds: &DataSheet, spec: &AnalysisSpec) -> Result<(), EngineError> {
+    let is_pre_summarized = source_ds.archetype.primary_subcolumn_mode().is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized);
+    if !is_pre_summarized {
+        return Ok(());
+    }
+    match &spec.kind {
+        AnalysisKind::TwoGroupComparison(tg) if tg.bootstrap_ci.is_some() => {
+            Err(bad_input("`bootstrap_ci` requires raw replicate observations and is not supported for pre-summarized tables"))
+        }
+        AnalysisKind::DescriptiveStats(desc) if !desc.normality_only && desc.bootstrap_ci.is_some() => {
+            Err(bad_input("`bootstrap_ci` requires raw replicate observations and is not supported for pre-summarized tables"))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn validate_selected_pairs_list(pairs: &[(usize, usize)]) -> Result<(), EngineError> {
@@ -3468,6 +3552,18 @@ fn suggest_analysis_kinds(raw: &str) -> Vec<String> {
 }
 
 fn map_canonical_kind_fields(params: &Value, kind: &AnalysisKind) -> Value {
+    if let AnalysisKind::TwoGroupComparison(_) = kind
+        && let Some(orig) = params.as_object()
+        && let Some(Value::Bool(enable)) = orig.get("bayes_factor")
+    {
+        let mut out = orig.clone();
+        if *enable {
+            out.insert(String::from("bayes_factor"), serde_json::json!({ "prior_scale_r": curvebook_stats::two_group::JZS_DEFAULT_PRIOR_SCALE_R }));
+        } else {
+            out.insert(String::from("bayes_factor"), Value::Null);
+        }
+        return Value::Object(out);
+    }
     let mapping: Option<(&str, &str)> = match kind {
         AnalysisKind::LinearRegression(_) => Some(("deming", "deming_model_ii")),
         AnalysisKind::OutlierDetection(OutlierSpec::Rout { .. }) => Some(("q_percent", "fdr_q_percent")),
@@ -3531,6 +3627,10 @@ const NULLABLE_KIND_FIELDS: &[&str] = &[
     "mv_response_column",
     "permutation_count",
     "permutation_seed",
+    "equivalence",
+    "bootstrap_ci",
+    "bayes_factor",
+    "rmst_horizon",
     "mv_time_column",
     "mv_status_column",
     "xy_compare_x_vs_y",
@@ -3748,15 +3848,11 @@ fn apply_custom_kind_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<
                     _ => {}
                 }
             }
-            if let Some(count) = spec.permutation_count
-                && !(curvebook_stats::two_group::BRUNNER_MUNZEL_MIN_PERMUTATIONS..=curvebook_stats::two_group::BRUNNER_MUNZEL_MAX_PERMUTATIONS)
-                    .contains(&count)
-            {
-                return Err(bad_input(format!(
-                    "`permutation_count` must be between {} and {} (got {count})",
-                    curvebook_stats::two_group::BRUNNER_MUNZEL_MIN_PERMUTATIONS,
-                    curvebook_stats::two_group::BRUNNER_MUNZEL_MAX_PERMUTATIONS
-                )));
+            validate_two_group_spec_semantics(spec)?;
+        }
+        AnalysisKind::DescriptiveStats(spec) => {
+            if let Some(boot) = spec.bootstrap_ci {
+                validate_bootstrap_ci_spec(boot)?;
             }
         }
         AnalysisKind::MultipleRowTTests(spec) => {
