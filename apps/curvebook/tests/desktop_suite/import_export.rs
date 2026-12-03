@@ -401,7 +401,7 @@ fn native_file_picker_filters_use_extension_naming() -> Result<(), Box<dyn std::
         }
         let reqs = adapter.requests();
         let pzfx_req = reqs.iter().rev().find(|r| r.command_id == "table.importPzfx").expect("pzfx req");
-        let arch_req = reqs.iter().rev().find(|r| r.command_id == "table.importPrism").expect("prism req");
+        let arch_req = reqs.iter().rev().find(|r| r.command_id == "table.importPrism").expect("archive req");
         assert_eq!((pzfx_req.filter_label.as_str(), pzfx_req.extensions.as_slice()), (expected_pzfx, &[String::from("pzfx")][..]));
         assert_eq!((arch_req.filter_label.as_str(), arch_req.extensions.as_slice()), (expected_archive, &[String::from("prism")][..]));
     }

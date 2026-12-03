@@ -10,7 +10,7 @@ fn json_bytes(v: Value) -> Vec<u8> {
 
 /// Declarative builder for synthetic external `.prism` ZIP archives.
 #[derive(Default)]
-pub struct PrismZipBuilder {
+pub struct ExternalArchiveZipBuilder {
     title: Option<String>,
     format_version: Option<String>,
     doc_id: Option<String>,
@@ -25,7 +25,7 @@ pub struct PrismZipBuilder {
     entries: Vec<(String, Vec<u8>)>,
 }
 
-impl PrismZipBuilder {
+impl ExternalArchiveZipBuilder {
     pub fn new(title: &str) -> Self {
         Self { title: Some(title.into()), ..Self::default() }
     }
