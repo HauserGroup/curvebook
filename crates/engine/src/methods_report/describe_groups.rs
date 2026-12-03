@@ -13,6 +13,23 @@ use super::{
     push_selected_pairs_clause,
 };
 
+fn brunner_munzel_permutation_info(res: &ResultSheet) -> Option<(bool, u64)> {
+    if !res.is_computed_up_to_date() {
+        return None;
+    }
+    let tab = res.tabs.iter().find(|t| t.id == "brunner-munzel")?;
+    let exact_idx = tab.row_labels.iter().position(|lbl| lbl == "Exact permutation used")?;
+    let exact = match tab.rows.get(exact_idx)?.first() {
+        Some(ResultCell::Boolean(b)) => *b,
+        _ => return None,
+    };
+    let eval_idx = tab.row_labels.iter().position(|lbl| lbl == "Permutations evaluated")?;
+    let eval_f = tab.rows.get(eval_idx)?.first()?.as_f64().filter(|v| v.is_finite() && *v >= 0.0)?;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let eval_n = eval_f.round() as u64;
+    Some((exact, eval_n))
+}
+
 pub(super) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let tail_text = match s.method {
         TwoGroupMethod::KolmogorovSmirnov => {
@@ -51,15 +68,23 @@ pub(super) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
         ),
         TwoGroupMethod::BrunnerMunzel => {
             if s.permutation_p {
-                let n_perm = s.permutation_count.unwrap_or(curvebook_stats::two_group::BRUNNER_MUNZEL_DEFAULT_PERMUTATIONS);
-                match s.permutation_seed {
-                    Some(seed) => format!(
-                        "A nonparametric two-sample Brunner-Munzel rank test allowing unequal variances and distribution shapes (Brunner & Munzel, 2000) was performed with a studentized permutation P value (Neubert & Brunner, 2007; up to {n_perm} permutations, seed {seed}) and relative effect p_hat = P(A < B) + 0.5*P(A = B)."
-                    ),
-                    None => format!(
-                        "A nonparametric two-sample Brunner-Munzel rank test allowing unequal variances and distribution shapes (Brunner & Munzel, 2000) was performed with a studentized permutation P value (Neubert & Brunner, 2007; up to {n_perm} permutations) and relative effect p_hat = P(A < B) + 0.5*P(A = B)."
-                    ),
-                }
+                let perm_clause = match brunner_munzel_permutation_info(res) {
+                    Some((true, eval_n)) => format!("exact enumeration over all {eval_n} group splits"),
+                    Some((false, eval_n)) => match s.permutation_seed {
+                        Some(seed) => format!("{eval_n} seeded Monte Carlo permutations, seed {seed}"),
+                        None => format!("{eval_n} seeded Monte Carlo permutations"),
+                    },
+                    None => {
+                        let n_perm = s.permutation_count.unwrap_or(curvebook_stats::two_group::BRUNNER_MUNZEL_DEFAULT_PERMUTATIONS);
+                        match s.permutation_seed {
+                            Some(seed) => format!("up to {n_perm} permutations, seed {seed}"),
+                            None => format!("up to {n_perm} permutations"),
+                        }
+                    }
+                };
+                format!(
+                    "A nonparametric two-sample Brunner-Munzel rank test allowing unequal variances and distribution shapes (Brunner & Munzel, 2000) was performed with a studentized permutation P value (Neubert & Brunner, 2007; {perm_clause}) and relative effect p_hat = P(A < B) + 0.5*P(A = B)."
+                )
             } else {
                 String::from(
                     "A nonparametric two-sample Brunner-Munzel rank test allowing unequal variances and distribution shapes (Brunner & Munzel, 2000) was performed with Satterthwaite Student-t approximation and relative effect p_hat = P(A < B) + 0.5*P(A = B).",

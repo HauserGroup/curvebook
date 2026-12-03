@@ -556,6 +556,16 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
     push_scalar(&mut out, "Optimal cutoff (Youden J)", None, res.optimal_cutoff.cutoff);
     push_scalar(&mut out, "Max Youden J", None, res.optimal_cutoff.youden_j);
 
+    let wilson_ci_fallback = !matches!(roc_spec.ci_method, RocCiMethod::Newcombe) && (res.n_controls < 2 || res.n_cases < 2 || res.se <= 0.0);
+    let ci_method_label = if wilson_ci_fallback {
+        "Wilson score"
+    } else {
+        match roc_spec.ci_method {
+            RocCiMethod::DeLong => "DeLong (1988)",
+            RocCiMethod::HanleyMcNeil => "Hanley-McNeil (1982)",
+            RocCiMethod::Newcombe => "Newcombe (2006) score",
+        }
+    };
     let summary_headers = vec![
         String::from("AUC"),
         String::from("SE"),
@@ -565,6 +575,7 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
         String::from("Sensitivity"),
         String::from("Specificity"),
         String::from("Youden J"),
+        String::from("CI method"),
         String::from("P-value method"),
     ];
     let summary_row = vec![
@@ -576,13 +587,9 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
         num_cell(res.optimal_cutoff.sensitivity),
         num_cell(res.optimal_cutoff.specificity),
         num_cell(res.optimal_cutoff.youden_j),
+        text_cell(ci_method_label),
         text_cell(res.p_value_method.label()),
     ];
-    let ci_method_label = match roc_spec.ci_method {
-        RocCiMethod::DeLong => "DeLong (1988)",
-        RocCiMethod::HanleyMcNeil => "Hanley-McNeil (1982)",
-        RocCiMethod::Newcombe => "Newcombe (2006) score",
-    };
     let mut summary_tab = build_tab(
         "roc-summary",
         "ROC curve summary",
