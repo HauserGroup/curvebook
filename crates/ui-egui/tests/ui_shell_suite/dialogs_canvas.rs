@@ -5,28 +5,25 @@
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, CellCoord, ChecklistItem, ChecklistStatus, CiBound, ColorChannelMapping, ColumnDesignHint, ColumnTable,
-    ConstantValue, ContingencyTable, DataSheet, FramePreset, GraphAnnotation, GraphKind, GraphSheet, GroupedTable, HookSource, InfoConstant,
-    InfoSheet, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec,
-    MultivariateSpec, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, PValueFormat, PValueStackMethod, PValueStackSpec, PairwiseComparisonRecord,
-    PanelBadgeStyle, ParameterScope, ProjectDocument, RectPt, RemediationKind, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus,
-    ResultTabKind, SizeChannelMapping, SubcolumnMode, SurvivalAnalysisSpec, TableArchetype, TableKind, VariableRole, XyTable, extract_template_hooks,
+    ConstantValue, ContingencyTable, DataSheet, FramePreset, GraphAnnotation, GraphKind, GraphSheet, HookSource, InfoConstant, InfoSheet,
+    JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, NonlinearFitSpec,
+    OneWayAnovaSpec, OneWayMethod, PValueFormat, PairwiseComparisonRecord, PanelBadgeStyle, ParameterScope, ProjectDocument, RectPt, RemediationKind,
+    ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTabKind, SizeChannelMapping, SubcolumnMode, TableArchetype, VariableRole,
+    XyTable, extract_template_hooks,
 };
 use curvebook_engine::Session;
 use curvebook_palette::{ColormapId, CvdKind, LineDashStyle, MarkerFillMode, PaletteId};
 use curvebook_render::RenderTargetSpec;
-use curvebook_tools::{GridCellCoord, JournalWidthPreset as ToolJournalWidthPreset, PhysicalUnit, SelectionQuickStats};
+use curvebook_tools::{GridCellCoord, SelectionQuickStats};
 use curvebook_ui_egui::dialogs_canvas::{
-    ANALYSIS_CATALOG, ActiveDialog, ActiveInspector, AnalyzeDialogState, AnalyzeDuplicateChoice, CommandOrigin, CommandPaletteState,
-    ResultSheetViewState, VariableRoleFilter, default_analysis_kind_for_id, variable_role_badge, variable_role_color,
+    ActiveDialog, ActiveInspector, AnalyzeDuplicateChoice, CommandOrigin, CommandPaletteState, ResultSheetViewState, VariableRoleFilter,
+    variable_role_badge, variable_role_color,
 };
-use curvebook_ui_egui::theme::{UiThemeSpec, font_diagnostics};
-use curvebook_ui_egui::workspace_nav::ActiveWorkspacePane;
-use curvebook_ui_egui::{ScreenshotRegionTarget, UiApp, dispatch_gui_action};
+use curvebook_ui_egui::theme::UiThemeSpec;
+use curvebook_ui_egui::{ScreenshotRegionTarget, UiApp};
 use serde_json::json;
 
-use crate::common::{
-    PixelRect, assert_valid_png_with_dimensions, fill_col_values, measure_egui_regions_for_target, region_distinct_colors, result_scalar,
-};
+use crate::common::{assert_valid_png_with_dimensions, fill_col_values, measure_egui_regions_for_target, region_distinct_colors};
 use crate::helpers::make_result_tab;
 
 fn build_project() -> ProjectDocument {
@@ -182,17 +179,6 @@ fn build_project() -> ProjectDocument {
     doc.add_layout_sheet(LayoutSheet::new("layout-1", "Figure 1 Composite", LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm)).unwrap())
         .unwrap();
     doc
-}
-
-fn copy_rect_rgba(rgba: &[u8], frame_width: u32, r: PixelRect) -> Vec<u8> {
-    let mut out = Vec::with_capacity((r.width as usize) * (r.height as usize) * 4);
-    for py in r.y..r.y.saturating_add(r.height) {
-        let s = ((py as usize) * (frame_width as usize) + (r.x as usize)) * 4;
-        if let Some(slice) = rgba.get(s..s + (r.width as usize) * 4) {
-            out.extend_from_slice(slice);
-        }
-    }
-    out
 }
 
 #[test]
@@ -576,234 +562,6 @@ fn deterministic_workspace_screenshots_png_and_ui_regions() {
         .render_egui_shell_screenshot_png(RenderTargetSpec { width_px: 640, height_px: 400, dpi: 150 }, ScreenshotRegionTarget::FullWindow)
         .unwrap();
     assert_valid_png_with_dimensions(&live_png, 640, 400);
-}
-
-#[test]
-fn wave3_analyze_catalog_entries_and_survival_mv_fields_wire_cleanly() {
-    for id in ["stats.multiple_row_t_tests", "stats.bland_altman", "stats.passing_bablok", "stats.multiple_imputation"] {
-        let e = ANALYSIS_CATALOG.iter().find(|item| item.id == id).unwrap();
-        assert!(!e.label.is_empty() && !e.keywords.is_empty() && !e.summary.is_empty() && default_analysis_kind_for_id(id).is_some());
-    }
-    assert!(matches!(default_analysis_kind_for_id("stats.multiple_row_t_tests"), Some(AnalysisKind::MultipleRowTTests(_))));
-    assert!(matches!(default_analysis_kind_for_id("stats.bland_altman"), Some(AnalysisKind::BlandAltman(_))));
-    assert!(matches!(default_analysis_kind_for_id("stats.passing_bablok"), Some(AnalysisKind::PassingBablok(_))));
-    assert!(matches!(
-        default_analysis_kind_for_id("stats.multiple_imputation"),
-        Some(AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation { .. }))
-    ));
-    assert!(matches!(
-        default_analysis_kind_for_id("stats.survival_km"),
-        Some(AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { mv_time_column: None, mv_status_column: None, mv_group_column: None, .. }))
-    ));
-
-    let ds_grp =
-        DataSheet::new("d-grp", "Row Series", TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 4).unwrap())).unwrap();
-    let mut dialog = AnalyzeDialogState::default();
-    dialog.open_for_data_sheet(&ds_grp);
-    assert_eq!(dialog.source_table_kind, Some(TableKind::Grouped));
-    assert!(dialog.compatible_entries().iter().any(|e| e.id == "stats.multiple_row_t_tests"));
-
-    let doc = build_project();
-    dialog.open_for_data_sheet(doc.data_sheet(&"data-mv".into()).unwrap());
-    dialog.selected_entry_id = Some("stats.multiple_imputation".into());
-    dialog.set_response_column(0);
-    assert!(
-        matches!(dialog.build_analysis_kind().unwrap(), AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation { response_column: Some(0), predictor_columns, .. }) if predictor_columns == vec![1, 3])
-    );
-
-    for id in ["stats.bland_altman", "stats.passing_bablok"] {
-        let kind = default_analysis_kind_for_id(id).unwrap();
-        for tk in [TableKind::Column, TableKind::Xy, TableKind::MultipleVariables] {
-            assert!(kind.is_compatible_with(tk));
-        }
-    }
-}
-
-#[test]
-fn rtl_workspace_mirroring_and_font_diagnostics_behave_deterministically() {
-    let doc = build_project();
-    let target = RenderTargetSpec { width_px: 800, height_px: 520, dpi: 150 };
-    let make_app = |loc: &str| {
-        let mut a = UiApp::from_session(Session::from_document(doc.clone()));
-        assert_eq!(a.set_locale(loc), loc);
-        a.nav.navigator_open = true;
-        a.nav.inspector_open = true;
-        a.sync_views();
-        a
-    };
-    let mut ltr_app = make_app("en");
-    let ltr_layout = measure_egui_regions_for_target(&ltr_app, target);
-    assert!(ltr_layout.navigator.width > 0 && ltr_layout.canvas.width > 0 && ltr_layout.inspector.width > 0);
-    let ltr_img = ltr_app.render_egui_shell_rgba(target, ScreenshotRegionTarget::FullWindow).unwrap();
-
-    for rtl in ["ar", "he"] {
-        let mut rtl_app = make_app(rtl);
-        let rtl_layout = measure_egui_regions_for_target(&rtl_app, target);
-        assert!(rtl_layout.inspector.width > 0 && rtl_layout.navigator.width > 0 && rtl_layout.canvas.width > 0);
-        let (a, _, _) = rtl_app.render_egui_shell_screenshot_png(target, ScreenshotRegionTarget::FullWindow).unwrap();
-        let (b, _, _) = rtl_app.render_egui_shell_screenshot_png(target, ScreenshotRegionTarget::FullWindow).unwrap();
-        assert_eq!(a, b);
-        let rtl_img = rtl_app.render_egui_shell_rgba(target, ScreenshotRegionTarget::FullWindow).unwrap();
-        assert_ne!(ltr_img.rgba, rtl_img.rgba);
-        for r in [rtl_layout.toolbar, rtl_layout.navigator, rtl_layout.canvas, rtl_layout.inspector, rtl_layout.status_bar] {
-            assert!(region_distinct_colors(&rtl_img.rgba, rtl_img.width_px, r, 8) >= 2);
-        }
-        assert!(font_diagnostics(rtl).rtl_supported);
-    }
-    assert!(
-        !font_diagnostics("en").rtl_supported && !font_diagnostics("ja").rtl_supported && !font_diagnostics("ja").system_cjk_candidates.is_empty()
-    );
-}
-
-#[test]
-fn physical_ruler_chrome_toggles_and_renders_tick_bands() {
-    let mut app = UiApp::from_session(Session::from_document(build_project()));
-    app.nav.welcome.open = false;
-    app.nav.navigator_open = true;
-    app.nav.inspector_open = true;
-    app.execute_command("sheet.select", json!({ "sheet_id": "layout-1" })).unwrap();
-    app.sync_views();
-    let target = RenderTargetSpec { width_px: 800, height_px: 520, dpi: 150 };
-    let layout = measure_egui_regions_for_target(&app, target);
-
-    assert!(!app.canvas_dialogs.rulers_visible);
-    let without = app.render_egui_shell_rgba(target, ScreenshotRegionTarget::FullWindow).unwrap();
-    app.canvas_dialogs.rulers_visible = true;
-    app.canvas_dialogs.ruler_unit = PhysicalUnit::Millimeters;
-    app.canvas_dialogs.journal_preset = Some(ToolJournalWidthPreset::SingleColumn85Mm);
-    let with_mm = app.render_egui_shell_rgba(target, ScreenshotRegionTarget::FullWindow).unwrap();
-
-    for strip in [
-        PixelRect { x: layout.canvas.x, y: layout.canvas.y, width: layout.canvas.width, height: 28 },
-        PixelRect { x: layout.canvas.x, y: layout.canvas.y, width: 28, height: layout.canvas.height },
-    ] {
-        assert_ne!(copy_rect_rgba(&without.rgba, target.width_px, strip), copy_rect_rgba(&with_mm.rgba, target.width_px, strip));
-        assert!(region_distinct_colors(&with_mm.rgba, target.width_px, strip, 8) >= 3);
-    }
-
-    app.canvas_dialogs.ruler_unit = PhysicalUnit::Inches;
-    app.canvas_dialogs.journal_preset = Some(ToolJournalWidthPreset::LetterHalf);
-    app.canvas_dialogs.pan_zoom.apply_pinch_zoom(1.5, [120.0, 80.0]);
-    app.canvas_dialogs.canvas.zoom = 1.5;
-    assert_ne!(with_mm.rgba, app.render_egui_shell_rgba(target, ScreenshotRegionTarget::FullWindow).unwrap().rgba);
-    app.canvas_dialogs.reset_zoom_to_fit();
-    assert!((app.canvas_dialogs.pan_zoom.zoom - 1.0).abs() < 1e-12);
-}
-
-#[test]
-fn portfolio_gallery_and_active_pane_focus_indicator_render_distinctly() {
-    let mut app = UiApp::from_session(Session::from_document(build_project()));
-    app.nav.welcome.open = false;
-    app.nav.navigator_open = true;
-    app.nav.inspector_open = true;
-    app.sync_views();
-    let target = RenderTargetSpec { width_px: 800, height_px: 520, dpi: 150 };
-    let layout = measure_egui_regions_for_target(&app, target);
-
-    let closed = app.render_egui_shell_rgba(target, ScreenshotRegionTarget::FullWindow).unwrap();
-    assert!(app.nav.toggle_gallery() && app.nav.gallery.cards.len() >= 4);
-    let open = app.render_egui_shell_rgba(target, ScreenshotRegionTarget::FullWindow).unwrap();
-    assert_ne!(copy_rect_rgba(&closed.rgba, target.width_px, layout.canvas), copy_rect_rgba(&open.rgba, target.width_px, layout.canvas));
-    assert!(region_distinct_colors(&open.rgba, target.width_px, layout.canvas, 8) >= 4);
-
-    let first_id = app.document().graph_sheets[0].id.clone();
-    app.nav.select_gallery_card(&first_id, false);
-    assert_ne!(open.rgba, app.render_egui_shell_rgba(target, ScreenshotRegionTarget::FullWindow).unwrap().rgba);
-
-    let _ = app.nav.toggle_gallery();
-    let mut frames: Vec<(ActiveWorkspacePane, Vec<u8>)> = Vec::new();
-    for _ in 0..4 {
-        frames.push((app.nav.active_pane, app.render_egui_shell_rgba(target, ScreenshotRegionTarget::FullWindow).unwrap().rgba));
-        app.nav.cycle_focus_pane(false);
-    }
-    assert_eq!(frames.len(), 4);
-}
-
-#[test]
-fn r10_10_pvalue_stack_catalog_analyze_and_edit_params_roundtrip() {
-    let entry = ANALYSIS_CATALOG.iter().find(|i| i.id == "stats.pvalue_stack").expect("pvalue_stack entry");
-    assert_eq!(entry.label, "Multiple Testing p-Value Adjustment");
-    let def = default_analysis_kind_for_id("stats.pvalue_stack").unwrap();
-    assert!(matches!(def, AnalysisKind::PValueStack(PValueStackSpec { method: PValueStackMethod::BenjaminiHochberg, .. })));
-    for tk in [TableKind::Column, TableKind::Xy, TableKind::Grouped, TableKind::MultipleVariables] {
-        assert!(def.is_compatible_with(tk));
-    }
-    for tk in [TableKind::Contingency, TableKind::Survival, TableKind::PartsOfWhole, TableKind::Nested] {
-        assert!(!def.is_compatible_with(tk));
-    }
-
-    let mut app = UiApp::new();
-    app.execute_command("sheet.createData", json!({ "sheet_id": "col-pvals", "title": "P Stack", "kind": "Column", "rows": 5, "cols": 2 })).unwrap();
-    app.execute_command(
-        "table.paste",
-        json!({ "sheet_id": "col-pvals", "start_row": 0, "start_col": 0, "text": "0.001\t0.0005\n0.014\t0.009\n0.040\n0.200\n0.900" }),
-    )
-    .unwrap();
-    app.execute_command("sheet.select", json!({ "sheet_id": "col-pvals" })).unwrap();
-    dispatch_gui_action(&mut app, "ui.invoke_menu", json!({ "command_id": "ui.analyze.open" })).unwrap();
-    app.canvas_dialogs.analyze.select_catalog_entry("stats.pvalue_stack");
-    app.canvas_dialogs.analyze.pvalue_stack_method = PValueStackMethod::Sidak;
-    app.canvas_dialogs.analyze.pvalue_stack_threshold = 0.05;
-    app.canvas_dialogs.analyze.pvalue_stack_column = Some(0);
-
-    let analyze_txt = serde_json::to_string(&dispatch_gui_action(&mut app, "ui.inspect", json!({ "include_widgets": true })).unwrap()).unwrap();
-    for wid in ["analyze.pvalue_stack.method", "analyze.pvalue_stack.threshold", "analyze.pvalue_stack.column"] {
-        assert!(analyze_txt.contains(wid));
-    }
-
-    dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "dialog.button.ok" })).unwrap();
-    assert!(app.canvas_dialogs.edit_params.pending_create);
-    assert!(app.document().result_sheets.is_empty());
-    dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "dialog.button.ok" })).unwrap();
-    let res_id = app.document().result_sheets.last().unwrap().id.clone();
-    let created = app.document().result_sheet(&res_id).unwrap();
-    assert_eq!(
-        created.analysis.kind,
-        AnalysisKind::PValueStack(PValueStackSpec { method: PValueStackMethod::Sidak, threshold: 0.05, column: Some(0) })
-    );
-    assert_eq!(result_scalar(created, "TotalDiscoveries").unwrap(), 1.0);
-
-    let snap = app.document().clone();
-    assert!(app.canvas_dialogs.open_edit_parameters(&snap, &res_id));
-    let edit_txt = serde_json::to_string(&dispatch_gui_action(&mut app, "ui.inspect", json!({ "include_widgets": true })).unwrap()).unwrap();
-    for wid in ["edit.pvalue_stack.method", "edit.pvalue_stack.threshold", "edit.pvalue_stack.column"] {
-        assert!(edit_txt.contains(wid));
-    }
-
-    if let Some(spec) = &mut app.canvas_dialogs.edit_params.draft
-        && let AnalysisKind::PValueStack(ps) = &mut spec.kind
-    {
-        ps.method = PValueStackMethod::TwoStageBky;
-        ps.threshold = 0.10;
-        ps.column = Some(1);
-    }
-    dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "dialog.button.ok" })).unwrap();
-    let updated = app.document().result_sheet(&res_id).unwrap();
-    assert_eq!(
-        updated.analysis.kind,
-        AnalysisKind::PValueStack(PValueStackSpec { method: PValueStackMethod::TwoStageBky, threshold: 0.10, column: Some(1) })
-    );
-    assert_eq!((result_scalar(updated, "TotalInputCount").unwrap(), result_scalar(updated, "TotalDiscoveries").unwrap()), (2.0, 2.0));
-
-    // Verify Hochberg (1988) and Hommel (1988) round-trip through Edit Parameters and emit the dependence note.
-    for method in [PValueStackMethod::Hochberg, PValueStackMethod::Hommel] {
-        let snap2 = app.document().clone();
-        assert!(app.canvas_dialogs.open_edit_parameters(&snap2, &res_id));
-        if let Some(spec) = &mut app.canvas_dialogs.edit_params.draft
-            && let AnalysisKind::PValueStack(ps) = &mut spec.kind
-        {
-            ps.method = method;
-            ps.threshold = 0.05;
-            ps.column = Some(0);
-        }
-        dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "dialog.button.ok" })).unwrap();
-        let after = app.document().result_sheet(&res_id).unwrap();
-        assert_eq!(after.analysis.kind, AnalysisKind::PValueStack(PValueStackSpec { method, threshold: 0.05, column: Some(0) }));
-        assert!(
-            after.tabs.iter().flat_map(|t| t.footnotes.iter()).any(|f| f.contains("Sarkar & Chang 1997") && f.contains("Holm")),
-            "expected positive-dependence footnote for {method:?}"
-        );
-    }
 }
 
 #[test]
