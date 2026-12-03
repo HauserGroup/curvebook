@@ -123,6 +123,7 @@ fn fa_sec08_04_richards_5pl_derived_transforms_small_and_large_s_finite() {
         let log_xb = model.derived_transforms(&params).into_iter().find(|d| d.name == "LogXb").unwrap().value;
         let (x_lo, x_hi) = (log_xb - 700.0 / core::f64::consts::LN_10, log_xb - 700.001 / core::f64::consts::LN_10);
         let (y_lo, y_hi) = (model.eval(&[x_lo], &params, 0).unwrap(), model.eval(&[x_hi], &params, 0).unwrap());
+        // oracle: analytical (5PL log-space tail asymptote 100 * (1 + exp(u))^(-S) = 100 * exp(-S * u) to <1e-300 at u = 700, 700.001)
         assert_approx_eq(y_lo, 100.0 * (-s * 700.0).exp(), 1e-10, 1e-12, &format!("5PL u=700 S={s}"));
         assert_approx_eq(y_hi, 100.0 * (-s * 700.001).exp(), 1e-10, 1e-12, &format!("5PL u=700.001 S={s}"));
         assert!((y_lo - y_hi).abs() < 1e-3, "5PL discontinuity at u=700 for S={s}: {y_lo} -> {y_hi}");

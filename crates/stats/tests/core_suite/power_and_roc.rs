@@ -212,9 +212,11 @@ fn audit_41_power_cohens_h_welch_allocation_bounds_and_mde() {
             .with_effect(PowerEffectSpec::MeanDiffAndSd { mean_diff: 10.0, sd: 10.0, sd_group2: Some(1.0), within_pair_correlation: None }),
     )
     .unwrap();
+    // oracle: R 4.6.1 Welch-Satterthwaite df, ncp = diff / sqrt(v1 + v2), and qt(0.975, df)
     assert_close(welch.actual_df.unwrap(), 4.016_013_322_658_279, 1e-10, "Welch df");
     assert_close(welch.noncentrality_param, 2.233_835_258_044_689, 1e-10, "Welch ncp");
     assert_close(welch.critical_value, 2.772_084_483_361_45, 1e-10, "Welch crit");
+    // oracle: R 4.6.1 pt(-crit, df, ncp) + pt(crit, df, ncp, lower.tail = FALSE)
     assert_close(welch.achieved_power, 0.401_502_1, 1e-6, "Welch power");
     let wmde = PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
         .with_target(PowerSolveTarget::DetectableEffect)
@@ -334,6 +336,7 @@ fn audit_fa_sec05_08_power_one_sided_mde_and_bounds() {
     )
     .unwrap();
     assert_eq!((trap.n_per_group, trap.n_group2), (51, Some(3)));
+    // oracle: R 4.6.1 pooled-null / unpooled-alt two-proportion normal power at (n1 = 51, n2 = 3)
     assert_close(trap.achieved_power, 0.701_269, 1e-5, "(51,3) R power");
 
     assert!(matches!(

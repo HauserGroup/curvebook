@@ -322,8 +322,10 @@ mod tests {
         // Schoenfeld: 4 * 7.84887973432116 / (ln 2)^2 = 65.34565925887097 (~66 events).
         // Freedman:   9 * 7.84887973432116 = 70.6399176088904 (~71 events).
         let d_sch = schoenfeld_logrank_events(0.5, 0.05, 0.80, 1.0, true).unwrap();
+        // oracle: analytical Schoenfeld (1983) 4 * (qnorm(0.975) + qnorm(0.80))^2 / (ln 2)^2, verified in R 4.6.1
         assert!((d_sch - 65.345_659_258_870_97).abs() < 1e-10, "d_sch={d_sch}");
         let d_fre = freedman_logrank_events(0.5, 0.05, 0.80, 1.0, true).unwrap();
+        // oracle: analytical Freedman (1982) 9 * (qnorm(0.975) + qnorm(0.80))^2, verified in R 4.6.1
         assert!((d_fre - 70.639_917_609_141_85).abs() < 1e-10, "d_fre={d_fre}");
 
         // Arm-relabeling invariance: (HR, k) <-> (1/HR, 1/k).

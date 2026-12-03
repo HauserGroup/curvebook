@@ -207,6 +207,7 @@ fn poisson_glm_result_sheet_matches_r_with_explicit_reference_and_zeros() {
         assert_approx_eq(actual_hi, ci_hi, POISSON_ABS_TOL, POISSON_REL_TOL, &format!("{label} RR CI hi"));
     }
 
+    // oracle: R 4.6.1 deviance(glm(events ~ program + score, family = poisson("log")))
     assert_approx_eq(
         scalar_val(&result, "Residual deviance").unwrap(),
         29.040_380_050_132_644,
@@ -214,6 +215,7 @@ fn poisson_glm_result_sheet_matches_r_with_explicit_reference_and_zeros() {
         POISSON_REL_TOL,
         "residual deviance",
     );
+    // oracle: R 4.6.1 sum(residuals(fit, type = "pearson")^2) / df.residual(fit)
     assert_approx_eq(
         scalar_val(&result, "Pearson dispersion").unwrap(),
         1.478_894_596_761_119_6,
@@ -221,6 +223,7 @@ fn poisson_glm_result_sheet_matches_r_with_explicit_reference_and_zeros() {
         POISSON_REL_TOL,
         "pearson dispersion",
     );
+    // oracle: R 4.6.1 AIC(glm(events ~ program + score, family = poisson("log")))
     assert_approx_eq(scalar_val(&result, "AIC").unwrap(), 88.492_935_463_225_68, POISSON_ABS_TOL, POISSON_REL_TOL, "poisson AIC");
 
     // Fitted counts, Pearson residuals, deviance residuals, and row order preservation.
@@ -364,6 +367,7 @@ fn cox_ph_result_sheets_match_r_across_tie_methods_and_efron_baseline() {
     let mean_ctrl = retained_indices.iter().filter(|&&r| regimens[r] == "Control").count() as f64 / retained_n;
     let mean_arm_b = retained_indices.iter().filter(|&&r| regimens[r] == "ArmB").count() as f64 / retained_n;
     let mean_bio = retained_indices.iter().filter_map(|&r| biomarkers[r]).sum::<f64>() / retained_n;
+    // oracle: analytical retained complete-case design means (8/18, 5/18, 49.8/18; verified in R 4.6.1)
     assert_approx_eq(mean_ctrl, 0.444_444_444_444_444_4, 1e-15, 0.0, "retained mean Control dummy");
     assert_approx_eq(mean_arm_b, 0.277_777_777_777_777_8, 1e-15, 0.0, "retained mean ArmB dummy");
     assert_approx_eq(mean_bio, 2.766_666_666_666_667, 1e-15, 0.0, "retained mean Biomarker");

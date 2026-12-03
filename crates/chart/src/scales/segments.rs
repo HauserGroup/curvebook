@@ -1,4 +1,8 @@
 //! Discontinuous multi-segment axis resolution, auto-range headroom policy, and segment-aware clipping.
+//!
+//! References:
+//! - Liang, Y.-D., & Barsky, B. A. (1984). A new concept and method for line clipping.
+//!   *ACM Transactions on Graphics*, 3(1), 1–22. `doi:10.1145/357332.357333`.
 
 use curvebook_doc::{AxisSegment, AxisSpec, BreakOrnament};
 use curvebook_math::SafeClamp;

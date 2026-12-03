@@ -556,8 +556,10 @@ mod tests {
         // DLMF §10.2 / Abramowitz & Stegun Table 9.1 reference values:
         // J_0(1) = 0.7651976865579666, J_1(1) = 0.4400505857449335,
         // Y_0(1) = 0.08825696421567696, Y_1(1) = -0.7812128213002887.
+        // oracle: NIST DLMF §10.2 / Abramowitz & Stegun Table 9.1 / R 4.6.1 base::besselJ(1, 0:1)
         assert!((bessel_j(0, 1.0).unwrap() - 0.765_197_686_557_966_6).abs() < 1e-14);
         assert!((bessel_j(1, 1.0).unwrap() - 0.440_050_585_744_933_5).abs() < 1e-14);
+        // oracle: NIST DLMF §10.2 / Abramowitz & Stegun Table 9.1 / R 4.6.1 base::besselY(1, 0:1)
         assert!((bessel_y(0, 1.0).unwrap() - 0.088_256_964_215_676_96).abs() < 1e-14);
         assert!((bessel_y(1, 1.0).unwrap() - (-0.781_212_821_300_288_7)).abs() < 1e-14);
 
@@ -589,8 +591,10 @@ mod tests {
         // Abramowitz & Stegun Table 9.8:
         // I_0(1) = 1.2660658777520084, I_1(1) = 0.5651591039924851,
         // K_0(1) = 0.4210244382407083, K_1(1) = 0.6019072301972346.
+        // oracle: Abramowitz & Stegun Table 9.8 / R 4.6.1 base::besselI(1, 0:1)
         assert!((bessel_i(0, 1.0).unwrap() - 1.266_065_877_752_008_4).abs() < 1e-14);
         assert!((bessel_i(1, 1.0).unwrap() - 0.565_159_103_992_485_1).abs() < 1e-14);
+        // oracle: Abramowitz & Stegun Table 9.8 / R 4.6.1 base::besselK(1, 0:1)
         assert!((bessel_k(0, 1.0).unwrap() - 0.421_024_438_240_708_3).abs() < 1e-14);
         assert!((bessel_k(1, 1.0).unwrap() - 0.601_907_230_197_234_6).abs() < 1e-14);
 

@@ -482,6 +482,7 @@ fn correlation_exact_hotelling_r_oracles_two_sided_and_one_sided() {
     let n_res =
         solve_power(&PowerAnalysisRequest::correlation(0.3, 0.05, 0.80).with_correlation_method(CorrelationPowerMethod::ExactTTransform)).unwrap();
     assert_eq!(n_res.n_per_group, 84);
+    // oracle: R 4.6.1 uniroot on Fisher (1928) / Hotelling (1953) exact bivariate-normal r power mixture
     assert_approx_eq(n_res.continuous_n, 83.929_207_469_3, 1e-7, 1e-7, "Exact r continuous_n at rho=0.3, power=0.80");
 
     // Independent cross-check against Fisher (1928) / Anderson Ch. 4 representation:

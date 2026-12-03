@@ -357,6 +357,7 @@ fn curve_auc_peaks_se_sg_derivatives_and_integral() {
     assert_approx(auc.peaks[0].area, 3.0, 1e-12);
 
     let auc_se = compute_auc_with_se(&[(0.0, 1.0, 0.1), (1.0, 2.0, 0.2), (2.0, 1.0, 0.1)], &AucOptions::default()).unwrap();
+    // oracle: analytical trapezoidal AUC SE^2 = (0.5*0.1)^2 + (1.0*0.2)^2 + (0.5*0.1)^2 = 0.045
     assert_approx(auc_se.standard_error.unwrap(), (0.045_f64).sqrt(), 1e-12);
 
     let xy_s = xy_3sub_clean(
@@ -1003,6 +1004,7 @@ fn import_link_pipeline_aud01_06_baseline_aud01_12_predicate_and_thousands_parit
     // Thousands grouping over TSV.
     let mut tsv_tgt = col_empty("tsv", 2, 1);
     import_tsv(&mut tsv_tgt, "Dose\tSignal\n1,234.56\t2,500.00\n", &file_hdr_spec("in.tsv", '\t', Default::default())).unwrap();
+    // oracle: analytical (exact TSV thousands-grouped literal parse: "1,234.56" -> 1234.56)
     assert_eq!(cell_num(&tsv_tgt, 0, 0), Some(1234.56));
     assert_eq!(cell_num(&tsv_tgt, 0, 1), Some(2500.0));
 

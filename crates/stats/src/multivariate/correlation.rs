@@ -246,6 +246,7 @@ mod tests {
         let kx = [1.0, 2.0, 2.0, 3.0, 4.0, 5.0, 5.0, 6.0, 7.0, 8.0];
         let ky = [1.5, 2.0, 3.0, 2.0, 5.0, 4.5, 6.0, 6.0, 8.0, 7.5];
         let res = kendall_tau_b(&kx, &ky)?;
+        // oracle: R 4.6.1 cor.test(kx, ky, method = "kendall", exact = FALSE)
         assert!((res.r - 0.813_953_488_372_093).abs() < 1e-12, "tau_b mismatch: {}", res.r);
         assert!((res.statistic - 3.180_650_113_430_14).abs() < 1e-10, "z mismatch: {}", res.statistic);
         assert!((res.p_value - 0.001_469_449_864_818_37).abs() < 1e-10, "p mismatch: {}", res.p_value);
@@ -253,6 +254,7 @@ mod tests {
         let kx2 = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0];
         let ky2 = [12.0, 18.0, 35.0, 33.0, 55.0, 52.0, 71.0, 88.0];
         let res2 = kendall_tau_b(&kx2, &ky2)?;
+        // oracle: R 4.6.1 cor.test(kx2, ky2, method = "kendall", exact = FALSE)
         assert!((res2.r - 0.857_142_857_142_857).abs() < 1e-12);
         assert!((res2.statistic - 2.969_229_955_832_36).abs() < 1e-10);
         assert!((res2.p_value - 0.002_985_470_891_268_82).abs() < 1e-10);

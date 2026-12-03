@@ -27,6 +27,7 @@ fn d1_r452_bin_counts_edges_densities_and_ecdf_oracles() {
     assert_eq!(res_fd.series.len(), 1);
     let s1 = &res_fd.series[0];
     assert_eq!(s1.bins.len(), 3);
+    // oracle: R 4.6.1 mean(x1) and sd(x1)
     assert_close(s1.mean, 8.395, 1e-12, "x1 mean");
     assert_close(s1.sd.unwrap(), 5.092_871_695_346_66, 1e-12, "x1 sd");
     assert_close(s1.iqr, 8.125, 1e-12, "x1 IQR");
@@ -101,6 +102,7 @@ fn d1_r452_bin_counts_edges_densities_and_ecdf_oracles() {
         2,
     )
     .unwrap();
+    // oracle: R 4.6.1 dnorm(0, mean(x2), sd(x2))
     assert_close(eval_at_zero[0].1, 0.101_042_921_892_327_44, 1e-12, "x2 dnorm(0)");
 
     let eval_cdf_zero = curvebook_stats::frequency::evaluate_gaussian_overlay(
@@ -113,6 +115,7 @@ fn d1_r452_bin_counts_edges_densities_and_ecdf_oracles() {
         2,
     )
     .unwrap();
+    // oracle: R 4.6.1 pnorm(0, mean(x2), sd(x2))
     assert_close(eval_cdf_zero[0].1, 0.291_553_758_511_709_5, 1e-12, "x2 pnorm(0)");
 
     // Sturges on x2 -> 6 bins: counts [4, 9, 5, 3, 2, 2].

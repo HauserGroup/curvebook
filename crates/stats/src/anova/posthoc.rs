@@ -3069,6 +3069,7 @@ mod tests {
             n_slices: 1,
             pairs,
         })?;
+        // oracle: R 4.6.1 1 - ptukey(t * sqrt(2), nmeans = span, df = 12)^(1 / (span - 1)) (Duncan 1955)
         assert!((fam_dunc[0].adjusted_p_or_q - 0.016_051).abs() < 1e-4, "span 4 Duncan vs R 4.5.2: got {}", fam_dunc[0].adjusted_p_or_q);
         assert!((fam_dunc[1].adjusted_p_or_q - 0.034_091).abs() < 1e-4, "span 3 Duncan vs R 4.5.2: got {}", fam_dunc[1].adjusted_p_or_q);
 

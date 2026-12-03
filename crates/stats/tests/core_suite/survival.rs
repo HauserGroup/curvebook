@@ -313,9 +313,11 @@ fn audit_16_cox_concordance_separation_schoenfeld_time_and_complete_case() {
     let r_cc = run_kind(&sh_cc, cox_kind(0, 1, vec![2, 3], vec![(2, "A".into())], CoxTieMethod::Efron)).unwrap();
     let ph = tab_by_id(&r_cc, "cox-ph");
     assert_eq!(ph.row_labels, vec!["Arm[B vs A]", "X"]);
+    // oracle: R 4.6.1 survival::coxph(Surv(t, e) ~ droplevels(g) + x, ties = "efron") coefs and SEs
     assert_close(cell_num(&ph.rows[0][0]), 1.105_599_189_738_33, 1e-7, "Cox coef Arm");
     assert_close(cell_num(&ph.rows[0][1]), 1.922_725_378_395_87, 1e-7, "Cox SE Arm");
     assert_close(cell_num(&ph.rows[1][0]), -1.319_374_615_050_9, 1e-7, "Cox coef X");
+    // oracle: R 4.6.1 survival::coxph(Surv(t, e) ~ droplevels(g) + x, ties = "efron") SE(X) and AIC
     assert_close(cell_num(&ph.rows[1][1]), 1.186_728_572_958_91, 1e-7, "Cox SE X");
     assert_close(scalar(&r_cc, "AIC"), 21.294_461_191_473_5, 1e-7, "Cox AIC");
     assert!(r_cc.fitted_curves.iter().all(|c| c.points.iter().all(|p| p.y.is_finite() && (0.0..=1.0).contains(&p.y))));
@@ -626,16 +628,22 @@ fn r35_surv_oe_hr_genuine_mh_and_peto_oracles() {
     let b = surv_obs(&[3.0, 7.0, 9.0, 11.0, 14.0, 18.0, 22.0], &[true, false, true, true, false, true, false]);
 
     let hr_a = two_cohort_hazard_ratio(&a, &b, surv_conf(95.0)).unwrap();
+    // oracle: R 4.6.1 survival::survdiff observed/expected HR (Dataset A, 95% CI)
     assert_approx_eq(hr_a.log_rank_hr, 2.148_656_482_559_67, 1e-11, 1e-11, "A OE HR");
     let lr_ci = hr_a.log_rank_ci.expect("A OE CI must be Some");
+    // oracle: Berry, Kitchin & Mock (1991) log-rank OE 95% CI sqrt(1/Ea + 1/Eb) (verified in R 4.6.1)
     assert_approx_eq(lr_ci.0, 0.554_315_675_588_536, 1e-11, 1e-11, "A OE CI lo (sqrt(1/Ea+1/Eb))");
     assert_approx_eq(lr_ci.1, 8.328_692_265_727_42, 1e-11, 1e-11, "A OE CI hi (sqrt(1/Ea+1/Eb))");
+    // oracle: Mantel-Haenszel stratified event-time rate ratio (Dataset A; verified in R 4.6.1)
     assert_approx_eq(hr_a.mantel_haenszel_hr, 2.563_844_375_963_02, 1e-11, 1e-11, "A genuine MH HR");
     let mh_ci = hr_a.mantel_haenszel_ci.expect("A MH GR CI must be Some");
+    // oracle: Greenland & Robins (1985) Mantel-Haenszel rate-ratio 95% CI (verified in R 4.6.1)
     assert_approx_eq(mh_ci.0, 0.538_626_076_139_008, 1e-11, 1e-11, "A MH GR CI lo");
     assert_approx_eq(mh_ci.1, 12.203_824_276_901_1, 1e-11, 1e-11, "A MH GR CI hi");
+    // oracle: Peto one-step HR exp((Oa - Ea) / V) from R 4.6.1 survival::survdiff (Dataset A)
     assert_approx_eq(hr_a.peto_one_step_hr, 2.436_952_630_793_2, 1e-11, 1e-11, "A Peto HR");
     let peto_ci = hr_a.peto_one_step_ci.expect("A Peto CI must be Some");
+    // oracle: Peto one-step HR 95% CI exp((Oa - Ea) / V +/- z / sqrt(V)) (verified in R 4.6.1)
     assert_approx_eq(peto_ci.0, 0.587_292_184_703_270, 1e-11, 1e-11, "A Peto CI lo");
     assert_approx_eq(peto_ci.1, 10.112_067_348_095_993, 1e-11, 1e-11, "A Peto CI hi");
 
@@ -652,16 +660,22 @@ fn r35_surv_oe_hr_genuine_mh_and_peto_oracles() {
     let b_a = surv_obs(&[2.0, 4.0, 4.0, 7.0, 10.0, 14.0], &[true, true, false, true, true, false]);
     let b_b = surv_obs(&[4.0, 6.0, 8.0, 10.0, 12.0, 16.0], &[true, true, false, true, false, true]);
     let hr_b = two_cohort_hazard_ratio(&b_a, &b_b, surv_conf(90.0)).unwrap();
+    // oracle: R 4.6.1 survival::survdiff observed/expected HR (Dataset B, 90% CI)
     assert_approx_eq(hr_b.log_rank_hr, 1.655_458_562_345_08, 1e-11, 1e-11, "B OE HR (90%)");
     let b_lr_ci = hr_b.log_rank_ci.unwrap();
+    // oracle: Berry, Kitchin & Mock (1991) log-rank OE 90% CI sqrt(1/Ea + 1/Eb) (verified in R 4.6.1)
     assert_approx_eq(b_lr_ci.0, 0.498_502_407_925_136, 1e-11, 1e-11, "B OE CI lo (90%)");
     assert_approx_eq(b_lr_ci.1, 5.497_552_284_748_864, 1e-11, 1e-11, "B OE CI hi (90%)");
+    // oracle: Mantel-Haenszel stratified event-time rate ratio (Dataset B; verified in R 4.6.1)
     assert_approx_eq(hr_b.mantel_haenszel_hr, 1.803_010_298_389_226, 1e-11, 1e-11, "B genuine MH HR (90%)");
     let b_mh_ci = hr_b.mantel_haenszel_ci.unwrap();
+    // oracle: Greenland & Robins (1985) Mantel-Haenszel rate-ratio 90% CI (verified in R 4.6.1)
     assert_approx_eq(b_mh_ci.0, 0.490_906_523_477_688, 1e-11, 1e-11, "B MH GR CI lo (90%)");
     assert_approx_eq(b_mh_ci.1, 6.622_128_614_360_038, 1e-11, 1e-11, "B MH GR CI hi (90%)");
+    // oracle: Peto one-step HR exp((Oa - Ea) / V) from R 4.6.1 survival::survdiff (Dataset B)
     assert_approx_eq(hr_b.peto_one_step_hr, 1.902_149_719_257_808, 1e-11, 1e-11, "B Peto HR (90%)");
     let b_peto_ci = hr_b.peto_one_step_ci.unwrap();
+    // oracle: Peto one-step HR 90% CI exp((Oa - Ea) / V +/- z / sqrt(V)) (verified in R 4.6.1)
     assert_approx_eq(b_peto_ci.0, 0.504_395_986_141_404, 1e-11, 1e-11, "B Peto CI lo (90%)");
     assert_approx_eq(b_peto_ci.1, 7.173_279_831_489_833, 1e-11, 1e-11, "B Peto CI hi (90%)");
 

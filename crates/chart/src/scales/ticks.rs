@@ -1,4 +1,10 @@
 //! Auto nice-tick generation, additional ticks, scientific rich-text formatting, and template hooks.
+//!
+//! References:
+//! - Heckbert, P. S. (1990). Nice numbers for graph labels. In A. S. Glassner (ed.), *Graphics Gems*
+//!   (pp. 61–63, 657–659). Academic Press. `doi:10.1016/B978-0-08-050753-8.50024-3`.
+//! - Bureau International des Poids et Mesures (2019). *The International System of Units (SI)*
+//!   (9th ed.). (Metric SI unit prefixes.)
 
 use curvebook_doc::{AdditionalTick, ProjectDocument, SheetId, TickDirection, TickLabelFormat};
 use curvebook_math::SafeClamp;

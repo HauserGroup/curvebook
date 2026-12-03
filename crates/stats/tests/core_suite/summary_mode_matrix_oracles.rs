@@ -347,9 +347,11 @@ fn d1_oracle_student_welch_and_one_sample_t_tests_from_parametric_summaries() {
         }
         // Pin directly against R 4.5.2 `stats::t.test(raw_a, raw_b, var.equal = TRUE)` (Zar Ex 8.1)
         assert_close(tab_num(&sum_student, "df"), 11.0, 1e-12, "Zar Ex 8.1 Student df");
+        // oracle: R 4.6.1 stats::t.test(raw_a, raw_b, var.equal = TRUE) (Zar 2010 Ex 8.1)
         assert_close(sum_student.lookup_scalar("t", None).unwrap(), -2.476_489_813_981, 1e-9, "Zar Ex 8.1 R Student t");
         assert_close(sum_student.lookup_scalar("PValue", None).unwrap(), 3.076_489_886_602e-2, 1e-10, "Zar Ex 8.1 R Student P");
         assert_close(tab_num(&sum_student, "Difference between means (A - B)"), -0.992_857_142_857, 1e-10, "Zar Ex 8.1 R diff");
+        // oracle: R 4.6.1 stats::t.test(raw_a, raw_b, var.equal = TRUE)$stderr (Zar 2010 Ex 8.1)
         assert_close(tab_num(&sum_student, "SE of difference"), 0.400_913_073_517, 1e-10, "Zar Ex 8.1 R Student SE");
 
         let sum_welch = run_analysis(

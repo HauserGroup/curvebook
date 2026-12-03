@@ -86,6 +86,7 @@ fn beta_tails_across_fraction_switch_and_underflow() {
 
 #[test]
 fn beta_inverses_match_independent_quantiles() {
+    // oracle: R 4.6.1 stats::qbeta(0.1, 2.5, 7.5, lower.tail = TRUE/FALSE)
     assert_approx_eq(reg_beta_inv(2.5, 7.5, 0.1).unwrap(), 0.093_335_539_842_153_19, 0.0, SPECIAL_REL_TOL, "beta lower quantile");
     assert_approx_eq(reg_beta_c_inv(2.5, 7.5, 0.1).unwrap(), 0.431_066_332_514_247_1, 0.0, SPECIAL_REL_TOL, "beta upper quantile");
 
@@ -118,6 +119,7 @@ fn gamma_tails_across_temme_switch_and_underflow() {
 #[test]
 fn gamma_inverses_match_independent_quantiles() {
     assert_approx_eq(reg_gamma_p_inv(0.25, 1e-20).unwrap(), 6.749_697_893_111_73e-81, 0.0, SPECIAL_REL_TOL, "gamma lower quantile");
+    // oracle: R 4.6.1 stats::qgamma(1e-60, 0.375, lower.tail = FALSE) = 134.22522046380402
     assert_approx_eq(reg_gamma_q_inv(0.375, 1e-60).unwrap(), 134.225_220_463_804_02, 0.0, SPECIAL_REL_TOL, "gamma upper quantile");
 }
 
