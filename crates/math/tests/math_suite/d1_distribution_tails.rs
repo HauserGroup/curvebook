@@ -15,10 +15,11 @@ use curvebook_math::{noncentral_chi2_ci, noncentral_f_ci, noncentral_t_ci};
 use curvebook_testkit::assert_approx_eq;
 
 // Require roughly 10 significant digits in the representable special-function tails.
-// On log scale an absolute 2e-10 error corresponds to approximately the same relative
-// probability error, including when the probability itself underflows.
+// On log scale, non-zero log complements (including tiny values near -1e-21) must match
+// relatively so catastrophic cancellation to 0.0 cannot pass; underflowing complements
+// whose exact binary64 value is 0.0 must remain within a subnormal floor.
 const SPECIAL_REL_TOL: f64 = 2e-10;
-const LOG_ABS_TOL: f64 = 2e-10;
+const LOG_REL_TOL: f64 = 2e-10;
 
 // Mixtures accumulate error across many terms and their confidence limits invert those
 // tails. Require nine significant digits without a fixed absolute floor for probabilities.
@@ -29,9 +30,17 @@ fn assert_tails((lower, upper): (f64, f64), (want_lower, want_upper): (f64, f64)
     assert_approx_eq(upper, want_upper, 0.0, rel_tol, &format!("{case} upper tail"));
 }
 
+fn assert_log_value(actual: f64, expected: f64, label: &str) {
+    if expected == 0.0 {
+        assert_approx_eq(actual, 0.0, 1e-300, 0.0, label);
+    } else {
+        assert_approx_eq(actual, expected, 0.0, LOG_REL_TOL, label);
+    }
+}
+
 fn assert_log_tails((lower, upper): (f64, f64), (want_lower, want_upper): (f64, f64), case: &str) {
-    assert_approx_eq(lower, want_lower, LOG_ABS_TOL, 0.0, &format!("{case} log lower tail"));
-    assert_approx_eq(upper, want_upper, LOG_ABS_TOL, 0.0, &format!("{case} log upper tail"));
+    assert_log_value(lower, want_lower, &format!("{case} log lower tail"));
+    assert_log_value(upper, want_upper, &format!("{case} log upper tail"));
 }
 
 #[test]

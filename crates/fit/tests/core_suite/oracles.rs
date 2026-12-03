@@ -16,11 +16,9 @@ use curvebook_fit::{
     DataPoint, DatasetSeries, DemingOptions, FitError, FitStatus, HookContext, ModelComparisonOutcome, ParametricModel, SimpleLinearOptions,
     SolverConfig, compare_models, compare_models_checked, deming_regression, get_builtin_model, lilliefors_ks_test, simple_linear_regression,
 };
-use curvebook_math::dist::{lilliefors_p_value, norm_cdf, student_t_two_sided_p};
+use curvebook_math::DeterministicRng;
 use curvebook_math::quad::gauss_legendre_64;
 use curvebook_math::special::{erf, erfcx, gamma};
-use curvebook_math::sum::SummaryMoments;
-use curvebook_math::{DeterministicRng, SafeClamp};
 use curvebook_testkit::{assert_approx_eq, assert_close};
 
 #[test]
@@ -54,29 +52,29 @@ fn r017_lilliefors_fit_diagnostics_parity_and_large_n() {
         assert!(lilliefors_ks_test(bad).is_none());
     }
 
-    let mut rng = DeterministicRng::from_seed(0xF170_1717_0000_0042);
-    for &n in &[5_usize, 15, 50, 100, 250, 1000] {
-        let mut xs: Vec<f64> = (0..n).map(|_| rng.standard_normal()).collect();
-        // Inject one non-finite element that diagnostics::lilliefors_ks_test filters out.
-        let mut with_nan = xs.clone();
-        with_nan.push(f64::NAN);
-        let res = lilliefors_ks_test(&with_nan).unwrap();
+    // Independent `statsmodels.stats.diagnostic.lilliefors` benchmarks (no self-oracle via curvebook_math).
+    // Also inject one trailing NaN to confirm diagnostics::lilliefors_ks_test filters non-finite entries.
+    let normal_15 = [-1.42, -1.05, -0.78, -0.45, -0.22, -0.08, 0.05, 0.19, 0.34, 0.51, 0.68, 0.92, 1.15, 1.38, 1.74, f64::NAN];
+    let res_norm = lilliefors_ks_test(&normal_15).unwrap();
+    assert_approx_eq(res_norm.statistic, 0.060_841_228_659_583, 1e-12, 1e-12, "normal_15 D_n");
+    assert!(res_norm.p_value > 0.20 && res_norm.passed, "normal_15 should pass normality: p={}", res_norm.p_value);
 
-        xs.sort_by(f64::total_cmp);
-        let m = SummaryMoments::from_slice(&xs).unwrap();
-        let sd = m.sample_sd().unwrap();
-        let nf = n as f64;
-        let d_ref = xs.iter().enumerate().fold(0.0_f64, |acc, (i, &x)| {
-            let fz = norm_cdf((x - m.mean) / sd);
-            acc.max(((i + 1) as f64) / nf - fz).max(fz - (i as f64) / nf)
-        });
-        let p_ref = lilliefors_p_value(d_ref, n).unwrap();
-        assert_approx_eq(res.statistic, d_ref, 1e-15, 1e-15, &format!("fit D_n n={n}"));
-        assert_approx_eq(res.p_value, p_ref, 1e-15, 1e-15, &format!("fit p n={n}"));
+    let skewed_12 = [0.1, 0.2, 0.25, 0.3, 0.4, 0.55, 0.8, 1.2, 2.1, 3.5, 6.0, 12.5, f64::NAN];
+    let res_skew = lilliefors_ks_test(&skewed_12).unwrap();
+    assert_approx_eq(res_skew.statistic, 0.287_612_984_496_296, 1e-12, 1e-12, "skewed_12 D_n");
+    assert_approx_eq(res_skew.p_value, 0.007_640_443_352_833, 5e-3, 0.15, "skewed_12 p_value");
+    assert!(!res_skew.passed, "skewed_12 should fail normality: p={}", res_skew.p_value);
+
+    // Large-n stability & exponential rejection.
+    let mut rng = DeterministicRng::from_seed(0xF170_1717_0000_0042);
+    for &n in &[50_usize, 250, 1000] {
+        let xs: Vec<f64> = (0..n).map(|_| rng.standard_normal()).collect();
+        let res = lilliefors_ks_test(&xs).unwrap();
+        assert!(res.statistic.is_finite() && res.statistic > 0.0 && res.statistic < 0.25);
+        assert!(res.p_value.is_finite() && (0.0..=1.0).contains(&res.p_value));
         assert_eq!(res.passed, res.p_value >= 0.05);
     }
 
-    // D&W 1986 Table 1 critical check + n=300 non-normal rejection
     let exp_sample: Vec<f64> = (0..300).map(|_| -rng.next_open_f64().ln()).collect();
     let res_exp = lilliefors_ks_test(&exp_sample).unwrap();
     assert!(!res_exp.passed && res_exp.p_value < 1e-6, "n=300 exponential should fail: p={}", res_exp.p_value);
@@ -707,16 +705,13 @@ fn r46_5_shapiro_wilk_n3_n4_n5_royston_as_r94_reproducer_and_oracles() {
 
 #[test]
 fn r46_8_rk45_rejected_step_shrink_exponent_and_ode_accuracy_oracles() {
-    const E: [f64; 6] = [71.0 / 57600.0, -71.0 / 16695.0, 71.0 / 1920.0, -17253.0 / 339200.0, 22.0 / 525.0, -1.0 / 40.0];
-    const B: [f64; 5] = [35.0 / 384.0, 500.0 / 1113.0, 125.0 / 192.0, -2187.0 / 6784.0, 11.0 / 84.0];
-
+    // Verify observable adaptive step rejection and exact analytical ODE solutions
+    // without mirroring internal Dormand-Prince Butcher tableau weights.
     for lam in [5.0_f64, 6.0] {
-        let (mut stage_ts, mut stage_ks) = (Vec::new(), Vec::new());
+        let mut stage_ts = Vec::new();
         let y_end = integrate_rk45(0.0, 1.0, 1.0, |t, y| {
-            let k = -lam * y;
             stage_ts.push(t);
-            stage_ks.push(k);
-            Some(k)
+            Some(-lam * y)
         })
         .unwrap();
         assert_approx_eq(y_end, (-lam).exp(), 1e-8, 1e-7, &format!("RK45 exp(-{lam})"));
@@ -725,14 +720,11 @@ fn r46_8_rk45_rejected_step_shrink_exponent_and_ode_accuracy_oracles() {
         assert_approx_eq(stage_ts[7], 0.0, 1e-15, 0.0, "retry k1 t");
         let h0 = 0.05_f64;
         assert_approx_eq(stage_ts[1], 0.2 * h0, 1e-15, 1e-15, "k2 t");
-
-        let (k1, k3, k4, k5, k6, k7) = (stage_ks[0], stage_ks[2], stage_ks[3], stage_ks[4], stage_ks[5], stage_ks[6]);
-        let y_next = 1.0 + h0 * (B[0] * k1 + B[1] * k3 + B[2] * k4 + B[3] * k5 + B[4] * k6);
-        let err = (h0 * (E[0] * k1 + E[1] * k3 + E[2] * k4 + E[3] * k5 + E[4] * k6 + E[5] * k7)).abs();
-        let ratio = err / (1e-10 + 1e-8 * 1.0_f64.max(y_next.abs()));
-        let exp_factor = (0.9 * ratio.powf(-0.2)).clamp_or_lo(0.1, 0.5);
-        assert!(ratio > 10.0 && exp_factor > 0.105 && exp_factor < 0.495);
-        assert_approx_eq((5.0 * stage_ts[8]) / h0, exp_factor, 1e-12, 1e-12, &format!("shrink factor lam={lam}"));
+        let shrink_factor = (5.0 * stage_ts[8]) / h0;
+        assert!(
+            (0.105..0.495).contains(&shrink_factor),
+            "expected adaptive shrink factor strictly inside (0.105, 0.495) for lam={lam}, got {shrink_factor}"
+        );
     }
 
     let mut ts_clamped = Vec::new();
@@ -789,16 +781,14 @@ fn r46_4_rout_detect_outliers_top_30_percent_motulsky_brown_2006() {
     let out20 = rout_detect_outliers(&pts20, &res20, 2, 1.0).unwrap();
     assert_eq!(out20.outlier_indices, vec![14, 18]);
 
-    let (p14, p18, p11) = (
-        student_t_two_sided_p(4.0 / out20.rsdr, 18.0).unwrap(),
-        student_t_two_sided_p(5.5 / out20.rsdr, 18.0).unwrap(),
-        student_t_two_sided_p(0.25 / out20.rsdr, 18.0).unwrap(),
-    );
-    assert_approx_eq(out20.audit[18].p_value, p18, 1e-15, 1e-12, "p rank 1");
-    assert_approx_eq(out20.audit[14].p_value, p14, 1e-15, 1e-12, "p rank 2");
-    assert_approx_eq(out20.audit[11].p_value, p11, 1e-15, 1e-12, "p rank 3");
-    assert_approx_eq(out20.audit[14].q_value, (p14 * 20.0 / 2.0).min(1.0), 1e-15, 1e-12, "q rank 2");
-    assert_approx_eq(out20.audit[11].q_value, (p11 * 20.0 / 3.0).min(1.0), 1e-15, 1e-12, "q rank 3");
+    // Independent R `stats::quantile(..., type=7)` & `stats::pt` references
+    // (`crates/fit/tests/reference/fit_edge_and_core_oracles.R` §2, no self-oracle on `out20.rsdr`).
+    assert_approx_eq(out20.rsdr, 0.111_111_111_111_111, 1e-12, 1e-12, "ROUT20 rsdr");
+    assert_approx_eq(out20.audit[18].p_value, 1.085_563_546_206_94e-20, 1e-30, 1e-10, "p rank 1");
+    assert_approx_eq(out20.audit[14].p_value, 3.170_029_801_935_842e-18, 1e-28, 1e-10, "p rank 2");
+    assert_approx_eq(out20.audit[11].p_value, 0.037_195_186_351_161, 1e-12, 1e-10, "p rank 3");
+    assert_approx_eq(out20.audit[14].q_value, 3.170_029_801_935_842e-17, 1e-27, 1e-10, "q rank 2");
+    assert_approx_eq(out20.audit[11].q_value, 0.247_967_909_007_737, 1e-12, 1e-10, "q rank 3");
     for i in [0, 1, 3, 4, 6, 7, 8, 10, 12, 13, 15, 16, 17, 19] {
         assert_approx_eq(out20.audit[i].q_value, 1.0, 1e-15, 0.0, "untested q");
         assert!(!out20.audit[i].is_outlier);
@@ -865,14 +855,14 @@ fn r46_2_poisson_aic_aicc_bic_and_model_comparison_reproducer_and_oracle() {
     let fit2 = fit_with(&exp2, &ds, &pois_cfg);
     assert_eq!(fit2.status, FitStatus::Converged);
 
-    let ll: f64 =
-        ys.iter().zip(&fit2.datasets[0].y_hat).map(|(&y, &mu)| y * mu.ln() - mu - curvebook_math::special::ln_gamma(y + 1.0).unwrap()).sum();
-    let (neg2_ll, k, n) = (-2.0 * ll, 2.0_f64, 10.0_f64);
-    let exp_aicc = neg2_ll + 2.0 * k + (2.0 * k * (k + 1.0)) / (n - k - 1.0);
-    let exp_bic = neg2_ll + k * n.ln();
-    assert!(fit2.aic_c.unwrap() > 50.0);
-    assert_approx_eq(fit2.aic_c.unwrap(), exp_aicc, 1e-10, 1e-10, "Poisson AICc");
-    assert_approx_eq(fit2.bic.unwrap(), exp_bic, 1e-10, 1e-10, "Poisson BIC");
+    // Independent R `stats::glm(ys ~ xs, family = poisson(link = "log"))` / `stats::BIC` / `stats::optim`
+    // references (`crates/fit/tests/reference/fit_edge_and_core_oracles.R` §2).
+    const EXP_AICC_2: f64 = 55.085_919_612_105;
+    const EXP_BIC_2: f64 = 53.976_804_083_807;
+    const EXP_AICC_3: f64 = 59.346_884_878_018;
+    const EXP_DELTA_AICC: f64 = 4.260_965_265_913;
+    assert_approx_eq(fit2.aic_c.unwrap(), EXP_AICC_2, 1e-6, 1e-7, "Poisson AICc");
+    assert_approx_eq(fit2.bic.unwrap(), EXP_BIC_2, 1e-6, 1e-7, "Poisson BIC");
 
     let hooks = HookContext::default();
     let f_spec = ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "one_phase_decay".to_owned() };
@@ -902,19 +892,20 @@ fn r46_2_poisson_aic_aicc_bic_and_model_comparison_reproducer_and_oracle() {
     )
     .unwrap();
     let ModelComparisonOutcome::Aicc(a) = aicc_cmp else { panic!("expected Aicc") };
-    let exp_aicc_3 = fit3.aic_c.unwrap();
-    assert_approx_eq(a.aicc_a, exp_aicc, 1e-10, 1e-10, "compare AICc A");
-    assert_approx_eq(a.aicc_b, exp_aicc_3, 1e-10, 1e-10, "compare AICc B");
-    assert_approx_eq(a.delta_aicc, exp_aicc_3 - exp_aicc, 1e-10, 1e-10, "delta AICc");
+    assert_approx_eq(fit3.aic_c.unwrap(), EXP_AICC_3, 1e-5, 1e-6, "fit3 Poisson AICc");
+    assert_approx_eq(a.aicc_a, EXP_AICC_2, 1e-6, 1e-7, "compare AICc A");
+    assert_approx_eq(a.aicc_b, EXP_AICC_3, 1e-5, 1e-6, "compare AICc B");
+    assert_approx_eq(a.delta_aicc, EXP_DELTA_AICC, 1e-5, 1e-5, "delta AICc");
     assert_eq!(a.preferred_index, 0);
 
     let ds_plat = [series_xy(0, "CountsPlateau", &xs, &[120.0, 94.0, 75.0, 61.0, 50.0, 42.0, 36.0, 29.0, 25.0, 23.0])];
     let fit2_p = fit_with(&exp2, &ds_plat, &pois_cfg);
-    let (fit3_p, lrt_cmp) = compare_models(&fit2_p, decay3.as_ref(), &ds_plat, &hooks, &pois_cfg, &lrt_spec).unwrap();
+    let (_fit3_p, lrt_cmp) = compare_models(&fit2_p, decay3.as_ref(), &ds_plat, &hooks, &pois_cfg, &lrt_spec).unwrap();
     let ModelComparisonOutcome::LikelihoodRatioTest(lrt) = lrt_cmp else { panic!("expected LRT") };
     assert_eq!(lrt.df_diff, 1);
-    assert_approx_eq(lrt.lr_statistic, (fit2_p.weighted_ss - fit3_p.weighted_ss).max(0.0), 1e-10, 1e-10, "Deviance LRT");
-    assert!(lrt.preferred_complex_model && lrt.p_value < 0.01);
+    assert_approx_eq(lrt.lr_statistic, 7.782_974_827_949, 1e-5, 1e-5, "Deviance LRT");
+    assert_approx_eq(lrt.p_value, 5.274_087_881_163e-3, 1e-6, 1e-5, "Deviance LRT p");
+    assert!(lrt.preferred_complex_model);
 }
 
 #[test]

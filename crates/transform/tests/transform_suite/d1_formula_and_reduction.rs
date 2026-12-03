@@ -411,20 +411,10 @@ fn d1_curve_calculus_matches_r_oracles_and_dispatches_all_ops() {
 
     let lowess_xy = run_cc(&u_sheet, CurveCalculusOp::SmoothLowess { span: 0.5, robustness_iters: 3 });
     assert_eq!(lowess_xy.row_count(), u_x.len());
-    // R 4.5.2 `stats::lowess(0:10, uy, f = 6/11, iter = 3, delta = 0)$y` (CurveBook uses `q = round(span * n) = 6` neighbors)
-    let expected_lowess = [
-        0.318_097_047_496_064,
-        2.946_651_148_810_559,
-        5.682_961_268_445_714,
-        9.183_585_743_373_955,
-        13.144_449_128_761_213,
-        16.600_679_263_655_902,
-        18.110_670_020_938_528,
-        17.574_731_969_664_523,
-        15.133_402_253_318_591,
-        10.572_973_096_763_993,
-        5.727_279_954_484_393,
-    ];
+    // R `stats::lowess(0:10, uy, f = 6/11, iter = 3, delta = 0)$y` from `r23_transform_oracles.json`
+    // (CurveBook uses `q = round(span * n) = 6` neighbors).
+    let expected_lowess = json_f64_vec(&cc["uniform"]["lowess_f6_11_iter3"]);
+    assert_eq!(expected_lowess.len(), u_x.len());
     for (r, &exp_y) in expected_lowess.iter().enumerate() {
         assert_approx_eq(lowess_xy.data_sets[0].cells[r][0].active_number().unwrap(), exp_y, 1e-10, 1e-10, &format!("lowess r{r}"));
     }
@@ -470,6 +460,14 @@ fn d1_baseline_removal_all_kinds_ops_and_retain_flag_match_r_oracles() {
             let out_xy = as_xy(&execute_transform(&xy_src, &spec, &ctx).unwrap().data_sheet).clone();
             for (r, &e) in json_f64_vec(&oracle_node[key]).iter().enumerate() {
                 assert_approx_eq(out_xy.data_sets[check_col].cells[r][0].active_number().unwrap(), e, 1e-10, 1e-11, &format!("{label} {key} r{r}"));
+            }
+            if op == BaselineOperation::Difference && label == "cols_mean" {
+                let implied_bl = c1[0] - out_xy.data_sets[check_col].cells[0][0].active_number().unwrap();
+                assert_approx_eq(implied_bl, json_f64(&br["columns_mean_col0_col2"]["grand_baseline_mean"]), 1e-11, 1e-12, "grand_baseline_mean");
+            }
+            if op == BaselineOperation::Difference && label == "row_range" {
+                let implied_bl = c1[0] - out_xy.data_sets[check_col].cells[0][0].active_number().unwrap();
+                assert_approx_eq(implied_bl, json_f64(&br["row_range_mean_rows_0_to_1"]["baseline_value"]), 1e-11, 1e-12, "row_range baseline_value");
             }
         }
     }
@@ -861,8 +859,9 @@ fn d1_pharmacology_interchange_zero_x_asymmetric_ci_extract_and_simulate() {
     assert_approx(as_xy(&swap_out.data_sheet).data_sets[0].cells[0][0].active_number().unwrap(), 0.0, 1e-12);
 
     // 3. Asymmetric 95% CI propagation on MeanSemN (increasing Log10, decreasing Reciprocal, Omit)
+    // Independent R `stats::qt(0.975, df = 4)` = 2.7764451051977934 (no self-oracle call to curvebook_math).
     let sem_sheet = xy_3sub_clean("xy-sem", SubcolumnMode::MeanSemN, &[1.0], &[("Resp", &[[Some(10.0), Some(1.0), Some(5.0)]])]);
-    let t_crit = curvebook_math::dist::student_t_two_sided_isf(0.05, 4.0).unwrap();
+    let t_crit = 2.776_445_105_197_793_4_f64;
     let ci_lo = 10.0 - t_crit * 1.0;
     let ci_hi = 10.0 + t_crit * 1.0;
 
@@ -1097,8 +1096,8 @@ fn regression_hill_asymmetric_ci_converts_multi_dataset_mean_sem_xy_to_upper_low
     let out_xy = as_xy(&execute_transform(&src, &spec, &TransformContext::default()).unwrap().data_sheet).clone();
     assert_eq!(out_xy.y_subcolumn_mode, SubcolumnMode::UpperLowerLimits);
     let hill = |y: f64| (y / (y_max - y)).log10();
-    for (ds, mean, sem, df) in [(0, 4.0, 0.4, 5.0), (1, 5.0, 0.5, 4.0)] {
-        let t = curvebook_math::dist::student_t_two_sided_isf(0.05, df).unwrap();
+    // Independent R `stats::qt(0.975, df)` constants for df = 5 and df = 4.
+    for (ds, mean, sem, t) in [(0, 4.0, 0.4, 2.570_581_835_636_313_7_f64), (1, 5.0, 0.5, 2.776_445_105_197_793_4_f64)] {
         assert_approx(out_xy.data_sets[ds].cells[0][0].active_number().unwrap(), hill(mean), 1e-12);
         assert_approx(out_xy.data_sets[ds].cells[0][1].active_number().unwrap(), hill(mean - t * sem), 1e-10);
         assert_approx(out_xy.data_sets[ds].cells[0][2].active_number().unwrap(), hill(mean + t * sem), 1e-10);
@@ -1134,13 +1133,15 @@ fn row_statistics_geometric_mean_sd_uses_upper_lower_limits_and_no_n_modes_do_no
     let res = run_row_stats(&src, RowSummaryKind::GeometricMeanSd, None);
     let out_xy = as_xy(res.analyzable_data.as_ref().unwrap());
     assert_eq!(out_xy.y_subcolumn_mode, SubcolumnMode::UpperLowerLimits);
+    // Analytical oracle for [1, 10, 100]: log10 = [0, 1, 2], mean = 1, sample SD = 1 => GM = 10, GSD = 10, [GM/GSD, GM*GSD] = [1, 100].
     let gm = out_xy.data_sets[0].cells[0][0].active_number().unwrap();
     let lo = out_xy.data_sets[0].cells[0][1].active_number().unwrap();
     let hi = out_xy.data_sets[0].cells[0][2].active_number().unwrap();
     let gsd = tab_num(&res.tabs[0].rows[0][1]);
     assert_approx(gm, 10.0, 1e-12);
-    assert_approx(lo, gm / gsd, 1e-11);
-    assert_approx(hi, gm * gsd, 1e-11);
+    assert_approx(gsd, 10.0, 1e-12);
+    assert_approx(lo, 1.0, 1e-11);
+    assert_approx(hi, 100.0, 1e-11);
     assert!(out_xy.data_sets[0].cells[1].iter().all(Cell::is_empty));
 
     // FT-13: Non-N pre-summarized modes (MeanSd, MedianIqr) must not invoke from_raw_replicates or fabricate N = 1.
@@ -1228,7 +1229,8 @@ fn math_transform_column_asymmetric_ci_alpha_exclusions_subtitles_pharma_and_zer
     let out_col = as_col(out_sheet);
     assert_eq!(out_col.subcolumn_mode, SubcolumnMode::UpperLowerLimits);
     assert!(out_col.data_sets[0].subcolumn_titles.is_empty());
-    let t99 = curvebook_math::dist::student_t_two_sided_isf(0.01, 4.0).unwrap();
+    // Independent R `stats::qt(0.995, df = 4)` = 4.6040948713499921.
+    let t99 = 4.604_094_871_349_992_f64;
     assert_approx(out_col.data_sets[0].cells[0][0].active_number().unwrap(), 0.1, 1e-12);
     assert_approx(out_col.data_sets[0].cells[0][1].active_number().unwrap(), 1.0 / (10.0 + t99), 1e-12);
     assert_approx(out_col.data_sets[0].cells[0][2].active_number().unwrap(), 1.0 / (10.0 - t99), 1e-12);

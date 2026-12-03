@@ -5,9 +5,10 @@
 # Run under R 4.5.2 (2025-10-31):
 #   Rscript crates/stats/tests/reference/stats_extended_oracles.R
 #
-# Note: Normality (D'Agostino-Pearson K^2, Anderson-Darling, Lilliefors),
-# two-stage BKY FDR, and Cohen's kappa are generated separately by independent
-# black-box SciPy 1.18.1 + statsmodels 0.15.0 in `scipy_statsmodels_oracles.py`.
+# Note: Independent black-box Python package cross-checks (SciPy `barnard_exact`,
+# `normaltest`, `anderson`; statsmodels `lilliefors`, `multipletests`, `cohens_kappa`,
+# `statsmodels.stats.power`; `scikit-posthocs` Dunn/Tamhane; `networkx.find_cliques`)
+# live in `scipy_statsmodels_oracles.py` and `stats_blackbox_python_oracles.py`.
 
 options(digits = 16)
 
@@ -757,9 +758,8 @@ pb_r <- function(x, y, conf = 0.95) {
   b_lo <- slopes[M1 + K]; b_hi <- slopes[M2 + K]
   a <- median(y - b * x)
   a_lo <- median(y - b_hi * x); a_hi <- median(y - b_lo * x)
-  # CUSUM linearity
+  # CUSUM linearity: Passing & Bablok (1983) orders by D_i = (y_i + x_i/b - a) / sqrt(1 + 1/b^2)
   D <- (y - a - b * x) / sqrt(1 + b^2)
-  rank_score <- x + y / b # Wait: Passing-Bablok orders by D_i = (y_i + x_i/b - a) / sqrt(1 + 1/b^2)
   ord_r <- order(x + (y - a) / b)
   D_ord <- D[ord_r]
   L <- sum(D_ord > 1e-12); l <- sum(D_ord < -1e-12)

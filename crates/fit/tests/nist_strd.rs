@@ -4,7 +4,7 @@ use curvebook_doc::{FitMethod, ParameterRule, ParameterScope, WeightingScheme};
 use curvebook_fit::{DataPoint, DatasetSeries, FitStatus, HookContext, SolverConfig, fit_nonlinear, get_builtin_model};
 use curvebook_math::ConfidenceLevel;
 use curvebook_testkit::metrics::{assert_lre_at_least, log_relative_error};
-use curvebook_testkit::nist_strd::{NonlinearDataset, corpus_available, default_nist_strd_dir, load_corpus_nonlinear_all};
+use curvebook_testkit::nist_strd::{NonlinearDataset, load_corpus_nonlinear_all, require_or_resolve_nist_strd_dir};
 
 fn build_dataset_series(ds: &NonlinearDataset) -> DatasetSeries {
     let is_nelson = ds.name.eq_ignore_ascii_case("Nelson");
@@ -125,14 +125,9 @@ fn verify_nist_start(ds: &NonlinearDataset, series: &DatasetSeries, start_name: 
 
 #[test]
 fn nist_strd_all_27_nonlinear_benchmarks_from_both_starts() {
-    let dir = default_nist_strd_dir();
-    if !corpus_available(&dir) {
-        if std::env::var("CURVEBOOK_REQUIRE_CORPUS").ok().as_deref() == Some("1") {
-            panic!("CURVEBOOK_REQUIRE_CORPUS=1 set, but NIST StRD corpus directory is missing");
-        }
-        eprintln!("Skipping NIST StRD nonlinear suite: corpus not present locally");
+    let Some(dir) = require_or_resolve_nist_strd_dir("curvebook-fit::nist_strd") else {
         return;
-    }
+    };
 
     let datasets = load_corpus_nonlinear_all(&dir).expect("Failed to load NIST StRD nonlinear corpus");
     assert_eq!(datasets.len(), 27, "Expected all 27 NIST StRD nonlinear datasets");

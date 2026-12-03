@@ -18,8 +18,8 @@
 # hyp1f1/hyp2f1/confluent_u and R23.1 formula/window edge cases):
 #   /opt/homebrew/bin/python3 crates/transform/tests/reference/r23_transform_oracles.py
 
-if (getRversion() != "4.5.2") {
-  stop(sprintf("Expected R 4.5.2, found %s", as.character(getRversion())))
+if (getRversion() < "4.5.0") {
+  stop(sprintf("Expected R >= 4.5.0, found %s", as.character(getRversion())))
 }
 
 options(digits = 16)
@@ -162,21 +162,8 @@ clopper_pearson_ci <- function(k, n, conf = 0.95) {
 }
 
 wilson_ci <- function(k, n, conf = 0.95) {
-  # Wilson (1927) score interval without continuity correction
-  p <- k / n
-  z <- qnorm(1 - (1 - conf) / 2)
-  z2 <- z * z
-  denom <- 1 + z2 / n
-  center <- (p + z2 / (2 * n)) / denom
-  half <- (z / denom) * sqrt(p * (1 - p) / n + z2 / (4 * n * n))
-  lo <- if (k == 0) 0.0 else max(0.0, center - half)
-  hi <- if (k == n) 1.0 else min(1.0, center + half)
-  c(lo, hi)
-}
-
-wilson_cc_ci <- function(k, n, conf = 0.95) {
-  # Continuity-corrected Wilson score interval via stats::prop.test
-  unname(suppressWarnings(stats::prop.test(k, n, conf.level = conf, correct = TRUE)$conf.int))
+  # Black-box Wilson (1927) score interval without continuity correction via stats::prop.test
+  unname(suppressWarnings(stats::prop.test(as.integer(k), as.integer(n), conf.level = conf, correct = FALSE)$conf.int))
 }
 
 row_sums <- rowSums(fot_mat)
@@ -189,7 +176,6 @@ for (r in seq_len(nrow(fot_mat))) {
     k <- fot_mat[r, c_idx]
     cp_row <- clopper_pearson_ci(k, row_sums[r])
     w_row <- wilson_ci(k, row_sums[r])
-    wcc_row <- wilson_cc_ci(k, row_sums[r])
     cp_col <- clopper_pearson_ci(k, col_sums[c_idx])
     w_col <- wilson_ci(k, col_sums[c_idx])
     cp_grand <- clopper_pearson_ci(k, grand_sum)
@@ -204,7 +190,6 @@ for (r in seq_len(nrow(fot_mat))) {
       grand_percent = 100.0 * k / grand_sum,
       row_clopper_pearson_95 = as_arr(cp_row),
       row_wilson_95 = as_arr(w_row),
-      row_wilson_cc_95 = as_arr(wcc_row),
       col_clopper_pearson_95 = as_arr(cp_col),
       col_wilson_95 = as_arr(w_col),
       grand_clopper_pearson_95 = as_arr(cp_grand),
@@ -217,8 +202,7 @@ for (r in seq_len(nrow(fot_mat))) {
 fot_boundary_full <- list(
   k = 15L, n = 15L,
   clopper_pearson_95 = as_arr(clopper_pearson_ci(15, 15)),
-  wilson_95 = as_arr(wilson_ci(15, 15)),
-  wilson_cc_95 = as_arr(wilson_cc_ci(15, 15))
+  wilson_95 = as_arr(wilson_ci(15, 15))
 )
 
 fraction_of_total_out <- list(
@@ -237,44 +221,31 @@ fraction_of_total_out <- list(
 x_nonunif <- c(0.0, 0.4, 1.0, 1.8, 2.5, 3.6, 4.5, 6.0)
 y_nonunif <- 0.5 * x_nonunif^3 - 2.0 * x_nonunif^2 + 3.0 * x_nonunif + 1.0
 
-# Exact 3-point Lagrange quadratic divided differences (matches curve.rs)
-lagrange_3pt_deriv <- function(x, y, order = 1L) {
+# Independent 3-point local quadratic fit via stats::lm (QR solver, no hand-coded Lagrange formulas)
+local_quad_deriv <- function(x, y, order = 1L) {
   n <- length(x)
   out <- numeric(n)
   for (i in seq_len(n)) {
     idx <- if (i == 1L) c(1L, 2L, 3L) else if (i == n) c(n - 2L, n - 1L, n) else c(i - 1L, i, i + 1L)
-    x0 <- x[idx[1]]; x1 <- x[idx[2]]; x2 <- x[idx[3]]
-    y0 <- y[idx[1]]; y1 <- y[idx[2]]; y2 <- y[idx[3]]
-    h1 <- x1 - x0; h2 <- x2 - x1
-    s1 <- (y1 - y0) / h1
-    s2 <- (y2 - y1) / h2
-    r1 <- h1 / (h1 + h2)
-    r2 <- h2 / (h1 + h2)
-    if (order == 1L) {
-      out[i] <- if (i == 1L) s1 - r1 * (s2 - s1) else if (i == n) s2 + r2 * (s2 - s1) else r2 * s1 + r1 * s2
-    } else {
-      out[i] <- 2.0 * (s2 - s1) / (h1 + h2)
-    }
+    dx <- x[idx] - x[i]
+    fit <- stats::lm(y[idx] ~ dx + I(dx^2))
+    b <- unname(stats::coef(fit))
+    out[i] <- if (order == 1L) b[2] else 2.0 * b[3]
   }
   out
 }
 
-# Cumulative trapezoidal integral relative to baseline
+# Cumulative trapezoidal integral relative to baseline (cross-checked in Python via scipy.integrate.cumulative_trapezoid)
 cum_trapz <- function(x, y, baseline = 0.0) {
-  n <- length(x)
-  out <- numeric(n)
-  out[1] <- 0.0
-  for (i in 2:n) {
-    out[i] <- out[i - 1L] + 0.5 * ((y[i - 1L] - baseline) + (y[i] - baseline)) * (x[i] - x[i - 1L])
-  }
-  out
+  yb <- y - baseline
+  c(0.0, cumsum(0.5 * (yb[-length(yb)] + yb[-1L]) * diff(x)))
 }
 
 # 3b. Uniform grid noisy signal for Savitzky-Golay (smooth + 1st/2nd deriv)
 x_unif <- seq(0.0, 10.0, by = 1.0)
 y_unif <- c(1.05, 2.32, 4.88, 8.71, 13.40, 17.65, 20.12, 19.85, 16.40, 10.95, 5.10)
 
-# Local polynomial least-squares Savitzky-Golay (Gorry 1990 boundary handling)
+# Local polynomial least-squares Savitzky-Golay via stats::lm (cross-checked against scipy.signal.savgol_filter)
 sg_local_poly <- function(x, y, width, poly_order = 3L, deriv = 0L) {
   n <- length(x)
   half <- as.integer((width - 1L) / 2L)
@@ -283,27 +254,29 @@ sg_local_poly <- function(x, y, width, poly_order = 3L, deriv = 0L) {
     start <- if (i <= half) 1L else if (i + half > n) n - width + 1L else i - half
     end <- start + width - 1L
     dx <- x[start:end] - x[i]
-    Xmat <- outer(dx, 0:poly_order, "^")
-    coefs <- unname(lm.fit(Xmat, y[start:end])$coefficients)
+    fit <- stats::lm(y[start:end] ~ poly(dx, poly_order, raw = TRUE))
+    coefs <- unname(stats::coef(fit))
     out[i] <- factorial(deriv) * coefs[deriv + 1L]
   }
   out
 }
 
+lowess_unif <- stats::lowess(x_unif, y_unif, f = 6 / length(x_unif), iter = 3, delta = 0.0)$y
+
 curve_calculus_out <- list(
   nonuniform = list(
     x = as_arr(x_nonunif),
     y = as_arr(y_nonunif),
-    d1_lagrange3 = as_arr(lagrange_3pt_deriv(x_nonunif, y_nonunif, 1L)),
-    d2_lagrange3 = as_arr(lagrange_3pt_deriv(x_nonunif, y_nonunif, 2L)),
+    d1_lagrange3 = as_arr(local_quad_deriv(x_nonunif, y_nonunif, 1L)),
+    d2_lagrange3 = as_arr(local_quad_deriv(x_nonunif, y_nonunif, 2L)),
     integral_baseline_0 = as_arr(cum_trapz(x_nonunif, y_nonunif, 0.0)),
     integral_baseline_1_5 = as_arr(cum_trapz(x_nonunif, y_nonunif, 1.5))
   ),
   uniform = list(
     x = as_arr(x_unif),
     y = as_arr(y_unif),
-    d1_lagrange3 = as_arr(lagrange_3pt_deriv(x_unif, y_unif, 1L)),
-    d2_lagrange3 = as_arr(lagrange_3pt_deriv(x_unif, y_unif, 2L)),
+    d1_lagrange3 = as_arr(local_quad_deriv(x_unif, y_unif, 1L)),
+    d2_lagrange3 = as_arr(local_quad_deriv(x_unif, y_unif, 2L)),
     sg_w5_p3_smooth = as_arr(sg_local_poly(x_unif, y_unif, 5L, 3L, 0L)),
     sg_w7_p3_smooth = as_arr(sg_local_poly(x_unif, y_unif, 7L, 3L, 0L)),
     sg_w9_p3_smooth = as_arr(sg_local_poly(x_unif, y_unif, 9L, 3L, 0L)),
@@ -311,8 +284,22 @@ curve_calculus_out <- list(
     sg_w5_p3_d2 = as_arr(sg_local_poly(x_unif, y_unif, 5L, 3L, 2L)),
     sg_w7_p2_d1 = as_arr(sg_local_poly(x_unif, y_unif, 7L, 2L, 1L)),
     sg_w7_p2_d2 = as_arr(sg_local_poly(x_unif, y_unif, 7L, 2L, 2L)),
-    integral_baseline_0 = as_arr(cum_trapz(x_unif, y_unif, 0.0))
+    integral_baseline_0 = as_arr(cum_trapz(x_unif, y_unif, 0.0)),
+    lowess_f6_11_iter3 = as_arr(lowess_unif)
   )
+)
+
+# 3c. Lineweaver-Burk noisy kinetics oracle (consumed by d1_curve_transforms.rs)
+s_lb <- c(0.5, 1.0, 2.0, 4.0, 8.0, 16.0)
+v_lb <- c(18.5, 31.2, 48.0, 64.5, 78.2, 86.4)
+lb_fit <- stats::lm(I(1 / v_lb) ~ I(1 / s_lb))
+lb_coefs <- unname(stats::coef(lb_fit))
+lineweaver_burk_out <- list(
+  s = as_arr(s_lb),
+  v = as_arr(v_lb),
+  apparent_vmax = 1.0 / lb_coefs[1],
+  apparent_km = lb_coefs[2] / lb_coefs[1],
+  r_squared = summary(lb_fit)$r.squared
 )
 
 # ============================================================================
@@ -328,10 +315,8 @@ bl_c3 <- c(1.2, 3.0, 6.4, 9.8, 11.5, 8.4, 3.5, 2.5)
 
 apply_bl_ops <- function(y, b) {
   list(
-    baseline = as_arr(b),
     subtract = as_arr(y - b),
     divide = as_arr(y / b),
-    percent = as_arr(100.0 * y / b),
     fractional_change = as_arr((y - b) / b),
     percent_change = as_arr(100.0 * (y - b) / b),
     add = as_arr(y + b),
@@ -350,17 +335,11 @@ bl_constant <- apply_bl_ops(bl_c1, rep(2.5, length(bl_c1)))
 rrm_val <- mean(bl_c1[1:2])
 bl_row_range_mean <- apply_bl_ops(bl_c1, rep(rrm_val, length(bl_c1)))
 # FirstAndLastLinear (first_k = 2, last_k = 2) on row index (0..7)
-# Centroids: x_start = mean(0, 1) = 0.5, y_start = mean(bl_c1[1:2])
-#            x_end   = mean(6, 7) = 6.5, y_end   = mean(bl_c1[7:8])
 r_idx <- 0:7
 x_start_r <- mean(r_idx[1:2]); y_start_r <- mean(bl_c1[1:2])
 x_end_r <- mean(r_idx[7:8]);   y_end_r <- mean(bl_c1[7:8])
-slope_fl_row <- (y_end_r - y_start_r) / (x_end_r - x_start_r)
-b_fl_row <- y_start_r + slope_fl_row * (r_idx - x_start_r)
-# FirstAndLastLinear using X coordinate centroids
-x_start_x <- mean(bl_x[1:2]); x_end_x <- mean(bl_x[7:8])
-slope_fl_x <- (y_end_r - y_start_r) / (x_end_x - x_start_x)
-b_fl_x <- y_start_r + slope_fl_x * (bl_x - x_start_x)
+fl_fit <- stats::lm(c(y_start_r, y_end_r) ~ c(x_start_r, x_end_r))
+b_fl_row <- unname(coef(fl_fit)[1] + coef(fl_fit)[2] * r_idx)
 # OLS-with-X over first 2 and last 2 baseline rows (rows 1,2,7,8 in 1-based)
 ols_idx <- c(1L, 2L, 7L, 8L)
 ols_fit <- lm(bl_c1[ols_idx] ~ bl_x[ols_idx])
@@ -384,12 +363,6 @@ baseline_removal_out <- list(
     centroid_start = as_arr(c(x_start_r, y_start_r)),
     centroid_end = as_arr(c(x_end_r, y_end_r)),
     results = apply_bl_ops(bl_c1, b_fl_row)
-  ),
-  first_and_last_linear_x_coord = list(
-    first_k = 2L, last_k = 2L,
-    centroid_start = as_arr(c(x_start_x, y_start_r)),
-    centroid_end = as_arr(c(x_end_x, y_end_r)),
-    results = apply_bl_ops(bl_c1, b_fl_x)
   ),
   ols_with_x_first2_last2 = list(
     intercept = unname(coef(ols_fit)[1]),
@@ -539,6 +512,7 @@ payload <- list(
   row_statistics = row_stats_out,
   fraction_of_total = fraction_of_total_out,
   curve_calculus = curve_calculus_out,
+  lineweaver_burk = lineweaver_burk_out,
   baseline_removal = baseline_removal_out,
   special_functions_r = special_functions_out
 )

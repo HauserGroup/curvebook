@@ -336,6 +336,61 @@ pub fn corpus_available(dir: &Path) -> bool {
     dir.is_dir() && PINNED_NIST_STRD_CORPUS.iter().all(|spec| dir.join(spec.manifest.relative_path).is_file())
 }
 
+/// Return `true` if `CURVEBOOK_REQUIRE_CORPUS` requests strict failure when the NIST StRD corpus
+/// is absent (`"1"`, `"true"`, or `"yes"`, case-insensitive).
+#[must_use]
+pub fn require_corpus_env() -> bool {
+    std::env::var("CURVEBOOK_REQUIRE_CORPUS").ok().is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
+fn resolve_nist_strd_dir_from(dir: &Path, require_corpus: bool, suite_label: &str) -> Result<Option<PathBuf>, String> {
+    if corpus_available(dir) {
+        return Ok(Some(dir.to_path_buf()));
+    }
+    if dir.exists() {
+        let missing: Vec<&str> = PINNED_NIST_STRD_CORPUS
+            .iter()
+            .filter(|spec| !dir.join(spec.manifest.relative_path).is_file())
+            .map(|spec| spec.manifest.relative_path)
+            .collect();
+        return Err(format!(
+            "{suite_label}: NIST StRD corpus directory {} exists but is incomplete ({} missing files, e.g. {:?}); run `cargo xtask corpus --fetch`",
+            dir.display(),
+            missing.len(),
+            &missing[..missing.len().min(5)]
+        ));
+    }
+    if require_corpus {
+        return Err(format!(
+            "{suite_label}: CURVEBOOK_REQUIRE_CORPUS is set, but NIST StRD corpus is missing at {}; run `cargo xtask corpus --fetch`",
+            dir.display()
+        ));
+    }
+    eprintln!(
+        "[SKIP] {suite_label}: NIST StRD corpus not cached at {} (run `cargo xtask corpus --fetch` or set CURVEBOOK_REQUIRE_CORPUS=1)",
+        dir.display()
+    );
+    Ok(None)
+}
+
+/// Resolve and validate the on-disk NIST StRD corpus directory for integration tests.
+///
+/// - Returns `Some(dir)` when all 58 pinned `.dat` files exist.
+/// - Panics (fails closed) if the corpus directory exists on disk but is incomplete/corrupted,
+///   or if `CURVEBOOK_REQUIRE_CORPUS` is enabled and the corpus is missing.
+/// - When the corpus has not been fetched locally and `CURVEBOOK_REQUIRE_CORPUS` is not set,
+///   prints an explicit `[SKIP]` diagnostic to `stderr` and returns `None`.
+#[must_use]
+#[track_caller]
+#[allow(clippy::panic)]
+pub fn require_or_resolve_nist_strd_dir(suite_label: &str) -> Option<PathBuf> {
+    let dir = default_nist_strd_dir();
+    match resolve_nist_strd_dir_from(&dir, require_corpus_env(), suite_label) {
+        Ok(found) => found,
+        Err(msg) => panic!("{msg}"),
+    }
+}
+
 /// Look up a pinned dataset entry by suite and case-insensitive dataset name.
 #[must_use]
 pub fn find_pinned_spec(suite: StrdCorpusSuite, name: &str) -> Option<&'static PinnedStrdSpec> {
@@ -451,13 +506,9 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{
-        PINNED_NIST_STRD_CORPUS, StrdCorpusSuite, corpus_available, default_nist_strd_dir, load_corpus_anova_all, load_corpus_linear_all,
-        load_corpus_nonlinear, load_corpus_nonlinear_all, load_corpus_univariate, load_corpus_univariate_all, verify_pinned_corpus_all,
+        PINNED_NIST_STRD_CORPUS, StrdCorpusSuite, load_corpus_anova_all, load_corpus_linear_all, load_corpus_nonlinear, load_corpus_nonlinear_all,
+        load_corpus_univariate, load_corpus_univariate_all, require_or_resolve_nist_strd_dir, verify_pinned_corpus_all,
     };
-
-    fn require_corpus_env() -> bool {
-        std::env::var_os("CURVEBOOK_REQUIRE_CORPUS").is_some_and(|v| v == "1")
-    }
 
     #[test]
     fn pinned_catalog_covers_58_unique_nist_strd_entries() {
@@ -528,11 +579,9 @@ mod tests {
 
     #[test]
     fn on_disk_58_file_corpus_verifies_sha256_and_parses_all_suites() {
-        let dir = default_nist_strd_dir();
-        if !corpus_available(&dir) {
-            assert!(!require_corpus_env(), "CURVEBOOK_REQUIRE_CORPUS=1 set, but NIST StRD corpus is missing or incomplete at {}", dir.display());
+        let Some(dir) = require_or_resolve_nist_strd_dir("testkit::on_disk_58_file_corpus") else {
             return;
-        }
+        };
 
         verify_sha256sums_manifest_matches_pinned(&dir);
         assert_eq!(verify_pinned_corpus_all(&dir).unwrap(), 58);
@@ -554,5 +603,21 @@ mod tests {
         for ds in &nls {
             assert_nonlinear_dataset_invariants(ds);
         }
+    }
+
+    #[test]
+    fn resolve_nist_strd_dir_fails_closed_when_partial_or_required() {
+        let tmp = crate::TempDirGuard::new("nist_partial").unwrap();
+        // Empty existing directory is incomplete -> must fail closed even when require_corpus == false.
+        let err = super::resolve_nist_strd_dir_from(tmp.path(), false, "partial_test").unwrap_err();
+        assert!(err.contains("incomplete (58 missing files"), "unexpected error: {err}");
+
+        // Nonexistent path with require_corpus == true -> must fail closed.
+        let missing = tmp.path().join("nonexistent");
+        let err_req = super::resolve_nist_strd_dir_from(&missing, true, "req_test").unwrap_err();
+        assert!(err_req.contains("CURVEBOOK_REQUIRE_CORPUS is set"), "unexpected error: {err_req}");
+
+        // Nonexistent path with require_corpus == false -> Ok(None).
+        assert_eq!(super::resolve_nist_strd_dir_from(&missing, false, "opt_test").unwrap(), None);
     }
 }

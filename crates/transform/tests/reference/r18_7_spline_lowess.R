@@ -18,7 +18,7 @@ cat("\n=== 2. Smoothing Spline (Reinsch 1967; stats::smooth.spline all.knots=TRU
 x_sm <- c(0.0, 0.5, 1.2, 2.0, 2.8, 3.5, 4.4, 5.1, 6.0, 7.2, 8.5, 10.0)
 y_sm <- c(0.4, 1.9, 3.1, 3.8, 4.9, 4.2, 3.6, 4.1, 5.3, 6.8, 7.4, 8.9)
 ss5 <- stats::smooth.spline(x_sm, y_sm, df = 5.0, all.knots = TRUE)
-cat(sprintf("ss5 df=%.15f\n", ss5$df))
+cat(sprintf("ss5 df=%.15f reinsch_lambda=%.15f\n", ss5$df, ss5$lambda * diff(range(x_sm))^3))
 xq_sm <- c(0.0, 1.0, 2.5, 4.0, 6.5, 9.0, 10.0)
 yq_ss5 <- stats::predict(ss5, xq_sm)$y
 for (i in seq_along(xq_sm)) {

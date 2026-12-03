@@ -74,7 +74,7 @@ cat(sprintf("CleanPts: Intercept=%.12f Slope=%.12f RSS=%.12f\n",
             coef(fit_ols_clean)[1], coef(fit_ols_clean)[2], sum(residuals(fit_ols_clean)^2)))
 
 cat("\n=== 4. Union-of-outliers Extra-SS F and AICc (straight_line vs quadratic on I \\ (O1 U O2)) ===\n")
-# Mildly curved dataset with two planted outliers: index 3 (extreme for both) and index 12 (moderate)
+# Mildly curved dataset with two planted outliers: R 1-based indices 4 (x=1.5) and 19 (x=9.0)
 x_cmp <- seq(0, 10, length.out = 21)
 y_cmp <- 2.0 + 1.5 * x_cmp + 0.18 * x_cmp^2 +
   c(0.05, -0.04, 0.03, -0.06, 0.02, -0.03, 0.04, -0.05, 0.06, -0.02,

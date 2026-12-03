@@ -1,6 +1,12 @@
-//! Extended D1 statistical reference oracles backed strictly by independent
-//! black-box implementations (`R 4.5.2`, `SciPy 1.18.1`, `statsmodels 0.15.0`)
-//! and published worked examples (no white-mirror formula transcriptions).
+//! Extended D1 statistical reference oracles backed by independent black-box
+//! packages (`R stats`/`survival`/`nlme`, `SciPy`, `statsmodels`, `scikit-posthocs`,
+//! `pingouin`, `scikit-learn`, `networkx`) and published worked examples.
+//!
+//! Reference scripts:
+//! - `crates/stats/tests/reference/stats_blackbox_python_oracles.py` (black-box Python
+//!   cross-checks for Barnard exact, Dunn, Tamhane T2, Bron-Kerbosch, power, normality,
+//!   BKY/Holm-Sidak, Games-Howell, and K-means validity indices)
+//! - `crates/stats/tests/reference/stats_extended_oracles.R` (R 4.5+ verification suite)
 //!
 //! Covers:
 //! - Two-sample Kolmogorov–Smirnov (`ks_two_sample`) with overlapping untied
@@ -182,8 +188,8 @@ fn oracle_heteroscedastic_posthocs_games_howell_and_dunnett_t3() {
         (7.990_866_442_105e-2, -10.863_091_679_514, 0.783_091_679_514),
     ];
     for (idx, &(exp_p, exp_lo, exp_hi)) in dt3_expected.iter().enumerate() {
-        let p_rel = if exp_p < 1e-8 { 5e-2 } else { 1e-4 };
-        assert_approx_eq(dt3[idx].adjusted_p_or_q, exp_p, 1e-11, p_rel, &format!("DT3[{idx}] p"));
+        let p_rel = if exp_p < 1e-8 { 1e-3 } else { 1e-4 };
+        assert_approx_eq(dt3[idx].adjusted_p_or_q, exp_p, 1e-14, p_rel, &format!("DT3[{idx}] p"));
         let ci = dt3[idx].ci.expect("DT3 CI");
         assert_approx_eq(ci.0, exp_lo, 5e-4, 1e-4, &format!("DT3[{idx}] ci_lo"));
         assert_approx_eq(ci.1, exp_hi, 5e-4, 1e-4, &format!("DT3[{idx}] ci_hi"));

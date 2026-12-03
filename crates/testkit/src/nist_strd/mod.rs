@@ -9,7 +9,7 @@ pub mod parser;
 pub use corpus::{
     PINNED_NIST_STRD_CORPUS, PinnedStrdSpec, StrdCorpusLoadError, StrdCorpusSuite, corpus_available, default_nist_strd_dir, find_pinned_spec,
     load_corpus_anova, load_corpus_anova_all, load_corpus_linear, load_corpus_linear_all, load_corpus_nonlinear, load_corpus_nonlinear_all,
-    load_corpus_univariate, load_corpus_univariate_all, verify_pinned_corpus_all,
+    load_corpus_univariate, load_corpus_univariate_all, require_corpus_env, require_or_resolve_nist_strd_dir, verify_pinned_corpus_all,
 };
 
 pub use datasets::{

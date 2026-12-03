@@ -465,19 +465,16 @@ fn estimation_plot_cross_checks_ratio_nonparametric_oracles_and_missing_ci() {
     let a = [10.0, 11.0, 12.0, 10.5, 11.5, 11.0];
     let b = [14.0, 18.0, 12.0, 16.0, 20.0, 15.0];
     let ds = two_group_column_sheet("col-t1f4", ColumnDesignHint::PairedRepeatedMeasures, &a, &b);
-    let conf = curvebook_math::ConfidenceLevel::DEFAULT_95;
 
     let g_b = (b.iter().map(|v| v.ln()).sum::<f64>() / (b.len() as f64)).exp();
-    // oracle: curvebook_stats::two_group::lognormal_unpaired_t_test(A, B)
-    let r_ln_u = curvebook_stats::two_group::lognormal_unpaired_t_test(&a, &b, true, conf).expect("lognormal unpaired oracle");
-    // oracle: curvebook_stats::two_group::lognormal_welch_t_test(A, B)
-    let r_ln_w = curvebook_stats::two_group::lognormal_welch_t_test(&a, &b, true, conf).expect("lognormal welch oracle");
-    // oracle: curvebook_stats::two_group::ratio_paired_t_test(A, B)
-    let r_rp = curvebook_stats::two_group::ratio_paired_t_test(&a, &b, true, conf).expect("ratio paired oracle");
+    // Independent R 4.6.1 `stats::t.test(log(a), log(b), ...)` reference values (exp of mean diff & 95% CI):
+    //   var.equal=TRUE:  est = 0.703080611743226, 95% CI = (0.590026416152117, 0.837796974977787)
+    //   var.equal=FALSE: est = 0.703080611743226, 95% CI = (0.580991550274721, 0.850825362908443)
+    //   paired=TRUE:     est = 0.703080611743225, 95% CI = (0.572706997822069, 0.863133065405298)
     let ratio_cases = [
-        (TwoGroupMethod::LognormalUnpairedT, false, r_ln_u.geometric_mean_ratio.expect("ratio"), r_ln_u.geometric_mean_ratio_ci.expect("ci")),
-        (TwoGroupMethod::LognormalWelchT, false, r_ln_w.geometric_mean_ratio.expect("ratio"), r_ln_w.geometric_mean_ratio_ci.expect("ci")),
-        (TwoGroupMethod::RatioPairedT, true, r_rp.geometric_mean_ratio.expect("ratio"), r_rp.geometric_mean_ratio_ci.expect("ci")),
+        (TwoGroupMethod::LognormalUnpairedT, false, 0.703_080_611_743_226, (0.590_026_416_152_117, 0.837_796_974_977_787)),
+        (TwoGroupMethod::LognormalWelchT, false, 0.703_080_611_743_226, (0.580_991_550_274_721, 0.850_825_362_908_443)),
+        (TwoGroupMethod::RatioPairedT, true, 0.703_080_611_743_225, (0.572_706_997_822_069, 0.863_133_065_405_298)),
     ];
     for (method, paired, oracle_est, (oracle_lo, oracle_hi)) in ratio_cases {
         let sc = run_estimation_with_method(&ds, method, paired, None);
@@ -502,16 +499,15 @@ fn estimation_plot_cross_checks_ratio_nonparametric_oracles_and_missing_ci() {
     let mut b_sorted = b.to_vec();
     b_sorted.sort_by(f64::total_cmp);
     let med_b = 0.5 * (b_sorted[b_sorted.len() / 2 - 1] + b_sorted[b_sorted.len() / 2]);
-    // oracle: curvebook_stats::two_group::mann_whitney_u(A, B)
-    let r_mw = curvebook_stats::two_group::mann_whitney_u(&a, &b, true, conf).expect("mw oracle");
-    // oracle: curvebook_stats::two_group::wilcoxon_matched_pairs(A, B)
-    let r_wx = curvebook_stats::two_group::wilcoxon_matched_pairs(&a, &b, true, conf, false).expect("wilcoxon oracle");
-    // oracle: curvebook_stats::two_group::paired_sign_test(A, B)
-    let r_ps = curvebook_stats::two_group::paired_sign_test(&a, &b, true, conf).expect("sign oracle");
+    // Independent R 4.6.1 `stats::wilcox.test`, `stats::qwilcox`, & exact binomial sign-test
+    // order-statistic 95% CIs for a = [10, 11, 12, 10.5, 11.5, 11], b = [14, 18, 12, 16, 20, 15]:
+    //   Mann-Whitney HL:   est = -4.5, exact Moses order-stat CI (qwilcox(0.025,6,6)=5 -> d[5], d[32]) = (-8.5, -1.5)
+    //   Wilcoxon paired:   est = -4.75, exact Walsh order-stat CI (qsignrank(0.025,6)=1 -> w[1], w[21]) = (-8.5, 0.0)
+    //   Paired sign test:  est = -4.75, exact binomial 95% CI (d[1], d[6]) = (-8.5, 0.0)
     let nonparam_cases = [
-        (TwoGroupMethod::MannWhitneyU, false, r_mw.hodges_lehmann_diff, r_mw.hodges_lehmann_ci.expect("mw ci")),
-        (TwoGroupMethod::WilcoxonSignedRank, true, r_wx.hodges_lehmann_pseudomedian, r_wx.hodges_lehmann_ci.expect("wilcoxon ci")),
-        (TwoGroupMethod::PairedSignTest, true, r_ps.median_difference, r_ps.ci.expect("sign ci")),
+        (TwoGroupMethod::MannWhitneyU, false, -4.5, (-8.5, -1.5)),
+        (TwoGroupMethod::WilcoxonSignedRank, true, -4.75, (-8.5, 0.0)),
+        (TwoGroupMethod::PairedSignTest, true, -4.75, (-8.5, 0.0)),
     ];
     for (method, paired, oracle_est, (oracle_lo, oracle_hi)) in nonparam_cases {
         let sc = run_estimation_with_method(&ds, method, paired, None);

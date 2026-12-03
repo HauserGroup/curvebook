@@ -3,12 +3,11 @@
 //! Freedman 1982, and Collett 2015 sample-size conversion).
 //!
 //! Provenance:
-//! - Hypergeometric edge-regime references were independently computed in 200-to-600-digit
-//!   arbitrary-precision arithmetic via Python 3 `decimal` directly from defining power series,
-//!   DLMF §13.2.7 / §13.2.42 / §13.6.4 / §13.7.2 / §13.7.3, and DLMF §15.4.6 / §15.4.20 / §15.8.1
-//!   / §15.8.10, cross-checked against closed-form identities where available.
-//! - Log-rank survival power and extreme-allocation benchmarks were independently derived in
-//!   200-digit Python `decimal` and cross-checked in base R 4.5.2 (`qnorm`).
+//! - Independently generated and verified by
+//!   `crates/math/tests/reference/special_and_hypergeom_oracles.py` using 120-digit `mpmath`
+//!   (`mp.hyperu`, `mp.hyp1f1`, `mp.hyp2f1`, and `mp.erfc`/`mp.findroot` survival-power formulas),
+//!   cross-checked against DLMF §13.2.7 / §13.2.42 / §13.6.4 / §13.7.2 / §13.7.3 and
+//!   DLMF §15.4.6 / §15.4.20 / §15.8.1 / §15.8.10 closed forms.
 
 use curvebook_math::dist::survival_power::{
     freedman_logrank_detectable_hr, freedman_logrank_events, freedman_logrank_power, schoenfeld_logrank_detectable_hr, schoenfeld_logrank_events,

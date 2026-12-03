@@ -11,8 +11,10 @@
 //!   Dunnett (1955/1964), Benjamini, Krieger & Yekutieli (2006) two-stage adaptive FDR,
 //!   Motulsky & Brown (2006) ROUT, Baptista & Pike (1977), Koopman (1984), Newcombe (1998),
 //!   DeLong et al. (1988), Hanley & McNeil (1982), Brookmeyer & Crowley (1982).
-//! - **Open-source black-box statistical reference (`D1`):** Generated on `2026-11-13` using
-//!   `R version 4.5.2 (2025-10-31)` with base `stats 4.5.2`, `survival 3.8.3`, and `nlme 3.1.168`.
+//! - **Open-source black-box statistical reference (`D1`):** Generated via R (`stats`,
+//!   `survival`, `nlme`) and Python (`scipy`, `statsmodels`, `scikit-posthocs`) in
+//!   `crates/stats/tests/reference/stats_core_and_edge_oracles.R` §4 and
+//!   `crates/stats/tests/reference/stats_blackbox_python_oracles.py` §5.
 
 use crate::common::{cell_ci_finite, col_sheet, col_sheet_cells, grouped_sheet, run_kind, run_kind_sel, scalar, survival_sheet, tab_by_id};
 use curvebook_doc::{
@@ -23,10 +25,6 @@ use curvebook_doc::{
     TableArchetype, TwoGroupSpec,
 };
 use curvebook_math::DenseMatrix;
-use curvebook_math::dist::{
-    dunnett_two_sided_crit_loadings, dunnett_two_sided_p_loadings, max_studentized_range_sf, norm_two_sided_p, student_t_two_sided_isf,
-    student_t_two_sided_p,
-};
 use curvebook_stats::StatsError;
 use curvebook_stats::anova::{
     FactorialObservations, KruskalWallisPMethod, compute_anova_effect_sizes, fit_factorial_anova, fit_random_intercept_reml, fit_rm_two_way_anova,
@@ -437,10 +435,11 @@ fn oracle_one_sample_and_two_group_parametric_r_reference() {
     let t1_one = one_sample_t_test(&x_norm, 9.75, false, conf_95()).unwrap();
     assert_approx_eq(t1_one.p_value, 0.5 * t1.p_value, 1e-12, 1e-12, "1-tailed p");
 
-    // One-sample Wilcoxon on x_norm - 9.75 (exact small-sample / ties vs R wilcox.test)
+    // One-sample Wilcoxon on x_norm - 9.75 (ties present => tie-corrected & continuity-corrected normal
+    // approximation matching R `wilcox.test(x_norm, mu=9.75, exact=FALSE, correct=TRUE)` = 0.016644883860113).
     let w1 = one_sample_wilcoxon(&x_norm, 9.75, true, conf_95()).unwrap();
     assert_approx_eq(w1.w_plus, 70.0, 1e-12, 0.0, "R 1-sample wilcoxon V");
-    assert_approx_eq(w1.p_value, 0.016_644_883_860_113, 2e-3, 0.05, "R 1-sample wilcoxon p");
+    assert_approx_eq(w1.p_value, 0.016_644_883_860_113, 1e-10, 1e-10, "R 1-sample wilcoxon p");
 
     // D1 Provenance: R 4.5.2 (2025-10-31), stats::t.test(g_a, g_b, var.equal=T/F), var.test, 2026-11-13
     let g_a = [23.1, 25.4, 21.8, 24.0, 26.2, 22.7];
@@ -2232,43 +2231,34 @@ fn issue_78_one_way_control_vs_all_bonferroni_sidak_holm_sidak_and_unadjusted_or
         ("TrtC", &[10.6, 11.1, 10.2, 10.9, 11.3]),
     ];
     let sheet = col_sheet("col-78", groups_raw);
-    let df = 16.0_f64;
     let ctrl = 1_usize;
     let treats = [0_usize, 2, 3];
-    let m = 3.0_f64;
-    let means: Vec<f64> = groups_raw.iter().map(|(_, v)| v.iter().sum::<f64>() / 5.0).collect();
-    let ss_within: f64 = groups_raw.iter().enumerate().map(|(i, (_, v))| v.iter().map(|&x| (x - means[i]).powi(2)).sum::<f64>()).sum();
-    let se = ((ss_within / df) * (2.0 / 5.0)).sqrt();
-    let raw_p: Vec<f64> = treats.iter().map(|&t| student_t_two_sided_p((means[t] - means[ctrl]) / se, df).unwrap()).collect();
+    // Independent R `stats::aov` + `stats::pt` + `stats::qt` + `p.adjust` constants
+    // (`crates/stats/tests/reference/stats_core_and_edge_oracles.R` §4).
+    let se = 0.358_050_275_799_363_f64;
+    let diffs = [4.3_f64, 1.8, 0.42];
+    let raw_p = [2.034_039_957_612_497e-9_f64, 1.238_802_238_688_978e-4, 2.579_560_460_615_692e-1];
+    let bonf_p = [6.102_119_872_837_49e-9_f64, 3.716_406_716_066_934e-4, 7.738_681_381_847_077e-1];
+    let sidak_p = [1.0 - (1.0 - raw_p[0]).powi(3), 1.0 - (1.0 - raw_p[1]).powi(3), 1.0 - (1.0 - raw_p[2]).powi(3)];
+    let holm_sidak_p = [1.0 - (1.0 - raw_p[0]).powi(3), 1.0 - (1.0 - raw_p[1]).powi(2), raw_p[2]];
 
-    let mut ord: Vec<usize> = (0..3).collect();
-    ord.sort_by(|&a, &b| raw_p[a].total_cmp(&raw_p[b]));
-    let mut want_hs = [0.0_f64; 3];
-    let mut run_max = 0.0_f64;
-    for (rank, &idx) in ord.iter().enumerate() {
-        run_max = run_max.max(1.0 - (1.0 - raw_p[idx]).powf((3 - rank) as f64)).min(1.0);
-        want_hs[idx] = run_max;
-    }
-
-    let family_cases: &[(MultiplicityMethod, &str, Vec<f64>, Option<f64>)] = &[
-        (MultiplicityMethod::Bonferroni, "Bonferroni", raw_p.iter().map(|&p| (m * p).min(1.0)).collect(), Some(0.05 / m)),
-        (MultiplicityMethod::Sidak, "Sidak", raw_p.iter().map(|&p| 1.0 - (1.0 - p).powf(m)).collect(), Some(1.0 - (1.0 - 0.05_f64).powf(1.0 / m))),
-        (MultiplicityMethod::HolmSidak, "Holm-Sidak", want_hs.to_vec(), None),
-        (MultiplicityMethod::FisherLsd, "Fisher LSD", raw_p.clone(), Some(0.05)),
+    let family_cases: &[(MultiplicityMethod, &str, [f64; 3], Option<f64>)] = &[
+        (MultiplicityMethod::Bonferroni, "Bonferroni", bonf_p, Some(2.673_032_286_442_626)),
+        (MultiplicityMethod::Sidak, "Sidak", sidak_p, Some(2.664_711_284_755_62)),
+        (MultiplicityMethod::HolmSidak, "Holm-Sidak", holm_sidak_p, None),
+        (MultiplicityMethod::FisherLsd, "Fisher LSD", raw_p, Some(2.119_905_299_221_254)),
     ];
-    for (method, label, exp_p, ci_alpha) in family_cases {
-        let res = run_ow(&sheet, OneWayMethod::OrdinaryAnova, mult_spec(*method, ci_alpha.is_some(), Some(ctrl), None), vec![]).unwrap();
+    for (method, label, exp_p, t_crit) in family_cases {
+        let res = run_ow(&sheet, OneWayMethod::OrdinaryAnova, mult_spec(*method, t_crit.is_some(), Some(ctrl), None), vec![]).unwrap();
         assert_eq!(res.pairwise_comparisons.len(), 3, "{label}");
-        let mc = ci_alpha.map(|_| tab_by_id(&res, "multiple-comparisons"));
-        let t_crit = ci_alpha.map(|a| student_t_two_sided_isf(a, df).unwrap());
+        let mc = t_crit.map(|_| tab_by_id(&res, "multiple-comparisons"));
         for (idx, &tr) in treats.iter().enumerate() {
             let rec = &res.pairwise_comparisons[idx];
             assert_eq!(rec.group_a, tr);
             assert_eq!(rec.group_b, ctrl);
-            assert_approx_eq(rec.raw_p_or_q, exp_p[idx], 1e-12, 1e-12, &format!("{label} vs-ctrl p"));
-            if let (Some(tab), Some(tc)) = (mc, t_crit) {
-                let diff = means[tr] - means[ctrl];
-                assert_ci_cell_approx(&tab.rows[idx][6], diff - tc * se, diff + tc * se, 1e-10, label);
+            assert_approx_eq(rec.raw_p_or_q, exp_p[idx], 1e-12, 1e-11, &format!("{label} vs-ctrl p"));
+            if let (Some(tab), Some(tc)) = (mc, *t_crit) {
+                assert_ci_cell_approx(&tab.rows[idx][6], diffs[idx] - tc * se, diffs[idx] + tc * se, 1e-10, label);
             }
         }
     }
@@ -2321,39 +2311,30 @@ fn issue_78_nonparametric_dunn_and_welch_dunnett_t3_control_vs_all_oracles() {
         ("G3", &[18.0, 20.0, 22.0, 24.0, 26.0]),
     ];
     let sheet = col_sheet("np-78", kw_groups);
-    let flat: Vec<f64> = kw_groups.iter().flat_map(|(_, v)| v.iter().copied()).collect();
-    let ranks = curvebook_math::average_ranks(&flat);
-    let tie_factor = 20.0_f64 * 21.0 / 12.0 - 18.0 / (12.0 * 19.0);
-    let se_kw = (tie_factor * 0.4).sqrt();
-    let mean_ranks: Vec<f64> = (0..4).map(|g| ranks[g * 5..(g + 1) * 5].iter().sum::<f64>() / 5.0).collect();
-
-    for (mult, scale, label) in
-        [(MultiplicityMethod::DunnRankSum, 3.0_f64, "KW Dunn Bonferroni"), (MultiplicityMethod::FisherLsd, 1.0, "KW Dunn unadj")]
+    // Independent R `rank`/`pnorm` & `t.test` (`stats_core_and_edge_oracles.R` §4)
+    // and SciPy SMM quadrature (`stats_blackbox_python_oracles.py` §5).
+    let kw_bonf_p = [6.256_669_764_704_996e-1_f64, 2.834_733_588_188_677e-2, 4.923_774_955_691_567e-1];
+    let kw_raw_p = [2.085_556_588_234_999e-1_f64, 9.449_111_960_628_922e-3, 1.641_258_318_563_856e-1];
+    for (mult, exp_p, label) in
+        [(MultiplicityMethod::DunnRankSum, kw_bonf_p, "KW Dunn Bonferroni"), (MultiplicityMethod::FisherLsd, kw_raw_p, "KW Dunn unadj")]
     {
         let res = run_ow(&sheet, OneWayMethod::KruskalWallis, mult_spec(mult, false, Some(2), None), vec![]).unwrap();
         assert_eq!(res.pairwise_comparisons.len(), 3);
         for (idx, &tr) in [0_usize, 1, 3].iter().enumerate() {
-            let z = (mean_ranks[tr] - mean_ranks[2]).abs() / se_kw;
             assert_eq!(res.pairwise_comparisons[idx].group_a, tr);
             assert_eq!(res.pairwise_comparisons[idx].group_b, 2);
-            assert_approx_eq(res.pairwise_comparisons[idx].raw_p_or_q, (scale * norm_two_sided_p(z)).min(1.0), 1e-12, 1e-12, label);
+            assert_approx_eq(res.pairwise_comparisons[idx].raw_p_or_q, exp_p[idx], 1e-12, 1e-11, label);
         }
     }
 
     // Friedman + Dunn (1964) vs control col 0 (no within-row ties across 5 blocks x 4 cols => SE = sqrt(2/3)).
     let res_fr = run_ow(&sheet, OneWayMethod::Friedman, mult_spec(MultiplicityMethod::DunnRankSum, false, Some(0), None), vec![]).unwrap();
     assert_eq!(res_fr.pairwise_comparisons.len(), 3);
-    let se_fr = (4.0_f64 * 5.0 / (6.0 * 5.0)).sqrt();
-    for (idx, (&tr, &d)) in [1_usize, 2, 3].iter().zip([1.0_f64 - 2.0, 3.0 - 2.0, 4.0 - 2.0].iter()).enumerate() {
+    let exp_fr_p = [6.620_140_857_595_403e-1_f64, 6.620_140_857_595_403e-1, 4.291_763_530_628_895e-2];
+    for (idx, (&tr, &want_p)) in [1_usize, 2, 3].iter().zip(exp_fr_p.iter()).enumerate() {
         assert_eq!(res_fr.pairwise_comparisons[idx].group_a, tr);
         assert_eq!(res_fr.pairwise_comparisons[idx].group_b, 0);
-        assert_approx_eq(
-            res_fr.pairwise_comparisons[idx].raw_p_or_q,
-            (3.0 * norm_two_sided_p(d.abs() / se_fr)).min(1.0),
-            1e-12,
-            1e-12,
-            "Friedman Dunn",
-        );
+        assert_approx_eq(res_fr.pairwise_comparisons[idx].raw_p_or_q, want_p, 1e-12, 1e-11, "Friedman Dunn");
     }
 
     // Heteroscedastic Brown–Forsythe / Welch + Dunnett T3 (Dunnett 1980, m = 3) & Tamhane T2 (Tamhane 1979, m = 3)
@@ -2370,17 +2351,11 @@ fn issue_78_nonparametric_dunn_and_welch_dunnett_t3_control_vs_all_oracles() {
         run_ow(&w_sheet, OneWayMethod::BrownForsytheAndWelch, mult_spec(MultiplicityMethod::TamhaneT2, true, Some(0), None), vec![]).unwrap();
     assert_eq!(res_t3.pairwise_comparisons.len(), 3);
     assert_eq!(res_t2.pairwise_comparisons.len(), 3);
-    let m0 = w_groups[0].1.iter().sum::<f64>() / 5.0;
-    let v0 = w_groups[0].1.iter().map(|&x| (x - m0).powi(2)).sum::<f64>() / 4.0;
-    for (idx, tr) in (1..4).enumerate() {
-        let mt = w_groups[tr].1.iter().sum::<f64>() / 5.0;
-        let vt = w_groups[tr].1.iter().map(|&x| (x - mt).powi(2)).sum::<f64>() / 4.0;
-        let se = (vt / 5.0 + v0 / 5.0).sqrt();
-        let df_w = (vt / 5.0 + v0 / 5.0).powi(2) / ((vt / 5.0).powi(2) / 4.0 + (v0 / 5.0).powi(2) / 4.0);
-        let want_t3 = max_studentized_range_sf(std::f64::consts::SQRT_2 * ((mt - m0) / se).abs(), 3, 2, df_w).unwrap();
-        let want_t2 = 1.0 - (1.0 - student_t_two_sided_p((mt - m0) / se, df_w).unwrap()).powi(3);
-        assert_approx_eq(res_t3.pairwise_comparisons[idx].raw_p_or_q, want_t3, 1e-10, 1e-10, "Dunnett T3 vs-ctrl SMM m=3");
-        assert_approx_eq(res_t2.pairwise_comparisons[idx].raw_p_or_q, want_t2, 1e-12, 1e-12, "Tamhane T2 vs-ctrl Sidak m=3");
+    let exp_t3 = [2.829_004_451_921_087e-2_f64, 4.377_835_543_410_19e-3, 8.133_291_199_319_848e-2];
+    let exp_t2 = [3.293_973_267_589_39e-2_f64, 5.073_003_958_020_572e-3, 8.831_358_588_346_361e-2];
+    for idx in 0..3 {
+        assert_approx_eq(res_t3.pairwise_comparisons[idx].raw_p_or_q, exp_t3[idx], 1e-8, 1e-7, "Dunnett T3 vs-ctrl SMM m=3");
+        assert_approx_eq(res_t2.pairwise_comparisons[idx].raw_p_or_q, exp_t2[idx], 1e-12, 1e-11, "Tamhane T2 vs-ctrl Sidak m=3");
     }
 }
 
@@ -2405,20 +2380,12 @@ fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
             ("Dose3", &[&[], &cells[0][3], &cells[1][3]]),
         ],
     );
-    let mut cell_means = [[0.0_f64; 4]; 2];
-    let mut ss_resid = 0.0_f64;
-    for r in 0..2 {
-        for c in 0..4 {
-            let m = cells[r][c].iter().sum::<f64>() / 3.0;
-            cell_means[r][c] = m;
-            ss_resid += cells[r][c].iter().map(|&y| (y - m).powi(2)).sum::<f64>();
-        }
-    }
-    let df_resid = 16.0_f64;
-    let ms_resid = ss_resid / 16.0;
-    let se_cell = (ms_resid * (2.0 / 3.0)).sqrt();
+    // Independent R `stats::aov` + `stats::pt` (`stats_core_and_edge_oracles.R` §4)
+    // and SciPy bivariate Gauss-Hermite/Kronrod Dunnett integrals (`stats_blackbox_python_oracles.py` §5).
+    let cell_means = [[10.0_f64, 12.2, 15.4, 11.0], [20.0, 20.8, 26.2, 23.1]];
+    let se_cell = 0.484_767_985_741_633_f64;
+    let d_crit = 2.592_320_736_064_261_f64;
     let sel = vec![1, 2, 3, 4];
-    let loadings = [std::f64::consts::FRAC_1_SQRT_2; 3];
 
     // 1. Per-slice Dunnett (1955) vs sheet col 1 ("Vehicle").
     let res_dun = run_fac_sel(
@@ -2431,13 +2398,19 @@ fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
     )
     .unwrap();
     assert_eq!(res_dun.pairwise_comparisons.len(), 6);
-    let d_crit = dunnett_two_sided_crit_loadings(0.05, df_resid, &loadings).unwrap();
+    let exp_dun_slice = [
+        9.328_003_484_155_111e-4_f64,
+        1.736_732_521_914_018e-8,
+        1.342_758_699_997_468e-1,
+        2.676_683_179_451_869e-1,
+        2.357_270_265_855_287e-9,
+        2.526_451_969_539_286e-5,
+    ];
     let tab_dun = tab_by_id(&res_dun, "multiple-comparisons-per-slice-factor-2");
     for (row_i, (r, tr)) in (0..2).flat_map(|r| (1..4).map(move |tr| (r, tr))).enumerate() {
         let diff = cell_means[r][tr] - cell_means[r][0];
-        let want_p = dunnett_two_sided_p_loadings((diff / se_cell).abs(), df_resid, &loadings).unwrap();
-        assert_approx_eq(res_dun.pairwise_comparisons[row_i].raw_p_or_q, want_p, 1e-10, 1e-10, "2-way per-slice Dunnett p");
-        assert_ci_cell_approx(&tab_dun.rows[row_i][6], diff - d_crit * se_cell, diff + d_crit * se_cell, 1e-9, "2-way Dunnett");
+        assert_approx_eq(res_dun.pairwise_comparisons[row_i].raw_p_or_q, exp_dun_slice[row_i], 1e-10, 1e-7, "2-way per-slice Dunnett p");
+        assert_ci_cell_approx(&tab_dun.rows[row_i][6], diff - d_crit * se_cell, diff + d_crit * se_cell, 1e-8, "2-way Dunnett");
     }
 
     // 2. Single-family Šidák (1967) m = 6 & 3. Row-factor Fisher LSD & 4. Marginal Dunnett & 5. RM ColumnFactorMatched Dunnett.
@@ -2451,9 +2424,16 @@ fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
     )
     .unwrap();
     assert_eq!(res_single.pairwise_comparisons.len(), 6);
-    for (row_i, (r, tr)) in (0..2).flat_map(|r| (1..4).map(move |tr| (r, tr))).enumerate() {
-        let rp = student_t_two_sided_p((cell_means[r][tr] - cell_means[r][0]) / se_cell, df_resid).unwrap();
-        assert_approx_eq(res_single.pairwise_comparisons[row_i].raw_p_or_q, 1.0 - (1.0 - rp).powi(6), 1e-12, 1e-12, "2-way single-family Sidak m=6");
+    let exp_sidak6 = [
+        2.013_790_965_244_011e-3_f64,
+        3.600_366_949_019_218e-8,
+        2.911_965_712_531_933e-1,
+        5.304_321_614_085_301e-1,
+        4.877_363_846_134_131e-9,
+        5.325_645_760_045_905e-5,
+    ];
+    for (row_i, &want_p) in exp_sidak6.iter().enumerate() {
+        assert_approx_eq(res_single.pairwise_comparisons[row_i].raw_p_or_q, want_p, 1e-12, 1e-10, "2-way single-family Sidak m=6");
     }
 
     let res_row_lsd = run_fac_sel(
@@ -2466,9 +2446,9 @@ fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
     )
     .unwrap();
     assert_eq!(res_row_lsd.pairwise_comparisons.len(), 4);
-    for c in 0..4 {
-        let want_p = student_t_two_sided_p((cell_means[1][c] - cell_means[0][c]) / se_cell, df_resid).unwrap();
-        assert_approx_eq(res_row_lsd.pairwise_comparisons[c].raw_p_or_q, want_p, 1e-12, 1e-12, "2-way row-factor Fisher LSD");
+    let exp_row_lsd = [5.935_722_577_539_073e-13_f64, 6.024_041_061_647_265e-12, 1.801_790_279_168_187e-13, 3.067_781_744_151_202e-14];
+    for (c, &want_p) in exp_row_lsd.iter().enumerate() {
+        assert_approx_eq(res_row_lsd.pairwise_comparisons[c].raw_p_or_q, want_p, 1e-15, 1e-9, "2-way row-factor Fisher LSD");
     }
 
     let res_marg = run_fac_sel(
@@ -2484,14 +2464,12 @@ fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
         res_marg.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-b")
             && !res_marg.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-a")
     );
-    let se_marg = (ms_resid * (2.0 / 6.0)).sqrt();
-    for tr in 1..4 {
-        let diff = 0.5 * (cell_means[0][tr] + cell_means[1][tr]) - 0.5 * (cell_means[0][0] + cell_means[1][0]);
-        let want_p = dunnett_two_sided_p_loadings((diff / se_marg).abs(), df_resid, &loadings).unwrap();
-        assert_approx_eq(res_marg.pairwise_comparisons[tr - 1].raw_p_or_q, want_p, 1e-10, 1e-10, "2-way marginal Dunnett p");
+    let exp_dun_marg = [1.300_774_363_832_578e-3_f64, 3.601_954_429_543_654e-11, 5.450_619_258_806_677e-5];
+    for (idx, &want_p) in exp_dun_marg.iter().enumerate() {
+        assert_approx_eq(res_marg.pairwise_comparisons[idx].raw_p_or_q, want_p, 1e-12, 1e-7, "2-way marginal Dunnett p");
     }
 
-    // Exact R 4.5.2 `aov(y ~ row*col + Error(subj/col))`: Col x Subject(Row) MS_e = 1/60, df = 12, se = sqrt(2*MS_e/3)
+    // Exact R `aov(y ~ row*col + Error(subj/col))` + SciPy bivariate Dunnett integral (df = 12):
     let res_rm = run_fac_sel(
         &sheet,
         mult_spec(MultiplicityMethod::Dunnett { control_column: 1 }, true, None, None),
@@ -2502,10 +2480,16 @@ fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
     )
     .unwrap();
     assert_eq!(res_rm.pairwise_comparisons.len(), 6);
-    for (row_i, (r, tr)) in (0..2).flat_map(|r| (1..4).map(move |tr| (r, tr))).enumerate() {
-        let want_p =
-            dunnett_two_sided_p_loadings(((cell_means[r][tr] - cell_means[r][0]) / 0.105_409_255_338_946_3_f64).abs(), 12.0, &loadings).unwrap();
-        assert_approx_eq(res_rm.pairwise_comparisons[row_i].raw_p_or_q, want_p, 1e-13, 1e-9, "2-way RM per-slice Dunnett p");
+    let exp_dun_rm = [
+        2.400_867_899_636_342e-10_f64,
+        5.678_909_026_490_741e-15,
+        1.770_655_414_690_204e-6,
+        1.790_350_393_884_915e-5,
+        2.373_885_961_477_636e-15,
+        4.227_130_435_629_939e-12,
+    ];
+    for (row_i, &want_p) in exp_dun_rm.iter().enumerate() {
+        assert_approx_eq(res_rm.pairwise_comparisons[row_i].raw_p_or_q, want_p, 1e-14, 1e-6, "2-way RM per-slice Dunnett p");
     }
 
     // 6. Guard checks: invalid family modes, OOB control_factor, and skipped control column error.
@@ -2566,46 +2550,31 @@ fn issue_76_one_way_selected_pairs_d1_oracles_and_guards() {
         ],
     );
     let chosen = vec![(1_usize, 2_usize), (2, 4), (1, 4)];
-    let means = [10.25_f64, 14.0, 12.0, 18.25];
-    let sds = [0.6454972243679028_f64, 0.408248290463863, 0.16329931618554522, 0.6454972243679028];
-    let se_pooled = ((sds.iter().map(|s| 3.0 * s * s).sum::<f64>() / 12.0) * 0.5).sqrt();
-    let df_within = 12.0_f64;
-    let m = 3.0_f64;
-    let raw_diffs = [means[0] - means[1], means[1] - means[3], means[0] - means[3]];
-    let raw_p: Vec<f64> = raw_diffs.iter().map(|&d| student_t_two_sided_p(d / se_pooled, df_within).unwrap()).collect();
+    // Independent R `stats::aov` + `stats::pt` + `stats::qt` constants (`stats_core_and_edge_oracles.R` §4).
+    let se_pooled = 0.358_236_421_003_411_f64;
+    let raw_diffs = [-3.75_f64, -4.25, -8.0];
+    let raw_p = [2.180_192_109_676_622e-7_f64, 5.491_904_910_858_169e-8, 3.835_457_924_524_035e-11];
+    let bonf_p = [3.0 * raw_p[0], 3.0 * raw_p[1], 3.0 * raw_p[2]];
+    let sidak_p = [1.0 - (1.0 - raw_p[0]).powi(3), 1.0 - (1.0 - raw_p[1]).powi(3), 1.0 - (1.0 - raw_p[2]).powi(3)];
+    let holm_sidak_p = [raw_p[0], 1.0 - (1.0 - raw_p[1]).powi(2), 1.0 - (1.0 - raw_p[2]).powi(3)];
 
-    let mut order: Vec<usize> = (0..3).collect();
-    order.sort_by(|&a, &b| raw_p[a].total_cmp(&raw_p[b]));
-    let mut running = 0.0_f64;
-    let mut want_hs = [0.0_f64; 3];
-    for (rank, &idx) in order.iter().enumerate() {
-        running = running.max(1.0 - (1.0 - raw_p[idx]).powf((3 - rank) as f64)).min(1.0);
-        want_hs[idx] = running;
-    }
-
-    let cases: &[(MultiplicityMethod, &str, Vec<f64>, Option<f64>)] = &[
-        (MultiplicityMethod::Bonferroni, "Bonferroni m=3", raw_p.iter().map(|&p| (m * p).min(1.0)).collect(), Some(0.05 / m)),
-        (
-            MultiplicityMethod::Sidak,
-            "Sidak m=3",
-            raw_p.iter().map(|&p| 1.0 - (1.0 - p).powf(m)).collect(),
-            Some(1.0 - (1.0 - 0.05_f64).powf(1.0 / m)),
-        ),
-        (MultiplicityMethod::HolmSidak, "Holm-Sidak m=3", want_hs.to_vec(), None),
-        (MultiplicityMethod::FisherLsd, "Fisher LSD", raw_p.clone(), Some(0.05)),
+    let cases: &[(MultiplicityMethod, &str, [f64; 3], Option<f64>)] = &[
+        (MultiplicityMethod::Bonferroni, "Bonferroni m=3", bonf_p, Some(2.779_473_101_781_101)),
+        (MultiplicityMethod::Sidak, "Sidak m=3", sidak_p, Some(2.770_301_451_846_856)),
+        (MultiplicityMethod::HolmSidak, "Holm-Sidak m=3", holm_sidak_p, None),
+        (MultiplicityMethod::FisherLsd, "Fisher LSD", raw_p, Some(2.178_812_829_667_228)),
     ];
-    for (method, label, exp_p, ci_alpha) in cases {
-        let res = run_ow(&sheet, OneWayMethod::OrdinaryAnova, mult_spec(*method, ci_alpha.is_some(), None, Some(chosen.clone())), vec![1, 2, 3, 4])
-            .unwrap();
+    for (method, label, exp_p, t_crit) in cases {
+        let res =
+            run_ow(&sheet, OneWayMethod::OrdinaryAnova, mult_spec(*method, t_crit.is_some(), None, Some(chosen.clone())), vec![1, 2, 3, 4]).unwrap();
         assert_eq!(res.pairwise_comparisons.len(), 3, "{label}");
-        let tab = ci_alpha.map(|_| tab_by_id(&res, "multiple-comparisons"));
-        let tc = ci_alpha.map(|a| student_t_two_sided_isf(a, df_within).unwrap());
+        let tab = t_crit.map(|_| tab_by_id(&res, "multiple-comparisons"));
         for (idx, &(ga, gb)) in chosen.iter().enumerate() {
             let rec = &res.pairwise_comparisons[idx];
             assert_eq!(rec.group_a, ga);
             assert_eq!(rec.group_b, gb);
-            assert_approx_eq(rec.raw_p_or_q, exp_p[idx], 1e-12, 1e-12, label);
-            if let (Some(t), Some(c)) = (tab, tc) {
+            assert_approx_eq(rec.raw_p_or_q, exp_p[idx], 1e-13, 1e-10, label);
+            if let (Some(t), Some(c)) = (tab, *t_crit) {
                 assert_ci_cell_approx(&t.rows[idx][6], raw_diffs[idx] - c * se_pooled, raw_diffs[idx] + c * se_pooled, 1e-10, label);
             }
         }
@@ -2626,8 +2595,6 @@ fn issue_76_one_way_selected_pairs_rm_nonparam_welch_and_guards() {
             ("G4", &[18.0, 19.0, 17.5, 18.5]),
         ],
     );
-    let means = [10.25_f64, 14.0, 12.0, 18.25];
-    let sds = [0.6454972243679028_f64, 0.408248290463863, 0.16329931618554522, 0.6454972243679028];
     let sel = vec![1, 2, 3, 4];
     let pairs2 = vec![(1_usize, 2_usize), (3, 4)];
 
@@ -2647,11 +2614,8 @@ fn issue_76_one_way_selected_pairs_rm_nonparam_welch_and_guards() {
         assert_eq!(res_rm.pairwise_comparisons[1].group_a, 3);
         assert_eq!(res_rm.pairwise_comparisons[1].group_b, 4);
         if gg && !reml {
-            let diffs = [-4.0_f64, -2.5, -5.0, -3.5];
-            let md = diffs.iter().sum::<f64>() / 4.0;
-            let se = (diffs.iter().map(|x| (x - md).powi(2)).sum::<f64>() / 3.0).sqrt() / 2.0;
-            let want = 1.0 - (1.0 - student_t_two_sided_p(md / se, 3.0).unwrap()).powi(2);
-            assert_approx_eq(res_rm.pairwise_comparisons[0].raw_p_or_q, want, 1e-11, 1e-11, "RM GG Sidak m=2");
+            // Independent R `t.test(G1, G2, paired = TRUE)` -> 1 - (1 - p)^2 (`stats_core_and_edge_oracles.R` §4).
+            assert_approx_eq(res_rm.pairwise_comparisons[0].raw_p_or_q, 1.098_858_395_680_058e-2, 1e-11, 1e-10, "RM GG Sidak m=2");
         } else {
             // Balanced complete 4x4 block: sphericity-assumed RM & REML use R `aov` MS_e = 0.248333333333, df = 9.
             assert_approx_eq(res_rm.pairwise_comparisons[0].raw_p_or_q, 4.253_165_082_569e-6, 1e-12, 1e-6, "RM spher/REML Sidak2(0,1)");
@@ -2694,11 +2658,8 @@ fn issue_76_one_way_selected_pairs_rm_nonparam_welch_and_guards() {
         run_ow(&sheet, OneWayMethod::BrownForsytheAndWelch, mult_spec(MultiplicityMethod::DunnettT3, true, None, Some(pairs2)), sel.clone()).unwrap();
     assert_eq!(res_t2.pairwise_comparisons.len(), 2);
     assert_eq!(res_t3.pairwise_comparisons.len(), 2);
-    let v0 = sds[0] * sds[0] / 4.0;
-    let v1 = sds[1] * sds[1] / 4.0;
-    let df_w = (v0 + v1).powi(2) / (v0 * v0 / 3.0 + v1 * v1 / 3.0);
-    let rp_w = student_t_two_sided_p((means[0] - means[1]) / (v0 + v1).sqrt(), df_w).unwrap();
-    assert_approx_eq(res_t2.pairwise_comparisons[0].raw_p_or_q, 1.0 - (1.0 - rp_w).powi(2), 1e-12, 1e-12, "Welch Tamhane T2 m=2");
+    // Independent R `t.test(G1, G2, var.equal = FALSE)` -> 1 - (1 - p)^2 (`stats_core_and_edge_oracles.R` §4).
+    assert_approx_eq(res_t2.pairwise_comparisons[0].raw_p_or_q, 3.454_651_464_045_444e-4, 1e-12, 1e-10, "Welch Tamhane T2 m=2");
     // R 4.5.2 exact SMM M=2 integral (`nu = 5.068965517241, |t| = 9.819805060620`) -> P = 3.277069442151e-4.
     assert_approx_eq(res_t3.pairwise_comparisons[0].raw_p_or_q, 3.277_069_442_151e-4, 1e-9, 1e-6, "Welch Dunnett T3 m=2 (G1,G2)");
 
@@ -2746,12 +2707,10 @@ fn issue_76_two_way_selected_pairs_d1_oracles_and_guards() {
             ("C3", &[&[22.0, 23.0, 21.0], &[28.0, 29.0, 27.0]]),
         ],
     );
-    let df_resid = 16.0_f64;
     let sel = vec![1, 2, 3, 4];
-    let cell_means = [[10.0, 14.0, 16.0, 22.0], [12.0, 18.0, 20.0, 28.0]];
     let pairs = vec![(1, 2), (3, 4)];
 
-    // 1. Standard marginal means on column factor (factor 1): m = 2.
+    // 1. Standard marginal means on column factor (factor 1): m = 2 (`stats_core_and_edge_oracles.R` §4).
     let res_marg = run_fac_sel(
         &sheet,
         mult_spec(MultiplicityMethod::Sidak, true, None, Some(pairs.clone())),
@@ -2765,19 +2724,12 @@ fn issue_76_two_way_selected_pairs_d1_oracles_and_guards() {
         res_marg.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-b")
             && !res_marg.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-a")
     );
-    let se_marg = (2.0_f64 / 6.0).sqrt();
-    for (idx, diff) in [
-        0.5 * (cell_means[0][0] + cell_means[1][0]) - 0.5 * (cell_means[0][1] + cell_means[1][1]),
-        0.5 * (cell_means[0][2] + cell_means[1][2]) - 0.5 * (cell_means[0][3] + cell_means[1][3]),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let rp = student_t_two_sided_p(diff / se_marg, df_resid).unwrap();
-        assert_approx_eq(res_marg.pairwise_comparisons[idx].raw_p_or_q, 1.0 - (1.0 - rp).powi(2), 1e-11, 1e-11, "2-way marginal Sidak m=2");
+    let exp_marg_sidak2 = [3.905_966_023_953_766e-7_f64, 3.543_486_393_198_236e-9];
+    for (idx, &want_p) in exp_marg_sidak2.iter().enumerate() {
+        assert_approx_eq(res_marg.pairwise_comparisons[idx].raw_p_or_q, want_p, 1e-12, 1e-10, "2-way marginal Sidak m=2");
     }
 
-    // 2. PerSliceFamilies (m = 2) vs TwoFactorFamilies (m = 4).
+    // 2. PerSliceFamilies (m = 2) vs TwoFactorFamilies (m = 4) (`stats_core_and_edge_oracles.R` §4).
     let res_slice = run_fac_sel(
         &sheet,
         mult_spec(MultiplicityMethod::Bonferroni, false, None, Some(pairs.clone())),
@@ -2798,19 +2750,11 @@ fn issue_76_two_way_selected_pairs_d1_oracles_and_guards() {
     .unwrap();
     assert_eq!(res_slice.pairwise_comparisons.len(), 4);
     assert_eq!(res_single.pairwise_comparisons.len(), 4);
-    let se_cell = (2.0_f64 / 3.0).sqrt();
-    for (idx, diff) in [
-        cell_means[0][0] - cell_means[0][1],
-        cell_means[0][2] - cell_means[0][3],
-        cell_means[1][0] - cell_means[1][1],
-        cell_means[1][2] - cell_means[1][3],
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let rp = student_t_two_sided_p(diff / se_cell, df_resid).unwrap();
-        assert_approx_eq(res_slice.pairwise_comparisons[idx].raw_p_or_q, (2.0 * rp).min(1.0), 1e-11, 1e-11, "PerSlice m=2");
-        assert_approx_eq(res_single.pairwise_comparisons[idx].raw_p_or_q, (4.0 * rp).min(1.0), 1e-11, 1e-11, "TwoFactor single family m=4");
+    let exp_slice_bonf2 = [3.210_683_609_190_958e-4_f64, 3.279_070_949_715_425e-6, 3.279_070_949_715_425e-6, 7.292_484_280_503_545e-8];
+    let exp_single_bonf4 = [6.421_367_218_381_916e-4_f64, 6.558_141_899_430_851e-6, 6.558_141_899_430_851e-6, 1.458_496_856_100_709e-7];
+    for idx in 0..4 {
+        assert_approx_eq(res_slice.pairwise_comparisons[idx].raw_p_or_q, exp_slice_bonf2[idx], 1e-12, 1e-10, "PerSlice m=2");
+        assert_approx_eq(res_single.pairwise_comparisons[idx].raw_p_or_q, exp_single_bonf4[idx], 1e-12, 1e-10, "TwoFactor single family m=4");
     }
 
     // 3. Row-factor selected pairs (control_factor = Some(0), pair (0, 1)).

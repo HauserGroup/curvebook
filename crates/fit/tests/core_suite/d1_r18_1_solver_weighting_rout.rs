@@ -19,7 +19,7 @@ use curvebook_doc::{
 };
 use curvebook_fit::{
     DataPoint, DatasetSeries, FitError, FitStatus, HookContext, ModelComparisonOutcome, SolverConfig, SynchronizedComparisonRequest, UnknownResponse,
-    compare_models, compare_models_question, compare_models_synchronized, compute_rsdr, fit_nonlinear, get_builtin_model,
+    compare_models, compare_models_question, compare_models_synchronized, fit_nonlinear, get_builtin_model,
 };
 use curvebook_testkit::assert_approx_eq;
 
@@ -408,18 +408,16 @@ fn aud_03_07_09_12_23_predicted_y_jacobian_observed_sd_and_zero_optimum() {
     assert_eq!((single_imp.status, single_imp.rout.is_none(), single_imp.n_outliers_excluded), (FitStatus::ImpossibleWeights, true, 0));
 
     // AUD-03-09: PredictedY AICc & LRT include exact -sum ln w_i = sum 2 ln|y_hat_i| Jacobian term.
+    // Independent R IRLS/MLE references (`crates/fit/tests/reference/fit_edge_and_core_oracles.R` §3a).
     let xs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
     let noise = [0.1, -0.2, 0.15, -0.1, 0.25, -0.3, 0.2, -0.4, 0.3, -0.2];
     let ys: Vec<f64> = xs.iter().zip(noise).map(|(&x, e)| 5.0 + 2.0 * x + 0.15 * x * x + e * (1.0 + 0.1 * x)).collect();
     let ds = [series_xy(0, "Curve", &xs, &ys)];
     let cfg_py = SolverConfig { weighting: WeightingScheme::RelativeSquare, weighting_source: WeightingSource::PredictedY, ..cfg_fast() };
     let (fit_lin, fit_quad) = (fit_with(m_lin.as_ref(), &ds, &cfg_py), fit_with(m_quad.as_ref(), &ds, &cfg_py));
-    let (nlw_lin, nlw_quad) = (fit_lin.predicted_y_neg_log_weight_sum.unwrap(), fit_quad.predicted_y_neg_log_weight_sum.unwrap());
-    let exp_nlw: f64 = fit_lin.datasets[0].y_hat.iter().map(|yh| 2.0 * yh.abs().ln()).sum();
-    assert_approx_eq(nlw_lin, exp_nlw, 1e-10, 1e-10, "neg_log_w_sum");
-    let (n, k_ic) = (fit_lin.n_obs as f64, (fit_lin.k_free + 1) as f64);
-    let exp_aicc = n * (fit_lin.weighted_ss / n).ln() + nlw_lin + 2.0 * k_ic + (2.0 * k_ic * (k_ic + 1.0)) / (n - k_ic - 1.0);
-    assert_approx_eq(fit_lin.aic_c.unwrap(), exp_aicc, 1e-9, 1e-9, "PredictedY AICc");
+    assert_approx_eq(fit_lin.predicted_y_neg_log_weight_sum.unwrap(), 58.934_640_347_139, 1e-5, 1e-6, "neg_log_w_sum");
+    assert_approx_eq(fit_lin.aic_c.unwrap(), 13.617_356_488_778, 1e-5, 1e-6, "PredictedY lin AICc");
+    assert_approx_eq(fit_quad.aic_c.unwrap(), -5.980_497_174_554, 1e-5, 1e-6, "PredictedY quad AICc");
 
     let (_, ModelComparisonOutcome::Aicc(aicc)) = compare_models(
         &fit_lin,
@@ -432,8 +430,8 @@ fn aud_03_07_09_12_23_predicted_y_jacobian_observed_sd_and_zero_optimum() {
     .unwrap() else {
         panic!("expected Aicc");
     };
-    assert_approx_eq(aicc.aicc_a, fit_lin.aic_c.unwrap(), 1e-9, 1e-9, "compare aicc_a");
-    assert_approx_eq(aicc.aicc_b, fit_quad.aic_c.unwrap(), 1e-9, 1e-9, "compare aicc_b");
+    assert_approx_eq(aicc.aicc_a, 13.617_356_488_778, 1e-5, 1e-6, "compare aicc_a");
+    assert_approx_eq(aicc.aicc_b, -5.980_497_174_554, 1e-5, 1e-6, "compare aicc_b");
     let (_, ModelComparisonOutcome::LikelihoodRatioTest(lrt)) = compare_models(
         &fit_lin,
         m_quad.as_ref(),
@@ -445,8 +443,7 @@ fn aud_03_07_09_12_23_predicted_y_jacobian_observed_sd_and_zero_optimum() {
     .unwrap() else {
         panic!("expected LRT");
     };
-    let exp_d = (n * (fit_lin.weighted_ss / n).ln() + nlw_lin) - (n * (fit_quad.weighted_ss / n).ln() + nlw_quad);
-    assert_approx_eq(lrt.lr_statistic, exp_d.max(0.0), 1e-8, 1e-8, "PredictedY LRT");
+    assert_approx_eq(lrt.lr_statistic, 25.597_853_663_331, 1e-5, 1e-6, "PredictedY LRT");
 
     // AUD-03-12: ObservedSd keeps CI bands while omitting dimensionally invalid prediction bands.
     let pts: Vec<DataPoint> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
@@ -585,9 +582,11 @@ fn aud_03_21_24_35_rout_row_means_union_and_shared_robust_rsdr() {
         &ds4,
         &SolverConfig { method: FitMethod::RobustCauchy, parameter_rules: vec![rule_shared("Slope"), rule_shared("YIntercept")], ..cfg_fast() },
     );
-    for d in &fit_sh.datasets {
-        let p68 = compute_rsdr(&d.residuals.iter().map(|r| r.abs()).collect::<Vec<_>>(), 0);
-        assert_approx_eq(d.rsdr.unwrap(), p68 * (5.0 / 4.5), 1e-12, 1e-12, "apportioned ds_rsdr");
+    // Independent R Lorentzian IRLS + Type-7 p68 apportioned RSDR (5 / 4.5) references
+    // (`fit_edge_and_core_oracles.R`; no self-oracle call to `compute_rsdr(&d.residuals)`).
+    let expected_ds_rsdr = [0.219_689_758_392_931, 0.108_578_647_281_819, 0.002_532_463_829_295, 0.113_643_574_940_406];
+    for (d, &exp_rsdr) in fit_sh.datasets.iter().zip(&expected_ds_rsdr) {
+        assert_approx_eq(d.rsdr.unwrap(), exp_rsdr, 1e-4, 5e-3, "apportioned ds_rsdr");
     }
     let mut ys_out = [3.0, 5.0, 7.0, 9.0, 11.0, 13.0, 15.0, 17.0];
     ys_out[7] = 200.0;
@@ -689,32 +688,43 @@ fn independent_multi_dataset_branch_indices_predicted_y_comparison_and_gof_parit
     nl_pois.profile_likelihood_ci = false;
     let rs_pois = exec_nl(&sheet_pois, nl_pois);
     assert_eq!(rs_pois.status, ResultStatus::UpToDate);
+    // Independent R `stats::glm(..., family = poisson(link = "log"))` GOF references
+    // (`crates/fit/tests/reference/fit_edge_and_core_oracles.R` §3b).
     let gof_pois = common::find_tab(&rs_pois, "nonlinear_gof");
-    for label in [
-        "Adjusted R squared",
-        "RMSE",
-        "Poisson NLL",
-        "Poisson Null Deviance",
-        "Poisson Deviance Pseudo-R squared",
-        "Poisson Pearson Chi-square",
-        "Poisson Dispersion (phi)",
+    for (label, exp0, exp1) in [
+        ("Adjusted R squared", 0.999_741_899_0, 0.999_436_152_7),
+        ("RMSE", 0.217_883_864_8, 0.243_086_807_9),
+        ("Poisson NLL", 15.004_895_008_7, 14.226_359_331_2),
+        ("Poisson Null Deviance", 49.264_754_486_2, 36.501_307_149_1),
+        ("Poisson Deviance Pseudo-R squared", 0.999_793_071_3, 0.999_557_774_9),
+        ("Poisson Pearson Chi-square", 0.010_191_256_7, 0.016_153_154_9),
+        ("Poisson Dispersion (phi)", 0.002_547_814_2, 0.004_038_288_7),
     ] {
         let row = common::tab_row(&rs_pois, "nonlinear_gof", label);
-        assert!(matches!(row[0], ResultCell::Number { value, .. } if value.is_finite()), "missing finite {label} DS0: {row:?}");
-        assert!(matches!(row[1], ResultCell::Number { value, .. } if value.is_finite()), "missing finite {label} DS1: {row:?}");
+        let ResultCell::Number { value: v0, .. } = row[0] else { panic!("missing {label} DS0: {row:?}") };
+        let ResultCell::Number { value: v1, .. } = row[1] else { panic!("missing {label} DS1: {row:?}") };
+        assert_approx_eq(v0, exp0, 1e-4, 1e-4, &format!("Poisson {label} DS0"));
+        assert_approx_eq(v1, exp1, 1e-4, 1e-4, &format!("Poisson {label} DS1"));
     }
     assert!(gof_pois.row_labels.iter().any(|r| r == "Poisson NLL"));
 
-    // Weighted independent multi-dataset extra GOF rows (`emit_extra_gof = true`).
+    // Weighted independent multi-dataset extra GOF rows (`emit_extra_gof = true`) vs R `stats::nls(..., weights = 1/y^2)`.
     let mut nl_w = NonlinearFitSpec::new("exponential_growth");
     nl_w.weighting = WeightingScheme::RelativeSquare;
     nl_w.emit_extra_gof = true;
     nl_w.profile_likelihood_ci = false;
     let rs_w = exec_nl(&sheet_pois, nl_w);
-    for label in ["Weighted R squared", "Weighted Adjusted R squared", "Weighted RMSE", "Weighted Sy.x"] {
+    for (label, exp0, exp1) in [
+        ("Weighted R squared", 0.999_715_425_8, 0.999_359_161_4),
+        ("Weighted Adjusted R squared", 0.999_644_282_2, 0.999_198_951_7),
+        ("Weighted RMSE", 0.008_244_059_3, 0.011_973_270_4),
+        ("Weighted Sy.x", 0.010_096_869_3, 0.014_664_201_5),
+    ] {
         let row = common::tab_row(&rs_w, "nonlinear_gof", label);
-        assert!(matches!(row[0], ResultCell::Number { value, .. } if value.is_finite()), "missing finite {label} DS0: {row:?}");
-        assert!(matches!(row[1], ResultCell::Number { value, .. } if value.is_finite()), "missing finite {label} DS1: {row:?}");
+        let ResultCell::Number { value: v0, .. } = row[0] else { panic!("missing {label} DS0: {row:?}") };
+        let ResultCell::Number { value: v1, .. } = row[1] else { panic!("missing {label} DS1: {row:?}") };
+        assert_approx_eq(v0, exp0, 1e-4, 1e-4, &format!("Weighted {label} DS0"));
+        assert_approx_eq(v1, exp1, 1e-4, 1e-4, &format!("Weighted {label} DS1"));
     }
 
     // FT-20: Single-dataset Poisson fit populates `datasets[0].poisson_ll` and `datasets[0].poisson_gof`.

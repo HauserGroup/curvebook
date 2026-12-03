@@ -826,6 +826,13 @@ fn oracle_multiple_row_lognormal_and_ratio_paired() {
             assert_approx_eq(res_hs[i].adjusted_p_or_q, exp_hs[i], 1e-10, 1e-10, "MR Holm-Sidak");
             assert_approx_eq(res_bh[i].adjusted_p_or_q, exp_bh[i], 1e-10, 1e-10, "MR BH");
             assert_approx_eq(res_by[i].adjusted_p_or_q, exp_by[i], 1e-10, 1e-10, "MR BY");
+            assert_approx_eq(
+                res_bky[i].adjusted_p_or_q,
+                json_f64_vec(sec.get("bky_q05").get("bky_decision_q"))[i],
+                1e-10,
+                1e-10,
+                "MR BKY decision q",
+            );
         }
         assert_eq!(res_bky.iter().filter(|e| e.significant).count(), f64_at(sec.get("bky_q05"), "stage2_discoveries") as usize, "{section_key} BKY");
     }
@@ -1187,12 +1194,14 @@ fn oracle_two_way_one_factor_families_spearman_formula_and_reml_policies() {
         let mc = tab_by_id(&res, "multiple-comparisons-one-factor-diff");
         assert_eq!(mc.rows.len(), 18, "must emit all 18 one-factor-diff pairs");
 
-        for (row_lbl, pair_key) in [("R1:C1 vs. R1:C2", "R1:C1_vs_R1:C2"), ("R1:C1 vs. R3:C1", "R1:C1_vs_R3:C1")] {
-            let po = ofd.get("pairs").get(pair_key);
-            assert_approx_eq(cell_num(row_cell(mc, row_lbl, 0)), f64_at(po, "diff"), 1e-10, 1e-10, pair_key);
-            assert_approx_eq(cell_num(row_cell(mc, row_lbl, 1)), f64_at(po, "se"), 1e-10, 1e-10, pair_key);
-            assert_approx_eq(cell_p(row_cell(mc, row_lbl, 4)), f64_at(po, "p_unadj"), 1e-9, 1e-7, "p_unadj");
-            assert_approx_eq(cell_p(row_cell(mc, row_lbl, 5)), f64_at(po, p_field), 1e-9, 1e-7, p_field);
+        // Verify ALL 18 one-factor-diff pairs against `r23_stats_oracles.json` (zero skipped pairs).
+        for row_lbl in &mc.row_labels {
+            let pair_key = row_lbl.replace(" vs. ", "_vs_");
+            let po = ofd.get("pairs").get(&pair_key);
+            assert_approx_eq(cell_num(row_cell(mc, row_lbl, 0)), f64_at(po, "diff"), 1e-10, 1e-10, &pair_key);
+            assert_approx_eq(cell_num(row_cell(mc, row_lbl, 1)), f64_at(po, "se"), 1e-10, 1e-10, &pair_key);
+            assert_approx_eq(cell_p(row_cell(mc, row_lbl, 4)), f64_at(po, "p_unadj"), 1e-9, 1e-7, &format!("{pair_key} p_unadj"));
+            assert_approx_eq(cell_p(row_cell(mc, row_lbl, 5)), f64_at(po, p_field), 1e-9, 1e-7, &format!("{pair_key} {p_field}"));
         }
     }
 
@@ -1505,13 +1514,6 @@ fn oracle_kmeans_17_indices_hartigan_wong_gap_hierarchical_and_pca() {
     for (idx, k) in (2..=5).enumerate() {
         metrics.push(compute_kmeans_validity_indices(&points, &dist_mat, &assignments_by_k[idx], k, &wcss_by_k).unwrap());
     }
-    for i in 0..(metrics.len() - 1) {
-        let cb = metrics[i].mean_between_dist.unwrap();
-        let cw = metrics[i].mean_within_dist.unwrap();
-        let nb = metrics[i + 1].mean_between_dist.unwrap();
-        let nw = metrics[i + 1].mean_within_dist.unwrap();
-        metrics[i].frey = Some((nb - cb) / (nw - cw));
-    }
 
     for (idx, k) in (2..=5).enumerate() {
         let m = &metrics[idx];
@@ -1533,7 +1535,7 @@ fn oracle_kmeans_17_indices_hartigan_wong_gap_hierarchical_and_pca() {
         ] {
             assert_approx_eq(act.unwrap(), f64_at(o, key), tol, tol, key);
         }
-        for (act, key, tol) in [(m.hartigan, "hartigan", 1e-8), (m.krzanowski_lai, "krzanowski_lai", 1e-7), (m.frey, "frey", 1e-8)] {
+        for (act, key, tol) in [(m.hartigan, "hartigan", 1e-8), (m.krzanowski_lai, "krzanowski_lai", 1e-7)] {
             if let Some(exp) = o.get(key).as_f64() {
                 assert_approx_eq(act.unwrap(), exp, tol, tol, key);
             }
@@ -1543,16 +1545,55 @@ fn oracle_kmeans_17_indices_hartigan_wong_gap_hierarchical_and_pca() {
     let (gap_curve, gap_k) = compute_gap_statistic(&points, 5, 50, KMeansAlgorithm::HartiganWong, 2026).unwrap();
     assert_eq!(gap_k, 3, "Gap firstSEmax must select k = 3");
     assert_eq!(gap_curve.len(), 5);
-    let exp_log_w = json_f64_vec(km.get("gap_clusGap_seed2026_B50").get("logW"));
-    assert_approx_eq(gap_curve[0].log_w, exp_log_w[0], 1e-10, 1e-10, "Gap logW(k=1)");
-    assert_approx_eq(gap_curve[2].log_w, exp_log_w[2], 1e-10, 1e-10, "Gap logW(k=3)");
+    let gap_o = km.get("gap_clusGap_seed2026_B50");
+    let exp_log_w = json_f64_vec(gap_o.get("logW"));
+    let exp_e_log_w = json_f64_vec(gap_o.get("E_logW"));
+    let exp_gap = json_f64_vec(gap_o.get("gap"));
+    let exp_se = json_f64_vec(gap_o.get("se_sim"));
+    for idx in 0..5 {
+        assert_approx_eq(gap_curve[idx].log_w, exp_log_w[idx], 1e-9, 1e-9, &format!("Gap logW(k={})", idx + 1));
+        let mc_tol = (4.0 * exp_se[idx]).max(0.08);
+        assert_approx_eq(gap_curve[idx].expected_log_w, exp_e_log_w[idx], mc_tol, 0.05, &format!("Gap E_logW(k={})", idx + 1));
+        assert_approx_eq(gap_curve[idx].gap, exp_gap[idx], mc_tol, 0.15, &format!("Gap(k={})", idx + 1));
+        assert!(gap_curve[idx].se_sim.is_finite() && gap_curve[idx].se_sim > 0.0 && gap_curve[idx].se_sim < 0.25);
+    }
     assert!(gap_curve[2].gap > 1.2, "Gap(3) should strongly exceed 1.2, got {}", gap_curve[2].gap);
 
     let cons = consensus_optimal_k(&points, 2, 5, ClusterDistance::Euclidean, KMeansAlgorithm::HartiganWong, 42).unwrap();
     assert_eq!(cons.index_votes.len(), 17, "must evaluate all 17 consensus indices");
     assert_eq!(cons.optimal_k, 3, "17-index majority vote must select k = 3");
+    // Production `consensus_optimal_k` populates Frey across all k=2..=5 (using neighbor-padded k+1).
+    // On equilateral 3-cluster `points_30x2`, k=2 has 3 symmetric local minima, so exact numeric Frey
+    // verification is performed below on a deterministic 4-cluster fixture with unique k=2,3,4 optima;
+    // here we assert that Frey is finite for all evaluated k, < 1.0 at k=2, and votes k = 3.
+    assert!(cons.metrics_by_k.iter().all(|m| m.frey.is_some_and(f64::is_finite)));
+    assert!(cons.metrics_by_k[0].frey.unwrap() < 1.0, "Frey(k=2) must fall below 1.0");
     let frey_vote = cons.index_votes.iter().find(|v| v.index_name == "Frey").unwrap();
     assert_eq!(frey_vote.voted_k, Some(3), "Frey & van Groenewoud rule must vote k = 3 on points_30x2");
+
+    // Exact numeric production Frey & van Groenewoud (1972) oracle on 4 well-separated clusters
+    // at x = {0, 4, 16, 50} where k=2, 3, 4 partitions are unique (`stats_blackbox_python_oracles.py` §7).
+    let pts_frey: Vec<Vec<f64>> = vec![
+        vec![0.0, 0.0],
+        vec![0.2, 0.1],
+        vec![-0.1, 0.2],
+        vec![0.1, -0.2],
+        vec![4.0, 0.0],
+        vec![4.2, 0.1],
+        vec![3.9, 0.2],
+        vec![4.1, -0.2],
+        vec![16.0, 0.0],
+        vec![16.2, 0.1],
+        vec![15.9, 0.2],
+        vec![16.1, -0.2],
+        vec![50.0, 0.0],
+        vec![50.2, 0.1],
+        vec![49.9, 0.2],
+        vec![50.1, -0.2],
+    ];
+    let cons_frey = consensus_optimal_k(&pts_frey, 2, 4, ClusterDistance::Euclidean, KMeansAlgorithm::HartiganWong, 42).unwrap();
+    assert_approx_eq(cons_frey.metrics_by_k[0].frey.unwrap(), 2.159_543_277_677_499, 1e-9, 1e-9, "production Frey k=2 unique");
+    assert_approx_eq(cons_frey.metrics_by_k[1].frey.unwrap(), 3.096_117_932_640_469, 1e-9, 1e-9, "production Frey k=3 unique");
 
     let mq = kmeans_with_algorithm(&points, 3, ClusterDistance::Euclidean, KMeansAlgorithm::MacQueen, 42).unwrap();
     assert_eq!(mq.k, 3);
@@ -1817,10 +1858,8 @@ fn regression_rm_diagonal_pooling_and_two_factor_tukey_multi_slice() {
     }
     let sheet_rm = grouped_sheet_entries("rm_diag", "Row", "Col", &["R1", "R2", "R3"], &["C1", "C2", "C3"], s_count, &entries);
 
-    // RowFactorMatched (A within, B between): pooled MS = (MS_{S(B)} + (a - 1)*MS_{A×S(B)}) / a
-    let rm_row_fit =
-        fit_rm_two_way_anova_with_sphericity(&subj_data, "Row", "Col", RepeatedMeasuresDesign::RowFactorMatched, RmSphericityCorrection::None)
-            .unwrap();
+    // RowFactorMatched (A within, B between): independent R `stats::aov(y ~ R*C + Error(SC/R))`
+    // Satterthwaite diagonal SE/df (`crates/stats/tests/reference/stats_core_and_edge_oracles.R` §5).
     let res_row = run_kind(
         &sheet_rm,
         AnalysisKind::FactorialAnova(FactorialAnovaSpec {
@@ -1833,21 +1872,10 @@ fn regression_rm_diagonal_pooling_and_two_factor_tukey_multi_slice() {
     )
     .unwrap();
     let mc_row = tab_by_id(&res_row, "multiple-comparisons-preselected");
-    let ms_sb = rm_row_fit.anova.terms[1].ms / rm_row_fit.anova.terms[1].f_statistic.unwrap();
-    let ms_asb = rm_row_fit.anova.ms_residual;
-    let df_sb = rm_row_fit.term_error_dfs[1];
-    let df_asb = rm_row_fit.term_error_dfs[2];
-    let expected_se_row = (2.0 * ((ms_sb + 2.0 * ms_asb) / 3.0) / (s_count as f64)).sqrt();
-    let t1_r = ms_sb;
-    let t2_r = 2.0 * ms_asb;
-    let expected_df_row = (t1_r + t2_r).powi(2) / (t1_r * t1_r / df_sb + t2_r * t2_r / df_asb);
-    assert_approx_eq(cell_num(&mc_row.rows[0][1]), expected_se_row, 1e-10, 1e-10, "RowFactorMatched diagonal SE");
-    assert_approx_eq(cell_num(&mc_row.rows[0][3]), expected_df_row, 1e-10, 1e-10, "RowFactorMatched diagonal df");
+    assert_approx_eq(cell_num(&mc_row.rows[0][1]), 1.797_244_804_941_411, 1e-10, 1e-10, "RowFactorMatched diagonal SE");
+    assert_approx_eq(cell_num(&mc_row.rows[0][3]), 20.659_544_625_932_24, 1e-9, 1e-9, "RowFactorMatched diagonal df");
 
-    // BothFactorsMatched: Var = (2/S) * ((1/b)*MS_SA + (1/a)*MS_SB + (1 - 1/a - 1/b)*MS_SAB)
-    let rm_both_fit =
-        fit_rm_two_way_anova_with_sphericity(&subj_data, "Row", "Col", RepeatedMeasuresDesign::BothFactorsMatched, RmSphericityCorrection::None)
-            .unwrap();
+    // BothFactorsMatched: independent R `stats::aov(y ~ R*C + Error(S/(R*C)))` Satterthwaite diagonal SE/df.
     let res_both = run_kind(
         &sheet_rm,
         AnalysisKind::FactorialAnova(FactorialAnovaSpec {
@@ -1860,22 +1888,12 @@ fn regression_rm_diagonal_pooling_and_two_factor_tukey_multi_slice() {
     )
     .unwrap();
     let mc_both = tab_by_id(&res_both, "multiple-comparisons-preselected");
-    let ms_sa = rm_both_fit.anova.terms[0].ms / rm_both_fit.anova.terms[0].f_statistic.unwrap();
-    let ms_sb2 = rm_both_fit.anova.terms[1].ms / rm_both_fit.anova.terms[1].f_statistic.unwrap();
-    let ms_sab = rm_both_fit.anova.ms_residual;
-    let df_sa = rm_both_fit.term_error_dfs[0];
-    let df_sb2 = rm_both_fit.term_error_dfs[1];
-    let df_sab = rm_both_fit.term_error_dfs[2];
-    let w_a = ms_sa / 3.0;
-    let w_b = ms_sb2 / 3.0;
-    let w_ab = (1.0 - 2.0 / 3.0) * ms_sab;
-    let expected_se_both = (2.0 * (w_a + w_b + w_ab) / (s_count as f64)).sqrt();
-    let expected_df_both = (w_a + w_b + w_ab).powi(2) / (w_a * w_a / df_sa + w_b * w_b / df_sb2 + w_ab * w_ab / df_sab);
-    assert_approx_eq(cell_num(&mc_both.rows[0][1]), expected_se_both, 1e-10, 1e-10, "BothFactorsMatched diagonal SE");
-    assert_approx_eq(cell_num(&mc_both.rows[0][3]), expected_df_both, 1e-10, 1e-10, "BothFactorsMatched diagonal df");
+    assert_approx_eq(cell_num(&mc_both.rows[0][1]), 1.345_245_399_614_95, 1e-10, 1e-10, "BothFactorsMatched diagonal SE");
+    assert_approx_eq(cell_num(&mc_both.rows[0][3]), 19.437_637_374_508_984, 1e-9, 1e-9, "BothFactorsMatched diagonal df");
 
-    // 2. TwoFactorFamilies with TukeyHsd must adjust across all n_slices slices via max_studentized_range_sf
-    //    and therefore be strictly more conservative than PerSliceFamilies on the 3x3 table.
+    // 2. TwoFactorFamilies with TukeyHsd must adjust across all n_slices slices matching independent
+    //    `scipy.integrate.quad` + `scipy.stats.studentized_range.cdf` (`stats_blackbox_python_oracles.py` §4e)
+    //    and be strictly more conservative than PerSliceFamilies on the 3x3 table.
     let root = oracle_root();
     let ofd = root.get("r23_4_anova_kmeans_power").get("two_way_one_factor_diff");
     let sheet_3x3 = load_cell_grid_sheet(ofd, "f2_tukey", &["R1", "R2", "R3"], &["C1", "C2", "C3"], 4);
@@ -1899,15 +1917,24 @@ fn regression_rm_diagonal_pooling_and_two_factor_tukey_multi_slice() {
     .unwrap();
     let tab_2fam = tab_by_id(&r_2fam_tukey, "multiple-comparisons-family-factor-2");
     let tab_slice = tab_by_id(&r_slice_tukey, "multiple-comparisons-per-slice-factor-2");
+    assert_eq!(tab_2fam.rows.len(), 9);
     assert_eq!(tab_2fam.rows.len(), tab_slice.rows.len());
+    let expected_max3_p = [
+        1.023_024_107_582e-4,
+        2.433_967_018_466e-12,
+        1.735_855_273_942e-7,
+        1.041_261_016_379e-10,
+        3.090_491_061_476e-19,
+        4.337_159_790_803e-13,
+        1.909_823_017_600e-8,
+        5.766_295_400_605e-25,
+        5.759_170_275_531e-23,
+    ];
     let mut any_strictly_larger = false;
-    for (row_2, row_s) in tab_2fam.rows.iter().zip(tab_slice.rows.iter()) {
-        let q = cell_num(&row_2[2]);
-        let df = cell_num(&row_2[3]);
+    for (idx, ((row_2, row_s), &exp_p2)) in tab_2fam.rows.iter().zip(tab_slice.rows.iter()).zip(&expected_max3_p).enumerate() {
         let p_2 = cell_p(&row_2[5]);
         let p_s = cell_p(&row_s[5]);
-        let expected_p2 = curvebook_math::dist::max_studentized_range_sf(q, 3, 3, df).unwrap();
-        assert_approx_eq(p_2, expected_p2, 1e-12, 1e-12, "TwoFactorFamilies Tukey max_studentized_range_sf");
+        assert_approx_eq(p_2, exp_p2, 1e-16, 1e-5, &format!("TwoFactorFamilies Tukey[{idx}] scipy oracle"));
         assert!(p_2 >= p_s - 1e-15, "TwoFactorFamilies p ({p_2}) must be >= PerSliceFamilies p ({p_s})");
         if p_s > 1e-12 && p_s < 0.99 {
             assert!(p_2 > p_s, "TwoFactorFamilies Tukey p ({p_2}) must be strictly more conservative than PerSliceFamilies ({p_s})");

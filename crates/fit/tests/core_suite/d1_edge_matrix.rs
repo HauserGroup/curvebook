@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! D1 Edge Oracle Matrix for `crates/fit` (`Wave 2 G1`).
-//! Clean-room black-box provenance (2026-11-13): weighted regression, F-distribution, and AICc
-//! references generated independently via R 4.5.2 `stats` (`lm`, `optim`, `qf`, `pf`).
+//! Clean-room black-box provenance: weighted regression, F-distribution, and AICc references
+//! independently generated via R `stats` (`lm`, `nls`, `pf`) in
+//! `crates/fit/tests/reference/fit_edge_and_core_oracles.R` (§1).
 
 use curvebook_doc::{CiBound, ConfidenceLevel, FitMethod, ModelComparisonSpec, WeightingScheme};
 use curvebook_fit::diagnostics::{compare_models_aicc, compare_models_f_test};

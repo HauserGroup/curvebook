@@ -1,9 +1,12 @@
 # Independent D1 oracle script for R18.6 Standalone XY Simple Logistic Regression.
-# Verified with R 4.5.2 (stats::glm, stats::confint via MASS::confint.glm, stats::predict.glm).
+# Verified with R 4.5+ (`stats::glm`, `MASS::confint.glm`, `MASS::dose.p`, `stats::predict.glm`)
+# and cross-checked against black-box Python `statsmodels.api.GLM` + `sklearn.metrics.roc_auc_score`
+# in `crates/stats/tests/reference/stats_blackbox_python_oracles.py` §6.
 #
 # Run: Rscript crates/stats/tests/reference/r18_6_simple_logistic.R
 
 options(digits = 15)
+suppressPackageStartupMessages(library(MASS))
 
 profile_x50_ci <- function(x, y, fit, level = 0.95) {
   b <- coef(fit)
@@ -68,7 +71,7 @@ run_case <- function(label, x, y, x_new = numeric(0)) {
   p_hat <- fitted(fit)
   tjur <- mean(p_hat[y == 1]) - mean(p_hat[y == 0])
   cox_snell <- 1 - exp(-g2 / n)
-  x50 <- -b0 / b1
+  x50 <- as.numeric(MASS::dose.p(fit, p = 0.5))
   x50_ci <- profile_x50_ci(x, y, fit, 0.95)
 
   # Exact empirical ROC AUC (Mann-Whitney concordance)

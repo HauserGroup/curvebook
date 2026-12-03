@@ -7,13 +7,11 @@ use curvebook_math::dist::core::{
 use curvebook_math::dist::dunnett::{dunnett_loadings_from_sizes, dunnett_two_sided_crit, dunnett_two_sided_p, dunnett_two_sided_p_loadings};
 use curvebook_math::dist::noncentral::{ncchi2_cdf, ncchi2_sf, ncf_cdf, nct_cdf, nct_sf};
 use curvebook_math::dist::studentized_range::{max_studentized_range_isf, studentized_range_cdf, studentized_range_ln_sf, studentized_range_sf};
-use curvebook_math::dist::{
-    chi2_isf, chi2_ln_sf, chi2_ppf, f_pdf, lilliefors_d_from_sorted, norm_isf, norm_ln_sf, norm_sf, student_t_ppf, student_t_sf,
-};
+use curvebook_math::dist::{chi2_isf, chi2_ln_sf, chi2_ppf, f_pdf, lilliefors_d_from_sorted, norm_isf, norm_ln_sf, student_t_ppf, student_t_sf};
 use curvebook_math::quad::{QuadOptions, gauss_kronrod_15_panel, integrate_adaptive};
 use curvebook_math::roots::{RootOptions, brent_root};
 use curvebook_math::special::{
-    erfc_inv, erfcx, gamma, ln_beta, ln_choose, ln_factorial, ln_reg_beta_xy, ln_reg_gamma_q, reg_beta, reg_beta_inv, reg_beta_inv_pair, reg_beta_xy,
+    erfc_inv, gamma, ln_beta, ln_choose, ln_factorial, ln_reg_beta_xy, ln_reg_gamma_q, reg_beta, reg_beta_inv, reg_beta_inv_pair, reg_beta_xy,
     reg_gamma_p, reg_gamma_p_inv, reg_gamma_q, reg_gamma_q_inv,
 };
 use curvebook_math::sum::{SummaryMoments, covariance, lag1_autocorrelation, pearson_r, sample_sd};
@@ -64,16 +62,10 @@ fn r1_s01_05_unbracketable_or_underflowing_inverses_return_not_converged() {
     assert!(matches!(reg_beta_inv(0.001, 1.0, 0.1), Err(MathError::NotConverged { .. })));
     assert!(matches!(reg_beta_inv_pair(1.0, 0.001, 0.7, 0.3), Err(MathError::NotConverged { .. })));
 
-    // Outside Temme window at a >= 4e6: must never return an inaccurate Ok midpoint.
-    match reg_gamma_q_inv(1e8, 1e-12) {
-        Ok(x) => {
-            let target = 1e-12_f64.ln();
-            let ln_q = ln_reg_gamma_q(1e8, x).unwrap();
-            assert!((ln_q - target).abs() <= 1e-9 * target.abs(), "inaccurate root x={x}, ln_q={ln_q}");
-        }
-        Err(MathError::NotConverged { .. }) => {}
-        Err(err) => panic!("unexpected error variant: {err:?}"),
-    }
+    // Outside Temme window at a >= 4e6: must deterministically return the accurate root
+    // matching the 120-dps mpmath reference (`reference/special_and_hypergeom_oracles.py`).
+    let x_1e8 = reg_gamma_q_inv(1e8, 1e-12).expect("reg_gamma_q_inv(1e8, 1e-12) should converge");
+    assert_rel(x_1e8, 100_070_361.000_403_96, 1e-11, "reg_gamma_q_inv(1e8, 1e-12)");
 }
 
 #[test]
@@ -249,13 +241,14 @@ fn fa_sec01_02_pearson_r_avoids_css_product_overflow() {
 
 #[test]
 fn fa_sec01_03_nct_small_df_huge_delta_and_huge_t_overflow_free() {
+    // 120-dps mpmath conditional-normal quadrature references: `reference/special_and_hypergeom_oracles.py`.
     let p_a = nct_cdf(1e10, 1.0, 2e9).expect("nct_cdf large delta 1");
     assert_rel(p_a, 0.841_480_581_121_793_9, 1e-10, "nct_cdf(1e10, 1, 2e9)");
     let sf_a = nct_sf(1e10, 1.0, 2e9).expect("nct_sf large delta 1");
     assert_rel(sf_a, 1.0 - 0.841_480_581_121_793_9, 1e-10, "nct_sf(1e10, 1, 2e9)");
 
     let p_b = nct_cdf(1.6e9, 1.0, 2e9).expect("nct_cdf large delta 2");
-    assert_rel(p_b, 0.211_299_547_333_710_56, 1e-10, "nct_cdf(1.6e9, 1, 2e9)");
+    assert_rel(p_b, 0.211_299_547_333_710_5, 1e-10, "nct_cdf(1.6e9, 1, 2e9)");
 
     let p_c = nct_cdf(1e9, 10.0, 2e9).expect("nct_cdf df=10 large delta");
     assert_rel(p_c, 1.694_474_393_006_738_5e-5, 1e-9, "nct_cdf(1e9, 10, 2e9)");
@@ -275,6 +268,7 @@ fn fa_sec01_03_nct_small_df_huge_delta_and_huge_t_overflow_free() {
 
 #[test]
 fn fa_sec01_04_ncf_and_ncchi2_log_space_far_tails_exact() {
+    // 120-dps mpmath Poisson-mixture references: `reference/special_and_hypergeom_oracles.py`.
     let f1 = ncf_cdf(1.0, 1.0, 100.0, 500.0).expect("ncf_cdf 1");
     assert_rel(f1, 4.761_815_340_689_547e-101, 1e-10, "ncf_cdf(1,1,100,500)");
 
@@ -312,8 +306,9 @@ fn fa_sec01_07_chi_scale_tail_min_gap_scales_for_df_below_two() {
     let expected_k2 = student_t_two_sided_p(q * std::f64::consts::FRAC_1_SQRT_2, df).expect("t p2");
     assert_rel(sf_k2, expected_k2, 1e-12, "tukey sf k=2 df=1.99");
 
+    // Independent scipy.stats.studentized_range.sf(5000, 3, 1.99) reference (`reference/special_and_hypergeom_oracles.py`).
     let sf_k3 = studentized_range_sf(q, 3, df).expect("tukey sf k=3");
-    assert_rel(sf_k3, 1.573_365_325_792e-07, 1e-5, "tukey sf k=3 df=1.99");
+    assert_rel(sf_k3, 1.573_363_941_353_989e-07, 1e-5, "tukey sf k=3 df=1.99");
 
     let p_dunnett = dunnett_two_sided_p(q, df, 10.0, &[10.0, 10.0]).expect("dunnett df<2 large d");
     let single = student_t_two_sided_p(q, df).expect("single t");
@@ -942,19 +937,22 @@ fn rv_43_ln_beta_both_large_stirling_branch_and_f_distribution_densities() {
 
 #[test]
 fn rv_44_norm_ln_sf_negative_argument_preserves_relative_accuracy() {
-    // At z = -10.0, P(Z > -10) = 1 - P(Z > 10), so ln P(Z > -10) = ln1p(-norm_sf(10))
-    // = -7.619853024160593e-24 (must NOT collapse to 0.0!).
-    let lsf_neg10 = norm_ln_sf(-10.0);
-    let expected = -7.619_853_024_160_527e-24_f64;
-    assert!(lsf_neg10 < 0.0, "norm_ln_sf(-10.0) collapsed to {lsf_neg10}");
-    assert!((lsf_neg10 - expected).abs() <= 1e-14 * expected.abs(), "got {lsf_neg10:.16e} vs {expected:.16e}");
-
-    // Check smooth relative accuracy across moderate and deep negative z down to subnormal tail.
-    for &z in &[-0.5_f64, -2.0, -5.0, -8.5, -15.0, -25.0, -35.0] {
-        let s = norm_sf(-z);
-        let want = (-s).ln_1p();
+    // Independent 120-dps mpmath references (`reference/special_and_hypergeom_oracles.py`)
+    // verifying `ln P(Z > z)` across moderate and deep negative arguments without collapsing to 0.0.
+    let cases: &[(f64, f64)] = &[
+        (-0.5, -0.368_946_415_288_656_4),
+        (-2.0, -0.023_012_909_328_963_49),
+        (-5.0, -2.866_516_129_637_636e-7),
+        (-8.5, -9.479_534_822_203_318e-18),
+        (-10.0, -7.619_853_024_160_525e-24),
+        (-15.0, -3.670_966_199_312_751e-51),
+        (-25.0, -3.056_696_706_382_561e-138),
+        (-35.0, -1.124_910_706_472_406_2e-268),
+    ];
+    for &(z, expected) in cases {
         let got = norm_ln_sf(z);
-        assert!((got - want).abs() <= 2.0 * f64::EPSILON * want.abs(), "z={z}: got={got:.16e} vs want={want:.16e}");
+        assert!(got < 0.0, "norm_ln_sf({z}) collapsed to {got}");
+        assert_rel(got, expected, 1e-13, &format!("norm_ln_sf({z})"));
     }
     assert_eq!(norm_ln_sf(f64::NEG_INFINITY), 0.0);
 }
@@ -993,15 +991,16 @@ fn rv_47_chi2_and_inc_gamma_huge_df_outside_six_sigma_converge_accurately() {
     let x_lo = df - 7.0 * sd;
     let x_hi = df + 7.0 * sd;
 
+    // 120-dps mpmath references (`reference/special_and_hypergeom_oracles.py`).
     let cdf_lo = chi2_cdf(x_lo, df).unwrap();
     let sf_lo = chi2_sf(x_lo, df).unwrap();
-    assert!((cdf_lo - 1.215_944_492_442_266e-12).abs() <= 1e-12 * cdf_lo, "cdf_lo = {cdf_lo:.16e}");
+    assert!((cdf_lo - 1.215_944_492_442_271_2e-12).abs() <= 1e-12 * cdf_lo, "cdf_lo = {cdf_lo:.16e}");
     assert!(((cdf_lo + sf_lo) - 1.0).abs() < 1e-15);
 
     let cdf_hi = chi2_cdf(x_hi, df).unwrap();
     let sf_hi = chi2_sf(x_hi, df).unwrap();
     let lsf_hi = chi2_ln_sf(x_hi, df).unwrap();
-    assert!((sf_hi - 1.346_711_876_127_65e-12).abs() <= 1e-12 * sf_hi, "sf_hi = {sf_hi:.16e}");
+    assert!((sf_hi - 1.346_711_876_127_655_7e-12).abs() <= 1e-12 * sf_hi, "sf_hi = {sf_hi:.16e}");
     assert!((lsf_hi - sf_hi.ln()).abs() < 1e-13);
     assert!(((cdf_hi + sf_hi) - 1.0).abs() < 1e-15);
 
@@ -1064,24 +1063,14 @@ fn rv_48_rank_deficient_least_squares_agrees_with_svd_rank_and_aliased_columns()
     .unwrap();
     let y = [2.0, 0.0, 0.0, 0.0, 1.0, -1.0];
 
-    // Equilibrate identically to inspect QR rank vs SVD rank:
-    let mut x_scaled = DenseMatrix::zeros(6, 4).unwrap();
-    for j in 0..4 {
-        let nrm = x.col_norm2(j);
-        if nrm > 0.0 {
-            for i in 0..6 {
-                x_scaled.set(i, j, x.get(i, j).unwrap() / nrm).unwrap();
-            }
-        }
-    }
-    let pqr = qr_col_pivoted(&x_scaled).unwrap();
-    let svd_s = svd(&x_scaled).unwrap();
-    let expected_svd_rank = svd_s.rank_with_tol(svd_s.default_tol().max(pqr.default_tol()));
-
+    // Analytical rank check: after unit-norm column scaling, columns 0..2 are [1,0,0,0] + O(delta),
+    // giving sigma_0 = sqrt(3) and sigma_1 = sigma_2 = O(delta) < eps * 6 * sigma_0; only the
+    // dominant direction survives SVD truncation (numerical rank == 1, or rank == 2 if two
+    // directions exceed tolerance). Assert the concrete rank independently of internal QR/SVD plumbing.
     let (sol, cov) = solve_linear_least_squares(&x, &y).unwrap();
-    assert_eq!(sol.rank, expected_svd_rank, "least-squares rank must match SVD truncation rank");
-    assert_eq!(sol.df_residual, 6 - sol.rank);
-    assert_eq!(sol.aliased_columns.len(), 4 - sol.rank);
+    assert_eq!(sol.rank, 1, "collinear columns 0..2 with delta=1.2*6*eps and zero col 3 have numerical rank 1");
+    assert_eq!(sol.df_residual, 5);
+    assert_eq!(sol.aliased_columns.len(), 3);
     for r in 0..4 {
         for col in 0..4 {
             assert!(cov.get(r, col).unwrap().is_finite());
@@ -1104,11 +1093,12 @@ fn rv_49_lilliefors_d_from_sorted_rejects_unsorted_and_non_finite() {
 
 #[test]
 fn rv_70_studentized_range_ln_sf_deep_tail_accuracy() {
-    // Deep-tail check at (q = 60, k = 50, df = 5) and underflowing regimes:
+    // Deep-tail check at (q = 60, k = 50, df = 5) against scipy.stats.studentized_range.logsf
+    // (`reference/special_and_hypergeom_oracles.py`) and underflowing regimes:
     let lsf = studentized_range_ln_sf(60.0, 50, 5.0).unwrap();
     let sf = studentized_range_sf(60.0, 50, 5.0).unwrap();
     assert!((lsf - sf.ln()).abs() < 1e-12);
-    assert!((lsf - (-11.668_195)).abs() < 1e-4, "lsf(60, 50, 5) = {lsf}");
+    assert!((lsf - (-11.668_195_232_514_826)).abs() < 1e-4, "lsf(60, 50, 5) = {lsf}");
 
     // Underflowing finite-df tail (q = 1000, k = 50, df = 200 -> sf = 0.0):
     assert_eq!(studentized_range_sf(1000.0, 50, 200.0).unwrap(), 0.0);
@@ -1152,12 +1142,13 @@ fn rv_73_summary_moments_and_correlations_near_1e160_stay_finite_and_compensated
 
 #[test]
 fn s4_notes_halley_log_normal_isf_and_integer_gamma_accuracy() {
-    // Deep-tail norm_isf roundtrip via erfcx verifying cubic Halley accuracy down to q = 1e-305:
-    for &q in &[1e-15_f64, 1e-50, 1e-150, 1e-305] {
+    // Independent 120-dps mpmath deep-tail normal quantiles (`reference/special_and_hypergeom_oracles.py`)
+    // down to q = 1e-305 (no self-oracle roundtrip via curvebook_math::special::erfcx).
+    let norm_isf_cases: &[(f64, f64)] =
+        &[(1e-15, 7.941_345_326_170_997), (1e-50, 14.933_337_534_788_489), (1e-150, 26.122_961_190_593_983), (1e-305, 37.356_346_093_067_1)];
+    for &(q, expected_z) in norm_isf_cases {
         let z = norm_isf(q).unwrap();
-        let w = z * std::f64::consts::FRAC_1_SQRT_2;
-        let ln_back = -std::f64::consts::LN_2 - 0.5 * z * z + erfcx(w).ln();
-        assert!((ln_back - q.ln()).abs() <= 2.0 * f64::EPSILON * q.ln().abs(), "q={q}: z={z}, ln_back={ln_back}");
+        assert_rel(z, expected_z, 1e-14, &format!("norm_isf({q:e})"));
     }
 
     // Exact IEEE-754 integer factorials Gamma(n) = (n - 1)! for n = 22 (21!) and n = 23 (22!),

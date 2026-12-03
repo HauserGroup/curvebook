@@ -6,38 +6,39 @@
 
 options(digits = 15)
 
-cat("=== 1. Greedy Hessian Identifiability (kappa(H) > 10 / sqrt(eps_mach)) ===\n")
+cat("=== 1. Hessian Condition Number & Reduced-Subspace SE (base::kappa & stats::lm) ===\n")
 eps_mach <- .Machine$double.eps
 kappa_thresh <- 10.0 / sqrt(eps_mach)
 cat(sprintf("eps_mach      = %.17e\n", eps_mach))
 cat(sprintf("kappa_thresh  = %.17e\n", kappa_thresh))
 
-# Construct a 3-parameter linear-in-parameters model Y = A*X + B + C*(1e-6 * X^2)
-# on X = 0..11 so H = 2 * J^T J has kappa(H) > 6.71e8, while dropping C leaves
-# well-conditioned (A, B) with kappa(H_{A,B}) << 1e3.
 xs <- as.numeric(0:11)
 noise <- c(0.02, -0.015, 0.01, -0.025, 0.015, -0.01, 0.02, -0.02, 0.005, -0.015, 0.025, -0.01)
 ys <- 1.5 + 2.5 * xs + noise
-J <- cbind(xs, rep(1.0, length(xs)), 1e-6 * xs^2)
-H <- 2.0 * crossprod(J)
-sv_full <- svd(H)$d
-kappa_full <- max(sv_full) / min(sv_full)
-cat(sprintf("kappa(H_full) = %.12e\n", kappa_full))
-for (drop_idx in 1:3) {
-  sub <- H[-drop_idx, -drop_idx, drop = FALSE]
-  sv <- svd(sub)$d
-  cat(sprintf("kappa(H_-%d)   = %.12e\n", drop_idx, max(sv) / min(sv)))
-}
-# Reduced-subspace OLS fit on (A, B) with df = N - K_full = 12 - 3 = 9 (matching solver df)
-fit_full <- lm(ys ~ xs + I(1e-6 * xs^2))
+
+# 1a. Unscaled condition number on [X, 1, 1e-6 * X^2] via base::kappa(exact = TRUE)
+J_scaled <- cbind(xs, rep(1.0, length(xs)), 1e-6 * xs^2)
+H_scaled <- 2.0 * crossprod(J_scaled)
+cat(sprintf("kappa(H_scaled) = %.12e\n", kappa(H_scaled, exact = TRUE)))
+
+# 1b. Truly collinear parameterization Y = A*X + B + C*(X + 1 + 1e-5*X^2) matching
+#     `d1_r18_2_identifiability_compare.rs`: equilibrated correlation Hessian via stats::cov2cor
+#     and exact reduced-subspace SE via stats::lm + stats::vcov.
+J_col <- cbind(xs, rep(1.0, length(xs)), xs + 1.0 + 1e-5 * xs^2)
+H_col <- 2.0 * crossprod(J_col)
+H_eq <- cov2cor(H_col)
+cat(sprintf("kappa(H_eq_full) = %.12e\n", kappa(H_eq, exact = TRUE)))
+cat(sprintf("kappa(H_eq_-3)   = %.12f\n", kappa(H_eq[-3, -3, drop = FALSE], exact = TRUE)))
+
+fit_full <- lm(ys ~ xs + I(xs + 1.0 + 1e-5 * xs^2))
+fit_ab <- lm(ys ~ xs)
 rss_full <- sum(resid(fit_full)^2)
-s2_full <- rss_full / (length(xs) - 3)
-J_ab <- J[, 1:2]
-cov_ab <- s2_full * solve(crossprod(J_ab))
-se_ab <- sqrt(diag(cov_ab))
-cat(sprintf("RSS_full      = %.15f\n", rss_full))
-cat(sprintf("SE_A (sub)    = %.15f\n", se_ab[1]))
-cat(sprintf("SE_B (sub)    = %.15f\n", se_ab[2]))
+s2_full <- rss_full / df.residual(fit_full)
+s2_ab <- sum(resid(fit_ab)^2) / df.residual(fit_ab)
+se_ab <- sqrt(diag(vcov(fit_ab)) * (s2_full / s2_ab))
+cat(sprintf("RSS_full         = %.15f\n", rss_full))
+cat(sprintf("SE_A (sub)       = %.15f\n", se_ab["xs"]))
+cat(sprintf("SE_B (sub)       = %.15f\n", se_ab["(Intercept)"]))
 
 cat("\n=== 2. Model Comparison Questions (4PL / 3PL) ===\n")
 x_dr <- c(-9, -8, -7.5, -7, -6.5, -6, -5.5, -5, -4)

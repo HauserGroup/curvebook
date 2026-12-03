@@ -727,13 +727,16 @@ fn baseline_first_and_last_linear_affine_invariance_unbalanced_and_equal_anchor(
 
     for (op, expected) in [(BaselineOperation::Difference, 0.0), (BaselineOperation::Ratio, 1.0)] {
         let out = execute_remove_baseline_kind(&rep_s, &kind, op, &ctx).unwrap();
+        let mut checked = 0usize;
         for (r, row) in as_grouped(&out.data_sheet).data_sets[0].cells.iter().enumerate() {
             for cell in row {
                 if let Some(v) = cell.active_number() {
                     assert_approx_eq(v, expected, LINEAR_TOL, 0.0, &format!("affine {op:?} invariance row {r}"));
+                    checked += 1;
                 }
             }
         }
+        assert_eq!(checked, 14, "expected all 14 active replicate cells to be verified for {op:?}");
     }
 
     // Overlapping windows collapsing to identical active row coordinate (r = 2, B = 10.0) avoid 0/0 NaN.

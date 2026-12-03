@@ -438,7 +438,8 @@ fn d1_oracle_lineweaver_burk_exact_and_noisy_match_r_4_5_2() {
     assert_approx_eq(rs0.lookup_scalar("Lineweaver-Burk R squared", Some(0)).unwrap(), 1.0, 1e-12, 0.0, "exact R2");
     assert!(rs0.checklist.iter().any(|c| c.status == ChecklistStatus::Warn && c.assumption.contains("distortion")));
 
-    // 2. Noisy kinetics verified against R 4.5.2 `stats::lm(I(1/v) ~ I(1/s))`.
+    // 2. Noisy kinetics verified against R `stats::lm(I(1/v) ~ I(1/s))`
+    //    (committed generator: `crates/transform/tests/reference/r23_transform_oracles.R` -> `lineweaver_burk`).
     let s_lb = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0];
     let v_lb = [18.5, 31.2, 48.0, 64.5, 78.2, 86.4];
     let xy_n = xy_single("xy-lb-noisy", &s_lb, &[&v_lb]);
