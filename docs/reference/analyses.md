@@ -180,7 +180,7 @@ This analysis runs a separate independent or paired two-group comparison on ever
 - **Diagnostic checks:** The checklist reports how many rows were tested and how many were skipped (too few replicates, or zero variance). It also states which error-rate family the chosen method controls (`FWER` or `FDR`).
 - **Edge cases and limits:** [Pre-summarized subcolumns](tables.md#subcolumn-modes) are always rejected with `insufficient_data`, because each row needs raw replicates. When a Column table is split into groups, at least 4 columns must be selected, and the count must be even when `paired: true`.
 - **References and verification:**
-  - References: Benjamini & Hochberg (1995); Benjamini, Krieger & Yekutieli (2006); Holm (1979); Šídák (1967).
+  - References: Benjamini & Hochberg (1995); Benjamini & Yekutieli (2001); Benjamini, Krieger & Yekutieli (2006); Dunn (1961); Fisher (1935); Hochberg (1988); Holland & Copenhaver (1987); Holm (1979); Hommel (1988); Sarkar & Chang (1997); Sarkar (1998); Wright (1992); Šídák (1967).
   - Verified against: `R 4.5.2` and `statsmodels 0.15.0` (`multipletests(method="fdr_tsbky")`) ([statistics evidence](../evidence/statistics.md)).
 
 ---
