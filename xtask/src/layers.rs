@@ -1123,9 +1123,8 @@ mod tests {
         dir.write("crates/engine/tests/suite/gap_new.rs", "#[test] fn bad_gap() {}\n");
         dir.write("crates/engine/tests/suite/gap.rs", "#[test] fn bad_gap_bare() {}\n");
         dir.write("crates/engine/tests/r22_extra.rs", "#[test] fn t() {}\n");
-        // Within cap (1 #[test] + ignored comment #[test]) -> passes; second #[test] triggers cap growth failure.
-        let &(gf_path, _) = GRANDFATHERED_LEGACY_TEST_FILES.iter().find(|&&(_, cap)| cap == 1).expect("cap-1 grandfathered entry");
-        dir.write(gf_path, "// #[test]\n#[test] fn grandfathered() {}\n");
+        // Legacy test allowlist is empty: every wave/audit/gap test file is rejected outright.
+        assert!(GRANDFATHERED_LEGACY_TEST_FILES.is_empty(), "legacy test allowlist must stay empty");
         // src/** near-misses & violations (Rule 3 + gap_statistic algorithm exemption).
         dir.write("crates/chart/src/multivariate_layout/diagnostics/mod.rs", "mod gap_statistic;\n");
         dir.write("crates/chart/src/multivariate_layout/diagnostics/gap_statistic.rs", "pub fn gap_stat() {}\n");
@@ -1149,17 +1148,14 @@ mod tests {
         assert!(bin_viol.iter().any(|v| v.rule == "banned-test-filename" && v.path == "crates/engine/tests/suite/gap.rs"));
         assert!(bin_viol.iter().any(|v| v.rule == "banned-src-module" && v.path == "crates/engine/src/audit_new_src.rs"));
         assert!(bin_viol.iter().any(|v| v.rule == "banned-src-module" && v.path == "crates/engine/src/lib.rs"));
-        assert!(!bin_viol.iter().any(|v| v.path == gf_path
-            || v.path.ends_with("behavior_domain.rs")
+        assert!(!bin_viol.iter().any(|v| v.path.ends_with("behavior_domain.rs")
             || v.path.ends_with("gap_statistic.rs")
             || v.path.ends_with("diagnostics/mod.rs")
             || v.path.ends_with("doc/src/analysis.rs")));
 
-        // Exceeding grandfathered test caps in either tests/** or src/** inline mod must fail.
-        dir.write(gf_path, "#[test] fn a() {}\n#[test] fn b() {}\n");
+        // Exceeding grandfathered test caps in src/** inline mod must fail.
         dir.write("crates/doc/src/analysis.rs", "#[cfg(test)] mod r18_5_linear_spec_tests { #[test] fn a() {} #[test] fn b() {} }\n");
         let growth_viol = check_integration_test_binaries(dir.path());
-        assert!(growth_viol.iter().any(|v| v.rule == "grandfathered-test-growth" && v.path == gf_path), "{growth_viol:?}");
         assert!(growth_viol.iter().any(|v| v.rule == "grandfathered-test-growth" && v.path == "crates/doc/src/analysis.rs"), "{growth_viol:?}");
 
         // Verify linear-time whitespace preservation and accurate line mapping across large blanked spans.
