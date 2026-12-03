@@ -277,12 +277,15 @@ mod tests {
     fn erf_and_erfc_match_nist_reference_values() {
         // Abramowitz & Stegun / NIST DLMF Table values:
         assert_eq!(erf(0.0), 0.0);
+        // oracle: NIST DLMF §7.2 / Abramowitz & Stegun Table 7.1 / Python 3 math.erf
         assert!((erf(0.5) - 0.520_499_877_813_046_5).abs() < 1e-15);
         assert!((erf(1.0) - 0.842_700_792_949_714_9).abs() < 1e-15);
+        // oracle: NIST DLMF §7.2 / Abramowitz & Stegun Table 7.1 / Python 3 math.erfc
         assert!((erfc(1.0) - 0.157_299_207_050_285_1).abs() < 1e-15);
         assert!((erfc(2.0) - 0.004_677_734_981_047_266).abs() < 1e-17);
         assert!((erfc(5.0) - 1.537_459_794_428_035e-12).abs() / 1.537e-12 < 1e-14);
         assert!((erfc(10.0) - 2.088_487_583_762_545e-45).abs() / 2.088e-45 < 1e-14);
+        // oracle: NIST DLMF §7.12.1 asymptotic expansion for erfcx(100) = exp(100^2) * erfc(100), verified in Python 3
         assert!((erfcx(100.0) - 0.005_641_613_782_989_433).abs() < 1e-16);
     }
 
@@ -295,6 +298,7 @@ mod tests {
             let tol = 1e-13_f64.max(4.0 * f64::EPSILON * q.ln().abs());
             assert!((ln_q_back - q.ln()).abs() <= tol, "q={q}: z={z}, ln_q_back={ln_q_back} vs {}", q.ln());
         }
+        // oracle: R 4.6.1 stats::qnorm(0.975) = 1.959963984540054
         assert!((norm_ppf_raw(0.975).unwrap() - 1.959_963_984_540_054).abs() < 1e-14);
         assert!((erfc(erfc_inv(1e-30).unwrap()) - 1e-30).abs() / 1e-30 < 1e-13);
     }

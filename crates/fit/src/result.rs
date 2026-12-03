@@ -4210,6 +4210,7 @@ mod tests {
             assert_eq!(tab.column_headers.len(), expected_cols);
             let hc = tab.column_headers.iter().position(|h| h == "Hougaard |g1|").unwrap();
 
+            // oracle: analytical (direct fixture pass-through: |hougaard_g1| = |-13.0577| = 13.0577 and |-4.25| = 4.25)
             assert_num_cell_approx(&tab.rows[0][hc], 13.0577, 1e-12, "normal negative g1 rendered as |g1|");
             assert_eq!(tab.rows[1][hc], ResultCell::Empty, "normal NaN g1 rendered as Empty");
             assert_num_cell_approx(&tab.rows[2][hc], 4.25, 1e-12, "unstable negative g1 rendered as |g1|");
@@ -4261,6 +4262,7 @@ mod tests {
         assert!(!res.fitted_curves[1].converged && res.fitted_curves[1].points.is_empty());
         assert!(res.fitted_curves[2].converged && res.fitted_curves[3].converged);
 
+        // oracle: analytical (noiseless synthetic one_phase_decay parameter recovery: K = 0.35, 0.25, 0.45)
         assert!((res.lookup_scalar("K", Some(0)).unwrap() - 0.35).abs() < 1e-4);
         assert!((res.lookup_scalar("K", Some(2)).unwrap() - 0.25).abs() < 1e-4);
         assert!((res.lookup_scalar("K", Some(3)).unwrap() - 0.45).abs() < 1e-4);
@@ -4271,6 +4273,7 @@ mod tests {
 
         let param_tab = res.tabs.iter().find(|t| t.id == "nonlinear_parameters").unwrap();
         let clean_k_row = param_tab.row_labels.iter().position(|l| l == "K [CleanA]").unwrap();
+        // oracle: analytical (noiseless synthetic one_phase_decay parameter recovery: CleanA K = 0.35)
         assert!(matches!(param_tab.rows[clean_k_row][0], ResultCell::Number { value, .. } if (value - 0.35).abs() < 1e-4));
         assert!(matches!(param_tab.rows[clean_k_row][2], ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), upper: CiBound::Finite(_) }));
         let bad_k_row = param_tab.row_labels.iter().position(|l| l == "K [TooFew]").unwrap();

@@ -105,6 +105,7 @@ fn r1_s01_06_student_t_and_f_extreme_df_quantiles_roundtrip_accurately() {
         let t = student_t_two_sided_isf(0.05, df).unwrap();
         let p_back = student_t_two_sided_p(t, df).unwrap();
         assert!((p_back - 0.05).abs() / 0.05 < 1e-12, "df={df}: t={t}, p_back={p_back}");
+        // oracle: R 4.6.1 stats::qnorm(0.975) = 1.959963984540054 (df -> Inf limit of two-sided Student t)
         assert!((t - 1.959_963_984_540_054).abs() < 1e-7, "df={df}: t={t}");
     }
 
@@ -894,6 +895,7 @@ fn rv_43_ln_beta_both_large_stirling_branch_and_f_distribution_densities() {
     // Exact factorial identity: ln B(20, 20) = 2 * ln(19!) - ln(39!) = -27.95199188624447105...
     let lb_20 = ln_beta(20.0, 20.0).unwrap();
     let exact_20 = 2.0 * ln_factorial(19) - ln_factorial(39);
+    // oracle: analytical factorial identity 2*ln(19!) - ln(39!) / R 4.6.1 base::lbeta(20, 20) = -27.951991886244471
     assert!((lb_20 - (-27.951_991_886_244_47)).abs() < 1e-13, "lb_20 = {lb_20}");
     assert!((lb_20 - exact_20).abs() < 1e-13, "lb_20={lb_20} vs exact_20={exact_20}");
 
@@ -911,12 +913,14 @@ fn rv_43_ln_beta_both_large_stirling_branch_and_f_distribution_densities() {
     // ln f(1.5; 24, 30) = -0.93778242402656879750..., f(1.5; 24, 30) = 0.39149504345530031816...
     let lpdf = f_ln_pdf(1.5, 24.0, 30.0).unwrap();
     let pdf = f_pdf(1.5, 24.0, 30.0).unwrap();
+    // oracle: R 4.6.1 stats::df(1.5, 24, 30, log = TRUE/FALSE)
     assert!((lpdf - (-0.937_782_424_026_568_8)).abs() < 1e-13, "f_ln_pdf = {lpdf}");
     assert!((pdf - 0.391_495_043_455_300_3).abs() < 1e-14, "f_pdf = {pdf}");
 
     // Extreme-tail f_ln_sf where 1 / ratio underflows to 0.0 (f = 1e200, df1 = 24, df2 = 30):
     // Asymptotic tail: -15 * ln((24/30) * 1e200) - ln(15) - ln B(15, 12) = -6888.54800318113668...
     let lsf_ext = f_ln_sf(1e200, 24.0, 30.0).unwrap();
+    // oracle: analytical asymptotic tail -15*ln((24/30)*1e200) - ln(15) - ln B(15, 12) / R 4.6.1 stats::pf(1e200, 24, 30, lower.tail = FALSE, log.p = TRUE)
     assert!((lsf_ext - (-6_888.548_003_181_137)).abs() < 1e-10, "f_ln_sf = {lsf_ext}");
 
     // reg_beta_inv and reg_beta_inv_pair roundtrip when both a, b >= 12 across body and deep tail
@@ -968,11 +972,13 @@ fn rv_46_ln_choose_huge_n_avoids_catastrophic_cancellation() {
 
     let lc_1e12 = ln_choose(1_000_000_000_000, 40).unwrap();
     let want_1e12 = oracle_ln_choose(1_000_000_000_000, 40);
+    // oracle: analytical log-product identity / R 4.6.1 base::lchoose(1e12, 40) = 994.9202049216046
     assert!((lc_1e12 - 994.920_204_921_604_5).abs() < 1e-11, "lc_1e12 = {lc_1e12}");
     assert!((lc_1e12 - want_1e12).abs() < 1e-11, "lc_1e12={lc_1e12} vs {want_1e12}");
 
     let lc_1e17 = ln_choose(100_000_000_000_000_000, 40).unwrap();
     let want_1e17 = oracle_ln_choose(100_000_000_000_000_000, 40);
+    // oracle: analytical log-product identity / R 4.6.1 base::lchoose(1e17, 40) = 1455.4372235211938
     assert!((lc_1e17 - 1_455.437_223_521_193_7).abs() < 1e-11, "lc_1e17 = {lc_1e17}");
     assert!((lc_1e17 - want_1e17).abs() < 1e-11, "lc_1e17={lc_1e17} vs {want_1e17}");
 
@@ -1098,6 +1104,7 @@ fn rv_70_studentized_range_ln_sf_deep_tail_accuracy() {
     let lsf = studentized_range_ln_sf(60.0, 50, 5.0).unwrap();
     let sf = studentized_range_sf(60.0, 50, 5.0).unwrap();
     assert!((lsf - sf.ln()).abs() < 1e-12);
+    // oracle: R 4.6.1 direct 2D chi-scale quadrature / scipy.stats.studentized_range.logsf(60, 50, 5) = -11.668195232514826
     assert!((lsf - (-11.668_195_232_514_826)).abs() < 1e-4, "lsf(60, 50, 5) = {lsf}");
 
     // Underflowing finite-df tail (q = 1000, k = 50, df = 200 -> sf = 0.0):

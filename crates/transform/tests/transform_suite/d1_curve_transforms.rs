@@ -456,6 +456,7 @@ fn d1_oracle_lineweaver_burk_exact_and_noisy_match_r_4_5_2() {
         assert_approx_eq(out_n.x_summary_at(r).unwrap().unwrap(), 1.0 / s, 1e-14, 1e-14, "1/S cell");
         assert_approx_eq(out_n.data_sets[0].cells[r][0].active_number().unwrap(), 1.0 / v, 1e-14, 1e-14, "1/v cell");
     }
+    // oracle: R 4.6.1 stats::lm(I(1/v) ~ I(1/s)) -> Vmax = 1/b0, Km = b1/b0, R^2
     assert_approx_eq(rs_n.lookup_scalar("Apparent Vmax", Some(0)).unwrap(), 99.646_205_990_126, 1e-9, 1e-9, "noisy R Apparent Vmax");
     assert_approx_eq(rs_n.lookup_scalar("Apparent Km", Some(0)).unwrap(), 2.191_364_020_170, 1e-9, 1e-9, "noisy R Apparent Km");
     assert_approx_eq(rs_n.lookup_scalar("Lineweaver-Burk R squared", Some(0)).unwrap(), 0.999_948_207_955, 1e-10, 1e-10, "noisy R LB R2");

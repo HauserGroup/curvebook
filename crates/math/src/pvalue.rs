@@ -276,6 +276,7 @@ mod tests {
         assert_eq!(c999, ConfidenceLevel::new(99.9).unwrap());
         assert!((c999.alpha() - 0.001).abs() < 1e-15);
         let c_dec = ConfidenceLevel::from_percent(97.5).unwrap();
+        // oracle: analytical ((1 - 0.975) / 2 = 0.0125)
         assert!((c_dec.two_sided_tail() - 0.0125).abs() < 1e-15);
         assert!((c_dec.half_alpha() - 0.0125).abs() < 1e-15);
         assert!(ConfidenceLevel::from_percent(0.0).is_err());
@@ -325,6 +326,7 @@ mod tests {
         let level = ConfidenceLevel::try_from(97.5).unwrap();
         assert_eq!(f64::from(level), 97.5);
         assert_eq!(ConfidenceLevel::try_from(0.01).unwrap().percent(), 0.01);
+        // oracle: analytical (identity round-trip of ConfidenceLevel::try_from(99.99))
         assert_eq!(ConfidenceLevel::try_from(99.99).unwrap().percent(), 99.99);
 
         assert!(ConfidenceLevel::try_from(0.0).is_err());

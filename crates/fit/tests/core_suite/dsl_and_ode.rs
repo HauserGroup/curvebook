@@ -57,6 +57,7 @@ fn audit_43_ode_initial_resolves_in_scope_locals_and_rejects_invalid_references(
     assert_eq!(model.param_names(), &["Bottom", "Span", "k"], "Ytop must not leak as fitted parameter");
     for &x in &[0.0, 1.0, 3.0, 7.0] {
         let got = model.eval(&[x], &[10.0, 90.0, 0.35], 0).unwrap();
+        // oracle: analytical (closed-form ODE solution Y(x) = Bottom + Span * exp(-k * x) for k = 0.35)
         assert!((got - (10.0 + 90.0 * (-0.35 * x).exp())).abs() < 1e-6);
     }
 
@@ -282,6 +283,7 @@ fn audit_49_scale_invariant_rk45_and_order_independent_trajectory_cache() {
     let fit_cfg = |a0_guess: f64| cfg_fast_rules(vec![rule_shared_bounds("k", Some(0.1), Some(1e-4), None), rule_shared_init("A0", a0_guess)]);
     let r_molar = fit_with(&model, &[series_xy(0, "M", &xs_fit, &ys_molar)], &fit_cfg(0.8));
     let r_nano = fit_with(&model, &[series_xy(0, "nM", &xs_fit, &ys_nano)], &fit_cfg(0.8e-9));
+    // oracle: analytical (noiseless synthetic exponential decay ODE parameter recovery: k = 0.35)
     assert!((param_ds_val(&r_molar, 0, "k") - 0.35).abs() < 1e-6);
     assert!((param_ds_val(&r_nano, 0, "k") - 0.35).abs() < 1e-6);
 }

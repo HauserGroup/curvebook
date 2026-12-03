@@ -516,14 +516,17 @@ fn r35_tg_welch_noncentral_t_ci_pooled_df_oracle() {
     let b = [25.0, 35.0, 45.0, 55.0, 65.0, 75.0];
 
     let w_raw = welch_t_test(&a, &b, true, conf(95.0)).unwrap();
+    // oracle: R 4.6.1 t.test(a, b, var.equal = FALSE)$parameter, pooled Cohen's d, and exact Gamma Hedges' g
     assert_approx_eq(w_raw.df, 5.340_886_860_124, 1e-9, 1e-9, "Welch df");
     assert_approx_eq(w_raw.effect_sizes.cohens_d, -2.552_685_079_934, 1e-10, 1e-10, "Welch Cohen d");
     assert_approx_eq(w_raw.effect_sizes.hedges_g, -2.332_834_801_205, 1e-10, 1e-10, "Welch Hedges g");
     let d_ci = w_raw.effect_sizes.cohens_d_ci.unwrap();
     let g_ci = w_raw.effect_sizes.hedges_g_ci.unwrap();
+    // oracle: R 4.6.1 uniroot on stats::pt(..., df = 9, ncp) for pooled-df noncentral-t Cohen's d and Hedges' g CIs
     assert_approx_eq(d_ci.0, -4.177_853_838_570, 1e-6, 1e-6, "Welch d CI lo (df_pool=9)");
     assert_approx_eq(d_ci.1, -0.857_701_561_587, 1e-6, 1e-6, "Welch d CI hi (df_pool=9)");
     assert_approx_eq(g_ci.0, -3.818_035_724_648, 1e-6, 1e-6, "Welch g CI lo (df_pool=9)");
+    // oracle: R 4.6.1 uniroot noncentral-t Hedges' g CI upper and Welch R^2 = t^2 / (t^2 + df)
     assert_approx_eq(g_ci.1, -0.783_831_921_786, 1e-6, 1e-6, "Welch g CI hi (df_pool=9)");
     assert_approx_eq(w_raw.effect_sizes.r_squared, 0.800_873_294_374, 1e-10, 1e-10, "Welch R^2 (t_w^2/(t_w^2+df_w))");
 
@@ -532,6 +535,7 @@ fn r35_tg_welch_noncentral_t_ci_pooled_df_oracle() {
     let sda = 10.0_f64.sqrt();
     let w_sum = welch_t_test_from_summary((14.0, sda, 5.0), (50.0, sdb, 6.0), true, conf(95.0)).unwrap();
     let d_ci_sum = w_sum.effect_sizes.cohens_d_ci.unwrap();
+    // oracle: R 4.6.1 uniroot on stats::pt(..., df = 9, ncp) for pre-summarized Welch Cohen's d CI
     assert_approx_eq(d_ci_sum.0, -4.177_853_838_570, 1e-6, 1e-6, "Summary Welch d CI lo");
     assert_approx_eq(d_ci_sum.1, -0.857_701_561_587, 1e-6, 1e-6, "Summary Welch d CI hi");
 }
@@ -545,9 +549,11 @@ fn r35_tg_pratt_wilcoxon_oracle_no_zero_double_counting() {
     let w_two = wilcoxon_matched_pairs(&a, &b, true, conf(95.0), true).unwrap();
     assert_approx_eq(w_two.w_plus, 109.0, 1e-12, 0.0, "Pratt W+");
     assert_approx_eq(w_two.w_minus, 5.0, 1e-12, 0.0, "Pratt W-");
+    // oracle: Pratt (1959) continuity-corrected normal two-sided p (E = 57, V = 305.5; verified in R 4.6.1)
     assert_approx_eq(w_two.p_value, 0.003_214_264_298_464_38, 1e-11, 1e-11, "Pratt two-sided p");
 
     let w_one = wilcoxon_matched_pairs(&a, &b, false, conf(95.0), true).unwrap();
+    // oracle: Pratt (1959) continuity-corrected normal one-sided p (E = 57, V = 305.5; verified in R 4.6.1)
     assert_approx_eq(w_one.p_value, 0.001_607_132_149_232_19, 1e-11, 1e-11, "Pratt one-sided p");
 }
 #[test]
@@ -560,9 +566,11 @@ fn r35_tg_hodges_lehmann_large_n_oracle() {
     let mw = mann_whitney_u(&la, &lb, true, conf(95.0)).unwrap();
     // Exact median of 44_100 pairwise diffs is 4.038 (naive median(la)-median(lb) is 4.042);
     // R wilcox.test(conf.int=TRUE) gives 4.03802026581186, CI = (3.30199503540664, 4.77395041182155).
+    // oracle: exact median of 44,100 pairwise diffs and R 4.6.1 stats::wilcox.test(la, lb, conf.int = TRUE)
     assert_approx_eq(mw.hodges_lehmann_diff, 4.038, 1e-11, 0.0, "HL 210x210 exact pairwise median");
     assert_approx_eq(mw.hodges_lehmann_diff, 4.038_020_265_811_86, 1e-4, 0.0, "HL 210x210 vs R wilcox.test");
     let (ci_lo, ci_hi) = mw.hodges_lehmann_ci.expect("large-sample HL CI must be Some");
+    // oracle: exact Moses CI order statistics of 44,100 pairwise diffs (verified in R 4.6.1)
     assert_approx_eq(ci_lo, 3.302, 1e-11, 0.0, "HL 210x210 exact Moses CI lo");
     assert_approx_eq(ci_hi, 4.774, 1e-11, 0.0, "HL 210x210 exact Moses CI hi");
 }
@@ -573,12 +581,14 @@ fn r35_tg_pairing_correlation_two_sided_and_boundaries() {
     let x = [1.0, 2.0, 4.0, 7.0, 11.0];
     let y = [10.0, 8.0, 5.0, 3.0, 1.0];
     let res_neg = paired_t_test(&x, &y, true, conf(95.0)).unwrap();
+    // oracle: R 4.6.1 stats::cor.test(x, y, alternative = "two.sided")
     assert_approx_eq(res_neg.pairing_r.unwrap(), -0.961_937_978_939, 1e-10, 1e-10, "neg pairing r");
     assert_approx_eq(res_neg.pairing_p.unwrap(), 0.008_862_912_526, 1e-10, 1e-10, "neg pairing two-sided p");
 
     // Positive correlation of identical magnitude yields the identical two-sided p:
     let y_pos = [0.0, 2.0, 5.0, 7.0, 9.0];
     let res_pos = paired_t_test(&x, &y_pos, true, conf(95.0)).unwrap();
+    // oracle: R 4.6.1 stats::cor.test(x, y_pos, alternative = "two.sided")
     assert_approx_eq(res_pos.pairing_r.unwrap(), 0.961_937_978_939, 1e-10, 1e-10, "pos pairing r");
     assert_approx_eq(res_pos.pairing_p.unwrap(), 0.008_862_912_526, 1e-10, 1e-10, "pos pairing two-sided p");
 

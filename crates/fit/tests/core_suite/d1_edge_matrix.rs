@@ -87,6 +87,7 @@ fn edge_02a_active_box_constraints_and_slack_invariance() {
     let res_act = fit_with(decay.as_ref(), &ds, &cfg_active);
     let (pp, pk) = (find_param(&res_act, "Plateau"), find_param(&res_act, "K"));
     assert_approx_eq(pp.estimate, 15.0, 1e-6, 1e-6, "clamped Plateau");
+    // oracle: analytical (active upper box constraint clamps K to bound 0.45)
     assert_approx_eq(pk.estimate, 0.45, 1e-6, 1e-6, "clamped K");
     assert!(
         pp.notes.contains(&ParameterNote::HitLowerBound) && pk.notes.contains(&ParameterNote::HitUpperBound) && res_act.rss > res_free.rss + 100.0
@@ -118,6 +119,7 @@ fn edge_02b_shared_global_parameter_and_permutation_invariance() {
     assert!(gb.dataset_index.is_none() && gh.dataset_index.is_none());
     assert!(gb.notes.contains(&ParameterNote::SharedGlobal) && gh.notes.contains(&ParameterNote::SharedGlobal));
     assert_approx_eq(gb.estimate, 12.0, 0.2, 0.02, "shared Bottom");
+    // oracle: analytical (synthetic 4PL global-fit parameter recovery: shared HillSlope = 1.35)
     assert_approx_eq(gh.estimate, 1.35, 0.05, 0.02, "shared HillSlope");
     for d in 0..3 {
         assert_approx_eq(res_g.datasets[d].params[0], gb.estimate, 1e-13, 1e-13, "ds Bottom");
@@ -203,16 +205,19 @@ fn edge_03b_rout_20_percent_outlier_contamination_and_clean_guard() {
 #[test]
 fn edge_04a_extra_ss_f_boundary_aicc_small_sample_flip_and_guardrails() {
     let f_sig = compare_models_f_test(12.60, 8, 7.0, 7, 0.05).unwrap();
+    // oracle: analytical F = ((12.60 - 7.0) / 1) / (7.0 / 7) = 5.60; R 4.6.1 stats::pf(5.60, 1, 7, lower.tail = FALSE) = 0.0498672305688851
     assert_approx_eq(f_sig.f_stat, 5.60, 1e-12, 1e-12, "F just sig");
     assert_approx_eq(f_sig.p_value, 0.049_867_230_568_885, 1e-10, 1e-10, "p just below 0.05");
     assert!(f_sig.preferred_complex_model);
 
     let f_ns = compare_models_f_test(12.58, 8, 7.0, 7, 0.05).unwrap();
+    // oracle: analytical F = ((12.58 - 7.0) / 1) / (7.0 / 7) = 5.58; R 4.6.1 stats::pf(5.58, 1, 7, lower.tail = FALSE) = 0.0501784494344961
     assert_approx_eq(f_ns.f_stat, 5.58, 1e-12, 1e-12, "F just ns");
     assert_approx_eq(f_ns.p_value, 0.050_178_449_434_496, 1e-10, 1e-10, "p just above 0.05");
     assert!(!f_ns.preferred_complex_model);
 
     let aicc = compare_models_aicc(10.0, 2, 4.8, 4, 8).unwrap();
+    // oracle: analytical Burnham & Anderson (2002) AICc = n*ln(SS/n) + 2*K + 2*K*(K+1)/(n - K - 1) with K = p + 1, verified in R 4.6.1
     assert_approx_eq(aicc.aicc_a, 13.785_148_410_513_678, 1e-11, 1e-11, "small-n AICc A");
     assert_approx_eq(aicc.aicc_b, 35.913_395_009_872_076, 1e-11, 1e-11, "small-n AICc B");
     assert_approx_eq(aicc.weight_a + aicc.weight_b, 1.0, 1e-12, 1e-12, "weights sum");

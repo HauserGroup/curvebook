@@ -1422,15 +1422,18 @@ mod tests {
         // Harter (1960) / NIST / Copenhaver & Holland (1988) standard certified critical values:
         // alpha = 0.05, k = 3, df = 10 -> q = 3.876777...
         let q_3_10 = studentized_range_isf(0.05, 3, 10.0).unwrap();
+        // oracle: Harter (1960) / R 4.6.1 stats::qtukey(0.95, 3, 10) = 3.876776749
         assert!((q_3_10 - 3.876_776_7).abs() < 1e-6, "q_3_10 = {q_3_10}");
 
         // alpha = 0.05, k = 5, df = 20 -> q = 4.231856...
         let q_5_20 = studentized_range_isf(0.05, 5, 20.0).unwrap();
+        // oracle: Harter (1960) / R 4.6.1 stats::qtukey(0.95, 5, 20) = 4.231856683
         assert!((q_5_20 - 4.231_856_5).abs() < 1e-6, "q_5_20 = {q_5_20}");
 
         // alpha = 0.01, k = 10, df = inf -> Harter (1960) table 5.16 (exact 5.156634960090...);
         // cross-verify directly against adaptive 15-pt Gauss-Kronrod quadrature to 1e-13!
         let q_10_inf = studentized_range_isf(0.01, 10, f64::INFINITY).unwrap();
+        // oracle: Harter (1960) / R 4.6.1 quadrature H_10^-1(0.99) = 5.15663496008962
         assert!((q_10_inf - 5.156_634_960_09).abs() < 1e-9, "q_10_inf = {q_10_inf}");
         let adaptive_cdf = crate::quad::integrate_adaptive(
             |z| 10.0 * crate::dist::core::norm_pdf(z) * super::normal_interval_prob(z, z + q_10_inf).powi(9),
@@ -1508,6 +1511,7 @@ mod tests {
         let se = 3.3132_f64;
         let rhs_05 = se * max_studentized_range_isf(0.05, 3, 3, 24.0).unwrap();
         let rhs_10 = se * max_studentized_range_isf(0.10, 3, 3, 24.0).unwrap();
+        // oracle: Copenhaver & Holland (1988) JSCS 30(1) Sec. 5 p. 14 sugar cane example (verified via R 4.6.1 quadrature: 13.9350, 12.4284)
         assert!((rhs_05 - 13.93).abs() < 0.005, "sugar cane alpha=0.05 RHS = {rhs_05:.4}");
         assert!((rhs_10 - 12.43).abs() < 0.005, "sugar cane alpha=0.10 RHS = {rhs_10:.4}");
     }
@@ -1518,6 +1522,7 @@ mod tests {
         // and lies ~2.98 log-units (~19.7x) below the loose Bonferroni upper bound.
         let lsf_60 = studentized_range_ln_sf(60.0, 50, 5.0).unwrap();
         let quad_ln_60 = integrate_over_chi_scale_ln_sf(60.0, 50, 5.0).unwrap();
+        // oracle: R 4.6.1 direct 2D chi-scale quadrature of studentized range SF(60, 50, 5) = -11.66819523
         assert!((lsf_60 - (-11.668_195)).abs() < 1e-4, "lsf_60 = {lsf_60}");
         assert!((quad_ln_60 - lsf_60).abs() < 1e-10, "quad_ln_60={quad_ln_60} vs lsf_60={lsf_60}");
 
@@ -1527,6 +1532,7 @@ mod tests {
         assert_eq!(studentized_range_sf(1e80, 50, 5.0).unwrap(), 0.0);
         let lsf_1e80 = studentized_range_ln_sf(1e80, 50, 5.0).unwrap();
         let bonf_1e80 = (1225.0_f64).ln() + crate::dist::core::student_t_ln_two_sided_p(1e80 * std::f64::consts::FRAC_1_SQRT_2, 5.0).unwrap();
+        // oracle: R 4.6.1 finite-df tail asymptotic moment integral for ln SF(1e80, 50, 5) = -912.217908
         assert!((lsf_1e80 - (-912.217_9)).abs() < 1e-3, "lsf_1e80 = {lsf_1e80}");
         assert!(bonf_1e80 - lsf_1e80 > 2.95 && bonf_1e80 - lsf_1e80 < 3.00, "gap = {}", bonf_1e80 - lsf_1e80);
 
@@ -1535,6 +1541,7 @@ mod tests {
         let lsf_inf = studentized_range_ln_sf(60.0, 50, f64::INFINITY).unwrap();
         let g_ln = gaussian_range_ln_sf(60.0, 50);
         assert_eq!(lsf_inf, g_ln);
+        // oracle: R 4.6.1 Gaussian range extreme-tail asymptote ln(50*49) + pnorm(60/sqrt(2), lower.tail = FALSE, log.p = TRUE) = -896.863421
         assert!((lsf_inf - (-896.863_421)).abs() < 1e-4, "lsf_inf = {lsf_inf}");
     }
 

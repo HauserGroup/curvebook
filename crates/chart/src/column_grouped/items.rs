@@ -1,5 +1,12 @@
 //! Column and grouped per-slot graphical item builders: bars, replicate beeswarm/jitter dots,
 //! box-and-whisker, violin KDE profiles, floating bars, and paired before/after connectors.
+//!
+//! References:
+//! - Tukey, J. W. (1977). *Exploratory Data Analysis*. Addison-Wesley. (1.5 × IQR box-and-whisker fences.)
+//! - Silverman, B. W. (1986). *Density Estimation for Statistics and Data Analysis*. Chapman & Hall.
+//!   (Gaussian kernel density estimation with rule-of-thumb bandwidth `0.9 * min(s, IQR / 1.34) * n^(-1/5)`, eq. 3.31.)
+//! - Hyndman, R. J., & Fan, Y. (1996). Sample quantiles in statistical packages. *The American
+//!   Statistician*, 50(4), 361–365. `doi:10.1080/00031305.1996.10473566`. (Type-6 percentile whiskers.)
 
 use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;

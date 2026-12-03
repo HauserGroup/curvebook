@@ -418,11 +418,13 @@ mod tests {
         // Dunnett (1964) Biometrics 20:482 / Bechhofer-Tamhane certified equal-n (rho = 0.5) tables:
         // Two-sided alpha = 0.05, m = 3 treatments vs control, df = 20 -> d = 2.540... (specifically 2.54037)
         let d_two = dunnett_two_sided_crit(0.05, 20.0, 6.0, &[6.0, 6.0, 6.0]).unwrap();
+        // oracle: Dunnett (1964) Biometrics 20:482 (two-sided alpha = 0.05, m = 3, df = 20, rho = 0.5; R 4.6.1 quadrature 2.54035)
         assert!((d_two - 2.540_37).abs() < 5e-5, "d_two = {d_two}");
         assert!((dunnett_two_sided_p(d_two, 20.0, 6.0, &[6.0, 6.0, 6.0]).unwrap() - 0.05).abs() < 1e-10);
 
         // One-sided alpha = 0.05, m = 3 treatments vs control, df = 20 -> Dunnett (1964) table 2.19 (exact 2.19228346...):
         let d_one = dunnett_one_sided_crit(0.05, 20.0, 6.0, &[6.0, 6.0, 6.0]).unwrap();
+        // oracle: Dunnett (1964) Biometrics 20:482 (one-sided alpha = 0.05, m = 3, df = 20, rho = 0.5; R 4.6.1 quadrature 2.1922834624)
         assert!((d_one - 2.192_283_46).abs() < 1e-6, "d_one = {d_one}");
         assert!((dunnett_one_sided_p(d_one, 20.0, 6.0, &[6.0, 6.0, 6.0]).unwrap() - 0.05).abs() < 1e-10);
 

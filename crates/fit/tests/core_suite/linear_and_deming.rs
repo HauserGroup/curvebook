@@ -106,6 +106,7 @@ fn audit_53_linear_slope_ci_label_uses_confidence_level() {
     let ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo99), upper: CiBound::Finite(hi99) } = tab_99.rows[ci_idx][0] else {
         panic!("expected finite 99% CI");
     };
+    // oracle: R 4.6.1 stats::confint(lm(y ~ x), "x", level = 0.99) = [1.7272435390, 2.1822802706]
     assert_approx_eq(lo99, 1.7272, 5e-4, 5e-4, "99% CI lower");
     assert_approx_eq(hi99, 2.1823, 5e-4, 5e-4, "99% CI upper");
 
@@ -326,10 +327,12 @@ fn inverse_x_from_y_calibration_vs_mean_response_d1_oracles() {
     assert_eq!(cal_m1[0].mean_response_ci, (it0.ci_lower, it0.ci_upper));
     assert_eq!(cal_m1[0].calibration_pi, (CiBound::Finite(it0.pred_lower.unwrap()), CiBound::Finite(it0.pred_upper.unwrap())));
     let (m4_0_lo, m4_0_hi) = cal_m4[0].calibration_set.finite_bounds().unwrap();
+    // oracle: analytical Fieller (1940) inverse calibration quadratic (m = 4, 95%, y0 = 10), verified in R 4.6.1
     assert_approx_eq(m4_0_lo, 4.262_276_776_148_44, 1e-11, 1e-11, "m4 y0=10 lo");
     assert_approx_eq(m4_0_hi, 4.737_723_223_851_56, 1e-11, 1e-11, "m4 y0=10 hi");
     assert!(it0.pred_lower.unwrap() < m4_0_lo && m4_0_lo < 4.362_750_432_716_674);
     let (m4_1_lo, m4_1_hi) = cal_m4[1].calibration_set.finite_bounds().unwrap();
+    // oracle: analytical Fieller (1940) inverse calibration quadratic (m = 4, 95%, y0 = 15), verified in R 4.6.1
     assert_approx_eq(m4_1_lo, 6.739_489_138_585_51, 1e-11, 1e-11, "m4 y0=15 lo");
     assert_approx_eq(m4_1_hi, 7.302_460_568_323_06, 1e-11, 1e-11, "m4 y0=15 hi");
 
@@ -337,8 +340,10 @@ fn inverse_x_from_y_calibration_vs_mean_response_d1_oracles() {
     assert_eq!(cal_99[0].unknown_replicates, 4);
     let (mc_lo, mc_hi) = cal_99[0].mean_response_set.finite_bounds().unwrap();
     let (pi_lo, pi_hi) = cal_99[0].calibration_set.finite_bounds().unwrap();
+    // oracle: analytical Fieller (1940) mean-response inverse interval (99%, y0 = 10), verified in R 4.6.1
     assert_approx_eq(mc_lo, 4.291_561_830_496_8, 1e-11, 1e-11, "99% mean lo");
     assert_approx_eq(mc_hi, 4.708_438_169_503_2, 1e-11, 1e-11, "99% mean hi");
+    // oracle: analytical Fieller (1940) calibration inverse interval (m = 4, 99%, y0 = 10), verified in R 4.6.1
     assert_approx_eq(pi_lo, 4.138_974_500_183_8, 1e-11, 1e-11, "99% pi lo");
     assert_approx_eq(pi_hi, 4.861_025_499_816_2, 1e-11, 1e-11, "99% pi hi");
 
@@ -350,17 +355,22 @@ fn inverse_x_from_y_calibration_vs_mean_response_d1_oracles() {
         3,
     )
     .unwrap();
+    // oracle: analytical OLS inverse point estimate (y0 - b0) / b1 for negative-slope series, verified in R 4.6.1
     assert_approx_eq(neg[0].estimate, 3.690_339_091_490_72, 1e-11, 1e-11, "neg x_hat");
     let ((ncl, nch), (npl, nph)) = (neg[0].mean_response_set.finite_bounds().unwrap(), neg[0].calibration_set.finite_bounds().unwrap());
+    // oracle: analytical Fieller (1940) mean-response inverse interval (negative slope, 95%), verified in R 4.6.1
     assert_approx_eq(ncl, 3.600_049_779_072_15, 1e-11, 1e-11, "neg CI lo");
     assert_approx_eq(nch, 3.781_691_732_131_96, 1e-11, 1e-11, "neg CI hi");
+    // oracle: analytical Fieller (1940) calibration inverse interval (negative slope, m = 3, 95%), verified in R 4.6.1
     assert_approx_eq(npl, 3.534_210_642_388_06, 1e-11, 1e-11, "neg PI lo");
     assert_approx_eq(nph, 3.847_530_868_816_05, 1e-11, 1e-11, "neg PI hi");
 
     let orig = interpolate_x_from_y(&pts, true, ConfidenceLevel::DEFAULT_95, &[10.0, 0.0], 4).unwrap();
     let ((ocl, och), (opl, oph)) = (orig[0].mean_response_set.finite_bounds().unwrap(), orig[0].calibration_set.finite_bounds().unwrap());
+    // oracle: analytical Fieller (1940) through-origin mean-response inverse interval (95%, y0 = 10), verified in R 4.6.1
     assert_approx_eq(ocl, 4.402_966_200_398_16, 1e-11, 1e-11, "orig CI lo");
     assert_approx_eq(och, 4.812_728_478_073_7, 1e-11, 1e-11, "orig CI hi");
+    // oracle: analytical Fieller (1940) through-origin calibration inverse interval (m = 4, 95%, y0 = 10), verified in R 4.6.1
     assert_approx_eq(opl, 4.229_689_603_392_96, 1e-11, 1e-11, "orig PI lo");
     assert_approx_eq(oph, 4.986_005_075_078_89, 1e-11, 1e-11, "orig PI hi");
     assert_eq!(orig[1].mean_response_set.finite_bounds(), Some((0.0, 0.0)));
@@ -395,6 +405,7 @@ fn inverse_x_from_y_fieller_regimes_g_eq_1_and_gt_1_and_edges() {
     );
 
     let InverseIntervalSet::TwoRays { left_upper: l8, right_lower: r8 } = weak_cal[1].mean_response_set else { panic!("expected TwoRays") };
+    // oracle: analytical Fieller (1940) g > 1 exclusive TwoRays mean-response bounds (y0 = 8), verified in R 4.6.1
     assert_approx_eq(l8, -0.893_513_901_870_457, 1e-11, 1e-11, "y0=8 left");
     assert_approx_eq(r8, 5.361_518_221_846_23, 1e-11, 1e-11, "y0=8 right");
     assert!(

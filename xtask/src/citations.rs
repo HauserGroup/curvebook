@@ -553,50 +553,6 @@ fn lex_attribute(source: &str, start: usize, line: &mut usize, tokens: &mut Vec<
     i
 }
 
-// Bounded grandfathered pre-existing D1 test files containing hardcoded oracle assertions without
-// an inline `// oracle: <source>` comment (Structural Fix #2). Never grow counts; annotate new tests.
-const GRANDFATHERED_LEGACY_D1_ORACLE_TESTS: &[(&str, usize)] = &[
-    ("crates/fit/src/result.rs", 4),
-    ("crates/fit/tests/core_suite/comparison_and_ci.rs", 1),
-    ("crates/fit/tests/core_suite/d1_edge_matrix.rs", 7),
-    ("crates/fit/tests/core_suite/dsl_and_ode.rs", 3),
-    ("crates/fit/tests/core_suite/library_and_equations.rs", 1),
-    ("crates/fit/tests/core_suite/linear_and_deming.rs", 21),
-    ("crates/fit/tests/core_suite/solver.rs", 1),
-    ("crates/math/src/dist/dunnett.rs", 2),
-    ("crates/math/src/dist/studentized_range.rs", 8),
-    ("crates/math/src/dist/survival_power.rs", 2),
-    ("crates/math/src/pvalue.rs", 3),
-    ("crates/math/src/roots.rs", 1),
-    ("crates/math/src/special/bessel.rs", 8),
-    ("crates/math/src/special/erf.rs", 6),
-    ("crates/math/src/special/hypergeom.rs", 1),
-    ("crates/math/tests/math_suite/d1_distribution_tails.rs", 3),
-    ("crates/math/tests/math_suite/special_functions_and_distributions.rs", 8),
-    ("crates/stats/src/anova/ancova.rs", 37),
-    ("crates/stats/src/anova/posthoc.rs", 2),
-    ("crates/stats/src/categorical/ratios_nnt.rs", 9),
-    ("crates/stats/src/multivariate/correlation.rs", 6),
-    ("crates/stats/tests/core_suite/anova.rs", 33),
-    ("crates/stats/tests/core_suite/contingency_and_categorical.rs", 19),
-    ("crates/stats/tests/core_suite/d1_edge_matrix.rs", 90),
-    ("crates/stats/tests/core_suite/d1_poisson_cox_result_sheets.rs", 6),
-    ("crates/stats/tests/core_suite/descriptive_and_outliers.rs", 2),
-    ("crates/stats/tests/core_suite/frequency_distribution.rs", 4),
-    ("crates/stats/tests/core_suite/manova_cif_cmh_scheffe_oracles.rs", 63),
-    ("crates/stats/tests/core_suite/multivariate.rs", 1),
-    ("crates/stats/tests/core_suite/power_and_roc.rs", 5),
-    ("crates/stats/tests/core_suite/regression.rs", 6),
-    ("crates/stats/tests/core_suite/summary_mode_matrix_oracles.rs", 4),
-    ("crates/stats/tests/core_suite/survival.rs", 23),
-    ("crates/stats/tests/core_suite/two_group_and_nonparametric.rs", 20),
-    ("crates/transform/src/spline.rs", 1),
-    ("crates/transform/tests/transform_suite/auc.rs", 2),
-    ("crates/transform/tests/transform_suite/d1_curve_transforms.rs", 3),
-    ("crates/transform/tests/transform_suite/d1_normalization.rs", 1),
-    ("crates/transform/tests/transform_suite/unit_transform.rs", 2),
-];
-
 fn check_d1_test_oracles(root: &Path, src_dirs: &[&str], violations: &mut Vec<CitationViolation>) -> Result<(), String> {
     let mut cfg_test_cache = CfgTestSubmoduleCache::default();
     let mut test_files = Vec::new();
@@ -626,34 +582,15 @@ fn check_d1_test_oracles(root: &Path, src_dirs: &[&str], violations: &mut Vec<Ci
         if file_loads_reference_oracles(&raw) {
             continue;
         }
-        let unannotated = find_unannotated_d1_oracle_assertions(&raw, whole_file);
-        if unannotated.is_empty() {
-            continue;
-        }
-        if let Some(&(_, cap)) = GRANDFATHERED_LEGACY_D1_ORACLE_TESTS.iter().find(|&&(p, _)| p == rel.as_str()) {
-            if unannotated.len() > cap {
-                for (ln, lit) in unannotated.into_iter().skip(cap) {
-                    push_cit(
-                        violations,
-                        &rel,
-                        ln,
-                        format!(
-                            "D1 test assertion compares against non-trivial numeric literal `{lit}` beyond legacy cap {cap}; cite `// oracle: <source>` within 3 lines or load from `tests/reference/`"
-                        ),
-                    );
-                }
-            }
-        } else {
-            for (ln, lit) in unannotated {
-                push_cit(
-                    violations,
-                    &rel,
-                    ln,
-                    format!(
-                        "D1 test assertion compares against non-trivial numeric literal `{lit}` without `tests/reference/` / `nist_strd` loader or `// oracle: <source>` within 3 lines"
-                    ),
-                );
-            }
+        for (ln, lit) in find_unannotated_d1_oracle_assertions(&raw, whole_file) {
+            push_cit(
+                violations,
+                &rel,
+                ln,
+                format!(
+                    "D1 test assertion compares against non-trivial numeric literal `{lit}` without `tests/reference/` / `nist_strd` loader or `// oracle: <source>` within 3 lines"
+                ),
+            );
         }
     }
     Ok(())
@@ -1109,7 +1046,7 @@ mod tests {
         let ok_hits = check_workspace_with_allowlist(ws.path(), NUMERICAL_SRC_DIRS, &[]).unwrap().1;
         assert!(ok_hits.is_empty(), "expected clean near-misses/ref-loaders to pass, got: {ok_hits:?}");
 
-        // Negative cases: missing oracle comment, empty oracle comment, comment > 3 lines away, #[cfg(test)] in src/, and grandfathered cap overflow.
+        // Negative cases: missing oracle comment, empty oracle comment, comment > 3 lines away, and #[cfg(test)] in src/ (no legacy grandfathering).
         ws.write(
             "crates/stats/tests/unannotated.rs",
             concat!(
@@ -1140,6 +1077,7 @@ mod tests {
         assert!(bad_hits.iter().any(|h| h.path == "crates/stats/tests/unannotated.rs" && h.detail.contains("0.049_867")), "{bad_hits:?}");
         assert!(bad_hits.iter().any(|h| h.path == "crates/stats/tests/unannotated.rs" && h.detail.contains("13.0577")), "{bad_hits:?}");
         assert!(bad_hits.iter().any(|h| h.path == "crates/math/src/lib.rs" && h.detail.contains("3.876_776_7")), "{bad_hits:?}");
-        assert!(bad_hits.iter().any(|h| h.path == "crates/math/src/roots.rs" && h.detail.contains("legacy cap 1")), "{bad_hits:?}");
+        assert!(bad_hits.iter().any(|h| h.path == "crates/math/src/roots.rs" && h.detail.contains("0.739_085")), "{bad_hits:?}");
+        assert!(bad_hits.iter().any(|h| h.path == "crates/math/src/roots.rs" && h.detail.contains("1.234_567")), "{bad_hits:?}");
     }
 }

@@ -170,6 +170,7 @@ fn edge_01a_unbalanced_three_way_type_iii_vs_type_i_and_r_reference() {
     let res_iii = fit_factorial_anova(&data, 3, SumOfSquaresType::TypeIII).unwrap();
     assert!(res_iii.unbalanced, "severe cell-size range 1..6 must flag unbalanced=true");
     assert_eq!(res_iii.total_n, 34);
+    // oracle: R 4.5.2 (verified R 4.6.1) lm(y ~ A * B * C, contrasts=contr.sum) residual SS/df/MS
     assert_approx_eq(res_iii.ss_residual, 13.241_666_666_666_694, 1e-10, 1e-11, "3way SSE");
     assert_approx_eq(res_iii.df_residual, 22.0, 1e-12, 1e-12, "3way df_err");
     assert_approx_eq(res_iii.ms_residual, 0.601_893_939_393_941, 1e-10, 1e-11, "3way MSE");
@@ -221,8 +222,10 @@ fn edge_01b_three_way_additive_and_weighted_contrast_invariance() {
     // Additive 3-way model + balanced vs cell-weighted design invariance checks.
     let data = unbalanced_3way_fixture();
     let add_iii = fit_factorial_anova(&data, 1, SumOfSquaresType::TypeIII).unwrap();
+    // oracle: R 4.5.2 (verified R 4.6.1) lm(y ~ A + B + C, contrasts=contr.sum) residual SS/df
     assert_approx_eq(add_iii.ss_residual, 30.333_844_151_110_423, 1e-9, 1e-9, "Add SSE");
     assert_approx_eq(add_iii.df_residual, 29.0, 1e-12, 1e-12, "Add df_err");
+    // oracle: R 4.5.2 (verified R 4.6.1) drop1(lm(y ~ A + B + C), . ~ .) Type III SS for A, B, C
     assert_approx_eq(find_term(&add_iii.terms, "A").ss, 78.620_069_464_685_51, 1e-9, 1e-9, "Add III A SS");
     assert_approx_eq(find_term(&add_iii.terms, "B").ss, 814.900_550_312_557_6, 1e-9, 1e-9, "Add III B SS");
     assert_approx_eq(find_term(&add_iii.terms, "C").ss, 114.566_536_979_786_3, 1e-9, 1e-9, "Add III C SS");
@@ -281,6 +284,7 @@ fn edge_01b_three_way_additive_and_weighted_contrast_invariance() {
     assert!(sk_i.unbalanced);
     let sk_i_a = find_term(&sk_i.terms, "A").ss;
     let sk_iii_a = find_term(&sk_iii.terms, "A").ss;
+    // oracle: R 4.5.2 (verified R 4.6.1) anova(lm(y ~ A * B * C)) Type I & contr.sum Type III A SS
     assert_approx_eq(sk_i_a, 536.355_584_415_584_5, 1e-8, 1e-8, "skewed Type I A SS");
     assert_approx_eq(sk_iii_a, 228.372_032_520_325_4, 1e-8, 1e-8, "skewed Type III A SS");
     assert!((sk_i_a - sk_iii_a).abs() > 300.0);
@@ -374,6 +378,7 @@ fn edge_02b_grouped_rm_missing_cell_fallback_and_sparse_cluster_reml() {
     assert_approx_eq(scalar_map["REML sigma^2 (subject × Treatment)"], exp_s2_sc, 1e-3, 1e-1, "Sheet REML s2_SC");
     assert_approx_eq(scalar_map["REML sigma^2 (residual)"], exp_s2_e, 1e-3, 2e-2, "Sheet REML s2_e");
     assert_approx_eq(scalar_map["REML ICC"], exp_s2_s / exp_tot, 1e-3, 1e-3, "Sheet REML ICC");
+    // oracle: R 4.5.2 (verified R 4.6.1) 4-stratum AI-REML profile log-likelihood (contr.sum)
     assert_approx_eq(scalar_map["REML log-likelihood"], -4.692_444_027_256_86, 1e-3, 1e-3, "Sheet REML logLik");
     assert!(
         res_sheet
@@ -393,8 +398,10 @@ fn edge_02b_grouped_rm_missing_cell_fallback_and_sparse_cluster_reml() {
         .collect();
     let sparse_x = DenseMatrix::from_row_major(sparse_clusters.len(), 2, sparse_x_vals).unwrap();
     let sparse_reml = fit_random_intercept_reml(&sparse_x, &sparse_y, &sparse_clusters, &[("Cond", 1, 1)]).unwrap();
+    // oracle: R 4.5.2 (verified R 4.6.1) nlme::lme(y ~ cond, random = ~ 1 | cl, method = "REML") variance components
     assert_approx_eq(sparse_reml.sigma2_random, 6.744_219_433_408_78, 1e-4, 1e-4, "Sparse REML s2_u");
     assert_approx_eq(sparse_reml.sigma2_error, 0.009_375_238_795_555, 1e-5, 1e-4, "Sparse REML s2_e");
+    // oracle: R 4.5.2 (verified R 4.6.1) Kenward & Roger (1997) F_KR and Satterthwaite/KR denominator df
     assert_approx_eq(sparse_reml.fixed_terms[0].f_statistic.unwrap(), 11_555.340_836_419_9, 1e-1, 1e-5, "Sparse REML F_KR");
     assert_approx_eq(sparse_reml.satterthwaite_df[0], 12.000_427_585_730_3, 1e-4, 1e-5, "Sparse REML nu_Sat");
     assert_approx_eq(sparse_reml.kenward_roger_df[0], 12.000_427_585_730_3, 1e-4, 1e-5, "Sparse REML nu_KR");
@@ -413,41 +420,53 @@ fn edge_03_heavily_tied_cox_ph_breslow_vs_efron_and_schoenfeld_diagnostics() {
     assert!(bres.converged && efrn.converged && exct.converged);
     assert_eq!((bres.n_subjects, bres.n_events), (28, 18));
 
+    // oracle: R 4.5.2 (verified R 4.6.1) survival::coxph(Surv(time, status) ~ x1 + x2, ties="breslow") x1
     assert_approx_eq(bres.covariates[0].beta, -2.507_024_691_411_398_3, 1e-6, 1e-6, "Breslow beta x1");
     assert_approx_eq(bres.covariates[0].se, 1.032_958_442_525_786_3, 1e-6, 1e-6, "Breslow SE x1");
     assert_approx_eq(bres.covariates[0].hazard_ratio, 0.081_510_397_400_069_77, 1e-6, 1e-6, "Breslow HR x1");
+    // oracle: R 4.5.2 (verified R 4.6.1) survival::coxph(Surv(time, status) ~ x1 + x2, ties="breslow") x2
     assert_approx_eq(bres.covariates[1].beta, 3.301_149_562_691_036_5, 1e-6, 1e-6, "Breslow beta x2");
     assert_approx_eq(bres.covariates[1].se, 0.848_703_810_445_872_1, 1e-6, 1e-6, "Breslow SE x2");
     assert_approx_eq(bres.covariates[1].hazard_ratio, 27.143_824_520_283_236, 1e-5, 1e-6, "Breslow HR x2");
+    // oracle: R 4.5.2 (verified R 4.6.1) survival::coxph(..., ties="breslow") logLik & LR
     assert_approx_eq(bres.log_lik_null, -52.192_873_652_315_71, 1e-6, 1e-7, "Breslow logLik0");
     assert_approx_eq(bres.log_lik_model, -38.147_457_075_983_95, 1e-6, 1e-7, "Breslow logLik");
     assert_approx_eq(bres.likelihood_ratio_chi2, 28.090_833_152_663_52, 1e-5, 1e-6, "Breslow LR");
+    // oracle: R 4.5.2 (verified R 4.6.1) survival::coxph(..., ties="breslow") Wald, Score & C-index
     assert_approx_eq(bres.wald_chi2, 18.789_276_166_983_612, 1e-6, 1e-6, "Breslow Wald");
     assert_approx_eq(bres.score_chi2, 25.107_715_670_935_3, 1e-4, 1e-5, "Breslow Score");
     assert_approx_eq(bres.concordance.unwrap(), 0.921_428_571_428_571, 1e-12, 1e-12, "Breslow C-index");
 
+    // oracle: R 4.5.2 (verified R 4.6.1) survival::coxph(Surv(time, status) ~ x1 + x2, ties="efron") x1
     assert_approx_eq(efrn.covariates[0].beta, -2.994_256_788_991_598_3, 1e-6, 1e-6, "Efron beta x1");
     assert_approx_eq(efrn.covariates[0].se, 1.070_276_579_939_171, 1e-6, 1e-6, "Efron SE x1");
     assert_approx_eq(efrn.covariates[0].hazard_ratio, 0.050_073_828_681_265_28, 1e-6, 1e-6, "Efron HR x1");
+    // oracle: R 4.5.2 (verified R 4.6.1) survival::coxph(Surv(time, status) ~ x1 + x2, ties="efron") x2
     assert_approx_eq(efrn.covariates[1].beta, 3.913_231_499_129_283_4, 1e-6, 1e-6, "Efron beta x2");
     assert_approx_eq(efrn.covariates[1].se, 0.899_866_017_245_41, 1e-6, 1e-6, "Efron SE x2");
     assert_approx_eq(efrn.covariates[1].hazard_ratio, 50.060_461_211_194_9, 1e-4, 1e-6, "Efron HR x2");
+    // oracle: R 4.5.2 (verified R 4.6.1) survival::coxph(..., ties="efron") logLik & LR
     assert_approx_eq(efrn.log_lik_null, -50.742_256_666_597_06, 1e-6, 1e-7, "Efron logLik0");
     assert_approx_eq(efrn.log_lik_model, -32.895_820_790_578_97, 1e-6, 1e-7, "Efron logLik");
     assert_approx_eq(efrn.likelihood_ratio_chi2, 35.692_871_752_036_17, 1e-5, 1e-6, "Efron LR");
+    // oracle: R 4.5.2 (verified R 4.6.1) survival::coxph(..., ties="efron") Wald, Score & C-index
     assert_approx_eq(efrn.wald_chi2, 23.208_087_627_216_862, 1e-6, 1e-6, "Efron Wald");
     assert_approx_eq(efrn.score_chi2, 32.082_681_331_849_13, 1e-4, 1e-5, "Efron Score");
     assert_approx_eq(efrn.concordance.unwrap(), 0.921_428_571_428_571, 1e-12, 1e-12, "Efron C-index");
 
+    // oracle: R 4.5.2 (verified R 4.6.1) survival::coxph(Surv(time, status) ~ x1 + x2, ties="exact") x1
     assert_approx_eq(exct.covariates[0].beta, -4.075_442_513_476_269, 1e-6, 1e-6, "Exact beta x1");
     assert_approx_eq(exct.covariates[0].se, 1.494_809_819_210_741_5, 1e-6, 1e-6, "Exact SE x1");
     assert_approx_eq(exct.covariates[0].hazard_ratio, (-4.075_442_513_476_269_f64).exp(), 1e-6, 1e-6, "Exact HR x1");
+    // oracle: R 4.5.2 (verified R 4.6.1) survival::coxph(Surv(time, status) ~ x1 + x2, ties="exact") x2
     assert_approx_eq(exct.covariates[1].beta, 5.611_755_992_824_016, 1e-6, 1e-6, "Exact beta x2");
     assert_approx_eq(exct.covariates[1].se, 1.499_724_395_116_958_3, 1e-6, 1e-6, "Exact SE x2");
     assert_approx_eq(exct.covariates[1].hazard_ratio, (5.611_755_992_824_016_f64).exp(), 1e-4, 1e-6, "Exact HR x2");
+    // oracle: R 4.5.2 (verified R 4.6.1) survival::coxph(..., ties="exact") logLik & LR
     assert_approx_eq(exct.log_lik_null, -37.113_750_613_331_12, 1e-6, 1e-7, "Exact logLik0");
     assert_approx_eq(exct.log_lik_model, -17.798_289_757_135_91, 1e-6, 1e-7, "Exact logLik");
     assert_approx_eq(exct.likelihood_ratio_chi2, 38.630_921_712_390_42, 1e-5, 1e-6, "Exact LR");
+    // oracle: R 4.5.2 (verified R 4.6.1) survival::coxph(..., ties="exact") Wald, Score & C-index
     assert_approx_eq(exct.wald_chi2, 15.276_622_686_327_087, 1e-5, 1e-6, "Exact Wald");
     assert_approx_eq(exct.score_chi2, 29.790_003_749_162_48, 1e-4, 1e-5, "Exact Score");
     assert_approx_eq(exct.concordance.unwrap(), 0.921_428_571_428_571, 1e-12, 1e-12, "Exact C-index");
@@ -476,9 +495,11 @@ fn edge_03_heavily_tied_cox_ph_breslow_vs_efron_and_schoenfeld_diagnostics() {
     let comp_subjects: Vec<CoxSubject> = (0..t_hi.len()).map(|i| CoxSubject { time: t_hi[i], event: e_hi[i], x: vec![x_hi[i]] }).collect();
     let comp_res = cox_ph_regression(&comp_subjects, &[String::from("x")], CoxTieMethod::Exact, ConfidenceLevel::DEFAULT_95).unwrap();
     assert!(comp_res.converged);
+    // oracle: R 4.5.2 (verified R 4.6.1) survival::coxph(Surv(t_hi, e_hi) ~ x_hi, ties="exact") logLik & beta
     assert_approx_eq(comp_res.log_lik_null, -11.079_060_882_340_364, 1e-8, 1e-8, "Exact d>m/2 logLik0");
     assert_approx_eq(comp_res.log_lik_model, -11.060_268_211_617_712, 1e-8, 1e-8, "Exact d>m/2 logLik");
     assert_approx_eq(comp_res.covariates[0].beta, -0.111_885_980_533_789_2, 1e-7, 1e-7, "Exact d>m/2 beta");
+    // oracle: R 4.5.2 (verified R 4.6.1) survival::coxph(Surv(t_hi, e_hi) ~ x_hi, ties="exact") SE, Wald & Score
     assert_approx_eq(comp_res.covariates[0].se, 0.578_535_660_011_036_6, 1e-7, 1e-7, "Exact d>m/2 SE");
     assert_approx_eq(comp_res.wald_chi2, 0.037_401_677_214_507_97, 1e-6, 1e-6, "Exact d>m/2 Wald");
     assert_approx_eq(comp_res.score_chi2, 0.037_439_121_514_741_07, 1e-6, 1e-6, "Exact d>m/2 Score");
@@ -491,6 +512,7 @@ fn edge_03_heavily_tied_cox_ph_breslow_vs_efron_and_schoenfeld_diagnostics() {
     for tie in [CoxTieMethod::Breslow, CoxTieMethod::Efron, CoxTieMethod::Exact] {
         let fit_120 = cox_ph_regression(&subj_120, &[String::from("x")], tie, ConfidenceLevel::DEFAULT_95).unwrap();
         assert!(fit_120.converged, "{tie:?} large-span (lp_span ~ 123) must converge");
+        // oracle: R 4.5.2 (verified R 4.6.1) survival::coxph(Surv(t_span, e_span) ~ x_span_120) beta, SE & logLik
         assert_approx_eq(fit_120.covariates[0].beta, 0.245_378_791_179_591_7, 1e-7, 1e-7, "large-span beta");
         assert_approx_eq(fit_120.covariates[0].se, 0.394_086_100_609_612_2, 1e-7, 1e-7, "large-span SE");
         assert_approx_eq(fit_120.log_lik_model, -9.952_996_449_202_7, 1e-7, 1e-7, "large-span logLik");
@@ -522,12 +544,15 @@ fn edge_04a_logistic_separation_and_multicollinear_vif() {
     )
     .unwrap();
     assert!(log_res.converged && !log_res.separation_detected);
+    // oracle: R 4.5.2 (verified R 4.6.1) glm(y_bin ~ x1 + x2, family=binomial) coefficients
     assert_approx_eq(log_res.terms[0].beta, -0.783_423_867_835_24, 1e-6, 1e-6, "Logit b0");
     assert_approx_eq(log_res.terms[1].beta, 1.024_081_862_270_01, 1e-6, 1e-6, "Logit b1");
     assert_approx_eq(log_res.terms[2].beta, -1.020_528_523_327_89, 1e-6, 1e-6, "Logit b2");
+    // oracle: R 4.5.2 (verified R 4.6.1) glm(y_bin ~ x1 + x2, family=binomial) deviances & AIC
     assert_approx_eq(log_res.deviance_null, 16.300_638_383_796_613, 1e-6, 1e-7, "Logit null dev");
     assert_approx_eq(log_res.deviance_residual, 10.489_871_992_290_69, 1e-6, 1e-7, "Logit res dev");
     assert_approx_eq(log_res.aic, 16.489_871_992_290_69, 1e-6, 1e-7, "Logit AIC");
+    // oracle: R 4.5.2 (verified R 4.6.1) auxiliary lm(x1 ~ x2) VIF = 1 / (1 - R^2)
     assert_approx_eq(log_res.terms[1].vif.unwrap(), 5.520_283_445_094_411, 1e-7, 1e-7, "Logit VIF");
 
     let x_comp_vals = [0.1, 0.4, 0.8, 1.1, 1.5, 2.4, 2.9, 3.3, 3.7, 4.1];
@@ -601,12 +626,15 @@ fn edge_04b_poisson_exposure_scaling_overdispersion_and_sheet_dispatch() {
     )
     .unwrap();
     assert!(p_res.converged);
+    // oracle: R 4.5.2 (verified R 4.6.1) glm(cnt ~ dose + grp, family=poisson) coefficients
     assert_approx_eq(p_res.terms[0].beta, 1.199_847_125_704_637, 1e-6, 1e-6, "Poisson b0");
     assert_approx_eq(p_res.terms[1].beta, 0.488_073_784_267_687, 1e-6, 1e-6, "Poisson b_dose");
     assert_approx_eq(p_res.terms[2].beta, 0.463_801_847_786_576, 1e-6, 1e-6, "Poisson b_grp");
+    // oracle: R 4.5.2 (verified R 4.6.1) glm(cnt ~ dose + grp, family=poisson) deviances & AIC
     assert_approx_eq(p_res.deviance_null, 94.098_097_483_681_3, 1e-6, 1e-7, "Poisson null dev");
     assert_approx_eq(p_res.deviance_residual, 1.688_535_471_289_937, 1e-6, 1e-7, "Poisson res dev");
     assert_approx_eq(p_res.aic, 51.184_357_737_969_67, 1e-5, 1e-6, "Poisson AIC");
+    // oracle: R 4.5.2 (verified R 4.6.1) glm(cnt ~ dose + grp, family=poisson) Pearson dispersion
     assert_approx_eq(p_res.dispersion_pearson, 0.235_448_816_672_422, 1e-6, 1e-6, "Poisson dispersion");
 
     let cnt_4x: Vec<f64> = cnt.iter().map(|&c| 4.0 * c).collect();
@@ -631,6 +659,7 @@ fn edge_04b_poisson_exposure_scaling_overdispersion_and_sheet_dispatch() {
         ConfidenceLevel::DEFAULT_95,
     )
     .unwrap();
+    // oracle: R 4.5.2 (verified R 4.6.1) glm(cnt ~ dose + grp + log(exposure), family=poisson)
     assert_approx_eq(p_exp.terms[1].beta, 0.466_838_521_497_392_4, 1e-6, 1e-6, "Poisson+exp dose");
     assert_approx_eq(p_exp.terms[3].beta, 0.156_680_576_514_195_23, 1e-6, 1e-6, "Poisson+exp log_exp");
     assert_approx_eq(p_exp.aic, 52.921_865_596_522_47, 1e-5, 1e-6, "Poisson+exp AIC");
@@ -644,6 +673,7 @@ fn edge_04b_poisson_exposure_scaling_overdispersion_and_sheet_dispatch() {
         ConfidenceLevel::DEFAULT_95,
     )
     .unwrap();
+    // oracle: R 4.5.2 (verified R 4.6.1) glm(cnt_od ~ dose + grp, family=poisson) deviance & Pearson dispersion
     assert_approx_eq(p_od.deviance_residual, 142.002_019_851_751_53, 1e-4, 1e-5, "OD Poisson res dev");
     assert_approx_eq(p_od.dispersion_pearson, 20.979_590_398_940_587, 1e-4, 1e-5, "OD Poisson Pearson disp");
 
@@ -670,6 +700,7 @@ fn edge_04b_poisson_exposure_scaling_overdispersion_and_sheet_dispatch() {
     let rsheet = run_glm_analysis(&ds, &aspec, &glm_spec).unwrap();
     let tab = rsheet.tabs.iter().find(|t| t.kind == ResultTabKind::ParametersAndConfidenceIntervals).unwrap();
     assert_eq!(tab.rows.len(), 4);
+    // oracle: R 4.5.2 (verified R 4.6.1) glm(cnt ~ dose + grp + log(exposure), family=poisson) dose beta
     assert!(matches!(tab.rows[1][0], ResultCell::Number { value, .. } if (value - 0.466_838_521_497_392_4).abs() < 1e-5));
 }
 
@@ -740,6 +771,7 @@ fn edge_05_pca_horn_parallel_kmeans_and_ward_clustering_recovery() {
         vec![String::from("F1_A"), String::from("F1_B"), String::from("F1_C"), String::from("F2_A"), String::from("F2_B"), String::from("F2_C")];
     let horn_a = pca_analysis(&mat30, &vlabels6, true, Some(2026)).unwrap();
     let horn_b = pca_analysis(&mat30, &vlabels6, true, Some(2026)).unwrap();
+    // oracle: R 4.5.2 (verified R 4.6.1) prcomp(mat30, scale.=TRUE) top-2 correlation eigenvalues
     assert_approx_eq(horn_a.eigenvalues[0], 3.951_078_860_999_725_6, 1e-4, 1e-4, "2comp eig0");
     assert_approx_eq(horn_a.eigenvalues[1], 1.967_558_523_118_268, 1e-4, 1e-4, "2comp eig1");
     assert_eq!(horn_a.kaiser_components, 2);
@@ -789,6 +821,7 @@ fn edge_06a_extreme_unequal_n_welch_games_howell_and_dunnett_t3() {
     // `ptukey()` under-predicts (4.5535e-4), whereas exact saddle-point quadrature gives 8.0426024e-4.
     let groups = unequal_n_groups();
     let uv = unequal_variance_one_way_anova(&groups).unwrap();
+    // oracle: R 4.5.2 (verified R 4.6.1) oneway.test(y ~ g, var.equal=FALSE) Welch F, df1, df2
     assert_approx_eq(uv.welch_w, 996.604_050_374_671_3, 1e-6, 1e-7, "Welch F");
     assert_approx_eq(uv.welch_df1, 3.0, 1e-12, 1e-12, "Welch df1");
     assert_approx_eq(uv.welch_df2, 7.961_808_055_864_5, 1e-7, 1e-7, "Welch df2");
@@ -860,6 +893,7 @@ fn edge_06b_extreme_tied_rank_kruskal_wallis_and_friedman() {
     assert!(!kw_asymp.exact_p_used);
     assert_approx_eq(kw_asymp.df, 3.0, 1e-12, 1e-12, "Tied KW df");
     assert_approx_eq(kw_asymp.tie_correction, 1.0 - 1068.0 / 7980.0, 1e-12, 1e-12, "Tied KW tie factor");
+    // oracle: R 4.5.2 (verified R 4.6.1) kruskal.test() tie-corrected H and asymptotic p-value
     assert_approx_eq(kw_asymp.h_statistic, 10.080_555_555_555_566, 1e-9, 1e-9, "Tied KW H");
     assert_approx_eq(kw_asymp.p_value, 1.789_364_980_525_992e-02, 1e-9, 1e-8, "Tied KW asymptotic p");
     let kw_exact = kruskal_wallis_test(&[&kw1, &kw2, &kw3, &kw4]).unwrap();
@@ -876,6 +910,7 @@ fn edge_06b_extreme_tied_rank_kruskal_wallis_and_friedman() {
     ];
     let fr = friedman_test(&blocks).unwrap();
     assert_approx_eq(fr.df, 3.0, 1e-12, 1e-12, "Tied Friedman df");
+    // oracle: R 4.5.2 (verified R 4.6.1) friedman.test() tie-corrected Q, p-value & Kendall's W = Q/(b*(k-1))
     assert_approx_eq(fr.q_statistic, 13.568_181_818_181_818, 1e-9, 1e-9, "Tied Friedman Q");
     assert_approx_eq(fr.p_value, 3.555_940_280_396_475e-03, 1e-9, 1e-8, "Tied Friedman p");
     assert_approx_eq(fr.kendalls_w, 0.753_787_878_787_879, 1e-9, 1e-9, "Tied Friedman Kendall W");
@@ -895,6 +930,7 @@ fn edge_07_large_span_baptista_pike_or_ci() {
     // Large total > 5_000_000 & span > 100_000: [[1e6, 3e6], [2e6, 12e6]] (OR = 2.0).
     let (lo_lg, hi_lg) = baptista_pike_or_ci(1_000_000, 3_000_000, 2_000_000, 12_000_000, ConfidenceLevel::DEFAULT_95).unwrap();
     assert!(lo_lg < 2.0 && 2.0 < hi_lg);
+    // oracle: Baptista & Pike (1977) exact conditional noncentral hypergeometric 95% OR CI (verified R 4.6.1)
     assert_approx_eq(lo_lg, 1.994_579_8, 1e-6, 1e-6, "BP large-total lo");
     assert_approx_eq(hi_lg, 2.005_435_8, 1e-6, 1e-6, "BP large-total hi");
 }

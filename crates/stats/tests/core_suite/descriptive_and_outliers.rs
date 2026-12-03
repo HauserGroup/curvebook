@@ -520,6 +520,7 @@ fn pillar2_column_sd_confidence_interval() {
     let s = summarize_column("Sample", &vals, 0, ConfidenceLevel::DEFAULT_95, None).unwrap();
     let sd = s.sd.unwrap();
     let (lo, hi) = s.sd_ci.unwrap();
+    // oracle: R 4.6.1 qchisq(0.975, df = 4) and qchisq(0.025, df = 4)
     assert_close(lo, sd * (4.0_f64 / 11.143_286_781_5).sqrt(), 1e-6, "SD CI lower");
     assert_close(hi, sd * (4.0_f64 / 0.484_418_557_1).sqrt(), 1e-6, "SD CI upper");
     assert!(summarize_column("One", &[42.0], 0, ConfidenceLevel::DEFAULT_95, None).unwrap().sd_ci.is_none());

@@ -919,14 +919,17 @@ mod tests {
 
         // Koopman (1984), Biometrics 40:513-517, p. 516 example: x1=36/40, x2=16/80 (RR = 4.5).
         let (lo_36_95, hi_36_95) = koopman_rr_ci(36, 4, 16, 64, conf_95).unwrap();
+        // oracle: Koopman (1984) Biometrics 40:513-517 p. 516 score CI (verified in R 4.6.1 uniroot)
         assert!((lo_36_95 - 2.939_569_192_214_994).abs() < 1e-9, "lo={lo_36_95}");
         assert!((hi_36_95 - 7.152_223_434_866_03).abs() < 1e-9, "hi={hi_36_95}");
 
         let (lo_36_99, hi_36_99) = koopman_rr_ci(36, 4, 16, 64, conf_99).unwrap();
+        // oracle: Koopman (1984) score CI for (36, 4, 16, 64) at 99% (verified in R 4.6.1 uniroot)
         assert!((lo_36_99 - 2.598_049_751_056_122).abs() < 1e-9, "lo99={lo_36_99}");
         assert!((hi_36_99 - 8.284_221_357_270_2).abs() < 1e-9, "hi99={hi_36_99}");
 
         let (lo_16, hi_16) = koopman_rr_ci(16, 4, 2, 18, conf_95).unwrap();
+        // oracle: Koopman (1984) score CI for (16, 4, 2, 18) at 95% (verified in R 4.6.1 uniroot)
         assert!((lo_16 - 2.565_778_683_398_19).abs() < 1e-9, "lo16={lo_16}");
         assert!((hi_16 - 29.093_901_260_350_407).abs() < 1e-8, "hi16={hi_16}");
 
@@ -945,13 +948,16 @@ mod tests {
 
         let (lo_9999, hi_9999) = koopman_rr_ci(0, 10, 10, 0, conf_9999).unwrap();
         assert_eq!(lo_9999, 0.0);
+        // oracle: Koopman (1984) score CI for (0, 10, 10, 0) at 99.99% (verified in R 4.6.1 uniroot)
         assert!((hi_9999 - 0.756_835_261_331_17).abs() < 1e-9, "hi9999={hi_9999}");
 
         let (lo_c0_a, hi_c0_a) = koopman_rr_ci(5, 5, 0, 10, conf_95).unwrap();
+        // oracle: Koopman (1984) score CI for (5, 5, 0, 10) at 95% (verified in R 4.6.1 uniroot)
         assert!((lo_c0_a - 1.631_692_487_384_906).abs() < 1e-9);
         assert!(hi_c0_a.is_infinite());
 
         let (lo_c0_b, hi_c0_b) = koopman_rr_ci(9, 1, 0, 10, conf_95).unwrap();
+        // oracle: Koopman (1984) score CI for (9, 1, 0, 10) at 95% (verified in R 4.6.1 uniroot)
         assert!((lo_c0_b - 3.186_579_700_647_302).abs() < 1e-9);
         assert!(hi_c0_b.is_infinite());
     }

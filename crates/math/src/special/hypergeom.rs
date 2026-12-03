@@ -1304,6 +1304,7 @@ mod tests {
             assert!((lhs - rhs).abs() <= 1e-11 * lhs.abs(), "Kummer U reflection a={a}, b={b}, x={x}: {lhs} vs {rhs}");
         }
         // U(1, 1, x) = e^x * E_1(x); at x = 1, e * E_1(1) = 0.5963473623231941 (DLMF §6.2 / §13.6.6)
+        // oracle: NIST DLMF §6.2 / §13.6.6 U(1, 1, 1) = e * E_1(1), verified via R 4.6.1 integrate(exp(-t)/(1+t), 0, Inf) = 0.5963473623231941
         assert!((confluent_u(1.0, 1.0, 1.0).unwrap() - 0.596_347_362_323_194_1).abs() < 1e-12);
         // Polynomial U(-2, 1, x) = 2 - 4x + x^2 = 2! L_2(x)
         assert!((confluent_u(-2.0, 1.0, 3.0).unwrap() - (2.0 - 12.0 + 9.0)).abs() < 1e-14);

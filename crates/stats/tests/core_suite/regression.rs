@@ -230,11 +230,14 @@ fn audit_64_86_96_glm_aliased_exact_fit_reference_levels_and_wampler() {
     .unwrap();
     let t3 = tab_by_id(&r_t3, "glm-linear-type-iii");
     assert_eq!(t3.row_labels, vec!["Dose", "Age"]);
+    // oracle: R 4.6.1 drop1(lm(y14 ~ d14 + a14), test = "F") Dose Type III SS and MS
     assert_close(cell_num(&t3.rows[0][0]), 1.529_160_527_705_57, 1e-10, "Dose Type III SS");
     assert_close(cell_num(&t3.rows[0][1]), 2.0, 1e-12, "Dose Type III df");
     assert_close(cell_num(&t3.rows[0][2]), 1.529_160_527_705_57 / 2.0, 1e-10, "Dose Type III MS");
+    // oracle: R 4.6.1 drop1(lm(y14 ~ d14 + a14), test = "F") Dose Type III F and P
     assert_close(cell_num(&t3.rows[0][3]), 0.497_311_575_846_308, 1e-10, "Dose Type III F");
     assert_close(cell_p(&t3.rows[0][4]), 0.622_441_096_295_923, 1e-10, "Dose Type III P");
+    // oracle: R 4.6.1 drop1(lm(y14 ~ d14 + a14), test = "F") Age Type III SS, F, and P
     assert_close(cell_num(&t3.rows[1][0]), 91.757_229_603_183_9, 1e-10, "Age Type III SS");
     assert_close(cell_num(&t3.rows[1][1]), 1.0, 1e-12, "Age Type III df");
     assert_close(cell_num(&t3.rows[1][3]), 59.682_331_086_219_3, 1e-10, "Age Type III F");

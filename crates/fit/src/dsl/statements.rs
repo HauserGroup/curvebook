@@ -1,4 +1,8 @@
 //! Line and section parsing: dataset prefixes, statements, equation branches, initial-value rules, and transforms.
+//!
+//! References:
+//! - Aho, A. V., Lam, M. S., Sethi, R. & Ullman, J. D. (2006). *Compilers: Principles, Techniques, and
+//!   Tools*, 2nd ed. Addison-Wesley.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 

@@ -756,6 +756,7 @@ fn audit_115_poisson_infeasible_start_recovers_feasible_optimum() {
     );
     assert_eq!(fit_p.status, FitStatus::Converged);
     let pk = find_param(&fit_p, "K");
+    // oracle: analytical (synthetic rounded Poisson-count one_phase_decay parameter recovery: K = 0.35)
     assert_approx_eq(pk.estimate, 0.35, 0.03, 0.1, "Poisson decay K");
     assert!(matches!((pk.ci_lower, pk.ci_upper), (CiBound::Finite(_), CiBound::Finite(_))));
 }

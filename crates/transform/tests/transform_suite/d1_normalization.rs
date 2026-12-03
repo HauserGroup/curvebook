@@ -601,6 +601,7 @@ fn math_transform_proportion_uncertainty_and_result_sheet() {
     assert_eq!(math_res.status, ResultStatus::UpToDate);
     assert_eq!(math_res.title(), "Transform");
     let math_data = as_xy(math_res.analyzable_data.as_ref().unwrap());
+    // oracle: analytical ReplicateEndpoints logit SEM = 0.5 * (logit(0.25 + 0.08) - logit(0.25 - 0.08)) = 0.4387211029079480
     assert_approx_eq(
         math_data.data_sets[0].cells[0][1].active_number().unwrap(),
         0.438_721_102_907_948,
