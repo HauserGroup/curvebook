@@ -24,7 +24,7 @@ A `.curvebook` file is a standard ZIP archive. CurveBook writes it with a determ
 Archive structure and safety limits:
 
 - **Manifest metadata:** `manifest.json` records `format: "curvebook-archive"`, `schema_version`, `kind`, `title`, and `document_crc32`. It also lists a descriptor for each sheet (`id`, `section`, `title`, `csv_path`, `crc32`) and for each asset (`asset_id`, `media_type`, `pixel_size`, `asset_path`, `crc32`).
-- **Hard size and path caps:** Saving, reopening, and importing projects enforce consistent native archive caps of 128 MiB compressed size, 4,096 ZIP entries, and 256 MiB per-entry and total uncompressed bytes. Pretty-printed 2-space `document.json` is written up to 64 MiB per entry or 128 MiB total, switching to compact schema-v9 JSON above that threshold. Generic ZIP imports cap reads at 64 MiB per entry and 128 MiB cumulative bytes, and external project importers verify the native archive save caps up front. Strict path checks reject `..` traversal, absolute paths, and symlink escapes.
+- **Hard size and path caps:** Saving, reopening, and importing projects enforce consistent native archive caps of 128 MiB compressed size, 4,096 ZIP entries, and 256 MiB per-entry and total uncompressed bytes. Pretty-printed 2-space `document.json` is written up to 64 MiB per entry or 128 MiB total, switching to compact schema-v10 JSON above that threshold. Generic ZIP imports cap reads at 64 MiB per entry and 128 MiB cumulative bytes, and external project importers verify the native archive save caps up front. Strict path checks reject `..` traversal, absolute paths, and symlink escapes.
 - **Atomic writes:** Every save to disk writes a temporary file, syncs it to disk, and then renames it into place atomically.
 
 ### `.curvebook.d/` unpacked project directory {#unpacked-dir}
@@ -64,7 +64,7 @@ A `.curvebook` archive bundles all data tables, exclusion notes, plate well orig
 
 | Format or record | Current version | Migration and compatibility |
 |---|---:|---|
-| Project and template (`document.json`, `manifest.json`) | 9 | Upgrades schemas 0 through 9 automatically. The additive `v8 -> v9` migration adds display metadata, result provenance, `MeanSd`/`MeanSem`, Column asymmetric summary modes, and sheet origin badges. On load, a dangling `active_sheet_id` or `family_anchor_sheet_id` is cleared with a warning. Newer versions (`> 9`) are rejected. |
+| Project and template (`document.json`, `manifest.json`) | 10 | Upgrades schemas 0 through 10 automatically. The additive `v9 -> v10` migration adds TOST equivalence bounds, percentile/BCa bootstrap confidence intervals, and two-sided JZS Bayes factors (building on `v9` display metadata, result provenance, `MeanSd`/`MeanSem`, Column asymmetric summary modes, and sheet origin badges). On load, a dangling `active_sheet_id` or `family_anchor_sheet_id` is cleared with a warning. Newer versions (`> 10`) are rejected. |
 | Plate map layout (`.cbplate`) | 1 | Upgrades legacy `v0` to `v1` in memory; rejects `format_version > 1`. |
 | User preferences (`preferences.json`) | 1 | Preserves unknown extension keys; refuses to overwrite a file with `version > 1`. |
 | Recovery WAL (`ops.journal` / `curvebook.lock`) | 2 / 1 | Validates the NDJSON and the CRC-32 of each line; upgrades `v1` journals to `v2` in memory. |
