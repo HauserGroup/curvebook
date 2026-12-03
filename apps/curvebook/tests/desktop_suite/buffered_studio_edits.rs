@@ -14,7 +14,7 @@ use eframe::egui;
 use serde_json::json;
 
 use crate::common::{NativeHarness, TempDirGuard};
-use crate::r17_3_idle_repaint::{assert_settles_to_zero_idle_repaints, build_idle_app, step_one, wait_for_async_worker_settle};
+use crate::idle_repaint::{assert_settles_to_zero_idle_repaints, build_idle_app, step_one, wait_for_async_worker_settle};
 
 fn graph_series_symbol_size_pt(doc: &ProjectDocument, sheet_id: &str) -> Result<f64, String> {
     doc.graph_sheet(&SheetId::from(sheet_id))

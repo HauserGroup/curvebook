@@ -1,32 +1,33 @@
+//! Desktop command routing, registry sweep, keyboard shortcuts, mouse-wheel dispatch, and bracket intents.
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use curvebook::desktop_host::{
-    DesktopCommandRoute, DesktopDialogOpener, DesktopHostConfig, DesktopHostEvent, DesktopHostRuntime, DesktopWindowId, NativeFileDialogKind,
-    StubNativeFileDialogAdapter, resolve_desktop_command_route,
+    DesktopCommandRoute, DesktopDialogOpener, DesktopHostConfig, DesktopHostEvent, DesktopHostRuntime, DesktopWindowId,
+    match_routed_desktop_shortcut, resolve_desktop_command_route,
 };
 use curvebook::gui_window::{
     CurveBookNativeApp, DEFAULT_TEMPLATE_FILE_NAME, NATIVE_OPEN_FILE_EXTENSIONS, NATIVE_TEMPLATE_FILE_EXTENSIONS, execute_native_import_at_path,
     menu_action_triggers_native_file_dialog, native_import_replaces_project_file_path,
 };
-use curvebook_doc::{CellCoord, FigureCanvasPreset, GraphAnnotation, GraphKind, GraphSheet, LayoutItem, ProjectDocument, SheetId};
+use curvebook_chart::{PointPt, compile_graph};
+use curvebook_doc::{BracketLabelMode, CellCoord, FigureCanvasPreset, ProjectDocument, SheetId};
 use curvebook_engine::{Session, cmd};
-use curvebook_format::{open_project_file, save_project_file};
+use curvebook_format::{FormatRegistry, save_project_file};
 use curvebook_render::{RasterImage, png::encode_png};
 use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, ActiveInspector};
-use curvebook_ui_egui::interaction::{InlineEditorTarget, ViewportMetrics};
+use curvebook_ui_egui::interaction::{InlineEditorTarget, KeyModifiers, ViewportMetrics};
 use curvebook_ui_egui::menus::{TOOLBAR_BUTTONS, UI_COMMANDS, menu_bar_tooltips};
 use curvebook_ui_egui::theme::UiThemeMode;
 use curvebook_ui_egui::{CanvasPreviewFilter, StubPlatformClipboardAdapter, UiApp};
 use eframe::egui;
 use serde_json::{Value, json};
 
-use crate::common::{NativeHarness, TempDirGuard, build_col_doc, build_zip_entries, encode_base64};
+use crate::common::{NativeHarness, TempDirGuard, cmd_modifiers, encode_base64, key_ev};
 
 fn build_populated_routing_app() -> Result<UiApp, Box<dyn std::error::Error>> {
     let mut app = UiApp::new();
@@ -55,8 +56,8 @@ fn build_populated_routing_app() -> Result<UiApp, Box<dyn std::error::Error>> {
         let _ = app.execute_command(cmd_id, params)?;
     }
 
-    let _ = curvebook_ui_egui::dispatch_ui_command(&mut app, "ui.analyze.open", &json!({ "sheet_id": "data-mv" }))
-        .map_err(|e| format!("open Analyze failed: {e}"))?;
+    curvebook_ui_egui::dispatch_ui_command(&mut app, "ui.analyze.open", &json!({ "sheet_id": "data-mv" }))
+        .map_err(|e| format!("open Analyze: {e}"))?;
     app.canvas_dialogs.analyze.select_catalog_entry("stats.clustering");
     app.canvas_dialogs.analyze.cluster_k_means_k = Some(2);
     let cluster_intent = app.canvas_dialogs.analyze.build_create_new_intent().ok_or("clustering intent")?;
@@ -80,27 +81,25 @@ fn build_populated_routing_app() -> Result<UiApp, Box<dyn std::error::Error>> {
     ] {
         let _ = app.execute_command(cmd_id, params)?;
     }
-
     app.grid.select_single_sync(CellCoord::new(0, 0, 0).into());
     app.sync_views();
     Ok(app)
 }
 
-fn spawn_window_from_session(session: Session) -> Result<(DesktopHostRuntime, DesktopWindowId), String> {
-    let metrics = ViewportMetrics::new(1280.0, 800.0, 1.0);
+fn spawn_routing_window(session: Session) -> Result<(DesktopHostRuntime, DesktopWindowId), String> {
+    let vp = ViewportMetrics::new(1280.0, 800.0, 1.0);
     let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
         in_window_menus: true,
-        initial_viewport: metrics,
+        initial_viewport: vp,
         clipboard_adapter: Some(Arc::new(StubPlatformClipboardAdapter::new())),
         ..DesktopHostConfig::default()
     });
-    let wid = rt.open_window_with_session(session, metrics, false)?;
+    let wid = rt.open_window_with_session(session, vp, false)?;
     Ok((rt, wid))
 }
 
 fn collect_all_desktop_command_ids(sample_app: &UiApp) -> BTreeSet<String> {
-    let mut ids = BTreeSet::new();
-    ids.extend(cmd::registry().specs().map(|s| s.id.to_owned()));
+    let mut ids: BTreeSet<String> = cmd::registry().specs().map(|s| s.id.to_owned()).collect();
     ids.extend(UI_COMMANDS.iter().map(|s| s.id.to_owned()));
     for btn in TOOLBAR_BUTTONS {
         ids.insert(btn.id.to_owned());
@@ -130,6 +129,26 @@ fn collect_all_desktop_command_ids(sample_app: &UiApp) -> BTreeSet<String> {
     ids
 }
 
+fn build_anova_bracket_session() -> Result<Session, Box<dyn std::error::Error>> {
+    let mut session = Session::new();
+    session.execute(
+        "sheet.createData",
+        json!({ "sheet_id": "col-1", "title": "Groups", "kind": "column", "cols": 3, "rows": 4, "auto_graph": false }),
+    )?;
+    for col in 0..3 {
+        let base = f64::from((col + 1) * 10);
+        for row in 0..4 {
+            session.execute("table.setCell", json!({ "sheet_id": "col-1", "row": row, "col": col, "value": base + f64::from(row) }))?;
+        }
+    }
+    session.execute(
+        "stats.run",
+        json!({ "kind": "one_way_anova", "source_sheet_id": "col-1", "sheet_id": "res-anova", "confidence_percent": 95.0, "multiplicity": "tukey", "alpha": 0.05, "report_confidence_intervals": false }),
+    )?;
+    session.execute("graph.create", json!({ "sheet_id": "gr-col", "data_sheet_id": "col-1", "kind": "column" }))?;
+    Ok(session)
+}
+
 #[test]
 fn registry_sweep_routes_every_engine_and_ui_command_without_null_params() -> Result<(), Box<dyn std::error::Error>> {
     let base_app = build_populated_routing_app()?;
@@ -137,22 +156,19 @@ fn registry_sweep_routes_every_engine_and_ui_command_without_null_params() -> Re
     let all_ids = collect_all_desktop_command_ids(&base_app);
     assert!(all_ids.len() >= cmd::registry().len() + UI_COMMANDS.len());
 
-    // 1. Route resolution sweep on empty & populated docs never emits Value::Null.
     let empty_app = UiApp::new();
     for cmd_id in &all_ids {
         if let Ok(DesktopCommandRoute::EngineCommand { params, .. } | DesktopCommandRoute::UiCommand { params, .. }) =
             resolve_desktop_command_route(&empty_app, None, cmd_id)
         {
-            assert!(!params.is_null(), "command `{cmd_id}` resolved to Null on empty doc");
+            assert!(!params.is_null(), "`{cmd_id}` resolved to Null on empty doc");
         }
-        let route = resolve_desktop_command_route(&base_app, None, cmd_id).map_err(|e| format!("`{cmd_id}` failed route: {e}"))?;
-        match &route {
+        match resolve_desktop_command_route(&base_app, None, cmd_id).map_err(|e| format!("`{cmd_id}` route: {e}"))? {
             DesktopCommandRoute::EngineCommand { engine_command_id, params } => {
-                assert!(params.is_object(), "`{cmd_id}` -> `{engine_command_id}` params must be object, got {params}");
-                let spec = cmd::registry().get(engine_command_id).ok_or_else(|| format!("unknown `{engine_command_id}`"))?;
+                assert!(params.is_object(), "`{cmd_id}` -> `{engine_command_id}` params must be object");
+                let spec = cmd::registry().get(&engine_command_id).ok_or_else(|| format!("unknown `{engine_command_id}`"))?;
                 if let Some(req) = (spec.input_schema)().get("required").and_then(Value::as_array) {
-                    for key_val in req {
-                        let k = key_val.as_str().ok_or("non-string required key")?;
+                    for k in req.iter().filter_map(Value::as_str) {
                         assert!(params.get(k).is_some_and(|v| !v.is_null()), "`{cmd_id}` missing `{k}` in {params}");
                     }
                 }
@@ -162,38 +178,26 @@ fn registry_sweep_routes_every_engine_and_ui_command_without_null_params() -> Re
         }
     }
 
-    // 2. End-to-end MenuAction execution sweep on fresh populated windows.
     for cmd_id in &all_ids {
-        let mut fresh_session = Session::from_document(base_doc.clone());
-        let _ = fresh_session.execute("table.setCell", json!({ "sheet_id": "data-xy", "row": 0, "col": 0, "value": 10.5 }));
-        let (mut rt, wid) = spawn_window_from_session(fresh_session)?;
+        let mut fresh = Session::from_document(base_doc.clone());
+        let _ = fresh.execute("table.setCell", json!({ "sheet_id": "data-xy", "row": 0, "col": 0, "value": 10.5 }));
+        let (mut rt, wid) = spawn_routing_window(fresh)?;
         rt.window_mut(wid)?.app_mut().grid.select_single_sync(CellCoord::new(0, 0, 0).into());
-        if cmd_id == "edit.paste" || cmd_id == "table.pasteTranspose" {
+        if matches!(cmd_id.as_str(), "edit.paste" | "table.pasteTranspose") {
             rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("edit.copy") })?;
         }
-        let outcome = rt
-            .dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: cmd_id.clone() })
-            .map_err(|e| format!("`{cmd_id}` failed: {e}"))?;
+        let outcome =
+            rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: cmd_id.clone() }).map_err(|e| format!("`{cmd_id}`: {e}"))?;
         assert!(outcome.handled, "MenuAction `{cmd_id}` unhandled");
     }
 
-    // 3. Empty-doc dispatch never leaks `expected object, got null`.
     for cmd_id in &all_ids {
-        let (mut rt, wid) = spawn_window_from_session(Session::from_document(ProjectDocument::default()))?;
+        let (mut rt, wid) = spawn_routing_window(Session::from_document(ProjectDocument::default()))?;
         if let Err(err) = rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: cmd_id.clone() }) {
             assert!(!err.contains("expected object, got null"), "empty-doc `{cmd_id}` leaked null error: {err}");
         }
     }
     Ok(())
-}
-
-fn run_menu_action_on_fresh(base_doc: &ProjectDocument, active_sheet: &str, cmd_id: &str) -> Result<UiApp, Box<dyn std::error::Error>> {
-    let mut session = Session::from_document(base_doc.clone());
-    let _ = session.execute("sheet.select", json!({ "sheet_id": active_sheet }));
-    let (mut rt, wid) = spawn_window_from_session(session)?;
-    rt.window_mut(wid)?.app_mut().grid.select_single_sync(CellCoord::new(0, 0, 0).into());
-    let _ = rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: cmd_id.to_owned() })?;
-    Ok(rt.window(wid)?.app().clone())
 }
 
 #[test]
@@ -246,8 +250,12 @@ fn parameterized_commands_open_expected_dialogs_and_wizards() -> Result<(), Box<
     ];
     for &(sheet, cmds, check) in cases {
         for &cmd_id in cmds {
-            let app = run_menu_action_on_fresh(&base_doc, sheet, cmd_id)?;
-            assert!(check(&app), "`{cmd_id}` on `{sheet}` did not open expected dialog/wizard");
+            let mut session = Session::from_document(base_doc.clone());
+            let _ = session.execute("sheet.select", json!({ "sheet_id": sheet }));
+            let (mut rt, wid) = spawn_routing_window(session)?;
+            rt.window_mut(wid)?.app_mut().grid.select_single_sync(CellCoord::new(0, 0, 0).into());
+            let _ = rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: cmd_id.to_owned() })?;
+            assert!(check(rt.window(wid)?.app()), "`{cmd_id}` on `{sheet}` did not open expected dialog/wizard");
         }
     }
 
@@ -267,8 +275,8 @@ fn parameterized_commands_open_expected_dialogs_and_wizards() -> Result<(), Box<
 }
 
 #[test]
-fn submenu_variants_and_qol7_diagnostics_route_and_persist_preferences() -> Result<(), Box<dyn std::error::Error>> {
-    let (mut rt, wid) = spawn_window_from_session(Session::from_document(build_populated_routing_app()?.document().clone()))?;
+fn submenu_variants_and_diagnostics_route_and_persist_preferences() -> Result<(), Box<dyn std::error::Error>> {
+    let (mut rt, wid) = spawn_routing_window(Session::from_document(build_populated_routing_app()?.document().clone()))?;
     let persist_calls = Arc::new(AtomicUsize::new(0));
     let persist_cb = Arc::clone(&persist_calls);
     rt.set_preferences_persist_hook(move |_| {
@@ -298,90 +306,114 @@ fn submenu_variants_and_qol7_diagnostics_route_and_persist_preferences() -> Resu
 
 #[test]
 fn keyboard_shortcuts_route_context_and_dialogs_correctly() -> Result<(), Box<dyn std::error::Error>> {
-    let (rt, wid) = spawn_window_from_session(Session::from_document(build_populated_routing_app()?.document().clone()))?;
-    let cmd_mods = egui::Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: !cfg!(target_os = "macos"), ..Default::default() };
+    let (rt, wid) = spawn_routing_window(Session::from_document(build_populated_routing_app()?.document().clone()))?;
+    let cmd_mods = cmd_modifiers();
     let ctrl_mods = egui::Modifiers { ctrl: true, ..Default::default() };
+    let cmd_shift_mods = egui::Modifiers { shift: true, ..cmd_mods };
     let mut h = NativeHarness::new(CurveBookNativeApp::new(rt, wid, None));
     h.settle(1);
 
-    // 1. Cmd+E toggles exclusion on selected range.
-    h.app.runtime_mut().window_mut(wid)?.app_mut().grid.tool.select_single(CellCoord::new(0, 0, 0).into());
-    h.app.runtime_mut().window_mut(wid)?.app_mut().grid.tool.extend_selection(CellCoord::new(1, 0, 0).into());
+    h.ui_app_mut(wid)?.grid.tool.select_single(CellCoord::new(0, 0, 0).into());
+    h.ui_app_mut(wid)?.grid.tool.extend_selection(CellCoord::new(1, 0, 0).into());
     let _ = h.key_down(egui::Key::E, cmd_mods);
-    let ds = h.app.runtime().window(wid)?.app().document().data_sheet(&SheetId::new("data-xy")).ok_or("missing data-xy")?;
+    let ds = h.ui_app(wid)?.document().data_sheet(&SheetId::new("data-xy")).ok_or("missing data-xy")?;
     assert!(ds.cell(CellCoord::new(0, 0, 0)).is_some_and(|c| c.excluded) && ds.cell(CellCoord::new(1, 0, 0)).is_some_and(|c| c.excluded));
 
-    // 2. Ctrl+L -> sheet.freeze.
-    h.app.runtime_mut().window_mut(wid)?.app_mut().shortcuts.set_shortcut("sheet.freeze", "Ctrl+L")?;
+    h.ui_app_mut(wid)?.shortcuts.set_shortcut("sheet.freeze", "Ctrl+L")?;
     let _ = h.key_down(egui::Key::L, ctrl_mods);
-    assert!(h.app.runtime().window(wid)?.app().document().data_sheet(&SheetId::new("data-xy")).is_some_and(|s| s.frozen));
+    assert!(h.ui_app(wid)?.document().data_sheet(&SheetId::new("data-xy")).is_some_and(|s| s.frozen));
 
-    let cmd_shift_mods = egui::Modifiers { shift: true, ..cmd_mods };
-
-    // 3. Cmd+Shift+T on DataSheet -> Welcome; Cmd+Shift+P on ResultSheet -> EditAnalysisParameters.
     let _ = h.key_down(egui::Key::T, cmd_shift_mods);
-    assert!(h.app.runtime().window(wid)?.app().nav.welcome.open);
-    h.app.runtime_mut().window_mut(wid)?.app_mut().nav.welcome.open = false;
+    assert!(h.ui_app(wid)?.nav.welcome.open);
+    h.ui_app_mut(wid)?.nav.welcome.open = false;
 
-    let rs_id = h.app.runtime().window(wid)?.app().document().result_sheets.first().ok_or("missing result")?.id.clone();
-    let _ = h.app.runtime_mut().window_mut(wid)?.app_mut().execute_command("sheet.select", json!({ "sheet_id": rs_id.as_str() }))?;
+    let rs_id = h.ui_app(wid)?.document().result_sheets.first().ok_or("missing result")?.id.clone();
+    let _ = h.ui_app_mut(wid)?.execute_command("sheet.select", json!({ "sheet_id": rs_id.as_str() }))?;
     let _ = h.key_down(egui::Key::P, cmd_shift_mods);
-    assert!(matches!(h.app.runtime().window(wid)?.app().canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
-    h.app.runtime_mut().window_mut(wid)?.app_mut().canvas_dialogs.close_dialog();
+    assert!(matches!(h.ui_app(wid)?.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
+    h.ui_app_mut(wid)?.canvas_dialogs.close_dialog();
 
-    // 4. Cmd+S saves to associated file_path.
-    let tmp = TempDirGuard::new("r10-shortcut-save")?;
+    let tmp = TempDirGuard::new("cb-shortcut-save")?;
     let save_path = tmp.child("shortcut-save.curvebook");
-    h.app.runtime_mut().window_mut(wid)?.app_mut().session_mut().set_file_path(Some(save_path.clone()), false);
+    h.ui_app_mut(wid)?.session_mut().set_file_path(Some(save_path.clone()), false);
     let _ = h.key_down(egui::Key::S, cmd_mods);
     assert!(save_path.exists());
     Ok(())
 }
 
 #[test]
-fn mouse_wheel_scrolls_data_grid_and_ignores_non_canvas_without_zooming() -> Result<(), Box<dyn std::error::Error>> {
-    let mut session = Session::from_document(ProjectDocument::default());
-    let _ = session.execute(
-        "sheet.createData",
-        json!({ "sheet_id": "big-ds", "title": "Large Table", "kind": "column", "cols": 2, "rows": 80, "auto_graph": true }),
-    )?;
-    let _ = session.execute("sheet.select", json!({ "sheet_id": "big-ds" }))?;
-
-    let (rt, wid) = spawn_window_from_session(session)?;
+fn wheel_pans_on_unmodified_scroll_zooms_with_ctrl_meta_and_scrolls_split_grid() -> Result<(), Box<dyn std::error::Error>> {
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+    let wid = rt.open_window(None, ViewportMetrics::new(1280.0, 800.0, 1.0))?;
+    let gid = {
+        let win = rt.window_mut(wid)?;
+        win.execute_and_journal("sheet.createData", json!({ "sheet_id": "b4-ds", "kind": "column", "cols": 2, "rows": 80, "auto_graph": true }))?;
+        win.app().document().graph_sheets.first().ok_or("missing graph")?.id.clone()
+    };
     let mut h = NativeHarness::new(CurveBookNativeApp::new(rt, wid, None));
     h.settle(2);
 
-    let zoom0 = h.app.runtime().window(wid)?.app().canvas_dialogs.pan_zoom.zoom;
+    // 1. Wheel over DataGrid scrolls grid without zooming; wheel over Navigator ignores canvas.
+    let zoom0 = h.ui_app(wid)?.canvas_dialogs.pan_zoom.zoom;
     let cell_pt = h.app.inspect_meta().find_by_widget_id("grid.cell.0.0.0").ok_or("missing cell")?.clipped_rect.center();
     h.send_wheel(cell_pt, egui::vec2(0.0, -48.0), egui::Modifiers::NONE);
-    assert!((h.app.runtime().window(wid)?.app().canvas_dialogs.pan_zoom.zoom - zoom0).abs() < 1e-9);
-    assert!(h.app.runtime().window(wid)?.app().egui_views.column_grid.scroll_offset_pt.y > 0.0);
+    assert!((h.ui_app(wid)?.canvas_dialogs.pan_zoom.zoom - zoom0).abs() < 1e-9 && h.ui_app(wid)?.egui_views.column_grid.scroll_offset_pt.y > 0.0);
 
-    let nav_pt = h.app.inspect_meta().find_by_widget_id("nav.sheet.big-ds").ok_or("missing nav")?.clipped_rect.center();
-    let pan_nav = h.app.runtime().window(wid)?.app().canvas_dialogs.pan_zoom.pan_pt;
+    let nav_pt = h.app.inspect_meta().find_by_widget_id("nav.sheet.b4-ds").ok_or("missing nav")?.clipped_rect.center();
+    let pan_nav = h.ui_app(wid)?.canvas_dialogs.pan_zoom.pan_pt;
     h.send_wheel(nav_pt, egui::vec2(0.0, -48.0), egui::Modifiers::NONE);
-    assert!((h.app.runtime().window(wid)?.app().canvas_dialogs.pan_zoom.zoom - zoom0).abs() < 1e-9);
-    assert_eq!(h.app.runtime().window(wid)?.app().canvas_dialogs.pan_zoom.pan_pt, pan_nav);
+    assert!((h.ui_app(wid)?.canvas_dialogs.pan_zoom.zoom - zoom0).abs() < 1e-9 && h.ui_app(wid)?.canvas_dialogs.pan_zoom.pan_pt == pan_nav);
 
-    let gid = h.app.runtime().window(wid)?.app().document().graph_sheets.first().ok_or("missing graph")?.id.clone();
-    let _ = h.app.runtime_mut().window_mut(wid)?.app_mut().execute_command("sheet.select", json!({ "sheet_id": gid.as_str() }))?;
+    // 2. Graph canvas: unmodified vertical & horizontal wheel pans without zooming; Ctrl/Meta wheel zooms.
+    h.app.runtime_mut().window_mut(wid)?.execute_and_journal("sheet.select", json!({ "sheet_id": gid.as_str() }))?;
     h.settle(2);
-    let paper_pt = h.app.inspect_meta().find_by_widget_id("canvas.viewport").ok_or("missing canvas.viewport")?.clipped_rect.center();
-    let pan_before = h.app.runtime().window(wid)?.app().canvas_dialogs.pan_zoom.pan_pt;
-    h.send_wheel(paper_pt, egui::vec2(0.0, 48.0), egui::Modifiers::NONE);
-    assert!((h.app.runtime().window(wid)?.app().canvas_dialogs.pan_zoom.zoom - zoom0).abs() < 1e-9);
-    assert_ne!(h.app.runtime().window(wid)?.app().canvas_dialogs.pan_zoom.pan_pt, pan_before);
+    let center = h.app.inspect_meta().find_by_widget_id("canvas.viewport").ok_or("missing canvas.viewport")?.clipped_rect.center();
+    let pan0 = h.ui_app(wid)?.canvas_dialogs.pan_zoom.pan_pt;
+    h.send_wheel(center, egui::vec2(0.0, -36.0), egui::Modifiers::NONE);
+    let pan1 = h.ui_app(wid)?.canvas_dialogs.pan_zoom.pan_pt;
+    assert!((h.ui_app(wid)?.canvas_dialogs.pan_zoom.zoom - zoom0).abs() < 1e-9 && pan1 != pan0);
+    h.send_wheel(center, egui::vec2(24.0, 0.0), egui::Modifiers::NONE);
+    assert!((h.ui_app(wid)?.canvas_dialogs.pan_zoom.zoom - zoom0).abs() < 1e-9 && h.ui_app(wid)?.canvas_dialogs.pan_zoom.pan_pt != pan1);
 
-    h.send_wheel(paper_pt, egui::vec2(0.0, 48.0), egui::Modifiers { ctrl: true, command: true, ..Default::default() });
-    assert!((h.app.runtime().window(wid)?.app().canvas_dialogs.pan_zoom.zoom - zoom0).abs() > 1e-3);
+    let ctrl_mods = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+    let meta_mods = egui::Modifiers { mac_cmd: true, command: true, ..Default::default() };
+    h.send_wheel(center, egui::vec2(0.0, 48.0), ctrl_mods);
+    let zoom1 = h.ui_app(wid)?.canvas_dialogs.pan_zoom.zoom;
+    assert!(zoom1 > zoom0);
+    h.send_wheel(center, egui::vec2(0.0, 48.0), meta_mods);
+    let zoom2 = h.ui_app(wid)?.canvas_dialogs.pan_zoom.zoom;
+    assert!(zoom2 > zoom1);
+    h.send_wheel(center, egui::vec2(0.0, -48.0), ctrl_mods);
+    assert!(h.ui_app(wid)?.canvas_dialogs.pan_zoom.zoom < zoom2);
+
+    // 3. Open modal suppresses wheel; split-pane DataGrid scrolls grid without altering graph zoom.
+    h.ui_app_mut(wid)?.canvas_dialogs.active_dialog = ActiveDialog::AnalyzeSheet { source_sheet_id: SheetId::new("b4-ds") };
+    h.settle(1);
+    let (zm, pm) = (h.ui_app(wid)?.canvas_dialogs.pan_zoom.zoom, h.ui_app(wid)?.canvas_dialogs.pan_zoom.pan_pt);
+    h.send_wheel(center, egui::vec2(0.0, 48.0), ctrl_mods);
+    assert!((h.ui_app(wid)?.canvas_dialogs.pan_zoom.zoom - zm).abs() < 1e-9 && h.ui_app(wid)?.canvas_dialogs.pan_zoom.pan_pt == pm);
+    h.ui_app_mut(wid)?.canvas_dialogs.active_dialog = ActiveDialog::None;
+    h.settle(1);
+
+    h.ui_app_mut(wid)?.egui_views.column_grid.scroll_offset_pt = egui::Vec2::ZERO;
+    h.app.runtime_mut().window_mut(wid)?.execute_and_journal("sheet.select", json!({ "sheet_id": "b4-ds" }))?;
+    h.app.runtime_mut().dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("ui.split.toggle") })?;
+    h.settle(2);
+    let hdr_pt = h.app.inspect_meta().find_by_widget_id("grid.cell.0.0.0").ok_or("missing split grid cell")?.clipped_rect.center();
+    let zoom_split = h.ui_app(wid)?.canvas_dialogs.pan_zoom.zoom;
+    h.send_wheel(hdr_pt, egui::vec2(0.0, -48.0), egui::Modifiers::NONE);
+    assert!(
+        (h.ui_app(wid)?.canvas_dialogs.pan_zoom.zoom - zoom_split).abs() < 1e-9 && h.ui_app(wid)?.egui_views.column_grid.scroll_offset_pt.y > 0.0
+    );
     Ok(())
 }
 
 #[test]
-fn native_file_dialog_routing_covers_all_import_export_template_commands() {
+fn native_file_dialog_routing_and_open_filters_match_format_registry() -> Result<(), Box<dyn std::error::Error>> {
     for cmd_id in [
         "project.open",
         "file.open",
+        "file.open_unpacked_dir",
         "project.save",
         "file.save",
         "project.saveAs",
@@ -415,28 +447,29 @@ fn native_file_dialog_routing_covers_all_import_export_template_commands() {
         assert!(menu_action_triggers_native_file_dialog(cmd_id), "missing native dialog for `{cmd_id}`");
     }
     assert!(!menu_action_triggers_native_file_dialog("edit.undo") && !menu_action_triggers_native_file_dialog("ui.analyze.open"));
-}
 
-#[test]
-fn native_open_template_filters_and_foreign_import_file_path_clearing() -> Result<(), Box<dyn std::error::Error>> {
+    for desc in FormatRegistry::default_registry().supported_import_formats().into_iter().filter(|d| d.id != "curvebook.d") {
+        for ext in desc.extensions {
+            assert!(NATIVE_OPEN_FILE_EXTENSIONS.contains(ext), "missing registry ext `{ext}`");
+        }
+    }
     assert_eq!(NATIVE_OPEN_FILE_EXTENSIONS, ["curvebook", "cbtemplate", "prism", "pzfx", "xlsx", "csv", "tsv"]);
+    assert!(!NATIVE_OPEN_FILE_EXTENSIONS.contains(&"json"));
     assert_eq!((NATIVE_TEMPLATE_FILE_EXTENSIONS, DEFAULT_TEMPLATE_FILE_NAME), (["cbtemplate"].as_slice(), "untitled.cbtemplate"));
     for cmd in ["project.instantiateTemplate", "table.importPrism", "table.importPzfx", "table.importXlsx"] {
         assert!(native_import_replaces_project_file_path(cmd));
     }
     assert!(!native_import_replaces_project_file_path("table.importCsv"));
 
-    let tmp = TempDirGuard::new("r10-filters")?;
+    let tmp = TempDirGuard::new("cb-filters")?;
     let (project_path, template_path, csv_path) = (tmp.child("origin.curvebook"), tmp.child("origin.cbtemplate"), tmp.child("append.csv"));
     fs::write(&csv_path, "X,Y\n1,2\n3,4\n")?;
-
-    let (mut rt, wid) = spawn_window_from_session(Session::from_document(build_populated_routing_app()?.document().clone()))?;
+    let (mut rt, wid) = spawn_routing_window(Session::from_document(build_populated_routing_app()?.document().clone()))?;
     let win = rt.window_mut(wid)?;
     win.execute_and_journal("project.save", json!({ "path": project_path.to_string_lossy(), "unpacked": false }))?;
     win.app_mut().session_mut().set_file_path(Some(project_path.clone()), true);
     win.execute_and_journal("project.saveTemplate", json!({ "path": template_path.to_string_lossy() }))?;
     assert!(template_path.exists());
-
     execute_native_import_at_path(win, "table.importCsv", &csv_path, false)?;
     assert_eq!(win.app().session().file_path(), Some(project_path.as_path()));
     execute_native_import_at_path(win, "project.instantiateTemplate", &template_path, false)?;
@@ -446,11 +479,11 @@ fn native_open_template_filters_and_foreign_import_file_path_clearing() -> Resul
 
 #[test]
 fn welcome_open_file_dialog_hook_invoked_and_escape_closes_welcome() -> Result<(), Box<dyn std::error::Error>> {
-    let tmp = TempDirGuard::new("r10-welcome-open")?;
+    let tmp = TempDirGuard::new("cb-welcome-open")?;
     let archive_path = tmp.child("welcome-open.curvebook");
     save_project_file(&archive_path, build_populated_routing_app()?.document())?;
 
-    let (mut rt, wid) = spawn_window_from_session(Session::new())?;
+    let (mut rt, wid) = spawn_routing_window(Session::new())?;
     let hook_calls = Arc::new(AtomicUsize::new(0));
     let (hook_cb, archive_cb) = (Arc::clone(&hook_calls), archive_path);
     rt.set_open_file_dialog_hook(move |_| {
@@ -464,13 +497,12 @@ fn welcome_open_file_dialog_hook_invoked_and_escape_closes_welcome() -> Result<(
     if h.app.inspect_meta().find_by_widget_id("welcome.btn.open_file").is_some() {
         let _ = h.click_widget("welcome.btn.open_file")?;
     }
-    assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
-    assert!(h.app.runtime().window(wid)?.app().document().total_sheet_count() >= 1);
+    assert!(hook_calls.load(Ordering::SeqCst) == 1 && h.ui_app(wid)?.document().total_sheet_count() >= 1);
 
-    h.app.runtime_mut().window_mut(wid)?.app_mut().nav.welcome.open = true;
+    h.ui_app_mut(wid)?.nav.welcome.open = true;
     h.settle(1);
     let _ = h.key_down(egui::Key::Escape, egui::Modifiers::NONE);
-    assert!(!h.app.runtime().window(wid)?.app().nav.welcome.open);
+    assert!(!h.ui_app(wid)?.nav.welcome.open);
 
     h.open_menu_item("menu.file", None, "menu.project.open")?;
     assert_eq!(hook_calls.load(Ordering::SeqCst), 2);
@@ -478,180 +510,106 @@ fn welcome_open_file_dialog_hook_invoked_and_escape_closes_welcome() -> Result<(
 }
 
 #[test]
-fn r10_23_drawn_file_menu_routes_open_save_save_as_and_exports_through_adapter() -> Result<(), Box<dyn std::error::Error>> {
-    let tmp = TempDirGuard::new("r1023-file-dlg")?;
-    let (cb_path, pzfx_path, zip_path, csv_path) =
-        (tmp.child("sample.curvebook"), tmp.child("cohort.pzfx"), tmp.child("kinetics.prism"), tmp.child("extra.csv"));
-    save_project_file(&cb_path, &build_col_doc("ds-cb", "Native Archive Sheet", &[("A", &[42.5])])?)?;
-    fs::write(
-        &pzfx_path,
-        r#"<?xml version="1.0" encoding="UTF-8"?><PrismFile SchemaVersion="2"><Title>PZFX Dish</Title><TableSequence><Table ID="t-pzfx" TableType="OneWay"><Title>PZFX Imported Columns</Title><YColumn><Title>Ctrl</Title><Subcolumn><d>11.0</d><d>13.0</d></Subcolumn></YColumn></Table></TableSequence></PrismFile>"#,
-    )?;
-    let manifest = serde_json::to_string(
-        &json!({ "title": "Archive Container Assay", "sheets": [{ "id": "sheet-kin", "title": "Archive Zip Kinetics", "kind": "XY", "subcolumn_mode": "Single", "csv_path": "data/kin.csv" }] }),
-    )?;
-    fs::write(&zip_path, build_zip_entries(&[("manifest.json", &manifest), ("data/kin.csv", "Time,Resp\n0,2.5\n5,8.5\n")])?)?;
-    fs::write(&csv_path, "GroupA,GroupB\n10.25,20.75\n")?;
+fn bracket_intents_are_flat_and_execute_cleanly() -> Result<(), Box<dyn std::error::Error>> {
+    let mut session = build_anova_bracket_session()?;
+    let g_id = SheetId::new("gr-col");
+    let mut ui_app = UiApp::from_session(session.clone());
+    let canvas = &mut ui_app.canvas_dialogs.canvas;
+    canvas.set_mode(serde_json::from_value(json!("Bracket"))?);
 
-    let (save_path, save_as_path, svg_path, pdf_path, png_path) =
-        (tmp.child("saved.curvebook"), tmp.child("saved-as.curvebook"), tmp.child("out.svg"), tmp.child("out.pdf"), tmp.child("out.png"));
-    let adapter = Arc::new(StubNativeFileDialogAdapter::new());
-    for (cmd, p) in [
-        ("project.open", &cb_path),
-        ("project.open", &pzfx_path),
-        ("project.open", &zip_path),
-        ("project.open", &csv_path),
-        ("project.save", &save_path),
-        ("file.save_as", &save_as_path),
-        ("graph.exportSvg", &svg_path),
-        ("graph.exportPdf", &pdf_path),
-        ("graph.exportPng", &png_path),
-    ] {
-        adapter.push_response(cmd, Some(p.clone()));
-    }
+    let mk_anchor = |x: f64, y: f64, g: usize, res: Option<&str>| {
+        serde_json::from_value(json!({ "pt": { "x": x, "y": y }, "group_index": g, "data_value": null, "result_sheet_id": res }))
+    };
+    assert!(canvas.click_bracket(&g_id, mk_anchor(100.0, 90.0, 0, Some("res-anova"))?, BracketLabelMode::SummaryStars).is_none());
+    assert!(canvas.click_bracket(&g_id, mk_anchor(102.0, 91.0, 0, Some("res-anova"))?, BracketLabelMode::SummaryStars).is_none());
+    assert_eq!(canvas.pending_bracket_start.as_ref().and_then(|a| a.group_index), Some(0));
 
-    let metrics = ViewportMetrics::new(1280.0, 820.0, 1.0);
-    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
-        in_window_menus: true,
-        initial_viewport: metrics,
-        clipboard_adapter: Some(Arc::new(StubPlatformClipboardAdapter::new())),
-        ..DesktopHostConfig::default()
-    });
-    rt.set_file_dialog_adapter(adapter.clone());
-    let wid = rt.open_window(None, metrics)?;
-    let mut h = NativeHarness::with_screen(CurveBookNativeApp::new(rt, wid, None), egui::vec2(1280.0, 820.0));
-    h.settle(2);
+    let intent = canvas.click_bracket(&g_id, mk_anchor(220.0, 98.0, 2, None)?, BracketLabelMode::NumericPOrQ).ok_or("expected bracket intent")?;
+    assert!(intent.command_id == "graph.addComparisonBrackets" && intent.params.get("brackets").is_none());
+    session.execute(&intent.command_id, intent.params)?;
+    let gs = session.document().graph_sheet(&g_id).ok_or("missing gr-col")?.clone();
+    assert!(gs.spec.comparisons.len() == 1 && (gs.spec.comparisons[0].group_a, gs.spec.comparisons[0].group_b) == (0, 2));
 
-    // 2. Click File > Open for .curvebook, .pzfx, .prism, and .csv.
-    // Opening `.pzfx` / `.prism` onto an occupied window prompts replace-or-merge (`R10.29`);
-    // opening `.csv` opens the unified Import Data preview (`R10.38`).
-    for (expected_title, ext, expects_import_prompt, expects_preview) in [
-        ("Native Archive Sheet", ".curvebook", false, false),
-        ("PZFX Imported Columns", ".pzfx", true, false),
-        ("Archive Zip Kinetics", ".prism", true, false),
-        ("extra", ".csv", false, true),
-    ] {
-        h.open_menu_item("menu.file", None, "menu.project.open")?;
-        if expects_import_prompt {
-            let cur = h.app.runtime().focused_window_id().unwrap_or(wid);
-            assert!(
-                matches!(h.app.runtime().window(cur)?.app().canvas_dialogs.active_dialog, ActiveDialog::ImportProjectMode { .. }),
-                "expected replace-or-merge prompt on File > Open ({ext}) onto occupied window"
-            );
-            let _ = h.click_widget("import_project_mode.replace")?;
-        } else if expects_preview {
-            let cur = h.app.runtime().focused_window_id().unwrap_or(wid);
-            assert_eq!(
-                h.app.runtime().window(cur)?.app().canvas_dialogs.active_dialog,
-                ActiveDialog::ImportDataPreview,
-                "expected unified Import Data preview on File > Open ({ext})"
-            );
-            let _ = h.click_widget("modal.ok")?;
-        }
-        let cur = h.app.runtime().focused_window_id().unwrap_or(wid);
-        assert!(
-            h.app.runtime().window(cur)?.app().document().data_sheets.iter().any(|ds| ds.title == expected_title),
-            "missing `{expected_title}` after File > Open ({ext})"
-        );
-    }
-
-    // Add GraphSheet to enable exports, then test Save, direct Save, Save As, and Exports.
-    let active_wid = h.app.runtime().focused_window_id().unwrap_or(wid);
-    {
-        let win = h.app.runtime_mut().window_mut(active_wid)?;
-        let mut doc = win.app().document().clone();
-        let ds_ref = doc.data_sheets.first().ok_or("missing data sheet")?.clone();
-        let mut graph = GraphSheet::new_uninitialized_for_data("g-export", &ds_ref)?;
-        graph.initialized = true;
-        graph.title = String::from("Export Plot");
-        graph.spec.kind = GraphKind::Column;
-        doc.add_graph_sheet(graph)?;
-        let _ = doc.select_in_navigator(&"g-export".into());
-        let tmp_seed = tmp.child("seed-export.curvebook");
-        save_project_file(&tmp_seed, &doc)?;
-        let _ = win.execute_and_journal("project.open", json!({ "path": tmp_seed.to_string_lossy() }))?;
-        win.app_mut().session_mut().set_file_path(None, false);
-        win.app_mut().sync_views();
-    }
-
-    let reqs_before = adapter.requests().len();
-    h.open_menu_item("menu.file", None, "menu.project.save")?;
-    assert!(
-        save_path.is_file()
-            && h.app.runtime().window(active_wid)?.app().session().file_path() == Some(Path::new(&save_path))
-            && adapter.requests().len() == reqs_before + 1
-    );
-    h.open_menu_item("menu.file", None, "menu.project.save")?;
-    assert_eq!(adapter.requests().len(), reqs_before + 1);
-
-    h.open_menu_item("menu.file", None, "menu.file.save_as")?;
-    assert!(
-        save_as_path.is_file()
-            && h.app.runtime().window(active_wid)?.app().session().file_path() == Some(Path::new(&save_as_path))
-            && !open_project_file(&save_as_path)?.data_sheets.is_empty()
+    let scene = compile_graph(&gs, session.document())?;
+    let mid_y = scene.plot_rect_pt.y + scene.plot_rect_pt.height * 0.5;
+    let p_left = PointPt::new(scene.plot_rect_pt.x + scene.plot_rect_pt.width * (1.0 / 6.0), mid_y);
+    let p_right = PointPt::new(scene.plot_rect_pt.x + scene.plot_rect_pt.width * (5.0 / 6.0), mid_y);
+    canvas.begin_drag(p_left);
+    assert_eq!(
+        canvas.end_drag_on_graph(&scene, &gs, session.document(), p_right).ok_or("drag intent")?.params["result_sheet_id"],
+        json!("res-anova")
     );
 
-    for (fmt_wid, expected_path) in [("export.fmt.svg", &svg_path), ("export.fmt.pdf", &pdf_path), ("export.fmt.png", &png_path)] {
-        h.open_menu_item("menu.file", Some("menu.file.export"), "menu.ui.export.figure.open")?;
-        let _ = h.click_widget(fmt_wid)?;
-        let _ = h.click_widget("modal.ok")?;
-        assert!(expected_path.is_file(), "expected exported file at `{}`", expected_path.display());
-    }
-    assert!(fs::read_to_string(&svg_path)?.contains("<svg"));
-    assert!(fs::read(&pdf_path)?.starts_with(b"%PDF"));
-    assert!(fs::read(&png_path)?.starts_with(b"\x89PNG"));
-
-    let recorded = adapter.requests();
-    assert_eq!(recorded.len(), 9);
-    assert!(recorded[..4].iter().all(|r| r.kind == NativeFileDialogKind::OpenFile && r.extensions.iter().any(|e| e == "pzfx")));
-    assert_eq!((recorded[4].kind, recorded[5].command_id.as_str()), (NativeFileDialogKind::SaveFile, "file.save_as"));
-    assert!(recorded[6].extensions == ["svg"] && recorded[7].extensions == ["pdf"] && recorded[8].extensions == ["png"]);
+    let mut no_res_doc = session.document().clone();
+    no_res_doc.result_sheets.clear();
+    canvas.begin_drag(p_left);
+    assert!(canvas.end_drag_on_graph(&compile_graph(&gs, &no_res_doc)?, &gs, &no_res_doc, p_right).is_none());
     Ok(())
 }
 
 #[test]
-fn r13_7_native_rfd_image_picker_inserts_png_on_graph_and_layout() -> Result<(), Box<dyn std::error::Error>> {
-    let tmp = TempDirGuard::new("r13-7-insert")?;
-    let png_path = tmp.child("r13-7-insert.png");
-    fs::write(&png_path, encode_png(&RasterImage { width_px: 16, height_px: 8, dpi: 96, rgba: [40, 120, 220, 255].repeat(16 * 8) })?)?;
-
-    let adapter = Arc::new(StubNativeFileDialogAdapter::new());
-    adapter.push_response("graph.insertImage", Some(png_path.clone()));
-    adapter.push_response("layout.insertImage", Some(png_path));
-
-    let (mut rt, wid) = spawn_window_from_session(Session::new())?;
-    rt.set_file_dialog_adapter(adapter.clone());
-    for (cmd_id, params) in [
-        ("sheet.createData", json!({ "sheet_id": "data-xy", "title": "Image Host Data", "kind": "xy", "cols": 1, "rows": 3, "auto_graph": false })),
-        ("graph.create", json!({ "sheet_id": "g-img", "data_sheet_id": "data-xy", "kind": "xy" })),
-        ("layout.create", json!({ "sheet_id": "lay-img", "title": "Img Layout" })),
-        ("sheet.select", json!({ "sheet_id": "g-img" })),
-    ] {
-        rt.window_mut(wid)?.app_mut().execute_command(cmd_id, params)?;
+fn shortcuts_routing_fkeys_alt_cmd_x_and_cmd_zero_collision() -> Result<(), Box<dyn std::error::Error>> {
+    let mut app = UiApp::new();
+    for (cmd_id, combo) in [("ui.analyze.open", "F8"), ("ui.editParams.open", "F4"), ("ui.print.open", "Alt+P"), ("ui.changeGraphType.open", "Alt+G")]
+    {
+        app.shortcuts.set_shortcut(cmd_id, combo)?;
     }
-    assert!(rt.dispatch_native_file_command(wid, "graph.insertImage")?.ok_or("missing graph dialog")?.handled);
-    rt.window_mut(wid)?.app_mut().execute_command("sheet.select", json!({ "sheet_id": "lay-img" }))?;
-    assert!(rt.dispatch_native_file_command(wid, "layout.insertImage")?.ok_or("missing layout dialog")?.handled);
+    let (alt_mods, no_mods) = (KeyModifiers { alt: true, ..Default::default() }, KeyModifiers::default());
+    assert_eq!(match_routed_desktop_shortcut(&app, "F8", no_mods).as_deref(), Some("ui.analyze.open"));
+    assert_eq!(match_routed_desktop_shortcut(&app, "P", alt_mods).as_deref(), Some("ui.print.open"));
+    assert_eq!(match_routed_desktop_shortcut(&app, "G", alt_mods).as_deref(), Some("ui.changeGraphType.open"));
 
-    let reqs = adapter.requests();
-    assert_eq!(reqs.len(), 2);
-    assert!(reqs.iter().all(|r| r.kind == NativeFileDialogKind::OpenFile && r.extensions == ["png", "jpg", "jpeg", "tif", "tiff"]));
-    let doc = rt.window(wid)?.app().document();
-    assert!(
-        doc.graph_sheet(&SheetId::new("g-img"))
-            .ok_or("missing g-img")?
-            .spec
-            .annotations
-            .iter()
-            .any(|a| matches!(a, GraphAnnotation::EmbeddedImage { .. }))
-    );
-    assert!(
-        doc.layout_sheet(&SheetId::new("lay-img"))
-            .ok_or("missing lay-img")?
-            .spec
-            .items
-            .iter()
-            .any(|it| matches!(it, LayoutItem::EmbeddedImage { .. }))
-    );
+    let mut rs_app = UiApp::from_session(build_anova_bracket_session()?);
+    rs_app.session_mut().execute("sheet.select", json!({ "sheet_id": "res-anova" }))?;
+    rs_app.shortcuts.set_shortcut("ui.editParams.open", "F4")?;
+    assert_eq!(match_routed_desktop_shortcut(&rs_app, "F4", no_mods).as_deref(), Some("ui.editParams.open"));
+    assert_eq!(match_routed_desktop_shortcut(&app, "0", KeyModifiers { meta: true, ..Default::default() }).as_deref(), Some("ui.zoom.fitSheet"));
+
+    let mut sess = build_anova_bracket_session()?;
+    sess.execute("sheet.select", json!({ "sheet_id": "col-1" }))?;
+    let cfg = DesktopHostConfig {
+        in_window_menus: true,
+        clipboard_adapter: Some(Arc::new(StubPlatformClipboardAdapter::new())),
+        initial_viewport: ViewportMetrics::new(1280.0, 800.0, 1.0),
+        ..DesktopHostConfig::default()
+    };
+    let (mut h, wid) = NativeHarness::from_config(cfg, Some(sess))?;
+    h = h.with_scale(1.0);
+    h.ui_app_mut(wid)?.grid.select_single_sync(CellCoord::new(0, 0, 0).into());
+    let _ = h.step_events(Vec::new());
+    let _ = h.step_events(vec![key_ev(egui::Key::X, cmd_modifiers())]);
+    assert!(h.ui_app(wid)?.document().data_sheet(&SheetId::new("col-1")).and_then(|d| d.cell(CellCoord::new(0, 0, 0))).is_none_or(|c| c.is_empty()));
+
+    {
+        let sc = &mut h.ui_app_mut(wid)?.shortcuts;
+        sc.set_shortcut("ui.print.open", "F8")?;
+        sc.set_shortcut("project.open", "")?;
+        sc.set_shortcut("ui.analyze.open", "Cmd+O")?;
+    }
+    let _ = h.step_events(Vec::new());
+    let cmd_mods = egui::Modifiers { command: true, ctrl: true, ..Default::default() };
+    for (key, mods, expect_print) in [(egui::Key::F8, egui::Modifiers::NONE, true), (egui::Key::O, cmd_mods, false)] {
+        let _ = h.step_events(vec![key_ev(key, mods)]);
+        assert!(if expect_print {
+            matches!(h.ui_app(wid)?.canvas_dialogs.active_dialog, ActiveDialog::Print { .. })
+        } else {
+            matches!(h.ui_app(wid)?.canvas_dialogs.active_dialog, ActiveDialog::AnalyzeSheet { .. })
+        });
+        h.ui_app_mut(wid)?.canvas_dialogs.close_dialog();
+    }
+
+    h.ui_app_mut(wid)?.shortcuts.set_shortcut("ui.analyze.open", "Alt+P")?;
+    let _ = h.step_events(vec![key_ev(egui::Key::P, egui::Modifiers::ALT)]);
+    assert!(matches!(h.ui_app(wid)?.canvas_dialogs.active_dialog, ActiveDialog::AnalyzeSheet { .. }));
+    h.ui_app_mut(wid)?.canvas_dialogs.close_dialog();
+
+    h.ui_app_mut(wid)?.canvas_dialogs.canvas.set_zoom(2.5);
+    let _ = h.step_events(vec![key_ev(egui::Key::Num0, cmd_mods)]);
+    assert!((h.ui_app(wid)?.canvas_dialogs.canvas.zoom - 1.0).abs() < 1e-6);
+
+    let _ = h.step_events(vec![key_ev(egui::Key::Plus, cmd_mods)]);
+    assert!((h.ui_app(wid)?.ui_scale() - 1.1).abs() < 1e-4);
+    let _ = h.step_events(vec![key_ev(egui::Key::Num0, cmd_mods)]);
+    assert!((h.ui_app(wid)?.ui_scale() - 1.0).abs() < 1e-4);
     Ok(())
 }

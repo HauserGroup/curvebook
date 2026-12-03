@@ -1,10 +1,5 @@
-//! Deterministic idle-repaint and power regression tests (`R17.3`).
-//!
-//! Verifies across `CurveBookNativeApp` (`DesktopHostRuntime` + `egui::Context`) and `egui_kittest`
-//! that settled idle frames emit ZERO `request_repaint*` calls and keep `repaint_delay == Duration::MAX`
-//! across: Welcome Hub, Data Grids (including after wheel scroll and during inline cell edit),
-//! Graph & Layout async canvases (including split view and uninitialized graphs), Navigator/Family
-//! hover timers once matured, and idle application/canvas dialogs.
+//! Deterministic idle-repaint and power regression tests across Welcome Hub, Data Grids,
+//! async Graph/Layout canvases, split view, Navigator hover, Gallery thumbnails, and dialogs.
 #![forbid(unsafe_code)]
 
 use std::sync::Arc;
@@ -40,17 +35,14 @@ pub(super) fn build_idle_app(
         initial_viewport: viewport,
         ..DesktopHostConfig::default()
     });
-    let session = match doc {
-        Some(d) => Session::from_document(d),
-        None => Session::new(),
-    };
+    let session = doc.map_or_else(Session::new, Session::from_document);
     let win_id = rt.open_window_with_session(session, viewport, false)?;
     let app = CurveBookNativeApp::new(rt, win_id, None);
     let ctx = egui::Context::default();
     ctx.set_fonts(build_egui_font_definitions(None));
     let count = Arc::new(AtomicUsize::new(0));
     let count_cb = Arc::clone(&count);
-    ctx.set_request_repaint_callback(move |_info| {
+    ctx.set_request_repaint_callback(move |_| {
         count_cb.fetch_add(1, Ordering::Relaxed);
     });
     Ok((ctx, app, count, win_id, 1.0))
@@ -78,8 +70,7 @@ pub(super) fn step_one(
     let requested_discard = out.platform_output.requested_discard();
     let repaint_delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
     out.textures_delta.clear();
-    let after = count.load(Ordering::Relaxed);
-    FrameTrace { repaint_callbacks: after - before, repaint_delay, requested_discard }
+    FrameTrace { repaint_callbacks: count.load(Ordering::Relaxed) - before, repaint_delay, requested_discard }
 }
 
 pub(super) fn wait_for_async_worker_settle(
@@ -95,8 +86,8 @@ pub(super) fn wait_for_async_worker_settle(
         std::thread::sleep(Duration::from_millis(15));
         let t = step_one(ctx, app, count, sim_time, 0.05, vec![]);
         let in_flight = app.runtime().window(win_id).ok().is_some_and(|w| {
-            let views = &w.app().egui_views;
-            views.canvas_view.slot.rendering_in_flight || views.center_stage.secondary_canvas_view.slot.rendering_in_flight
+            let v = &w.app().egui_views;
+            v.canvas_view.slot.rendering_in_flight || v.center_stage.secondary_canvas_view.slot.rendering_in_flight
         });
         if !in_flight && t.repaint_callbacks == 0 && !t.requested_discard && t.repaint_delay == Duration::MAX {
             break;
@@ -113,53 +104,40 @@ pub(super) fn assert_settles_to_zero_idle_repaints(
     settle_steps: usize,
     idle_checks: usize,
 ) {
-    const SETTLE_DT: f64 = 0.05;
     for _ in 0..settle_steps {
-        let t = step_one(ctx, app, count, sim_time, SETTLE_DT, vec![]);
+        let t = step_one(ctx, app, count, sim_time, 0.05, vec![]);
         if t.repaint_callbacks == 0 && !t.requested_discard && t.repaint_delay == Duration::MAX {
             break;
         }
     }
     for (idx, dt) in [0.016, 0.08, 0.2, 0.25, 0.5, 1.0].into_iter().cycle().take(idle_checks).enumerate() {
         let t = step_one(ctx, app, count, sim_time, dt, vec![]);
-        assert_eq!(
-            t.repaint_callbacks,
-            0,
-            "[{label}] idle frame {idx} unexpectedly triggered {} repaint callback(s) (causes={:?})",
-            t.repaint_callbacks,
-            ctx.repaint_causes()
-        );
-        assert!(
-            t.repaint_delay == Duration::MAX,
-            "[{label}] idle frame {idx} scheduled repaint_delay={:?} instead of Duration::MAX (causes={:?})",
-            t.repaint_delay,
-            ctx.repaint_causes()
-        );
-        assert!(!t.requested_discard, "[{label}] idle frame {idx} unexpectedly requested_discard");
+        assert_eq!(t.repaint_callbacks, 0, "[{label}] idle frame {idx} triggered {} repaints ({:?})", t.repaint_callbacks, ctx.repaint_causes());
+        assert_eq!(t.repaint_delay, Duration::MAX, "[{label}] idle frame {idx} scheduled {:?} ({:?})", t.repaint_delay, ctx.repaint_causes());
+        assert!(!t.requested_discard, "[{label}] idle frame {idx} requested_discard");
     }
 }
 
 #[test]
 fn welcome_hub_and_data_sheets_settle_to_zero_idle_repaints() -> Result<(), Box<dyn std::error::Error>> {
-    // Welcome Hub
     {
         let (ctx, mut app, count, _, mut sim) = build_idle_app(None)?;
         assert_settles_to_zero_idle_repaints("welcome_hub", &ctx, &mut app, &count, &mut sim, 10, 8);
     }
-
-    // Column, MV (with calculated formula), Result, and Info sheets
     let mut s = Session::new();
-    s.execute("sheet.createData", json!({ "sheet_id": "col-1", "kind": "column", "cols": 4, "rows": 80, "auto_graph": false }))?;
-    s.execute("table.setCells", json!({ "sheet_id": "col-1", "rows": [[1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]] }))?;
-    s.execute("sheet.createData", json!({ "sheet_id": "mv-1", "kind": "multiple_variables", "cols": 3, "rows": 20, "auto_graph": false }))?;
-    s.execute("table.setTitles", json!({ "sheet_id": "mv-1", "titles": ["Dose", "Weight", "Ratio"] }))?;
-    s.execute("table.setCells", json!({ "sheet_id": "mv-1", "rows": [[10.0, 2.0], [20.0, 4.0]] }))?;
-    s.execute("table.setCalculatedVariable", json!({ "sheet_id": "mv-1", "col": 2, "formula": "[Dose] + [Weight]" }))?;
-    s.execute("stats.run", json!({ "source_sheet_id": "col-1", "sheet_id": "res-1", "kind": "unpaired_t" }))?;
-
-    let info_id = s.document().info_sheets.first().map(|i| i.id.as_str().to_owned());
+    for (cmd, params) in [
+        ("sheet.createData", json!({ "sheet_id": "col-1", "kind": "column", "cols": 4, "rows": 80, "auto_graph": false })),
+        ("table.setCells", json!({ "sheet_id": "col-1", "rows": [[1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]] })),
+        ("sheet.createData", json!({ "sheet_id": "mv-1", "kind": "multiple_variables", "cols": 3, "rows": 20, "auto_graph": false })),
+        ("table.setTitles", json!({ "sheet_id": "mv-1", "titles": ["Dose", "Weight", "Ratio"] })),
+        ("table.setCells", json!({ "sheet_id": "mv-1", "rows": [[10.0, 2.0], [20.0, 4.0]] })),
+        ("table.setCalculatedVariable", json!({ "sheet_id": "mv-1", "col": 2, "formula": "[Dose] + [Weight]" })),
+        ("stats.run", json!({ "source_sheet_id": "col-1", "sheet_id": "res-1", "kind": "unpaired_t" })),
+    ] {
+        s.execute(cmd, params)?;
+    }
     let mut ids = vec![String::from("col-1"), String::from("mv-1"), String::from("res-1")];
-    if let Some(id) = info_id {
+    if let Some(id) = s.document().info_sheets.first().map(|i| i.id.as_str().to_owned()) {
         ids.push(id);
     }
     for sid in ids {
@@ -168,7 +146,6 @@ fn welcome_hub_and_data_sheets_settle_to_zero_idle_repaints() -> Result<(), Box<
         let (ctx, mut app, count, _, mut sim) = build_idle_app(Some(doc))?;
         assert_settles_to_zero_idle_repaints(&format!("sheet:{sid}"), &ctx, &mut app, &count, &mut sim, 12, 8);
     }
-
     Ok(())
 }
 
@@ -184,62 +161,20 @@ fn data_grid_scroll_hover_and_inline_edit_settle_to_zero_idle_repaints() -> Resu
     assert_settles_to_zero_idle_repaints("grid_initial", &ctx, &mut app, &count, &mut sim, 12, 6);
 
     let cell_pt = app.inspect_meta().find_by_widget_id("grid.cell.0.0.0").ok_or("missing grid.cell.0.0.0")?.clipped_rect.center();
-
-    // Mouse wheel scroll -> animates/fades scrollbar briefly, then settles cleanly to ZERO ongoing repaints.
     let _ = step_one(
         &ctx,
         &mut app,
         &count,
         &mut sim,
         1.0 / 60.0,
-        vec![
-            egui::Event::PointerMoved(cell_pt),
-            egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: egui::vec2(0.0, -90.0),
-                phase: egui::TouchPhase::Move,
-                source: egui::MouseWheelSource::Wheel,
-                modifiers: egui::Modifiers::NONE,
-            },
-        ],
+        vec![egui::Event::PointerMoved(cell_pt), crate::common::wheel_ev(egui::vec2(0.0, -90.0), egui::Modifiers::NONE)],
     );
     assert_settles_to_zero_idle_repaints("grid_after_scroll", &ctx, &mut app, &count, &mut sim, 20, 8);
 
-    // Click a currently visible grid cell and press F2 to leave inline cell TextEdit focused while idle -> ZERO blinking/repaints!
-    let cell_pt = app
-        .inspect_meta()
-        .entries
-        .iter()
-        .find(|e| e.widget_id.starts_with("grid.cell."))
-        .ok_or("missing visible grid.cell entry after scroll")?
-        .clipped_rect
-        .center();
-    let _ = step_one(
-        &ctx,
-        &mut app,
-        &count,
-        &mut sim,
-        0.05,
-        vec![
-            egui::Event::PointerMoved(cell_pt),
-            egui::Event::PointerButton { pos: cell_pt, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
-            egui::Event::PointerButton { pos: cell_pt, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
-        ],
-    );
-    let _ = step_one(
-        &ctx,
-        &mut app,
-        &count,
-        &mut sim,
-        0.05,
-        vec![egui::Event::Key {
-            key: egui::Key::F2,
-            physical_key: Some(egui::Key::F2),
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        }],
-    );
+    let vis_pt =
+        app.inspect_meta().entries.iter().find(|e| e.widget_id.starts_with("grid.cell.")).ok_or("missing visible cell")?.clipped_rect.center();
+    let _ = step_one(&ctx, &mut app, &count, &mut sim, 0.05, crate::common::click_events(vis_pt));
+    let _ = step_one(&ctx, &mut app, &count, &mut sim, 0.05, vec![crate::common::key_ev(egui::Key::F2, egui::Modifiers::NONE)]);
     assert_settles_to_zero_idle_repaints("grid_inline_edit_idle", &ctx, &mut app, &count, &mut sim, 8, 8);
     Ok(())
 }
@@ -252,78 +187,49 @@ fn graph_layout_split_and_uninitialized_canvases_settle_to_zero_idle_repaints() 
     s.execute("table.setCells", json!({ "sheet_id": "xy-1", "rows": [[2.0], [4.0], [6.0], [8.0], [10.0]] }))?;
     s.execute("graph.create", json!({ "sheet_id": "g-1", "data_sheet_id": "xy-1", "title": "Curve" }))?;
 
-    // 1. Live Graph canvas (async raster worker)
-    {
-        let mut doc = s.document().clone();
-        doc.select_in_navigator(&SheetId::from("g-1"))?;
+    let panel = |id: &str, x: f64| LayoutItem::LiveGraph {
+        id: id.to_owned(),
+        graph_sheet_id: SheetId::from("g-1"),
+        bounds_pt: RectPt::new(x, 20.0, 240.0, 180.0),
+        scale_percent: 100.0,
+        badge_override: None,
+    };
+    let mut doc_layout = s.document().clone();
+    doc_layout.add_layout_sheet(LayoutSheet::new(
+        SheetId::from("lay-1"),
+        "Figure 1",
+        LayoutSpec { items: vec![panel("p1", 20.0), panel("p2", 280.0)], ..LayoutSpec::default() },
+    )?)?;
+    doc_layout.select_in_navigator(&SheetId::from("lay-1"))?;
+
+    let mut doc_graph = s.document().clone();
+    doc_graph.select_in_navigator(&SheetId::from("g-1"))?;
+
+    let mut doc_uninit = ProjectDocument::default();
+    let ds = DataSheet::new(SheetId::from("col-1"), "Data 1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5)?))?;
+    let gs = GraphSheet::new_uninitialized_for_data(SheetId::from("g-uninit"), &ds)?;
+    doc_uninit.add_data_sheet(ds)?;
+    doc_uninit.add_graph_sheet(gs)?;
+    doc_uninit.select_in_navigator(&SheetId::from("g-uninit"))?;
+
+    for (label, doc) in [("graph_canvas", doc_graph), ("layout_canvas", doc_layout), ("uninit_graph", doc_uninit)] {
         let (ctx, mut app, count, win_id, mut sim) = build_idle_app(Some(doc))?;
         wait_for_async_worker_settle(&ctx, &mut app, win_id, &count, &mut sim);
-        assert_settles_to_zero_idle_repaints("graph_canvas", &ctx, &mut app, &count, &mut sim, 8, 8);
+        assert_settles_to_zero_idle_repaints(label, &ctx, &mut app, &count, &mut sim, 8, 8);
     }
 
-    // 2. Multi-panel Layout canvas (async raster worker + HUD)
+    let mut doc_split = s.document().clone();
+    doc_split.select_in_navigator(&SheetId::from("xy-1"))?;
+    let (ctx, mut app, count, win_id, mut sim) = build_idle_app(Some(doc_split))?;
     {
-        let mut doc = s.document().clone();
-        let layout = LayoutSheet::new(
-            SheetId::from("lay-1"),
-            "Figure 1",
-            LayoutSpec {
-                items: vec![
-                    LayoutItem::LiveGraph {
-                        id: String::from("p1"),
-                        graph_sheet_id: SheetId::from("g-1"),
-                        bounds_pt: RectPt::new(20.0, 20.0, 240.0, 180.0),
-                        scale_percent: 100.0,
-                        badge_override: None,
-                    },
-                    LayoutItem::LiveGraph {
-                        id: String::from("p2"),
-                        graph_sheet_id: SheetId::from("g-1"),
-                        bounds_pt: RectPt::new(280.0, 20.0, 240.0, 180.0),
-                        scale_percent: 100.0,
-                        badge_override: None,
-                    },
-                ],
-                ..LayoutSpec::default()
-            },
-        )?;
-        doc.add_layout_sheet(layout)?;
-        doc.select_in_navigator(&SheetId::from("lay-1"))?;
-        let (ctx, mut app, count, win_id, mut sim) = build_idle_app(Some(doc))?;
-        wait_for_async_worker_settle(&ctx, &mut app, win_id, &count, &mut sim);
-        assert_settles_to_zero_idle_repaints("layout_canvas", &ctx, &mut app, &count, &mut sim, 8, 8);
+        let ui_app = app.runtime_mut().window_mut(win_id)?.app_mut();
+        ui_app.split.enabled = true;
+        ui_app.split.primary_sheet_id = Some(SheetId::from("xy-1"));
+        ui_app.split.secondary_sheet_id = Some(SheetId::from("g-1"));
+        ui_app.sync_views();
     }
-
-    // 3. Split View (Data + Graph)
-    {
-        let mut doc = s.document().clone();
-        doc.select_in_navigator(&SheetId::from("xy-1"))?;
-        let (ctx, mut app, count, win_id, mut sim) = build_idle_app(Some(doc))?;
-        {
-            let ui_app = app.runtime_mut().window_mut(win_id)?.app_mut();
-            ui_app.split.enabled = true;
-            ui_app.split.primary_sheet_id = Some(SheetId::from("xy-1"));
-            ui_app.split.secondary_sheet_id = Some(SheetId::from("g-1"));
-            ui_app.sync_views();
-        }
-        wait_for_async_worker_settle(&ctx, &mut app, win_id, &count, &mut sim);
-        assert_settles_to_zero_idle_repaints("split_data_graph", &ctx, &mut app, &count, &mut sim, 8, 8);
-    }
-
-    // 4. Uninitialized graph canvas
-    {
-        let mut doc = ProjectDocument::default();
-        let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5)?;
-        let ds = DataSheet::new(SheetId::from("col-1"), "Data 1", TableArchetype::Column(col))?;
-        let gs = GraphSheet::new_uninitialized_for_data(SheetId::from("g-uninit"), &ds)?;
-        doc.add_data_sheet(ds)?;
-        doc.add_graph_sheet(gs)?;
-        doc.select_in_navigator(&SheetId::from("g-uninit"))?;
-        let (ctx, mut app, count, win_id, mut sim) = build_idle_app(Some(doc))?;
-        wait_for_async_worker_settle(&ctx, &mut app, win_id, &count, &mut sim);
-        assert_settles_to_zero_idle_repaints("uninit_graph", &ctx, &mut app, &count, &mut sim, 8, 8);
-    }
-
+    wait_for_async_worker_settle(&ctx, &mut app, win_id, &count, &mut sim);
+    assert_settles_to_zero_idle_repaints("split_data_graph", &ctx, &mut app, &count, &mut sim, 8, 8);
     Ok(())
 }
 
@@ -356,7 +262,6 @@ fn idle_dialogs_and_progress_modal_schedule_zero_ongoing_repaints() -> Result<()
         ("cite", ActiveDialog::Cite),
         ("pzfx_export_confirm", ActiveDialog::PzfxExportConfirm { preflight: curvebook_format::PzfxExportPreflight::default() }),
     ];
-
     for (name, dlg) in dialog_cases {
         let (ctx, mut app, count, win_id, mut sim) = build_idle_app(Some(doc.clone()))?;
         {
@@ -379,7 +284,6 @@ fn idle_dialogs_and_progress_modal_schedule_zero_ongoing_repaints() -> Result<()
         assert_settles_to_zero_idle_repaints(&format!("dialog:{name}"), &ctx, &mut app, &count, &mut sim, 10, 8);
     }
 
-    // App-managed Preferences and Find & Replace dialogs
     for special in ["preferences", "find_replace"] {
         let (ctx, mut app, count, win_id, mut sim) = build_idle_app(Some(doc.clone()))?;
         {
@@ -394,35 +298,25 @@ fn idle_dialogs_and_progress_modal_schedule_zero_ongoing_repaints() -> Result<()
         assert_settles_to_zero_idle_repaints(&format!("dialog:{special}"), &ctx, &mut app, &count, &mut sim, 10, 8);
     }
 
-    // Progress modal: indeterminate is throttled (>= 30ms), determinate & closed emit ZERO ongoing repaints.
-    {
-        let (ctx, mut app, count, win_id, mut sim) = build_idle_app(Some(doc))?;
-        app.runtime_mut().window_mut(win_id)?.app_mut().egui_views.progress_modal = Some(ProgressModalState {
-            operation_label: String::from("Fitting"),
-            detail: String::from("Running..."),
-            progress_0_to_1: None,
-            cancellable: true,
-            cancel_requested: false,
-        });
-        for _ in 0..4 {
-            let _ = step_one(&ctx, &mut app, &count, &mut sim, 0.05, vec![]);
-        }
-        let t_indet = step_one(&ctx, &mut app, &count, &mut sim, 0.05, vec![]);
-        assert!(
-            t_indet.repaint_delay >= Duration::from_millis(30) && t_indet.repaint_delay <= Duration::from_millis(40),
-            "indeterminate progress modal should throttle pulse to ~30 FPS, got {:?}",
-            t_indet.repaint_delay
-        );
-
-        if let Some(pm) = app.runtime_mut().window_mut(win_id)?.app_mut().egui_views.progress_modal.as_mut() {
-            pm.progress_0_to_1 = Some(1.0);
-        }
-        assert_settles_to_zero_idle_repaints("progress_determinate", &ctx, &mut app, &count, &mut sim, 8, 6);
-
-        app.runtime_mut().window_mut(win_id)?.app_mut().egui_views.progress_modal = None;
-        assert_settles_to_zero_idle_repaints("progress_closed", &ctx, &mut app, &count, &mut sim, 8, 6);
+    let (ctx, mut app, count, win_id, mut sim) = build_idle_app(Some(doc))?;
+    app.runtime_mut().window_mut(win_id)?.app_mut().egui_views.progress_modal = Some(ProgressModalState {
+        operation_label: String::from("Fitting"),
+        detail: String::from("Running..."),
+        progress_0_to_1: None,
+        cancellable: true,
+        cancel_requested: false,
+    });
+    for _ in 0..4 {
+        let _ = step_one(&ctx, &mut app, &count, &mut sim, 0.05, vec![]);
     }
-
+    let t_indet = step_one(&ctx, &mut app, &count, &mut sim, 0.05, vec![]);
+    assert!(t_indet.repaint_delay >= Duration::from_millis(30) && t_indet.repaint_delay <= Duration::from_millis(40));
+    if let Some(pm) = app.runtime_mut().window_mut(win_id)?.app_mut().egui_views.progress_modal.as_mut() {
+        pm.progress_0_to_1 = Some(1.0);
+    }
+    assert_settles_to_zero_idle_repaints("progress_determinate", &ctx, &mut app, &count, &mut sim, 8, 6);
+    app.runtime_mut().window_mut(win_id)?.app_mut().egui_views.progress_modal = None;
+    assert_settles_to_zero_idle_repaints("progress_closed", &ctx, &mut app, &count, &mut sim, 8, 6);
     Ok(())
 }
 
@@ -433,23 +327,19 @@ fn stationary_navigator_hover_timer_settles_to_zero_idle_repaints() -> Result<()
     s.execute("graph.create", json!({ "sheet_id": "g-1", "data_sheet_id": "col-1", "title": "G1" }))?;
     let mut doc = s.document().clone();
     doc.select_in_navigator(&SheetId::from("col-1"))?;
-
     let (ctx, mut app, count, _, mut sim) = build_idle_app(Some(doc))?;
     assert_settles_to_zero_idle_repaints("nav_pre_hover", &ctx, &mut app, &count, &mut sim, 10, 4);
 
-    // Find a sheet row inside the Leading Dock navigator (or family entry) and hover stationary for > 0.6s.
-    let target_pt = app
+    if let Some(pt) = app
         .inspect_meta()
         .entries
         .iter()
         .find(|e| e.widget_id.contains("nav.") && (e.label.contains("G1") || e.label.contains("Column") || e.label.contains("Data")))
-        .map(|e| e.clipped_rect.center());
-    if let Some(pt) = target_pt {
+        .map(|e| e.clipped_rect.center())
+    {
         let _ = step_one(&ctx, &mut app, &count, &mut sim, 0.05, vec![egui::Event::PointerMoved(pt)]);
-        // Advance past the 0.45s family hover preview threshold and verify stationary hover settles cleanly to 0.
         assert_settles_to_zero_idle_repaints("nav_stationary_hover", &ctx, &mut app, &count, &mut sim, 20, 8);
     }
-
     Ok(())
 }
 
@@ -461,7 +351,6 @@ fn portfolio_gallery_live_thumbnails_settle_to_zero_idle_repaints() -> Result<()
     s.execute("table.setCells", json!({ "sheet_id": "xy-gal", "rows": [[10.0], [20.0], [30.0], [40.0]] }))?;
     s.execute("graph.create", json!({ "sheet_id": "g-gal", "data_sheet_id": "xy-gal", "title": "Gallery Curve" }))?;
     s.execute("layout.create", json!({ "sheet_id": "lay-gal", "title": "Gallery Layout" }))?;
-
     let mut doc = s.document().clone();
     doc.select_in_navigator(&SheetId::from("g-gal"))?;
     let (ctx, mut app, count, win_id, mut sim) = build_idle_app(Some(doc))?;

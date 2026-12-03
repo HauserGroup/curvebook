@@ -469,20 +469,6 @@ const SPECIAL_INTEGRATION_BINARIES: &[(&str, &str)] = &[
 // with capped `#[test]` counts (`T2E-4` / Structural Fix #4). Never append or grow counts;
 // rename or remove entries over time.
 const GRANDFATHERED_LEGACY_TEST_FILES: &[(&str, usize)] = &[
-    ("apps/curvebook/tests/desktop_perf_suite/r10_29_desktop_import_export.rs", 8),
-    ("apps/curvebook/tests/desktop_perf_suite/r10_command_routing.rs", 10),
-    ("apps/curvebook/tests/desktop_perf_suite/r17_3_perf_scenarios.rs", 1),
-    ("apps/curvebook/tests/desktop_suite/audit_p8_sec19.rs", 6),
-    ("apps/curvebook/tests/desktop_suite/audit_r2_desktop_host.rs", 9),
-    ("apps/curvebook/tests/desktop_suite/audit_w1_sec19_s1.rs", 5),
-    ("apps/curvebook/tests/desktop_suite/gap_desktop_fixes.rs", 7),
-    ("apps/curvebook/tests/desktop_suite/r15_1_host_backend.rs", 8),
-    ("apps/curvebook/tests/desktop_suite/r15_2_live_control_grid.rs", 1),
-    ("apps/curvebook/tests/desktop_suite/r15_3_menus_chrome.rs", 5),
-    ("apps/curvebook/tests/desktop_suite/r17_1_dnd_and_paste.rs", 4),
-    ("apps/curvebook/tests/desktop_suite/r17_1_drop_import_prompt.rs", 5),
-    ("apps/curvebook/tests/desktop_suite/r17_3_idle_repaint.rs", 6),
-    ("apps/curvebook/tests/desktop_suite/r73_shared_window.rs", 5),
     ("crates/ui-egui/tests/r10_perf_suite/r10_23_beta_desktop_gaps.rs", 3),
     ("crates/ui-egui/tests/r10_perf_suite/r10_23_shortcuts_and_copy.rs", 6),
     ("crates/ui-egui/tests/r10_perf_suite/r10_26_workflow_run_self_test.rs", 6),
