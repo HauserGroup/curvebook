@@ -1,13 +1,15 @@
-"""Independent 120-dps mpmath reference generator for DSL special-function oracles in `crates/fit`.
+"""Independent 120-dps mpmath reference generator for DSL special-function and RK45 oracles in `crates/fit`.
 
 Covers:
 - `crates/fit/tests/core_suite/d1_r18_4_dsl_builtins_and_init_rules.rs`
 - `crates/fit/tests/core_suite/d1_r23_6_fit_oracles.rs` (§7D special-function aliases)
+- `crates/fit/tests/core_suite/oracles.rs` (Dormand-Prince RK45 rejected-step retry sizes)
 
 Run with:
     uv run --with mpmath python3 crates/fit/tests/reference/dsl_special_oracles.py
 """
 
+from fractions import Fraction
 from mpmath import mp
 
 mp.dps = 120
@@ -75,6 +77,45 @@ def main():
     ]
     for name, val in cases_23_6:
         print(f"  {name:35s} = {fmt(val)}")
+
+    print("\n=== oracles.rs (Dormand-Prince 5(4) rejected-step retry sizes) ===")
+    # Dormand & Prince (1980) Table 2 exact rational Butcher tableau for y' = -lam * y,
+    # y(0) = 1, h0 = 0.05, rtol = 1e-8, atol = 1e-10; Hairer, Nørsett & Wanner (1993)
+    # §II.4 eq. (4.13) rejected-step scaling h_retry = h0 * 0.9 * ratio^(-1/5).
+    dp_a = [
+        [],
+        [Fraction(1, 5)],
+        [Fraction(3, 40), Fraction(9, 40)],
+        [Fraction(44, 45), Fraction(-56, 15), Fraction(32, 9)],
+        [Fraction(19372, 6561), Fraction(-25360, 2187), Fraction(64448, 6561), Fraction(-212, 729)],
+        [Fraction(9017, 3168), Fraction(-355, 33), Fraction(46732, 5247), Fraction(49, 176), Fraction(-5103, 18656)],
+    ]
+    dp_b = [Fraction(35, 384), Fraction(0), Fraction(500, 1113), Fraction(125, 192), Fraction(-2187, 6784), Fraction(11, 84)]
+    dp_bhat = [
+        Fraction(5179, 57600),
+        Fraction(0),
+        Fraction(7571, 16695),
+        Fraction(393, 640),
+        Fraction(-92097, 339200),
+        Fraction(187, 2100),
+        Fraction(1, 40),
+    ]
+    dp_e = [dp_b[i] - dp_bhat[i] for i in range(6)] + [-dp_bhat[6]]
+    h0 = Fraction(1, 20)
+    for lam in (5, 6):
+        y0 = Fraction(1)
+        ks = [-lam * y0]
+        for s in range(1, 6):
+            ys = y0 + h0 * sum(dp_a[s][j] * ks[j] for j in range(s))
+            ks.append(-lam * ys)
+        y_next = y0 + h0 * sum(dp_b[j] * ks[j] for j in range(6))
+        ks.append(-lam * y_next)
+        err = abs(h0 * sum(dp_e[j] * ks[j] for j in range(7)))
+        tol = Fraction(1, 10**10) + Fraction(1, 10**8) * max(abs(y0), abs(y_next))
+        ratio = (mp.mpf(err.numerator) / err.denominator) / (mp.mpf(tol.numerator) / tol.denominator)
+        factor = mp.mpf("0.9") * mp.power(ratio, -mp.mpf(1) / 5)
+        h_retry = mp.mpf("0.05") * factor
+        print(f"  lam={lam}: ratio={fmt(ratio)}, factor={fmt(factor)}, h_retry={fmt(h_retry)}")
 
 
 if __name__ == "__main__":

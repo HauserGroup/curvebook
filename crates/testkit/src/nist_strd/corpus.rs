@@ -317,14 +317,19 @@ impl std::error::Error for StrdCorpusLoadError {
     }
 }
 
-/// Resolve the default NIST StRD corpus directory (`CURVEBOOK_CORPUS_DIR` env override, or
-/// `<workspace_root>/corpus/nist-strd`).
+fn env_non_empty_path(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// Resolve the default NIST StRD corpus directory (`CURVEBOOK_CORPUS_DIR` env override,
+/// legacy `CURVEBOOK_NIST_STRD_DIR` compatibility fallback, or `<workspace_root>/corpus/nist-strd`).
 #[must_use]
 pub fn default_nist_strd_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("CURVEBOOK_CORPUS_DIR")
-        && !dir.is_empty()
-    {
-        return PathBuf::from(dir);
+    if let Some(dir) = env_non_empty_path("CURVEBOOK_CORPUS_DIR") {
+        return dir;
+    }
+    if let Some(dir) = env_non_empty_path("CURVEBOOK_NIST_STRD_DIR") {
+        return dir;
     }
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     manifest_dir.parent().and_then(Path::parent).map_or_else(|| PathBuf::from("corpus/nist-strd"), |root| root.join("corpus/nist-strd"))
@@ -343,22 +348,34 @@ pub fn require_corpus_env() -> bool {
     std::env::var("CURVEBOOK_REQUIRE_CORPUS").ok().is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
 }
 
-fn resolve_nist_strd_dir_from(dir: &Path, require_corpus: bool, suite_label: &str) -> Result<Option<PathBuf>, String> {
+fn incomplete_corpus_error(dir: &Path, suite_label: &str) -> String {
+    let missing: Vec<&str> = PINNED_NIST_STRD_CORPUS
+        .iter()
+        .filter(|spec| !dir.join(spec.manifest.relative_path).is_file())
+        .map(|spec| spec.manifest.relative_path)
+        .collect();
+    format!(
+        "{suite_label}: NIST StRD corpus directory {} exists but is incomplete ({} missing files, e.g. {:?}); run `cargo xtask corpus --fetch`",
+        dir.display(),
+        missing.len(),
+        &missing[..missing.len().min(5)]
+    )
+}
+
+fn resolve_nist_strd_dir_from(dir: &Path, fallback: Option<&Path>, require_corpus: bool, suite_label: &str) -> Result<Option<PathBuf>, String> {
     if corpus_available(dir) {
         return Ok(Some(dir.to_path_buf()));
     }
     if dir.exists() {
-        let missing: Vec<&str> = PINNED_NIST_STRD_CORPUS
-            .iter()
-            .filter(|spec| !dir.join(spec.manifest.relative_path).is_file())
-            .map(|spec| spec.manifest.relative_path)
-            .collect();
-        return Err(format!(
-            "{suite_label}: NIST StRD corpus directory {} exists but is incomplete ({} missing files, e.g. {:?}); run `cargo xtask corpus --fetch`",
-            dir.display(),
-            missing.len(),
-            &missing[..missing.len().min(5)]
-        ));
+        return Err(incomplete_corpus_error(dir, suite_label));
+    }
+    if let Some(fb) = fallback {
+        if corpus_available(fb) {
+            return Ok(Some(fb.to_path_buf()));
+        }
+        if fb.exists() {
+            return Err(incomplete_corpus_error(fb, suite_label));
+        }
     }
     if require_corpus {
         return Err(format!(
@@ -375,8 +392,11 @@ fn resolve_nist_strd_dir_from(dir: &Path, require_corpus: bool, suite_label: &st
 
 /// Resolve and validate the on-disk NIST StRD corpus directory for integration tests.
 ///
+/// Honors `CURVEBOOK_CORPUS_DIR` first, with `CURVEBOOK_NIST_STRD_DIR` preserved as a
+/// compatibility fallback when the primary path is absent, then `<workspace_root>/corpus/nist-strd`.
+///
 /// - Returns `Some(dir)` when all 58 pinned `.dat` files exist.
-/// - Panics (fails closed) if the corpus directory exists on disk but is incomplete/corrupted,
+/// - Panics (fails closed) if a resolved corpus directory exists on disk but is incomplete/corrupted,
 ///   or if `CURVEBOOK_REQUIRE_CORPUS` is enabled and the corpus is missing.
 /// - When the corpus has not been fetched locally and `CURVEBOOK_REQUIRE_CORPUS` is not set,
 ///   prints an explicit `[SKIP]` diagnostic to `stderr` and returns `None`.
@@ -385,7 +405,8 @@ fn resolve_nist_strd_dir_from(dir: &Path, require_corpus: bool, suite_label: &st
 #[allow(clippy::panic)]
 pub fn require_or_resolve_nist_strd_dir(suite_label: &str) -> Option<PathBuf> {
     let dir = default_nist_strd_dir();
-    match resolve_nist_strd_dir_from(&dir, require_corpus_env(), suite_label) {
+    let legacy_fallback = env_non_empty_path("CURVEBOOK_NIST_STRD_DIR").filter(|fb| fb != &dir);
+    match resolve_nist_strd_dir_from(&dir, legacy_fallback.as_deref(), require_corpus_env(), suite_label) {
         Ok(found) => found,
         Err(msg) => panic!("{msg}"),
     }
@@ -609,15 +630,34 @@ mod tests {
     fn resolve_nist_strd_dir_fails_closed_when_partial_or_required() {
         let tmp = crate::TempDirGuard::new("nist_partial").unwrap();
         // Empty existing directory is incomplete -> must fail closed even when require_corpus == false.
-        let err = super::resolve_nist_strd_dir_from(tmp.path(), false, "partial_test").unwrap_err();
+        let err = super::resolve_nist_strd_dir_from(tmp.path(), None, false, "partial_test").unwrap_err();
         assert!(err.contains("incomplete (58 missing files"), "unexpected error: {err}");
 
         // Nonexistent path with require_corpus == true -> must fail closed.
         let missing = tmp.path().join("nonexistent");
-        let err_req = super::resolve_nist_strd_dir_from(&missing, true, "req_test").unwrap_err();
+        let err_req = super::resolve_nist_strd_dir_from(&missing, None, true, "req_test").unwrap_err();
         assert!(err_req.contains("CURVEBOOK_REQUIRE_CORPUS is set"), "unexpected error: {err_req}");
 
         // Nonexistent path with require_corpus == false -> Ok(None).
-        assert_eq!(super::resolve_nist_strd_dir_from(&missing, false, "opt_test").unwrap(), None);
+        assert_eq!(super::resolve_nist_strd_dir_from(&missing, None, false, "opt_test").unwrap(), None);
+
+        // Missing primary with incomplete fallback -> must fail closed.
+        let err_fb_partial = super::resolve_nist_strd_dir_from(&missing, Some(tmp.path()), true, "fb_partial_test").unwrap_err();
+        assert!(err_fb_partial.contains("incomplete (58 missing files"), "unexpected error: {err_fb_partial}");
+
+        // Missing primary with complete fallback (all 58 files present) -> resolves fallback even in strict mode.
+        let complete_fb = tmp.path().join("complete_fb");
+        for spec in PINNED_NIST_STRD_CORPUS {
+            let p = complete_fb.join(spec.manifest.relative_path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"stub").unwrap();
+        }
+        assert_eq!(super::resolve_nist_strd_dir_from(&missing, Some(&complete_fb), true, "fb_complete_test").unwrap(), Some(complete_fb.clone()));
+
+        // Incomplete primary must still fail closed even when a complete fallback is supplied.
+        let partial_primary = tmp.path().join("partial_primary");
+        std::fs::create_dir_all(&partial_primary).unwrap();
+        let err_primary = super::resolve_nist_strd_dir_from(&partial_primary, Some(&complete_fb), true, "primary_partial_test").unwrap_err();
+        assert!(err_primary.contains("incomplete (58 missing files"), "unexpected error: {err_primary}");
     }
 }

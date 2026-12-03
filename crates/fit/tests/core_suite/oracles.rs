@@ -705,9 +705,12 @@ fn r46_5_shapiro_wilk_n3_n4_n5_royston_as_r94_reproducer_and_oracles() {
 
 #[test]
 fn r46_8_rk45_rejected_step_shrink_exponent_and_ode_accuracy_oracles() {
-    // Verify observable adaptive step rejection and exact analytical ODE solutions
-    // without mirroring internal Dormand-Prince Butcher tableau weights.
-    for lam in [5.0_f64, 6.0] {
+    // Verify observable adaptive step rejection against independently computed exact-rational
+    // Dormand & Prince (1980) / Hairer, Nørsett & Wanner (1993) §II.4 eq. (4.13) retry step
+    // sizes (`dsl_special_oracles.py`), without mirroring Butcher tableau weights in the test.
+    // A mutated `-1/4` rejection exponent shifts `h_retry` by ~20-24% and fails cleanly.
+    const UNCLAMPED_RETRY_ORACLES: [(f64, f64); 2] = [(5.0, 0.018_452_089_523_984_222), (6.0, 0.015_317_469_879_887_394)];
+    for (lam, expected_h_retry) in UNCLAMPED_RETRY_ORACLES {
         let mut stage_ts = Vec::new();
         let y_end = integrate_rk45(0.0, 1.0, 1.0, |t, y| {
             stage_ts.push(t);
@@ -720,11 +723,13 @@ fn r46_8_rk45_rejected_step_shrink_exponent_and_ode_accuracy_oracles() {
         assert_approx_eq(stage_ts[7], 0.0, 1e-15, 0.0, "retry k1 t");
         let h0 = 0.05_f64;
         assert_approx_eq(stage_ts[1], 0.2 * h0, 1e-15, 1e-15, "k2 t");
-        let shrink_factor = (5.0 * stage_ts[8]) / h0;
+        let h_retry = 5.0 * stage_ts[8];
+        let shrink_factor = h_retry / h0;
         assert!(
             (0.105..0.495).contains(&shrink_factor),
-            "expected adaptive shrink factor strictly inside (0.105, 0.495) for lam={lam}, got {shrink_factor}"
+            "expected unclamped shrink factor strictly inside (0.105, 0.495) for lam={lam}, got {shrink_factor}"
         );
+        assert_approx_eq(h_retry, expected_h_retry, 0.0, 1e-10, &format!("RK45 retry step lam={lam}"));
     }
 
     let mut ts_clamped = Vec::new();

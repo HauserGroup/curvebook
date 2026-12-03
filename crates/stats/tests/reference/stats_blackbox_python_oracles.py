@@ -177,38 +177,85 @@ def main() -> None:
     gh_pg = pg.pairwise_gameshowell(data=df_gh, dv="y", between="g")
     print("Games-Howell (pingouin) rows:", len(gh_pg), "first pval:", float(gh_pg["pval"].iloc[0]))
 
-    # 4e. TwoFactorFamilies multi-slice Tukey (lognormal_anova_kmeans_oracles.rs L1880-1917)
-    # Exact probability P(max_{s=1..3} Q_s > q) = 1 - E_S[ P(R_3 <= q * S)^3 ] via scipy.integrate.quad
-    # + scipy.stats.studentized_range.cdf(w, 3, np.inf).
+    # 4e. TwoFactorFamilies multi-slice Tukey (lognormal_anova_kmeans_oracles.rs L1894-1945)
+    # Exact probability P(max_{s=1..m} Q_s > q) = E_S[ 1 - (1 - P(R_k > q * S))^m ] via direct
+    # cancellation-free normal-range survival quadrature + log-space chi-square scale density,
+    # avoiding `1 - cdf**m` cancellation and fixed `epsabs` truncation in deep tails (down to 1e-25).
+    from scipy import special
     from scipy.integrate import quad
 
     ofd = d["r23_4_anova_kmeans_power"]["two_way_one_factor_diff"]
     cells = ofd["cells"]
     ms_e = float(ofd["mse"])
     df_e = float(ofd["df_error"])
-    se_q = np.sqrt(ms_e / 4.0)
+    se_q = float(np.sqrt(ms_e / 4.0))
+    inv_sqrt_2pi = 1.0 / np.sqrt(2.0 * np.pi)
 
-    def max_tukey_sf(q_val: float, k_grp: int, n_slices: int, df: float) -> float:
-        # s = sqrt(chi2(df) / df); pdf(s) = 2 * s * df * chi2.pdf(df * s^2, df)
+    def quad_piecewise(fn, bounds: list[float], epsrel: float, limit: int = 200) -> tuple[float, float]:
+        total = 0.0
+        total_err = 0.0
+        for a, b in zip(bounds[:-1], bounds[1:]):
+            val, err = quad(fn, a, b, epsabs=0.0, epsrel=epsrel, limit=limit)
+            total += val
+            total_err += err
+        return float(total), float(total_err)
+
+    def normal_range_sf(w: float, k_grp: int) -> float:
+        # P(R_k > w) = k * int phi(z) * (a^{k-1} - (a - b)^{k-1}) dz, where a = Phi(-z), b = Phi(-(z + w)).
+        # For k = 3: a^2 - (a - b)^2 = b * (2*a - b), strictly positive with zero tail cancellation.
+        def ig(z: float) -> float:
+            a = float(special.ndtr(-z))
+            b = float(special.ndtr(-(z + w)))
+            if b == 0.0:
+                return 0.0
+            if k_grp == 3:
+                poly = 2.0 * a - b
+            else:
+                am = max(0.0, a - b)
+                poly = sum((a**j) * (am ** (k_grp - 2 - j)) for j in range(k_grp - 1))
+            return k_grp * (inv_sqrt_2pi * float(np.exp(-0.5 * z * z))) * b * poly
+
+        z0 = -0.5 * w
+        bounds = [-np.inf, z0 - 12.0, z0 - 4.0, z0, z0 + 4.0, z0 + 12.0, np.inf]
+        val, _ = quad_piecewise(ig, bounds, epsrel=1e-13, limit=200)
+        return val
+
+    def max_tukey_sf(q_val: float, k_grp: int, n_slices: int, df: float) -> tuple[float, float]:
+        # s = sqrt(chi2(df) / df); pdf(s) evaluated in log space to avoid underflow/overflow.
+        log_norm = (0.5 * df) * np.log(0.5 * df) - float(special.gammaln(0.5 * df)) + np.log(2.0)
+
         def ig(s: float) -> float:
             if s <= 0.0:
                 return 0.0
-            c = float(stats.studentized_range.cdf(q_val * s, k_grp, np.inf))
-            pdf_s = 2.0 * s * df * float(stats.chi2.pdf(df * s * s, df))
-            return (1.0 - c**n_slices) * pdf_s
+            p = normal_range_sf(q_val * s, k_grp)
+            if p <= 0.0:
+                return 0.0
+            if n_slices == 3:
+                cond = p * (3.0 - p * (3.0 - p))
+            else:
+                cond = float(-np.expm1(n_slices * np.log1p(-p)))
+            pdf_s = float(np.exp(log_norm + (df - 1.0) * np.log(s) - 0.5 * df * s * s))
+            return cond * pdf_s
 
-        val, _ = quad(ig, 0.0, 6.0, epsabs=1e-13, epsrel=1e-12, limit=200)
-        return float(val)
+        # Saddle-point peak of s^(df-1) * exp(-(df/2 + q^2/4)*s^2) concentrates deep-tail mass.
+        s_peak = float(np.sqrt(max(df - 1.0, 1.0) / (df + 0.5 * q_val * q_val)))
+        bounds = sorted(set([0.0, 0.25 * s_peak, 0.5 * s_peak, s_peak, 1.5 * s_peak, 2.0 * s_peak, 1.0, 2.0, 6.0, np.inf]))
+        val, err = quad_piecewise(ig, bounds, epsrel=1e-12, limit=200)
+        assert val > 0.0 and err <= 1e-10 * val, f"quadrature failed to converge: val={val}, err={err}"
+        return val, err
 
-    print("\n=== 4e. TwoFactorFamilies Tukey max_studentized_range (scipy quad + studentized_range) ===")
+    print("\n=== 4e. TwoFactorFamilies Tukey max_studentized_range (direct survival scipy quad) ===")
     for r_lbl in ["R1", "R2", "R3"]:
         for c1, c2 in [("C1", "C2"), ("C1", "C3"), ("C2", "C3")]:
             m1 = float(np.mean(cells[f"{r_lbl}:{c1}"]))
             m2 = float(np.mean(cells[f"{r_lbl}:{c2}"]))
             q_val = abs(m1 - m2) / se_q
             p_slice = float(stats.studentized_range.sf(q_val, 3, df_e))
-            p_max3 = max_tukey_sf(q_val, 3, 3, df_e)
-            print(f"  {r_lbl}:{c1} vs {r_lbl}:{c2}: q={q_val:.12f} p_slice={p_slice:.12e} p_max3={p_max3:.12e}")
+            p_max3, err_max3 = max_tukey_sf(q_val, 3, 3, df_e)
+            print(
+                f"  {r_lbl}:{c1} vs {r_lbl}:{c2}: q={q_val:.12f} p_slice={p_slice:.12e} "
+                f"p_max3={p_max3:.15e} (rel_err={err_max3 / p_max3:.2e})"
+            )
 
     # =========================================================================
     # 5. issue_78 Dunnett T3 (SMM m=3) & 2-way Dunnett (scipy.integrate.quad / scipy.stats.dunnett)

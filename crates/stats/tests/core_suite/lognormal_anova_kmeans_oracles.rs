@@ -1892,7 +1892,7 @@ fn regression_rm_diagonal_pooling_and_two_factor_tukey_multi_slice() {
     assert_approx_eq(cell_num(&mc_both.rows[0][3]), 19.437_637_374_508_984, 1e-9, 1e-9, "BothFactorsMatched diagonal df");
 
     // 2. TwoFactorFamilies with TukeyHsd must adjust across all n_slices slices matching independent
-    //    `scipy.integrate.quad` + `scipy.stats.studentized_range.cdf` (`stats_blackbox_python_oracles.py` §4e)
+    //    direct-survival `scipy.integrate.quad` (`stats_blackbox_python_oracles.py` §4e)
     //    and be strictly more conservative than PerSliceFamilies on the 3x3 table.
     let root = oracle_root();
     let ofd = root.get("r23_4_anova_kmeans_power").get("two_way_one_factor_diff");
@@ -1920,22 +1920,22 @@ fn regression_rm_diagonal_pooling_and_two_factor_tukey_multi_slice() {
     assert_eq!(tab_2fam.rows.len(), 9);
     assert_eq!(tab_2fam.rows.len(), tab_slice.rows.len());
     let expected_max3_p = [
-        1.023_024_107_582e-4,
-        2.433_967_018_466e-12,
-        1.735_855_273_942e-7,
-        1.041_261_016_379e-10,
-        3.090_491_061_476e-19,
-        4.337_159_790_803e-13,
-        1.909_823_017_600e-8,
-        5.766_295_400_605e-25,
-        5.759_170_275_531e-23,
+        1.023_024_107_582_792e-4,
+        2.433_967_100_399_296e-12,
+        1.735_855_276_062_594e-7,
+        1.041_261_114_138_697e-10,
+        1.969_496_297_089_439e-19,
+        4.337_161_681_895_707e-13,
+        1.909_823_023_161_323e-8,
+        4.370_547_984_237_407e-25,
+        2.309_755_755_915_776e-22,
     ];
     let mut any_strictly_larger = false;
     for (idx, ((row_2, row_s), &exp_p2)) in tab_2fam.rows.iter().zip(tab_slice.rows.iter()).zip(&expected_max3_p).enumerate() {
         let p_2 = cell_p(&row_2[5]);
         let p_s = cell_p(&row_s[5]);
-        assert_approx_eq(p_2, exp_p2, 1e-16, 1e-5, &format!("TwoFactorFamilies Tukey[{idx}] scipy oracle"));
-        assert!(p_2 >= p_s - 1e-15, "TwoFactorFamilies p ({p_2}) must be >= PerSliceFamilies p ({p_s})");
+        assert_approx_eq(p_2, exp_p2, 0.0, 1e-6, &format!("TwoFactorFamilies Tukey[{idx}] scipy oracle"));
+        assert!(p_2 >= p_s, "TwoFactorFamilies p ({p_2}) must be >= PerSliceFamilies p ({p_s})");
         if p_s > 1e-12 && p_s < 0.99 {
             assert!(p_2 > p_s, "TwoFactorFamilies Tukey p ({p_2}) must be strictly more conservative than PerSliceFamilies ({p_s})");
             any_strictly_larger = true;

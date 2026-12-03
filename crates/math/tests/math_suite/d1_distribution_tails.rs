@@ -16,9 +16,12 @@ use curvebook_testkit::assert_approx_eq;
 
 // Require roughly 10 significant digits in the representable special-function tails.
 // On log scale, non-zero log complements (including tiny values near -1e-21) must match
-// relatively so catastrophic cancellation to 0.0 cannot pass; underflowing complements
-// whose exact binary64 value is 0.0 must remain within a subnormal floor.
+// relatively so catastrophic cancellation to 0.0 cannot pass, while large log magnitudes
+// (such as underflow tails near -855) cap absolute log error at LOG_ABS_TOL so the implied
+// relative probability error never loosens past ~2e-10. Underflowing complements whose exact
+// binary64 value is 0.0 must remain within a subnormal floor.
 const SPECIAL_REL_TOL: f64 = 2e-10;
+const LOG_ABS_TOL: f64 = 2e-10;
 const LOG_REL_TOL: f64 = 2e-10;
 
 // Mixtures accumulate error across many terms and their confidence limits invert those
@@ -34,7 +37,8 @@ fn assert_log_value(actual: f64, expected: f64, label: &str) {
     if expected == 0.0 {
         assert_approx_eq(actual, 0.0, 1e-300, 0.0, label);
     } else {
-        assert_approx_eq(actual, expected, 0.0, LOG_REL_TOL, label);
+        let max_abs_err = LOG_ABS_TOL.min(LOG_REL_TOL * expected.abs());
+        assert_approx_eq(actual, expected, max_abs_err, 0.0, label);
     }
 }
 
