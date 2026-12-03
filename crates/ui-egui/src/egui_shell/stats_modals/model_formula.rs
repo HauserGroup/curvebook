@@ -91,7 +91,7 @@ pub(super) fn build_live_symbolic_formula(spec: &AnalysisSpec, doc: &ProjectDocu
             let lhs = match glm.family {
                 GlmFamily::Linear => y,
                 GlmFamily::Logistic => format!("logit(P({y}=1))"),
-                GlmFamily::Poisson => format!("log(E[{y}])"),
+                GlmFamily::Poisson | GlmFamily::NegativeBinomial => format!("log(E[{y}])"),
             };
             let preds = if glm.predictor_columns.is_empty() {
                 String::from("1")

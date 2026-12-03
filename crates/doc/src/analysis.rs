@@ -2347,6 +2347,9 @@ pub enum GlmFamily {
     /// Poisson count error (`Y in {0, 1, 2, ...}`) with canonical log link `ln(E[Y | X]) = X beta` fitted by IRLS, reporting rate ratios `exp(beta_j)` and Pearson/deviance dispersion diagnostics.
     #[serde(alias = "poisson")]
     Poisson,
+    /// Negative Binomial NB2 count error (`Var(Y) = mu + mu^2 / theta`, `Y in {0, 1, 2, ...}`) with log link `ln(E[Y | X]) = X beta`, alternating IRLS for `beta` with profile-likelihood MLE for dispersion `theta` (Lawless 1987; Venables & Ripley 2002; Hilbe 2011).
+    #[serde(alias = "negative_binomial", alias = "negbin", alias = "nb")]
+    NegativeBinomial,
 }
 
 /// Observation weighting specification for [`GlmSpec`].
@@ -4688,6 +4691,7 @@ impl AnalysisKind {
                 GlmFamily::Linear => String::from("Multiple linear regression"),
                 GlmFamily::Logistic => String::from("Multiple logistic regression"),
                 GlmFamily::Poisson => String::from("Multiple Poisson regression"),
+                GlmFamily::NegativeBinomial => String::from("Multiple negative binomial regression"),
             },
             Self::Multivariate(MultivariateSpec::Pca { pcr_outcome_column, .. }) => {
                 String::from(if pcr_outcome_column.is_some() { "Principal component regression" } else { "Principal component analysis" })

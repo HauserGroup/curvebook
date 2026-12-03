@@ -1691,6 +1691,7 @@ fn statistical_fallback_and_scope_disclosure_accuracy() {
         ("glm-lin", GlmFamily::Linear, GlmDispersionMode::Canonical, false, "Student-t intervals"),
         ("glm-rob", GlmFamily::Logistic, GlmDispersionMode::RobustSandwich, false, "asymptotic Wald intervals"),
         ("glm-can", GlmFamily::Logistic, GlmDispersionMode::Canonical, true, "Venzon-Moolgavkar profile likelihood"),
+        ("glm-nb", GlmFamily::NegativeBinomial, GlmDispersionMode::Canonical, true, "Negative Binomial (NB2)"),
     ] {
         run_analysis(
             &mut s_glm,

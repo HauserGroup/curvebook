@@ -1,13 +1,17 @@
 //! Generalized linear and multiple regression models: Multiple Linear Regression (OLS with
 //! Type I/III partial *F*, VIF multicollinearity, Cook's distance, leverage, Durbin–Watson),
 //! Multiple Logistic Regression (IRLS with separation safeguard, Hosmer–Lemeshow, pseudo-*R*^2,
-//! ROC AUC), and Multiple Poisson Regression (log-link IRLS, deviance & Pearson dispersion).
+//! ROC AUC), Multiple Poisson Regression (log-link IRLS, deviance & Pearson dispersion), and
+//! Multiple Negative Binomial (NB2) Regression (alternating log-link IRLS and profile-likelihood
+//! dispersion MLE with Self–Liang boundary LRT).
 //!
 //! References (D1 citation pass 2026-11-18; diagnostics cite their sources inline):
 //! - Golub, G. (1965). Numerical methods for solving linear least squares problems. *Numerische
 //!   Mathematik*, 7(3), 206-216. `doi:10.1007/bf01436075`.
 //! - Björck, Å. (1967). Iterative refinement of linear least squares solutions I. *BIT*, 7(4),
 //!   257-278. `doi:10.1007/bf01939321`.
+//! - Schneider, B. E. (1978). Algorithm AS 121: Trigamma function. *Journal of the Royal
+//!   Statistical Society, Series C (Applied Statistics)*, 27(1), 97-99. `doi:10.2307/2346234`.
 //! - McCullagh, P., & Nelder, J. A. (1989). *Generalized Linear Models* (2nd ed.). London: Chapman &
 //!   Hall.
 //! - Albert, A., & Anderson, J. A. (1984). On the existence of maximum likelihood estimates in
@@ -15,6 +19,15 @@
 //! - Hosmer, D. W., & Lemeshow, S. (1980). Goodness of fit tests for the multiple logistic
 //!   regression model. *Communications in Statistics – Theory and Methods*, 9(10), 1043-1069.
 //!   `doi:10.1080/03610928008827941`.
+//! - Lawless, J. F. (1987). Negative binomial and mixed Poisson regression. *Canadian Journal of
+//!   Statistics*, 15(3), 209-225. `doi:10.2307/3315017`.
+//! - Self, S. G., & Liang, K.-Y. (1987). Asymptotic properties of maximum likelihood estimators
+//!   and likelihood ratio tests under nonstandard conditions. *Journal of the American Statistical
+//!   Association*, 82(398), 605-610. `doi:10.1080/01621459.1987.10478472`.
+//! - Venables, W. N., & Ripley, B. D. (2002). *Modern Applied Statistics with S* (4th ed., §7.4).
+//!   New York: Springer. `doi:10.1007/978-0-387-21706-2`.
+//! - Hilbe, J. M. (2011). *Negative Binomial Regression* (2nd ed.). Cambridge University Press.
+//!   `doi:10.1017/CBO9780511973420`.
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, ChecklistStatus, CurveSamplePoint, DataSheet, FittedCurveOverlay, FormulaTerm, GlmDispersionMode, GlmFamily,
@@ -39,9 +52,9 @@ use crate::formula_design::{
 };
 use crate::glm_ext::{
     GlmRowDiagnostics, LinearTermsContext, accumulate_glm_grad_and_info, accumulate_weighted_xtx, build_linear_terms, compute_glm_sandwich_cov,
-    compute_hosmer_lemeshow_bins, compute_logistic_diagnostics, compute_poisson_diagnostics, compute_vifs, dense_cov_to_correlation_rows,
-    drop_matrix_columns, multiple_linear_regression_weighted, predict_linear_oos, predict_logistic_oos, predict_poisson_oos, profile_ci_logistic,
-    profile_ci_poisson, resolve_glm_weights,
+    compute_hosmer_lemeshow_bins, compute_logistic_diagnostics, compute_negbin_diagnostics, compute_poisson_diagnostics, compute_vifs,
+    dense_cov_to_correlation_rows, drop_matrix_columns, multiple_linear_regression_weighted, predict_linear_oos, predict_logistic_oos,
+    predict_poisson_oos, profile_ci_logistic, profile_ci_negbin, profile_ci_poisson, resolve_glm_weights,
 };
 use crate::roc::{RocCiMethod, roc_curve_analysis};
 
@@ -238,6 +251,61 @@ pub struct MultiplePoissonResult {
     /// Schwarz Bayesian Information Criterion `-2 * log_lik_model + p * ln(n)` (or `QBIC` with `K = p + 1` under `quasi_poisson`).
     pub bic: f64,
     /// Fitted Poisson conditional means $\hat{\mu}_i = \exp(X_i \hat{\beta}) > 0$ aligned with complete-case rows (`len == n`).
+    pub predicted_means: Vec<f64>,
+}
+
+/// Complete Multiple Negative Binomial (NB2) Regression output (log-link count GLM with
+/// quadratic variance $\text{Var}(Y) = \mu + \mu^2 / \theta$; Lawless 1987; Venables & Ripley 2002
+/// §7.4; Hilbe 2011).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MultipleNegBinResult {
+    /// Number of complete non-negative integer count observations included (`n`).
+    pub n: usize,
+    /// True when the alternating IRLS / profile-likelihood $\theta$ optimization converged.
+    pub converged: bool,
+    /// True when the profile-likelihood MLE diverged to the Poisson boundary ($\hat{\theta} \to \infty$,
+    /// no overdispersion relative to Poisson). In this case `theta == f64::INFINITY`, `se_theta` is
+    /// `f64::NAN`, and coefficients match the Poisson MLE.
+    pub poisson_limit_reached: bool,
+    /// Estimated NB2 dispersion (size) parameter $\hat{\theta} > 0$ (`f64::INFINITY` at the Poisson limit).
+    pub theta: f64,
+    /// Asymptotic standard error $\text{SE}(\hat{\theta}) = I_{\text{obs}}(\hat{\theta})^{-1/2}$ (`f64::NAN` at the Poisson limit).
+    pub se_theta: f64,
+    /// Ordered coefficient, IRR ($\exp(\beta)$), Wald *z*/*P*/CI, and VIF records (`len == p`).
+    pub terms: Vec<GlmTermEstimate>,
+    /// Null intercept-only NB2 log-likelihood $\ell_0$ evaluated at $\hat{\theta}$.
+    pub log_lik_null: f64,
+    /// Fitted NB2 model log-likelihood $\ell(\hat{\beta}, \hat{\theta})$.
+    pub log_lik_model: f64,
+    /// Nested Poisson GLM log-likelihood $\ell_{\text{Poisson}}(\hat{\beta}_{\text{Pois}})$ on the same design.
+    pub log_lik_poisson: f64,
+    /// Null NB2 deviance evaluated at $\hat{\theta}$.
+    pub deviance_null: f64,
+    /// Residual NB2 deviance $2 \sum [y_i \ln(y_i / \hat{\mu}_i) - (y_i + \hat{\theta}) \ln((y_i + \hat{\theta})/(\hat{\mu}_i + \hat{\theta}))] \ge 0$.
+    pub deviance_residual: f64,
+    /// NB2 Pearson chi-square goodness-of-fit statistic $\sum (y_i - \hat{\mu}_i)^2 / (\hat{\mu}_i + \hat{\mu}_i^2 / \hat{\theta})$.
+    pub pearson_chi2: f64,
+    /// Residual denominator degrees of freedom `n - p`.
+    pub df_residual: f64,
+    /// NB2 Pearson dispersion $\hat{\phi}_{\text{NB}} = \text{pearson\_chi2} / \text{df\_residual}$ (ideally near `1.0`).
+    pub dispersion_pearson: f64,
+    /// Omnibus Likelihood Ratio $\chi^2 = \text{deviance\_null} - \text{deviance\_residual} \ge 0$.
+    pub lr_chi2: f64,
+    /// Numerator degrees of freedom for the omnibus test (`max(p - 1, 1)`).
+    pub lr_df: f64,
+    /// Upper-tail omnibus $\chi^2(\text{lr\_df})$ *P* value testing all non-intercept coefficients equal to zero.
+    pub lr_p: f64,
+    /// Likelihood ratio test statistic $2(\ell_{\text{NB}} - \ell_{\text{Poisson}}) \ge 0$ testing $H_0: 1/\theta = 0$ (Poisson) vs $H_1: 1/\theta > 0$ (NB2).
+    pub lrt_vs_poisson_chi2: f64,
+    /// Boundary-mixture *P* value for `lrt_vs_poisson_chi2` under $0.5 \chi^2_0 + 0.5 \chi^2_1$ (Self & Liang 1987): `0.5 * chi2_sf(lrt, 1)` for `lrt > 0`, `1.0` at `lrt == 0`.
+    pub lrt_vs_poisson_p: f64,
+    /// Akaike Information Criterion `-2 * log_lik_model + 2 * (p + 1)` (includes $\theta$).
+    pub aic: f64,
+    /// Small-sample corrected $\text{AIC}_c$ with `k = p + 1` (`f64::INFINITY` when `n - k - 1 <= 0`).
+    pub aicc: f64,
+    /// Schwarz Bayesian Information Criterion `-2 * log_lik_model + (p + 1) * ln(n)`.
+    pub bic: f64,
+    /// Fitted NB2 conditional means $\hat{\mu}_i = \exp(X_i \hat{\beta}) > 0$ aligned with complete-case rows (`len == n`).
     pub predicted_means: Vec<f64>,
 }
 
@@ -1269,6 +1337,655 @@ fn multiple_poisson_regression_with_options(
         predicted_means: mus,
     };
     Ok(PoissonFitBundle { result, cov_canonical, cov_effective, beta_cis, used_profile_ci, crit_val })
+}
+
+// ============================================================================
+// Multiple Negative Binomial (NB2) Regression (Log-Link Alternating IRLS + Theta MLE)
+// ============================================================================
+
+/// Trigamma function $\psi_1(x) = \frac{d^2}{dx^2} \ln\Gamma(x)$ for $x > 0$ via recurrence and
+/// Bernoulli asymptotic series (Schneider 1978, AS 121; Abramowitz & Stegun §6.4.12).
+fn trigamma_pos(x: f64) -> Option<f64> {
+    if !x.is_finite() || x <= 0.0 {
+        return None;
+    }
+    let mut z = x;
+    let mut acc = 0.0_f64;
+    while z < 10.0 {
+        acc += 1.0 / (z * z);
+        z += 1.0;
+    }
+    let inv_z = 1.0 / z;
+    let inv_z2 = inv_z * inv_z;
+    // B_2 = 1/6, B_4 = -1/30, B_6 = 1/42, B_8 = -1/30, B_10 = 5/66, B_12 = -691/2730, B_14 = 7/6
+    const COEFFS: [f64; 7] = [1.0 / 6.0, -1.0 / 30.0, 1.0 / 42.0, -1.0 / 30.0, 5.0 / 66.0, -691.0 / 2730.0, 7.0 / 6.0];
+    let mut poly = COEFFS[6];
+    for &c in COEFFS[..6].iter().rev() {
+        poly = poly.mul_add(inv_z2, c);
+    }
+    let val = acc + inv_z + 0.5 * inv_z2 + poly * inv_z * inv_z2;
+    val.is_finite().then_some(val)
+}
+
+/// Evaluate exact NB2 log-likelihood at fixed dispersion `theta > 0`, avoiding catastrophic
+/// cancellation for large `theta` via `ln_1p` and exact Pochhammer sums for small integer counts.
+fn nb2_log_lik_at_theta(y_counts: &[f64], mus: &[f64], ln_fact: &[f64], theta: f64) -> Option<f64> {
+    if !theta.is_finite() || theta <= 0.0 {
+        return None;
+    }
+    let lg_th = curvebook_math::special::ln_gamma(theta).ok()?;
+    let mut acc = NeumaierSum::new();
+    for ((&yr, &mur), &lnf) in y_counts.iter().zip(mus.iter()).zip(ln_fact.iter()) {
+        if !mur.is_finite() || mur <= 0.0 {
+            return None;
+        }
+        let term = if yr <= 64.0 && yr.fract() == 0.0 {
+            let k_max = yr as usize;
+            let mut poch = 0.0_f64;
+            for k in 0..k_max {
+                poch += (((k as f64) - mur) / (mur + theta)).ln_1p();
+            }
+            let y_ln_mu = if yr > 0.0 { yr * mur.ln() } else { 0.0 };
+            poch + y_ln_mu - lnf - theta * (mur / theta).ln_1p()
+        } else {
+            let lg_yt = curvebook_math::special::ln_gamma(yr + theta).ok()?;
+            let y_part = if yr > 0.0 { yr * (mur.ln() - (mur + theta).ln()) } else { 0.0 };
+            lg_yt - lg_th - lnf + y_part - theta * (mur / theta).ln_1p()
+        };
+        if !term.is_finite() {
+            return None;
+        }
+        acc.add(term);
+    }
+    let total = acc.total();
+    total.is_finite().then_some(total)
+}
+
+/// Evaluate NB2 profile score $U(\theta) = \partial \ell / \partial \theta$ and observed
+/// information $I_{\text{obs}}(\theta) = -\partial^2 \ell / \partial \theta^2$ (Lawless 1987).
+fn nb2_theta_score_and_info(y_counts: &[f64], mus: &[f64], theta: f64) -> Option<(f64, f64)> {
+    if !theta.is_finite() || theta <= 0.0 {
+        return None;
+    }
+    let psi_th = curvebook_math::special::digamma(theta).ok()?;
+    let tri_th = trigamma_pos(theta)?;
+    let mut score_acc = NeumaierSum::new();
+    let mut info_acc = NeumaierSum::new();
+    for (&yr, &mur) in y_counts.iter().zip(mus.iter()) {
+        if !mur.is_finite() || mur <= 0.0 {
+            return None;
+        }
+        let (dpsi, dtrig) = if yr <= 64.0 && yr.fract() == 0.0 {
+            let k_max = yr as usize;
+            let mut s1 = 0.0_f64;
+            let mut s2 = 0.0_f64;
+            for k in 0..k_max {
+                let d = theta + (k as f64);
+                let inv = 1.0 / d;
+                s1 += inv;
+                s2 += inv * inv;
+            }
+            (s1, s2)
+        } else {
+            let psi_yt = curvebook_math::special::digamma(yr + theta).ok()?;
+            let tri_yt = trigamma_pos(yr + theta)?;
+            (psi_yt - psi_th, tri_th - tri_yt)
+        };
+        let denom = mur + theta;
+        let sc = dpsi - (mur / theta).ln_1p() + (mur - yr) / denom;
+        let inf = dtrig - 1.0 / theta + 2.0 / denom - (yr + theta) / (denom * denom);
+        if !sc.is_finite() || !inf.is_finite() {
+            return None;
+        }
+        score_acc.add(sc);
+        info_acc.add(inf);
+    }
+    let s = score_acc.total();
+    let i = info_acc.total();
+    (s.is_finite() && i.is_finite()).then_some((s, i))
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ThetaMleEstimate {
+    Finite { theta: f64, se_theta: f64, log_lik: f64 },
+    PoissonLimit,
+}
+
+/// Maximize NB2 profile log-likelihood over $\theta \in [10^{-4}, 10^5]$ via damped Newton-Raphson
+/// on $\ln \theta$ with golden-section fallback; detects the Poisson boundary ($\theta \to \infty$).
+fn estimate_theta_mle(y_counts: &[f64], mus: &[f64], ln_fact: &[f64], ll_poisson: f64, theta_hint: Option<f64>) -> ThetaMleEstimate {
+    const THETA_MIN: f64 = 1.0e-4;
+    const THETA_POISSON_LIMIT: f64 = 1.0e5;
+    let u_min = THETA_MIN.ln();
+    let u_max = THETA_POISSON_LIMIT.ln();
+
+    // Coarse log-grid scan to locate the global maximum bracket and guard against local traps.
+    let grid_n = 48_usize;
+    let mut best_u = u_max;
+    let mut best_ll = ll_poisson;
+    let mut best_idx = grid_n;
+    for idx in 0..=grid_n {
+        let u = u_min + (u_max - u_min) * (idx as f64) / (grid_n as f64);
+        let th = u.exp();
+        if let Some(ll) = nb2_log_lik_at_theta(y_counts, mus, ln_fact, th)
+            && ll > best_ll
+        {
+            best_ll = ll;
+            best_u = u;
+            best_idx = idx;
+        }
+    }
+    if let Some(th0) = theta_hint
+        && th0.is_finite()
+        && th0 > THETA_MIN
+        && th0 < THETA_POISSON_LIMIT
+        && let Some(ll0) = nb2_log_lik_at_theta(y_counts, mus, ln_fact, th0)
+        && ll0 > best_ll
+    {
+        best_ll = ll0;
+        best_u = th0.ln();
+    }
+
+    // If no finite theta on the grid improves over the Poisson log-likelihood, check the
+    // Dean-Lawless overdispersion score at alpha = 0 (theta -> inf): S_0 = 0.5 * sum[(y-mu)^2 - y].
+    let mut s0_acc = NeumaierSum::new();
+    for (&yr, &mur) in y_counts.iter().zip(mus.iter()) {
+        s0_acc.add((yr - mur).powi(2) - yr);
+    }
+    if best_ll <= ll_poisson + 1.0e-11 && s0_acc.total() <= 0.0 {
+        return ThetaMleEstimate::PoissonLimit;
+    }
+
+    // Damped Newton-Raphson on u = ln(theta), where d ell / du = theta * U(theta)
+    // and -d^2 ell / du^2 = theta^2 * I_obs(theta) - theta * U(theta).
+    let mut u = best_u.clamp(u_min, u_max);
+    let mut ll_curr = best_ll;
+    let mut converged = false;
+    for _ in 0..40 {
+        let th = u.exp();
+        let Some((sc, inf)) = nb2_theta_score_and_info(y_counts, mus, th) else {
+            break;
+        };
+        let g_u = th * sc;
+        if g_u.abs() < 1.0e-10 * (1.0 + ll_curr.abs()) {
+            converged = true;
+            break;
+        }
+        let h_u = th * th * inf - g_u;
+        let denom = if h_u > 1.0e-12 {
+            h_u
+        } else if th * th * inf > 1.0e-12 {
+            th * th * inf
+        } else {
+            break;
+        };
+        let raw_step = (g_u / denom).clamp(-3.0, 3.0);
+        let mut scale = 1.0_f64;
+        let mut accepted = false;
+        for _ in 0..20 {
+            let cand_u = (u + scale * raw_step).clamp(u_min, u_max);
+            if let Some(ll_c) = nb2_log_lik_at_theta(y_counts, mus, ln_fact, cand_u.exp())
+                && ll_c >= ll_curr - 1.0e-12
+            {
+                let du = (cand_u - u).abs();
+                u = cand_u;
+                ll_curr = ll_c;
+                accepted = true;
+                if du < 1.0e-10 {
+                    converged = true;
+                }
+                break;
+            }
+            scale *= 0.5;
+        }
+        if converged || !accepted {
+            break;
+        }
+    }
+
+    // Golden-section polish if Newton did not reach tight stationarity.
+    if !converged {
+        let du = (u_max - u_min) / (grid_n as f64);
+        let mut a = if best_idx > 0 { (best_u - 2.0 * du).max(u_min) } else { u_min };
+        let mut b = (best_u + 2.0 * du).min(u_max);
+        let inv_phi = 0.5 * (5.0_f64.sqrt() - 1.0);
+        let mut c = b - inv_phi * (b - a);
+        let mut d = a + inv_phi * (b - a);
+        let mut fc = nb2_log_lik_at_theta(y_counts, mus, ln_fact, c.exp()).unwrap_or(f64::NEG_INFINITY);
+        let mut fd = nb2_log_lik_at_theta(y_counts, mus, ln_fact, d.exp()).unwrap_or(f64::NEG_INFINITY);
+        for _ in 0..60 {
+            if (b - a).abs() < 1.0e-10 {
+                break;
+            }
+            if fc > fd {
+                b = d;
+                d = c;
+                fd = fc;
+                c = b - inv_phi * (b - a);
+                fc = nb2_log_lik_at_theta(y_counts, mus, ln_fact, c.exp()).unwrap_or(f64::NEG_INFINITY);
+            } else {
+                a = c;
+                c = d;
+                fc = fd;
+                d = a + inv_phi * (b - a);
+                fd = nb2_log_lik_at_theta(y_counts, mus, ln_fact, d.exp()).unwrap_or(f64::NEG_INFINITY);
+            }
+        }
+        let u_gs = 0.5 * (a + b);
+        if let Some(ll_gs) = nb2_log_lik_at_theta(y_counts, mus, ln_fact, u_gs.exp())
+            && ll_gs > ll_curr
+        {
+            u = u_gs;
+            ll_curr = ll_gs;
+        }
+    }
+
+    let theta_hat = u.exp();
+    if !theta_hat.is_finite() || theta_hat >= THETA_POISSON_LIMIT * 0.99 || ll_curr <= ll_poisson + 1.0e-10 {
+        return ThetaMleEstimate::PoissonLimit;
+    }
+    let se_theta = match nb2_theta_score_and_info(y_counts, mus, theta_hat) {
+        Some((_, inf)) if inf.is_finite() && inf > 0.0 => (1.0 / inf).sqrt(),
+        _ => f64::NAN,
+    };
+    ThetaMleEstimate::Finite { theta: theta_hat, se_theta, log_lik: ll_curr }
+}
+
+fn eval_negbin_half_dev(z_mat: &DenseMatrix, y_counts: &[f64], theta: f64, b: &[f64]) -> Option<(f64, Vec<f64>, Vec<f64>)> {
+    let n = y_counts.len();
+    let mut half_dev = NeumaierSum::new();
+    let mut mu_vec = Vec::with_capacity(n);
+    let mut eta_vec = Vec::with_capacity(n);
+    for (r, &yr) in y_counts.iter().enumerate() {
+        let mut eta = 0.0_f64;
+        for (c, &bc) in b.iter().enumerate() {
+            eta += z_mat.get(r, c).unwrap_or(0.0) * bc;
+        }
+        if !eta.is_finite() || eta > 700.0 || eta < -700.0 {
+            return None;
+        }
+        let mu = eta.exp();
+        if !mu.is_finite() {
+            return None;
+        }
+        let contrib = if yr > 0.0 {
+            yr * (yr.ln() - eta) - (yr + theta) * ((yr - mu) / (mu + theta)).ln_1p()
+        } else {
+            theta * (mu / theta).ln_1p()
+        };
+        if !contrib.is_finite() {
+            return None;
+        }
+        half_dev.add(contrib);
+        mu_vec.push(mu);
+        eta_vec.push(eta);
+    }
+    Some((half_dev.total().max(0.0), mu_vec, eta_vec))
+}
+
+fn run_negbin_irls_loop(z_mat: &DenseMatrix, y_counts: &[f64], mut beta_z: Vec<f64>, theta: f64) -> Result<PoissonIrlsSolution, StatsError> {
+    let n = y_counts.len();
+    let p = beta_z.len();
+    let (mut hd_curr, mut mus, mut etas) =
+        eval_negbin_half_dev(z_mat, y_counts, theta, &beta_z).ok_or(StatsError::InvalidParameter { name: "negbin_eta", value: beta_z[0] })?;
+    let mut converged = false;
+
+    for _iter in 0..80 {
+        let mut grad = vec![0.0_f64; p];
+        let mut info = vec![0.0_f64; p * p];
+        for r in 0..n {
+            let mu = mus[r].max(1e-12);
+            let denom = theta + mu;
+            let score = (theta / denom) * (y_counts[r] - mu);
+            let w = ((theta * mu) / denom).max(1e-12);
+            for j in 0..p {
+                let zrj = z_mat.get(r, j).unwrap_or(0.0);
+                grad[j] += zrj * score;
+                let wzj = w * zrj;
+                for k in j..p {
+                    let zrk = z_mat.get(r, k).unwrap_or(0.0);
+                    info[j * p + k] += wzj * zrk;
+                }
+            }
+        }
+        for j in 0..p {
+            for k in (j + 1)..p {
+                info[k * p + j] = info[j * p + k];
+            }
+        }
+        let info_mat = DenseMatrix::from_row_major(p, p, info)?;
+        let step = if let Ok(chol) = cholesky(&info_mat) {
+            chol.solve(&grad)?
+        } else {
+            let (ls, _) = solve_linear_least_squares(&info_mat, &grad)?;
+            ls.coefficients
+        };
+        let max_eta_jump = (0..n).map(|r| (0..p).map(|j| z_mat.get(r, j).unwrap_or(0.0) * step[j]).sum::<f64>().abs()).fold(0.0_f64, f64::max);
+        let max_step = step.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+        if !max_eta_jump.is_finite() || !max_step.is_finite() {
+            return Err(StatsError::NotConverged { algorithm: "Negative Binomial NB2 IRLS" });
+        }
+        let mut scale = if max_eta_jump > 10.0 { 10.0 / max_eta_jump } else { 1.0 };
+        let mut accepted = false;
+        let hd_tol = 1.0e-10 * hd_curr.abs().max(1.0);
+        for _ in 0..24 {
+            let cand: Vec<f64> = (0..p).map(|j| beta_z[j] + scale * step[j]).collect();
+            if let Some((hd_cand, mu_cand, eta_cand)) = eval_negbin_half_dev(z_mat, y_counts, theta, &cand)
+                && hd_cand <= hd_curr + hd_tol
+            {
+                let delta = (hd_cand - hd_curr).abs();
+                beta_z = cand;
+                hd_curr = hd_cand;
+                mus = mu_cand;
+                etas = eta_cand;
+                accepted = true;
+                if delta <= hd_tol && max_step * scale < 1.0e-8 && max_eta_jump * scale < 1.0e-8 {
+                    converged = true;
+                }
+                break;
+            }
+            scale *= 0.5;
+        }
+        if converged || !accepted {
+            break;
+        }
+    }
+    // Check for separation divergence (linear predictor drifting to extreme negative values).
+    if etas.iter().any(|&e| !e.is_finite() || e < -25.0 || e > 50.0) {
+        converged = false;
+    }
+    Ok(PoissonIrlsSolution { beta_z, hd_curr, mus, etas, converged })
+}
+
+struct NegBinFitBundle {
+    result: MultipleNegBinResult,
+    cov_canonical: DenseMatrix,
+    cov_effective: DenseMatrix,
+    beta_cis: Vec<(f64, f64)>,
+    used_profile_ci: bool,
+    crit_val: f64,
+}
+
+/// Fit overdispersed count-data Multiple Negative Binomial (NB2) Regression (`y >= 0` integer
+/// counts, log link, `Var(Y) = mu + mu^2 / theta`) via alternating IRLS and profile-likelihood
+/// dispersion MLE (Lawless 1987; Venables & Ripley 2002 §7.4; Hilbe 2011; Self & Liang 1987).
+pub fn multiple_negbin_regression(
+    x: &DenseMatrix,
+    y_counts: &[f64],
+    term_names: &[String],
+    compute_vif: bool,
+    confidence: ConfidenceLevel,
+) -> Result<MultipleNegBinResult, StatsError> {
+    let bundle = multiple_negbin_regression_with_options(
+        x,
+        y_counts,
+        term_names,
+        compute_vif,
+        GlmDispersionMode::Canonical,
+        RegressionCiMethod::Wald,
+        confidence,
+    )?;
+    Ok(bundle.result)
+}
+
+fn multiple_negbin_regression_with_options(
+    x: &DenseMatrix,
+    y_counts: &[f64],
+    term_names: &[String],
+    compute_vif: bool,
+    dispersion_mode: GlmDispersionMode,
+    ci_method: RegressionCiMethod,
+    confidence: ConfidenceLevel,
+) -> Result<NegBinFitBundle, StatsError> {
+    if dispersion_mode == GlmDispersionMode::QuasiPoisson {
+        return Err(StatsError::IncompatibleAnalysisSpec { expected: "Poisson GLM family for QuasiPoisson dispersion mode" });
+    }
+    let n = x.nrows();
+    let p = x.ncols();
+    if y_counts.len() != n || term_names.len() != p {
+        return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: n, actual: y_counts.len() }));
+    }
+    if n <= p || p == 0 {
+        return Err(StatsError::InsufficientSampleSize { context: "GLM regression", required: p + 1, actual: n });
+    }
+    for &yc in y_counts {
+        if !yc.is_finite() || yc < 0.0 || yc.fract() != 0.0 {
+            return Err(StatsError::InvalidParameter { name: "negbin_y", value: yc });
+        }
+    }
+    let (z_mat, means, scales, has_const_intercept) = standardize_glm_design(x)?;
+    let z_rank = svd(&z_mat)?.rank();
+    if z_rank < p {
+        return Err(StatsError::Math(curvebook_math::MathError::SingularMatrix { rank: z_rank, expected_rank: p }));
+    }
+
+    let nf = n as f64;
+    let mut y_sum = NeumaierSum::new();
+    for &yc in y_counts {
+        y_sum.add(yc);
+    }
+    let y_mean_raw = y_sum.total() / nf;
+    if y_mean_raw <= 0.0 {
+        return Err(StatsError::InvalidParameter { name: "negbin_events", value: 0.0 });
+    }
+    let y_mean = y_mean_raw.max(1e-6);
+    let diag_null_z = fisher_null_diagonal(&z_mat, y_mean);
+    let mut beta_init = vec![0.0_f64; p];
+    if has_const_intercept {
+        beta_init[0] = y_mean.ln();
+    }
+
+    // Step 1: Fit nested Poisson GLM to initialize beta and obtain exact l_Poisson for the LRT.
+    let pois_sol = run_poisson_irls_loop(&z_mat, y_counts, beta_init)?;
+    let pois_separated = pois_sol.etas.iter().any(|&e| !e.is_finite() || e < -25.0 || e > 50.0);
+    if !pois_sol.converged || pois_separated {
+        return Err(StatsError::NotConverged { algorithm: "Negative Binomial NB2 IRLS" });
+    }
+
+    let ln_fact: Vec<f64> = y_counts.iter().map(|&y| curvebook_math::special::ln_gamma(y + 1.0).unwrap_or(0.0)).collect();
+    let mut ll_pois_acc = NeumaierSum::new();
+    for ((&yr, &er), (&mr, &lnf)) in y_counts.iter().zip(pois_sol.etas.iter()).zip(pois_sol.mus.iter().zip(ln_fact.iter())) {
+        ll_pois_acc.add(yr * er - mr - lnf);
+    }
+    let ll_poisson = ll_pois_acc.total();
+
+    // Step 2: Alternating IRLS for beta and profile-likelihood MLE for theta.
+    let mut beta_z = pois_sol.beta_z;
+    let mut mus = pois_sol.mus;
+    let mut hd_curr = pois_sol.hd_curr;
+    let mut poisson_limit_reached = false;
+    let mut theta_hat = f64::INFINITY;
+    let mut se_theta = f64::NAN;
+    let mut ll_curr = ll_poisson;
+    let mut outer_converged = false;
+
+    match estimate_theta_mle(y_counts, &mus, &ln_fact, ll_poisson, None) {
+        ThetaMleEstimate::PoissonLimit => {
+            poisson_limit_reached = true;
+            outer_converged = true;
+        }
+        ThetaMleEstimate::Finite { theta, se_theta: se0, log_lik } => {
+            theta_hat = theta;
+            se_theta = se0;
+            ll_curr = log_lik;
+            for _outer in 0..40 {
+                let prev_theta = theta_hat;
+                let prev_ll = ll_curr;
+                let prev_beta = beta_z.clone();
+
+                let irls = run_negbin_irls_loop(&z_mat, y_counts, beta_z, theta_hat)?;
+                if !irls.converged {
+                    return Err(StatsError::NotConverged { algorithm: "Negative Binomial NB2 IRLS" });
+                }
+                beta_z = irls.beta_z;
+                mus = irls.mus;
+                hd_curr = irls.hd_curr;
+
+                match estimate_theta_mle(y_counts, &mus, &ln_fact, ll_poisson, Some(theta_hat)) {
+                    ThetaMleEstimate::PoissonLimit => {
+                        // Fall back cleanly to the converged Poisson limit solution.
+                        let pois_refit = run_poisson_irls_loop(&z_mat, y_counts, beta_z)?;
+                        beta_z = pois_refit.beta_z;
+                        mus = pois_refit.mus;
+                        hd_curr = pois_refit.hd_curr;
+                        poisson_limit_reached = true;
+                        theta_hat = f64::INFINITY;
+                        se_theta = f64::NAN;
+                        ll_curr = ll_poisson;
+                        outer_converged = true;
+                        break;
+                    }
+                    ThetaMleEstimate::Finite { theta: t_new, se_theta: se_new, log_lik: ll_new } => {
+                        theta_hat = t_new;
+                        se_theta = se_new;
+                        ll_curr = ll_new;
+                    }
+                }
+                let max_b_diff = beta_z.iter().zip(prev_beta.iter()).map(|(a, b)| (a - b).abs()).fold(0.0_f64, f64::max);
+                let ll_diff = (ll_curr - prev_ll).abs();
+                let th_diff = (theta_hat - prev_theta).abs();
+                if ll_diff <= 1.0e-10 * (1.0 + ll_curr.abs()) && th_diff <= 1.0e-8 * theta_hat.max(1.0) && max_b_diff <= 1.0e-8 {
+                    outer_converged = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if !outer_converged {
+        return Err(StatsError::NotConverged { algorithm: "Negative Binomial NB2 IRLS" });
+    }
+
+    // Recompute half-deviance at final (beta_z, theta_hat) so deviance is exact at final theta.
+    if !poisson_limit_reached
+        && let Some((hd_final, mus_final, _)) = eval_negbin_half_dev(&z_mat, y_counts, theta_hat, &beta_z)
+    {
+        hd_curr = hd_final;
+        mus = mus_final;
+    }
+
+    let beta = uncenter_beta(&beta_z, &means, &scales, has_const_intercept);
+    let mu_null = if has_const_intercept { y_mean } else { 1.0 };
+    let (ll_null, dev_null) = if poisson_limit_reached {
+        let ln_mu0 = mu_null.ln();
+        let mut l0 = NeumaierSum::new();
+        let mut hd0 = NeumaierSum::new();
+        for (&yr, &lnf) in y_counts.iter().zip(ln_fact.iter()) {
+            l0.add(yr * ln_mu0 - mu_null - lnf);
+            if yr > 0.0 {
+                hd0.add(yr * (yr.ln() - ln_mu0) - (yr - mu_null));
+            } else {
+                hd0.add(mu_null);
+            }
+        }
+        (l0.total(), (2.0 * hd0.total()).max(0.0))
+    } else {
+        let mu_null_vec = vec![mu_null; n];
+        let l0 = nb2_log_lik_at_theta(y_counts, &mu_null_vec, &ln_fact, theta_hat).unwrap_or(f64::NAN);
+        let mut hd0 = NeumaierSum::new();
+        for &yr in y_counts {
+            if yr > 0.0 {
+                hd0.add(yr * (yr / mu_null).ln() - (yr + theta_hat) * ((yr - mu_null) / (mu_null + theta_hat)).ln_1p());
+            } else {
+                hd0.add(theta_hat * (mu_null / theta_hat).ln_1p());
+            }
+        }
+        (l0, (2.0 * hd0.total()).max(0.0))
+    };
+    let dev_resid = (2.0 * hd_curr).max(0.0);
+
+    // Fisher information & Pearson chi-square at final (mu, theta).
+    let mut info_weights = Vec::with_capacity(n);
+    let mut pearson_acc = NeumaierSum::new();
+    for (&yr, &mur) in y_counts.iter().zip(mus.iter()) {
+        let mu_c = mur.max(1e-12);
+        let (w_i, var_i) = if poisson_limit_reached {
+            (mur.max(0.0), mu_c)
+        } else {
+            ((theta_hat * mu_c) / (theta_hat + mu_c), mu_c + (mu_c * mu_c) / theta_hat)
+        };
+        info_weights.push(w_i);
+        pearson_acc.add((yr - mu_c).powi(2) / var_i);
+    }
+    let pearson_chi2 = pearson_acc.total();
+    let info_z_mat = accumulate_weighted_xtx(&z_mat, &info_weights)?;
+    let cov_z = invert_glm_fisher_information(&info_z_mat, &diag_null_z, 1e-8)?;
+    let cov_canonical = transform_cov_from_standardized(&cov_z, &means, &scales, has_const_intercept)?;
+
+    let df_resid = (n - p) as f64;
+    let dispersion = pearson_chi2 / df_resid.max(1.0);
+    let z_crit = norm_two_sided_isf(confidence.alpha())?;
+    let cov_effective = match dispersion_mode {
+        GlmDispersionMode::Canonical => cov_canonical.clone(),
+        GlmDispersionMode::RobustSandwich => {
+            let score_res: Vec<f64> = y_counts
+                .iter()
+                .zip(mus.iter())
+                .map(|(&y, &m)| if poisson_limit_reached { y - m } else { (theta_hat / (theta_hat + m)) * (y - m) })
+                .collect();
+            let hc1 = nf / df_resid.max(1.0);
+            compute_glm_sandwich_cov(x, &score_res, &cov_canonical, hc1)?
+        }
+        GlmDispersionMode::QuasiPoisson => cov_canonical.clone(),
+    };
+
+    let vifs = if compute_vif { compute_vifs(x, None, has_const_intercept, &vec![false; p]) } else { vec![None; p] };
+    let se_effective: Vec<f64> = (0..p).map(|j| cov_effective.get(j, j).unwrap_or(0.0).max(0.0).sqrt()).collect();
+
+    let (beta_cis, used_profile_ci) = resolve_glm_beta_cis(
+        &beta,
+        &se_effective,
+        z_crit,
+        ci_method == RegressionCiMethod::ProfileLikelihood && dispersion_mode != GlmDispersionMode::RobustSandwich,
+        || profile_ci_negbin(x, y_counts, &beta, &se_effective, theta_hat, ll_curr, confidence),
+    )?;
+    let terms = build_glm_term_estimates(term_names, &beta, &se_effective, &beta_cis, &vifs, None)?;
+
+    let lr_chi2 = (dev_null - dev_resid).max(0.0);
+    let lr_df = if has_const_intercept { (p - 1).max(1) as f64 } else { p as f64 };
+    let lr_p = chi2_sf(lr_chi2, lr_df)?;
+
+    // Self & Liang (1987) boundary mixture LRT: H0: 1/theta = 0 (Poisson) vs H1: 1/theta > 0 (NB2).
+    // Null distribution is 0.5 * chi2_0 + 0.5 * chi2_1 => P = 0.5 * chi2_sf(lrt, 1) for lrt > 0, 1.0 at 0.
+    let raw_lrt = if poisson_limit_reached { 0.0 } else { (2.0 * (ll_curr - ll_poisson)).max(0.0) };
+    let (lrt_vs_poisson_chi2, lrt_vs_poisson_p) = if raw_lrt > 1.0e-12 {
+        (raw_lrt, 0.5 * chi2_sf(raw_lrt, 1.0)?)
+    } else {
+        (0.0, 1.0)
+    };
+
+    // Information criteria include theta as an estimated parameter (k = p + 1, matching MASS::glm.nb).
+    let k_params = (p + 1) as f64;
+    let aic = -2.0 * ll_curr + 2.0 * k_params;
+    let aicc = if nf - k_params - 1.0 > 0.0 { aic + (2.0 * k_params * (k_params + 1.0)) / (nf - k_params - 1.0) } else { f64::INFINITY };
+    let bic = -2.0 * ll_curr + k_params * nf.ln();
+
+    let result = MultipleNegBinResult {
+        n,
+        converged: true,
+        poisson_limit_reached,
+        theta: theta_hat,
+        se_theta,
+        terms,
+        log_lik_null: ll_null,
+        log_lik_model: ll_curr,
+        log_lik_poisson: ll_poisson,
+        deviance_null: dev_null,
+        deviance_residual: dev_resid,
+        pearson_chi2,
+        df_residual: df_resid,
+        dispersion_pearson: dispersion,
+        lr_chi2,
+        lr_df,
+        lr_p,
+        lrt_vs_poisson_chi2,
+        lrt_vs_poisson_p,
+        aic,
+        aicc,
+        bic,
+        predicted_means: mus,
+    };
+    Ok(NegBinFitBundle { result, cov_canonical, cov_effective, beta_cis, used_profile_ci, crit_val: z_crit })
 }
 
 // ============================================================================
@@ -3660,7 +4377,208 @@ fn populate_poisson_glm_sheet(
     Ok(())
 }
 
-/// Execute a [`GlmSpec`] (`Linear`, `Logistic`, or `Poisson`) against a `DataSheet`.
+fn populate_negbin_glm_sheet(
+    out: &mut ResultSheet,
+    design: GlmDesignMatrix,
+    glm_spec: &GlmSpec,
+    confidence: ConfidenceLevel,
+    p_fmt: PValueFormat,
+) -> Result<(), StatsError> {
+    let bundle = multiple_negbin_regression_with_options(
+        &design.x_mat,
+        &design.y_vec,
+        &design.term_names,
+        glm_spec.compute_vif,
+        glm_spec.dispersion_mode,
+        glm_spec.ci_method,
+        confidence,
+    )?;
+    let res = &bundle.result;
+    let mcfadden_r2 = if res.log_lik_null.abs() > 1e-12 && res.log_lik_null.is_finite() && res.log_lik_model.is_finite() {
+        (1.0 - res.log_lik_model / res.log_lik_null).clamp_or_lo(0.0, 1.0)
+    } else {
+        0.0
+    };
+    push_scalar(out, "Converged", None, if res.converged { 1.0 } else { 0.0 });
+    push_scalar(out, "Poisson limit reached", None, if res.poisson_limit_reached { 1.0 } else { 0.0 });
+    if res.theta.is_finite() {
+        push_scalar(out, "Dispersion (theta)", None, res.theta);
+    }
+    if res.se_theta.is_finite() {
+        push_scalar(out, "SE(theta)", None, res.se_theta);
+    }
+    push_scalar(out, "LRT vs Poisson chi-square", None, res.lrt_vs_poisson_chi2);
+    push_scalar(out, "LRT vs Poisson P value", None, res.lrt_vs_poisson_p);
+    push_scalar(out, "Null deviance", None, res.deviance_null);
+    push_scalar(out, "Residual deviance", None, res.deviance_residual);
+    push_scalar(out, "Pearson chi-square", None, res.pearson_chi2);
+    push_scalar(out, "df residual", None, res.df_residual);
+    push_scalar(out, "Pearson dispersion", None, res.dispersion_pearson);
+    push_scalar(out, "LR chi-square", None, res.lr_chi2);
+    push_scalar(out, "LR P value", None, res.lr_p);
+    push_scalar(out, "AIC", None, res.aic);
+    push_scalar(out, "AICc", None, res.aicc);
+    push_scalar(out, "McFadden R squared", None, mcfadden_r2);
+
+    let mut params_tab = build_glm_ratio_params_tab(
+        "glm-negbin-params",
+        "Negative Binomial (NB2) regression incidence rate ratios",
+        "Wald z",
+        "Rate Ratio",
+        "RR",
+        &res.terms,
+        glm_spec.compute_vif,
+        confidence,
+        p_fmt,
+    );
+    let p_lrt_fmt = if res.lrt_vs_poisson_p < 1.0e-4 {
+        format!("{:.3e}", res.lrt_vs_poisson_p)
+    } else {
+        format!("{:.4}", res.lrt_vs_poisson_p)
+    };
+    if res.poisson_limit_reached {
+        params_tab.push_footnote(
+            "Profile-likelihood MLE reached the Poisson limit (theta -> inf); no overdispersion detected and estimates match Poisson GLM.",
+        );
+    } else {
+        params_tab.push_footnote(format!(
+            "NB2 dispersion theta = {:.4} (SE = {:.4}); Poisson vs NB2 LRT chi2 = {:.4}, boundary-mixture P = {p_lrt_fmt} (Self & Liang 1987).",
+            res.theta, res.se_theta, res.lrt_vs_poisson_chi2
+        ));
+    }
+    if glm_spec.ci_method == RegressionCiMethod::ProfileLikelihood && !bundle.used_profile_ci {
+        params_tab.push_footnote("Profile-likelihood CIs require a canonical NB2 fit; asymptotic Wald CIs reported instead.");
+    }
+    if glm_spec.dispersion_mode == GlmDispersionMode::RobustSandwich {
+        params_tab.push_footnote("Standard errors, Wald z, P values, and CIs use Huber-White HC1 robust sandwich covariance.");
+    }
+    out.tabs.push(params_tab.build());
+
+    let ci_lbl = if bundle.used_profile_ci { "Profile likelihood" } else { "Wald" };
+    append_glm_ratios_tab(
+        out,
+        "glm-negbin-ratios",
+        "Negative Binomial (NB2) rate ratios, delta-method SEs, and beta CIs",
+        "Rate Ratio",
+        "IRR",
+        &res.terms,
+        &bundle.beta_cis,
+        ci_lbl,
+        confidence,
+    );
+    let corr_rows = dense_cov_to_correlation_rows(&bundle.cov_effective);
+    append_correlation_matrix_tab(out, "glm-negbin-correlation", "Negative Binomial parameter correlation matrix", &design.term_names, &corr_rows);
+
+    let mut resid_tab = TabBuilder::new("glm-negbin-residuals", "Negative Binomial Pearson and deviance residuals", ResultTabKind::Residuals)
+        .headers(["Observed Y", "Predicted count", "Pearson residual", "Deviance residual"]);
+    for (lbl, (&yi, &mui)) in design.row_labels.iter().zip(design.y_vec.iter().zip(res.predicted_means.iter())) {
+        let mu = mui.max(1e-12);
+        let (pearson, dev_sq) = if res.poisson_limit_reached {
+            let p_r = (yi - mui) / mu.sqrt();
+            let d_sq = if yi > 0.0 { 2.0 * (yi * (yi / mu).ln() - (yi - mu)) } else { 2.0 * mu };
+            (p_r, d_sq)
+        } else {
+            let th = res.theta.max(1e-12);
+            let p_r = (yi - mui) / (mu + (mu * mu) / th).sqrt();
+            let d_sq = if yi > 0.0 {
+                2.0 * (yi * (yi / mu).ln() - (yi + th) * ((yi - mu) / (mu + th)).ln_1p())
+            } else {
+                2.0 * th * (mu / th).ln_1p()
+            };
+            (p_r, d_sq)
+        };
+        let dev_res = if yi >= mui { dev_sq.max(0.0).sqrt() } else { -dev_sq.max(0.0).sqrt() };
+        resid_tab.push_row(lbl.clone(), [num_cell(yi), num_cell(mui), num_cell(pearson), num_cell(dev_res)]);
+    }
+    out.tabs.push(resid_tab.build());
+
+    if glm_spec.emit_influence_diagnostics {
+        let diag = compute_negbin_diagnostics(&design.x_mat, &design.y_vec, &res.predicted_means, &bundle.cov_canonical, res.theta)?;
+        append_glm_influence_diagnostics_tab(
+            out,
+            "glm-negbin-diagnostics",
+            "Negative Binomial GLM row-level influence diagnostics",
+            "Predicted count",
+            &design.row_labels,
+            &design.y_vec,
+            &res.predicted_means,
+            &design.term_names,
+            &diag,
+        );
+    }
+
+    if let Some(nested) = &design.nested_reduced {
+        let red_b = multiple_negbin_regression_with_options(
+            &nested.x_mat,
+            &design.y_vec,
+            &nested.term_names,
+            false,
+            glm_spec.dispersion_mode,
+            RegressionCiMethod::Wald,
+            confidence,
+        )?;
+        // Compare full vs reduced NB2 models via 2*(ll_full - ll_red) on Delta df (Venables & Ripley 2002).
+        let full_dev = -2.0 * res.log_lik_model;
+        let red_dev = -2.0 * red_b.result.log_lik_model;
+        append_deviance_nested_comparison(
+            out,
+            full_dev,
+            red_dev,
+            res.df_residual,
+            red_b.result.df_residual,
+            res.aicc,
+            red_b.result.aicc,
+            res.converged,
+            red_b.result.converged,
+            None,
+            p_fmt,
+            confidence.alpha(),
+        )?;
+    }
+
+    if let Some(oos_x) = &design.oos_x_mat {
+        let beta_vec: Vec<f64> = res.terms.iter().map(|t| t.beta).collect();
+        let preds = predict_poisson_oos(oos_x, &beta_vec, &bundle.cov_effective, bundle.crit_val)?;
+        let pct = confidence.percent();
+        let mut oos_tab = TabBuilder::new("glm-oos-predictions", "Out-of-sample Negative Binomial GLM predictions", ResultTabKind::InterpolatedUnknowns)
+            .headers([String::from("Linear predictor"), String::from("SE (eta)"), String::from("Predicted count"), format!("{pct}% CI (count)")]);
+        for (lbl, pr) in design.oos_row_labels.iter().zip(preds.iter()) {
+            oos_tab.push_row(lbl.clone(), [num_cell(pr.eta), num_cell(pr.se_eta), num_cell(pr.rate), finite_ci_cell(pr.rate_ci.0, pr.rate_ci.1)]);
+        }
+        out.tabs.push(oos_tab.build());
+    }
+
+    out.checklist.push(checklist_item(
+        "Negative Binomial (NB2) convergence",
+        ChecklistStatus::Pass,
+        Some(String::from("converged")),
+        "Alternating NB2 IRLS and profile-likelihood theta estimation converged within tolerance.",
+    ));
+
+    out.checklist.push(if res.poisson_limit_reached {
+        checklist_item(
+            "Overdispersion vs Poisson (NB2 LRT)",
+            ChecklistStatus::Info,
+            Some(String::from("theta -> inf (Poisson limit)")),
+            "No overdispersion detected; profile-likelihood MLE reached the Poisson boundary (LRT = 0, P = 1.0).",
+        )
+    } else {
+        let sig = res.lrt_vs_poisson_p < confidence.alpha();
+        checklist_item(
+            "Overdispersion vs Poisson (NB2 LRT)",
+            if sig { ChecklistStatus::Pass } else { ChecklistStatus::Info },
+            Some(format!("theta = {:.3} (SE {:.3}), LRT = {:.3}, P = {p_lrt_fmt}", res.theta, res.se_theta, res.lrt_vs_poisson_chi2)),
+            if sig {
+                "Significant overdispersion relative to Poisson (0.5*chi2_0 + 0.5*chi2_1 boundary LRT; NB2 dispersion parameter theta is warranted)."
+            } else {
+                "Overdispersion parameter theta estimated, though the Poisson-vs-NB2 boundary LRT does not reach significance at alpha."
+            },
+        )
+    });
+    Ok(())
+}
+
+/// Execute a [`GlmSpec`] (`Linear`, `Logistic`, `Poisson`, or `NegativeBinomial`) against a `DataSheet`.
 pub fn run_glm_analysis(sheet: &DataSheet, spec: &AnalysisSpec, glm_spec: &GlmSpec) -> Result<ResultSheet, StatsError> {
     enforce_summary_mode_matrix(sheet, &AnalysisKind::GeneralizedLinearModel(glm_spec.clone()))?;
     let mut out = init_result_sheet(spec)?;
@@ -3676,6 +4594,7 @@ pub fn run_glm_analysis(sheet: &DataSheet, spec: &AnalysisSpec, glm_spec: &GlmSp
         GlmFamily::Linear => populate_linear_glm_sheet(&mut out, design, glm_spec, confidence, p_fmt)?,
         GlmFamily::Logistic => populate_logistic_glm_sheet(&mut out, design, glm_spec, confidence, p_fmt)?,
         GlmFamily::Poisson => populate_poisson_glm_sheet(&mut out, design, glm_spec, confidence, p_fmt)?,
+        GlmFamily::NegativeBinomial => populate_negbin_glm_sheet(&mut out, design, glm_spec, confidence, p_fmt)?,
     }
 
     out.observation_accounting = Some(accounting);

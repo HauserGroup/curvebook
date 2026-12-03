@@ -338,10 +338,12 @@ pub fn resolve_stat_params_banner(app: &UiApp, spec: &curvebook_doc::AnalysisSpe
         }
         AnalysisKind::Survival(surv) => resolve_survival_banner(surv),
         AnalysisKind::GeneralizedLinearModel(glm) => {
+            let locale = normalize_locale(&app.locale);
             let fam = match glm.family {
                 GlmFamily::Linear => "Gaussian Linear GLM (Identity)",
                 GlmFamily::Logistic => "Binomial Logistic GLM (Logit)",
                 GlmFamily::Poisson => "Poisson Count GLM (Log)",
+                GlmFamily::NegativeBinomial => tr(locale, "stat_params.glm.summary.negbin"),
             };
             (String::from("Parameters: Generalized Linear Model"), format!("{fam}, {} predictors", glm.predictor_columns.len()))
         }
@@ -853,6 +855,7 @@ fn render_stat_design_tab(
                     RadioItem::new("edit.glm.linear", "Gaussian (Identity link: Y = Xβ)", GlmFamily::Linear),
                     RadioItem::new("edit.glm.logistic", "Binomial Logistic (Logit link: odds ratios)", GlmFamily::Logistic),
                     RadioItem::new("edit.glm.poisson", "Poisson Count (Log link: rate ratios)", GlmFamily::Poisson),
+                    RadioItem::new("edit.glm.negbin", tr(tokens.locale, "stat_params.glm.family.negbin"), GlmFamily::NegativeBinomial),
                 ],
                 |&f| glm.family == f,
             ) {

@@ -407,6 +407,9 @@ pub(super) fn describe_glm(s: &GlmSpec, res: &ResultSheet, source_ds: Option<&Da
         GlmFamily::Poisson => {
             "log-link Poisson regression via iteratively reweighted least squares (reporting incidence rate ratios with CIs, deviance, AICc, and Pearson dispersion)"
         }
+        GlmFamily::NegativeBinomial => {
+            "log-link Negative Binomial (NB2) regression via alternating iteratively reweighted least squares and profile-likelihood dispersion estimation (reporting theta with SE, incidence rate ratios with CIs, deviance, AICc, and boundary-mixture Poisson-vs-NB likelihood ratio test)"
+        }
     };
     let resp_lbl = column_title_at(source_ds, s.response_column);
     let vif_note = if s.compute_vif { " Predictor multicollinearity was evaluated using Variance Inflation Factors (VIF)." } else { "" };
@@ -435,7 +438,11 @@ pub(super) fn describe_glm(s: &GlmSpec, res: &ResultSheet, source_ds: Option<&Da
         if s.family == GlmFamily::Linear {
             runs.push(plain(" Parameter confidence intervals used Student-t intervals."));
         } else {
-            let tab_id = if s.family == GlmFamily::Logistic { "glm-logistic-ratios" } else { "glm-poisson-ratios" };
+            let tab_id = match s.family {
+                GlmFamily::Logistic => "glm-logistic-ratios",
+                GlmFamily::NegativeBinomial => "glm-negbin-ratios",
+                GlmFamily::Linear | GlmFamily::Poisson => "glm-poisson-ratios",
+            };
             let tab_ci = if res.is_computed_up_to_date() {
                 res.tabs.iter().find(|t| t.id == tab_id).and_then(|tab| {
                     let col_idx = tab.column_headers.iter().position(|h| h == "CI method")?;

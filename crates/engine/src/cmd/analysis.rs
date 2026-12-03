@@ -3346,6 +3346,7 @@ fn resolve_other_stats_shorthand(name: &str) -> Option<AnalysisKind> {
         "glm" | "linear_glm" | "multiple_linear" => AnalysisKind::GeneralizedLinearModel(default_glm(GlmFamily::Linear)),
         "logistic_glm" | "multiple_logistic" => AnalysisKind::GeneralizedLinearModel(default_glm(GlmFamily::Logistic)),
         "poisson_glm" | "multiple_poisson" => AnalysisKind::GeneralizedLinearModel(default_glm(GlmFamily::Poisson)),
+        "negbin_glm" | "negative_binomial_glm" => AnalysisKind::GeneralizedLinearModel(default_glm(GlmFamily::NegativeBinomial)),
         "simple_logistic" | "simple_logistic_regression" | "stats.simple_logistic" | "xy_logistic" => {
             AnalysisKind::SimpleLogisticRegression(SimpleLogisticSpec::default())
         }

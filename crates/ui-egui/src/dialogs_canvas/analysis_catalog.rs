@@ -303,8 +303,8 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
     AnalysisCatalogItem {
         id: "stats.glm",
         kind_id: AnalysisKindId::GeneralizedLinearModel,
-        label: "Multiple Regression (Linear / Logistic / Poisson)",
-        keywords: "multiple linear logistic poisson glm vif odds ratio variance inflation",
+        label: "Multiple Regression (Linear / Logistic / Poisson / Negative Binomial)",
+        keywords: "multiple linear logistic poisson negative binomial negbin nb2 overdispersed glm vif odds ratio rate ratio variance inflation",
         summary: "Multivariable modeling over Multiple Variables continuous and categorical predictors.",
     },
     AnalysisCatalogItem {

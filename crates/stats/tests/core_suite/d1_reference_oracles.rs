@@ -14,7 +14,9 @@
 //! - **Open-source black-box statistical reference (`D1`):** Generated on `2026-11-13` using
 //!   `R version 4.5.2 (2025-10-31)` with base `stats 4.5.2`, `survival 3.8.3`, and `nlme 3.1.168`.
 
-use crate::common::{cell_ci_finite, col_sheet, col_sheet_cells, grouped_sheet, run_kind, run_kind_sel, scalar, survival_sheet, tab_by_id};
+use crate::common::{
+    cell_ci_finite, col_sheet, col_sheet_cells, grouped_sheet, mv_num_sheet, run_kind, run_kind_sel, scalar, survival_sheet, tab_by_id,
+};
 use curvebook_doc::{
     AnalysisKind, Cell, ColumnDesignHint, ConfidenceLevel, ContingencyMethod, ContingencySpec, CoxTieMethod, DataSheet, DescriptiveSpec,
     FactorialAnovaSpec, FactorialComparisonFamilyMode, GlmFamily, GlmSpec, LinearRegressionSpec, MultipleVariablesTable, MultiplicityMethod,
@@ -48,7 +50,7 @@ use curvebook_stats::multiplicity::{
 use curvebook_stats::multivariate::{
     LinkageMethod, correlation_matrix, hierarchical_clustering, kendall_tau_b, kmeans_pp, pca_analysis, pearson_correlation, spearman_correlation,
 };
-use curvebook_stats::regression::{multiple_linear_regression, multiple_logistic_regression, multiple_poisson_regression};
+use curvebook_stats::regression::{multiple_linear_regression, multiple_logistic_regression, multiple_negbin_regression, multiple_poisson_regression};
 use curvebook_stats::roc::{compare_roc_delong_paired, compare_roc_unpaired, roc_curve_analysis};
 use curvebook_stats::survival::{
     CoxSubject, compare_survival_curves, cox_ph_regression, kaplan_meier_curve, log_rank_trend_test, two_cohort_hazard_ratio,
@@ -3338,4 +3340,172 @@ fn d1_reml_ar1_and_aic_bic_oracles_balanced_and_unbalanced() {
         .collect();
     let fit_neg = fit_ar1_rm_reml_with_df_method(&x_6, &y_neg_extreme, &subj_6, &tp_6, &labels, &terms, MixedModelDfMethod::KenwardRoger).unwrap();
     assert!(fit_neg.rho < -0.99 && fit_neg.rho > -1.0 && fit_neg.at_boundary && fit_neg.aic.is_finite() && fit_neg.bic.is_finite());
+}
+
+#[test]
+fn d1_negative_binomial_nb2_regression_mass_oracles_and_degenerate_cases() {
+    // D1 black-box oracle cross-validated against R 4.5.2 `MASS::glm.nb`, `stats::glm`,
+    // `MASS::confint`, and Self & Liang (1987) 0.5*chi2_0 + 0.5*chi2_1 boundary-mixture LRT.
+    let x1 = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 0.1, 0.3, 0.5, 0.7, 0.9, 1.1, 1.3, 1.5, 1.7, 1.9];
+    let x2 = [0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0];
+    let y_od = [1.0, 7.0, 2.0, 14.0, 3.0, 5.0, 19.0, 8.0, 4.0, 38.0, 4.0, 1.0, 11.0, 2.0, 22.0, 6.0, 35.0, 9.0, 52.0, 16.0];
+    let n = y_od.len();
+    let mut flat = Vec::with_capacity(n * 3);
+    for i in 0..n {
+        flat.extend_from_slice(&[1.0, x1[i], x2[i]]);
+    }
+    let x_mat = DenseMatrix::from_row_major(n, 3, flat).unwrap();
+    let names = vec![String::from("Intercept"), String::from("x1"), String::from("x2")];
+
+    let nb = multiple_negbin_regression(&x_mat, &y_od, &names, true, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(nb.converged);
+    assert!(!nb.poisson_limit_reached);
+    assert_approx_eq(nb.theta, 4.629_573_950_997, 1e-4, 1e-4, "NB2 theta");
+    assert_approx_eq(nb.se_theta, 2.105_699_600_021, 1e-3, 1e-3, "NB2 SE(theta)");
+    assert_approx_eq(nb.log_lik_model, -58.871_395_192_068, 1e-6, 1e-6, "NB2 logLik");
+    assert_approx_eq(nb.log_lik_poisson, -72.563_041_695_884, 1e-6, 1e-6, "Poisson logLik");
+    assert_approx_eq(nb.deviance_null, 67.222_360_078_078, 1e-4, 1e-4, "NB2 null deviance");
+    assert_approx_eq(nb.deviance_residual, 18.095_623_492_537, 1e-4, 1e-4, "NB2 residual deviance");
+    assert_approx_eq(nb.pearson_chi2, 18.487_144_957_835, 1e-4, 1e-4, "NB2 Pearson chi2");
+    assert_approx_eq(nb.dispersion_pearson, 1.087_479_115_167, 1e-4, 1e-4, "NB2 Pearson dispersion");
+    assert_approx_eq(nb.aic, 125.742_790_384_135, 1e-5, 1e-5, "NB2 AIC");
+    assert_approx_eq(nb.aicc, 125.742_790_384_135 + (2.0 * 4.0 * 5.0) / 15.0, 1e-5, 1e-5, "NB2 AICc");
+    assert_approx_eq(nb.lrt_vs_poisson_chi2, 27.383_293_007_633, 1e-5, 1e-5, "NB2 vs Poisson LRT");
+    assert_approx_eq(nb.lrt_vs_poisson_p, 8.343_333_075_763e-8, 1e-10, 1e-4, "NB2 vs Poisson boundary-mixture P");
+
+    let exp_beta: [f64; 3] = [0.383_927_9, 1.258_168_9, 1.181_256_8];
+    let exp_se: [f64; 3] = [0.340_329_2, 0.236_727_6, 0.267_715_2];
+    let exp_wald_lo: [f64; 3] = [-0.283_105_0, 0.794_191_4, 0.656_544_5];
+    let exp_wald_hi: [f64; 3] = [1.050_961, 1.722_146, 1.705_969];
+    for j in 0..3 {
+        assert_approx_eq(nb.terms[j].beta, exp_beta[j], 1e-5, 1e-5, &format!("NB2 beta[{j}]"));
+        assert_approx_eq(nb.terms[j].se, exp_se[j], 1e-5, 1e-5, &format!("NB2 se[{j}]"));
+        assert_approx_eq(nb.terms[j].exp_beta, exp_beta[j].exp(), 1e-4, 1e-4, &format!("NB2 IRR[{j}]"));
+        assert_approx_eq(nb.terms[j].exp_beta_ci.0, exp_wald_lo[j].exp(), 1e-4, 1e-4, &format!("NB2 IRR Wald lo[{j}]"));
+        assert_approx_eq(nb.terms[j].exp_beta_ci.1, exp_wald_hi[j].exp(), 1e-4, 1e-4, &format!("NB2 IRR Wald hi[{j}]"));
+    }
+
+    // Sheet-level NB2 with Profile-Likelihood CIs + influence diagnostics cross-checked vs MASS::confint.
+    let mv_od = mv_num_sheet("nb-od", &[("Y", &y_od), ("x1", &x1), ("x2", &x2)]);
+    let res_nb_prof = run_kind(
+        &mv_od,
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::NegativeBinomial,
+            response_column: 0,
+            predictor_columns: vec![1, 2],
+            compute_vif: true,
+            ci_method: curvebook_doc::RegressionCiMethod::ProfileLikelihood,
+            emit_influence_diagnostics: true,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert_approx_eq(scalar(&res_nb_prof, "Dispersion (theta)"), 4.629_573_950_997, 1e-4, 1e-4, "sheet theta");
+    assert_approx_eq(scalar(&res_nb_prof, "SE(theta)"), 2.105_699_600_021, 1e-3, 1e-3, "sheet SE(theta)");
+    assert_approx_eq(scalar(&res_nb_prof, "LRT vs Poisson chi-square"), 27.383_293_007_633, 1e-5, 1e-5, "sheet LRT");
+    assert_approx_eq(scalar(&res_nb_prof, "LRT vs Poisson P value"), 8.343_333_075_763e-8, 1e-10, 1e-4, "sheet LRT P");
+    let ratios_tab = tab_by_id(&res_nb_prof, "glm-negbin-ratios");
+    let exp_prof_lo = [-0.307_169_9, 0.792_180_5, 0.659_573_7];
+    let exp_prof_hi = [1.049_336, 1.743_857, 1.711_356];
+    for j in 0..3 {
+        assert_ci_cell_approx(&ratios_tab.rows[j][2], exp_prof_lo[j], exp_prof_hi[j], 1e-3, &format!("NB2 profile beta CI[{j}]"));
+    }
+    assert!(res_nb_prof.tabs.iter().any(|t| t.id == "glm-negbin-diagnostics"));
+    assert!(res_nb_prof.tabs.iter().any(|t| t.id == "glm-negbin-residuals"));
+    assert!(res_nb_prof.tabs.iter().any(|t| t.id == "glm-negbin-correlation"));
+
+    // 2. Near-Poisson / underdispersed dataset: theta -> inf cleanly detected as Poisson limit.
+    let xp = [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 5.5];
+    let yp = [2.0, 3.0, 4.0, 6.0, 8.0, 11.0, 14.0, 19.0, 25.0, 33.0, 44.0, 58.0];
+    let mut flat_p = Vec::with_capacity(xp.len() * 2);
+    for &xv in &xp {
+        flat_p.extend_from_slice(&[1.0, xv]);
+    }
+    let x_pois = DenseMatrix::from_row_major(xp.len(), 2, flat_p).unwrap();
+    let names_p = vec![String::from("Intercept"), String::from("x1")];
+    let nb_lim = multiple_negbin_regression(&x_pois, &yp, &names_p, false, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(nb_lim.converged);
+    assert!(nb_lim.poisson_limit_reached);
+    assert!(nb_lim.theta.is_infinite());
+    assert!(nb_lim.se_theta.is_nan());
+    assert_approx_eq(nb_lim.terms[0].beta, 0.891_309_7, 1e-5, 1e-5, "Poisson-limit beta0");
+    assert_approx_eq(nb_lim.terms[1].beta, 0.578_943_7, 1e-5, 1e-5, "Poisson-limit beta1");
+    assert_approx_eq(nb_lim.lrt_vs_poisson_chi2, 0.0, 1e-12, 1e-12, "Poisson-limit LRT");
+    assert_approx_eq(nb_lim.lrt_vs_poisson_p, 1.0, 1e-12, 1e-12, "Poisson-limit LRT P");
+
+    let mv_p = mv_num_sheet("nb-lim", &[("Y", &yp), ("x1", &xp)]);
+    let res_lim = run_kind(
+        &mv_p,
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::NegativeBinomial,
+            response_column: 0,
+            predictor_columns: vec![1],
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert_approx_eq(scalar(&res_lim, "Poisson limit reached"), 1.0, 1e-12, 1e-12, "sheet Poisson limit flag");
+
+    // 3. Degenerate cases:
+    // (a) Constant positive counts -> Poisson limit cleanly, intercept = ln(5), slope = 0.
+    let y_const = [5.0; 12];
+    let nb_const = multiple_negbin_regression(&x_pois, &y_const, &names_p, false, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(nb_const.converged && nb_const.poisson_limit_reached);
+    assert_approx_eq(nb_const.terms[0].beta, 5.0_f64.ln(), 1e-6, 1e-6, "constant-y intercept");
+    assert_approx_eq(nb_const.terms[1].beta, 0.0, 1e-6, 1e-6, "constant-y slope");
+
+    // (b) All-zero outcomes -> typed InvalidParameter error.
+    let y_zero = [0.0; 12];
+    assert!(matches!(
+        multiple_negbin_regression(&x_pois, &y_zero, &names_p, false, ConfidenceLevel::DEFAULT_95),
+        Err(StatsError::InvalidParameter { name: "negbin_events", .. })
+    ));
+
+    // (c) Negative, non-integer, and NaN counts -> typed InvalidParameter error.
+    let mut y_neg = yp;
+    y_neg[0] = -1.0;
+    assert!(matches!(
+        multiple_negbin_regression(&x_pois, &y_neg, &names_p, false, ConfidenceLevel::DEFAULT_95),
+        Err(StatsError::InvalidParameter { name: "negbin_y", .. })
+    ));
+    let mut y_frac = yp;
+    y_frac[2] = 4.5;
+    assert!(matches!(
+        multiple_negbin_regression(&x_pois, &y_frac, &names_p, false, ConfidenceLevel::DEFAULT_95),
+        Err(StatsError::InvalidParameter { name: "negbin_y", .. })
+    ));
+    let mut y_nan = yp;
+    y_nan[1] = f64::NAN;
+    assert!(matches!(
+        multiple_negbin_regression(&x_pois, &y_nan, &names_p, false, ConfidenceLevel::DEFAULT_95),
+        Err(StatsError::InvalidParameter { name: "negbin_y", .. })
+    ));
+
+    // (d) Quasi-complete separation (all zeros in one binary group) -> typed NotConverged error.
+    let x_sep = DenseMatrix::from_row_major(
+        10,
+        2,
+        vec![1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+    )
+    .unwrap();
+    let y_sep = [6.0, 8.0, 5.0, 7.0, 9.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    assert!(matches!(
+        multiple_negbin_regression(&x_sep, &y_sep, &names_p, false, ConfidenceLevel::DEFAULT_95),
+        Err(StatsError::NotConverged { .. })
+    ));
+
+    // (e) QuasiPoisson dispersion mode rejected on NegativeBinomial family.
+    assert!(matches!(
+        run_kind(
+            &mv_od,
+            AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                family: GlmFamily::NegativeBinomial,
+                response_column: 0,
+                predictor_columns: vec![1, 2],
+                dispersion_mode: curvebook_doc::GlmDispersionMode::QuasiPoisson,
+                ..Default::default()
+            }),
+        ),
+        Err(StatsError::IncompatibleAnalysisSpec { .. })
+    ));
 }
