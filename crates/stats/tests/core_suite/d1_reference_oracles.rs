@@ -3719,3 +3719,202 @@ fn d1_oracle_bootstrap_bca_and_percentile() {
         crate::common::scalar_ds(&res_desc, "BootstrapMedianLower", Some(0)) <= crate::common::scalar_ds(&res_desc, "BootstrapMedianUpper", Some(0))
     );
 }
+
+#[test]
+fn d1_jzs_bayes_factors_match_mpmath_and_rouder_oracles() {
+    use curvebook_doc::{BayesFactorSpec, TwoGroupMethod, TwoGroupSpec};
+    use curvebook_stats::two_group::{
+        JZS_DEFAULT_PRIOR_SCALE_R, JZS_ROBUSTNESS_GRID_R, JZS_ULTRAWIDE_PRIOR_SCALE_R, JZS_WIDE_PRIOR_SCALE_R, jzs_robustness_curve,
+        jzs_t_bayes_factor,
+    };
+
+    // 1. Verified 30-digit mpmath.quad log-space + Rouder et al. (2009) oracle cases.
+    // Recommended tolerance: 1e-7 relative on BF10/BF01, 1e-7 absolute on log10(BF10).
+    type JzsCase = (&'static str, f64, f64, f64, f64, f64, f64, Option<f64>);
+    let cases: [JzsCase; 9] = [
+        (
+            "t=0 N=20 df=19 medium",
+            0.0,
+            20.0,
+            19.0,
+            JZS_DEFAULT_PRIOR_SCALE_R,
+            0.232_326_294_376_465_1,
+            4.304_291_094_918_36,
+            Some(-0.633_901_634_554_661),
+        ),
+        (
+            "t=2 N=20 df=19 medium",
+            2.0,
+            20.0,
+            19.0,
+            JZS_DEFAULT_PRIOR_SCALE_R,
+            1.205_772_601_585_995,
+            0.829_343_774_012_334_6,
+            Some(0.081_265_411_296_457_01),
+        ),
+        (
+            "t=2 N=20 df=19 wide",
+            2.0,
+            20.0,
+            19.0,
+            JZS_WIDE_PRIOR_SCALE_R,
+            0.983_150_655_075_492_5,
+            1.017_138_110_865_841,
+            Some(-0.007_379_927_076_659_895),
+        ),
+        (
+            "t=2 N=20 df=19 ultrawide",
+            2.0,
+            20.0,
+            19.0,
+            JZS_ULTRAWIDE_PRIOR_SCALE_R,
+            0.761_034_378_159_029_1,
+            1.314_001_086_809_032,
+            Some(-0.118_595_724_428_457_7),
+        ),
+        ("Rouder 2009 p.231 t=2.03 N=80 df=79 r=1", 2.03, 80.0, 79.0, JZS_WIDE_PRIOR_SCALE_R, 0.642_076_488_071_957_2, 1.557_446_844_071_217, None),
+        (
+            "Two-sample n1=15 n2=25 t=3.2",
+            3.2,
+            9.375,
+            38.0,
+            JZS_DEFAULT_PRIOR_SCALE_R,
+            13.544_858_532_112_56,
+            0.073_828_751_893_507_74,
+            Some(1.131_774_473_448_646),
+        ),
+        (
+            "Large |t|=25 N=30 df=29",
+            25.0,
+            30.0,
+            29.0,
+            JZS_DEFAULT_PRIOR_SCALE_R,
+            9.948_959_258_879_715e17,
+            1.0 / 9.948_959_258_879_715e17,
+            Some(17.997_777_652_427_57),
+        ),
+        (
+            "Extreme |t|=50 N=50 df=49",
+            50.0,
+            50.0,
+            49.0,
+            JZS_DEFAULT_PRIOR_SCALE_R,
+            1.294_824_185_171_517e40,
+            1.0 / 1.294_824_185_171_517e40,
+            Some(40.112_210_802_708_01),
+        ),
+        ("Small df=1 t=1.5 N=2", 1.5, 2.0, 1.0, JZS_DEFAULT_PRIOR_SCALE_R, 0.891_287_699_519_621, 1.121_972_176_367_936, None),
+    ];
+
+    for (label, t, n_eff, df, r, exp_bf10, exp_bf01, exp_log10) in cases {
+        let got = jzs_t_bayes_factor(t, n_eff, df, r).unwrap();
+        assert_approx_eq(got.bf10, exp_bf10, 0.0, 1e-7, &format!("{label} BF10"));
+        assert_approx_eq(got.bf01, exp_bf01, 0.0, 1e-7, &format!("{label} BF01"));
+        if let Some(l10) = exp_log10 {
+            assert_approx_eq(got.log10_bf10, l10, 1e-7, 0.0, &format!("{label} log10(BF10)"));
+        }
+        // Symmetry in sign of t.
+        let neg = jzs_t_bayes_factor(-t, n_eff, df, r).unwrap();
+        assert_approx_eq(neg.log_bf10, got.log_bf10, 1e-12, 1e-12, &format!("{label} symmetry"));
+    }
+
+    // Check explicit log_BF10 values for extreme |t| cases.
+    let big25 = jzs_t_bayes_factor(25.0, 30.0, 29.0, JZS_DEFAULT_PRIOR_SCALE_R).unwrap();
+    assert_approx_eq(big25.log_bf10, 41.441_414_529_501_1, 1e-7, 1e-7, "t=25 log_BF10");
+    let big50 = jzs_t_bayes_factor(50.0, 50.0, 49.0, JZS_DEFAULT_PRIOR_SCALE_R).unwrap();
+    assert_approx_eq(big50.log_bf10, 92.361_778_641_350_2, 1e-7, 1e-7, "t=50 log_BF10");
+
+    // 2. Robustness curve spans [0.1, 2.0], includes presets and custom r in ascending order.
+    let curve = jzs_robustness_curve(2.0, 20.0, 19.0, 0.6).unwrap();
+    assert_eq!(curve.len(), JZS_ROBUSTNESS_GRID_R.len() + 1);
+    assert_approx_eq(curve[0].prior_scale_r, 0.1, 1e-12, 0.0, "robustness min r");
+    assert_approx_eq(curve[curve.len() - 1].prior_scale_r, 2.0, 1e-12, 0.0, "robustness max r");
+    assert!(curve.windows(2).all(|w| w[0].prior_scale_r < w[1].prior_scale_r));
+    assert!(curve.iter().any(|p| (p.prior_scale_r - 0.6).abs() < 1e-12));
+
+    // 3. ResultSheet end-to-end for pooled unpaired, paired, and one-sample t-tests.
+    let two_group_sheet = col_sheet(
+        "bf-two-group",
+        &[("A", &[10.1, 10.4, 9.9, 10.2, 10.0, 10.3, 9.8, 10.1]), ("B", &[10.6, 11.1, 10.8, 10.9, 11.2, 10.7, 11.0, 10.8])],
+    );
+    let pooled = run_kind(
+        &two_group_sheet,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::UnpairedT,
+            bayes_factor: Some(BayesFactorSpec::default()),
+            ..TwoGroupSpec::default()
+        }),
+    )
+    .unwrap();
+    let t_val = scalar(&pooled, "t");
+    let exp_pooled = jzs_t_bayes_factor(t_val, 4.0, 14.0, JZS_DEFAULT_PRIOR_SCALE_R).unwrap();
+    assert_approx_eq(scalar(&pooled, "BF10"), exp_pooled.bf10, 0.0, 1e-7, "sheet pooled BF10");
+    assert_approx_eq(scalar(&pooled, "BF01"), exp_pooled.bf01, 0.0, 1e-7, "sheet pooled BF01");
+    assert_approx_eq(scalar(&pooled, "Log10BF10"), exp_pooled.log10_bf10, 1e-7, 0.0, "sheet pooled log10(BF10)");
+    assert_approx_eq(scalar(&pooled, "BayesFactorPriorScaleR"), JZS_DEFAULT_PRIOR_SCALE_R, 1e-12, 0.0, "sheet prior r");
+    assert!(pooled.tabs.iter().any(|tab| tab.id == "bayes-factor-robustness"));
+
+    let paired = run_kind(
+        &two_group_sheet,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::PairedT,
+            bayes_factor: Some(BayesFactorSpec { prior_scale_r: 1.0 }),
+            ..TwoGroupSpec::default()
+        }),
+    )
+    .unwrap();
+    let exp_paired = jzs_t_bayes_factor(scalar(&paired, "t"), 8.0, 7.0, 1.0).unwrap();
+    assert_approx_eq(scalar(&paired, "BF10"), exp_paired.bf10, 0.0, 1e-7, "sheet paired BF10");
+
+    let one_sample = run_kind(
+        &two_group_sheet,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::OneSampleT { hypothetical: 10.0 },
+            bayes_factor: Some(BayesFactorSpec::default()),
+            ..TwoGroupSpec::default()
+        }),
+    )
+    .unwrap();
+    let exp_one = jzs_t_bayes_factor(scalar(&one_sample, "t"), 8.0, 7.0, JZS_DEFAULT_PRIOR_SCALE_R).unwrap();
+    assert_approx_eq(scalar(&one_sample, "BF10"), exp_one.bf10, 0.0, 1e-7, "sheet one-sample BF10");
+
+    // 4. Degenerate & unsupported cases return typed errors.
+    assert!(matches!(
+        jzs_t_bayes_factor(1.0, 10.0, 0.5, JZS_DEFAULT_PRIOR_SCALE_R),
+        Err(StatsError::InvalidParameter { name: "bayes_factor_df", .. })
+    ));
+    assert!(matches!(
+        jzs_t_bayes_factor(1.0, 0.0, 9.0, JZS_DEFAULT_PRIOR_SCALE_R),
+        Err(StatsError::InvalidParameter { name: "bayes_factor_effective_n", .. })
+    ));
+    assert!(matches!(jzs_t_bayes_factor(1.0, 10.0, 9.0, 0.0), Err(StatsError::InvalidParameter { name: "bayes_factor.prior_scale_r", .. })));
+    assert!(matches!(jzs_t_bayes_factor(1.0, 10.0, 9.0, -0.5), Err(StatsError::InvalidParameter { name: "bayes_factor.prior_scale_r", .. })));
+    assert!(matches!(jzs_t_bayes_factor(1.0, 10.0, 9.0, f64::NAN), Err(StatsError::InvalidParameter { name: "bayes_factor.prior_scale_r", .. })));
+    assert!(matches!(
+        jzs_t_bayes_factor(f64::INFINITY, 10.0, 9.0, JZS_DEFAULT_PRIOR_SCALE_R),
+        Err(StatsError::InvalidParameter { name: "bayes_factor_t", .. })
+    ));
+    assert!(matches!(
+        run_kind(
+            &two_group_sheet,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method: TwoGroupMethod::WelchT,
+                bayes_factor: Some(BayesFactorSpec::default()),
+                ..TwoGroupSpec::default()
+            }),
+        ),
+        Err(StatsError::InvalidParameter { name: "bayes_factor_unsupported_for_welch_t", .. })
+    ));
+    let zero_var_sheet = col_sheet("bf-zero-var", &[("A", &[5.0, 5.0, 5.0, 5.0]), ("B", &[5.0, 5.0, 5.0, 5.0])]);
+    assert!(matches!(
+        run_kind(
+            &zero_var_sheet,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method: TwoGroupMethod::UnpairedT,
+                bayes_factor: Some(BayesFactorSpec::default()),
+                ..TwoGroupSpec::default()
+            }),
+        ),
+        Err(StatsError::ZeroVariance { .. })
+    ));
+}

@@ -82,12 +82,21 @@
 //! - Lakens, D. (2017). Equivalence tests: A practical primer for t tests, correlations, and
 //!   meta-analyses. *Social Psychological and Personality Science* 8(4):355–362.
 //!   doi:10.1177/1948550617697177
+//! - Rouder, J. N., Speckman, P. L., Sun, D., Morey, R. D., & Iverson, G. (2009). Bayesian *t*
+//!   tests for accepting and rejecting the null hypothesis. *Psychonomic Bulletin & Review*
+//!   16(2):225–237. doi:10.3758/PBR.16.2.225
+//! - Jeffreys, H. (1961). *Theory of Probability* (3rd ed.). Oxford University Press.
+//! - Ly, A., Verhagen, J., & Wagenmakers, E.-J. (2016). Harold Jeffreys's default Bayes factor
+//!   hypothesis tests: Explanation, extension, and application in psychology. *Journal of
+//!   Mathematical Psychology* 72:19–32. doi:10.1016/j.jmp.2016.01.003
 //!
-//! Module layout: variance-homogeneity tests (`variance`), parametric *t*-tests and standardized
-//! effect sizes (`parametric`), nonparametric rank/sign/KS tests (`nonparametric`), Bland–Altman
-//! method comparison (`bland_altman`), row-wise multiple testing (`multiple_row`), and the
-//! `ResultSheet` builders (`sheet`). Every public item is re-exported here.
+//! Module layout: default JZS Bayes factors (`bayes`), variance-homogeneity tests (`variance`),
+//! parametric *t*-tests and standardized effect sizes (`parametric`), nonparametric rank/sign/KS
+//! tests (`nonparametric`), Bland–Altman method comparison (`bland_altman`), row-wise multiple
+//! testing (`multiple_row`), and the `ResultSheet` builders (`sheet`). Every public item is
+//! re-exported here.
 
+mod bayes;
 mod bland_altman;
 mod multiple_row;
 mod nonparametric;
@@ -99,6 +108,10 @@ mod variance;
 mod tests;
 
 pub use crate::lognormal::{OneSampleRatioTResult, lognormal_welch_t_test, one_sample_ratio_t_test};
+pub use bayes::{
+    JZS_DEFAULT_PRIOR_SCALE_R, JZS_ROBUSTNESS_GRID_R, JZS_ULTRAWIDE_PRIOR_SCALE_R, JZS_WIDE_PRIOR_SCALE_R, JzsBayesFactorResult, JzsRobustnessPoint,
+    jzs_robustness_curve, jzs_t_bayes_factor, two_group_method_supports_jzs_bayes_factor,
+};
 pub use bland_altman::{BlandAltmanResult, bland_altman};
 pub use multiple_row::{MultipleRowTestEntry, multiple_row_t_tests};
 pub use nonparametric::{

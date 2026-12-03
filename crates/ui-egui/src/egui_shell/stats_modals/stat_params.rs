@@ -251,7 +251,13 @@ fn resolve_two_group_banner(t: &curvebook_doc::TwoGroupSpec, alpha: f64) -> (Str
         },
         None => String::new(),
     };
-    (String::from("Parameters: Two-Group / One-Sample Test"), format!("{m}{tost_suffix} ({tail}, α={alpha:.3}){boot}"))
+    let bf_suffix = match t.bayes_factor {
+        Some(bf) if curvebook_stats::two_group::two_group_method_supports_jzs_bayes_factor(t.method) => {
+            format!(", JZS BF r={:.3}", bf.prior_scale_r)
+        }
+        _ => String::new(),
+    };
+    (String::from("Parameters: Two-Group / One-Sample Test"), format!("{m}{tost_suffix} ({tail}, α={alpha:.3}{bf_suffix}){boot}"))
 }
 
 fn resolve_linear_regression_banner(lin: &curvebook_doc::LinearRegressionSpec) -> (String, String) {

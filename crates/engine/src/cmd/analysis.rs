@@ -3488,6 +3488,18 @@ fn suggest_analysis_kinds(raw: &str) -> Vec<String> {
 }
 
 fn map_canonical_kind_fields(params: &Value, kind: &AnalysisKind) -> Value {
+    if let AnalysisKind::TwoGroupComparison(_) = kind
+        && let Some(orig) = params.as_object()
+        && let Some(Value::Bool(enable)) = orig.get("bayes_factor")
+    {
+        let mut out = orig.clone();
+        if *enable {
+            out.insert(String::from("bayes_factor"), serde_json::json!({ "prior_scale_r": curvebook_stats::two_group::JZS_DEFAULT_PRIOR_SCALE_R }));
+        } else {
+            out.insert(String::from("bayes_factor"), Value::Null);
+        }
+        return Value::Object(out);
+    }
     let mapping: Option<(&str, &str)> = match kind {
         AnalysisKind::LinearRegression(_) => Some(("deming", "deming_model_ii")),
         AnalysisKind::OutlierDetection(OutlierSpec::Rout { .. }) => Some(("q_percent", "fdr_q_percent")),
@@ -3797,6 +3809,17 @@ fn apply_custom_kind_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<
             }
             if let Some(boot) = spec.bootstrap_ci {
                 validate_bootstrap_ci_spec(boot)?;
+            }
+            if let Some(bf) = spec.bayes_factor {
+                if matches!(spec.method, TwoGroupMethod::WelchT | TwoGroupMethod::LognormalWelchT) {
+                    return Err(bad_input("`bayes_factor` is not supported for Welch unequal-variance t-tests (no standard JZS form)"));
+                }
+                if !curvebook_stats::two_group::two_group_method_supports_jzs_bayes_factor(spec.method) {
+                    return Err(bad_input("`bayes_factor` is only supported for one-sample, paired, and pooled unpaired Student t-tests"));
+                }
+                if !bf.prior_scale_r.is_finite() || bf.prior_scale_r <= 0.0 {
+                    return Err(bad_input("`bayes_factor.prior_scale_r` must be a finite number strictly greater than 0"));
+                }
             }
         }
         AnalysisKind::DescriptiveStats(spec) => {

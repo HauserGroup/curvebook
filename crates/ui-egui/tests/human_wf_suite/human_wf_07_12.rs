@@ -13,9 +13,9 @@
 use std::collections::BTreeSet;
 
 use curvebook_doc::{
-    AnalysisKind, Cell, ColumnDesignHint, ColumnTable, DataSheet, EquivalenceBoundsUnit, EquivalenceSpec, FactorialAnovaSpec, GraphKind, GraphSheet,
-    GraphicalDataObject, GroupedArrangement, GroupedTable, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, PValueFormat,
-    ProjectDocument, SheetId, SubcolumnMode, SumOfSquaresType, TableArchetype, TwoGroupMethod, TwoGroupSpec,
+    AnalysisKind, BayesFactorSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, EquivalenceBoundsUnit, EquivalenceSpec, FactorialAnovaSpec,
+    GraphKind, GraphSheet, GraphicalDataObject, GroupedArrangement, GroupedTable, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec,
+    OneWayMethod, PValueFormat, ProjectDocument, SheetId, SubcolumnMode, SumOfSquaresType, TableArchetype, TwoGroupMethod, TwoGroupSpec,
 };
 use curvebook_ui_egui::interaction::KeyModifiers;
 use serde_json::json;
@@ -136,6 +136,13 @@ fn wf07_human_unpaired_student_and_welch_t_test_with_predicates() -> TestRes {
     run.click("edit.tab.experimental_design")?;
     run.click("edit.two_group.welch")?;
     run.click("edit.tg.bootstrap_ci")?;
+    if widget_enabled(&run, "edit.two_group.bayes_factor")? {
+        return Err(String::from("R4f: edit.two_group.bayes_factor must be disabled on Welch's t-test"));
+    }
+    let bf_welch_reason = widget_disabled_reason(&run, "edit.two_group.bayes_factor")?;
+    if !bf_welch_reason.to_ascii_lowercase().contains("welch") {
+        return Err(format!("R4f: expected Welch explanation for disabled Bayes factor, got `{bf_welch_reason}`"));
+    }
     run.commit_modal_ok()?;
 
     // Verify Welch t-test configuration, Student -> Welch parity, and linked scatter-bar graph + bracket.
@@ -232,15 +239,24 @@ fn wf07_human_unpaired_student_and_welch_t_test_with_predicates() -> TestRes {
         }),
     )?;
 
-    // Also verify Student t baseline directly against Student oracle on a sibling table created cleanly? No: switch Welch -> Student -> Welch
-    // or verify Welch live_edit + Student math parity on Student toggle!
+    // Switch to pooled Unpaired Student t + enable JZS Bayes factor (wide preset r = 1.0) and verify against headless oracle.
     run.select_sheet(&res_id)?;
     run.open_cmd_t()?;
     run.click("edit.tg.unpaired_t")?;
+    if !widget_enabled(&run, "edit.two_group.bayes_factor")? {
+        return Err(String::from("R4f: edit.two_group.bayes_factor must be enabled on pooled Unpaired Student t-test"));
+    }
+    run.click("edit.two_group.bayes_factor")?;
+    run.click("edit.tg.bf_preset_wide")?;
     run.commit_modal_ok()?;
+    let stu_rs = run.document().result_sheet(&res_id).ok_or_else(|| String::from("missing WF-07 Student ResultSheet"))?;
+    if !stu_rs.tabs.iter().any(|tab| tab.id == "bayes-factor-robustness") {
+        return Err(String::from("expected bayes-factor-robustness tab when JZS Bayes factor is enabled"));
+    }
     let stu_kind = serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec {
         method: TwoGroupMethod::UnpairedT,
         bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec::default()),
+        bayes_factor: Some(BayesFactorSpec { prior_scale_r: 1.0 }),
         ..TwoGroupSpec::default()
     }))
     .map_err(|e| e.to_string())?;
@@ -266,12 +282,19 @@ fn wf07_human_unpaired_student_and_welch_t_test_with_predicates() -> TestRes {
         .scalar("BootstrapMeanDiffUpper", None, 1e-12, 1e-12)
         .scalar("BootstrapHedgesGLower", None, 1e-12, 1e-12)
         .scalar("BootstrapResamples", None, 1e-12, 1e-12)
-        .scalar("BootstrapSeed", None, 1e-12, 1e-12),
+        .scalar("BootstrapSeed", None, 1e-12, 1e-12)
+        .scalar("BF10", None, 1e-6, 1e-6)
+        .scalar("BF01", None, 1e-6, 1e-6)
+        .scalar("Log10BF10", None, 1e-6, 1e-6)
+        .scalar("BayesFactorPriorScaleR", None, 1e-12, 1e-12),
     )?;
-    // Switch back to Welch and enable TOST equivalence testing via GUI controls, verifying against headless oracle.
+    // Switch back to Welch (disabling Bayes factor) and enable TOST equivalence testing via GUI controls, verifying against headless oracle.
     run.select_sheet(&res_id)?;
     run.open_cmd_t()?;
     run.click("edit.two_group.welch")?;
+    if widget_enabled(&run, "edit.two_group.bayes_factor")? {
+        return Err(String::from("R4f: switching back to Welch must disable edit.two_group.bayes_factor"));
+    }
     run.click("edit.tg.tost_enable")?;
     run.replace_textbox("edit.tg.tost_lower", "-2.0")?;
     run.replace_textbox("edit.tg.tost_upper", "2.0")?;

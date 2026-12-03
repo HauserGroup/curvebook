@@ -660,6 +660,7 @@ pub const ALL_ANALYSIS_DESCRIPTORS: [AnalysisKindDescriptor; AnalysisKindId::COU
             "permutation_seed",
             "equivalence",
             "bootstrap_ci",
+            "bayes_factor",
         ],
         supports_multiplicity: false,
         supports_info_hooks: false,

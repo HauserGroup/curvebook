@@ -63,8 +63,8 @@ fn untranslated_report() {
     let expected = ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr", "da", "ar", "he"];
     assert_eq!(LOCALES, &expected);
     assert_eq!(LOCALES.len(), 17);
-    assert_eq!(catalog_len(), 1354);
-    assert_eq!(LOCALES.len() * catalog_len(), 23_018);
+    assert_eq!(catalog_len(), 1360);
+    assert_eq!(LOCALES.len() * catalog_len(), 23_120);
     assert!(!CATALOG.is_empty());
 
     let mut seen_keys = HashSet::new();

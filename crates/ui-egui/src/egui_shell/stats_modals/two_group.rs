@@ -1,8 +1,8 @@
 //! Two-group comparison design controls (`TwoGroupComparison`).
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, BootstrapCiMethod, BootstrapCiSpec, EquivalenceBoundsUnit, EquivalenceSpec, TableArchetype, TwoGroupMethod,
-    TwoGroupSpec,
+    AnalysisKind, AnalysisSpec, BayesFactorSpec, BootstrapCiMethod, BootstrapCiSpec, EquivalenceBoundsUnit, EquivalenceSpec, TableArchetype,
+    TwoGroupMethod, TwoGroupSpec,
 };
 use egui::{Id, TextEdit, Ui, Vec2};
 
@@ -11,8 +11,8 @@ use crate::dialogs_canvas::EditAnalysisParametersState;
 use crate::grid_view::parse_localized_number_input;
 use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::{
-    ControlEnablement, r1_paired_or_matched_allowed, r2_assume_gaussian_allowed, r2_two_group_lognormal_allowed, r4_two_group_graph_differences,
-    r4_two_group_nonparametric_options, r4_two_group_welch_correction,
+    ControlEnablement, r1_paired_or_matched_allowed, r2_assume_gaussian_allowed, r2_two_group_lognormal_allowed, r4_two_group_bayes_factor,
+    r4_two_group_graph_differences, r4_two_group_nonparametric_options, r4_two_group_welch_correction,
 };
 
 use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, StepperRowSpec, edit_analysis_draft};
@@ -27,6 +27,7 @@ const TWO_GROUP_BM_SEED_ERR_KEY: &str = "edit.tg.bm_permutation_seed";
 const TWO_GROUP_TOST_LOWER_ERR_KEY: &str = "edit.tg.tost_lower";
 const TWO_GROUP_TOST_UPPER_ERR_KEY: &str = "edit.tg.tost_upper";
 const TWO_GROUP_TOST_ORDER_ERR_KEY: &str = "edit.tg.tost_order";
+const TWO_GROUP_BF_SCALE_ERR_KEY: &str = "edit.tg.bf_prior_scale";
 const BM_MIN_PERMS: u32 = 100;
 const BM_MAX_PERMS: u32 = 100_000;
 const BM_DEFAULT_PERMS: u32 = 10_000;
@@ -65,6 +66,7 @@ pub(super) fn render_two_group_design(
         state.numeric_field_errors.remove(TWO_GROUP_BM_COUNT_ERR_KEY);
         state.numeric_field_errors.remove(TWO_GROUP_BM_SEED_ERR_KEY);
         clear_tost_errors(state);
+        state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
         return;
     };
     let doc = app.document();
@@ -136,10 +138,16 @@ pub(super) fn render_two_group_design(
         if !method_supports_tost(method) {
             clear_tost_errors(state);
         }
+        if !curvebook_stats::two_group::two_group_method_supports_jzs_bayes_factor(method) {
+            state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
+        }
         edit_two_group(spec, intents, |tg| {
             tg.method = method;
             if !method_supports_tost(method) {
                 tg.equivalence = None;
+            }
+            if !curvebook_stats::two_group::two_group_method_supports_jzs_bayes_factor(method) {
+                tg.bayes_factor = None;
             }
         });
     }
@@ -151,10 +159,12 @@ pub(super) fn render_two_group_design(
 
     let diff_en = r4_two_group_graph_differences(t.method);
     let np_en = r4_two_group_nonparametric_options(t.method);
+    let bf_en = r4_two_group_bayes_factor(t.method);
     let welch_checked = ep.welch_correction || matches!(t.method, TwoGroupMethod::WelchT | TwoGroupMethod::LognormalWelchT);
     enum TwoGroupOption {
         TwoTailed,
         EffectSizes,
+        BayesFactor,
         DialogClick(&'static str),
     }
     form.check_list(
@@ -163,6 +173,13 @@ pub(super) fn render_two_group_design(
             CheckItem::new("edit.compute_effect_sizes", "Effect sizes (Cohen's d)", t.compute_effect_sizes, TwoGroupOption::EffectSizes),
             CheckItem::new("edit.two_group.welch", "Welch's correction", welch_checked, TwoGroupOption::DialogClick("edit.two_group.welch"))
                 .with_enablement(welch_en),
+            CheckItem::new(
+                "edit.two_group.bayes_factor",
+                tr(locale, "two_group.bayes_factor"),
+                t.bayes_factor.is_some() && bf_en.enabled,
+                TwoGroupOption::BayesFactor,
+            )
+            .with_enablement(bf_en.clone()),
             CheckItem::new(
                 "edit.two_group.graph_differences",
                 "Graph differences",
@@ -183,9 +200,18 @@ pub(super) fn render_two_group_design(
         |opt| match opt {
             TwoGroupOption::TwoTailed => edit_two_group(spec, intents, |tg| tg.two_tailed = !t.two_tailed),
             TwoGroupOption::EffectSizes => edit_two_group(spec, intents, |tg| tg.compute_effect_sizes = !t.compute_effect_sizes),
+            TwoGroupOption::BayesFactor => {
+                if t.bayes_factor.is_some() {
+                    state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
+                    edit_two_group(spec, intents, |tg| tg.bayes_factor = None);
+                } else {
+                    edit_two_group(spec, intents, |tg| tg.bayes_factor = Some(BayesFactorSpec::default()));
+                }
+            }
             TwoGroupOption::DialogClick(wid) => intents.push(UiIntent::DialogWidgetClick { widget_id: String::from(wid) }),
         },
     );
+    render_bayes_factor_controls(&mut form, app, state, spec, t, &bf_en, locale, intents);
 
     if let Some(ds) = spec.source_sheet_id.as_ref().and_then(|src| resolve_source_data_sheet(doc, src))
         && let TableArchetype::MultipleVariables(mv) = &ds.archetype
@@ -641,5 +667,73 @@ pub(super) fn render_bootstrap_ci_controls(
             let err_resp = form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(form.tokens.error)).wrap().selectable(true));
             form.record_visible(&err_resp, &wid, "alert", err, None, None, true, None);
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_bayes_factor_controls(
+    form: &mut FormCtx<'_>,
+    app: &UiApp,
+    state: &mut StatsModalsEguiState,
+    spec: &AnalysisSpec,
+    t: &TwoGroupSpec,
+    bf_en: &ControlEnablement,
+    locale: &str,
+    intents: &mut PendingUiIntents,
+) {
+    let Some(bf) = t.bayes_factor else {
+        state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
+        return;
+    };
+    if !bf_en.enabled {
+        state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
+        return;
+    }
+    let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
+    let r_key = Id::unique(("edit_tg_bf_prior_scale", sid));
+    let canonical = format!("{:.4}", bf.prior_scale_r);
+    let mut r_draft: String = form.ui.ctx().data(|d| d.get_temp(r_key)).unwrap_or_else(|| canonical.clone());
+    let label = tr(locale, "two_group.bf.prior_scale");
+
+    form.ui.add_space(2.0);
+    form.horizontal_wrapped(|row| {
+        row.ui.label(label);
+        let resp = row.ui.add_sized(Vec2::new(76.0, 22.0), TextEdit::singleline(&mut r_draft).id(r_key));
+        row.record_visible(&resp, TWO_GROUP_BF_SCALE_ERR_KEY, "textbox", label, None, Some(serde_json::json!(r_draft)), true, None);
+        if resp.changed() {
+            row.ui.ctx().data_mut(|d| d.insert_temp(r_key, r_draft.clone()));
+            let parsed_opt = parse_localized_number_input(&r_draft, &app.locale_preset).filter(|v| v.is_finite() && *v > 0.0);
+            if let Some(parsed) = parsed_opt {
+                state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
+                edit_two_group(spec, intents, |tg| tg.bayes_factor = Some(BayesFactorSpec { prior_scale_r: parsed }));
+            } else {
+                state.numeric_field_errors.insert(String::from(TWO_GROUP_BF_SCALE_ERR_KEY), tr(locale, "two_group.bf.prior_scale_err").to_owned());
+            }
+        } else if !resp.has_focus() && !state.numeric_field_errors.contains_key(TWO_GROUP_BF_SCALE_ERR_KEY) && r_draft != canonical {
+            row.ui.ctx().data_mut(|d| d.insert_temp(r_key, canonical.clone()));
+        }
+
+        row.ui.add_space(6.0);
+        let presets = [
+            ("edit.tg.bf_preset_medium", tr(locale, "two_group.bf.preset_medium"), std::f64::consts::FRAC_1_SQRT_2),
+            ("edit.tg.bf_preset_wide", tr(locale, "two_group.bf.preset_wide"), 1.0),
+            ("edit.tg.bf_preset_ultrawide", tr(locale, "two_group.bf.preset_ultrawide"), std::f64::consts::SQRT_2),
+        ];
+        for (wid, plabel, pval) in presets {
+            let active = (bf.prior_scale_r - pval).abs() <= 1e-4;
+            if row.modal_seg_btn(wid, plabel, active, bf_en) {
+                row.ui.ctx().data_mut(|d| d.insert_temp(r_key, format!("{pval:.4}")));
+                state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
+                edit_two_group(spec, intents, |tg| tg.bayes_factor = Some(BayesFactorSpec { prior_scale_r: pval }));
+            }
+        }
+    });
+
+    if (!bf.prior_scale_r.is_finite() || bf.prior_scale_r <= 0.0) && !state.numeric_field_errors.contains_key(TWO_GROUP_BF_SCALE_ERR_KEY) {
+        state.numeric_field_errors.insert(String::from(TWO_GROUP_BF_SCALE_ERR_KEY), tr(locale, "two_group.bf.prior_scale_err").to_owned());
+    }
+    if let Some(err) = state.numeric_field_errors.get(TWO_GROUP_BF_SCALE_ERR_KEY) {
+        let err_resp = form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(form.tokens.error)).wrap().selectable(true));
+        form.record_visible(&err_resp, "edit.tg.bf_prior_scale.error", "alert", err, None, None, true, None);
     }
 }

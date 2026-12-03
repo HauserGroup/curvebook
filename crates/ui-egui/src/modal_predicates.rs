@@ -262,6 +262,9 @@ pub fn apply_r2_gaussian_toggle(kind: &mut AnalysisKind, assume_gaussian: bool, 
                     (false, true) => TwoGroupMethod::WilcoxonSignedRank,
                 },
             };
+            if !curvebook_stats::two_group::two_group_method_supports_jzs_bayes_factor(spec.method) {
+                spec.bayes_factor = None;
+            }
         }
         _ => {
             let _ = control_col;
@@ -331,6 +334,19 @@ pub fn r4_two_group_diagnostics(method: TwoGroupMethod) -> ControlEnablement {
         ControlEnablement::disabled("Diagnostics / Residuals are disabled under Welch's unequal-variance t-test.")
     } else {
         ControlEnablement::enabled()
+    }
+}
+
+/// R4f: Two-group test mode -> Default JZS Bayes factor (one-sample, paired, and pooled unpaired
+/// Student *t*-tests only; disabled for Welch unequal-variance *t*-tests and nonparametric tests).
+#[must_use]
+pub fn r4_two_group_bayes_factor(method: TwoGroupMethod) -> ControlEnablement {
+    if matches!(method, TwoGroupMethod::WelchT | TwoGroupMethod::LognormalWelchT) {
+        ControlEnablement::disabled("Bayes factor (JZS) is disabled for Welch's unequal-variance t-test because it has no standard JZS form.")
+    } else if curvebook_stats::two_group::two_group_method_supports_jzs_bayes_factor(method) {
+        ControlEnablement::enabled()
+    } else {
+        ControlEnablement::disabled("Bayes factor (JZS) is only available for one-sample, paired, and pooled unpaired Student t-tests.")
     }
 }
 
@@ -974,11 +990,21 @@ fn evaluate_edit_params_button(
     }
     let shape_id = doc.result_sheet(result_sheet_id).map_or(spec.source_sheet_id.as_ref(), |_| Some(result_sheet_id));
     let (rows, cols, _max_sub) = source_table_shape(doc, shape_id);
-    if let AnalysisKind::TwoGroupComparison(two) = &spec.kind
-        && let TwoGroupMethod::OneSampleRatioT { hypothetical } = two.method
-        && (!hypothetical.is_finite() || hypothetical <= 0.0)
-    {
-        return ControlEnablement::disabled("Hypothetical geometric mean must be strictly greater than 0.");
+    if let AnalysisKind::TwoGroupComparison(two) = &spec.kind {
+        if let TwoGroupMethod::OneSampleRatioT { hypothetical } = two.method
+            && (!hypothetical.is_finite() || hypothetical <= 0.0)
+        {
+            return ControlEnablement::disabled("Hypothetical geometric mean must be strictly greater than 0.");
+        }
+        if let Some(bf) = two.bayes_factor {
+            let gate = r4_two_group_bayes_factor(two.method);
+            if !gate.enabled {
+                return gate;
+            }
+            if !bf.prior_scale_r.is_finite() || bf.prior_scale_r <= 0.0 {
+                return ControlEnablement::disabled("JZS prior scale r must be a finite number strictly greater than 0.");
+            }
+        }
     }
     if let AnalysisKind::Contingency(cont) = &spec.kind {
         if cont.method == curvebook_doc::ContingencyMethod::CochranArmitageTrend {
@@ -1063,6 +1089,9 @@ fn evaluate_edit_params_widget(
         }
         if widget_id == "edit.two_group.welch" || (norm.contains("welch") && !widget_id.starts_with("edit.tg.")) {
             return r4_two_group_welch_correction(two.method);
+        }
+        if widget_id == "edit.two_group.bayes_factor" || widget_id.starts_with("edit.tg.bf_") || norm.contains("bayesfactor") {
+            return r4_two_group_bayes_factor(two.method);
         }
     }
     if norm.starts_with("editcont")
@@ -1285,6 +1314,21 @@ fn normalize_key(raw: &str) -> String {
 mod tests {
     use super::*;
     use curvebook_doc::{OneWayAnovaSpec, OneWayMethod, TwoGroupSpec};
+
+    #[test]
+    fn r4f_two_group_bayes_factor_enablement() {
+        assert!(r4_two_group_bayes_factor(TwoGroupMethod::UnpairedT).enabled);
+        assert!(r4_two_group_bayes_factor(TwoGroupMethod::PairedT).enabled);
+        assert!(r4_two_group_bayes_factor(TwoGroupMethod::OneSampleT { hypothetical: 0.0 }).enabled);
+        assert!(r4_two_group_bayes_factor(TwoGroupMethod::LognormalUnpairedT).enabled);
+        assert!(r4_two_group_bayes_factor(TwoGroupMethod::RatioPairedT).enabled);
+        assert!(r4_two_group_bayes_factor(TwoGroupMethod::OneSampleRatioT { hypothetical: 1.0 }).enabled);
+        let welch = r4_two_group_bayes_factor(TwoGroupMethod::WelchT);
+        assert!(!welch.enabled);
+        assert!(welch.disabled_reason.as_deref().is_some_and(|r| r.contains("Welch")));
+        assert!(!r4_two_group_bayes_factor(TwoGroupMethod::LognormalWelchT).enabled);
+        assert!(!r4_two_group_bayes_factor(TwoGroupMethod::MannWhitneyU).enabled);
+    }
 
     #[test]
     fn rules_r1_to_r5_cover_both_enabled_and_disabled_states() {

@@ -1268,6 +1268,26 @@ impl Default for EquivalenceSpec {
     }
 }
 
+const fn default_jzs_prior_scale_r() -> f64 {
+    std::f64::consts::FRAC_1_SQRT_2
+}
+
+/// Configuration for the default two-sided Jeffreys–Zellner–Siow (JZS) Bayes factor on
+/// one-sample, paired, and pooled unpaired *t*-tests (Rouder et al. 2009; Jeffreys 1961;
+/// Ly, Verhagen & Wagenmakers 2016).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BayesFactorSpec {
+    /// Cauchy prior scale `r > 0` on standardized effect size `delta` (default `sqrt(2) / 2 ≈ 0.7071`).
+    #[serde(default = "default_jzs_prior_scale_r")]
+    pub prior_scale_r: f64,
+}
+
+impl Default for BayesFactorSpec {
+    fn default() -> Self {
+        Self { prior_scale_r: default_jzs_prior_scale_r() }
+    }
+}
+
 /// Two-group (or one-sample) hypothesis test specification (`Column` or `MultipleVariables` sheets).
 ///
 /// Confidence intervals for mean differences, Hodges–Lehmann shifts, geometric mean ratios, and
@@ -1302,6 +1322,11 @@ pub struct TwoGroupSpec {
     /// Optional deterministic bootstrap confidence interval specification for two-group location and effect-size contrasts (mean difference, median difference, Hedges' `g`, and Cliff's `delta`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bootstrap_ci: Option<BootstrapCiSpec>,
+    /// Optional default two-sided JZS Bayes factor configuration (Rouder et al. 2009) for
+    /// one-sample, paired, and pooled unpaired *t*-tests; unsupported for Welch unequal-variance
+    /// *t*-tests and nonparametric tests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bayes_factor: Option<BayesFactorSpec>,
 }
 
 impl Default for TwoGroupSpec {
@@ -1317,6 +1342,7 @@ impl Default for TwoGroupSpec {
             permutation_seed: None,
             equivalence: None,
             bootstrap_ci: None,
+            bayes_factor: None,
         }
     }
 }

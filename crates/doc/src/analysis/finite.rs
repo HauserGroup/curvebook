@@ -65,9 +65,16 @@ fn kind_first_non_finite_float(kind: &AnalysisKind) -> Option<String> {
                 | TwoGroupMethod::KolmogorovSmirnov
                 | TwoGroupMethod::PairedSignTest => None,
             };
-            method_err.or_else(|| {
-                t.equivalence.and_then(|eq| non_finite(eq.lower, at("equivalence.lower")).or_else(|| non_finite(eq.upper, at("equivalence.upper"))))
-            })
+            method_err
+                .or_else(|| {
+                    t.equivalence
+                        .and_then(|eq| non_finite(eq.lower, at("equivalence.lower")).or_else(|| non_finite(eq.upper, at("equivalence.upper"))))
+                })
+                .or_else(|| {
+                    t.bayes_factor.and_then(|bf| {
+                        if bf.prior_scale_r.is_finite() && bf.prior_scale_r > 0.0 { None } else { Some(at("bayes_factor.prior_scale_r")()) }
+                    })
+                })
         }
         AnalysisKind::MultipleRowTTests(s) => non_finite(s.multiplicity.threshold, at("multiplicity.threshold")),
         AnalysisKind::OneWayAnova(s) => non_finite(s.multiplicity.threshold, at("multiplicity.threshold")),

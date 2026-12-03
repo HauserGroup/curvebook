@@ -126,6 +126,14 @@ pub(super) fn describe_two_group(s: &TwoGroupSpec, source_ds: Option<&DataSheet>
             boot.resamples, boot.seed
         )));
     }
+    if let Some(bf) = s.bayes_factor
+        && curvebook_stats::two_group::two_group_method_supports_jzs_bayes_factor(s.method)
+    {
+        runs.push(plain(format!(
+            " A default two-sided Jeffreys-Zellner-Siow (JZS) Bayes factor (Rouder et al., 2009; Jeffreys, 1961; Ly et al., 2016) was computed with Cauchy prior scale r = {} on standardized effect size delta, alongside a prior-sensitivity robustness curve spanning r = 0.1 to 2.0.",
+            format_exact_float(bf.prior_scale_r)
+        )));
+    }
     if let (Some(g), Some(r)) = (s.mv_group_column, s.mv_response_column) {
         let g_lbl = column_title_at(source_ds, g);
         let r_lbl = column_title_at(source_ds, r);

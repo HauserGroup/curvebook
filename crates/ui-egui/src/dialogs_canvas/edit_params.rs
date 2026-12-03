@@ -931,6 +931,9 @@ impl EditAnalysisParametersState {
                         (TwoGroupMethod::WelchT | TwoGroupMethod::UnpairedT, false) => TwoGroupMethod::UnpairedT,
                         (other, false) => other,
                     };
+                    if enabled {
+                        two.bayes_factor = None;
+                    }
                     true
                 }
                 _ => false,

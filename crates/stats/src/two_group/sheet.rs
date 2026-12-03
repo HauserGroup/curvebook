@@ -30,6 +30,13 @@
 //! - Lakens, D. (2017). Equivalence tests: A practical primer for t tests, correlations, and
 //!   meta-analyses. *Social Psychological and Personality Science* 8(4):355–362.
 //!   doi:10.1177/1948550617697177
+//! - Rouder, J. N., Speckman, P. L., Sun, D., Morey, R. D., & Iverson, G. (2009). Bayesian *t*
+//!   tests for accepting and rejecting the null hypothesis. *Psychonomic Bulletin & Review*
+//!   16(2):225–237. doi:10.3758/PBR.16.2.225
+//! - Jeffreys, H. (1961). *Theory of Probability* (3rd ed.). Oxford University Press.
+//! - Ly, A., Verhagen, J., & Wagenmakers, E.-J. (2016). Harold Jeffreys's default Bayes factor
+//!   hypothesis tests: Explanation, extension, and application in psychology. *Journal of
+//!   Mathematical Psychology* 72:19–32. doi:10.1016/j.jmp.2016.01.003
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BlandAltmanSpec, BootstrapCiMethod, BootstrapCiSpec, Cell, CellValue, ChecklistItem, ChecklistStatus,
@@ -40,6 +47,10 @@ use curvebook_doc::{
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::sum::SummaryMoments;
 
+use super::bayes::{
+    JZS_DEFAULT_PRIOR_SCALE_R, JZS_ULTRAWIDE_PRIOR_SCALE_R, JZS_WIDE_PRIOR_SCALE_R, jzs_robustness_curve, jzs_t_bayes_factor,
+    two_group_method_supports_jzs_bayes_factor,
+};
 use super::bland_altman::bland_altman;
 use super::multiple_row::{MultipleRowTestEntry, validate_raw_p_multiplicity_procedure};
 use super::nonparametric::{
@@ -113,6 +124,79 @@ pub fn run_two_group_analysis(sheet: &DataSheet, spec: &AnalysisSpec, tg: &TwoGr
     Ok(res)
 }
 
+fn validate_bayes_factor_spec(tg: &TwoGroupSpec) -> Result<Option<f64>, StatsError> {
+    let Some(bf) = tg.bayes_factor else {
+        return Ok(None);
+    };
+    if matches!(tg.method, TwoGroupMethod::WelchT | TwoGroupMethod::LognormalWelchT) {
+        return Err(StatsError::InvalidParameter { name: "bayes_factor_unsupported_for_welch_t", value: 0.0 });
+    }
+    if !two_group_method_supports_jzs_bayes_factor(tg.method) {
+        return Err(StatsError::InvalidParameter { name: "bayes_factor_unsupported_for_nonparametric", value: 0.0 });
+    }
+    if !bf.prior_scale_r.is_finite() || bf.prior_scale_r <= 0.0 {
+        return Err(StatsError::InvalidParameter { name: "bayes_factor.prior_scale_r", value: bf.prior_scale_r });
+    }
+    Ok(Some(bf.prior_scale_r))
+}
+
+fn append_jzs_bayes_factor_outputs(
+    res: &mut ResultSheet,
+    t_stat: f64,
+    effective_n: f64,
+    df: f64,
+    prior_scale_r: f64,
+    two_tailed: bool,
+) -> Result<(), StatsError> {
+    let bf = jzs_t_bayes_factor(t_stat, effective_n, df, prior_scale_r)?;
+    let curve = jzs_robustness_curve(t_stat, effective_n, df, prior_scale_r)?;
+
+    if let Some(main_tab) = res.tabs.first_mut() {
+        main_tab.row_labels.push(String::from("Bayes factor (BF10)"));
+        main_tab.rows.push(vec![num_cell(bf.bf10)]);
+        main_tab.row_labels.push(String::from("Bayes factor (BF01)"));
+        main_tab.rows.push(vec![num_cell(bf.bf01)]);
+        main_tab.row_labels.push(String::from("log10(BF10)"));
+        main_tab.rows.push(vec![num_cell(bf.log10_bf10)]);
+        main_tab.row_labels.push(String::from("JZS Cauchy prior scale (r)"));
+        main_tab.rows.push(vec![num_cell(bf.prior_scale_r)]);
+        let sided_note = if two_tailed { "" } else { " Evaluated for the default two-sided alternative H1: delta != 0." };
+        main_tab.footnotes.push(format!(
+            "Default two-sided JZS Bayes factor (Rouder et al. 2009; Jeffreys 1961; Ly, Verhagen & Wagenmakers 2016) with Cauchy prior scale r = {:.4} on standardized effect size delta (N_eff = {:.4}, df = {:.4}).{sided_note}",
+            bf.prior_scale_r, bf.effective_n, bf.df
+        ));
+    }
+
+    push_scalar(res, "BF10", None, bf.bf10);
+    push_scalar(res, "BF01", None, bf.bf01);
+    push_scalar(res, "Log10BF10", None, bf.log10_bf10);
+    push_scalar(res, "BayesFactorPriorScaleR", None, bf.prior_scale_r);
+
+    let mut rob_tab = TabBuilder::new("bayes-factor-robustness", "Bayes Factor Robustness (BF vs r)", ResultTabKind::CurveCoordinates).headers([
+        "Prior scale (r)",
+        "BF10",
+        "BF01",
+        "log10(BF10)",
+    ]);
+    for pt in &curve {
+        let tag = if (pt.prior_scale_r - JZS_DEFAULT_PRIOR_SCALE_R).abs() <= 1e-9 {
+            format!("r = {:.4} (medium)", pt.prior_scale_r)
+        } else if (pt.prior_scale_r - JZS_WIDE_PRIOR_SCALE_R).abs() <= 1e-9 {
+            format!("r = {:.4} (wide)", pt.prior_scale_r)
+        } else if (pt.prior_scale_r - JZS_ULTRAWIDE_PRIOR_SCALE_R).abs() <= 1e-9 {
+            format!("r = {:.4} (ultrawide)", pt.prior_scale_r)
+        } else {
+            format!("r = {:.4}", pt.prior_scale_r)
+        };
+        rob_tab.push_row(tag, vec![num_cell(pt.prior_scale_r), num_cell(pt.bf10), num_cell(pt.bf01), num_cell(pt.log10_bf10)]);
+    }
+    rob_tab.push_footnote(
+        "Prior-sensitivity curve evaluating the two-sided JZS Bayes factor BF10 across Cauchy prior scales r from 0.1 to 2.0 (including standard presets sqrt(2)/2, 1.0, and sqrt(2)).",
+    );
+    res.tabs.push(rob_tab.build());
+    Ok(())
+}
+
 fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &TwoGroupSpec) -> Result<ResultSheet, StatsError> {
     enforce_summary_mode_matrix(sheet, &AnalysisKind::TwoGroupComparison(*tg))?;
     if tg.equivalence.is_some()
@@ -125,6 +209,7 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
     if let Some(boot_spec) = tg.bootstrap_ci {
         validate_bootstrap_spec(boot_spec)?;
     }
+    let bf_prior_r = validate_bayes_factor_spec(tg)?;
     let mut res = init_result_sheet(spec)?;
     let conf = spec.confidence_level;
     let p_fmt = spec.p_value_format;
@@ -146,6 +231,9 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
                 if let Some(eq) = tg.equivalence {
                     let tost = tost_from_one_sample_result(&out, eq, conf)?;
                     populate_tost_sheet(&mut res, &label, &tost, fmt);
+                }
+                if let Some(r) = bf_prior_r {
+                    append_jzs_bayes_factor_outputs(&mut res, out.t_statistic, n, out.df, r, tg.two_tailed)?;
                 }
                 return Ok(res);
             }
@@ -172,6 +260,10 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
                     let tost = tost_from_unpaired_result(&out, is_welch, eq, conf)?;
                     populate_tost_sheet(&mut res, &format!("{lbl_a} vs. {lbl_b}"), &tost, fmt);
                 }
+                if let Some(r) = bf_prior_r {
+                    let n_eff = (n_a * n_b) / (n_a + n_b);
+                    append_jzs_bayes_factor_outputs(&mut res, out.t_statistic, n_eff, out.df, r, tg.two_tailed)?;
+                }
                 return Ok(res);
             }
             _ => return Err(StatsError::RequiresRawReplicates),
@@ -188,6 +280,9 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
             if let Some(eq) = tg.equivalence {
                 let tost = tost_from_one_sample_result(&out, eq, conf)?;
                 populate_tost_sheet(&mut res, &first.label, &tost, fmt);
+            }
+            if let Some(r) = bf_prior_r {
+                append_jzs_bayes_factor_outputs(&mut res, out.t_statistic, out.n as f64, out.df, r, tg.two_tailed)?;
             }
             res.observation_accounting = Some(unpaired_observation_accounting(first.values.len(), first.non_numeric_count, first.excluded_count));
             if first.non_numeric_count > 0 {
@@ -213,6 +308,9 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
             let first = cols.first().ok_or(StatsError::EmptyInput)?;
             let out = one_sample_ratio_t_test(&first.values, hypothetical, tg.two_tailed, conf)?;
             populate_one_sample_ratio_t_sheet(&mut res, &first.label, &first.values, &out, fmt);
+            if let Some(r) = bf_prior_r {
+                append_jzs_bayes_factor_outputs(&mut res, out.t_statistic, out.n as f64, out.df, r, tg.two_tailed)?;
+            }
             res.observation_accounting = Some(unpaired_observation_accounting(first.values.len(), first.non_numeric_count, first.excluded_count));
             if first.non_numeric_count > 0 {
                 append_ignored_text_checklist_and_footnote(&mut res, "one-sample ratio t test", &[(first.label.clone(), first.non_numeric_count)]);
@@ -239,6 +337,10 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
                     let tost = tost_from_unpaired_result(&out, false, eq, conf)?;
                     populate_tost_sheet(&mut res, &format!("{} vs. {}", lvl_a.label, lvl_b.label), &tost, fmt);
                 }
+                if let Some(r) = bf_prior_r {
+                    let n_eff = (out.n_a as f64 * out.n_b as f64) / (out.n_a as f64 + out.n_b as f64);
+                    append_jzs_bayes_factor_outputs(&mut res, out.t_statistic, n_eff, out.df, r, tg.two_tailed)?;
+                }
                 append_unpaired_normality_checklist(&mut res.checklist, &lvl_a.values, &lvl_b.values, false, conf.alpha());
             }
             TwoGroupMethod::WelchT => {
@@ -253,6 +355,10 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
             TwoGroupMethod::LognormalUnpairedT => {
                 let out = lognormal_unpaired_t_test(&lvl_a.values, &lvl_b.values, tg.two_tailed, conf)?;
                 populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
+                if let Some(r) = bf_prior_r {
+                    let n_eff = (out.n_a as f64 * out.n_b as f64) / (out.n_a as f64 + out.n_b as f64);
+                    append_jzs_bayes_factor_outputs(&mut res, out.t_statistic, n_eff, out.df, r, tg.two_tailed)?;
+                }
                 append_unpaired_normality_checklist(&mut res.checklist, &lvl_a.values, &lvl_b.values, true, conf.alpha());
             }
             TwoGroupMethod::MannWhitneyU => {
@@ -316,6 +422,10 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
                 let tost = tost_from_unpaired_result(&out, false, eq, conf)?;
                 populate_tost_sheet(&mut res, &format!("{} vs. {}", ca.label, cb.label), &tost, fmt);
             }
+            if let Some(r) = bf_prior_r {
+                let n_eff = (out.n_a as f64 * out.n_b as f64) / (out.n_a as f64 + out.n_b as f64);
+                append_jzs_bayes_factor_outputs(&mut res, out.t_statistic, n_eff, out.df, r, tg.two_tailed)?;
+            }
             append_unpaired_normality_checklist(&mut res.checklist, &ca.values, &cb.values, false, conf.alpha());
             res.observation_accounting = Some(unpaired_accounting());
             append_ignored_text_checklist_and_footnote(&mut res, "unpaired t test", &unpaired_ignored());
@@ -334,6 +444,10 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
         TwoGroupMethod::LognormalUnpairedT => {
             let out = lognormal_unpaired_t_test(&ca.values, &cb.values, tg.two_tailed, conf)?;
             populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
+            if let Some(r) = bf_prior_r {
+                let n_eff = (out.n_a as f64 * out.n_b as f64) / (out.n_a as f64 + out.n_b as f64);
+                append_jzs_bayes_factor_outputs(&mut res, out.t_statistic, n_eff, out.df, r, tg.two_tailed)?;
+            }
             append_unpaired_normality_checklist(&mut res.checklist, &ca.values, &cb.values, true, conf.alpha());
             res.observation_accounting = Some(unpaired_accounting());
             append_ignored_text_checklist_and_footnote(&mut res, "lognormal unpaired t test", &unpaired_ignored());
@@ -346,6 +460,9 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
                 let tost = tost_from_paired_result(&out, eq, conf)?;
                 populate_tost_sheet(&mut res, &format!("{} vs. {}", ca.label, cb.label), &tost, fmt);
             }
+            if let Some(r) = bf_prior_r {
+                append_jzs_bayes_factor_outputs(&mut res, out.t_statistic, out.n_pairs as f64, out.df, r, tg.two_tailed)?;
+            }
             append_paired_normality_checklist(&mut res.checklist, &report.xs, &report.ys, false, conf.alpha());
             report_paired_extraction(&mut res, "Paired t test", &ca.label, &cb.label, &report);
             paired_bootstrap_data = Some((report.xs, report.ys));
@@ -354,6 +471,9 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
             let report = extract_paired_values_with_report(sheet, ca.index, cb.index)?;
             let out = ratio_paired_t_test(&report.xs, &report.ys, tg.two_tailed, conf)?;
             populate_paired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
+            if let Some(r) = bf_prior_r {
+                append_jzs_bayes_factor_outputs(&mut res, out.t_statistic, out.n_pairs as f64, out.df, r, tg.two_tailed)?;
+            }
             append_paired_normality_checklist(&mut res.checklist, &report.xs, &report.ys, true, conf.alpha());
             report_paired_extraction(&mut res, "Ratio paired t test", &ca.label, &cb.label, &report);
             paired_bootstrap_data = Some((report.xs, report.ys));
