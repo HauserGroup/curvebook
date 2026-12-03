@@ -505,7 +505,6 @@ const GRANDFATHERED_LEGACY_TEST_FILES: &[(&str, usize)] = &[
     ("crates/ui-egui/tests/r15_shell_suite/r15_1_host_inspect_raster.rs", 10),
     ("crates/ui-egui/tests/r15_shell_suite/r15_2_anova_coexist.rs", 4),
     ("crates/ui-egui/tests/r15_shell_suite/r15_2_column_grid.rs", 13),
-    ("crates/ui-egui/tests/r15_shell_suite/r15_3_stage_canvas.rs", 32),
     ("crates/ui-egui/tests/r15_shell_suite/r15_3_studio_footer.rs", 12),
     ("crates/ui-egui/tests/r15_shell_suite/r15_3_top_chrome.rs", 8),
     ("crates/ui-egui/tests/r15_shell_suite/r15_3_welcome_nav.rs", 13),
