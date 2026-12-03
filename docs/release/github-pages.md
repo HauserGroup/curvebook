@@ -134,6 +134,52 @@ cargo xtask status
 git diff --check
 ```
 
+## Search on search.curvebook.org
+
+Status: documented only. The maintainer steps below are not done yet, and the Worker is built separately (`R12.18`).
+
+### Topology
+
+- `curvebook.org` and `www` stay on GitHub Pages. In Cloudflare they are **DNS only** (grey cloud).
+- `search.curvebook.org` is a custom domain of a Cloudflare Worker. Only this subdomain goes through Cloudflare.
+- Published pages stay script-free. Each page gets one plain `GET` form that sends the search words to `https://search.curvebook.org/search`.
+- Cloudflare sees searches only. Visitors who never search never contact it.
+
+> **Never proxy the apex.** If `curvebook.org` or `www` is switched to proxied (orange cloud), GitHub Pages cannot renew its certificate and visitors get HTTP 526 errors. Keep both DNS only.
+
+### Cloudflare settings checklist (maintainer)
+
+- [ ] Create an API token limited to one account, with **Workers Scripts: Edit** and nothing else.
+- [ ] Keep the `curvebook.org` and `www` records DNS only.
+- [ ] For the zone, turn off Email Address Obfuscation, Rocket Loader, Web Analytics (RUM), Bot Fight Mode, Zaraz and Always Online.
+- [ ] Keep Workers Logs and Logpush off.
+- [ ] After the first Worker deploy, attach `search.curvebook.org` as the Worker's custom domain.
+- [ ] Check that `https://curvebook.org/` still answers `server: GitHub.com` with no `cf-ray` header. Record the result in [`history/release/pages-verification.md`](../history/release/pages-verification.md).
+
+### GitHub environment (maintainer)
+
+Create an environment named `search-worker` and limit it to the `main` branch. It holds:
+
+- the secret `CLOUDFLARE_API_TOKEN`;
+- the variable `CLOUDFLARE_ACCOUNT_ID`.
+
+### How deploy works
+
+`.github/workflows/search-deploy.yml` deploys the Worker. It runs:
+
+- after the Pages workflow succeeds on `main`, so search never runs ahead of its pages;
+- on pushes to `main` that touch `site/search-worker/**`;
+- by hand.
+
+It reruns the tests first. If they fail, nothing is deployed and the live search stays as it was.
+
+### Rollback
+
+Either of these works:
+
+- Detach the custom domain from the Worker. The search box then stops working, and the rest of the site is unaffected.
+- Redeploy the previous Worker version from the Cloudflare dashboard.
+
 ## Publish alongside Beta
 
 Keep hosting strictly limited to the staged publish list ([What Pages publishes](#what-pages-publishes-r129)). The Actions source deploys the staged folder as is, without Jekyll.
