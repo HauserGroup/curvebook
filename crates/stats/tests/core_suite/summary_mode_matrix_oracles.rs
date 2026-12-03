@@ -28,7 +28,6 @@ use curvebook_doc::{
     SUMMARY_SUBCOLUMN_MODES, SimpleLogisticSpec, SubcolumnMode, SummaryModeProcedure, SummaryModeRefusalReason, SummaryModeSupport,
     SummaryPointError, TableArchetype, TableKind, TwoGroupMethod, TwoGroupSpec, XyTable, summary_mode_matrix_rows,
 };
-use curvebook_math::dist::{f_sf, student_t_two_sided_p};
 use curvebook_math::sum::SummaryMoments;
 use curvebook_stats::{StatsError, run_analysis};
 use curvebook_testkit::assert_close;
@@ -391,10 +390,10 @@ fn d1_oracle_student_welch_and_one_sample_t_tests_from_parametric_summaries() {
             .unwrap(),
         )
         .unwrap();
-        let expected_se = 2.8_f64.sqrt();
-        let expected_t = -4.0 / expected_se;
-        let expected_df = (2.8_f64 * 2.8) / (0.16 / 9.0 + 5.76 / 14.0);
-        let expected_p = student_t_two_sided_p(expected_t, expected_df).unwrap();
+        // Independent R `stats::pt` references (`crates/stats/tests/reference/stats_core_and_edge_oracles.R` §1).
+        let expected_t = -2.390_457_218_668_787;
+        let expected_df = 18.266_272_189_349_11;
+        let expected_p = 2.779_496_686_715_778e-2;
         assert_close(wres.lookup_scalar("t", None).unwrap(), expected_t, 1e-12, &format!("Welch CF {mode:?} t"));
         assert_close(tab_num(&wres, "df"), expected_df, 1e-12, &format!("Welch CF {mode:?} df"));
         assert_close(wres.lookup_scalar("PValue", None).unwrap(), expected_p, 1e-11, &format!("Welch CF {mode:?} P"));
@@ -418,21 +417,16 @@ fn d1_oracle_student_welch_and_one_sample_t_tests_from_parametric_summaries() {
         .unwrap();
         assert_close(ores.lookup_scalar("t", None).unwrap(), 3.2, 1e-12, &format!("OneSampleT {mode:?} t"));
         assert_close(tab_num(&ores, "df"), 15.0, 1e-12, &format!("OneSampleT {mode:?} df"));
-        assert_close(
-            ores.lookup_scalar("PValue", None).unwrap(),
-            student_t_two_sided_p(3.2, 15.0).unwrap(),
-            1e-12,
-            &format!("OneSampleT {mode:?} P"),
-        );
+        assert_close(ores.lookup_scalar("PValue", None).unwrap(), 5.963_848_485_531_982e-3, 1e-12, &format!("OneSampleT {mode:?} P"));
     }
 }
 
 #[test]
 fn d1_oracle_one_way_anova_ordinary_and_welch_bf_from_parametric_summaries() {
-    // Closed-form Zar (2010) Ch. 10 ANOVA oracle:
+    // Closed-form Zar (2010) Ch. 10 ANOVA oracle + R `stats::pf(31.25, 2, 12, lower.tail=FALSE)`:
     // 3 groups: (10, 2, 5), (15, 2, 5), (20, 2, 5) -> grand mean = 15, SS_b = 250, SS_w = 48, df=(2, 12), F=31.25.
     let expected_f = 31.25_f64;
-    let expected_p = f_sf(expected_f, 2.0, 12.0).unwrap();
+    let expected_p = 1.746_424_598_446_974e-5;
     let expected_eta2 = 250.0 / 298.0;
     let expected_omega2 = (250.0 - 2.0 * 4.0) / (298.0 + 4.0);
 

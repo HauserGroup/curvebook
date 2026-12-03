@@ -1,5 +1,6 @@
-# Independent R 4.5.2 (2025-10-31) black-box reference generator for CurveBook
-# R23.2, R23.4 & R23.5 (`crates/stats`):
+# Independent R reference generator for CurveBook R23.2, R23.4 & R23.5 (`crates/stats`),
+# cross-verified against independent black-box Python packages (`scipy`, `statsmodels`,
+# `pingouin`, `scikit-learn`) in `crates/stats/tests/reference/stats_blackbox_python_oracles.py` §4.
 #   1. Lognormal suite (R23.2):
 #      - Normality + Lognormality 4 tests (Shapiro-Wilk, D'Agostino-Pearson K^2,
 #        Anderson-Darling A^2*, Lilliefors KS D) + Normal vs Lognormal log-LR &

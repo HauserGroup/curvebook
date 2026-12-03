@@ -103,18 +103,18 @@ cat(sprintf("conc_ci      = [%.15f, %.15f]\n\n", conc_sa_ci[1], conc_sa_ci[2]))
 
 # ==============================================================================
 # 3. Deming (Model II) Regression with Unequal Errors (Deming 1943; Linnet 1990/1993)
+# Independent weighted total-least-squares via centered base::svd (LAPACK);
+# cross-checked against `scipy.odr` in `crates/fit/tests/reference/r18_5_deming_scipy_odr.py`.
 # ==============================================================================
 deming_core <- function(x, y, lambda) {
   n <- length(x)
-  mx <- mean(x)
-  my <- mean(y)
-  sxx <- sum((x - mx)^2)
-  syy <- sum((y - my)^2)
-  sxy <- sum((x - mx) * (y - my))
-  u <- lambda * syy - sxx
-  slope <- (u + sqrt(u^2 + 4 * lambda * sxy^2)) / (2 * lambda * sxy)
-  intercept <- my - slope * mx
-  syx <- sqrt(sum((y - (intercept + slope * x))^2) / ((1 + lambda * slope^2) * (n - 2)))
+  xm <- mean(x); ym <- mean(y)
+  sv <- svd(cbind((x - xm) / sqrt(lambda), y - ym))
+  v <- sv$v[, 2]
+  slope <- -(v[1] / sqrt(lambda)) / v[2]
+  intercept <- ym - slope * xm
+  rss_orth <- sum((y - (intercept + slope * x))^2) / (1 + lambda * slope^2)
+  syx <- sqrt(rss_orth / (n - 2))
   list(slope = slope, intercept = intercept, sy_x = syx, x_intercept = -intercept / slope)
 }
 

@@ -303,7 +303,8 @@ fn d1_r18_4_initial_values_empirical_slopes_oracles() {
 
 #[test]
 fn aud_03_17_18_19_44_45_47_special_fn_oracles_is_defined_and_variadics() {
-    // D1 80-digit oracles (DLMF §§5.5.3, 10.25.2, 10.32.9, 13.2.2, 13.2.42, 15.2.1; A&S §§6.1.17, 9.8.5-8):
+    // Independent 120-dps mpmath references (`crates/fit/tests/reference/dsl_special_oracles.py`;
+    // DLMF §§5.5.3, 10.25.2, 10.32.9, 13.2.2, 13.2.42, 15.2.1; A&S §§6.1.17, 9.8.5-8):
     assert_rel_oracles(&[
         // AUD-03-17: hyp1f1 / hyp2f1 growth peak before decay
         ("Y = hyp1f1(1e-16, 600, 1000)", 1.042_822_244_121_725_4e24, 1e-11),
@@ -397,6 +398,30 @@ fn d1_r18_4_end_to_end_custom_fit_with_new_builtins_and_init_rules() {
     assert_eq!(res.status, FitStatus::Converged);
     for ((&val, name), &truth) in res.datasets[0].params.iter().zip(&res.datasets[0].param_names).zip(&true_params) {
         assert_approx_eq(val, truth, 1e-6, 1e-6, name);
+    }
+
+    // Noisy-residual custom-equation oracle verified against R `stats::nls`
+    // (`crates/fit/tests/reference/fit_edge_and_core_oracles.R` §5; non-zero RSS, SE, and df = 21).
+    let noisy_pts: Vec<DataPoint> = (0..25)
+        .map(|i| {
+            let x = 0.5 * f64::from(i);
+            let e = 0.7 * (f64::from(i + 1) * 1.7).sin();
+            DataPoint::xy(x, model.eval(&[x], &true_params, 0).unwrap() + e)
+        })
+        .collect();
+    let res_n = fit_default(&model, &[series_from_pts(0, "NoisyCumNormal", noisy_pts)]);
+    assert_eq!(res_n.status, FitStatus::Converged);
+    assert_eq!(res_n.df, 21);
+    assert_approx_eq(res_n.rss, 6.322_671_090_271, 0.0, 1e-5, "NoisyCumNormal RSS");
+    for (name, est, se) in [
+        ("Bottom", 10.076_583_961_789, 0.260_764_361_255),
+        ("Top", 89.949_166_405_169, 0.189_796_655_332),
+        ("Mu", 5.000_851_639_715, 0.015_060_431_103),
+        ("Sigma", 1.495_254_278_017, 0.020_287_946_662),
+    ] {
+        let p = res_n.parameters.iter().find(|p| p.name == name).unwrap();
+        assert_approx_eq(p.estimate, est, 0.0, 1e-4, &format!("NoisyCumNormal {name} est"));
+        assert_approx_eq(p.se, se, 0.0, 2e-3, &format!("NoisyCumNormal {name} SE"));
     }
 }
 

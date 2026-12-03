@@ -5,9 +5,10 @@
 //! unbalanced/missing-cell convergence, and multiple-comparison calibration across six core
 //! statistical families without duplicating `d1_reference_oracles.rs`.
 //!
-//! Clean-room black-box provenance (2026-11-13):
-//! - Reference values generated independently via R 4.5.2 (2025-10-31) base `stats`, `nlme 3.1`,
-//!   and `survival 3.8` using purely synthetic fixtures and `options(digits = 17)`.
+//! Clean-room black-box provenance (2026-11-13, extended 2026-12-03):
+//! - Reference values generated independently via R (`stats`, `nlme`, `survival`) and Python
+//!   (`scikit_posthocs.posthoc_tamhane`) in `crates/stats/tests/reference/stats_core_and_edge_oracles.R` §6
+//!   and `crates/stats/tests/reference/stats_blackbox_python_oracles.py` §2.
 //! - Zero proprietary software references, zero vendor text, and no runtime R dependency.
 
 use std::collections::HashMap;
@@ -791,8 +792,11 @@ fn edge_06a_extreme_unequal_n_welch_games_howell_and_dunnett_t3() {
     assert_approx_eq(uv.welch_w, 996.604_050_374_671_3, 1e-6, 1e-7, "Welch F");
     assert_approx_eq(uv.welch_df1, 3.0, 1e-12, 1e-12, "Welch df1");
     assert_approx_eq(uv.welch_df2, 7.961_808_055_864_5, 1e-7, 1e-7, "Welch df2");
-    assert_approx_eq(uv.welch_p, 1.367_115_649_907_929e-10, 1e-13, 1e-5, "Welch p");
-    assert!(uv.brown_forsythe_f_star > 500.0 && uv.brown_forsythe_p < 1e-8);
+    assert_approx_eq(uv.welch_p, 1.367_115_649_907_929e-10, 0.0, 1e-5, "Welch p");
+    // Independent R reference (`stats_core_and_edge_oracles.R` §6): F* = 744.510468909772, df2 = 13.041286760889, p = 7.958126429552e-15.
+    assert_approx_eq(uv.brown_forsythe_f_star, 744.510_468_909_772, 1e-6, 1e-7, "Brown-Forsythe F*");
+    assert_approx_eq(uv.brown_forsythe_df2, 13.041_286_760_889, 1e-7, 1e-7, "Brown-Forsythe df2");
+    assert_approx_eq(uv.brown_forsythe_p, 7.958_126_429_552e-15, 0.0, 1e-6, "Brown-Forsythe p");
 
     let gh = compare_groups_with_procedure(&groups, 0.0, 0.0, MultiplicityMethod::GamesHowell.into(), 0.05, true).unwrap();
     let exp_gh = [
@@ -828,8 +832,21 @@ fn edge_06a_extreme_unequal_n_welch_games_howell_and_dunnett_t3() {
         assert!(row.ci.is_some());
     }
 
+    // Independent black-box `scikit_posthocs.posthoc_tamhane` reference (`stats_blackbox_python_oracles.py` §2).
     let t2 = compare_groups_with_procedure(&groups, 0.0, 0.0, MultiplicityMethod::TamhaneT2.into(), 0.05, true).unwrap();
-    assert!(t2.iter().all(|r| r.adjusted_p_or_q.is_finite() && r.ci.is_some()));
+    let exp_p_t2 = [
+        5.453_943_465_007_033e-02,
+        1.053_791_712_176_798e-04,
+        1.735_716_262_799_942e-03,
+        7.994_441_986_404_217e-03,
+        3.046_233_487_981_483e-78,
+        1.269_364_942_647_559e-04,
+    ];
+    assert_eq!(t2.len(), 6);
+    for (idx, (row, &p_exp)) in t2.iter().zip(&exp_p_t2).enumerate() {
+        assert_approx_eq(row.adjusted_p_or_q, p_exp, 0.0, 1e-6, &format!("Tamhane T2[{idx}] p"));
+        assert!(row.ci.is_some());
+    }
 }
 
 #[test]

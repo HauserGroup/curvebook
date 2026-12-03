@@ -12,8 +12,8 @@ use curvebook_math::{
     noncentral_t_ci, parameter_dependencies, qr_col_pivoted, solve_linear_least_squares, svd,
 };
 use curvebook_testkit::nist_strd::{
-    all_offline_anova_benchmarks, all_offline_linear_regression_benchmarks, all_offline_univariate_benchmarks, binary_stiff_1e8, corpus_available,
-    default_nist_strd_dir, load_corpus_anova_all, load_corpus_linear_all, load_corpus_univariate_all, numacc4,
+    all_offline_anova_benchmarks, all_offline_linear_regression_benchmarks, all_offline_univariate_benchmarks, binary_stiff_1e8,
+    load_corpus_anova_all, load_corpus_linear_all, load_corpus_univariate_all, numacc4, require_or_resolve_nist_strd_dir,
 };
 use curvebook_testkit::{DoubleDouble, assert_approx_eq, assert_lre_at_least, oracle_univariate_f64};
 
@@ -303,16 +303,7 @@ fn degenerate_and_non_finite_inputs_return_structured_errors_without_panicking()
 }
 
 fn require_corpus_dir() -> Option<std::path::PathBuf> {
-    let dir = default_nist_strd_dir();
-    if corpus_available(&dir) {
-        return Some(dir);
-    }
-    assert!(
-        std::env::var_os("CURVEBOOK_REQUIRE_CORPUS").is_none_or(|v| v != "1"),
-        "CURVEBOOK_REQUIRE_CORPUS=1 set, but NIST StRD corpus is missing or incomplete at {}",
-        dir.display()
-    );
-    None
+    require_or_resolve_nist_strd_dir("curvebook-math::nist_strd")
 }
 
 #[test]

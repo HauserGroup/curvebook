@@ -21,27 +21,13 @@ use curvebook_doc::ParameterRule;
 use curvebook_fit::{DataPoint, DatasetSeries, FitStatus, NonlinearFitResult, SolverConfig, get_builtin_model};
 use curvebook_testkit::assert_approx_eq;
 use curvebook_testkit::nist_strd::{
-    LinearRegressionDataset, NonlinearDataset, corpus_available, default_nist_strd_dir, load_corpus_linear, load_corpus_nonlinear, wampler1, wampler2,
+    LinearRegressionDataset, NonlinearDataset, load_corpus_linear, load_corpus_nonlinear, require_or_resolve_nist_strd_dir, wampler1, wampler2,
 };
 
 use common::{cfg_fast, find_derived, find_param, fit_with, rule_const, rule_local_init, series_from_pts};
 
 fn resolve_corpus_dir() -> Option<PathBuf> {
-    if let Ok(custom) = std::env::var("CURVEBOOK_NIST_STRD_DIR") {
-        let p = PathBuf::from(custom);
-        if corpus_available(&p) {
-            return Some(p);
-        }
-    }
-    let dir = default_nist_strd_dir();
-    if corpus_available(&dir) {
-        return Some(dir);
-    }
-    if std::env::var("CURVEBOOK_REQUIRE_CORPUS").ok().as_deref() == Some("1") {
-        panic!("CURVEBOOK_REQUIRE_CORPUS=1 set, but NIST StRD corpus directory is missing");
-    }
-    eprintln!("Skipping NIST StRD corpus reparameterization test: corpus not present locally");
-    None
+    require_or_resolve_nist_strd_dir("curvebook-fit::d1_nist_reparam_builtins")
 }
 
 fn series_from_nls(ds: &NonlinearDataset, negate_x: bool) -> DatasetSeries {

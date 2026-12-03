@@ -372,9 +372,16 @@ fn oracle_linear_glm_interactions_poly_sqrt_noint_nested_wls_diagnostics_oos() {
         let r = run_glm(&sheet, GlmSpec { weights: GlmWeightSpec::Scheme(scheme), ..glm_base(GlmFamily::Linear, 4, "A") }).unwrap();
         assert_all_sheet_numbers_finite(&r, "wls_scheme");
     }
+    // Independent `statsmodels` OLS(cov_type="HC1") robust sandwich SE oracle
+    // (`crates/stats/tests/reference/stats_blackbox_python_oracles.py` §1).
     let res_hc = run_glm(&sheet, GlmSpec { dispersion_mode: GlmDispersionMode::RobustSandwich, ..glm_base(GlmFamily::Linear, 4, "A") }).unwrap();
     assert_all_sheet_numbers_finite(&res_hc, "lin_hc1");
-    assert!(tab_by_id(&res_hc, "glm-linear-params").footnotes.iter().any(|f| f.contains("HC1")));
+    let hc_tab = tab_by_id(&res_hc, "glm-linear-params");
+    assert!(hc_tab.footnotes.iter().any(|f| f.contains("HC1")));
+    let exp_lin_hc1_se = [0.981_922_701_884, 0.165_724_058_938, 0.346_275_171_376, 0.568_095_881_532];
+    for (j, &exp_se) in exp_lin_hc1_se.iter().enumerate() {
+        assert_approx_eq(cell_num(&hc_tab.rows[j][1]), exp_se, 1e-7, 1e-7, &format!("lin HC1 SE[{j}]"));
+    }
 }
 
 // ============================================================================
@@ -554,8 +561,15 @@ fn oracle_logistic_glm_interactions_noint_nested_profile_ci_diagnostics_oos_cuto
     assert!(txt_tab.footnotes.iter().any(|f| f.contains("'Yes' = 1") && f.contains("'No' = 0")));
     assert_eq!(tab_by_id(&res_txt, "glm-oos-predictions").rows.len(), 2);
 
+    // Independent `statsmodels` Binomial GLM HC0 * sqrt(n/(n-p)) (MacKinnon-White HC1) SE oracle
+    // (`crates/stats/tests/reference/stats_blackbox_python_oracles.py` §1).
     let res_sw = run_glm(&sheet, GlmSpec { dispersion_mode: GlmDispersionMode::RobustSandwich, ..glm_base(GlmFamily::Logistic, 3, "Ctrl") }).unwrap();
     assert_all_sheet_numbers_finite(&res_sw, "logit_hc1");
+    let sw_tab = tab_by_id(&res_sw, "glm-logistic-params");
+    let exp_log_hc1_se = [1.032_853_979_645, 0.332_044_455_133, 0.463_295_569_953, 0.833_570_072_971];
+    for (j, &exp_se) in exp_log_hc1_se.iter().enumerate() {
+        assert_approx_eq(cell_num(&sw_tab.rows[j][1]), exp_se, 1e-6, 1e-6, &format!("logit HC1 SE[{j}]"));
+    }
     assert!(matches!(
         run_glm(&sheet, GlmSpec { classification_cutoff: Some(1.0), ..glm_base(GlmFamily::Logistic, 3, "Ctrl") }),
         Err(StatsError::InvalidParameter { name: "classification_cutoff", .. })
@@ -1062,7 +1076,17 @@ fn oracle_km_median_ratio_reverse_km_custom_codes_and_multi_mv_stratification() 
     );
     let rev_arm_sum = tab_by_id(&res_rev_arms, "km-summary");
     assert_approx_eq(cell_num(&rev_arm_sum.rows[0][3]), f64_at(rev_o, "ctrl_median"), 1e-12, 1e-12, "rev KM ctrl median");
+    assert!(
+        matches!(rev_arm_sum.rows[0][4], ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Open } if (lo - rev_o.get("ctrl_ci95").as_array()[0].as_f64().unwrap()).abs() < 1e-12),
+        "rev KM ctrl_ci95 mismatch: {:?}",
+        rev_arm_sum.rows[0][4]
+    );
     assert_approx_eq(cell_num(&rev_arm_sum.rows[1][3]), f64_at(rev_o, "drug_median"), 1e-12, 1e-12, "rev KM drug median");
+    assert!(
+        matches!(rev_arm_sum.rows[1][4], ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Open } if (lo - rev_o.get("drug_ci95").as_array()[0].as_f64().unwrap()).abs() < 1e-12),
+        "rev KM drug_ci95 mismatch: {:?}",
+        rev_arm_sum.rows[1][4]
+    );
 
     let data = cox_km.get("data");
     let pairs: Vec<(f64, bool)> =

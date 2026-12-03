@@ -5,9 +5,10 @@
 # Run under R 4.5.2 (2025-10-31):
 #   Rscript crates/stats/tests/reference/stats_extended_oracles.R
 #
-# Note: Normality (D'Agostino-Pearson K^2, Anderson-Darling, Lilliefors),
-# two-stage BKY FDR, and Cohen's kappa are generated separately by independent
-# black-box SciPy 1.18.1 + statsmodels 0.15.0 in `scipy_statsmodels_oracles.py`.
+# Note: Independent black-box Python package cross-checks (SciPy `barnard_exact`,
+# `normaltest`, `anderson`; statsmodels `lilliefors`, `multipletests`, `cohens_kappa`,
+# `statsmodels.stats.power`; `scikit-posthocs` Dunn/Tamhane; `networkx.find_cliques`)
+# live in `scipy_statsmodels_oracles.py` and `stats_blackbox_python_oracles.py`.
 
 options(digits = 16)
 
@@ -52,16 +53,30 @@ ns <- sapply(het, length)
 ms <- sapply(het, mean)
 vs <- sapply(het, var)
 
-# Studentized maximum modulus CDF via independent adaptive quadrature:
-# P(max_{1..m} |T_l| <= t) = E_S[ (2*Phi(t*S) - 1)^m ], where S = sqrt(chi2_df / df).
-smm_cdf <- function(t_abs, m_pairs, df) {
-  integrand <- function(u) {
-    s <- sqrt(u / df)
-    exp(dchisq(u, df = df, log = TRUE) + m_pairs * log(pmax(2 * pnorm(t_abs * s) - 1, 0)))
+# Studentized maximum modulus survival probability via direct cancellation-free quadrature:
+# P(max_{1..m} |T_l| > t) = E_S[ 1 - (1 - 2*Phi(-t*S))^m ], where S = sqrt(chi2_df / df).
+smm_sf <- function(t_abs, m_pairs, df) {
+  log_norm <- (0.5 * df) * log(0.5 * df) - lgamma(0.5 * df) + log(2)
+  integrand <- function(s) {
+    out <- numeric(length(s))
+    pos <- s > 0
+    if (any(pos)) {
+      sp <- s[pos]
+      p <- 2 * pnorm(-t_abs * sp)
+      cond <- -expm1(m_pairs * log1p(-p))
+      pdf_s <- exp(log_norm + (df - 1) * log(sp) - 0.5 * df * sp^2)
+      out[pos] <- cond * pdf_s
+    }
+    out
   }
-  integrate(integrand, lower = 0, upper = Inf, rel.tol = 1e-12, abs.tol = 1e-13)$value
+  s_peak <- sqrt(max(df - 1, 1) / (df + t_abs^2))
+  pts <- sort(unique(c(0, 0.25 * s_peak, 0.5 * s_peak, s_peak, 1.5 * s_peak, 2 * s_peak, 1, 3, Inf)))
+  val <- 0
+  for (idx in seq_len(length(pts) - 1L)) {
+    val <- val + integrate(integrand, lower = pts[idx], upper = pts[idx + 1L], rel.tol = 1e-12, abs.tol = 0)$value
+  }
+  max(0, min(1, val))
 }
-smm_sf <- function(t_abs, m_pairs, df) max(0, min(1, 1 - smm_cdf(t_abs, m_pairs, df)))
 smm_crit <- function(alpha, m_pairs, df) {
   uniroot(function(x) smm_sf(x, m_pairs, df) - alpha, c(0.1, 50), tol = 1e-12)$root
 }
@@ -757,9 +772,8 @@ pb_r <- function(x, y, conf = 0.95) {
   b_lo <- slopes[M1 + K]; b_hi <- slopes[M2 + K]
   a <- median(y - b * x)
   a_lo <- median(y - b_hi * x); a_hi <- median(y - b_lo * x)
-  # CUSUM linearity
+  # CUSUM linearity: Passing & Bablok (1983) orders by D_i = x_i + (y_i - a) / b
   D <- (y - a - b * x) / sqrt(1 + b^2)
-  rank_score <- x + y / b # Wait: Passing-Bablok orders by D_i = (y_i + x_i/b - a) / sqrt(1 + 1/b^2)
   ord_r <- order(x + (y - a) / b)
   D_ord <- D[ord_r]
   L <- sum(D_ord > 1e-12); l <- sum(D_ord < -1e-12)

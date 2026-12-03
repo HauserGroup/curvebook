@@ -14,7 +14,7 @@ use curvebook_fit::{
     ParametricModel, SolverConfig, compare_models, compare_models_aicc, compare_models_f_test, deming_regression, execute_linear_analysis,
     execute_nonlinear_analysis, fit_nonlinear, get_builtin_model, rout_detect_outliers, simple_linear_regression,
 };
-use curvebook_testkit::nist_strd::{NistDifficulty, default_nist_strd_dir, load_corpus_nonlinear_all};
+use curvebook_testkit::nist_strd::{NistDifficulty, load_corpus_nonlinear_all, require_or_resolve_nist_strd_dir};
 use curvebook_testkit::{assert_approx_eq, assert_lre_at_least, log_relative_error};
 
 use crate::common::{
@@ -71,11 +71,9 @@ fn assert_normal_equations_small(model: &dyn ParametricModel, res: &NonlinearFit
 // ============================================================================
 
 fn verify_nist_tier(difficulty: NistDifficulty, expected_count: usize) {
-    let dir = default_nist_strd_dir();
-    if !dir.exists() {
-        assert_ne!(std::env::var("CURVEBOOK_REQUIRE_CORPUS").ok().as_deref(), Some("1"), "missing NIST StRD corpus at {}", dir.display());
+    let Some(dir) = require_or_resolve_nist_strd_dir("curvebook-fit::d1_nist_and_pharma_oracles") else {
         return;
-    }
+    };
 
     let tier_ds: Vec<_> = load_corpus_nonlinear_all(&dir).unwrap().into_iter().filter(|d| d.difficulty == difficulty).collect();
     assert_eq!(tier_ds.len(), expected_count, "unexpected NIST dataset count for {difficulty:?}");
@@ -830,11 +828,12 @@ fn model_comparison_extra_f_test_and_aicc_oracles() {
     assert_eq!((f_dir.df_num, f_dir.df_den), (2, 18));
     assert!(f_dir.p_value < 1e-4 && f_dir.preferred_complex_model);
 
+    // Independent R reference values (`crates/fit/tests/reference/fit_edge_and_core_oracles.R` §4).
     let aicc_dir = compare_models_aicc(30.0, 3, 26.0, 5, 15).unwrap();
-    assert_approx_eq(aicc_dir.aicc_a, 15.0 * (30.0 / 15.0_f64).ln() + 8.0 + 40.0 / 10.0, 1e-12, 1e-12, "exact AICc_A");
-    assert_approx_eq(aicc_dir.aicc_b, 15.0 * (26.0 / 15.0_f64).ln() + 12.0 + 84.0 / 8.0, 1e-12, 1e-12, "exact AICc_B");
+    assert_approx_eq(aicc_dir.aicc_a, 22.397_207_708_399_18, 1e-11, 1e-11, "exact AICc_A");
+    assert_approx_eq(aicc_dir.aicc_b, 30.750_695_053_789_08, 1e-11, 1e-11, "exact AICc_B");
     assert_approx_eq(aicc_dir.weight_a + aicc_dir.weight_b, 1.0, 1e-12, 1e-12, "weights sum");
-    assert_approx_eq(aicc_dir.evidence_ratio, (0.5 * (aicc_dir.aicc_a - aicc_dir.aicc_b).abs()).exp(), 1e-12, 1e-12, "ER");
+    assert_approx_eq(aicc_dir.evidence_ratio, 65.153_346_784_394_84, 1e-9, 1e-9, "ER");
     assert_eq!(aicc_dir.preferred_index, 0);
 
     let s_vals = [0.5_f64, 1.0, 2.0, 4.0, 6.0, 8.0, 10.0, 14.0, 20.0, 30.0, 50.0, 80.0];
@@ -864,18 +863,15 @@ fn deming_model_ii_and_weighting_and_poisson_and_robust_oracles() {
         let yk = 1.0 + 2.0 * xk;
         dem_pts.extend([DataPoint::xy(xk + 1.5, yk), DataPoint::xy(xk - 1.5, yk), DataPoint::xy(xk, yk + 1.5), DataPoint::xy(xk, yk - 1.5)]);
     }
+    // Independent `scipy.odr.ODR` + LAPACK SVD orthogonal-distance reference (`crates/fit/tests/reference/r18_5_deming_scipy_odr.py` §2).
     let dem = deming_regression(&dem_pts, &DemingOptions { variance_ratio_lambda: 1.0, ..Default::default() }).unwrap();
-    let n = dem_pts.len() as f64;
-    let (xb, yb) = (dem_pts.iter().map(|p| p.x[0]).sum::<f64>() / n, dem_pts.iter().map(|p| p.y).sum::<f64>() / n);
-    let s_xx: f64 = dem_pts.iter().map(|p| (p.x[0] - xb).powi(2)).sum();
-    let s_yy: f64 = dem_pts.iter().map(|p| (p.y - yb).powi(2)).sum();
-    let s_xy: f64 = dem_pts.iter().map(|p| (p.x[0] - xb) * (p.y - yb)).sum();
-    let exp_slope = ((s_yy - s_xx) + ((s_yy - s_xx).powi(2) + 4.0 * s_xy * s_xy).sqrt()) / (2.0 * s_xy);
-    assert_approx_eq(dem.slope, exp_slope, 1e-12, 1e-12, "Deming slope");
-    assert_approx_eq(dem.intercept, yb - exp_slope * xb, 1e-12, 1e-12, "Deming intercept");
+    assert_approx_eq(dem.slope, 2.0, 1e-12, 1e-12, "Deming slope");
+    assert_approx_eq(dem.intercept, 1.0, 1e-12, 1e-12, "Deming intercept");
+    assert_approx_eq(dem.se_slope, 0.318_893_009_188_171, 0.0, 1e-11, "Deming SE slope");
+    assert_approx_eq(dem.se_intercept, 0.665_808_002_806_935, 0.0, 1e-11, "Deming SE intercept");
     let ols = simple_linear_regression(&dem_pts, &Default::default()).unwrap();
     assert!(ols.slope < 1.95 && (dem.slope - 2.0).abs() < (ols.slope - 2.0).abs());
-    assert!(dem.se_slope > 0.0 && dem.ci_slope.0 < dem.slope && dem.slope < dem.ci_slope.1);
+    assert!(dem.ci_slope.0 < dem.slope && dem.slope < dem.ci_slope.1);
 
     let (dem_x, dem_y): (Vec<f64>, Vec<f64>) = dem_pts.iter().map(|p| (p.x[0], p.y)).unzip();
     let dem_sheet = xy_sheet("sheet-dem", "Deming", &dem_x, &[("Y", &dem_y)]);
@@ -1336,4 +1332,63 @@ fn r_4_5_2_noisy_model_comparison_oracles_competition_ki_rat43_global_shared_and
     assert!(f_sh.preferred_complex_model);
     assert_approx_eq(f_sh.f_stat, 3_901.393_340_638, 1e-2, 1e-5, "Schild unity vs free F");
     assert_approx_eq(f_sh.p_value, 4.059_154_105_024e-49, 1e-51, 1e-4, "Schild unity vs free p");
+}
+
+#[test]
+fn noisy_pharma_kinetics_nls_oracles_verify_nonzero_rss_se_and_df() {
+    // Independent R `stats::nls` references with non-zero residual variance
+    // (`crates/fit/tests/reference/fit_edge_and_core_oracles.R` §4), exercising
+    // covariance, SE, df, and RSS on 4PL, Michaelis-Menten, and 1-phase decay.
+    let cfg = SolverConfig { compute_profile_ci: false, ..SolverConfig::default() };
+
+    // 1. Noisy 4PL (df = 7, RSS = 4.016628052461)
+    let x4 = [-9.0, -8.5, -8.0, -7.5, -7.0, -6.5, -6.0, -5.5, -5.0, -4.5, -4.0];
+    let e4 = [0.6, -0.8, 0.5, -0.4, 0.9, -0.7, 0.4, -0.6, 0.8, -0.5, 0.3];
+    let y4: Vec<f64> = x4.iter().zip(e4).map(|(&x, e)| 12.0 + 88.0 / (1.0 + 10.0_f64.powf((-6.5 - x) * 1.4)) + e).collect();
+    let f4 = fit_with(get_builtin_model("log_agonist_vs_response_4pl").unwrap().as_ref(), &[series_xy(0, "Noisy4PL", &x4, &y4)], &cfg);
+    assert_converged(&f4, "Noisy4PL");
+    assert_eq!(f4.df, 7);
+    assert_approx_eq(f4.rss, 4.016_628_052_461, 1e-5, 1e-5, "Noisy4PL RSS");
+    for (name, est, se) in [
+        ("Bottom", 12.024_889_825_989, 0.427_131_071_621),
+        ("Top", 100.148_801_371_107, 0.427_858_799_655),
+        ("LogEC50", -6.497_416_474_438, 0.010_274_552_805),
+        ("HillSlope", 1.380_992_851_700, 0.040_230_914_054),
+    ] {
+        let p = find_param_ds(&f4, 0, name);
+        assert_approx_eq(p.estimate, est, 0.0, 1e-4, &format!("Noisy4PL {name} est"));
+        assert_approx_eq(p.se, se, 0.0, 2e-3, &format!("Noisy4PL {name} SE"));
+    }
+
+    // 2. Noisy Michaelis-Menten (df = 7, RSS = 17.643017020162)
+    let xmm = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0];
+    let emm = [-0.9, 1.2, -1.5, 1.8, -1.1, 1.6, -2.0, 1.3, -0.8];
+    let ymm: Vec<f64> = xmm.iter().zip(emm).map(|(&x, e)| 120.0 * x / (6.5 + x) + e).collect();
+    let fmm = fit_with(get_builtin_model("michaelis_menten").unwrap().as_ref(), &[series_xy(0, "NoisyMM", &xmm, &ymm)], &cfg);
+    assert_converged(&fmm, "NoisyMM");
+    assert_eq!(fmm.df, 7);
+    assert_approx_eq(fmm.rss, 17.643_017_020_162, 0.0, 1e-5, "NoisyMM RSS");
+    for (name, est, se) in [("Vmax", 119.671_917_974_476, 1.266_279_845_808), ("Km", 6.431_553_892_641, 0.259_840_660_691)] {
+        let p = find_param_ds(&fmm, 0, name);
+        assert_approx_eq(p.estimate, est, 0.0, 1e-4, &format!("NoisyMM {name} est"));
+        assert_approx_eq(p.se, se, 0.0, 2e-3, &format!("NoisyMM {name} SE"));
+    }
+
+    // 3. Noisy 1-phase decay (df = 7, RSS = 6.776861437551)
+    let xd = [0.0, 0.5, 1.0, 2.0, 3.0, 5.0, 8.0, 12.0, 16.0, 20.0];
+    let ed = [0.8, -1.1, 0.7, -0.9, 1.2, -0.6, 0.9, -0.8, 0.5, -0.4];
+    let yd: Vec<f64> = xd.iter().zip(ed).map(|(&x, e)| 15.0 + 85.0 * (-0.35_f64 * x).exp() + e).collect();
+    let fd = fit_with(get_builtin_model("one_phase_decay").unwrap().as_ref(), &[series_xy(0, "Noisy1P", &xd, &yd)], &cfg);
+    assert_converged(&fd, "Noisy1P");
+    assert_eq!(fd.df, 7);
+    assert_approx_eq(fd.rss, 6.776_861_437_551, 0.0, 1e-5, "Noisy1P RSS");
+    for (name, est, se) in [
+        ("Y0", 100.105_696_310_797, 0.776_102_874_584),
+        ("Plateau", 14.972_015_557_419, 0.566_588_606_768),
+        ("K", 0.349_772_555_552, 0.009_474_694_528),
+    ] {
+        let p = find_param_ds(&fd, 0, name);
+        assert_approx_eq(p.estimate, est, 0.0, 1e-4, &format!("Noisy1P {name} est"));
+        assert_approx_eq(p.se, se, 0.0, 2e-3, &format!("Noisy1P {name} SE"));
+    }
 }

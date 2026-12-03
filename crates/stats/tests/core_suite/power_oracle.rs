@@ -9,7 +9,6 @@
 //!   for the Behavioral Sciences* (2nd ed., Lawrence Erlbaum); Fleiss (1981) *Statistical Methods
 //!   for Rates and Proportions* (2nd ed., Wiley); Fisher (1921) *Metron* 1:3–32.
 
-use curvebook_math::dist::{f_isf, ncf_sf};
 use curvebook_stats::StatsError;
 use curvebook_stats::power::{
     CorrelationPowerMethod, OneSidedDirection, PowerAnalysisRequest, PowerEffectSpec, PowerSolveTarget, PowerTestFamily, TailMode,
@@ -239,19 +238,15 @@ fn oracle_chi_square_and_regression() {
     assert_eq!(chi2_res.actual_df, Some(3.0));
     assert!((chi2_res.achieved_power - 0.803_086_922_547).abs() < 1e-7, "chi2 pow = {}", chi2_res.achieved_power);
 
-    // D1 Provenance: R 4.5.2 (2025-10-31) `pf`/`qf` + `uniroot`:
-    // f^2 = 0.15, u = 1, alpha = 0.05, power = 0.80 -> n = 54.314989186876, power(55) = 0.805082588698.
+    // D1 Provenance: R 4.5.2 `stats::pf(qf(0.95, 1, 53), 1, 53, ncp = 55 * 0.15, lower.tail = FALSE)`
+    // (`crates/stats/tests/reference/stats_core_and_edge_oracles.R` §2):
+    // f^2 = 0.15, u = 1, alpha = 0.05, power = 0.80 -> n = 54.314989186876, power(55) = 0.805082588698185.
     let reg_res = solve_power(&PowerAnalysisRequest::simple_linear_regression(0.15, 0.05, 0.80)).unwrap();
     assert!((reg_res.continuous_n - 54.314_989_186_876).abs() < 1e-4, "reg n = {}", reg_res.continuous_n);
     assert_eq!(reg_res.n_per_group, 55);
     assert_eq!(reg_res.numerator_df, Some(1.0));
     assert_eq!(reg_res.actual_df, Some(53.0));
-    assert!((reg_res.achieved_power - 0.805_082_588_698).abs() < 1e-7, "reg pow = {}", reg_res.achieved_power);
-
-    // Verify F(1, n-2, lambda = n * f2) identity with t-test formulation to < 1e-11:
-    let f_crit = f_isf(0.05, 1.0, 53.0).unwrap();
-    let f_power = ncf_sf(f_crit, 1.0, 53.0, 55.0 * 0.15).unwrap();
-    assert!((reg_res.achieved_power - f_power).abs() < 1e-11);
+    assert!((reg_res.achieved_power - 0.805_082_588_698_185).abs() < 1e-9, "reg pow = {}", reg_res.achieved_power);
 
     // Verify RSquared and RegressionSlope parameterizations match f2 = 0.25 (R^2 = 0.20):
     let reg_f2 = solve_power(&PowerAnalysisRequest::simple_linear_regression(0.25, 0.05, 0.80)).unwrap();

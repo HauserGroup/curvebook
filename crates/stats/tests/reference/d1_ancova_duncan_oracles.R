@@ -20,11 +20,31 @@ anc_c <- anc_df
 anc_c$x1c <- anc_c$x1 - mean(anc_c$x1)
 anc_c$x2c <- anc_c$x2 - mean(anc_c$x2)
 fit_add <- stats::lm(y ~ grp + x1c + x2c, data = anc_c)
+s_add <- summary(fit_add)
+cat(sprintf("ANCOVA Residual MS = %.15f, df = %d, R2 = %.15f\n", s_add$sigma^2, s_add$df[2], s_add$r.squared))
+print(s_add$coefficients)
 print(stats::anova(stats::lm(y ~ x1c + x2c + grp, data = anc_c)))
 print(stats::drop1(fit_add, ~ ., test = "F"))
 print(stats::anova(fit_add, stats::lm(y ~ grp * (x1c + x2c), data = anc_c)))
 nd <- data.frame(grp = factor(c("Ctrl", "Low", "High"), levels = c("Ctrl", "Low", "High")), x1c = 0, x2c = 0)
-print(stats::predict(fit_add, newdata = nd, se.fit = TRUE))
+pr_nd <- stats::predict(fit_add, newdata = nd, se.fit = TRUE)
+print(pr_nd)
+# Pairwise EMM differences, SEs via model.matrix & vcov(fit_add), and Holm-Bonferroni p-values
+X_nd <- stats::model.matrix(~ grp + x1c + x2c, data = nd)
+V_add <- stats::vcov(fit_add)
+pair_idx <- list(c(1, 2), c(1, 3), c(2, 3))
+emm_diffs <- emm_ses <- emm_raw_p <- numeric(3)
+for (k in seq_along(pair_idx)) {
+  i <- pair_idx[[k]][1]; j <- pair_idx[[k]][2]
+  dvec <- X_nd[i, ] - X_nd[j, ]
+  emm_diffs[k] <- sum(dvec * stats::coef(fit_add))
+  emm_ses[k] <- sqrt(as.numeric(t(dvec) %*% V_add %*% dvec))
+  emm_raw_p[k] <- 2 * stats::pt(-abs(emm_diffs[k]) / emm_ses[k], df = s_add$df[2])
+}
+emm_holm <- stats::p.adjust(emm_raw_p, method = "holm")
+for (k in seq_along(pair_idx)) {
+  cat(sprintf("ANCOVA pair %d: diff=%.12f se=%.12f holm_p=%.12e\n", k, emm_diffs[k], emm_ses[k], emm_holm[k]))
+}
 
 # 2. One-way ANOVA + Duncan & Holm-Bonferroni (moderate separation 4 groups x 5 obs)
 d_grp <- list(

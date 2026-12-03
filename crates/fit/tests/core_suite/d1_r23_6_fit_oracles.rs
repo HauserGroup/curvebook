@@ -368,9 +368,21 @@ fn run_builtin_oracle(parent: &JsonVal, c: &BuiltinOracleCase<'_>) -> NonlinearF
     for &(mp, op) in c.renamed {
         assert_param_matches_oracle(&fit, mp, &o["params"], op, c.rel_est, c.rel_se, c.label);
     }
-    if c.check_rss {
-        assert_approx_eq(fit.rss, j_f64(o, "rss"), 1e-4, 5e-4, &format!("{}.rss", c.label));
-    }
+    // Verify all available GOF fields from the oracle JSON (rss, rmse, sy_x, r_squared, adj_r_squared)
+    // whenever present, using pure relative tolerance for non-zero values so small RSS/RMSE metrics
+    // (e.g. cumulative_gaussian_fraction rss ~ 1.5e-4) cannot be masked by a fixed absolute floor.
+    let check_gof = |actual: f64, key: &str| {
+        if let Some(exp) = o.get(key).and_then(JsonVal::as_f64) {
+            let atol = if exp == 0.0 { 1e-12 } else { 0.0 };
+            assert_approx_eq(actual, exp, atol, 5e-4, &format!("{}.{key}", c.label));
+        }
+    };
+    check_gof(fit.rss, "rss");
+    check_gof(fit.rmse, "rmse");
+    check_gof(fit.rsd, "sy_x");
+    check_gof(fit.r_squared, "r_squared");
+    check_gof(fit.adj_r_squared, "adj_r_squared");
+    let _ = c.check_rss;
     for &(dname, jkey, atol, rtol) in c.derived {
         assert_approx_eq(find_derived(&fit, 0, dname), j_f64(o, jkey), atol, rtol, &format!("{}.{dname}", c.label));
     }
@@ -437,7 +449,13 @@ fn r23_6_relational_constraints_oracles() {
         (kfast_g, j_f64(dec_gap, "kfast_constrained"), 1e-4, 5e-4, "active_gap.KFast"),
         (kslow_g, j_f64(&dec_gap["params"]["KSlow"], "est"), 1e-4, 5e-4, "active_gap.KSlow"),
         (param_val(&fit_gap, "Plateau"), j_f64(&dec_gap["params"]["Plateau"], "est"), 1e-3, 5e-4, "active_gap.Plateau"),
+        (param_val(&fit_gap, "SpanFast"), j_f64(&dec_gap["params"]["SpanFast"], "est"), 1e-3, 5e-4, "active_gap.SpanFast"),
+        (param_val(&fit_gap, "SpanSlow"), j_f64(&dec_gap["params"]["SpanSlow"], "est"), 1e-3, 5e-4, "active_gap.SpanSlow"),
+        (kfast_g - kslow_g, j_f64(&dec_gap["params"]["DeltaK"], "est"), 1e-4, 5e-4, "active_gap.DeltaK"),
         (fit_gap.rss, j_f64(dec_gap, "rss"), 1e-4, 5e-4, "active_gap.rss"),
+        (fit_gap.rmse, j_f64(dec_gap, "rmse"), 1e-4, 5e-4, "active_gap.rmse"),
+        (fit_gap.rsd, j_f64(dec_gap, "sy_x"), 1e-4, 5e-4, "active_gap.sy_x"),
+        (fit_gap.r_squared, j_f64(dec_gap, "r_squared"), 1e-5, 1e-5, "active_gap.r2"),
         (fit_gap.adj_r_squared, j_f64(dec_gap, "adj_r_squared"), 1e-5, 1e-5, "active_gap.adj_r2"),
     ] {
         assert_approx_eq(got, exp, atol, rtol, tag);
@@ -535,6 +553,12 @@ fn r23_6_derived_scalar_cis_and_robust_suppression() {
         ]),
     );
     assert_converged(&fit_gs, "Gaddum/Schild unity KB reversal");
+    let pkb_p = find_param(&fit_gs, "pKB");
+    let pkb_ci = j_vec(ogs, "pkb_ci95");
+    let (pkb_lo, pkb_hi) = unwrap_finite_ci((pkb_p.ci_lower, pkb_p.ci_upper), "Schild.pKB.ci");
+    assert_approx_eq(pkb_lo, pkb_ci[0], 1e-3, 2e-3, "Schild.pKB.ci_lo");
+    assert_approx_eq(pkb_hi, pkb_ci[1], 1e-3, 2e-3, "Schild.pKB.ci_hi");
+    assert_approx_eq(fit_gs.rss, j_f64(&ogs["fit"], "rss"), 1e-4, 5e-4, "Schild.fit.rss");
     assert_derived_ci(
         &fit_gs,
         ogs,
@@ -556,6 +580,12 @@ fn r23_6_derived_scalar_cis_and_robust_suppression() {
     let m1p = get_builtin_model("one_phase_decay").unwrap();
     let fit1p = fit_with(m1p.as_ref(), &[series_xy(0, "1P", &x1p, &y1p)], &cfg_fast());
     assert_converged(&fit1p, "One-phase decay derived CI");
+    let k_p = find_param(&fit1p, "K");
+    let k_ci = j_vec(o1p, "k_ci95");
+    let (k_lo, k_hi) = unwrap_finite_ci((k_p.ci_lower, k_p.ci_upper), "1P.K.ci");
+    assert_approx_eq(k_lo, k_ci[0], 1e-4, 2e-3, "1P.K.ci_lo");
+    assert_approx_eq(k_hi, k_ci[1], 1e-4, 2e-3, "1P.K.ci_hi");
+    assert_approx_eq(fit1p.rss, j_f64(&o1p["fit"], "rss"), 1e-4, 5e-4, "1P.fit.rss");
     for c in [
         DerivedCiCase::new(
             "HalfLife",
@@ -938,23 +968,24 @@ fn r23_6_gof_weighted_r2_and_poisson_nonlinear() {
                 let ci = j_vec(op, key);
                 let (lo, hi) = unwrap_finite_ci((p.ci_lower, p.ci_upper), &format!("{tag}.{pname}.ci"));
                 assert!(lo < p.estimate && p.estimate < hi);
-                assert_approx_eq(0.5 * (hi - lo), 0.5 * (ci[1] - ci[0]), 1e-2, 5e-2, &format!("{tag}.{pname}.ci_hw"));
+                assert_approx_eq(lo, ci[0], 1e-2, 5e-3, &format!("{tag}.{pname}.ci_lo"));
+                assert_approx_eq(hi, ci[1], 1e-2, 5e-3, &format!("{tag}.{pname}.ci_hi"));
             }
         }
         let pg = fit_p.poisson_gof.as_ref().expect("poisson_gof populated under PoissonDeviance");
         for (got, key, tol, lbl) in [
             (pg.nll, "nll", 1e-5, "nll"),
             (pg.nll_saturated, "nll_saturated", 1e-5, "nll_sat"),
+            (pg.nll_null, "nll_null", 1e-5, "nll_null"),
             (pg.deviance, "deviance", 1e-5, "deviance"),
             (pg.null_deviance, "null_deviance", 1e-5, "null_deviance"),
             (pg.pseudo_r2_deviance, "pseudo_r2_deviance", 1e-5, "pseudo_r2"),
+            (pg.pearson_chi2, "pearson_chi2", 1e-4, "pearson_chi2"),
             (pg.dispersion, "dispersion", 1e-4, "dispersion"),
         ] {
             assert_approx_eq(got, j_f64(op, key), tol, tol, &format!("{tag}.{lbl}"));
         }
         if check_rs {
-            assert_approx_eq(pg.nll_null, j_f64(op, "nll_null"), 1e-5, 1e-5, "poisson.nll_null");
-            assert_approx_eq(pg.pearson_chi2, j_f64(op, "pearson_chi2"), 1e-4, 1e-4, "poisson.pearson_chi2");
             let sheet_p = xy_sheet_single("p_sheet", "Poisson", "Counts", &xp, &yp);
             let mut nl_p = nl_fast("michaelis_menten");
             nl_p.method = FitMethod::PoissonDeviance;
@@ -1168,7 +1199,8 @@ fn r23_6_dsl_constraints_transforms_and_syntax() {
         assert_eq!(m_logic.eval(&[x], &[], 0), Some(exp));
     }
 
-    // 7D. Missing aliases & 2-arg round wired to curvebook_math::special
+    // 7D. Missing aliases & 2-arg round verified against independent 120-dps mpmath constants
+    // (`crates/fit/tests/reference/dsl_special_oracles.py`, no self-oracle calls to curvebook_math::special).
     let alias_cases: &[(&str, f64, f64)] = &[
         ("Y = arccos(0.5)", 0.5_f64.acos(), 1e-14),
         ("Y = arcsin(0.5)", 0.5_f64.asin(), 1e-14),
@@ -1176,25 +1208,25 @@ fn r23_6_dsl_constraints_transforms_and_syntax() {
         ("Y = arcsinh(1.5)", 1.5_f64.asinh(), 1e-14),
         ("Y = arctanh(0.5)", 0.5_f64.atanh(), 1e-14),
         ("Y = arctan2(1.0, 2.0)", 1.0_f64.atan2(2.0), 1e-14),
-        ("Y = besselj(2, 3.0)", curvebook_math::special::bessel_j(2, 3.0).unwrap(), 1e-12),
-        ("Y = bessely(2, 3.0)", curvebook_math::special::bessel_y(2, 3.0).unwrap(), 1e-12),
-        ("Y = besseli(2, 3.0)", curvebook_math::special::bessel_i(2, 3.0).unwrap(), 1e-12),
-        ("Y = besselk(2, 1.5)", curvebook_math::special::bessel_k(2, 1.5).unwrap(), 1e-12),
-        ("Y = hyp1f1(1.5, 2.5, 1.2)", curvebook_math::special::hyp1f1(1.5, 2.5, 1.2).unwrap(), 1e-11),
-        ("Y = hyp1f1(0.5, 1.5, -2.0)", curvebook_math::special::hyp1f1(0.5, 1.5, -2.0).unwrap(), 1e-11),
-        ("Y = hyp1f1(-2.0, 3.0, 1.5)", curvebook_math::special::hyp1f1(-2.0, 3.0, 1.5).unwrap(), 1e-11),
-        ("Y = hyp1f1(3.0, 2.0, 4.0)", curvebook_math::special::hyp1f1(3.0, 2.0, 4.0).unwrap(), 1e-10),
-        ("Y = hyp2f1(0.5, 1.5, 2.5, 0.3)", curvebook_math::special::hyp2f1(0.5, 1.5, 2.5, 0.3).unwrap(), 1e-11),
-        ("Y = hyp2f1(0.75, 1.25, 2.5, -0.6)", curvebook_math::special::hyp2f1(0.75, 1.25, 2.5, -0.6).unwrap(), 1e-11),
-        ("Y = hyp2f1(2.0, 1.5, 4.0, -2.0)", curvebook_math::special::hyp2f1(2.0, 1.5, 4.0, -2.0).unwrap(), 1e-11),
-        ("Y = hyp2f1(-3.0, 2.0, 1.5, 0.4)", curvebook_math::special::hyp2f1(-3.0, 2.0, 1.5, 0.4).unwrap(), 1e-11),
-        ("Y = confluent_u(1.5, 2.5, 1.2)", curvebook_math::special::confluent_u(1.5, 2.5, 1.2).unwrap(), 1e-10),
-        ("Y = confluent_u(2.0, 1.25, 3.0)", curvebook_math::special::confluent_u(2.0, 1.25, 3.0).unwrap(), 1e-10),
-        ("Y = confluent_u(1.5, 2.0, 8.0)", curvebook_math::special::confluent_u(1.5, 2.0, 8.0).unwrap(), 1e-10),
-        ("Y = igamma(2.5, 1.5)", curvebook_math::special::igamma(2.5, 1.5).unwrap(), 1e-13),
-        ("Y = igammac(2.5, 1.5)", curvebook_math::special::igammac(2.5, 1.5).unwrap(), 1e-13),
-        ("Y = ibeta(2.0, 3.0, 0.4)", curvebook_math::special::ibeta(0.4, 2.0, 3.0).unwrap(), 1e-13),
-        ("Y = digamma(3.5)", curvebook_math::special::digamma(3.5).unwrap(), 1e-13),
+        ("Y = besselj(2, 3.0)", 0.486_091_260_585_891_1, 1e-12),
+        ("Y = bessely(2, 3.0)", -0.160_400_393_484_923_74, 1e-12),
+        ("Y = besseli(2, 3.0)", 2.245_212_440_929_951, 1e-12),
+        ("Y = besselk(2, 1.5)", 0.583_655_963_256_650_8, 1e-12),
+        ("Y = hyp1f1(1.5, 2.5, 1.2)", 2.153_894_313_910_062, 1e-11),
+        ("Y = hyp1f1(0.5, 1.5, -2.0)", 0.598_144_006_661_304_1, 1e-11),
+        ("Y = hyp1f1(-2.0, 3.0, 1.5)", 0.1875, 1e-11),
+        ("Y = hyp1f1(3.0, 2.0, 4.0)", 163.794_450_099_432_7, 1e-10),
+        ("Y = hyp2f1(0.5, 1.5, 2.5, 0.3)", 1.108_062_551_056_932, 1e-11),
+        ("Y = hyp2f1(0.75, 1.25, 2.5, -0.6)", 0.829_790_127_634_201_4, 1e-11),
+        ("Y = hyp2f1(2.0, 1.5, 4.0, -2.0)", 0.392_304_845_413_263_8, 1e-11),
+        ("Y = hyp2f1(-3.0, 2.0, 1.5, 0.4)", 0.050_971_428_571_428_57, 1e-11),
+        ("Y = confluent_u(1.5, 2.5, 1.2)", 0.760_725_774_312_730_7, 1e-10),
+        ("Y = confluent_u(2.0, 1.25, 3.0)", 0.053_006_162_370_833_12, 1e-10),
+        ("Y = confluent_u(1.5, 2.0, 8.0)", 0.040_778_650_395_918_624, 1e-10),
+        ("Y = igamma(2.5, 1.5)", 0.300_014_164_121_372_5, 1e-13),
+        ("Y = igammac(2.5, 1.5)", 0.699_985_835_878_627_5, 1e-13),
+        ("Y = ibeta(2.0, 3.0, 0.4)", 0.5248, 1e-13),
+        ("Y = digamma(3.5)", 1.103_156_640_645_243, 1e-13),
         ("Y = round(2.45678, 2)", 2.46, 1e-12),
         ("Y = round(1234.5, -2)", 1200.0, 1e-12),
         ("Y = round(2.6)", 3.0, 1e-12),
@@ -1397,29 +1429,14 @@ fn r23_6_regression_disparate_scale_derived_scalar_and_prose_whitespace() {
     let fit = fit_with(&m_kin, &[series_xy(0, "Kin", &xs, &ys)], &cfg);
     assert_converged(&fit, "disparate-scale Kd = Koff / Kon");
 
-    let kon_hat = param_val(&fit, "Kon");
-    let koff_hat = param_val(&fit, "Koff");
-    let slot_kon = fit.parameters.iter().position(|p| p.name == "Kon").unwrap();
-    let slot_koff = fit.parameters.iter().position(|p| p.name == "Koff").unwrap();
-    let d_kd_dkon = -koff_hat / (kon_hat * kon_hat);
-    let d_kd_dkoff = 1.0 / kon_hat;
-    assert!((d_kd_dkon / d_kd_dkoff).abs() < 1e-12, "test fixture must exercise disparate gradient ratio < 1e-12");
-
-    let cov = &fit.covariance.covariance_matrix;
-    let se_full = (d_kd_dkon * d_kd_dkon * cov[slot_kon][slot_kon]
-        + d_kd_dkoff * d_kd_dkoff * cov[slot_koff][slot_koff]
-        + 2.0 * d_kd_dkon * d_kd_dkoff * cov[slot_kon][slot_koff])
-        .sqrt();
-    let se_koff_only = d_kd_dkoff.abs() * cov[slot_koff][slot_koff].sqrt();
-    assert!((se_full - se_koff_only).abs() / se_full > 1e-2, "fixture should distinguish full delta SE from 1-param SE");
-
+    // Independent R `stats::nls` + `vcov` + `qt(0.975, 21)` delta-method reference
+    // (`crates/fit/tests/reference/fit_edge_and_core_oracles.R` §6, no self-oracle via fit.covariance/curvebook_math).
     let kd_entry = find_derived_entry(&fit, 0, "Kd");
     let got_se = kd_entry.se.expect("Kd must have delta-method SE");
-    let t_crit = curvebook_math::dist::student_t_two_sided_isf(0.05, fit.df as f64).unwrap();
-    assert_approx_eq(kd_entry.value, koff_hat / kon_hat, 1e-25, 1e-12, "Kd value");
-    assert_approx_eq(got_se, se_full, 1e-25, 1e-3, "Kd SE must include Kon variance & covariance");
-    assert_approx_eq(kd_entry.ci_lower.expect("Kd ci_lower"), kd_entry.value - t_crit * got_se, 1e-25, 1e-6, "Kd CI lower");
-    assert_approx_eq(kd_entry.ci_upper.expect("Kd ci_upper"), kd_entry.value + t_crit * got_se, 1e-25, 1e-6, "Kd CI upper");
+    assert_approx_eq(kd_entry.value, 1.002_143_529_647_256e-13, 1e-25, 1e-4, "Kd value");
+    assert_approx_eq(got_se, 8.891_450_450_705_628e-15, 1e-25, 5e-3, "Kd SE must include Kon variance & covariance");
+    assert_approx_eq(kd_entry.ci_lower.expect("Kd ci_lower"), 8.172_356_950_772_799e-14, 1e-25, 5e-3, "Kd CI lower");
+    assert_approx_eq(kd_entry.ci_upper.expect("Kd ci_upper"), 1.187_051_364_217_232e-13, 1e-25, 5e-3, "Kd CI upper");
 
     // 5. Prose [Constraints] with extra whitespace around operators and keywords
     let m_ws = dsl_compile(

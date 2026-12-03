@@ -301,43 +301,20 @@ fn d1_oracle_linear_and_nonlinear_parametric_vs_raw_and_observed_sd_wls() {
         }
     }
 
-    // 2. Closed-form WLS normal-equations oracle for WeightingScheme::ObservedSd (w_i = 1 / SD_i^2; Seber & Wild 1989).
+    // 2. Independent R `stats::lm(wys ~ wxs, weights = 1 / wsds^2)` & `stats::confint` WLS oracle
+    // (`crates/fit/tests/reference/fit_edge_and_core_oracles.R` §7; no self-oracle calls to curvebook_math).
     let wxs = [1.0, 2.0, 3.0, 4.0, 5.0];
     let wys = [3.1, 5.4, 6.8, 9.6, 10.5];
     let wsds = [0.2, 0.5, 0.25, 1.0, 0.4];
     let wns = [4.0, 6.0, 5.0, 3.0, 8.0];
-    // Textbook 1/SD^2 WLS (Seber & Wild 1989): minimizes sum_i (1 / SD_i^2) * (y_i - (a + b*x_i))^2.
-    let mut s_w = 0.0;
-    let mut s_wx = 0.0;
-    let mut s_wy = 0.0;
-    let mut s_wxx = 0.0;
-    let mut s_wxy = 0.0;
-    for i in 0..wxs.len() {
-        let wi = 1.0 / (wsds[i] * wsds[i]);
-        s_w += wi;
-        s_wx += wi * wxs[i];
-        s_wy += wi * wys[i];
-        s_wxx += wi * wxs[i] * wxs[i];
-        s_wxy += wi * wxs[i] * wys[i];
-    }
-    let det = s_w * s_wxx - s_wx * s_wx;
-    let expected_intercept = (s_wxx * s_wy - s_wx * s_wxy) / det;
-    let expected_slope = (s_w * s_wxy - s_wx * s_wy) / det;
-    let df_wls = (wxs.len() - 2) as f64;
-    let wrss_exp: f64 = (0..wxs.len())
-        .map(|i| {
-            let wi = 1.0 / (wsds[i] * wsds[i]);
-            let r = wys[i] - (expected_intercept + expected_slope * wxs[i]);
-            wi * r * r
-        })
-        .sum();
-    let ybar_w = s_wy / s_w;
-    let wtss_exp: f64 = (0..wxs.len()).map(|i| (1.0 / (wsds[i] * wsds[i])) * (wys[i] - ybar_w).powi(2)).sum();
-    let wr2_exp = 1.0 - wrss_exp / wtss_exp;
-    let syx_sq_w = wrss_exp / df_wls;
-    let se_slope_exp = (syx_sq_w * s_w / det).sqrt();
-    let se_int_exp = (syx_sq_w * s_wxx / det).sqrt();
-    let t_wls = curvebook_math::dist::student_t_two_sided_isf(0.05, df_wls).unwrap();
+    let expected_intercept = 1.273_715_367_073;
+    let expected_slope = 1.862_996_748_993;
+    let df_wls = 3.0;
+    let wrss_exp = 1.551_106_798_001;
+    let wr2_exp = 0.995_488_270_835;
+    let se_int_exp = 0.189_342_400_145;
+    let se_slope_exp = 0.072_411_060_279;
+    let t_wls = 3.182_446_305_283_708;
 
     for mode in [SubcolumnMode::MeanSdN, SubcolumnMode::MeanSemN, SubcolumnMode::MeanCvN] {
         let sheet = make_fit_sheet(TableKind::Xy, mode, &wxs, &wys, &wsds, &wns);

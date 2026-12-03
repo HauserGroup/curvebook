@@ -4,6 +4,9 @@
 //! - Scheffé (1953) post-hoc comparisons (adjusted P values & simultaneous CIs)
 //! - Stratified 2 × 2 × K Cochran–Mantel–Haenszel test, Robins–Breslow–Greenland CI, and
 //!   Breslow–Day / Tarone homogeneity test.
+//!
+//! Reference provenance: `crates/stats/tests/reference/stats_core_and_edge_oracles.R` §3
+//! (`survival::survfit`, `survival::survdiff`, Gray 1988 exact finite-sample variance, `stats::aov`).
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, CmhSpec, ColumnDesignHint, ColumnTable, CompetingRisksSpec, ContingencyTable, DataSheet, FactorialAnovaSpec,
@@ -11,7 +14,6 @@ use curvebook_doc::{
     OneWayMethod, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, VariableRole,
 };
 use curvebook_math::ConfidenceLevel;
-use curvebook_math::dist::f_sf;
 use curvebook_stats::categorical::{CmhStratum, cochran_mantel_haenszel};
 use curvebook_stats::competing_risks::{CompetingRiskObservation, CompetingRiskStatus, aalen_johansen_cif, gray_k_sample_test};
 use curvebook_stats::manova::one_way_manova;
@@ -254,25 +256,26 @@ fn competing_risks_cif_and_gray_test_match_r_4_5_2() {
     assert_close(gc.chi_square, 0.179_602_498_333, 1e-10, "Gray competing chi2");
     assert_close(gc.p_value, 6.717_150_699_293_601e-1, 1e-10, "Gray competing p");
 
-    // Non-zero rho (Fleming-Harrington-style weight S(t-)^rho, rho = 1.0): strictly differs from rho = 0
-    // and remains calibrated in [0, 1] with exact rank df = 1.0.
+    // Non-zero rho (Fleming-Harrington-style weight (1 - F1_pool(t-))^rho, rho = 1.0):
+    // Verified against independent R reference (`stats_core_and_edge_oracles.R` §3).
     let gp_rho1 = gray_k_sample_test(&groups, CompetingRiskStatus::PrimaryEvent, 1.0).unwrap();
     assert_close(gp_rho1.df, 1.0, 1e-12, "Gray rho=1 df");
-    assert!(gp_rho1.chi_square > 0.0 && (gp_rho1.chi_square - gp.chi_square).abs() > 1e-3, "rho=1 weight must shift Gray statistic");
-    assert_close(gp_rho1.p_value, curvebook_math::dist::chi2_sf(gp_rho1.chi_square, 1.0).unwrap(), 1e-12, "Gray rho=1 chi2(1) p");
+    assert_close(gp_rho1.chi_square, 1.938_312_351_936, 1e-10, "Gray primary rho=1 chi2");
+    assert_close(gp_rho1.p_value, 1.638_518_935_040_044e-1, 1e-10, "Gray primary rho=1 p");
 
-    // No-competing-risks identity: Gray(rho=0) == Mantel-Cox log-rank (R `survdiff` = 1.896511986595).
+    // No-competing-risks identity: Gray(rho=0) == Mantel-Cox log-rank (R `survdiff(rho=0)` = 1.896511986595)
+    // and Gray(rho=1) == Peto & Peto / Harrington-Fleming weighted log-rank (R `survdiff(rho=1)` = 1.566263270603).
     let g_km1: Vec<_> = [(1., 1), (2., 1), (3., 0), (4., 1), (5., 1), (6., 0)].into_iter().map(|(t, s)| mk(t, s)).collect();
     let g_km2: Vec<_> = [(2., 1), (4., 0), (5., 1), (7., 1), (8., 0), (9., 1)].into_iter().map(|(t, s)| mk(t, s)).collect();
     let g_km3: Vec<_> = [(1., 1), (3., 1), (6., 1), (8., 0), (10., 1), (12., 0)].into_iter().map(|(t, s)| mk(t, s)).collect();
-    let gray_no_cr = gray_k_sample_test(
-        &[(String::from("1"), g_km1), (String::from("2"), g_km2), (String::from("3"), g_km3)],
-        CompetingRiskStatus::PrimaryEvent,
-        0.0,
-    )
-    .unwrap();
-    assert_close(gray_no_cr.chi_square, 1.896_511_986_595, 1e-10, "Gray == survdiff when no competing events");
+    let no_cr_groups = [(String::from("1"), g_km1), (String::from("2"), g_km2), (String::from("3"), g_km3)];
+    let gray_no_cr = gray_k_sample_test(&no_cr_groups, CompetingRiskStatus::PrimaryEvent, 0.0).unwrap();
+    assert_close(gray_no_cr.chi_square, 1.896_511_986_595, 1e-10, "Gray == survdiff(rho=0) when no competing events");
+    assert_close(gray_no_cr.p_value, 3.874_160_908_814_795e-1, 1e-10, "Gray == survdiff(rho=0) p");
     assert_close(gray_no_cr.df, 2.0, 1e-12, "Gray 3-arm df");
+    let gray_no_cr_rho1 = gray_k_sample_test(&no_cr_groups, CompetingRiskStatus::PrimaryEvent, 1.0).unwrap();
+    assert_close(gray_no_cr_rho1.chi_square, 1.566_263_270_603, 1e-10, "Gray == survdiff(rho=1) when no competing events");
+    assert_close(gray_no_cr_rho1.p_value, 4.569_726_963_391_131e-1, 1e-10, "Gray == survdiff(rho=1) p");
 
     // End-to-end SurvivalTable dispatch with status codes 0, 1, 2.
     let mut surv = SurvivalTable::new(2, 8).unwrap();
@@ -641,19 +644,10 @@ fn scheffe_honors_selected_pairs_and_control_column_on_rm_welch_and_factorial() 
     let expected_sidak_two = 1.0 - (1.0 - p_slice_0).powi(2);
     assert_close(p_two_0, expected_sidak_two, 1e-12, "TwoFactorFamilies Scheffe Sidak across n_slices=2");
 
-    // (c) Verify exact df1 = 5 on PreselectedPairs directly against f_sf(t^2 / 5, 5, 18).
-    let df_e_fac = 18.0_f64;
-    let mut ss_res = 0.0_f64;
-    for row in &vals_2x3 {
-        for cell in row {
-            let m = cell.iter().sum::<f64>() / 4.0;
-            ss_res += cell.iter().map(|&v| (v - m).powi(2)).sum::<f64>();
-        }
-    }
-    let ms_res = ss_res / df_e_fac;
-    let t_cell = (10.2 - 12.2) / (2.0 * ms_res / 4.0).sqrt();
-    let expected_pre_p = f_sf((t_cell * t_cell) / 5.0, 5.0, df_e_fac).unwrap();
-    assert_close(p_pre_sch, expected_pre_p, 1e-10, "PreselectedPairs Scheffe exact df1 = 5");
+    // (c) Verify exact df1 = 5 on PreselectedPairs directly against independent R `stats::aov` + `stats::pf`
+    // (`crates/stats/tests/reference/stats_core_and_edge_oracles.R` §3: ms_res = 0.176111111111112,
+    // t = -6.739871475620756, pf(t^2/5, 5, 18, lower.tail = FALSE) = 1.893405947765536e-4).
+    assert_close(p_pre_sch, 1.893_405_947_765_536e-4, 1e-12, "PreselectedPairs Scheffe exact df1 = 5");
 }
 
 #[test]

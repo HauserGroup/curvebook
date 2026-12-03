@@ -204,7 +204,6 @@ def build_special_function_oracles() -> dict:
         "fact_12": float(math.factorial(12)),
         "mod_17_5": math.fmod(17.0, 5.0),
         "mod_neg17_5_trunc_rem": math.fmod(-17.0, 5.0),
-        "mod_neg17_5_euclid": (-17.0) % 5.0,
         "perc_12_5": 12.5 / 100.0,
         "asinh_2_5": math.asinh(2.5),
         "acosh_2_5": math.acosh(2.5),
@@ -225,7 +224,7 @@ def build_special_function_oracles() -> dict:
 
 
 def build_formula_window_edge_cases() -> dict:
-    """Exact ground-truth table for locked R23.1 calculated-variable & window semantics.
+    """Black-box pandas DataFrame reference for R23.1 calculated-variable & window semantics.
 
     Dataset (8 rows):
       row | Group   | OrderKey | Value | MixedCol
@@ -239,6 +238,8 @@ def build_formula_window_edge_cases() -> dict:
        6  | None    | 10       | 50.0  | 50.0
        7  | ""      | 20       | 70.0  | "note"
     """
+    import pandas as pd
+
     rows = [
         {"row": 0, "group": "Ctrl",  "order": 20, "value": 10.0, "mixed": 10.0},
         {"row": 1, "group": "ctrl",  "order": 10, "value": 20.0, "mixed": "text"},
@@ -249,75 +250,49 @@ def build_formula_window_edge_cases() -> dict:
         {"row": 6, "group": None,    "order": 10, "value": 50.0, "mixed": 50.0},
         {"row": 7, "group": "",      "order": 20, "value": 70.0, "mixed": "note"},
     ]
+    df = pd.DataFrame(rows)
+    df["group_norm"] = df["group"].replace("", pd.NA).str.casefold()
+    mixed_clean = df["mixed"].replace("", pd.NA)
 
-    def is_blank(v) -> bool:
-        return v is None or v == ""
+    def to_opt_list(series):
+        return [None if pd.isna(v) else float(v) for v in series]
 
-    def norm_key(v):
-        if is_blank(v):
-            return None
-        return v.casefold() if isinstance(v, str) else v
+    # 1. COUNT (numeric only) vs COUNTA (non-blank) via pandas to_numeric / notna
+    count_numeric = int(pd.to_numeric(mixed_clean, errors="coerce").notna().sum())
+    counta_nonempty = int(mixed_clean.notna().sum())
 
-    # 1. COUNT vs COUNTA on MixedCol
-    # COUNT counts strictly numeric cells: rows 0, 3, 5, 6 -> 4
-    # COUNTA counts all non-empty cells ("" treated as blank): rows 0, 1, 3, 5, 6, 7 -> 6
-    count_numeric = sum(1 for r in rows if isinstance(r["mixed"], (int, float)))
-    counta_nonempty = sum(1 for r in rows if not is_blank(r["mixed"]))
+    # 2. Column-wide vs row-wise MIN/MAX
+    min_col_value = float(df["value"].min())
+    max_col_value = float(df["value"].max())
+    min_2arg_rowwise = df[["value", "order"]].min(axis=1).astype(float).tolist()
+    max_2arg_rowwise = df[["value", "order"]].max(axis=1).astype(float).tolist()
 
-    # 2. 1-arg MIN(Value) / MAX(Value) column aggregate vs 2-arg MIN(Value, OrderKey) row-wise
-    min_col_value = min(r["value"] for r in rows)
-    max_col_value = max(r["value"] for r in rows)
-    min_2arg_rowwise = [min(r["value"], float(r["order"])) for r in rows]
-    max_2arg_rowwise = [max(r["value"], float(r["order"])) for r in rows]
+    # 3. Case-insensitive equality preserving blank/NA
+    eq_ctrl_ci = [None if pd.isna(g) else bool(g == "ctrl") for g in df["group_norm"]]
 
-    # 3. Case-insensitive string equality & blank "" semantics:
-    #    Group == "ctrl" -> True for rows 0, 1, 2; False for 3, 4, 5; Empty (None) for blank 6, 7
-    eq_ctrl_ci = [
-        None if is_blank(r["group"]) else (r["group"].casefold() == "ctrl")
-        for r in rows
-    ]
+    # 4. Full-partition groupby transform (dropna=True leaves blank keys as NA)
+    mean_over_group = df.groupby("group_norm", dropna=True)["value"].transform("mean")
+    sum_over_group = df.groupby("group_norm", dropna=True)["value"].transform("sum")
 
-    # 4. Partitioning with case-insensitive keys & blank partition key -> blank output:
-    #    MEAN(Value) OVER (PARTITION BY Group ORDER BY OrderKey)  [NO ROWS clause -> FULL PARTITION]
-    partitions: dict[str, list[dict]] = {}
-    for r in rows:
-        k = norm_key(r["group"])
-        if k is not None:
-            partitions.setdefault(k, []).append(r)
+    # 5. Centered 3-row rolling mean (1 PRECEDING .. 1 FOLLOWING) ordered by (order, row)
+    ordered = df.dropna(subset=["group_norm"]).sort_values(["group_norm", "order", "row"])
+    roll_1p_1f = (
+        ordered.groupby("group_norm")["value"]
+        .rolling(window=3, min_periods=1, center=True)
+        .mean()
+        .droplevel(0)
+        .reindex(df.index)
+    )
 
-    mean_over_group_order_no_rows = []
-    sum_over_group_order_no_rows = []
-    for r in rows:
-        k = norm_key(r["group"])
-        if k is None:
-            mean_over_group_order_no_rows.append(None)
-            sum_over_group_order_no_rows.append(None)
-        else:
-            vals = [p["value"] for p in partitions[k]]
-            mean_over_group_order_no_rows.append(sum(vals) / len(vals))
-            sum_over_group_order_no_rows.append(sum(vals))
-
-    # 5. Explicit ROWS 1 PRECEDING 1 FOLLOWING within partition ordered by OrderKey ASC
-    #    (blank partition keys output None)
-    mean_over_group_rows_1p_1f = [None] * len(rows)
-    for k, members in partitions.items():
-        ordered = sorted(members, key=lambda x: (x["order"], x["row"]))
-        for idx, member in enumerate(ordered):
-            lo = max(0, idx - 1)
-            hi = min(len(ordered) - 1, idx + 1)
-            window_vals = [ordered[j]["value"] for j in range(lo, hi + 1)]
-            mean_over_group_rows_1p_1f[member["row"]] = sum(window_vals) / len(window_vals)
-
-    # 6. WHERE + ROWS blanking:
-    #    MEAN(Value) WHERE Value >= 20 OVER (PARTITION BY Group ORDER BY OrderKey ROWS 1 PRECEDING CURRENT ROW)
-    #    Filtered-out rows (row 0 with Value = 10 < 20) and blank partition keys (rows 6, 7) MUST output None.
-    mean_where_ge20_rows_1p_curr = [None] * len(rows)
-    for k, members in partitions.items():
-        active = sorted([m for m in members if m["value"] >= 20.0], key=lambda x: (x["order"], x["row"]))
-        for idx, member in enumerate(active):
-            lo = max(0, idx - 1)
-            window_vals = [active[j]["value"] for j in range(lo, idx + 1)]
-            mean_where_ge20_rows_1p_curr[member["row"]] = sum(window_vals) / len(window_vals)
+    # 6. Filtered (value >= 20) trailing 2-row rolling mean (1 PRECEDING .. CURRENT ROW)
+    filtered = ordered[ordered["value"] >= 20.0]
+    roll_where = (
+        filtered.groupby("group_norm")["value"]
+        .rolling(window=2, min_periods=1)
+        .mean()
+        .droplevel(0)
+        .reindex(df.index)
+    )
 
     return {
         "dataset": rows,
@@ -328,10 +303,10 @@ def build_formula_window_edge_cases() -> dict:
         "min_2arg_value_order_rowwise": min_2arg_rowwise,
         "max_2arg_value_order_rowwise": max_2arg_rowwise,
         "group_eq_ctrl_case_insensitive": eq_ctrl_ci,
-        "mean_value_over_group_orderby_no_rows_full_partition": mean_over_group_order_no_rows,
-        "sum_value_over_group_orderby_no_rows_full_partition": sum_over_group_order_no_rows,
-        "mean_value_over_group_orderby_rows_1prec_1foll": mean_over_group_rows_1p_1f,
-        "mean_value_where_ge20_over_group_orderby_rows_1prec_curr": mean_where_ge20_rows_1p_curr,
+        "mean_value_over_group_orderby_no_rows_full_partition": to_opt_list(mean_over_group),
+        "sum_value_over_group_orderby_no_rows_full_partition": to_opt_list(sum_over_group),
+        "mean_value_over_group_orderby_rows_1prec_1foll": to_opt_list(roll_1p_1f),
+        "mean_value_where_ge20_over_group_orderby_rows_1prec_curr": to_opt_list(roll_where),
     }
 
 
@@ -365,6 +340,42 @@ def main() -> None:
             max_rel_err = max(max_rel_err, rel)
             assert rel < 1e-11, f"confluent_u mismatch on {key}: py={py_val}, R={r_val}, rel={rel}"
 
+    # Independent black-box SciPy verification & replacement for Savitzky-Golay and cumulative trapezoid
+    import numpy as np
+    from scipy.integrate import cumulative_trapezoid
+    from scipy.signal import savgol_filter
+
+    cc = r_data["curve_calculus"]
+    nu_x = np.asarray(cc["nonuniform"]["x"], dtype=float)
+    nu_y = np.asarray(cc["nonuniform"]["y"], dtype=float)
+    u_x = np.asarray(cc["uniform"]["x"], dtype=float)
+    u_y = np.asarray(cc["uniform"]["y"], dtype=float)
+
+    for key, y_in, x_in in [
+        ("integral_baseline_0", nu_y, nu_x),
+        ("integral_baseline_1_5", nu_y - 1.5, nu_x),
+    ]:
+        sp_int = cumulative_trapezoid(y_in, x_in, initial=0.0)
+        assert np.allclose(sp_int, cc["nonuniform"][key], rtol=1e-13, atol=1e-13), f"cumtrapz mismatch {key}"
+        cc["nonuniform"][key] = sp_int.tolist()
+
+    sp_u_int = cumulative_trapezoid(u_y, u_x, initial=0.0)
+    assert np.allclose(sp_u_int, cc["uniform"]["integral_baseline_0"], rtol=1e-13, atol=1e-13)
+    cc["uniform"]["integral_baseline_0"] = sp_u_int.tolist()
+
+    for key, win, order, deriv in [
+        ("sg_w5_p3_smooth", 5, 3, 0),
+        ("sg_w7_p3_smooth", 7, 3, 0),
+        ("sg_w9_p3_smooth", 9, 3, 0),
+        ("sg_w5_p3_d1", 5, 3, 1),
+        ("sg_w5_p3_d2", 5, 3, 2),
+        ("sg_w7_p2_d1", 7, 2, 1),
+        ("sg_w7_p2_d2", 7, 2, 2),
+    ]:
+        sp_sg = savgol_filter(u_y, window_length=win, polyorder=order, deriv=deriv, delta=1.0, mode="interp")
+        assert np.allclose(sp_sg, cc["uniform"][key], rtol=1e-11, atol=1e-11), f"savgol mismatch {key}"
+        cc["uniform"][key] = sp_sg.tolist()
+
     # Verify exact closed form 2F1(1, 1; 2; 0.5) = 2 * ln(2)
     closed_2f1 = 2.0 * math.log(2.0)
     assert abs(py_special["hyp2f1"]["2F1(1.0, 1.0; 2.0; 0.5)"] - closed_2f1) < 1e-15
@@ -379,7 +390,8 @@ def main() -> None:
         },
         "row_statistics": r_data["row_statistics"],
         "fraction_of_total": r_data["fraction_of_total"],
-        "curve_calculus": r_data["curve_calculus"],
+        "curve_calculus": cc,
+        "lineweaver_burk": r_data["lineweaver_burk"],
         "baseline_removal": r_data["baseline_removal"],
         "special_functions_r": r_spec,
         "special_functions_python_60digit": py_special,
