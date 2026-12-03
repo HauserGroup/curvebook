@@ -382,14 +382,42 @@ pub(super) fn describe_survival_pairwise_runs(mult: &MultiplicitySpec, source_ds
     runs
 }
 
-pub(super) fn describe_roc(s: &RocSpec) -> Vec<ReportBlock> {
-    let ci_method = match s.ci_method {
-        RocCiMethod::DeLong => "DeLong nonparametric variance estimation",
-        RocCiMethod::HanleyMcNeil => "Hanley-McNeil binomial standard-error approximation",
-        RocCiMethod::Newcombe => "Newcombe (2006) score-type confidence interval",
+fn tab_first_row_text<'a>(res: &'a ResultSheet, tab_id: &str, header: &str) -> Option<&'a str> {
+    let tab = res.tabs.iter().find(|t| t.id == tab_id)?;
+    let col_idx = tab.column_headers.iter().position(|h| h == header)?;
+    match tab.rows.first()?.get(col_idx) {
+        Some(ResultCell::Text(txt)) if !txt.trim().is_empty() => Some(txt.trim()),
+        _ => None,
+    }
+}
+
+pub(super) fn describe_roc(s: &RocSpec, res: &ResultSheet) -> Vec<ReportBlock> {
+    let recorded_ci = if res.is_computed_up_to_date() { tab_first_row_text(res, "roc-summary", "CI method") } else { None };
+    let recorded_p = if res.is_computed_up_to_date() { tab_first_row_text(res, "roc-summary", "P-value method") } else { None };
+
+    let ci_method = match recorded_ci {
+        Some("Wilson score") => "Wilson score interval",
+        Some("DeLong (1988)") => "DeLong (1988) nonparametric variance estimation",
+        Some("Hanley-McNeil (1982)") => "Hanley-McNeil (1982) binomial standard-error approximation",
+        Some("Newcombe (2006) score") => "Newcombe (2006) score-type confidence interval",
+        Some(other) => other,
+        None => match s.ci_method {
+            RocCiMethod::DeLong => "DeLong nonparametric variance estimation",
+            RocCiMethod::HanleyMcNeil => "Hanley-McNeil binomial standard-error approximation",
+            RocCiMethod::Newcombe => "Newcombe (2006) score-type confidence interval",
+        },
+    };
+    let p_clause = match recorded_p {
+        Some("DeLong z-test") => String::from(" and P values against AUC = 0.5 via the DeLong z-test"),
+        Some("Hanley-McNeil z-test") => String::from(" and P values against AUC = 0.5 via the Hanley-McNeil z-test"),
+        Some("Newcombe score test at AUC = 0.5") => String::from(" and P values against AUC = 0.5 via the Newcombe score test at AUC = 0.5"),
+        Some("Exact Mann-Whitney rank test") => String::from(" and P values against AUC = 0.5 via the exact Mann-Whitney rank test"),
+        Some("Asymptotic Mann-Whitney rank test") => String::from(" and P values against AUC = 0.5 via the asymptotic Mann-Whitney rank test"),
+        Some(other) => format!(" and P values against AUC = 0.5 via {other}"),
+        None => String::new(),
     };
     vec![ReportBlock::Paragraph(vec![plain(format!(
-        "Diagnostic discrimination was quantified via Receiver Operating Characteristic (ROC) curve analysis, computing sensitivity, specificity, Youden's J optimal cutpoint, and area under the curve (AUC) with confidence intervals via {ci_method}."
+        "Diagnostic discrimination was quantified via Receiver Operating Characteristic (ROC) curve analysis, computing sensitivity, specificity, Youden's J optimal cutpoint, and area under the curve (AUC) with confidence intervals via {ci_method}{p_clause}."
     ))])]
 }
 

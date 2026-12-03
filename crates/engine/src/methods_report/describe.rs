@@ -47,7 +47,7 @@ pub(super) fn describe_analysis_kind(
         }
         AnalysisKind::Contingency(s) => describe_contingency(s, spec, source_ds, res),
         AnalysisKind::Survival(s) => describe_survival(s, res, source_ds),
-        AnalysisKind::RocCurve(s) => describe_roc(s),
+        AnalysisKind::RocCurve(s) => describe_roc(s, res),
         AnalysisKind::GeneralizedLinearModel(s) => describe_glm(s, res, source_ds),
         AnalysisKind::Multivariate(s) => describe_multivariate(s, res, source_ds),
         AnalysisKind::LinearRegression(s) => describe_linear_regression(s),

@@ -621,3 +621,116 @@ fn cb004_cb005_roc_newcombe_score_pvalue_method_label_and_exact_singleton_mw() {
     let all_tied_251 = roc_curve_analysis(&vec![7.0; 250], &[7.0], RocCiMethod::Newcombe, conf).unwrap();
     assert_close(all_tied_251.p_value_vs_05, 1.0, 1e-12, "CB-005 all-tied N=251 exact P");
 }
+
+#[test]
+fn roc_newcombe_score_ci_pvalue_inversion_duality() {
+    use curvebook_stats::roc::RocPValueMethod;
+
+    // For n_controls >= 2 and n_cases >= 2, Newcombe (2006) score CI and Newcombe score test at
+    // null AUC = 0.5 invert the exact same score variance V(theta):
+    //   p_value_vs_05 < alpha  <=>  0.5 lies strictly outside (ci.0, ci.1).
+    let conf_levels = [ConfidenceLevel::new(90.0).unwrap(), ConfidenceLevel::DEFAULT_95, ConfidenceLevel::new(99.0).unwrap()];
+
+    let controls: Vec<f64> = (0..10).map(f64::from).collect();
+    let case_sets: &[(&str, Vec<f64>)] = &[
+        ("complete_sep_hi", (20..30).map(f64::from).collect()),
+        ("complete_sep_lo", (-20..-10).map(f64::from).collect()),
+        ("borderline_hi", vec![10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 4.5, -1.0, -2.0]),
+        ("moderate_hi", vec![10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 4.5, -1.0]),
+        ("borderline_lo", vec![-1.0, -2.0, -3.0, -4.0, -5.0, -6.0, -7.0, 4.5, 10.0, 11.0]),
+        ("moderate_lo", vec![-1.0, -2.0, -3.0, -4.0, -5.0, -6.0, -7.0, -8.0, 4.5, 10.0]),
+        ("null_half", controls.clone()),
+        ("unbalanced_strong", vec![8.5, 9.5, 10.5, 11.5, 12.5, 13.5]),
+        ("unbalanced_weak", vec![2.5, 4.5, 5.5, 6.5, 7.5, 8.5]),
+    ];
+
+    for (label, cases) in case_sets {
+        for &c in &conf_levels {
+            let alpha = c.alpha();
+            let res = roc_curve_analysis(&controls, cases, RocCiMethod::Newcombe, c).unwrap();
+            assert_eq!(res.p_value_method, RocPValueMethod::NewcombeScoreTest, "{label}: expected NewcombeScoreTest");
+            assert!((res.p_value_vs_05 - alpha).abs() > 1e-10, "{label} conf={}: sits on exact boundary", c.percent());
+            let excludes_half = res.ci.0 > 0.5 || res.ci.1 < 0.5;
+            let rejects = res.p_value_vs_05 < alpha;
+            assert_eq!(
+                rejects,
+                excludes_half,
+                "{label} conf={}: p={:.12} vs alpha={alpha} disagreed with Newcombe score CI {:?}",
+                c.percent(),
+                res.p_value_vs_05,
+                res.ci
+            );
+        }
+    }
+}
+
+#[test]
+fn roc_wilson_ci_and_mw_pvalue_fallback_recorded_on_result_sheet() {
+    use curvebook_doc::ResultCell;
+
+    let read_method_cells = |rs: &curvebook_doc::ResultSheet| -> (String, String, String) {
+        let tab = crate::common::tab_by_id(rs, "roc-summary");
+        let ci_idx = tab.column_headers.iter().position(|h| h == "CI method").expect("CI method column");
+        let p_idx = tab.column_headers.iter().position(|h| h == "P-value method").expect("P-value method column");
+        let ci_text = match &tab.rows[0][ci_idx] {
+            ResultCell::Text(s) => s.clone(),
+            other => panic!("expected Text in CI method column, got {other:?}"),
+        };
+        let p_text = match &tab.rows[0][p_idx] {
+            ResultCell::Text(s) => s.clone(),
+            other => panic!("expected Text in P-value method column, got {other:?}"),
+        };
+        let footnote = tab.footnotes.iter().find(|f| f.starts_with("CI estimator:")).cloned().expect("CI estimator footnote");
+        (ci_text, p_text, footnote)
+    };
+
+    // 1. Single-observation Hanley-McNeil ROC -> Wilson score CI + Exact Mann-Whitney rank test.
+    let sh_single_case = col_sheet("roc-hm-single-case", &[("Controls", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("Cases", &[6.0])]);
+    let rs_single_case = run_kind(&sh_single_case, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil })).unwrap();
+    let (ci_m, p_m, foot) = read_method_cells(&rs_single_case);
+    assert_eq!(ci_m, "Wilson score");
+    assert_eq!(p_m, "Exact Mann-Whitney rank test");
+    assert!(foot.contains("CI estimator: Wilson score;"), "unexpected footnote: {foot}");
+    assert!(foot.contains("Exact Mann-Whitney rank test"), "unexpected footnote: {foot}");
+
+    let sh_single_ctrl = col_sheet("roc-hm-single-ctrl", &[("Controls", &[0.0]), ("Cases", &[1.0, 2.0, 3.0, 4.0, 5.0])]);
+    let rs_single_ctrl = run_kind(&sh_single_ctrl, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil })).unwrap();
+    let (ci_m, p_m, foot) = read_method_cells(&rs_single_ctrl);
+    assert_eq!(ci_m, "Wilson score");
+    assert_eq!(p_m, "Exact Mann-Whitney rank test");
+    assert!(foot.contains("CI estimator: Wilson score;"), "unexpected footnote: {foot}");
+
+    // 2. Zero-SE complete-separation DeLong ROC (small N -> Exact Mann-Whitney rank test).
+    let sh_sep_small = col_sheet("roc-dl-sep-small", &[("Controls", &[1.0, 2.0, 3.0, 4.0]), ("Cases", &[10.0, 11.0, 12.0, 13.0])]);
+    let rs_sep_small = run_kind(&sh_sep_small, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong })).unwrap();
+    let (ci_m, p_m, foot) = read_method_cells(&rs_sep_small);
+    assert_eq!(ci_m, "Wilson score");
+    assert_eq!(p_m, "Exact Mann-Whitney rank test");
+    assert!(foot.contains("CI estimator: Wilson score;"), "unexpected footnote: {foot}");
+    assert!(foot.contains("Exact Mann-Whitney rank test"), "unexpected footnote: {foot}");
+
+    // 3. Zero-SE complete-separation DeLong ROC (large N exceeding exact MW budget -> Asymptotic Mann-Whitney rank test).
+    let ctrl_large: Vec<f64> = (0..150).map(f64::from).collect();
+    let case_large: Vec<f64> = (1000..1150).map(f64::from).collect();
+    let sh_sep_large = col_sheet("roc-dl-sep-large", &[("Controls", &ctrl_large), ("Cases", &case_large)]);
+    let rs_sep_large = run_kind(&sh_sep_large, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong })).unwrap();
+    let (ci_m, p_m, foot) = read_method_cells(&rs_sep_large);
+    assert_eq!(ci_m, "Wilson score");
+    assert_eq!(p_m, "Asymptotic Mann-Whitney rank test");
+    assert!(foot.contains("CI estimator: Wilson score;"), "unexpected footnote: {foot}");
+    assert!(foot.contains("Asymptotic Mann-Whitney rank test"), "unexpected footnote: {foot}");
+
+    // 4. Non-fallback ROC curves retain their configured CI estimator label in both column and footnote.
+    let sh_normal = col_sheet("roc-normal", &[("Controls", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("Cases", &[3.5, 4.5, 5.5, 6.5, 7.5])]);
+    for (method, expected_ci, expected_p) in [
+        (RocCiMethod::DeLong, "DeLong (1988)", "DeLong z-test"),
+        (RocCiMethod::HanleyMcNeil, "Hanley-McNeil (1982)", "Hanley-McNeil z-test"),
+        (RocCiMethod::Newcombe, "Newcombe (2006) score", "Newcombe score test at AUC = 0.5"),
+    ] {
+        let rs = run_kind(&sh_normal, AnalysisKind::RocCurve(RocSpec { ci_method: method })).unwrap();
+        let (ci_m, p_m, foot) = read_method_cells(&rs);
+        assert_eq!(ci_m, expected_ci);
+        assert_eq!(p_m, expected_p);
+        assert!(foot.contains(&format!("CI estimator: {expected_ci};")), "unexpected footnote: {foot}");
+    }
+}
