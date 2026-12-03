@@ -76,7 +76,7 @@ fn external_archive_headerless_csv_row_titles_before_x_series_timespan_xerr_and_
     // Verify RowTitles-before-X + trailing empty padding + color + frozen + decimals.
     let s1 = doc.data_sheet(&SheetId::new("sh-rt-x")).unwrap();
     assert_eq!(s1.title.as_str(), "RowTitles Before X");
-    assert_eq!(s1.frozen, true);
+    assert!(s1.frozen);
     assert_eq!(s1.color_tag, Some(Rgba8::rgb(0x33, 0x66, 0x99)));
     let TableArchetype::Xy(xy1) = &s1.archetype else { panic!("expected Xy") };
     assert_eq!(
