@@ -1,147 +1,288 @@
 # CurveBook Interface & Usability Design
 
-> **CurveBook Design Triad:** This specification governs **interaction and usability design** (platform conventions, keyboard shortcuts, micro-copy, dialog contracts, pickers, heuristics U1–U12, Cognitive Dimensions, and Cognitive Walkthroughs). For visual tokens, surfaces, colour science, and iconography, see [`design-language.md`](design-language.md). For user-manual structure, Diátaxis page types, and tutorial authoring, see [`documentation-design.md`](documentation-design.md).
+> **CurveBook design triad.** This spec governs how the desktop app **behaves**: platform conventions, keyboard, focus, commands, dialogs, wording, messages, feedback, non-visual accessibility, and usability review. How the app **looks** is in [`design-language.md`](design-language.md). How the **manual** is written is in [`documentation-design.md`](documentation-design.md). Shell regions and per-surface layouts are in the [GUI layout spec](implementation/gui-layout-spec.md).
 
-[`design-language.md`](design-language.md) governs how CurveBook looks. This specification governs how CurveBook behaves and whether a bench scientist can use it without friction. Every rule here can be checked by inspecting the running app, its source, and its text, with no user sessions required.
+The test for every rule here: can a bench scientist who has never opened CurveBook get from their data to a correct, publishable result without friction? Every rule can be checked by inspecting the running app, its source, and its text; no user studies are needed or used.
+
+## How to read this spec
+
+- **Rule IDs.** Interaction rules are `I<section>.<n>` (`I5.1`); usability guidelines are `U1`–`U12`. Cite IDs in reviews, code comments, and pull requests. IDs are never reused.
+- **Strength.** **MUST** / **MUST NOT** are binding; **SHOULD** means "do this unless the pull request states a reason"; **MAY** is optional (RFC 2119 / RFC 8174).
+- **Check.** Each rule ends with how it is checked: a named **gate**, a named **test**, or **review**.
+- **Source of truth.** Shortcut bindings live in [`ui_commands.rs`](../crates/ui-egui/src/menus/ui_commands.rs) and [`shortcuts.rs`](../crates/ui-egui/src/menus/shortcuts.rs); labels live in [`catalog.tsv`](../crates/ui-egui/locales/catalog.tsv). This file sets the rules those registries must follow and does not copy their contents.
+- **Deviations.** Where the app does not yet meet a rule, the rule is still binding and the gap is listed in [§14 Known deviations](#14-known-deviations).
 
 ---
 
-## 1. Cross-Platform Conventions & 4-Layer Keyboard Shortcut Stack
+## 1. Platform conventions
 
-Everything in `ui_kit` stays shared across macOS, Windows, and Linux; **only three muscle-memory boundaries adapt by target OS**:
+Everything in `ui_kit` is shared across macOS, Windows, and Linux. Two things adapt to the operating system:
 
 | Convention | macOS | Windows | Linux |
 |---|---|---|---|
-| **Menu bar** | Native `NSMenu` (`muda`): `CurveBook` app menu (`About CurveBook`, `Settings`, `Hide`, `Quit CurveBook`) plus `Window` menu ahead of `Help`; omits `About` (`Help`), `Settings` (`Edit`), and `Quit` (`File`) from top-level menus when `host_draws_menu_bar == true`. | In-window menu bar (`host_draws_menu_bar == false`): `File › Quit`, `Edit › Settings`, `Help › About CurveBook`. | Same in-window layout as Windows (or native desktop menu bar if provided). |
-| **Shortcuts** | Symbolic `⌘`, `⇧`, `⌥`, `⌃` glyphs (`format_shortcut_for_os`). | `Ctrl+`, `Shift+`, `Alt+` labels (`format_shortcut_for_os`) plus secondary `Ctrl+Y` Redo alias alongside `Ctrl+Shift+Z` (`!cfg!(target_os = "macos")`). | Same `Ctrl+`/`Shift+`/`Alt+` labels and secondary `Ctrl+Y` Redo alias as Windows. |
-| **Modal footer order** | Unified trailing primary: `[Leading Destructive/Secondary]     [Cancel] [Primary]` (e.g. `[Don't Save]     [Cancel] [Save]`). Lightweight panels such as `About CurveBook` dismiss on `Esc`, outside click, or top-right `×` without a blocking `OK` button. | Unified trailing primary (`[Don't Save]     [Cancel] [Save]`), keeping desktop layout parity and deterministic cross-OS verification. | Unified trailing primary (`[Don't Save]     [Cancel] [Save]`), matching GNOME/GTK4 conventions. |
+| **Menu bar** | Native menu bar (`host_draws_menu_bar == true`) with a **CurveBook** app menu (**About CurveBook**, **Settings…**, **Hide CurveBook**, **Quit CurveBook**) and a **Window** menu before **Help**. These items are not repeated in **File**, **Edit**, or **Help**. | In-window menu bar: **File › Quit**, **Edit › Settings…**, **Help › About CurveBook**. | Same as Windows. |
+| **Shortcut labels** | Symbols `⌘ ⇧ ⌥ ⌃` (`format_shortcut_for_os`) | `Ctrl+`, `Shift+`, `Alt+` | Same as Windows |
 
-### 4-Layer Keyboard Shortcut Reference Stack (Precedence Order)
-
-Shortcuts resolve against a clean-room four-layer precedence stack so platform and accessibility ergonomics are never broken by application shortcuts:
-
-1. **OS & Core App (Never override):** Apple HIG, Microsoft Fluent/WinUI, GNOME HIG / KDE Standard Shortcuts, and IBM CUA system actions (`New` `Cmd/Ctrl+N`, `Open` `Cmd/Ctrl+O`, `Save` `Cmd/Ctrl+S`, `Save As` `Cmd/Ctrl+Shift+S`, `Print` `Cmd/Ctrl+P`, `Close Window` `Cmd/Ctrl+W`, `Quit` `Cmd/Ctrl+Q`, `Undo` `Cmd/Ctrl+Z`, `Redo` `Cmd/Ctrl+Shift+Z` + non-macOS `Ctrl+Y`, `Cut`/`Copy`/`Paste` `X`/`C`/`V`, `Find` `Cmd/Ctrl+F`, `Settings` `Cmd/Ctrl+,`, `Zoom In`/`Out`/`Fit` `Cmd/Ctrl+=` / `-` / `0`, `Cycle Pane` `F6`/`Shift+F6`, `Esc`).
-2. **Widget Navigation & Accessibility:** **W3C WAI-ARIA Authoring Practices Guide (APG)** patterns for `grid` (`Arrows`, `Shift+Arrows`, `Home`/`End`, `PageUp`/`PageDown`, `F2`, `Enter`/`Tab`, `Delete`/`Backspace`), `tree` (`↑`/`↓`, `←`/`→`), `tablist`, and `dialog`/`menu` focus containment.
-3. **Spreadsheet Grid Muscle Memory:** Open tabular keyboard idioms (`Cmd/Ctrl+Arrows` block-edge navigation, `Cmd/Ctrl+Shift+Arrows` selection extension, `Shift+Space` row selection, `Ctrl+Space` column selection, `Cmd/Ctrl+Shift+V` Paste Special).
-4. **Modern Workbench & Domain Actions:** Non-overloaded workbench shortcuts (`Cmd/Ctrl+K` Command Palette, `Cmd/Ctrl+B` Project Navigator, `Cmd/Ctrl+Shift+L` Family Strip, `Cmd/Ctrl+Shift+I` Format Inspector, `Cmd/Ctrl+\` Split View, `Cmd/Ctrl+Shift+T` New Data Table, `Cmd/Ctrl+Shift+P` Change Analysis Parameters, `Cmd/Ctrl+Shift+A` Analyze, `Cmd/Ctrl+Shift+G` Change Graph Type).
+- **I1.1 Follow the platform unless this spec says otherwise.** Open, Save, Undo, clipboard, drag-and-drop, and window behaviour MUST match the platform guidelines (Apple HIG, Microsoft Windows app design, GNOME HIG). Every intentional deviation MUST be listed in this section with its reason. *Check: review.*
+- **I1.2 Deliberate deviation: one dialog footer order.** CurveBook uses the trailing-primary order (I5.1) on all three platforms. It matches macOS and GNOME; Windows convention puts the primary button first. Reason: one order keeps muscle memory, documentation, and automated layout checks identical across platforms. *Check: review.*
+- **I1.3 Secondary Redo.** Windows and Linux also accept `Ctrl+Y` for **Redo**, alongside `Ctrl+Shift+Z`. *Check: review (fallback in `interaction.rs`).*
 
 ---
 
-## 2. Micro-Copy, Labeling & Analysis Parameter Dialog Footers
+## 2. Keyboard
 
-- **Clear micro-copy & stable IDs:** write boolean checkboxes as affirmative noun phrases (`Data points`, `Fitted curve overlay`), never put `…` or `...` on buttons, menus, or text-input placeholders (reserve `…` strictly for runtime text truncation and active progress copy such as `"Listening…"` / `"Solving…"`, and `⋯` for overflow triggers per `R20.15`), prefer `".pzfx files"` and `".prism files"` naming where appropriate for imported project files (specifically allowed over clean-room and branding principles by `AGENTS.md` §1 and `cargo xtask brands`), and decouple concise visible labels (`Gallery`, `Annotations`) from longer Command Palette descriptions (`Toggle Sheet Gallery`) without renaming stable `UI_COMMANDS` or `FrameInspectMeta` IDs.
-- **Labeling, Title Case & eponym typography (`R10.46`):**
-  - Use **Title Case** for menu items, commands, buttons, and `Analyze` catalog entries, keeping minor words (`and`, `of`, `for`, `to`, `with`, `by`, `in`, `as`, `from`, `on`, `the`, `a`, `an`) lowercase unless first or last, and preserving lowercase file extensions (`.pzfx file`, `.prism file`), scientific prefixes (`t-Test`, `p-Value`), units, and acronyms (`ANOVA`, `AUC`, `PCA`, `ROC`, `AICc`, `CI`).
-  - Write statistical and curve-fitting `Analyze` entries as **noun phrases** (parenthetical method lists such as `Nonlinear Regression (Curve Fit)` or `Cumulative Incidence (Competing Risks)` are allowed); concise Title Case verb phrases are allowed for data-transform actions (`Prune Rows`, `Simulate Data`, `Normalize Data`).
-  - Target **four words or fewer** for menu items and commands (matching **U10**).
-  - Use an **en dash (`–`, `U+2013`)** for all multi-person eponyms: `Kaplan–Meier`, `Bland–Altman`, `Passing–Bablok`, `Brown–Forsythe`, `Cochran–Mantel–Haenszel`, `Lineweaver–Burk`, `Holm–Bonferroni`, `Holm–Šídák`, `Games–Howell`, `Newman–Keuls`, `Kruskal–Wallis`, `Kenward–Roger`, `Geisser–Greenhouse`. Keep an ASCII **hyphen (`-`)** for compound modifiers (`One-Way`, `Two-Way`, `Three-Way`, `Two-Group`, `One-Sample`, `Chi-Square`, `K-Means`, `t-Test`, `p-Value`).
-- **Plain-language error recovery (W3C COGA):** following W3C Cognitive Accessibility guidance (Objective 5: help users avoid and correct mistakes), every validation error, toast, and failed-analysis banner states (1) what happened in plain words, (2) which sheet, column, cell, or option caused it, and (3) one concrete recovery action—never raw error codes or retired shortcut hints.
+Shortcuts resolve through four layers. A higher layer always wins, and a lower layer MUST NOT reuse a combination a higher layer owns.
 
-### Analysis Parameter Dialog Footers
+1. **System and standard application shortcuts:** owned by the operating system and the platform guidelines (I2.2).
+2. **Widget navigation:** W3C WAI-ARIA Authoring Practices (APG) patterns: `grid` (arrows, `Shift+Arrows`, `Home`/`End`, `PageUp`/`PageDown`, `F2` to edit, `Enter`/`Tab` to commit, `Delete`/`Backspace` to clear), `tree` (`↑`/`↓` to move, `←`/`→` to collapse and expand), `tablist`, and focus containment in `dialog` and `menu`.
+3. **Spreadsheet idioms:** `Cmd/Ctrl+Arrows` jumps to the edge of a data block, `Cmd/Ctrl+Shift+Arrows` extends the selection there, plus row selection, column selection, and **Paste Special** (I2.5).
+4. **CurveBook workbench and domain commands:** command palette (`Cmd/Ctrl+K`), panels, split view, new table, analyze, and similar commands, as bound in the registry.
 
-All analysis parameter dialogs (`fit_modal`, `stat_anova_modal`, `stat_params`, and `transform_modals`) share one `ui_kit::render_analysis_param_footer` builder with a fixed button order and two-mode label contract:
+- **I2.1 The registry is the list.** Default bindings are defined only in `ui_commands.rs` / `shortcuts.rs`. Docs and specs MUST NOT keep their own copy of the full list. Bindings are user-rebindable, and the rebinding editor rejects conflicts. *Check: tests in `shortcuts.rs`.*
+- **I2.2 System shortcuts always win.** CurveBook MUST NOT bind these combinations to anything other than their standard meaning (`Cmd` on macOS = `Ctrl` on Windows and Linux unless noted):
+  - **Standard commands, all platforms:** `N` New, `O` Open, `S` Save, `Shift+S` Save As, `P` Print, `W` Close Window, `Z` Undo, `Shift+Z` Redo, `X`/`C`/`V` Cut/Copy/Paste, `A` Select All, `F` Find, `G` Find Next, `Shift+G` Find Previous, `,` Settings, `Esc` cancel or dismiss.
+  - **Text styling, all platforms:** `B`, `I`, `U` (bold, italic, underline) belong to text editing whenever a text field has focus. An app-wide binding on `Cmd/Ctrl+B` MAY exist only if it never fires while a text field has focus. `Cmd+I` is also **Get Info** on macOS and MUST NOT be bound app-wide.
+  - **macOS:** `Cmd+Q` Quit, `Cmd+H` Hide, `Cmd+Option+H` Hide Others, `Cmd+M` Minimize, `` Cmd+` `` next window, `Cmd+Shift+P` Page Setup, `Cmd+?` Help search, `Cmd+Ctrl+F` full screen, `Cmd+Space` and `Ctrl+Space` (Spotlight and input source), `Cmd+Ctrl+Space` character viewer, `Cmd+Shift+3/4/5` screenshots, `Cmd+Option+Esc` Force Quit.
+  - **Windows and Linux:** `Alt+F4` close, `Alt+Tab`, `F1` Help, `F10` and `Alt` menu access, `Shift+F10` context menu, and any combination using the Windows or Super key.
 
-- **Canonical left-to-right order:** `Cancel · [Save as Default] · [Method Reference] · [Apply] · Primary`. On wide viewports (`>= 640 pt`), `Cancel · [Save as Default] · [Method Reference]` sit left-aligned and `[Apply] · Primary` sit right-aligned; on compact viewports (`< 640 pt`), all buttons flow in `horizontal_wrapped` in the exact same order.
-- **Create mode** (pending create or standalone transform creation): Primary button is **Run Analysis** (`anova.run_analysis`); **Apply** is omitted.
-- **Edit mode** (modifying an existing `ResultSheet`): **Apply** (`btn.apply`, commits without closing) precedes Primary **OK** (`btn.ok`, commits and closes).
-- **Stable inspection IDs:** `modal.cancel`, `dialog.button.save_default`, `dialog.button.method_ref`, `modal.apply`, and `modal.ok`.
-
----
-
-## 3. Cognitive Load, Information Scent & Motor Ergonomics
-
-Four quantitative human-factors principles explain why CurveBook structures its pickers, inspectors, and hit targets the way it does:
-
-- **Intrinsic vs. extraneous cognitive load (Sweller, 1988):** statistical design already carries high *intrinsic* load (model choice, multiplicity adjustment, replicate structure). Chrome, redundant dialogs, hidden modes, and ambiguous wording add *extraneous* load and must be eliminated through contextual visibility, single-primary-action surfaces, and sensible defaults.
-- **Information scent (Pirolli & Card, 1999):** labels in menus, `Analyze`, Command Palette, and Inspector tabs must carry strong domain cues—naming the method a bench scientist expects (`Nonlinear Regression (Curve Fit)`, `One-Way ANOVA`, `Pairwise Significance`) rather than opaque categories or internal abbreviations—so users can navigate by recognition without trial-and-error clicking.
-- **Choice-set restraint (Hick, 1952; Hyman, 1953):** decision time grows logarithmically with the number of equally salient choices. `Analyze` filters by active table archetype first (with a **Show All** toggle for discovery), `New Data Table` separates primary table types from **Additional table types**, and rarely changed statistical options sit behind progressive disclosure.
-- **Target size & distance (Fitts, 1954):** acquisition time scales with distance and inversely with target size. Toolbar actions keep `>= 28 pt` hit targets, standalone controls keep `>= 24 × 24 pt` (verified by `wcag_258_target_size`), and frequent next actions (e.g., `View Graph`, `Export Figure`, `Parameters`) sit near the user's current focus rather than across the window.
+  *Check: review; conflict tests in `shortcuts.rs` for combinations already bound.* **Deviation:** §14 D1.
+- **I2.3 Focus decides scope.** While a text field (cell editor, note, label, search box) has focus, keys go to text editing first: arrows move the caret, `Cmd/Ctrl+Arrows` move by word or line, and `Cmd/Ctrl+A` selects the text. Grid and workbench shortcuts apply only when the field does not consume the key. *Check: review.*
+- **I2.4 Everything reachable by keyboard.** Every command MUST be reachable without a pointer, through a menu, the command palette, or a shortcut. Every frequent command (each step of the key tasks in §11.3) SHOULD have a shortcut, and menus and the palette MUST show it. *Check: review.*
+- **I2.5 Spreadsheet idioms.** Row selection is `Shift+Space` and column selection `Ctrl+Space` on Windows and Linux. On macOS, column selection MUST use a combination that I2.2 does not reserve. **Paste Special** is `Cmd/Ctrl+Shift+V`. *Check: review.* **Deviation:** §14 D2.
+- **I2.6 `F6` cycles panes.** `F6` / `Shift+F6` move focus between visible panes ([GUI layout spec §2.4](implementation/gui-layout-spec.md#24-keyboard-focus-cycling--rtl-mirroring)). *Check: tests in `shortcuts.rs`; test `split_targeting_parity`.*
 
 ---
 
-## 4. Usability Guidelines (U1–U12)
+## 3. Focus, selection, and targeting
 
-Use these twelve inspection guidelines when you design or review a dialog, menu, analysis flow, or message, and to rate the app as a whole.
+- **I3.1 One focused region.** Exactly one pane shows emphasized selection at a time ([`design-language.md` V2.7](design-language.md#2-colour)). *Check: review.*
+- **I3.2 Focus returns.** When a dialog, popover, or menu closes, focus MUST return to the control that opened it, or to the nearest surviving control if that one is gone. *Check: review.*
+- **I3.3 No focus traps.** Modal dialogs contain focus until closed; non-modal surfaces never trap it. `Esc` closes the innermost dialog, popover, or menu. *Check: review.*
+- **I3.4 Split-view targeting.** In Split Comparison, three things are tracked separately and each MUST be visible: the **command target** (the sheet commands act on, `doc.active_sheet_id`, set by a non-mutating `sheet.select`), the **pane assignment** (which sheet shows in which pane), and **keyboard focus plus Inspector target** (with an optional pin, auto-pinned to the graph in the **Data + Graph** preset). Every Inspector and split-grid command passes its `sheet_id` explicitly; **Undo** and **Redo** stay project-wide. The full state table is in [GUI layout spec §2.4](implementation/gui-layout-spec.md#24-keyboard-focus-cycling--rtl-mirroring). *Check: test `split_targeting_parity`.*
 
-**How to rate.** For each guideline, record **Met**, **Partly met**, or **Not met**, with evidence (a screen, label, or `file:line`). The ratings across U1–U12 form CurveBook's usability profile; do not collapse them into a single score.
+---
+
+## 4. Commands and action hierarchy
+
+- **I4.1 One primary action per surface.** Every UI command and toolbar or dialog slot carries an `ActionRank`: `Primary`, `Secondary`, or `Overflow`. A panel, toolbar, or dialog MUST have at most one `Primary`. *Check: gate in `verify_egui_frame_parity`.*
+- **I4.2 Predictable overflow.** When a toolbar runs out of room, `Overflow` items move into **⋯** first, then `Secondary` items; left-to-right order is kept and no target shrinks below its minimum ([`design-language.md` V4.6](design-language.md#4-spacing-metrics-and-target-sizes)). Buttons are never clipped. *Check: test `ranked_toolbar_drops_overflow_then_secondary_and_preserves_primary_order` (`top_bar_fit.rs`).*
+- **I4.3 Show only what applies.** Toolbars and inspectors show only actions valid for the active sheet type, within the control budgets in `RegionBudgets`. *Check: gate `check_region_control_budgets` in `verify_egui_frame_parity`.*
+- **I4.4 One way to browse sheets.** The Project Navigator is the only primary sheet browser. **Family** shows lineage; split-pane headers assign panes; the footer offers a compact sheet switcher only while the Navigator is collapsed. *Check: review.*
+- **I4.5 Prefer Undo to confirmation.** Reversible actions MUST run immediately and be undoable. A confirmation dialog is for actions that cannot be undone (overwriting a file, discarding unsaved work), and it names what will be lost. *Check: review.*
+
+---
+
+## 5. Dialogs
+
+- **I5.1 One footer order.** Every dialog footer reads, from leading to trailing edge:
+
+  `[Help and secondary actions] [Destructive alternative]        [Cancel] [Apply] [Primary]`
+
+  - Leading side: help and secondary actions such as **Method Reference** and **Save as Default**, then any destructive alternative such as **Don't Save**.
+  - Trailing side: **Cancel**, then **Apply** when present, then the single primary button.
+  - Below `640 pt` of available dialog width, buttons wrap in the same order.
+
+  *Check: review.* **Deviation:** §14 D3.
+- **I5.2 Return and Esc.** `Return` activates the primary button unless it is destructive, in which case nothing is the default. `Esc` is **Cancel**. *Check: review.*
+- **I5.3 Apply, OK, and Cancel.**
+  - **Apply** commits without closing.
+  - The primary commits and closes.
+  - **Cancel** closes and discards only the edits made since the last **Apply**; changes already applied stay and can be undone.
+
+  *Check: review.* **Deviation:** §14 D4.
+- **I5.4 Analysis parameter dialogs** (nonlinear fit, ANOVA, statistics parameters, transforms) share `ui_kit::render_analysis_param_footer`:
+  - **Create** mode (new analysis): the primary is **Run Analysis**, and **Apply** is omitted.
+  - **Edit** mode (changing an existing results sheet): **Apply**, then the primary **OK**. "OK" is used because the dialog edits the settings of an existing result, the usual meaning of OK in property dialogs on all three platforms.
+  - Widget IDs for inspection: `modal.cancel`, `dialog.button.save_default`, `dialog.button.method_ref`, `modal.apply`, `modal.ok`.
+
+  *Check: review.*
+- **I5.5 Lightweight panels** (such as **About CurveBook**) have no OK button. They close on `Esc`, a click outside, or the **×** button. *Check: review.*
+
+---
+
+## 6. Micro-copy and labels
+
+- **I6.1 One concept, one name.** A thing has one name across menus, the command palette, dialogs, results, messages, and the manual; the canonical terms are in the [glossary](reference/glossary.md). The command palette MUST show a command's menu label verbatim; it MAY add a muted description. A toolbar button MAY use a shorter label when its tooltip gives the full command name. *Check: review; menu paths in the manual by test `manual_menu_paths`.*
+- **I6.2 Capitalisation (English).**
+  - **Title Case:** menu items, commands, buttons, tabs, panel and dialog titles, field labels, and **Analyze** entries.
+  - **Sentence case:** checkbox, switch, and radio labels; descriptions, hints, tooltips, placeholders, and messages.
+  - **Lowercase minor words in Title Case** unless first or last: *a, an, the, and, but, or, nor, as, at, by, for, from, in, of, on, per, to, via, vs., with.*
+  - **Keep as written:** file extensions (`.pzfx file`), statistical symbols (`t-Test`, `p-Value`), units, and acronyms (`ANOVA`, `AUC`, `AICc`, `CI`, `PCA`, `ROC`).
+  - **All caps:** role and archetype badges (`NUM`, `CAT`, `LBL`, `FX=`, `XY`).
+
+  *Check: test `title_case_and_eponym_en_dash_hygiene` (menus and Analyze catalog); review elsewhere.*
+- **I6.3 Ellipsis.** A command label ends with "…" (U+2026, never three periods) when the command needs more input before it runs, such as opening a dialog to collect choices (**Export Figure…**, **Save As…**, **Settings…**). Commands that act at once or just open a view or panel have no ellipsis. "…" also ends truncated text and in-progress text ("Solving…"). Overflow menus use **⋯**. *Check: review.* **Deviation:** §14 D5.
+- **I6.4 Short labels.** Menu items and commands SHOULD have four words or fewer (U10). Statistical **Analyze** entries are noun phrases and MAY add a method in parentheses (**Nonlinear Regression (Curve Fit)**). Data-transform actions MAY be verb phrases (**Normalize Data**). *Check: review.*
+- **I6.5 Eponyms.** Join the names of several people with an en dash (–, U+2013): Bland–Altman, Brown–Forsythe, Cochran–Mantel–Haenszel, Games–Howell, Greenhouse–Geisser, Holm–Bonferroni, Holm–Šídák, Kaplan–Meier, Kenward–Roger, Kruskal–Wallis, Lineweaver–Burk, Newman–Keuls, Passing–Bablok. Use the name order of the original publication. Compound modifiers keep a hyphen (One-Way, Two-Group, Chi-Square, K-Means, t-Test). *Check: test `title_case_and_eponym_en_dash_hygiene`.* **Deviation:** §14 D6.
+- **I6.6 Checkbox labels say what is on.** A checkbox, switch, or radio label describes the state when it is selected, in affirmative words (**Data points**, **Show all pairs (ns)**), never as a negation (**Hide…**, **Don't…**, **Disable…**) or a "Label: On" pair. *Check: review.*
+- **I6.7 Show/hide commands** SHOULD be named after the thing they show (**Project Navigator**), with a checkmark showing its state in menus, rather than **Toggle …**. *Check: review.* **Deviation:** §14 D6.
+- **I6.8 No internal names.** Labels and messages MUST NOT show command IDs, crate or type names, roadmap IDs, or code names. *Check: review.*
+- **I6.9 Imported project files** are called ".pzfx files" and ".prism files" (lowercase extension), as [AGENTS.md §1](../AGENTS.md#1-non-negotiable-principles) allows. *Check: gate `cargo xtask brands`.*
+- **I6.10 Numbers.** Display formatting never changes stored values or calculations. *P* values follow the analysis's chosen format (four decimals by default; APA, NEJM, or custom), as described in [concepts: number formatting](reference/concepts.md#number-and-pvalue-formatting). Decimal separators follow the locale. *Check: tests in `crates/doc` for `PValueFormat`.*
+
+---
+
+## 7. Messages and errors
+
+- **I7.1 Three parts.** Following W3C cognitive-accessibility guidance (COGA Objective 5), every validation error, notice, and failed-analysis message states:
+  1. what happened, in plain words;
+  2. which sheet, column, cell, or option caused it;
+  3. one concrete way to fix it.
+
+  If no fix exists, the message says so and points to where to get help. *Check: review.*
+- **I7.2 Put it where the problem is.** Validation errors appear next to the field or cell involved. Results of an operation (save, export, analysis) appear as a notice. *Check: review.*
+- **I7.3 No codes alone, no stale advice.** An error code MAY follow the message, in parentheses, for support; it MUST NOT replace the words. Messages MUST NOT name retired shortcuts or menus. *Check: review.*
+
+---
+
+## 8. Feedback and progress
+
+Response-time limits follow Card, Robertson & Mackinlay (1991) and Nielsen (1993): about 0.1 s feels instant, about 1 s keeps the flow of thought, and about 10 s is the limit of attention.
+
+- **I8.1 Every action shows its result** (U1): something visible changes, or a message appears. *Check: review.*
+- **I8.2 Progress.** Work that may take longer than about 1 s SHOULD show a busy indicator where the result will appear. Work that may take longer than about 10 s SHOULD show measurable progress when possible and MUST offer **Cancel**. *Check: review.*
+- **I8.3 Derived results stay current.** Results, graphs, and layouts recompute when their inputs change, and a result that cannot recompute shows its stale state (U1, U5). This automatic recomputation is not a change "without an explicit action" under U11: it carries out the user's own edit. *Check: five-stage `WorkflowRun` tests (`LiveEdit` stage).*
+
+---
+
+## 9. Non-visual accessibility
+
+Visual accessibility (contrast, colour, focus visibility, target size) is in [`design-language.md`](design-language.md). This section covers people who use the keyboard only, a screen reader, or other assistive technology.
+
+- **I9.1 Keyboard only.** Every task in §11.3 MUST be completable with the keyboard alone (I2.4). *Check: review.*
+- **I9.2 Names and roles.** Every interactive element MUST expose an AccessKit role and an accessible name. The name equals the visible label; for icon-only buttons it equals the tooltip. Truncated labels expose their full text. *Check: ellipsis gate in `verify_egui_frame_parity` (truncated labels); review for the rest.*
+- **I9.3 States.** Checked, expanded, selected, and disabled states MUST be exposed to assistive technology, not only drawn. *Check: review.*
+- **I9.4 Announcements.** Results that arrive later (analysis finished, export done, save failed) MUST be announced through a live region without moving focus. *Check: review.*
+- **I9.5 Tables.** The data grid and results tables expose grid, row, and cell roles with row and column positions. *Check: review.*
+
+---
+
+## 10. Why: cognitive load, information scent, and motor cost
+
+These principles explain the rules above. They are rationale, not separate rules.
+
+- **Cognitive load** (Sweller, van Merriënboer & Paas, 1998). Statistical design already carries high *intrinsic* load: model choice, multiplicity, replicate structure. Chrome, redundant dialogs, hidden modes, and vague wording add *extraneous* load. Hence contextual visibility (I4.3), one primary action (I4.1), and sensible defaults (U5).
+- **Information scent** (Pirolli & Card, 1999). People follow labels that name what they are looking for. Hence domain names such as **Nonlinear Regression (Curve Fit)** and **One-Way ANOVA**, not internal categories (U2, I6.8).
+- **Menu search** (Cockburn, Gutwin & Greenberg, 2007). Newcomers scan menus item by item, so search time grows roughly linearly with length. Experts know where items are, and their choice time grows only logarithmically (Hick, 1952; Hyman, 1953). Hence **Analyze** lists the analyses that fit the active table first (with **Show All** for discovery), **New Data Table** puts the main table types first, items keep stable positions, and rare options sit behind progressive disclosure (U10).
+- **Pointing cost** (Fitts, 1954). Pointing time grows with distance and shrinks with target size. Hence the target minimums in [`design-language.md` V4.6](design-language.md#4-spacing-metrics-and-target-sizes), and frequent next steps (**View Graph**, **Export Figure…**, **Parameters**) placed near where the user is working.
+
+---
+
+## 11. Usability guidelines (U1–U12)
+
+Use these twelve guidelines when you design or review a dialog, menu, analysis flow, or message, and to rate the app as a whole.
 
 | ID | Guideline | Check by inspection | Basis |
 |---|---|---|---|
-| **U1** | **Every action shows its result.** | After each command, something visible changes or a message appears. Long work shows progress. Dependent results and graphs update without a manual rerun. | Nielsen 1; Shneiderman 3–4; ISO self-descriptiveness |
-| **U2** | **Speak the scientist's language.** | Labels use the term a bench scientist would search for (for example "Nonlinear regression", not only a dose-response wording). Jargon carries a one-line explanation. No internal IDs or code names appear. | Nielsen 2; ISO conformity with user expectations; Pirolli & Card 1999 |
-| **U3** | **Same action, same behaviour, same words.** | Every analysis opens, runs, and commits the same way, with the same button names. One concept has one name across menus, dialogs, results, and the manual. | Nielsen 4; Shneiderman 1 |
-| **U4** | **Follow the platform.** | Open, Save, drag-and-drop, Undo, Copy, and the system shortcuts behave as the platform guidelines in §1 describe. | Nielsen 4; Apple, Fluent, and GNOME HIGs |
-| **U5** | **The obvious next step happens by default.** | Defaults fit the most common experiment. The expected outcome appears without extra configuration (for example a fit is drawn on its linked graph). | ISO suitability for the user's tasks and conformity with user expectations; Norman 2013 |
-| **U6** | **Prevent errors; make every change reversible.** | Incompatible options are disabled with a stated reason. Risky input triggers a warning before running. Data changes can be undone, and exclusions never delete values. | Nielsen 3 and 5; Shneiderman 5–6; ISO use error robustness |
-| **U7** | **Messages say what happened and what to do.** | Errors and warnings use plain words, name the sheet, cell, or option involved, and offer a fix. No message gives outdated advice (such as a retired shortcut). | Nielsen 9; W3C COGA |
+| **U1** | **Every action shows its result.** | After each command something visible changes or a message appears. Long work shows progress (I8.2). Dependent results and graphs update without a manual rerun (I8.3). | Nielsen 1; Shneiderman 3–4; ISO self-descriptiveness |
+| **U2** | **Speak the scientist's language.** | Labels use the term a bench scientist would search for (**Nonlinear Regression (Curve Fit)**, not only a dose-response wording). Jargon carries a one-line explanation. No internal IDs or code names appear (I6.8). | Nielsen 2; ISO conformity with user expectations; Pirolli & Card 1999 |
+| **U3** | **Same action, same behaviour, same words.** | Every analysis opens, runs, and commits the same way, with the same buttons in the same places (I5.1). One concept has one name everywhere (I6.1). | Nielsen 4; Shneiderman 1 |
+| **U4** | **Follow the platform.** | Open, Save, drag-and-drop, Undo, clipboard, and system shortcuts behave as the platform guidelines describe (§1, I2.2). | Nielsen 4; Apple, Microsoft, and GNOME guidelines |
+| **U5** | **The obvious next step happens by default.** | Defaults fit the most common experiment. The expected outcome appears without extra setup (a fit is drawn on its linked graph, for example). | ISO suitability for the user's tasks; Norman 2013 |
+| **U6** | **Prevent errors; make every change reversible.** | Incompatible options are disabled with a stated reason. Risky input triggers a warning before running. Data changes can be undone (I4.5), and excluding values never deletes them. | Nielsen 3 and 5; Shneiderman 5–6; ISO use-error robustness |
+| **U7** | **Messages say what happened and what to do.** | Messages follow I7.1–I7.3. | Nielsen 9; W3C COGA |
 | **U8** | **Recognise, don't recall.** | Options appear where they are needed. Analyses and commands can be found by search. Settings people often need are not hidden under **Advanced**. | Nielsen 6; Shneiderman 8 |
-| **U9** | **Keep common tasks short; offer shortcuts.** | Count the actions for each key task below and justify every added step. Frequent actions have a shortcut that menus and the command palette display. | Nielsen 7; Shneiderman 2; Card, Moran & Newell 1980 |
-| **U10** | **Show only what matters.** | Menu and button labels stay short (aim for four words or fewer). Rarely used options sit behind progressive disclosure. No two controls do the same thing in the same place. | Nielsen 8; Sweller 1988; Hick 1952 / Hyman 1953 |
-| **U11** | **The scientist stays in control.** | Nothing changes the user's data, method, or file without an explicit action. Analyses never switch method silently. Every dialog can be cancelled. | Shneiderman 7; ISO controllability |
-| **U12** | **Help is findable and correct.** | Tooltips, in-app hints, and the manual use the same labels as the interface. The manual follows the page-type and tutorial rules in [`documentation-design.md`](documentation-design.md). | Nielsen 10; ISO learnability |
+| **U9** | **Keep common tasks short; offer shortcuts.** | Count the steps for each key task (§11.3) and justify every added step. Frequent actions have shortcuts that menus and the palette show (I2.4). | Nielsen 7; Shneiderman 2; Card, Moran & Newell 1980 |
+| **U10** | **Show only what matters.** | Labels stay short (I6.4). Rare options sit behind progressive disclosure. No two controls do the same thing in the same place. | Nielsen 8; Sweller et al. 1998; Cockburn et al. 2007 |
+| **U11** | **The scientist stays in control.** | Nothing changes the user's source data, chosen method, or files without an explicit action (derived results recompute per I8.3). Analyses never switch method silently. Every dialog can be cancelled. | Nielsen 3; Shneiderman 7; ISO controllability |
+| **U12** | **Help is findable and correct.** | Tooltips, in-app hints, and the manual use the interface's own labels (I6.1). The manual follows [`documentation-design.md`](documentation-design.md). | Nielsen 10; ISO learnability |
 
-Visual accessibility (contrast, colour-vision safety, focus visibility) is covered by [`design-language.md`](design-language.md) and WCAG 2.2, and is not repeated here.
+### 11.1 Rating
 
-### Key Tasks for Step Counts (U9)
+For each guideline record **Met**, **Partly met** (met on some surfaces or steps but not others; name them), or **Not met**, with evidence (a screen, a label, or `file:line`). Give every problem found a severity (Nielsen, 1994):
 
-Count every click, key press, and decision from an empty project to the result. To estimate time, apply the keystroke-level model operators (point, click, keystroke, mental preparation; Card, Moran & Newell 1980). Re-count whenever a change touches one of these paths:
+| Severity | Meaning |
+|---|---|
+| 0 | Not a usability problem |
+| 1 | Cosmetic; fix if time allows |
+| 2 | Minor; low priority |
+| 3 | Major; high priority, fix before the next release |
+| 4 | Catastrophic; blocks a key task, fix before merging |
+
+The ratings across U1–U12 form CurveBook's usability profile; do not collapse them into one score. Whole-app profiles are dated and recorded in [`evidence/user-interface.md`](evidence/user-interface.md).
+
+### 11.2 Reviewing a change
+
+A pull request that adds or changes a dialog, menu, analysis flow, shortcut, or user-facing message MUST fill in the **Usability** section of the [pull-request template](../.github/pull_request_template.md): which of U1–U12 and which `I` rules it affects, how it meets them, and any Cognitive Dimensions (§12) or walkthrough (§13) risk for multi-step or linked-sheet workflows. *Check: review.*
+
+### 11.3 Key tasks for step counts (U9)
+
+Count every click, key press, and decision from an empty project to the result. To estimate time, apply the keystroke-level model (point, click, keystroke, mental preparation; Card, Moran & Newell, 1980). Re-count whenever a change touches one of these paths, and compare with the recorded baseline:
 
 1. Enter an XY dose-response table, fit a 4PL curve, see the curve on the graph, and export a PDF.
-2. Enter a column table, run one-way ANOVA with Tukey, and add significance brackets.
+2. Enter a column table, run one-way ANOVA with Tukey's test, and add significance brackets.
 3. Import a `.pzfx` file and export one table as CSV.
-4. Enter a survival table and run Kaplan–Meier with log-rank.
+4. Enter a survival table and run Kaplan–Meier with the log-rank test.
 5. Combine two graphs into a two-panel layout and export it.
+6. Exclude an outlier from task 1 and see the fit and graph update.
+7. Change the post-hoc test of the ANOVA from task 2 without recreating any sheet.
+
+**Deviation:** §14 D7.
 
 ---
 
-## 5. Cognitive Dimensions Check (Green & Petre, 1996)
+## 12. Cognitive Dimensions check (Green & Petre, 1996)
 
-Heuristics U1–U12 catch single-screen issues; the Cognitive Dimensions framework catches structural friction across linked tables, analyses, graphs, and layouts. Inspect these five high-leverage dimensions whenever a workflow spans multiple sheets or revises earlier choices:
+U1–U12 catch problems on one screen. The Cognitive Dimensions catch structural friction across linked tables, analyses, graphs, and layouts. Check these five whenever a workflow spans several sheets or revises earlier choices:
 
-| Dimension | Check by inspection in CurveBook |
+| Dimension | Question for CurveBook |
 |---|---|
-| **Hidden Dependencies** | Are upstream and downstream links (source tables, derived results, linked graphs, excluded cells, frozen or stale links, and cascading delete/rename effects) visible where the user acts—not only in a separate panel? |
-| **Viscosity** | How much work does it take to revise a common choice (switch table archetype, change an analysis model or post-hoc test, swap a graph type, or re-point a layout slot) without deleting and recreating downstream sheets? |
-| **Premature Commitment** | Does any dialog or workflow force an early choice (table structure, replicate layout, column roles, axis scale, or export target) that is hard or destructive to change after data are entered? |
-| **Juxtaposability** | Can the scientist view and edit related artefacts side by side (data + graph, data + results, two fits, or layout panels) without losing selection context or flipping sheets repeatedly? |
-| **Secondary Notation** | Can the scientist record non-computational context where they work (sheet/column notes, callouts, exclusion reasons, or layout labels) without altering the underlying numeric data? |
+| **Hidden dependencies** | Are upstream and downstream links visible where the user acts (source tables, derived results, linked graphs, excluded cells, frozen or stale links, effects of delete or rename), not only in a separate panel? |
+| **Viscosity** | How much work does it take to revise a common choice (table type, model, post-hoc test, graph type, layout slot) without deleting and recreating downstream sheets? |
+| **Premature commitment** | Does any step force an early choice (table structure, replicates, column roles, axis scale, export target) that is hard to change once data are entered? |
+| **Juxtaposability** | Can related items be viewed and edited side by side (data and graph, data and results, two fits, layout panels) without losing selection or flipping sheets? |
+| **Secondary notation** | Can the scientist record context where they work (sheet and column notes, callouts, exclusion reasons, layout labels) without changing the data? |
 
 ---
 
-## 6. Streamlined Cognitive Walkthrough (Polson et al., 1992; Spencer, 2000)
+## 13. Cognitive walkthrough (streamlined)
 
-To evaluate first-time learnability on the five key tasks above without user sessions, walk each task step by step as a bench scientist opening CurveBook for the first time and answer two questions at every action:
+To judge first-time learnability without user sessions, walk each key task (§11.3) step by step as a bench scientist opening CurveBook for the first time. At every step answer the two questions of the streamlined method (Spencer, 2000; after Polson et al., 1992):
 
-1. **Will the user know what to do at this step?** Is the right control visible, worded in domain terms, and clearly actionable without prior training?
-2. **If they do the right thing, will they see progress toward their goal?** Does the interface immediately confirm the result and make the next step obvious?
+1. **Will the user know what to do at this step?** Is the right control visible, named in domain terms, and clearly actionable without training?
+2. **If they do the right thing, will they know they did it and are making progress?** Does the interface confirm the result and make the next step obvious?
 
-Record any **No** with the task step, screen, and `file:line`; fix the affordance, label, or feedback in the UI rather than relying on the manual alone.
+Record every **No** with the task, step, screen, and `file:line`, and fix the control, label, or feedback in the app rather than relying on the manual. The manual's tutorial walkthrough ([`documentation-design.md` T11](documentation-design.md#3-tutorial-rules-t1t11)) uses the same two questions.
 
 ---
 
-## 7. Review Rule
+## 14. Known deviations
 
-A pull request that adds or changes a dialog, menu, analysis flow, or user-facing message states in its description which of U1–U12 it affects and how it meets them, and notes any Cognitive Dimensions or Cognitive Walkthrough risk when changing multi-step or linked-sheet workflows.
+Binding rules the app does not yet meet. Close an entry by fixing the app (or changing the rule) and deleting the row in the same pull request.
+
+| ID | Rule | What the app does today | Tracked by |
+|---|---|---|---|
+| D1 | I2.2 | Default bindings take reserved combinations: `Cmd+Shift+P` (**Change Analysis Parameters**; Page Setup), `Cmd+Shift+G` (**Change Graph Type**; Find Previous), `Cmd+I` (**Import Data**; Italic and Get Info), and `Cmd+B` (**Project Navigator**; Bold), which is not suppressed while a text field has focus. | [`R10.60`](ROADMAP.md#r1060-bring-the-desktop-in-line-with-the-design-specs) |
+| D2 | I2.5 | No bindings exist for row selection, column selection, or **Paste Special**. | [`R10.60`](ROADMAP.md#r1060-bring-the-desktop-in-line-with-the-design-specs) |
+| D3 | I5.1 | `render_analysis_param_footer` puts **Cancel** at the leading edge, and its labels use `anova.*` catalog keys in every analysis dialog. | [`R10.60`](ROADMAP.md#r1060-bring-the-desktop-in-line-with-the-design-specs) |
+| D4 | I5.3 | No test covers **Cancel** after **Apply**. | [`R10.60`](ROADMAP.md#r1060-bring-the-desktop-in-line-with-the-design-specs) |
+| D5 | I6.3 | Commands that open a dialog have no "…", and the frame gate rejects it on buttons. "By Well ID (A01…)" uses "…" as an example marker. | [`R10.60`](ROADMAP.md#r1060-bring-the-desktop-in-line-with-the-design-specs) |
+| D6 | I6.1, I6.5, I6.7 | The sphericity option reads "Geisser–Greenhouse". Several commands are named **Toggle …**, and the palette shows those names while toolbar buttons show shorter ones. | [`R10.60`](ROADMAP.md#r1060-bring-the-desktop-in-line-with-the-design-specs) |
+| D7 | U9 | No baseline step counts are recorded for the key tasks. | [`R10.60`](ROADMAP.md#r1060-bring-the-desktop-in-line-with-the-design-specs) |
 
 ---
 
 ## References
 
-- **Apple Inc.** *Human Interface Guidelines.* <https://developer.apple.com/design/human-interface-guidelines/>
-- **Microsoft Corp.** *Windows App Design & Keyboard Interactions (Fluent / WinUI).* <https://learn.microsoft.com/en-us/windows/apps/design/>
-- **GNOME Project.** *GNOME Human Interface Guidelines.* <https://developer.gnome.org/hig/>
-- **W3C WAI (2023).** *ARIA Authoring Practices Guide (APG).* <https://www.w3.org/WAI/ARIA/apg/>
-- **W3C WAI COGA (2021).** *Making Content Usable for People with Cognitive and Learning Disabilities*, W3C Group Note — Objective 5 (Help Users Avoid Mistakes and Know How to Correct Them). <https://www.w3.org/TR/coga-usable/>
+- **Apple Inc.** *Human Interface Guidelines* (including *Keyboards* and *Menus*). <https://developer.apple.com/design/human-interface-guidelines/>
 - **Card, S. K., Moran, T. P. & Newell, A. (1980).** The keystroke-level model for user performance time with interactive systems. *Communications of the ACM* **23**(7), 396–410. <https://doi.org/10.1145/358886.358895>
+- **Card, S. K., Robertson, G. G. & Mackinlay, J. D. (1991).** The information visualizer, an information workspace. *Proceedings of CHI '91*, 181–186. ACM. <https://doi.org/10.1145/108844.108874>
+- **Cockburn, A., Gutwin, C. & Greenberg, S. (2007).** A predictive model of menu performance. *Proceedings of CHI 2007*, 627–636. ACM. <https://doi.org/10.1145/1240624.1240723>
 - **Fitts, P. M. (1954).** The information capacity of the human motor system in controlling the amplitude of movement. *Journal of Experimental Psychology* **47**(6), 381–391. <https://doi.org/10.1037/h0055392>
+- **GNOME Project.** *GNOME Human Interface Guidelines.* <https://developer.gnome.org/hig/>
 - **Green, T. R. G. & Petre, M. (1996).** Usability analysis of visual programming environments: A 'cognitive dimensions' framework. *Journal of Visual Languages & Computing* **7**(2), 131–174. <https://doi.org/10.1006/jvlc.1996.0009>
 - **Hick, W. E. (1952).** On the rate of gain of information. *Quarterly Journal of Experimental Psychology* **4**(1), 11–26. <https://doi.org/10.1080/17470215208416600>
 - **Hyman, R. (1953).** Stimulus information as a determinant of reaction time. *Journal of Experimental Psychology* **45**(3), 188–196. <https://doi.org/10.1037/h0056940>
-- **ISO (2020).** *ISO 9241-110:2020 Ergonomics of human-system interaction — Part 110: Interaction principles.* International Organization for Standardization.
-- **Nielsen, J. (1994).** Enhancing the explanatory power of usability heuristics. *Proceedings of CHI '94*, 152–158. ACM. <https://doi.org/10.1145/191666.191729> (the ten usability heuristics, numbered 1–10 above).
-- **Norman, D. A. (2013).** *The Design of Everyday Things* (revised and expanded edition). Basic Books.
+- **ISO (2020).** *ISO 9241-110:2020 Ergonomics of human-system interaction — Part 110: Interaction principles.*
+- **Microsoft Corp.** *Windows app design* and *Keyboard interactions*. <https://learn.microsoft.com/en-us/windows/apps/design/>
+- **Nielsen, J. (1993).** *Usability Engineering*, ch. 5 (response-time limits). Academic Press.
+- **Nielsen, J. (1994a).** Enhancing the explanatory power of usability heuristics. *Proceedings of CHI '94*, 152–158. ACM. <https://doi.org/10.1145/191666.191729> (the ten heuristics, numbered 1–10 above).
+- **Nielsen, J. (1994b).** Heuristic evaluation. In J. Nielsen & R. L. Mack (Eds.), *Usability Inspection Methods* (pp. 25–62). Wiley (severity ratings).
+- **Norman, D. A. (2013).** *The Design of Everyday Things* (revised edition). Basic Books.
 - **Pirolli, P. & Card, S. (1999).** Information foraging. *Psychological Review* **106**(4), 643–675. <https://doi.org/10.1037/0033-295X.106.4.643>
 - **Polson, P. G., Lewis, C., Rieman, J. & Wharton, C. (1992).** Cognitive walkthroughs: A method for theory-based evaluation of user interfaces. *International Journal of Man-Machine Studies* **36**(5), 741–773. <https://doi.org/10.1016/0020-7373(92)90039-N>
-- **Shneiderman, B., Plaisant, C., Cohen, M., Jacobs, S., Elmqvist, N. & Diakopoulos, N. (2016).** *Designing the User Interface: Strategies for Effective Human-Computer Interaction* (6th ed.). Pearson (the Eight Golden Rules, numbered 1–8 above).
+- **Shneiderman, B., Plaisant, C., Cohen, M., Jacobs, S., Elmqvist, N. & Diakopoulos, N. (2016).** *Designing the User Interface* (6th ed.). Pearson (the Eight Golden Rules, numbered 1–8 above).
 - **Spencer, R. (2000).** The streamlined cognitive walkthrough method, working around social constraints encountered in a software development company. *Proceedings of CHI 2000*, 353–359. ACM. <https://doi.org/10.1145/332040.332456>
-- **Sweller, J. (1988).** Cognitive load during problem solving: Effects on learning. *Cognitive Science* **12**(2), 257–285. <https://doi.org/10.1207/s15516709cog1202_4>
+- **Sweller, J., van Merriënboer, J. J. G. & Paas, F. G. W. C. (1998).** Cognitive architecture and instructional design. *Educational Psychology Review* **10**(3), 251–296. <https://doi.org/10.1023/A:1022193728205>
+- **W3C WAI (2023).** *ARIA Authoring Practices Guide (APG).* <https://www.w3.org/WAI/ARIA/apg/>
+- **W3C WAI COGA (2021).** *Making Content Usable for People with Cognitive and Learning Disabilities*, W3C Group Note — Objective 5. <https://www.w3.org/TR/coga-usable/>

@@ -1,6 +1,6 @@
 # CLI reference (`curvebook-cli`)
 
-<!-- Audience: Tier 2 Technical Reference — complete CLI subcommands, schema-typed flags, exit codes, and export options belong here; keep ../get-started.md and ../../linux.html concise for scientists. -->
+<!-- Audience: Tier 2 Technical Reference (reference) — complete CLI subcommands, schema-typed flags, exit codes, and export options belong here; keep ../get-started.md and ../../linux.html concise for scientists. -->
 
 `curvebook-cli` is CurveBook's command-line runner and stdio MCP server. It works without opening the desktop window. Use it to inspect projects, run analyses, export figures, or process many files in a batch.
 

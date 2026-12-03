@@ -1,95 +1,158 @@
 # CurveBook Documentation Design
 
-> **CurveBook Design Triad:** This specification governs **user documentation design** (Diátaxis page types, audience tiers, tutorial rules T1–T11, troubleshooting structure, menu-path verification, and release-notes conventions). For visual tokens and iconography, see [`design-language.md`](design-language.md). For interaction rules, micro-copy, and usability inspection, see [`interface-design.md`](interface-design.md).
+> **CurveBook design triad.** This spec governs the **user manual and release notes**: audiences, page types, writing, tutorials, troubleshooting, label sync, and images. How the app **looks** is in [`design-language.md`](design-language.md); how it **behaves** and what its labels say is in [`interface-design.md`](interface-design.md). Website pages are additionally governed by [`release/github-pages.md`](release/github-pages.md).
 
-Apply these rules whenever creating or editing hand-written user guides under `docs/reference/`, `docs/mcp-for-beginners.md`, or GitHub release notes (verified by `cargo xtask docs-site --check` and `manual_menu_paths`).
+The manual exists so a scientist can get a correct result and trust it. Every rule here serves that.
 
----
+## How to read this spec
 
-## 1. Core Authoring & Audience Rules
-
-- **Lead with the user's task.** Put the steps a person needs to accomplish first. Keep crate names, Rust struct or enum names, roadmap IDs (`R*.*`), internal `QOL-*` tags, and `.rs` test filenames out of user-facing prose (`docs-site --check` fails on roadmap and `QOL-*` IDs in hand-written guides and reports `.rs` filenames). When citing statistical or fitting validation, name only verified published oracle sources and link to the matching evidence document under `docs/evidence/`.
-- **Respect the two-tier audience split.** Every published page carries an `<!-- Audience: Tier 1/2 ... -->` banner (defined in [`release/github-pages.md`](release/github-pages.md#audience-tiers-scientist-guides-vs-technical-references)): **Tier 1 scientist guides** stay short and plain-language, **Tier 2 technical references** hold flags, schemas, equations, and wire formats, and crate paths or roadmap IDs stay in unpublished Tier 3 contributor docs.
-- **Reserve `` `code` `` for literal input and output.** Use inline code only for commands, filenames, file extensions, CLI flags, environment variables, keyboard shortcuts, formula syntax, or exact JSON/option keys. Do not wrap ordinary English terms or menu labels in backticks; write menu paths in bold with single angle-quote separators (for example **File › Export**).
-- **Write short, scannable prose and compact tables.** Aim for one idea per sentence (roughly 20–25 words or fewer) and use numbered lists for step-by-step procedures. Keep table cells to a concise value or short phrase, and place multi-sentence caveats, guards, or exceptions below the table. Use **bold** only for UI labels and key warnings.
-- **Follow repository naming and stability rules.** Prefer lowercase `.pzfx files` and `.prism files` naming (`AGENTS.md` §1), never name competitor products, never hardcode mutable counts in hand-written prose ([Pitfall #2](pitfalls.md#2-hardcoded-headline-counts-going-stale)), and preserve existing `{#anchor}` IDs so inbound links never break.
+- **Scope.** Hand-written pages under `docs/reference/` (published as the manual), [`docs/mcp-for-beginners.md`](mcp-for-beginners.md), and GitHub release notes. Generated pages (`docs/commands.md`, `registry/*`) are never edited by hand; change their source registry instead.
+- **Rule IDs.** Writing rules are `W<n>`, tutorial rules `T1`–`T11`, other page rules `P<n>`. Cite IDs in reviews.
+- **Strength.** **MUST** / **MUST NOT** are binding; **SHOULD** means "do this unless the pull request states a reason"; **MAY** is optional (RFC 2119 / RFC 8174).
+- **Check.** Each rule ends with how it is checked: a named **gate**, a named **test**, or **review**. [§8](#8-verification-and-checklist) summarises what is automated. Release notes are checked by review only.
 
 ---
 
-## 2. Diátaxis Four-Quadrant Architecture
+## 1. Audiences and page types
 
-Every published page belongs to one of four quadrants (Diátaxis; Procida, [diataxis.fr](https://diataxis.fr/)). Mixing quadrants is the most common reason a page reads unnaturally—for example, a tour that lists every menu is reference material wearing a tutorial's title.
+**Audience tiers** (defined in [`release/github-pages.md`](release/github-pages.md#audience-tiers-scientist-guides-vs-technical-references)):
 
-| Quadrant | Reader's question | Orientation | CurveBook home |
+- **Tier 1 scientist guides** are short and plain.
+- **Tier 2 technical references** hold flags, schemas, equations, and wire formats.
+- **Tier 3** contributor docs (unpublished, like this one) hold crate paths and roadmap IDs.
+
+**Page types** follow Diátaxis (Procida). Each published page is exactly one type:
+
+| Type | Reader's need | Oriented to | CurveBook pages |
 |---|---|---|---|
-| **Tutorial** | "Teach me; I am new." | Learning-oriented, practical | `reference/desktop-gui.md`, `mcp-for-beginners.md` |
-| **How-to / Workflow guide** | "Help me do this task." | Goal-oriented, practical | `reference/workflows/*.md`, `reference/get-started.md` |
-| **Reference** | "What exactly does this do?" | Information-oriented, descriptive | `reference/using-the-app.md`, `tables.md`, `analyses.md`, `fitting.md`, `graphs.md`, `files.md`, `settings.md`, `qol.md`, `automation/*`, generated `registry/*` |
-| **Explanation / Troubleshooting** | "Help me understand why / fix what broke." | Understanding & diagnosis | `reference/concepts.md`, `reference/troubleshooting.md`, `reference/privacy-security.md` |
+| **Tutorial** | "Teach me; I'm new." | Learning by doing | `reference/desktop-gui.md`, `mcp-for-beginners.md` |
+| **How-to** | "Help me do this task" or "Help me fix this." | A goal | `reference/workflows/*.md`, `reference/get-started.md`, `reference/troubleshooting.md` |
+| **Reference** | "What exactly does this do?" | Information | `reference/using-the-app.md`, `tables.md`, `analyses.md`, `fitting.md`, `graphs.md`, `files.md`, `settings.md`, `glossary.md`, `qol.md`, `automation/*` |
+| **Explanation** | "Help me understand why." | Understanding | `reference/concepts.md`, `reference/privacy-security.md` |
 
-Name the page type in the audience banner (for example `<!-- Audience: Tier 1 Scientist Guide (tutorial) — ... -->`). When a page needs material from another quadrant, link to that page instead of absorbing it.
+- **P1 One banner per page.** Every published page MUST open with `<!-- Audience: Tier 1 Scientist Guide (<type>) — … -->` or `<!-- Audience: Tier 2 Technical Reference (<type>) — … -->`, where `<type>` is `tutorial`, `how-to`, `reference`, or `explanation`. *Check: gate `cargo xtask docs-site --check` (tier prefix); review (type).*
+- **P2 One type per page.** A page MUST NOT mix types. When it needs material of another type, it links to that page. A tour that lists every menu is reference material wearing a tutorial's title. *Check: review.*
 
 ---
 
-## 3. Tutorial Rules (T1–T11)
+## 2. Writing rules
 
-A tutorial is a lesson, not a tour: the reader learns by doing one real task and succeeding. Apply these rules to `reference/desktop-gui.md` and any future tutorial page:
+- **W1 Lead with the task.** Put the steps the reader needs first; background comes after, or on an explanation page. *Check: review.*
+- **W2 Voice.** Address the reader as "you", in the present tense, active voice, and imperative mood for steps ("Select **Analyze**"). *Check: review.*
+- **W3 Short sentences.** One idea per sentence, about 20 words or fewer. Use numbered lists for procedures. Keep table cells to a value or short phrase; put caveats below the table. *Check: gate `cargo xtask docs-site --check` (Tier 1 average sentence length and code density ceilings, `TIER1_MAX_*` in `xtask/src/docs_site/verify.rs`); review.*
+- **W4 No internals.** User-facing prose MUST NOT contain roadmap IDs (`R*.*`), `QOL-*` tags, crate or Rust type names, or `.rs` file names. To cite statistical validation, name the published reference and link the evidence page under `docs/evidence/`. *Check: gate `cargo xtask docs-site --check`.*
+- **W5 Interface words exactly.** Use the app's own labels, character for character, and the canonical terms in the [glossary](reference/glossary.md) ([`interface-design.md` I6.1](interface-design.md#6-micro-copy-and-labels)). *Check: test `manual_menu_paths` for menu paths; review for other labels.*
+- **W6 Formatting.**
+  - **Bold** marks UI labels and key warnings only.
+  - Menu paths are bold with spaced `›` (U+203A) separators: **File › Export Figure…**.
+  - `Code` marks literal input and output only: commands, file names and extensions, flags, environment variables, formula syntax, JSON keys. Ordinary words and menu labels are never in code.
+  - Keyboard shortcuts are written once for all platforms in code: `Cmd/Ctrl+K`. Keys without a modifier are written alone: `F6`.
+
+  *Check: review.*
+- **W7 Numbers and notation.**
+  - Statistical symbols are italic: *P*, *t*, *F*, *R*², *n*. Results are reported the way the app shows them ([concepts: number formatting](reference/concepts.md#number-and-pvalue-formatting)).
+  - Use the minus sign `−` for negative numbers in prose; keep ASCII `-` in code and in values the reader types.
+  - Put a space between a number and its unit (`10 mM`), except `%` and `°`.
+
+  *Check: review.*
+- **W8 No mutable counts.** Never hard-code counts that change (analyses, commands, locales, tests) in hand-written prose ([pitfall #2](pitfalls.md#2-hardcoded-headline-counts-going-stale)). *Check: review.*
+- **W9 Stable anchors.** Keep existing `{#anchor}` IDs when a heading changes, so inbound links never break. *Check: gate `cargo xtask docs-site --check` (link and fragment check).*
+- **W10 Neutral naming.** Never name competitor products; call imported project files ".pzfx files" and ".prism files" ([AGENTS.md §1](../AGENTS.md#1-non-negotiable-principles)). *Check: gate `cargo xtask brands`.*
+- **W11 Accessible pages.**
+  - Headings go in order (no skipped levels).
+  - Link text names the destination (never "click here").
+  - Tables have a header row.
+  - Every image has alt text that says what the reader should notice, not what the image is ("The fitted curve passes through all points except the 98.5 replicate", not "Screenshot of graph").
+
+  *Check: review.*
+- **W12 Screenshots.**
+  - Crop to the region the text refers to, and place the image next to that text.
+  - Capture in the `Light` theme, English locale, at the default window size.
+  - Re-capture when the interface shown changes.
+  - Decorative whole-window images are not used.
+
+  *Check: review.*
+
+---
+
+## 3. Tutorial rules (T1–T11)
+
+A tutorial is a lesson, not a tour: the reader learns by doing one real task and succeeding. These rules apply to every tutorial page.
 
 | Rule | In practice | Basis |
 |---|---|---|
-| **T1 Promise one concrete outcome.** | Open with what the reader will have made and roughly how long it takes ("By the end you will have fitted a dose-response curve and exported the figure"). | Merrill 2002 (problem-centred); Diátaxis *Tutorials* |
-| **T2 One realistic task, one dataset, start to finish.** | Print a small clean-room dataset on the page and carry it through every step. Do not switch examples mid-page. | Carroll 1990 (real tasks first); Merrill 2002 |
-| **T3 One path only.** | Give one menu route per action. Leave out alternative routes, shortcut lists, and option catalogues; at most one shortcut, after the menu path. Put the rest in reference pages. | Chandler & Sweller 1991 (extraneous load); Kalyuga et al. 2003 (extra detail that helps experts hinders novices); Carroll & Rosson 1987 |
-| **T4 Each step is action plus result.** | Write a step as: the goal (if not obvious), one action, then what the reader should now see. Add "If you see … instead" only for likely mistakes. | van der Meij & Gellevij 2004 (goal, prerequisites, action, reaction, warnings) |
-| **T5 Give checkable expected values.** | State the numbers the reader should see (rounded), taken from a verified oracle run of the exact page dataset, so readers know they did it right. | Merrill 2002 (feedback during application) |
-| **T6 Plan one problem to notice and fix.** | Build a realistic snag into the data (for example an outlier) and let the reader find and fix it with an ordinary feature. | van der Meij & Carroll 1995 (support error recognition and recovery) |
-| **T7 Explain only at the moment of need.** | One or two sentences of "why" beside the step that needs it; link to explanation or reference pages for depth. | Carroll 1990 (minimise reading); Diátaxis *Tutorials* |
-| **T8 Show only what the step needs.** | Crop screenshots to the region the step refers to and place each one directly beside that step. Avoid decorative whole-window images. | Chandler & Sweller 1991 (split attention); Clark & Mayer 2016 (contiguity and coherence) |
-| **T9 Close the loop.** | End with a short "What you learned" list and "Where next" links to how-to guides and reference pages. | Merrill 2002 (integration) |
-| **T10 Teach only verified paths.** | Every GUI step must be performed by a passing five-stage `WorkflowRun` test, cited in an HTML comment beside the step ([Pitfall #6](pitfalls.md#6-treating-semantic-agent-harness-tests-as-proof-of-human-gui-parity)). Expected values (T5) must come from the same engine the test verifies against. | CurveBook rule |
-| **T11 Walk it through as a newcomer.** | Before a release, step through the page as someone who has never used CurveBook. At each step, check that the page has already said everything the step needs, that the control is easy to spot, and that the result tells the reader it worked. Fix every gap. | Wharton et al. 1994 (cognitive walkthrough); Carroll 1990 |
+| **T1 Promise one concrete outcome.** | Open with what the reader will have made and about how long it takes ("By the end you will have fitted a dose-response curve and exported the figure"). | Merrill 2002; Diátaxis *Tutorials* |
+| **T2 One realistic task, one dataset, start to finish.** | Print a small original dataset on the page and use it in every step. Do not switch examples. | Carroll 1990; Merrill 2002 |
+| **T3 One path only.** | Give one menu route per action and at most one shortcut, after the menu path. Leave alternatives, shortcut lists, and option catalogues to reference pages. | Chandler & Sweller 1991; Kalyuga et al. 2003; Carroll & Rosson 1987 |
+| **T4 Each step is action plus result.** | Write the goal (if not obvious), one action, then what the reader should now see. Add "If you see … instead" only for likely mistakes. | van der Meij & Gellevij 2004 |
+| **T5 Give checkable expected values.** | State the numbers the reader should see, rounded, taken from an engine run of the exact page dataset. | Merrill 2002 |
+| **T6 Plan one problem to notice and fix.** | Build a realistic snag into the data (an outlier, for example) and let the reader find and fix it with an ordinary feature. | van der Meij & Carroll 1995 |
+| **T7 Explain only at the moment of need.** | One or two sentences of "why" beside the step that needs it; link to explanation pages for more. | Carroll 1990; Diátaxis *Tutorials* |
+| **T8 Show only what the step needs.** | Follow W12; one cropped image per step that needs one. | Chandler & Sweller 1991; Clark & Mayer 2016 |
+| **T9 Close the loop.** | End with a short "What you learned" list and "Where next" links to how-to and reference pages. | Merrill 2002 |
+| **T10 Teach only verified paths.** | Every GUI step MUST be covered by a passing five-stage `WorkflowRun` test. Name the test in an HTML comment directly above the first step it covers, with the step range (`<!-- Verified GUI path (steps 1–7): <test name> -->`). Expected values (T5) come from the same engine that test checks against, recorded in an HTML comment ([pitfall #6](pitfalls.md#6-treating-semantic-agent-harness-tests-as-proof-of-human-gui-parity)). | CurveBook rule |
+| **T11 Walk it through as a newcomer.** | Before a release, step through the page as someone who has never used CurveBook. At each step ask the two walkthrough questions in [`interface-design.md` §13](interface-design.md#13-cognitive-walkthrough-streamlined), and also check the page has already said everything the step needs. Fix every gap. | Spencer 2000; Carroll 1990 |
 
-How-to / workflow guides (`reference/workflows/*.md`) follow **T4**, **T7**, and **T10**, but may assume the reader knows the basics and may offer alternatives.
-
----
-
-## 4. Troubleshooting Rules (Symptom → Cause → Fix)
-
-Entries in [`reference/troubleshooting.md`](reference/troubleshooting.md) must follow a uniform three-part pattern so a blocked scientist can scan by what they see on screen:
-
-1. **Symptom:** state the exact error message, warning, or visible behaviour the user sees (never an internal module name).
-2. **Cause:** give one plain-language sentence explaining why it happened.
-3. **Fix:** give numbered, concrete recovery steps using exact current UI labels or CLI flags. Never document workarounds that contradict the app or cite retired shortcuts.
+*Check: review; T10 test names by review (a cited test that does not exist fails nothing today).*
 
 ---
 
-## 5. Menu-Path & Label Sync Rules
+## 4. How-to, reference, and explanation pages
 
-- **One concept, one label (U3 & U12):** menu items, button labels, dialog titles, and `Analyze` entries in the manual must match the live desktop app (`crates/ui-egui/src/menus/` and `crates/ui-egui/locales/catalog.tsv`) character for character, including Title Case and en dashes (`–`) in multi-person eponyms ([`interface-design.md` §2](interface-design.md#2-micro-copy-labeling--analysis-parameter-dialog-footers)).
-- **Automated verification:** [`crates/ui-egui/tests/ui_shell_suite/manual_menu_paths.rs`](../crates/ui-egui/tests/ui_shell_suite/manual_menu_paths.rs) parses bold **Menu › Item** paths across `docs/reference/**/*.md` and fails if any path drifts from the live menu bar or `Analyze` catalog. Run `cargo test --locked -p curvebook-ui-egui --test ui_shell_suite manual_menu_paths` whenever changing menus, labels, or manual steps.
-
----
-
-## 6. Release-Notes Conventions
-
-Drafted GitHub releases follow the [Release Notes Template](release/releasing.md#release-notes-template) (adapted from The Good Docs Project, `MIT-0`):
-
-- Group changes into user-facing sections (**Highlights**, **New features**, **Improvements**, **Bug fixes**, **Breaking changes**, **Known issues**).
-- Delete any empty section **except** **Known issues** (keep it even if none are new, or link to [`reference/troubleshooting.md`](reference/troubleshooting.md)).
-- Write each bullet from the scientist's perspective—what changed and why it helps—without roadmap IDs, crate paths, or raw commit titles.
+- **P3 How-to guides** follow T4, T7, and T10. They MAY assume the basics and MAY offer alternatives. The title names the goal ("Convert .pzfx files to CSV"). *Check: review.*
+- **P4 Reference pages** describe, completely and neutrally, what each option, analysis, or format does. They are organised like the product (one section per menu, analysis, or table type), not like a task. They do not teach or persuade. *Check: review.*
+- **P5 Explanation pages** answer "why" and "what does this mean" (methods, assumptions, design choices) and link to reference pages for details. *Check: review.*
 
 ---
 
-## 7. Documentation PR Checklist
+## 5. Troubleshooting
 
-Before merging any change to `docs/reference/` or `docs/mcp-for-beginners.md`, verify:
+[`reference/troubleshooting.md`](reference/troubleshooting.md) is a problem-oriented how-to page. Every entry follows **Symptom → Cause → Fix**:
 
-- [ ] Page has an accurate `<!-- Audience: Tier 1/2 (<Diátaxis type>) -->` banner and does not mix Diátaxis quadrants.
-- [ ] Every bold **Menu › Item** path and UI label matches the live app (`manual_menu_paths` passes).
-- [ ] Tutorials satisfy T1–T11 and cite passing `WorkflowRun` tests (T10) with oracle-verified expected values (T5).
-- [ ] Troubleshooting entries follow **Symptom → Cause → Fix**.
-- [ ] No roadmap IDs, `QOL-*` tags, crate paths, competitor names, or hardcoded mutable counts appear in user-facing prose.
-- [ ] `cargo xtask docs-site --check` passes cleanly.
+- **P6 Symptom.** The heading is what the reader sees: the exact message text, or the visible behaviour. Never an internal module name. Exact message text makes the entry findable by search. *Check: review.*
+- **P7 Cause.** One plain sentence on why it happened. *Check: review.*
+- **P8 Fix.** Numbered steps using current interface labels or CLI flags. Never describe a workaround that contradicts the app, and never cite a retired shortcut. *Check: review.*
+
+---
+
+## 6. Labels and menu paths
+
+- **P9 Match the app.** Menu items, buttons, dialog titles, tabs, and **Analyze** entries in the manual MUST match the app (`crates/ui-egui/src/menus/`, `crates/ui-egui/locales/catalog.tsv`) character for character, including Title Case, "…", and en dashes in eponyms ([`interface-design.md` §6](interface-design.md#6-micro-copy-and-labels)). *Check: see the scope note.*
+- **Scope of the automated check.** The test [`manual_menu_paths`](../crates/ui-egui/tests/ui_shell_suite/manual_menu_paths.rs) parses every bold **Menu › Item** path in `docs/reference/**/*.md` and fails if a path is missing from the live menu bar or **Analyze** catalog. It does not check button labels, dialog titles, tabs, or `mcp-for-beginners.md`; those are checked by review. Run it whenever you change menus, labels, or manual steps:
+
+  ```bash
+  cargo test --locked -p curvebook-ui-egui --test ui_shell_suite manual_menu_paths
+  ```
+
+---
+
+## 7. Release notes
+
+Draft GitHub releases follow the [release notes template](release/releasing.md#release-notes-template) (adapted from The Good Docs Project, `MIT-0`).
+
+- **P10 Sections.** Group changes as **Highlights**, **New features**, **Improvements**, **Bug fixes**, **Breaking changes**, and **Known issues**. Delete empty sections, except **Known issues**: always keep it, and if there is nothing new to report, link to [troubleshooting](reference/troubleshooting.md). *Check: review.*
+- **P11 Scientist's view.** Each bullet says what changed and why it helps, in the reader's words, without roadmap IDs, crate paths, or raw commit titles. *Check: review.*
+
+---
+
+## 8. Verification and checklist
+
+| Check | Verifies | Rules |
+|---|---|---|
+| `cargo xtask docs-site --check` | Audience banner tier; no roadmap IDs, `QOL-*` tags, `.rs` references, or repository paths in published guides; Tier 1 readability ceilings; links and fragments | P1, W3, W4, W9 |
+| `manual_menu_paths` test | Bold menu paths in `docs/reference/` exist in the app | W5, P9 (menu paths only) |
+| `cargo xtask brands` | No competitor names | W10 |
+| Review | Everything else, including page type, tutorial rules, T10 test names, images, and release notes | — |
+
+Before merging a change to `docs/reference/` or `docs/mcp-for-beginners.md`:
+
+- [ ] The banner names the right tier and page type, and the page sticks to that type (P1, P2).
+- [ ] Every label matches the app, and `manual_menu_paths` passes (W5, P9).
+- [ ] Tutorials satisfy T1–T11; every cited `WorkflowRun` test exists and passes (T10).
+- [ ] Troubleshooting entries follow Symptom → Cause → Fix (P6–P8).
+- [ ] No internals, competitor names, or hard-coded counts (W4, W8, W10).
+- [ ] Every new image has alt text and follows W12.
+- [ ] `cargo xtask docs-site --check` passes.
 
 ---
 
@@ -102,7 +165,7 @@ Before merging any change to `docs/reference/` or `docs/mcp-for-beginners.md`, v
 - **Kalyuga, S., Ayres, P., Chandler, P. & Sweller, J. (2003).** The expertise reversal effect. *Educational Psychologist* **38**(1), 23–31. <https://doi.org/10.1207/S15326985EP3801_4>
 - **Merrill, M. D. (2002).** First principles of instruction. *Educational Technology Research and Development* **50**(3), 43–59. <https://doi.org/10.1007/BF02505024>
 - **Procida, D.** *Diátaxis: a systematic approach to technical documentation authoring.* <https://diataxis.fr/>
+- **Spencer, R. (2000).** The streamlined cognitive walkthrough method, working around social constraints encountered in a software development company. *Proceedings of CHI 2000*, 353–359. ACM. <https://doi.org/10.1145/332040.332456>
 - **The Good Docs Project.** *Release notes template* (`MIT-0`). <https://gitlab.com/tgdp/templates>
 - **van der Meij, H. & Carroll, J. M. (1995).** Principles and heuristics for designing minimalist instruction. *Technical Communication* **42**(2), 243–261.
 - **van der Meij, H. & Gellevij, M. (2004).** The four components of a procedure. *IEEE Transactions on Professional Communication* **47**(1), 5–14. <https://doi.org/10.1109/TPC.2004.824292>
-- **Wharton, C., Rieman, J., Lewis, C. & Polson, P. (1994).** The cognitive walkthrough method: A practitioner's guide. In J. Nielsen & R. L. Mack (Eds.), *Usability Inspection Methods* (pp. 105–140). Wiley.

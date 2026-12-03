@@ -225,7 +225,7 @@ fn radio_row(ui: &mut Ui, text: &str, name: &str, selected: bool, enabled: bool)
     enabled && resp.clicked()
 }
 
-/// Leading-aligned affirmative toggle switch (`docs/design-language.md` §4). Returns `true` when toggled.
+/// Leading-aligned affirmative toggle switch (`docs/design-language.md` §7). Returns `true` when toggled.
 pub fn switch(ui: &mut Ui, label: &str, value: bool, enabled: bool) -> bool {
     let t = Tokens::get(ui.ctx());
     let m = t.metrics;
@@ -311,7 +311,7 @@ pub fn ghost_button(ui: &mut Ui, text: &str, selected: bool) -> Response {
     resp
 }
 
-/// Equal-width segmented control on a shared `surface_recessed` track (`docs/design-language.md` §4).
+/// Equal-width segmented control on a shared `surface_recessed` track (`docs/design-language.md` §7).
 /// Returns the clicked segment index when changed.
 pub fn segmented_control(ui: &mut Ui, options: &[&str], selected: usize) -> Option<usize> {
     if options.is_empty() {

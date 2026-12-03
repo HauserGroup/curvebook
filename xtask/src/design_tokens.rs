@@ -1,5 +1,5 @@
 //! `cargo xtask design-tokens`: ratcheting gate on raw colour constructors and raw size pairs
-//! inside `crates/ui-egui/src/` (`docs/design-language.md` §5) plus `R20.16` popup sizing parity.
+//! inside `crates/ui-egui/src/` (`docs/design-language.md` §11) plus `R20.16` popup sizing parity.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
