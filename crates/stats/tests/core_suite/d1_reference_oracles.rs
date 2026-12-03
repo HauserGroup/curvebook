@@ -1718,6 +1718,87 @@ fn oracle_roc_curve_auc_delong_and_hanley_mcneil() {
     assert!(!unp_cmp.correlated && unp_cmp.se_diff > paired_cmp.se_diff);
 }
 
+#[test]
+fn oracle_roc_curve_newcombe_score_ci() {
+    // D1 Provenance: Python 3.13 + mpmath (50-digit precision, findroot) solving Newcombe (2006,
+    // Stat Med 25(4):559-573, Part 2, Method 5, doi:10.1002/sim.2324), 2026-12-03.
+    let ctrl_a = [1.2, 1.8, 2.1, 2.5, 2.9, 3.3, 3.6, 4.1];
+    let case_a = [2.7, 3.4, 3.9, 4.4, 4.8, 5.2, 5.9, 6.3, 6.8, 7.4];
+
+    // 1. Standard 95% and 99% CIs on (n0=8, n1=10, AUC=0.9125) — naturally bounded inside (0, 1).
+    let nc_95 = roc_curve_analysis(&ctrl_a, &case_a, RocCiMethod::Newcombe, conf_95()).unwrap();
+    assert_approx_eq(nc_95.auc, 0.9125, 1e-12, 0.0, "Newcombe AUC");
+    assert_approx_eq(nc_95.se, 0.073_824_157_636_266_36, 1e-12, 1e-12, "Newcombe SE (95%)");
+    assert_approx_eq(nc_95.ci.0, 0.652_153_138_656_026_1, 1e-11, 1e-11, "Newcombe CI lo (95%)");
+    assert_approx_eq(nc_95.ci.1, 0.980_687_646_324_950_0, 1e-11, 1e-11, "Newcombe CI hi (95%)");
+
+    let nc_99 = roc_curve_analysis(&ctrl_a, &case_a, RocCiMethod::Newcombe, ConfidenceLevel::new(0.99).unwrap()).unwrap();
+    assert_approx_eq(nc_99.ci.0, 0.552_500_549_694_973_1, 1e-11, 1e-11, "Newcombe CI lo (99%)");
+    assert_approx_eq(nc_99.ci.1, 0.986_737_904_705_294_2, 1e-11, 1e-11, "Newcombe CI hi (99%)");
+
+    // 2. Worked examples: (n0=50, n1=50, AUC=0.9), (n0=10, n1=10, AUC=0.8), (n0=20, n1=5, AUC=0.8).
+    let ctrl_50: Vec<f64> = (0..50).map(f64::from).collect();
+    let mut case_50 = vec![100.0; 45];
+    case_50.extend(std::iter::repeat_n(-1.0, 5));
+    let nc_50 = roc_curve_analysis(&ctrl_50, &case_50, RocCiMethod::Newcombe, conf_95()).unwrap();
+    assert_approx_eq(nc_50.auc, 0.9, 1e-12, 0.0, "Newcombe worked 50/50 AUC");
+    assert_approx_eq(nc_50.se, 0.032_123_863_150_811_38, 1e-12, 1e-12, "Newcombe worked 50/50 SE");
+    assert_approx_eq(nc_50.ci.0, 0.815_916_351_642_687_2, 1e-11, 1e-11, "Newcombe worked 50/50 lo");
+    assert_approx_eq(nc_50.ci.1, 0.946_221_823_234_212_2, 1e-11, 1e-11, "Newcombe worked 50/50 hi");
+
+    let ctrl_10: Vec<f64> = (0..10).map(f64::from).collect();
+    let mut case_10 = vec![100.0; 8];
+    case_10.extend(std::iter::repeat_n(-1.0, 2));
+    let nc_10 = roc_curve_analysis(&ctrl_10, &case_10, RocCiMethod::Newcombe, conf_95()).unwrap();
+    assert_approx_eq(nc_10.auc, 0.8, 1e-12, 0.0, "Newcombe worked 10/10 AUC");
+    assert_approx_eq(nc_10.se, 0.101_980_390_271_855_7, 1e-12, 1e-12, "Newcombe worked 10/10 SE");
+    assert_approx_eq(nc_10.ci.0, 0.541_800_987_257_357_1, 1e-11, 1e-11, "Newcombe worked 10/10 lo");
+    assert_approx_eq(nc_10.ci.1, 0.925_519_815_922_747_6, 1e-11, 1e-11, "Newcombe worked 10/10 hi");
+
+    let ctrl_20: Vec<f64> = (0..20).map(f64::from).collect();
+    let case_5 = [100.0, 100.0, 100.0, 100.0, -1.0];
+    let nc_asym = roc_curve_analysis(&ctrl_20, &case_5, RocCiMethod::Newcombe, conf_95()).unwrap();
+    assert_approx_eq(nc_asym.auc, 0.8, 1e-12, 0.0, "Newcombe asym 20/5 AUC");
+    assert_approx_eq(nc_asym.se, 0.113_333_333_333_333_33, 1e-12, 1e-12, "Newcombe asym 20/5 SE");
+    assert_approx_eq(nc_asym.ci.0, 0.511_593_926_968_869_8, 1e-11, 1e-11, "Newcombe asym 20/5 lo");
+    assert_approx_eq(nc_asym.ci.1, 0.932_571_782_869_338_4, 1e-11, 1e-11, "Newcombe asym 20/5 hi");
+
+    // 3. Analytical boundary factoring at AUC == 1.0 and AUC == 0.0 (n0=5, n1=5).
+    let (sep_c, sep_k) = ([1.0, 2.0, 3.0, 4.0, 5.0], [10.0, 20.0, 30.0, 40.0, 50.0]);
+    let nc_sep = roc_curve_analysis(&sep_c, &sep_k, RocCiMethod::Newcombe, conf_95()).unwrap();
+    assert_approx_eq(nc_sep.auc, 1.0, 1e-12, 0.0, "Newcombe sep AUC");
+    assert_approx_eq(nc_sep.se, 0.0, 1e-12, 0.0, "Newcombe sep SE");
+    assert_approx_eq(nc_sep.ci.0, 0.642_702_823_931_043_1, 1e-11, 1e-11, "Newcombe sep lo");
+    assert_approx_eq(nc_sep.ci.1, 1.0, 1e-12, 0.0, "Newcombe sep hi");
+
+    let nc_rev = roc_curve_analysis(&sep_k, &sep_c, RocCiMethod::Newcombe, conf_95()).unwrap();
+    assert_approx_eq(nc_rev.auc, 0.0, 1e-12, 0.0, "Newcombe rev AUC");
+    assert_approx_eq(nc_rev.ci.0, 0.0, 1e-12, 0.0, "Newcombe rev lo");
+    assert_approx_eq(nc_rev.ci.1, 0.357_297_176_068_956_9, 1e-11, 1e-11, "Newcombe rev hi");
+
+    // 4. All-tied (AUC=0.5), heavy ties (AUC=0.75), and single-subject groups (n0=10,n1=1 and n0=1,n1=1).
+    let nc_tied = roc_curve_analysis(&[5.0; 5], &[5.0; 5], RocCiMethod::Newcombe, conf_95()).unwrap();
+    assert_approx_eq(nc_tied.se, 0.191_485_421_551_267_62, 1e-12, 1e-12, "Newcombe tied SE");
+    assert_approx_eq(nc_tied.ci.0, 0.205_613_057_289_471_42, 1e-11, 1e-11, "Newcombe tied lo");
+    assert_approx_eq(nc_tied.ci.1, 0.794_386_942_710_528_6, 1e-11, 1e-11, "Newcombe tied hi");
+
+    let nc_ties = roc_curve_analysis(&[1.0, 1.0, 1.0, 2.0, 2.0, 2.0], &[1.0, 2.0, 2.0, 2.0, 3.0, 3.0], RocCiMethod::Newcombe, conf_95()).unwrap();
+    assert_approx_eq(nc_ties.auc, 0.75, 1e-12, 0.0, "Newcombe heavy ties AUC");
+    assert_approx_eq(nc_ties.se, 0.146_892_412_848_250_8, 1e-12, 1e-12, "Newcombe heavy ties SE");
+    assert_approx_eq(nc_ties.ci.0, 0.415_687_534_613_062_7, 1e-11, 1e-11, "Newcombe heavy ties lo");
+    assert_approx_eq(nc_ties.ci.1, 0.920_966_813_733_780_7, 1e-11, 1e-11, "Newcombe heavy ties hi");
+
+    let c10: Vec<f64> = (1..=10).map(f64::from).collect();
+    let nc_single = roc_curve_analysis(&c10, &[9.5], RocCiMethod::Newcombe, conf_95()).unwrap();
+    assert_approx_eq(nc_single.se, 0.178_510_584_302_819_34, 1e-12, 1e-12, "Newcombe single-case SE");
+    assert_approx_eq(nc_single.ci.0, 0.325_292_682_853_379_7, 1e-11, 1e-11, "Newcombe single-case lo");
+    assert_approx_eq(nc_single.ci.1, 0.993_063_822_355_097_4, 1e-11, 1e-11, "Newcombe single-case hi");
+
+    let nc_1_1 = roc_curve_analysis(&[1.0], &[2.0], RocCiMethod::Newcombe, conf_95()).unwrap();
+    assert_approx_eq(nc_1_1.ci.0, 0.206_549_314_377_237_4, 1e-11, 1e-11, "Newcombe n0=1,n1=1 sep lo");
+    assert_approx_eq(nc_1_1.ci.1, 1.0, 1e-12, 0.0, "Newcombe n0=1,n1=1 sep hi");
+}
+
 // ============================================================================
 // 10. Kaplan-Meier, Greenwood CI, Number-at-Risk, Log-Rank, Gehan, Cox PH
 // ============================================================================

@@ -1875,3 +1875,35 @@ fn statistical_fallback_and_scope_disclosure_accuracy() {
         &["arithmetic mean, SD, SEM, median, IQR, range"],
     );
 }
+
+#[test]
+fn roc_newcombe_shorthand_and_methods_report() {
+    let mut tbl = ColumnTable::new(ColumnDesignHint::default(), 2, 5).unwrap();
+    tbl.data_sets[0].title = String::from("Controls");
+    tbl.data_sets[1].title = String::from("Cases");
+    for (r, (&c, &k)) in [1.0, 2.0, 3.0, 4.0, 5.0].iter().zip([3.5, 4.5, 5.5, 6.5, 7.5].iter()).enumerate() {
+        tbl.data_sets[0].cells[r][0] = Cell::number(c);
+        tbl.data_sets[1].cells[r][0] = Cell::number(k);
+    }
+    let ds = DataSheet::new("col-roc", "ROC Study", TableArchetype::Column(tbl)).unwrap();
+    let mut session = session_with("ROC Newcombe", vec![ds]);
+
+    let out = session
+        .execute(
+            "analysis.run",
+            json!({
+                "source_sheet_id": "col-roc",
+                "sheet_id": "res-roc-newcombe",
+                "kind": "roc",
+                "ci_method": "newcombe",
+            }),
+        )
+        .unwrap();
+    let rs_id = out.payload["sheet_id"].as_str().unwrap_or("res-roc-newcombe");
+    let rs = session.document().result_sheet(&SheetId::new(rs_id)).unwrap();
+    assert!(matches!(rs.analysis.kind, AnalysisKind::RocCurve(r) if r.ci_method == curvebook_doc::RocCiMethod::Newcombe));
+
+    let md = generate_methods_report(session.document(), &SheetId::new(rs_id), ReportFormat::Markdown).unwrap();
+    assert!(md.contains("Newcombe (2006) score-type confidence interval"), "missing Newcombe prose: {md}");
+    assert_clean_room_prose(&md);
+}

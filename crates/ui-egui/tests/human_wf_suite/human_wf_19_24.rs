@@ -243,7 +243,7 @@ fn wf20_human_roc_curve_and_cochran_armitage_trend() -> TestRes {
         ref_roc_tbl.data_sets[1].cells[r][0] = Cell::number(vals[1]);
     }
     let mut ref_roc_doc = ProjectDocument::new("WF-20 ROC Oracle").map_err(|e| e.to_string())?;
-    let ref_roc_ds = DataSheet::new("ref-roc-col", "ROC Controls Cases", TableArchetype::Column(ref_roc_tbl)).map_err(|e| e.to_string())?;
+    let ref_roc_ds = DataSheet::new("ref-roc-col", "ROC Controls Cases", TableArchetype::Column(ref_roc_tbl.clone())).map_err(|e| e.to_string())?;
     ref_roc_doc.add_data_sheet(ref_roc_ds).map_err(|e| e.to_string())?;
     let roc_kind = serde_json::to_value(AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil })).map_err(|e| e.to_string())?;
     run.verify_reference(
@@ -268,6 +268,29 @@ fn wf20_human_roc_curve_and_cochran_armitage_trend() -> TestRes {
         .check_graph(|gui_gs, _ref_gs| {
             ensure(gui_gs.spec.kind == GraphKind::Diagnostic(DiagnosticPlotKind::RocCurve), "WF-20 expected Diagnostic RocCurve GraphKind")
         }),
+    )?;
+
+    // Switch ROC CI method to Newcombe (2006) score interval via Cmd+T and verify against headless oracle.
+    run.select_sheet(&roc_rs_id)?;
+    run.open_cmd_t()?;
+    run.click("edit.roc.newcombe")?;
+    run.commit_modal_ok()?;
+    {
+        let rs = run.document().result_sheet(&roc_rs_id).ok_or("WF-20 missing ROC ResultSheet")?;
+        ensure(matches!(rs.analysis.kind, AnalysisKind::RocCurve(ref r) if r.ci_method == RocCiMethod::Newcombe), "expected Newcombe ROC")?;
+    }
+    let mut ref_roc_nc_doc = ProjectDocument::new("WF-20 ROC Newcombe Oracle").map_err(|e| e.to_string())?;
+    let ref_roc_nc_ds = DataSheet::new("ref-roc-nc", "ROC Controls Cases", TableArchetype::Column(ref_roc_tbl)).map_err(|e| e.to_string())?;
+    ref_roc_nc_doc.add_data_sheet(ref_roc_nc_ds).map_err(|e| e.to_string())?;
+    let roc_nc_kind = serde_json::to_value(AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::Newcombe })).map_err(|e| e.to_string())?;
+    run.verify_reference(
+        ReferenceSpec::for_result(roc_rs_id.clone(), move |sess| {
+            sess.execute("analysis.run", json!({ "source_sheet_id": "ref-roc-nc", "kind": roc_nc_kind })).map(|_| ()).map_err(|e| e.to_string())
+        })
+        .with_reference_document(ref_roc_nc_doc)
+        .scalar("Area under ROC curve (AUC)", None, 1e-9, 1e-9)
+        .scalar("AUC Std. Error", None, 1e-9, 1e-9)
+        .tab_cell(0, 0, 2, 1e-9, 1e-9),
     )?;
 
     // 2. 2x3 ordered Contingency table (`wf_datasets::contingency_2x3_trend`) -> R5 enables Cochran-Armitage trend.

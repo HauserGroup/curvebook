@@ -155,6 +155,7 @@ pub(super) fn render_misc_stats_design(
                 [
                     RadioItem::new("edit.roc.delong", "DeLong et al. (1988) structural components", RocCiMethod::DeLong),
                     RadioItem::new("edit.roc.hanley", "Hanley & McNeil (1982) approximation", RocCiMethod::HanleyMcNeil),
+                    RadioItem::new("edit.roc.newcombe", "Newcombe (2006) score interval", RocCiMethod::Newcombe),
                 ],
                 |&m| r.ci_method == m,
             ) {

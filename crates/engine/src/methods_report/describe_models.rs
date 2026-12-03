@@ -372,6 +372,7 @@ pub(super) fn describe_roc(s: &RocSpec) -> Vec<ReportBlock> {
     let ci_method = match s.ci_method {
         RocCiMethod::DeLong => "DeLong nonparametric variance estimation",
         RocCiMethod::HanleyMcNeil => "Hanley-McNeil binomial standard-error approximation",
+        RocCiMethod::Newcombe => "Newcombe (2006) score-type confidence interval",
     };
     vec![ReportBlock::Paragraph(vec![plain(format!(
         "Diagnostic discrimination was quantified via Receiver Operating Characteristic (ROC) curve analysis, computing sensitivity, specificity, Youden's J optimal cutpoint, and area under the curve (AUC) with confidence intervals via {ci_method}."

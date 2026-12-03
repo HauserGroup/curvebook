@@ -961,7 +961,7 @@ pub const ALL_ANALYSIS_DESCRIPTORS: [AnalysisKindDescriptor; AnalysisKindId::COU
         serde_variant: "RocCurve",
         title: "ROC Curve Analysis",
         short_label: "ROC Curve",
-        description: "Receiver operating characteristic curves, DeLong/Hanley–McNeil AUC confidence intervals, Youden cutoffs, and AUC comparison.",
+        description: "Receiver operating characteristic curves, DeLong/Hanley–McNeil/Newcombe AUC confidence intervals, Youden cutoffs, and AUC comparison.",
         domain: AnalysisDomainKind::Stats,
         recompute_strategy: AnalysisRecomputeStrategy::Stats,
         ui_category: AnalysisUiCategory::Column,

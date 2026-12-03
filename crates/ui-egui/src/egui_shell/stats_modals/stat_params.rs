@@ -321,6 +321,7 @@ pub fn resolve_stat_params_banner(app: &UiApp, spec: &curvebook_doc::AnalysisSpe
             let ci = match r.ci_method {
                 curvebook_doc::RocCiMethod::DeLong => "DeLong (1988)",
                 curvebook_doc::RocCiMethod::HanleyMcNeil => "Hanley-McNeil",
+                curvebook_doc::RocCiMethod::Newcombe => "Newcombe (2006) score",
             };
             (String::from("Parameters: ROC Curve Analysis"), format!("AUC + {ci} CI ({conf:.0}%)"))
         }

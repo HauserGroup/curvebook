@@ -720,7 +720,7 @@ pub const SUMMARY_MODE_MATRIX: [SummaryModeMatrixRow; SummaryModeProcedure::COUN
         analysis_kind_id: AnalysisKindId::RocCurve,
         label: "ROC curve analysis",
         table_kinds: COL_ONLY,
-        reference_citation: "DeLong et al. (1988); Hanley & McNeil (1982) (requires subject-level scores)",
+        reference_citation: "DeLong et al. (1988); Hanley & McNeil (1982); Newcombe (2006) (requires subject-level scores)",
         cells: SummaryModeRowCells::all(SummaryModeSupport::Refused(SummaryModeRefusalReason::RequiresRawReplicates)),
     },
     SummaryModeMatrixRow {

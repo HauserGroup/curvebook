@@ -2294,12 +2294,14 @@ pub enum RocCiMethod {
     /// Nonparametric structural-components U-statistic variance of DeLong, DeLong, & Clarke-Pearson (1988).
     #[default]
     DeLong,
+    /// Score-type confidence interval of Newcombe (2006, Part 2, Method 5) using the symmetric Hanley–McNeil variance model.
+    Newcombe,
 }
 
 /// Receiver Operating Characteristic (ROC) curve analysis specification (`crates/stats::roc`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub struct RocSpec {
-    /// Variance estimator (`DeLong` or `HanleyMcNeil`) used for the AUC standard error, *z*-test against `0.5`, and confidence interval at [`AnalysisSpec::confidence_level`].
+    /// Confidence-interval estimator (`DeLong`, `HanleyMcNeil`, or `Newcombe`) used for the AUC standard error, *z*-test against `0.5`, and confidence interval at [`AnalysisSpec::confidence_level`].
     pub ci_method: RocCiMethod,
 }
 
