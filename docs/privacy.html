@@ -51,7 +51,7 @@
     <main id="main" tabindex="-1">
       <div class="overview doc-body">
         <section id="summary" aria-labelledby="policy-title" tabindex="-1">
-          <p class="eyebrow">Privacy policy · Effective 2026-11-18 · Updated 2026-12-02</p>
+          <p class="eyebrow">Privacy policy · Effective 2026-11-18 · Updated 2026-12-03</p>
           <h1 id="policy-title">Local by design.<br><span>Zero telemetry.</span></h1>
           <p class="lead">CurveBook runs locally on your computer. It collects no personal data, sends no telemetry or crash reports, makes no outbound network connections, and has no auto-updater.</p>
           <p>This page is the full technical privacy disclosure. It covers on-device storage paths, local control ports, and hosting operators. For a quick overview of CurveBook, start with the <a href="index.html">home page</a> or the <a href="faq.html">FAQ</a>.</p>
@@ -130,7 +130,8 @@
           <ul>
             <li><strong>Microsoft Store:</strong> Downloading, licensing, and receiving Store-delivered package updates for the Windows MSIX distribution (<code>JakobSture.CurveBook</code>) are governed by Microsoft’s Privacy Statement and your Windows privacy settings. CurveBook adds no Store telemetry or in-app tracking SDKs.</li>
             <li><strong>GitHub Releases and repository hosting:</strong> Downloads of installers, archives, <code>SHA256SUMS.txt</code>, and Sigstore build provenance attestations from <a href="https://github.com/HauserGroup/curvebook">github.com/HauserGroup/curvebook <span aria-hidden="true">↗</span></a> are governed by GitHub’s Privacy Statement. The same statement covers browsing repository files and participating in issues or discussions.</li>
-            <li><strong>GitHub Pages (this website):</strong> <code>index.html</code>, <code>privacy.html</code>, and the reference manual under <code>manual/</code> are static HTML and CSS pages with no JavaScript, cookies, analytics, or external asset requests. Each page has one search box. If you use it, your browser sends your search words and your IP address to Cloudflare, which serves <code>search.curvebook.org</code>. The search words are used only to build the results page and are not stored. If you do not search, your browser never contacts Cloudflare. They are served with <code>Referrer-Policy: no-referrer</code> and a strict <code>Content-Security-Policy</code>. As the web host, GitHub Pages logs visitor IP addresses for security and operational reliability under GitHub’s Privacy Statement.</li>
+            <li><strong>GitHub Pages (this website):</strong> <code>index.html</code>, <code>privacy.html</code>, and the reference manual under <code>manual/</code> are static HTML and CSS pages with no JavaScript, cookies, analytics, or external asset requests. All pages on <code>curvebook.org</code> are served with <code>Referrer-Policy: no-referrer</code> and a strict <code>Content-Security-Policy</code>. As the web host, GitHub Pages logs visitor IP addresses for security and operational reliability under GitHub’s Privacy Statement.</li>
+            <li><strong>Website search (<code>search.curvebook.org</code>, Cloudflare):</strong> Each published page includes one plain HTML search form. If you submit a search, your browser sends your search words and IP address to Cloudflare, which serves <code>search.curvebook.org</code> under Cloudflare’s Privacy Policy. Search words are used only in memory to render the results page, are not stored, and set no cookies; results pages send <code>Referrer-Policy: no-referrer</code>, <code>Cache-Control: no-store</code>, and <code>X-Robots-Tag: noindex</code>. If you never search, your browser never contacts Cloudflare.</li>
           </ul>
         </section>
       </div>
@@ -142,8 +143,9 @@
         <div class="download-content">
           <div>
             <h2 id="changes-title">Change history</h2>
-            <p><strong>Effective date:</strong> 2026-11-18 · <strong>Last reviewed:</strong> 2026-12-02</p>
+            <p><strong>Effective date:</strong> 2026-11-18 · <strong>Last reviewed:</strong> 2026-12-03</p>
             <p>Maintainers review and update this policy whenever a change affects local storage locations, loopback sockets, or the <code>cargo xtask telemetry</code> verification rules. Material updates are recorded here and in the public Git commit log.</p>
+            <p><strong>2026-12-03:</strong> Documented the optional website search box on <code>search.curvebook.org</code> (served by Cloudflare with no cookies or query storage; contacted only when a visitor submits a search).</p>
             <p><strong>2026-12-02:</strong> Removed the retired <code>curvebook-web</code> WebAssembly browser bundle section from active disclosures after WebAssembly scaffolding was retired from the workspace.</p>
             <p><strong>2026-11-27.</strong> Browser delivery was removed from the 1.0 release plan.</p>
             <p><strong>2026-11-23:</strong> Pre-Beta review. Added the Documentation navigation link and updated the <code>ops.journal</code> disclosure to describe the versioned <code>v2</code> CRC-32 write-ahead journal. Clarified that Beta releases omit Linux Flatpak packages and the <code>curvebook-web</code> bundle, which is deferred to <code>1.0</code>. All local path and browser-storage disclosures were kept intact.</p>

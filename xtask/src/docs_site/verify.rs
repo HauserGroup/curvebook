@@ -317,7 +317,9 @@ fn process_tag_attrs(rel_path: &str, tag_lower: &str, attrs: &[(String, String)]
         if !seen.insert(kl.clone()) {
             return Err(format!("{rel_path}: duplicate HTML attribute `{kl}=` on `<{tag_lower}>`"));
         }
-        if kl == "style" || kl == "ping" || (kl.starts_with("on") && kl.len() > 2) {
+        if matches!(kl.as_str(), "style" | "ping" | "formaction" | "formmethod" | "formtarget" | "formenctype")
+            || (kl.starts_with("on") && kl.len() > 2)
+        {
             return Err(format!("{rel_path}: forbidden attribute `{kl}=` on `<{tag_lower}>`"));
         }
         if kl == "id" && !v.is_empty() {
@@ -1416,6 +1418,10 @@ mod tests {
             form.replace(" role=\"search\"", ""),
             form.replace("class=\"site-search\"", "class=\"other\""),
             form.replace("<button type=\"submit\">", "<button type=\"submit\" formaction=\"https://evil.example/\">"),
+            form.replace("<button type=\"submit\">", "<button type=\"submit\" formaction=\"index.html\">"),
+            form.replace("<button type=\"submit\">", "<button type=\"submit\" formmethod=\"post\">"),
+            form.replace("<button type=\"submit\">", "<button type=\"submit\" formtarget=\"_blank\">"),
+            form.replace("<button type=\"submit\">", "<button type=\"submit\" formenctype=\"text/plain\">"),
             form.replace("<input ", "<input src=\"https://evil.example/a.png\" "),
             format!("{form}<link rel=\"stylesheet\" href=\"https://search.curvebook.org/a.css\">"),
             format!("{form}<script>x()</script>"),
