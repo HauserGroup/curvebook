@@ -1,0 +1,199 @@
+//! Publication-grade Volcano plot tests (`R26.11`): bounded 2D label repulsion with
+//! leader lines, TopN ranking modes, pinned labels, `Xy` `row_titles`, exact-zero
+//! `p = 0` ceiling markers, hit counts, natural cutoffs, `-log10(q)`/`log2FC` axes,
+//! and 20,000-point hybrid raster NS + crisp vector hits scene compilation.
+
+use curvebook_chart::compile_graph;
+use curvebook_chart::scene::{PathCmd, ScenePrimitive};
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, Cell, DataSheet, DiagnosticPlotKind, GraphKind, GraphSheet, GroupedTable, LognormalRowTestMode,
+    MAX_VOLCANO_AUTO_LABELS, MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec, ProjectDocument, SheetId, SubcolumnMode, TableArchetype,
+    VolcanoLabelMode, VolcanoLabelRank, VolcanoNsRenderMode, XyTable,
+};
+
+fn build_omics_xy_doc(n_rows: usize, include_p_zero: bool) -> (ProjectDocument, GraphSheet) {
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, n_rows).expect("xy");
+    xy.x_title = String::from("log2 Fold Change");
+    xy.data_sets[0].title = String::from("FDR q");
+    xy.row_titles = (0..n_rows).map(|i| format!("Gene_{i:05}")).collect();
+    for i in 0..n_rows {
+        let log2fc = if i < 8 {
+            2.0 + (i as f64) * 0.25
+        } else if i < 16 {
+            -2.0 - ((i - 8) as f64) * 0.25
+        } else {
+            (((i % 120) as f64) - 60.0) * 0.015
+        };
+        let q = if include_p_zero && i == 0 {
+            0.0
+        } else if i < 16 {
+            10.0_f64.powf(-(4.0 + ((16 - i) as f64) * 0.4))
+        } else {
+            0.20 + ((i % 75) as f64) * 0.01
+        };
+        xy.set_x_cell(i, Cell::number(log2fc)).unwrap();
+        xy.data_sets[0].cells[i][0] = Cell::number(q);
+    }
+    let ds = DataSheet::new(SheetId::new("xy-volc"), "Omics Screen", TableArchetype::Xy(xy)).unwrap();
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-volc"), &ds).unwrap();
+    gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Volcano);
+    gs.spec.volcano.p_threshold = Some(0.05);
+    gs.spec.volcano.fc_lower = Some(-1.0);
+    gs.spec.volcano.fc_upper = Some(1.0);
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).unwrap();
+    doc.add_graph_sheet(gs.clone()).unwrap();
+    (doc, gs)
+}
+
+#[test]
+fn volcano_labels_p_zero_ceiling_hit_counts_and_xy_row_titles() {
+    let (mut doc, mut gs) = build_omics_xy_doc(40, true);
+    gs.spec.volcano.label_mode = VolcanoLabelMode::TopN;
+    gs.spec.volcano.top_n_labels = 8;
+    gs.spec.volcano.pinned_labels = vec![String::from("Gene_00025")]; // NS feature explicitly pinned
+    doc.graph_sheets[0] = gs.clone();
+
+    let scene = compile_graph(&gs, &doc).expect("compile volcano");
+    assert!(scene.warnings.iter().any(|w| w.code == "volcano_p_zero_capped"), "expected p = 0 ceiling warning, got {:?}", scene.warnings);
+
+    // Exact-zero p value must emit TriangleUp polygon marker.
+    assert!(
+        scene.primitives.iter().any(|p| matches!(
+            p,
+            ScenePrimitive::Path { path, fill: Some(_), .. }
+                if matches!(path.commands.as_slice(), [PathCmd::MoveTo(p0), PathCmd::LineTo(p1), PathCmd::LineTo(p2), PathCmd::Close] if p0.y < p1.y && (p1.y - p2.y).abs() < 1e-6)
+        )),
+        "p = 0 capped hit must emit TriangleUp marker"
+    );
+
+    // Verify Gene_00000 and pinned Gene_00025 text labels appear and sit inside plot_rect_pt.
+    let texts: Vec<_> = scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|t| t.rich.plain_text() == "Gene_00000"));
+    assert!(texts.iter().any(|t| t.rich.plain_text() == "Gene_00025"));
+
+    let hit_labels: Vec<_> = texts.iter().filter(|t| t.rich.plain_text().starts_with("Gene_")).collect();
+    assert_eq!(hit_labels.len(), 9, "8 TopN + 1 pinned label");
+    for lbl in &hit_labels {
+        assert!(
+            lbl.anchor_pt.x >= scene.plot_rect_pt.x
+                && lbl.anchor_pt.x <= scene.plot_rect_pt.right()
+                && lbl.anchor_pt.y >= scene.plot_rect_pt.y
+                && lbl.anchor_pt.y <= scene.plot_rect_pt.bottom(),
+            "hit label `{}` outside plot_rect_pt: {:?}",
+            lbl.rich.plain_text(),
+            lbl.anchor_pt
+        );
+    }
+
+    // No two placed gene label origins may sit atop the exact same position.
+    for i in 0..hit_labels.len() {
+        for j in (i + 1)..hit_labels.len() {
+            let dx = hit_labels[i].anchor_pt.x - hit_labels[j].anchor_pt.x;
+            let dy = hit_labels[i].anchor_pt.y - hit_labels[j].anchor_pt.y;
+            assert!(
+                dx.abs() >= 4.0 || dy.abs() >= 6.0,
+                "labels `{}` and `{}` overlapped",
+                hit_labels[i].rich.plain_text(),
+                hit_labels[j].rich.plain_text()
+            );
+        }
+    }
+
+    // Hit counts summary must match 8 Up / 8 Down / 24 NS.
+    assert!(texts.iter().any(|t| t.rich.plain_text().contains("Up (8)")));
+    assert!(texts.iter().any(|t| t.rich.plain_text().contains("Down (8)")));
+    assert!(texts.iter().any(|t| t.rich.plain_text().contains("NS (24)")));
+    // FDR q Y-axis title detected cleanly from data set title.
+    assert!(texts.iter().any(|t| t.rich.plain_text().contains("-log10(q)")));
+
+    // TopN hard cap & PinnedOnly mode.
+    gs.spec.volcano.top_n_labels = MAX_VOLCANO_AUTO_LABELS + 50;
+    let sc_cap = compile_graph(&gs, &doc).expect("compile capped volcano");
+    let capped_gene_labels =
+        sc_cap.primitives.iter().filter(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().starts_with("Gene_"))).count();
+    assert!(capped_gene_labels <= usize::from(MAX_VOLCANO_AUTO_LABELS) + 1);
+
+    gs.spec.volcano.label_mode = VolcanoLabelMode::PinnedOnly;
+    let sc_pinned = compile_graph(&gs, &doc).expect("pinned only");
+    let pinned_only: Vec<_> = sc_pinned
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) if t.rich.plain_text().starts_with("Gene_") => Some(t.rich.plain_text()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pinned_only, vec![String::from("Gene_00025")]);
+
+    // Switching ranking metric still yields clean non-empty labels without errors.
+    gs.spec.volcano.label_mode = VolcanoLabelMode::TopN;
+    gs.spec.volcano.top_n_labels = 3;
+    gs.spec.volcano.pinned_labels.clear();
+    gs.spec.volcano.label_rank_by = VolcanoLabelRank::EffectSize;
+    let sc_eff = compile_graph(&gs, &doc).expect("effect rank");
+    let eff_count = sc_eff.primitives.iter().filter(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().starts_with("Gene_"))).count();
+    assert_eq!(eff_count, 3);
+}
+
+#[test]
+fn volcano_multiple_row_lognormal_and_20k_omics_hybrid_raster_compile() {
+    // 1. Linked MultipleRowTTests (Lognormal + BH FDR) emits -log10(q) vs log2 Fold Change.
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 4).unwrap();
+    grp.data_sets[0].title = String::from("Ctrl");
+    grp.data_sets[1].title = String::from("Trt");
+    grp.row_titles = vec![String::from("UpG"), String::from("DnG"), String::from("Ns1"), String::from("Ns2")];
+    for rep in 0..3 {
+        let j = ((rep as f64) - 1.0) * 0.04;
+        grp.data_sets[0].cells[0][rep] = Cell::number(2.0 + j);
+        grp.data_sets[1].cells[0][rep] = Cell::number(16.0 + j);
+        grp.data_sets[0].cells[1][rep] = Cell::number(16.0 + j);
+        grp.data_sets[1].cells[1][rep] = Cell::number(2.0 + j);
+        grp.data_sets[0].cells[2][rep] = Cell::number(5.0 + j);
+        grp.data_sets[1].cells[2][rep] = Cell::number(5.1 + j);
+        grp.data_sets[0].cells[3][rep] = Cell::number(6.0 + j);
+        grp.data_sets[1].cells[3][rep] = Cell::number(5.9 + j);
+    }
+    let ds = DataSheet::new(SheetId::new("grp-log"), "Log Screen", TableArchetype::Grouped(grp)).unwrap();
+    let spec = AnalysisSpec::new(
+        SheetId::new("res-log"),
+        SheetId::new("grp-log"),
+        AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
+            assume_equal_sd: true,
+            lognormal_mode: LognormalRowTestMode::Lognormal,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::BenjaminiHochbergFdr, threshold: 0.05, ..MultiplicitySpec::default() },
+            ..MultipleRowTestsSpec::default()
+        }),
+    )
+    .unwrap();
+    let res = curvebook_stats::run_analysis(&ds, &spec).expect("mrt lognormal");
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-log"), &ds).unwrap();
+    gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Volcano);
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).unwrap();
+    doc.add_result_sheet(res).unwrap();
+    doc.add_graph_sheet(gs.clone()).unwrap();
+    let sc_mr = compile_graph(&gs, &doc).expect("compile linked lognormal volcano");
+    assert!(sc_mr.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == "-log10(q)")));
+    assert!(sc_mr.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == "log2 Fold Change")));
+
+    // 2. 20,000-point hybrid raster NS + crisp vector hits scene compile.
+    let (mut doc_20k, mut gs_20k) = build_omics_xy_doc(20_000, false);
+    gs_20k.spec.volcano.ns_render_mode = VolcanoNsRenderMode::Auto;
+    gs_20k.spec.volcano.top_n_labels = 10;
+    doc_20k.graph_sheets[0] = gs_20k.clone();
+    let sc_20k = compile_graph(&gs_20k, &doc_20k).expect("compile 20k volcano");
+    assert!(
+        sc_20k.primitives.iter().any(|p| matches!(p, ScenePrimitive::RasterImage(_))),
+        "20k Auto volcano must emit RasterImage for >2,500 NS points"
+    );
+    let filled_vector_paths = sc_20k.primitives.iter().filter(|p| matches!(p, ScenePrimitive::Path { fill: Some(_), .. })).count();
+    assert!((16..=64).contains(&filled_vector_paths), "expected only crisp vector hit markers + legend swatches (got {filled_vector_paths})");
+}

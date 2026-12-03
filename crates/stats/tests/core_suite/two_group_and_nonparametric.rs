@@ -1517,3 +1517,116 @@ fn cb025_jzs_sensitivity_grid_failure_preserves_selected_prior_result() {
         "expected checklist warning naming failed sensitivity points"
     );
 }
+
+#[test]
+fn r26_7_r26_11_kde_oracle_bootstrap_distributions_and_multiple_row_log2fc() {
+    use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec, EstimationEffectSize, LognormalRowTestMode};
+    use curvebook_math::sum::SummaryMoments;
+    use curvebook_stats::bootstrap::{
+        BootstrapDensityCurve, bootstrap_two_group_effect_distribution, bootstrap_two_group_paired, bootstrap_two_group_unpaired,
+        gaussian_kde_profile_sorted,
+    };
+    use curvebook_stats::common::quartiles_hinge;
+
+    // 1. Gaussian KDE direct Silverman (1986) oracle & numerical stability.
+    let mut raw = [1.0e12 + 1.0, 1.0e12 + 2.5, 1.0e12 + 3.0, 1.0e12 + 4.5, 1.0e12 + 7.0];
+    raw.sort_by(f64::total_cmp);
+    let curve: BootstrapDensityCurve = gaussian_kde_profile_sorted(&raw, 17, false, None).expect("KDE curve");
+    assert_eq!(curve.points.len(), 17);
+    let peak_d = curve.points.iter().map(|&(_, d)| d).fold(0.0_f64, f64::max);
+    assert_close(peak_d, 1.0, 1e-12, "KDE peak normalized to 1");
+    for w in curve.points.windows(2) {
+        assert!(w[1].0 > w[0].0, "support must be strictly increasing");
+    }
+    // Verify interior grid point density matches direct Silverman rule-of-thumb kernel formula.
+    let centered: Vec<f64> = raw.iter().map(|&v| v - raw[0]).collect();
+    let sd = SummaryMoments::from_slice(&centered).unwrap().sample_sd().unwrap();
+    let (q1, _, q3) = quartiles_hinge(&raw).unwrap();
+    let spread = sd.min((q3 - q1) / 1.34);
+    let h = 0.9 * spread * (raw.len() as f64).powf(-0.2);
+    assert_close(curve.bandwidth, h, 1e-12, "KDE bandwidth h");
+    let eval_at = |x: f64| -> f64 {
+        raw.iter()
+            .map(|&obs| {
+                let z = (x - obs) / h;
+                (-0.5 * z * z).exp()
+            })
+            .sum::<f64>()
+    };
+    let max_raw = curve.points.iter().map(|&(x, _)| eval_at(x)).fold(0.0_f64, f64::max);
+    for &(x, d) in &curve.points {
+        assert_close(d, eval_at(x) / max_raw, 1e-12, "Silverman KDE oracle parity");
+    }
+
+    // Large-N fast-path (n = 6,000 > 5,000) matches direct kernel evaluation closely.
+    let large: Vec<f64> = (0..6_000).map(|i| (i as f64) * 0.01).collect();
+    let fast_curve = gaussian_kde_profile_sorted(&large, 32, false, None).expect("large KDE");
+    let sd_l = SummaryMoments::from_slice(&large).unwrap().sample_sd().unwrap();
+    let (q1_l, _, q3_l) = quartiles_hinge(&large).unwrap();
+    let h_l = 0.9 * sd_l.min((q3_l - q1_l) / 1.34) * (large.len() as f64).powf(-0.2);
+    let direct_l = |x: f64| -> f64 { large.iter().map(|&v| (-0.5 * ((x - v) / h_l).powi(2)).exp()).sum::<f64>() };
+    let max_l = fast_curve.points.iter().map(|&(x, _)| direct_l(x)).fold(0.0_f64, f64::max);
+    assert_close(fast_curve.points[16].1, direct_l(fast_curve.points[16].0) / max_l, 5e-4, "512-bin KDE fast path");
+
+    // Degenerate KDE cases.
+    assert!(gaussian_kde_profile_sorted(&[1.0], 16, false, None).is_none());
+    assert!(gaussian_kde_profile_sorted(&[2.0, 2.0, 2.0], 16, false, None).is_none());
+    assert!(gaussian_kde_profile_sorted(&[1.0, 2.0, f64::NAN], 16, false, None).is_none());
+    assert!(gaussian_kde_profile_sorted(&[1.0, 2.0, 3.0], 16, false, Some((5.0, 4.0))).is_none());
+
+    // 2. bootstrap_two_group_effect_distribution parity with R26.5 BCa kernels + ResultSheet reuse.
+    let a = [10.0, 11.4, 14.4, 10.7, 13.6, 12.6, 11.2, 10.9];
+    let b = [12.2, 15.0, 15.8, 14.5, 16.1, 13.8, 14.9, 15.7];
+    let spec = BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 2_000, seed: 42 };
+    let unpaired_sum = bootstrap_two_group_unpaired(&a, &b, conf(95.0), spec).unwrap();
+    for (effect, expected_ci) in [
+        (EstimationEffectSize::MeanDifference, unpaired_sum.mean_difference.as_ref().unwrap()),
+        (EstimationEffectSize::MedianDifference, unpaired_sum.median_difference.as_ref().unwrap()),
+        (EstimationEffectSize::HedgesG, unpaired_sum.hedges_g.as_ref().unwrap()),
+        (EstimationEffectSize::CliffsDelta, unpaired_sum.cliffs_delta.as_ref().unwrap().as_ref().unwrap()),
+    ] {
+        let dist = bootstrap_two_group_effect_distribution(&a, &b, false, effect, conf(95.0), spec).unwrap();
+        assert_close(dist.ci.estimate, expected_ci.estimate, 1e-12, "unpaired est parity");
+        assert_close(dist.ci.lower, expected_ci.lower, 1e-12, "unpaired lo parity");
+        assert_close(dist.ci.upper, expected_ci.upper, 1e-12, "unpaired hi parity");
+        assert_eq!(dist.density.as_ref().unwrap().points.len(), 64);
+    }
+    let paired_sum = bootstrap_two_group_paired(&a, &b, conf(95.0), spec).unwrap();
+    let paired_ci = paired_sum.mean_difference.as_ref().unwrap();
+    let paired_dist = bootstrap_two_group_effect_distribution(&a, &b, true, EstimationEffectSize::MeanDifference, conf(95.0), spec).unwrap();
+    assert_close(paired_dist.ci.lower, paired_ci.lower, 1e-12, "paired lo parity");
+    assert_close(paired_dist.ci.upper, paired_ci.upper, 1e-12, "paired hi parity");
+
+    let tg_sheet = col_sheet("bs-res", &[("Control", &a), ("Treated", &b)]);
+    let tg_res = run_kind(&tg_sheet, AnalysisKind::TwoGroupComparison(TwoGroupSpec { bootstrap_ci: Some(spec), ..TwoGroupSpec::default() })).unwrap();
+    assert_eq!(tg_res.bootstrap_distributions.len(), 4, "TwoGroup unpaired result caches 4 bootstrap curves");
+
+    // 3. MultipleRowTTests lognormal / ratio-paired log2 Fold Change column (index 5).
+    let ctrl_gene0 = [4.0, 4.0, 4.0];
+    let trt_gene0 = [16.0, 16.0, 16.0]; // ratio = 4.0 -> log2FC = -2.0 (ln(4) - ln(16) = -ln(4) -> log2(4/16) = -2)
+    let ctrl_gene1 = [8.0, 8.0, 8.0];
+    let trt_gene1 = [2.0, 2.0, 2.0]; // ratio = 4.0 -> log2FC = +2.0
+    let mut mr_grp = curvebook_doc::GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 2).unwrap();
+    mr_grp.data_sets[0].title = String::from("Ctrl");
+    mr_grp.data_sets[1].title = String::from("Treated");
+    mr_grp.row_titles = vec![String::from("Down4x"), String::from("Up4x")];
+    for rep in 0..3 {
+        mr_grp.data_sets[0].cells[0][rep] = Cell::number(ctrl_gene0[rep] + ((rep as f64) - 1.0) * 0.05);
+        mr_grp.data_sets[1].cells[0][rep] = Cell::number(trt_gene0[rep] + ((rep as f64) - 1.0) * 0.05);
+        mr_grp.data_sets[0].cells[1][rep] = Cell::number(ctrl_gene1[rep] + ((rep as f64) - 1.0) * 0.05);
+        mr_grp.data_sets[1].cells[1][rep] = Cell::number(trt_gene1[rep] + ((rep as f64) - 1.0) * 0.05);
+    }
+    let mr_sheet = DataSheet::new(SheetId::new("mr-lognorm"), "Gene Screen", TableArchetype::Grouped(mr_grp)).unwrap();
+    for mode in [LognormalRowTestMode::Lognormal, LognormalRowTestMode::RatioPaired] {
+        let mr_res =
+            run_kind(&mr_sheet, AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec { lognormal_mode: mode, ..MultipleRowTestsSpec::default() }))
+                .unwrap();
+        let tab = tab_by_id(&mr_res, "multiple-row-comparisons");
+        assert_eq!(tab.column_headers.get(5).map(String::as_str), Some("log2 Fold Change"));
+        let log2_r0 = cell_num(&tab.rows[0][5]);
+        let log2_r1 = cell_num(&tab.rows[1][5]);
+        assert_close(log2_r0, -2.0, 0.02, "row 0 log2FC (~ -2)");
+        assert_close(log2_r1, 2.0, 0.02, "row 1 log2FC (~ +2)");
+        assert_close(mr_res.pairwise_comparisons[0].estimate_diff.unwrap(), log2_r0, 1e-12, "pairwise estimate_diff == log2FC");
+    }
+}

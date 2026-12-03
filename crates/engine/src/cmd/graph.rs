@@ -2,14 +2,16 @@
 
 use curvebook_chart::preflight_check_scene;
 use curvebook_doc::{
-    AdditionalTick, AnalysisKind, AnnotationShapeKind, AxisSegment, AxisSpec, AxisThreshold, BracketLabelMode, BracketStyle, CanvasResizeMode,
-    CategoricalTickSource, CldOrdering, ColorChannelMapping, CompactLetterDisplaySpec, ConnectingLineStyle, DiagnosticPlotKind, DocError,
-    EquationDisplayMode, ErrorBarMetric, ErrorBarSpec, ErrorCode, FigureCanvasPreset, FrequencyBinningRule, FrequencyOutputMode, GraphAnnotation,
-    GraphAxisScale, GraphKind, GraphSheet, GraphSpec, GraphicalDataObject, GroupedArrangement, HeatmapLabelSpec, HistogramBinAlignment,
-    HistogramDisplayStyle, HistogramMultiSeriesMode, HistogramSpec, LevelOrderSpec, LineConnectionKind, MAX_SHEETS_PER_PROJECT,
-    MultivariateGraphEncoding, MultivariatePlotMode, PairwiseBracketSpec, PairwiseComparisonRecord, PairwiseDisplayMode, PointStyleOverride,
-    ProjectDocument, RectPt, RegressionOverlaySpec, ReplicateLineMode, ResultSheet, ResultStatus, SeriesSpec, SheetId, SizeChannelMapping, SizePt,
-    SummaryMeasure, SurvivalDisplayMetric, TickLabelFormat,
+    AdditionalTick, AnalysisKind, AnnotationShapeKind, AxisSegment, AxisSpec, AxisThreshold, BootstrapCiMethod, BootstrapCiSpec, BracketLabelMode,
+    BracketStyle, CanvasResizeMode, CategoricalTickSource, CldOrdering, ColorChannelMapping, CompactLetterDisplaySpec, ConnectingLineStyle,
+    DiagnosticPlotKind, DocError, EquationDisplayMode, ErrorBarMetric, ErrorBarSpec, ErrorCode, EstimationComparisonMode, EstimationEffectSize,
+    EstimationPlotSpec, FigureCanvasPreset, FrequencyBinningRule, FrequencyOutputMode, GraphAnnotation, GraphAxisScale, GraphKind, GraphSheet,
+    GraphSpec, GraphicalDataObject, GroupedArrangement, HeatmapLabelSpec, HistogramBinAlignment, HistogramDisplayStyle, HistogramMultiSeriesMode,
+    HistogramSpec, LevelOrderSpec, LineConnectionKind, MAX_SHEETS_PER_PROJECT, MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABEL_BYTES,
+    MAX_VOLCANO_PINNED_LABELS, MultivariateGraphEncoding, MultivariatePlotMode, PairwiseBracketSpec, PairwiseComparisonRecord, PairwiseDisplayMode,
+    PointStyleOverride, ProjectDocument, RectPt, RegressionOverlaySpec, ReplicateLineMode, ResultSheet, ResultStatus, SeriesSpec, SheetId,
+    SizeChannelMapping, SizePt, SummaryMeasure, SurvivalDisplayMetric, TickLabelFormat, VolcanoLabelMode, VolcanoLabelRank, VolcanoNsRenderMode,
+    VolcanoSpec,
 };
 use curvebook_math::LogitDomain;
 use curvebook_math::SafeClamp;
@@ -362,6 +364,12 @@ pub(super) struct GraphSetSpecSchema {
     forest_show_pooled_diamond: Option<bool>,
     /// Connect matched subject pairs with slope lines on Gardner-Altman estimation plots.
     estimation_paired_lines: Option<bool>,
+    /// Estimation plot effect size, comparison mode, bootstrap density curve, paired lines, and BCa resampling settings.
+    #[schemars(with = "Option<Map<String, Value>>")]
+    estimation: Option<Value>,
+    /// Volcano plot natural cutoffs, non-overlapping hit labels, Up/Down/NS colors, hit counts, and NS rendering mode.
+    #[schemars(with = "Option<Map<String, Value>>")]
+    volcano: Option<Value>,
     /// Heatmap row/column label mode and rotation spec.
     #[schemars(with = "Option<Map<String, Value>>")]
     heatmap_labels: Option<Value>,
@@ -1524,7 +1532,17 @@ pub(crate) fn exec_graph_set_spec(ctx: &mut Ctx<'_>, params: GraphSetSpecParams)
         params.spec.clone().unwrap_or_else(|| strip_keys(&Value::Object(params.patch_fields.clone()), &["sheet_id", "id", "title", "initialized"]));
     let patch_clean = strip_keys(
         &patch,
-        &["multivariate", "paper_fill", "orientation", "forest_show_pooled_diamond", "estimation_paired_lines", "heatmap_labels", "histogram"],
+        &[
+            "multivariate",
+            "paper_fill",
+            "orientation",
+            "forest_show_pooled_diamond",
+            "estimation_paired_lines",
+            "estimation",
+            "volcano",
+            "heatmap_labels",
+            "histogram",
+        ],
     );
 
     let (kind, series_count) = mutate_graph_sheet(&mut ctx.session.doc, &id, false, true, |doc, current_spec| {
@@ -1560,8 +1578,17 @@ pub(crate) fn exec_graph_set_spec(ctx: &mut Ctx<'_>, params: GraphSetSpecParams)
         if let Some(f_val) = patch.get("forest_show_pooled_diamond").or_else(|| params.patch_fields.get("forest_show_pooled_diamond")) {
             new_spec.forest_show_pooled_diamond = f_val.as_bool().ok_or_else(|| bad_input("`forest_show_pooled_diamond` must be a boolean"))?;
         }
+        if let Some(est_val) = patch.get("estimation").or_else(|| params.patch_fields.get("estimation")) {
+            new_spec.estimation = parse_estimation_plot_spec(est_val, current_spec.estimation)?;
+            new_spec.estimation_paired_lines = new_spec.estimation.paired_lines;
+        }
         if let Some(e_val) = patch.get("estimation_paired_lines").or_else(|| params.patch_fields.get("estimation_paired_lines")) {
-            new_spec.estimation_paired_lines = e_val.as_bool().ok_or_else(|| bad_input("`estimation_paired_lines` must be a boolean"))?;
+            let paired = e_val.as_bool().ok_or_else(|| bad_input("`estimation_paired_lines` must be a boolean"))?;
+            new_spec.estimation_paired_lines = paired;
+            new_spec.estimation.paired_lines = paired;
+        }
+        if let Some(volc_val) = patch.get("volcano").or_else(|| params.patch_fields.get("volcano")) {
+            new_spec.volcano = parse_volcano_spec(volc_val, current_spec.volcano.clone())?;
         }
         if let Some(hm_val) = patch.get("heatmap_labels").or_else(|| params.patch_fields.get("heatmap_labels")) {
             new_spec.heatmap_labels = parse_heatmap_label_spec(hm_val, current_spec.heatmap_labels)?;
@@ -3538,6 +3565,175 @@ fn parse_tick_format(val: &Value) -> Result<TickLabelFormat, EngineError> {
 }
 
 use super::params::parse_finite_f64;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EstimationBootstrapPatch {
+    #[serde(default, deserialize_with = "de_some")]
+    method: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    resamples: Option<u32>,
+    #[serde(default, deserialize_with = "de_some")]
+    seed: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EstimationPlotPatch {
+    #[serde(default, deserialize_with = "de_some")]
+    effect_size: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    comparison_mode: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    show_bootstrap_curve: Option<bool>,
+    #[serde(default, deserialize_with = "de_some")]
+    paired_lines: Option<bool>,
+    #[serde(default, deserialize_with = "de_some")]
+    bootstrap: Option<Value>,
+}
+
+fn parse_estimation_plot_spec(val: &Value, mut out: EstimationPlotSpec) -> Result<EstimationPlotSpec, EngineError> {
+    let patch: EstimationPlotPatch = deserialize_patch(val, "`estimation`")?;
+    if let Some(ref v) = patch.effect_size {
+        out.effect_size = parse_serde_enum::<EstimationEffectSize>(v, "estimation `effect_size`")?;
+    }
+    if let Some(ref v) = patch.comparison_mode {
+        out.comparison_mode = parse_serde_enum::<EstimationComparisonMode>(v, "estimation `comparison_mode`")?;
+    }
+    apply_opt!(
+        patch.show_bootstrap_curve => out.show_bootstrap_curve,
+        patch.paired_lines => out.paired_lines,
+    );
+    if let Some(ref bv) = patch.bootstrap {
+        let bp: EstimationBootstrapPatch = deserialize_patch(bv, "`estimation.bootstrap`")?;
+        if let Some(ref mv) = bp.method {
+            out.bootstrap.method = parse_serde_enum::<BootstrapCiMethod>(mv, "estimation.bootstrap `method`")?;
+        }
+        if let Some(r) = bp.resamples {
+            if !(BootstrapCiSpec::MIN_RESAMPLES..=BootstrapCiSpec::MAX_RESAMPLES).contains(&r) {
+                return Err(bad_input("estimation.bootstrap `resamples` must lie in [200, 50000]"));
+            }
+            out.bootstrap.resamples = r;
+        }
+        if let Some(s) = bp.seed {
+            if s > BootstrapCiSpec::MAX_SEED {
+                return Err(bad_input("estimation.bootstrap `seed` exceeds MAX_SEED"));
+            }
+            out.bootstrap.seed = s;
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VolcanoPatch {
+    #[serde(default, deserialize_with = "de_present_opt")]
+    p_threshold: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    fc_lower: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    fc_upper: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "de_some")]
+    label_mode: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    label_rank_by: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
+    top_n_labels: Option<u16>,
+    #[serde(default, deserialize_with = "de_some")]
+    pinned_labels: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    up_color: Option<Option<Value>>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    down_color: Option<Option<Value>>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    ns_color: Option<Option<Value>>,
+    #[serde(default, deserialize_with = "de_some")]
+    ns_alpha: Option<f64>,
+    #[serde(default, deserialize_with = "de_some")]
+    show_hit_counts: Option<bool>,
+    #[serde(default, deserialize_with = "de_some")]
+    ns_render_mode: Option<Value>,
+}
+
+fn parse_volcano_spec(val: &Value, mut out: VolcanoSpec) -> Result<VolcanoSpec, EngineError> {
+    let patch: VolcanoPatch = deserialize_patch(val, "`volcano`")?;
+    if let Some(p_opt) = patch.p_threshold {
+        if let Some(p) = p_opt
+            && (!p.is_finite() || p <= 0.0 || p >= 1.0)
+        {
+            return Err(bad_input("volcano `p_threshold` must be finite and strictly in (0, 1)"));
+        }
+        out.p_threshold = p_opt;
+    }
+    if let Some(lo_opt) = patch.fc_lower {
+        if let Some(lo) = lo_opt
+            && !lo.is_finite()
+        {
+            return Err(bad_input("volcano `fc_lower` must be finite"));
+        }
+        out.fc_lower = lo_opt;
+    }
+    if let Some(hi_opt) = patch.fc_upper {
+        if let Some(hi) = hi_opt
+            && !hi.is_finite()
+        {
+            return Err(bad_input("volcano `fc_upper` must be finite"));
+        }
+        out.fc_upper = hi_opt;
+    }
+    if let (Some(lo), Some(hi)) = (out.fc_lower, out.fc_upper)
+        && lo > hi
+    {
+        return Err(bad_input("volcano `fc_lower` must not exceed `fc_upper`"));
+    }
+    if let Some(ref v) = patch.label_mode {
+        out.label_mode = parse_serde_enum::<VolcanoLabelMode>(v, "volcano `label_mode`")?;
+    }
+    if let Some(ref v) = patch.label_rank_by {
+        out.label_rank_by = parse_serde_enum::<VolcanoLabelRank>(v, "volcano `label_rank_by`")?;
+    }
+    if let Some(top_n) = patch.top_n_labels {
+        if top_n > MAX_VOLCANO_AUTO_LABELS {
+            return Err(bad_input("volcano `top_n_labels` must not exceed 50"));
+        }
+        out.top_n_labels = top_n;
+    }
+    if let Some(pinned) = patch.pinned_labels {
+        if pinned.len() > MAX_VOLCANO_PINNED_LABELS {
+            return Err(bad_input("volcano `pinned_labels` exceeds maximum 64 entries"));
+        }
+        let mut clean = Vec::with_capacity(pinned.len());
+        for lbl in pinned {
+            let trimmed = lbl.trim();
+            if trimmed.is_empty() || trimmed.len() > MAX_VOLCANO_PINNED_LABEL_BYTES {
+                return Err(bad_input("volcano `pinned_labels` entries must be non-empty and <= 128 bytes"));
+            }
+            clean.push(trimmed.to_owned());
+        }
+        out.pinned_labels = clean;
+    }
+    if let Some(c_opt) = patch.up_color {
+        out.up_color = c_opt.as_ref().map(parse_rgba8).transpose()?;
+    }
+    if let Some(c_opt) = patch.down_color {
+        out.down_color = c_opt.as_ref().map(parse_rgba8).transpose()?;
+    }
+    if let Some(c_opt) = patch.ns_color {
+        out.ns_color = c_opt.as_ref().map(parse_rgba8).transpose()?;
+    }
+    if let Some(alpha) = patch.ns_alpha {
+        if !alpha.is_finite() || !(0.05..=1.0).contains(&alpha) {
+            return Err(bad_input("volcano `ns_alpha` must be finite and in [0.05, 1.0]"));
+        }
+        out.ns_alpha = alpha as f32;
+    }
+    apply_opt!(patch.show_hit_counts => out.show_hit_counts);
+    if let Some(ref v) = patch.ns_render_mode {
+        out.ns_render_mode = parse_serde_enum::<VolcanoNsRenderMode>(v, "volcano `ns_render_mode`")?;
+    }
+    Ok(out)
+}
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]

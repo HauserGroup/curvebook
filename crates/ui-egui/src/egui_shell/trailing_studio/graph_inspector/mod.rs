@@ -24,6 +24,8 @@ pub enum GraphInspectorPopup {
     SymbolFill,
     LineStyle,
     ErrorBarMetric,
+    EstimationEffectSize,
+    EstimationComparisonMode,
 }
 
 /// Out-of-range clamp behavior for Multivariate continuous color ramps.
@@ -111,6 +113,12 @@ pub struct GraphInspectorEguiState {
     // Pairwise one-click auto-add brackets picker & zero-significant-pairs prompt (`R10.51`)
     pub auto_brackets_picker_open: Option<SheetId>,
     pub auto_brackets_no_sig_prompt: Option<(SheetId, SheetId)>,
+
+    // Volcano plot spinners (`R26.11`)
+    pub volcano_p_spinner: ScrubUnitFieldState,
+    pub volcano_fc_spinner: ScrubUnitFieldState,
+    pub volcano_top_n_spinner: ScrubUnitFieldState,
+    pub volcano_ns_alpha_spinner: ScrubUnitFieldState,
 }
 
 impl Default for GraphInspectorEguiState {
@@ -173,6 +181,10 @@ impl Default for GraphInspectorEguiState {
             mv_max_radius_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             auto_brackets_picker_open: None,
             auto_brackets_no_sig_prompt: None,
+            volcano_p_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
+            volcano_fc_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
+            volcano_top_n_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
+            volcano_ns_alpha_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
         }
     }
 }
@@ -198,6 +210,10 @@ impl GraphInspectorEguiState {
             &mut self.heatmap_gap_spinner,
             &mut self.mv_min_radius_spinner,
             &mut self.mv_max_radius_spinner,
+            &mut self.volcano_p_spinner,
+            &mut self.volcano_fc_spinner,
+            &mut self.volcano_top_n_spinner,
+            &mut self.volcano_ns_alpha_spinner,
         ] {
             sp.clear_stepping();
         }

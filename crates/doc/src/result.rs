@@ -569,6 +569,41 @@ pub struct ResultCellDetail {
     pub detail: String,
 }
 
+/// Maximum number of pre-evaluated bootstrap sampling distributions stored per [`ResultSheet`].
+pub const MAX_RESULT_BOOTSTRAP_DISTRIBUTIONS: usize = 64;
+/// Maximum number of `(value, normalized_density)` sample points stored per [`ResultBootstrapDistribution`].
+pub const MAX_BOOTSTRAP_DENSITY_POINTS: usize = 128;
+
+/// Pre-evaluated bootstrap sampling distribution and CI cached on a [`ResultSheet`] for fast
+/// [`DiagnosticPlotKind::EstimationPlot`] rendering (`R26.7`).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ResultBootstrapDistribution {
+    /// Metric identifier (`"mean_diff"`, `"median_diff"`, `"hedges_g"`, `"cliffs_delta"`, or `"geom_ratio"`).
+    pub metric: String,
+    /// Point estimate evaluated on the observed sample.
+    pub estimate: f64,
+    /// Lower endpoint of the bootstrap confidence interval.
+    pub lower: f64,
+    /// Upper endpoint of the bootstrap confidence interval.
+    pub upper: f64,
+    /// Bootstrap standard error.
+    pub bootstrap_se: f64,
+    /// Nominal confidence percentage (for example `95.0`).
+    pub confidence_percent: f64,
+    /// Number of bootstrap resamples `B`.
+    pub resamples: u32,
+    /// Deterministic RNG seed used to generate this distribution.
+    pub seed: u64,
+    /// Bootstrap CI method (`Bca` or `Percentile`).
+    pub method: crate::analysis::BootstrapCiMethod,
+    /// Compact normalized `(value, density)` pairs with peak density scaled to `1.0`.
+    pub density_points: Vec<(f64, f64)>,
+    /// Minimum finite bootstrap replicate.
+    pub support_min: f64,
+    /// Maximum finite bootstrap replicate.
+    pub support_max: f64,
+}
+
 /// Complete output node produced by running an [`AnalysisSpec`].
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ResultSheet {
@@ -604,6 +639,9 @@ pub struct ResultSheet {
     /// by reason, ignored non-numeric cells, and excluded cells in scope); `None` when not recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observation_accounting: Option<ObservationAccounting>,
+    /// Pre-evaluated bootstrap sampling distributions cached for instant estimation-plot rendering (`R26.7`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bootstrap_distributions: Vec<ResultBootstrapDistribution>,
     /// Sticky-note callouts attached to this result sheet.
     pub floating_notes: Vec<FloatingNote>,
     /// Optional navigator color swatch; `None` uses no color badge.
@@ -635,6 +673,7 @@ impl ResultSheet {
             checklist: Vec::new(),
             cell_details: Vec::new(),
             observation_accounting: None,
+            bootstrap_distributions: Vec::new(),
             floating_notes: Vec::new(),
             color_tag: None,
             origin: None,
@@ -672,6 +711,7 @@ impl ResultSheet {
             checklist: Vec::new(),
             cell_details: Vec::new(),
             observation_accounting: None,
+            bootstrap_distributions: Vec::new(),
             floating_notes: Vec::new(),
             color_tag: None,
             origin: None,
@@ -828,6 +868,43 @@ impl ResultSheet {
         }
         for outlier in &self.eliminated_outliers {
             outlier.sheet_id.validate_non_empty_bounded()?;
+        }
+        if self.bootstrap_distributions.len() > MAX_RESULT_BOOTSTRAP_DISTRIBUTIONS {
+            return Err(DocError::TooManyCells { count: self.bootstrap_distributions.len(), max: MAX_RESULT_BOOTSTRAP_DISTRIBUTIONS });
+        }
+        for dist in &self.bootstrap_distributions {
+            if dist.metric.trim().is_empty() || dist.metric.len() > crate::error::MAX_TITLE_BYTES {
+                return Err(DocError::InvalidIdentifier { reason: "result.bootstrap_distributions.metric" });
+            }
+            if !dist.estimate.is_finite()
+                || !dist.lower.is_finite()
+                || !dist.upper.is_finite()
+                || !dist.bootstrap_se.is_finite()
+                || !dist.confidence_percent.is_finite()
+                || !dist.support_min.is_finite()
+                || !dist.support_max.is_finite()
+                || dist.support_min > dist.support_max
+            {
+                return Err(DocError::InvalidCellValue {
+                    archetype: crate::TableKind::Column,
+                    row: 0,
+                    col: 0,
+                    reason: "result.bootstrap_distributions",
+                });
+            }
+            if dist.density_points.len() > MAX_BOOTSTRAP_DENSITY_POINTS {
+                return Err(DocError::TooManyCells { count: dist.density_points.len(), max: MAX_BOOTSTRAP_DENSITY_POINTS });
+            }
+            for &(x, d) in &dist.density_points {
+                if !x.is_finite() || !d.is_finite() || !(0.0..=1.0 + 1e-9).contains(&d) {
+                    return Err(DocError::InvalidCellValue {
+                        archetype: crate::TableKind::Column,
+                        row: 0,
+                        col: 0,
+                        reason: "result.bootstrap_distributions.density_points",
+                    });
+                }
+            }
         }
         crate::ids::validate_floating_notes(&self.floating_notes)?;
         Ok(())
@@ -1225,6 +1302,8 @@ pub(crate) struct RawResultSheet {
     cell_details: Vec<ResultCellDetail>,
     #[serde(default)]
     observation_accounting: Option<ObservationAccounting>,
+    #[serde(default)]
+    bootstrap_distributions: Vec<ResultBootstrapDistribution>,
     floating_notes: Vec<FloatingNote>,
     color_tag: Option<Rgba8>,
     #[serde(default)]
@@ -1247,6 +1326,7 @@ impl ResultSheet {
             checklist: raw.checklist,
             cell_details: raw.cell_details,
             observation_accounting: raw.observation_accounting,
+            bootstrap_distributions: raw.bootstrap_distributions,
             floating_notes: raw.floating_notes,
             color_tag: raw.color_tag,
             origin: raw.origin,

@@ -1467,6 +1467,203 @@ impl CompactLetterDisplaySpec {
     }
 }
 
+/// Effect size metric displayed on the contrast axis of [`DiagnosticPlotKind::EstimationPlot`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum EstimationEffectSize {
+    /// Raw arithmetic difference `mean(test) - mean(control)` (or two-group `A - B`; default).
+    #[default]
+    #[serde(alias = "mean_difference", alias = "mean_diff")]
+    MeanDifference,
+    /// Median difference `median(test) - median(control)` (or Hodges–Lehmann shift when linked).
+    #[serde(alias = "median_difference", alias = "median_diff")]
+    MedianDifference,
+    /// Standardized small-sample bias-corrected Hedges' *g* (unpaired) or `g_z` (paired).
+    #[serde(alias = "hedges_g", alias = "hedges")]
+    HedgesG,
+    /// Nonparametric ordinal dominance statistic Cliff's *delta* in `[-1, 1]` (unpaired only).
+    #[serde(alias = "cliffs_delta", alias = "cliff_delta")]
+    CliffsDelta,
+}
+
+/// Group-pairing layout for [`DiagnosticPlotKind::EstimationPlot`] (Cumming 2012; Ho et al. 2019).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum EstimationComparisonMode {
+    /// Two groups use Gardner–Altman layout (or two-panel contrast for standardized effects);
+    /// three or more groups use Cumming shared-control layout (default).
+    #[default]
+    #[serde(alias = "auto", alias = "two_group")]
+    Auto,
+    /// Column 0 acts as shared control; columns `1..k` are compared against column 0 (`col[j] - col[0]`).
+    #[serde(alias = "shared_control")]
+    SharedControl,
+    /// Matched rows across columns with slope lines; contrasts compare each column against baseline column 0.
+    #[serde(alias = "paired_repeated", alias = "paired", alias = "repeated_measures")]
+    PairedRepeated,
+    /// Adjacent two-group pairs: even columns (`2m`) are control and odd columns (`2m + 1`) are test.
+    #[serde(alias = "adjacent_pairs", alias = "two_group_pairs")]
+    AdjacentPairs,
+}
+
+const fn default_estimation_show_bootstrap_curve() -> bool {
+    true
+}
+
+/// Persisted configuration for [`DiagnosticPlotKind::EstimationPlot`] (Gardner–Altman and Cumming estimation plots).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct EstimationPlotSpec {
+    /// Contrast effect size plotted on the floating or independent contrast axis.
+    pub effect_size: EstimationEffectSize,
+    /// Multi-group comparison topology (`Auto`, `SharedControl`, `PairedRepeated`, or `AdjacentPairs`).
+    pub comparison_mode: EstimationComparisonMode,
+    /// When `true` (default), renders each bootstrap effect's sampling distribution as a shaded half-violin.
+    #[serde(default = "default_estimation_show_bootstrap_curve")]
+    pub show_bootstrap_curve: bool,
+    /// When `true`, connects matched paired observations with slope lines.
+    pub paired_lines: bool,
+    /// Seeded bootstrap confidence-interval settings (`Bca`/`Percentile`, resample count, RNG seed).
+    pub bootstrap: crate::analysis::BootstrapCiSpec,
+}
+
+impl Default for EstimationPlotSpec {
+    fn default() -> Self {
+        Self {
+            effect_size: EstimationEffectSize::MeanDifference,
+            comparison_mode: EstimationComparisonMode::Auto,
+            show_bootstrap_curve: default_estimation_show_bootstrap_curve(),
+            paired_lines: false,
+            bootstrap: crate::analysis::BootstrapCiSpec::default(),
+        }
+    }
+}
+
+fn is_default_estimation_plot_spec(spec: &EstimationPlotSpec) -> bool {
+    *spec == EstimationPlotSpec::default()
+}
+
+/// Automatic feature-labeling strategy for [`DiagnosticPlotKind::Volcano`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum VolcanoLabelMode {
+    /// Do not render text labels on plotted points.
+    #[serde(alias = "none")]
+    None,
+    /// Label up to `top_n_labels` significant hits ranked by `label_rank_by` plus any `pinned_labels` (default).
+    #[default]
+    #[serde(alias = "top_n", alias = "top")]
+    TopN,
+    /// Label only features explicitly listed in `pinned_labels`.
+    #[serde(alias = "pinned_only", alias = "pinned")]
+    PinnedOnly,
+}
+
+/// Ranking metric for selecting top significant hits on [`DiagnosticPlotKind::Volcano`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum VolcanoLabelRank {
+    /// Combined score `-log10(p) * |effect|` favoring extreme fold-change and significance hits (default).
+    #[default]
+    #[serde(alias = "combined", alias = "score")]
+    Combined,
+    /// Highest statistical significance (`-log10(p)`).
+    #[serde(alias = "significance", alias = "p_value")]
+    Significance,
+    /// Largest absolute effect magnitude (`|log2FC|` or `|Difference|`).
+    #[serde(alias = "effect_size", alias = "fold_change", alias = "fc")]
+    EffectSize,
+}
+
+/// Rendering mode for dense non-significant (NS) clouds on [`DiagnosticPlotKind::Volcano`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum VolcanoNsRenderMode {
+    /// Vector with sub-pixel deduplication up to 2,500 NS points; 300-DPI `RasterImage` cloud above (default).
+    #[default]
+    #[serde(alias = "auto")]
+    Auto,
+    /// Always emit vector markers (with `0.5 pt` sub-pixel deduplication on dense clouds).
+    #[serde(alias = "vector")]
+    Vector,
+    /// Always rasterize the NS cloud at 300 DPI while keeping axes, cutoffs, hits, and labels vector.
+    #[serde(alias = "raster")]
+    Raster,
+}
+
+/// Maximum number of auto-selected Top-N hit labels allowed on [`VolcanoSpec`].
+pub const MAX_VOLCANO_AUTO_LABELS: u16 = 50;
+/// Maximum number of explicit pinned feature labels allowed on [`VolcanoSpec`].
+pub const MAX_VOLCANO_PINNED_LABELS: usize = 64;
+/// Maximum UTF-8 byte length of a single pinned feature label on [`VolcanoSpec`].
+pub const MAX_VOLCANO_PINNED_LABEL_BYTES: usize = 128;
+
+const fn default_volcano_top_n_labels() -> u16 {
+    12
+}
+
+const fn default_volcano_ns_alpha() -> f32 {
+    0.45
+}
+
+const fn default_volcano_show_hit_counts() -> bool {
+    true
+}
+
+/// Persisted configuration for [`DiagnosticPlotKind::Volcano`] at screening and omics scale.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct VolcanoSpec {
+    /// Natural-unit significance cutoff (`alpha` or `q` in `(0, 1)`); `None` uses linked analysis threshold or `0.05`.
+    pub p_threshold: Option<f64>,
+    /// Lower (negative) effect-size cutoff (for example `-1.0`); `None` uses `-1.0` for `log2FC` or omits on raw difference.
+    pub fc_lower: Option<f64>,
+    /// Upper (positive) effect-size cutoff (for example `1.0`); `None` uses `+1.0` for `log2FC` or omits on raw difference.
+    pub fc_upper: Option<f64>,
+    /// Point-labeling mode (`None`, `TopN`, or `PinnedOnly`).
+    pub label_mode: VolcanoLabelMode,
+    /// Ranking metric used when `label_mode == VolcanoLabelMode::TopN`.
+    pub label_rank_by: VolcanoLabelRank,
+    /// Number of top significant hits automatically labeled (`0..=MAX_VOLCANO_AUTO_LABELS`; default `12`).
+    #[serde(default = "default_volcano_top_n_labels")]
+    pub top_n_labels: u16,
+    /// Explicit feature names always labeled when present (`<= MAX_VOLCANO_PINNED_LABELS` entries).
+    pub pinned_labels: Vec<String>,
+    /// Optional color override for up-regulated hits (defaults to Okabe–Ito vermilion).
+    pub up_color: Option<Rgba8>,
+    /// Optional color override for down-regulated hits (defaults to Okabe–Ito blue).
+    pub down_color: Option<Rgba8>,
+    /// Optional color override for non-significant features (defaults to muted slate).
+    pub ns_color: Option<Rgba8>,
+    /// Opacity in `[0.05, 1.0]` applied to non-significant features (default `0.45`).
+    #[serde(default = "default_volcano_ns_alpha")]
+    pub ns_alpha: f32,
+    /// When `true` (default), appends `(n)` hit counts to `Up`, `Down`, and `NS` legend/corner summaries.
+    #[serde(default = "default_volcano_show_hit_counts")]
+    pub show_hit_counts: bool,
+    /// Rendering strategy for dense non-significant point clouds (`Auto`, `Vector`, or `Raster`).
+    pub ns_render_mode: VolcanoNsRenderMode,
+}
+
+impl Default for VolcanoSpec {
+    fn default() -> Self {
+        Self {
+            p_threshold: None,
+            fc_lower: None,
+            fc_upper: None,
+            label_mode: VolcanoLabelMode::TopN,
+            label_rank_by: VolcanoLabelRank::Combined,
+            top_n_labels: default_volcano_top_n_labels(),
+            pinned_labels: Vec::new(),
+            up_color: None,
+            down_color: None,
+            ns_color: None,
+            ns_alpha: default_volcano_ns_alpha(),
+            show_hit_counts: default_volcano_show_hit_counts(),
+            ns_render_mode: VolcanoNsRenderMode::Auto,
+        }
+    }
+}
+
+fn is_default_volcano_spec(spec: &VolcanoSpec) -> bool {
+    *spec == VolcanoSpec::default()
+}
+
 /// Maximum number of annotations allowed on a single [`GraphSpec`].
 pub const MAX_GRAPH_ANNOTATIONS: usize = 64;
 
@@ -1535,6 +1732,12 @@ pub struct GraphSpec {
     /// When `true` on [`DiagnosticPlotKind::EstimationPlot`], connects matched paired observations with slope lines.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub estimation_paired_lines: bool,
+    /// Configuration for [`DiagnosticPlotKind::EstimationPlot`] (effect size, comparison mode, bootstrap curve, and paired lines).
+    #[serde(default, skip_serializing_if = "is_default_estimation_plot_spec")]
+    pub estimation: EstimationPlotSpec,
+    /// Configuration for [`DiagnosticPlotKind::Volcano`] (natural cutoffs, non-overlapping hit labels, colors, and omics-scale NS rendering).
+    #[serde(default, skip_serializing_if = "is_default_volcano_spec")]
+    pub volcano: VolcanoSpec,
 }
 
 /// Return `true` only when `archetype` is a `MultipleVariables` study-level meta-analysis table
@@ -1685,6 +1888,8 @@ impl GraphSpec {
             heatmap_labels: HeatmapLabelSpec::default(),
             histogram: HistogramSpec::default(),
             estimation_paired_lines: false,
+            estimation: EstimationPlotSpec::default(),
+            volcano: VolcanoSpec::default(),
             custom_title: false,
         }
     }
@@ -1862,6 +2067,18 @@ impl GraphSpec {
         {
             return Some("spec.histogram.binning_rule.width");
         }
+        if self.volcano.p_threshold.is_some_and(|p| !p.is_finite()) {
+            return Some("spec.volcano.p_threshold");
+        }
+        if self.volcano.fc_lower.is_some_and(|v| !v.is_finite()) {
+            return Some("spec.volcano.fc_lower");
+        }
+        if self.volcano.fc_upper.is_some_and(|v| !v.is_finite()) {
+            return Some("spec.volcano.fc_upper");
+        }
+        if !self.volcano.ns_alpha.is_finite() {
+            return Some("spec.volcano.ns_alpha");
+        }
         None
     }
 
@@ -1891,6 +2108,37 @@ impl GraphSpec {
             && width <= 0.0
         {
             return Err(geom_err("spec.histogram.binning_rule.width must be > 0"));
+        }
+        if !(crate::analysis::BootstrapCiSpec::MIN_RESAMPLES..=crate::analysis::BootstrapCiSpec::MAX_RESAMPLES)
+            .contains(&self.estimation.bootstrap.resamples)
+        {
+            return Err(geom_err("spec.estimation.bootstrap.resamples must lie in [200, 50000]"));
+        }
+        if self.estimation.bootstrap.seed > crate::analysis::BootstrapCiSpec::MAX_SEED {
+            return Err(geom_err("spec.estimation.bootstrap.seed exceeds MAX_SEED"));
+        }
+        if self.volcano.p_threshold.is_some_and(|p| !(0.0..1.0).contains(&p) || p == 0.0) {
+            return Err(geom_err("spec.volcano.p_threshold must lie strictly in (0, 1)"));
+        }
+        if let (Some(lo), Some(hi)) = (self.volcano.fc_lower, self.volcano.fc_upper)
+            && lo > hi
+        {
+            return Err(geom_err("spec.volcano.fc_lower must not exceed spec.volcano.fc_upper"));
+        }
+        if !(0.05..=1.0).contains(&self.volcano.ns_alpha) {
+            return Err(geom_err("spec.volcano.ns_alpha must lie in [0.05, 1.0]"));
+        }
+        if self.volcano.top_n_labels > MAX_VOLCANO_AUTO_LABELS {
+            return Err(geom_err("spec.volcano.top_n_labels exceeds MAX_VOLCANO_AUTO_LABELS"));
+        }
+        if self.volcano.pinned_labels.len() > MAX_VOLCANO_PINNED_LABELS {
+            return Err(geom_err("spec.volcano.pinned_labels count exceeds MAX_VOLCANO_PINNED_LABELS"));
+        }
+        for lbl in &self.volcano.pinned_labels {
+            let trimmed = lbl.trim();
+            if trimmed.is_empty() || lbl.len() > MAX_VOLCANO_PINNED_LABEL_BYTES {
+                return Err(geom_err("spec.volcano.pinned_labels entries must be non-empty and <= 128 bytes"));
+            }
         }
         if self.annotations.len() > MAX_GRAPH_ANNOTATIONS {
             return Err(geom_err("spec.annotations count exceeds maximum allowed MAX_GRAPH_ANNOTATIONS"));
@@ -2169,9 +2417,18 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             histogram: HistogramSpec,
             #[serde(default)]
             estimation_paired_lines: bool,
+            #[serde(default)]
+            estimation: EstimationPlotSpec,
+            #[serde(default)]
+            volcano: VolcanoSpec,
         }
 
-        let raw = RawGraphSpec::deserialize(deserializer)?;
+        let mut raw = RawGraphSpec::deserialize(deserializer)?;
+        if raw.estimation_paired_lines && !raw.estimation.paired_lines {
+            raw.estimation.paired_lines = true;
+        } else if raw.estimation.paired_lines && !raw.estimation_paired_lines {
+            raw.estimation_paired_lines = true;
+        }
         let spec = Self {
             kind: raw.kind,
             primary_source_sheet_id: raw.primary_source_sheet_id,
@@ -2199,6 +2456,8 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             heatmap_labels: raw.heatmap_labels,
             histogram: raw.histogram,
             estimation_paired_lines: raw.estimation_paired_lines,
+            estimation: raw.estimation,
+            volcano: raw.volcano,
         };
         spec.validate_geometry_and_bounds().map_err(serde::de::Error::custom)?;
         Ok(spec)

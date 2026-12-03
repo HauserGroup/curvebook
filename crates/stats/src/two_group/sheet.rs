@@ -44,8 +44,8 @@ use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BlandAltmanSpec, BootstrapCiMethod, BootstrapCiSpec, Cell, CellValue, ChecklistItem, ChecklistStatus,
     CurveSamplePoint, DataSheet, EquivalenceBoundsUnit, FittedCurveOverlay, LognormalRowTestMode, MultipleRowTestsSpec, MultipleVariablesTable,
-    ObservationAccounting, ObservationAccountingKind, PValueFormat, PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind, TableArchetype,
-    TwoGroupMethod, TwoGroupSpec, VariableRole, XColumnMode,
+    ObservationAccounting, ObservationAccountingKind, PValueFormat, PairwiseComparisonRecord, ResultBootstrapDistribution, ResultCell, ResultSheet,
+    ResultTabKind, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole, XColumnMode,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::sum::SummaryMoments;
@@ -67,7 +67,7 @@ use super::parametric::{
     two_group_method_supports_tost, unpaired_t_test, unpaired_t_test_from_summary, welch_t_test, welch_t_test_from_summary,
 };
 use crate::CancellableStatsError;
-use crate::bootstrap::{bootstrap_two_group_paired, bootstrap_two_group_unpaired, validate_bootstrap_spec};
+use crate::bootstrap::{bootstrap_two_group_paired_with_distributions, bootstrap_two_group_unpaired_with_distributions, validate_bootstrap_spec};
 use crate::column::{OneSampleTResult, shapiro_wilk, summarize_pre_summarized_points, wilcoxon_max_achievable_coverage_percent};
 use crate::common::{
     KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item,
@@ -693,9 +693,9 @@ fn append_two_group_bootstrap_tab(
         (vals_a, vals_b)
     };
     let summary = if paired {
-        bootstrap_two_group_paired(sample_a, sample_b, conf, boot_spec)?
+        bootstrap_two_group_paired_with_distributions(sample_a, sample_b, conf, boot_spec)?
     } else {
-        bootstrap_two_group_unpaired(sample_a, sample_b, conf, boot_spec)?
+        bootstrap_two_group_unpaired_with_distributions(sample_a, sample_b, conf, boot_spec)?
     };
     let method_label = match boot_spec.method {
         BootstrapCiMethod::Bca => "BCa (bias-corrected and accelerated)",
@@ -717,6 +717,48 @@ fn append_two_group_bootstrap_tab(
         pair.lbl_a, pair.lbl_b, scale_note, method_label, boot_spec.resamples, boot_spec.seed
     )];
 
+    fn push_dist_record(res: &mut ResultSheet, metric: &str, dist: &crate::bootstrap::BootstrapDistributionResult, transform: impl Fn(f64) -> f64) {
+        let est = transform(dist.ci.estimate);
+        let lo = transform(dist.ci.lower);
+        let hi = transform(dist.ci.upper);
+        if !est.is_finite() || !lo.is_finite() || !hi.is_finite() {
+            return;
+        }
+        let Some(ref density) = dist.density else {
+            return;
+        };
+        let smin = transform(density.support_min);
+        let smax = transform(density.support_max);
+        if !smin.is_finite() || !smax.is_finite() || smax < smin {
+            return;
+        }
+        let pts: Vec<(f64, f64)> = density
+            .points
+            .iter()
+            .filter_map(|&(x, d)| {
+                let tx = transform(x);
+                (tx.is_finite() && d.is_finite()).then_some((tx, d))
+            })
+            .collect();
+        if pts.len() < 2 {
+            return;
+        }
+        res.bootstrap_distributions.push(ResultBootstrapDistribution {
+            metric: String::from(metric),
+            estimate: est,
+            lower: lo,
+            upper: hi,
+            bootstrap_se: dist.ci.bootstrap_se,
+            confidence_percent: dist.ci.confidence_percent,
+            resamples: dist.ci.resamples,
+            seed: dist.ci.seed,
+            method: dist.ci.method,
+            density_points: pts,
+            support_min: smin,
+            support_max: smax,
+        });
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn push_metric(
         tab: &mut TabBuilder,
@@ -727,10 +769,12 @@ fn append_two_group_bootstrap_tab(
         seed: u64,
         label: &str,
         scalar_prefix: &str,
-        outcome: &Result<crate::bootstrap::BootstrapCiResult, String>,
+        metric_key: &str,
+        outcome: &Result<crate::bootstrap::BootstrapDistributionResult, String>,
     ) {
         match outcome {
-            Ok(ci) => {
+            Ok(dist) => {
+                let ci = &dist.ci;
                 tab.push_row(
                     label,
                     [
@@ -745,6 +789,7 @@ fn append_two_group_bootstrap_tab(
                 push_scalar(res, format!("{scalar_prefix}Lower"), None, ci.lower);
                 push_scalar(res, format!("{scalar_prefix}Upper"), None, ci.upper);
                 push_scalar(res, format!("{scalar_prefix}Se"), None, ci.bootstrap_se);
+                push_dist_record(res, metric_key, dist, |v| v);
                 if ci.dropped_resamples > 0 {
                     footnotes.push(format!("{label}: {} degenerate resample(s) out of {} were omitted.", ci.dropped_resamples, ci.resamples));
                 }
@@ -794,9 +839,11 @@ fn append_two_group_bootstrap_tab(
         boot_spec.seed,
         mean_label,
         "BootstrapMeanDiff",
+        "mean_diff",
         &summary.mean_difference,
     );
-    if is_lognormal && let Ok(ci) = summary.mean_difference {
+    if is_lognormal && let Ok(ref dist) = summary.mean_difference {
+        let ci = dist.ci;
         let ratio_est = ci.estimate.exp();
         let ratio_lo = ci.lower.exp();
         let ratio_hi = ci.upper.exp();
@@ -815,6 +862,7 @@ fn append_two_group_bootstrap_tab(
             );
             push_scalar(res, "BootstrapGeometricMeanRatioLower", None, ratio_lo);
             push_scalar(res, "BootstrapGeometricMeanRatioUpper", None, ratio_hi);
+            push_dist_record(res, "geom_ratio", dist, f64::exp);
         }
     }
     push_metric(
@@ -826,9 +874,11 @@ fn append_two_group_bootstrap_tab(
         boot_spec.seed,
         median_label,
         "BootstrapMedianDiff",
+        "median_diff",
         &summary.median_difference,
     );
-    if is_lognormal && let Ok(ci) = summary.median_difference {
+    if is_lognormal && let Ok(ref dist) = summary.median_difference {
+        let ci = dist.ci;
         let ratio_est = ci.estimate.exp();
         let ratio_lo = ci.lower.exp();
         let ratio_hi = ci.upper.exp();
@@ -856,6 +906,7 @@ fn append_two_group_bootstrap_tab(
         boot_spec.seed,
         hedges_label,
         "BootstrapHedgesG",
+        "hedges_g",
         &summary.hedges_g,
     );
     if let Some(ref cliffs) = summary.cliffs_delta {
@@ -868,6 +919,7 @@ fn append_two_group_bootstrap_tab(
             boot_spec.seed,
             "Cliff's delta",
             "BootstrapCliffsDelta",
+            "cliffs_delta",
             cliffs,
         );
     }
@@ -1078,6 +1130,7 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
             String::from("Geo. Mean Ratio (A / B)"),
             format!("{}% CI of Ratio", conf.percent()),
             String::from("Log Difference (ln A - ln B)"),
+            String::from("log2 Fold Change"),
             String::from("Statistic"),
             String::from("df"),
             String::from("Raw P"),
@@ -1097,6 +1150,7 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
         ])
     };
     for (e, &(ratio_opt, ratio_ci_opt)) in entries.iter().zip(ratio_extras.iter()) {
+        let log2_fc = e.difference / std::f64::consts::LN_2;
         if is_lognormal_mode {
             cmp_tab.push_row(
                 e.label.clone(),
@@ -1106,6 +1160,7 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
                     opt_num_cell(ratio_opt),
                     opt_ci_cell(ratio_ci_opt),
                     num_cell(e.difference),
+                    num_cell(log2_fc),
                     num_cell(e.statistic),
                     num_cell(e.df),
                     p_cell_at_alpha(e.raw_p, p_fmt, conf.alpha()),
@@ -1133,7 +1188,7 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
             group_b: 1,
             label_a: e.label.clone(),
             label_b: pair_desc.clone(),
-            estimate_diff: Some(e.difference),
+            estimate_diff: Some(if is_lognormal_mode { log2_fc } else { e.difference }),
             raw_p_or_q: e.adjusted_p_or_q,
             is_fdr_q: is_fdr,
             significant: e.significant,

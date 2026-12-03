@@ -19,6 +19,7 @@ const MIGRATION_STEPS: &[VersionStep] = &[
     VersionStep { from_version: 7, apply: migrate_v7_to_v8 },
     VersionStep { from_version: 8, apply: migrate_v8_to_v9 },
     VersionStep { from_version: 9, apply: migrate_v9_to_v10 },
+    VersionStep { from_version: 10, apply: migrate_v10_to_v11 },
 ];
 
 const _: () = assert!(MIGRATION_STEPS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -72,6 +73,21 @@ result_sheet_migration_step!(
     migrate_v6_to_v7 => 7,
     migrate_v9_to_v10 => 10,
 );
+
+fn migrate_v10_to_v11(value: &mut serde_json::Value) -> Result<(), FormatError> {
+    migrate_result_sheet_step(value, 11);
+    if let Some(graphs) = value.get_mut("graph_sheets").and_then(serde_json::Value::as_array_mut) {
+        for gs in graphs {
+            if let Some(spec) = gs.get_mut("spec").and_then(serde_json::Value::as_object_mut)
+                && spec.get("estimation_paired_lines").and_then(serde_json::Value::as_bool) == Some(true)
+                && !spec.contains_key("estimation")
+            {
+                spec.insert(String::from("estimation"), serde_json::json!({ "paired_lines": true }));
+            }
+        }
+    }
+    Ok(())
+}
 
 fn migrate_v7_to_v8(value: &mut serde_json::Value) -> Result<(), FormatError> {
     migrate_result_sheet_step(value, 8);
@@ -706,7 +722,19 @@ fn backfill_result_sheet_defaults(res: &mut serde_json::Value) {
     set_default_str(res_obj, "status", "UpToDate");
     set_default_str(res_obj, "provenance", "Computed");
     set_default_nulls(res_obj, &["analyzable_data", "color_tag"]);
-    set_default_arrays(res_obj, &["tabs", "scalars", "pairwise_comparisons", "fitted_curves", "eliminated_outliers", "checklist", "floating_notes"]);
+    set_default_arrays(
+        res_obj,
+        &[
+            "tabs",
+            "scalars",
+            "pairwise_comparisons",
+            "fitted_curves",
+            "eliminated_outliers",
+            "bootstrap_distributions",
+            "checklist",
+            "floating_notes",
+        ],
+    );
     let Some(kind) = res_obj.get_mut("analysis").and_then(|a| a.get_mut("kind")).and_then(serde_json::Value::as_object_mut) else {
         return;
     };

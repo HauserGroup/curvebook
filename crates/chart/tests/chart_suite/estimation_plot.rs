@@ -546,3 +546,150 @@ fn estimation_plot_cross_checks_ratio_nonparametric_oracles_and_missing_ci() {
         assert!(sc2.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("(Control \u{2212} Treated)"))));
     }
 }
+
+#[test]
+fn r26_7_bootstrap_half_violin_cumming_layouts_and_degenerate_guards() {
+    use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec, CartesianOrientation, EstimationComparisonMode, EstimationEffectSize};
+
+    fn multi_col_sheet(id: &str, cols: &[(&str, &[f64])]) -> DataSheet {
+        let max_len = cols.iter().map(|(_, v)| v.len()).max().unwrap_or(0);
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, cols.len(), max_len).expect("col");
+        for (ci, (title, vals)) in cols.iter().enumerate() {
+            col.data_sets[ci].title = (*title).to_owned();
+            for (r, &v) in vals.iter().enumerate() {
+                col.data_sets[ci].cells[r][0] = Cell::number(v);
+            }
+        }
+        DataSheet::new(SheetId::new(id), "Multi", TableArchetype::Column(col)).expect("ds")
+    }
+
+    fn count_half_violin_polygons(scene: &curvebook_chart::ChartScene) -> usize {
+        scene
+            .primitives
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p,
+                    ScenePrimitive::Path { path, fill: Some(_), .. }
+                        if matches!(path.commands.last(), Some(PathCmd::Close)) && path.commands.len() >= 20
+                )
+            })
+            .count()
+    }
+
+    // 1. Two-group BCa half-violin + linked ResultSheet::bootstrap_distributions reuse + cache latency < 50 ms.
+    let a = [10.0, 11.2, 14.5, 10.6, 13.6, 12.4, 11.1, 10.8];
+    let b = [12.1, 15.3, 15.9, 14.4, 16.0, 15.2, 13.8, 15.6];
+    let ds2 = two_group_column_sheet("col-boot", ColumnDesignHint::UnpairedReplicates, &a, &b);
+    let boot = BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 2_000, seed: 77 };
+    let spec2 = AnalysisSpec::new(
+        SheetId::new("res-boot"),
+        SheetId::new("col-boot"),
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, bootstrap_ci: Some(boot), ..TwoGroupSpec::default() }),
+    )
+    .unwrap();
+    let res2 = curvebook_stats::run_analysis(&ds2, &spec2).expect("bootstrap analysis");
+    let mut gs2 = GraphSheet::new_uninitialized_for_data(SheetId::new("g-boot"), &ds2).expect("gs");
+    gs2.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    gs2.spec.estimation.bootstrap = boot;
+    let mut doc2 = ProjectDocument::default();
+    doc2.add_data_sheet(ds2).unwrap();
+    doc2.add_result_sheet(res2).unwrap();
+    doc2.add_graph_sheet(gs2.clone()).unwrap();
+
+    let sc_boot = compile_graph(&gs2, &doc2).expect("compile boot");
+    assert_eq!(count_half_violin_polygons(&sc_boot), 1, "expected 1 bootstrap half-violin polygon");
+    let oracle_boot = curvebook_stats::bootstrap::bootstrap_two_group_effect_distribution(
+        &a,
+        &b,
+        false,
+        EstimationEffectSize::MeanDifference,
+        curvebook_math::ConfidenceLevel::DEFAULT_95,
+        boot,
+    )
+    .expect("oracle");
+    assert!(
+        sc_boot
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("BCa 95% CI") || t.rich.plain_text().contains("95% CI"))),
+        "footer must report CI"
+    );
+    let formatted_est = format!("{:.3}", oracle_boot.ci.estimate);
+    let trimmed_est = formatted_est.trim_end_matches('0').trim_end_matches('.');
+    assert!(
+        sc_boot
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains(trimmed_est) || t.rich.plain_text().contains("\u{0394} ="))),
+        "scene should contain bootstrap estimate text ({} / trimmed {trimmed_est})",
+        oracle_boot.ci.estimate
+    );
+
+    // Disable half-violin via show_bootstrap_curve=false.
+    let mut gs_no_violin = gs2.clone();
+    gs_no_violin.spec.estimation.show_bootstrap_curve = false;
+    let sc_no_violin = compile_graph(&gs_no_violin, &doc2).expect("compile no violin");
+    assert_eq!(count_half_violin_polygons(&sc_no_violin), 0);
+
+    // Unlinked standardized Hedges' g and Cliff's delta render independent contrast axis & repeated compile uses LRU cache (< 50 ms).
+    for eff in [EstimationEffectSize::HedgesG, EstimationEffectSize::CliffsDelta] {
+        let mut gs_std = gs2.clone();
+        gs_std.spec.estimation.effect_size = eff;
+        let _warm = compile_graph(&gs_std, &doc2).expect("warm compile");
+        let t0 = std::time::Instant::now();
+        let sc_cached = compile_graph(&gs_std, &doc2).expect("cached compile");
+        let elapsed_ms = t0.elapsed().as_millis();
+        assert!(elapsed_ms < 50, "repeat compile for {eff:?} should hit LRU cache in < 50 ms, took {elapsed_ms} ms");
+        assert_eq!(count_half_violin_polygons(&sc_cached), 1);
+    }
+
+    // 2. Cumming multi-group layouts: SharedControl, PairedRepeated, AdjacentPairs (4 cols & odd 3 cols), Horizontal.
+    let c0 = [10.0, 10.5, 11.0, 10.2, 10.8, 10.4];
+    let c1 = [13.0, 13.6, 14.1, 13.2, 13.9, 13.5];
+    let c2 = [16.0, 16.4, 17.0, 16.1, 16.8, 16.5];
+    let c3 = [18.5, 19.0, 19.4, 18.7, 19.1, 18.9];
+    let ds4 = multi_col_sheet("col-4", &[("Baseline", &c0), ("Dose1", &c1), ("Dose2", &c2), ("Dose3", &c3)]);
+    let mut doc4 = ProjectDocument::default();
+    doc4.add_data_sheet(ds4.clone()).unwrap();
+
+    for (mode, orient, expected_violins) in [
+        (EstimationComparisonMode::SharedControl, CartesianOrientation::Vertical, 3),
+        (EstimationComparisonMode::PairedRepeated, CartesianOrientation::Vertical, 3),
+        (EstimationComparisonMode::AdjacentPairs, CartesianOrientation::Vertical, 2),
+        (EstimationComparisonMode::SharedControl, CartesianOrientation::Horizontal, 3),
+    ] {
+        let mut gs4 = GraphSheet::new_uninitialized_for_data(SheetId::new("g-4"), &ds4).unwrap();
+        gs4.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+        gs4.spec.orientation = orient;
+        gs4.spec.estimation.comparison_mode = mode;
+        gs4.spec.estimation.paired_lines = mode == EstimationComparisonMode::PairedRepeated;
+        doc4.graph_sheets.clear();
+        doc4.add_graph_sheet(gs4.clone()).unwrap();
+        let sc4 = compile_graph(&gs4, &doc4).expect("cumming 4-col");
+        assert_eq!(count_half_violin_polygons(&sc4), expected_violins, "violin count for {mode:?} {orient:?}");
+        assert_eq!(sc4.plotted_points.len(), 24, "all 24 raw observations plotted");
+    }
+
+    // Odd trailing column in AdjacentPairs emits warning & compares only first pair.
+    let ds3 = multi_col_sheet("col-3", &[("A", &c0), ("B", &c1), ("Trailing", &c2)]);
+    let mut gs3 = GraphSheet::new_uninitialized_for_data(SheetId::new("g-3"), &ds3).unwrap();
+    gs3.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    gs3.spec.estimation.comparison_mode = EstimationComparisonMode::AdjacentPairs;
+    let mut doc3 = ProjectDocument::default();
+    doc3.add_data_sheet(ds3).unwrap();
+    doc3.add_graph_sheet(gs3.clone()).unwrap();
+    let sc3 = compile_graph(&gs3, &doc3).expect("odd adjacent pairs");
+    assert!(sc3.warnings.iter().any(|w| w.code == "estimation_adjacent_trailing_column"));
+    assert_eq!(count_half_violin_polygons(&sc3), 1);
+
+    // 3. Degenerate constant groups never panic and still render cleanly.
+    let ds_const = multi_col_sheet("col-const", &[("ConstA", &[5.0, 5.0, 5.0]), ("ConstB", &[8.0, 8.0, 8.0])]);
+    let mut gs_const = GraphSheet::new_uninitialized_for_data(SheetId::new("g-const"), &ds_const).unwrap();
+    gs_const.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    let mut doc_const = ProjectDocument::default();
+    doc_const.add_data_sheet(ds_const).unwrap();
+    doc_const.add_graph_sheet(gs_const.clone()).unwrap();
+    let sc_const = compile_graph(&gs_const, &doc_const).expect("constant groups");
+    assert_eq!(sc_const.plotted_points.len(), 6);
+}

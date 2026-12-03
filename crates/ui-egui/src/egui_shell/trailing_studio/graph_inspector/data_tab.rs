@@ -3,8 +3,9 @@
 //! graph-wide styling (`Palette`, `Grouped Arrangement`, `Orientation`), and collapsible `Advanced`.
 
 use curvebook_doc::{
-    CartesianOrientation, ColorChannelMapping, ConnectingLineStyle, DiagnosticPlotKind, ErrorBarDirection, ErrorBarMetric, GraphKind, GraphSheet,
-    GraphicalDataObject, GroupedArrangement, LineConnectionKind, ReplicateLineMode, ResultSheet, SeriesSpec, SummaryMeasure,
+    CartesianOrientation, ColorChannelMapping, ConnectingLineStyle, DiagnosticPlotKind, ErrorBarDirection, ErrorBarMetric, EstimationComparisonMode,
+    EstimationEffectSize, GraphKind, GraphSheet, GraphicalDataObject, GroupedArrangement, LineConnectionKind, MAX_VOLCANO_AUTO_LABELS,
+    ReplicateLineMode, ResultSheet, SeriesSpec, SummaryMeasure, VolcanoLabelMode, VolcanoLabelRank,
 };
 use curvebook_math::SafeClamp;
 use curvebook_palette::{CvdKind, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8, simulate_cvd};
@@ -349,6 +350,16 @@ pub(super) fn render_data_tab(
         ) {
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "survival_number_at_risk": !gs.spec.survival_number_at_risk }));
         }
+    }
+
+    if gs.spec.kind == GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot) {
+        ui.add_space(section_gap);
+        render_estimation_plot_controls(ui, gs, state, ctx_in, meta, intents);
+    }
+
+    if gs.spec.kind == GraphKind::Diagnostic(DiagnosticPlotKind::Volcano) {
+        ui.add_space(section_gap);
+        render_volcano_controls(ui, app, gs, state, ctx_in, meta, intents);
     }
 
     // 3. Collapsible Advanced section
@@ -1399,6 +1410,459 @@ fn render_graph_orientation_control(
     }
 }
 
+fn estimation_effect_label(locale: &str, effect: EstimationEffectSize) -> &'static str {
+    match effect {
+        EstimationEffectSize::MeanDifference => tr(locale, "inspector.graph.estimation_effect_size.mean_difference"),
+        EstimationEffectSize::MedianDifference => tr(locale, "inspector.graph.estimation_effect_size.median_difference"),
+        EstimationEffectSize::HedgesG => tr(locale, "inspector.graph.estimation_effect_size.hedges_g"),
+        EstimationEffectSize::CliffsDelta => tr(locale, "inspector.graph.estimation_effect_size.cliffs_delta"),
+    }
+}
+
+fn estimation_comparison_label(locale: &str, mode: EstimationComparisonMode) -> &'static str {
+    match mode {
+        EstimationComparisonMode::Auto => tr(locale, "inspector.graph.estimation_comparison_mode.auto"),
+        EstimationComparisonMode::SharedControl => tr(locale, "inspector.graph.estimation_comparison_mode.shared_control"),
+        EstimationComparisonMode::PairedRepeated => tr(locale, "inspector.graph.estimation_comparison_mode.paired_repeated"),
+        EstimationComparisonMode::AdjacentPairs => tr(locale, "inspector.graph.estimation_comparison_mode.adjacent_pairs"),
+    }
+}
+
+fn render_estimation_plot_controls(
+    ui: &mut egui::Ui,
+    gs: &GraphSheet,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let gap = tokens.metrics.space_xs;
+    let est = &gs.spec.estimation;
+
+    widgets::subheader_name(ui, tr(locale, "inspector.graph.estimation_title"));
+    ui.add_space(gap);
+
+    let eff_open = state.graph_inspector.active_popup == Some(GraphInspectorPopup::EstimationEffectSize);
+    let (eff_resp, eff_clicked) = studio_menu_trigger(
+        ui,
+        tokens,
+        meta,
+        &StudioMenuTriggerSpec {
+            widget_id: "inspector.graph.estimation_effect_size",
+            label: tr(locale, "inspector.graph.estimation_effect_size"),
+            value_text: estimation_effect_label(locale, est.effect_size),
+            is_mixed: false,
+            tooltip: tr(locale, "inspector.graph.estimation_effect_size"),
+            swatch: None,
+            open: eff_open,
+            enabled: ctx_in.enabled,
+            command_id: Some("graph.setSpec"),
+        },
+    );
+    if eff_clicked {
+        state.graph_inspector.active_popup = if eff_open { None } else { Some(GraphInspectorPopup::EstimationEffectSize) };
+    }
+    if state.graph_inspector.active_popup == Some(GraphInspectorPopup::EstimationEffectSize) && ctx_in.enabled {
+        let options = [
+            ("inspector.graph.estimation_effect_size.mean_difference", EstimationEffectSize::MeanDifference),
+            ("inspector.graph.estimation_effect_size.median_difference", EstimationEffectSize::MedianDifference),
+            ("inspector.graph.estimation_effect_size.hedges_g", EstimationEffectSize::HedgesG),
+            ("inspector.graph.estimation_effect_size.cliffs_delta", EstimationEffectSize::CliffsDelta),
+        ];
+        let entries: Vec<ActionMenuEntry<'_>> = options
+            .iter()
+            .map(|(wid, eff)| {
+                let checked = est.effect_size == *eff;
+                ActionMenuEntry::Item(
+                    ActionMenuItem::menu_item(wid, estimation_effect_label(locale, *eff))
+                        .command_id(Some("graph.setSpec"))
+                        .selected(checked)
+                        .icon(Some(ActionMenuIcon::Check(checked))),
+                )
+            })
+            .collect();
+        let out = action_menu_popup(
+            ui.ctx(),
+            tokens,
+            Some(meta),
+            ActionMenuSpec::dropdown(
+                egui::Id::unique(("inspector_graph_est_eff_popup", gs.id.as_str())),
+                "popup.inspector.graph.estimation_effect_size",
+                tr(locale, "inspector.graph.estimation_effect_size"),
+                ActionMenuAnchor::Trigger(eff_resp.rect),
+            ),
+            &entries,
+        );
+        if let Some(hit) = out.clicked_entry
+            && let Some(&(_, picked)) = options.get(hit)
+        {
+            let mut next = *est;
+            next.effect_size = picked;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "estimation": next }));
+            state.graph_inspector.active_popup = None;
+        } else if out.dismissed {
+            state.graph_inspector.active_popup = None;
+        }
+    }
+
+    ui.add_space(gap);
+    let mode_open = state.graph_inspector.active_popup == Some(GraphInspectorPopup::EstimationComparisonMode);
+    let (mode_resp, mode_clicked) = studio_menu_trigger(
+        ui,
+        tokens,
+        meta,
+        &StudioMenuTriggerSpec {
+            widget_id: "inspector.graph.estimation_comparison_mode",
+            label: tr(locale, "inspector.graph.estimation_comparison_mode"),
+            value_text: estimation_comparison_label(locale, est.comparison_mode),
+            is_mixed: false,
+            tooltip: tr(locale, "inspector.graph.estimation_comparison_mode"),
+            swatch: None,
+            open: mode_open,
+            enabled: ctx_in.enabled,
+            command_id: Some("graph.setSpec"),
+        },
+    );
+    if mode_clicked {
+        state.graph_inspector.active_popup = if mode_open { None } else { Some(GraphInspectorPopup::EstimationComparisonMode) };
+    }
+    if state.graph_inspector.active_popup == Some(GraphInspectorPopup::EstimationComparisonMode) && ctx_in.enabled {
+        let options = [
+            ("inspector.graph.estimation_comparison_mode.auto", EstimationComparisonMode::Auto),
+            ("inspector.graph.estimation_comparison_mode.shared_control", EstimationComparisonMode::SharedControl),
+            ("inspector.graph.estimation_comparison_mode.paired_repeated", EstimationComparisonMode::PairedRepeated),
+            ("inspector.graph.estimation_comparison_mode.adjacent_pairs", EstimationComparisonMode::AdjacentPairs),
+        ];
+        let entries: Vec<ActionMenuEntry<'_>> = options
+            .iter()
+            .map(|(wid, mode)| {
+                let checked = est.comparison_mode == *mode;
+                ActionMenuEntry::Item(
+                    ActionMenuItem::menu_item(wid, estimation_comparison_label(locale, *mode))
+                        .command_id(Some("graph.setSpec"))
+                        .selected(checked)
+                        .icon(Some(ActionMenuIcon::Check(checked))),
+                )
+            })
+            .collect();
+        let out = action_menu_popup(
+            ui.ctx(),
+            tokens,
+            Some(meta),
+            ActionMenuSpec::dropdown(
+                egui::Id::unique(("inspector_graph_est_mode_popup", gs.id.as_str())),
+                "popup.inspector.graph.estimation_comparison_mode",
+                tr(locale, "inspector.graph.estimation_comparison_mode"),
+                ActionMenuAnchor::Trigger(mode_resp.rect),
+            ),
+            &entries,
+        );
+        if let Some(hit) = out.clicked_entry
+            && let Some(&(_, picked)) = options.get(hit)
+        {
+            let mut next = *est;
+            next.comparison_mode = picked;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "estimation": next }));
+            state.graph_inspector.active_popup = None;
+        } else if out.dismissed {
+            state.graph_inspector.active_popup = None;
+        }
+    }
+
+    ui.add_space(gap);
+    if choice_row(
+        ui,
+        tokens,
+        meta,
+        ChoiceRowSpec {
+            widget_id: "inspector.graph.estimation_show_bootstrap",
+            label: tr(locale, "inspector.graph.estimation_show_bootstrap"),
+            checked: est.show_bootstrap_curve,
+            is_radio: false,
+            enabled: ctx_in.enabled,
+            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+            font_size: tokens.metrics.font_ui_body_pt,
+            row_height: tokens.metrics.min_hit_target_pt,
+            z_layer: ZLayer::Workspace,
+            value: Value::Bool(est.show_bootstrap_curve),
+            tooltip_mode: TooltipMode::Standard,
+        },
+    ) {
+        let mut next = *est;
+        next.show_bootstrap_curve = !est.show_bootstrap_curve;
+        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "estimation": next }));
+    }
+
+    let paired_checked = gs.spec.estimation_paired_lines || est.paired_lines;
+    ui.add_space(gap);
+    if choice_row(
+        ui,
+        tokens,
+        meta,
+        ChoiceRowSpec {
+            widget_id: "inspector.graph.estimation_paired_lines",
+            label: tr(locale, "inspector.graph.estimation_paired_lines"),
+            checked: paired_checked,
+            is_radio: false,
+            enabled: ctx_in.enabled,
+            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+            font_size: tokens.metrics.font_ui_body_pt,
+            row_height: tokens.metrics.min_hit_target_pt,
+            z_layer: ZLayer::Workspace,
+            value: Value::Bool(paired_checked),
+            tooltip_mode: TooltipMode::Standard,
+        },
+    ) {
+        let next_paired = !paired_checked;
+        let mut next = *est;
+        next.paired_lines = next_paired;
+        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "estimation": next, "estimation_paired_lines": next_paired }));
+    }
+}
+
+fn render_volcano_controls(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    gs: &GraphSheet,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let gap = tokens.metrics.space_xs;
+    let cur_vol = state.overlay_volcano(&gs.id, &gs.spec.volcano);
+
+    widgets::subheader_name(ui, tr(locale, "inspector.graph.volcano_title"));
+    ui.add_space(gap);
+
+    let p_cur = cur_vol.p_threshold.unwrap_or(0.05).clamp_or_lo(0.0001, 0.5);
+    let p_cfg = ScrubUnitFieldConfig {
+        command_id: Some("graph.setSpec"),
+        step_per_pt: 0.005,
+        decimals: 4,
+        enabled: ctx_in.enabled,
+        disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+        allow_unit_switch: false,
+        ..ScrubUnitFieldConfig::new("inspector.graph.volcano_p_threshold", tr(locale, "inspector.graph.volcano_p_threshold"), 0.0001, 0.5)
+    };
+    match studio_numeric_spinner(ui, tokens, meta, p_cur, &mut state.graph_inspector.volcano_p_spinner, p_cfg) {
+        StudioSpinnerOutcome::Pending(val) => {
+            let clamped = val.clamp_or_lo(0.0001, 0.5);
+            state.stage_pending_edit(
+                ui,
+                app,
+                "inspector.graph.volcano_p_threshold",
+                PendingStudioEditOp::GraphSpec { sheet_id: gs.id.clone(), field: "volcano_p_threshold", value: clamped, anchor: p_cur },
+                false,
+                intents,
+            );
+        }
+        StudioSpinnerOutcome::Committed(val) => {
+            state.retain_pending_for_direct_commit("inspector.graph.volcano_p_threshold");
+            let mut next = cur_vol.clone();
+            next.p_threshold = Some(val.clamp_or_lo(0.0001, 0.5));
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
+        }
+        StudioSpinnerOutcome::Cancelled => {
+            state.clear_pending_for_control("inspector.graph.volcano_p_threshold");
+        }
+        StudioSpinnerOutcome::Idle => {}
+    }
+
+    ui.add_space(gap);
+    let fc_cur = cur_vol.fc_upper.or_else(|| cur_vol.fc_lower.map(f64::abs)).unwrap_or(1.0).clamp_or_lo(0.0, 10.0);
+    let fc_cfg = ScrubUnitFieldConfig {
+        command_id: Some("graph.setSpec"),
+        step_per_pt: 0.1,
+        decimals: 2,
+        enabled: ctx_in.enabled,
+        disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+        allow_unit_switch: false,
+        ..ScrubUnitFieldConfig::new("inspector.graph.volcano_fc_cutoff", tr(locale, "inspector.graph.volcano_fc_cutoff"), 0.0, 10.0)
+    };
+    match studio_numeric_spinner(ui, tokens, meta, fc_cur, &mut state.graph_inspector.volcano_fc_spinner, fc_cfg) {
+        StudioSpinnerOutcome::Pending(val) => {
+            let clamped = val.clamp_or_lo(0.0, 10.0);
+            state.stage_pending_edit(
+                ui,
+                app,
+                "inspector.graph.volcano_fc_cutoff",
+                PendingStudioEditOp::GraphSpec { sheet_id: gs.id.clone(), field: "volcano_fc_cutoff", value: clamped, anchor: fc_cur },
+                false,
+                intents,
+            );
+        }
+        StudioSpinnerOutcome::Committed(val) => {
+            state.retain_pending_for_direct_commit("inspector.graph.volcano_fc_cutoff");
+            let mag = val.clamp_or_lo(0.0, 10.0);
+            let mut next = cur_vol.clone();
+            if mag <= 1e-9 {
+                next.fc_lower = None;
+                next.fc_upper = None;
+            } else {
+                next.fc_lower = Some(-mag);
+                next.fc_upper = Some(mag);
+            }
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
+        }
+        StudioSpinnerOutcome::Cancelled => {
+            state.clear_pending_for_control("inspector.graph.volcano_fc_cutoff");
+        }
+        StudioSpinnerOutcome::Idle => {}
+    }
+
+    ui.add_space(gap);
+    widgets::dim_name(ui, tr(locale, "inspector.graph.volcano_label_mode"));
+    ui.add_space(gap);
+    let label_modes = [
+        ("inspector.graph.volcano_label_mode.none", tr(locale, "inspector.graph.volcano_label_mode.none"), VolcanoLabelMode::None),
+        ("inspector.graph.volcano_label_mode.top_n", tr(locale, "inspector.graph.volcano_label_mode.top_n"), VolcanoLabelMode::TopN),
+        (
+            "inspector.graph.volcano_label_mode.pinned_only",
+            tr(locale, "inspector.graph.volcano_label_mode.pinned_only"),
+            VolcanoLabelMode::PinnedOnly,
+        ),
+    ];
+    let mode_opts: Vec<SegmentedOption<'_>> =
+        label_modes.iter().map(|&(wid, lbl, _)| SegmentedOption { widget_id: wid, label: lbl, tooltip: None, value: None }).collect();
+    let active_mode = label_modes.iter().position(|(_, _, m)| *m == cur_vol.label_mode).unwrap_or(1);
+    if let Some(chosen) = segmented_control(ui, tokens, meta, &mode_opts, active_mode, ctx_in.enabled, ZLayer::Workspace) {
+        let mut next = cur_vol.clone();
+        next.label_mode = label_modes[chosen].2;
+        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
+    }
+
+    if cur_vol.label_mode == VolcanoLabelMode::TopN {
+        ui.add_space(gap);
+        let top_n_cur = f64::from(cur_vol.top_n_labels.min(MAX_VOLCANO_AUTO_LABELS));
+        let top_n_cfg = ScrubUnitFieldConfig {
+            command_id: Some("graph.setSpec"),
+            step_per_pt: 1.0,
+            decimals: 0,
+            enabled: ctx_in.enabled,
+            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+            allow_unit_switch: false,
+            ..ScrubUnitFieldConfig::new(
+                "inspector.graph.volcano_top_n",
+                tr(locale, "inspector.graph.volcano_top_n"),
+                0.0,
+                f64::from(MAX_VOLCANO_AUTO_LABELS),
+            )
+        };
+        match studio_numeric_spinner(ui, tokens, meta, top_n_cur, &mut state.graph_inspector.volcano_top_n_spinner, top_n_cfg) {
+            StudioSpinnerOutcome::Pending(val) => {
+                let clamped = val.round().clamp_or_lo(0.0, f64::from(MAX_VOLCANO_AUTO_LABELS));
+                state.stage_pending_edit(
+                    ui,
+                    app,
+                    "inspector.graph.volcano_top_n",
+                    PendingStudioEditOp::GraphSpec { sheet_id: gs.id.clone(), field: "volcano_top_n", value: clamped, anchor: top_n_cur },
+                    false,
+                    intents,
+                );
+            }
+            StudioSpinnerOutcome::Committed(val) => {
+                state.retain_pending_for_direct_commit("inspector.graph.volcano_top_n");
+                let mut next = cur_vol.clone();
+                next.top_n_labels = val.round().clamp_or_lo(0.0, f64::from(MAX_VOLCANO_AUTO_LABELS)) as u16;
+                intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
+            }
+            StudioSpinnerOutcome::Cancelled => {
+                state.clear_pending_for_control("inspector.graph.volcano_top_n");
+            }
+            StudioSpinnerOutcome::Idle => {}
+        }
+
+        ui.add_space(gap);
+        widgets::dim_name(ui, tr(locale, "inspector.graph.volcano_label_rank"));
+        ui.add_space(gap);
+        let rank_modes = [
+            ("inspector.graph.volcano_label_rank.combined", tr(locale, "inspector.graph.volcano_label_rank.combined"), VolcanoLabelRank::Combined),
+            (
+                "inspector.graph.volcano_label_rank.significance",
+                tr(locale, "inspector.graph.volcano_label_rank.significance"),
+                VolcanoLabelRank::Significance,
+            ),
+            (
+                "inspector.graph.volcano_label_rank.effect_size",
+                tr(locale, "inspector.graph.volcano_label_rank.effect_size"),
+                VolcanoLabelRank::EffectSize,
+            ),
+        ];
+        let rank_opts: Vec<SegmentedOption<'_>> =
+            rank_modes.iter().map(|&(wid, lbl, _)| SegmentedOption { widget_id: wid, label: lbl, tooltip: None, value: None }).collect();
+        let active_rank = rank_modes.iter().position(|(_, _, r)| *r == cur_vol.label_rank_by).unwrap_or(0);
+        if let Some(chosen) = segmented_control(ui, tokens, meta, &rank_opts, active_rank, ctx_in.enabled, ZLayer::Workspace) {
+            let mut next = cur_vol.clone();
+            next.label_rank_by = rank_modes[chosen].2;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
+        }
+    }
+
+    ui.add_space(gap);
+    let ns_alpha_cur = f64::from(cur_vol.ns_alpha).clamp_or_lo(0.05, 1.0);
+    let ns_alpha_cfg = ScrubUnitFieldConfig {
+        command_id: Some("graph.setSpec"),
+        step_per_pt: 0.05,
+        decimals: 2,
+        enabled: ctx_in.enabled,
+        disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+        allow_unit_switch: false,
+        ..ScrubUnitFieldConfig::new("inspector.graph.volcano_ns_alpha", tr(locale, "inspector.graph.volcano_ns_alpha"), 0.05, 1.0)
+    };
+    match studio_numeric_spinner(ui, tokens, meta, ns_alpha_cur, &mut state.graph_inspector.volcano_ns_alpha_spinner, ns_alpha_cfg) {
+        StudioSpinnerOutcome::Pending(val) => {
+            let clamped = val.clamp_or_lo(0.05, 1.0);
+            state.stage_pending_edit(
+                ui,
+                app,
+                "inspector.graph.volcano_ns_alpha",
+                PendingStudioEditOp::GraphSpec { sheet_id: gs.id.clone(), field: "volcano_ns_alpha", value: clamped, anchor: ns_alpha_cur },
+                false,
+                intents,
+            );
+        }
+        StudioSpinnerOutcome::Committed(val) => {
+            state.retain_pending_for_direct_commit("inspector.graph.volcano_ns_alpha");
+            let mut next = cur_vol.clone();
+            next.ns_alpha = val.clamp_or_lo(0.05, 1.0) as f32;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
+        }
+        StudioSpinnerOutcome::Cancelled => {
+            state.clear_pending_for_control("inspector.graph.volcano_ns_alpha");
+        }
+        StudioSpinnerOutcome::Idle => {}
+    }
+
+    ui.add_space(gap);
+    if choice_row(
+        ui,
+        tokens,
+        meta,
+        ChoiceRowSpec {
+            widget_id: "inspector.graph.volcano_show_hit_counts",
+            label: tr(locale, "inspector.graph.volcano_show_hit_counts"),
+            checked: cur_vol.show_hit_counts,
+            is_radio: false,
+            enabled: ctx_in.enabled,
+            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+            font_size: tokens.metrics.font_ui_body_pt,
+            row_height: tokens.metrics.min_hit_target_pt,
+            z_layer: ZLayer::Workspace,
+            value: Value::Bool(cur_vol.show_hit_counts),
+            tooltip_mode: TooltipMode::Standard,
+        },
+    ) {
+        let mut next = cur_vol;
+        next.show_hit_counts = !next.show_hit_counts;
+        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next }));
+    }
+}
+
 fn render_data_advanced_section(
     ui: &mut egui::Ui,
     app: &UiApp,
@@ -1885,30 +2349,6 @@ fn render_data_advanced_section(
             );
         }
     }
-    if gs.spec.kind == GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot) {
-        ui.add_space(group_gap);
-        if choice_row(
-            ui,
-            tokens,
-            meta,
-            ChoiceRowSpec {
-                widget_id: "inspector.graph.estimation_paired_lines",
-                label: tr(locale, "inspector.graph.estimation_paired_lines"),
-                checked: gs.spec.estimation_paired_lines,
-                is_radio: false,
-                enabled: ctx_in.enabled,
-                disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
-                font_size: tokens.metrics.font_ui_body_pt,
-                row_height: tokens.metrics.min_hit_target_pt,
-                z_layer: ZLayer::Workspace,
-                value: Value::Bool(gs.spec.estimation_paired_lines),
-                tooltip_mode: TooltipMode::Standard,
-            },
-        ) {
-            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "estimation_paired_lines": !gs.spec.estimation_paired_lines }));
-        }
-    }
-
     ui.add_space(group_gap);
     render_advanced_palette_and_cvd(ui, gs, state, ctx_in, meta, intents);
 }
