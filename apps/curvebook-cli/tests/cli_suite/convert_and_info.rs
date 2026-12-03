@@ -201,10 +201,11 @@ fn r12_8_public_format_docs_keep_honest_export_and_legacy_pzf_copy() {
         assert!(content.contains("PCFF"), "{rel} must document binary PCFF / .pzf refusal");
         assert!(content.contains("Merge Project"), "{rel} must document File › Merge Project");
     }
+    let schema_ver = curvebook_doc::CURRENT_SCHEMA_VERSION;
     let file_formats = fs::read_to_string(repo_root.join("docs/file-formats.md")).unwrap();
-    assert!(file_formats.contains("CURRENT_SCHEMA_VERSION = 9"), "docs/file-formats.md must document schema v9");
+    assert!(file_formats.contains(&format!("CURRENT_SCHEMA_VERSION = {schema_ver}")), "docs/file-formats.md must document schema v{schema_ver}");
     let ref_files = fs::read_to_string(repo_root.join("docs/reference/files.md")).unwrap();
-    assert!(ref_files.contains("| 9 |"), "docs/reference/files.md must document schema v9");
+    assert!(ref_files.contains(&format!("| {schema_ver} |")), "docs/reference/files.md must document schema v{schema_ver}");
     let landing = fs::read_to_string(repo_root.join("docs/open-pzfx-files.html")).unwrap();
     assert!(
         landing.contains("https://www.nature.com/articles/sdata201618")
