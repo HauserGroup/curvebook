@@ -27,6 +27,7 @@ jobs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
       needs_freebsd: ${{ steps.diff.outputs.needs_freebsd }}
       needs_windows_arm64: ${{ steps.diff.outputs.needs_windows_arm64 }}
+      needs_search: ${{ steps.diff.outputs.needs_search }}
     steps:
       - name: Checkout PR commits
         if: github.event_name == 'pull_request'
@@ -47,6 +48,7 @@ jobs:
               echo "docs_only=false"
               echo "needs_freebsd=false"
               echo "needs_windows_arm64=false"
+              echo "needs_search=true"
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -69,7 +71,7 @@ jobs:
           def is_docs_only_path(path: str) -> bool:
               if path in ROOT_DOCS or path == ".agents/skills.json":
                   return True
-              if path.startswith(("plan/", ".claude/skills/", ".agents/skills/")):
+              if path.startswith(("plan/", ".claude/skills/", ".agents/skills/", "site/search-worker/")):
                   return True
               if path.startswith("docs/"):
                   if path == "docs/control-protocol.md" or path.startswith("docs/schemas/"):
@@ -82,9 +84,16 @@ jobs:
           docs_only = bool(files) and all(is_docs_only_path(p) for p in files)
           needs_freebsd = any(p in FREEBSD_EXACT or p.startswith("packaging/freebsd/") for p in files)
           needs_win_arm64 = any(p in WIN_ARM64_EXACT or p.startswith("packaging/windows/") for p in files)
+          # Search tests (search.yml): its own code, the site templates, and the landing pages it reads.
+          SEARCH_PREFIXES = ("site/search-worker/", "xtask/src/docs_site/", ".github/workflows/search")
+          needs_search = any(
+              p.startswith(SEARCH_PREFIXES) or p == "xtask/src/pages_site.rs" or (p.startswith("docs/") and p.endswith(".html") and p.count("/") == 1)
+              for p in files
+          )
           print(f"docs_only={'true' if docs_only else 'false'}")
           print(f"needs_freebsd={'true' if needs_freebsd else 'false'}")
           print(f"needs_windows_arm64={'true' if needs_win_arm64 else 'false'}")
+          print(f"needs_search={'true' if needs_search else 'false'}")
           PY
 
   build:
@@ -317,10 +326,16 @@ jobs:
         shell: pwsh
         run: ./packaging/windows/package.ps1 -Arch arm64
 
+  search:
+    name: Search
+    needs: [classify]
+    if: needs.classify.outputs.needs_search == 'true'
+    uses: ./.github/workflows/search.yml
+
   gate:
     # Keep the existing required-check name while requiring every stage to succeed.
     name: Workspace CI gate
-    needs: [classify, build, checks, freebsd, windows-arm64, docs-policy]
+    needs: [classify, build, checks, freebsd, windows-arm64, docs-policy, search]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -336,9 +351,14 @@ jobs:
           FREEBSD_RESULT: ${{ needs.freebsd.result }}
           WINDOWS_ARM64_RESULT: ${{ needs.windows-arm64.result }}
           DOCS_POLICY_RESULT: ${{ needs.docs-policy.result }}
+          NEEDS_SEARCH: ${{ needs.classify.outputs.needs_search }}
+          SEARCH_RESULT: ${{ needs.search.result }}
         run: |
           set -euo pipefail
           test "$CLASSIFY_RESULT" = success
+          if [ "$NEEDS_SEARCH" = true ]; then
+            test "$SEARCH_RESULT" = success
+          fi
           if [ "$DOCS_ONLY" = true ]; then
             test "$DOCS_POLICY_RESULT" = success
           else

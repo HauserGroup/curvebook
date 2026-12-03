@@ -1,0 +1,41 @@
+# Search loader for search.curvebook.org (R12.18). Its own workspace on purpose: it reads the
+# staged site as a black box and never links to xtask or the app crates. See ../README.md.
+[package]
+name = "curvebook-search-loader"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.1"
+license = "MIT OR Apache-2.0"
+description = "Turns the staged CurveBook website into the search index sections and results-page shell"
+publish = false
+
+[workspace]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+proptest = "1"
+
+[[test]]
+name = "loader_suite"
+path = "tests/loader_suite/main.rs"
+
+# Copied from the root Cargo.toml `[workspace.lints]` (this crate is not a member of that workspace).
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+dbg_macro = "warn"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+string_slice = "deny"
+indexing_slicing = "deny"

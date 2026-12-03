@@ -27,6 +27,18 @@ updates:
     commit-message:
       prefix: "chore(deps)"
 
+  # The search loader is its own Cargo workspace (site/search-worker/README.md).
+  - package-ecosystem: "cargo"
+    directory: "/site/search-worker/loader"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "America/New_York"
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "chore(deps)"
+
   # Maintain GitHub Actions workflows
   - package-ecosystem: "github-actions"
     directory: "/"

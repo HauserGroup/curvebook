@@ -1,0 +1,68 @@
+# Deploy search.curvebook.org (R12.18). Runs after the Pages workflow publishes the site, so the
+# index never runs ahead of its pages and picks up registry changes from crates/**; also runs when
+# only the search code changes (Pages does not run then). Tests run first; if they fail nothing is
+# deployed and the live search stays as it was. Setup and rollback: docs/release/github-pages.md.
+name: Search deploy
+
+on:
+  workflow_run:
+    workflows: [Pages]
+    types: [completed]
+    branches: [main]
+  push:
+    branches: [main]
+    paths:
+      - "site/search-worker/**"
+      - ".github/workflows/search.yml"
+      - ".github/workflows/search-deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: search-deploy
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    uses: ./.github/workflows/search.yml
+    with:
+      ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      upload-bundle: true
+
+  deploy:
+    name: Upload the search Worker
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: search-worker
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: search-bundle
+          path: bundle
+      - name: Upload the Worker modules
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN" && test -n "$CLOUDFLARE_ACCOUNT_ID"
+          cd bundle
+          umask 077
+          # The token goes into a private curl config file, never onto the command line.
+          cfg="$RUNNER_TEMP/cloudflare.curl"
+          printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN" > "$cfg"
+          trap 'rm -f "$cfg"' EXIT
+          printf '%s' '{"main_module":"index.mjs","compatibility_date":"2026-12-01","observability":{"enabled":false},"logpush":false}' > "$RUNNER_TEMP/metadata.json"
+          parts=(-F "metadata=@$RUNNER_TEMP/metadata.json;type=application/json")
+          for m in index.mjs search.mjs options.mjs vendor/minisearch.mjs index-data.mjs shell.mjs; do
+            test -f "$m"
+            parts+=(-F "$m=@$m;filename=$m;type=application/javascript+module")
+          done
+          curl -sS --fail-with-body -K "$cfg" -X PUT \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/curvebook-search" \
+            "${parts[@]}" -o "$RUNNER_TEMP/response.json"
+          python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print("success:", r.get("success")); sys.exit(0 if r.get("success") else 1)' "$RUNNER_TEMP/response.json"

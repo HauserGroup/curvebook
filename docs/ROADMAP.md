@@ -445,7 +445,7 @@ Builds, tests and deploys the search. It is reachable at the Worker's `*.workers
 
 **Files:** `site/search-worker/` (`loader/`, `worker/`, `deny.toml`, `.gitignore`, `README.md`), `.github/workflows/search.yml`, `.github/workflows/search-deploy.yml`, `.github/workflows/ci.yml`, `.github/dependabot.yml`, `ATTRIBUTION.md`, `xtask/tests/xtask_suite/policy_and_security.rs`.
 
-- [ ] **Loader** (native Rust in its own workspace, with lints copied from the root, `forbid(unsafe_code)` and atomic writes). It reads a staged site (`pages-stage` output) through an HTML contract documented in `README.md`:
+- [x] **Loader** (native Rust in its own workspace, with lints copied from the root, `forbid(unsafe_code)` and atomic writes). It reads a staged site (`pages-stage` output) through an HTML contract documented in `README.md`:
   - **Sources:** `<main>` of each `manual/latest/**/*.html` page, skipping `registry/`, `az-index.html`, hub pages and the manual overview; the root landing pages except `404.html`.
   - **Text:** split at `<h2 id>`/`<h3 id>`, with intro text kept under the page address.
     - Skipped: `<nav>`, the "On this page" list, `<script>`, `<style>`, and any element with a `popover` attribute (the homepage citation dialog).
@@ -458,31 +458,31 @@ Builds, tests and deploys the search. It is reachable at the Worker's `*.workers
     - the header search form is removed if present (any unexpected `<form>` is an error);
     - `<main>` becomes one search box prefilled with the query, followed by the results, inside the site's `<article class="overview doc-body">` surface.
   - **Output:** `sections.json` and `shell.html`. Any missing or duplicated contract marker is a hard error.
-- [ ] **Index build** (`worker/build-index.mjs`, run by Node in CI): builds MiniSearch from `sections.json` with the shared options in `worker/options.mjs`, and writes two ES modules, `index-data.mjs` and `shell.mjs`. The options:
+- [x] **Index build** (`worker/build-index.mjs`, run by Node in CI): builds MiniSearch from `sections.json` with the shared options in `worker/options.mjs`, and writes two ES modules, `index-data.mjs` and `shell.mjs`. The options:
   - field boosts: title 4, heading 3 (A–Z terms live in `heading`), category 1, body 1;
   - accent folding, so "sidak" finds "Šídák";
   - prefix matching on the last word only;
   - typo tolerance only for words of at least four letters;
   - all words required, falling back to any word.
-- [ ] **Worker** (`worker/index.mjs` loads the index once at start-up; `worker/search.mjs` handles requests):
+- [x] **Worker** (`worker/index.mjs` loads the index once at start-up; `worker/search.mjs` handles requests):
   - answers `GET` and `HEAD` on `/search` (and `/search/`), `/` and `robots.txt` (which returns `Disallow: /`). Other methods on those routes get 405 with `Allow`; other paths get 404;
   - limits `q` to 200 characters and 8 words and returns the top 20 sections (at most 3 per page, enriching A–Z hits that share a URL with a page section so snippets are kept), each with a snippet around the first match;
   - escapes everything it outputs and adds `<mark>` only after escaping. If the index fails to load, it returns a 503 page linking to the A–Z index;
   - sends these headers: CSP (`style-src`/`img-src https://curvebook.org`, `form-action 'self'`, `connect-src 'none'`, `frame-ancestors 'none'`), `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and no cookies.
-- [ ] **Tests:**
+- [x] **Tests:**
   - Rust tests for entity decoding, section splitting, the exclusions, A–Z parsing, shell rewriting and its missing-marker errors, and hostile-HTML `proptest` (never panics);
   - `node --test` unit tests for query limits, prefix and accent handling, escaping (`<script>` in `q`), headers, status codes, robots, empty and no-result pages, exactly one form on the results page, and the 503 path;
   - a golden end-to-end test on the real index: "welch", "ec50", "kaplan meier", "rout", "pzfx csv", "dunnett" and "sidak" must each return an expected page in the top 3, and no result may contain a competitor name.
-- [ ] **`search.yml`** (reusable, called by `ci.yml`): `permissions: contents: read`, actions pinned by SHA, and the runner's preinstalled Node (so there is no extra action to pin). It runs:
+- [x] **`search.yml`** (reusable, called by `ci.yml`): `permissions: contents: read`, actions pinned by SHA, and the runner's preinstalled Node (so there is no extra action to pin). It runs:
   1. fmt, `clippy -D warnings`, `cargo test` and a full `cargo deny check` for the loader;
   2. the existing `docs-site --build-manual` and `pages-stage` commands, to build and stage the site;
   3. the loader, the index build and the Node tests;
   4. a report of the gzipped bundle size.
-- [ ] **`ci.yml`:**
+- [x] **`ci.yml`:**
   - `classify` treats `site/search-worker/**` like docs (so the desktop matrix is skipped);
   - `classify` gains a `needs_search` output, set by changes to `site/search-worker/`, `xtask/src/docs_site/`, `xtask/src/pages_site.rs`, `xtask/src/brands.rs`, the landing pages, or the published manual Markdown guides;
   - a `search` job calls `search.yml`, and `gate` requires it whenever `needs_search` is true.
-- [ ] **`search-deploy.yml`:**
+- [x] **`search-deploy.yml`:**
   - **Triggers:** runs after the Pages workflow succeeds on `main` (so registry changes in `crates/**` reach search, and search never runs ahead of its pages), on pushes to `main` that touch only search code/workflows without triggering Pages, and by hand on `main`.
   - **Steps:** reruns the tests, then a job in the `search-worker` environment uploads the Worker modules through the Workers script-upload API with `curl`. The token is read from `env` into a `curl` config file and never placed in command arguments.
   - **Failure:** if the tests fail, nothing is deployed and the live search stays as it was.
