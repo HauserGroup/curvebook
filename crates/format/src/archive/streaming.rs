@@ -1526,7 +1526,11 @@ fn parse_current_document(doc_bytes: &[u8], mode: ValidationMode, warnings: &mut
 }
 
 pub(crate) fn parse_streamed_document_outcome(doc_bytes: &[u8]) -> StreamedDocumentOutcome {
-    let mut ctx = StreamedDocContext::new(doc_bytes.len(), ValidationMode::Normalize);
+    parse_streamed_document_outcome_with_mode(doc_bytes, ValidationMode::Normalize)
+}
+
+fn parse_streamed_document_outcome_with_mode(doc_bytes: &[u8], mode: ValidationMode) -> StreamedDocumentOutcome {
+    let mut ctx = StreamedDocContext::new(doc_bytes.len(), mode);
     let mut de = serde_json::Deserializer::from_slice(doc_bytes);
     match serde::de::DeserializeSeed::deserialize(HybridDocumentSeed(&mut ctx), &mut de) {
         Ok(Some(doc)) => match de.end() {
@@ -1633,7 +1637,7 @@ pub(super) fn parse_and_migrate_document_with_mode(
         let doc = parse_current_document(doc_bytes, mode, &mut warnings)?;
         Ok((doc, warnings))
     } else {
-        let streamed = match parse_streamed_document_outcome(doc_bytes) {
+        let streamed = match parse_streamed_document_outcome_with_mode(doc_bytes, mode) {
             StreamedDocumentOutcome::Parsed(doc) => *doc,
             StreamedDocumentOutcome::NonObject => {
                 return Err(FormatError::Json(String::from("expected ProjectDocument JSON object")));

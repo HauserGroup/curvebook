@@ -2535,15 +2535,15 @@ fn populate_tost_sheet(res: &mut ResultSheet, header: &str, tost: &TostResult, f
         TostDecision::NotEquivalent => (
             ChecklistStatus::Info,
             format!(
-                "Not equivalent: equivalence was not established (p_TOST = {:.4}) and the contrast departs from the null or falls outside [{:.4}, {:.4}].",
-                tost.p_tost, tost.raw_bounds.0, tost.raw_bounds.1
+                "Not equivalent: the {:.1}% TOST CI lies completely outside [{:.4}, {:.4}] (p_TOST = {:.4}).",
+                tost.ci_percent, tost.raw_bounds.0, tost.raw_bounds.1, tost.p_tost
             ),
         ),
         TostDecision::Inconclusive => (
             ChecklistStatus::Warn,
             format!(
-                "Inconclusive: neither equivalence (p_TOST = {:.4}) nor a statistically significant difference (p = {:.4}) was established; the {:.1}% CI overlaps [{:.4}, {:.4}].",
-                tost.p_tost, tost.nhst_p_two_sided, tost.ci_percent, tost.raw_bounds.0, tost.raw_bounds.1
+                "Inconclusive: equivalence was not established (p_TOST = {:.4}); the {:.1}% TOST CI overlaps [{:.4}, {:.4}] (two-sided NHST p = {:.4}).",
+                tost.p_tost, tost.ci_percent, tost.raw_bounds.0, tost.raw_bounds.1, tost.nhst_p_two_sided
             ),
         ),
     };

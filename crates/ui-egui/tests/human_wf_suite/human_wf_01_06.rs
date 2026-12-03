@@ -349,6 +349,9 @@ fn wf02_human_normalize_to_result_sheet_chaining_and_log_x() -> TestRes {
     // Chain Descriptive AND Linear Regression on Transform ResultSheet so Stage 4/5 verify both normalized Y and Log10(X) numerically!
     run.select_sheet(&tx_id)?;
     let tx_desc_id = run.run_analyze_entry("Descriptive", "analyze.entry.stats.descriptive")?;
+    run.open_cmd_t()?;
+    run.click("edit.desc.bootstrap_ci")?;
+    run.commit_modal_ok()?;
     run.select_sheet(&tx_id)?;
     let tx_reg_id = run.run_analyze_entry("linear", "analyze.entry.fit.linear")?;
 
@@ -371,7 +374,11 @@ fn wf02_human_normalize_to_result_sheet_chaining_and_log_x() -> TestRes {
         asymmetric_ci_policy: Default::default(),
     }))
     .map_err(|e| e.to_string())?;
-    let desc_kind = serde_json::to_value(AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).map_err(|e| e.to_string())?;
+    let desc_kind = serde_json::to_value(AnalysisKind::DescriptiveStats(DescriptiveSpec {
+        bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec::default()),
+        ..DescriptiveSpec::default()
+    }))
+    .map_err(|e| e.to_string())?;
     let lin_kind = serde_json::to_value(AnalysisKind::LinearRegression(curvebook_doc::LinearRegressionSpec::default())).map_err(|e| e.to_string())?;
 
     let ref_xy2 = ref_xy.clone();
@@ -407,6 +414,10 @@ fn wf02_human_normalize_to_result_sheet_chaining_and_log_x() -> TestRes {
         .ref_result_id(SheetId::new("ref-desc-wf02"))
         .scalar("Mean", Some(0), 1e-6, 1e-6)
         .scalar("Mean", Some(1), 1e-6, 1e-6)
+        .scalar("BootstrapMedianLower", Some(0), 1e-12, 1e-12)
+        .scalar("BootstrapMedianUpper", Some(0), 1e-12, 1e-12)
+        .scalar("BootstrapMedianLower", Some(1), 1e-12, 1e-12)
+        .scalar("BootstrapMedianUpper", Some(1), 1e-12, 1e-12)
         .tab_cell(0, 9, 0, 1e-6, 1e-6)
         .tab_cell(0, 9, 1, 1e-6, 1e-6),
     )?;

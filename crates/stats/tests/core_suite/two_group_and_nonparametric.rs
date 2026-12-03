@@ -1023,3 +1023,52 @@ fn tost_runtime_failure_preserves_t_test_and_overwhelming_bf10_displays_text_cel
     );
     assert!(desc_tab.footnotes.iter().any(|f| f.contains("Tied: Bootstrap CI of median unavailable")));
 }
+
+#[test]
+fn tost_decision_requires_ci_strictly_outside_bounds_for_not_equivalent() {
+    use curvebook_doc::{ConfidenceLevel, EquivalenceBoundsUnit, EquivalenceSpec};
+    use curvebook_stats::two_group::{TostDecision, tost_unpaired_student};
+
+    // 1. Asymmetric bounds [1.0, 3.0] (not containing 0): estimate (mean A - mean B) ~ 2.85 is
+    //    inside the bounds, the 90% CI overlaps the upper bound 3.0, and NHST p < 0.05 (diff != 0).
+    //    Because the 90% CI overlaps [1.0, 3.0], the decision MUST be Inconclusive, NOT NotEquivalent.
+    let base = [0.0, 0.5, -0.5, 0.2, -0.2, 0.8, -0.8, 0.1, -0.1, 0.0];
+    let shifted_asym = [2.85, 3.65, 2.05, 3.15, 2.35, 3.75, 1.95, 3.05, 2.45, 2.85];
+    let asym = tost_unpaired_student(
+        &shifted_asym,
+        &base,
+        EquivalenceSpec { lower: 1.0, upper: 3.0, unit: EquivalenceBoundsUnit::Raw },
+        ConfidenceLevel::DEFAULT_95,
+    )
+    .unwrap();
+    assert!(asym.nhst_p_two_sided < 0.05, "NHST should reject 0 for asymmetric example");
+    assert!(asym.ci_tost.0 > 1.0 && asym.ci_tost.0 < 3.0 && asym.ci_tost.1 > 3.0, "expected 90% CI overlapping upper bound: {:?}", asym.ci_tost);
+    assert_eq!(asym.decision, TostDecision::Inconclusive, "overlapping 90% CI must be Inconclusive, not NotEquivalent");
+
+    // 2. Symmetric bounds [-1.0, 1.0]: estimate ~ 0.90 with 90% CI overlapping 1.0 and NHST p < 0.05.
+    //    Must also be Inconclusive because equivalence values inside [-1.0, 1.0] remain plausible.
+    let base2 = [0.0, 0.4, -0.4, 0.2, -0.2, 0.5, -0.5, 0.1, -0.1, 0.0];
+    let shifted_sym = [0.9, 1.4, 0.4, 1.1, 0.7, 1.5, 0.3, 1.0, 0.8, 0.9];
+    let sym = tost_unpaired_student(
+        &shifted_sym,
+        &base2,
+        EquivalenceSpec { lower: -1.0, upper: 1.0, unit: EquivalenceBoundsUnit::Raw },
+        ConfidenceLevel::DEFAULT_95,
+    )
+    .unwrap();
+    assert!(sym.nhst_p_two_sided < 0.05);
+    assert!(sym.ci_tost.0 > 0.0 && sym.ci_tost.0 < 1.0 && sym.ci_tost.1 > 1.0, "expected 90% CI overlapping upper bound 1.0: {:?}", sym.ci_tost);
+    assert_eq!(sym.decision, TostDecision::Inconclusive);
+
+    // 3. CI strictly above upper bound -> NotEquivalent.
+    let shifted_outside = [4.0, 4.2, 3.8, 4.1, 3.9, 4.3, 3.7, 4.0, 4.1, 3.9];
+    let outside = tost_unpaired_student(
+        &shifted_outside,
+        &base2,
+        EquivalenceSpec { lower: -1.0, upper: 1.0, unit: EquivalenceBoundsUnit::Raw },
+        ConfidenceLevel::DEFAULT_95,
+    )
+    .unwrap();
+    assert!(outside.ci_tost.0 >= 1.0);
+    assert_eq!(outside.decision, TostDecision::NotEquivalent);
+}

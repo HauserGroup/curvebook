@@ -1236,3 +1236,71 @@ fn raw_spec_validates_tost_bayes_factor_and_bootstrap_constraints() {
         .is_err()
     );
 }
+
+#[test]
+fn analysis_update_params_clears_nullable_tost_bootstrap_and_bayes_factor_options() {
+    let mut doc = ProjectDocument::new("Null Clear").unwrap();
+    let mut raw = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 6).unwrap();
+    for (r, (a, b)) in [(10.0, 11.2), (10.5, 11.5), (9.8, 10.9), (10.3, 11.8), (10.1, 11.1), (9.9, 11.4)].into_iter().enumerate() {
+        raw.data_sets[0].cells[r][0] = Cell::number(a);
+        raw.data_sets[1].cells[r][0] = Cell::number(b);
+    }
+    doc.add_data_sheet(DataSheet::new("d-raw", "Raw", TableArchetype::Column(raw)).unwrap()).unwrap();
+    let mut session = Session::from_document(doc);
+
+    // 1. TwoGroupComparison: enable TOST, Bootstrap CI, and Bayes Factor, then clear each via null / false.
+    let tg_kind = serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+        method: TwoGroupMethod::UnpairedT,
+        equivalence: Some(curvebook_doc::EquivalenceSpec { lower: -2.0, upper: 2.0, unit: curvebook_doc::EquivalenceBoundsUnit::Raw }),
+        bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec::default()),
+        bayes_factor: Some(curvebook_doc::BayesFactorSpec::default()),
+        ..Default::default()
+    }))
+    .unwrap();
+    session.execute("analysis.run", json!({ "source_sheet_id": "d-raw", "sheet_id": "r-tg", "kind": tg_kind })).unwrap();
+    session
+        .execute(
+            "analysis.updateParams",
+            json!({
+                "sheet_id": "r-tg",
+                "equivalence": null,
+                "bootstrap_ci": null,
+                "bayes_factor": null,
+            }),
+        )
+        .unwrap();
+    let tg_rs = session.document().result_sheet(&SheetId::new("r-tg")).unwrap();
+    match &tg_rs.analysis.kind {
+        AnalysisKind::TwoGroupComparison(spec) => {
+            assert!(spec.equivalence.is_none(), "equivalence: null must clear TOST");
+            assert!(spec.bootstrap_ci.is_none(), "bootstrap_ci: null must clear Bootstrap CI");
+            assert!(spec.bayes_factor.is_none(), "bayes_factor: null must clear Bayes factor");
+        }
+        other => panic!("expected TwoGroupComparison, got {other:?}"),
+    }
+
+    // Re-enable Bayes factor and clear it via boolean false shorthand.
+    session.execute("analysis.updateParams", json!({ "sheet_id": "r-tg", "bayes_factor": true })).unwrap();
+    assert!(matches!(
+        session.document().result_sheet(&SheetId::new("r-tg")).unwrap().analysis.kind,
+        AnalysisKind::TwoGroupComparison(ref spec) if spec.bayes_factor.is_some()
+    ));
+    session.execute("analysis.updateParams", json!({ "sheet_id": "r-tg", "bayes_factor": false })).unwrap();
+    assert!(matches!(
+        session.document().result_sheet(&SheetId::new("r-tg")).unwrap().analysis.kind,
+        AnalysisKind::TwoGroupComparison(ref spec) if spec.bayes_factor.is_none()
+    ));
+
+    // 2. DescriptiveStats: enable Bootstrap CI, then clear via bootstrap_ci: null.
+    let desc_kind = serde_json::to_value(AnalysisKind::DescriptiveStats(curvebook_doc::DescriptiveSpec {
+        bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec::default()),
+        ..Default::default()
+    }))
+    .unwrap();
+    session.execute("analysis.run", json!({ "source_sheet_id": "d-raw", "sheet_id": "r-desc", "kind": desc_kind })).unwrap();
+    session.execute("analysis.updateParams", json!({ "sheet_id": "r-desc", "bootstrap_ci": null })).unwrap();
+    assert!(matches!(
+        session.document().result_sheet(&SheetId::new("r-desc")).unwrap().analysis.kind,
+        AnalysisKind::DescriptiveStats(ref spec) if spec.bootstrap_ci.is_none()
+    ));
+}

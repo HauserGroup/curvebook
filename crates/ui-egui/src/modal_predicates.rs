@@ -1013,8 +1013,13 @@ fn evaluate_edit_params_button(
         {
             return ControlEnablement::disabled("Hypothetical geometric mean must be strictly greater than 0.");
         }
-        if two.equivalence.is_some() && !curvebook_stats::two_group::two_group_method_supports_tost(two.method) {
-            return ControlEnablement::disabled("TOST equivalence testing is only available for Student, Welch, Paired, and One-sample t-tests.");
+        if let Some(eq) = two.equivalence {
+            if !curvebook_stats::two_group::two_group_method_supports_tost(two.method) {
+                return ControlEnablement::disabled("TOST equivalence testing is only available for Student, Welch, Paired, and One-sample t-tests.");
+            }
+            if !eq.lower.is_finite() || !eq.upper.is_finite() || eq.lower >= eq.upper {
+                return ControlEnablement::disabled("TOST equivalence bounds must be finite with Lower < Upper.");
+            }
         }
         if let Some(boot) = two.bootstrap_ci {
             if !curvebook_stats::two_group::two_group_method_supports_bootstrap_ci(two.method) {
@@ -1022,6 +1027,9 @@ fn evaluate_edit_params_button(
             }
             if is_pre_summarized {
                 return ControlEnablement::disabled("Bootstrap confidence intervals require raw replicate observations.");
+            }
+            if !(curvebook_doc::BootstrapCiSpec::MIN_RESAMPLES..=curvebook_doc::BootstrapCiSpec::MAX_RESAMPLES).contains(&boot.resamples) {
+                return ControlEnablement::disabled("Bootstrap resample count must be between 200 and 50,000.");
             }
             if boot.seed > curvebook_doc::BootstrapCiSpec::MAX_SEED {
                 return ControlEnablement::disabled("Bootstrap RNG seed must not exceed 2^53 - 1.");
@@ -1043,6 +1051,9 @@ fn evaluate_edit_params_button(
     {
         if is_pre_summarized {
             return ControlEnablement::disabled("Bootstrap confidence intervals require raw replicate observations.");
+        }
+        if !(curvebook_doc::BootstrapCiSpec::MIN_RESAMPLES..=curvebook_doc::BootstrapCiSpec::MAX_RESAMPLES).contains(&boot.resamples) {
+            return ControlEnablement::disabled("Bootstrap resample count must be between 200 and 50,000.");
         }
         if boot.seed > curvebook_doc::BootstrapCiSpec::MAX_SEED {
             return ControlEnablement::disabled("Bootstrap RNG seed must not exceed 2^53 - 1.");
@@ -1649,5 +1660,66 @@ mod tests {
             ..Default::default()
         };
         assert!(!evaluate_edit_params_widget(&row_t_np_ep, &doc, 4, 3, 1, "edit.row_t.lognormal.ratio_paired").enabled);
+    }
+
+    #[test]
+    fn tost_bounds_and_bootstrap_resample_predicates_disable_commit_buttons() {
+        let mut doc = ProjectDocument::new("TOST & Bootstrap Predicates").unwrap();
+        let col = curvebook_doc::ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap();
+        doc.add_data_sheet(curvebook_doc::DataSheet::new("col-raw", "Raw", TableArchetype::Column(col)).unwrap()).unwrap();
+
+        let bad_tost_ep = EditAnalysisParametersState {
+            draft: Some(
+                curvebook_doc::AnalysisSpec::new(
+                    "res-bad-tost",
+                    "col-raw",
+                    AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                        method: TwoGroupMethod::UnpairedT,
+                        equivalence: Some(curvebook_doc::EquivalenceSpec { lower: 1.5, upper: 1.5, unit: curvebook_doc::EquivalenceBoundsUnit::Raw }),
+                        ..Default::default()
+                    }),
+                )
+                .unwrap(),
+            ),
+            ..Default::default()
+        };
+        assert!(!evaluate_edit_params_button(&bad_tost_ep, &doc, &SheetId::new("res-bad-tost"), "ok").enabled);
+        assert!(!evaluate_edit_params_button(&bad_tost_ep, &doc, &SheetId::new("res-bad-tost"), "apply").enabled);
+
+        let bad_tg_boot_ep = EditAnalysisParametersState {
+            draft: Some(
+                curvebook_doc::AnalysisSpec::new(
+                    "res-bad-tg-boot",
+                    "col-raw",
+                    AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                        method: TwoGroupMethod::UnpairedT,
+                        bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec { resamples: 10, ..Default::default() }),
+                        ..Default::default()
+                    }),
+                )
+                .unwrap(),
+            ),
+            ..Default::default()
+        };
+        assert!(!evaluate_edit_params_button(&bad_tg_boot_ep, &doc, &SheetId::new("res-bad-tg-boot"), "ok").enabled);
+
+        let bad_desc_boot_ep = EditAnalysisParametersState {
+            draft: Some(
+                curvebook_doc::AnalysisSpec::new(
+                    "res-bad-desc-boot",
+                    "col-raw",
+                    AnalysisKind::DescriptiveStats(curvebook_doc::DescriptiveSpec {
+                        bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec {
+                            resamples: curvebook_doc::BootstrapCiSpec::MAX_RESAMPLES + 1,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                )
+                .unwrap(),
+            ),
+            ..Default::default()
+        };
+        assert!(!evaluate_edit_params_button(&bad_desc_boot_ep, &doc, &SheetId::new("res-bad-desc-boot"), "ok").enabled);
     }
 }

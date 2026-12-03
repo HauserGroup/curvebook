@@ -141,6 +141,18 @@ pub fn bca_jackknife_acceleration(jackknife_estimates: &[f64]) -> Result<f64, St
     if n < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "BCa jackknife acceleration", required: 2, actual: n });
     }
+    let (mut lo, mut hi) = (jackknife_estimates[0], jackknife_estimates[0]);
+    for &v in &jackknife_estimates[1..] {
+        lo = lo.min(v);
+        hi = hi.max(v);
+    }
+    let scale = lo.abs().max(hi.abs());
+    // Constant (or rounding-flat) jackknife replicates have zero true variance; guarding here
+    // prevents 1-ULP `(n * c) / n - c` rounding error from being amplified by scale-invariant
+    // `s3 / (6 * s2^1.5)` into `±1 / (6 * sqrt(n))`.
+    if hi - lo <= 64.0 * f64::EPSILON * scale {
+        return Ok(0.0);
+    }
     let mean = SummaryMoments::from_slice(jackknife_estimates)?.mean;
     let mut sum_sq = NeumaierSum::new();
     let mut sum_cu = NeumaierSum::new();
@@ -182,29 +194,42 @@ pub fn bca_two_sample_jackknife_acceleration(jack_a: &[f64], jack_b: &[f64]) -> 
     if nb < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "BCa two-sample jackknife (group B)", required: 2, actual: nb });
     }
-    let mean_a = SummaryMoments::from_slice(jack_a)?.mean;
-    let mean_b = SummaryMoments::from_slice(jack_b)?.mean;
     let na_f = na as f64;
     let nb_f = nb as f64;
     let scale_a = na_f - 1.0;
     let scale_b = nb_f - 1.0;
 
+    let is_flat = |xs: &[f64]| -> bool {
+        let (mut lo, mut hi) = (xs[0], xs[0]);
+        for &v in &xs[1..] {
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+        hi - lo <= 64.0 * f64::EPSILON * lo.abs().max(hi.abs())
+    };
+
     let mut sq_a = NeumaierSum::new();
     let mut cu_a = NeumaierSum::new();
-    for &t in jack_a {
-        let infl = scale_a * (mean_a - t);
-        let i2 = infl * infl;
-        sq_a.add(i2);
-        cu_a.add(i2 * infl);
+    if !is_flat(jack_a) {
+        let mean_a = SummaryMoments::from_slice(jack_a)?.mean;
+        for &t in jack_a {
+            let infl = scale_a * (mean_a - t);
+            let i2 = infl * infl;
+            sq_a.add(i2);
+            cu_a.add(i2 * infl);
+        }
     }
 
     let mut sq_b = NeumaierSum::new();
     let mut cu_b = NeumaierSum::new();
-    for &t in jack_b {
-        let infl = scale_b * (mean_b - t);
-        let i2 = infl * infl;
-        sq_b.add(i2);
-        cu_b.add(i2 * infl);
+    if !is_flat(jack_b) {
+        let mean_b = SummaryMoments::from_slice(jack_b)?.mean;
+        for &t in jack_b {
+            let infl = scale_b * (mean_b - t);
+            let i2 = infl * infl;
+            sq_b.add(i2);
+            cu_b.add(i2 * infl);
+        }
     }
 
     let s2 = sq_a.total() / (na_f * na_f) + sq_b.total() / (nb_f * nb_f);
@@ -735,12 +760,13 @@ fn jackknife_paired_hedges_gz_accel(diffs: &[f64]) -> Result<f64, StatsError> {
     let nm1 = (n - 1) as f64;
     let nm2 = (n - 2) as f64;
     let j_loo = hedges_j_factor(nm2)?;
+    let css_tol = 64.0 * f64::EPSILON * m.css;
     let mut jack = Vec::with_capacity(n);
     for &d in diffs {
         let delta = d - m.mean;
         let mean_i = m.mean - delta / nm1;
         let css_i = m.css - (nf / nm1) * delta * delta;
-        if css_i > 0.0 && css_i.is_finite() {
+        if css_i > css_tol && css_i.is_finite() {
             let gz_i = j_loo * (mean_i / (css_i / nm2).sqrt());
             if gz_i.is_finite() {
                 jack.push(gz_i);
@@ -761,15 +787,20 @@ fn jackknife_two_group_hedges_g_accel(a: &[f64], b: &[f64]) -> Result<f64, Stats
         return Ok(0.0);
     }
     let j_loo = hedges_j_factor(df_loo)?;
+    let css_a_tol = 64.0 * f64::EPSILON * ma.css;
+    let css_b_tol = 64.0 * f64::EPSILON * mb.css;
+    let css_total_tol = 64.0 * f64::EPSILON * (ma.css + mb.css);
     let naf = na as f64;
     let nam1 = (na - 1) as f64;
     let mut jack_a = Vec::with_capacity(na);
     for &x in a {
         let delta = x - ma.mean;
         let mean_ai = ma.mean - delta / nam1;
-        let css_ai = (ma.css - (naf / nam1) * delta * delta).max(0.0);
-        let sp_sq = (css_ai + mb.css) / df_loo;
-        if sp_sq > 0.0 && sp_sq.is_finite() {
+        let raw_css_ai = ma.css - (naf / nam1) * delta * delta;
+        let css_ai = if raw_css_ai > css_a_tol { raw_css_ai } else { 0.0 };
+        let pooled_css = css_ai + mb.css;
+        let sp_sq = pooled_css / df_loo;
+        if pooled_css > css_total_tol && sp_sq > 0.0 && sp_sq.is_finite() {
             let g_i = j_loo * (mean_ai - mb.mean) / sp_sq.sqrt();
             if g_i.is_finite() {
                 jack_a.push(g_i);
@@ -782,9 +813,11 @@ fn jackknife_two_group_hedges_g_accel(a: &[f64], b: &[f64]) -> Result<f64, Stats
     for &y in b {
         let delta = y - mb.mean;
         let mean_bi = mb.mean - delta / nbm1;
-        let css_bi = (mb.css - (nbf / nbm1) * delta * delta).max(0.0);
-        let sp_sq = (ma.css + css_bi) / df_loo;
-        if sp_sq > 0.0 && sp_sq.is_finite() {
+        let raw_css_bi = mb.css - (nbf / nbm1) * delta * delta;
+        let css_bi = if raw_css_bi > css_b_tol { raw_css_bi } else { 0.0 };
+        let pooled_css = ma.css + css_bi;
+        let sp_sq = pooled_css / df_loo;
+        if pooled_css > css_total_tol && sp_sq > 0.0 && sp_sq.is_finite() {
             let g_i = j_loo * (ma.mean - mean_bi) / sp_sq.sqrt();
             if g_i.is_finite() {
                 jack_b.push(g_i);
@@ -1230,5 +1263,26 @@ mod tests {
         let max_seed_spec = BootstrapCiSpec { seed: BootstrapCiSpec::MAX_SEED, resamples: 200, ..spec };
         let res = bootstrap_one_sample_median(&[1.0, 2.0, 3.0, 4.0, 5.0, 7.0], ConfidenceLevel::DEFAULT_95, max_seed_spec).unwrap();
         assert_eq!((res.seed as f64) as u64, BootstrapCiSpec::MAX_SEED);
+    }
+
+    #[test]
+    fn jackknife_hedges_g_guards_cancellation_noise_on_constant_leave_one_out() {
+        // Removing the single differing observation `1.3` leaves three identical `1.0` values;
+        // naive `css - (n/(n-1)) * (x - mean)^2` yields ~1e-17 cancellation noise instead of 0,
+        // producing a ~1e9 phantom Hedges' g replicate that saturates acceleration_a to ~0.577.
+        let diffs = [1.0, 1.0, 1.0, 1.3];
+        let a_paired_direct = jackknife_paired_hedges_gz_accel(&diffs).unwrap();
+        assert!(a_paired_direct.abs() < 1e-12, "degenerate LOO replicate must be skipped in paired jackknife, got a={a_paired_direct}");
+
+        let unpaired_a = [1.0, 1.0, 1.0, 1.3];
+        let unpaired_b = [5.0, 5.0, 5.0, 5.0];
+        let a_unpaired_direct = jackknife_two_group_hedges_g_accel(&unpaired_a, &unpaired_b).unwrap();
+        assert!(a_unpaired_direct.abs() < 1e-12, "degenerate LOO replicate must be skipped in unpaired jackknife, got a={a_unpaired_direct}");
+
+        let spec = BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 400, seed: 77 };
+        let paired = bootstrap_two_group_paired(&[0.0, 0.0, 0.0, 0.0], &diffs, ConfidenceLevel::DEFAULT_95, spec).unwrap();
+        let paired_g = paired.hedges_g.expect("paired Hedges' gz BCa should succeed");
+        let a_paired = paired_g.acceleration_a.unwrap();
+        assert!(a_paired.abs() < 1e-12, "cancellation phantom saturated paired acceleration_a: {a_paired}");
     }
 }

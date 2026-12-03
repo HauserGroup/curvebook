@@ -655,9 +655,9 @@ pub fn ratio_paired_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: C
 pub enum TostDecision {
     /// Both one-sided tests reject non-equivalence (`p_tost < alpha`; the `(1 - 2 * alpha)` CI lies strictly inside `(raw_lower, raw_upper)`).
     Equivalent,
-    /// Equivalence is not established (`p_tost >= alpha`) and either the `(1 - 2 * alpha)` CI lies completely outside the equivalence bounds or the two-sided null hypothesis of zero contrast is rejected (`nhst_p_two_sided < alpha`).
+    /// Equivalence is ruled out: the `(1 - 2 * alpha)` TOST confidence interval lies completely outside `(raw_lower, raw_upper)` (`ci_upper <= raw_lower || ci_lower >= raw_upper`).
     NotEquivalent,
-    /// Neither equivalence (`p_tost >= alpha`) nor a statistically significant departure (`nhst_p_two_sided >= alpha` with CI overlapping the equivalence bounds) is established.
+    /// Equivalence is neither established (`p_tost >= alpha`) nor ruled out: the `(1 - 2 * alpha)` TOST confidence interval overlaps `(raw_lower, raw_upper)`.
     Inconclusive,
 }
 
@@ -803,7 +803,7 @@ fn tost_from_contrast(input: TostContrastInput, eq: EquivalenceSpec, confidence:
 
     let decision = if p_tost < alpha {
         TostDecision::Equivalent
-    } else if ci_tost.1 <= raw_lower || ci_tost.0 >= raw_upper || nhst_p_two_sided < alpha {
+    } else if ci_tost.1 <= raw_lower || ci_tost.0 >= raw_upper {
         TostDecision::NotEquivalent
     } else {
         TostDecision::Inconclusive

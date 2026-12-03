@@ -204,10 +204,10 @@ pub(super) fn render_descriptive_design(
                 });
             });
         } else {
-            super::two_group::clear_bootstrap_ci_errors(state, "edit.desc");
+            super::two_group::clear_bootstrap_ci_state(form.ui.ctx(), state, spec, "edit.desc");
         }
     } else {
-        super::two_group::clear_bootstrap_ci_errors(state, "edit.desc");
+        super::two_group::clear_bootstrap_ci_state(form.ui.ctx(), state, spec, "edit.desc");
     }
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
 }

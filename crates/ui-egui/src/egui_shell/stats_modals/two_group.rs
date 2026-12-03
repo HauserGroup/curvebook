@@ -62,6 +62,7 @@ pub(super) fn render_two_group_design(
         state.numeric_field_errors.remove(TWO_GROUP_BM_COUNT_ERR_KEY);
         state.numeric_field_errors.remove(TWO_GROUP_BM_SEED_ERR_KEY);
         clear_tost_errors(state);
+        clear_bootstrap_ci_errors(state, "edit.tg");
         state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
         return;
     };
@@ -245,13 +246,9 @@ pub(super) fn render_two_group_design(
     });
     render_tost_equivalence_fields(&mut form, app, state, spec, t, locale, intents);
     render_bayes_factor_controls(&mut form, app, state, spec, t, &bf_en, locale, intents);
-    if supports_boot {
-        render_bootstrap_ci_fields(&mut form, state, spec, t.bootstrap_ci, "edit.tg", locale, |updated| {
-            edit_two_group(spec, intents, |tg| tg.bootstrap_ci = updated);
-        });
-    } else {
-        clear_bootstrap_ci_errors(state, "edit.tg");
-    }
+    render_bootstrap_ci_fields(&mut form, state, spec, supports_boot.then_some(t.bootstrap_ci).flatten(), "edit.tg", locale, |updated| {
+        edit_two_group(spec, intents, |tg| tg.bootstrap_ci = updated);
+    });
 
     if let Some(ds) = spec.source_sheet_id.as_ref().and_then(|src| resolve_source_data_sheet(doc, src))
         && let TableArchetype::MultipleVariables(mv) = &ds.archetype
@@ -468,19 +465,27 @@ fn render_tost_equivalence_fields(
     locale: &str,
     intents: &mut PendingUiIntents,
 ) {
+    let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
+    let lo_key = Id::unique(("edit_tg_tost_lower", spec.id.as_str(), sid));
+    let hi_key = Id::unique(("edit_tg_tost_upper", spec.id.as_str(), sid));
     if !curvebook_stats::two_group::two_group_method_supports_tost(t.method) {
         clear_tost_errors(state);
+        form.ui.ctx().data_mut(|d| {
+            d.remove::<String>(lo_key);
+            d.remove::<String>(hi_key);
+        });
         return;
     }
     let Some(eq) = t.equivalence else {
         clear_tost_errors(state);
+        form.ui.ctx().data_mut(|d| {
+            d.remove::<String>(lo_key);
+            d.remove::<String>(hi_key);
+        });
         return;
     };
     form.ui.add_space(2.0);
 
-    let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
-    let lo_key = Id::unique(("edit_tg_tost_lower", sid));
-    let hi_key = Id::unique(("edit_tg_tost_upper", sid));
     let mut lo_draft: String = form.ui.ctx().data(|d| d.get_temp(lo_key)).unwrap_or_else(|| format!("{}", eq.lower));
     let mut hi_draft: String = form.ui.ctx().data(|d| d.get_temp(hi_key)).unwrap_or_else(|| format!("{}", eq.upper));
     let lo_label = tr(locale, "two_group.tost.lower");
@@ -584,9 +589,23 @@ fn render_tost_equivalence_fields(
     }
 }
 
+fn bootstrap_ci_draft_keys(spec: &AnalysisSpec, prefix: &str) -> (Id, Id) {
+    let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
+    (Id::unique((prefix, "bootstrap_resamples", spec.id.as_str(), sid)), Id::unique((prefix, "bootstrap_seed", spec.id.as_str(), sid)))
+}
+
 pub(super) fn clear_bootstrap_ci_errors(state: &mut StatsModalsEguiState, prefix: &str) {
     state.numeric_field_errors.remove(&format!("{prefix}.bootstrap_resamples"));
     state.numeric_field_errors.remove(&format!("{prefix}.bootstrap_seed"));
+}
+
+pub(super) fn clear_bootstrap_ci_state(ctx: &egui::Context, state: &mut StatsModalsEguiState, spec: &AnalysisSpec, prefix: &str) {
+    clear_bootstrap_ci_errors(state, prefix);
+    let (resamples_key, seed_key) = bootstrap_ci_draft_keys(spec, prefix);
+    ctx.data_mut(|d| {
+        d.remove::<String>(resamples_key);
+        d.remove::<String>(seed_key);
+    });
 }
 
 /// Shared Bootstrap CI controls (enable checkbox, BCa/Percentile method selector, resample count
@@ -626,8 +645,9 @@ fn render_bootstrap_ci_fields(
 ) {
     let resamples_err_key = format!("{prefix}.bootstrap_resamples");
     let seed_err_key = format!("{prefix}.bootstrap_seed");
+    let (resamples_key, seed_key) = bootstrap_ci_draft_keys(spec, prefix);
     let Some(boot) = current else {
-        clear_bootstrap_ci_errors(state, prefix);
+        clear_bootstrap_ci_state(form.ui.ctx(), state, spec, prefix);
         return;
     };
     form.ui.add_space(2.0);
@@ -644,9 +664,6 @@ fn render_bootstrap_ci_fields(
         on_change(Some(BootstrapCiSpec { method, ..boot }));
     }
 
-    let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
-    let resamples_key = Id::unique((prefix, "bootstrap_resamples", sid));
-    let seed_key = Id::unique((prefix, "bootstrap_seed", sid));
     let mut resamples_draft: String = form.ui.ctx().data(|d| d.get_temp(resamples_key)).unwrap_or_else(|| format!("{}", boot.resamples));
     let mut seed_draft: String = form.ui.ctx().data(|d| d.get_temp(seed_key)).unwrap_or_else(|| format!("{}", boot.seed));
     let resamples_label = tr(locale, "bootstrap.resamples");
@@ -709,6 +726,21 @@ fn render_bootstrap_ci_fields(
     }
 }
 
+/// Formats a JZS Cauchy prior scale `r` for the editable text box without truncating small
+/// positive values (e.g., `1e-5`) to `"0.0000"` or silently rounding user-entered decimals.
+pub(crate) fn format_prior_scale_r(r: f64) -> String {
+    if !r.is_finite() {
+        return format!("{r}");
+    }
+    if (r - std::f64::consts::FRAC_1_SQRT_2).abs() <= 1e-12 {
+        return String::from("0.7071");
+    }
+    if (r - std::f64::consts::SQRT_2).abs() <= 1e-12 {
+        return String::from("1.4142");
+    }
+    if r > 0.0 && !(1e-4..1e6).contains(&r) { format!("{r:e}") } else { format!("{r}") }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_bayes_factor_controls(
     form: &mut FormCtx<'_>,
@@ -720,17 +752,19 @@ fn render_bayes_factor_controls(
     locale: &str,
     intents: &mut PendingUiIntents,
 ) {
+    let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
+    let r_key = Id::unique(("edit_tg_bf_prior_scale", spec.id.as_str(), sid));
     let Some(bf) = t.bayes_factor else {
         state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
+        form.ui.ctx().data_mut(|d| d.remove::<String>(r_key));
         return;
     };
     if !bf_en.enabled {
         state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
+        form.ui.ctx().data_mut(|d| d.remove::<String>(r_key));
         return;
     }
-    let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
-    let r_key = Id::unique(("edit_tg_bf_prior_scale", sid));
-    let canonical = format!("{:.4}", bf.prior_scale_r);
+    let canonical = format_prior_scale_r(bf.prior_scale_r);
     let mut r_draft: String = form.ui.ctx().data(|d| d.get_temp(r_key)).unwrap_or_else(|| canonical.clone());
     let label = tr(locale, "two_group.bf.prior_scale");
 
@@ -761,7 +795,7 @@ fn render_bayes_factor_controls(
         for (wid, plabel, pval) in presets {
             let active = (bf.prior_scale_r - pval).abs() <= 1e-4;
             if row.modal_seg_btn(wid, plabel, active, bf_en) {
-                row.ui.ctx().data_mut(|d| d.insert_temp(r_key, format!("{pval:.4}")));
+                row.ui.ctx().data_mut(|d| d.insert_temp(r_key, format_prior_scale_r(pval)));
                 state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
                 edit_two_group(spec, intents, |tg| tg.bayes_factor = Some(BayesFactorSpec { prior_scale_r: pval }));
             }
@@ -774,5 +808,19 @@ fn render_bayes_factor_controls(
     if let Some(err) = state.numeric_field_errors.get(TWO_GROUP_BF_SCALE_ERR_KEY) {
         let err_resp = form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(form.tokens.error)).wrap().selectable(true));
         form.record_visible(&err_resp, "edit.tg.bf_prior_scale.error", "alert", err, None, None, true, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_prior_scale_r;
+
+    #[test]
+    fn format_prior_scale_r_preserves_small_and_precise_values() {
+        assert_eq!(format_prior_scale_r(0.00001), "1e-5");
+        assert_eq!(format_prior_scale_r(0.12345), "0.12345");
+        assert_eq!(format_prior_scale_r(std::f64::consts::FRAC_1_SQRT_2), "0.7071");
+        assert_eq!(format_prior_scale_r(1.0), "1");
+        assert_eq!(format_prior_scale_r(std::f64::consts::SQRT_2), "1.4142");
     }
 }
