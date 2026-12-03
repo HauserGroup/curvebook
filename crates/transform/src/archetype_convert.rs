@@ -2572,6 +2572,7 @@ mod audit_w1_convert_tests {
             spec: ImportLinkSpec { source: LinkSource::Clipboard, filter: ImportFilterSpec::default(), placement: ImportPlacementSpec::default() },
             target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
             provenance_summary: String::from("test"),
+            owned_cells: None,
         });
         let lnk_p = prev(&s_dup, K::Grouped).unwrap();
         assert!(!lnk_p.lossy && lnk_p.warnings.iter().any(|w| w.contains("linked data region")));

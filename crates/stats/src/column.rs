@@ -49,6 +49,7 @@
 //! - Hollander, M., Wolfe, D. A., & Chicken, E. (2014). *Nonparametric Statistical Methods* (3rd ed.).
 //!   Wiley. Ch. 3 (signed-rank Hodges–Lehmann pseudomedian & Walsh-average confidence intervals).
 
+use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BootstrapCiMethod, BootstrapCiSpec, ChecklistItem, ChecklistStatus, DataSheet, DescriptiveMetricVisibility,
     DescriptiveSpec, OutlierSpec, PValueFormat, ResultCell, ResultSheet, ResultTab, ResultTabKind, SubcolumnAggregation, SubcolumnMode,
@@ -1377,6 +1378,26 @@ pub fn rout_outliers(values: &[f64], fdr_q_percent: f64) -> Result<RoutResult, S
 // One-Sample Hypothesis Tests
 // ============================================================================
 
+/// Resolve legacy `two_tailed: bool` into an invariant [`AlternativeHypothesis`].
+///
+/// `true` maps to [`AlternativeHypothesis::TwoSided`] and legacy `false` maps to the fixed
+/// upper-tail alternative [`AlternativeHypothesis::Greater`] (`t > 0`), never chosen post-hoc
+/// from the observed sign of `t`.
+#[inline]
+pub(crate) const fn alternative_from_two_tailed(two_tailed: bool) -> AlternativeHypothesis {
+    if two_tailed { AlternativeHypothesis::TwoSided } else { AlternativeHypothesis::Greater }
+}
+
+/// Evaluate a Student *t*(df) *P* value under a pre-specified [`AlternativeHypothesis`].
+#[inline]
+pub(crate) fn student_t_p_for_alternative(t_stat: f64, df: f64, alternative: AlternativeHypothesis) -> Result<f64, StatsError> {
+    match alternative {
+        AlternativeHypothesis::TwoSided => Ok(student_t_two_sided_p(t_stat, df)?),
+        AlternativeHypothesis::Greater => Ok(student_t_sf(t_stat, df)?),
+        AlternativeHypothesis::Less => Ok(student_t_cdf(t_stat, df)?),
+    }
+}
+
 /// Output of a one-sample Student *t*-test against `hypothetical_mean` (Student 1908).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OneSampleTResult {
@@ -1396,10 +1417,12 @@ pub struct OneSampleTResult {
     pub t_statistic: f64,
     /// Degrees of freedom `n - 1` (`>= 1.0`).
     pub df: f64,
-    /// Student *t*(df) *P* value (`two_tailed` two-sided vs directional one-sided matching `t_statistic` sign).
+    /// Student *t*(df) *P* value under the pre-specified [`Self::alternative`].
     pub p_value: f64,
-    /// True when `p_value` is two-sided; false when directional one-tailed.
+    /// True when `alternative` is [`AlternativeHypothesis::TwoSided`]; false when directional one-tailed.
     pub two_tailed: bool,
+    /// Pre-specified hypothesis alternative (`TwoSided`, `Greater: mean > mu0`, or `Less: mean < mu0`).
+    pub alternative: AlternativeHypothesis,
     /// Two-sided `t(df)` confidence interval `(lower, upper)` for `discrepancy = mean - mu0` at configured `ConfidenceLevel`.
     pub ci: (f64, f64),
     /// Standardized Cohen's $d = (\bar{x} - \mu_0) / \mathrm{sd}$ (Cohen 1988).
@@ -1411,10 +1434,25 @@ pub struct OneSampleTResult {
 }
 
 /// One-sample Student *t*-test against `hypothetical_mean` (Student 1908).
+///
+/// Legacy `two_tailed: false` maps to the fixed upper-tail alternative
+/// [`AlternativeHypothesis::Greater`] (`mean > hypothetical_mean`); prefer
+/// [`one_sample_t_test_with_alternative`] to specify `Greater` or `Less` explicitly.
 pub fn one_sample_t_test(
     values: &[f64],
     hypothetical_mean: f64,
     two_tailed: bool,
+    confidence: ConfidenceLevel,
+) -> Result<OneSampleTResult, StatsError> {
+    one_sample_t_test_with_alternative(values, hypothetical_mean, alternative_from_two_tailed(two_tailed), confidence)
+}
+
+/// One-sample Student *t*-test against `hypothetical_mean` under a pre-specified
+/// [`AlternativeHypothesis`] (`TwoSided`, `Greater: mean > mu0`, or `Less: mean < mu0`; Student 1908).
+pub fn one_sample_t_test_with_alternative(
+    values: &[f64],
+    hypothetical_mean: f64,
+    alternative: AlternativeHypothesis,
     confidence: ConfidenceLevel,
 ) -> Result<OneSampleTResult, StatsError> {
     validate_finite_slice(values)?;
@@ -1434,13 +1472,8 @@ pub fn one_sample_t_test(
     let discrepancy = moments.mean - hypothetical_mean;
     let t_stat = discrepancy / sem;
     let df = (n - 1) as f64;
-    let p_value = if two_tailed {
-        student_t_two_sided_p(t_stat, df)?
-    } else if t_stat >= 0.0 {
-        student_t_sf(t_stat, df)?
-    } else {
-        student_t_cdf(t_stat, df)?
-    };
+    let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
+    let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
     let t_crit = t_crit_two_sided(confidence, df)?;
     let ci = (discrepancy - t_crit * sem, discrepancy + t_crit * sem);
 
@@ -1459,6 +1492,7 @@ pub fn one_sample_t_test(
         df,
         p_value,
         two_tailed,
+        alternative,
         ci,
         cohens_d: d,
         hedges_g: g,

@@ -10,6 +10,7 @@
 //! 6. `DataPointDrillBack`: Data Point Drill-Back (datum coords, row/col coords, exclude toggle, `Jump to Datasheet Cell`)
 //! 7. `PageLayoutComposer`: Page Layout Composer (`85 mm` / `114 mm` / `174 mm` presets, margins, DPI, snap, alignment)
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 
 use curvebook_math::SafeClamp;
@@ -369,6 +370,31 @@ fn clamp_mv_max_radius_pt_shared(min_radius_pt: f64, max_val: f64) -> (f64, f64)
     (lo, hi)
 }
 
+fn apply_op_to_axis(axis: &mut AxisSpec, segment_index: usize, field: &str, value: f64) -> bool {
+    match field {
+        "gap_width_pt" => {
+            axis.gap_width_pt = value;
+            true
+        }
+        "stroke_width_pt" => {
+            axis.stroke_width_pt = value;
+            true
+        }
+        "minor_ticks" => {
+            let next_v = value.round().clamp_or_lo(0.0, 10.0) as u8;
+            let Some(seg) = axis.segments.get_mut(segment_index) else {
+                return false;
+            };
+            seg.minor_ticks_per_interval = next_v;
+            if seg.scale == GraphAxisScale::Log10 && next_v == 0 {
+                seg.auto_log_minor_ticks = false;
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Overlay any matching pending axis edit onto a cloned [`AxisSpec`] so sibling controls
 /// building whole-struct `graph.setAxes` payloads never overwrite a buffered edit.
 #[must_use]
@@ -379,20 +405,7 @@ pub(super) fn overlay_pending_axis(gs_id: &SheetId, target: u8, axis: &AxisSpec,
         && sheet_id == gs_id
         && *axis_target == target
     {
-        match *field {
-            "gap_width_pt" => out.gap_width_pt = *value,
-            "stroke_width_pt" => out.stroke_width_pt = *value,
-            "minor_ticks" => {
-                let next_v = value.round().clamp_or_lo(0.0, 10.0) as u8;
-                if let Some(seg) = out.segments.get_mut(*segment_index) {
-                    seg.minor_ticks_per_interval = next_v;
-                    if seg.scale == GraphAxisScale::Log10 && next_v == 0 {
-                        seg.auto_log_minor_ticks = false;
-                    }
-                }
-            }
-            _ => {}
-        }
+        let _ = apply_op_to_axis(&mut out, *segment_index, field, *value);
     }
     out
 }
@@ -505,18 +518,8 @@ fn build_pending_op_command(doc: &ProjectDocument, op: &PendingStudioEditOp) -> 
                 _ => &gs.spec.y_axis,
             };
             let mut next_axis = base_axis.clone();
-            match *field {
-                "gap_width_pt" => next_axis.gap_width_pt = *value,
-                "stroke_width_pt" => next_axis.stroke_width_pt = *value,
-                "minor_ticks" => {
-                    let next_v = value.round().clamp_or_lo(0.0, 10.0) as u8;
-                    let seg = next_axis.segments.get_mut(*segment_index)?;
-                    seg.minor_ticks_per_interval = next_v;
-                    if seg.scale == GraphAxisScale::Log10 && next_v == 0 {
-                        seg.auto_log_minor_ticks = false;
-                    }
-                }
-                _ => return None,
+            if !apply_op_to_axis(&mut next_axis, *segment_index, field, *value) {
+                return None;
             }
             if next_axis == *base_axis {
                 return None;
@@ -581,6 +584,64 @@ fn build_pending_op_command(doc: &ProjectDocument, op: &PendingStudioEditOp) -> 
                 return None;
             }
             Some(("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": next_items } })))
+        }
+    }
+}
+
+fn apply_pending_op_to_staged_doc(doc: &mut ProjectDocument, op: &PendingStudioEditOp) {
+    match op {
+        PendingStudioEditOp::GraphSeries { .. } => {}
+        PendingStudioEditOp::GraphAxis { sheet_id, axis_target, segment_index, field, value, .. } => {
+            let Some(gs) = doc.graph_sheet_mut(sheet_id) else {
+                return;
+            };
+            let target_axis = match axis_target {
+                0 => &mut gs.spec.x_axis,
+                2 => {
+                    let Some(y2) = gs.spec.y2_axis.as_mut() else {
+                        return;
+                    };
+                    y2
+                }
+                _ => &mut gs.spec.y_axis,
+            };
+            let _ = apply_op_to_axis(target_axis, *segment_index, field, *value);
+        }
+        PendingStudioEditOp::GraphSpec { sheet_id, field, .. } => {
+            let Some(gs) = doc.graph_sheet_mut(sheet_id) else {
+                return;
+            };
+            let dummy = PendingStudioEdit {
+                control_id: "",
+                context: StudioEditContextKey {
+                    target_sheet_id: None,
+                    surface: StudioContextSurface::GraphInspector,
+                    graph_tab: GraphStudioTab::Data,
+                    series_index: 0,
+                    apply_all_series: false,
+                    axis_target: 1,
+                    axis_segment: 0,
+                },
+                op: op.clone(),
+                last_input_time: 0.0,
+                is_stepper: false,
+                flush_failed_once: false,
+                reset_timer_on_next_frame: false,
+            };
+            if *field == "heatmap_cell_gap" {
+                gs.spec.heatmap_labels = overlay_pending_heatmap_labels(sheet_id, gs.spec.heatmap_labels, Some(&dummy));
+            } else if let Some(mv) = gs.spec.multivariate.as_ref() {
+                gs.spec.multivariate = Some(overlay_pending_multivariate(sheet_id, mv, Some(&dummy)));
+            }
+        }
+        PendingStudioEditOp::LayoutMargin { sheet_id, margin_mm, .. } => {
+            let Some(ls) = doc.layout_sheet_mut(sheet_id) else {
+                return;
+            };
+            if !ls.spec.items.is_empty() {
+                let (rows_u8, cols_u8) = ls.spec.grid_template.unwrap_or((2, 2));
+                ls.spec.items = arrange_layout_grid_items(&ls.spec, rows_u8, cols_u8, *margin_mm);
+            }
         }
     }
 }
@@ -680,12 +741,11 @@ impl TrailingStudioEguiState {
         items
     }
 
-    /// Take and build the next queued buffered studio edit (`queued_pending_edits`) in FIFO order,
-    /// retaining its backup in `flushing_pending_edits` without disturbing the active `pending_edit`.
-    pub fn take_next_queued_buffered_command(&mut self, doc: &ProjectDocument) -> Option<(&'static str, Value)> {
+    fn take_next_queued_buffered_command_staged(&mut self, staged_doc: &mut Cow<'_, ProjectDocument>) -> Option<(&'static str, Value)> {
         self.graph_inspector.clear_all_stepping();
         while let Some(queued) = self.queued_pending_edits.pop_front() {
-            if let Some(cmd) = build_pending_op_command(doc, &queued.op) {
+            if let Some(cmd) = build_pending_op_command(staged_doc.as_ref(), &queued.op) {
+                apply_pending_op_to_staged_doc(staged_doc.to_mut(), &queued.op);
                 self.flushing_pending_edits.push_back(queued);
                 return Some(cmd);
             }
@@ -693,21 +753,34 @@ impl TrailingStudioEguiState {
         None
     }
 
+    fn take_pending_buffered_command_staged(&mut self, staged_doc: &mut Cow<'_, ProjectDocument>) -> Option<(&'static str, Value)> {
+        if let Some(cmd) = self.take_next_queued_buffered_command_staged(staged_doc) {
+            return Some(cmd);
+        }
+        if let Some(pending) = self.pending_edit.take()
+            && let Some(cmd) = build_pending_op_command(staged_doc.as_ref(), &pending.op)
+        {
+            apply_pending_op_to_staged_doc(staged_doc.to_mut(), &pending.op);
+            self.flushing_pending_edits.push_back(pending);
+            return Some(cmd);
+        }
+        self.take_panel_size_draft_for_flush(staged_doc.as_ref())
+    }
+
+    /// Take and build the next queued buffered studio edit (`queued_pending_edits`) in FIFO order,
+    /// retaining its backup in `flushing_pending_edits` without disturbing the active `pending_edit`.
+    pub fn take_next_queued_buffered_command(&mut self, doc: &ProjectDocument) -> Option<(&'static str, Value)> {
+        let mut staged_doc = Cow::Borrowed(doc);
+        self.take_next_queued_buffered_command_staged(&mut staged_doc)
+    }
+
     /// Take and build the engine command for any buffered studio edit (or dirty layout panel
     /// size draft) against the live `doc`, draining `queued_pending_edits` in FIFO order first,
     /// clearing studio spinner `stepping` flags, and retaining in-flight backups in
     /// `flushing_pending_edits` so a failed journal write can restore every one cleanly (`R17.11`).
     pub fn take_pending_buffered_command(&mut self, doc: &ProjectDocument) -> Option<(&'static str, Value)> {
-        if let Some(cmd) = self.take_next_queued_buffered_command(doc) {
-            return Some(cmd);
-        }
-        if let Some(pending) = self.pending_edit.take()
-            && let Some(cmd) = build_pending_op_command(doc, &pending.op)
-        {
-            self.flushing_pending_edits.push_back(pending);
-            return Some(cmd);
-        }
-        self.take_panel_size_draft_for_flush(doc)
+        let mut staged_doc = Cow::Borrowed(doc);
+        self.take_pending_buffered_command_staged(&mut staged_doc)
     }
 
     pub(super) fn take_panel_size_draft_for_flush(&mut self, doc: &ProjectDocument) -> Option<(&'static str, Value)> {
@@ -756,11 +829,12 @@ impl TrailingStudioEguiState {
     }
 
     /// Take and build all pending buffered commands (`queued_pending_edits`, `pending_edit`, and
-    /// `panel_size_draft`) in FIFO order against the live `doc`, clearing studio spinner `stepping`
-    /// flags.
+    /// `panel_size_draft`) in FIFO order incrementally so later whole-struct edits preserve earlier
+    /// queued updates, clearing studio spinner `stepping` flags.
     pub fn take_all_pending_buffered_commands(&mut self, doc: &ProjectDocument) -> Vec<(&'static str, Value)> {
         let mut cmds = Vec::new();
-        while let Some(cmd) = self.take_pending_buffered_command(doc) {
+        let mut staged_doc = Cow::Borrowed(doc);
+        while let Some(cmd) = self.take_pending_buffered_command_staged(&mut staged_doc) {
             cmds.push(cmd);
         }
         cmds
@@ -809,13 +883,15 @@ impl TrailingStudioEguiState {
                     _ => {}
                 }
             } else {
+                let mut staged_doc = Cow::Borrowed(app.document());
                 while let Some(queued) = self.queued_pending_edits.pop_front() {
-                    if let Some((cmd_id, params)) = build_pending_op_command(app.document(), &queued.op) {
+                    if let Some((cmd_id, params)) = build_pending_op_command(staged_doc.as_ref(), &queued.op) {
+                        apply_pending_op_to_staged_doc(staged_doc.to_mut(), &queued.op);
                         self.flushing_pending_edits.push_back(queued);
                         intents.push_engine(cmd_id, params);
                     }
                 }
-                if let Some((cmd_id, params)) = build_pending_op_command(app.document(), &existing.op) {
+                if let Some((cmd_id, params)) = build_pending_op_command(staged_doc.as_ref(), &existing.op) {
                     self.flushing_pending_edits.push_back(existing);
                     intents.push_engine(cmd_id, params);
                 }
@@ -1038,11 +1114,12 @@ pub(crate) fn render_trailing_studio_with_cache(
             min_remaining = Some(min_remaining.map_or(remaining, |m| m.min(remaining)));
         }
     }
+    let mut staged_doc = Cow::Borrowed(doc);
     while let Some(front) = state.queued_pending_edits.front_mut() {
         let (front_ready, remaining) = eval_pending(front);
         let force_with_active = active_wants_flush && (!front.flush_failed_once || enter_pressed || focus_changed || front.context != current_ctx);
         if front_ready || force_with_active {
-            if let Some((cmd_id, params)) = state.take_next_queued_buffered_command(doc) {
+            if let Some((cmd_id, params)) = state.take_next_queued_buffered_command_staged(&mut staged_doc) {
                 intents.push_engine(cmd_id, params);
             }
         } else {
@@ -1052,7 +1129,7 @@ pub(crate) fn render_trailing_studio_with_cache(
     }
     if active_wants_flush
         && state.queued_pending_edits.is_empty()
-        && let Some((cmd_id, params)) = state.take_pending_buffered_command(doc)
+        && let Some((cmd_id, params)) = state.take_pending_buffered_command_staged(&mut staged_doc)
     {
         intents.push_engine(cmd_id, params);
     }

@@ -393,7 +393,7 @@ fn sheet_has_paired_info(doc: &ProjectDocument, sheet_id: &SheetId) -> bool {
     let mut seen = std::collections::HashSet::new();
     while seen.insert(cursor.clone()) {
         if let Some(ds) = doc.data_sheet(cursor) {
-            return ds.info_sheet_id.is_some();
+            return ds.info_sheet_id.as_ref().is_some_and(|iid| doc.info_sheet(iid).is_some());
         }
         if let Some(rs) = doc.result_sheet(cursor)
             && let Some(src) = rs.analysis.source_sheet_id.as_ref()
@@ -412,8 +412,16 @@ pub fn pin_unscoped_info_hooks_in_document(doc: &mut ProjectDocument) {
     let Some(default_info_id) = doc.info_sheets.first().map(|info| info.id.clone()) else {
         return;
     };
+    pin_unscoped_info_hooks_with_id(doc, &default_info_id);
+}
+
+/// Pin unscoped `{{info:Name}}` tokens and [`HookSource::InfoConstant`] hooks on unpaired sheets
+/// in `doc` to `fallback_info_id` (which may be a real `InfoSheet` or a reserved non-existent sentinel
+/// [`SheetId`] preserving unresolved tokens across project merges).
+pub fn pin_unscoped_info_hooks_with_id(doc: &mut ProjectDocument, fallback_info_id: &SheetId) {
+    let default_info_id = fallback_info_id.clone();
     let ds_unpaired: std::collections::HashMap<SheetId, bool> =
-        doc.data_sheets.iter().map(|ds| (ds.id.clone(), ds.info_sheet_id.is_none())).collect();
+        doc.data_sheets.iter().map(|ds| (ds.id.clone(), !ds.info_sheet_id.as_ref().is_some_and(|iid| doc.info_sheet(iid).is_some()))).collect();
     let rs_unpaired: std::collections::HashMap<SheetId, bool> = doc
         .result_sheets
         .iter()

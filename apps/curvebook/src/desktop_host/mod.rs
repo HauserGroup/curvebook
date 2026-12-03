@@ -1529,11 +1529,10 @@ impl DesktopHostRuntime {
             }
             "graph.insertImage" | "layout.insertImage" => {
                 let target_kind = if command_id == "graph.insertImage" { NativeExportTargetKind::Graph } else { NativeExportTargetKind::Layout };
-                let sheet_hint = params.get("sheet_id").and_then(Value::as_str);
+                let sheet_hint = Self::extract_native_export_sheet_hint(params, false)?;
                 let target_sheet_id = {
                     let win = self.window(window_id)?;
-                    resolve_native_export_sheet_id_with_hint(win.app().document(), target_kind, sheet_hint)
-                        .ok_or_else(|| format!("no matching target sheet available for `{command_id}`"))?
+                    resolve_native_export_sheet_id_with_hint(win.app().document(), target_kind, sheet_hint, command_id)?
                 };
                 let req = file_dialog_req(command_id, NativeFileDialogKind::OpenFile, "Images (PNG, JPEG, TIFF)", NATIVE_IMAGE_FILE_EXTENSIONS, None);
                 match adapter.pick(&req)? {
@@ -1560,11 +1559,10 @@ impl DesktopHostRuntime {
             }
             _ => {
                 let spec = native_export_spec_for_command(command_id).ok_or_else(|| format!("unhandled file command `{command_id}`"))?;
-                let sheet_hint = params.get("sheet_id").or_else(|| params.get("result_sheet_id")).and_then(Value::as_str);
+                let sheet_hint = Self::extract_native_export_sheet_hint(params, true)?;
                 let target_sheet_id = {
                     let win = self.window(window_id)?;
-                    resolve_native_export_sheet_id_with_hint(win.app().document(), spec.target_kind, sheet_hint)
-                        .ok_or_else(|| format!("no matching sheet available for `{}`", spec.command))?
+                    resolve_native_export_sheet_id_with_hint(win.app().document(), spec.target_kind, sheet_hint, spec.command)?
                 };
                 let default_file_name = if spec.command == "result.generateReport" {
                     match params.get("format").and_then(Value::as_str).map(str::trim) {
@@ -1588,6 +1586,18 @@ impl DesktopHostRuntime {
             }
         };
         Ok(Some(outcome))
+    }
+
+    fn extract_native_export_sheet_hint(params: &Value, allow_result_sheet_id: bool) -> Result<Option<&str>, String> {
+        let raw_val = params
+            .get("sheet_id")
+            .filter(|v| !v.is_null())
+            .or_else(|| if allow_result_sheet_id { params.get("result_sheet_id").filter(|v| !v.is_null()) } else { None });
+        match raw_val {
+            None => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.as_str())),
+            Some(other) => Err(format!("invalid target sheet identifier `{other}`: expected string")),
+        }
     }
 
     fn copy_present_params(dst: &mut serde_json::Map<String, Value>, src: &Value, allowed_keys: &[&str]) {

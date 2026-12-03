@@ -454,6 +454,7 @@ mod tests {
                 },
                 target_range: SheetCellRange::default(),
                 provenance_summary: String::from("Linked transposed from Paired Subjects"),
+                owned_cells: None,
             })
             .unwrap();
         assert_eq!(xy_sheet.linked_regions[0].border_color(), Some(LinkBorderColor::Blue));
@@ -748,6 +749,7 @@ mod tests {
                 },
                 target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
                 provenance_summary: String::from("Linked column"),
+                owned_cells: None,
             })
             .unwrap();
         xy_sheet.floating_notes.push(FloatingNote::new("note-1", RectPt::new(4.0, 8.0, 120.0, 50.0), "Check dilution"));

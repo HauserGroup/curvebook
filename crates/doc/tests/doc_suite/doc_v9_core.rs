@@ -310,6 +310,7 @@ fn section_10_2_consolidated_remap_updates_every_sheet_id_field_and_inline_hook(
         },
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
         provenance_summary: String::from("Internal link"),
+        owned_cells: None,
     });
     doc.data_sheets.push(ds1);
     doc.data_sheets.push(ds2);
@@ -369,6 +370,7 @@ fn section_10_2_consolidated_remap_updates_every_sheet_id_field_and_inline_hook(
         },
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
         provenance_summary: String::from("Derived link"),
+        owned_cells: None,
     });
     derived.floating_notes.push(make_note("fn-drv", &format!("Info {{{{info:{old_info}:Unit}}}}")));
     res_fit.analyzable_data = Some(derived);

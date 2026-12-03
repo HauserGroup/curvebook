@@ -1517,3 +1517,204 @@ fn cb025_jzs_sensitivity_grid_failure_preserves_selected_prior_result() {
         "expected checklist warning naming failed sensitivity points"
     );
 }
+
+#[test]
+fn cb051_two_group_descriptor_exposes_alternative_key_and_effective_helper() {
+    use curvebook_doc::analysis::{AlternativeHypothesis, AnalysisKindId};
+
+    let desc = AnalysisKindId::TwoGroupComparison.descriptor();
+    assert!(desc.canonical_param_keys.contains(&"alternative"), "TwoGroupComparison must accept 'alternative' parameter key");
+
+    let legacy_one = TwoGroupSpec { two_tailed: false, alternative: None, ..Default::default() };
+    assert_eq!(legacy_one.effective_alternative(), AlternativeHypothesis::Greater);
+    assert_eq!(legacy_one.effective_brunner_munzel_alternative(), AlternativeHypothesis::Greater);
+
+    let legacy_two = TwoGroupSpec { two_tailed: true, alternative: None, ..Default::default() };
+    assert_eq!(legacy_two.effective_alternative(), AlternativeHypothesis::TwoSided);
+
+    let explicit_less = TwoGroupSpec { two_tailed: true, alternative: Some(AlternativeHypothesis::Less), ..Default::default() };
+    assert_eq!(explicit_less.effective_alternative(), AlternativeHypothesis::Less);
+    assert_eq!(explicit_less.effective_brunner_munzel_alternative(), AlternativeHypothesis::Less);
+
+    let explicit_two = TwoGroupSpec { two_tailed: false, alternative: Some(AlternativeHypothesis::TwoSided), ..Default::default() };
+    assert_eq!(explicit_two.effective_alternative(), AlternativeHypothesis::TwoSided);
+}
+
+#[test]
+fn cb057_parametric_t_tests_directional_alternatives_prevent_tail_snooping() {
+    use curvebook_doc::analysis::AlternativeHypothesis;
+    use curvebook_stats::column::one_sample_t_test_with_alternative;
+    use curvebook_stats::two_group::{
+        lognormal_unpaired_t_test_with_alternative, one_sample_t_test_from_summary_with_alternative, paired_t_test_with_alternative,
+        ratio_paired_t_test_with_alternative, unpaired_t_test_from_summary_with_alternative, unpaired_t_test_with_alternative,
+        welch_t_test_from_summary_with_alternative, welch_t_test_with_alternative,
+    };
+
+    // 1. One-sample t-test (raw & summary): x < 0 vs sign-reversed -x > 0.
+    let x_neg = [-4.2, -3.5, -2.8, -3.9, -3.1, -4.0];
+    let x_pos: Vec<f64> = x_neg.iter().map(|v| -v).collect();
+    let c95 = conf(95.0);
+
+    let o1_two = one_sample_t_test_with_alternative(&x_neg, 0.0, AlternativeHypothesis::TwoSided, c95).unwrap();
+    let o1_gr = one_sample_t_test_with_alternative(&x_neg, 0.0, AlternativeHypothesis::Greater, c95).unwrap();
+    let o1_le = one_sample_t_test_with_alternative(&x_neg, 0.0, AlternativeHypothesis::Less, c95).unwrap();
+    let o1_leg = one_sample_t_test(&x_neg, 0.0, false, c95).unwrap();
+    let o1_flip_gr = one_sample_t_test_with_alternative(&x_pos, 0.0, AlternativeHypothesis::Greater, c95).unwrap();
+    let o1_flip_le = one_sample_t_test_with_alternative(&x_pos, 0.0, AlternativeHypothesis::Less, c95).unwrap();
+
+    assert!(o1_neg_check(&o1_gr, &o1_le, &o1_two, &o1_leg));
+    assert_close(o1_gr.p_value, o1_flip_le.p_value, 1e-13, "1-sample sign flip swaps Greater <-> Less");
+    assert_close(o1_le.p_value, o1_flip_gr.p_value, 1e-13, "1-sample sign flip swaps Less <-> Greater");
+
+    fn o1_neg_check(
+        gr: &curvebook_stats::column::OneSampleTResult,
+        le: &curvebook_stats::column::OneSampleTResult,
+        two: &curvebook_stats::column::OneSampleTResult,
+        legacy: &curvebook_stats::column::OneSampleTResult,
+    ) -> bool {
+        gr.t_statistic < 0.0
+            && le.p_value < 0.05
+            && gr.p_value > 0.95
+            && (gr.p_value + le.p_value - 1.0).abs() < 1e-13
+            && (two.p_value - 2.0 * le.p_value).abs() < 1e-13
+            && (legacy.p_value - gr.p_value).abs() < 1e-15
+            && legacy.alternative == AlternativeHypothesis::Greater
+    }
+
+    let s1_two = one_sample_t_test_from_summary_with_alternative(-3.5, 0.5, 6.0, 0.0, AlternativeHypothesis::TwoSided, c95).unwrap();
+    let s1_gr = one_sample_t_test_from_summary_with_alternative(-3.5, 0.5, 6.0, 0.0, AlternativeHypothesis::Greater, c95).unwrap();
+    let s1_le = one_sample_t_test_from_summary_with_alternative(-3.5, 0.5, 6.0, 0.0, AlternativeHypothesis::Less, c95).unwrap();
+    let s1_leg = one_sample_t_test_from_summary(-3.5, 0.5, 6.0, 0.0, false, c95).unwrap();
+    assert!(o1_neg_check(&s1_gr, &s1_le, &s1_two, &s1_leg));
+
+    // 2. Two-group parametric direct APIs: a < b (t < 0), plus swapped (b, a).
+    let a = [1.0, 1.4, 1.8, 2.2, 2.6, 3.0];
+    let b = [4.0, 4.5, 5.0, 5.5, 6.2, 7.1];
+
+    let u_two = unpaired_t_test_with_alternative(&a, &b, AlternativeHypothesis::TwoSided, c95).unwrap();
+    let u_gr = unpaired_t_test_with_alternative(&a, &b, AlternativeHypothesis::Greater, c95).unwrap();
+    let u_le = unpaired_t_test_with_alternative(&a, &b, AlternativeHypothesis::Less, c95).unwrap();
+    let u_leg = unpaired_t_test(&a, &b, false, c95).unwrap();
+    let u_swap_gr = unpaired_t_test_with_alternative(&b, &a, AlternativeHypothesis::Greater, c95).unwrap();
+    assert!(u_gr.t_statistic < 0.0 && u_le.p_value < 0.05 && u_gr.p_value > 0.95);
+    assert_close(u_gr.p_value + u_le.p_value, 1.0, 1e-13, "unpaired p_greater + p_less == 1");
+    assert_close(u_two.p_value, 2.0 * u_le.p_value, 1e-13, "unpaired two-sided = 2 * min tail");
+    assert_close(u_leg.p_value, u_gr.p_value, 1e-15, "unpaired legacy false -> Greater");
+    assert_close(u_le.p_value, u_swap_gr.p_value, 1e-13, "unpaired swap flips Less <-> Greater");
+
+    let w_gr = welch_t_test_with_alternative(&a, &b, AlternativeHypothesis::Greater, c95).unwrap();
+    let w_le = welch_t_test_with_alternative(&a, &b, AlternativeHypothesis::Less, c95).unwrap();
+    let w_leg = welch_t_test(&a, &b, false, c95).unwrap();
+    let w_swap_gr = welch_t_test_with_alternative(&b, &a, AlternativeHypothesis::Greater, c95).unwrap();
+    assert!(w_gr.t_statistic < 0.0 && w_le.p_value < 0.05 && w_gr.p_value > 0.95);
+    assert_close(w_gr.p_value + w_le.p_value, 1.0, 1e-13, "Welch p_greater + p_less == 1");
+    assert_close(w_leg.p_value, w_gr.p_value, 1e-15, "Welch legacy false -> Greater");
+    assert_close(w_le.p_value, w_swap_gr.p_value, 1e-13, "Welch swap flips Less <-> Greater");
+
+    let su_gr = unpaired_t_test_from_summary_with_alternative((2.0, 0.7, 6.0), (5.3, 1.1, 6.0), AlternativeHypothesis::Greater, c95).unwrap();
+    let su_le = unpaired_t_test_from_summary_with_alternative((2.0, 0.7, 6.0), (5.3, 1.1, 6.0), AlternativeHypothesis::Less, c95).unwrap();
+    assert_close(su_gr.p_value + su_le.p_value, 1.0, 1e-13, "summary unpaired p_greater + p_less == 1");
+    assert!(su_le.p_value < 0.05 && su_gr.p_value > 0.95);
+
+    let sw_gr = welch_t_test_from_summary_with_alternative((2.0, 0.7, 6.0), (5.3, 1.1, 6.0), AlternativeHypothesis::Greater, c95).unwrap();
+    let sw_le = welch_t_test_from_summary_with_alternative((2.0, 0.7, 6.0), (5.3, 1.1, 6.0), AlternativeHypothesis::Less, c95).unwrap();
+    assert_close(sw_gr.p_value + sw_le.p_value, 1.0, 1e-13, "summary Welch p_greater + p_less == 1");
+    assert!(sw_le.p_value < 0.05 && sw_gr.p_value > 0.95);
+
+    let lu_gr = lognormal_unpaired_t_test_with_alternative(&a, &b, AlternativeHypothesis::Greater, c95).unwrap();
+    let lu_le = lognormal_unpaired_t_test_with_alternative(&a, &b, AlternativeHypothesis::Less, c95).unwrap();
+    let lu_swap_gr = lognormal_unpaired_t_test_with_alternative(&b, &a, AlternativeHypothesis::Greater, c95).unwrap();
+    assert!(lu_gr.t_statistic < 0.0 && lu_le.p_value < 0.05 && lu_gr.p_value > 0.95);
+    assert_close(lu_gr.p_value + lu_le.p_value, 1.0, 1e-13, "lognormal unpaired p_greater + p_less == 1");
+    assert_close(lu_le.p_value, lu_swap_gr.p_value, 1e-13, "lognormal unpaired swap flips Less <-> Greater");
+
+    let p_gr = paired_t_test_with_alternative(&a, &b, AlternativeHypothesis::Greater, c95).unwrap();
+    let p_le = paired_t_test_with_alternative(&a, &b, AlternativeHypothesis::Less, c95).unwrap();
+    let p_leg = paired_t_test(&a, &b, false, c95).unwrap();
+    let p_swap_gr = paired_t_test_with_alternative(&b, &a, AlternativeHypothesis::Greater, c95).unwrap();
+    assert!(p_gr.t_statistic < 0.0 && p_le.p_value < 0.05 && p_gr.p_value > 0.95);
+    assert_close(p_gr.p_value + p_le.p_value, 1.0, 1e-13, "paired p_greater + p_less == 1");
+    assert_close(p_leg.p_value, p_gr.p_value, 1e-15, "paired legacy false -> Greater");
+    assert_close(p_le.p_value, p_swap_gr.p_value, 1e-13, "paired swap flips Less <-> Greater");
+
+    let rp_gr = ratio_paired_t_test_with_alternative(&a, &b, AlternativeHypothesis::Greater, c95).unwrap();
+    let rp_le = ratio_paired_t_test_with_alternative(&a, &b, AlternativeHypothesis::Less, c95).unwrap();
+    let rp_swap_gr = ratio_paired_t_test_with_alternative(&b, &a, AlternativeHypothesis::Greater, c95).unwrap();
+    assert!(rp_gr.t_statistic < 0.0 && rp_le.p_value < 0.05 && rp_gr.p_value > 0.95);
+    assert_close(rp_gr.p_value + rp_le.p_value, 1.0, 1e-13, "ratio paired p_greater + p_less == 1");
+    assert_close(rp_le.p_value, rp_swap_gr.p_value, 1e-13, "ratio paired swap flips Less <-> Greater");
+
+    // 3. ResultSheet dispatch across every parametric one-sample and two-group method:
+    //    must expose directional Hypothesis alternative row & footnote and satisfy p_gr + p_le == 1.
+    let sheet_1s = col_sheet("cb057-1s", &[("Y", &[1.0, 1.2, 1.5, 1.1, 1.3, 1.4])]);
+    for (method, tab_id) in [
+        (TwoGroupMethod::OneSampleT { hypothetical: 5.0 }, "one-sample-t"),
+        (TwoGroupMethod::OneSampleRatioT { hypothetical: 5.0 }, "one-sample-ratio-t"),
+    ] {
+        let r_gr = run_kind(
+            &sheet_1s,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method,
+                two_tailed: false,
+                alternative: Some(AlternativeHypothesis::Greater),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let r_le = run_kind(
+            &sheet_1s,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method,
+                two_tailed: false,
+                alternative: Some(AlternativeHypothesis::Less),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let p_gr = scalar(&r_gr, "PValue");
+        let p_le = scalar(&r_le, "PValue");
+        assert!(p_le < 0.05 && p_gr > 0.95, "{tab_id}: expected opposite tails gr={p_gr} le={p_le}");
+        assert_close(p_gr + p_le, 1.0, 1e-12, &format!("{tab_id} p_gr + p_le == 1"));
+        let tab_le = tab_by_id(&r_le, tab_id);
+        assert!(matches!(row_cell(tab_le, "Hypothesis alternative", 0), ResultCell::Text(s) if s.contains("Less")));
+        assert!(tab_le.footnotes.iter().any(|f| f.contains("pre-specified directional alternative")));
+    }
+
+    let sheet_2g = col_sheet("cb057-2g", &[("A", &a), ("B", &b)]);
+    for (method, tab_id) in [
+        (TwoGroupMethod::UnpairedT, "two-group"),
+        (TwoGroupMethod::WelchT, "two-group"),
+        (TwoGroupMethod::LognormalUnpairedT, "two-group"),
+        (TwoGroupMethod::LognormalWelchT, "two-group"),
+        (TwoGroupMethod::PairedT, "paired-t"),
+        (TwoGroupMethod::RatioPairedT, "paired-t"),
+    ] {
+        let r_gr = run_kind(
+            &sheet_2g,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method,
+                two_tailed: false,
+                alternative: Some(AlternativeHypothesis::Greater),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let r_le = run_kind(
+            &sheet_2g,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method,
+                two_tailed: false,
+                alternative: Some(AlternativeHypothesis::Less),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let p_gr = scalar(&r_gr, "PValue");
+        let p_le = scalar(&r_le, "PValue");
+        assert!(p_le < 0.05 && p_gr > 0.95, "{method:?}: expected opposite tails gr={p_gr} le={p_le}");
+        assert_close(p_gr + p_le, 1.0, 1e-12, &format!("{method:?} p_gr + p_le == 1"));
+        let tab_gr = tab_by_id(&r_gr, tab_id);
+        assert!(matches!(row_cell(tab_gr, "Hypothesis alternative", 0), ResultCell::Text(s) if s.contains("Greater")));
+        assert!(tab_gr.footnotes.iter().any(|f| f.contains("pre-specified directional alternative")));
+    }
+}

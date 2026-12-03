@@ -17,8 +17,8 @@ use curvebook_palette::PaletteId;
 use serde_json::{Value, json};
 
 use crate::common::{
-    TempWorkspace, assert_bad_input, assert_bad_inputs, assert_err_cases, assert_err_code, col_sheet, ds, grouped_rep_sheet, gs, info, mv_sheet,
-    ok_cmd, ok_typed, redo_cmd, rs, run_wire_as_typed, save_and_reopen, scalar, session_with, undo_cmd, xy_sheet,
+    TempWorkspace, assert_bad_input, assert_bad_inputs, assert_err_cases, assert_err_code, col_sheet, ds, err_cmd, grouped_rep_sheet, gs, info,
+    mv_sheet, ok_cmd, ok_typed, redo_cmd, rs, run_wire_as_typed, save_and_reopen, scalar, session_with, undo_cmd, xy_sheet,
 };
 
 fn mv_table<'a>(session: &'a Session, id: &str) -> &'a MultipleVariablesTable {
@@ -1601,4 +1601,315 @@ fn convert_column_to_xy_remaps_baseline_columns_and_baseline_kind() {
         assert_eq!(vals, vec![Some(10.0), Some(12.0), Some(14.0)], "baseline values shifted for {rid}");
     }
     assert!(matches!(rs(&session, "rb-moved-to-x").status, ResultStatus::Failed { .. }));
+}
+
+#[test]
+fn mv_variable_rename_rejects_positional_alias_shadowing_formula() {
+    let mv = mv_sheet(
+        "mv-alias",
+        "Alias MV",
+        &[],
+        &[
+            ("Control", None, &[Cell::number(1.0), Cell::number(2.0)]),
+            ("Treatment", None, &[Cell::number(10.0), Cell::number(20.0)]),
+            ("Scaled", None, &[Cell::empty(), Cell::empty()]),
+        ],
+    );
+    let mut session = session_with("MV Positional Alias", vec![mv]);
+    ok_cmd(&mut session, "table.setCalculatedVariable", json!({ "sheet_id": "mv-alias", "col": 2, "formula": "A * 2" }));
+    let vals = |s: &Session| -> Vec<Option<f64>> { mv_table(s, "mv-alias").variables[2].cells.iter().map(Cell::active_number).collect() };
+    assert_eq!(vals(&session), vec![Some(2.0), Some(4.0)]);
+
+    // Renaming col 1 ("Treatment") to "A" would make `A * 2` rebind from positional col 0 to explicit col 1.
+    assert_err_code(&mut session, "table.setTitles", json!({ "sheet_id": "mv-alias", "col": 1, "title": "A" }), ErrorCode::Conflict);
+    assert_err_code(&mut session, "table.setTitles", json!({ "sheet_id": "mv-alias", "titles": ["Control", "a", "Scaled"] }), ErrorCode::Conflict);
+    assert_eq!(mv_table(&session, "mv-alias").variables[1].title, "Treatment");
+    assert_eq!(vals(&session), vec![Some(2.0), Some(4.0)]);
+
+    // Non-shadowing rename still succeeds cleanly and preserves calculated values across save/reopen.
+    ok_cmd(&mut session, "table.setTitles", json!({ "sheet_id": "mv-alias", "col": 0, "title": "Ctrl" }));
+    assert_eq!(vals(&session), vec![Some(2.0), Some(4.0)]);
+    let ws = TempWorkspace::new("mv-positional-alias");
+    let reopened = save_and_reopen(&mut session, &ws.workdir.join("alias.curvebook"));
+    assert_eq!(vals(&reopened), vec![Some(2.0), Some(4.0)]);
+}
+
+#[test]
+fn insert_rows_rejects_crossing_adjacent_linked_region_and_shifts_wholly_below_link() {
+    let mut s1 = session_with(
+        "Insert Cross Link",
+        vec![
+            col_sheet("src", "Source", &[("V", &[100.0, 200.0, 300.0])]),
+            col_sheet("dst", "Dest", &[("A", &[1.0, 2.0, 3.0]), ("B", &[0.0, 0.0, 0.0])]),
+        ],
+    );
+    ok_cmd(
+        &mut s1,
+        "table.pasteLink",
+        json!({ "source_sheet_id": "src", "target_sheet_id": "dst", "start_row": 0, "start_col": 1, "link_id": "lnk-b" }),
+    );
+    let err = err_cmd(&mut s1, "table.paste", json!({ "sheet_id": "dst", "text": "99\n", "start_row": 1, "start_col": 0, "mode": "insert_rows" }));
+    assert_eq!(err.code, ErrorCode::Conflict);
+    assert!(err.message().contains("lnk-b"), "expected conflict naming link ID, got {}", err.message());
+    assert_eq!(ds(&s1, "dst").archetype.row_count(), 3);
+    assert_eq!(ds(&s1, "dst").linked_regions[0].target_range, SheetCellRange::new(CellCoord::new(0, 1, 0), CellCoord::new(2, 1, 0)));
+
+    // Link wholly below insertion (`start.row >= anchor.row`) in adjacent column shifts down intact.
+    let mut s2 = session_with(
+        "Insert Below Shift",
+        vec![
+            col_sheet("src", "Source", &[("V", &[100.0, 200.0])]),
+            col_sheet("dst2", "Dest 2", &[("A", &[1.0, 2.0, 3.0, 4.0]), ("B", &[0.0, 0.0, 0.0, 0.0])]),
+        ],
+    );
+    ok_cmd(
+        &mut s2,
+        "table.pasteLink",
+        json!({ "source_sheet_id": "src", "target_sheet_id": "dst2", "start_row": 2, "start_col": 1, "link_id": "lnk-below" }),
+    );
+    ok_cmd(&mut s2, "table.paste", json!({ "sheet_id": "dst2", "text": "99\n", "start_row": 1, "start_col": 0, "mode": "insert_rows" }));
+    let dst2 = ds(&s2, "dst2");
+    assert_eq!(dst2.archetype.row_count(), 5);
+    assert_eq!(dst2.linked_regions[0].target_range, SheetCellRange::new(CellCoord::new(3, 1, 0), CellCoord::new(4, 1, 0)));
+    assert_eq!(dst2.linked_regions[0].spec.placement.anchor.row, 3);
+    let col_a: Vec<Option<f64>> = (0..5).map(|r| dst2.cell(CellCoord::new(r, 0, 0)).and_then(Cell::active_number)).collect();
+    assert_eq!(col_a, vec![Some(1.0), Some(99.0), Some(2.0), Some(3.0), Some(4.0)]);
+    let col_b: Vec<Option<f64>> = (3..5).map(|r| dst2.cell(CellCoord::new(r, 1, 0)).and_then(Cell::active_number)).collect();
+    assert_eq!(col_b, vec![Some(100.0), Some(200.0)]);
+
+    ok_cmd(&mut s2, "table.setCell", json!({ "sheet_id": "src", "row": 0, "col": 0, "value": 500.0 }));
+    assert_eq!(ds(&s2, "dst2").cell(CellCoord::new(3, 1, 0)).and_then(Cell::active_number), Some(500.0));
+}
+
+#[test]
+fn paste_over_excluded_cell_clears_previous_exclusion_note() {
+    let mut session = session_with("Paste Exclusion Note", vec![col_sheet("c1", "Col", &[("A", &[10.0, 20.0]), ("B", &[30.0, 40.0])])]);
+    ok_cmd(
+        &mut session,
+        "table.excludeCellsWithReason",
+        json!({ "sheet_id": "c1", "row": 0, "col": 0, "reason_tag": "pipetting_error", "note": "bubble" }),
+    );
+    assert_eq!(ds(&session, "c1").exclusion_notes.len(), 1);
+
+    // Pasting excluded `20*` replaces the old observation and must clear the old `pipetting_error` note.
+    ok_cmd(&mut session, "table.paste", json!({ "sheet_id": "c1", "text": "20*\n", "start_row": 0, "start_col": 0 }));
+    let cell = ds(&session, "c1").cell(CellCoord::new(0, 0, 0)).unwrap();
+    assert_eq!((cell.value.clone(), cell.excluded), (CellValue::Number(20.0), true));
+    assert!(ds(&session, "c1").exclusion_notes.is_empty());
+
+    // Re-attaching a note and pasting identical value+exclusion `{ value: 20, excluded: true }` still clears it;
+    // untouched cells on a ragged paste keep their note.
+    ok_cmd(
+        &mut session,
+        "table.excludeCellsWithReason",
+        json!({ "sheet_id": "c1", "row": 0, "col": 0, "reason_tag": "pipetting_error", "note": "repeat" }),
+    );
+    ok_cmd(
+        &mut session,
+        "table.excludeCellsWithReason",
+        json!({ "sheet_id": "c1", "row": 1, "col": 1, "reason_tag": "instrument_fault", "note": "keep" }),
+    );
+    ok_cmd(
+        &mut session,
+        "table.paste",
+        json!({
+            "sheet_id": "c1",
+            "rows": [[{ "value": 20.0, "excluded": true }, 55.0], [77.0]],
+            "start_row": 0,
+            "start_col": 0
+        }),
+    );
+    assert_eq!(ds(&session, "c1").exclusion_notes.len(), 1);
+    assert_eq!(ds(&session, "c1").exclusion_notes[0].coord, CellCoord::new(1, 1, 0));
+    assert_eq!(ds(&session, "c1").exclusion_notes[0].reason_tag, "instrument_fault");
+}
+
+#[test]
+fn paste_structured_rows_preserves_newlines_unpaired_quotes_and_excluded_empty() {
+    let mv = mv_sheet(
+        "mv-grid",
+        "Grid",
+        &[],
+        &[
+            ("Notes", None, &[Cell::empty(), Cell::empty()]),
+            ("Quotes", None, &[Cell::empty(), Cell::empty()]),
+            ("Ex", None, &[Cell::empty(), Cell::empty()]),
+        ],
+    );
+    let mut session = session_with("Typed Grid Paste", vec![mv, col_sheet("col-t", "Transposed", &[("A", &[0.0]), ("B", &[0.0]), ("C", &[0.0])])]);
+
+    ok_cmd(
+        &mut session,
+        "table.paste",
+        json!({
+            "sheet_id": "mv-grid",
+            "rows": [
+                ["line1\nline2", "\"unpaired quote", { "value": null, "excluded": true }],
+                ["alpha\nbeta", "mid\"quote", { "value": null, "excluded": true }]
+            ]
+        }),
+    );
+    let g = ds(&session, "mv-grid");
+    assert_eq!(g.cell(CellCoord::new(0, 0, 0)).unwrap(), &Cell::text("line1\nline2"));
+    assert_eq!(g.cell(CellCoord::new(0, 1, 0)).unwrap(), &Cell::text("\"unpaired quote"));
+    assert_eq!(g.cell(CellCoord::new(0, 2, 0)).unwrap(), &Cell { value: CellValue::Empty, excluded: true });
+    assert_eq!(g.cell(CellCoord::new(1, 2, 0)).unwrap(), &Cell { value: CellValue::Empty, excluded: true });
+
+    ok_cmd(
+        &mut session,
+        "table.pasteTranspose",
+        json!({
+            "sheet_id": "col-t",
+            "rows": [
+                ["row1\nrow2", "\"leading"],
+                [1.5, { "value": null, "excluded": true }]
+            ]
+        }),
+    );
+    let ct = ds(&session, "col-t");
+    assert_eq!(ct.cell(CellCoord::new(0, 0, 0)).unwrap(), &Cell::text("row1\nrow2"));
+    assert_eq!(ct.cell(CellCoord::new(1, 0, 0)).unwrap(), &Cell::text("\"leading"));
+    assert_eq!(ct.cell(CellCoord::new(1, 1, 0)).unwrap(), &Cell { value: CellValue::Empty, excluded: true });
+}
+
+#[test]
+fn set_subcolumn_mode_requires_allow_lossy_and_warns_for_point_overrides() {
+    let mut session = Session::new();
+    ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "xy-ov", "title": "XY", "kind": "xy", "cols": 1, "rows": 2, "replicates": 3 }));
+    ok_cmd(&mut session, "table.setXCells", json!({ "sheet_id": "xy-ov", "values": [1.0, 2.0] }));
+    ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g-ov", "data_sheet_id": "xy-ov" }));
+    ok_cmd(
+        &mut session,
+        "graph.formatSelectedPoints",
+        json!({
+            "sheet_id": "g-ov",
+            "overrides": [{ "series_index": 0, "point_index": 0, "subcol": 2, "color": "#ff0000" }]
+        }),
+    );
+
+    let prev = ok_cmd(
+        &mut session,
+        "table.setSubcolumnMode",
+        json!({ "sheet_id": "xy-ov", "subcolumn_mode": "raw_replicates", "replicates": 2, "preview_only": true }),
+    );
+    assert_eq!(prev.payload["preview"]["lossy"], json!(true));
+    assert_eq!(prev.payload["preview"]["affected_point_overrides"], json!(1));
+    assert!(prev.warnings.iter().any(|w| w.contains("point style override")));
+
+    assert_err_code(
+        &mut session,
+        "table.setSubcolumnMode",
+        json!({ "sheet_id": "xy-ov", "subcolumn_mode": "raw_replicates", "replicates": 2 }),
+        ErrorCode::BadInput,
+    );
+
+    let exec = ok_cmd(
+        &mut session,
+        "table.setSubcolumnMode",
+        json!({ "sheet_id": "xy-ov", "subcolumn_mode": "raw_replicates", "replicates": 2, "allow_lossy": true }),
+    );
+    assert!(exec.warnings.iter().any(|w| w.contains("point style override")));
+    assert!(gs(&session, "g-ov").spec.point_overrides.is_empty());
+}
+
+#[test]
+fn set_subcolumn_mode_detaches_broken_subcolumn_links_when_confirmed() {
+    let mut session = session_with(
+        "Subcol Links",
+        vec![
+            col_sheet("up", "Up", &[("U", &[7.0, 8.0])]),
+            col_sheet("dst-broken", "Broken", &[("V", &[0.0, 0.0])]),
+            col_sheet("dst-safe", "Safe", &[("S", &[0.0, 0.0])]),
+        ],
+    );
+    ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "src", "title": "Src", "kind": "xy", "cols": 1, "rows": 2, "replicates": 3 }));
+    ok_cmd(&mut session, "table.setXCells", json!({ "sheet_id": "src", "values": [1.0, 2.0] }));
+    ok_cmd(
+        &mut session,
+        "table.pasteLink",
+        json!({ "source_sheet_id": "up", "target_sheet_id": "src", "start_row": 0, "start_col": 0, "start_subcol": 2, "link_id": "in-sub2" }),
+    );
+    ok_cmd(
+        &mut session,
+        "table.pasteLink",
+        json!({
+            "source_sheet_id": "src",
+            "target_sheet_id": "dst-broken",
+            "source_range": { "start": { "row": 0, "col": 0, "subcol": 2 }, "end": { "row": 1, "col": 0, "subcol": 2 } },
+            "link_id": "out-sub2"
+        }),
+    );
+    ok_cmd(
+        &mut session,
+        "table.pasteLink",
+        json!({
+            "source_sheet_id": "src",
+            "target_sheet_id": "dst-safe",
+            "source_range": { "start": { "row": 0, "col": 0, "subcol": 0 }, "end": { "row": 1, "col": 0, "subcol": 0 } },
+            "link_id": "out-sub0"
+        }),
+    );
+
+    let prev = ok_cmd(
+        &mut session,
+        "table.setSubcolumnMode",
+        json!({ "sheet_id": "src", "subcolumn_mode": "raw_replicates", "replicates": 2, "preview_only": true }),
+    );
+    assert_eq!(prev.payload["preview"]["lossy"], json!(true));
+    assert_eq!(prev.payload["preview"]["detached_incoming_link_ids"], json!(["in-sub2"]));
+    assert_eq!(prev.payload["preview"]["detached_outgoing_link_ids"], json!(["out-sub2"]));
+    assert!(prev.warnings.iter().any(|w| w.contains("in-sub2")));
+    assert!(prev.warnings.iter().any(|w| w.contains("out-sub2")));
+    assert!(!prev.warnings.iter().any(|w| w.contains("out-sub0")));
+
+    assert_err_code(
+        &mut session,
+        "table.setSubcolumnMode",
+        json!({ "sheet_id": "src", "subcolumn_mode": "raw_replicates", "replicates": 2 }),
+        ErrorCode::BadInput,
+    );
+
+    let shrink = ok_cmd(
+        &mut session,
+        "table.setSubcolumnMode",
+        json!({ "sheet_id": "src", "subcolumn_mode": "raw_replicates", "replicates": 2, "allow_lossy": true }),
+    );
+    assert!(shrink.warnings.iter().any(|w| w.contains("in-sub2")));
+    assert!(shrink.warnings.iter().any(|w| w.contains("out-sub2")));
+    assert!(ds(&session, "src").linked_regions.is_empty());
+    assert!(ds(&session, "dst-broken").linked_regions.is_empty());
+    assert_eq!(ds(&session, "dst-safe").linked_regions.len(), 1);
+    assert_eq!(ds(&session, "dst-safe").linked_regions[0].id, "out-sub0");
+
+    let recalc = ok_cmd(&mut session, "project.recalculate", json!({}));
+    assert_eq!(recalc.payload["failed_count"], json!(0));
+}
+
+#[test]
+fn set_x_cells_rejects_generated_x_preserving_exclusion() {
+    let mut session = Session::new();
+    ok_cmd(
+        &mut session,
+        "sheet.createData",
+        json!({
+            "sheet_id": "xy-gen",
+            "title": "Generated X",
+            "kind": "xy",
+            "rows": 3,
+            "cols": 1,
+            "x_mode": { "GeneratedSequence": { "start": 10.0, "step": 5.0, "progression": "Arithmetic" } }
+        }),
+    );
+    ok_cmd(&mut session, "table.setCells", json!({ "sheet_id": "xy-gen", "rows": [[1.0], [2.0], [3.0]], "start_row": 0, "start_col": 0 }));
+
+    assert_err_code(&mut session, "table.setXCells", json!({ "sheet_id": "xy-gen", "row": 0, "value": 99.0 }), ErrorCode::BadInput);
+
+    // Excluding a generated X cell lazily materializes `x_cells`; direct edits must still fail and keep the exclusion.
+    ok_cmd(&mut session, "table.excludeCells", json!({ "sheet_id": "xy-gen", "target": "x", "row": 1, "excluded": true }));
+    assert_err_code(&mut session, "table.setXCells", json!({ "sheet_id": "xy-gen", "row": 1, "value": 99.0 }), ErrorCode::BadInput);
+    assert_err_code(&mut session, "table.setXCells", json!({ "sheet_id": "xy-gen", "values": [100.0, 200.0], "start_row": 0 }), ErrorCode::BadInput);
+
+    let TableArchetype::Xy(xy) = &ds(&session, "xy-gen").archetype else { panic!("expected XY") };
+    assert!(xy.x_cells[1][0].excluded, "exclusion on generated X row 1 must stay preserved");
+    assert_eq!(xy.raw_x_value_at(1), Some(15.0));
 }

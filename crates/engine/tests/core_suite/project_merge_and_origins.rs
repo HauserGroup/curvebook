@@ -876,4 +876,58 @@ fn project_merge_keeps_unresolved_metadata_references_missing() {
     assert!(doc_c.info_sheet(&SheetId::new("source-2")).is_none(), "colliding source must skip unresolved imported source-2");
     let g_imp_c = doc_c.graph_sheet(&SheetId::new("g-imp")).unwrap();
     assert_eq!(resolve_template_hooks(&g_imp_c.spec.title, doc_c, None), "Missing {{info:source-2:Dose}}");
+
+    // Case 3a (CB-052): Host graph has bare `{{info:Dose}}` and NO InfoSheet; imported brings an InfoSheet.
+    let mut host_d = ProjectDocument::new("Host D").unwrap();
+    let (hds_d, mut hgs_d) = make_xy_and_graph("host-data", "g-host", "Unresolved {{info:Dose}}");
+    hgs_d.spec.x_axis.title = String::from("X {{info:Dose}}");
+    host_d.add_data_sheet(hds_d).unwrap();
+    host_d.add_graph_sheet(hgs_d).unwrap();
+    assert_eq!(resolve_template_hooks(&host_d.graph_sheets[0].spec.title, &host_d, None), "Unresolved {{info:Dose}}");
+
+    let mut imp_d = ProjectDocument::new("Imp D").unwrap();
+    imp_d.add_info_sheet(make_info_with_dose("imp-info", 125.0)).unwrap();
+    let (ids_d, igs_d) = make_xy_and_graph("imp-data", "g-imp", "Imp {{info:Dose}}");
+    imp_d.add_data_sheet(ids_d).unwrap();
+    imp_d.add_graph_sheet(igs_d).unwrap();
+
+    let mut sess_d = Session::from_document(host_d);
+    let imp_d_b64 = encode_base64(&save_project_bytes(&imp_d).unwrap());
+    sess_d.execute("project.merge", json!({ "bytes_base64": imp_d_b64 })).unwrap();
+    let doc_d = sess_d.document();
+    let g_host_d = doc_d.graph_sheet(&SheetId::new("g-host")).unwrap();
+    let resolved_host_d = resolve_template_hooks(&g_host_d.spec.title, doc_d, Some(&g_host_d.spec.primary_source_sheet_id));
+    assert!(!resolved_host_d.contains("125"), "host bare hook must stay unresolved, got: {resolved_host_d}");
+    assert!(resolved_host_d.starts_with("Unresolved {{info:") && resolved_host_d.ends_with(":Dose}}"), "got: {resolved_host_d}");
+    let resolved_x_d = resolve_template_hooks(&g_host_d.spec.x_axis.title, doc_d, Some(&g_host_d.spec.primary_source_sheet_id));
+    assert!(!resolved_x_d.contains("125"), "host axis bare hook must stay unresolved, got: {resolved_x_d}");
+    let g_imp_d = doc_d.graph_sheet(&SheetId::new("g-imp")).unwrap();
+    assert_eq!(resolve_template_hooks(&g_imp_d.spec.title, doc_d, Some(&g_imp_d.spec.primary_source_sheet_id)), "Imp 125");
+
+    // Case 3b (CB-052): Imported graph has bare `{{info:Dose}}` and NO InfoSheet; host has an InfoSheet.
+    let mut host_e = ProjectDocument::new("Host E").unwrap();
+    host_e.add_info_sheet(make_info_with_dose("host-info", 99.0)).unwrap();
+    let (hds_e, hgs_e) = make_xy_and_graph("host-data", "g-host", "Host {{info:Dose}}");
+    host_e.add_data_sheet(hds_e).unwrap();
+    host_e.add_graph_sheet(hgs_e).unwrap();
+
+    let mut imp_e = ProjectDocument::new("Imp E").unwrap();
+    let (ids_e, mut igs_e) = make_xy_and_graph("imp-data", "g-imp", "Unresolved {{info:Dose}}");
+    igs_e.spec.y_axis.title = String::from("Y {{info:Dose}}");
+    imp_e.add_data_sheet(ids_e).unwrap();
+    imp_e.add_graph_sheet(igs_e).unwrap();
+    assert_eq!(resolve_template_hooks(&imp_e.graph_sheets[0].spec.title, &imp_e, None), "Unresolved {{info:Dose}}");
+
+    let mut sess_e = Session::from_document(host_e);
+    let imp_e_b64 = encode_base64(&save_project_bytes(&imp_e).unwrap());
+    sess_e.execute("project.merge", json!({ "bytes_base64": imp_e_b64 })).unwrap();
+    let doc_e = sess_e.document();
+    let g_imp_e = doc_e.graph_sheet(&SheetId::new("g-imp")).unwrap();
+    let resolved_imp_e = resolve_template_hooks(&g_imp_e.spec.title, doc_e, Some(&g_imp_e.spec.primary_source_sheet_id));
+    assert!(!resolved_imp_e.contains("99"), "imported bare hook must stay unresolved, got: {resolved_imp_e}");
+    assert!(resolved_imp_e.starts_with("Unresolved {{info:") && resolved_imp_e.ends_with(":Dose}}"), "got: {resolved_imp_e}");
+    let resolved_y_e = resolve_template_hooks(&g_imp_e.spec.y_axis.title, doc_e, Some(&g_imp_e.spec.primary_source_sheet_id));
+    assert!(!resolved_y_e.contains("99"), "imported axis bare hook must stay unresolved, got: {resolved_y_e}");
+    let g_host_e = doc_e.graph_sheet(&SheetId::new("g-host")).unwrap();
+    assert_eq!(resolve_template_hooks(&g_host_e.spec.title, doc_e, Some(&g_host_e.spec.primary_source_sheet_id)), "Host 99");
 }

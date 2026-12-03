@@ -500,6 +500,7 @@ fn r73_stdio_workdir_guard_and_structured_errors() -> Result<(), String> {
         },
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
         provenance_summary: String::from("external link"),
+        owned_cells: None,
     });
     let linked_archive = wd.dir.join("with_external_link.curvebook");
     save_project_file(&linked_archive, &link_doc).map_err(|e| format!("save linked archive: {e}"))?;

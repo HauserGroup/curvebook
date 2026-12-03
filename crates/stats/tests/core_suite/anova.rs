@@ -2394,3 +2394,96 @@ fn cb026_ar1_flags_sign_and_odd_lag_unidentifiability_on_even_lag_design() {
             && c.explanation.contains("odd-lag")
     }));
 }
+
+#[test]
+fn cb047_two_timepoint_ar1_only_claims_cs_equivalence_for_non_negative_rho() {
+    use curvebook_stats::anova::{fit_ar1_rm_reml_with_df_method, fit_random_intercept_reml_with_df_method};
+
+    // Positive correlation: AR(1) rho >= 0 matches bounded-at-zero random-intercept CS REML.
+    let pos_pairs = [(10.1, 12.2), (8.3, 10.5), (12.0, 14.1), (9.4, 11.7), (11.2, 13.1), (7.9, 10.2)];
+    let mut col_pos = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 2, pos_pairs.len()).unwrap();
+    col_pos.data_sets[0].title = String::from("T0");
+    col_pos.data_sets[1].title = String::from("T1");
+    let mut y_pos = Vec::with_capacity(pos_pairs.len() * 2);
+    let mut subj = Vec::with_capacity(pos_pairs.len() * 2);
+    let mut tp = Vec::with_capacity(pos_pairs.len() * 2);
+    for (s, &(y0, y1)) in pos_pairs.iter().enumerate() {
+        col_pos.data_sets[0].cells[s][0] = Cell::number(y0);
+        col_pos.data_sets[1].cells[s][0] = Cell::number(y1);
+        y_pos.extend_from_slice(&[y0, y1]);
+        subj.extend_from_slice(&[s, s]);
+        tp.extend_from_slice(&[0, 1]);
+    }
+    let x_2tp =
+        DenseMatrix::from_row_major(pos_pairs.len() * 2, 2, tp.iter().flat_map(|&t| [1.0, if t == 0 { 1.0 } else { -1.0 }]).collect()).unwrap();
+    let labels = vec![String::from("T0"), String::from("T1")];
+    let terms = [("Time", 1, 1)];
+
+    // oracle: Wolfinger (1993) / Pinheiro & Bates (2000) 2-timepoint AR(1) vs non-negative CS identity when rho >= 0.
+    let cs_pos = fit_random_intercept_reml_with_df_method(&x_2tp, &y_pos, &subj, &terms, MixedModelDfMethod::KenwardRoger).unwrap();
+    let ar1_pos = fit_ar1_rm_reml_with_df_method(&x_2tp, &y_pos, &subj, &tp, &labels, &terms, MixedModelDfMethod::KenwardRoger).unwrap();
+    assert!(ar1_pos.rho >= 0.0);
+    assert!(ar1_pos.two_timepoint_cs_equivalent);
+    assert_close(ar1_pos.reml_log_lik, cs_pos.reml_log_lik, 1e-5, "pos 2-tp AR1 logLik == CS logLik");
+
+    let pos_sheet = DataSheet::new("cb047-pos", "CB-047 Pos", TableArchetype::Column(col_pos)).unwrap();
+    let ar1_spec = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+        mixed_effects_reml: true,
+        residual_covariance: ResidualCovariance::Ar1,
+        ..OneWayAnovaSpec::default()
+    });
+    let rs_pos = run_kind(&pos_sheet, ar1_spec.clone()).unwrap();
+    let pos_tab = tab_by_id(&rs_pos, "ar1-reml");
+    assert!(pos_tab.footnotes.iter().any(|f| f.contains("mathematically equivalent to Compound Symmetry")));
+    assert!(
+        rs_pos
+            .checklist
+            .iter()
+            .any(|c| { c.assumption == "AR(1) covariance REML" && c.explanation.contains("mathematically equivalent to Compound Symmetry") })
+    );
+
+    // Negative correlation: AR(1) rho < 0 has strictly higher log-likelihood than bounded-at-zero CS REML.
+    let neg_pairs = [(15.0, 5.2), (5.0, 15.1), (13.0, 7.1), (7.0, 13.2), (11.0, 9.1), (9.0, 11.2)];
+    let mut col_neg = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 2, neg_pairs.len()).unwrap();
+    col_neg.data_sets[0].title = String::from("T0");
+    col_neg.data_sets[1].title = String::from("T1");
+    let mut y_neg = Vec::with_capacity(neg_pairs.len() * 2);
+    for (s, &(y0, y1)) in neg_pairs.iter().enumerate() {
+        col_neg.data_sets[0].cells[s][0] = Cell::number(y0);
+        col_neg.data_sets[1].cells[s][0] = Cell::number(y1);
+        y_neg.extend_from_slice(&[y0, y1]);
+    }
+
+    // oracle: Verbeke & Molenberghs (2000) §5.6 random-intercept CS requires sigma^2_subj >= 0 whereas AR(1) admits rho < 0.
+    let cs_neg = fit_random_intercept_reml_with_df_method(&x_2tp, &y_neg, &subj, &terms, MixedModelDfMethod::KenwardRoger).unwrap();
+    let ar1_neg = fit_ar1_rm_reml_with_df_method(&x_2tp, &y_neg, &subj, &tp, &labels, &terms, MixedModelDfMethod::KenwardRoger).unwrap();
+    assert!(ar1_neg.rho < 0.0, "expected negative autocorrelation, got {}", ar1_neg.rho);
+    assert!(!ar1_neg.two_timepoint_cs_equivalent, "must not claim CS equivalence when rho < 0");
+    assert_eq!(cs_neg.sigma2_random, 0.0, "random-intercept CS clamps negative subject variance at 0");
+    assert!(
+        ar1_neg.reml_log_lik > cs_neg.reml_log_lik + 0.5,
+        "negative-rho AR(1) logLik ({}) must exceed clamped CS logLik ({})",
+        ar1_neg.reml_log_lik,
+        cs_neg.reml_log_lik
+    );
+
+    let neg_sheet = DataSheet::new("cb047-neg", "CB-047 Neg", TableArchetype::Column(col_neg)).unwrap();
+    let rs_neg = run_kind(&neg_sheet, ar1_spec).unwrap();
+    let neg_tab = tab_by_id(&rs_neg, "ar1-reml");
+    assert!(
+        !neg_tab.footnotes.iter().any(|f| f.contains("mathematically equivalent")),
+        "negative-rho AR(1) must not claim equivalence to CS: {:?}",
+        neg_tab.footnotes
+    );
+    assert!(
+        neg_tab.footnotes.iter().any(|f| f.contains("subject variance >= 0")),
+        "expected qualification explaining subject variance >= 0 constraint: {:?}",
+        neg_tab.footnotes
+    );
+    assert!(rs_neg.checklist.iter().any(|c| {
+        c.assumption == "AR(1) covariance REML"
+            && !c.explanation.contains("mathematically equivalent")
+            && c.explanation.contains("subject variance >= 0")
+    }));
+}

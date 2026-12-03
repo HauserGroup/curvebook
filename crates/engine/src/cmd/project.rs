@@ -496,6 +496,19 @@ fn merge_imported_document_with_remap_and_warnings(
         }
     }
 
+    // Preserve unresolved state of bare `{{info:Key}}` tokens and unscoped Info hooks in BOTH merge
+    // directions when the originating project has no `InfoSheet` and the other side does.
+    let mut sentinel_reserved: HashSet<String> = post_merge_ids.clone();
+    sentinel_reserved.extend(reserved_after_id_plan);
+    sentinel_reserved.extend(dangling_remap.values().map(|id| id.as_str().to_owned()));
+    if doc.info_sheets.is_empty() && !imported.info_sheets.is_empty() {
+        let host_unresolved_info_id = next_collision_free_sheet_id(&SheetId::new("unresolved-info"), &mut sentinel_reserved)?;
+        curvebook_doc::remap::pin_unscoped_info_hooks_with_id(doc, &host_unresolved_info_id);
+    } else if imported.info_sheets.is_empty() && !doc.info_sheets.is_empty() {
+        let imp_unresolved_info_id = next_collision_free_sheet_id(&SheetId::new("unresolved-info"), &mut sentinel_reserved)?;
+        curvebook_doc::remap::pin_unscoped_info_hooks_with_id(&mut imported, &imp_unresolved_info_id);
+    }
+
     for asset in imported.image_assets {
         doc.upsert_image_asset(asset)?;
     }

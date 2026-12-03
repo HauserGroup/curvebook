@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use curvebook_doc::analysis::{AnalysisRecomputeStrategy, descriptor_for_kind};
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, CellCoord, CellValue, CiBound, DataSetColumn, DataSheet, ErrorCode, HookSource, ImportLinkSpec,
-    InternalLinkKind, LayoutItem, LinkSource, PlacementMode, ProjectDocument, ResultCell, ResultSheet, ResultStatus, SheetCellRange, SheetId,
-    TableArchetype, XColumnMode,
+    InternalLinkKind, LayoutItem, LinkSource, LinkedDataRegion, PlacementMode, ProjectDocument, ResultCell, ResultSheet, ResultStatus,
+    SheetCellRange, SheetId, TableArchetype, VariableSource, XColumnMode, default_column_label,
 };
 use curvebook_fit::HookContext;
 use curvebook_format::MAX_CSV_FILE_BYTES;
@@ -924,102 +924,6 @@ fn make_refresh_spec(spec: &ImportLinkSpec, existing_range_start: CellCoord) -> 
     refresh
 }
 
-/// Propagate column or row titles from an internal source [`DataSheet`] into `target_ds` starting at `base_col`.
-pub(crate) fn propagate_internal_source_titles(target_ds: &mut DataSheet, spec: &ImportLinkSpec, base_col: usize, src: &DataSheet) {
-    if !spec.placement.propagate_title_header {
-        return;
-    }
-    let LinkSource::InternalSheet { range, .. } = &spec.source else {
-        return;
-    };
-
-    let titles: Vec<String> = if spec.placement.transpose {
-        let Some(last_row) = src.archetype.row_count().checked_sub(1) else {
-            return;
-        };
-        let min_r = range.start.row.min(range.end.row);
-        let max_r = range.start.row.max(range.end.row);
-        let r0 = spec.filter.row_window.map_or(min_r, |(lo, _)| lo.max(min_r));
-        let r1 = spec.filter.row_window.map_or(max_r, |(_, hi)| hi.min(max_r)).min(last_row);
-        if r0 > r1 {
-            return;
-        }
-        (r0..=r1).filter_map(|r| source_row_title(&src.archetype, r)).collect()
-    } else {
-        let Some(last_col) = src.archetype.column_count().checked_sub(1) else {
-            return;
-        };
-        let min_c = range.start.col.min(range.end.col);
-        let max_c = range.start.col.max(range.end.col);
-        let c0 = spec.filter.col_window.map_or(min_c, |(lo, _)| lo.max(min_c));
-        let c1 = spec.filter.col_window.map_or(max_c, |(_, hi)| hi.min(max_c)).min(last_col);
-        if c0 > c1 {
-            return;
-        }
-        (c0..=c1).filter_map(|c| source_col_title(&src.archetype, c)).collect()
-    };
-
-    for (offset, title) in titles.into_iter().enumerate() {
-        if !title.is_empty() {
-            set_target_group_title(&mut target_ds.archetype, base_col.saturating_add(offset), &title);
-        }
-    }
-}
-
-fn source_col_title(arch: &TableArchetype, col: usize) -> Option<String> {
-    match arch {
-        TableArchetype::Xy(t) => t.data_sets.get(col).map(|d| d.title.clone()),
-        TableArchetype::Column(t) => t.data_sets.get(col).map(|d| d.title.clone()),
-        TableArchetype::Grouped(t) => t.data_sets.get(col).map(|d| d.title.clone()),
-        TableArchetype::Contingency(t) => t.data_sets.get(col).map(|d| d.title.clone()),
-        TableArchetype::PartsOfWhole(t) => t.data_sets.get(col).map(|d| d.title.clone()),
-        TableArchetype::Survival(t) => t.cohorts.get(col).map(|d| d.title.clone()),
-        TableArchetype::MultipleVariables(t) => t.variables.get(col).map(|v| v.title.clone()),
-        TableArchetype::Nested(t) => t.groups.get(col).map(|g| g.title.clone()),
-    }
-}
-
-fn source_row_title(arch: &TableArchetype, row: usize) -> Option<String> {
-    let titles = match arch {
-        TableArchetype::Xy(t) => &t.row_titles,
-        TableArchetype::Column(t) => &t.row_titles,
-        TableArchetype::Grouped(t) => &t.row_titles,
-        TableArchetype::Contingency(t) => &t.row_titles,
-        TableArchetype::Survival(t) => &t.row_titles,
-        TableArchetype::PartsOfWhole(t) => &t.slice_labels,
-        TableArchetype::MultipleVariables(t) => &t.row_titles,
-        TableArchetype::Nested(t) => &t.row_titles,
-    };
-    titles.get(row).cloned()
-}
-
-fn set_target_group_title(arch: &mut TableArchetype, col: usize, title: &str) {
-    match arch {
-        TableArchetype::Xy(t) => assign_ds_title(&mut t.data_sets, col, title),
-        TableArchetype::Column(t) => assign_ds_title(&mut t.data_sets, col, title),
-        TableArchetype::Grouped(t) => assign_ds_title(&mut t.data_sets, col, title),
-        TableArchetype::Contingency(t) => assign_ds_title(&mut t.data_sets, col, title),
-        TableArchetype::PartsOfWhole(t) => assign_ds_title(&mut t.data_sets, col, title),
-        TableArchetype::Survival(t) => assign_ds_title(&mut t.cohorts, col, title),
-        TableArchetype::MultipleVariables(t) => {
-            if let Some(var) = t.variables.get_mut(col) {
-                var.title = title.to_owned();
-            }
-        }
-        TableArchetype::Nested(t) => {
-            if let Some(grp) = t.groups.get_mut(col) {
-                grp.title = title.to_owned();
-            }
-        }
-    }
-}
-
-fn assign_ds_title(sets: &mut [DataSetColumn], col: usize, title: &str) {
-    if let Some(ds) = sets.get_mut(col) {
-        ds.title = title.to_owned();
-    }
-}
-
 pub(crate) enum ResolvedInternalLinkSource<'a> {
     Data { sheet: &'a DataSheet, propagate_titles: bool },
     Result(&'a ResultSheet),
@@ -1075,12 +979,6 @@ fn normalized_range_bounds(range: SheetCellRange) -> (usize, usize, (usize, usiz
     (min_row, max_row, a.min(b), a.max(b))
 }
 
-fn coord_in_sheet_range(range: SheetCellRange, coord: CellCoord) -> bool {
-    let (min_row, max_row, min_cs, max_cs) = normalized_range_bounds(range);
-    let cs = (coord.col, coord.subcol);
-    coord.row >= min_row && coord.row <= max_row && cs >= min_cs && cs <= max_cs
-}
-
 fn subcolumn_count_for_col(arch: &TableArchetype, col: usize) -> usize {
     match arch {
         TableArchetype::Xy(t) => t.y_subcolumn_mode.subcolumn_count().max(1),
@@ -1091,14 +989,74 @@ fn subcolumn_count_for_col(arch: &TableArchetype, col: usize) -> usize {
     }
 }
 
+fn clear_linked_region_cells(target: &mut DataSheet, region: &LinkedDataRegion) {
+    if let Some(coords) = &region.owned_cells {
+        for &coord in coords {
+            if target.archetype.data_cell(coord).is_some() {
+                let _ = target.set_cell(coord, Cell::empty());
+            }
+        }
+    } else {
+        clear_cell_range(target, region.target_range);
+    }
+}
+
+fn check_expansion_coord(before: &DataSheet, reg_idx: usize, old_region: &LinkedDataRegion, coord: CellCoord) -> Option<String> {
+    if old_region.owns_coord(coord) {
+        return None;
+    }
+    for (other_idx, other) in before.linked_regions.iter().enumerate() {
+        if other_idx != reg_idx && other.owns_coord(coord) {
+            return Some(format!(
+                "linked region `{}` expansion on `{}` blocked: overlaps linked region `{}` at row {}, col {}",
+                old_region.id,
+                before.id,
+                other.id,
+                coord.row + 1,
+                coord.col + 1
+            ));
+        }
+    }
+    if let TableArchetype::MultipleVariables(before_mv) = &before.archetype
+        && before_mv.variables.get(coord.col).is_some_and(|v| matches!(v.source, VariableSource::Calculated { .. }))
+    {
+        return Some(format!(
+            "linked region `{}` expansion on `{}` blocked: column {} is a calculated variable",
+            old_region.id,
+            before.id,
+            coord.col + 1
+        ));
+    }
+    if let Some(existing) = before.archetype.data_cell(coord)
+        && (!existing.is_empty() || existing.excluded)
+    {
+        return Some(format!(
+            "linked region `{}` expansion on `{}` blocked: cell at row {}, col {} is already populated",
+            old_region.id,
+            before.id,
+            coord.row + 1,
+            coord.col + 1
+        ));
+    }
+    None
+}
+
 fn find_link_expansion_conflict(
     before: &DataSheet,
     reg_idx: usize,
-    old_range: SheetCellRange,
+    old_region: &LinkedDataRegion,
     new_range: SheetCellRange,
+    new_owned_cells: Option<&[CellCoord]>,
     staged_arch: &TableArchetype,
 ) -> Option<String> {
-    let region_id = before.linked_regions.get(reg_idx).map_or("", |r| r.id.as_str());
+    if let Some(coords) = new_owned_cells {
+        for &coord in coords {
+            if let Some(msg) = check_expansion_coord(before, reg_idx, old_region, coord) {
+                return Some(msg);
+            }
+        }
+        return None;
+    }
     let (min_row, max_row, (min_col, min_sub), (max_col, max_sub)) = normalized_range_bounds(new_range);
     for r in min_row..=max_row {
         for c in min_col..=max_col {
@@ -1106,30 +1064,68 @@ fn find_link_expansion_conflict(
             let s_start = if c == min_col { min_sub } else { 0 };
             let s_end = if c == max_col { max_sub.min(col_subs.saturating_sub(1)) } else { col_subs.saturating_sub(1) };
             for s in s_start..=s_end {
-                let coord = CellCoord::new(r, c, s);
-                if coord_in_sheet_range(old_range, coord) {
-                    continue;
+                if let Some(msg) = check_expansion_coord(before, reg_idx, old_region, CellCoord::new(r, c, s)) {
+                    return Some(msg);
                 }
-                for (other_idx, other) in before.linked_regions.iter().enumerate() {
-                    if other_idx != reg_idx && coord_in_sheet_range(other.target_range, coord) {
-                        return Some(format!(
-                            "linked region `{region_id}` expansion on `{}` blocked: overlaps linked region `{}` at row {}, col {}",
-                            before.id,
-                            other.id,
-                            coord.row + 1,
-                            coord.col + 1
-                        ));
-                    }
-                }
-                if let Some(existing) = before.archetype.data_cell(coord)
-                    && (!existing.is_empty() || existing.excluded)
+            }
+        }
+    }
+    None
+}
+
+fn resolve_mv_title_or_alias(titles: &[String], name: &str) -> Option<usize> {
+    let needle = name.trim();
+    if let Some(pos) = titles.iter().position(|t| t.trim() == needle) {
+        return Some(pos);
+    }
+    if let Some(pos) = titles.iter().position(|t| t.trim().eq_ignore_ascii_case(needle)) {
+        return Some(pos);
+    }
+    (0..titles.len()).find(|&i| default_column_label(i).eq_ignore_ascii_case(needle))
+}
+
+pub(crate) fn find_linked_mv_header_conflict(doc: &ProjectDocument, before: &DataSheet, after: &DataSheet) -> Option<String> {
+    let (TableArchetype::MultipleVariables(before_mv), TableArchetype::MultipleVariables(after_mv)) = (&before.archetype, &after.archetype) else {
+        return None;
+    };
+    let old_titles: Vec<String> = before_mv.variables.iter().map(|v| v.title.clone()).collect();
+    let proposed_titles: Vec<String> = after_mv.variables.iter().map(|v| v.title.clone()).collect();
+    if old_titles == proposed_titles {
+        return None;
+    }
+    let downstream_formulas = crate::cmd::table::collect_downstream_mv_formulas(doc, &before.id);
+    if let Err(err) = crate::cmd::table::validate_mv_title_edits_no_formula_collision(before_mv, &downstream_formulas, &old_titles, &proposed_titles)
+    {
+        return Some(err.to_string());
+    }
+    let mut formulas: Vec<&str> = before_mv
+        .variables
+        .iter()
+        .filter_map(|v| match &v.source {
+            VariableSource::Calculated { formula } => Some(formula.as_str()),
+            VariableSource::Entered => None,
+        })
+        .collect();
+    formulas.extend(downstream_formulas.iter().map(String::as_str));
+    for formula in formulas {
+        if let Ok(expr) = curvebook_transform::formula::parse_formula(formula) {
+            for dep in curvebook_transform::formula::extract_dependencies(&expr) {
+                if let curvebook_transform::formula::DependencyTarget::ColumnName(raw_name) = dep
+                    && let Some(orig_col) = resolve_mv_title_or_alias(&old_titles, &raw_name)
                 {
-                    return Some(format!(
-                        "linked region `{region_id}` expansion on `{}` blocked: cell at row {}, col {} is already populated",
-                        before.id,
-                        coord.row + 1,
-                        coord.col + 1
-                    ));
+                    let rebounds_to = resolve_mv_title_or_alias(&proposed_titles, &raw_name);
+                    if rebounds_to != Some(orig_col) {
+                        return Some(match rebounds_to {
+                            Some(other_col) => format!(
+                                "variable reference `{}` in a calculated formula would silently rebind from column {orig_col} to column {other_col}",
+                                raw_name.trim()
+                            ),
+                            None => format!(
+                                "variable reference `{}` in a calculated formula would no longer resolve to column {orig_col}",
+                                raw_name.trim()
+                            ),
+                        });
+                    }
                 }
             }
         }
@@ -1201,7 +1197,7 @@ fn refresh_single_region(
     let resolved = match resolve_refresh_source(working, &region.spec.source, external_policy)? {
         RefreshSourceResolution::MissingOrStatic => return Ok(false),
         RefreshSourceResolution::UnavailableResult { detail } => {
-            clear_cell_range(target, region.target_range);
+            clear_linked_region_cells(target, &region);
             target.prune_stale_exclusion_notes();
             target.prune_stale_plate_well_origins();
             if let Some(slot) = target.linked_regions.get_mut(reg_idx) {
@@ -1220,6 +1216,24 @@ fn refresh_single_region(
 
     let clean_provenance = strip_link_status_prefix(&region.provenance_summary).to_owned();
     let refresh_spec = make_refresh_spec(&region.spec, region.target_range.start);
+    if let ResolvedRefreshSource::InternalResult(src_rs) = &resolved
+        && let LinkSource::InternalSheet { tab_id: Some(tid), .. } = &refresh_spec.source
+        && !src_rs.tabs.iter().any(|t| t.id == *tid)
+    {
+        let available: Vec<&str> = src_rs.tabs.iter().map(|t| t.id.as_str()).collect();
+        return Err(EngineError::with_code(
+            ErrorCode::Conflict,
+            format!("linked region `{}` on table `{}` requires missing result tab `{tid}` from `{}`", region.id, target.id, src_rs.id),
+        )
+        .with_remediation("Keep the option producing this result tab enabled, or remove/unlink the dependent linked region or table first.")
+        .with_details(serde_json::json!({
+            "missing_tab_id": tid,
+            "source_sheet_id": src_rs.id.as_str(),
+            "dependent_sheet_id": target.id.as_str(),
+            "region_id": region.id,
+            "available_tabs": available,
+        })));
+    }
     let opts = ImportPipelineOptions {
         baseline: region.spec.filter.baseline,
         exclude_coords: Vec::new(),
@@ -1228,21 +1242,26 @@ fn refresh_single_region(
         provenance_summary: Some(clean_provenance),
     };
 
+    // Clone paired InfoSheet for read-only formula evaluation without mutating project notes on refresh.
+    let mut info_snapshot = target.info_sheet_id.as_ref().and_then(|iid| working.info_sheet(iid)).cloned();
+
     // Preview the new footprint on a staged copy so conflicts or errors never corrupt `target`.
     let mut staged = target.clone();
-    clear_cell_range(&mut staged, region.target_range);
+    clear_linked_region_cells(&mut staged, &region);
 
     let saved_regions = std::mem::take(&mut staged.linked_regions);
     let pipe_res = match &resolved {
-        ResolvedRefreshSource::InternalData { sheet, .. } => {
-            apply_import_link_pipeline(&mut staged, &refresh_spec, ImportSourcePayload::InternalData(sheet), &opts, None)
+        ResolvedRefreshSource::InternalData { sheet, propagate_titles } => {
+            let payload =
+                if *propagate_titles { ImportSourcePayload::InternalData(sheet) } else { ImportSourcePayload::InternalDataWithoutTitles(sheet) };
+            apply_import_link_pipeline(&mut staged, &refresh_spec, payload, &opts, info_snapshot.as_mut())
         }
         ResolvedRefreshSource::InternalResult(src_rs) => {
-            apply_import_link_pipeline(&mut staged, &refresh_spec, ImportSourcePayload::InternalResult(src_rs), &opts, None)
+            apply_import_link_pipeline(&mut staged, &refresh_spec, ImportSourcePayload::InternalResult(src_rs), &opts, info_snapshot.as_mut())
         }
         ResolvedRefreshSource::Delimited { text, delimiter, decimal_separator } => {
             let payload = ImportSourcePayload::DelimitedText { text, delimiter: *delimiter, decimal_separator: *decimal_separator };
-            apply_import_link_pipeline(&mut staged, &refresh_spec, payload, &opts, None)
+            apply_import_link_pipeline(&mut staged, &refresh_spec, payload, &opts, info_snapshot.as_mut())
         }
     };
     staged.linked_regions = saved_regions;
@@ -1251,7 +1270,8 @@ fn refresh_single_region(
         pipe_res.map_err(|err| EngineError::new(format!("linked region `{}` refresh on sheet `{}` failed: {err}", region.id, target.id)))?;
     if pipe_report.rows_placed > 0
         && pipe_report.cols_placed > 0
-        && let Some(conflict_msg) = find_link_expansion_conflict(target, reg_idx, region.target_range, pipe_report.target_range, &staged.archetype)
+        && let Some(conflict_msg) =
+            find_link_expansion_conflict(target, reg_idx, &region, pipe_report.target_range, pipe_report.owned_cells.as_deref(), &staged.archetype)
     {
         if let Some(slot) = target.linked_regions.get_mut(reg_idx) {
             slot.provenance_summary = with_link_status_prefix(&region.provenance_summary, CONFLICT_PROVENANCE_PREFIX);
@@ -1265,11 +1285,22 @@ fn refresh_single_region(
         return Ok(false);
     }
 
+    if let Some(conflict_detail) = find_linked_mv_header_conflict(working, target, &staged) {
+        if let Some(slot) = target.linked_regions.get_mut(reg_idx) {
+            slot.provenance_summary = with_link_status_prefix(&region.provenance_summary, CONFLICT_PROVENANCE_PREFIX);
+        }
+        report.link_warnings.push(LinkRefreshWarning {
+            target_sheet_id: target.id.clone(),
+            region_id: region.id.clone(),
+            kind: LinkRefreshWarningKind::ExpansionConflict,
+            message: format!("linked region `{}` header update on `{}` blocked: {conflict_detail}", region.id, target.id),
+        });
+        return Ok(false);
+    }
+
     staged.prune_stale_exclusion_notes();
     staged.prune_stale_plate_well_origins();
-    if let ResolvedRefreshSource::InternalData { sheet, propagate_titles: true } = resolved {
-        propagate_internal_source_titles(&mut staged, &refresh_spec, pipe_report.target_range.start.col, sheet);
-    } else if let ResolvedRefreshSource::InternalResult(src_rs) = resolved
+    if let ResolvedRefreshSource::InternalResult(src_rs) = resolved
         && region.id.starts_with("result-tab-")
         && let LinkSource::InternalSheet { tab_id, .. } = &refresh_spec.source
         && let Some(tab) = tab_id.as_ref().and_then(|tid| src_rs.tabs.iter().find(|t| &t.id == tid)).or_else(|| src_rs.tabs.first())
@@ -1279,6 +1310,7 @@ fn refresh_single_region(
     if let Some(slot) = staged.linked_regions.get_mut(reg_idx) {
         slot.target_range = pipe_report.target_range;
         slot.provenance_summary = pipe_report.provenance_summary;
+        slot.owned_cells = pipe_report.owned_cells;
     }
     *target = staged;
     Ok(true)

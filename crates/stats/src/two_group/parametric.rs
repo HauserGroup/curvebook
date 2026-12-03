@@ -42,6 +42,7 @@
 //! - Caldwell, A. R. (2022). Exploring equivalence testing with the updated TOSTER R package.
 //!   *PsyArXiv*. doi:10.31234/osf.io/ty8de
 
+use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
@@ -51,7 +52,7 @@ use curvebook_math::sum::{SummaryMoments, pearson_r};
 use serde::{Deserialize, Serialize};
 
 use super::variance::{LeveneTestResult, VarianceFTestResult, f_test_from_summary, f_test_variances, levene_variance_test};
-use crate::column::{OneSampleTResult, hedges_g_with_ci, hedges_j_factor};
+use crate::column::{OneSampleTResult, alternative_from_two_tailed, hedges_g_with_ci, hedges_j_factor, student_t_p_for_alternative};
 use crate::common::{t_crit_two_sided, validate_finite_slice};
 use crate::error::StatsError;
 
@@ -101,10 +102,12 @@ pub struct UnpairedTResult {
     pub t_statistic: f64,
     /// Residual degrees of freedom (`n_a + n_b - 2` for Student; Welch–Satterthwaite effective *df* for Welch).
     pub df: f64,
-    /// Student *t*(df) *P* value (`two_tailed` two-sided vs directional one-sided matching `t_statistic` sign).
+    /// Student *t*(df) *P* value under the pre-specified [`Self::alternative`].
     pub p_value: f64,
-    /// True when `p_value` is two-sided; false when directional one-tailed.
+    /// True when `alternative` is [`AlternativeHypothesis::TwoSided`]; false when directional one-tailed.
     pub two_tailed: bool,
+    /// Pre-specified hypothesis alternative (`TwoSided`, `Greater: mean_a - mean_b > 0`, or `Less: mean_a - mean_b < 0`).
+    pub alternative: AlternativeHypothesis,
     /// Variance-ratio *F*-test comparing `sd_a^2` and `sd_b^2` (Zar 2010).
     pub f_test: VarianceFTestResult,
     /// Brown–Forsythe (median-based Levene) test when raw replicates are available; `None` for summary inputs.
@@ -115,16 +118,6 @@ pub struct UnpairedTResult {
     pub geometric_mean_ratio: Option<f64>,
     /// Present for `LognormalUnpairedT`: two-sided exponentiated *t*(df) CI `exp(ci)` for `geometric_mean_ratio`.
     pub geometric_mean_ratio_ci: Option<(f64, f64)>,
-}
-
-fn t_tail_p(t_stat: f64, df: f64, two_tailed: bool) -> Result<f64, StatsError> {
-    if two_tailed {
-        Ok(student_t_two_sided_p(t_stat, df)?)
-    } else if t_stat >= 0.0 {
-        Ok(student_t_sf(t_stat, df)?)
-    } else {
-        Ok(student_t_cdf(t_stat, df)?)
-    }
 }
 
 /// Standardized two-group effect sizes.
@@ -221,7 +214,7 @@ fn build_unpaired_t_from_moments(
     welch: bool,
     a: (f64, f64, f64),
     b: (f64, f64, f64),
-    two_tailed: bool,
+    alternative: AlternativeHypothesis,
     confidence: ConfidenceLevel,
     levene_median: Option<LeveneTestResult>,
 ) -> Result<UnpairedTResult, StatsError> {
@@ -269,7 +262,8 @@ fn build_unpaired_t_from_moments(
 
     let diff = mean_a - mean_b;
     let t_stat = diff / se;
-    let p_value = t_tail_p(t_stat, df, two_tailed)?;
+    let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
+    let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
     let t_crit = t_crit_two_sided(confidence, df)?;
     let ci = (diff - t_crit * se, diff + t_crit * se);
     let f_test = f_test_from_summary(sd_a, na, sd_b, nb)?;
@@ -290,6 +284,7 @@ fn build_unpaired_t_from_moments(
         df,
         p_value,
         two_tailed,
+        alternative,
         f_test,
         levene_median,
         effect_sizes,
@@ -302,42 +297,83 @@ fn build_unpaired_t_from_moments(
 ///
 /// Pooled-variance *t* (Student 1908; Zar 2010, ch. 8) with the exact two-sample variance-ratio
 /// *F* test from summary SDs and sample sizes. Levene/Brown–Forsythe requires raw replicates, so
-/// `levene_median` is `None`.
+/// `levene_median` is `None`. Legacy `two_tailed: false` maps to invariant
+/// [`AlternativeHypothesis::Greater`].
 pub fn unpaired_t_test_from_summary(
     group_a: (f64, f64, f64),
     group_b: (f64, f64, f64),
     two_tailed: bool,
     confidence: ConfidenceLevel,
 ) -> Result<UnpairedTResult, StatsError> {
-    build_unpaired_t_from_moments(false, group_a, group_b, two_tailed, confidence, None)
+    unpaired_t_test_from_summary_with_alternative(group_a, group_b, alternative_from_two_tailed(two_tailed), confidence)
+}
+
+/// Unpaired Student *t*-test from pre-summarized `(mean, sd, n)` moments under a pre-specified
+/// [`AlternativeHypothesis`] (`TwoSided`, `Greater: mean_a > mean_b`, or `Less: mean_a < mean_b`;
+/// Student 1908; Zar 2010, ch. 8).
+pub fn unpaired_t_test_from_summary_with_alternative(
+    group_a: (f64, f64, f64),
+    group_b: (f64, f64, f64),
+    alternative: AlternativeHypothesis,
+    confidence: ConfidenceLevel,
+) -> Result<UnpairedTResult, StatsError> {
+    build_unpaired_t_from_moments(false, group_a, group_b, alternative, confidence, None)
 }
 
 /// Unpaired Welch *t*-test reconstructed directly from pre-summarized `(mean, sd, n)` moments.
 ///
 /// Welch (1947) statistic with Welch–Satterthwaite `df` (Satterthwaite 1946) and the exact
 /// two-sample variance-ratio *F* test from summary SDs and sample sizes. Levene/Brown–Forsythe
-/// requires raw replicates, so `levene_median` is `None`.
+/// requires raw replicates, so `levene_median` is `None`. Legacy `two_tailed: false` maps to
+/// invariant [`AlternativeHypothesis::Greater`].
 pub fn welch_t_test_from_summary(
     group_a: (f64, f64, f64),
     group_b: (f64, f64, f64),
     two_tailed: bool,
     confidence: ConfidenceLevel,
 ) -> Result<UnpairedTResult, StatsError> {
-    build_unpaired_t_from_moments(true, group_a, group_b, two_tailed, confidence, None)
+    welch_t_test_from_summary_with_alternative(group_a, group_b, alternative_from_two_tailed(two_tailed), confidence)
+}
+
+/// Unpaired Welch *t*-test from pre-summarized `(mean, sd, n)` moments under a pre-specified
+/// [`AlternativeHypothesis`] (`TwoSided`, `Greater: mean_a > mean_b`, or `Less: mean_a < mean_b`;
+/// Welch 1947; Satterthwaite 1946).
+pub fn welch_t_test_from_summary_with_alternative(
+    group_a: (f64, f64, f64),
+    group_b: (f64, f64, f64),
+    alternative: AlternativeHypothesis,
+    confidence: ConfidenceLevel,
+) -> Result<UnpairedTResult, StatsError> {
+    build_unpaired_t_from_moments(true, group_a, group_b, alternative, confidence, None)
 }
 
 /// One-sample Student *t*-test reconstructed directly from pre-summarized `(mean, sd, n)` moments.
 ///
-/// One-sample *t* on `n - 1` df (Student 1908; Zar 2010, ch. 7). Cohen's `d = (mean - mu0) / sd`
-/// (Cohen 1988), Hedges' `g = J(n - 1) * d` (Hedges 1981), and a noncentral-*t* interval for the
-/// standardized effect (Steiger & Fouladi 1997; Cumming & Finch 2001) whose limits are scaled by `J`.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+/// Legacy `two_tailed: false` maps to invariant [`AlternativeHypothesis::Greater`] (`mean > mu0`).
 pub fn one_sample_t_test_from_summary(
     mean: f64,
     sd: f64,
     n: f64,
     hypothetical_mean: f64,
     two_tailed: bool,
+    confidence: ConfidenceLevel,
+) -> Result<OneSampleTResult, StatsError> {
+    one_sample_t_test_from_summary_with_alternative(mean, sd, n, hypothetical_mean, alternative_from_two_tailed(two_tailed), confidence)
+}
+
+/// One-sample Student *t*-test reconstructed directly from pre-summarized `(mean, sd, n)` moments
+/// under a pre-specified [`AlternativeHypothesis`] (`TwoSided`, `Greater: mean > mu0`, or `Less: mean < mu0`).
+///
+/// One-sample *t* on `n - 1` df (Student 1908; Zar 2010, ch. 7). Cohen's `d = (mean - mu0) / sd`
+/// (Cohen 1988), Hedges' `g = J(n - 1) * d` (Hedges 1981), and a noncentral-*t* interval for the
+/// standardized effect (Steiger & Fouladi 1997; Cumming & Finch 2001) whose limits are scaled by `J`.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub fn one_sample_t_test_from_summary_with_alternative(
+    mean: f64,
+    sd: f64,
+    n: f64,
+    hypothetical_mean: f64,
+    alternative: AlternativeHypothesis,
     confidence: ConfidenceLevel,
 ) -> Result<OneSampleTResult, StatsError> {
     if !hypothetical_mean.is_finite() {
@@ -356,7 +392,8 @@ pub fn one_sample_t_test_from_summary(
     let discrepancy = mean - hypothetical_mean;
     let t_stat = discrepancy / sem;
     let df = n - 1.0;
-    let p_value = t_tail_p(t_stat, df, two_tailed)?;
+    let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
+    let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
     let t_crit = t_crit_two_sided(confidence, df)?;
     let ci = (discrepancy - t_crit * sem, discrepancy + t_crit * sem);
     let d = discrepancy / sd;
@@ -374,6 +411,7 @@ pub fn one_sample_t_test_from_summary(
         df,
         p_value,
         two_tailed,
+        alternative,
         ci,
         cohens_d: d,
         hedges_g: g,
@@ -386,8 +424,20 @@ pub fn one_sample_t_test_from_summary(
 /// Pooled-variance *t* on `n_a + n_b - 2` df (Student 1908; Zar 2010, ch. 8), reported together with
 /// the variance-ratio *F* test, the Brown & Forsythe (1974) test, Cohen's `d` (Cohen 1988), Hedges'
 /// `g` (Hedges 1981), Glass's `Delta` (Glass 1976), noncentral-*t* intervals for them (Steiger &
-/// Fouladi 1997; Cumming & Finch 2001), and `r^2 = t^2 / (t^2 + df)` (Rosenthal 1991).
+/// Fouladi 1997; Cumming & Finch 2001), and `r^2 = t^2 / (t^2 + df)` (Rosenthal 1991). Legacy
+/// `two_tailed: false` maps to invariant [`AlternativeHypothesis::Greater`].
 pub fn unpaired_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: ConfidenceLevel) -> Result<UnpairedTResult, StatsError> {
+    unpaired_t_test_with_alternative(a, b, alternative_from_two_tailed(two_tailed), confidence)
+}
+
+/// Unpaired two-sample Student *t*-test under a pre-specified [`AlternativeHypothesis`]
+/// (`TwoSided`, `Greater: mean_a > mean_b`, or `Less: mean_a < mean_b`; Student 1908; Zar 2010, ch. 8).
+pub fn unpaired_t_test_with_alternative(
+    a: &[f64],
+    b: &[f64],
+    alternative: AlternativeHypothesis,
+    confidence: ConfidenceLevel,
+) -> Result<UnpairedTResult, StatsError> {
     validate_finite_slice(a)?;
     validate_finite_slice(b)?;
     if a.len() < 2 {
@@ -409,7 +459,8 @@ pub fn unpaired_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: Confi
     let se = sp * (1.0 / (a.len() as f64) + 1.0 / (b.len() as f64)).sqrt();
     let diff = ma.mean - mb.mean;
     let t_stat = diff / se;
-    let p_value = t_tail_p(t_stat, df, two_tailed)?;
+    let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
+    let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
     let t_crit = t_crit_two_sided(confidence, df)?;
     let ci = (diff - t_crit * se, diff + t_crit * se);
     let f_test = f_test_variances(a, b)?;
@@ -431,6 +482,7 @@ pub fn unpaired_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: Confi
         df,
         p_value,
         two_tailed,
+        alternative,
         f_test,
         levene_median,
         effect_sizes,
@@ -445,8 +497,20 @@ pub fn unpaired_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: Confi
 /// `df = (s_a^2/n_a + s_b^2/n_b)^2 / [(s_a^2/n_a)^2/(n_a-1) + (s_b^2/n_b)^2/(n_b-1)]` (Satterthwaite 1946).
 /// Standardized effect sizes `d` and `g` (Cohen 1988; Hedges 1981) standardize by the pooled SD, so
 /// their noncentral-*t* confidence intervals use pooled `df = n_a + n_b - 2` (Steiger 2004), while
-/// `r^2 = t^2 / (t^2 + df)` uses the Welch `t` and Welch–Satterthwaite `df`.
+/// `r^2 = t^2 / (t^2 + df)` uses the Welch `t` and Welch–Satterthwaite `df`. Legacy
+/// `two_tailed: false` maps to invariant [`AlternativeHypothesis::Greater`].
 pub fn welch_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: ConfidenceLevel) -> Result<UnpairedTResult, StatsError> {
+    welch_t_test_with_alternative(a, b, alternative_from_two_tailed(two_tailed), confidence)
+}
+
+/// Unpaired Welch *t*-test under a pre-specified [`AlternativeHypothesis`]
+/// (`TwoSided`, `Greater: mean_a > mean_b`, or `Less: mean_a < mean_b`; Welch 1947; Satterthwaite 1946).
+pub fn welch_t_test_with_alternative(
+    a: &[f64],
+    b: &[f64],
+    alternative: AlternativeHypothesis,
+    confidence: ConfidenceLevel,
+) -> Result<UnpairedTResult, StatsError> {
     validate_finite_slice(a)?;
     validate_finite_slice(b)?;
     if a.len() < 2 {
@@ -466,7 +530,8 @@ pub fn welch_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: Confiden
     let (se, df) = welch_se_and_df_from_sds(sd_a, na, sd_b, nb).ok_or(StatsError::ZeroVariance { context: "Welch t-test" })?;
     let diff = ma.mean - mb.mean;
     let t_stat = diff / se;
-    let p_value = t_tail_p(t_stat, df, two_tailed)?;
+    let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
+    let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
     let t_crit = t_crit_two_sided(confidence, df)?;
     let ci = (diff - t_crit * se, diff + t_crit * se);
     let f_test = f_test_variances(a, b)?;
@@ -489,6 +554,7 @@ pub fn welch_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: Confiden
         df,
         p_value,
         two_tailed,
+        alternative,
         f_test,
         levene_median,
         effect_sizes,
@@ -500,8 +566,20 @@ pub fn welch_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: Confiden
 /// Unpaired lognormal *t*-test (Student *t*-test performed on `ln(x)` for strictly positive observations).
 ///
 /// The back-transformed difference and CI are the ratio of geometric means and its interval
-/// (Bland & Altman 1996).
+/// (Bland & Altman 1996). Legacy `two_tailed: false` maps to invariant
+/// [`AlternativeHypothesis::Greater`].
 pub fn lognormal_unpaired_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: ConfidenceLevel) -> Result<UnpairedTResult, StatsError> {
+    lognormal_unpaired_t_test_with_alternative(a, b, alternative_from_two_tailed(two_tailed), confidence)
+}
+
+/// Unpaired lognormal *t*-test under a pre-specified [`AlternativeHypothesis`]
+/// (`TwoSided`, `Greater: GM(A) > GM(B)`, or `Less: GM(A) < GM(B)`; Bland & Altman 1996).
+pub fn lognormal_unpaired_t_test_with_alternative(
+    a: &[f64],
+    b: &[f64],
+    alternative: AlternativeHypothesis,
+    confidence: ConfidenceLevel,
+) -> Result<UnpairedTResult, StatsError> {
     validate_finite_slice(a)?;
     validate_finite_slice(b)?;
     if a.iter().any(|&v| v <= 0.0) || b.iter().any(|&v| v <= 0.0) {
@@ -509,7 +587,7 @@ pub fn lognormal_unpaired_t_test(a: &[f64], b: &[f64], two_tailed: bool, confide
     }
     let la: Vec<f64> = a.iter().map(|v| v.ln()).collect();
     let lb: Vec<f64> = b.iter().map(|v| v.ln()).collect();
-    let mut out = unpaired_t_test(&la, &lb, two_tailed, confidence)?;
+    let mut out = unpaired_t_test_with_alternative(&la, &lb, alternative, confidence)?;
     out.method_label = "Lognormal unpaired t test";
     out.geometric_mean_ratio = Some(out.difference.exp());
     out.geometric_mean_ratio_ci = Some((out.ci.0.exp(), out.ci.1.exp()));
@@ -535,10 +613,12 @@ pub struct PairedTResult {
     pub t_statistic: f64,
     /// Degrees of freedom `n_pairs - 1` (`>= 1.0`).
     pub df: f64,
-    /// Student *t*(df) *P* value (`two_tailed` two-sided vs directional one-sided matching `t_statistic` sign).
+    /// Student *t*(df) *P* value under the pre-specified [`Self::alternative`].
     pub p_value: f64,
-    /// True when `p_value` is two-sided; false when directional one-tailed.
+    /// True when `alternative` is [`AlternativeHypothesis::TwoSided`]; false when directional one-tailed.
     pub two_tailed: bool,
+    /// Pre-specified hypothesis alternative (`TwoSided`, `Greater: mean(a - b) > 0`, or `Less: mean(a - b) < 0`).
+    pub alternative: AlternativeHypothesis,
     /// Pearson correlation `r` assessing pairing effectiveness (`None` when `n_pairs < 3` or zero variance in either column).
     pub pairing_r: Option<f64>,
     /// Two-sided *P* value testing $H_0: \rho_{\text{pairing}} = 0$ on `n_pairs - 2` df (`None` when `n_pairs < 3` or `pairing_r` unavailable).
@@ -561,8 +641,20 @@ pub struct PairedTResult {
 /// `d_z = mean(d) / sd(d)` (Cohen 1988), `g_z = J(n - 1) * d_z` (Hedges 1981), with a noncentral-*t*
 /// interval (Steiger & Fouladi 1997) whose limits are scaled by `J`. The pairing check reports
 /// Pearson `r` with a **two-sided** *p*-value for `H0: rho = 0` from `t = r sqrt((n-2)/(1-r^2))` on
-/// `n - 2` df (returning `0` continuously at both `r = -1` and `r = +1` when `n >= 3`).
+/// `n - 2` df (returning `0` continuously at both `r = -1` and `r = +1` when `n >= 3`). Legacy
+/// `two_tailed: false` maps to invariant [`AlternativeHypothesis::Greater`].
 pub fn paired_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: ConfidenceLevel) -> Result<PairedTResult, StatsError> {
+    paired_t_test_with_alternative(a, b, alternative_from_two_tailed(two_tailed), confidence)
+}
+
+/// Paired *t*-test on matched pairs `(a_i, b_i)` under a pre-specified [`AlternativeHypothesis`]
+/// (`TwoSided`, `Greater: mean(a - b) > 0`, or `Less: mean(a - b) < 0`; Student 1908; Zar 2010, ch. 9).
+pub fn paired_t_test_with_alternative(
+    a: &[f64],
+    b: &[f64],
+    alternative: AlternativeHypothesis,
+    confidence: ConfidenceLevel,
+) -> Result<PairedTResult, StatsError> {
     validate_finite_slice(a)?;
     validate_finite_slice(b)?;
     if a.len() != b.len() {
@@ -581,7 +673,8 @@ pub fn paired_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: Confide
     let sem = md.sem()?;
     let df = (n - 1) as f64;
     let t_stat = md.mean / sem;
-    let p_value = t_tail_p(t_stat, df, two_tailed)?;
+    let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
+    let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
     let t_crit = t_crit_two_sided(confidence, df)?;
     let ci = (md.mean - t_crit * sem, md.mean + t_crit * sem);
 
@@ -618,6 +711,7 @@ pub fn paired_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: Confide
         df,
         p_value,
         two_tailed,
+        alternative,
         pairing_r,
         pairing_p,
         cohens_dz: dz,
@@ -631,8 +725,21 @@ pub fn paired_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: Confide
 /// Ratio paired *t*-test on strictly positive pairs `(a_i, b_i)` analyzing `ln(a_i / b_i)`.
 ///
 /// Paired *t* on log-transformed values; the back-transformed mean difference and CI are the
-/// geometric mean ratio and its interval (Bland & Altman 1996).
+/// geometric mean ratio and its interval (Bland & Altman 1996). Legacy `two_tailed: false` maps to
+/// invariant [`AlternativeHypothesis::Greater`].
 pub fn ratio_paired_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: ConfidenceLevel) -> Result<PairedTResult, StatsError> {
+    ratio_paired_t_test_with_alternative(a, b, alternative_from_two_tailed(two_tailed), confidence)
+}
+
+/// Ratio paired *t*-test on strictly positive pairs `(a_i, b_i)` under a pre-specified
+/// [`AlternativeHypothesis`] (`TwoSided`, `Greater: GMR(A/B) > 1`, or `Less: GMR(A/B) < 1`;
+/// Bland & Altman 1996).
+pub fn ratio_paired_t_test_with_alternative(
+    a: &[f64],
+    b: &[f64],
+    alternative: AlternativeHypothesis,
+    confidence: ConfidenceLevel,
+) -> Result<PairedTResult, StatsError> {
     validate_finite_slice(a)?;
     validate_finite_slice(b)?;
     if a.len() != b.len() {
@@ -643,7 +750,7 @@ pub fn ratio_paired_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: C
     }
     let la: Vec<f64> = a.iter().map(|v| v.ln()).collect();
     let lb: Vec<f64> = b.iter().map(|v| v.ln()).collect();
-    let mut out = paired_t_test(&la, &lb, two_tailed, confidence)?;
+    let mut out = paired_t_test_with_alternative(&la, &lb, alternative, confidence)?;
     out.method_label = "Ratio paired t test";
     out.geometric_mean_ratio = Some(out.mean_of_differences.exp());
     out.geometric_mean_ratio_ci = Some((out.ci.0.exp(), out.ci.1.exp()));

@@ -888,6 +888,7 @@ fn broken_link_provenance_exposes_non_color_text_and_tooltip() -> TestRes {
             placement: Default::default(),
         },
         target_range: z,
+        owned_cells: None,
         provenance_summary: summary.to_owned(),
     };
     for (check_tooltip, add_failed_rs, region) in [

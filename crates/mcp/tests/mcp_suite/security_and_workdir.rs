@@ -485,6 +485,7 @@ fn build_poisoned_archive_b64(secret_csv_path: &std::path::Path) -> Result<Strin
         },
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
         provenance_summary: String::from("external"),
+        owned_cells: None,
     });
     let bytes = save_project_bytes(&doc).map_err(|err| format!("save poisoned archive: {err}"))?;
     Ok(encode_base64(&bytes))

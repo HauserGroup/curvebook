@@ -777,7 +777,13 @@ fn linked_data_region_schema() -> SchemaNode {
     let range = object_schema(vec![("start", ref_schema("CellCoord")), ("end", ref_schema("CellCoord"))], &["start", "end"], false);
     let link_spec = SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() };
     object_schema(
-        vec![("id", string_schema().with_min_length(1)), ("spec", link_spec), ("target_range", range), ("provenance_summary", string_schema())],
+        vec![
+            ("id", string_schema().with_min_length(1)),
+            ("spec", link_spec),
+            ("target_range", range),
+            ("provenance_summary", string_schema()),
+            ("owned_cells", nullable_schema(array_schema(ref_schema("CellCoord")))),
+        ],
         &["id", "spec", "target_range", "provenance_summary"],
         false,
     )

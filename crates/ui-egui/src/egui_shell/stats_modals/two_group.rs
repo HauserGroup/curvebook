@@ -47,6 +47,41 @@ fn edit_two_group(spec: &AnalysisSpec, intents: &mut PendingUiIntents, mutate: i
     });
 }
 
+const fn uses_explicit_alternative_selector(method: TwoGroupMethod) -> bool {
+    matches!(
+        method,
+        TwoGroupMethod::BrunnerMunzel
+            | TwoGroupMethod::UnpairedT
+            | TwoGroupMethod::WelchT
+            | TwoGroupMethod::PairedT
+            | TwoGroupMethod::RatioPairedT
+            | TwoGroupMethod::LognormalUnpairedT
+            | TwoGroupMethod::LognormalWelchT
+            | TwoGroupMethod::OneSampleT { .. }
+            | TwoGroupMethod::OneSampleRatioT { .. }
+    )
+}
+
+fn alternative_selector_labels(method: TwoGroupMethod) -> (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str) {
+    match method {
+        TwoGroupMethod::BrunnerMunzel => {
+            ("edit.tg.bm_alt.two_sided", "Two-sided (p != 0.5)", "edit.tg.bm_alt.greater", "Greater (B > A)", "edit.tg.bm_alt.less", "Less (B < A)")
+        }
+        TwoGroupMethod::OneSampleRatioT { .. } => {
+            ("edit.tg.alt.two_sided", "Two-sided (GM != hyp.)", "edit.tg.alt.greater", "Greater (GM > hyp.)", "edit.tg.alt.less", "Less (GM < hyp.)")
+        }
+        TwoGroupMethod::OneSampleT { .. } => (
+            "edit.tg.alt.two_sided",
+            "Two-sided (mean != hyp.)",
+            "edit.tg.alt.greater",
+            "Greater (mean > hyp.)",
+            "edit.tg.alt.less",
+            "Less (mean < hyp.)",
+        ),
+        _ => ("edit.tg.alt.two_sided", "Two-sided (A != B)", "edit.tg.alt.greater", "Greater (A > B)", "edit.tg.alt.less", "Less (A < B)"),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_two_group_design(
     ui: &mut Ui,
@@ -143,9 +178,10 @@ pub(super) fn render_two_group_design(
             clear_bootstrap_ci_errors(state, "edit.tg");
         }
         edit_two_group(spec, intents, |tg| {
+            let was_bm = tg.method == TwoGroupMethod::BrunnerMunzel;
             tg.method = method;
             crate::modal_predicates::sanitize_two_group_method_options(tg);
-            if tg.method != TwoGroupMethod::BrunnerMunzel {
+            if !uses_explicit_alternative_selector(tg.method) || (was_bm != (tg.method == TwoGroupMethod::BrunnerMunzel)) {
                 tg.alternative = None;
             }
         });
@@ -175,16 +211,17 @@ pub(super) fn render_two_group_design(
         DialogClick(&'static str),
     }
     let mut check_items = Vec::new();
-    if t.method == TwoGroupMethod::BrunnerMunzel {
+    if uses_explicit_alternative_selector(t.method) {
         form.section_title("Alternative Hypothesis");
-        let bm_alt = t.effective_brunner_munzel_alternative();
+        let cur_alt = t.effective_alternative();
+        let (ts_id, ts_lbl, gr_id, gr_lbl, le_id, le_lbl) = alternative_selector_labels(t.method);
         if let Some(alt) = form.radio_grid(
             [
-                RadioItem::new("edit.tg.bm_alt.two_sided", "Two-sided (p != 0.5)", AlternativeHypothesis::TwoSided),
-                RadioItem::new("edit.tg.bm_alt.greater", "Greater (B > A)", AlternativeHypothesis::Greater),
-                RadioItem::new("edit.tg.bm_alt.less", "Less (B < A)", AlternativeHypothesis::Less),
+                RadioItem::new(ts_id, ts_lbl, AlternativeHypothesis::TwoSided),
+                RadioItem::new(gr_id, gr_lbl, AlternativeHypothesis::Greater),
+                RadioItem::new(le_id, le_lbl, AlternativeHypothesis::Less),
             ],
-            |a| *a == bm_alt,
+            |a| *a == cur_alt,
         ) {
             edit_two_group(spec, intents, |tg| {
                 tg.alternative = Some(alt);

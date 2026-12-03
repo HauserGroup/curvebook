@@ -246,6 +246,7 @@ fn pzfx_export_preflight_and_report_list_every_dropped_and_unrepresentable_categ
         },
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
         provenance_summary: String::from("raw.csv"),
+        owned_cells: None,
     });
     let mut min_note = FloatingNote::new("n1", RectPt::new(10.0, 10.0, 120.0, 40.0), "Hidden note");
     min_note.minimized = true;

@@ -375,3 +375,109 @@ fn two_buffered_controls_survive_one_shot_journal_failure_and_retry_in_order() -
     assert!(driver.state().views.trailing_studio.flushing_pending_edits.is_empty());
     Ok(())
 }
+
+#[test]
+fn two_same_axis_buffered_edits_survive_journal_failure_and_timed_retry() -> BoxRes {
+    use std::cell::Cell as StdCell;
+    use std::rc::Rc;
+
+    let app = seed_r10_40_inspector_app()?;
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut state = ShellTestState::new(app).with_merge_passes();
+    state.auto_commit = false;
+    let mut driver = make_shell_driver_with_state(state, ViewportMetrics::new(1280.0, 900.0, 1.0), tokens);
+
+    let fail_next_journal = Rc::new(StdCell::new(false));
+    let fail_flag = Rc::clone(&fail_next_journal);
+
+    driver.set_post_frame_hook(move |st, settled| {
+        if !settled {
+            return;
+        }
+        st.app.egui_views = st.views.clone();
+        if !st.intents.is_empty() {
+            let staged_this_frame = st.app.egui_views.trailing_studio.take_staged_this_frame();
+            let mut preflush_failed = false;
+            loop {
+                let doc = st.app.document().clone();
+                let next_cmd = if staged_this_frame {
+                    st.app.egui_views.trailing_studio.take_next_queued_buffered_command(&doc)
+                } else {
+                    st.app.egui_views.trailing_studio.take_pending_buffered_command(&doc)
+                };
+                let Some((cmd_id, params)) = next_cmd else {
+                    break;
+                };
+                let snap = st.app.snapshot_for_rollback();
+                let res = st.app.execute_command(cmd_id, params);
+                if res.is_err() || fail_flag.replace(false) {
+                    st.app.restore_rollback_snapshot(snap);
+                    st.app.egui_views.trailing_studio.restore_failed_flush(None);
+                    preflush_failed = true;
+                    break;
+                }
+                st.app.egui_views.trailing_studio.acknowledge_flushed_edits();
+            }
+            if preflush_failed {
+                st.app.egui_views.trailing_studio.restore_failed_flush(None);
+                st.intents.clear();
+            } else {
+                let snap = st.app.snapshot_for_rollback();
+                let batch = st.intents.commit_all_if_settled(&mut st.app, false);
+                if batch.first_error().is_some() || fail_flag.replace(false) {
+                    st.app.restore_rollback_snapshot(snap);
+                    st.app.egui_views.trailing_studio.restore_failed_flush(None);
+                } else {
+                    st.app.egui_views.trailing_studio.acknowledge_flushed_edits();
+                }
+            }
+        }
+        st.views = st.app.egui_views.clone();
+    });
+
+    let g_xy = SheetId::new("g-xy-40");
+    let y_axis_metrics = |d: &EguiHumanPathDriver<'_, ShellTestState>| -> Result<(f64, u8), Box<dyn std::error::Error>> {
+        let y = &d.state().app.document().graph_sheet(&g_xy).ok_or("missing g-xy-40")?.spec.y_axis;
+        Ok((y.stroke_width_pt, y.segments[0].minor_ticks_per_interval))
+    };
+    let (sw0, mt0) = y_axis_metrics(&driver)?;
+
+    driver.click_widget_id("inspector.graph.tab.axes")?;
+    click_studio_inspector(&mut driver, "inspector.graph.axes.target.Y")?;
+    click_studio_inspector(&mut driver, "inspector.graph.axes.advanced_toggle")?;
+
+    // 1. Nudge Y-axis stroke_width_pt (+0.50 -> sw0 + 0.50) and keep it buffered.
+    click_studio_inspector(&mut driver, "inspector.graph.axes.stroke_width_pt")?;
+    driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
+    driver.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE);
+    driver.press_egui_key(egui::Key::ArrowUp, egui::Modifiers::NONE);
+    assert!(driver.state().views.trailing_studio.pending_edit.is_some());
+    assert_eq!(y_axis_metrics(&driver)?, (sw0, mt0));
+
+    // 2. Arm a one-shot journal failure and click minor_ticks.plus twice (same Y axis!) before pause expires.
+    fail_next_journal.set(true);
+    click_studio_inspector(&mut driver, "inspector.graph.axes.minor_ticks.plus")?;
+    click_studio_inspector(&mut driver, "inspector.graph.axes.minor_ticks.plus")?;
+    assert_eq!(y_axis_metrics(&driver)?, (sw0, mt0), "doc must remain rolled back after journal failure");
+    assert_eq!(
+        driver.state().views.trailing_studio.queued_pending_edits.len(),
+        1,
+        "earlier Y-axis stroke_width edit must stay queued ahead of minor_ticks"
+    );
+    assert!(driver.state().views.trailing_studio.pending_edit.is_some(), "newer Y-axis minor_ticks edit must stay in pending_edit");
+
+    // 3. Timed retry flushes both queued stroke_width and active minor_ticks sequentially without overwriting stroke_width.
+    driver.advance_time(0.6);
+    let (sw_after, mt_after) = y_axis_metrics(&driver)?;
+    assert!(
+        (sw_after - (sw0 + 1.0)).abs() < 1e-6,
+        "timed retry of minor_ticks must preserve queued Y-axis stroke_width_pt ({} -> {}), got {sw_after}",
+        sw0,
+        sw0 + 1.0
+    );
+    assert_eq!(mt_after, mt0 + 2, "minor_ticks must also commit to Y-axis");
+    assert!(driver.state().views.trailing_studio.queued_pending_edits.is_empty());
+    assert!(driver.state().views.trailing_studio.pending_edit.is_none());
+    assert!(driver.state().views.trailing_studio.flushing_pending_edits.is_empty());
+    Ok(())
+}
