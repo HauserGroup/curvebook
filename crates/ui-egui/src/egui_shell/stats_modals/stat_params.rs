@@ -948,7 +948,9 @@ fn render_stat_rm_tab(
             }
             form.ui.add_space(4.0);
             let reml_chk_en = if reml_active && !f.mixed_effects_reml {
-                ControlEnablement::disabled("Mixed-Effects REML is automatically required by incomplete RM blocks, unstructured, or AR(1) covariance.")
+                ControlEnablement::disabled(
+                    "Mixed-Effects REML is automatically required by incomplete RM blocks, unstructured, or AR(1) covariance.",
+                )
             } else {
                 fac_reml_ctrl_en.clone()
             };

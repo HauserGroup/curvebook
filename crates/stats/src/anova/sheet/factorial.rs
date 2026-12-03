@@ -1508,11 +1508,7 @@ pub(in crate::anova) fn run_rm_grouped_reml(
                 emit_ar1_rm_reml(out, &x_mat, &y_vec, &cluster_ids, &tp_ids, &tp_labels, &term_slices, fac_spec.df_method)?;
             if !dropped_tp_labels.is_empty() {
                 let note = format!("Excluded all-missing timepoint(s): {}.", dropped_tp_labels.join(", "));
-                for tab in out
-                    .tabs
-                    .iter_mut()
-                    .filter(|t| t.id == "ar1-reml" || t.id == "ar1-reml-covariance" || t.id == "ar1-reml-correlation")
-                {
+                for tab in out.tabs.iter_mut().filter(|t| t.id == "ar1-reml" || t.id == "ar1-reml-covariance" || t.id == "ar1-reml-correlation") {
                     tab.footnotes.push(note.clone());
                 }
                 if let Some(item) = out.checklist.iter_mut().find(|c| c.assumption == "AR(1) covariance REML") {
@@ -1535,80 +1531,92 @@ pub(in crate::anova) fn run_rm_grouped_reml(
             (terms, ms_e, df_r, core, desc)
         }
         ResidualCovariance::CompoundSymmetry => {
-        let vc_policy = fac_spec.reml_zero_variance_policy;
-        let (fixed_terms, sigma2_e, reml_ll, icc_subj, core) = if is_three_way {
-            fit_three_way_cs_reml(out, &x_mat, &y_vec, &obs_cells, &subj_ids, &factor_names, &factor_levels, &term_slices, fac_spec, p_fmt, alpha)?
-        } else {
-            match fac_spec.repeated_measures {
-                RepeatedMeasuresDesign::BothFactorsMatched => {
-                    let sr_name = format!("subject × {}", factor_names[0]);
-                    let sc_name = format!("subject × {}", factor_names[1]);
-                    let sr_title = format!("Subject × {}", factor_names[0]);
-                    let sc_title = format!("Subject × {}", factor_names[1]);
-                    let strata = [
-                        ("subject", "Subject (random)", subj_ids.as_slice()),
-                        (sr_name.as_str(), sr_title.as_str(), subj_row_ids.as_slice()),
-                        (sc_name.as_str(), sc_title.as_str(), subj_col_ids.as_slice()),
-                    ];
-                    emit_multi_vc_rm_reml_with_policy(out, &x_mat, &y_vec, &strata, &term_slices, fac_spec.df_method, vc_policy)?
+            let vc_policy = fac_spec.reml_zero_variance_policy;
+            let (fixed_terms, sigma2_e, reml_ll, icc_subj, core) = if is_three_way {
+                fit_three_way_cs_reml(
+                    out,
+                    &x_mat,
+                    &y_vec,
+                    &obs_cells,
+                    &subj_ids,
+                    &factor_names,
+                    &factor_levels,
+                    &term_slices,
+                    fac_spec,
+                    p_fmt,
+                    alpha,
+                )?
+            } else {
+                match fac_spec.repeated_measures {
+                    RepeatedMeasuresDesign::BothFactorsMatched => {
+                        let sr_name = format!("subject × {}", factor_names[0]);
+                        let sc_name = format!("subject × {}", factor_names[1]);
+                        let sr_title = format!("Subject × {}", factor_names[0]);
+                        let sc_title = format!("Subject × {}", factor_names[1]);
+                        let strata = [
+                            ("subject", "Subject (random)", subj_ids.as_slice()),
+                            (sr_name.as_str(), sr_title.as_str(), subj_row_ids.as_slice()),
+                            (sc_name.as_str(), sc_title.as_str(), subj_col_ids.as_slice()),
+                        ];
+                        emit_multi_vc_rm_reml_with_policy(out, &x_mat, &y_vec, &strata, &term_slices, fac_spec.df_method, vc_policy)?
+                    }
+                    RepeatedMeasuresDesign::ColumnFactorMatched => emit_random_intercept_reml_with_policy(
+                        out,
+                        &x_mat,
+                        &y_vec,
+                        &subj_row_ids,
+                        &term_slices,
+                        fac_spec.df_method,
+                        vc_policy,
+                        p_fmt,
+                        alpha,
+                    )?,
+                    RepeatedMeasuresDesign::RowFactorMatched => emit_random_intercept_reml_with_policy(
+                        out,
+                        &x_mat,
+                        &y_vec,
+                        &subj_col_ids,
+                        &term_slices,
+                        fac_spec.df_method,
+                        vc_policy,
+                        p_fmt,
+                        alpha,
+                    )?,
+                    RepeatedMeasuresDesign::None => return Err(StatsError::EmptyInput),
                 }
-                RepeatedMeasuresDesign::ColumnFactorMatched => emit_random_intercept_reml_with_policy(
-                    out,
-                    &x_mat,
-                    &y_vec,
-                    &subj_row_ids,
-                    &term_slices,
-                    fac_spec.df_method,
-                    vc_policy,
-                    p_fmt,
-                    alpha,
-                )?,
-                RepeatedMeasuresDesign::RowFactorMatched => emit_random_intercept_reml_with_policy(
-                    out,
-                    &x_mat,
-                    &y_vec,
-                    &subj_col_ids,
-                    &term_slices,
-                    fac_spec.df_method,
-                    vc_policy,
-                    p_fmt,
-                    alpha,
-                )?,
-                RepeatedMeasuresDesign::None => return Err(StatsError::EmptyInput),
-            }
-        };
+            };
 
-        let df_lbl = match fac_spec.df_method {
-            MixedModelDfMethod::KenwardRoger => "Kenward-Roger",
-            MixedModelDfMethod::Satterthwaite => "Satterthwaite",
-        };
-        let (check_title, check_desc) = if has_missing {
-            (
-                "Missing-value mixed-effects REML",
-                format!(
-                    "Missing replicates detected in repeated-measures cells; fitted linear mixed-effects REML with {df_lbl} degrees of freedom instead of listwise deletion."
-                ),
-            )
-        } else if is_three_way {
-            ("Three-way repeated-measures mixed-effects REML", format!("Fitted three-way mixed-effects REML with {df_lbl} degrees of freedom."))
-        } else {
-            ("Repeated-measures mixed-effects REML", format!("Fitted linear mixed-effects REML with {df_lbl} degrees of freedom."))
-        };
-        out.checklist.push(checklist_item(
-            check_title,
-            ChecklistStatus::Info,
-            Some(format!("ICC = {icc_subj:.3}, REML logL = {reml_ll:.2}")),
-            check_desc,
-        ));
-        let desc = format!("Linear mixed-effects REML (Compound Symmetry, {df_lbl} df)");
-        out.checklist.push(checklist_item(
-            "Repeated-measures estimator",
-            ChecklistStatus::Info,
-            Some(desc.clone()),
-            format!("Fitted compound-symmetry linear mixed-effects REML with {df_lbl} degrees of freedom."),
-        ));
-        let df_res = core.n_minus_p;
-        (fixed_terms, sigma2_e, df_res, core, desc)
+            let df_lbl = match fac_spec.df_method {
+                MixedModelDfMethod::KenwardRoger => "Kenward-Roger",
+                MixedModelDfMethod::Satterthwaite => "Satterthwaite",
+            };
+            let (check_title, check_desc) = if has_missing {
+                (
+                    "Missing-value mixed-effects REML",
+                    format!(
+                        "Missing replicates detected in repeated-measures cells; fitted linear mixed-effects REML with {df_lbl} degrees of freedom instead of listwise deletion."
+                    ),
+                )
+            } else if is_three_way {
+                ("Three-way repeated-measures mixed-effects REML", format!("Fitted three-way mixed-effects REML with {df_lbl} degrees of freedom."))
+            } else {
+                ("Repeated-measures mixed-effects REML", format!("Fitted linear mixed-effects REML with {df_lbl} degrees of freedom."))
+            };
+            out.checklist.push(checklist_item(
+                check_title,
+                ChecklistStatus::Info,
+                Some(format!("ICC = {icc_subj:.3}, REML logL = {reml_ll:.2}")),
+                check_desc,
+            ));
+            let desc = format!("Linear mixed-effects REML (Compound Symmetry, {df_lbl} df)");
+            out.checklist.push(checklist_item(
+                "Repeated-measures estimator",
+                ChecklistStatus::Info,
+                Some(desc.clone()),
+                format!("Fitted compound-symmetry linear mixed-effects REML with {df_lbl} degrees of freedom."),
+            ));
+            let df_res = core.n_minus_p;
+            (fixed_terms, sigma2_e, df_res, core, desc)
         }
     };
 

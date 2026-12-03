@@ -1500,10 +1500,7 @@ fn report_accuracy_coercions_latex_safety_and_exclusion_audit_parity() {
         AnalysisSpec::new(
             "res-mw",
             "col-2g",
-            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
-                method: TwoGroupMethod::MannWhitneyU,
-                ..TwoGroupSpec::default()
-            }),
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::MannWhitneyU, ..TwoGroupSpec::default() }),
         )
         .unwrap(),
         ba_spec,

@@ -746,14 +746,10 @@ pub(in crate::anova) fn emit_ar1_rm_reml(
         footnotes.push(format!("Excluded all-missing timepoint(s): {}.", dropped_labels.join(", ")));
     }
     if ares.two_timepoint_cs_equivalent {
-        footnotes.push(String::from(
-            "With two equally spaced timepoints, AR(1) covariance is mathematically equivalent to Compound Symmetry.",
-        ));
+        footnotes.push(String::from("With two equally spaced timepoints, AR(1) covariance is mathematically equivalent to Compound Symmetry."));
     }
     if ares.at_boundary {
-        footnotes.push(String::from(
-            "Lag-1 autocorrelation rho reached the bounded transformed search limit (|rho| near 1).",
-        ));
+        footnotes.push(String::from("Lag-1 autocorrelation rho reached the bounded transformed search limit (|rho| near 1)."));
     }
 
     let mut param_tab = TabBuilder::new("ar1-reml", "Mixed-effects REML AR(1) covariance", ResultTabKind::ParametersAndConfidenceIntervals)
@@ -893,16 +889,8 @@ pub(in crate::anova) fn run_rm_one_way_reml(
             (terms, ms_e, df_r, core, "unstructured repeated-measures residual covariance")
         }
         ResidualCovariance::Ar1 => {
-            let (terms, ms_e, df_r, core) = emit_ar1_rm_reml(
-                out,
-                &x_mat,
-                &scan.y_vec,
-                &scan.subj_ids,
-                &scan.cond_ids,
-                &cond_labels,
-                &term_slices,
-                anova_spec.df_method,
-            )?;
+            let (terms, ms_e, df_r, core) =
+                emit_ar1_rm_reml(out, &x_mat, &scan.y_vec, &scan.subj_ids, &scan.cond_ids, &cond_labels, &term_slices, anova_spec.df_method)?;
             (terms, ms_e, df_r, core, "first-order autoregressive AR(1) repeated-measures residual covariance")
         }
         ResidualCovariance::CompoundSymmetry => {
@@ -1158,10 +1146,7 @@ pub(in crate::anova) fn run_rm_one_way_anova_sheet(
         if scan.y_vec.is_empty() {
             return Err(StatsError::EmptyInput);
         }
-        if scan.incomplete_rows > 0
-            || anova_spec.mixed_effects_reml
-            || anova_spec.residual_covariance != ResidualCovariance::CompoundSymmetry
-        {
+        if scan.incomplete_rows > 0 || anova_spec.mixed_effects_reml || anova_spec.residual_covariance != ResidualCovariance::CompoundSymmetry {
             return run_rm_one_way_reml(col_tab, out, &indices, &scan, anova_spec, confidence, p_fmt);
         }
     }

@@ -1795,8 +1795,7 @@ fn populate_brunner_munzel_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>,
         .num("Placement variance S1^2", out.s1_sq)
         .num("Placement variance S2^2", out.s2_sq);
     if out.permutation_p_value.is_some() {
-        tab.push_p("Asymptotic t P value", out.asymptotic_p_value, p_fmt, alpha)
-            .push_boolean("Exact permutation used", out.exact_permutation_used);
+        tab.push_p("Asymptotic t P value", out.asymptotic_p_value, p_fmt, alpha).push_boolean("Exact permutation used", out.exact_permutation_used);
         if let Some(eval_n) = out.permutations_evaluated {
             tab.push_num("Permutations evaluated", eval_n as f64);
         }

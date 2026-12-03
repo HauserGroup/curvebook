@@ -773,8 +773,7 @@ fn brunner_munzel_edge_cases_permutation_determinism_and_result_sheet() {
     // Complete separation: Neubert & Brunner (2007) zero-variance adjustment, finite outputs, CI clamped to [0, 1].
     let sep_sheet = col_sheet("bm-sep", &[("Ctrl", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("Drug", &[10.0, 11.0, 12.0, 13.0, 14.0])]);
     let sep_res =
-        run_kind(&sep_sheet, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::BrunnerMunzel, ..Default::default() }))
-            .unwrap();
+        run_kind(&sep_sheet, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::BrunnerMunzel, ..Default::default() })).unwrap();
     assert_close(scalar(&sep_res, "RelativeEffect"), 1.0, 1e-12, "complete-sep p_hat");
     assert!(scalar(&sep_res, "BrunnerMunzelW").is_finite() && scalar(&sep_res, "BrunnerMunzelW") > 0.0);
     assert!(sep_res.checklist.iter().any(|c| c.assumption.contains("Complete separation")));
@@ -783,22 +782,12 @@ fn brunner_munzel_edge_cases_permutation_determinism_and_result_sheet() {
     // Seeded Monte Carlo permutation (n_a = 12, n_b = 12 -> C(24, 12) = 2,704,156 > 500).
     let mc_a: Vec<f64> = (0..12).map(|i| (i as f64) * 1.1).collect();
     let mc_b: Vec<f64> = (0..12).map(|i| 3.5 + (i as f64) * 2.3).collect();
-    let mc1 = brunner_munzel_with_method(
-        &mc_a,
-        &mc_b,
-        true,
-        conf(95.0),
-        BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 500, seed: 42 },
-    )
-    .unwrap();
-    let mc2 = brunner_munzel_with_method(
-        &mc_a,
-        &mc_b,
-        true,
-        conf(95.0),
-        BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 500, seed: 42 },
-    )
-    .unwrap();
+    let mc1 =
+        brunner_munzel_with_method(&mc_a, &mc_b, true, conf(95.0), BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 500, seed: 42 })
+            .unwrap();
+    let mc2 =
+        brunner_munzel_with_method(&mc_a, &mc_b, true, conf(95.0), BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 500, seed: 42 })
+            .unwrap();
     assert!(!mc1.exact_permutation_used);
     assert_eq!(mc1.permutations_evaluated, Some(500));
     assert_eq!(mc1.permutation_seed, Some(42));

@@ -50,7 +50,9 @@ use curvebook_stats::multiplicity::{
 use curvebook_stats::multivariate::{
     LinkageMethod, correlation_matrix, hierarchical_clustering, kendall_tau_b, kmeans_pp, pca_analysis, pearson_correlation, spearman_correlation,
 };
-use curvebook_stats::regression::{multiple_linear_regression, multiple_logistic_regression, multiple_negbin_regression, multiple_poisson_regression};
+use curvebook_stats::regression::{
+    multiple_linear_regression, multiple_logistic_regression, multiple_negbin_regression, multiple_poisson_regression,
+};
 use curvebook_stats::roc::{compare_roc_delong_paired, compare_roc_unpaired, roc_curve_analysis};
 use curvebook_stats::survival::{
     CoxSubject, compare_survival_curves, cox_ph_regression, kaplan_meier_curve, log_rank_trend_test, two_cohort_hazard_ratio,
@@ -1732,9 +1734,9 @@ fn oracle_roc_curve_newcombe_score_ci() {
     assert_approx_eq(nc_95.auc, 0.9125, 1e-12, 0.0, "Newcombe AUC");
     assert_approx_eq(nc_95.se, 0.073_824_157_636_266_36, 1e-12, 1e-12, "Newcombe SE (95%)");
     assert_approx_eq(nc_95.ci.0, 0.652_153_138_656_026_1, 1e-11, 1e-11, "Newcombe CI lo (95%)");
-    assert_approx_eq(nc_95.ci.1, 0.980_687_646_324_950_0, 1e-11, 1e-11, "Newcombe CI hi (95%)");
+    assert_approx_eq(nc_95.ci.1, 0.980_687_646_324_95, 1e-11, 1e-11, "Newcombe CI hi (95%)");
 
-    let nc_99 = roc_curve_analysis(&ctrl_a, &case_a, RocCiMethod::Newcombe, ConfidenceLevel::new(0.99).unwrap()).unwrap();
+    let nc_99 = roc_curve_analysis(&ctrl_a, &case_a, RocCiMethod::Newcombe, ConfidenceLevel::new(99.0).unwrap()).unwrap();
     assert_approx_eq(nc_99.ci.0, 0.552_500_549_694_973_1, 1e-11, 1e-11, "Newcombe CI lo (99%)");
     assert_approx_eq(nc_99.ci.1, 0.986_737_904_705_294_2, 1e-11, 1e-11, "Newcombe CI hi (99%)");
 
@@ -1770,7 +1772,7 @@ fn oracle_roc_curve_newcombe_score_ci() {
     let nc_sep = roc_curve_analysis(&sep_c, &sep_k, RocCiMethod::Newcombe, conf_95()).unwrap();
     assert_approx_eq(nc_sep.auc, 1.0, 1e-12, 0.0, "Newcombe sep AUC");
     assert_approx_eq(nc_sep.se, 0.0, 1e-12, 0.0, "Newcombe sep SE");
-    assert_approx_eq(nc_sep.ci.0, 0.642_702_823_931_043_1, 1e-11, 1e-11, "Newcombe sep lo");
+    assert_approx_eq(nc_sep.ci.0, 0.642_702_823_931_043, 1e-11, 1e-11, "Newcombe sep lo");
     assert_approx_eq(nc_sep.ci.1, 1.0, 1e-12, 0.0, "Newcombe sep hi");
 
     let nc_rev = roc_curve_analysis(&sep_k, &sep_c, RocCiMethod::Newcombe, conf_95()).unwrap();
@@ -1781,7 +1783,7 @@ fn oracle_roc_curve_newcombe_score_ci() {
     // 4. All-tied (AUC=0.5), heavy ties (AUC=0.75), and single-subject groups (n0=10,n1=1 and n0=1,n1=1).
     let nc_tied = roc_curve_analysis(&[5.0; 5], &[5.0; 5], RocCiMethod::Newcombe, conf_95()).unwrap();
     assert_approx_eq(nc_tied.se, 0.191_485_421_551_267_62, 1e-12, 1e-12, "Newcombe tied SE");
-    assert_approx_eq(nc_tied.ci.0, 0.205_613_057_289_471_42, 1e-11, 1e-11, "Newcombe tied lo");
+    assert_approx_eq(nc_tied.ci.0, 0.205_613_057_289_471_4, 1e-11, 1e-11, "Newcombe tied lo");
     assert_approx_eq(nc_tied.ci.1, 0.794_386_942_710_528_6, 1e-11, 1e-11, "Newcombe tied hi");
 
     let nc_ties = roc_curve_analysis(&[1.0, 1.0, 1.0, 2.0, 2.0, 2.0], &[1.0, 2.0, 2.0, 2.0, 3.0, 3.0], RocCiMethod::Newcombe, conf_95()).unwrap();
@@ -3023,7 +3025,7 @@ fn d1_kaplan_meier_rmst_matches_r_survival_oracle() {
     assert_approx_eq(scalar(&res, "RMST SE (Arm A)"), 1.133_628_622_872_295, 1e-12, 1e-12, "sheet RMST SE A tau=10");
     assert_approx_eq(scalar(&res, "RMST (Arm B)"), 7.047_619_047_619_046, 1e-12, 1e-12, "sheet RMST B tau=10");
     assert_approx_eq(scalar(&res, "RMST SE (Arm B)"), 0.920_801_064_060_680, 1e-12, 1e-12, "sheet RMST SE B tau=10");
-    assert_approx_eq(scalar(&res, "RMST difference"), -1.692_063_492_063_490, 1e-12, 1e-12, "sheet RMST diff tau=10");
+    assert_approx_eq(scalar(&res, "RMST difference"), -1.692_063_492_063_49, 1e-12, 1e-12, "sheet RMST diff tau=10");
     assert_approx_eq(scalar(&res, "RMST difference SE"), 1.460_475_420_597_901, 1e-12, 1e-12, "sheet RMST diff SE tau=10");
     assert_approx_eq(scalar(&res, "RMST difference P value"), 0.246_631_368_073_581, 1e-10, 1e-10, "sheet RMST diff p tau=10");
     assert_approx_eq(scalar(&res, "RMST ratio"), 0.759_909_909_909_910, 1e-12, 1e-12, "sheet RMST ratio tau=10");
@@ -3136,27 +3138,17 @@ fn oracle_brunner_munzel_matches_scipy_and_neubert_brunner_permutation() {
     // Only 2 of 252 splits achieve complete separation (all A < B or all B < A).
     let sep_a = [1.0, 2.0, 3.0, 4.0, 5.0];
     let sep_b = [10.0, 11.0, 12.0, 13.0, 14.0];
-    let perm_2 = brunner_munzel_with_method(
-        &sep_a,
-        &sep_b,
-        true,
-        conf_95(),
-        BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 1_000, seed: 7 },
-    )
-    .unwrap();
+    let perm_2 =
+        brunner_munzel_with_method(&sep_a, &sep_b, true, conf_95(), BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 1_000, seed: 7 })
+            .unwrap();
     assert!(perm_2.exact_permutation_used);
     assert!(perm_2.complete_separation_adjusted);
     assert_eq!(perm_2.permutations_evaluated, Some(252));
     assert_approx_eq(perm_2.p_value, 2.0 / 252.0, 1e-14, 0.0, "exact permutation complete-sep 2-tail");
 
-    let perm_1 = brunner_munzel_with_method(
-        &sep_a,
-        &sep_b,
-        false,
-        conf_95(),
-        BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 1_000, seed: 7 },
-    )
-    .unwrap();
+    let perm_1 =
+        brunner_munzel_with_method(&sep_a, &sep_b, false, conf_95(), BrunnerMunzelPMethod::StudentizedPermutation { n_permutations: 1_000, seed: 7 })
+            .unwrap();
     assert!(perm_1.exact_permutation_used);
     assert_approx_eq(perm_1.p_value, 1.0 / 252.0, 1e-14, 0.0, "exact permutation complete-sep 1-tail");
 }
@@ -3199,8 +3191,7 @@ fn d1_reml_ar1_and_aic_bic_oracles_balanced_and_unbalanced() {
     let terms = [("Time", 1, 3)];
 
     let cs_bal = fit_random_intercept_reml_with_df_method(&x_bal, &y_bal, &subj_bal, &terms, MixedModelDfMethod::Satterthwaite).unwrap();
-    let ar1_bal_sat =
-        fit_ar1_rm_reml_with_df_method(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, &terms, MixedModelDfMethod::Satterthwaite).unwrap();
+    let ar1_bal_sat = fit_ar1_rm_reml_with_df_method(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, &terms, MixedModelDfMethod::Satterthwaite).unwrap();
     let ar1_bal_kr = fit_ar1_rm_reml_with_df_method(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, &terms, MixedModelDfMethod::KenwardRoger).unwrap();
     let un_bal =
         fit_unstructured_rm_reml_with_df_method(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, &terms, MixedModelDfMethod::Satterthwaite).unwrap();
@@ -3482,17 +3473,11 @@ fn d1_negative_binomial_nb2_regression_mass_oracles_and_degenerate_cases() {
     ));
 
     // (d) Quasi-complete separation (all zeros in one binary group) -> typed NotConverged error.
-    let x_sep = DenseMatrix::from_row_major(
-        10,
-        2,
-        vec![1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
-    )
-    .unwrap();
+    let x_sep =
+        DenseMatrix::from_row_major(10, 2, vec![1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0])
+            .unwrap();
     let y_sep = [6.0, 8.0, 5.0, 7.0, 9.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    assert!(matches!(
-        multiple_negbin_regression(&x_sep, &y_sep, &names_p, false, ConfidenceLevel::DEFAULT_95),
-        Err(StatsError::NotConverged { .. })
-    ));
+    assert!(matches!(multiple_negbin_regression(&x_sep, &y_sep, &names_p, false, ConfidenceLevel::DEFAULT_95), Err(StatsError::NotConverged { .. })));
 
     // (e) QuasiPoisson dispersion mode rejected on NegativeBinomial family.
     assert!(matches!(

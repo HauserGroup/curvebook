@@ -188,6 +188,7 @@ pub(crate) struct StreamedProjectDocument {
     pub(crate) meta_doc: serde_json::Value,
     pub(crate) has_data_sheets_key: bool,
     pub(crate) heavy: StreamedHeavyParts,
+    pub(crate) warnings: Vec<String>,
 }
 
 pub(crate) enum StreamedDocumentOutcome {
@@ -1225,6 +1226,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for HybridDocumentSeed<'_> {
                     meta_doc: serde_json::Value::Object(meta_obj),
                     has_data_sheets_key,
                     heavy: StreamedHeavyParts { data_sheets, result_heavy_parts },
+                    warnings: std::mem::take(&mut self.0.warnings),
                 }))
             }
 
@@ -1561,6 +1563,10 @@ fn finalize_migrated_document_with_mode(
 ) -> Result<ProjectDocument, FormatError> {
     let mut doc = ProjectDocument::deserialize_with_mode(migrated_meta, mode, warnings)?;
     doc.data_sheets = heavy.data_sheets;
+    for ds in &mut doc.data_sheets {
+        ds.validate_with_mode(mode, warnings)?;
+        ds.validate_finite_metadata_with_mode(mode, warnings)?;
+    }
     for (rs, parts) in doc.result_sheets.iter_mut().zip(heavy.result_heavy_parts) {
         rs.analyzable_data = parts.analyzable_data;
         if parts.has_tabs {
@@ -1636,6 +1642,7 @@ pub(super) fn parse_and_migrate_document_with_mode(
                 return Err(err);
             }
         };
+        warnings.extend(streamed.warnings);
         let waffle_count = count_legacy_waffle_layouts_in_json(&streamed.meta_doc);
         if waffle_count > 0 {
             warnings.push(format!("normalized {waffle_count} legacy `Waffle10x10` Parts-of-Whole series to `Donut` layout"));

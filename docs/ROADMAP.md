@@ -209,15 +209,15 @@ Flow-cytometry analysis tools, plate pipelines, and R/Python scripts export long
 **Rules (`2026-12-01`):** Each item lands `L0`–`L5` first with `D1` citations, degenerate-input tests, and R `4.5.2` / SciPy / `mpmath` oracles. Copyleft R packages serve only as black-box numeric oracles: compare outputs, never read or translate their source ([`clean-room.md`](clean-room.md)). Persisted spec changes follow [`file-formats.md`](file-formats.md) and regenerate `docs/commands.md` and `docs/schemas/*.schema.json`. Then add thin GUI controls, extend an existing five-stage `WorkflowRun` test, and add a short Tier 1 methods paragraph. *(Completed [`R26.8`](history/roadmap/r26.md#r268-complete-the-standard-p-value-adjustment-set) is archived in [`history/roadmap/r26.md`](history/roadmap/r26.md).)*
 
 ### R26.1 Negative binomial regression for overdispersed counts
-Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 14–22 h
+Owner: landed (`31ccb4e`) · Status: done · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 14–22 h
 
 Count outcomes in biology (cells, colonies, events) are usually overdispersed. `GlmFamily` stops at `Linear`, `Logistic`, and `Poisson`, and quasi-Poisson scaling ([`R23.5`](history/roadmap/r23.md#r235-multivariable-glm-54--cox-ph-regression-completeness)) does not give a likelihood for model comparison.
 
-- [ ] Add `GlmFamily::NegativeBinomial` (NB2, log link) to `GlmSpec`. Estimate θ by maximum likelihood alternated with IRLS (Lawless 1987; Venables & Ripley 2002 §7.4; Hilbe 2011). Report θ with its SE, incidence-rate ratios with Wald and profile-likelihood CIs, deviance, AIC/AICc, and a Poisson-vs-NB likelihood-ratio test using the boundary ½χ²₀ + ½χ²₁ mixture (Self & Liang 1987).
-- [ ] Define degenerate cases: θ → ∞ (report the Poisson limit, not a failure), all-zero or constant outcomes, negative or non-integer counts (typed error), and separation or non-convergence (bounded iterations, typed error).
-- [ ] `D1` oracle: `MASS::glm.nb` and `stats::anova` on R `4.5.2` for coefficients, θ, SEs, and LRT, plus at least one overdispersed and one near-Poisson dataset.
-- [ ] GUI: family choice in the GLM dialog; extend the GLM human-path workflow.
-- [ ] Decide on and record whether zero-inflated or hurdle variants (Lambert 1992) join this item or stay parked.
+- [x] Add `GlmFamily::NegativeBinomial` (NB2, log link) to `GlmSpec`. Estimate θ by maximum likelihood alternated with IRLS (Lawless 1987; Venables & Ripley 2002 §7.4; Hilbe 2011). Report θ with its SE, incidence-rate ratios with Wald and profile-likelihood CIs, deviance, AIC/AICc, and a Poisson-vs-NB likelihood-ratio test using the boundary ½χ²₀ + ½χ²₁ mixture (Self & Liang 1987).
+- [x] Define degenerate cases: θ → ∞ (report the Poisson limit, not a failure), all-zero or constant outcomes, negative or non-integer counts (typed error), and separation or non-convergence (bounded iterations, typed error).
+- [x] `D1` oracle: `MASS::glm.nb` and `stats::anova` on R `4.5.2` for coefficients, θ, SEs, and LRT, plus at least one overdispersed and one near-Poisson dataset.
+- [x] GUI: family choice in the GLM dialog; extend the GLM human-path workflow.
+- [x] Decide on and record whether zero-inflated or hurdle variants (Lambert 1992) join this item or stay parked — **decision (2026-12-03):** zero-inflated (ZIP/ZINB) and hurdle count models stay [parked](#parked).
 
 ### R26.2 Equivalence testing with two one-sided tests
 Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 8–12 h
@@ -228,20 +228,20 @@ Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends 
 - [ ] GUI: an "Equivalence test" option with bound inputs on the two-group dialog; extend an existing two-group workflow.
 
 ### R26.3 Restricted mean survival time
-Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 10–16 h
+Owner: landed (`b60e9e8`) · Status: done · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 10–16 h
 
-- [ ] Add RMST up to a horizon τ to the Kaplan–Meier output (`crates/stats/src/survival.rs`): per-group RMST with SE and CI (Greenwood-type variance; Klein & Moeschberger 2003), and between-group difference and ratio with CIs and *p* (Royston & Parmar 2013; Uno et al. 2014). Default τ is the smallest of the groups' largest follow-up times, and the result states the τ used.
-- [ ] Define degenerate cases: τ ≤ 0 or beyond a group's last follow-up (typed error), groups with no events, all-censored data, tied times, and a single group (no comparison).
-- [ ] `D1` oracle: `survRM2::rmst2` and `survival::survfit` restricted means (`print(..., rmean = τ)`) on R `4.5.2`.
-- [ ] GUI: RMST horizon option in the survival dialog and a results tab; extend the survival human-path workflow.
+- [x] Add RMST up to a horizon τ to the Kaplan–Meier output (`crates/stats/src/survival.rs`): per-group RMST with SE and CI (Greenwood-type variance; Klein & Moeschberger 2003), and between-group difference and ratio with CIs and *p* (Royston & Parmar 2013; Uno et al. 2014). Default τ is the smallest of the groups' largest follow-up times, and the result states the τ used.
+- [x] Define degenerate cases: τ ≤ 0 or beyond a group's last follow-up (typed error), groups with no events, all-censored data, tied times, and a single group (no comparison).
+- [x] `D1` oracle: `survRM2::rmst2` and `survival::survfit` restricted means (`print(..., rmean = τ)`) on R `4.5.2`.
+- [x] GUI: RMST horizon option in the survival dialog and a results tab; extend the survival human-path workflow.
 
 ### R26.4 Brunner–Munzel rank test for unequal variances
-Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 6–10 h
+Owner: landed (`bfb0690`) · Status: done · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 6–10 h
 
-- [ ] Add the Brunner–Munzel test (Brunner & Munzel 2000) as an unpaired nonparametric option next to Mann–Whitney. Report the relative effect p̂ = P(X < Y) + ½P(X = Y) with its CI, the statistic, Satterthwaite-type df, and *p*. Add a seeded, bounded permutation version for small samples (Neubert & Brunner 2007).
-- [ ] Define degenerate cases: complete separation (zero estimated variance; follow Neubert & Brunner's documented handling and state it in the result), all values tied, and *n* < 2 per group.
-- [ ] `D1` oracle: `scipy.stats.brunnermunzel` plus R `4.5.2` `brunnermunzel::brunnermunzel.test` (black-box numbers).
-- [ ] GUI: test choice on the two-group dialog; extend the nonparametric two-group workflow.
+- [x] Add the Brunner–Munzel test (Brunner & Munzel 2000) as an unpaired nonparametric option next to Mann–Whitney. Report the relative effect p̂ = P(X < Y) + ½P(X = Y) with its CI, the statistic, Satterthwaite-type df, and *p*. Add a seeded, bounded permutation version for small samples (Neubert & Brunner 2007).
+- [x] Define degenerate cases: complete separation (zero estimated variance; follow Neubert & Brunner's documented handling and state it in the result), all values tied, and *n* < 2 per group.
+- [x] `D1` oracle: `scipy.stats.brunnermunzel` plus R `4.5.2` `brunnermunzel::brunnermunzel.test` (black-box numbers).
+- [x] GUI: test choice on the two-group dialog; extend the nonparametric two-group workflow.
 
 ### R26.5 Bootstrap confidence intervals (percentile and BCa)
 Owner: open · Status: todo · Was: statistics gap review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 12–18 h
@@ -271,25 +271,25 @@ Extends the existing two-group Gardner–Altman builder (`crates/chart/src/multi
 - [ ] Verify through chart-suite layout invariants (axis alignment of zero difference with the control mean, CI endpoints matching `R26.5` results) and a GUI workflow; delta-delta and mini-meta-analysis stay out of scope.
 
 ### R26.9 Newcombe score interval for the ROC AUC
-Owner: open · Status: todo · Was: feature comparison review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 6–10 h
+Owner: landed (`def45f8`) · Status: done · Was: feature comparison review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 6–10 h
 
 The ROC AUC interval (`crates/stats/src/roc.rs`) is a Wald interval from the DeLong or Hanley–McNeil SE, with a Wilson fallback under complete separation. Wald intervals behave poorly near 0 and 1, where good diagnostic markers live.
 
-- [ ] Add the score-type interval recommended by Newcombe (2006, *Statistics in Medicine* 25(4):559–573, Part 2: asymptotic methods) as an AUC CI option, keeping DeLong as the default.
-- [ ] Define degenerate cases: AUC of exactly 0 or 1 (the interval stays inside [0, 1] without a fallback), heavy ties, one subject in a group, and empty groups (typed error).
-- [ ] `D1` oracle: Newcombe's published worked examples plus an independent `mpmath` root-finding implementation of the same interval.
-- [ ] GUI: CI method choice in the ROC dialog; extend the ROC workflow test.
+- [x] Add the score-type interval recommended by Newcombe (2006, *Statistics in Medicine* 25(4):559–573, Part 2: asymptotic methods) as an AUC CI option, keeping DeLong as the default.
+- [x] Define degenerate cases: AUC of exactly 0 or 1 (the interval stays inside [0, 1] without a fallback), heavy ties, one subject in a group, and empty groups (typed error).
+- [x] `D1` oracle: Newcombe's published worked examples plus an independent `mpmath` root-finding implementation of the same interval.
+- [x] GUI: CI method choice in the ROC dialog; extend the ROC workflow test.
 
 ### R26.10 AR(1) covariance for REML mixed models
-Owner: open · Status: todo · Was: feature comparison review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 10–16 h
+Owner: landed (`bf2369c`) · Status: done · Was: feature comparison review 2026-12-01 · Depends on: none · Gate: post-Beta (non-blocking) · Est. note: 10–16 h
 
 Repeated-measures mixed models (`crates/stats/src/anova/reml.rs`) offer only compound symmetry and unstructured covariance (`ResidualCovariance`). Compound symmetry is often too strict for measurements over time, and unstructured needs many parameters for long series. Random slopes and other longitudinal structures are [parked](#parked).
 
-- [ ] Add `ResidualCovariance::Ar1` (first-order autoregressive: correlation ρ^|i−j| between timepoints *i* and *j*) for equally spaced timepoints. Refuse unequal spacing with a typed error; continuous-time AR(1) is out of scope.
-- [ ] Report AIC and BIC for every structure so users can compare them on the same fixed effects (Wolfinger 1993, *Communications in Statistics – Simulation and Computation* 22(4):1079–1106; Pinheiro & Bates 2000). Keep Satterthwaite and Kenward–Roger degrees of freedom working for AR(1).
-- [ ] Define degenerate cases: ρ near ±1 (fit on a bounded transformed scale), two timepoints (AR(1) matches compound symmetry; say so in the result), subjects with missing timepoints, and non-convergence (bounded iterations, typed error).
-- [ ] `D1` oracle: R `4.5.2` `nlme::gls` with `corAR1`, as black-box numbers only, on at least one balanced and one unbalanced dataset.
-- [ ] The new `ResidualCovariance` variant is persisted, so follow the [format migration and schema rules](file-formats.md#3-adding-a-versionstep-migration--updating-schemas). Add the choice to the mixed-model dialog and extend the repeated-measures workflow test.
+- [x] Add `ResidualCovariance::Ar1` (first-order autoregressive: correlation ρ^|i−j| between timepoints *i* and *j*) for equally spaced timepoints. Refuse unequal spacing with a typed error; continuous-time AR(1) is out of scope.
+- [x] Report AIC and BIC for every structure so users can compare them on the same fixed effects (Wolfinger 1993, *Communications in Statistics – Simulation and Computation* 22(4):1079–1106; Pinheiro & Bates 2000). Keep Satterthwaite and Kenward–Roger degrees of freedom working for AR(1).
+- [x] Define degenerate cases: ρ near ±1 (fit on a bounded transformed scale), two timepoints (AR(1) matches compound symmetry; say so in the result), subjects with missing timepoints, and non-convergence (bounded iterations, typed error).
+- [x] `D1` oracle: R `4.5.2` `nlme::gls` with `corAR1`, as black-box numbers only, on at least one balanced and one unbalanced dataset.
+- [x] The new `ResidualCovariance` variant is persisted, so follow the [format migration and schema rules](file-formats.md#3-adding-a-versionstep-migration--updating-schemas). Add the choice to the mixed-model dialog and extend the repeated-measures workflow test.
 
 ---
 
@@ -389,6 +389,7 @@ Items explicitly deferred, parked, or unlikely:
 - **Unscheduled desktop usability tweaks:** changing statistical defaults (`D1`-reviewed), remembering the last Welcome table setup (`preferences.json` migration), sweeping `remediation` onto every engine error (handled incrementally by the U7 review rule in [`interface-design.md` §4](interface-design.md#4-usability-guidelines-u1u12)), and footers of non-analysis dialogs.
 - **Arabic (`ar`) & Hebrew (`he`) desktop RTL GUI mirroring:** **unlikely / unscheduled** (`fa`/`ur` likewise unscheduled); existing `ar`/`he` catalog columns stay hidden behind `"en"` fallback ([`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate)).
 - **Random slopes and other longitudinal covariance structures in mixed models:** deferred 2026-12-01; only AR(1) is planned ([`R26.10`](#r2610-ar1-covariance-for-reml-mixed-models)).
+- **Zero-inflated and hurdle count models (ZIP/ZINB/hurdle, Lambert 1992):** deferred 2026-12-03 during [`R26.1`](#r261-negative-binomial-regression-for-overdispersed-counts); NB2 negative binomial regression is landed.
 - **Translated READMEs, Plugin SDK / dynamic plugins, multi-project in-window document tabs / multi-window tiling, and external corpus mining:** deferred post-`1.0`.
 
 ---

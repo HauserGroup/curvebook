@@ -357,10 +357,9 @@ fn render_brunner_munzel_permutation_controls(
         }
     });
 
-    for (err_key, wid) in [
-        (TWO_GROUP_BM_COUNT_ERR_KEY, "edit.tg.bm_permutation_count.error"),
-        (TWO_GROUP_BM_SEED_ERR_KEY, "edit.tg.bm_permutation_seed.error"),
-    ] {
+    for (err_key, wid) in
+        [(TWO_GROUP_BM_COUNT_ERR_KEY, "edit.tg.bm_permutation_count.error"), (TWO_GROUP_BM_SEED_ERR_KEY, "edit.tg.bm_permutation_seed.error")]
+    {
         if let Some(err) = state.numeric_field_errors.get(err_key) {
             let err_resp = form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(form.tokens.error)).wrap().selectable(true));
             form.record_visible(&err_resp, wid, "alert", err, None, None, true, None);

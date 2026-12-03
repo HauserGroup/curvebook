@@ -2395,7 +2395,7 @@
       "type": "array"
     },
     "schema_version": {
-      "maximum": 9,
+      "maximum": 10,
       "minimum": 1,
       "type": "integer"
     },

@@ -594,7 +594,7 @@ fn v9_archive_migration_selection_clearing_and_template_stripping() {
         strip_project_data_for_template, validate_project_document,
     };
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 9);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 10);
     let doc = build_v9_provenance_fixture();
 
     // Direct archive round-trip AND streaming visitor path (schema_version omitted in document.json).
@@ -615,11 +615,14 @@ fn v9_archive_migration_selection_clearing_and_template_stripping() {
     let streamed_zip = build_zip_entries(&[("document.json", &streamed_bytes), ("manifest.json", &serde_json::to_vec(&streamed_manifest).unwrap())]);
     assert_eq!(open_project_bytes(&streamed_zip).unwrap(), doc);
 
-    // v8 -> v9 migration step upgrades schema_version to 9.
+    // v8 -> v9 -> v10 migration steps upgrade schema_version to CURRENT_SCHEMA_VERSION.
     let base_v8 = sample_column_project("V8 Legacy");
     let mut v8_val = serde_json::to_value(&base_v8).unwrap();
     v8_val["schema_version"] = json!(8_u32);
-    assert_eq!(migrate_document_json(v8_val, 8).unwrap()["schema_version"], json!(9_u32));
+    assert_eq!(migrate_document_json(v8_val, 8).unwrap()["schema_version"], json!(CURRENT_SCHEMA_VERSION));
+    let mut v9_val = serde_json::to_value(&base_v8).unwrap();
+    v9_val["schema_version"] = json!(9_u32);
+    assert_eq!(migrate_document_json(v9_val, 9).unwrap()["schema_version"], json!(CURRENT_SCHEMA_VERSION));
 
     // Dangling active_sheet_id & family_anchor_sheet_id cleared on archive AND unpacked-dir load with warnings.
     let mut dangling_val = serde_json::to_value(&base_v8).unwrap();
@@ -806,7 +809,7 @@ fn v8_to_v9_migrations_remove_baseline_and_legacy_formulas() {
     });
 
     let doc: curvebook_doc::ProjectDocument = serde_json::from_value(migrate_document_json(v8_doc, 8).unwrap()).unwrap();
-    assert_eq!(doc.schema_version, 9);
+    assert_eq!(doc.schema_version, CURRENT_SCHEMA_VERSION);
 
     let AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { retain_unselected_columns, .. }) = &doc.result_sheets[0].analysis.kind else {
         panic!("expected RemoveBaseline");

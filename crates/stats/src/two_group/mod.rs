@@ -97,9 +97,8 @@ pub use bland_altman::{BlandAltmanResult, bland_altman};
 pub use multiple_row::{MultipleRowTestEntry, multiple_row_t_tests};
 pub use nonparametric::{
     BRUNNER_MUNZEL_DEFAULT_PERMUTATIONS, BRUNNER_MUNZEL_DEFAULT_SEED, BRUNNER_MUNZEL_MAX_PERMUTATIONS, BRUNNER_MUNZEL_MIN_PERMUTATIONS,
-    BrunnerMunzelPMethod, BrunnerMunzelResult, MannWhitneyPMethod, MannWhitneyResult, PairedSignTestResult, TwoSampleKsResult,
-    WilcoxonMatchedResult, brunner_munzel, brunner_munzel_with_method, ks_two_sample, mann_whitney_u, mann_whitney_u_with_method,
-    paired_sign_test, wilcoxon_matched_pairs,
+    BrunnerMunzelPMethod, BrunnerMunzelResult, MannWhitneyPMethod, MannWhitneyResult, PairedSignTestResult, TwoSampleKsResult, WilcoxonMatchedResult,
+    brunner_munzel, brunner_munzel_with_method, ks_two_sample, mann_whitney_u, mann_whitney_u_with_method, paired_sign_test, wilcoxon_matched_pairs,
 };
 pub use parametric::{
     PairedTResult, TwoGroupEffectSizes, UnpairedTResult, lognormal_unpaired_t_test, one_sample_t_test_from_summary, paired_t_test,

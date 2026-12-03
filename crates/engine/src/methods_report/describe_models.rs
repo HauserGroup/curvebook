@@ -242,10 +242,7 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
                 let tau_desc = match rmst_horizon {
                     Some(tau) => format!("a user-specified horizon tau = {}", format_exact_float(*tau)),
                     None => match res.lookup_scalar("RMST horizon (tau)", None) {
-                        Some(tau) => format!(
-                            "the default horizon tau = {} (smallest cohort maximum follow-up time)",
-                            format_exact_float(tau)
-                        ),
+                        Some(tau) => format!("the default horizon tau = {} (smallest cohort maximum follow-up time)", format_exact_float(tau)),
                         None => String::from("the default horizon (smallest cohort maximum follow-up time)"),
                     },
                 };

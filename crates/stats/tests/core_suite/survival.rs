@@ -924,7 +924,7 @@ fn kaplan_meier_rmst_degenerate_and_edge_cases() {
     }
 
     // 2. Zero events / all-censored data: RMST == tau, SE == 0, CI == (tau, tau), single group has no comparisons
-    let single_cens = kaplan_meier_rmst(&[km_cens.clone()], None, ConfidenceLevel::DEFAULT_95).unwrap();
+    let single_cens = kaplan_meier_rmst(std::slice::from_ref(&km_cens), None, ConfidenceLevel::DEFAULT_95).unwrap();
     assert!(single_cens.tau_is_default);
     assert_approx(single_cens.tau, 10.0, 1e-12, "single all-censored default tau");
     assert_eq!(single_cens.groups.len(), 1);
@@ -946,7 +946,7 @@ fn kaplan_meier_rmst_degenerate_and_edge_cases() {
     // [0, 3): S=1.0 -> 3.0; at t=3: n=5, d=2, c=1 -> S=3/5=0.6;
     // [3, 6): S=0.6 -> 1.8; at t=6: n=2, d=1 -> S=0.3;
     // [6, 8): S=0.3 -> 0.6; total RMST = 5.4.
-    let single_tied = kaplan_meier_rmst(&[km_tied.clone()], None, ConfidenceLevel::DEFAULT_95).unwrap();
+    let single_tied = kaplan_meier_rmst(std::slice::from_ref(&km_tied), None, ConfidenceLevel::DEFAULT_95).unwrap();
     assert_approx(single_tied.groups[0].rmst, 5.4, 1e-12, "tied RMST");
     assert!(single_tied.groups[0].se > 0.0 && single_tied.groups[0].se.is_finite());
 
