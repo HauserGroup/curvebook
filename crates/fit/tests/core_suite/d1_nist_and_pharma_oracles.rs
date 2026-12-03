@@ -7,8 +7,7 @@
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, CellCoord, CiBound, ConstantValue, DataSheet, FitMethod, HookSource, InfoSheet, LinearRegressionSpec,
-    ModelComparisonSpec, NonlinearFitSpec, ParameterRule, ParameterScope, SheetId, SubcolumnMode, TableArchetype, WeightingScheme, WeightingSource,
-    XyTable,
+    ModelComparisonSpec, NonlinearFitSpec, ParameterRule, SheetId, SubcolumnMode, TableArchetype, WeightingScheme, WeightingSource, XyTable,
 };
 use curvebook_fit::{
     DataPoint, DatasetSeries, DemingOptions, FitError, FitStatus, HookContext, ModelComparisonOutcome, NonlinearFitResult, ParameterNote,
@@ -20,8 +19,22 @@ use curvebook_testkit::{assert_approx_eq, assert_lre_at_least, log_relative_erro
 
 use crate::common::{
     assert_converged, assert_params_approx, cfg_rules, dataset_param_val, dsl_compile, find_derived, find_param_ds, fit_default, fit_with, nl_fast,
-    param_ds_val, rule_const, rule_hook, rule_local, rule_local_bounds, rule_shared, rule_shared_bounds, series_from_pts, series_xy, xy_sheet,
+    param_ds_val, rule_col_title, rule_const, rule_hook, rule_local, rule_local_bounds, rule_shared, rule_shared_bounds, series_from_pts, series_xy,
+    xy_sheet,
 };
+
+fn info_hook(param: &str, sheet_id: &str, constant: &str) -> ParameterRule {
+    rule_hook(param, HookSource::InfoConstant { info_sheet_id: Some(SheetId::new(sheet_id)), constant_name: constant.to_owned() })
+}
+
+fn cfg_max_iters(parameter_rules: Vec<ParameterRule>, max_iters: usize) -> SolverConfig {
+    SolverConfig { parameter_rules, max_iters, ..SolverConfig::default() }
+}
+
+fn exec_nl_id(id: &str, nl: NonlinearFitSpec, sheet: &DataSheet, hooks: &HookContext<'_>) -> curvebook_doc::ResultSheet {
+    let spec = AnalysisSpec::new(SheetId::new(id), sheet.id.clone(), AnalysisKind::NonlinearRegression(nl.clone())).unwrap();
+    execute_nonlinear_analysis(&spec, &nl, sheet, hooks).unwrap()
+}
 
 fn assert_nist_converged(status: FitStatus, label: &str) {
     assert!(matches!(status, FitStatus::Converged | FitStatus::Ambiguous), "{label}: expected Converged or Ambiguous, got {status:?}");
@@ -347,13 +360,10 @@ fn pharma_cheng_prusoff_one_site_and_two_sites_ki_oracle() {
     info.set_constant("HotKd_nM", ConstantValue::Number(hot_kd), None).unwrap();
     let infos = [info];
     let hooks = HookContext { info_sheets: &infos, ..HookContext::default() };
-    let hook_rules = vec![
-        rule_hook("HotConc_nM", HookSource::InfoConstant { info_sheet_id: Some(SheetId::new("info-1")), constant_name: "HotConc_nM".to_owned() }),
-        rule_hook("HotKd_nM", HookSource::InfoConstant { info_sheet_id: Some(SheetId::new("info-1")), constant_name: "HotKd_nM".to_owned() }),
-    ];
+    let hook_rules = vec![info_hook("HotConc_nM", "info-1", "HotConc_nM"), info_hook("HotKd_nM", "info-1", "HotKd_nM")];
 
     let m1 = get_builtin_model("one_site_fit_ki").unwrap();
-    let res1 = fit_nonlinear(m1.as_ref(), &[series_xy(0, "Competition", &log_comp, &y1)], &hooks, &cfg_rules(hook_rules.clone())).unwrap();
+    let res1 = fit_nonlinear(m1.as_ref(), &[series_xy(0, "Competition", &log_comp, &y1)], &hooks, &cfg_rules(hook_rules)).unwrap();
     assert_converged(&res1, "one_site_fit_ki");
     assert_params_approx(&res1, 0, &[("Top", true_top, 1e-5, 1e-6), ("Bottom", true_bot, 1e-5, 1e-6), ("LogKi", true_log_ki, 1e-6, 1e-6)], "Ki");
     let ki_est = 10_f64.powf(param_ds_val(&res1, 0, "LogKi"));
@@ -371,21 +381,15 @@ fn pharma_cheng_prusoff_one_site_and_two_sites_ki_oracle() {
         })
         .collect();
     let rules2 = vec![
-        rule_hook("HotNM", HookSource::InfoConstant { info_sheet_id: Some(SheetId::new("info-1")), constant_name: "HotConc_nM".to_owned() }),
-        rule_hook("HotKdNMHi", HookSource::InfoConstant { info_sheet_id: Some(SheetId::new("info-1")), constant_name: "HotKd_nM".to_owned() }),
-        rule_hook("HotKdNMLo", HookSource::InfoConstant { info_sheet_id: Some(SheetId::new("info-1")), constant_name: "HotKd_nM".to_owned() }),
+        info_hook("HotNM", "info-1", "HotConc_nM"),
+        info_hook("HotKdNMHi", "info-1", "HotKd_nM"),
+        info_hook("HotKdNMLo", "info-1", "HotKd_nM"),
         rule_local_bounds("FractionHi", Some(0.5), Some(0.0), Some(1.0)),
         rule_local_bounds("LogKiHi", Some(-9.5), None, None),
         rule_local_bounds("LogKiLo", Some(-6.5), None, None),
     ];
     let m2 = get_builtin_model("two_sites_fit_ki").unwrap();
-    let res2 = fit_nonlinear(
-        m2.as_ref(),
-        &[series_xy(0, "TwoSites", &log_wide, &y2)],
-        &hooks,
-        &SolverConfig { parameter_rules: rules2, max_iters: 2000, ..SolverConfig::default() },
-    )
-    .unwrap();
+    let res2 = fit_nonlinear(m2.as_ref(), &[series_xy(0, "TwoSites", &log_wide, &y2)], &hooks, &cfg_max_iters(rules2, 2000)).unwrap();
     assert_converged(&res2, "two_sites_fit_ki");
     assert_params_approx(
         &res2,
@@ -707,9 +711,7 @@ fn box_constraints_and_hooked_constants_end_to_end_oracle() {
     let log_x: Vec<f64> = (-20..=-8).map(|i| i as f64 * 0.5).collect();
     let y_base: Vec<f64> = log_x.iter().map(|&x| 42.0 + (220.0 - 42.0) / (1.0 + 10_f64.powf(-7.0 - x))).collect();
     let base_sheet = xy_sheet("sheet-base", "Baseline 4PL", &log_x, &[("Agonist", &y_base)]);
-    let base_nl = nl_fast("log_agonist_vs_response_4pl");
-    let base_spec = AnalysisSpec::new(SheetId::new("ana-base"), base_sheet.id.clone(), AnalysisKind::NonlinearRegression(base_nl.clone())).unwrap();
-    let base_res = execute_nonlinear_analysis(&base_spec, &base_nl, &base_sheet, &HookContext::default()).unwrap();
+    let base_res = exec_nl_id("ana-base", nl_fast("log_agonist_vs_response_4pl"), &base_sheet, &HookContext::default());
 
     let true_ki = 1e-8_f64;
     let true_log_ic50 = true_ki.log10() + (1.0 + 3.0 / 1.5_f64).log10();
@@ -729,11 +731,8 @@ fn box_constraints_and_hooked_constants_end_to_end_oracle() {
 
     let ki_nl = NonlinearFitSpec {
         parameter_rules: vec![
-            rule_hook(
-                "HotConc_nM",
-                HookSource::InfoConstant { info_sheet_id: Some(SheetId::new("info-assay")), constant_name: "HotConc_nM".to_owned() },
-            ),
-            rule_hook("HotKd_nM", HookSource::InfoConstant { info_sheet_id: Some(SheetId::new("info-assay")), constant_name: "HotKd_nM".to_owned() }),
+            info_hook("HotConc_nM", "info-assay", "HotConc_nM"),
+            info_hook("HotKd_nM", "info-assay", "HotKd_nM"),
             rule_hook(
                 "Bottom",
                 HookSource::ResultScalar { result_sheet_id: SheetId::new("ana-base"), parameter_key: "Bottom".to_owned(), data_set_index: Some(0) },
@@ -741,8 +740,7 @@ fn box_constraints_and_hooked_constants_end_to_end_oracle() {
         ],
         ..nl_fast("one_site_fit_ki")
     };
-    let ki_spec = AnalysisSpec::new(SheetId::new("ana-ki"), comp_sheet.id.clone(), AnalysisKind::NonlinearRegression(ki_nl.clone())).unwrap();
-    let ki_res = execute_nonlinear_analysis(&ki_spec, &ki_nl, &comp_sheet, &hooks).unwrap();
+    let ki_res = exec_nl_id("ana-ki", ki_nl, &comp_sheet, &hooks);
     assert_approx_eq(ki_res.lookup_scalar("LogKi", Some(0)).unwrap(), true_ki.log10(), 1e-5, 1e-5, "ResultSheet hooked LogKi");
     assert_approx_eq(ki_res.lookup_scalar("Bottom", None).unwrap(), 42.0, 1e-6, 1e-6, "ResultScalar Bottom");
 
@@ -754,8 +752,7 @@ fn box_constraints_and_hooked_constants_end_to_end_oracle() {
         ],
         ..nl_fast("competitive_inhibition")
     };
-    let enz_spec = AnalysisSpec::new(SheetId::new("ana-enz"), enz_sheet.id.clone(), AnalysisKind::NonlinearRegression(enz_nl.clone())).unwrap();
-    let enz_res = execute_nonlinear_analysis(&enz_spec, &enz_nl, &enz_sheet, &hooks).unwrap();
+    let enz_res = exec_nl_id("ana-enz", enz_nl, &enz_sheet, &hooks);
     assert_approx_eq(enz_res.lookup_scalar("Ki", Some(0)).unwrap(), 5.0, 1e-6, 1e-6, "ColumnTitleValue Ki");
 }
 
@@ -1118,11 +1115,8 @@ fn r_4_5_2_noisy_model_comparison_oracles_competition_ki_rat43_global_shared_and
 
     let m_ki1 = get_builtin_model("one_site_fit_ki").unwrap();
     let cfg_ki1 = cfg_rules(vec![
-        rule_hook(
-            "HotConc_nM",
-            HookSource::InfoConstant { info_sheet_id: Some(SheetId::new("info-ki-cmp")), constant_name: "HotConc_nM".to_owned() },
-        ),
-        rule_hook("HotKd_nM", HookSource::InfoConstant { info_sheet_id: Some(SheetId::new("info-ki-cmp")), constant_name: "HotKd_nM".to_owned() }),
+        info_hook("HotConc_nM", "info-ki-cmp", "HotConc_nM"),
+        info_hook("HotKd_nM", "info-ki-cmp", "HotKd_nM"),
         rule_local_bounds("Bottom", Some(150.0), None, None),
         rule_local_bounds("Top", Some(1200.0), None, None),
         rule_local_bounds("LogKi", Some(-8.0), None, None),
@@ -1139,26 +1133,19 @@ fn r_4_5_2_noisy_model_comparison_oracles_competition_ki_rat43_global_shared_and
     );
 
     let m_ki2 = get_builtin_model("two_sites_fit_ki").unwrap();
-    let cfg_ki2 = SolverConfig {
-        parameter_rules: vec![
-            rule_hook("HotNM", HookSource::InfoConstant { info_sheet_id: Some(SheetId::new("info-ki-cmp")), constant_name: "HotConc_nM".to_owned() }),
-            rule_hook(
-                "HotKdNMHi",
-                HookSource::InfoConstant { info_sheet_id: Some(SheetId::new("info-ki-cmp")), constant_name: "HotKd_nM".to_owned() },
-            ),
-            rule_hook(
-                "HotKdNMLo",
-                HookSource::InfoConstant { info_sheet_id: Some(SheetId::new("info-ki-cmp")), constant_name: "HotKd_nM".to_owned() },
-            ),
+    let cfg_ki2 = cfg_max_iters(
+        vec![
+            info_hook("HotNM", "info-ki-cmp", "HotConc_nM"),
+            info_hook("HotKdNMHi", "info-ki-cmp", "HotKd_nM"),
+            info_hook("HotKdNMLo", "info-ki-cmp", "HotKd_nM"),
             rule_local_bounds("Bottom", Some(150.0), None, None),
             rule_local_bounds("Top", Some(1200.0), None, None),
             rule_local_bounds("FractionHi", Some(0.4), Some(0.0), Some(1.0)),
             rule_local_bounds("LogKiHi", Some(-9.3), None, None),
             rule_local_bounds("LogKiLo", Some(-6.7), None, None),
         ],
-        max_iters: 2000,
-        ..SolverConfig::default()
-    };
+        2000,
+    );
     let (fit_ki2, cmp_ki) = compare_models(
         &fit_ki1,
         m_ki2.as_ref(),
@@ -1184,10 +1171,11 @@ fn r_4_5_2_noisy_model_comparison_oracles_competition_ki_rat43_global_shared_and
         "noisy ki2",
     );
     let ModelComparisonOutcome::ExtraSumOfSquaresF(f_ki) = cmp_ki else { panic!("expected ExtraSumOfSquaresF") };
-    assert_eq!((f_ki.df_num, f_ki.df_den), (2, 14));
+    assert_eq!(f_ki.df_num, 2);
+    assert_eq!(f_ki.df_den, 14);
+    assert!(f_ki.preferred_complex_model);
     assert_approx_eq(f_ki.f_stat, 644.414_230_812, 1e-3, 1e-6, "competition_ki F");
     assert_approx_eq(f_ki.p_value, 1.654_571_679_759e-14, 1e-16, 1e-4, "competition_ki p");
-    assert!(f_ki.preferred_complex_model);
 
     // 2. extra_ss_f & AICc on published NIST StRD `Rat43` (4PL `Bottom=0` vs 5PL `Bottom=0`)
     let rat_x: Vec<f64> = (1..=15).map(|i| i as f64).collect();
@@ -1201,17 +1189,16 @@ fn r_4_5_2_noisy_model_comparison_oracles_competition_ki_rat43_global_shared_and
         rule_local_bounds("LogEC50", Some(6.5), None, None),
         rule_local_bounds("HillSlope", Some(0.3), Some(1e-4), None),
     ]);
-    let cfg_r5 = SolverConfig {
-        parameter_rules: vec![
+    let cfg_r5 = cfg_max_iters(
+        vec![
             rule_const("Bottom", 0.0),
             rule_local_bounds("Top", Some(700.0), Some(1.0), None),
             rule_local_bounds("LogEC50", Some(6.5), None, None),
             rule_local_bounds("HillSlope", Some(0.4), Some(1e-4), None),
             rule_local_bounds("S", Some(0.5), Some(1e-4), Some(100.0)),
         ],
-        max_iters: 2000,
-        ..SolverConfig::default()
-    };
+        2000,
+    );
     let fit_r4 = fit_with(m4pl.as_ref(), &ds_rat, &cfg_r4);
     assert_converged(&fit_r4, "Rat43 4PL");
     assert_eq!(fit_r4.df, 12);
@@ -1240,10 +1227,11 @@ fn r_4_5_2_noisy_model_comparison_oracles_competition_ki_rat43_global_shared_and
         "Rat43 5PL",
     );
     let ModelComparisonOutcome::ExtraSumOfSquaresF(f_rat) = cmp_rat_f else { panic!("expected ExtraSumOfSquaresF") };
-    assert_eq!((f_rat.df_num, f_rat.df_den), (1, 11));
+    assert_eq!(f_rat.df_num, 1);
+    assert_eq!(f_rat.df_den, 11);
+    assert!(!f_rat.preferred_complex_model);
     assert_approx_eq(f_rat.f_stat, 0.179_625_082_865, 1e-5, 1e-5, "Rat43 4PL vs 5PL F");
     assert_approx_eq(f_rat.p_value, 6.798_646_991_547e-1, 1e-5, 1e-5, "Rat43 4PL vs 5PL p");
-    assert!(!f_rat.preferred_complex_model);
 
     let (_, cmp_rat_aicc) = compare_models(
         &fit_r4,
@@ -1272,10 +1260,16 @@ fn r_4_5_2_noisy_model_comparison_oracles_competition_ki_rat43_global_shared_and
         })
         .collect();
     let m_dec = get_builtin_model("one_phase_decay").unwrap();
-    let cfg_sh = cfg_rules(vec![rule_local("Y0"), rule_shared("Plateau"), rule_shared_bounds("K", None, Some(1e-5), None)]);
-    let cfg_in = cfg_rules(vec![rule_local("Y0"), rule_local("Plateau"), rule_local_bounds("K", None, Some(1e-5), None)]);
-    let fit_gs_sh = fit_with(m_dec.as_ref(), &curves_gs, &cfg_sh);
-    let fit_gs_in = fit_with(m_dec.as_ref(), &curves_gs, &cfg_in);
+    let fit_gs_sh = fit_with(
+        m_dec.as_ref(),
+        &curves_gs,
+        &cfg_rules(vec![rule_local("Y0"), rule_shared("Plateau"), rule_shared_bounds("K", None, Some(1e-5), None)]),
+    );
+    let fit_gs_in = fit_with(
+        m_dec.as_ref(),
+        &curves_gs,
+        &cfg_rules(vec![rule_local("Y0"), rule_local("Plateau"), rule_local_bounds("K", None, Some(1e-5), None)]),
+    );
     assert_eq!((fit_gs_sh.df, fit_gs_in.df), (28, 24));
     assert_approx_eq(fit_gs_sh.rss, 3.280_715_191_234, 1e-5, 1e-5, "global_shared RSS");
     assert_approx_eq(fit_gs_in.rss, 3.178_629_705_770, 1e-5, 1e-5, "independent 3-curve RSS");
@@ -1284,54 +1278,42 @@ fn r_4_5_2_noisy_model_comparison_oracles_competition_ki_rat43_global_shared_and
     assert_approx_eq(find_param_ds(&fit_gs_sh, 0, "K").estimate, 0.320_410_639_003, 1e-6, 1e-5, "shared K est");
     assert_approx_eq(find_param_ds(&fit_gs_sh, 0, "K").se, 0.001_635_913_587, 1e-5, 1e-4, "shared K SE");
     let f_gs = compare_models_f_test(fit_gs_sh.rss, fit_gs_sh.df, fit_gs_in.rss, fit_gs_in.df, 0.05).unwrap();
-    assert_eq!((f_gs.df_num, f_gs.df_den), (4, 24));
+    assert_eq!(f_gs.df_num, 4);
+    assert_eq!(f_gs.df_den, 24);
+    assert!(!f_gs.preferred_complex_model);
     assert_approx_eq(f_gs.f_stat, 0.192_697_158_676, 1e-5, 1e-5, "global_shared vs indep F");
     assert_approx_eq(f_gs.p_value, 9.398_414_473_949e-1, 1e-5, 1e-5, "global_shared vs indep p");
-    assert!(!f_gs.preferred_complex_model);
 
     // 4. Noisy 4-curve Gaddum/Schild (`SchildSlope = 1` vs `SchildSlope` free) extra-SS F
     let log_ag: Vec<f64> = (-20..=-7).map(|i| i as f64 * 0.5).collect();
-    let ant_c = [0.0_f64, 1e-8, 1e-7, 1e-6];
     let base_sh_e = [0.7, -0.6, 0.5, -0.8, 0.6, -0.5, 0.8, -0.7, 0.4, -0.6, 0.5, -0.4, 0.6, -0.5];
-    let sh_scales = [1.0, -1.0, 0.9, -0.8];
-    let sh_cols: Vec<Vec<f64>> = ant_c
-        .iter()
-        .zip(sh_scales)
-        .map(|(&b, sc)| {
+    let ds_sh: Vec<DatasetSeries> = [(0.0_f64, 1.0, "0.0 M"), (1e-8, -1.0, "1e-8 M"), (1e-7, 0.9, "1e-7 M"), (1e-6, -0.8, "1e-6 M")]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (b, sc, lbl))| {
             let log_dr = if b > 0.0 { (1.0 + (b * 10_f64.powf(8.2)).powf(1.35)).log10() } else { 0.0 };
-            log_ag.iter().zip(base_sh_e).map(|(&x, e)| 8.0 + 94.0 / (1.0 + 10_f64.powf((-7.8 + log_dr - x) * 1.15)) + e * sc).collect()
+            let ys: Vec<f64> =
+                log_ag.iter().zip(base_sh_e).map(|(&x, e)| 8.0 + 94.0 / (1.0 + 10_f64.powf((-7.8 + log_dr - x) * 1.15)) + e * sc).collect();
+            series_xy(i, lbl, &log_ag, &ys)
         })
         .collect();
-    let ant_labels = ["0.0 M", "1e-8 M", "1e-7 M", "1e-6 M"];
-    let ds_sh: Vec<DatasetSeries> = ant_labels.iter().enumerate().map(|(i, lbl)| series_xy(i, lbl, &log_ag, &sh_cols[i])).collect();
     let m_sh = get_builtin_model("ec50_shift_gaddum_schild").unwrap();
-    let common_sh_rules = |schild_rule: ParameterRule| SolverConfig {
-        parameter_rules: vec![
-            rule_shared_bounds("Bottom", Some(8.0), None, None),
-            rule_shared_bounds("Top", Some(102.0), None, None),
-            rule_shared_bounds("LogEC50", Some(-7.8), None, None),
-            rule_shared_bounds("HillSlope", Some(1.15), Some(0.1), Some(5.0)),
-            rule_shared_bounds("pA2", Some(8.2), None, None),
-            schild_rule,
-            ParameterRule {
-                name: "AntagConc".to_owned(),
-                scope: ParameterScope::ColumnTitleConstant,
-                initial_override: None,
-                lower_bound: None,
-                upper_bound: None,
-            },
-        ],
-        max_iters: 2000,
-        ..SolverConfig::default()
+    let common_sh_rules = |schild_rule: ParameterRule| {
+        cfg_max_iters(
+            vec![
+                rule_shared_bounds("Bottom", Some(8.0), None, None),
+                rule_shared_bounds("Top", Some(102.0), None, None),
+                rule_shared_bounds("LogEC50", Some(-7.8), None, None),
+                rule_shared_bounds("HillSlope", Some(1.15), Some(0.1), Some(5.0)),
+                rule_shared_bounds("pA2", Some(8.2), None, None),
+                schild_rule,
+                rule_col_title("AntagConc"),
+            ],
+            2000,
+        )
     };
-    let fit_sh_u = fit_nonlinear(m_sh.as_ref(), &ds_sh, &HookContext::default(), &common_sh_rules(rule_const("SchildSlope", 1.0))).unwrap();
-    let fit_sh_f = fit_nonlinear(
-        m_sh.as_ref(),
-        &ds_sh,
-        &HookContext::default(),
-        &common_sh_rules(rule_shared_bounds("SchildSlope", Some(1.3), Some(0.1), Some(5.0))),
-    )
-    .unwrap();
+    let fit_sh_u = fit_with(m_sh.as_ref(), &ds_sh, &common_sh_rules(rule_const("SchildSlope", 1.0)));
+    let fit_sh_f = fit_with(m_sh.as_ref(), &ds_sh, &common_sh_rules(rule_shared_bounds("SchildSlope", Some(1.3), Some(0.1), Some(5.0))));
     assert_eq!((fit_sh_u.df, fit_sh_f.df), (51, 50));
     assert_approx_eq(fit_sh_u.rss, 1_366.052_589_841, 1e-3, 1e-6, "Schild unity RSS");
     assert_approx_eq(fit_sh_f.rss, 17.285_707_497, 1e-4, 1e-6, "Schild free RSS");
@@ -1349,8 +1331,9 @@ fn r_4_5_2_noisy_model_comparison_oracles_competition_ki_rat43_global_shared_and
         "noisy Schild free",
     );
     let f_sh = compare_models_f_test(fit_sh_u.rss, fit_sh_u.df, fit_sh_f.rss, fit_sh_f.df, 0.05).unwrap();
-    assert_eq!((f_sh.df_num, f_sh.df_den), (1, 50));
+    assert_eq!(f_sh.df_num, 1);
+    assert_eq!(f_sh.df_den, 50);
+    assert!(f_sh.preferred_complex_model);
     assert_approx_eq(f_sh.f_stat, 3_901.393_340_638, 1e-2, 1e-5, "Schild unity vs free F");
     assert_approx_eq(f_sh.p_value, 4.059_154_105_024e-49, 1e-51, 1e-4, "Schild unity vs free p");
-    assert!(f_sh.preferred_complex_model);
 }

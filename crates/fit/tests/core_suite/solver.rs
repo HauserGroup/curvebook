@@ -1,98 +1,36 @@
 //! Nonlinear solver convergence, weighting, ROUT outlier detection, Poisson IRLS, bounds, Jacobian, inverse interpolation, and pre-summarized extraction.
 
-use crate::common::cell_num;
-use crate::common::cfg_fast;
-use crate::common::cfg_rules;
-use crate::common::dsl_compile;
-use crate::common::exec_lin;
-use crate::common::exec_nl;
-use crate::common::exec_nl_res;
-use crate::common::find_param;
-use crate::common::find_tab;
-use crate::common::fit_default;
-use crate::common::fit_with;
-use crate::common::mean_sd_n;
-use crate::common::mv_sheet_num;
-use crate::common::nl_fast;
-use crate::common::param_val;
-use crate::common::rule_col_title;
-use crate::common::rule_const;
-use crate::common::rule_local_bounds;
-use crate::common::rule_local_init;
-use crate::common::rule_per_ds;
-use crate::common::rule_shared;
-use crate::common::series_eval;
-use crate::common::series_xy;
-use crate::common::tab_row;
-use crate::common::xy_sheet;
-use crate::common::xy_sheet_single;
-use crate::common::xy_sheet_staggered;
-use curvebook_doc::AnalysisKind;
-use curvebook_doc::AnalysisSpec;
-use curvebook_doc::Cell;
-use curvebook_doc::CellCoord;
-use curvebook_doc::ChecklistStatus;
-use curvebook_doc::CiBound;
-use curvebook_doc::ConfidenceLevel;
-use curvebook_doc::DataSheet;
-use curvebook_doc::FitMethod;
-use curvebook_doc::GroupedTable;
-use curvebook_doc::HookSource;
-use curvebook_doc::LevelOrderSpec;
-use curvebook_doc::LinearRegressionSpec;
-use curvebook_doc::MultipleVariablesTable;
-use curvebook_doc::NonlinearFitSpec;
-use curvebook_doc::ResultCell;
-use curvebook_doc::ResultSheet;
-use curvebook_doc::ResultStatus;
-use curvebook_doc::ResultTab;
-use curvebook_doc::SheetId;
-use curvebook_doc::SubcolumnMode;
-use curvebook_doc::TableArchetype;
-use curvebook_doc::VariableColumn;
-use curvebook_doc::VariableRole;
-use curvebook_doc::VariableSource;
-use curvebook_doc::WeightingScheme;
-use curvebook_doc::XColumnMode;
-use curvebook_doc::XyTable;
-use curvebook_fit::detect_dose_response_x_scale_mismatch;
-use curvebook_fit::detect_log_x_scale_mismatch;
-use curvebook_fit::detect_raw_non_log10_x_scale;
-use curvebook_fit::diagnostics::anderson_darling_test;
-use curvebook_fit::diagnostics::compute_covariance_diagnostics;
-use curvebook_fit::diagnostics::rout_detect_outliers;
-use curvebook_fit::error::FitError;
-use curvebook_fit::error::FitStatus;
-use curvebook_fit::error::ParameterNote;
-use curvebook_fit::format_model_equation_tex_for_dataset;
-use curvebook_fit::format_polynomial_equation_tex;
-use curvebook_fit::get_builtin_model;
-use curvebook_fit::is_log_x_equation_id;
+use std::collections::HashMap;
+
+use crate::common::{
+    cell_num, cfg_fast, cfg_rules, dsl_compile, exec_lin, exec_nl, exec_nl_res, find_param, find_tab, fit_default, fit_with, mean_sd_n, mv_sheet_num,
+    nl_fast, param_val, rule_col_title, rule_const, rule_local_bounds, rule_local_init, rule_per_ds, rule_shared, series_eval, series_xy, tab_row,
+    xy_sheet, xy_sheet_single, xy_sheet_staggered,
+};
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, Cell, CellCoord, ChecklistStatus, CiBound, ConfidenceLevel, DataSheet, FitMethod, GroupedTable, HookSource,
+    LevelOrderSpec, LinearRegressionSpec, MultipleVariablesTable, NonlinearFitSpec, ResultCell, ResultSheet, ResultStatus, ResultTab, SheetId,
+    SubcolumnMode, TableArchetype, VariableColumn, VariableRole, VariableSource, WeightingScheme, XColumnMode, XyTable,
+};
+use curvebook_fit::diagnostics::{anderson_darling_test, compute_covariance_diagnostics, rout_detect_outliers};
+use curvebook_fit::error::{FitError, FitStatus, ParameterNote};
 use curvebook_fit::library::ParametricModel;
-use curvebook_fit::linear::SimpleLinearOptions;
-use curvebook_fit::linear::compare_linear_lines;
-use curvebook_fit::linear::simple_linear_regression;
-use curvebook_fit::log_x_counterpart_equation_id;
-use curvebook_fit::non_log_counterpart_equation_id;
-use curvebook_fit::result::execute_analysis;
-use curvebook_fit::result::execute_nonlinear_analysis;
-use curvebook_fit::solver::SolverConfig;
-use curvebook_fit::solver::fit_nonlinear;
-use curvebook_fit::suggested_default_dose_response_equation;
-use curvebook_fit::types::DataPoint;
-use curvebook_fit::types::EquationCategory;
-use curvebook_fit::types::HookContext;
-use curvebook_fit::types::MultivarExtractionSpec;
-use curvebook_fit::types::UnknownResponse;
-use curvebook_fit::types::extract_datasets_from_sheet;
-use curvebook_fit::types::extract_datasets_from_sheet_with_options;
-use curvebook_fit::types::parse_leading_number;
+use curvebook_fit::linear::{SimpleLinearOptions, compare_linear_lines, simple_linear_regression};
+use curvebook_fit::result::{execute_analysis, execute_nonlinear_analysis};
+use curvebook_fit::solver::{SolverConfig, fit_nonlinear};
+use curvebook_fit::types::{
+    DataPoint, EquationCategory, HookContext, MultivarExtractionSpec, UnknownResponse, extract_datasets_from_sheet,
+    extract_datasets_from_sheet_with_options, parse_leading_number,
+};
+use curvebook_fit::{
+    detect_dose_response_x_scale_mismatch, detect_log_x_scale_mismatch, detect_raw_non_log10_x_scale, format_model_equation_tex_for_dataset,
+    format_polynomial_equation_tex, get_builtin_model, is_log_x_equation_id, log_x_counterpart_equation_id, non_log_counterpart_equation_id,
+    suggested_default_dose_response_equation,
+};
 use curvebook_math::SafeClamp;
-use curvebook_math::dist::norm_ppf;
-use curvebook_math::dist::student_t_two_sided_isf;
+use curvebook_math::dist::{norm_ppf, student_t_two_sided_isf};
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_testkit::metrics::assert_approx_eq;
-use std::collections::HashMap;
 
 #[test]
 fn fa_sec07_02_irls_outer_convergence_iterations_and_poisson_deviance_guard() {

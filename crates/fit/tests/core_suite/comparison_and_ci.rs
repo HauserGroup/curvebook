@@ -1,65 +1,19 @@
 //! Model comparison, identifiability, profile-likelihood CIs, robust Cauchy suppression, unstable-fit masking, and dataset display labels.
 
-use crate::common::cell_num;
-use crate::common::cfg_rules;
-use crate::common::dsl_compile;
-use crate::common::exec_nl;
-use crate::common::find_param;
-use crate::common::find_tab;
-use crate::common::fit_default;
-use crate::common::fit_with;
-use crate::common::nl_fast;
-use crate::common::param_val;
-use crate::common::rule_const;
-use crate::common::rule_local_init;
-use crate::common::rule_shared;
-use crate::common::rule_shared_bounds;
-use crate::common::rule_shared_init;
-use crate::common::series_replicates;
-use crate::common::series_xy;
-use crate::common::tab_row;
-use crate::common::unit_cov_1d;
-use crate::common::unwrap_finite_ci;
-use crate::common::xy_sheet;
-use crate::common::xy_sheet_replicates;
-use crate::common::xy_sheet_single;
-use curvebook_doc::Cell;
-use curvebook_doc::ChecklistStatus;
-use curvebook_doc::CiBound;
-use curvebook_doc::ConfidenceLevel;
-use curvebook_doc::DataSheet;
-use curvebook_doc::ErrorCode;
-use curvebook_doc::FitMethod;
-use curvebook_doc::ModelComparisonSpec;
-use curvebook_doc::NonlinearFitSpec;
-use curvebook_doc::ParameterRule;
-use curvebook_doc::ParameterScope;
-use curvebook_doc::ResultCell;
-use curvebook_doc::ResultSheet;
-use curvebook_doc::ResultStatus;
-use curvebook_doc::ResultTabKind;
-use curvebook_doc::SubcolumnMode;
-use curvebook_doc::TableArchetype;
-use curvebook_doc::WeightingScheme;
-use curvebook_doc::XyTable;
-use curvebook_fit::NonlinearFitResult;
-use curvebook_fit::compute_deviance_profile_likelihood_cis;
-use curvebook_fit::compute_rsdr;
-use curvebook_fit::diagnostics::compare_models_f_test;
-use curvebook_fit::diagnostics::compute_profile_likelihood_cis;
-use curvebook_fit::error::FitError;
-use curvebook_fit::error::FitIdentifiability;
-use curvebook_fit::error::FitStatus;
-use curvebook_fit::error::ParameterNote;
-use curvebook_fit::get_builtin_model;
-use curvebook_fit::solver::InferenceAvailability;
-use curvebook_fit::solver::ModelComparisonOutcome;
-use curvebook_fit::solver::SolverConfig;
-use curvebook_fit::solver::compare_models;
-use curvebook_fit::solver::compare_models_checked;
-use curvebook_fit::solver::fit_nonlinear;
-use curvebook_fit::types::DatasetSeries;
-use curvebook_fit::types::HookContext;
+use crate::common::{
+    cell_num, cfg_rules, dsl_compile, exec_nl, find_param, find_tab, fit_default, fit_with, nl_fast, param_val, rule_const, rule_local_init,
+    rule_shared, rule_shared_bounds, rule_shared_init, series_replicates, series_xy, tab_row, unit_cov_1d, unwrap_finite_ci, xy_sheet,
+    xy_sheet_replicates, xy_sheet_single,
+};
+use curvebook_doc::{
+    Cell, ChecklistStatus, CiBound, ConfidenceLevel, DataSheet, ErrorCode, FitMethod, ModelComparisonSpec, NonlinearFitSpec, ParameterRule,
+    ParameterScope, ResultCell, ResultSheet, ResultStatus, ResultTabKind, SubcolumnMode, TableArchetype, WeightingScheme, XyTable,
+};
+use curvebook_fit::diagnostics::{compare_models_f_test, compute_profile_likelihood_cis};
+use curvebook_fit::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
+use curvebook_fit::solver::{InferenceAvailability, ModelComparisonOutcome, SolverConfig, compare_models, compare_models_checked, fit_nonlinear};
+use curvebook_fit::types::{DatasetSeries, HookContext};
+use curvebook_fit::{NonlinearFitResult, compute_deviance_profile_likelihood_cis, compute_rsdr, get_builtin_model};
 use curvebook_testkit::metrics::assert_approx_eq;
 
 #[test]

@@ -22,6 +22,35 @@ use crate::common::{
     mv_empty, mv_sheet, mv_sheet_roles, mv_table, num, raw_sheet, sheet, str_vec, txt, xy_3sub, xy_3sub_clean, xy_single,
 };
 
+fn cell_num(s: &DataSheet, r: usize, c: usize) -> Option<f64> {
+    s.cell(CellCoord::new(r, c, 0)).and_then(Cell::active_number)
+}
+
+fn hdr_spec(filter: ImportFilterSpec) -> ImportLinkSpec {
+    ImportLinkSpec { source: LinkSource::Clipboard, filter, placement: ImportPlacementSpec { propagate_title_header: true, ..Default::default() } }
+}
+
+fn file_hdr_spec(path: &str, delimiter: char, filter: ImportFilterSpec) -> ImportLinkSpec {
+    ImportLinkSpec {
+        source: LinkSource::ExternalDelimitedFile { path: path.to_owned(), delimiter, decimal_separator: '.' },
+        filter,
+        placement: ImportPlacementSpec { propagate_title_header: true, ..Default::default() },
+    }
+}
+
+fn select_spec(filter_formula: Option<&str>, target_archetype: TableKind) -> TransformAnalysisSpec {
+    TransformAnalysisSpec::SelectAndTransform {
+        filter_formula: filter_formula.map(str::to_owned),
+        target_archetype,
+        derived_columns: Vec::new(),
+        complete_rows_only: false,
+        subject_column: None,
+        row_title_column: None,
+        contingency_count_column: None,
+        include_variable_name_prefixes: false,
+    }
+}
+
 // ============================================================================
 // 1. Formula Parser, Evaluator, Functions, NA Propagation, and DAG
 // ============================================================================
@@ -274,21 +303,7 @@ fn normalize_baseline_transpose_prune_and_select() {
     assert!((5..=10).contains(&log_n));
 
     // Select & Transform (predicate -> Column, TopN -> XY).
-    let sel_out = execute_transform(
-        &xy,
-        &TransformAnalysisSpec::SelectAndTransform {
-            filter_formula: Some(String::from("X >= 2 AND X <= 3")),
-            target_archetype: TableKind::Column,
-            derived_columns: Vec::new(),
-            complete_rows_only: false,
-            subject_column: None,
-            row_title_column: None,
-            contingency_count_column: None,
-            include_variable_name_prefixes: false,
-        },
-        &ctx,
-    )
-    .unwrap();
+    let sel_out = execute_transform(&xy, &select_spec(Some("X >= 2 AND X <= 3"), TableKind::Column), &ctx).unwrap();
     assert_eq!((sel_out.data_sheet.kind(), sel_out.data_sheet.archetype.row_count()), (TableKind::Column, 2));
 
     let top1 = execute_select(&xy, &[SelectRule::TopN { column: 0, n: 1 }], TableKind::Xy, &ctx).unwrap();
@@ -485,21 +500,7 @@ fn select_and_transform_selected_columns_into_xy_column_and_grouped() {
     let master = build_wf29_wf31_master_sheet();
 
     let ctx_xy = TransformContext { selected_data_sets: vec![3, 5], ..Default::default() };
-    let xy_out = execute_transform(
-        &master,
-        &TransformAnalysisSpec::SelectAndTransform {
-            filter_formula: Some(String::from("Dose > 0 && Response > Baseline")),
-            target_archetype: TableKind::Xy,
-            derived_columns: Vec::new(),
-            complete_rows_only: false,
-            subject_column: None,
-            row_title_column: None,
-            contingency_count_column: None,
-            include_variable_name_prefixes: false,
-        },
-        &ctx_xy,
-    )
-    .unwrap();
+    let xy_out = execute_transform(&master, &select_spec(Some("Dose > 0 && Response > Baseline"), TableKind::Xy), &ctx_xy).unwrap();
     let xy = as_xy(&xy_out.data_sheet);
     assert_eq!(
         (xy.x_title.as_str(), xy.data_sets.len(), xy.data_sets[0].title.as_str(), xy.row_count(), xy.row_titles.as_slice()),
@@ -911,65 +912,52 @@ fn import_link_pipeline_filters_baseline_unstack_and_frozen_parity() {
         ..Default::default()
     };
     let mut win_target = col_empty("win-1", 2, 2);
-    let win_spec = ImportLinkSpec {
-        source: LinkSource::ExternalDelimitedFile { path: String::from("assay.csv"), delimiter: ',', decimal_separator: '.' },
-        filter,
-        placement: ImportPlacementSpec {
-            mode: PlacementMode::Overwrite,
-            anchor: CellCoord::new(0, 0, 0),
-            propagate_title_header: true,
-            skip_contiguous_blanks: false,
-            transpose: false,
-        },
-    };
-    let win_rep = import_csv(&mut win_target, "Dose,RespA,RespB\n0,10,20\n1,15,25*\n2,20,30\n3,25,35\n", &win_spec).unwrap();
+    let win_rep =
+        import_csv(&mut win_target, "Dose,RespA,RespB\n0,10,20\n1,15,25*\n2,20,30\n3,25,35\n", &file_hdr_spec("assay.csv", ',', filter)).unwrap();
+    let wc = as_col(&win_target);
     assert_eq!(
         (
             win_rep.rows_placed,
-            as_col(&win_target).data_sets[0].title.as_str(),
-            as_col(&win_target).data_sets[1].title.as_str(),
-            win_target.cell(CellCoord::new(0, 0, 0)).and_then(Cell::active_number),
-            win_target.cell(CellCoord::new(1, 1, 0)).and_then(Cell::active_number),
+            wc.data_sets[0].title.as_str(),
+            wc.data_sets[1].title.as_str(),
+            cell_num(&win_target, 0, 0),
+            cell_num(&win_target, 1, 1)
         ),
         (2, "RespA", "RespB", Some(10.0), Some(30.0))
     );
 
     let mut target = col_empty("tgt-1", 2, 2);
-    let mut spec = clipboard_spec(
-        PlacementMode::Overwrite,
-        CellCoord::new(0, 0, 0),
+    let spec = file_hdr_spec(
+        "assay.csv",
+        ',',
         ImportFilterSpec { baseline: Some((0, BaselineOperation::Difference)), parse_asterisk_exclusions: true, ..Default::default() },
     );
-    spec.source = LinkSource::ExternalDelimitedFile { path: String::from("assay.csv"), delimiter: ',', decimal_separator: '.' };
-    spec.placement.propagate_title_header = true;
     let rep = import_csv(&mut target, "ColA,ColB\n10,20\n15,25*\n", &spec).unwrap();
     assert_eq!(
         (rep.target_range.start, rep.target_range.end, target.linked_regions[0].border_color()),
         (CellCoord::new(0, 0, 0), CellCoord::new(1, 1, 0), Some(LinkBorderColor::Charcoal))
     );
     assert_eq!(
-        (
-            target.cell(CellCoord::new(0, 1, 0)).unwrap().active_number(),
-            target.cell(CellCoord::new(1, 0, 0)).unwrap().active_number(),
-            target.cell(CellCoord::new(1, 1, 0)).unwrap().excluded,
-        ),
+        (cell_num(&target, 0, 1), cell_num(&target, 1, 0), target.cell(CellCoord::new(1, 1, 0)).unwrap().excluded),
         (Some(10.0), Some(0.0), true)
     );
 
     let mut unstack_tgt = col_empty("unstack-1", 2, 2);
-    let unstack_spec = ImportLinkSpec {
-        source: LinkSource::Clipboard,
-        filter: ImportFilterSpec { row_window: Some((1, 10)), unstack_group_column: Some(0), parse_asterisk_exclusions: true, ..Default::default() },
-        placement: ImportPlacementSpec { propagate_title_header: true, ..Default::default() },
-    };
+    let unstack_spec = hdr_spec(ImportFilterSpec {
+        row_window: Some((1, 10)),
+        unstack_group_column: Some(0),
+        parse_asterisk_exclusions: true,
+        ..Default::default()
+    });
     import_csv(&mut unstack_tgt, "Group,Value\nCtrl,10\nTreat,20\nCtrl,12\nTreat,24*\n", &unstack_spec).unwrap();
+    let uc = as_col(&unstack_tgt);
     assert_eq!(
         (
-            as_col(&unstack_tgt).data_sets[0].title.as_str(),
-            as_col(&unstack_tgt).data_sets[1].title.as_str(),
-            unstack_tgt.cell(CellCoord::new(0, 0, 0)).unwrap().active_number(),
-            unstack_tgt.cell(CellCoord::new(1, 0, 0)).unwrap().active_number(),
-            unstack_tgt.cell(CellCoord::new(1, 1, 0)).unwrap().excluded,
+            uc.data_sets[0].title.as_str(),
+            uc.data_sets[1].title.as_str(),
+            cell_num(&unstack_tgt, 0, 0),
+            cell_num(&unstack_tgt, 1, 0),
+            unstack_tgt.cell(CellCoord::new(1, 1, 0)).unwrap().excluded
         ),
         ("Ctrl", "Treat", Some(10.0), Some(12.0), true)
     );
@@ -981,20 +969,10 @@ fn import_link_pipeline_filters_baseline_unstack_and_frozen_parity() {
 #[test]
 fn import_link_pipeline_aud01_06_baseline_aud01_12_predicate_and_thousands_parity() {
     let mut diff_tgt = col_empty("diff", 2, 2);
-    let mut diff_spec = clipboard_spec(
-        PlacementMode::Overwrite,
-        CellCoord::new(0, 0, 0),
-        ImportFilterSpec { baseline: Some((0, BaselineOperation::Difference)), ..Default::default() },
-    );
-    diff_spec.placement.propagate_title_header = true;
+    let mut diff_spec = hdr_spec(ImportFilterSpec { baseline: Some((0, BaselineOperation::Difference)), ..Default::default() });
     import_csv(&mut diff_tgt, "Base,Resp\n10,25\n20,50\n", &diff_spec).unwrap();
     assert_eq!(
-        (
-            diff_tgt.cell(CellCoord::new(0, 0, 0)).unwrap().active_number(),
-            diff_tgt.cell(CellCoord::new(0, 1, 0)).unwrap().active_number(),
-            diff_tgt.cell(CellCoord::new(1, 0, 0)).unwrap().active_number(),
-            diff_tgt.cell(CellCoord::new(1, 1, 0)).unwrap().active_number(),
-        ),
+        (cell_num(&diff_tgt, 0, 0), cell_num(&diff_tgt, 0, 1), cell_num(&diff_tgt, 1, 0), cell_num(&diff_tgt, 1, 1)),
         (Some(0.0), Some(15.0), Some(0.0), Some(30.0))
     );
 
@@ -1003,12 +981,7 @@ fn import_link_pipeline_aud01_06_baseline_aud01_12_predicate_and_thousands_parit
     diff_spec.filter.baseline = Some((0, BaselineOperation::Ratio));
     import_csv(&mut ratio_tgt, "Base,Resp\n0,25\n5,20\n", &diff_spec).unwrap();
     assert_eq!(
-        (
-            ratio_tgt.cell(CellCoord::new(0, 0, 0)),
-            ratio_tgt.cell(CellCoord::new(0, 1, 0)),
-            ratio_tgt.cell(CellCoord::new(1, 0, 0)).unwrap().active_number(),
-            ratio_tgt.cell(CellCoord::new(1, 1, 0)).unwrap().active_number(),
-        ),
+        (ratio_tgt.cell(CellCoord::new(0, 0, 0)), ratio_tgt.cell(CellCoord::new(0, 1, 0)), cell_num(&ratio_tgt, 1, 0), cell_num(&ratio_tgt, 1, 1)),
         (Some(&Cell::empty()), Some(&Cell::empty()), Some(1.0), Some(4.0))
     );
 
@@ -1029,31 +1002,19 @@ fn import_link_pipeline_aud01_06_baseline_aud01_12_predicate_and_thousands_parit
 
     // Thousands grouping over TSV.
     let mut tsv_tgt = col_empty("tsv", 2, 1);
-    let tsv_spec = ImportLinkSpec {
-        source: LinkSource::ExternalDelimitedFile { path: String::from("in.tsv"), delimiter: '\t', decimal_separator: '.' },
-        filter: ImportFilterSpec::default(),
-        placement: ImportPlacementSpec { propagate_title_header: true, ..Default::default() },
-    };
-    import_tsv(&mut tsv_tgt, "Dose\tSignal\n1,234.56\t2,500.00\n", &tsv_spec).unwrap();
-    assert_eq!(
-        (tsv_tgt.cell(CellCoord::new(0, 0, 0)).unwrap().active_number(), tsv_tgt.cell(CellCoord::new(0, 1, 0)).unwrap().active_number()),
-        (Some(1234.56), Some(2500.0))
-    );
+    import_tsv(&mut tsv_tgt, "Dose\tSignal\n1,234.56\t2,500.00\n", &file_hdr_spec("in.tsv", '\t', Default::default())).unwrap();
+    assert_eq!(cell_num(&tsv_tgt, 0, 0), Some(1234.56));
+    assert_eq!(cell_num(&tsv_tgt, 0, 1), Some(2500.0));
 
     // AUD-01-12: exclude_row_predicate flags matching rows atomically; bad predicates leave target unmodified.
     let mut pred_tgt = col_empty("c1", 2, 2);
-    let pred_link = ImportLinkSpec {
-        source: LinkSource::ExternalDelimitedFile { path: String::from("in.csv"), delimiter: ',', decimal_separator: '.' },
-        filter: ImportFilterSpec { exclude_row_predicate: Some(String::from("B > 10")), ..Default::default() },
-        placement: ImportPlacementSpec { propagate_title_header: true, ..Default::default() },
-    };
+    let pred_link = file_hdr_spec("in.csv", ',', ImportFilterSpec { exclude_row_predicate: Some(String::from("B > 10")), ..Default::default() });
     import_csv(&mut pred_tgt, "A,B\n1,20\n2,5\n", &pred_link).unwrap();
     assert!(pred_tgt.cell(CellCoord::new(0, 0, 0)).unwrap().excluded && pred_tgt.cell(CellCoord::new(0, 1, 0)).unwrap().excluded);
     assert!(!pred_tgt.cell(CellCoord::new(1, 0, 0)).unwrap().excluded && !pred_tgt.cell(CellCoord::new(1, 1, 0)).unwrap().excluded);
 
     let mut clean_tgt = col_empty("c2", 2, 2);
-    let bad_pred_link =
-        ImportLinkSpec { filter: ImportFilterSpec { exclude_row_predicate: Some(String::from("B > (")), ..Default::default() }, ..pred_link };
+    let bad_pred_link = file_hdr_spec("in.csv", ',', ImportFilterSpec { exclude_row_predicate: Some(String::from("B > (")), ..Default::default() });
     assert!(import_csv(&mut clean_tgt, "A,B\n1,20\n", &bad_pred_link).is_err());
     assert!(clean_tgt.linked_regions.is_empty());
 }
@@ -1061,68 +1022,39 @@ fn import_link_pipeline_aud01_06_baseline_aud01_12_predicate_and_thousands_parit
 #[test]
 fn import_link_pipeline_row_match_col_window_decimate_and_neg_zero() {
     let mut win_tgt = col_empty("rm-win", 2, 2);
-    let mut win_spec = clipboard_spec(
-        PlacementMode::Overwrite,
-        CellCoord::new(0, 0, 0),
-        ImportFilterSpec {
-            col_window: Some((1, 3)),
-            row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("ChA"), drop_column: true }),
-            ..ImportFilterSpec::default()
-        },
-    );
-    win_spec.placement.propagate_title_header = true;
+    let win_spec = hdr_spec(ImportFilterSpec {
+        col_window: Some((1, 3)),
+        row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("ChA"), drop_column: true }),
+        ..Default::default()
+    });
     let rep = import_csv(&mut win_tgt, "Drop,Chan,Time,Val\nX,ChA,0,1.5\nX,ChB,0,2.5\nX,ChA,5,3.5\n", &win_spec).unwrap();
     assert_eq!(
-        (
-            rep.rows_placed,
-            as_col(&win_tgt).data_sets[0].title.as_str(),
-            as_col(&win_tgt).data_sets[1].title.as_str(),
-            win_tgt.cell(CellCoord::new(1, 1, 0)).and_then(Cell::active_number),
-        ),
+        (rep.rows_placed, as_col(&win_tgt).data_sets[0].title.as_str(), as_col(&win_tgt).data_sets[1].title.as_str(), cell_num(&win_tgt, 1, 1)),
         (2, "Time", "Val", Some(3.5))
     );
 
-    let interleaved =
-        concat!("Channel,Time,A01\n", "Ch1,0,10\n", "Ch2,0,100\n", "Ch1,5,15\n", "Ch2,5,150\n", "Ch1,10,20\n", "Ch2,10,200\n", "Ch1,15,25\n");
+    let interleaved = "Channel,Time,A01\nCh1,0,10\nCh2,0,100\nCh1,5,15\nCh2,5,150\nCh1,10,20\nCh2,10,200\nCh1,15,25\n";
     let mut dec_tgt = col_empty("rm-dec", 2, 2);
-    let mut dec_spec = clipboard_spec(
-        PlacementMode::Overwrite,
-        CellCoord::new(0, 0, 0),
-        ImportFilterSpec {
-            decimate_every_k: Some(2),
-            row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("Ch2"), drop_column: true }),
-            ..ImportFilterSpec::default()
-        },
-    );
-    dec_spec.placement.propagate_title_header = true;
+    let dec_spec = hdr_spec(ImportFilterSpec {
+        decimate_every_k: Some(2),
+        row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("Ch2"), drop_column: true }),
+        ..Default::default()
+    });
     let dec_rep = import_csv(&mut dec_tgt, interleaved, &dec_spec).unwrap();
+    let dc = as_col(&dec_tgt);
     assert_eq!(
-        (
-            dec_rep.rows_placed,
-            as_col(&dec_tgt).data_sets[0].title.as_str(),
-            as_col(&dec_tgt).data_sets[1].title.as_str(),
-            dec_tgt.cell(CellCoord::new(0, 1, 0)).and_then(Cell::active_number),
-            dec_tgt.cell(CellCoord::new(1, 1, 0)).and_then(Cell::active_number),
-        ),
+        (dec_rep.rows_placed, dc.data_sets[0].title.as_str(), dc.data_sets[1].title.as_str(), cell_num(&dec_tgt, 0, 1), cell_num(&dec_tgt, 1, 1)),
         (2, "Time", "A01", Some(100.0), Some(200.0))
     );
 
     let mut nz_tgt = col_empty("rm-nz", 1, 1);
-    let nz_spec = clipboard_spec(
-        PlacementMode::Overwrite,
-        CellCoord::new(0, 0, 0),
-        ImportFilterSpec {
-            row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("0"), drop_column: true }),
-            ..ImportFilterSpec::default()
-        },
-    );
-    let nz_rep = import_csv(
-        &mut nz_tgt,
-        "Tag,Val\n-0.0,42\n1,99\n",
-        &ImportLinkSpec { placement: ImportPlacementSpec { propagate_title_header: true, ..nz_spec.placement }, ..nz_spec },
-    )
-    .unwrap();
-    assert_eq!((nz_rep.rows_placed, nz_tgt.cell(CellCoord::new(0, 0, 0)).and_then(Cell::active_number)), (1, Some(42.0)));
+    let nz_spec = hdr_spec(ImportFilterSpec {
+        row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("0"), drop_column: true }),
+        ..Default::default()
+    });
+    let nz_rep = import_csv(&mut nz_tgt, "Tag,Val\n-0.0,42\n1,99\n", &nz_spec).unwrap();
+    assert_eq!(nz_rep.rows_placed, 1);
+    assert_eq!(cell_num(&nz_tgt, 0, 0), Some(42.0));
 }
 
 #[test]
@@ -1354,56 +1286,29 @@ fn import_link_pipeline_preserves_blank_rows_before_window_and_promotes_post_tra
     // so live-link skip_rows/row_end match raw 0-based CSV row numbers.
     let raw_csv = "Meta preamble\n\nH1,H2\n10,20\n\n30,40\n50,60\n";
     let mut win_tgt = col_empty("t1e3-win", 2, 1);
-    let win_spec = ImportLinkSpec {
-        source: LinkSource::ExternalDelimitedFile { path: String::from("raw.csv"), delimiter: ',', decimal_separator: '.' },
-        filter: ImportFilterSpec { row_window: Some((2, 5)), ..ImportFilterSpec::default() },
-        placement: ImportPlacementSpec {
-            mode: PlacementMode::Overwrite,
-            anchor: CellCoord::new(0, 0, 0),
-            propagate_title_header: true,
-            skip_contiguous_blanks: false,
-            transpose: false,
-        },
-    };
+    let win_spec = file_hdr_spec("raw.csv", ',', ImportFilterSpec { row_window: Some((2, 5)), ..Default::default() });
     let win_rep = import_csv(&mut win_tgt, raw_csv, &win_spec).unwrap();
     let win_col = as_col(&win_tgt);
-    assert_eq!(win_col.data_sets[0].title, "H1", "blank row 1 must not shift H1,H2 above row_window=2");
-    assert_eq!(win_col.data_sets[1].title, "H2");
-    assert_eq!(win_rep.rows_placed, 3, "row_window=(2,5) must capture rows 3..=5 ([10,20], empty, [30,40]) and exclude row 6 ([50,60])");
+    assert_eq!(win_col.data_sets[0].title.as_str(), "H1");
+    assert_eq!(win_col.data_sets[1].title.as_str(), "H2");
+    assert_eq!(win_rep.rows_placed, 3);
     assert_eq!(
-        (
-            win_tgt.cell(CellCoord::new(0, 0, 0)).and_then(Cell::active_number),
-            win_tgt.cell(CellCoord::new(1, 0, 0)),
-            win_tgt.cell(CellCoord::new(2, 1, 0)).and_then(Cell::active_number),
-        ),
+        (cell_num(&win_tgt, 0, 0), win_tgt.cell(CellCoord::new(1, 0, 0)), cell_num(&win_tgt, 2, 1)),
         (Some(10.0), Some(&Cell::empty()), Some(40.0))
     );
 
     // T1E-3 (2): DelimitedText + transpose + propagate_title_header promotes row 0 of transposed
     // grid to column headers and excludes it from placed data rows.
     let mut tr_tgt = col_empty("t1e3-tr", 2, 2);
-    let tr_spec = ImportLinkSpec {
-        source: LinkSource::Clipboard,
-        filter: ImportFilterSpec::default(),
-        placement: ImportPlacementSpec {
-            mode: PlacementMode::Overwrite,
-            anchor: CellCoord::new(0, 0, 0),
-            propagate_title_header: true,
-            skip_contiguous_blanks: false,
-            transpose: true,
-        },
-    };
+    let mut tr_spec = hdr_spec(ImportFilterSpec::default());
+    tr_spec.placement.transpose = true;
     let tr_rep = import_csv(&mut tr_tgt, "Control,10,20\nTreated,15,25\n", &tr_spec).unwrap();
     let tr_col = as_col(&tr_tgt);
-    assert_eq!(tr_rep.rows_placed, 2, "transposed header row must not remain as text data row 0");
-    assert_eq!((tr_col.data_sets[0].title.as_str(), tr_col.data_sets[1].title.as_str()), ("Control", "Treated"));
+    assert_eq!(tr_rep.rows_placed, 2);
+    assert_eq!(tr_col.data_sets[0].title.as_str(), "Control");
+    assert_eq!(tr_col.data_sets[1].title.as_str(), "Treated");
     assert_eq!(
-        (
-            tr_tgt.cell(CellCoord::new(0, 0, 0)).and_then(Cell::active_number),
-            tr_tgt.cell(CellCoord::new(0, 1, 0)).and_then(Cell::active_number),
-            tr_tgt.cell(CellCoord::new(1, 0, 0)).and_then(Cell::active_number),
-            tr_tgt.cell(CellCoord::new(1, 1, 0)).and_then(Cell::active_number),
-        ),
+        (cell_num(&tr_tgt, 0, 0), cell_num(&tr_tgt, 0, 1), cell_num(&tr_tgt, 1, 0), cell_num(&tr_tgt, 1, 1)),
         (Some(10.0), Some(15.0), Some(20.0), Some(25.0))
     );
 }

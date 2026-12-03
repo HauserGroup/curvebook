@@ -2,79 +2,26 @@
 //!
 //! References: Akaike (1974); Hurvich & Tsai (1989); Shapiro & Wilk (1965); Royston (1992); Motulsky & Brown (2006); Moré (1978).
 
-use crate::common::assert_ci_cell;
-use crate::common::cell_num;
-use crate::common::cfg_rules;
-use crate::common::dsl_compile;
-use crate::common::exec_lin;
-use crate::common::exec_nl;
-use crate::common::exec_nl_res;
-use crate::common::find_tab;
-use crate::common::fit_default;
-use crate::common::fit_with;
-use crate::common::mean_sd_n;
-use crate::common::nl_fast;
-use crate::common::param_val;
-use crate::common::rule_const;
-use crate::common::rule_local;
-use crate::common::rule_local_bounds;
-use crate::common::rule_shared;
-use crate::common::series_from_pts;
-use crate::common::series_xy;
-use crate::common::tab_row;
-use crate::common::unwrap_finite_ci;
-use crate::common::xy_pts;
-use crate::common::xy_sheet_single;
-use curvebook_doc::Cell;
-use curvebook_doc::ChecklistStatus;
-use curvebook_doc::CiBound;
-use curvebook_doc::DataSheet;
-use curvebook_doc::FitMethod;
-use curvebook_doc::LinearRegressionSpec;
-use curvebook_doc::ModelComparisonSpec;
-use curvebook_doc::NonlinearFitSpec;
-use curvebook_doc::ResultCell;
-use curvebook_doc::ResultStatus;
-use curvebook_doc::ResultTab;
-use curvebook_doc::ResultTabKind;
-use curvebook_doc::SheetId;
-use curvebook_doc::SourceCellId;
-use curvebook_doc::SubcolumnMode;
-use curvebook_doc::TableArchetype;
-use curvebook_doc::WeightingScheme;
-use curvebook_doc::XyTable;
-use curvebook_fit::DataPoint;
-use curvebook_fit::DatasetSeries;
-use curvebook_fit::DemingOptions;
-use curvebook_fit::FitError;
-use curvebook_fit::FitStatus;
-use curvebook_fit::HookContext;
-use curvebook_fit::ModelComparisonOutcome;
-use curvebook_fit::ParametricModel;
-use curvebook_fit::SimpleLinearOptions;
-use curvebook_fit::SolverConfig;
-use curvebook_fit::compare_models;
-use curvebook_fit::compare_models_checked;
-use curvebook_fit::deming_regression;
-use curvebook_fit::diagnostics::replicates_lack_of_fit;
-use curvebook_fit::diagnostics::rout_detect_outliers;
-use curvebook_fit::diagnostics::shapiro_wilk_test;
+use crate::common::{
+    assert_ci_cell, cell_num, cfg_rules, dsl_compile, exec_lin, exec_nl, exec_nl_res, find_tab, fit_default, fit_with, mean_sd_n, nl_fast, param_val,
+    rule_const, rule_local, rule_local_bounds, rule_shared, series_from_pts, series_xy, tab_row, unwrap_finite_ci, xy_pts, xy_sheet_single,
+};
+use curvebook_doc::{
+    Cell, ChecklistStatus, CiBound, DataSheet, FitMethod, LinearRegressionSpec, ModelComparisonSpec, NonlinearFitSpec, ResultCell, ResultStatus,
+    ResultTab, ResultTabKind, SheetId, SourceCellId, SubcolumnMode, TableArchetype, WeightingScheme, XyTable,
+};
+use curvebook_fit::diagnostics::{replicates_lack_of_fit, rout_detect_outliers, shapiro_wilk_test};
 use curvebook_fit::dsl::integrate_rk45;
-use curvebook_fit::get_builtin_model;
-use curvebook_fit::lilliefors_ks_test;
-use curvebook_fit::simple_linear_regression;
-use curvebook_math::DeterministicRng;
-use curvebook_math::SafeClamp;
-use curvebook_math::dist::lilliefors_p_value;
-use curvebook_math::dist::norm_cdf;
-use curvebook_math::dist::student_t_two_sided_p;
+use curvebook_fit::{
+    DataPoint, DatasetSeries, DemingOptions, FitError, FitStatus, HookContext, ModelComparisonOutcome, ParametricModel, SimpleLinearOptions,
+    SolverConfig, compare_models, compare_models_checked, deming_regression, get_builtin_model, lilliefors_ks_test, simple_linear_regression,
+};
+use curvebook_math::dist::{lilliefors_p_value, norm_cdf, student_t_two_sided_p};
 use curvebook_math::quad::gauss_legendre_64;
-use curvebook_math::special::erf;
-use curvebook_math::special::erfcx;
-use curvebook_math::special::gamma;
+use curvebook_math::special::{erf, erfcx, gamma};
 use curvebook_math::sum::SummaryMoments;
-use curvebook_testkit::assert_approx_eq;
-use curvebook_testkit::assert_close;
+use curvebook_math::{DeterministicRng, SafeClamp};
+use curvebook_testkit::{assert_approx_eq, assert_close};
 
 #[test]
 fn r1_s03_05_hypergeometric_functions_converge_or_return_none_strictly() {
@@ -378,16 +325,14 @@ fn assert_interp_rows(tab: &ResultTab, oracles: &[(f64, f64, f64, f64, f64, f64)
     }
 }
 
-#[test]
-fn r13_1_4pl_replicate_rout_outlier_and_inverse_ci_r_oracle() {
-    let sheet_id = "assay-std";
-    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, 10).unwrap();
+fn make_4pl_rout_assay_xy(extra_rows: usize) -> XyTable {
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, 8 + extra_rows).unwrap();
     let xs = [-9.0, -8.0, -7.0, -6.5, -6.0, -5.5, -5.0, -4.0];
     let noise_mat = [
         [-0.6, 0.2, 0.4],
         [0.5, -0.4, -0.1],
         [-0.3, 0.5, -0.2],
-        [0.4, 120.0, -0.3], // row 3, col 0, subcol 1 is an extreme ROUT outlier
+        [0.4, 120.0, -0.3], // row 3, col 0, subcol 1 is an extreme ROUT outlier (eliminated by ROUT Q=1%)
         [-0.5, 0.3, 0.2],
         [0.3, -0.5, 0.2],
         [-0.2, 0.4, -0.2],
@@ -400,14 +345,37 @@ fn r13_1_4pl_replicate_rout_outlier_and_inverse_ci_r_oracle() {
             xy.data_sets[0].cells[row][subcol] = Cell::number(y0 + eps);
         }
     }
+    xy
+}
+
+fn unwrap_ci_cell(cell: &ResultCell, ctx: &str) -> (f64, f64) {
+    match cell {
+        ResultCell::ConfidenceInterval { lower: CiBound::Finite(l), upper: CiBound::Finite(h) } => (*l, *h),
+        other => panic!("{ctx}: expected finite CI cell, got {other:?}"),
+    }
+}
+
+fn assert_ci_opt_bound(cell: &ResultCell, exp_lo: Option<f64>, exp_hi: Option<f64>, tol: f64, lbl: &str) {
+    let ResultCell::ConfidenceInterval { lower, upper } = cell else { panic!("{lbl}: expected ConfidenceInterval cell, got {cell:?}") };
+    for (side, bound, exp) in [("lo", lower, exp_lo), ("hi", upper, exp_hi)] {
+        match (bound, exp) {
+            (CiBound::Finite(a), Some(e)) => assert_close(*a, e, tol, &format!("{lbl} {side}")),
+            (CiBound::Open, None) => {}
+            other => panic!("{lbl} {side} mismatch: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn r13_1_4pl_replicate_rout_outlier_and_inverse_ci_r_oracle() {
+    let sheet_id = "assay-std";
+    let mut xy = make_4pl_rout_assay_xy(2);
     // Unknown row 8: 3 active replicates -> mean = 52.0 (m = 3).
     for (subcol, y) in [48.0, 52.0, 56.0].into_iter().enumerate() {
         xy.data_sets[0].cells[8][subcol] = Cell::number(y);
     }
     // Unknown row 9: subcol 1 excluded -> mean = 38.0 (m = 2), 2 active replicates in Replicates tab.
-    xy.data_sets[0].cells[9][0] = Cell::number(35.0);
-    xy.data_sets[0].cells[9][1] = Cell::excluded_number(999.0);
-    xy.data_sets[0].cells[9][2] = Cell::number(41.0);
+    xy.data_sets[0].cells[9] = vec![Cell::number(35.0), Cell::excluded_number(999.0), Cell::number(41.0)];
 
     let sheet = DataSheet::new(sheet_id, "4PL Replicate Assay", TableArchetype::Xy(xy)).unwrap();
     let mut nl = nl_fast("log_agonist_vs_response_4pl");
@@ -416,11 +384,7 @@ fn r13_1_4pl_replicate_rout_outlier_and_inverse_ci_r_oracle() {
 
     let result = exec_nl(&sheet, nl);
     assert_eq!(result.status, ResultStatus::UpToDate);
-    assert_eq!(
-        result.eliminated_outliers,
-        vec![SourceCellId { sheet_id: SheetId::new(sheet_id), row: 3, col: 0, subcol: 1 }],
-        "ROUT must record exact SourceCellId of the eliminated outlier"
-    );
+    assert_eq!(result.eliminated_outliers, vec![SourceCellId { sheet_id: SheetId::new(sheet_id), row: 3, col: 0, subcol: 1 }]);
 
     // R 4.5.2 stats::nls oracle on the 23 clean observations (df = 19, rss = 2.867595511063387).
     for (name, est, se) in [
@@ -472,18 +436,8 @@ fn r13_1_4pl_replicate_rout_outlier_and_inverse_ci_r_oracle() {
     );
 
     // At identical Y=52, averaging m=3 replicates strictly narrows the inverse prediction interval vs m=1.
-    let (mean_lo, mean_hi) = match mean_tab.rows[0][3] {
-        curvebook_doc::ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(l), upper: curvebook_doc::CiBound::Finite(h) } => {
-            (l, h)
-        }
-        ref other => panic!("expected finite CI cell, got {other:?}"),
-    };
-    let (rep_lo, rep_hi) = match rep_tab.rows[1][3] {
-        curvebook_doc::ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(l), upper: curvebook_doc::CiBound::Finite(h) } => {
-            (l, h)
-        }
-        ref other => panic!("expected finite CI cell, got {other:?}"),
-    };
+    let (mean_lo, mean_hi) = unwrap_ci_cell(&mean_tab.rows[0][3], "mean PI");
+    let (rep_lo, rep_hi) = unwrap_ci_cell(&rep_tab.rows[1][3], "rep PI");
     assert!((mean_hi - mean_lo) < (rep_hi - rep_lo), "replicate averaging (m=3) must narrow inverse PI relative to m=1");
 }
 
@@ -491,30 +445,8 @@ fn r13_1_4pl_replicate_rout_outlier_and_inverse_ci_r_oracle() {
 fn r13_1_4pl_inverse_interpolation_uniroot_edge_cases_r_oracle() {
     // D1 Provenance: R 4.5.2 (2025-10-31) `stats::nls` + `stats::uniroot` delta-method band crossing
     // (`crates/fit/tests/reference/d1_extended_fit_oracles.R`, 2026-11-27).
-    // Covers: near-top-plateau asymmetric CI / half-open PI & CI, near-bottom-plateau open lower CI/PI,
-    // out-of-X-range extrapolation notes, AboveTopPlateau / BelowBottomPlateau NaN + open bounds,
-    // and decreasing 4PL inhibitor (`log_inhibitor_vs_response_4pl`).
-    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, 15).unwrap();
-    let xs = [-9.0, -8.0, -7.0, -6.5, -6.0, -5.5, -5.0, -4.0];
-    let noise_mat = [
-        [-0.6, 0.2, 0.4],
-        [0.5, -0.4, -0.1],
-        [-0.3, 0.5, -0.2],
-        [0.4, 120.0, -0.3], // eliminated by ROUT Q=1%
-        [-0.5, 0.3, 0.2],
-        [0.3, -0.5, 0.2],
-        [-0.2, 0.4, -0.2],
-        [0.4, -0.3, -0.1],
-    ];
-    for (row, &x) in xs.iter().enumerate() {
-        xy.set_x_cell(row, Cell::number(x)).unwrap();
-        let y0 = 10.0 + 90.0 / (1.0 + 10.0_f64.powf((-6.2 - x) * 1.1));
-        for (subcol, &eps) in noise_mat[row].iter().enumerate() {
-            xy.data_sets[0].cells[row][subcol] = Cell::number(y0 + eps);
-        }
-    }
-    // 7 single-replicate edge-case unknown rows (rows 8..15):
     let edge_ys = [99.20, 99.65, 99.90, 10.30, 10.05, 105.0, 5.0];
+    let mut xy = make_4pl_rout_assay_xy(edge_ys.len());
     for (k, &yv) in edge_ys.iter().enumerate() {
         xy.data_sets[0].cells[8 + k][0] = Cell::number(yv);
     }
@@ -527,74 +459,54 @@ fn r13_1_4pl_inverse_interpolation_uniroot_edge_cases_r_oracle() {
 
     let tab = find_tab(&res, "nonlinear_interpolated_replicates");
     assert_eq!(tab.rows.len(), edge_ys.len());
-
-    let assert_bound = |cell: &curvebook_doc::ResultCell, exp_lo: Option<f64>, exp_hi: Option<f64>, tol: f64, lbl: &str| match cell {
-        curvebook_doc::ResultCell::ConfidenceInterval { lower, upper } => {
-            match (lower, exp_lo) {
-                (curvebook_doc::CiBound::Finite(a), Some(e)) => assert_close(*a, e, tol, &format!("{lbl} lo")),
-                (curvebook_doc::CiBound::Open, None) => {}
-                other => panic!("{lbl} lo mismatch: {other:?}"),
-            }
-            match (upper, exp_hi) {
-                (curvebook_doc::CiBound::Finite(a), Some(e)) => assert_close(*a, e, tol, &format!("{lbl} hi")),
-                (curvebook_doc::CiBound::Open, None) => {}
-                other => panic!("{lbl} hi mismatch: {other:?}"),
-            }
-        }
-        other => panic!("{lbl}: expected ConfidenceInterval cell, got {other:?}"),
-    };
-    let has_footnote_for = |row_1based: usize, needle: &str| -> bool {
+    let has_footnote_for = |row_1based: usize, needle: &str| {
         let prefix = format!("row {row_1based}, replicate 1");
         tab.footnotes.iter().any(|f| f.contains(&prefix) && f.contains(needle))
     };
 
-    // Row 0: Y = 99.20 -> in-range, strongly asymmetric finite CI, half-open upper PI.
-    assert_close(cell_num(&tab.rows[0][1]), -4.339_099_565_047, 5e-5, "y=99.20 x_hat");
-    assert_bound(&tab.rows[0][2], Some(-4.482_046_856_425), Some(-4.084_167_824_457), 5e-4, "y=99.20 CI");
-    assert_bound(&tab.rows[0][3], Some(-4.634_604_462_587), None, 5e-4, "y=99.20 PI");
+    type EdgeRow<'a> = (usize, &'a str, f64, f64, (Option<f64>, Option<f64>), (Option<f64>, Option<f64>), Option<(usize, &'a str)>);
+    let edge_oracles: &[EdgeRow<'_>] = &[
+        (0, "y=99.20", -4.339_099_565_047, 5e-5, (Some(-4.482_046_856_425), Some(-4.084_167_824_457)), (Some(-4.634_604_462_587), None), None),
+        (1, "y=99.65", -4.012_029_004_208, 1e-4, (Some(-4.294_086_736_996), None), (Some(-4.511_221_542_098), None), None),
+        (
+            2,
+            "y=99.90",
+            -3.522_673_462_472,
+            5e-4,
+            (Some(-4.133_825_384_196), None),
+            (Some(-4.422_293_522_654), None),
+            Some((11, "Extrapolated above")),
+        ),
+        (3, "y=10.30", -8.445_753_413_592, 1e-4, (None, Some(-8.164_160_662_917)), (None, Some(-7.910_580_359_981)), None),
+        (
+            4,
+            "y=10.05",
+            -9.122_781_169_738,
+            5e-4,
+            (None, Some(-8.358_646_195_336)),
+            (None, Some(-8.005_515_653_211)),
+            Some((13, "Extrapolated below")),
+        ),
+    ];
+    for &(r, lbl, xhat, xtol, (c_lo, c_hi), (p_lo, p_hi), footnote) in edge_oracles {
+        assert_close(cell_num(&tab.rows[r][1]), xhat, xtol, &format!("{lbl} x_hat"));
+        assert_ci_opt_bound(&tab.rows[r][2], c_lo, c_hi, 5e-4, &format!("{lbl} CI"));
+        assert_ci_opt_bound(&tab.rows[r][3], p_lo, p_hi, 5e-4, &format!("{lbl} PI"));
+        if let Some((r1, needle)) = footnote {
+            assert!(has_footnote_for(r1, needle), "expected {needle} footnote, got {:?}", tab.footnotes);
+        }
+    }
 
-    // Row 1: Y = 99.65 -> in-range near top plateau, half-open upper CI & PI.
-    assert_close(cell_num(&tab.rows[1][1]), -4.012_029_004_208, 1e-4, "y=99.65 x_hat");
-    assert_bound(&tab.rows[1][2], Some(-4.294_086_736_996), None, 5e-4, "y=99.65 CI");
-    assert_bound(&tab.rows[1][3], Some(-4.511_221_542_098), None, 5e-4, "y=99.65 PI");
-
-    // Row 2 (table row 11): Y = 99.90 -> extrapolated ABOVE measured X range [-9, -4], half-open upper CI & PI.
-    assert_close(cell_num(&tab.rows[2][1]), -3.522_673_462_472, 5e-4, "y=99.90 x_hat");
-    assert_bound(&tab.rows[2][2], Some(-4.133_825_384_196), None, 5e-4, "y=99.90 CI");
-    assert_bound(&tab.rows[2][3], Some(-4.422_293_522_654), None, 5e-4, "y=99.90 PI");
-    assert!(has_footnote_for(11, "Extrapolated above"), "expected above-range footnote, got {:?}", tab.footnotes);
-
-    // Row 3 (table row 12): Y = 10.30 -> near bottom plateau, half-open lower CI & PI.
-    assert_close(cell_num(&tab.rows[3][1]), -8.445_753_413_592, 1e-4, "y=10.30 x_hat");
-    assert_bound(&tab.rows[3][2], None, Some(-8.164_160_662_917), 5e-4, "y=10.30 CI");
-    assert_bound(&tab.rows[3][3], None, Some(-7.910_580_359_981), 5e-4, "y=10.30 PI");
-
-    // Row 4 (table row 13): Y = 10.05 -> extrapolated BELOW measured X range [-9, -4], half-open lower CI & PI.
-    assert_close(cell_num(&tab.rows[4][1]), -9.122_781_169_738, 5e-4, "y=10.05 x_hat");
-    assert_bound(&tab.rows[4][2], None, Some(-8.358_646_195_336), 5e-4, "y=10.05 CI");
-    assert_bound(&tab.rows[4][3], None, Some(-8.005_515_653_211), 5e-4, "y=10.05 PI");
-    assert!(has_footnote_for(13, "Extrapolated below"), "expected below-range footnote, got {:?}", tab.footnotes);
-
-    // Row 5 & 6 (table rows 14 & 15): AboveTopPlateau (105.0) and BelowBottomPlateau (5.0) -> Empty/NaN estimate, Unavailable CI/PI, explicit footnote tag.
+    // Row 5 & 6 (table rows 14 & 15): AboveTopPlateau (105.0) and BelowBottomPlateau (5.0)
     for (row_idx, row_1based, expected_tag) in [(5, 14, "AboveTopPlateau"), (6, 15, "BelowBottomPlateau")] {
         assert!(
-            matches!(tab.rows[row_idx][1], curvebook_doc::ResultCell::Empty)
-                || matches!(tab.rows[row_idx][1], curvebook_doc::ResultCell::Number { value, .. } if value.is_nan()),
-            "plateau violation row {row_idx} must not emit finite X_hat: {:?}",
-            tab.rows[row_idx][1]
+            matches!(tab.rows[row_idx][1], ResultCell::Empty) || matches!(tab.rows[row_idx][1], ResultCell::Number { value, .. } if value.is_nan())
         );
         for col_idx in [2, 3] {
-            assert!(
-                matches!(
-                    tab.rows[row_idx][col_idx],
-                    curvebook_doc::ResultCell::ConfidenceInterval {
-                        lower: curvebook_doc::CiBound::Unavailable,
-                        upper: curvebook_doc::CiBound::Unavailable
-                    }
-                ),
-                "{expected_tag} col {col_idx} expected Unavailable bounds, got {:?}",
-                tab.rows[row_idx][col_idx]
-            );
+            assert!(matches!(
+                tab.rows[row_idx][col_idx],
+                ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable }
+            ));
         }
         assert!(has_footnote_for(row_1based, expected_tag), "expected {expected_tag} footnote, got {:?}", tab.footnotes);
     }
@@ -605,8 +517,7 @@ fn r13_1_4pl_inverse_interpolation_uniroot_edge_cases_r_oracle() {
     let mut xy_inh = XyTable::new(SubcolumnMode::Single, 1, 14).unwrap();
     for (r, (&x, &e)) in x_inh.iter().zip(e_inh.iter()).enumerate() {
         xy_inh.set_x_cell(r, Cell::number(x)).unwrap();
-        let y = 12.0 + 86.0 / (1.0 + 10.0_f64.powf((x - (-7.1)) * 1.25)) + e;
-        xy_inh.data_sets[0].cells[r][0] = Cell::number(y);
+        xy_inh.data_sets[0].cells[r][0] = Cell::number(12.0 + 86.0 / (1.0 + 10.0_f64.powf((x - (-7.1)) * 1.25)) + e);
     }
     xy_inh.data_sets[0].cells[12][0] = Cell::number(55.0);
     xy_inh.data_sets[0].cells[13][0] = Cell::number(97.5);
@@ -620,20 +531,8 @@ fn r13_1_4pl_inverse_interpolation_uniroot_edge_cases_r_oracle() {
     assert_ci_cell(&itab.rows[0][2], (-7.116_464_093_482, -7.085_836_329_347), 1e-4, 0.0, "inhibitor y=55 CI");
     assert_ci_cell(&itab.rows[0][3], (-7.126_587_381_108, -7.075_712_490_529), 1e-4, 0.0, "inhibitor y=55 PI");
     assert_close(cell_num(&itab.rows[1][1]), -8.872_878_166_856, 2e-4, "inhibitor y=97.5 x_hat");
-    match (&itab.rows[1][2], &itab.rows[1][3]) {
-        (
-            curvebook_doc::ResultCell::ConfidenceInterval { lower: ci_l, upper: ci_u },
-            curvebook_doc::ResultCell::ConfidenceInterval { lower: pi_l, upper: pi_u },
-        ) => {
-            assert_eq!(*ci_l, curvebook_doc::CiBound::Open, "inhibitor y=97.5 CI lo must be Open");
-            assert_eq!(*pi_l, curvebook_doc::CiBound::Open, "inhibitor y=97.5 PI lo must be Open");
-            let curvebook_doc::CiBound::Finite(ch) = *ci_u else { panic!("expected finite CI hi") };
-            let curvebook_doc::CiBound::Finite(ph) = *pi_u else { panic!("expected finite PI hi") };
-            assert_close(ch, -8.619_654_796_886, 5e-4, "inhibitor y=97.5 CI hi");
-            assert_close(ph, -8.424_767_902_800, 5e-4, "inhibitor y=97.5 PI hi");
-        }
-        other => panic!("expected CI/PI cells for inhibitor y=97.5, got {other:?}"),
-    }
+    assert_ci_opt_bound(&itab.rows[1][2], None, Some(-8.619_654_796_886), 5e-4, "inhibitor y=97.5 CI");
+    assert_ci_opt_bound(&itab.rows[1][3], None, Some(-8.424_767_902_800), 5e-4, "inhibitor y=97.5 PI");
 }
 
 #[test]
@@ -1145,33 +1044,26 @@ fn r46_6_inverse_interpolation_calibration_vs_mean_response_and_deming_note() {
     let lin_res = exec_lin(&sheet, LinearRegressionSpec { interpolate_unknowns: true, ..Default::default() });
     let lin_tab = find_tab(&lin_res, "linear_interpolated");
     assert_eq!(lin_tab.column_headers, vec!["Input", "Interpolated", "Mean-Response CI", "Calibration / Prediction Interval"]);
-    let (
-        ResultCell::ConfidenceInterval { lower: CiBound::Finite(l_cl), upper: CiBound::Finite(l_ch) },
-        ResultCell::ConfidenceInterval { lower: CiBound::Finite(l_pl), upper: CiBound::Finite(l_ph) },
-    ) = (&lin_tab.rows[0][2], &lin_tab.rows[0][3])
-    else {
-        panic!("finite linear CI/PI")
-    };
-    assert_approx_eq(*l_cl, 4.362_750_432_716_67, 1e-10, 1e-10, "lin CI lo");
-    assert_approx_eq(*l_ch, 4.637_249_567_283_33, 1e-10, 1e-10, "lin CI hi");
-    assert_approx_eq(*l_pl, 4.088_251_298_150_02, 1e-10, 1e-10, "lin PI lo");
-    assert_approx_eq(*l_ph, 4.911_748_701_849_98, 1e-10, 1e-10, "lin PI hi");
-    assert!(*l_pl < *l_cl && *l_ch < *l_ph);
+    let (l_cl, l_ch) = unwrap_ci_cell(&lin_tab.rows[0][2], "lin CI");
+    let (l_pl, l_ph) = unwrap_ci_cell(&lin_tab.rows[0][3], "lin PI");
+    for (got, exp, lbl) in [
+        (l_cl, 4.362_750_432_716_67, "lin CI lo"),
+        (l_ch, 4.637_249_567_283_33, "lin CI hi"),
+        (l_pl, 4.088_251_298_150_02, "lin PI lo"),
+        (l_ph, 4.911_748_701_849_98, "lin PI hi"),
+    ] {
+        assert_approx_eq(got, exp, 1e-10, 1e-10, lbl);
+    }
+    assert!(l_pl < l_cl && l_ch < l_ph);
 
     let nl_res = exec_nl(&sheet, NonlinearFitSpec { interpolate_unknowns: true, ..nl_fast("straight_line") });
     let nl_tab = find_tab(&nl_res, "nonlinear_interpolated");
     assert_eq!(nl_tab.column_headers, vec!["Input", "Interpolated", "Mean-Response CI", "Calibration / Prediction Interval", "Direction", "Dataset"]);
-    let (
-        ResultCell::ConfidenceInterval { lower: CiBound::Finite(n_cl), upper: CiBound::Finite(n_ch) },
-        ResultCell::ConfidenceInterval { lower: CiBound::Finite(n_pl), upper: CiBound::Finite(n_ph) },
-    ) = (&nl_tab.rows[0][2], &nl_tab.rows[0][3])
-    else {
-        panic!("finite nl CI/PI")
-    };
-    assert_approx_eq(*n_cl, *l_cl, 1e-8, 1e-8, "nl CI lo");
-    assert_approx_eq(*n_ch, *l_ch, 1e-8, 1e-8, "nl CI hi");
-    assert_approx_eq(*n_pl, *l_pl, 1e-8, 1e-8, "nl PI lo");
-    assert_approx_eq(*n_ph, *l_ph, 1e-8, 1e-8, "nl PI hi");
+    let (n_cl, n_ch) = unwrap_ci_cell(&nl_tab.rows[0][2], "nl CI");
+    let (n_pl, n_ph) = unwrap_ci_cell(&nl_tab.rows[0][3], "nl PI");
+    for (got, exp, lbl) in [(n_cl, l_cl, "nl CI lo"), (n_ch, l_ch, "nl CI hi"), (n_pl, l_pl, "nl PI lo"), (n_ph, l_ph, "nl PI hi")] {
+        assert_approx_eq(got, exp, 1e-8, 1e-8, lbl);
+    }
 
     let dem_res = exec_lin(&sheet, LinearRegressionSpec { deming_model_ii: true, ..Default::default() });
     assert!(find_tab(&dem_res, "deming_summary").footnotes.iter().any(|f| f.contains("1.0") && f.contains("lambda")));

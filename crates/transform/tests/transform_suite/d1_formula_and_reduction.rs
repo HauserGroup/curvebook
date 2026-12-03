@@ -6,17 +6,18 @@
 //! and Python 60-digit `decimal.Decimal`).
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AsymmetricCiTransformPolicy, BaselineKind, BaselineOperation, Cell, CellValue, ColumnDesignHint,
-    ColumnSimulationSpec, ColumnTable, ContingencySimDesign, ContingencySimulationSpec, CurveCalculusOp, CurveCalculusSpec, DataSheet,
-    DerivedColumnFormula, ErrorPropagationMode, FractionDenominator, FractionOfTotalSpec, GroupedTable, HookSource, MathTransformPreset,
-    PharmacologyTransformPreset, ProportionCiMethod, ResultCell, ResultStatus, RowStatisticsSpec, RowSummaryKind, SimulationMode, SimulationNoise,
-    SubcolumnMode, TableArchetype, TableKind, TransformAnalysisSpec, VariableRole, VariableSource, XColumnMode, XyTable,
+    AnalysisKind, AnalysisSpec, AsymmetricCiTransformPolicy, BaselineKind, BaselineOperation, Cell, CellCoord, CellExclusionNote, CellValue,
+    ColumnDesignHint, ColumnSimulationSpec, ColumnTable, ConfidenceLevel, ContingencySimDesign, ContingencySimulationSpec, CurveCalculusOp,
+    CurveCalculusSpec, DataSheet, DerivedColumnFormula, ErrorPropagationMode, FractionDenominator, FractionOfTotalSpec, GroupedTable, HookSource,
+    MathTransformPreset, MultipleVariablesTable, PharmacologyTransformPreset, PlateCellOrigin, ProportionCiMethod, ResultCell, ResultStatus,
+    RowStatisticsSpec, RowSummaryKind, SimulationMode, SimulationNoise, SubcolumnMode, TableArchetype, TableKind, TransformAnalysisSpec,
+    VariableColumn, VariableRole, VariableSource, XColumnMode, XyTable,
 };
 use curvebook_testkit::assert_approx_eq;
 use curvebook_transform::{
-    FormulaValue, ScalarEnv, TransformContext, clopper_pearson_ci, eval_scalar_expr, evaluate_calculated_variables, evaluate_formula_for_sheet,
-    execute_analysis_transform, execute_transform, parse_formula, quantile_type6_sorted, savitzky_golay_derivative, simulate_column_sheet,
-    simulate_contingency_2x2, unlink_calculated_variable, wilson_score_ci,
+    DependencyTarget, FormulaValue, ScalarEnv, TransformContext, TransformError, clopper_pearson_ci, eval_scalar_expr, evaluate_calculated_variables,
+    evaluate_formula_for_sheet, execute_analysis_transform, execute_transform, extract_dependencies, parse_formula, quantile_type6_sorted,
+    savitzky_golay_derivative, simulate_column_sheet, simulate_contingency_2x2, unlink_calculated_variable, wilson_score_ci,
 };
 use serde_json::Value;
 
@@ -29,15 +30,12 @@ use crate::common::{
 fn load_oracles() -> Value {
     serde_json::from_str(include_str!("../reference/r23_transform_oracles.json")).expect("valid oracle json")
 }
-
 fn json_f64(val: &Value) -> f64 {
     val.as_f64().expect("json number")
 }
-
 fn json_f64_vec(val: &Value) -> Vec<f64> {
     val.as_array().expect("json array").iter().map(json_f64).collect()
 }
-
 fn tab_num(cell: &ResultCell) -> f64 {
     match cell {
         ResultCell::Number { value, .. } => *value,
@@ -45,62 +43,103 @@ fn tab_num(cell: &ResultCell) -> f64 {
     }
 }
 
-fn build_xy_replicates(id: &str, rows: &[Vec<Option<f64>>]) -> DataSheet {
-    let max_reps = rows.iter().map(Vec::len).max().unwrap_or(1);
-    let mut xy = XyTable::new_with_x_mode(
-        XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single },
-        SubcolumnMode::RawReplicates(max_reps),
-        1,
-        rows.len(),
-    )
-    .unwrap();
-    xy.data_sets[0].title = String::from("Assay");
-    for (r, row) in rows.iter().enumerate() {
-        xy.set_x_cell(r, Cell::number((r + 1) as f64)).unwrap();
-        for c in 0..max_reps {
-            xy.data_sets[0].cells[r][c] = row.get(c).copied().flatten().map_or_else(Cell::empty, Cell::number);
-        }
+fn math_spec(
+    x_transform: Option<MathTransformPreset>,
+    y_transform: Option<MathTransformPreset>,
+    pharmacology_preset: Option<PharmacologyTransformPreset>,
+    interchange_xy: bool,
+    zero_x_substitute: Option<f64>,
+    asymmetric_ci_policy: AsymmetricCiTransformPolicy,
+) -> TransformAnalysisSpec {
+    TransformAnalysisSpec::Math {
+        x_transform,
+        y_transform,
+        error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
+        pharmacology_preset,
+        interchange_xy,
+        zero_x_substitute,
+        asymmetric_ci_policy,
     }
-    sheet(id, TableArchetype::Xy(xy))
 }
 
-fn build_grouped_replicates(id: &str, rows: &[Vec<Option<f64>>]) -> DataSheet {
-    let max_reps = rows.iter().map(Vec::len).max().unwrap_or(1);
-    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(max_reps), 1, rows.len()).unwrap();
-    grp.data_sets[0].title = String::from("GroupA");
-    for (r, row) in rows.iter().enumerate() {
-        grp.row_titles[r] = format!("R{r}");
-        for c in 0..max_reps {
-            grp.data_sets[0].cells[r][c] = row.get(c).copied().flatten().map_or_else(Cell::empty, Cell::number);
-        }
+fn select_spec(
+    target_archetype: TableKind,
+    complete_rows_only: bool,
+    subject_column: Option<usize>,
+    row_title_column: Option<usize>,
+    contingency_count_column: Option<usize>,
+    include_variable_name_prefixes: bool,
+) -> TransformAnalysisSpec {
+    TransformAnalysisSpec::SelectAndTransform {
+        filter_formula: None,
+        target_archetype,
+        derived_columns: Vec::new(),
+        complete_rows_only,
+        subject_column,
+        row_title_column,
+        contingency_count_column,
+        include_variable_name_prefixes,
     }
-    sheet(id, TableArchetype::Grouped(grp))
 }
 
-fn build_column_replicates(id: &str, rows: &[Vec<Option<f64>>]) -> DataSheet {
+fn build_replicates(id: &str, kind: TableKind, rows: &[Vec<Option<f64>>]) -> DataSheet {
     let max_reps = rows.iter().map(Vec::len).max().unwrap_or(1);
-    let mut tbl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, max_reps, rows.len()).unwrap();
-    for c in 0..max_reps {
-        tbl.data_sets[c].title = format!("Rep{}", c + 1);
-    }
-    for (r, row) in rows.iter().enumerate() {
-        tbl.row_titles[r] = format!("Row{r}");
-        for c in 0..max_reps {
-            tbl.data_sets[c].cells[r][0] = row.get(c).copied().flatten().map_or_else(Cell::empty, Cell::number);
+    let cell_at = |row: &[Option<f64>], c: usize| row.get(c).copied().flatten().map_or_else(Cell::empty, Cell::number);
+    match kind {
+        TableKind::Xy => {
+            let mut xy = XyTable::new_with_x_mode(
+                XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single },
+                SubcolumnMode::RawReplicates(max_reps),
+                1,
+                rows.len(),
+            )
+            .unwrap();
+            xy.data_sets[0].title = String::from("Assay");
+            for (r, row) in rows.iter().enumerate() {
+                xy.set_x_cell(r, Cell::number((r + 1) as f64)).unwrap();
+                for c in 0..max_reps {
+                    xy.data_sets[0].cells[r][c] = cell_at(row, c);
+                }
+            }
+            sheet(id, TableArchetype::Xy(xy))
         }
+        TableKind::Grouped => {
+            let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(max_reps), 1, rows.len()).unwrap();
+            grp.data_sets[0].title = String::from("GroupA");
+            for (r, row) in rows.iter().enumerate() {
+                grp.row_titles[r] = format!("R{r}");
+                for c in 0..max_reps {
+                    grp.data_sets[0].cells[r][c] = cell_at(row, c);
+                }
+            }
+            sheet(id, TableArchetype::Grouped(grp))
+        }
+        TableKind::Column => {
+            let mut tbl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, max_reps, rows.len()).unwrap();
+            for c in 0..max_reps {
+                tbl.data_sets[c].title = format!("Rep{}", c + 1);
+            }
+            for (r, row) in rows.iter().enumerate() {
+                tbl.row_titles[r] = format!("Row{r}");
+                for c in 0..max_reps {
+                    tbl.data_sets[c].cells[r][0] = cell_at(row, c);
+                }
+            }
+            sheet(id, TableArchetype::Column(tbl))
+        }
+        other => panic!("unsupported replicate archetype {other:?}"),
     }
-    sheet(id, TableArchetype::Column(tbl))
 }
 
 fn run_row_stats(source: &DataSheet, summary: RowSummaryKind, upper_percentile: Option<f64>) -> curvebook_doc::ResultSheet {
-    let spec = RowStatisticsSpec { summary, upper_percentile };
-    let analysis = AnalysisSpec::new("an-rowstats", source.id.as_str(), AnalysisKind::RowStatistics(spec)).unwrap();
+    let analysis =
+        AnalysisSpec::new("an-rowstats", source.id.as_str(), AnalysisKind::RowStatistics(RowStatisticsSpec { summary, upper_percentile })).unwrap();
     let res = execute_analysis_transform(source, &analysis, &TransformContext::default()).unwrap();
     assert_eq!(res.status, ResultStatus::UpToDate);
     res
 }
 
-fn assert_geometric_mean_sd_row_stats(label: &str, src: &DataSheet, row_keys: &[&str], rs: &serde_json::Value) {
+fn assert_geometric_mean_sd_row_stats(label: &str, src: &DataSheet, row_keys: &[&str], rs: &Value) {
     // GeometricMeanSd (row3_with_zero MUST blank geometric stats in both tab and analyzable_data;
     // FT-2: Grouped/XY emit MeanLowHigh [GM, GM/GSD, GM*GSD] while MultipleVariables emits [GM, GSD, N]).
     let res = run_row_stats(src, RowSummaryKind::GeometricMeanSd, None);
@@ -125,10 +164,10 @@ fn assert_geometric_mean_sd_row_stats(label: &str, src: &DataSheet, row_keys: &[
             other => panic!("unexpected analyzable_data archetype: {other:?}"),
         };
         if rs[key]["geo_mean"].is_null() {
-            assert_eq!(row[0], ResultCell::Empty, "{label} {key} geo_mean must be blank");
-            assert_eq!(row[1], ResultCell::Empty, "{label} {key} geo_sd must be blank");
-            assert_eq!(ad_gm, None, "{label} {key} analyzable_data geo_mean blank");
-            assert_eq!(ad_lo_or_gsd, None, "{label} {key} analyzable_data geo_sd/lower blank");
+            assert_eq!(row[0], ResultCell::Empty, "{label} {key} blank");
+            assert_eq!(row[1], ResultCell::Empty, "{label} {key} blank");
+            assert_eq!(ad_gm, None, "{label} {key} blank");
+            assert_eq!(ad_lo_or_gsd, None, "{label} {key} blank");
             if let Some(hi) = ad_hi {
                 assert_eq!(hi, None, "{label} {key} analyzable_data upper blank");
             }
@@ -160,7 +199,6 @@ fn d1_row_statistics_matches_r_oracles_across_archetypes() {
         vec![Some(0.0), Some(2.5), Some(5.0), Some(7.5), Some(10.0)],
     ];
 
-    // Direct quantile_type6_sorted oracle verification.
     for (r, key) in row_keys.iter().enumerate() {
         let mut vals: Vec<f64> = rows_data[r].iter().copied().flatten().collect();
         vals.sort_by(f64::total_cmp);
@@ -168,9 +206,9 @@ fn d1_row_statistics_matches_r_oracles_across_archetypes() {
         assert_approx_eq(quantile_type6_sorted(&vals, 0.75).unwrap(), json_f64(&rs[key]["q3_type6"]), 1e-12, 1e-12, &format!("{key} q3"));
     }
 
-    let xy_src = build_xy_replicates("xy-rs", &rows_data);
-    let grp_src = build_grouped_replicates("grp-rs", &rows_data);
-    let col_src = build_column_replicates("col-rs", &rows_data);
+    let xy_src = build_replicates("xy-rs", TableKind::Xy, &rows_data);
+    let grp_src = build_replicates("grp-rs", TableKind::Grouped, &rows_data);
+    let col_src = build_replicates("col-rs", TableKind::Column, &rows_data);
     let mv_src = mv_sheet(
         "mv-rs",
         &[
@@ -182,100 +220,58 @@ fn d1_row_statistics_matches_r_oracles_across_archetypes() {
         ],
     );
 
+    type ColSpec<'a> = (usize, &'a str, f64, f64);
+    let stat_cases: &[(RowSummaryKind, Option<f64>, &[ColSpec<'_>])] = &[
+        (RowSummaryKind::Total, None, &[(0, "total", 1e-12, 1e-12), (1, "n", 1e-12, 0.0)]),
+        (RowSummaryKind::MeanSd, None, &[(0, "mean", 1e-12, 1e-12), (1, "sd", 1e-11, 1e-12), (2, "n", 1e-12, 0.0)]),
+        (RowSummaryKind::MeanSem, None, &[(0, "mean", 1e-12, 1e-12), (1, "sem", 1e-11, 1e-12)]),
+        (RowSummaryKind::MeanCv, None, &[(1, "cv_percent", 1e-11, 1e-11)]),
+        (RowSummaryKind::MeanCi, None, &[(0, "mean", 1e-12, 1e-12), (1, "mean_ci95_lo", 1e-9, 1e-10), (2, "mean_ci95_hi", 1e-9, 1e-10)]),
+        (RowSummaryKind::MeanMinMax, None, &[(1, "min", 1e-12, 1e-12), (2, "max", 1e-12, 1e-12), (3, "range", 1e-12, 1e-12)]),
+        (
+            RowSummaryKind::MedianQuartiles,
+            None,
+            &[(0, "median", 1e-12, 1e-12), (1, "q1_type6", 1e-12, 1e-12), (2, "q3_type6", 1e-12, 1e-12), (3, "iqr_type6", 1e-12, 1e-12)],
+        ),
+        (RowSummaryKind::MedianMinMax, None, &[(0, "median", 1e-12, 1e-12), (1, "min", 1e-12, 1e-12), (2, "max", 1e-12, 1e-12)]),
+        (
+            RowSummaryKind::MedianPercentiles,
+            Some(90.0),
+            &[(0, "median", 1e-12, 1e-12), (1, "p10_type7", 1e-12, 1e-12), (2, "p90_type7", 1e-12, 1e-12)],
+        ),
+    ];
+
     for (label, src) in [("xy", &xy_src), ("grouped", &grp_src), ("column", &col_src), ("mv", &mv_src)] {
-        // Total
-        let res = run_row_stats(src, RowSummaryKind::Total, None);
-        assert!(res.analyzable_data.is_some(), "{label} Total analyzable_data");
-        for (r, key) in row_keys.iter().enumerate() {
-            let row = &res.tabs[0].rows[r];
-            assert_approx_eq(tab_num(&row[0]), json_f64(&rs[key]["total"]), 1e-12, 1e-12, &format!("{label} {key} total"));
-            assert_approx_eq(tab_num(&row[1]), json_f64(&rs[key]["n"]), 1e-12, 0.0, &format!("{label} {key} n"));
-        }
-
-        // MeanSd
-        let res = run_row_stats(src, RowSummaryKind::MeanSd, None);
-        for (r, key) in row_keys.iter().enumerate() {
-            let row = &res.tabs[0].rows[r];
-            assert_approx_eq(tab_num(&row[0]), json_f64(&rs[key]["mean"]), 1e-12, 1e-12, &format!("{label} {key} mean"));
-            assert_approx_eq(tab_num(&row[1]), json_f64(&rs[key]["sd"]), 1e-11, 1e-12, &format!("{label} {key} sd"));
-            assert_approx_eq(tab_num(&row[2]), json_f64(&rs[key]["n"]), 1e-12, 0.0, &format!("{label} {key} n"));
-        }
-        // Check XY analyzable_data subcolumn values for MeanSd
-        if label == "xy" {
-            let out_xy = as_xy(res.analyzable_data.as_ref().unwrap());
-            assert_eq!(out_xy.y_subcolumn_mode, SubcolumnMode::MeanSdN);
-            assert_approx_eq(out_xy.data_sets[0].cells[0][0].active_number().unwrap(), json_f64(&rs["row0"]["mean"]), 1e-12, 1e-12, "xy out mean");
-            assert_approx_eq(out_xy.data_sets[0].cells[0][1].active_number().unwrap(), json_f64(&rs["row0"]["sd"]), 1e-11, 1e-12, "xy out sd");
-            assert_approx_eq(out_xy.data_sets[0].cells[0][2].active_number().unwrap(), 5.0, 1e-12, 0.0, "xy out n");
-        }
-
-        // MeanSem
-        let res = run_row_stats(src, RowSummaryKind::MeanSem, None);
-        for (r, key) in row_keys.iter().enumerate() {
-            let row = &res.tabs[0].rows[r];
-            assert_approx_eq(tab_num(&row[0]), json_f64(&rs[key]["mean"]), 1e-12, 1e-12, &format!("{label} {key} mean"));
-            assert_approx_eq(tab_num(&row[1]), json_f64(&rs[key]["sem"]), 1e-11, 1e-12, &format!("{label} {key} sem"));
-        }
-
-        // MeanCv
-        let res = run_row_stats(src, RowSummaryKind::MeanCv, None);
-        for (r, key) in row_keys.iter().enumerate() {
-            let row = &res.tabs[0].rows[r];
-            assert_approx_eq(tab_num(&row[1]), json_f64(&rs[key]["cv_percent"]), 1e-11, 1e-11, &format!("{label} {key} cv"));
-        }
-
-        // MeanCi
-        let res = run_row_stats(src, RowSummaryKind::MeanCi, None);
-        for (r, key) in row_keys.iter().enumerate() {
-            let row = &res.tabs[0].rows[r];
-            assert_approx_eq(tab_num(&row[0]), json_f64(&rs[key]["mean"]), 1e-12, 1e-12, &format!("{label} {key} ci mean"));
-            assert_approx_eq(tab_num(&row[1]), json_f64(&rs[key]["mean_ci95_lo"]), 1e-9, 1e-10, &format!("{label} {key} ci lo"));
-            assert_approx_eq(tab_num(&row[2]), json_f64(&rs[key]["mean_ci95_hi"]), 1e-9, 1e-10, &format!("{label} {key} ci hi"));
-        }
-
-        // MeanMinMax
-        let res = run_row_stats(src, RowSummaryKind::MeanMinMax, None);
-        for (r, key) in row_keys.iter().enumerate() {
-            let row = &res.tabs[0].rows[r];
-            assert_approx_eq(tab_num(&row[1]), json_f64(&rs[key]["min"]), 1e-12, 1e-12, &format!("{label} {key} min"));
-            assert_approx_eq(tab_num(&row[2]), json_f64(&rs[key]["max"]), 1e-12, 1e-12, &format!("{label} {key} max"));
-            assert_approx_eq(tab_num(&row[3]), json_f64(&rs[key]["range"]), 1e-12, 1e-12, &format!("{label} {key} range"));
-        }
-
-        // MedianQuartiles (Type-6 Q1/Q3/IQR)
-        let res = run_row_stats(src, RowSummaryKind::MedianQuartiles, None);
-        for (r, key) in row_keys.iter().enumerate() {
-            let row = &res.tabs[0].rows[r];
-            assert_approx_eq(tab_num(&row[0]), json_f64(&rs[key]["median"]), 1e-12, 1e-12, &format!("{label} {key} median"));
-            assert_approx_eq(tab_num(&row[1]), json_f64(&rs[key]["q1_type6"]), 1e-12, 1e-12, &format!("{label} {key} q1"));
-            assert_approx_eq(tab_num(&row[2]), json_f64(&rs[key]["q3_type6"]), 1e-12, 1e-12, &format!("{label} {key} q3"));
-            assert_approx_eq(tab_num(&row[3]), json_f64(&rs[key]["iqr_type6"]), 1e-12, 1e-12, &format!("{label} {key} iqr"));
-        }
-
-        // MedianMinMax
-        let res = run_row_stats(src, RowSummaryKind::MedianMinMax, None);
-        for (r, key) in row_keys.iter().enumerate() {
-            let row = &res.tabs[0].rows[r];
-            assert_approx_eq(tab_num(&row[0]), json_f64(&rs[key]["median"]), 1e-12, 1e-12, &format!("{label} {key} med"));
-            assert_approx_eq(tab_num(&row[1]), json_f64(&rs[key]["min"]), 1e-12, 1e-12, &format!("{label} {key} min"));
-            assert_approx_eq(tab_num(&row[2]), json_f64(&rs[key]["max"]), 1e-12, 1e-12, &format!("{label} {key} max"));
-        }
-
-        // MedianPercentiles (P10 / P90 Type-7)
-        let res = run_row_stats(src, RowSummaryKind::MedianPercentiles, Some(90.0));
-        for (r, key) in row_keys.iter().enumerate() {
-            let row = &res.tabs[0].rows[r];
-            assert_approx_eq(tab_num(&row[0]), json_f64(&rs[key]["median"]), 1e-12, 1e-12, &format!("{label} {key} med"));
-            assert_approx_eq(tab_num(&row[1]), json_f64(&rs[key]["p10_type7"]), 1e-12, 1e-12, &format!("{label} {key} p10"));
-            assert_approx_eq(tab_num(&row[2]), json_f64(&rs[key]["p90_type7"]), 1e-12, 1e-12, &format!("{label} {key} p90"));
+        for &(summary, upper_p, cols) in stat_cases {
+            let res = run_row_stats(src, summary, upper_p);
+            if summary == RowSummaryKind::Total {
+                assert!(res.analyzable_data.is_some(), "{label} Total analyzable_data");
+            }
+            for (r, key) in row_keys.iter().enumerate() {
+                for &(col_idx, jkey, atol, rtol) in cols {
+                    assert_approx_eq(tab_num(&res.tabs[0].rows[r][col_idx]), json_f64(&rs[key][jkey]), atol, rtol, &format!("{label} {key} {jkey}"));
+                }
+            }
+            if summary == RowSummaryKind::MeanSd && label == "xy" {
+                let out_xy = as_xy(res.analyzable_data.as_ref().unwrap());
+                assert_eq!(out_xy.y_subcolumn_mode, SubcolumnMode::MeanSdN);
+                assert_approx_eq(
+                    out_xy.data_sets[0].cells[0][0].active_number().unwrap(),
+                    json_f64(&rs["row0"]["mean"]),
+                    1e-12,
+                    1e-12,
+                    "xy out mean",
+                );
+                assert_approx_eq(out_xy.data_sets[0].cells[0][1].active_number().unwrap(), json_f64(&rs["row0"]["sd"]), 1e-11, 1e-12, "xy out sd");
+                assert_approx_eq(out_xy.data_sets[0].cells[0][2].active_number().unwrap(), 5.0, 1e-12, 0.0, "xy out n");
+            }
         }
 
         assert_geometric_mean_sd_row_stats(label, src, &row_keys, rs);
 
-        // GeometricMeanCi
-        let res = run_row_stats(src, RowSummaryKind::GeometricMeanCi, None);
+        let res_gci = run_row_stats(src, RowSummaryKind::GeometricMeanCi, None);
         for (r, key) in row_keys.iter().enumerate() {
-            let row = &res.tabs[0].rows[r];
+            let row = &res_gci.tabs[0].rows[r];
             if rs[key]["geo_mean"].is_null() {
                 assert_eq!(row[0], ResultCell::Empty);
                 assert_eq!(row[1], ResultCell::Empty);
@@ -293,15 +289,9 @@ fn d1_row_statistics_matches_r_oracles_across_archetypes() {
 fn d1_fraction_of_total_matches_r_oracles_and_binomial_cis() {
     let oracles = load_oracles();
     let fot = &oracles["fraction_of_total"];
-
-    // 3 rows x 4 cols count matrix (column-major for contingency_sheet):
-    // r0: [12, 18, 6, 24]
-    // r1: [5, 15, 20, 10]
-    // r2: [0, 9, 27, 14]
     let src = contingency_sheet("cont-fot", &[&[12.0, 5.0, 0.0], &[18.0, 15.0, 9.0], &[6.0, 20.0, 27.0], &[24.0, 10.0, 14.0]]);
     let ctx = TransformContext::default();
 
-    // Verify AllThree with Clopper-Pearson (fractions) and Wilson (percentages).
     for (ci_method, output_percent, ci_key) in
         [(ProportionCiMethod::ClopperPearson, false, "clopper_pearson_95"), (ProportionCiMethod::Wilson, true, "wilson_95")]
     {
@@ -312,47 +302,54 @@ fn d1_fraction_of_total_matches_r_oracles_and_binomial_cis() {
         assert_eq!(res.status, ResultStatus::UpToDate);
         assert_eq!(res.tabs.len(), 3);
         assert!(res.analyzable_data.is_some());
-
-        for (tab_idx, prefix) in [(0_usize, "col"), (1_usize, "row"), (2_usize, "grand")] {
+        for (tab_idx, prefix) in [(0_usize, "col"), (1, "row"), (2, "grand")] {
             let tab = &res.tabs[tab_idx];
             let val_key = format!("{prefix}_{}", if output_percent { "percent" } else { "fraction" });
             let full_ci_key = format!("{prefix}_{ci_key}");
             for r in 0..3 {
                 for c in 0..4 {
-                    let cell_oracle = &fot["cells"][format!("r{r}_c{c}")];
+                    let co = &fot["cells"][format!("r{r}_c{c}")];
                     let base = c * 3;
                     assert_approx_eq(
                         tab_num(&tab.rows[r][base]),
-                        json_f64(&cell_oracle[&val_key]),
+                        json_f64(&co[&val_key]),
                         1e-11,
                         1e-12,
                         &format!("{prefix} {ci_method:?} r{r} c{c} val"),
                     );
-                    let exp_lo = json_f64(&cell_oracle[&full_ci_key][0]) * scale;
-                    let exp_hi = json_f64(&cell_oracle[&full_ci_key][1]) * scale;
-                    assert_approx_eq(tab_num(&tab.rows[r][base + 1]), exp_lo, 1e-9, 1e-10, &format!("{prefix} {ci_method:?} r{r} c{c} lo"));
-                    assert_approx_eq(tab_num(&tab.rows[r][base + 2]), exp_hi, 1e-9, 1e-10, &format!("{prefix} {ci_method:?} r{r} c{c} hi"));
+                    assert_approx_eq(
+                        tab_num(&tab.rows[r][base + 1]),
+                        json_f64(&co[&full_ci_key][0]) * scale,
+                        1e-9,
+                        1e-10,
+                        &format!("{prefix} {ci_method:?} r{r} c{c} lo"),
+                    );
+                    assert_approx_eq(
+                        tab_num(&tab.rows[r][base + 2]),
+                        json_f64(&co[&full_ci_key][1]) * scale,
+                        1e-9,
+                        1e-10,
+                        &format!("{prefix} {ci_method:?} r{r} c{c} hi"),
+                    );
                 }
             }
         }
     }
 
-    // Boundary k = n = 15 (exact upper bound = 1.0) and k = 0 (exact lower bound = 0.0).
     let bnd = &fot["boundary_k_eq_n"];
     let (cp_lo, cp_hi) = clopper_pearson_ci(15.0, 15.0, 0.05).unwrap();
+    let (w_lo, w_hi) = wilson_score_ci(15.0, 15.0, 0.05).unwrap();
     assert_approx_eq(cp_lo, json_f64(&bnd["clopper_pearson_95"][0]), 1e-10, 1e-12, "cp k=n lo");
     assert_approx_eq(cp_hi, 1.0, 1e-15, 0.0, "cp k=n hi");
-
-    let (w_lo, w_hi) = wilson_score_ci(15.0, 15.0, 0.05).unwrap();
     assert_approx_eq(w_lo, json_f64(&bnd["wilson_95"][0]), 1e-10, 1e-12, "wilson k=n lo");
     assert_approx_eq(w_hi, 1.0, 1e-15, 0.0, "wilson k=n hi");
 
-    // Non-integer continuous values cleanly omit binomial CI and record footnote without error.
     let cont_sheet = col_nums("col-float", &[("A", &[1.5, 3.5]), ("B", &[2.5, 2.5])]);
     let spec =
         FractionOfTotalSpec { denominator: FractionDenominator::RowTotal, output_percent: false, ci_method: ProportionCiMethod::ClopperPearson };
-    let analysis = AnalysisSpec::new("an-fot-float", "col-float", AnalysisKind::FractionOfTotal(spec)).unwrap();
-    let res = execute_analysis_transform(&cont_sheet, &analysis, &ctx).unwrap();
+    let res =
+        execute_analysis_transform(&cont_sheet, &AnalysisSpec::new("an-fot-float", "col-float", AnalysisKind::FractionOfTotal(spec)).unwrap(), &ctx)
+            .unwrap();
     assert_approx(tab_num(&res.tabs[0].rows[0][0]), 1.5 / 4.0, 1e-12);
     assert_eq!(res.tabs[0].rows[0][1], ResultCell::Empty);
     assert!(res.tabs[0].footnotes.iter().any(|f| f.contains("Omitted binomial")));
@@ -363,35 +360,30 @@ fn d1_curve_calculus_matches_r_oracles_and_dispatches_all_ops() {
     let oracles = load_oracles();
     let cc = &oracles["curve_calculus"];
     let ctx = TransformContext::default();
+    let run_cc = |src: &DataSheet, op: CurveCalculusOp| {
+        let an = AnalysisSpec::new("an-cc", src.id.as_str(), AnalysisKind::CurveCalculus(CurveCalculusSpec { operation: op })).unwrap();
+        let res = execute_analysis_transform(src, &an, &ctx).unwrap();
+        assert_eq!(res.status, ResultStatus::UpToDate);
+        as_xy(res.analyzable_data.as_ref().unwrap()).clone()
+    };
 
-    // 1. Nonuniform grid: FirstDerivative, SecondDerivative, CumulativeIntegral (baseline 0 & 1.5)
-    let nu_x = json_f64_vec(&cc["nonuniform"]["x"]);
-    let nu_y = json_f64_vec(&cc["nonuniform"]["y"]);
-    let nu_sheet = xy_single("xy-nu", &nu_x, &[&nu_y]);
-
-    for (op, oracle_key, tol) in [
+    let nu_sheet = xy_single("xy-nu", &json_f64_vec(&cc["nonuniform"]["x"]), &[&json_f64_vec(&cc["nonuniform"]["y"])]);
+    for (op, key, tol) in [
         (CurveCalculusOp::FirstDerivative, "d1_lagrange3", 1e-10),
         (CurveCalculusOp::SecondDerivative, "d2_lagrange3", 1e-10),
         (CurveCalculusOp::CumulativeIntegral { baseline: 0.0 }, "integral_baseline_0", 1e-11),
         (CurveCalculusOp::CumulativeIntegral { baseline: 1.5 }, "integral_baseline_1_5", 1e-11),
     ] {
-        let analysis = AnalysisSpec::new("an-cc", "xy-nu", AnalysisKind::CurveCalculus(CurveCalculusSpec { operation: op })).unwrap();
-        let res = execute_analysis_transform(&nu_sheet, &analysis, &ctx).unwrap();
-        assert_eq!(res.status, ResultStatus::UpToDate);
-        let out_xy = as_xy(res.analyzable_data.as_ref().unwrap());
-        let expected = json_f64_vec(&cc["nonuniform"][oracle_key]);
-        for (r, &exp) in expected.iter().enumerate() {
-            let got = out_xy.data_sets[0].cells[r][0].active_number().unwrap();
-            assert_approx_eq(got, exp, tol, tol, &format!("nonuniform {oracle_key} r{r}"));
+        let out_xy = run_cc(&nu_sheet, op);
+        for (r, &exp) in json_f64_vec(&cc["nonuniform"][key]).iter().enumerate() {
+            assert_approx_eq(out_xy.data_sets[0].cells[r][0].active_number().unwrap(), exp, tol, tol, &format!("nonuniform {key} r{r}"));
         }
     }
 
-    // 2. Uniform grid: d1, d2, integral, SG smoothing (w5/p3, w7/p3, w9/p3), SG derivatives (w5/p3 & w7/p2), MA, LOWESS
     let u_x = json_f64_vec(&cc["uniform"]["x"]);
     let u_y = json_f64_vec(&cc["uniform"]["y"]);
     let u_sheet = xy_single("xy-u", &u_x, &[&u_y]);
-
-    for (op, oracle_key, tol) in [
+    for (op, key, tol) in [
         (CurveCalculusOp::FirstDerivative, "d1_lagrange3", 1e-10),
         (CurveCalculusOp::SecondDerivative, "d2_lagrange3", 1e-10),
         (CurveCalculusOp::CumulativeIntegral { baseline: 0.0 }, "integral_baseline_0", 1e-11),
@@ -399,47 +391,25 @@ fn d1_curve_calculus_matches_r_oracles_and_dispatches_all_ops() {
         (CurveCalculusOp::SmoothSavitzkyGolay { window: 7, order: 3 }, "sg_w7_p3_smooth", 1e-10),
         (CurveCalculusOp::SmoothSavitzkyGolay { window: 9, order: 3 }, "sg_w9_p3_smooth", 1e-10),
     ] {
-        let analysis = AnalysisSpec::new("an-cc-u", "xy-u", AnalysisKind::CurveCalculus(CurveCalculusSpec { operation: op })).unwrap();
-        let res = execute_analysis_transform(&u_sheet, &analysis, &ctx).unwrap();
-        let out_xy = as_xy(res.analyzable_data.as_ref().unwrap());
-        let expected = json_f64_vec(&cc["uniform"][oracle_key]);
-        for (r, &exp) in expected.iter().enumerate() {
-            let got = out_xy.data_sets[0].cells[r][0].active_number().unwrap();
-            assert_approx_eq(got, exp, tol, tol, &format!("uniform {oracle_key} r{r}"));
+        let out_xy = run_cc(&u_sheet, op);
+        for (r, &exp) in json_f64_vec(&cc["uniform"][key]).iter().enumerate() {
+            assert_approx_eq(out_xy.data_sets[0].cells[r][0].active_number().unwrap(), exp, tol, tol, &format!("uniform {key} r{r}"));
         }
     }
 
-    // Savitzky-Golay 1st & 2nd derivatives (w5/p3 & w7/p2).
     let u_pts: Vec<(f64, f64)> = u_x.iter().copied().zip(u_y.iter().copied()).collect();
-    for (window, order, deriv, oracle_key) in
-        [(5_usize, 3_usize, 1_usize, "sg_w5_p3_d1"), (5, 3, 2, "sg_w5_p3_d2"), (7, 2, 1, "sg_w7_p2_d1"), (7, 2, 2, "sg_w7_p2_d2")]
-    {
+    for (window, order, deriv, key) in [(5, 3, 1, "sg_w5_p3_d1"), (5, 3, 2, "sg_w5_p3_d2"), (7, 2, 1, "sg_w7_p2_d1"), (7, 2, 2, "sg_w7_p2_d2")] {
         let got = savitzky_golay_derivative(&u_pts, window, order, deriv).unwrap();
-        let expected = json_f64_vec(&cc["uniform"][oracle_key]);
-        for (r, &exp) in expected.iter().enumerate() {
-            assert_approx_eq(got[r].1, exp, 1e-10, 1e-10, &format!("{oracle_key} r{r}"));
+        for (r, &exp) in json_f64_vec(&cc["uniform"][key]).iter().enumerate() {
+            assert_approx_eq(got[r].1, exp, 1e-10, 1e-10, &format!("{key} r{r}"));
         }
     }
 
     // Moving average and LOWESS dispatch via execute_analysis_transform.
-    let ma_an = AnalysisSpec::new(
-        "an-ma",
-        "xy-u",
-        AnalysisKind::CurveCalculus(CurveCalculusSpec { operation: CurveCalculusOp::SmoothMovingAverage { window: 3 } }),
-    )
-    .unwrap();
-    let ma_res = execute_analysis_transform(&u_sheet, &ma_an, &ctx).unwrap();
-    let ma_xy = as_xy(ma_res.analyzable_data.as_ref().unwrap());
+    let ma_xy = run_cc(&u_sheet, CurveCalculusOp::SmoothMovingAverage { window: 3 });
     assert_approx(ma_xy.data_sets[0].cells[1][0].active_number().unwrap(), (1.05 + 2.32 + 4.88) / 3.0, 1e-12);
 
-    let lowess_an = AnalysisSpec::new(
-        "an-lowess",
-        "xy-u",
-        AnalysisKind::CurveCalculus(CurveCalculusSpec { operation: CurveCalculusOp::SmoothLowess { span: 0.5, robustness_iters: 3 } }),
-    )
-    .unwrap();
-    let lowess_res = execute_analysis_transform(&u_sheet, &lowess_an, &ctx).unwrap();
-    let lowess_xy = as_xy(lowess_res.analyzable_data.as_ref().unwrap());
+    let lowess_xy = run_cc(&u_sheet, CurveCalculusOp::SmoothLowess { span: 0.5, robustness_iters: 3 });
     assert_eq!(lowess_xy.row_count(), u_x.len());
     // R 4.5.2 `stats::lowess(0:10, uy, f = 6/11, iter = 3, delta = 0)$y` (CurveBook uses `q = round(span * n) = 6` neighbors)
     let expected_lowess = [
@@ -456,8 +426,7 @@ fn d1_curve_calculus_matches_r_oracles_and_dispatches_all_ops() {
         5.727_279_954_484_393,
     ];
     for (r, &exp_y) in expected_lowess.iter().enumerate() {
-        let got_y = lowess_xy.data_sets[0].cells[r][0].active_number().unwrap();
-        assert_approx_eq(got_y, exp_y, 1e-10, 1e-10, &format!("lowess r{r}"));
+        assert_approx_eq(lowess_xy.data_sets[0].cells[r][0].active_number().unwrap(), exp_y, 1e-10, 1e-10, &format!("lowess r{r}"));
     }
 }
 
@@ -471,7 +440,6 @@ fn d1_baseline_removal_all_kinds_ops_and_retain_flag_match_r_oracles() {
     let c2 = json_f64_vec(&br["col2_blank2"]);
     let c3 = json_f64_vec(&br["col3_sampleB"]);
     let xy_src = xy_single("xy-br", &x, &[&c0, &c1, &c2, &c3]);
-
     let all_ops = [
         (BaselineOperation::Difference, "subtract"),
         (BaselineOperation::Ratio, "divide"),
@@ -481,7 +449,16 @@ fn d1_baseline_removal_all_kinds_ops_and_retain_flag_match_r_oracles() {
         (BaselineOperation::Multiply, "multiply"),
     ];
 
-    let check_case = |kind: BaselineKind, selected: Vec<usize>, check_col: usize, oracle_node: &Value, label: &str| {
+    for (kind, selected, check_col, oracle_node, label) in [
+        (BaselineKind::ColumnsRowWise(vec![0]), vec![1], 1, &br["columns_row_wise_col1_vs_col0"], "rowwise"),
+        (BaselineKind::ColumnsMean(vec![0, 2]), vec![1], 1, &br["columns_mean_col0_col2"]["results"], "cols_mean"),
+        (BaselineKind::Constant(2.5), vec![1], 1, &br["constant_2_5"], "const"),
+        (BaselineKind::RowRangeMean { start_row: 0, end_row: 1 }, vec![1], 1, &br["row_range_mean_rows_0_to_1"]["results"], "row_range"),
+        (BaselineKind::FirstAndLastLinear { first_k: 2, last_k: 2 }, vec![1], 1, &br["first_and_last_linear_row_index"]["results"], "first_last"),
+        (BaselineKind::OlsLinearWithX { first_k: 2, last_k: 2 }, vec![1], 1, &br["ols_with_x_first2_last2"]["results"], "ols_x"),
+        (BaselineKind::PairedEveryOtherColumn, vec![0, 1, 2, 3], 1, &br["paired_every_other_column"]["col1_minus_col0"], "paired_c1"),
+        (BaselineKind::PairedEveryOtherColumn, vec![0, 1, 2, 3], 3, &br["paired_every_other_column"]["col3_minus_col2"], "paired_c3"),
+    ] {
         for &(op, key) in &all_ops {
             let ctx = TransformContext { selected_data_sets: selected.clone(), ..Default::default() };
             let spec = TransformAnalysisSpec::RemoveBaseline {
@@ -490,32 +467,12 @@ fn d1_baseline_removal_all_kinds_ops_and_retain_flag_match_r_oracles() {
                 baseline_kind: Some(kind.clone()),
                 retain_unselected_columns: true,
             };
-            let out = execute_transform(&xy_src, &spec, &ctx).unwrap();
-            let out_xy = as_xy(&out.data_sheet);
-            let exp = json_f64_vec(&oracle_node[key]);
-            for (r, &e) in exp.iter().enumerate() {
-                let got = out_xy.data_sets[check_col].cells[r][0].active_number().unwrap();
-                assert_approx_eq(got, e, 1e-10, 1e-11, &format!("{label} {key} r{r}"));
+            let out_xy = as_xy(&execute_transform(&xy_src, &spec, &ctx).unwrap().data_sheet).clone();
+            for (r, &e) in json_f64_vec(&oracle_node[key]).iter().enumerate() {
+                assert_approx_eq(out_xy.data_sets[check_col].cells[r][0].active_number().unwrap(), e, 1e-10, 1e-11, &format!("{label} {key} r{r}"));
             }
         }
-    };
-
-    check_case(BaselineKind::ColumnsRowWise(vec![0]), vec![1], 1, &br["columns_row_wise_col1_vs_col0"], "rowwise");
-    check_case(BaselineKind::ColumnsMean(vec![0, 2]), vec![1], 1, &br["columns_mean_col0_col2"]["results"], "cols_mean");
-    check_case(BaselineKind::Constant(2.5), vec![1], 1, &br["constant_2_5"], "const");
-    check_case(BaselineKind::RowRangeMean { start_row: 0, end_row: 1 }, vec![1], 1, &br["row_range_mean_rows_0_to_1"]["results"], "row_range");
-    check_case(
-        BaselineKind::FirstAndLastLinear { first_k: 2, last_k: 2 },
-        vec![1],
-        1,
-        &br["first_and_last_linear_row_index"]["results"],
-        "first_last",
-    );
-    check_case(BaselineKind::OlsLinearWithX { first_k: 2, last_k: 2 }, vec![1], 1, &br["ols_with_x_first2_last2"]["results"], "ols_x");
-
-    // PairedEveryOtherColumn checks BOTH col1-col0 and col3-col2, plus retain_unselected_columns=false dropping col0 & col2.
-    check_case(BaselineKind::PairedEveryOtherColumn, vec![0, 1, 2, 3], 1, &br["paired_every_other_column"]["col1_minus_col0"], "paired_c1");
-    check_case(BaselineKind::PairedEveryOtherColumn, vec![0, 1, 2, 3], 3, &br["paired_every_other_column"]["col3_minus_col2"], "paired_c3");
+    }
 
     let drop_spec = TransformAnalysisSpec::RemoveBaseline {
         baseline_columns: vec![],
@@ -523,8 +480,7 @@ fn d1_baseline_removal_all_kinds_ops_and_retain_flag_match_r_oracles() {
         baseline_kind: Some(BaselineKind::PairedEveryOtherColumn),
         retain_unselected_columns: false,
     };
-    let dropped = execute_transform(&xy_src, &drop_spec, &TransformContext::default()).unwrap();
-    let dropped_xy = as_xy(&dropped.data_sheet);
+    let dropped_xy = as_xy(&execute_transform(&xy_src, &drop_spec, &TransformContext::default()).unwrap().data_sheet).clone();
     assert_eq!(dropped_xy.data_sets.len(), 2, "paired retain_unselected=false keeps only sample columns");
     let exp_c1 = json_f64_vec(&br["paired_every_other_column"]["col1_minus_col0"]["subtract"]);
     let exp_c3 = json_f64_vec(&br["paired_every_other_column"]["col3_minus_col2"]["subtract"]);
@@ -533,15 +489,13 @@ fn d1_baseline_removal_all_kinds_ops_and_retain_flag_match_r_oracles() {
         assert_approx(dropped_xy.data_sets[1].cells[r][0].active_number().unwrap(), exp_c3[r], 1e-11);
     }
 
-    // Selected column with retain_unselected_columns=false drops unselected columns cleanly.
     let drop_sel_spec = TransformAnalysisSpec::RemoveBaseline {
         baseline_columns: vec![0],
         operation: BaselineOperation::Difference,
         baseline_kind: Some(BaselineKind::ColumnsRowWise(vec![0])),
         retain_unselected_columns: false,
     };
-    let drop_sel_ctx = TransformContext { selected_data_sets: vec![1], ..Default::default() };
-    let dropped_sel = execute_transform(&xy_src, &drop_sel_spec, &drop_sel_ctx).unwrap();
+    let dropped_sel = execute_transform(&xy_src, &drop_sel_spec, &TransformContext { selected_data_sets: vec![1], ..Default::default() }).unwrap();
     assert_eq!(as_xy(&dropped_sel.data_sheet).data_sets.len(), 1);
     assert_approx(as_xy(&dropped_sel.data_sheet).data_sets[0].cells[0][0].active_number().unwrap(), exp_c1[0], 1e-11);
 }
@@ -559,172 +513,228 @@ fn d1_formula_special_and_scalar_functions_match_r_and_python_60digit_oracles() 
     let oracles = load_oracles();
     let r_sf = &oracles["special_functions_r"];
     let py_sf = &oracles["special_functions_python_60digit"];
-    let sc = &py_sf["scalar_r23_1_functions"];
 
-    // 1. Locked R23.1 scalar functions (log base-10, ln, int trunc-toward-zero, fact, mod, perc, asinh/acosh/atanh, rad/deg, pi([n])).
-    let scalar_cases = [
-        ("log(100)", json_f64(&sc["log_base10_100"]), 1e-13),
-        ("log(0.001)", json_f64(&sc["log_base10_0_001"]), 1e-13),
-        ("log(25)", json_f64(&sc["log_base10_25"]), 1e-13),
-        ("log10(25)", json_f64(&sc["log_base10_25"]), 1e-13),
-        ("ln(exp(2))", json_f64(&sc["ln_exp2"]), 1e-13),
-        ("int(3.7)", json_f64(&sc["int_trunc_3_7"]), 1e-15),
-        ("int(-3.7)", json_f64(&sc["int_trunc_neg3_7"]), 1e-15),
-        ("int(-0.9)", json_f64(&sc["int_trunc_neg0_9"]), 1e-15),
-        ("int(0.0)", json_f64(&sc["int_trunc_0_0"]), 1e-15),
-        ("fact(0)", json_f64(&sc["fact_0"]), 1e-15),
-        ("fact(7)", json_f64(&sc["fact_7"]), 1e-15),
-        ("fact(12)", json_f64(&sc["fact_12"]), 1e-12),
-        ("mod(17, 5)", json_f64(&sc["mod_17_5"]), 1e-15),
-        ("17 mod 5", json_f64(&sc["mod_17_5"]), 1e-15),
-        ("17 % 5", json_f64(&sc["mod_17_5"]), 1e-15),
-        ("mod(-17, 5)", json_f64(&sc["mod_neg17_5_trunc_rem"]), 1e-15),
-        ("-17 mod 5", json_f64(&sc["mod_neg17_5_trunc_rem"]), 1e-15),
-        ("perc(12.5)", json_f64(&sc["perc_12_5"]), 1e-15),
-        ("asinh(2.5)", json_f64(&sc["asinh_2_5"]), 1e-13),
-        ("acosh(2.5)", json_f64(&sc["acosh_2_5"]), 1e-13),
-        ("atanh(0.6)", json_f64(&sc["atanh_0_6"]), 1e-13),
-        ("rad(180)", json_f64(&sc["rad_180"]), 1e-13),
-        ("rad(45)", json_f64(&sc["rad_45"]), 1e-13),
-        ("deg(pi() / 3)", json_f64(&sc["deg_pi_over_3"]), 1e-12),
-        ("pi()", json_f64(&sc["pi_default"]), 1e-15),
-        ("pi(2)", json_f64(&sc["pi_times_2"]), 1e-15),
+    // 1 & 2. Locked R23.1 scalar & special functions against R 4.5.2 and Python 60-digit Decimal oracles.
+    type FormulaOracleRow<'a> = (&'a str, &'a str, f64);
+    let sections: &[(&Value, &[FormulaOracleRow<'_>])] = &[
+        (
+            &py_sf["scalar_r23_1_functions"],
+            &[
+                ("log(100)", "log_base10_100", 1e-13),
+                ("log(0.001)", "log_base10_0_001", 1e-13),
+                ("log(25)", "log_base10_25", 1e-13),
+                ("log10(25)", "log_base10_25", 1e-13),
+                ("ln(exp(2))", "ln_exp2", 1e-13),
+                ("int(3.7)", "int_trunc_3_7", 1e-15),
+                ("int(-3.7)", "int_trunc_neg3_7", 1e-15),
+                ("int(-0.9)", "int_trunc_neg0_9", 1e-15),
+                ("int(0.0)", "int_trunc_0_0", 1e-15),
+                ("fact(0)", "fact_0", 1e-15),
+                ("fact(7)", "fact_7", 1e-15),
+                ("fact(12)", "fact_12", 1e-12),
+                ("mod(17, 5)", "mod_17_5", 1e-15),
+                ("17 mod 5", "mod_17_5", 1e-15),
+                ("17 % 5", "mod_17_5", 1e-15),
+                ("mod(-17, 5)", "mod_neg17_5_trunc_rem", 1e-15),
+                ("-17 mod 5", "mod_neg17_5_trunc_rem", 1e-15),
+                ("perc(12.5)", "perc_12_5", 1e-15),
+                ("asinh(2.5)", "asinh_2_5", 1e-13),
+                ("acosh(2.5)", "acosh_2_5", 1e-13),
+                ("atanh(0.6)", "atanh_0_6", 1e-13),
+                ("rad(180)", "rad_180", 1e-13),
+                ("rad(45)", "rad_45", 1e-13),
+                ("deg(pi() / 3)", "deg_pi_over_3", 1e-12),
+                ("pi()", "pi_default", 1e-15),
+                ("pi(2)", "pi_times_2", 1e-15),
+            ],
+        ),
+        (
+            &r_sf["gamma"],
+            &[
+                ("gamma(0.5)", "gamma(0.5)", 1e-12),
+                ("gamma(3.5)", "gamma(3.5)", 1e-12),
+                ("gamma(6.0)", "gamma(6.0)", 1e-12),
+                ("gamma(-1.5)", "gamma(-1.5)", 1e-12),
+            ],
+        ),
+        (
+            &r_sf["ln_gamma"],
+            &[
+                ("gammaln(0.5)", "lgamma(0.5)", 1e-12),
+                ("lgamma(3.5)", "lgamma(3.5)", 1e-12),
+                ("lngamma(50.0)", "lgamma(50.0)", 1e-12),
+                ("gammaln(1000.0)", "lgamma(1000.0)", 1e-12),
+            ],
+        ),
+        (
+            &r_sf["igamma_lower_P"],
+            &[
+                ("igamma(0.5, 1.0)", "igamma(0.5, 1.0)", 1e-11),
+                ("igamma(2.5, 1.8)", "igamma(2.5, 1.8)", 1e-11),
+                ("igamma(5.0, 3.0)", "igamma(5.0, 3.0)", 1e-11),
+                ("igamma(10.0, 15.0)", "igamma(10.0, 15.0)", 1e-11),
+                ("igamma(50.0, 60.0)", "igamma(50.0, 60.0)", 1e-11),
+            ],
+        ),
+        (
+            &r_sf["igammac_upper_Q"],
+            &[
+                ("igammac(0.5, 1.0)", "igammac(0.5, 1.0)", 1e-11),
+                ("igammac(2.5, 1.8)", "igammac(2.5, 1.8)", 1e-11),
+                ("igammac(5.0, 3.0)", "igammac(5.0, 3.0)", 1e-11),
+                ("igammac(10.0, 15.0)", "igammac(10.0, 15.0)", 1e-11),
+                ("igammac(50.0, 60.0)", "igammac(50.0, 60.0)", 1e-11),
+            ],
+        ),
+        (
+            &r_sf["beta"],
+            &[
+                ("beta(0.5, 0.5)", "beta(0.5, 0.5)", 1e-12),
+                ("beta(2.5, 3.5)", "beta(2.5, 3.5)", 1e-12),
+                ("beta(10.0, 5.0)", "beta(10.0, 5.0)", 1e-12),
+            ],
+        ),
+        (
+            &r_sf["ibeta"],
+            &[
+                ("ibeta(0.5, 0.5, 0.25)", "ibeta(0.5, 0.5, 0.25)", 1e-11),
+                ("ibeta(2.5, 3.5, 0.4)", "ibeta(2.5, 3.5, 0.4)", 1e-11),
+                ("ibeta(12.0, 8.0, 0.72)", "ibeta(12.0, 8.0, 0.72)", 1e-11),
+                ("ibeta(3.0, 7.0, 0.15)", "ibeta(3.0, 7.0, 0.15)", 1e-11),
+            ],
+        ),
+        (
+            &r_sf["digamma"],
+            &[
+                ("psi(0.5)", "digamma(0.5)", 1e-12),
+                ("digamma(1.0)", "digamma(1.0)", 1e-12),
+                ("psi(2.5)", "digamma(2.5)", 1e-12),
+                ("psi(10.0)", "digamma(10.0)", 1e-12),
+                ("psi(-1.5)", "digamma(-1.5)", 1e-11),
+            ],
+        ),
+        (
+            &r_sf["bessel_j"],
+            &[
+                ("besselj(0, 0.0)", "J0(0.0)", 1e-12),
+                ("besselj(0, 2.5)", "J0(2.5)", 1e-11),
+                ("besselj(1, 2.5)", "J1(2.5)", 1e-11),
+                ("besselj(2, 4.0)", "J2(4.0)", 1e-11),
+                ("besselj(3, 7.5)", "J3(7.5)", 1e-11),
+                ("besselj(5, 12.0)", "J5(12.0)", 1e-11),
+                ("besselj(3, -2.5)", "J3(-2.5)", 1e-11),
+                ("besselj(-3, 2.5)", "J(-3, 2.5)", 1e-11),
+            ],
+        ),
+        (
+            &r_sf["bessel_y"],
+            &[
+                ("bessely(0, 1.5)", "Y0(1.5)", 1e-11),
+                ("bessely(1, 1.5)", "Y1(1.5)", 1e-11),
+                ("bessely(2, 4.0)", "Y2(4.0)", 1e-11),
+                ("bessely(3, 7.5)", "Y3(7.5)", 1e-11),
+                ("bessely(5, 12.0)", "Y5(12.0)", 1e-10),
+                ("bessely(-3, 1.5)", "Y(-3, 1.5)", 1e-11),
+            ],
+        ),
+        (
+            &r_sf["bessel_i"],
+            &[
+                ("besseli(0, 0.0)", "I0(0.0)", 1e-12),
+                ("besseli(0, 2.5)", "I0(2.5)", 1e-11),
+                ("besseli(1, 2.5)", "I1(2.5)", 1e-11),
+                ("besseli(3, 2.5)", "I3(2.5)", 1e-11),
+                ("besseli(5, 10.0)", "I5(10.0)", 1e-10),
+                ("besseli(3, -2.5)", "I3(-2.5)", 1e-11),
+                ("besseli(-3, 2.5)", "I(-3, 2.5)", 1e-11),
+            ],
+        ),
+        (
+            &r_sf["bessel_k"],
+            &[
+                ("besselk(0, 1.5)", "K0(1.5)", 1e-11),
+                ("besselk(1, 1.5)", "K1(1.5)", 1e-11),
+                ("besselk(2, 2.5)", "K2(2.5)", 1e-11),
+                ("besselk(3, 1.5)", "K3(1.5)", 1e-11),
+                ("besselk(5, 4.0)", "K5(4.0)", 1e-10),
+                ("besselk(-3, 1.5)", "K(-3, 1.5)", 1e-11),
+            ],
+        ),
+        (
+            &py_sf["hyp1f1"],
+            &[
+                ("hypgeometricm(1.5, 3.0, 1.2)", "M(1.5, 3.0, 1.2)", 1e-10),
+                ("hyp1f1(0.5, 1.5, -2.0)", "M(0.5, 1.5, -2.0)", 1e-10),
+                ("hypgeometricm(2.0, 5.0, 3.5)", "M(2.0, 5.0, 3.5)", 1e-10),
+                ("hypgeometricm(1.25, 2.75, -0.8)", "M(1.25, 2.75, -0.8)", 1e-10),
+                ("hypgeometricm(-2.0, 3.0, 1.5)", "M(-2.0, 3.0, 1.5)", 1e-10),
+                ("hypgeometricm(3.0, 2.0, 0.75)", "M(3.0, 2.0, 0.75)", 1e-10),
+            ],
+        ),
+        (&r_sf["confluent_u_integral_crosscheck"], &[("hypgeometricu(1.5, 2.0, 1.0)", "U(1.5, 2.0, 1.0)", 1e-8)]),
+        (
+            &py_sf["confluent_u_nonint_b"],
+            &[
+                ("confluent_u(0.5, 1.5, 2.5)", "U(0.5, 1.5, 2.5)", 1e-9),
+                ("hypgeometricu(2.0, 1.25, 3.0)", "U(2.0, 1.25, 3.0)", 1e-9),
+                ("hypgeometricu(1.25, 0.75, 0.5)", "U(1.25, 0.75, 0.5)", 1e-9),
+                ("hypgeometricu(-2.0, 1.5, 2.0)", "U(-2.0, 1.5, 2.0)", 1e-9),
+            ],
+        ),
+        (
+            &py_sf["hyp2f1"],
+            &[
+                ("hypgeometricf(0.5, 1.0, 1.5, 0.25)", "2F1(0.5, 1.0; 1.5; 0.25)", 1e-10),
+                ("hyp2f1(1.5, 2.0, 3.5, 0.5)", "2F1(1.5, 2.0; 3.5; 0.5)", 1e-10),
+                ("hypgeometricf(0.75, 1.25, 2.5, -0.6)", "2F1(0.75, 1.25; 2.5; -0.6)", 1e-10),
+                ("hypgeometricf(2.0, 1.5, 4.0, -2.0)", "2F1(2.0, 1.5; 4.0; -2.0)", 1e-9),
+                ("hypgeometricf(-3.0, 2.0, 1.5, 0.4)", "2F1(-3.0, 2.0; 1.5; 0.4)", 1e-10),
+                ("hypgeometricf(1.0, 1.0, 2.0, 0.5)", "2F1(1.0, 1.0; 2.0; 0.5)", 1e-10),
+            ],
+        ),
     ];
-    for (expr, exp, tol) in scalar_cases {
-        assert_approx_eq(eval_scalar_num(expr), exp, tol, tol, expr);
-    }
-
-    // 2. Special functions against R 4.5.2 & Python 60-digit Decimal oracles.
-    let special_cases = [
-        // gamma & gammaln
-        ("gamma(0.5)", json_f64(&r_sf["gamma"]["gamma(0.5)"]), 1e-12),
-        ("gamma(3.5)", json_f64(&r_sf["gamma"]["gamma(3.5)"]), 1e-12),
-        ("gamma(6.0)", json_f64(&r_sf["gamma"]["gamma(6.0)"]), 1e-12),
-        ("gamma(-1.5)", json_f64(&r_sf["gamma"]["gamma(-1.5)"]), 1e-12),
-        ("gammaln(0.5)", json_f64(&r_sf["ln_gamma"]["lgamma(0.5)"]), 1e-12),
-        ("lgamma(3.5)", json_f64(&r_sf["ln_gamma"]["lgamma(3.5)"]), 1e-12),
-        ("lngamma(50.0)", json_f64(&r_sf["ln_gamma"]["lgamma(50.0)"]), 1e-12),
-        ("gammaln(1000.0)", json_f64(&r_sf["ln_gamma"]["lgamma(1000.0)"]), 1e-12),
-        // igamma & igammac
-        ("igamma(0.5, 1.0)", json_f64(&r_sf["igamma_lower_P"]["igamma(0.5, 1.0)"]), 1e-11),
-        ("igamma(2.5, 1.8)", json_f64(&r_sf["igamma_lower_P"]["igamma(2.5, 1.8)"]), 1e-11),
-        ("igamma(5.0, 3.0)", json_f64(&r_sf["igamma_lower_P"]["igamma(5.0, 3.0)"]), 1e-11),
-        ("igamma(10.0, 15.0)", json_f64(&r_sf["igamma_lower_P"]["igamma(10.0, 15.0)"]), 1e-11),
-        ("igamma(50.0, 60.0)", json_f64(&r_sf["igamma_lower_P"]["igamma(50.0, 60.0)"]), 1e-11),
-        ("igammac(0.5, 1.0)", json_f64(&r_sf["igammac_upper_Q"]["igammac(0.5, 1.0)"]), 1e-11),
-        ("igammac(2.5, 1.8)", json_f64(&r_sf["igammac_upper_Q"]["igammac(2.5, 1.8)"]), 1e-11),
-        ("igammac(5.0, 3.0)", json_f64(&r_sf["igammac_upper_Q"]["igammac(5.0, 3.0)"]), 1e-11),
-        ("igammac(10.0, 15.0)", json_f64(&r_sf["igammac_upper_Q"]["igammac(10.0, 15.0)"]), 1e-11),
-        ("igammac(50.0, 60.0)", json_f64(&r_sf["igammac_upper_Q"]["igammac(50.0, 60.0)"]), 1e-11),
-        // beta & ibeta(a, b, x)
-        ("beta(0.5, 0.5)", json_f64(&r_sf["beta"]["beta(0.5, 0.5)"]), 1e-12),
-        ("beta(2.5, 3.5)", json_f64(&r_sf["beta"]["beta(2.5, 3.5)"]), 1e-12),
-        ("beta(10.0, 5.0)", json_f64(&r_sf["beta"]["beta(10.0, 5.0)"]), 1e-12),
-        ("ibeta(0.5, 0.5, 0.25)", json_f64(&r_sf["ibeta"]["ibeta(0.5, 0.5, 0.25)"]), 1e-11),
-        ("ibeta(2.5, 3.5, 0.4)", json_f64(&r_sf["ibeta"]["ibeta(2.5, 3.5, 0.4)"]), 1e-11),
-        ("ibeta(12.0, 8.0, 0.72)", json_f64(&r_sf["ibeta"]["ibeta(12.0, 8.0, 0.72)"]), 1e-11),
-        ("ibeta(3.0, 7.0, 0.15)", json_f64(&r_sf["ibeta"]["ibeta(3.0, 7.0, 0.15)"]), 1e-11),
-        // psi / digamma
-        ("psi(0.5)", json_f64(&r_sf["digamma"]["digamma(0.5)"]), 1e-12),
-        ("digamma(1.0)", json_f64(&r_sf["digamma"]["digamma(1.0)"]), 1e-12),
-        ("psi(2.5)", json_f64(&r_sf["digamma"]["digamma(2.5)"]), 1e-12),
-        ("psi(10.0)", json_f64(&r_sf["digamma"]["digamma(10.0)"]), 1e-12),
-        ("psi(-1.5)", json_f64(&r_sf["digamma"]["digamma(-1.5)"]), 1e-11),
-        // Bessel J, Y, I, K (including negative orders and negative args)
-        ("besselj(0, 0.0)", json_f64(&r_sf["bessel_j"]["J0(0.0)"]), 1e-12),
-        ("besselj(0, 2.5)", json_f64(&r_sf["bessel_j"]["J0(2.5)"]), 1e-11),
-        ("besselj(1, 2.5)", json_f64(&r_sf["bessel_j"]["J1(2.5)"]), 1e-11),
-        ("besselj(2, 4.0)", json_f64(&r_sf["bessel_j"]["J2(4.0)"]), 1e-11),
-        ("besselj(3, 7.5)", json_f64(&r_sf["bessel_j"]["J3(7.5)"]), 1e-11),
-        ("besselj(5, 12.0)", json_f64(&r_sf["bessel_j"]["J5(12.0)"]), 1e-11),
-        ("besselj(3, -2.5)", json_f64(&r_sf["bessel_j"]["J3(-2.5)"]), 1e-11),
-        ("besselj(-3, 2.5)", json_f64(&r_sf["bessel_j"]["J(-3, 2.5)"]), 1e-11),
-        ("bessely(0, 1.5)", json_f64(&r_sf["bessel_y"]["Y0(1.5)"]), 1e-11),
-        ("bessely(1, 1.5)", json_f64(&r_sf["bessel_y"]["Y1(1.5)"]), 1e-11),
-        ("bessely(2, 4.0)", json_f64(&r_sf["bessel_y"]["Y2(4.0)"]), 1e-11),
-        ("bessely(3, 7.5)", json_f64(&r_sf["bessel_y"]["Y3(7.5)"]), 1e-11),
-        ("bessely(5, 12.0)", json_f64(&r_sf["bessel_y"]["Y5(12.0)"]), 1e-10),
-        ("bessely(-3, 1.5)", json_f64(&r_sf["bessel_y"]["Y(-3, 1.5)"]), 1e-11),
-        ("besseli(0, 0.0)", json_f64(&r_sf["bessel_i"]["I0(0.0)"]), 1e-12),
-        ("besseli(0, 2.5)", json_f64(&r_sf["bessel_i"]["I0(2.5)"]), 1e-11),
-        ("besseli(1, 2.5)", json_f64(&r_sf["bessel_i"]["I1(2.5)"]), 1e-11),
-        ("besseli(3, 2.5)", json_f64(&r_sf["bessel_i"]["I3(2.5)"]), 1e-11),
-        ("besseli(5, 10.0)", json_f64(&r_sf["bessel_i"]["I5(10.0)"]), 1e-10),
-        ("besseli(3, -2.5)", json_f64(&r_sf["bessel_i"]["I3(-2.5)"]), 1e-11),
-        ("besseli(-3, 2.5)", json_f64(&r_sf["bessel_i"]["I(-3, 2.5)"]), 1e-11),
-        ("besselk(0, 1.5)", json_f64(&r_sf["bessel_k"]["K0(1.5)"]), 1e-11),
-        ("besselk(1, 1.5)", json_f64(&r_sf["bessel_k"]["K1(1.5)"]), 1e-11),
-        ("besselk(2, 2.5)", json_f64(&r_sf["bessel_k"]["K2(2.5)"]), 1e-11),
-        ("besselk(3, 1.5)", json_f64(&r_sf["bessel_k"]["K3(1.5)"]), 1e-11),
-        ("besselk(5, 4.0)", json_f64(&r_sf["bessel_k"]["K5(4.0)"]), 1e-10),
-        ("besselk(-3, 1.5)", json_f64(&r_sf["bessel_k"]["K(-3, 1.5)"]), 1e-11),
-        // Hypergeometric M (1F1), U, F (2F1)
-        ("hypgeometricm(1.5, 3.0, 1.2)", json_f64(&py_sf["hyp1f1"]["M(1.5, 3.0, 1.2)"]), 1e-10),
-        ("hyp1f1(0.5, 1.5, -2.0)", json_f64(&py_sf["hyp1f1"]["M(0.5, 1.5, -2.0)"]), 1e-10),
-        ("hypgeometricm(2.0, 5.0, 3.5)", json_f64(&py_sf["hyp1f1"]["M(2.0, 5.0, 3.5)"]), 1e-10),
-        ("hypgeometricm(1.25, 2.75, -0.8)", json_f64(&py_sf["hyp1f1"]["M(1.25, 2.75, -0.8)"]), 1e-10),
-        ("hypgeometricm(-2.0, 3.0, 1.5)", json_f64(&py_sf["hyp1f1"]["M(-2.0, 3.0, 1.5)"]), 1e-10),
-        ("hypgeometricm(3.0, 2.0, 0.75)", json_f64(&py_sf["hyp1f1"]["M(3.0, 2.0, 0.75)"]), 1e-10),
-        ("hypgeometricu(1.5, 2.0, 1.0)", json_f64(&r_sf["confluent_u_integral_crosscheck"]["U(1.5, 2.0, 1.0)"]), 1e-8),
-        ("confluent_u(0.5, 1.5, 2.5)", json_f64(&py_sf["confluent_u_nonint_b"]["U(0.5, 1.5, 2.5)"]), 1e-9),
-        ("hypgeometricu(2.0, 1.25, 3.0)", json_f64(&py_sf["confluent_u_nonint_b"]["U(2.0, 1.25, 3.0)"]), 1e-9),
-        ("hypgeometricu(1.25, 0.75, 0.5)", json_f64(&py_sf["confluent_u_nonint_b"]["U(1.25, 0.75, 0.5)"]), 1e-9),
-        ("hypgeometricu(-2.0, 1.5, 2.0)", json_f64(&py_sf["confluent_u_nonint_b"]["U(-2.0, 1.5, 2.0)"]), 1e-9),
-        ("hypgeometricf(0.5, 1.0, 1.5, 0.25)", json_f64(&py_sf["hyp2f1"]["2F1(0.5, 1.0; 1.5; 0.25)"]), 1e-10),
-        ("hyp2f1(1.5, 2.0, 3.5, 0.5)", json_f64(&py_sf["hyp2f1"]["2F1(1.5, 2.0; 3.5; 0.5)"]), 1e-10),
-        ("hypgeometricf(0.75, 1.25, 2.5, -0.6)", json_f64(&py_sf["hyp2f1"]["2F1(0.75, 1.25; 2.5; -0.6)"]), 1e-10),
-        ("hypgeometricf(2.0, 1.5, 4.0, -2.0)", json_f64(&py_sf["hyp2f1"]["2F1(2.0, 1.5; 4.0; -2.0)"]), 1e-9),
-        ("hypgeometricf(-3.0, 2.0, 1.5, 0.4)", json_f64(&py_sf["hyp2f1"]["2F1(-3.0, 2.0; 1.5; 0.4)"]), 1e-10),
-        ("hypgeometricf(1.0, 1.0, 2.0, 0.5)", json_f64(&py_sf["hyp2f1"]["2F1(1.0, 1.0; 2.0; 0.5)"]), 1e-10),
-    ];
-    for (expr, exp, tol) in special_cases {
-        assert_approx_eq(eval_scalar_num(expr), exp, tol, tol, expr);
+    for &(node, cases) in sections {
+        for &(expr, key, tol) in cases {
+            assert_approx_eq(eval_scalar_num(expr), json_f64(&node[key]), tol, tol, expr);
+        }
     }
 
     // 3. Deterministic seeded gauss/rnd, concatenate, null literal, and unlink_calculated_variable.
     let s = mv_sheet("mv-fn", &[("Name", &[txt("A"), txt("B"), txt("C")]), ("Val", &[num(10.0), num(20.0), num(30.0)])]);
     let g1 = evaluate_formula_for_sheet("gauss(10, 2, 42)", &s, None).unwrap();
-    let g2 = evaluate_formula_for_sheet("gauss(10, 2, 42)", &s, None).unwrap();
-    assert_eq!(g1, g2, "seeded gauss must be bit-deterministic");
+    assert_eq!(g1, evaluate_formula_for_sheet("gauss(10, 2, 42)", &s, None).unwrap(), "seeded gauss must be bit-deterministic");
     assert_ne!(g1[0], g1[1], "distinct rows get distinct draws");
-    let g_diff = evaluate_formula_for_sheet("gauss(10, 2, 42) - gauss(10, 2, 42)", &s, None).unwrap();
-    assert_ne!(g_diff[0], FormulaValue::Number(0.0), "two gauss calls in one formula advance stream counter");
+    assert_ne!(evaluate_formula_for_sheet("gauss(10, 2, 42) - gauss(10, 2, 42)", &s, None).unwrap()[0], FormulaValue::Number(0.0));
 
     let r1 = evaluate_formula_for_sheet("rnd(5, 15, 7)", &s, None).unwrap();
-    let r2 = evaluate_formula_for_sheet("rnd(5, 15, 7)", &s, None).unwrap();
-    assert_eq!(r1, r2);
-    for v in &r1 {
-        let x = v.as_finite_f64().unwrap();
-        assert!((5.0..=15.0).contains(&x), "rnd out of bounds: {x}");
-    }
-
-    let cat = evaluate_formula_for_sheet("concatenate(Name, \"-\", Val)", &s, None).unwrap();
+    assert_eq!(r1, evaluate_formula_for_sheet("rnd(5, 15, 7)", &s, None).unwrap());
+    assert!(r1.iter().all(|v| (5.0..=15.0).contains(&v.as_finite_f64().unwrap())));
     assert_eq!(
-        cat,
+        evaluate_formula_for_sheet("concatenate(Name, \"-\", Val)", &s, None).unwrap(),
         vec![FormulaValue::Text(String::from("A-10")), FormulaValue::Text(String::from("B-20")), FormulaValue::Text(String::from("C-30"))]
     );
 
-    // null literal vs empty string literal
     let env = ScalarEnv::default();
-    assert_eq!(eval_scalar_expr(&parse_formula("null").unwrap(), &env).unwrap(), FormulaValue::Missing);
-    assert_eq!(eval_scalar_expr(&parse_formula("\"\" = \"\"").unwrap(), &env).unwrap(), FormulaValue::Number(1.0));
-    assert_eq!(eval_scalar_expr(&parse_formula("\"\" = null").unwrap(), &env).unwrap(), FormulaValue::Missing);
-    assert_eq!(eval_scalar_expr(&parse_formula("\"\" <> \"x\"").unwrap(), &env).unwrap(), FormulaValue::Number(1.0));
+    for (expr, exp) in [
+        ("null", FormulaValue::Missing),
+        ("\"\" = \"\"", FormulaValue::Number(1.0)),
+        ("\"\" = null", FormulaValue::Missing),
+        ("\"\" <> \"x\"", FormulaValue::Number(1.0)),
+    ] {
+        assert_eq!(eval_scalar_expr(&parse_formula(expr).unwrap(), &env).unwrap(), exp, "{expr}");
+    }
 
-    // unlink_calculated_variable freezes calculated column into VariableSource::Entered preserving values.
     let mut mv = mv_table(&[("X", &[num(10.0), num(100.0), num(1000.0)]), ("LogX", &[empty(), empty(), empty()])]);
     mv.variables[1].set_calculated_formula("=log(X)");
     evaluate_calculated_variables(&mut mv, None).unwrap();
     let mut calc_sheet = sheet("mv-unlink", TableArchetype::MultipleVariables(mv));
-    let removed = unlink_calculated_variable(&mut calc_sheet, 1).unwrap();
-    assert_eq!(removed.as_deref(), Some("log(X)"));
+    assert_eq!(unlink_calculated_variable(&mut calc_sheet, 1).unwrap().as_deref(), Some("log(X)"));
     let mv_after = as_mv(&calc_sheet);
     assert_eq!(mv_after.variables[1].source, VariableSource::Entered);
     assert_eq!(mv_after.variables[1].role, VariableRole::Continuous);
-    assert_approx(mv_after.variables[1].cells[0].active_number().unwrap(), 1.0, 1e-12);
-    assert_approx(mv_after.variables[1].cells[1].active_number().unwrap(), 2.0, 1e-12);
-    assert_approx(mv_after.variables[1].cells[2].active_number().unwrap(), 3.0, 1e-12);
-    // Unlinking an already-entered column returns Ok(None).
+    for (r, exp) in [1.0, 2.0, 3.0].into_iter().enumerate() {
+        assert_approx(mv_after.variables[1].cells[r].active_number().unwrap(), exp, 1e-12);
+    }
     assert_eq!(unlink_calculated_variable(&mut calc_sheet, 1).unwrap(), None);
 }
 
@@ -732,8 +742,6 @@ fn d1_formula_special_and_scalar_functions_match_r_and_python_60digit_oracles() 
 fn d1_formula_window_and_comparison_semantics_match_oracles() {
     let oracles = load_oracles();
     let fw = &oracles["formula_window_semantics"];
-
-    // Exact 8-row dataset from r23_transform_oracles.json
     let s = mv_sheet(
         "mv-fw",
         &[
@@ -744,24 +752,19 @@ fn d1_formula_window_and_comparison_semantics_match_oracles() {
         ],
     );
 
-    // 1. COUNT (numeric only) vs COUNTA (all non-empty)
     assert_formula_rows(&s, None, "count(MixedCol)", &[(0, Num(json_f64(&fw["count_mixed_numeric_only"])))], 1e-12);
     assert_formula_rows(&s, None, "counta(MixedCol)", &[(0, Num(json_f64(&fw["counta_mixed_non_empty"])))], 1e-12);
-
-    // 2. 1-arg MIN/MAX (column aggregate) vs 2-arg MIN/MAX (row-wise)
     assert_formula_rows(&s, None, "min(Value)", &[(0, Num(json_f64(&fw["min_1arg_value_col_agg"]))), (7, Num(10.0))], 1e-12);
     assert_formula_rows(&s, None, "max(Value)", &[(0, Num(json_f64(&fw["max_1arg_value_col_agg"]))), (7, Num(80.0))], 1e-12);
     assert_formula_rows(&s, None, "min(Value) OVER Group", &[(0, Num(10.0)), (3, Num(40.0)), (6, Missing), (7, Missing)], 1e-12);
     assert_formula_rows(&s, None, "max(Value) OVER Group", &[(0, Num(30.0)), (3, Num(80.0)), (6, Missing), (7, Missing)], 1e-12);
 
-    let min2_checks: Vec<(usize, ExpectVal)> =
-        json_f64_vec(&fw["min_2arg_value_order_rowwise"]).into_iter().enumerate().map(|(r, v)| (r, Num(v))).collect();
-    let max2_checks: Vec<(usize, ExpectVal)> =
-        json_f64_vec(&fw["max_2arg_value_order_rowwise"]).into_iter().enumerate().map(|(r, v)| (r, Num(v))).collect();
-    assert_formula_rows(&s, None, "min(Value, OrderKey)", &min2_checks, 1e-12);
-    assert_formula_rows(&s, None, "max(Value, OrderKey)", &max2_checks, 1e-12);
+    let opt_checks = |key: &str| -> Vec<(usize, ExpectVal)> {
+        fw[key].as_array().unwrap().iter().enumerate().map(|(r, v)| (r, v.as_f64().map_or(Missing, Num))).collect()
+    };
+    assert_formula_rows(&s, None, "min(Value, OrderKey)", &opt_checks("min_2arg_value_order_rowwise"), 1e-12);
+    assert_formula_rows(&s, None, "max(Value, OrderKey)", &opt_checks("max_2arg_value_order_rowwise"), 1e-12);
 
-    // 3. Case-insensitive string = / <> and blank handling
     let eq_checks: Vec<(usize, ExpectVal)> = fw["group_eq_ctrl_case_insensitive"]
         .as_array()
         .unwrap()
@@ -769,7 +772,6 @@ fn d1_formula_window_and_comparison_semantics_match_oracles() {
         .enumerate()
         .map(|(r, v)| (r, v.as_bool().map_or(Missing, |b| Num(if b { 1.0 } else { 0.0 }))))
         .collect();
-    assert_formula_rows(&s, None, "Group = \"ctrl\"", &eq_checks, 1e-12);
     let ne_checks: Vec<(usize, ExpectVal)> = eq_checks
         .iter()
         .map(|&(r, ev)| {
@@ -782,40 +784,38 @@ fn d1_formula_window_and_comparison_semantics_match_oracles() {
             )
         })
         .collect();
+    assert_formula_rows(&s, None, "Group = \"ctrl\"", &eq_checks, 1e-12);
     assert_formula_rows(&s, None, "Group <> \"ctrl\"", &ne_checks, 1e-12);
 
-    // Helper for optional numeric arrays from JSON
-    let opt_checks = |key: &str| -> Vec<(usize, ExpectVal)> {
-        fw[key].as_array().unwrap().iter().enumerate().map(|(r, v)| (r, v.as_f64().map_or(Missing, Num))).collect()
-    };
-
-    // 4. Full-partition ORDER BY without ROWS (SQL parenthesized AND unparenthesized) + blank partition key -> Missing
-    let mean_full = opt_checks("mean_value_over_group_orderby_no_rows_full_partition");
-    let sum_full = opt_checks("sum_value_over_group_orderby_no_rows_full_partition");
-    for expr in ["MEAN(Value) OVER (PARTITION BY Group ORDER BY OrderKey)", "MEAN(Value) OVER Group ORDER BY OrderKey"] {
-        assert_formula_rows(&s, None, expr, &mean_full, 1e-12);
-    }
-    for expr in ["SUM(Value) OVER (PARTITION BY Group ORDER BY OrderKey)", "SUM(Value) OVER Group ORDER BY OrderKey"] {
-        assert_formula_rows(&s, None, expr, &sum_full, 1e-12);
-    }
-
-    // 5. Explicit ROWS 1 PRECEDING 1 FOLLOWING (both parenthesized SQL and unparenthesized shorthand)
-    let mean_1p1f = opt_checks("mean_value_over_group_orderby_rows_1prec_1foll");
-    for expr in [
-        "MEAN(Value) OVER (PARTITION BY Group ORDER BY OrderKey ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)",
-        "MEAN(Value) OVER (PARTITION BY Group ORDER BY OrderKey ROWS 1 PRECEDING 1 FOLLOWING)",
-        "MEAN(Value) OVER Group ORDER BY OrderKey ROWS 1 PRECEDING 1 FOLLOWING",
+    for (key, exprs) in [
+        (
+            "mean_value_over_group_orderby_no_rows_full_partition",
+            &["MEAN(Value) OVER (PARTITION BY Group ORDER BY OrderKey)", "MEAN(Value) OVER Group ORDER BY OrderKey"][..],
+        ),
+        (
+            "sum_value_over_group_orderby_no_rows_full_partition",
+            &["SUM(Value) OVER (PARTITION BY Group ORDER BY OrderKey)", "SUM(Value) OVER Group ORDER BY OrderKey"],
+        ),
+        (
+            "mean_value_over_group_orderby_rows_1prec_1foll",
+            &[
+                "MEAN(Value) OVER (PARTITION BY Group ORDER BY OrderKey ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)",
+                "MEAN(Value) OVER (PARTITION BY Group ORDER BY OrderKey ROWS 1 PRECEDING 1 FOLLOWING)",
+                "MEAN(Value) OVER Group ORDER BY OrderKey ROWS 1 PRECEDING 1 FOLLOWING",
+            ],
+        ),
+        (
+            "mean_value_where_ge20_over_group_orderby_rows_1prec_curr",
+            &[
+                "MEAN(Value) WHERE Value >= 20 OVER (PARTITION BY Group ORDER BY OrderKey ROWS 1 PRECEDING CURRENT ROW)",
+                "MEAN(Value) WHERE Value >= 20 OVER Group ORDER BY OrderKey ROWS 1 PRECEDING CURRENT ROW",
+            ],
+        ),
     ] {
-        assert_formula_rows(&s, None, expr, &mean_1p1f, 1e-12);
-    }
-
-    // 6. WHERE + ROWS blanks excluded rows (row 0 with Value=10 < 20) and blank partition keys (rows 6, 7)
-    let mean_where_rows = opt_checks("mean_value_where_ge20_over_group_orderby_rows_1prec_curr");
-    for expr in [
-        "MEAN(Value) WHERE Value >= 20 OVER (PARTITION BY Group ORDER BY OrderKey ROWS 1 PRECEDING CURRENT ROW)",
-        "MEAN(Value) WHERE Value >= 20 OVER Group ORDER BY OrderKey ROWS 1 PRECEDING CURRENT ROW",
-    ] {
-        assert_formula_rows(&s, None, expr, &mean_where_rows, 1e-12);
+        let checks = opt_checks(key);
+        for &expr in exprs {
+            assert_formula_rows(&s, None, expr, &checks, 1e-12);
+        }
     }
 }
 
@@ -836,16 +836,8 @@ fn d1_pharmacology_interchange_zero_x_asymmetric_ci_extract_and_simulate() {
             vec![(2.0_f64 / 8.0).log10(), (4.0_f64 / 6.0).log10(), (6.0_f64 / 4.0).log10(), (8.0_f64 / 2.0).log10()],
         ),
     ] {
-        let spec = TransformAnalysisSpec::Math {
-            x_transform: None,
-            y_transform: None,
-            error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
-            pharmacology_preset: Some(preset),
-            interchange_xy: false,
-            zero_x_substitute: None,
-            asymmetric_ci_policy: AsymmetricCiTransformPolicy::Default,
-        };
-        let out = execute_transform(&mm_sheet, &spec, &ctx).unwrap();
+        let out =
+            execute_transform(&mm_sheet, &math_spec(None, None, Some(preset), false, None, AsymmetricCiTransformPolicy::Default), &ctx).unwrap();
         let xy = as_xy(&out.data_sheet);
         for r in 0..4 {
             assert_approx(xy.x_summary_at(r).unwrap().unwrap(), exp_x[r], 1e-12);
@@ -855,95 +847,51 @@ fn d1_pharmacology_interchange_zero_x_asymmetric_ci_extract_and_simulate() {
 
     // 2. Interchange X and Y + zero_x_substitute before Log10
     let zero_x_sheet = xy_single("xy-zx", &[0.0, 10.0, 100.0], &[&[5.0, 15.0, 25.0]]);
-    let zx_spec = TransformAnalysisSpec::Math {
-        x_transform: Some(MathTransformPreset::Log10),
-        y_transform: None,
-        error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
-        pharmacology_preset: None,
-        interchange_xy: false,
-        zero_x_substitute: Some(1e-3),
-        asymmetric_ci_policy: AsymmetricCiTransformPolicy::Default,
-    };
-    let zx_out = execute_transform(&zero_x_sheet, &zx_spec, &ctx).unwrap();
-    let zx_xy = as_xy(&zx_out.data_sheet);
-    assert_approx(zx_xy.x_summary_at(0).unwrap().unwrap(), -3.0, 1e-12);
-    assert_approx(zx_xy.x_summary_at(1).unwrap().unwrap(), 1.0, 1e-12);
+    let zx_out = execute_transform(
+        &zero_x_sheet,
+        &math_spec(Some(MathTransformPreset::Log10), None, None, false, Some(1e-3), AsymmetricCiTransformPolicy::Default),
+        &ctx,
+    )
+    .unwrap();
+    assert_approx(as_xy(&zx_out.data_sheet).x_summary_at(0).unwrap().unwrap(), -3.0, 1e-12);
+    assert_approx(as_xy(&zx_out.data_sheet).x_summary_at(1).unwrap().unwrap(), 1.0, 1e-12);
 
-    let swap_spec = TransformAnalysisSpec::Math {
-        x_transform: None,
-        y_transform: None,
-        error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
-        pharmacology_preset: None,
-        interchange_xy: true,
-        zero_x_substitute: None,
-        asymmetric_ci_policy: AsymmetricCiTransformPolicy::Default,
-    };
-    let swap_out = execute_transform(&zero_x_sheet, &swap_spec, &ctx).unwrap();
-    let swap_xy = as_xy(&swap_out.data_sheet);
-    assert_approx(swap_xy.x_summary_at(0).unwrap().unwrap(), 5.0, 1e-12);
-    assert_approx(swap_xy.data_sets[0].cells[0][0].active_number().unwrap(), 0.0, 1e-12);
+    let swap_out = execute_transform(&zero_x_sheet, &math_spec(None, None, None, true, None, AsymmetricCiTransformPolicy::Default), &ctx).unwrap();
+    assert_approx(as_xy(&swap_out.data_sheet).x_summary_at(0).unwrap().unwrap(), 5.0, 1e-12);
+    assert_approx(as_xy(&swap_out.data_sheet).data_sets[0].cells[0][0].active_number().unwrap(), 0.0, 1e-12);
 
-    // 3. Asymmetric 95% CI propagation on MeanSemN (increasing Log10 and decreasing Reciprocal + Omit)
+    // 3. Asymmetric 95% CI propagation on MeanSemN (increasing Log10, decreasing Reciprocal, Omit)
     let sem_sheet = xy_3sub_clean("xy-sem", SubcolumnMode::MeanSemN, &[1.0], &[("Resp", &[[Some(10.0), Some(1.0), Some(5.0)]])]);
     let t_crit = curvebook_math::dist::student_t_two_sided_isf(0.05, 4.0).unwrap();
     let ci_lo = 10.0 - t_crit * 1.0;
     let ci_hi = 10.0 + t_crit * 1.0;
 
-    let asym_log = execute_transform(
+    let al_out = execute_transform(
         &sem_sheet,
-        &TransformAnalysisSpec::Math {
-            x_transform: None,
-            y_transform: Some(MathTransformPreset::Log10),
-            error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
-            pharmacology_preset: None,
-            interchange_xy: false,
-            zero_x_substitute: None,
-            asymmetric_ci_policy: AsymmetricCiTransformPolicy::AsymmetricEndpoints,
-        },
+        &math_spec(None, Some(MathTransformPreset::Log10), None, false, None, AsymmetricCiTransformPolicy::AsymmetricEndpoints),
         &ctx,
     )
     .unwrap();
-    let al_xy = as_xy(&asym_log.data_sheet);
+    let al_xy = as_xy(&al_out.data_sheet);
     assert_eq!(al_xy.y_subcolumn_mode, SubcolumnMode::UpperLowerLimits);
     assert_approx(al_xy.data_sets[0].cells[0][0].active_number().unwrap(), 1.0, 1e-12);
     assert_approx(al_xy.data_sets[0].cells[0][1].active_number().unwrap(), ci_lo.log10(), 1e-10);
     assert_approx(al_xy.data_sets[0].cells[0][2].active_number().unwrap(), ci_hi.log10(), 1e-10);
 
-    // Decreasing transform (Reciprocal) reverses CI bounds so Lower < Upper (subcol 1 = Lower, subcol 2 = Upper).
-    let asym_rec = execute_transform(
+    let ar_out = execute_transform(
         &sem_sheet,
-        &TransformAnalysisSpec::Math {
-            x_transform: None,
-            y_transform: Some(MathTransformPreset::Reciprocal),
-            error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
-            pharmacology_preset: None,
-            interchange_xy: false,
-            zero_x_substitute: None,
-            asymmetric_ci_policy: AsymmetricCiTransformPolicy::AsymmetricEndpoints,
-        },
+        &math_spec(None, Some(MathTransformPreset::Reciprocal), None, false, None, AsymmetricCiTransformPolicy::AsymmetricEndpoints),
         &ctx,
     )
     .unwrap();
-    let ar_xy = as_xy(&asym_rec.data_sheet);
+    let ar_xy = as_xy(&ar_out.data_sheet);
     assert_approx(ar_xy.data_sets[0].cells[0][1].active_number().unwrap(), 1.0 / ci_hi, 1e-10);
     assert_approx(ar_xy.data_sets[0].cells[0][2].active_number().unwrap(), 1.0 / ci_lo, 1e-10);
 
-    // Omit policy blanks spread subcolumns cleanly.
-    let omit_log = execute_transform(
-        &sem_sheet,
-        &TransformAnalysisSpec::Math {
-            x_transform: None,
-            y_transform: Some(MathTransformPreset::Log10),
-            error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
-            pharmacology_preset: None,
-            interchange_xy: false,
-            zero_x_substitute: None,
-            asymmetric_ci_policy: AsymmetricCiTransformPolicy::Omit,
-        },
-        &ctx,
-    )
-    .unwrap();
-    assert_eq!(as_xy(&omit_log.data_sheet).data_sets[0].cells[0][1].value, CellValue::Empty);
+    let omit_out =
+        execute_transform(&sem_sheet, &math_spec(None, Some(MathTransformPreset::Log10), None, false, None, AsymmetricCiTransformPolicy::Omit), &ctx)
+            .unwrap();
+    assert_eq!(as_xy(&omit_out.data_sheet).data_sets[0].cells[0][1].value, CellValue::Empty);
 
     // 4. Extract & Rearrange: complete_rows_only, subject_column, row_title_column, contingency_count_column, prefixes
     let mv_ext = mv_sheet(
@@ -954,31 +902,18 @@ fn d1_pharmacology_interchange_zero_x_asymmetric_ci_extract_and_simulate() {
             ("Score", &[num(10.0), num(15.0), num(20.0), num(28.0), empty()]),
         ],
     );
-    let subj_out = execute_transform(
-        &mv_ext,
-        &TransformAnalysisSpec::SelectAndTransform {
-            filter_formula: None,
-            target_archetype: TableKind::Column,
-            derived_columns: Vec::new(),
-            complete_rows_only: true,
-            subject_column: Some(0),
-            row_title_column: None,
-            contingency_count_column: None,
-            include_variable_name_prefixes: true,
-        },
-        &TransformContext { selected_data_sets: vec![0, 1, 2], ..Default::default() },
-    )
-    .unwrap();
+    let ctx012 = TransformContext { selected_data_sets: vec![0, 1, 2], ..Default::default() };
+    let subj_out = execute_transform(&mv_ext, &select_spec(TableKind::Column, true, Some(0), None, None, true), &ctx012).unwrap();
     let subj_col = as_col(&subj_out.data_sheet);
-    assert_eq!(subj_col.row_count(), 2, "S3 dropped by complete_rows_only");
-    assert_eq!(subj_col.row_titles, vec!["S1", "S2"]);
+    assert_eq!(subj_col.row_count(), 2);
     assert_eq!(subj_col.data_sets.len(), 2);
-    assert_eq!(subj_col.data_sets[0].title, "Arm: Ctrl");
-    assert_eq!(subj_col.data_sets[1].title, "Arm: Drug");
+    assert_eq!(
+        (&subj_col.row_titles, subj_col.data_sets[0].title.as_str(), subj_col.data_sets[1].title.as_str()),
+        (&vec!["S1".to_owned(), "S2".to_owned()], "Arm: Ctrl", "Arm: Drug")
+    );
     assert_approx(subj_col.data_sets[0].cells[0][0].active_number().unwrap(), 10.0, 1e-12);
     assert_approx(subj_col.data_sets[1].cells[1][0].active_number().unwrap(), 28.0, 1e-12);
 
-    // Matched-subject 2-way Grouped rearrangement with prefixes and custom row_title_column
     let mv_grp = mv_sheet(
         "mv-grp",
         &[
@@ -990,45 +925,21 @@ fn d1_pharmacology_interchange_zero_x_asymmetric_ci_extract_and_simulate() {
     );
     let grp_out = execute_transform(
         &mv_grp,
-        &TransformAnalysisSpec::SelectAndTransform {
-            filter_formula: None,
-            target_archetype: TableKind::Grouped,
-            derived_columns: Vec::new(),
-            complete_rows_only: true,
-            subject_column: Some(0),
-            row_title_column: None,
-            contingency_count_column: None,
-            include_variable_name_prefixes: true,
-        },
+        &select_spec(TableKind::Grouped, true, Some(0), None, None, true),
         &TransformContext { selected_data_sets: vec![0, 1, 2, 3], ..Default::default() },
     )
     .unwrap();
     let grp_t = as_grouped(&grp_out.data_sheet);
-    assert_eq!(grp_t.row_titles, vec!["Time: T0", "Time: T1"]);
-    assert_eq!(grp_t.data_sets[0].title, "Arm: Ctrl");
-    assert_eq!(grp_t.data_sets[1].title, "Arm: Drug");
+    assert_eq!(
+        (&grp_t.row_titles, grp_t.data_sets[0].title.as_str(), grp_t.data_sets[1].title.as_str()),
+        (&vec!["Time: T0".to_owned(), "Time: T1".to_owned()], "Arm: Ctrl", "Arm: Drug")
+    );
     assert_approx(grp_t.data_sets[0].cells[0][0].active_number().unwrap(), 10.0, 1e-12);
     assert_approx(grp_t.data_sets[0].cells[0][1].active_number().unwrap(), 20.0, 1e-12);
 
-    // Custom row_title_column on Column projection
-    let rt_out = execute_transform(
-        &mv_ext,
-        &TransformAnalysisSpec::SelectAndTransform {
-            filter_formula: None,
-            target_archetype: TableKind::Column,
-            derived_columns: Vec::new(),
-            complete_rows_only: true,
-            subject_column: Some(0),
-            row_title_column: Some(0),
-            contingency_count_column: None,
-            include_variable_name_prefixes: false,
-        },
-        &TransformContext { selected_data_sets: vec![0, 1, 2], ..Default::default() },
-    )
-    .unwrap();
+    let rt_out = execute_transform(&mv_ext, &select_spec(TableKind::Column, true, Some(0), Some(0), None, false), &ctx012).unwrap();
     assert_eq!(as_col(&rt_out.data_sheet).row_titles, vec!["S1", "S2"]);
 
-    // Contingency count variable aggregation
     let mv_cnt = mv_sheet(
         "mv-cnt",
         &[
@@ -1037,26 +948,11 @@ fn d1_pharmacology_interchange_zero_x_asymmetric_ci_extract_and_simulate() {
             ("Freq", &[num(4.0), num(6.0), num(3.0), num(12.0), num(5.0)]),
         ],
     );
-    let cnt_out = execute_transform(
-        &mv_cnt,
-        &TransformAnalysisSpec::SelectAndTransform {
-            filter_formula: None,
-            target_archetype: TableKind::Contingency,
-            derived_columns: Vec::new(),
-            complete_rows_only: true,
-            subject_column: None,
-            row_title_column: None,
-            contingency_count_column: Some(2),
-            include_variable_name_prefixes: false,
-        },
-        &TransformContext { selected_data_sets: vec![0, 1, 2], ..Default::default() },
-    )
-    .unwrap();
+    let cnt_out = execute_transform(&mv_cnt, &select_spec(TableKind::Contingency, true, None, None, Some(2), false), &ctx012).unwrap();
     let ct = as_contingency(&cnt_out.data_sheet);
-    assert_approx(ct.data_sets[0].cells[0][0].active_number().unwrap(), 9.0, 1e-12);
-    assert_approx(ct.data_sets[1].cells[0][0].active_number().unwrap(), 6.0, 1e-12);
-    assert_approx(ct.data_sets[0].cells[1][0].active_number().unwrap(), 3.0, 1e-12);
-    assert_approx(ct.data_sets[1].cells[1][0].active_number().unwrap(), 12.0, 1e-12);
+    for (c, r, exp) in [(0, 0, 9.0), (1, 0, 6.0), (0, 1, 3.0), (1, 1, 12.0)] {
+        assert_approx(ct.data_sets[c].cells[r][0].active_number().unwrap(), exp, 1e-12);
+    }
 
     // 5. simulate_contingency_2x2 (all 4 designs + determinism)
     let grand_spec =
@@ -1065,36 +961,60 @@ fn d1_pharmacology_interchange_zero_x_asymmetric_ci_extract_and_simulate() {
     let g_out2 = simulate_contingency_2x2("sim-g2", "Sim Grand", 123, &grand_spec).unwrap();
     assert_eq!(as_contingency(&g_out1).data_sets, as_contingency(&g_out2).data_sets);
     let g_ct = as_contingency(&g_out1);
-    let g_sum: f64 = (0..2).flat_map(|c| (0..2).map(move |r| g_ct.data_sets[c].cells[r][0].active_number().unwrap())).sum();
-    assert_approx(g_sum, 200.0, 1e-12);
+    assert_approx((0..2).flat_map(|c| (0..2).map(move |r| g_ct.data_sets[c].cells[r][0].active_number().unwrap())).sum::<f64>(), 200.0, 1e-12);
 
-    let row_spec =
-        ContingencySimulationSpec { design: ContingencySimDesign::FixedRowTotals, cell_params: [0.3, 0.7, 0.6, 0.4], fixed_totals: vec![50, 80] };
-    let r_sheet = simulate_contingency_2x2("sim-r", "Sim Row", 456, &row_spec).unwrap();
-    let r_ct = as_contingency(&r_sheet);
+    let r_ct = as_contingency(
+        &simulate_contingency_2x2(
+            "sim-r",
+            "Sim Row",
+            456,
+            &ContingencySimulationSpec {
+                design: ContingencySimDesign::FixedRowTotals,
+                cell_params: [0.3, 0.7, 0.6, 0.4],
+                fixed_totals: vec![50, 80],
+            },
+        )
+        .unwrap(),
+    )
+    .clone();
     assert_approx(r_ct.data_sets[0].cells[0][0].active_number().unwrap() + r_ct.data_sets[1].cells[0][0].active_number().unwrap(), 50.0, 1e-12);
     assert_approx(r_ct.data_sets[0].cells[1][0].active_number().unwrap() + r_ct.data_sets[1].cells[1][0].active_number().unwrap(), 80.0, 1e-12);
 
-    let col_spec = ContingencySimulationSpec {
-        design: ContingencySimDesign::FixedColumnTotals,
-        cell_params: [0.25, 0.75, 0.75, 0.25],
-        fixed_totals: vec![40, 60],
-    };
-    let c_sheet = simulate_contingency_2x2("sim-c", "Sim Col", 789, &col_spec).unwrap();
-    let c_ct = as_contingency(&c_sheet);
+    let c_ct = as_contingency(
+        &simulate_contingency_2x2(
+            "sim-c",
+            "Sim Col",
+            789,
+            &ContingencySimulationSpec {
+                design: ContingencySimDesign::FixedColumnTotals,
+                cell_params: [0.25, 0.75, 0.75, 0.25],
+                fixed_totals: vec![40, 60],
+            },
+        )
+        .unwrap(),
+    )
+    .clone();
     assert_approx(c_ct.data_sets[0].cells[0][0].active_number().unwrap() + c_ct.data_sets[0].cells[1][0].active_number().unwrap(), 40.0, 1e-12);
     assert_approx(c_ct.data_sets[1].cells[0][0].active_number().unwrap() + c_ct.data_sets[1].cells[1][0].active_number().unwrap(), 60.0, 1e-12);
 
-    let pois_spec =
-        ContingencySimulationSpec { design: ContingencySimDesign::PoissonCounts, cell_params: [10.0, 20.0, 15.0, 25.0], fixed_totals: Vec::new() };
-    let p_sheet = simulate_contingency_2x2("sim-p", "Sim Pois", 999, &pois_spec).unwrap();
-    let p_ct = as_contingency(&p_sheet);
-    for c in 0..2 {
-        for r in 0..2 {
-            let v = p_ct.data_sets[c].cells[r][0].active_number().unwrap();
-            assert!(v >= 0.0 && v.fract() == 0.0);
-        }
-    }
+    let p_ct = as_contingency(
+        &simulate_contingency_2x2(
+            "sim-p",
+            "Sim Pois",
+            999,
+            &ContingencySimulationSpec {
+                design: ContingencySimDesign::PoissonCounts,
+                cell_params: [10.0, 20.0, 15.0, 25.0],
+                fixed_totals: Vec::new(),
+            },
+        )
+        .unwrap(),
+    )
+    .clone();
+    assert!((0..2).all(|c| (0..2).all(|r| {
+        let v = p_ct.data_sets[c].cells[r][0].active_number().unwrap();
+        v >= 0.0 && v.fract() == 0.0
+    })));
 
     // 6. simulate_column_sheet (random subject effect + outlier contamination + hooked_means + TransformAnalysisSpec::Simulate dispatch)
     let col_sim_spec = ColumnSimulationSpec {
@@ -1106,7 +1026,6 @@ fn d1_pharmacology_interchange_zero_x_asymmetric_ci_extract_and_simulate() {
         outlier_shift_sd: 10.0,
     };
     let info = crate::common::info_with_numbers("info", &[("MeanB", 30.0)]);
-    let info_ctx = TransformContext { info_sheet: Some(&info), ..Default::default() };
     let sim_col1 = simulate_column_sheet("sim-col1", "Sim Col", 77, 25, &col_sim_spec, Some(&[10.0, 30.0])).unwrap();
     let sim_col2 = execute_transform(
         &mm_sheet,
@@ -1121,7 +1040,7 @@ fn d1_pharmacology_interchange_zero_x_asymmetric_ci_extract_and_simulate() {
             noise: SimulationNoise::None,
             simulation_mode: Some(SimulationMode::Column(col_sim_spec)),
         },
-        &info_ctx,
+        &TransformContext { info_sheet: Some(&info), ..Default::default() },
     )
     .unwrap();
     let tbl1 = as_col(&sim_col1);
@@ -1137,22 +1056,22 @@ fn regression_fraction_of_total_precomputed_error_column_without_ci_validates() 
     let mut tbl = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSdN, 2, 2).unwrap();
     tbl.data_sets[0].title = String::from("Ctrl");
     tbl.data_sets[1].title = String::from("Drug");
-    tbl.data_sets[0].cells[0] = vec![num(10.0), num(1.2), num(5.0)];
-    tbl.data_sets[0].cells[1] = vec![num(30.0), num(2.1), num(5.0)];
-    tbl.data_sets[1].cells[0] = vec![num(25.0), num(1.5), num(5.0)];
-    tbl.data_sets[1].cells[1] = vec![num(75.0), num(3.0), num(5.0)];
+    tbl.data_sets[0].cells = vec![vec![num(10.0), num(1.2), num(5.0)], vec![num(30.0), num(2.1), num(5.0)]];
+    tbl.data_sets[1].cells = vec![vec![num(25.0), num(1.5), num(5.0)], vec![num(75.0), num(3.0), num(5.0)]];
     let src = sheet("col-precomp", TableArchetype::Column(tbl));
-
     let spec = FractionOfTotalSpec { denominator: FractionDenominator::ColumnTotal, output_percent: true, ci_method: ProportionCiMethod::None };
-    let analysis = AnalysisSpec::new("an-fot-precomp", "col-precomp", AnalysisKind::FractionOfTotal(spec)).unwrap();
-    let res = execute_analysis_transform(&src, &analysis, &TransformContext::default()).unwrap();
+    let res = execute_analysis_transform(
+        &src,
+        &AnalysisSpec::new("an-fot-precomp", "col-precomp", AnalysisKind::FractionOfTotal(spec)).unwrap(),
+        &TransformContext::default(),
+    )
+    .unwrap();
     let out_col = as_col(res.analyzable_data.as_ref().unwrap());
     assert_eq!(out_col.subcolumn_mode, SubcolumnMode::Single);
     assert_eq!(out_col.design_hint, ColumnDesignHint::UnpairedReplicates);
-    assert_approx(out_col.data_sets[0].cells[0][0].active_number().unwrap(), 25.0, 1e-12);
-    assert_approx(out_col.data_sets[0].cells[1][0].active_number().unwrap(), 75.0, 1e-12);
-    assert_approx(out_col.data_sets[1].cells[0][0].active_number().unwrap(), 25.0, 1e-12);
-    assert_approx(out_col.data_sets[1].cells[1][0].active_number().unwrap(), 75.0, 1e-12);
+    for (c, r, exp) in [(0, 0, 25.0), (0, 1, 75.0), (1, 0, 25.0), (1, 1, 75.0)] {
+        assert_approx(out_col.data_sets[c].cells[r][0].active_number().unwrap(), exp, 1e-12);
+    }
 }
 
 #[test]
@@ -1167,37 +1086,27 @@ fn regression_hill_asymmetric_ci_converts_multi_dataset_mean_sem_xy_to_upper_low
         ],
     );
     let y_max = 10.0_f64;
-    let spec = TransformAnalysisSpec::Math {
-        x_transform: None,
-        y_transform: None,
-        error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
-        pharmacology_preset: Some(PharmacologyTransformPreset::Hill { y_max: Some(y_max) }),
-        interchange_xy: false,
-        zero_x_substitute: None,
-        asymmetric_ci_policy: AsymmetricCiTransformPolicy::AsymmetricEndpoints,
-    };
-    let out = execute_transform(&src, &spec, &TransformContext::default()).unwrap();
-    let out_xy = as_xy(&out.data_sheet);
+    let spec = math_spec(
+        None,
+        None,
+        Some(PharmacologyTransformPreset::Hill { y_max: Some(y_max) }),
+        false,
+        None,
+        AsymmetricCiTransformPolicy::AsymmetricEndpoints,
+    );
+    let out_xy = as_xy(&execute_transform(&src, &spec, &TransformContext::default()).unwrap().data_sheet).clone();
     assert_eq!(out_xy.y_subcolumn_mode, SubcolumnMode::UpperLowerLimits);
-
     let hill = |y: f64| (y / (y_max - y)).log10();
-    let t5 = curvebook_math::dist::student_t_two_sided_isf(0.05, 5.0).unwrap();
-    let t4 = curvebook_math::dist::student_t_two_sided_isf(0.05, 4.0).unwrap();
-
-    // Dataset 0, row 0: mean=4.0, sem=0.4, n=6
-    assert_approx(out_xy.data_sets[0].cells[0][0].active_number().unwrap(), hill(4.0), 1e-12);
-    assert_approx(out_xy.data_sets[0].cells[0][1].active_number().unwrap(), hill(4.0 - t5 * 0.4), 1e-10);
-    assert_approx(out_xy.data_sets[0].cells[0][2].active_number().unwrap(), hill(4.0 + t5 * 0.4), 1e-10);
-
-    // Dataset 1, row 0: mean=5.0, sem=0.5, n=5
-    assert_approx(out_xy.data_sets[1].cells[0][0].active_number().unwrap(), hill(5.0), 1e-12);
-    assert_approx(out_xy.data_sets[1].cells[0][1].active_number().unwrap(), hill(5.0 - t4 * 0.5), 1e-10);
-    assert_approx(out_xy.data_sets[1].cells[0][2].active_number().unwrap(), hill(5.0 + t4 * 0.5), 1e-10);
+    for (ds, mean, sem, df) in [(0, 4.0, 0.4, 5.0), (1, 5.0, 0.5, 4.0)] {
+        let t = curvebook_math::dist::student_t_two_sided_isf(0.05, df).unwrap();
+        assert_approx(out_xy.data_sets[ds].cells[0][0].active_number().unwrap(), hill(mean), 1e-12);
+        assert_approx(out_xy.data_sets[ds].cells[0][1].active_number().unwrap(), hill(mean - t * sem), 1e-10);
+        assert_approx(out_xy.data_sets[ds].cells[0][2].active_number().unwrap(), hill(mean + t * sem), 1e-10);
+    }
 }
 
 #[test]
 fn regression_select_and_rearrange_derived_subject_column_populates_row_titles() {
-    // Non-MV-specialized path (MV -> Xy) where subject_column points to a newly appended derived column.
     let src = mv_sheet("mv-deriv-subj", &[("Dose", &[num(1.0), num(2.0), num(3.0)]), ("Resp", &[num(10.0), num(25.0), num(40.0)])]);
     let spec = TransformAnalysisSpec::SelectAndTransform {
         filter_formula: Some(String::from("Dose >= 2")),
@@ -1209,20 +1118,18 @@ fn regression_select_and_rearrange_derived_subject_column_populates_row_titles()
         contingency_count_column: None,
         include_variable_name_prefixes: false,
     };
-    let out = execute_transform(&src, &spec, &TransformContext { selected_data_sets: vec![0, 1], ..Default::default() }).unwrap();
-    let xy = as_xy(&out.data_sheet);
+    let xy = as_xy(&execute_transform(&src, &spec, &TransformContext { selected_data_sets: vec![0, 1], ..Default::default() }).unwrap().data_sheet)
+        .clone();
     assert_eq!(xy.row_count(), 2);
-    assert_eq!(xy.row_titles, vec!["S2", "S3"]);
+    assert_eq!(xy.row_titles, vec!["S2".to_owned(), "S3".to_owned()]);
 }
 
 #[test]
 fn row_statistics_geometric_mean_sd_uses_upper_lower_limits_and_no_n_modes_do_not_fabricate_replicates() {
     // FT-2: GeometricMeanSd analyzable_data must use UpperLowerLimits `[GM, GM / GSD, GM * GSD]` rather than MeanSdN.
     let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, 2).unwrap();
-    xy.x_cells[0][0] = num(1.0);
-    xy.x_cells[1][0] = num(2.0);
-    xy.data_sets[0].cells[0] = vec![num(1.0), num(10.0), num(100.0)];
-    xy.data_sets[0].cells[1] = vec![num(0.0), num(10.0), num(100.0)];
+    xy.x_cells = vec![vec![num(1.0)], vec![num(2.0)]];
+    xy.data_sets[0].cells = vec![vec![num(1.0), num(10.0), num(100.0)], vec![num(0.0), num(10.0), num(100.0)]];
     let src = DataSheet::new("xy-geo", "Geo", TableArchetype::Xy(xy)).unwrap();
     let res = run_row_stats(&src, RowSummaryKind::GeometricMeanSd, None);
     let out_xy = as_xy(res.analyzable_data.as_ref().unwrap());
@@ -1245,61 +1152,54 @@ fn row_statistics_geometric_mean_sd_uses_upper_lower_limits_and_no_n_modes_do_no
     assert_approx(tab_num(&ms_sd.tabs[0].rows[0][0]), 25.0, 1e-12);
     assert_approx(tab_num(&ms_sd.tabs[0].rows[0][1]), 4.0, 1e-12);
     assert_eq!(ms_sd.tabs[0].rows[0][2], ResultCell::Empty, "N must stay blank on MeanSd input");
-    let ms_geo = run_row_stats(&ms_src, RowSummaryKind::GeometricMeanSd, None);
-    assert_eq!(ms_geo.tabs[0].rows[0][0], ResultCell::Empty, "GeometricMean must not be fabricated from MeanSd");
-    let ms_med = run_row_stats(&ms_src, RowSummaryKind::MedianQuartiles, None);
-    assert_eq!(ms_med.tabs[0].rows[0][0], ResultCell::Empty, "Median must not be fabricated from MeanSd");
+    assert_eq!(run_row_stats(&ms_src, RowSummaryKind::GeometricMeanSd, None).tabs[0].rows[0][0], ResultCell::Empty);
+    assert_eq!(run_row_stats(&ms_src, RowSummaryKind::MedianQuartiles, None).tabs[0].rows[0][0], ResultCell::Empty);
 
     let mut xy_iqr = XyTable::new(SubcolumnMode::MedianIqr, 1, 1).unwrap();
     xy_iqr.x_cells[0][0] = num(1.0);
     xy_iqr.data_sets[0].cells[0] = vec![num(10.0), num(7.0), num(15.0)];
-    let iqr_src = DataSheet::new("xy-iqr", "MedianIqr", TableArchetype::Xy(xy_iqr)).unwrap();
-    let iqr_res = run_row_stats(&iqr_src, RowSummaryKind::MedianQuartiles, None);
-    assert_approx(tab_num(&iqr_res.tabs[0].rows[0][0]), 10.0, 1e-12);
-    assert_approx(tab_num(&iqr_res.tabs[0].rows[0][1]), 7.0, 1e-12);
-    assert_approx(tab_num(&iqr_res.tabs[0].rows[0][2]), 15.0, 1e-12);
-    assert_approx(tab_num(&iqr_res.tabs[0].rows[0][3]), 8.0, 1e-12);
+    let iqr_res = run_row_stats(&DataSheet::new("xy-iqr", "MedianIqr", TableArchetype::Xy(xy_iqr)).unwrap(), RowSummaryKind::MedianQuartiles, None);
+    for (c, exp) in [10.0, 7.0, 15.0, 8.0].into_iter().enumerate() {
+        assert_approx(tab_num(&iqr_res.tabs[0].rows[0][c]), exp, 1e-12);
+    }
     assert_eq!(iqr_res.tabs[0].rows[0][4], ResultCell::Empty, "N must stay blank on MedianIqr input");
 }
 
 #[test]
 fn fraction_of_total_suppresses_binomial_ci_on_negative_denominators_and_averaged_replicates() {
     let ctx = TransformContext::default();
+    let spec = FractionOfTotalSpec { denominator: FractionDenominator::RowTotal, output_percent: false, ci_method: ProportionCiMethod::Wilson };
 
     // FT-14a: Negative value in a row invalidates binomial CIs for ALL cells sharing that row denominator.
     let neg_sheet = col_nums("col-neg", &[("A", &[10.0, 4.0]), ("B", &[-2.0, 6.0])]);
-    let spec = FractionOfTotalSpec { denominator: FractionDenominator::RowTotal, output_percent: false, ci_method: ProportionCiMethod::Wilson };
-    let an = AnalysisSpec::new("an-neg", "col-neg", AnalysisKind::FractionOfTotal(spec)).unwrap();
-    let res = execute_analysis_transform(&neg_sheet, &an, &ctx).unwrap();
-    assert_eq!(res.tabs[0].rows[0][1], ResultCell::Empty, "row 0 has negative entry -> CI omitted");
+    let res =
+        execute_analysis_transform(&neg_sheet, &AnalysisSpec::new("an-neg", "col-neg", AnalysisKind::FractionOfTotal(spec)).unwrap(), &ctx).unwrap();
+    assert_eq!(res.tabs[0].rows[0][1], ResultCell::Empty);
     assert_eq!(res.tabs[0].rows[0][2], ResultCell::Empty);
-    assert!(matches!(res.tabs[0].rows[1][1], ResultCell::Number { .. }), "row 1 valid non-neg integer counts -> CI computed");
+    assert!(matches!(res.tabs[0].rows[1][1], ResultCell::Number { .. }));
 
     // FT-14b: Averaged raw replicates (>= 2 replicates) are sample means, not raw counts -> omit CI.
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 1).unwrap();
     grp.data_sets[0].cells[0] = vec![num(4.0), num(6.0)];
     grp.data_sets[1].cells[0] = vec![num(10.0), num(10.0)];
     let rep_sheet = DataSheet::new("grp-rep-fot", "Rep FoT", TableArchetype::Grouped(grp)).unwrap();
-    let an_rep = AnalysisSpec::new("an-rep", "grp-rep-fot", AnalysisKind::FractionOfTotal(spec)).unwrap();
-    let res_rep = execute_analysis_transform(&rep_sheet, &an_rep, &ctx).unwrap();
+    let res_rep =
+        execute_analysis_transform(&rep_sheet, &AnalysisSpec::new("an-rep", "grp-rep-fot", AnalysisKind::FractionOfTotal(spec)).unwrap(), &ctx)
+            .unwrap();
     assert_eq!(res_rep.tabs[0].rows[0][1], ResultCell::Empty, "averaged replicates must omit binomial CI");
     assert!(res_rep.tabs[0].footnotes.iter().any(|f| f.contains("Omitted binomial")));
 }
 
 #[test]
 fn math_transform_column_asymmetric_ci_alpha_exclusions_subtitles_pharma_and_zero_x() {
-    use curvebook_doc::{
-        AsymmetricCiTransformPolicy, CellCoord, CellExclusionNote, ColumnDesignHint, ColumnTable, ConfidenceLevel, PlateCellOrigin, XColumnMode,
-    };
-
     let ctx = TransformContext::default();
 
     // FT-15 & D-11: ColumnTable AsymmetricEndpoints respects analysis confidence_level, excluded spread/N,
     // swaps exclusion notes & plate origins on reversing transforms, and clears stale subcolumn titles.
     let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSemN, 1, 2).unwrap();
     col.data_sets[0].subcolumn_titles = vec![String::from("Mean"), String::from("SEM"), String::from("N")];
-    col.data_sets[0].cells[0] = vec![num(10.0), num(1.0), num(5.0)];
-    col.data_sets[0].cells[1] = vec![num(10.0), Cell { value: curvebook_doc::CellValue::Number(1.0), excluded: true }, num(5.0)];
+    col.data_sets[0].cells =
+        vec![vec![num(10.0), num(1.0), num(5.0)], vec![num(10.0), Cell { value: CellValue::Number(1.0), excluded: true }, num(5.0)]];
     let mut col_sheet = DataSheet::new("col-asym", "Col Asym", TableArchetype::Column(col)).unwrap();
     col_sheet.exclusion_notes.push(CellExclusionNote {
         coord: CellCoord::new(0, 0, 1),
@@ -1312,15 +1212,14 @@ fn math_transform_column_asymmetric_ci_alpha_exclusions_subtitles_pharma_and_zer
     let mut an = AnalysisSpec::new(
         "an-col-asym",
         "col-asym",
-        AnalysisKind::Transform(TransformAnalysisSpec::Math {
-            x_transform: None,
-            y_transform: Some(MathTransformPreset::Reciprocal),
-            error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
-            pharmacology_preset: None,
-            interchange_xy: false,
-            zero_x_substitute: None,
-            asymmetric_ci_policy: AsymmetricCiTransformPolicy::AsymmetricEndpoints,
-        }),
+        AnalysisKind::Transform(math_spec(
+            None,
+            Some(MathTransformPreset::Reciprocal),
+            None,
+            false,
+            None,
+            AsymmetricCiTransformPolicy::AsymmetricEndpoints,
+        )),
     )
     .unwrap();
     an.confidence_level = ConfidenceLevel::from_percent(99.0).unwrap();
@@ -1328,38 +1227,27 @@ fn math_transform_column_asymmetric_ci_alpha_exclusions_subtitles_pharma_and_zer
     let out_sheet = res.analyzable_data.as_ref().unwrap();
     let out_col = as_col(out_sheet);
     assert_eq!(out_col.subcolumn_mode, SubcolumnMode::UpperLowerLimits);
-    assert!(out_col.data_sets[0].subcolumn_titles.is_empty(), "D-11: stale Mean/SEM/N subcolumn titles must be cleared");
+    assert!(out_col.data_sets[0].subcolumn_titles.is_empty());
     let t99 = curvebook_math::dist::student_t_two_sided_isf(0.01, 4.0).unwrap();
     assert_approx(out_col.data_sets[0].cells[0][0].active_number().unwrap(), 0.1, 1e-12);
     assert_approx(out_col.data_sets[0].cells[0][1].active_number().unwrap(), 1.0 / (10.0 + t99), 1e-12);
     assert_approx(out_col.data_sets[0].cells[0][2].active_number().unwrap(), 1.0 / (10.0 - t99), 1e-12);
-    assert!(out_col.data_sets[0].cells[1][1].excluded, "FT-15: excluded spread cell must remain excluded");
-    assert!(out_col.data_sets[0].cells[1][1].is_empty(), "FT-15: excluded spread must not generate CI bounds");
-    assert_eq!(out_sheet.exclusion_notes[0].coord, CellCoord::new(0, 0, 2), "FT-15: reversing transform must remap note subcol 1 -> 2");
-    assert_eq!(out_sheet.plate_well_origins[0].coord, CellCoord::new(0, 0, 2), "FT-15: reversing transform must remap origin subcol 1 -> 2");
+    assert!(out_col.data_sets[0].cells[1][1].excluded && out_col.data_sets[0].cells[1][1].is_empty());
+    assert_eq!(out_sheet.exclusion_notes[0].coord, CellCoord::new(0, 0, 2));
+    assert_eq!(out_sheet.plate_well_origins[0].coord, CellCoord::new(0, 0, 2));
 
     // D-4: zero_x_substitute on pre-summarized X only replaces center (subcolumn 0), never SD=0.
     let mut xy_zx = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSdN }, SubcolumnMode::Single, 1, 1).unwrap();
     xy_zx.x_cells[0] = vec![num(0.0), num(0.0), num(3.0)];
     xy_zx.data_sets[0].cells[0] = vec![num(5.0)];
-    let zx_sheet = DataSheet::new("xy-zx", "Zero X", TableArchetype::Xy(xy_zx)).unwrap();
     let zx_out = execute_transform(
-        &zx_sheet,
-        &TransformAnalysisSpec::Math {
-            x_transform: None,
-            y_transform: None,
-            error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
-            pharmacology_preset: None,
-            interchange_xy: false,
-            zero_x_substitute: Some(1e-6),
-            asymmetric_ci_policy: AsymmetricCiTransformPolicy::default(),
-        },
+        &DataSheet::new("xy-zx", "Zero X", TableArchetype::Xy(xy_zx)).unwrap(),
+        &math_spec(None, None, None, false, Some(1e-6), AsymmetricCiTransformPolicy::default()),
         &ctx,
     )
     .unwrap();
-    let zx_xy = as_xy(&zx_out.data_sheet);
-    assert_approx(zx_xy.x_cells[0][0].active_number().unwrap(), 1e-6, 1e-15);
-    assert_approx(zx_xy.x_cells[0][1].active_number().unwrap(), 0.0, 1e-15);
+    assert_approx(as_xy(&zx_out.data_sheet).x_cells[0][0].active_number().unwrap(), 1e-6, 1e-15);
+    assert_approx(as_xy(&zx_out.data_sheet).x_cells[0][1].active_number().unwrap(), 0.0, 1e-15);
 
     // D-3: EadieHofstee & Scatchard drop unselected Y datasets instead of leaving stale columns.
     let mut xy_eh = XyTable::new(SubcolumnMode::Single, 2, 2).unwrap();
@@ -1372,21 +1260,13 @@ fn math_transform_column_asymmetric_ci_alpha_exclusions_subtitles_pharma_and_zer
     for preset in [PharmacologyTransformPreset::EadieHofstee, PharmacologyTransformPreset::Scatchard] {
         let out = execute_transform(
             &eh_sheet,
-            &TransformAnalysisSpec::Math {
-                x_transform: None,
-                y_transform: None,
-                error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
-                pharmacology_preset: Some(preset),
-                interchange_xy: false,
-                zero_x_substitute: None,
-                asymmetric_ci_policy: AsymmetricCiTransformPolicy::default(),
-            },
+            &math_spec(None, None, Some(preset), false, None, AsymmetricCiTransformPolicy::default()),
             &TransformContext { selected_data_sets: vec![0], ..Default::default() },
         )
         .unwrap();
         let out_xy = as_xy(&out.data_sheet);
-        assert_eq!(out_xy.data_sets.len(), 1, "{preset:?} must retain only selected dataset");
-        assert_eq!(out_xy.data_sets[0].title, "Keep");
+        assert_eq!(out_xy.data_sets.len(), 1);
+        assert_eq!(out_xy.data_sets[0].title.as_str(), "Keep");
     }
 
     // D-11: interchange_xy swaps x_subcolumn_titles and ds.subcolumn_titles.
@@ -1395,71 +1275,49 @@ fn math_transform_column_asymmetric_ci_alpha_exclusions_subtitles_pharma_and_zer
     xy_sw.data_sets[0].subcolumn_titles = vec![String::from("YMean"), String::from("YSEM")];
     xy_sw.x_cells[0] = vec![num(1.0), num(0.1)];
     xy_sw.data_sets[0].cells[0] = vec![num(10.0), num(0.5)];
-    let sw_sheet = DataSheet::new("xy-sw", "Swap", TableArchetype::Xy(xy_sw)).unwrap();
     let sw_out = execute_transform(
-        &sw_sheet,
-        &TransformAnalysisSpec::Math {
-            x_transform: None,
-            y_transform: None,
-            error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
-            pharmacology_preset: None,
-            interchange_xy: true,
-            zero_x_substitute: None,
-            asymmetric_ci_policy: AsymmetricCiTransformPolicy::default(),
-        },
+        &DataSheet::new("xy-sw", "Swap", TableArchetype::Xy(xy_sw)).unwrap(),
+        &math_spec(None, None, None, true, None, AsymmetricCiTransformPolicy::default()),
         &TransformContext { selected_data_sets: vec![0], ..Default::default() },
     )
     .unwrap();
-    let sw_xy = as_xy(&sw_out.data_sheet);
-    assert_eq!(sw_xy.x_subcolumn_titles, vec!["YMean", "YSEM"]);
-    assert_eq!(sw_xy.data_sets[0].subcolumn_titles, vec!["XMean", "XSD"]);
+    assert_eq!(
+        (&as_xy(&sw_out.data_sheet).x_subcolumn_titles, &as_xy(&sw_out.data_sheet).data_sets[0].subcolumn_titles),
+        (&vec!["YMean".to_owned(), "YSEM".to_owned()], &vec!["XMean".to_owned(), "XSD".to_owned()])
+    );
 
     // N8-2: LineweaverBurk with additional Y transform omits double-reciprocal OLS diagnostics tab.
     let lb_sheet = xy_single("xy-lb", &[1.0, 2.0, 4.0], &[&[2.0, 3.0, 4.0]]);
     let lb_an = AnalysisSpec::new(
         "an-lb-extra",
         "xy-lb",
-        AnalysisKind::Transform(TransformAnalysisSpec::Math {
-            x_transform: None,
-            y_transform: Some(MathTransformPreset::Log10),
-            error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
-            pharmacology_preset: Some(PharmacologyTransformPreset::LineweaverBurk),
-            interchange_xy: false,
-            zero_x_substitute: None,
-            asymmetric_ci_policy: AsymmetricCiTransformPolicy::default(),
-        }),
+        AnalysisKind::Transform(math_spec(
+            None,
+            Some(MathTransformPreset::Log10),
+            Some(PharmacologyTransformPreset::LineweaverBurk),
+            false,
+            None,
+            AsymmetricCiTransformPolicy::default(),
+        )),
     )
     .unwrap();
     let lb_res = execute_analysis_transform(&lb_sheet, &lb_an, &ctx).unwrap();
-    assert!(lb_res.tabs.iter().all(|t| t.id != "lineweaver-burk-diagnostics"), "N8-2: extra Y transform must gate LB diagnostics");
-    assert!(lb_res.tabs[0].footnotes.iter().any(|f| f.contains("Lineweaver-Burk")));
+    assert!(
+        lb_res.tabs.iter().all(|t| t.id != "lineweaver-burk-diagnostics") && lb_res.tabs[0].footnotes.iter().any(|f| f.contains("Lineweaver-Burk"))
+    );
 }
 
 #[test]
 fn select_rearrange_subject_column_validation_and_duplicate_warnings() {
-    // D-6: Non-MV subject_column is excluded from data columns and errors when no data columns remain.
+    let ctx = TransformContext::default();
     let col_src = col_nums("col-subj", &[("ID", &[101.0, 102.0]), ("Resp", &[5.0, 9.0])]);
-    let out = execute_transform(
-        &col_src,
-        &TransformAnalysisSpec::SelectAndTransform {
-            filter_formula: None,
-            target_archetype: TableKind::Column,
-            derived_columns: Vec::new(),
-            complete_rows_only: false,
-            subject_column: Some(0),
-            row_title_column: None,
-            contingency_count_column: None,
-            include_variable_name_prefixes: false,
-        },
-        &TransformContext::default(),
-    )
-    .unwrap();
-    let out_col = as_col(&out.data_sheet);
-    assert_eq!(out_col.data_sets.len(), 1, "D-6: subject_column must not remain as a data column");
-    assert_eq!(out_col.data_sets[0].title, "Resp");
-    assert_eq!(out_col.row_titles, vec!["101", "102"]);
+    let out_col =
+        as_col(&execute_transform(&col_src, &select_spec(TableKind::Column, false, Some(0), None, None, false), &ctx).unwrap().data_sheet).clone();
+    assert_eq!(
+        (out_col.data_sets.len(), out_col.data_sets[0].title.as_str(), out_col.row_titles),
+        (1, "Resp", vec!["101".to_owned(), "102".to_owned()])
+    );
 
-    // W6-2a: Grouped rearrangement with > 2 grouping variables returns InvalidSpec.
     let mv_3grp = mv_sheet(
         "mv-3grp",
         &[
@@ -1470,23 +1328,11 @@ fn select_rearrange_subject_column_validation_and_duplicate_warnings() {
             ("Val", &[num(1.0), num(2.0)]),
         ],
     );
-    let err_3grp = execute_transform(
-        &mv_3grp,
-        &TransformAnalysisSpec::SelectAndTransform {
-            filter_formula: None,
-            target_archetype: TableKind::Grouped,
-            derived_columns: Vec::new(),
-            complete_rows_only: false,
-            subject_column: Some(0),
-            row_title_column: None,
-            contingency_count_column: None,
-            include_variable_name_prefixes: false,
-        },
-        &TransformContext::default(),
-    );
-    assert!(matches!(err_3grp, Err(curvebook_transform::TransformError::InvalidSpec { .. })));
+    assert!(matches!(
+        execute_transform(&mv_3grp, &select_spec(TableKind::Grouped, false, Some(0), None, None, false), &ctx),
+        Err(TransformError::InvalidSpec { .. })
+    ));
 
-    // W6-2b: Grouped rearrangement emits a warning when averaging duplicate (row, col, subject) cells.
     let mv_dup = mv_sheet(
         "mv-dup",
         &[
@@ -1496,24 +1342,9 @@ fn select_rearrange_subject_column_validation_and_duplicate_warnings() {
             ("Val", &[num(10.0), num(20.0)]),
         ],
     );
-    let dup_out = execute_transform(
-        &mv_dup,
-        &TransformAnalysisSpec::SelectAndTransform {
-            filter_formula: None,
-            target_archetype: TableKind::Grouped,
-            derived_columns: Vec::new(),
-            complete_rows_only: false,
-            subject_column: Some(0),
-            row_title_column: None,
-            contingency_count_column: None,
-            include_variable_name_prefixes: false,
-        },
-        &TransformContext::default(),
-    )
-    .unwrap();
+    let dup_out = execute_transform(&mv_dup, &select_spec(TableKind::Grouped, false, Some(0), None, None, false), &ctx).unwrap();
     assert!(dup_out.warnings.iter().any(|w| w.contains("averaged duplicate observations")));
 
-    // W6-3: Ambiguous multiple numeric continuous columns in subject rearrangement returns InvalidSpec.
     let mv_ambig = mv_sheet(
         "mv-ambig",
         &[
@@ -1523,78 +1354,56 @@ fn select_rearrange_subject_column_validation_and_duplicate_warnings() {
             ("Covariate", &[num(1.0), num(2.0)]),
         ],
     );
-    let err_ambig = execute_transform(
-        &mv_ambig,
-        &TransformAnalysisSpec::SelectAndTransform {
-            filter_formula: None,
-            target_archetype: TableKind::Column,
-            derived_columns: Vec::new(),
-            complete_rows_only: false,
-            subject_column: Some(0),
-            row_title_column: None,
-            contingency_count_column: None,
-            include_variable_name_prefixes: false,
-        },
-        &TransformContext::default(),
-    );
-    assert!(matches!(err_ambig, Err(curvebook_transform::TransformError::InvalidSpec { .. })));
+    assert!(matches!(
+        execute_transform(&mv_ambig, &select_spec(TableKind::Column, false, Some(0), None, None, false), &ctx),
+        Err(TransformError::InvalidSpec { .. })
+    ));
 }
 
 #[test]
 fn formula_rng_propagation_text_trichotomy_and_null_column_shadowing() {
-    use curvebook_doc::{MultipleVariablesTable, VariableColumn, VariableRole, VariableSource};
-    use curvebook_transform::{
-        DependencyTarget, FormulaValue, evaluate_calculated_variables, evaluate_formula_for_sheet, extract_dependencies, parse_formula,
-    };
-
     // FT-16: Independent RNG streams across aggregate and window subexpressions.
     let sheet = col_nums("col-rng", &[("X", &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])]);
-    let agg_diff = evaluate_formula_for_sheet("mean(gauss(0, 1)) - mean(gauss(0, 1))", &sheet, None).unwrap();
-    let d0 = agg_diff[0].as_finite_f64().unwrap();
-    assert!(d0.abs() > 1e-12, "FT-16: two mean(gauss(0, 1)) calls must not share identical RNG counter (got diff {d0})");
-    let win_diff = evaluate_formula_for_sheet("cumsum(rnd(0, 1)) - cumsum(rnd(0, 1))", &sheet, None).unwrap();
-    assert!(win_diff.iter().any(|v| v.as_finite_f64().unwrap_or(0.0).abs() > 1e-12), "FT-16: two cumsum(rnd(0, 1)) calls must draw distinct streams");
+    assert!(evaluate_formula_for_sheet("mean(gauss(0, 1)) - mean(gauss(0, 1))", &sheet, None).unwrap()[0].as_finite_f64().unwrap().abs() > 1e-12);
+    assert!(
+        evaluate_formula_for_sheet("cumsum(rnd(0, 1)) - cumsum(rnd(0, 1))", &sheet, None).unwrap().iter().any(|v| v
+            .as_finite_f64()
+            .unwrap_or(0.0)
+            .abs()
+            > 1e-12)
+    );
 
     // FT-23: Case-insensitive text ordering satisfies trichotomy with `==`/`!=`.
     let txt_sheet = mv_sheet("col-txt", &[("A", &[txt("a"), txt("b"), txt("A")])]);
-    let eq = evaluate_formula_for_sheet("A == \"A\"", &txt_sheet, None).unwrap();
-    let le = evaluate_formula_for_sheet("A <= \"A\"", &txt_sheet, None).unwrap();
-    let ge = evaluate_formula_for_sheet("A >= \"A\"", &txt_sheet, None).unwrap();
-    let lt = evaluate_formula_for_sheet("A < \"A\"", &txt_sheet, None).unwrap();
-    let gt = evaluate_formula_for_sheet("A > \"A\"", &txt_sheet, None).unwrap();
-    assert_eq!(
-        (eq[0].as_bool(), le[0].as_bool(), ge[0].as_bool(), lt[0].as_bool(), gt[0].as_bool()),
-        (Some(true), Some(true), Some(true), Some(false), Some(false))
-    );
-    assert_eq!(gt[1].as_bool(), Some(true), "\"b\" > \"A\" under case-folded ordering");
+    for (expr, exp0, exp1) in [
+        ("A == \"A\"", true, false),
+        ("A <= \"A\"", true, false),
+        ("A >= \"A\"", true, true),
+        ("A < \"A\"", false, false),
+        ("A > \"A\"", false, true),
+    ] {
+        let out = evaluate_formula_for_sheet(expr, &txt_sheet, None).unwrap();
+        assert_eq!(out[0].as_bool(), Some(exp0), "{expr}");
+        assert_eq!(out[1].as_bool(), Some(exp1), "{expr}");
+    }
 
     // D-10: Exact column titled "Null" beats null literal and is tracked in DAG; missing "Null" column falls back to Missing.
-    let no_null_res = evaluate_formula_for_sheet("null", &sheet, None).unwrap();
-    assert!(matches!(no_null_res[0], FormulaValue::Missing));
-    let deps = extract_dependencies(&parse_formula("Null + 1").unwrap());
-    assert!(deps.contains(&DependencyTarget::ColumnName(String::from("Null"))), "D-10: Null column must be tracked in DAG");
+    assert!(matches!(evaluate_formula_for_sheet("null", &sheet, None).unwrap()[0], FormulaValue::Missing));
+    assert!(extract_dependencies(&parse_formula("Null + 1").unwrap()).contains(&DependencyTarget::ColumnName(String::from("Null"))));
 
     let mut mv = MultipleVariablesTable::new(0, 2).unwrap();
-    mv.variables.push(VariableColumn {
-        title: String::from("Null"),
-        role: VariableRole::Calculated,
-        role_inferred: false,
-        source: VariableSource::Calculated { formula: String::from("5") },
-        cells: vec![empty(), empty()],
-        display_decimals: None,
-        level_order: Default::default(),
-    });
-    mv.variables.push(VariableColumn {
-        title: String::from("Out"),
-        role: VariableRole::Calculated,
-        role_inferred: false,
-        source: VariableSource::Calculated { formula: String::from("Null + 10") },
-        cells: vec![empty(), empty()],
-        display_decimals: None,
-        level_order: Default::default(),
-    });
-    let order = evaluate_calculated_variables(&mut mv, None).unwrap();
-    assert_eq!(order, vec![0, 1], "D-10: Out must topologically depend on Null column");
+    for (title, formula) in [("Null", "5"), ("Out", "Null + 10")] {
+        mv.variables.push(VariableColumn {
+            title: title.to_owned(),
+            role: VariableRole::Calculated,
+            role_inferred: false,
+            source: VariableSource::Calculated { formula: formula.to_owned() },
+            cells: vec![empty(), empty()],
+            display_decimals: None,
+            level_order: Default::default(),
+        });
+    }
+    assert_eq!(evaluate_calculated_variables(&mut mv, None).unwrap(), vec![0, 1]);
     assert_approx(mv.variables[1].cells[0].active_number().unwrap(), 15.0, 1e-12);
 }
 
@@ -1602,114 +1411,63 @@ fn formula_rng_propagation_text_trichotomy_and_null_column_shadowing() {
 fn math_transform_pharmacology_selected_dataset_one_chains_y_transform_and_interchange_xy() {
     // T1B-3: EadieHofstee / Scatchard retain a single selected XY dataset and must remap
     // selected_data_sets to vec![0] so subsequent y_transform and interchange_xy do not fail OOB.
-    let sheet = xy_single("xy-pharm-sel", &[1.0, 2.0, 5.0], &[&[99.0, 99.0, 99.0], &[10.0, 100.0, 1000.0]]);
     let ctx = TransformContext { selected_data_sets: vec![1], ..Default::default() };
-
-    let eh_spec = AnalysisSpec::new(
-        "an-eh-chain",
-        "xy-pharm-sel",
-        AnalysisKind::Transform(TransformAnalysisSpec::Math {
-            x_transform: None,
-            y_transform: Some(MathTransformPreset::Log10),
-            error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
-            pharmacology_preset: Some(PharmacologyTransformPreset::EadieHofstee),
-            interchange_xy: true,
-            zero_x_substitute: None,
-            asymmetric_ci_policy: AsymmetricCiTransformPolicy::default(),
-        }),
-    )
-    .unwrap();
-    let eh_res =
-        execute_analysis_transform(&sheet, &eh_spec, &ctx).expect("T1B-3 EadieHofstee with selected_data_sets=[1] + y_transform + swap must succeed");
-    let eh_out = as_xy(eh_res.analyzable_data.as_ref().unwrap());
-    assert_eq!(eh_out.data_sets.len(), 1);
-    // oracle: Eadie-Hofstee (X'=V/S=[10,50,200], Y'=V=[10,100,1000]) -> Log10(Y')=[1,2,3] -> interchange XY
-    for (r, (exp_x, exp_y)) in [(1.0, 10.0), (2.0, 50.0), (3.0, 200.0)].into_iter().enumerate() {
-        assert_approx(eh_out.x_value_at(r).unwrap(), exp_x, 1e-12);
-        assert_approx(eh_out.data_sets[0].cells[r][0].active_number().unwrap(), exp_y, 1e-12);
-    }
-
-    let sc_sheet = xy_single("xy-sc-sel", &[1.0, 2.0, 4.0], &[&[99.0, 99.0, 99.0], &[10.0, 200.0, 4000.0]]);
-    let sc_spec = AnalysisSpec::new(
-        "an-sc-chain",
-        "xy-sc-sel",
-        AnalysisKind::Transform(TransformAnalysisSpec::Math {
-            x_transform: None,
-            y_transform: Some(MathTransformPreset::Log10),
-            error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
-            pharmacology_preset: Some(PharmacologyTransformPreset::Scatchard),
-            interchange_xy: true,
-            zero_x_substitute: None,
-            asymmetric_ci_policy: AsymmetricCiTransformPolicy::default(),
-        }),
-    )
-    .unwrap();
-    let sc_res =
-        execute_analysis_transform(&sc_sheet, &sc_spec, &ctx).expect("T1B-3 Scatchard with selected_data_sets=[1] + y_transform + swap must succeed");
-    let sc_out = as_xy(sc_res.analyzable_data.as_ref().unwrap());
-    assert_eq!(sc_out.data_sets.len(), 1);
-    // oracle: Scatchard (X'=B=[10,200,4000], Y'=B/F=[10,100,1000]) -> Log10(Y')=[1,2,3] -> interchange XY
-    for (r, (exp_x, exp_y)) in [(1.0, 10.0), (2.0, 200.0), (3.0, 4000.0)].into_iter().enumerate() {
-        assert_approx(sc_out.x_value_at(r).unwrap(), exp_x, 1e-12);
-        assert_approx(sc_out.data_sets[0].cells[r][0].active_number().unwrap(), exp_y, 1e-12);
+    for (id, xs, ys, preset, expected) in [
+        ("xy-pharm-sel", [1.0, 2.0, 5.0], [10.0, 100.0, 1000.0], PharmacologyTransformPreset::EadieHofstee, [(1.0, 10.0), (2.0, 50.0), (3.0, 200.0)]),
+        ("xy-sc-sel", [1.0, 2.0, 4.0], [10.0, 200.0, 4000.0], PharmacologyTransformPreset::Scatchard, [(1.0, 10.0), (2.0, 200.0), (3.0, 4000.0)]),
+    ] {
+        let s = xy_single(id, &xs, &[&[99.0, 99.0, 99.0], &ys]);
+        let spec = AnalysisSpec::new(
+            "an-chain",
+            id,
+            AnalysisKind::Transform(math_spec(
+                None,
+                Some(MathTransformPreset::Log10),
+                Some(preset),
+                true,
+                None,
+                AsymmetricCiTransformPolicy::default(),
+            )),
+        )
+        .unwrap();
+        let res = execute_analysis_transform(&s, &spec, &ctx).unwrap();
+        let out = as_xy(res.analyzable_data.as_ref().unwrap());
+        assert_eq!(out.data_sets.len(), 1);
+        for (r, (exp_x, exp_y)) in expected.into_iter().enumerate() {
+            assert_approx(out.x_value_at(r).unwrap(), exp_x, 1e-12);
+            assert_approx(out.data_sets[0].cells[r][0].active_number().unwrap(), exp_y, 1e-12);
+        }
     }
 }
 
 #[test]
 fn row_statistics_pre_summarized_error_or_ci_limits_do_not_fabricate_min_max_range() {
-    use curvebook_doc::{GroupedTable, ResultCell, RowStatisticsSpec, RowSummaryKind, SubcolumnMode, TableArchetype, XyTable};
-
-    let cell_num = |cell: &ResultCell| match cell {
-        ResultCell::Number { value, .. } => *value,
-        other => panic!("expected Number cell, got {other:?}"),
-    };
-
-    // T1B-5 (1): MeanLowHigh ([Mean=10, -Err=2, +Err=3]) under MeanMinMax must keep Mean=10
-    // and leave Min/Max/Range empty instead of fabricating 8, 13, 5.
+    // T1B-5 (1): MeanLowHigh ([Mean=10, -Err=2, +Err=3]) under MeanMinMax keeps Mean and blanks Min/Max/Range.
     let mut xy = XyTable::new(SubcolumnMode::MeanLowHigh, 1, 2).unwrap();
     xy.data_sets[0].title = String::from("Drug");
-    xy.x_cells[0][0] = num(1.0);
-    xy.x_cells[1][0] = num(2.0);
-    xy.data_sets[0].cells[0] = vec![num(10.0), num(2.0), num(3.0)];
-    xy.data_sets[0].cells[1] = vec![num(20.0), num(4.0), num(5.0)];
+    xy.x_cells = vec![vec![num(1.0)], vec![num(2.0)]];
+    xy.data_sets[0].cells = vec![vec![num(10.0), num(2.0), num(3.0)], vec![num(20.0), num(4.0), num(5.0)]];
     let ds_mlh = DataSheet::new("xy-mlh", "MeanLowHigh", TableArchetype::Xy(xy)).unwrap();
-    let spec_mean = AnalysisSpec::new(
-        "an-rs-mlh",
-        "xy-mlh",
-        AnalysisKind::RowStatistics(RowStatisticsSpec { summary: RowSummaryKind::MeanMinMax, upper_percentile: None }),
-    )
-    .unwrap();
-    let res_mlh = execute_analysis_transform(&ds_mlh, &spec_mean, &TransformContext::default()).unwrap();
+    let res_mlh = run_row_stats(&ds_mlh, RowSummaryKind::MeanMinMax, None);
     let tab_mlh = &res_mlh.tabs[0];
-    assert_approx(cell_num(&tab_mlh.rows[0][0]), 10.0, 1e-12);
-    assert_approx(cell_num(&tab_mlh.rows[1][0]), 20.0, 1e-12);
-    for col_idx in 1..=3 {
-        assert_eq!(tab_mlh.rows[0][col_idx], ResultCell::Empty, "MeanLowHigh must not emit Min/Max/Range at col {col_idx}");
-        assert_eq!(tab_mlh.rows[1][col_idx], ResultCell::Empty, "MeanLowHigh must not emit Min/Max/Range at col {col_idx}");
-    }
+    assert_approx(tab_num(&tab_mlh.rows[0][0]), 10.0, 1e-12);
+    assert_approx(tab_num(&tab_mlh.rows[1][0]), 20.0, 1e-12);
+    assert!((1..=3).all(|c| tab_mlh.rows[0][c] == ResultCell::Empty && tab_mlh.rows[1][c] == ResultCell::Empty));
     let out_xy = as_xy(res_mlh.analyzable_data.as_ref().unwrap());
     assert_approx(out_xy.data_sets[0].cells[0][0].active_number().unwrap(), 10.0, 1e-12);
     assert!(out_xy.data_sets[0].cells[0][1].is_empty() && out_xy.data_sets[0].cells[0][2].is_empty());
     assert!(tab_mlh.footnotes.iter().any(|f| f.contains("not inferred from error-bar or confidence limits")));
 
-    // T1B-5 (2): UpperLowerLimits ([Center=10, Lower=8, Upper=13]) under MeanMinMax & MedianMinMax
-    // must blank Min/Max/Range instead of emitting CI/error limits 8, 13, 5.
+    // T1B-5 (2): UpperLowerLimits ([Center=10, Lower=8, Upper=13]) under MeanMinMax & MedianMinMax blanks Min/Max/Range.
     let mut grp = GroupedTable::new(SubcolumnMode::UpperLowerLimits, 1, 2).unwrap();
     grp.data_sets[0].title = String::from("ArmA");
-    grp.data_sets[0].cells[0] = vec![num(10.0), num(8.0), num(13.0)];
-    grp.data_sets[0].cells[1] = vec![num(20.0), num(16.0), num(25.0)];
+    grp.data_sets[0].cells = vec![vec![num(10.0), num(8.0), num(13.0)], vec![num(20.0), num(16.0), num(25.0)]];
     let ds_ull = DataSheet::new("grp-ull", "UpperLowerLimits", TableArchetype::Grouped(grp)).unwrap();
-
     for summary in [RowSummaryKind::MeanMinMax, RowSummaryKind::MedianMinMax] {
-        let spec_ull =
-            AnalysisSpec::new("an-rs-ull", "grp-ull", AnalysisKind::RowStatistics(RowStatisticsSpec { summary, upper_percentile: None })).unwrap();
-        let res_ull = execute_analysis_transform(&ds_ull, &spec_ull, &TransformContext::default()).unwrap();
-        let tab_ull = &res_ull.tabs[0];
-        for col_idx in 1..=3 {
-            assert_eq!(tab_ull.rows[0][col_idx], ResultCell::Empty, "UpperLowerLimits {summary:?} must not emit Min/Max/Range at col {col_idx}");
-        }
+        let res_ull = run_row_stats(&ds_ull, summary, None);
+        assert!((1..=3).all(|c| res_ull.tabs[0].rows[0][c] == ResultCell::Empty));
         let out_grp = as_grouped(res_ull.analyzable_data.as_ref().unwrap());
         assert!(out_grp.data_sets[0].cells[0][1].is_empty() && out_grp.data_sets[0].cells[0][2].is_empty());
-        assert!(tab_ull.footnotes.iter().any(|f| f.contains("not inferred from error-bar or confidence limits")));
+        assert!(res_ull.tabs[0].footnotes.iter().any(|f| f.contains("not inferred from error-bar or confidence limits")));
     }
 }
