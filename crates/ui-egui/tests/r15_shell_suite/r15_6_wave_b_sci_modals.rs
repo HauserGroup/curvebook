@@ -8,23 +8,22 @@ use curvebook_doc::{
     ProjectDocument, ResultSheet, SheetId, TableArchetype, TransformAnalysisSpec, VariableRole,
 };
 use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
-use curvebook_ui_egui::egui_shell::UiIntent;
 use curvebook_ui_egui::egui_shell::transform_modals::TransformModalKind;
 use serde_json::json;
 
-use crate::common::{commit_shell_intents, make_doc_driver, seed_xy_doc, set_textbox};
+use crate::common::{ShellFixture, commit_shell_intents, make_doc_driver, open_transform_modal, seed_xy_doc, set_textbox};
 
-fn build_pharma_xy_doc() -> ProjectDocument {
-    seed_xy_doc("Wave B Pharmacology", "xy-pharma", "Pharma XY", "Conc (uM)", &[0.01, 0.1, 1.0, 10.0], &[("Response", &[10.0, 35.0, 75.0, 98.0])])
-        .unwrap()
-        .0
+fn build_pharma_xy_driver() -> curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver<'static, crate::common::ShellTestState> {
+    ShellFixture::new("Wave B Pharmacology")
+        .with_xy("xy-pharma", "Pharma XY", "Conc (uM)", &[0.01, 0.1, 1.0, 10.0], &[("Response", &[10.0, 35.0, 75.0, 98.0])])
+        .with_active_sheet("xy-pharma")
+        .into_default_driver()
 }
 
 #[test]
 fn b1_r15_gui_09_standalone_pharmacology_transform_y_none_does_not_apply_log10() -> Result<(), String> {
-    let mut driver = make_doc_driver(build_pharma_xy_doc(), 1280.0, 800.0);
-    driver.state_mut().intents.push(UiIntent::OpenTransformModal { sheet_id: SheetId::from("xy-pharma"), kind: TransformModalKind::TransformValues });
-    commit_shell_intents(&mut driver)?;
+    let mut driver = build_pharma_xy_driver();
+    open_transform_modal(&mut driver, "xy-pharma", TransformModalKind::TransformValues)?;
 
     driver.click_widget_id("edit.transform.mode.pharmacology")?;
     driver.click_widget_id("edit.transform.y_transform.none")?;
@@ -59,9 +58,8 @@ fn b1_r15_gui_09_standalone_pharmacology_transform_y_none_does_not_apply_log10()
 
 #[test]
 fn b1_r15_gui_10_constant_k_validation_and_commit_time_linear_scale_in_both_modes() -> Result<(), String> {
-    let mut driver = make_doc_driver(build_pharma_xy_doc(), 1280.0, 800.0);
-    driver.state_mut().intents.push(UiIntent::OpenTransformModal { sheet_id: SheetId::from("xy-pharma"), kind: TransformModalKind::TransformValues });
-    commit_shell_intents(&mut driver)?;
+    let mut driver = build_pharma_xy_driver();
+    open_transform_modal(&mut driver, "xy-pharma", TransformModalKind::TransformValues)?;
 
     driver.click_widget_id("edit.transform.y_transform.divide_k")?;
     assert_eq!(driver.frame_meta().find_by_widget_id("edit.transform.y_transform.divide_k").ok_or("missing div")?.value, Some(json!("true")));

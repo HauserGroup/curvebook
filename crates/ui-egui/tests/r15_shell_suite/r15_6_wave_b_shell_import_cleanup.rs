@@ -3,43 +3,38 @@
 //! Wave B (`R15.6`) human-path regression tests for `B5` (`R15-GUI-19`), `B6` (`R15-GUI-20`),
 //! and `B10` (`R15-GUI-14`, `R15-GUI-25`, `R15-GUI-26`).
 
-use curvebook_doc::{Cell, CellCoord, ColumnDesignHint, ColumnTable, DataSheet, GraphSheet, ProjectDocument, SheetId, TableArchetype};
+use curvebook_doc::{Cell, CellCoord, ColumnDesignHint, ProjectDocument, SheetId};
 use curvebook_tools::GridCellCoord;
 use curvebook_ui_egui::egui_shell::UiIntent;
 use curvebook_ui_egui::egui_shell::app_modals::PreferencesCategory;
 use curvebook_ui_egui::grid_view::ImportOriginKind;
 use egui::{Key, Modifiers};
 
-use crate::common::{cell_number, commit_shell_intents, make_doc_driver, seed_column_doc};
+use crate::common::{ShellFixture, cell_number, commit_shell_intents, make_doc_driver, seed_column_doc};
 
-fn build_3x6_column_doc() -> Result<ProjectDocument, String> {
-    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 6).map_err(|e| e.to_string())?;
-    for (c, title) in ["Col A", "Col B", "Col C"].into_iter().enumerate() {
-        col.data_sets[c].title = title.to_owned();
-        for r in 0..6 {
-            col.data_sets[c].cells[r][0] = Cell::number(((r + 1) * 10 + (c + 1)) as f64);
-        }
-    }
-    let mut doc = ProjectDocument::new("Discontiguous Cut Regression").map_err(|e| e.to_string())?;
-    doc.add_data_sheet(DataSheet::new("ds-discontig", "Discontiguous Table", TableArchetype::Column(col)).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    doc.active_sheet_id = Some(SheetId::new("ds-discontig"));
-    Ok(doc)
+fn build_3x6_column_doc() -> ProjectDocument {
+    ShellFixture::new("Discontiguous Cut Regression")
+        .with_column(
+            "ds-discontig",
+            "Discontiguous Table",
+            ColumnDesignHint::UnpairedReplicates,
+            &[
+                ("Col A", &[11.0, 21.0, 31.0, 41.0, 51.0, 61.0]),
+                ("Col B", &[12.0, 22.0, 32.0, 42.0, 52.0, 62.0]),
+                ("Col C", &[13.0, 23.0, 33.0, 43.0, 53.0, 63.0]),
+            ],
+        )
+        .with_active_sheet("ds-discontig")
+        .into_doc()
 }
 
-fn build_two_sheets_and_graph_doc() -> Result<ProjectDocument, String> {
-    let (mut doc, _) = seed_column_doc(
-        "Import Target Separation Regression",
-        "ds-a",
-        "Sheet A",
-        ColumnDesignHint::UnpairedReplicates,
-        &[("Ctrl", &[10.0, 20.0, 30.0]), ("Drug", &[40.0, 50.0, 60.0])],
-    )?;
-    let col_b = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).map_err(|e| e.to_string())?;
-    let ds_a = doc.data_sheet(&SheetId::new("ds-a")).ok_or("missing ds-a")?.clone();
-    doc.add_data_sheet(DataSheet::new("ds-b", "Sheet B", TableArchetype::Column(col_b)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    doc.add_graph_sheet(GraphSheet::new_uninitialized_for_data("graph-1", &ds_a).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    Ok(doc)
+fn build_two_sheets_and_graph_doc() -> ProjectDocument {
+    ShellFixture::new("Import Target Separation Regression")
+        .with_column("ds-a", "Sheet A", ColumnDesignHint::UnpairedReplicates, &[("Ctrl", &[10.0, 20.0, 30.0]), ("Drug", &[40.0, 50.0, 60.0])])
+        .with_column("ds-b", "Sheet B", ColumnDesignHint::UnpairedReplicates, &[("A", &[]), ("B", &[])])
+        .with_graph("graph-1", "Graph 1", "ds-a", None, false)
+        .with_active_sheet("ds-a")
+        .into_doc()
 }
 
 #[test]
@@ -71,7 +66,7 @@ fn b5_r15_gui_19_large_2x5000_selection_copies_and_cuts_all_10000_cells_without_
 
 #[test]
 fn b5_r15_gui_19_discontiguous_cut_clears_only_selected_cells_and_leaves_b2_intact() -> Result<(), String> {
-    let mut driver = make_doc_driver(build_3x6_column_doc()?, 1280.0, 800.0);
+    let mut driver = make_doc_driver(build_3x6_column_doc(), 1280.0, 800.0);
     driver.click_widget_id("grid.cell.0.0.0")?;
     let ds = driver.state().app.document().data_sheet(&SheetId::new("ds-discontig")).ok_or("missing ds-discontig")?.clone();
     driver.state_mut().app.grid.toggle_cmd_selection(&ds, GridCellCoord::new(4, 2, 0));
@@ -92,7 +87,7 @@ fn b6_r15_gui_20_paste_link_explicit_target_and_graph_active_no_self_link() -> R
     for (active_sheet, target, expect_ok, err_sub) in
         [("ds-a", Some("ds-b"), true, ""), ("graph-1", None, false, ""), ("ds-a", Some("ds-a"), false, "onto itself")]
     {
-        let mut doc = build_two_sheets_and_graph_doc()?;
+        let mut doc = build_two_sheets_and_graph_doc();
         doc.active_sheet_id = Some(SheetId::new(active_sheet));
         let mut driver = make_doc_driver(doc, 1280.0, 800.0);
         driver.state_mut().intents.push(UiIntent::OpenImportWizard {
@@ -147,7 +142,7 @@ fn b10_r15_gui_14_welcome_hub_open_pane_uses_curvebook_extension_wording() -> Re
 
 #[test]
 fn b10_r15_gui_25_preferences_shortcut_cancel_restores_and_resets_draft_while_ok_applies() -> Result<(), String> {
-    let mut driver = make_doc_driver(build_3x6_column_doc()?, 1280.0, 800.0);
+    let mut driver = make_doc_driver(build_3x6_column_doc(), 1280.0, 800.0);
     let orig = driver.state().app.shortcuts.active_combo("project.save").ok_or("missing shortcut")?.to_owned();
 
     driver.state_mut().intents.push(UiIntent::OpenPreferences { category: Some(PreferencesCategory::KeyboardShortcuts) });

@@ -3,10 +3,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, CellCoord, CellValue, ColorChannelMapping, ColumnDesignHint, ColumnTable, DataSheet, GraphKind, GraphSheet,
-    GraphicalDataObject, InfoSheet, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode, NonlinearFitSpec, OneWayAnovaSpec,
-    OneWayMethod, ProjectDocument, ResultCell, ResultSheet, ResultTabKind, SheetId, SizeChannelMapping, SubcolumnMode, TableArchetype,
-    TwoGroupMethod, TwoGroupSpec, VariableRole, XColumnMode, XyTable,
+    AnalysisKind, AnalysisSpec, Cell, CellCoord, CellValue, ColorChannelMapping, ColumnDesignHint, GraphKind, GraphicalDataObject,
+    MultivariateGraphEncoding, MultivariatePlotMode, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, ProjectDocument, ResultCell, ResultSheet,
+    ResultTabKind, SheetId, SizeChannelMapping, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole,
 };
 use curvebook_math::PValueFormat;
 use curvebook_palette::{ColorRamp, ColormapId};
@@ -24,107 +23,91 @@ use curvebook_ui_egui::workspace_nav::NavigatorNestingMode;
 use egui::{Key, Modifiers};
 use serde_json::json;
 
-use crate::common::{ShellTestState, TestRes, commit_shell_intents, fill_col_values, set_textbox, sync_app_to_driver, widget_center};
+use crate::common::{
+    ShellFixture, ShellTestState, TestRes, commit_shell_intents, open_create_analysis, push_and_commit_intent, set_textbox, sync_app_to_driver,
+    widget_center,
+};
 use crate::helpers::{
     exec, has_widget, make_human_driver, make_result_tab, open_edit_params_driver, open_graph_inspector_driver, widget_enabled, widget_label,
     widget_value,
 };
 
-fn open_create_analysis(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, spec: AnalysisSpec) {
-    let target_id = spec.id.clone();
-    let app = &mut driver.state_mut().app;
-    app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: target_id };
-    app.canvas_dialogs.edit_params.draft = Some(spec);
-    app.canvas_dialogs.edit_params.sync_rule_flags_from_kind();
-    sync_app_to_driver(driver);
-}
-
 fn push_and_commit(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, intent: UiIntent) {
-    driver.state_mut().intents.push(intent);
-    let _ = commit_shell_intents(driver);
+    let _ = push_and_commit_intent(driver, intent);
 }
 
 fn build_rich_project_doc() -> Result<(ProjectDocument, SheetId, SheetId, SheetId, SheetId, SheetId), String> {
-    let mut doc = ProjectDocument::new("SEC18 Regression Project").map_err(|e| e.to_string())?;
-    doc.add_info_sheet(InfoSheet::new_preseeded("info-1", "Study Info").map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-
-    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).map_err(|e| e.to_string())?;
-    for (c, (t, v)) in
-        [("Ctrl", &[10.0, 10.5, 9.8, 10.2][..]), ("Low", &[12.5, 13.0, 12.2, 12.8]), ("High", &[16.0, 16.5, 15.8, 16.3])].into_iter().enumerate()
-    {
-        fill_col_values(&mut col.data_sets[c], t, v);
-    }
-    let mut ds_col = DataSheet::new("ds-col", "Column Data", TableArchetype::Column(col)).map_err(|e| e.to_string())?;
-    ds_col.info_sheet_id = Some(SheetId::new("info-1"));
-    doc.add_data_sheet(ds_col).map_err(|e| e.to_string())?;
-
-    let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, SubcolumnMode::Single, 2, 5)
-        .map_err(|e| e.to_string())?;
-    xy.x_title = String::from("Dose");
-    xy.data_sets[0].title = String::from("DrugA");
-    xy.data_sets[1].title = String::from("DrugB");
-    for r in 0..5 {
-        let x = (r + 1) as f64;
-        xy.x_cells[r][0] = Cell::number(x);
-        xy.data_sets[0].cells[r][0] = Cell::number(10.0 * x / (x + 1.5));
-        xy.data_sets[1].cells[r][0] = Cell::number(14.0 * x / (x + 2.0));
-    }
-    let ds_xy = DataSheet::new("ds-xy", "XY Dose Curve", TableArchetype::Xy(xy)).map_err(|e| e.to_string())?;
-    let mut gs_xy = GraphSheet::new_uninitialized_for_data("g-xy", &ds_xy).map_err(|e| e.to_string())?;
-    gs_xy.initialized = true;
-    gs_xy.title = String::from("XY Graph");
-    gs_xy.spec.kind = GraphKind::Xy;
-    for (i, bw) in [(0, 1.5), (1, 3.5)] {
-        if let Some(s) = gs_xy.spec.series.get_mut(i) {
-            s.gdo = GraphicalDataObject::BarWithReplicates {
-                summary: curvebook_doc::SummaryMeasure::Mean,
-                fill_color: curvebook_palette::Rgba8::BLACK,
-                border_color: curvebook_palette::Rgba8::BLACK,
-                border_width_pt: bw,
-                replicate_overlay: None,
-            };
-        }
-    }
-    doc.add_data_sheet(ds_xy).map_err(|e| e.to_string())?;
-    doc.add_graph_sheet(gs_xy).map_err(|e| e.to_string())?;
-
-    let mut mv = MultipleVariablesTable::new(4, 6).map_err(|e| e.to_string())?;
-    for (i, (t, role)) in [
-        ("Score [pts]", VariableRole::Continuous),
-        ("Group", VariableRole::Categorical),
-        ("Weight", VariableRole::Continuous),
-        ("Tag", VariableRole::Label),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        mv.variables[i].title = t.into();
-        mv.variables[i].role = role;
-    }
-    for r in 0..6 {
-        mv.variables[0].cells[r] = Cell::number(10.0 + r as f64 * 2.5);
-        mv.variables[1].cells[r] = Cell::text(if r < 3 { "Alpha" } else { "Beta" });
-        mv.variables[2].cells[r] = Cell::number(1.0 + r as f64 * 0.3);
-        mv.variables[3].cells[r] = Cell::text(format!("S{r}"));
-    }
-    let ds_mv = DataSheet::new("ds-mv", "MV Study", TableArchetype::MultipleVariables(mv)).map_err(|e| e.to_string())?;
-    let mut gs_mv = GraphSheet::new_uninitialized_for_data("g-mv", &ds_mv).map_err(|e| e.to_string())?;
-    gs_mv.initialized = true;
-    gs_mv.title = String::from("MV Bubble");
-    gs_mv.spec.multivariate = Some(MultivariateGraphEncoding {
-        plot_mode: MultivariatePlotMode::BubbleScatter,
-        x_column: 0,
-        y_column: 2,
-        color: ColorChannelMapping::Continuous { column: 2, ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, domain_clamp: None },
-        size: SizeChannelMapping::Constant { radius_pt: 6.0 },
-        label_column: None,
-        x_level_order_override: None,
-        show_convex_hulls: false,
-        show_confidence_ellipses: false,
-    });
-    doc.add_data_sheet(ds_mv).map_err(|e| e.to_string())?;
-    doc.add_graph_sheet(gs_mv).map_err(|e| e.to_string())?;
-    doc.active_sheet_id = Some(SheetId::new("ds-col"));
+    let xs = [1.0, 2.0, 3.0, 4.0, 5.0];
+    let drug_a: Vec<f64> = xs.iter().map(|&x| 10.0 * x / (x + 1.5)).collect();
+    let drug_b: Vec<f64> = xs.iter().map(|&x| 14.0 * x / (x + 2.0)).collect();
+    let doc = ShellFixture::new("SEC18 Regression Project")
+        .with_info("info-1", "Study Info", &[], "")
+        .with_column(
+            "ds-col",
+            "Column Data",
+            ColumnDesignHint::UnpairedReplicates,
+            &[("Ctrl", &[10.0, 10.5, 9.8, 10.2]), ("Low", &[12.5, 13.0, 12.2, 12.8]), ("High", &[16.0, 16.5, 15.8, 16.3])],
+        )
+        .with_doc_mut(|doc| {
+            if let Some(ds) = doc.data_sheet_mut(&SheetId::new("ds-col")) {
+                ds.info_sheet_id = Some(SheetId::new("info-1"));
+            }
+        })
+        .with_xy("ds-xy", "XY Dose Curve", "Dose", &xs, &[("DrugA", &drug_a), ("DrugB", &drug_b)])
+        .with_graph_custom("g-xy", "XY Graph", "ds-xy", |gs| {
+            gs.initialized = true;
+            gs.spec.kind = GraphKind::Xy;
+            for (i, bw) in [(0, 1.5), (1, 3.5)] {
+                if let Some(s) = gs.spec.series.get_mut(i) {
+                    s.gdo = GraphicalDataObject::BarWithReplicates {
+                        summary: curvebook_doc::SummaryMeasure::Mean,
+                        fill_color: curvebook_palette::Rgba8::BLACK,
+                        border_color: curvebook_palette::Rgba8::BLACK,
+                        border_width_pt: bw,
+                        replicate_overlay: None,
+                    };
+                }
+            }
+        })
+        .with_multiple_variables(
+            "ds-mv",
+            "MV Study",
+            &[
+                ("Score [pts]", VariableRole::Continuous),
+                ("Group", VariableRole::Categorical),
+                ("Weight", VariableRole::Continuous),
+                ("Tag", VariableRole::Label),
+            ],
+            6,
+            |mv| {
+                for r in 0..6 {
+                    mv.variables[0].cells[r] = Cell::number(10.0 + r as f64 * 2.5);
+                    mv.variables[1].cells[r] = Cell::text(if r < 3 { "Alpha" } else { "Beta" });
+                    mv.variables[2].cells[r] = Cell::number(1.0 + r as f64 * 0.3);
+                    mv.variables[3].cells[r] = Cell::text(format!("S{r}"));
+                }
+            },
+        )
+        .with_graph_custom("g-mv", "MV Bubble", "ds-mv", |gs| {
+            gs.initialized = true;
+            gs.spec.multivariate = Some(MultivariateGraphEncoding {
+                plot_mode: MultivariatePlotMode::BubbleScatter,
+                x_column: 0,
+                y_column: 2,
+                color: ColorChannelMapping::Continuous {
+                    column: 2,
+                    ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
+                    domain_clamp: None,
+                },
+                size: SizeChannelMapping::Constant { radius_pt: 6.0 },
+                label_column: None,
+                x_level_order_override: None,
+                show_convex_hulls: false,
+                show_confidence_ellipses: false,
+            });
+        })
+        .with_active_sheet("ds-col")
+        .into_doc();
     Ok((doc, SheetId::new("ds-col"), SheetId::new("ds-xy"), SheetId::new("ds-mv"), SheetId::new("g-xy"), SheetId::new("g-mv")))
 }
 

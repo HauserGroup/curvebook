@@ -3,29 +3,23 @@
 //! Wave 4 (`R15.4` item 2) integration tests for `graph_modals` & `app_modals`.
 
 use curvebook_doc::{
-    CategoricalTickSource, Cell, CellCoord, ColorChannelMapping, ColumnDesignHint, ColumnTable, DataSheet, DiagnosticPlotKind, GraphAxisScale,
-    GraphKind, GraphSheet, GroupedArrangement, LayoutSheet, LayoutSpec, MultipleVariablesTable, ProjectDocument, SheetId, TableArchetype,
-    TickLabelFormat, VariableRole,
+    CategoricalTickSource, Cell, ColorChannelMapping, ColumnDesignHint, DataSheet, DiagnosticPlotKind, GraphAxisScale, GraphKind, GraphSheet,
+    GroupedArrangement, LayoutSpec, ProjectDocument, SheetId, TableArchetype, TickLabelFormat, VariableRole,
 };
 use curvebook_engine::Session;
 use curvebook_palette::{ColorRamp, ColormapId};
 use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
 use curvebook_ui_egui::egui_shell::app_modals::{PreferencesCategory, UnsavedCloseAction};
-use curvebook_ui_egui::egui_shell::driver::{BETA_LOCALE_CODES, EguiHumanPathDriver};
+use curvebook_ui_egui::egui_shell::driver::BETA_LOCALE_CODES;
 use curvebook_ui_egui::egui_shell::inspect_bridge::{check_accesskit_scrollbar_non_overlap, render_egui_shell_frame};
 use curvebook_ui_egui::egui_shell::{EguiShellViewState, FrameInspectMeta, PendingUiIntents};
 use curvebook_ui_egui::i18n::{BETA_ACTIVE_LOCALES, is_rtl_locale};
-use curvebook_ui_egui::interaction::ViewportMetrics;
 use curvebook_ui_egui::{UiApp, UiThemeMode, dispatch_gui_action};
 use serde_json::json;
 
-use crate::common::{ShellTestState, assert_clean_parity, assert_modal_parity, fill_col_values, make_shell_driver};
+use crate::common::{ShellFixture, assert_clean_parity, assert_modal_parity};
 
 type BoxRes = Result<(), Box<dyn std::error::Error>>;
-
-fn make_driver(app: UiApp, w: f64, h: f64) -> EguiHumanPathDriver<'static, ShellTestState> {
-    make_shell_driver(app, ViewportMetrics::new(w, h, 1.0))
-}
 
 struct SeededFixture {
     app: UiApp,
@@ -37,55 +31,50 @@ struct SeededFixture {
 }
 
 fn seed_paired_column_and_graphs() -> Result<SeededFixture, Box<dyn std::error::Error>> {
-    let mut app = UiApp::new();
-    let col_id = SheetId::try_new("col-paired")?;
-    let mut table = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 2, 4)?;
-    fill_col_values(&mut table.data_sets[0], "Baseline", &[10.0, 11.2, 9.6, 10.5]);
-    fill_col_values(&mut table.data_sets[1], "Treated", &[14.0, 15.8, 13.5, 16.1]);
-    let col_ds = DataSheet::new(col_id.clone(), "Paired Assay", TableArchetype::Column(table))?;
-    let col_gid = SheetId::try_new("graph-col")?;
-    let mut col_graph = GraphSheet::new_uninitialized_for_data(col_gid.clone(), &col_ds)?;
-    col_graph.title = String::from("Assay Plot");
-    col_graph.initialized = true;
-    col_graph.spec.x_axis.tick_format = TickLabelFormat::Categorical(CategoricalTickSource::ColumnTitles);
-
-    let mut mv = MultipleVariablesTable::new(4, 6)?;
-    for (idx, role) in
-        [VariableRole::Continuous, VariableRole::Continuous, VariableRole::Categorical, VariableRole::Continuous].into_iter().enumerate()
-    {
-        mv.variables[idx].role = role;
-    }
-    let mut mv_ds = DataSheet::new(SheetId::try_new("mv-data")?, "Multivariate Cohort", TableArchetype::MultipleVariables(mv))?;
-    for r in 0..6 {
-        let base = (r + 1) as f64;
-        mv_ds.set_cell(CellCoord::new(r, 0, 0), Cell::number(base * 2.0))?;
-        mv_ds.set_cell(CellCoord::new(r, 1, 0), Cell::number(base * 3.5))?;
-        mv_ds.set_cell(CellCoord::new(r, 2, 0), Cell::text(if r % 2 == 0 { "Wildtype" } else { "Mutant" }))?;
-        mv_ds.set_cell(CellCoord::new(r, 3, 0), Cell::number(5.0 + base))?;
-    }
-
-    let mv_gid = SheetId::try_new("graph-mv")?;
-    let mut mv_graph = GraphSheet::new_uninitialized_for_data(mv_gid.clone(), &mv_ds)?;
-    mv_graph.title = String::from("Bubble Multivariate");
-    mv_graph.initialized = true;
-
-    let hm_gid = SheetId::try_new("graph-heatmap")?;
-    let mut hm_graph = GraphSheet::new_uninitialized_for_data(hm_gid.clone(), &mv_ds)?;
-    hm_graph.title = String::from("Correlation Heatmap");
-    hm_graph.initialized = true;
-    hm_graph.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap);
-
-    let layout_id = SheetId::try_new("layout-1")?;
-    let layout_sheet = LayoutSheet::new(layout_id.clone(), "Figure Layout", LayoutSpec::default())?;
-
-    let mut doc = ProjectDocument::new("Wave4 Modal Integration")?;
-    doc.data_sheets = vec![col_ds, mv_ds];
-    doc.graph_sheets = vec![col_graph, mv_graph, hm_graph];
-    doc.layout_sheets = vec![layout_sheet];
-    doc.active_sheet_id = Some(col_gid.clone());
-    *app.session_mut() = Session::from_document(doc);
-    app.sync_views();
-    Ok(SeededFixture { app, col_id, col_gid, mv_gid, hm_gid, layout_id })
+    let app = ShellFixture::new("Wave4 Modal Integration")
+        .with_column(
+            "col-paired",
+            "Paired Assay",
+            ColumnDesignHint::PairedRepeatedMeasures,
+            &[("Baseline", &[10.0, 11.2, 9.6, 10.5]), ("Treated", &[14.0, 15.8, 13.5, 16.1])],
+        )
+        .with_graph_custom("graph-col", "Assay Plot", "col-paired", |gs| {
+            gs.initialized = true;
+            gs.spec.x_axis.tick_format = TickLabelFormat::Categorical(CategoricalTickSource::ColumnTitles);
+        })
+        .with_multiple_variables(
+            "mv-data",
+            "Multivariate Cohort",
+            &[
+                ("V1", VariableRole::Continuous),
+                ("V2", VariableRole::Continuous),
+                ("V3", VariableRole::Categorical),
+                ("V4", VariableRole::Continuous),
+            ],
+            6,
+            |mv| {
+                for r in 0..6 {
+                    let base = (r + 1) as f64;
+                    mv.variables[0].cells[r] = Cell::number(base * 2.0);
+                    mv.variables[1].cells[r] = Cell::number(base * 3.5);
+                    mv.variables[2].cells[r] = Cell::text(if r % 2 == 0 { "Wildtype" } else { "Mutant" });
+                    mv.variables[3].cells[r] = Cell::number(5.0 + base);
+                }
+            },
+        )
+        .with_graph("graph-mv", "Bubble Multivariate", "mv-data", None, true)
+        .with_graph("graph-heatmap", "Correlation Heatmap", "mv-data", Some(GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap)), true)
+        .with_layout("layout-1", "Figure Layout", LayoutSpec::default())
+        .with_active_sheet("graph-col")
+        .into_app();
+    Ok(SeededFixture {
+        app,
+        col_id: SheetId::new("col-paired"),
+        col_gid: SheetId::new("graph-col"),
+        mv_gid: SheetId::new("graph-mv"),
+        hm_gid: SheetId::new("graph-heatmap"),
+        layout_id: SheetId::new("layout-1"),
+    })
 }
 
 #[test]
@@ -97,7 +86,7 @@ fn change_graph_type_live_preview_and_paired_recommendation_commit() -> BoxRes {
         json!({ "command_id": "ui.changeGraphType.open", "params": { "sheet_id": col_gid.as_str() } }),
     )?;
 
-    let mut driver = make_driver(app, 1440.0, 600.0);
+    let mut driver = ShellFixture::driver_at(app, 1440.0, 600.0);
     assert!(driver.frame_meta().find_by_widget_id("graph_type.preview_pane").is_some());
     assert!(driver.frame_meta().find_by_widget_id("graph_type.compatibility_hint").ok_or("missing hint")?.label.contains("Paired"));
 
@@ -124,7 +113,7 @@ fn format_graph_all_three_schemas_and_unit_spinner_single_commit() -> BoxRes {
             json!({ "command_id": "ui.inspector.open", "params": { "sheet_id": col_gid.as_str(), "tab": "data" } }),
         )?;
         app.sync_views();
-        let mut driver = make_driver(app, 1440.0, 600.0);
+        let mut driver = ShellFixture::driver_at(app, 1440.0, 600.0);
         assert!(driver.frame_meta().find_by_widget_id("inspector.graph.tab.data").is_some());
         assert!(driver.frame_meta().find_by_widget_id("inspector.graph.mv.confidence_ellipses").is_none());
 
@@ -153,7 +142,7 @@ fn format_graph_all_three_schemas_and_unit_spinner_single_commit() -> BoxRes {
             json!({ "command_id": "ui.inspector.open", "params": { "sheet_id": mv_gid.as_str(), "tab": "data" } }),
         )?;
         app.sync_views();
-        let mut driver = make_driver(app, 1440.0, 600.0);
+        let mut driver = ShellFixture::driver_at(app, 1440.0, 600.0);
         inspector_click(&mut driver, "inspector.graph.data.advanced_toggle")?;
         for wid in ["inspector.graph.mv.confidence_ellipses", "inspector.graph.mv.convex_hulls"] {
             inspector_click(&mut driver, wid)?;
@@ -171,7 +160,7 @@ fn format_graph_all_three_schemas_and_unit_spinner_single_commit() -> BoxRes {
             json!({ "command_id": "ui.inspector.open", "params": { "sheet_id": hm_gid.as_str(), "tab": "data" } }),
         )?;
         app.sync_views();
-        let mut driver = make_driver(app, 1440.0, 600.0);
+        let mut driver = ShellFixture::driver_at(app, 1440.0, 600.0);
         inspector_click(&mut driver, "inspector.graph.data.advanced_toggle")?;
         for wid in ["inspector.graph.heatmap.cmap.Cividis", "inspector.graph.heatmap.angle.45"] {
             inspector_click(&mut driver, wid)?;
@@ -195,7 +184,7 @@ fn format_axes_categorical_guard_and_additional_ticks_submodal() -> BoxRes {
         json!({ "command_id": "ui.inspector.open", "params": { "sheet_id": col_gid.as_str(), "tab": "axes", "axis": "x" } }),
     )?;
 
-    let mut driver = make_driver(app, 1440.0, 600.0);
+    let mut driver = ShellFixture::driver_at(app, 1440.0, 600.0);
     inspector_click(&mut driver, "inspector.graph.scale.Log10")?;
     scroll_inspector_to(&mut driver, "inspector.graph.axes.guard.warning")?;
     assert!(driver.frame_meta().find_by_widget_id("inspector.graph.axes.guard.warning").is_some());
@@ -259,7 +248,7 @@ fn secondary_graph_and_layout_modals_render_with_legacy_ids() -> BoxRes {
         let doc = app.document().clone();
         assert!(open_fn(&mut app, &doc, target));
         app.sync_views();
-        let drv = make_driver(app, 1440.0, 600.0);
+        let drv = ShellFixture::driver_at(app, 1440.0, 600.0);
         for &wid in expected_wids {
             assert!(drv.frame_meta().find_by_widget_id(wid).is_some(), "{label}: missing `{wid}`");
         }
@@ -273,7 +262,7 @@ fn secondary_graph_and_layout_modals_render_with_legacy_ids() -> BoxRes {
     let doc = app.document().clone();
     assert!(app.canvas_dialogs.open_page_layout_composer(&doc, &layout_id));
     app.sync_views();
-    let mut drv = make_driver(app, 1440.0, 600.0);
+    let mut drv = ShellFixture::driver_at(app, 1440.0, 600.0);
     drv.click_widget_id("layout.arrange")?;
     assert!(!drv.state().app.canvas_dialogs.page_layout.items.is_empty());
     drv.click_widget_id("modal.ok")?;
@@ -290,7 +279,7 @@ fn export_conditional_formats_print_recovery_unsaved_and_find_replace() -> BoxRe
         let mut app = base_app.clone();
         app.canvas_dialogs.open_export_figure(&col_gid);
         app.sync_views();
-        let mut driver = make_driver(app, 1440.0, 600.0);
+        let mut driver = ShellFixture::driver_at(app, 1440.0, 600.0);
         for (fmt_wid, expect_enabled) in [("export.fmt.pdf", false), ("export.fmt.png", true)] {
             driver.click_widget_id(fmt_wid)?;
             assert_eq!(driver.frame_meta().find_by_widget_id("export.dpi").ok_or("export.dpi")?.enabled, expect_enabled, "{fmt_wid} dpi");
@@ -310,7 +299,7 @@ fn export_conditional_formats_print_recovery_unsaved_and_find_replace() -> BoxRe
         let mut app = base_app.clone();
         app.canvas_dialogs.open_export_figure(&layout_id);
         app.sync_views();
-        let mut driver = make_driver(app, 1440.0, 600.0);
+        let mut driver = ShellFixture::driver_at(app, 1440.0, 600.0);
         assert_eq!(driver.frame_meta().find_by_widget_id("export.fmt.emf").ok_or("layout EMF")?.command_id.as_deref(), Some("layout.exportEmf"));
         driver.click_widget_id("export.fmt.emf")?;
         driver.click_widget_id("modal.ok")?;
@@ -323,7 +312,7 @@ fn export_conditional_formats_print_recovery_unsaved_and_find_replace() -> BoxRe
         let doc = app.document().clone();
         app.canvas_dialogs.open_print_dialog(&doc, Some(&col_gid), vec![String::from("Lab-LaserJet")]);
         app.sync_views();
-        let mut driver = make_driver(app, 1440.0, 600.0);
+        let mut driver = ShellFixture::driver_at(app, 1440.0, 600.0);
         assert!(driver.frame_meta().find_by_widget_id("print.submit_to_os").ok_or("print.submit_to_os")?.enabled);
         assert!(!driver.frame_meta().find_by_widget_id("print.bleed_pt").ok_or("print.bleed_pt")?.enabled);
         driver.click_widget_id("print.crop_marks")?;
@@ -336,7 +325,7 @@ fn export_conditional_formats_print_recovery_unsaved_and_find_replace() -> BoxRe
     let mut app = base_app;
     let _ = app.execute_command("sheet.select", json!({ "sheet_id": col_id.as_str() }));
     app.egui_views.app_modals.unsaved_changes_open = true;
-    let mut driver = make_driver(app, 1440.0, 600.0);
+    let mut driver = ShellFixture::driver_at(app, 1440.0, 600.0);
     driver.click_widget_id("dialog.button.dont_save")?;
     assert_eq!(driver.state().app.egui_views.app_modals.pending_unsaved_action, Some(UnsavedCloseAction::DontSave));
 
@@ -356,7 +345,7 @@ fn preferences_5_categories_beta_locales_and_shortcut_conflict_guard() -> BoxRes
     let SeededFixture { mut app, .. } = seed_paired_column_and_graphs()?;
     app.egui_views.app_modals.preferences_open = true;
     app.egui_views.app_modals.preferences.active_category = PreferencesCategory::Language;
-    let mut driver = make_driver(app, 1440.0, 600.0);
+    let mut driver = ShellFixture::driver_at(app, 1440.0, 600.0);
 
     assert_eq!(BETA_ACTIVE_LOCALES.len(), 15);
     for &loc in BETA_ACTIVE_LOCALES {
@@ -433,7 +422,7 @@ fn all_beta_locales_pass_640x420_and_1440x600_non_overlap_and_backdrop_capture()
                 json!({ "command_id": "ui.changeGraphType.open", "params": { "sheet_id": col_gid.as_str() } }),
             )?;
             app_cgt.sync_views();
-            let mut drv_cgt = make_driver(app_cgt, w_pt, h_pt);
+            let mut drv_cgt = ShellFixture::driver_at(app_cgt, w_pt, h_pt);
             assert_modal_parity(&drv_cgt, &format!("ChangeGraphType `{locale}` @ {w_pt}x{h_pt}"))?;
             let outside = egui::pos2(4.0, (h_pt as f32) * 0.5);
             drv_cgt.wheel_at(outside, egui::vec2(0.0, -80.0))?;
@@ -445,7 +434,7 @@ fn all_beta_locales_pass_640x420_and_1440x600_non_overlap_and_backdrop_capture()
             assert_eq!(app_pr.set_locale(locale), locale);
             app_pr.egui_views.app_modals.preferences_open = true;
             app_pr.sync_views();
-            assert_clean_parity(&make_driver(app_pr, w_pt, h_pt), &format!("Preferences `{locale}` @ {w_pt}x{h_pt}"))?;
+            assert_clean_parity(&ShellFixture::driver_at(app_pr, w_pt, h_pt), &format!("Preferences `{locale}` @ {w_pt}x{h_pt}"))?;
         }
     }
 

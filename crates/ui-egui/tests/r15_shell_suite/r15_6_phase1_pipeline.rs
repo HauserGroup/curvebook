@@ -20,20 +20,16 @@ use curvebook_ui_egui::{DESKTOP_HOST_ROUTED_COMMANDS, UiApp, is_desktop_host_rou
 use egui::{Key, Modifiers, Pos2, Vec2};
 use serde_json::json;
 
-use crate::common::{ShellTestState, make_shell_driver_with_state};
+use crate::common::{ShellFixture, ShellTestState, make_shell_driver_with_state};
 
 fn seed_app() -> Result<UiApp, String> {
-    let mut app = UiApp::new();
-    app.execute_command(
-        "sheet.createData",
-        json!({ "sheet_id": "ds-1", "title": "Dose Response", "kind": "xy", "cols": 2, "rows": 4, "auto_graph": false }),
-    )
-    .map_err(|e| e.to_string())?;
-    app.execute_command("table.setXCells", json!({ "sheet_id": "ds-1", "values": [1.0, 2.0, 4.0, 8.0] })).map_err(|e| e.to_string())?;
+    let mut app = ShellFixture::new("Phase 1 Pipeline")
+        .with_xy("ds-1", "Dose Response", "X", &[1.0, 2.0, 4.0, 8.0], &[("Y1", &[10.0, 25.0, 50.0, 85.0]), ("Y2", &[12.0, 28.0, 52.0, 88.0])])
+        .with_graph("gs-1", "Dose Curve", "ds-1", None, true)
+        .with_active_sheet("ds-1")
+        .into_app();
     app.execute_command("table.setCells", json!({ "sheet_id": "ds-1", "rows": [[10.0, 12.0], [25.0, 28.0], [50.0, 52.0], [85.0, 88.0]] }))
         .map_err(|e| e.to_string())?;
-    app.execute_command("graph.create", json!({ "sheet_id": "gs-1", "data_sheet_id": "ds-1", "title": "Dose Curve" })).map_err(|e| e.to_string())?;
-    app.execute_command("sheet.select", json!({ "sheet_id": "ds-1" })).map_err(|e| e.to_string())?;
     app.sync_views();
     Ok(app)
 }

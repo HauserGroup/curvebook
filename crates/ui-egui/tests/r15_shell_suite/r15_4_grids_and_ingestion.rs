@@ -6,13 +6,12 @@
 //! modals, responsive `14`-locale parity, and `1M`-cell `XY`/`MV` virtualization guard.
 
 use curvebook_doc::{
-    AnalysisKind, Cell, CellCoord, ColumnDesignHint, ColumnTable, ConstantValue, ContingencyTable, DataSheet, GroupedTable, InfoSheet,
-    LevelOrderKind, MultipleVariablesTable, NestedTable, PartsOfWholeTable, ProjectDocument, SequenceProgression, SheetId, SubcolumnMode,
-    SurvivalTable, TableArchetype, TableKind, VariableRole, XColumnMode, XyTable,
+    AnalysisKind, Cell, CellCoord, ColumnDesignHint, ColumnTable, DataSheet, GroupedTable, InfoSheet, LevelOrderKind, MultipleVariablesTable,
+    NestedTable, ProjectDocument, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, VariableRole, XColumnMode, XyTable,
 };
 use curvebook_ui_egui::UiThemeMode;
 use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
-use curvebook_ui_egui::egui_shell::driver::{BETA_LOCALE_CODES, EguiHumanPathDriver, accesskit_accessible_name};
+use curvebook_ui_egui::egui_shell::driver::{BETA_LOCALE_CODES, accesskit_accessible_name};
 use curvebook_ui_egui::egui_shell::import_wizard::ImportWizardStep;
 use curvebook_ui_egui::egui_shell::transform_modals::TransformModalKind;
 use curvebook_ui_egui::egui_shell::{Tokens, UiIntent};
@@ -22,149 +21,14 @@ use curvebook_ui_egui::theme::UiThemeSpec;
 use egui::{Key, Modifiers, Pos2};
 use serde_json::json;
 
-use crate::common::{ShellTestState, TestRes, assert_clean_parity, commit_shell_intents, fill_col_values, make_doc_driver, widget_center};
-
-fn select_sheet(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, sheet_id: &str) -> TestRes {
-    let _ = driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": sheet_id })).map_err(|e| e.to_string())?;
-    driver.run_settled();
-    Ok(())
-}
-
-fn replace_focused_text<S>(driver: &mut EguiHumanPathDriver<'_, S>, text: &str) -> TestRes {
-    driver.press_egui_key(Key::A, Modifiers::COMMAND);
-    driver.type_text(text)
-}
-
-fn double_click_and_commit(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str, text: &str) -> TestRes {
-    let pos = widget_center(driver, wid)?;
-    driver.click_at(pos)?;
-    driver.click_at(pos)?;
-    replace_focused_text(driver, text)?;
-    driver.press_key("Enter", KeyModifiers::default())
-}
-
-fn build_all_eight_archetypes_doc() -> ProjectDocument {
-    let mut doc = ProjectDocument::new("R15.4 All 8 Archetypes").expect("project");
-
-    let mut xy =
-        XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, SubcolumnMode::RawReplicates(2), 2, 4).expect("xy");
-    xy.x_title = String::from("Conc (nM)");
-    xy.data_sets[0].title = String::from("Wildtype");
-    xy.data_sets[1].title = String::from("Mutant");
-    for r in 0..4 {
-        xy.x_cells[r][0] = Cell::number((r as f64 + 1.0) * 10.0);
-        xy.data_sets[0].cells[r][0] = Cell::number(100.0 - r as f64 * 12.0);
-        xy.data_sets[0].cells[r][1] = Cell::number(98.0 - r as f64 * 12.0);
-        xy.data_sets[1].cells[r][0] = Cell::number(82.0 - r as f64 * 8.0);
-        xy.data_sets[1].cells[r][1] = Cell::number(80.0 - r as f64 * 8.0);
-    }
-    doc.add_data_sheet(DataSheet::new("ds-xy", "XY Dose", TableArchetype::Xy(xy)).unwrap()).unwrap();
-
-    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).expect("col");
-    fill_col_values(&mut col.data_sets[0], "Control", &[10.0, 11.0, 12.0, 13.0]);
-    fill_col_values(&mut col.data_sets[1], "Low", &[14.0, 15.0, 16.0, 17.0]);
-    fill_col_values(&mut col.data_sets[2], "High", &[19.0, 20.0, 21.0, 22.0]);
-    doc.add_data_sheet(DataSheet::new("ds-col", "Column Assay", TableArchetype::Column(col)).unwrap()).unwrap();
-
-    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 3).expect("grouped");
-    grp.row_titles = vec![String::from("Vehicle"), String::from("Agonist"), String::from("Antagonist")];
-    grp.data_sets[0].title = String::from("Male");
-    grp.data_sets[1].title = String::from("Female");
-    for r in 0..3 {
-        for c in 0..2 {
-            grp.data_sets[c].cells[r][0] = Cell::number(20.0 + (r * 3 + c) as f64);
-            grp.data_sets[c].cells[r][1] = Cell::number(21.5 + (r * 3 + c) as f64);
-        }
-    }
-    doc.add_data_sheet(DataSheet::new("ds-grp", "Grouped Factorial", TableArchetype::Grouped(grp)).unwrap()).unwrap();
-
-    let mut cont = ContingencyTable::new(2, 2).expect("cont");
-    cont.row_titles = vec![String::from("Responder"), String::from("NonResponder")];
-    let mut ds_cont = DataSheet::new("ds-cont", "Contingency 2x2", TableArchetype::Contingency(cont)).unwrap();
-    for (r, c, v) in [(0, 0, 24.0), (0, 1, 12.0), (1, 0, 6.0), (1, 1, -3.0)] {
-        ds_cont.set_cell(CellCoord::new(r, c, 0), Cell::number(v)).unwrap();
-    }
-    doc.add_data_sheet(ds_cont).unwrap();
-
-    let mut surv = SurvivalTable::new(2, 4).expect("surv");
-    surv.time_title = String::from("Days");
-    for r in 0..4 {
-        surv.times[r] = Cell::number((r as f64 + 1.0) * 7.0);
-    }
-    let mut ds_surv = DataSheet::new("ds-surv", "KM Survival", TableArchetype::Survival(surv)).unwrap();
-    for r in 0..4 {
-        ds_surv.set_cell(CellCoord::new(r, 0, 0), Cell::number(if r % 2 == 0 { 1.0 } else { 0.0 })).unwrap();
-        ds_surv.set_cell(CellCoord::new(r, 1, 0), Cell::number(1.0)).unwrap();
-    }
-    doc.add_data_sheet(ds_surv).unwrap();
-
-    let mut pow = PartsOfWholeTable::new(1, 3).expect("pow");
-    pow.slice_labels = vec![String::from("G1"), String::from("S"), String::from("G2/M")];
-    let mut ds_pow = DataSheet::new("ds-pow", "Cell Cycle", TableArchetype::PartsOfWhole(pow)).unwrap();
-    for (r, v) in [52.0, 31.0, 17.0].into_iter().enumerate() {
-        ds_pow.set_cell(CellCoord::new(r, 0, 0), Cell::number(v)).unwrap();
-    }
-    doc.add_data_sheet(ds_pow).unwrap();
-
-    let mut mv = MultipleVariablesTable::new(4, 4).expect("mv");
-    for (idx, (title, role)) in [
-        ("Dose (mg)", VariableRole::Continuous),
-        ("Treatment", VariableRole::Categorical),
-        ("PatientID", VariableRole::Label),
-        ("LogDose", VariableRole::Continuous),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        mv.variables[idx].title = title.to_owned();
-        mv.variables[idx].role = role;
-    }
-    mv.variables[3].set_calculated_formula("ln([Dose (mg)])");
-    for (r, trt) in ["Control", "Low", "High", "Low"].iter().enumerate() {
-        mv.variables[0].cells[r] = Cell::number((r as f64 + 1.0) * 10.0);
-        mv.variables[1].cells[r] = Cell::text(*trt);
-        mv.variables[2].cells[r] = Cell::text(format!("SUBJ-{r:02}"));
-    }
-    doc.add_data_sheet(DataSheet::new("ds-mv", "MV Study", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
-
-    let mut nest = NestedTable::new(2, 3, 4).expect("nested");
-    nest.groups[0].title = String::from("Placebo");
-    nest.groups[0].subcolumn_titles = vec![String::from("Mouse1"), String::from("Mouse2"), String::from("Mouse3")];
-    nest.groups[1].title = String::from("Drug");
-    nest.groups[1].subcolumn_titles.pop();
-    for r in &mut nest.groups[1].cells {
-        r.pop();
-    }
-    for r in 0..4 {
-        for s in 0..3 {
-            nest.groups[0].cells[r][s] = Cell::number(10.0 + r as f64 + s as f64 * 0.5);
-        }
-        for s in 0..2 {
-            nest.groups[1].cells[r][s] = Cell::number(18.0 + r as f64 + s as f64 * 0.5);
-        }
-    }
-    doc.add_data_sheet(DataSheet::new("ds-nest", "Nested Assay", TableArchetype::Nested(nest)).unwrap()).unwrap();
-
-    let xy_seq = XyTable::new_with_x_mode(
-        XColumnMode::GeneratedSequence { start: 0.0, step: 2.5, progression: SequenceProgression::Arithmetic },
-        SubcolumnMode::Single,
-        1,
-        4,
-    )
-    .expect("xy_seq");
-    doc.add_data_sheet(DataSheet::new("ds-xy-seq", "XY Generated Seq", TableArchetype::Xy(xy_seq)).unwrap()).unwrap();
-
-    let mut info = InfoSheet::new_preseeded("info-1", "Assay Notes").unwrap();
-    info.set_constant("VehicleMass", ConstantValue::Number(12.5), Some(String::from("mg"))).unwrap();
-    doc.add_info_sheet(info).unwrap();
-
-    doc.select_in_navigator(&SheetId::from("ds-xy")).unwrap();
-    doc
-}
+use crate::common::{
+    ShellFixture, TestRes, assert_clean_parity, commit_shell_intents, double_click_and_commit, make_doc_driver, replace_focused_text,
+    select_sheet_and_settle as select_sheet, widget_center,
+};
 
 #[test]
 fn all_eight_archetypes_render_with_accesskit_cells_and_clean_parity() -> TestRes {
-    let mut driver = make_doc_driver(build_all_eight_archetypes_doc(), 1280.0, 800.0);
+    let mut driver = ShellFixture::all_eight_archetypes().into_driver(1280.0, 800.0);
 
     for sheet_id in ["ds-xy", "ds-col", "ds-grp", "ds-cont", "ds-surv", "ds-pow", "ds-mv", "ds-nest"] {
         select_sheet(&mut driver, sheet_id)?;
@@ -207,7 +71,7 @@ fn all_eight_archetypes_render_with_accesskit_cells_and_clean_parity() -> TestRe
 
 #[test]
 fn inline_edits_exclusions_clipboard_and_undo_parity_on_xy_and_nested() -> TestRes {
-    let mut driver = make_doc_driver(build_all_eight_archetypes_doc(), 1280.0, 800.0);
+    let mut driver = ShellFixture::all_eight_archetypes().into_driver(1280.0, 800.0);
 
     let undo_before = driver.state().app.session().undo_depth();
     double_click_and_commit(&mut driver, "grid.xcell.0.0", "42.5")?;
@@ -266,7 +130,7 @@ fn inline_edits_exclusions_clipboard_and_undo_parity_on_xy_and_nested() -> TestR
 
 #[test]
 fn manage_variables_modal_master_detail_level_rename_merge_reorder_pin_and_backdrop() -> TestRes {
-    let mut driver = make_doc_driver(build_all_eight_archetypes_doc(), 1280.0, 800.0);
+    let mut driver = ShellFixture::all_eight_archetypes().into_driver(1280.0, 800.0);
     select_sheet(&mut driver, "ds-mv")?;
 
     driver.state_mut().intents.push(UiIntent::OpenManageVariables { sheet_id: SheetId::from("ds-mv"), column: Some(1) });
@@ -329,7 +193,7 @@ fn manage_variables_modal_master_detail_level_rename_merge_reorder_pin_and_backd
 
 #[test]
 fn five_stage_import_wizard_reshape_and_convert_archetype_single_commit() -> TestRes {
-    let mut driver = make_doc_driver(build_all_eight_archetypes_doc(), 1280.0, 800.0);
+    let mut driver = ShellFixture::all_eight_archetypes().into_driver(1280.0, 800.0);
 
     driver.state_mut().intents.push(UiIntent::OpenImportWizard { origin: ImportOriginKind::Clipboard, is_live_link: false, target_sheet_id: None });
     let _ = commit_shell_intents(&mut driver);
@@ -386,7 +250,7 @@ fn five_stage_import_wizard_reshape_and_convert_archetype_single_commit() -> Tes
 
 #[test]
 fn transform_baseline_mv_filter_extract_and_exclude_reason_modals() -> TestRes {
-    let mut driver = make_doc_driver(build_all_eight_archetypes_doc(), 1280.0, 800.0);
+    let mut driver = ShellFixture::all_eight_archetypes().into_driver(1280.0, 800.0);
 
     driver.state_mut().intents.push(UiIntent::OpenTransformModal { sheet_id: SheetId::from("ds-xy"), kind: TransformModalKind::TransformValues });
     let _ = commit_shell_intents(&mut driver);
@@ -459,7 +323,7 @@ fn transform_baseline_mv_filter_extract_and_exclude_reason_modals() -> TestRes {
 
 #[test]
 fn responsive_viewports_themes_and_all_beta_locales() -> TestRes {
-    let mut driver = make_doc_driver(build_all_eight_archetypes_doc(), 1440.0, 600.0);
+    let mut driver = ShellFixture::all_eight_archetypes().into_driver(1440.0, 600.0);
 
     for (w, h) in [(640.0, 420.0), (1440.0, 600.0)] {
         driver.set_viewport(ViewportMetrics::new(w, h, 1.0));

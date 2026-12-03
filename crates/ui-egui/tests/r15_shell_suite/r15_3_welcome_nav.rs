@@ -15,13 +15,9 @@ use curvebook_ui_egui::{RenderTargetSpec, UiApp};
 use egui::{Key, Modifiers};
 use serde_json::json;
 
-use crate::common::{ShellTestState, assert_clean_parity, make_shell_driver, widget_center};
+use crate::common::{ShellFixture, ShellTestState, assert_clean_parity, make_shell_driver, widget_center};
 
 type BoxRes = Result<(), Box<dyn std::error::Error>>;
-
-fn make_driver(app: UiApp, w: f64, h: f64) -> EguiHumanPathDriver<'static, ShellTestState> {
-    make_shell_driver(app, ViewportMetrics::new(w, h, 1.0))
-}
 
 fn create_pipeline_fixture_app() -> Result<UiApp, Box<dyn std::error::Error>> {
     let mut app = UiApp::new();
@@ -65,7 +61,7 @@ fn welcome_hub_empty_project_rules_and_home_reopen_preserve_workspace() -> BoxRe
     let empty_app = UiApp::new();
     assert_eq!(empty_app.document().total_sheet_count(), 0);
 
-    let mut driver = make_driver(empty_app, 1440.0, 600.0);
+    let mut driver = ShellFixture::driver_at(empty_app, 1440.0, 600.0);
     assert_clean_parity(&driver, "empty welcome 1440x600")?;
     assert!(driver.frame_meta().find_by_widget_id("welcome.btn.create").is_some());
     assert!(driver.frame_meta().find_by_widget_id("welcome.action.cancel").is_none());
@@ -88,7 +84,7 @@ fn welcome_hub_empty_project_rules_and_home_reopen_preserve_workspace() -> BoxRe
 
 #[test]
 fn welcome_hub_creates_all_eight_archetypes_with_conditional_schemas_single_commit() -> BoxRes {
-    let mut driver = make_driver(UiApp::new(), 1440.0, 600.0);
+    let mut driver = ShellFixture::driver_at(UiApp::new(), 1440.0, 600.0);
     let mid_scroll_pt = widget_center(&driver, "welcome.arch.xy")?;
     let scroll_until_visible = |drv: &mut EguiHumanPathDriver<'static, ShellTestState>, wid: &str| -> BoxRes {
         if drv.frame_meta().find_by_widget_id(wid).is_some() {
@@ -189,7 +185,7 @@ fn welcome_hub_creates_all_eight_archetypes_with_conditional_schemas_single_comm
 
 #[test]
 fn welcome_hub_starter_templates_clone_options_and_open_file() -> BoxRes {
-    let mut driver = make_driver(UiApp::new(), 1440.0, 600.0);
+    let mut driver = ShellFixture::driver_at(UiApp::new(), 1440.0, 600.0);
 
     driver.click_widget_id("welcome.mode.reuse")?;
     driver.click_widget_id("welcome.mode.template")?;
@@ -212,7 +208,7 @@ fn welcome_hub_starter_templates_clone_options_and_open_file() -> BoxRes {
     driver.click_widget_id("welcome.action.cancel")?;
     drop(driver);
 
-    let mut driver = make_driver(create_pipeline_fixture_app()?, 1440.0, 600.0);
+    let mut driver = ShellFixture::driver_at(create_pipeline_fixture_app()?, 1440.0, 600.0);
     let (data_before, res_before) = (driver.state().app.document().data_sheets.len(), driver.state().app.document().result_sheets.len());
 
     driver.click_widget_id("toolbar.home")?;
@@ -240,7 +236,7 @@ fn welcome_hub_starter_templates_clone_options_and_open_file() -> BoxRes {
 
 #[test]
 fn leading_dock_rail_collapse_filters_nested_toggle_and_inline_new() -> BoxRes {
-    let mut driver = make_driver(create_pipeline_fixture_app()?, 1440.0, 600.0);
+    let mut driver = ShellFixture::driver_at(create_pipeline_fixture_app()?, 1440.0, 600.0);
     assert_clean_parity(&driver, "expanded leading dock")?;
     assert!((driver.state().leading_rect_pt.ok_or("dock missing")?.width() - 240.0).abs() <= 4.0);
 
@@ -287,7 +283,7 @@ fn leading_dock_rail_collapse_filters_nested_toggle_and_inline_new() -> BoxRes {
 
 #[test]
 fn leading_dock_f2_inline_rename_drag_reorder_and_result_to_data_retarget() -> BoxRes {
-    let mut driver = make_driver(create_pipeline_fixture_app()?, 1440.0, 600.0);
+    let mut driver = ShellFixture::driver_at(create_pipeline_fixture_app()?, 1440.0, 600.0);
 
     driver.click_widget_id("nav.sheet.data-1")?;
     assert_eq!(driver.state().app.nav.active_pane, ActiveWorkspacePane::Navigator);
@@ -329,7 +325,7 @@ fn leading_dock_f2_inline_rename_drag_reorder_and_result_to_data_retarget() -> B
 
 #[test]
 fn family_lineage_active_chain_navigation_and_hover_preview_450ms() -> BoxRes {
-    let mut driver = make_driver(create_pipeline_fixture_app()?, 1440.0, 600.0);
+    let mut driver = ShellFixture::driver_at(create_pipeline_fixture_app()?, 1440.0, 600.0);
 
     // R10.41: Family starts collapsed on first launch and expands cleanly via its header toggle.
     assert!(!driver.state().app.family_open);
@@ -360,20 +356,20 @@ fn responsive_viewports_and_all_beta_locales_zero_bleed_and_rasterizer() -> BoxR
     for &locale in &BETA_LOCALE_CODES {
         let mut empty_app = UiApp::new();
         empty_app.locale = locale.to_owned();
-        let driver = make_driver(empty_app, 640.0, 420.0);
+        let driver = ShellFixture::driver_at(empty_app, 640.0, 420.0);
         assert_clean_parity(&driver, &format!("welcome 640x420 locale={locale}"))?;
         assert!(driver.state().leading_rect_pt.ok_or("640x420 rail missing")?.width() <= 38.0);
 
         let mut pop_app = create_pipeline_fixture_app()?;
         pop_app.locale = locale.to_owned();
-        assert_clean_parity(&make_driver(pop_app, 1440.0, 600.0), &format!("workspace 1440x600 locale={locale}"))?;
+        assert_clean_parity(&ShellFixture::driver_at(pop_app, 1440.0, 600.0), &format!("workspace 1440x600 locale={locale}"))?;
     }
 
     let long_title = "Very Long Experimental Condition Title For Ellipsis Verification";
     let mut long_app = create_pipeline_fixture_app()?;
     long_app.execute_command("sheet.rename", json!({ "sheet_id": "data-1", "title": long_title }))?;
     long_app.sync_views();
-    make_driver(long_app, 1440.0, 600.0).verify_ellipsis_tooltip_and_accesskit("nav.sheet.data-1", long_title)?;
+    ShellFixture::driver_at(long_app, 1440.0, 600.0).verify_ellipsis_tooltip_and_accesskit("nav.sheet.data-1", long_title)?;
 
     for mode in [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast] {
         let mut app = create_pipeline_fixture_app()?;
@@ -387,7 +383,7 @@ fn responsive_viewports_and_all_beta_locales_zero_bleed_and_rasterizer() -> BoxR
 
 #[test]
 fn welcome_hub_grouped_direct_create_uses_valid_replicates_mode() -> BoxRes {
-    let mut driver = make_driver(UiApp::new(), 1440.0, 600.0);
+    let mut driver = ShellFixture::driver_at(UiApp::new(), 1440.0, 600.0);
     driver.click_widget_id("welcome.arch.grouped")?;
     driver.click_widget_id("welcome.btn.create")?;
     let ds = driver.state().app.document().data_sheets.last().ok_or("expected created Grouped DataSheet")?;
@@ -583,7 +579,7 @@ fn r20_12_disambiguation_two_line_rows_kind_dropdown_and_multi_select() -> BoxRe
     app.execute_command("layout.create", json!({ "sheet_id": "lay-1", "title": "Appendix Plate" }))?;
     app.sync_views();
 
-    let mut driver = make_driver(app, 1440.0, 900.0);
+    let mut driver = ShellFixture::driver_at(app, 1440.0, 900.0);
 
     // Locked Decision #6: two-line `38 pt` on Graphs, Results, and duplicate-titled rows; compact `26 pt` on unambiguous Data, Info, and Layouts.
     let d_unique_h = driver.frame_meta().find_by_widget_id("nav.sheet.data-1").ok_or("missing data-1")?.clipped_rect.height();
@@ -690,7 +686,7 @@ fn welcome_hub_sample_notes_and_clone_override_replicates_human_path() -> BoxRes
     use curvebook_ui_egui::workspace_nav::sample_fixture_instructional_note;
 
     // (a) Tutorial sample optional instructional FloatingNote via welcome.toggle.sample_notes.
-    let mut driver = make_driver(UiApp::new(), 1440.0, 720.0);
+    let mut driver = ShellFixture::driver_at(UiApp::new(), 1440.0, 720.0);
 
     // Unchecked (default) creates 0 floating notes.
     driver.click_widget_id("welcome.mode.sample_data")?;
@@ -730,7 +726,7 @@ fn welcome_hub_sample_notes_and_clone_override_replicates_human_path() -> BoxRes
     doc.active_sheet_id = Some(SheetId::new("xy-src"));
     let mut clone_app = UiApp::from_session(Session::from_document(doc));
     clone_app.sync_views();
-    let mut driver = make_driver(clone_app, 1440.0, 720.0);
+    let mut driver = ShellFixture::driver_at(clone_app, 1440.0, 720.0);
 
     // 1. XY source: initial replicates = 2, enable override, step to 4, apply & clone.
     driver.click_widget_id("toolbar.home")?;
@@ -866,7 +862,7 @@ fn r10_41_navigator_and_family_previews_use_shared_table_kind_labels_including_p
         "expected shared Parts of Whole label in Navigator subtitle, got `{pow_sub}`"
     );
 
-    let mut driver = make_driver(app, 1440.0, 720.0);
+    let mut driver = ShellFixture::driver_at(app, 1440.0, 720.0);
     assert_clean_parity(&driver, "parts_of_whole navigator default")?;
 
     // Navigator row tooltip displays "Parts of Whole" rather than raw "PartsOfWhole".

@@ -10,31 +10,21 @@ use curvebook_doc::{
 };
 use curvebook_engine::{Session, cmd as engine_cmd};
 use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
-use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
-use curvebook_ui_egui::egui_shell::{LayoutMetrics, Tokens};
+use curvebook_ui_egui::egui_shell::LayoutMetrics;
 use curvebook_ui_egui::interaction::{KeyModifiers, PointerButton, ViewportMetrics};
 use curvebook_ui_egui::{BETA_ACTIVE_LOCALES, DESKTOP_HOST_ROUTED_COMMANDS, EguiSurfaceScanner, UI_COMMANDS, UiApp, format_shortcut_for_os, tr};
 use serde_json::json;
 
-use crate::common::{ShellTestState, make_shell_driver_with_state, set_textbox, widget_center};
-
-fn make_driver(app: UiApp, width: f64, height: f64) -> EguiHumanPathDriver<'static, ShellTestState> {
-    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
-    make_shell_driver_with_state(ShellTestState::new(app).with_merge_passes(), ViewportMetrics::new(width, height, 1.0), tokens)
-}
+use crate::common::{ShellFixture, set_textbox, widget_center};
 
 fn seed_xy_data_and_graph_app() -> Result<UiApp, String> {
-    let mut app = UiApp::new();
-    for (cmd_id, params) in [
-        ("sheet.createData", json!({ "sheet_id": "ds-xy", "title": "Dose Response", "kind": "xy", "cols": 2, "rows": 3, "auto_graph": false })),
-        ("table.setRowTitles", json!({ "sheet_id": "ds-xy", "titles": ["Control", "Low Dose", "High Dose"] })),
-        ("table.setXCells", json!({ "sheet_id": "ds-xy", "values": [1.0, 2.0, 4.0] })),
-        ("table.setCells", json!({ "sheet_id": "ds-xy", "rows": [[10.0, 12.0], [25.0, 28.0], [50.0, 52.0]] })),
-        ("graph.create", json!({ "sheet_id": "gs-1", "data_sheet_id": "ds-xy", "title": "Dose Curve" })),
-        ("sheet.select", json!({ "sheet_id": "ds-xy" })),
-    ] {
-        app.execute_command(cmd_id, params).map_err(|e| e.to_string())?;
-    }
+    let mut app = ShellFixture::new("Dose Response Project")
+        .with_xy("ds-xy", "Dose Response", "X", &[1.0, 2.0, 4.0], &[("Y1", &[10.0, 25.0, 50.0]), ("Y2", &[12.0, 28.0, 52.0])])
+        .with_graph("gs-1", "Dose Curve", "ds-xy", None, true)
+        .with_active_sheet("ds-xy")
+        .into_app();
+    app.execute_command("table.setRowTitles", json!({ "sheet_id": "ds-xy", "titles": ["Control", "Low Dose", "High Dose"] }))
+        .map_err(|e| e.to_string())?;
     app.sync_views();
     Ok(app)
 }
@@ -107,7 +97,7 @@ fn static_guard_all_egui_shell_push_ui_literals_exist_in_catalog() -> Result<(),
 
 #[test]
 fn r15_gui_29_grid_row_context_menu_routes_registered_graph_commands() -> Result<(), String> {
-    let mut driver = make_driver(seed_xy_data_and_graph_app()?, 1280.0, 800.0);
+    let mut driver = ShellFixture::merge_driver_at(seed_xy_data_and_graph_app()?, 1280.0, 800.0);
     let row_pos = widget_center(&driver, "grid.row_num.1")?;
     driver.click_at_button(row_pos, PointerButton::Secondary, KeyModifiers::default())?;
     assert!(driver.frame_meta().find_by_widget_id("grid.ctx.show_row_titles").is_some());
@@ -146,7 +136,7 @@ fn r15_gui_29_grid_row_context_menu_routes_registered_graph_commands() -> Result
 
 #[test]
 fn r15_gui_30_inline_menus_synthesize_parameters_and_open_dialogs() -> Result<(), String> {
-    let mut driver = make_driver(seed_xy_data_and_graph_app()?, 1440.0, 800.0);
+    let mut driver = ShellFixture::merge_driver_at(seed_xy_data_and_graph_app()?, 1440.0, 800.0);
     for (menu, item, check) in [
         ("menu.analyze", "menu.ui.analyze.open", (|d: &ActiveDialog| matches!(d, ActiveDialog::AnalyzeSheet { .. })) as fn(&ActiveDialog) -> bool),
         ("menu.graph", "menu.ui.changeGraphType.open", |d| matches!(d, ActiveDialog::ChangeGraphType { .. })),
@@ -178,7 +168,7 @@ fn r15_gui_30_inline_menus_synthesize_parameters_and_open_dialogs() -> Result<()
 
 #[test]
 fn r15_gui_31_checkpoints_modal_creates_restores_and_deletes_checkpoints() -> Result<(), String> {
-    let mut driver = make_driver(seed_xy_data_and_graph_app()?, 1440.0, 800.0);
+    let mut driver = ShellFixture::merge_driver_at(seed_xy_data_and_graph_app()?, 1440.0, 800.0);
     driver.click_widget_id("toolbar.command_palette")?;
     driver.type_text("checkpoint")?;
     driver.click_widget_id("palette.item.0")?;
@@ -233,7 +223,7 @@ fn r15_gui_32_column_cell_right_click_cut_and_canvas_copy_image() -> Result<(), 
         app.execute_command(cmd_id, params).map_err(|e| e.to_string())?;
     }
     app.sync_views();
-    let mut driver = make_driver(app, 1280.0, 800.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 800.0);
 
     let cell_pos = widget_center(&driver, "grid.cell.0.0.0")?;
     driver.click_at_button(cell_pos, PointerButton::Secondary, KeyModifiers::default())?;
@@ -273,7 +263,7 @@ fn r15_gui_32_column_cell_right_click_cut_and_canvas_copy_image() -> Result<(), 
 fn r15_gui_33_about_modal_closes_via_button_and_escape_without_internal_clutter() -> Result<(), String> {
     let mut app = seed_xy_data_and_graph_app()?;
     app.set_clipboard_adapter(std::sync::Arc::new(curvebook_ui_egui::os_integration::StubPlatformClipboardAdapter::default()));
-    let mut driver = make_driver(app, 1440.0, 800.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1440.0, 800.0);
     assert!(driver.frame_meta().find_by_widget_id("toolbar.help.about").is_none());
     driver.click_widget_id("menu.help")?;
     driver.click_widget_id("menu.app.about")?;
@@ -308,7 +298,7 @@ fn r15_gui_33_about_modal_closes_via_button_and_escape_without_internal_clutter(
 
 #[test]
 fn r15_gui_36_dock_splitters_resize_clamp_double_click_reset_and_hide_when_collapsed() -> Result<(), String> {
-    let mut driver = make_driver(seed_xy_data_and_graph_app()?, 1440.0, 800.0);
+    let mut driver = ShellFixture::merge_driver_at(seed_xy_data_and_graph_app()?, 1440.0, 800.0);
     let m = LayoutMetrics::CANONICAL;
 
     let c = widget_center(&driver, "nav.dock_splitter")?;
@@ -356,7 +346,7 @@ fn r15_gui_38_navigator_right_click_targets_clicked_sheet_and_confirms_cascade_d
     app.execute_command("sheet.select", json!({ "sheet_id": "gs-1" })).map_err(|e| e.to_string())?;
     app.sync_views();
 
-    let mut driver = make_driver(app, 1440.0, 800.0);
+    let mut driver = ShellFixture::merge_driver_at(app, 1440.0, 800.0);
     let res_pos = widget_center(&driver, "nav.sheet.res-desc")?;
     driver.click_at_button(res_pos, PointerButton::Secondary, KeyModifiers::default())?;
     assert_eq!(driver.state().app.document().active_sheet_id.as_ref().map(SheetId::as_str), Some("gs-1"));
@@ -409,7 +399,7 @@ fn r15_gui_39_command_search_uses_localized_label_and_platform_shortcut_formatti
         let mut app = seed_xy_data_and_graph_app()?;
         app.locale = String::from(locale);
         app.sync_views();
-        let driver = make_driver(app, 1440.0, 800.0);
+        let driver = ShellFixture::merge_driver_at(app, 1440.0, 800.0);
         let pal_node = driver.frame_meta().find_by_widget_id("toolbar.command_palette").ok_or("missing toolbar.command_palette")?;
         assert!(!pal_node.label.contains("Cmd+K") && pal_node.label == tr(locale, "toolbar.palette"));
     }
@@ -456,7 +446,7 @@ fn r15_gui_40_live_tex_equation_does_not_double_paint_egui_overlay_text() -> Res
     app.sync_views();
 
     let mut scan_app = app.clone();
-    let driver = make_driver(app, 1440.0, 800.0);
+    let driver = ShellFixture::merge_driver_at(app, 1440.0, 800.0);
     let eq_node = driver.frame_meta().find_by_widget_id("canvas.tex_equation.0").ok_or("missing canvas.tex_equation.0")?;
     assert!(eq_node.clipped_rect.width() >= 16.0 && eq_node.clipped_rect.height() >= 12.0 && !eq_node.label.trim().is_empty());
     let cap = EguiSurfaceScanner::new().scan(&mut scan_app, ViewportMetrics::new(1440.0, 800.0, 1.0));

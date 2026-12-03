@@ -7,9 +7,9 @@
 use std::sync::Arc;
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, ConstantValue, ContingencyTable, DataSheet, GlmFamily, GlmSpec, InfoConstant,
-    InfoSheet, MultipleVariablesTable, NonlinearFitSpec, ProjectDocument, ResultCell, ResultScalarEntry, ResultSheet, ResultTab, ResultTabKind,
-    SheetId, SubcolumnMode, SurvivalAnalysisSpec, TableArchetype, TwoGroupSpec, VariableRole, XyTable,
+    AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, ConstantValue, ContingencyTable, DataSheet, GlmFamily, GlmSpec,
+    NonlinearFitSpec, ProjectDocument, ResultCell, ResultScalarEntry, ResultSheet, ResultTab, ResultTabKind, SheetId, SubcolumnMode,
+    SurvivalAnalysisSpec, TableArchetype, TwoGroupSpec, VariableRole,
 };
 use curvebook_engine::Session;
 use curvebook_fit::list_builtin_equations;
@@ -26,12 +26,12 @@ use curvebook_ui_egui::interaction::ViewportMetrics;
 use curvebook_ui_egui::{StubPlatformClipboardAdapter, UiApp, UiThemeMode};
 use serde_json::json;
 
-use crate::common::{ShellTestState, assert_clean_parity, fill_col_values, make_shell_driver};
+use crate::common::{ShellFixture, ShellTestState, assert_clean_parity};
 
 type BoxRes = Result<(), Box<dyn std::error::Error>>;
 
 pub(super) fn make_driver(app: UiApp, w: f64, h: f64) -> EguiHumanPathDriver<'static, ShellTestState> {
-    make_shell_driver(app, ViewportMetrics::new(w, h, 1.0))
+    ShellFixture::driver_at(app, w, h)
 }
 
 fn make_result_sheet(id: SheetId, title: &str, src: SheetId, kind: AnalysisKind) -> Result<ResultSheet, Box<dyn std::error::Error>> {
@@ -41,87 +41,79 @@ fn make_result_sheet(id: SheetId, title: &str, src: SheetId, kind: AnalysisKind)
 }
 
 pub(super) fn seed_rich_project_app() -> Result<(UiApp, SheetId, SheetId, SheetId), Box<dyn std::error::Error>> {
-    let mut app = UiApp::new();
-
-    let col_id = SheetId::try_new("col-main")?;
-    let mut col_tbl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 5)?;
-    fill_col_values(&mut col_tbl.data_sets[0], "Control", &[10.1, 10.4, 9.8, 10.2, 10.0]);
-    fill_col_values(&mut col_tbl.data_sets[1], "Treated A", &[14.2, 14.8, 13.9, 14.5, 14.1]);
-    fill_col_values(&mut col_tbl.data_sets[2], "Treated B", &[17.0, 17.5, 16.9, 17.3, 17.1]);
-    let col_ds = DataSheet::new(col_id.clone(), "Column Cohort Study", TableArchetype::Column(col_tbl))?;
-
-    let mut alt_tbl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4)?;
-    fill_col_values(&mut alt_tbl.data_sets[0], "Baseline", &[5.0, 5.4, 5.2, 5.1]);
-    fill_col_values(&mut alt_tbl.data_sets[1], "Followup", &[7.1, 7.6, 7.3, 7.2]);
-    let alt_col_ds = DataSheet::new(SheetId::try_new("col-alt")?, "Followup Column Cohort", TableArchetype::Column(alt_tbl))?;
-
-    let xy_id = SheetId::try_new("xy-dose")?;
-    let mut xy_tbl = XyTable::new(SubcolumnMode::Single, 1, 6)?;
-    xy_tbl.x_title = String::from("Log[Agonist]");
-    for (i, &x) in [-9.0, -8.0, -7.0, -6.0, -5.0, -4.0].iter().enumerate() {
-        xy_tbl.x_cells[i][0] = Cell::number(x);
-    }
-    fill_col_values(&mut xy_tbl.data_sets[0], "Receptor Response", &[12.0, 22.0, 51.0, 82.0, 96.0, 99.0]);
-    let xy_ds = DataSheet::new(xy_id.clone(), "Dose Response Curve", TableArchetype::Xy(xy_tbl))?;
-
-    let mv_id = SheetId::try_new("mv-clinical")?;
-    let mut mv_tbl = MultipleVariablesTable::new(5, 6)?;
-    for (idx, (title, role)) in [
-        ("Time_Mo", VariableRole::Continuous),
-        ("Event", VariableRole::Continuous),
-        ("Age", VariableRole::Continuous),
-        ("Arm", VariableRole::Categorical),
-        ("Biomarker", VariableRole::Continuous),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        mv_tbl.variables[idx].title = title.to_owned();
-        mv_tbl.variables[idx].role = role;
-    }
-    for r in 0..6 {
-        mv_tbl.variables[0].cells[r] = Cell::number(6.0 + r as f64 * 2.5);
-        mv_tbl.variables[1].cells[r] = Cell::number(if r % 2 == 0 { 1.0 } else { 0.0 });
-        mv_tbl.variables[2].cells[r] = Cell::number(40.0 + r as f64 * 4.0);
-        mv_tbl.variables[3].cells[r] = Cell::text(if r < 3 { "Placebo" } else { "Drug" });
-        mv_tbl.variables[4].cells[r] = Cell::number(1.2 + r as f64 * 0.4);
-    }
-    let mv_ds = DataSheet::new(mv_id.clone(), "Clinical Survival & Covariates", TableArchetype::MultipleVariables(mv_tbl))?;
-
-    let mut cont_tbl = ContingencyTable::new(2, 2)?;
-    fill_col_values(&mut cont_tbl.data_sets[0], "Responders", &[14.0, 5.0]);
-    fill_col_values(&mut cont_tbl.data_sets[1], "NonResponders", &[6.0, 15.0]);
-    let cont_ds = DataSheet::new(SheetId::try_new("cont-2x2")?, "2x2 Responder Matrix", TableArchetype::Contingency(cont_tbl))?;
-
-    let mut info = InfoSheet::new_preseeded(SheetId::try_new("info-assay")?, "Assay Protocol Metadata")?;
-    info.constants.push(InfoConstant::new("ControlBaseline", ConstantValue::Number(10.0), Some(String::from("%")))?);
-    info.constants.push(InfoConstant::new("MaxCap", ConstantValue::Number(100.0), None)?);
-
-    let mut seed_rs = make_result_sheet(
-        SheetId::try_new("res-seed-fit")?,
-        "Seeded Reference Fit",
-        xy_id.clone(),
-        AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("michaelis_menten")),
-    )?;
-    seed_rs.scalars.push(ResultScalarEntry { key: String::from("Km"), data_set_index: Some(0), value: 12.5, units: None });
-    seed_rs.tabs.push(ResultTab {
-        id: String::from("tab-summary"),
-        title: String::from("Fit Summary"),
-        kind: ResultTabKind::MainSummary,
-        column_headers: vec![String::from("Parameter"), String::from("Best-fit")],
-        row_labels: vec![String::from("Km")],
-        rows: vec![vec![ResultCell::Text(String::from("Km")), ResultCell::Number { value: 12.5, prefix: None, units: None }]],
-        footnotes: Vec::new(),
-    });
-
-    let mut doc = ProjectDocument::new("Wave 4 Stats Fit Power Project")?;
-    doc.data_sheets = vec![col_ds, alt_col_ds, xy_ds, mv_ds, cont_ds];
-    doc.info_sheets = vec![info];
-    doc.result_sheets = vec![seed_rs];
-    doc.active_sheet_id = Some(col_id.clone());
-    *app.session_mut() = Session::from_document(doc);
-    app.sync_views();
-    Ok((app, col_id, xy_id, mv_id))
+    let app = ShellFixture::new("Wave 4 Stats Fit Power Project")
+        .with_column(
+            "col-main",
+            "Column Cohort Study",
+            ColumnDesignHint::UnpairedReplicates,
+            &[
+                ("Control", &[10.1, 10.4, 9.8, 10.2, 10.0]),
+                ("Treated A", &[14.2, 14.8, 13.9, 14.5, 14.1]),
+                ("Treated B", &[17.0, 17.5, 16.9, 17.3, 17.1]),
+            ],
+        )
+        .with_column(
+            "col-alt",
+            "Followup Column Cohort",
+            ColumnDesignHint::UnpairedReplicates,
+            &[("Baseline", &[5.0, 5.4, 5.2, 5.1]), ("Followup", &[7.1, 7.6, 7.3, 7.2])],
+        )
+        .with_xy(
+            "xy-dose",
+            "Dose Response Curve",
+            "Log[Agonist]",
+            &[-9.0, -8.0, -7.0, -6.0, -5.0, -4.0],
+            &[("Receptor Response", &[12.0, 22.0, 51.0, 82.0, 96.0, 99.0])],
+        )
+        .with_multiple_variables(
+            "mv-clinical",
+            "Clinical Survival & Covariates",
+            &[
+                ("Time_Mo", VariableRole::Continuous),
+                ("Event", VariableRole::Continuous),
+                ("Age", VariableRole::Continuous),
+                ("Arm", VariableRole::Categorical),
+                ("Biomarker", VariableRole::Continuous),
+            ],
+            6,
+            |mv| {
+                for r in 0..6 {
+                    mv.variables[0].cells[r] = Cell::number(6.0 + r as f64 * 2.5);
+                    mv.variables[1].cells[r] = Cell::number(if r % 2 == 0 { 1.0 } else { 0.0 });
+                    mv.variables[2].cells[r] = Cell::number(40.0 + r as f64 * 4.0);
+                    mv.variables[3].cells[r] = Cell::text(if r < 3 { "Placebo" } else { "Drug" });
+                    mv.variables[4].cells[r] = Cell::number(1.2 + r as f64 * 0.4);
+                }
+            },
+        )
+        .with_contingency("cont-2x2", "2x2 Responder Matrix", &[], &[("Responders", &[14.0, 5.0]), ("NonResponders", &[6.0, 15.0])])
+        .with_info(
+            "info-assay",
+            "Assay Protocol Metadata",
+            &[("ControlBaseline", ConstantValue::Number(10.0), Some("%")), ("MaxCap", ConstantValue::Number(100.0), None)],
+            "",
+        )
+        .with_result(
+            "res-seed-fit",
+            "Seeded Reference Fit",
+            "xy-dose",
+            AnalysisKind::NonlinearRegression(NonlinearFitSpec::new("michaelis_menten")),
+            |seed_rs| {
+                seed_rs.scalars.push(ResultScalarEntry { key: String::from("Km"), data_set_index: Some(0), value: 12.5, units: None });
+                seed_rs.tabs.push(ResultTab {
+                    id: String::from("tab-summary"),
+                    title: String::from("Fit Summary"),
+                    kind: ResultTabKind::MainSummary,
+                    column_headers: vec![String::from("Parameter"), String::from("Best-fit")],
+                    row_labels: vec![String::from("Km")],
+                    rows: vec![vec![ResultCell::Text(String::from("Km")), ResultCell::Number { value: 12.5, prefix: None, units: None }]],
+                    footnotes: Vec::new(),
+                });
+            },
+        )
+        .with_active_sheet("col-main")
+        .into_app();
+    Ok((app, SheetId::new("col-main"), SheetId::new("xy-dose"), SheetId::new("mv-clinical")))
 }
 
 #[test]

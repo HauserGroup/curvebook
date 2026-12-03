@@ -10,9 +10,9 @@ use std::time::Instant;
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, CellCoord, ChecklistItem, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, ConstantValue,
     CurveSamplePoint, DataSheet, DescriptiveSpec, EquationDisplayMode, FittedCurveOverlay, FloatingNote, GraphAnnotation, GraphKind, GraphSheet,
-    ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InfoConstant, InfoSheet, InternalLinkKind, JournalWidthPreset, LayoutItem, LayoutSheet,
-    LayoutSpec, LinkSource, LinkedDataRegion, NonlinearFitSpec, PairwiseComparisonRecord, ProjectDocument, RectPt, ResultCell, ResultScalarEntry,
-    ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetCellRange, SheetFolderKind, SheetId, SurvivalTable, TableArchetype,
+    ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InternalLinkKind, JournalWidthPreset, LayoutItem, LayoutSpec, LinkSource,
+    LinkedDataRegion, NonlinearFitSpec, PairwiseComparisonRecord, ProjectDocument, RectPt, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus,
+    ResultTab, ResultTabKind, SheetCellRange, SheetFolderKind, SheetId, SurvivalTable, TableArchetype,
 };
 use curvebook_engine::Session;
 use curvebook_ui_egui::UiApp;
@@ -34,7 +34,10 @@ use curvebook_ui_egui::workspace_nav::ActiveWorkspacePane;
 use egui::{Key, Modifiers, pos2};
 use serde_json::json;
 
-use crate::common::{ShellTestState, assert_clean_parity, make_shell_driver, make_shell_driver_with_state, widget_center};
+use crate::common::{
+    ShellFixture, ShellTestState, assert_clean_parity, click_widget_in_pane as click_cell_in_pane, find_widget_in_pane, make_shell_driver,
+    make_shell_driver_with_state, run_shell_raw_frame, settle_shell_raw_frames, widget_center,
+};
 
 type BoxRes = Result<(), Box<dyn std::error::Error>>;
 
@@ -68,83 +71,6 @@ fn make_column_sheet(id: &str, title: &str, cols: usize, rows: usize) -> Result<
 }
 
 fn make_full_project_app() -> Result<UiApp, Box<dyn std::error::Error>> {
-    let mut doc = ProjectDocument::default();
-    let ds = make_column_sheet("col-1", "Dose Cohort", 3, 6)?;
-
-    let mut info = InfoSheet::new_preseeded("info-1", "Experiment Info")?;
-    info.constants = vec![
-        InfoConstant::new("conc", ConstantValue::Number(12.5), Some(String::from("uM")))?,
-        InfoConstant::new("run_date", ConstantValue::Date(String::from("2026-04-10")), None)?,
-        InfoConstant::new("operator", ConstantValue::Text(String::from("Dr. Lin")), None)?,
-    ];
-    info.notes_markdown = String::from("# Assay Setup\nBaseline concentration: {{info:conc}}.");
-
-    let mut rs = ResultSheet::new(AnalysisSpec::new("res-1", "col-1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))?)?;
-    rs.status = ResultStatus::UpToDate;
-    rs.scalars = vec![ResultScalarEntry { key: String::from("Mean_0"), data_set_index: Some(0), value: 3.5, units: Some(String::from("uM")) }];
-    rs.checklist = vec![ChecklistItem {
-        assumption: String::from("Shapiro-Wilk normality check"),
-        status: ChecklistStatus::Warn,
-        diagnostic_metric: Some(String::from("W = 0.86, p = 0.031")),
-        explanation: String::from("Moderate positive skew detected; interpret parametric CIs alongside median quartiles."),
-        remediation: None,
-    }];
-    rs.pairwise_comparisons = (0..7)
-        .map(|i| PairwiseComparisonRecord {
-            group_a: 0,
-            group_b: (i % 2) + 1,
-            label_a: String::from("Control"),
-            label_b: format!("Dose {}", i + 1),
-            estimate_diff: Some(2.5 + i as f64),
-            raw_p_or_q: 0.004,
-            is_fdr_q: false,
-            significant: true,
-        })
-        .collect();
-    rs.tabs = vec![
-        ResultTab {
-            id: String::from("summary"),
-            title: String::from("Summary"),
-            kind: ResultTabKind::MainSummary,
-            column_headers: vec![String::from("Estimate"), String::from("Median Survival")],
-            row_labels: vec![String::from("Cohort Metrics"), String::from("Control"), String::from("Treated")],
-            rows: vec![vec![ResultCell::Empty; 2], vec![num_result_cell(14.2), ResultCell::Empty], vec![num_result_cell(19.8), ResultCell::Empty]],
-            footnotes: vec![String::from("Blank median survival cells indicate cohort median not yet reached.")],
-        },
-        ResultTab {
-            id: String::from("params"),
-            title: String::from("Fit Params"),
-            kind: ResultTabKind::ParametersAndConfidenceIntervals,
-            column_headers: vec![String::from("Best-fit"), String::from("95% CI")],
-            row_labels: vec![String::from("IC50")],
-            rows: vec![vec![
-                ResultCell::Number { value: 8.42, prefix: Some(String::from("~")), units: Some(String::from("uM")) },
-                ResultCell::ConfidenceInterval { lower: CiBound::Finite(1.1), upper: CiBound::Open },
-            ]],
-            footnotes: vec![String::from("Ambiguous parameter highlighted for user inspection.")],
-        },
-        ResultTab {
-            id: String::from("curve_xy"),
-            title: String::from("Curve XY"),
-            kind: ResultTabKind::CurveCoordinates,
-            column_headers: vec![String::from("X"), String::from("Predicted Y")],
-            row_labels: vec![String::from("Pt 1"), String::from("Pt 2")],
-            rows: vec![vec![num_result_cell(0.0), num_result_cell(10.0)], vec![num_result_cell(1.0), num_result_cell(25.0)]],
-            footnotes: Vec::new(),
-        },
-    ];
-
-    let mut gs = GraphSheet::new_uninitialized_for_data("g-1", &ds)?;
-    gs.title = String::from("Dose Response Plot");
-    gs.initialized = true;
-    gs.floating_notes.push(FloatingNote::new("n1", RectPt::new(16.0, 20.0, 190.0, 96.0), "Active conc={{info:conc}} and slope hook."));
-    gs.spec.annotations.push(GraphAnnotation::TextBox {
-        bounds_pt: RectPt::new(20.0, 20.0, 110.0, 32.0),
-        markdown: String::from("Reference {{info:conc}}"),
-        bordered: true,
-    });
-    gs.spec.series[0].legend_label = Some(String::from("Dose @ {{info:conc}}"));
-
     let mut layout_spec = LayoutSpec::from_preset(JournalWidthPreset::SingleColumn85Mm);
     layout_spec.items = [("panel-a", 10.0), ("panel-b", 130.0)]
         .into_iter()
@@ -156,18 +82,96 @@ fn make_full_project_app() -> Result<UiApp, Box<dyn std::error::Error>> {
             badge_override: None,
         })
         .collect();
-    let ls = LayoutSheet::new("lay-1", "Figure 1 Layout", layout_spec)?;
 
-    doc.data_sheets = vec![ds];
-    doc.info_sheets = vec![info];
-    doc.result_sheets = vec![rs];
-    doc.graph_sheets = vec![gs];
-    doc.layout_sheets = vec![ls];
-    doc.active_sheet_id = Some(SheetId::new("col-1"));
-
-    let mut app = UiApp::from_session(Session::from_document(doc));
-    app.sync_views();
-    Ok(app)
+    Ok(ShellFixture::default_project()
+        .with_column_grid("col-1", "Dose Cohort", 3, 6)
+        .with_info(
+            "info-1",
+            "Experiment Info",
+            &[
+                ("conc", ConstantValue::Number(12.5), Some("uM")),
+                ("run_date", ConstantValue::Date(String::from("2026-04-10")), None),
+                ("operator", ConstantValue::Text(String::from("Dr. Lin")), None),
+            ],
+            "# Assay Setup\nBaseline concentration: {{info:conc}}.",
+        )
+        .with_doc_mut(|doc| {
+            // Keep exact 3-constant list order expected by InfoSheet tests.
+            doc.info_sheets[0].constants.retain(|c| matches!(c.name.as_str(), "conc" | "run_date" | "operator"));
+        })
+        .with_result("res-1", "res-1", "col-1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()), |rs| {
+            rs.status = ResultStatus::UpToDate;
+            rs.scalars =
+                vec![ResultScalarEntry { key: String::from("Mean_0"), data_set_index: Some(0), value: 3.5, units: Some(String::from("uM")) }];
+            rs.checklist = vec![ChecklistItem {
+                assumption: String::from("Shapiro-Wilk normality check"),
+                status: ChecklistStatus::Warn,
+                diagnostic_metric: Some(String::from("W = 0.86, p = 0.031")),
+                explanation: String::from("Moderate positive skew detected; interpret parametric CIs alongside median quartiles."),
+                remediation: None,
+            }];
+            rs.pairwise_comparisons = (0..7)
+                .map(|i| PairwiseComparisonRecord {
+                    group_a: 0,
+                    group_b: (i % 2) + 1,
+                    label_a: String::from("Control"),
+                    label_b: format!("Dose {}", i + 1),
+                    estimate_diff: Some(2.5 + i as f64),
+                    raw_p_or_q: 0.004,
+                    is_fdr_q: false,
+                    significant: true,
+                })
+                .collect();
+            rs.tabs = vec![
+                ResultTab {
+                    id: String::from("summary"),
+                    title: String::from("Summary"),
+                    kind: ResultTabKind::MainSummary,
+                    column_headers: vec![String::from("Estimate"), String::from("Median Survival")],
+                    row_labels: vec![String::from("Cohort Metrics"), String::from("Control"), String::from("Treated")],
+                    rows: vec![
+                        vec![ResultCell::Empty; 2],
+                        vec![num_result_cell(14.2), ResultCell::Empty],
+                        vec![num_result_cell(19.8), ResultCell::Empty],
+                    ],
+                    footnotes: vec![String::from("Blank median survival cells indicate cohort median not yet reached.")],
+                },
+                ResultTab {
+                    id: String::from("params"),
+                    title: String::from("Fit Params"),
+                    kind: ResultTabKind::ParametersAndConfidenceIntervals,
+                    column_headers: vec![String::from("Best-fit"), String::from("95% CI")],
+                    row_labels: vec![String::from("IC50")],
+                    rows: vec![vec![
+                        ResultCell::Number { value: 8.42, prefix: Some(String::from("~")), units: Some(String::from("uM")) },
+                        ResultCell::ConfidenceInterval { lower: CiBound::Finite(1.1), upper: CiBound::Open },
+                    ]],
+                    footnotes: vec![String::from("Ambiguous parameter highlighted for user inspection.")],
+                },
+                ResultTab {
+                    id: String::from("curve_xy"),
+                    title: String::from("Curve XY"),
+                    kind: ResultTabKind::CurveCoordinates,
+                    column_headers: vec![String::from("X"), String::from("Predicted Y")],
+                    row_labels: vec![String::from("Pt 1"), String::from("Pt 2")],
+                    rows: vec![vec![num_result_cell(0.0), num_result_cell(10.0)], vec![num_result_cell(1.0), num_result_cell(25.0)]],
+                    footnotes: Vec::new(),
+                },
+            ];
+        })
+        .with_graph_custom("g-1", "Dose Response Plot", "col-1", |gs| {
+            gs.initialized = true;
+            gs.floating_notes.push(FloatingNote::new("n1", RectPt::new(16.0, 20.0, 190.0, 96.0), "Active conc={{info:conc}} and slope hook."));
+            gs.spec.annotations.push(GraphAnnotation::TextBox {
+                bounds_pt: RectPt::new(20.0, 20.0, 110.0, 32.0),
+                markdown: String::from("Reference {{info:conc}}"),
+                bordered: true,
+            });
+            gs.spec.series[0].legend_label = Some(String::from("Dose @ {{info:conc}}"));
+        })
+        .with_layout("lay-1", "Figure 1 Layout", layout_spec)
+        .with_active_sheet("col-1")
+        .into_app())
 }
 
 fn make_stage_driver<'a>(state: StageHarness, metrics: ViewportMetrics, tokens: Tokens) -> EguiHumanPathDriver<'a, StageHarness> {
@@ -1788,18 +1792,6 @@ struct SplitShortcutTarget<'a> {
     other_c1: f64,
 }
 
-fn click_cell_in_pane(drv: &mut EguiHumanPathDriver<'_, ShellTestState>, pane_wid: &str, cell_wid: &str) -> Result<(), String> {
-    let pane_rect = drv.frame_meta().find_by_widget_id(pane_wid).ok_or_else(|| format!("missing split pane `{pane_wid}`"))?.clipped_rect;
-    let cell_pos = drv
-        .frame_meta()
-        .entries
-        .iter()
-        .find(|e| e.widget_id == cell_wid && pane_rect.contains(e.clipped_rect.center()))
-        .map(|e| e.clipped_rect.center())
-        .ok_or_else(|| format!("missing `{cell_wid}` inside `{pane_wid}`"))?;
-    drv.click_at(cell_pos)
-}
-
 fn read_split_cell(drv: &EguiHumanPathDriver<'_, ShellTestState>, sid: &str, row: usize, col: usize) -> Cell {
     drv.state().app.document().data_sheet(&SheetId::new(sid)).and_then(|ds| ds.cell(CellCoord::new(row, col, 0))).cloned().unwrap_or_default()
 }
@@ -2109,84 +2101,6 @@ fn r20_6_and_r20_20_nl_single_banner_compare_horizontal_per_sheet_tabs_and_right
     driver.click_widget_id("result.diagnostic_banner.constraints")?;
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
     Ok(())
-}
-
-fn collect_shell_shapes(shapes: &[egui::epaint::ClippedShape], out: &mut Vec<egui::Shape>) {
-    fn push_sh(sh: &egui::Shape, out: &mut Vec<egui::Shape>) {
-        match sh {
-            egui::Shape::Vec(children) => {
-                for ch in children {
-                    push_sh(ch, out);
-                }
-            }
-            other => out.push(other.clone()),
-        }
-    }
-    for cs in shapes {
-        push_sh(&cs.shape, out);
-    }
-}
-
-fn run_shell_raw_frame(
-    ctx: &egui::Context,
-    app: &mut UiApp,
-    size: egui::Vec2,
-    events: Vec<egui::Event>,
-    t: f64,
-) -> (Vec<egui::Shape>, curvebook_ui_egui::egui_shell::FrameInspectMeta, Option<std::time::Duration>) {
-    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
-    tokens.apply_to_ctx(ctx);
-    ctx.all_styles_mut(|style| {
-        style.visuals.text_cursor.blink = false;
-        style.scroll_animation = egui::style::ScrollAnimation::none();
-        style.animation_time = 0.0;
-    });
-    let mut raw = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
-        time: Some(t),
-        predicted_dt: 1.0 / 60.0,
-        focused: true,
-        events,
-        ..Default::default()
-    };
-    raw.viewports.entry(egui::ViewportId::ROOT).and_modify(|vp| vp.native_pixels_per_point = Some(1.0));
-    let mut meta = curvebook_ui_egui::egui_shell::FrameInspectMeta::new();
-    let mut views = app.egui_views.clone();
-    let mut intents = PendingUiIntents::new();
-    let output = ctx.run_ui(raw, |ui| {
-        let _ = curvebook_ui_egui::egui_shell::inspect_bridge::render_egui_shell_frame(ui, app, &mut views, &mut meta, &mut intents);
-    });
-    let will_discard = ctx.will_discard();
-    app.egui_views = views;
-    if !will_discard {
-        let _ = intents.commit_all_if_settled(app, false);
-    }
-    let mut shapes = Vec::new();
-    collect_shell_shapes(&output.shapes, &mut shapes);
-    let repaint_delay = output.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay);
-    output.drop_without_applying_deltas();
-    (shapes, meta, repaint_delay)
-}
-
-fn settle_shell_raw_frames(
-    ctx: &egui::Context,
-    app: &mut UiApp,
-    size: egui::Vec2,
-    t0: f64,
-) -> (Vec<egui::Shape>, curvebook_ui_egui::egui_shell::FrameInspectMeta) {
-    let mut last = run_shell_raw_frame(ctx, app, size, Vec::new(), t0);
-    for step in 1..6 {
-        if !last.1.entries.is_empty() && last.2 != Some(std::time::Duration::ZERO) {
-            break;
-        }
-        last = run_shell_raw_frame(ctx, app, size, Vec::new(), t0 + f64::from(step) * 0.016);
-    }
-    (last.0, last.1)
-}
-
-fn find_widget_in_pane(meta: &curvebook_ui_egui::egui_shell::FrameInspectMeta, pane_wid: &str, widget_id: &str) -> Option<egui::Rect> {
-    let pane_rect = meta.find_by_widget_id(pane_wid)?.clipped_rect;
-    meta.entries.iter().find(|e| e.widget_id == widget_id && pane_rect.contains(e.clipped_rect.center())).map(|e| e.clipped_rect)
 }
 
 #[test]
@@ -2761,8 +2675,8 @@ fn r10_31_format_image_position_xy_and_unit_selector_graph_and_layout() -> BoxRe
 
 mod r10_35_portfolio_gallery {
     use curvebook_doc::{
-        AnalysisKind, Cell, ColumnDesignHint, ColumnTable, ConstantValue, DataSheet, DescriptiveSpec, GraphKind, GraphSheet, InfoSheet, LayoutItem,
-        LayoutSheet, LayoutSpec, ProjectDocument, RectPt, SheetFolderKind, SheetId, SubcolumnMode, TableArchetype, XColumnMode, XyTable,
+        AnalysisKind, ColumnDesignHint, ConstantValue, DescriptiveSpec, GraphKind, InfoSheet, LayoutItem, LayoutSpec, RectPt, SheetFolderKind,
+        SheetId,
     };
     use curvebook_engine::Session;
     use curvebook_palette::Rgba8;
@@ -2776,51 +2690,11 @@ mod r10_35_portfolio_gallery {
     use egui::{Color32, Key, Modifiers, Shape};
     use serde_json::json;
 
-    use crate::common::{ShellTestState, ensure, make_default_driver, make_shell_driver_with_state};
+    use crate::common::{ShellFixture, ShellTestState, ensure, make_default_driver, make_shell_driver_with_state};
 
     type BoxRes = Result<(), String>;
 
     fn seed_rich_gallery_app() -> Result<UiApp, String> {
-        let mut col = ColumnTable::new(ColumnDesignHint::default(), 2, 2).map_err(|e| e.to_string())?;
-        col.data_sets[0].title = String::from("Dose");
-        col.data_sets[1].title = String::from("Response");
-        col.data_sets[0].cells[0][0] = Cell::number(10.0);
-        col.data_sets[1].cells[0][0] = Cell::number(95.5);
-        col.data_sets[0].cells[1][0] = Cell::number(20.0);
-        col.data_sets[1].cells[1][0] = Cell::number(82.0);
-        let mut ds_frozen =
-            DataSheet::new(SheetId::new("ds-frozen"), "Bravo Frozen Table", TableArchetype::Column(col)).map_err(|e| e.to_string())?;
-        ds_frozen.frozen = true;
-        ds_frozen.color_tag = Some(Rgba8::rgb(220, 38, 38));
-
-        let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, SubcolumnMode::Single, 1, 3)
-            .map_err(|e| e.to_string())?;
-        xy.x_title = String::from("Time");
-        xy.data_sets[0].title = String::from("Signal");
-        for (r, (x, y)) in [(1.0, 4.0), (2.0, 9.0), (3.0, 15.0)].into_iter().enumerate() {
-            xy.x_cells[r][0] = Cell::number(x);
-            xy.data_sets[0].cells[r][0] = Cell::number(y);
-        }
-        let mut ds_live = DataSheet::new(SheetId::new("ds-live"), "Alpha Live XY", TableArchetype::Xy(xy)).map_err(|e| e.to_string())?;
-        ds_live.color_tag = Some(Rgba8::rgb(22, 163, 74));
-
-        let mut info = InfoSheet::new_preseeded(SheetId::new("info-exp"), "Echo Assay Info").map_err(|e| e.to_string())?;
-        info.linked_data_sheets.push(SheetId::new("ds-live"));
-        info.constants[0].name = String::from("Concentration");
-        info.constants[0].value = ConstantValue::Number(50.0);
-        info.notes_markdown = String::from("Assay temperature 37C");
-        info.color_tag = Some(Rgba8::rgb(234, 88, 12));
-
-        let mut gs_init = GraphSheet::new_uninitialized_for_data(SheetId::new("gs-init"), &ds_live).map_err(|e| e.to_string())?;
-        gs_init.title = String::from("Delta Dose Curve");
-        gs_init.initialized = true;
-        gs_init.spec.kind = GraphKind::Xy;
-        gs_init.color_tag = Some(Rgba8::rgb(147, 51, 234));
-
-        let mut gs_uninit = GraphSheet::new_uninitialized_for_data(SheetId::new("gs-uninit"), &ds_frozen).map_err(|e| e.to_string())?;
-        gs_uninit.title = String::from("Foxtrot Pending Graph");
-        gs_uninit.initialized = false;
-
         let mut lay_spec = LayoutSpec::default();
         lay_spec.items.push(LayoutItem::LiveGraph {
             id: String::from("panel-1"),
@@ -2829,18 +2703,40 @@ mod r10_35_portfolio_gallery {
             scale_percent: 100.0,
             badge_override: Some(String::from("A")),
         });
-        let mut lay = LayoutSheet::new(SheetId::new("lay-main"), "Gamma Summary Layout", lay_spec).map_err(|e| e.to_string())?;
-        lay.color_tag = Some(Rgba8::rgb(13, 148, 136));
 
-        let mut doc = ProjectDocument::new("Portfolio Gallery Workspace").map_err(|e| e.to_string())?;
-        doc.add_data_sheet(ds_frozen).map_err(|e| e.to_string())?;
-        doc.add_data_sheet(ds_live).map_err(|e| e.to_string())?;
-        doc.add_info_sheet(info).map_err(|e| e.to_string())?;
-        doc.add_graph_sheet(gs_init).map_err(|e| e.to_string())?;
-        doc.add_graph_sheet(gs_uninit).map_err(|e| e.to_string())?;
-        doc.add_layout_sheet(lay).map_err(|e| e.to_string())?;
-        doc.active_sheet_id = Some(SheetId::new("ds-live"));
-        doc.family_anchor_sheet_id = Some(SheetId::new("ds-live"));
+        let mut info = InfoSheet::new_preseeded(SheetId::new("info-exp"), "Echo Assay Info").map_err(|e| e.to_string())?;
+        info.linked_data_sheets.push(SheetId::new("ds-live"));
+        info.constants[0].name = String::from("Concentration");
+        info.constants[0].value = ConstantValue::Number(50.0);
+        info.notes_markdown = String::from("Assay temperature 37C");
+        info.color_tag = Some(Rgba8::rgb(234, 88, 12));
+
+        let doc = ShellFixture::new("Portfolio Gallery Workspace")
+            .with_column("ds-frozen", "Bravo Frozen Table", ColumnDesignHint::default(), &[("Dose", &[10.0, 20.0]), ("Response", &[95.5, 82.0])])
+            .with_xy("ds-live", "Alpha Live XY", "Time", &[1.0, 2.0, 3.0], &[("Signal", &[4.0, 9.0, 15.0])])
+            .with_info_sheet(info)
+            .with_graph_custom("gs-init", "Delta Dose Curve", "ds-live", |gs| {
+                gs.initialized = true;
+                gs.spec.kind = GraphKind::Xy;
+                gs.color_tag = Some(Rgba8::rgb(147, 51, 234));
+            })
+            .with_graph("gs-uninit", "Foxtrot Pending Graph", "ds-frozen", None, false)
+            .with_layout("lay-main", "Gamma Summary Layout", lay_spec)
+            .with_doc_mut(|doc| {
+                if let Some(ds) = doc.data_sheet_mut(&SheetId::new("ds-frozen")) {
+                    ds.frozen = true;
+                    ds.color_tag = Some(Rgba8::rgb(220, 38, 38));
+                }
+                if let Some(ds) = doc.data_sheet_mut(&SheetId::new("ds-live")) {
+                    ds.color_tag = Some(Rgba8::rgb(22, 163, 74));
+                }
+                if let Some(lay) = doc.layout_sheet_mut(&SheetId::new("lay-main")) {
+                    lay.color_tag = Some(Rgba8::rgb(13, 148, 136));
+                }
+                doc.active_sheet_id = Some(SheetId::new("ds-live"));
+                doc.family_anchor_sheet_id = Some(SheetId::new("ds-live"));
+            })
+            .into_doc();
 
         let mut session = Session::from_document(doc);
         let kind_val = serde_json::to_value(AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).map_err(|e| e.to_string())?;
@@ -2852,9 +2748,7 @@ mod r10_35_portfolio_gallery {
             rs.color_tag = Some(Rgba8::rgb(217, 119, 6));
         }
         res_doc.select_in_navigator(&SheetId::new("ds-live")).map_err(|e| e.to_string())?;
-        let mut app = UiApp::from_session(Session::from_document(res_doc));
-        app.sync_views();
-        Ok(app)
+        Ok(ShellFixture::from_doc(res_doc).into_app())
     }
 
     fn collect_mesh_count(shapes: &[egui::epaint::ClippedShape]) -> usize {

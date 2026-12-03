@@ -6,55 +6,35 @@
 use curvebook_doc::{ResultCell, ResultTab, ResultTabKind, SheetId};
 use curvebook_engine::Session;
 use curvebook_ui_egui::UiApp;
-use curvebook_ui_egui::egui_shell::Tokens;
 use curvebook_ui_egui::egui_shell::driver::{EguiHumanPathDriver, check_popup_two_frame_stability};
 use curvebook_ui_egui::inspect::ZLayer;
-use curvebook_ui_egui::interaction::{KeyModifiers, PointerButton, ViewportMetrics};
-use curvebook_ui_egui::theme::{UiThemeMode, UiThemeSpec};
+use curvebook_ui_egui::interaction::{KeyModifiers, PointerButton};
 use egui::{Key, Modifiers, pos2};
 use serde_json::json;
 
-use crate::common::{ShellTestState, make_shell_driver_with_state, select_sheet_and_settle, widget_center};
+use crate::common::{ShellFixture, ShellTestState, select_sheet_and_settle, widget_center};
 
 fn build_popup_matrix_app() -> UiApp {
-    let mut app = UiApp::new();
-    app.host_draws_menu_bar = false;
-    for (cmd, params) in [
-        (
-            "sheet.createData",
-            json!({ "sheet_id": "ds-xy", "title": "Dose Response", "kind": "xy", "cols": 2, "rows": 5, "auto_info": true, "info_sheet_id": "info-notes" }),
-        ),
-        ("table.setXCells", json!({ "sheet_id": "ds-xy", "values": [-8.0, -7.0, -6.0, -5.0, -4.0] })),
-        ("table.setCells", json!({ "sheet_id": "ds-xy", "rows": [[8.0, 10.0], [22.0, 25.0], [52.0, 50.0], [82.0, 79.0], [94.0, 92.0]] })),
-        ("sheet.createData", json!({ "sheet_id": "ds-col", "title": "Treatment Groups", "kind": "column", "cols": 3, "rows": 5 })),
-        (
-            "table.setCells",
-            json!({ "sheet_id": "ds-col", "rows": [[10.2, 21.4, 35.1], [11.0, 22.8, 36.4], [9.8, 20.5, 34.0], [10.6, 23.1, 37.2], [10.4, 21.9, 35.8]] }),
-        ),
-        (
-            "sheet.createData",
-            json!({
-                "sheet_id": "ds-mv",
-                "title": "Cohort MV",
-                "kind": "multiple_variables",
-                "cols": 3,
-                "rows": 4,
-                "variables": [
-                    { "title": "Group", "role": "categorical" },
-                    { "title": "Dose", "role": "continuous" },
-                    { "title": "SampleID", "role": "label" }
-                ],
-                "auto_graph": false
-            }),
-        ),
-        ("stats.run", json!({ "sheet_id": "rs-anova", "source_sheet_id": "ds-col", "kind": "one_way_anova", "multiplicity": "tukey_hsd" })),
-        ("graph.create", json!({ "sheet_id": "gs-xy", "data_sheet_id": "ds-xy", "title": "Dose Curve" })),
-        ("graph.create", json!({ "sheet_id": "gs-col", "data_sheet_id": "ds-col", "kind": "column", "title": "Group Bars" })),
-        ("layout.create", json!({ "sheet_id": "ls-fig", "title": "Figure 1" })),
-        ("layout.addPanel", json!({ "sheet_id": "ls-fig", "kind": "graph", "graph_sheet_id": "gs-xy", "bounds_pt": [18.0, 22.0, 200.0, 160.0] })),
-    ] {
-        app.execute_command(cmd, params).unwrap();
-    }
+    let mut app = ShellFixture::rich_workspace_app();
+    // Replace `ds-mv` with explicit variable roles required by the MV popup cases.
+    let _ = app.execute_command("sheet.delete", json!({ "sheet_id": "ds-mv" }));
+    app.execute_command(
+        "sheet.createData",
+        json!({
+            "sheet_id": "ds-mv",
+            "title": "Cohort MV",
+            "kind": "multiple_variables",
+            "cols": 3,
+            "rows": 4,
+            "variables": [
+                { "title": "Group", "role": "categorical" },
+                { "title": "Dose", "role": "continuous" },
+                { "title": "SampleID", "role": "label" }
+            ],
+            "auto_graph": false
+        }),
+    )
+    .unwrap();
 
     // Add enough tabs to `rs-anova` so `result.tabs.overflow` appears at both 640×420 and 1280×800.
     let mut doc = app.document().clone();
@@ -74,14 +54,6 @@ fn build_popup_matrix_app() -> UiApp {
     *app.session_mut() = Session::from_document(doc);
     app.execute_command("sheet.select", json!({ "sheet_id": "ds-xy" })).unwrap();
     app
-}
-
-fn make_matrix_driver(mut app: UiApp, locale: &str, w: f64, h: f64) -> EguiHumanPathDriver<'static, ShellTestState> {
-    let _ = app.set_locale(locale);
-    app.theme = UiThemeSpec::for_mode(UiThemeMode::Light);
-    app.sync_views();
-    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
-    make_shell_driver_with_state(ShellTestState::new(app).with_merge_passes(), ViewportMetrics::new(w, h, 1.0), tokens)
 }
 
 fn verify_open_popup_and_dismiss(
@@ -150,7 +122,7 @@ fn popup_matrix_all_twelve_menus_across_viewports_and_de_locale_pass_parity_and_
     let mut failures = Vec::new();
 
     for &(cfg_name, locale, w, h) in &configs {
-        let mut drv = make_matrix_driver(base.clone(), locale, w, h);
+        let mut drv = ShellFixture::driver_for_locale(base.clone(), locale, 1.0, w, h);
 
         // 0. Inline search dropdown (`toolbar.search_dropdown`) at wide viewports, vs `toolbar.overflow` at narrow viewports.
         select_sheet_and_settle(&mut drv, "ds-xy").unwrap();

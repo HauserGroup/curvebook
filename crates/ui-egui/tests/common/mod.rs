@@ -2,6 +2,9 @@
 #![forbid(unsafe_code)]
 #![allow(dead_code, unused_imports, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+pub mod shell_fixture;
+pub use shell_fixture::*;
+
 use curvebook_doc::{
     Cell, CellCoord, CellValue, ColumnDesignHint, ColumnTable, DataSetColumn, DataSheet, GraphKind, GraphSheet, ProjectDocument, ResultSheet,
     SheetId, SubcolumnMode, TableArchetype, XColumnMode, XyTable,

@@ -7,32 +7,25 @@ use curvebook_ui_egui::egui_shell::driver::{EguiHumanPathDriver, build_driver_fo
 use curvebook_ui_egui::egui_shell::inspect_bridge::render_egui_shell_frame;
 use curvebook_ui_egui::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use curvebook_ui_egui::interaction::ViewportMetrics;
-use curvebook_ui_egui::{UiApp, is_desktop_host_routed_command};
+use curvebook_ui_egui::is_desktop_host_routed_command;
 use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
 use serde_json::{Value, json};
 
-use crate::common::{ShellTestState, TestRes, make_shell_driver_with_state};
-use crate::helpers::{exec, widget_enabled};
+use crate::common::{ShellFixture, ShellTestState, TestRes, make_shell_driver_with_state, open_export_figure};
+use crate::helpers::widget_enabled;
 
 fn make_export_driver(sheet_id: &str) -> Result<EguiHumanPathDriver<'static, ShellTestState>, String> {
-    let mut app = UiApp::new();
-    exec(
-        &mut app,
-        "sheet.createData",
-        json!({ "sheet_id": "ds-exp", "title": "Dose Response", "kind": "xy", "cols": 1, "rows": 3, "auto_graph": false }),
-    )?;
-    exec(&mut app, "table.setXCells", json!({ "sheet_id": "ds-exp", "values": [1.0, 2.0, 4.0] }))?;
-    exec(&mut app, "table.setCells", json!({ "sheet_id": "ds-exp", "rows": [[10.0], [25.0], [60.0]] }))?;
-    exec(&mut app, "graph.create", json!({ "sheet_id": "gs-exp", "data_sheet_id": "ds-exp", "title": "Export Graph" }))?;
-    exec(&mut app, "layout.create", json!({ "sheet_id": "ls-exp", "title": "Export Layout" }))?;
-    exec(&mut app, "sheet.select", json!({ "sheet_id": "gs-exp" }))?;
-    app.sync_views();
+    let mut app = ShellFixture::new("Export Figure Project")
+        .with_xy("ds-exp", "Dose Response", "X", &[1.0, 2.0, 4.0], &[("Y1", &[10.0, 25.0, 60.0])])
+        .with_graph("gs-exp", "Export Graph", "ds-exp", None, true)
+        .with_layout("ls-exp", "Export Layout", curvebook_doc::LayoutSpec::default())
+        .with_active_sheet("gs-exp")
+        .into_app();
     let doc_seed = app.document().clone();
     app.egui_views.sync_history_with_document(&doc_seed);
     let mut driver =
         make_shell_driver_with_state(ShellTestState::new(app).with_merge_passes().with_commit_all(), ViewportMetrics::default(), Tokens::default());
-    driver.state_mut().app.canvas_dialogs.open_export_figure(&sheet_id.into());
-    driver.run_settled();
+    open_export_figure(&mut driver, sheet_id);
     Ok(driver)
 }
 

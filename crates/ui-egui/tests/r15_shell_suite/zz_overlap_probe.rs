@@ -6,58 +6,14 @@
 
 use curvebook_doc::SheetId;
 use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
-use curvebook_ui_egui::egui_shell::Tokens;
 use curvebook_ui_egui::egui_shell::driver::{
     EguiHumanPathDriver, RegionBudgets, RegionControlCounts, ShellRegion, check_region_control_budgets, count_controls_by_region,
 };
-use curvebook_ui_egui::interaction::ViewportMetrics;
 use curvebook_ui_egui::menus::menu_bar_tooltips;
-use curvebook_ui_egui::theme::{UiThemeMode, UiThemeSpec};
 use curvebook_ui_egui::{UiApp, dispatch_ui_command};
 use serde_json::json;
 
-use crate::common::{ShellTestState, make_shell_driver_with_state};
-
-fn make_probe_driver(mut app: UiApp, locale: &str, ui_scale: f32, w: f64, h: f64) -> EguiHumanPathDriver<'static, ShellTestState> {
-    let _ = app.set_locale(locale);
-    app.theme = UiThemeSpec::for_mode(UiThemeMode::Light);
-    app.theme.ui_scale = ui_scale;
-    app.sync_views();
-    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
-    make_shell_driver_with_state(ShellTestState::new(app).with_merge_passes(), ViewportMetrics::new(w, h, 1.0), tokens)
-}
-
-fn build_rich_project_app() -> UiApp {
-    let mut app = UiApp::new();
-    app.host_draws_menu_bar = false;
-    for (cmd, params) in [
-        (
-            "sheet.createData",
-            json!({ "sheet_id": "ds-xy", "title": "Dose Response", "kind": "xy", "cols": 2, "rows": 5, "auto_info": true, "info_sheet_id": "info-notes" }),
-        ),
-        ("table.setXCells", json!({ "sheet_id": "ds-xy", "values": [-8.0, -7.0, -6.0, -5.0, -4.0] })),
-        ("table.setCells", json!({ "sheet_id": "ds-xy", "rows": [[8.0, 10.0], [22.0, 25.0], [52.0, 50.0], [82.0, 79.0], [94.0, 92.0]] })),
-        ("sheet.createData", json!({ "sheet_id": "ds-col", "title": "Treatment Groups", "kind": "column", "cols": 3, "rows": 5 })),
-        (
-            "table.setCells",
-            json!({ "sheet_id": "ds-col", "rows": [[10.2, 21.4, 35.1], [11.0, 22.8, 36.4], [9.8, 20.5, 34.0], [10.6, 23.1, 37.2], [10.4, 21.9, 35.8]] }),
-        ),
-        ("sheet.createData", json!({ "sheet_id": "ds-grp", "title": "Two-Factor Assay", "kind": "grouped", "cols": 2, "rows": 4, "replicates": 2 })),
-        ("sheet.createData", json!({ "sheet_id": "ds-mv", "title": "Cohort MV", "kind": "multiple_variables", "cols": 3, "rows": 4 })),
-        ("analysis.run", json!({ "sheet_id": "rs-desc", "source_sheet_id": "ds-xy", "kind": "descriptive_stats" })),
-        ("stats.run", json!({ "sheet_id": "rs-anova", "source_sheet_id": "ds-col", "kind": "one_way_anova", "multiplicity": "tukey_hsd" })),
-        ("fit.run", json!({ "sheet_id": "rs-fit", "source_sheet_id": "ds-xy", "kind": "four_parameter_logistic" })),
-        ("transform.run", json!({ "sheet_id": "rs-xfm", "source_sheet_id": "ds-xy", "kind": "normalize" })),
-        ("graph.create", json!({ "sheet_id": "gs-xy", "data_sheet_id": "ds-xy", "title": "Dose Curve" })),
-        ("graph.create", json!({ "sheet_id": "gs-col", "data_sheet_id": "ds-col", "kind": "column", "title": "Group Bars" })),
-        ("layout.create", json!({ "sheet_id": "ls-fig", "title": "Figure 1" })),
-        ("layout.addPanel", json!({ "sheet_id": "ls-fig", "kind": "graph", "graph_sheet_id": "gs-xy", "bounds_pt": [18.0, 22.0, 200.0, 160.0] })),
-        ("layout.addPanel", json!({ "sheet_id": "ls-fig", "kind": "graph", "graph_sheet_id": "gs-col", "bounds_pt": [232.0, 22.0, 200.0, 160.0] })),
-    ] {
-        app.execute_command(cmd, params).unwrap();
-    }
-    app
-}
+use crate::common::{ShellFixture, ShellTestState};
 
 fn collect_violations(driver: &EguiHumanPathDriver<'_, ShellTestState>, tag: &str, failures: &mut Vec<String>) {
     collect_violations_with_budgets(driver, &RegionBudgets::CANONICAL, tag, failures);
@@ -75,7 +31,7 @@ fn collect_violations_with_budgets(driver: &EguiHumanPathDriver<'_, ShellTestSta
 
 #[test]
 fn workspace_views_pass_overlap_target_size_rank_and_region_budgets() {
-    let base = build_rich_project_app();
+    let base = ShellFixture::rich_workspace_app();
     let views = [
         ("start_screen", None),
         ("data_xy", Some("ds-xy")),
@@ -111,7 +67,7 @@ fn workspace_views_pass_overlap_target_size_rank_and_region_budgets() {
             } else {
                 UiApp::new()
             };
-            let driver = make_probe_driver(app, locale, scale, w, h);
+            let driver = ShellFixture::driver_for_locale(app, locale, scale, w, h);
             let meta = driver.frame_meta();
             assert!(
                 meta.find_by_widget_id("result.tabs.prev").is_none() && meta.find_by_widget_id("result.tabs.next").is_none(),
@@ -155,7 +111,7 @@ enum DialogOp {
 
 #[test]
 fn all_reachable_dialogs_pass_overlap_target_size_rank_and_budgets() {
-    let base = build_rich_project_app();
+    let base = ShellFixture::rich_workspace_app();
     let dialogs: &[(&str, Option<&str>, DialogOp)] = &[
         ("palette", None, DialogOp::Cmd("ui.palette.open")),
         ("analyze", Some("ds-xy"), DialogOp::Cmd("ui.analyze.open")),
@@ -222,7 +178,7 @@ fn all_reachable_dialogs_pass_overlap_target_size_rank_and_budgets() {
                 }
             }
             assert!(app.has_open_modal(), "[dialog:{dlg_name}/{cfg_name}] modal did not open before probe");
-            let driver = make_probe_driver(app, locale, 1.0, w, h);
+            let driver = ShellFixture::driver_for_locale(app, locale, 1.0, w, h);
             max_modal = max_modal.max(count_controls_by_region(driver.frame_meta()).count_for(ShellRegion::ModalDialog));
             collect_violations(&driver, &format!("dialog:{dlg_name}/{cfg_name}"), &mut failures);
         }
@@ -233,7 +189,7 @@ fn all_reachable_dialogs_pass_overlap_target_size_rank_and_budgets() {
 
 #[test]
 fn all_eight_menu_bar_menus_pass_overlap_target_size_and_budgets() {
-    let mut base = build_rich_project_app();
+    let mut base = ShellFixture::rich_workspace_app();
     base.execute_command("sheet.select", json!({ "sheet_id": "ds-xy" })).unwrap();
     let menu_keys: Vec<String> = menu_bar_tooltips(&base).into_iter().map(|s| s.menu_key.to_owned()).collect();
     assert_eq!(menu_keys.len(), 8);
@@ -243,7 +199,7 @@ fn all_eight_menu_bar_menus_pass_overlap_target_size_and_budgets() {
     let mut failures = Vec::new();
     for menu_key in &menu_keys {
         for &(cfg_name, locale, w, h) in &configs {
-            let mut driver = make_probe_driver(base.clone(), locale, 1.0, w, h);
+            let mut driver = ShellFixture::driver_for_locale(base.clone(), locale, 1.0, w, h);
             driver.click_widget_id(menu_key).unwrap_or_else(|e| panic!("click `{menu_key}` at {cfg_name}: {e}"));
             let popup_id = format!("popup.{menu_key}");
             assert!(driver.frame_meta().find_by_widget_id(&popup_id).is_some(), "[{menu_key}/{cfg_name}] missing `{popup_id}`");
@@ -257,7 +213,7 @@ fn all_eight_menu_bar_menus_pass_overlap_target_size_and_budgets() {
 
 #[test]
 fn graph_inspector_all_tabs_and_advanced_pass_overlap_and_wcag_target_size() {
-    let base = build_rich_project_app();
+    let base = ShellFixture::rich_workspace_app();
     let configs = [
         ("800x600_narrow", 800.0, 600.0, false),
         ("1024x600_compact", 1024.0, 600.0, true),
@@ -278,7 +234,7 @@ fn graph_inspector_all_tabs_and_advanced_pass_overlap_and_wcag_target_size() {
         app.execute_command("sheet.select", json!({ "sheet_id": "gs-xy" })).unwrap();
         dispatch_ui_command(&mut app, "ui.inspector.open", &json!({ "sheet_id": "gs-xy", "tab": "data" }))
             .unwrap_or_else(|e| panic!("open graph inspector at {cfg_name}: {e}"));
-        let mut driver = make_probe_driver(app, "en", 1.0, w, h);
+        let mut driver = ShellFixture::driver_for_locale(app, "en", 1.0, w, h);
 
         if !expect_expanded_dock {
             // Below `inspector_collapse_breakpoint_w`, the trailing rail deterministically auto-collapses.

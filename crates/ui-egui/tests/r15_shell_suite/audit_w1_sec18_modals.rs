@@ -4,9 +4,8 @@
 
 use curvebook_doc::{
     AnalysisKind, Cell, CellCoord, ColorChannelMapping, ColumnDesignHint, ColumnTable, ConstantValue, DataSheet, DiagnosticPlotKind, GraphKind,
-    GraphSheet, GroupedTable, HeatmapColumnLabelAngle, InfoSheet, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode,
-    ProjectDocument, ResultStatus, SheetId, SimulationNoise, SizeChannelMapping, SubcolumnMode, TableArchetype, TransformAnalysisSpec, VariableRole,
-    XColumnMode, XyTable,
+    HeatmapColumnLabelAngle, MultivariateGraphEncoding, MultivariatePlotMode, ProjectDocument, ResultStatus, SheetId, SimulationNoise,
+    SizeChannelMapping, SubcolumnMode, TableArchetype, TransformAnalysisSpec, VariableRole,
 };
 use curvebook_palette::{ColorRamp, ColormapId, PaletteId};
 use curvebook_ui_egui::egui_shell::UiIntent;
@@ -16,24 +15,21 @@ use curvebook_ui_egui::egui_shell::transform_modals::TransformModalKind;
 use curvebook_ui_egui::grid_view::{ImportOriginKind, ImportWizardStage};
 use serde_json::json;
 
-use crate::common::{ShellTestState, TestRes, assert_clean_parity, commit_shell_intents, set_textbox, widget_selected};
+use crate::common::{
+    ShellFixture, ShellTestState, TestRes, assert_clean_parity, open_import_wizard as open_import_wizard_modal, push_and_commit_intent, set_textbox,
+    widget_selected,
+};
 use crate::helpers::{exec, has_widget, make_human_driver, open_edit_params_driver, open_graph_inspector_driver, widget_enabled};
 
 fn push_and_commit(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, intent: UiIntent) {
-    driver.state_mut().intents.push(intent);
-    let _ = commit_shell_intents(driver);
+    let _ = push_and_commit_intent(driver, intent);
 }
 
 fn open_import_wizard(driver: &mut EguiHumanPathDriver<'_, ShellTestState>) {
-    push_and_commit(
-        driver,
-        UiIntent::OpenImportWizard { origin: ImportOriginKind::Clipboard, is_live_link: false, target_sheet_id: Some(SheetId::new("ds-col")) },
-    );
+    let _ = open_import_wizard_modal(driver, ImportOriginKind::Clipboard, false, Some("ds-col"));
 }
 
 fn build_import_doc() -> Result<ProjectDocument, String> {
-    let mut doc = ProjectDocument::new("SEC18 Import Test").map_err(|e| e.to_string())?;
-    doc.add_info_sheet(InfoSheet::new_preseeded("info-1", "Project Info").map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let mut ds = DataSheet::new(
         "ds-col",
         "Target Sheet",
@@ -41,79 +37,67 @@ fn build_import_doc() -> Result<ProjectDocument, String> {
     )
     .map_err(|e| e.to_string())?;
     ds.info_sheet_id = Some(SheetId::new("info-1"));
-    doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
-    doc.active_sheet_id = Some(SheetId::new("ds-col"));
-    Ok(doc)
+    Ok(ShellFixture::new("SEC18 Import Test").with_info("info-1", "Project Info", &[], "").with_data_sheet(ds).with_active_sheet("ds-col").into_doc())
 }
 
 fn build_heatmap_doc() -> Result<(ProjectDocument, SheetId), String> {
-    let mut doc = ProjectDocument::new("SEC18 Heatmap Test").map_err(|e| e.to_string())?;
-    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 3, 3).map_err(|e| e.to_string())?;
-    for (c, t) in ["Ctrl", "DrugA", "DrugB"].into_iter().enumerate() {
-        grp.data_sets[c].title = t.into();
-    }
-    for r in 0..3 {
-        grp.row_titles[r] = format!("R{}", r + 1);
-        for c in 0..3 {
-            grp.data_sets[c].cells[r][0] = Cell::number((r * 3 + c + 1) as f64 * 4.0);
-        }
-    }
-    let grp_ds = DataSheet::new("ds-grp", "Matrix", TableArchetype::Grouped(grp)).map_err(|e| e.to_string())?;
-    let mut gs = GraphSheet::new_uninitialized_for_data("g-heat", &grp_ds).map_err(|e| e.to_string())?;
-    gs.title = "Heatmap".into();
-    gs.initialized = true;
-    gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap);
-    gs.spec.x_axis.tick_angle_deg = 45.0;
-    gs.spec.heatmap_labels.column_angle = HeatmapColumnLabelAngle::Angled45;
-    gs.spec.heatmap_labels.annotate_cells = true;
-    gs.spec.multivariate = Some(MultivariateGraphEncoding {
-        plot_mode: MultivariatePlotMode::BubbleScatter,
-        x_column: 0,
-        y_column: 1,
-        color: ColorChannelMapping::Continuous {
-            column: 1,
-            ramp: ColorRamp::Named { id: ColormapId::Plasma, reversed: true },
-            domain_clamp: Some((2.0, 42.0)),
-        },
-        size: SizeChannelMapping::Constant { radius_pt: 5.0 },
-        label_column: None,
-        x_level_order_override: None,
-        show_convex_hulls: false,
-        show_confidence_ellipses: false,
-    });
-    let gid = gs.id.clone();
-    doc.add_data_sheet(grp_ds).map_err(|e| e.to_string())?;
-    doc.add_graph_sheet(gs).map_err(|e| e.to_string())?;
-    Ok((doc, gid))
+    let doc = ShellFixture::new("SEC18 Heatmap Test")
+        .with_grouped("ds-grp", "Matrix", SubcolumnMode::RawReplicates(1), &["R1", "R2", "R3"], &["Ctrl", "DrugA", "DrugB"], |grp| {
+            for r in 0..3 {
+                for c in 0..3 {
+                    grp.data_sets[c].cells[r][0] = Cell::number((r * 3 + c + 1) as f64 * 4.0);
+                }
+            }
+        })
+        .with_graph_custom("g-heat", "Heatmap", "ds-grp", |gs| {
+            gs.initialized = true;
+            gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap);
+            gs.spec.x_axis.tick_angle_deg = 45.0;
+            gs.spec.heatmap_labels.column_angle = HeatmapColumnLabelAngle::Angled45;
+            gs.spec.heatmap_labels.annotate_cells = true;
+            gs.spec.multivariate = Some(MultivariateGraphEncoding {
+                plot_mode: MultivariatePlotMode::BubbleScatter,
+                x_column: 0,
+                y_column: 1,
+                color: ColorChannelMapping::Continuous {
+                    column: 1,
+                    ramp: ColorRamp::Named { id: ColormapId::Plasma, reversed: true },
+                    domain_clamp: Some((2.0, 42.0)),
+                },
+                size: SizeChannelMapping::Constant { radius_pt: 5.0 },
+                label_column: None,
+                x_level_order_override: None,
+                show_convex_hulls: false,
+                show_confidence_ellipses: false,
+            });
+        })
+        .into_doc();
+    Ok((doc, SheetId::new("g-heat")))
 }
 
 fn build_transform_doc() -> Result<(ProjectDocument, SheetId, SheetId), String> {
-    let mut doc = ProjectDocument::new("SEC18 Transform Test").map_err(|e| e.to_string())?;
-    let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, SubcolumnMode::Single, 2, 3)
-        .map_err(|e| e.to_string())?;
-    xy.x_title = "Conc".into();
-    xy.data_sets[0].title = "Ctrl".into();
-    xy.data_sets[1].title = "Treated".into();
-    for r in 0..3 {
-        xy.x_cells[r][0] = Cell::number((r + 1) as f64);
-        xy.data_sets[0].cells[r][0] = Cell::number(10.0 + r as f64);
-        xy.data_sets[1].cells[r][0] = Cell::number(25.0 + r as f64);
-    }
-    doc.add_data_sheet(DataSheet::new("ds-xy", "XY Sheet", TableArchetype::Xy(xy)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-
-    let mut mv = MultipleVariablesTable::new(4, 10).map_err(|e| e.to_string())?;
-    for (i, name) in ["ID", "Dose", "Response", "Cohort"].into_iter().enumerate() {
-        mv.variables[i].title = name.into();
-        mv.variables[i].role = if i == 3 { VariableRole::Categorical } else { VariableRole::Continuous };
-    }
-    for r in 0..10 {
-        mv.variables[0].cells[r] = Cell::number((r + 1) as f64);
-        mv.variables[1].cells[r] = Cell::number((r as f64 + 1.0) * 0.5);
-        mv.variables[2].cells[r] = Cell::number(100.0 - r as f64 * 3.0);
-        mv.variables[3].cells[r] = Cell::text(if r % 2 == 0 { "A" } else { "B" });
-    }
-    doc.add_data_sheet(DataSheet::new("ds-mv", "MV Cohort", TableArchetype::MultipleVariables(mv)).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    let doc = ShellFixture::new("SEC18 Transform Test")
+        .with_xy("ds-xy", "XY Sheet", "Conc", &[1.0, 2.0, 3.0], &[("Ctrl", &[10.0, 11.0, 12.0]), ("Treated", &[25.0, 26.0, 27.0])])
+        .with_multiple_variables(
+            "ds-mv",
+            "MV Cohort",
+            &[
+                ("ID", VariableRole::Continuous),
+                ("Dose", VariableRole::Continuous),
+                ("Response", VariableRole::Continuous),
+                ("Cohort", VariableRole::Categorical),
+            ],
+            10,
+            |mv| {
+                for r in 0..10 {
+                    mv.variables[0].cells[r] = Cell::number((r + 1) as f64);
+                    mv.variables[1].cells[r] = Cell::number((r as f64 + 1.0) * 0.5);
+                    mv.variables[2].cells[r] = Cell::number(100.0 - r as f64 * 3.0);
+                    mv.variables[3].cells[r] = Cell::text(if r % 2 == 0 { "A" } else { "B" });
+                }
+            },
+        )
+        .into_doc();
     Ok((doc, SheetId::new("ds-xy"), SheetId::new("ds-mv")))
 }
 
