@@ -9,12 +9,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use curvebook_doc::{
-    Cell, CellCoord, CellValue, ColumnDesignHint, ContingencyTable, DataSheet, ErrorCode, GraphSheet, GroupedTable, InfoSheet, LayoutSheet,
-    MultipleVariablesTable, ProjectDocument, ResultSheet, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, VariableRole,
+    AnalysisKind, AnalysisSpec, Cell, CellCoord, CellValue, ColumnDesignHint, ContingencyTable, DataSheet, ErrorCode, GraphSheet, GroupedTable,
+    InfoSheet, LayoutSheet, MAX_SHEETS_PER_PROJECT, MultipleVariablesTable, PartsOfWholeTable, ProjectDocument, ResultSheet, SheetId, SubcolumnMode,
+    SurvivalTable, TableArchetype, VariableRole,
 };
-use curvebook_engine::{CommandOutcome, EngineError, Session};
+use curvebook_engine::cmd::{analysis, edit};
+use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
+use curvebook_engine::{CommandOutcome, EngineCommand, EngineError, Session};
 use curvebook_testkit::{assert_approx_eq, harness};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -143,6 +146,96 @@ pub fn assert_bad_pointer(session: &mut Session, id: &str, params: Value, expect
     assert_eq!(ptr, Some(expected_ptr), "`{id}` details: {:?}", err.details);
 }
 
+pub fn assert_bad_ptr_cases(session: &mut Session, cases: &[(&str, Value, &str)]) {
+    for (id, params, expected_ptr) in cases {
+        assert_bad_pointer(session, id, params.clone(), expected_ptr);
+    }
+}
+
+pub fn ok_typed(session: &mut Session, cmd: EngineCommand) -> CommandOutcome {
+    let id = cmd.command_id();
+    session.execute_typed(cmd).unwrap_or_else(|err| panic!("typed command `{id}` failed: {err}"))
+}
+
+pub fn err_typed(session: &mut Session, cmd: EngineCommand) -> EngineError {
+    let id = cmd.command_id();
+    match session.execute_typed(cmd) {
+        Ok(out) => panic!("typed command `{id}` unexpectedly succeeded: {:?}", out.payload),
+        Err(err) => err,
+    }
+}
+
+pub fn run_typed(session: &mut Session, cmds: impl IntoIterator<Item = EngineCommand>) {
+    for cmd in cmds {
+        ok_typed(session, cmd);
+    }
+}
+
+pub fn assert_typed_err_code(session: &mut Session, cmd: EngineCommand, expected: ErrorCode) -> EngineError {
+    let id = cmd.command_id();
+    let err = err_typed(session, cmd);
+    assert_eq!(err.code, expected, "typed command `{id}` expected {expected:?}, got {err:?}");
+    err
+}
+
+pub fn assert_typed_err_cases(session: &mut Session, cases: impl IntoIterator<Item = (EngineCommand, ErrorCode)>) {
+    for (cmd, expected) in cases {
+        let _ = assert_typed_err_code(session, cmd, expected);
+    }
+}
+
+pub fn undo_cmd() -> EngineCommand {
+    EngineCommand::EditUndo(edit::EmptyEditParams {})
+}
+
+pub fn redo_cmd() -> EngineCommand {
+    EngineCommand::EditRedo(edit::EmptyEditParams {})
+}
+
+pub fn run_spec(session: &mut Session, spec: AnalysisSpec) -> CommandOutcome {
+    ok_typed(
+        session,
+        EngineCommand::AnalysisRun(analysis::RunAnalysisParams {
+            sheet_id: None,
+            source_sheet_id: None,
+            spec: Some(serde_json::to_value(spec).expect("serialize AnalysisSpec")),
+            kind: None,
+            overwrite: None,
+            title: None,
+            confidence_percent: None,
+            selected_data_sets: None,
+            p_value_format: None,
+            create_graph: None,
+            graph_sheet_id: None,
+            allow_failed: None,
+            extra: Map::new(),
+        }),
+    )
+}
+
+pub fn run_analysis(session: &mut Session, sheet_id: &str, source_sheet_id: &str, kind: AnalysisKind) -> CommandOutcome {
+    run_spec(session, AnalysisSpec::new(sheet_id, source_sheet_id, kind).expect("AnalysisSpec"))
+}
+
+pub fn run_wire_as_typed(session: &mut Session, cmds: &[(&str, Value)]) {
+    for (id, params) in cmds {
+        let cmd = EngineCommand::decode_wire(id, params.clone()).unwrap_or_else(|err| panic!("decode `{id}` failed: {err}"));
+        ok_typed(session, cmd);
+    }
+}
+
+#[track_caller]
+pub fn assert_report_contains(doc: &ProjectDocument, res_id: &str, fmt: ReportFormat, must_have: &[&str], must_omit: &[&str]) -> String {
+    let out = generate_methods_report(doc, &SheetId::new(res_id), fmt).unwrap_or_else(|e| panic!("report `{res_id}` ({fmt:?}) failed: {e}"));
+    for needle in must_have {
+        assert!(out.contains(needle), "expected `{needle}` in `{res_id}` ({fmt:?}):\n{out}");
+    }
+    for ban in must_omit {
+        assert!(!out.contains(ban), "unexpected `{ban}` in `{res_id}` ({fmt:?}):\n{out}");
+    }
+    out
+}
+
 pub fn approx_eq(actual: f64, expected: f64, tol: f64, label: &str) {
     assert_approx_eq(actual, expected, tol, tol, label);
 }
@@ -262,6 +355,24 @@ pub fn mv_sheet(id: &str, title: &str, row_titles: &[&str], vars: &[(&str, Optio
     DataSheet::new(SheetId::new(id), title, TableArchetype::MultipleVariables(table)).expect("mv DataSheet")
 }
 
+pub fn pow_sheet(id: &str, title: &str, labels: &[&str], vals: &[f64]) -> DataSheet {
+    let mut pow = PartsOfWholeTable::new(1, vals.len().max(1)).expect("pow table");
+    if !labels.is_empty() {
+        pow.slice_labels = labels.iter().map(|s| (*s).to_owned()).collect();
+    }
+    for (r, &v) in vals.iter().enumerate() {
+        pow.data_sets[0].cells[r][0] = Cell::number(v);
+    }
+    DataSheet::new(SheetId::new(id), title, TableArchetype::PartsOfWhole(pow)).expect("pow DataSheet")
+}
+
+pub fn fill_to_cap(doc: &mut ProjectDocument, leave_slots: usize) {
+    let needed = MAX_SHEETS_PER_PROJECT.saturating_sub(doc.total_sheet_count()).saturating_sub(leave_slots);
+    for i in 0..needed {
+        doc.add_data_sheet(col_sheet(&format!("fill-{i}"), "Fill", &[("A", &[])])).expect("fill sheet");
+    }
+}
+
 pub fn session_with(title: &str, sheets: Vec<DataSheet>) -> Session {
     let mut doc = ProjectDocument::new(title).expect("project doc");
     for sheet in sheets {
@@ -319,6 +430,15 @@ pub fn col_nums(session: &Session, sheet_id: &str, col: usize) -> Vec<f64> {
 pub fn subcol_nums(session: &Session, sheet_id: &str, col: usize, subcol: usize) -> Vec<f64> {
     let sheet = ds(session, sheet_id);
     (0..sheet.archetype.row_count()).filter_map(|r| sheet.cell(CellCoord::new(r, col, subcol)).and_then(Cell::active_number)).collect()
+}
+
+pub fn col_opt_nums(session: &Session, sheet_id: &str, col: usize) -> Vec<Option<f64>> {
+    subcol_opt_nums(session, sheet_id, col, 0)
+}
+
+pub fn subcol_opt_nums(session: &Session, sheet_id: &str, col: usize, subcol: usize) -> Vec<Option<f64>> {
+    let sheet = ds(session, sheet_id);
+    (0..sheet.archetype.row_count()).map(|r| sheet.cell(CellCoord::new(r, col, subcol)).and_then(Cell::active_number)).collect()
 }
 
 pub fn scalar(session: &Session, res_id: &str, key: &str) -> f64 {

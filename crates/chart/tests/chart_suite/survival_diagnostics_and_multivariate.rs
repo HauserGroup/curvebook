@@ -20,9 +20,10 @@ use curvebook_stats::roc::run_roc_analysis;
 use curvebook_stats::survival::run_survival_analysis;
 use curvebook_stats::two_group::{run_bland_altman_analysis, run_multiple_row_t_tests_analysis};
 
-use super::common::{all_points_finite, scene_texts as plain_texts};
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+use super::common::{
+    TestResult, all_points_finite, assert_warning_codes, col_sheet, doc_with_sheets, graph_for, mv_num_sheet, scene_texts as plain_texts,
+    xy_single_sheet,
+};
 
 fn censor_tick_x_coords(scene: &ChartScene) -> Vec<f64> {
     scene
@@ -118,39 +119,29 @@ fn gap_02_01_result_sourced_km_censor_tick_placement() -> TestResult {
 }
 
 fn build_cox_mv_sheet() -> TestResult<DataSheet> {
-    let rows = [
-        (2.0, 1.0, 1.0, 62.0),
-        (3.0, 1.0, 1.0, 65.0),
-        (4.0, 1.0, 1.0, 68.0),
-        (5.0, 1.0, 0.0, 58.0),
-        (6.0, 1.0, 1.0, 60.0),
-        (7.0, 0.0, 1.0, 55.0),
-        (8.0, 1.0, 0.0, 54.0),
-        (10.0, 1.0, 0.0, 51.0),
-        (12.0, 0.0, 0.0, 48.0),
-        (14.0, 1.0, 0.0, 49.0),
-        (16.0, 0.0, 0.0, 45.0),
-        (18.0, 0.0, 0.0, 43.0),
-    ];
-    let mut mv = MultipleVariablesTable::new(4, rows.len())?;
-    mv.variables[0].title = String::from("Time");
-    mv.variables[1].title = String::from("Status");
-    mv.variables[2].title = String::from("Dose");
-    mv.variables[3].title = String::from("Age");
-    for (r, (t, st, dose, age)) in rows.into_iter().enumerate() {
-        mv.variables[0].cells[r] = Cell::number(t);
-        mv.variables[1].cells[r] = Cell::number(st);
-        mv.variables[2].cells[r] = Cell::number(dose);
-        mv.variables[3].cells[r] = Cell::number(age);
-    }
-    Ok(DataSheet::new(SheetId::new("cox-mv"), "CoxMV", TableArchetype::MultipleVariables(mv))?)
+    mv_num_sheet(
+        "cox-mv",
+        "CoxMV",
+        &["Time", "Status", "Dose", "Age"],
+        &[
+            &[2.0, 1.0, 1.0, 62.0],
+            &[3.0, 1.0, 1.0, 65.0],
+            &[4.0, 1.0, 1.0, 68.0],
+            &[5.0, 1.0, 0.0, 58.0],
+            &[6.0, 1.0, 1.0, 60.0],
+            &[7.0, 0.0, 1.0, 55.0],
+            &[8.0, 1.0, 0.0, 54.0],
+            &[10.0, 1.0, 0.0, 51.0],
+            &[12.0, 0.0, 0.0, 48.0],
+            &[14.0, 1.0, 0.0, 49.0],
+            &[16.0, 0.0, 0.0, 45.0],
+            &[18.0, 0.0, 0.0, 43.0],
+        ],
+    )
 }
 
-#[test]
-fn gap_02_02_forest_plot_selects_ratio_columns_ahead_of_beta() -> TestResult {
-    // 1. Cox PH (headers: ["beta", "SE", "Wald z", "P value", "Hazard Ratio", "95% CI (HR)", "Schoenfeld P"])
-    let ds = build_cox_mv_sheet()?;
-    let cox_spec = SurvivalAnalysisSpec::CoxProportionalHazards {
+fn cox_spec_two_predictors() -> SurvivalAnalysisSpec {
+    SurvivalAnalysisSpec::CoxProportionalHazards {
         time_column: 0,
         status_column: 1,
         predictor_columns: vec![2, 3],
@@ -164,7 +155,14 @@ fn gap_02_02_forest_plot_selects_ratio_columns_ahead_of_beta() -> TestResult {
         event_code: None,
         censored_code: None,
         treat_other_as: Default::default(),
-    };
+    }
+}
+
+#[test]
+fn gap_02_02_forest_plot_selects_ratio_columns_ahead_of_beta() -> TestResult {
+    // 1. Cox PH (headers: ["beta", "SE", "Wald z", "P value", "Hazard Ratio", "95% CI (HR)", "Schoenfeld P"])
+    let ds = build_cox_mv_sheet()?;
+    let cox_spec = cox_spec_two_predictors();
     let an = AnalysisSpec::new(SheetId::new("res-cox"), ds.id.clone(), AnalysisKind::Survival(cox_spec.clone()))?;
     let res = run_survival_analysis(&ds, &an, &cox_spec)?;
     let cox_tab = res.tabs.iter().find(|t| t.kind == ResultTabKind::ParametersAndConfidenceIntervals).expect("cox params tab");
@@ -173,15 +171,10 @@ fn gap_02_02_forest_plot_selects_ratio_columns_ahead_of_beta() -> TestResult {
         ResultCell::Number { value, .. } => value,
         _ => panic!("expected numeric HR"),
     };
-
-    let mut doc = ProjectDocument::default();
-    doc.add_data_sheet(ds.clone())?;
-    doc.add_result_sheet(res.clone())?;
+    let doc = doc_with_sheets(vec![ds.clone()], vec![res.clone()])?;
 
     for src in [res.id.clone(), ds.id.clone()] {
-        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cox-forest"), &ds)?;
-        gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot);
-        gs.spec.primary_source_sheet_id = src;
+        let mut gs = graph_for("g-cox-forest", &ds, src, GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot))?;
         gs.spec.x_axis.segments[0].scale = AxisScale::Log10;
         let scene = compile_graph(&gs, &doc)?;
         assert!(all_points_finite(&scene));
@@ -201,87 +194,50 @@ fn gap_02_02_forest_plot_selects_ratio_columns_ahead_of_beta() -> TestResult {
         assert!(!texts.iter().any(|t| t.contains("Study 1")), "must not fall back to raw MV rows: {texts:?}");
     }
 
-    // 2. Logistic GLM (headers: ["beta", "SE", "Wald z", "P value", "Odds Ratio", "95% CI (OR)"])
-    let log_rows = [(0.0, 0.2), (0.0, 0.5), (0.0, 0.9), (0.0, 1.1), (0.0, 1.4), (1.0, 1.2), (1.0, 1.8), (1.0, 2.3), (1.0, 2.7), (1.0, 3.1)];
-    let mut mv_log = MultipleVariablesTable::new(2, log_rows.len())?;
-    mv_log.variables[0].title = String::from("Outcome");
-    mv_log.variables[1].title = String::from("Biomarker");
-    for (r, (y, x)) in log_rows.into_iter().enumerate() {
-        mv_log.variables[0].cells[r] = Cell::number(y);
-        mv_log.variables[1].cells[r] = Cell::number(x);
+    // 2. Logistic GLM (Odds Ratio) and 3. Poisson GLM (Rate Ratio)
+    type GlmForestCase<'a> = (&'a str, &'a str, GlmFamily, &'a str, &'a str, &'a str, &'a [&'a [f64]]);
+    let glm_cases: [GlmForestCase<'_>; 2] = [
+        (
+            "log-mv",
+            "res-log",
+            GlmFamily::Logistic,
+            "Outcome",
+            "Biomarker",
+            "Odds Ratio",
+            &[&[0.0, 0.2], &[0.0, 0.5], &[0.0, 0.9], &[0.0, 1.1], &[0.0, 1.4], &[1.0, 1.2], &[1.0, 1.8], &[1.0, 2.3], &[1.0, 2.7], &[1.0, 3.1]],
+        ),
+        (
+            "pois-mv",
+            "res-pois",
+            GlmFamily::Poisson,
+            "Events",
+            "Exposure",
+            "Rate Ratio",
+            &[&[2.0, 0.0], &[3.0, 0.5], &[5.0, 1.0], &[7.0, 1.5], &[11.0, 2.0], &[16.0, 2.5], &[22.0, 3.0], &[30.0, 3.5]],
+        ),
+    ];
+    for (ds_id, res_id, family, y_col, x_col, ratio_header, rows) in glm_cases {
+        let ds_glm = mv_num_sheet(ds_id, ds_id, &[y_col, x_col], rows)?;
+        let glm_spec = GlmSpec { family, response_column: 0, predictor_columns: vec![1], compute_vif: false, ..Default::default() };
+        let an_glm = AnalysisSpec::new(SheetId::new(res_id), ds_glm.id.clone(), AnalysisKind::GeneralizedLinearModel(glm_spec.clone()))?;
+        let res_glm = run_glm_analysis(&ds_glm, &an_glm, &glm_spec)?;
+        let tab = res_glm.tabs.iter().find(|t| t.kind == ResultTabKind::ParametersAndConfidenceIntervals).expect("glm tab");
+        let ratio_col = tab.column_headers.iter().position(|h| h == ratio_header).expect("ratio col");
+        let expected_ratio = match tab.rows[1][ratio_col] {
+            ResultCell::Number { value, .. } => value,
+            _ => panic!("expected numeric {ratio_header}"),
+        };
+        let doc_glm = doc_with_sheets(vec![ds_glm.clone()], vec![res_glm.clone()])?;
+        let gs_glm = graph_for("g-glm-forest", &ds_glm, res_glm.id, GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot))?;
+        let sc_glm = compile_graph(&gs_glm, &doc_glm)?;
+        assert!(!sc_glm.warnings.iter().any(|w| w.code == "invalid_forest_interval"), "warnings: {:?}", sc_glm.warnings);
+        let prefix = format!("{expected_ratio:.2} [");
+        assert!(
+            plain_texts(&sc_glm).iter().any(|t| t.starts_with(&prefix)),
+            "expected {ratio_header} '{prefix}' in {family:?} forest plot: {:?}",
+            plain_texts(&sc_glm)
+        );
     }
-    let ds_log = DataSheet::new(SheetId::new("log-mv"), "LogMV", TableArchetype::MultipleVariables(mv_log))?;
-    let glm_spec = GlmSpec {
-        family: GlmFamily::Logistic,
-        response_column: 0,
-        predictor_columns: vec![1],
-        reference_levels: Vec::new(),
-        compute_vif: false,
-        ..Default::default()
-    };
-    let an_log = AnalysisSpec::new(SheetId::new("res-log"), ds_log.id.clone(), AnalysisKind::GeneralizedLinearModel(glm_spec.clone()))?;
-    let res_log = run_glm_analysis(&ds_log, &an_log, &glm_spec)?;
-    let log_tab = res_log.tabs.iter().find(|t| t.kind == ResultTabKind::ParametersAndConfidenceIntervals).expect("logistic tab");
-    let or_col = log_tab.column_headers.iter().position(|h| h == "Odds Ratio").expect("OR col");
-    let expected_or1 = match log_tab.rows[1][or_col] {
-        ResultCell::Number { value, .. } => value,
-        _ => panic!("expected numeric OR"),
-    };
-    let mut doc_log = ProjectDocument::default();
-    doc_log.add_data_sheet(ds_log.clone())?;
-    doc_log.add_result_sheet(res_log.clone())?;
-    let mut gs_log = GraphSheet::new_uninitialized_for_data(SheetId::new("g-log-forest"), &ds_log)?;
-    gs_log.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot);
-    gs_log.spec.primary_source_sheet_id = res_log.id;
-    let sc_log = compile_graph(&gs_log, &doc_log)?;
-    assert!(!sc_log.warnings.iter().any(|w| w.code == "invalid_forest_interval"), "warnings: {:?}", sc_log.warnings);
-    let or_prefix = format!("{expected_or1:.2} [");
-    assert!(
-        plain_texts(&sc_log).iter().any(|t| t.starts_with(&or_prefix)),
-        "expected Odds Ratio '{or_prefix}' in Logistic forest plot: {:?}",
-        plain_texts(&sc_log)
-    );
-
-    // 3. Poisson GLM (headers: ["beta", "SE", "Wald z", "P value", "Rate Ratio", "95% CI (RR)"])
-    let pois_rows = [(2.0, 0.0), (3.0, 0.5), (5.0, 1.0), (7.0, 1.5), (11.0, 2.0), (16.0, 2.5), (22.0, 3.0), (30.0, 3.5)];
-    let mut mv_pois = MultipleVariablesTable::new(2, pois_rows.len())?;
-    mv_pois.variables[0].title = String::from("Events");
-    mv_pois.variables[1].title = String::from("Exposure");
-    for (r, (y, x)) in pois_rows.into_iter().enumerate() {
-        mv_pois.variables[0].cells[r] = Cell::number(y);
-        mv_pois.variables[1].cells[r] = Cell::number(x);
-    }
-    let ds_pois = DataSheet::new(SheetId::new("pois-mv"), "PoisMV", TableArchetype::MultipleVariables(mv_pois))?;
-    let pois_spec = GlmSpec {
-        family: GlmFamily::Poisson,
-        response_column: 0,
-        predictor_columns: vec![1],
-        reference_levels: Vec::new(),
-        compute_vif: false,
-        ..Default::default()
-    };
-    let an_pois = AnalysisSpec::new(SheetId::new("res-pois"), ds_pois.id.clone(), AnalysisKind::GeneralizedLinearModel(pois_spec.clone()))?;
-    let res_pois = run_glm_analysis(&ds_pois, &an_pois, &pois_spec)?;
-    let pois_tab = res_pois.tabs.iter().find(|t| t.kind == ResultTabKind::ParametersAndConfidenceIntervals).expect("poisson tab");
-    let rr_col = pois_tab.column_headers.iter().position(|h| h == "Rate Ratio").expect("RR col");
-    let expected_rr1 = match pois_tab.rows[1][rr_col] {
-        ResultCell::Number { value, .. } => value,
-        _ => panic!("expected numeric RR"),
-    };
-    let mut doc_pois = ProjectDocument::default();
-    doc_pois.add_data_sheet(ds_pois.clone())?;
-    doc_pois.add_result_sheet(res_pois.clone())?;
-    let mut gs_pois = GraphSheet::new_uninitialized_for_data(SheetId::new("g-pois-forest"), &ds_pois)?;
-    gs_pois.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot);
-    gs_pois.spec.primary_source_sheet_id = res_pois.id;
-    let sc_pois = compile_graph(&gs_pois, &doc_pois)?;
-    assert!(!sc_pois.warnings.iter().any(|w| w.code == "invalid_forest_interval"), "warnings: {:?}", sc_pois.warnings);
-    let rr_prefix = format!("{expected_rr1:.2} [");
-    assert!(
-        plain_texts(&sc_pois).iter().any(|t| t.starts_with(&rr_prefix)),
-        "expected Rate Ratio '{rr_prefix}' in Poisson forest plot: {:?}",
-        plain_texts(&sc_pois)
-    );
     Ok(())
 }
 
@@ -1171,7 +1127,15 @@ fn assert_log10_km_three_event_scene(scene: &ChartScene) {
 
 #[test]
 fn gap_06_03_dirty_results_omitted_with_pending_warning() -> TestResult {
-    // 1. Dirty KM ResultSheet (direct) & Dirty Cox PH (linked via MV sheet)
+    let assert_dirty =
+        |doc: &ProjectDocument, gid: &str, ds: &DataSheet, src: SheetId, kind: GraphKind, extra_warn: &str| -> TestResult<ChartScene> {
+            let gs = graph_for(gid, ds, src, kind)?;
+            let sc = compile_graph(&gs, doc)?;
+            assert_warning_codes(&sc, &["pending_analysis_result", extra_warn], gid);
+            Ok(sc)
+        };
+
+    // 1. Dirty KM ResultSheet (direct)
     let mut surv = SurvivalTable::new(1, 3)?;
     surv.cohorts[0].title = String::from("Arm A");
     for (r, t) in [1.0, 2.0, 3.0].into_iter().enumerate() {
@@ -1184,89 +1148,39 @@ fn gap_06_03_dirty_results_omitted_with_pending_warning() -> TestResult {
     an_km.selected_data_sets = vec![0];
     let mut res_km = run_survival_analysis(&ds_surv, &an_km, &km_spec)?;
     res_km.status = ResultStatus::Dirty;
-    let mut doc = ProjectDocument::default();
-    doc.add_data_sheet(ds_surv.clone())?;
-    doc.add_result_sheet(res_km.clone())?;
-
-    let mut g_km = GraphSheet::new_uninitialized_for_data(SheetId::new("g-km-dirty"), &ds_surv)?;
-    g_km.spec.kind = GraphKind::Survival;
-    g_km.spec.primary_source_sheet_id = res_km.id;
-    let sc_km = compile_graph(&g_km, &doc)?;
-    assert!(sc_km.warnings.iter().any(|w| w.code == "pending_analysis_result"), "dirty KM: {:?}", sc_km.warnings);
-    assert!(sc_km.warnings.iter().any(|w| w.code == "empty_survival_data"), "dirty KM must omit stale curves");
+    let mut doc = doc_with_sheets(vec![ds_surv.clone()], vec![res_km.clone()])?;
+    assert_dirty(&doc, "g-km-dirty", &ds_surv, res_km.id, GraphKind::Survival, "empty_survival_data")?;
 
     // 2. Dirty Cox PH -> ForestPlot must emit pending_analysis_result and NOT fall back to raw MV columns!
     let ds_cox = build_cox_mv_sheet()?;
-    let cox_spec = SurvivalAnalysisSpec::CoxProportionalHazards {
-        time_column: 0,
-        status_column: 1,
-        predictor_columns: vec![2, 3],
-        reference_levels: Vec::new(),
-        tie_method: curvebook_doc::CoxTieMethod::Efron,
-        formula: None,
-        covariate_profiles: Vec::new(),
-        nested_comparison: None,
-        emit_cox_snell_residuals: false,
-        ci_method: Default::default(),
-        event_code: None,
-        censored_code: None,
-        treat_other_as: Default::default(),
-    };
+    let cox_spec = cox_spec_two_predictors();
     let an_cox = AnalysisSpec::new(SheetId::new("res-cox-dirty"), ds_cox.id.clone(), AnalysisKind::Survival(cox_spec.clone()))?;
     let mut res_cox = run_survival_analysis(&ds_cox, &an_cox, &cox_spec)?;
     res_cox.status = ResultStatus::Dirty;
     doc.add_data_sheet(ds_cox.clone())?;
     doc.add_result_sheet(res_cox.clone())?;
-    for src in [res_cox.id.clone(), ds_cox.id.clone()] {
-        let mut g_for = GraphSheet::new_uninitialized_for_data(SheetId::new("g-for-dirty"), &ds_cox)?;
-        g_for.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot);
-        g_for.spec.primary_source_sheet_id = src;
-        let sc_for = compile_graph(&g_for, &doc)?;
-        assert!(sc_for.warnings.iter().any(|w| w.code == "pending_analysis_result"), "dirty Forest: {:?}", sc_for.warnings);
-        assert!(sc_for.warnings.iter().any(|w| w.code == "empty_forest"), "dirty Forest must omit stale/raw fallback entries");
+    for src in [res_cox.id, ds_cox.id.clone()] {
+        assert_dirty(&doc, "g-for-dirty", &ds_cox, src, GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot), "empty_forest")?;
     }
 
-    // 3. Dirty ROC ResultSheet
-    let mut roc_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4)?;
-    for (r, (a, b)) in [(1.0, 4.0), (2.0, 5.0), (2.5, 6.0), (3.0, 7.0)].into_iter().enumerate() {
-        roc_col.data_sets[0].cells[r][0] = Cell::number(a);
-        roc_col.data_sets[1].cells[r][0] = Cell::number(b);
-    }
-    let ds_roc = DataSheet::new(SheetId::new("roc-d"), "ROC", TableArchetype::Column(roc_col))?;
+    // 3. Dirty ROC ResultSheet & 4. Dirty Bland-Altman ResultSheet
+    let ds_roc = col_sheet("roc-d", "ROC", &[("A", &[1.0, 2.0, 2.5, 3.0]), ("B", &[4.0, 5.0, 6.0, 7.0])])?;
     let roc_spec = RocSpec { ci_method: RocCiMethod::DeLong };
     let an_roc = AnalysisSpec::new(SheetId::new("res-roc-dirty"), ds_roc.id.clone(), AnalysisKind::RocCurve(roc_spec))?;
     let mut res_roc = run_roc_analysis(&ds_roc, &an_roc, &roc_spec)?;
     res_roc.status = ResultStatus::Dirty;
-    doc.add_data_sheet(ds_roc.clone())?;
-    doc.add_result_sheet(res_roc.clone())?;
-    let mut g_roc = GraphSheet::new_uninitialized_for_data(SheetId::new("g-roc-dirty"), &ds_roc)?;
-    g_roc.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::RocCurve);
-    g_roc.spec.primary_source_sheet_id = res_roc.id;
-    let sc_roc = compile_graph(&g_roc, &doc)?;
-    assert!(sc_roc.warnings.iter().any(|w| w.code == "pending_analysis_result"), "dirty ROC: {:?}", sc_roc.warnings);
-    assert!(sc_roc.warnings.iter().any(|w| w.code == "empty_roc"));
-
-    // 4. Dirty Bland-Altman ResultSheet
     let ba_spec = BlandAltmanSpec { column_a: 0, column_b: 1, percent_difference: false, ..BlandAltmanSpec::default() };
     let an_ba = AnalysisSpec::new(SheetId::new("res-ba-dirty"), ds_roc.id.clone(), AnalysisKind::BlandAltman(ba_spec))?;
     let mut res_ba = run_bland_altman_analysis(&ds_roc, &an_ba, &ba_spec)?;
     res_ba.status = ResultStatus::Dirty;
+    doc.add_data_sheet(ds_roc.clone())?;
+    doc.add_result_sheet(res_roc.clone())?;
     doc.add_result_sheet(res_ba.clone())?;
-    let mut g_ba = GraphSheet::new_uninitialized_for_data(SheetId::new("g-ba-dirty"), &ds_roc)?;
-    g_ba.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::BlandAltman);
-    g_ba.spec.primary_source_sheet_id = res_ba.id;
-    let sc_ba = compile_graph(&g_ba, &doc)?;
-    assert!(sc_ba.warnings.iter().any(|w| w.code == "pending_analysis_result"), "dirty BA: {:?}", sc_ba.warnings);
-    assert!(sc_ba.warnings.iter().any(|w| w.code == "empty_bland_altman"));
+    assert_dirty(&doc, "g-roc-dirty", &ds_roc, res_roc.id, GraphKind::Diagnostic(DiagnosticPlotKind::RocCurve), "empty_roc")?;
+    assert_dirty(&doc, "g-ba-dirty", &ds_roc, res_ba.id, GraphKind::Diagnostic(DiagnosticPlotKind::BlandAltman), "empty_bland_altman")?;
 
     // 5. Dirty NonlinearRegression -> ResidualPlot & NormalQqPlot
-    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 5)?;
-    for r in 0..5 {
-        let x = (r + 1) as f64;
-        xy.x_cells[r][0] = Cell::number(x);
-        xy.data_sets[0].cells[r][0] = Cell::number(2.0 * x + 1.0);
-    }
-    let ds_xy = DataSheet::new(SheetId::new("xy-dirty"), "XY", TableArchetype::Xy(xy))?;
+    let ds_xy = xy_single_sheet("xy-dirty", "XY", &[1.0, 2.0, 3.0, 4.0, 5.0], &[3.0, 5.0, 7.0, 9.0, 11.0])?;
     let mut nl_spec = NonlinearFitSpec::new("straight_line");
     nl_spec.emit_residuals_tab = true;
     let an_nl = AnalysisSpec::new(SheetId::new("res-nl-dirty"), ds_xy.id.clone(), AnalysisKind::NonlinearRegression(nl_spec))?;
@@ -1275,11 +1189,9 @@ fn gap_06_03_dirty_results_omitted_with_pending_warning() -> TestResult {
     doc.add_data_sheet(ds_xy.clone())?;
     doc.add_result_sheet(res_nl.clone())?;
     for kind in [DiagnosticPlotKind::ResidualPlot, DiagnosticPlotKind::NormalQqPlot] {
-        let mut g_diag = GraphSheet::new_uninitialized_for_data(SheetId::new("g-nl-dirty"), &ds_xy)?;
-        g_diag.spec.kind = GraphKind::Diagnostic(kind);
-        g_diag.spec.primary_source_sheet_id = res_nl.id.clone();
+        let g_diag = graph_for("g-nl-dirty", &ds_xy, res_nl.id.clone(), GraphKind::Diagnostic(kind))?;
         let sc_d = compile_graph(&g_diag, &doc)?;
-        assert!(sc_d.warnings.iter().any(|w| w.code == "pending_analysis_result"), "dirty {kind:?}: {:?}", sc_d.warnings);
+        assert_warning_codes(&sc_d, &["pending_analysis_result"], &format!("dirty {kind:?}"));
         assert!(sc_d.plotted_points.is_empty(), "dirty {kind:?} must omit stale points");
     }
 
@@ -1314,18 +1226,10 @@ fn gap_06_03_dirty_results_omitted_with_pending_warning() -> TestResult {
     doc.add_result_sheet(res_cl)?;
     doc.add_result_sheet(res_corr.clone())?;
 
-    let mut g_hm_corr = GraphSheet::new_uninitialized_for_data(SheetId::new("g-hm-corr"), &ds_hm)?;
-    g_hm_corr.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap);
-    g_hm_corr.spec.primary_source_sheet_id = res_corr.id;
-    let sc_hm_corr = compile_graph(&g_hm_corr, &doc)?;
-    assert!(sc_hm_corr.warnings.iter().any(|w| w.code == "pending_analysis_result"), "dirty corr heatmap: {:?}", sc_hm_corr.warnings);
-    assert!(sc_hm_corr.warnings.iter().any(|w| w.code == "empty_heatmap"));
-
-    let mut g_hm_cl = GraphSheet::new_uninitialized_for_data(SheetId::new("g-hm-cl"), &ds_hm)?;
-    g_hm_cl.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap);
-    g_hm_cl.spec.primary_source_sheet_id = ds_hm.id;
+    assert_dirty(&doc, "g-hm-corr", &ds_hm, res_corr.id, GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap), "empty_heatmap")?;
+    let g_hm_cl = graph_for("g-hm-cl", &ds_hm, ds_hm.id.clone(), GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap))?;
     let sc_hm_cl = compile_graph(&g_hm_cl, &doc)?;
-    assert!(sc_hm_cl.warnings.iter().any(|w| w.code == "pending_analysis_result"), "dirty clustering heatmap: {:?}", sc_hm_cl.warnings);
+    assert_warning_codes(&sc_hm_cl, &["pending_analysis_result"], "dirty clustering heatmap");
     assert!(!plain_texts(&sc_hm_cl).iter().any(|t| t.contains("Manhattan")), "dirty clustering cue must not leak into heatmap");
     // ... and the chart must not silently substitute its own Euclidean/Ward clustering either.
     assert_heatmap_rows_unclustered_in_table_order(&sc_hm_cl, 5);
@@ -1357,19 +1261,14 @@ fn gap_06_03_dirty_results_omitted_with_pending_warning() -> TestResult {
     res_v.status = ResultStatus::Dirty;
     doc.add_data_sheet(ds_v.clone())?;
     doc.add_result_sheet(res_v.clone())?;
-    let mut g_v = GraphSheet::new_uninitialized_for_data(SheetId::new("g-v-dirty"), &ds_v)?;
-    g_v.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Volcano);
-    g_v.spec.primary_source_sheet_id = res_v.id;
-    let sc_v = compile_graph(&g_v, &doc)?;
-    assert!(sc_v.warnings.iter().any(|w| w.code == "pending_analysis_result"), "dirty volcano: {:?}", sc_v.warnings);
-    assert!(sc_v.warnings.iter().any(|w| w.code == "empty_volcano"));
+    assert_dirty(&doc, "g-v-dirty", &ds_v, res_v.id, GraphKind::Diagnostic(DiagnosticPlotKind::Volcano), "empty_volcano")?;
 
     // 8. Dirty Contingency upstream transformed ResultSheet + Dirty scalar-only extract_sheet_grid
     let mut cont = ContingencyTable::new(2, 2)?;
-    cont.data_sets[0].cells[0][0] = Cell::number(10.0);
-    cont.data_sets[1].cells[0][0] = Cell::number(20.0);
-    cont.data_sets[0].cells[1][0] = Cell::number(15.0);
-    cont.data_sets[1].cells[1][0] = Cell::number(25.0);
+    for (r, (a, b)) in [(10.0, 20.0), (15.0, 25.0)].into_iter().enumerate() {
+        cont.data_sets[0].cells[r][0] = Cell::number(a);
+        cont.data_sets[1].cells[r][0] = Cell::number(b);
+    }
     let ds_cont = DataSheet::new(SheetId::new("cont-src"), "ContSrc", TableArchetype::Contingency(cont.clone()))?;
     let mut res_cont_tx =
         ResultSheet::new(AnalysisSpec::new(SheetId::new("res-cont-dirty"), ds_cont.id.clone(), AnalysisKind::DescriptiveStats(Default::default()))?)?;
@@ -1378,15 +1277,10 @@ fn gap_06_03_dirty_results_omitted_with_pending_warning() -> TestResult {
     res_cont_tx.scalars.push(curvebook_doc::ResultScalarEntry { key: String::from("STALE_SCALAR"), data_set_index: None, value: 999.0, units: None });
     doc.add_data_sheet(ds_cont.clone())?;
     doc.add_result_sheet(res_cont_tx.clone())?;
-    let mut g_cont_d = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cont-dirty"), &ds_cont)?;
-    g_cont_d.spec.kind = GraphKind::Contingency;
-    g_cont_d.spec.primary_source_sheet_id = res_cont_tx.id.clone();
-    let sc_cont_d = compile_graph(&g_cont_d, &doc)?;
-    assert!(sc_cont_d.warnings.iter().any(|w| w.code == "pending_analysis_result"), "dirty contingency: {:?}", sc_cont_d.warnings);
-    assert!(sc_cont_d.warnings.iter().any(|w| w.code == "empty_contingency_data"));
+    assert_dirty(&doc, "g-cont-dirty", &ds_cont, res_cont_tx.id.clone(), GraphKind::Contingency, "empty_contingency_data")?;
 
     // Embedded scalar-only Dirty ResultSheet must not leak via extract_sheet_grid (`GAP-01-03` shared.rs).
-    let mut g_embed = GraphSheet::new_uninitialized_for_data(SheetId::new("g-embed-dirty"), &ds_xy)?;
+    let mut g_embed = graph_for("g-embed-dirty", &ds_xy, ds_xy.id.clone(), GraphKind::Xy)?;
     g_embed.spec.annotations.push(curvebook_doc::GraphAnnotation::EmbeddedResultTable {
         result_sheet_id: res_cont_tx.id,
         tab_id: None,
@@ -1399,8 +1293,7 @@ fn gap_06_03_dirty_results_omitted_with_pending_warning() -> TestResult {
     assert!(!plain_texts(&sc_embed).iter().any(|t| t.contains("STALE_SCALAR")), "Dirty scalar grid must not leak via extract_sheet_grid");
 
     // 9. Survival Log10 X axis with minor_ticks_per_interval = 0 compiles cleanly (GAP-01-07 check).
-    let mut g_surv_log = GraphSheet::new_uninitialized_for_data(SheetId::new("g-surv-log"), &ds_surv)?;
-    g_surv_log.spec.kind = GraphKind::Survival;
+    let mut g_surv_log = graph_for("g-surv-log", &ds_surv, ds_surv.id.clone(), GraphKind::Survival)?;
     g_surv_log.spec.survival_number_at_risk = true;
     g_surv_log.spec.x_axis.segments[0].scale = AxisScale::Log10;
     g_surv_log.spec.x_axis.segments[0].min = Some(0.5);

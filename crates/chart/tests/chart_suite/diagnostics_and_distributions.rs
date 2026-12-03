@@ -1,155 +1,58 @@
 //! Survival, forest, heatmap, Bland-Altman, GLM/ANOVA diagnostics, and theoretical distribution overlay tests.
 
-use super::common::all_points_finite;
-use super::common::scene_texts;
 use crate::annotations_and_layout::{filled_marker_centers, simple_xy_doc};
-use crate::common::assert_all_primitives_finite;
-use crate::common::assert_scenes_bit_identical;
-use crate::common::compile_guarded;
+use crate::common::{
+    TestResult, all_points_finite, assert_all_primitives_finite, assert_warning_codes, col_sheet, compile_checked_deterministic, compile_guarded,
+    diag_graph, doc_with_sheets, graph_for, mv_num_sheet, numeric_result_tab, scene_texts, shaded_tail_polygon_count, xy_single_sheet,
+};
 use crate::scales_axes::extract_y_tick_numbers;
 use crate::xy_col::{TestRes, find_label_y, make_doc, solid_fill_path_count};
-use curvebook_chart::ChartScene;
-use curvebook_chart::PathCmd;
-use curvebook_chart::PointPt;
-use curvebook_chart::ScenePrimitive;
-use curvebook_chart::compile_graph;
-use curvebook_chart::preflight_check_scene;
-use curvebook_doc::AnalysisKind;
-use curvebook_doc::AnalysisSpec;
-use curvebook_doc::AxisScale;
-use curvebook_doc::AxisThreshold;
-use curvebook_doc::BlandAltmanSpec;
-use curvebook_doc::Cell;
-use curvebook_doc::ClusterDistance;
-use curvebook_doc::ClusterLinkage;
-use curvebook_doc::ColorChannelMapping;
-use curvebook_doc::ColumnDesignHint;
-use curvebook_doc::ColumnTable;
-use curvebook_doc::ContingencyTable;
-use curvebook_doc::CovariateProfile;
-use curvebook_doc::CoxTieMethod;
-use curvebook_doc::CurveSamplePoint;
-use curvebook_doc::DataSheet;
-use curvebook_doc::DescriptiveSpec;
-use curvebook_doc::DiagnosticPlotKind;
-use curvebook_doc::DistributionTailShade;
-use curvebook_doc::ErrorBarMetric;
-use curvebook_doc::FactorialAnovaSpec;
-use curvebook_doc::FittedCurveOverlay;
-use curvebook_doc::GlmFamily;
-use curvebook_doc::GlmSpec;
-use curvebook_doc::GraphKind;
-use curvebook_doc::GraphSheet;
-use curvebook_doc::GraphSpec;
-use curvebook_doc::GraphicalDataObject;
-use curvebook_doc::GroupedArrangement;
-use curvebook_doc::GroupedTable;
-use curvebook_doc::HeatmapColumnLabelAngle;
-use curvebook_doc::HeatmapColumnLabelMode;
-use curvebook_doc::HeatmapLabelSpec;
-use curvebook_doc::HeatmapRowLabelMode;
-use curvebook_doc::MultipleVariablesTable;
-use curvebook_doc::MultiplicitySpec;
-use curvebook_doc::MultivariateGraphEncoding;
-use curvebook_doc::MultivariatePlotMode;
-use curvebook_doc::MultivariateSpec;
-use curvebook_doc::NonlinearFitSpec;
-use curvebook_doc::OneWayAnovaSpec;
-use curvebook_doc::OneWayMethod;
-use curvebook_doc::ProjectDocument;
-use curvebook_doc::RegressionOverlaySpec;
-use curvebook_doc::ResultCell;
-use curvebook_doc::ResultScalarEntry;
-use curvebook_doc::ResultSheet;
-use curvebook_doc::ResultStatus;
-use curvebook_doc::ResultTab;
-use curvebook_doc::ResultTabKind;
-use curvebook_doc::SeriesSpec;
-use curvebook_doc::SheetId;
-use curvebook_doc::SizeChannelMapping;
-use curvebook_doc::SizePt;
-use curvebook_doc::SubcolumnMode;
-use curvebook_doc::SummaryMeasure;
-use curvebook_doc::SurvivalAnalysisSpec;
-use curvebook_doc::SurvivalDisplayMetric;
-use curvebook_doc::SurvivalTable;
-use curvebook_doc::TableArchetype;
-use curvebook_doc::TheoreticalDistributionFamily;
-use curvebook_doc::TheoreticalDistributionSpec;
-use curvebook_doc::VariableColumn;
-use curvebook_doc::VariableRole;
-use curvebook_doc::XyTable;
-use curvebook_fit::HookContext;
-use curvebook_fit::execute_analysis as execute_fit_analysis;
+use curvebook_chart::{ChartScene, PathCmd, PointPt, ScenePrimitive, compile_graph};
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, AxisScale, AxisThreshold, BlandAltmanSpec, Cell, ClusterDistance, ClusterLinkage, ColorChannelMapping,
+    ColumnDesignHint, ColumnTable, ContingencyTable, CovariateProfile, CoxTieMethod, CurveSamplePoint, DataSheet, DescriptiveSpec,
+    DiagnosticPlotKind, DistributionTailShade, ErrorBarMetric, FactorialAnovaSpec, FittedCurveOverlay, GlmFamily, GlmSpec, GraphKind, GraphSheet,
+    GraphSpec, GraphicalDataObject, GroupedArrangement, GroupedTable, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec,
+    HeatmapRowLabelMode, MultipleVariablesTable, MultiplicitySpec, MultivariateGraphEncoding, MultivariatePlotMode, MultivariateSpec,
+    NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, ProjectDocument, RegressionOverlaySpec, ResultCell, ResultScalarEntry, ResultSheet,
+    ResultStatus, ResultTab, ResultTabKind, SeriesSpec, SheetId, SizeChannelMapping, SizePt, SubcolumnMode, SummaryMeasure, SurvivalAnalysisSpec,
+    SurvivalDisplayMetric, SurvivalTable, TableArchetype, TheoreticalDistributionFamily, TheoreticalDistributionSpec, VariableColumn, VariableRole,
+    XyTable,
+};
+use curvebook_fit::{HookContext, execute_analysis as execute_fit_analysis};
 use curvebook_math::ConfidenceLevel;
-use curvebook_palette::LineDashStyle;
-use curvebook_palette::PaletteId;
-use curvebook_palette::Rgba8;
-use curvebook_stats::anova::run_factorial_anova;
-use curvebook_stats::anova::run_one_way_anova;
+use curvebook_palette::{LineDashStyle, PaletteId, Rgba8};
+use curvebook_stats::anova::{run_factorial_anova, run_one_way_anova};
 use curvebook_stats::column::run_descriptive_analysis;
 use curvebook_stats::multivariate::run_multivariate_analysis;
 use curvebook_stats::regression::run_glm_analysis;
 use curvebook_stats::survival::run_survival_analysis;
 use curvebook_stats::two_group::run_bland_altman_analysis;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-fn compile_checked_deterministic(graph: &GraphSheet, doc: &ProjectDocument, label: &str) -> TestResult<ChartScene> {
-    let s1 = compile_graph(graph, doc)?;
-    let s2 = compile_graph(graph, doc)?;
-    assert_scenes_bit_identical(&s1, &s2);
-    assert_all_primitives_finite(&s1);
-    let preflight = preflight_check_scene(&s1);
-    assert!(preflight.is_empty(), "{label}: preflight issues: {preflight:?}");
-    Ok(s1)
-}
-
-fn diag_graph(id: &str, ds: &DataSheet, source_id: SheetId, kind: DiagnosticPlotKind) -> TestResult<GraphSheet> {
-    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new(id), ds)?;
-    gs.initialized = true;
-    gs.spec.primary_source_sheet_id = source_id;
-    gs.spec.kind = GraphKind::Diagnostic(kind);
-    gs.spec.canvas_size_pt = SizePt::new(420.0, 280.0);
-    gs.spec.x_axis.title = String::from("X");
-    gs.spec.y_axis.title = String::from("Y");
-    Ok(gs)
-}
-
 fn build_glm_mv_sheet() -> TestResult<DataSheet> {
-    let mut mv = MultipleVariablesTable::new(5, 16)?;
-    mv.variables[0].title = String::from("X1");
-    mv.variables[1].title = String::from("X2");
-    mv.variables[2].title = String::from("Y_lin");
-    mv.variables[3].title = String::from("Y_pois");
-    mv.variables[4].title = String::from("Y_bin");
-
-    let rows = [
-        (0.5_f64, 1.2_f64, 3.1_f64, 2.0_f64, 0.0_f64),
-        (1.0, 0.8, 3.8, 3.0, 0.0),
-        (1.5, 2.1, 5.7, 4.0, 0.0),
-        (2.0, 1.5, 6.4, 5.0, 0.0),
-        (2.5, 3.0, 8.2, 6.0, 1.0),
-        (3.0, 2.2, 8.9, 8.0, 0.0),
-        (3.5, 3.8, 11.1, 9.0, 1.0),
-        (4.0, 2.9, 11.4, 11.0, 1.0),
-        (4.5, 4.1, 13.5, 13.0, 0.0),
-        (5.0, 3.6, 14.2, 16.0, 1.0),
-        (5.5, 4.9, 16.4, 18.0, 1.0),
-        (6.0, 4.2, 16.9, 21.0, 1.0),
-        (6.5, 5.4, 18.8, 25.0, 1.0),
-        (7.0, 4.8, 19.6, 28.0, 1.0),
-        (7.5, 6.0, 21.7, 33.0, 1.0),
-        (8.0, 5.5, 22.5, 38.0, 1.0),
-    ];
-    for (r, (x1, x2, yl, yp, yb)) in rows.into_iter().enumerate() {
-        mv.variables[0].cells[r] = Cell::number(x1);
-        mv.variables[1].cells[r] = Cell::number(x2);
-        mv.variables[2].cells[r] = Cell::number(yl);
-        mv.variables[3].cells[r] = Cell::number(yp);
-        mv.variables[4].cells[r] = Cell::number(yb);
-    }
-    Ok(DataSheet::new(SheetId::new("mv-glm"), "GLM Cohort", TableArchetype::MultipleVariables(mv))?)
+    mv_num_sheet(
+        "mv-glm",
+        "GLM Cohort",
+        &["X1", "X2", "Y_lin", "Y_pois", "Y_bin"],
+        &[
+            &[0.5, 1.2, 3.1, 2.0, 0.0],
+            &[1.0, 0.8, 3.8, 3.0, 0.0],
+            &[1.5, 2.1, 5.7, 4.0, 0.0],
+            &[2.0, 1.5, 6.4, 5.0, 0.0],
+            &[2.5, 3.0, 8.2, 6.0, 1.0],
+            &[3.0, 2.2, 8.9, 8.0, 0.0],
+            &[3.5, 3.8, 11.1, 9.0, 1.0],
+            &[4.0, 2.9, 11.4, 11.0, 1.0],
+            &[4.5, 4.1, 13.5, 13.0, 0.0],
+            &[5.0, 3.6, 14.2, 16.0, 1.0],
+            &[5.5, 4.9, 16.4, 18.0, 1.0],
+            &[6.0, 4.2, 16.9, 21.0, 1.0],
+            &[6.5, 5.4, 18.8, 25.0, 1.0],
+            &[7.0, 4.8, 19.6, 28.0, 1.0],
+            &[7.5, 6.0, 21.7, 33.0, 1.0],
+            &[8.0, 5.5, 22.5, 38.0, 1.0],
+        ],
+    )
 }
 
 fn build_cox_mv_sheet() -> TestResult<DataSheet> {
@@ -258,26 +161,16 @@ fn glm_homoscedasticity_actual_vs_predicted_residual_vs_row_and_param_corr_heatm
 #[test]
 fn anova_homoscedasticity_plot_handles_one_way_and_factorial_spearman_tabs() -> TestResult {
     // 1. One-Way ANOVA (ordinary & lognormal)
-    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 6)?;
-    col.data_sets[0].title = String::from("Low");
-    col.data_sets[1].title = String::from("Mid");
-    col.data_sets[2].title = String::from("High");
-    for (r, (a, b, c)) in
-        [(5.1, 14.8, 30.2), (5.5, 16.0, 35.5), (4.9, 13.5, 27.1), (5.3, 15.2, 33.8), (5.0, 17.1, 41.0), (5.4, 14.3, 25.9)].into_iter().enumerate()
-    {
-        col.data_sets[0].cells[r][0] = Cell::number(a);
-        col.data_sets[1].cells[r][0] = Cell::number(b);
-        col.data_sets[2].cells[r][0] = Cell::number(c);
-    }
-    let col_ds = DataSheet::new(SheetId::new("col-ow"), "Dose Groups", TableArchetype::Column(col))?;
+    let col_ds = col_sheet(
+        "col-ow",
+        "Dose Groups",
+        &[("Low", &[5.1, 5.5, 4.9, 5.3, 5.0, 5.4]), ("Mid", &[14.8, 16.0, 13.5, 15.2, 17.1, 14.3]), ("High", &[30.2, 35.5, 27.1, 33.8, 41.0, 25.9])],
+    )?;
     for (tag, method) in [("ord", OneWayMethod::OrdinaryAnova), ("ln", OneWayMethod::LognormalOrdinary)] {
         let ow_spec = OneWayAnovaSpec { method, ..Default::default() };
         let an_spec = AnalysisSpec::new(SheetId::new(format!("res-ow-{tag}")), col_ds.id.clone(), AnalysisKind::OneWayAnova(ow_spec.clone()))?;
         let res = run_one_way_anova(&col_ds, &an_spec, &ow_spec)?;
-        let mut doc = ProjectDocument::default();
-        doc.add_data_sheet(col_ds.clone())?;
-        doc.add_result_sheet(res.clone())?;
-
+        let doc = doc_with_sheets(vec![col_ds.clone()], vec![res.clone()])?;
         let gs = diag_graph(&format!("g-ow-{tag}"), &col_ds, res.id.clone(), DiagnosticPlotKind::HomoscedasticityPlot)?;
         let sc = compile_checked_deterministic(&gs, &doc, &format!("ow-homo-{tag}"))?;
         assert!(sc.warnings.is_empty(), "ow-homo-{tag}: {:?}", sc.warnings);
@@ -289,8 +182,7 @@ fn anova_homoscedasticity_plot_handles_one_way_and_factorial_spearman_tabs() -> 
     grp.data_sets[0].title = String::from("Vehicle");
     grp.data_sets[1].title = String::from("Treated");
     grp.row_titles = vec![String::from("WT"), String::from("KO")];
-    let vals = [([10.0, 11.0, 9.5], [20.0, 22.5, 18.0]), ([14.0, 15.2, 13.1], [40.0, 48.0, 33.0])];
-    for (r, (v0, v1)) in vals.into_iter().enumerate() {
+    for (r, (v0, v1)) in [([10.0, 11.0, 9.5], [20.0, 22.5, 18.0]), ([14.0, 15.2, 13.1], [40.0, 48.0, 33.0])].into_iter().enumerate() {
         for s in 0..3 {
             grp.data_sets[0].cells[r][s] = Cell::number(v0[s]);
             grp.data_sets[1].cells[r][s] = Cell::number(v1[s]);
@@ -302,10 +194,7 @@ fn anova_homoscedasticity_plot_handles_one_way_and_factorial_spearman_tabs() -> 
     let res = run_factorial_anova(&grp_ds, &an_spec, &fac_spec)?;
     assert!(res.tabs.iter().any(|t| t.id == "heteroscedasticity"));
 
-    let mut doc = ProjectDocument::default();
-    doc.add_data_sheet(grp_ds.clone())?;
-    doc.add_result_sheet(res.clone())?;
-
+    let doc = doc_with_sheets(vec![grp_ds.clone()], vec![res.clone()])?;
     let gs = diag_graph("g-fac-homo", &grp_ds, res.id.clone(), DiagnosticPlotKind::HomoscedasticityPlot)?;
     let sc = compile_checked_deterministic(&gs, &doc, "factorial-homo")?;
     assert!(sc.warnings.is_empty(), "factorial-homo warnings: {:?}", sc.warnings);
@@ -317,34 +206,31 @@ fn anova_homoscedasticity_plot_handles_one_way_and_factorial_spearman_tabs() -> 
 
 #[test]
 fn gap_statistic_plot_renders_error_bars_and_optimal_k_marker() -> TestResult {
-    let mut mv = MultipleVariablesTable::new(2, 18)?;
-    mv.variables[0].title = String::from("Dim1");
-    mv.variables[1].title = String::from("Dim2");
-    let pts = [
-        (0.0, 0.1),
-        (0.2, -0.1),
-        (-0.1, 0.2),
-        (0.1, 0.0),
-        (-0.2, -0.1),
-        (0.05, 0.15),
-        (10.0, 10.1),
-        (10.2, 9.9),
-        (9.8, 10.2),
-        (10.1, 10.0),
-        (9.9, 9.8),
-        (10.15, 10.05),
-        (20.0, 0.1),
-        (20.2, -0.2),
-        (19.9, 0.2),
-        (20.1, 0.0),
-        (19.8, -0.1),
-        (20.05, 0.15),
-    ];
-    for (r, (x, y)) in pts.into_iter().enumerate() {
-        mv.variables[0].cells[r] = Cell::number(x);
-        mv.variables[1].cells[r] = Cell::number(y);
-    }
-    let ds = DataSheet::new(SheetId::new("mv-clust"), "Three Clusters", TableArchetype::MultipleVariables(mv))?;
+    let ds = mv_num_sheet(
+        "mv-clust",
+        "Three Clusters",
+        &["Dim1", "Dim2"],
+        &[
+            &[0.0, 0.1],
+            &[0.2, -0.1],
+            &[-0.1, 0.2],
+            &[0.1, 0.0],
+            &[-0.2, -0.1],
+            &[0.05, 0.15],
+            &[10.0, 10.1],
+            &[10.2, 9.9],
+            &[9.8, 10.2],
+            &[10.1, 10.0],
+            &[9.9, 9.8],
+            &[10.15, 10.05],
+            &[20.0, 0.1],
+            &[20.2, -0.2],
+            &[19.9, 0.2],
+            &[20.1, 0.0],
+            &[19.8, -0.1],
+            &[20.05, 0.15],
+        ],
+    )?;
     let clust_spec = MultivariateSpec::Clustering {
         k_means_k: None,
         distance: ClusterDistance::Euclidean,
@@ -360,10 +246,7 @@ fn gap_statistic_plot_renders_error_bars_and_optimal_k_marker() -> TestResult {
     let res = run_multivariate_analysis(&ds, &an_spec, &clust_spec)?;
     assert!(res.tabs.iter().any(|t| t.id == "gap-statistic"));
 
-    let mut doc = ProjectDocument::default();
-    doc.add_data_sheet(ds.clone())?;
-    doc.add_result_sheet(res.clone())?;
-
+    let doc = doc_with_sheets(vec![ds.clone()], vec![res.clone()])?;
     let gs = diag_graph("g-gap", &ds, res.id.clone(), DiagnosticPlotKind::GapStatisticPlot)?;
     let sc = compile_checked_deterministic(&gs, &doc, "gap-statistic")?;
     assert!(sc.warnings.is_empty(), "gap warnings: {:?}", sc.warnings);
@@ -383,25 +266,18 @@ fn gap_statistic_plot_renders_error_bars_and_optimal_k_marker() -> TestResult {
 
 #[test]
 fn lognormal_qq_plot_consumes_lognormal_qq_tab_and_rejects_non_positive() -> TestResult {
-    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 8)?;
-    col.data_sets[0].title = String::from("Positive");
-    col.data_sets[1].title = String::from("HasZero");
-    let pos = [1.2, 2.5, 4.1, 6.8, 11.2, 18.5, 31.0, 54.0];
-    let bad = [0.0, 2.5, 4.1, 6.8, 11.2, 18.5, 31.0, 54.0];
-    for r in 0..8 {
-        col.data_sets[0].cells[r][0] = Cell::number(pos[r]);
-        col.data_sets[1].cells[r][0] = Cell::number(bad[r]);
-    }
-    let ds = DataSheet::new(SheetId::new("col-lnqq"), "Lognormal Sample", TableArchetype::Column(col))?;
+    let ds = col_sheet(
+        "col-lnqq",
+        "Lognormal Sample",
+        &[("Positive", &[1.2, 2.5, 4.1, 6.8, 11.2, 18.5, 31.0, 54.0]), ("HasZero", &[0.0, 2.5, 4.1, 6.8, 11.2, 18.5, 31.0, 54.0])],
+    )?;
     let desc_spec = DescriptiveSpec { emit_qq_tabs: true, ..Default::default() };
     let mut an_spec = AnalysisSpec::new(SheetId::new("res-lnqq"), ds.id.clone(), AnalysisKind::DescriptiveStats(desc_spec.clone()))?;
     an_spec.selected_data_sets = vec![0, 1];
     let res = run_descriptive_analysis(&ds, &an_spec, &desc_spec)?;
     assert!(res.tabs.iter().any(|t| t.id == "lognormal-qq"));
 
-    let mut doc = ProjectDocument::default();
-    doc.add_data_sheet(ds.clone())?;
-    doc.add_result_sheet(res.clone())?;
+    let doc = doc_with_sheets(vec![ds.clone()], vec![res.clone()])?;
 
     // Dataset 0 (strictly positive) compiles cleanly with 8 Blom lognormal Q-Q points + dashed line.
     let g_pos = diag_graph("g-lnqq-pos", &ds, res.id.clone(), DiagnosticPlotKind::LognormalQqPlot)?;
@@ -414,12 +290,11 @@ fn lognormal_qq_plot_consumes_lognormal_qq_tab_and_rejects_non_positive() -> Tes
     assert!(has_ref_line, "expected dashed Blom reference line on LognormalQqPlot");
 
     // Raw dataset 1 (contains 0.0) without result sheet warns cleanly and draws empty open frame.
-    let mut doc_raw = ProjectDocument::default();
-    doc_raw.add_data_sheet(ds.clone())?;
+    let doc_raw = doc_with_sheets(vec![ds.clone()], vec![])?;
     let mut g_bad = diag_graph("g-lnqq-bad", &ds, ds.id.clone(), DiagnosticPlotKind::LognormalQqPlot)?;
     g_bad.spec.series[0].data_set_index = 1;
     let s_bad = compile_checked_deterministic(&g_bad, &doc_raw, "lognormal-qq-nonpositive")?;
-    assert!(s_bad.warnings.iter().any(|w| w.code == "non_positive_lognormal_qq"));
+    assert_warning_codes(&s_bad, &["non_positive_lognormal_qq"], "lognormal-qq-nonpositive");
     assert!(s_bad.plotted_points.is_empty());
     Ok(())
 }
@@ -557,188 +432,103 @@ fn logistic_roc_tab_calibration_and_cox_profiles_and_residuals_compile_cleanly()
 #[test]
 fn theoretical_distribution_continuous_tail_shading_and_discrete_pmf_overlays_render_deterministically() -> TestResult {
     // Minimal dummy source table for `execute_fit_analysis`.
-    let mut dummy_xy = XyTable::new(SubcolumnMode::Single, 1, 2)?;
-    dummy_xy.x_cells[0][0] = Cell::number(0.0);
-    dummy_xy.data_sets[0].cells[0][0] = Cell::number(0.0);
-    dummy_xy.x_cells[1][0] = Cell::number(1.0);
-    dummy_xy.data_sets[0].cells[1][0] = Cell::number(1.0);
-    let dummy_ds = DataSheet::new(SheetId::new("xy-seed"), "Seed", TableArchetype::Xy(dummy_xy))?;
+    let dummy_ds = xy_single_sheet("xy-seed", "Seed", &[0.0, 1.0], &[0.0, 1.0])?;
+    let dist_spec = |family, params: &[f64], cumulative, tail_shade| TheoreticalDistributionSpec {
+        family,
+        parameters: params.to_vec(),
+        parameter_hooks: Vec::new(),
+        cumulative,
+        tail_shade,
+    };
+    let overlay_for = |result_sheet_id: SheetId| RegressionOverlaySpec {
+        result_sheet_id,
+        sample_segments: 256,
+        show_confidence_band: false,
+        show_prediction_band: false,
+        shaded_ribbon: true,
+    };
 
     // 1. All 4 continuous distributions (Normal, StudentT, FisherF, ChiSquare) across all 4 shading modes.
     let continuous_cases = [
         (
             "normal-lower",
-            TheoreticalDistributionSpec {
-                family: TheoreticalDistributionFamily::Normal,
-                parameters: vec![0.0, 1.0],
-                parameter_hooks: Vec::new(),
-                cumulative: false,
-                tail_shade: DistributionTailShade::LowerTail { cutoff: -1.645 },
-            },
-            1_usize,
+            dist_spec(TheoreticalDistributionFamily::Normal, &[0.0, 1.0], false, DistributionTailShade::LowerTail { cutoff: -1.645 }),
+            1,
         ),
         (
             "normal-between",
-            TheoreticalDistributionSpec {
-                family: TheoreticalDistributionFamily::Normal,
-                parameters: vec![10.0, 2.5],
-                parameter_hooks: Vec::new(),
-                cumulative: false,
-                tail_shade: DistributionTailShade::Between { lower: 7.5, upper: 12.5 },
-            },
-            1_usize,
+            dist_spec(TheoreticalDistributionFamily::Normal, &[10.0, 2.5], false, DistributionTailShade::Between { lower: 7.5, upper: 12.5 }),
+            1,
         ),
         (
             "student-t-twotailed",
-            TheoreticalDistributionSpec {
-                family: TheoreticalDistributionFamily::StudentT,
-                parameters: vec![12.0],
-                parameter_hooks: Vec::new(),
-                cumulative: false,
-                tail_shade: DistributionTailShade::TwoTailed { lower: -2.179, upper: 2.179 },
-            },
-            2_usize,
+            dist_spec(TheoreticalDistributionFamily::StudentT, &[12.0], false, DistributionTailShade::TwoTailed { lower: -2.179, upper: 2.179 }),
+            2,
         ),
         (
             "fisher-f-upper",
-            TheoreticalDistributionSpec {
-                family: TheoreticalDistributionFamily::FisherF,
-                parameters: vec![4.0, 20.0],
-                parameter_hooks: Vec::new(),
-                cumulative: false,
-                tail_shade: DistributionTailShade::UpperTail { cutoff: 2.866 },
-            },
-            1_usize,
+            dist_spec(TheoreticalDistributionFamily::FisherF, &[4.0, 20.0], false, DistributionTailShade::UpperTail { cutoff: 2.866 }),
+            1,
         ),
-        (
-            "chisq-upper",
-            TheoreticalDistributionSpec {
-                family: TheoreticalDistributionFamily::ChiSquare,
-                parameters: vec![5.0],
-                parameter_hooks: Vec::new(),
-                cumulative: false,
-                tail_shade: DistributionTailShade::UpperTail { cutoff: 11.07 },
-            },
-            1_usize,
-        ),
+        ("chisq-upper", dist_spec(TheoreticalDistributionFamily::ChiSquare, &[5.0], false, DistributionTailShade::UpperTail { cutoff: 11.07 }), 1),
     ];
 
-    for (tag, dist_spec, expected_shaded_polys) in continuous_cases {
+    for (tag, spec, expected_shaded_polys) in continuous_cases {
         let mut nl = NonlinearFitSpec::new("plot_distribution");
-        nl.plot_distribution = Some(dist_spec);
+        nl.plot_distribution = Some(spec);
         let an_spec = AnalysisSpec::new(SheetId::new(format!("res-{tag}")), dummy_ds.id.clone(), AnalysisKind::NonlinearRegression(nl))?;
         let res = execute_fit_analysis(&an_spec, &dummy_ds, &HookContext::default())?;
-
-        let mut doc = ProjectDocument::default();
-        doc.add_data_sheet(dummy_ds.clone())?;
-        doc.add_result_sheet(res.clone())?;
+        let doc = doc_with_sheets(vec![dummy_ds.clone()], vec![res.clone()])?;
 
         // Pattern A: Single-series XY graph with `regression_overlay` (auto-renders tail polygons).
-        let mut g_ov = GraphSheet::new_uninitialized_for_data(SheetId::new(format!("g-ov-{tag}")), &dummy_ds)?;
-        g_ov.initialized = true;
-        g_ov.spec.canvas_size_pt = SizePt::new(420.0, 280.0);
+        let mut g_ov = graph_for(&format!("g-ov-{tag}"), &dummy_ds, dummy_ds.id.clone(), GraphKind::Xy)?;
         g_ov.spec.series[0].show_raw_data = false;
-        g_ov.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
-            result_sheet_id: res.id.clone(),
-            sample_segments: 256,
-            show_confidence_band: false,
-            show_prediction_band: false,
-            shaded_ribbon: true,
-        });
+        g_ov.spec.series[0].regression_overlay = Some(overlay_for(res.id.clone()));
         let s_ov = compile_checked_deterministic(&g_ov, &doc, &format!("dist-ov-{tag}"))?;
         assert!(s_ov.warnings.is_empty(), "dist-ov-{tag} warnings: {:?}", s_ov.warnings);
-
-        let shaded_polys = s_ov
-            .primitives
-            .iter()
-            .filter(|p| {
-                matches!(p, ScenePrimitive::Path { path, fill: Some(f), stroke: None, clip: Some(_) }
-                    if f.color.a > 0 && f.color.a < 255 && path.commands.len() >= 5 && matches!(path.commands.last(), Some(PathCmd::Close)))
-            })
-            .count();
-        assert_eq!(shaded_polys, expected_shaded_polys, "dist-ov-{tag}: expected {expected_shaded_polys} shaded tail polygon(s), got {shaded_polys}");
+        assert_eq!(shaded_tail_polygon_count(&s_ov), expected_shaded_polys, "dist-ov-{tag}: expected {expected_shaded_polys} shaded tail polygon(s)");
 
         // Pattern B: Direct XY graph sourced from `res.id` (`analyzable_data`) with multi-dataset series.
         let analyzable = res.analyzable_data.as_ref().expect("analyzable_data");
-        let mut g_dir = GraphSheet::new_uninitialized_for_data(SheetId::new(format!("g-dir-{tag}")), analyzable)?;
-        g_dir.initialized = true;
-        g_dir.spec.canvas_size_pt = SizePt::new(420.0, 280.0);
-        g_dir.spec.primary_source_sheet_id = res.id.clone();
+        let mut g_dir = graph_for(&format!("g-dir-{tag}"), analyzable, res.id.clone(), GraphKind::Xy)?;
         for s in &mut g_dir.spec.series {
             s.source_sheet_id = res.id.clone();
         }
         let s_dir = compile_checked_deterministic(&g_dir, &doc, &format!("dist-dir-{tag}"))?;
         assert!(s_dir.warnings.is_empty(), "dist-dir-{tag} warnings: {:?}", s_dir.warnings);
-        let dir_shaded_polys = s_dir
-            .primitives
-            .iter()
-            .filter(|p| {
-                matches!(p, ScenePrimitive::Path { path, fill: Some(f), stroke: None, clip: Some(_) }
-                    if f.color.a > 0 && f.color.a < 255 && path.commands.len() >= 5 && matches!(path.commands.last(), Some(PathCmd::Close)))
-            })
-            .count();
-        assert_eq!(dir_shaded_polys, expected_shaded_polys, "dist-dir-{tag}: expected {expected_shaded_polys} shaded tail polygon(s)");
+        assert_eq!(
+            shaded_tail_polygon_count(&s_dir),
+            expected_shaded_polys,
+            "dist-dir-{tag}: expected {expected_shaded_polys} shaded tail polygon(s)"
+        );
     }
 
     // 2. Discrete distributions (`Binomial` & `Poisson`): integer-step PMF lollipop / spike, bar, and CDF step modes.
-    for (tag, dist_spec, bar_mode) in [
+    for (tag, spec, bar_mode) in [
         (
             "binom-lollipop",
-            TheoreticalDistributionSpec {
-                family: TheoreticalDistributionFamily::Binomial,
-                parameters: vec![10.0, 0.4],
-                parameter_hooks: Vec::new(),
-                cumulative: false,
-                tail_shade: DistributionTailShade::Between { lower: 3.0, upper: 6.0 },
-            },
+            dist_spec(TheoreticalDistributionFamily::Binomial, &[10.0, 0.4], false, DistributionTailShade::Between { lower: 3.0, upper: 6.0 }),
             false,
         ),
-        (
-            "binom-bars",
-            TheoreticalDistributionSpec {
-                family: TheoreticalDistributionFamily::Binomial,
-                parameters: vec![8.0, 0.5],
-                parameter_hooks: Vec::new(),
-                cumulative: false,
-                tail_shade: DistributionTailShade::None,
-            },
-            true,
-        ),
+        ("binom-bars", dist_spec(TheoreticalDistributionFamily::Binomial, &[8.0, 0.5], false, DistributionTailShade::None), true),
         (
             "poisson-upper-lollipop",
-            TheoreticalDistributionSpec {
-                family: TheoreticalDistributionFamily::Poisson,
-                parameters: vec![4.0],
-                parameter_hooks: Vec::new(),
-                cumulative: false,
-                tail_shade: DistributionTailShade::UpperTail { cutoff: 6.0 },
-            },
+            dist_spec(TheoreticalDistributionFamily::Poisson, &[4.0], false, DistributionTailShade::UpperTail { cutoff: 6.0 }),
             false,
         ),
         (
             "poisson-cdf-step",
-            TheoreticalDistributionSpec {
-                family: TheoreticalDistributionFamily::Poisson,
-                parameters: vec![3.0],
-                parameter_hooks: Vec::new(),
-                cumulative: true,
-                tail_shade: DistributionTailShade::LowerTail { cutoff: 4.0 },
-            },
+            dist_spec(TheoreticalDistributionFamily::Poisson, &[3.0], true, DistributionTailShade::LowerTail { cutoff: 4.0 }),
             false,
         ),
     ] {
         let mut nl = NonlinearFitSpec::new("plot_distribution");
-        nl.plot_distribution = Some(dist_spec.clone());
+        nl.plot_distribution = Some(spec.clone());
         let an_spec = AnalysisSpec::new(SheetId::new(format!("res-{tag}")), dummy_ds.id.clone(), AnalysisKind::NonlinearRegression(nl))?;
         let res = execute_fit_analysis(&an_spec, &dummy_ds, &HookContext::default())?;
+        let doc = doc_with_sheets(vec![dummy_ds.clone()], vec![res.clone()])?;
 
-        let mut doc = ProjectDocument::default();
-        doc.add_data_sheet(dummy_ds.clone())?;
-        doc.add_result_sheet(res.clone())?;
-
-        let mut g = GraphSheet::new_uninitialized_for_data(SheetId::new(format!("g-{tag}")), &dummy_ds)?;
-        g.initialized = true;
-        g.spec.canvas_size_pt = SizePt::new(420.0, 280.0);
+        let mut g = graph_for(&format!("g-{tag}"), &dummy_ds, dummy_ds.id.clone(), GraphKind::Xy)?;
         g.spec.series[0].show_raw_data = false;
         if bar_mode {
             g.spec.series[0].gdo = GraphicalDataObject::BarWithReplicates {
@@ -749,13 +539,7 @@ fn theoretical_distribution_continuous_tail_shading_and_discrete_pmf_overlays_re
                 replicate_overlay: None,
             };
         }
-        g.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
-            result_sheet_id: res.id.clone(),
-            sample_segments: 256,
-            show_confidence_band: false,
-            show_prediction_band: false,
-            shaded_ribbon: true,
-        });
+        g.spec.series[0].regression_overlay = Some(overlay_for(res.id.clone()));
         let sc = compile_checked_deterministic(&g, &doc, tag)?;
         assert!(sc.warnings.is_empty(), "{tag} warnings: {:?}", sc.warnings);
 
@@ -766,7 +550,7 @@ fn theoretical_distribution_continuous_tail_shading_and_discrete_pmf_overlays_re
                 .filter(|p| matches!(p, ScenePrimitive::Path { path, fill: Some(_), clip: Some(_), .. } if path.commands.len() == 5))
                 .count();
             assert_eq!(bars, 9, "{tag}: expected 9 discrete Binomial(8, 0.5) PMF bars (k=0..=8), got {bars}");
-        } else if !dist_spec.cumulative {
+        } else if !spec.cumulative {
             let vertical_stems = sc
                 .primitives
                 .iter()
@@ -790,11 +574,7 @@ fn theoretical_distribution_continuous_tail_shading_and_discrete_pmf_overlays_re
 
 #[test]
 fn wave3b_edge_cases_empty_single_row_nan_1x1_corr_and_dirty_failed_guards() -> TestResult {
-    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 1)?;
-    xy.x_cells[0][0] = Cell::number(1.0);
-    xy.data_sets[0].cells[0][0] = Cell::number(2.0);
-    let seed_ds = DataSheet::new(SheetId::new("xy-edge"), "Edge", TableArchetype::Xy(xy))?;
-
+    let seed_ds = xy_single_sheet("xy-edge", "Edge", &[1.0], &[2.0])?;
     let make_res = |id: &str, tab: ResultTab, status: ResultStatus| -> TestResult<ResultSheet> {
         let spec = AnalysisSpec::new(SheetId::new(id), seed_ds.id.clone(), AnalysisKind::GeneralizedLinearModel(GlmSpec::default()))?;
         let mut r = ResultSheet::new(spec)?;
@@ -804,83 +584,41 @@ fn wave3b_edge_cases_empty_single_row_nan_1x1_corr_and_dirty_failed_guards() -> 
     };
 
     // 1. Empty tabs for all 6 new DiagnosticPlotKinds -> clean warning + empty open frame, zero panics.
-    let empty_cases = [
-        (
-            DiagnosticPlotKind::HomoscedasticityPlot,
-            "glm-linear-diagnostics",
-            ResultTabKind::Diagnostics,
-            vec!["Observed Y", "Predicted Y", "Raw residual"],
-        ),
-        (
-            DiagnosticPlotKind::ActualVsPredictedPlot,
-            "glm-linear-diagnostics",
-            ResultTabKind::Diagnostics,
-            vec!["Observed Y", "Predicted Y", "Raw residual"],
-        ),
-        (
-            DiagnosticPlotKind::ResidualVsRowPlot,
-            "glm-linear-diagnostics",
-            ResultTabKind::Diagnostics,
-            vec!["Observed Y", "Predicted Y", "Raw residual"],
-        ),
-        (
-            DiagnosticPlotKind::GapStatisticPlot,
-            "gap-statistic",
-            ResultTabKind::CurveCoordinates,
-            vec!["Clusters (k)", "log(W)", "E[log(W*)]", "Gap(k)", "SE(sim)"],
-        ),
-        (DiagnosticPlotKind::ParameterCorrelationHeatmap, "glm-linear-correlation", ResultTabKind::CovarianceMatrix, vec!["Intercept"]),
+    let diag_hdrs: &[&str] = &["Observed Y", "Predicted Y", "Raw residual"];
+    let gap_hdrs: &[&str] = &["Clusters (k)", "log(W)", "E[log(W*)]", "Gap(k)", "SE(sim)"];
+    let empty_cases: [(DiagnosticPlotKind, &str, ResultTabKind, &[&str]); 6] = [
+        (DiagnosticPlotKind::HomoscedasticityPlot, "glm-linear-diagnostics", ResultTabKind::Diagnostics, diag_hdrs),
+        (DiagnosticPlotKind::ActualVsPredictedPlot, "glm-linear-diagnostics", ResultTabKind::Diagnostics, diag_hdrs),
+        (DiagnosticPlotKind::ResidualVsRowPlot, "glm-linear-diagnostics", ResultTabKind::Diagnostics, diag_hdrs),
+        (DiagnosticPlotKind::GapStatisticPlot, "gap-statistic", ResultTabKind::CurveCoordinates, gap_hdrs),
+        (DiagnosticPlotKind::ParameterCorrelationHeatmap, "glm-linear-correlation", ResultTabKind::CovarianceMatrix, &["Intercept"]),
         (
             DiagnosticPlotKind::LognormalQqPlot,
             "lognormal-qq",
             ResultTabKind::NormalQq,
-            vec!["Data Set", "Order Index", "Lognormal Expected (ln)", "Lognormal Observed ln(Y)"],
+            &["Data Set", "Order Index", "Lognormal Expected (ln)", "Lognormal Observed ln(Y)"],
         ),
     ];
     for (idx, (kind, tab_id, tab_kind, hdrs)) in empty_cases.into_iter().enumerate() {
-        let tab = ResultTab {
-            id: String::from(tab_id),
-            title: String::from("Empty"),
-            kind: tab_kind,
-            column_headers: hdrs.into_iter().map(String::from).collect(),
-            row_labels: Vec::new(),
-            rows: Vec::new(),
-            footnotes: Vec::new(),
-        };
+        let tab = numeric_result_tab(tab_id, "Empty", tab_kind, hdrs, &[], &[]);
         let res = make_res(&format!("res-empty-{idx}"), tab, ResultStatus::UpToDate)?;
-        let mut doc = ProjectDocument::default();
-        doc.add_data_sheet(seed_ds.clone())?;
-        doc.add_result_sheet(res.clone())?;
+        let doc = doc_with_sheets(vec![seed_ds.clone()], vec![res.clone()])?;
         let gs = diag_graph(&format!("g-empty-{idx}"), &seed_ds, res.id.clone(), kind)?;
         let sc = compile_checked_deterministic(&gs, &doc, &format!("empty-{kind:?}"))?;
         assert!(!sc.warnings.is_empty(), "empty-{kind:?} must emit empty/insufficient warning");
     }
 
     // 2. Single-row + NaN-injected tabs across Homoscedasticity, ActualVsPredicted, ResidualVsRow, GapStatistic.
-    let single_diag_tab = ResultTab {
-        id: String::from("glm-linear-diagnostics"),
-        title: String::from("Single + NaN"),
-        kind: ResultTabKind::Diagnostics,
-        column_headers: vec![String::from("Observed Y"), String::from("Predicted Y"), String::from("Raw residual")],
-        row_labels: vec![String::from("Row 1"), String::from("Row 2")],
-        rows: vec![
-            vec![
-                ResultCell::Number { value: 5.5, prefix: None, units: None },
-                ResultCell::Number { value: 5.0, prefix: None, units: None },
-                ResultCell::Number { value: 0.5, prefix: None, units: None },
-            ],
-            vec![
-                ResultCell::Number { value: f64::NAN, prefix: None, units: None },
-                ResultCell::Number { value: f64::INFINITY, prefix: None, units: None },
-                ResultCell::Number { value: f64::NAN, prefix: None, units: None },
-            ],
-        ],
-        footnotes: Vec::new(),
-    };
+    let single_diag_tab = numeric_result_tab(
+        "glm-linear-diagnostics",
+        "Single + NaN",
+        ResultTabKind::Diagnostics,
+        diag_hdrs,
+        &["Row 1", "Row 2"],
+        &[&[5.5, 5.0, 0.5], &[f64::NAN, f64::INFINITY, f64::NAN]],
+    );
     let single_res = make_res("res-single", single_diag_tab, ResultStatus::UpToDate)?;
-    let mut doc_s = ProjectDocument::default();
-    doc_s.add_data_sheet(seed_ds.clone())?;
-    doc_s.add_result_sheet(single_res.clone())?;
+    let mut doc_s = doc_with_sheets(vec![seed_ds.clone()], vec![single_res.clone()])?;
     for kind in [DiagnosticPlotKind::HomoscedasticityPlot, DiagnosticPlotKind::ActualVsPredictedPlot, DiagnosticPlotKind::ResidualVsRowPlot] {
         let gs = diag_graph("g-single", &seed_ds, single_res.id.clone(), kind)?;
         let sc = compile_checked_deterministic(&gs, &doc_s, &format!("single-{kind:?}"))?;
@@ -889,53 +627,25 @@ fn wave3b_edge_cases_empty_single_row_nan_1x1_corr_and_dirty_failed_guards() -> 
     }
 
     // Single-row + NaN SE GapStatisticPlot
-    let single_gap_tab = ResultTab {
-        id: String::from("gap-statistic"),
-        title: String::from("Single Gap"),
-        kind: ResultTabKind::CurveCoordinates,
-        column_headers: vec![
-            String::from("Clusters (k)"),
-            String::from("log(W)"),
-            String::from("E[log(W*)]"),
-            String::from("Gap(k)"),
-            String::from("SE(sim)"),
-        ],
-        row_labels: vec![String::from("k = 1"), String::from("k = 2")],
-        rows: vec![
-            vec![
-                ResultCell::Number { value: 1.0, prefix: None, units: None },
-                ResultCell::Number { value: 2.0, prefix: None, units: None },
-                ResultCell::Number { value: 2.4, prefix: None, units: None },
-                ResultCell::Number { value: 0.4, prefix: None, units: None },
-                ResultCell::Number { value: f64::NAN, prefix: None, units: None },
-            ],
-            vec![
-                ResultCell::Number { value: 2.0, prefix: None, units: None },
-                ResultCell::Number { value: f64::NAN, prefix: None, units: None },
-                ResultCell::Number { value: f64::NAN, prefix: None, units: None },
-                ResultCell::Number { value: f64::NAN, prefix: None, units: None },
-                ResultCell::Number { value: 0.05, prefix: None, units: None },
-            ],
-        ],
-        footnotes: Vec::new(),
-    };
+    let single_gap_tab = numeric_result_tab(
+        "gap-statistic",
+        "Single Gap",
+        ResultTabKind::CurveCoordinates,
+        gap_hdrs,
+        &["k = 1", "k = 2"],
+        &[&[1.0, 2.0, 2.4, 0.4, f64::NAN], &[2.0, f64::NAN, f64::NAN, f64::NAN, 0.05]],
+    );
     let single_gap_res = make_res("res-single-gap", single_gap_tab, ResultStatus::UpToDate)?;
     doc_s.add_result_sheet(single_gap_res.clone())?;
     let g_sgap = diag_graph("g-sgap", &seed_ds, single_gap_res.id.clone(), DiagnosticPlotKind::GapStatisticPlot)?;
-    let s_sgap = compile_checked_deterministic(&g_sgap, &doc_s, "single-gap-nan")?;
-    assert_eq!(s_sgap.plotted_points.len(), 1);
+    assert_eq!(compile_checked_deterministic(&g_sgap, &doc_s, "single-gap-nan")?.plotted_points.len(), 1);
 
     // 3. 1x1 correlation matrix + 2x2 matrix with NaN off-diagonal
-    let corr_1x1_tab = ResultTab {
-        id: String::from("glm-linear-correlation"),
-        title: String::from("1x1 Correlation"),
-        kind: ResultTabKind::CovarianceMatrix,
-        column_headers: vec![String::from("Intercept")],
-        row_labels: vec![String::from("Intercept")],
-        rows: vec![vec![ResultCell::Number { value: 1.0, prefix: None, units: None }]],
-        footnotes: Vec::new(),
-    };
-    let corr_1x1_res = make_res("res-corr-1x1", corr_1x1_tab, ResultStatus::UpToDate)?;
+    let corr_1x1_res = make_res(
+        "res-corr-1x1",
+        numeric_result_tab("glm-linear-correlation", "1x1 Correlation", ResultTabKind::CovarianceMatrix, &["Intercept"], &["Intercept"], &[&[1.0]]),
+        ResultStatus::UpToDate,
+    )?;
     doc_s.add_result_sheet(corr_1x1_res.clone())?;
     let g_c1 = diag_graph("g-c1", &seed_ds, corr_1x1_res.id.clone(), DiagnosticPlotKind::ParameterCorrelationHeatmap)?;
     let s_c1 = compile_checked_deterministic(&g_c1, &doc_s, "corr-1x1")?;
@@ -943,42 +653,43 @@ fn wave3b_edge_cases_empty_single_row_nan_1x1_corr_and_dirty_failed_guards() -> 
     let c1_texts = scene_texts(&s_c1);
     assert!(c1_texts.iter().any(|t| t == "Intercept") && c1_texts.iter().any(|t| t == "1.00"));
 
-    let corr_nan_tab = ResultTab {
-        id: String::from("glm-linear-correlation"),
-        title: String::from("NaN Off-Diag Correlation"),
-        kind: ResultTabKind::CovarianceMatrix,
-        column_headers: vec![String::from("B0"), String::from("B1")],
-        row_labels: vec![String::from("B0"), String::from("B1")],
-        rows: vec![
-            vec![ResultCell::Number { value: 1.0, prefix: None, units: None }, ResultCell::Number { value: f64::NAN, prefix: None, units: None }],
-            vec![ResultCell::Number { value: f64::NAN, prefix: None, units: None }, ResultCell::Number { value: 1.0, prefix: None, units: None }],
-        ],
-        footnotes: Vec::new(),
-    };
-    let corr_nan_res = make_res("res-corr-nan", corr_nan_tab, ResultStatus::UpToDate)?;
+    let corr_nan_res = make_res(
+        "res-corr-nan",
+        numeric_result_tab(
+            "glm-linear-correlation",
+            "NaN Off-Diag Correlation",
+            ResultTabKind::CovarianceMatrix,
+            &["B0", "B1"],
+            &["B0", "B1"],
+            &[&[1.0, f64::NAN], &[f64::NAN, 1.0]],
+        ),
+        ResultStatus::UpToDate,
+    )?;
     doc_s.add_result_sheet(corr_nan_res.clone())?;
     let g_cnan = diag_graph("g-cnan", &seed_ds, corr_nan_res.id.clone(), DiagnosticPlotKind::ParameterCorrelationHeatmap)?;
-    let s_cnan = compile_checked_deterministic(&g_cnan, &doc_s, "corr-nan-offdiag")?;
-    assert!(s_cnan.warnings.is_empty());
+    assert!(compile_checked_deterministic(&g_cnan, &doc_s, "corr-nan-offdiag")?.warnings.is_empty());
 
     // 4. Dirty / Failed result status blocks stale data on new diagnostic plots.
-    let mut dirty_res = single_res.clone();
-    dirty_res.id = SheetId::new("res-dirty");
-    dirty_res.status = ResultStatus::Dirty;
-    doc_s.add_result_sheet(dirty_res.clone())?;
-    let g_dirty = diag_graph("g-dirty", &seed_ds, dirty_res.id.clone(), DiagnosticPlotKind::ActualVsPredictedPlot)?;
-    let s_dirty = compile_checked_deterministic(&g_dirty, &doc_s, "dirty-avp")?;
-    assert!(s_dirty.plotted_points.is_empty());
-    assert!(s_dirty.warnings.iter().any(|w| w.code.starts_with("pending_")));
-
-    let mut failed_res = single_res.clone();
-    failed_res.id = SheetId::new("res-failed");
-    failed_res.status = ResultStatus::Failed { code: curvebook_doc::ErrorCode::BadInput, message: String::from("convergence failure") };
-    doc_s.add_result_sheet(failed_res.clone())?;
-    let g_failed = diag_graph("g-failed", &seed_ds, failed_res.id.clone(), DiagnosticPlotKind::ResidualVsRowPlot)?;
-    let s_failed = compile_checked_deterministic(&g_failed, &doc_s, "failed-rvr")?;
-    assert!(s_failed.plotted_points.is_empty());
-    assert!(s_failed.warnings.iter().any(|w| w.code.starts_with("failed_")));
+    for (res_id, status, gid, kind, label, warn_prefix) in [
+        ("res-dirty", ResultStatus::Dirty, "g-dirty", DiagnosticPlotKind::ActualVsPredictedPlot, "dirty-avp", "pending_"),
+        (
+            "res-failed",
+            ResultStatus::Failed { code: curvebook_doc::ErrorCode::BadInput, message: String::from("convergence failure") },
+            "g-failed",
+            DiagnosticPlotKind::ResidualVsRowPlot,
+            "failed-rvr",
+            "failed_",
+        ),
+    ] {
+        let mut r = single_res.clone();
+        r.id = SheetId::new(res_id);
+        r.status = status;
+        doc_s.add_result_sheet(r.clone())?;
+        let gs = diag_graph(gid, &seed_ds, r.id, kind)?;
+        let sc = compile_checked_deterministic(&gs, &doc_s, label)?;
+        assert!(sc.plotted_points.is_empty());
+        assert!(sc.warnings.iter().any(|w| w.code.starts_with(warn_prefix)));
+    }
 
     // 5. Explicit multi-series RegressionOverlaySpec on TwoTailed Normal distribution (series 0, 1, 2).
     let mut nl_two = NonlinearFitSpec::new("plot_distribution");
@@ -993,19 +704,15 @@ fn wave3b_edge_cases_empty_single_row_nan_1x1_corr_and_dirty_failed_guards() -> 
     let res_two = execute_fit_analysis(&an_two, &seed_ds, &HookContext::default())?;
     doc_s.add_result_sheet(res_two.clone())?;
 
-    let mut g_multi = GraphSheet::new_uninitialized_for_data(SheetId::new("g-norm-multi"), &seed_ds)?;
-    g_multi.initialized = true;
-    g_multi.spec.canvas_size_pt = SizePt::new(420.0, 280.0);
+    let mut g_multi = graph_for("g-norm-multi", &seed_ds, seed_ds.id.clone(), GraphKind::Xy)?;
     let base_series = g_multi.spec.series[0].clone();
-    g_multi.spec.series = (0..3)
-        .map(|idx| SeriesSpec {
+    g_multi.spec.series = ["PDF", "Lower 2.5%", "Upper 2.5%"]
+        .into_iter()
+        .enumerate()
+        .map(|(idx, lbl)| SeriesSpec {
             data_set_index: idx,
             show_raw_data: false,
-            legend_label: Some(match idx {
-                0 => String::from("PDF"),
-                1 => String::from("Lower 2.5%"),
-                _ => String::from("Upper 2.5%"),
-            }),
+            legend_label: Some(String::from(lbl)),
             regression_overlay: Some(RegressionOverlaySpec {
                 result_sheet_id: res_two.id.clone(),
                 sample_segments: 256,
@@ -1018,30 +725,15 @@ fn wave3b_edge_cases_empty_single_row_nan_1x1_corr_and_dirty_failed_guards() -> 
         .collect();
     let s_multi = compile_checked_deterministic(&g_multi, &doc_s, "dist-multi-series-twotailed")?;
     assert!(s_multi.warnings.is_empty(), "dist-multi-series warnings: {:?}", s_multi.warnings);
-    let multi_polys = s_multi
-        .primitives
-        .iter()
-        .filter(|p| {
-            matches!(p, ScenePrimitive::Path { path, fill: Some(f), stroke: None, clip: Some(_) }
-                if f.color.a > 0 && f.color.a < 255 && path.commands.len() >= 5 && matches!(path.commands.last(), Some(PathCmd::Close)))
-        })
-        .count();
-    assert_eq!(multi_polys, 2, "expected 2 explicit shaded tail polygons, got {multi_polys}");
+    assert_eq!(shaded_tail_polygon_count(&s_multi), 2, "expected 2 explicit shaded tail polygons");
 
     // 6. Unstandardized PCA covariance matrix normalized into [-1, 1] ParameterCorrelationHeatmap.
-    let mut mv_pca = MultipleVariablesTable::new(3, 6)?;
-    mv_pca.variables[0].title = String::from("V1");
-    mv_pca.variables[1].title = String::from("V2");
-    mv_pca.variables[2].title = String::from("V3");
-    for (r, (a, b, c)) in [(10.0, 200.0, 5.0), (20.0, 410.0, 4.0), (30.0, 590.0, 6.0), (40.0, 810.0, 3.0), (50.0, 990.0, 7.0), (60.0, 1210.0, 2.0)]
-        .into_iter()
-        .enumerate()
-    {
-        mv_pca.variables[0].cells[r] = Cell::number(a);
-        mv_pca.variables[1].cells[r] = Cell::number(b);
-        mv_pca.variables[2].cells[r] = Cell::number(c);
-    }
-    let pca_ds = DataSheet::new(SheetId::new("mv-pca"), "PCA", TableArchetype::MultipleVariables(mv_pca))?;
+    let pca_ds = mv_num_sheet(
+        "mv-pca",
+        "PCA",
+        &["V1", "V2", "V3"],
+        &[&[10.0, 200.0, 5.0], &[20.0, 410.0, 4.0], &[30.0, 590.0, 6.0], &[40.0, 810.0, 3.0], &[50.0, 990.0, 7.0], &[60.0, 1210.0, 2.0]],
+    )?;
     let pca_spec = MultivariateSpec::Pca {
         standardize: false,
         parallel_analysis_seed: None,
@@ -1052,9 +744,7 @@ fn wave3b_edge_cases_empty_single_row_nan_1x1_corr_and_dirty_failed_guards() -> 
     let pca_an = AnalysisSpec::new(SheetId::new("res-pca"), pca_ds.id.clone(), AnalysisKind::Multivariate(pca_spec.clone()))?;
     let pca_res = run_multivariate_analysis(&pca_ds, &pca_an, &pca_spec)?;
     assert!(pca_res.tabs.iter().any(|t| t.id == "pca-cov-corr-matrix"));
-    let mut doc_pca = ProjectDocument::default();
-    doc_pca.add_data_sheet(pca_ds.clone())?;
-    doc_pca.add_result_sheet(pca_res.clone())?;
+    let doc_pca = doc_with_sheets(vec![pca_ds.clone()], vec![pca_res.clone()])?;
     let g_pca = diag_graph("g-pca-corr", &pca_ds, pca_res.id.clone(), DiagnosticPlotKind::ParameterCorrelationHeatmap)?;
     let s_pca = compile_checked_deterministic(&g_pca, &doc_pca, "pca-cov-normalized-heatmap")?;
     assert!(s_pca.warnings.is_empty());
@@ -1065,77 +755,44 @@ fn wave3b_edge_cases_empty_single_row_nan_1x1_corr_and_dirty_failed_guards() -> 
 #[test]
 fn wave3b_regression_lognormal_qq_normal_only_tab_and_mv_anova_homoscedasticity() -> TestResult {
     let num = |value: f64| ResultCell::Number { value, prefix: None, units: None };
+    let normal_only_res = |res_id: &str, ds: &DataSheet, col_name: &str, pairs: &[(f64, f64)]| -> TestResult<ResultSheet> {
+        let an = AnalysisSpec::new(
+            SheetId::new(res_id),
+            ds.id.clone(),
+            AnalysisKind::DescriptiveStats(DescriptiveSpec { emit_qq_tabs: true, ..Default::default() }),
+        )?;
+        let mut res = ResultSheet::new(an)?;
+        res.status = ResultStatus::UpToDate;
+        res.tabs.push(ResultTab {
+            id: String::from("normal-qq"),
+            title: String::from("Normal Q-Q"),
+            kind: ResultTabKind::NormalQq,
+            column_headers: ["Data Set", "Order Index", "Normal Expected", "Normal Observed"].into_iter().map(String::from).collect(),
+            row_labels: Vec::new(),
+            rows: pairs
+                .iter()
+                .enumerate()
+                .map(|(i, &(e, o))| vec![ResultCell::Text(String::from(col_name)), num((i + 1) as f64), num(e), num(o)])
+                .collect(),
+            footnotes: Vec::new(),
+        });
+        Ok(res)
+    };
 
     // Regression 1: LognormalQqPlot must NOT silently plot linear Normal Q-Q coordinates when a
     // linked ResultSheet has only a Normal-only `ResultTabKind::NormalQq` tab (no "lognormal"/"ln(" headers).
     // Case 1A: source has negative values -> falls through to raw lognormal validation and rejects with `non_positive_lognormal_qq`.
-    let mut col_neg = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 5)?;
-    col_neg.data_sets[0].title = String::from("Signed");
-    for (r, v) in [-2.0, -0.5, 1.0, 2.5, 4.0].into_iter().enumerate() {
-        col_neg.data_sets[0].cells[r][0] = Cell::number(v);
-    }
-    let ds_neg = DataSheet::new(SheetId::new("col-neg"), "Signed", TableArchetype::Column(col_neg))?;
-    let normal_only_tab = ResultTab {
-        id: String::from("normal-qq"),
-        title: String::from("Normal Q-Q"),
-        kind: ResultTabKind::NormalQq,
-        column_headers: vec![String::from("Data Set"), String::from("Order Index"), String::from("Normal Expected"), String::from("Normal Observed")],
-        row_labels: Vec::new(),
-        rows: [(-1.2, -2.0), (-0.5, -0.5), (0.0, 1.0), (0.5, 2.5), (1.2, 4.0)]
-            .into_iter()
-            .enumerate()
-            .map(|(i, (e, o))| vec![ResultCell::Text(String::from("Signed")), num((i + 1) as f64), num(e), num(o)])
-            .collect(),
-        footnotes: Vec::new(),
-    };
-    let an_neg = AnalysisSpec::new(
-        SheetId::new("res-norm-only-neg"),
-        ds_neg.id.clone(),
-        AnalysisKind::DescriptiveStats(DescriptiveSpec { emit_qq_tabs: true, ..Default::default() }),
-    )?;
-    let mut res_neg = ResultSheet::new(an_neg)?;
-    res_neg.status = ResultStatus::UpToDate;
-    res_neg.tabs.push(normal_only_tab);
-    let mut doc_r1 = ProjectDocument::default();
-    doc_r1.add_data_sheet(ds_neg.clone())?;
-    doc_r1.add_result_sheet(res_neg.clone())?;
+    let ds_neg = col_sheet("col-neg", "Signed", &[("Signed", &[-2.0, -0.5, 1.0, 2.5, 4.0])])?;
+    let res_neg = normal_only_res("res-norm-only-neg", &ds_neg, "Signed", &[(-1.2, -2.0), (-0.5, -0.5), (0.0, 1.0), (0.5, 2.5), (1.2, 4.0)])?;
+    let mut doc_r1 = doc_with_sheets(vec![ds_neg.clone()], vec![res_neg.clone()])?;
     let g_r1a = diag_graph("g-lnqq-neg-normal-tab", &ds_neg, res_neg.id.clone(), DiagnosticPlotKind::LognormalQqPlot)?;
     let s_r1a = compile_checked_deterministic(&g_r1a, &doc_r1, "lnqq-normal-only-tab-neg")?;
     assert!(s_r1a.plotted_points.is_empty(), "must not plot linear Normal Q-Q rows for negative data");
-    assert!(
-        s_r1a.warnings.iter().any(|w| w.code == "non_positive_lognormal_qq"),
-        "expected non_positive_lognormal_qq warning, got {:?}",
-        s_r1a.warnings
-    );
+    assert_warning_codes(&s_r1a, &["non_positive_lognormal_qq"], "lnqq-normal-only-tab-neg");
 
     // Case 1B: strictly positive skewed data with a Normal-only Q-Q tab -> falls through to true ln(Y) Blom quantiles.
-    let mut col_pos = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 5)?;
-    col_pos.data_sets[0].title = String::from("PosSkew");
-    for (r, v) in [1.0, 2.5, 6.0, 18.0, 55.0].into_iter().enumerate() {
-        col_pos.data_sets[0].cells[r][0] = Cell::number(v);
-    }
-    let ds_pos = DataSheet::new(SheetId::new("col-pos"), "PosSkew", TableArchetype::Column(col_pos))?;
-    let normal_only_pos_tab = ResultTab {
-        id: String::from("normal-qq"),
-        title: String::from("Normal Q-Q"),
-        kind: ResultTabKind::NormalQq,
-        column_headers: vec![String::from("Data Set"), String::from("Order Index"), String::from("Normal Expected"), String::from("Normal Observed")],
-        row_labels: Vec::new(),
-        rows: [(0.0, 1.0), (10.0, 2.5), (20.0, 6.0), (35.0, 18.0), (50.0, 55.0)]
-            .into_iter()
-            .enumerate()
-            .map(|(i, (e, o))| vec![ResultCell::Text(String::from("PosSkew")), num((i + 1) as f64), num(e), num(o)])
-            .collect(),
-        footnotes: Vec::new(),
-    };
-    let an_pos = AnalysisSpec::new(
-        SheetId::new("res-norm-only-pos"),
-        ds_pos.id.clone(),
-        AnalysisKind::DescriptiveStats(DescriptiveSpec { emit_qq_tabs: true, ..Default::default() }),
-    )?;
-    let mut res_pos = ResultSheet::new(an_pos)?;
-    res_pos.status = ResultStatus::UpToDate;
-    res_pos.tabs.push(normal_only_pos_tab);
+    let ds_pos = col_sheet("col-pos", "PosSkew", &[("PosSkew", &[1.0, 2.5, 6.0, 18.0, 55.0])])?;
+    let res_pos = normal_only_res("res-norm-only-pos", &ds_pos, "PosSkew", &[(0.0, 1.0), (10.0, 2.5), (20.0, 6.0), (35.0, 18.0), (50.0, 55.0)])?;
     doc_r1.add_data_sheet(ds_pos.clone())?;
     doc_r1.add_result_sheet(res_pos.clone())?;
     let g_r1b = diag_graph("g-lnqq-pos-normal-tab", &ds_pos, res_pos.id.clone(), DiagnosticPlotKind::LognormalQqPlot)?;
@@ -1151,14 +808,18 @@ fn wave3b_regression_lognormal_qq_normal_only_tab_and_mv_anova_homoscedasticity(
     // Regression 2: HomoscedasticityPlot on OneWayAnova with MultipleVariablesTable treats each
     // selected numeric column as a group (mirroring `extract_numeric_columns`), skipping Categorical/Label.
     let mut mv_anova = MultipleVariablesTable::new(4, 5)?;
-    mv_anova.variables[0].title = String::from("GroupA");
-    mv_anova.variables[0].lock_role(VariableRole::Continuous);
-    mv_anova.variables[1].title = String::from("GroupB");
-    mv_anova.variables[1].lock_role(VariableRole::Continuous);
-    mv_anova.variables[2].title = String::from("GroupC");
-    mv_anova.variables[2].lock_role(VariableRole::Continuous);
-    mv_anova.variables[3].title = String::from("BatchTag");
-    mv_anova.variables[3].lock_role(VariableRole::Categorical);
+    for (i, (title, role)) in [
+        ("GroupA", VariableRole::Continuous),
+        ("GroupB", VariableRole::Continuous),
+        ("GroupC", VariableRole::Continuous),
+        ("BatchTag", VariableRole::Categorical),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        mv_anova.variables[i].title = String::from(title);
+        mv_anova.variables[i].lock_role(role);
+    }
     for r in 0..5 {
         mv_anova.variables[0].cells[r] = Cell::number(10.0 + r as f64 * 0.5);
         mv_anova.variables[1].cells[r] = Cell::number(20.0 + r as f64 * 1.5);
@@ -1175,18 +836,15 @@ fn wave3b_regression_lognormal_qq_normal_only_tab_and_mv_anova_homoscedasticity(
     an_mv_log.selected_data_sets = vec![0, 2];
     let res_mv_log = run_one_way_anova(&ds_mv_anova, &an_mv_log, &ow_log)?;
 
-    let mut doc_r2 = ProjectDocument::default();
-    doc_r2.add_data_sheet(ds_mv_anova.clone())?;
-    doc_r2.add_result_sheet(res_mv_ord.clone())?;
-    doc_r2.add_result_sheet(res_mv_log.clone())?;
+    let doc_r2 = doc_with_sheets(vec![ds_mv_anova.clone()], vec![res_mv_ord.clone(), res_mv_log.clone()])?;
 
     let g_mv_ord = diag_graph("g-mv-homo-ord", &ds_mv_anova, res_mv_ord.id.clone(), DiagnosticPlotKind::HomoscedasticityPlot)?;
     let s_mv_ord = compile_checked_deterministic(&g_mv_ord, &doc_r2, "mv-oneway-ordinary-homoscedasticity")?;
     assert!(s_mv_ord.warnings.is_empty(), "mv one-way ordinary warnings: {:?}", s_mv_ord.warnings);
     assert_eq!(s_mv_ord.plotted_points.len(), 15, "expected 3 numeric columns x 5 rows = 15 points");
-    assert!(s_mv_ord.plotted_points.iter().any(|p| p.series_label == "GroupA"));
-    assert!(s_mv_ord.plotted_points.iter().any(|p| p.series_label == "GroupB"));
-    assert!(s_mv_ord.plotted_points.iter().any(|p| p.series_label == "GroupC"));
+    for grp in ["GroupA", "GroupB", "GroupC"] {
+        assert!(s_mv_ord.plotted_points.iter().any(|p| p.series_label == grp));
+    }
     assert!(s_mv_ord.plotted_points.iter().all(|p| p.series_label != "X" && p.series_label != "Y"));
 
     let g_mv_log = diag_graph("g-mv-homo-log", &ds_mv_anova, res_mv_log.id.clone(), DiagnosticPlotKind::HomoscedasticityPlot)?;
@@ -1731,12 +1389,7 @@ fn fa_sec09_10_forest_margin_log_floor_and_reciprocal_overlay() -> TestResult {
     }
 
     // 2. XY Reciprocal scale FittedCurveOverlay spanning zero (-5..=5) resamples positive [1..=5] cleanly.
-    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3)?;
-    for (r, (x, y)) in [(1.0, 2.0), (2.5, 4.0), (5.0, 8.0)].into_iter().enumerate() {
-        xy.x_cells[r][0] = Cell::number(x);
-        xy.data_sets[0].cells[r][0] = Cell::number(y);
-    }
-    let xy_ds = DataSheet::new(SheetId::new("xy-rec"), "Recip", TableArchetype::Xy(xy))?;
+    let xy_ds = xy_single_sheet("xy-rec", "Recip", &[1.0, 2.5, 5.0], &[2.0, 4.0, 8.0])?;
     doc.add_data_sheet(xy_ds.clone())?;
     let mut fit_res = ResultSheet::new(AnalysisSpec::new(
         SheetId::new("res-rec"),
@@ -1756,7 +1409,7 @@ fn fa_sec09_10_forest_margin_log_floor_and_reciprocal_overlay() -> TestResult {
     });
     doc.add_result_sheet(fit_res)?;
 
-    let mut g_rec = GraphSheet::new_uninitialized_for_data(SheetId::new("g-rec"), &xy_ds)?;
+    let mut g_rec = graph_for("g-rec", &xy_ds, xy_ds.id.clone(), GraphKind::Xy)?;
     g_rec.spec.x_axis.segments[0].scale = AxisScale::Reciprocal;
     g_rec.spec.x_axis.segments[0].min = Some(1.0);
     g_rec.spec.x_axis.segments[0].max = Some(5.0);
@@ -1778,9 +1431,9 @@ fn fa_sec09_10_forest_margin_log_floor_and_reciprocal_overlay() -> TestResult {
 
 fn compile_column_heatmap(rows: &[[Option<Cell>; 3]]) -> TestRes<ChartScene> {
     let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, rows.len())?;
-    table.data_sets[0].title = String::from("C1");
-    table.data_sets[1].title = String::from("C2");
-    table.data_sets[2].title = String::from("C3");
+    for (c, title) in ["C1", "C2", "C3"].into_iter().enumerate() {
+        table.data_sets[c].title = String::from(title);
+    }
     for (r, row) in rows.iter().enumerate() {
         for (c, cell_opt) in row.iter().enumerate() {
             if let Some(cell) = cell_opt {
@@ -1789,47 +1442,25 @@ fn compile_column_heatmap(rows: &[[Option<Cell>; 3]]) -> TestRes<ChartScene> {
         }
     }
     let ds = DataSheet::new(SheetId::new("col_hm"), "HM", TableArchetype::Column(table))?;
-    let mut spec = GraphSpec::default_for_data_sheet(&ds);
-    spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap);
-    let mut doc = make_doc("HM")?;
-    doc.add_data_sheet(ds)?;
-    let graph = GraphSheet {
-        id: SheetId::new("g_hm"),
-        title: String::from("HM"),
-        initialized: true,
-        spec,
-        floating_notes: Vec::new(),
-        color_tag: None,
-        origin: None,
-    };
-    doc.add_graph_sheet(graph.clone())?;
+    let graph = graph_for("g_hm", &ds, ds.id.clone(), GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap))?;
+    let doc = doc_with_sheets(vec![ds], vec![])?;
     Ok(compile_graph(&graph, &doc)?)
 }
 
 #[test]
 fn r1_x2_07_heatmap_missing_and_excluded_cells_not_coerced_to_zero() -> TestRes {
-    let missing_rows = [
-        [Some(Cell::number(10.0)), Some(Cell::number(20.0)), Some(Cell::number(30.0))],
-        [Some(Cell::number(40.0)), Some(Cell::number(50.0)), Some(Cell::number(60.0))],
-        [Some(Cell::number(70.0)), Some(Cell::number(80.0)), Some(Cell::number(90.0))],
-        [Some(Cell::number(100.0)), None, Some(Cell::number(120.0))],
-    ];
-    let zero_rows = [
-        [Some(Cell::number(10.0)), Some(Cell::number(20.0)), Some(Cell::number(30.0))],
-        [Some(Cell::number(40.0)), Some(Cell::number(50.0)), Some(Cell::number(60.0))],
-        [Some(Cell::number(70.0)), Some(Cell::number(80.0)), Some(Cell::number(90.0))],
-        [Some(Cell::number(100.0)), Some(Cell::number(0.0)), Some(Cell::number(120.0))],
-    ];
-    let excluded_rows = [
-        [Some(Cell::number(10.0)), Some(Cell::number(20.0)), Some(Cell::number(30.0))],
-        [Some(Cell::number(40.0)), Some(Cell::number(50.0)), Some(Cell::number(60.0))],
-        [Some(Cell::number(70.0)), Some(Cell::number(80.0)), Some(Cell::number(90.0))],
-        [Some(Cell::number(100.0)), Some(Cell::excluded_number(0.0)), Some(Cell::number(120.0))],
-    ];
+    let make_rows = |cell_3_1: Option<Cell>| {
+        [
+            [Some(Cell::number(10.0)), Some(Cell::number(20.0)), Some(Cell::number(30.0))],
+            [Some(Cell::number(40.0)), Some(Cell::number(50.0)), Some(Cell::number(60.0))],
+            [Some(Cell::number(70.0)), Some(Cell::number(80.0)), Some(Cell::number(90.0))],
+            [Some(Cell::number(100.0)), cell_3_1, Some(Cell::number(120.0))],
+        ]
+    };
 
-    let missing_scene = compile_column_heatmap(&missing_rows)?;
-    let zero_scene = compile_column_heatmap(&zero_rows)?;
-    let excluded_scene = compile_column_heatmap(&excluded_rows)?;
+    let missing_scene = compile_column_heatmap(&make_rows(None))?;
+    let zero_scene = compile_column_heatmap(&make_rows(Some(Cell::number(0.0))))?;
+    let excluded_scene = compile_column_heatmap(&make_rows(Some(Cell::excluded_number(0.0))))?;
 
     assert_ne!(missing_scene.primitives, zero_scene.primitives, "missing heatmap cell must differ from 0.0");
     assert_eq!(excluded_scene.primitives, missing_scene.primitives, "excluded cell must render like missing cell");
@@ -1857,7 +1488,7 @@ fn r1_x2_07_heatmap_missing_and_excluded_cells_not_coerced_to_zero() -> TestRes 
 
     // All-missing heatmap must warn cleanly and emit empty open frame.
     let all_missing_scene = compile_column_heatmap(&[[None, None, None], [None, None, None]])?;
-    assert!(all_missing_scene.warnings.iter().any(|w| w.code == "empty_heatmap"));
+    assert_warning_codes(&all_missing_scene, &["empty_heatmap"], "all-missing heatmap");
     Ok(())
 }
 
@@ -2024,31 +1655,10 @@ fn r1_x2_07_heatmap_pairwise_complete_clustering_and_grouped_and_correlation_mis
 
 #[test]
 fn r1_s08_11_malformed_dendrogram_tabs_do_not_panic_under_compile_graph() {
-    let poisoned_rows = vec![
-        vec![
-            ResultCell::Number { value: -1e300, prefix: None, units: None },
-            ResultCell::Number { value: 1e300, prefix: None, units: None },
-            ResultCell::Number { value: 0.4, prefix: None, units: None },
-            ResultCell::Number { value: 2.0, prefix: None, units: None },
-        ],
-        vec![
-            ResultCell::Number { value: -1.5, prefix: None, units: None },
-            ResultCell::Number { value: isize::MIN as f64, prefix: None, units: None },
-            ResultCell::Number { value: f64::NAN, prefix: None, units: None },
-            ResultCell::Number { value: 3.0, prefix: None, units: None },
-        ],
-    ];
+    let poisoned_rows: &[&[f64]] = &[&[-1e300, 1e300, 0.4, 2.0], &[-1.5, isize::MIN as f64, f64::NAN, 3.0]];
 
     // 1. CorrelationMatrix heatmap with poisoned `hierarchical-dendrogram` tab.
-    let mut mv_corr = MultipleVariablesTable::new(3, 3).unwrap();
-    for c in 0..3 {
-        mv_corr.variables[c].title = format!("V{}", c + 1);
-        mv_corr.variables[c].role = VariableRole::Continuous;
-        for r in 0..3 {
-            mv_corr.variables[c].cells[r] = Cell::number(((r * 3 + c) as f64) + 1.0);
-        }
-    }
-    let ds_corr = DataSheet::new("d-corr", "Corr", TableArchetype::MultipleVariables(mv_corr)).unwrap();
+    let ds_corr = mv_num_sheet("d-corr", "Corr", &["V1", "V2", "V3"], &[&[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0], &[7.0, 8.0, 9.0]]).unwrap();
     let corr_spec = AnalysisSpec::new(
         SheetId::new("res-corr"),
         SheetId::new("d-corr"),
@@ -2057,49 +1667,25 @@ fn r1_s08_11_malformed_dendrogram_tabs_do_not_panic_under_compile_graph() {
     .unwrap();
     let mut corr_res = ResultSheet::new(corr_spec).unwrap();
     corr_res.status = ResultStatus::UpToDate;
-    corr_res.tabs.push(ResultTab {
-        id: String::from("corr"),
-        title: String::from("Correlation"),
-        kind: ResultTabKind::MainSummary,
-        column_headers: vec![String::from("V1"), String::from("V2"), String::from("V3")],
-        row_labels: vec![String::from("V1"), String::from("V2"), String::from("V3")],
-        rows: vec![
-            vec![
-                ResultCell::Number { value: 1.0, prefix: None, units: None },
-                ResultCell::Number { value: 0.4, prefix: None, units: None },
-                ResultCell::Number { value: -0.2, prefix: None, units: None },
-            ],
-            vec![
-                ResultCell::Number { value: 0.4, prefix: None, units: None },
-                ResultCell::Number { value: 1.0, prefix: None, units: None },
-                ResultCell::Number { value: 0.7, prefix: None, units: None },
-            ],
-            vec![
-                ResultCell::Number { value: -0.2, prefix: None, units: None },
-                ResultCell::Number { value: 0.7, prefix: None, units: None },
-                ResultCell::Number { value: 1.0, prefix: None, units: None },
-            ],
-        ],
-        footnotes: Vec::new(),
-    });
-    corr_res.tabs.push(ResultTab {
-        id: String::from("hierarchical-dendrogram"),
-        title: String::from("Dendrogram"),
-        kind: ResultTabKind::MainSummary,
-        column_headers: vec![String::from("Left"), String::from("Right"), String::from("Distance"), String::from("Size")],
-        row_labels: vec![String::from("Step 1"), String::from("Step 2")],
-        rows: poisoned_rows.clone(),
-        footnotes: Vec::new(),
-    });
-    let mut corr_doc = ProjectDocument::new("Corr Poisoned Dendro").unwrap();
-    corr_doc.add_data_sheet(ds_corr.clone()).unwrap();
-    corr_doc.add_result_sheet(corr_res).unwrap();
-    let mut corr_graph = GraphSheet::new_uninitialized_for_data("g-corr", &ds_corr).unwrap();
-    corr_graph.initialized = true;
-    corr_graph.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap);
-    corr_graph.spec.primary_source_sheet_id = SheetId::new("res-corr");
-    let corr_scene = compile_guarded(corr_doc, corr_graph);
-    assert_all_primitives_finite(&corr_scene);
+    corr_res.tabs.push(numeric_result_tab(
+        "corr",
+        "Correlation",
+        ResultTabKind::MainSummary,
+        &["V1", "V2", "V3"],
+        &["V1", "V2", "V3"],
+        &[&[1.0, 0.4, -0.2], &[0.4, 1.0, 0.7], &[-0.2, 0.7, 1.0]],
+    ));
+    corr_res.tabs.push(numeric_result_tab(
+        "hierarchical-dendrogram",
+        "Dendrogram",
+        ResultTabKind::MainSummary,
+        &["Left", "Right", "Distance", "Size"],
+        &["Step 1", "Step 2"],
+        poisoned_rows,
+    ));
+    let corr_doc = doc_with_sheets(vec![ds_corr.clone()], vec![corr_res]).unwrap();
+    let corr_graph = graph_for("g-corr", &ds_corr, SheetId::new("res-corr"), GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap)).unwrap();
+    assert_all_primitives_finite(&compile_guarded(corr_doc, corr_graph));
 
     // 2. Clustering heatmap with 130 rows (> 128 internal clustering cap) and poisoned 129-row `hierarchical-dendrogram` tab.
     let n_rows = 130usize;
@@ -2131,33 +1717,16 @@ fn r1_s08_11_malformed_dendrogram_tabs_do_not_panic_under_compile_graph() {
     .unwrap();
     let mut cl_res = ResultSheet::new(cl_spec).unwrap();
     cl_res.status = ResultStatus::UpToDate;
-    let mut bad_rows = Vec::with_capacity(n_rows - 1);
-    bad_rows.push(poisoned_rows[0].clone());
+    let mut bad_rows_num: Vec<Vec<f64>> = Vec::with_capacity(n_rows - 1);
+    bad_rows_num.push(poisoned_rows[0].to_vec());
     for step in 1..(n_rows - 1) {
-        bad_rows.push(vec![
-            ResultCell::Number { value: -((step + 1) as f64), prefix: None, units: None },
-            ResultCell::Number { value: (step - 1) as f64, prefix: None, units: None },
-            ResultCell::Number { value: 1.0, prefix: None, units: None },
-            ResultCell::Number { value: (step + 2) as f64, prefix: None, units: None },
-        ]);
+        bad_rows_num.push(vec![-((step + 1) as f64), (step - 1) as f64, 1.0, (step + 2) as f64]);
     }
-    cl_res.tabs.push(ResultTab {
-        id: String::from("hierarchical-dendrogram"),
-        title: String::from("Dendrogram"),
-        kind: ResultTabKind::MainSummary,
-        column_headers: Vec::new(),
-        row_labels: Vec::new(),
-        rows: bad_rows,
-        footnotes: Vec::new(),
-    });
-    let mut cl_doc = ProjectDocument::new("Cluster Poisoned Dendro").unwrap();
-    cl_doc.add_data_sheet(ds_clust.clone()).unwrap();
-    cl_doc.add_result_sheet(cl_res).unwrap();
-    let mut cl_graph = GraphSheet::new_uninitialized_for_data("g-cl", &ds_clust).unwrap();
-    cl_graph.initialized = true;
-    cl_graph.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap);
-    let cl_scene = compile_guarded(cl_doc, cl_graph);
-    assert_all_primitives_finite(&cl_scene);
+    let bad_slices: Vec<&[f64]> = bad_rows_num.iter().map(Vec::as_slice).collect();
+    cl_res.tabs.push(numeric_result_tab("hierarchical-dendrogram", "Dendrogram", ResultTabKind::MainSummary, &[], &[], &bad_slices));
+    let cl_doc = doc_with_sheets(vec![ds_clust.clone()], vec![cl_res]).unwrap();
+    let cl_graph = graph_for("g-cl", &ds_clust, ds_clust.id.clone(), GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap)).unwrap();
+    assert_all_primitives_finite(&compile_guarded(cl_doc, cl_graph));
 }
 
 #[test]
