@@ -499,11 +499,14 @@ fn estimation_plot_cross_checks_ratio_nonparametric_oracles_and_missing_ci() {
     let mut b_sorted = b.to_vec();
     b_sorted.sort_by(f64::total_cmp);
     let med_b = 0.5 * (b_sorted[b_sorted.len() / 2 - 1] + b_sorted[b_sorted.len() / 2]);
-    // Independent R 4.6.1 `stats::wilcox.test`, `stats::qwilcox`, & exact binomial sign-test
-    // order-statistic 95% CIs for a = [10, 11, 12, 10.5, 11.5, 11], b = [14, 18, 12, 16, 20, 15]:
-    //   Mann-Whitney HL:   est = -4.5, exact Moses order-stat CI (qwilcox(0.025,6,6)=5 -> d[5], d[32]) = (-8.5, -1.5)
-    //   Wilcoxon paired:   est = -4.75, exact Walsh order-stat CI (qsignrank(0.025,6)=1 -> w[1], w[21]) = (-8.5, 0.0)
-    //   Paired sign test:  est = -4.75, exact binomial 95% CI (d[1], d[6]) = (-8.5, 0.0)
+    // Independent R 4.6.1 order-statistic references for a = [10, 11, 12, 10.5, 11.5, 11],
+    // b = [14, 18, 12, 16, 20, 15] (paired diffs d = [-8.5, -7, -5.5, -4, -4, 0]):
+    //   Mann-Whitney HL:   median(outer(a, b, "-")) = -4.5; tied-sample normal-approx Moses rank
+    //                      k = floor(mn/2 - qnorm(0.975)*sqrt(mn(m+n+1)/12)) = 5 -> (d[5], d[32]) = (-8.5, -1.5)
+    //                      (unlike untied exact qwilcox(0.025, 6, 6) = 6 -> (-8.0, -2.0))
+    //   Wilcoxon paired:   Walsh pseudomedian = -4.75; n=6 all-pair Walsh order-stat CI
+    //                      (qsignrank(0.025, 6) = 1 -> w[1], w[21]) = (-8.5, 0.0)
+    //   Paired sign test:  median(d) = -4.75; exact binomial 95% CI (pbinom(0, 6, 0.5) = 0.0156 -> d[1], d[6]) = (-8.5, 0.0)
     let nonparam_cases = [
         (TwoGroupMethod::MannWhitneyU, false, -4.5, (-8.5, -1.5)),
         (TwoGroupMethod::WilcoxonSignedRank, true, -4.75, (-8.5, 0.0)),

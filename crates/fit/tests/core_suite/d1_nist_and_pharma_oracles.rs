@@ -863,12 +863,12 @@ fn deming_model_ii_and_weighting_and_poisson_and_robust_oracles() {
         let yk = 1.0 + 2.0 * xk;
         dem_pts.extend([DataPoint::xy(xk + 1.5, yk), DataPoint::xy(xk - 1.5, yk), DataPoint::xy(xk, yk + 1.5), DataPoint::xy(xk, yk - 1.5)]);
     }
-    // Independent `scipy.odr.ODR` orthogonal-distance reference (`crates/fit/tests/reference/r18_5_deming_scipy_odr.py` §2).
+    // Independent `scipy.odr.ODR` + LAPACK SVD orthogonal-distance reference (`crates/fit/tests/reference/r18_5_deming_scipy_odr.py` §2).
     let dem = deming_regression(&dem_pts, &DemingOptions { variance_ratio_lambda: 1.0, ..Default::default() }).unwrap();
     assert_approx_eq(dem.slope, 2.0, 1e-12, 1e-12, "Deming slope");
     assert_approx_eq(dem.intercept, 1.0, 1e-12, 1e-12, "Deming intercept");
-    assert_approx_eq(dem.se_slope, 0.318_891_970_060_942, 1e-5, 1e-5, "Deming SE slope");
-    assert_approx_eq(dem.se_intercept, 0.665_806_858_256_764, 1e-5, 1e-5, "Deming SE intercept");
+    assert_approx_eq(dem.se_slope, 0.318_893_009_188_171, 0.0, 1e-11, "Deming SE slope");
+    assert_approx_eq(dem.se_intercept, 0.665_808_002_806_935, 0.0, 1e-11, "Deming SE intercept");
     let ols = simple_linear_regression(&dem_pts, &Default::default()).unwrap();
     assert!(ols.slope < 1.95 && (dem.slope - 2.0).abs() < (ols.slope - 2.0).abs());
     assert!(dem.ci_slope.0 < dem.slope && dem.slope < dem.ci_slope.1);
@@ -1356,8 +1356,8 @@ fn noisy_pharma_kinetics_nls_oracles_verify_nonzero_rss_se_and_df() {
         ("HillSlope", 1.380_992_851_700, 0.040_230_914_054),
     ] {
         let p = find_param_ds(&f4, 0, name);
-        assert_approx_eq(p.estimate, est, 1e-4, 1e-4, &format!("Noisy4PL {name} est"));
-        assert_approx_eq(p.se, se, 1e-4, 2e-3, &format!("Noisy4PL {name} SE"));
+        assert_approx_eq(p.estimate, est, 0.0, 1e-4, &format!("Noisy4PL {name} est"));
+        assert_approx_eq(p.se, se, 0.0, 2e-3, &format!("Noisy4PL {name} SE"));
     }
 
     // 2. Noisy Michaelis-Menten (df = 7, RSS = 17.643017020162)
@@ -1367,11 +1367,11 @@ fn noisy_pharma_kinetics_nls_oracles_verify_nonzero_rss_se_and_df() {
     let fmm = fit_with(get_builtin_model("michaelis_menten").unwrap().as_ref(), &[series_xy(0, "NoisyMM", &xmm, &ymm)], &cfg);
     assert_converged(&fmm, "NoisyMM");
     assert_eq!(fmm.df, 7);
-    assert_approx_eq(fmm.rss, 17.643_017_020_162, 1e-5, 1e-5, "NoisyMM RSS");
+    assert_approx_eq(fmm.rss, 17.643_017_020_162, 0.0, 1e-5, "NoisyMM RSS");
     for (name, est, se) in [("Vmax", 119.671_917_974_476, 1.266_279_845_808), ("Km", 6.431_553_892_641, 0.259_840_660_691)] {
         let p = find_param_ds(&fmm, 0, name);
-        assert_approx_eq(p.estimate, est, 1e-4, 1e-4, &format!("NoisyMM {name} est"));
-        assert_approx_eq(p.se, se, 1e-4, 2e-3, &format!("NoisyMM {name} SE"));
+        assert_approx_eq(p.estimate, est, 0.0, 1e-4, &format!("NoisyMM {name} est"));
+        assert_approx_eq(p.se, se, 0.0, 2e-3, &format!("NoisyMM {name} SE"));
     }
 
     // 3. Noisy 1-phase decay (df = 7, RSS = 6.776861437551)
@@ -1381,14 +1381,14 @@ fn noisy_pharma_kinetics_nls_oracles_verify_nonzero_rss_se_and_df() {
     let fd = fit_with(get_builtin_model("one_phase_decay").unwrap().as_ref(), &[series_xy(0, "Noisy1P", &xd, &yd)], &cfg);
     assert_converged(&fd, "Noisy1P");
     assert_eq!(fd.df, 7);
-    assert_approx_eq(fd.rss, 6.776_861_437_551, 1e-5, 1e-5, "Noisy1P RSS");
+    assert_approx_eq(fd.rss, 6.776_861_437_551, 0.0, 1e-5, "Noisy1P RSS");
     for (name, est, se) in [
         ("Y0", 100.105_696_310_797, 0.776_102_874_584),
         ("Plateau", 14.972_015_557_419, 0.566_588_606_768),
         ("K", 0.349_772_555_552, 0.009_474_694_528),
     ] {
         let p = find_param_ds(&fd, 0, name);
-        assert_approx_eq(p.estimate, est, 1e-4, 1e-4, &format!("Noisy1P {name} est"));
-        assert_approx_eq(p.se, se, 1e-4, 2e-3, &format!("Noisy1P {name} SE"));
+        assert_approx_eq(p.estimate, est, 0.0, 1e-4, &format!("Noisy1P {name} est"));
+        assert_approx_eq(p.se, se, 0.0, 2e-3, &format!("Noisy1P {name} SE"));
     }
 }

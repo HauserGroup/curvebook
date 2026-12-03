@@ -45,7 +45,9 @@ sd1 <- survdiff(Surv(t_cr, e_cr) ~ g_cr, rho = 1)
 cat(sprintf("survdiff no-CR rho=0: chi2=%.12f p=%.15e\n", sd0$chisq, pchisq(sd0$chisq, 2, lower.tail = FALSE)))
 cat(sprintf("survdiff no-CR rho=1: chi2=%.12f p=%.15e\n", sd1$chisq, pchisq(sd1$chisq, 2, lower.tail = FALSE)))
 
-# Gray (1988) K-sample test on 2-arm competing-risks fixture (rho=0 and rho=1)
+# Gray (1988) §2 K-sample test on 2-arm competing-risks fixture (rho=0 and rho=1).
+# Note: `gray_test_r` evaluates Gray (1988) directly when the optional CRAN package
+# `cmprsk` is not installed; if `cmprsk` is installed, cross-checks `cmprsk::cuminc`.
 gray_test_r <- function(arms, cause = 1, rho = 0) {
   k <- length(arms)
   ev_times <- sort(unique(unlist(lapply(arms, function(df) df$t[df$s != 0]))))
@@ -116,6 +118,16 @@ g_c0 <- gray_test_r(cr_arms, cause = 2, rho = 0)
 cat(sprintf("Gray primary rho=0:   chi2=%.12f p=%.15e\n", g_p0["chi2"], g_p0["p"]))
 cat(sprintf("Gray primary rho=1:   chi2=%.12f p=%.15e\n", g_p1["chi2"], g_p1["p"]))
 cat(sprintf("Gray competing rho=0: chi2=%.12f p=%.15e\n", g_c0["chi2"], g_c0["p"]))
+if (requireNamespace("cmprsk", quietly = TRUE)) {
+  cr_t <- c(cr_arms[[1]]$t, cr_arms[[2]]$t)
+  cr_s <- c(cr_arms[[1]]$s, cr_arms[[2]]$s)
+  cr_g <- c(rep(1L, nrow(cr_arms[[1]])), rep(2L, nrow(cr_arms[[2]])))
+  for (rho_v in c(0, 1)) {
+    ci_cm <- cmprsk::cuminc(cr_t, cr_s, cr_g, rho = rho_v)
+    cat(sprintf("cmprsk::cuminc(rho=%d) cause1 chi2=%.12f p=%.15e\n",
+                rho_v, ci_cm$Tests[1, "stat"], ci_cm$Tests[1, "pv"]))
+  }
+}
 
 cat("\n=== 4. d1_reference_oracles.rs (issue_78, issue_76, 1-sample Wilcoxon) ===\n")
 x_norm <- c(10.2, 9.8, 10.5, 11.1, 9.4, 10.0, 10.7, 9.9, 10.3, 10.1, 9.6, 10.8)
@@ -136,8 +148,12 @@ mse78 <- summary(fit78)[[1]]["Residuals", "Mean Sq"]
 se78 <- sqrt(mse78 * 2 / 5)
 m78 <- sapply(g78, mean)
 raw78 <- sapply(c("TrtA", "TrtB", "TrtC"), function(k) 2 * pt(-abs(m78[k] - m78["Ctrl"]) / se78, 16))
+sidak_p <- function(p, m) -expm1(m * log1p(-p))
+
 cat(sprintf("issue_78 ow: se=%.15f raw_p=%s\n", se78, paste(sprintf("%.15e", raw78), collapse = ", ")))
 cat(sprintf("issue_78 bonf_p=%s\n", paste(sprintf("%.15e", p.adjust(raw78, "bonferroni")), collapse = ", ")))
+cat(sprintf("issue_78 sidak_p=%s\n", paste(sprintf("%.15e", sidak_p(raw78, 3)), collapse = ", ")))
+cat(sprintf("issue_78 holm_sidak_p=%s\n", paste(sprintf("%.15e", c(sidak_p(raw78[1], 3), sidak_p(raw78[2], 2), raw78[3])), collapse = ", ")))
 cat(sprintf("issue_78 qt(bonf/sidak/lsd,16)=%.15f, %.15f, %.15f\n",
             qt(1 - 0.05 / 6, 16), qt(1 - (1 - 0.95^(1/3)) / 2, 16), qt(0.975, 16)))
 
@@ -167,7 +183,7 @@ w78 <- list(
   Trt3 = c(10.4, 11.1, 10.2, 10.9, 10.6)
 )
 p_w78 <- sapply(2:4, function(i) t.test(w78[[i]], w78[[1]], var.equal = FALSE)$p.value)
-cat("issue_78 Welch T2 (m=3 Sidak):", sprintf("%.15e", 1 - (1 - p_w78)^3), "\n")
+cat("issue_78 Welch T2 (m=3 Sidak):", sprintf("%.15e", sidak_p(p_w78, 3)), "\n")
 
 # issue_76_one_way selected pairs (G1,G2), (G2,G4), (G1,G4)
 g76 <- list(
@@ -186,14 +202,16 @@ raw76 <- c(
   2 * pt(-abs(m76["G1"] - m76["G4"]) / se76, 12)
 )
 cat(sprintf("issue_76 ow: se=%.15f raw_p=%s\n", se76, paste(sprintf("%.15e", raw76), collapse = ", ")))
+cat(sprintf("issue_76 sidak_p=%s\n", paste(sprintf("%.15e", sidak_p(raw76, 3)), collapse = ", ")))
+cat(sprintf("issue_76 holm_sidak_p=%s\n", paste(sprintf("%.15e", c(raw76[1], sidak_p(raw76[2], 2), sidak_p(raw76[3], 3))), collapse = ", ")))
 cat(sprintf("issue_76 qt(bonf/sidak/lsd,12)=%.15f, %.15f, %.15f\n",
             qt(1 - 0.05 / 6, 12), qt(1 - (1 - 0.95^(1/3)) / 2, 12), qt(0.975, 12)))
 # RM GG paired t.test(G1, G2, paired=TRUE)
 p_rm_gg76 <- t.test(g76$G1, g76$G2, paired = TRUE)$p.value
-cat(sprintf("issue_76 RM GG Sidak2(G1,G2)=%.15e\n", 1 - (1 - p_rm_gg76)^2))
+cat(sprintf("issue_76 RM GG Sidak2(G1,G2)=%.15e\n", sidak_p(p_rm_gg76, 2)))
 # Welch Tamhane T2 m=2 (G1, G2)
 p_w76 <- t.test(g76$G1, g76$G2, var.equal = FALSE)$p.value
-cat(sprintf("issue_76 Welch T2 m=2(G1,G2)=%.15e\n", 1 - (1 - p_w76)^2))
+cat(sprintf("issue_76 Welch T2 m=2(G1,G2)=%.15e\n", sidak_p(p_w76, 2)))
 # issue_78 2-way factorial control-vs-all
 c78 <- list(
   list(c(10.0, 10.6, 9.4), c(12.1, 12.8, 11.7), c(15.4, 16.0, 14.8), c(11.0, 11.4, 10.6)),
@@ -209,7 +227,7 @@ cm78 <- matrix(sapply(unlist(c78, recursive = FALSE), mean), nrow = 2, byrow = T
 p78_sidak6 <- c()
 for (r in 1:2) for (tr in 2:4) {
   rp <- 2 * pt(-abs(cm78[r, tr] - cm78[r, 1]) / se78_cell, 16)
-  p78_sidak6 <- c(p78_sidak6, 1 - (1 - rp)^6)
+  p78_sidak6 <- c(p78_sidak6, sidak_p(rp, 6))
 }
 p78_row_lsd <- sapply(1:4, function(cc) 2 * pt(-abs(cm78[2, cc] - cm78[1, cc]) / se78_cell, 16))
 cat(sprintf("issue_78 2way mse=%.15f se_cell=%.15f se_marg=%.15f\n", mse78_2, se78_cell, se78_marg))
@@ -219,7 +237,7 @@ cat("issue_78 2way row LSD:  ", sprintf("%.15e", p78_row_lsd), "\n")
 # issue_76 2-way marginal Sidak m=2 & PerSlice/TwoFactor Bonferroni
 se_m76 <- sqrt(2 / 6)
 p_m76 <- c(2 * pt(-5 / se_m76, 16), 2 * pt(-7 / se_m76, 16))
-cat("issue_76 2way marginal Sidak2:", sprintf("%.15e", 1 - (1 - p_m76)^2), "\n")
+cat("issue_76 2way marginal Sidak2:", sprintf("%.15e", sidak_p(p_m76, 2)), "\n")
 se_c76 <- sqrt(2 / 3)
 p_c76 <- sapply(c(-4, -6, -6, -8), function(d) 2 * pt(-abs(d) / se_c76, 16))
 cat("issue_76 2way PerSlice Bonf2: ", sprintf("%.15e", pmin(1, 2 * p_c76)), "\n")
@@ -261,16 +279,17 @@ se_both_diag <- sqrt(2 * (wa + wb + wab) / 6)
 df_both_diag <- (wa + wb + wab)^2 / (wa^2 / df_sa + wb^2 / df_sb2 + wab^2 / df_sab)
 cat(sprintf("BothFactorsMatched diag: SE=%.15f df=%.15f\n", se_both_diag, df_both_diag))
 
-cat("\n=== 6. d1_edge_matrix.rs (Cox cox.zph Schoenfeld & Brown-Forsythe F*) ===\n")
+cat("\n=== 6. d1_edge_matrix.rs (Cox heavy ties & Brown-Forsythe F*) ===\n")
 times <- c(2, 2, 2, 2, 2, 5, 5, 5, 5, 5, 5, 8, 8, 8, 8, 12, 12, 12, 12, 12, 15, 15, 15, 20, 20, 20, 20, 20)
 events <- c(1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0)
 x1 <- c(1, 1, 0, 1, 0, 1, 1, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0)
 x2 <- c(3.2, 2.8, 1.9, 2.5, 1.1, 2.9, 2.4, 3.1, 1.7, 2.0, 0.9, 1.8, 2.6, 1.2, 2.1, 1.4, 1.5, 2.3, 0.8, 1.0, 1.3, 2.0, 0.7, 0.5, 0.6, 0.4, 0.9, 1.1)
 for (tm in c("breslow", "efron", "exact")) {
   cf <- coxph(Surv(times, events) ~ x1 + x2, ties = tm)
-  zp <- cox.zph(cf, transform = "rank")
-  cat(sprintf("Cox(%s) cox.zph(rank): global_chi2=%.10f global_p=%.10f | x1_p=%.10f x2_p=%.10f\n",
-              tm, zp$table["GLOBAL", "chisq"], zp$table["GLOBAL", "p"], zp$table["x1", "p"], zp$table["x2", "p"]))
+  sc <- summary(cf)
+  cat(sprintf("Cox(%s): b=(%.12f, %.12f) se=(%.12f, %.12f) ll0=%.12f ll=%.12f lr=%.12f wald=%.12f score=%.12f c=%.12f\n",
+              tm, coef(cf)[1], coef(cf)[2], sc$coefficients[1, 3], sc$coefficients[2, 3],
+              cf$loglik[1], cf$loglik[2], sc$logtest["test"], sc$waldtest["test"], sc$sctest["test"], sc$concordance["C"]))
 }
 
 g_un <- list(c(10.2, 11.8, 9.5), 14.0 + 0.1 * (0:44), c(22.1, 18.4, 25.6, 20.0, 24.3, 19.2, 23.0), 30.0 + 0.1 * (0:59))

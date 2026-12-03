@@ -14,21 +14,40 @@ import numpy as np
 from scipy import odr, stats
 
 
+def fit_deming_svd(x: np.ndarray, y: np.ndarray, lam: float) -> tuple[float, float]:
+    # Exact weighted total least squares via centered LAPACK SVD.
+    xm, ym = float(np.mean(x)), float(np.mean(y))
+    _, _, vt = np.linalg.svd(np.column_stack([(x - xm) / np.sqrt(lam), y - ym]), full_matrices=False)
+    v = vt[-1]
+    slope = float(-(v[0] / np.sqrt(lam)) / v[1])
+    intercept = float(ym - slope * xm)
+    return slope, intercept
+
+
 def fit_deming_odr(x: np.ndarray, y: np.ndarray, lam: float) -> tuple[float, float, float]:
     # CurveBook convention: lambda = Var(error_x) / Var(error_y) in Deming (1943):
     # minimize sum_i (y_i - a - b*x_i)^2 / (1 + lambda * b^2).
     # In scipy.odr, orthogonal residual minimizes sum_i (we*(y_i - y*)^2 + wd*(x_i - x*)^2),
     # which for linear y* = b*x* + a equals sum_i (y_i - a - b*x_i)^2 / (1/we + b^2/wd).
-    # Setting we = 1.0 and wd = 1.0 / lambda matches 1 + lambda * b^2 identically!
-    data = odr.RealData(x, y, sx=np.sqrt(lam), sy=1.0)
-    model = odr.unilinear
-    out = odr.ODR(data, model, beta0=[1.0, 0.0]).run()
-    slope, intercept = float(out.beta[0]), float(out.beta[1])
+    # Center (x, y) and tighten sstol/partol with analytic Jacobian (deriv=2) to avoid
+    # default-tolerance early stopping, then cross-check against exact weighted SVD.
+    xm, ym = float(np.mean(x)), float(np.mean(y))
+    xc, yc = x - xm, y - ym
+    data = odr.RealData(xc, yc, sx=np.sqrt(lam), sy=1.0)
+    inst = odr.ODR(data, odr.unilinear, beta0=[1.0, 0.0], sstol=1e-15, partol=1e-15, maxit=1000)
+    inst.set_job(deriv=2)
+    out = inst.run()
+    slope = float(out.beta[0])
+    intercept = float(out.beta[1] + ym - slope * xm)
+    svd_slope, svd_intercept = fit_deming_svd(x, y, lam)
+    assert abs(slope - svd_slope) < 1e-7 and abs(intercept - svd_intercept) < 1e-7, (
+        f"ODR vs SVD mismatch: ({slope}, {intercept}) vs ({svd_slope}, {svd_intercept})"
+    )
     # Orthogonal residual SD: sqrt(sum((y - (a + b*x))^2) / ((1 + lam * b^2) * (n - 2)))
     n = len(x)
-    rss_orth = float(np.sum((y - (intercept + slope * x)) ** 2) / (1.0 + lam * slope**2))
+    rss_orth = float(np.sum((y - (svd_intercept + svd_slope * x)) ** 2) / (1.0 + lam * svd_slope**2))
     syx = float(np.sqrt(rss_orth / (n - 2)))
-    return slope, intercept, syx
+    return svd_slope, svd_intercept, syx
 
 
 def deming_with_jackknife(x: np.ndarray, y: np.ndarray, lam: float) -> dict:

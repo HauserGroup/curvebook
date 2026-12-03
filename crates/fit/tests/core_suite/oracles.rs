@@ -52,22 +52,33 @@ fn r017_lilliefors_fit_diagnostics_parity_and_large_n() {
         assert!(lilliefors_ks_test(bad).is_none());
     }
 
-    // Independent `statsmodels.stats.diagnostic.lilliefors` benchmarks (no self-oracle via curvebook_math).
+    // Independent R `stats::pnorm` (`fit_edge_and_core_oracles.R` §2) + `statsmodels.stats.diagnostic.lilliefors`
+    // benchmarks covering minimum valid n = 5, moderate n = 12/15, and large n = 100 (no self-oracle via curvebook_math).
     // Also inject one trailing NaN to confirm diagnostics::lilliefors_ks_test filters non-finite entries.
+    let n5_skew = [0.1, 0.2, 0.3, 0.4, 10.0, f64::NAN];
+    let res_n5 = lilliefors_ks_test(&n5_skew).unwrap();
+    assert_approx_eq(res_n5.statistic, 0.460_078_328_775_022, 0.0, 1e-12, "n5_skew D_n");
+    assert!(res_n5.p_value < 0.01 && !res_n5.passed, "n5_skew should fail normality: p={}", res_n5.p_value);
+
     let normal_15 = [-1.42, -1.05, -0.78, -0.45, -0.22, -0.08, 0.05, 0.19, 0.34, 0.51, 0.68, 0.92, 1.15, 1.38, 1.74, f64::NAN];
     let res_norm = lilliefors_ks_test(&normal_15).unwrap();
-    assert_approx_eq(res_norm.statistic, 0.060_841_228_659_583, 1e-12, 1e-12, "normal_15 D_n");
+    assert_approx_eq(res_norm.statistic, 0.060_841_228_659_583, 0.0, 1e-12, "normal_15 D_n");
     assert!(res_norm.p_value > 0.20 && res_norm.passed, "normal_15 should pass normality: p={}", res_norm.p_value);
 
     let skewed_12 = [0.1, 0.2, 0.25, 0.3, 0.4, 0.55, 0.8, 1.2, 2.1, 3.5, 6.0, 12.5, f64::NAN];
     let res_skew = lilliefors_ks_test(&skewed_12).unwrap();
-    assert_approx_eq(res_skew.statistic, 0.287_612_984_496_296, 1e-12, 1e-12, "skewed_12 D_n");
-    assert_approx_eq(res_skew.p_value, 0.007_640_443_352_833, 5e-3, 0.15, "skewed_12 p_value");
+    assert_approx_eq(res_skew.statistic, 0.287_612_984_496_296, 0.0, 1e-12, "skewed_12 D_n");
+    assert_approx_eq(res_skew.p_value, 0.007_640_443_352_833, 0.0, 0.15, "skewed_12 p_value");
     assert!(!res_skew.passed, "skewed_12 should fail normality: p={}", res_skew.p_value);
+
+    let exp_100: Vec<f64> = (0..100).map(|i| -(1.0 - (i as f64 + 0.5) / 100.0).ln()).collect();
+    let res_100 = lilliefors_ks_test(&exp_100).unwrap();
+    assert_approx_eq(res_100.statistic, 0.156_972_565_028_624, 0.0, 1e-12, "exp_100 D_n");
+    assert!(res_100.p_value < 0.01 && !res_100.passed, "exp_100 should fail normality: p={}", res_100.p_value);
 
     // Large-n stability & exponential rejection.
     let mut rng = DeterministicRng::from_seed(0xF170_1717_0000_0042);
-    for &n in &[50_usize, 250, 1000] {
+    for &n in &[50_usize, 100, 250, 1000] {
         let xs: Vec<f64> = (0..n).map(|_| rng.standard_normal()).collect();
         let res = lilliefors_ks_test(&xs).unwrap();
         assert!(res.statistic.is_finite() && res.statistic > 0.0 && res.statistic < 0.25);

@@ -792,11 +792,11 @@ fn edge_06a_extreme_unequal_n_welch_games_howell_and_dunnett_t3() {
     assert_approx_eq(uv.welch_w, 996.604_050_374_671_3, 1e-6, 1e-7, "Welch F");
     assert_approx_eq(uv.welch_df1, 3.0, 1e-12, 1e-12, "Welch df1");
     assert_approx_eq(uv.welch_df2, 7.961_808_055_864_5, 1e-7, 1e-7, "Welch df2");
-    assert_approx_eq(uv.welch_p, 1.367_115_649_907_929e-10, 1e-13, 1e-5, "Welch p");
+    assert_approx_eq(uv.welch_p, 1.367_115_649_907_929e-10, 0.0, 1e-5, "Welch p");
     // Independent R reference (`stats_core_and_edge_oracles.R` §6): F* = 744.510468909772, df2 = 13.041286760889, p = 7.958126429552e-15.
     assert_approx_eq(uv.brown_forsythe_f_star, 744.510_468_909_772, 1e-6, 1e-7, "Brown-Forsythe F*");
     assert_approx_eq(uv.brown_forsythe_df2, 13.041_286_760_889, 1e-7, 1e-7, "Brown-Forsythe df2");
-    assert_approx_eq(uv.brown_forsythe_p, 7.958_126_429_552e-15, 1e-18, 1e-6, "Brown-Forsythe p");
+    assert_approx_eq(uv.brown_forsythe_p, 7.958_126_429_552e-15, 0.0, 1e-6, "Brown-Forsythe p");
 
     let gh = compare_groups_with_procedure(&groups, 0.0, 0.0, MultiplicityMethod::GamesHowell.into(), 0.05, true).unwrap();
     let exp_gh = [
@@ -844,7 +844,7 @@ fn edge_06a_extreme_unequal_n_welch_games_howell_and_dunnett_t3() {
     ];
     assert_eq!(t2.len(), 6);
     for (idx, (row, &p_exp)) in t2.iter().zip(&exp_p_t2).enumerate() {
-        assert_approx_eq(row.adjusted_p_or_q, p_exp, 1e-12, 1e-6, &format!("Tamhane T2[{idx}] p"));
+        assert_approx_eq(row.adjusted_p_or_q, p_exp, 0.0, 1e-6, &format!("Tamhane T2[{idx}] p"));
         assert!(row.ci.is_some());
     }
 }

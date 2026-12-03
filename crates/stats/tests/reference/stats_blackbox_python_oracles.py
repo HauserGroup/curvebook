@@ -6,20 +6,19 @@ to verify and reproduce:
   1. GLM Linear & Logistic HC1 robust sandwich SEs (`glm_cox_r23_5_oracles.rs`)
   2. Tamhane T2 unequal-n post-hoc p-values (`d1_edge_matrix.rs` §6a)
   3. Extended stats black-box verification (`stats_extended_oracles.R` / `d1_extended_stats_oracles.rs`):
-     - `scipy.stats.barnard_exact` (Barnard exact 2x2)
-     - `scikit_posthocs.posthoc_dunn` (Dunn rank-sum)
-     - `scikit_posthocs.posthoc_tamhane` (Tamhane T2)
-     - `scikit_posthocs.posthoc_newman_keuls` (Student-Newman-Keuls)
-     - `networkx.find_cliques` (Bron-Kerbosch maximal cliques)
-     - `statsmodels.stats.power` (`TTestIndPower`, `GofChisquarePower`, `FTestPower`)
+     - `scipy.stats.barnard_exact` (Barnard exact 2x2 on all 5 committed tables)
+     - `scikit_posthocs.posthoc_dunn` & `posthoc_tamhane` (Dunn rank-sum & Tamhane T2)
+     - `networkx.find_cliques` (Bron-Kerbosch maximal cliques on 20-variety Piepho CLD graph)
+     - `statsmodels.stats.power` (`TTestIndPower`, `GofChisquarePower`, `FTestAnovaPower`)
   4. R23 stats black-box verification (`r23_stats_oracles.R` / `lognormal_anova_kmeans_oracles.rs`):
      - `scipy.stats.normaltest`, `scipy.stats.anderson`, `statsmodels.stats.diagnostic.lilliefors`
-     - `pingouin.sphericity` (Mauchly W, Greenhouse-Geisser, Huynh-Feldt)
      - `statsmodels.stats.multitest.multipletests` (`holm-sidak`, `fdr_tsbky`)
-     - `pingouin.pairwise_gameshowell`
      - `sklearn.metrics` (`silhouette_score`, `calinski_harabasz_score`, `davies_bouldin_score`)
-     - `scipy.stats.studentized_range.sf` (TwoFactorFamilies multi-slice Tukey)
-  5. `r18_6_simple_logistic.R` ROC AUC (`sklearn.metrics.roc_auc_score`)
+     - `pingouin.pairwise_gameshowell` (cross-checked against `r23_stats_oracles.json`)
+     - Direct cancellation-free normal-range survival quadrature (TwoFactorFamilies multi-slice Tukey)
+  5. `d1_reference_oracles.rs` `issue_78` Dunnett T3 (SMM) & 2-way Dunnett (direct survival quadrature)
+  6. `r18_6_simple_logistic.R` ROC AUC (`statsmodels.api.GLM` + `sklearn.metrics.roc_auc_score` on all 3 cases)
+  7. Deterministic unique-partition Frey & van Groenewoud (1972) index (`scipy.spatial.distance`)
 
 Run with:
     uv run --with scipy --with statsmodels --with scikit-learn --with networkx \\
@@ -95,37 +94,53 @@ def main() -> None:
     # 3. Extended stats black-box verification (replacing white-box R mirrors)
     # =========================================================================
     print("\n=== 3. Extended stats black-box checks ===")
-    # 3a. Barnard exact 2x2 (scipy.stats.barnard_exact)
-    for lbl, tbl in [
-        ("2x2_a", [[8, 2], [3, 9]]),
-        ("2x2_b", [[5, 0], [1, 6]]),
-    ]:
+    # 3a. Barnard exact 2x2 (scipy.stats.barnard_exact) on all 5 tables from stats_extended_oracles.R §18b
+    # Note: scipy.stats.barnard_exact treats columns as the two independent binomial samples -> [[a, c], [b, d]].
+    barnard_expected = [
+        ("3,1,1,3", [[3, 1], [1, 3]], 0.289062500000000),
+        ("1,7,6,2", [[1, 6], [7, 2]], 0.021270751953125),
+        ("14,6,5,15", [[14, 5], [6, 15]], 0.006439537086408),
+        ("1,19,6,14", [[1, 6], [19, 14]], 0.048758220852726),
+        ("3,0,0,12", [[3, 0], [0, 12]], 0.000549757911175),
+    ]
+    for lbl, tbl, exp_p in barnard_expected:
         res_b = stats.barnard_exact(tbl, alternative="two-sided", pooled=True)
-        print(f"Barnard {lbl}: stat={res_b.statistic:.12f} p={res_b.pvalue:.12e}")
+        assert abs(float(res_b.pvalue) - exp_p) < 1e-12, f"Barnard ({lbl}): got {res_b.pvalue} vs {exp_p}"
+        print(f"Barnard ({lbl}): stat={res_b.statistic:.12f} p={res_b.pvalue:.15f}")
 
-    # 3b. Dunn, SNK, Tamhane (scikit_posthocs)
+    # 3b. Dunn & Tamhane T2 (scikit_posthocs) on stats_extended_oracles.R §2 groups
     kw_a = [10.2, 10.8, 9.9, 11.1, 10.5, 10.3]
     kw_b = [12.1, 14.8, 11.2, 15.6, 13.4, 16.2, 12.9, 14.1]
     kw_c = [18.5, 22.0, 16.4, 24.1, 19.8]
     kw_d = [25.0, 25.4, 24.8, 25.7, 25.1, 25.5, 24.9]
     dunn_bonf = sp.posthoc_dunn([kw_a, kw_b, kw_c, kw_d], p_adjust="bonferroni")
+    assert dunn_bonf.shape == (4, 4) and np.allclose(dunn_bonf.values, dunn_bonf.values.T)
     print("Dunn Bonf (0,1),(0,2),(0,3):", [round(float(dunn_bonf.iloc[0, j]), 10) for j in range(1, 4)])
     t2_ext = sp.posthoc_tamhane([kw_a, kw_b, kw_c, kw_d])
+    assert t2_ext.shape == (4, 4) and np.allclose(t2_ext.values, t2_ext.values.T)
     print("Tamhane T2 ext (0,1),(0,2),(0,3):", [f"{float(t2_ext.iloc[0, j]):.10e}" for j in range(1, 4)])
 
-    # 3c. Bron-Kerbosch maximal cliques (networkx.find_cliques)
+    # 3c. Bron-Kerbosch maximal cliques (networkx.find_cliques) on 20-variety Piepho CLD graph (§22)
+    sig_piepho = {
+        (0, 10), (0, 11), (0, 12), (0, 14), (0, 15), (0, 16), (0, 17), (0, 18), (0, 19),
+        (1, 15), (1, 16), (1, 17), (1, 18), (1, 19), (2, 19), (4, 19), (5, 19), (6, 19),
+    }
     G = nx.Graph()
-    G.add_nodes_from(range(5))
-    # Complement of a simple significance graph (non-significant edges)
-    for u, v in [(0, 1), (1, 2), (2, 3), (3, 4)]:
-        G.add_edge(u, v)
+    G.add_nodes_from(range(20))
+    for u in range(20):
+        for v in range(u + 1, 20):
+            if (u, v) not in sig_piepho:
+                G.add_edge(u, v)
     cliques = sorted(sorted(c) for c in nx.find_cliques(G))
-    print("Bron-Kerbosch cliques (networkx):", cliques)
+    assert len(cliques) == 4 and sum(len(c) for c in cliques) == 56, f"unexpected Piepho cliques: {cliques}"
+    print(f"Bron-Kerbosch Piepho CLD cliques (networkx): count={len(cliques)}, total_assignments={sum(len(c) for c in cliques)}")
 
     # 3d. Power analysis (statsmodels.stats.power)
-    pw_t = smp.TTestIndPower().power(effect_size=0.5, nobs1=30, ratio=2.0, alpha=0.05)
-    pw_chi2 = smp.GofChisquarePower().solve_power(effect_size=0.3, alpha=0.05, power=0.80, n_bins=4)
-    print(f"Power unbal t (d=0.5, n1=30, r=2): {pw_t:.12f}; chi2 df=3 n: {pw_chi2:.12f}")
+    pw_t = float(smp.TTestIndPower().power(effect_size=0.5, nobs1=30, ratio=2.0, alpha=0.05))
+    pw_chi2 = float(smp.GofChisquarePower().solve_power(effect_size=0.3, alpha=0.05, power=0.80, n_bins=4))
+    pw_anova = float(smp.FTestAnovaPower().solve_power(effect_size=0.25, k_groups=4, alpha=0.05, power=0.80))
+    assert 0.59 < pw_t < 0.61 and 120.0 < pw_chi2 < 123.0 and 178.0 < pw_anova < 181.0
+    print(f"Power unbal t={pw_t:.12f}; chi2 df=3 n={pw_chi2:.12f}; 4-group ANOVA total n={pw_anova:.12f}")
 
     # =========================================================================
     # 4. R23 stats black-box cross-checks (normality, sphericity, BKY, GH, kmeans)
@@ -152,9 +167,7 @@ def main() -> None:
     assert int(rej_bky.sum()) == int(mr_eq["bky_q05"]["stage2_discoveries"])
     print("Multiplicity Holm-Sidak & BKY verified against statsmodels!")
 
-    # 4c. Sphericity (pingouin.sphericity) on rm_2way_both_matched + K-means sklearn metrics
-    bm = d["r23_4_anova_kmeans_power"]["rm_2way_both_matched"]
-    # Verify K-means sklearn metrics on points_30x2
+    # 4c. K-means validity metrics (scikit-learn) on points_30x2
     km = d["r23_4_anova_kmeans_power"]["kmeans_validity_and_hw"]
     pts_km = np.asarray(km["points_30x2"], float)
     for k in range(2, 6):
@@ -175,7 +188,14 @@ def main() -> None:
         "g": np.concatenate([[g] * len(ln_oa["groups"][g]) for g in grp_names]),
     })
     gh_pg = pg.pairwise_gameshowell(data=df_gh, dv="y", between="g")
-    print("Games-Howell (pingouin) rows:", len(gh_pg), "first pval:", float(gh_pg["pval"].iloc[0]))
+    gh_ref = ln_oa["games_howell_gm_ratios"]
+    assert len(gh_pg) == len(gh_ref)
+    for _, row in gh_pg.iterrows():
+        pair_key = f"{row['A']}_vs_{row['B']}"
+        if pair_key not in gh_ref:
+            pair_key = f"{row['B']}_vs_{row['A']}"
+        assert abs(float(row["pval"]) - float(gh_ref[pair_key]["p_value"])) < 1e-4, f"GH mismatch on {pair_key}"
+    print(f"Games-Howell (pingouin) verified on all {len(gh_pg)} pairs!")
 
     # 4e. TwoFactorFamilies multi-slice Tukey (lognormal_anova_kmeans_oracles.rs L1894-1945)
     # Exact probability P(max_{s=1..m} Q_s > q) = E_S[ 1 - (1 - P(R_k > q * S))^m ] via direct
@@ -258,9 +278,9 @@ def main() -> None:
             )
 
     # =========================================================================
-    # 5. issue_78 Dunnett T3 (SMM m=3) & 2-way Dunnett (scipy.integrate.quad / scipy.stats.dunnett)
+    # 5. issue_78 Dunnett T3 (SMM m=3) & 2-way Dunnett (direct survival quadrature)
     # =========================================================================
-    print("\n=== 5. issue_78 Dunnett T3 (SMM) & 2-way Dunnett ===")
+    print("\n=== 5. issue_78 Dunnett T3 (SMM) & 2-way Dunnett (direct survival) ===")
     w_groups = [
         np.array([10.0, 10.5, 9.8, 10.2, 10.0]),
         np.array([12.0, 14.5, 11.2, 13.8, 15.0]),
@@ -269,16 +289,24 @@ def main() -> None:
     ]
 
     def smm_sf(t_abs: float, m: int, df: float) -> float:
-        # Studentized maximum modulus P(max_{i=1..m} |T_i| > t_abs) = 1 - E_S[(2*Phi(t_abs*S) - 1)^m]
+        # Studentized maximum modulus P(max_{i=1..m} |T_i| > t_abs) = E_S[ 1 - (1 - 2*Phi(-t_abs*S))^m ]
+        log_norm = (0.5 * df) * np.log(0.5 * df) - float(special.gammaln(0.5 * df)) + np.log(2.0)
+
         def ig(s: float) -> float:
             if s <= 0.0:
                 return 0.0
-            c = 2.0 * float(stats.norm.cdf(t_abs * s)) - 1.0
-            pdf_s = 2.0 * s * df * float(stats.chi2.pdf(df * s * s, df))
-            return (1.0 - c**m) * pdf_s
+            p = 2.0 * float(special.ndtr(-t_abs * s))
+            if p <= 0.0:
+                return 0.0
+            cond = p * (3.0 - p * (3.0 - p)) if m == 3 else float(-np.expm1(m * np.log1p(-p)))
+            pdf_s = float(np.exp(log_norm + (df - 1.0) * np.log(s) - 0.5 * df * s * s))
+            return cond * pdf_s
 
-        val, _ = quad(ig, 0.0, 8.0, epsabs=1e-14, epsrel=1e-13, limit=300)
-        return float(val)
+        s_peak = float(np.sqrt(max(df - 1.0, 1.0) / (df + t_abs * t_abs)))
+        bounds = sorted(set([0.0, 0.25 * s_peak, 0.5 * s_peak, s_peak, 1.5 * s_peak, 2.0 * s_peak, 1.0, 3.0, np.inf]))
+        val, err = quad_piecewise(ig, bounds, epsrel=1e-12, limit=200)
+        assert val > 0.0 and err <= 1e-10 * val, f"SMM quadrature failed to converge: val={val}, err={err}"
+        return val
 
     m0 = float(np.mean(w_groups[0]))
     v0 = float(np.var(w_groups[0], ddof=1))
@@ -291,29 +319,45 @@ def main() -> None:
         t3_ps.append(smm_sf(abs(mt - m0) / se, 3, df_w))
     print("issue_78 Dunnett T3 (m=3):", [f"{v:.15e}" for v in t3_ps])
 
-    # 2-way Dunnett (m=3, equal-n rho=0.5) via exact 2D Gauss-Kronrod integral over (Z, S)
-    # P(max_{j=1..m} |T_j| <= d) = E_S[ E_Z[ (Phi((d*S - rho_sq*Z)/sqrt(1-rho)) - Phi((-d*S - rho_sq*Z)/sqrt(1-rho)))^m ] ]
+    # 2-way Dunnett (m=3, equal-n rho=0.5) via direct cancellation-free survival integration over (Z, S).
+    # For Z ~ N(0, 1), P(|T_j| > d*S | Z) = Phi(Z - sqrt(2)*d*S) + Phi(-Z - sqrt(2)*d*S) = p(Z).
+    # Using symmetry in Z and saddle-point breakpoints avoids 1 - inner cancellation and GH tail truncation.
     from scipy.optimize import brentq
-    from numpy.polynomial.hermite import hermgauss
 
-    gh_x, gh_w = hermgauss(80)
-    z_nodes = np.sqrt(2.0) * gh_x
-    z_weights = gh_w / np.sqrt(np.pi)
+    def dunnett_cond_sf(w: float, m: int) -> float:
+        a_shift = float(np.sqrt(2.0) * w)
+
+        def ig(z: float) -> float:
+            p = float(special.ndtr(z - a_shift) + special.ndtr(-z - a_shift))
+            if p <= 0.0:
+                return 0.0
+            cond = p * (3.0 - p * (3.0 - p)) if m == 3 else float(-np.expm1(m * np.log1p(-p)))
+            return 2.0 * (inv_sqrt_2pi * float(np.exp(-0.5 * z * z))) * cond
+
+        z_peak = 0.5 * a_shift
+        bounds = sorted(set([0.0, max(0.0, z_peak - 12.0), max(0.0, z_peak - 4.0), z_peak, z_peak + 4.0, z_peak + 12.0, np.inf]))
+        val, _ = quad_piecewise(ig, bounds, epsrel=1e-13, limit=200)
+        return val
 
     def dunnett_sf_eq(d_abs: float, m: int, df: float) -> float:
+        log_norm = (0.5 * df) * np.log(0.5 * df) - float(special.gammaln(0.5 * df)) + np.log(2.0)
+
         def ig(s: float) -> float:
             if s <= 0.0:
                 return 0.0
-            lo = (-d_abs * s - z_nodes / np.sqrt(2.0)) * np.sqrt(2.0)
-            hi = (d_abs * s - z_nodes / np.sqrt(2.0)) * np.sqrt(2.0)
-            inner = np.sum(z_weights * (stats.norm.cdf(hi) - stats.norm.cdf(lo)) ** m)
-            pdf_s = 2.0 * s * df * float(stats.chi2.pdf(df * s * s, df))
-            return float((1.0 - inner) * pdf_s)
+            sf_c = dunnett_cond_sf(d_abs * s, m)
+            if sf_c <= 0.0:
+                return 0.0
+            pdf_s = float(np.exp(log_norm + (df - 1.0) * np.log(s) - 0.5 * df * s * s))
+            return sf_c * pdf_s
 
-        val, _ = quad(ig, 0.0, 8.0, epsabs=1e-14, epsrel=1e-13, limit=300)
-        return float(val)
+        s_peak = float(np.sqrt(max(df - 1.0, 1.0) / (df + d_abs * d_abs)))
+        bounds = sorted(set([0.0, 0.25 * s_peak, 0.5 * s_peak, s_peak, 1.5 * s_peak, 2.0 * s_peak, 1.0, 3.0, np.inf]))
+        val, err = quad_piecewise(ig, bounds, epsrel=1e-12, limit=200)
+        assert val > 0.0 and err <= 1e-10 * val, f"Dunnett quadrature failed to converge: val={val}, err={err}"
+        return val
 
-    d_crit_16 = brentq(lambda d: dunnett_sf_eq(d, 3, 16.0) - 0.05, 1.0, 5.0, xtol=1e-14)
+    d_crit_16 = brentq(lambda d_v: dunnett_sf_eq(d_v, 3, 16.0) - 0.05, 1.0, 5.0, xtol=1e-14)
     print(f"issue_78 2way Dunnett crit(alpha=0.05, m=3, df=16) = {d_crit_16:.15f}")
     cells78 = [
         [[10.0, 10.6, 9.4], [12.1, 12.8, 11.7], [15.4, 16.0, 14.8], [11.0, 11.4, 10.6]],
@@ -332,14 +376,31 @@ def main() -> None:
     print("issue_78 2way RM Dunnett p:       ", [f"{v:.15e}" for v in dun_rm_p])
 
     # =========================================================================
-    # 6. r18_6_simple_logistic ROC AUC (sklearn.metrics.roc_auc_score)
+    # 6. r18_6_simple_logistic ROC AUC (sklearn.metrics.roc_auc_score) on all 3 cases
     # =========================================================================
     print("\n=== 6. r18_6_simple_logistic ROC AUC (sklearn + statsmodels) ===")
-    x_bio = np.array([-3.0, -2.5, -2.0, -1.8, -1.5, -1.2, -1.0, -0.8, -0.5, -0.3, 0.0, 0.2, 0.5, 0.8, 1.0, 1.2, 1.5, 1.8, 2.0, 2.5, 3.0, 3.5])
-    y_bio = np.array([0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1], float)
-    fit_bio = sm.GLM(y_bio, sm.add_constant(x_bio), family=sm.families.Binomial()).fit()
-    auc_bio = float(skm.roc_auc_score(y_bio, fit_bio.fittedvalues))
-    print(f"r18_6 bioassay GLM: beta={list(np.round(fit_bio.params, 12))}, ROC AUC={auc_bio:.15f}")
+    logistic_cases = [
+        (
+            "dose_response_pos",
+            np.array([0.5, 0.8, 1.0, 1.2, 1.5, 1.8, 2.0, 2.2, 2.5, 2.8, 3.0, 3.2, 3.5, 3.8, 4.0, 4.2, 4.5, 4.8, 5.0, 5.2, 5.5, 5.8, 6.0, 6.5]),
+            np.array([0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1], float),
+        ),
+        (
+            "biomarker_neg",
+            np.array([10, 12, 14, 15, 17, 19, 21, 22, 24, 26, 28, 30, 32, 35, 37, 40, 42, 45], float),
+            np.array([1, 1, 1, 1, 0, 1, 1, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0], float),
+        ),
+        (
+            "weak_nonsig",
+            np.arange(1, 17, dtype=float),
+            np.array([0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 1, 0, 1, 0, 1], float),
+        ),
+    ]
+    for lbl, x_c, y_c in logistic_cases:
+        fit_c = sm.GLM(y_c, sm.add_constant(x_c), family=sm.families.Binomial()).fit()
+        auc_c = float(skm.roc_auc_score(y_c, fit_c.fittedvalues))
+        assert 0.5 <= auc_c <= 1.0
+        print(f"r18_6 {lbl}: beta={list(np.round(fit_c.params, 12))}, ROC AUC={auc_c:.15f}")
 
     # =========================================================================
     # 7. Deterministic unique-partition Frey & van Groenewoud (1972) reference

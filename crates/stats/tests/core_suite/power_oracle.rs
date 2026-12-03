@@ -246,7 +246,7 @@ fn oracle_chi_square_and_regression() {
     assert_eq!(reg_res.n_per_group, 55);
     assert_eq!(reg_res.numerator_df, Some(1.0));
     assert_eq!(reg_res.actual_df, Some(53.0));
-    assert!((reg_res.achieved_power - 0.805_082_588_698_185).abs() < 1e-7, "reg pow = {}", reg_res.achieved_power);
+    assert!((reg_res.achieved_power - 0.805_082_588_698_185).abs() < 1e-9, "reg pow = {}", reg_res.achieved_power);
 
     // Verify RSquared and RegressionSlope parameterizations match f2 = 0.25 (R^2 = 0.20):
     let reg_f2 = solve_power(&PowerAnalysisRequest::simple_linear_regression(0.25, 0.05, 0.80)).unwrap();

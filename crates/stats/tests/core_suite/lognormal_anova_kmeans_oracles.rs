@@ -1194,14 +1194,15 @@ fn oracle_two_way_one_factor_families_spearman_formula_and_reml_policies() {
         let mc = tab_by_id(&res, "multiple-comparisons-one-factor-diff");
         assert_eq!(mc.rows.len(), 18, "must emit all 18 one-factor-diff pairs");
 
-        // Verify ALL 18 one-factor-diff pairs against `r23_stats_oracles.json` (zero skipped pairs).
+        // Verify ALL 18 one-factor-diff pairs against `r23_stats_oracles.json` (zero skipped pairs),
+        // using pure relative tolerance on strictly positive p-values so deep-tail cancellation fails.
         for row_lbl in &mc.row_labels {
             let pair_key = row_lbl.replace(" vs. ", "_vs_");
             let po = ofd.get("pairs").get(&pair_key);
             assert_approx_eq(cell_num(row_cell(mc, row_lbl, 0)), f64_at(po, "diff"), 1e-10, 1e-10, &pair_key);
             assert_approx_eq(cell_num(row_cell(mc, row_lbl, 1)), f64_at(po, "se"), 1e-10, 1e-10, &pair_key);
-            assert_approx_eq(cell_p(row_cell(mc, row_lbl, 4)), f64_at(po, "p_unadj"), 1e-9, 1e-7, &format!("{pair_key} p_unadj"));
-            assert_approx_eq(cell_p(row_cell(mc, row_lbl, 5)), f64_at(po, p_field), 1e-9, 1e-7, &format!("{pair_key} {p_field}"));
+            assert_approx_eq(cell_p(row_cell(mc, row_lbl, 4)), f64_at(po, "p_unadj"), 0.0, 1e-7, &format!("{pair_key} p_unadj"));
+            assert_approx_eq(cell_p(row_cell(mc, row_lbl, 5)), f64_at(po, p_field), 0.0, 1e-7, &format!("{pair_key} {p_field}"));
         }
     }
 
@@ -1552,7 +1553,9 @@ fn oracle_kmeans_17_indices_hartigan_wong_gap_hierarchical_and_pca() {
     let exp_se = json_f64_vec(gap_o.get("se_sim"));
     for idx in 0..5 {
         assert_approx_eq(gap_curve[idx].log_w, exp_log_w[idx], 1e-9, 1e-9, &format!("Gap logW(k={})", idx + 1));
-        let mc_tol = (4.0 * exp_se[idx]).max(0.08);
+        // `exp_se` is Tibshirani's single-draw s_k = sd(logW*) * sqrt(1 + 1/B); the SE of the
+        // difference between two independent B=50 Monte Carlo means is sqrt(2/B) * sd ≈ sqrt(2/51) * s_k.
+        let mc_tol = (5.0 * exp_se[idx] * (2.0_f64 / 51.0).sqrt()).max(0.05);
         assert_approx_eq(gap_curve[idx].expected_log_w, exp_e_log_w[idx], mc_tol, 0.05, &format!("Gap E_logW(k={})", idx + 1));
         assert_approx_eq(gap_curve[idx].gap, exp_gap[idx], mc_tol, 0.15, &format!("Gap(k={})", idx + 1));
         assert!(gap_curve[idx].se_sim.is_finite() && gap_curve[idx].se_sim > 0.0 && gap_curve[idx].se_sim < 0.25);
@@ -1835,7 +1838,6 @@ fn regression_rm_diagonal_pooling_and_two_factor_tukey_multi_slice() {
     // 1. RM 2-way diagonal cell pair (ra != rb && ca != cb) error pooling for RowFactorMatched & BothFactorsMatched.
     let s_count = 6_usize;
     let mut entries = Vec::new();
-    let mut subj_data = vec![vec![vec![0.0_f64; 3]; 3]; s_count];
     for s in 0..s_count {
         for r in 0..3 {
             for c in 0..3 {
@@ -1851,7 +1853,6 @@ fn regression_rm_diagonal_pooling_and_two_factor_tukey_multi_slice() {
                     + (if r == 1 { 0.9 } else { -0.45 }) * (sf - 2.5)
                     + (if c == 2 { 1.1 } else { -0.55 }) * (sf - 2.5)
                     + ((s * 7 + r * 3 + c * 5) % 5) as f64 * 0.17;
-                subj_data[s][r][c] = v;
                 entries.push((s, c, r, v));
             }
         }

@@ -56,25 +56,16 @@ use curvebook_stats::two_group::{
     mann_whitney_u_with_method, multiple_row_t_tests, paired_t_test, ratio_paired_t_test, unpaired_t_test, welch_t_test, wilcoxon_matched_pairs,
 };
 use curvebook_testkit::nist_strd::{
-    all_offline_anova_benchmarks, all_offline_linear_regression_benchmarks, all_offline_univariate_benchmarks, corpus_available,
-    default_nist_strd_dir, load_corpus_anova_all, load_corpus_linear_all, load_corpus_univariate_all,
+    all_offline_anova_benchmarks, all_offline_linear_regression_benchmarks, all_offline_univariate_benchmarks, load_corpus_anova_all,
+    load_corpus_linear_all, load_corpus_univariate_all, require_or_resolve_nist_strd_dir,
 };
 use curvebook_testkit::{assert_approx_eq, assert_lre_at_least, oracle_univariate_f64};
 
 /// The cached NIST StRD corpus (`corpus/nist-strd`, gitignored, `cargo xtask corpus --fetch`), or
-/// `None` when it is absent so offline runs and CI still exercise the generated benchmarks.
-/// `CURVEBOOK_REQUIRE_CORPUS=1` turns a missing corpus into a failure.
+/// `None` when it is absent so offline runs still exercise the embedded benchmarks.
+/// Fails closed on incomplete directories or when `CURVEBOOK_REQUIRE_CORPUS` is enabled.
 fn require_corpus_dir() -> Option<std::path::PathBuf> {
-    let dir = default_nist_strd_dir();
-    if corpus_available(&dir) {
-        return Some(dir);
-    }
-    assert!(
-        std::env::var_os("CURVEBOOK_REQUIRE_CORPUS").is_none_or(|v| v != "1"),
-        "CURVEBOOK_REQUIRE_CORPUS=1 set, but NIST StRD corpus is missing or incomplete at {}",
-        dir.display()
-    );
-    None
+    require_or_resolve_nist_strd_dir("curvebook-stats::d1_reference_oracles")
 }
 
 fn conf_95() -> ConfidenceLevel {
@@ -2239,8 +2230,8 @@ fn issue_78_one_way_control_vs_all_bonferroni_sidak_holm_sidak_and_unadjusted_or
     let diffs = [4.3_f64, 1.8, 0.42];
     let raw_p = [2.034_039_957_612_497e-9_f64, 1.238_802_238_688_978e-4, 2.579_560_460_615_692e-1];
     let bonf_p = [6.102_119_872_837_49e-9_f64, 3.716_406_716_066_934e-4, 7.738_681_381_847_077e-1];
-    let sidak_p = [1.0 - (1.0 - raw_p[0]).powi(3), 1.0 - (1.0 - raw_p[1]).powi(3), 1.0 - (1.0 - raw_p[2]).powi(3)];
-    let holm_sidak_p = [1.0 - (1.0 - raw_p[0]).powi(3), 1.0 - (1.0 - raw_p[1]).powi(2), raw_p[2]];
+    let sidak_p = [6.102_119_860_425_535e-9_f64, 3.715_946_345_782_004e-4, 5.914_089_093_309_227e-1];
+    let holm_sidak_p = [6.102_119_860_425_535e-9_f64, 2.477_451_014_279_298e-4, 2.579_560_460_615_692e-1];
 
     let family_cases: &[(MultiplicityMethod, &str, [f64; 3], Option<f64>)] = &[
         (MultiplicityMethod::Bonferroni, "Bonferroni", bonf_p, Some(2.673_032_286_442_626)),
@@ -2256,7 +2247,7 @@ fn issue_78_one_way_control_vs_all_bonferroni_sidak_holm_sidak_and_unadjusted_or
             let rec = &res.pairwise_comparisons[idx];
             assert_eq!(rec.group_a, tr);
             assert_eq!(rec.group_b, ctrl);
-            assert_approx_eq(rec.raw_p_or_q, exp_p[idx], 1e-12, 1e-11, &format!("{label} vs-ctrl p"));
+            assert_approx_eq(rec.raw_p_or_q, exp_p[idx], 0.0, 1e-11, &format!("{label} vs-ctrl p"));
             if let (Some(tab), Some(tc)) = (mc, *t_crit) {
                 assert_ci_cell_approx(&tab.rows[idx][6], diffs[idx] - tc * se, diffs[idx] + tc * se, 1e-10, label);
             }
@@ -2399,17 +2390,17 @@ fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
     .unwrap();
     assert_eq!(res_dun.pairwise_comparisons.len(), 6);
     let exp_dun_slice = [
-        9.328_003_484_155_111e-4_f64,
-        1.736_732_521_914_018e-8,
-        1.342_758_699_997_468e-1,
-        2.676_683_179_451_869e-1,
-        2.357_270_265_855_287e-9,
-        2.526_451_969_539_286e-5,
+        9.328_003_484_156_589e-4_f64,
+        1.736_732_523_350_825e-8,
+        1.342_758_699_997_467e-1,
+        2.676_683_179_451_867e-1,
+        2.357_270_271_698_092e-9,
+        2.526_451_969_556_544e-5,
     ];
     let tab_dun = tab_by_id(&res_dun, "multiple-comparisons-per-slice-factor-2");
     for (row_i, (r, tr)) in (0..2).flat_map(|r| (1..4).map(move |tr| (r, tr))).enumerate() {
         let diff = cell_means[r][tr] - cell_means[r][0];
-        assert_approx_eq(res_dun.pairwise_comparisons[row_i].raw_p_or_q, exp_dun_slice[row_i], 1e-10, 1e-7, "2-way per-slice Dunnett p");
+        assert_approx_eq(res_dun.pairwise_comparisons[row_i].raw_p_or_q, exp_dun_slice[row_i], 0.0, 1e-7, "2-way per-slice Dunnett p");
         assert_ci_cell_approx(&tab_dun.rows[row_i][6], diff - d_crit * se_cell, diff + d_crit * se_cell, 1e-8, "2-way Dunnett");
     }
 
@@ -2425,15 +2416,15 @@ fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
     .unwrap();
     assert_eq!(res_single.pairwise_comparisons.len(), 6);
     let exp_sidak6 = [
-        2.013_790_965_244_011e-3_f64,
-        3.600_366_949_019_218e-8,
-        2.911_965_712_531_933e-1,
-        5.304_321_614_085_301e-1,
-        4.877_363_846_134_131e-9,
-        5.325_645_760_045_905e-5,
+        2.013_790_965_244_143e-3_f64,
+        3.600_366_967_136_816e-8,
+        2.911_965_712_531_931e-1,
+        5.304_321_614_085_3e-1,
+        4.877_363_867_570_141e-9,
+        5.325_645_760_064_725e-5,
     ];
     for (row_i, &want_p) in exp_sidak6.iter().enumerate() {
-        assert_approx_eq(res_single.pairwise_comparisons[row_i].raw_p_or_q, want_p, 1e-12, 1e-10, "2-way single-family Sidak m=6");
+        assert_approx_eq(res_single.pairwise_comparisons[row_i].raw_p_or_q, want_p, 0.0, 1e-10, "2-way single-family Sidak m=6");
     }
 
     let res_row_lsd = run_fac_sel(
@@ -2448,7 +2439,7 @@ fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
     assert_eq!(res_row_lsd.pairwise_comparisons.len(), 4);
     let exp_row_lsd = [5.935_722_577_539_073e-13_f64, 6.024_041_061_647_265e-12, 1.801_790_279_168_187e-13, 3.067_781_744_151_202e-14];
     for (c, &want_p) in exp_row_lsd.iter().enumerate() {
-        assert_approx_eq(res_row_lsd.pairwise_comparisons[c].raw_p_or_q, want_p, 1e-15, 1e-9, "2-way row-factor Fisher LSD");
+        assert_approx_eq(res_row_lsd.pairwise_comparisons[c].raw_p_or_q, want_p, 0.0, 1e-9, "2-way row-factor Fisher LSD");
     }
 
     let res_marg = run_fac_sel(
@@ -2464,12 +2455,12 @@ fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
         res_marg.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-b")
             && !res_marg.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-a")
     );
-    let exp_dun_marg = [1.300_774_363_832_578e-3_f64, 3.601_954_429_543_654e-11, 5.450_619_258_806_677e-5];
+    let exp_dun_marg = [1.300_774_363_832_712e-3_f64, 3.601_954_451_771_662e-11, 5.450_619_258_822_957e-5];
     for (idx, &want_p) in exp_dun_marg.iter().enumerate() {
-        assert_approx_eq(res_marg.pairwise_comparisons[idx].raw_p_or_q, want_p, 1e-12, 1e-7, "2-way marginal Dunnett p");
+        assert_approx_eq(res_marg.pairwise_comparisons[idx].raw_p_or_q, want_p, 0.0, 1e-7, "2-way marginal Dunnett p");
     }
 
-    // Exact R `aov(y ~ row*col + Error(subj/col))` + SciPy bivariate Dunnett integral (df = 12):
+    // Exact R `aov(y ~ row*col + Error(subj/col))` + direct-survival SciPy bivariate Dunnett integral (df = 12):
     let res_rm = run_fac_sel(
         &sheet,
         mult_spec(MultiplicityMethod::Dunnett { control_column: 1 }, true, None, None),
@@ -2481,15 +2472,15 @@ fn issue_78_two_way_control_vs_all_dunnett_and_multiplicity_oracles() {
     .unwrap();
     assert_eq!(res_rm.pairwise_comparisons.len(), 6);
     let exp_dun_rm = [
-        2.400_867_899_636_342e-10_f64,
-        5.678_909_026_490_741e-15,
-        1.770_655_414_690_204e-6,
-        1.790_350_393_884_915e-5,
-        2.373_885_961_477_636e-15,
-        4.227_130_435_629_939e-12,
+        2.400_867_900_565_801e-10_f64,
+        5.705_866_954_748_692e-15,
+        1.770_655_414_749_976e-6,
+        1.790_350_393_898_092e-5,
+        1.094_080_348_513_667e-15,
+        4.227_130_438_332_209e-12,
     ];
     for (row_i, &want_p) in exp_dun_rm.iter().enumerate() {
-        assert_approx_eq(res_rm.pairwise_comparisons[row_i].raw_p_or_q, want_p, 1e-14, 1e-6, "2-way RM per-slice Dunnett p");
+        assert_approx_eq(res_rm.pairwise_comparisons[row_i].raw_p_or_q, want_p, 0.0, 1e-6, "2-way RM per-slice Dunnett p");
     }
 
     // 6. Guard checks: invalid family modes, OOB control_factor, and skipped control column error.
@@ -2555,8 +2546,8 @@ fn issue_76_one_way_selected_pairs_d1_oracles_and_guards() {
     let raw_diffs = [-3.75_f64, -4.25, -8.0];
     let raw_p = [2.180_192_109_676_622e-7_f64, 5.491_904_910_858_169e-8, 3.835_457_924_524_035e-11];
     let bonf_p = [3.0 * raw_p[0], 3.0 * raw_p[1], 3.0 * raw_p[2]];
-    let sidak_p = [1.0 - (1.0 - raw_p[0]).powi(3), 1.0 - (1.0 - raw_p[1]).powi(3), 1.0 - (1.0 - raw_p[2]).powi(3)];
-    let holm_sidak_p = [raw_p[0], 1.0 - (1.0 - raw_p[1]).powi(2), 1.0 - (1.0 - raw_p[2]).powi(3)];
+    let sidak_p = [6.540_574_903_058_678e-7_f64, 1.647_571_382_774_394e-7, 1.150_637_377_313_078e-10];
+    let holm_sidak_p = [2.180_192_109_676_622e-7_f64, 1.098_380_952_010_614e-7, 1.150_637_377_313_078e-10];
 
     let cases: &[(MultiplicityMethod, &str, [f64; 3], Option<f64>)] = &[
         (MultiplicityMethod::Bonferroni, "Bonferroni m=3", bonf_p, Some(2.779_473_101_781_101)),
@@ -2573,7 +2564,7 @@ fn issue_76_one_way_selected_pairs_d1_oracles_and_guards() {
             let rec = &res.pairwise_comparisons[idx];
             assert_eq!(rec.group_a, ga);
             assert_eq!(rec.group_b, gb);
-            assert_approx_eq(rec.raw_p_or_q, exp_p[idx], 1e-13, 1e-10, label);
+            assert_approx_eq(rec.raw_p_or_q, exp_p[idx], 0.0, 1e-10, label);
             if let (Some(t), Some(c)) = (tab, *t_crit) {
                 assert_ci_cell_approx(&t.rows[idx][6], raw_diffs[idx] - c * se_pooled, raw_diffs[idx] + c * se_pooled, 1e-10, label);
             }
@@ -2724,9 +2715,9 @@ fn issue_76_two_way_selected_pairs_d1_oracles_and_guards() {
         res_marg.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-b")
             && !res_marg.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-a")
     );
-    let exp_marg_sidak2 = [3.905_966_023_953_766e-7_f64, 3.543_486_393_198_236e-9];
+    let exp_marg_sidak2 = [3.905_966_023_656_24e-7_f64, 3.543_486_486_271_431e-9];
     for (idx, &want_p) in exp_marg_sidak2.iter().enumerate() {
-        assert_approx_eq(res_marg.pairwise_comparisons[idx].raw_p_or_q, want_p, 1e-12, 1e-10, "2-way marginal Sidak m=2");
+        assert_approx_eq(res_marg.pairwise_comparisons[idx].raw_p_or_q, want_p, 0.0, 1e-10, "2-way marginal Sidak m=2");
     }
 
     // 2. PerSliceFamilies (m = 2) vs TwoFactorFamilies (m = 4) (`stats_core_and_edge_oracles.R` §4).
@@ -2753,8 +2744,8 @@ fn issue_76_two_way_selected_pairs_d1_oracles_and_guards() {
     let exp_slice_bonf2 = [3.210_683_609_190_958e-4_f64, 3.279_070_949_715_425e-6, 3.279_070_949_715_425e-6, 7.292_484_280_503_545e-8];
     let exp_single_bonf4 = [6.421_367_218_381_916e-4_f64, 6.558_141_899_430_851e-6, 6.558_141_899_430_851e-6, 1.458_496_856_100_709e-7];
     for idx in 0..4 {
-        assert_approx_eq(res_slice.pairwise_comparisons[idx].raw_p_or_q, exp_slice_bonf2[idx], 1e-12, 1e-10, "PerSlice m=2");
-        assert_approx_eq(res_single.pairwise_comparisons[idx].raw_p_or_q, exp_single_bonf4[idx], 1e-12, 1e-10, "TwoFactor single family m=4");
+        assert_approx_eq(res_slice.pairwise_comparisons[idx].raw_p_or_q, exp_slice_bonf2[idx], 0.0, 1e-10, "PerSlice m=2");
+        assert_approx_eq(res_single.pairwise_comparisons[idx].raw_p_or_q, exp_single_bonf4[idx], 0.0, 1e-10, "TwoFactor single family m=4");
     }
 
     // 3. Row-factor selected pairs (control_factor = Some(0), pair (0, 1)).

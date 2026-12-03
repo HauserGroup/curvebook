@@ -20,7 +20,7 @@ pub fn approx_eq(actual: f64, expected: f64, abs_tol: f64, rel_tol: f64) -> bool
     let diff = (actual - expected).abs();
     let scale = actual.abs().max(expected.abs());
     let limit = abs_tol.max(rel_tol * scale);
-    diff <= limit
+    diff.is_finite() && limit.is_finite() && diff <= limit
 }
 
 /// Ordered IEEE-754 `f64` ULP distance between two finite values (`+0.0` and `-0.0` have distance `0`).
@@ -173,6 +173,8 @@ mod tests {
         assert!(!approx_eq(1.0, 1.0, 0.0, -1e-6));
         assert!(!approx_eq(1.0, 2.0, f64::NAN, 1e-12));
         assert!(!approx_eq(1.0, 2.0, 1e-12, f64::NAN));
+        assert!(!approx_eq(1e308, -1e308, 0.0, 1.5));
+        assert!(!approx_eq(1e308, -1e308, 0.0, 0.5));
     }
 
     #[test]

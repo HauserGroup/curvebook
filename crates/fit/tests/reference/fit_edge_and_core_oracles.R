@@ -1,10 +1,10 @@
 # Independent R reference oracle generator for CurveBook `crates/fit`:
 #   1. `d1_edge_matrix.rs` (10-decade WLS, 10-decade exp decay, extra-SS F, small-n AICc)
-#   2. `oracles.rs` (ROUT rsdr/p/q, Poisson exp2 vs one_phase_decay AICc/BIC/LRT)
+#   2. `oracles.rs` (Lilliefors D_n, ROUT rsdr/p/q, Poisson exp2 vs one_phase_decay AICc/BIC/LRT)
 #   3. `d1_r18_1_solver_weighting_rout.rs` (PredictedY Gaussian MLE AICc/LRT, multi-dataset
-#      Poisson & Weighted GOF)
-#   4. `d1_nist_and_pharma_oracles.rs` (AICc direct check + noisy 4PL, MM, 1-phase decay,
-#      and Gompertz growth `stats::nls` with non-zero RSS, SE, 95% CI, df)
+#      Poisson & Weighted GOF, AUD-03-35 shared RobustCauchy apportioned RSDR)
+#   4. `d1_nist_and_pharma_oracles.rs` (AICc direct check + evidence ratio; noisy 4PL, MM,
+#      and 1-phase decay `stats::nls` with non-zero RSS, SE, df)
 #   5. `d1_r18_4_dsl_builtins_and_init_rules.rs` (noisy cumulative normal `stats::nls`)
 #   6. `d1_r23_6_fit_oracles.rs` (disparate-scale Kd = Koff / Kon delta-method SE & CI)
 #   7. `summary_mode_matrix_oracles.rs` (ObservedSd 1/SD^2 WLS)
@@ -35,15 +35,39 @@ cat(sprintf("1/SD^2: b0=%.15e slope=%.15e wSS=%.15e\n",
 
 t_dec <- 0:10
 y_exp <- 1e-2 * exp(-log(10) * t_dec) * (1 + rel_err)
-f_exp <- nls(y_exp ~ Y0 * exp(-K * t_dec), start = list(Y0 = 1e-2, K = log(10)), weights = 1 / y_exp^2)
+# Optimize in (log(Y0), K) with exact gradient so convergence reaches full double precision
+# (default `nls.control(tol = 1e-5)` stops early near LRE ~7.5 < 8.0).
+exp_obj <- function(par) {
+  y0 <- exp(par[1]); k <- par[2]
+  sum(((y_exp - y0 * exp(-k * t_dec)) / y_exp)^2)
+}
+exp_grad <- function(par) {
+  y0 <- exp(par[1]); k <- par[2]
+  pred <- y0 * exp(-k * t_dec)
+  r <- (y_exp - pred) / y_exp
+  c(-2 * sum(r * pred / y_exp), 2 * sum(r * pred * t_dec / y_exp))
+}
+f_exp <- optim(c(log(1e-2), log(10)), exp_obj, exp_grad, method = "BFGS",
+               control = list(reltol = 1e-15, abstol = 1e-15, maxit = 1000))
 cat(sprintf("10-dec exp: Y0=%.15e K=%.15f wSS=%.15e\n",
-            coef(f_exp)["Y0"], coef(f_exp)["K"], sum((resid(f_exp)^2) / y_exp^2)))
+            exp(f_exp$par[1]), f_exp$par[2], f_exp$value))
 
 cat(sprintf("F(5.60, 1, 7) p=%.15f; F(5.58, 1, 7) p=%.15f\n",
             pf(5.60, 1, 7, lower.tail = FALSE), pf(5.58, 1, 7, lower.tail = FALSE)))
 cat(sprintf("small-n AICc: A=%.15f B=%.15f\n", aicc_gauss(10.0, 2, 8), aicc_gauss(4.8, 4, 8)))
 
-cat("\n=== 2. oracles.rs (ROUT & Poisson AICc/BIC/LRT) ===\n")
+cat("\n=== 2. oracles.rs (Lilliefors D_n, ROUT & Poisson AICc/BIC/LRT) ===\n")
+lillie_d <- function(x) {
+  xs <- sort(x)
+  n <- length(xs)
+  p <- pnorm((xs - mean(xs)) / sd(xs))
+  max(c((seq_len(n) / n) - p, p - ((seq_len(n) - 1) / n)))
+}
+cat(sprintf("Lilliefors D_n: n5_skew=%.15f normal_15=%.15f skewed_12=%.15f exp_100=%.15f\n",
+            lillie_d(c(0.1, 0.2, 0.3, 0.4, 10.0)),
+            lillie_d(c(-1.42, -1.05, -0.78, -0.45, -0.22, -0.08, 0.05, 0.19, 0.34, 0.51, 0.68, 0.92, 1.15, 1.38, 1.74)),
+            lillie_d(c(0.1, 0.2, 0.25, 0.3, 0.4, 0.55, 0.8, 1.2, 2.1, 3.5, 6.0, 12.5)),
+            lillie_d(-log(1 - (0:99 + 0.5) / 100))))
 res20 <- ifelse((0:19) %% 2 == 0, 0.1, -0.1)
 res20[c(3, 6, 10, 12, 15, 19)] <- c(0.14, -0.17, 0.20, -0.25, 4.0, -5.5)
 p68 <- unname(quantile(abs(res20), probs = 0.6826894921370859, type = 7))
@@ -159,7 +183,9 @@ for (d in 1:4) {
 }
 
 cat("\n=== 4. d1_nist_and_pharma_oracles.rs (AICc & noisy stats::nls) ===\n")
-cat(sprintf("AICc direct: A=%.15f B=%.15f\n", aicc_gauss(30, 3, 15), aicc_gauss(26, 5, 15)))
+aicc_a <- aicc_gauss(30, 3, 15); aicc_b <- aicc_gauss(26, 5, 15)
+cat(sprintf("AICc direct: A=%.15f B=%.15f evidence_ratio=%.15f\n",
+            aicc_a, aicc_b, exp(0.5 * (aicc_b - aicc_a))))
 # Noisy 4PL
 x4 <- c(-9, -8.5, -8, -7.5, -7, -6.5, -6, -5.5, -5, -4.5, -4)
 e4 <- c(0.6, -0.8, 0.5, -0.4, 0.9, -0.7, 0.4, -0.6, 0.8, -0.5, 0.3)

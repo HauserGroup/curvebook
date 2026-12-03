@@ -369,22 +369,19 @@ fn run_builtin_oracle(parent: &JsonVal, c: &BuiltinOracleCase<'_>) -> NonlinearF
         assert_param_matches_oracle(&fit, mp, &o["params"], op, c.rel_est, c.rel_se, c.label);
     }
     // Verify all available GOF fields from the oracle JSON (rss, rmse, sy_x, r_squared, adj_r_squared)
-    // whenever present, regardless of `check_rss`.
-    if o.get("rss").and_then(JsonVal::as_f64).is_some() {
-        assert_approx_eq(fit.rss, j_f64(o, "rss"), 1e-4, 5e-4, &format!("{}.rss", c.label));
-    }
-    if o.get("rmse").and_then(JsonVal::as_f64).is_some() {
-        assert_approx_eq(fit.rmse, j_f64(o, "rmse"), 1e-4, 5e-4, &format!("{}.rmse", c.label));
-    }
-    if o.get("sy_x").and_then(JsonVal::as_f64).is_some() {
-        assert_approx_eq(fit.rsd, j_f64(o, "sy_x"), 1e-4, 5e-4, &format!("{}.sy_x", c.label));
-    }
-    if o.get("r_squared").and_then(JsonVal::as_f64).is_some() {
-        assert_approx_eq(fit.r_squared, j_f64(o, "r_squared"), 1e-4, 5e-4, &format!("{}.r_squared", c.label));
-    }
-    if o.get("adj_r_squared").and_then(JsonVal::as_f64).is_some() {
-        assert_approx_eq(fit.adj_r_squared, j_f64(o, "adj_r_squared"), 1e-4, 5e-4, &format!("{}.adj_r_squared", c.label));
-    }
+    // whenever present, using pure relative tolerance for non-zero values so small RSS/RMSE metrics
+    // (e.g. cumulative_gaussian_fraction rss ~ 1.5e-4) cannot be masked by a fixed absolute floor.
+    let check_gof = |actual: f64, key: &str| {
+        if let Some(exp) = o.get(key).and_then(JsonVal::as_f64) {
+            let atol = if exp == 0.0 { 1e-12 } else { 0.0 };
+            assert_approx_eq(actual, exp, atol, 5e-4, &format!("{}.{key}", c.label));
+        }
+    };
+    check_gof(fit.rss, "rss");
+    check_gof(fit.rmse, "rmse");
+    check_gof(fit.rsd, "sy_x");
+    check_gof(fit.r_squared, "r_squared");
+    check_gof(fit.adj_r_squared, "adj_r_squared");
     let _ = c.check_rss;
     for &(dname, jkey, atol, rtol) in c.derived {
         assert_approx_eq(find_derived(&fit, 0, dname), j_f64(o, jkey), atol, rtol, &format!("{}.{dname}", c.label));

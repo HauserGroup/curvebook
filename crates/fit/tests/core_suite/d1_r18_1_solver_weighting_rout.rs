@@ -586,7 +586,7 @@ fn aud_03_21_24_35_rout_row_means_union_and_shared_robust_rsdr() {
     // (`fit_edge_and_core_oracles.R`; no self-oracle call to `compute_rsdr(&d.residuals)`).
     let expected_ds_rsdr = [0.219_689_758_392_931, 0.108_578_647_281_819, 0.002_532_463_829_295, 0.113_643_574_940_406];
     for (d, &exp_rsdr) in fit_sh.datasets.iter().zip(&expected_ds_rsdr) {
-        assert_approx_eq(d.rsdr.unwrap(), exp_rsdr, 1e-4, 5e-3, "apportioned ds_rsdr");
+        assert_approx_eq(d.rsdr.unwrap(), exp_rsdr, 0.0, 5e-3, "apportioned ds_rsdr");
     }
     let mut ys_out = [3.0, 5.0, 7.0, 9.0, 11.0, 13.0, 15.0, 17.0];
     ys_out[7] = 200.0;
@@ -703,8 +703,8 @@ fn independent_multi_dataset_branch_indices_predicted_y_comparison_and_gof_parit
         let row = common::tab_row(&rs_pois, "nonlinear_gof", label);
         let ResultCell::Number { value: v0, .. } = row[0] else { panic!("missing {label} DS0: {row:?}") };
         let ResultCell::Number { value: v1, .. } = row[1] else { panic!("missing {label} DS1: {row:?}") };
-        assert_approx_eq(v0, exp0, 1e-4, 1e-4, &format!("Poisson {label} DS0"));
-        assert_approx_eq(v1, exp1, 1e-4, 1e-4, &format!("Poisson {label} DS1"));
+        assert_approx_eq(v0, exp0, 0.0, 1e-4, &format!("Poisson {label} DS0"));
+        assert_approx_eq(v1, exp1, 0.0, 1e-4, &format!("Poisson {label} DS1"));
     }
     assert!(gof_pois.row_labels.iter().any(|r| r == "Poisson NLL"));
 
@@ -723,8 +723,8 @@ fn independent_multi_dataset_branch_indices_predicted_y_comparison_and_gof_parit
         let row = common::tab_row(&rs_w, "nonlinear_gof", label);
         let ResultCell::Number { value: v0, .. } = row[0] else { panic!("missing {label} DS0: {row:?}") };
         let ResultCell::Number { value: v1, .. } = row[1] else { panic!("missing {label} DS1: {row:?}") };
-        assert_approx_eq(v0, exp0, 1e-4, 1e-4, &format!("Weighted {label} DS0"));
-        assert_approx_eq(v1, exp1, 1e-4, 1e-4, &format!("Weighted {label} DS1"));
+        assert_approx_eq(v0, exp0, 0.0, 1e-4, &format!("Weighted {label} DS0"));
+        assert_approx_eq(v1, exp1, 0.0, 1e-4, &format!("Weighted {label} DS1"));
     }
 
     // FT-20: Single-dataset Poisson fit populates `datasets[0].poisson_ll` and `datasets[0].poisson_gof`.

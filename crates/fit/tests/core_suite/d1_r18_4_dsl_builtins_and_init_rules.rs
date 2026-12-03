@@ -412,7 +412,7 @@ fn d1_r18_4_end_to_end_custom_fit_with_new_builtins_and_init_rules() {
     let res_n = fit_default(&model, &[series_from_pts(0, "NoisyCumNormal", noisy_pts)]);
     assert_eq!(res_n.status, FitStatus::Converged);
     assert_eq!(res_n.df, 21);
-    assert_approx_eq(res_n.rss, 6.322_671_090_271, 1e-4, 1e-5, "NoisyCumNormal RSS");
+    assert_approx_eq(res_n.rss, 6.322_671_090_271, 0.0, 1e-5, "NoisyCumNormal RSS");
     for (name, est, se) in [
         ("Bottom", 10.076_583_961_789, 0.260_764_361_255),
         ("Top", 89.949_166_405_169, 0.189_796_655_332),
@@ -420,8 +420,8 @@ fn d1_r18_4_end_to_end_custom_fit_with_new_builtins_and_init_rules() {
         ("Sigma", 1.495_254_278_017, 0.020_287_946_662),
     ] {
         let p = res_n.parameters.iter().find(|p| p.name == name).unwrap();
-        assert_approx_eq(p.estimate, est, 1e-4, 1e-4, &format!("NoisyCumNormal {name} est"));
-        assert_approx_eq(p.se, se, 1e-4, 2e-3, &format!("NoisyCumNormal {name} SE"));
+        assert_approx_eq(p.estimate, est, 0.0, 1e-4, &format!("NoisyCumNormal {name} est"));
+        assert_approx_eq(p.se, se, 0.0, 2e-3, &format!("NoisyCumNormal {name} SE"));
     }
 }
 
