@@ -46,7 +46,7 @@ All interface colours are derived from perceptual seeds in `ThemeSeeds`: a near-
   - `text_disabled` is exempt (SC 1.4.3 exempts inactive components), but a disabled control MUST still look different from an enabled one.
 
   *Check: tests `canonical_tokens_meet_wcag_aa_and_preserve_scientific_palettes` (`tokens.rs`), `all_theme_presets_meet_wcag_aa_and_keep_paper_white` (`theme.rs`).*
-- **V2.9 Non-text contrast.** Every cue needed to identify a control or its state (rest, hover, pressed, selected, checked, focused, error) MUST reach `>= 3:1` against the colours next to it, in every theme (SC 1.4.11). A `1 pt` border alone does not establish conformance. Borderless cues (tab underlines, checkbox ticks, switch thumbs, segmented tracks, focus rings) are listed and tested one by one. *Check: test `wcag_22_sc_1_4_11_non_text_contrast_across_all_themes` (`tokens.rs`).*
+- **V2.9 Non-text contrast.** Every cue needed to identify a control or its state (rest, hover, pressed, selected, checked, focused, error) MUST reach `>= 3:1` against the colours next to it, in every theme (SC 1.4.11). A `1 pt` border alone does not establish conformance. Borderless cues (tab underlines, checkbox ticks, switch thumbs and off tracks, slider thumbs and ticks, segmented tracks, focus rings) are listed and tested one by one. *Check: test `wcag_22_sc_1_4_11_non_text_contrast_across_all_themes` (`tokens.rs`).*
 - **V2.10 Three themes.** `Light`, `Dark`, and `HighContrast` MUST all be derived from the same seeds. `HighContrast` adds explicit structural borders on every surface tier and interactive boundary. *Check: tests in V2.8–V2.9.*
 
 ---
@@ -121,6 +121,7 @@ System UI fonts only; no font binaries are bundled ([`development.md#fonts`](dev
 | `radius_sm` | `2 pt` | Badges, cell highlights |
 | `radius_md` | `4 pt` | Buttons, inputs, list rows, segments and segmented tracks |
 | `radius_lg` | `6 pt` | Menus, popovers, cards, dialogs |
+| `radius_xl` | `10 pt` | Grouped settings cards (V7.5) |
 | `stroke_thin_pt` | `1 pt` | Dividers and input borders |
 | `stroke_focus_pt` | `2 pt` | Focus ring, active tab underline, focused split-pane header bar |
 
@@ -142,7 +143,11 @@ Each interactive role has one recognisable look (Gestalt *similarity*). Use the 
 | **Secondary button** | `surface_recessed` fill; `1 pt` border in `HighContrast` | Dialog actions that need visible bounds (**Cancel**, **Apply**). |
 | **Segmented control** | Shared `surface_recessed` track; equal-width segments; active segment raised on `surface_content` | Short, mutually exclusive choices. Never mixes icons with text, or actions with state. |
 | **Underline tabs** | Full-word labels; `2 pt` accent underline on the active tab | Inspector sections and multi-tab results. Never abbreviated (`Leg`, `Annot`). |
-| **Checkbox, switch, radio** | Vector control on the leading side of a sentence-case label | Panel and dialog bodies only; never in top toolbars. Replaces toggle buttons such as "Show X: On". |
+| **Switch** | Pill track (V6.1) on the trailing edge of its row; accent track and thumb at the trailing end when on; neutral track with a visible boundary and thumb at the leading end when off | Every single on/off setting, in panels and dialogs alike (V7.4). Never in top toolbars. Replaces toggle buttons such as "Show X: On". |
+| **Checkbox** | Vector box on the leading side of a sentence-case label | Picking several items from a list (columns, groups, comparisons) and table or tree rows only (V7.4). |
+| **Radio** | Vector control on the leading side of a sentence-case label | Mutually exclusive choices with long labels or descriptions, or more than four options. |
+| **Slider** | Track with labelled tick marks at suggested stops; current value shown beside it | Bounded values on a continuous scale where in-between values make sense (opacity, size, zoom, target power) (V7.4). Arrow keys step; clicking a tick jumps to it. |
+| **Settings row** | Sentence-case title, optional one-line `text_secondary` description under it, control on the trailing edge; rows grouped on a `radius_xl` card with `divider` lines between rows | Preferences and dialog option sections; compact form (no description, tighter spacing) in the Inspector (V7.5). |
 | **Text, search, numeric input** | `surface_content` fill, `1 pt` `input_border`, `2 pt` focus ring when focused | The only resting-bordered family (V6.3). |
 | **Data grid** | One `surface_content` plane, `1 pt` divider lines, neutral `header_bg` headers, subtle alternating rows | No per-cell rounded boxes; one renderer in single and split panes. |
 | **Link** | `ui_kit::link_button` (V2.4) | Navigation only. |
@@ -150,6 +155,15 @@ Each interactive role has one recognisable look (Gestalt *similarity*). Use the 
 - **V7.1 Use the builder.** Each role above MUST be drawn by its `ui_kit` / `widgets` builder. Popups MUST be built with `ui_kit::action_menu_popup` or have a bounded width. *Check: gate `cargo xtask design-tokens` (unconstrained-popup check); review.*
 - **V7.2 Distinct states.** Every interactive control MUST show distinct rest, hover, pressed, focused, selected, and disabled states using `hover_bg`, `active_bg`, `selection_unemphasized_bg`, `focus_ring`, and `text_disabled`, each meeting V2.9. *Check: test in V2.9; review.*
 - **V7.3 Visible focus.** Keyboard focus MUST be shown by the `2 pt` focus ring on the focused control or grid cell. The ring MUST NOT be hidden by other content (SC 2.4.7, SC 2.4.11). *Check: review.*
+- **V7.4 Choose the control by what it sets.**
+  - A single on/off setting MUST use a switch, including in dialogs that apply on **OK** or **Apply**. The thumb position MUST show the state as well as the track colour (V2.5), and the off track MUST meet V2.9 against its surface.
+  - Checkboxes MUST be used only to pick several items from a list and in table or tree rows.
+  - A bounded value on a continuous scale with suggested stops (for example 25 / 50 / 75 %) SHOULD use a slider with labelled ticks and a visible value, not a row of preset buttons. Where any value can be entered, a numeric field sits beside the slider. A slider MUST be operable by arrow keys and by clicking a tick (SC 2.5.7).
+  - A fixed set of conventional choices where in-between values make no sense (confidence level 90 / 95 / 99 %, α, Linear / Log10 / Log2) stays a segmented control (four or fewer) or radio group.
+  - Statistical parameters a user types exactly (α as a free value, axis limits, starting values for fits) MUST NOT be slider-only.
+
+  *Check: review.* **Deviation:** §13 D4.
+- **V7.5 Settings rows.** Preferences and dialog option sections SHOULD lay out options as settings rows: meaning on the leading side, state on the trailing edge, grouped under a short section heading on a `radius_xl` card. A description line explains what the option does in plain words, which replaces tooltip-only explanations there. The Inspector uses the compact row (no description; the explanation goes in the tooltip) so its height stays close to today's. Buttons keep `radius_md`; pill-shaped buttons are not used. *Check: review.* **Deviation:** §13 D4.
 
 ---
 
@@ -224,6 +238,7 @@ Binding rules the app does not yet meet. Close an entry by fixing the app (or ch
 | D1 | V2.6, V6.4 | Linked-data region borders are drawn as `2 pt` lines in `link_blue`, which equals the accent and the focus ring (`linked_regions.rs`). | [`R10.60`](ROADMAP.md#r1060-bring-the-desktop-in-line-with-the-design-specs) |
 | D2 | V9.2 | The OS reduce-motion setting is not read. | [`R10.60`](ROADMAP.md#r1060-bring-the-desktop-in-line-with-the-design-specs) |
 | D3 | V8.5 | `check_button_no_trailing_ellipsis` rejects "…" on every button, including commands that need more input. | [`R10.60`](ROADMAP.md#r1060-bring-the-desktop-in-line-with-the-design-specs) |
+| D4 | V7.4, V7.5, V6.1 | Single on/off settings are drawn as checkboxes on the leading side; ordered preset values (for example target power 80 / 85 / 90 / 95 %) are segmented rows; the gallery zoom slider is a raw `egui::Slider` with no builder; there is no settings-row builder or `radius_xl` token. | [`R10.60`](ROADMAP.md#r1060-bring-the-desktop-in-line-with-the-design-specs) |
 
 ---
 
@@ -238,5 +253,5 @@ Binding rules the app does not yet meet. Close an entry by fixing the app (or ch
 - **Smith, N. J. & van der Walt, S. (2015).** *A Better Default Colormap for Matplotlib.* SciPy 2015 (Viridis and Plasma; CC0). <https://bids.github.io/colormap/>
 - **Tol, P. (2021).** *Colour Schemes*, SRON Technical Note SRON/EPS/TN/09-002, Issue 3.2.
 - **Tufte, E. R. (1983).** *The Visual Display of Quantitative Information.* Graphics Press.
-- **W3C (2023).** *Web Content Accessibility Guidelines (WCAG) 2.2*, W3C Recommendation — SC 1.4.3, 1.4.6, 1.4.11, 2.4.7, 2.4.11, 2.5.8; applied to desktop software per *Guidance on Applying WCAG 2.2 to Non-Web Information and Communications Technologies (WCAG2ICT)*. <https://www.w3.org/TR/WCAG22/> · <https://www.w3.org/TR/wcag2ict-22/>
+- **W3C (2023).** *Web Content Accessibility Guidelines (WCAG) 2.2*, W3C Recommendation — SC 1.4.3, 1.4.6, 1.4.11, 2.4.7, 2.4.11, 2.5.7, 2.5.8; applied to desktop software per *Guidance on Applying WCAG 2.2 to Non-Web Information and Communications Technologies (WCAG2ICT)*. <https://www.w3.org/TR/WCAG22/> · <https://www.w3.org/TR/wcag2ict-22/>
 - **Wertheimer, M. (1923).** Untersuchungen zur Lehre von der Gestalt II. *Psychologische Forschung* **4**, 301–350. <https://doi.org/10.1007/BF00410640>
