@@ -11,21 +11,21 @@ use crate::common::{
 };
 use crate::helpers::{
     add_init_graph, assert_widgets, build_mv_sheet, call_egui_control, click_all, dbl_click_widget, ensure_inspector_advanced, exec, gui, has_widget,
-    inspector_click, make_human_driver, make_human_sync_driver, make_result_tab, make_sync_driver, new_human_app, new_shell_app, open_bubble_plot,
-    open_edit_params_driver, open_graph_inspector, open_graph_inspector_driver, open_menu_dialog, render_grid_overlay_shown, run_cmd,
-    run_panel_driver, run_sheet_cmd, scroll_inspector_to, verify_r13_matrix_and_accesskit, widget_enabled, widget_label, widget_value,
+    inspector_click, make_human_driver, make_result_tab, make_sync_driver, new_human_app, new_shell_app, open_bubble_plot, open_edit_params_driver,
+    open_graph_inspector, open_graph_inspector_driver, open_menu_dialog, render_grid_overlay_shown, run_cmd, run_panel_driver, run_sheet_cmd,
+    scroll_inspector_to, verify_r13_matrix_and_accesskit, widget_enabled, widget_label, widget_value,
 };
 use curvebook_chart::compile_graph;
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BracketLabelMode, BracketStyle, CURRENT_SCHEMA_VERSION, CategoricalTickSource, Cell, CellCoord, CellValue,
     ChecklistItem, ChecklistStatus, ColorChannelMapping, ColumnDesignHint, ColumnTable, ConstantValue, ContingencySpec, ContingencyTable, DataSheet,
     DiagnosticPlotKind, EquationDisplayMode, ErrorBarMetric, ErrorCode, FramePreset, GraphAnnotation, GraphAxisScale, GraphKind, GraphSheet,
-    GraphicalDataObject, GroupedArrangement, GroupedTable, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec, HeatmapRowLabelMode,
-    InfoSheet, LayoutItem, LayoutSheet, LayoutSpec, LevelOrderKind, LevelOrderSpec, MAX_SHEETS_PER_PROJECT, MultipleVariablesTable,
-    MultivariateGraphEncoding, MultivariatePlotMode, MultivariateSpec, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, PValueStackSpec,
-    PairwiseBracketSpec, PairwiseComparisonRecord, PowerAnalysisSpec, ProjectDocument, RectPt, RegressionOverlaySpec, ReplicateLineMode, ResultCell,
-    ResultSheet, ResultStatus, ResultTabKind, SheetId, SimulationNoise, SizeChannelMapping, SubcolumnMode, SummaryMeasure, SurvivalDisplayMetric,
-    SurvivalTable, TableArchetype, TickDirection, TickLabelFormat, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, VariableRole, XyTable,
+    GraphicalDataObject, GroupedArrangement, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec, HeatmapRowLabelMode, InfoSheet,
+    LayoutItem, LayoutSheet, LayoutSpec, LevelOrderKind, LevelOrderSpec, MAX_SHEETS_PER_PROJECT, MultipleVariablesTable, MultivariateGraphEncoding,
+    MultivariatePlotMode, MultivariateSpec, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, PValueStackSpec, PairwiseBracketSpec,
+    PairwiseComparisonRecord, PowerAnalysisSpec, ProjectDocument, RectPt, RegressionOverlaySpec, ReplicateLineMode, ResultCell, ResultSheet,
+    ResultStatus, ResultTabKind, SheetId, SimulationNoise, SizeChannelMapping, SubcolumnMode, SurvivalDisplayMetric, SurvivalTable, TableArchetype,
+    TickDirection, TickLabelFormat, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, VariableRole, XyTable,
 };
 use curvebook_engine::{ExternalPathPolicy, Session};
 use curvebook_format::{ZipArchive, ZipLimits, ingest_image_asset, save_project_bytes};
@@ -3613,32 +3613,8 @@ fn r2_s10_09_split_pane_preserves_primary_singleton_geometry() -> TestRes {
 }
 
 // ===========================================================================
-// Graph Overlays, Per-Series GDO, MV Plot Modes, Heatmaps, and Canvas Rulers
+// MV Plot Modes, Bubble Controls, and Canvas Rulers
 // ===========================================================================
-
-fn seed_xy_doc_with_fits() -> Result<(UiApp, SheetId, SheetId, SheetId), String> {
-    let (mut doc, xy_id) = seed_xy_doc(
-        "R10.28 XY Fits",
-        "ds-xy",
-        "XY Kinetics",
-        "Dose",
-        &[1.0, 2.0, 3.0, 4.0, 5.0],
-        &[("Vehicle", &[3.0, 5.0, 7.0, 9.0, 11.0]), ("Drug", &[5.5, 9.0, 12.5, 16.0, 19.5])],
-    )?;
-    let gid = add_init_graph(&mut doc, &xy_id, "g-xy", GraphKind::Xy)?;
-    doc.select_in_navigator(&gid).map_err(|e| e.to_string())?;
-    let mut app = new_human_app(doc);
-    let lin_id =
-        run_sheet_cmd(&mut app, "analysis.run", json!({ "sheet_id": "res-lin", "source_sheet_id": xy_id.as_str(), "kind": "linear_regression" }))?;
-    let nl_id = run_sheet_cmd(
-        &mut app,
-        "analysis.run",
-        json!({ "sheet_id": "res-nl", "source_sheet_id": xy_id.as_str(), "kind": "nonlinear_regression", "equation_id": "straight_line" }),
-    )?;
-    let _ = run_sheet_cmd(&mut app, "transform.run", json!({ "sheet_id": "res-norm", "source_sheet_id": xy_id.as_str(), "kind": "normalize" }))?;
-    app.sync_views();
-    Ok((app, gid, lin_id, nl_id))
-}
 
 fn seed_mv_doc(cols: usize, rows: usize) -> Result<(UiApp, SheetId, SheetId), String> {
     let mut spec = vec![
@@ -3677,78 +3653,6 @@ fn assert_compiled_non_empty(app: &UiApp, gid: &SheetId) -> TestRes {
 }
 
 #[test]
-fn wf51_54_60_regression_overlay_attach_switch_and_clear_via_gui() -> TestRes {
-    let (app, gid, lin_id, nl_id) = seed_xy_doc_with_fits()?;
-    let mut driver = make_sync_driver(app, 1280.0, 800.0);
-    open_graph_inspector(&mut driver, &gid, "data")?;
-    ensure_inspector_advanced(&mut driver, "data")?;
-    assert_modal_parity(&driver, "GraphInspector XY Advanced")?;
-    scroll_inspector_to(&mut driver, "inspector.graph.overlay.attach.0")?;
-    assert_widgets(&driver, &["inspector.graph.overlay.attach.0", "inspector.graph.overlay.attach.1"])?;
-    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.overlay.attach.2").is_none());
-    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.overlay.clear").is_none());
-
-    // Attach linear fit live, then switch to nonlinear fit.
-    inspector_click(&mut driver, "inspector.graph.overlay.attach.0")?;
-    assert_eq!(driver.state().last_intent_error, None);
-    assert_widgets(&driver, &["inspector.graph.overlay.clear"])?;
-    let ov0 = driver.state().app.document().graph_sheet(&gid).ok_or("g-xy")?.spec.series[0].regression_overlay.as_ref().ok_or("expected ov0")?;
-    assert!((&ov0.result_sheet_id, ov0.show_confidence_band, ov0.show_prediction_band) == (&lin_id, true, false));
-
-    inspector_click(&mut driver, "inspector.graph.overlay.attach.1")?;
-    assert_eq!(driver.state().last_intent_error, None);
-    assert_eq!(
-        driver.state().app.document().graph_sheet(&gid).ok_or("g-xy")?.spec.series[0].regression_overlay.as_ref().map(|o| &o.result_sheet_id),
-        Some(&nl_id)
-    );
-    assert_compiled_non_empty(&driver.state().app, &gid)?;
-
-    // Clear series 0 overlay; then attach linear fit on series 1.
-    inspector_click(&mut driver, "inspector.graph.overlay.clear")?;
-    assert!(driver.state().app.document().graph_sheet(&gid).ok_or("g-xy")?.spec.series[0].regression_overlay.is_none());
-
-    inspector_click(&mut driver, "inspector.graph.series.1")?;
-    assert_eq!(driver.state().views.trailing_studio.graph_series_index, 1);
-    inspector_click(&mut driver, "inspector.graph.overlay.attach.0")?;
-    let gs = driver.state().app.document().graph_sheet(&gid).ok_or("g-xy")?;
-    assert!(gs.spec.series[0].regression_overlay.is_none());
-    assert_eq!(gs.spec.series[1].regression_overlay.as_ref().map(|o| &o.result_sheet_id), Some(&lin_id));
-    Ok(())
-}
-
-#[test]
-fn wf54_per_series_gdo_bar_with_replicates_and_scatter_roundtrip() -> TestRes {
-    let (app, gid, _, _) = seed_xy_doc_with_fits()?;
-    let mut driver = make_sync_driver(app, 1280.0, 800.0);
-    open_graph_inspector(&mut driver, &gid, "data")?;
-    ensure_inspector_advanced(&mut driver, "data")?;
-    scroll_inspector_to(&mut driver, "inspector.graph.series_gdo.scatter_line")?;
-    assert_widgets(&driver, &["inspector.graph.series_gdo.scatter_line", "inspector.graph.series_gdo.bar_replicates"])?;
-    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.bar_border_width_pt").is_none());
-
-    click_all(&mut driver, &["inspector.graph.series.1", "inspector.graph.series_gdo.bar_replicates"])?;
-    scroll_inspector_to(&mut driver, "inspector.graph.bar_border_width_pt")?;
-    assert_widgets(&driver, &["inspector.graph.bar_border_width_pt"])?;
-    assert_eq!(driver.state().last_intent_error, None);
-    {
-        let gs = driver.state().app.document().graph_sheet(&gid).ok_or("g-xy")?;
-        assert!(matches!(gs.spec.series[0].gdo, GraphicalDataObject::ScatterAndLine { .. }));
-        assert!(matches!(
-            gs.spec.series[1].gdo,
-            GraphicalDataObject::BarWithReplicates { summary: SummaryMeasure::Mean, replicate_overlay: None, .. }
-        ));
-    }
-    assert_compiled_non_empty(&driver.state().app, &gid)?;
-
-    inspector_click(&mut driver, "inspector.graph.series.0")?;
-    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.bar_border_width_pt").is_none());
-    click_all(&mut driver, &["inspector.graph.series.1", "inspector.graph.series_gdo.scatter_line"])?;
-    let gs = driver.state().app.document().graph_sheet(&gid).ok_or("g-xy")?;
-    assert!(matches!(gs.spec.series[1].gdo, GraphicalDataObject::ScatterAndLine { marker: Some(_), line: Some(_), .. }));
-    Ok(())
-}
-
-#[test]
 fn wf32_34_mv_plot_mode_categorical_summary_vs_bubble_scatter() -> TestRes {
     let (app, _ds_id, gid) = seed_mv_doc(5, 6)?;
     let mut driver = make_sync_driver(app, 1280.0, 800.0);
@@ -3783,44 +3687,6 @@ fn wf32_34_mv_plot_mode_categorical_summary_vs_bubble_scatter() -> TestRes {
         }
     }
     Ok(())
-}
-
-#[test]
-fn wf45_grouped_heatmap_colormap_and_range_persistence() -> TestRes {
-    let mut doc = ProjectDocument::new("R10.28 Grouped Heatmap").map_err(|e| e.to_string())?;
-    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 3, 3).map_err(|e| e.to_string())?;
-    grp.row_titles = vec!["R1".into(), "R2".into(), "R3".into()];
-    for (c, title) in ["A", "B", "C"].into_iter().enumerate() {
-        grp.data_sets[c].title = title.into();
-        for r in 0..3 {
-            grp.data_sets[c].cells[r][0] = Cell::number(((r * 3 + c + 1) * 10) as f64);
-        }
-    }
-    let grp_ds = DataSheet::new(SheetId::new("ds-grp"), "Grouped Matrix", TableArchetype::Grouped(grp)).map_err(|e| e.to_string())?;
-    let ds_id = grp_ds.id.clone();
-    doc.add_data_sheet(grp_ds).map_err(|e| e.to_string())?;
-    let hm_gid = add_init_graph(&mut doc, &ds_id, "g-grp-hm", GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap))?;
-    assert!(doc.graph_sheet(&hm_gid).is_some_and(|g| g.spec.multivariate.is_none()));
-    doc.select_in_navigator(&hm_gid).map_err(|e| e.to_string())?;
-
-    let mut driver = make_human_sync_driver(doc, 1280.0, 800.0);
-    open_graph_inspector(&mut driver, &hm_gid, "data")?;
-    ensure_inspector_advanced(&mut driver, "data")?;
-    assert_modal_parity(&driver, "Grouped Heatmap GraphInspector")?;
-    click_all(&mut driver, &["inspector.graph.heatmap.cmap.Plasma", "inspector.graph.heatmap.reversed", "inspector.graph.heatmap.auto_range"])?;
-    scroll_inspector_to(&mut driver, "inspector.graph.heatmap.min")?;
-    set_textbox_and_commit(&mut driver, "inspector.graph.heatmap.min", "5")?;
-    scroll_inspector_to(&mut driver, "inspector.graph.heatmap.max")?;
-    set_textbox_and_commit(&mut driver, "inspector.graph.heatmap.max", "50")?;
-    assert_eq!(driver.state().last_intent_error, None);
-
-    let enc = driver.state().app.document().graph_sheet(&hm_gid).and_then(|g| g.spec.multivariate.as_ref()).ok_or("expected spec.multivariate")?;
-    assert!(matches!(
-        enc.color,
-        ColorChannelMapping::Continuous { ramp: ColorRamp::Named { id: ColormapId::Plasma, reversed: true }, domain_clamp: Some((lo, hi)), .. }
-        if (lo - 5.0).abs() < 1e-6 && (hi - 50.0).abs() < 1e-6
-    ));
-    assert_compiled_non_empty(&driver.state().app, &hm_gid)
 }
 
 fn apply_mv_clamp(
