@@ -153,32 +153,31 @@ Status: documented only. The maintainer steps below are not done yet, and the Wo
 - [ ] Keep the `curvebook.org` and `www` records DNS only.
 - [ ] For the zone, turn off Email Address Obfuscation, Rocket Loader, Web Analytics (RUM), Bot Fight Mode, Zaraz and Always Online.
 - [ ] Keep Workers Logs and Logpush off.
-- [ ] After the first Worker deploy, attach `search.curvebook.org` as the Worker's custom domain.
-- [ ] Check that `https://curvebook.org/` still answers `server: GitHub.com` with no `cf-ray` header. Record the result in [`history/release/pages-verification.md`](../history/release/pages-verification.md).
+- [ ] Do **not** create a manual DNS record for `search.curvebook.org` beforehand; Cloudflare creates a managed Worker record automatically, and a pre-existing A/AAAA/CNAME record blocks Custom Domain attachment.
+- [ ] After the first Worker deploy (script name `curvebook-search`), open **Workers & Pages → `curvebook-search` → Settings → Domains & Routes → Add → Custom domain** and attach `search.curvebook.org`. Once verified, you may disable the default `*.workers.dev` route.
+- [ ] Check that `https://curvebook.org/` and `https://www.curvebook.org/` still answer `server: GitHub.com` with no `cf-ray` header, and that `https://search.curvebook.org/search?q=welch` returns HTTP 200 with `X-Robots-Tag: noindex`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and `Content-Security-Policy`. Record the result in [`history/release/pages-verification.md`](../history/release/pages-verification.md).
 
 ### GitHub environment (maintainer)
 
 Create an environment named `search-worker` and limit it to the `main` branch. It holds:
 
 - the secret `CLOUDFLARE_API_TOKEN`;
-- the variable `CLOUDFLARE_ACCOUNT_ID`.
+- the variable `CLOUDFLARE_ACCOUNT_ID` (the 32-hex-character account ID).
 
 ### How deploy works
 
-`.github/workflows/search-deploy.yml` deploys the Worker. It runs:
+`.github/workflows/search-deploy.yml` deploys the `curvebook-search` Worker. It runs:
 
-- after the Pages workflow succeeds on `main`, so search never runs ahead of its pages;
-- on pushes to `main` that touch `site/search-worker/**`;
-- by hand.
+- after the Pages workflow succeeds on `main`, so search never runs ahead of its pages (and picks up any newer search-only commits on `main` without overwriting them with an older Worker);
+- on pushes to `main` that touch only search code or workflows without triggering Pages;
+- by hand via `workflow_dispatch` on `main`.
 
 It reruns the tests first. If they fail, nothing is deployed and the live search stays as it was.
 
 ### Rollback
 
-Either of these works:
-
-- Detach the custom domain from the Worker. The search box then stops working, and the rest of the site is unaffected.
-- Redeploy the previous Worker version from the Cloudflare dashboard.
+- **Keep search online (preferred):** Redeploy the previous Worker version from the Cloudflare dashboard (**Workers & Pages → `curvebook-search` → Deployments**).
+- **Emergency stop:** Detach `search.curvebook.org` from the Worker. The rest of `curvebook.org` is unaffected, though submitting the search box returns a browser error until the form is also reverted.
 
 ## Publish alongside Beta
 
