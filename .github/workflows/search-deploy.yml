@@ -134,7 +134,7 @@ jobs:
             exit 1
           fi
           case "$CLOUDFLARE_API_TOKEN" in
-            *$'\n'*|*$'\r'*|*'"'*|*'\\'*)
+            *$'\n'*|*$'\r'*|*'"'*|*"\\"*)
               echo "error: CLOUDFLARE_API_TOKEN contains invalid characters" >&2
               exit 1
               ;;
