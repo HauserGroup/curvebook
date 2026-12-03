@@ -135,12 +135,17 @@ fn wf07_human_unpaired_student_and_welch_t_test_with_predicates() -> TestRes {
     run.click("edit.pvalue.digits.dec")?;
     run.click("edit.tab.experimental_design")?;
     run.click("edit.two_group.welch")?;
+    run.click("edit.tg.bootstrap_ci")?;
     run.commit_modal_ok()?;
 
     // Verify Welch t-test configuration, Student -> Welch parity, and linked scatter-bar graph + bracket.
     let rs = run.document().result_sheet(&res_id).ok_or_else(|| String::from("missing WF-07 ResultSheet"))?;
-    if !matches!(rs.analysis.kind, AnalysisKind::TwoGroupComparison(ref s) if s.method == TwoGroupMethod::WelchT) {
-        return Err(format!("expected WelchT after GUI toggle, got {:?}", rs.analysis.kind));
+    if !matches!(
+        rs.analysis.kind,
+        AnalysisKind::TwoGroupComparison(ref s)
+            if s.method == TwoGroupMethod::WelchT && s.bootstrap_ci == Some(curvebook_doc::BootstrapCiSpec::default())
+    ) {
+        return Err(format!("expected WelchT + default BootstrapCiSpec after GUI toggle, got {:?}", rs.analysis.kind));
     }
     if (rs.analysis.confidence_level.percent() - 99.0).abs() > 1e-6 {
         return Err(format!("expected 99% CI, got {:?}", rs.analysis.confidence_level));
@@ -163,9 +168,12 @@ fn wf07_human_unpaired_student_and_welch_t_test_with_predicates() -> TestRes {
     ];
     let ref_sheet =
         build_column_sheet("ref-wf07", "Unpaired Dose Cohort", ColumnDesignHint::UnpairedReplicates, &["Control", "Treatment"], &ref_col_data)?;
-    let welch_kind =
-        serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..TwoGroupSpec::default() }))
-            .map_err(|e| e.to_string())?;
+    let welch_kind = serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+        method: TwoGroupMethod::WelchT,
+        bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec::default()),
+        ..TwoGroupSpec::default()
+    }))
+    .map_err(|e| e.to_string())?;
     let mut ref_student_sheet = ref_sheet.clone();
     ref_student_sheet.id = SheetId::new("ref-wf07-stu");
 
@@ -201,6 +209,11 @@ fn wf07_human_unpaired_student_and_welch_t_test_with_predicates() -> TestRes {
         .ref_graph_id(SheetId::new("ref-g-wf07"))
         .scalar("t", None, 1e-6, 1e-6)
         .scalar("PValue", None, 1e-9, 1e-9)
+        .scalar("BootstrapMeanDiffLower", None, 1e-12, 1e-12)
+        .scalar("BootstrapMeanDiffUpper", None, 1e-12, 1e-12)
+        .scalar("BootstrapHedgesGLower", None, 1e-12, 1e-12)
+        .scalar("BootstrapResamples", None, 1e-12, 1e-12)
+        .scalar("BootstrapSeed", None, 1e-12, 1e-12)
         .tab_cell(0, 1, 0, 1e-5, 1e-5)
         .tab_cell(0, 2, 0, 1e-5, 1e-5)
         .check_graph(|gui_gs, ref_gs| {
@@ -225,9 +238,12 @@ fn wf07_human_unpaired_student_and_welch_t_test_with_predicates() -> TestRes {
     run.open_cmd_t()?;
     run.click("edit.tg.unpaired_t")?;
     run.commit_modal_ok()?;
-    let stu_kind =
-        serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..TwoGroupSpec::default() }))
-            .map_err(|e| e.to_string())?;
+    let stu_kind = serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+        method: TwoGroupMethod::UnpairedT,
+        bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec::default()),
+        ..TwoGroupSpec::default()
+    }))
+    .map_err(|e| e.to_string())?;
     run.verify_reference(
         ReferenceSpec::for_result(res_id.clone(), move |sess| {
             sess.execute(
@@ -245,7 +261,12 @@ fn wf07_human_unpaired_student_and_welch_t_test_with_predicates() -> TestRes {
         .with_reference_sheet(ref_student_sheet)?
         .ref_result_id(SheetId::new("ref-res-stu"))
         .scalar("t", None, 1e-6, 1e-6)
-        .scalar("PValue", None, 1e-9, 1e-9),
+        .scalar("PValue", None, 1e-9, 1e-9)
+        .scalar("BootstrapMeanDiffLower", None, 1e-12, 1e-12)
+        .scalar("BootstrapMeanDiffUpper", None, 1e-12, 1e-12)
+        .scalar("BootstrapHedgesGLower", None, 1e-12, 1e-12)
+        .scalar("BootstrapResamples", None, 1e-12, 1e-12)
+        .scalar("BootstrapSeed", None, 1e-12, 1e-12),
     )?;
     // Switch back to Welch and enable TOST equivalence testing via GUI controls, verifying against headless oracle.
     run.select_sheet(&res_id)?;

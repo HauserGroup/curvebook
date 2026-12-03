@@ -322,8 +322,18 @@ fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Optio
     } else {
         String::new()
     };
+    let boot_note = s.bootstrap_ci.map_or_else(String::new, |boot| {
+        let method_name = match boot.method {
+            curvebook_doc::BootstrapCiMethod::Bca => "bias-corrected and accelerated (BCa)",
+            curvebook_doc::BootstrapCiMethod::Percentile => "percentile",
+        };
+        format!(
+            " Nonparametric {method_name} bootstrap confidence intervals for the sample median were computed (B = {} resamples, seed = {}; Efron, 1987; Efron & Tibshirani, 1993).",
+            boot.resamples, boot.seed
+        )
+    });
     plain_para(format!(
-        "Descriptive statistics (mean, SD, SEM, median, IQR, range, geometric mean, and confidence intervals) summarized {agg}.{pct_note}{norm}{qq_note}{hypo}{sig_note}{vis_note}"
+        "Descriptive statistics (mean, SD, SEM, median, IQR, range, geometric mean, and confidence intervals) summarized {agg}.{pct_note}{norm}{qq_note}{hypo}{boot_note}{sig_note}{vis_note}"
     ))
 }
 

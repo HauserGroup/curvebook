@@ -1085,6 +1085,47 @@ impl Default for DescriptiveMetricVisibility {
     }
 }
 
+/// Nonparametric bootstrap confidence interval construction method (Efron 1987; Efron & Tibshirani 1993; DiCiccio & Efron 1996).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum BootstrapCiMethod {
+    /// Percentile bootstrap interval using the empirical `alpha/2` and `1 - alpha/2` quantiles of the bootstrap distribution.
+    #[serde(alias = "percentile", alias = "perc")]
+    Percentile,
+    /// Bias-corrected and accelerated (BCa) bootstrap interval adjusting for median bias `z_0` and jackknife acceleration `a` (Efron 1987; default).
+    #[default]
+    #[serde(alias = "bca", alias = "BCa")]
+    Bca,
+}
+
+/// Deterministic seeded nonparametric bootstrap confidence interval specification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct BootstrapCiSpec {
+    /// Bootstrap interval method (`Bca` default or `Percentile`).
+    pub method: BootstrapCiMethod,
+    /// Number of bootstrap resamples `B` (bounded to `200..=50_000`; default `2_000`).
+    pub resamples: u32,
+    /// Deterministic 64-bit RNG seed for exact cross-platform reproducibility (default `42`).
+    pub seed: u64,
+}
+
+impl BootstrapCiSpec {
+    /// Minimum allowed bootstrap resample count (`200`).
+    pub const MIN_RESAMPLES: u32 = 200;
+    /// Default bootstrap resample count (`2_000`).
+    pub const DEFAULT_RESAMPLES: u32 = 2_000;
+    /// Maximum allowed bootstrap resample count (`50_000`).
+    pub const MAX_RESAMPLES: u32 = 50_000;
+    /// Default deterministic 64-bit RNG seed (`42`).
+    pub const DEFAULT_SEED: u64 = 42;
+}
+
+impl Default for BootstrapCiSpec {
+    fn default() -> Self {
+        Self { method: BootstrapCiMethod::Bca, resamples: Self::DEFAULT_RESAMPLES, seed: Self::DEFAULT_SEED }
+    }
+}
+
 /// Column descriptive statistics, normality/lognormality battery, and optional one-sample location test specification.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -1112,6 +1153,9 @@ pub struct DescriptiveSpec {
     /// When `true`, persists this descriptive statistics configuration as the user's preferred default for subsequent Descriptive Statistics analyses.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub save_as_default: bool,
+    /// Optional deterministic bootstrap confidence interval specification for the sample median (Percentile or BCa; `None` omits bootstrap median CIs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bootstrap_ci: Option<BootstrapCiSpec>,
 }
 
 impl Default for DescriptiveSpec {
@@ -1126,6 +1170,7 @@ impl Default for DescriptiveSpec {
             visible_metrics: DescriptiveMetricVisibility::default(),
             significant_digits: None,
             save_as_default: false,
+            bootstrap_ci: None,
         }
     }
 }
@@ -1254,6 +1299,9 @@ pub struct TwoGroupSpec {
     /// Optional Two One-Sided Tests (TOST) equivalence testing bounds for parametric *t*-tests (`UnpairedT`, `WelchT`, `PairedT`, `OneSampleT`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub equivalence: Option<EquivalenceSpec>,
+    /// Optional deterministic bootstrap confidence interval specification for two-group location and effect-size contrasts (mean difference, median difference, Hedges' `g`, and Cliff's `delta`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bootstrap_ci: Option<BootstrapCiSpec>,
 }
 
 impl Default for TwoGroupSpec {
@@ -1268,6 +1316,7 @@ impl Default for TwoGroupSpec {
             permutation_count: None,
             permutation_seed: None,
             equivalence: None,
+            bootstrap_ci: None,
         }
     }
 }

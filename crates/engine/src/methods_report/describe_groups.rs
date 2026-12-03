@@ -116,6 +116,16 @@ pub(super) fn describe_two_group(s: &TwoGroupSpec, source_ds: Option<&DataSheet>
             " Equivalence was evaluated using the Two One-Sided Tests (TOST) procedure (Schuirmann, 1987; Lakens, 2017) with {bounds_desc}, reporting both one-sided t statistics and P values, the overall TOST P value max(p_lower, p_upper), and the (1 - 2*alpha) equivalence confidence interval."
         )));
     }
+    if let Some(boot) = s.bootstrap_ci {
+        let method_name = match boot.method {
+            curvebook_doc::BootstrapCiMethod::Bca => "bias-corrected and accelerated (BCa)",
+            curvebook_doc::BootstrapCiMethod::Percentile => "percentile",
+        };
+        runs.push(plain(format!(
+            " Nonparametric {method_name} bootstrap confidence intervals (B = {} resamples, seed = {}; Efron, 1987; Efron & Tibshirani, 1993) were computed for location differences and standardized/dominance effect sizes.",
+            boot.resamples, boot.seed
+        )));
+    }
     if let (Some(g), Some(r)) = (s.mv_group_column, s.mv_response_column) {
         let g_lbl = column_title_at(source_ds, g);
         let r_lbl = column_title_at(source_ds, r);

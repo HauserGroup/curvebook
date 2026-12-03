@@ -3572,3 +3572,150 @@ fn d1_oracle_tost_equivalence_r_4_5_2() {
     assert_approx_eq(10.0 + o.ci_tost.1, 10.233_966_937_915, 1e-10, 1e-10, "One-sample TOST mean ci90 hi");
     assert_eq!(o.decision, TostDecision::Equivalent);
 }
+
+#[test]
+fn d1_oracle_bootstrap_bca_and_percentile() {
+    use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec, DescriptiveSpec, TwoGroupMethod, TwoGroupSpec};
+    use curvebook_math::rng::DeterministicRng;
+    use curvebook_stats::bootstrap::{
+        bca_adjusted_quantiles, bca_jackknife_acceleration, bootstrap_ci_one_sample, bootstrap_ci_two_sample, sample_mean_stat,
+        two_group_mean_diff_stat,
+    };
+
+    // 1. Exact deterministic BCa math vs mpmath (dps = 30, tol = 1e-12; Efron 1987).
+    let x = [1.2, 1.5, 2.1, 2.8, 3.4, 5.0, 7.2, 12.5, 18.0, 31.4];
+    let theta_hat = sample_mean_stat(&x).unwrap();
+    assert_approx_eq(theta_hat, 8.51, 1e-12, 1e-12, "skewed sample theta_hat");
+
+    let mut jack = Vec::with_capacity(x.len());
+    for skip in 0..x.len() {
+        let sub: Vec<f64> = x.iter().enumerate().filter_map(|(i, &v)| (i != skip).then_some(v)).collect();
+        jack.push(sample_mean_stat(&sub).unwrap());
+    }
+    let accel = bca_jackknife_acceleration(&jack).unwrap();
+    assert_approx_eq(accel, 0.078_167_712_878_558_81, 1e-12, 1e-12, "mpmath exact jackknife acceleration a");
+
+    // Case A: prop_less = 10/20 = 0.5
+    let case_a = bca_adjusted_quantiles(0.5, accel, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert_approx_eq(case_a.z0, 0.0, 1e-12, 1e-12, "BCa Case A z0");
+    assert_approx_eq(case_a.alpha1, 0.044_605_116_410_466_26, 1e-12, 1e-12, "BCa Case A alpha1");
+    assert_approx_eq(case_a.alpha2, 0.989_681_754_402_134_2, 1e-12, 1e-12, "BCa Case A alpha2");
+
+    // Case B: prop_less = 13/20 = 0.65
+    let case_b = bca_adjusted_quantiles(0.65, accel, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert_approx_eq(case_b.z0, 0.385_320_466_407_567_6, 1e-12, 1e-12, "BCa Case B z0");
+    assert_approx_eq(case_b.alpha1, 0.154_636_735_272_730_7, 1e-12, 1e-12, "BCa Case B alpha1");
+    assert_approx_eq(case_b.alpha2, 0.999_437_156_408_063_3, 1e-12, 1e-12, "BCa Case B alpha2");
+
+    // 2. Monte Carlo cross-check vs R 4.5.2 boot::boot.ci (B = 9999, documented MC tol ~0.15 for skewed n=10).
+    let perc_x = bootstrap_ci_one_sample(
+        &x,
+        ConfidenceLevel::DEFAULT_95,
+        BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 9_999, seed: 2026 },
+        sample_mean_stat,
+    )
+    .unwrap();
+    assert_approx_eq(perc_x.lower, 3.53, 0.15, 0.15, "R boot.ci percentile lower");
+    assert_approx_eq(perc_x.upper, 14.91, 0.15, 0.15, "R boot.ci percentile upper");
+
+    let bca_x = bootstrap_ci_one_sample(
+        &x,
+        ConfidenceLevel::DEFAULT_95,
+        BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 9_999, seed: 2026 },
+        sample_mean_stat,
+    )
+    .unwrap();
+    assert_approx_eq(bca_x.lower, 4.205_136_613_669_6, 0.15, 0.15, "R boot.ci BCa lower");
+    assert_approx_eq(bca_x.upper, 16.942_942_731_065_5, 0.25, 0.25, "R boot.ci BCa upper");
+    assert!(bca_x.lower > perc_x.lower && bca_x.upper > perc_x.upper, "BCa shifts right-skewed CI upward");
+
+    // 3. Monte Carlo cross-check vs SciPy 1.18.1 scipy.stats.bootstrap on two-group difference (diff = 3.23, tol ~0.08).
+    let g1 = [10.1, 11.3, 9.8, 12.4, 10.9, 11.7, 10.2, 13.0, 9.5, 11.8];
+    let g2 = [12.5, 14.1, 13.2, 15.8, 14.0, 13.9, 16.2, 14.7, 13.5, 15.1];
+    let perc_2g = bootstrap_ci_two_sample(
+        &g2,
+        &g1,
+        ConfidenceLevel::DEFAULT_95,
+        BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 9_999, seed: 2026 },
+        two_group_mean_diff_stat,
+    )
+    .unwrap();
+    assert_approx_eq(perc_2g.estimate, 3.23, 1e-12, 1e-12, "two-group diff");
+    assert_approx_eq(perc_2g.lower, 2.26, 0.08, 0.08, "SciPy bootstrap percentile lower");
+    assert_approx_eq(perc_2g.upper, 4.20, 0.08, 0.08, "SciPy bootstrap percentile upper");
+
+    let bca_2g = bootstrap_ci_two_sample(
+        &g2,
+        &g1,
+        ConfidenceLevel::DEFAULT_95,
+        BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 9_999, seed: 2026 },
+        two_group_mean_diff_stat,
+    )
+    .unwrap();
+    assert_approx_eq(bca_2g.lower, 2.27, 0.08, 0.08, "SciPy bootstrap BCa lower");
+    assert_approx_eq(bca_2g.upper, 4.21, 0.08, 0.08, "SciPy bootstrap BCa upper");
+
+    // 4. Seeded coverage simulation on normal N(10, 2^2) and skewed LogNormal(0, 0.6^2) data.
+    let mut rng = DeterministicRng::from_seed(0x5232_3635_434F_5631);
+    let trials = 120_usize;
+    let n_sim = 25_usize;
+    let mut covered_norm = 0_usize;
+    let mut covered_skew = 0_usize;
+    let true_skew_mean = (0.5 * 0.6_f64 * 0.6_f64).exp();
+    for t in 0..trials {
+        let norm_sample: Vec<f64> = (0..n_sim).map(|_| rng.normal(10.0, 2.0).unwrap()).collect();
+        let ci_n = bootstrap_ci_one_sample(
+            &norm_sample,
+            ConfidenceLevel::DEFAULT_95,
+            BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 400, seed: 1000 + t as u64 },
+            sample_mean_stat,
+        )
+        .unwrap();
+        if ci_n.lower <= 10.0 && 10.0 <= ci_n.upper {
+            covered_norm += 1;
+        }
+
+        let skew_sample: Vec<f64> = (0..n_sim).map(|_| rng.normal(0.0, 0.6).unwrap().exp()).collect();
+        let ci_s = bootstrap_ci_one_sample(
+            &skew_sample,
+            ConfidenceLevel::DEFAULT_95,
+            BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 400, seed: 2000 + t as u64 },
+            sample_mean_stat,
+        )
+        .unwrap();
+        if ci_s.lower <= true_skew_mean && true_skew_mean <= ci_s.upper {
+            covered_skew += 1;
+        }
+    }
+    let cov_norm = (covered_norm as f64) / (trials as f64);
+    let cov_skew = (covered_skew as f64) / (trials as f64);
+    assert!((0.86..=0.99).contains(&cov_norm), "unexpected normal BCa 95% coverage: {cov_norm:.3}");
+    assert!((0.84..=0.99).contains(&cov_skew), "unexpected skewed BCa 95% coverage: {cov_skew:.3}");
+
+    // 5. End-to-end ResultSheet wiring on TwoGroupComparison and DescriptiveStats.
+    let col_sheet = col_sheet("boot-d1", &[("G2", &g2), ("G1", &g1)]);
+    let boot_spec = BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 500, seed: 77 };
+    let res_tg = run_kind(
+        &col_sheet,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, bootstrap_ci: Some(boot_spec), ..TwoGroupSpec::default() }),
+    )
+    .unwrap();
+    let boot_tab = res_tg.tabs.iter().find(|t| t.id == "bootstrap-ci").expect("bootstrap-ci tab");
+    assert_eq!(boot_tab.row_labels.len(), 4, "mean diff, median diff, Hedges g, Cliff's delta");
+    assert_approx_eq(scalar(&res_tg, "BootstrapResamples"), 500.0, 1e-12, 1e-12, "two-group resamples scalar");
+    assert_approx_eq(scalar(&res_tg, "BootstrapSeed"), 77.0, 1e-12, 1e-12, "two-group seed scalar");
+    assert!(scalar(&res_tg, "BootstrapMeanDiffLower") < scalar(&res_tg, "BootstrapMeanDiffUpper"));
+    assert!(scalar(&res_tg, "BootstrapHedgesGLower") < scalar(&res_tg, "BootstrapHedgesGUpper"));
+    assert!(scalar(&res_tg, "BootstrapCliffsDeltaLower") <= scalar(&res_tg, "BootstrapCliffsDeltaUpper"));
+
+    let res_desc =
+        run_kind(&col_sheet, AnalysisKind::DescriptiveStats(DescriptiveSpec { bootstrap_ci: Some(boot_spec), ..DescriptiveSpec::default() }))
+            .unwrap();
+    let desc_tab = res_desc.tabs.iter().find(|t| t.id == "desc-summary").expect("desc-summary tab");
+    assert!(desc_tab.row_labels.iter().any(|l| l.contains("Bootstrap CI of Median (BCa)")));
+    assert!(desc_tab.row_labels.iter().any(|l| l == "Bootstrap resamples (B)"));
+    assert!(desc_tab.row_labels.iter().any(|l| l == "Bootstrap seed"));
+    assert!(
+        crate::common::scalar_ds(&res_desc, "BootstrapMedianLower", Some(0)) <= crate::common::scalar_ds(&res_desc, "BootstrapMedianUpper", Some(0))
+    );
+}

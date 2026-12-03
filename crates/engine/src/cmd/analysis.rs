@@ -2271,6 +2271,14 @@ fn validate_analysis_spec_semantics(spec: &AnalysisSpec) -> Result<(), EngineErr
             {
                 return Err(bad_input(format!("`significant_digits` ({d}) must lie in 1..=15")));
             }
+            if let Some(boot) = desc.bootstrap_ci {
+                validate_bootstrap_ci_spec(boot)?;
+            }
+        }
+        AnalysisKind::TwoGroupComparison(tg) => {
+            if let Some(boot) = tg.bootstrap_ci {
+                validate_bootstrap_ci_spec(boot)?;
+            }
         }
         AnalysisKind::FitSplineLowess(sp) => validate_spline_lowess_spec_semantics(sp)?,
         AnalysisKind::AreaUnderCurve(auc) => validate_area_under_curve_spec_semantics(auc)?,
@@ -2286,6 +2294,18 @@ fn validate_analysis_spec_semantics(spec: &AnalysisSpec) -> Result<(), EngineErr
             return Err(bad_input("`gray_rho` must be finite and >= 0"));
         }
         _ => {}
+    }
+    Ok(())
+}
+
+fn validate_bootstrap_ci_spec(boot: curvebook_doc::BootstrapCiSpec) -> Result<(), EngineError> {
+    if !(curvebook_doc::BootstrapCiSpec::MIN_RESAMPLES..=curvebook_doc::BootstrapCiSpec::MAX_RESAMPLES).contains(&boot.resamples) {
+        return Err(bad_input(format!(
+            "`bootstrap_ci.resamples` must be between {} and {} (got {})",
+            curvebook_doc::BootstrapCiSpec::MIN_RESAMPLES,
+            curvebook_doc::BootstrapCiSpec::MAX_RESAMPLES,
+            boot.resamples
+        )));
     }
     Ok(())
 }
@@ -3774,6 +3794,14 @@ fn apply_custom_kind_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<
                 ) {
                     return Err(bad_input("`equivalence` (TOST) is only supported for UnpairedT, WelchT, PairedT, and OneSampleT"));
                 }
+            }
+            if let Some(boot) = spec.bootstrap_ci {
+                validate_bootstrap_ci_spec(boot)?;
+            }
+        }
+        AnalysisKind::DescriptiveStats(spec) => {
+            if let Some(boot) = spec.bootstrap_ci {
+                validate_bootstrap_ci_spec(boot)?;
             }
         }
         AnalysisKind::MultipleRowTTests(spec) => {

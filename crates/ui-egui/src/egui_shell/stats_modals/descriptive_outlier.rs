@@ -190,6 +190,15 @@ pub(super) fn render_descriptive_design(
                 }
             });
         });
+        super::two_group::render_bootstrap_ci_controls(&mut form, state, spec, d.bootstrap_ci, "edit.desc", locale, |updated| {
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::DescriptiveStats(ds) = kind {
+                    ds.bootstrap_ci = updated;
+                }
+            });
+        });
+    } else {
+        super::two_group::clear_bootstrap_ci_errors(state, "edit.desc");
     }
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
 }

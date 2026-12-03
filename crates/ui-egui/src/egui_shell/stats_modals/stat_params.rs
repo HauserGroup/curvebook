@@ -244,7 +244,14 @@ fn resolve_two_group_banner(t: &curvebook_doc::TwoGroupSpec, alpha: f64) -> (Str
         TwoGroupMethod::LognormalWelchT => "Lognormal Welch t-test",
     };
     let tost_suffix = if t.equivalence.is_some() { " + TOST" } else { "" };
-    (String::from("Parameters: Two-Group / One-Sample Test"), format!("{m}{tost_suffix} ({tail}, α={alpha:.3})"))
+    let boot = match t.bootstrap_ci {
+        Some(b) => match b.method {
+            curvebook_doc::BootstrapCiMethod::Bca => format!(" + Bootstrap BCa (B={})", b.resamples),
+            curvebook_doc::BootstrapCiMethod::Percentile => format!(" + Bootstrap Percentile (B={})", b.resamples),
+        },
+        None => String::new(),
+    };
+    (String::from("Parameters: Two-Group / One-Sample Test"), format!("{m}{tost_suffix} ({tail}, α={alpha:.3}){boot}"))
 }
 
 fn resolve_linear_regression_banner(lin: &curvebook_doc::LinearRegressionSpec) -> (String, String) {
@@ -302,12 +309,23 @@ fn resolve_descriptive_banner(d: &curvebook_doc::DescriptiveSpec) -> (String, St
         String::from("Parameters: Descriptive Statistics")
     };
     let qq = if d.emit_qq_tabs || d.normality_only { " + Normal & Lognormal Q-Q" } else { "" };
+    let boot = if d.normality_only {
+        String::new()
+    } else {
+        match d.bootstrap_ci {
+            Some(b) => match b.method {
+                curvebook_doc::BootstrapCiMethod::Bca => format!(" + Bootstrap BCa (B={})", b.resamples),
+                curvebook_doc::BootstrapCiMethod::Percentile => format!(" + Bootstrap Percentile (B={})", b.resamples),
+            },
+            None => String::new(),
+        }
+    };
     let summary = if d.normality_only {
         format!("{:?} | Normality & lognormality battery{qq}", d.aggregation)
     } else if d.run_normality_battery {
-        format!("{:?} + Normality battery{qq}", d.aggregation)
+        format!("{:?} + Normality battery{qq}{boot}", d.aggregation)
     } else {
-        format!("{:?}{qq}", d.aggregation)
+        format!("{:?}{qq}{boot}", d.aggregation)
     };
     (title, summary)
 }

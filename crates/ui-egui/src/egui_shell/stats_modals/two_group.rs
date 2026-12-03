@@ -1,6 +1,9 @@
 //! Two-group comparison design controls (`TwoGroupComparison`).
 
-use curvebook_doc::{AnalysisKind, AnalysisSpec, EquivalenceBoundsUnit, EquivalenceSpec, TableArchetype, TwoGroupMethod, TwoGroupSpec};
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, BootstrapCiMethod, BootstrapCiSpec, EquivalenceBoundsUnit, EquivalenceSpec, TableArchetype, TwoGroupMethod,
+    TwoGroupSpec,
+};
 use egui::{Id, TextEdit, Ui, Vec2};
 
 use crate::UiApp;
@@ -222,6 +225,15 @@ pub(super) fn render_two_group_design(
                 }
             }
         });
+    }
+    let is_one_sample =
+        matches!(t.method, TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. });
+    if !is_one_sample {
+        render_bootstrap_ci_controls(&mut form, state, spec, t.bootstrap_ci, "edit.tg", locale, |updated| {
+            edit_two_group(spec, intents, |tg| tg.bootstrap_ci = updated);
+        });
+    } else {
+        clear_bootstrap_ci_errors(state, "edit.tg");
     }
     form.ui.add_space(4.0);
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
@@ -521,6 +533,113 @@ fn render_tost_equivalence_controls(
         if let Some(err) = state.numeric_field_errors.get(err_key) {
             let err_resp = form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(form.tokens.error)).wrap().selectable(true));
             form.record_visible(&err_resp, wid, "alert", err, None, None, true, None);
+        }
+    }
+}
+
+pub(super) fn clear_bootstrap_ci_errors(state: &mut StatsModalsEguiState, prefix: &str) {
+    state.numeric_field_errors.remove(&format!("{prefix}.bootstrap_resamples"));
+    state.numeric_field_errors.remove(&format!("{prefix}.bootstrap_seed"));
+}
+
+/// Shared Bootstrap CI controls (enable checkbox, BCa/Percentile method selector, resample count
+/// `B`, and deterministic RNG seed) used by Two-Group and Descriptive Statistics parameter dialogs.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_bootstrap_ci_controls(
+    form: &mut FormCtx<'_>,
+    state: &mut StatsModalsEguiState,
+    spec: &AnalysisSpec,
+    current: Option<BootstrapCiSpec>,
+    prefix: &str,
+    locale: &str,
+    mut on_change: impl FnMut(Option<BootstrapCiSpec>),
+) {
+    let resamples_err_key = format!("{prefix}.bootstrap_resamples");
+    let seed_err_key = format!("{prefix}.bootstrap_seed");
+    let toggle_id = format!("{prefix}.bootstrap_ci");
+    let enable_label = tr(locale, "bootstrap.enable");
+    form.ui.add_space(4.0);
+    form.check_list([CheckItem::new(&toggle_id, enable_label, current.is_some(), ())], |()| {
+        if current.is_some() {
+            on_change(None);
+        } else {
+            on_change(Some(BootstrapCiSpec::default()));
+        }
+    });
+    let Some(boot) = current else {
+        clear_bootstrap_ci_errors(state, prefix);
+        return;
+    };
+
+    let bca_id = format!("{prefix}.bootstrap_bca");
+    let perc_id = format!("{prefix}.bootstrap_percentile");
+    if let Some(method) = form.radio_grid(
+        [
+            RadioItem::new(&bca_id, tr(locale, "bootstrap.method.bca"), BootstrapCiMethod::Bca),
+            RadioItem::new(&perc_id, tr(locale, "bootstrap.method.percentile"), BootstrapCiMethod::Percentile),
+        ],
+        |&m| boot.method == m,
+    ) {
+        on_change(Some(BootstrapCiSpec { method, ..boot }));
+    }
+
+    let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
+    let resamples_key = Id::unique((prefix, "bootstrap_resamples", sid));
+    let seed_key = Id::unique((prefix, "bootstrap_seed", sid));
+    let mut resamples_draft: String = form.ui.ctx().data(|d| d.get_temp(resamples_key)).unwrap_or_else(|| format!("{}", boot.resamples));
+    let mut seed_draft: String = form.ui.ctx().data(|d| d.get_temp(seed_key)).unwrap_or_else(|| format!("{}", boot.seed));
+    let resamples_label = tr(locale, "bootstrap.resamples");
+    let seed_label = tr(locale, "bootstrap.seed");
+
+    form.horizontal_wrapped(|row| {
+        row.ui.label(resamples_label);
+        let resp = row.ui.add_sized(Vec2::new(76.0, 22.0), TextEdit::singleline(&mut resamples_draft).id(resamples_key));
+        row.record_visible(&resp, &resamples_err_key, "textbox", resamples_label, None, Some(serde_json::json!(resamples_draft)), true, None);
+        if resp.changed() {
+            row.ui.ctx().data_mut(|d| d.insert_temp(resamples_key, resamples_draft.clone()));
+            let trimmed = resamples_draft.trim();
+            if let Ok(parsed) = trimmed.parse::<u32>()
+                && (BootstrapCiSpec::MIN_RESAMPLES..=BootstrapCiSpec::MAX_RESAMPLES).contains(&parsed)
+            {
+                state.numeric_field_errors.remove(&resamples_err_key);
+                on_change(Some(BootstrapCiSpec { resamples: parsed, ..boot }));
+            } else {
+                state.numeric_field_errors.insert(resamples_err_key.clone(), tr(locale, "bootstrap.resamples_err").to_owned());
+            }
+        } else if !resp.has_focus() && !state.numeric_field_errors.contains_key(&resamples_err_key) {
+            let canonical = format!("{}", boot.resamples);
+            if resamples_draft != canonical {
+                row.ui.ctx().data_mut(|d| d.insert_temp(resamples_key, canonical));
+            }
+        }
+
+        row.ui.add_space(8.0);
+        row.ui.label(seed_label);
+        let s_resp = row.ui.add_sized(Vec2::new(88.0, 22.0), TextEdit::singleline(&mut seed_draft).id(seed_key));
+        row.record_visible(&s_resp, &seed_err_key, "textbox", seed_label, None, Some(serde_json::json!(seed_draft)), true, None);
+        if s_resp.changed() {
+            row.ui.ctx().data_mut(|d| d.insert_temp(seed_key, seed_draft.clone()));
+            let trimmed = seed_draft.trim();
+            if let Ok(parsed) = trimmed.parse::<u64>() {
+                state.numeric_field_errors.remove(&seed_err_key);
+                on_change(Some(BootstrapCiSpec { seed: parsed, ..boot }));
+            } else {
+                state.numeric_field_errors.insert(seed_err_key.clone(), tr(locale, "bootstrap.seed_err").to_owned());
+            }
+        } else if !s_resp.has_focus() && !state.numeric_field_errors.contains_key(&seed_err_key) {
+            let canonical = format!("{}", boot.seed);
+            if seed_draft != canonical {
+                row.ui.ctx().data_mut(|d| d.insert_temp(seed_key, canonical));
+            }
+        }
+    });
+
+    for (err_key, wid) in
+        [(&resamples_err_key, format!("{prefix}.bootstrap_resamples.error")), (&seed_err_key, format!("{prefix}.bootstrap_seed.error"))]
+    {
+        if let Some(err) = state.numeric_field_errors.get(err_key.as_str()) {
+            let err_resp = form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(form.tokens.error)).wrap().selectable(true));
+            form.record_visible(&err_resp, &wid, "alert", err, None, None, true, None);
         }
     }
 }

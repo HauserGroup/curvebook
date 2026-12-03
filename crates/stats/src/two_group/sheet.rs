@@ -32,10 +32,10 @@
 //!   doi:10.1177/1948550617697177
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, BlandAltmanSpec, Cell, CellValue, ChecklistItem, ChecklistStatus, CurveSamplePoint, DataSheet, EquivalenceBoundsUnit,
-    FittedCurveOverlay, LognormalRowTestMode, MultipleRowTestsSpec, MultipleVariablesTable, ObservationAccounting, ObservationAccountingKind,
-    PValueFormat, PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole,
-    XColumnMode,
+    AnalysisKind, AnalysisSpec, BlandAltmanSpec, BootstrapCiMethod, BootstrapCiSpec, Cell, CellValue, ChecklistItem, ChecklistStatus,
+    CurveSamplePoint, DataSheet, EquivalenceBoundsUnit, FittedCurveOverlay, LognormalRowTestMode, MultipleRowTestsSpec, MultipleVariablesTable,
+    ObservationAccounting, ObservationAccountingKind, PValueFormat, PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind, TableArchetype,
+    TwoGroupMethod, TwoGroupSpec, VariableRole, XColumnMode,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::sum::SummaryMoments;
@@ -52,12 +52,13 @@ use super::parametric::{
     ratio_paired_t_test, tost_from_one_sample_result, tost_from_paired_result, tost_from_unpaired_result, unpaired_t_test,
     unpaired_t_test_from_summary, welch_t_test, welch_t_test_from_summary,
 };
+use crate::bootstrap::{bootstrap_two_group_paired, bootstrap_two_group_unpaired, validate_bootstrap_spec};
 use crate::column::{OneSampleTResult, shapiro_wilk, summarize_pre_summarized_points, wilcoxon_max_achievable_coverage_percent};
 use crate::common::{
     KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item,
-    enforce_summary_mode_matrix, extract_numeric_columns, extract_paired_values_with_report, init_result_sheet, is_ignored_non_numeric_cell,
-    num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats,
-    try_resolve_selected_indices, unpaired_observation_accounting,
+    count_cell, enforce_summary_mode_matrix, extract_numeric_columns, extract_paired_values_with_report, init_result_sheet,
+    is_ignored_non_numeric_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason,
+    sanitize_result_sheet_floats, try_resolve_selected_indices, unpaired_observation_accounting,
 };
 use crate::error::StatsError;
 use crate::lognormal::{OneSampleRatioTResult, lognormal_welch_t_test, one_sample_ratio_t_test, validate_and_ln_transform};
@@ -120,6 +121,9 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
         return Err(StatsError::IncompatibleAnalysisSpec {
             expected: "TOST equivalence testing is supported for UnpairedT, WelchT, PairedT, and OneSampleT",
         });
+    }
+    if let Some(boot_spec) = tg.bootstrap_ci {
+        validate_bootstrap_spec(boot_spec)?;
     }
     let mut res = init_result_sheet(spec)?;
     let conf = spec.confidence_level;
@@ -280,6 +284,9 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
         res.observation_accounting = Some(accounting);
         append_listwise_filtered_checklist_and_footnote(&mut res, "Two-group comparison", skipped_missing, lvl_a.values.len() + lvl_b.values.len());
         append_ignored_text_checklist_and_footnote(&mut res, "two-group comparison", &ignored_non_numeric);
+        if let Some(boot_spec) = tg.bootstrap_ci {
+            append_two_group_bootstrap_tab(&mut res, pair, &lvl_a.values, &lvl_b.values, false, boot_spec, conf)?;
+        }
         return Ok(res);
     }
 
@@ -300,6 +307,7 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
         )
     };
 
+    let mut paired_bootstrap_data: Option<(Vec<f64>, Vec<f64>)> = None;
     match tg.method {
         TwoGroupMethod::UnpairedT => {
             let out = unpaired_t_test(&ca.values, &cb.values, tg.two_tailed, conf)?;
@@ -340,6 +348,7 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
             }
             append_paired_normality_checklist(&mut res.checklist, &report.xs, &report.ys, false, conf.alpha());
             report_paired_extraction(&mut res, "Paired t test", &ca.label, &cb.label, &report);
+            paired_bootstrap_data = Some((report.xs, report.ys));
         }
         TwoGroupMethod::RatioPairedT => {
             let report = extract_paired_values_with_report(sheet, ca.index, cb.index)?;
@@ -347,6 +356,7 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
             populate_paired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
             append_paired_normality_checklist(&mut res.checklist, &report.xs, &report.ys, true, conf.alpha());
             report_paired_extraction(&mut res, "Ratio paired t test", &ca.label, &cb.label, &report);
+            paired_bootstrap_data = Some((report.xs, report.ys));
         }
         TwoGroupMethod::MannWhitneyU => {
             let out = mann_whitney_u(&ca.values, &cb.values, tg.two_tailed, conf)?;
@@ -366,12 +376,14 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
             let out = wilcoxon_matched_pairs(&report.xs, &report.ys, tg.two_tailed, conf, true)?;
             populate_wilcoxon_paired_sheet(&mut res, pair, &out, fmt);
             report_paired_extraction(&mut res, "Wilcoxon signed-rank test", &ca.label, &cb.label, &report);
+            paired_bootstrap_data = Some((report.xs, report.ys));
         }
         TwoGroupMethod::PairedSignTest => {
             let report = extract_paired_values_with_report(sheet, ca.index, cb.index)?;
             let out = paired_sign_test(&report.xs, &report.ys, tg.two_tailed, conf)?;
             populate_paired_sign_sheet(&mut res, pair, &out, fmt);
             report_paired_extraction(&mut res, "Paired sign test", &ca.label, &cb.label, &report);
+            paired_bootstrap_data = Some((report.xs, report.ys));
         }
         TwoGroupMethod::KolmogorovSmirnov => {
             let out = ks_two_sample(&ca.values, &cb.values)?;
@@ -388,7 +400,100 @@ fn run_two_group_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, tg: &Two
         }
         TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. } => {}
     }
+    if let Some(boot_spec) = tg.bootstrap_ci {
+        if let Some((px, py)) = paired_bootstrap_data {
+            append_two_group_bootstrap_tab(&mut res, pair, &px, &py, true, boot_spec, conf)?;
+        } else {
+            append_two_group_bootstrap_tab(&mut res, pair, &ca.values, &cb.values, false, boot_spec, conf)?;
+        }
+    }
     Ok(res)
+}
+
+fn append_two_group_bootstrap_tab(
+    res: &mut ResultSheet,
+    pair: GroupPairMeta<'_>,
+    vals_a: &[f64],
+    vals_b: &[f64],
+    paired: bool,
+    boot_spec: BootstrapCiSpec,
+    conf: ConfidenceLevel,
+) -> Result<(), StatsError> {
+    let summary = if paired {
+        bootstrap_two_group_paired(vals_a, vals_b, conf, boot_spec)?
+    } else {
+        bootstrap_two_group_unpaired(vals_a, vals_b, conf, boot_spec)?
+    };
+    let method_label = match boot_spec.method {
+        BootstrapCiMethod::Bca => "BCa (bias-corrected and accelerated)",
+        BootstrapCiMethod::Percentile => "Percentile",
+    };
+    let pct = conf.percent();
+    let mut tab = TabBuilder::new("bootstrap-ci", "Bootstrap Confidence Intervals", ResultTabKind::ParametersAndConfidenceIntervals).headers([
+        "Estimate",
+        "Bootstrap SE",
+        &format!("{pct}% Bootstrap CI"),
+        "Method",
+        "Resamples (B)",
+        "Seed",
+    ]);
+
+    let mut footnotes: Vec<String> = vec![format!(
+        "Nonparametric bootstrap CIs for {} vs. {} ({}, B = {}, seed = {}; Efron 1987; Efron & Tibshirani 1993).",
+        pair.lbl_a, pair.lbl_b, method_label, boot_spec.resamples, boot_spec.seed
+    )];
+
+    let mut push_metric = |label: &str, scalar_prefix: &str, outcome: &Result<crate::bootstrap::BootstrapCiResult, String>| match outcome {
+        Ok(ci) => {
+            tab.push_row(
+                label,
+                [
+                    num_cell(ci.estimate),
+                    num_cell(ci.bootstrap_se),
+                    opt_ci_cell(Some((ci.lower, ci.upper))),
+                    ResultCell::Text(String::from(method_label)),
+                    count_cell(ci.resamples as usize),
+                    ResultCell::Text(ci.seed.to_string()),
+                ],
+            );
+            push_scalar(res, format!("{scalar_prefix}Lower"), None, ci.lower);
+            push_scalar(res, format!("{scalar_prefix}Upper"), None, ci.upper);
+            push_scalar(res, format!("{scalar_prefix}Se"), None, ci.bootstrap_se);
+        }
+        Err(reason) => {
+            tab.push_row(
+                label,
+                [
+                    ResultCell::Empty,
+                    ResultCell::Empty,
+                    ResultCell::Text(format!("N/A ({reason})")),
+                    ResultCell::Text(String::from(method_label)),
+                    count_cell(boot_spec.resamples as usize),
+                    ResultCell::Text(boot_spec.seed.to_string()),
+                ],
+            );
+            footnotes.push(format!("{label}: {reason}"));
+        }
+    };
+
+    push_metric(if paired { "Mean of paired differences (A - B)" } else { "Mean difference (A - B)" }, "BootstrapMeanDiff", &summary.mean_difference);
+    push_metric(
+        if paired { "Median of paired differences (A - B)" } else { "Median difference (A - B)" },
+        "BootstrapMedianDiff",
+        &summary.median_difference,
+    );
+    push_metric(if paired { "Hedges' gz" } else { "Hedges' g" }, "BootstrapHedgesG", &summary.hedges_g);
+    if let Some(ref cliffs) = summary.cliffs_delta {
+        push_metric("Cliff's delta", "BootstrapCliffsDelta", cliffs);
+    }
+
+    for note in footnotes {
+        tab.push_footnote(note);
+    }
+    res.tabs.push(tab.build());
+    push_scalar(res, "BootstrapResamples", None, f64::from(boot_spec.resamples));
+    push_scalar(res, "BootstrapSeed", None, boot_spec.seed as f64);
+    Ok(())
 }
 
 fn report_paired_extraction(res: &mut ResultSheet, analysis: &str, lbl_a: &str, lbl_b: &str, report: &crate::common::PairedValuesReport) {
