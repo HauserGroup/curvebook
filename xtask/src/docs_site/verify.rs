@@ -665,30 +665,24 @@ pub fn check_manual_snapshots(root: &Path, manual_dir: &Path) -> Result<(), Stri
         }
     }
     snapshots.sort_by_key(|(v, _)| *v);
-    let Some((_, newest_dir)) = snapshots.last() else {
-        return Err(format!("manual build directory `{}` contains no `v<major>.<minor>/manifest.json` snapshot", manual_dir.display()));
-    };
-    let (mut newest_tree, mut newest_manifest) = (None, String::new());
-    for (_, snap) in &snapshots {
-        let raw = check_snapshot_manifest(root, &manual_dir.join(snap).join("manifest.json"))?;
-        let tree = audit_snapshot_dir_on_disk(root, &manual_dir.join(snap), snap)?;
-        if snap == newest_dir {
-            (newest_manifest, newest_tree) = (raw, Some(tree));
-        }
-    }
     let latest_dir = manual_dir.join("latest");
-    let expected_latest_href = if std::fs::symlink_metadata(&latest_dir).is_ok() {
+    let has_latest = std::fs::symlink_metadata(&latest_dir).is_ok();
+    if !has_latest && snapshots.is_empty() {
+        return Err(format!("manual build directory `{}` contains neither `latest/` nor `v<major>.<minor>/manifest.json`", manual_dir.display()));
+    }
+    for (_, snap) in &snapshots {
+        check_snapshot_manifest(root, &manual_dir.join(snap).join("manifest.json"))?;
+        audit_snapshot_dir_on_disk(root, &manual_dir.join(snap), snap)?;
+    }
+    let expected_latest_href = if has_latest {
         if !is_real_dir(&latest_dir) {
             return Err(format!("{}: `latest/` must be a regular non-symlink directory", latest_dir.display()));
         }
-        if check_snapshot_manifest(root, &latest_dir.join("manifest.json"))? != newest_manifest {
-            return Err(format!("{} does not match newest snapshot", latest_dir.join("manifest.json").display()));
-        }
-        if newest_tree.as_ref() != Some(&audit_snapshot_dir_on_disk(root, &latest_dir, "latest")?) {
-            return Err(format!("{} file tree does not match newest snapshot byte-for-byte", latest_dir.display()));
-        }
+        check_snapshot_manifest(root, &latest_dir.join("manifest.json"))?;
+        audit_snapshot_dir_on_disk(root, &latest_dir, "latest")?;
         String::from("latest/index.html")
     } else {
+        let newest_dir = snapshots.last().map(|(_, name)| name.as_str()).unwrap_or("latest");
         format!("{newest_dir}/index.html")
     };
     let index_path = manual_dir.join("index.html");
@@ -699,6 +693,12 @@ pub fn check_manual_snapshots(root: &Path, manual_dir: &Path) -> Result<(), Stri
         audit_single_html("manual/index.html", &std::fs::read_to_string(&index_path).map_err(|e| format!("read {}: {e}", index_path.display()))?)?;
     if !idx_facts.hrefs.iter().any(|h| h == &expected_latest_href) {
         return Err(format!("{} must link to `{expected_latest_href}`", index_path.display()));
+    }
+    for (_, snap) in &snapshots {
+        let snap_href = format!("{snap}/index.html");
+        if !idx_facts.hrefs.iter().any(|h| h == &snap_href) {
+            return Err(format!("{} must link to `{snap_href}`", index_path.display()));
+        }
     }
     Ok(())
 }
@@ -1374,18 +1374,24 @@ mod tests {
     #[test]
     fn snapshots_and_readability() {
         let dir = TestDir::new("docs-snap-root");
-        let manifest = "{\"version\":\"0.1.0\",\"commit\":\"0123456789abcdef0123456789abcdef01234567\"}\n";
+        let rel_manifest = "{\"version\":\"0.1.0\",\"source\":\"release\",\"commit\":\"0123456789abcdef0123456789abcdef01234567\"}\n";
+        let ws_manifest = "{\"version\":\"0.1.0\",\"source\":\"workspace\",\"commit\":\"fedcba9876543210fedcba9876543210fedcba98\"}\n";
         let minimal_snap = format!(
             "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"description\" content=\"Snap desc\"><meta name=\"referrer\" content=\"no-referrer\"><meta http-equiv=\"Content-Security-Policy\" content=\"{STRICT_CSP}\"><title>Snap</title><link rel=\"stylesheet\" href=\"../../site.css\"></head><body><a class=\"skip-link\" href=\"#main\">Skip</a><main id=\"main\"><h1>Snap</h1><a href=\"#\">Top</a></main></body></html>"
         );
-        let index_ok = super::super::template::render_manual_versions_index("latest", "v0.1.0", &[String::from("v0.1")]);
+        let dev_latest = minimal_snap.replace("<h1>Snap</h1>", "<h1>Development build</h1>");
+        let index_ok = super::super::template::render_manual_versions_index(
+            "latest",
+            "main — development build",
+            &[super::super::template::ManualSnapshotEntry { dir: String::from("v0.1"), label: String::from("v0.1 — v0.1.0") }],
+        );
         dir.write("docs/site.css", "body{}\n");
         dir.write_bytes("docs/images/curvebook.png", b"png");
         for (rel, body) in [
-            ("target/docs-manual/v0.1/manifest.json", manifest),
+            ("target/docs-manual/v0.1/manifest.json", rel_manifest),
             ("target/docs-manual/v0.1/index.html", &minimal_snap),
-            ("target/docs-manual/latest/manifest.json", manifest),
-            ("target/docs-manual/latest/index.html", &minimal_snap),
+            ("target/docs-manual/latest/manifest.json", ws_manifest),
+            ("target/docs-manual/latest/index.html", &dev_latest),
             ("target/docs-manual/index.html", &index_ok),
         ] {
             dir.write(rel, body);
@@ -1397,9 +1403,9 @@ mod tests {
             &index_ok.replace("</head>", "<meta http-equiv=\"refresh\" content=\"0; url=latest/index.html\"></head>"),
         );
         assert!(check_manual_snapshots(dir.path(), &manual).unwrap_err().contains("refresh"));
+        dir.write("target/docs-manual/index.html", &index_ok.replace("href=\"v0.1/index.html\"", "href=\"latest/index.html\""));
+        assert!(check_manual_snapshots(dir.path(), &manual).unwrap_err().contains("v0.1/index.html"));
         dir.write("target/docs-manual/index.html", &index_ok);
-        dir.write("target/docs-manual/latest/index.html", &minimal_snap.replace("<h1>Snap</h1>", "<h1>Stale</h1>"));
-        assert!(check_manual_snapshots(dir.path(), &manual).unwrap_err().contains("byte-for-byte"));
         dir.write("docs/manual/latest/index.html", "<html></html>");
         assert!(check_no_committed_manual_html(dir.path()).is_err());
         assert_eq!(
