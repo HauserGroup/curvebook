@@ -453,7 +453,9 @@ impl<'a> FormCtx<'a> {
         self.ui.horizontal(|ui| {
             ui.label(egui::RichText::new(label).color(self.tokens.text_primary));
             let te_id = egui::Id::unique(widget_id);
-            let resp = ui.add_sized(Vec2::new(width, 22.0), egui::TextEdit::singleline(draft).id(te_id).hint_text(hint));
+            let resp = ui_kit::input_border_scope(ui, self.tokens, |ui| {
+                ui.add_sized(Vec2::new(width, 22.0), egui::TextEdit::singleline(draft).id(te_id).hint_text(hint))
+            });
             if resp.changed() {
                 intents.push(UiIntent::SetTextFieldBuffer { widget_id: widget_id.into(), text: draft.clone() });
             }

@@ -364,13 +364,8 @@ pub(super) struct MultiGridFrameState<'a> {
     pub(super) intents: &'a mut PendingUiIntents,
 }
 
-pub(super) fn ensure_solid_scrollbar_style(ui: &mut Ui, metrics: LayoutMetrics) {
-    let scroll = &mut ui.style_mut().spacing.scroll;
-    *scroll = egui::style::ScrollStyle::solid();
-    scroll.floating = false;
-    scroll.bar_width = metrics.scroll_bar_thickness.max(10.0);
-    scroll.bar_inner_margin = 2.0;
-    scroll.bar_outer_margin = 2.0;
+pub(super) fn ensure_solid_scrollbar_style(ui: &mut Ui, tokens: &Tokens) {
+    super::super::ui_kit::apply_platform_scroll_style(ui, tokens);
 }
 
 pub(super) fn compute_multi_geom(

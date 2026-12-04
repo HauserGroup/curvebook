@@ -350,7 +350,7 @@ fn render_mv_function_reference(
         if !ctx_in.enabled {
             fn_filter_edit = fn_filter_edit.interactive(false);
         }
-        let fn_filter_resp = ui.add(fn_filter_edit);
+        let fn_filter_resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| ui.add(fn_filter_edit));
         let fn_filter_ak_label = filter_hint.to_owned();
         let fn_filter_enabled = ctx_in.enabled;
         fn_filter_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, fn_filter_enabled, fn_filter_ak_label.clone()));
@@ -371,7 +371,7 @@ fn render_mv_function_reference(
     let chip_max_w = fn_inner_max_w.min(132.0);
     ui.add_space(tokens.metrics.space_xs);
     ui.scope(|ui| {
-        ui.spacing_mut().scroll.floating = false;
+        crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, tokens);
         egui::ScrollArea::vertical().id_salt("egui_shell.mv_fn_ref.scroll").max_height(fn_scroll_h).auto_shrink([false, true]).show(ui, |ui| {
             ui.set_max_width(fn_inner_max_w);
             let mut matched_any = false;
@@ -419,13 +419,15 @@ fn render_mv_function_reference(
     });
 
     if let Some(spec) = STUDIO_FORMULA_FUNCS.iter().find(|f| f.name == state.mv_selected_fn) {
-        egui::Frame::NONE.fill(tokens.panel_bg).stroke(Stroke::new(1.0, tokens.divider)).corner_radius(4.0).inner_margin(egui::Margin::same(6)).show(
-            ui,
-            |ui| {
+        egui::Frame::NONE
+            .fill(tokens.surface_recessed)
+            .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider))
+            .corner_radius(tokens.metrics.radius_md)
+            .inner_margin(egui::Margin::same(tokens.metrics.space_sm.round() as i8))
+            .show(ui, |ui| {
                 ui.label(egui::RichText::new(spec.signature).size(tokens.metrics.font_ui_small_pt).strong().color(tokens.text_strong));
                 ui.label(egui::RichText::new(spec.summary).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
-            },
-        );
+            });
     }
 }
 
@@ -495,7 +497,7 @@ pub(super) fn render_mv_formula_studio(
         if !editable {
             resp_title = resp_title.interactive(false);
         }
-        if ui.add(resp_title).changed() {
+        if crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| ui.add(resp_title)).changed() {
             state.mv_draft_dirty = true;
         }
 
@@ -505,7 +507,7 @@ pub(super) fn render_mv_formula_studio(
         if !editable {
             formula_edit = formula_edit.interactive(false);
         }
-        let f_resp = ui.add(formula_edit);
+        let f_resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| ui.add(formula_edit));
         if f_resp.changed() {
             state.mv_draft_dirty = true;
         }
@@ -735,9 +737,9 @@ pub(super) fn render_mv_formula_studio(
         render_mv_role_and_levels_tab(ui, ds, mv, state, ctx_in, meta, intents);
     }
 
-    ui.add_space(6.0);
+    ui.add_space(tokens.metrics.space_lg);
     widgets::divider(ui);
-    ui.add_space(4.0);
+    ui.add_space(tokens.metrics.space_xs);
     if studio_full_button(
         ui,
         tokens,
@@ -853,20 +855,22 @@ fn render_mv_role_and_levels_tab(
         });
 
         ui.add_space(4.0);
-        let mut from_edit = egui::TextEdit::singleline(&mut state.mv_recode_from)
-            .desired_width(ui.available_width())
-            .hint_text(tr(locale, "inspector.mv.recode_from_hint"));
-        if !editable {
-            from_edit = from_edit.interactive(false);
-        }
-        ui.add(from_edit);
-        let mut to_edit = egui::TextEdit::singleline(&mut state.mv_recode_to)
-            .desired_width(ui.available_width())
-            .hint_text(tr(locale, "inspector.mv.recode_to_hint"));
-        if !editable {
-            to_edit = to_edit.interactive(false);
-        }
-        ui.add(to_edit);
+        crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
+            let mut from_edit = egui::TextEdit::singleline(&mut state.mv_recode_from)
+                .desired_width(ui.available_width())
+                .hint_text(tr(locale, "inspector.mv.recode_from_hint"));
+            if !editable {
+                from_edit = from_edit.interactive(false);
+            }
+            ui.add(from_edit);
+            let mut to_edit = egui::TextEdit::singleline(&mut state.mv_recode_to)
+                .desired_width(ui.available_width())
+                .hint_text(tr(locale, "inspector.mv.recode_to_hint"));
+            if !editable {
+                to_edit = to_edit.interactive(false);
+            }
+            ui.add(to_edit);
+        });
         let can_recode = editable && !state.mv_recode_from.trim().is_empty() && !state.mv_recode_to.trim().is_empty();
         let recode_reason = frozen_reason.or_else(|| (!can_recode).then_some(tr(locale, "studio.disabled.mv_enter_recode_levels")));
         if studio_full_button(

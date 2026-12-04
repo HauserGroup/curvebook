@@ -328,13 +328,14 @@ pub fn render_info_view_for_sheet(
 
     // Left Pane (38%): Structured Constants Table with Hook Badges + Typed Inline Edit
     let pane_ctx = InfoPaneRenderCtx { app, doc, info, tokens, enabled };
-    ui.scope_builder(egui::UiBuilder::new().max_rect(table_rect), |ui| {
-        ui.set_clip_rect(table_rect);
-        ui.painter().rect_filled(table_rect, CornerRadius::ZERO, tokens.surface_bg);
+    let table_card = if table_rect.width() > 120.0 && table_rect.height() > 80.0 { table_rect.shrink(tokens.metrics.space_xs) } else { table_rect };
+    ui.scope_builder(egui::UiBuilder::new().max_rect(table_card), |ui| {
+        ui.set_clip_rect(table_card);
+        super::ui_kit::paint_card_surface(ui.painter(), table_card, CornerRadius::same(tokens.metrics.radius_lg), tokens, tokens.elevation_card);
         report.hook_badge_count = render_constants_pane(ui, &pane_ctx, state, meta, intents);
     });
 
-    // Draggable 4pt Divider with 8pt hit slop
+    // Draggable 4pt Divider gutter with 8pt hit slop (`V4.5`).
     if divider_rect.is_positive() {
         let hit_rect = divider_rect.expand2(vec2((DIVIDER_HIT_SLOP_W - DIVIDER_VISUAL_W) * 0.5, 0.0));
         let div_resp = ui.interact(hit_rect, Id::unique(("info_split_divider", info.id.as_str())), Sense::click_and_drag());
@@ -346,10 +347,8 @@ pub fn render_info_view_for_sheet(
         }
         report.split_ratio = sanitize_split_ratio(state.split_ratio);
 
-        ui.painter().rect_filled(divider_rect, CornerRadius::ZERO, tokens.panel_bg);
-        let line_x = divider_rect.center().x;
-        let stroke_col = if div_resp.hovered() || div_resp.dragged() { tokens.accent } else { tokens.divider };
-        ui.painter().line_segment([pos2(line_x, divider_rect.top()), pos2(line_x, divider_rect.bottom())], Stroke::new(1.5, stroke_col));
+        ui.painter().rect_filled(divider_rect, CornerRadius::ZERO, tokens.surface_backdrop);
+        super::ui_kit::paint_splitter_gutter(ui.painter(), tokens, divider_rect, false, enabled, div_resp.hovered(), div_resp.dragged());
 
         meta.record_response(
             ui,
@@ -371,9 +370,11 @@ pub fn render_info_view_for_sheet(
 
     // Right Pane (62%): Formatted Protocol & Experiment Notes
     if notes_rect.is_positive() {
-        ui.scope_builder(egui::UiBuilder::new().max_rect(notes_rect), |ui| {
-            ui.set_clip_rect(notes_rect);
-            ui.painter().rect_filled(notes_rect, CornerRadius::ZERO, tokens.surface_bg);
+        let notes_card =
+            if notes_rect.width() > 120.0 && notes_rect.height() > 80.0 { notes_rect.shrink(tokens.metrics.space_xs) } else { notes_rect };
+        ui.scope_builder(egui::UiBuilder::new().max_rect(notes_card), |ui| {
+            ui.set_clip_rect(notes_card);
+            super::ui_kit::paint_card_surface(ui.painter(), notes_card, CornerRadius::same(tokens.metrics.radius_lg), tokens, tokens.elevation_card);
             render_notes_pane(ui, &pane_ctx, state, meta, intents);
         });
     }
@@ -438,10 +439,8 @@ fn render_constants_pane(
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let add_lbl = "+ Add Constant";
-                let add_resp = ui.add_enabled(
-                    enabled,
-                    crate::egui_shell::ui_kit::egui_button(ui, add_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
-                );
+                let add_resp =
+                    ui.add_enabled(enabled, crate::egui_shell::ui_kit::egui_button(ui, add_lbl, crate::egui_shell::ui_kit::ButtonRole::Ghost, false));
                 meta.record_response(
                     ui,
                     &add_resp,
@@ -684,7 +683,15 @@ fn render_inline_constant_editor(
         ui.horizontal(|ui| {
             ui.strong(&constant.name);
             for kind in [InfoConstantKind::Auto, InfoConstantKind::Number, InfoConstantKind::Date, InfoConstantKind::Text] {
-                let kind_resp = ui.selectable_label(state.editing_kind == kind, kind.badge());
+                let kind_resp = ui.add_enabled(
+                    enabled,
+                    crate::egui_shell::ui_kit::egui_button(
+                        ui,
+                        kind.badge(),
+                        crate::egui_shell::ui_kit::ButtonRole::Toggle,
+                        state.editing_kind == kind,
+                    ),
+                );
                 let kind_wid = format!("info.const.kind.{}", kind.slug());
                 meta.record_response(
                     ui,
@@ -710,12 +717,14 @@ fn render_inline_constant_editor(
 
         let valid_input = validate_constant_draft(state.editing_kind, &state.editing_value, locale_preset);
         ui.horizontal(|ui| {
-            let edit_resp = ui.add_enabled(
-                enabled,
-                TextEdit::singleline(&mut state.editing_value)
-                    .id(Id::unique(("info_const_value", info.id.as_str(), &constant.name)))
-                    .desired_width(120.0),
-            );
+            let edit_resp = super::ui_kit::input_border_scope(ui, tokens, |ui| {
+                ui.add_enabled(
+                    enabled,
+                    TextEdit::singleline(&mut state.editing_value)
+                        .id(Id::unique(("info_const_value", info.id.as_str(), &constant.name)))
+                        .desired_width(120.0),
+                )
+            });
             if !state.editing_focus_seen {
                 edit_resp.request_focus();
                 state.editing_focus_seen = true;
@@ -737,7 +746,9 @@ fn render_inline_constant_editor(
                 },
             );
 
-            ui.add_enabled(enabled, TextEdit::singleline(&mut state.editing_units).hint_text("units").desired_width(48.0));
+            super::ui_kit::input_border_scope(ui, tokens, |ui| {
+                ui.add_enabled(enabled, TextEdit::singleline(&mut state.editing_units).hint_text("units").desired_width(48.0))
+            });
 
             let save_enabled = enabled && valid_input;
             let save_resp = ui.add_enabled(
@@ -939,7 +950,7 @@ fn render_notes_pane(
                 let save_enabled = enabled && state.notes_dirty;
                 let save_resp = ui.add_enabled(
                     save_enabled,
-                    crate::egui_shell::ui_kit::egui_button(ui, "Save", crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+                    crate::egui_shell::ui_kit::egui_button(ui, "Save", crate::egui_shell::ui_kit::ButtonRole::Ghost, false),
                 );
                 meta.record_response(
                     ui,
@@ -1003,7 +1014,7 @@ fn render_notes_pane(
             for &(wid, lbl, snippet) in formats {
                 let btn = ui.add_enabled(
                     enabled && !state.notes_preview_mode,
-                    crate::egui_shell::ui_kit::egui_button(ui, lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false)
+                    crate::egui_shell::ui_kit::egui_button(ui, lbl, crate::egui_shell::ui_kit::ButtonRole::Ghost, false)
                         .min_size(Vec2::new(26.0, 22.0)),
                 );
                 meta.record_response(
@@ -1047,7 +1058,7 @@ fn render_notes_pane(
                         .desired_width(avail_w)
                         .desired_rows(10)
                         .hint_text("Protocol conditions, reagent lots, notebook references");
-                    let resp = ui.add_enabled(enabled, edit);
+                    let resp = super::ui_kit::input_border_scope(ui, tokens, |ui| ui.add_enabled(enabled, edit));
                     if resp.changed() {
                         state.notes_dirty = true;
                     }
@@ -1165,12 +1176,7 @@ fn sanitize_split_ratio(ratio: f32) -> f32 {
 }
 
 fn ensure_solid_scrollbar_style(ui: &mut egui::Ui, tokens: &Tokens) {
-    let scroll = &mut ui.style_mut().spacing.scroll;
-    *scroll = egui::style::ScrollStyle::solid();
-    scroll.floating = false;
-    scroll.bar_width = tokens.metrics.scroll_bar_thickness.max(10.0);
-    scroll.bar_inner_margin = 2.0;
-    scroll.bar_outer_margin = 2.0;
+    super::ui_kit::apply_platform_scroll_style(ui, tokens);
 }
 
 #[cfg(test)]

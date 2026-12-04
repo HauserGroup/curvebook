@@ -557,9 +557,14 @@ pub(super) fn render_results_view_for_sheet_with_options(
     let hdr_rect = Rect::from_min_size(avail.min, vec2(avail.width(), hdr_h));
     report.header_rect_pt = Some(hdr_rect);
 
-    ui.painter().rect_filled(hdr_rect, CornerRadius::ZERO, tokens.panel_bg);
-    ui.painter()
-        .line_segment([pos2(hdr_rect.left(), hdr_rect.bottom()), pos2(hdr_rect.right(), hdr_rect.bottom())], Stroke::new(1.0, tokens.divider));
+    ui.painter().rect_filled(hdr_rect, CornerRadius::ZERO, tokens.surface_backdrop);
+    super::ui_kit::paint_hline_snapped(
+        ui.painter(),
+        hdr_rect.left(),
+        hdr_rect.right(),
+        hdr_rect.bottom(),
+        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+    );
 
     let pad_h = tokens.metrics.space_sm;
     let hdr_inner = Rect::from_min_max(pos2(hdr_rect.left() + pad_h, hdr_rect.top()), pos2(hdr_rect.right() - pad_h, hdr_rect.bottom()));
@@ -817,9 +822,11 @@ pub(super) fn render_results_view_for_sheet_with_options(
         return report;
     }
 
-    ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
-        ui.set_clip_rect(body_rect);
-        ui.painter().rect_filled(body_rect, CornerRadius::ZERO, tokens.surface_bg);
+    let body_card_rect = if body_rect.width() > 160.0 && body_rect.height() > 100.0 { body_rect.shrink(tokens.metrics.space_xs) } else { body_rect };
+    super::ui_kit::paint_card_surface(ui.painter(), body_card_rect, CornerRadius::same(tokens.metrics.radius_lg), tokens, tokens.elevation_card);
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body_card_rect.shrink(tokens.metrics.space_xs)), |ui| {
+        ui.set_clip_rect(body_card_rect.shrink(tokens.metrics.space_xs));
 
         let plot_ready_tab = rs.tabs.get(active_idx).filter(|tab| ResultTabCategory::for_kind(tab.kind) == ResultTabCategory::PlotReadyMatrix);
         let mut fallback_cache = ExcludedCellCountCache::default();
@@ -2073,8 +2080,14 @@ fn render_standalone_nl_diagnostic_banner(
     let banner_h = 32.0_f32;
     let banner_rect = ui.allocate_space(vec2(ui.available_width().max(1.0), banner_h)).1;
     let fill = tokens.warning_bg;
-    ui.painter().rect_filled(banner_rect, CornerRadius::ZERO, fill);
-    ui.painter().rect_stroke(banner_rect, CornerRadius::ZERO, Stroke::new(tokens.metrics.stroke_thin_pt, tokens.warning), StrokeKind::Inside);
+    super::ui_kit::paint_rect_snapped(
+        ui.painter(),
+        banner_rect,
+        CornerRadius::ZERO,
+        fill,
+        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.warning),
+        StrokeKind::Inside,
+    );
 
     let pad_x = tokens.metrics.space_sm;
     let inner = Rect::from_min_max(pos2(banner_rect.left() + pad_x, banner_rect.top()), pos2(banner_rect.right() - pad_x, banner_rect.bottom()));
@@ -2177,19 +2190,25 @@ fn render_standalone_nl_diagnostic_banner(
 
     if enabled && state.standalone_banner_why_open.as_ref() == Some(&rs.id) && !banner.limitation_note.is_empty() {
         let pop_w = (banner_rect.width() - 16.0).clamp_or_lo(200.0, 520.0);
-        egui::Area::new(Id::unique(("results_standalone_why", rs.id.as_str())))
-            .order(egui::Order::Middle)
-            .fixed_pos(pos2(banner_rect.left() + 8.0, banner_rect.bottom() + 2.0))
-            .show(ui.ctx(), |pop_ui| {
-                egui::Frame::popup(pop_ui.style()).fill(tokens.panel_bg).stroke(Stroke::new(1.0, tokens.warning)).show(pop_ui, |inner_ui| {
-                    inner_ui.set_width(pop_w);
-                    inner_ui.add(egui::Label::new(RichText::new(&banner.limitation_note).small().color(tokens.text_primary)).wrap().selectable(true));
-                    inner_ui.add_space(4.0);
-                    if inner_ui.small_button(tr(tokens.locale, "results.methods_copy")).clicked() {
-                        inner_ui.ctx().copy_text(format!("{}\n{}", banner.summary, banner.limitation_note));
-                    }
-                });
-            });
+        if super::ui_kit::show_why_explanation_popup(
+            ui.ctx(),
+            tokens,
+            meta,
+            super::ui_kit::WhyPopupSpec {
+                area_id: Id::unique(("results_standalone_why", rs.id.as_str())),
+                close_widget_id: "result.diagnostic_banner.why_close",
+                pos: pos2(banner_rect.left() + 8.0, banner_rect.bottom() + 2.0),
+                width: pop_w,
+                summary: &banner.summary,
+                detail: &banner.limitation_note,
+                border_color: tokens.warning,
+                copy_label: tr(tokens.locale, "results.methods_copy"),
+                close_tooltip: tr_or_fallback(tokens.locale, "btn.close", "Close"),
+                order: egui::Order::Middle,
+            },
+        ) {
+            state.standalone_banner_why_open = None;
+        }
     }
     render_horizontal_line_comparison_popup(ui, tokens, banner_rect, false, &rs.id, state, enabled, meta);
 }
@@ -2259,7 +2278,7 @@ fn render_imported_result_banner(
             lbl.on_hover_text(&msg);
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let btn = ui.add_enabled(enabled, egui_button(ui, RichText::new(btn_lbl).small(), super::ui_kit::ButtonRole::Secondary, false));
+                let btn = ui.add_enabled(enabled, egui_button(ui, RichText::new(btn_lbl).small(), super::ui_kit::ButtonRole::Ghost, false));
                 meta.record_response(
                     ui,
                     &btn,
@@ -3646,7 +3665,7 @@ fn render_failed_result_banner(
 
     bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |btns| {
         let edit_lbl = tr(tokens.locale, "results.edit_params");
-        let edit_btn = btns.add_enabled(enabled, egui_button(btns, RichText::new(edit_lbl).small(), super::ui_kit::ButtonRole::Secondary, false));
+        let edit_btn = btns.add_enabled(enabled, egui_button(btns, RichText::new(edit_lbl).small(), super::ui_kit::ButtonRole::Ghost, false));
         meta.record_response(
             btns,
             &edit_btn,
@@ -3667,7 +3686,7 @@ fn render_failed_result_banner(
             intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str() }));
         }
         let copy_lbl = tr(tokens.locale, "results.methods_copy");
-        let copy_btn = btns.add_enabled(enabled, egui_button(btns, RichText::new(copy_lbl).small(), super::ui_kit::ButtonRole::Secondary, false));
+        let copy_btn = btns.add_enabled(enabled, egui_button(btns, RichText::new(copy_lbl).small(), super::ui_kit::ButtonRole::Ghost, false));
         meta.record_response(
             btns,
             &copy_btn,
@@ -3723,7 +3742,7 @@ fn render_empty_or_failed_result_body(
                     },
                 );
                 let copy_lbl = tr(tokens.locale, "results.methods_copy");
-                let copy_btn = ui.add_enabled(enabled, egui_button(ui, copy_lbl, super::ui_kit::ButtonRole::Secondary, false));
+                let copy_btn = ui.add_enabled(enabled, egui_button(ui, copy_lbl, super::ui_kit::ButtonRole::Ghost, false));
                 meta.record_response(
                     ui,
                     &copy_btn,
@@ -3744,7 +3763,7 @@ fn render_empty_or_failed_result_body(
                     ui.ctx().copy_text(fail_msg);
                 }
                 let edit_lbl = tr(tokens.locale, "results.edit_params");
-                let btn = ui.add_enabled(enabled, egui_button(ui, edit_lbl, super::ui_kit::ButtonRole::Secondary, false));
+                let btn = ui.add_enabled(enabled, egui_button(ui, edit_lbl, super::ui_kit::ButtonRole::Ghost, false));
                 meta.record_response(
                     ui,
                     &btn,
@@ -3972,12 +3991,7 @@ fn paint_table_cell_text(
 }
 
 fn ensure_solid_scrollbar_style(ui: &mut egui::Ui, tokens: &Tokens) {
-    let scroll = &mut ui.style_mut().spacing.scroll;
-    *scroll = egui::style::ScrollStyle::solid();
-    scroll.floating = false;
-    scroll.bar_width = tokens.metrics.scroll_bar_thickness.max(10.0);
-    scroll.bar_inner_margin = 2.0;
-    scroll.bar_outer_margin = 2.0;
+    super::ui_kit::apply_platform_scroll_style(ui, tokens);
 }
 
 #[cfg(test)]

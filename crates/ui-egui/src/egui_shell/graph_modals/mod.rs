@@ -140,7 +140,7 @@ pub fn render_graph_modal(
         ui.set_min_width(inner_w);
         ui.set_max_width(inner_w);
         ui.set_max_height(max_h);
-        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+        super::ui_kit::apply_platform_scroll_style(ui, tokens);
 
         ui.horizontal_wrapped(|ui| {
             ui.set_max_width(inner_w);

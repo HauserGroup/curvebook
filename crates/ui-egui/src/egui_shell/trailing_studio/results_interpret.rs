@@ -121,7 +121,7 @@ pub(super) fn render_results_interpret_studio(
                     crate::egui_shell::ui_kit::egui_button(
                         ui,
                         egui::RichText::new(tr(locale, "results.methods_copy")).size(small),
-                        crate::egui_shell::ui_kit::ButtonRole::Secondary,
+                        crate::egui_shell::ui_kit::ButtonRole::Ghost,
                         false,
                     ),
                 )

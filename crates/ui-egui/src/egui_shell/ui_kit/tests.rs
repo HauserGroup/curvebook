@@ -814,3 +814,92 @@ fn button_family_roles_render_and_honor_control_stroke_invariants() {
         output.textures_delta.clear();
     }
 }
+
+#[test]
+fn v6_7_shared_painters_snap_lines_card_edges_and_focus_rings_to_physical_pixels() {
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+    let is_pixel_aligned = |coord: f32, ppp: f32| -> bool {
+        let px = coord * ppp;
+        (px - px.round()).abs() <= 1e-4
+    };
+
+    for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(ppp);
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 200.0))), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let p = ui.painter();
+                assert!((p.pixels_per_point() - ppp).abs() <= 1e-5);
+                let frac_rect = Rect::from_min_max(Pos2::new(10.37, 20.63), Pos2::new(140.41, 88.29));
+                paint_card_surface(p, frac_rect, CornerRadius::same(tokens.metrics.radius_lg), &tokens, tokens.elevation_card);
+                paint_hline_snapped(p, 12.13, 180.77, 100.22, Stroke::new(1.0, tokens.divider));
+                paint_vline_snapped(p, 72.19, 102.31, 160.87, Stroke::new(1.0, tokens.divider));
+                paint_focus_ring_snapped(p, frac_rect.shrink(4.11), CornerRadius::same(tokens.metrics.radius_md), &tokens);
+            });
+        });
+        out.textures_delta.clear();
+
+        let mut rect_count = 0usize;
+        let mut line_count = 0usize;
+        fn walk_shapes(shape: &egui::Shape, ppp: f32, rect_count: &mut usize, line_count: &mut usize, is_aligned: &dyn Fn(f32, f32) -> bool) {
+            match shape {
+                egui::Shape::Rect(r) => {
+                    // Check crisp card edges & focus rings (skip gaussian blur shadow quads and full-screen CentralPanel).
+                    if r.blur_width == 0.0 && r.rect.width() < 200.0 {
+                        *rect_count += 1;
+                        assert!(
+                            is_aligned(r.rect.min.x, ppp)
+                                && is_aligned(r.rect.min.y, ppp)
+                                && is_aligned(r.rect.max.x, ppp)
+                                && is_aligned(r.rect.max.y, ppp),
+                            "ppp={ppp}: rect {:?} is not aligned to physical pixels",
+                            r.rect
+                        );
+                        if r.stroke.width > 0.0 {
+                            assert!(is_aligned(r.stroke.width, ppp), "ppp={ppp}: rect stroke {} is not whole pixels", r.stroke.width);
+                        }
+                    }
+                }
+                egui::Shape::LineSegment { points, stroke } => {
+                    *line_count += 1;
+                    assert!(is_aligned(stroke.width, ppp), "ppp={ppp}: line stroke {} is not whole pixels", stroke.width);
+                    let half = stroke.width * 0.5;
+                    if (points[0].y - points[1].y).abs() < 1e-5 {
+                        // Horizontal line: top & bottom pixel edges must land on pixel boundaries.
+                        assert!(
+                            is_aligned(points[0].x, ppp)
+                                && is_aligned(points[1].x, ppp)
+                                && is_aligned(points[0].y - half, ppp)
+                                && is_aligned(points[0].y + half, ppp),
+                            "ppp={ppp}: hline {:?} (w={}) not aligned",
+                            points,
+                            stroke.width
+                        );
+                    } else if (points[0].x - points[1].x).abs() < 1e-5 {
+                        assert!(
+                            is_aligned(points[0].y, ppp)
+                                && is_aligned(points[1].y, ppp)
+                                && is_aligned(points[0].x - half, ppp)
+                                && is_aligned(points[0].x + half, ppp),
+                            "ppp={ppp}: vline {:?} (w={}) not aligned",
+                            points,
+                            stroke.width
+                        );
+                    }
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        walk_shapes(s, ppp, rect_count, line_count, is_aligned);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &out.shapes {
+            walk_shapes(&cs.shape, ppp, &mut rect_count, &mut line_count, &is_pixel_aligned);
+        }
+        assert!(rect_count >= 2, "ppp={ppp}: expected painted card + focus rects");
+        assert!(line_count >= 2, "ppp={ppp}: expected painted hline + vline");
+    }
+}

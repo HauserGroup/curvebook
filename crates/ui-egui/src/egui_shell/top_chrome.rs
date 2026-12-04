@@ -309,8 +309,13 @@ struct Tier2ActionInput<'a> {
 }
 
 fn paint_bar_bottom_divider(ui: &egui::Ui, rect: Rect, tokens: &Tokens) {
-    let y = rect.bottom();
-    ui.painter().line_segment([Pos2::new(rect.left() - 8.0, y), Pos2::new(rect.right() + 8.0, y)], Stroke::new(1.0, tokens.divider));
+    super::ui_kit::paint_hline_snapped(
+        ui.painter(),
+        rect.left(),
+        rect.right(),
+        rect.bottom(),
+        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+    );
 }
 
 struct DropdownMenuContainerSpec {
@@ -380,12 +385,16 @@ pub fn render_top_chrome(
 
     let panel_resp = egui::Panel::top("egui_shell.top_chrome")
         .exact_size(tier1_h + tier2_h)
-        .frame(egui::Frame::NONE.fill(tokens.app_bar).inner_margin(egui::Margin::symmetric(8, 0)))
+        .frame(egui::Frame::NONE.fill(tokens.surface_backdrop).inner_margin(egui::Margin::ZERO))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if show_menu_bar {
                 let tier1_resp = ui.allocate_ui(Vec2::new(ui.available_width(), tier1_h), |ui| {
-                    render_tier1_menu_bar(ui, bar_input, state, meta, intents);
+                    #[allow(clippy::cast_possible_truncation)]
+                    let h_pad = tokens.metrics.space_md as i8;
+                    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(h_pad, 0)).show(ui, |ui| {
+                        render_tier1_menu_bar(ui, bar_input, state, meta, intents);
+                    });
                 });
                 report.tier1_rect_pt = Some(tier1_resp.response.rect);
                 paint_bar_bottom_divider(ui, tier1_resp.response.rect, tokens);
@@ -395,10 +404,28 @@ pub fn render_top_chrome(
             }
 
             let tier2_resp = ui.allocate_ui(Vec2::new(ui.available_width(), tier2_h), |ui| {
-                render_unified_toolbar(ui, bar_input, state, &mut tier1_anchors, &mut tier2_overflow, meta, intents);
+                // Action strip renders as a Tier-1 card raised to `elevation_strip` with `3 pt`
+                // button inset inside its `8 pt` card corners (`V3.3`, `V6.6`).
+                #[allow(clippy::cast_possible_truncation)]
+                let outer_x = tokens.metrics.space_xs as i8;
+                #[allow(clippy::cast_possible_truncation)]
+                let outer_y = tokens.metrics.space_xxs as i8;
+                egui::Frame::NONE.inner_margin(egui::Margin::symmetric(outer_x, outer_y)).show(ui, |ui| {
+                    let card_margin = egui::Margin::symmetric(outer_x, 0);
+                    super::ui_kit::show_card_frame(
+                        ui,
+                        tokens,
+                        card_margin,
+                        CornerRadius::same(tokens.metrics.radius_lg),
+                        tokens.elevation_strip,
+                        |ui| {
+                            ui.set_height((tier2_h - f32::from(outer_y) * 2.0).max(tokens.metrics.min_toolbar_target_pt));
+                            render_unified_toolbar(ui, bar_input, state, &mut tier1_anchors, &mut tier2_overflow, meta, intents);
+                        },
+                    );
+                });
             });
             report.tier2_rect_pt = Some(tier2_resp.response.rect);
-            paint_bar_bottom_divider(ui, tier2_resp.response.rect, tokens);
         });
 
     report.total_height_pt = panel_resp.response.rect.height();
@@ -1066,8 +1093,12 @@ fn render_inline_search_capsule(
     let capsule_h = tokens.metrics.min_toolbar_target_pt;
     let input_w = (capsule_w - kbd_btn_w - 10.0).max(72.0);
 
-    let frame_stroke = if input_focused && enabled { Stroke::new(1.5, tokens.focus_ring) } else { Stroke::new(1.0, tokens.input_border) };
-    let frame_fill = if enabled { tokens.surface_bg } else { tokens.panel_bg };
+    let frame_stroke = if input_focused && enabled {
+        Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
+    } else {
+        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.input_border)
+    };
+    let frame_fill = if enabled { tokens.surface_card } else { tokens.panel_bg };
 
     let capsule_resp = egui::Frame::NONE
         .fill(frame_fill)
@@ -1131,7 +1162,7 @@ fn render_inline_search_capsule(
                     tokens,
                     InteractiveChromeSpec {
                         radius: pill_radius,
-                        base_bg: if enabled { tokens.surface_recessed } else { tokens.panel_bg },
+                        base_bg: Color32::TRANSPARENT,
                         base_border: matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast).then_some(tokens.border),
                         hovered: pal_resp.hovered(),
                         selected,
@@ -1306,99 +1337,92 @@ fn render_inline_search_dropdown(
         .fade_in(false)
         .order(Order::Foreground)
         .show(ctx, |ui| {
-            egui::Frame::NONE
-                .fill(tokens.panel_bg)
-                .stroke(Stroke::new(1.0, tokens.border))
-                .corner_radius(CornerRadius::same(tokens.metrics.radius_lg))
-                .inner_margin(egui::Margin::same(6))
-                .show(ui, |ui| {
-                    ui.set_width(inner_w);
-                    ui.set_max_width(inner_w);
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    if items.is_empty() {
-                        ui.colored_label(tokens.text_muted, empty_label);
-                    } else {
-                        egui::ScrollArea::vertical().id_salt("toolbar.search_scroll").max_height(max_list_h).auto_shrink([false, true]).show(
-                            ui,
-                            |ui| {
-                                ui.set_width(inner_w);
-                                for (idx, item) in items.iter().enumerate() {
-                                    let is_selected = idx == state.search_selected_index;
-                                    let row_w = inner_w;
-                                    let (rect, resp) =
-                                        ui.allocate_exact_size(Vec2::new(row_w, 30.0), if item.enabled { Sense::click() } else { Sense::hover() });
-                                    let bg = if !item.enabled {
-                                        Color32::TRANSPARENT
-                                    } else if is_selected {
-                                        tokens.active_bg
-                                    } else if resp.hovered() {
-                                        tokens.hover_bg
-                                    } else {
-                                        tokens.surface_bg
-                                    };
-                                    let border = if is_selected { Stroke::new(1.0, tokens.accent) } else { Stroke::NONE };
-                                    ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
-                                    if border != Stroke::NONE {
-                                        ui.painter().rect_stroke(rect, CornerRadius::same(4), border, StrokeKind::Inside);
-                                    }
-                                    let ellipsized = paint_unified_search_row_content(ui, rect, item, tokens);
-                                    let command_id_opt = match &item.action {
-                                        UnifiedSearchAction::RunCommand { command_id, .. } => Some(command_id.as_str()),
-                                        _ => None,
-                                    };
-                                    let wid = format!("toolbar.search_item.{idx}");
-                                    let disabled_reason = (!item.enabled).then(|| {
-                                        command_id_opt
-                                            .map(|cid| command_disabled_reason_for_app(input.app, cid))
-                                            .unwrap_or_else(|| tr(&input.app.locale, "tooltip.disabled.select_command_sheet"))
-                                    });
-                                    meta.record_ranked_response(
-                                        ui,
-                                        &resp,
-                                        FrameInspectEntryInput {
-                                            widget_id: &wid,
-                                            role: "button",
-                                            label: &item.title,
-                                            command_id: command_id_opt,
-                                            value: Some(json!(item.enabled)),
-                                            enabled: item.enabled,
-                                            disabled_reason,
-                                            z_layer: ZLayer::DropdownMenu,
-                                            ellipsized,
-                                            full_label: ellipsized.then_some(item.title.as_str()),
-                                        },
-                                        ActionRank::Secondary,
-                                    );
-                                    if resp.clicked() && item.enabled {
-                                        commit_unified_search_item(input.app, item, intents);
-                                        state.search_dropdown_open = false;
-                                        state.search_query.clear();
-                                    }
-                                }
-                            },
-                        );
-                    }
+            #[allow(clippy::cast_possible_truncation)]
+            let pad = tokens.metrics.space_md as i8;
+            let row_radius = super::ui_kit::nested_corner_radius(tokens.metrics.radius_lg, tokens.metrics.space_md, tokens);
+            super::ui_kit::show_float_frame(ui, tokens, egui::Margin::same(pad), CornerRadius::same(tokens.metrics.radius_lg), |ui| {
+                ui.set_width(inner_w);
+                ui.set_max_width(inner_w);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                if items.is_empty() {
+                    ui.colored_label(tokens.text_muted, empty_label);
+                } else {
+                    super::ui_kit::apply_platform_scroll_style(ui, tokens);
+                    egui::ScrollArea::vertical().id_salt("toolbar.search_scroll").max_height(max_list_h).auto_shrink([false, true]).show(ui, |ui| {
+                        ui.set_width(inner_w);
+                        for (idx, item) in items.iter().enumerate() {
+                            let is_selected = idx == state.search_selected_index;
+                            let row_w = inner_w;
+                            let (rect, resp) =
+                                ui.allocate_exact_size(Vec2::new(row_w, 30.0), if item.enabled { Sense::click() } else { Sense::hover() });
+                            let bg = if !item.enabled {
+                                Color32::TRANSPARENT
+                            } else if is_selected {
+                                tokens.active_bg
+                            } else if resp.hovered() {
+                                tokens.hover_bg
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            let border = if is_selected { Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent) } else { Stroke::NONE };
+                            super::ui_kit::paint_rect_snapped(ui.painter(), rect, row_radius, bg, border, StrokeKind::Inside);
+                            let ellipsized = paint_unified_search_row_content(ui, rect, item, tokens);
+                            let command_id_opt = match &item.action {
+                                UnifiedSearchAction::RunCommand { command_id, .. } => Some(command_id.as_str()),
+                                _ => None,
+                            };
+                            let wid = format!("toolbar.search_item.{idx}");
+                            let disabled_reason = (!item.enabled).then(|| {
+                                command_id_opt
+                                    .map(|cid| command_disabled_reason_for_app(input.app, cid))
+                                    .unwrap_or_else(|| tr(&input.app.locale, "tooltip.disabled.select_command_sheet"))
+                            });
+                            meta.record_ranked_response(
+                                ui,
+                                &resp,
+                                FrameInspectEntryInput {
+                                    widget_id: &wid,
+                                    role: "button",
+                                    label: &item.title,
+                                    command_id: command_id_opt,
+                                    value: Some(json!(item.enabled)),
+                                    enabled: item.enabled,
+                                    disabled_reason,
+                                    z_layer: ZLayer::DropdownMenu,
+                                    ellipsized,
+                                    full_label: ellipsized.then_some(item.title.as_str()),
+                                },
+                                ActionRank::Secondary,
+                            );
+                            if resp.clicked() && item.enabled {
+                                commit_unified_search_item(input.app, item, intents);
+                                state.search_dropdown_open = false;
+                                state.search_query.clear();
+                            }
+                        }
+                    });
+                }
 
-                    ui.separator();
-                    let footer_resp = link_button(
-                        ui,
-                        tokens,
-                        meta,
-                        LinkButtonSpec {
-                            font_size: tokens.metrics.font_ui_small_pt,
-                            command_id: Some("ui.palette.open"),
-                            min_width: Some(inner_w),
-                            center_text: true,
-                            pad_x: 6.0,
-                            ..LinkButtonSpec::new("toolbar.search_open_palette", &footer_label, ZLayer::DropdownMenu)
-                        },
-                    );
-                    if footer_resp.clicked() {
-                        let carry = state.search_query.clone();
-                        state.search_dropdown_open = false;
-                        intents.push(UiIntent::OpenPaletteWithQuery { query: carry });
-                    }
-                });
+                ui.separator();
+                let footer_resp = link_button(
+                    ui,
+                    tokens,
+                    meta,
+                    LinkButtonSpec {
+                        font_size: tokens.metrics.font_ui_small_pt,
+                        command_id: Some("ui.palette.open"),
+                        min_width: Some(inner_w),
+                        center_text: true,
+                        pad_x: 6.0,
+                        ..LinkButtonSpec::new("toolbar.search_open_palette", &footer_label, ZLayer::DropdownMenu)
+                    },
+                );
+                if footer_resp.clicked() {
+                    let carry = state.search_query.clone();
+                    state.search_dropdown_open = false;
+                    intents.push(UiIntent::OpenPaletteWithQuery { query: carry });
+                }
+            });
         });
 
     let popup_rect = area_resp.response.rect;
@@ -1607,7 +1631,7 @@ fn render_unified_toolbar(
         let (split_galley, _) = layout_single_line_job(ui.painter(), "Split", 68.0, tokens.text_strong, 12.0);
         let split_w = (split_galley.size().x + 14.0).clamp_or_lo(34.0, 68.0);
         let field_w = 176.0_f32;
-        let group_divider_w_pt = tokens.metrics.space_xs * 2.0 + tokens.metrics.stroke_thin_pt;
+        let group_divider_w_pt = tokens.metrics.space_md + tokens.metrics.stroke_thin_pt;
 
         let mut slots = Vec::with_capacity(actions.len());
         for act in &actions {
@@ -1630,7 +1654,7 @@ fn render_unified_toolbar(
             right_field_group_w_pt: field_w + gap + split_w,
             right_icon_group_w_pt: icon_pt + gap + split_w,
             right_icon_only_w_pt: icon_pt,
-            flex_gap_pt: tokens.metrics.space_md,
+            flex_gap_pt: tokens.metrics.space_lg,
             group_divider_w_pt,
             contextual_start_idx: 3,
             slots: &slots,
@@ -2160,12 +2184,15 @@ fn localized_home_label(locale: &str) -> &'static str {
 }
 
 fn paint_toolbar_divider(ui: &mut egui::Ui, tokens: &Tokens) {
-    let div_w = tokens.metrics.space_xs * 2.0 + tokens.metrics.stroke_thin_pt;
+    let div_w = tokens.metrics.space_md + tokens.metrics.stroke_thin_pt;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(div_w, tokens.metrics.min_toolbar_target_pt), Sense::hover());
     let x = rect.center().x;
     let inset = tokens.metrics.space_xs;
-    ui.painter().line_segment(
-        [Pos2::new(x, rect.top() + inset), Pos2::new(x, rect.bottom() - inset)],
+    super::ui_kit::paint_vline_snapped(
+        ui.painter(),
+        x,
+        rect.top() + inset,
+        rect.bottom() - inset,
         Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
     );
 }

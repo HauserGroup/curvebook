@@ -47,12 +47,12 @@ pub(super) fn modal_text_field(
     hint: Option<&str>,
     width: f32,
 ) -> egui::Response {
+    let tokens = Tokens::get(ui.ctx());
     let mut te = egui::TextEdit::singleline(text).desired_width(width);
     if let Some(h) = hint {
         te = te.hint_text(h);
     }
-    let r = ui.add(te);
-    let tokens = Tokens::get(ui.ctx());
+    let r = crate::egui_shell::ui_kit::input_border_scope(ui, &tokens, |ui| ui.add(te));
     FormCtx::modal(ui, &tokens, meta).record_modal(&r, wid, "textbox", lbl, Some(text.clone()), true);
     r
 }

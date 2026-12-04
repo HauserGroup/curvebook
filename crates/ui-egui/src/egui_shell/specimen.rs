@@ -67,27 +67,22 @@ pub fn render_design_specimen_frame(ui: &mut Ui, tokens: &Tokens, state: &mut De
     let m = tokens.metrics;
     egui::Panel::top("specimen_top_header")
         .exact_size(m.app_bar_h + m.action_strip_h + m.space_md)
-        .frame(
-            egui::Frame::NONE
-                .fill(tokens.panel_bg)
-                .inner_margin(egui::Margin::symmetric(m.space_lg as i8, m.space_sm as i8))
-                .stroke(Stroke::new(m.stroke_thin_pt, tokens.border)),
-        )
+        .frame(egui::Frame::NONE.fill(tokens.surface_backdrop).inner_margin(egui::Margin::symmetric(m.space_lg as i8, m.space_xs as i8)))
         .show(ui, |ui| {
             render_specimen_header_and_toolbar(ui, tokens, meta);
         });
 
-    egui::CentralPanel::default().frame(egui::Frame::NONE.fill(tokens.surface_bg).inner_margin(egui::Margin::same(m.space_lg as i8))).show(
+    egui::CentralPanel::default().frame(egui::Frame::NONE.fill(tokens.surface_backdrop).inner_margin(egui::Margin::same(m.space_lg as i8))).show(
         ui,
         |ui| {
-            ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+            ui_kit::apply_platform_scroll_style(ui, tokens);
             egui::ScrollArea::vertical().id_salt("specimen_main_scroll").auto_shrink([false, false]).show(ui, |ui| {
                 ui.columns(2, |cols| {
-                    cols[0].spacing_mut().item_spacing.y = m.space_md;
+                    cols[0].spacing_mut().item_spacing.y = m.space_lg;
                     render_swatches_card(&mut cols[0], tokens);
                     render_buttons_and_controls_card(&mut cols[0], tokens, state, meta);
 
-                    cols[1].spacing_mut().item_spacing.y = m.space_md;
+                    cols[1].spacing_mut().item_spacing.y = m.space_lg;
                     render_inputs_toggles_tabs_card(&mut cols[1], tokens, state, meta);
                     render_tabular_and_badges_card(&mut cols[1], tokens);
                     render_dialog_specimen_card(&mut cols[1], tokens, meta);
@@ -137,71 +132,75 @@ fn render_specimen_header_and_toolbar(ui: &mut Ui, tokens: &Tokens, meta: &mut F
     let strip_budget = (ui.available_width() * 0.46).max(overflow_w * 3.0);
     let fit = fit_ranked_toolbar(strip_budget, gap, overflow_w, m.min_hit_target_pt, 3, &ranked_specs);
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
-        ui.label(RichText::new("Ranked Strip:").size(m.font_ui_small_pt).color(tokens.text_muted));
-        for idx in fit.visible_indices {
-            let (wid, label, rank) = slots[idx];
-            let w = ranked_specs[idx].desired_width_pt;
-            let role = if rank == ActionRank::Primary { ButtonRole::Primary } else { ButtonRole::Secondary };
-            let _ = ui_kit::button(
-                ui,
-                tokens,
-                Some(meta),
-                role,
-                ButtonSpec {
-                    widget_id: wid,
-                    width: ButtonWidth::Fixed(w),
-                    height: btn_h,
-                    strong_text: true,
-                    action_rank: Some(rank),
-                    ..ButtonSpec::new(label)
-                },
-            );
-        }
-        if !fit.overflow_indices.is_empty() {
-            let ov_label = format!("⋯ +{}", fit.overflow_indices.len());
-            let ov_w = ui_kit::measure_button_fit_width(ui, tokens, &ov_label, overflow_w);
-            let _ = ui_kit::secondary_button(
-                ui,
-                tokens,
-                Some(meta),
-                ButtonSpec {
-                    widget_id: "toolbar.specimen.overflow_more",
-                    width: ButtonWidth::Fixed(ov_w),
-                    height: btn_h,
-                    strong_text: true,
-                    a11y_label_override: Some("More toolbar actions"),
-                    action_rank: Some(ActionRank::Overflow),
-                    ..ButtonSpec::new(&ov_label)
-                },
-            );
-        }
-    });
+    ui_kit::show_card_frame(
+        ui,
+        tokens,
+        egui::Margin::symmetric(m.space_md as i8, m.space_xs as i8),
+        CornerRadius::same(m.radius_lg),
+        tokens.elevation_strip,
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.label(RichText::new("Ranked Strip:").size(m.font_ui_small_pt).color(tokens.text_muted));
+                for idx in fit.visible_indices {
+                    let (wid, label, rank) = slots[idx];
+                    let w = ranked_specs[idx].desired_width_pt;
+                    let role = if rank == ActionRank::Primary { ButtonRole::Primary } else { ButtonRole::Ghost };
+                    let _ = ui_kit::button(
+                        ui,
+                        tokens,
+                        Some(meta),
+                        role,
+                        ButtonSpec {
+                            widget_id: wid,
+                            width: ButtonWidth::Fixed(w),
+                            height: btn_h,
+                            strong_text: true,
+                            action_rank: Some(rank),
+                            ..ButtonSpec::new(label)
+                        },
+                    );
+                }
+                if !fit.overflow_indices.is_empty() {
+                    let ov_label = format!("⋯ +{}", fit.overflow_indices.len());
+                    let ov_w = ui_kit::measure_button_fit_width(ui, tokens, &ov_label, overflow_w);
+                    let _ = ui_kit::ghost_button(
+                        ui,
+                        tokens,
+                        Some(meta),
+                        ButtonSpec {
+                            widget_id: "toolbar.specimen.overflow_more",
+                            width: ButtonWidth::Fixed(ov_w),
+                            height: btn_h,
+                            strong_text: true,
+                            a11y_label_override: Some("More toolbar actions"),
+                            action_rank: Some(ActionRank::Overflow),
+                            ..ButtonSpec::new(&ov_label)
+                        },
+                    );
+                }
+            });
+        },
+    );
 }
 
 fn specimen_card(ui: &mut Ui, tokens: &Tokens, title: &str, add_body: impl FnOnce(&mut Ui)) {
     let m = tokens.metrics;
-    egui::Frame::NONE
-        .fill(tokens.panel_bg)
-        .stroke(Stroke::new(m.stroke_thin_pt, tokens.border))
-        .corner_radius(CornerRadius::same(m.radius_lg))
-        .inner_margin(egui::Margin::same(m.space_md as i8))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            widgets::subheader(ui, title);
-            ui.add_space(m.space_xs);
-            add_body(ui);
-        });
+    ui_kit::show_card_frame(ui, tokens, egui::Margin::same(m.space_md as i8), CornerRadius::same(m.radius_lg), tokens.elevation_card, |ui| {
+        ui.set_min_width(ui.available_width());
+        widgets::subheader(ui, title);
+        ui.add_space(m.space_xs);
+        add_body(ui);
+    });
 }
 
 fn render_swatches_card(ui: &mut Ui, tokens: &Tokens) {
     let m = tokens.metrics;
     specimen_card(ui, tokens, "1. Derived OKLab/OKLCH Tokens & Data-First Chroma", |ui| {
         let surfaces = [
-            ("chrome", tokens.panel_bg, tokens.text_primary),
+            ("backdrop", tokens.surface_backdrop, tokens.text_primary),
             ("recessed", tokens.surface_recessed, tokens.text_primary),
-            ("content", tokens.surface_bg, tokens.text_primary),
+            ("card", tokens.surface_card, tokens.text_primary),
             ("header", tokens.header_bg, tokens.text_strong),
             ("unemph", tokens.selection_unemphasized_bg, tokens.text_strong),
             ("hover", tokens.hover_bg, tokens.text_strong),
@@ -407,7 +406,9 @@ fn render_inputs_toggles_tabs_card(ui: &mut Ui, tokens: &Tokens, state: &mut Des
         });
 
         widgets::label_row(ui, "Significance alpha", label_col_w, |ui| {
-            let te_resp = ui.add_sized(vec2(field_w, m.min_hit_target_pt), TextEdit::singleline(&mut state.alpha_text));
+            let te_resp = ui_kit::input_border_scope(ui, tokens, |ui| {
+                ui.add_sized(vec2(field_w, m.min_hit_target_pt), TextEdit::singleline(&mut state.alpha_text))
+            });
             meta.record_response(
                 ui,
                 &te_resp,
@@ -427,11 +428,13 @@ fn render_inputs_toggles_tabs_card(ui: &mut Ui, tokens: &Tokens, state: &mut Des
         });
 
         widgets::label_row(ui, "Derived column", label_col_w, |ui| {
-            let ro_resp = ui.add_enabled_ui(false, |ui| {
-                ui.add_sized(
-                    vec2(field_w, m.min_hit_target_pt),
-                    TextEdit::singleline(&mut state.formula_text).font(FontId::monospace(m.font_grid_numeral_pt)),
-                )
+            let ro_resp = ui_kit::input_border_scope(ui, tokens, |ui| {
+                ui.add_enabled_ui(false, |ui| {
+                    ui.add_sized(
+                        vec2(field_w, m.min_hit_target_pt),
+                        TextEdit::singleline(&mut state.formula_text).font(FontId::monospace(m.font_grid_numeral_pt)),
+                    )
+                })
             });
             meta.record_response(
                 ui,
@@ -592,12 +595,14 @@ fn render_tabular_and_badges_card(ui: &mut Ui, tokens: &Tokens) {
 
 fn render_dialog_specimen_card(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta) {
     let m = tokens.metrics;
-    egui::Frame::NONE
-        .fill(tokens.header_bg)
-        .stroke(Stroke::new(m.stroke_thin_pt, tokens.border))
-        .corner_radius(CornerRadius::same(m.radius_lg))
-        .inner_margin(egui::Margin::same(m.space_md as i8))
-        .show(ui, |ui| {
+    ui_kit::show_elevated_frame(
+        ui,
+        tokens,
+        egui::Margin::same(m.space_md as i8),
+        CornerRadius::same(m.radius_lg),
+        ui_kit::float_edge_color(tokens),
+        tokens.elevation_modal,
+        |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
@@ -626,7 +631,7 @@ fn render_dialog_specimen_card(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameIns
 
             ui.add_space(m.space_xs);
             egui::Frame::NONE
-                .fill(tokens.panel_bg)
+                .fill(tokens.warning_bg)
                 .stroke(Stroke::new(m.stroke_thin_pt, tokens.warning))
                 .corner_radius(CornerRadius::same(m.radius_md))
                 .inner_margin(egui::Margin::symmetric(m.space_sm as i8, m.space_xs as i8))
@@ -662,7 +667,8 @@ fn render_dialog_specimen_card(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameIns
                     },
                 );
             });
-        });
+        },
+    );
 }
 
 fn paint_pill_badge(ui: &mut Ui, tokens: &Tokens, text: &str, bg: Color32, fg: Color32) {

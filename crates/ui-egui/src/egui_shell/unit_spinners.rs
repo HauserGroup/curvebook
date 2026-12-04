@@ -241,13 +241,15 @@ fn render_scrub_text_editor(
     let row_h = tokens.metrics.min_hit_target_pt;
     let edit = ui
         .allocate_ui_with_layout(Vec2::new(bounds.chip_w, row_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.add(
-                TextEdit::singleline(&mut state.draft_text)
-                    .id(edit_id)
-                    .desired_width(bounds.chip_w)
-                    .min_size(Vec2::new(bounds.chip_w, row_h))
-                    .align(Align2::CENTER_CENTER),
-            )
+            super::ui_kit::input_border_scope(ui, tokens, |ui| {
+                ui.add(
+                    TextEdit::singleline(&mut state.draft_text)
+                        .id(edit_id)
+                        .desired_width(bounds.chip_w)
+                        .min_size(Vec2::new(bounds.chip_w, row_h))
+                        .align(Align2::CENTER_CENTER),
+                )
+            })
         })
         .inner;
     if ui.ctx().data(|d| d.get_temp::<bool>(bounds.focus_edit_flag)).unwrap_or(false) {
@@ -488,14 +490,17 @@ fn render_scrub_unit_badge(
         let unit_lbl = state.unit.suffix();
         let (u_rect, unit_btn) = ui.allocate_exact_size(Vec2::new(bounds.unit_w, m.min_hit_target_pt), Sense::click());
         let u_bg = if !cfg.enabled {
-            tokens.panel_bg
+            egui::Color32::TRANSPARENT
         } else if unit_btn.hovered() {
             tokens.hover_bg
+        } else if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+            tokens.surface_card
         } else {
-            tokens.button_bg
+            egui::Color32::TRANSPARENT
         };
         let r_md = CornerRadius::same(m.radius_md);
-        ui.painter().rect(
+        super::ui_kit::paint_rect_snapped(
+            ui.painter(),
             u_rect,
             r_md,
             u_bg,

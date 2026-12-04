@@ -94,7 +94,7 @@ fn render_factor_title_editor(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &mut
     if !hint.is_empty() {
         te = te.hint_text(hint);
     }
-    let resp = ui.put(rect, te);
+    let resp = super::super::ui_kit::input_border_scope(ui, mctx.tokens, |ui| ui.put(rect, te));
     let will_discard = ui.ctx().will_discard();
     if edit.just_focused {
         resp.request_focus();

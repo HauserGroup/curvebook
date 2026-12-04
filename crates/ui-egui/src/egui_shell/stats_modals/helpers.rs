@@ -59,16 +59,17 @@ where
 
     let area = egui::Modal::default_area(Id::unique(("wave4_modal_area", cfg.widget_id))).constrain_to(screen);
     let frame = egui::Frame::window(&ctx.global_style())
-        .fill(tokens.surface_bg)
-        .stroke(Stroke::new(1.5, tokens.accent))
+        .fill(tokens.surface_card)
+        .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, crate::egui_shell::ui_kit::float_edge_color(tokens)))
+        .shadow(tokens.elevation_modal.ambient)
         .corner_radius(CornerRadius::same(tokens.metrics.radius_lg))
-        .inner_margin(egui::Margin::same(12));
+        .inner_margin(egui::Margin::same(tokens.metrics.space_lg as i8));
 
     let modal_resp =
         egui::Modal::new(Id::unique(("wave4_modal", cfg.widget_id))).backdrop_color(tokens.scrim).area(area).frame(frame).show(ctx, |ui| {
             ui.set_min_size(Vec2::new(inner_w, inner_h));
             ui.set_max_size(Vec2::new(inner_w, inner_h));
-            ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+            crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, tokens);
 
             // Header strip
             ui.horizontal(|ui| {

@@ -880,8 +880,8 @@ fn layout_metrics_canonical_scale_motion_cap_and_style_tokens() {
         assert_eq!(style.text_styles[&ts].size, sz);
     }
     let vis = (style.visuals.window_corner_radius, style.visuals.widgets.inactive.corner_radius, style.visuals.widgets.hovered.bg_stroke);
-    // Light/Dark: hover reaches only inputs, in the neutral input border (V6.3); HighContrast keeps the hover boundary (V2.10).
-    assert_eq!(vis, (egui::CornerRadius::same(8), egui::CornerRadius::same(6), egui::Stroke::new(1.0, tokens.input_border)));
+    // Light/Dark: inactive/hovered/active buttons stay transparent without borders (V3.6); inputs opt in via input_border_scope; HighContrast keeps the hover boundary (V2.10).
+    assert_eq!(vis, (egui::CornerRadius::same(8), egui::CornerRadius::same(6), egui::Stroke::NONE));
     let hc = Tokens::for_mode(UiThemeMode::HighContrast);
     let mut hc_style = egui::Style::default();
     hc.configure_style(&mut hc_style);

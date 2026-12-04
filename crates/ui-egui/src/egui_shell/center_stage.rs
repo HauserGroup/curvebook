@@ -562,15 +562,7 @@ fn sync_sheet_find_before_stage(
 }
 
 fn ensure_solid_stage_scrollbars(ui: &mut egui::Ui, tokens: &Tokens) {
-    let style = ui.style_mut();
-    style.spacing.scroll.floating = false;
-    style.spacing.scroll.bar_width = 10.0;
-    style.spacing.scroll.bar_inner_margin = 2.0;
-    style.spacing.scroll.bar_outer_margin = 2.0;
-    style.visuals.widgets.inactive.bg_fill = tokens.panel_bg;
-    style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, tokens.text_muted);
-    style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, tokens.text_primary);
-    style.visuals.widgets.active.fg_stroke = Stroke::new(1.0, tokens.accent);
+    super::ui_kit::apply_platform_scroll_style(ui, tokens);
 }
 
 fn draw_focus_ring_if_active(ui: &egui::Ui, rect: Rect, tokens: &Tokens, focused: bool) {
@@ -1030,16 +1022,16 @@ fn render_split_stage(ui: &mut egui::Ui, app: &UiApp, ctx_in: &CenterStageContex
         }
     }
 
-    let divider_color = if divider_resp.hovered() || divider_resp.dragged() { ctx_in.tokens.accent } else { ctx_in.tokens.divider };
-    ui.painter().rect_filled(divider_visual_rect, CornerRadius::ZERO, ctx_in.tokens.panel_bg);
-    match orientation {
-        SplitOrientation::Horizontal => {
-            ui.painter().vline(divider_visual_rect.center().x, divider_visual_rect.y_range(), Stroke::new(1.0, divider_color));
-        }
-        SplitOrientation::Vertical | SplitOrientation::CompactSinglePane => {
-            ui.painter().hline(divider_visual_rect.x_range(), divider_visual_rect.center().y, Stroke::new(1.0, divider_color));
-        }
-    }
+    ui.painter().rect_filled(divider_visual_rect, CornerRadius::ZERO, ctx_in.tokens.surface_backdrop);
+    super::ui_kit::paint_splitter_gutter(
+        ui.painter(),
+        ctx_in.tokens,
+        divider_visual_rect,
+        !matches!(orientation, SplitOrientation::Horizontal),
+        enabled,
+        divider_resp.hovered(),
+        divider_resp.dragged(),
+    );
     meta.record_response(
         ui,
         &divider_resp,
@@ -1123,10 +1115,22 @@ fn render_split_stage(ui: &mut egui::Ui, app: &UiApp, ctx_in: &CenterStageContex
 }
 
 fn paint_split_header_chrome(ui: &egui::Ui, header_rect: Rect, tokens: &Tokens, focused: bool) {
-    ui.painter().rect_filled(header_rect, CornerRadius::ZERO, tokens.panel_bg);
-    ui.painter().hline(header_rect.x_range(), header_rect.bottom(), Stroke::new(1.0, tokens.divider));
+    ui.painter().rect_filled(header_rect, CornerRadius::ZERO, tokens.surface_backdrop);
+    super::ui_kit::paint_hline_snapped(
+        ui.painter(),
+        header_rect.left(),
+        header_rect.right(),
+        header_rect.bottom(),
+        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+    );
     if focused {
-        ui.painter().hline(header_rect.x_range(), header_rect.top() + 1.0, Stroke::new(tokens.metrics.stroke_focus_pt, tokens.accent));
+        super::ui_kit::paint_hline_snapped(
+            ui.painter(),
+            header_rect.left(),
+            header_rect.right(),
+            header_rect.top() + 1.0,
+            Stroke::new(tokens.metrics.stroke_focus_pt, tokens.accent),
+        );
     }
 }
 
@@ -1667,7 +1671,7 @@ fn render_mv_formula_bar_if_active(
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
     let tab_pressed = was_focused && !fb.completions.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab));
 
-    egui::Frame::NONE.fill(tokens.panel_bg).stroke(Stroke::new(1.0, tokens.border)).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |bar| {
+    egui::Frame::NONE.fill(tokens.surface_backdrop).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |bar| {
         bar.horizontal(|row| {
             let target_lbl = if fb.target_title.trim().is_empty() { "fx" } else { fb.target_title.as_str() };
             row.label(RichText::new(format!("fx ({target_lbl}) =")).small().strong().color(tokens.text_strong));
@@ -1679,7 +1683,7 @@ fn render_mv_formula_bar_if_active(
             if !input_enabled {
                 edit = edit.interactive(false);
             }
-            let edit_resp = row.add(edit);
+            let edit_resp = super::ui_kit::input_border_scope(row, tokens, |ui| ui.add(edit));
             if (!views.center_stage.last_formula_bar_active || app.focus_widget_id.as_deref() == Some("formula_bar.input"))
                 && input_enabled
                 && row.ctx().memory(|m| m.focused().is_none())
@@ -1952,7 +1956,7 @@ struct BannerBtnSpec<'a> {
 fn render_banner_action_btn(btns: &mut egui::Ui, meta: &mut FrameInspectMeta, spec: BannerBtnSpec<'_>, enabled: bool) -> bool {
     let resp = btns.add_enabled(
         enabled,
-        crate::egui_shell::ui_kit::egui_button(btns, RichText::new(spec.label).small(), crate::egui_shell::ui_kit::ButtonRole::Secondary, false)
+        crate::egui_shell::ui_kit::egui_button(btns, RichText::new(spec.label).small(), crate::egui_shell::ui_kit::ButtonRole::Ghost, false)
             .min_size(vec2(spec.min_w, 22.0)),
     );
     let entry = inspect_input(spec.widget_id, "button", spec.label, spec.command_id, None, enabled, ZLayer::FloatingOverlay);
@@ -1991,7 +1995,14 @@ fn render_bottom_banner(
         BottomBannerKind::DataLinkedRegion { .. } => (tokens.active_bg, tokens.accent, tokens.text_primary),
     };
 
-    ui.painter().rect(rect, CornerRadius::ZERO, bg, Stroke::new(1.0, border), StrokeKind::Inside);
+    super::ui_kit::paint_rect_snapped(
+        ui.painter(),
+        rect,
+        CornerRadius::ZERO,
+        bg,
+        Stroke::new(tokens.metrics.stroke_thin_pt, border),
+        StrokeKind::Inside,
+    );
 
     let (sheet_id, wid_prefix, summary, why_text): (&SheetId, &str, String, Option<String>) = match kind {
         BottomBannerKind::ResultDiagnostic { sheet_id, banner } => {
@@ -2221,23 +2232,30 @@ fn render_bottom_banner(
         && let Some(detail) = why_text
     {
         let pop_rect = Rect::from_min_max(
-            pos2(rect.left() + 8.0, (rect.top() - 48.0).max(0.0)),
-            pos2((rect.right() - 8.0).max(rect.left() + 180.0), rect.top() - 2.0),
+            pos2(rect.left() + 8.0, (rect.top() - 68.0).max(0.0)),
+            pos2((rect.right() - 8.0).max(rect.left() + 200.0), rect.top() - 2.0),
         );
         if enabled {
-            egui::Area::new(Id::unique(("center_stage_banner_why", sheet_id.as_str()))).order(Order::Middle).fixed_pos(pop_rect.min).show(
+            let close_wid = format!("{wid_prefix}.why_close");
+            if super::ui_kit::show_why_explanation_popup(
                 ui.ctx(),
-                |pop_ui| {
-                    egui::Frame::popup(pop_ui.style()).fill(tokens.panel_bg).stroke(Stroke::new(1.0, border)).show(pop_ui, |inner_ui| {
-                        inner_ui.set_max_width(pop_rect.width());
-                        inner_ui.add(egui::Label::new(RichText::new(&detail).small().color(tokens.text_primary)).wrap().selectable(true));
-                        inner_ui.add_space(4.0);
-                        if inner_ui.small_button(tr(locale, "results.methods_copy")).clicked() {
-                            inner_ui.ctx().copy_text(format!("{summary}\n{detail}"));
-                        }
-                    });
+                tokens,
+                meta,
+                super::ui_kit::WhyPopupSpec {
+                    area_id: Id::unique(("center_stage_banner_why", sheet_id.as_str())),
+                    close_widget_id: &close_wid,
+                    pos: pop_rect.min,
+                    width: pop_rect.width(),
+                    summary: &summary,
+                    detail: &detail,
+                    border_color: border,
+                    copy_label: tr(locale, "results.methods_copy"),
+                    close_tooltip: tr_or_fallback(locale, "btn.close", "Close"),
+                    order: Order::Middle,
                 },
-            );
+            ) {
+                views.center_stage.banner_details_open = None;
+            }
         }
     }
     if is_nl_result {

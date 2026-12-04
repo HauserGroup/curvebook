@@ -643,14 +643,11 @@ fn render_toggle_pill(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
 ) -> bool {
-    let fill = if *active { tokens.active_bg } else { tokens.button_bg };
-    let border = super::ui_kit::control_stroke(tokens, true, *active, false);
-    let text_col = if *active { tokens.text_strong } else { tokens.text_primary };
-    let btn = egui::Button::new(RichText::new(label).small().color(text_col))
-        .fill(fill)
-        .stroke(border)
-        .corner_radius(CornerRadius::same(tokens.metrics.radius_sm));
-    let resp = ui.add_sized(vec2(0.0, 24.0), btn);
+    let role = if *active { super::ui_kit::ButtonRole::Toggle } else { super::ui_kit::ButtonRole::Ghost };
+    let resp = ui.add_sized(
+        vec2(0.0, 24.0),
+        super::ui_kit::egui_button(ui, RichText::new(label).small(), role, *active).corner_radius(CornerRadius::same(tokens.metrics.radius_sm)),
+    );
     let ak_label = tooltip.to_owned();
     let is_active = *active;
     resp.widget_info(move || WidgetInfo::selected(egui::Role::Button, true, is_active, ak_label.clone()));
@@ -687,7 +684,9 @@ fn render_find_bar_controls(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
 
-        let query_resp = ui.add(TextEdit::singleline(&mut state.query).id(flags.query_id).desired_width(156.0).hint_text("Find in sheet"));
+        let query_resp = super::ui_kit::input_border_scope(ui, tokens, |ui| {
+            ui.add(TextEdit::singleline(&mut state.query).id(flags.query_id).desired_width(156.0).hint_text("Find in sheet"))
+        });
         if state.request_focus {
             query_resp.request_focus();
             state.request_focus = false;
@@ -718,7 +717,7 @@ fn render_find_bar_controls(
         let has_matches = match_count > 0;
         let prev_resp = ui.add_enabled(
             has_matches,
-            super::ui_kit::egui_button(ui, RichText::new("↑").small(), super::ui_kit::ButtonRole::Secondary, false).min_size(vec2(24.0, 24.0)),
+            super::ui_kit::egui_button(ui, RichText::new("↑").small(), super::ui_kit::ButtonRole::Ghost, false).min_size(vec2(24.0, 24.0)),
         );
         prev_resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, has_matches, String::from("Previous Match")));
         record_find_widget(
@@ -734,7 +733,7 @@ fn render_find_bar_controls(
 
         let next_resp = ui.add_enabled(
             has_matches,
-            super::ui_kit::egui_button(ui, RichText::new("↓").small(), super::ui_kit::ButtonRole::Secondary, false).min_size(vec2(24.0, 24.0)),
+            super::ui_kit::egui_button(ui, RichText::new("↓").small(), super::ui_kit::ButtonRole::Ghost, false).min_size(vec2(24.0, 24.0)),
         );
         next_resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, has_matches, String::from("Next Match")));
         record_find_widget(
@@ -762,7 +761,7 @@ fn render_find_bar_controls(
         if flags.is_data_sheet {
             let repl_resp = ui.add_sized(
                 vec2(0.0, 24.0),
-                super::ui_kit::egui_button(ui, RichText::new("Replace").small(), super::ui_kit::ButtonRole::Secondary, false),
+                super::ui_kit::egui_button(ui, RichText::new("Replace").small(), super::ui_kit::ButtonRole::Ghost, false),
             );
             repl_resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, String::from("Replace")));
             record_find_widget(
@@ -780,7 +779,7 @@ fn render_find_bar_controls(
         }
 
         let close_resp =
-            ui.add_sized(vec2(24.0, 24.0), super::ui_kit::egui_button(ui, RichText::new("×").small(), super::ui_kit::ButtonRole::Secondary, false));
+            ui.add_sized(vec2(24.0, 24.0), super::ui_kit::egui_button(ui, RichText::new("×").small(), super::ui_kit::ButtonRole::Ghost, false));
         close_resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, String::from("Close Find Bar")));
         record_find_widget(
             ui,

@@ -64,7 +64,7 @@ pub fn render_minimal_shell_and_about(
     egui::CentralPanel::default().show(ui, |ui| {
         let panel_rect = ui.available_rect_before_wrap();
         report.regions.canvas_rect_pt = Some(panel_rect);
-        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+        crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, &tokens);
 
         let scroll_out = egui::ScrollArea::vertical()
             .id_salt("egui_shell_workspace_scroll")
@@ -257,7 +257,7 @@ pub fn render_egui_shell_frame_with_host(
     );
     report.trailing_dock_rect_pt = trail_rep.dock_rect_pt;
 
-    egui::CentralPanel::default().frame(egui::Frame::NONE.fill(tokens.surface_bg)).show(ui, |ui| {
+    egui::CentralPanel::default().frame(egui::Frame::NONE.fill(tokens.surface_backdrop)).show(ui, |ui| {
         let canvas_rect = ui.available_rect_before_wrap();
         report.regions.canvas_rect_pt = Some(canvas_rect);
         let stage_rep = render_center_stage(

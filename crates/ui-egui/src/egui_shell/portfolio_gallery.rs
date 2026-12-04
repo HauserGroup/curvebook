@@ -456,13 +456,15 @@ fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spec: GalleryP
                         }
                     }
                     PrimaryToken::Search => {
-                        let search_resp = bar.add_enabled(
-                            enabled,
-                            egui::TextEdit::singleline(&mut views.center_stage.gallery_search)
-                                .id(Id::unique("gallery.search_input"))
-                                .desired_width(search_desired_w)
-                                .hint_text(search_hint),
-                        );
+                        let search_resp = super::ui_kit::input_border_scope(bar, tokens, |bar| {
+                            bar.add_enabled(
+                                enabled,
+                                egui::TextEdit::singleline(&mut views.center_stage.gallery_search)
+                                    .id(Id::unique("gallery.search_input"))
+                                    .desired_width(search_desired_w)
+                                    .hint_text(search_hint),
+                            )
+                        });
                         if search_resp.changed() && enabled {
                             views.center_stage.last_synced_gallery_search = views.center_stage.gallery_search.clone();
                             intents.push(UiIntent::SetGalleryViewOptions {
@@ -1217,7 +1219,9 @@ fn render_gallery_card_label_area(
         let edit_rect =
             Rect::from_min_max(pos2(card_rect.left() + 6.0, card_rect.bottom() - 34.0), pos2(card_rect.right() - 6.0, card_rect.bottom() - 14.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect));
-        let edit_resp = child.add(egui::TextEdit::singleline(&mut ren.draft).id(Id::unique(("gallery.rename_input", card.sheet_id.as_str()))));
+        let edit_resp = super::ui_kit::input_border_scope(&mut child, tokens, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut ren.draft).id(Id::unique(("gallery.rename_input", card.sheet_id.as_str()))))
+        });
         let just_focused = ren.request_focus;
         if just_focused {
             edit_resp.request_focus();

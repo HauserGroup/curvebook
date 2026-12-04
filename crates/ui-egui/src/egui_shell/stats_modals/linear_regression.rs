@@ -93,7 +93,9 @@ pub(super) fn render_linear_numeric_input(
     if !input.label.is_empty() {
         form.ui.label(input.label);
     }
-    let resp = form.ui.add_sized(Vec2::new(72.0, 24.0), TextEdit::singleline(&mut draft).id(key));
+    let resp = crate::egui_shell::ui_kit::input_border_scope(form.ui, form.tokens, |ui| {
+        ui.add_sized(Vec2::new(72.0, 24.0), TextEdit::singleline(&mut draft).id(key))
+    });
     form.record_visible(&resp, input.widget_id, "textbox", input.label, None, Some(serde_json::json!(draft)), true, None);
     if resp.changed() {
         form.ui.ctx().data_mut(|d| d.insert_temp(key, draft.clone()));
@@ -151,7 +153,9 @@ pub(super) fn render_optional_numeric_input(
     if !label.is_empty() {
         form.ui.label(label);
     }
-    let resp = form.ui.add(TextEdit::singleline(&mut draft).id(key).hint_text(hint).desired_width(82.0));
+    let resp = crate::egui_shell::ui_kit::input_border_scope(form.ui, form.tokens, |ui| {
+        ui.add(TextEdit::singleline(&mut draft).id(key).hint_text(hint).desired_width(82.0))
+    });
     form.record_visible(&resp, widget_id, "textbox", label, None, Some(serde_json::json!(draft)), true, None);
     if resp.changed() {
         form.ui.ctx().data_mut(|d| d.insert_temp(key, draft.clone()));

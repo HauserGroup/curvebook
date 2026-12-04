@@ -539,8 +539,11 @@ fn render_action_menu_entries(
                 } else {
                     let (rect, _) = ui.allocate_exact_size(sz, Sense::hover());
                     let y = rect.center().y;
-                    ui.painter().line_segment(
-                        [Pos2::new(rect.left() + m.space_xs, y), Pos2::new(rect.right() - m.space_xs, y)],
+                    super::paint_hline_snapped(
+                        ui.painter(),
+                        rect.left() + m.space_xs,
+                        rect.right() - m.space_xs,
+                        y,
                         Stroke::new(m.stroke_thin_pt, tokens.divider),
                     );
                 }
@@ -576,32 +579,27 @@ pub(crate) fn action_menu_popup(
         .fade_in(false)
         .order(egui::Order::Foreground)
         .show(ctx, |area_ui| {
-            egui::Frame::NONE
-                .fill(tokens.panel_bg)
-                .stroke(Stroke::new(m.stroke_thin_pt, tokens.border))
-                .corner_radius(CornerRadius::same(m.radius_lg))
-                .inner_margin(egui::Margin::same(layout.margin_i8))
-                .show(area_ui, |ui| {
-                    ui.set_width(layout.content_w);
-                    ui.set_max_width(layout.content_w);
-                    ui.spacing_mut().item_spacing.y = layout.spacing_y;
-                    if layout.needs_scroll {
-                        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
-                        egui::ScrollArea::vertical()
-                            .id_salt(spec.area_id.with("scroll"))
-                            .max_height(layout.max_inner_h)
-                            .auto_shrink([false, true])
-                            .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
-                            .show(ui, |scroll_ui| {
-                                scroll_ui.set_width(layout.row_w);
-                                scroll_ui.set_max_width(layout.row_w);
-                                scroll_ui.spacing_mut().item_spacing.y = layout.spacing_y;
-                                clicked_entry = render_action_menu_entries(scroll_ui, tokens, &layout, spec.z_layer, entries, &mut meta);
-                            });
-                    } else {
-                        clicked_entry = render_action_menu_entries(ui, tokens, &layout, spec.z_layer, entries, &mut meta);
-                    }
-                });
+            super::show_float_frame(area_ui, tokens, egui::Margin::same(layout.margin_i8), CornerRadius::same(m.radius_lg), |ui| {
+                ui.set_width(layout.content_w);
+                ui.set_max_width(layout.content_w);
+                ui.spacing_mut().item_spacing.y = layout.spacing_y;
+                if layout.needs_scroll {
+                    super::apply_platform_scroll_style(ui, tokens);
+                    egui::ScrollArea::vertical()
+                        .id_salt(spec.area_id.with("scroll"))
+                        .max_height(layout.max_inner_h)
+                        .auto_shrink([false, true])
+                        .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+                        .show(ui, |scroll_ui| {
+                            scroll_ui.set_width(layout.row_w);
+                            scroll_ui.set_max_width(layout.row_w);
+                            scroll_ui.spacing_mut().item_spacing.y = layout.spacing_y;
+                            clicked_entry = render_action_menu_entries(scroll_ui, tokens, &layout, spec.z_layer, entries, &mut meta);
+                        });
+                } else {
+                    clicked_entry = render_action_menu_entries(ui, tokens, &layout, spec.z_layer, entries, &mut meta);
+                }
+            });
         });
 
     let popup_rect = area.response.rect;

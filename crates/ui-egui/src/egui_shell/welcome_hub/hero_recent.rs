@@ -77,7 +77,7 @@ pub(super) fn render_left_rail(
     let inner = outer.shrink(6.0);
     let mut rail_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
     rail_ui.set_clip_rect(inner);
-    rail_ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+    super::super::ui_kit::apply_platform_scroll_style(&mut rail_ui, tokens);
 
     let max_w = inner.width().max(72.0);
     let has_data = !app.document().data_sheets.is_empty();

@@ -65,7 +65,7 @@ pub(super) fn studio_chip_with_shortcut(
         }
         tip
     });
-    let role = if spec.selected { crate::egui_shell::ui_kit::ButtonRole::Toggle } else { crate::egui_shell::ui_kit::ButtonRole::Secondary };
+    let role = if spec.selected { crate::egui_shell::ui_kit::ButtonRole::Toggle } else { crate::egui_shell::ui_kit::ButtonRole::Ghost };
     let (_, clicked) = crate::egui_shell::ui_kit::button(
         ui,
         tokens,
@@ -150,7 +150,7 @@ pub(super) fn studio_sized_button_with_shortcut(
     } else if spec.selected {
         crate::egui_shell::ui_kit::ButtonRole::Toggle
     } else {
-        crate::egui_shell::ui_kit::ButtonRole::Secondary
+        crate::egui_shell::ui_kit::ButtonRole::Ghost
     };
     let (_, clicked) = crate::egui_shell::ui_kit::button(
         ui,
@@ -197,7 +197,19 @@ fn render_passive_collapsed_rail_badge(ui: &mut egui::Ui, tokens: &Tokens, glyph
     let w = (galley.size().x + 14.0).clamp_or_lo(24.0, 26.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, SECTION_BTN_H), Sense::hover());
     if ui.is_rect_visible(rect) {
-        ui.painter().rect(rect, 4.0, tokens.panel_bg, Stroke::new(1.0, tokens.divider), StrokeKind::Inside);
+        let stroke = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+            Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider)
+        } else {
+            Stroke::NONE
+        };
+        crate::egui_shell::ui_kit::paint_rect_snapped(
+            ui.painter(),
+            rect,
+            egui::CornerRadius::same(tokens.metrics.radius_md),
+            Color32::TRANSPARENT,
+            stroke,
+            StrokeKind::Inside,
+        );
         let tp = Pos2::new(rect.min.x + 7.0, rect.center().y - galley.size().y * 0.5);
         let painter = ui.painter().with_clip_rect(rect.shrink2(Vec2::new(4.0, 1.0)));
         painter.galley(tp, galley, tokens.text_disabled);
@@ -445,15 +457,17 @@ pub(super) fn studio_disclosure_button(
     }
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), if enabled { Sense::click() } else { Sense::hover() });
     if ui.is_rect_visible(rect) {
+        let high_contrast = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
         let fill = if !enabled {
-            tokens.panel_bg
+            Color32::TRANSPARENT
         } else if resp.hovered() {
             tokens.hover_bg
         } else {
-            tokens.surface_recessed
+            Color32::TRANSPARENT
         };
+        let stroke = if high_contrast { Stroke::new(m.stroke_thin_pt, tokens.divider) } else { Stroke::NONE };
         let r = egui::CornerRadius::same(m.radius_md);
-        ui.painter().rect(rect, r, fill, Stroke::new(m.stroke_thin_pt, tokens.divider), StrokeKind::Inside);
+        crate::egui_shell::ui_kit::paint_rect_snapped(ui.painter(), rect, r, fill, stroke, StrokeKind::Inside);
 
         let chev_cx = rect.left() + m.space_md;
         let chev_cy = rect.center().y;
@@ -548,17 +562,19 @@ pub(super) fn studio_series_chip(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut 
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, h), if spec.enabled { Sense::click() } else { Sense::hover() });
     if ui.is_rect_visible(rect) {
         let fill = if !spec.enabled {
-            tokens.panel_bg
+            Color32::TRANSPARENT
         } else if spec.selected {
             tokens.active_bg
         } else if resp.hovered() {
             tokens.hover_bg
+        } else if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+            tokens.surface_card
         } else {
-            tokens.button_bg
+            Color32::TRANSPARENT
         };
         let stroke = crate::egui_shell::ui_kit::control_stroke(tokens, spec.enabled, spec.selected, resp.hovered());
         let r = egui::CornerRadius::same(m.radius_md);
-        ui.painter().rect(rect, r, fill, stroke, StrokeKind::Inside);
+        crate::egui_shell::ui_kit::paint_rect_snapped(ui.painter(), rect, r, fill, stroke, StrokeKind::Inside);
 
         let cy = rect.center().y;
         let dot_ring = Stroke::new(m.stroke_thin_pt, if spec.enabled { tokens.border } else { tokens.divider });
@@ -656,17 +672,19 @@ pub(super) fn studio_palette_card(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut
 
     if ui.is_rect_visible(rect) {
         let fill = if !spec.enabled {
-            tokens.panel_bg
+            Color32::TRANSPARENT
         } else if spec.selected {
             tokens.active_bg
         } else if resp.hovered() {
             tokens.hover_bg
+        } else if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+            tokens.surface_card
         } else {
-            tokens.button_bg
+            Color32::TRANSPARENT
         };
         let stroke = crate::egui_shell::ui_kit::control_stroke(tokens, spec.enabled, spec.selected, resp.hovered());
         let r = egui::CornerRadius::same(m.radius_md);
-        ui.painter().rect(rect, r, fill, stroke, StrokeKind::Inside);
+        crate::egui_shell::ui_kit::paint_rect_snapped(ui.painter(), rect, r, fill, stroke, StrokeKind::Inside);
 
         let strip_min = Pos2::new(rect.left() + pad, rect.center().y - strip_h * 0.5);
         for (i, &sw) in spec.swatches.iter().enumerate() {
@@ -893,7 +911,7 @@ pub(super) fn studio_text_input(
         return resp;
     }
     let edit = egui::TextEdit::singleline(text).id(spec.id).hint_text(spec.hint).desired_width(w).min_size(Vec2::new(w, min_h));
-    let resp = ui.add_enabled(spec.enabled, edit);
+    let resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| ui.add_enabled(spec.enabled, edit));
     FormCtx::workspace(ui, tokens, meta).record_visible(
         &resp,
         spec.widget_id,

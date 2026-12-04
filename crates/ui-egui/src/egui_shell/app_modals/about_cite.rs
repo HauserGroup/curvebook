@@ -65,7 +65,7 @@ pub(crate) fn render_about_modal(
         ui.set_min_width(inner_w);
         ui.set_max_width(inner_w);
         ui.set_max_height(max_h);
-        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+        crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, tokens);
 
         ui.horizontal(|ui| {
             ui.set_width(inner_w);
@@ -324,7 +324,7 @@ pub(super) fn render_cite_modal(
         ui.set_min_width(inner_w);
         ui.set_max_width(inner_w);
         ui.set_max_height(max_h);
-        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+        crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, tokens);
 
         ui.horizontal(|ui| {
             ui.set_width(inner_w);

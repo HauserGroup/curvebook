@@ -1,7 +1,7 @@
 //! Structured 3-band hover tooltips and no-echo dismissal helpers for `ui_kit` (`R20.21`).
 
 use curvebook_math::SafeClamp;
-use egui::{Context, CornerRadius, FontId, Response, Sense, Stroke, Ui, Vec2};
+use egui::{Color32, Context, CornerRadius, FontId, Response, Sense, Stroke, Ui, Vec2};
 
 use crate::egui_shell::Tokens;
 
@@ -123,13 +123,15 @@ fn paint_tooltip_shortcut_pill(ui: &mut Ui, tokens: &Tokens, shortcut: &str) {
     let m = tokens.metrics;
     let pad_x = m.space_xs as i8 + 1;
     let pad_y = m.space_xxs as i8;
+    let border = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.border } else { Color32::TRANSPARENT };
+    let fill = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.surface_recessed } else { Color32::TRANSPARENT };
     egui::Frame::NONE
-        .fill(tokens.surface_recessed)
-        .stroke(Stroke::new(m.stroke_thin_pt, tokens.border))
+        .fill(fill)
+        .stroke(if border == Color32::TRANSPARENT { Stroke::NONE } else { Stroke::new(m.stroke_thin_pt, border) })
         .corner_radius(CornerRadius::same(m.radius_sm))
         .inner_margin(egui::Margin::symmetric(pad_x, pad_y))
         .show(ui, |ui| {
-            ui.label(egui::RichText::new(shortcut).size(super::super::fonts::SHORTCUT_PILL_FONT_PT).color(tokens.text_primary));
+            ui.label(egui::RichText::new(shortcut).size(super::super::fonts::SHORTCUT_PILL_FONT_PT).color(tokens.text_muted));
         });
 }
 
@@ -170,7 +172,13 @@ fn render_tooltip_card(ui: &mut Ui, tokens: &Tokens, cleaned: CleanedTooltip<'_>
         if let Some(reason) = cleaned.disabled_reason {
             let div_w = ui.available_width().max(m.min_hit_target_pt);
             let (div_rect, _) = ui.allocate_exact_size(Vec2::new(div_w, m.stroke_thin_pt), Sense::hover());
-            ui.painter().line_segment([div_rect.left_center(), div_rect.right_center()], Stroke::new(m.stroke_thin_pt, tokens.divider));
+            super::paint_hline_snapped(
+                ui.painter(),
+                div_rect.left(),
+                div_rect.right(),
+                div_rect.center().y,
+                Stroke::new(m.stroke_thin_pt, tokens.divider),
+            );
             ui.add(egui::Label::new(egui::RichText::new(reason).size(m.font_ui_small_pt).color(tokens.text_muted)).wrap());
         }
     });

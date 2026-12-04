@@ -488,7 +488,7 @@ pub(super) fn render_axes_tab(
     });
 
     // 6. Collapsible Advanced Section
-    ui.add_space(tokens.metrics.space_sm);
+    ui.add_space(tokens.metrics.space_lg);
     if studio_disclosure_button(
         ui,
         tokens,

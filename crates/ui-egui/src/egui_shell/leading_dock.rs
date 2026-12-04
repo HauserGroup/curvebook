@@ -319,15 +319,19 @@ pub fn render_leading_dock(
     let tokens = ctx_in.tokens;
     let w = ctx_in.layout.leading_dock_w_pt;
     let dock_frame = egui::Frame::NONE
-        .fill(tokens.panel_bg)
-        .stroke(Stroke::new(1.0, tokens.divider))
+        .fill(tokens.surface_backdrop)
+        .stroke(if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+            Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider)
+        } else {
+            Stroke::NONE
+        })
         .inner_margin(if ctx_in.layout.leading_collapsed_to_rail { egui::Margin::same(4) } else { egui::Margin::ZERO });
 
     let mut hovered_family_this_frame = None;
     let panel_builder =
         if ctx_in.layout.rtl_mirrored { egui::Panel::right("egui_shell.leading_dock") } else { egui::Panel::left("egui_shell.leading_dock") };
     let panel_resp = panel_builder.exact_size(w).resizable(false).frame(dock_frame).show(ui, |ui| {
-        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+        super::ui_kit::apply_platform_scroll_style(ui, tokens);
         if !ctx_in.enabled {
             ui.disable();
         }
@@ -365,13 +369,7 @@ pub fn render_leading_dock(
             let split_resp = ui.interact(split_hit, ui.scope_id().with("nav_family_splitter"), split_sense);
             let split_enabled = ctx_in.enabled;
             split_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Splitter, split_enabled, "Navigator / Family Split"));
-            ui.painter().hline(split_rect.x_range(), split_rect.center().y, Stroke::new(1.0, tokens.divider));
-            let handle_rect = Rect::from_center_size(split_rect.center(), Vec2::new(28.0, 2.0));
-            ui.painter().rect_filled(
-                handle_rect,
-                CornerRadius::same(1),
-                if split_resp.hovered() || split_resp.dragged() { tokens.accent } else { tokens.border },
-            );
+            super::ui_kit::paint_splitter_gutter(ui.painter(), tokens, split_rect, true, ctx_in.enabled, split_resp.hovered(), split_resp.dragged());
             if split_resp.dragged()
                 && ctx_in.enabled
                 && let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos())
@@ -605,8 +603,8 @@ fn render_rail_icon_button(ui: &mut egui::Ui, app: &UiApp, spec: RailIconButtonS
         tokens,
         super::ui_kit::InteractiveChromeSpec {
             radius: CornerRadius::same(tokens.metrics.radius_md),
-            base_bg: tokens.surface_bg,
-            base_border: Some(tokens.border),
+            base_bg: Color32::TRANSPARENT,
+            base_border: None,
             hovered: resp.hovered(),
             selected,
             pressed: resp.is_pointer_button_down_on(),
@@ -674,8 +672,14 @@ fn render_navigator_pane(
     let header_h = tokens.metrics.panel_header_h;
     let (header_rect, hdr_region) = ui.allocate_exact_size(Vec2::new(avail_w, header_h), Sense::hover());
     hdr_region.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Region, enabled, "Project Navigator Header"));
-    ui.painter().rect_filled(header_rect, CornerRadius::ZERO, tokens.panel_bg);
-    ui.painter().hline(header_rect.x_range(), header_rect.bottom(), Stroke::new(1.0, tokens.divider));
+    ui.painter().rect_filled(header_rect, CornerRadius::ZERO, tokens.surface_backdrop);
+    super::ui_kit::paint_hline_snapped(
+        ui.painter(),
+        header_rect.left(),
+        header_rect.right(),
+        header_rect.bottom(),
+        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+    );
     meta.record_response(
         ui,
         &hdr_region,
@@ -746,10 +750,12 @@ fn render_navigator_pane(
         ui.spacing_mut().item_spacing.x = 4.0;
         let clear_w = if state.search_draft.is_empty() { 0.0 } else { 24.0 };
         let search_w = (avail_w - clear_w - 4.0).max(60.0);
-        let search_resp = ui.add_enabled(
-            enabled,
-            super::ui_kit::singleline_text_edit(&mut state.search_draft).hint_text(tr(locale, "nav.search_label")).desired_width(search_w),
-        );
+        let search_resp = super::ui_kit::input_border_scope(ui, tokens, |ui| {
+            ui.add_enabled(
+                enabled,
+                super::ui_kit::singleline_text_edit(&mut state.search_draft).hint_text(tr(locale, "nav.search_label")).desired_width(search_w),
+            )
+        });
         if search_resp.changed() && enabled {
             state.last_synced_query = state.search_draft.clone();
             intents.push(UiIntent::SetNavigatorSearch { query: state.search_draft.clone() });
@@ -788,7 +794,14 @@ fn render_navigator_pane(
 
     render_kind_filter_dropdown(ui, app, state, tokens, avail_w, enabled, meta);
     ui.add_space(tokens.metrics.space_xs);
-    ui.painter().hline(ui.available_rect_before_wrap().x_range(), ui.cursor().top(), Stroke::new(1.0, tokens.divider));
+    let strip_rect = ui.available_rect_before_wrap();
+    super::ui_kit::paint_hline_snapped(
+        ui.painter(),
+        strip_rect.left(),
+        strip_rect.right(),
+        ui.cursor().top(),
+        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+    );
     ui.add_space(tokens.metrics.space_xs);
 
     let visible_ids = collect_visible_sheet_ids(app, state);
@@ -1744,8 +1757,9 @@ fn render_inline_rename_row(
     let InlineRenameRowSpec { app, entry, rect, enabled } = spec;
     let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(4.0, 2.0))).layout(Layout::left_to_right(Align::Center)));
     let id = Id::unique(("nav_inline_rename", &entry.sheet_id));
-    let edit_resp =
-        child_ui.add_enabled(enabled, egui::TextEdit::singleline(&mut state.rename_draft).id(id).desired_width((rect.width() - 12.0).max(48.0)));
+    let edit_resp = super::ui_kit::input_border_scope(&mut child_ui, &Tokens::get(ui.ctx()), |ui| {
+        ui.add_enabled(enabled, egui::TextEdit::singleline(&mut state.rename_draft).id(id).desired_width((rect.width() - 12.0).max(48.0)))
+    });
     if state.rename_just_started {
         edit_resp.request_focus();
         state.rename_just_started = false;
@@ -1825,7 +1839,14 @@ fn render_family_collapsed_strip(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    ui.painter().hline(ui.available_rect_before_wrap().x_range(), ui.cursor().top(), Stroke::new(1.0, tokens.divider));
+    let strip_rect = ui.available_rect_before_wrap();
+    super::ui_kit::paint_hline_snapped(
+        ui.painter(),
+        strip_rect.left(),
+        strip_rect.right(),
+        ui.cursor().top(),
+        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+    );
     ui.add_space(1.0);
     let w = ui.available_width().max(80.0);
     let label = format!("▸ {}", tr(&app.locale, "nav.family"));
@@ -2568,7 +2589,13 @@ fn draw_family_tree_vector_icon(painter: &egui::Painter, rect: Rect, color: Colo
     painter.circle_filled(Pos2::new(right_x, bot_y), node_r, color);
 }
 
-fn draw_sheet_vector_icon(painter: &egui::Painter, rect: Rect, section: SheetSection, _arch_lbl: Option<&str>, color: Color32) {
+pub(in crate::egui_shell) fn draw_sheet_vector_icon(
+    painter: &egui::Painter,
+    rect: Rect,
+    section: SheetSection,
+    _arch_lbl: Option<&str>,
+    color: Color32,
+) {
     let ppp = painter.ctx().pixels_per_point();
     let r = rect.shrink(1.0);
     let stroke = Stroke::new(1.3, color);
@@ -2738,7 +2765,7 @@ fn render_leading_dock_splitter(
     } else {
         egui::Panel::left("egui_shell.leading_dock_splitter")
     };
-    splitter_panel.exact_size(splitter_w).resizable(false).frame(egui::Frame::NONE.fill(tokens.panel_bg)).show(ui, |ui| {
+    splitter_panel.exact_size(splitter_w).resizable(false).frame(egui::Frame::NONE.fill(tokens.surface_backdrop)).show(ui, |ui| {
         let split_rect = ui.available_rect_before_wrap();
         let _ = ui.allocate_rect(split_rect, Sense::hover());
         let slop = ((metrics.splitter_hit_slop_w - split_rect.width()) * 0.5).max(0.0);
@@ -2751,8 +2778,7 @@ fn render_leading_dock_splitter(
         if enabled && (resp.hovered() || resp.dragged()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
-        let line_col = if enabled && (resp.hovered() || resp.dragged()) { tokens.accent } else { tokens.border };
-        ui.painter().vline(split_rect.center().x, split_rect.y_range(), Stroke::new(1.0, line_col));
+        super::ui_kit::paint_splitter_gutter(ui.painter(), tokens, split_rect, false, enabled, resp.hovered(), resp.dragged());
 
         if enabled {
             if resp.double_clicked() {

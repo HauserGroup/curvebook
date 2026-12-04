@@ -833,8 +833,9 @@ fn draw_footer_chip(ui: &mut egui::Ui, tokens: &Tokens, spec: FooterChipSpec<'_>
     };
 
     if ui.is_rect_visible(rect) {
+        let radius = egui::CornerRadius::same(tokens.metrics.radius_md);
         if bg != Color32::TRANSPARENT || border_stroke != Stroke::NONE {
-            ui.painter().rect(rect, f32::from(tokens.metrics.radius_md), bg, border_stroke, StrokeKind::Inside);
+            super::ui_kit::paint_rect_snapped(ui.painter(), rect, radius, bg, border_stroke, StrokeKind::Inside);
         }
         let text_pos = Pos2::new(rect.min.x + ((rect.width() - galley.size().x) * 0.5).max(5.0), rect.center().y - galley.size().y * 0.5);
         let painter = ui.painter().with_clip_rect(rect.shrink2(Vec2::new(3.0, 1.0)));
@@ -1722,17 +1723,20 @@ pub fn render_status_footer(
     report.zoom_controls_visible = show_zoom;
     report.rulers_toggle_visible = show_rulers;
 
-    let footer_frame = egui::Frame::NONE.fill(ctx_in.tokens.app_bar).inner_margin(egui::Margin::symmetric(6, 1));
+    let footer_frame = egui::Frame::NONE.fill(ctx_in.tokens.surface_backdrop).inner_margin(egui::Margin::symmetric(6, 1));
 
     let resp = egui::Panel::bottom("egui_shell.status_footer")
         .exact_size(ctx_in.layout.status_bar_h_pt.max(26.0))
         .frame(footer_frame)
         .show(ui, |ui| {
-            let seam_y = ui.max_rect().top() - 0.5;
+            let seam_y = ui.max_rect().top();
             let seam_left = ui.max_rect().left() - 6.0;
             let seam_right = ui.max_rect().right() + 6.0;
-            ui.painter().line_segment(
-                [Pos2::new(seam_left, seam_y), Pos2::new(seam_right, seam_y)],
+            super::ui_kit::paint_hline_snapped(
+                ui.painter(),
+                seam_left,
+                seam_right,
+                seam_y,
                 Stroke::new(ctx_in.tokens.metrics.stroke_thin_pt, ctx_in.tokens.divider),
             );
             let total_w = ui.available_width().max(80.0);

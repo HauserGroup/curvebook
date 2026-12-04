@@ -682,24 +682,42 @@ pub fn render_welcome_hub(
 
     let mut left_ui = card_ui.new_child(egui::UiBuilder::new().max_rect(left_rect).layout(Layout::top_down(Align::Min)));
     left_ui.set_clip_rect(left_rect);
-    left_ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+    super::ui_kit::apply_platform_scroll_style(&mut left_ui, tokens);
     render_left_rail(&mut left_ui, app, state, tokens, card_enabled, card_z, meta);
 
-    card_ui.painter().vline(left_rect.right() + 4.0, body_rect.y_range(), Stroke::new(1.0, tokens.divider));
+    super::ui_kit::paint_vline_snapped(
+        card_ui.painter(),
+        left_rect.right() + 4.0,
+        body_rect.top(),
+        body_rect.bottom(),
+        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+    );
 
     let mut mid_ui = card_ui.new_child(egui::UiBuilder::new().max_rect(mid_rect).layout(Layout::top_down(Align::Min)));
     mid_ui.set_clip_rect(mid_rect);
-    mid_ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+    super::ui_kit::apply_platform_scroll_style(&mut mid_ui, tokens);
     render_middle_pane(&mut mid_ui, app, state, tokens, card_enabled, card_z, meta, intents);
 
-    card_ui.painter().vline(mid_rect.right() + 4.0, body_rect.y_range(), Stroke::new(1.0, tokens.divider));
+    super::ui_kit::paint_vline_snapped(
+        card_ui.painter(),
+        mid_rect.right() + 4.0,
+        body_rect.top(),
+        body_rect.bottom(),
+        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+    );
 
     let mut right_ui = card_ui.new_child(egui::UiBuilder::new().max_rect(right_rect).layout(Layout::top_down(Align::Min)));
     right_ui.set_clip_rect(right_rect);
-    right_ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+    super::ui_kit::apply_platform_scroll_style(&mut right_ui, tokens);
     report.schematic_rect_pt = render_right_pane(&mut right_ui, app, state, tokens, card_enabled, card_z, meta);
 
-    card_ui.painter().hline(inner_rect.x_range(), footer_rect.top() - 4.0, Stroke::new(1.0, tokens.divider));
+    super::ui_kit::paint_hline_snapped(
+        card_ui.painter(),
+        inner_rect.left(),
+        inner_rect.right(),
+        footer_rect.top() - 4.0,
+        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+    );
 
     let mut footer_ui = card_ui.new_child(egui::UiBuilder::new().max_rect(footer_rect).layout(Layout::top_down(Align::Min)));
     footer_ui.set_clip_rect(footer_rect);
@@ -771,7 +789,9 @@ fn render_clipped_text_edit(ui: &mut egui::Ui, text: &mut String, tokens: &Token
         ui.allocate_space(Vec2::new(width, min_h));
         return;
     }
-    let resp = ui.add_enabled(enabled, egui::TextEdit::singleline(text).hint_text(hint).desired_width(width).min_size(Vec2::new(width, min_h)));
+    let resp = super::ui_kit::input_border_scope(ui, tokens, |ui| {
+        ui.add_enabled(enabled, egui::TextEdit::singleline(text).hint_text(hint).desired_width(width).min_size(Vec2::new(width, min_h)))
+    });
     let ak_label = if label.is_empty() { hint.to_owned() } else { label.to_owned() };
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, ak_label.clone()));
     if resp.rect.intersect(ui.clip_rect()).height() >= 4.0 {

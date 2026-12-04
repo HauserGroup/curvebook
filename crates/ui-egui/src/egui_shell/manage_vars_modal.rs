@@ -227,7 +227,7 @@ pub fn render_manage_vars_modal(
     let wants_kb_before = ctx.egui_wants_keyboard_input();
     let mv_ctx = active_mv_sheet(app, state);
     let modal_resp = egui::Modal::new(egui::Id::unique("egui_shell_manage_vars_dialog")).backdrop_color(tokens.scrim).show(ctx, |ui| {
-        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+        super::ui_kit::apply_platform_scroll_style(ui, tokens);
         let inner_w = (max_w - 24.0).max(260.0);
         ui.set_width(inner_w);
         ui.set_min_width(inner_w);
@@ -398,7 +398,9 @@ fn render_master_pane(
 ) {
     let ManageVarsSheetCtx { ds, mv, col: sel_col, tokens } = sheet;
     ui.label(RichText::new("Variables").strong().color(tokens.text_primary));
-    let sr = ui.add(egui::TextEdit::singleline(&mut state.search_query).hint_text("Search variables").desired_width(avail_w));
+    let sr = super::ui_kit::input_border_scope(ui, tokens, |ui| {
+        ui.add(egui::TextEdit::singleline(&mut state.search_query).hint_text("Search variables").desired_width(avail_w))
+    });
     FormCtx::modal(ui, tokens, meta).record_modal(
         &sr,
         "mv_formula.vars.search",
@@ -502,7 +504,9 @@ fn render_detail_pane(
         let unit_w = if tight_h { 64.0 } else { 82.0 };
         ui.horizontal_wrapped(|row| {
             row.label("Name:");
-            let nr = row.add_enabled(!ds.frozen, egui::TextEdit::singleline(&mut state.title_draft).hint_text("Variable name").desired_width(name_w));
+            let nr = super::ui_kit::input_border_scope(row, tokens, |ui| {
+                ui.add_enabled(!ds.frozen, egui::TextEdit::singleline(&mut state.title_draft).hint_text("Variable name").desired_width(name_w))
+            });
             FormCtx::modal(row, tokens, meta).record_modal(
                 &nr,
                 "mv_formula.vars.title_input",
@@ -512,7 +516,9 @@ fn render_detail_pane(
                 !ds.frozen,
             );
             row.label("Unit:");
-            let ur = row.add_enabled(!ds.frozen, egui::TextEdit::singleline(&mut state.unit_draft).hint_text("e.g. uM, mg/kg").desired_width(unit_w));
+            let ur = super::ui_kit::input_border_scope(row, tokens, |ui| {
+                ui.add_enabled(!ds.frozen, egui::TextEdit::singleline(&mut state.unit_draft).hint_text("e.g. uM, mg/kg").desired_width(unit_w))
+            });
             FormCtx::modal(row, tokens, meta).record_modal(
                 &ur,
                 "mv_formula.vars.unit_input",
@@ -674,7 +680,9 @@ fn render_detail_pane(
         ui.label(RichText::new("Stage Level Rename / Merge").strong().color(tokens.text_primary));
         ui.horizontal_wrapped(|row| {
             row.label("From:");
-            let rf = row.add_enabled(!ds.frozen, egui::TextEdit::singleline(&mut state.recode_from_draft).hint_text("Old level").desired_width(92.0));
+            let rf = super::ui_kit::input_border_scope(row, tokens, |ui| {
+                ui.add_enabled(!ds.frozen, egui::TextEdit::singleline(&mut state.recode_from_draft).hint_text("Old level").desired_width(92.0))
+            });
             FormCtx::modal(row, tokens, meta).record_modal(
                 &rf,
                 "mv_formula.vars.recode_from.input",
@@ -684,7 +692,9 @@ fn render_detail_pane(
                 !ds.frozen,
             );
             row.label("To:");
-            let rt = row.add_enabled(!ds.frozen, egui::TextEdit::singleline(&mut state.recode_to_draft).hint_text("New level").desired_width(92.0));
+            let rt = super::ui_kit::input_border_scope(row, tokens, |ui| {
+                ui.add_enabled(!ds.frozen, egui::TextEdit::singleline(&mut state.recode_to_draft).hint_text("New level").desired_width(92.0))
+            });
             FormCtx::modal(row, tokens, meta).record_modal(
                 &rt,
                 "mv_formula.vars.recode_to.input",
@@ -885,10 +895,12 @@ fn render_levels_inspector(
                 if is_selected {
                     row.horizontal_wrapped(|edit_row| {
                         edit_row.label("Rename/Merge to:");
-                        let er = edit_row.add_enabled(
-                            !ds.frozen,
-                            egui::TextEdit::singleline(&mut state.rename_draft).hint_text("New level name").desired_width(105.0),
-                        );
+                        let er = super::ui_kit::input_border_scope(edit_row, tokens, |ui| {
+                            ui.add_enabled(
+                                !ds.frozen,
+                                egui::TextEdit::singleline(&mut state.rename_draft).hint_text("New level name").desired_width(105.0),
+                            )
+                        });
                         FormCtx::modal(edit_row, tokens, meta).record_modal(
                             &er,
                             &format!("mv_formula.vars.level_rename.{idx}"),

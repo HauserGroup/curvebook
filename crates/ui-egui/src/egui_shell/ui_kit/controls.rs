@@ -6,7 +6,9 @@ use egui::{Color32, CornerRadius, FontId, Pos2, Rect, Response, Role, Sense, Str
 use serde_json::{Value, json};
 
 use super::{
-    TooltipMode, TooltipSpec, centered_singleline_text_y, elided_galley, record_visible_viewport, show_resolved_tooltip, show_tooltip_for_control,
+    TooltipMode, TooltipSpec, centered_singleline_text_y, elided_galley, paint_focus_ring_snapped, paint_hline_snapped, paint_rect_snapped,
+    paint_vline_snapped, record_visible_viewport, show_card_frame, show_resolved_tooltip, show_tooltip_for_control, snap_px, snap_rect_px,
+    snap_stroke_px,
 };
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
 use crate::inspect::ZLayer;
@@ -30,10 +32,10 @@ pub(in crate::egui_shell) struct SwitchRowSpec<'a> {
 }
 
 /// Render a live-apply Inspector switch row: sentence-case label on the leading side,
-/// pill track (`radius = height / 2`, `V6.1`) on the trailing edge (`V7.4`, `V2.9`).
+/// pill track (`radius = height / 2`, `V6.1`) on the trailing edge (`V7.4`, `V2.9`, `V6.7`).
 pub(in crate::egui_shell) fn switch_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: SwitchRowSpec<'_>) -> bool {
     let m = tokens.metrics;
-    let track_w = 32.0_f32;
+    let track_w = 34.0_f32;
     let track_h = 18.0_f32;
     let avail_w = ui.available_width().max(track_w + m.min_hit_target_pt * 2.0);
     let row_h = spec.row_height.max(m.min_hit_target_pt);
@@ -52,30 +54,40 @@ pub(in crate::egui_shell) fn switch_row(ui: &mut Ui, tokens: &Tokens, meta: &mut
     let resp = if spec.enabled { resp } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
 
     if ui.is_rect_visible(rect) {
-        let label_rect = Rect::from_min_max(rect.min, Pos2::new((rect.right() - track_w - m.space_sm).max(rect.left()), rect.bottom()));
+        let ppp = ui.painter().pixels_per_point();
+        let label_rect = Rect::from_min_max(rect.min, Pos2::new((rect.right() - track_w - m.space_md).max(rect.left()), rect.bottom()));
         let text_y = centered_singleline_text_y(label_rect, &galley);
         ui.painter().with_clip_rect(label_rect.intersect(ui.clip_rect())).galley(Pos2::new(label_rect.left(), text_y), galley, fg);
 
-        let track_rect = Rect::from_min_size(Pos2::new(rect.right() - track_w, rect.center().y - track_h * 0.5), Vec2::new(track_w, track_h));
+        let track_rect =
+            snap_rect_px(Rect::from_min_size(Pos2::new(rect.right() - track_w, rect.center().y - track_h * 0.5), Vec2::new(track_w, track_h)), ppp);
+        #[allow(clippy::cast_possible_truncation)]
         let pill_r = CornerRadius::same((track_h * 0.5).round() as u8);
+        let high_contrast = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
+        let hovered = spec.enabled && resp.hovered();
+        let pressed = spec.enabled && resp.is_pointer_button_down_on();
         let (track_fill, track_stroke, thumb_fill) = if !spec.enabled {
             (tokens.panel_bg, Stroke::new(m.stroke_thin_pt, tokens.divider), tokens.text_disabled)
         } else if spec.checked {
-            let fill = if resp.hovered() { tokens.accent_hover } else { tokens.accent_strong };
-            (fill, Stroke::new(m.stroke_thin_pt, tokens.accent), tokens.on_accent)
+            let fill = if hovered || pressed { tokens.accent_hover } else { tokens.accent_strong };
+            let stroke = if high_contrast { Stroke::new(m.stroke_thin_pt, tokens.accent) } else { Stroke::NONE };
+            (fill, stroke, tokens.on_accent)
         } else {
-            let border_col = if resp.hovered() { tokens.text_primary } else { tokens.input_border };
-            (tokens.surface_recessed, Stroke::new(m.stroke_thin_pt, border_col), tokens.icon)
+            let border_col = if hovered || pressed { tokens.text_primary } else { tokens.input_border };
+            let fill = if hovered { tokens.hover_bg } else { tokens.surface_recessed };
+            (fill, Stroke::new(m.stroke_thin_pt, border_col), if hovered { tokens.text_strong } else { tokens.icon })
         };
-        ui.painter().rect(track_rect, pill_r, track_fill, track_stroke, StrokeKind::Inside);
+        paint_rect_snapped(ui.painter(), track_rect, pill_r, track_fill, track_stroke, StrokeKind::Inside);
 
-        let thumb_r = 6.0_f32;
-        let thumb_cx = if spec.checked { track_rect.right() - track_h * 0.5 } else { track_rect.left() + track_h * 0.5 };
+        let thumb_r = 7.0_f32;
+        let thumb_inset = track_rect.height() * 0.5;
+        let thumb_cx = if spec.checked { track_rect.right() - thumb_inset } else { track_rect.left() + thumb_inset };
         ui.painter().circle_filled(Pos2::new(thumb_cx, track_rect.center().y), thumb_r, thumb_fill);
 
         if spec.enabled && resp.has_focus() {
-            let focus_r = CornerRadius::same(((track_h + 4.0) * 0.5).round() as u8);
-            ui.painter().rect_stroke(track_rect.expand(2.0), focus_r, Stroke::new(m.stroke_focus_pt, tokens.focus_ring), StrokeKind::Outside);
+            #[allow(clippy::cast_possible_truncation)]
+            let focus_r = CornerRadius::same(((track_h + 6.0) * 0.5).round() as u8);
+            paint_focus_ring_snapped(ui.painter(), track_rect.expand(3.0), focus_r, tokens);
         }
     }
 
@@ -168,7 +180,7 @@ pub(in crate::egui_shell) fn tick_slider(ui: &mut Ui, tokens: &Tokens, meta: &mu
             let track_hit_rect = Rect::from_min_size(row_rect.min, Vec2::new(track_hit_w, row_h));
             let mut resp = ui.interact(track_hit_rect, slider_id, if spec.enabled { Sense::click_and_drag() } else { Sense::hover() });
 
-            let thumb_r = 7.0_f32;
+            let thumb_r = 6.0_f32;
             let rail_left = track_hit_rect.left() + thumb_r;
             let rail_right = (track_hit_rect.right() - thumb_r).max(rail_left + 1.0);
             let rail_w = rail_right - rail_left;
@@ -228,42 +240,56 @@ pub(in crate::egui_shell) fn tick_slider(ui: &mut Ui, tokens: &Tokens, meta: &mu
             let thumb_x = rail_left + t * rail_w;
 
             if ui.is_rect_visible(row_rect) {
-                let rail_rect = Rect::from_min_max(Pos2::new(rail_left, rail_y - rail_h * 0.5), Pos2::new(rail_right, rail_y + rail_h * 0.5));
+                let ppp = ui.painter().pixels_per_point();
+                let rail_rect =
+                    snap_rect_px(Rect::from_min_max(Pos2::new(rail_left, rail_y - rail_h * 0.5), Pos2::new(rail_right, rail_y + rail_h * 0.5)), ppp);
                 let rail_r = CornerRadius::same(2);
                 let border_col = if spec.enabled { tokens.input_border } else { tokens.divider };
-                ui.painter().rect(rail_rect, rail_r, tokens.surface_recessed, Stroke::new(m.stroke_thin_pt, border_col), StrokeKind::Inside);
+                paint_rect_snapped(
+                    ui.painter(),
+                    rail_rect,
+                    rail_r,
+                    tokens.surface_recessed,
+                    Stroke::new(m.stroke_thin_pt, border_col),
+                    StrokeKind::Inside,
+                );
 
-                if thumb_x > rail_left + 1.0 {
-                    let filled = Rect::from_min_max(rail_rect.min, Pos2::new(thumb_x, rail_rect.bottom()));
-                    let fill_col = if spec.enabled { tokens.accent_strong } else { tokens.text_disabled };
-                    ui.painter().rect_filled(filled, rail_r, fill_col);
-                }
-
-                // Tick marks beneath the track.
-                let tick_col = if spec.enabled { tokens.icon } else { tokens.text_disabled };
-                for stop in spec.ticks {
-                    let st = ((stop.value.clamp_or_lo(lo, hi) - lo) / span).clamp_or_lo(0.0, 1.0) as f32;
-                    let tx = rail_left + st * rail_w;
-                    let y0 = rail_rect.bottom() + 1.0;
-                    let y1 = y0 + 4.0;
-                    ui.painter().line_segment([Pos2::new(tx, y0), Pos2::new(tx, y1)], Stroke::new(1.5, tick_col));
-                }
-
-                // Thumb (`V2.9`: accent_strong fill + accent ring + on_accent inner dot >= 3:1 on all themes).
-                let thumb_fill = if !spec.enabled {
+                let active_fill_col = if !spec.enabled {
                     tokens.text_disabled
                 } else if resp.hovered() || resp.dragged() {
                     tokens.accent_hover
                 } else {
                     tokens.accent_strong
                 };
-                let thumb_center = Pos2::new(thumb_x, rail_y);
-                let thumb_ring = Stroke::new(1.5, if spec.enabled { tokens.accent } else { tokens.divider });
-                ui.painter().circle(thumb_center, thumb_r, thumb_fill, thumb_ring);
-                ui.painter().circle_filled(thumb_center, 2.5, if spec.enabled { tokens.on_accent } else { tokens.panel_bg });
+                if thumb_x > rail_rect.left() + 1.0 {
+                    let fill_rect = Rect::from_min_max(
+                        Pos2::new(rail_rect.left() + 1.0, rail_rect.top() + 1.0),
+                        Pos2::new(snap_px(thumb_x, ppp).min(rail_rect.right() - 1.0), rail_rect.bottom() - 1.0),
+                    );
+                    if fill_rect.width() > 0.0 && fill_rect.height() > 0.0 {
+                        ui.painter().rect_filled(fill_rect, CornerRadius::same(1), active_fill_col);
+                    }
+                }
+
+                // Pixel-snapped 1 pt tick marks beneath the track (`V6.7`).
+                let tick_col = if spec.enabled { tokens.icon } else { tokens.text_disabled };
+                let tick_stroke = Stroke::new(m.stroke_thin_pt, tick_col);
+                let y0 = rail_rect.bottom() + 2.0;
+                let y1 = y0 + 4.0;
+                for stop in spec.ticks {
+                    let st = ((stop.value.clamp_or_lo(lo, hi) - lo) / span).clamp_or_lo(0.0, 1.0) as f32;
+                    let tx = rail_rect.left() + st * rail_rect.width();
+                    paint_vline_snapped(ui.painter(), tx, y0, y1, tick_stroke);
+                }
+
+                // Thumb (`V2.9`: accent_strong fill + 1 pt accent ring + on_accent inner dot >= 3:1 on all themes).
+                let thumb_center = Pos2::new(snap_px(thumb_x, ppp), rail_rect.center().y);
+                let thumb_ring = Stroke::new(snap_stroke_px(m.stroke_thin_pt, ppp), if spec.enabled { tokens.accent } else { tokens.divider });
+                ui.painter().circle(thumb_center, thumb_r, active_fill_col, thumb_ring);
+                ui.painter().circle_filled(thumb_center, 2.0, if spec.enabled { tokens.on_accent } else { tokens.panel_bg });
 
                 if spec.enabled && resp.has_focus() {
-                    ui.painter().circle_stroke(thumb_center, thumb_r + 2.5, Stroke::new(m.stroke_focus_pt, tokens.focus_ring));
+                    ui.painter().circle_stroke(thumb_center, thumb_r + 2.5, Stroke::new(snap_stroke_px(m.stroke_focus_pt, ppp), tokens.focus_ring));
                 }
 
                 // Visible value readout beside the slider.
@@ -350,7 +376,14 @@ fn render_tick_slider_stops(
         };
         if ui.is_rect_visible(cell_rect) {
             if spec.enabled && tick_resp.hovered() && !is_active {
-                ui.painter().rect_filled(cell_rect.shrink(1.0), CornerRadius::same(m.radius_sm), tokens.hover_bg);
+                paint_rect_snapped(
+                    ui.painter(),
+                    cell_rect.shrink(1.0),
+                    CornerRadius::same(m.radius_sm),
+                    tokens.hover_bg,
+                    Stroke::NONE,
+                    StrokeKind::Inside,
+                );
             }
             let (galley, _) =
                 elided_galley(ui.painter(), stop.label, FontId::proportional(m.font_ui_small_pt), tick_fg, (slot_w - 4.0).max(8.0), false);
@@ -387,7 +420,8 @@ fn render_tick_slider_stops(
     jumped
 }
 
-/// Grouped settings card on `radius_lg` (`8 pt`, `C3`) with optional `Section` heading (`V7.5`).
+/// Grouped settings card on `radius_lg` (`8 pt`, `C3`) with `surface_card`, `card_edge`,
+/// two-layer `elevation_card`, and optional `Section` heading (`V3.3`, `V7.5`, `V4.10`).
 pub(in crate::egui_shell) fn settings_card(ui: &mut Ui, tokens: &Tokens, title: Option<&str>, add_contents: impl FnOnce(&mut Ui)) {
     let m = tokens.metrics;
     if let Some(heading) = title
@@ -396,25 +430,21 @@ pub(in crate::egui_shell) fn settings_card(ui: &mut Ui, tokens: &Tokens, title: 
         ui.label(egui::RichText::new(heading).size(m.font_ui_body_pt).strong().color(tokens.text_strong));
         ui.add_space(m.space_xs);
     }
-    let border_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.border } else { tokens.divider };
-    egui::Frame::NONE
-        .fill(tokens.panel_bg)
-        .corner_radius(CornerRadius::same(m.radius_lg))
-        .stroke(Stroke::new(m.stroke_thin_pt, border_col))
-        .inner_margin(egui::Margin::symmetric(m.space_lg as i8, m.space_md as i8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add_contents(ui);
-        });
+    #[allow(clippy::cast_possible_truncation)]
+    let margin = egui::Margin::symmetric(m.space_lg as i8, m.space_md as i8);
+    show_card_frame(ui, tokens, margin, CornerRadius::same(m.radius_lg), tokens.elevation_card, |ui| {
+        ui.set_width(ui.available_width());
+        add_contents(ui);
+    });
 }
 
-/// Quiet `1 pt` divider between rows inside a [`settings_card`] (`V7.5`, `V6.2`).
+/// Quiet `1 pt` pixel-snapped divider between rows inside a [`settings_card`] (`V7.5`, `V6.2`, `V6.7`).
 pub(in crate::egui_shell) fn settings_row_divider(ui: &mut Ui, tokens: &Tokens) {
     let m = tokens.metrics;
     ui.add_space(m.space_xs);
     let w = ui.available_width().max(m.min_hit_target_pt);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, m.stroke_thin_pt), Sense::hover());
-    ui.painter().line_segment([rect.left_center(), rect.right_center()], Stroke::new(m.stroke_thin_pt, tokens.divider));
+    paint_hline_snapped(ui.painter(), rect.left(), rect.right(), rect.center().y, Stroke::new(m.stroke_thin_pt, tokens.divider));
     ui.add_space(m.space_xs);
 }
 

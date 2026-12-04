@@ -344,9 +344,8 @@ pub(super) fn render_page_layout_composer_studio(
         }
     }
 
-    ui.add_space(2.0);
+    ui.add_space(tokens.metrics.space_xs);
     widgets::divider(ui);
-    ui.add_space(2.0);
     render_layout_section_header(
         ui,
         tokens,
@@ -537,9 +536,8 @@ pub(super) fn render_page_layout_composer_studio(
         }
     }
 
-    ui.add_space(2.0);
+    ui.add_space(tokens.metrics.space_xs);
     widgets::divider(ui);
-    ui.add_space(2.0);
     let mut insert_open = state.layout_section_insert_open.unwrap_or(ls.spec.items.is_empty());
     let prev_insert_open = insert_open;
     render_layout_section_header(
@@ -564,9 +562,9 @@ pub(super) fn render_page_layout_composer_studio(
     // R27.3: Toolbar owns Page Layout Composer and Export Figure for the active layout sheet;
     // keep inspector copies only when pinned to a different layout sheet.
     if app.document().active_sheet_id.as_ref() != Some(&ls.id) {
-        ui.add_space(6.0);
+        ui.add_space(tokens.metrics.space_lg);
         widgets::divider(ui);
-        ui.add_space(4.0);
+        ui.add_space(tokens.metrics.space_xs);
         if studio_full_button(
             ui,
             tokens,
@@ -731,11 +729,12 @@ fn render_selected_panel_bounds_controls(
                 ui.allocate_space(spin_size);
                 None
             } else {
-                let resp = ui
-                    .add_enabled_ui(enabled, |ui| {
+                let resp = crate::egui_shell::ui_kit::input_border_scope(ui, ctx_in.tokens, |ui| {
+                    ui.add_enabled_ui(enabled, |ui| {
                         ui.add_sized(spin_size, egui::DragValue::new(&mut w_pt).range(24.0..=2000.0).speed(1.0).suffix(" pt"))
                     })
-                    .inner;
+                    .inner
+                });
                 resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, panel_width_lbl));
                 if resp.rect.intersect(vis_clip).is_positive() {
                     crate::egui_shell::form_ctx::FormCtx::workspace(ui, ctx_in.tokens, meta).record_visible(
@@ -762,11 +761,12 @@ fn render_selected_panel_bounds_controls(
                 ui.allocate_space(spin_size);
                 None
             } else {
-                let resp = ui
-                    .add_enabled_ui(enabled, |ui| {
+                let resp = crate::egui_shell::ui_kit::input_border_scope(ui, ctx_in.tokens, |ui| {
+                    ui.add_enabled_ui(enabled, |ui| {
                         ui.add_sized(spin_size, egui::DragValue::new(&mut h_pt).range(24.0..=2000.0).speed(1.0).suffix(" pt"))
                     })
-                    .inner;
+                    .inner
+                });
                 resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, panel_height_lbl));
                 if resp.rect.intersect(vis_clip).is_positive() {
                     crate::egui_shell::form_ctx::FormCtx::workspace(ui, ctx_in.tokens, meta).record_visible(

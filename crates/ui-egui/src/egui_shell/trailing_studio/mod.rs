@@ -1236,8 +1236,14 @@ pub(crate) fn render_trailing_studio_with_cache(
 
     let w = ctx_in.layout.trailing_dock_w_pt;
     let dock_frame = egui::Frame::NONE
-        .fill(ctx_in.tokens.panel_bg)
-        .stroke(Stroke::new(1.0, if ctx_in.focused { ctx_in.tokens.focus_ring } else { ctx_in.tokens.divider }))
+        .fill(ctx_in.tokens.surface_backdrop)
+        .stroke(if ctx_in.focused {
+            Stroke::new(ctx_in.tokens.metrics.stroke_thin_pt, ctx_in.tokens.focus_ring)
+        } else if matches!(ctx_in.tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+            Stroke::new(ctx_in.tokens.metrics.stroke_thin_pt, ctx_in.tokens.divider)
+        } else {
+            Stroke::NONE
+        })
         .inner_margin(if ctx_in.layout.trailing_collapsed_to_rail { egui::Margin::same(4) } else { egui::Margin::ZERO });
 
     let active_id = app.split.effective_inspector_target(doc);
@@ -1264,8 +1270,14 @@ pub(crate) fn render_trailing_studio_with_cache(
             let hdr_enabled = ctx_in.enabled;
             let hdr_label = tr(locale, "inspector.header_region");
             hdr_region.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Region, hdr_enabled, hdr_label));
-            ui.painter().rect_filled(header_rect, egui::CornerRadius::ZERO, ctx_in.tokens.panel_bg);
-            ui.painter().hline(header_rect.x_range(), header_rect.bottom(), Stroke::new(1.0, ctx_in.tokens.divider));
+            ui.painter().rect_filled(header_rect, egui::CornerRadius::ZERO, ctx_in.tokens.surface_backdrop);
+            crate::egui_shell::ui_kit::paint_hline_snapped(
+                ui.painter(),
+                header_rect.left(),
+                header_rect.right(),
+                header_rect.bottom(),
+                Stroke::new(ctx_in.tokens.metrics.stroke_thin_pt, ctx_in.tokens.divider),
+            );
             FormCtx::workspace(ui, ctx_in.tokens, meta).record_response(
                 &hdr_region,
                 "inspector.panel_header",
@@ -1427,7 +1439,7 @@ pub(crate) fn render_trailing_studio_with_cache(
             }
 
             // Reserve dedicated right gutter inside ScrollArea so `Role::ScrollBar` NEVER overlaps any widget.
-            ui.spacing_mut().scroll.floating = false;
+            crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, ctx_in.tokens);
             let body_margin = egui::Margin::symmetric(ctx_in.tokens.metrics.space_md as i8, ctx_in.tokens.metrics.space_xs as i8);
             egui::Frame::NONE.inner_margin(body_margin).show(ui, |ui| {
                 let content_max_w = (ui.available_width() - SCROLL_BAR_RESERVE_PT).max(120.0);
@@ -1506,7 +1518,7 @@ fn render_trailing_dock_splitter(ui: &mut egui::Ui, ctx_in: TrailingStudioContex
     } else {
         egui::Panel::right("egui_shell.trailing_dock_splitter")
     };
-    splitter_panel.exact_size(splitter_w).resizable(false).frame(egui::Frame::NONE.fill(tokens.panel_bg)).show(ui, |ui| {
+    splitter_panel.exact_size(splitter_w).resizable(false).frame(egui::Frame::NONE.fill(tokens.surface_backdrop)).show(ui, |ui| {
         let split_rect = ui.available_rect_before_wrap();
         let _ = ui.allocate_rect(split_rect, Sense::hover());
         let slop = ((metrics.splitter_hit_slop_w - split_rect.width()) * 0.5).max(0.0);
@@ -1520,8 +1532,7 @@ fn render_trailing_dock_splitter(ui: &mut egui::Ui, ctx_in: TrailingStudioContex
         if enabled && (resp.hovered() || resp.dragged()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
-        let line_col = if enabled && (resp.hovered() || resp.dragged()) { tokens.accent } else { tokens.border };
-        ui.painter().vline(split_rect.center().x, split_rect.y_range(), Stroke::new(1.0, line_col));
+        crate::egui_shell::ui_kit::paint_splitter_gutter(ui.painter(), tokens, split_rect, false, enabled, resp.hovered(), resp.dragged());
 
         if enabled {
             if resp.double_clicked() {

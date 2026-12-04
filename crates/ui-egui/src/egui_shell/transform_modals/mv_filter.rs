@@ -199,7 +199,9 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
                         }
                     }
                     let _ = prow.checkbox(&mut pred.compare_variable, "vs Var");
-                    let _ = prow.add(egui::TextEdit::singleline(&mut pred.right_value_or_col).hint_text("Value").desired_width(90.0));
+                    let _ = crate::egui_shell::ui_kit::input_border_scope(prow, tokens, |ui| {
+                        ui.add(egui::TextEdit::singleline(&mut pred.right_value_or_col).hint_text("Value").desired_width(90.0))
+                    });
                     if choice_pill(prow, tokens, "Build", false, true).clicked() {
                         rebuild_synth = true;
                     }

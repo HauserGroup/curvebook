@@ -7,7 +7,7 @@ use std::ops::Range;
 use curvebook_doc::{Cell, CellCoord, CellValue, DataSheet, LinkedDataRegion, SheetId, TableArchetype, VariableRole, VariableSource, XColumnMode};
 use curvebook_tools::GridCellCoord;
 use egui::scroll_area::{DragScroll, ScrollBarVisibility, ScrollSource};
-use egui::{Align, Color32, FontId, Id, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
+use egui::{Align, Color32, FontId, Id, Rect, Response, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
 use serde_json::json;
 
 use crate::UiApp;
@@ -60,7 +60,7 @@ pub(super) fn render_multi_archetype_grid(
         };
     };
 
-    ensure_solid_scrollbar_style(ui, render_ctx.metrics);
+    ensure_solid_scrollbar_style(ui, render_ctx.tokens);
     if let Some(collapsed_override) = app.grid.row_titles_collapsed_override {
         state.row_titles_collapsed = collapsed_override;
     }
@@ -103,8 +103,10 @@ pub(super) fn render_multi_archetype_grid(
         }
     }
 
+    let tokens = render_ctx.tokens;
+    let card_avail = if available.width() > 200.0 && available.height() > 120.0 { available.shrink(tokens.metrics.space_xs) } else { available };
     let scroll_allocated_w = ui.spacing().scroll.allocated_width();
-    let geom = compute_multi_geom(app, ds, state, render_ctx.metrics, scroll_allocated_w, available);
+    let geom = compute_multi_geom(app, ds, state, render_ctx.metrics, scroll_allocated_w, card_avail);
     if geom.body_inner_clip.width() < 16.0 || geom.body_inner_clip.height() < 16.0 {
         state.last_visible_rows = 0..0;
         state.last_visible_subcols = 0..0;
@@ -119,11 +121,15 @@ pub(super) fn render_multi_archetype_grid(
 
     let blocked = render_ctx.modal_blocked || state.active_link_popover.is_some();
     let outside_click_blocked = render_ctx.modal_blocked && any_pointer_click_in(ui, available);
-    let tokens = render_ctx.tokens;
 
     let painter = ui.painter();
-    painter.rect_filled(geom.grid_outer_rect, 0.0, tokens.surface_bg);
-    painter.rect_stroke(geom.grid_outer_rect, 0.0, Stroke::new(1.0, tokens.border), StrokeKind::Inside);
+    super::super::ui_kit::paint_card_surface(
+        painter,
+        geom.grid_outer_rect,
+        egui::CornerRadius::same(tokens.metrics.radius_lg),
+        tokens,
+        tokens.elevation_card,
+    );
 
     let mctx = MultiGridCtx {
         app,

@@ -281,16 +281,19 @@ pub fn render_command_palette(
         .order(Order::Foreground)
         .frame(
             egui::Frame::NONE
-                .fill(tokens.panel_bg)
-                .stroke(Stroke::new(1.0, tokens.border))
+                .fill(tokens.surface_card)
+                .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, super::ui_kit::float_edge_color(tokens)))
+                .shadow(tokens.elevation_modal.ambient)
                 .corner_radius(CornerRadius::same(tokens.metrics.radius_lg))
-                .inner_margin(egui::Margin::same(12)),
+                .inner_margin(egui::Margin::same(tokens.metrics.space_lg as i8)),
         )
         .show(ctx, |ui| {
             let prev_query = state.query.clone();
             let plat_shortcut = format_shortcut_for_platform(app.shortcuts.active_combo("ui.palette.open").unwrap_or("Cmd+K"));
             let hint = format!("Search sheets, analyses, equations, commands ({plat_shortcut})");
-            let query_resp = ui.add(egui::TextEdit::singleline(&mut state.query).id(query_widget_id).hint_text(hint).desired_width(f32::INFINITY));
+            let query_resp = super::ui_kit::input_border_scope(ui, tokens, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut state.query).id(query_widget_id).hint_text(hint).desired_width(f32::INFINITY))
+            });
             if state.just_opened {
                 query_resp.request_focus();
                 state.just_opened = false;
@@ -335,7 +338,7 @@ pub fn render_command_palette(
             let list_h = (ui.available_height() - footer_h).max(54.0);
             const PALETTE_ROW_H: f32 = 32.0;
             ui.allocate_ui(Vec2::new(ui.available_width(), list_h), |ui| {
-                ui.spacing_mut().scroll.floating = false;
+                super::ui_kit::apply_platform_scroll_style(ui, tokens);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if items.is_empty() {
                     ui.colored_label(tokens.text_muted, "No matching sheets, analyses, or commands.");
@@ -482,7 +485,13 @@ fn render_palette_scope_pills(ui: &mut egui::Ui, query: &mut String, tokens: &To
         ui.spacing_mut().item_spacing.x = 4.0;
         for (scope, label, wid) in SCOPE_PILLS {
             let selected = active_scope == scope;
-            let fill = if selected { tokens.accent_strong } else { tokens.surface_bg };
+            let fill = if selected {
+                tokens.accent_strong
+            } else if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+                tokens.surface_card
+            } else {
+                Color32::TRANSPARENT
+            };
             let fg = if selected { tokens.on_accent } else { tokens.text_muted };
             let stroke = super::ui_kit::control_stroke(tokens, true, selected, false);
             let resp = ui.add(

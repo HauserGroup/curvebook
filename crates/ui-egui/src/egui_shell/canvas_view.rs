@@ -777,11 +777,19 @@ pub fn render_canvas_view_for_sheet(
         );
     }
 
-    // Paint paper drop shadow & white sheet backing inside clipped mat_rect
+    // Paint paper card (`paper_white`, `card_edge`, two-layer `elevation_card`) inside clipped mat_rect.
     let clipped_painter = ui.painter().with_clip_rect(mat_rect);
-    clipped_painter.rect_filled(paper_rect.translate(vec2(2.0, 2.0)), CornerRadius::same(2), Color32::from_black_alpha(32));
-    clipped_painter.rect_filled(paper_rect, CornerRadius::ZERO, tokens.paper_white);
-    clipped_painter.rect_stroke(paper_rect, CornerRadius::ZERO, Stroke::new(1.0, tokens.border), StrokeKind::Inside);
+    let snapped_paper = super::ui_kit::snap_rect_px(paper_rect, clipped_painter.pixels_per_point());
+    super::ui_kit::paint_elevation_shadows(&clipped_painter, snapped_paper, CornerRadius::ZERO, tokens.elevation_card);
+    let edge_col = super::ui_kit::card_edge_color(tokens);
+    super::ui_kit::paint_rect_snapped(
+        &clipped_painter,
+        snapped_paper,
+        CornerRadius::ZERO,
+        tokens.paper_white,
+        Stroke::new(tokens.metrics.stroke_thin_pt, edge_col),
+        StrokeKind::Inside,
+    );
 
     if let Some(ref sc) = scene {
         composite_async_scene_texture(
@@ -1927,7 +1935,7 @@ fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled:
                 crate::egui_shell::ui_kit::egui_button(
                     ui,
                     egui::RichText::new(&mode_lbl).small(),
-                    crate::egui_shell::ui_kit::ButtonRole::Secondary,
+                    crate::egui_shell::ui_kit::ButtonRole::Ghost,
                     false,
                 ),
             );

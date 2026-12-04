@@ -203,7 +203,7 @@ pub fn paint_hover_row(ui: &Ui, rect: Rect, radius: CornerRadius, hovered: bool,
     } else {
         Stroke::NONE
     };
-    ui.painter().rect(rect, radius, bg, stroke, StrokeKind::Inside);
+    super::ui_kit::paint_rect_snapped(ui.painter(), rect, radius, bg, stroke, StrokeKind::Inside);
     if selected {
         paint_selection_bar(ui.painter(), rect, tokens);
     }
@@ -262,7 +262,7 @@ pub fn divider(ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     ui.add_space(t.metrics.space_xs);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), t.metrics.stroke_thin_pt), Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, t.divider);
+    super::ui_kit::paint_hline_snapped(ui.painter(), rect.left(), rect.right(), rect.center().y, Stroke::new(t.metrics.stroke_thin_pt, t.divider));
     ui.add_space(t.metrics.space_xs);
 }
 
@@ -521,8 +521,14 @@ pub fn chevron_cell(ui: &mut Ui, h: f32) -> Response {
     let t = Tokens::get(ui.ctx());
     let label = tr_text(ui, "Presets").into_owned();
     let (dr, dresp) = ui.allocate_exact_size(vec2(20.0, h), Sense::CLICK);
-    ui.painter().rect_filled(dr, CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, t.input_bg);
-    ui.painter().rect_stroke(dr, CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, Stroke::new(1.0, t.input_border), StrokeKind::Inside);
+    super::ui_kit::paint_rect_snapped(
+        ui.painter(),
+        dr,
+        CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 },
+        t.input_bg,
+        Stroke::new(t.metrics.stroke_thin_pt, t.input_border),
+        StrokeKind::Inside,
+    );
     let c = if !ui.is_enabled() {
         t.text_disabled
     } else if dresp.hovered() {
@@ -693,21 +699,30 @@ fn paint_dropdown_trigger(
     icon_size: f32,
     icon_gap: f32,
 ) {
-    super::ui_kit::paint_interactive_chrome(
-        ui,
-        rect,
-        t,
-        super::ui_kit::InteractiveChromeSpec {
-            radius: CornerRadius::same(t.metrics.radius_md),
-            base_bg: if row_enabled { t.button_bg } else { t.panel_bg },
-            base_border: Some(if row_enabled { t.button_border } else { t.divider }),
-            hovered: resp.hovered(),
-            selected: is_open,
-            pressed: resp.is_pointer_button_down_on(),
-            enabled: row_enabled,
-        },
-    );
     let active_tint = resp.hovered() || is_open || resp.is_pointer_button_down_on();
+    let bg = if !row_enabled {
+        t.panel_bg
+    } else if is_open || resp.is_pointer_button_down_on() {
+        t.active_bg
+    } else if resp.hovered() {
+        t.hover_bg
+    } else {
+        t.surface_card
+    };
+    let border_col = if !row_enabled {
+        t.divider
+    } else if is_open && matches!(t.mode, crate::theme::UiThemeMode::HighContrast) {
+        t.accent
+    } else if resp.hovered() && matches!(t.mode, crate::theme::UiThemeMode::HighContrast) {
+        t.hover_border
+    } else {
+        t.input_border
+    };
+    let radius = CornerRadius::same(t.metrics.radius_md);
+    super::ui_kit::paint_rect_snapped(ui.painter(), rect, radius, bg, Stroke::new(t.metrics.stroke_thin_pt, border_col), StrokeKind::Inside);
+    if row_enabled && resp.has_focus() {
+        super::ui_kit::paint_focus_ring_snapped(ui.painter(), rect, radius, t);
+    }
     let text_color = if !row_enabled {
         t.text_disabled
     } else if active_tint {
@@ -755,10 +770,11 @@ fn show_dropdown_popup<R>(
     let inner_min_w = (button_w - 8.0).max(40.0);
     let inner_max_w = (max_popup_w - 8.0).max(inner_min_w);
     let popup_frame = egui::Frame::popup(ui.style())
-        .fill(t.surface_bg)
-        .stroke(Stroke::new(1.0, t.border))
-        .corner_radius(CornerRadius::same(t.metrics.radius_md))
-        .inner_margin(egui::Margin::same(4));
+        .fill(t.surface_card)
+        .stroke(Stroke::new(t.metrics.stroke_thin_pt, super::ui_kit::float_edge_color(t)))
+        .corner_radius(CornerRadius::same(t.metrics.radius_lg))
+        .shadow(t.elevation_float.ambient)
+        .inner_margin(egui::Margin::same(t.metrics.space_xs as i8));
 
     let popup = egui::Popup::from_toggle_button_response(trigger_resp)
         .align(if open_above { egui::RectAlign::TOP_START } else { egui::RectAlign::BOTTOM_START })
@@ -767,7 +783,7 @@ fn show_dropdown_popup<R>(
 
     popup
         .show(|ui| {
-            ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+            super::ui_kit::apply_platform_scroll_style(ui, t);
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             ui.set_min_width(inner_min_w);
             ui.set_max_width(inner_max_w);

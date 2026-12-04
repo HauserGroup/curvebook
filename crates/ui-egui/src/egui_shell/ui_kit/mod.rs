@@ -12,6 +12,7 @@ use egui::{Color32, Context, CornerRadius, FontId, Galley, Pos2, Rect, Response,
 use serde_json::{Value, json};
 
 use crate::egui_shell::inspect_bridge::{ModalCaptureReport, ModalCaptureSpec, finalize_egui_modal_response};
+use crate::egui_shell::tokens::ElevationSpec;
 use crate::egui_shell::{ActionRank, FrameInspectEntryInput, FrameInspectMeta, Tokens};
 use crate::i18n::tr;
 use crate::inspect::ZLayer;
@@ -72,6 +73,373 @@ pub(super) fn centered_singleline_text_y(rect: Rect, galley: &Galley) -> f32 {
     } else {
         rect.center().y - galley.size().y * 0.5
     }
+}
+
+/// Snap a coordinate in logical points to the nearest physical pixel boundary (`V6.7`).
+#[must_use]
+pub fn snap_px(coord: f32, ppp: f32) -> f32 {
+    let scale = if ppp.is_finite() && ppp > 0.0 { ppp } else { 1.0 };
+    (coord * scale).round() / scale
+}
+
+/// Round a stroke width in logical points to a whole positive physical pixel count (`V6.7`).
+#[must_use]
+pub fn snap_stroke_px(stroke_pt: f32, ppp: f32) -> f32 {
+    let scale = if ppp.is_finite() && ppp > 0.0 { ppp } else { 1.0 };
+    if stroke_pt <= 0.0 {
+        return 0.0;
+    }
+    (stroke_pt * scale).round().max(1.0) / scale
+}
+
+/// Snap the centerline of an axis-aligned stroke of thickness `stroke_pt` so its pixel edges
+/// align to physical pixel boundaries at `ppp` (`V6.7`).
+#[must_use]
+pub fn snap_line_center_px(coord: f32, stroke_pt: f32, ppp: f32) -> f32 {
+    let scale = if ppp.is_finite() && ppp > 0.0 { ppp } else { 1.0 };
+    #[allow(clippy::cast_possible_truncation)]
+    let px_w = (stroke_pt * scale).round().max(1.0) as i32;
+    if px_w % 2 == 1 { ((coord * scale - 0.5).round() + 0.5) / scale } else { (coord * scale).round() / scale }
+}
+
+/// Snap all four rectangle edges to physical pixel boundaries at `ppp` (`V6.7`).
+#[must_use]
+pub fn snap_rect_px(rect: Rect, ppp: f32) -> Rect {
+    let min_x = snap_px(rect.min.x, ppp);
+    let min_y = snap_px(rect.min.y, ppp);
+    let max_x = snap_px(rect.max.x, ppp).max(min_x);
+    let max_y = snap_px(rect.max.y, ppp).max(min_y);
+    Rect::from_min_max(Pos2::new(min_x, min_y), Pos2::new(max_x, max_y))
+}
+
+/// Snap `stroke` thickness to physical pixels when non-empty (`V6.7`).
+#[must_use]
+pub fn snap_stroke(stroke: Stroke, ppp: f32) -> Stroke {
+    if stroke == Stroke::NONE || stroke.width <= 0.0 { Stroke::NONE } else { Stroke::new(snap_stroke_px(stroke.width, ppp), stroke.color) }
+}
+
+/// Paint a horizontal hairline snapped to physical pixels (`V6.7`).
+pub fn paint_hline_snapped(painter: &egui::Painter, x_min: f32, x_max: f32, y: f32, stroke: Stroke) {
+    if stroke == Stroke::NONE || stroke.width <= 0.0 {
+        return;
+    }
+    let ppp = painter.pixels_per_point();
+    let s = snap_stroke(stroke, ppp);
+    let x0 = snap_px(x_min.min(x_max), ppp);
+    let x1 = snap_px(x_min.max(x_max), ppp);
+    let ys = snap_line_center_px(y, s.width, ppp);
+    painter.line_segment([Pos2::new(x0, ys), Pos2::new(x1, ys)], s);
+}
+
+/// Paint a vertical hairline snapped to physical pixels (`V6.7`).
+pub fn paint_vline_snapped(painter: &egui::Painter, x: f32, y_min: f32, y_max: f32, stroke: Stroke) {
+    if stroke == Stroke::NONE || stroke.width <= 0.0 {
+        return;
+    }
+    let ppp = painter.pixels_per_point();
+    let s = snap_stroke(stroke, ppp);
+    let xs = snap_line_center_px(x, s.width, ppp);
+    let y0 = snap_px(y_min.min(y_max), ppp);
+    let y1 = snap_px(y_min.max(y_max), ppp);
+    painter.line_segment([Pos2::new(xs, y0), Pos2::new(xs, y1)], s);
+}
+
+/// Paint a filled and/or stroked rectangle whose edges and stroke width snap to physical pixels (`V6.7`).
+pub fn paint_rect_snapped(painter: &egui::Painter, rect: Rect, radius: impl Into<CornerRadius>, fill: Color32, stroke: Stroke, kind: StrokeKind) {
+    let ppp = painter.pixels_per_point();
+    let snapped = snap_rect_px(rect, ppp);
+    let s = snap_stroke(stroke, ppp);
+    if fill != Color32::TRANSPARENT || s != Stroke::NONE {
+        painter.rect(snapped, radius.into(), fill, s, kind);
+    }
+}
+
+/// Paint a rectangle outline whose edges and stroke width snap to physical pixels (`V6.7`).
+pub fn paint_rect_stroke_snapped(painter: &egui::Painter, rect: Rect, radius: impl Into<CornerRadius>, stroke: Stroke, kind: StrokeKind) {
+    let ppp = painter.pixels_per_point();
+    let snapped = snap_rect_px(rect, ppp);
+    let s = snap_stroke(stroke, ppp);
+    if s != Stroke::NONE {
+        painter.rect_stroke(snapped, radius.into(), s, kind);
+    }
+}
+
+/// Resolve the Tier-1 card hairline color (`card_edge`, or `border` in `HighContrast`).
+#[must_use]
+pub(in crate::egui_shell) const fn card_edge_color(tokens: &Tokens) -> Color32 {
+    if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.border } else { tokens.card_edge }
+}
+
+/// Resolve the Tier-2 floating surface border (`card_edge` lighter rim in `Dark`, `border` in `Light`/`HighContrast`, `V3.3`).
+#[must_use]
+pub(in crate::egui_shell) const fn float_edge_color(tokens: &Tokens) -> Color32 {
+    if matches!(tokens.mode, crate::theme::UiThemeMode::Dark) { tokens.card_edge } else { tokens.border }
+}
+
+#[must_use]
+fn elevated_surface_shapes(
+    ppp: f32,
+    rect: Rect,
+    radius: impl Into<CornerRadius>,
+    tokens: &Tokens,
+    edge_color: Color32,
+    elevation: ElevationSpec,
+) -> Vec<egui::Shape> {
+    let snapped = snap_rect_px(rect, ppp);
+    let r = radius.into();
+    let edge = Stroke::new(snap_stroke_px(tokens.metrics.stroke_thin_pt, ppp), edge_color);
+    let mut shapes = Vec::with_capacity(3);
+    if elevation.ambient.color.a() > 0 {
+        shapes.push(egui::Shape::Rect(elevation.ambient.as_shape(snapped, r)));
+    }
+    if elevation.key.color.a() > 0 {
+        shapes.push(egui::Shape::Rect(elevation.key.as_shape(snapped, r)));
+    }
+    shapes.push(egui::Shape::Rect(egui::epaint::RectShape::new(snapped, r, tokens.surface_card, edge, StrokeKind::Inside)));
+    shapes
+}
+
+/// Build the ordered shape list (`ambient` shadow, `key` shadow, card rect) for a card
+/// surface (`V3.3`, `V6.7`).
+#[must_use]
+pub fn card_surface_shapes(ppp: f32, rect: Rect, radius: impl Into<CornerRadius>, tokens: &Tokens, elevation: ElevationSpec) -> Vec<egui::Shape> {
+    elevated_surface_shapes(ppp, rect, radius, tokens, card_edge_color(tokens), elevation)
+}
+
+/// Paint both shadow layers (`ambient` then `key`) of an [`ElevationSpec`] (`V3.3`).
+pub fn paint_elevation_shadows(painter: &egui::Painter, rect: Rect, radius: impl Into<CornerRadius>, spec: ElevationSpec) {
+    let ppp = painter.pixels_per_point();
+    let snapped = snap_rect_px(rect, ppp);
+    let r = radius.into();
+    if spec.ambient.color.a() > 0 {
+        painter.add(spec.ambient.as_shape(snapped, r));
+    }
+    if spec.key.color.a() > 0 {
+        painter.add(spec.key.as_shape(snapped, r));
+    }
+}
+
+/// Paint a Tier-1/Tier-2 card surface (`surface_card` + `card_edge` hairline + two-layer elevation shadows, `V3.3`, `V6.7`).
+pub fn paint_card_surface(painter: &egui::Painter, rect: Rect, radius: impl Into<CornerRadius>, tokens: &Tokens, elevation: ElevationSpec) {
+    let ppp = painter.pixels_per_point();
+    for shape in card_surface_shapes(ppp, rect, radius, tokens, elevation) {
+        painter.add(shape);
+    }
+}
+
+/// Show an [`egui::Frame`] backed by an elevated card or floating surface (`surface_card`,
+/// pixel-snapped edge, `elevation`, `V3.3`, `V6.7`) painted strictly behind its contents.
+pub(in crate::egui_shell) fn show_elevated_frame<R>(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    margin: egui::Margin,
+    radius: impl Into<CornerRadius>,
+    edge_color: Color32,
+    elevation: ElevationSpec,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let bg_idx = ui.painter().add(egui::Shape::Noop);
+    let resp = egui::Frame::NONE.inner_margin(margin).show(ui, add_contents);
+    let ppp = ui.painter().pixels_per_point();
+    let shapes = elevated_surface_shapes(ppp, resp.response.rect, radius, tokens, edge_color, elevation);
+    ui.painter().set(bg_idx, egui::Shape::Vec(shapes));
+    resp
+}
+
+/// Show a Tier-1 [`egui::Frame`] backed by `surface_card` + `card_edge` + two-layer elevation (`V3.3`).
+pub(in crate::egui_shell) fn show_card_frame<R>(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    margin: egui::Margin,
+    radius: impl Into<CornerRadius>,
+    elevation: ElevationSpec,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    show_elevated_frame(ui, tokens, margin, radius, card_edge_color(tokens), elevation, add_contents)
+}
+
+/// Show a Tier-2 floating [`egui::Frame`] (`surface_card`, float border / Dark `card_edge`,
+/// `elevation_float`, `V3.3`).
+pub(in crate::egui_shell) fn show_float_frame<R>(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    margin: egui::Margin,
+    radius: impl Into<CornerRadius>,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    show_elevated_frame(ui, tokens, margin, radius, float_edge_color(tokens), tokens.elevation_float, add_contents)
+}
+
+/// Paint a pixel-snapped `2 pt` keyboard focus ring inside `rect` (`V6.4`, `V6.7`, `V7.3`).
+pub fn paint_focus_ring_snapped(painter: &egui::Painter, rect: Rect, radius: impl Into<CornerRadius>, tokens: &Tokens) {
+    let ppp = painter.pixels_per_point();
+    let snapped = snap_rect_px(rect, ppp);
+    let stroke = Stroke::new(snap_stroke_px(tokens.metrics.stroke_focus_pt, ppp), tokens.focus_ring);
+    painter.rect_stroke(snapped, radius.into(), stroke, StrokeKind::Inside);
+}
+
+/// Paint a pane splitter gutter on `surface_backdrop` (`V4.5`, `V6.7`).
+///
+/// `Light` and `Dark` paint nothing at rest, a `1 pt` `divider` hairline on hover, and `accent`
+/// while dragging. `HighContrast` paints `divider` at rest. Never paints `border`.
+pub fn paint_splitter_gutter(
+    painter: &egui::Painter,
+    tokens: &Tokens,
+    rect: Rect,
+    horizontal_line: bool,
+    enabled: bool,
+    hovered: bool,
+    dragged: bool,
+) {
+    let color = if enabled && dragged {
+        Some(tokens.accent)
+    } else if (enabled && hovered) || matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+        Some(tokens.divider)
+    } else {
+        None
+    };
+    let Some(col) = color else {
+        return;
+    };
+    let stroke = Stroke::new(tokens.metrics.stroke_thin_pt, col);
+    if horizontal_line {
+        paint_hline_snapped(painter, rect.left(), rect.right(), rect.center().y, stroke);
+    } else {
+        paint_vline_snapped(painter, rect.center().x, rect.top(), rect.bottom(), stroke);
+    }
+}
+
+/// Compute the nested corner radius (`V6.6`) from `outer_radius_pt - inset_pt`, snapped to the
+/// nearest token radius (`radius_sm`, `radius_md`, `radius_lg`) or square when below `2 pt`.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn nested_corner_radius(outer_radius_pt: u8, inset_pt: f32, tokens: &Tokens) -> CornerRadius {
+    let target = f32::from(outer_radius_pt) - inset_pt.max(0.0);
+    if target < 2.0 {
+        return CornerRadius::ZERO;
+    }
+    let candidates = [tokens.metrics.radius_sm, tokens.metrics.radius_md, tokens.metrics.radius_lg];
+    let mut best = candidates[0];
+    let mut best_dist = (f32::from(best) - target).abs();
+    for candidate in candidates {
+        let dist = (f32::from(candidate) - target).abs();
+        if dist < best_dist {
+            best = candidate;
+            best_dist = dist;
+        }
+    }
+    CornerRadius::same(best)
+}
+
+/// Apply platform-native thin scrollbar styling to `ui` (`V4.9`).
+pub(in crate::egui_shell) fn apply_platform_scroll_style(ui: &mut Ui, tokens: &Tokens) {
+    ui.style_mut().spacing.scroll = tokens.platform_scroll_style();
+}
+
+/// Configuration for [`show_why_explanation_popup`] (`center_stage` and `results_view` warning banners).
+pub(in crate::egui_shell) struct WhyPopupSpec<'a> {
+    pub area_id: egui::Id,
+    pub close_widget_id: &'a str,
+    pub pos: Pos2,
+    pub width: f32,
+    pub summary: &'a str,
+    pub detail: &'a str,
+    pub border_color: Color32,
+    pub copy_label: &'a str,
+    pub close_tooltip: &'a str,
+    pub order: egui::Order,
+}
+
+/// Floating **Why?** explanation popup card with `×` dismiss button and `Copy` action (`V3.3`, `V3.6`).
+///
+/// Returns `true` when the `×` dismiss button was clicked.
+pub(in crate::egui_shell) fn show_why_explanation_popup(ctx: &Context, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: WhyPopupSpec<'_>) -> bool {
+    let mut dismissed = false;
+    let m = tokens.metrics;
+    #[allow(clippy::cast_possible_truncation)]
+    let pad = m.space_md as i8;
+    let inner_w = (spec.width - f32::from(pad) * 2.0).max(160.0);
+    egui::Area::new(spec.area_id).order(spec.order).fixed_pos(spec.pos).show(ctx, |pop_ui| {
+        let edge = if matches!(tokens.mode, crate::theme::UiThemeMode::Dark) { tokens.card_edge } else { spec.border_color };
+        show_elevated_frame(pop_ui, tokens, egui::Margin::same(pad), CornerRadius::same(m.radius_lg), edge, tokens.elevation_float, |ui| {
+            ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = m.space_xs;
+                ui.horizontal(|top| {
+                    let close_sz = m.min_hit_target_pt;
+                    let text_w = (inner_w - close_sz - m.space_md).max(80.0);
+                    top.allocate_ui(Vec2::new(text_w, close_sz), |text_ui| {
+                        text_ui.add(
+                            egui::Label::new(egui::RichText::new(spec.detail).size(m.font_ui_small_pt).color(tokens.text_primary))
+                                .wrap()
+                                .selectable(true),
+                        );
+                    });
+                    top.with_layout(egui::Layout::right_to_left(egui::Align::Min), |btn_ui| {
+                        let close_resp = controls::icon_button(btn_ui, "x", spec.close_tooltip, false, close_sz);
+                        record_visible_viewport(
+                            btn_ui,
+                            meta,
+                            &close_resp,
+                            FrameInspectEntryInput {
+                                widget_id: spec.close_widget_id,
+                                role: "button",
+                                label: spec.close_tooltip,
+                                command_id: None,
+                                value: None,
+                                enabled: true,
+                                disabled_reason: None,
+                                z_layer: ZLayer::FloatingOverlay,
+                                ellipsized: false,
+                                full_label: None,
+                            },
+                        );
+                        if close_resp.clicked() {
+                            dismissed = true;
+                        }
+                    });
+                });
+                let (_, copy_clicked) = ghost_button(
+                    ui,
+                    tokens,
+                    Some(meta),
+                    ButtonSpec {
+                        width: ButtonWidth::FitText { min_w: 56.0, max_w: inner_w, pad_x: m.space_lg },
+                        height: m.min_hit_target_pt,
+                        font_size: m.font_ui_small_pt,
+                        z_layer: ZLayer::FloatingOverlay,
+                        ..ButtonSpec::new(spec.copy_label)
+                    },
+                );
+                if copy_clicked {
+                    ui.ctx().copy_text(format!("{}\n{}", spec.summary, spec.detail));
+                }
+            });
+        });
+    });
+    dismissed
+}
+
+/// Scope that temporarily restores `1 pt` `input_border` and `surface_card` fill for editable
+/// [`egui::TextEdit`] / [`egui::DragValue`] controls (`V3.6`, `V6.3`).
+pub(in crate::egui_shell) fn input_border_scope<R>(ui: &mut Ui, tokens: &Tokens, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let ppp = ui.painter().pixels_per_point();
+    let thin = snap_stroke_px(tokens.metrics.stroke_thin_pt, ppp);
+    let border_stroke = Stroke::new(thin, tokens.input_border);
+    let hover_stroke =
+        Stroke::new(thin, if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.hover_border } else { tokens.input_border });
+    ui.scope(|ui| {
+        let style = ui.style_mut();
+        style.visuals.extreme_bg_color = tokens.surface_card;
+        style.visuals.widgets.inactive.bg_fill = tokens.surface_card;
+        style.visuals.widgets.inactive.weak_bg_fill = tokens.surface_card;
+        style.visuals.widgets.inactive.bg_stroke = border_stroke;
+        style.visuals.widgets.hovered.bg_stroke = hover_stroke;
+        style.visuals.widgets.active.bg_stroke = border_stroke;
+        add(ui)
+    })
+    .inner
 }
 
 /// Single-line [`egui::TextEdit`] configured with vertical centring so both text and
@@ -195,7 +563,7 @@ pub enum ButtonRole {
     Ghost,
     /// `button_bg` fill at rest; `1 pt` border in `HighContrast` (`control_stroke`).
     Secondary,
-    /// On/off toggle: `button_bg` at rest, `active_bg` + `1 pt` accent outline (`control_stroke`) when selected.
+    /// On/off toggle: transparent at rest in `Light`/`Dark` (`surface_card` in `HighContrast`), `active_bg` + `1 pt` accent outline (`control_stroke`) when selected.
     Toggle,
     /// Swatch or card picker: `hover_bg` on hover, `active_bg` + `1 pt` accent outline (`control_stroke`) when selected.
     Picker,
@@ -267,12 +635,18 @@ pub(crate) fn role_colors(
     pressed: bool,
     border_override: Option<Color32>,
 ) -> (Color32, Stroke) {
+    let high_contrast = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
     if !enabled {
         return match role {
             ButtonRole::Ghost => (Color32::TRANSPARENT, Stroke::NONE),
-            ButtonRole::Primary | ButtonRole::Secondary | ButtonRole::Toggle | ButtonRole::Picker => {
-                (tokens.panel_bg, control_stroke(tokens, false, false, false))
+            ButtonRole::Toggle | ButtonRole::Picker => {
+                if high_contrast {
+                    (tokens.panel_bg, control_stroke(tokens, false, false, false))
+                } else {
+                    (Color32::TRANSPARENT, Stroke::NONE)
+                }
             }
+            ButtonRole::Primary | ButtonRole::Secondary => (tokens.panel_bg, control_stroke(tokens, false, false, false)),
         };
     }
     let bg = match role {
@@ -283,26 +657,19 @@ pub(crate) fn role_colors(
                 tokens.accent_strong
             }
         }
-        ButtonRole::Ghost => {
+        ButtonRole::Ghost | ButtonRole::Toggle | ButtonRole::Picker => {
             if pressed || selected {
                 tokens.active_bg
             } else if hovered {
                 tokens.hover_bg
+            } else if high_contrast && !matches!(role, ButtonRole::Ghost) {
+                tokens.button_bg
             } else {
                 Color32::TRANSPARENT
             }
         }
         ButtonRole::Secondary => {
             if pressed {
-                tokens.active_bg
-            } else if hovered {
-                tokens.hover_bg
-            } else {
-                tokens.button_bg
-            }
-        }
-        ButtonRole::Toggle | ButtonRole::Picker => {
-            if pressed || selected {
                 tokens.active_bg
             } else if hovered {
                 tokens.hover_bg
@@ -317,7 +684,7 @@ pub(crate) fn role_colors(
         match role {
             ButtonRole::Primary => Stroke::NONE,
             ButtonRole::Ghost => {
-                if (pressed || selected || hovered) && matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+                if (pressed || selected || hovered) && high_contrast {
                     Stroke::new(tokens.metrics.stroke_thin_pt, if selected { tokens.accent } else { tokens.hover_border })
                 } else {
                     Stroke::NONE
@@ -357,7 +724,7 @@ pub fn paint_interactive_chrome_with_focus(ui: &Ui, rect: Rect, tokens: &Tokens,
         control_stroke(tokens, spec.enabled, spec.selected, spec.hovered || spec.pressed)
     };
     if bg != Color32::TRANSPARENT || stroke != Stroke::NONE {
-        ui.painter().rect(rect, spec.radius, bg, stroke, StrokeKind::Inside);
+        paint_rect_snapped(ui.painter(), rect, spec.radius, bg, stroke, StrokeKind::Inside);
     }
 }
 
@@ -581,7 +948,7 @@ fn button_impl(
     let r = CornerRadius::same(radius);
     let painter = if spec.clip_interact_to_viewport { ui.painter().with_clip_rect(visible) } else { ui.painter().clone() };
     if bg != Color32::TRANSPARENT || stroke != Stroke::NONE {
-        painter.rect(rect, r, bg, stroke, StrokeKind::Inside);
+        paint_rect_snapped(&painter, rect, r, bg, stroke, StrokeKind::Inside);
     }
 
     let clip_inner = if spec.clip_interact_to_viewport { visible } else { rect.shrink(3.0).intersect(ui.clip_rect()) };
@@ -681,11 +1048,18 @@ pub(crate) fn egui_button<'a>(ui: &Ui, text: impl Into<egui::WidgetText>, role: 
             btn.fill(bg).stroke(stroke)
         }
         ButtonRole::Ghost => btn.fill(Color32::TRANSPARENT).stroke(Stroke::NONE),
-        ButtonRole::Secondary | ButtonRole::Toggle | ButtonRole::Picker => {
+        ButtonRole::Secondary => {
             if matches!(t.mode, crate::theme::UiThemeMode::HighContrast) {
-                btn
+                btn.fill(t.button_bg)
             } else {
-                btn.stroke(Stroke::NONE)
+                btn.fill(t.button_bg).stroke(Stroke::NONE)
+            }
+        }
+        ButtonRole::Toggle | ButtonRole::Picker => {
+            if matches!(t.mode, crate::theme::UiThemeMode::HighContrast) {
+                btn.fill(t.button_bg)
+            } else {
+                btn.fill(Color32::TRANSPARENT).stroke(Stroke::NONE)
             }
         }
     }
@@ -752,8 +1126,14 @@ pub(super) fn choice_row_with_tooltip(
         }
     } else {
         let radius = CornerRadius::same(tokens.metrics.radius_sm);
-        ui.painter().rect_filled(bx, radius, if spec.checked && spec.enabled { tokens.accent_strong } else { tokens.input_bg });
-        ui.painter().rect_stroke(bx, radius, Stroke::new(1.0, border), StrokeKind::Inside);
+        paint_rect_snapped(
+            ui.painter(),
+            bx,
+            radius,
+            if spec.checked && spec.enabled { tokens.accent_strong } else { tokens.input_bg },
+            Stroke::new(tokens.metrics.stroke_thin_pt, border),
+            StrokeKind::Inside,
+        );
         if spec.checked {
             let ck = if spec.enabled { tokens.on_accent } else { tokens.text_disabled };
             let p0 = Pos2::new(bx.left() + 3.0, bx.center().y);
@@ -832,13 +1212,12 @@ pub fn segmented_control(
     }
     let (track_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, track_h), Sense::hover());
     let track_r = CornerRadius::same(m.radius_md);
-    ui.painter().rect_filled(track_rect, track_r, tokens.surface_recessed);
-    if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
-        ui.painter().rect_stroke(track_rect, track_r, Stroke::new(m.stroke_thin_pt, tokens.border), StrokeKind::Inside);
-    }
+    let track_stroke =
+        if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { Stroke::new(m.stroke_thin_pt, tokens.border) } else { Stroke::NONE };
+    paint_rect_snapped(ui.painter(), track_rect, track_r, tokens.surface_recessed, track_stroke, StrokeKind::Inside);
     let inner = track_rect.shrink(m.space_xxs);
     let seg_w = (inner.width() / (count as f32)).max(m.min_hit_target_pt);
-    let seg_r = CornerRadius::same(m.radius_sm);
+    let seg_r = nested_corner_radius(m.radius_md, m.space_xxs, tokens);
     let mut clicked = None;
     for (idx, opt) in options.iter().enumerate() {
         let seg_rect = Rect::from_min_size(Pos2::new(inner.left() + seg_w * (idx as f32), inner.top()), Vec2::new(seg_w, inner.height()));
@@ -846,11 +1225,10 @@ pub fn segmented_control(
             ui.interact(seg_rect, ui.make_persistent_id(("egui_shell.seg", opt.widget_id)), if enabled { Sense::click() } else { Sense::hover() });
         let is_sel = idx == selected;
         if is_sel {
-            ui.painter().rect_filled(seg_rect, seg_r, tokens.surface_bg);
-            let border_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.accent } else { tokens.border };
-            ui.painter().rect_stroke(seg_rect, seg_r, Stroke::new(m.stroke_thin_pt, border_col), StrokeKind::Inside);
+            let border_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.accent } else { tokens.card_edge };
+            paint_rect_snapped(ui.painter(), seg_rect, seg_r, tokens.surface_card, Stroke::new(m.stroke_thin_pt, border_col), StrokeKind::Inside);
         } else if enabled && resp.hovered() {
-            ui.painter().rect_filled(seg_rect, seg_r, tokens.hover_bg);
+            paint_rect_snapped(ui.painter(), seg_rect, seg_r, tokens.hover_bg, Stroke::NONE, StrokeKind::Inside);
         }
         let fg = if !enabled {
             tokens.text_disabled
@@ -967,7 +1345,14 @@ pub fn underline_tab_bar(
                 let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, tab_h), Sense::click());
                 let fg = if sel || resp.hovered() { tokens.text_strong } else { tokens.text_muted };
                 if !sel && resp.hovered() {
-                    ui.painter().rect_filled(rect.shrink(m.space_xxs), CornerRadius::same(m.radius_sm), tokens.hover_bg);
+                    paint_rect_snapped(
+                        ui.painter(),
+                        rect.shrink(m.space_xxs),
+                        CornerRadius::same(m.radius_sm),
+                        tokens.hover_bg,
+                        Stroke::NONE,
+                        StrokeKind::Inside,
+                    );
                 }
                 let text_budget = (w - m.space_xs).max(m.space_md);
                 let (galley, ellipsized) = elided_galley(ui.painter(), tab.label, FontId::proportional(font_pt), fg, text_budget, false);
@@ -977,11 +1362,8 @@ pub fn underline_tab_bar(
                     fg,
                 );
                 if sel {
-                    ui.painter().rect_filled(
-                        Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - m.stroke_focus_pt), rect.right_bottom()),
-                        CornerRadius::same(1),
-                        tokens.accent,
-                    );
+                    let bar_rect = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - m.stroke_focus_pt), rect.right_bottom());
+                    paint_rect_snapped(ui.painter(), bar_rect, CornerRadius::ZERO, tokens.accent, Stroke::NONE, StrokeKind::Inside);
                 }
                 let a11y_label = tab.label.to_owned();
                 resp.widget_info(move || WidgetInfo::selected(Role::Tab, true, sel, a11y_label.clone()));
@@ -1151,7 +1533,7 @@ pub(super) fn underline_tab_button(
     if ui.is_rect_visible(rect) {
         let bg = if hovered { tokens.hover_bg } else { Color32::TRANSPARENT };
         if bg != Color32::TRANSPARENT {
-            ui.painter().rect_filled(rect, CornerRadius::same(tokens.metrics.radius_sm), bg);
+            paint_rect_snapped(ui.painter(), rect, CornerRadius::same(tokens.metrics.radius_sm), bg, Stroke::NONE, StrokeKind::Inside);
         }
         let text_color = if !enabled {
             tokens.text_disabled
@@ -1173,12 +1555,12 @@ pub(super) fn underline_tab_button(
         let text_pos = egui::Pos2::new(rect.left() + pad_x, rect.center().y - galley.size().y * 0.5);
         ui.painter().galley(text_pos, galley, text_color);
         if selected {
-            let line_h = 2.0_f32;
+            let line_h = tokens.metrics.stroke_focus_pt;
             let bar_rect = egui::Rect::from_min_max(
                 egui::Pos2::new(rect.left() + pad_x * 0.5, rect.bottom() - line_h),
                 egui::Pos2::new(rect.right() - pad_x * 0.5, rect.bottom()),
             );
-            ui.painter().rect_filled(bar_rect, CornerRadius::ZERO, tokens.accent);
+            paint_rect_snapped(ui.painter(), bar_rect, CornerRadius::ZERO, tokens.accent, Stroke::NONE, StrokeKind::Inside);
         }
         if elided {
             resp = show_tooltip(&resp, tokens, TooltipSpec::new(label));
@@ -1210,9 +1592,9 @@ pub(super) fn underline_tab_button(
 
 /// Render a modal tab button with `Role::Tab` AccessKit info and `FrameInspectMeta` recording.
 pub(super) fn modal_tab(ui: &mut Ui, meta: &mut FrameInspectMeta, widget_id: &str, label: &str, selected: bool, tokens: &Tokens) -> Response {
-    let btn = egui::Button::new(label)
-        .fill(if selected { tokens.active_bg } else { tokens.surface_bg })
-        .stroke(control_stroke(tokens, true, selected, false));
+    let resting_fill = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.surface_card } else { Color32::TRANSPARENT };
+    let btn =
+        egui::Button::new(label).fill(if selected { tokens.active_bg } else { resting_fill }).stroke(control_stroke(tokens, true, selected, false));
     let resp = ui.add(btn);
     resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, selected, label));
     record_if_visible(
@@ -1375,11 +1757,12 @@ where
         ui.set_min_width(cfg.inner_w);
         ui.set_max_width(cfg.inner_w);
         ui.set_max_height(cfg.max_h);
-        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+        apply_platform_scroll_style(ui, cfg.tokens);
 
         ui.heading(cfg.title);
-        ui.add_space(4.0);
+        ui.add_space(cfg.tokens.metrics.space_md);
         header_extra(ui, meta, shared);
+        ui.add_space(cfg.tokens.metrics.space_lg);
 
         egui::ScrollArea::vertical()
             .id_salt(cfg.scroll_id)
@@ -1393,9 +1776,11 @@ where
             });
 
         if cfg.footer_separator {
-            ui.add_space(6.0);
+            ui.add_space(cfg.tokens.metrics.space_lg);
             ui.separator();
-            ui.add_space(4.0);
+            ui.add_space(cfg.tokens.metrics.space_sm);
+        } else {
+            ui.add_space(cfg.tokens.metrics.space_lg);
         }
         footer_fn(ui, meta, shared);
     });
@@ -1495,12 +1880,7 @@ pub(crate) fn link_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectM
             painter.line_segment([Pos2::new(text_x, underline_y), Pos2::new(text_x + galley.size().x, underline_y)], Stroke::new(1.0, fg));
         }
         if resp.has_focus() {
-            painter.rect_stroke(
-                rect.shrink(1.0),
-                CornerRadius::same(tokens.metrics.radius_sm),
-                Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring),
-                StrokeKind::Inside,
-            );
+            paint_focus_ring_snapped(&painter, rect.shrink(1.0), CornerRadius::same(tokens.metrics.radius_sm), tokens);
         }
     }
 

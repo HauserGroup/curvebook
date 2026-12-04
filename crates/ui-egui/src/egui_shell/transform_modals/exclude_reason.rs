@@ -45,7 +45,7 @@ pub fn render_exclude_with_reason_modal(
 
     let wants_kb_before = ctx.egui_wants_keyboard_input();
     let modal_resp = egui::Modal::new(egui::Id::unique("egui_shell_exclude_reason_modal")).backdrop_color(tokens.scrim).show(ctx, |ui| {
-        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+        crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, tokens);
         let inner_w = (dlg_w - 24.0).max(240.0);
         ui.set_width(inner_w);
         ui.set_min_width(inner_w);
@@ -83,8 +83,9 @@ pub fn render_exclude_with_reason_modal(
             {
                 state.exclude_reason_draft = app.canvas_dialogs.exclude_with_reason.reason_tag.clone();
             }
-            let tr_box =
-                row.add(egui::TextEdit::singleline(&mut state.exclude_reason_draft).id(reason_id).hint_text("Reason tag").desired_width(180.0));
+            let tr_box = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut state.exclude_reason_draft).id(reason_id).hint_text("Reason tag").desired_width(180.0))
+            });
             FormCtx::modal(row, tokens, meta).record_modal(
                 &tr_box,
                 "exclude.reason_tag",
@@ -102,13 +103,15 @@ pub fn render_exclude_with_reason_modal(
         if !ui.ctx().memory(|m| m.has_focus(note_id)) && state.exclude_note_draft != app.canvas_dialogs.exclude_with_reason.note {
             state.exclude_note_draft = app.canvas_dialogs.exclude_with_reason.note.clone();
         }
-        let nr = ui.add(
-            egui::TextEdit::multiline(&mut state.exclude_note_draft)
-                .id(note_id)
-                .hint_text("Optional audit note")
-                .desired_rows(2)
-                .desired_width((dlg_w - 44.0).max(160.0)),
-        );
+        let nr = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut state.exclude_note_draft)
+                    .id(note_id)
+                    .hint_text("Optional audit note")
+                    .desired_rows(2)
+                    .desired_width((dlg_w - 44.0).max(160.0)),
+            )
+        });
         FormCtx::modal(ui, tokens, meta).record_modal(&nr, "exclude.note", "textbox", "Audit Note", Some(state.exclude_note_draft.clone()), true);
         if nr.changed() {
             intents.push(UiIntent::SetExcludeWithReason { reason_tag: None, note: Some(state.exclude_note_draft.clone()) });
