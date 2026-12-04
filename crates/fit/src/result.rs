@@ -2265,11 +2265,15 @@ fn parameter_identifiability_checklist_items(fit: &NonlinearFitResult, is_robust
         if fit.datasets.len() > 1 {
             return vec![ambiguous_multi_dataset_checklist_item(fit, &[String::from("One or more parameters are redundant or unidentifiable.")])];
         }
+        let mut explanation = "Fit is ambiguous; one or more parameters are redundant or unidentifiable.".to_owned();
+        if let Some(deg) = crate::solver::poly::raw_polynomial_degree(&fit.equation_id) {
+            explanation.push_str(&format!(" For offset X ranges or constrained fits, consider `centered_poly_{deg}`."));
+        }
         ChecklistItem {
             assumption: "Parameter identifiability".to_owned(),
             status: ChecklistStatus::Violated,
             diagnostic_metric: Some("Dependency > 0.9999 or rank-deficient Jacobian".to_owned()),
-            explanation: "Fit is ambiguous; one or more parameters are redundant or unidentifiable.".to_owned(),
+            explanation,
             remediation: None,
         }
     } else if !fit.status.is_converged_or_ambiguous() && !partial {

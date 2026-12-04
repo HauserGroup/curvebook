@@ -1164,3 +1164,88 @@ fn r46_8_more_newton_trust_region_lm_convergence_oracles() {
     assert_approx_eq(param_val(&fit_b, "YIntercept"), 2.0, 1e-10, 1e-10, "bounded intercept");
     assert_approx_eq(param_val(&fit_b, "Slope"), 5.0 / 3.0, 1e-10, 1e-10, "constrained slope");
 }
+
+#[test]
+fn cb177_raw_polynomial_translation_invariance_and_r_oracles() {
+    let t: Vec<f64> = (0..10).map(|i| i as f64).collect();
+    let noise = [0.05, -0.04, 0.02, -0.06, 0.08, -0.03, 0.04, -0.07, 0.02, -0.01];
+    let ys: Vec<f64> = t.iter().zip(noise).map(|(&ti, eps)| 2.0 + 0.5 * ti - 0.03 * ti * ti + eps).collect();
+    let offsets = [0.0_f64, 1990.0, 45_000.0, 1e6, 1.7e9];
+
+    // Independent R oracle: `lm(y ~ poly(x, d, raw = TRUE))` + `confint(...)` at 95% confidence.
+    const R_RSS_DEG2: f64 = 0.021_870_757_575_757_58;
+    const R_R2_DEG2: f64 = 0.995_406_509_304_037_3;
+    const R_RSS_DEG3: f64 = 0.021_409_207_459_207_46;
+    const R_R2_DEG3: f64 = 0.995_503_448_158_168_5;
+
+    for (deg, r_rss, r_r2) in [(2_usize, R_RSS_DEG2, R_R2_DEG2), (3_usize, R_RSS_DEG3, R_R2_DEG3)] {
+        let model = get_builtin_model(&format!("polynomial_{deg}")).unwrap();
+        let mut ref_yhat: Option<Vec<f64>> = None;
+        for &offset in &offsets {
+            let xs: Vec<f64> = t.iter().map(|&ti| ti + offset).collect();
+            let fit = fit_default(model.as_ref(), &[series_xy(0, "Trend", &xs, &ys)]);
+            assert_eq!(fit.status, FitStatus::Converged, "deg={deg} offset={offset}");
+            assert!(!fit.covariance.ambiguous, "deg={deg} offset={offset} should not trigger ambiguous");
+            assert_eq!(fit.covariance.numerical_rank, deg + 1);
+            assert_approx_eq(fit.rss, r_rss, 1e-11, 1e-9, &format!("deg={deg} offset={offset} RSS"));
+            assert_approx_eq(fit.r_squared, r_r2, 1e-11, 1e-9, &format!("deg={deg} offset={offset} R2"));
+            for p in &fit.parameters {
+                assert!(p.se.is_finite() && p.se > 0.0, "deg={deg} offset={offset} {} SE", p.name);
+                assert!(
+                    matches!((p.ci_lower, p.ci_upper), (CiBound::Finite(_), CiBound::Finite(_))),
+                    "deg={deg} offset={offset} {} CI should be numeric, got ({:?}, {:?})",
+                    p.name,
+                    p.ci_lower,
+                    p.ci_upper
+                );
+            }
+            if let Some(base) = &ref_yhat {
+                for (i, (&got, &exp)) in fit.datasets[0].y_hat.iter().zip(base).enumerate() {
+                    assert_approx_eq(got, exp, 1e-9, 1e-9, &format!("deg={deg} offset={offset} yhat[{i}]"));
+                }
+            } else {
+                ref_yhat = Some(fit.datasets[0].y_hat.clone());
+            }
+
+            if (offset - 1990.0).abs() < 1e-12 && deg == 2 {
+                // R `confint(lm(y ~ poly(1990 + t, 2, raw = TRUE)))`
+                let r_exp = [
+                    ("B0", -118_133.908_052_435_3, -141_016.008_719_659_5, -95_251.807_385_211_1),
+                    ("B1", 118.235_610_821_138_2, 95.290_404_806_207_3, 141.180_816_836_069_0),
+                    ("B2", -0.029_583_333_333_333_3, -0.035_335_459_720_234_6, -0.023_831_206_946_432_1),
+                ];
+                for (name, est, lo, hi) in r_exp {
+                    let p = fit.parameters.iter().find(|p| p.name == name).unwrap();
+                    let (g_lo, g_hi) = unwrap_finite_ci((p.ci_lower, p.ci_upper), name);
+                    assert_approx_eq(p.estimate, est, 1e-4, 1e-6, &format!("1990 deg2 {name} est"));
+                    assert_approx_eq(g_lo, lo, 1e-4, 1e-6, &format!("1990 deg2 {name} lo"));
+                    assert_approx_eq(g_hi, hi, 1e-4, 1e-6, &format!("1990 deg2 {name} hi"));
+                }
+            }
+            if offset == 0.0 && deg == 3 {
+                let b3 = fit.parameters.iter().find(|p| p.name == "B3").unwrap();
+                let (lo, hi) = unwrap_finite_ci((b3.ci_lower, b3.ci_upper), "B3");
+                assert_approx_eq(b3.estimate, -0.000_386_557_886_557_887, 1e-9, 1e-8, "deg3 B3 est");
+                assert_approx_eq(lo, -0.003_016_512_069_949, 1e-9, 1e-8, "deg3 B3 lo");
+                assert_approx_eq(hi, 0.002_243_396_296_833, 1e-9, 1e-8, "deg3 B3 hi");
+            }
+        }
+    }
+
+    // Higher-order polynomial_4..6 also stay invariant on large offsets.
+    for deg in 4..=6 {
+        let model = get_builtin_model(&format!("polynomial_{deg}")).unwrap();
+        let xs0: Vec<f64> = t.iter().copied().collect();
+        let xs1: Vec<f64> = t.iter().map(|&ti| ti + 1e6).collect();
+        let fit0 = fit_default(model.as_ref(), &[series_xy(0, "Base", &xs0, &ys)]);
+        let fit1 = fit_default(model.as_ref(), &[series_xy(0, "Shift", &xs1, &ys)]);
+        assert_eq!(fit1.status, FitStatus::Converged);
+        assert_approx_eq(fit1.rss, fit0.rss, 1e-9, 1e-9, &format!("deg={deg} 1e6 RSS"));
+    }
+
+    // Degenerate rank-deficient design (only 2 distinct X points for degree 2) must still flag Ambiguous
+    // and populate a centered_poly_2 remediation hint in diagnostics.
+    let deg_sheet = xy_sheet_single("rank-def", "RankDef", "Y", &[1990.0, 1990.0, 1991.0, 1991.0], &[1.0, 1.1, 2.0, 2.2]);
+    let deg_res = exec_nl(&deg_sheet, nl_fast("polynomial_2"));
+    assert!(deg_res.checklist.iter().any(|item| item.explanation.contains("centered_poly_2")));
+}
