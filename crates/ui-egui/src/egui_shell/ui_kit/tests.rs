@@ -1,0 +1,524 @@
+use super::*;
+use crate::theme::UiThemeMode;
+
+fn collect_shape_texts(shapes: &[egui::epaint::ClippedShape], out: &mut Vec<String>) {
+    fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    walk(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    for cs in shapes {
+        walk(&cs.shape, out);
+    }
+}
+
+#[test]
+fn da_05_01_disabled_styled_button_and_choice_row_show_standard_tooltip_with_hover_sense() {
+    let ctx = egui::Context::default();
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+    let mut btn_rect = Rect::NOTHING;
+    let mut row_rect = Rect::NOTHING;
+    let mut btn_sense = Sense::click();
+    let mut btn_clicked = false;
+    let mut row_clicked = false;
+
+    let run_frame = |pointer: Option<Pos2>,
+                     time: f64,
+                     btn_rect: &mut Rect,
+                     row_rect: &mut Rect,
+                     btn_sense: &mut Sense,
+                     btn_clicked: &mut bool,
+                     row_clicked: &mut bool| {
+        let mut raw =
+            egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0))), time: Some(time), ..Default::default() };
+        if let Some(p) = pointer {
+            raw.events.push(egui::Event::PointerMoved(p));
+        }
+        let mut out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let mut meta = FrameInspectMeta::new();
+                let (resp, clicked) = styled_button(
+                    ui,
+                    &tokens,
+                    &mut meta,
+                    StyledButtonSpec {
+                        widget_id: "test.disabled_btn",
+                        role: "button",
+                        a11y_role: Role::Button,
+                        a11y_selectable: false,
+                        label: "Run Analysis",
+                        tooltip: None,
+                        command_id: None,
+                        width: ButtonWidth::Fixed(120.0),
+                        height: 24.0,
+                        font_size: 12.0,
+                        radius: 4,
+                        text_align: ButtonTextAlign::Center,
+                        break_anywhere: false,
+                        primary: false,
+                        selected: false,
+                        enabled: false,
+                        accent_text_when_selected: false,
+                        border_override: None,
+                        value: None,
+                        disabled_reason: Some("Frozen datasheet cannot be modified"),
+                        z_layer: ZLayer::ModalDialog,
+                        skip_offscreen: false,
+                        clip_interact_to_viewport: false,
+                        tooltip_mode: TooltipMode::Standard,
+                    },
+                );
+                let resp = resp.expect("styled_button response");
+                *btn_rect = resp.rect;
+                *btn_sense = resp.sense;
+                *btn_clicked = clicked;
+
+                *row_clicked = choice_row(
+                    ui,
+                    &tokens,
+                    &mut meta,
+                    ChoiceRowSpec {
+                        widget_id: "test.disabled_choice",
+                        label: "One-sided test",
+                        checked: false,
+                        is_radio: true,
+                        enabled: false,
+                        disabled_reason: Some("Requires two-group comparison"),
+                        font_size: 12.0,
+                        row_height: 22.0,
+                        z_layer: ZLayer::ModalDialog,
+                        value: json!(false),
+                        tooltip_mode: TooltipMode::Standard,
+                    },
+                );
+                if let Some(entry) = meta.find_by_widget_id("test.disabled_choice") {
+                    *row_rect = entry.clipped_rect;
+                }
+            });
+        });
+        out.textures_delta.clear();
+        out
+    };
+
+    // Frame 0: lay out widgets.
+    let _ = run_frame(None, 0.0, &mut btn_rect, &mut row_rect, &mut btn_sense, &mut btn_clicked, &mut row_clicked);
+    assert_eq!(btn_sense, Sense::hover(), "disabled styled_button must use Sense::hover()");
+    assert!(!btn_clicked && !row_clicked);
+
+    // Hover disabled styled_button: move pointer, then dwell without moving past tooltip_delay.
+    let _ = run_frame(Some(btn_rect.center()), 0.1, &mut btn_rect, &mut row_rect, &mut btn_sense, &mut btn_clicked, &mut row_clicked);
+    let _ = run_frame(None, 1.5, &mut btn_rect, &mut row_rect, &mut btn_sense, &mut btn_clicked, &mut row_clicked);
+    let out_btn = run_frame(None, 1.55, &mut btn_rect, &mut row_rect, &mut btn_sense, &mut btn_clicked, &mut row_clicked);
+    let mut texts_btn = Vec::new();
+    collect_shape_texts(&out_btn.shapes, &mut texts_btn);
+    assert!(
+        texts_btn.iter().any(|t| t.contains("Frozen datasheet cannot be modified")),
+        "disabled styled_button must render TooltipMode::Standard tooltip, got {texts_btn:?}"
+    );
+
+    // Hover disabled choice_row: move pointer, then dwell without moving past tooltip_delay.
+    let _ = run_frame(Some(row_rect.center()), 2.0, &mut btn_rect, &mut row_rect, &mut btn_sense, &mut btn_clicked, &mut row_clicked);
+    let _ = run_frame(None, 3.5, &mut btn_rect, &mut row_rect, &mut btn_sense, &mut btn_clicked, &mut row_clicked);
+    let out_row = run_frame(None, 3.55, &mut btn_rect, &mut row_rect, &mut btn_sense, &mut btn_clicked, &mut row_clicked);
+    let mut texts_row = Vec::new();
+    collect_shape_texts(&out_row.shapes, &mut texts_row);
+    assert!(
+        texts_row.iter().any(|t| t.contains("Requires two-group comparison")),
+        "disabled choice_row must render TooltipMode::Standard tooltip, got {texts_row:?}"
+    );
+}
+
+#[test]
+fn da_05_07_fit_text_respects_narrow_max_w_below_min_w() {
+    let ctx = egui::Context::default();
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+    let mut narrow_w = 0.0_f32;
+    let mut tiny_w = 0.0_f32;
+
+    let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0))), ..Default::default() };
+    let mut out = ctx.run_ui(raw, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            let mut meta = FrameInspectMeta::new();
+            let (r1, _) = styled_button(
+                ui,
+                &tokens,
+                &mut meta,
+                StyledButtonSpec {
+                    widget_id: "test.fit_narrow",
+                    role: "button",
+                    a11y_role: Role::Button,
+                    a11y_selectable: false,
+                    label: "Very Long Action Button Label",
+                    tooltip: None,
+                    command_id: None,
+                    width: ButtonWidth::FitText { min_w: 96.0, max_w: 44.0, pad_x: 16.0 },
+                    height: 24.0,
+                    font_size: 12.0,
+                    radius: 4,
+                    text_align: ButtonTextAlign::Center,
+                    break_anywhere: false,
+                    primary: false,
+                    selected: false,
+                    enabled: true,
+                    accent_text_when_selected: false,
+                    border_override: None,
+                    value: None,
+                    disabled_reason: None,
+                    z_layer: ZLayer::ModalDialog,
+                    skip_offscreen: false,
+                    clip_interact_to_viewport: false,
+                    tooltip_mode: TooltipMode::Standard,
+                },
+            );
+            narrow_w = r1.expect("r1").rect.width();
+
+            let (r2, _) = styled_button(
+                ui,
+                &tokens,
+                &mut meta,
+                StyledButtonSpec {
+                    widget_id: "test.fit_tiny",
+                    role: "button",
+                    a11y_role: Role::Button,
+                    a11y_selectable: false,
+                    label: "OK",
+                    tooltip: None,
+                    command_id: None,
+                    width: ButtonWidth::FitText { min_w: 66.0, max_w: 4.0, pad_x: 16.0 },
+                    height: 24.0,
+                    font_size: 12.0,
+                    radius: 4,
+                    text_align: ButtonTextAlign::Center,
+                    break_anywhere: false,
+                    primary: false,
+                    selected: false,
+                    enabled: true,
+                    accent_text_when_selected: false,
+                    border_override: None,
+                    value: None,
+                    disabled_reason: None,
+                    z_layer: ZLayer::ModalDialog,
+                    skip_offscreen: false,
+                    clip_interact_to_viewport: false,
+                    tooltip_mode: TooltipMode::Standard,
+                },
+            );
+            tiny_w = r2.expect("r2").rect.width();
+        });
+    });
+    out.textures_delta.clear();
+
+    assert!(narrow_w <= 44.0 + 1e-3, "FitText must clamp to max_w (44.0) even when min_w (96.0) is larger; got {narrow_w}");
+    assert!((tiny_w - 12.0).abs() <= 1e-3, "FitText with max_w < 12.0 must guard to 12.0 without panicking; got {tiny_w}");
+}
+
+#[test]
+fn r20_16_action_menu_popup_measures_right_aligns_flips_scrolls_and_is_two_frame_stable() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+    let vp = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 420.0));
+
+    // 1. Right-half trigger right-aligns, measures icon + shortcut columns, and is 2-frame stable.
+    let right_trigger = Rect::from_min_size(Pos2::new(560.0, 12.0), Vec2::new(64.0, 24.0));
+    let mut rects = Vec::new();
+    let mut has_menu_role = false;
+    let mut item_widths = Vec::new();
+    for frame in 0..2 {
+        let raw = egui::RawInput { screen_rect: Some(vp), time: Some(f64::from(frame) * 0.016), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| {
+            let mut meta = FrameInspectMeta::new();
+            meta.begin_pass(ui.ctx());
+            let entries = [
+                ActionMenuEntry::Item(
+                    ActionMenuItem::button_item("test.split.a", "Single Pane (Off)")
+                        .icon(Some(ActionMenuIcon::Check(true)))
+                        .shortcut(Some("Cmd+\\"))
+                        .selected(true),
+                ),
+                ActionMenuEntry::Separator,
+                ActionMenuEntry::Item(ActionMenuItem::button_item("test.split.b", "Data + Graph").icon(Some(ActionMenuIcon::Check(false)))),
+            ];
+            let res = action_menu_popup(
+                ui.ctx(),
+                &tokens,
+                Some(&mut meta),
+                ActionMenuSpec::dropdown(
+                    egui::Id::unique("test_right_menu"),
+                    "popup.test.right",
+                    "Test Right Menu",
+                    ActionMenuAnchor::Trigger(right_trigger),
+                ),
+                &entries,
+            );
+            rects.push(res.popup_rect);
+            has_menu_role = meta.find_by_widget_id("popup.test.right").is_some_and(|e| e.role == "menu" && e.z_layer == ZLayer::DropdownMenu);
+            item_widths = meta.entries.iter().filter(|e| e.role == "button").map(|e| e.unclipped_rect.width()).collect();
+        });
+        out.textures_delta.clear();
+    }
+    assert!(has_menu_role, "action_menu_popup must always register a role=\"menu\" container node");
+    assert_eq!(rects.len(), 2);
+    let (r1, r2) = (rects[0], rects[1]);
+    assert!((r1.min.x - r2.min.x).abs() <= 0.5 && (r1.max.x - r2.max.x).abs() <= 0.5, "width drifted: {r1:?} vs {r2:?}");
+    assert!((r1.min.y - r2.min.y).abs() <= 0.5 && (r1.max.y - r2.max.y).abs() <= 0.5, "height drifted: {r1:?} vs {r2:?}");
+    assert!(r1.right() <= right_trigger.right() + 2.0 && r1.left() < right_trigger.left(), "right-half trigger must right-align: {r1:?}");
+    assert!((r1.top() - right_trigger.bottom() - 4.0).abs() <= 1.5, "must open 4pt below trigger: {r1:?}");
+    assert_eq!(item_widths.len(), 2);
+    assert!((item_widths[0] - item_widths[1]).abs() <= 0.5, "rows must share equal width: {item_widths:?}");
+
+    // 2. Bottom-edge trigger flips above anchor.top() - 4.0.
+    let bottom_trigger = Rect::from_min_size(Pos2::new(20.0, 390.0), Vec2::new(90.0, 24.0));
+    let mut flipped_rect = Rect::NOTHING;
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(vp), ..Default::default() }, |ui| {
+        let mut meta = FrameInspectMeta::new();
+        meta.begin_pass(ui.ctx());
+        let entries = [
+            ActionMenuEntry::Item(ActionMenuItem::menu_item("test.b.0", "50%")),
+            ActionMenuEntry::Item(ActionMenuItem::menu_item("test.b.1", "100%")),
+            ActionMenuEntry::Item(ActionMenuItem::menu_item("test.b.2", "Fit")),
+        ];
+        let res = action_menu_popup(
+            ui.ctx(),
+            &tokens,
+            Some(&mut meta),
+            ActionMenuSpec::dropdown(egui::Id::unique("test_flip_menu"), "popup.test.flip", "Zoom", ActionMenuAnchor::Trigger(bottom_trigger)),
+            &entries,
+        );
+        flipped_rect = res.popup_rect;
+    });
+    out.textures_delta.clear();
+    assert!(flipped_rect.bottom() <= bottom_trigger.top() - 3.0, "near bottom edge must flip above trigger: {flipped_rect:?}");
+    assert!(flipped_rect.width() <= 180.0, "short menu must remain compact: {flipped_rect:?}");
+
+    // 3. Tall context menu enables scroll and stays clamped within viewport_rect.shrink(4.0).
+    let labels: Vec<String> = (0..30).map(|i| format!("Long Context Menu Entry {i}")).collect();
+    let wids: Vec<String> = (0..30).map(|i| format!("test.tall.{i}")).collect();
+    let mut tall_rect = Rect::NOTHING;
+    let mut out_tall = ctx.run_ui(egui::RawInput { screen_rect: Some(vp), ..Default::default() }, |ui| {
+        let mut meta = FrameInspectMeta::new();
+        meta.begin_pass(ui.ctx());
+        let entries: Vec<ActionMenuEntry<'_>> =
+            labels.iter().zip(wids.iter()).map(|(l, w)| ActionMenuEntry::Item(ActionMenuItem::menu_item(w, l))).collect();
+        let res = action_menu_popup(
+            ui.ctx(),
+            &tokens,
+            Some(&mut meta),
+            ActionMenuSpec::context(egui::Id::unique("test_tall_ctx"), "popup.test.tall", "Tall Menu", Pos2::new(620.0, 400.0)),
+            &entries,
+        );
+        tall_rect = res.popup_rect;
+    });
+    out_tall.textures_delta.clear();
+    assert!(vp.shrink(3.0).contains_rect(tall_rect), "tall context menu must stay inside viewport.shrink(4): {tall_rect:?}");
+}
+
+#[test]
+fn r20_21_show_tooltip_bands_450ms_delay_immediate_dismiss_and_no_echo_invariant() {
+    assert!(is_echo_tooltip("Cancel", false, &TooltipSpec::new("Cancel")));
+    assert!(is_echo_tooltip("OK", false, &TooltipSpec::new("OK").with_summary("OK")));
+    assert!(!is_echo_tooltip("Very Long Sheet Name", true, &TooltipSpec::new("Very Long Sheet Name")));
+    assert!(!is_echo_tooltip("Undo", false, &TooltipSpec::new("Undo").with_shortcut("⌘Z").with_summary("Revert last edit")));
+
+    let ctx = Context::default();
+    let tokens = Tokens::for_mode(UiThemeMode::Dark);
+    ctx.all_styles_mut(|s| tokens.configure_style(s));
+    assert!((ctx.global_style().interaction.tooltip_delay - 0.45).abs() <= f32::EPSILON);
+
+    let run_pass = |events: Vec<egui::Event>, time: f64| -> (Vec<String>, Rect, Rect) {
+        let mut b_rect = Rect::NOTHING;
+        let mut e_rect = Rect::NOTHING;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 320.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let mut meta = FrameInspectMeta::new();
+                    meta.begin_pass(ui.ctx());
+                    let (r_cmd, _) = styled_button_with_tooltip(
+                        ui,
+                        &tokens,
+                        &mut meta,
+                        StyledButtonSpec {
+                            widget_id: "test.cmd",
+                            role: "button",
+                            a11y_role: Role::Button,
+                            a11y_selectable: false,
+                            label: "Analyze",
+                            tooltip: None,
+                            command_id: Some("ui.analyze.open"),
+                            width: ButtonWidth::Fixed(100.0),
+                            height: 26.0,
+                            font_size: 12.0,
+                            radius: 4,
+                            text_align: ButtonTextAlign::Center,
+                            break_anywhere: false,
+                            primary: false,
+                            selected: false,
+                            enabled: false,
+                            accent_text_when_selected: false,
+                            border_override: None,
+                            value: None,
+                            disabled_reason: Some("Create a Data table first"),
+                            z_layer: ZLayer::Workspace,
+                            skip_offscreen: false,
+                            clip_interact_to_viewport: false,
+                            tooltip_mode: TooltipMode::Standard,
+                        },
+                        Some(
+                            TooltipSpec::new("Analyze")
+                                .with_shortcut("⌘⇧A")
+                                .with_summary("Run statistical fit or test")
+                                .with_disabled_reason("Create a Data table first"),
+                        ),
+                    );
+                    b_rect = r_cmd.expect("cmd btn").rect;
+
+                    let cancel_resp = ui.button("Cancel");
+                    let cancel_resp = show_tooltip_for_control(&cancel_resp, &tokens, "Cancel", false, TooltipSpec::new("Cancel"));
+                    e_rect = cancel_resp.rect;
+                });
+            },
+        );
+        out.textures_delta.clear();
+        let mut texts = Vec::new();
+        collect_shape_texts(&out.shapes, &mut texts);
+        (texts, b_rect, e_rect)
+    };
+
+    let (_, btn_rect, echo_rect) = run_pass(Vec::new(), 0.0);
+    // Move over Analyze and wait 0.20s (< 450 ms delay): must NOT open yet.
+    let _ = run_pass(vec![egui::Event::PointerMoved(btn_rect.center())], 1.0);
+    let (early, _, _) = run_pass(Vec::new(), 1.20);
+    assert!(!early.iter().any(|t| t.contains("Run statistical fit")), "tooltip opened before 450ms: {early:?}");
+
+    // Dwell >= 0.45s + settle pass: renders 3 bands (Title, Shortcut pill, Summary, Disabled footer).
+    let _ = run_pass(Vec::new(), 1.50);
+    let (open, _, _) = run_pass(Vec::new(), 1.55);
+    assert!(open.iter().any(|t| t.contains("⌘⇧A")), "missing shortcut pill: {open:?}");
+    assert!(open.iter().any(|t| t.contains("Run statistical fit")), "missing summary band: {open:?}");
+    assert!(open.iter().any(|t| t.contains("Create a Data table first")), "missing disabled footer: {open:?}");
+
+    // Immediate dismissal on scroll wheel, pointer press, or drag.
+    let (on_scroll, _, _) = run_pass(
+        vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -24.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }],
+        1.57,
+    );
+    assert!(!on_scroll.iter().any(|t| t.contains("Run statistical fit")), "tooltip must dismiss on scroll: {on_scroll:?}");
+
+    // Let smooth_scroll_delta decay naturally across a few short frames, then re-hover cleanly.
+    for step in 1..=6 {
+        let _ = run_pass(Vec::new(), 1.57 + (step as f64) * 0.05);
+    }
+    let _ = run_pass(vec![egui::Event::PointerMoved(echo_rect.center())], 1.9);
+    let _ = run_pass(vec![egui::Event::PointerMoved(btn_rect.center())], 2.0);
+    let _ = run_pass(Vec::new(), 2.50);
+    let (reopened, _, _) = run_pass(Vec::new(), 2.55);
+    assert!(reopened.iter().any(|t| t.contains("Run statistical fit")));
+    let (on_press, _, _) = run_pass(
+        vec![egui::Event::PointerButton {
+            pos: btn_rect.center(),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        2.57,
+    );
+    assert!(!on_press.iter().any(|t| t.contains("Run statistical fit")), "tooltip must dismiss immediately on press: {on_press:?}");
+    let _ = run_pass(
+        vec![egui::Event::PointerButton {
+            pos: btn_rect.center(),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        2.60,
+    );
+
+    // Hover unclipped self-explanatory "Cancel" Past 450ms -> must NOT emit redundant echo popup.
+    let _ = run_pass(vec![egui::Event::PointerMoved(echo_rect.center())], 3.0);
+    let _ = run_pass(Vec::new(), 3.55);
+    let (cancel_hover, _, _) = run_pass(Vec::new(), 3.60);
+    let cancel_count = cancel_hover.iter().filter(|t| t.trim() == "Cancel").count();
+    assert_eq!(cancel_count, 1, "expected only button text 'Cancel' with zero echo tooltip: {cancel_hover:?}");
+}
+
+#[test]
+fn r20_14_link_button_uses_text_link_pointing_hand_hover_underline_min_24pt_and_link_role() {
+    fn has_underline_stroke(shapes: &[egui::epaint::ClippedShape], link_color: Color32) -> bool {
+        fn walk(shape: &egui::Shape, link_color: Color32) -> bool {
+            match shape {
+                egui::Shape::LineSegment { stroke, .. } => stroke.color == link_color && (stroke.width - 1.0).abs() <= 0.1,
+                egui::Shape::Path(p) => p.stroke.color == egui::epaint::ColorMode::Solid(link_color),
+                egui::Shape::Vec(v) => v.iter().any(|s| walk(s, link_color)),
+                _ => false,
+            }
+        }
+        shapes.iter().any(|cs| walk(&cs.shape, link_color))
+    }
+
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+    let run_pass = |events: Vec<egui::Event>, time: f64, enabled: bool| -> (egui::FullOutput, FrameInspectMeta, Rect) {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 240.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut meta = FrameInspectMeta::new();
+        let mut link_rect = Rect::NOTHING;
+        let mut out = ctx.run_ui(raw, |ui| {
+            tokens.apply_theme_to_ctx(ui.ctx());
+            meta.begin_pass(ui.ctx());
+            egui::CentralPanel::default().show(ui, |ui| {
+                let resp = link_button(
+                    ui,
+                    &tokens,
+                    &mut meta,
+                    LinkButtonSpec {
+                        enabled,
+                        disabled_reason: (!enabled).then_some("Read-only"),
+                        ..LinkButtonSpec::new("test.link", "Open Documentation", ZLayer::Workspace)
+                    },
+                );
+                link_rect = resp.rect;
+            });
+        });
+        out.textures_delta.clear();
+        (out, meta, link_rect)
+    };
+
+    let (rest_out, rest_meta, rect) = run_pass(Vec::new(), 0.0, true);
+    assert!(rect.height() >= 24.0, "link_button height must be >= 24 pt (WCAG 2.5.8), got {}", rect.height());
+    let meta_entry = rest_meta.find_by_widget_id("test.link").expect("meta entry");
+    assert_eq!(meta_entry.role, "link");
+    assert!(!has_underline_stroke(&rest_out.shapes, tokens.text_link), "link should not underline at rest");
+    let ak_has_link = rest_out.platform_output.accesskit_update.as_ref().is_some_and(|upd| upd.nodes.iter().any(|(_, n)| n.role() == Role::Link));
+    assert!(ak_has_link, "AccessKit tree must expose Role::Link for link_button");
+
+    let (hover_out, _, _) = run_pass(vec![egui::Event::PointerMoved(rect.center())], 0.1, true);
+    assert_eq!(hover_out.platform_output.cursor_icon, egui::CursorIcon::PointingHand);
+    assert!(has_underline_stroke(&hover_out.shapes, tokens.text_link), "hovered link must draw 1 pt underline in tokens.text_link");
+
+    let (dis_out, _, _) = run_pass(vec![egui::Event::PointerMoved(rect.center())], 0.2, false);
+    assert_ne!(dis_out.platform_output.cursor_icon, egui::CursorIcon::PointingHand);
+    assert!(!has_underline_stroke(&dis_out.shapes, tokens.text_link));
+}

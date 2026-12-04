@@ -1,0 +1,260 @@
+use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSheet, ErrorCode, ProjectDocument, TableArchetype};
+use serde_json::json;
+
+use super::*;
+use crate::Session;
+use crate::cmd::CommandGroup;
+
+fn session_with_col_data() -> Session {
+    let mut doc = ProjectDocument::new("Analysis Unit Test").unwrap();
+    let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap();
+    table.data_sets[0].title = String::from("Ctrl");
+    table.data_sets[1].title = String::from("Drug");
+    for (r, &v) in [10.0, 11.0, 12.0, 10.5].iter().enumerate() {
+        table.data_sets[0].cells[r][0] = Cell::number(v);
+    }
+    for (r, &v) in [20.0, 21.0, 22.0, 20.5].iter().enumerate() {
+        table.data_sets[1].cells[r][0] = Cell::number(v);
+    }
+    let ds = DataSheet::new("col1", "Groups", TableArchetype::Column(table)).unwrap();
+    doc.add_data_sheet(ds).unwrap();
+    Session::from_document(doc)
+}
+
+#[test]
+fn registry_contains_all_analysis_commands() {
+    assert_eq!(specs().len(), 17);
+    assert!(specs().iter().any(|s| s.id == "stats.pvalueStack"));
+    assert!(specs().iter().any(|s| s.id == "fit.saveUserEquation"));
+    assert!(specs().iter().any(|s| s.id == "fit.cloneBuiltinEquation"));
+    for spec in specs() {
+        assert_eq!(spec.group, CommandGroup::Analysis);
+        assert!(!spec.summary.is_empty());
+        assert!(!spec.beginner.is_empty());
+    }
+}
+
+#[test]
+fn runs_stats_generates_atomic_report_and_enforces_errors() {
+    let mut session = session_with_col_data();
+    let res = session
+        .execute("stats.run", json!({ "source_sheet_id": "col1", "sheet_id": "t1", "kind": "unpaired_t" }))
+        .expect("unpaired t-test must succeed");
+    assert!(res.mutated);
+    assert_eq!(res.payload["sheet_id"], json!("t1"));
+
+    let out_dir = std::env::temp_dir().join(format!("cb_ana_test_{}", std::process::id()));
+    let report_path = out_dir.join("methods.md");
+    let rep = session
+        .execute("result.generateReport", json!({ "result_sheet_id": "t1", "format": "markdown", "path": report_path.to_string_lossy() }))
+        .expect("report write must succeed");
+    assert!(report_path.exists());
+    assert_eq!(rep.payload["format"], json!("markdown"));
+    assert_eq!(rep.payload["scope"], json!("full"));
+    assert!(rep.payload["report"].as_str().unwrap_or_default().contains("Study Context and Data Provenance"));
+    let _ = std::fs::remove_dir_all(&out_dir);
+
+    let methods_rep = session
+        .execute("result.generateReport", json!({ "result_sheet_id": "t1", "format": "markdown", "scope": "methods" }))
+        .expect("methods scope report must succeed");
+    assert_eq!(methods_rep.payload["scope"], json!("methods"));
+    let methods_text = methods_rep.payload["report"].as_str().unwrap_or_default();
+    assert!(methods_text.contains(env!("CARGO_PKG_VERSION")));
+    assert!(!methods_text.contains("Study Context and Data Provenance") && !methods_text.contains("t1"));
+
+    let bad_scope =
+        session.execute("result.generateReport", json!({ "result_sheet_id": "t1", "scope": "bogus" })).expect_err("unknown report scope must fail");
+    assert_eq!(bad_scope.code, ErrorCode::BadInput);
+
+    let bad_fmt =
+        session.execute("result.generateReport", json!({ "result_sheet_id": "t1", "format": "docx" })).expect_err("unknown report format must fail");
+    assert_eq!(bad_fmt.code, ErrorCode::BadInput);
+
+    let empty_analyze = Session::new().execute("analyze.run", json!({})).expect("analyze.run works on empty session");
+    assert_eq!(empty_analyze.payload["recalculated_sheets"], json!(0));
+}
+
+#[test]
+fn update_params_multiplicity_preserves_threshold_and_aligns_ci_with_confidence() {
+    let mut doc = ProjectDocument::new("RV-65 Engine Post-Hoc").unwrap();
+    let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).unwrap();
+    for (idx, (title, vals)) in
+        [("Ctrl", [10.0, 11.0, 10.5, 9.5]), ("Low", [13.0, 14.0, 13.5, 12.5]), ("High", [18.0, 19.0, 18.5, 17.5])].into_iter().enumerate()
+    {
+        table.data_sets[idx].title = String::from(title);
+        for (r, v) in vals.into_iter().enumerate() {
+            table.data_sets[idx].cells[r][0] = Cell::number(v);
+        }
+    }
+    doc.add_data_sheet(DataSheet::new("col3", "Three Groups", TableArchetype::Column(table)).unwrap()).unwrap();
+    let mut session = Session::from_document(doc);
+
+    session
+        .execute(
+            "stats.run",
+            json!({
+                "source_sheet_id": "col3",
+                "sheet_id": "anova1",
+                "kind": "one_way_anova",
+                "confidence_percent": 95.0,
+                "multiplicity": "tukey",
+                "alpha": 0.01,
+                "report_confidence_intervals": false
+            }),
+        )
+        .expect("initial one-way ANOVA must succeed");
+
+    // Updating `multiplicity` by string name must preserve existing `threshold = 0.01` and `report_confidence_intervals = false`.
+    session
+        .execute("analysis.updateParams", json!({ "sheet_id": "anova1", "params": { "multiplicity": "bonferroni" } }))
+        .expect("multiplicity method update must succeed");
+
+    let anova_id = SheetId::from("anova1");
+    let spec = session.document().result_sheet(&anova_id).expect("result sheet exists").analysis.clone();
+    assert!(matches!(spec.kind, AnalysisKind::OneWayAnova(_)));
+    if let AnalysisKind::OneWayAnova(ref ow) = spec.kind {
+        assert_eq!(ow.multiplicity.method, MultiplicityMethod::Bonferroni);
+        assert!((ow.multiplicity.threshold - 0.01).abs() < 1e-12);
+        assert!(!ow.multiplicity.report_confidence_intervals);
+    }
+
+    // Re-enable CIs and verify 95% vs 99% confidence updates CI width while keeping threshold = 0.01 intact.
+    session
+        .execute(
+            "analysis.updateParams",
+            json!({ "sheet_id": "anova1", "confidence_percent": 99.0, "params": { "report_confidence_intervals": true } }),
+        )
+        .expect("confidence update must succeed");
+
+    let res99 = session.document().result_sheet(&anova_id).expect("result sheet exists");
+    let mc_tab = res99.tabs.iter().find(|t| t.id == "multiple-comparisons").expect("post-hoc tab present");
+    assert!(mc_tab.column_headers.iter().any(|h| h.contains("99% CI")), "headers must advertise 99% CI: {:?}", mc_tab.column_headers);
+}
+
+#[test]
+fn xy_bland_altman_and_glm_parameter_validation_matches_stats_contract() {
+    use curvebook_doc::SubcolumnMode;
+
+    let mut doc = ProjectDocument::new("XY BA and GLM").unwrap();
+
+    let mut xy1 = XyTable::new(SubcolumnMode::Single, 1, 5).unwrap();
+    let mut xy2 = XyTable::new(SubcolumnMode::Single, 2, 5).unwrap();
+    for r in 0..5 {
+        let x = (r + 1) as f64;
+        xy1.x_cells[r][0] = Cell::number(x);
+        xy1.data_sets[0].cells[r][0] = Cell::number(x + 0.5 * ((r % 2) as f64));
+        xy2.x_cells[r][0] = Cell::number(x);
+        xy2.data_sets[0].cells[r][0] = Cell::number(1.0 + 2.0 * x + ((r % 2) as f64) * 0.1);
+        xy2.data_sets[1].cells[r][0] = Cell::number(10.0 + 3.0 * x - ((r % 2) as f64) * 0.1);
+    }
+    let xy_sum = XyTable::new(SubcolumnMode::MeanSdN, 1, 5).unwrap();
+
+    doc.add_data_sheet(DataSheet::new("xy1", "Single XY", TableArchetype::Xy(xy1)).unwrap()).unwrap();
+    doc.add_data_sheet(DataSheet::new("xy2", "Multi XY", TableArchetype::Xy(xy2)).unwrap()).unwrap();
+    doc.add_data_sheet(DataSheet::new("xysum", "Summary XY", TableArchetype::Xy(xy_sum)).unwrap()).unwrap();
+    let mut session = Session::from_document(doc);
+
+    // Audit #4: Bland-Altman on 1-dataset XY keeps (0, 1) valid and rejects invalid pairs.
+    session
+        .execute("analysis.run", json!({ "source_sheet_id": "xy1", "sheet_id": "ba1", "kind": "bland_altman" }))
+        .expect("single-dataset XY Bland-Altman (0, 1) must succeed");
+    for bad in [json!({"column_a": 99, "column_b": 99}), json!({"column_a": 0, "column_b": 0}), json!({"column_a": 0, "column_b": 2})] {
+        let mut req = json!({ "source_sheet_id": "xy1", "kind": "bland_altman" });
+        req.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+        let err = session.execute("analysis.run", req).expect_err("invalid single-XY Bland-Altman must fail");
+        assert_eq!(err.code, ErrorCode::BadInput);
+    }
+
+    // Audit #4: Bland-Altman on 2-dataset XY accepts (0, 1) and rejects equal or out-of-range indices.
+    session
+        .execute("analysis.run", json!({ "source_sheet_id": "xy2", "sheet_id": "ba2", "kind": "bland_altman", "column_a": 0, "column_b": 1 }))
+        .expect("2-dataset XY Bland-Altman (0, 1) must succeed");
+    for bad in [json!({"column_a": 1, "column_b": 1}), json!({"column_a": 0, "column_b": 2})] {
+        let mut req = json!({ "source_sheet_id": "xy2", "kind": "bland_altman" });
+        req.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+        let err = session.execute("analysis.run", req).expect_err("invalid multi-XY Bland-Altman must fail");
+        assert_eq!(err.code, ErrorCode::BadInput);
+    }
+
+    // Audit #13: XY GLM rejects pre-summarized XY tables and invalid column selections.
+    let sum_err =
+        session.execute("analysis.run", json!({ "source_sheet_id": "xysum", "kind": "linear_glm" })).expect_err("pre-summarized XY GLM must fail");
+    assert_eq!(sum_err.code, ErrorCode::BadInput);
+
+    session
+        .execute(
+            "analysis.run",
+            json!({ "source_sheet_id": "xy2", "sheet_id": "glm-ok", "kind": "linear_glm", "selected_data_sets": [1], "response_column": 1, "predictor_columns": [0] }),
+        )
+        .expect("valid XY GLM with dataset 1 and X predictor 0 must succeed");
+    session
+        .execute("analysis.run", json!({ "source_sheet_id": "xy2", "sheet_id": "glm-default", "kind": "linear_glm", "selected_data_sets": [1] }))
+        .expect("default_glm placeholder [1] + selected_data_sets [1] must remain valid");
+
+    let bad_pred = session
+        .execute(
+            "analysis.run",
+            json!({ "source_sheet_id": "xy2", "kind": "linear_glm", "selected_data_sets": [1], "response_column": 1, "predictor_columns": [99] }),
+        )
+        .expect_err("impossible predictor [99] on XY GLM must fail");
+    assert_eq!(bad_pred.code, ErrorCode::BadInput);
+
+    let empty_pred = session
+        .execute("analysis.run", json!({ "source_sheet_id": "xy2", "kind": "linear_glm", "predictor_columns": [] }))
+        .expect_err("empty predictor_columns must fail with InsufficientData");
+    assert_eq!(empty_pred.code, ErrorCode::InsufficientData);
+
+    let mismatch_resp = session
+        .execute("analysis.run", json!({ "source_sheet_id": "xy2", "kind": "linear_glm", "selected_data_sets": [0], "response_column": 1 }))
+        .expect_err("mismatched response_column must fail");
+    assert_eq!(mismatch_resp.code, ErrorCode::BadInput);
+
+    let update_err = session
+        .execute("analysis.updateParams", json!({ "sheet_id": "glm-ok", "params": { "predictor_columns": [99] } }))
+        .expect_err("updateParams with invalid predictor_columns must fail cleanly");
+    assert_eq!(update_err.code, ErrorCode::BadInput);
+}
+
+#[test]
+fn all_descriptor_shorthands_resolve_and_validate_domain_and_table_compat() {
+    use curvebook_doc::{ALL_ANALYSIS_DESCRIPTORS, AnalysisDomainKind, AnalysisKindId, descriptor_by_shorthand};
+
+    let empty = json!({});
+    for desc in &ALL_ANALYSIS_DESCRIPTORS {
+        let expected_domain = match desc.domain {
+            AnalysisDomainKind::Transform => AnalysisDomain::TransformOnly,
+            AnalysisDomainKind::Stats => AnalysisDomain::StatsOnly,
+            AnalysisDomainKind::Fit => AnalysisDomain::FitOnly,
+        };
+        assert_eq!(domain_prefix(expected_domain), desc.domain.default_sheet_prefix());
+
+        for &shorthand in desc.shorthands {
+            assert_eq!(descriptor_by_shorthand(shorthand).map(|d| d.id), Some(desc.id), "descriptor lookup mismatch for `{shorthand}`");
+            let resolved = resolve_kind_shorthand(shorthand, &empty, None, &ExternalPathPolicy::RejectExternal)
+                .unwrap_or_else(|err| panic!("shorthand `{shorthand}` failed to resolve: {err}"));
+            assert_eq!(resolved.id(), desc.id, "AnalysisKindId mismatch for `{shorthand}`");
+            assert_eq!(resolved.descriptor().domain, desc.domain, "domain mismatch for `{shorthand}`");
+
+            for tk in TableKind::ALL {
+                let compat_res = validate_domain_and_compat(&resolved, expected_domain, tk);
+                let any_res = validate_domain_and_compat(&resolved, AnalysisDomain::Any, tk);
+                assert_eq!(compat_res.is_ok(), resolved.is_compatible_with(tk));
+                assert_eq!(any_res.is_ok(), resolved.is_compatible_with(tk));
+                if let Err(err) = compat_res {
+                    assert_eq!(err.code, ErrorCode::Conflict);
+                }
+                for wrong_domain in [AnalysisDomain::TransformOnly, AnalysisDomain::StatsOnly, AnalysisDomain::FitOnly] {
+                    if wrong_domain != expected_domain {
+                        let err = validate_domain_and_compat(&resolved, wrong_domain, tk).expect_err("wrong domain must fail");
+                        assert_eq!(err.code, ErrorCode::BadInput);
+                    }
+                }
+            }
+        }
+    }
+
+    let eq_kind =
+        resolve_kind_shorthand("one_phase_decay", &empty, None, &ExternalPathPolicy::RejectExternal).expect("built-in equation ID must resolve");
+    assert_eq!(eq_kind.id(), AnalysisKindId::NonlinearRegression);
+    assert!(eq_kind.descriptor().accepts_equation_id_shorthand);
+}

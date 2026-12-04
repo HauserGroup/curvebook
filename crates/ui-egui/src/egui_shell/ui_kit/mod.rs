@@ -1,0 +1,1489 @@
+//! Unified `R15.10`-token-backed widget & modal primitives for `egui_shell`.
+//!
+//! Centralizes repeated hand-painted elided text, styled buttons/pills/chips,
+//! checkbox/radio choice rows, modal inspection recorders, and modal shells
+//! while preserving exact [`FrameInspectMeta`] widget IDs and AccessKit roles.
+
+use curvebook_math::SafeClamp;
+use std::sync::Arc;
+
+use egui::scroll_area::ScrollBarVisibility;
+use egui::{Color32, Context, CornerRadius, FontId, Galley, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo};
+use serde_json::{Value, json};
+
+use crate::egui_shell::inspect_bridge::{ModalCaptureReport, ModalCaptureSpec, finalize_egui_modal_response};
+use crate::egui_shell::{ActionRank, FrameInspectEntryInput, FrameInspectMeta, Tokens};
+use crate::i18n::tr;
+use crate::inspect::ZLayer;
+use crate::modal_predicates::ControlEnablement;
+
+mod action_menu;
+#[cfg(test)]
+mod tests;
+mod tooltips;
+
+#[allow(unused_imports)]
+pub(crate) use action_menu::ActionMenuOutput;
+pub(crate) use action_menu::{ActionMenuAnchor, ActionMenuEntry, ActionMenuIcon, ActionMenuItem, ActionMenuSpec, action_menu_popup};
+pub(crate) use tooltips::{TooltipMode, TooltipSpec, show_floating_tooltip, show_tooltip, show_tooltip_for_control};
+#[allow(unused_imports)]
+pub(crate) use tooltips::{is_echo_tooltip, should_dismiss_tooltip};
+use tooltips::{show_resolved_tooltip, show_tooltip_for_control_with_mode};
+
+/// Single-line elided [`Galley`] builder (`max_rows: 1`, `…` overflow).
+#[must_use]
+pub(super) fn elided_galley(
+    painter: &egui::Painter,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    max_w: f32,
+    break_anywhere: bool,
+) -> (Arc<Galley>, bool) {
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat::simple(font, color));
+    job.wrap = egui::text::TextWrapping { max_width: max_w.max(8.0), max_rows: 1, break_anywhere, overflow_character: Some('…') };
+    let galley = painter.layout_job(job);
+    let elided = galley.elided;
+    (galley, elided)
+}
+
+/// [`Sense`] for hand-painted static text: hover, plus drag-to-select when the style allows
+/// selectable labels (matching `egui::Label`, which never takes keyboard focus for selection).
+#[must_use]
+pub(crate) fn static_text_sense(ui: &Ui) -> Sense {
+    if ui.style().interaction.selectable_labels { Sense::click_and_drag() - Sense::FOCUSABLE } else { Sense::hover() }
+}
+
+/// Paint hand-laid-out static text so it can be selected and copied like an `egui::Label`.
+///
+/// `resp` must come from an allocation made with [`static_text_sense`].
+pub(crate) fn paint_static_text(ui: &Ui, resp: &Response, pos: Pos2, galley: Arc<Galley>, color: Color32) {
+    if ui.style().interaction.selectable_labels {
+        egui::text_selection::LabelSelectionState::label_text_selection(ui, resp, pos, galley, color, Stroke::NONE);
+    } else {
+        ui.painter().galley(pos, galley, color);
+    }
+}
+
+/// Check if an upcoming `size` slot intersects the visible clip rectangle.
+#[must_use]
+pub(super) fn slot_visible_in_clip(ui: &Ui, meta: Option<&FrameInspectMeta>, size: Vec2) -> bool {
+    let clip = match meta {
+        Some(m) if m.viewport_rect.is_positive() => ui.clip_rect().intersect(m.viewport_rect),
+        _ => ui.clip_rect(),
+    };
+    let top_left = ui.cursor().min;
+    let rect = Rect::from_min_size(top_left, size);
+    rect.bottom() >= clip.top() && rect.top() <= clip.bottom() && rect.right() >= clip.left() && rect.left() <= clip.right()
+}
+
+/// Paint a single-line plain elided, selectable label without `FrameInspectMeta` registration.
+pub(super) fn plain_clipped_label(ui: &mut Ui, text: &str, max_w: f32, min_h: f32, font: FontId, color: Color32, skip_offscreen: bool) {
+    let (galley, elided) = elided_galley(ui.painter(), text, font, color, max_w.max(12.0), false);
+    let h = galley.size().y.max(min_h);
+    let w = galley.size().x.min(max_w).max(4.0);
+    let size = Vec2::new(w, h);
+    if skip_offscreen && !slot_visible_in_clip(ui, None, size) {
+        ui.allocate_space(size);
+        return;
+    }
+    let (rect, resp) = ui.allocate_exact_size(size, static_text_sense(ui));
+    paint_static_text(ui, &resp, Pos2::new(rect.left(), rect.center().y - galley.size().y * 0.5), galley, color);
+    if elided {
+        let tokens = Tokens::get(ui.ctx());
+        let _ = show_tooltip_for_control(&resp, &tokens, text, elided, TooltipSpec::new(text));
+    }
+}
+
+/// Configuration for [`clipped_label`].
+pub(super) struct ClippedLabelSpec<'a> {
+    pub widget_id: &'a str,
+    pub role: &'a str,
+    pub text: &'a str,
+    pub max_w: f32,
+    pub fixed_width: bool,
+    pub min_h: f32,
+    pub font: FontId,
+    pub color: Color32,
+    pub z_layer: ZLayer,
+    pub tooltip: Option<&'a str>,
+    pub record_meta: bool,
+    pub record_value: bool,
+    pub skip_offscreen: bool,
+}
+
+/// Render a single-line elided, selectable label with AccessKit role, truncation tooltip, and optional `FrameInspectMeta`.
+pub(super) fn clipped_label(ui: &mut Ui, meta: &mut FrameInspectMeta, spec: ClippedLabelSpec<'_>) -> Option<Response> {
+    let max_w = spec.max_w.max(16.0);
+    let (galley, ellipsized) = elided_galley(ui.painter(), spec.text, spec.font, spec.color, max_w, false);
+    let h = if spec.fixed_width { spec.min_h } else { galley.size().y.max(spec.min_h) };
+    let w = if spec.fixed_width { max_w } else { galley.size().x.min(max_w) };
+    let size = Vec2::new(w, h);
+    if spec.skip_offscreen && !slot_visible_in_clip(ui, None, size) {
+        ui.allocate_space(size);
+        return None;
+    }
+    let (rect, resp) = ui.allocate_exact_size(size, static_text_sense(ui));
+    paint_static_text(ui, &resp, Pos2::new(rect.left(), rect.center().y - galley.size().y * 0.5), galley, spec.color);
+    let full = spec.text.to_owned();
+    let enabled = ui.is_enabled();
+    resp.widget_info(move || WidgetInfo::labeled(Role::Label, enabled, full.clone()));
+    let tokens = Tokens::get(ui.ctx());
+    let resp = show_resolved_tooltip(ui, &tokens, resp, enabled, None, ellipsized, spec.text, spec.tooltip, TooltipMode::Standard);
+    if spec.record_meta {
+        let value = spec.record_value.then(|| json!(spec.text));
+        record_visible_viewport(
+            ui,
+            meta,
+            &resp,
+            FrameInspectEntryInput {
+                widget_id: spec.widget_id,
+                role: spec.role,
+                label: spec.text,
+                command_id: None,
+                value,
+                enabled,
+                disabled_reason: None,
+                z_layer: spec.z_layer,
+                ellipsized,
+                full_label: ellipsized.then_some(spec.text),
+            },
+        );
+    }
+    Some(resp)
+}
+
+/// Width sizing strategy for [`styled_button`].
+#[derive(Debug, Clone, Copy)]
+pub(super) enum ButtonWidth {
+    /// Allocate exact width `w` (clamped to `>= 20.0`).
+    Fixed(f32),
+    /// Fit text width plus horizontal padding `pad_x`, clamped to `[min_w.min(max_w), max_w]`.
+    FitText { min_w: f32, max_w: f32, pad_x: f32 },
+}
+
+/// Text alignment inside [`styled_button`].
+#[derive(Debug, Clone, Copy)]
+pub(super) enum ButtonTextAlign {
+    Center,
+    Left(f32),
+}
+
+/// Configuration for [`styled_button`], unifying hand-painted buttons, pills, chips, and segmented tabs.
+pub(super) struct StyledButtonSpec<'a> {
+    pub widget_id: &'a str,
+    pub role: &'a str,
+    pub a11y_role: Role,
+    pub a11y_selectable: bool,
+    pub label: &'a str,
+    pub tooltip: Option<&'a str>,
+    pub command_id: Option<&'a str>,
+    pub width: ButtonWidth,
+    pub height: f32,
+    pub font_size: f32,
+    pub radius: u8,
+    pub text_align: ButtonTextAlign,
+    pub break_anywhere: bool,
+    pub primary: bool,
+    pub selected: bool,
+    pub enabled: bool,
+    pub accent_text_when_selected: bool,
+    pub border_override: Option<Color32>,
+    pub value: Option<Value>,
+    pub disabled_reason: Option<&'a str>,
+    pub z_layer: ZLayer,
+    pub skip_offscreen: bool,
+    pub clip_interact_to_viewport: bool,
+    pub tooltip_mode: TooltipMode,
+}
+
+/// Render a token-styled hand-painted button/pill/chip with elided text, AccessKit metadata,
+/// hover tooltip, and [`FrameInspectMeta`] registration.
+pub(super) fn styled_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: StyledButtonSpec<'_>) -> (Option<Response>, bool) {
+    styled_button_with_tooltip(ui, tokens, meta, spec, None)
+}
+
+/// Render a token-styled button/pill/chip with an optional explicit structured [`TooltipSpec`].
+pub(super) fn styled_button_with_tooltip(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: StyledButtonSpec<'_>,
+    tooltip_override: Option<TooltipSpec<'_>>,
+) -> (Option<Response>, bool) {
+    styled_button_impl(ui, tokens, meta, spec, tooltip_override, None)
+}
+
+/// Render a token-styled button/pill/chip with an explicit accessible label override (e.g. full
+/// file path for disambiguated recent items, `PR118-05`).
+pub(super) fn styled_button_with_a11y_label(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: StyledButtonSpec<'_>,
+    a11y_label_override: Option<&str>,
+) -> (Option<Response>, bool) {
+    styled_button_impl(ui, tokens, meta, spec, None, a11y_label_override)
+}
+
+fn styled_button_impl(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: StyledButtonSpec<'_>,
+    tooltip_override: Option<TooltipSpec<'_>>,
+    a11y_label_override: Option<&str>,
+) -> (Option<Response>, bool) {
+    let fg = if !spec.enabled {
+        tokens.text_disabled
+    } else if spec.primary {
+        tokens.on_accent
+    } else if spec.selected {
+        if spec.accent_text_when_selected { tokens.selected_accent_text() } else { tokens.text_strong }
+    } else {
+        tokens.text_primary
+    };
+
+    let (w, text_max_w) = match spec.width {
+        ButtonWidth::Fixed(fw) => {
+            let clamped = fw.max(20.0);
+            let pad = match spec.text_align {
+                ButtonTextAlign::Left(l) => (l * 2.0).max(12.0),
+                ButtonTextAlign::Center => 14.0,
+            };
+            (clamped, (clamped - pad).max(12.0))
+        }
+        ButtonWidth::FitText { min_w, max_w, pad_x } => {
+            let max_w = max_w.max(12.0);
+            let (probe, _) =
+                elided_galley(ui.painter(), spec.label, FontId::proportional(spec.font_size), fg, (max_w - pad_x).max(12.0), spec.break_anywhere);
+            let computed = (probe.size().x + pad_x).clamp_or_lo(min_w.min(max_w), max_w);
+            (computed, (computed - pad_x).max(12.0))
+        }
+    };
+
+    let size = Vec2::new(w, spec.height);
+    if spec.skip_offscreen {
+        let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+        let row_top = ui.cursor().top();
+        let row_bot = row_top + spec.height;
+        let can_skip_top = !ui.layout().main_wrap() || ui.available_width() >= w;
+        if row_top > vis_clip.bottom() || (can_skip_top && row_bot < vis_clip.top()) {
+            ui.allocate_space(size);
+            return (None, false);
+        }
+    }
+
+    let (rect, visible, mut resp) = if spec.clip_interact_to_viewport {
+        let rect = ui.allocate_space(size).1;
+        let visible = rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect);
+        if !visible.is_positive() || visible.width() < 4.0 || visible.height() < 4.0 {
+            return (None, false);
+        }
+        let resp = ui.interact(
+            visible,
+            ui.make_persistent_id(("egui_shell.ui_kit_btn", spec.widget_id)),
+            if spec.enabled { Sense::click() } else { Sense::hover() },
+        );
+        (rect, visible, resp)
+    } else {
+        let (rect, resp) = ui.allocate_exact_size(size, if spec.enabled { Sense::click() } else { Sense::hover() });
+        let resp = if spec.enabled { resp } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
+        (rect, rect.intersect(ui.clip_rect()), resp)
+    };
+
+    let layout_w =
+        if spec.clip_interact_to_viewport && visible.width() < rect.width() - 0.5 { (visible.width() - 14.0).max(4.0) } else { text_max_w };
+    let (galley, ellipsized) = elided_galley(ui.painter(), spec.label, FontId::proportional(spec.font_size), fg, layout_w, spec.break_anywhere);
+
+    let (bg, border) = button_colors(tokens, spec.primary, spec.selected, spec.enabled, resp.hovered(), spec.border_override);
+    let stroke_w = if spec.border_override.is_some() { 1.5 } else { 1.0 };
+    let r = CornerRadius::same(spec.radius);
+    let painter = if spec.clip_interact_to_viewport { ui.painter().with_clip_rect(visible) } else { ui.painter().clone() };
+    painter.rect(rect, r, bg, Stroke::new(stroke_w, border), StrokeKind::Inside);
+
+    let clip_inner = if spec.clip_interact_to_viewport { visible } else { rect.shrink(3.0).intersect(ui.clip_rect()) };
+    let text_pos = match spec.text_align {
+        ButtonTextAlign::Center => {
+            let base = if spec.clip_interact_to_viewport { visible } else { rect };
+            Pos2::new(base.left() + ((base.width() - galley.size().x) * 0.5).max(3.0), rect.center().y - galley.size().y * 0.5)
+        }
+        ButtonTextAlign::Left(pad_l) => {
+            let base_left = if spec.clip_interact_to_viewport { visible.min.x } else { rect.left() };
+            Pos2::new(base_left + pad_l, rect.center().y - galley.size().y * 0.5)
+        }
+    };
+    if !spec.clip_interact_to_viewport || galley.size().x <= visible.width() - 8.0 || ellipsized {
+        ui.painter().with_clip_rect(clip_inner).galley(text_pos, galley, fg);
+    }
+
+    let a11y_label = a11y_label_override.unwrap_or(spec.label).to_owned();
+    let enabled = spec.enabled;
+    let selected = spec.selected;
+    let a11y_role = spec.a11y_role;
+    if spec.a11y_selectable {
+        resp.widget_info(move || WidgetInfo::selected(a11y_role, enabled, selected, a11y_label.clone()));
+    } else {
+        resp.widget_info(move || WidgetInfo::labeled(a11y_role, enabled, a11y_label.clone()));
+    }
+
+    resp = if let Some(spec_override) = tooltip_override {
+        show_tooltip_for_control_with_mode(&resp, tokens, spec.label, ellipsized, spec_override, spec.tooltip_mode)
+    } else {
+        show_resolved_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, ellipsized, spec.label, spec.tooltip, spec.tooltip_mode)
+    };
+
+    let entry = FrameInspectEntryInput {
+        widget_id: spec.widget_id,
+        role: spec.role,
+        label: spec.label,
+        command_id: spec.command_id,
+        value: spec.value,
+        enabled: spec.enabled,
+        disabled_reason: (!spec.enabled).then_some(spec.disabled_reason).flatten(),
+        z_layer: spec.z_layer,
+        ellipsized,
+        full_label: ellipsized.then_some(spec.label),
+    };
+    if spec.clip_interact_to_viewport {
+        meta.record_response_with_unclipped(ui, &resp, rect, entry);
+    } else {
+        record_visible_viewport(ui, meta, &resp, entry);
+    }
+
+    let clicked = spec.enabled && resp.clicked();
+    (Some(resp), clicked)
+}
+
+fn button_colors(
+    tokens: &Tokens,
+    primary: bool,
+    selected: bool,
+    enabled: bool,
+    hovered: bool,
+    border_override: Option<Color32>,
+) -> (Color32, Color32) {
+    if !enabled {
+        return (tokens.panel_bg, tokens.divider);
+    }
+    let bg = if primary {
+        if hovered { tokens.accent_hover } else { tokens.accent_strong }
+    } else if selected {
+        tokens.active_bg
+    } else if hovered {
+        tokens.hover_bg
+    } else {
+        tokens.button_bg
+    };
+    let border = if let Some(ov) = border_override {
+        ov
+    } else if primary {
+        if hovered { tokens.hover_border } else { tokens.accent_strong }
+    } else if selected {
+        tokens.accent
+    } else if hovered {
+        tokens.hover_border
+    } else {
+        tokens.button_border
+    };
+    (bg, border)
+}
+
+/// Configuration for [`choice_row`] (checkbox or radio button with elided label).
+pub(super) struct ChoiceRowSpec<'a> {
+    pub widget_id: &'a str,
+    pub label: &'a str,
+    pub checked: bool,
+    pub is_radio: bool,
+    pub enabled: bool,
+    pub disabled_reason: Option<&'a str>,
+    pub font_size: f32,
+    pub row_height: f32,
+    pub z_layer: ZLayer,
+    pub value: Value,
+    pub tooltip_mode: TooltipMode,
+}
+
+/// Render a token-styled checkbox or radio choice row with elided label, AccessKit metadata, and `FrameInspectMeta`.
+pub(super) fn choice_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ChoiceRowSpec<'_>) -> bool {
+    choice_row_with_tooltip(ui, tokens, meta, spec, None)
+}
+
+/// Render a token-styled checkbox or radio choice row with an optional concise hover-help tooltip.
+pub(super) fn choice_row_with_tooltip(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: ChoiceRowSpec<'_>,
+    custom_tip: Option<&str>,
+) -> bool {
+    let avail_w = ui.available_width().max(48.0);
+    let fg = if spec.enabled { tokens.text_primary } else { tokens.text_disabled };
+    let (galley, ellipsized) = elided_galley(ui.painter(), spec.label, FontId::proportional(spec.font_size), fg, (avail_w - 24.0).max(16.0), false);
+    let row_w = (24.0 + galley.size().x).min(avail_w);
+    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+    let row_top = ui.cursor().top();
+    let row_bot = row_top + spec.row_height;
+    if row_top > vis_clip.bottom() || row_bot < vis_clip.top() {
+        ui.allocate_space(Vec2::new(row_w, spec.row_height));
+        return false;
+    }
+
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, spec.row_height), if spec.enabled { Sense::click() } else { Sense::hover() });
+    let resp = if spec.enabled { resp } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
+    let bx = Rect::from_min_size(Pos2::new(rect.left() + 1.0, rect.center().y - 6.5), Vec2::splat(13.0));
+    let border = if !spec.enabled {
+        tokens.divider
+    } else if spec.checked {
+        tokens.accent
+    } else if resp.hovered() {
+        tokens.text_primary
+    } else {
+        tokens.input_border
+    };
+
+    if spec.is_radio {
+        let c = bx.center();
+        ui.painter().circle(c, 6.0, if spec.checked && spec.enabled { tokens.accent_strong } else { tokens.input_bg }, Stroke::new(1.0, border));
+        if spec.checked {
+            ui.painter().circle_filled(c, 2.5, if spec.enabled { tokens.on_accent } else { tokens.text_disabled });
+        }
+    } else {
+        let radius = CornerRadius::same(tokens.metrics.radius_sm);
+        ui.painter().rect_filled(bx, radius, if spec.checked && spec.enabled { tokens.accent_strong } else { tokens.input_bg });
+        ui.painter().rect_stroke(bx, radius, Stroke::new(1.0, border), StrokeKind::Inside);
+        if spec.checked {
+            let ck = if spec.enabled { tokens.on_accent } else { tokens.text_disabled };
+            let p0 = Pos2::new(bx.left() + 3.0, bx.center().y);
+            let p1 = Pos2::new(bx.center().x - 1.0, bx.bottom() - 3.5);
+            let p2 = Pos2::new(bx.right() - 3.0, bx.top() + 3.0);
+            ui.painter().line_segment([p0, p1], Stroke::new(1.6, ck));
+            ui.painter().line_segment([p1, p2], Stroke::new(1.6, ck));
+        }
+    }
+
+    let text_rect = Rect::from_min_max(Pos2::new(bx.right() + 5.0, rect.top()), rect.max);
+    ui.painter().with_clip_rect(text_rect.intersect(ui.clip_rect())).galley(
+        Pos2::new(bx.right() + 5.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        fg,
+    );
+
+    let ak_role = if spec.is_radio { Role::RadioButton } else { Role::CheckBox };
+    let ak_name = spec.label.to_owned();
+    let enabled = spec.enabled;
+    let checked = spec.checked;
+    resp.widget_info(move || WidgetInfo::selected(ak_role, enabled, checked, ak_name.clone()));
+
+    let resp = show_resolved_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, ellipsized, spec.label, custom_tip, spec.tooltip_mode);
+
+    record_visible_viewport(
+        ui,
+        meta,
+        &resp,
+        FrameInspectEntryInput {
+            widget_id: spec.widget_id,
+            role: if spec.is_radio { "radio" } else { "checkbox" },
+            label: spec.label,
+            command_id: None,
+            value: Some(spec.value),
+            enabled: spec.enabled,
+            disabled_reason: spec.disabled_reason,
+            z_layer: spec.z_layer,
+            ellipsized,
+            full_label: ellipsized.then_some(spec.label),
+        },
+    );
+    spec.enabled && resp.clicked()
+}
+
+/// Configuration for [`segmented_control`] (`docs/design-language.md` §7).
+pub(super) struct SegmentedOption<'a> {
+    pub widget_id: &'a str,
+    pub label: &'a str,
+    pub tooltip: Option<&'a str>,
+    pub value: Option<Value>,
+}
+
+/// Render an equal-width segmented control on a shared `surface_recessed` track with `FrameInspectMeta` recording.
+pub(super) fn segmented_control(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    options: &[SegmentedOption<'_>],
+    selected: usize,
+    enabled: bool,
+    z_layer: ZLayer,
+) -> Option<usize> {
+    if options.is_empty() {
+        return None;
+    }
+    let m = tokens.metrics;
+    let count = options.len();
+    let total_w = ui.available_width().max(m.min_hit_target_pt * (count as f32) + m.space_xs);
+    let track_h = m.min_hit_target_pt + m.space_xs;
+    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+    let row_top = ui.cursor().top();
+    if row_top >= vis_clip.bottom() || row_top + track_h <= vis_clip.top() {
+        ui.allocate_space(Vec2::new(total_w, track_h));
+        return None;
+    }
+    let (track_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, track_h), Sense::hover());
+    let track_r = CornerRadius::same(m.radius_md);
+    ui.painter().rect_filled(track_rect, track_r, tokens.surface_recessed);
+    if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+        ui.painter().rect_stroke(track_rect, track_r, Stroke::new(m.stroke_thin_pt, tokens.border), StrokeKind::Inside);
+    }
+    let inner = track_rect.shrink(m.space_xxs);
+    let seg_w = (inner.width() / (count as f32)).max(m.min_hit_target_pt);
+    let seg_r = CornerRadius::same(m.radius_sm);
+    let mut clicked = None;
+    for (idx, opt) in options.iter().enumerate() {
+        let seg_rect = Rect::from_min_size(Pos2::new(inner.left() + seg_w * (idx as f32), inner.top()), Vec2::new(seg_w, inner.height()));
+        let mut resp =
+            ui.interact(seg_rect, ui.make_persistent_id(("egui_shell.seg", opt.widget_id)), if enabled { Sense::click() } else { Sense::hover() });
+        let is_sel = idx == selected;
+        if is_sel {
+            ui.painter().rect_filled(seg_rect, seg_r, tokens.surface_bg);
+            let border_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.accent } else { tokens.border };
+            ui.painter().rect_stroke(seg_rect, seg_r, Stroke::new(m.stroke_thin_pt, border_col), StrokeKind::Inside);
+        } else if enabled && resp.hovered() {
+            ui.painter().rect_filled(seg_rect, seg_r, tokens.hover_bg);
+        }
+        let fg = if !enabled {
+            tokens.text_disabled
+        } else if is_sel {
+            tokens.text_strong
+        } else {
+            tokens.text_primary
+        };
+        let (galley, ellipsized) =
+            elided_galley(ui.painter(), opt.label, FontId::proportional(m.font_ui_body_pt), fg, (seg_w - m.space_md).max(8.0), false);
+        ui.painter().with_clip_rect(seg_rect.shrink(m.space_xxs)).galley(
+            Pos2::new(seg_rect.center().x - galley.size().x * 0.5, seg_rect.center().y - galley.size().y * 0.5),
+            galley,
+            fg,
+        );
+        let a11y_label = opt.label.to_owned();
+        resp.widget_info(move || WidgetInfo::selected(Role::RadioButton, enabled, is_sel, a11y_label.clone()));
+        resp = show_resolved_tooltip(ui, tokens, resp, enabled, None, ellipsized, opt.label, opt.tooltip, TooltipMode::Standard);
+        record_visible_viewport(
+            ui,
+            meta,
+            &resp,
+            FrameInspectEntryInput {
+                widget_id: opt.widget_id,
+                role: "radio",
+                label: opt.label,
+                command_id: None,
+                value: opt.value.clone().or_else(|| Some(json!({ "selected": is_sel }))),
+                enabled,
+                disabled_reason: None,
+                z_layer,
+                ellipsized,
+                full_label: ellipsized.then_some(opt.label),
+            },
+        );
+        if enabled && resp.clicked() {
+            clicked = Some(idx);
+        }
+    }
+    clicked
+}
+
+/// Specification for one tab inside [`underline_tab_bar`].
+pub(super) struct UnderlineTabSpec<'a> {
+    pub widget_id: &'a str,
+    pub label: &'a str,
+    pub tooltip: Option<&'a str>,
+}
+
+/// Render borderless full-word underline panel tabs with a `2 pt` bottom accent indicator (`R20.2` / `R20.4`).
+pub(super) fn underline_tab_bar(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    tabs: &[UnderlineTabSpec<'_>],
+    current: usize,
+    z_layer: ZLayer,
+) -> Option<usize> {
+    if tabs.is_empty() {
+        return None;
+    }
+    let m = tokens.metrics;
+    let mut clicked = None;
+    let avail_w = ui.available_width().max(m.min_hit_target_pt);
+    let tab_h = m.min_toolbar_target_pt;
+    let gap = m.space_md;
+    let total_gaps = gap * (tabs.len().saturating_sub(1) as f32);
+    let measured: Vec<f32> = tabs
+        .iter()
+        .map(|tab| {
+            let g = ui.painter().layout_no_wrap(tab.label.to_owned(), FontId::proportional(m.font_ui_body_pt), tokens.text_primary);
+            (g.size().x + m.space_xs).max(m.min_hit_target_pt)
+        })
+        .collect();
+    let sum_w: f32 = measured.iter().sum::<f32>() + total_gaps;
+    let compact = sum_w > avail_w;
+    let font_pt = if compact { m.font_ui_small_pt } else { m.font_ui_body_pt };
+    let used_gap = if compact { m.space_xs } else { gap };
+
+    // Measure actual widths at `font_pt` and partition into rows strictly bounded by `avail_w`
+    // so long localized tab labels wrap cleanly without widening the parent dock (`R10.55`).
+    let tab_widths: Vec<f32> = tabs
+        .iter()
+        .map(|tab| {
+            let g = ui.painter().layout_no_wrap(tab.label.to_owned(), FontId::proportional(font_pt), tokens.text_primary);
+            (g.size().x + m.space_xs).max(m.min_hit_target_pt).min(avail_w)
+        })
+        .collect();
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut cur_row: Vec<usize> = Vec::new();
+    let mut cur_w = 0.0_f32;
+    for (idx, &w) in tab_widths.iter().enumerate() {
+        let next_w = if cur_row.is_empty() { w } else { cur_w + used_gap + w };
+        if !cur_row.is_empty() && next_w > avail_w {
+            rows.push(std::mem::take(&mut cur_row));
+            cur_w = w;
+            cur_row.push(idx);
+        } else {
+            cur_w = next_w;
+            cur_row.push(idx);
+        }
+    }
+    if !cur_row.is_empty() {
+        rows.push(cur_row);
+    }
+
+    for row in rows {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = used_gap;
+            for idx in row {
+                let tab = &tabs[idx];
+                let sel = idx == current;
+                let w = tab_widths[idx];
+                let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, tab_h), Sense::click());
+                let fg = if sel || resp.hovered() { tokens.text_strong } else { tokens.text_muted };
+                if !sel && resp.hovered() {
+                    ui.painter().rect_filled(rect.shrink(m.space_xxs), CornerRadius::same(m.radius_sm), tokens.hover_bg);
+                }
+                let text_budget = (w - m.space_xs).max(m.space_md);
+                let (galley, ellipsized) = elided_galley(ui.painter(), tab.label, FontId::proportional(font_pt), fg, text_budget, false);
+                ui.painter().with_clip_rect(rect).galley(
+                    Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5 - 1.0),
+                    galley,
+                    fg,
+                );
+                if sel {
+                    ui.painter().rect_filled(
+                        Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - m.stroke_focus_pt), rect.right_bottom()),
+                        CornerRadius::same(1),
+                        tokens.accent,
+                    );
+                }
+                let a11y_label = tab.label.to_owned();
+                resp.widget_info(move || WidgetInfo::selected(Role::Tab, true, sel, a11y_label.clone()));
+                if let Some(tip) = tab.tooltip {
+                    resp = show_tooltip_for_control(&resp, tokens, tab.label, ellipsized, TooltipSpec::new(tab.label).with_summary(tip));
+                } else if ellipsized {
+                    resp = show_tooltip_for_control(&resp, tokens, tab.label, true, TooltipSpec::new(tab.label));
+                }
+                record_visible_viewport(
+                    ui,
+                    meta,
+                    &resp,
+                    FrameInspectEntryInput {
+                        widget_id: tab.widget_id,
+                        role: "tab",
+                        label: tab.label,
+                        command_id: None,
+                        value: Some(json!({ "selected": sel })),
+                        enabled: true,
+                        disabled_reason: None,
+                        z_layer,
+                        ellipsized,
+                        full_label: ellipsized.then_some(tab.label),
+                    },
+                );
+                if resp.clicked() {
+                    clicked = Some(idx);
+                }
+            }
+        });
+    }
+    clicked
+}
+
+/// Render a borderless ghost action button with `FrameInspectMeta` recording (`docs/design-language.md` §7).
+#[allow(dead_code, clippy::too_many_arguments)]
+pub(super) fn ghost_action_button(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    label: &str,
+    command_id: Option<&str>,
+    selected: bool,
+    enabled: bool,
+    z_layer: ZLayer,
+) -> (Response, bool) {
+    let m = tokens.metrics;
+    let fg = if !enabled {
+        tokens.text_disabled
+    } else if selected {
+        tokens.selected_accent_text()
+    } else {
+        tokens.text_primary
+    };
+    let (galley, ellipsized) =
+        elided_galley(ui.painter(), label, FontId::proportional(m.font_ui_body_pt), fg, ui.available_width().max(m.min_hit_target_pt), false);
+    let w = (galley.size().x + m.space_lg).max(m.min_hit_target_pt);
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, m.min_hit_target_pt), if enabled { Sense::click() } else { Sense::hover() });
+    let r = CornerRadius::same(m.radius_md);
+    let bg = if !enabled {
+        Color32::TRANSPARENT
+    } else if resp.is_pointer_button_down_on() || selected {
+        tokens.active_bg
+    } else if resp.hovered() {
+        tokens.hover_bg
+    } else {
+        Color32::TRANSPARENT
+    };
+    if bg != Color32::TRANSPARENT {
+        ui.painter().rect_filled(rect, r, bg);
+    }
+    if enabled && (selected || resp.hovered()) && matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+        let sc = if selected { tokens.accent } else { tokens.hover_border };
+        ui.painter().rect_stroke(rect, r, Stroke::new(m.stroke_thin_pt, sc), StrokeKind::Inside);
+    }
+    ui.painter().galley(Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5), galley, fg);
+    let a11y_label = label.to_owned();
+    resp.widget_info(move || {
+        if selected {
+            WidgetInfo::selected(Role::Button, enabled, true, a11y_label.clone())
+        } else {
+            WidgetInfo::labeled(Role::Button, enabled, a11y_label.clone())
+        }
+    });
+    if ellipsized {
+        resp = show_tooltip(&resp, tokens, TooltipSpec::new(label));
+    }
+    record_visible_viewport_ranked(
+        ui,
+        meta,
+        &resp,
+        FrameInspectEntryInput {
+            widget_id,
+            role: "button",
+            label,
+            command_id,
+            value: selected.then(|| json!({ "selected": true })),
+            enabled,
+            disabled_reason: None,
+            z_layer,
+            ellipsized,
+            full_label: ellipsized.then_some(label),
+        },
+        ActionRank::Secondary,
+    );
+    let clicked = enabled && resp.clicked();
+    (resp, clicked)
+}
+
+/// Record a widget in `meta` only when its interaction rect is visible in `ui.clip_rect()` and `meta.viewport_rect`.
+pub(super) fn record_visible_viewport(ui: &Ui, meta: &mut FrameInspectMeta, resp: &Response, input: FrameInspectEntryInput<'_>) {
+    let clipped = if meta.viewport_rect.is_positive() {
+        resp.interact_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect)
+    } else {
+        resp.interact_rect.intersect(ui.clip_rect())
+    };
+    if clipped.is_positive() {
+        meta.record_response(ui, resp, input);
+    }
+}
+
+fn record_visible_viewport_ranked(ui: &Ui, meta: &mut FrameInspectMeta, resp: &Response, input: FrameInspectEntryInput<'_>, rank: ActionRank) {
+    let clipped = if meta.viewport_rect.is_positive() {
+        resp.interact_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect)
+    } else {
+        resp.interact_rect.intersect(ui.clip_rect())
+    };
+    if clipped.is_positive() {
+        meta.record_ranked_response(ui, resp, input, rank);
+    }
+}
+
+/// Record a widget in `meta` only when its interaction rect intersects `ui.clip_rect()`.
+pub(super) fn record_if_visible(ui: &Ui, resp: &Response, meta: &mut FrameInspectMeta, input: FrameInspectEntryInput<'_>) {
+    let clipped = resp.interact_rect.intersect(ui.clip_rect());
+    if clipped.width() > 0.0 && clipped.height() > 0.0 {
+        meta.record_response(ui, resp, input);
+    }
+}
+
+/// Shared selectable pill button used across import/transform modals.
+pub(super) fn choice_pill(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool, enabled: bool) -> Response {
+    let mut text = egui::RichText::new(label);
+    if selected {
+        text = text.color(tokens.text_strong).strong();
+    }
+    ui.add_enabled(enabled, egui::Button::new(text).selected(selected))
+}
+
+/// Configuration for [`modal_button`] (shared by `app_modals` and `graph_modals`).
+pub(super) struct ModalButtonSpec<'a> {
+    pub widget_id: &'a str,
+    pub label: &'a str,
+    pub command_id: Option<&'a str>,
+    pub selected: bool,
+    pub primary: bool,
+    pub enabled: bool,
+    pub disabled_reason: Option<&'a str>,
+    pub ranked: bool,
+}
+
+/// Render an `egui::Button` for modal dialogs with `R15.10` token styling and `FrameInspectMeta` recording.
+pub(super) fn modal_button(ui: &mut Ui, meta: &mut FrameInspectMeta, spec: ModalButtonSpec<'_>, tokens: &Tokens) -> Response {
+    let btn = if spec.primary && spec.enabled {
+        egui::Button::new(egui::RichText::new(spec.label).color(tokens.on_accent))
+            .fill(tokens.accent_strong)
+            .stroke(Stroke::new(1.0, tokens.accent_strong))
+    } else if spec.selected {
+        egui::Button::new(spec.label).fill(tokens.active_bg).stroke(Stroke::new(1.0, tokens.accent))
+    } else {
+        egui::Button::new(spec.label)
+    };
+    let mut resp = ui.add_enabled(spec.enabled, btn);
+    if let Some(reason) = spec.disabled_reason {
+        resp = show_tooltip(&resp, tokens, TooltipSpec::new(spec.label).with_disabled_reason(reason));
+    }
+    let clipped = resp.interact_rect.intersect(ui.clip_rect());
+    if clipped.width() > 0.0 && clipped.height() > 0.0 {
+        let entry = FrameInspectEntryInput {
+            widget_id: spec.widget_id,
+            role: "button",
+            label: spec.label,
+            command_id: spec.command_id,
+            value: Some(json!({ "selected": spec.selected })),
+            enabled: spec.enabled,
+            disabled_reason: spec.disabled_reason,
+            z_layer: ZLayer::ModalDialog,
+            ellipsized: false,
+            full_label: None,
+        };
+        if spec.ranked {
+            let rank = if spec.primary { ActionRank::Primary } else { ActionRank::Secondary };
+            meta.record_ranked_response(ui, &resp, entry, rank);
+        } else {
+            meta.record_response(ui, &resp, entry);
+        }
+    }
+    resp
+}
+
+/// Draw a dashed 4 pt / 3 pt rectangular outline around `rect` (used for High Contrast unfocused emphasis).
+pub(super) fn paint_dashed_rect_stroke(painter: &egui::Painter, rect: egui::Rect, stroke: Stroke) {
+    let r = rect.shrink(stroke.width * 0.5);
+    if r.width() <= 0.0 || r.height() <= 0.0 {
+        return;
+    }
+    let dash = 4.0_f32;
+    let step = dash + 3.0_f32;
+    let edges =
+        [(r.left_top(), r.right_top()), (r.right_top(), r.right_bottom()), (r.right_bottom(), r.left_bottom()), (r.left_bottom(), r.left_top())];
+    for (p0, p1) in edges {
+        let delta = p1 - p0;
+        let len = delta.length();
+        if len <= f32::EPSILON {
+            continue;
+        }
+        let dir = delta / len;
+        let mut t = 0.0_f32;
+        while t < len {
+            let t1 = (t + dash).min(len);
+            painter.line_segment([p0 + dir * t, p0 + dir * t1], stroke);
+            t += step;
+        }
+    }
+}
+
+/// Render a borderless underline tab button of width `width_pt` with active `2.0 pt` accent underline.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn underline_tab_button(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    label: &str,
+    width_pt: f32,
+    height_pt: f32,
+    selected: bool,
+    enabled: bool,
+    value: Option<serde_json::Value>,
+) -> (Response, bool) {
+    let desired = egui::vec2(width_pt.max(tokens.metrics.min_hit_target_pt), height_pt.max(tokens.metrics.min_hit_target_pt));
+    let (rect, mut resp) = ui.allocate_exact_size(desired, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    let hovered = enabled && resp.hovered();
+    if ui.is_rect_visible(rect) {
+        let bg = if hovered { tokens.hover_bg } else { Color32::TRANSPARENT };
+        if bg != Color32::TRANSPARENT {
+            ui.painter().rect_filled(rect, CornerRadius::same(tokens.metrics.radius_sm), bg);
+        }
+        let text_color = if !enabled {
+            tokens.text_disabled
+        } else if selected {
+            tokens.text_strong
+        } else if hovered {
+            tokens.text_primary
+        } else {
+            tokens.text_muted
+        };
+        let font_id = if selected && super::fonts::has_bold_font(ui.ctx()) {
+            FontId::new(tokens.metrics.font_ui_small_pt, egui::FontFamily::Name(super::fonts::BOLD_FONT_FAMILY.into()))
+        } else {
+            FontId::proportional(tokens.metrics.font_ui_small_pt)
+        };
+        let pad_x = tokens.metrics.space_sm.max(8.0);
+        let max_text_w = (rect.width() - pad_x * 2.0).max(8.0);
+        let (galley, elided) = elided_galley(ui.painter(), label, font_id, text_color, max_text_w, false);
+        let text_pos = egui::Pos2::new(rect.left() + pad_x, rect.center().y - galley.size().y * 0.5);
+        ui.painter().galley(text_pos, galley, text_color);
+        if selected {
+            let line_h = 2.0_f32;
+            let bar_rect = egui::Rect::from_min_max(
+                egui::Pos2::new(rect.left() + pad_x * 0.5, rect.bottom() - line_h),
+                egui::Pos2::new(rect.right() - pad_x * 0.5, rect.bottom()),
+            );
+            ui.painter().rect_filled(bar_rect, CornerRadius::ZERO, tokens.accent);
+        }
+        if elided {
+            resp = show_tooltip(&resp, tokens, TooltipSpec::new(label));
+        }
+        resp.widget_info(|| WidgetInfo::selected(Role::Tab, enabled, selected, label));
+        record_if_visible(
+            ui,
+            &resp,
+            meta,
+            FrameInspectEntryInput {
+                widget_id,
+                role: "tab",
+                label,
+                command_id: None,
+                value: Some(value.unwrap_or_else(|| json!({ "selected": selected }))),
+                enabled,
+                disabled_reason: (!enabled).then_some("disabled"),
+                z_layer: ZLayer::Workspace,
+                ellipsized: elided,
+                full_label: elided.then_some(label),
+            },
+        );
+    } else {
+        resp.widget_info(|| WidgetInfo::selected(Role::Tab, enabled, selected, label));
+    }
+    let clicked = enabled && resp.clicked();
+    (resp, clicked)
+}
+
+/// Render a modal tab button with `Role::Tab` AccessKit info and `FrameInspectMeta` recording.
+pub(super) fn modal_tab(ui: &mut Ui, meta: &mut FrameInspectMeta, widget_id: &str, label: &str, selected: bool, tokens: &Tokens) -> Response {
+    let btn = egui::Button::new(label)
+        .fill(if selected { tokens.active_bg } else { tokens.surface_bg })
+        .stroke(Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { tokens.accent } else { tokens.border }));
+    let resp = ui.add(btn);
+    resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, selected, label));
+    record_if_visible(
+        ui,
+        &resp,
+        meta,
+        FrameInspectEntryInput {
+            widget_id,
+            role: "tab",
+            label,
+            command_id: None,
+            value: Some(json!({ "selected": selected })),
+            enabled: true,
+            disabled_reason: None,
+            z_layer: ZLayer::ModalDialog,
+            ellipsized: false,
+            full_label: None,
+        },
+    );
+    resp
+}
+
+/// Record a modal checkbox response into `meta` when visible.
+pub(super) fn record_modal_checkbox(ui: &Ui, resp: &Response, meta: &mut FrameInspectMeta, widget_id: &str, label: &str, checked: bool) {
+    record_modal_checkbox_enabled(ui, resp, meta, widget_id, label, checked, true, None);
+}
+
+/// Record a modal checkbox response with explicit enablement metadata when visible.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn record_modal_checkbox_enabled(
+    ui: &Ui,
+    resp: &Response,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    label: &str,
+    checked: bool,
+    enabled: bool,
+    disabled_reason: Option<&str>,
+) {
+    record_if_visible(
+        ui,
+        resp,
+        meta,
+        FrameInspectEntryInput {
+            widget_id,
+            role: "checkbox",
+            label,
+            command_id: None,
+            value: Some(Value::Bool(checked)),
+            enabled,
+            disabled_reason,
+            z_layer: ZLayer::ModalDialog,
+            ellipsized: false,
+            full_label: None,
+        },
+    );
+}
+
+/// Record a modal text input response with `Role::TextInput` AccessKit info when visible.
+pub(super) fn record_modal_input(ui: &Ui, resp: &Response, meta: &mut FrameInspectMeta, widget_id: &str, label: &str, text: &str, enabled: bool) {
+    let ak_lbl = label.to_owned();
+    resp.widget_info(move || WidgetInfo::labeled(Role::TextInput, enabled, ak_lbl.clone()));
+    record_if_visible(
+        ui,
+        resp,
+        meta,
+        FrameInspectEntryInput {
+            widget_id,
+            role: "textbox",
+            label,
+            command_id: None,
+            value: Some(Value::String(text.to_owned())),
+            enabled,
+            disabled_reason: None,
+            z_layer: ZLayer::ModalDialog,
+            ellipsized: false,
+            full_label: None,
+        },
+    );
+}
+
+/// Record a modal static text label into `meta`.
+pub(super) fn record_modal_text(ui: &Ui, resp: &Response, meta: &mut FrameInspectMeta, widget_id: &str, text: &str) {
+    meta.record_modal_response(
+        ui,
+        resp,
+        FrameInspectEntryInput {
+            widget_id,
+            role: "text",
+            label: text,
+            command_id: None,
+            value: None,
+            enabled: true,
+            disabled_reason: None,
+            z_layer: ZLayer::ModalDialog,
+            ellipsized: false,
+            full_label: None,
+        },
+    );
+}
+
+/// Record a rendered widget response into [`FrameInspectMeta`] when visible in the viewport clip.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn record_widget(
+    ui: &Ui,
+    meta: &mut FrameInspectMeta,
+    resp: &Response,
+    widget_id: &str,
+    role: &str,
+    label: &str,
+    command_id: Option<&str>,
+    value: Option<Value>,
+    enabled: bool,
+    disabled_reason: Option<&str>,
+    z_layer: ZLayer,
+    ellipsized: bool,
+    full_label: Option<&str>,
+) {
+    record_visible_viewport(
+        ui,
+        meta,
+        resp,
+        FrameInspectEntryInput { widget_id, role, label, command_id, value, enabled, disabled_reason, z_layer, ellipsized, full_label },
+    );
+}
+
+/// Configuration for [`show_scrolled_modal`], used by `app_modals` dialogs.
+pub(super) struct ScrolledModalCfg<'a> {
+    pub tokens: &'a Tokens,
+    pub modal_id: egui::Id,
+    pub scroll_id: &'a str,
+    pub widget_id: &'a str,
+    pub title: &'a str,
+    pub inner_w: f32,
+    pub max_h: f32,
+    pub body_w: f32,
+    pub body_max_h: f32,
+    pub footer_separator: bool,
+}
+
+/// Show a standard heading + vertical scroll body + optional separator + footer modal with `Role::Dialog` capture.
+///
+/// Threads `shared: &mut S` sequentially through `header_extra`, `body_fn`, and `footer_fn` so all three
+/// phases can mutate dialog state and `PendingUiIntents` without closure borrow conflicts.
+pub(super) fn show_scrolled_modal<S, H, B, F>(
+    ctx: &Context,
+    meta: &mut FrameInspectMeta,
+    cfg: ScrolledModalCfg<'_>,
+    shared: &mut S,
+    header_extra: H,
+    body_fn: B,
+    footer_fn: F,
+) -> ModalCaptureReport
+where
+    H: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
+    B: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
+    F: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
+{
+    let modal_resp = egui::Modal::new(cfg.modal_id).backdrop_color(cfg.tokens.scrim).show(ctx, |ui| {
+        ui.set_min_width(cfg.inner_w);
+        ui.set_max_width(cfg.inner_w);
+        ui.set_max_height(cfg.max_h);
+        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+
+        ui.heading(cfg.title);
+        ui.add_space(4.0);
+        header_extra(ui, meta, shared);
+
+        egui::ScrollArea::vertical()
+            .id_salt(cfg.scroll_id)
+            .max_height(cfg.body_max_h)
+            .auto_shrink([false, true])
+            .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+            .show(ui, |ui| {
+                ui.set_width(cfg.body_w);
+                ui.set_max_width(cfg.body_w);
+                body_fn(ui, meta, shared);
+            });
+
+        if cfg.footer_separator {
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(4.0);
+        }
+        footer_fn(ui, meta, shared);
+    });
+
+    modal_resp.response.widget_info(|| WidgetInfo::labeled(Role::Dialog, true, cfg.title));
+    finalize_egui_modal_response(
+        ctx,
+        &modal_resp,
+        ModalCaptureSpec { widget_id: cfg.widget_id, title: cfg.title, z_dialog: ZLayer::ModalDialog },
+        meta,
+    )
+}
+
+/// Configuration for [`link_button`] (canonical borderless clickable text link, `R20.14`).
+pub(crate) struct LinkButtonSpec<'a> {
+    pub widget_id: &'a str,
+    pub label: &'a str,
+    pub font_size: f32,
+    pub command_id: Option<&'a str>,
+    pub value: Option<Value>,
+    pub enabled: bool,
+    pub disabled_reason: Option<&'a str>,
+    pub tooltip: Option<TooltipSpec<'a>>,
+    pub z_layer: ZLayer,
+    /// Minimum allocated width (for uniform-width menu rows such as the search dropdown footer).
+    pub min_width: Option<f32>,
+    /// Optional maximum width before single-line ellipsis truncation.
+    pub max_width: Option<f32>,
+    /// Minimum allocated height (`>= 24.0 pt` per WCAG 2.5.8).
+    pub min_height: f32,
+    /// Horizontal text padding inside the link target (`>= 0.0`).
+    pub pad_x: f32,
+    /// Whether to center text inside the allocated hit target.
+    pub center_text: bool,
+    /// Whether to record this control in [`FrameInspectMeta`].
+    pub record_in_meta: bool,
+    /// Structured role label in [`FrameInspectMeta`] (defaults to `"link"`).
+    pub meta_role: &'a str,
+    /// Tooltip scheduling mode (`Standard` or `ModalAlwaysOpen`).
+    pub tooltip_mode: TooltipMode,
+}
+
+impl<'a> LinkButtonSpec<'a> {
+    /// Create a canonical clickable link button specification (`widget_id`, `label`, `z_layer`).
+    #[must_use]
+    pub(crate) const fn new(widget_id: &'a str, label: &'a str, z_layer: ZLayer) -> Self {
+        Self {
+            widget_id,
+            label,
+            font_size: 13.0,
+            command_id: None,
+            value: None,
+            enabled: true,
+            disabled_reason: None,
+            tooltip: None,
+            z_layer,
+            min_width: None,
+            max_width: None,
+            min_height: 24.0,
+            pad_x: 4.0,
+            center_text: false,
+            record_in_meta: true,
+            meta_role: "link",
+            tooltip_mode: TooltipMode::Standard,
+        }
+    }
+}
+
+/// Render a canonical borderless clickable text link (`R20.14`):
+/// blue [`Tokens::text_link`] foreground, `PointingHand` cursor, hover/focus underline,
+/// `>= 24 pt` target height, AccessKit `Role::Link`, structured tooltip, and [`FrameInspectMeta`] entry.
+pub(crate) fn link_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: LinkButtonSpec<'_>) -> Response {
+    let fg = if spec.enabled { tokens.text_link } else { tokens.text_disabled };
+    let hit_h = spec.min_height.max(tokens.metrics.min_hit_target_pt.max(24.0));
+    let avail_w = spec.max_width.map_or_else(|| ui.available_width().max(24.0), |mw| mw.max(24.0));
+    let pad_x = spec.pad_x.max(0.0);
+    let layout_max_w = (avail_w - pad_x * 2.0).max(12.0);
+    let (galley, ellipsized) = elided_galley(ui.painter(), spec.label, FontId::proportional(spec.font_size), fg, layout_max_w, false);
+
+    let natural_w = galley.size().x + pad_x * 2.0;
+    let mut alloc_w = natural_w.max(spec.min_width.unwrap_or(0.0));
+    if let Some(max_w) = spec.max_width {
+        alloc_w = alloc_w.min(max_w.max(spec.min_width.unwrap_or(0.0)));
+    }
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(alloc_w.max(1.0), hit_h), if spec.enabled { Sense::click() } else { Sense::hover() });
+    resp = if spec.enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
+
+    let text_x = if spec.center_text { rect.left() + ((rect.width() - galley.size().x) * 0.5).max(pad_x) } else { rect.left() + pad_x };
+    let text_y = rect.center().y - galley.size().y * 0.5;
+    let text_pos = Pos2::new(text_x, text_y);
+    let visible = rect.intersect(ui.clip_rect());
+    if visible.is_positive() {
+        let painter = ui.painter().with_clip_rect(visible);
+        painter.galley(text_pos, galley.clone(), fg);
+        if spec.enabled && (resp.hovered() || resp.has_focus()) {
+            let underline_y = (text_y + galley.size().y - 0.5).min(rect.bottom() - 1.0);
+            painter.line_segment([Pos2::new(text_x, underline_y), Pos2::new(text_x + galley.size().x, underline_y)], Stroke::new(1.0, fg));
+        }
+        if resp.has_focus() {
+            painter.rect_stroke(
+                rect.shrink(1.0),
+                CornerRadius::same(tokens.metrics.radius_sm),
+                Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring),
+                StrokeKind::Inside,
+            );
+        }
+    }
+
+    let a11y_label = spec.label.to_owned();
+    let a11y_enabled = spec.enabled;
+    resp.widget_info(move || WidgetInfo::labeled(Role::Link, a11y_enabled, a11y_label.clone()));
+
+    resp = if let Some(tip_spec) = spec.tooltip {
+        let final_tip = if !spec.enabled {
+            if let Some(reason) = spec.disabled_reason.map(str::trim).filter(|s| !s.is_empty()) {
+                tip_spec.with_disabled_reason(reason)
+            } else {
+                tip_spec
+            }
+        } else {
+            tip_spec
+        };
+        show_tooltip_for_control_with_mode(&resp, tokens, spec.label, ellipsized, final_tip, spec.tooltip_mode)
+    } else {
+        show_resolved_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, ellipsized, spec.label, None, spec.tooltip_mode)
+    };
+
+    if spec.record_in_meta {
+        record_visible_viewport(
+            ui,
+            meta,
+            &resp,
+            FrameInspectEntryInput {
+                widget_id: spec.widget_id,
+                role: spec.meta_role,
+                label: spec.label,
+                command_id: spec.command_id,
+                value: spec.value,
+                enabled: spec.enabled,
+                disabled_reason: (!spec.enabled).then_some(spec.disabled_reason).flatten(),
+                z_layer: spec.z_layer,
+                ellipsized,
+                full_label: ellipsized.then_some(spec.label),
+            },
+        );
+    }
+
+    resp
+}
+
+/// Configuration for [`render_analysis_param_footer`] (`R10.45`).
+pub(in crate::egui_shell) struct AnalysisParamFooterSpec<'a> {
+    pub locale: &'a str,
+    pub is_create_mode: bool,
+    pub show_save_default: bool,
+    pub saved_as_default: bool,
+    pub show_method_reference: bool,
+    pub method_reference_open: bool,
+    pub ok_enablement: ControlEnablement,
+    pub apply_enablement: ControlEnablement,
+}
+
+/// Action emitted by [`render_analysis_param_footer`] (`R10.45`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::egui_shell) enum AnalysisParamFooterAction {
+    None,
+    Cancel,
+    SaveDefault,
+    ToggleMethodReference,
+    Apply,
+    Commit,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_analysis_footer_button(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    label: &str,
+    primary: bool,
+    selected: bool,
+    enablement: &ControlEnablement,
+) -> bool {
+    let min_w: f32 = if primary { 92.0 } else { 66.0 };
+    let max_w = (ui.available_width() - 4.0).max(48.0);
+    let (_, clicked) = styled_button(
+        ui,
+        tokens,
+        meta,
+        StyledButtonSpec {
+            widget_id,
+            role: "button",
+            a11y_role: Role::Button,
+            a11y_selectable: false,
+            label,
+            tooltip: None,
+            command_id: None,
+            width: ButtonWidth::FitText { min_w, max_w, pad_x: 18.0 },
+            height: 25.0,
+            font_size: tokens.metrics.font_ui_small_pt,
+            radius: tokens.metrics.radius_md,
+            text_align: ButtonTextAlign::Center,
+            break_anywhere: false,
+            primary,
+            selected,
+            enabled: enablement.enabled,
+            accent_text_when_selected: false,
+            border_override: None,
+            value: None,
+            disabled_reason: enablement.disabled_reason.as_deref(),
+            z_layer: ZLayer::ModalDialog,
+            skip_offscreen: true,
+            clip_interact_to_viewport: false,
+            tooltip_mode: TooltipMode::Standard,
+        },
+    );
+    clicked
+}
+
+/// Render the unified analysis parameter dialog footer (`R10.45`).
+///
+/// Canonical left-to-right order:
+/// `Cancel · [Save as Default] · [Method Reference] · [Apply] · Primary`
+///
+/// - Create mode (`is_create_mode == true`): Primary = **Run Analysis**, Apply omitted.
+/// - Edit mode (`is_create_mode == false`): Apply (**Apply**) + Primary (**OK**).
+/// - Wide (`>= 640 pt`): leading `Cancel · [Save as Default] · [Method Reference]`, trailing `[Apply] · Primary`.
+/// - Compact (`< 640 pt`): `horizontal_wrapped` in the exact same order.
+pub(in crate::egui_shell) fn render_analysis_param_footer(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: &AnalysisParamFooterSpec<'_>,
+) -> AnalysisParamFooterAction {
+    let enabled = ControlEnablement::enabled();
+    let cancel_lbl = tr(spec.locale, "btn.cancel");
+    let save_lbl = tr(spec.locale, if spec.saved_as_default { "anova.saved_default" } else { "anova.save_default" });
+    let method_ref_lbl = tr(spec.locale, "anova.method_ref");
+    let apply_lbl = tr(spec.locale, "btn.apply");
+    let primary_lbl = tr(spec.locale, if spec.is_create_mode { "anova.run_analysis" } else { "btn.ok" });
+
+    let mut action = AnalysisParamFooterAction::None;
+
+    if ui.available_width() < 640.0 {
+        ui.horizontal_wrapped(|ui| {
+            if render_analysis_footer_button(ui, tokens, meta, "modal.cancel", cancel_lbl, false, false, &enabled) {
+                action = AnalysisParamFooterAction::Cancel;
+            }
+            if spec.show_save_default
+                && render_analysis_footer_button(ui, tokens, meta, "dialog.button.save_default", save_lbl, false, spec.saved_as_default, &enabled)
+            {
+                action = AnalysisParamFooterAction::SaveDefault;
+            }
+            if spec.show_method_reference
+                && render_analysis_footer_button(
+                    ui,
+                    tokens,
+                    meta,
+                    "dialog.button.method_ref",
+                    method_ref_lbl,
+                    false,
+                    spec.method_reference_open,
+                    &enabled,
+                )
+            {
+                action = AnalysisParamFooterAction::ToggleMethodReference;
+            }
+            if !spec.is_create_mode && render_analysis_footer_button(ui, tokens, meta, "modal.apply", apply_lbl, false, false, &spec.apply_enablement)
+            {
+                action = AnalysisParamFooterAction::Apply;
+            }
+            if render_analysis_footer_button(ui, tokens, meta, "modal.ok", primary_lbl, true, false, &spec.ok_enablement) {
+                action = AnalysisParamFooterAction::Commit;
+            }
+        });
+    } else {
+        ui.horizontal(|ui| {
+            if render_analysis_footer_button(ui, tokens, meta, "modal.cancel", cancel_lbl, false, false, &enabled) {
+                action = AnalysisParamFooterAction::Cancel;
+            }
+            if spec.show_save_default
+                && render_analysis_footer_button(ui, tokens, meta, "dialog.button.save_default", save_lbl, false, spec.saved_as_default, &enabled)
+            {
+                action = AnalysisParamFooterAction::SaveDefault;
+            }
+            if spec.show_method_reference
+                && render_analysis_footer_button(
+                    ui,
+                    tokens,
+                    meta,
+                    "dialog.button.method_ref",
+                    method_ref_lbl,
+                    false,
+                    spec.method_reference_open,
+                    &enabled,
+                )
+            {
+                action = AnalysisParamFooterAction::ToggleMethodReference;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if render_analysis_footer_button(ui, tokens, meta, "modal.ok", primary_lbl, true, false, &spec.ok_enablement) {
+                    action = AnalysisParamFooterAction::Commit;
+                }
+                if !spec.is_create_mode
+                    && render_analysis_footer_button(ui, tokens, meta, "modal.apply", apply_lbl, false, false, &spec.apply_enablement)
+                {
+                    action = AnalysisParamFooterAction::Apply;
+                }
+            });
+        });
+    }
+
+    action
+}

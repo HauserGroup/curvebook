@@ -12,7 +12,10 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use curvebook_format::zip::ZipWriter;
 use serde_json::{Value, json};
+
+pub type TestResult<T = ()> = Result<T, String>;
 
 static DIR_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -798,4 +801,110 @@ pub fn export_graph_svg(gui: &mut McpChild, sheet_id: &str) -> Result<String, St
     let svg = out.pointer("/payload/svg").and_then(Value::as_str).ok_or_else(|| format!("missing SVG payload for `{sheet_id}`: {out}"))?.to_owned();
     curvebook_svg::validate_svg_structure(&svg).map_err(|e| format!("invalid SVG for `{sheet_id}`: {e}"))?;
     Ok(svg)
+}
+
+pub fn run_json(args: &[&str]) -> TestResult<Value> {
+    CliHarness::run_ok_json(args)
+}
+
+pub fn run_json_checked(args: &[&str]) -> TestResult<(Value, String)> {
+    CliHarness::run_checked_json(args)
+}
+
+pub fn run_cli_in(dir: &Path, args: &[&str]) -> TestResult<Output> {
+    let out = Command::new(CliHarness::bin()).current_dir(dir).args(args).output().map_err(|e| format!("run {args:?}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "curvebook-cli {args:?} failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(out)
+}
+
+pub enum CliExpect<'a> {
+    Ok,
+    ExitCode(i32),
+    JsonError { exit: i32, code: &'a str, category: &'a str },
+}
+
+/// Declarative CLI invocation case verified against exit code, JSON error envelope, and stdout/stderr needles.
+pub struct CliCase<'a> {
+    pub label: &'a str,
+    pub args: &'a [&'a str],
+    pub stdin: Option<&'a [u8]>,
+    pub expect: CliExpect<'a>,
+    pub stdout_contains: &'a [&'a str],
+    pub stderr_contains: &'a [&'a str],
+}
+
+pub fn run_cli_cases(cases: &[CliCase<'_>]) -> TestResult {
+    for case in cases {
+        let out = CliHarness::run_with_stdin(case.args, case.stdin)?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        match case.expect {
+            CliExpect::Ok => {
+                if !out.status.success() {
+                    return Err(format!("{}: expected exit 0, got {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}", case.label, out.status.code()));
+                }
+            }
+            CliExpect::ExitCode(code) => {
+                if out.status.code() != Some(code) {
+                    return Err(format!("{}: expected exit {code}, got {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}", case.label, out.status.code()));
+                }
+            }
+            CliExpect::JsonError { exit, code, category } => {
+                if out.status.code() != Some(exit) {
+                    return Err(format!("{}: expected exit {exit}, got {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}", case.label, out.status.code()));
+                }
+                let val: Value = serde_json::from_str(&stdout).map_err(|e| format!("{}: parse JSON error: {e}\nstdout:\n{stdout}", case.label))?;
+                let err = val.get("error").ok_or_else(|| format!("{}: missing `error` in {val}", case.label))?;
+                if err.get("code").and_then(Value::as_str) != Some(code) || err.get("category").and_then(Value::as_str) != Some(category) {
+                    return Err(format!("{}: expected ({code}, {category}), got {val}", case.label));
+                }
+                for key in ["message", "retryable", "remediation", "details"] {
+                    if err.get(key).is_none() {
+                        return Err(format!("{}: missing error.{key} in {val}", case.label));
+                    }
+                }
+            }
+        }
+        for needle in case.stdout_contains {
+            if !stdout.contains(needle) {
+                return Err(format!("{}: stdout missing `{needle}`:\n{stdout}", case.label));
+            }
+        }
+        for needle in case.stderr_contains {
+            if !stderr.contains(needle) {
+                return Err(format!("{}: stderr missing `{needle}`:\n{stderr}", case.label));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn build_xlsx_zip(entries: &[(&str, &str)]) -> Vec<u8> {
+    let mut zw = ZipWriter::new();
+    for (name, xml) in entries {
+        zw.add_file(name, xml.as_bytes().to_vec()).expect("add zip entry");
+    }
+    zw.finish().expect("finish zip")
+}
+
+pub fn assert_structured_error_shape(err_sc: &Value, expected_code: &str, context: &str) -> TestResult {
+    if err_sc["code"] != json!(expected_code) {
+        return Err(format!("{context}: expected error code `{expected_code}`, got {err_sc}"));
+    }
+    if err_sc["category"].as_str().is_none_or(str::is_empty) || err_sc["message"].as_str().is_none_or(str::is_empty) {
+        return Err(format!("{context}: missing category or message in {err_sc}"));
+    }
+    if err_sc["retryable"].as_bool().is_none() || err_sc.get("remediation").is_none() || err_sc.get("details").is_none() {
+        return Err(format!("{context}: missing retryable/remediation/details in {err_sc}"));
+    }
+    if matches!(expected_code, "path_escape" | "conflict") && err_sc["remediation"].as_str().is_none_or(str::is_empty) {
+        return Err(format!("{context}: expected non-empty remediation for `{expected_code}` in {err_sc}"));
+    }
+    Ok(())
 }

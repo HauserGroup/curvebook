@@ -54,3 +54,33 @@ Per-crate `lcov.info` and `summary.json` snapshots were archived out-of-tree und
 | `curvebook-engine` | PASS (`xtask coverage`) | `121,302 / 201,437` (60.2%) | `11,033 / 18,159` (60.8%) | `243,504 / 415,243` (58.6%) | Clean `cargo xtask coverage -p curvebook-engine` |
 | `curvebook` (`apps/curvebook`) | PASS (`xtask coverage`) | `95,436 / 312,544` (30.5%) | `9,343 / 28,294` (33.0%) | `179,298 / 625,498` (28.7%) | Clean `cargo xtask coverage -p curvebook` |
 | `curvebook-ui-egui` | PARTIAL (filtered `llvm-cov`) | `190,614 / 311,481` (61.2%) | `16,756 / 28,028` (59.8%) | `369,643 / 624,745` (59.2%) | Unfiltered `cargo xtask coverage -p curvebook-ui-egui` exited 100 on 2 pre-existing `ecb628f` failures in `r15_shell_suite` (`graph_presets::r16_20_desktop_picker_and_headless_set_kind_parity_undo_and_rejection`, `manual_menu_paths::manual_bold_menu_paths_match_curated_menu_tree`); baseline `lcov.info` captured via `cargo llvm-cov nextest --locked --no-report -p curvebook-ui-egui -E 'not (test(r16_20_desktop_picker_and_headless_set_kind_parity_undo_and_rejection) | test(manual_bold_menu_paths_match_curated_menu_tree))'` |
+
+## 4. Final Post-Phase-4 Summary
+
+> **Date:** 2026-12-03 · **Base branch commit:** `2ef76663` (`refactor/r16-39-mcp-cli-tests`) · **Toolchain:** `rustc 1.99.1` (LLVM 23 sysroot `llvm-profdata` + `llvm-cov`)
+
+Phase 4 compacted `crates/mcp/tests/` (`common/mod.rs` plus `protocol_and_usability.rs`, `live_attach_and_parity.rs`, `mcp_surface.rs`, `mcp_e2e.rs`, `file_formats_and_export.rs`, `gui_tools_surface.rs`, `pzfx_and_archive_export.rs`) and `apps/curvebook-cli/tests/` (`common/mod.rs` plus `convert_and_info.rs`, `batch_and_direct_commands.rs`, `mcp_stdio_and_headless.rs`, `cli_v2_and_mcp_smoke.rs`, `workflow_guides.rs`, `path_policy_and_mcp_workdir.rs`) into shared fixtures and declarative tables (`RpcCase`, `ToolCallCase`, `ExportFixture`, `RecordingGuiHost`, `CliCase`, `run_json`), leaving security/property/regression/compatibility/brand/perf gates untouched.
+
+### Phase 4 `cargo xtask stats --exact` Deltas (vs. `2ef76663` baseline)
+
+| Package | Test files touched | Diff (`git diff --shortstat`) | Baseline SLOC (prod / test) | Post-Phase-4 SLOC (prod / test) | Test SLOC delta | Compiled tests (`--tests`) |
+|---|---|---|---:|---:|---:|---:|
+| `curvebook-mcp` | 8 | `+2,596 / -3,322` (`-726` lines) | `15,364` (`8,307` / `7,042`) | `14,938` (`8,307` / `6,616`) | `-426` (`-6.0%`) | `120` (`25` unit + `95` `mcp_suite`, unchanged; `1` proptest) |
+| `curvebook-cli` | 7 | `+1,487 / -2,192` (`-705` lines) | `11,687` (`3,566` / `8,100`) | `11,238` (`3,566` / `7,651`) | `-449` (`-5.5%`) | `108` (`29` unit + `75` `cli_suite` + `4` `pdf17_and_perf_gate`, unchanged) |
+| **Phase 4 total** | **15** | **`+4,083 / -5,514` (`-1,431` lines)** | **`27,051` (`11,873` / `15,142`)** | **`26,176` (`11,873` / `14,267`)** | **`-875` (`-5.8%`)** | **`228` (`0` retired)** |
+
+Post-Phase-4 workspace total (`cargo xtask stats --exact`): `896` files, `661,390` SLOC, `430,216` prod, `230,362` test, `4,025` tests, `18` proptests.
+
+### Line-by-Line Production `lcov` `DA:` (>0 Hits) Diff
+
+`cargo-llvm-cov` was not installed on the Linux host, so baseline (`2ef76663`) and post-Phase-4 coverage profiles were captured with `RUSTFLAGS="-C instrument-coverage"`, `CARGO_INCREMENTAL=0`, `umask 0022`, and sysroot `llvm-profdata merge --failure-mode=warn -sparse` + `llvm-cov export -format=lcov` over all compiled unit/integration/binary executables (`curvebook-mcp` and `curvebook-cli`), then diffed line-by-line on `SF:` + `DA:<line>,<hits>` (`hits > 0`):
+
+| Package | Source prefix | Baseline covered `DA` (>0) | Post-Phase-4 covered `DA` (>0) | Lost `DA` lines | Gained `DA` lines |
+|---|---|---:|---:|---:|---:|
+| `curvebook-mcp` | `crates/mcp/src/` | `5,831` | `5,831` | `0` | `0` |
+| `curvebook-cli` | `apps/curvebook-cli/src/` | `2,866` | `2,866` | `0` | `0` |
+
+### Retirement Ledger
+
+- **Retired tests:** None (`0` retired in `curvebook-mcp`, `0` retired in `curvebook-cli`). All `120` `curvebook-mcp` tests and `108` `curvebook-cli` tests remain intact with declarative case compaction in place.
+

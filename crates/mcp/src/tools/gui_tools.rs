@@ -1,0 +1,875 @@
+//! In-process `GuiSessionHost` trait, live `--control` command forwarding, and loopback TCP client.
+
+use std::sync::atomic::Ordering;
+
+use curvebook_doc::ErrorCode;
+use curvebook_engine::services::command_step_writes_filesystem;
+use curvebook_engine::{EngineError, Session};
+use serde_json::{Map, Value, json};
+
+use super::dispatch::{build_atomic_failure_result, build_atomic_failure_result_from_payload, build_non_atomic_failure_result};
+use super::{McpServerState, ToolCallError, ToolCallResult};
+use crate::errors::{self, StructuredErrorPayload};
+use crate::formats;
+use crate::ui_catalog::UI_COMMANDS;
+
+pub(crate) use live_control::MAX_CONTROL_RESPONSE_BYTES;
+
+/// Host-supplied in-process GUI bridge implemented outside `crates/mcp` (`L6`/`L7`) so the 8
+/// `gui` MCP tools can inspect and drive a live UI without `crates/mcp` depending on `ui-egui`.
+pub trait GuiSessionHost {
+    /// Execute a GUI control method (`ui.inspect`, `ui.screenshot`, `ui.pointer_gesture`, etc.).
+    fn call_gui(&mut self, method: &str, params: Value) -> Result<Value, EngineError>;
+
+    /// Optional shared backing [`Session`] when running alongside an in-process GUI app so core
+    /// tools and MCP `resources/*` read and mutate the same document (`R2-S12-07`).
+    fn hosted_session(&self) -> Option<&Session> {
+        None
+    }
+
+    /// Mutably borrow the shared backing [`Session`] for core engine/file operations (`R2-S12-07`).
+    fn hosted_session_mut(&mut self) -> Option<&mut Session> {
+        None
+    }
+
+    /// Synchronize UI view state after direct mutations through [`Self::hosted_session_mut`].
+    fn sync_after_session_mutation(&mut self) {}
+}
+
+pub(crate) fn dispatch_gui_backend(state: &mut McpServerState, method: &str, params: Value) -> Result<Value, StructuredErrorPayload> {
+    if let Some(host) = state.gui_host.as_mut() {
+        return host.call_gui(method, params).map_err(|err| StructuredErrorPayload::from_engine_error(&err));
+    }
+    if state.control_port().is_some() {
+        return state.send_live_control(method, params);
+    }
+    Err(StructuredErrorPayload::new(
+        ErrorCode::Conflict,
+        format!("GUI tool method '{method}' requires an in-process GuiSessionHost or --control-port <PORT>"),
+    )
+    .with_remediation("Attach an in-process GuiSessionHost or pass `--control-port <PORT>` pointing to a running CurveBook window.")
+    .with_details(json!({
+        "method": method,
+    })))
+}
+
+fn parse_batch_failure_header(msg: &str) -> Option<(usize, String, bool)> {
+    let rest = msg.strip_prefix("batch step ")?;
+    let (idx_str, rest) = rest.split_once(" (")?;
+    let failed_index = idx_str.parse::<usize>().ok()?;
+    let (cmd_id, rest) = rest.split_once(") failed (rolled_back=")?;
+    let (rb_str, _) = rest.split_once(')')?;
+    let rolled_back = match rb_str {
+        "true" => true,
+        "false" => false,
+        _ => return None,
+    };
+    Some((failed_index, cmd_id.to_owned(), rolled_back))
+}
+
+fn normalize_live_batch_step_outcome(cmd_id: &str, raw_outcome: Value) -> Value {
+    if cmd_id == "ping" || is_ui_catalog_command(cmd_id) {
+        if raw_outcome.get("command_id").is_some() && raw_outcome.get("live_attach").is_some() {
+            return raw_outcome;
+        }
+        let mutated = raw_outcome.get("mutated").and_then(Value::as_bool).unwrap_or(cmd_id != "ping" && !is_readonly_ui_catalog_command(cmd_id));
+        return json!({
+            "command_id": cmd_id,
+            "mutated": mutated,
+            "live_attach": true,
+            "result": raw_outcome,
+        });
+    }
+    raw_outcome
+}
+
+pub(super) fn execute_live_command_batch(
+    state: &mut McpServerState,
+    mut items: Vec<(String, Value)>,
+    atomic: bool,
+) -> Result<ToolCallResult, ToolCallError> {
+    let cancel = state.current_cancel_token();
+    if cancel.load(Ordering::Acquire) {
+        let first_cmd = items.first().map(|(c, _)| c.clone()).unwrap_or_default();
+        let err = EngineError::with_code(ErrorCode::Cancelled, format!("command `{first_cmd}` cancelled")).with_retryable(true);
+        return if atomic {
+            Ok(build_atomic_failure_result(0, first_cmd, &err, true, Vec::new(), Vec::new()))
+        } else {
+            Ok(build_non_atomic_failure_result(0, first_cmd, &err, Vec::new()))
+        };
+    }
+
+    for (idx, (command_id, params)) in items.iter_mut().enumerate() {
+        if let Err(err) = formats::sanitize_command_params(state, params) {
+            return if atomic {
+                Ok(build_atomic_failure_result(idx, command_id.clone(), &err, true, Vec::new(), Vec::new()))
+            } else {
+                Ok(build_non_atomic_failure_result(idx, command_id.clone(), &err, Vec::new()))
+            };
+        }
+    }
+
+    let commands_json: Vec<Value> = items.iter().map(|(cmd_id, params)| json!({ "command_id": cmd_id, "params": params })).collect();
+
+    match state.send_live_control("command.batch", json!({ "atomic": atomic, "commands": commands_json })) {
+        Ok(remote) => {
+            let raw_results = remote.get("results").and_then(Value::as_array);
+            let mut outcomes = Vec::with_capacity(raw_results.map_or(0, Vec::len));
+            if let Some(entries) = raw_results {
+                for (pos, entry) in entries.iter().enumerate() {
+                    let idx = entry.get("index").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()).unwrap_or(pos);
+                    let cmd_id = entry
+                        .get("command")
+                        .or_else(|| entry.get("command_id"))
+                        .and_then(Value::as_str)
+                        .or_else(|| items.get(idx).map(|(c, _)| c.as_str()))
+                        .unwrap_or("");
+                    let raw_outcome = entry.get("result").or_else(|| entry.get("outcome")).cloned().unwrap_or(Value::Null);
+                    let outcome = normalize_live_batch_step_outcome(cmd_id, raw_outcome);
+                    outcomes.push(json!({ "index": idx, "ok": true, "outcome": outcome }));
+                }
+            }
+            ToolCallResult::ok_json(&json!({
+                "atomic": atomic,
+                "count": outcomes.len(),
+                "results": outcomes,
+            }))
+        }
+        Err(err_payload) => {
+            let parsed_header = parse_batch_failure_header(&err_payload.message);
+            let detail_idx =
+                err_payload.details.as_ref().and_then(|d| d.get("failed_index")).and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok());
+            let detail_completed =
+                err_payload.details.as_ref().and_then(|d| d.get("completed_steps")).and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok());
+            let detail_cmd = err_payload.details.as_ref().and_then(|d| d.get("failed_command_id")).and_then(Value::as_str).map(ToOwned::to_owned);
+            let detail_rb = err_payload.details.as_ref().and_then(|d| d.get("rolled_back")).and_then(Value::as_bool);
+            let detail_fs_persisted = err_payload.details.as_ref().and_then(|d| d.get("filesystem_side_effects_persisted")).and_then(Value::as_bool);
+
+            let lower_msg = err_payload.message.to_ascii_lowercase();
+            let is_response_overflow = err_payload.code == ErrorCode::ResourceLimit
+                || lower_msg.contains("exceeds maximum control line size")
+                || (lower_msg.contains("control response") && lower_msg.contains("exceeds"));
+            let has_step_failure_loc = detail_idx.is_some() || detail_completed.is_some() || parsed_header.is_some();
+
+            // Distinguish three live batch error shapes truthfully (`AUD-13-13`):
+            // 1. Explicit step failure (`failed_index` / `completed_steps` / parsed header): steps `0..executed` ran.
+            // 2. Post-execution response-frame overflow without step index: ALL steps may have run & written to disk.
+            // 3. Pre-execution rejection (step cap, unauthorized, malformed batch): 0 steps ran, session untouched.
+            let (failed_index, fs_scan_len, default_atomic_rolled_back) = if has_step_failure_loc {
+                let idx = detail_idx.or_else(|| parsed_header.as_ref().map(|(i, _, _)| *i)).or(detail_completed).unwrap_or(0);
+                let scan = detail_completed.unwrap_or(idx).min(items.len());
+                (idx, scan, false)
+            } else if is_response_overflow {
+                (items.len().saturating_sub(1), items.len(), false)
+            } else {
+                (0, 0, true)
+            };
+
+            let failed_command_id = detail_cmd
+                .or_else(|| parsed_header.as_ref().map(|(_, cmd, _)| cmd.clone()))
+                .or_else(|| items.get(failed_index).map(|(c, _)| c.clone()))
+                .unwrap_or_default();
+            let reported_rolled_back = detail_rb.or_else(|| parsed_header.as_ref().map(|(_, _, rb)| *rb)).or_else(|| {
+                if err_payload.message.contains("(rolled_back=true)") {
+                    Some(true)
+                } else if err_payload.message.contains("(rolled_back=false)") {
+                    Some(false)
+                } else {
+                    None
+                }
+            });
+
+            let mut persisted_fs_steps = Vec::new();
+            for (idx, (cmd_id, params)) in items.iter().take(fs_scan_len).enumerate() {
+                if command_step_writes_filesystem(cmd_id, params) {
+                    persisted_fs_steps.push(json!({ "index": idx, "command_id": cmd_id }));
+                }
+            }
+
+            if atomic {
+                let session_rolled_back = reported_rolled_back.unwrap_or(default_atomic_rolled_back);
+                return Ok(build_atomic_failure_result_from_payload(
+                    failed_index,
+                    failed_command_id,
+                    &err_payload,
+                    session_rolled_back,
+                    Vec::new(),
+                    persisted_fs_steps,
+                    detail_fs_persisted.unwrap_or(false),
+                ));
+            }
+
+            let fs_persisted = detail_fs_persisted.unwrap_or(false) || !persisted_fs_steps.is_empty();
+            let mut extra = Map::new();
+            extra.insert(String::from("failed_index"), json!(failed_index));
+            extra.insert(String::from("failed_command_id"), json!(failed_command_id));
+            extra.insert(String::from("error"), json!(err_payload.message));
+            extra.insert(String::from("atomic"), json!(false));
+            extra.insert(String::from("rolled_back"), json!(false));
+            extra.insert(String::from("session_rolled_back"), json!(false));
+            extra.insert(String::from("filesystem_side_effects_persisted"), json!(fs_persisted));
+            if !persisted_fs_steps.is_empty() {
+                extra.insert(String::from("persisted_filesystem_steps"), Value::Array(persisted_fs_steps));
+            }
+            extra.insert(String::from("completed"), json!(fs_scan_len));
+            extra.insert(
+                String::from("results"),
+                Value::Array(vec![json!({
+                    "index": failed_index,
+                    "ok": false,
+                    "command_id": failed_command_id,
+                    "error": err_payload.message,
+                    "code": err_payload.code,
+                })]),
+            );
+            Ok(errors::result_from_payload_with_extra(&err_payload, extra))
+        }
+    }
+}
+
+pub(super) fn ui_command_requires_attach_error(command_id: &str) -> EngineError {
+    EngineError::with_code(ErrorCode::Conflict, format!("UI command '{command_id}' requires attaching to a live desktop --control <port>"))
+        .with_remediation("Attach `--control-port <port>` to a live desktop session or invoke a headless engine command.")
+}
+
+fn is_readonly_ui_catalog_command(command_id: &str) -> bool {
+    matches!(
+        command_id,
+        "ui.screenshot" | "ui.canvas.preflight" | "ui.result.copyMethodsReport" | "ui.result.applyRemediation" | "ui.result.inspectDiagnostics"
+    )
+}
+
+pub(super) fn execute_remote_command(state: &mut McpServerState, command_id: &str, params: Value) -> Result<Value, StructuredErrorPayload> {
+    if command_id == "ping" || is_ui_catalog_command(command_id) {
+        let res = state.send_live_control(command_id, params)?;
+        let mutated = res.get("mutated").and_then(Value::as_bool).unwrap_or(command_id != "ping" && !is_readonly_ui_catalog_command(command_id));
+        return Ok(json!({
+            "command_id": command_id,
+            "mutated": mutated,
+            "live_attach": true,
+            "result": res,
+        }));
+    }
+    state.send_live_control("engine.execute", json!({ "command_id": command_id, "params": params }))
+}
+
+pub(super) fn is_ui_catalog_command(command_id: &str) -> bool {
+    UI_COMMANDS.iter().any(|spec| spec.id == command_id)
+}
+
+pub(super) const fn is_attached(state: &McpServerState) -> bool {
+    state.control_port.is_some()
+}
+
+pub(super) mod live_control {
+    use std::ffi::OsString;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use curvebook_doc::ErrorCode;
+    use curvebook_engine::EngineError;
+    use serde::Deserialize;
+    use serde_json::{Map, Value};
+
+    use crate::errors::StructuredErrorPayload;
+
+    const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+    const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(30);
+    const HEAVY_IO_TIMEOUT: Duration = Duration::from_secs(120);
+    const MIN_CONFIGURED_IO_TIMEOUT_MS: u64 = 100;
+    const MAX_CONFIGURED_IO_TIMEOUT_MS: u64 = 600_000;
+    pub(crate) const MAX_CONTROL_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+    const MAX_CONTROL_TOKEN_BYTES: usize = 512;
+    const MAX_CONTROL_TOKEN_FILE_BYTES: usize = 1024;
+
+    pub(crate) fn io_timeout_for_method_with_env(
+        method: &str,
+        env_get: &impl Fn(&str) -> Option<OsString>,
+    ) -> Result<Duration, StructuredErrorPayload> {
+        if let Some(raw_ms) = env_get("CURVEBOOK_CONTROL_IO_TIMEOUT_MS").filter(|v| !v.to_string_lossy().trim().is_empty()) {
+            let text = raw_ms
+                .to_str()
+                .ok_or_else(|| StructuredErrorPayload::new(ErrorCode::BadInput, "CURVEBOOK_CONTROL_IO_TIMEOUT_MS must be valid UTF-8"))?;
+            let parsed = text.trim().parse::<u64>().map_err(|_| {
+                StructuredErrorPayload::new(
+                    ErrorCode::BadInput,
+                    format!("invalid CURVEBOOK_CONTROL_IO_TIMEOUT_MS `{text}`: expected integer milliseconds in {MIN_CONFIGURED_IO_TIMEOUT_MS}..={MAX_CONFIGURED_IO_TIMEOUT_MS}"),
+                )
+            })?;
+            if !(MIN_CONFIGURED_IO_TIMEOUT_MS..=MAX_CONFIGURED_IO_TIMEOUT_MS).contains(&parsed) {
+                return Err(StructuredErrorPayload::new(
+                    ErrorCode::BadInput,
+                    format!("CURVEBOOK_CONTROL_IO_TIMEOUT_MS={parsed} out of range [{MIN_CONFIGURED_IO_TIMEOUT_MS}, {MAX_CONFIGURED_IO_TIMEOUT_MS}]"),
+                ));
+            }
+            return Ok(Duration::from_millis(parsed));
+        }
+        let is_heavy = matches!(
+            method,
+            "doc.export"
+                | "command.batch"
+                | "engine.execute"
+                | "project.open"
+                | "project.merge"
+                | "project.save"
+                | "project.exportPzfx"
+                | "project.exportPrism"
+                | "project.instantiateTemplate"
+                | "table.importPrism"
+                | "table.importPzfx"
+                | "table.importXlsx"
+                | "table.importCsv"
+                | "render.preview"
+                | "render.pdf"
+                | "render.svg"
+                | "ui.screenshot"
+        );
+        Ok(if is_heavy { HEAVY_IO_TIMEOUT } else { DEFAULT_IO_TIMEOUT })
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct ControlResponse {
+        id: String,
+        ok: bool,
+        #[serde(default)]
+        result: Value,
+        error: Option<String>,
+        #[serde(default)]
+        error_detail: Option<Value>,
+    }
+
+    pub(crate) fn validate_control_token(raw: &str) -> Result<String, String> {
+        if raw.is_empty() {
+            return Err(String::from("control token must not be empty"));
+        }
+        if raw.len() > MAX_CONTROL_TOKEN_BYTES {
+            return Err(format!("control token length {} exceeds maximum {MAX_CONTROL_TOKEN_BYTES} bytes", raw.len()));
+        }
+        if raw.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+            return Err(String::from("control token must not contain whitespace or control characters"));
+        }
+        Ok(raw.to_owned())
+    }
+
+    #[cfg(unix)]
+    fn current_unix_uid() -> Result<u32, StructuredErrorPayload> {
+        use std::os::unix::fs::MetadataExt;
+        static CACHED_UID: std::sync::OnceLock<Result<u32, String>> = std::sync::OnceLock::new();
+        CACHED_UID
+            .get_or_init(|| {
+                if let Ok(meta) = std::fs::metadata("/proc/self") {
+                    return Ok(meta.uid());
+                }
+                for bin in ["/usr/bin/id", "/bin/id", "id"] {
+                    if let Ok(output) = curvebook_platform::ProcessCommand::new(bin).arg("-u").run()
+                        && output.success
+                    {
+                        let text = String::from_utf8_lossy(&output.stdout);
+                        if let Ok(uid) = text.trim().parse::<u32>() {
+                            return Ok(uid);
+                        }
+                    }
+                }
+                Err(String::from("unable to resolve current OS UID for private user directory fallback"))
+            })
+            .clone()
+            .map_err(|msg| StructuredErrorPayload::new(ErrorCode::BadInput, msg))
+    }
+
+    #[cfg(unix)]
+    fn verify_unix_dir_checked(
+        path: &std::path::Path,
+        expected_uid: u32,
+        label: &str,
+        must_exist: bool,
+        forbidden_mode_bits: u32,
+    ) -> Result<(), (bool, StructuredErrorPayload)> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(err) if !must_exist && err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => {
+                let is_perm_denied = err.kind() == std::io::ErrorKind::PermissionDenied;
+                return Err((
+                    is_perm_denied,
+                    StructuredErrorPayload::new(ErrorCode::BadInput, format!("failed to inspect {label} `{}`: {err}", path.display())),
+                ));
+            }
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err((
+                false,
+                StructuredErrorPayload::new(ErrorCode::BadInput, format!("refusing unsafe non-directory or symlink {label} `{}`", path.display())),
+            ));
+        }
+        if meta.uid() != expected_uid {
+            return Err((
+                false,
+                StructuredErrorPayload::new(
+                    ErrorCode::BadInput,
+                    format!("refusing {label} `{}` owned by uid {} (expected uid {expected_uid})", path.display(), meta.uid()),
+                ),
+            ));
+        }
+        if (meta.mode() & forbidden_mode_bits) != 0 {
+            let requirement = if forbidden_mode_bits == 0o077 { "must be private 0700" } else { "must not be group/world-writable" };
+            return Err((
+                false,
+                StructuredErrorPayload::new(
+                    ErrorCode::BadInput,
+                    format!("refusing {label} `{}` with permissions {:04o} ({requirement})", path.display(), meta.mode() & 0o777),
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn verify_unix_dir(
+        path: &std::path::Path,
+        expected_uid: u32,
+        label: &str,
+        must_exist: bool,
+        forbidden_mode_bits: u32,
+    ) -> Result<(), StructuredErrorPayload> {
+        verify_unix_dir_checked(path, expected_uid, label, must_exist, forbidden_mode_bits).map_err(|(_, err)| err)
+    }
+
+    #[cfg(unix)]
+    fn verify_private_dir(path: &std::path::Path, expected_uid: u32, label: &str, must_exist: bool) -> Result<(), StructuredErrorPayload> {
+        verify_unix_dir(path, expected_uid, label, must_exist, 0o077)
+    }
+
+    #[cfg(unix)]
+    fn resolve_unix_private_fallback_root(env_get: &impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, StructuredErrorPayload> {
+        let uid = current_unix_uid()?;
+        if let Some(raw_xdg_rt) = env_get("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+            let rt_dir = PathBuf::from(raw_xdg_rt);
+            verify_private_dir(&rt_dir, uid, "XDG_RUNTIME_DIR", true)?;
+            let app_root = rt_dir.join("curvebook");
+            verify_private_dir(&app_root, uid, "runtime directory", false)?;
+            return Ok(app_root);
+        }
+        let tmp_base = env_get("TMPDIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let uid_root = tmp_base.join(format!("curvebook-uid-{uid}"));
+        verify_private_dir(&uid_root, uid, "per-user fallback directory", false)?;
+        Ok(uid_root)
+    }
+
+    fn resolve_config_dir_parts_with_env(env_get: &impl Fn(&str) -> Option<OsString>) -> Result<(PathBuf, bool), StructuredErrorPayload> {
+        let nonempty_path = |key: &str| env_get(key).filter(|v| !v.is_empty()).map(PathBuf::from);
+        if let Some(raw_cfg) = env_get("CURVEBOOK_CONFIG_DIR").filter(|v| !v.to_string_lossy().trim().is_empty()) {
+            return Ok((PathBuf::from(raw_cfg), false));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(home) = nonempty_path("HOME") {
+                Ok((home.join("Library").join("Application Support").join("CurveBook"), true))
+            } else {
+                Ok((resolve_unix_private_fallback_root(env_get)?, false))
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let fallback_base = nonempty_path("USERPROFILE").map(|h| h.join("AppData").join("Roaming").join("CurveBook"));
+            let dir = nonempty_path("APPDATA").map(|p| p.join("CurveBook")).or(fallback_base).ok_or_else(|| {
+                StructuredErrorPayload::new(
+                    ErrorCode::BadInput,
+                    "cannot determine CurveBook config directory: APPDATA and USERPROFILE are unset (set CURVEBOOK_CONFIG_DIR)",
+                )
+            })?;
+            Ok((dir, false))
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            if let Some(xdg) = nonempty_path("XDG_CONFIG_HOME") {
+                let uid = current_unix_uid()?;
+                verify_unix_dir(&xdg, uid, "XDG_CONFIG_HOME directory", false, 0o022)?;
+                Ok((xdg.join("curvebook"), false))
+            } else if let Some(home) = nonempty_path("HOME") {
+                Ok((home.join(".config").join("curvebook"), true))
+            } else {
+                let uid = current_unix_uid()?;
+                let root = resolve_unix_private_fallback_root(env_get)?;
+                let cfg_dir = root.join("config");
+                verify_private_dir(&cfg_dir, uid, "per-user config fallback directory", false)?;
+                Ok((cfg_dir, false))
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn resolve_config_dir_with_env(env_get: &impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, StructuredErrorPayload> {
+        let (resolved, _) = resolve_config_dir_parts_with_env(env_get)?;
+
+        #[cfg(unix)]
+        {
+            let uid = current_unix_uid()?;
+            verify_unix_dir(&resolved, uid, "config directory", false, 0o022)?;
+        }
+
+        Ok(resolved)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn control_token_file_path_with_env(
+        port: u16,
+        env_get: &impl Fn(&str) -> Option<OsString>,
+    ) -> Result<PathBuf, StructuredErrorPayload> {
+        Ok(resolve_config_dir_with_env(env_get)?.join(format!("control-{port}.token")))
+    }
+
+    pub(crate) fn resolve_default_control_token(port: u16) -> Result<Option<String>, StructuredErrorPayload> {
+        resolve_default_control_token_with_env(port, &|key| std::env::var_os(key))
+    }
+
+    #[cfg(unix)]
+    fn read_private_control_token_file_unix(path: &std::path::Path) -> Result<Option<Vec<u8>>, StructuredErrorPayload> {
+        use std::os::unix::fs::MetadataExt;
+        let expected_uid = current_unix_uid()?;
+        let lmeta = match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => {
+                return Err(StructuredErrorPayload::new(
+                    ErrorCode::IoError,
+                    format!("failed to inspect control token file `{}`: {err}", path.display()),
+                ));
+            }
+        };
+        if lmeta.file_type().is_symlink() || !lmeta.file_type().is_file() {
+            return Err(StructuredErrorPayload::new(
+                ErrorCode::BadInput,
+                format!("refusing unsafe symlink or non-regular control token file `{}`", path.display()),
+            ));
+        }
+        if lmeta.uid() != expected_uid {
+            return Err(StructuredErrorPayload::new(
+                ErrorCode::BadInput,
+                format!("refusing control token file `{}` owned by uid {} (expected uid {expected_uid})", path.display(), lmeta.uid()),
+            ));
+        }
+        if (lmeta.mode() & 0o077) != 0 {
+            return Err(StructuredErrorPayload::new(
+                ErrorCode::BadInput,
+                format!(
+                    "refusing control token file `{}` with group/world permissions {:04o} (must be private 0600)",
+                    path.display(),
+                    lmeta.mode() & 0o777
+                ),
+            ));
+        }
+        if lmeta.len() > MAX_CONTROL_TOKEN_FILE_BYTES as u64 {
+            return Err(StructuredErrorPayload::new(
+                ErrorCode::BadInput,
+                format!("control token file `{}` exceeds maximum {MAX_CONTROL_TOKEN_FILE_BYTES} bytes", path.display()),
+            ));
+        }
+
+        let file = std::fs::File::open(path).map_err(|err| {
+            StructuredErrorPayload::new(ErrorCode::IoError, format!("failed to open control token file `{}`: {err}", path.display()))
+        })?;
+        let fmeta = file.metadata().map_err(|err| {
+            StructuredErrorPayload::new(ErrorCode::IoError, format!("failed to inspect opened control token file `{}`: {err}", path.display()))
+        })?;
+        if !fmeta.file_type().is_file()
+            || fmeta.uid() != expected_uid
+            || (fmeta.mode() & 0o077) != 0
+            || fmeta.dev() != lmeta.dev()
+            || fmeta.ino() != lmeta.ino()
+        {
+            return Err(StructuredErrorPayload::new(
+                ErrorCode::BadInput,
+                format!("control token file `{}` failed safety checks after open", path.display()),
+            ));
+        }
+
+        let mut buf = Vec::new();
+        let cap = (MAX_CONTROL_TOKEN_FILE_BYTES as u64).saturating_add(1);
+        file.take(cap).read_to_end(&mut buf).map_err(|err| {
+            StructuredErrorPayload::new(ErrorCode::IoError, format!("failed to read control token file `{}`: {err}", path.display()))
+        })?;
+        if buf.len() > MAX_CONTROL_TOKEN_FILE_BYTES {
+            return Err(StructuredErrorPayload::new(
+                ErrorCode::BadInput,
+                format!("control token file `{}` exceeds maximum {MAX_CONTROL_TOKEN_FILE_BYTES} bytes", path.display()),
+            ));
+        }
+        Ok(Some(buf))
+    }
+
+    pub(crate) fn resolve_default_control_token_with_env(
+        port: u16,
+        env_get: &impl Fn(&str) -> Option<OsString>,
+    ) -> Result<Option<String>, StructuredErrorPayload> {
+        if let Some(raw_env) = env_get("CURVEBOOK_CONTROL_TOKEN") {
+            let text =
+                raw_env.to_str().ok_or_else(|| StructuredErrorPayload::new(ErrorCode::BadInput, "CURVEBOOK_CONTROL_TOKEN must be valid UTF-8"))?;
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                let tok = validate_control_token(trimmed)
+                    .map_err(|err| StructuredErrorPayload::new(ErrorCode::BadInput, format!("invalid CURVEBOOK_CONTROL_TOKEN: {err}")))?;
+                return Ok(Some(tok));
+            }
+        }
+
+        let (dir, _is_implicit_home) = resolve_config_dir_parts_with_env(env_get)?;
+        let path = dir.join(format!("control-{port}.token"));
+        #[cfg(unix)]
+        let Some(buf) = ({
+            let uid = current_unix_uid()?;
+            if let Err((is_perm_denied, err)) = verify_unix_dir_checked(&dir, uid, "config directory", false, 0o022) {
+                if _is_implicit_home
+                    && is_perm_denied
+                    && matches!(std::fs::symlink_metadata(&path), Err(meta_err) if meta_err.kind() == std::io::ErrorKind::NotFound)
+                {
+                    return Ok(None);
+                }
+                return Err(err);
+            }
+            read_private_control_token_file_unix(&path)?
+        }) else {
+            return Ok(None);
+        };
+        #[cfg(not(unix))]
+        let buf = match curvebook_platform::fs::read_regular_file_bytes_if_exists(&path, MAX_CONTROL_TOKEN_FILE_BYTES) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return Ok(None),
+            Err(curvebook_platform::PlatformError::FileTooLarge { .. }) => {
+                return Err(StructuredErrorPayload::new(
+                    ErrorCode::BadInput,
+                    format!("control token file `{}` exceeds maximum {MAX_CONTROL_TOKEN_FILE_BYTES} bytes", path.display()),
+                ));
+            }
+            Err(curvebook_platform::PlatformError::InvalidPath { reason }) => {
+                return Err(StructuredErrorPayload::new(ErrorCode::BadInput, format!("invalid control token file `{}`: {reason}", path.display())));
+            }
+            Err(err) => {
+                return Err(StructuredErrorPayload::new(
+                    ErrorCode::IoError,
+                    format!("failed to read control token file `{}`: {err}", path.display()),
+                ));
+            }
+        };
+        let text = std::str::from_utf8(&buf)
+            .map_err(|_| StructuredErrorPayload::new(ErrorCode::BadInput, format!("control token file `{}` is not valid UTF-8", path.display())))?;
+        let trimmed = text.trim();
+        let tok = validate_control_token(trimmed)
+            .map_err(|err| StructuredErrorPayload::new(ErrorCode::BadInput, format!("invalid control token file `{}`: {err}", path.display())))?;
+        Ok(Some(tok))
+    }
+
+    pub fn send_control_detailed_with_token(port: u16, token: Option<&str>, method: &str, params: Value) -> Result<Value, StructuredErrorPayload> {
+        if port == 0 {
+            return Err(StructuredErrorPayload::new(ErrorCode::BadInput, "control port must be in 1..=65535"));
+        }
+        let io_timeout = io_timeout_for_method_with_env(method, &|key| std::env::var_os(key))?;
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|err| {
+            StructuredErrorPayload::new(ErrorCode::IoError, format!("failed to connect to desktop control port 127.0.0.1:{port}: {err}"))
+                .with_retryable(true)
+                .with_remediation("Ensure the desktop control server is running and reachable on 127.0.0.1.")
+        })?;
+        let _ = stream.set_read_timeout(Some(io_timeout));
+        let _ = stream.set_write_timeout(Some(io_timeout));
+
+        let mut writer = stream
+            .try_clone()
+            .map_err(|err| StructuredErrorPayload::new(ErrorCode::IoError, format!("control stream clone failed: {err}")).with_retryable(true))?;
+        send_control_envelope_on_io(&mut stream, &mut writer, token, method, params, MAX_CONTROL_RESPONSE_BYTES)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn send_control_on_io<R: Read, W: Write>(
+        reader_io: &mut R,
+        writer_io: &mut W,
+        method: &str,
+        params: Value,
+        max_response_bytes: usize,
+    ) -> Result<Value, String> {
+        send_control_envelope_on_io(reader_io, writer_io, None, method, params, max_response_bytes).map_err(|payload| payload.message)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn send_control_with_token_on_io<R: Read, W: Write>(
+        reader_io: &mut R,
+        writer_io: &mut W,
+        token: Option<&str>,
+        method: &str,
+        params: Value,
+        max_response_bytes: usize,
+    ) -> Result<Value, StructuredErrorPayload> {
+        send_control_envelope_on_io(reader_io, writer_io, token, method, params, max_response_bytes)
+    }
+
+    pub(crate) fn send_control_envelope_on_io<R: Read, W: Write>(
+        reader_io: &mut R,
+        writer_io: &mut W,
+        token: Option<&str>,
+        method: &str,
+        params: Value,
+        max_response_bytes: usize,
+    ) -> Result<Value, StructuredErrorPayload> {
+        let req_id = String::from("mcp-1");
+        let mut envelope = Map::new();
+        envelope.insert(String::from("id"), Value::String(req_id.clone()));
+        if let Some(tok) = token {
+            let validated = validate_control_token(tok).map_err(|err| StructuredErrorPayload::new(ErrorCode::BadInput, err))?;
+            envelope.insert(String::from("token"), Value::String(validated));
+        }
+        envelope.insert(String::from("method"), Value::String(method.to_owned()));
+        envelope.insert(String::from("params"), params);
+
+        let payload = serde_json::to_vec(&Value::Object(envelope))
+            .map_err(|err| StructuredErrorPayload::new(ErrorCode::InternalError, format!("failed to encode control request: {err}")))?;
+
+        let mut reader = BufReader::new(reader_io);
+        if payload.len() > 32 * 1024
+            && let Some(tok) = token
+        {
+            let validated = validate_control_token(tok).map_err(|err| StructuredErrorPayload::new(ErrorCode::BadInput, err))?;
+            let auth_env = serde_json::json!({
+                "id": "mcp-auth",
+                "method": "auth",
+                "params": { "token": validated },
+            });
+            let auth_bytes = serde_json::to_vec(&auth_env)
+                .map_err(|err| StructuredErrorPayload::new(ErrorCode::InternalError, format!("failed to encode control auth: {err}")))?;
+            writer_io
+                .write_all(&auth_bytes)
+                .and_then(|()| writer_io.write_all(b"\n"))
+                .and_then(|()| writer_io.flush())
+                .map_err(|err| StructuredErrorPayload::new(ErrorCode::IoError, format!("control auth write failed: {err}")).with_retryable(true))?;
+            let auth_line = read_bounded_line(&mut reader, max_response_bytes)
+                .map_err(|msg| StructuredErrorPayload::new(ErrorCode::IoError, msg).with_retryable(true))?;
+            let auth_resp: ControlResponse = serde_json::from_slice(&auth_line)
+                .map_err(|err| StructuredErrorPayload::new(ErrorCode::CorruptData, format!("invalid control auth response JSON: {err}")))?;
+            if auth_resp.id != "mcp-auth" {
+                return Err(StructuredErrorPayload::new(ErrorCode::CorruptData, format!("mismatched control auth response id '{}'", auth_resp.id)));
+            }
+            if !auth_resp.ok {
+                return Err(parse_control_error(auth_resp.error, auth_resp.error_detail));
+            }
+        }
+
+        writer_io
+            .write_all(&payload)
+            .and_then(|()| writer_io.write_all(b"\n"))
+            .and_then(|()| writer_io.flush())
+            .map_err(|err| StructuredErrorPayload::new(ErrorCode::IoError, format!("control write failed: {err}")).with_retryable(true))?;
+
+        let line_bytes = read_bounded_line(&mut reader, max_response_bytes)
+            .map_err(|msg| StructuredErrorPayload::new(ErrorCode::IoError, msg).with_retryable(true))?;
+        let resp: ControlResponse = serde_json::from_slice(&line_bytes)
+            .map_err(|err| StructuredErrorPayload::new(ErrorCode::CorruptData, format!("invalid control response JSON: {err}")))?;
+        if resp.id != req_id {
+            return Err(StructuredErrorPayload::new(ErrorCode::CorruptData, format!("mismatched control response id '{}'", resp.id)));
+        }
+        if !resp.ok {
+            return Err(parse_control_error(resp.error, resp.error_detail));
+        }
+        Ok(resp.result)
+    }
+
+    fn attach_batch_header_details(mut payload: StructuredErrorPayload, raw_error: Option<&str>) -> StructuredErrorPayload {
+        if let Some(msg) = raw_error
+            && let Some((failed_index, failed_command_id, rolled_back)) = super::parse_batch_failure_header(msg)
+        {
+            let mut details = match payload.details.take() {
+                Some(Value::Object(map)) => map,
+                Some(other) => {
+                    let mut map = Map::new();
+                    map.insert(String::from("inner"), other);
+                    map
+                }
+                None => Map::new(),
+            };
+            details.entry(String::from("failed_index")).or_insert_with(|| serde_json::json!(failed_index));
+            details.entry(String::from("failed_command_id")).or_insert_with(|| serde_json::json!(failed_command_id));
+            details.entry(String::from("rolled_back")).or_insert_with(|| serde_json::json!(rolled_back));
+            payload.details = Some(Value::Object(details));
+        }
+        payload
+    }
+
+    fn parse_control_error(error: Option<String>, error_detail: Option<Value>) -> StructuredErrorPayload {
+        let raw_error_copy = error.clone();
+        if let Some(detail) = error_detail {
+            if let Ok(parsed) = serde_json::from_value::<StructuredErrorPayload>(detail.clone()) {
+                return attach_batch_header_details(parsed, raw_error_copy.as_deref());
+            }
+            if let Ok(engine_err) = serde_json::from_value::<EngineError>(detail.clone()) {
+                return attach_batch_header_details(StructuredErrorPayload::from_engine_error(&engine_err), raw_error_copy.as_deref());
+            }
+            if let Some(code_str) = detail.get("code").and_then(Value::as_str) {
+                let code = if code_str == "unauthorized" { ErrorCode::BadInput } else { ErrorCode::from_code_str(code_str) };
+                let msg = detail
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .or(error)
+                    .unwrap_or_else(|| String::from("desktop control command failed"));
+                let mut payload = StructuredErrorPayload::new(code, msg);
+                if let Some(retryable) = detail.get("retryable").and_then(Value::as_bool) {
+                    payload = payload.with_retryable(retryable);
+                }
+                if let Some(rem) = detail.get("remediation").and_then(Value::as_str) {
+                    payload = payload.with_remediation(rem);
+                } else if code_str == "unauthorized" {
+                    payload = payload.with_remediation(
+                        "Pass matching --control-token <token>, set CURVEBOOK_CONTROL_TOKEN, or verify control-<port>.token in the config directory.",
+                    );
+                }
+                if let Some(extra) = detail.get("details") {
+                    payload = payload.with_details(extra.clone());
+                }
+                return attach_batch_header_details(payload, raw_error_copy.as_deref());
+            }
+        }
+        let msg = error.unwrap_or_else(|| String::from("desktop control command failed"));
+        let lower = msg.to_ascii_lowercase();
+        if lower.contains("unauthorized") || lower.contains("invalid or missing control authentication token") {
+            return StructuredErrorPayload::new(ErrorCode::BadInput, msg).with_remediation(
+                "Pass matching --control-token <token>, set CURVEBOOK_CONTROL_TOKEN, or verify control-<port>.token in the config directory.",
+            );
+        }
+        if lower.contains("disabled") || lower.contains("grayed") {
+            return StructuredErrorPayload::new(ErrorCode::Conflict, msg);
+        }
+        if lower.contains("cancelled") {
+            return StructuredErrorPayload::new(ErrorCode::Cancelled, msg).with_retryable(true);
+        }
+        StructuredErrorPayload::from_message(msg)
+    }
+
+    fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<Vec<u8>, String> {
+        let mut buf = Vec::new();
+        loop {
+            let avail = reader.fill_buf().map_err(|err| format!("control read failed: {err}"))?;
+            if avail.is_empty() {
+                if buf.is_empty() {
+                    return Err(String::from("desktop control connection closed without response"));
+                }
+                return Ok(buf);
+            }
+            if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+                let take = pos + 1;
+                if buf.len().saturating_add(take) > max_bytes {
+                    return Err(format!("control response exceeds {max_bytes} bytes"));
+                }
+                let chunk = avail.get(..take).ok_or_else(|| String::from("short control read buffer"))?;
+                buf.extend_from_slice(chunk);
+                reader.consume(take);
+                return Ok(buf);
+            }
+            if buf.len().saturating_add(avail.len()) > max_bytes {
+                return Err(format!("control response exceeds {max_bytes} bytes"));
+            }
+            let take = avail.len();
+            buf.extend_from_slice(avail);
+            reader.consume(take);
+        }
+    }
+}

@@ -1,0 +1,516 @@
+//! Survival analysis, competing risks, ROC, GLM, simple logistic, PCA, correlation, clustering, MI, and MANOVA.
+
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, CellValue, ClusterDirection, ClusterDistance, ClusterLinkage, CompetingRisksSpec, CorrelationMethod, CoxTieMethod,
+    ErrorCode, GlmFamily, GlmSpec, KMeansAlgorithm, ManovaSpec, MultipleVariablesTable, MultiplicitySpec, MultivariateSpec, PcaRetentionRule,
+    RegressionCiMethod, RocCiMethod, RocSpec, SimpleLogisticSpec, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, VariableRole, XyTable,
+};
+use serde_json::Value;
+
+use super::super::helpers::{bad_input, parse_serde_enum};
+use super::compare_groups::{apply_multiplicity_override, is_key_allowed_for_multiplicity};
+use super::{apply_enum_field, norm_alnum_lower, parse_usize_json_value};
+use crate::EngineError;
+
+pub(super) fn default_multivariate_numeric_columns(mv: &curvebook_doc::MultipleVariablesTable) -> Vec<usize> {
+    let continuous: Vec<usize> = mv
+        .variables
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.role == VariableRole::Continuous && v.cells.iter().any(|c| c.active_number().is_some_and(f64::is_finite)))
+        .map(|(i, _)| i)
+        .collect();
+    if continuous.len() >= 2 {
+        return continuous;
+    }
+    let numeric: Vec<usize> = mv
+        .variables
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| {
+            !matches!(v.role, VariableRole::Categorical | VariableRole::Label)
+                && v.cells.iter().any(|c| c.active_number().is_some_and(f64::is_finite))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if numeric.len() >= 2 {
+        return numeric;
+    }
+    Vec::new()
+}
+
+pub(super) fn validate_survival_multivariate_spec_semantics(spec: &AnalysisSpec) -> Result<(), EngineError> {
+    match &spec.kind {
+        AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column: Some(outcome_col), .. }) => {
+            if spec.selected_data_sets.contains(outcome_col) {
+                return Err(bad_input(format!(
+                    "PCR `pcr_outcome_column` ({outcome_col}) cannot overlap `selected_data_sets` predictors (target leakage)"
+                )));
+            }
+        }
+        AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation { imputations_m, max_iters, .. }) => {
+            if !(2..=50).contains(imputations_m) {
+                return Err(bad_input(format!("multiple imputation `imputations_m` ({imputations_m}) must be in 2..=50")));
+            }
+            if !(1..=100).contains(max_iters) {
+                return Err(bad_input(format!("multiple imputation `max_iters` ({max_iters}) must be in 1..=100")));
+            }
+        }
+        AnalysisKind::Multivariate(MultivariateSpec::Clustering { k_means_k, k_sweep_max, cut_height, .. }) => {
+            if let Some(k) = k_means_k
+                && *k < 2
+            {
+                return Err(bad_input("`k_means_k` must be >= 2"));
+            }
+            if let Some(k_max) = k_sweep_max
+                && *k_max < 2
+            {
+                return Err(bad_input("`k_sweep_max` must be >= 2"));
+            }
+            if let Some(h) = cut_height
+                && (!h.is_finite() || *h < 0.0)
+            {
+                return Err(bad_input("`cut_height` must be finite and >= 0"));
+            }
+        }
+        AnalysisKind::GeneralizedLinearModel(glm) => {
+            if let Some(c) = glm.classification_cutoff
+                && (!c.is_finite() || c <= 0.0 || c >= 1.0)
+            {
+                return Err(bad_input(format!("GLM `classification_cutoff` ({c}) must lie strictly in (0, 1)")));
+            }
+        }
+        AnalysisKind::SimpleLogisticRegression(sl) => {
+            if !sl.classification_cutoff.is_finite() || sl.classification_cutoff <= 0.0 || sl.classification_cutoff >= 1.0 {
+                return Err(bad_input(format!("simple logistic `classification_cutoff` ({}) must lie strictly in (0, 1)", sl.classification_cutoff)));
+            }
+            if let (Some(lo), Some(hi)) = (sl.plot_x_min, sl.plot_x_max)
+                && hi <= lo
+            {
+                return Err(bad_input("`plot_x_max` must be strictly greater than `plot_x_min`"));
+            }
+            if let Some(seg) = sl.plot_segments
+                && !(1..=SimpleLogisticSpec::MAX_PLOT_SEGMENTS).contains(&seg)
+            {
+                return Err(bad_input(format!("`plot_segments` ({seg}) must be in 1..={}", SimpleLogisticSpec::MAX_PLOT_SEGMENTS)));
+            }
+        }
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
+            super::compare_groups::validate_multiplicity_spec_semantics(multiplicity, true, true)?;
+        }
+        AnalysisKind::CompetingRisks(cr) if !cr.gray_rho.is_finite() || cr.gray_rho < 0.0 => {
+            return Err(bad_input("`gray_rho` must be finite and >= 0"));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn is_binary_status_col(mv: &MultipleVariablesTable, col_idx: usize) -> bool {
+    let Some(var) = mv.variables.get(col_idx) else { return false };
+    let mut count = 0_usize;
+    for cell in &var.cells {
+        if cell.excluded || cell.is_empty() {
+            continue;
+        }
+        match cell.value {
+            CellValue::Number(v) if v.is_finite() && (v == 0.0 || v == 1.0) => count += 1,
+            _ => return false,
+        }
+    }
+    count > 0
+}
+
+pub(super) fn persist_mv_km_defaults(
+    mv: &MultipleVariablesTable,
+    selected: &[usize],
+    mv_time_column: &mut Option<usize>,
+    mv_status_column: &mut Option<usize>,
+    mv_group_column: &mut Option<usize>,
+) {
+    let n_vars = mv.variables.len();
+    if mv_time_column.is_some_and(|t| t >= n_vars) || mv_status_column.is_some_and(|s| s >= n_vars) || mv_group_column.is_some_and(|g| g >= n_vars) {
+        return;
+    }
+    let was_time_none = mv_time_column.is_none();
+    let was_status_none = mv_status_column.is_none();
+    let pool: Vec<usize> = if selected.is_empty() { (0..n_vars).collect() } else { selected.iter().copied().filter(|&i| i < n_vars).collect() };
+    let status_col = match *mv_status_column {
+        Some(s) => s,
+        None => {
+            let candidates: Vec<usize> =
+                pool.iter().copied().filter(|&i| Some(i) != *mv_time_column && Some(i) != *mv_group_column && is_binary_status_col(mv, i)).collect();
+            let preferred = candidates.iter().copied().find(|&i| {
+                mv.variables.get(i).is_some_and(|v| {
+                    let lower = v.title.to_ascii_lowercase();
+                    ["status", "event", "censor", "death"].iter().any(|h| lower.contains(h))
+                })
+            });
+            let Some(chosen) = preferred.or_else(|| candidates.first().copied()) else { return };
+            *mv_status_column = Some(chosen);
+            chosen
+        }
+    };
+    let time_col = match *mv_time_column {
+        Some(t) => t,
+        None => {
+            let candidates: Vec<usize> = pool
+                .iter()
+                .copied()
+                .filter(|&i| {
+                    i != status_col
+                        && Some(i) != *mv_group_column
+                        && mv.variables.get(i).is_some_and(|v| {
+                            v.role != VariableRole::Categorical && v.cells.iter().filter_map(|c| c.active_number()).any(|x| x >= 0.0)
+                        })
+                })
+                .collect();
+            let preferred = candidates.iter().copied().find(|&i| {
+                mv.variables.get(i).is_some_and(|v| {
+                    let lower = v.title.to_ascii_lowercase();
+                    ["time", "surv", "follow", "dur", "day", "month", "year"].iter().any(|h| lower.contains(h))
+                })
+            });
+            let Some(chosen) = preferred.or_else(|| candidates.first().copied()) else { return };
+            *mv_time_column = Some(chosen);
+            chosen
+        }
+    };
+    if time_col == status_col {
+        return;
+    }
+    if mv_group_column.is_none() && (was_time_none || was_status_none || !selected.is_empty()) {
+        *mv_group_column = pool
+            .iter()
+            .copied()
+            .find(|&i| i != time_col && i != status_col && mv.variables.get(i).is_some_and(|v| v.role == VariableRole::Categorical));
+    }
+}
+
+pub(super) fn is_key_allowed_for_survival_multivariate(kind: &AnalysisKind, key: &str, compat: bool) -> bool {
+    match kind {
+        AnalysisKind::Multivariate(mv) => is_key_allowed_for_multivariate(mv, key, compat),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
+            matches!(
+                key,
+                "log_rank_mantel_cox"
+                    | "gehan_breslow_wilcoxon"
+                    | "trend_test"
+                    | "asymmetrical_greenwood_ci"
+                    | "mv_time_column"
+                    | "mv_status_column"
+                    | "mv_group_column"
+                    | "event_code"
+                    | "censored_code"
+                    | "treat_other_as"
+                    | "ratio_median_ci"
+                    | "mv_status_columns"
+                    | "mv_group_columns"
+                    | "compute_rmst"
+                    | "rmst_horizon"
+            ) || is_key_allowed_for_multiplicity(multiplicity, key, true, true)
+        }
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { .. }) => matches!(
+            key,
+            "time_column"
+                | "status_column"
+                | "predictor_columns"
+                | "reference_levels"
+                | "tie_method"
+                | "formula"
+                | "covariate_profiles"
+                | "nested_comparison"
+                | "emit_cox_snell_residuals"
+                | "ci_method"
+                | "event_code"
+                | "censored_code"
+                | "treat_other_as"
+        ),
+        _ => false,
+    }
+}
+
+fn is_key_allowed_for_multivariate(mv: &MultivariateSpec, key: &str, allow_ui_update_compat: bool) -> bool {
+    match mv {
+        MultivariateSpec::Pca { .. } => {
+            matches!(key, "standardize" | "parallel_analysis_seed" | "pcr_outcome_column" | "retention_rule" | "emit_extra_matrices")
+        }
+        MultivariateSpec::CorrelationMatrix { .. } => {
+            matches!(key, "spearman" | "spearman_rank" | "method")
+                || (allow_ui_update_compat && matches!(key, "correlation_all_pairs" | "correlation_heatmap"))
+        }
+        MultivariateSpec::Clustering { .. } => matches!(
+            key,
+            "k_means_k"
+                | "k_clusters"
+                | "distance"
+                | "linkage"
+                | "k_sweep_max"
+                | "consensus_optimal_k"
+                | "kmeans_algorithm"
+                | "cluster_direction"
+                | "cut_height"
+                | "emit_anova_tab"
+        ),
+        MultivariateSpec::MultipleImputation { .. } => {
+            matches!(key, "imputations_m" | "max_iters" | "seed" | "response_column" | "predictor_columns")
+        }
+    }
+}
+
+pub(super) fn validate_xy_glm_params(xy: &XyTable, selected_data_sets: &[usize], glm: &GlmSpec) -> Result<(), EngineError> {
+    if xy.y_subcolumn_mode.is_pre_summarized() {
+        return Err(bad_input("XY GLM requires raw replicate or single-Y values rather than pre-summarized statistics"));
+    }
+    for &idx in selected_data_sets {
+        if idx >= xy.data_sets.len() {
+            return Err(bad_input(format!("selected dataset index {idx} out of range for XY table with {} Y data sets", xy.data_sets.len())));
+        }
+    }
+    if glm.response_column >= xy.data_sets.len() {
+        return Err(bad_input(format!(
+            "GLM `response_column` {} out of range for XY table with {} Y data sets",
+            glm.response_column,
+            xy.data_sets.len()
+        )));
+    }
+    if let [only_ds] = selected_data_sets
+        && glm.response_column != 0
+        && glm.response_column != *only_ds
+    {
+        return Err(bad_input(format!("GLM `response_column` {} does not match selected XY dataset {}", glm.response_column, only_ds)));
+    }
+    if selected_data_sets.len() > 1 && !selected_data_sets.contains(&glm.response_column) {
+        return Err(bad_input(format!("GLM `response_column` {} must be included in `selected_data_sets`", glm.response_column)));
+    }
+    if glm.predictor_columns.is_empty() {
+        return Err(EngineError::with_code(ErrorCode::InsufficientData, "XY GLM requires one X predictor column in `predictor_columns`"));
+    }
+    let max_pred_space = xy.data_sets.len().max(2);
+    for &pc in &glm.predictor_columns {
+        if pc >= max_pred_space {
+            return Err(bad_input(format!("GLM predictor column {pc} out of range for XY table")));
+        }
+    }
+    if !matches!(glm.predictor_columns.as_slice(), &[pc] if pc < 2) {
+        return Err(bad_input("XY GLM supports a single X predictor (`predictor_columns: [0]` or `[1]`)"));
+    }
+    Ok(())
+}
+
+pub(super) fn resolve_survival_multivariate_shorthand(name: &str) -> Option<AnalysisKind> {
+    let kind = match name {
+        "kaplan_meier" | "survival" | "log_rank" => AnalysisKind::Survival(default_km_survival()),
+        "cox_ph" | "cox" => AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+            time_column: 0,
+            status_column: 1,
+            predictor_columns: vec![2],
+            reference_levels: Vec::new(),
+            tie_method: CoxTieMethod::Efron,
+            formula: None,
+            covariate_profiles: Vec::new(),
+            nested_comparison: None,
+            emit_cox_snell_residuals: false,
+            ci_method: RegressionCiMethod::default(),
+            event_code: None,
+            censored_code: None,
+            treat_other_as: SurvivalOtherValuePolicy::default(),
+        }),
+        "roc" => AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong }),
+        "glm" | "linear_glm" | "multiple_linear" => AnalysisKind::GeneralizedLinearModel(default_glm(GlmFamily::Linear)),
+        "logistic_glm" | "multiple_logistic" => AnalysisKind::GeneralizedLinearModel(default_glm(GlmFamily::Logistic)),
+        "poisson_glm" | "multiple_poisson" => AnalysisKind::GeneralizedLinearModel(default_glm(GlmFamily::Poisson)),
+        "negbin_glm" | "negative_binomial_glm" => AnalysisKind::GeneralizedLinearModel(default_glm(GlmFamily::NegativeBinomial)),
+        "simple_logistic" | "simple_logistic_regression" | "stats.simple_logistic" | "xy_logistic" => {
+            AnalysisKind::SimpleLogisticRegression(SimpleLogisticSpec::default())
+        }
+        "pca" | "stats.pca" | "principal_components" | "pcr" | "stats.pcr" | "principal_component_regression" => {
+            AnalysisKind::Multivariate(default_pca())
+        }
+        "correlation" | "correlation_matrix" => {
+            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None })
+        }
+        "kendall" | "kendall_tau_b" | "kendall_correlation" => {
+            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: Some(CorrelationMethod::KendallTauB) })
+        }
+        "clustering" | "kmeans" => AnalysisKind::Multivariate(MultivariateSpec::Clustering {
+            k_means_k: (name == "kmeans").then_some(3),
+            distance: ClusterDistance::default(),
+            linkage: ClusterLinkage::default(),
+            k_sweep_max: None,
+            consensus_optimal_k: false,
+            kmeans_algorithm: KMeansAlgorithm::default(),
+            cluster_direction: ClusterDirection::default(),
+            cut_height: None,
+            emit_anova_tab: false,
+        }),
+        "multiple_imputation" | "stats.multiple_imputation" | "mice" => AnalysisKind::Multivariate(default_multiple_imputation(42)),
+        "manova" | "one_way_manova" | "stats.manova" => AnalysisKind::Manova(ManovaSpec::default()),
+        "competing_risks" | "competing_risk" | "cif" | "aalen_johansen" | "gray_test" | "stats.competing_risks" => {
+            AnalysisKind::CompetingRisks(CompetingRisksSpec::default())
+        }
+        _ => return None,
+    };
+    Some(kind)
+}
+
+pub(super) fn apply_survival_multivariate_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<(), EngineError> {
+    match kind {
+        AnalysisKind::Survival(spec) => match spec {
+            SurvivalAnalysisSpec::KaplanMeier { multiplicity, treat_other_as, .. } => {
+                apply_enum_field(norm, "treat_other_as", treat_other_as, "`treat_other_as`")?;
+                apply_multiplicity_override(multiplicity, norm, true, true)?;
+            }
+            SurvivalAnalysisSpec::CoxProportionalHazards { reference_levels, tie_method, ci_method, treat_other_as, .. } => {
+                apply_reference_levels(norm, reference_levels)?;
+                apply_enum_field(norm, "tie_method", tie_method, "Cox `tie_method`")?;
+                apply_enum_field(norm, "ci_method", ci_method, "Cox `ci_method`")?;
+                apply_enum_field(norm, "treat_other_as", treat_other_as, "Cox `treat_other_as`")?;
+            }
+        },
+        AnalysisKind::RocCurve(spec) => {
+            apply_enum_field(norm, "ci_method", &mut spec.ci_method, "ROC `ci_method`")?;
+        }
+        AnalysisKind::GeneralizedLinearModel(spec) => {
+            apply_enum_field(norm, "family", &mut spec.family, "GLM `family`")?;
+            apply_enum_field(norm, "dispersion_mode", &mut spec.dispersion_mode, "GLM `dispersion_mode`")?;
+            apply_enum_field(norm, "ci_method", &mut spec.ci_method, "GLM `ci_method`")?;
+            apply_reference_levels(norm, &mut spec.reference_levels)?;
+        }
+        AnalysisKind::Multivariate(spec) => apply_multivariate_custom_overrides(spec, norm)?,
+        AnalysisKind::CompetingRisks(spec) if !spec.gray_rho.is_finite() || spec.gray_rho < 0.0 => {
+            return Err(bad_input("`gray_rho` must be finite and >= 0"));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn apply_reference_levels(norm: &Value, target: &mut Vec<(usize, String)>) -> Result<(), EngineError> {
+    if let Some(rl) = norm.get("reference_levels") {
+        *target = if rl.is_null() { Vec::new() } else { parse_reference_levels(rl)? };
+    }
+    Ok(())
+}
+
+fn apply_multivariate_custom_overrides(spec: &mut MultivariateSpec, norm: &Value) -> Result<(), EngineError> {
+    match spec {
+        MultivariateSpec::Clustering { k_means_k, distance, linkage, k_sweep_max, kmeans_algorithm, cluster_direction, .. } => {
+            if let Some(k) = *k_means_k
+                && k < 2
+            {
+                return Err(bad_input("`k_means_k` must be >= 2"));
+            }
+            apply_enum_field(norm, "distance", distance, "cluster `distance`")?;
+            apply_enum_field(norm, "linkage", linkage, "cluster `linkage`")?;
+            apply_enum_field(norm, "kmeans_algorithm", kmeans_algorithm, "`kmeans_algorithm`")?;
+            apply_enum_field(norm, "cluster_direction", cluster_direction, "`cluster_direction`")?;
+            if let Some(k_max) = *k_sweep_max
+                && k_max < 2
+            {
+                return Err(bad_input("`k_sweep_max` must be >= 2"));
+            }
+        }
+        MultivariateSpec::MultipleImputation { imputations_m, max_iters, .. } => {
+            if !(2..=50).contains(imputations_m) {
+                return Err(bad_input("`imputations_m` must be in 2..=50"));
+            }
+            if !(1..=100).contains(max_iters) {
+                return Err(bad_input("`max_iters` must be in 1..=100"));
+            }
+        }
+        MultivariateSpec::Pca { retention_rule, .. } => {
+            apply_enum_field(norm, "retention_rule", retention_rule, "PCA `retention_rule`")?;
+        }
+        MultivariateSpec::CorrelationMatrix { spearman_rank, method } => {
+            if let Some(m_val) = norm.get("method") {
+                if m_val.is_null() {
+                    *method = None;
+                } else {
+                    let parsed = match m_val.as_str().map(norm_alnum_lower).as_deref() {
+                        Some("pearson" | "r") => CorrelationMethod::Pearson,
+                        Some("spearman" | "spearmanrank" | "rho") => CorrelationMethod::Spearman,
+                        Some("kendall" | "kendalltaub" | "taub") => CorrelationMethod::KendallTauB,
+                        _ => parse_serde_enum(m_val, "correlation `method`")?,
+                    };
+                    *method = Some(parsed);
+                    *spearman_rank = parsed == CorrelationMethod::Spearman;
+                }
+            } else if norm.get("spearman_rank").is_some_and(|v| !v.is_null()) {
+                *method = Some(if *spearman_rank { CorrelationMethod::Spearman } else { CorrelationMethod::Pearson });
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn default_km_survival() -> SurvivalAnalysisSpec {
+    SurvivalAnalysisSpec::KaplanMeier {
+        log_rank_mantel_cox: true,
+        gehan_breslow_wilcoxon: false,
+        trend_test: false,
+        asymmetrical_greenwood_ci: true,
+        multiplicity: MultiplicitySpec::default(),
+        mv_time_column: None,
+        mv_status_column: None,
+        mv_group_column: None,
+        event_code: None,
+        censored_code: None,
+        treat_other_as: SurvivalOtherValuePolicy::default(),
+        ratio_median_ci: false,
+        mv_status_columns: Vec::new(),
+        mv_group_columns: Vec::new(),
+        compute_rmst: false,
+        rmst_horizon: None,
+    }
+}
+
+fn default_multiple_imputation(seed: u64) -> MultivariateSpec {
+    MultivariateSpec::MultipleImputation { imputations_m: 5, max_iters: 10, seed, response_column: None, predictor_columns: Vec::new() }
+}
+
+fn parse_reference_levels(val: &Value) -> Result<Vec<(usize, String)>, EngineError> {
+    let arr = val.as_array().ok_or_else(|| bad_input("`reference_levels` must be an array of `[column_index, level]` pairs"))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        if let Some(pair) = item.as_array() {
+            let [col_val, lvl_val] = pair.as_slice() else {
+                return Err(bad_input(format!("`reference_levels[{idx}]` must be a `[column_index, level]` pair")));
+            };
+            let col = parse_usize_json_value(col_val, "reference_levels column")?;
+            let lvl = lvl_val
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| bad_input(format!("`reference_levels[{idx}][1]` must be a non-empty string")))?;
+            out.push((col, lvl.to_owned()));
+        } else if let Some(obj) = item.as_object() {
+            let col_val = obj.get("column").ok_or_else(|| bad_input(format!("`reference_levels[{idx}]` missing `column` index")))?;
+            let col = parse_usize_json_value(col_val, "reference_levels column")?;
+            let lvl = obj
+                .get("level")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| bad_input(format!("`reference_levels[{idx}]` missing non-empty `level`")))?;
+            out.push((col, lvl.to_owned()));
+        } else {
+            return Err(bad_input(format!("`reference_levels[{idx}]` must be `[column_index, level]` or `{{ column, level }}`")));
+        }
+    }
+    Ok(out)
+}
+
+fn default_glm(family: GlmFamily) -> GlmSpec {
+    GlmSpec { family, response_column: 0, predictor_columns: vec![1], ..GlmSpec::default() }
+}
+
+pub(super) fn default_pca() -> MultivariateSpec {
+    MultivariateSpec::Pca {
+        standardize: true,
+        parallel_analysis_seed: Some(42),
+        pcr_outcome_column: None,
+        retention_rule: PcaRetentionRule::default(),
+        emit_extra_matrices: false,
+    }
+}

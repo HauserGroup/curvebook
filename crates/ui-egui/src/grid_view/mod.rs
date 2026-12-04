@@ -1,0 +1,88 @@
+//! Virtualized two-tier `(Group x Subcolumn)` spreadsheet grid view state, cell formatting,
+//! `MultipleVariables` role header strip & `Variables...` recoding/ordering model, `=` Calculated
+//! Variable formula bar with autocomplete, and selection quick-stats footer
+//! (`docs/evidence/user-interface.md`, `docs/implementation/data-tables-and-transforms.md`).
+
+mod formatting;
+mod formula_bar;
+mod navigation;
+mod quick_stats;
+mod variables_dialog;
+
+#[cfg(test)]
+mod tests;
+
+pub use crate::import_state::{
+    ImportOriginKind, ImportPasteWizardState, ImportReshapeMode, ImportReshapeState, ImportState, ImportWizardStage, PlateLayoutSourceMode,
+    PlateMatchWellsKind, PlateSourceReducerKind, PlateValuesSourceMode, XlsxSheetSelection,
+};
+use curvebook_doc::{ImportLinkSpec, LinkBorderColor, SheetId};
+use curvebook_tools::{GridCellCoord, GridToolState, SelectionQuickStats};
+use serde::{Deserialize, Serialize};
+
+#[cfg(any(test, feature = "test-support"))]
+pub use formatting::biological_unit_label;
+pub use formatting::{
+    CellVisualStyle, FormattedGridCell, GridVisibleFrame, LeadingRowData, Tier1GroupHeader, Tier2SubcolumnHeader, VisibleGridRow,
+    format_cell_display, grid_tr, parse_localized_number_input, provenance_border_rgba, subcolumn_header_labels,
+};
+#[allow(unused_imports)]
+pub(crate) use formatting::{cell_existing_text, parse_grid_scalar_value};
+pub(crate) use formatting::{parse_grid_cell_widget_id, parse_x_cell_widget_id};
+#[cfg(test)]
+use formula_bar::FORMULA_BUILTINS;
+pub use formula_bar::{FormulaAutocompleteItem, FormulaAutocompleteKind, FormulaBarState};
+pub(crate) use formula_bar::{cancel_formula_bar, commit_formula_bar};
+#[allow(unused_imports)]
+pub(crate) use navigation::apply_type_text_to_x_cell;
+pub use navigation::{
+    GridClipboardSelectionPlan, GridClipboardTarget, MoveDirection, handle_grid_key_down, handle_grid_text_input, linked_region_for_cell,
+    linked_region_for_cell_subcol, total_flat_data_subcolumns,
+};
+pub(crate) use navigation::{
+    data_set_subcolumn_count, flat_index_for_coord, paste_text_into_active_x_cell, resolve_flat_coord, selection_cell_count,
+};
+pub use quick_stats::GridQuickStats;
+pub use variables_dialog::{VariableRoleHeader, VariablesDialogState};
+
+/// Non-modal `Format Link` inspector opened by double-clicking a linked cell.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FormatLinkInspectorState {
+    pub open: bool,
+    pub region_id: String,
+    pub border_color: Option<LinkBorderColor>,
+    pub provenance_summary: String,
+    pub spec: Option<ImportLinkSpec>,
+}
+
+/// View-layer state for the virtualized spreadsheet grid and selection status bar.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct GridViewState {
+    pub tool: GridToolState,
+    pub quick_stats: Option<SelectionQuickStats>,
+    pub extended_stats: Option<GridQuickStats>,
+    pub decimal_separator: char,
+    pub row_titles_collapsed_override: Option<bool>,
+    pub variables_dialog: VariablesDialogState,
+    pub formula_bar: FormulaBarState,
+    #[serde(default)]
+    pub import: ImportState,
+    #[serde(default)]
+    pub import_reshape: ImportReshapeState,
+    pub format_link_inspector: FormatLinkInspectorState,
+    #[serde(default)]
+    pub hover_exclusion_tooltip: Option<String>,
+    #[serde(default)]
+    pub selected_rows: Vec<usize>,
+    #[serde(default)]
+    pub selected_coords: Vec<GridCellCoord>,
+    /// Sheet that owns `tool` / `selected_rows` / `selected_coords` / `active_x_cell` (`GAP-07-02`).
+    ///
+    /// When `Some(id)`, selection queries against any other `DataSheet` return empty so clicking
+    /// cells in one split pane can never target another sheet pinned in Trailing Studio.
+    #[serde(default)]
+    pub selection_sheet_id: Option<SheetId>,
+    /// Currently focused/active X (or Time) column cell `(row, subcol)` for XY / Survival sheets.
+    #[serde(default)]
+    pub active_x_cell: Option<(usize, usize)>,
+}

@@ -1,0 +1,490 @@
+use std::collections::BTreeSet;
+
+use curvebook_engine::cmd::{CommandGroup, Effects, registry};
+use serde_json::{Value, json};
+
+use super::{McpServerState, ToolAnnotations, ToolCallError, call_tool, encode_base64, list_tools, list_tools_for_state, run_guarded_tool};
+use crate::toolsets::command_id_to_mcp_tool_name;
+use crate::ui_catalog::UI_COMMANDS;
+
+#[test]
+fn base64_matches_rfc4648_vectors() {
+    assert_eq!(encode_base64(b""), "");
+    assert_eq!(encode_base64(b"f"), "Zg==");
+    assert_eq!(encode_base64(b"fo"), "Zm8=");
+    assert_eq!(encode_base64(b"foo"), "Zm9v");
+    assert_eq!(encode_base64(b"foob"), "Zm9vYg==");
+    assert_eq!(encode_base64(b"fooba"), "Zm9vYmE=");
+    assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+}
+
+#[test]
+fn list_tools_exposes_all_ten_default_tools() {
+    let names: Vec<String> = list_tools().into_iter().map(|t| t.name).collect();
+    assert_eq!(
+        names,
+        vec![
+            "doc_inspect",
+            "open_file",
+            "save_file",
+            "command_list",
+            "command_run",
+            "command_batch",
+            "render_preview",
+            "export",
+            "list_toolsets",
+            "enable_toolset",
+        ]
+    );
+}
+
+#[test]
+fn per_command_mcp_names_are_valid_and_collision_free() {
+    let mut seen: BTreeSet<String> = list_tools().into_iter().map(|t| t.name).collect();
+    for gui_name in crate::gui_tools::GUI_TOOL_NAMES {
+        assert!(seen.insert(gui_name.to_owned()), "collision between core tools and gui tool '{gui_name}'");
+    }
+    for spec in registry().specs() {
+        let normalized = command_id_to_mcp_tool_name(spec.id);
+        assert!(!normalized.is_empty(), "empty MCP tool name for {}", spec.id);
+        assert!(
+            normalized.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+            "invalid MCP tool name '{}' for '{}'",
+            normalized,
+            spec.id
+        );
+        assert!(seen.insert(normalized.clone()), "collision on MCP tool name '{normalized}' for '{}'", spec.id);
+    }
+    assert_eq!(command_id_to_mcp_tool_name("sheet.createData"), "sheet_create_data");
+    assert_eq!(command_id_to_mcp_tool_name("table.setXCells"), "table_set_x_cells");
+    assert_eq!(command_id_to_mcp_tool_name("graph.exportSvg"), "graph_export_svg");
+}
+
+#[test]
+fn annotations_match_engine_effects_flags() {
+    let mut state = McpServerState::new();
+    call_tool(&mut state, "enable_toolset", json!({ "group": "all" })).expect("enable all");
+    let tools = list_tools_for_state(&state);
+    for spec in registry().specs() {
+        let mcp_name = command_id_to_mcp_tool_name(spec.id);
+        let tool = tools.iter().find(|t| t.name == mcp_name).expect("per-command tool");
+        let expected = ToolAnnotations {
+            read_only_hint: spec.effects.read_only_hint(),
+            destructive_hint: spec.effects.destructive_hint(),
+            idempotent_hint: spec.effects.contains(Effects::IDEMPOTENT),
+            open_world_hint: spec.effects.intersects(Effects::READS_FILESYSTEM.with(Effects::WRITES_FILESYSTEM).with(Effects::LAUNCHES_PROCESS)),
+        };
+        assert_eq!(tool.annotations, expected, "annotation mismatch for {}", spec.id);
+    }
+}
+
+#[test]
+fn command_list_merges_engine_and_ui_commands_with_ui_flag() {
+    let mut state = McpServerState::new();
+    let res = call_tool(&mut state, "command_list", json!({})).expect("command_list");
+    assert!(!res.is_error);
+    assert!(res.structured_content.is_some());
+    let super::ContentBlock::Text { text } = &res.content[0] else {
+        panic!("expected text block");
+    };
+    let parsed: Value = serde_json::from_str(text).expect("json");
+    let list = parsed["commands"].as_array().expect("commands array");
+
+    for spec in UI_COMMANDS {
+        let entry = list.iter().find(|c| c["id"] == spec.id).expect("ui command entry");
+        assert_eq!(entry["ui"], json!(true));
+        assert_eq!(entry["summary"], json!(spec.summary));
+    }
+    let non_ui = list.iter().find(|c| c["id"] == "sheet.createData").expect("engine command");
+    assert_eq!(non_ui["ui"], json!(false));
+    assert_eq!(non_ui["group"], json!(CommandGroup::Sheet.as_str()));
+}
+
+#[test]
+fn r1_s12_09_headless_command_list_marks_ui_unavailable() {
+    let mut state = McpServerState::new();
+    let res = call_tool(&mut state, "command_list", json!({})).expect("command_list");
+    let parsed = res.structured_content.expect("structured_content");
+    assert_eq!(parsed["live_attached"], json!(false));
+    assert_eq!(parsed["mode"], json!("headless"));
+
+    let list = parsed["commands"].as_array().expect("commands array");
+    let engine_entry = list.iter().find(|c| c["id"] == "sheet.createData").expect("engine command");
+    assert_eq!(engine_entry["ui"], json!(false));
+    assert_eq!(engine_entry["available"], json!(true));
+    assert!(engine_entry.get("requires_live_attach").is_none());
+
+    for spec in UI_COMMANDS {
+        let ui_entry = list.iter().find(|c| c["id"] == spec.id).expect("ui entry");
+        assert_eq!(ui_entry["ui"], json!(true));
+        assert_eq!(ui_entry["available"], json!(false));
+        assert_eq!(ui_entry["requires_live_attach"], json!(true));
+    }
+}
+
+#[test]
+fn r1_s12_07_csv_export_with_tab_id_defaults_tidy_false_and_rejects_tidy_true() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, DataSheet, DescriptiveSpec, ProjectDocument, ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind,
+        SubcolumnMode, TableArchetype, XyTable,
+    };
+    use curvebook_engine::Session;
+
+    let mut doc = ProjectDocument::new("Tab Export Doc").expect("doc");
+    let xy = XyTable::new(SubcolumnMode::Single, 1, 2).expect("xy");
+    let ds = DataSheet::new("ds-1", "InputData", TableArchetype::Xy(xy)).expect("ds");
+    doc.data_sheets.push(ds);
+    doc.active_sheet_id = Some(curvebook_doc::SheetId::new("ds-1"));
+
+    let spec = AnalysisSpec::new("res-1", "ds-1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("spec");
+    let mut rs = ResultSheet::new(spec).expect("rs");
+    rs.status = ResultStatus::UpToDate;
+    rs.tabs.push(ResultTab {
+        id: String::from("tab-alpha"),
+        title: String::from("Alpha Tab"),
+        kind: ResultTabKind::DescriptiveSummary,
+        column_headers: vec![String::from("AlphaHeader")],
+        row_labels: vec![String::from("AlphaMetric")],
+        rows: vec![vec![ResultCell::Number { value: 11.0, prefix: None, units: None }]],
+        footnotes: Vec::new(),
+    });
+    rs.tabs.push(ResultTab {
+        id: String::from("tab-beta"),
+        title: String::from("Beta Tab"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("BetaHeader")],
+        row_labels: vec![String::from("BetaMetric")],
+        rows: vec![vec![ResultCell::Number { value: 22.0, prefix: None, units: None }]],
+        footnotes: Vec::new(),
+    });
+    doc.result_sheets.push(rs);
+
+    let mut state = McpServerState::from_session(Session::from_document(doc));
+
+    // Passing `sheet_id` + `tab_id` with `tidy` omitted must default `tidy` to false and export only `tab-beta`.
+    let exp_beta_explicit = call_tool(&mut state, "export", json!({ "format": "csv", "sheet_id": "res-1", "tab_id": "tab-beta" }))
+        .expect("export explicit sheet_id + tab-beta");
+    assert!(!exp_beta_explicit.is_error, "unexpected error: {exp_beta_explicit:?}");
+    let super::ContentBlock::Text { text: beta_csv } = &exp_beta_explicit.content[0] else {
+        panic!("expected csv text block");
+    };
+    assert!(beta_csv.contains("BetaHeader") && beta_csv.contains("BetaMetric") && beta_csv.contains("22"), "got: {beta_csv}");
+    assert!(!beta_csv.contains("AlphaHeader"), "unexpected alpha header in tab-beta CSV: {beta_csv}");
+
+    // Omitting both `sheet_id` and `tidy` while active sheet is a DataSheet must resolve the ResultSheet owning `tab_id`.
+    let exp_beta_implicit =
+        call_tool(&mut state, "export", json!({ "format": "csv", "tab_id": "tab-beta" })).expect("export implicit sheet + tab-beta");
+    assert!(!exp_beta_implicit.is_error, "unexpected error: {exp_beta_implicit:?}");
+    let super::ContentBlock::Text { text: beta_implicit_csv } = &exp_beta_implicit.content[0] else {
+        panic!("expected csv text block");
+    };
+    assert_eq!(beta_implicit_csv, beta_csv);
+
+    let exp_alpha = call_tool(&mut state, "export", json!({ "format": "csv", "tab_id": "tab-alpha" })).expect("export tab-alpha");
+    assert!(!exp_alpha.is_error, "unexpected error: {exp_alpha:?}");
+    let super::ContentBlock::Text { text: alpha_csv } = &exp_alpha.content[0] else {
+        panic!("expected csv text block");
+    };
+    assert!(alpha_csv.contains("AlphaHeader") && alpha_csv.contains("AlphaMetric") && alpha_csv.contains("11"), "got: {alpha_csv}");
+    assert!(!alpha_csv.contains("BetaHeader"), "unexpected beta header in tab-alpha CSV: {alpha_csv}");
+
+    // Omitting both `tab_id` and `tidy` on a ResultSheet preserves default tidy export across all tabs.
+    let exp_tidy = call_tool(&mut state, "export", json!({ "format": "csv", "sheet_id": "res-1" })).expect("export tidy");
+    assert!(!exp_tidy.is_error);
+    let super::ContentBlock::Text { text: tidy_csv } = &exp_tidy.content[0] else {
+        panic!("expected csv text block");
+    };
+    assert!(tidy_csv.contains("tab-alpha") && tidy_csv.contains("tab-beta"), "expected tidy multi-tab CSV, got: {tidy_csv}");
+
+    // Explicit `tidy: true` + `tab_id` must be rejected with InvalidParams.
+    let err = call_tool(&mut state, "export", json!({ "format": "csv", "tab_id": "tab-beta", "tidy": true }))
+        .expect_err("explicit tidy: true with tab_id must fail");
+    assert!(matches!(err, ToolCallError::InvalidParams(_)), "unexpected error variant: {err:?}");
+
+    // Specifying `tab_id` while forcing `sheet_id` to a DataSheet must error clearly rather than ignoring `tab_id`.
+    let wrong_sheet = call_tool(&mut state, "export", json!({ "format": "csv", "sheet_id": "ds-1", "tab_id": "tab-beta" })).expect("error tool call");
+    assert!(wrong_sheet.is_error, "expected error for tab_id against DataSheet");
+}
+
+#[test]
+fn unknown_tool_and_bad_params_return_protocol_errors() {
+    let mut state = McpServerState::new();
+    assert!(matches!(call_tool(&mut state, "nonexistent", json!({})), Err(ToolCallError::UnknownTool(_))));
+    assert!(matches!(call_tool(&mut state, "sheet_create_data", json!({})), Err(ToolCallError::UnknownTool(_))));
+    assert!(matches!(call_tool(&mut state, "command_run", json!({})), Err(ToolCallError::InvalidParams(_))));
+    assert!(matches!(call_tool(&mut state, "export", json!({"format": "bmp"})), Err(ToolCallError::InvalidParams(_))));
+}
+
+#[test]
+#[allow(clippy::panic)]
+fn run_guarded_converts_panics_into_structured_internal_panic_result() {
+    let res = run_guarded_tool("test_panic", || panic!("simulated boom")).expect("recovered panic");
+    assert!(res.is_error);
+    let payload = res.structured_content.expect("structured error content");
+    assert_eq!(payload["code"], json!("internal_panic"));
+    assert_eq!(payload["category"], json!("internal"));
+    assert!(payload["message"].as_str().is_some_and(|m| m.contains("simulated boom")));
+}
+
+#[test]
+fn live_control_wire_protocol_validates_id_ok_and_size_caps() {
+    use std::io::Cursor;
+
+    let mut outbound = Vec::new();
+    let mut inbound = Cursor::new(br#"{"id":"mcp-1","ok":true,"result":{"navigator_open":true}}"#.as_slice());
+    let ok = super::live_control::send_control_on_io(&mut inbound, &mut outbound, "ui.navigator.toggle", json!({}), 1024).expect("control ok");
+    assert_eq!(ok["navigator_open"], json!(true));
+    let sent: Value = serde_json::from_slice(&outbound).expect("outbound jsonl");
+    assert_eq!(sent, json!({"id": "mcp-1", "method": "ui.navigator.toggle", "params": {}}));
+
+    let mut outbound = Vec::new();
+    let mut bad_id = Cursor::new(br#"{"id":"wrong-id","ok":true,"result":{}}"#.as_slice());
+    assert!(super::live_control::send_control_on_io(&mut bad_id, &mut outbound, "ping", json!({}), 1024).is_err());
+
+    let mut outbound = Vec::new();
+    let mut err_resp = Cursor::new(br#"{"id":"mcp-1","ok":false,"error":"denied"}"#.as_slice());
+    let err = super::live_control::send_control_on_io(&mut err_resp, &mut outbound, "ping", json!({}), 1024).expect_err("control error");
+    assert!(err.contains("denied"));
+
+    let mut outbound = Vec::new();
+    let huge = vec![b'a'; 256];
+    let mut huge_cur = Cursor::new(huge.as_slice());
+    assert!(super::live_control::send_control_on_io(&mut huge_cur, &mut outbound, "ping", json!({}), 64).is_err());
+
+    // Detailed error parsing preserves structured error_detail codes and disabled heuristics.
+    let mut outbound = Vec::new();
+    let mut policy_err = Cursor::new(
+        br#"{"id":"mcp-1","ok":false,"error":"blocked","error_detail":{"code":"path_escape","category":"policy","message":"outside workdir","retryable":false,"remediation":"Use a path inside workdir","details":{"remote":true}}}"#.as_slice(),
+    );
+    let parsed = super::live_control::send_control_envelope_on_io(&mut policy_err, &mut outbound, None, "ui.invoke_menu", json!({}), 4096)
+        .expect_err("structured detail err");
+    assert_eq!(parsed.code, curvebook_doc::ErrorCode::PathEscape);
+    assert_eq!(parsed.remediation.as_deref(), Some("Use a path inside workdir"));
+
+    let mut outbound = Vec::new();
+    let mut disabled_err = Cursor::new(br#"{"id":"mcp-1","ok":false,"error":"control is disabled"}"#.as_slice());
+    let fallback = super::live_control::send_control_envelope_on_io(&mut disabled_err, &mut outbound, None, "ui.switch_tab", json!({}), 4096)
+        .expect_err("disabled heuristic");
+    assert_eq!(fallback.code, curvebook_doc::ErrorCode::Conflict);
+}
+
+#[test]
+fn live_control_token_validation_file_discovery_and_wire_envelope() {
+    use std::ffi::OsString;
+    use std::io::Cursor;
+
+    assert!(McpServerState::with_control_port(41234).expect("control port").with_control_token("").is_err());
+    assert!(McpServerState::with_control_port(41234).expect("control port").with_control_token("bad token with space").is_err());
+    assert!(McpServerState::with_control_port(41234).expect("control port").with_control_token("bad\nline").is_err());
+    let mut state = McpServerState::with_control_port(41234).expect("control port");
+    state.set_control_token(Some("secret-token-42")).expect("valid token");
+    assert_eq!(state.control_token(), Some("secret-token-42"));
+    assert!(!format!("{state:?}").contains("secret-token-42"), "Debug output must not leak token");
+
+    let mut outbound = Vec::new();
+    let mut inbound = Cursor::new(br#"{"id":"mcp-1","ok":true,"result":{"ok":true}}"#.as_slice());
+    let res = super::live_control::send_control_with_token_on_io(&mut inbound, &mut outbound, Some("secret-token-42"), "ping", json!({}), 1024)
+        .expect("token ok");
+    assert_eq!(res["ok"], json!(true));
+    let sent: Value = serde_json::from_slice(&outbound).expect("sent json");
+    assert_eq!(sent, json!({"id": "mcp-1", "token": "secret-token-42", "method": "ping", "params": {}}));
+
+    // Unauthorized control response maps cleanly to PermissionDenied.
+    let mut outbound = Vec::new();
+    let mut unauth = Cursor::new(
+        br#"{"id":"mcp-1","ok":false,"error":"invalid token","error_detail":{"code":"unauthorized","message":"invalid or missing control authentication token"}}"#
+            .as_slice(),
+    );
+    let err = super::live_control::send_control_with_token_on_io(&mut unauth, &mut outbound, Some("wrong-token"), "ping", json!({}), 4096)
+        .expect_err("unauthorized");
+    assert_eq!(err.code, curvebook_doc::ErrorCode::BadInput);
+    assert!(err.remediation.as_deref().is_some_and(|r| r.contains("--control-token")));
+
+    // Platform token file discovery and CURVEBOOK_CONTROL_TOKEN precedence.
+    let tmp_dir = std::env::temp_dir().join(format!("cb_mcp_tok_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).expect("tempdir");
+    let port = 52411;
+    let fake_env = |key: &str| -> Option<OsString> {
+        match key {
+            "HOME" | "USERPROFILE" | "APPDATA" | "XDG_CONFIG_HOME" => Some(tmp_dir.as_os_str().to_os_string()),
+            _ => None,
+        }
+    };
+    assert_eq!(super::live_control::resolve_default_control_token_with_env(port, &fake_env).expect("missing file ok"), None);
+
+    let tok_path = super::live_control::control_token_file_path_with_env(port, &fake_env).expect("token path");
+    let tok_parent = tok_path.parent().expect("parent");
+    std::fs::create_dir_all(tok_parent).expect("mkdir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(tok_parent, std::fs::Permissions::from_mode(0o700)).expect("chmod dir 0700");
+    }
+    std::fs::write(&tok_path, "file-token-99\n").expect("write token file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tok_path, std::fs::Permissions::from_mode(0o600)).expect("chmod token 0600");
+    }
+    assert_eq!(
+        super::live_control::resolve_default_control_token_with_env(port, &fake_env).expect("read token file"),
+        Some(String::from("file-token-99"))
+    );
+
+    let env_override = |key: &str| -> Option<OsString> {
+        if key == "CURVEBOOK_CONTROL_TOKEN" {
+            return Some(OsString::from("env-token-77"));
+        }
+        fake_env(key)
+    };
+    assert_eq!(
+        super::live_control::resolve_default_control_token_with_env(port, &env_override).expect("env token"),
+        Some(String::from("env-token-77"))
+    );
+
+    // When HOME/XDG are unset on Unix, MCP resolves a UID-scoped path (never shared `/tmp/curvebook`)
+    // and rejects symlinked fallback directories, permissive token files, and group-writable/symlinked config dirs.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Permissive 0o644 / 0o660 / symlinked control-{port}.token files must be rejected.
+        std::fs::set_permissions(&tok_path, std::fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+        assert!(super::live_control::resolve_default_control_token_with_env(port, &fake_env).is_err());
+        std::fs::set_permissions(&tok_path, std::fs::Permissions::from_mode(0o660)).expect("chmod 0660");
+        assert!(super::live_control::resolve_default_control_token_with_env(port, &fake_env).is_err());
+        std::fs::set_permissions(&tok_path, std::fs::Permissions::from_mode(0o600)).expect("restore 0600");
+
+        let real_tok_target = tmp_dir.join("real-token.txt");
+        std::fs::write(&real_tok_target, "sym-token-88\n").expect("write target");
+        std::fs::set_permissions(&real_tok_target, std::fs::Permissions::from_mode(0o600)).expect("chmod target 0600");
+        let sym_cfg = tmp_dir.join("sym-tok-cfg");
+        std::fs::create_dir_all(&sym_cfg).expect("sym cfg");
+        std::fs::set_permissions(&sym_cfg, std::fs::Permissions::from_mode(0o700)).expect("chmod 0700");
+        std::os::unix::fs::symlink(&real_tok_target, sym_cfg.join(format!("control-{port}.token"))).expect("symlink token");
+        let sym_cfg_os = OsString::from(&sym_cfg);
+        assert!(
+            super::live_control::resolve_default_control_token_with_env(port, &|k| {
+                if k == "CURVEBOOK_CONFIG_DIR" { Some(sym_cfg_os.clone()) } else { None }
+            })
+            .is_err()
+        );
+
+        // Group-writable (0o775) and symlinked CURVEBOOK_CONFIG_DIR must be rejected.
+        let gw_cfg = tmp_dir.join("gw-cfg");
+        std::fs::create_dir_all(&gw_cfg).expect("gw cfg");
+        std::fs::set_permissions(&gw_cfg, std::fs::Permissions::from_mode(0o775)).expect("chmod 0775");
+        let gw_os = OsString::from(&gw_cfg);
+        assert!(super::live_control::resolve_config_dir_with_env(&|k| if k == "CURVEBOOK_CONFIG_DIR" { Some(gw_os.clone()) } else { None }).is_err());
+
+        let sym_dir = tmp_dir.join("sym-cfg-dir");
+        std::os::unix::fs::symlink(tok_parent, &sym_dir).expect("symlink cfg dir");
+        let sym_dir_os = OsString::from(&sym_dir);
+        assert!(
+            super::live_control::resolve_config_dir_with_env(&|k| { if k == "CURVEBOOK_CONFIG_DIR" { Some(sym_dir_os.clone()) } else { None } })
+                .is_err()
+        );
+
+        let unset_tmp = tmp_dir.join("unset-home-tmp");
+        std::fs::create_dir_all(&unset_tmp).expect("unset tmp");
+        let unset_os = OsString::from(&unset_tmp);
+        let uid_path = super::live_control::resolve_config_dir_with_env(&|key| {
+            if key == "TMPDIR" { Some(unset_os.clone()) } else { None }
+        })
+        .expect("uid fallback");
+        assert_ne!(uid_path, std::env::temp_dir().join("curvebook"));
+        assert!(uid_path.to_string_lossy().contains("curvebook-uid-"));
+
+        let decoy = tmp_dir.join("sym-decoy");
+        std::fs::create_dir_all(&decoy).expect("decoy");
+        let uid_root_name = uid_path.iter().find(|part| part.to_string_lossy().starts_with("curvebook-uid-")).expect("uid dir component");
+        std::os::unix::fs::symlink(&decoy, unset_tmp.join(uid_root_name)).expect("symlink");
+        assert!(super::live_control::resolve_config_dir_with_env(&|key| if key == "TMPDIR" { Some(unset_os.clone()) } else { None }).is_err());
+
+        let rt_dir = tmp_dir.join("xdg-rt-bad");
+        std::fs::create_dir_all(&rt_dir).expect("rt dir");
+        std::fs::set_permissions(&rt_dir, std::fs::Permissions::from_mode(0o755)).expect("chmod 0755");
+        let rt_os = OsString::from(&rt_dir);
+        assert!(super::live_control::resolve_config_dir_with_env(&|key| if key == "XDG_RUNTIME_DIR" { Some(rt_os.clone()) } else { None }).is_err());
+    }
+
+    // Verify heavy synchronous control methods receive longer IO timeouts and env override works.
+    assert_eq!(super::live_control::io_timeout_for_method_with_env("ping", &|_| None).expect("ping timeout"), std::time::Duration::from_secs(30));
+    assert_eq!(
+        super::live_control::io_timeout_for_method_with_env("doc.export", &|_| None).expect("doc.export timeout"),
+        std::time::Duration::from_secs(120)
+    );
+    assert_eq!(
+        super::live_control::io_timeout_for_method_with_env("command.batch", &|_| None).expect("command.batch timeout"),
+        std::time::Duration::from_secs(120)
+    );
+    assert_eq!(
+        super::live_control::io_timeout_for_method_with_env("project.open", &|_| None).expect("project.open timeout"),
+        std::time::Duration::from_secs(120)
+    );
+    assert_eq!(
+        super::live_control::io_timeout_for_method_with_env("project.merge", &|_| None).expect("project.merge timeout"),
+        std::time::Duration::from_secs(120)
+    );
+    assert_eq!(
+        super::live_control::io_timeout_for_method_with_env("doc.export", &|k| {
+            if k == "CURVEBOOK_CONTROL_IO_TIMEOUT_MS" { Some(OsString::from("45000")) } else { None }
+        })
+        .expect("env override timeout"),
+        std::time::Duration::from_millis(45_000)
+    );
+    assert!(
+        super::live_control::io_timeout_for_method_with_env("ping", &|k| {
+            if k == "CURVEBOOK_CONTROL_IO_TIMEOUT_MS" { Some(OsString::from("0")) } else { None }
+        })
+        .is_err()
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn live_control_rejects_mismatched_auth_response_id() {
+    use std::io::Cursor;
+
+    // Payload > 32 KiB with token triggers pre-flight `mcp-auth` frame.
+    let large_params = json!({ "blob": "x".repeat(40 * 1024) });
+    let mut outbound = Vec::new();
+    let mut inbound = Cursor::new(
+        br#"{"id":"wrong-auth-id","ok":true,"result":{"authenticated":true}}
+{"id":"mcp-1","ok":true,"result":{"ok":true}}
+"#
+        .as_slice(),
+    );
+    let err = super::live_control::send_control_with_token_on_io(
+        &mut inbound,
+        &mut outbound,
+        Some("secret-token-42"),
+        "engine.execute",
+        large_params.clone(),
+        4096,
+    )
+    .expect_err("mismatched auth_resp.id must be rejected");
+    assert_eq!(err.code, curvebook_doc::ErrorCode::CorruptData);
+    assert!(err.message.contains("mismatched control auth response id"), "unexpected error: {}", err.message);
+
+    // Matching `mcp-auth` followed by matching `mcp-1` succeeds cleanly.
+    let mut outbound_ok = Vec::new();
+    let mut inbound_ok = Cursor::new(
+        br#"{"id":"mcp-auth","ok":true,"result":{"authenticated":true}}
+{"id":"mcp-1","ok":true,"result":{"accepted":true}}
+"#
+        .as_slice(),
+    );
+    let ok = super::live_control::send_control_with_token_on_io(
+        &mut inbound_ok,
+        &mut outbound_ok,
+        Some("secret-token-42"),
+        "engine.execute",
+        large_params,
+        4096,
+    )
+    .expect("matching auth_resp.id succeeds");
+    assert_eq!(ok["accepted"], json!(true));
+}

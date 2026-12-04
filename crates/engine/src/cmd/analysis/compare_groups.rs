@@ -1,0 +1,671 @@
+//! Two-group tests, one-way/factorial/nested ANOVA, ANCOVA, multiplicity, and contingency commands.
+
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, AncovaSpec, CmhSpec, ContingencyMethod, ContingencySpec, DataSheet, FactorialAnovaSpec, KappaWeighting, LeveneCenter,
+    LeveneTestSpec, MultipleRowTestsSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, NestedAnalysisSpec, OneWayAnovaSpec,
+    OneWayMethod, RepeatedMeasuresDesign, SumOfSquaresType, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole,
+};
+use serde_json::Value;
+
+use super::super::helpers::{bad_input, parse_serde_enum};
+use super::super::params::deserialize_strict;
+use super::descriptive::validate_bootstrap_ci_spec;
+use super::{
+    apply_bool_opt_checked, apply_enum_field, apply_opt_enum_field, apply_usize_field, is_mv_numeric_var, norm_alnum_lower, opt_bool_checked,
+    opt_f64_checked, parse_usize_json_value,
+};
+use crate::EngineError;
+
+pub(super) fn validate_multiple_row_tests_spec(source_ds: &DataSheet, spec: &AnalysisSpec) -> Result<(), EngineError> {
+    let AnalysisKind::MultipleRowTTests(mr) = &spec.kind else {
+        return Ok(());
+    };
+    match &source_ds.archetype {
+        TableArchetype::Grouped(g) => validate_grouped_or_xy_row_tests("Grouped", g.data_sets.len(), &spec.selected_data_sets, mr.paired),
+        TableArchetype::Xy(xy) => validate_grouped_or_xy_row_tests("XY", xy.data_sets.len(), &spec.selected_data_sets, mr.paired),
+        TableArchetype::Column(col) => {
+            let count = if spec.selected_data_sets.is_empty() { col.data_sets.len() } else { spec.selected_data_sets.len() };
+            if mr.paired && !count.is_multiple_of(2) {
+                return Err(bad_input(format!("paired row-wise tests on Column tables require an even number of selected columns (got {count})")));
+            }
+            Ok(())
+        }
+        TableArchetype::MultipleVariables(mv) => {
+            let count = if spec.selected_data_sets.is_empty() {
+                mv.variables.iter().filter(|v| !matches!(v.role, VariableRole::Categorical | VariableRole::Label)).count()
+            } else {
+                spec.selected_data_sets.iter().filter(|&&i| mv.variables.get(i).is_some_and(|v| v.role != VariableRole::Categorical)).count()
+            };
+            if mr.paired && !count.is_multiple_of(2) {
+                return Err(bad_input(format!(
+                    "paired row-wise tests on Multiple Variables tables require an even number of numeric columns (got {count})"
+                )));
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate_grouped_or_xy_row_tests(label: &str, total: usize, selected: &[usize], paired: bool) -> Result<(), EngineError> {
+    let count = if selected.is_empty() { total } else { selected.len() };
+    if paired && count != 2 {
+        return Err(bad_input(format!("paired row-wise tests on {label} tables require exactly 2 data sets (`selected_data_sets`), got {count}")));
+    }
+    if !selected.is_empty() && count != 2 {
+        return Err(bad_input(format!(
+            "explicit `selected_data_sets` for multiple row tests on {label} tables must select 2 data sets, got {count}"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_compare_groups_spec_semantics(spec: &AnalysisSpec) -> Result<(), EngineError> {
+    match &spec.kind {
+        AnalysisKind::TwoGroupComparison(tg) => validate_two_group_spec_semantics(tg),
+        AnalysisKind::OneWayAnova(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, true, true),
+        AnalysisKind::Ancova(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, true, true),
+        AnalysisKind::FactorialAnova(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, true, true),
+        AnalysisKind::NestedComparison(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, true, true),
+        AnalysisKind::MultipleRowTTests(spec) => validate_multiplicity_spec_semantics(&spec.multiplicity, false, false),
+        _ => Ok(()),
+    }
+}
+
+fn validate_two_group_spec_semantics(spec: &TwoGroupSpec) -> Result<(), EngineError> {
+    if let Some(count) = spec.permutation_count
+        && !(curvebook_stats::two_group::BRUNNER_MUNZEL_MIN_PERMUTATIONS..=curvebook_stats::two_group::BRUNNER_MUNZEL_MAX_PERMUTATIONS)
+            .contains(&count)
+    {
+        return Err(bad_input(format!(
+            "`permutation_count` must be between {} and {} (got {count})",
+            curvebook_stats::two_group::BRUNNER_MUNZEL_MIN_PERMUTATIONS,
+            curvebook_stats::two_group::BRUNNER_MUNZEL_MAX_PERMUTATIONS
+        )));
+    }
+    if let Some(eq) = spec.equivalence {
+        if !eq.lower.is_finite() || !eq.upper.is_finite() {
+            return Err(bad_input("`equivalence` lower and upper bounds must be finite numbers"));
+        }
+        if eq.lower >= eq.upper {
+            return Err(bad_input(format!("`equivalence.lower` ({}) must be strictly less than `equivalence.upper` ({})", eq.lower, eq.upper)));
+        }
+        if !curvebook_stats::two_group::two_group_method_supports_tost(spec.method) {
+            return Err(bad_input("`equivalence` (TOST) is only supported for UnpairedT, WelchT, PairedT, and OneSampleT"));
+        }
+    }
+    if let Some(boot) = spec.bootstrap_ci {
+        validate_bootstrap_ci_spec(boot)?;
+        if !curvebook_stats::two_group::two_group_method_supports_bootstrap_ci(spec.method) {
+            return Err(bad_input("`bootstrap_ci` is only supported for two-group comparisons (not one-sample tests)"));
+        }
+    }
+    if let Some(bf) = spec.bayes_factor {
+        if matches!(spec.method, TwoGroupMethod::WelchT | TwoGroupMethod::LognormalWelchT) {
+            return Err(bad_input("`bayes_factor` is not supported for Welch unequal-variance t-tests (no standard JZS form)"));
+        }
+        if !curvebook_stats::two_group::two_group_method_supports_jzs_bayes_factor(spec.method) {
+            return Err(bad_input("`bayes_factor` is only supported for one-sample, paired, and pooled unpaired Student t-tests"));
+        }
+        if !bf.prior_scale_r.is_finite() || bf.prior_scale_r <= 0.0 {
+            return Err(bad_input("`bayes_factor.prior_scale_r` must be a finite number strictly greater than 0"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_selected_pairs_list(pairs: &[(usize, usize)]) -> Result<(), EngineError> {
+    if pairs.is_empty() {
+        return Err(bad_input("`selected_pairs` must contain at least one pair"));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for &(a, b) in pairs {
+        if a == b {
+            return Err(bad_input(format!("`selected_pairs` cannot contain self-pair [{a}, {b}]")));
+        }
+        if !seen.insert((a.min(b), a.max(b))) {
+            return Err(bad_input(format!("`selected_pairs` contains duplicate pair [{a}, {b}]")));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_multiplicity_spec_semantics(
+    mult: &MultiplicitySpec,
+    allow_selected_pairs: bool,
+    allow_control_column: bool,
+) -> Result<(), EngineError> {
+    if !allow_control_column && (mult.control_column.is_some() || matches!(mult.method, MultiplicityMethod::Dunnett { .. })) {
+        return Err(bad_input("`control_column` and `Dunnett` are not supported for this analysis kind"));
+    }
+    if let Some(pairs) = mult.selected_pairs.as_deref() {
+        if !allow_selected_pairs {
+            return Err(bad_input("`selected_pairs` is not supported for this analysis kind"));
+        }
+        if mult.effective_control_column().is_some() {
+            return Err(bad_input("`selected_pairs` cannot be combined with `control_column` or `Dunnett`"));
+        }
+        if !MultiplicitySpec::supports_selected_pairs(mult.method) {
+            return Err(bad_input(
+                "`selected_pairs` is only supported for Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, DunnRankSum, FisherLsd, Scheffe, DunnettT3, TamhaneT2, or FDR multiplicity methods",
+            ));
+        }
+        validate_selected_pairs_list(pairs)?;
+    }
+    if let MultiplicityMethod::Dunnett { control_column } = mult.method {
+        if let Some(extra) = mult.control_column
+            && extra != control_column
+        {
+            return Err(bad_input("`control_column` disagrees with Dunnett control index"));
+        }
+    } else if mult.control_column.is_some() && !MultiplicitySpec::supports_control_column(mult.method) {
+        return Err(bad_input(
+            "`control_column` is only supported for Dunnett, Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, DunnRankSum, FisherLsd, DunnettT3, TamhaneT2, or FDR multiplicity methods",
+        ));
+    }
+    Ok(())
+}
+
+fn select_default_mv_response_col(mv: &MultipleVariablesTable, candidates: &[usize]) -> Option<usize> {
+    if candidates.len() <= 1 {
+        return candidates.first().copied();
+    }
+    let active: Vec<usize> = candidates
+        .iter()
+        .copied()
+        .filter(|&idx| mv.variables.get(idx).is_some_and(|v| v.cells.iter().any(|c| c.active_number().is_some())))
+        .collect();
+    active
+        .iter()
+        .copied()
+        .rfind(|&idx| mv.variables.get(idx).is_some_and(|v| v.role == VariableRole::Calculated))
+        .or_else(|| active.last().copied())
+        .or_else(|| candidates.last().copied())
+}
+
+pub(super) fn persist_mv_two_group_defaults(mv: &MultipleVariablesTable, selected: &mut Vec<usize>, tg: &mut TwoGroupSpec) {
+    let n_vars = mv.variables.len();
+    let pool: Vec<usize> = if selected.is_empty() { (0..n_vars).collect() } else { selected.iter().copied().filter(|&i| i < n_vars).collect() };
+    if matches!(tg.method, TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. }) {
+        if tg.mv_response_column.is_none() && selected.is_empty() {
+            let num_cols: Vec<usize> = pool.into_iter().filter(|&i| mv.variables.get(i).is_some_and(is_mv_numeric_var)).collect();
+            if let Some(&first_num) = num_cols.first() {
+                *selected = vec![first_num];
+            }
+        }
+        return;
+    }
+    if tg.mv_group_column.is_some() || tg.mv_response_column.is_some() {
+        if tg.mv_group_column.is_some_and(|g| g >= n_vars) || tg.mv_response_column.is_some_and(|r| r >= n_vars) {
+            return;
+        }
+        if tg.mv_group_column.is_none() {
+            let cat_cands: Vec<usize> = pool
+                .iter()
+                .copied()
+                .filter(|&i| Some(i) != tg.mv_response_column && mv.variables.get(i).is_some_and(|v| v.role == VariableRole::Categorical))
+                .collect();
+            if let [only] = cat_cands.as_slice() {
+                tg.mv_group_column = Some(*only);
+            }
+        }
+        if tg.mv_response_column.is_none()
+            && let Some(g_col) = tg.mv_group_column
+        {
+            let num_cands: Vec<usize> = pool.into_iter().filter(|&i| i != g_col && mv.variables.get(i).is_some_and(is_mv_numeric_var)).collect();
+            tg.mv_response_column = select_default_mv_response_col(mv, &num_cands);
+        }
+        return;
+    }
+    let cat_cols: Vec<usize> = pool.iter().copied().filter(|&i| mv.variables.get(i).is_some_and(|v| v.role == VariableRole::Categorical)).collect();
+    let num_cols: Vec<usize> = pool.iter().copied().filter(|&i| mv.variables.get(i).is_some_and(is_mv_numeric_var)).collect();
+    if let [only_cat] = cat_cols.as_slice()
+        && let Some(r_col) = select_default_mv_response_col(mv, &num_cols)
+    {
+        tg.mv_group_column = Some(*only_cat);
+        tg.mv_response_column = Some(r_col);
+    } else if selected.is_empty()
+        && let [first, second, ..] = num_cols.as_slice()
+    {
+        *selected = vec![*first, *second];
+    }
+}
+
+pub(super) fn validate_two_group_selected_columns(source_ds: &DataSheet, spec: &AnalysisSpec) -> Result<(), EngineError> {
+    let AnalysisKind::TwoGroupComparison(tg) = &spec.kind else {
+        return Ok(());
+    };
+    if spec.selected_data_sets.is_empty() {
+        return Ok(());
+    }
+    let is_one_sample =
+        matches!(tg.method, TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. });
+    match &source_ds.archetype {
+        TableArchetype::Column(_) => {
+            let expected = if is_one_sample { 1 } else { 2 };
+            if spec.selected_data_sets.len() != expected {
+                return Err(bad_input(format!(
+                    "`selected_data_sets` for two-group/one-sample test `{:?}` on Column tables must select exactly {expected} column(s) (got {})",
+                    tg.method,
+                    spec.selected_data_sets.len()
+                )));
+            }
+        }
+        TableArchetype::MultipleVariables(mv) => {
+            if is_one_sample {
+                if tg.mv_response_column.is_none() {
+                    let num_count = spec.selected_data_sets.iter().filter(|&&i| mv.variables.get(i).is_some_and(is_mv_numeric_var)).count();
+                    if num_count != 1 {
+                        return Err(bad_input(format!(
+                            "`selected_data_sets` for `{:?}` on Multiple Variables tables must select exactly 1 numeric column (got {num_count})",
+                            tg.method,
+                        )));
+                    }
+                }
+            } else if tg.mv_group_column.is_none() && tg.mv_response_column.is_none() {
+                let cat_count =
+                    spec.selected_data_sets.iter().filter(|&&i| mv.variables.get(i).is_some_and(|v| v.role == VariableRole::Categorical)).count();
+                let num_count = spec.selected_data_sets.iter().filter(|&&i| mv.variables.get(i).is_some_and(is_mv_numeric_var)).count();
+                if cat_count == 0 && num_count != 2 {
+                    return Err(bad_input(format!(
+                        "`selected_data_sets` for `{:?}` on Multiple Variables tables without a categorical grouping column must select exactly 2 numeric columns (got {num_count})",
+                        tg.method,
+                    )));
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(super) const MULTIPLICITY_GATED_KEYS: &[&str] = &["multiplicity", "threshold", "report_confidence_intervals", "control_column", "selected_pairs"];
+
+pub(super) fn is_key_allowed_for_multiplicity(mult: &MultiplicitySpec, key: &str, allow_selected_pairs: bool, allow_control_column: bool) -> bool {
+    matches!(key, "multiplicity" | "report_confidence_intervals" | "alpha")
+        || (allow_control_column && MultiplicitySpec::supports_control_column(mult.method) && key == "control_column")
+        || (allow_selected_pairs && MultiplicitySpec::supports_selected_pairs(mult.method) && key == "selected_pairs")
+}
+
+pub(super) fn is_key_allowed_for_compare_groups(kind: &AnalysisKind, key: &str, desc_accepts: &dyn Fn(&str) -> bool) -> bool {
+    match kind {
+        AnalysisKind::TwoGroupComparison(tg) => {
+            (!matches!(key, "method" | "hypothetical") && desc_accepts(key))
+                || key == "one_tailed"
+                || (matches!(
+                    tg.method,
+                    TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. }
+                ) && key == "hypothetical")
+        }
+        AnalysisKind::Contingency(c) => {
+            (!matches!(key, "yates_continuity" | "weighting") && desc_accepts(key))
+                || (matches!(c.method, ContingencyMethod::PearsonChiSquare { .. }) && key == "yates_continuity")
+                || (matches!(c.method, ContingencyMethod::CohenKappa { .. }) && key == "weighting")
+        }
+        AnalysisKind::MultipleRowTTests(mr) => {
+            (!MULTIPLICITY_GATED_KEYS.contains(&key) && desc_accepts(key)) || is_key_allowed_for_multiplicity(&mr.multiplicity, key, false, false)
+        }
+        AnalysisKind::OneWayAnova(spec) => {
+            (!MULTIPLICITY_GATED_KEYS.contains(&key) && !matches!(key, "method" | "geisser_greenhouse") && desc_accepts(key))
+                || (matches!(spec.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. })
+                    && key == "geisser_greenhouse")
+                || is_key_allowed_for_multiplicity(&spec.multiplicity, key, true, true)
+        }
+        AnalysisKind::Ancova(AncovaSpec { multiplicity, .. })
+        | AnalysisKind::FactorialAnova(FactorialAnovaSpec { multiplicity, .. })
+        | AnalysisKind::NestedComparison(NestedAnalysisSpec { multiplicity, .. }) => {
+            (!MULTIPLICITY_GATED_KEYS.contains(&key) && desc_accepts(key)) || is_key_allowed_for_multiplicity(multiplicity, key, true, true)
+        }
+        _ => desc_accepts(key),
+    }
+}
+
+pub(super) fn resolve_two_group_or_anova_shorthand(name: &str, params: &Value) -> Result<Option<AnalysisKind>, EngineError> {
+    let hyp_opt = opt_f64_checked(params, "hypothetical")?;
+    let hyp = hyp_opt.unwrap_or(0.0);
+    let kind = match name {
+        "unpaired_t" | "t_test" | "unpaired_t_test" => two_group_kind(TwoGroupMethod::UnpairedT),
+        "welch_t" | "welch_t_test" => two_group_kind(TwoGroupMethod::WelchT),
+        "paired_t" | "paired_t_test" => two_group_kind(TwoGroupMethod::PairedT),
+        "ratio_paired_t" => two_group_kind(TwoGroupMethod::RatioPairedT),
+        "lognormal_t" | "lognormal_unpaired_t" => two_group_kind(TwoGroupMethod::LognormalUnpairedT),
+        "lognormal_welch_t" => two_group_kind(TwoGroupMethod::LognormalWelchT),
+        "mann_whitney" | "mann_whitney_u" => two_group_kind(TwoGroupMethod::MannWhitneyU),
+        "brunner_munzel" => two_group_kind(TwoGroupMethod::BrunnerMunzel),
+        "wilcoxon" | "wilcoxon_matched_pairs" | "wilcoxon_signed_rank" => two_group_kind(TwoGroupMethod::WilcoxonSignedRank),
+        "paired_sign_test" | "paired_sign" | "sign_test" => two_group_kind(TwoGroupMethod::PairedSignTest),
+        "kolmogorov_smirnov" | "ks" | "ks_two_sample" => two_group_kind(TwoGroupMethod::KolmogorovSmirnov),
+        "one_sample_t" => two_group_kind(TwoGroupMethod::OneSampleT { hypothetical: hyp }),
+        "one_sample_wilcoxon" => two_group_kind(TwoGroupMethod::OneSampleWilcoxon { hypothetical: hyp }),
+        "one_sample_ratio_t" => two_group_kind(TwoGroupMethod::OneSampleRatioT { hypothetical: hyp_opt.unwrap_or(1.0) }),
+        "one_way_anova" | "anova" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::OrdinaryAnova)),
+        "welch_anova" | "brown_forsythe" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::BrownForsytheAndWelch)),
+        "rm_one_way_anova" | "repeated_measures_anova" => {
+            let gg = opt_bool_checked(params, "geisser_greenhouse")?.unwrap_or(true);
+            AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::RepeatedMeasures { geisser_greenhouse: gg }))
+        }
+        "kruskal_wallis" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::KruskalWallis)),
+        "friedman" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::Friedman)),
+        "lognormal_one_way_anova" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::LognormalOrdinary)),
+        "lognormal_welch_anova" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::LognormalWelchBf)),
+        "lognormal_rm_anova" => {
+            let gg = opt_bool_checked(params, "geisser_greenhouse")?.unwrap_or(true);
+            AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: gg }))
+        }
+        "two_way_anova" | "factorial_anova" => AnalysisKind::FactorialAnova(default_factorial_anova(false)),
+        "three_way_anova" => AnalysisKind::FactorialAnova(default_factorial_anova(true)),
+        _ => return Ok(None),
+    };
+    Ok(Some(kind))
+}
+
+pub(super) fn resolve_compare_groups_shorthand(name: &str) -> Option<AnalysisKind> {
+    let kind = match name {
+        "nested_t" | "nested_anova" | "nested" => {
+            AnalysisKind::NestedComparison(NestedAnalysisSpec { two_group_t_test: name == "nested_t", ..NestedAnalysisSpec::default() })
+        }
+        "multiple_row_t_tests" | "stats.multiple_row_t_tests" | "multiple_row_tests" | "multiple_t_tests" => {
+            AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec::default())
+        }
+        "contingency"
+        | "chi_square"
+        | "fisher_exact"
+        | "barnard_exact"
+        | "stats.barnard_exact"
+        | "cohen_kappa"
+        | "kappa"
+        | "fleiss_kappa"
+        | "exact_binomial"
+        | "binomial" => {
+            let method = match name {
+                "fisher_exact" => ContingencyMethod::FisherExact,
+                "barnard_exact" | "stats.barnard_exact" => ContingencyMethod::BarnardExact,
+                "cohen_kappa" | "kappa" => ContingencyMethod::CohenKappa { weighting: KappaWeighting::default() },
+                "fleiss_kappa" => ContingencyMethod::FleissKappa,
+                "exact_binomial" | "binomial" => ContingencyMethod::ExactBinomial,
+                _ => ContingencyMethod::PearsonChiSquare { yates_continuity: false },
+            };
+            AnalysisKind::Contingency(ContingencySpec { method, ..ContingencySpec::default() })
+        }
+        "levene_mean" => AnalysisKind::LeveneTest(LeveneTestSpec { center: LeveneCenter::Mean }),
+        "levene"
+        | "levene_test"
+        | "stats.levene"
+        | "levene_median"
+        | "brown_forsythe_variance"
+        | "brown_forsythe_levene"
+        | "variance_homogeneity"
+        | "equal_variance_test" => AnalysisKind::LeveneTest(LeveneTestSpec { center: LeveneCenter::Median }),
+        "ancova" | "stats.ancova" | "general_ancova" | "one_way_ancova" | "analysis_of_covariance" => AnalysisKind::Ancova(AncovaSpec::default()),
+        "cmh" | "cochran_mantel_haenszel" | "mantel_haenszel" | "stratified_contingency" | "stats.cmh" => {
+            AnalysisKind::CochranMantelHaenszel(CmhSpec::default())
+        }
+        _ => return None,
+    };
+    Some(kind)
+}
+
+pub(super) fn apply_compare_groups_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<(), EngineError> {
+    match kind {
+        AnalysisKind::TwoGroupComparison(spec) => {
+            let has_two_tailed = opt_bool_checked(norm, "two_tailed")?;
+            let has_one_tailed = opt_bool_checked(norm, "one_tailed")?;
+            if let Some(two_tailed) = has_two_tailed {
+                spec.two_tailed = two_tailed;
+            } else if let Some(one_tailed) = has_one_tailed {
+                spec.two_tailed = !one_tailed;
+            }
+            if norm.get("alternative").is_some() {
+                apply_opt_enum_field(norm, "alternative", &mut spec.alternative, "`alternative`")?;
+                if let Some(alt) = spec.alternative
+                    && has_two_tailed.is_none()
+                    && has_one_tailed.is_none()
+                {
+                    spec.two_tailed = matches!(alt, curvebook_doc::analysis::AlternativeHypothesis::TwoSided);
+                }
+            } else if has_two_tailed.is_some() || has_one_tailed.is_some() {
+                spec.alternative = None;
+            }
+            if let Some(h) = opt_f64_checked(norm, "hypothetical")? {
+                match &mut spec.method {
+                    TwoGroupMethod::OneSampleT { hypothetical }
+                    | TwoGroupMethod::OneSampleWilcoxon { hypothetical }
+                    | TwoGroupMethod::OneSampleRatioT { hypothetical } => {
+                        *hypothetical = h;
+                    }
+                    _ => {}
+                }
+            }
+            validate_two_group_spec_semantics(spec)?;
+        }
+        AnalysisKind::MultipleRowTTests(spec) => {
+            apply_enum_field(norm, "lognormal_mode", &mut spec.lognormal_mode, "`lognormal_mode`")?;
+            apply_multiplicity_override(&mut spec.multiplicity, norm, false, false)?;
+        }
+        AnalysisKind::OneWayAnova(spec) => {
+            if let OneWayMethod::RepeatedMeasures { ref mut geisser_greenhouse }
+            | OneWayMethod::LognormalRepeatedMeasures { ref mut geisser_greenhouse } = spec.method
+            {
+                apply_bool_opt_checked(norm, "geisser_greenhouse", geisser_greenhouse)?;
+            }
+            apply_enum_field(norm, "df_method", &mut spec.df_method, "`df_method`")?;
+            apply_enum_field(norm, "residual_covariance", &mut spec.residual_covariance, "`residual_covariance`")?;
+            apply_multiplicity_override(&mut spec.multiplicity, norm, true, true)?;
+        }
+        AnalysisKind::Ancova(spec) => {
+            apply_enum_field(norm, "ss_type", &mut spec.ss_type, "ANCOVA `ss_type`")?;
+            apply_multiplicity_override(&mut spec.multiplicity, norm, true, true)?;
+        }
+        AnalysisKind::NestedComparison(spec) => {
+            apply_enum_field(norm, "df_method", &mut spec.df_method, "`df_method`")?;
+            apply_multiplicity_override(&mut spec.multiplicity, norm, true, true)?;
+        }
+        AnalysisKind::FactorialAnova(spec) => {
+            apply_enum_field(norm, "ss_type", &mut spec.ss_type, "`ss_type`")?;
+            apply_enum_field(norm, "repeated_measures", &mut spec.repeated_measures, "`repeated_measures`")?;
+            apply_enum_field(norm, "df_method", &mut spec.df_method, "`df_method`")?;
+            apply_enum_field(norm, "residual_covariance", &mut spec.residual_covariance, "`residual_covariance`")?;
+            apply_enum_field(norm, "sphericity_correction", &mut spec.sphericity_correction, "`sphericity_correction`")?;
+            apply_enum_field(norm, "reml_zero_variance_policy", &mut spec.reml_zero_variance_policy, "`reml_zero_variance_policy`")?;
+            apply_enum_field(norm, "comparison_family_mode", &mut spec.comparison_family_mode, "`comparison_family_mode`")?;
+            apply_multiplicity_override(&mut spec.multiplicity, norm, true, true)?;
+        }
+        AnalysisKind::Contingency(spec) => apply_contingency_custom_overrides(spec, norm)?,
+        _ => {}
+    }
+    Ok(())
+}
+
+fn apply_contingency_custom_overrides(spec: &mut ContingencySpec, norm: &Value) -> Result<(), EngineError> {
+    if let Some(m_val) = norm.get("method") {
+        spec.method = parse_contingency_method_value(m_val)?;
+    }
+    if let ContingencyMethod::PearsonChiSquare { yates_continuity } = &mut spec.method {
+        apply_bool_opt_checked(norm, "yates_continuity", yates_continuity)?;
+    }
+    if let ContingencyMethod::CohenKappa { weighting } = &mut spec.method {
+        apply_enum_field(norm, "weighting", weighting, "kappa `weighting`")?;
+    }
+    if let Some(p0) = spec.null_proportion
+        && (p0 <= 0.0 || p0 >= 1.0)
+    {
+        return Err(bad_input("`null_proportion` must lie strictly in (0, 1)"));
+    }
+    if let Some(ep_val) = norm.get("expected_proportions") {
+        spec.expected_proportions = parse_opt_expected_proportions(ep_val)?;
+    }
+    Ok(())
+}
+
+fn parse_selected_pairs_json(val: &Value) -> Result<Vec<(usize, usize)>, EngineError> {
+    let Some(arr) = val.as_array() else {
+        return Err(bad_input("`selected_pairs` must be an array of [col_a, col_b] integer pairs"));
+    };
+    let mut pairs = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let Some(pair) = item.as_array() else {
+            return Err(bad_input(format!("`selected_pairs[{idx}]` must be a two-element array [col_a, col_b]")));
+        };
+        let [first, second] = pair.as_slice() else {
+            return Err(bad_input(format!("`selected_pairs[{idx}]` must contain exactly 2 indices, got {}", pair.len())));
+        };
+        let a = parse_usize_json_value(first, "selected_pairs")?;
+        let b = parse_usize_json_value(second, "selected_pairs")?;
+        pairs.push((a, b));
+    }
+    validate_selected_pairs_list(&pairs)?;
+    Ok(pairs)
+}
+
+pub(super) fn apply_multiplicity_override(
+    mult: &mut MultiplicitySpec,
+    params: &Value,
+    allow_selected_pairs: bool,
+    allow_control_column: bool,
+) -> Result<(), EngineError> {
+    if let Some(m_val) = params.get("multiplicity")
+        && !m_val.is_null()
+    {
+        if m_val.is_object() {
+            if m_val.as_object().is_some_and(|o| o.contains_key("method")) {
+                *mult = deserialize_strict(m_val, "/multiplicity")?;
+            } else {
+                mult.method = deserialize_strict(m_val, "/multiplicity")?;
+                mult.control_column = None;
+                mult.selected_pairs = None;
+            }
+        } else if let Ok(parsed) = serde_json::from_value::<MultiplicitySpec>(m_val.clone()) {
+            *mult = parsed;
+        } else if m_val.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("dunnett")) {
+            if !allow_control_column {
+                return Err(bad_input("`Dunnett` is not supported for this analysis kind"));
+            }
+            mult.method = MultiplicityMethod::Dunnett { control_column: 0 };
+            mult.control_column = None;
+            mult.selected_pairs = None;
+        } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "holm" | "holmbonferroni")) {
+            mult.method = MultiplicityMethod::HolmBonferroni;
+        } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "hochberg" | "hochberg1988")) {
+            mult.method = MultiplicityMethod::Hochberg;
+        } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "hommel" | "hommel1988")) {
+            mult.method = MultiplicityMethod::Hommel;
+        } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "duncan" | "duncanmrt" | "duncanmultiplerange")) {
+            mult.method = MultiplicityMethod::Duncan;
+            mult.control_column = None;
+            mult.selected_pairs = None;
+        } else {
+            mult.method = parse_serde_enum(m_val, "`multiplicity`")?;
+            if !MultiplicitySpec::supports_control_column(mult.method) {
+                mult.control_column = None;
+            }
+            if !MultiplicitySpec::supports_selected_pairs(mult.method) {
+                mult.selected_pairs = None;
+            }
+        }
+    }
+    if !allow_control_column && matches!(mult.method, MultiplicityMethod::Dunnett { .. }) {
+        return Err(bad_input("`Dunnett` is not supported for this analysis kind"));
+    }
+    let has_non_null_ctrl = params.get("control_column").is_some_and(|v| !v.is_null());
+    let has_non_null_pairs = params.get("selected_pairs").is_some_and(|v| !v.is_null());
+    if has_non_null_ctrl && has_non_null_pairs {
+        return Err(bad_input("`control_column` and `selected_pairs` are mutually exclusive"));
+    }
+    if let MultiplicityMethod::Dunnett { ref mut control_column } = mult.method {
+        apply_usize_field(params, "control_column", control_column)?;
+        mult.control_column = None;
+    } else if let Some(ctrl_val) = params.get("control_column") {
+        if ctrl_val.is_null() {
+            mult.control_column = None;
+        } else if !allow_control_column {
+            return Err(bad_input("`control_column` is not supported for this analysis kind"));
+        } else if MultiplicitySpec::supports_control_column(mult.method) {
+            mult.control_column = Some(parse_usize_json_value(ctrl_val, "control_column")?);
+            mult.selected_pairs = None;
+        } else {
+            return Err(bad_input(
+                "`control_column` is only supported for Dunnett, Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, DunnRankSum, FisherLsd, Scheffe, DunnettT3, TamhaneT2, or FDR multiplicity methods",
+            ));
+        }
+    }
+    if let Some(pairs_val) = params.get("selected_pairs") {
+        if pairs_val.is_null() {
+            mult.selected_pairs = None;
+        } else if !allow_selected_pairs {
+            return Err(bad_input("`selected_pairs` is not supported for this analysis kind"));
+        } else if MultiplicitySpec::supports_selected_pairs(mult.method) {
+            let pairs = parse_selected_pairs_json(pairs_val)?;
+            mult.selected_pairs = Some(pairs);
+            mult.control_column = None;
+        } else {
+            return Err(bad_input(
+                "`selected_pairs` is only supported for Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, DunnRankSum, FisherLsd, Scheffe, DunnettT3, TamhaneT2, or FDR multiplicity methods",
+            ));
+        }
+    }
+    apply_bool_opt_checked(params, "report_confidence_intervals", &mut mult.report_confidence_intervals)?;
+    if let Some(t) = opt_f64_checked(params, "alpha")? {
+        mult.threshold = t;
+    }
+    Ok(())
+}
+
+fn two_group_kind(method: TwoGroupMethod) -> AnalysisKind {
+    AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..TwoGroupSpec::default() })
+}
+
+pub(super) fn default_one_way_anova(method: OneWayMethod) -> OneWayAnovaSpec {
+    OneWayAnovaSpec { method, ..OneWayAnovaSpec::default() }
+}
+
+pub(super) fn default_factorial_anova(three_way: bool) -> FactorialAnovaSpec {
+    FactorialAnovaSpec {
+        three_way,
+        max_interaction_order: if three_way { 3 } else { 2 },
+        ss_type: SumOfSquaresType::TypeIII,
+        repeated_measures: RepeatedMeasuresDesign::None,
+        ..FactorialAnovaSpec::default()
+    }
+}
+
+fn parse_contingency_method_value(val: &Value) -> Result<ContingencyMethod, EngineError> {
+    if val.is_object() {
+        return deserialize_strict(val, "");
+    }
+    if let Some(raw) = val.as_str() {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "pearson" | "chi_square" | "pearson_chi_square" => return Ok(ContingencyMethod::PearsonChiSquare { yates_continuity: false }),
+            "yates" | "yates_chi_square" => return Ok(ContingencyMethod::PearsonChiSquare { yates_continuity: true }),
+            "cohen_kappa" | "kappa" | "cohen_kappa_unweighted" => {
+                return Ok(ContingencyMethod::CohenKappa { weighting: KappaWeighting::Unweighted });
+            }
+            "cohen_kappa_linear" => return Ok(ContingencyMethod::CohenKappa { weighting: KappaWeighting::Linear }),
+            "cohen_kappa_quadratic" => return Ok(ContingencyMethod::CohenKappa { weighting: KappaWeighting::Quadratic }),
+            _ => {}
+        }
+    }
+    parse_serde_enum(val, "contingency `method`")
+}
+
+fn parse_opt_expected_proportions(val: &Value) -> Result<Option<Vec<f64>>, EngineError> {
+    if val.is_null() {
+        return Ok(None);
+    }
+    let arr = val.as_array().ok_or_else(|| bad_input("`expected_proportions` must be an array of non-negative numbers or null"))?;
+    if arr.is_empty() {
+        return Err(bad_input("`expected_proportions` must not be empty"));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let num = item
+            .as_f64()
+            .filter(|x| x.is_finite() && *x >= 0.0)
+            .ok_or_else(|| bad_input(format!("`expected_proportions[{idx}]` must be finite and >= 0")))?;
+        out.push(num);
+    }
+    let sum: f64 = out.iter().sum();
+    if !sum.is_finite() || sum <= 0.0 {
+        return Err(bad_input("`expected_proportions` must have positive sum"));
+    }
+    Ok(Some(out))
+}

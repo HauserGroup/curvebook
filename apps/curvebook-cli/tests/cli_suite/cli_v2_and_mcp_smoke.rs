@@ -2,118 +2,125 @@
 //! direct `<command-id>` schema-typed dispatch, `mcp --control-port` validation,
 //! and a live stdio JSON-RPC smoke test against the compiled `curvebook-cli` binary.
 
-use std::path::Path;
-use std::process::Output;
-
 use serde_json::{Value, json};
 
-use super::common::{CliHarness, TempDir, frame_content_length, parse_content_length_frames};
-
-type TestResult = Result<(), String>;
-
-fn path_str(p: &Path) -> Result<&str, String> {
-    CliHarness::path_str(p)
-}
-
-fn run_cli(args: &[&str], stdin_bytes: Option<&[u8]>) -> Result<Output, String> {
-    CliHarness::run_with_stdin(args, stdin_bytes)
-}
-
-fn run_cli_ok_json(args: &[&str]) -> Result<Value, String> {
-    CliHarness::run_ok_json(args)
-}
-
-fn assert_structured_json_error(args: &[&str], expected_exit: i32, expected_code: &str, expected_category: &str) -> Result<Value, String> {
-    CliHarness::assert_json_error(args, expected_exit, expected_code, expected_category)
-}
+use super::common::{
+    CliCase, CliExpect, CliHarness, TempDir, TestResult, frame_content_length, parse_content_length_frames, run_cli_cases, run_json,
+};
 
 #[test]
 fn exit_codes_and_json_structured_errors_work_end_to_end() -> TestResult {
     let work = TempDir::new("cb_cli_v2_err")?;
-
-    // Exit 0
-    let ok_out = run_cli(&["--version"], None)?;
-    assert_eq!(ok_out.status.code(), Some(0));
-
-    // Exit 1 with --json -> structured io_error
+    let wd_str = CliHarness::path_str(work.path())?;
     let missing_file = work.path().join("does-not-exist.curvebook");
-    let err1 = assert_structured_json_error(&["info", path_str(&missing_file)?, "--json"], 1, "io_error", "io")?;
+    let missing_str = CliHarness::path_str(&missing_file)?;
+
+    run_cli_cases(&[
+        CliCase { label: "version", args: &["--version"], stdin: None, expect: CliExpect::Ok, stdout_contains: &[], stderr_contains: &[] },
+        CliCase {
+            label: "info_missing_json",
+            args: &["info", missing_str, "--json"],
+            stdin: None,
+            expect: CliExpect::JsonError { exit: 1, code: "io_error", category: "io" },
+            stdout_contains: &[],
+            stderr_contains: &[],
+        },
+        CliCase {
+            label: "info_missing_plain",
+            args: &["info", missing_str],
+            stdin: None,
+            expect: CliExpect::ExitCode(1),
+            stdout_contains: &[],
+            stderr_contains: &["curvebook-cli:"],
+        },
+        CliCase {
+            label: "engine_not_found",
+            args: &["sheet.delete", "--sheet-id", "no_such_sheet", "--json"],
+            stdin: None,
+            expect: CliExpect::JsonError { exit: 1, code: "not_found", category: "state" },
+            stdout_contains: &["no_such_sheet"],
+            stderr_contains: &[],
+        },
+        CliCase {
+            label: "usage_json",
+            args: &["no-such-command", "--json"],
+            stdin: None,
+            expect: CliExpect::JsonError { exit: 2, code: "bad_input", category: "input" },
+            stdout_contains: &[],
+            stderr_contains: &[],
+        },
+        CliCase {
+            label: "usage_plain",
+            args: &["no-such-command"],
+            stdin: None,
+            expect: CliExpect::ExitCode(2),
+            stdout_contains: &[],
+            stderr_contains: &["usage error:"],
+        },
+        CliCase {
+            label: "workdir_escape",
+            args: &["sheet.createData", "--sheet-id", "d1", "--workdir", wd_str, "--out", "../outside.curvebook", "--json"],
+            stdin: None,
+            expect: CliExpect::JsonError { exit: 2, code: "path_escape", category: "policy" },
+            stdout_contains: &[],
+            stderr_contains: &[],
+        },
+    ])?;
+
+    let err1 = CliHarness::assert_json_error(&["info", missing_str, "--json"], 1, "io_error", "io")?;
     assert_eq!(err1["error"]["retryable"], json!(true));
-
-    // Exit 1 without --json -> backward-compatible plain stderr text, empty stdout
-    let plain_err1 = run_cli(&["info", path_str(&missing_file)?], None)?;
-    assert_eq!(plain_err1.status.code(), Some(1));
-    assert!(plain_err1.stdout.is_empty());
-    let stderr1 = String::from_utf8_lossy(&plain_err1.stderr);
-    assert!(stderr1.contains("curvebook-cli:"), "expected plain stderr banner, got `{stderr1}`");
-
-    // Exit 1 from engine command preserving structured envelope metadata in --json
-    let engine_err = assert_structured_json_error(&["sheet.delete", "--sheet-id", "no_such_sheet", "--json"], 1, "not_found", "state")?;
-    assert!(engine_err["error"].get("remediation").is_some());
-    assert!(engine_err["error"].get("details").is_some());
-    assert!(engine_err["error"]["message"].as_str().is_some_and(|m| m.contains("no_such_sheet")));
-
-    // Exit 2 usage error with --json includes actionable remediation
-    let usage_err = assert_structured_json_error(&["no-such-command", "--json"], 2, "bad_input", "input")?;
-    assert!(usage_err["error"]["remediation"].as_str().is_some());
-
-    // Exit 2 usage error without --json -> backward-compatible stderr text
-    let plain_err2 = run_cli(&["no-such-command"], None)?;
-    assert_eq!(plain_err2.status.code(), Some(2));
-    assert!(plain_err2.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&plain_err2.stderr).contains("usage error:"));
-
-    // Exit 2 workdir path escape with --json
-    let _ = assert_structured_json_error(
-        &["sheet.createData", "--sheet-id", "d1", "--workdir", path_str(work.path())?, "--out", "../outside.curvebook", "--json"],
-        2,
-        "path_escape",
-        "policy",
-    )?;
+    assert!(CliHarness::run(&["info", missing_str])?.stdout.is_empty());
+    assert!(CliHarness::run(&["no-such-command"])?.stdout.is_empty());
     assert!(!work.path().join("../outside.curvebook").exists());
-
     Ok(())
 }
 
 #[test]
 fn commands_discovery_lists_plain_grouped_and_json_metadata() -> TestResult {
-    let plain = run_cli(&["commands"], None)?;
-    assert_eq!(plain.status.code(), Some(0));
-    let plain_stdout = String::from_utf8_lossy(&plain.stdout);
-    assert!(plain_stdout.contains("sheet.createData"));
-    assert!(plain_stdout.contains("project.inspect"));
+    run_cli_cases(&[
+        CliCase {
+            label: "commands_plain",
+            args: &["commands"],
+            stdin: None,
+            expect: CliExpect::Ok,
+            stdout_contains: &["sheet.createData", "project.inspect"],
+            stderr_contains: &[],
+        },
+        CliCase {
+            label: "commands_bad_group",
+            args: &["commands", "--group", "unknown_group", "--json"],
+            stdin: None,
+            expect: CliExpect::JsonError { exit: 2, code: "bad_input", category: "input" },
+            stdout_contains: &[],
+            stderr_contains: &[],
+        },
+    ])?;
 
-    let all_json = run_cli_ok_json(&["commands", "--json"])?;
+    let all_json = run_json(&["commands", "--json"])?;
     assert_eq!(all_json["ok"], json!(true));
     let cmds = all_json["commands"].as_array().ok_or("commands must be an array")?;
     assert!(cmds.len() >= 90, "expected >= 90 commands, got {}", cmds.len());
     for entry in cmds.iter().take(10) {
-        assert!(entry.get("group").and_then(Value::as_str).is_some());
-        assert!(entry.get("id").and_then(Value::as_str).is_some());
-        assert!(entry.get("label").and_then(Value::as_str).is_some());
-        assert!(entry.get("shortcut").and_then(Value::as_str).is_some());
+        for key in ["group", "id", "label", "shortcut", "summary", "beginner"] {
+            assert!(entry.get(key).and_then(Value::as_str).is_some(), "missing string `{key}`");
+        }
         assert!(entry.get("effects").and_then(Value::as_array).is_some());
-        assert!(entry.get("summary").and_then(Value::as_str).is_some());
-        assert!(entry.get("beginner").and_then(Value::as_str).is_some());
         assert!(entry.get("input_schema").and_then(Value::as_object).is_some());
     }
 
-    let sheet_json = run_cli_ok_json(&["commands", "--group", "sheet", "--json"])?;
+    let sheet_json = run_json(&["commands", "--group", "sheet", "--json"])?;
     assert_eq!(sheet_json["group"], json!("sheet"));
     let sheet_cmds = sheet_json["commands"].as_array().ok_or("sheet commands array")?;
-    assert!(!sheet_cmds.is_empty());
-    assert!(sheet_cmds.iter().all(|c| c["group"] == json!("sheet")));
-
-    let _ = assert_structured_json_error(&["commands", "--group", "unknown_group", "--json"], 2, "bad_input", "input")?;
+    assert!(!sheet_cmds.is_empty() && sheet_cmds.iter().all(|c| c["group"] == json!("sheet")));
     Ok(())
 }
 
 #[test]
 fn direct_command_execution_supports_schema_typed_flags_and_atomic_save() -> TestResult {
     let work = TempDir::new("cb_cli_v2_direct")?;
-    let wd_str = path_str(work.path())?;
+    let wd_str = CliHarness::path_str(work.path())?;
 
-    let created = run_cli_ok_json(&[
+    let created = run_json(&[
         "sheet.createData",
         "--sheet-id",
         "dose_1",
@@ -136,15 +143,15 @@ fn direct_command_execution_supports_schema_typed_flags_and_atomic_save() -> Tes
         "nested/study.curvebook",
         "--json",
     ])?;
-    assert_eq!(created["ok"], json!(true));
-    assert_eq!(created["command_id"], json!("sheet.createData"));
-    assert_eq!(created["mutated"], json!(true));
-    assert_eq!(created["result"]["sheet_id"], json!("dose_1"));
+    assert_eq!(
+        (&created["ok"], &created["command_id"], &created["mutated"], &created["result"]["sheet_id"]),
+        (&json!(true), &json!("sheet.createData"), &json!(true), &json!("dose_1"))
+    );
 
     let saved_file = work.path().join("nested/study.curvebook");
     assert!(saved_file.is_file(), "direct command --out must persist archive atomically");
 
-    let edited = run_cli_ok_json(&[
+    let edited = run_json(&[
         "table.setCell",
         "--workdir",
         wd_str,
@@ -162,23 +169,34 @@ fn direct_command_execution_supports_schema_typed_flags_and_atomic_save() -> Tes
         "12.5",
         "--json",
     ])?;
-    assert_eq!(edited["ok"], json!(true));
-    assert_eq!(edited["mutated"], json!(true));
+    assert_eq!((&edited["ok"], &edited["mutated"]), (&json!(true), &json!(true)));
 
-    let info = run_cli_ok_json(&["info", path_str(&saved_file)?, "--json"])?;
-    assert_eq!(info["tables"][0]["id"], json!("dose_1"));
-    assert_eq!(info["graphs"].as_array().map(Vec::len), Some(1));
+    let info = run_json(&["info", CliHarness::path_str(&saved_file)?, "--json"])?;
+    assert_eq!((&info["tables"][0]["id"], info["graphs"].as_array().map(Vec::len)), (&json!("dose_1"), Some(1)));
 
-    // Invalid typed flag value returns usage exit 2
-    let _ = assert_structured_json_error(&["sheet.createData", "--rows", "abc", "--json"], 2, "bad_input", "input")?;
-    let _ = assert_structured_json_error(&["sheet.createData", "--no-such-flag", "--json"], 2, "bad_input", "input")?;
+    run_cli_cases(&[
+        CliCase {
+            label: "bad_int",
+            args: &["sheet.createData", "--rows", "abc", "--json"],
+            stdin: None,
+            expect: CliExpect::JsonError { exit: 2, code: "bad_input", category: "input" },
+            stdout_contains: &[],
+            stderr_contains: &[],
+        },
+        CliCase {
+            label: "bad_flag",
+            args: &["sheet.createData", "--no-such-flag", "--json"],
+            stdin: None,
+            expect: CliExpect::JsonError { exit: 2, code: "bad_input", category: "input" },
+            stdout_contains: &[],
+            stderr_contains: &[],
+        },
+    ])?;
 
-    // Discover and execute `stats.pvalueStack` via schema-typed CLI flags.
-    let analysis_cmds = run_cli_ok_json(&["commands", "--group", "analysis", "--json"])?;
-    let has_pstack = analysis_cmds["commands"].as_array().is_some_and(|arr| arr.iter().any(|c| c["id"] == json!("stats.pvalueStack")));
-    assert!(has_pstack, "expected `stats.pvalueStack` in `commands --group analysis --json`");
+    let analysis_cmds = run_json(&["commands", "--group", "analysis", "--json"])?;
+    assert!(analysis_cmds["commands"].as_array().is_some_and(|arr| arr.iter().any(|c| c["id"] == json!("stats.pvalueStack"))));
 
-    let col_created = run_cli_ok_json(&[
+    let col_created = run_json(&[
         "sheet.createData",
         "--sheet-id",
         "pvals_1",
@@ -199,7 +217,7 @@ fn direct_command_execution_supports_schema_typed_flags_and_atomic_save() -> Tes
     assert_eq!(col_created["ok"], json!(true));
     for (row, p) in ["0.001", "0.02", "0.40"].iter().enumerate() {
         let row_s = row.to_string();
-        let _ = run_cli_ok_json(&[
+        run_json(&[
             "table.setCell",
             "--workdir",
             wd_str,
@@ -218,7 +236,7 @@ fn direct_command_execution_supports_schema_typed_flags_and_atomic_save() -> Tes
             "--json",
         ])?;
     }
-    let pstack_res = run_cli_ok_json(&[
+    let pstack_res = run_json(&[
         "stats.pvalueStack",
         "--workdir",
         wd_str,
@@ -236,15 +254,20 @@ fn direct_command_execution_supports_schema_typed_flags_and_atomic_save() -> Tes
         "0.05",
         "--json",
     ])?;
-    assert_eq!(pstack_res["ok"], json!(true));
-    assert_eq!(pstack_res["result"]["scalars"]["TotalInputCount"]["value"], json!(3.0));
-    assert_eq!(pstack_res["result"]["scalars"]["TotalDiscoveries"]["value"], json!(1.0));
+    assert_eq!(
+        (
+            &pstack_res["ok"],
+            &pstack_res["result"]["scalars"]["TotalInputCount"]["value"],
+            &pstack_res["result"]["scalars"]["TotalDiscoveries"]["value"]
+        ),
+        (&json!(true), &json!(3.0), &json!(1.0))
+    );
     Ok(())
 }
 
 #[test]
 fn mcp_control_port_and_token_flag_validation_reject_invalid_and_unexpected_args() -> TestResult {
-    for args in [
+    let mut cases: Vec<CliCase<'_>> = [
         &["mcp", "--control-port", "0"][..],
         &["mcp", "--control-port=0"][..],
         &["mcp", "--control-port", "65536"][..],
@@ -257,19 +280,37 @@ fn mcp_control_port_and_token_flag_validation_reject_invalid_and_unexpected_args
         &["mcp", "--gui-only"][..],
         &["mcp", "--unexpected-flag"][..],
         &["mcp", "extra-arg"][..],
-    ] {
-        let out = run_cli(args, None)?;
-        assert_eq!(out.status.code(), Some(2), "expected exit 2 for {args:?}, got {:?}", out.status.code());
-    }
-
-    let _ = assert_structured_json_error(&["mcp", "--control-port", "0", "--json"], 2, "bad_input", "input")?;
-    let _ = assert_structured_json_error(&["mcp", "--control-token", "bad token", "--json"], 2, "bad_input", "input")?;
-
-    let help = run_cli(&["--help"], None)?;
-    assert!(help.status.success());
-    let help_text = String::from_utf8_lossy(&help.stdout);
-    assert!(help_text.contains("mcp [--control-port <port>] [--workdir <dir>] [--control-token <token>]"));
-    Ok(())
+    ]
+    .into_iter()
+    .map(|args| CliCase { label: "mcp_bad_arg", args, stdin: None, expect: CliExpect::ExitCode(2), stdout_contains: &[], stderr_contains: &[] })
+    .collect();
+    cases.extend([
+        CliCase {
+            label: "port_0_json",
+            args: &["mcp", "--control-port", "0", "--json"],
+            stdin: None,
+            expect: CliExpect::JsonError { exit: 2, code: "bad_input", category: "input" },
+            stdout_contains: &[],
+            stderr_contains: &[],
+        },
+        CliCase {
+            label: "bad_token_json",
+            args: &["mcp", "--control-token", "bad token", "--json"],
+            stdin: None,
+            expect: CliExpect::JsonError { exit: 2, code: "bad_input", category: "input" },
+            stdout_contains: &[],
+            stderr_contains: &[],
+        },
+        CliCase {
+            label: "help_mcp",
+            args: &["--help"],
+            stdin: None,
+            expect: CliExpect::Ok,
+            stdout_contains: &["mcp [--control-port <port>] [--workdir <dir>] [--control-token <token>]"],
+            stderr_contains: &[],
+        },
+    ]);
+    run_cli_cases(&cases)
 }
 
 #[test]
@@ -279,59 +320,46 @@ fn live_mcp_stdio_recovers_after_oversized_content_length_request() -> TestResul
         r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"cli-drain","version":"0.1.0"}}}"#,
     ));
     let pad = "x".repeat(16 * 1024 * 1024 + 512);
-    let huge = format!(r#"{{"jsonrpc":"2.0","id":"huge-1","method":"ping","params":{{"blob":"{pad}"}}}}"#);
-    script.extend(frame_content_length(&huge));
+    script.extend(frame_content_length(&format!(r#"{{"jsonrpc":"2.0","id":"huge-1","method":"ping","params":{{"blob":"{pad}"}}}}"#)));
     script.extend(frame_content_length(r#"{"jsonrpc":"2.0","id":2,"method":"ping","params":{}}"#));
 
-    let out = run_cli(&["mcp"], Some(&script))?;
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "expected clean exit 0 after bounded frame drain, stderr:\n{stderr}");
-
+    let out = CliHarness::run_with_stdin(&["mcp"], Some(&script))?;
+    assert_eq!(out.status.code(), Some(0), "stderr:\n{}", String::from_utf8_lossy(&out.stderr));
     let responses = parse_content_length_frames(&out.stdout)?;
     assert_eq!(responses.len(), 3);
-    assert_eq!(responses[0]["id"], json!(0));
-    assert_eq!(responses[1]["id"], json!("huge-1"));
-    assert_eq!(responses[1]["error"]["code"], json!(-32600));
-    assert_eq!(responses[2]["id"], json!(2));
-    assert_eq!(responses[2]["result"], json!({}));
+    assert_eq!(
+        (&responses[0]["id"], &responses[1]["id"], &responses[1]["error"]["code"], &responses[2]["id"], &responses[2]["result"]),
+        (&json!(0), &json!("huge-1"), &json!(-32600), &json!(2), &json!({}))
+    );
     Ok(())
 }
 
 #[test]
 fn live_mcp_stdio_smoke_test_initialize_tools_prompts_resources_and_call() -> TestResult {
     let mut script = Vec::new();
-    script.extend(frame_content_length(
+    for msg in [
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"cli-smoke","version":"0.1.0"}}}"#,
-    ));
-    script.extend(frame_content_length(r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}"#));
-    script.extend(frame_content_length(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#));
-    script.extend(frame_content_length(r#"{"jsonrpc":"2.0","id":3,"method":"prompts/list","params":{}}"#));
-    script.extend(frame_content_length(r#"{"jsonrpc":"2.0","id":4,"method":"resources/list","params":{}}"#));
-    script.extend(frame_content_length(r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"doc_inspect","arguments":{}}}"#));
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"prompts/list","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"resources/list","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"doc_inspect","arguments":{}}}"#,
+    ] {
+        script.extend(frame_content_length(msg));
+    }
 
-    let out = run_cli(&["mcp"], Some(&script))?;
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "expected clean EOF exit 0 from `curvebook-cli mcp`, stderr:\n{stderr}");
-
+    let out = CliHarness::run_with_stdin(&["mcp"], Some(&script))?;
+    assert_eq!(out.status.code(), Some(0), "stderr:\n{}", String::from_utf8_lossy(&out.stderr));
     let responses = parse_content_length_frames(&out.stdout)?;
-    assert_eq!(responses.len(), 5, "expected 5 JSON-RPC responses (notification produces no reply), got {responses:?}");
-
-    assert_eq!(responses[0]["id"], json!(1));
-    assert_eq!(responses[0]["result"]["serverInfo"]["name"], json!("curvebook"));
-
+    assert_eq!(responses.len(), 5);
+    assert_eq!((&responses[0]["id"], &responses[0]["result"]["serverInfo"]["name"]), (&json!(1), &json!("curvebook")));
     assert_eq!(responses[1]["id"], json!(2));
-    let tools = responses[1]["result"]["tools"].as_array().ok_or("tools/list must return tools array")?;
-    assert!(tools.iter().any(|t| t["name"] == json!("doc_inspect")), "expected `doc_inspect` in tools/list");
-
+    assert!(responses[1]["result"]["tools"].as_array().ok_or("tools")?.iter().any(|t| t["name"] == json!("doc_inspect")));
     assert_eq!(responses[2]["id"], json!(3));
-    let prompts = responses[2]["result"]["prompts"].as_array().ok_or("prompts/list must return prompts array")?;
-    assert!(!prompts.is_empty(), "expected non-empty prompts list");
-
+    assert!(!responses[2]["result"]["prompts"].as_array().ok_or("prompts")?.is_empty());
     assert_eq!(responses[3]["id"], json!(4));
     assert!(responses[3]["result"]["resources"].is_array());
-
     assert_eq!(responses[4]["id"], json!(5));
-    assert!(responses[4].get("error").is_none(), "doc_inspect tools/call returned error: {}", responses[4]);
-    assert_ne!(responses[4]["result"]["isError"], json!(true));
+    assert!(responses[4].get("error").is_none() && responses[4]["result"]["isError"] != json!(true));
     Ok(())
 }
