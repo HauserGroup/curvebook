@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use curvebook_doc::{ColumnDesignHint, DataSheet, SheetId, SubcolumnMode, TableArchetype, XColumnMode, default_column_label};
-use egui::{Align, CornerRadius, FontId, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use egui::{Align, CornerRadius, FontId, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use serde_json::json;
 
 use crate::grid_view::grid_tr;
@@ -79,7 +79,7 @@ fn render_factor_title_editor(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &mut
         return;
     };
     let te_id = factor_te_id(ui, &ds.id, widget_id);
-    let mut te = TextEdit::singleline(&mut edit.draft).id(te_id).desired_width(rect.width()).margin(vec2(4.0, 2.0));
+    let mut te = super::super::ui_kit::singleline_text_edit(&mut edit.draft).id(te_id).desired_width(rect.width()).margin(vec2(4.0, 2.0));
     if !hint.is_empty() {
         te = te.hint_text(hint);
     }

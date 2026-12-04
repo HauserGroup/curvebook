@@ -1181,7 +1181,7 @@ fn render_tab_multiple_comparisons(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>,
                 let resp = super::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
                     ui.add_sized(
                         [edit_w, 22.0],
-                        egui::TextEdit::singleline(&mut state.selected_pairs_filter)
+                        super::ui_kit::singleline_text_edit(&mut state.selected_pairs_filter)
                             .id_salt("edit.selected_pairs.filter")
                             .hint_text("Filter column names..."),
                     )
@@ -1480,7 +1480,7 @@ fn render_method_reference_card(form: &mut FormCtx<'_>, locale: &str, state: &mu
                 "Lognormal repeated-measures ANOVA analyzes natural-log-transformed positive matched subjects and back-transforms geometric mean ratios."
             }
         };
-        modal_clipped_text(&mut card, "edit.method_ref.body", "label", summary, tokens.metrics.font_ui_small_pt, tokens.text_primary, false);
+        modal_clipped_text(&mut card, "edit.method_ref.body", "label", summary, tokens.metrics.font_ui_body_pt, tokens.text_primary, false);
     });
 }
 

@@ -1725,8 +1725,11 @@ fn render_mv_formula_bar_if_active(
 
             let mut draft = fb.input.clone();
             let edit_w = (row.available_width() - 150.0).max(120.0);
-            let mut edit =
-                egui::TextEdit::singleline(&mut draft).id(te_id).desired_width(edit_w).hint_text("= [Variable A] + [Variable B]").lock_focus(true);
+            let mut edit = super::ui_kit::singleline_text_edit(&mut draft)
+                .id(te_id)
+                .desired_width(edit_w)
+                .hint_text("= [Variable A] + [Variable B]")
+                .lock_focus(true);
             if !input_enabled {
                 edit = edit.interactive(false);
             }
@@ -1774,7 +1777,12 @@ fn render_mv_formula_bar_if_active(
 
             let apply_resp = row.add_enabled(
                 commit_enabled,
-                crate::egui_shell::ui_kit::egui_button(row, RichText::new("Apply").small(), crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+                crate::egui_shell::ui_kit::egui_button(
+                    row,
+                    RichText::new("Apply").size(tokens.metrics.font_ui_body_pt),
+                    crate::egui_shell::ui_kit::ButtonRole::Secondary,
+                    false,
+                ),
             );
             let mut apply_meta = inspect_input(
                 "formula_bar.commit",
@@ -1793,7 +1801,12 @@ fn render_mv_formula_bar_if_active(
 
             let cancel_resp = row.add_enabled(
                 enabled,
-                crate::egui_shell::ui_kit::egui_button(row, RichText::new("Cancel").small(), crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+                crate::egui_shell::ui_kit::egui_button(
+                    row,
+                    RichText::new("Cancel").size(tokens.metrics.font_ui_body_pt),
+                    crate::egui_shell::ui_kit::ButtonRole::Secondary,
+                    false,
+                ),
             );
             let mut cancel_meta = inspect_input(
                 "formula_bar.cancel",
@@ -2003,8 +2016,13 @@ struct BannerBtnSpec<'a> {
 fn render_banner_action_btn(btns: &mut egui::Ui, meta: &mut FrameInspectMeta, spec: BannerBtnSpec<'_>, enabled: bool) -> bool {
     let resp = btns.add_enabled(
         enabled,
-        crate::egui_shell::ui_kit::egui_button(btns, RichText::new(spec.label).small(), crate::egui_shell::ui_kit::ButtonRole::Ghost, false)
-            .min_size(vec2(spec.min_w, 22.0)),
+        crate::egui_shell::ui_kit::egui_button(
+            btns,
+            RichText::new(spec.label).size(super::LayoutMetrics::CANONICAL.font_ui_body_pt),
+            crate::egui_shell::ui_kit::ButtonRole::Ghost,
+            false,
+        )
+        .min_size(vec2(spec.min_w, 22.0)),
     );
     let entry = inspect_input(spec.widget_id, "button", spec.label, spec.command_id, None, enabled, ZLayer::FloatingOverlay);
     if let Some(rank) = spec.rank {
@@ -2099,7 +2117,10 @@ fn render_bottom_banner(
     let text_reserve = if is_nl_result { 410.0 } else { 250.0 };
     let text_budget = (inner.width() - text_reserve).max(90.0);
     let lbl_resp = bar_ui
-        .add_sized([text_budget, inner.height()], egui::Label::new(RichText::new(&summary).small().color(text_color)).truncate().selectable(true))
+        .add_sized(
+            [text_budget, inner.height()],
+            egui::Label::new(RichText::new(&summary).size(tokens.metrics.font_ui_body_pt).color(text_color)).truncate().selectable(true),
+        )
         .on_hover_text(&summary);
     let banner_cmd = (wid_prefix == "result.diagnostic_banner").then_some("ui.result.inspectDiagnostics");
     meta.record_response(&bar_ui, &lbl_resp, inspect_input(wid_prefix, "status", &summary, banner_cmd, None, enabled, ZLayer::FloatingOverlay));
@@ -2552,7 +2573,7 @@ fn render_note_editor_btn(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameIn
             command_id: spec.command_id,
             width: super::ui_kit::ButtonWidth::FitText { min_w: spec.min_w, max_w: 98.0, pad_x: 12.0 },
             height: tokens.metrics.min_hit_target_pt,
-            font_size: tokens.metrics.font_ui_small_pt,
+            font_size: tokens.metrics.font_ui_body_pt,
             radius: Some(tokens.metrics.radius_sm),
             enabled: spec.enabled,
             disabled_reason: spec.disabled_reason,
@@ -2945,8 +2966,17 @@ fn render_floating_note_body_and_resize(
         );
     } else {
         let expanded = expand_template_hooks(&cx.note.body_markdown, |tok| resolve_stage_hook(cx.doc, tok));
-        let body_galley =
-            area_ui.painter().layout(expanded, FontId::proportional(cx.tokens.metrics.font_ui_small_pt), cx.note_ink, body_rect.width().max(40.0));
+        let mut body_job = egui::text::LayoutJob::single_section(
+            expanded,
+            egui::TextFormat {
+                font_id: FontId::proportional(cx.tokens.metrics.font_ui_body_pt),
+                color: cx.note_ink,
+                line_height: Some(cx.tokens.metrics.line_height_ui_body_pt),
+                ..Default::default()
+            },
+        );
+        body_job.wrap.max_width = body_rect.width().max(40.0);
+        let body_galley = area_ui.painter().layout_job(body_job);
         area_ui.painter().with_clip_rect(body_rect).galley(body_rect.min, body_galley, cx.note_ink);
     }
 

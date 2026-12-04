@@ -128,7 +128,9 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
             let pr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
                 ui.add_enabled(
                     external_paths_allowed,
-                    egui::TextEdit::singleline(&mut wiz.file_path).hint_text("/path/to/data.csv").desired_width((avail_w - 90.0).max(160.0)),
+                    crate::egui_shell::ui_kit::singleline_text_edit(&mut wiz.file_path)
+                        .hint_text("/path/to/data.csv")
+                        .desired_width((avail_w - 90.0).max(160.0)),
                 )
             });
             FormCtx::modal(row, tokens, meta).record_modal(
@@ -326,7 +328,7 @@ fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, avail_w: f32) {
             }
             row.label("Missing sentinels:");
             let mr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut state.missing_tokens_draft).hint_text("NA, NaN, .").desired_width(110.0))
+                ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.missing_tokens_draft).hint_text("NA, NaN, .").desired_width(110.0))
             });
             FormCtx::modal(row, tokens, meta).record_modal(
                 &mr,
@@ -439,7 +441,9 @@ fn render_source_xlsx_controls(
         let pr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add_enabled(
                 external_paths_allowed,
-                egui::TextEdit::singleline(&mut wiz.file_path).hint_text("/path/to/workbook.xlsx").desired_width((avail_w - 200.0).max(160.0)),
+                crate::egui_shell::ui_kit::singleline_text_edit(&mut wiz.file_path)
+                    .hint_text("/path/to/workbook.xlsx")
+                    .desired_width((avail_w - 200.0).max(160.0)),
             )
         });
         FormCtx::modal(row, tokens, meta).record_modal(
@@ -509,7 +513,7 @@ fn render_source_xlsx_controls(
     ui.horizontal_wrapped(|row| {
         row.label(tr(locale, "import.xlsx.cell_range"));
         let cr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut wiz.cell_range).hint_text("B4:M11").desired_width(104.0))
+            ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut wiz.cell_range).hint_text("B4:M11").desired_width(104.0))
         });
         FormCtx::modal(row, tokens, meta).record_modal(
             &cr,
@@ -526,7 +530,7 @@ fn render_source_xlsx_controls(
 
         row.label(tr(locale, "import.xlsx.skip_rows"));
         let sr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut state.xlsx_skip_rows_draft).hint_text("0").desired_width(56.0))
+            ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.xlsx_skip_rows_draft).hint_text("0").desired_width(56.0))
         });
         FormCtx::modal(row, tokens, meta).record_modal(
             &sr,
@@ -734,7 +738,7 @@ fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
     ui.horizontal_wrapped(|row| {
         row.label("Row window:");
         let r0 = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut state.row_start_draft).hint_text("start").desired_width(48.0))
+            ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.row_start_draft).hint_text("start").desired_width(48.0))
         });
         FormCtx::modal(row, tokens, meta).record_modal(
             &r0,
@@ -745,7 +749,7 @@ fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
             true,
         );
         let r1 = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut state.row_end_draft).hint_text("end").desired_width(48.0))
+            ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.row_end_draft).hint_text("end").desired_width(48.0))
         });
         FormCtx::modal(row, tokens, meta).record_modal(
             &r1,
@@ -763,7 +767,10 @@ fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
         row.separator();
         row.label("Col window:");
         let c0 = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-            ui.add_enabled(col_range_enabled, egui::TextEdit::singleline(&mut state.col_start_draft).hint_text("start").desired_width(48.0))
+            ui.add_enabled(
+                col_range_enabled,
+                crate::egui_shell::ui_kit::singleline_text_edit(&mut state.col_start_draft).hint_text("start").desired_width(48.0),
+            )
         });
         FormCtx::modal(row, tokens, meta).record_modal(
             &c0,
@@ -774,7 +781,10 @@ fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
             col_range_enabled,
         );
         let c1 = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-            ui.add_enabled(col_range_enabled, egui::TextEdit::singleline(&mut state.col_end_draft).hint_text("end").desired_width(48.0))
+            ui.add_enabled(
+                col_range_enabled,
+                crate::egui_shell::ui_kit::singleline_text_edit(&mut state.col_end_draft).hint_text("end").desired_width(48.0),
+            )
         });
         FormCtx::modal(row, tokens, meta).record_modal(
             &c1,
@@ -796,7 +806,7 @@ fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
     ui.horizontal(|row| {
         row.label("Keep every K rows:");
         let dr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut state.decimate_draft).hint_text("1").desired_width(48.0))
+            ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.decimate_draft).hint_text("1").desired_width(48.0))
         });
         FormCtx::modal(row, tokens, meta).record_modal(
             &dr,
@@ -812,7 +822,7 @@ fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
         }
         row.label("Text filter:");
         let fr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut state.filter_predicate_draft).hint_text("substring").desired_width(140.0))
+            ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.filter_predicate_draft).hint_text("substring").desired_width(140.0))
         });
         FormCtx::modal(row, tokens, meta).record_modal(
             &fr,
@@ -861,7 +871,7 @@ fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
         ui.horizontal_wrapped(|row| {
             row.label(tr(locale, "import.col_split.col"));
             let col_ed = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut state.split_filter_col_draft).hint_text("0").desired_width(52.0))
+                ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.split_filter_col_draft).hint_text("0").desired_width(52.0))
             });
             FormCtx::modal(row, tokens, meta).record_modal(
                 &col_ed,
@@ -878,7 +888,7 @@ fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
             if state.split_filter_mode == WizardColumnSplitMode::MatchColumnValue {
                 row.label(tr(locale, "import.col_split.equals"));
                 let eq_ed = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut state.row_match_equals_draft).hint_text("Value").desired_width(124.0))
+                    ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.row_match_equals_draft).hint_text("Value").desired_width(124.0))
                 });
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &eq_ed,
@@ -1026,7 +1036,7 @@ fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
         ui.horizontal_wrapped(|row| {
             row.label("Values/Row:");
             let vr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut state.plate_values_per_row_draft).hint_text("12").desired_width(56.0))
+                ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.plate_values_per_row_draft).hint_text("12").desired_width(56.0))
             });
             FormCtx::modal(row, tokens, meta).record_modal(
                 &vr,
@@ -1038,7 +1048,7 @@ fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
             );
             row.label("Rows/DataSet:");
             let rr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut state.plate_rows_per_dataset_draft).hint_text("8").desired_width(56.0))
+                ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.plate_rows_per_dataset_draft).hint_text("8").desired_width(56.0))
             });
             FormCtx::modal(row, tokens, meta).record_modal(
                 &rr,
@@ -1087,7 +1097,7 @@ fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
     ui.horizontal_wrapped(|row| {
         row.label("Link ID:");
         let lr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut wiz.link_id).hint_text("Optional link ID").desired_width(140.0))
+            ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut wiz.link_id).hint_text("Optional link ID").desired_width(140.0))
         });
         FormCtx::modal(row, tokens, meta).record_modal(&lr, "import_paste.input.link_id", "textbox", "Link ID", Some(wiz.link_id.clone()), true);
         if lr.changed() {

@@ -618,7 +618,12 @@ fn render_layout_add_panel_controls(
     widgets::subheader_name(ui, tr(locale, "inspector.layout.add_graph_panel"));
     let graphs = &app.document().graph_sheets;
     if graphs.is_empty() {
-        ui.label(egui::RichText::new(tr(locale, "inspector.layout.no_graph_sheets")).small().color(tokens.text_muted));
+        ui.label(
+            egui::RichText::new(tr(locale, "inspector.layout.no_graph_sheets"))
+                .size(tokens.metrics.font_ui_body_pt)
+                .line_height(Some(tokens.metrics.line_height_ui_body_pt))
+                .color(tokens.text_muted),
+        );
         return false;
     }
     let mut added = false;

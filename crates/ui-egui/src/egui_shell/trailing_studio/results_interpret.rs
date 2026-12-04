@@ -122,6 +122,8 @@ pub(super) fn render_results_interpret_studio(
     sync_methods_options_from_app(app, state);
 
     let small = tokens.metrics.font_ui_small_pt;
+    let body = tokens.metrics.font_ui_body_pt;
+    let body_lh = tokens.metrics.line_height_ui_body_pt;
     let (status_lbl, status_clr) = match &rs.status {
         ResultStatus::UpToDate => (tr(locale, "results.status.up_to_date"), tokens.link_green),
         ResultStatus::Dirty => (tr(locale, "results.status.recalculating"), tokens.stale),
@@ -130,13 +132,17 @@ pub(super) fn render_results_interpret_studio(
         ResultStatus::Failed { message, .. } => {
             let failed_lbl = tr(locale, "results.status.failed");
             let fail_text = format!("{failed_lbl}: {message}");
-            ui.add(egui::Label::new(egui::RichText::new(&fail_text).size(small).color(tokens.link_red)).wrap().selectable(true));
+            ui.add(
+                egui::Label::new(egui::RichText::new(&fail_text).size(body).line_height(Some(body_lh)).color(tokens.link_red))
+                    .wrap()
+                    .selectable(true),
+            );
             if ui
                 .add_enabled(
                     ctx_in.enabled,
                     crate::egui_shell::ui_kit::egui_button(
                         ui,
-                        egui::RichText::new(tr(locale, "results.methods_copy")).size(small),
+                        egui::RichText::new(tr(locale, "results.methods_copy")).size(body),
                         crate::egui_shell::ui_kit::ButtonRole::Ghost,
                         false,
                     ),
@@ -208,7 +214,12 @@ pub(super) fn render_results_interpret_studio(
     ui.add_space(4.0);
     match state.results_tab {
         ResultsStudioTab::Assumptions => {
-            ui.add(egui::Label::new(egui::RichText::new(tr(locale, "results.diagnostics_only")).size(small).color(tokens.text_muted)).wrap());
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(tr(locale, "results.diagnostics_only")).size(body).line_height(Some(body_lh)).color(tokens.text_muted),
+                )
+                .wrap(),
+            );
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 if studio_chip(
@@ -281,15 +292,28 @@ pub(super) fn render_results_interpret_studio(
                                 crate::egui_shell::ui_kit::TooltipSpec::new(badge.name).with_summary(badge.tooltip),
                             );
                             ui.add(
-                                egui::Label::new(egui::RichText::new(&item.assumption).size(small).strong().color(tokens.text_strong))
-                                    .wrap()
-                                    .selectable(true),
+                                egui::Label::new(
+                                    egui::RichText::new(&item.assumption)
+                                        .font(crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens))
+                                        .line_height(Some(body_lh))
+                                        .color(tokens.text_strong),
+                                )
+                                .wrap()
+                                .selectable(true),
                             );
                         });
                         if let Some(metric) = &item.diagnostic_metric {
-                            ui.add(egui::Label::new(egui::RichText::new(metric).size(small).color(tokens.text_primary)).wrap().selectable(true));
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(metric).size(body).line_height(Some(body_lh)).color(tokens.text_primary))
+                                    .wrap()
+                                    .selectable(true),
+                            );
                         }
-                        ui.add(egui::Label::new(egui::RichText::new(&safe_text).size(small).color(tokens.text_muted)).wrap().selectable(true));
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&safe_text).size(body).line_height(Some(body_lh)).color(tokens.text_muted))
+                                .wrap()
+                                .selectable(true),
+                        );
                         if is_flagged {
                             ui.add_space(2.0);
                             let copy_wid = format!("inspector.results.assumption_copy.{idx}");
@@ -613,7 +637,7 @@ fn render_methods_tab(
             let preview_resp = ui.add(
                 egui::TextEdit::multiline(&mut preview_str)
                     .id_salt(("inspector.methods.preview", rs.id.as_str(), state.methods_format.as_str(), state.methods_scope.as_str()))
-                    .font(egui::FontId::proportional(small))
+                    .font(egui::FontId::proportional(tokens.metrics.font_ui_body_pt))
                     .text_color(tokens.text_primary)
                     .background_color(tokens.surface_bg)
                     .frame(egui::Frame::NONE)

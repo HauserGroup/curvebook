@@ -891,13 +891,13 @@ fn render_kind_filter_dropdown(
     let active_label = format!("{} ({cur_count})", state.kind_chip.label(locale));
     let mut chosen_chip = None;
 
-    let combo = super::widgets::dropdown("nav.kind_filter", egui::RichText::new(&active_label).size(tokens.metrics.font_ui_small_pt))
+    let combo = super::widgets::dropdown("nav.kind_filter", egui::RichText::new(&active_label).size(tokens.metrics.font_ui_body_pt))
         .width(avail_w)
         .height(tokens.metrics.min_hit_target_pt)
         .enabled(enabled)
         .accessible_name(active_label.clone())
         .show_ui(ui, |popup_ui| {
-            let row_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
+            let row_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
             let icon_w = tokens.metrics.space_lg + tokens.metrics.space_xxs;
             let gap = tokens.metrics.space_sm;
             let pad_x = tokens.metrics.space_md;
@@ -1327,18 +1327,13 @@ fn render_folder_header(ui: &mut egui::Ui, app: &UiApp, spec: FolderHeaderSpec<'
     paint_icon(ui.painter(), icon_rect, sheet_section_icon(section), IconWeight::Regular, icon_fg);
     let text_x = icon_rect.right() + tokens.metrics.space_xs;
     let text_max_w = (header_rect.right() - text_x - tokens.metrics.space_xs).max(16.0);
-    let (galley, elided) = super::ui_kit::elided_galley(
-        ui.painter(),
-        &label,
-        FontId::proportional(tokens.metrics.font_ui_small_pt),
-        tokens.text_muted,
-        text_max_w,
-        false,
-    );
+    let header_fg = if enabled { tokens.text_strong } else { tokens.text_disabled };
+    let (galley, elided) =
+        super::ui_kit::elided_galley(ui.painter(), &label, super::fonts::section_heading_font_id(ui.ctx(), tokens), header_fg, text_max_w, false);
     ui.painter().with_clip_rect(header_rect.shrink(tokens.metrics.space_xxs)).galley(
         Pos2::new(text_x, header_rect.center().y - galley.size().y * 0.5),
         galley,
-        tokens.text_muted,
+        header_fg,
     );
 
     if elided {
@@ -1381,12 +1376,7 @@ fn render_folder_header(ui: &mut egui::Ui, app: &UiApp, spec: FolderHeaderSpec<'
         } else {
             tokens.text_muted
         };
-        let plus_galley = ui.painter().layout_no_wrap(String::from("+"), FontId::proportional(tokens.metrics.font_ui_body_pt), fg);
-        ui.painter().galley(
-            Pos2::new(btn_rect.center().x - plus_galley.size().x * 0.5, btn_rect.center().y - plus_galley.size().y * 0.5),
-            plus_galley,
-            fg,
-        );
+        paint_icon_at(ui.painter(), btn_rect.center(), ICON_TEXT_PT, IconId::Plus, IconWeight::Regular, fg);
         let disabled_reason = (!enabled).then(|| tr(locale, "tooltip.disabled.close_dialog")).or(btn_reason);
         let summary = command_tooltip(app, btn_cmd).map(|t| t.summary).filter(|s| !s.trim().is_empty());
         btn_resp = show_tooltip(
@@ -1783,7 +1773,7 @@ fn render_inline_rename_row(
     let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(4.0, 2.0))).layout(Layout::left_to_right(Align::Center)));
     let id = Id::unique(("nav_inline_rename", &entry.sheet_id));
     let edit_resp = super::ui_kit::input_border_scope(&mut child_ui, &Tokens::get(ui.ctx()), |ui| {
-        ui.add_enabled(enabled, egui::TextEdit::singleline(&mut state.rename_draft).id(id).desired_width((rect.width() - 12.0).max(48.0)))
+        ui.add_enabled(enabled, super::ui_kit::singleline_text_edit(&mut state.rename_draft).id(id).desired_width((rect.width() - 12.0).max(48.0)))
     });
     if state.rename_just_started {
         edit_resp.request_focus();
@@ -3376,6 +3366,77 @@ mod tests {
         assert!(
             fam_tips.iter().any(|t| t.contains("Dose Curve A") && t.contains("Dose Curve B")),
             "Family multi-source badge tooltip missing upstream tables: {fam_tips:?}"
+        );
+    }
+
+    #[test]
+    fn r29_7_navigator_group_headers_render_as_section_larger_than_small() {
+        use curvebook_doc::{DataSheet, SubcolumnMode, TableArchetype, XyTable};
+
+        let mut doc = ProjectDocument::new("Headers").expect("doc");
+        let ds =
+            DataSheet::new(SheetId::new("ds-1"), "Data 1", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 3).expect("xy"))).expect("ds");
+        doc.active_sheet_id = Some(ds.id.clone());
+        doc.data_sheets.push(ds);
+        let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+        app.sync_views();
+
+        let tokens = Tokens::default();
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|s| tokens.configure_style(s));
+        crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+        let mut state = LeadingDockEguiState::default();
+
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| {
+            let mut meta = FrameInspectMeta::new();
+            meta.begin_pass(ui.ctx());
+            let mut intents = PendingUiIntents::new();
+            let layout = tokens.metrics.solve_shell_layout(crate::egui_shell::layout::ShellLayoutInput {
+                viewport_w_pt: 1280.0,
+                viewport_h_pt: 720.0,
+                empty_workspace: false,
+                navigator_open: true,
+                inspector_open: true,
+                family_open: true,
+                leading_user_collapsed: false,
+                trailing_user_collapsed: false,
+                leading_width_override_pt: None,
+                trailing_width_override_pt: None,
+                host_draws_menu_bar: false,
+                is_rtl: false,
+            });
+            let _ = render_leading_dock(
+                ui,
+                &app,
+                &mut state,
+                LeadingDockContext { tokens: &tokens, layout, enabled: true, focused: true },
+                &mut meta,
+                &mut intents,
+            );
+        });
+        out.textures_delta.clear();
+
+        fn find_galley_font_size(shape: &egui::Shape, needle: &str) -> Option<(f32, egui::FontFamily)> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with(needle) => {
+                    t.galley.job.sections.first().map(|s| (s.format.font_id.size, s.format.font_id.family.clone()))
+                }
+                egui::Shape::Vec(v) => v.iter().find_map(|s| find_galley_font_size(s, needle)),
+                _ => None,
+            }
+        }
+
+        let (hdr_size, _hdr_fam) = out
+            .shapes
+            .iter()
+            .find_map(|cs| find_galley_font_size(&cs.shape, "Data Tables"))
+            .expect("expected Data Tables Navigator group header Text shape");
+        assert!(
+            hdr_size > tokens.metrics.font_ui_small_pt && hdr_size >= tokens.metrics.font_ui_body_pt,
+            "Navigator group header must be Section (>= body {} pt > small {} pt), got {hdr_size}",
+            tokens.metrics.font_ui_body_pt,
+            tokens.metrics.font_ui_small_pt
         );
     }
 }

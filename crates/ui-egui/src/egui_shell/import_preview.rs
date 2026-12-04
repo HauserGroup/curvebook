@@ -246,7 +246,9 @@ fn render_source_bar(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut PreviewM
             let pr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
                 ui.add_enabled(
                     external_allowed,
-                    egui::TextEdit::singleline(&mut sh.ui_state.path_draft).hint_text("/path/to/data.xlsx, .csv, or .tsv").desired_width(path_w),
+                    crate::egui_shell::ui_kit::singleline_text_edit(&mut sh.ui_state.path_draft)
+                        .hint_text("/path/to/data.xlsx, .csv, or .tsv")
+                        .desired_width(path_w),
                 )
             });
             record_modal_input(
@@ -453,7 +455,7 @@ fn render_source_options_row(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
         let skip_lbl = tr(locale, "import_preview.skip_rows");
         row.label(RichText::new(skip_lbl).strong().color(tokens.text_primary));
         let skip_resp = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut sh.ui_state.skip_rows_draft).hint_text("0").desired_width(56.0))
+            ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut sh.ui_state.skip_rows_draft).hint_text("0").desired_width(56.0))
         });
         record_modal_input(row, &skip_resp, meta, "import_preview.input.skip_rows", skip_lbl, &sh.ui_state.skip_rows_draft, true);
         if skip_resp.changed()
@@ -469,7 +471,10 @@ fn render_source_options_row(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             let range_enabled = sh.st.selected_xlsx_sheet_names().len() <= 1;
             row.label(RichText::new(range_lbl).strong().color(tokens.text_primary));
             let range_resp = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add_enabled(range_enabled, egui::TextEdit::singleline(&mut sh.ui_state.cell_range_draft).hint_text("A1:D10").desired_width(110.0))
+                ui.add_enabled(
+                    range_enabled,
+                    crate::egui_shell::ui_kit::singleline_text_edit(&mut sh.ui_state.cell_range_draft).hint_text("A1:D10").desired_width(110.0),
+                )
             });
             record_modal_input(row, &range_resp, meta, "import_preview.input.cell_range", range_lbl, &sh.ui_state.cell_range_draft, range_enabled);
             if range_resp.changed() {
@@ -824,7 +829,7 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             let filter_col_lbl = tr(locale, "import_preview.filter.col_index");
             row.label(format!("{filter_col_lbl}:"));
             let col_r = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut sh.ui_state.filter_col_draft).hint_text("0").desired_width(52.0))
+                ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut sh.ui_state.filter_col_draft).hint_text("0").desired_width(52.0))
             });
             record_modal_input(row, &col_r, meta, "import_preview.input.filter_col", filter_col_lbl, &sh.ui_state.filter_col_draft, true);
             if col_r.changed()
@@ -839,7 +844,7 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
                 let eq_lbl = tr(locale, "import_preview.equals");
                 row.label(eq_lbl);
                 let eq_r = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut sh.ui_state.match_equals_draft).hint_text("...").desired_width(110.0))
+                    ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut sh.ui_state.match_equals_draft).hint_text("...").desired_width(110.0))
                 });
                 record_modal_input(row, &eq_r, meta, "import_preview.input.match_equals", eq_lbl, &sh.ui_state.match_equals_draft, true);
                 if eq_r.changed() {
@@ -869,7 +874,7 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             let row_end_lbl = tr(locale, "import_preview.row_end_label");
             row.label(format!("{row_end_lbl}:"));
             let re = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut sh.ui_state.row_end_draft).hint_text("-").desired_width(56.0))
+                ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut sh.ui_state.row_end_draft).hint_text("-").desired_width(56.0))
             });
             record_modal_input(row, &re, meta, "import_preview.input.row_end", row_end_lbl, &sh.ui_state.row_end_draft, true);
             if re.changed()
@@ -882,7 +887,7 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             let col_start_lbl = tr(locale, "import_preview.col_start_label");
             row.label(tr(locale, "import_preview.cols_short"));
             let cs = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut sh.ui_state.col_start_draft).hint_text("0").desired_width(46.0))
+                ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut sh.ui_state.col_start_draft).hint_text("0").desired_width(46.0))
             });
             record_modal_input(row, &cs, meta, "import_preview.input.col_start", col_start_lbl, &sh.ui_state.col_start_draft, true);
             if cs.changed()
@@ -894,7 +899,7 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             let col_end_lbl = tr(locale, "import_preview.col_end_label");
             row.label(tr(locale, "import_preview.col_range_to"));
             let ce = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut sh.ui_state.col_end_draft).hint_text("-").desired_width(46.0))
+                ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut sh.ui_state.col_end_draft).hint_text("-").desired_width(46.0))
             });
             record_modal_input(row, &ce, meta, "import_preview.input.col_end", col_end_lbl, &sh.ui_state.col_end_draft, true);
             if ce.changed()
@@ -907,7 +912,7 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             let dec_lbl = tr(locale, "import_preview.decimate_k");
             row.label(format!("{dec_lbl}:"));
             let dec = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut sh.ui_state.decimate_draft).hint_text("1").desired_width(46.0))
+                ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut sh.ui_state.decimate_draft).hint_text("1").desired_width(46.0))
             });
             record_modal_input(row, &dec, meta, "import_preview.input.decimate", dec_lbl, &sh.ui_state.decimate_draft, true);
             if dec.changed()
@@ -970,7 +975,7 @@ fn render_more_reshaping(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Prev
                 let vpr_lbl = tr(locale, "import_preview.values_per_row");
                 row.label(format!("{vpr_lbl}:"));
                 let vr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut sh.ui_state.values_per_row_draft).hint_text("12").desired_width(56.0))
+                    ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut sh.ui_state.values_per_row_draft).hint_text("12").desired_width(56.0))
                 });
                 record_modal_input(row, &vr, meta, "import_preview.input.values_per_row", vpr_lbl, &sh.ui_state.values_per_row_draft, true);
                 if vr.changed()
@@ -1046,7 +1051,7 @@ fn render_more_source_linking(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut
                 row.label(format!("{link_id_lbl}:"));
                 let lr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
                     ui.add(
-                        egui::TextEdit::singleline(&mut sh.ui_state.link_id_draft)
+                        crate::egui_shell::ui_kit::singleline_text_edit(&mut sh.ui_state.link_id_draft)
                             .hint_text(tr(locale, "import_preview.hint.optional"))
                             .desired_width(140.0),
                     )

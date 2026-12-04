@@ -348,7 +348,7 @@ fn render_plate_values_subtab(
             ui.horizontal_wrapped(|row| {
                 row.label(tr(locale, "plate.value_column.label"));
                 let ed = ui_kit::input_border_scope(row, tokens, |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut state.plate_source_val_col_draft).hint_text("Net Area").desired_width(160.0))
+                    ui.add(ui_kit::singleline_text_edit(&mut state.plate_source_val_col_draft).hint_text("Net Area").desired_width(160.0))
                 });
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &ed,
@@ -367,7 +367,7 @@ fn render_plate_values_subtab(
             ui.horizontal_wrapped(|row| {
                 row.label(tr(locale, "plate.row_index.label"));
                 let ed = ui_kit::input_border_scope(row, tokens, |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut state.plate_source_row_draft).hint_text("0").desired_width(72.0))
+                    ui.add(ui_kit::singleline_text_edit(&mut state.plate_source_row_draft).hint_text("0").desired_width(72.0))
                 });
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &ed,
@@ -388,7 +388,7 @@ fn render_plate_values_subtab(
             ui.horizontal_wrapped(|row| {
                 row.label(tr(locale, "auc.x_min"));
                 let e0 = ui_kit::input_border_scope(row, tokens, |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut state.plate_source_xmin_draft).hint_text("0").desired_width(76.0))
+                    ui.add(ui_kit::singleline_text_edit(&mut state.plate_source_xmin_draft).hint_text("0").desired_width(76.0))
                 });
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &e0,
@@ -405,7 +405,7 @@ fn render_plate_values_subtab(
                 }
                 row.label(tr(locale, "auc.x_max"));
                 let e1 = ui_kit::input_border_scope(row, tokens, |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut state.plate_source_xmax_draft).hint_text("60").desired_width(76.0))
+                    ui.add(ui_kit::singleline_text_edit(&mut state.plate_source_xmax_draft).hint_text("60").desired_width(76.0))
                 });
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &e1,
@@ -520,7 +520,7 @@ fn render_plate_layout_subtab(
         ui.horizontal_wrapped(|row| {
             row.label(tr(locale, "plate.group.label"));
             let g_ed = ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut state.plate_group_draft).hint_text("Compound A").desired_width(104.0))
+                ui.add(ui_kit::singleline_text_edit(&mut state.plate_group_draft).hint_text("Compound A").desired_width(104.0))
             });
             FormCtx::modal(row, tokens, meta).record_modal(
                 &g_ed,
@@ -532,7 +532,7 @@ fn render_plate_layout_subtab(
             );
             row.label(tr(locale, "plate.const_x.label"));
             let x_ed = ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut state.plate_const_x_draft).hint_text("0").desired_width(64.0))
+                ui.add(ui_kit::singleline_text_edit(&mut state.plate_const_x_draft).hint_text("0").desired_width(64.0))
             });
             FormCtx::modal(row, tokens, meta).record_modal(
                 &x_ed,
@@ -594,7 +594,7 @@ fn render_plate_layout_subtab(
             }
             row.label(tr(locale, "plate.dilution.start"));
             let s_ed = ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut state.plate_dilution_start_draft).hint_text("-6").desired_width(58.0))
+                ui.add(ui_kit::singleline_text_edit(&mut state.plate_dilution_start_draft).hint_text("-6").desired_width(58.0))
             });
             FormCtx::modal(row, tokens, meta).record_modal(
                 &s_ed,
@@ -606,7 +606,7 @@ fn render_plate_layout_subtab(
             );
             row.label(tr(locale, "plate.dilution.step"));
             let st_ed = ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut state.plate_dilution_step_draft).hint_text("-1").desired_width(58.0))
+                ui.add(ui_kit::singleline_text_edit(&mut state.plate_dilution_step_draft).hint_text("-1").desired_width(58.0))
             });
             FormCtx::modal(row, tokens, meta).record_modal(
                 &st_ed,
@@ -827,7 +827,7 @@ fn render_plate_grids_io_subtab(
         row.label(tr(locale, "plate.cbplate.path"));
         let path_ed = ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add(
-                egui::TextEdit::singleline(&mut state.plate_cbplate_path_draft)
+                ui_kit::singleline_text_edit(&mut state.plate_cbplate_path_draft)
                     .hint_text("layout.cbplate")
                     .desired_width((avail_w - 280.0).clamp_or_lo(140.0, 340.0)),
             )
@@ -881,7 +881,7 @@ fn render_plate_grids_io_subtab(
     ui.horizontal_wrapped(|row| {
         row.label(tr(locale, "plate.blank_labels.label"));
         let b_ed = ui_kit::input_border_scope(row, tokens, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut state.plate_blank_labels_draft).hint_text("Buffer, Blank").desired_width(140.0))
+            ui.add(ui_kit::singleline_text_edit(&mut state.plate_blank_labels_draft).hint_text("Buffer, Blank").desired_width(140.0))
         });
         FormCtx::modal(row, tokens, meta).record_modal(
             &b_ed,
@@ -896,7 +896,7 @@ fn render_plate_grids_io_subtab(
         }
         row.label(tr(locale, "plate.pos_ctrl_labels.label"));
         let p_ed = ui_kit::input_border_scope(row, tokens, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut state.plate_pos_ctrl_labels_draft).hint_text("PosCtrl").desired_width(140.0))
+            ui.add(ui_kit::singleline_text_edit(&mut state.plate_pos_ctrl_labels_draft).hint_text("PosCtrl").desired_width(140.0))
         });
         FormCtx::modal(row, tokens, meta).record_modal(
             &p_ed,

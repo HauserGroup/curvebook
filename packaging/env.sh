@@ -83,7 +83,6 @@ copy_docs() {
     mkdir -p "$dest/licenses"
     cp -R "$ROOT/licenses/." "$dest/licenses/"
   fi
-  copy_font_licences "$dest"
 }
 
 copy_font_licences() {

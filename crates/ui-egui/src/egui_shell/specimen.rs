@@ -8,7 +8,7 @@
 
 use curvebook_math::SafeClamp;
 use curvebook_render::{RenderError, RenderTargetSpec};
-use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 use crate::egui_shell::top_bar_fit::{RankedToolbarSlot, fit_ranked_toolbar};
 use crate::egui_shell::ui_kit::{
@@ -407,7 +407,7 @@ fn render_inputs_toggles_tabs_card(ui: &mut Ui, tokens: &Tokens, state: &mut Des
 
         widgets::label_row(ui, "Significance alpha", label_col_w, |ui| {
             let te_resp = ui_kit::input_border_scope(ui, tokens, |ui| {
-                ui.add_sized(vec2(field_w, m.min_hit_target_pt), TextEdit::singleline(&mut state.alpha_text))
+                ui.add_sized(vec2(field_w, m.min_hit_target_pt), ui_kit::singleline_text_edit(&mut state.alpha_text))
             });
             meta.record_response(
                 ui,
@@ -432,7 +432,7 @@ fn render_inputs_toggles_tabs_card(ui: &mut Ui, tokens: &Tokens, state: &mut Des
                 ui.add_enabled_ui(false, |ui| {
                     ui.add_sized(
                         vec2(field_w, m.min_hit_target_pt),
-                        TextEdit::singleline(&mut state.formula_text).font(FontId::monospace(m.font_grid_numeral_pt)),
+                        ui_kit::singleline_text_edit(&mut state.formula_text).font(FontId::monospace(m.font_grid_numeral_pt)),
                     )
                 })
             });
@@ -553,7 +553,7 @@ fn render_tabular_and_badges_card(ui: &mut Ui, tokens: &Tokens) {
                 } else {
                     pos2(cell_r.right() - m.space_sm, cell_r.center().y)
                 };
-                ui.painter().text(anchor, align, *h_lbl, FontId::proportional(m.font_ui_small_pt), tokens.text_strong);
+                ui.painter().text(anchor, align, *h_lbl, FontId::proportional(m.font_ui_body_pt), tokens.text_strong);
             }
             ui.painter().hline(hdr_rect.x_range(), hdr_rect.bottom(), Stroke::new(m.stroke_thin_pt, tokens.border));
 

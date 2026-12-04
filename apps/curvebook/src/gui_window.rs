@@ -71,7 +71,9 @@ pub fn build_egui_font_definitions(extra_ttf: Option<&[u8]>) -> egui::FontDefini
         && TrueTypeFont::parse(bytes).is_some()
     {
         let key = String::from("cli-ttf-override");
-        defs.font_data.insert(key.clone(), Arc::new(egui::FontData::from_owned(bytes.to_vec())));
+        let mut font_data = egui::FontData::from_owned(bytes.to_vec());
+        font_data.tweak = curvebook_ui_egui::egui_shell::fonts::primary_face_tweaks(bytes, 0).0;
+        defs.font_data.insert(key.clone(), Arc::new(font_data));
         for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
             defs.families.entry(family).or_default().insert(0, key.clone());
         }
@@ -84,6 +86,9 @@ pub fn build_egui_font_definitions(extra_ttf: Option<&[u8]>) -> egui::FontDefini
 pub fn install_desktop_font_definitions(ctx: &egui::Context, extra_ttf: Option<&[u8]>) {
     let fonts = build_egui_font_definitions(extra_ttf);
     curvebook_ui_egui::egui_shell::fonts::install_font_definitions(ctx, fonts);
+    ctx.all_styles_mut(|style| {
+        style.visuals.text_options.font_hinting = curvebook_ui_egui::egui_shell::Tokens::platform_font_hinting_for(cfg!(target_os = "macos"));
+    });
 }
 
 /// Interactive `eframe::App` wrapping a [`DesktopHostRuntime`] session.

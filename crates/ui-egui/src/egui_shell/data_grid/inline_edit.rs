@@ -3,7 +3,7 @@
 
 use curvebook_doc::DataSheet;
 use curvebook_tools::GridCellCoord;
-use egui::{CornerRadius, FontFamily, FontId, Id, Key, Modifiers, Rect, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2};
+use egui::{CornerRadius, FontFamily, FontId, Id, Key, Modifiers, Rect, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
 use serde_json::json;
 
 use crate::UiApp;
@@ -46,7 +46,7 @@ fn put_styled_inline_text_edit(
         ui.set_clip_rect(inner);
         ui.add_sized(
             inner.size(),
-            TextEdit::singleline(draft)
+            super::super::ui_kit::singleline_text_edit(draft)
                 .id(te_id)
                 .font(font_style)
                 .frame(egui::Frame::NONE)

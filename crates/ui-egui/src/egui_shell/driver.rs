@@ -2335,7 +2335,7 @@ mod tests {
                     },
                 );
 
-                let edit = ui.add(egui::TextEdit::singleline(&mut state.text).hint_text("Search"));
+                let edit = ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.text).hint_text("Search"));
                 meta.record_response(
                     ui,
                     &edit,

@@ -903,3 +903,49 @@ fn v6_7_shared_painters_snap_lines_card_edges_and_focus_rings_to_physical_pixels
         assert!(line_count >= 2, "ppp={ppp}: expected painted hline + vline");
     }
 }
+
+#[test]
+fn v5_8_singleline_text_edit_centres_text_on_cap_height_inside_control() {
+    let ctx = egui::Context::default();
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+    ctx.all_styles_mut(|s| tokens.configure_style(s));
+    let control_h = tokens.metrics.min_hit_target_pt;
+    assert_eq!(tokens.metrics.line_height_ui_body_pt, 18.0);
+    assert_eq!(tokens.metrics.line_height_ui_small_pt, 16.0);
+
+    let mut value = String::from("0.05");
+    let mut box_rect = egui::Rect::NOTHING;
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            let resp =
+                super::input_border_scope(ui, &tokens, |ui| ui.add_sized(egui::vec2(140.0, control_h), super::singleline_text_edit(&mut value)));
+            box_rect = resp.rect;
+        });
+    });
+    out.textures_delta.clear();
+
+    fn find_text_galley(shape: &egui::Shape, needle: &str) -> Option<(egui::Pos2, std::sync::Arc<egui::Galley>)> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text().contains(needle) => Some((t.pos, t.galley.clone())),
+            egui::Shape::Vec(v) => v.iter().find_map(|s| find_text_galley(s, needle)),
+            _ => None,
+        }
+    }
+
+    let (pos, galley) =
+        out.shapes.iter().find_map(|cs| find_text_galley(&cs.shape, "0.05")).expect("singleline_text_edit must emit a Text shape for its content");
+    let galley_center_y = pos.y + galley.size().y * 0.5;
+    let delta_y = (galley_center_y - box_rect.center().y).abs();
+    assert!(
+        delta_y <= 1.5,
+        "singleline_text_edit must vertically centre on the control midpoint: box_rect={box_rect:?}, pos={pos:?}, galley_h={}, delta_y={delta_y}",
+        galley.size().y
+    );
+
+    // Asymmetric metrics (large ascent, small descent) require negative y_offset_factor
+    // to shift the cap height up toward the line-box midpoint.
+    let asymmetric = curvebook_text::SfntVerticalMetricsEm { ascent_em: 0.96, descent_em: -0.04, leading_em: 0.0, cap_height_em: Some(0.70) };
+    let shift = crate::egui_shell::fonts::cap_height_y_offset_factor_from_metrics(asymmetric);
+    assert!(shift < -0.05, "expected negative (upward) y_offset_factor for top-heavy metrics, got {shift}");
+}

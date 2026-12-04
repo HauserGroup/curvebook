@@ -31,6 +31,62 @@ BASENAME="curvebook-$VERSION-linux-$ARCH"
 
 echo "==> CurveBook $VERSION for Linux $ARCH (AppImage)"
 
+stage_linux_ofl_fonts() {
+  if [[ -n "${CURVEBOOK_FONTS_DIR:-}" ]]; then
+    [[ -f "$CURVEBOOK_FONTS_DIR/fonts/manifest.txt" ]] || {
+      echo "error: CURVEBOOK_FONTS_DIR ($CURVEBOOK_FONTS_DIR) missing fonts/manifest.txt" >&2
+      exit 1
+    }
+    export CURVEBOOK_FONTS_DIR
+    export CURVEBOOK_FONTS_REQUIRED=1
+    return 0
+  fi
+
+  local stage_dir="$CARGO_TARGET_DIR/linux-fonts-stage"
+  rm -rf "$stage_dir"
+
+  local fam="" copyright="" ttf=""
+  local -a faces=()
+  if [[ -f /usr/share/doc/fonts-inter/copyright ]] && grep -qi 'Open Font License' /usr/share/doc/fonts-inter/copyright; then
+    fam="Inter"
+    copyright="/usr/share/doc/fonts-inter/copyright"
+    for ttf in /usr/share/fonts/truetype/inter/InterVariable.ttf /usr/share/fonts/truetype/inter/Inter-Regular.ttf /usr/share/fonts/opentype/inter/Inter-Regular.otf; do
+      if [[ -f "$ttf" ]]; then faces+=("$ttf"); fi
+    done
+  fi
+  if [[ ${#faces[@]} -eq 0 ]] && [[ -f /usr/share/doc/fonts-noto-core/copyright ]] && grep -qi 'Open Font License' /usr/share/doc/fonts-noto-core/copyright; then
+    fam="NotoSans"
+    copyright="/usr/share/doc/fonts-noto-core/copyright"
+    for ttf in /usr/share/fonts/truetype/noto/NotoSans-Regular.ttf /usr/share/fonts/truetype/noto/NotoSans-Bold.ttf; do
+      if [[ -f "$ttf" ]]; then faces+=("$ttf"); fi
+    done
+  fi
+  if [[ ${#faces[@]} -eq 0 ]] && [[ -f /usr/share/doc/fonts-liberation/copyright ]] && grep -qi 'Open Font License' /usr/share/doc/fonts-liberation/copyright; then
+    fam="LiberationSans"
+    copyright="/usr/share/doc/fonts-liberation/copyright"
+    for ttf in /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf /usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf; do
+      if [[ -f "$ttf" ]]; then faces+=("$ttf"); fi
+    done
+  fi
+
+  if [[ ${#faces[@]} -gt 0 ]]; then
+    mkdir -p "$stage_dir/fonts/$fam"
+    : >"$stage_dir/fonts/manifest.txt"
+    for ttf in "${faces[@]}"; do
+      cp "$ttf" "$stage_dir/fonts/$fam/$(basename "$ttf")"
+      printf '%s/%s\n' "$fam" "$(basename "$ttf")" >>"$stage_dir/fonts/manifest.txt"
+    done
+    cp "$copyright" "$stage_dir/fonts/$fam/OFL.txt"
+    export CURVEBOOK_FONTS_DIR="$stage_dir"
+    export CURVEBOOK_FONTS_REQUIRED=1
+    echo "==> staged Linux SIL OFL UI face ($fam) at $CURVEBOOK_FONTS_DIR"
+  else
+    warn "Linux: no installed SIL OFL UI face found to stage into CURVEBOOK_FONTS_DIR; falling back to host fontdb sans"
+  fi
+}
+
+stage_linux_ofl_fonts
+
 if [[ "$SKIP_BUILD" = 0 ]]; then
   if [[ -n "${CROSS_TARGET:-}" ]]; then
     (cd "$ROOT" && cargo build --release --locked -p curvebook -p curvebook-cli --target "$CROSS_TARGET")
@@ -55,6 +111,7 @@ mkdir -p "$STAGE/usr/share/icons"
 cp -R "$ROOT/assets/app-icon/hicolor" "$STAGE/usr/share/icons/"
 mkdir -p "$STAGE/usr/share/doc/curvebook"
 copy_docs "$STAGE/usr/share/doc/curvebook"
+copy_font_licences "$STAGE/usr/share/doc/curvebook"
 
 if command -v desktop-file-validate >/dev/null; then
   desktop-file-validate "$STAGE/usr/share/applications/$APP_ID.desktop"

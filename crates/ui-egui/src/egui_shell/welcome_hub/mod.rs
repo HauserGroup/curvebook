@@ -417,7 +417,7 @@ fn render_wrapped_status_text(
 fn render_title_field(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>, hint: &str) {
     let locale = cx.app.locale.as_str();
     let label = tr(locale, "welcome.field.title");
-    render_plain_clipped_label(ui, label, FontId::proportional(cx.tokens.metrics.font_ui_small_pt), cx.tokens.text_muted);
+    render_plain_clipped_label(ui, label, FontId::proportional(cx.tokens.metrics.font_ui_body_pt), cx.tokens.text_primary);
     render_clipped_text_edit(
         ui,
         &mut cx.state.schema.title,
@@ -790,7 +790,7 @@ fn render_clipped_text_edit(ui: &mut egui::Ui, text: &mut String, tokens: &Token
         return;
     }
     let resp = super::ui_kit::input_border_scope(ui, tokens, |ui| {
-        ui.add_enabled(enabled, egui::TextEdit::singleline(text).hint_text(hint).desired_width(width).min_size(Vec2::new(width, min_h)))
+        ui.add_enabled(enabled, super::ui_kit::singleline_text_edit(text).hint_text(hint).desired_width(width).min_size(Vec2::new(width, min_h)))
     });
     let ak_label = if label.is_empty() { hint.to_owned() } else { label.to_owned() };
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, ak_label.clone()));
@@ -846,7 +846,7 @@ fn render_glyph_row_button(
     };
     let text_max_w = (width - 28.0).max(16.0);
     let (galley, ellipsized) =
-        super::ui_kit::elided_galley(ui.painter(), spec.label, FontId::proportional(tokens.metrics.font_ui_small_pt), fg, text_max_w, false);
+        super::ui_kit::elided_galley(ui.painter(), spec.label, FontId::proportional(tokens.metrics.font_ui_body_pt), fg, text_max_w, false);
 
     let bg = if spec.selected {
         tokens.active_bg
@@ -948,7 +948,7 @@ fn render_disclosure_button(
 
     let text_max_w = (width - 24.0).max(16.0);
     let (galley, ellipsized) =
-        super::ui_kit::elided_galley(ui.painter(), label, FontId::proportional(tokens.metrics.font_ui_small_pt), fg, text_max_w, false);
+        super::ui_kit::elided_galley(ui.painter(), label, FontId::proportional(tokens.metrics.font_ui_body_pt), fg, text_max_w, false);
     let text_rect = Rect::from_min_max(Pos2::new(rect.left() + 20.0, rect.top() + 2.0), Pos2::new(rect.right() - 4.0, rect.bottom() - 2.0));
     ui.painter().with_clip_rect(text_rect.intersect(ui.clip_rect())).galley(
         Pos2::new(text_rect.left(), rect.center().y - galley.size().y * 0.5),
@@ -994,7 +994,7 @@ fn render_pill_button(ui: &mut egui::Ui, max_w: f32, tokens: &Tokens, meta: &mut
             command_id: spec.command_id,
             width: super::ui_kit::ButtonWidth::Fixed(max_w.max(28.0)),
             height: tokens.metrics.min_hit_target_pt,
-            font_size: tokens.metrics.font_ui_small_pt,
+            font_size: tokens.metrics.font_ui_body_pt,
             text_align: super::ui_kit::ButtonTextAlign::Left(6.0),
             selected: spec.selected,
             enabled: spec.enabled,
@@ -1031,7 +1031,7 @@ fn render_recent_pill_button(
             command_id: spec.command_id,
             width: super::ui_kit::ButtonWidth::Fixed(max_w.max(28.0)),
             height: tokens.metrics.min_hit_target_pt,
-            font_size: tokens.metrics.font_ui_small_pt,
+            font_size: tokens.metrics.font_ui_body_pt,
             text_align: super::ui_kit::ButtonTextAlign::Left(6.0),
             selected: spec.selected,
             enabled: spec.enabled,
@@ -1059,7 +1059,7 @@ fn render_action_button(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInsp
             command_id: spec.command_id,
             width: super::ui_kit::ButtonWidth::Fixed(spec.max_w.max(24.0)),
             height: 26.0,
-            font_size: 12.0,
+            font_size: tokens.metrics.font_ui_body_pt,
             enabled: spec.enabled,
             disabled_reason: (!spec.enabled).then(|| spec.disabled_reason.unwrap_or("unavailable")),
             z_layer: spec.z_layer,
@@ -1082,7 +1082,7 @@ fn render_check_toggle(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspe
             is_radio: false,
             enabled: spec.enabled,
             disabled_reason: (!spec.enabled).then_some(spec.disabled_reason).flatten(),
-            font_size: tokens.metrics.font_ui_small_pt,
+            font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: spec.z_layer,
             value: json!({ "checked": spec.checked }),
@@ -1104,7 +1104,7 @@ fn render_int_stepper(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspec
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let lbl_w = (ui.available_width() - 96.0).max(40.0);
-        super::ui_kit::plain_clipped_label(ui, label, lbl_w, 22.0, FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_primary, false);
+        super::ui_kit::plain_clipped_label(ui, label, lbl_w, 22.0, FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_primary, false);
 
         if render_action_button(
             ui,
@@ -1125,7 +1125,7 @@ fn render_int_stepper(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspec
         {
             out -= 1;
         }
-        render_plain_clipped_label_w(ui, &out.to_string(), 32.0, FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_strong);
+        render_plain_clipped_label_w(ui, &out.to_string(), 32.0, FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_strong);
         if render_action_button(
             ui,
             tokens,

@@ -276,7 +276,7 @@ pub(super) fn render_create_graph_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>
         ui.set_max_width(gctx.body_w);
         ui.label(tr(gctx.locale, "r13.create_graph.y_title"));
         let r = crate::egui_shell::ui_kit::input_border_scope(ui, gctx.tokens, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut draft.y_axis_title).desired_width(field_w))
+            ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut draft.y_axis_title).desired_width(field_w))
         });
         gctx.form(ui).record_input(&r, "create_graph.y_axis_title", "Y-axis Title", &draft.y_axis_title, true);
         if r.changed() {
@@ -288,7 +288,7 @@ pub(super) fn render_create_graph_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>
         ui.set_max_width(gctx.body_w);
         ui.label(tr(gctx.locale, "r13.create_graph.title"));
         let r = crate::egui_shell::ui_kit::input_border_scope(ui, gctx.tokens, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut draft.graph_title).desired_width(field_w))
+            ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut draft.graph_title).desired_width(field_w))
         });
         gctx.form(ui).record_input(&r, "create_graph.title", "Graph Title", &draft.graph_title, true);
         if r.changed() {

@@ -575,7 +575,6 @@ pub(super) fn render_results_view_for_sheet_with_options(
     let copy_lbl = tr_or_fallback(&app.locale, "results.methods_copy", "Copy");
     let copy_tip = tr_or_fallback(&app.locale, "results.copy_selection_tooltip", "Copy selected cells (TSV)");
 
-    let small_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
     let body_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
     let measure_action_w = |ctx: &egui::Context, text: &str| -> f32 {
         let g = ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), body_font.clone(), tokens.text_primary));
@@ -697,9 +696,9 @@ pub(super) fn render_results_view_for_sheet_with_options(
         ui.spacing_mut().item_spacing.x = gap;
         let avail_strip_w = tabs_area_rect.width().max(0.0);
         let bold_tab_font = if super::fonts::has_bold_font(ui.ctx()) {
-            FontId::new(tokens.metrics.font_ui_small_pt, egui::FontFamily::Name(super::fonts::BOLD_FONT_FAMILY.into()))
+            FontId::new(tokens.metrics.font_ui_body_pt, egui::FontFamily::Name(super::fonts::BOLD_FONT_FAMILY.into()))
         } else {
-            small_font.clone()
+            body_font.clone()
         };
         let tab_pad_x = tokens.metrics.space_sm.max(8.0);
         let active_cap = (avail_strip_w * 0.55).max(180.0);
@@ -708,7 +707,7 @@ pub(super) fn render_results_view_for_sheet_with_options(
 
         let mut natural_widths = Vec::with_capacity(tab_count);
         for (idx, tab) in rs.tabs.iter().enumerate() {
-            let f = if idx == active_idx { bold_tab_font.clone() } else { small_font.clone() };
+            let f = if idx == active_idx { bold_tab_font.clone() } else { body_font.clone() };
             let g = ui.fonts_mut(|fonts| fonts.layout_no_wrap(tab.title.clone(), f, tokens.text_primary));
             let cap = if idx == active_idx { active_cap } else { inactive_cap };
             let w = (g.size().x + tab_pad_x * 2.0 + 1.0).clamp_or_lo(min_tab_w.min(avail_strip_w.max(min_tab_w)), cap);
@@ -948,7 +947,8 @@ pub(super) fn render_results_view_for_sheet_with_options(
                 let fn_max_w = (body_rect.width() - 24.0).max(80.0);
                 let clip_r = ui.clip_rect();
                 let paint_clipped_note = |ui: &mut egui::Ui, salt: usize, text: &str, color: Color32, bold: bool| {
-                    let mut fmt = egui::TextFormat::simple(FontId::proportional(tokens.metrics.font_ui_small_pt), color);
+                    let mut fmt = egui::TextFormat::simple(FontId::proportional(tokens.metrics.font_ui_body_pt), color);
+                    fmt.line_height = Some(tokens.metrics.line_height_ui_body_pt);
                     if bold {
                         fmt.font_id = super::fonts::section_heading_font_id(ui.ctx(), tokens);
                     }
@@ -1958,7 +1958,9 @@ pub(super) fn render_horizontal_line_comparison_popup(
                 .show(pop_ui, |inner_ui| {
                     inner_ui.set_width(pop_w);
                     inner_ui.horizontal(|hdr| {
-                        let title_resp = hdr.label(RichText::new(&readout.title).small().strong().color(tokens.text_strong));
+                        let title_resp = hdr.label(
+                            RichText::new(&readout.title).font(super::fonts::section_heading_font_id(hdr.ctx(), tokens)).color(tokens.text_strong),
+                        );
                         meta.record_response(
                             hdr,
                             &title_resp,
@@ -2001,7 +2003,16 @@ pub(super) fn render_horizontal_line_comparison_popup(
                         });
                     });
                     if let Some(err) = &readout.error_message {
-                        let err_resp = inner_ui.add(egui::Label::new(RichText::new(err).small().color(tokens.warning)).wrap().selectable(true));
+                        let err_resp = inner_ui.add(
+                            egui::Label::new(
+                                RichText::new(err)
+                                    .size(tokens.metrics.font_ui_body_pt)
+                                    .line_height(Some(tokens.metrics.line_height_ui_body_pt))
+                                    .color(tokens.warning),
+                            )
+                            .wrap()
+                            .selectable(true),
+                        );
                         meta.record_response(
                             inner_ui,
                             &err_resp,
@@ -2019,7 +2030,12 @@ pub(super) fn render_horizontal_line_comparison_popup(
                             },
                         );
                     } else {
-                        let sum_resp = inner_ui.label(RichText::new(&readout.overall_summary).small().color(tokens.text_primary));
+                        let sum_resp = inner_ui.label(
+                            RichText::new(&readout.overall_summary)
+                                .size(tokens.metrics.font_ui_body_pt)
+                                .line_height(Some(tokens.metrics.line_height_ui_body_pt))
+                                .color(tokens.text_primary),
+                        );
                         meta.record_response(
                             inner_ui,
                             &sum_resp,
@@ -2037,7 +2053,12 @@ pub(super) fn render_horizontal_line_comparison_popup(
                             },
                         );
                         for (idx, line) in readout.detail_lines.iter().enumerate() {
-                            let line_resp = inner_ui.label(RichText::new(line).small().color(tokens.text_muted));
+                            let line_resp = inner_ui.label(
+                                RichText::new(line)
+                                    .size(tokens.metrics.font_ui_body_pt)
+                                    .line_height(Some(tokens.metrics.line_height_ui_body_pt))
+                                    .color(tokens.text_muted),
+                            );
                             meta.record_response(
                                 inner_ui,
                                 &line_resp,
@@ -2123,7 +2144,7 @@ fn render_standalone_nl_diagnostic_banner(
     let text_budget = (inner.width() - buttons_w - tokens.metrics.space_sm).max(80.0);
     let lbl_resp = bar_ui.add_sized(
         [text_budget, inner.height()],
-        egui::Label::new(RichText::new(&banner.summary).small().color(tokens.text_strong)).truncate().selectable(true),
+        egui::Label::new(RichText::new(&banner.summary).size(tokens.metrics.font_ui_body_pt).color(tokens.text_strong)).truncate().selectable(true),
     );
     let lbl_resp = show_tooltip(&lbl_resp, tokens, TooltipSpec::new(&banner.summary));
     meta.record_response(
@@ -2254,8 +2275,8 @@ fn render_imported_result_banner(
 
     let banner_inner = banner_rect.shrink2(vec2(tokens.metrics.space_md, tokens.metrics.space_xxs));
     let btn_lbl = tr_or_fallback(tokens.locale, "results.imported.rerun_analysis", "Re-run as a CurveBook analysis");
-    let small_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
-    let btn_w = ui.ctx().fonts_mut(|f| f.layout_no_wrap(btn_lbl.to_owned(), small_font, tokens.text_primary).size().x) + tokens.metrics.space_lg;
+    let body_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
+    let btn_w = ui.ctx().fonts_mut(|f| f.layout_no_wrap(btn_lbl.to_owned(), body_font, tokens.text_primary).size().x) + tokens.metrics.space_lg;
     let badge_reserve = if is_stale { 64.0 } else { 0.0 };
     let text_budget = (banner_inner.width() - btn_w - badge_reserve - tokens.metrics.space_sm).max(60.0);
     ui.scope_builder(egui::UiBuilder::new().max_rect(banner_inner), |ui| {
@@ -2267,7 +2288,7 @@ fn render_imported_result_banner(
             }
             let lbl = ui.add_sized(
                 [text_budget, banner_inner.height()],
-                egui::Label::new(RichText::new(&msg).small().color(tokens.text_strong)).truncate().selectable(true),
+                egui::Label::new(RichText::new(&msg).size(tokens.metrics.font_ui_body_pt).color(tokens.text_strong)).truncate().selectable(true),
             );
             meta.record_response(
                 ui,
@@ -2288,7 +2309,10 @@ fn render_imported_result_banner(
             lbl.on_hover_text(&msg);
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let btn = ui.add_enabled(enabled, egui_button(ui, RichText::new(btn_lbl).small(), super::ui_kit::ButtonRole::Ghost, false));
+                let btn = ui.add_enabled(
+                    enabled,
+                    egui_button(ui, RichText::new(btn_lbl).size(tokens.metrics.font_ui_body_pt), super::ui_kit::ButtonRole::Ghost, false),
+                );
                 meta.record_response(
                     ui,
                     &btn,
@@ -2340,11 +2364,11 @@ fn render_ambiguity_callout(
         "Ambiguous / unbounded fit: profile-likelihood bounds did not close or parameters are unstable.",
     );
     let btn_lbl = tr_or_fallback(locale, "results.banner.constraints", "Constraints");
-    let small_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
+    let body_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
     let btn_w =
-        ui.ctx().fonts_mut(|f| f.layout_no_wrap(btn_lbl.to_owned(), small_font.clone(), tokens.text_primary).size().x) + tokens.metrics.space_lg;
+        ui.ctx().fonts_mut(|f| f.layout_no_wrap(btn_lbl.to_owned(), body_font.clone(), tokens.text_primary).size().x) + tokens.metrics.space_lg;
     let text_budget = (banner_inner.width() - btn_w - tokens.metrics.space_sm).max(60.0);
-    let msg_w = ui.ctx().fonts_mut(|f| f.layout_no_wrap(msg.to_owned(), small_font, tokens.text_strong).size().x);
+    let msg_w = ui.ctx().fonts_mut(|f| f.layout_no_wrap(msg.to_owned(), body_font, tokens.text_strong).size().x);
     let msg_ellipsized = msg_w > text_budget;
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(banner_inner), |ui| {
@@ -2353,7 +2377,7 @@ fn render_ambiguity_callout(
         ui.horizontal(|ui| {
             let lbl = ui.add_sized(
                 [text_budget, banner_inner.height()],
-                egui::Label::new(RichText::new(msg).small().color(tokens.text_strong)).truncate().selectable(true),
+                egui::Label::new(RichText::new(msg).size(tokens.metrics.font_ui_body_pt).color(tokens.text_strong)).truncate().selectable(true),
             );
             meta.record_response(
                 ui,
@@ -2561,7 +2585,7 @@ fn compute_or_reuse_table_layout(
 ) -> (f32, Vec<f32>, Vec<f32>, f32, f32) {
     let avail_w_q = (avail_w * 2.0).round() as i32;
     let vis_bucket = vis_row_start / 64;
-    let font_size_q = (tokens.metrics.font_ui_small_pt * 10.0).round() as i32;
+    let font_size_q = (tokens.metrics.font_ui_body_pt * 10.0).round() as i32;
     let sig_figs = rs.analysis.kind.output_significant_digits();
     let p_fmt = rs.analysis.p_value_format;
     let locale = app.locale.as_str();
@@ -2611,7 +2635,7 @@ fn compute_or_reuse_table_layout(
 
     let sample_rows = collect_bounded_sample_rows(tab.rows.len(), vis_row_start);
     let pad_chrome = 16.0_f32;
-    let hdr_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
+    let hdr_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
     let num_font = super::fonts::aligned_numeral_font_id(ui.ctx(), tokens);
     let bold_num_font = if super::fonts::has_bold_font(ui.ctx()) {
         FontId::new(tokens.metrics.font_grid_numeral_pt, egui::FontFamily::Name(super::fonts::BOLD_FONT_FAMILY.into()))
@@ -2821,7 +2845,7 @@ fn render_result_table_header(
             corner_rect,
             corner_lbl,
             tokens.text_strong,
-            FontId::proportional(tokens.metrics.font_ui_small_pt),
+            FontId::proportional(tokens.metrics.font_ui_body_pt),
             egui::Align::LEFT,
             layout.visible_clip,
         );
@@ -2851,7 +2875,7 @@ fn render_result_table_header(
             cell_rect,
             display_h,
             tokens.text_strong,
-            FontId::proportional(tokens.metrics.font_ui_small_pt),
+            FontId::proportional(tokens.metrics.font_ui_body_pt),
             egui::Align::RIGHT,
             layout.visible_clip,
         );
@@ -2902,7 +2926,7 @@ fn render_result_section_row(
         sec_rect,
         &sec_text,
         tokens.text_strong,
-        FontId::proportional(tokens.metrics.font_ui_small_pt),
+        FontId::proportional(tokens.metrics.font_ui_body_pt),
         egui::Align::LEFT,
         layout.visible_clip,
     );
@@ -3036,7 +3060,7 @@ fn render_result_data_row(
             stub_rect,
             row_lbl,
             tokens.text_primary,
-            FontId::proportional(tokens.metrics.font_ui_small_pt),
+            FontId::proportional(tokens.metrics.font_ui_body_pt),
             egui::Align::LEFT,
             layout.visible_clip,
         );
@@ -3654,7 +3678,7 @@ fn render_failed_result_banner(
     let text_budget = (inner.width() - 248.0).max(80.0);
     let lbl = bar_ui
         .allocate_ui_with_layout(vec2(text_budget, inner.height()), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.add(egui::Label::new(RichText::new(&fail_msg).small().color(tokens.error)).truncate().selectable(true))
+            ui.add(egui::Label::new(RichText::new(&fail_msg).size(tokens.metrics.font_ui_body_pt).color(tokens.error)).truncate().selectable(true))
         })
         .inner;
     let lbl = show_tooltip(&lbl, tokens, TooltipSpec::new(&fail_msg));
@@ -3677,7 +3701,10 @@ fn render_failed_result_banner(
 
     bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |btns| {
         let edit_lbl = tr(tokens.locale, "results.edit_params");
-        let edit_btn = btns.add_enabled(enabled, egui_button(btns, RichText::new(edit_lbl).small(), super::ui_kit::ButtonRole::Ghost, false));
+        let edit_btn = btns.add_enabled(
+            enabled,
+            egui_button(btns, RichText::new(edit_lbl).size(tokens.metrics.font_ui_body_pt), super::ui_kit::ButtonRole::Ghost, false),
+        );
         meta.record_response(
             btns,
             &edit_btn,
@@ -3698,7 +3725,10 @@ fn render_failed_result_banner(
             intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str() }));
         }
         let copy_lbl = tr(tokens.locale, "results.methods_copy");
-        let copy_btn = btns.add_enabled(enabled, egui_button(btns, RichText::new(copy_lbl).small(), super::ui_kit::ButtonRole::Ghost, false));
+        let copy_btn = btns.add_enabled(
+            enabled,
+            egui_button(btns, RichText::new(copy_lbl).size(tokens.metrics.font_ui_body_pt), super::ui_kit::ButtonRole::Ghost, false),
+        );
         meta.record_response(
             btns,
             &copy_btn,

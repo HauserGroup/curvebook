@@ -479,23 +479,19 @@ fn render_constants_pane(
             pos2(hdr_rect.left() + 6.0, hdr_rect.center().y),
             egui::Align2::LEFT_CENTER,
             "Constant Name",
-            FontId::proportional(tokens.metrics.font_ui_small_pt),
+            FontId::proportional(tokens.metrics.font_ui_body_pt),
             tokens.text_strong,
         );
         ui.painter().text(
             pos2(hdr_rect.left() + name_w + 4.0, hdr_rect.center().y),
             egui::Align2::LEFT_CENTER,
             "Value",
-            FontId::proportional(tokens.metrics.font_ui_small_pt),
+            FontId::proportional(tokens.metrics.font_ui_body_pt),
             tokens.text_strong,
         );
-        ui.painter().text(
-            pos2(hdr_rect.left() + name_w + val_w + 4.0, hdr_rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            "Type / 🔗",
-            FontId::proportional(tokens.metrics.font_ui_small_pt),
-            tokens.text_strong,
-        );
+        let hdr_badge_rect = Rect::from_min_size(pos2(hdr_rect.left() + name_w + val_w, hdr_rect.top()), vec2(badge_w, hdr_rect.height()));
+        let _ =
+            paint_ellipsized_cell_text(ui, hdr_badge_rect.shrink2(vec2(4.0, 2.0)), "Type / 🔗", tokens.text_strong, tokens.metrics.font_ui_body_pt);
         ui.add_space(2.0);
 
         let scroll_out =
@@ -550,13 +546,13 @@ fn render_constants_pane(
                         name_rect.shrink2(vec2(6.0, 2.0)),
                         &constant.name,
                         tokens.text_strong,
-                        tokens.metrics.font_ui_small_pt,
+                        tokens.metrics.font_ui_body_pt,
                     );
                     let formatted_val = format_localized_constant_value(&constant.value, locale_preset);
                     let unit_suffix = constant.units.as_deref().filter(|u| !u.is_empty()).map_or(String::new(), |u| format!(" {u}"));
                     let val_display = if formatted_val.is_empty() { String::from("—") } else { format!("{formatted_val}{unit_suffix}") };
                     let val_col = if formatted_val.is_empty() { tokens.text_muted } else { tokens.text_primary };
-                    let _ = paint_ellipsized_cell_text(ui, val_rect.shrink2(vec2(4.0, 2.0)), &val_display, val_col, tokens.metrics.font_ui_small_pt);
+                    let _ = paint_ellipsized_cell_text(ui, val_rect.shrink2(vec2(4.0, 2.0)), &val_display, val_col, tokens.metrics.font_ui_body_pt);
 
                     // Type pill & 🔗 Hook Badge inside trailing cell
                     if !refs.is_empty() {
@@ -722,7 +718,7 @@ fn render_inline_constant_editor(
             let edit_resp = super::ui_kit::input_border_scope(ui, tokens, |ui| {
                 ui.add_enabled(
                     enabled,
-                    TextEdit::singleline(&mut state.editing_value)
+                    super::ui_kit::singleline_text_edit(&mut state.editing_value)
                         .id(Id::unique(("info_const_value", info.id.as_str(), &constant.name)))
                         .desired_width(120.0),
                 )
@@ -749,7 +745,7 @@ fn render_inline_constant_editor(
             );
 
             super::ui_kit::input_border_scope(ui, tokens, |ui| {
-                ui.add_enabled(enabled, TextEdit::singleline(&mut state.editing_units).hint_text("units").desired_width(48.0))
+                ui.add_enabled(enabled, super::ui_kit::singleline_text_edit(&mut state.editing_units).hint_text("units").desired_width(48.0))
             });
 
             let save_enabled = enabled && valid_input;

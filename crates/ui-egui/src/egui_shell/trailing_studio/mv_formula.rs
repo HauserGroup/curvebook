@@ -345,8 +345,10 @@ fn render_mv_function_reference(
     if !fn_filter_focused && (fn_filter_top >= vis_clip.bottom() || fn_filter_top + fn_filter_h <= vis_clip.top()) {
         ui.allocate_space(Vec2::new(fn_filter_w, fn_filter_h));
     } else {
-        let mut fn_filter_edit =
-            egui::TextEdit::singleline(&mut state.mv_fn_filter).id(fn_filter_id).desired_width(fn_filter_w).hint_text(filter_hint);
+        let mut fn_filter_edit = crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv_fn_filter)
+            .id(fn_filter_id)
+            .desired_width(fn_filter_w)
+            .hint_text(filter_hint);
         if !ctx_in.enabled {
             fn_filter_edit = fn_filter_edit.interactive(false);
         }
@@ -425,8 +427,20 @@ fn render_mv_function_reference(
             .corner_radius(tokens.metrics.radius_md)
             .inner_margin(egui::Margin::same(tokens.metrics.space_sm.round() as i8))
             .show(ui, |ui| {
-                ui.label(egui::RichText::new(spec.signature).size(tokens.metrics.font_ui_small_pt).strong().color(tokens.text_strong));
-                ui.label(egui::RichText::new(spec.summary).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
+                ui.label(
+                    egui::RichText::new(spec.signature)
+                        .font(crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens))
+                        .color(tokens.text_strong),
+                );
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(spec.summary)
+                            .size(tokens.metrics.font_ui_body_pt)
+                            .line_height(Some(tokens.metrics.line_height_ui_body_pt))
+                            .color(tokens.text_muted),
+                    )
+                    .wrap(),
+                );
             });
     }
 }
@@ -491,7 +505,7 @@ pub(super) fn render_mv_formula_studio(
     }
 
     if state.mv_sub_tab == 0 {
-        let mut resp_title = egui::TextEdit::singleline(&mut state.mv_title_draft)
+        let mut resp_title = crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv_title_draft)
             .desired_width(ui.available_width())
             .hint_text(tr(locale, "inspector.mv.variable_title_hint"));
         if !editable {
@@ -503,7 +517,9 @@ pub(super) fn render_mv_formula_studio(
 
         ui.add_space(4.0);
         widgets::subheader_name(ui, "f(x) =");
-        let mut formula_edit = egui::TextEdit::singleline(&mut state.mv_formula_draft).desired_width(ui.available_width()).hint_text("= [Dose] * 2");
+        let mut formula_edit = crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv_formula_draft)
+            .desired_width(ui.available_width())
+            .hint_text("= [Dose] * 2");
         if !editable {
             formula_edit = formula_edit.interactive(false);
         }
@@ -545,8 +561,8 @@ pub(super) fn render_mv_formula_studio(
             validate_no_formula_cycle(mv, active_col, &state.mv_formula_draft).map(|()| valid_msg()).map_err(|e| e.to_string())
         };
         match &formula_status {
-            Ok(msg) => ui.label(egui::RichText::new(msg).size(tokens.metrics.font_ui_small_pt).color(tokens.link_green)),
-            Err(err) => ui.label(egui::RichText::new(err).size(tokens.metrics.font_ui_small_pt).color(tokens.link_red)),
+            Ok(msg) => ui.label(egui::RichText::new(msg).size(tokens.metrics.font_ui_body_pt).color(tokens.link_green)),
+            Err(err) => ui.label(egui::RichText::new(err).size(tokens.metrics.font_ui_body_pt).color(tokens.link_red)),
         };
 
         // Colored operand column outline chips
@@ -856,14 +872,14 @@ fn render_mv_role_and_levels_tab(
 
         ui.add_space(4.0);
         crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
-            let mut from_edit = egui::TextEdit::singleline(&mut state.mv_recode_from)
+            let mut from_edit = crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv_recode_from)
                 .desired_width(ui.available_width())
                 .hint_text(tr(locale, "inspector.mv.recode_from_hint"));
             if !editable {
                 from_edit = from_edit.interactive(false);
             }
             ui.add(from_edit);
-            let mut to_edit = egui::TextEdit::singleline(&mut state.mv_recode_to)
+            let mut to_edit = crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv_recode_to)
                 .desired_width(ui.available_width())
                 .hint_text(tr(locale, "inspector.mv.recode_to_hint"));
             if !editable {

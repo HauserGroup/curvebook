@@ -153,7 +153,7 @@ pub(super) fn render_fit_model_tab(
             let cat_str = entry_opt.map_or("Custom DSL Equation", |e| eq_category_label(e.category));
             ui.label(
                 egui::RichText::new(format!("Guidance — {cat_str}  |  Parameters ({}): {}", param_names.len(), param_names.join(", ")))
-                    .small()
+                    .size(tokens.metrics.font_ui_small_pt)
                     .color(tokens.text_primary),
             );
         });
@@ -241,7 +241,7 @@ pub(super) fn render_fit_model_tab(
             let q_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
                 ui.add_sized(
                     Vec2::new((ui.available_width() - 64.0).max(120.0), 22.0),
-                    TextEdit::singleline(&mut state.model_search)
+                    crate::egui_shell::ui_kit::singleline_text_edit(&mut state.model_search)
                         .id(Id::unique("fit.eq.search"))
                         .hint_text("Search 117+ equations (EC50, Michaelis, exponential, NIST)"),
                 )

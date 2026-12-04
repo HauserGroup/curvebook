@@ -1252,14 +1252,16 @@ fn render_sensitivity_matrix_table(form: &mut FormCtx<'_>, pw: &PowerWizardState
     egui::Grid::new("power_sensitivity_grid").striped(true).num_columns(5).show(form.ui, |ui| {
         let mut grid_form = FormCtx::modal(ui, tokens, form.meta);
         for hdr in ["α", "Power", "N/grp", "Total N", "Select"] {
-            grid_form.ui.label(egui::RichText::new(hdr).strong().small().color(tokens.text_strong));
+            grid_form
+                .ui
+                .label(egui::RichText::new(hdr).font(super::fonts::section_heading_font_id(grid_form.ui.ctx(), tokens)).color(tokens.text_strong));
         }
         grid_form.ui.end_row();
         for (idx, cell) in res.sensitivity_table.iter().enumerate() {
-            grid_form.ui.label(egui::RichText::new(format!("{:.3}", cell.alpha)).small());
-            grid_form.ui.label(egui::RichText::new(format!("{:.0}%", cell.target_power * 100.0)).small());
-            grid_form.ui.label(egui::RichText::new(cell.sample_size.to_string()).small());
-            grid_form.ui.label(egui::RichText::new(cell.total_n.to_string()).small());
+            grid_form.ui.label(egui::RichText::new(format!("{:.3}", cell.alpha)).size(tokens.metrics.font_ui_body_pt));
+            grid_form.ui.label(egui::RichText::new(format!("{:.0}%", cell.target_power * 100.0)).size(tokens.metrics.font_ui_body_pt));
+            grid_form.ui.label(egui::RichText::new(cell.sample_size.to_string()).size(tokens.metrics.font_ui_body_pt));
+            grid_form.ui.label(egui::RichText::new(cell.total_n.to_string()).size(tokens.metrics.font_ui_body_pt));
             let active = (pw.alpha - cell.alpha).abs() < 1e-4 && (pw.target_power - cell.target_power).abs() < 1e-3;
             if grid_form.modal_seg_btn(&format!("power.sensitivity.row.{idx}"), "Apply", active, &en) {
                 edit_power_state(pw, intents, |next| {

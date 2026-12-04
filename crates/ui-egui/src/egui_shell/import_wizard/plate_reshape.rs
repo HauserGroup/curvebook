@@ -68,7 +68,12 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                     state.reshape_title_draft = cx.app.grid.import_reshape.title.clone();
                 }
                 let tr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut state.reshape_title_draft).id(title_id).hint_text("Sheet title").desired_width(140.0))
+                    ui.add(
+                        crate::egui_shell::ui_kit::singleline_text_edit(&mut state.reshape_title_draft)
+                            .id(title_id)
+                            .hint_text("Sheet title")
+                            .desired_width(140.0),
+                    )
                 });
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &tr,
@@ -88,7 +93,10 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                 }
                 let xr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
                     ui.add(
-                        egui::TextEdit::singleline(&mut state.reshape_x_title_draft).id(x_title_id).hint_text("X column title").desired_width(110.0),
+                        crate::egui_shell::ui_kit::singleline_text_edit(&mut state.reshape_x_title_draft)
+                            .id(x_title_id)
+                            .hint_text("X column title")
+                            .desired_width(110.0),
                     )
                 });
                 FormCtx::modal(row, tokens, meta).record_modal(
@@ -158,7 +166,9 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                     ] {
                         row.label(format!("{lbl}:"));
                         let ed = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-                            ui.add(egui::TextEdit::singleline(draft).id(egui::Id::unique(wid)).hint_text(hint).desired_width(82.0))
+                            ui.add(
+                                crate::egui_shell::ui_kit::singleline_text_edit(draft).id(egui::Id::unique(wid)).hint_text(hint).desired_width(82.0),
+                            )
                         });
                         FormCtx::modal(row, tokens, meta).record_modal(&ed, wid, "textbox", lbl, Some(draft.clone()), true);
                         if ed.changed() {

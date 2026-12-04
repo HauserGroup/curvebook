@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use curvebook_math::SafeClamp as _;
 use curvebook_platform::fs::{read_regular_file_bytes_if_exists, read_regular_file_utf8};
 use curvebook_text::BUNDLED_FONTS;
 use curvebook_text::metrics::{build_minimal_truetype_font, build_symbol_fallback_truetype_font};
@@ -42,6 +43,32 @@ pub const SHORTCUT_PILL_FONT_PT: f32 = 11.5;
 
 /// Cap-height compensation scale applied to `Apple Symbols` fallback faces (`R20.13`).
 const APPLE_SYMBOLS_FONT_SCALE: f32 = 1.25;
+
+/// Target weight for the Semibold UI family (`type.section`, `V5.8`).
+const SEMIBOLD_WEIGHT_COORD: f32 = 590.0;
+const REGULAR_WEIGHT_COORD: f32 = 400.0;
+
+/// Target OS platform governing primary UI face query order and bundled-tier precedence (`V5.8`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetFontPlatform {
+    MacOs,
+    Windows,
+    Linux,
+}
+
+impl TargetFontPlatform {
+    /// Current compile-time host platform.
+    #[must_use]
+    pub const fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(target_os = "windows") {
+            Self::Windows
+        } else {
+            Self::Linux
+        }
+    }
+}
 
 const BOLD_AVAILABLE_DATA_KEY: &str = "curvebook_bold_face_loaded";
 const NUMERAL_FAMILY_LOADED_DATA_KEY: &str = "curvebook_numeral_family_loaded";
@@ -229,6 +256,12 @@ pub fn install_default_egui_fonts_cached(ctx: &egui::Context) {
 /// Build [`egui::FontDefinitions`] from an explicit [`FontDiscoveryConfig`].
 #[must_use]
 pub fn build_egui_font_definitions_with_config(config: &FontDiscoveryConfig) -> BuiltEguiFonts {
+    build_egui_font_definitions_for_platform(config, TargetFontPlatform::current())
+}
+
+/// Build [`egui::FontDefinitions`] from `config` using `platform`'s UI face selection and tier order (`V5.8`).
+#[must_use]
+pub fn build_egui_font_definitions_for_platform(config: &FontDiscoveryConfig, platform: TargetFontPlatform) -> BuiltEguiFonts {
     let mut db = fontdb::Database::new();
     let mut env_ids = Vec::new();
     let mut bundled_ids = Vec::new();
@@ -254,7 +287,76 @@ pub fn build_egui_font_definitions_with_config(config: &FontDiscoveryConfig) -> 
         ..FontDiscoveryReport::default()
     };
 
-    assemble_font_definitions(&db, &env_ids, &bundled_ids, &os_ids, report)
+    assemble_font_definitions_for_platform(&db, &env_ids, &bundled_ids, &os_ids, report, platform)
+}
+
+/// Compute `FontTweak::y_offset_factor` from already-extracted SFNT vertical metrics (`V5.8`).
+#[must_use]
+pub(crate) fn cap_height_y_offset_factor_from_metrics(m: curvebook_text::SfntVerticalMetricsEm) -> f32 {
+    let Some(cap_em) = m.cap_height_em else {
+        return 0.0;
+    };
+    let raw = 0.5 * (cap_em - m.ascent_em - m.descent_em + m.leading_em);
+    if raw.is_finite() { raw.clamp_or_lo(-0.25, 0.25) } else { 0.0 }
+}
+
+/// Compute the `FontTweak::y_offset_factor` that centres a face's cap height inside `egui`'s line box (`V5.8`).
+#[must_use]
+pub fn cap_height_y_offset_factor(bytes: &[u8], face_index: u32, coords: &[([u8; 4], f32)]) -> f32 {
+    let Some(m) = curvebook_text::sfnt_vertical_metrics_em(bytes, face_index, coords) else {
+        return 0.0;
+    };
+    cap_height_y_offset_factor_from_metrics(m)
+}
+
+/// Build `(regular_tweak, semibold_tweak)` for an SFNT or `.ttc` face (`V5.8`).
+///
+/// Variable faces with a `wght` axis are instanced at `wght 400` (and `opsz 13` if present) for
+/// body text, and `wght 590` (plus `opsz 13`) for `BOLD_FONT_FAMILY` Semibold headings.
+#[must_use]
+pub fn primary_face_tweaks(bytes: &[u8], face_index: u32) -> (egui::FontTweak, Option<egui::FontTweak>) {
+    let axes = curvebook_text::sfnt_variation_axes(bytes, face_index);
+    let wght_axis = axes.iter().find(|a| &a.tag == b"wght").copied();
+    let opsz_axis = axes.iter().find(|a| &a.tag == b"opsz").copied();
+    let body_pt = super::LayoutMetrics::CANONICAL.font_ui_body_pt;
+
+    let Some(wght) = wght_axis else {
+        let reg = egui::FontTweak { y_offset_factor: cap_height_y_offset_factor(bytes, face_index, &[]), ..Default::default() };
+        return (reg, None);
+    };
+
+    let lo = wght.min_value.min(wght.max_value);
+    let hi = wght.min_value.max(wght.max_value);
+    let reg_w = REGULAR_WEIGHT_COORD.clamp_or_lo(lo, hi);
+    let semi_w = SEMIBOLD_WEIGHT_COORD.clamp_or_lo(lo, hi);
+
+    let build_coords = |w: f32| -> Vec<([u8; 4], f32)> {
+        let mut pairs = vec![(*b"wght", w)];
+        if let Some(opsz) = opsz_axis {
+            let o_lo = opsz.min_value.min(opsz.max_value);
+            let o_hi = opsz.min_value.max(opsz.max_value);
+            pairs.push((*b"opsz", body_pt.clamp_or_lo(o_lo, o_hi)));
+        }
+        pairs
+    };
+
+    let reg_pairs = build_coords(reg_w);
+    let reg_tweak = egui::FontTweak {
+        y_offset_factor: cap_height_y_offset_factor(bytes, face_index, &reg_pairs),
+        coords: egui::epaint::text::VariationCoords::new(reg_pairs),
+        ..Default::default()
+    };
+
+    let semibold_tweak = ((semi_w - reg_w).abs() >= 1.0).then(|| {
+        let semi_pairs = build_coords(semi_w);
+        egui::FontTweak {
+            y_offset_factor: cap_height_y_offset_factor(bytes, face_index, &semi_pairs),
+            coords: egui::epaint::text::VariationCoords::new(semi_pairs),
+            ..Default::default()
+        }
+    });
+
+    (reg_tweak, semibold_tweak)
 }
 
 /// Append CurveBook's deterministic cleanroom SFNT symbol fallback (`→ ▾ ● ✓ ± ≤ ≥ μ χ²`) to the
@@ -284,12 +386,13 @@ fn append_cleanroom_sans_fallback(definitions: &mut egui::FontDefinitions) {
     }
 }
 
-fn assemble_font_definitions(
+fn assemble_font_definitions_for_platform(
     db: &fontdb::Database,
     env_ids: &[fontdb::ID],
     bundled_ids: &[fontdb::ID],
     os_ids: &[fontdb::ID],
     mut report: FontDiscoveryReport,
+    platform: TargetFontPlatform,
 ) -> BuiltEguiFonts {
     let mut defs = egui::FontDefinitions::empty();
     let mut id_keys: HashMap<fontdb::ID, String> = HashMap::new();
@@ -298,17 +401,20 @@ fn assemble_font_definitions(
     let mut prop_seen = HashSet::new();
     let mut mono_seen = HashSet::new();
     let mut rctx = FontRegisterCtx { db, defs: &mut defs, id_keys: &mut id_keys };
+    let bundled_before_os = matches!(platform, TargetFontPlatform::Linux);
 
-    // Tier 1: explicit CURVEBOOK_FONTS_DIR overrides first (regular normal faces prioritized).
+    // Tier 1: explicit CURVEBOOK_FONTS_DIR runtime overrides always come first.
     push_sorted_tier_faces(&mut rctx, env_ids, false, &mut prop_seen, &mut proportional);
     push_sorted_tier_faces(&mut rctx, env_ids, true, &mut mono_seen, &mut monospace);
 
-    // Tier 2: compile-time optional bundled faces (empty unless external staging was compiled).
-    push_sorted_tier_faces(&mut rctx, bundled_ids, false, &mut prop_seen, &mut proportional);
-    push_sorted_tier_faces(&mut rctx, bundled_ids, true, &mut mono_seen, &mut monospace);
+    // On Linux, bundled OFL faces precede fontdb system sans (V5.8).
+    if bundled_before_os {
+        push_sorted_tier_faces(&mut rctx, bundled_ids, false, &mut prop_seen, &mut proportional);
+        push_sorted_tier_faces(&mut rctx, bundled_ids, true, &mut mono_seen, &mut monospace);
+    }
 
-    // Tier 3: host OS faces selected via fontdb queries (zero memmap, zero fontconfig).
-    let os_prop_id = query_primary_proportional(rctx.db).or_else(|| first_regular_id(rctx.db, os_ids, false));
+    // Host OS faces selected via fontdb queries (zero memmap, zero fontconfig).
+    let os_prop_id = query_primary_proportional_for(rctx.db, platform).or_else(|| first_regular_id(rctx.db, os_ids, false));
     if let Some(id) = os_prop_id {
         register_face_for_family(&mut rctx, id, "os_proportional", &mut prop_seen, &mut proportional);
     }
@@ -377,6 +483,12 @@ fn assemble_font_definitions(
         }
     }
 
+    // On macOS and Windows, bundled faces may only sit behind system OS faces (V5.8).
+    if !bundled_before_os {
+        push_sorted_tier_faces(&mut rctx, bundled_ids, false, &mut prop_seen, &mut proportional);
+        push_sorted_tier_faces(&mut rctx, bundled_ids, true, &mut mono_seen, &mut monospace);
+    }
+
     // Ensure monospace can still fall back through primary proportional & CJK/RTL/symbol OS faces.
     for key in &proportional {
         if !monospace.iter().any(|existing| existing == key) {
@@ -384,8 +496,11 @@ fn assemble_font_definitions(
         }
     }
 
-    let primary_prop_id = first_regular_nonmono_id(rctx.db, env_ids).or_else(|| first_regular_nonmono_id(rctx.db, bundled_ids)).or(os_prop_id);
-    let bold_id = primary_prop_id.and_then(|reg_id| query_primary_proportional_bold(rctx.db, reg_id));
+    let primary_prop_id = if bundled_before_os {
+        first_regular_nonmono_id(rctx.db, env_ids).or_else(|| first_regular_nonmono_id(rctx.db, bundled_ids)).or(os_prop_id)
+    } else {
+        first_regular_nonmono_id(rctx.db, env_ids).or(os_prop_id).or_else(|| first_regular_nonmono_id(rctx.db, bundled_ids))
+    };
 
     rctx.defs.families.insert(egui::FontFamily::Proportional, proportional);
     rctx.defs.families.insert(egui::FontFamily::Monospace, monospace);
@@ -395,26 +510,12 @@ fn assemble_font_definitions(
     append_symbol_fallback(rctx.defs);
 
     let (numeral_chain, primary_digits_uniform, numeral_strategy) =
-        build_aligned_numeral_chain(&mut rctx, primary_prop_id, env_ids, bundled_ids, os_ids);
+        build_aligned_numeral_chain(&mut rctx, primary_prop_id, env_ids, bundled_ids, os_ids, bundled_before_os);
     rctx.defs.families.insert(egui::FontFamily::Name(Arc::from(ALIGNED_NUMERAL_FONT_FAMILY)), numeral_chain);
     report.primary_digits_uniform = primary_digits_uniform;
     report.numeral_font_strategy = numeral_strategy;
 
-    if let Some(bid) = bold_id {
-        let mut bold_chain = Vec::new();
-        let mut bold_seen = HashSet::new();
-        if register_face_for_family(&mut rctx, bid, "os_proportional_bold", &mut bold_seen, &mut bold_chain) {
-            if let Some(prop_chain) = rctx.defs.families.get(&egui::FontFamily::Proportional) {
-                for key in prop_chain {
-                    if !bold_chain.iter().any(|existing| existing == key) {
-                        bold_chain.push(key.clone());
-                    }
-                }
-            }
-            rctx.defs.families.insert(egui::FontFamily::Name(Arc::from(BOLD_FONT_FAMILY)), bold_chain);
-            report.bold_face_loaded = true;
-        }
-    }
+    register_bold_family(&mut rctx, primary_prop_id, &mut report);
 
     report.proportional_chain = defs.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
     report.monospace_chain = defs.families.get(&egui::FontFamily::Monospace).cloned().unwrap_or_default();
@@ -456,6 +557,34 @@ fn push_sorted_tier_faces(
     }
 }
 
+fn register_bold_family(rctx: &mut FontRegisterCtx<'_>, primary_prop_id: Option<fontdb::ID>, report: &mut FontDiscoveryReport) {
+    let Some(reg_id) = primary_prop_id else {
+        return;
+    };
+    let mut bold_chain = Vec::new();
+    let registered = if let Some((fontdb::Source::Binary(blob), face_index)) = rctx.db.face_source(reg_id)
+        && let (_, Some(semi_tweak)) = primary_face_tweaks((*blob).as_ref(), face_index)
+    {
+        register_distinct_face_for_family_with_tweak(rctx, reg_id, "os_proportional_semibold", &semi_tweak, &mut bold_chain)
+    } else if let Some(bid) = query_primary_proportional_bold(rctx.db, reg_id) {
+        let mut bold_seen = HashSet::new();
+        register_face_for_family(rctx, bid, "os_proportional_bold", &mut bold_seen, &mut bold_chain)
+    } else {
+        false
+    };
+    if registered {
+        if let Some(prop_chain) = rctx.defs.families.get(&egui::FontFamily::Proportional) {
+            for key in prop_chain {
+                if !bold_chain.iter().any(|existing| existing == key) {
+                    bold_chain.push(key.clone());
+                }
+            }
+        }
+        rctx.defs.families.insert(egui::FontFamily::Name(Arc::from(BOLD_FONT_FAMILY)), bold_chain);
+        report.bold_face_loaded = true;
+    }
+}
+
 fn register_face_for_family(
     rctx: &mut FontRegisterCtx<'_>,
     id: fontdb::ID,
@@ -463,7 +592,12 @@ fn register_face_for_family(
     seen: &mut HashSet<fontdb::ID>,
     chain: &mut Vec<String>,
 ) -> bool {
-    register_face_for_family_with_tweak(rctx, id, prefix, &egui::FontTweak::default(), seen, chain)
+    let tweak = if let Some((fontdb::Source::Binary(blob), face_index)) = rctx.db.face_source(id) {
+        primary_face_tweaks((*blob).as_ref(), face_index).0
+    } else {
+        egui::FontTweak::default()
+    };
+    register_face_for_family_with_tweak(rctx, id, prefix, &tweak, seen, chain)
 }
 
 fn register_face_for_family_with_tweak(
@@ -483,9 +617,35 @@ fn register_face_for_family_with_tweak(
         }
         return true;
     }
-    let Some((fontdb::Source::Binary(blob), face_index)) = rctx.db.face_source(id) else {
+    let Some(key) = insert_font_data_for_id(rctx, id, prefix, tweak) else {
         return false;
     };
+    rctx.id_keys.insert(id, key.clone());
+    if !chain.iter().any(|existing| existing == &key) {
+        chain.push(key);
+    }
+    true
+}
+
+fn register_distinct_face_for_family_with_tweak(
+    rctx: &mut FontRegisterCtx<'_>,
+    id: fontdb::ID,
+    prefix: &str,
+    tweak: &egui::FontTweak,
+    chain: &mut Vec<String>,
+) -> bool {
+    let Some(key) = insert_font_data_for_id(rctx, id, prefix, tweak) else {
+        return false;
+    };
+    if !chain.iter().any(|existing| existing == &key) {
+        chain.push(key);
+    }
+    true
+}
+
+fn insert_font_data_for_id(rctx: &mut FontRegisterCtx<'_>, id: fontdb::ID, prefix: &str, tweak: &egui::FontTweak) -> Option<String> {
+    let (src, face_index) = rctx.db.face_source(id)?;
+    let fontdb::Source::Binary(blob) = src;
     let fam_slug = id_to_slug(rctx.db, id);
     let ps_slug = id_to_ps_slug(rctx.db, id);
     let base = if ps_slug.is_empty() || ps_slug == fam_slug {
@@ -502,11 +662,7 @@ fn register_face_for_family_with_tweak(
     let mut font_data = egui::FontData::from_blob(blob, face_index);
     font_data.tweak = tweak.clone();
     rctx.defs.font_data.insert(key.clone(), Arc::new(font_data));
-    rctx.id_keys.insert(id, key.clone());
-    if !chain.iter().any(|existing| existing == &key) {
-        chain.push(key);
-    }
-    true
+    Some(key)
 }
 
 fn id_to_ps_slug(db: &fontdb::Database, id: fontdb::ID) -> String {
@@ -546,14 +702,8 @@ fn db_face_has_uniform_ascii_digits(db: &fontdb::Database, id: fontdb::ID) -> bo
     face_has_uniform_ascii_digits((*blob).as_ref(), face_index)
 }
 
-fn find_uniform_digit_sans_id(
-    db: &fontdb::Database,
-    exclude_id: Option<fontdb::ID>,
-    env_ids: &[fontdb::ID],
-    bundled_ids: &[fontdb::ID],
-    os_ids: &[fontdb::ID],
-) -> Option<fontdb::ID> {
-    for slice in [env_ids, bundled_ids, os_ids] {
+fn find_uniform_digit_sans_id(db: &fontdb::Database, exclude_id: Option<fontdb::ID>, tiers: [&[fontdb::ID]; 3]) -> Option<fontdb::ID> {
+    for slice in tiers {
         for &id in slice {
             if Some(id) == exclude_id {
                 continue;
@@ -573,13 +723,15 @@ fn build_aligned_numeral_chain(
     env_ids: &[fontdb::ID],
     bundled_ids: &[fontdb::ID],
     os_ids: &[fontdb::ID],
+    bundled_before_os: bool,
 ) -> (Vec<String>, bool, NumeralFontStrategy) {
     let primary_uniform = primary_prop_id.is_some_and(|id| db_face_has_uniform_ascii_digits(rctx.db, id));
     if primary_uniform {
         let chain = rctx.defs.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
         return (chain, true, NumeralFontStrategy::PrimarySans);
     }
-    if let Some(alt_id) = find_uniform_digit_sans_id(rctx.db, primary_prop_id, env_ids, bundled_ids, os_ids) {
+    let tiers = if bundled_before_os { [env_ids, bundled_ids, os_ids] } else { [env_ids, os_ids, bundled_ids] };
+    if let Some(alt_id) = find_uniform_digit_sans_id(rctx.db, primary_prop_id, tiers) {
         let mut chain = Vec::new();
         let mut seen = HashSet::new();
         if register_face_for_family(rctx, alt_id, "os_numeral_sans", &mut seen, &mut chain) {
@@ -597,26 +749,37 @@ fn build_aligned_numeral_chain(
     (mono_chain, false, NumeralFontStrategy::MonospaceFallback)
 }
 
-fn query_primary_proportional(db: &fontdb::Database) -> Option<fontdb::ID> {
-    db.query(&fontdb::Query {
-        families: &[
-            fontdb::Family::Name("SF Pro Text"),
-            fontdb::Family::Name("SF NS Text"),
+fn query_primary_proportional_for(db: &fontdb::Database, platform: TargetFontPlatform) -> Option<fontdb::ID> {
+    let families: &[fontdb::Family<'_>] = match platform {
+        TargetFontPlatform::MacOs => &[
             fontdb::Family::Name(".SF NS"),
             fontdb::Family::Name("System Font"),
+            fontdb::Family::Name("SF NS"),
+            fontdb::Family::Name("SF NS Text"),
+            fontdb::Family::Name("SF Pro Text"),
+            fontdb::Family::Name("SF Pro"),
             fontdb::Family::Name("Helvetica Neue"),
-            fontdb::Family::Name("Segoe UI"),
-            fontdb::Family::Name("DejaVu Sans"),
-            fontdb::Family::Name("Liberation Sans"),
-            fontdb::Family::Name("Noto Sans"),
-            fontdb::Family::Name("Arial"),
             fontdb::Family::Name("Helvetica"),
             fontdb::Family::SansSerif,
         ],
-        weight: fontdb::Weight::NORMAL,
-        stretch: fontdb::Stretch::Normal,
-        style: fontdb::Style::Normal,
-    })
+        TargetFontPlatform::Windows => &[
+            fontdb::Family::Name("Segoe UI Variable Text"),
+            fontdb::Family::Name("Segoe UI Variable"),
+            fontdb::Family::Name("Segoe UI"),
+            fontdb::Family::Name("Arial"),
+            fontdb::Family::SansSerif,
+        ],
+        TargetFontPlatform::Linux => &[
+            fontdb::Family::Name("DejaVu Sans"),
+            fontdb::Family::Name("Liberation Sans"),
+            fontdb::Family::Name("Noto Sans"),
+            fontdb::Family::Name("Ubuntu Sans"),
+            fontdb::Family::Name("Ubuntu"),
+            fontdb::Family::Name("Inter"),
+            fontdb::Family::SansSerif,
+        ],
+    };
+    db.query(&fontdb::Query { families, weight: fontdb::Weight::NORMAL, stretch: fontdb::Stretch::Normal, style: fontdb::Style::Normal })
 }
 
 fn query_primary_proportional_bold(db: &fontdb::Database, regular_id: fontdb::ID) -> Option<fontdb::ID> {
@@ -883,6 +1046,7 @@ fn curated_os_font_candidates() -> &'static [&'static str] {
     #[cfg(target_os = "windows")]
     {
         &[
+            r"C:\Windows\Fonts\SegUIVar.ttf",
             r"C:\Windows\Fonts\segoeui.ttf",
             r"C:\Windows\Fonts\segoeuib.ttf",
             r"C:\Windows\Fonts\arial.ttf",
@@ -1289,5 +1453,243 @@ mod tests {
             })
             .drop_without_applying_deltas();
         }
+    }
+
+    fn patch_sfnt_tables(base: &[u8], replacements: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
+        let num_tables = usize::from(u16::from_be_bytes([base[4], base[5]]));
+        let mut tables: std::collections::BTreeMap<[u8; 4], Vec<u8>> = std::collections::BTreeMap::new();
+        for idx in 0..num_tables {
+            let rec = 12 + idx * 16;
+            let tag = [base[rec], base[rec + 1], base[rec + 2], base[rec + 3]];
+            let off = u32::from_be_bytes([base[rec + 8], base[rec + 9], base[rec + 10], base[rec + 11]]) as usize;
+            let len = u32::from_be_bytes([base[rec + 12], base[rec + 13], base[rec + 14], base[rec + 15]]) as usize;
+            tables.insert(tag, base[off..off + len].to_vec());
+        }
+        for (tag, payload) in replacements {
+            tables.insert(*tag, payload.clone());
+        }
+        let n = tables.len() as u16;
+        let mut search_range = 16u16;
+        let mut entry_selector = 0u16;
+        while search_range * 2 <= n * 16 {
+            search_range *= 2;
+            entry_selector += 1;
+        }
+        let range_shift = n * 16 - search_range;
+        let mut out = Vec::new();
+        out.extend_from_slice(&[0x00, 0x01, 0x00, 0x00]);
+        out.extend_from_slice(&n.to_be_bytes());
+        out.extend_from_slice(&search_range.to_be_bytes());
+        out.extend_from_slice(&entry_selector.to_be_bytes());
+        out.extend_from_slice(&range_shift.to_be_bytes());
+        let dir_end = 12 + tables.len() * 16;
+        let mut offset = dir_end;
+        for (tag, payload) in &tables {
+            let padded = (payload.len() + 3) & !3;
+            let mut sum = 0u32;
+            for chunk in payload.chunks(4) {
+                let mut b = [0u8; 4];
+                b[..chunk.len()].copy_from_slice(chunk);
+                sum = sum.wrapping_add(u32::from_be_bytes(b));
+            }
+            out.extend_from_slice(tag);
+            out.extend_from_slice(&sum.to_be_bytes());
+            out.extend_from_slice(&(offset as u32).to_be_bytes());
+            out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            offset += padded;
+        }
+        for payload in tables.values() {
+            out.extend_from_slice(payload);
+            while !out.len().is_multiple_of(4) {
+                out.push(0);
+            }
+        }
+        out
+    }
+
+    fn build_name_table_for_family(family: &str) -> Vec<u8> {
+        let mut utf16 = Vec::with_capacity(family.len() * 2);
+        for unit in family.encode_utf16() {
+            utf16.extend_from_slice(&unit.to_be_bytes());
+        }
+        let entries = [(1u16, utf16.clone()), (2u16, b"\x00R\x00e\x00g\x00u\x00l\x00a\x00r".to_vec()), (6u16, utf16)];
+        let count = entries.len() as u16;
+        let string_offset = 6 + count * 12;
+        let mut out = Vec::new();
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&count.to_be_bytes());
+        out.extend_from_slice(&string_offset.to_be_bytes());
+        let mut str_buf = Vec::new();
+        for (name_id, bytes) in &entries {
+            out.extend_from_slice(&3u16.to_be_bytes()); // Windows
+            out.extend_from_slice(&1u16.to_be_bytes()); // Unicode BMP
+            out.extend_from_slice(&0x0409u16.to_be_bytes()); // en-US
+            out.extend_from_slice(&name_id.to_be_bytes());
+            out.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+            out.extend_from_slice(&(str_buf.len() as u16).to_be_bytes());
+            str_buf.extend_from_slice(bytes);
+        }
+        out.extend_from_slice(&str_buf);
+        out
+    }
+
+    fn build_fvar_wght_opsz_table() -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&1u16.to_be_bytes()); // majorVersion
+        out.extend_from_slice(&0u16.to_be_bytes()); // minorVersion
+        out.extend_from_slice(&16u16.to_be_bytes()); // axesArrayOffset
+        out.extend_from_slice(&2u16.to_be_bytes()); // reserved
+        out.extend_from_slice(&2u16.to_be_bytes()); // axisCount
+        out.extend_from_slice(&20u16.to_be_bytes()); // axisSize
+        out.extend_from_slice(&0u16.to_be_bytes()); // instanceCount
+        out.extend_from_slice(&12u16.to_be_bytes()); // instanceSize
+        let fixed = |v: i32| -> [u8; 4] { (v << 16).to_be_bytes() };
+        // wght: 100..900, default 400
+        out.extend_from_slice(b"wght");
+        out.extend_from_slice(&fixed(100));
+        out.extend_from_slice(&fixed(400));
+        out.extend_from_slice(&fixed(900));
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&256u16.to_be_bytes());
+        // opsz: 8..36, default 14
+        out.extend_from_slice(b"opsz");
+        out.extend_from_slice(&fixed(8));
+        out.extend_from_slice(&fixed(14));
+        out.extend_from_slice(&fixed(36));
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&257u16.to_be_bytes());
+        out
+    }
+
+    fn build_named_variable_ttf(family: &str, ascender: i16, descender: i16, cap_height: i16) -> Vec<u8> {
+        let base = build_minimal_truetype_font();
+        let num_tables = usize::from(u16::from_be_bytes([base[4], base[5]]));
+        let mut hhea = Vec::new();
+        let mut os2 = Vec::new();
+        for idx in 0..num_tables {
+            let rec = 12 + idx * 16;
+            let tag = [base[rec], base[rec + 1], base[rec + 2], base[rec + 3]];
+            let off = u32::from_be_bytes([base[rec + 8], base[rec + 9], base[rec + 10], base[rec + 11]]) as usize;
+            let len = u32::from_be_bytes([base[rec + 12], base[rec + 13], base[rec + 14], base[rec + 15]]) as usize;
+            if &tag == b"hhea" {
+                hhea = base[off..off + len].to_vec();
+            } else if &tag == b"OS/2" {
+                os2 = base[off..off + len].to_vec();
+            }
+        }
+        hhea[4..6].copy_from_slice(&ascender.to_be_bytes());
+        hhea[6..8].copy_from_slice(&descender.to_be_bytes());
+        hhea[8..10].copy_from_slice(&0i16.to_be_bytes());
+        if os2.len() >= 90 {
+            // Clear USE_TYPO_METRICS (bit 7 of fsSelection at offset 62..64) so skrifa uses hhea line metrics.
+            let fs_sel = u16::from_be_bytes([os2[62], os2[63]]) & !(1 << 7);
+            os2[62..64].copy_from_slice(&fs_sel.to_be_bytes());
+            os2[88..90].copy_from_slice(&cap_height.to_be_bytes());
+        }
+        patch_sfnt_tables(
+            &base,
+            &[(*b"name", build_name_table_for_family(family)), (*b"hhea", hhea), (*b"OS/2", os2), (*b"fvar", build_fvar_wght_opsz_table())],
+        )
+    }
+
+    #[test]
+    fn v5_8_variable_face_registers_wght_400_and_590_semibold_with_opsz() {
+        let var_ttf = build_named_variable_ttf("TestVariableSans", 950, -250, 700);
+        let mut db = fontdb::Database::new();
+        let os_ids = db.load_font_source(fontdb::Source::Binary(Arc::new(var_ttf)));
+        assert_eq!(os_ids.len(), 1);
+        let built = super::assemble_font_definitions_for_platform(
+            &db,
+            &[],
+            &[],
+            &os_ids,
+            super::FontDiscoveryReport { os_faces: 1, ..Default::default() },
+            super::TargetFontPlatform::MacOs,
+        );
+        assert!(built.report.bold_face_loaded, "variable face must populate BOLD_FONT_FAMILY");
+
+        let prop_key = built.report.proportional_chain.first().expect("primary proportional key");
+        let prop_data = built.definitions.font_data.get(prop_key).expect("primary font data");
+        assert_eq!(prop_data.tweak.coords, egui::epaint::text::VariationCoords::new([(b"wght", 400.0), (b"opsz", 13.0)]));
+
+        let bold_chain = built.definitions.families.get(&egui::FontFamily::Name(Arc::from(super::BOLD_FONT_FAMILY))).expect("bold chain");
+        let bold_key = bold_chain.first().expect("bold key");
+        assert_ne!(bold_key, prop_key, "Semibold instance must register a distinct FontData key");
+        let bold_data = built.definitions.font_data.get(bold_key).expect("bold font data");
+        assert_eq!(bold_data.tweak.coords, egui::epaint::text::VariationCoords::new([(b"wght", 590.0), (b"opsz", 13.0)]));
+
+        let ctx = egui::Context::default();
+        super::install_font_definitions(&ctx, built.definitions);
+        let tokens = crate::egui_shell::Tokens::default();
+        assert_eq!(
+            super::section_heading_font_id(&ctx, &tokens),
+            egui::FontId::new(13.0, egui::FontFamily::Name(Arc::from(super::BOLD_FONT_FAMILY)))
+        );
+    }
+
+    #[test]
+    fn v5_8_bundled_tier_never_precedes_system_face_on_macos_or_windows() {
+        let mut db = fontdb::Database::new();
+        let mac_os = db.load_font_source(fontdb::Source::Binary(Arc::new(build_named_variable_ttf(".SF NS", 950, -250, 700))));
+        let win_var = db.load_font_source(fontdb::Source::Binary(Arc::new(build_named_variable_ttf("Segoe UI Variable Text", 1070, -290, 700))));
+        let win_static = db.load_font_source(fontdb::Source::Binary(Arc::new(build_named_variable_ttf("Segoe UI", 1070, -290, 700))));
+        let bundled = db.load_font_source(fontdb::Source::Binary(Arc::new(build_named_variable_ttf("BundledOflSans", 950, -250, 700))));
+
+        // Windows picks Segoe UI Variable Text over Segoe UI and ahead of bundled.
+        let win_built = super::assemble_font_definitions_for_platform(
+            &db,
+            &[],
+            &bundled,
+            &[win_static[0], win_var[0]],
+            super::FontDiscoveryReport { bundled_faces: 1, os_faces: 2, ..Default::default() },
+            super::TargetFontPlatform::Windows,
+        );
+        let win_primary = win_built.report.proportional_chain.first().expect("win primary");
+        assert!(
+            win_primary.starts_with("os_proportional_") && win_primary.contains("variable"),
+            "expected Segoe UI Variable Text first: {win_built:?}"
+        );
+        let win_os_idx = win_built.report.proportional_chain.iter().position(|k| k.starts_with("os_proportional_")).unwrap();
+        let win_bundled_idx = win_built.report.proportional_chain.iter().position(|k| k.starts_with("tier_prop_")).unwrap();
+        assert!(win_os_idx < win_bundled_idx, "bundled face must follow Windows system face: {:?}", win_built.report.proportional_chain);
+
+        // macOS picks .SF NS ahead of bundled.
+        let mac_built = super::assemble_font_definitions_for_platform(
+            &db,
+            &[],
+            &bundled,
+            &mac_os,
+            super::FontDiscoveryReport { bundled_faces: 1, os_faces: 1, ..Default::default() },
+            super::TargetFontPlatform::MacOs,
+        );
+        let mac_os_idx = mac_built.report.proportional_chain.iter().position(|k| k.starts_with("os_proportional_")).unwrap();
+        let mac_bundled_idx = mac_built.report.proportional_chain.iter().position(|k| k.starts_with("tier_prop_")).unwrap();
+        assert!(mac_os_idx < mac_bundled_idx, "bundled face must follow macOS system face: {:?}", mac_built.report.proportional_chain);
+
+        // Linux prefers bundled OFL face ahead of fontdb system sans.
+        let linux_os = db.load_font_source(fontdb::Source::Binary(Arc::new(build_named_variable_ttf("Noto Sans", 950, -250, 700))));
+        let linux_built = super::assemble_font_definitions_for_platform(
+            &db,
+            &[],
+            &bundled,
+            &linux_os,
+            super::FontDiscoveryReport { bundled_faces: 1, os_faces: 1, ..Default::default() },
+            super::TargetFontPlatform::Linux,
+        );
+        let lin_bundled_idx = linux_built.report.proportional_chain.iter().position(|k| k.starts_with("tier_prop_")).unwrap();
+        let lin_os_idx = linux_built.report.proportional_chain.iter().position(|k| k.starts_with("os_proportional_")).unwrap();
+        assert!(lin_bundled_idx < lin_os_idx, "Linux bundled OFL face must precede fontdb system sans: {:?}", linux_built.report.proportional_chain);
+    }
+
+    #[test]
+    fn v5_8_cap_height_centering_adjusts_asymmetric_metrics_only() {
+        let symmetric = build_named_variable_ttf("SymSans", 950, -250, 700);
+        let sym_off = super::cap_height_y_offset_factor(&symmetric, 0, &[]);
+        assert!(sym_off.abs() < 1e-4, "symmetric metrics should need zero offset, got {sym_off}");
+
+        // Top-heavy ascender (1080 vs -250, cap_height 700): cap center is 0.065 em below line-box center.
+        let top_heavy = build_named_variable_ttf("WinLikeSans", 1080, -250, 700);
+        let shift = super::cap_height_y_offset_factor(&top_heavy, 0, &[]);
+        assert!((shift - (-0.065)).abs() < 1e-4, "expected -0.065 em shift to centre cap height, got {shift}");
     }
 }

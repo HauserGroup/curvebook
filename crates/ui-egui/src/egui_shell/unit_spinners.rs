@@ -3,7 +3,7 @@
 //! `gui-layout-spec.md` §9.3).
 
 use curvebook_math::SafeClamp;
-use egui::{Align2, CornerRadius, CursorIcon, FontId, Id, Key, Pos2, Rect, Sense, Stroke, TextEdit, Ui, Vec2};
+use egui::{Align2, CornerRadius, CursorIcon, FontId, Id, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use serde_json::json;
 
 use crate::grid_view::parse_localized_number_input;
@@ -243,7 +243,7 @@ fn render_scrub_text_editor(
         .allocate_ui_with_layout(Vec2::new(bounds.chip_w, row_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             super::ui_kit::input_border_scope(ui, tokens, |ui| {
                 ui.add(
-                    TextEdit::singleline(&mut state.draft_text)
+                    super::ui_kit::singleline_text_edit(&mut state.draft_text)
                         .id(edit_id)
                         .desired_width(bounds.chip_w)
                         .min_size(Vec2::new(bounds.chip_w, row_h))

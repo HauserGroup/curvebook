@@ -342,9 +342,16 @@ pub(in crate::egui_shell) const PROSE_MAX_WIDTH_PT: f32 = 540.0;
 /// Render wrapped prose capped at [`PROSE_MAX_WIDTH_PT`] (`540 pt`, `V5.9`) inside dialogs and notices.
 pub(in crate::egui_shell) fn wrapped_prose(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
     let cap_w = ui.available_width().clamp_or_lo(80.0, PROSE_MAX_WIDTH_PT);
+    let tokens = Tokens::get(ui.ctx());
+    let widget_text = match text.into() {
+        egui::WidgetText::Text(plain) => egui::WidgetText::from(
+            egui::RichText::new(plain).size(tokens.metrics.font_ui_body_pt).line_height(Some(tokens.metrics.line_height_ui_body_pt)),
+        ),
+        other => other,
+    };
     ui.scope(|ui| {
         ui.set_max_width(cap_w);
-        ui.add(egui::Label::new(text).wrap())
+        ui.add(egui::Label::new(widget_text).wrap())
     })
     .inner
 }
@@ -384,9 +391,14 @@ pub(in crate::egui_shell) fn show_why_explanation_popup(ctx: &Context, tokens: &
                     let text_w = (inner_w - close_sz - m.space_md).clamp_or_lo(80.0, PROSE_MAX_WIDTH_PT);
                     top.allocate_ui(Vec2::new(text_w, close_sz), |text_ui| {
                         text_ui.add(
-                            egui::Label::new(egui::RichText::new(spec.detail).size(m.font_ui_small_pt).color(tokens.text_primary))
-                                .wrap()
-                                .selectable(true),
+                            egui::Label::new(
+                                egui::RichText::new(spec.detail)
+                                    .size(m.font_ui_body_pt)
+                                    .line_height(Some(m.line_height_ui_body_pt))
+                                    .color(tokens.text_primary),
+                            )
+                            .wrap()
+                            .selectable(true),
                         );
                     });
                     top.with_layout(egui::Layout::right_to_left(egui::Align::Min), |btn_ui| {
@@ -420,7 +432,7 @@ pub(in crate::egui_shell) fn show_why_explanation_popup(ctx: &Context, tokens: &
                     ButtonSpec {
                         width: ButtonWidth::FitText { min_w: 56.0, max_w: inner_w, pad_x: m.space_lg },
                         height: m.min_hit_target_pt,
-                        font_size: m.font_ui_small_pt,
+                        font_size: m.font_ui_body_pt,
                         z_layer: ZLayer::FloatingOverlay,
                         ..ButtonSpec::new(spec.copy_label)
                     },
@@ -456,8 +468,8 @@ pub(in crate::egui_shell) fn input_border_scope<R>(ui: &mut Ui, tokens: &Tokens,
 }
 
 /// Single-line [`egui::TextEdit`] configured with vertical centring so both text and
-/// placeholder hints sit centred inside the control height (`R10.62b`).
-pub(super) fn singleline_text_edit<'t>(text: &'t mut dyn egui::TextBuffer) -> egui::TextEdit<'t> {
+/// placeholder hints sit centred on the face's cap height inside the control height (`V5.8`).
+pub(crate) fn singleline_text_edit<'t>(text: &'t mut dyn egui::TextBuffer) -> egui::TextEdit<'t> {
     egui::TextEdit::singleline(text).align(egui::Align2::LEFT_CENTER)
 }
 
@@ -1562,9 +1574,9 @@ pub(super) fn underline_tab_button(
             tokens.text_muted
         };
         let font_id = if selected && super::fonts::has_bold_font(ui.ctx()) {
-            FontId::new(tokens.metrics.font_ui_small_pt, egui::FontFamily::Name(super::fonts::BOLD_FONT_FAMILY.into()))
+            FontId::new(tokens.metrics.font_ui_body_pt, egui::FontFamily::Name(super::fonts::BOLD_FONT_FAMILY.into()))
         } else {
-            FontId::proportional(tokens.metrics.font_ui_small_pt)
+            FontId::proportional(tokens.metrics.font_ui_body_pt)
         };
         let pad_x = tokens.metrics.space_sm.max(8.0);
         let max_text_w = (rect.width() - pad_x * 2.0).max(8.0);
@@ -1996,7 +2008,7 @@ fn render_analysis_footer_button(
             label,
             width: ButtonWidth::FitText { min_w, max_w, pad_x: 18.0 },
             height: 25.0,
-            font_size: tokens.metrics.font_ui_small_pt,
+            font_size: tokens.metrics.font_ui_body_pt,
             selected,
             enabled: enablement.enabled,
             disabled_reason: enablement.disabled_reason.as_deref(),

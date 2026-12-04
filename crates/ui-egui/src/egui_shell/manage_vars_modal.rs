@@ -407,7 +407,7 @@ fn render_master_pane(
     let ManageVarsSheetCtx { ds, mv, col: sel_col, tokens } = sheet;
     ui.label(RichText::new("Variables").strong().color(tokens.text_primary));
     let sr = super::ui_kit::input_border_scope(ui, tokens, |ui| {
-        ui.add(egui::TextEdit::singleline(&mut state.search_query).hint_text("Search variables").desired_width(avail_w))
+        ui.add(super::ui_kit::singleline_text_edit(&mut state.search_query).hint_text("Search variables").desired_width(avail_w))
     });
     FormCtx::modal(ui, tokens, meta).record_modal(
         &sr,
@@ -513,7 +513,10 @@ fn render_detail_pane(
         ui.horizontal_wrapped(|row| {
             row.label("Name:");
             let nr = super::ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add_enabled(!ds.frozen, egui::TextEdit::singleline(&mut state.title_draft).hint_text("Variable name").desired_width(name_w))
+                ui.add_enabled(
+                    !ds.frozen,
+                    super::ui_kit::singleline_text_edit(&mut state.title_draft).hint_text("Variable name").desired_width(name_w),
+                )
             });
             FormCtx::modal(row, tokens, meta).record_modal(
                 &nr,
@@ -525,7 +528,10 @@ fn render_detail_pane(
             );
             row.label("Unit:");
             let ur = super::ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add_enabled(!ds.frozen, egui::TextEdit::singleline(&mut state.unit_draft).hint_text("e.g. uM, mg/kg").desired_width(unit_w))
+                ui.add_enabled(
+                    !ds.frozen,
+                    super::ui_kit::singleline_text_edit(&mut state.unit_draft).hint_text("e.g. uM, mg/kg").desired_width(unit_w),
+                )
             });
             FormCtx::modal(row, tokens, meta).record_modal(
                 &ur,
@@ -689,7 +695,10 @@ fn render_detail_pane(
         ui.horizontal_wrapped(|row| {
             row.label("From:");
             let rf = super::ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add_enabled(!ds.frozen, egui::TextEdit::singleline(&mut state.recode_from_draft).hint_text("Old level").desired_width(92.0))
+                ui.add_enabled(
+                    !ds.frozen,
+                    super::ui_kit::singleline_text_edit(&mut state.recode_from_draft).hint_text("Old level").desired_width(92.0),
+                )
             });
             FormCtx::modal(row, tokens, meta).record_modal(
                 &rf,
@@ -701,7 +710,7 @@ fn render_detail_pane(
             );
             row.label("To:");
             let rt = super::ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add_enabled(!ds.frozen, egui::TextEdit::singleline(&mut state.recode_to_draft).hint_text("New level").desired_width(92.0))
+                ui.add_enabled(!ds.frozen, super::ui_kit::singleline_text_edit(&mut state.recode_to_draft).hint_text("New level").desired_width(92.0))
             });
             FormCtx::modal(row, tokens, meta).record_modal(
                 &rt,
@@ -906,7 +915,7 @@ fn render_levels_inspector(
                         let er = super::ui_kit::input_border_scope(edit_row, tokens, |ui| {
                             ui.add_enabled(
                                 !ds.frozen,
-                                egui::TextEdit::singleline(&mut state.rename_draft).hint_text("New level name").desired_width(105.0),
+                                super::ui_kit::singleline_text_edit(&mut state.rename_draft).hint_text("New level name").desired_width(105.0),
                             )
                         });
                         FormCtx::modal(edit_row, tokens, meta).record_modal(

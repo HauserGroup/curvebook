@@ -186,7 +186,10 @@ pub(super) fn render_find_replace_modal(
                 ui.set_max_width(body_w);
                 ui.label(tr(locale, "find.label.find"));
                 let q_resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut state.find_replace.find_query).desired_width((body_w - 110.0).max(120.0)))
+                    ui.add(
+                        crate::egui_shell::ui_kit::singleline_text_edit(&mut state.find_replace.find_query)
+                            .desired_width((body_w - 110.0).max(120.0)),
+                    )
                 });
                 FormCtx::modal(ui, tokens, meta).record_input(
                     &q_resp,
@@ -201,7 +204,10 @@ pub(super) fn render_find_replace_modal(
                 ui.set_max_width(body_w);
                 ui.label(tr(locale, "find.label.replace"));
                 let r_resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut state.find_replace.replace_with).desired_width((body_w - 110.0).max(120.0)))
+                    ui.add(
+                        crate::egui_shell::ui_kit::singleline_text_edit(&mut state.find_replace.replace_with)
+                            .desired_width((body_w - 110.0).max(120.0)),
+                    )
                 });
                 FormCtx::modal(ui, tokens, meta).record_input(
                     &r_resp,

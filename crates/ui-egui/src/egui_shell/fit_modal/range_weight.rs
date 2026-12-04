@@ -2,7 +2,7 @@
 
 use curvebook_doc::{ConvergenceStrictness, FitMethod, NonlinearFitSpec, OutlierHandling, ReplicateFitMode, WeightingScheme, WeightingSource};
 use curvebook_math::SafeClamp;
-use egui::{Id, TextEdit, Ui, Vec2};
+use egui::{Id, Ui, Vec2};
 
 use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
@@ -41,13 +41,19 @@ pub(super) fn render_fit_range_tab(
         form.horizontal_wrapped(|row| {
             row.ui.label("X min:");
             let min_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-                ui.add_sized(Vec2::new(100.0, 22.0), TextEdit::singleline(&mut state.x_min_draft).id(Id::unique("fit.wr.x_min")).hint_text("Min X"))
+                ui.add_sized(
+                    Vec2::new(100.0, 22.0),
+                    crate::egui_shell::ui_kit::singleline_text_edit(&mut state.x_min_draft).id(Id::unique("fit.wr.x_min")).hint_text("Min X"),
+                )
             });
             row.record_response(&min_resp, "fit.wr.x_min", "textbox", "X min", None, Some(serde_json::json!(state.x_min_draft)), true, None);
 
             row.ui.label("X max:");
             let max_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-                ui.add_sized(Vec2::new(100.0, 22.0), TextEdit::singleline(&mut state.x_max_draft).id(Id::unique("fit.wr.x_max")).hint_text("Max X"))
+                ui.add_sized(
+                    Vec2::new(100.0, 22.0),
+                    crate::egui_shell::ui_kit::singleline_text_edit(&mut state.x_max_draft).id(Id::unique("fit.wr.x_max")).hint_text("Max X"),
+                )
             });
             row.record_response(&max_resp, "fit.wr.x_max", "textbox", "X max", None, Some(serde_json::json!(state.x_max_draft)), true, None);
 

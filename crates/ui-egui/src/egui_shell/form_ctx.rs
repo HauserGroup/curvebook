@@ -464,7 +464,7 @@ impl<'a> FormCtx<'a> {
                 ui.label(egui::RichText::new(label).color(self.tokens.text_primary));
             }
             let resp = ui_kit::input_border_scope(ui, self.tokens, |ui| {
-                ui.add_sized(Vec2::new(width, 22.0), egui::TextEdit::singleline(draft).id(te_id).hint_text(hint))
+                ui.add_sized(Vec2::new(width, 22.0), super::ui_kit::singleline_text_edit(draft).id(te_id).hint_text(hint))
             });
             if resp.changed() {
                 intents.push(UiIntent::SetTextFieldBuffer { widget_id: widget_id.into(), text: draft.clone() });
@@ -525,15 +525,15 @@ impl<'a> FormCtx<'a> {
         ui_kit::clipped_label(self.ui, self.meta, spec)
     }
 
-    /// Render a muted single-line section title matching modal section headings.
+    /// Render a section title matching panel/modal section headings (`type.section`).
     pub fn section_title(&mut self, title: &str) {
         ui_kit::plain_clipped_label(
             self.ui,
             title,
             self.ui.available_width().max(40.0),
             18.0,
-            FontId::proportional(self.tokens.metrics.font_ui_small_pt),
-            self.tokens.text_muted,
+            super::fonts::section_heading_font_id(self.ui.ctx(), self.tokens),
+            self.tokens.text_strong,
             false,
         );
     }

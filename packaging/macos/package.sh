@@ -52,6 +52,7 @@ build_release_binaries() {
   # Scrub signing/notarization credentials before invoking Cargo so dependency build.rs/proc-macros never observe them (GAP-05-02).
   (
     cd "$ROOT" && env \
+      -u CURVEBOOK_FONTS_DIR -u CURVEBOOK_FONTS_REQUIRED \
       -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID \
       -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD \
       -u KEYCHAIN_PASSWORD -u MACOS_KEYCHAIN -u MACOS_SIGN_IDENTITY \

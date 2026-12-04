@@ -57,7 +57,7 @@ pub(super) fn render_checkpoints_modal(
             ui.horizontal(|ui| {
                 ui.label(tr(locale, "modal.label.name"));
                 let name_resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut name_draft).desired_width((body_w - 64.0).max(120.0)))
+                    ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut name_draft).desired_width((body_w - 64.0).max(120.0)))
                 });
                 FormCtx::modal(ui, tokens, meta).record_input(&name_resp, "checkpoints.name", "Checkpoint Name", &name_draft, true);
                 if name_resp.changed() {
@@ -68,7 +68,7 @@ pub(super) fn render_checkpoints_modal(
             ui.horizontal(|ui| {
                 ui.label(tr(locale, "modal.label.note"));
                 let note_resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut note_draft).desired_width((body_w - 64.0).max(120.0)))
+                    ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut note_draft).desired_width((body_w - 64.0).max(120.0)))
                 });
                 FormCtx::modal(ui, tokens, meta).record_input(&note_resp, "checkpoints.note", "Checkpoint Note", &note_draft, true);
                 if note_resp.changed() {

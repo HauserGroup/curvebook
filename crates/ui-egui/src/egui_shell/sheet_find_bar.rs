@@ -10,7 +10,7 @@ use curvebook_doc::{
     Cell, CellCoord, CellValue, DataSheet, ResultCell, ResultSheet, SequenceProgression, SheetId, TableArchetype, XColumnMode, default_column_label,
 };
 use curvebook_tools::GridCellCoord;
-use egui::{CornerRadius, Id, Key, Modifiers, Order, Rect, RichText, Stroke, TextEdit, Ui, WidgetInfo, pos2, vec2};
+use egui::{CornerRadius, Id, Key, Modifiers, Order, Rect, RichText, Stroke, Ui, WidgetInfo, pos2, vec2};
 use serde_json::json;
 
 use crate::egui_shell::data_grid::{DataGridFindHighlight, format_cell_into_with_decimals};
@@ -685,7 +685,7 @@ fn render_find_bar_controls(
         ui.spacing_mut().item_spacing.x = 4.0;
 
         let query_resp = super::ui_kit::input_border_scope(ui, tokens, |ui| {
-            ui.add(TextEdit::singleline(&mut state.query).id(flags.query_id).desired_width(156.0).hint_text("Find in sheet"))
+            ui.add(super::ui_kit::singleline_text_edit(&mut state.query).id(flags.query_id).desired_width(156.0).hint_text("Find in sheet"))
         });
         if state.request_focus {
             query_resp.request_focus();
@@ -717,7 +717,8 @@ fn render_find_bar_controls(
         let has_matches = match_count > 0;
         let prev_resp = ui.add_enabled(
             has_matches,
-            super::ui_kit::egui_button(ui, RichText::new("↑").small(), super::ui_kit::ButtonRole::Ghost, false).min_size(vec2(24.0, 24.0)),
+            super::ui_kit::egui_button(ui, RichText::new("↑").size(tokens.metrics.font_ui_body_pt), super::ui_kit::ButtonRole::Ghost, false)
+                .min_size(vec2(24.0, 24.0)),
         );
         prev_resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, has_matches, String::from("Previous Match")));
         record_find_widget(
@@ -733,7 +734,8 @@ fn render_find_bar_controls(
 
         let next_resp = ui.add_enabled(
             has_matches,
-            super::ui_kit::egui_button(ui, RichText::new("↓").small(), super::ui_kit::ButtonRole::Ghost, false).min_size(vec2(24.0, 24.0)),
+            super::ui_kit::egui_button(ui, RichText::new("↓").size(tokens.metrics.font_ui_body_pt), super::ui_kit::ButtonRole::Ghost, false)
+                .min_size(vec2(24.0, 24.0)),
         );
         next_resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, has_matches, String::from("Next Match")));
         record_find_widget(
@@ -761,7 +763,12 @@ fn render_find_bar_controls(
         if flags.is_data_sheet {
             let repl_resp = ui.add_sized(
                 vec2(0.0, 24.0),
-                super::ui_kit::egui_button(ui, RichText::new("Replace").small(), super::ui_kit::ButtonRole::Ghost, false),
+                super::ui_kit::egui_button(
+                    ui,
+                    RichText::new("Replace").size(tokens.metrics.font_ui_body_pt),
+                    super::ui_kit::ButtonRole::Ghost,
+                    false,
+                ),
             );
             repl_resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, String::from("Replace")));
             record_find_widget(

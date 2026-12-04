@@ -427,7 +427,7 @@ fn render_prefs_shortcuts(
         ui.set_max_width(body_w);
         ui.label(tr(locale, "prefs.shortcuts.filter"));
         let search_resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut state.preferences.shortcut_search).desired_width(180.0))
+            ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.preferences.shortcut_search).desired_width(180.0))
         });
         FormCtx::modal(ui, tokens, meta).record_input(
             &search_resp,
@@ -559,7 +559,7 @@ fn render_shortcut_editor_bar(
         ui.set_max_width(body_w);
         ui.label(egui::RichText::new(format!("Editing: {cmd_id}")).strong());
         let combo_resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut state.preferences.shortcut_combo_draft).desired_width(140.0))
+            ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.preferences.shortcut_combo_draft).desired_width(140.0))
         });
         FormCtx::modal(ui, tokens, meta).record_input(
             &combo_resp,

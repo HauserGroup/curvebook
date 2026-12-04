@@ -156,7 +156,7 @@ pub(in crate::egui_shell) fn tick_slider(ui: &mut Ui, tokens: &Tokens, meta: &mu
     let total_w = spec.width.unwrap_or_else(|| ui.available_width()).max(96.0);
     let row_h = m.min_hit_target_pt;
 
-    let val_font = FontId::proportional(if spec.compact { m.font_ui_small_pt } else { m.font_ui_body_pt });
+    let val_font = FontId::proportional(m.font_ui_body_pt);
     let val_fg = if spec.enabled { tokens.text_strong } else { tokens.text_disabled };
     let val_galley = ui.painter().layout_no_wrap(spec.value_text.to_owned(), val_font, val_fg);
     let val_w = if spec.value_text.is_empty() { 0.0 } else { val_galley.size().x + m.space_md };
@@ -490,7 +490,10 @@ pub(in crate::egui_shell) fn settings_row<R>(
             if let Some(desc) = spec.description
                 && !desc.trim().is_empty()
             {
-                super::wrapped_prose(ui, egui::RichText::new(desc).size(m.font_ui_small_pt).color(tokens.text_muted));
+                super::wrapped_prose(
+                    ui,
+                    egui::RichText::new(desc).size(m.font_ui_small_pt).line_height(Some(m.line_height_ui_small_pt)).color(tokens.text_muted),
+                );
             }
             add_control(ui, meta)
         })
@@ -508,7 +511,10 @@ pub(in crate::egui_shell) fn settings_row<R>(
                 if let Some(desc) = spec.description
                     && !desc.trim().is_empty()
                 {
-                    super::wrapped_prose(ui, egui::RichText::new(desc).size(m.font_ui_small_pt).color(tokens.text_muted));
+                    super::wrapped_prose(
+                        ui,
+                        egui::RichText::new(desc).size(m.font_ui_small_pt).line_height(Some(m.line_height_ui_small_pt)).color(tokens.text_muted),
+                    );
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| add_control(ui, meta)).inner

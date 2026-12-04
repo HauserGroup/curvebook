@@ -982,7 +982,7 @@ pub(super) fn studio_text_input(
         let (_, resp) = ui.allocate_exact_size(Vec2::new(w, min_h), Sense::hover());
         return resp;
     }
-    let edit = egui::TextEdit::singleline(text).id(spec.id).hint_text(spec.hint).desired_width(w).min_size(Vec2::new(w, min_h));
+    let edit = crate::egui_shell::ui_kit::singleline_text_edit(text).id(spec.id).hint_text(spec.hint).desired_width(w).min_size(Vec2::new(w, min_h));
     let resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| ui.add_enabled(spec.enabled, edit));
     FormCtx::workspace(ui, tokens, meta).record_visible(
         &resp,

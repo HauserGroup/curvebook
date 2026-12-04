@@ -5,7 +5,7 @@ use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BayesFactorSpec, BootstrapCiMethod, BootstrapCiSpec, EquivalenceBoundsUnit, EquivalenceSpec, TableArchetype,
     TwoGroupMethod, TwoGroupSpec,
 };
-use egui::{Id, TextEdit, Ui, Vec2};
+use egui::{Id, Ui, Vec2};
 
 use crate::UiApp;
 use crate::dialogs_canvas::EditAnalysisParametersState;
@@ -387,7 +387,7 @@ fn render_two_group_hypothetical_row(
     form.horizontal_wrapped(|row| {
         row.ui.label(label);
         let resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-            ui.add_sized(Vec2::new(88.0, 22.0), TextEdit::singleline(&mut hyp_draft).id(hyp_key))
+            ui.add_sized(Vec2::new(88.0, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut hyp_draft).id(hyp_key))
         });
         row.record_visible(&resp, TWO_GROUP_HYP_ERR_KEY, "textbox", label, None, Some(serde_json::json!(hyp_draft)), true, None);
         if resp.changed() {
@@ -470,7 +470,7 @@ fn render_brunner_munzel_permutation_controls(
     form.horizontal_wrapped(|row| {
         row.ui.label(count_label);
         let resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-            ui.add_sized(Vec2::new(76.0, 22.0), TextEdit::singleline(&mut count_draft).id(count_key))
+            ui.add_sized(Vec2::new(76.0, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut count_draft).id(count_key))
         });
         row.record_visible(&resp, TWO_GROUP_BM_COUNT_ERR_KEY, "textbox", count_label, None, Some(serde_json::json!(count_draft)), true, None);
         if resp.changed() {
@@ -496,7 +496,7 @@ fn render_brunner_munzel_permutation_controls(
         row.ui.add_space(8.0);
         row.ui.label(seed_label);
         let s_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-            ui.add_sized(Vec2::new(88.0, 22.0), TextEdit::singleline(&mut seed_draft).id(seed_key))
+            ui.add_sized(Vec2::new(88.0, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut seed_draft).id(seed_key))
         });
         row.record_visible(&s_resp, TWO_GROUP_BM_SEED_ERR_KEY, "textbox", seed_label, None, Some(serde_json::json!(seed_draft)), true, None);
         if s_resp.changed() {
@@ -572,7 +572,7 @@ fn render_tost_equivalence_fields(
     form.horizontal_wrapped(|row| {
         row.ui.label(lo_label);
         let lo_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-            ui.add_sized(Vec2::new(72.0, 22.0), TextEdit::singleline(&mut lo_draft).id(lo_key))
+            ui.add_sized(Vec2::new(72.0, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut lo_draft).id(lo_key))
         });
         row.record_visible(&lo_resp, TWO_GROUP_TOST_LOWER_ERR_KEY, "textbox", lo_label, None, Some(serde_json::json!(lo_draft)), true, None);
         if lo_resp.changed() {
@@ -591,7 +591,7 @@ fn render_tost_equivalence_fields(
         row.ui.add_space(6.0);
         row.ui.label(hi_label);
         let hi_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-            ui.add_sized(Vec2::new(72.0, 22.0), TextEdit::singleline(&mut hi_draft).id(hi_key))
+            ui.add_sized(Vec2::new(72.0, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut hi_draft).id(hi_key))
         });
         row.record_visible(&hi_resp, TWO_GROUP_TOST_UPPER_ERR_KEY, "textbox", hi_label, None, Some(serde_json::json!(hi_draft)), true, None);
         if hi_resp.changed() {
@@ -751,7 +751,7 @@ fn render_bootstrap_ci_fields(
     form.horizontal_wrapped(|row| {
         row.ui.label(resamples_label);
         let resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-            ui.add_sized(Vec2::new(76.0, 22.0), TextEdit::singleline(&mut resamples_draft).id(resamples_key))
+            ui.add_sized(Vec2::new(76.0, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut resamples_draft).id(resamples_key))
         });
         row.record_visible(&resp, &resamples_err_key, "textbox", resamples_label, None, Some(serde_json::json!(resamples_draft)), true, None);
         if resp.changed() {
@@ -775,7 +775,7 @@ fn render_bootstrap_ci_fields(
         row.ui.add_space(8.0);
         row.ui.label(seed_label);
         let s_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-            ui.add_sized(Vec2::new(88.0, 22.0), TextEdit::singleline(&mut seed_draft).id(seed_key))
+            ui.add_sized(Vec2::new(88.0, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut seed_draft).id(seed_key))
         });
         row.record_visible(&s_resp, &seed_err_key, "textbox", seed_label, None, Some(serde_json::json!(seed_draft)), true, None);
         if s_resp.changed() {
@@ -855,7 +855,7 @@ fn render_bayes_factor_controls(
     form.horizontal_wrapped(|row| {
         row.ui.label(label);
         let resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-            ui.add_sized(Vec2::new(76.0, 22.0), TextEdit::singleline(&mut r_draft).id(r_key))
+            ui.add_sized(Vec2::new(76.0, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut r_draft).id(r_key))
         });
         row.record_visible(&resp, TWO_GROUP_BF_SCALE_ERR_KEY, "textbox", label, None, Some(serde_json::json!(r_draft)), true, None);
         if resp.changed() {

@@ -1,7 +1,7 @@
 //! Linear / Deming Regression, Simple Logistic Regression, and shared numeric input helpers.
 
 use curvebook_doc::{AnalysisKind, AnalysisSpec, DemingErrorSpec, SheetId};
-use egui::{Id, TextEdit, Ui, Vec2};
+use egui::{Id, Ui, Vec2};
 
 use crate::UiApp;
 use crate::grid_view::parse_localized_number_input;
@@ -94,7 +94,7 @@ pub(super) fn render_linear_numeric_input(
         form.ui.label(input.label);
     }
     let resp = crate::egui_shell::ui_kit::input_border_scope(form.ui, form.tokens, |ui| {
-        ui.add_sized(Vec2::new(72.0, 24.0), TextEdit::singleline(&mut draft).id(key))
+        ui.add_sized(Vec2::new(72.0, 24.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut draft).id(key))
     });
     form.record_visible(&resp, input.widget_id, "textbox", input.label, None, Some(serde_json::json!(draft)), true, None);
     if resp.changed() {
@@ -154,7 +154,7 @@ pub(super) fn render_optional_numeric_input(
         form.ui.label(label);
     }
     let resp = crate::egui_shell::ui_kit::input_border_scope(form.ui, form.tokens, |ui| {
-        ui.add(TextEdit::singleline(&mut draft).id(key).hint_text(hint).desired_width(82.0))
+        ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut draft).id(key).hint_text(hint).desired_width(82.0))
     });
     form.record_visible(&resp, widget_id, "textbox", label, None, Some(serde_json::json!(draft)), true, None);
     if resp.changed() {

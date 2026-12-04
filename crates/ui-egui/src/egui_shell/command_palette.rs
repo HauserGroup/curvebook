@@ -292,7 +292,7 @@ pub fn render_command_palette(
             let plat_shortcut = format_shortcut_for_platform(app.shortcuts.active_combo("ui.palette.open").unwrap_or("Cmd+K"));
             let hint = format!("Search sheets, analyses, equations, commands ({plat_shortcut})");
             let query_resp = super::ui_kit::input_border_scope(ui, tokens, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut state.query).id(query_widget_id).hint_text(hint).desired_width(f32::INFINITY))
+                ui.add(super::ui_kit::singleline_text_edit(&mut state.query).id(query_widget_id).hint_text(hint).desired_width(f32::INFINITY))
             });
             if state.just_opened {
                 query_resp.request_focus();

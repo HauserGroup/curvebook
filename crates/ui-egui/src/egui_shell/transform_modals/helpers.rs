@@ -48,7 +48,7 @@ pub(super) fn modal_text_field(
     width: f32,
 ) -> egui::Response {
     let tokens = Tokens::get(ui.ctx());
-    let mut te = egui::TextEdit::singleline(text).desired_width(width);
+    let mut te = crate::egui_shell::ui_kit::singleline_text_edit(text).desired_width(width);
     if let Some(h) = hint {
         te = te.hint_text(h);
     }

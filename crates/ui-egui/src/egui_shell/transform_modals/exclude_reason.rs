@@ -84,7 +84,12 @@ pub fn render_exclude_with_reason_modal(
                 state.exclude_reason_draft = app.canvas_dialogs.exclude_with_reason.reason_tag.clone();
             }
             let tr_box = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut state.exclude_reason_draft).id(reason_id).hint_text("Reason tag").desired_width(180.0))
+                ui.add(
+                    crate::egui_shell::ui_kit::singleline_text_edit(&mut state.exclude_reason_draft)
+                        .id(reason_id)
+                        .hint_text("Reason tag")
+                        .desired_width(180.0),
+                )
             });
             FormCtx::modal(row, tokens, meta).record_modal(
                 &tr_box,

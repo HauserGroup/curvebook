@@ -129,7 +129,7 @@ Each platform's own UI face (V5.8). No font binaries are committed to the reposi
 
 Single-line controls centre their text on the control's own height, by cap height (V5.8); the line heights apply to wrapped or multi-line text (notes, descriptions, settings-row descriptions, two-line toolbar labels).
 
-- **V5.1 Four sizes.** UI text MUST use only `11.5`, `13`, `15`, and `18 pt`, on every platform. The single exception: if the UI face has neither a Semibold or Bold face nor a variable `wght` axis, `type.section` falls back to `14 pt` regular so headings still differ from body text. *Check: review; sizes come from `LayoutMetrics`.* **Deviation:** §13 D7.
+- **V5.1 Four sizes.** UI text MUST use only `11.5`, `13`, `15`, and `18 pt`, on every platform. The single exception: if the UI face has neither a Semibold or Bold face nor a variable `wght` axis, `type.section` falls back to `14 pt` regular so headings still differ from body text. *Check: review; sizes come from `LayoutMetrics`.*
 - **V5.2 Nothing below `11.5 pt`.** *Check: review.*
 - **V5.3 At most three sizes per panel.** Section headings differ from body by weight, not size. *Check: review (§12).*
 - **V5.4 One job per cue.** Size marks titles; weight marks section headings and the active item in a list; `text_muted` marks secondary text. Whole paragraphs MUST NOT be bold. *Check: review.*
@@ -144,7 +144,9 @@ Single-line controls centre their text on the control's own height, by cap heigh
   | Windows | `Segoe UI Variable Text` (Windows 11, variable) | `Segoe UI` | On |
   | Linux | One SIL OFL face staged into Linux packages through `CURVEBOOK_FONTS_DIR` | The system sans found by `fontdb` | On |
 
-  A bundled face MUST NOT displace the system UI face on macOS or Windows. Single-line text in controls MUST be centred on the face's cap height, not its full line box, because ascender and descender metrics differ between the platform faces. Variable faces MUST be instanced explicitly: `wght 400` for text and `wght 590` for the Semibold family, with `opsz` set to the text size where the axis exists. *Check: tests in `fonts.rs` that the Semibold family is registered for a variable face and that the bundled tier never precedes the system UI face on macOS or Windows; review of the three-platform renders at `1.0×` and `2.0×`.* **Deviation:** §13 D7.
+  A bundled face MUST NOT displace the system UI face on macOS or Windows. Single-line text in controls MUST be centred on the face's cap height, not its full line box, because ascender and descender metrics differ between the platform faces. Variable faces MUST be instanced explicitly: `wght 400` for text and `wght 590` for the Semibold family, with `opsz` set to the text size where the axis exists. *Check: tests in `fonts.rs` that the Semibold family is registered for a variable face and that the bundled tier never precedes the system UI face on macOS or Windows; review of the three-platform renders at `1.0×` and `2.0×`.*
+
+  **Design record (`opsz` & hinting verification):** When the primary face exposes an `opsz` axis, CurveBook instances `opsz` once at the `13 pt` body size (clamped to the axis bounds) on both the regular (`wght 400`) and Semibold (`wght 590`) font registrations. Registering four separate family entries (`11.5`, `13`, `15`, `18 pt`) per weight would quadruple egui's font-family atlas slots for minimal optical delta on a 6.5 pt span, while `13 pt` matches the primary readable tier (`type.body`, `type.section`, `type.numeral`). Glyph hinting is disabled on macOS (`TextOptions::font_hinting = false`) and enabled on Windows and Linux (`true`). Linux `1.0×` / `2.0×` renders are verified locally via `doc_screenshots`; macOS and Windows `1.0×` / `2.0×` A/B renders will be captured and inspected via the `R29.15` GitHub Actions `renders.yml` workflow once pushed.
 - **V5.9 Readable line length.** Prose in the interface (dialog text, notices and messages, settings-row descriptions, tooltip descriptions, empty states) MUST wrap at most `540 pt` wide, about 75 characters of `13 pt` Latin text, however wide the window is. The limit is in points, not characters, so German and CJK text follow it too. User-written content (Experiment Notes) is exempt. *Check: review; the tooltip, notice, and settings-row builders cap their text width.*
 
 ---
@@ -308,7 +310,6 @@ Binding rules the app does not yet meet. Close an entry by fixing the app (or ch
 
 | ID | Rule(s) | Gap | Closed by |
 |---|---|---|---|
-| D7 | V5.1, V5.8 | Hinting is on everywhere; variable faces use their default instance, so headings fall back to `14 pt` regular; Windows asks for static Segoe UI first; bundled faces precede system faces | `R29.7` |
 | D9 | V4.8, V4.12 (action strip), V5.7, V8.6, §7 Toolbar action | The toolbar's contents and fitting change per sheet kind, on a strip without its own card; actions are text-only and their labels truncate | `R29.9` |
 | D10 | V3.7 | macOS shows the native title bar above the toolbar | `R29.12` |
 

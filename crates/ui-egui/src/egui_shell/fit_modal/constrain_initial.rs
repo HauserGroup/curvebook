@@ -2,7 +2,7 @@
 
 use curvebook_doc::{HookSource, ParameterRule, ParameterScope, SheetId};
 use curvebook_fit::resolve_model_from_spec;
-use egui::{Context, Id, Stroke, TextEdit, Ui, Vec2};
+use egui::{Context, Id, Stroke, Ui, Vec2};
 
 use crate::dialogs_canvas::ConstantHookPickerState;
 use crate::inspect::ZLayer;
@@ -79,7 +79,10 @@ pub(super) fn render_fit_constrain_tab(
                 grp.horizontal(|row| {
                     row.ui.label("Constant value:");
                     let ed = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-                        ui.add_sized(Vec2::new(90.0, 20.0), TextEdit::singleline(&mut text).id(Id::unique(("fit_con_const", p.as_str()))))
+                        ui.add_sized(
+                            Vec2::new(90.0, 20.0),
+                            crate::egui_shell::ui_kit::singleline_text_edit(&mut text).id(Id::unique(("fit_con_const", p.as_str()))),
+                        )
                     });
                     row.record_response(
                         &ed,
@@ -178,7 +181,10 @@ fn render_param_bound_inputs(
     form.horizontal_wrapped(|row| {
         row.ui.label("Lower bound:");
         let lo_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-            ui.add_sized(Vec2::new(96.0, 20.0), TextEdit::singleline(&mut lo_text).id(Id::unique(("fit_con_lower", param))).hint_text("None"))
+            ui.add_sized(
+                Vec2::new(96.0, 20.0),
+                crate::egui_shell::ui_kit::singleline_text_edit(&mut lo_text).id(Id::unique(("fit_con_lower", param))).hint_text("None"),
+            )
         });
         row.record_response(
             &lo_resp,
@@ -200,7 +206,10 @@ fn render_param_bound_inputs(
 
         row.ui.label("Upper bound:");
         let hi_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-            ui.add_sized(Vec2::new(96.0, 20.0), TextEdit::singleline(&mut hi_text).id(Id::unique(("fit_con_upper", param))).hint_text("None"))
+            ui.add_sized(
+                Vec2::new(96.0, 20.0),
+                crate::egui_shell::ui_kit::singleline_text_edit(&mut hi_text).id(Id::unique(("fit_con_upper", param))).hint_text("None"),
+            )
         });
         row.record_response(
             &hi_resp,
@@ -261,7 +270,9 @@ pub(super) fn render_fit_initial_tab(
             let input_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
                 ui.add_sized(
                     Vec2::new(108.0, 22.0),
-                    TextEdit::singleline(&mut init_text).id(Id::unique(("fit_init_input", p.as_str()))).hint_text(&auto_str),
+                    crate::egui_shell::ui_kit::singleline_text_edit(&mut init_text)
+                        .id(Id::unique(("fit_init_input", p.as_str())))
+                        .hint_text(&auto_str),
                 )
             });
             row.record_response(

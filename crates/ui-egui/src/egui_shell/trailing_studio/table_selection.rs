@@ -440,7 +440,7 @@ fn render_subcolumn_mode_section(
                     ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
                     ui.label(
                         egui::RichText::new(tr(tokens.locale, "convert.subcolumns.replicates_label"))
-                            .size(tokens.metrics.font_ui_small_pt)
+                            .size(tokens.metrics.font_ui_body_pt)
                             .color(tokens.text_muted),
                     );
                     let can_dec = enabled && reps > 1;
@@ -535,12 +535,19 @@ fn render_subcolumn_mode_section(
             |box_ui| {
                 box_ui.label(
                     egui::RichText::new(tr(tokens.locale, "inspector.table.subcol.confirm_title"))
-                        .size(tokens.metrics.font_ui_small_pt)
-                        .strong()
+                        .font(crate::egui_shell::fonts::section_heading_font_id(box_ui.ctx(), tokens))
                         .color(tokens.link_red),
                 );
                 for w in &pending.warnings {
-                    box_ui.label(egui::RichText::new(w).size(tokens.metrics.font_ui_small_pt).color(tokens.text_primary));
+                    box_ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(w)
+                                .size(tokens.metrics.font_ui_body_pt)
+                                .line_height(Some(tokens.metrics.line_height_ui_body_pt))
+                                .color(tokens.text_primary),
+                        )
+                        .wrap(),
+                    );
                 }
                 box_ui.add_space(4.0);
                 box_ui.horizontal(|row| {

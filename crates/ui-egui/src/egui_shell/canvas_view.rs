@@ -1934,7 +1934,7 @@ fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled:
                 enabled,
                 crate::egui_shell::ui_kit::egui_button(
                     ui,
-                    egui::RichText::new(&mode_lbl).small(),
+                    egui::RichText::new(&mode_lbl).size(tokens.metrics.font_ui_body_pt),
                     crate::egui_shell::ui_kit::ButtonRole::Ghost,
                     false,
                 ),
@@ -1965,7 +1965,7 @@ fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled:
                     tokens,
                     meta,
                     LinkButtonSpec {
-                        font_size: tokens.metrics.font_ui_small_pt,
+                        font_size: tokens.metrics.font_ui_body_pt,
                         command_id: Some("graph.setCompactLetterDisplay"),
                         enabled,
                         disabled_reason: (!enabled).then_some("modal dialog is active"),

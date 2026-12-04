@@ -215,7 +215,10 @@ pub(super) fn render_metadata_hooks_studio(
     crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
         let name_resp = ui.add_enabled(
             ctx_in.enabled,
-            egui::TextEdit::singleline(&mut state.info_name_draft).id(name_id).desired_width(ui.available_width()).hint_text(const_name_lbl),
+            crate::egui_shell::ui_kit::singleline_text_edit(&mut state.info_name_draft)
+                .id(name_id)
+                .desired_width(ui.available_width())
+                .hint_text(const_name_lbl),
         );
         FormCtx::workspace(ui, tokens, meta).record_response(
             &name_resp,
@@ -229,7 +232,7 @@ pub(super) fn render_metadata_hooks_studio(
         );
         let val_resp = ui.add_enabled(
             ctx_in.enabled,
-            egui::TextEdit::singleline(&mut state.info_value_draft)
+            crate::egui_shell::ui_kit::singleline_text_edit(&mut state.info_value_draft)
                 .id(val_id)
                 .desired_width(ui.available_width())
                 .hint_text(tr(locale, "inspector.info.value_hint")),
@@ -246,7 +249,7 @@ pub(super) fn render_metadata_hooks_studio(
         );
         let units_resp = ui.add_enabled(
             ctx_in.enabled,
-            egui::TextEdit::singleline(&mut state.info_units_draft)
+            crate::egui_shell::ui_kit::singleline_text_edit(&mut state.info_units_draft)
                 .id(units_id)
                 .desired_width(ui.available_width())
                 .hint_text(tr(locale, "inspector.info.units_hint")),

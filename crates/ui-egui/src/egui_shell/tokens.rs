@@ -274,10 +274,20 @@ impl Tokens {
         ctx.data(|d| d.get_temp::<Self>(egui::Id::NULL)).unwrap_or_default()
     }
 
-    /// Build [`egui::Visuals`] aligned with these WCAG 2.2 AA/AAA theme and stroke tokens.
+    /// Whether glyph hinting should be enabled on the given host platform (`V5.8`).
+    ///
+    /// Off on macOS (to match CoreText rendering), on on Windows and Linux.
     #[must_use]
-    pub fn to_visuals(&self) -> Visuals {
+    pub const fn platform_font_hinting_for(is_macos: bool) -> bool {
+        !is_macos
+    }
+
+    /// Build [`egui::Visuals`] for the given platform (`is_macos`) aligned with these WCAG 2.2 AA/AAA
+    /// theme, stroke, and text-hinting tokens (`V5.8`).
+    #[must_use]
+    pub fn to_visuals_for_platform(&self, is_macos: bool) -> Visuals {
         let mut visuals = if self.dark { Visuals::dark() } else { Visuals::light() };
+        visuals.text_options.font_hinting = Self::platform_font_hinting_for(is_macos);
         let thin = self.metrics.stroke_thin_pt;
         let focus = self.metrics.stroke_focus_pt;
         let high_contrast = matches!(self.mode, UiThemeMode::HighContrast);
@@ -326,6 +336,12 @@ impl Tokens {
         // auto-focus a search box or an inline grid editor stays open idle.
         visuals.text_cursor.blink = false;
         visuals
+    }
+
+    /// Build [`egui::Visuals`] aligned with these WCAG 2.2 AA/AAA theme and stroke tokens.
+    #[must_use]
+    pub fn to_visuals(&self) -> Visuals {
+        self.to_visuals_for_platform(cfg!(target_os = "macos"))
     }
 
     /// Override the reduced-motion flag (primarily for tests and explicit host overrides, `V9.2`).
@@ -699,5 +715,16 @@ mod tests {
         assert!(!desktop.floating);
         assert!(desktop.foreground_color);
         assert_eq!(desktop.bar_width, t.metrics.scroll_bar_thickness);
+    }
+
+    #[test]
+    fn v5_8_font_hinting_is_off_on_macos_and_on_elsewhere() {
+        assert!(!Tokens::platform_font_hinting_for(true));
+        assert!(Tokens::platform_font_hinting_for(false));
+        for mode in UiThemeMode::ALL {
+            let t = Tokens::for_mode(mode);
+            assert!(!t.to_visuals_for_platform(true).text_options.font_hinting, "macOS hinting must be off for {mode:?}");
+            assert!(t.to_visuals_for_platform(false).text_options.font_hinting, "Windows/Linux hinting must be on for {mode:?}");
+        }
     }
 }

@@ -46,6 +46,8 @@ if (-not $env:CURVEBOOK_BUILD_DATE) { $env:CURVEBOOK_BUILD_DATE = (Get-Date).ToU
 Write-Output "CurveBook $Version for Windows $Arch ($Target)"
 
 $signingSecretVars = @(
+  'CURVEBOOK_FONTS_DIR',
+  'CURVEBOOK_FONTS_REQUIRED',
   'WINDOWS_CERTIFICATE',
   'WINDOWS_CERTIFICATE_PASSWORD',
   'AZURE_TENANT_ID',
@@ -127,11 +129,6 @@ New-Item -ItemType Directory -Force -Path $Docs | Out-Null
 foreach ($f in 'README.md', 'LICENSE', 'LICENSE-MIT', 'LICENSE-APACHE', 'COPYRIGHT', 'NOTICE', 'ATTRIBUTION.md', 'ASSETS.md') {
   $p = Join-Path $Root $f
   if (Test-Path $p) { Copy-Item $p $Docs }
-}
-if ($env:CURVEBOOK_FONTS_DIR) {
-  foreach ($ofl in Get-ChildItem -Path (Join-Path $env:CURVEBOOK_FONTS_DIR 'fonts\*\OFL.txt') -ErrorAction SilentlyContinue) {
-    Copy-Item $ofl.FullName (Join-Path $Docs "OFL-$($ofl.Directory.Name).txt")
-  }
 }
 if (Test-Path (Join-Path $Root 'licenses')) {
   Copy-Item -Recurse (Join-Path $Root 'licenses') $Docs
