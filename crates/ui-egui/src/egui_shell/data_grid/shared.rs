@@ -15,7 +15,7 @@ use egui::{Align, Color32, CornerRadius, FontId, Id, Key, Modifiers, Pos2, Rect,
 use serde_json::json;
 
 use crate::UiApp;
-use crate::grid_view::{data_set_subcolumn_count, format_cell_display, parse_localized_number_input};
+use crate::grid_view::{data_set_subcolumn_count, format_cell_display};
 use crate::i18n::LocalePreset;
 
 use super::super::{FrameInspectEntryInput, FrameInspectMeta, LayoutMetrics, PendingUiIntents, Tokens, UiIntent};
@@ -819,19 +819,20 @@ pub(super) fn parse_inline_cell_with_exclusion(app: &UiApp, draft: &str) -> Pars
     if trimmed.starts_with('=') {
         return ParsedInlineCell { value: serde_json::Value::String(trimmed.to_owned()), excluded: false };
     }
-    if let Some(stem) = trimmed.strip_suffix('*') {
-        let inner = stem.trim();
-        if !inner.is_empty() {
-            if let Some(num) = parse_localized_number_input(inner, &app.locale_preset) {
-                return ParsedInlineCell { value: json!(num), excluded: true };
-            }
-            return ParsedInlineCell { value: serde_json::Value::String(inner.to_owned()), excluded: true };
-        }
-    }
-    if let Some(num) = parse_localized_number_input(trimmed, &app.locale_preset) {
-        ParsedInlineCell { value: json!(num), excluded: false }
+    let preset = &app.locale_preset;
+    let normalized = if preset.minus_sign.is_empty() || preset.minus_sign == "-" || preset.minus_sign == "\u{2212}" {
+        trimmed.to_owned()
     } else {
-        ParsedInlineCell { value: serde_json::Value::String(draft.to_owned()), excluded: false }
+        trimmed.replace(&preset.minus_sign, "-")
+    };
+    let cell = curvebook_doc::Cell::parse_import_token_with_thousands(&normalized, preset.decimal_separator, preset.thousands_separator, true);
+    match cell.value {
+        curvebook_doc::CellValue::Empty => ParsedInlineCell { value: serde_json::Value::Null, excluded: cell.excluded },
+        curvebook_doc::CellValue::Number(num) => ParsedInlineCell { value: json!(num), excluded: cell.excluded },
+        curvebook_doc::CellValue::Text(text) => {
+            let out = if cell.excluded { text } else { draft.to_owned() };
+            ParsedInlineCell { value: serde_json::Value::String(out), excluded: cell.excluded }
+        }
     }
 }
 

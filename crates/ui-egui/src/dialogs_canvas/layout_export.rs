@@ -225,6 +225,10 @@ fn default_export_unit() -> String {
     String::from("px")
 }
 
+const fn default_export_true() -> bool {
+    true
+}
+
 /// Publication figure export modal state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportFigureState {
@@ -238,6 +242,8 @@ pub struct ExportFigureState {
     pub color_space: String,
     #[serde(default = "default_export_unit")]
     pub unit: String,
+    #[serde(default = "default_export_true")]
+    pub lock_aspect_ratio: bool,
 }
 
 impl Default for ExportFigureState {
@@ -250,11 +256,59 @@ impl Default for ExportFigureState {
             transparent_bg: false,
             color_space: default_export_color_space(),
             unit: default_export_unit(),
+            lock_aspect_ratio: true,
         }
     }
 }
 
 impl ExportFigureState {
+    /// Resolve the active Graph or Layout sheet's physical geometry in points (`width_pt`, `height_pt`).
+    #[must_use]
+    pub fn sheet_size_pt(doc: &curvebook_doc::ProjectDocument, sheet_id: &SheetId) -> Option<curvebook_doc::SizePt> {
+        doc.graph_sheet(sheet_id)
+            .map(|g| g.spec.canvas_size_pt)
+            .or_else(|| doc.layout_sheet(sheet_id).map(|l| l.spec.page_size_pt()))
+            .filter(|sz| sz.width.is_finite() && sz.height.is_finite() && sz.width > 0.0 && sz.height > 0.0)
+    }
+
+    /// Return the locked physical aspect ratio (`width / height`) for `sheet_id`, falling back to
+    /// the current `width_px / height_px` ratio if the sheet has no explicit geometry.
+    #[must_use]
+    pub fn target_aspect_ratio(&self, doc: &curvebook_doc::ProjectDocument, sheet_id: &SheetId) -> f64 {
+        if let Some(sz) = Self::sheet_size_pt(doc, sheet_id) {
+            return sz.width / sz.height;
+        }
+        f64::from(self.width_px.max(1)) / f64::from(self.height_px.max(1))
+    }
+
+    /// Seed pixel dimensions from `sheet_id`'s point geometry at the current `dpi` (`CB-121`).
+    pub fn seed_from_sheet(&mut self, doc: &curvebook_doc::ProjectDocument, sheet_id: &SheetId) {
+        let Some(sz) = Self::sheet_size_pt(doc, sheet_id) else {
+            return;
+        };
+        let dpi_f = f64::from(self.dpi.max(72));
+        self.width_px = ((sz.width / 72.0) * dpi_f).round().clamp_or_lo(16.0, 9600.0) as u32;
+        self.height_px = ((sz.height / 72.0) * dpi_f).round().clamp_or_lo(16.0, 9600.0) as u32;
+    }
+
+    /// Update `width_px` and, when `lock_aspect_ratio` is active, proportionally scale `height_px`.
+    pub fn set_width_preserving_aspect(&mut self, width_px: u32, aspect_ratio: f64) {
+        let w = width_px.clamp(16, 9600);
+        self.width_px = w;
+        if self.lock_aspect_ratio && aspect_ratio.is_finite() && aspect_ratio > 0.0 {
+            self.height_px = (f64::from(w) / aspect_ratio).round().clamp_or_lo(16.0, 9600.0) as u32;
+        }
+    }
+
+    /// Update `height_px` and, when `lock_aspect_ratio` is active, proportionally scale `width_px`.
+    pub fn set_height_preserving_aspect(&mut self, height_px: u32, aspect_ratio: f64) {
+        let h = height_px.clamp(16, 9600);
+        self.height_px = h;
+        if self.lock_aspect_ratio && aspect_ratio.is_finite() && aspect_ratio > 0.0 {
+            self.width_px = (f64::from(h) * aspect_ratio).round().clamp_or_lo(16.0, 9600.0) as u32;
+        }
+    }
+
     /// Emit engine export intent (`graph.exportSvg`, `graph.exportPdf`, `graph.exportPng`, or `export.tiff`).
     #[must_use]
     pub fn commit_intent(&self, sheet_id: &SheetId) -> ToolCommandIntent {

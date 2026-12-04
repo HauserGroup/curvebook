@@ -630,7 +630,8 @@ pub fn open_create_analysis(driver: &mut EguiHumanPathDriver<'_, ShellTestState>
 
 /// Open the `ExportFigure` modal for `sheet_id` and settle.
 pub fn open_export_figure(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, sheet_id: &str) {
-    driver.state_mut().app.canvas_dialogs.open_export_figure(&SheetId::from(sheet_id));
+    let doc = driver.state().app.document().clone();
+    driver.state_mut().app.canvas_dialogs.open_export_figure_for_doc(&doc, &SheetId::from(sheet_id));
     driver.run_settled();
 }
 

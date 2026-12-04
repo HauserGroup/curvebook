@@ -7,7 +7,7 @@ use std::borrow::Borrow;
 use curvebook_doc::SubcolumnMode;
 use curvebook_doc::{
     Cell, CellCoord, CellValue, DataSheet, LinkBorderColor, LinkedDataRegion, ProjectDocument, SheetId, TableArchetype, TableKind, VariableRole,
-    VariableSource, XColumnMode, default_column_label,
+    VariableSource, XColumnMode, default_column_label, parse_import_number,
 };
 use curvebook_palette::Rgba8;
 use curvebook_tools::{GridCellCoord, GridVisibleWindow};
@@ -507,7 +507,15 @@ pub fn format_cell_display(cell: &Cell, preset: impl Borrow<LocalePreset>) -> St
     if cell.excluded && !base.is_empty() { format!("{base}*") } else { base }
 }
 
-/// Parse a user-entered localized numeric string into a finite `f64`.
+fn normalize_custom_minus(raw: &str, preset_minus: &str) -> String {
+    if preset_minus.is_empty() || preset_minus == "-" || preset_minus == "\u{2212}" {
+        return raw.to_owned();
+    }
+    raw.replace(preset_minus, "-")
+}
+
+/// Parse a user-entered localized numeric string into a finite `f64`, sharing the same rules
+/// as `curvebook_doc::parse_import_number` (`CB-125`).
 ///
 /// Formulas starting with `=` return `None` so callers preserve formula expressions verbatim
 /// without corrupting commas or numbers inside formulas.
@@ -518,34 +526,8 @@ pub fn parse_localized_number_input(raw: &str, preset: impl Borrow<LocalePreset>
     if trimmed.is_empty() || trimmed.starts_with('=') {
         return None;
     }
-
-    let (neg, body) = split_leading_sign(trimmed, &preset.minus_sign);
-    if body.is_empty() {
-        return None;
-    }
-
-    let (mantissa, exp_suffix) = match body.find(['e', 'E']) {
-        Some(idx) => {
-            let m = body.get(..idx)?;
-            let exp_body = body.get(idx + 1..)?;
-            let normalized_exp = normalize_exponent_suffix(exp_body, &preset.minus_sign)?;
-            (m, Some(normalized_exp))
-        }
-        None => (body, None),
-    };
-
-    let ascii_mantissa = normalize_mantissa(mantissa, preset)?;
-    let mut normalized = String::new();
-    if neg {
-        normalized.push('-');
-    }
-    normalized.push_str(&ascii_mantissa);
-    if let Some(exp) = exp_suffix {
-        normalized.push('e');
-        normalized.push_str(&exp);
-    }
-
-    normalized.parse::<f64>().ok().filter(|v| v.is_finite())
+    let normalized = normalize_custom_minus(trimmed, &preset.minus_sign);
+    parse_import_number(&normalized, preset.decimal_separator, preset.thousands_separator)
 }
 
 fn format_localized_f64(value: f64, preset: &LocalePreset) -> String {
@@ -558,130 +540,6 @@ fn format_localized_f64(value: f64, preset: &LocalePreset) -> String {
         text = text.replace('.', &preset.decimal_separator.to_string());
     }
     text
-}
-
-fn split_leading_sign<'a>(s: &'a str, preset_minus: &str) -> (bool, &'a str) {
-    if !preset_minus.is_empty()
-        && let Some(rest) = s.strip_prefix(preset_minus)
-    {
-        return (true, rest);
-    }
-    if let Some(rest) = s.strip_prefix('\u{2212}') {
-        return (true, rest);
-    }
-    if let Some(rest) = s.strip_prefix('-') {
-        return (true, rest);
-    }
-    if let Some(rest) = s.strip_prefix('+') {
-        return (false, rest);
-    }
-    (false, s)
-}
-
-fn normalize_exponent_suffix(exp_body: &str, preset_minus: &str) -> Option<String> {
-    if exp_body.is_empty() {
-        return None;
-    }
-    let (exp_neg, digits) = split_leading_sign(exp_body, preset_minus);
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    Some(if exp_neg { format!("-{digits}") } else { digits.to_owned() })
-}
-
-fn normalize_mantissa(mantissa: &str, preset: &LocalePreset) -> Option<String> {
-    let dec = preset.decimal_separator;
-    let dec_count = mantissa.chars().filter(|&c| c == dec).count();
-    if dec_count > 1 {
-        return None;
-    }
-
-    if dec_count == 1 {
-        let (int_raw, frac_raw) = mantissa.split_once(dec)?;
-        if (int_raw.is_empty() && frac_raw.is_empty()) || !frac_raw.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let clean_int = if int_raw.is_empty() {
-            String::new()
-        } else {
-            let mut seps = Vec::with_capacity(5);
-            if let Some(t) = preset.thousands_separator
-                && t != dec
-            {
-                seps.push(t);
-            }
-            for fallback in [' ', '\u{00a0}', '\u{202f}', if dec == ',' { '.' } else { ',' }] {
-                if fallback != dec && !seps.contains(&fallback) {
-                    seps.push(fallback);
-                }
-            }
-            strip_thousands_grouping(int_raw, &seps)?
-        };
-        return Some(format!("{clean_int}.{frac_raw}"));
-    }
-
-    if mantissa.bytes().all(|b| b.is_ascii_digit()) {
-        return (!mantissa.is_empty()).then(|| mantissa.to_owned());
-    }
-
-    let mut plain_seps = Vec::with_capacity(4);
-    if let Some(t) = preset.thousands_separator
-        && t != dec
-    {
-        plain_seps.push(t);
-    }
-    for space in [' ', '\u{00a0}', '\u{202f}'] {
-        if !plain_seps.contains(&space) {
-            plain_seps.push(space);
-        }
-    }
-    if let Some(clean_int) = strip_thousands_grouping(mantissa, &plain_seps) {
-        return Some(clean_int);
-    }
-
-    if dec == ',' && preset.thousands_separator != Some('.') && mantissa.chars().filter(|&c| c == '.').count() == 1 {
-        let (int_raw, frac_raw) = mantissa.split_once('.')?;
-        let valid_parts = !(int_raw.is_empty() && frac_raw.is_empty())
-            && int_raw.bytes().all(|b| b.is_ascii_digit())
-            && frac_raw.bytes().all(|b| b.is_ascii_digit());
-        if valid_parts {
-            return Some(mantissa.to_owned());
-        }
-    }
-
-    None
-}
-
-fn strip_thousands_grouping(int_part: &str, allowed_seps: &[char]) -> Option<String> {
-    if int_part.is_empty() {
-        return None;
-    }
-    if int_part.bytes().all(|b| b.is_ascii_digit()) {
-        return Some(int_part.to_owned());
-    }
-    for &sep in allowed_seps {
-        if !int_part.contains(sep) {
-            continue;
-        }
-        let mut parts = int_part.split(sep);
-        let first = parts.next()?;
-        if first.is_empty() || first.len() > 3 || !first.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let mut out = String::from(first);
-        let mut group_count = 0usize;
-        for part in parts {
-            if part.len() != 3 || !part.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            out.push_str(part);
-            group_count += 1;
-        }
-        if group_count > 0 {
-            return Some(out);
-        }
-    }
-    None
 }
 
 fn validate_cell_for_archetype(sheet: &DataSheet, coord: GridCellCoord, cell: &Cell) -> Option<String> {
@@ -737,15 +595,41 @@ pub(crate) fn cell_existing_text(cell: Option<&Cell>) -> String {
 }
 
 pub(crate) fn parse_grid_scalar_value(final_text: &str, preset: &LocalePreset) -> Value {
-    if final_text.starts_with('*') {
-        Value::String(final_text.to_owned())
-    } else if let Some(num) = parse_localized_number_input(final_text, preset)
-        && num.is_finite()
-    {
-        json!(num)
-    } else {
-        Value::String(final_text.to_owned())
+    let trimmed = final_text.trim();
+    if trimmed.is_empty() {
+        return Value::Null;
     }
+    if trimmed.starts_with('=') {
+        return Value::String(trimmed.to_owned());
+    }
+    let normalized = normalize_custom_minus(trimmed, &preset.minus_sign);
+    let cell = Cell::parse_import_token_with_thousands(&normalized, preset.decimal_separator, preset.thousands_separator, true);
+    match cell.value {
+        CellValue::Empty => Value::Null,
+        CellValue::Number(num) if cell.excluded => json!({ "value": num, "excluded": true }),
+        CellValue::Number(num) => json!(num),
+        CellValue::Text(text) if cell.excluded => json!({ "value": text, "excluded": true }),
+        CellValue::Text(_) => Value::String(final_text.to_owned()),
+    }
+}
+
+/// Build `table.paste` / `table.pasteTranspose` parameters honoring the active locale's decimal
+/// separator and defaulting tab-free clipboard pastes (such as period-decimal thousands-grouped
+/// single columns `1,234\n2,345`) to single-column `\t` rather than comma splitting (`CB-125`, `CB-126`).
+pub(crate) fn build_grid_paste_params(sheet_id: &SheetId, raw_text: &str, anchor: GridCellCoord, preset: &LocalePreset) -> Value {
+    let clean_clip = raw_text.strip_prefix('\u{FEFF}').unwrap_or(raw_text).replace('\0', "");
+    let dec = if preset.decimal_separator == ',' { ',' } else { '.' };
+    let delim = if dec == ',' && !clean_clip.contains('\t') && clean_clip.contains(';') { ";" } else { "\t" };
+    json!({
+        "sheet_id": sheet_id.as_str(),
+        "text": clean_clip,
+        "start_row": anchor.row,
+        "start_col": anchor.col,
+        "start_subcol": anchor.subcol,
+        "delimiter": delim,
+        "decimal_separator": dec.to_string(),
+        "propagate_title_header": false,
+    })
 }
 
 pub(crate) fn parse_grid_cell_widget_id(wid: &str) -> Option<GridCellCoord> {

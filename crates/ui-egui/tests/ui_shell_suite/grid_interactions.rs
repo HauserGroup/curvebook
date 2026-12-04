@@ -3552,3 +3552,77 @@ fn r10_8_w7_staged_i18n_all_locales_and_rtl_parity() -> TestRes {
     }
     Ok(())
 }
+
+#[test]
+fn cb125_cb126_period_no_tab_paste_delimiter_and_typed_vs_pasted_locale_parity() -> TestRes {
+    // CB-126: In period-decimal locale ("en"), pasting no-tab formatted/thousands-grouped numbers
+    // keeps all values in one column (`delimiter: "\t"`) across both shortcut & GridPasteFromClipboard paths.
+    let (mut app, col_sid) = seed_column_app(
+        &[("A", &[0.0, 0.0, 0.0, 0.0, 0.0]), ("B", &[0.0, 0.0, 0.0, 0.0, 0.0]), ("C", &[0.0, 0.0, 0.0, 0.0, 0.0])],
+        ColumnDesignHint::UnpairedReplicates,
+    );
+    app.execute_command("table.clearCells", json!({ "sheet_id": col_sid.as_str(), "all": true })).map_err(err_s)?;
+    app.set_locale("en");
+    let stub = Arc::new(StubPlatformClipboardAdapter::new());
+    app.set_clipboard_adapter(stub.clone());
+
+    stub.seed_text("1,234.5\n2,345.6");
+    app.grid.select_single_sync(GridCellCoord::new(0, 0, 0));
+    assert_eq!(key_down(&mut app, "v", cmd_key())?.action, "shortcut:table.paste");
+    let ds_en = ds(&app, col_sid.as_str())?;
+    assert_eq!(cell_number(ds_en, 0, 0), Some(1234.5));
+    assert_eq!(cell_number(ds_en, 1, 0), Some(2345.6));
+    assert!(cell_empty(ds_en, 0, 1) && cell_empty(ds_en, 1, 1), "must NOT split thousands-grouped values into col 1");
+
+    // Also verify `GridPasteFromClipboard` intent honors locale decimal and keeps `1,234\n2,345` in col 0.
+    stub.seed_text("1,234\n2,345");
+    let mut intents = PendingUiIntents::new();
+    intents.push(UiIntent::GridPasteFromClipboard { start_coord: Some(GridCellCoord::new(2, 0, 0)) });
+    intents.commit_if_settled(&mut app, false).map_err(err_s)?;
+    let ds_en2 = ds(&app, col_sid.as_str())?;
+    assert!(cell_empty(ds_en2, 2, 1) && cell_empty(ds_en2, 3, 1), "must NOT split `1,234` across columns");
+
+    // `1,23` in EN must remain Text both when pasted via GridPasteFromClipboard and when typed inline.
+    stub.seed_text("1,23\n4,56");
+    intents.push(UiIntent::GridPasteFromClipboard { start_coord: Some(GridCellCoord::new(0, 1, 0)) });
+    intents.commit_if_settled(&mut app, false).map_err(err_s)?;
+    let ds_en3 = ds(&app, col_sid.as_str())?;
+    assert_eq!(ds_en3.cell(CellCoord::new(0, 1, 0)).map(|c| &c.value), Some(&CellValue::Text(String::from("1,23"))));
+
+    // CB-125: Typed vs pasted parity for `1,234,567` (EN), `*45,6` / `45,6*` / `1.234.567` / `- 1,5` (DE).
+    app.inline_editor.begin(
+        curvebook_ui_egui::InlineEditorTarget::GridCell { sheet_id: col_sid.clone(), coord: GridCellCoord::new(4, 0, 0) },
+        String::new(),
+    );
+    app.inline_editor.buffer = String::from("1,234,567");
+    let mut ed = std::mem::take(&mut app.inline_editor);
+    let intent = ed.take_commit_intent(&app).ok_or("take_commit_intent")?;
+    assert_eq!(intent.command_id, "table.setCell");
+    app.execute_command(&intent.command_id, intent.params).map_err(err_s)?;
+    assert_eq!(cell_number(ds(&app, col_sid.as_str())?, 4, 0), Some(1234567.0));
+
+    app.set_locale("de");
+    for (row, typed_tok) in [(0, "45,6*"), (1, "*12,5"), (2, "1.234.567"), (3, "- 1,5")] {
+        app.inline_editor.begin(
+            curvebook_ui_egui::InlineEditorTarget::GridCell { sheet_id: col_sid.clone(), coord: GridCellCoord::new(row, 2, 0) },
+            String::new(),
+        );
+        app.inline_editor.buffer = String::from(typed_tok);
+        let mut ed_de = std::mem::take(&mut app.inline_editor);
+        let intent = ed_de.take_commit_intent(&app).ok_or("take_commit_intent de")?;
+        app.execute_command(&intent.command_id, intent.params).map_err(err_s)?;
+    }
+    stub.seed_text("45,6*\n*12,5\n1.234.567\n- 1,5");
+    app.grid.select_single_sync(GridCellCoord::new(0, 1, 0));
+    let _ = key_down(&mut app, "v", cmd_key())?;
+
+    let ds_de = ds(&app, col_sid.as_str())?;
+    for row in 0..4 {
+        assert_eq!(
+            ds_de.cell(CellCoord::new(row, 2, 0)),
+            ds_de.cell(CellCoord::new(row, 1, 0)),
+            "typed vs pasted mismatch at DE row {row}"
+        );
+    }
+    Ok(())
+}

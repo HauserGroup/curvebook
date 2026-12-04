@@ -363,16 +363,7 @@ impl InlineEditorState {
 }
 
 fn parse_inline_cell_input(app: &UiApp, text: String) -> Value {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        Value::Null
-    } else if trimmed.starts_with('=') {
-        Value::String(trimmed.to_owned())
-    } else if let Some(num) = parse_localized_number_input(trimmed, &app.locale_preset) {
-        json!(num)
-    } else {
-        Value::String(text)
-    }
+    crate::grid_view::parse_grid_scalar_value(&text, &app.locale_preset)
 }
 
 /// In-memory virtual workspace directory abstraction for sandboxed/headless hosts (`QOL-10`).
@@ -2140,23 +2131,7 @@ fn try_handle_workspace_paste_shortcut(app: &mut UiApp) -> Result<Option<UiEvent
         }));
     }
     let anchor = app.grid.active_cell_for_sheet(&ds_id).unwrap_or(GridCellCoord::new(0, 0, 0));
-    let decimal_sep = app.locale_preset.decimal_separator;
-    let mut paste_params = json!({
-        "sheet_id": ds_id.as_str(),
-        "text": clip,
-        "decimal_separator": decimal_sep.to_string(),
-        "start_row": anchor.row,
-        "start_col": anchor.col,
-        "start_subcol": anchor.subcol,
-        "propagate_title_header": false,
-    });
-    if decimal_sep == ','
-        && !clip.contains('\t')
-        && !clip.contains(';')
-        && let Some(obj) = paste_params.as_object_mut()
-    {
-        obj.insert(String::from("delimiter"), json!("\t"));
-    }
+    let paste_params = crate::grid_view::build_grid_paste_params(&ds_id, &clip, anchor, &app.locale_preset);
     let res = execute_engine_value(app, "table.paste", paste_params)?;
     app.grid.refresh_selection_stats(app.session.document());
     Ok(Some(UiEventOutcome {

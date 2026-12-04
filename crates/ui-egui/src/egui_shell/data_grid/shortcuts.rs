@@ -236,22 +236,7 @@ fn handle_multi_clipboard_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &m
         });
         if let Some(clip) = x_fallback {
             let anchor = active_for_sheet.unwrap_or(GridCellCoord::new(0, 0, 0));
-            let dec = app.locale_preset.decimal_separator;
-            let delim = if dec == ',' && !clip.contains('\t') { if clip.contains(';') { ";" } else { "\t" } } else { "\t" };
-            let mut paste_params = json!({
-                "sheet_id": ds.id.as_str(),
-                "text": clip,
-                "start_row": anchor.row,
-                "start_col": anchor.col,
-                "start_subcol": anchor.subcol,
-                "decimal_separator": dec.to_string(),
-                "propagate_title_header": false,
-            });
-            if (clip.contains('\t') || dec == ',')
-                && let Some(obj) = paste_params.as_object_mut()
-            {
-                obj.insert(String::from("delimiter"), json!(delim));
-            }
+            let paste_params = crate::grid_view::build_grid_paste_params(&ds.id, &clip, anchor, &app.locale_preset);
             fstate.intents.push_engine("table.paste", paste_params);
             return true;
         }
