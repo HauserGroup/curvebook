@@ -66,6 +66,7 @@ pub(super) fn render_data_point_drill_back_studio(
             label: &back_lbl,
             tooltip: tr(locale, "studio.tip.drill_clear"),
             selected: false,
+            pick_one: false,
             enabled: ctx_in.enabled,
             primary: false,
             widget_id: "inspector.drill_back.back",
@@ -106,7 +107,7 @@ pub(super) fn render_data_point_drill_back_studio(
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
             let small = tokens.metrics.font_ui_small_pt;
-            ui.label(egui::RichText::new(src_title).size(12.0).strong().color(tokens.text_strong));
+            ui.label(egui::RichText::new(src_title).font(super::super::fonts::section_heading_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
             ui.label(
                 egui::RichText::new(format!(
                     "{} {}  •  {} {}  •  {} {}",
@@ -168,6 +169,7 @@ pub(super) fn render_data_point_drill_back_studio(
             label: exclude_lbl,
             tooltip: tr(locale, "studio.tip.drill_exclude"),
             selected: currently_excluded,
+            pick_one: false,
             enabled: exclude_enabled,
             primary: false,
             widget_id: "inspector.drill_back.toggle_exclude",
@@ -206,6 +208,7 @@ pub(super) fn render_data_point_drill_back_studio(
             label: tr(locale, "inspector.drill_back.format_point"),
             tooltip: tr(locale, "studio.tip.drill_format_point"),
             selected: false,
+            pick_one: false,
             enabled: format_enabled,
             primary: false,
             widget_id: "inspector.drill_back.format_point",
@@ -242,6 +245,7 @@ pub(super) fn render_data_point_drill_back_studio(
             label: tr(tokens.locale, "inspector.drill_back.go"),
             tooltip: tr(locale, "studio.tip.drill_jump"),
             selected: false,
+            pick_one: false,
             enabled: ctx_in.enabled && src_exists,
             primary: true,
             widget_id: "inspector.drill_back.jump",

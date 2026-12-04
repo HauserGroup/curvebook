@@ -344,7 +344,8 @@ fn desktop_host_unified_request_menu_shortcut_palette_drop_parity() -> Result<()
             }
             1 => h.open_menu_item("menu.file", Some("menu.file.import"), "menu.ui.import.data.open")?,
             2 => {
-                let _ = h.key_down(egui::Key::I, cmd_mods);
+                let cmd_alt_mods = egui::Modifiers { alt: true, ..cmd_mods };
+                let _ = h.key_down(egui::Key::I, cmd_alt_mods);
             }
             3 => {
                 let _ = h.key_down(egui::Key::K, cmd_mods);

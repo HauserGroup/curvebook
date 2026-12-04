@@ -13,7 +13,7 @@ use egui::{CornerRadius, Id, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use serde_json::json;
 
 use crate::UiApp;
-use crate::egui_shell::ui_kit::{ChoiceRowSpec, TooltipMode, choice_row};
+use crate::egui_shell::ui_kit::{SegmentedOption, SwitchRowSpec, TooltipMode, segmented_control, switch_row};
 use crate::egui_shell::unit_spinners::ScrubUnitFieldConfig;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, rgba8_to_color32, widgets};
 use crate::grid_view::parse_localized_number_input;
@@ -142,6 +142,7 @@ pub(super) fn render_heatmap_advanced(
                     tooltip: tr(locale, "studio.tip.heatmap_colormap"),
                     max_w: 148.0,
                     selected: cur_cmap == cmap,
+                    pick_one: true,
                     enabled: ctx_in.enabled,
                     border_override: None,
                     widget_id: &format!("inspector.graph.heatmap.cmap.{cmap:?}"),
@@ -181,17 +182,17 @@ pub(super) fn render_heatmap_advanced(
     );
 
     ui.add_space(gap);
-    if choice_row(
+    if switch_row(
         ui,
         tokens,
         meta,
-        ChoiceRowSpec {
+        SwitchRowSpec {
             widget_id: "inspector.graph.heatmap.reversed",
             label: tr(locale, "fg.heatmap.reverse"),
             checked: cur_rev,
-            is_radio: false,
             enabled: ctx_in.enabled,
             disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+            tooltip: None,
             font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::Workspace,
@@ -203,17 +204,17 @@ pub(super) fn render_heatmap_advanced(
         intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": enc }));
     }
 
-    if choice_row(
+    if switch_row(
         ui,
         tokens,
         meta,
-        ChoiceRowSpec {
+        SwitchRowSpec {
             widget_id: "inspector.graph.heatmap.auto_range",
             label: tr(locale, "fg.heatmap.auto_bounds"),
             checked: state.graph_inspector.heatmap_auto_range,
-            is_radio: false,
             enabled: ctx_in.enabled,
             disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+            tooltip: None,
             font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::Workspace,
@@ -306,17 +307,17 @@ pub(super) fn render_heatmap_advanced(
     let mut hm_labels = state.overlay_heatmap_labels(&gs.id, raw_hm_labels);
     let mut hm_labels_dirty = false;
     let mut hm_x_axis_angle: Option<f64> = None;
-    if choice_row(
+    if switch_row(
         ui,
         tokens,
         meta,
-        ChoiceRowSpec {
+        SwitchRowSpec {
             widget_id: "inspector.graph.heatmap.annotate_cells",
             label: tr(locale, "fg.heatmap.annotate_cells"),
             checked: hm_labels.annotate_cells,
-            is_radio: false,
             enabled: ctx_in.enabled,
             disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+            tooltip: None,
             font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::Workspace,
@@ -330,101 +331,60 @@ pub(super) fn render_heatmap_advanced(
 
     ui.add_space(gap);
     widgets::dim_name(ui, tr(locale, "r13.heatmap.row_labels"));
-    ui.horizontal_wrapped(|row| {
-        row.spacing_mut().item_spacing = Vec2::splat(gap);
-        for (slug, key, mode) in [
-            ("titles", "r13.heatmap.row_titles", HeatmapRowLabelMode::RowTitles),
-            ("numbers", "r13.heatmap.row_numbers", HeatmapRowLabelMode::RowNumbers),
-            ("none", "r13.common.none", HeatmapRowLabelMode::None),
-        ] {
-            if studio_chip(
-                row,
-                tokens,
-                meta,
-                &StudioChipSpec {
-                    label: tr(locale, key),
-                    tooltip: tr(locale, "studio.tip.heatmap_row_labels"),
-                    max_w: 116.0,
-                    selected: hm_labels.row_labels == mode,
-                    enabled: ctx_in.enabled,
-                    border_override: None,
-                    widget_id: &format!("inspector.graph.heatmap.row_labels.{slug}"),
-                    role: "button",
-                    command_id: Some("graph.setSpec"),
-                    disabled_reason: None,
-                },
-            ) {
-                hm_labels.row_labels = mode;
-                hm_labels_dirty = true;
-            }
-        }
-    });
+    let row_modes = [
+        ("inspector.graph.heatmap.row_labels.titles", tr(locale, "r13.heatmap.row_titles"), HeatmapRowLabelMode::RowTitles),
+        ("inspector.graph.heatmap.row_labels.numbers", tr(locale, "r13.heatmap.row_numbers"), HeatmapRowLabelMode::RowNumbers),
+        ("inspector.graph.heatmap.row_labels.none", tr(locale, "r13.common.none"), HeatmapRowLabelMode::None),
+    ];
+    let row_opts: Vec<SegmentedOption<'_>> = row_modes
+        .iter()
+        .map(|&(wid, lbl, _)| SegmentedOption { widget_id: wid, label: lbl, tooltip: Some(tr(locale, "studio.tip.heatmap_row_labels")), value: None })
+        .collect();
+    let active_row = row_modes.iter().position(|(_, _, m)| *m == hm_labels.row_labels).unwrap_or(usize::MAX);
+    if let Some(chosen) = segmented_control(ui, tokens, meta, &row_opts, active_row, ctx_in.enabled, ZLayer::Workspace) {
+        hm_labels.row_labels = row_modes[chosen].2;
+        hm_labels_dirty = true;
+    }
 
     ui.add_space(gap);
     widgets::dim_name(ui, tr(locale, "r13.heatmap.col_labels"));
-    ui.horizontal_wrapped(|row| {
-        row.spacing_mut().item_spacing = Vec2::splat(gap);
-        for (slug, key, mode) in [
-            ("titles", "r13.heatmap.col_titles", HeatmapColumnLabelMode::ColumnTitles),
-            ("letters", "r13.heatmap.col_letters", HeatmapColumnLabelMode::ColumnLetters),
-            ("none", "r13.common.none", HeatmapColumnLabelMode::None),
-        ] {
-            if studio_chip(
-                row,
-                tokens,
-                meta,
-                &StudioChipSpec {
-                    label: tr(locale, key),
-                    tooltip: tr(locale, "studio.tip.heatmap_col_labels"),
-                    max_w: 124.0,
-                    selected: hm_labels.column_labels == mode,
-                    enabled: ctx_in.enabled,
-                    border_override: None,
-                    widget_id: &format!("inspector.graph.heatmap.col_labels.{slug}"),
-                    role: "button",
-                    command_id: Some("graph.setSpec"),
-                    disabled_reason: None,
-                },
-            ) {
-                hm_labels.column_labels = mode;
-                hm_labels_dirty = true;
-            }
-        }
-    });
+    let col_modes = [
+        ("inspector.graph.heatmap.col_labels.titles", tr(locale, "r13.heatmap.col_titles"), HeatmapColumnLabelMode::ColumnTitles),
+        ("inspector.graph.heatmap.col_labels.letters", tr(locale, "r13.heatmap.col_letters"), HeatmapColumnLabelMode::ColumnLetters),
+        ("inspector.graph.heatmap.col_labels.none", tr(locale, "r13.common.none"), HeatmapColumnLabelMode::None),
+    ];
+    let col_opts: Vec<SegmentedOption<'_>> = col_modes
+        .iter()
+        .map(|&(wid, lbl, _)| SegmentedOption { widget_id: wid, label: lbl, tooltip: Some(tr(locale, "studio.tip.heatmap_col_labels")), value: None })
+        .collect();
+    let active_col = col_modes.iter().position(|(_, _, m)| *m == hm_labels.column_labels).unwrap_or(usize::MAX);
+    if let Some(chosen) = segmented_control(ui, tokens, meta, &col_opts, active_col, ctx_in.enabled, ZLayer::Workspace) {
+        hm_labels.column_labels = col_modes[chosen].2;
+        hm_labels_dirty = true;
+    }
 
     ui.add_space(gap);
     widgets::dim_name(ui, tr(locale, "fg.heatmap.tick_angle"));
-    ui.horizontal_wrapped(|row| {
-        row.spacing_mut().item_spacing = Vec2::splat(gap);
-        for (lbl, deg, angle_variant) in [
-            ("0°", 0.0_f64, HeatmapColumnLabelAngle::Horizontal0),
-            ("45°", 45.0_f64, HeatmapColumnLabelAngle::Angled45),
-            ("90°", 90.0_f64, HeatmapColumnLabelAngle::Vertical90),
-        ] {
-            let selected = hm_labels.column_angle == angle_variant;
-            if studio_chip(
-                row,
-                tokens,
-                meta,
-                &StudioChipSpec {
-                    label: lbl,
-                    tooltip: tr(locale, "studio.tip.heatmap_rotate_cols"),
-                    max_w: 64.0,
-                    selected,
-                    enabled: ctx_in.enabled,
-                    border_override: None,
-                    widget_id: &format!("inspector.graph.heatmap.angle.{}", deg as i32),
-                    role: "button",
-                    command_id: Some("graph.setSpec"),
-                    disabled_reason: None,
-                },
-            ) {
-                hm_labels.column_angle = angle_variant;
-                hm_labels_dirty = true;
-                hm_x_axis_angle = Some(deg);
-            }
-        }
-    });
+    let angle_modes = [
+        ("inspector.graph.heatmap.angle.0", "0°", 0.0_f64, HeatmapColumnLabelAngle::Horizontal0),
+        ("inspector.graph.heatmap.angle.45", "45°", 45.0_f64, HeatmapColumnLabelAngle::Angled45),
+        ("inspector.graph.heatmap.angle.90", "90°", 90.0_f64, HeatmapColumnLabelAngle::Vertical90),
+    ];
+    let angle_opts: Vec<SegmentedOption<'_>> = angle_modes
+        .iter()
+        .map(|&(wid, lbl, _, _)| SegmentedOption {
+            widget_id: wid,
+            label: lbl,
+            tooltip: Some(tr(locale, "studio.tip.heatmap_rotate_cols")),
+            value: None,
+        })
+        .collect();
+    let active_angle = angle_modes.iter().position(|(_, _, _, a)| *a == hm_labels.column_angle).unwrap_or(usize::MAX);
+    if let Some(chosen) = segmented_control(ui, tokens, meta, &angle_opts, active_angle, ctx_in.enabled, ZLayer::Workspace) {
+        hm_labels.column_angle = angle_modes[chosen].3;
+        hm_labels_dirty = true;
+        hm_x_axis_angle = Some(angle_modes[chosen].2);
+    }
 
     ui.add_space(gap);
     let gap_cfg = ScrubUnitFieldConfig {
@@ -610,45 +570,36 @@ pub(super) fn render_mv_advanced(
     widgets::subheader_name(ui, tr(locale, "inspector.mv.channels"));
     let is_bubble = matches!(enc.plot_mode, MultivariatePlotMode::BubbleScatter);
     let is_cat_summary = matches!(enc.plot_mode, MultivariatePlotMode::CategoricalSummary { .. });
-    ui.horizontal_wrapped(|row| {
-        row.spacing_mut().item_spacing = Vec2::splat(gap);
-        if studio_chip(
-            row,
-            tokens,
-            meta,
-            &StudioChipSpec {
-                label: tr(locale, "fg.mv.bubble_scatter"),
-                tooltip: tr(locale, "studio.tip.mv_bubble_scatter"),
-                max_w: 148.0,
-                selected: is_bubble,
-                enabled: ctx_in.enabled,
-                border_override: None,
-                widget_id: "inspector.graph.mv.plot_mode.bubble_scatter",
-                role: "button",
-                command_id: Some("graph.setSpec"),
-                disabled_reason: None,
-            },
-        ) {
-            enc.plot_mode = MultivariatePlotMode::BubbleScatter;
-            enc_changed = true;
+    let plot_mode_opts = [
+        SegmentedOption {
+            widget_id: "inspector.graph.mv.plot_mode.bubble_scatter",
+            label: tr(locale, "fg.mv.bubble_scatter"),
+            tooltip: Some(tr(locale, "studio.tip.mv_bubble_scatter")),
+            value: None,
+        },
+        SegmentedOption {
+            widget_id: "inspector.graph.mv.plot_mode.categorical_summary",
+            label: tr(locale, "fg.mv.categorical_summary"),
+            tooltip: Some(tr(locale, "studio.tip.mv_cat_summary")),
+            value: None,
+        },
+    ];
+    let active_plot_mode = if is_bubble {
+        0
+    } else if is_cat_summary {
+        1
+    } else {
+        usize::MAX
+    };
+    if let Some(chosen) = segmented_control(ui, tokens, meta, &plot_mode_opts, active_plot_mode, ctx_in.enabled, ZLayer::Workspace) {
+        if matches!(enc.plot_mode, MultivariatePlotMode::CategoricalSummary { .. }) {
+            state.graph_inspector.saved_mv_cat_summary.insert(gs.id.clone(), enc.plot_mode.clone());
         }
-        if studio_chip(
-            row,
-            tokens,
-            meta,
-            &StudioChipSpec {
-                label: tr(locale, "fg.mv.categorical_summary"),
-                tooltip: tr(locale, "studio.tip.mv_cat_summary"),
-                max_w: 164.0,
-                selected: is_cat_summary,
-                enabled: ctx_in.enabled,
-                border_override: None,
-                widget_id: "inspector.graph.mv.plot_mode.categorical_summary",
-                role: "button",
-                command_id: Some("graph.setSpec"),
-                disabled_reason: None,
-            },
-        ) {
+        if chosen == 0 {
+            enc.plot_mode = MultivariatePlotMode::BubbleScatter;
+        } else if let Some(saved) = state.graph_inspector.saved_mv_cat_summary.get(&gs.id).cloned() {
+            enc.plot_mode = saved;
+        } else {
             let swatch = gs.spec.palette.color_at(0);
             enc.plot_mode = MultivariatePlotMode::CategoricalSummary {
                 gdo: GraphicalDataObject::BoxAndWhisker {
@@ -660,9 +611,9 @@ pub(super) fn render_mv_advanced(
                 },
                 y_error_bars: None,
             };
-            enc_changed = true;
         }
-    });
+        enc_changed = true;
+    }
 
     // X / Y variables
     ui.add_space(gap);
@@ -687,6 +638,7 @@ pub(super) fn render_mv_advanced(
                 tooltip: tr(locale, "studio.tip.mv_cycle_x"),
                 max_w: 120.0,
                 selected: false,
+                pick_one: false,
                 enabled: ctx_in.enabled && !var_names.is_empty(),
                 border_override: None,
                 widget_id: "inspector.graph.mv.x_next",
@@ -709,6 +661,7 @@ pub(super) fn render_mv_advanced(
                 tooltip: tr(locale, "studio.tip.mv_cycle_y"),
                 max_w: 120.0,
                 selected: false,
+                pick_one: false,
                 enabled: ctx_in.enabled && !var_names.is_empty(),
                 border_override: None,
                 widget_id: "inspector.graph.mv.y_next",
@@ -724,114 +677,9 @@ pub(super) fn render_mv_advanced(
     });
 
     // Color channel mapping
-    ui.add_space(gap);
-    widgets::dim_name(ui, tr(locale, "inspector.mv.color_channel"));
-    let is_const = matches!(enc.color, ColorChannelMapping::Constant(_));
-    let is_cat = matches!(enc.color, ColorChannelMapping::Categorical { .. });
-    let is_cont = matches!(enc.color, ColorChannelMapping::Continuous { .. });
-    ui.horizontal_wrapped(|row| {
-        row.spacing_mut().item_spacing = Vec2::splat(gap);
-        if studio_chip(
-            row,
-            tokens,
-            meta,
-            &StudioChipSpec {
-                label: tr(locale, "inspector.mv.uniform"),
-                tooltip: tr(locale, "studio.tip.mv_color_const"),
-                max_w: 96.0,
-                selected: is_const,
-                enabled: ctx_in.enabled,
-                border_override: None,
-                widget_id: "inspector.graph.mv.color_constant",
-                role: "button",
-                command_id: Some("graph.setSpec"),
-                disabled_reason: None,
-            },
-        ) {
-            enc.color = ColorChannelMapping::Constant(gs.spec.palette.color_at(0));
-            state.graph_inspector.mv_clamp_error = None;
-            enc_changed = true;
-        }
-        if studio_chip(
-            row,
-            tokens,
-            meta,
-            &StudioChipSpec {
-                label: tr(locale, "inspector.mv.categorical"),
-                tooltip: tr(locale, "studio.tip.mv_color_cat"),
-                max_w: 116.0,
-                selected: is_cat,
-                enabled: ctx_in.enabled,
-                border_override: None,
-                widget_id: "inspector.graph.mv.color_categorical",
-                role: "button",
-                command_id: Some("graph.setSpec"),
-                disabled_reason: None,
-            },
-        ) {
-            enc.color = ColorChannelMapping::Categorical { column: enc.x_column, palette: gs.spec.palette, level_order_override: None };
-            state.graph_inspector.mv_clamp_error = None;
-            enc_changed = true;
-        }
-        if studio_chip(
-            row,
-            tokens,
-            meta,
-            &StudioChipSpec {
-                label: tr(locale, "inspector.mv.continuous"),
-                tooltip: tr(locale, "studio.tip.mv_color_cont"),
-                max_w: 116.0,
-                selected: is_cont,
-                enabled: ctx_in.enabled,
-                border_override: None,
-                widget_id: "inspector.graph.mv.color_continuous",
-                role: "button",
-                command_id: Some("graph.setSpec"),
-                disabled_reason: None,
-            },
-        ) {
-            enc.color = ColorChannelMapping::Continuous { column: enc.y_column, ramp: ColorRamp::default(), domain_clamp: None };
-            state.graph_inspector.mv_clamp_error = None;
-            enc_changed = true;
-        }
-        let col_btn_lbl = match &enc.color {
-            ColorChannelMapping::Categorical { column, .. } | ColorChannelMapping::Continuous { column, .. } => {
-                format!("{}: #{} {}", tr(locale, "inspector.graph.color"), column + 1, var_name(&var_names, *column, locale))
-            }
-            ColorChannelMapping::Constant(_) => tr(locale, "inspector.mv.next_color_col").to_owned(),
-        };
-        if studio_chip(
-            row,
-            tokens,
-            meta,
-            &StudioChipSpec {
-                label: &col_btn_lbl,
-                tooltip: tr(locale, "studio.tip.mv_cycle_color"),
-                max_w: 140.0,
-                selected: false,
-                enabled: ctx_in.enabled && (is_cat || is_cont) && !var_names.is_empty(),
-                border_override: None,
-                widget_id: "inspector.graph.mv.color_col_next",
-                role: "button",
-                command_id: Some("graph.setSpec"),
-                disabled_reason: (!is_cat && !is_cont).then_some(tr(locale, "studio.disabled.need_color_mapping")),
-            },
-        ) && !var_names.is_empty()
-        {
-            match &mut enc.color {
-                ColorChannelMapping::Categorical { column, level_order_override, .. } => {
-                    *column = (*column + 1) % var_names.len();
-                    *level_order_override = None;
-                    enc_changed = true;
-                }
-                ColorChannelMapping::Continuous { column, .. } => {
-                    *column = (*column + 1) % var_names.len();
-                    enc_changed = true;
-                }
-                ColorChannelMapping::Constant(_) => {}
-            }
-        }
-    });
+    if render_mv_color_channel_controls(ui, gs, &mut enc, &var_names, state, ctx_in, meta) {
+        enc_changed = true;
+    }
 
     // Categorical Level Ordering
     let (mut levels, level_is_x) = collect_mv_levels(doc, gs, &enc);
@@ -872,6 +720,7 @@ pub(super) fn render_mv_advanced(
                         tooltip: tr(locale, "studio.tip.mv_reorder_cat"),
                         max_w: 80.0,
                         selected: false,
+                        pick_one: false,
                         enabled: ctx_in.enabled,
                         border_override: None,
                         widget_id: wid,
@@ -901,17 +750,17 @@ pub(super) fn render_mv_advanced(
     // Layer Overlays
     ui.add_space(gap);
     widgets::dim_name(ui, tr(locale, "inspector.mv.layer_overlays"));
-    if choice_row(
+    if switch_row(
         ui,
         tokens,
         meta,
-        ChoiceRowSpec {
+        SwitchRowSpec {
             widget_id: "inspector.graph.mv.confidence_ellipses",
             label: tr(locale, "fg.mv.ellipses"),
             checked: enc.show_confidence_ellipses,
-            is_radio: false,
             enabled: ctx_in.enabled,
             disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+            tooltip: None,
             font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::Workspace,
@@ -922,17 +771,17 @@ pub(super) fn render_mv_advanced(
         enc.show_confidence_ellipses = !enc.show_confidence_ellipses;
         enc_changed = true;
     }
-    if choice_row(
+    if switch_row(
         ui,
         tokens,
         meta,
-        ChoiceRowSpec {
+        SwitchRowSpec {
             widget_id: "inspector.graph.mv.convex_hulls",
             label: tr(locale, "fg.mv.hulls"),
             checked: enc.show_convex_hulls,
-            is_radio: false,
             enabled: ctx_in.enabled,
             disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+            tooltip: None,
             font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::Workspace,
@@ -1036,6 +885,7 @@ pub(super) fn render_mv_advanced(
                 tooltip: tr(locale, "studio.tip.mv_clamp_color"),
                 max_w: 148.0,
                 selected: is_cont_now && state.graph_inspector.mv_out_of_range == InspectorMvOorPolicy::ClampToBounds,
+                pick_one: true,
                 enabled: ctx_in.enabled && is_cont_now,
                 border_override: None,
                 widget_id: "inspector.graph.mv.oor_clamp",
@@ -1063,6 +913,7 @@ pub(super) fn render_mv_advanced(
                 tooltip: tr(locale, "studio.tip.mv_clear_clamp"),
                 max_w: 160.0,
                 selected: is_cont_now && state.graph_inspector.mv_out_of_range == InspectorMvOorPolicy::Omit,
+                pick_one: true,
                 enabled: ctx_in.enabled && is_cont_now,
                 border_override: None,
                 widget_id: "inspector.graph.mv.oor_omit",
@@ -1087,6 +938,131 @@ pub(super) fn render_mv_advanced(
     }
 }
 
+fn render_mv_color_channel_controls(
+    ui: &mut egui::Ui,
+    gs: &GraphSheet,
+    enc: &mut MultivariateGraphEncoding,
+    var_names: &[String],
+    state: &mut TrailingStudioEguiState,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+) -> bool {
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let gap = tokens.metrics.space_xs;
+    let mut enc_changed = false;
+
+    ui.add_space(gap);
+    widgets::dim_name(ui, tr(locale, "inspector.mv.color_channel"));
+    let is_const = matches!(enc.color, ColorChannelMapping::Constant(_));
+    let is_cat = matches!(enc.color, ColorChannelMapping::Categorical { .. });
+    let is_cont = matches!(enc.color, ColorChannelMapping::Continuous { .. });
+    let color_opts = [
+        SegmentedOption {
+            widget_id: "inspector.graph.mv.color_constant",
+            label: tr(locale, "inspector.mv.uniform"),
+            tooltip: Some(tr(locale, "studio.tip.mv_color_const")),
+            value: None,
+        },
+        SegmentedOption {
+            widget_id: "inspector.graph.mv.color_categorical",
+            label: tr(locale, "inspector.mv.categorical"),
+            tooltip: Some(tr(locale, "studio.tip.mv_color_cat")),
+            value: None,
+        },
+        SegmentedOption {
+            widget_id: "inspector.graph.mv.color_continuous",
+            label: tr(locale, "inspector.mv.continuous"),
+            tooltip: Some(tr(locale, "studio.tip.mv_color_cont")),
+            value: None,
+        },
+    ];
+    let active_color = if is_const {
+        0
+    } else if is_cat {
+        1
+    } else if is_cont {
+        2
+    } else {
+        usize::MAX
+    };
+    if let Some(chosen) = segmented_control(ui, tokens, meta, &color_opts, active_color, ctx_in.enabled, ZLayer::Workspace) {
+        match &enc.color {
+            ColorChannelMapping::Constant(_) => {
+                state.graph_inspector.saved_mv_color_constant.insert(gs.id.clone(), enc.color.clone());
+            }
+            ColorChannelMapping::Categorical { .. } => {
+                state.graph_inspector.saved_mv_color_categorical.insert(gs.id.clone(), enc.color.clone());
+            }
+            ColorChannelMapping::Continuous { .. } => {
+                state.graph_inspector.saved_mv_color_continuous.insert(gs.id.clone(), enc.color.clone());
+            }
+        }
+        enc.color = match chosen {
+            0 => state
+                .graph_inspector
+                .saved_mv_color_constant
+                .get(&gs.id)
+                .cloned()
+                .unwrap_or_else(|| ColorChannelMapping::Constant(gs.spec.palette.color_at(0))),
+            1 => state.graph_inspector.saved_mv_color_categorical.get(&gs.id).cloned().unwrap_or(ColorChannelMapping::Categorical {
+                column: enc.x_column,
+                palette: gs.spec.palette,
+                level_order_override: None,
+            }),
+            _ => state.graph_inspector.saved_mv_color_continuous.get(&gs.id).cloned().unwrap_or_else(|| ColorChannelMapping::Continuous {
+                column: enc.y_column,
+                ramp: ColorRamp::default(),
+                domain_clamp: None,
+            }),
+        };
+        state.graph_inspector.mv_clamp_error = None;
+        enc_changed = true;
+    }
+    let is_cat = matches!(enc.color, ColorChannelMapping::Categorical { .. });
+    let is_cont = matches!(enc.color, ColorChannelMapping::Continuous { .. });
+    ui.add_space(gap);
+    let col_btn_lbl = match &enc.color {
+        ColorChannelMapping::Categorical { column, .. } | ColorChannelMapping::Continuous { column, .. } => {
+            format!("{}: #{} {}", tr(locale, "inspector.graph.color"), column + 1, var_name(var_names, *column, locale))
+        }
+        ColorChannelMapping::Constant(_) => tr(locale, "inspector.mv.next_color_col").to_owned(),
+    };
+    if studio_chip(
+        ui,
+        tokens,
+        meta,
+        &StudioChipSpec {
+            label: &col_btn_lbl,
+            tooltip: tr(locale, "studio.tip.mv_cycle_color"),
+            max_w: 180.0,
+            selected: false,
+            pick_one: false,
+            enabled: ctx_in.enabled && (is_cat || is_cont) && !var_names.is_empty(),
+            border_override: None,
+            widget_id: "inspector.graph.mv.color_col_next",
+            role: "button",
+            command_id: Some("graph.setSpec"),
+            disabled_reason: (!is_cat && !is_cont).then_some(tr(locale, "studio.disabled.need_color_mapping")),
+        },
+    ) && !var_names.is_empty()
+    {
+        match &mut enc.color {
+            ColorChannelMapping::Categorical { column, level_order_override, .. } => {
+                *column = (*column + 1) % var_names.len();
+                *level_order_override = None;
+                enc_changed = true;
+            }
+            ColorChannelMapping::Continuous { column, .. } => {
+                *column = (*column + 1) % var_names.len();
+                enc_changed = true;
+            }
+            ColorChannelMapping::Constant(_) => {}
+        }
+    }
+    enc_changed
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_mv_symbol_sizing_controls(
     ui: &mut egui::Ui,
@@ -1108,49 +1084,41 @@ fn render_mv_symbol_sizing_controls(
     ui.add_space(gap);
     widgets::dim_name(ui, tr(locale, "inspector.mv.symbol_sizing"));
     let is_var_size = matches!(enc.size, SizeChannelMapping::Variable { .. });
-    ui.horizontal_wrapped(|row| {
-        row.spacing_mut().item_spacing = Vec2::splat(gap);
-        if studio_chip(
-            row,
-            tokens,
-            meta,
-            &StudioChipSpec {
-                label: tr(locale, "inspector.mv.uniform"),
-                tooltip: tr(locale, "studio.tip.mv_fixed_radius"),
-                max_w: 96.0,
-                selected: !is_var_size,
-                enabled: ctx_in.enabled,
-                border_override: None,
-                widget_id: "inspector.graph.mv.size_uniform",
-                role: "button",
-                command_id: Some("graph.setSpec"),
-                disabled_reason: None,
-            },
-        ) {
-            enc.size = SizeChannelMapping::Constant { radius_pt: 5.0 };
-            enc_changed = true;
+    let size_opts = [
+        SegmentedOption {
+            widget_id: "inspector.graph.mv.size_uniform",
+            label: tr(locale, "inspector.mv.uniform"),
+            tooltip: Some(tr(locale, "studio.tip.mv_fixed_radius")),
+            value: None,
+        },
+        SegmentedOption {
+            widget_id: "inspector.graph.mv.size_variable",
+            label: tr(locale, "inspector.mv.continuous_var"),
+            tooltip: Some(tr(locale, "studio.tip.mv_scale_radius")),
+            value: None,
+        },
+    ];
+    let active_size = usize::from(is_var_size);
+    if let Some(chosen) = segmented_control(ui, tokens, meta, &size_opts, active_size, ctx_in.enabled, ZLayer::Workspace) {
+        match enc.size {
+            SizeChannelMapping::Constant { .. } => {
+                state.graph_inspector.saved_mv_size_constant.insert(gs.id.clone(), enc.size);
+            }
+            SizeChannelMapping::Variable { .. } => {
+                state.graph_inspector.saved_mv_size_variable.insert(gs.id.clone(), enc.size);
+            }
         }
-        if studio_chip(
-            row,
-            tokens,
-            meta,
-            &StudioChipSpec {
-                label: tr(locale, "inspector.mv.continuous_var"),
-                tooltip: tr(locale, "studio.tip.mv_scale_radius"),
-                max_w: 136.0,
-                selected: is_var_size,
-                enabled: ctx_in.enabled,
-                border_override: None,
-                widget_id: "inspector.graph.mv.size_variable",
-                role: "button",
-                command_id: Some("graph.setSpec"),
-                disabled_reason: None,
-            },
-        ) {
-            enc.size = SizeChannelMapping::Variable { column: enc.y_column, min_radius_pt: 2.5, max_radius_pt: 14.0 };
-            enc_changed = true;
-        }
-    });
+        enc.size = if chosen == 0 {
+            state.graph_inspector.saved_mv_size_constant.get(&gs.id).copied().unwrap_or(SizeChannelMapping::Constant { radius_pt: 5.0 })
+        } else {
+            state.graph_inspector.saved_mv_size_variable.get(&gs.id).copied().unwrap_or(SizeChannelMapping::Variable {
+                column: enc.y_column,
+                min_radius_pt: 2.5,
+                max_radius_pt: 14.0,
+            })
+        };
+        enc_changed = true;
+    }
 
     ui.add_space(gap);
     match enc.size {
@@ -1205,6 +1173,7 @@ fn render_mv_symbol_sizing_controls(
                     tooltip: tr(locale, "studio.tip.mv_cycle_size"),
                     max_w: 160.0,
                     selected: false,
+                    pick_one: false,
                     enabled: ctx_in.enabled && !var_names.is_empty(),
                     border_override: None,
                     widget_id: "inspector.graph.mv.size_col_next",

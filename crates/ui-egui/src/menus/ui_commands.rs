@@ -46,11 +46,71 @@ pub struct UiCommandSpec {
     pub rank: ActionRank,
 }
 
+/// Returns `true` when `command_id` opens a dialog, wizard, or file picker to collect more input
+/// before running (`docs/interface-design.md` I6.3).
+///
+/// Commands matching this predicate carry a trailing Unicode ellipsis (`…`, U+2026) on menu items
+/// and buttons. Commands that act immediately or merely show/hide a view or panel return `false`.
+#[must_use]
+pub fn command_needs_more_input(command_id: &str) -> bool {
+    matches!(
+        command_id,
+        "project.open"
+            | "file.open"
+            | "file.open_unpacked_dir"
+            | "project.merge"
+            | "project.saveAs"
+            | "file.save_as"
+            | "project.saveTemplate"
+            | "project.instantiateTemplate"
+            | "ui.import.data.open"
+            | "table.importPzfx"
+            | "table.importPrism"
+            | "table.importCsv"
+            | "table.importXlsx"
+            | "ui.import.reshape.open"
+            | "sheet.createData"
+            | "table.paste"
+            | "ui.export.figure.open"
+            | "ui.export.tableCsv.open"
+            | "ui.export.allTablesCsv.open"
+            | "ui.export.resultsCsv.open"
+            | "analysis.exportJson"
+            | "ui.export.pzfx.open"
+            | "ui.export.archive.open"
+            | "result.generateReport"
+            | "ui.print.open"
+            | "ui.sheet.find"
+            | "ui.grid.excludeWithReason"
+            | "app.preferences"
+            | "ui.graph.create.open"
+            | "ui.graph.insertModelEquation"
+            | "graph.insertImage"
+            | "layout.insertImage"
+            | "ui.table.simulateDistributions"
+            | "ui.table.convertArchetype.open"
+            | "ui.table.randomizeGroups"
+            | "ui.table.randomSampleRows"
+            | "ui.clonePipeline.open"
+            | "ui.analyze.open"
+            | "ui.editParams.open"
+            | "analysis.retargetData"
+            | "ui.powerWizard.open"
+            | "ui.changeGraphType.open"
+            | "ui.formatPoints.open"
+            | "ui.graph.pairwise.open"
+            | "ui.applyStyleFrom.open"
+            | "ui.layout.equalizeScaling.open"
+            | "ui.embeddedTable.format.open"
+            | "ui.image.format.open"
+    )
+}
+
 /// Front-end UI commands handled by the desktop shell (`curvebook-ui-egui`).
 pub const UI_COMMANDS: &[UiCommandSpec] = &[
     UiCommandSpec {
         id: "ui.navigator.toggle",
-        label: "Toggle Project Navigator",
+        label: "Project Navigator",
         shortcut: "Cmd+B",
         params_doc: "{}",
         summary: "Show or hide the left Project Navigator sheet tree.",
@@ -59,7 +119,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.inspector.toggle",
-        label: "Toggle Format Inspector",
+        label: "Format Inspector",
         shortcut: "Cmd+Shift+I",
         params_doc: "{}",
         summary: "Show or hide the right-hand Format Inspector drawer.",
@@ -77,7 +137,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.family.toggle",
-        label: "Toggle Family Strip",
+        label: "Family Pane",
         shortcut: "Cmd+Shift+L",
         params_doc: "{}",
         summary: "Show or hide the bottom linked-sheet Family Strip.",
@@ -95,7 +155,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.sheet.find",
-        label: "Find in Sheet",
+        label: "Find in Sheet\u{2026}",
         shortcut: "Cmd+F",
         params_doc: "{}",
         summary: "Open the floating Find bar to search cells, headers, or results in the active sheet.",
@@ -104,7 +164,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.analyze.open",
-        label: "Analyze",
+        label: "Analyze\u{2026}",
         shortcut: "Cmd+Shift+A",
         params_doc: "{\"sheet_id\":\"optional SheetId\"}",
         summary: "Open the scientific analysis wizard for the selected data sheet.",
@@ -113,8 +173,8 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.editParams.open",
-        label: "Change Analysis Parameters",
-        shortcut: "Cmd+Shift+P",
+        label: "Change Analysis Parameters\u{2026}",
+        shortcut: "Cmd+Alt+P",
         params_doc: "{\"sheet_id\":\"optional ResultSheetId\"}",
         summary: "Open the Change Analysis Parameters dialog for the active or specified result sheet.",
         beginner: "Reopen and edit statistical or curve-fitting parameters for the active result sheet.",
@@ -122,8 +182,8 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.changeGraphType.open",
-        label: "Change Graph Type",
-        shortcut: "Cmd+Shift+G",
+        label: "Change Graph Type\u{2026}",
+        shortcut: "Cmd+Alt+G",
         params_doc: "{\"sheet_id\":\"optional GraphSheetId\"}",
         summary: "Open the dialog to switch chart style or summary error bars.",
         beginner: "Change the active graph's plot family, bar mode, scatter overlay, or SD/SEM/CI error-bar style.",
@@ -131,7 +191,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.clonePipeline.open",
-        label: "Clone Analysis Pipeline",
+        label: "Clone Analysis Pipeline\u{2026}",
         shortcut: "",
         params_doc: "{\"sheet_id\":\"optional SheetId\"}",
         summary: "Open the wizard to clone a sheet and its downstream pipeline.",
@@ -167,7 +227,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.gallery.toggle",
-        label: "Toggle Sheet Gallery",
+        label: "Sheet Gallery",
         shortcut: "",
         params_doc: "{\"folder\":\"optional all|data|info|results|graphs|layouts\",\"open\":\"optional bool\"}",
         summary: "Show or hide the multi-sheet gallery thumbnail view.",
@@ -176,7 +236,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.rulers.toggle",
-        label: "Toggle Canvas Rulers",
+        label: "Canvas Rulers",
         shortcut: "",
         params_doc: "{\"unit\":\"optional pt|in|mm\",\"visible\":\"optional bool\"}",
         summary: "Toggle physical pt/in/mm rulers around the graph and layout canvas.",
@@ -248,7 +308,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.split.toggle",
-        label: "Toggle Split Workspace",
+        label: "Split Workspace",
         shortcut: "Cmd+\\",
         params_doc: "{\"enabled\":\"optional bool\",\"ratio\":\"optional 0.2..0.8\",\"primary_sheet_id\":\"optional SheetId\",\"secondary_sheet_id\":\"optional SheetId\"}",
         summary: "Show or resize a side-by-side split view of two sheets.",
@@ -279,7 +339,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         shortcut: "",
         params_doc: "{\"result_sheet_id\":\"optional ResultSheetId\"}",
         summary: "Deprecated under diagnostics-only policy; does not create sibling analyses or mutate the project.",
-        beginner: "Diagnostics remain observational only. Inspect Residuals/Diagnostics tabs or press Cmd+Shift+P to change test parameters explicitly.",
+        beginner: "Diagnostics remain observational only. Inspect Residuals/Diagnostics tabs or press Cmd+Alt+P to change test parameters explicitly.",
         rank: ActionRank::Overflow,
     },
     UiCommandSpec {
@@ -329,7 +389,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.grid.excludeWithReason",
-        label: "Exclude with Reason",
+        label: "Exclude with Reason\u{2026}",
         shortcut: "Cmd+Shift+E",
         params_doc: "{\"sheet_id\":\"optional SheetId\",\"reason_tag\":\"optional string\",\"note\":\"optional string\"}",
         summary: "Mark selected cells as excluded with a structured reason tag and note.",
@@ -338,7 +398,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.table.convertArchetype.open",
-        label: "Convert Table Format",
+        label: "Convert Table Format\u{2026}",
         shortcut: "",
         params_doc: "{\"sheet_id\":\"optional SheetId\"}",
         summary: "Open the non-destructive table format conversion preview dialog.",
@@ -347,8 +407,8 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.import.data.open",
-        label: "Import Data",
-        shortcut: "Cmd+I",
+        label: "Import Data\u{2026}",
+        shortcut: "Cmd+Alt+I",
         params_doc: "{\"path\":\"optional string\"}",
         summary: "Import spreadsheet data (.xlsx, .csv, .tsv) with live table preview.",
         beginner: "Choose a spreadsheet file, adjust worksheet, skipped rows, headers, and table type in one preview before importing.",
@@ -356,7 +416,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.import.reshape.open",
-        label: "Plate Map Editor",
+        label: "Plate Map Editor\u{2026}",
         shortcut: "",
         params_doc: "{\"mode\":\"optional Plate96|Plate384|TidyLongPivot\"}",
         summary: "Open the interactive microplate layout and dose-response editor.",
@@ -365,7 +425,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.print.open",
-        label: "Print",
+        label: "Print\u{2026}",
         shortcut: "Cmd+P",
         params_doc: "{\"sheet_id\":\"optional SheetId\",\"copies\":\"optional u16\",\"printer\":\"optional string\",\"spool\":\"optional bool\"}",
         summary: "Open the publication-scale Print Setup dialog for graphs and layouts.",
@@ -374,7 +434,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.powerWizard.open",
-        label: "Power and Sample Size",
+        label: "Power and Sample Size\u{2026}",
         shortcut: "",
         params_doc: "{\"family\":\"optional PowerTestFamily\"}",
         summary: "Open the interactive 4-stage Power and Sample Size Wizard.",
@@ -383,7 +443,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.formatPoints.open",
-        label: "Format Selected Points",
+        label: "Format Selected Points\u{2026}",
         shortcut: "",
         params_doc: "{\"sheet_id\":\"optional GraphSheetId\",\"points\":\"optional array\"}",
         summary: "Open the Format Selected Points dialog to override symbol shape, color, size, or row labels.",
@@ -392,7 +452,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.table.randomizeGroups",
-        label: "Randomize Groups",
+        label: "Randomize Groups\u{2026}",
         shortcut: "",
         params_doc: "{\"groups\":\"optional list\",\"subject_count\":\"optional usize\",\"scheme\":\"complete_balanced|permuted_block\",\"seed\":\"optional u64\"}",
         summary: "Open the Randomize Subjects to Groups dialog for complete balanced or permuted-block assignment.",
@@ -401,7 +461,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.table.randomSampleRows",
-        label: "Sample Rows",
+        label: "Sample Rows\u{2026}",
         shortcut: "",
         params_doc: "{\"source_sheet_id\":\"optional SheetId\",\"sample_size\":\"optional usize\",\"seed\":\"optional u64\",\"stratify_column\":\"optional usize\"}",
         summary: "Open the Random Sample Rows dialog for simple or stratified subsampling without replacement.",
@@ -410,7 +470,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.table.simulateDistributions",
-        label: "Simulate Distributions",
+        label: "Simulate Distributions\u{2026}",
         shortcut: "",
         params_doc: "{\"n_rows\":\"optional usize\",\"seed\":\"optional u64\",\"columns\":\"optional array\"}",
         summary: "Open the Simulate Distributions dialog to generate Uniform, Gaussian, LogNormal, Binomial, Poisson, or Exponential data.",
@@ -437,7 +497,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.graph.insertModelEquation",
-        label: "Insert Fitted Model Equation",
+        label: "Insert Fitted Model Equation\u{2026}",
         shortcut: "",
         params_doc: "{\"sheet_id\":\"optional GraphSheetId\",\"result_sheet_id\":\"optional ResultSheetId\",\"mode\":\"substituted|symbolic\"}",
         summary: "Open the Insert Model Equation dialog to add or toggle a symbolic or substituted regression equation on a graph.",
@@ -455,7 +515,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.graph.pairwise.open",
-        label: "Pairwise Comparisons",
+        label: "Pairwise Comparisons\u{2026}",
         shortcut: "",
         params_doc: "{\"sheet_id\":\"optional GraphSheetId\"}",
         summary: "Open Pairwise Comparisons to auto-add and style significance brackets from an upstream result sheet.",
@@ -464,7 +524,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.applyStyleFrom.open",
-        label: "Apply Style From",
+        label: "Apply Style From\u{2026}",
         shortcut: "",
         params_doc: "{\"sheet_id\":\"optional GraphSheetId\"}",
         summary: "Open Apply Style From to clone palette, stroke, axis, or legend styling from another graph sheet.",
@@ -482,7 +542,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.export.figure.open",
-        label: "Export Figure",
+        label: "Export Figure\u{2026}",
         shortcut: "",
         params_doc: "{\"sheet_id\":\"optional SheetId\",\"format\":\"svg|pdf|png|tiff|emf\",\"dpi\":\"optional 72..=2400\"}",
         summary: "Open Export Figure options for SVG, PDF, PNG, TIFF, or EMF output format, resolution, and DPI.",
@@ -527,7 +587,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.graph.create.open",
-        label: "New Graph",
+        label: "New Graph\u{2026}",
         shortcut: "",
         params_doc: "{\"data_sheet_id\":\"optional SheetId\",\"kind\":\"optional GraphKind\",\"one_per_data_set\":\"optional bool\",\"y_axis_title\":\"optional string\"}",
         summary: "Open the Create New Graph dialog to choose source table, graph kind, Y-axis title, or one-graph-per-data-set creation.",
@@ -536,7 +596,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.layout.equalizeScaling.open",
-        label: "Equalize Scaling",
+        label: "Equalize Scaling\u{2026}",
         shortcut: "",
         params_doc: "{\"sheet_id\":\"optional LayoutSheetId\",\"mode\":\"optional match_smallest|match_largest|explicit_percent\",\"percent\":\"optional f64\"}",
         summary: "Open the Equalize Scaling dialog to match inner plot scaling across graph panels on a layout.",
@@ -554,7 +614,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.embeddedTable.format.open",
-        label: "Format Embedded Table",
+        label: "Format Embedded Table\u{2026}",
         shortcut: "",
         params_doc: "{\"sheet_id\":\"optional GraphSheetId|LayoutSheetId\",\"annotation_index\":\"optional usize\",\"panel_index\":\"optional usize\"}",
         summary: "Open the Format Embedded Table dialog for a pasted ResultSheet or LiveTable annotation.",
@@ -563,7 +623,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.image.format.open",
-        label: "Format Image",
+        label: "Format Image\u{2026}",
         shortcut: "",
         params_doc: "{\"sheet_id\":\"optional GraphSheetId|LayoutSheetId\",\"annotation_index\":\"optional usize\",\"panel_index\":\"optional usize\"}",
         summary: "Open the Format Image dialog to edit bounds, aspect lock, rotation, 4-edge crop, and border.",
@@ -590,7 +650,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.export.tableCsv.open",
-        label: "Export Data Table (CSV)",
+        label: "Export Data Table (CSV)\u{2026}",
         shortcut: "",
         params_doc: "{\"sheet_id\":\"optional DataSheetId\"}",
         summary: "Open CSV Export Options for the active data table (delimiter and decimal separator).",
@@ -599,7 +659,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.export.resultsCsv.open",
-        label: "Export Results (CSV)",
+        label: "Export Results (CSV)\u{2026}",
         shortcut: "",
         params_doc: "{\"sheet_id\":\"optional ResultSheetId\"}",
         summary: "Open CSV Export Options for the active result sheet (all tabs tidy or single tab, delimiter, decimal separator).",
@@ -608,7 +668,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.export.allTablesCsv.open",
-        label: "Export All Data Tables",
+        label: "Export All Data Tables\u{2026}",
         shortcut: "",
         params_doc: "{}",
         summary: "Open CSV Export Options to batch-export every data table in the project to a folder.",
@@ -626,7 +686,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.export.pzfx.open",
-        label: ".pzfx file",
+        label: ".pzfx file\u{2026}",
         shortcut: "",
         params_doc: "{}",
         summary: "Preflight and export data tables and info sheets as a .pzfx file.",
@@ -635,7 +695,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     },
     UiCommandSpec {
         id: "ui.export.archive.open",
-        label: ".prism file",
+        label: ".prism file\u{2026}",
         shortcut: "",
         params_doc: "{}",
         summary: "Preflight and export data tables, info sheets, and data-sheet floating notes as a .prism file.",

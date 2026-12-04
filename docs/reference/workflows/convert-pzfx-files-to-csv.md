@@ -42,7 +42,7 @@ A clean-room `.prism` archive (`study.prism`) contains the same **Groups** table
 
 <!-- Verified GUI path: human_wf_import_export::r10_30_human_pzfx_and_archive_import_warnings_and_live_edit, human_wf_import_export::r10_30_human_import_replace_or_merge_on_dirty_project -->
 
-1. Choose **File › Import › Import .pzfx files** (or **Import .prism files**) and pick the file.
+1. Choose **File › Import › Import .pzfx files…** (or **Import .prism files**) and pick the file.
 2. If your current project has unsaved work, CurveBook asks how to bring the file in. Choose **Add to current project** or **Open as new project**.
 
 **You should see:** each table from the file in the Navigator. If anything could not be imported, **Import Warnings** opens and lists it.
@@ -59,7 +59,7 @@ Click **Dose response** and **Groups** in the Navigator. Check the column titles
 
 <!-- Verified GUI path: human_wf_import_export::r10_30_human_anova_exports_and_all_tables_csv (delimiter and decimal choices, all-tables export) -->
 
-1. Open the table and choose **File › Export › Data Table (CSV)**.
+1. Open the table and choose **File › Export › Data Table (CSV)…**.
 2. In **Export CSV Table**, set **Delimiter** and **Decimal separator**. For example, choose **Semicolon (;)** with **Comma (,)** for spreadsheets set to a decimal-comma locale.
 3. Choose where to save. Naming the file `.tsv` switches to tab-separated output automatically.
 
@@ -67,7 +67,7 @@ Click **Dose response** and **Groups** in the Navigator. Check the column titles
 
 ### 5. Export every table at once {#pzfx-export-all}
 
-Choose **File › Export › All Data Tables (CSV)** and pick a folder. **You should see:** one CSV file per data table in that folder.
+Choose **File › Export › All Data Tables (CSV)…** and pick a folder. **You should see:** one CSV file per data table in that folder.
 
 To keep everything, including future analyses, as a CurveBook project, save the project; see [Files and sharing](../files.md).
 
@@ -146,12 +146,12 @@ In an MCP client connected to `curvebook-cli mcp --workdir <dir>`, run `command_
 
 | Target | Desktop menu | CLI command | What is written |
 |---|---|---|---|
-| Single CSV | **File › Export › Data Table (CSV)** | `curvebook-cli convert in.pzfx out.csv --sheet "Groups"` | Selected table (`,` / `.` by default) |
-| Single TSV | **File › Export › Data Table (CSV)** (`.tsv`) | `curvebook-cli convert in.pzfx out.tsv --sheet "Groups"` | Tab-separated table |
-| Decimal-comma CSV | **File › Export › Data Table (CSV)** (`;` / `,`) | `curvebook-cli table.exportCsv --in proj.curvebook --sheet-id groups --path out.csv --delimiter ";" --decimal-separator ","` | Semicolon-delimited table with `,` decimals |
-| All tables | **File › Export › All Data Tables (CSV)** | Loop `convert --sheet <id>` per table from `info --json` | One CSV per data sheet |
-| CurveBook project | **File › Save As** | `curvebook-cli convert in.pzfx out.curvebook` | Full native archive |
-| Data-only `.pzfx` | **File › Export › .pzfx file** | `curvebook-cli convert out.curvebook export.pzfx` | Data tables and info sheets only |
+| Single CSV | **File › Export › Data Table (CSV)…** | `curvebook-cli convert in.pzfx out.csv --sheet "Groups"` | Selected table (`,` / `.` by default) |
+| Single TSV | **File › Export › Data Table (CSV)…** (`.tsv`) | `curvebook-cli convert in.pzfx out.tsv --sheet "Groups"` | Tab-separated table |
+| Decimal-comma CSV | **File › Export › Data Table (CSV)…** (`;` / `,`) | `curvebook-cli table.exportCsv --in proj.curvebook --sheet-id groups --path out.csv --delimiter ";" --decimal-separator ","` | Semicolon-delimited table with `,` decimals |
+| All tables | **File › Export › All Data Tables (CSV)…** | Loop `convert --sheet <id>` per table from `info --json` | One CSV per data sheet |
+| CurveBook project | **File › Save As…** | `curvebook-cli convert in.pzfx out.curvebook` | Full native archive |
+| Data-only `.pzfx` | **File › Export › .pzfx file…** | `curvebook-cli convert out.curvebook export.pzfx` | Data tables and info sheets only |
 
 <!-- Verified GUI path: human_wf_import_export::s7_human_file_export_pzfx_preflight_modal_roundtrip_and_skip_prompt -->
 

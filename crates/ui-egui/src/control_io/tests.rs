@@ -1030,9 +1030,9 @@ fn live_control_screenshots_result_chaining_cluster_append_and_r9_7_policy() -> 
     commit_pending_analyze(&mut app)?;
     let res_id = app.document().result_sheets.last().ok_or("missing anova result sheet")?.id.as_str().to_owned();
 
-    // 3. Open EditAnalysisParameters via Cmd+Shift+P; verify R1 disabled tab, invalid confidence guard,
+    // 3. Open EditAnalysisParameters via Cmd+Alt+P; verify R1 disabled tab, invalid confidence guard,
     //    all 5 ui.screenshot targets, wheel alias, and Escape close.
-    let press_edit = dispatch_gui_action(&mut app, "ui.press_key", json!({ "key": "p", "modifiers": { "meta": true, "shift": true } }))?;
+    let press_edit = dispatch_gui_action(&mut app, "ui.press_key", json!({ "key": "p", "modifiers": { "meta": true, "alt": true } }))?;
     assert_eq!(press_edit.get("result_sheet_id").and_then(Value::as_str), Some(res_id.as_str()));
     assert!(matches!(app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
     assert_eq!(
@@ -1060,6 +1060,8 @@ fn live_control_screenshots_result_chaining_cluster_append_and_r9_7_policy() -> 
     assert!(matches!(banner.severity, ChecklistStatus::Violated | ChecklistStatus::Warn));
     let undo_before = app.session().undo_depth();
     let count_before = app.document().result_sheets.len();
+    // R27.2: Switch Interpret to Methods so the bottom banner surfaces when testing banner click.
+    app.egui_views.trailing_studio.results_tab = crate::egui_shell::trailing_studio::ResultsStudioTab::Methods;
     let banner_click = dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "result.diagnostic_banner" }))?;
     assert_eq!(banner_click["mutated"], json!(false));
     assert_eq!(app.session().undo_depth(), undo_before);

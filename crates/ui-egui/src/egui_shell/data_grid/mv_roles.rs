@@ -5,7 +5,7 @@ use curvebook_math::SafeClamp;
 use std::collections::HashSet;
 
 use curvebook_doc::{DataSheet, TableArchetype, VariableColumn, VariableRole, VariableSource};
-use egui::{Align, Id, Rect, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use egui::{Id, Rect, Sense, Ui, WidgetInfo, pos2};
 use serde_json::json;
 
 use crate::UiApp;
@@ -14,7 +14,7 @@ use crate::inspect::ZLayer;
 
 use super::super::ui_kit::{ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, action_menu_popup};
 use super::super::{FrameInspectEntryInput, UiIntent};
-use super::shared::{MultiGridCtx, MultiGridFrameState, multi_text_style, record_meta_with_unclipped_if_enabled, render_ellipsized_text};
+use super::shared::{MultiGridCtx, MultiGridFrameState, record_meta_with_unclipped_if_enabled};
 
 pub(super) fn active_mv_formula_operands(app: &UiApp, ds: &DataSheet) -> HashSet<usize> {
     let mut out = HashSet::new();
@@ -51,37 +51,28 @@ pub(super) fn render_mv_tier3_role_chip(
     let tokens = mctx.tokens;
     let blocked = mctx.blocked;
     let is_calc = matches!(var.source, VariableSource::Calculated { .. });
-    let (chip_txt, chip_col) = if is_calc {
-        ("FX=", tokens.role_fx)
+    let (chip_txt, badge_tone) = if is_calc {
+        ("FX=", crate::egui_shell::ui_kit::StatusBadgeTone::Provenance)
     } else {
-        let short = match var.role {
-            VariableRole::Continuous => "NUM",
-            VariableRole::Categorical => "CAT",
-            VariableRole::Label => "LBL",
-            VariableRole::Calculated => "FX=",
-        };
-        let c = match var.role {
-            VariableRole::Continuous => tokens.role_num,
-            VariableRole::Categorical => tokens.role_cat,
-            VariableRole::Label => tokens.role_lbl,
-            VariableRole::Calculated => tokens.role_fx,
-        };
-        (short, c)
+        match var.role {
+            VariableRole::Continuous => ("NUM", crate::egui_shell::ui_kit::StatusBadgeTone::Neutral),
+            VariableRole::Categorical => ("CAT", crate::egui_shell::ui_kit::StatusBadgeTone::RoleCat),
+            VariableRole::Label => ("LBL", crate::egui_shell::ui_kit::StatusBadgeTone::Neutral),
+            VariableRole::Calculated => ("FX=", crate::egui_shell::ui_kit::StatusBadgeTone::Provenance),
+        }
     };
     let label = if !is_calc && var.role_inferred { format!("Auto·{chip_txt}") } else { chip_txt.to_owned() };
     let wid = format!("mv_formula.role_badge.{col}");
     let resp = ui.interact(rect, ui.make_persistent_id(&wid), if blocked { Sense::hover() } else { Sense::click() });
     let pill_rect = rect.shrink(tokens.metrics.space_xxs);
-    let alpha = if is_calc || !var.role_inferred { 0.22 } else { 0.10 };
     if pill_rect.is_positive() {
-        let is_num = !is_calc && var.role == VariableRole::Continuous;
-        let fill_col = if is_num { tokens.surface_recessed } else { chip_col.linear_multiply(alpha) };
-        let stroke_col = if is_num { tokens.border } else { chip_col };
-        ui.painter().rect_filled(pill_rect, tokens.metrics.radius_sm, fill_col);
-        let stroke_w = if !is_calc && var.role_inferred { tokens.metrics.stroke_thin_pt } else { 1.5 };
-        ui.painter().rect_stroke(pill_rect, tokens.metrics.radius_sm, Stroke::new(stroke_w, stroke_col), StrokeKind::Inside);
+        crate::egui_shell::ui_kit::paint_status_badge_in_rect(
+            ui.painter(),
+            pill_rect,
+            tokens,
+            crate::egui_shell::ui_kit::StatusBadgeSpec::new(&label, badge_tone).with_dashed_border(!is_calc && var.role_inferred),
+        );
     }
-    render_ellipsized_text(ui, rect.shrink2(vec2(4.0, 0.0)), &label, multi_text_style(11.5, false, chip_col, Align::Center, is_calc, false));
     let acc = format!("Variable {} role: {label}", var.title);
     resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, !blocked, acc.clone()));
     record_meta_with_unclipped_if_enabled(

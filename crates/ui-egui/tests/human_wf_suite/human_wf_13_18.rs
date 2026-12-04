@@ -170,7 +170,18 @@ fn wf14_human_friedman_diagnostics_banner_and_cmd_t() -> TestRes {
         let rs_before = run.document().result_sheet(&rs_id).ok_or("missing WF-14 initial ResultSheet")?;
         ensure(AssumptionDiagnosticBanner::from_result(rs_before).is_some(), "WF-14 expected AssumptionDiagnosticBanner on skewed data")?;
     }
-    ensure(run.frame_meta().find_by_widget_id("result.diagnostic_banner.inspect").is_some(), "WF-14 banner inspect button missing")?;
+    // R27.2: With Interpret expanded on Assumptions for the same result, the warning lives in Interpret
+    // (no duplicate bottom banner). Switching to Methods reveals the bottom banner with one inspect action.
+    ensure(
+        run.frame_meta().find_by_widget_id("result.diagnostic_banner").is_none(),
+        "WF-14 R27.2: bottom banner must be suppressed while Interpret Assumptions shows the same warning",
+    )?;
+    ensure(
+        run.frame_meta().find_by_widget_id("inspector.results.inspect_diagnostics").is_some(),
+        "WF-14 R27.2: Interpret Assumptions must expose diagnostic-tab link",
+    )?;
+    run.click("inspector.results.tab.methods")?;
+    ensure(run.frame_meta().find_by_widget_id("result.diagnostic_banner.inspect").is_some(), "WF-14 banner inspect button missing on Methods")?;
     ensure(run.frame_meta().find_by_widget_id("result.diagnostic_banner.remediate").is_none(), "WF-14 QOL-7 banner must not render auto-remediate")?;
     ensure(!effective_menu_item_enabled("ui.result.applyRemediation", true), "QOL-7 applyRemediation menu state must be disabled")?;
     ensure(
@@ -185,8 +196,12 @@ fn wf14_human_friedman_diagnostics_banner_and_cmd_t() -> TestRes {
     )?;
     run.press_key("Escape", KeyModifiers::default())?;
 
-    // Click banner inspectDiagnostics button and verify diagnostics tab opens cleanly.
+    // Click banner inspectDiagnostics button and verify diagnostics tab opens cleanly and Interpret returns to Assumptions.
     run.click("result.diagnostic_banner.inspect")?;
+    ensure(
+        run.frame_meta().find_by_widget_id("result.diagnostic_banner").is_none(),
+        "WF-14 R27.2: revealing warning in Interpret must suppress duplicate bottom banner again",
+    )?;
     {
         let rs_view = run.document().result_sheet(&rs_id).ok_or("missing WF-14 ResultSheet")?;
         let active_tab = run.app().canvas_dialogs.result_view.active_tab_index;

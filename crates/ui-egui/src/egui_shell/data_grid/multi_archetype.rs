@@ -358,7 +358,7 @@ fn render_multi_gutter_body(
                             gui,
                             rt_r.shrink2(vec2(5.0, 0.0)),
                             &row_title,
-                            CellTextStyle::plain(FontId::proportional(12.0), tokens.text_primary, Align::LEFT),
+                            CellTextStyle::plain(FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_primary, Align::LEFT),
                         );
                         if rt_elided && resp.hovered() {
                             let _ = resp.clone().on_hover_text(&row_title);

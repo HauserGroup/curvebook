@@ -222,7 +222,7 @@ pub fn resolve_one_way_anova_banner(app: &UiApp) -> String {
                 (_, MixedModelDfMethod::KenwardRoger) => "Mixed-effects REML (Kenward\u{2013}Roger)",
                 (_, MixedModelDfMethod::Satterthwaite) => "Mixed-effects REML (Satterthwaite)",
             },
-            OneWayMethod::RepeatedMeasures { geisser_greenhouse: true } => "Repeated-measures one-way ANOVA + Geisser\u{2013}Greenhouse",
+            OneWayMethod::RepeatedMeasures { geisser_greenhouse: true } => "Repeated-measures one-way ANOVA + Greenhouse\u{2013}Geisser",
             OneWayMethod::RepeatedMeasures { geisser_greenhouse: false } => "Repeated-measures one-way ANOVA (Sphericity assumed)",
             OneWayMethod::KruskalWallis => "Kruskal\u{2013}Wallis test",
             OneWayMethod::Friedman => "Friedman test",
@@ -234,7 +234,7 @@ pub fn resolve_one_way_anova_banner(app: &UiApp) -> String {
                 (_, MixedModelDfMethod::KenwardRoger) => "Lognormal mixed-effects REML (Kenward\u{2013}Roger)",
                 (_, MixedModelDfMethod::Satterthwaite) => "Lognormal mixed-effects REML (Satterthwaite)",
             },
-            OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true } => "Lognormal RM one-way ANOVA + Geisser\u{2013}Greenhouse",
+            OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true } => "Lognormal RM one-way ANOVA + Greenhouse\u{2013}Geisser",
             OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false } => "Lognormal RM one-way ANOVA (Sphericity assumed)",
         };
         if matches!(a.method, OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })
@@ -248,7 +248,7 @@ pub fn resolve_one_way_anova_banner(app: &UiApp) -> String {
     match (ep.assume_gaussian, ep.paired_or_matched) {
         (true, false) if ep.welch_correction => String::from("Brown\u{2013}Forsythe and Welch ANOVA + Games\u{2013}Howell"),
         (true, false) => String::from("Ordinary one-way ANOVA + Tukey HSD"),
-        (true, true) => String::from("Repeated-measures one-way ANOVA + Geisser\u{2013}Greenhouse"),
+        (true, true) => String::from("Repeated-measures one-way ANOVA + Greenhouse\u{2013}Geisser"),
         (false, false) => String::from("Kruskal\u{2013}Wallis test + Dunn"),
         (false, true) => String::from("Friedman test + Dunn"),
     }
@@ -659,13 +659,7 @@ fn render_modal_tab_strip(
             } else {
                 row.tokens.button_bg
             };
-            let border = if !enablement.enabled {
-                row.tokens.divider
-            } else if selected {
-                row.tokens.accent
-            } else {
-                row.tokens.button_border
-            };
+            let stroke = super::widgets::control_stroke(row.tokens, enablement.enabled, selected, resp.hovered());
             let fg = if !enablement.enabled {
                 row.tokens.text_disabled
             } else if selected {
@@ -674,13 +668,20 @@ fn render_modal_tab_strip(
                 row.tokens.text_primary
             };
 
-            row.ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
-            row.ui.painter().rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, border), StrokeKind::Inside);
+            let radius = CornerRadius::same(row.tokens.metrics.radius_md);
+            row.ui.painter().rect(rect, radius, bg, stroke, StrokeKind::Inside);
 
             let display_prefix = if enablement.enabled { "" } else { "🔒 " };
             let text_max_w = (rect.width() - 8.0).max(16.0);
             let tab_text = format!("{display_prefix}{full_label}");
-            let (galley, ellipsized) = super::ui_kit::elided_galley(row.ui.painter(), &tab_text, FontId::proportional(11.5), fg, text_max_w, false);
+            let (galley, ellipsized) = super::ui_kit::elided_galley(
+                row.ui.painter(),
+                &tab_text,
+                FontId::proportional(row.tokens.metrics.font_ui_small_pt),
+                fg,
+                text_max_w,
+                false,
+            );
             let text_pos = Pos2::new(rect.center().x - (galley.size().x * 0.5).min(text_max_w * 0.5), rect.center().y - galley.size().y * 0.5);
             row.ui.painter().with_clip_rect(rect.shrink(3.0)).galley(text_pos, galley, fg);
 
@@ -994,7 +995,7 @@ fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, in
     form.section_title("Repeated-Measures Sphericity & Mixed-Effects REML");
     if form.modal_checkbox(
         "edit.sphericity.geisser_greenhouse",
-        "Apply Geisser\u{2013}Greenhouse sphericity correction (epsilon)",
+        "Apply Greenhouse\u{2013}Geisser sphericity correction (epsilon)",
         gg_checked,
         &sph_en,
     ) {
@@ -1319,7 +1320,7 @@ fn render_tab_options(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, state: &mut 
             ),
             CheckItem::new(
                 "edit.sphericity.geisser_greenhouse",
-                "Geisser\u{2013}Greenhouse sphericity correction",
+                "Greenhouse\u{2013}Geisser sphericity correction",
                 gg_checked,
                 AnovaOption::GeisserGreenhouse,
             )
@@ -1452,7 +1453,7 @@ fn render_method_reference_card(form: &mut FormCtx<'_>, locale: &str, state: &mu
     card_frame.show(form.ui, |ui| {
         let mut card = FormCtx::modal(ui, tokens, meta);
         card.horizontal(|row| {
-            let ref_hdr = tr(locale, "anova.method_ref");
+            let ref_hdr = tr(locale, "dialog.analysis.method_ref");
             modal_clipped_text(row, "edit.method_ref.title", "label", ref_hdr, 12.0, tokens.text_strong, false);
             row.ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("×").clicked() {
@@ -1464,7 +1465,7 @@ fn render_method_reference_card(form: &mut FormCtx<'_>, locale: &str, state: &mu
             OneWayMethod::OrdinaryAnova => "Ordinary ANOVA partitions total SS = SS_between + SS_within under Gaussian equal-variance assumptions.",
             OneWayMethod::BrownForsytheAndWelch => "Welch / Brown\u{2013}Forsythe ANOVA adjusts denominator df for unequal group variances without pooling SD.",
             OneWayMethod::RepeatedMeasures { .. } => {
-                "Repeated-Measures ANOVA removes between-subject variability; Geisser\u{2013}Greenhouse corrects for sphericity violations, or REML fits incomplete blocks."
+                "Repeated-Measures ANOVA removes between-subject variability; Greenhouse\u{2013}Geisser corrects for sphericity violations, or REML fits incomplete blocks."
             }
             OneWayMethod::KruskalWallis => "Kruskal\u{2013}Wallis compares rank sums across independent columns; pair with Dunn's test + Bonferroni/\u{0160}\u{00ed}d\u{00e1}k multiplicity.",
             OneWayMethod::Friedman => "Friedman's test ranks observations within matched subject rows across >= 2 treatments.",

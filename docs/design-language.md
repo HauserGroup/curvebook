@@ -25,13 +25,13 @@ CurveBook is a workstation for scientific data, statistics, and figures. The int
 
 ## 2. Colour
 
-All interface colours are derived from perceptual seeds in `ThemeSeeds`: a near-neutral cool slate, one slate-indigo accent, and status seeds for error, warning, stale, and live-link provenance. Ramps step evenly in OKLab lightness; hue steps use OKLCH with chroma-reduction gamut mapping so no colour clips in sRGB (Ottosson, 2020).
+All interface colours are derived from perceptual seeds in `ThemeSeeds`: a near-neutral cool slate, one clear mid-blue accent, and status seeds for error, warning, stale, and live-link provenance. Ramps step evenly in OKLab lightness; hue steps use OKLCH with chroma-reduction gamut mapping so no colour clips in sRGB (Ottosson, 2020).
 
 - **V2.1 Derive, don't pick.** UI code MUST take colours from `Tokens`. New raw colour literals in `crates/ui-egui/src` are allowed only for plotted data, palette swatches, and canvas geometry, each marked `// design-token-exempt: <reason>`. *Check: gate `cargo xtask design-tokens` (raw-colour ceiling).*
 - **V2.2 Neutral chrome.** Toolbars, docks, inspectors, and dialogs MUST stay neutral. Chrome MUST NOT use the categorical data palettes. *Check: review.*
 - **V2.3 Accent budget.** The accent colour MUST be used only for:
   1. the fill of the single primary button on a surface (`accent_strong`, with `on_accent` text);
-  2. the active-selection cue: the active row in the focused pane, the active tab underline, a checked checkbox, switch, or segment, and the `2 pt` bar on the focused split-pane header;
+  2. the active-selection cue: the leading bar on the selected list row, the `1 pt` outline on a selected swatch, card picker, or toolbar/footer toggle button, the active tab underline, a checked checkbox, switch, or segment, and the `2 pt` bar on the focused split-pane header;
   3. the `2 pt` keyboard focus ring (`focus_ring`);
   4. hyperlink text (V2.4).
 
@@ -46,7 +46,7 @@ All interface colours are derived from perceptual seeds in `ThemeSeeds`: a near-
   - `text_disabled` is exempt (SC 1.4.3 exempts inactive components), but a disabled control MUST still look different from an enabled one.
 
   *Check: tests `canonical_tokens_meet_wcag_aa_and_preserve_scientific_palettes` (`tokens.rs`), `all_theme_presets_meet_wcag_aa_and_keep_paper_white` (`theme.rs`).*
-- **V2.9 Non-text contrast.** Every cue needed to identify a control or its state (rest, hover, pressed, selected, checked, focused, error) MUST reach `>= 3:1` against the colours next to it, in every theme (SC 1.4.11). A `1 pt` border alone does not establish conformance. Borderless cues (tab underlines, checkbox ticks, switch thumbs and off tracks, slider thumbs and ticks, segmented tracks, focus rings) are listed and tested one by one. *Check: test `wcag_22_sc_1_4_11_non_text_contrast_across_all_themes` (`tokens.rs`).*
+- **V2.9 Non-text contrast.** Every cue needed to identify a control or its state (selected, checked, focused, error) MUST reach `>= 3:1` against the colours next to it, in every theme (SC 1.4.11). A text label identifies a text button, so in `Light` and `Dark` text buttons, rows, and tabs need no boundary, and hover (pointer feedback, not a state needed to identify the control) changes only the fill. The selected state keeps a `>= 3:1` accent cue: the leading bar on a list row, or a `1 pt` outline on a selected swatch, card picker, or toggle button. `HighContrast` draws button and hover boundaries and tests them (V2.10). A `1 pt` border alone does not establish conformance. Borderless cues (tab underlines, checkbox ticks, switch thumbs and off tracks, slider thumbs and ticks, segmented tracks, focus rings) are listed and tested one by one. *Check: test `wcag_22_sc_1_4_11_non_text_contrast_across_all_themes` (`tokens.rs`).*
 - **V2.10 Three themes.** `Light`, `Dark`, and `HighContrast` MUST all be derived from the same seeds. `HighContrast` adds explicit structural borders on every surface tier and interactive boundary. *Check: tests in V2.8–V2.9.*
 
 ---
@@ -67,6 +67,7 @@ Five opaque tiers, from lowest to highest elevation:
 - **V3.2 Higher is lighter in Dark mode.** In `Dark`, each tier MUST be lighter in OKLab lightness than the tier below it. *Check: review (specimen screenshots).*
 - **V3.3 Shadows only float.** Shadows MUST appear only on tiers 3–4, never on inline panel content. *Check: review.*
 - **V3.4 Figure paper stays white.** `paper_white` is white in every theme, so a figure on screen looks like the exported file. *Check: test `all_theme_presets_meet_wcag_aa_and_keep_paper_white`.*
+- **V3.5 Light-mode surface separation.** In `Light`, content planes MUST lift visibly off chrome and borderless secondary buttons (`button_bg`) MUST read cleanly against both chrome and content: `surface_bg > panel_bg > app_bar > surface_recessed = button_bg` in OKLab lightness, with minimum steps `ΔL >= 0.045` between `surface_bg` and `panel_bg` (`0.051`), between `panel_bg` and `surface_recessed` (`0.051`), and between `panel_bg` and `button_bg` (`0.051`; `0.102` against `surface_bg`). *Check: test `derived_palette_keeps_chrome_neutral_and_accent_distinct_from_okabe_ito_series` (`theme.rs`).*
 
 ---
 
@@ -118,16 +119,15 @@ System UI fonts only; no font binaries are bundled ([`development.md#fonts`](dev
 
 | Token | Value | Use |
 |---|---|---|
-| `radius_sm` | `2 pt` | Badges, cell highlights |
-| `radius_md` | `4 pt` | Buttons, inputs, list rows, segments and segmented tracks |
-| `radius_lg` | `6 pt` | Menus, popovers, cards, dialogs |
-| `radius_xl` | `10 pt` | Grouped settings cards (V7.5) |
+| `radius_sm` | `3 pt` | Badges, cell highlights |
+| `radius_md` | `6 pt` | Buttons, inputs, list rows, segments and segmented tracks |
+| `radius_lg` | `8 pt` | Menus, popovers, cards (including grouped settings cards, V7.5), dialogs |
 | `stroke_thin_pt` | `1 pt` | Dividers and input borders |
 | `stroke_focus_pt` | `2 pt` | Focus ring, active tab underline, focused split-pane header bar |
 
 - **V6.1 Radii from the scale.** Pill and switch tracks use half their height. *Check: review.*
 - **V6.2 Quiet dividers.** `divider` marks structure: pane seams, header baselines, grid lines. *Check: review.*
-- **V6.3 Borders mark editability.** The higher-contrast `input_border` MUST be used only on editable text and numeric fields and dropdowns, so editable fields stand out from actions at a glance. *Check: review.*
+- **V6.3 Borders mark editability.** The higher-contrast `input_border` MUST be used only on editable text and numeric fields and dropdowns, so editable fields stand out from actions at a glance. In `Light` and `Dark`, buttons, rows, and tabs MUST NOT draw a resting or hover border; take outlines from `widgets::control_stroke` and plain `egui` buttons from `widgets::text_button`. *Check: review.*
 - **V6.4 `2 pt` is reserved.** A `2 pt` stroke MUST be used only for the cues in the table above. *Check: review.* **Deviation:** §13 D1.
 
 ---
@@ -140,30 +140,45 @@ Each interactive role has one recognisable look (Gestalt *similarity*). Use the 
 |---|---|---|
 | **Primary button** | Accent fill, `on_accent` text, `radius_md` | At most one per surface ([`interface-design.md` I4.1](interface-design.md#4-commands-and-action-hierarchy)). |
 | **Ghost button** | No fill or border at rest; `hover_bg` on hover | Default for toolbar, pane-header, and footer actions. |
-| **Secondary button** | `surface_recessed` fill; `1 pt` border in `HighContrast` | Dialog actions that need visible bounds (**Cancel**, **Apply**). |
-| **Segmented control** | Shared `surface_recessed` track; equal-width segments; active segment raised on `surface_content` | Short, mutually exclusive choices. Never mixes icons with text, or actions with state. |
+| **Secondary button** | `button_bg` fill; `1 pt` border in `HighContrast` | Dialog actions that need visible bounds (**Cancel**, **Apply**). |
+| **Segmented control** | Shared `surface_recessed` track; equal-width segments; active segment raised on `surface_content` | Pick one of ≤ 4 short text options (V7.4). Never mixes icons with text, or actions with state. |
 | **Underline tabs** | Full-word labels; `2 pt` accent underline on the active tab | Inspector sections and multi-tab results. Never abbreviated (`Leg`, `Annot`). |
-| **Switch** | Pill track (V6.1) on the trailing edge of its row; accent track and thumb at the trailing end when on; neutral track with a visible boundary and thumb at the leading end when off | Every single on/off setting, in panels and dialogs alike (V7.4). Never in top toolbars. Replaces toggle buttons such as "Show X: On". |
-| **Checkbox** | Vector box on the leading side of a sentence-case label | Picking several items from a list (columns, groups, comparisons) and table or tree rows only (V7.4). |
-| **Radio** | Vector control on the leading side of a sentence-case label | Mutually exclusive choices with long labels or descriptions, or more than four options. |
+| **List row** | No fill at rest; `hover_bg` on hover; selected: `active_bg` plus a leading accent bar | Navigator, Family pane, menus, and pickers (`widgets::paint_hover_row`). |
+| **Swatch or card picker** | `button_bg` fill; selected: `active_bg` plus a `1 pt` accent outline (`widgets::control_stroke`) | Pick one visual item (palette, grid layout, graph type) (V7.4). |
+| **Toggle button** | `button_bg` or ghost fill; selected: `active_bg` plus a `1 pt` accent outline (`widgets::control_stroke`) | On/off in toolbar or footer (V7.4). |
+| **Switch** | Pill track (V6.1) on the trailing edge of its row; accent track and thumb at the trailing end when on; neutral track with a visible boundary and thumb at the leading end when off | On/off in live-apply panel bodies (Inspector) where changes take effect immediately with no Cancel/OK rollback (V7.4). Never in top toolbars. Replaces toggle buttons such as "Show X: On". |
+| **Checkbox** | Vector box on the leading side of a sentence-case label | On/off in OK/Apply or Cancel-revert dialogs (including Preferences), picking several items from a list (filters, columns, groups, comparisons), and table or tree rows (V7.4). |
+| **Radio / Dropdown** | Leading radio vector control, or dropdown (`input_border`, V6.3) | Pick one of > 4 options or long labels (watch German) (V7.4). |
 | **Slider** | Track with labelled tick marks at suggested stops; current value shown beside it | Bounded values on a continuous scale where in-between values make sense (opacity, size, zoom, target power) (V7.4). Arrow keys step; clicking a tick jumps to it. |
-| **Settings row** | Sentence-case title, optional one-line `text_secondary` description under it, control on the trailing edge; rows grouped on a `radius_xl` card with `divider` lines between rows | Preferences and dialog option sections; compact form (no description, tighter spacing) in the Inspector (V7.5). |
+| **Settings row** | Sentence-case title, optional one-line `text_secondary` description under it, control on the trailing edge; rows grouped on a `radius_lg` (`8 pt`) card with `divider` lines between rows | Preferences and dialog option sections; compact form (no description, tighter spacing) in the Inspector (V7.5). |
 | **Text, search, numeric input** | `surface_content` fill, `1 pt` `input_border`, `2 pt` focus ring when focused | The only resting-bordered family (V6.3). |
 | **Data grid** | One `surface_content` plane, `1 pt` divider lines, neutral `header_bg` headers, subtle alternating rows | No per-cell rounded boxes; one renderer in single and split panes. |
 | **Link** | `ui_kit::link_button` (V2.4) | Navigation only. |
 
 - **V7.1 Use the builder.** Each role above MUST be drawn by its `ui_kit` / `widgets` builder. Popups MUST be built with `ui_kit::action_menu_popup` or have a bounded width. *Check: gate `cargo xtask design-tokens` (unconstrained-popup check); review.*
-- **V7.2 Distinct states.** Every interactive control MUST show distinct rest, hover, pressed, focused, selected, and disabled states using `hover_bg`, `active_bg`, `selection_unemphasized_bg`, `focus_ring`, and `text_disabled`, each meeting V2.9. *Check: test in V2.9; review.*
+- **V7.2 Distinct states.** Every interactive control MUST show distinct rest, hover, pressed, focused, selected, and disabled states using `hover_bg`, `active_bg`, `selection_unemphasized_bg`, `focus_ring`, and `text_disabled`; the selected, focused, and error cues meet V2.9. Pressed MUST NOT reuse the `2 pt` focus ring (V6.4). *Check: test in V2.9; review.*
 - **V7.3 Visible focus.** Keyboard focus MUST be shown by the `2 pt` focus ring on the focused control or grid cell. The ring MUST NOT be hidden by other content (SC 2.4.7, SC 2.4.11). *Check: review.*
-- **V7.4 Choose the control by what it sets.**
-  - A single on/off setting MUST use a switch, including in dialogs that apply on **OK** or **Apply**. The thumb position MUST show the state as well as the track colour (V2.5), and the off track MUST meet V2.9 against its surface.
-  - Checkboxes MUST be used only to pick several items from a list and in table or tree rows.
+- **V7.4 Choose the control by what it sets.** Pick the control from the table below:
+
+  | What it sets | Control |
+  |---|---|
+  | Pick one of ≤ 4 short text options | Segmented control (raised neutral segment) |
+  | Pick one of > 4 or long labels (watch German) | Dropdown or radio |
+  | Pick one visual item (palette, grid layout, graph type) | Swatch or card picker (`active_bg` + `1 pt` accent outline) |
+  | On/off in live-apply panel body (Inspector) | Switch |
+  | On/off in OK/Apply or Cancel-revert dialog (including Preferences) | Checkbox |
+  | On/off in toolbar/footer | Toggle button (`active_bg` + `1 pt` accent outline) |
+  | Pick several (filters, columns) | Checkbox list, or filter chips that toggle on/off |
+
+  Additional rules:
+  - A switch MUST be used only where the change takes effect immediately with no Cancel/OK rollback (the Inspector). The thumb position MUST show the state as well as the track colour (V2.5), and the off track MUST meet V2.9 against its surface.
+  - A checkbox MUST be used for on/off settings anywhere **Cancel** or **OK**/**Apply** can revert or commit the change (including Preferences, which has Cancel/OK rollback), as well as for picking several items from a list and in table or tree rows.
   - A bounded value on a continuous scale with suggested stops (for example 25 / 50 / 75 %) SHOULD use a slider with labelled ticks and a visible value, not a row of preset buttons. Where any value can be entered, a numeric field sits beside the slider. A slider MUST be operable by arrow keys and by clicking a tick (SC 2.5.7).
-  - A fixed set of conventional choices where in-between values make no sense (confidence level 90 / 95 / 99 %, α, Linear / Log10 / Log2) stays a segmented control (four or fewer) or radio group.
+  - A fixed set of conventional choices where in-between values make no sense (confidence level 90 / 95 / 99 %, α, Linear / Log10 / Log2) stays a segmented control (≤ 4 short labels) or dropdown/radio (> 4 or long labels).
   - Statistical parameters a user types exactly (α as a free value, axis limits, starting values for fits) MUST NOT be slider-only.
 
   *Check: review.* **Deviation:** §13 D4.
-- **V7.5 Settings rows.** Preferences and dialog option sections SHOULD lay out options as settings rows: meaning on the leading side, state on the trailing edge, grouped under a short section heading on a `radius_xl` card. A description line explains what the option does in plain words, which replaces tooltip-only explanations there. The Inspector uses the compact row (no description; the explanation goes in the tooltip) so its height stays close to today's. Buttons keep `radius_md`; pill-shaped buttons are not used. *Check: review.* **Deviation:** §13 D4.
+- **V7.5 Settings rows.** Preferences and dialog option sections SHOULD lay out options as settings rows: meaning on the leading side, state on the trailing edge, grouped under a short section heading on a `radius_lg` (`8 pt`) card. A description line explains what the option does in plain words, which replaces tooltip-only explanations there. The Inspector uses the compact row (no description; the explanation goes in the tooltip) so its height stays close to today's. Buttons keep `radius_md` (`6 pt`); pill-shaped buttons are not used. *Check: review.* **Deviation:** §13 D4.
 
 ---
 
@@ -206,7 +221,7 @@ Figures (`crates/chart`, `crates/palette`) are styled separately from the UI the
 | Check | What it verifies | Rules |
 |---|---|---|
 | `cargo xtask design-tokens` | Raw colour and size literals stay under tracked ceilings outside token files; no accent text outside `ui_kit::link_button`; no unconstrained `egui::Area` popups. Exemption markers: `design-token-exempt:`, `blue-text-exempt:`, `popup-size-exempt:`. | V2.1, V2.4, V4.1, V7.1 |
-| Contrast unit tests (`tokens.rs`, `theme.rs`) | Text and non-text contrast for every theme | V2.8–V2.10, V3.4 |
+| Contrast unit tests (`tokens.rs`, `theme.rs`) | Text and non-text contrast and Light-mode surface separation for every theme | V2.8–V2.10, V3.4–V3.5 |
 | `verify_egui_frame_parity` ([`driver.rs`](../crates/ui-egui/src/egui_shell/driver.rs)) over [`zz_overlap_probe.rs`](../crates/ui-egui/tests/ui_shell_suite/zz_overlap_probe.rs) and the shell suites | Target sizes (`wcag_258_target_size`), no overlapping controls, scrollbars clear of controls, the single primary action, `RegionBudgets`, no trailing "…" on buttons, header and split-view parity (`panel_header_baseline_parity`, `split_targeting_parity`, `split_unified_datagrid_parity`), across the window sizes and scales in [GUI layout spec §9.4](implementation/gui-layout-spec.md#94-mandatory-layout-verification-gates) | V4.4, V4.6, V8.5; [`interface-design.md`](interface-design.md) I4.1 |
 | `cargo xtask screenshots` / `--check` | Regenerates the widget specimen (`docs/images/specimen-{light,dark,high-contrast}.png`) and checks the PNG files are intact. **It does not test contrast**; the images are for review. | §12 |
 
@@ -233,12 +248,7 @@ The checklist covers appearance only. Passing it is not evidence that a person c
 
 Binding rules the app does not yet meet. Close an entry by fixing the app (or changing the rule) and deleting the row in the same pull request.
 
-| ID | Rule | What the app does today | Tracked by |
-|---|---|---|---|
-| D1 | V2.6, V6.4 | Linked-data region borders are drawn as `2 pt` lines in `link_blue`, which equals the accent and the focus ring (`linked_regions.rs`). | [`R10.60`](ROADMAP.md#r1060-bring-the-desktop-in-line-with-the-design-specs) |
-| D2 | V9.2 | The OS reduce-motion setting is not read. | [`R10.60`](ROADMAP.md#r1060-bring-the-desktop-in-line-with-the-design-specs) |
-| D3 | V8.5 | `check_button_no_trailing_ellipsis` rejects "…" on every button, including commands that need more input. | [`R10.60`](ROADMAP.md#r1060-bring-the-desktop-in-line-with-the-design-specs) |
-| D4 | V7.4, V7.5, V6.1 | Single on/off settings are drawn as checkboxes on the leading side; ordered preset values (for example target power 80 / 85 / 90 / 95 %) are segmented rows; the gallery zoom slider is a raw `egui::Slider` with no builder; there is no settings-row builder or `radius_xl` token. | [`R10.60`](ROADMAP.md#r1060-bring-the-desktop-in-line-with-the-design-specs) |
+*None — all previously tracked deviations (`D1`–`D4`) were closed on `feature/desktop-visual-overhaul` (`R10.60`, `R10.61`, `R10.62b`).*
 
 ---
 

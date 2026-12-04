@@ -1777,7 +1777,7 @@ fn r10_32_paste_transpose_via_edit_menu_and_grid_context_menu_with_undo() -> Tes
     app.set_clipboard_adapter(clip.clone());
     let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
     clip.seed_text("1\t2\t3\n4\t5\t6");
-    click_all(&mut driver, &["grid.cell.1.1.0", "menu.edit"])?;
+    click_all(&mut driver, &["grid.cell.1.1.0", "menu.edit", "menu.edit.paste_special"])?;
     assert!(wid_enabled(&driver, "menu.table.pasteTranspose")?);
     driver.click_widget_id("menu.table.pasteTranspose")?;
     let expected_menu_vals = [(1, 1, 1.0), (1, 2, 4.0), (2, 1, 2.0), (2, 2, 5.0), (3, 1, 3.0), (3, 2, 6.0)];
@@ -1809,7 +1809,7 @@ fn r10_32_paste_transpose_via_edit_menu_and_grid_context_menu_with_undo() -> Tes
     let pt_ctx_frozen = driver.frame_meta().find_by_widget_id("grid.ctx.paste_transpose").ok_or("frozen paste_transpose")?;
     assert!(!pt_ctx_frozen.enabled && pt_ctx_frozen.disabled_reason.is_some());
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
-    driver.click_widget_id("menu.edit")?;
+    click_all(&mut driver, &["menu.edit", "menu.edit.paste_special"])?;
     assert!(!wid_enabled(&driver, "menu.table.pasteTranspose")?);
     Ok(())
 }
@@ -3459,7 +3459,7 @@ fn r10_8_b4_keyboard_stepwise_explicit_level_reorder_and_format_graph_mirror() -
     }
     h.click("mv_formula.vars.close")?;
     h.select_sheet(&SheetId::from("gr-1"))?;
-    h_clicks(&mut h, &["toolbar.format", "inspector.graph.data.advanced_toggle"])?;
+    h_clicks(&mut h, &["inspector.graph.data.advanced_toggle"])?;
     h.assert_parity_and_layout("b4_graph_inspector_mv_advanced")?;
     h_clicks(&mut h, &["inspector.graph.mv.level_cycle", "inspector.graph.mv.level_top"])?;
     let enc = h.app().document().graph_sheet(&SheetId::from("gr-1")).and_then(|g| g.spec.multivariate.as_ref()).ok_or("gr-1 enc")?;
@@ -3515,7 +3515,7 @@ fn r10_18_b1_inspector_mv_channels_variable_defs_grouping_and_defaults() -> Test
     let mut h = EguiWfHarness::from_app(app, ViewportMetrics::new(1440.0, 900.0, 1.0));
     h.select_sheet(&SheetId::from("gr-1"))?;
     h_clicks_ws(&mut h, "inspector.graph.more_bubble bubble.x_next bubble.y_next bubble.show_convex_hulls bubble.show_confidence_ellipses modal.ok")?;
-    h_clicks_ws(&mut h, "toolbar.format inspector.graph.data.advanced_toggle inspector.graph.mv.color_categorical inspector.graph.mv.size_variable")?;
+    h_clicks_ws(&mut h, "inspector.graph.data.advanced_toggle inspector.graph.mv.color_categorical inspector.graph.mv.size_variable")?;
     let gs = h.app().document().graph_sheet(&SheetId::from("gr-1")).ok_or("gr-1")?;
     let enc = gs.spec.multivariate.as_ref().ok_or("mv enc after")?;
     assert_eq!(
@@ -3547,7 +3547,7 @@ fn r10_8_w7_staged_i18n_all_locales_and_rtl_parity() -> TestRes {
         h.assert_parity_and_layout(&format!("mv_manage_vars_{loc}"))?;
         h.click("mv_formula.vars.close")?;
         h.select_sheet(&SheetId::from("gr-1"))?;
-        h_clicks(&mut h, &["toolbar.format", "inspector.graph.data.advanced_toggle"])?;
+        h_clicks(&mut h, &["inspector.graph.data.advanced_toggle"])?;
         h.assert_parity_and_layout(&format!("mv_graph_inspector_{loc}"))?;
     }
     Ok(())

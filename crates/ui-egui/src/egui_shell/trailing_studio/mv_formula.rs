@@ -8,8 +8,10 @@ use egui::{Stroke, Vec2};
 use serde_json::json;
 
 use crate::egui_shell::form_ctx::FormCtx;
+use crate::egui_shell::ui_kit::{SegmentedOption, segmented_control};
 use crate::egui_shell::{FrameInspectMeta, OKABE_ITO_SERIES_PALETTE, PendingUiIntents, widgets};
 use crate::i18n::tr;
+use crate::inspect::ZLayer;
 
 use super::helpers::{SCROLL_BAR_RESERVE_PT, SECTION_BTN_H, StudioButtonSpec, StudioChipSpec, studio_chip, studio_full_button};
 use super::{MvOperandHighlight, TrailingStudioContext, TrailingStudioEguiState};
@@ -207,6 +209,7 @@ fn render_mv_variable_selector(
                     tooltip: "",
                     max_w,
                     selected: idx == active_col,
+                    pick_one: true,
                     enabled: ctx_in.enabled,
                     border_override: hl,
                     widget_id: &wid,
@@ -238,6 +241,7 @@ fn render_mv_variable_selector(
                 tooltip: tr(tokens.locale, "studio.tip.mv_new_calc"),
                 max_w: 92.0,
                 selected: creating_new_col,
+                pick_one: false,
                 enabled: editable,
                 border_override: None,
                 widget_id: "inspector.mv.new_calc_col",
@@ -247,14 +251,42 @@ fn render_mv_variable_selector(
             },
         );
         if new_col_clicked {
-            state.mv_selected_col = col_count;
-            state.mv_synced_sheet = Some(ds.id.clone());
-            state.mv_synced_col = Some(col_count);
-            state.mv_synced_source = None;
-            state.mv_draft_dirty = false;
-            state.mv_title_draft = unique_new_calc_title(mv, "");
-            state.mv_formula_draft.clear();
-            state.mv_sub_tab = 0;
+            if creating_new_col {
+                state.mv_saved_new_calc_draft = Some((state.mv_title_draft.clone(), state.mv_formula_draft.clone()));
+                let fallback_col = state.mv_prev_selected_col.min(col_count.saturating_sub(1));
+                state.mv_selected_col = fallback_col;
+                state.mv_synced_sheet = Some(ds.id.clone());
+                state.mv_synced_col = Some(fallback_col);
+                if let Some(var) = mv.variables.get(fallback_col) {
+                    state.mv_synced_source = Some(var.source.clone());
+                    state.mv_title_draft = var.title.clone();
+                    state.mv_formula_draft = match &var.source {
+                        VariableSource::Calculated { formula } => formula.clone(),
+                        VariableSource::Entered => String::new(),
+                    };
+                } else {
+                    state.mv_synced_source = None;
+                    state.mv_title_draft.clear();
+                    state.mv_formula_draft.clear();
+                }
+                state.mv_draft_dirty = false;
+            } else {
+                state.mv_prev_selected_col = active_col;
+                state.mv_selected_col = col_count;
+                state.mv_synced_sheet = Some(ds.id.clone());
+                state.mv_synced_col = Some(col_count);
+                state.mv_synced_source = None;
+                if let Some((saved_title, saved_formula)) = state.mv_saved_new_calc_draft.clone() {
+                    state.mv_title_draft = if saved_title.trim().is_empty() { unique_new_calc_title(mv, "") } else { saved_title };
+                    state.mv_formula_draft = saved_formula;
+                    state.mv_draft_dirty = !state.mv_formula_draft.is_empty();
+                } else {
+                    state.mv_draft_dirty = false;
+                    state.mv_title_draft = unique_new_calc_title(mv, "");
+                    state.mv_formula_draft.clear();
+                }
+                state.mv_sub_tab = 0;
+            }
         }
     });
 }
@@ -304,24 +336,35 @@ fn render_mv_function_reference(
     ui.add_space(tokens.metrics.space_xs);
     widgets::subheader_name(ui, tr(locale, "mv.panel.func_ref"));
     let filter_hint = tr(locale, "mv.panel.search_funcs");
-    let mut fn_filter_edit = egui::TextEdit::singleline(&mut state.mv_fn_filter).desired_width(ui.available_width()).hint_text(filter_hint);
-    if !ctx_in.enabled {
-        fn_filter_edit = fn_filter_edit.interactive(false);
+    let fn_filter_id = ui.make_persistent_id("inspector.mv.fn_filter");
+    let fn_filter_w = ui.available_width().max(tokens.metrics.min_hit_target_pt);
+    let fn_filter_h = tokens.metrics.min_hit_target_pt;
+    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+    let fn_filter_top = ui.cursor().top();
+    let fn_filter_focused = ui.ctx().memory(|m| m.has_focus(fn_filter_id));
+    if !fn_filter_focused && (fn_filter_top >= vis_clip.bottom() || fn_filter_top + fn_filter_h <= vis_clip.top()) {
+        ui.allocate_space(Vec2::new(fn_filter_w, fn_filter_h));
+    } else {
+        let mut fn_filter_edit =
+            egui::TextEdit::singleline(&mut state.mv_fn_filter).id(fn_filter_id).desired_width(fn_filter_w).hint_text(filter_hint);
+        if !ctx_in.enabled {
+            fn_filter_edit = fn_filter_edit.interactive(false);
+        }
+        let fn_filter_resp = ui.add(fn_filter_edit);
+        let fn_filter_ak_label = filter_hint.to_owned();
+        let fn_filter_enabled = ctx_in.enabled;
+        fn_filter_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, fn_filter_enabled, fn_filter_ak_label.clone()));
+        FormCtx::workspace(ui, tokens, meta).record_visible(
+            &fn_filter_resp,
+            "inspector.mv.fn_filter",
+            "textbox",
+            filter_hint,
+            None,
+            Some(json!(state.mv_fn_filter)),
+            ctx_in.enabled,
+            (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+        );
     }
-    let fn_filter_resp = ui.add(fn_filter_edit);
-    let fn_filter_ak_label = filter_hint.to_owned();
-    let fn_filter_enabled = ctx_in.enabled;
-    fn_filter_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, fn_filter_enabled, fn_filter_ak_label.clone()));
-    FormCtx::workspace(ui, tokens, meta).record_visible(
-        &fn_filter_resp,
-        "inspector.mv.fn_filter",
-        "textbox",
-        filter_hint,
-        None,
-        Some(json!(state.mv_fn_filter)),
-        ctx_in.enabled,
-        (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
-    );
     let filter_lower = state.mv_fn_filter.trim().to_ascii_lowercase();
     let fn_scroll_h = 4.0 * (SECTION_BTN_H + tokens.metrics.space_xs);
     let fn_inner_max_w = (ui.available_width() - SCROLL_BAR_RESERVE_PT).max(120.0);
@@ -353,6 +396,7 @@ fn render_mv_function_reference(
                             tooltip: func.summary,
                             max_w: chip_max_w,
                             selected: state.mv_selected_fn == func.name,
+                            pick_one: true,
                             enabled: editable,
                             border_override: None,
                             widget_id: &wid,
@@ -514,6 +558,7 @@ pub(super) fn render_mv_formula_studio(
                                 .replace("{color}", &hl.color_hex),
                             max_w: ui.available_width(),
                             selected: false,
+                            pick_one: false,
                             enabled: true,
                             border_override: Some(hl.color32()),
                             widget_id: &wid,
@@ -541,6 +586,7 @@ pub(super) fn render_mv_formula_studio(
                 label: apply_label,
                 tooltip: if creating_new_col { tr(locale, "studio.tip.mv_save_append") } else { tr(locale, "studio.tip.mv_save_formula") },
                 selected: false,
+                pick_one: false,
                 enabled: can_apply,
                 primary: true,
                 widget_id: "inspector.mv.apply_formula",
@@ -566,6 +612,9 @@ pub(super) fn render_mv_formula_studio(
             {
                 obj.insert(String::from("col"), json!(active_col));
             }
+            if creating_new_col {
+                state.mv_saved_new_calc_draft = None;
+            }
             state.mv_draft_dirty = false;
             intents.push_engine("table.setCalculatedVariable", params);
         }
@@ -581,6 +630,7 @@ pub(super) fn render_mv_formula_studio(
                     label: tr(locale, "mv.panel.unlink_formula"),
                     tooltip: tr(locale, "mv.panel.unlink_formula_tooltip"),
                     selected: false,
+                    pick_one: false,
                     enabled: editable,
                     primary: false,
                     widget_id: "inspector.mv.unlink_formula",
@@ -612,6 +662,7 @@ pub(super) fn render_mv_formula_studio(
                     label: tr(locale, "inspector.mv.add_new_calculated_col"),
                     tooltip: tr(locale, "studio.tip.mv_append_calc"),
                     selected: false,
+                    pick_one: false,
                     enabled: can_add_new,
                     primary: false,
                     widget_id: "inspector.mv.add_new_formula",
@@ -649,6 +700,7 @@ pub(super) fn render_mv_formula_studio(
                         tooltip: tr(locale, "studio.tip.mv_insert_var"),
                         max_w,
                         selected: false,
+                        pick_one: false,
                         enabled: editable,
                         border_override: hl,
                         widget_id: &wid,
@@ -685,6 +737,7 @@ pub(super) fn render_mv_formula_studio(
             label: tr(locale, "inspector.mv.manage_all_vars"),
             tooltip: tr(locale, "studio.tip.mv_open_formula_bar"),
             selected: false,
+            pick_one: false,
             enabled: ctx_in.enabled,
             primary: false,
             widget_id: "inspector.mv.manage_vars",
@@ -723,40 +776,25 @@ fn render_mv_role_and_levels_tab(
     let editable = ctx_in.enabled && !ds.frozen;
     let frozen_reason = ds.frozen.then_some(tr(locale, "studio.disabled.sheet_frozen_ro"));
     let cur_role = var.role;
-    ui.label(egui::RichText::new(format!("{} ({})", var.title, role_label(locale, cur_role))).size(12.0).strong().color(tokens.text_strong));
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xs);
-        for (slug, lbl, r_kind) in [
-            ("continuous", tr(locale, "inspector.mv.continuous"), VariableRole::Continuous),
-            ("categorical", tr(locale, "inspector.mv.categorical"), VariableRole::Categorical),
-            ("label", tr(locale, "inspector.label"), VariableRole::Label),
-        ] {
-            let wid = format!("inspector.mv.role.{slug}");
-            let role_enabled = editable && cur_role != VariableRole::Calculated;
-            let role_reason =
-                frozen_reason.or_else(|| (cur_role == VariableRole::Calculated).then_some(tr(locale, "studio.disabled.mv_calc_role_locked")));
-            let r = studio_chip(
-                ui,
-                tokens,
-                meta,
-                &StudioChipSpec {
-                    label: lbl,
-                    tooltip: tr(locale, "studio.tip.mv_assign_role"),
-                    max_w: 124.0,
-                    selected: cur_role == r_kind,
-                    enabled: role_enabled,
-                    border_override: None,
-                    widget_id: &wid,
-                    role: "button",
-                    command_id: Some("table.setVariableRole"),
-                    disabled_reason: role_reason,
-                },
-            );
-            if r {
-                intents.push_engine("table.setVariableRole", json!({ "sheet_id": ds.id.as_str(), "col": active_col, "role": slug }));
-            }
-        }
-    });
+    ui.label(
+        egui::RichText::new(format!("{} ({})", var.title, role_label(locale, cur_role)))
+            .font(super::super::fonts::section_heading_font_id(ui.ctx(), tokens))
+            .color(tokens.text_strong),
+    );
+    let role_enabled = editable && cur_role != VariableRole::Calculated;
+    let role_items = [
+        ("continuous", "inspector.mv.role.continuous", tr(locale, "inspector.mv.continuous"), VariableRole::Continuous),
+        ("categorical", "inspector.mv.role.categorical", tr(locale, "inspector.mv.categorical"), VariableRole::Categorical),
+        ("label", "inspector.mv.role.label", tr(locale, "inspector.label"), VariableRole::Label),
+    ];
+    let role_opts: Vec<SegmentedOption<'_>> = role_items
+        .iter()
+        .map(|&(_, wid, lbl, _)| SegmentedOption { widget_id: wid, label: lbl, tooltip: Some(tr(locale, "studio.tip.mv_assign_role")), value: None })
+        .collect();
+    let active_role = role_items.iter().position(|(_, _, _, rk)| cur_role == *rk).unwrap_or(usize::MAX);
+    if let Some(chosen) = segmented_control(ui, tokens, meta, &role_opts, active_role, role_enabled, ZLayer::Workspace) {
+        intents.push_engine("table.setVariableRole", json!({ "sheet_id": ds.id.as_str(), "col": active_col, "role": role_items[chosen].0 }));
+    }
 
     if cur_role == VariableRole::Categorical {
         ui.add_space(6.0);
@@ -787,6 +825,7 @@ fn render_mv_role_and_levels_tab(
                         tooltip: tr(locale, "studio.tip.mv_level_order"),
                         max_w: 104.0,
                         selected: active,
+                        pick_one: true,
                         enabled: editable,
                         border_override: None,
                         widget_id: &wid,
@@ -829,6 +868,7 @@ fn render_mv_role_and_levels_tab(
                 label: tr(locale, "inspector.mv.recode_level"),
                 tooltip: tr(locale, "studio.tip.mv_apply_recode"),
                 selected: false,
+                pick_one: false,
                 enabled: can_recode,
                 primary: false,
                 widget_id: "inspector.mv.recode_apply",

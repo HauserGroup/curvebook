@@ -344,9 +344,11 @@ fn leading_dock_rail_collapse_filters_nested_toggle_and_inline_new() -> BoxRes {
     driver.click_widget_id("nav.view_mode.toggle")?;
     assert_eq!(driver.state().app.nav.nesting_mode, NavigatorNestingMode::SeparateFolders);
 
-    let data_before = driver.state().app.document().data_sheets.len();
-    driver.click_widget_id("nav.new.data")?;
-    assert_eq!(driver.state().app.document().data_sheets.len(), data_before + 1);
+    // R27.4: Navigator omits bottom nav.new.data row; Graphs header button creates a graph directly.
+    assert!(driver.frame_meta().find_by_widget_id("nav.new.data").is_none());
+    let graphs_before = driver.state().app.document().graph_sheets.len();
+    driver.click_widget_id("nav.new.graphs")?;
+    assert_eq!(driver.state().app.document().graph_sheets.len(), graphs_before + 1);
     Ok(())
 }
 

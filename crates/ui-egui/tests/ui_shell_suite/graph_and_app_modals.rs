@@ -1898,7 +1898,7 @@ fn fa_sec18_18_all_locales_modal_translations_and_partial_helpers_removed() -> T
         "checkpoints.confirm_restore",
         "fg.mv.auto_scale_no_clamp",
         "axes.guard.confirm_btn",
-        "anova.run_analysis",
+        "dialog.analysis.run_analysis",
         "pw.sec.effect_pilot",
         "mv.vars.apply_rename_merge",
         "import.btn.next",
@@ -3797,7 +3797,7 @@ fn wf57_canvas_rulers_1440x600_no_text_bleed() -> TestRes {
     let _ = app.execute_command("sheet.select", json!({ "sheet_id": "lay-57" })).map_err(|e| e.to_string())?;
     let mut driver = make_sync_driver(app, 1440.0, 600.0);
 
-    driver.click_widget_id("toolbar.rulers")?;
+    driver.click_widget_id("status.rulers")?;
     ensure(driver.state().app.canvas_dialogs.rulers_visible, "expected rulers_visible == true")?;
     for unit in [PhysicalUnit::Points, PhysicalUnit::Inches, PhysicalUnit::Millimeters] {
         driver.state_mut().app.canvas_dialogs.ruler_unit = unit;
@@ -3817,7 +3817,7 @@ fn wf57_canvas_rulers_1440x600_no_text_bleed() -> TestRes {
             .collect();
         ensure(ruler_bleeds.is_empty(), format!("WF-57 strict ruler text bleed for {unit:?}: {ruler_bleeds:?}"))?;
     }
-    driver.click_widget_id("toolbar.rulers")?;
+    driver.click_widget_id("status.rulers")?;
     ensure(!driver.state().app.canvas_dialogs.rulers_visible, "expected rulers_visible == false after second click")
 }
 

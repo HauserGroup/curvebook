@@ -553,10 +553,12 @@ fn floating_note_human_path_create_edit_color_drag_collapse_undo_and_delete() ->
 #[test]
 fn center_stage_qol7_bottom_banners_diagnostic_clipping_and_linked() -> BoxRes {
     let mut driver = select_and_stage_driver(make_full_project_app()?, "res-1", 1120.0, 680.0)?;
+    // R27.2: Switch Interpret to Methods so the bottom banner surfaces with its single inspect action + Dismiss.
+    driver.state_mut().views.trailing_studio.results_tab = curvebook_ui_egui::egui_shell::trailing_studio::ResultsStudioTab::Methods;
+    driver.run_settled();
     assert!((28.0..=36.0).contains(&driver.state().report.diagnostic_banner_rect_pt.expect("banner rect").height()));
     assert!(driver.frame_meta().find_by_widget_id("result.diagnostic_banner").is_some());
-    driver.click_widget_id("result.diagnostic_banner.why")?;
-    assert_eq!(driver.state().views.center_stage.banner_details_open.as_ref().map(SheetId::as_str), Some("res-1"));
+    assert!(driver.frame_meta().find_by_widget_id("result.diagnostic_banner.inspect").is_some());
     driver.click_widget_id("result.diagnostic_banner.dismiss")?;
     assert!(driver.state().report.diagnostic_banner_rect_pt.is_none());
 
@@ -762,8 +764,7 @@ fn result_sheet_multi_tab_cmd_t_navigation_ambiguity_blank_median_and_extract() 
 
     driver.press_egui_key(Key::PageUp, Modifiers::CTRL);
     assert_eq!(driver.state().app.canvas_dialogs.result_view.active_tab_index, 1);
-    driver.click_widget_id("result.edit_params")?;
-    assert_ne!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
+    assert!(driver.frame_meta().find_by_widget_id("result.edit_params").is_none(), "R27.2: active result omits header result.edit_params");
     Ok(())
 }
 

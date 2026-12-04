@@ -329,7 +329,8 @@ fn keyboard_shortcuts_route_context_and_dialogs_correctly() -> Result<(), Box<dy
 
     let rs_id = h.ui_app(wid)?.document().result_sheets.first().ok_or("missing result")?.id.clone();
     let _ = h.ui_app_mut(wid)?.execute_command("sheet.select", json!({ "sheet_id": rs_id.as_str() }))?;
-    let _ = h.key_down(egui::Key::P, cmd_shift_mods);
+    let cmd_alt_mods = egui::Modifiers { alt: true, ..cmd_mods };
+    let _ = h.key_down(egui::Key::P, cmd_alt_mods);
     assert!(matches!(h.ui_app(wid)?.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
     h.ui_app_mut(wid)?.canvas_dialogs.close_dialog();
 

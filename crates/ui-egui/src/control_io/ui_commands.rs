@@ -605,6 +605,9 @@ pub(super) fn dispatch_ui_edit_params_open(app: &mut UiApp, params: &Value) -> R
     if !app.canvas_dialogs.open_edit_parameters(&doc, &rs_id) {
         return Err(format!("result sheet `{}` not found", rs_id.as_str()));
     }
+    if let Some(tab) = params.get("tab").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        app.canvas_dialogs.edit_params.active_tab = tab.to_owned();
+    }
     Ok(json!({ "dialog": "EditAnalysisParameters", "result_sheet_id": rs_id.as_str(), "opened": true }))
 }
 
@@ -622,7 +625,7 @@ fn dispatch_ui_result_apply_remediation(app: &UiApp, params: &Value) -> Result<V
         "result_sheet_id": rs_id.as_ref().map(SheetId::as_str),
         "mutated": false,
     }))
-    .with_remediation("Use `ui.result.inspectDiagnostics` to inspect Residuals/Diagnostics tabs or press Cmd+Shift+P to change test parameters explicitly.")
+    .with_remediation("Use `ui.result.inspectDiagnostics` to inspect Residuals/Diagnostics tabs or press Cmd+Alt+P to change test parameters explicitly.")
     .into())
 }
 

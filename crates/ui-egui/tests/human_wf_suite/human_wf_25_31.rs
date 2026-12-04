@@ -418,8 +418,11 @@ fn wf27_human_multi_panel_layout_drag_snap_and_style() -> TestRes {
     run.open_menu_and_click("menu.insert", &[], "menu.layout.create")?;
     let ls_id = run.document().layout_sheets.last().map(|l| l.id.clone()).ok_or("missing created LayoutSheet")?;
     run.select_sheet(&ls_id)?;
+    // R27.3: Collapse Page section so Insert is in view, add panels, then re-expand Page.
+    run.click("inspector.layout.section.page")?;
     run.click("studio.layout.add_panel.0")?;
     run.click("studio.layout.add_panel.1")?;
+    run.click("inspector.layout.section.page")?;
     run.click("inspector.layout.badge.uppercase")?;
     run.click("inspector.layout.align_origins")?;
 
@@ -490,6 +493,11 @@ fn wf28_human_canvas_preset_cvd_print_export_and_themes() -> TestRes {
     let fit_id = run.run_analyze_entry("linear", "analyze.entry.fit.linear")?;
     let graph_id = find_graph_for_source(run.document(), &ds_id, |_| true)?;
     run.select_sheet(&graph_id)?;
+
+    // R27.3: Graph sheets expose only one Export Figure control (toolbar.export_figure; inspector.graph.export_fig omitted when unpinned).
+    run.click("inspector.graph.tab.canvas")?;
+    ensure(run.frame_meta().find_by_widget_id("toolbar.export_figure").is_some(), "R27.3: expected toolbar.export_figure on GraphSheet")?;
+    ensure(run.frame_meta().find_by_widget_id("inspector.graph.export_fig").is_none(), "R27.3: duplicate inspector.graph.export_fig must be hidden")?;
 
     // 1. Journal canvas preset via Graph > Apply Canvas Preset > SingleColumn88mm.
     run.open_menu_and_click("menu.graph", &["menu.ui.canvas.applyPreset"], "popup.menu.ui.canvas.applyPreset.opt.SingleColumn88mm")?;

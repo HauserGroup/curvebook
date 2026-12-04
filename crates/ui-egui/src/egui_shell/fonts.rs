@@ -167,7 +167,7 @@ pub fn section_heading_font_id(ctx: &egui::Context, tokens: &super::Tokens) -> e
     if has_bold_font(ctx) {
         egui::FontId::new(tokens.metrics.font_ui_section_pt, egui::FontFamily::Name(Arc::from(BOLD_FONT_FAMILY)))
     } else {
-        egui::FontId::proportional(14.0)
+        egui::FontId::proportional(14.0) // design-token-exempt: V5.1 14 pt regular section-heading fallback when no bold face is loaded
     }
 }
 
@@ -602,8 +602,9 @@ fn query_primary_proportional(db: &fontdb::Database) -> Option<fontdb::ID> {
         families: &[
             fontdb::Family::Name("SF Pro Text"),
             fontdb::Family::Name("SF NS Text"),
-            fontdb::Family::Name("Helvetica Neue"),
             fontdb::Family::Name(".SF NS"),
+            fontdb::Family::Name("System Font"),
+            fontdb::Family::Name("Helvetica Neue"),
             fontdb::Family::Name("Segoe UI"),
             fontdb::Family::Name("DejaVu Sans"),
             fontdb::Family::Name("Liberation Sans"),
@@ -860,8 +861,8 @@ fn curated_os_font_candidates() -> &'static [&'static str] {
     #[cfg(target_os = "macos")]
     {
         &[
-            "/System/Library/Fonts/HelveticaNeue.ttc",
             "/System/Library/Fonts/SFNS.ttf",
+            "/System/Library/Fonts/HelveticaNeue.ttc",
             "/System/Library/Fonts/LucidaGrande.ttc",
             "/System/Library/Fonts/Helvetica.ttc",
             "/System/Library/Fonts/Supplemental/Arial.ttf",
@@ -1142,12 +1143,13 @@ mod tests {
         let host_ctx = egui::Context::default();
         let report = install_egui_fonts(&host_ctx);
         assert_eq!(report.bold_face_loaded, host.report.bold_face_loaded);
-        if cfg!(target_os = "macos") {
-            assert!(report.bold_face_loaded, "expected distinct bold UI face on macOS via Helvetica Neue");
+        if report.bold_face_loaded {
             assert_eq!(
                 super::section_heading_font_id(&host_ctx, &tokens),
                 egui::FontId::new(13.0, egui::FontFamily::Name(std::sync::Arc::from(super::BOLD_FONT_FAMILY)))
             );
+        } else {
+            assert_eq!(super::section_heading_font_id(&host_ctx, &tokens), egui::FontId::proportional(14.0));
         }
     }
 
@@ -1252,8 +1254,8 @@ mod tests {
             let prop_chain = &built.report.proportional_chain;
             let mono_chain = &built.report.monospace_chain;
             assert!(
-                prop_chain.iter().any(|k| k.starts_with("os_proportional_") && k.contains("helvetica")),
-                "expected Helvetica Neue as primary proportional face, chain={prop_chain:?}"
+                prop_chain.first().is_some_and(|k| k.starts_with("os_proportional_") && (k.contains("sf") || k.contains("system_font"))),
+                "expected macOS system font (.SF NS / System Font) as primary proportional face, chain={prop_chain:?}"
             );
             let apple_idx = prop_chain.iter().position(|k| k.contains("apple_symbols")).expect("Apple Symbols in proportional chain");
             let sys_idx = prop_chain

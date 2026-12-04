@@ -440,7 +440,11 @@ fn render_master_pane(
         };
         let resp = ui.add_sized(
             vec2(avail_w, 24.0),
-            egui::Button::new(RichText::new(&text).color(if selected { tokens.text_strong } else { tokens.text_primary })).selected(selected),
+            crate::egui_shell::widgets::toggle_text_button(
+                ui,
+                RichText::new(&text).color(if selected { tokens.text_strong } else { tokens.text_primary }),
+                selected,
+            ),
         );
         let wid = format!("mv_formula.vars.col.{idx}");
         FormCtx::modal(ui, tokens, meta).record_modal_button(&resp, &wid, &text, true);
@@ -515,7 +519,7 @@ fn render_detail_pane(
             }
             let apply_lbl = "Save";
             let can_save = !ds.frozen && !state.title_draft.trim().is_empty();
-            let ar = row.add_enabled(can_save, egui::Button::new(apply_lbl));
+            let ar = row.add_enabled(can_save, crate::egui_shell::widgets::text_button(row, apply_lbl));
             FormCtx::modal(row, tokens, meta).record_modal_button(&ar, "mv_formula.vars.meta.apply", apply_lbl, can_save);
             if ar.clicked() {
                 let next_title = combine_title_and_unit(&state.title_draft, &state.unit_draft);
@@ -626,7 +630,7 @@ fn render_detail_pane(
                 });
             }
             let apply_ord_lbl = tr(tokens.locale, "mv.vars.apply_order");
-            let apply_ord = row.add_enabled(!ds.frozen, egui::Button::new(apply_ord_lbl));
+            let apply_ord = row.add_enabled(!ds.frozen, crate::egui_shell::widgets::text_button(row, apply_ord_lbl));
             FormCtx::modal(row, tokens, meta).record_modal_button(&apply_ord, "mv_formula.vars.order.apply", apply_ord_lbl, !ds.frozen);
             if apply_ord.clicked() {
                 intents.push(UiIntent::ApplyManageVarOrder {
@@ -675,7 +679,7 @@ fn render_detail_pane(
             );
             let stage_lbl = tr(tokens.locale, "mv.vars.stage_btn");
             let can_stage = !ds.frozen && !state.recode_from_draft.trim().is_empty();
-            let stage_r = row.add_enabled(can_stage, egui::Button::new(stage_lbl));
+            let stage_r = row.add_enabled(can_stage, crate::egui_shell::widgets::text_button(row, stage_lbl));
             FormCtx::modal(row, tokens, meta).record_modal_button(&stage_r, "mv_formula.vars.recode_stage", stage_lbl, can_stage);
             if stage_r.clicked() {
                 intents.push(UiIntent::StageManageVarRecode {
@@ -688,7 +692,7 @@ fn render_detail_pane(
         ui.add_space(4.0);
         ui.horizontal_wrapped(|row| {
             let can_apply = !ds.frozen && !vd.recode_mappings.is_empty();
-            let clear_r = row.add_enabled(can_apply, egui::Button::new("Clear"));
+            let clear_r = row.add_enabled(can_apply, crate::egui_shell::widgets::text_button(row, "Clear"));
             FormCtx::modal(row, tokens, meta).record_modal_button(&clear_r, "mv_formula.vars.recode_clear", "Clear", can_apply);
             if clear_r.clicked() {
                 intents.push(UiIntent::ClearManageVarRecodes);
@@ -707,7 +711,7 @@ fn render_detail_pane(
                     None => summary,
                 }
             };
-            let pr = row.label(RichText::new(&preview_txt).size(11.5).color(tokens.text_muted));
+            let pr = row.label(RichText::new(&preview_txt).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
             FormCtx::modal(row, tokens, meta).record_modal(
                 &pr,
                 "mv_formula.vars.recode_preview",
@@ -867,7 +871,7 @@ fn render_levels_inspector(
                         let mr_lbl = tr(tokens.locale, "mv.vars.apply_rename_merge");
                         let trimmed = state.rename_draft.trim();
                         let can_recode = !ds.frozen && !trimmed.is_empty() && trimmed != item.level;
-                        let mr = edit_row.add_enabled(can_recode, egui::Button::new(mr_lbl));
+                        let mr = edit_row.add_enabled(can_recode, crate::egui_shell::widgets::text_button(edit_row, mr_lbl));
                         FormCtx::modal(edit_row, tokens, meta).record_modal_button(
                             &mr,
                             &format!("mv_formula.vars.level_merge.{idx}"),

@@ -108,7 +108,7 @@ pub(super) fn render_convert_archetype_body(ui: &mut Ui, cx: &mut ImportModalCtx
                         body.horizontal(|row| {
                             row.label(tr(tokens.locale, "convert.subcolumns.replicates_label"));
                             let can_dec = subcol_enabled && reps > 1;
-                            let dec_r = row.add_enabled(can_dec, egui::Button::new("-").min_size(vec2(26.0, 22.0)));
+                            let dec_r = row.add_enabled(can_dec, crate::egui_shell::widgets::text_button(row, "-").min_size(vec2(26.0, 22.0)));
                             FormCtx::modal(row, tokens, meta).record_modal(
                                 &dec_r,
                                 "convert.subcol.replicates_dec",
@@ -127,7 +127,7 @@ pub(super) fn render_convert_archetype_body(ui: &mut Ui, cx: &mut ImportModalCtx
                             row.label(RichText::new(reps.to_string()).strong().color(tokens.text_primary));
 
                             let can_inc = subcol_enabled && reps < MAX_SUBCOLUMNS;
-                            let inc_r = row.add_enabled(can_inc, egui::Button::new("+").min_size(vec2(26.0, 22.0)));
+                            let inc_r = row.add_enabled(can_inc, crate::egui_shell::widgets::text_button(row, "+").min_size(vec2(26.0, 22.0)));
                             FormCtx::modal(row, tokens, meta).record_modal(
                                 &inc_r,
                                 "convert.subcol.replicates_inc",
@@ -200,7 +200,7 @@ pub(super) fn render_convert_archetype_body(ui: &mut Ui, cx: &mut ImportModalCtx
                         .color(tokens.text_primary),
                     );
                     for w in &ca.preview_warnings {
-                        box_ui.label(RichText::new(format!("Warning: {w}")).color(tokens.link_red).size(11.5));
+                        box_ui.label(RichText::new(format!("Warning: {w}")).color(tokens.link_red).size(tokens.metrics.font_ui_small_pt));
                     }
                 });
         }

@@ -281,14 +281,6 @@ struct InlineRenameRowSpec<'a> {
     enabled: bool,
 }
 
-#[derive(Clone, Copy)]
-struct SectionNewRowSpec<'a> {
-    section: SheetSection,
-    row_w: f32,
-    tokens: &'a Tokens,
-    enabled: bool,
-}
-
 struct FamilyHoverPreviewInput<'a> {
     hovered_family: Option<SheetId>,
     tokens: &'a Tokens,
@@ -756,7 +748,7 @@ fn render_navigator_pane(
         let search_w = (avail_w - clear_w - 4.0).max(60.0);
         let search_resp = ui.add_enabled(
             enabled,
-            egui::TextEdit::singleline(&mut state.search_draft).hint_text(tr(locale, "nav.search_label")).desired_width(search_w),
+            super::ui_kit::singleline_text_edit(&mut state.search_draft).hint_text(tr(locale, "nav.search_label")).desired_width(search_w),
         );
         if search_resp.changed() && enabled {
             state.last_synced_query = state.search_draft.clone();
@@ -1019,7 +1011,6 @@ fn render_folder_navigator_tree(
                     intents,
                 );
             }
-            render_section_new_row(ui, app, SectionNewRowSpec { section: folder.section, row_w, tokens, enabled }, meta, intents);
         }
         ui.add_space(2.0);
     }
@@ -1148,13 +1139,6 @@ fn render_nested_navigator_tree(
         }
     }
 
-    render_section_new_row(
-        ui,
-        app,
-        SectionNewRowSpec { section: SheetSection::Data, row_w, tokens: ctx_in.tokens, enabled: ctx_in.enabled },
-        meta,
-        intents,
-    );
     if !any && !query.is_empty() {
         ui.label(egui::RichText::new(tr(&app.locale, "nav.no_matches")).size(ctx_in.tokens.metrics.font_ui_small_pt).color(ctx_in.tokens.text_muted));
     }
@@ -1243,24 +1227,64 @@ fn render_folder_header(ui: &mut egui::Ui, app: &UiApp, spec: FolderHeaderSpec<'
         return;
     };
 
+    let doc = app.document();
+    let locale = &app.locale;
+    let header_action: Option<(&'static str, &str, &'static str, bool, Option<&str>)> = match section {
+        SheetSection::Info => {
+            let ok = !doc.info_sheets.is_empty();
+            Some((
+                "nav.new.info",
+                tr(locale, "nav.duplicate_first_info"),
+                "sheet.duplicate",
+                enabled && ok,
+                (!ok).then(|| tr(locale, "nav.disabled_need_info")),
+            ))
+        }
+        SheetSection::Graphs => {
+            let ok = !doc.data_sheets.is_empty();
+            Some((
+                "nav.new.graphs",
+                tr(locale, "menu.insert.new_graph"),
+                "graph.create",
+                enabled && ok,
+                (!ok).then(|| tr(locale, "nav.disabled_need_data")),
+            ))
+        }
+        SheetSection::Layouts => {
+            let ok = !doc.graph_sheets.is_empty() || !doc.result_sheets.is_empty() || !doc.data_sheets.is_empty();
+            Some((
+                "nav.new.layouts",
+                tr(locale, "menu.insert.new_layout"),
+                "layout.create",
+                enabled && ok,
+                (!ok).then(|| tr(locale, "nav.disabled_need_data_or_graph")),
+            ))
+        }
+        SheetSection::Data | SheetSection::Analyses => None,
+    };
+
+    let btn_w = if header_action.is_some() { 24.0_f32 } else { 0.0 };
+    let header_rect =
+        if btn_w > 0.0 { Rect::from_min_max(rect.min, Pos2::new((rect.right() - btn_w - 2.0).max(rect.left() + 24.0), rect.bottom())) } else { rect };
+
     let mut resp = ui.interact(
-        rect,
+        header_rect,
         ui.make_persistent_id(("nav_section_header", section_header_widget_id(section))),
         if enabled { Sense::click() } else { Sense::hover() },
     );
-    let folder_name = tr(&app.locale, section_label_key(section));
+    let folder_name = tr(locale, section_label_key(section));
     let label = format!("{folder_name} ({count})");
     if enabled {
-        super::widgets::paint_hover_row(ui, rect, CornerRadius::same(tokens.metrics.radius_md), resp.hovered(), false, tokens);
+        super::widgets::paint_hover_row(ui, header_rect, CornerRadius::same(tokens.metrics.radius_md), resp.hovered(), false, tokens);
     }
     let icon_fg = if enabled { tokens.icon } else { tokens.text_disabled };
-    draw_disclosure_triangle(ui.painter(), Pos2::new(rect.left() + 9.0, rect.center().y), collapsed, icon_fg);
+    draw_disclosure_triangle(ui.painter(), Pos2::new(header_rect.left() + 9.0, header_rect.center().y), collapsed, icon_fg);
     let icon_h = tokens.metrics.space_lg;
     let icon_w = icon_h + 1.0;
-    let icon_rect = Rect::from_min_size(Pos2::new(rect.left() + 18.0, rect.center().y - icon_h * 0.5), Vec2::new(icon_w, icon_h));
+    let icon_rect = Rect::from_min_size(Pos2::new(header_rect.left() + 18.0, header_rect.center().y - icon_h * 0.5), Vec2::new(icon_w, icon_h));
     draw_sheet_vector_icon(ui.painter(), icon_rect, section, None, icon_fg);
     let text_x = icon_rect.right() + tokens.metrics.space_xs;
-    let text_max_w = (rect.right() - text_x - tokens.metrics.space_xs).max(16.0);
+    let text_max_w = (header_rect.right() - text_x - tokens.metrics.space_xs).max(16.0);
     let (galley, elided) = super::ui_kit::elided_galley(
         ui.painter(),
         &label,
@@ -1269,8 +1293,8 @@ fn render_folder_header(ui: &mut egui::Ui, app: &UiApp, spec: FolderHeaderSpec<'
         text_max_w,
         false,
     );
-    ui.painter().with_clip_rect(rect.shrink(tokens.metrics.space_xxs)).galley(
-        Pos2::new(text_x, rect.center().y - galley.size().y * 0.5),
+    ui.painter().with_clip_rect(header_rect.shrink(tokens.metrics.space_xxs)).galley(
+        Pos2::new(text_x, header_rect.center().y - galley.size().y * 0.5),
         galley,
         tokens.text_muted,
     );
@@ -1300,6 +1324,70 @@ fn render_folder_header(ui: &mut egui::Ui, app: &UiApp, spec: FolderHeaderSpec<'
             full_label: elided.then_some(&label),
         },
     );
+
+    if let Some((btn_wid, btn_label, btn_cmd, btn_enabled, btn_reason)) = header_action {
+        let btn_rect = Rect::from_min_max(Pos2::new(rect.right() - btn_w, rect.top()), rect.max);
+        let mut btn_resp =
+            ui.interact(btn_rect, ui.make_persistent_id(("nav_section_action", btn_wid)), if btn_enabled { Sense::click() } else { Sense::hover() });
+        if btn_enabled {
+            super::widgets::paint_hover_row(ui, btn_rect, CornerRadius::same(tokens.metrics.radius_md), btn_resp.hovered(), false, tokens);
+        }
+        let fg = if !btn_enabled {
+            tokens.text_disabled
+        } else if btn_resp.hovered() {
+            tokens.text_strong
+        } else {
+            tokens.text_muted
+        };
+        let plus_galley = ui.painter().layout_no_wrap(String::from("+"), FontId::proportional(tokens.metrics.font_ui_body_pt), fg);
+        ui.painter().galley(
+            Pos2::new(btn_rect.center().x - plus_galley.size().x * 0.5, btn_rect.center().y - plus_galley.size().y * 0.5),
+            plus_galley,
+            fg,
+        );
+        let disabled_reason = (!enabled).then(|| tr(locale, "tooltip.disabled.close_dialog")).or(btn_reason);
+        let summary = command_tooltip(app, btn_cmd).map(|t| t.summary).filter(|s| !s.trim().is_empty());
+        btn_resp = show_tooltip(
+            &btn_resp,
+            tokens,
+            TooltipSpec { title: btn_label, shortcut: None, summary, disabled_reason: (!btn_enabled).then_some(disabled_reason).flatten() },
+        );
+        if btn_resp.clicked() && btn_enabled {
+            match section {
+                SheetSection::Info => {
+                    if let Some(first_info) = doc.info_sheets.first() {
+                        intents.push_engine("sheet.duplicate", json!({ "sheet_id": first_info.id.as_str() }));
+                    }
+                }
+                SheetSection::Graphs => {
+                    let active_ds = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id));
+                    if let Some(src) = active_ds.or_else(|| doc.data_sheets.first()) {
+                        intents.push_engine("graph.create", json!({ "data_sheet_id": src.id.as_str() }));
+                    }
+                }
+                SheetSection::Layouts => intents.push_engine("layout.create", json!({})),
+                SheetSection::Data | SheetSection::Analyses => {}
+            }
+        }
+        let a11y_btn_lbl = btn_label.to_owned();
+        btn_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, btn_enabled, a11y_btn_lbl.clone()));
+        meta.record_response(
+            ui,
+            &btn_resp,
+            FrameInspectEntryInput {
+                widget_id: btn_wid,
+                role: "button",
+                label: btn_label,
+                command_id: Some(btn_cmd),
+                value: None,
+                enabled: btn_enabled,
+                disabled_reason: (!btn_enabled).then_some(disabled_reason).flatten(),
+                z_layer: ZLayer::Workspace,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
+    }
 }
 
 fn ordered_selected_subset(visible_ids: &[SheetId], selected_set: &BTreeSet<SheetId>) -> Vec<SheetId> {
@@ -1500,10 +1588,8 @@ fn render_navigator_row(
             super::widgets::paint_hover_row(ui, rect, radius, resp.hovered(), true, tokens);
         } else {
             ui.painter().rect_filled(rect, radius, tokens.active_bg);
+            super::widgets::paint_selection_bar(ui.painter(), rect, tokens);
         }
-        let bar_w = tokens.metrics.space_xxs + 1.0;
-        let bar = Rect::from_min_size(Pos2::new(rect.left() + 1.0, rect.top() + 3.0), Vec2::new(bar_w, rect.height() - 6.0));
-        ui.painter().rect_filled(bar, CornerRadius::same(1), tokens.accent);
     } else if is_multi_secondary {
         ui.painter().rect_filled(rect, radius, tokens.selection_unemphasized_bg);
         if enabled && resp.hovered() {
@@ -1561,8 +1647,8 @@ fn render_navigator_row(
     } else {
         tokens.text_primary
     };
-    let font_size = if entry.is_active || entry.is_bold { 12.0 } else { 11.5 };
-    let (galley, ellipsized) = super::ui_kit::elided_galley(ui.painter(), title, FontId::proportional(font_size), fg, title_max_w, false);
+    let (galley, ellipsized) =
+        super::ui_kit::elided_galley(ui.painter(), title, FontId::proportional(tokens.metrics.font_ui_body_pt), fg, title_max_w, false);
     let line1_top = rect.top() + 2.0;
     let line1_bot = if show_two_line { rect.top() + 22.0 } else { rect.bottom() - 2.0 };
     let title_clip = Rect::from_min_max(Pos2::new(x_cur, line1_top), Pos2::new(x_cur + title_max_w, line1_bot));
@@ -1731,127 +1817,6 @@ fn evaluate_drag_drop_outcome(
     DragDropOutcome::None
 }
 
-fn render_section_new_row(ui: &mut egui::Ui, app: &UiApp, spec: SectionNewRowSpec<'_>, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
-    let SectionNewRowSpec { section, row_w, tokens, enabled } = spec;
-    let doc = app.document();
-    let locale = &app.locale;
-    let (wid, label, cmd, row_enabled, disabled_reason) = match section {
-        SheetSection::Data => ("nav.new.data", tr(locale, "menu.insert.new_data_table"), Some("sheet.createData"), enabled, None),
-        SheetSection::Info => {
-            let ok = !doc.info_sheets.is_empty();
-            (
-                "nav.new.info",
-                tr(locale, "menu.insert.new_info_sheet"),
-                Some("sheet.duplicate"),
-                enabled && ok,
-                (!ok).then(|| tr(locale, "nav.disabled_need_info")),
-            )
-        }
-        SheetSection::Analyses => {
-            let ok = !doc.data_sheets.is_empty();
-            (
-                "nav.new.results",
-                tr(locale, "nav.new_analysis"),
-                Some("ui.analyze.open"),
-                enabled && ok,
-                (!ok).then(|| tr(locale, "nav.disabled_need_data")),
-            )
-        }
-        SheetSection::Graphs => {
-            let ok = !doc.data_sheets.is_empty();
-            (
-                "nav.new.graphs",
-                tr(locale, "menu.insert.new_graph"),
-                Some("graph.create"),
-                enabled && ok,
-                (!ok).then(|| tr(locale, "nav.disabled_need_data")),
-            )
-        }
-        SheetSection::Layouts => {
-            let ok = !doc.graph_sheets.is_empty() || !doc.result_sheets.is_empty() || !doc.data_sheets.is_empty();
-            (
-                "nav.new.layouts",
-                tr(locale, "menu.insert.new_layout"),
-                Some("layout.create"),
-                enabled && ok,
-                (!ok).then(|| tr(locale, "nav.disabled_need_data_or_graph")),
-            )
-        }
-    };
-
-    let text = if label.starts_with('+') { label.to_owned() } else { format!("+ {label}") };
-    let Some((rect, mut resp)) = allocate_visible_slot(ui, Vec2::new(row_w, 26.0), if row_enabled { Sense::click() } else { Sense::hover() }) else {
-        return;
-    };
-    let fg = if !row_enabled {
-        tokens.text_disabled
-    } else if resp.hovered() {
-        tokens.text_strong
-    } else {
-        tokens.text_muted
-    };
-    if row_enabled {
-        super::widgets::paint_hover_row(ui, rect, CornerRadius::same(tokens.metrics.radius_md), resp.hovered(), false, tokens);
-    }
-    let (galley, elided) =
-        super::ui_kit::elided_galley(ui.painter(), &text, FontId::proportional(tokens.metrics.font_ui_small_pt), fg, (row_w - 12.0).max(20.0), false);
-    ui.painter().with_clip_rect(rect.shrink(2.0)).galley(Pos2::new(rect.left() + 8.0, rect.center().y - galley.size().y * 0.5), galley, fg);
-
-    let disabled_reason = (!enabled).then(|| tr(locale, "tooltip.disabled.close_dialog")).or(disabled_reason);
-    let new_summary = cmd.and_then(|cid| command_tooltip(app, cid).map(|t| t.summary)).filter(|s| !s.trim().is_empty());
-    let new_sc = cmd.and_then(|cid| app.shortcuts.active_combo(cid)).filter(|s| !s.trim().is_empty()).map(format_shortcut_for_platform);
-    resp = show_tooltip_for_control(
-        &resp,
-        tokens,
-        &text,
-        elided,
-        TooltipSpec {
-            title: &text,
-            shortcut: new_sc.as_deref(),
-            summary: new_summary,
-            disabled_reason: (!row_enabled).then_some(disabled_reason).flatten(),
-        },
-    );
-
-    if resp.clicked() && row_enabled {
-        match section {
-            SheetSection::Data => intents.push_engine("sheet.createData", json!({})),
-            SheetSection::Info => {
-                if let Some(first_info) = doc.info_sheets.first() {
-                    intents.push_engine("sheet.duplicate", json!({ "sheet_id": first_info.id.as_str() }));
-                }
-            }
-            SheetSection::Analyses => intents.push_ui("ui.analyze.open", json!({})),
-            SheetSection::Graphs => {
-                let active_ds = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id));
-                if let Some(src) = active_ds.or_else(|| doc.data_sheets.first()) {
-                    intents.push_engine("graph.create", json!({ "data_sheet_id": src.id.as_str() }));
-                }
-            }
-            SheetSection::Layouts => intents.push_engine("layout.create", json!({})),
-        }
-    }
-
-    let a11y_lbl = text.clone();
-    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, row_enabled, a11y_lbl.clone()));
-    meta.record_response(
-        ui,
-        &resp,
-        FrameInspectEntryInput {
-            widget_id: wid,
-            role: "button",
-            label: &text,
-            command_id: cmd,
-            value: None,
-            enabled: row_enabled,
-            disabled_reason,
-            z_layer: ZLayer::Workspace,
-            ellipsized: elided,
-            full_label: elided.then_some(&text),
-        },
-    );
-}
-
 fn render_family_collapsed_strip(
     ui: &mut egui::Ui,
     app: &UiApp,
@@ -1896,7 +1861,7 @@ fn render_family_pane(
             "family.header.title",
             tr(locale, "nav.family"),
             (avail_w - 30.0).max(40.0),
-            FontId::proportional(12.0),
+            super::fonts::section_heading_font_id(ui.ctx(), tokens),
             tokens.text_strong,
             meta,
         );
@@ -1970,14 +1935,8 @@ fn render_family_pane(
             } else {
                 tokens.text_primary
             };
-            let (galley, elided) = super::ui_kit::elided_galley(
-                ui.painter(),
-                &node.title,
-                FontId::proportional(if in_chain { 11.5 } else { 11.0 }),
-                fg,
-                max_text_w,
-                false,
-            );
+            let (galley, elided) =
+                super::ui_kit::elided_galley(ui.painter(), &node.title, FontId::proportional(tokens.metrics.font_ui_body_pt), fg, max_text_w, false);
             let line1_bot = if show_sub { rect.top() + 20.0 } else { rect.bottom() };
             ui.painter()
                 .with_clip_rect(Rect::from_min_max(Pos2::new(text_x, rect.top()), Pos2::new(rect.right() - badge_reserve, line1_bot)))
@@ -2283,7 +2242,7 @@ fn update_family_hover_preview_timer(
 
 fn render_hover_preview_contents(ui: &mut egui::Ui, doc: &ProjectDocument, sheet_id: &SheetId, tokens: &Tokens) -> String {
     let title = doc_sheet_title(doc, sheet_id).unwrap_or(sheet_id.as_str());
-    ui.label(egui::RichText::new(title).size(12.0).strong().color(tokens.text_strong));
+    ui.label(egui::RichText::new(title).font(super::fonts::section_heading_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
     if let Some(ds) = doc.data_sheet(sheet_id) {
         let kind_lbl = crate::i18n::table_kind_label(tokens.locale, ds.archetype.kind());
         let summary = format!("Data ({kind_lbl}) • {}×{}", ds.archetype.row_count(), ds.archetype.column_count());
@@ -2364,7 +2323,7 @@ fn finalize_drag_state(ui: &egui::Ui, app: &UiApp, state: &mut LeadingDockEguiSt
         let drag_label = format!("{} {title}", tr(&app.locale, "nav.moving_prefix"));
         let badge_pos = pos + Vec2::new(12.0, 10.0);
         egui::Area::new(Id::unique("nav_drag_ghost")).order(egui::Order::Tooltip).fixed_pos(badge_pos).interactable(false).show(ui.ctx(), |ui| {
-            ui.label(egui::RichText::new(drag_label).size(11.5));
+            ui.label(egui::RichText::new(drag_label).size(super::LayoutMetrics::CANONICAL.font_ui_small_pt));
         });
     }
 
@@ -2533,7 +2492,13 @@ fn paint_row_badges(painter: &egui::Painter, rect: Rect, center_y: f32, entry: &
         x_right -= 11.0;
     }
     if entry.is_frozen {
-        painter.text(Pos2::new(x_right, center_y), egui::Align2::RIGHT_CENTER, "F", FontId::proportional(10.0), tokens.text_muted);
+        painter.text(
+            Pos2::new(x_right, center_y),
+            egui::Align2::RIGHT_CENTER,
+            "F",
+            FontId::proportional(tokens.metrics.font_ui_small_pt),
+            tokens.text_muted,
+        );
         x_right -= 12.0;
     }
     if !entry.link_colors.is_empty() {

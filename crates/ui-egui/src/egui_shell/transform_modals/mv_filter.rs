@@ -91,7 +91,7 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
                     210.0,
                 );
                 let can_add = !state.derived_title_draft.trim().is_empty() && !state.formula_draft.trim().is_empty();
-                let add_resp = row.add_enabled(can_add, egui::Button::new("Add Derived"));
+                let add_resp = row.add_enabled(can_add, crate::egui_shell::widgets::text_button(row, "Add Derived"));
                 FormCtx::modal(row, tokens, meta).record_modal(&add_resp, "edit.transform.add_derived", "button", "Add Derived", None, can_add);
                 if add_resp.clicked() {
                     let t = state.derived_title_draft.trim().to_owned();
@@ -119,7 +119,11 @@ pub(super) fn render_mv_filter_transform_body(ui: &mut Ui, cx: &mut TransformMod
                 ui.add_space(4.0);
                 for (idx, dcol) in derived.iter().enumerate() {
                     ui.horizontal(|drow| {
-                        drow.label(RichText::new(format!("{} = {}", dcol.title, dcol.formula)).size(11.5).color(tokens.text_muted));
+                        drow.label(
+                            RichText::new(format!("{} = {}", dcol.title, dcol.formula))
+                                .size(tokens.metrics.font_ui_small_pt)
+                                .color(tokens.text_muted),
+                        );
                         let rem = widgets::secondary_button(drow, "Remove");
                         FormCtx::modal(drow, tokens, meta).record_modal(
                             &rem,

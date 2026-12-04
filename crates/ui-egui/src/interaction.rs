@@ -2355,6 +2355,13 @@ fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifie
 
     for candidate in build_shortcut_candidates(trimmed, modifiers) {
         let on_result_sheet = resolve_result_sheet_for_shortcut(app, true).is_some();
+        if text_focused
+            && app.shortcuts.active_combo("ui.navigator.toggle") == Some("Cmd+B")
+            && app.shortcuts.handle_key_combo_for_context(&candidate, on_result_sheet).is_some_and(|m| m.command_id == "ui.navigator.toggle")
+        {
+            // I2.2: Cmd/Ctrl+B belongs to text styling whenever a text field has focus.
+            continue;
+        }
         if app.shortcuts.handle_key_combo_for_context(&candidate, on_result_sheet).is_some_and(|m| m.command_id == "table.excludeCells") {
             // A rebound exclude shortcut acts only on a grid selection and never while a text field
             // has focus; otherwise skip this candidate and keep trying the others (`R0.36`).
@@ -2740,6 +2747,18 @@ mod tests {
         )?;
         assert_eq!(out_b.command_id.as_deref(), Some("ui.navigator.toggle"));
         assert_ne!(app.nav.navigator_open, nav0);
+
+        // I2.2: Cmd+B must NOT toggle Navigator while a text field has focus.
+        let nav_before_focus = app.nav.navigator_open;
+        app.focus_widget_id = Some(String::from("info.notes_editor"));
+        let out_b_focused = crate::interaction::dispatch_ui_event(
+            &mut app,
+            crate::interaction::UiInputEvent::KeyDown { key: String::from("b"), modifiers: KeyModifiers { meta: true, ..Default::default() } },
+            m,
+        )?;
+        assert_ne!(out_b_focused.command_id.as_deref(), Some("ui.navigator.toggle"));
+        assert_eq!(app.nav.navigator_open, nav_before_focus);
+        app.focus_widget_id = None;
 
         let fam0 = app.family_open;
         let out_l = crate::interaction::dispatch_ui_event(

@@ -59,6 +59,7 @@ Shortcuts resolve through four layers. A higher layer always wins, and a lower l
 - **I3.2 Focus returns.** When a dialog, popover, or menu closes, focus MUST return to the control that opened it, or to the nearest surviving control if that one is gone. *Check: review.*
 - **I3.3 No focus traps.** Modal dialogs contain focus until closed; non-modal surfaces never trap it. `Esc` closes the innermost dialog, popover, or menu. *Check: review.*
 - **I3.4 Split-view targeting.** In Split Comparison, three things are tracked separately and each MUST be visible: the **command target** (the sheet commands act on, `doc.active_sheet_id`, set by a non-mutating `sheet.select`), the **pane assignment** (which sheet shows in which pane), and **keyboard focus plus Inspector target** (with an optional pin, auto-pinned to the graph in the **Data + Graph** preset). Every Inspector and split-grid command passes its `sheet_id` explicitly; **Undo** and **Redo** stay project-wide. The full state table is in [GUI layout spec §2.4](implementation/gui-layout-spec.md#24-keyboard-focus-cycling--rtl-mirroring). *Check: test `split_targeting_parity`.*
+- **I3.5 Selected-state controls.** Clicking the already-selected option of a pick-one group MUST change nothing and send no engine command (so it adds no undo step). A control whose highlight means "on" MUST turn off when clicked again (returning to the prior manual zoom for footer **Fit**, keeping the current computed width or range for **Auto** bar width and **Auto** axis range, detaching an attached fit overlay, closing an open import-warnings dialog, or closing **New calculated column** while keeping its draft). Switching a pick-one group or visibility toggle away and back within a session MUST restore the settings the user had (Series Display, **Show symbols**, and multivariate plot-mode, colour, and symbol-size channels). Control visuals follow [`design-language.md` §7 V7.4](design-language.md#7-standard-controls-and-states). *Check: tests `r27_8_pick_one_reclick_noop_and_no_undo_step`, `r27_8_on_off_controls_toggle_off_and_round_trip`, and `r27_8_switch_away_and_back_restores_prior_styles` (`ui_shell_suite`).*
 
 ---
 
@@ -183,7 +184,7 @@ Use these twelve guidelines when you design or review a dialog, menu, analysis f
 | **U7** | **Messages say what happened and what to do.** | Messages follow I7.1–I7.3. | Nielsen 9; W3C COGA |
 | **U8** | **Recognise, don't recall.** | Options appear where they are needed. Analyses and commands can be found by search. Settings people often need are not hidden under **Advanced**. | Nielsen 6; Shneiderman 8 |
 | **U9** | **Keep common tasks short; offer shortcuts.** | Count the steps for each key task (§11.3) and justify every added step. Frequent actions have shortcuts that menus and the palette show (I2.4). | Nielsen 7; Shneiderman 2; Card, Moran & Newell 1980 |
-| **U10** | **Show only what matters.** | Labels stay short (I6.4). Rare options sit behind progressive disclosure. No two controls do the same thing in the same place. | Nielsen 8; Sweller et al. 1998; Cockburn et al. 2007 |
+| **U10** | **Show only what matters.** | Labels stay short (I6.4). Rare options sit behind progressive disclosure. **One home per action:** no two visible, enabled workspace controls perform the same user action on the same effective target (scoped per pane in split view) with the same outcome-affecting options. The menu bar, command palette, and keyboard shortcuts are excluded from this workspace duplicate guard. Workspace inventory: [`evidence/user-interface.md`](evidence/user-interface.md#workspace-control-inventory--one-home-per-action-audit-u10-r271a). | Nielsen 8; Sweller et al. 1998; Cockburn et al. 2007 |
 | **U11** | **The scientist stays in control.** | Nothing changes the user's source data, chosen method, or files without an explicit action (derived results recompute per I8.3). Analyses never switch method silently. Every dialog can be cancelled. | Nielsen 3; Shneiderman 7; ISO controllability |
 | **U12** | **Help is findable and correct.** | Tooltips, in-app hints, and the manual use the interface's own labels (I6.1). The manual follows [`documentation-design.md`](documentation-design.md). | Nielsen 10; ISO learnability |
 
@@ -217,7 +218,7 @@ Count every click, key press, and decision from an empty project to the result. 
 6. Exclude an outlier from task 1 and see the fit and graph update.
 7. Change the post-hoc test of the ANOVA from task 2 without recreating any sheet.
 
-**Deviation:** §14 D7.
+The recorded baseline lives in [`evidence/user-interface.md`](evidence/user-interface.md#usability-step-count-baseline-u9-r1060).
 
 ---
 
@@ -250,15 +251,7 @@ Record every **No** with the task, step, screen, and `file:line`, and fix the co
 
 Binding rules the app does not yet meet. Close an entry by fixing the app (or changing the rule) and deleting the row in the same pull request.
 
-| ID | Rule | What the app does today | Tracked by |
-|---|---|---|---|
-| D1 | I2.2 | Default bindings take reserved combinations: `Cmd+Shift+P` (**Change Analysis Parameters**; Page Setup), `Cmd+Shift+G` (**Change Graph Type**; Find Previous), `Cmd+I` (**Import Data**; Italic and Get Info), and `Cmd+B` (**Project Navigator**; Bold), which is not suppressed while a text field has focus. | [`R10.60`](ROADMAP.md#r1060-bring-the-desktop-in-line-with-the-design-specs) |
-| D2 | I2.5 | No bindings exist for row selection, column selection, or **Paste Special**. | [`R10.60`](ROADMAP.md#r1060-bring-the-desktop-in-line-with-the-design-specs) |
-| D3 | I5.1 | `render_analysis_param_footer` puts **Cancel** at the leading edge, and its labels use `anova.*` catalog keys in every analysis dialog. | [`R10.60`](ROADMAP.md#r1060-bring-the-desktop-in-line-with-the-design-specs) |
-| D4 | I5.3 | No test covers **Cancel** after **Apply**. | [`R10.60`](ROADMAP.md#r1060-bring-the-desktop-in-line-with-the-design-specs) |
-| D5 | I6.3 | Commands that open a dialog have no "…", and the frame gate rejects it on buttons. "By Well ID (A01…)" uses "…" as an example marker. | [`R10.60`](ROADMAP.md#r1060-bring-the-desktop-in-line-with-the-design-specs) |
-| D6 | I6.1, I6.5, I6.7 | The sphericity option reads "Geisser–Greenhouse". Several commands are named **Toggle …**, and the palette shows those names while toolbar buttons show shorter ones. | [`R10.60`](ROADMAP.md#r1060-bring-the-desktop-in-line-with-the-design-specs) |
-| D7 | U9 | No baseline step counts are recorded for the key tasks. | [`R10.60`](ROADMAP.md#r1060-bring-the-desktop-in-line-with-the-design-specs) |
+*None — all previously tracked deviations (`D1`–`D7`) were closed on `feature/desktop-visual-overhaul` (`R10.60`, `R27.1`–`R27.8`).*
 
 ---
 

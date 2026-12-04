@@ -49,7 +49,7 @@ Clean-room synthetic cytokine measurements (`pg/mL`, `n = 6` replicates per grou
 
 <!-- Verified GUI path: human_wf_19_24::wf24_human_significance_brackets_stars_and_axes, human_wf_44_50::wf50_human_compact_letter_display_piepho_svg_pdf_rgba -->
 
-1. With the results sheet open, choose **Analyze › Change Analysis Parameters** (`Cmd/Ctrl+Shift+P`).
+1. With the results sheet open, choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Alt+P`).
 2. On the **Multiple Comparisons** tab, choose **Tukey HSD (all-pairwise equal variance)**.
 3. Click **OK**.
 
@@ -59,7 +59,7 @@ Clean-room synthetic cytokine measurements (`pg/mL`, `n = 6` replicates per grou
 
 <!-- Verified GUI path: human_wf_07_12::wf10_human_one_way_anova_welch_dunnett_tukey_and_brackets (Dunnett, Welch), human_wf_07_12::wf11_human_kruskal_wallis_and_dunns_multiple_comparisons (Kruskal–Wallis with Dunn) -->
 
-Read the assumption banner at the top of the results sheet. It reports normality and equal-variance checks but never switches the test for you. Open **Analyze › Change Analysis Parameters** again and pick the case that fits:
+Read the assumption banner at the top of the results sheet. It reports normality and equal-variance checks but never switches the test for you. Open **Analyze › Change Analysis Parameters…** again and pick the case that fits:
 
 - **Compare each dose with Vehicle only:** on **Multiple Comparisons**, choose **Dunnett (every group vs. control column)**.
 - **Group variances look unequal:** on **Experimental Design**, click **Welch**.
@@ -72,7 +72,7 @@ Click **OK**. **You should see:** the results sheet recalculated with the new me
 <!-- Verified GUI path: human_wf_07_12::wf11_human_kruskal_wallis_and_dunns_multiple_comparisons (Graph menu), human_wf_19_24::wf24_human_significance_brackets_stars_and_axes (Auto-Add), human_wf_44_50::wf50_human_compact_letter_display_piepho_svg_pdf_rgba (CLD Only, live update) -->
 
 1. Open the column graph from the Navigator.
-2. Choose **Graph › Pairwise Comparisons**.
+2. Choose **Graph › Pairwise Comparisons…**.
 3. Click **Auto-Add Comparisons**.
 4. Under **Display Mode**, choose **Brackets Only**, **CLD Only**, or **Brackets + CLD**. Under **Labels**, choose **Stars** or **Numeric p/q**.
 
@@ -216,7 +216,7 @@ In an MCP client, send the same command sequence through `command_run` (or `tabl
 
 <!-- Verified GUI path: human_wf_import_export::r10_30_human_anova_exports_and_all_tables_csv (CSV Results), human_wf_19_24::wf24_human_significance_brackets_stars_and_axes (Export Figure, SVG) -->
 
-- **Results tables:** open the results sheet and choose **File › Export › Results (CSV)**. Pick one tab or all tabs, the delimiter, and the decimal separator.
-- **Full results as JSON:** **File › Export › Results (JSON)**.
-- **Methods paragraph:** **File › Export › Methods Report** (`.md`, `.txt`, or `.tex`).
-- **Figure:** open the graph, choose **File › Export › Figure**, pick **SVG (Vector)** or **PDF (Vector)**, and click **Export**.
+- **Results tables:** open the results sheet and choose **File › Export › Results (CSV)…**. Pick one tab or all tabs, the delimiter, and the decimal separator.
+- **Full results as JSON:** **File › Export › Results (JSON)…**.
+- **Methods paragraph:** **File › Export › Methods Report…** (`.md`, `.txt`, or `.tex`).
+- **Figure:** open the graph, choose **File › Export › Figure…**, pick **SVG (Vector)** or **PDF (Vector)**, and click **Export**.

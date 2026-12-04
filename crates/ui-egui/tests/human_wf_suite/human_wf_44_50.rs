@@ -173,7 +173,6 @@ fn wf44_human_confidence_ellipses_and_convex_hulls() -> TestRes {
     let init_enc = mv_encoding(run.document(), &gs_id)?.clone();
 
     run.select_sheet(&gs_id)?;
-    run.click("toolbar.format")?;
     run.ensure_graph_inspector_advanced("data")?;
     for _ in 0..cycle_clicks(init_enc.x_column, 4, n_cols) {
         run.inspector_click("inspector.graph.mv.x_next")?;
@@ -310,7 +309,6 @@ fn wf45_human_grouped_and_mv_cross_tab_heatmaps() -> TestRes {
     run.commit_modal_ok()?;
 
     run.select_sheet(&grp_hm_id)?;
-    run.click("toolbar.format")?;
     run.ensure_graph_inspector_advanced("data")?;
     run.inspector_click("inspector.graph.heatmap.cmap.Viridis")?;
     run.inspector_click("inspector.graph.heatmap.reversed")?;
@@ -360,7 +358,6 @@ fn wf45_human_grouped_and_mv_cross_tab_heatmaps() -> TestRes {
     run.commit_modal_ok()?;
     let mv_hm_id = find_linked_graph(run.document(), &[&corr_rs_id], Some(GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap)))?.id.clone();
     run.select_sheet(&mv_hm_id)?;
-    run.click("toolbar.format")?;
     run.ensure_graph_inspector_advanced("data")?;
     run.inspector_click("inspector.graph.heatmap.cmap.Cividis")?;
     ensure(!compile_svg(run.document(), graph_sheet(run.document(), &mv_hm_id)?)?.is_empty(), "WF-45 MV heatmap SVG empty")?;
@@ -424,7 +421,6 @@ fn wf46_human_interactive_mv_inspector_variable_swapping() -> TestRes {
 
     // First interactive assignment: X=FeatureA(1), Y=FeatureB(2), Color=Cat(Cluster=4), Size=Variable(FeatureC=3)
     run.select_sheet(&gs_id)?;
-    run.click("toolbar.format")?;
     run.ensure_graph_inspector_advanced("data")?;
     for _ in 0..cycle_clicks(enc0.x_column, 4, n_cols) {
         run.inspector_click("inspector.graph.mv.x_next")?;
@@ -459,7 +455,6 @@ fn wf46_human_interactive_mv_inspector_variable_swapping() -> TestRes {
 
     // Second swap on original MV graph: swap all 4 channels -> X=FeatureB(2), Y=FeatureC(3), Size=Var(FeatureA=1), Color=Cont(FeatureA=1)
     run.select_sheet(&gs_id)?;
-    run.click("toolbar.format")?;
     run.ensure_graph_inspector_advanced("data")?;
     for _ in 0..cycle_clicks(1, 2, n_cols) {
         run.inspector_click("inspector.graph.mv.x_next")?;
@@ -468,7 +463,9 @@ fn wf46_human_interactive_mv_inspector_variable_swapping() -> TestRes {
         run.inspector_click("inspector.graph.mv.y_next")?;
     }
     run.inspector_click("inspector.graph.mv.color_continuous")?;
-    run.inspector_click("inspector.graph.mv.size_variable")?;
+    for _ in 0..cycle_clicks(3, 1, n_cols) {
+        run.inspector_click("inspector.graph.mv.size_col_next")?;
+    }
     for _ in 0..cycle_clicks(1, 3, n_cols) {
         run.inspector_click("inspector.graph.mv.y_next")?;
     }
@@ -549,7 +546,6 @@ fn wf47_human_kaplan_meier_number_at_risk_and_pairwise() -> TestRes {
 
     let gs_id = find_linked_graph(run.document(), &[&rs_id, &ds_id], Some(GraphKind::Survival))?.id.clone();
     run.select_sheet(&gs_id)?;
-    run.click("toolbar.format")?;
     run.click("inspector.graph.tab.axes")?;
     run.inspector_click("inspector.graph.axes.target.X")?;
     run.inspector_replace_textbox_commit("inspector.graph.axes.major_tick_interval", "10")?;
@@ -672,9 +668,8 @@ fn wf48_human_mv_bubble_sizing_and_outlier_clamping() -> TestRes {
 
     // Part B: Graph Inspector MV channel cycling + oor_omit vs oor_clamp domain clamping [2.0, 20.0]
     run.select_sheet(&gs_id)?;
-    run.click("toolbar.format")?;
     run.ensure_graph_inspector_advanced("data")?;
-    run.inspector_click("inspector.graph.mv.color_continuous")?; // col 1
+    run.inspector_click("inspector.graph.mv.color_col_next")?; // 0 -> 1
     run.inspector_click("inspector.graph.mv.color_col_next")?; // 1 -> 2
     run.inspector_click("inspector.graph.mv.color_col_next")?; // 2 -> 3 (Intensity)
     run.inspector_click("inspector.graph.mv.size_col_next")?; // 1 -> 2 (SizeMetric)
@@ -988,7 +983,6 @@ fn survival_number_at_risk_toggle_on_main_data_tab() -> TestRes {
     let rs_id = run.run_analyze_entry("Kaplan", "analyze.entry.stats.survival_km")?;
     let gs_id = find_linked_graph(run.document(), &[&rs_id, &ds_id], Some(GraphKind::Survival))?.id.clone();
     run.select_sheet(&gs_id)?;
-    run.click("toolbar.format")?;
     ensure(graph_sheet(run.document(), &gs_id)?.spec.survival_number_at_risk, "survival graph should default to survival_number_at_risk = true")?;
     ensure(run.frame_meta().find_by_widget_id("canvas.km_number_at_risk").is_some(), "canvas.km_number_at_risk strip should render when enabled")?;
 

@@ -869,8 +869,8 @@ fn r10_34_human_gui_file_extension_naming() -> TestRes {
     let pzfx_menu = run.frame_meta().find_by_widget_id("menu.table.importPzfx").ok_or("missing menu.table.importPzfx")?.label.clone();
     let archive_menu = run.frame_meta().find_by_widget_id("menu.table.importPrism").ok_or("missing menu.table.importPrism")?.label.clone();
     let warn_menu = run.frame_meta().find_by_widget_id("menu.ui.import.warnings.open").ok_or("missing menu.ui.import.warnings.open")?.label.clone();
-    ensure(pzfx_menu == "Import .pzfx files", format!("expected `Import .pzfx files`, got {pzfx_menu:?}"))?;
-    ensure(archive_menu == "Import .prism files", format!("expected `Import .prism files`, got {archive_menu:?}"))?;
+    ensure(pzfx_menu == "Import .pzfx files\u{2026}", format!("expected `Import .pzfx files…`, got {pzfx_menu:?}"))?;
+    ensure(archive_menu == "Import .prism files\u{2026}", format!("expected `Import .prism files…`, got {archive_menu:?}"))?;
     ensure(warn_menu == "Import Warnings", format!("expected `Import Warnings`, got {warn_menu:?}"))?;
 
     // 3. Replace-or-merge modal title uses format-specific `.pzfx files` / `.prism files` label.
@@ -1151,8 +1151,17 @@ fn s7_human_archive_imported_result_banner_stale_and_undo() -> TestRes {
         format!("S7-IMPORTED-RESULT: unexpected imported banner copy: {:?}", banner.label),
     )?;
 
-    let edit_btn = run.frame_meta().find_by_widget_id("result.edit_params").ok_or("S7-IMPORTED-RESULT: missing result.edit_params toolbar button")?;
-    ensure(!edit_btn.enabled, "S7-IMPORTED-RESULT: Edit Parameters button must be disabled on imported result snapshots")?;
+    ensure(
+        run.frame_meta().find_by_widget_id("result.edit_params").is_none(),
+        "S7-IMPORTED-RESULT: R27.2 must not duplicate result.edit_params when toolbar owns Parameters",
+    )?;
+    let edit_btn =
+        run.frame_meta().find_by_widget_id("toolbar.edit_params").ok_or("S7-IMPORTED-RESULT: missing toolbar.edit_params toolbar button")?;
+    ensure(!edit_btn.enabled, "S7-IMPORTED-RESULT: toolbar Parameters button must be disabled on imported result snapshots")?;
+    ensure(
+        edit_btn.disabled_reason.as_deref() == Some("imported result snapshots are read-only"),
+        format!("S7-IMPORTED-RESULT: expected read-only disabled reason on toolbar.edit_params, got {:?}", edit_btn.disabled_reason),
+    )?;
     let mut probe = run.app().clone();
     let edit_refusal = curvebook_ui_egui::dispatch_ui_command(&mut probe, "ui.editParams.open", &json!({ "sheet_id": res_id.as_str() }));
     ensure(
@@ -1539,9 +1548,9 @@ fn human_export_figure_pending_fit_warning_omits_curve_and_clears_on_clean_expor
     )?;
 
     run.select_sheet(&graph_id)?;
-    run.click("toolbar.format")?;
     run.ensure_graph_inspector_advanced("data")?;
-    run.inspector_click("inspector.graph.overlay.attach.0")?;
+    run.inspector_click("inspector.graph.overlay.attach.0")?; // detach auto-attached overlay
+    run.inspector_click("inspector.graph.overlay.attach.0")?; // re-attach overlay
     ensure(
         run.document()
             .graph_sheet(&graph_id)

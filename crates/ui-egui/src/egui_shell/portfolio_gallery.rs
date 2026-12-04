@@ -11,7 +11,10 @@ use serde_json::json;
 
 use crate::UiApp;
 use crate::egui_shell::center_stage::inspect_input;
-use crate::egui_shell::ui_kit::{ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, TooltipSpec, action_menu_popup, show_tooltip};
+use crate::egui_shell::ui_kit::{
+    ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, TickSliderSpec, TickSliderStop, TooltipSpec, action_menu_popup, show_tooltip,
+    tick_slider,
+};
 use crate::egui_shell::widgets::dropdown;
 use crate::egui_shell::{
     EguiShellViewState, FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, doc_sheet_title, rgba8_to_color32,
@@ -156,11 +159,10 @@ fn gallery_action_button(ui: &mut egui::Ui, tokens: &Tokens, spec: GalleryBtnSpe
     } else {
         tokens.text_primary
     };
-    let stroke_col = if spec.selected { tokens.accent_strong } else { tokens.border };
     let btn = egui::Button::new(RichText::new(spec.label).small().color(fg))
         .min_size(Vec2::new(min_h, min_h))
         .fill(fill)
-        .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, stroke_col));
+        .stroke(super::widgets::control_stroke(tokens, spec.enabled, spec.selected, false));
     let mut resp = ui.add_enabled(spec.enabled, btn);
     let tip = if !spec.enabled { spec.disabled_reason.unwrap_or(spec.tooltip) } else { spec.tooltip };
     resp = show_tooltip(&resp, tokens, TooltipSpec::new(tip));
@@ -387,7 +389,7 @@ fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spec: GalleryP
     entries.extend([
         (PrimaryToken::CurrentFamily, gallery_text_item_width(ui, tokens, fam_lbl)),
         (PrimaryToken::Sort, 146.0),
-        (PrimaryToken::ZoomSlider, 84.0),
+        (PrimaryToken::ZoomSlider, 140.0),
         (PrimaryToken::Close, gallery_text_item_width(ui, tokens, close_lbl)),
     ]);
 
@@ -501,22 +503,35 @@ fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spec: GalleryP
                     }
                     PrimaryToken::ZoomSlider => {
                         let zoom_lbl = "Thumbnail Zoom";
-                        let slider =
-                            bar.add_enabled(enabled, egui::Slider::new(&mut views.center_stage.gallery_zoom_pt, 120.0..=260.0).show_value(false));
-                        bar.ctx().accesskit_node_builder(slider.id, |node| node.set_label(zoom_lbl));
-                        meta.record_response(
+                        let zoom_val_text = format!("{:.0} pt", views.center_stage.gallery_zoom_pt.round());
+                        let zoom_stops = [
+                            TickSliderStop { value: 120.0, label: "S", widget_id: None },
+                            TickSliderStop { value: 190.0, label: "M", widget_id: None },
+                            TickSliderStop { value: 260.0, label: "L", widget_id: None },
+                        ];
+                        if let Some(next_zoom) = tick_slider(
                             bar,
-                            &slider,
-                            inspect_input(
-                                "gallery.zoom_slider",
-                                "slider",
-                                zoom_lbl,
-                                None,
-                                Some(json!(views.center_stage.gallery_zoom_pt.round())),
+                            tokens,
+                            meta,
+                            &TickSliderSpec {
+                                widget_id: "gallery.zoom_slider",
+                                label: zoom_lbl,
+                                value: f64::from(views.center_stage.gallery_zoom_pt),
+                                min: 120.0,
+                                max: 260.0,
+                                step: 10.0,
+                                value_text: &zoom_val_text,
+                                ticks: &zoom_stops,
+                                width: Some(140.0),
+                                compact: true,
                                 enabled,
-                                ZLayer::Workspace,
-                            ),
-                        );
+                                disabled_reason: None,
+                                tooltip: Some("Adjust gallery thumbnail width (120–260 pt)"),
+                                z_layer: ZLayer::Workspace,
+                            },
+                        ) {
+                            views.center_stage.gallery_zoom_pt = (next_zoom as f32).clamp_or_lo(120.0, 260.0);
+                        }
                     }
                     PrimaryToken::Close => {
                         let spec = GalleryBtnSpec::new("gallery.close", close_lbl, enabled).command("ui.gallery.toggle");
@@ -1253,7 +1268,13 @@ fn render_gallery_card_label_area(
             Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border),
             StrokeKind::Inside,
         );
-        ui.painter().text(pill_rect.center(), egui::Align2::CENTER_CENTER, active_lbl, FontId::proportional(9.0), tokens.text_strong);
+        ui.painter().text(
+            pill_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            active_lbl,
+            FontId::proportional(tokens.metrics.font_ui_small_pt),
+            tokens.text_strong,
+        );
     }
 
     let sub_pos = pos2(card_rect.left() + 8.0, card_rect.bottom() - 15.0);
@@ -1514,7 +1535,7 @@ fn paint_gallery_status_cues(painter: &egui::Painter, rect: Rect, card: &Portfol
             Stroke::new(tokens.metrics.stroke_thin_pt, stroke_col),
             StrokeKind::Inside,
         );
-        painter.text(pill.center(), egui::Align2::CENTER_CENTER, txt, FontId::proportional(8.5), tokens.text_strong);
+        painter.text(pill.center(), egui::Align2::CENTER_CENTER, txt, FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_strong);
     }
 }
 
@@ -1538,7 +1559,13 @@ fn paint_gallery_thumbnail(
         SheetFolderKind::Graphs | SheetFolderKind::Layouts => {
             if card.is_uninitialized {
                 painter.rect_filled(rect.shrink(2.0), CornerRadius::same(2), tokens.surface_recessed);
-                painter.text(rect.center(), egui::Align2::CENTER_CENTER, "Uninitialized", FontId::proportional(10.0), tokens.text_muted);
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "Uninitialized",
+                    FontId::proportional(tokens.metrics.font_ui_small_pt),
+                    tokens.text_muted,
+                );
             } else {
                 scene_warn =
                     super::canvas_view::render_gallery_scene_thumbnail(ui, app, &card.sheet_id, rect.shrink(2.0), tokens, synchronous_raster);
@@ -1554,15 +1581,21 @@ fn paint_gallery_thumbnail(
                 let hdr_rect = Rect::from_min_max(rect.min, pos2(rect.right(), (rect.top() + header_h).min(rect.bottom())));
                 painter.rect_filled(hdr_rect, CornerRadius::ZERO, tokens.header_bg);
                 let col_w = (rect.width() / (col_n as f32)).max(18.0);
-                for (c_idx, hdr) in headers.iter().take(col_n).enumerate() {
-                    let x = rect.left() + (c_idx as f32) * col_w + 4.0;
-                    painter.text(
-                        pos2(x, hdr_rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        truncate_thumb_text(hdr, 8),
-                        FontId::proportional(8.5),
-                        tokens.text_strong,
+                let paint_cell_line = |col_left: f32, y_center: f32, y_top: f32, y_bottom: f32, text: String, color: Color32| {
+                    let col_clip = Rect::from_min_max(pos2(col_left, y_top), pos2((col_left + col_w).min(rect.right()), y_bottom)).intersect(rect);
+                    let max_w = (col_clip.width() - 6.0).max(4.0);
+                    let mut job = egui::text::LayoutJob::single_section(
+                        text,
+                        egui::text::TextFormat::simple(FontId::proportional(tokens.metrics.font_ui_small_pt), color),
                     );
+                    job.wrap = egui::text::TextWrapping { max_width: max_w, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+                    let galley = painter.layout_job(job);
+                    let pos = pos2(col_left + 4.0, y_center - galley.size().y * 0.5);
+                    painter.with_clip_rect(col_clip).galley(pos, galley, color);
+                };
+                for (c_idx, hdr) in headers.iter().take(col_n).enumerate() {
+                    let col_left = rect.left() + (c_idx as f32) * col_w;
+                    paint_cell_line(col_left, hdr_rect.center().y, hdr_rect.top(), hdr_rect.bottom(), hdr.trim().to_owned(), tokens.text_strong);
                 }
                 let row_h = 10.0_f32;
                 for r_idx in 0..rows.min(3) {
@@ -1573,21 +1606,15 @@ fn paint_gallery_thumbnail(
                     painter.line_segment([pos2(rect.left() + 2.0, y0), pos2(rect.right() - 2.0, y0)], Stroke::new(0.6, tokens.divider));
                     for c_idx in 0..col_n {
                         let cell_txt = data_sheet_preview_cell_text(&ds.archetype, r_idx, c_idx, app);
-                        let x = rect.left() + (c_idx as f32) * col_w + 4.0;
-                        painter.text(
-                            pos2(x, y0 + row_h * 0.5),
-                            egui::Align2::LEFT_CENTER,
-                            truncate_thumb_text(&cell_txt, 8),
-                            FontId::proportional(8.5),
-                            tokens.text_primary,
-                        );
+                        let col_left = rect.left() + (c_idx as f32) * col_w;
+                        paint_cell_line(col_left, y0 + row_h * 0.5, y0, y0 + row_h, cell_txt.trim().to_owned(), tokens.text_primary);
                     }
                 }
                 painter.text(
                     pos2(rect.left() + 5.0, rect.bottom() - 2.0),
                     egui::Align2::LEFT_BOTTOM,
                     format!("{rows} × {cols}"),
-                    FontId::proportional(8.0),
+                    FontId::proportional(tokens.metrics.font_ui_small_pt),
                     tokens.text_muted,
                 );
             }
@@ -1599,7 +1626,7 @@ fn paint_gallery_thumbnail(
                     pos2(rect.left() + 6.0, rect.top() + 5.0),
                     egui::Align2::LEFT_TOP,
                     kind_title,
-                    FontId::proportional(9.0),
+                    FontId::proportional(tokens.metrics.font_ui_small_pt),
                     tokens.text_strong,
                 );
 
@@ -1624,7 +1651,13 @@ fn paint_gallery_thumbnail(
                 );
                 if badge_r.is_positive() {
                     painter.rect(badge_r, CornerRadius::same(3), tokens.surface_recessed, Stroke::new(0.8, status_col), StrokeKind::Inside);
-                    painter.text(badge_r.center(), egui::Align2::CENTER_CENTER, status_lbl, FontId::proportional(8.0), tokens.text_strong);
+                    painter.text(
+                        badge_r.center(),
+                        egui::Align2::CENTER_CENTER,
+                        status_lbl,
+                        FontId::proportional(tokens.metrics.font_ui_small_pt),
+                        tokens.text_strong,
+                    );
                 }
 
                 let headline = if let Some(sc) = rs.scalars.first() {
@@ -1643,7 +1676,7 @@ fn paint_gallery_thumbnail(
                     pos2(rect.left() + 6.0, (rect.top() + 32.0).min(rect.bottom() - 8.0)),
                     egui::Align2::LEFT_TOP,
                     truncate_thumb_text(&headline, 26),
-                    FontId::proportional(8.5),
+                    FontId::proportional(tokens.metrics.font_ui_small_pt),
                     tokens.text_primary,
                 );
             }
@@ -1667,7 +1700,7 @@ fn paint_gallery_thumbnail(
                         pos2(rect.left() + 6.0, y),
                         egui::Align2::LEFT_TOP,
                         truncate_thumb_text(&line, 26),
-                        FontId::proportional(8.5),
+                        FontId::proportional(tokens.metrics.font_ui_small_pt),
                         tokens.text_primary,
                     );
                     y += 10.5;
@@ -1679,7 +1712,7 @@ fn paint_gallery_thumbnail(
                         pos2(rect.left() + 6.0, y + 1.0),
                         egui::Align2::LEFT_TOP,
                         truncate_thumb_text(note_line, 28),
-                        FontId::proportional(8.0),
+                        FontId::proportional(tokens.metrics.font_ui_small_pt),
                         tokens.text_muted,
                     );
                 }

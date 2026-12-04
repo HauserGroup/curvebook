@@ -132,7 +132,7 @@ Registered commands: 122
 ### `edit.pasteImage` — Paste Image
 
 - **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
-- **Menu:** `Edit/Paste Image`
+- **Menu:** `Edit/Paste Special/Paste Image`
 - **Summary:** Paste or insert a PNG, JPEG, or TIFF raster image onto a graph annotation or multi-panel layout.
 - **Beginner note:** Pastes an image from bytes, local file path, or existing project asset onto a graph or layout page.
 - **Parameters:** `asset_id` (string|null), `badge_override` (string|null), `border` (any), `bounds_pt` (any), `bytes_base64` (string|null), `crop` (any), `lock_aspect_ratio` (boolean|null), `panel_id` (string|null), `path` (string|null), `rotation_deg` (number|null), `target_sheet_id*` (string)
@@ -140,7 +140,7 @@ Registered commands: 122
 ### `edit.pasteResultTable` — Paste Result Table
 
 - **Effects:** `MUTATES_DOCUMENT`
-- **Menu:** `Edit/Paste Result Table`
+- **Menu:** `Edit/Paste Special/Paste Result Table`
 - **Summary:** Paste a live result or data table onto a graph annotation or multi-panel layout.
 - **Beginner note:** Places a formatted, auto-updating result table onto the selected graph or layout page.
 - **Parameters:** `bounds_pt` (any), `panel_id` (string|null), `selected_cols` (array|null), `selected_rows` (array|null), `source_sheet_id*` (string), `style` (object|null), `tab_id` (string|null), `target_sheet_id*` (string), `transpose` (boolean|null)
@@ -241,7 +241,7 @@ Registered commands: 122
 ### `sheet.freeze` — Freeze Sheet
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Change/Freeze Sheet`
+- **Menu:** `Data/Freeze Sheet`
 - **Summary:** Lock a DataSheet against accidental cell, link, or structural edits.
 - **Beginner note:** Prevents mutations, link refreshes, renaming, and deletion on a DataSheet while allowing downstream reads and graphs.
 - **Parameters:** `sheet_id*` (string)
@@ -273,7 +273,7 @@ Registered commands: 122
 ### `sheet.unfreeze` — Unfreeze Sheet
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Change/Unfreeze Sheet`
+- **Menu:** `Data/Unfreeze Sheet`
 - **Summary:** Unlock a frozen DataSheet and recalculate linked dependents.
 - **Beginner note:** Restores mutability to a frozen DataSheet and triggers immediate link/DAG recalculation.
 - **Parameters:** `sheet_id*` (string)
@@ -307,7 +307,7 @@ Registered commands: 122
 ### `table.excludeCells` — Exclude Cells
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
-- **Menu:** `Change/Exclude Values`
+- **Menu:** `Edit/Exclusions/Exclude Cells`
 - **Shortcut:** `Cmd+E`
 - **Summary:** Toggle the exclusion mask on single cells, cell lists, or ranges (including X/time cells).
 - **Beginner note:** Exclude or include selected values so analyses ignore them without deleting data.
@@ -316,7 +316,7 @@ Registered commands: 122
 ### `table.excludeCellsWithReason` — Exclude Cells with Reason
 
 - **Effects:** `MUTATES_DOCUMENT`
-- **Menu:** `Change/Exclude Values With Reason`
+- **Menu:** `Edit/Exclusions/Exclude Cells with Reason`
 - **Summary:** Exclude cells and attach a structured audit reason tag, note, and UTC timestamp.
 - **Beginner note:** Exclude values while recording a reason tag and audit timestamp for review.
 - **Parameters:** `col` (integer|null), `coord` (any), `coords` (array|null), `note` (string|null), `range` (any), `reason_tag*` (string), `row` (integer|null), `sheet_id*` (string), `subcol` (integer|null), `timestamp_utc` (string|null)
@@ -324,7 +324,7 @@ Registered commands: 122
 ### `table.exclusionAuditReport` — Exclusion Audit Report
 
 - **Effects:** `IDEMPOTENT`
-- **Menu:** `Data/Exclusion Audit Report`
+- **Menu:** `Edit/Exclusions/Exclusion Audit Report`
 - **Summary:** Generate a read-only audit report of excluded cells and their reason annotations.
 - **Beginner note:** Inspect all excluded values and audit reasons across one sheet or the entire project.
 - **Parameters:** `sheet_id` (string|null)
@@ -385,11 +385,11 @@ Registered commands: 122
 - **Beginner note:** Open or merge worksheets from a spreadsheet workbook (.xlsx) into the project.
 - **Parameters:** `archetype` (string|null), `bytes` (array|null), `bytes_base64` (string|null), `cell_range` (string|null), `extract_preamble_info` (boolean|null), `fill_merged_cells` (boolean|null), `has_header` (boolean|null), `has_row_titles` (boolean|null), `header_rows` (integer|null), `include_hidden` (boolean|null), `list_sheets` (boolean|null), `merge` (boolean|null), `merged_at` (string|null), `path` (string|null), `row_match` (any), `sheet_indices` (array|null), `sheets` (array|null), `skip_rows` (integer|null), `split_by_column` (integer|null), `subcolumn_mode` (any), `title` (string|null)
 
-### `table.paste` — Paste Special
+### `table.paste` — Paste Special…
 
 - **Effects:** `MUTATES_DOCUMENT`
-- **Menu:** `Edit/Paste Special`
-- **Shortcut:** `Cmd+V`
+- **Menu:** `Edit/Paste Special/Paste Special…`
+- **Shortcut:** `Cmd+Shift+V`
 - **Summary:** Paste delimited clipboard text or a 2D cell grid into a table with placement, transpose, and filter options.
 - **Beginner note:** Paste tabular data into a table starting at an anchor cell, optionally transposing or filtering.
 - **Parameters:** `anchor` (any), `decimal_separator` (string|null), `delimiter` (string|null), `filter` (any), `mode` (string|null), `normalize_decimal` (boolean|null), `propagate_title_header` (boolean|null), `rows` (array|null), `sheet_id*` (string), `skip_contiguous_blanks` (boolean|null), `start_col` (integer|null), `start_row` (integer|null), `start_subcol` (integer|null), `text` (string|null), `transpose` (boolean|null)
@@ -397,7 +397,7 @@ Registered commands: 122
 ### `table.pasteLink` — Paste Link
 
 - **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
-- **Menu:** `Edit/Paste Link`
+- **Menu:** `Edit/Paste Special/Paste Link`
 - **Summary:** Attach a live linked region from an internal sheet or external delimited file and sync immediately.
 - **Beginner note:** Link a range from another sheet or CSV/TSV file so updates flow through automatically.
 - **Parameters:** `anchor` (any), `baseline` (any), `decimal_separator` (string|null), `delimiter` (string|null), `exclude_row_predicate` (string|null), `filter` (any), `link_id` (string|null), `link_spec` (object|null), `mode` (string|null), `normalize_decimal` (boolean|null), `propagate_title_header` (boolean|null), `provenance` (string|null), `skip_contiguous_blanks` (boolean|null), `source_kind` (string|null), `source_path` (string|null), `source_range` (any), `source_sheet_id` (string|null), `start_col` (integer|null), `start_row` (integer|null), `start_subcol` (integer|null), `tab_id` (string|null), `target_sheet_id*` (string), `transpose` (boolean|null)
@@ -405,7 +405,7 @@ Registered commands: 122
 ### `table.pasteTranspose` — Paste Transpose
 
 - **Effects:** `MUTATES_DOCUMENT`
-- **Menu:** `Edit/Paste Transpose`
+- **Menu:** `Edit/Paste Special/Paste Transpose`
 - **Summary:** Paste delimited clipboard text or a 2D cell grid transposed (swapping rows and columns) into a table.
 - **Beginner note:** Paste tabular data into a table with rows and columns swapped while preserving exclusions and filter options.
 - **Parameters:** `anchor` (any), `decimal_separator` (string|null), `delimiter` (string|null), `filter` (any), `mode` (string|null), `normalize_decimal` (boolean|null), `propagate_title_header` (boolean|null), `rows` (array|null), `sheet_id*` (string), `skip_contiguous_blanks` (boolean|null), `start_col` (integer|null), `start_row` (integer|null), `start_subcol` (integer|null), `text` (string|null)

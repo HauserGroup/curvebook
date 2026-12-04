@@ -87,8 +87,8 @@ pub struct PositionedGlyphOutline {
 /// Position [`RichText`] runs starting at `(origin_x_pt, origin_y_pt)` and emit closed filled glyph outlines.
 ///
 /// Works identically with or without the `bundled-fonts` feature enabled; queries compiled
-/// [`crate::BUNDLED_FONTS`], runtime `CURVEBOOK_FONTS_DIR`, cleanroom scientific vector strokes, and
-/// host [`SystemFontSet`] TrueType faces before falling back to placeholder boxes.
+/// [`crate::BUNDLED_FONTS`], runtime `CURVEBOOK_FONTS_DIR`, host [`SystemFontSet`] TrueType
+/// faces, and cleanroom scientific vector strokes before falling back to placeholder boxes.
 #[must_use]
 pub fn outline_rich_text(rich: &RichText, origin_x_pt: f64, origin_y_pt: f64, font_size_pt: f64) -> Vec<PositionedGlyphOutline> {
     outline_rich_text_rotated(rich, origin_x_pt, origin_y_pt, font_size_pt, 0.0)
@@ -164,8 +164,8 @@ pub fn outline_visual_rich_text_rotated_with_fonts(
 }
 
 /// Position an already visually ordered [`RichText`] rotated by `angle_deg`, preferring
-/// `preferred_ttf` first (when supplied), then `fonts` primary tiers, cleanroom vector strokes,
-/// and `fonts` host fallback faces without re-running BiDi.
+/// `preferred_ttf` first (when supplied), then `fonts` primary tiers, `fonts` host faces,
+/// and cleanroom vector strokes as the last resort without re-running BiDi.
 #[must_use]
 pub fn outline_visual_rich_text_rotated_with_fonts_and_ttf(
     rich: &RichText,
@@ -326,9 +326,8 @@ fn resolve_combining_mark_outline(
     {
         return (cmds, placement.pen_x, placement.origin_y);
     }
-    if !has_cleanroom_vector_outline(ch)
-        && let Some((cmds, _)) =
-            fonts.outline_char(placement.family, span.weight, span.slope, ch, placement.pen_x, placement.origin_y, placement.size_pt, false)
+    if let Some((cmds, _)) =
+        fonts.outline_char(placement.family, span.weight, span.slope, ch, placement.pen_x, placement.origin_y, placement.size_pt, false)
     {
         return (cmds, placement.pen_x, placement.origin_y);
     }
@@ -451,7 +450,7 @@ fn resolve_whitespace_advance_em(
     {
         return adv;
     }
-    if let Some(adv) = fonts.primary_tier_advance_em(family, weight, slope, ch) {
+    if let Some(adv) = fonts.advance_em(family, weight, slope, ch) {
         return adv;
     }
     core14_advance_em(ch, weight, slope)
@@ -477,11 +476,6 @@ fn build_glyph_commands_with_fonts(
         return (cmds, adv_em);
     }
     if let Some((cmds, adv_em)) = fonts.outline_char(family, weight, slope, ch, pen_x, origin_y, glyph_size, true) {
-        return (cmds, adv_em);
-    }
-    if has_cleanroom_vector_outline(ch) {
-        let adv_em = char_advance_em_with_font(ch, weight, slope, preferred_ttf);
-        let cmds = cleanroom_vector_outline(ch, pen_x, origin_y, glyph_size, adv_em, weight, slope);
         return (cmds, adv_em);
     }
     if let Some((cmds, adv_em)) = fonts.outline_char(family, weight, slope, ch, pen_x, origin_y, glyph_size, false) {

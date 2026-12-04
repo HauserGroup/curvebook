@@ -1,0 +1,238 @@
+#![forbid(unsafe_code)]
+
+//! `R27.1` 1b (`U10`) automated duplicate-control workspace gate tests:
+//! verifies [`check_duplicate_workspace_controls`] rejects same-target duplicate actions,
+//! accepts distinct targets, distinct options/presets, and documented intentional exceptions,
+//! and passes cleanly across all inventoried CurveBook workspace surfaces.
+
+use curvebook_doc::{ColumnDesignHint, InfoSheet, ProjectDocument, SheetId};
+use curvebook_engine::Session;
+use curvebook_ui_egui::UiApp;
+use curvebook_ui_egui::egui_shell::driver::check_duplicate_workspace_controls;
+use curvebook_ui_egui::egui_shell::{FrameInspectMeta, FrameInspectNodeMeta};
+use curvebook_ui_egui::inspect::ZLayer;
+use curvebook_ui_egui::interaction::ViewportMetrics;
+use egui::{Id, Rect, pos2, vec2};
+use serde_json::json;
+
+use crate::common::{assert_clean_parity, make_shell_driver, seed_column_doc, seed_xy_doc};
+
+type DynRes = Result<(), Box<dyn std::error::Error>>;
+
+fn make_button(widget_id: &str, label: &str, command_id: Option<&str>, value: Option<serde_json::Value>, x: f32) -> FrameInspectNodeMeta {
+    let rect = Rect::from_min_size(pos2(x, 12.0), vec2(96.0, 28.0));
+    FrameInspectNodeMeta {
+        egui_id: Id::unique(widget_id),
+        accesskit_id: egui::accesskit::NodeId(1),
+        widget_id: widget_id.to_owned(),
+        role: String::from("button"),
+        label: label.to_owned(),
+        command_id: command_id.map(str::to_owned),
+        value,
+        enabled: true,
+        disabled_reason: None,
+        unclipped_rect: rect,
+        clipped_rect: rect,
+        z_layer: ZLayer::Workspace,
+        ellipsized: false,
+        full_label: None,
+        action_rank: None,
+    }
+}
+
+#[test]
+fn duplicate_control_gate_rejects_same_target_and_accepts_distinct_targets_options_and_exemptions() {
+    // 1. Reject two Parameters controls targeting the same result in single-pane mode.
+    let mut dup_params = FrameInspectMeta::default();
+    dup_params.record(make_button("toolbar.edit_params", "Parameters…", Some("ui.editParams.open"), None, 10.0));
+    dup_params.record(make_button("result.edit_params", "Parameters", Some("ui.editParams.open"), None, 140.0));
+    let violations = check_duplicate_workspace_controls(&dup_params);
+    assert_eq!(violations.len(), 1, "expected 1 duplicate violation for same-target Parameters, got {violations:?}");
+    assert_eq!(violations[0].check, "duplicate_workspace_control");
+    assert!(violations[0].detail.contains("ui.editParams.open"), "unexpected detail: {}", violations[0].detail);
+
+    // 2. Reject two Parameters controls with identical explicit target sheet_id even in split view.
+    let mut dup_explicit = FrameInspectMeta::default();
+    dup_explicit.record(make_button("split.header.secondary", "Split Pane Header", None, None, 0.0));
+    dup_explicit.record(make_button("toolbar.edit_params", "Parameters…", Some("ui.editParams.open"), Some(json!({ "sheet_id": "res-1" })), 10.0));
+    dup_explicit.record(make_button("result.edit_params", "Parameters", Some("ui.editParams.open"), Some(json!({ "sheet_id": "res-1" })), 140.0));
+    assert_eq!(
+        check_duplicate_workspace_controls(&dup_explicit).len(),
+        1,
+        "matching explicit sheet_id must be rejected even when split view is open"
+    );
+
+    // 3. Accept two Parameters controls targeting DIFFERENT results (explicit target or split fallback).
+    let mut diff_targets = FrameInspectMeta::default();
+    diff_targets.record(make_button("toolbar.edit_params", "Parameters…", Some("ui.editParams.open"), Some(json!({ "sheet_id": "res-1" })), 10.0));
+    diff_targets.record(make_button("result.edit_params", "Parameters", Some("ui.editParams.open"), Some(json!({ "sheet_id": "res-2" })), 140.0));
+    assert!(check_duplicate_workspace_controls(&diff_targets).is_empty(), "distinct result sheet targets must be accepted");
+
+    let mut split_fallback = FrameInspectMeta::default();
+    split_fallback.record(make_button("split.header.secondary", "Split Pane Header", None, None, 0.0));
+    split_fallback.record(make_button("toolbar.edit_params", "Parameters…", Some("ui.editParams.open"), None, 10.0));
+    split_fallback.record(make_button("result.edit_params", "Parameters", Some("ui.editParams.open"), None, 140.0));
+    assert!(
+        check_duplicate_workspace_controls(&split_fallback).is_empty(),
+        "split-pane local Parameters fallback must be accepted when split view is active"
+    );
+
+    // 4. Accept distinct preset widths (85 mm vs. 114 mm) and reject duplicate same-width presets.
+    let mut distinct_presets = FrameInspectMeta::default();
+    distinct_presets.record(make_button("inspector.layout.preset.85", "85 mm", Some("ui.canvas.applyPreset"), None, 10.0));
+    distinct_presets.record(make_button("inspector.layout.preset.114", "114 mm", Some("ui.canvas.applyPreset"), None, 140.0));
+    assert!(check_duplicate_workspace_controls(&distinct_presets).is_empty(), "distinct preset widths (85 mm vs 114 mm) must be accepted");
+
+    let mut dup_presets = FrameInspectMeta::default();
+    dup_presets.record(make_button("toolbar.canvas_preset", "130 mm", Some("ui.canvas.applyPreset"), None, 10.0));
+    dup_presets.record(make_button("inspector.layout.preset.130", "130 mm", Some("ui.canvas.applyPreset"), None, 140.0));
+    assert_eq!(check_duplicate_workspace_controls(&dup_presets).len(), 1, "identical preset width (130 mm + 130 mm) must be rejected");
+
+    // 5. Accept Data Analyzed (`toolbar.change_data`) alongside Analyze (`toolbar.analyze`).
+    let mut change_vs_analyze = FrameInspectMeta::default();
+    change_vs_analyze.record(make_button("toolbar.change_data", "Data Analyzed", Some("ui.analyze.open"), None, 10.0));
+    change_vs_analyze.record(make_button("toolbar.analyze", "Analyze…", Some("ui.analyze.open"), None, 140.0));
+    assert!(check_duplicate_workspace_controls(&change_vs_analyze).is_empty(), "Data Analyzed vs Analyze must be accepted");
+
+    // 6. Accept documented contextual remediation exceptions alongside toolbar.edit_params.
+    let mut exemptions = FrameInspectMeta::default();
+    exemptions.record(make_button("toolbar.edit_params", "Parameters…", Some("ui.editParams.open"), None, 10.0));
+    exemptions.record(make_button("result.diagnostic_banner.constraints", "Constraints", Some("ui.editParams.open"), None, 140.0));
+    exemptions.record(make_button("result.ambiguity_callout.constraints", "Constraints", Some("ui.editParams.open"), None, 260.0));
+    exemptions.record(make_button("result.failed.edit_params", "Parameters…", Some("ui.editParams.open"), None, 380.0));
+    exemptions.record(make_button("toolbar.analyze", "Analyze…", Some("ui.analyze.open"), None, 500.0));
+    exemptions.record(make_button("result.imported.rerun_analysis", "Re-run as a CurveBook analysis", Some("ui.analyze.open"), None, 620.0));
+    assert!(check_duplicate_workspace_controls(&exemptions).is_empty(), "documented contextual remediation exceptions must be accepted");
+
+    // 7. Reject unexempted duplicates across toolbar/inspector/navigator/footer.
+    for (a_id, b_id, cmd) in [
+        ("toolbar.export_figure", "inspector.graph.export_fig", "ui.export.figure.open"),
+        ("toolbar.rulers", "status.rulers", "ui.rulers.toggle"),
+        ("toolbar.new", "nav.new.data", "sheet.createData"),
+        ("toolbar.new_graph", "nav.header.new.graphs", "graph.create"),
+    ] {
+        let mut meta = FrameInspectMeta::default();
+        meta.record(make_button(a_id, "Action A", Some(cmd), None, 10.0));
+        meta.record(make_button(b_id, "Action B", Some(cmd), None, 140.0));
+        assert_eq!(check_duplicate_workspace_controls(&meta).len(), 1, "duplicate `{cmd}` across `{a_id}` and `{b_id}` must be rejected");
+    }
+}
+
+#[test]
+fn duplicate_control_gate_passes_across_all_inventoried_workspace_surfaces() -> DynRes {
+    let vp = ViewportMetrics::new(1440.0, 900.0, 1.0);
+
+    // 1. Empty Workspace (Welcome Hub)
+    {
+        let mut app = UiApp::from_session(Session::from_document(ProjectDocument::new("Empty U10")?));
+        app.sync_views();
+        let driver = make_shell_driver(app, vp);
+        let dups = check_duplicate_workspace_controls(driver.frame_meta());
+        assert!(dups.is_empty(), "EmptyWorkspace duplicate controls: {dups:?}");
+        assert_clean_parity(&driver, "u10 empty workspace")?;
+    }
+
+    // 2. DataStructured (XY) with Navigator expanded AND collapsed
+    {
+        let (doc, xy_id) = seed_xy_doc(
+            "U10 XY",
+            "xy-u10",
+            "Dose Response",
+            "Log[M]",
+            &[-9.0, -8.0, -7.0, -6.0, -5.0, -4.0],
+            &[("Response", &[5.0, 12.0, 48.0, 86.0, 96.0, 99.0])],
+        )?;
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        let _ = app.execute_command("sheet.select", json!({ "sheet_id": xy_id.as_str() }))?;
+        app.sync_views();
+        let driver = make_shell_driver(app.clone(), vp);
+        let dups = check_duplicate_workspace_controls(driver.frame_meta());
+        assert!(dups.is_empty(), "DataStructured (nav open) duplicate controls: {dups:?}");
+        assert_clean_parity(&driver, "u10 data structured (nav open)")?;
+
+        // Collapsed Navigator fallback (`toolbar.new_graph` appears only when Navigator is collapsed)
+        let mut collapsed_app = app;
+        collapsed_app.nav.navigator_open = false;
+        collapsed_app.sync_views();
+        let driver_collapsed = make_shell_driver(collapsed_app, vp);
+        let dups = check_duplicate_workspace_controls(driver_collapsed.frame_meta());
+        assert!(dups.is_empty(), "DataStructured (nav collapsed) duplicate controls: {dups:?}");
+        assert_clean_parity(&driver_collapsed, "u10 data structured (nav collapsed)")?;
+    }
+
+    // 3. Multiple Variables
+    {
+        let mut app = UiApp::from_session(Session::from_document(ProjectDocument::new("U10 MV")?));
+        let _ = app.execute_command("sheet.createData", json!({ "sheet_id": "mv-u10", "title": "MV Table", "kind": "multiple_variables" }))?;
+        let _ = app.execute_command("sheet.select", json!({ "sheet_id": "mv-u10" }))?;
+        app.sync_views();
+        let driver = make_shell_driver(app, vp);
+        let dups = check_duplicate_workspace_controls(driver.frame_meta());
+        assert!(dups.is_empty(), "MultipleVariables duplicate controls: {dups:?}");
+        assert_clean_parity(&driver, "u10 multiple variables")?;
+    }
+
+    // 4. ResultSheet (One-Way ANOVA) with Interpret panel open + 5. GraphSheet + 6. LayoutSheet + 7. InfoSheet + 8. Split View
+    {
+        let (mut doc, col_id) = seed_column_doc(
+            "U10 Full Project",
+            "col-u10",
+            "Groups",
+            ColumnDesignHint::UnpairedReplicates,
+            &[("Control", &[10.1, 10.4, 9.9, 10.2]), ("Treated", &[15.2, 15.8, 14.9, 15.5]), ("High", &[20.1, 20.5, 19.8, 20.3])],
+        )?;
+        let info_id = SheetId::try_new("info-u10")?;
+        doc.add_info_sheet(InfoSheet::new_preseeded(info_id.clone(), "Experiment Info")?)?;
+
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        let _ = app.execute_command("graph.create", json!({ "sheet_id": "graph-u10", "data_sheet_id": col_id.as_str(), "title": "Groups Graph" }))?;
+        let _ = app.execute_command("layout.create", json!({ "sheet_id": "layout-u10", "title": "Figure 1" }))?;
+        let _ = app.execute_command(
+            "analysis.run",
+            json!({ "sheet_id": "res-anova-u10", "source_sheet_id": col_id.as_str(), "kind": "one_way_anova", "multiplicity": "tukey" }),
+        )?;
+        let _ =
+            app.execute_command("analysis.run", json!({ "sheet_id": "res-ttest-u10", "source_sheet_id": col_id.as_str(), "kind": "unpaired_t" }))?;
+
+        for (label, sid) in [
+            ("u10 result sheet", "res-anova-u10"),
+            ("u10 graph sheet", "graph-u10"),
+            ("u10 layout sheet", "layout-u10"),
+            ("u10 info sheet", info_id.as_str()),
+        ] {
+            let mut surface_app = app.clone();
+            let _ = surface_app.execute_command("sheet.select", json!({ "sheet_id": sid }))?;
+            surface_app.sync_views();
+            let driver = make_shell_driver(surface_app, vp);
+            let dups = check_duplicate_workspace_controls(driver.frame_meta());
+            assert!(dups.is_empty(), "{label} duplicate controls: {dups:?}");
+            assert_clean_parity(&driver, label)?;
+        }
+
+        // Split Comparison: two distinct Result sheets side by side
+        let mut split_results = app.clone();
+        let _ = split_results.execute_command("sheet.select", json!({ "sheet_id": "res-anova-u10" }))?;
+        split_results.split.enabled = true;
+        split_results.split.primary_sheet_id = Some(SheetId::try_new("res-anova-u10")?);
+        split_results.split.secondary_sheet_id = Some(SheetId::try_new("res-ttest-u10")?);
+        split_results.sync_views();
+        let driver_split = make_shell_driver(split_results, vp);
+        let dups = check_duplicate_workspace_controls(driver_split.frame_meta());
+        assert!(dups.is_empty(), "Split (Result + Result) duplicate controls: {dups:?}");
+        assert_clean_parity(&driver_split, "u10 split result + result")?;
+
+        // Split Comparison: Data + Graph
+        let mut split_dg = app;
+        let _ = split_dg.execute_command("sheet.select", json!({ "sheet_id": col_id.as_str() }))?;
+        split_dg.split.enabled = true;
+        split_dg.split.primary_sheet_id = Some(col_id);
+        split_dg.split.secondary_sheet_id = Some(SheetId::try_new("graph-u10")?);
+        split_dg.sync_views();
+        let driver_dg = make_shell_driver(split_dg, vp);
+        let dups = check_duplicate_workspace_controls(driver_dg.frame_meta());
+        assert!(dups.is_empty(), "Split (Data + Graph) duplicate controls: {dups:?}");
+        assert_clean_parity(&driver_dg, "u10 split data + graph")?;
+    }
+
+    Ok(())
+}

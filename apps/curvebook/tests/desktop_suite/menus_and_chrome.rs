@@ -124,7 +124,7 @@ fn muda_and_egui_menubar_enforce_single_gallery_data_moves_and_unified_export_fi
     let check_sections = |sections: &[curvebook::mac_menu::MenuSectionParityEntry], tag: &str| -> Result<(), String> {
         let find_sec = |k: &str| sections.iter().find(|s| s.menu_key == k).ok_or_else(|| format!("{tag}: missing {k}"));
         let file = find_sec("menu.file")?;
-        assert!(file.items.iter().any(|i| i.command_id == "ui.export.figure.open" && i.label == "Figure" && i.enabled));
+        assert!(file.items.iter().any(|i| i.command_id == "ui.export.figure.open" && i.label == "Figure…" && i.enabled));
         for removed in ["export.pdf", "export.png", "export.svg", "export.tiff"] {
             assert!(!file.items.iter().any(|i| i.command_id == removed), "{tag}: duplicate `{removed}`");
         }
@@ -142,8 +142,8 @@ fn muda_and_egui_menubar_enforce_single_gallery_data_moves_and_unified_export_fi
         }
         assert!(find_sec("menu.view")?.items.iter().any(|i| i.command_id == "ui.gallery.toggle" && i.label == "Gallery" && i.enabled));
         let data = find_sec("menu.data")?;
-        assert!(data.items.iter().any(|i| i.command_id == "ui.table.randomizeGroups" && i.label == "Randomize Groups" && i.enabled));
-        assert!(data.items.iter().any(|i| i.command_id == "ui.table.randomSampleRows" && i.label == "Sample Rows" && i.enabled));
+        assert!(data.items.iter().any(|i| i.command_id == "ui.table.randomizeGroups" && i.label == "Randomize Groups…" && i.enabled));
+        assert!(data.items.iter().any(|i| i.command_id == "ui.table.randomSampleRows" && i.label == "Sample Rows…" && i.enabled));
         Ok(())
     };
     check_sections(&egui_sections, "egui::MenuBar")?;

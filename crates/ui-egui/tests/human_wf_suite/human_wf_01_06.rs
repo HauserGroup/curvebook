@@ -1422,9 +1422,9 @@ fn r19_2_levene_test_five_stage_workflow() -> TestRes {
         .scalar("P value", None, 1e-10, 1e-10),
     )?;
 
-    // Switch center parameter to Mean via Edit Parameters button & verify against Session oracle.
+    // Switch center parameter to Mean via toolbar Parameters button & verify against Session oracle.
     run.select_sheet(&res_id)?;
-    run.click("result.edit_params")?;
+    run.click("toolbar.edit_params")?;
     run.click("edit.levene.center.mean")?;
     run.commit_modal_ok()?;
     run.verify_reference(
@@ -1542,7 +1542,6 @@ fn fit_auto_attaches_overlay_to_linked_xy_graph_atomic_undo_and_main_data_tab() 
 
     // Verify Regression Overlay controls live on the main Data tab (without opening Advanced).
     run.select_sheet(&graph_id)?;
-    run.click("toolbar.format")?;
     run.inspector_click("inspector.graph.overlay.clear")?;
     ensure(
         run.document().graph_sheet(&graph_id).is_some_and(|g| g.spec.series[0].regression_overlay.is_none()),
@@ -1630,7 +1629,6 @@ fn issue_125_spinner_arrow_steps_single_undo_and_redo() -> TestRes {
     run.paste_clipboard("1\t10\n2\t20\n3\t30\n4\t40")?;
 
     run.select_sheet(&graph_id)?;
-    run.click("toolbar.format")?;
     run.inspector_click("inspector.graph.shape.Square")?;
     run.scroll_inspector_to("inspector.graph.symbol_size_pt")?;
 

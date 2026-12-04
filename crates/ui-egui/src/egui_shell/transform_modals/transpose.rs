@@ -20,7 +20,7 @@ pub(super) fn render_transpose_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>)
     };
 
     ui.label(RichText::new("Transpose Orientation:").strong().color(tokens.text_primary));
-    ui.label(RichText::new("Flip rows and columns into a transposed output table.").size(11.5).color(tokens.text_muted));
+    ui.label(RichText::new("Flip rows and columns into a transposed output table.").size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
     ui.add_space(4.0);
     let chk = modal_checkbox(
         ui,

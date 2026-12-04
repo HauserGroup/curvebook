@@ -118,7 +118,7 @@ You should see the fitted curve and its confidence band already drawn through yo
 
 <!-- Verified GUI path: human_wf_import_export::desktop_tutorial_dose_response_exclude_export_and_file_save (File > Export > Figure, PDF) -->
 
-1. With the graph showing, choose **File › Export › Figure**.
+1. With the graph showing, choose **File › Export › Figure…**.
 2. Under **Format**, choose **PDF (Vector)**. Vector files stay sharp at any size, which journals prefer.
 3. Click **Export** and choose where to save the file.
 

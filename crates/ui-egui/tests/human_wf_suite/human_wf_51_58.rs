@@ -123,12 +123,13 @@ fn wf51_human_nonlinear_rout_replicate_interp_compare_and_relative_ic50() -> Tes
         (rep_pos, rep_col)
     };
 
-    // Attach overlay to graph and verify ROUT outlier Cross badge compiles onto GraphSheet.
+    // Verify auto-attached overlay toggles off and back on via the overlay filter chip (`R27.8`),
+    // and that ROUT outlier Cross badge compiles onto GraphSheet.
     let gs_id = graph_for_source(run.document(), &sid)?;
     run.select_sheet(&gs_id)?;
-    run.click("toolbar.format")?;
     run.ensure_graph_inspector_advanced("data")?;
-    run.inspector_click("inspector.graph.overlay.attach.0")?;
+    run.inspector_click("inspector.graph.overlay.attach.0")?; // detach auto-attached overlay
+    run.inspector_click("inspector.graph.overlay.attach.0")?; // re-attach overlay
     {
         let doc = run.document();
         let gs = doc.graph_sheet(&gs_id).ok_or("WF-51 missing graph after overlay")?;
@@ -636,7 +637,6 @@ fn wf54_human_dual_axis_nudged_bars_alpha_lines_and_selective_decay_fit() -> Tes
     // Configure Dual-Y2 axis + 50% alpha overlay on Series 0 + Right-Y2 nudged BarWithReplicates on Series 1 via Graph Inspector.
     let gs_id = graph_for_source(run.document(), &sid)?;
     run.select_sheet(&gs_id)?;
-    run.click("toolbar.format")?;
     run.click("inspector.graph.tab.axes")?;
     run.inspector_click("inspector.graph.axes.target.Y2")?;
     run.inspector_click("inspector.graph.axes.enable_y2")?;
@@ -645,7 +645,8 @@ fn wf54_human_dual_axis_nudged_bars_alpha_lines_and_selective_decay_fit() -> Tes
     run.click("inspector.graph.tab.data")?;
     run.ensure_graph_inspector_advanced("data")?;
     run.inspector_click("inspector.graph.alpha.50")?;
-    run.inspector_click("inspector.graph.overlay.attach.0")?;
+    run.inspector_click("inspector.graph.overlay.attach.0")?; // detach auto-attached overlay
+    run.inspector_click("inspector.graph.overlay.attach.0")?; // re-attach overlay
     run.inspector_click("inspector.graph.series.1")?;
     run.inspector_click("inspector.graph.series_axis.right_y2")?;
     run.scroll_inspector_to("inspector.graph.series_offset_x")?;
@@ -907,7 +908,6 @@ fn wf56_human_log_transform_antilog_axis_and_restricted_x_range_fit() -> TestRes
     run.commit_modal_ok()?;
     let log_graph_id = graph_for_source(run.document(), &log_id)?;
     run.select_sheet(&log_graph_id)?;
-    run.click("toolbar.format")?;
     run.click("inspector.graph.tab.axes")?;
     run.inspector_click("inspector.graph.axes.target.Y")?;
     run.ensure_graph_inspector_advanced("axes")?;

@@ -169,7 +169,11 @@ pub fn render_transform_modal(
 
                 if let Some(err) = &modal_cx.state.validation_error {
                     body.add_space(4.0);
-                    body.add(egui::Label::new(RichText::new(err).color(modal_cx.tokens.link_red).size(11.5)).wrap().selectable(true));
+                    body.add(
+                        egui::Label::new(RichText::new(err).color(modal_cx.tokens.link_red).size(modal_cx.tokens.metrics.font_ui_small_pt))
+                            .wrap()
+                            .selectable(true),
+                    );
                 }
             },
         );

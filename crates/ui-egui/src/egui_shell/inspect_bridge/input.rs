@@ -548,6 +548,22 @@ fn resolve_menu_command_by_path(app: &UiApp, raw_path: &str, explicit_segs: &[St
         }
     }
 
+    // R27.6: Retain legacy pre-submenu paths as aliases to the same underlying command IDs.
+    match norm_full.as_str() {
+        "edit/paste special" | "edit/paste special/paste special" => return Some(String::from("table.paste")),
+        "edit/paste transpose" | "edit/paste special/paste transpose" => return Some(String::from("table.pasteTranspose")),
+        "edit/paste link" | "edit/paste special/paste link" => return Some(String::from("table.pasteLink")),
+        "edit/paste result table" | "edit/paste special/paste result table" => return Some(String::from("edit.pasteResultTable")),
+        "edit/paste image" | "edit/paste special/paste image" => return Some(String::from("edit.pasteImage")),
+        "edit/exclude cells" | "edit/exclusions/exclude cells" => return Some(String::from("table.excludeCells")),
+        "edit/exclude with reason" | "edit/exclusions/exclude with reason" => return Some(String::from("ui.grid.excludeWithReason")),
+        "edit/exclusion audit report" | "edit/exclusions/exclusion audit report" => return Some(String::from("table.exclusionAuditReport")),
+        "data/freeze sheet" => return Some(String::from("sheet.freeze")),
+        "data/unfreeze sheet" => return Some(String::from("sheet.unfreeze")),
+        "format/format selected points" | "graph/format selected points" => return Some(String::from("ui.formatPoints.open")),
+        _ => {}
+    }
+
     for id in cmd::registry().specs().map(|s| s.id).chain(UI_COMMANDS.iter().map(|s| s.id)) {
         if let Some(tip) = command_tooltip(app, id)
             && ((!tip.menu_path.is_empty() && normalize_menu_path_str(tip.menu_path) == norm_full)
@@ -702,7 +718,13 @@ fn dispatch_gui_invoke_menu(app: &mut UiApp, params: &Value) -> Result<Value, En
         match dispatch_ui_command_as_ui(app, command_id, &cmd_params)? {
             Some(res) => (true, res, false),
             None => {
-                if command_id == "table.pasteTranspose" && explicit_params.is_none() {
+                if command_id == "table.paste" && explicit_params.is_none() {
+                    let target_sheet_id = crate::control_io::host_routing::resolve_data_sheet_id(app.document());
+                    let mut intents = PendingUiIntents::new();
+                    intents.push(UiIntent::OpenImportWizard { origin: crate::ImportOriginKind::Clipboard, is_live_link: false, target_sheet_id });
+                    let _ = intents.commit_if_settled(app, false)?;
+                    (true, json!({ "dialog": "import_paste_special", "opened": true }), false)
+                } else if command_id == "table.pasteTranspose" && explicit_params.is_none() {
                     let mut intents = PendingUiIntents::new();
                     intents.push(UiIntent::GridPasteTransposeFromClipboard { start_coord: None });
                     let outcomes = intents.commit_if_settled(app, false)?;

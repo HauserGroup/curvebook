@@ -644,11 +644,11 @@ fn render_toggle_pill(
     meta: &mut FrameInspectMeta,
 ) -> bool {
     let fill = if *active { tokens.active_bg } else { tokens.button_bg };
-    let border = if *active { tokens.accent } else { tokens.button_border };
+    let border = super::widgets::control_stroke(tokens, true, *active, false);
     let text_col = if *active { tokens.text_strong } else { tokens.text_primary };
     let btn = egui::Button::new(RichText::new(label).small().color(text_col))
         .fill(fill)
-        .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, border))
+        .stroke(border)
         .corner_radius(CornerRadius::same(tokens.metrics.radius_sm));
     let resp = ui.add_sized(vec2(0.0, 24.0), btn);
     let ak_label = tooltip.to_owned();
@@ -716,7 +716,8 @@ fn render_find_bar_controls(
         );
 
         let has_matches = match_count > 0;
-        let prev_resp = ui.add_enabled(has_matches, egui::Button::new(RichText::new("↑").small()).min_size(vec2(24.0, 24.0)));
+        let prev_resp =
+            ui.add_enabled(has_matches, crate::egui_shell::widgets::text_button(ui, RichText::new("↑").small()).min_size(vec2(24.0, 24.0)));
         prev_resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, has_matches, String::from("Previous Match")));
         record_find_widget(
             ui,
@@ -729,7 +730,8 @@ fn render_find_bar_controls(
         }
         let _ = prev_resp.on_hover_text("Previous match (Shift+Enter)");
 
-        let next_resp = ui.add_enabled(has_matches, egui::Button::new(RichText::new("↓").small()).min_size(vec2(24.0, 24.0)));
+        let next_resp =
+            ui.add_enabled(has_matches, crate::egui_shell::widgets::text_button(ui, RichText::new("↓").small()).min_size(vec2(24.0, 24.0)));
         next_resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, has_matches, String::from("Next Match")));
         record_find_widget(
             ui,
@@ -754,7 +756,7 @@ fn render_find_bar_controls(
             out.query_or_toggle_changed = true;
         }
         if flags.is_data_sheet {
-            let repl_resp = ui.add_sized(vec2(0.0, 24.0), egui::Button::new(RichText::new("Replace").small()));
+            let repl_resp = ui.add_sized(vec2(0.0, 24.0), crate::egui_shell::widgets::text_button(ui, RichText::new("Replace").small()));
             repl_resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, String::from("Replace")));
             record_find_widget(
                 ui,
@@ -770,7 +772,7 @@ fn render_find_bar_controls(
             }
         }
 
-        let close_resp = ui.add_sized(vec2(24.0, 24.0), egui::Button::new(RichText::new("×").small()));
+        let close_resp = ui.add_sized(vec2(24.0, 24.0), crate::egui_shell::widgets::text_button(ui, RichText::new("×").small()));
         close_resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, String::from("Close Find Bar")));
         record_find_widget(
             ui,

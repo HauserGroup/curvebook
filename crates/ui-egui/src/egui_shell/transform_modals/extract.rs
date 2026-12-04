@@ -43,7 +43,9 @@ pub(super) fn render_extract_and_rearrange_body(ui: &mut Ui, cx: &mut TransformM
         ui.add_space(4.0);
         let sheet_cols: Vec<String> = ds.map(|s| (0..s.archetype.column_count()).map(|c| s.title_at(c)).collect()).unwrap_or_default();
         if !sheet_cols.is_empty() {
-            ui.label(RichText::new(format!("Available columns: {}", sheet_cols.join(", "))).size(11.0).color(tokens.text_muted));
+            ui.label(
+                RichText::new(format!("Available columns: {}", sheet_cols.join(", "))).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted),
+            );
             ui.add_space(2.0);
             ui.horizontal_wrapped(|row| {
                 row.label("Predictor / X:");

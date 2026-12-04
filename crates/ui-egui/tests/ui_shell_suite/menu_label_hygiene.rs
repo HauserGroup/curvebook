@@ -20,7 +20,9 @@ const FORBIDDEN_ASCII_EPONYMS: &[(&str, &str)] = &[
     ("Newman-Keuls", "Newman\u{2013}Keuls"),
     ("Kruskal-Wallis", "Kruskal\u{2013}Wallis"),
     ("Kenward-Roger", "Kenward\u{2013}Roger"),
-    ("Geisser-Greenhouse", "Geisser\u{2013}Greenhouse"),
+    ("Geisser-Greenhouse", "Greenhouse\u{2013}Geisser"),
+    ("Geisser\u{2013}Greenhouse", "Greenhouse\u{2013}Geisser"),
+    ("Greenhouse-Geisser", "Greenhouse\u{2013}Geisser"),
 ];
 
 const TITLE_CASE_MINOR_WORDS: &[&str] =
@@ -37,7 +39,7 @@ fn validate_title_case_and_eponyms(source: &str, label: &str) -> Result<(), Stri
     let tokens: Vec<&str> = label.split_whitespace().collect();
     for (idx, &raw_token) in tokens.iter().enumerate() {
         let prev_token = idx.checked_sub(1).and_then(|i| tokens.get(i)).copied().unwrap_or("");
-        let clean = raw_token.trim_start_matches(['(', '[', '"', '\'']).trim_end_matches([')', ']', ',', ':', ';', '"', '\'']);
+        let clean = raw_token.trim_start_matches(['(', '[', '"', '\'']).trim_end_matches([')', ']', ',', ':', ';', '"', '\'', '\u{2026}']);
         if clean.is_empty()
             || clean.starts_with('.')
             || clean.chars().next().is_some_and(|c| c.is_ascii_digit())
@@ -117,6 +119,70 @@ fn title_case_and_eponym_en_dash_hygiene() -> Result<(), String> {
 
     if !errors.is_empty() {
         return Err(format!("label hygiene violations ({}):\n{}", errors.len(), errors.join("\n")));
+    }
+    Ok(())
+}
+
+#[test]
+fn i6_ellipsis_toggle_eponym_and_palette_verbatim_labels() -> Result<(), String> {
+    use curvebook_ui_egui::egui_shell::command_palette::filter_palette_commands;
+    use curvebook_ui_egui::menus::{UI_COMMANDS, command_needs_more_input};
+
+    let mut app = UiApp::new();
+    app.locale = "en".to_owned();
+    app.host_draws_menu_bar = false;
+
+    let mut menu_labels = std::collections::HashMap::new();
+    let mut errors = Vec::new();
+    for sec in curated_menu_bar(&app) {
+        for tip in sec.flat_actions() {
+            menu_labels.entry(tip.command_id).or_insert(tip.localized_label);
+            if tip.localized_label.starts_with("Toggle ") {
+                errors.push(format!("I6.7: menu `{}` still starts with `Toggle `: `{}`", tip.command_id, tip.localized_label));
+            }
+            if tip.localized_label.ends_with("...") {
+                errors.push(format!("I6.3: menu `{}` uses ASCII `...`: `{}`", tip.command_id, tip.localized_label));
+            }
+            let wants_ellipsis = command_needs_more_input(tip.command_id);
+            let has_ellipsis = tip.localized_label.ends_with('\u{2026}');
+            if wants_ellipsis != has_ellipsis {
+                errors.push(format!(
+                    "I6.3: menu `{}` (`{}`) ellipsis mismatch: needs_more_input={wants_ellipsis}, has_ellipsis={has_ellipsis}",
+                    tip.command_id, tip.localized_label
+                ));
+            }
+        }
+    }
+
+    for spec in UI_COMMANDS {
+        if spec.label.starts_with("Toggle ") {
+            errors.push(format!("I6.7: UI_COMMANDS `{}` still starts with `Toggle `: `{}`", spec.id, spec.label));
+        }
+    }
+
+    let palette_rows = filter_palette_commands(&app, "", 512);
+    assert!(!palette_rows.is_empty(), "command palette must surface commands");
+    for row in &palette_rows {
+        if let Some(&menu_label) = menu_labels.get(row.command_id.as_str())
+            && row.label != menu_label
+        {
+            errors
+                .push(format!("I6.1: command palette `{}` label `{}` does not match menu label `{menu_label}` verbatim", row.command_id, row.label));
+        }
+    }
+
+    let well_id_label = app.tr("plate.match_wells.by_id");
+    if well_id_label.contains('\u{2026}') || well_id_label.contains("...") {
+        errors.push(format!("I6.3: `plate.match_wells.by_id` must not use ellipsis as example marker: `{well_id_label}`"));
+    }
+
+    let gg_label = app.tr("stat_params.fac.sphericity.gg");
+    if !gg_label.contains("Greenhouse\u{2013}Geisser") {
+        errors.push(format!("I6.5: `stat_params.fac.sphericity.gg` must use Greenhouse–Geisser: `{gg_label}`"));
+    }
+
+    if !errors.is_empty() {
+        return Err(format!("I6 label/ellipsis violations ({}):\n{}", errors.len(), errors.join("\n")));
     }
     Ok(())
 }

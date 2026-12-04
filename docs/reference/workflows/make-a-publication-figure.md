@@ -26,7 +26,7 @@ This guide reuses the two clean-room synthetic datasets from the previous guides
 
 <!-- Verified GUI path: human_wf_25_31::wf25_human_violin_boxplot_bars_and_error_bars -->
 
-1. Open the ANOVA graph and choose **Graph › Change Graph Type**.
+1. Open the ANOVA graph and choose **Graph › Change Graph Type…**.
 2. With six replicates per group, pick a type that shows every point: **Bar with Individual Points**, **Box and Whiskers (Tukey / Min-Max)**, or **Violin Plot**.
 3. For error bars, choose **SD** to show the spread of the data or **95% CI** to show how precisely the mean is known.
 4. Click **OK**.
@@ -39,7 +39,7 @@ This guide reuses the two clean-room synthetic datasets from the previous guides
 
 1. Click **Format** on the toolbar. On the **Data** tab, under **Palette**, choose **Okabe-Ito** or **Tol Bright**.
 2. To check, choose **View › Color Vision Preview** and try **Deuteranopia**, **Protanopia**, **Tritanopia**, and **Grayscale Print**. Choose **Normal Vision** when done. The preview never changes your saved colours.
-3. To give the dose-response graph the same look, open it and choose **Graph › Apply Style From**. Pick the ANOVA graph as the source and click **OK**. Data are not changed.
+3. To give the dose-response graph the same look, open it and choose **Graph › Apply Style From…**. Pick the ANOVA graph as the source and click **OK**. Data are not changed.
 
 **You should see:** both graphs in the same palette, still distinguishable in every preview mode.
 
@@ -59,7 +59,7 @@ This guide reuses the two clean-room synthetic datasets from the previous guides
 <!-- Verified GUI path: human_wf_25_31::wf27_human_multi_panel_layout_drag_snap_and_style (preflight), human_wf_25_31::wf28_human_canvas_preset_cvd_print_export_and_themes (Export Figure) -->
 
 1. Choose **Graph › Publication Preflight** and fix anything it reports, such as text that is too small or lines that are too thin to print.
-2. Choose **File › Export › Figure**.
+2. Choose **File › Export › Figure…**.
 3. Pick **PDF (Vector)** for journal upload or LaTeX, **SVG (Vector)** for further editing, or **PNG (Raster)** / **TIFF** with **Resolution (DPI)** set to 300–600 for Word or slides. Click **Export**.
 
 **You should see:** a file at the final print size, ready to submit.

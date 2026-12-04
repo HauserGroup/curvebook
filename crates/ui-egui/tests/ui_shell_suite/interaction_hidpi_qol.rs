@@ -361,6 +361,8 @@ fn qol3_qol6_qol7_exclude_reason_report_and_remediation_sibling() {
     let (init_res, init_undo) = (app.document().result_sheets.len(), app.session().undo_depth());
 
     let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, crate::human_wf_common::default_viewport());
+    // R27.2: Switch Interpret to Methods so the bottom banner surfaces, then click Inspect Details.
+    h.click("inspector.results.tab.methods").unwrap();
     h.click("result.diagnostic_banner.inspect").unwrap();
     assert_eq!(
         (h.app().document().result_sheets.len(), h.app().session().undo_depth(), h.app().document().active_sheet_id.as_ref().map(SheetId::as_str)),

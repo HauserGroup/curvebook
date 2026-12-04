@@ -53,7 +53,7 @@ Clean-room synthetic preclinical survival cohort (`Survival Cohort`, Survival ta
 ### 2. Run the Kaplan–Meier analysis {#km-run}
 
 1. Click **Analyze** on the toolbar, choose **Kaplan–Meier Survival Analysis**, and click **OK**.
-2. Choose **Analyze › Change Analysis Parameters** (`Cmd/Ctrl+Shift+P`).
+2. Choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Alt+P`).
 3. On the **Survival Tests** tab, tick **Gehan-Breslow-Wilcoxon test**. With three or more arms you can also tick **Log-rank test for trend**.
 4. On the **Pairwise Log-Rank** tab, choose **Holm–Šídák**, then click **OK**.
 
@@ -207,6 +207,6 @@ In an MCP client, run the same steps via `command_run` and inspect survival medi
 
 Open the results sheet first, then:
 
-- **Survival tables and test statistics:** **File › Export › Results (CSV)** or **File › Export › Results (JSON)**.
-- **Methods text:** **File › Export › Methods Report** (`.md`, `.txt`, or `.tex`).
-- **Figure with the number-at-risk table:** open the graph, choose **File › Export › Figure**, pick **PDF (Vector)**, **SVG (Vector)**, or **PNG (Raster)**, and click **Export**.
+- **Survival tables and test statistics:** **File › Export › Results (CSV)…** or **File › Export › Results (JSON)…**.
+- **Methods text:** **File › Export › Methods Report…** (`.md`, `.txt`, or `.tex`).
+- **Figure with the number-at-risk table:** open the graph, choose **File › Export › Figure…**, pick **PDF (Vector)**, **SVG (Vector)**, or **PNG (Raster)**, and click **Export**.

@@ -494,16 +494,14 @@ fn render_scrub_unit_badge(
         } else {
             tokens.button_bg
         };
-        let u_border = if !cfg.enabled {
-            tokens.divider
-        } else if unit_btn.hovered() {
-            tokens.hover_border
-        } else {
-            tokens.button_border
-        };
         let r_md = CornerRadius::same(m.radius_md);
-        ui.painter().rect_filled(u_rect, r_md, u_bg);
-        ui.painter().rect_stroke(u_rect, r_md, Stroke::new(m.stroke_thin_pt, u_border), egui::StrokeKind::Inside);
+        ui.painter().rect(
+            u_rect,
+            r_md,
+            u_bg,
+            super::widgets::control_stroke(tokens, cfg.enabled, false, unit_btn.hovered()),
+            egui::StrokeKind::Inside,
+        );
         ui.painter().text(
             u_rect.center(),
             Align2::CENTER_CENTER,

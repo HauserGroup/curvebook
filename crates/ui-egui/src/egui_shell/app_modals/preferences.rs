@@ -3,7 +3,7 @@
 use curvebook_math::SafeClamp;
 use curvebook_palette::CanvasPreviewFilter;
 use egui::scroll_area::ScrollBarVisibility;
-use egui::{Context, Key, Stroke, Ui};
+use egui::{Context, Key, Ui};
 use serde_json::json;
 
 use crate::UiApp;
@@ -13,7 +13,7 @@ use crate::theme::UiThemeMode;
 use crate::workspace_nav::NavigatorNestingMode;
 
 use super::super::form_ctx::FormCtx;
-use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
+use super::super::ui_kit::{ScrolledModalCfg, SettingsRowSpec, settings_card, settings_row, settings_row_divider, show_scrolled_modal};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer, report_from_capture};
@@ -187,29 +187,62 @@ fn render_prefs_general(
     ui: &mut Ui,
     app: &UiApp,
     locale: &str,
-    body_w: f32,
+    _body_w: f32,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    ui.label(egui::RichText::new(tr(locale, "prefs.general.tree_heading")).strong());
-    ui.horizontal_wrapped(|ui| {
-        ui.set_max_width(body_w);
-        for (wid, lbl, mode) in [
-            ("prefs.general.nav_separate", "5-Folder Project Tree", NavigatorNestingMode::SeparateFolders),
-            ("prefs.general.nav_nested", "Nested Data + Results", NavigatorNestingMode::NestedResultsUnderData),
-        ] {
-            let selected = app.nav.nesting_mode == mode;
-            if app_button(ui, meta, AppBtn { widget_id: wid, label: lbl, command_id: None, selected, enabled: true, disabled_reason: None }, tokens)
-                .clicked()
-            {
-                intents.push(UiIntent::SetNavigatorNesting { mode });
-            }
-        }
+    settings_card(ui, tokens, Some(tr(locale, "prefs.general.tree_heading")), |ui| {
+        settings_row(
+            ui,
+            tokens,
+            meta,
+            SettingsRowSpec {
+                title: tr(locale, "prefs.general.tree_heading"),
+                description: Some("Choose whether results appear in their own folder or nested beneath their source data table."),
+                tooltip: None,
+                enabled: true,
+                compact: false,
+            },
+            |ui, meta| {
+                ui.horizontal_wrapped(|ui| {
+                    for (wid, lbl, mode) in [
+                        ("prefs.general.nav_separate", "5-Folder Project Tree", NavigatorNestingMode::SeparateFolders),
+                        ("prefs.general.nav_nested", "Nested Data + Results", NavigatorNestingMode::NestedResultsUnderData),
+                    ] {
+                        let selected = app.nav.nesting_mode == mode;
+                        if app_button(
+                            ui,
+                            meta,
+                            AppBtn { widget_id: wid, label: lbl, command_id: None, selected, enabled: true, disabled_reason: None },
+                            tokens,
+                        )
+                        .clicked()
+                            && !selected
+                        {
+                            intents.push(UiIntent::SetNavigatorNesting { mode });
+                        }
+                    }
+                });
+            },
+        );
+        settings_row_divider(ui, tokens);
+        settings_row(
+            ui,
+            tokens,
+            meta,
+            SettingsRowSpec {
+                title: "Regional format preset",
+                description: Some("Number and decimal formatting follows the active language preset."),
+                tooltip: None,
+                enabled: true,
+                compact: false,
+            },
+            |ui, _| {
+                ui.label(egui::RichText::new(app.locale_preset.locale.as_str()).color(tokens.text_strong));
+            },
+        );
     });
-
-    ui.add_space(6.0);
-    ui.label(format!("Active regional format preset: {}", app.locale_preset.locale));
 }
 
 fn render_prefs_appearance(
@@ -219,109 +252,164 @@ fn render_prefs_appearance(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let PrefsTabCtx { app, locale, body_w, tokens } = ctx;
-    ui.label(egui::RichText::new(tr(locale, "prefs.appearance.theme_heading")).strong());
-    ui.horizontal_wrapped(|ui| {
-        ui.set_max_width(body_w);
-        for (wid, lbl, mode) in [
-            ("prefs.appearance.theme.light", "Light", UiThemeMode::Light),
-            ("prefs.appearance.theme.dark", "Dark", UiThemeMode::Dark),
-            ("prefs.appearance.theme.high_contrast", "High Contrast (AAA)", UiThemeMode::HighContrast),
-        ] {
-            if app_button(
-                ui,
-                meta,
-                AppBtn { widget_id: wid, label: lbl, command_id: None, selected: app.theme.mode == mode, enabled: true, disabled_reason: None },
-                tokens,
-            )
-            .clicked()
-            {
-                intents.push(UiIntent::SetTheme(mode));
-            }
-        }
-    });
-
-    ui.add_space(8.0);
+    let PrefsTabCtx { app, locale, body_w: _, tokens } = ctx;
     let scale_pct = (f64::from(app.theme.ui_scale) * 100.0).clamp_or_lo(75.0, 300.0);
-    let cfg = ScrubUnitFieldConfig {
-        step_per_pt: 2.0,
-        decimals: 0,
-        allow_unit_switch: false,
-        ..ScrubUnitFieldConfig::new("prefs.appearance.ui_scale", tr(locale, "prefs.appearance.ui_scale"), 75.0, 300.0)
-    };
-    let out = render_scrub_unit_field(ui, scale_pct, &mut state.preferences.ui_scale_spinner, cfg, tokens, meta);
-    if let Some(pct) = out.committed_value {
-        let clamped = (pct / 100.0).clamp_or_lo(0.75, 3.0) as f32;
-        intents.push(UiIntent::SetUiScale(clamped));
-    }
+    settings_card(ui, tokens, Some(tr(locale, "prefs.appearance.theme_heading")), |ui| {
+        settings_row(
+            ui,
+            tokens,
+            meta,
+            SettingsRowSpec {
+                title: tr(locale, "prefs.appearance.theme_heading"),
+                description: Some("Switch between Light, Dark, and High Contrast (AAA) desktop surfaces. Figures always keep white paper."),
+                tooltip: None,
+                enabled: true,
+                compact: false,
+            },
+            |ui, meta| {
+                ui.horizontal_wrapped(|ui| {
+                    for (wid, lbl, mode) in [
+                        ("prefs.appearance.theme.light", "Light", UiThemeMode::Light),
+                        ("prefs.appearance.theme.dark", "Dark", UiThemeMode::Dark),
+                        ("prefs.appearance.theme.high_contrast", "High Contrast (AAA)", UiThemeMode::HighContrast),
+                    ] {
+                        let selected = app.theme.mode == mode;
+                        if app_button(
+                            ui,
+                            meta,
+                            AppBtn { widget_id: wid, label: lbl, command_id: None, selected, enabled: true, disabled_reason: None },
+                            tokens,
+                        )
+                        .clicked()
+                            && !selected
+                        {
+                            intents.push(UiIntent::SetTheme(mode));
+                        }
+                    }
+                });
+            },
+        );
 
-    ui.add_space(8.0);
-    ui.label(egui::RichText::new("Color-Vision Deficiency & Grayscale Preview (CVD)").strong());
-    ui.horizontal_wrapped(|ui| {
-        ui.set_max_width(body_w);
-        for (wid, lbl, filter) in [
-            ("prefs.appearance.cvd.normal", if locale.starts_with("zh") { "正常视觉" } else { "Normal" }, CanvasPreviewFilter::Normal),
-            ("prefs.appearance.cvd.protanopia", "Protanopia", CanvasPreviewFilter::Protanopia),
-            ("prefs.appearance.cvd.deuteranopia", "Deuteranopia", CanvasPreviewFilter::Deuteranopia),
-            ("prefs.appearance.cvd.tritanopia", "Tritanopia", CanvasPreviewFilter::Tritanopia),
-            ("prefs.appearance.cvd.grayscale", "Grayscale", CanvasPreviewFilter::GrayscalePrint),
-        ] {
-            if app_button(
-                ui,
-                meta,
-                AppBtn {
-                    widget_id: wid,
-                    label: lbl,
-                    command_id: Some("ui.previewFilter.set"),
-                    selected: app.preview_filter == filter,
-                    enabled: true,
-                    disabled_reason: None,
-                },
-                tokens,
-            )
-            .clicked()
-            {
-                intents.push(UiIntent::SetPreviewFilter { filter });
-            }
-        }
+        settings_row_divider(ui, tokens);
+        settings_row(
+            ui,
+            tokens,
+            meta,
+            SettingsRowSpec {
+                title: tr(locale, "prefs.appearance.ui_scale"),
+                description: Some("Scale desktop chrome and control text between 75% and 300%."),
+                tooltip: None,
+                enabled: true,
+                compact: false,
+            },
+            |ui, meta| {
+                let cfg = ScrubUnitFieldConfig {
+                    step_per_pt: 2.0,
+                    decimals: 0,
+                    allow_unit_switch: false,
+                    ..ScrubUnitFieldConfig::new("prefs.appearance.ui_scale", tr(locale, "prefs.appearance.ui_scale"), 75.0, 300.0)
+                };
+                let out = render_scrub_unit_field(ui, scale_pct, &mut state.preferences.ui_scale_spinner, cfg, tokens, meta);
+                if let Some(pct) = out.committed_value {
+                    let clamped = (pct / 100.0).clamp_or_lo(0.75, 3.0) as f32;
+                    intents.push(UiIntent::SetUiScale(clamped));
+                }
+            },
+        );
+
+        settings_row_divider(ui, tokens);
+        settings_row(
+            ui,
+            tokens,
+            meta,
+            SettingsRowSpec {
+                title: "Color-Vision Deficiency & Grayscale Preview (CVD)",
+                description: Some("Simulate color-vision deficiency or grayscale print on the figure canvas without modifying exported data."),
+                tooltip: None,
+                enabled: true,
+                compact: false,
+            },
+            |ui, meta| {
+                ui.horizontal_wrapped(|ui| {
+                    for (wid, lbl, filter) in [
+                        ("prefs.appearance.cvd.normal", if locale.starts_with("zh") { "正常视觉" } else { "Normal" }, CanvasPreviewFilter::Normal),
+                        ("prefs.appearance.cvd.protanopia", "Protanopia", CanvasPreviewFilter::Protanopia),
+                        ("prefs.appearance.cvd.deuteranopia", "Deuteranopia", CanvasPreviewFilter::Deuteranopia),
+                        ("prefs.appearance.cvd.tritanopia", "Tritanopia", CanvasPreviewFilter::Tritanopia),
+                        ("prefs.appearance.cvd.grayscale", "Grayscale", CanvasPreviewFilter::GrayscalePrint),
+                    ] {
+                        let selected = app.preview_filter == filter;
+                        if app_button(
+                            ui,
+                            meta,
+                            AppBtn {
+                                widget_id: wid,
+                                label: lbl,
+                                command_id: Some("ui.previewFilter.set"),
+                                selected,
+                                enabled: true,
+                                disabled_reason: None,
+                            },
+                            tokens,
+                        )
+                        .clicked()
+                            && !selected
+                        {
+                            intents.push(UiIntent::SetPreviewFilter { filter });
+                        }
+                    }
+                });
+            },
+        );
     });
 
-    ui.add_space(6.0);
-    ui.label(format!("Active font book: proportional + tabular monospace metrics ({:.0}%)", scale_pct));
+    ui.add_space(tokens.metrics.space_sm);
+    ui.label(
+        egui::RichText::new(format!("Active font book: proportional + tabular monospace metrics ({scale_pct:.0}%)"))
+            .size(tokens.metrics.font_ui_small_pt)
+            .color(tokens.text_muted),
+    );
 }
 
 fn render_prefs_language(ui: &mut Ui, locale: &str, body_w: f32, tokens: &Tokens, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
-    ui.label(egui::RichText::new(tr(locale, "prefs.language.heading")).strong());
-    ui.label(egui::RichText::new(tr(locale, "prefs.language.subtitle")).color(tokens.text_muted).small());
-    ui.add_space(6.0);
-
-    // Strictly display the 14 non-RTL Beta active locales (`BETA_ACTIVE_LOCALES`).
-    ui.horizontal_wrapped(|ui| {
-        ui.set_max_width(body_w);
-        for &code in BETA_ACTIVE_LOCALES {
-            if is_rtl_locale(code) {
-                continue;
-            }
-            let display = locale_picker_label(code);
-            let selected = locale == code;
-            if app_button(
-                ui,
-                meta,
-                AppBtn {
-                    widget_id: &format!("prefs.locale.{code}"),
-                    label: &display,
-                    command_id: None,
-                    selected,
-                    enabled: true,
-                    disabled_reason: None,
-                },
-                tokens,
+    settings_card(ui, tokens, Some(tr(locale, "prefs.language.heading")), |ui| {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(tr(locale, "prefs.language.subtitle")).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted),
             )
-            .clicked()
-            {
-                intents.push(UiIntent::SetLocale(code.to_owned()));
+            .wrap(),
+        );
+        ui.add_space(tokens.metrics.space_sm);
+
+        // Strictly display the 14 non-RTL Beta active locales (`BETA_ACTIVE_LOCALES`).
+        ui.horizontal_wrapped(|ui| {
+            ui.set_max_width((body_w - tokens.metrics.space_xl * 2.0).max(160.0));
+            for &code in BETA_ACTIVE_LOCALES {
+                if is_rtl_locale(code) {
+                    continue;
+                }
+                let display = locale_picker_label(code);
+                let selected = locale == code;
+                if app_button(
+                    ui,
+                    meta,
+                    AppBtn {
+                        widget_id: &format!("prefs.locale.{code}"),
+                        label: &display,
+                        command_id: None,
+                        selected,
+                        enabled: true,
+                        disabled_reason: None,
+                    },
+                    tokens,
+                )
+                .clicked()
+                    && !selected
+                {
+                    intents.push(UiIntent::SetLocale(code.to_owned()));
+                }
             }
-        }
+        });
     });
 }
 
@@ -435,7 +523,7 @@ fn render_prefs_shortcuts(
                 let row_lbl = format!("{} [{}] — {combo_txt}{custom_tag}", binding.label, binding.command_id);
                 let btn = egui::Button::new(egui::RichText::new(&row_lbl).small())
                     .fill(if selected { tokens.active_bg } else { tokens.surface_bg })
-                    .stroke(Stroke::new(1.0, if selected { tokens.accent } else { tokens.border }));
+                    .stroke(crate::egui_shell::widgets::control_stroke(tokens, true, selected, false));
                 let resp = ui.add_sized([list_w, 22.0], btn);
                 FormCtx::modal(ui, tokens, meta).record_if_visible(
                     &resp,

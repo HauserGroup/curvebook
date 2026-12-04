@@ -313,7 +313,7 @@ pub(super) fn render_transform_values_body(ui: &mut Ui, cx: &mut TransformModalC
     egui::Frame::new().fill(tokens.panel_bg).stroke(Stroke::new(1.0, tokens.border)).corner_radius(4.0).inner_margin(vec2(8.0, 5.0)).show(
         ui,
         |box_ui| {
-            box_ui.label(RichText::new(preview).size(11.5).monospace().color(tokens.text_muted));
+            box_ui.label(RichText::new(preview).size(tokens.metrics.font_ui_small_pt).monospace().color(tokens.text_muted));
         },
     );
 }
@@ -353,7 +353,11 @@ pub(super) fn render_inline_hook_picker(
                 }
             }
             if found == 0 {
-                box_ui.label(RichText::new("No numeric Info constants found in active document.").size(11.5).color(tokens.text_muted));
+                box_ui.label(
+                    RichText::new("No numeric Info constants found in active document.")
+                        .size(tokens.metrics.font_ui_small_pt)
+                        .color(tokens.text_muted),
+                );
             }
         },
     );

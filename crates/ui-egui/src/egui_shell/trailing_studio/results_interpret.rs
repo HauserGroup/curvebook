@@ -6,10 +6,11 @@ use egui::{Color32, Stroke};
 use serde_json::json;
 
 use crate::UiApp;
+use crate::dialogs_canvas::AssumptionDiagnosticBanner;
 use crate::dialogs_r9::sanitize_diagnostics_only_text_for_shortcut;
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_or_fallback};
 
 use super::helpers::{StudioButtonSpec, StudioChipSpec, studio_chip, studio_full_button_with_shortcut, studio_sized_button};
 use super::{ResultsStudioTab, TrailingStudioContext, TrailingStudioEguiState};
@@ -114,7 +115,13 @@ pub(super) fn render_results_interpret_studio(
             let failed_lbl = tr(locale, "results.status.failed");
             let fail_text = format!("{failed_lbl}: {message}");
             ui.add(egui::Label::new(egui::RichText::new(&fail_text).size(small).color(tokens.link_red)).wrap().selectable(true));
-            if ui.add_enabled(ctx_in.enabled, egui::Button::new(egui::RichText::new(tr(locale, "results.methods_copy")).size(small))).clicked() {
+            if ui
+                .add_enabled(
+                    ctx_in.enabled,
+                    crate::egui_shell::widgets::text_button(ui, egui::RichText::new(tr(locale, "results.methods_copy")).size(small)),
+                )
+                .clicked()
+            {
                 ui.ctx().copy_text(fail_text);
             }
             (failed_lbl, tokens.link_red)
@@ -163,6 +170,7 @@ pub(super) fn render_results_interpret_studio(
                     tooltip: "",
                     max_w: per_w,
                     selected: cur_tab_idx == idx,
+                    pick_one: true,
                     enabled: ctx_in.enabled,
                     border_override: None,
                     widget_id: wid,
@@ -191,6 +199,7 @@ pub(super) fn render_results_interpret_studio(
                         tooltip: tr(locale, "studio.tip.assumptions_all"),
                         max_w: 90.0,
                         selected: !state.results_severity_flagged_only,
+                        pick_one: true,
                         enabled: ctx_in.enabled,
                         border_override: None,
                         widget_id: "inspector.results.filter_all",
@@ -210,6 +219,7 @@ pub(super) fn render_results_interpret_studio(
                         tooltip: tr(locale, "studio.tip.assumptions_flagged"),
                         max_w: 90.0,
                         selected: state.results_severity_flagged_only,
+                        pick_one: true,
                         enabled: ctx_in.enabled,
                         border_override: None,
                         widget_id: "inspector.results.filter_flagged",
@@ -223,7 +233,7 @@ pub(super) fn render_results_interpret_studio(
             });
             ui.add_space(4.0);
             let mut shown = 0usize;
-            for item in &rs.checklist {
+            for (idx, item) in rs.checklist.iter().enumerate() {
                 if state.results_severity_flagged_only && !matches!(item.status, ChecklistStatus::Warn | ChecklistStatus::Violated) {
                     continue;
                 }
@@ -231,6 +241,7 @@ pub(super) fn render_results_interpret_studio(
                 let (tag, clr) = checklist_badge(item.status, tokens);
                 let safe_text =
                     sanitize_diagnostics_only_text_for_shortcut(item, app.shortcuts.active_combo("ui.editParams.open").unwrap_or_default());
+                let is_flagged = !matches!(item.status, ChecklistStatus::Pass);
                 egui::Frame::NONE
                     .fill(tokens.panel_bg)
                     .stroke(Stroke::new(1.0, tokens.divider))
@@ -249,9 +260,63 @@ pub(super) fn render_results_interpret_studio(
                         if let Some(metric) = &item.diagnostic_metric {
                             ui.add(egui::Label::new(egui::RichText::new(metric).size(small).color(tokens.text_primary)).wrap().selectable(true));
                         }
-                        ui.add(egui::Label::new(egui::RichText::new(safe_text).size(small).color(tokens.text_muted)).wrap().selectable(true));
+                        ui.add(egui::Label::new(egui::RichText::new(&safe_text).size(small).color(tokens.text_muted)).wrap().selectable(true));
+                        if is_flagged {
+                            ui.add_space(2.0);
+                            let copy_wid = format!("inspector.results.assumption_copy.{idx}");
+                            if studio_sized_button(
+                                ui,
+                                tokens,
+                                meta,
+                                68.0,
+                                &StudioButtonSpec {
+                                    label: tr(locale, "results.methods_copy"),
+                                    tooltip: tr(locale, "results.methods_copy"),
+                                    selected: false,
+                                    pick_one: false,
+                                    enabled: ctx_in.enabled,
+                                    primary: false,
+                                    widget_id: &copy_wid,
+                                    command_id: None,
+                                    disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+                                },
+                            ) {
+                                let copy_payload = match &item.diagnostic_metric {
+                                    Some(metric) if !metric.is_empty() => format!("{}: {metric}\n{safe_text}", item.assumption),
+                                    _ => format!("{}\n{safe_text}", item.assumption),
+                                };
+                                ui.ctx().copy_text(copy_payload);
+                            }
+                        }
                     });
                 ui.add_space(3.0);
+            }
+            if let Some(banner) = AssumptionDiagnosticBanner::from_result_localized(rs, locale) {
+                ui.add_space(2.0);
+                let insp_lbl = tr_or_fallback(locale, "w5.banner.inspect", "Inspect Details");
+                if studio_full_button_with_shortcut(
+                    ui,
+                    tokens,
+                    meta,
+                    &StudioButtonSpec {
+                        label: insp_lbl,
+                        tooltip: insp_lbl,
+                        selected: false,
+                        pick_one: false,
+                        enabled: ctx_in.enabled,
+                        primary: false,
+                        widget_id: "inspector.results.inspect_diagnostics",
+                        command_id: Some("ui.result.inspectDiagnostics"),
+                        disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+                    },
+                    None,
+                ) {
+                    let mut params = json!({ "result_sheet_id": rs.id.as_str() });
+                    if let Some(tab_id) = banner.detail_tab_ids.first() {
+                        params["tab_id"] = json!(tab_id);
+                    }
+                    intents.push_ui("ui.result.inspectDiagnostics", params);
+                }
             }
             if shown == 0 {
                 widgets::dim_name(ui, tr(locale, "results.no_checklist"));
@@ -262,28 +327,42 @@ pub(super) fn render_results_interpret_studio(
         }
     }
 
-    ui.add_space(6.0);
-    widgets::divider(ui);
-    ui.add_space(4.0);
-    let edit_params_sc =
-        app.shortcuts.active_combo("ui.editParams.open").filter(|s| !s.trim().is_empty()).map(crate::menus::format_shortcut_for_platform);
-    if studio_full_button_with_shortcut(
-        ui,
-        tokens,
-        meta,
-        &StudioButtonSpec {
-            label: tr(locale, "results.parameters"),
-            tooltip: tr(locale, "studio.tip.edit_upstream_params"),
-            selected: false,
-            enabled: ctx_in.enabled,
-            primary: false,
-            widget_id: "inspector.results.edit_params",
-            command_id: Some("ui.editParams.open"),
-            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
-        },
-        edit_params_sc.as_deref(),
-    ) {
-        intents.push_ui("ui.editParams.open", json!({ "result_sheet_id": rs.id.as_str() }));
+    // R27.2: Only show Parameters in Interpret when the toolbar cannot already edit this same result
+    // (for example when Interpret is pinned to a different ResultSheet in split view).
+    let toolbar_targets_this_result = crate::interaction::resolve_result_sheet_for_shortcut(app, true).as_ref() == Some(&rs.id);
+    if !toolbar_targets_this_result {
+        ui.add_space(6.0);
+        widgets::divider(ui);
+        ui.add_space(4.0);
+        let edit_params_sc =
+            app.shortcuts.active_combo("ui.editParams.open").filter(|s| !s.trim().is_empty()).map(crate::menus::format_shortcut_for_platform);
+        let edit_enabled = ctx_in.enabled && !rs.is_imported();
+        let edit_disabled_reason = if !ctx_in.enabled {
+            Some(tr(locale, "studio.disabled.modal_dialog_active"))
+        } else if rs.is_imported() {
+            Some("imported result snapshots are read-only")
+        } else {
+            None
+        };
+        if studio_full_button_with_shortcut(
+            ui,
+            tokens,
+            meta,
+            &StudioButtonSpec {
+                label: tr(locale, "results.parameters"),
+                tooltip: tr(locale, "studio.tip.edit_upstream_params"),
+                selected: false,
+                pick_one: false,
+                enabled: edit_enabled,
+                primary: false,
+                widget_id: "inspector.results.edit_params",
+                command_id: Some("ui.editParams.open"),
+                disabled_reason: edit_disabled_reason,
+            },
+            edit_params_sc.as_deref(),
+        ) {
+            intents.push_ui("ui.editParams.open", json!({ "result_sheet_id": rs.id.as_str() }));
+        }
     }
 }
 
@@ -321,6 +400,7 @@ fn render_methods_tab(
                     tooltip: tip,
                     max_w: half_w,
                     selected: cur_scope == slug,
+                    pick_one: true,
                     enabled: ctx_in.enabled,
                     border_override: None,
                     widget_id: wid,
@@ -354,6 +434,7 @@ fn render_methods_tab(
                     tooltip: tr(locale, "studio.tip.methods_format"),
                     max_w: 48.0,
                     selected: sel,
+                    pick_one: true,
                     enabled: ctx_in.enabled,
                     border_override: None,
                     widget_id: &wid,
@@ -383,8 +464,8 @@ fn render_methods_tab(
     let copy_lbl = tr(locale, "results.methods_copy");
     let save_lbl = tr(locale, "results.methods_save");
     let cite_lbl = tr(locale, "results.methods_cite");
-    let font = egui::FontId::proportional(11.5);
-    let measure = |text: &str| (ui.painter().layout_no_wrap(text.to_owned(), font.clone(), tokens.text_primary).size().x + 18.0).max(48.0);
+    let font = egui::FontId::proportional(tokens.metrics.font_ui_body_pt);
+    let measure = |text: &str| (ui.painter().layout_no_wrap(text.to_owned(), font.clone(), tokens.text_primary).size().x + 20.0).max(48.0);
     let (nat_copy, nat_save, nat_cite) = (measure(copy_lbl), measure(save_lbl), measure(cite_lbl));
     let avail_w = ui.available_width().max(152.0);
     let single_row = nat_copy + nat_save + nat_cite + 8.0 <= avail_w;
@@ -407,6 +488,7 @@ fn render_methods_tab(
         label: cite_lbl,
         tooltip: tr(locale, "menu.help.cite"),
         selected: false,
+        pick_one: false,
         enabled: ctx_in.enabled,
         primary: false,
         widget_id: "inspector.cite_curvebook",
@@ -425,6 +507,7 @@ fn render_methods_tab(
                 label: copy_lbl,
                 tooltip: tr(locale, "studio.tip.copy_report"),
                 selected: false,
+                pick_one: false,
                 enabled: ctx_in.enabled,
                 primary: true,
                 widget_id: "inspector.copy_methods",
@@ -455,6 +538,7 @@ fn render_methods_tab(
                 label: save_lbl,
                 tooltip: tr(locale, "studio.tip.save_report"),
                 selected: false,
+                pick_one: false,
                 enabled: ctx_in.enabled,
                 primary: false,
                 widget_id: "inspector.save_methods",

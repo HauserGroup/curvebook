@@ -522,3 +522,274 @@ fn r20_14_link_button_uses_text_link_pointing_hand_hover_underline_min_24pt_and_
     assert_ne!(dis_out.platform_output.cursor_icon, egui::CursorIcon::PointingHand);
     assert!(!has_underline_stroke(&dis_out.shapes, tokens.text_link));
 }
+
+#[test]
+fn centered_singleline_text_y_aligns_painted_glyph_bounds_to_rect_center() {
+    let ctx = egui::Context::default();
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+    let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(64.0, 20.0));
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        let font = FontId::proportional(tokens.metrics.font_ui_small_pt);
+        for label in ["Folders", "«", "⌘K"] {
+            let (galley, _) = elided_galley(ui.painter(), label, font.clone(), tokens.text_primary, 60.0, false);
+            let y = centered_singleline_text_y(rect, &galley);
+            if galley.mesh_bounds.is_finite() && galley.mesh_bounds.height() > 0.0 {
+                let painted_center = y + galley.mesh_bounds.center().y;
+                assert!(
+                    (painted_center - rect.center().y).abs() < 0.01,
+                    "label `{label}` painted center {painted_center} drifted from rect center {}",
+                    rect.center().y
+                );
+            }
+        }
+    })
+    .drop_without_applying_deltas();
+}
+
+#[test]
+fn r10_60_pr4a_segmented_control_pick_one_is_noop_when_already_selected() {
+    let ctx = egui::Context::default();
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+    let opts = [
+        SegmentedOption { widget_id: "seg.a", label: "Linear", tooltip: None, value: None },
+        SegmentedOption { widget_id: "seg.b", label: "Log10", tooltip: None, value: None },
+    ];
+
+    let run_frame = |events: Vec<egui::Event>, time: f64| -> (Option<usize>, FrameInspectMeta) {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 120.0))),
+            events,
+            time: Some(time),
+            ..Default::default()
+        };
+        let mut meta = FrameInspectMeta::new();
+        let mut chosen = None;
+        let mut out = ctx.run_ui(raw, |ui| {
+            tokens.apply_theme_to_ctx(ui.ctx());
+            meta.begin_pass(ui.ctx());
+            egui::CentralPanel::default().show(ui, |ui| {
+                chosen = segmented_control(ui, &tokens, &mut meta, &opts, 0, true, ZLayer::Workspace);
+            });
+        });
+        out.textures_delta.clear();
+        (chosen, meta)
+    };
+
+    let (_, meta) = run_frame(Vec::new(), 0.0);
+    let seg_a = meta.find_by_widget_id("seg.a").expect("seg.a recorded").clipped_rect;
+    let seg_b = meta.find_by_widget_id("seg.b").expect("seg.b recorded").clipped_rect;
+    let p_a = seg_a.center();
+    let p_b = seg_b.center();
+
+    // Clicking already-selected option 0 must be a no-op (C5).
+    let _ = run_frame(
+        vec![
+            egui::Event::PointerMoved(p_a),
+            egui::Event::PointerButton { pos: p_a, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        ],
+        0.1,
+    );
+    let (chosen_same, _) = run_frame(
+        vec![
+            egui::Event::PointerMoved(p_a),
+            egui::Event::PointerButton { pos: p_a, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+        ],
+        0.2,
+    );
+    assert_eq!(chosen_same, None, "clicking already-selected segment must report no click (C5)");
+
+    // Clicking unselected option 1 must return Some(1).
+    let _ = run_frame(
+        vec![
+            egui::Event::PointerMoved(p_b),
+            egui::Event::PointerButton { pos: p_b, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        ],
+        0.3,
+    );
+    let (chosen_other, _) = run_frame(
+        vec![
+            egui::Event::PointerMoved(p_b),
+            egui::Event::PointerButton { pos: p_b, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+        ],
+        0.4,
+    );
+    assert_eq!(chosen_other, Some(1), "clicking unselected segment must return Some(1)");
+}
+
+#[test]
+fn r10_60_pr4a_switch_row_and_tick_slider_and_settings_row_meet_target_sizes_and_interact() {
+    let ctx = egui::Context::default();
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+    let stops = [
+        TickSliderStop { value: 80.0, label: "80%", widget_id: Some("test.pwr.80") },
+        TickSliderStop { value: 90.0, label: "90%", widget_id: Some("test.pwr.90") },
+    ];
+
+    let run_frame = |events: Vec<egui::Event>, time: f64, checked: bool, slider_val: f64| -> (bool, Option<f64>, FrameInspectMeta) {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(420.0, 260.0))),
+            events,
+            time: Some(time),
+            ..Default::default()
+        };
+        let mut meta = FrameInspectMeta::new();
+        let mut toggled = false;
+        let mut next_slider = None;
+        let val_txt = format!("{slider_val:.0}%");
+        let mut out = ctx.run_ui(raw, |ui| {
+            tokens.apply_theme_to_ctx(ui.ctx());
+            meta.begin_pass(ui.ctx());
+            egui::CentralPanel::default().show(ui, |ui| {
+                settings_card(ui, &tokens, Some("Display"), |ui| {
+                    toggled = switch_row(
+                        ui,
+                        &tokens,
+                        &mut meta,
+                        SwitchRowSpec {
+                            widget_id: "test.switch",
+                            label: "Show legend",
+                            checked,
+                            enabled: true,
+                            disabled_reason: None,
+                            tooltip: Some("Toggle legend visibility"),
+                            font_size: tokens.metrics.font_ui_body_pt,
+                            row_height: tokens.metrics.min_hit_target_pt,
+                            z_layer: ZLayer::Workspace,
+                            value: Value::Bool(checked),
+                            tooltip_mode: TooltipMode::Standard,
+                        },
+                    );
+                    settings_row_divider(ui, &tokens);
+                    next_slider = tick_slider(
+                        ui,
+                        &tokens,
+                        &mut meta,
+                        &TickSliderSpec {
+                            widget_id: "test.slider",
+                            label: "Target Power",
+                            value: slider_val,
+                            min: 50.0,
+                            max: 99.0,
+                            step: 1.0,
+                            value_text: &val_txt,
+                            ticks: &stops,
+                            width: None,
+                            compact: false,
+                            enabled: true,
+                            disabled_reason: None,
+                            tooltip: None,
+                            z_layer: ZLayer::Workspace,
+                        },
+                    );
+                });
+            });
+        });
+        out.textures_delta.clear();
+        (toggled, next_slider, meta)
+    };
+
+    let (_, _, meta) = run_frame(Vec::new(), 0.0, false, 80.0);
+    let sw = meta.find_by_widget_id("test.switch").expect("switch recorded");
+    let sl = meta.find_by_widget_id("test.slider").expect("slider recorded");
+    let tick90 = meta.find_by_widget_id("test.pwr.90").expect("tick 90 recorded");
+    assert!(sw.clipped_rect.height() >= 24.0, "switch row height must be >= 24 pt");
+    assert!(sl.clipped_rect.height() >= 24.0, "slider height must be >= 24 pt");
+    assert!(tick90.clipped_rect.height() >= 24.0, "tick stop height must be >= 24 pt");
+
+    // Click switch -> toggles.
+    let p_sw = sw.clipped_rect.center();
+    let _ = run_frame(
+        vec![
+            egui::Event::PointerMoved(p_sw),
+            egui::Event::PointerButton { pos: p_sw, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        ],
+        0.1,
+        false,
+        80.0,
+    );
+    let (toggled, _, _) = run_frame(
+        vec![
+            egui::Event::PointerMoved(p_sw),
+            egui::Event::PointerButton { pos: p_sw, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+        ],
+        0.2,
+        false,
+        80.0,
+    );
+    assert!(toggled, "clicking switch_row must report toggle");
+
+    // Click 90% tick -> jumps slider to 90.0.
+    let p_90 = tick90.clipped_rect.center();
+    let _ = run_frame(
+        vec![
+            egui::Event::PointerMoved(p_90),
+            egui::Event::PointerButton { pos: p_90, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        ],
+        0.3,
+        true,
+        80.0,
+    );
+    let (_, jumped, _) = run_frame(
+        vec![
+            egui::Event::PointerMoved(p_90),
+            egui::Event::PointerButton { pos: p_90, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+        ],
+        0.4,
+        true,
+        80.0,
+    );
+    assert_eq!(jumped, Some(90.0), "clicking 90% tick stop must jump slider to 90.0");
+}
+
+#[test]
+fn status_badge_renders_all_tones_and_cues_across_themes() {
+    let tones = [
+        ("Neutral", StatusBadgeTone::Neutral, StatusBadgeCue::None),
+        ("Error", StatusBadgeTone::Error, StatusBadgeCue::BrokenLink),
+        ("Warning", StatusBadgeTone::Warning, StatusBadgeCue::Glyph("!")),
+        ("Stale", StatusBadgeTone::Stale, StatusBadgeCue::Dot),
+        ("Linked", StatusBadgeTone::Provenance, StatusBadgeCue::Dot),
+        ("CAT", StatusBadgeTone::RoleCat, StatusBadgeCue::None),
+    ];
+
+    for mode in UiThemeMode::ALL {
+        let tokens = Tokens::for_mode(mode);
+        if matches!(mode, UiThemeMode::HighContrast) {
+            assert_eq!(tokens.error_bg, tokens.surface_bg);
+            assert_eq!(tokens.warning_bg, tokens.surface_bg);
+            assert_eq!(tokens.stale_bg, tokens.surface_bg);
+            assert_eq!(tokens.provenance_bg, tokens.surface_bg);
+            assert_eq!(tokens.role_cat_bg, tokens.surface_bg);
+        } else {
+            assert_ne!(tokens.error_bg, tokens.surface_bg);
+            assert_ne!(tokens.warning_bg, tokens.surface_bg);
+            assert_ne!(tokens.stale_bg, tokens.surface_bg);
+            assert_ne!(tokens.provenance_bg, tokens.surface_bg);
+            assert_ne!(tokens.role_cat_bg, tokens.surface_bg);
+        }
+
+        let ctx = egui::Context::default();
+        let raw =
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 120.0))), ..Default::default() };
+        let mut output = ctx.run_ui(raw, |ui| {
+            tokens.apply_theme_to_ctx(ui.ctx());
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (label, tone, cue) in tones {
+                        let resp = status_badge(ui, &tokens, StatusBadgeSpec::new(label, tone).with_cue(cue).with_tooltip(label));
+                        assert!(resp.rect.width() > 0.0 && resp.rect.height() >= 18.0);
+                    }
+                });
+            });
+        });
+        let mut texts = Vec::new();
+        collect_shape_texts(&output.shapes, &mut texts);
+        output.textures_delta.clear();
+        for (label, _, _) in tones {
+            assert!(texts.iter().any(|t| t == label), "{mode:?}: missing status_badge text `{label}` in {texts:?}");
+        }
+    }
+}

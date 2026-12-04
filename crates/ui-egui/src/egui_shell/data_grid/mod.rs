@@ -11,7 +11,7 @@ mod linked_regions;
 mod multi_archetype;
 mod mv_roles;
 mod shared;
-mod shortcuts;
+pub(crate) mod shortcuts;
 #[cfg(test)]
 mod tests;
 

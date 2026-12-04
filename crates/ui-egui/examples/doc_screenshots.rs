@@ -1,16 +1,25 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::indexing_slicing)]
 
-//! Clean-room deterministic workspace screenshot generator (`R0.14`).
+//! Clean-room deterministic workspace screenshot generator (`R0.14`, `R27.7`).
 //!
-//! Renders `workspace-split-fit.png` (Light theme Split Workspace with XY dose-response
-//! data, 4PL nonlinear fit, 95% confidence band ribbon, SD error bars, live TeX model
-//! equation, and 2-column parameter slice), `workspace-layout-dark.png` (Dark theme
-//! multi-panel `LayoutSheet` with linked panels `A` and `B`, physical millimeter rulers,
-//! visual scale bar, and page-layout inspector), and `workspace-anova-results.png`
-//! (Light theme Split Workspace with multi-tab One-Way ANOVA `ResultSheet`, `QOL-7`
-//! diagnostic banner, and linked Column graph with Compact Letter Display and brackets)
-//! into `<out_dir>`.
+//! Renders 12 deterministic PNGs into `<out_dir>` from realistic defaults
+//! (`family_open = false`, no hand-written `status_banner` overrides):
+//! - `workspace-split-fit.png`: Light theme Split Workspace (`Data + Graph` split
+//!   demonstration, Navigator + Inspector open, Family closed) with XY dose-response
+//!   data, 4PL nonlinear fit, 95% confidence band ribbon, SD error bars, live TeX
+//!   model equation, and 2-column parameter slice.
+//! - `workspace-layout-dark.png`: Dark theme single-pane multi-panel `LayoutSheet`
+//!   (Navigator + Page Layout Composer open, Family closed) with linked panels `A`
+//!   and `B`, physical millimeter rulers, visual scale bar, and embedded summary table.
+//! - `workspace-anova-results.png`: Light theme Split Workspace (`Results + Graph`
+//!   split demonstration, Navigator + Results Interpret Inspector open, Family closed)
+//!   with multi-tab One-Way ANOVA `ResultSheet` (Tukey multiple comparisons,
+//!   assumption checks in Interpret) and linked Column graph with Compact Letter
+//!   Display and significance brackets.
+//! - `specimen-{light,dark,high-contrast}.png`: Design-system widget specimens.
+//! - `tutorial-step{1,3,4,5,6}-*.png`: Focused single-pane / dialog crops for the
+//!   Getting Started tutorial.
 
 use std::error::Error;
 use std::fs;
@@ -243,12 +252,11 @@ fn build_split_fit_png() -> Result<Vec<u8>, Box<dyn Error>> {
     app.canvas_dialogs.on_sheet_selected(&doc_snap, &SheetId::new("g-dose"));
     app.nav.navigator_open = true;
     app.nav.inspector_open = true;
-    app.family_open = true;
+    app.family_open = false;
     app.split.enabled = true;
     app.split.set_ratio(0.42);
     app.split.primary_sheet_id = Some(SheetId::new("xy-dose"));
     app.split.secondary_sheet_id = Some(SheetId::new("g-dose"));
-    app.canvas_dialogs.status_banner = Some(String::from("4PL Fit Ready | R2 = 0.996 | 95% CI Ribbon | SD Error Bars"));
     app.sync_views();
 
     Ok(render_png_bytes(&mut app)?)
@@ -356,12 +364,11 @@ fn build_anova_results_png() -> Result<Vec<u8>, Box<dyn Error>> {
 
     app.nav.navigator_open = true;
     app.nav.inspector_open = true;
-    app.family_open = true;
+    app.family_open = false;
     app.split.enabled = true;
     app.split.set_ratio(0.62);
     app.split.primary_sheet_id = Some(anova_id);
     app.split.secondary_sheet_id = Some(SheetId::new("g-anova"));
-    app.canvas_dialogs.status_banner = Some(String::from("One-Way ANOVA | Tukey Post-Hoc | CLD & Brackets | QOL-7 Diagnostics"));
     app.sync_views();
 
     Ok(render_png_bytes(&mut app)?)
@@ -539,9 +546,8 @@ fn build_layout_dark_png() -> Result<Vec<u8>, Box<dyn Error>> {
     dispatch_ui_command(&mut app, "ui.rulers.toggle", &json!({ "visible": true, "unit": "mm" })).map_err(std::io::Error::other)?;
     app.nav.navigator_open = true;
     app.nav.inspector_open = true;
-    app.family_open = true;
+    app.family_open = false;
     app.split.enabled = false;
-    app.canvas_dialogs.status_banner = Some(String::from("Double Column 174 mm | Rulers: mm | Scale bar: 20 mm"));
     app.sync_views();
 
     Ok(render_png_bytes(&mut app)?)

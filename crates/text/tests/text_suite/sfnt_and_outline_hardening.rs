@@ -7,15 +7,14 @@ use super::sfnt_fixture::{
 use curvebook_palette::Rgba8;
 use curvebook_testkit::TempDirGuard;
 use curvebook_text::glyph_paths::{
-    GlyphOutlineCmd, outline_rich_text, outline_rich_text_rotated, outline_rich_text_with_fonts, outline_ttf_glyph,
-    outline_visual_rich_text_rotated_with_fonts_and_ttf,
+    GlyphOutlineCmd, outline_rich_text_rotated, outline_rich_text_with_fonts, outline_ttf_glyph, outline_visual_rich_text_rotated_with_fonts_and_ttf,
 };
 use curvebook_text::metrics::{
     core14_advance_em, is_combining_mark, reorder_rich_text_bidi, reorder_rich_text_bidi_with_direction, rich_contains_rtl, split_rich_text_lines,
 };
 use curvebook_text::{
-    BUNDLED_FONTS, EquationSegment, RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, SystemFontSet, TextDirection, TrueTypeFont,
-    measure_text_pt, parse_equation_segments, parse_markup, parse_truetype_font_info,
+    EquationSegment, RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, SystemFontSet, TextDirection, TrueTypeFont, measure_text_pt,
+    parse_equation_segments, parse_markup, parse_truetype_font_info,
 };
 use std::time::Instant;
 
@@ -253,14 +252,61 @@ fn r1_s09_09_cmap4_sparse_and_sentinel_segments_complete_fast() {
 }
 
 #[test]
+fn host_tier_sans_face_supplies_latin_outlines_ahead_of_cleanroom_strokes() {
+    let host_a_bytes = build_synthetic_glyf_sfnt("HostSans", 0x0041, 1);
+    let host_mark_bytes = build_synthetic_glyf_sfnt("HostMarkSans", 0x0301, 1);
+    let host_fonts = SystemFontSet::from_host_sfnt_bytes(&[("HostSans.ttf", &host_a_bytes), ("HostMarkSans.ttf", &host_mark_bytes)]);
+    let cleanroom = SystemFontSet::cleanroom_only();
+
+    // Host-tier sans face supplies Latin 'A' ahead of built-in single-stroke outlines.
+    let host_ab = outline_rich_text_with_fonts(&RichText::plain("AB"), 0.0, 20.0, 12.0, &host_fonts);
+    let clean_ab = outline_rich_text_with_fonts(&RichText::plain("AB"), 0.0, 20.0, 12.0, &cleanroom);
+    assert_eq!(host_ab.len(), 2);
+    assert_eq!(host_ab[0].codepoint, 'A');
+    assert_eq!(host_ab[0].commands.len(), 5, "host-tier synthetic triangle contour (5 cmds) must win over cleanroom stroke");
+    assert_ne!(host_ab[0].commands, clean_ab[0].commands, "host-tier face must replace built-in single-stroke outline for Latin 'A'");
+
+    // Advance width comes from the host-tier face that drew 'A'.
+    let host_a_ttf = TrueTypeFont::parse(&host_a_bytes).expect("parse host sans font");
+    let expected_adv_pt = host_a_ttf.advance_em('A').expect("host 'A' advance") * 12.0;
+    assert!((host_ab[0].advance_x_pt - expected_adv_pt).abs() < 1e-6, "advance must come from the face that drew 'A'");
+    assert!((host_ab[1].origin_x_pt - expected_adv_pt).abs() < 1e-6, "next glyph pen_x must use host face advance");
+
+    // Uncovered Latin 'B' falls back to the built-in single-stroke outline (shifted by 'A''s host advance).
+    let clean_b_at_pen = outline_rich_text_with_fonts(&RichText::plain("B"), expected_adv_pt, 20.0, 12.0, &cleanroom);
+    assert_eq!(host_ab[1].commands, clean_b_at_pen[0].commands, "uncovered glyph must fall back to cleanroom stroke");
+
+    // Combining-mark branch also prefers host-tier faces ahead of built-in single-stroke outlines.
+    let host_mark = outline_rich_text_with_fonts(&RichText::plain("A\u{0301}"), 0.0, 20.0, 12.0, &host_fonts);
+    let clean_mark = outline_rich_text_with_fonts(&RichText::plain("A\u{0301}"), 0.0, 20.0, 12.0, &cleanroom);
+    assert_eq!(host_mark.len(), 2);
+    assert_eq!(host_mark[1].commands.len(), 5, "combining mark must use host-tier SFNT contour");
+    assert_ne!(host_mark[1].commands, clean_mark[1].commands);
+
+    // Embedded TTF (PDF export preferred_ttf) still takes precedence over host-tier and env-override faces.
+    let embedded_bytes = build_synthetic_glyf_sfnt("EmbeddedPdfSans", 0x0041, 2);
+    let embedded_ttf = TrueTypeFont::parse(&embedded_bytes).expect("parse embedded pdf font");
+    let env_override_bytes = build_synthetic_glyf_sfnt("EnvOverrideSans", 0x0041, 3);
+    let env_fonts = SystemFontSet::from_sfnt_bytes(&[("EnvOverrideSans.ttf", &env_override_bytes)]);
+
+    let from_embedded =
+        outline_visual_rich_text_rotated_with_fonts_and_ttf(&RichText::plain("A"), 0.0, 20.0, 12.0, 0.0, &host_fonts, Some(&embedded_ttf));
+    assert_eq!(from_embedded[0].commands.len(), 10, "embedded TTF (2 contours = 10 cmds) must beat host-tier face");
+    let expected_embedded_adv = embedded_ttf.advance_em('A').expect("embedded 'A' advance") * 12.0;
+    assert!((from_embedded[0].advance_x_pt - expected_embedded_adv).abs() < 1e-6);
+
+    let from_embedded_over_env =
+        outline_visual_rich_text_rotated_with_fonts_and_ttf(&RichText::plain("A"), 0.0, 20.0, 12.0, 0.0, &env_fonts, Some(&embedded_ttf));
+    assert_eq!(from_embedded_over_env[0].commands.len(), 10, "embedded TTF must beat CURVEBOOK_FONTS_DIR/env-override face");
+}
+
+#[test]
 fn r1_s09_07_accented_latin_and_combining_marks_do_not_collapse_to_fallback_box() {
-    if !BUNDLED_FONTS.is_empty() {
-        return;
-    }
-    let box_cmds = outline_rich_text_with_fonts(&RichText::plain("\u{4E2D}"), 0.0, 20.0, 12.0, &SystemFontSet::cleanroom_only())[0].commands.len();
+    let cleanroom = SystemFontSet::cleanroom_only();
+    let box_cmds = outline_rich_text_with_fonts(&RichText::plain("\u{4E2D}"), 0.0, 20.0, 12.0, &cleanroom)[0].commands.len();
     for ch in ['é', 'ü', 'ñ', 'ç', 'ß', 'ö', 'Á', 'Č', 'ğ', 'Ł', 'ł', 'Œ', 'œ', 'ř', 'š', 'ž', 'ð', 'þ', 'ø', 'Æ', 'æ'] {
         let s = ch.to_string();
-        let glyphs = outline_rich_text(&RichText::plain(&s), 0.0, 20.0, 12.0);
+        let glyphs = outline_rich_text_with_fonts(&RichText::plain(&s), 0.0, 20.0, 12.0, &cleanroom);
         assert_eq!(glyphs.len(), 1, "single glyph for {ch}");
         assert!(!glyphs[0].commands.is_empty(), "non-empty contour for {ch}");
         assert_ne!(glyphs[0].commands.len(), box_cmds, "glyph {ch} ({s}) must not use 4-corner fallback box");
@@ -270,7 +316,7 @@ fn r1_s09_07_accented_latin_and_combining_marks_do_not_collapse_to_fallback_box(
     // Combining marks must carry zero advance and sit above their base glyph rather than after advance.
     assert!(is_combining_mark('\u{0301}'));
     assert_eq!(core14_advance_em('\u{0301}', curvebook_text::SpanWeight::Regular, curvebook_text::SpanSlope::Upright), 0.0);
-    let combined = outline_rich_text(&RichText::plain("e\u{0301}"), 0.0, 20.0, 12.0);
+    let combined = outline_rich_text_with_fonts(&RichText::plain("e\u{0301}"), 0.0, 20.0, 12.0, &cleanroom);
     assert_eq!(combined.len(), 2);
     assert_eq!(combined[1].advance_x_pt, 0.0);
     let Some(base_box) = bbox_of_cmds(&combined[0].commands) else {
@@ -284,7 +330,7 @@ fn r1_s09_07_accented_latin_and_combining_marks_do_not_collapse_to_fallback_box(
     assert_eq!(measure_text_pt(&RichText::plain("e\u{0301}"), 12.0).width_pt, measure_text_pt(&RichText::plain("é"), 12.0).width_pt);
 
     // Combining mark over uppercase sits cleanly above cap height.
-    let cap_combined = outline_rich_text(&RichText::plain("E\u{0301}"), 0.0, 20.0, 12.0);
+    let cap_combined = outline_rich_text_with_fonts(&RichText::plain("E\u{0301}"), 0.0, 20.0, 12.0, &cleanroom);
     let Some(cap_box) = bbox_of_cmds(&cap_combined[0].commands) else {
         panic!("cap E bbox");
     };
@@ -294,7 +340,7 @@ fn r1_s09_07_accented_latin_and_combining_marks_do_not_collapse_to_fallback_box(
     assert!(cap_mark.3 <= cap_box.2 + 0.5, "cap accent {cap_mark:?} must clear cap height {cap_box:?}");
 
     // Standalone combining mark renders with finite closed contour without collapsing to degenerate sliver.
-    let solo = outline_rich_text(&RichText::plain("\u{0308}"), 10.0, 20.0, 12.0);
+    let solo = outline_rich_text_with_fonts(&RichText::plain("\u{0308}"), 10.0, 20.0, 12.0, &cleanroom);
     let Some(solo_box) = bbox_of_cmds(&solo[0].commands) else {
         panic!("standalone mark bbox");
     };

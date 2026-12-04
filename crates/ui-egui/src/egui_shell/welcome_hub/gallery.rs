@@ -467,7 +467,7 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
                 ui,
                 "welcome.section.x_column",
                 tr(locale, "welcome.section.x_column"),
-                FontId::proportional(11.5),
+                FontId::proportional(tokens.metrics.font_ui_small_pt),
                 tokens.text_muted,
                 z_layer,
                 cx.meta,
@@ -487,7 +487,7 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
                 ui,
                 "welcome.section.y_format",
                 tr(locale, "welcome.section.y_format"),
-                FontId::proportional(11.5),
+                FontId::proportional(tokens.metrics.font_ui_small_pt),
                 tokens.text_muted,
                 z_layer,
                 cx.meta,
@@ -500,7 +500,7 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
                 ui,
                 "welcome.section.col_design",
                 tr(locale, "welcome.section.col_design"),
-                FontId::proportional(11.5),
+                FontId::proportional(tokens.metrics.font_ui_small_pt),
                 tokens.text_muted,
                 z_layer,
                 cx.meta,
@@ -533,7 +533,7 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
                 ui,
                 "welcome.section.y_format",
                 tr(locale, "welcome.section.y_format"),
-                FontId::proportional(11.5),
+                FontId::proportional(tokens.metrics.font_ui_small_pt),
                 tokens.text_muted,
                 z_layer,
                 cx.meta,
@@ -606,7 +606,7 @@ fn render_archetype_schema_controls(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx
                 ui,
                 "welcome.mv.roles_heading",
                 "Initial variable roles",
-                FontId::proportional(11.5),
+                FontId::proportional(tokens.metrics.font_ui_small_pt),
                 tokens.text_muted,
                 z_layer,
                 cx.meta,
@@ -747,7 +747,7 @@ fn render_dimension_steppers(
         ui,
         "welcome.section.dimensions",
         tr(locale, "welcome.section.dimensions"),
-        FontId::proportional(11.5),
+        FontId::proportional(tokens.metrics.font_ui_small_pt),
         tokens.text_muted,
         z_layer,
         meta,
@@ -1054,7 +1054,7 @@ pub(super) fn render_clone_options_submodal(
                     ui,
                     "welcome.clone_modal.heading",
                     "Clone Options",
-                    FontId::proportional(14.0),
+                    FontId::proportional(tokens.metrics.font_ui_title_pt),
                     tokens.text_strong,
                     z,
                     meta,
@@ -1704,7 +1704,14 @@ fn draw_vector_table_schematic(painter: &egui::Painter, rect: Rect, arch: Welcom
             };
             let fg = if r == 0 { tokens.text_strong } else { tokens.text_muted };
             if col_w >= 18.0 && row_h >= 14.0 {
-                let (g, _) = super::super::ui_kit::elided_galley(painter, &label, FontId::proportional(9.5), fg, (col_w - 4.0).max(8.0), false);
+                let (g, _) = super::super::ui_kit::elided_galley(
+                    painter,
+                    &label,
+                    FontId::proportional(tokens.metrics.font_ui_small_pt),
+                    fg,
+                    (col_w - 4.0).max(8.0),
+                    false,
+                );
                 let text_clip = cell.shrink(1.0).intersect(painter.clip_rect());
                 if text_clip.is_positive() {
                     painter.with_clip_rect(text_clip).galley(Pos2::new(cell.left() + 2.0, cell.center().y - g.size().y * 0.5), g, fg);

@@ -332,6 +332,19 @@ impl SystemFontSet {
         Self::from_loaded(faces)
     }
 
+    /// Construct a [`SystemFontSet`] from caller-supplied in-memory SFNT/TTF/TTC buffers
+    /// tagged at the host OS primary tier (below `CURVEBOOK_FONTS_DIR` and bundled faces,
+    /// ahead of the built-in single-stroke vector outlines).
+    #[must_use]
+    pub fn from_host_sfnt_bytes(entries: &[(&str, &[u8])]) -> Self {
+        let mut faces = Vec::new();
+        for &(name, bytes) in entries {
+            let shared = FontBytes::Shared(Arc::new(bytes.to_vec()));
+            append_faces_from_bytes(name, &shared, FontSourceTier::HostPrimary, false, &mut faces);
+        }
+        Self::from_loaded(faces)
+    }
+
     /// Construct a [`SystemFontSet`] with zero SFNT faces (deterministic Core-14 + vector outlines only).
     #[must_use]
     pub const fn cleanroom_only() -> Self {
@@ -434,17 +447,20 @@ impl SystemFontSet {
         None
     }
 
-    pub(crate) fn primary_tier_advance_em(&self, family: FontFamilyKind, weight: SpanWeight, slope: SpanSlope, ch: char) -> Option<f64> {
+    pub(crate) fn advance_em(&self, family: FontFamilyKind, weight: SpanWeight, slope: SpanSlope, ch: char) -> Option<f64> {
         let order = self.face_order(family, weight, slope);
-        for &idx in order {
-            let face = self.faces.get(idx)?;
-            if !matches!(face.source_tier, FontSourceTier::EnvOverride | FontSourceTier::Bundled) {
-                continue;
-            }
-            if let Some(ttf) = face.parsed()
-                && let Some(adv) = ttf.advance_em(ch)
-            {
-                return Some(adv);
+        for primary_only in [true, false] {
+            for &idx in order {
+                let face = self.faces.get(idx)?;
+                let is_primary = matches!(face.source_tier, FontSourceTier::EnvOverride | FontSourceTier::Bundled);
+                if primary_only != is_primary {
+                    continue;
+                }
+                if let Some(ttf) = face.parsed()
+                    && let Some(adv) = ttf.advance_em(ch)
+                {
+                    return Some(adv);
+                }
             }
         }
         None
@@ -1316,7 +1332,13 @@ fn discover_host_system_faces() -> Vec<Arc<LoadedFontFace>> {
         "/System/Library/Fonts/Supplemental/Times New Roman Bold Italic.ttf",
         "/System/Library/Fonts/NewYork.ttf",
         "/System/Library/Fonts/NewYorkItalic.ttf",
-        // Linux sans / mono / serif
+        // Linux sans / mono / serif (Liberation first: metrically compatible with Arial/Core-14 Helvetica)
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-BoldItalic.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
@@ -1326,11 +1348,6 @@ fn discover_host_system_faces() -> Vec<Arc<LoadedFontFace>> {
         "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
         "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
         "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",

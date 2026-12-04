@@ -21,7 +21,7 @@ pub const WCAG_AAA_TEXT_MIN_RATIO: f64 = 7.0;
 pub struct ThemeSeeds {
     /// Cool-slate neutral seed (`c <= 0.01`) keeping chrome neutral so colour belongs to the data.
     pub neutral: Oklch,
-    /// Restrained slate-indigo accent distinct from Okabe-Ito categorical series and Viridis ramps.
+    /// Clear mid-blue UI accent (~0.06 ΔE_OK from Okabe-Ito blue, passing the >= 0.05 guard).
     pub accent: Oklch,
     /// Crimson seed for validation errors and broken external/internal data links.
     pub error: Oklch,
@@ -39,7 +39,7 @@ impl ThemeSeeds {
     /// Canonical seed specification used across `Light`, `Dark`, and `HighContrast`.
     pub const CANONICAL: Self = Self {
         neutral: Oklch { l: 0.50, c: 0.008, h_deg: 255.0, alpha: 1.0 },
-        accent: Oklch { l: 0.45, c: 0.130, h_deg: 268.0, alpha: 1.0 },
+        accent: Oklch { l: 0.50, c: 0.170, h_deg: 258.0, alpha: 1.0 },
         error: Oklch { l: 0.46, c: 0.175, h_deg: 26.0, alpha: 1.0 },
         warning: Oklch { l: 0.45, c: 0.115, h_deg: 62.0, alpha: 1.0 },
         stale: Oklch { l: 0.45, c: 0.100, h_deg: 88.0, alpha: 1.0 },
@@ -91,6 +91,12 @@ pub struct DerivedUiPalette {
     pub error: Rgba8,
     pub warning: Rgba8,
     pub stale: Rgba8,
+    /// Low-chroma OKLCH tint fills behind status/provenance badges in Light/Dark (surface fill + outline in HighContrast).
+    pub error_bg: Rgba8,
+    pub warning_bg: Rgba8,
+    pub stale_bg: Rgba8,
+    pub provenance_bg: Rgba8,
+    pub role_cat_bg: Rgba8,
     /// Neutral foreground color for numeric variable role badges (`blue` is reserved strictly for links).
     pub role_num: Rgba8,
     pub role_cat: Rgba8,
@@ -125,23 +131,30 @@ impl DerivedUiPalette {
             UiThemeMode::Light => {
                 let dark_ink = Oklch::new(0.18, nc * 1.25, nh).to_rgba8_gamut_mapped();
                 let n = oklab_even_steps(dark_ink, Rgba8::WHITE, 17);
-                let panel_bg = lerp_oklab(n[15], n[16], 0.42);
-                let surface_recessed = lerp_oklab(n[14], n[15], 0.35);
+                let surface_recessed = n[14];
+                let app_bar = lerp_oklab(n[14], n[15], 0.60);
+                let panel_bg = n[15];
                 let surface_bg = n[16];
-                let button_bg = lerp_oklab(n[15], n[16], 0.15);
-                let app_bar = n[15];
-                let accent = Oklch::new(0.45, ac, ah).to_rgba8_gamut_mapped();
-                let accent_strong = Oklch::new(0.42, ac * 1.05, ah).to_rgba8_gamut_mapped();
-                let accent_hover = Oklch::new(0.37, ac * 1.05, ah).to_rgba8_gamut_mapped();
-                let accent_wash = Oklch::new(0.83, ac * 0.48, ah).to_rgba8_gamut_mapped();
-                let hover_bg = lerp_oklab(n[13], accent_wash, 0.36);
-                let active_bg = lerp_oklab(n[12], accent_wash, 0.46);
+                // Borderless secondary buttons use `surface_recessed` so they read cleanly on
+                // both `panel_bg` and `surface_bg` while keeping WCAG AA contrast (V7).
+                let button_bg = surface_recessed;
+                let accent = Oklch::new(seeds.accent.l, ac, ah).to_rgba8_gamut_mapped();
+                let accent_strong = Oklch::new(seeds.accent.l - 0.03, ac * 1.05, ah).to_rgba8_gamut_mapped();
+                let accent_hover = Oklch::new(seeds.accent.l - 0.08, ac * 1.05, ah).to_rgba8_gamut_mapped();
+                // Neutral hover and a clean, low-chroma accent wash for selection (V2.7).
+                let hover_bg = lerp_oklab(n[12], n[13], 0.55);
+                let active_bg = Oklch::new(0.905, ac * 0.27, ah).to_rgba8_gamut_mapped();
                 let selection_unemphasized_bg = n[14];
                 let border = n[8];
                 let error = Oklch::new(0.45, seeds.error.c, seeds.error.h_deg).to_rgba8_gamut_mapped();
                 let warning = Oklch::new(0.45, seeds.warning.c, seeds.warning.h_deg).to_rgba8_gamut_mapped();
                 let stale = Oklch::new(0.45, seeds.stale.c, seeds.stale.h_deg).to_rgba8_gamut_mapped();
                 let link_green = Oklch::new(0.46, 0.125, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
+                let error_bg = Oklch::new(0.945, 0.024, seeds.error.h_deg).to_rgba8_gamut_mapped();
+                let warning_bg = Oklch::new(0.945, 0.026, seeds.warning.h_deg).to_rgba8_gamut_mapped();
+                let stale_bg = Oklch::new(0.945, 0.024, seeds.stale.h_deg).to_rgba8_gamut_mapped();
+                let provenance_bg = Oklch::new(0.945, 0.026, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
+                let role_cat_bg = Oklch::new(0.945, 0.026, seeds.role_cat_hue_deg).to_rgba8_gamut_mapped();
 
                 Self {
                     mode,
@@ -176,6 +189,11 @@ impl DerivedUiPalette {
                     error,
                     warning,
                     stale,
+                    error_bg,
+                    warning_bg,
+                    stale_bg,
+                    provenance_bg,
+                    role_cat_bg,
                     role_num: n[0],
                     role_cat: Oklch::new(0.48, 0.135, seeds.role_cat_hue_deg).to_rgba8_gamut_mapped(),
                     role_lbl: n[4],
@@ -209,6 +227,11 @@ impl DerivedUiPalette {
                 let warning = Oklch::new(0.78, seeds.warning.c * 1.05, seeds.warning.h_deg).to_rgba8_gamut_mapped();
                 let stale = Oklch::new(0.79, seeds.stale.c * 1.05, seeds.stale.h_deg).to_rgba8_gamut_mapped();
                 let link_green = Oklch::new(0.79, 0.135, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
+                let error_bg = Oklch::new(0.26, 0.036, seeds.error.h_deg).to_rgba8_gamut_mapped();
+                let warning_bg = Oklch::new(0.26, 0.032, seeds.warning.h_deg).to_rgba8_gamut_mapped();
+                let stale_bg = Oklch::new(0.26, 0.028, seeds.stale.h_deg).to_rgba8_gamut_mapped();
+                let provenance_bg = Oklch::new(0.26, 0.034, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
+                let role_cat_bg = Oklch::new(0.26, 0.032, seeds.role_cat_hue_deg).to_rgba8_gamut_mapped();
 
                 Self {
                     mode,
@@ -243,6 +266,11 @@ impl DerivedUiPalette {
                     error,
                     warning,
                     stale,
+                    error_bg,
+                    warning_bg,
+                    stale_bg,
+                    provenance_bg,
+                    role_cat_bg,
                     role_num: n[16],
                     role_cat: Oklch::new(0.77, 0.135, seeds.role_cat_hue_deg).to_rgba8_gamut_mapped(),
                     role_lbl: n[12],
@@ -272,6 +300,12 @@ impl DerivedUiPalette {
                 let warning = Oklch::new(0.86, seeds.warning.c, seeds.warning.h_deg).to_rgba8_gamut_mapped();
                 let stale = Oklch::new(0.87, seeds.stale.c, seeds.stale.h_deg).to_rgba8_gamut_mapped();
                 let link_green = Oklch::new(0.86, 0.130, seeds.provenance_green_hue_deg).to_rgba8_gamut_mapped();
+                // HighContrast badges are outline-based on `surface_bg` for maximum legibility (V2.10).
+                let error_bg = surface_bg;
+                let warning_bg = surface_bg;
+                let stale_bg = surface_bg;
+                let provenance_bg = surface_bg;
+                let role_cat_bg = surface_bg;
 
                 Self {
                     mode,
@@ -306,6 +340,11 @@ impl DerivedUiPalette {
                     error,
                     warning,
                     stale,
+                    error_bg,
+                    warning_bg,
+                    stale_bg,
+                    provenance_bg,
+                    role_cat_bg,
                     role_num: Rgba8::WHITE,
                     role_cat: Oklch::new(0.85, 0.125, seeds.role_cat_hue_deg).to_rgba8_gamut_mapped(),
                     role_lbl: n[14],
@@ -925,6 +964,31 @@ mod tests {
         assert!(
             dark.surface_recessed.to_oklab().l < dark.panel_bg.to_oklab().l && dark.panel_bg.to_oklab().l < dark.surface_bg.to_oklab().l,
             "Dark Mode higher surface tiers must step lighter in OKLab"
+        );
+        let light = super::DerivedUiPalette::for_mode(UiThemeMode::Light);
+        let light_recessed_l = light.surface_recessed.to_oklab().l;
+        let light_app_bar_l = light.app_bar.to_oklab().l;
+        let light_panel_l = light.panel_bg.to_oklab().l;
+        let light_surface_l = light.surface_bg.to_oklab().l;
+        let light_button_l = light.button_bg.to_oklab().l;
+        assert!(
+            light_recessed_l < light_app_bar_l && light_app_bar_l < light_panel_l && light_panel_l < light_surface_l,
+            "Light Mode higher surface tiers must step lighter in OKLab (recessed={light_recessed_l:.4}, app_bar={light_app_bar_l:.4}, panel={light_panel_l:.4}, surface={light_surface_l:.4})"
+        );
+        assert!(
+            light_surface_l - light_panel_l >= 0.045,
+            "Light Mode surface_bg must lift off panel_bg by >= 0.045 OKLab ΔL (got {:.4})",
+            light_surface_l - light_panel_l
+        );
+        assert!(
+            light_panel_l - light_recessed_l >= 0.045,
+            "Light Mode panel_bg must lift off surface_recessed by >= 0.045 OKLab ΔL (got {:.4})",
+            light_panel_l - light_recessed_l
+        );
+        assert!(
+            light_panel_l - light_button_l >= 0.045,
+            "Light Mode borderless button_bg must step >= 0.045 OKLab ΔL below panel_bg (got {:.4})",
+            light_panel_l - light_button_l
         );
         let light_accent = super::DerivedUiPalette::for_mode(UiThemeMode::Light).accent.to_oklab();
         for &series_color in curvebook_palette::OKABE_ITO {

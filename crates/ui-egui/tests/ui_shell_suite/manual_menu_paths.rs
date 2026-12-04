@@ -134,11 +134,13 @@ fn manual_bold_menu_paths_match_curated_menu_tree() -> Result<(), String> {
     // Negative & positive self-tests for the extractor/validator guard.
     let (_, bogus_leaf_errs) = check_manual_menu_paths("self-test.md", "Choose **File › Export › Bogus Format**.", &valid_paths);
     assert_eq!(bogus_leaf_errs.len(), 1, "guard must reject unknown leaf path");
-    let (_, ellipsis_errs) = check_manual_menu_paths("self-test.md", "Choose **File › Open…**.", &valid_paths);
-    assert_eq!(ellipsis_errs.len(), 1, "guard must reject stale trailing ellipsis");
+    let (_, ellipsis_errs) = check_manual_menu_paths("self-test.md", "Choose **File › Save…**.", &valid_paths);
+    assert_eq!(ellipsis_errs.len(), 1, "guard must reject spurious trailing ellipsis on immediate commands");
+    let (_, missing_ellipsis_errs) = check_manual_menu_paths("self-test.md", "Choose **File › Open**.", &valid_paths);
+    assert_eq!(missing_ellipsis_errs.len(), 1, "guard must reject missing trailing ellipsis on dialog commands");
     let (_, bogus_root_errs) = check_manual_menu_paths("self-test.md", "Choose **Format › Data › Advanced**.", &valid_paths);
     assert_eq!(bogus_root_errs.len(), 1, "guard must reject unknown top-level menu");
-    let (_, fenced_errs) = check_manual_menu_paths("self-test.md", "```md\n**File › Bogus**\n```\nChoose **File › Export › Figure**.", &valid_paths);
+    let (_, fenced_errs) = check_manual_menu_paths("self-test.md", "```md\n**File › Bogus**\n```\nChoose **File › Export › Figure…**.", &valid_paths);
     assert!(fenced_errs.is_empty(), "guard must ignore fenced code blocks and accept valid paths: {fenced_errs:?}");
 
     let repo_root =

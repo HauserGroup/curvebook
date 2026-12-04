@@ -377,21 +377,15 @@ fn paint_equation_segments(ui: &Ui, painter: &egui::Painter, origin: Pos2, segme
 
 /// Render an Okabe-Ito-derived variable role tag (`NUM`, `CAT`, `LBL`, `FX=`).
 pub(in crate::egui_shell) fn render_mv_role_badge(ui: &mut Ui, tokens: &Tokens, role: VariableRole, inferred: bool) {
-    let (tag, col, fill, stroke_col) = match role {
-        VariableRole::Continuous => ("NUM", tokens.role_num, tokens.surface_recessed, tokens.border),
-        VariableRole::Categorical => ("CAT", tokens.role_cat, tokens.panel_bg, tokens.role_cat),
-        VariableRole::Label => ("LBL", tokens.role_lbl, tokens.panel_bg, tokens.role_lbl),
-        VariableRole::Calculated => ("FX=", tokens.role_fx, tokens.panel_bg, tokens.role_fx),
+    use crate::egui_shell::ui_kit::{StatusBadgeSpec, StatusBadgeTone, status_badge};
+    let (tag, tone) = match role {
+        VariableRole::Continuous => ("NUM", StatusBadgeTone::Neutral),
+        VariableRole::Categorical => ("CAT", StatusBadgeTone::RoleCat),
+        VariableRole::Label => ("LBL", StatusBadgeTone::Neutral),
+        VariableRole::Calculated => ("FX=", StatusBadgeTone::Provenance),
     };
     let text = if inferred { format!("{tag}*") } else { String::from(tag) };
-    egui::Frame::NONE
-        .fill(fill)
-        .stroke(Stroke::new(1.0, stroke_col))
-        .corner_radius(CornerRadius::same(tokens.metrics.radius_sm))
-        .inner_margin(Vec2::new(4.0, 1.0))
-        .show(ui, |ui| {
-            ui.label(egui::RichText::new(text).size(tokens.metrics.font_ui_small_pt).strong().color(col));
-        });
+    let _ = status_badge(ui, tokens, StatusBadgeSpec::new(&text, tone).with_dashed_border(inferred));
 }
 
 pub(super) fn render_df_method_picker(

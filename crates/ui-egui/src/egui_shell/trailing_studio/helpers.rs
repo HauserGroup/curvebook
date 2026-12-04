@@ -23,6 +23,8 @@ pub(super) struct StudioChipSpec<'a> {
     pub(super) tooltip: &'a str,
     pub(super) max_w: f32,
     pub(super) selected: bool,
+    /// When `true` (pick-one option, `C5`), clicking while already `selected` reports no click.
+    pub(super) pick_one: bool,
     pub(super) enabled: bool,
     pub(super) border_override: Option<Color32>,
     pub(super) widget_id: &'a str,
@@ -77,7 +79,7 @@ pub(super) fn studio_chip_with_shortcut(
             command_id: spec.command_id,
             width: crate::egui_shell::ui_kit::ButtonWidth::FitText { min_w: 24.0_f32.min(spec.max_w), max_w: spec.max_w.max(24.0), pad_x: 14.0 },
             height: SECTION_BTN_H,
-            font_size: 11.5,
+            font_size: tokens.metrics.font_ui_body_pt,
             radius: tokens.metrics.radius_md,
             text_align: crate::egui_shell::ui_kit::ButtonTextAlign::Left(7.0),
             break_anywhere: true,
@@ -95,13 +97,15 @@ pub(super) fn studio_chip_with_shortcut(
         },
         tip_override,
     );
-    clicked
+    clicked && !(spec.pick_one && spec.selected)
 }
 
 pub(super) struct StudioButtonSpec<'a> {
     pub(super) label: &'a str,
     pub(super) tooltip: &'a str,
     pub(super) selected: bool,
+    /// When `true` (pick-one option, `C5`), clicking while already `selected` reports no click.
+    pub(super) pick_one: bool,
     pub(super) enabled: bool,
     pub(super) primary: bool,
     pub(super) widget_id: &'a str,
@@ -161,7 +165,7 @@ pub(super) fn studio_sized_button_with_shortcut(
             command_id: spec.command_id,
             width: crate::egui_shell::ui_kit::ButtonWidth::Fixed(width.max(48.0)),
             height: SECTION_BTN_H,
-            font_size: 11.5,
+            font_size: tokens.metrics.font_ui_body_pt,
             radius: tokens.metrics.radius_md,
             text_align: crate::egui_shell::ui_kit::ButtonTextAlign::Center,
             break_anywhere: true,
@@ -179,7 +183,7 @@ pub(super) fn studio_sized_button_with_shortcut(
         },
         tip_override,
     );
-    clicked
+    clicked && !(spec.pick_one && spec.selected)
 }
 
 pub(super) fn surface_localized_title(locale: &str, surface: StudioContextSurface) -> &'static str {
@@ -195,7 +199,7 @@ pub(super) fn surface_localized_title(locale: &str, surface: StudioContextSurfac
 }
 
 fn render_passive_collapsed_rail_badge(ui: &mut egui::Ui, tokens: &Tokens, glyph: &str) {
-    let font_id = egui::FontId::proportional(11.5);
+    let font_id = egui::FontId::proportional(tokens.metrics.font_ui_small_pt);
     let mut job = egui::text::LayoutJob::simple_singleline(glyph.to_owned(), font_id, tokens.text_disabled);
     job.wrap = egui::text::TextWrapping { max_rows: 1, break_anywhere: true, overflow_character: Some('…'), ..Default::default() };
     job.wrap.max_width = 12.0;
@@ -232,6 +236,7 @@ pub(super) fn render_collapsed_rail(
                 tooltip: tr(locale, "studio.tip.expand_studio"),
                 max_w: 26.0,
                 selected: false,
+                pick_one: false,
                 enabled,
                 border_override: None,
                 widget_id: "inspector.expand_rail",
@@ -275,6 +280,7 @@ pub(super) fn render_collapsed_rail(
                     tooltip: title,
                     max_w: 26.0,
                     selected: active,
+                    pick_one: false,
                     enabled,
                     border_override: active.then_some(tokens.accent),
                     widget_id: &wid,
@@ -310,19 +316,23 @@ pub(super) fn render_canvas_media_buttons(
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     ui.add_space(4.0);
-    if studio_full_button(
+    let grid_wid = format!("inspector.{}.grid_overlay", spec.prefix);
+    if crate::egui_shell::ui_kit::switch_row(
         ui,
         tokens,
         meta,
-        &StudioButtonSpec {
+        crate::egui_shell::ui_kit::SwitchRowSpec {
+            widget_id: &grid_wid,
             label: tr(locale, "r13.canvas.grid_overlay"),
-            tooltip: tr(locale, "studio.tip.media_grid_overlay"),
-            selected: app.canvas_dialogs.grid_overlay_visible,
+            checked: app.canvas_dialogs.grid_overlay_visible,
             enabled: ctx_in.enabled,
-            primary: false,
-            widget_id: &format!("inspector.{}.grid_overlay", spec.prefix),
-            command_id: Some("ui.gridOverlay.toggle"),
-            disabled_reason: None,
+            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+            tooltip: Some(tr(locale, "studio.tip.media_grid_overlay")),
+            font_size: tokens.metrics.font_ui_body_pt,
+            row_height: tokens.metrics.min_hit_target_pt,
+            z_layer: ZLayer::Workspace,
+            value: serde_json::Value::Bool(app.canvas_dialogs.grid_overlay_visible),
+            tooltip_mode: crate::egui_shell::ui_kit::TooltipMode::Standard,
         },
     ) {
         intents.push_ui("ui.gridOverlay.toggle", json!({}));
@@ -340,6 +350,7 @@ pub(super) fn render_canvas_media_buttons(
                 tooltip: tr(locale, "studio.tip.media_insert_image"),
                 max_w: 116.0,
                 selected: false,
+                pick_one: false,
                 enabled: ctx_in.enabled,
                 border_override: None,
                 widget_id: &format!("inspector.{}.insert_image", spec.prefix),
@@ -359,6 +370,7 @@ pub(super) fn render_canvas_media_buttons(
                 tooltip: tr(locale, "studio.tip.media_paste_image"),
                 max_w: 110.0,
                 selected: false,
+                pick_one: false,
                 enabled: ctx_in.enabled,
                 border_override: None,
                 widget_id: &format!("inspector.{}.paste_image", spec.prefix),
@@ -381,6 +393,7 @@ pub(super) fn render_canvas_media_buttons(
                 label: tr(locale, "r13.canvas.format_image"),
                 tooltip: tr(locale, "studio.tip.media_format_image"),
                 selected: false,
+                pick_one: false,
                 enabled: ctx_in.enabled,
                 primary: false,
                 widget_id: &format!("inspector.{}.format_image", spec.prefix),
@@ -402,6 +415,7 @@ pub(super) fn render_canvas_media_buttons(
                 label: tr(locale, "r13.canvas.format_embedded_table"),
                 tooltip: tr(locale, "studio.tip.media_format_table"),
                 selected: false,
+                pick_one: false,
                 enabled: ctx_in.enabled,
                 primary: false,
                 widget_id: &format!("inspector.{}.format_embedded_table", spec.prefix),
@@ -529,7 +543,7 @@ pub(super) fn studio_series_chip(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut 
     } else {
         tokens.text_primary
     };
-    let font = egui::FontId::proportional(m.font_ui_small_pt);
+    let font = egui::FontId::proportional(m.font_ui_body_pt);
     let max_text_w = (spec.max_w - pad_l - dot_area_w - pad_r).max(m.min_hit_target_pt);
     let (galley, ellipsized) = crate::egui_shell::ui_kit::elided_galley(ui.painter(), spec.label, font, fg, max_text_w, false);
     let w = (pad_l + dot_area_w + galley.size().x + pad_r).clamp_or_lo(m.min_hit_target_pt, spec.max_w.max(m.min_hit_target_pt));
@@ -552,17 +566,9 @@ pub(super) fn studio_series_chip(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut 
         } else {
             tokens.button_bg
         };
-        let border = if !spec.enabled {
-            tokens.divider
-        } else if spec.selected {
-            tokens.accent
-        } else if resp.hovered() {
-            tokens.hover_border
-        } else {
-            tokens.button_border
-        };
+        let stroke = crate::egui_shell::widgets::control_stroke(tokens, spec.enabled, spec.selected, resp.hovered());
         let r = egui::CornerRadius::same(m.radius_md);
-        ui.painter().rect(rect, r, fill, Stroke::new(m.stroke_thin_pt, border), StrokeKind::Inside);
+        ui.painter().rect(rect, r, fill, stroke, StrokeKind::Inside);
 
         let cy = rect.center().y;
         let dot_ring = Stroke::new(m.stroke_thin_pt, if spec.enabled { tokens.border } else { tokens.divider });
@@ -616,7 +622,7 @@ pub(super) fn studio_series_chip(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut 
         (!spec.enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active")),
         ellipsized,
     );
-    spec.enabled && resp.clicked()
+    spec.enabled && !spec.selected && resp.clicked()
 }
 
 pub(super) struct StudioPaletteCardSpec<'a> {
@@ -656,7 +662,7 @@ pub(super) fn studio_palette_card(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut
     let text_x = rect.left() + pad + strip_w + m.space_sm;
     let max_text_w = (rect.right() - pad - text_x).max(m.min_hit_target_pt);
     let (galley, ellipsized) =
-        crate::egui_shell::ui_kit::elided_galley(ui.painter(), spec.label, egui::FontId::proportional(m.font_ui_small_pt), fg, max_text_w, false);
+        crate::egui_shell::ui_kit::elided_galley(ui.painter(), spec.label, egui::FontId::proportional(m.font_ui_body_pt), fg, max_text_w, false);
 
     if ui.is_rect_visible(rect) {
         let fill = if !spec.enabled {
@@ -668,17 +674,9 @@ pub(super) fn studio_palette_card(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut
         } else {
             tokens.button_bg
         };
-        let border = if !spec.enabled {
-            tokens.divider
-        } else if spec.selected {
-            tokens.accent
-        } else if resp.hovered() {
-            tokens.hover_border
-        } else {
-            tokens.button_border
-        };
+        let stroke = crate::egui_shell::widgets::control_stroke(tokens, spec.enabled, spec.selected, resp.hovered());
         let r = egui::CornerRadius::same(m.radius_md);
-        ui.painter().rect(rect, r, fill, Stroke::new(m.stroke_thin_pt, border), StrokeKind::Inside);
+        ui.painter().rect(rect, r, fill, stroke, StrokeKind::Inside);
 
         let strip_min = Pos2::new(rect.left() + pad, rect.center().y - strip_h * 0.5);
         for (i, &sw) in spec.swatches.iter().enumerate() {
@@ -713,7 +711,7 @@ pub(super) fn studio_palette_card(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut
         (!spec.enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active")),
         ellipsized,
     );
-    spec.enabled && resp.clicked()
+    spec.enabled && !spec.selected && resp.clicked()
 }
 
 pub(super) struct StudioMenuTriggerSpec<'a> {

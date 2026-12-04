@@ -4,8 +4,8 @@
 //! source + guard, additional ticks & thresholds/gridlines, spine width & tick angle).
 
 use curvebook_doc::{
-    AdditionalTick, AxisSegment, AxisSpec, AxisThreshold, BreakOrnament, CategoricalTickSource, FramePreset, GraphAxisScale, GraphSheet, LogitDomain,
-    TickDirection, TickLabelFormat,
+    AdditionalTick, AxisSegment, AxisSpec, AxisThreshold, BreakOrnament, CategoricalTickSource, CellValue, FramePreset, GraphAxisScale, GraphSheet,
+    LogitDomain, ProjectDocument, TableArchetype, TickDirection, TickLabelFormat,
 };
 use curvebook_math::SafeClamp;
 use curvebook_palette::{LineDashStyle, Rgba8};
@@ -13,7 +13,7 @@ use egui::{CornerRadius, Id, Key, Stroke, Vec2};
 use serde_json::{Value, json};
 
 use crate::UiApp;
-use crate::egui_shell::ui_kit::{ChoiceRowSpec, TooltipMode, choice_row};
+use crate::egui_shell::ui_kit::{ChoiceRowSpec, SegmentedOption, SwitchRowSpec, TooltipMode, choice_row, segmented_control, switch_row};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, widgets};
 use crate::grid_view::parse_localized_number_input;
 use crate::i18n::{LocalePreset, tr};
@@ -61,6 +61,108 @@ fn is_valid_seeded_min_for_scale(val: f64, scale: GraphAxisScale) -> bool {
         GraphAxisScale::Logit(LogitDomain::Percent) | GraphAxisScale::Probit => val > 0.0 && val < 100.0,
         GraphAxisScale::Logit(LogitDomain::Proportion) => val > 0.0 && val < 1.0,
     }
+}
+
+fn default_manual_bounds_for_scale(scale: GraphAxisScale) -> (f64, f64) {
+    match scale {
+        GraphAxisScale::Linear => (0.0, 10.0),
+        GraphAxisScale::Log10 | GraphAxisScale::Log2 | GraphAxisScale::Ln => (1.0, 100.0),
+        GraphAxisScale::Reciprocal => (1.0, 10.0),
+        GraphAxisScale::Logit(LogitDomain::Percent) | GraphAxisScale::Probit => (1.0, 99.0),
+        GraphAxisScale::Logit(LogitDomain::Proportion) => (0.01, 0.99),
+    }
+}
+
+fn scan_cell_rows(rows: &[Vec<curvebook_doc::Cell>], scale: GraphAxisScale, lo: &mut f64, hi: &mut f64) {
+    for row in rows {
+        for cell in row {
+            if !cell.excluded
+                && let CellValue::Number(v) = cell.value
+                && is_valid_seeded_min_for_scale(v, scale)
+            {
+                *lo = lo.min(v);
+                *hi = hi.max(v);
+            }
+        }
+    }
+}
+
+fn scan_datasets_for_axis(
+    datasets: &[curvebook_doc::DataSetColumn],
+    gs: &GraphSheet,
+    want_y2: bool,
+    scale: GraphAxisScale,
+    lo: &mut f64,
+    hi: &mut f64,
+) {
+    for series in &gs.spec.series {
+        if series.bind_to_right_y2 == want_y2
+            && let Some(col) = datasets.get(series.data_set_index)
+        {
+            scan_cell_rows(&col.cells, scale, lo, hi);
+        }
+    }
+}
+
+fn compute_auto_axis_bounds(doc: &ProjectDocument, gs: &GraphSheet, target: u8, seg: &AxisSegment) -> (f64, f64) {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    let ds_opt = doc
+        .data_sheet(&gs.spec.primary_source_sheet_id)
+        .or_else(|| doc.result_sheet(&gs.spec.primary_source_sheet_id).and_then(|r| r.analyzable_data.as_ref()));
+
+    if let Some(ds) = ds_opt {
+        let want_y2 = target == 2;
+        match &ds.archetype {
+            TableArchetype::Xy(xy) if target == 0 => scan_cell_rows(&xy.x_cells, seg.scale, &mut lo, &mut hi),
+            TableArchetype::Xy(xy) => scan_datasets_for_axis(&xy.data_sets, gs, want_y2, seg.scale, &mut lo, &mut hi),
+            TableArchetype::Column(col_tbl) if target == 0 && !col_tbl.data_sets.is_empty() => {
+                lo = 0.0;
+                hi = col_tbl.data_sets.len() as f64;
+            }
+            TableArchetype::Column(col_tbl) => scan_datasets_for_axis(&col_tbl.data_sets, gs, want_y2, seg.scale, &mut lo, &mut hi),
+            TableArchetype::Grouped(grp) if target == 0 => {
+                lo = 0.0;
+                hi = grp.row_titles.len().max(1) as f64;
+            }
+            TableArchetype::Grouped(grp) => scan_datasets_for_axis(&grp.data_sets, gs, want_y2, seg.scale, &mut lo, &mut hi),
+            TableArchetype::MultipleVariables(mv) => {
+                if let Some(enc) = &gs.spec.multivariate
+                    && let Some(var) = mv.variables.get(if target == 0 { enc.x_column } else { enc.y_column })
+                {
+                    for cell in &var.cells {
+                        if !cell.excluded
+                            && let CellValue::Number(v) = cell.value
+                            && is_valid_seeded_min_for_scale(v, seg.scale)
+                        {
+                            lo = lo.min(v);
+                            hi = hi.max(v);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if lo.is_finite() && hi.is_finite() {
+        let candidate = if lo < hi {
+            (lo, hi)
+        } else {
+            match seg.scale {
+                GraphAxisScale::Linear => (lo - 1.0, hi + 1.0),
+                GraphAxisScale::Log10 | GraphAxisScale::Log2 | GraphAxisScale::Ln | GraphAxisScale::Reciprocal => {
+                    ((lo * 0.5).max(1e-6), (hi * 2.0).max(lo + 1.0))
+                }
+                GraphAxisScale::Logit(LogitDomain::Percent) | GraphAxisScale::Probit => ((lo * 0.5).max(0.1), (hi + (100.0 - hi) * 0.5).min(99.9)),
+                GraphAxisScale::Logit(LogitDomain::Proportion) => ((lo * 0.5).max(0.001), (hi + (1.0 - hi) * 0.5).min(0.999)),
+            }
+        };
+        if validate_segment_bounds(seg, Some(candidate.0), Some(candidate.1)).is_ok() {
+            return candidate;
+        }
+    }
+    default_manual_bounds_for_scale(seg.scale)
 }
 
 fn sync_axis_drafts_from_spec(app: &UiApp, gs: &GraphSheet, target: u8, seg_idx: usize, axis: &AxisSpec, state: &mut TrailingStudioEguiState) {
@@ -147,32 +249,19 @@ pub(super) fn render_axes_tab(
 
     widgets::subheader_name(ui, tr(locale, "inspector.axes.heading"));
     let mut pending_target_switch: Option<u8> = None;
-    ui.horizontal(|row| {
-        row.spacing_mut().item_spacing.x = gap;
-        for (idx, lbl) in [(0u8, "X"), (1, "Y"), (2, "Y2")] {
-            let wid = format!("inspector.graph.axes.target.{lbl}");
-            if studio_chip(
-                row,
-                tokens,
-                meta,
-                &StudioChipSpec {
-                    label: lbl,
-                    tooltip: tr(locale, "studio.tip.axis_target"),
-                    max_w: 54.0,
-                    selected: state.graph_axis_target == idx,
-                    enabled: ctx_in.enabled,
-                    border_override: None,
-                    widget_id: &wid,
-                    role: "button",
-                    command_id: None,
-                    disabled_reason: None,
-                },
-            ) && state.graph_axis_target != idx
-            {
-                pending_target_switch = Some(idx);
-            }
-        }
-    });
+    let target_opts = [
+        SegmentedOption { widget_id: "inspector.graph.axes.target.X", label: "X", tooltip: Some(tr(locale, "studio.tip.axis_target")), value: None },
+        SegmentedOption { widget_id: "inspector.graph.axes.target.Y", label: "Y", tooltip: Some(tr(locale, "studio.tip.axis_target")), value: None },
+        SegmentedOption {
+            widget_id: "inspector.graph.axes.target.Y2",
+            label: "Y2",
+            tooltip: Some(tr(locale, "studio.tip.axis_target")),
+            value: None,
+        },
+    ];
+    if let Some(chosen) = segmented_control(ui, tokens, meta, &target_opts, usize::from(state.graph_axis_target), ctx_in.enabled, ZLayer::Workspace) {
+        pending_target_switch = Some(chosen as u8);
+    }
 
     let target = state.graph_axis_target;
     if target == 2 && gs.spec.y2_axis.is_none() {
@@ -187,6 +276,7 @@ pub(super) fn render_axes_tab(
                 label: tr(locale, "axes.enable_y2"),
                 tooltip: tr(locale, "studio.tip.axis_enable_y2"),
                 selected: false,
+                pick_one: false,
                 enabled: ctx_in.enabled,
                 primary: true,
                 widget_id: "inspector.graph.axes.enable_y2",
@@ -282,145 +372,25 @@ pub(super) fn render_axes_tab(
     let cur_scale = axis_batch.axis.segments.get(seg_idx).map_or(GraphAxisScale::Linear, |s| s.scale);
     ui.add_space(gap);
     widgets::dim_name(ui, tr(locale, "axes.scale.heading"));
-    ui.horizontal_wrapped(|row| {
-        row.spacing_mut().item_spacing = Vec2::splat(gap);
-        for (sc, slug, lbl) in [
-            (GraphAxisScale::Linear, "Linear", tr(locale, "inspector.axes.scale.linear")),
-            (GraphAxisScale::Log10, "Log10", "Log10"),
-            (GraphAxisScale::Log2, "Log2", "Log2"),
-            (GraphAxisScale::Ln, "Ln", "Ln"),
-        ] {
-            let wid = format!("inspector.graph.scale.{slug}");
-            if studio_chip(
-                row,
-                tokens,
-                meta,
-                &StudioChipSpec {
-                    label: lbl,
-                    tooltip: tr(locale, "studio.tip.axis_scale"),
-                    max_w: 76.0,
-                    selected: cur_scale == sc,
-                    enabled: ctx_in.enabled,
-                    border_override: None,
-                    widget_id: &wid,
-                    role: "button",
-                    command_id: Some("graph.setAxes"),
-                    disabled_reason: None,
-                },
-            ) {
-                apply_scale_with_guard(target, seg_idx, &mut axis_batch, sc, state);
-            }
-        }
-    });
+    let common_scales = [
+        (GraphAxisScale::Linear, "inspector.graph.scale.Linear", tr(locale, "inspector.axes.scale.linear")),
+        (GraphAxisScale::Log10, "inspector.graph.scale.Log10", "Log10"),
+        (GraphAxisScale::Log2, "inspector.graph.scale.Log2", "Log2"),
+        (GraphAxisScale::Ln, "inspector.graph.scale.Ln", "Ln"),
+    ];
+    let scale_opts: Vec<SegmentedOption<'_>> = common_scales
+        .iter()
+        .map(|&(_, wid, lbl)| SegmentedOption { widget_id: wid, label: lbl, tooltip: Some(tr(locale, "studio.tip.axis_scale")), value: None })
+        .collect();
+    let active_scale = common_scales.iter().position(|(sc, _, _)| *sc == cur_scale).unwrap_or(usize::MAX);
+    if let Some(chosen) = segmented_control(ui, tokens, meta, &scale_opts, active_scale, ctx_in.enabled, ZLayer::Workspace) {
+        apply_scale_with_guard(target, seg_idx, &mut axis_batch, common_scales[chosen].0, state);
+    }
 
     // 3. Bounds / Range (`Min`, `Max`, `Auto`)
-    ui.add_space(gap);
-    widgets::dim_name(ui, tr(locale, "inspector.axes.range"));
     let seg = axis_batch.axis.segments.get(seg_idx).cloned().unwrap_or_default();
     let auto_lbl = tr(locale, "axes.auto");
-    let mut validate_bounds = false;
-    let mut commit_bounds = false;
-    ui.horizontal_wrapped(|row| {
-        row.spacing_mut().item_spacing = Vec2::splat(gap);
-        let min_r = studio_text_input(
-            row,
-            tokens,
-            meta,
-            &mut state.graph_inspector.axis_min_draft,
-            &StudioTextInputSpec {
-                id: min_id,
-                widget_id: "inspector.graph.axes.min",
-                label: tr(locale, "axes.min"),
-                hint: auto_lbl,
-                width: 68.0,
-                enabled: ctx_in.enabled,
-            },
-        );
-        let max_r = studio_text_input(
-            row,
-            tokens,
-            meta,
-            &mut state.graph_inspector.axis_max_draft,
-            &StudioTextInputSpec {
-                id: max_id,
-                widget_id: "inspector.graph.axes.max",
-                label: tr(locale, "axes.max"),
-                hint: auto_lbl,
-                width: 68.0,
-                enabled: ctx_in.enabled,
-            },
-        );
-        let is_auto = state.graph_inspector.axis_min_draft.trim().is_empty()
-            && state.graph_inspector.axis_max_draft.trim().is_empty()
-            && seg.min.is_none()
-            && seg.max.is_none();
-        if studio_chip(
-            row,
-            tokens,
-            meta,
-            &StudioChipSpec {
-                label: auto_lbl,
-                tooltip: tr(locale, "studio.tip.axis_auto_range"),
-                max_w: 64.0,
-                selected: is_auto,
-                enabled: ctx_in.enabled && !is_auto,
-                border_override: None,
-                widget_id: "inspector.graph.axes.auto",
-                role: "button",
-                command_id: Some("graph.setAxes"),
-                disabled_reason: is_auto.then_some(tr(locale, "studio.disabled.axis_auto")),
-            },
-        ) {
-            state.graph_inspector.axis_min_draft.clear();
-            state.graph_inspector.axis_max_draft.clear();
-            state.graph_inspector.axis_bounds_error = None;
-            let mut next_axis = axis_batch.axis.clone();
-            if let Some(s) = next_axis.segments.get_mut(seg_idx) {
-                s.min = None;
-                s.max = None;
-            }
-            axis_batch.stage(next_axis);
-        } else {
-            if min_r.changed() || max_r.changed() {
-                validate_bounds = true;
-            }
-            if min_r.lost_focus() || max_r.lost_focus() || (enter_pressed && (min_r.has_focus() || max_r.has_focus())) {
-                validate_bounds = true;
-                commit_bounds = true;
-            }
-        }
-    });
-    if validate_bounds {
-        match (
-            parse_optional_bound(&state.graph_inspector.axis_min_draft, "axis minimum", &app.locale_preset),
-            parse_optional_bound(&state.graph_inspector.axis_max_draft, "axis maximum", &app.locale_preset),
-        ) {
-            (Err(err), _) | (_, Err(err)) => {
-                state.graph_inspector.axis_bounds_error = Some(err);
-            }
-            (Ok(lo_opt), Ok(hi_opt)) => match validate_segment_bounds(&seg, lo_opt, hi_opt) {
-                Ok(()) => {
-                    state.graph_inspector.axis_bounds_error = None;
-                    if commit_bounds && (seg.min != lo_opt || seg.max != hi_opt) {
-                        let mut next_axis = axis_batch.axis.clone();
-                        if let Some(s) = next_axis.segments.get_mut(seg_idx) {
-                            s.min = lo_opt;
-                            s.max = hi_opt;
-                        }
-                        if next_axis.validate().is_ok() {
-                            axis_batch.stage(next_axis);
-                        }
-                    }
-                }
-                Err(err) => {
-                    state.graph_inspector.axis_bounds_error = Some(err);
-                }
-            },
-        }
-    }
-    if let Some(err) = state.graph_inspector.axis_bounds_error.clone() {
-        record_studio_error_label(ui, tokens, meta, "inspector.graph.axes.bounds_error", &err);
-    }
+    render_axes_bounds_controls(ui, app, gs, target, seg_idx, &seg, min_id, max_id, enter_pressed, &mut axis_batch, state, ctx_in, meta);
 
     // 4. Major Tick Interval
     ui.add_space(gap);
@@ -492,6 +462,7 @@ pub(super) fn render_axes_tab(
                     tooltip: tr(locale, "studio.tip.axis_frame_spine"),
                     max_w: 96.0,
                     selected: gs.spec.frame_preset == fp,
+                    pick_one: true,
                     enabled: ctx_in.enabled,
                     border_override: None,
                     widget_id: &wid,
@@ -569,6 +540,152 @@ pub(super) fn render_axes_tab(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn render_axes_bounds_controls(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    gs: &GraphSheet,
+    target: u8,
+    seg_idx: usize,
+    seg: &AxisSegment,
+    min_id: Id,
+    max_id: Id,
+    enter_pressed: bool,
+    axis_batch: &mut AxisEditBatch,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+) {
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let gap = tokens.metrics.space_xs;
+    let auto_lbl = tr(locale, "axes.auto");
+    ui.add_space(gap);
+    widgets::dim_name(ui, tr(locale, "inspector.axes.range"));
+    let is_auto = state.graph_inspector.axis_min_draft.trim().is_empty()
+        && state.graph_inspector.axis_max_draft.trim().is_empty()
+        && seg.min.is_none()
+        && seg.max.is_none();
+    let auto_toggled = switch_row(
+        ui,
+        tokens,
+        meta,
+        SwitchRowSpec {
+            widget_id: "inspector.graph.axes.auto",
+            label: auto_lbl,
+            checked: is_auto,
+            enabled: ctx_in.enabled,
+            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+            tooltip: Some(tr(locale, "studio.tip.axis_auto_range")),
+            font_size: tokens.metrics.font_ui_body_pt,
+            row_height: tokens.metrics.min_hit_target_pt,
+            z_layer: ZLayer::Workspace,
+            value: Value::Bool(is_auto),
+            tooltip_mode: TooltipMode::Standard,
+        },
+    );
+    let mut validate_bounds = false;
+    let mut commit_bounds = false;
+    if auto_toggled {
+        if is_auto {
+            let (lo, hi) = compute_auto_axis_bounds(app.document(), gs, target, seg);
+            state.graph_inspector.axis_min_draft = format_localized_draft_f64(lo, &app.locale_preset);
+            state.graph_inspector.axis_max_draft = format_localized_draft_f64(hi, &app.locale_preset);
+            state.graph_inspector.axis_bounds_error = None;
+            let mut next_axis = axis_batch.axis.clone();
+            if let Some(s) = next_axis.segments.get_mut(seg_idx) {
+                s.min = Some(lo);
+                s.max = Some(hi);
+            }
+            if next_axis.validate().is_ok() {
+                axis_batch.stage(next_axis);
+            }
+        } else {
+            state.graph_inspector.axis_min_draft.clear();
+            state.graph_inspector.axis_max_draft.clear();
+            state.graph_inspector.axis_bounds_error = None;
+            let mut next_axis = axis_batch.axis.clone();
+            if let Some(s) = next_axis.segments.get_mut(seg_idx) {
+                s.min = None;
+                s.max = None;
+            }
+            axis_batch.stage(next_axis);
+        }
+    }
+    ui.add_space(gap);
+    ui.horizontal_wrapped(|row| {
+        row.spacing_mut().item_spacing = Vec2::splat(gap);
+        let min_r = studio_text_input(
+            row,
+            tokens,
+            meta,
+            &mut state.graph_inspector.axis_min_draft,
+            &StudioTextInputSpec {
+                id: min_id,
+                widget_id: "inspector.graph.axes.min",
+                label: tr(locale, "axes.min"),
+                hint: auto_lbl,
+                width: 68.0,
+                enabled: ctx_in.enabled,
+            },
+        );
+        let max_r = studio_text_input(
+            row,
+            tokens,
+            meta,
+            &mut state.graph_inspector.axis_max_draft,
+            &StudioTextInputSpec {
+                id: max_id,
+                widget_id: "inspector.graph.axes.max",
+                label: tr(locale, "axes.max"),
+                hint: auto_lbl,
+                width: 68.0,
+                enabled: ctx_in.enabled,
+            },
+        );
+        if !auto_toggled {
+            if min_r.changed() || max_r.changed() {
+                validate_bounds = true;
+            }
+            if min_r.lost_focus() || max_r.lost_focus() || (enter_pressed && (min_r.has_focus() || max_r.has_focus())) {
+                validate_bounds = true;
+                commit_bounds = true;
+            }
+        }
+    });
+    if validate_bounds {
+        match (
+            parse_optional_bound(&state.graph_inspector.axis_min_draft, "axis minimum", &app.locale_preset),
+            parse_optional_bound(&state.graph_inspector.axis_max_draft, "axis maximum", &app.locale_preset),
+        ) {
+            (Err(err), _) | (_, Err(err)) => {
+                state.graph_inspector.axis_bounds_error = Some(err);
+            }
+            (Ok(lo_opt), Ok(hi_opt)) => match validate_segment_bounds(seg, lo_opt, hi_opt) {
+                Ok(()) => {
+                    state.graph_inspector.axis_bounds_error = None;
+                    if commit_bounds && (seg.min != lo_opt || seg.max != hi_opt) {
+                        let mut next_axis = axis_batch.axis.clone();
+                        if let Some(s) = next_axis.segments.get_mut(seg_idx) {
+                            s.min = lo_opt;
+                            s.max = hi_opt;
+                        }
+                        if next_axis.validate().is_ok() {
+                            axis_batch.stage(next_axis);
+                        }
+                    }
+                }
+                Err(err) => {
+                    state.graph_inspector.axis_bounds_error = Some(err);
+                }
+            },
+        }
+    }
+    if let Some(err) = state.graph_inspector.axis_bounds_error.clone() {
+        record_studio_error_label(ui, tokens, meta, "inspector.graph.axes.bounds_error", &err);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_categorical_guard_banner(
     ui: &mut egui::Ui,
     seg_idx: usize,
@@ -597,7 +714,7 @@ fn render_categorical_guard_banner(
                     is_radio: false,
                     enabled: ctx_in.enabled,
                     disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
-                    font_size: tokens.metrics.font_ui_small_pt,
+                    font_size: tokens.metrics.font_ui_body_pt,
                     row_height: tokens.metrics.min_hit_target_pt,
                     z_layer: ZLayer::Workspace,
                     value: Value::Bool(state.graph_inspector.guard_confirmed),
@@ -619,6 +736,7 @@ fn render_categorical_guard_banner(
                         tooltip: tr(locale, "studio.tip.axis_cat_to_num_confirm"),
                         max_w: 168.0,
                         selected: can_confirm,
+                        pick_one: false,
                         enabled: can_confirm,
                         border_override: None,
                         widget_id: "inspector.graph.axes.guard.confirm_btn",
@@ -654,6 +772,7 @@ fn render_categorical_guard_banner(
                         tooltip: tr(locale, "studio.tip.axis_keep_cat"),
                         max_w: 136.0,
                         selected: false,
+                        pick_one: false,
                         enabled: ctx_in.enabled,
                         border_override: None,
                         widget_id: "inspector.graph.axes.guard.cancel_btn",
@@ -702,6 +821,7 @@ fn render_axes_advanced_section(
                 label: tr(locale, "inspector.axes.disable_y2"),
                 tooltip: tr(tokens.locale, "studio.tip.axis_remove_y2"),
                 selected: false,
+                pick_one: false,
                 enabled: ctx_in.enabled,
                 primary: false,
                 widget_id: "inspector.graph.axes.disable_y2",
@@ -736,6 +856,7 @@ fn render_axes_advanced_section(
                     tooltip: tr(tokens.locale, "studio.tip.axis_scale_specialized"),
                     max_w: 116.0,
                     selected: cur_scale == sc,
+                    pick_one: true,
                     enabled: ctx_in.enabled,
                     border_override: None,
                     widget_id: wid,
@@ -773,6 +894,7 @@ fn render_axes_advanced_section(
                         tooltip: tr(tokens.locale, "studio.tip.axis_cat_label_source"),
                         max_w: 128.0,
                         selected: cur_src == src,
+                        pick_one: true,
                         enabled: ctx_in.enabled,
                         border_override: None,
                         widget_id: &format!("inspector.graph.axes.tick_source.{slug}"),
@@ -796,6 +918,7 @@ fn render_axes_advanced_section(
                 label: tr(locale, "axes.categorical.switch_btn"),
                 tooltip: tr(tokens.locale, "studio.tip.axis_cat_to_num_prompt"),
                 selected: false,
+                pick_one: false,
                 enabled: ctx_in.enabled,
                 primary: false,
                 widget_id: "inspector.graph.axes.switch_to_continuous",
@@ -814,31 +937,21 @@ fn render_axes_advanced_section(
     ui.add_space(gap);
     widgets::subheader_name(ui, &format!("{} ({})", tr(locale, "inspector.axes.broken_segments"), axis_batch.axis.segments.len()));
     if axis_batch.axis.segments.len() >= 2 {
-        ui.horizontal_wrapped(|row| {
-            row.spacing_mut().item_spacing = Vec2::splat(gap);
-            for idx in 0..axis_batch.axis.segments.len() {
-                let lbl = format!("{} {}", tr(locale, "inspector.axes.seg_short"), idx + 1);
-                if studio_chip(
-                    row,
-                    tokens,
-                    meta,
-                    &StudioChipSpec {
-                        label: &lbl,
-                        tooltip: tr(tokens.locale, "studio.tip.axis_segment_select"),
-                        max_w: 76.0,
-                        selected: seg_idx == idx,
-                        enabled: ctx_in.enabled,
-                        border_override: None,
-                        widget_id: &format!("inspector.graph.axes.segment.select.{idx}"),
-                        role: "button",
-                        command_id: None,
-                        disabled_reason: None,
-                    },
-                ) {
-                    *pending_seg_switch = Some(idx);
-                }
-            }
-        });
+        let seg_labels: Vec<(String, String)> = (0..axis_batch.axis.segments.len())
+            .map(|idx| (format!("inspector.graph.axes.segment.select.{idx}"), format!("{} {}", tr(locale, "inspector.axes.seg_short"), idx + 1)))
+            .collect();
+        let seg_opts: Vec<SegmentedOption<'_>> = seg_labels
+            .iter()
+            .map(|(wid, lbl)| SegmentedOption {
+                widget_id: wid.as_str(),
+                label: lbl.as_str(),
+                tooltip: Some(tr(tokens.locale, "studio.tip.axis_segment_select")),
+                value: None,
+            })
+            .collect();
+        if let Some(chosen) = segmented_control(ui, tokens, meta, &seg_opts, seg_idx, ctx_in.enabled, ZLayer::Workspace) {
+            *pending_seg_switch = Some(chosen);
+        }
         ui.add_space(gap);
     }
 
@@ -854,6 +967,7 @@ fn render_axes_advanced_section(
                 tooltip: tr(tokens.locale, "studio.tip.axis_add_segment"),
                 max_w: 136.0,
                 selected: false,
+                pick_one: false,
                 enabled: ctx_in.enabled && can_add,
                 border_override: None,
                 widget_id: "inspector.graph.axes.segment.add",
@@ -885,6 +999,7 @@ fn render_axes_advanced_section(
                 tooltip: tr(tokens.locale, "studio.tip.axis_remove_segment"),
                 max_w: 136.0,
                 selected: false,
+                pick_one: false,
                 enabled: ctx_in.enabled && can_remove,
                 border_override: None,
                 widget_id: "inspector.graph.axes.segment.remove",
@@ -949,36 +1064,26 @@ fn render_axes_advanced_section(
         ui.add_space(gap);
         widgets::dim_name(ui, tr(locale, "inspector.axes.break_style"));
         let slash_lbl = format!("// {}", tr(locale, "inspector.axes.break.slash"));
-        ui.horizontal_wrapped(|row| {
-            row.spacing_mut().item_spacing = Vec2::splat(gap);
-            for (slug, lbl, orn) in [
-                ("slash", slash_lbl.as_str(), BreakOrnament::DoubleSlash),
-                ("zigzag", tr(locale, "inspector.axes.break.zigzag"), BreakOrnament::Zigzag),
-                ("blank", tr(locale, "inspector.axes.break.blank_gap"), BreakOrnament::BlankGap),
-            ] {
-                if studio_chip(
-                    row,
-                    tokens,
-                    meta,
-                    &StudioChipSpec {
-                        label: lbl,
-                        tooltip: tr(tokens.locale, "studio.tip.axis_break_ornament"),
-                        max_w: 104.0,
-                        selected: axis_batch.axis.break_ornament == orn,
-                        enabled: ctx_in.enabled,
-                        border_override: None,
-                        widget_id: &format!("inspector.graph.axes.break_ornament.{slug}"),
-                        role: "button",
-                        command_id: Some("graph.setAxes"),
-                        disabled_reason: None,
-                    },
-                ) {
-                    let mut next_axis = axis_batch.axis.clone();
-                    next_axis.break_ornament = orn;
-                    axis_batch.stage(next_axis);
-                }
-            }
-        });
+        let break_modes = [
+            ("inspector.graph.axes.break_ornament.slash", slash_lbl.as_str(), BreakOrnament::DoubleSlash),
+            ("inspector.graph.axes.break_ornament.zigzag", tr(locale, "inspector.axes.break.zigzag"), BreakOrnament::Zigzag),
+            ("inspector.graph.axes.break_ornament.blank", tr(locale, "inspector.axes.break.blank_gap"), BreakOrnament::BlankGap),
+        ];
+        let break_opts: Vec<SegmentedOption<'_>> = break_modes
+            .iter()
+            .map(|&(wid, lbl, _)| SegmentedOption {
+                widget_id: wid,
+                label: lbl,
+                tooltip: Some(tr(tokens.locale, "studio.tip.axis_break_ornament")),
+                value: None,
+            })
+            .collect();
+        let active_break = break_modes.iter().position(|(_, _, orn)| axis_batch.axis.break_ornament == *orn).unwrap_or(usize::MAX);
+        if let Some(chosen) = segmented_control(ui, tokens, meta, &break_opts, active_break, ctx_in.enabled, ZLayer::Workspace) {
+            let mut next_axis = axis_batch.axis.clone();
+            next_axis.break_ornament = break_modes[chosen].2;
+            axis_batch.stage(next_axis);
+        }
         ui.add_space(gap);
         match studio_length_spinner_pt(
             ui,
@@ -1050,6 +1155,7 @@ fn render_axes_advanced_section(
                     tooltip: tr(tokens.locale, "studio.tip.axis_num_format"),
                     max_w: 104.0,
                     selected: axis_batch.axis.tick_format == fmt,
+                    pick_one: true,
                     enabled: ctx_in.enabled,
                     border_override: None,
                     widget_id: &format!("inspector.graph.axes.tick_format.{slug}"),
@@ -1074,50 +1180,40 @@ fn render_axes_advanced_section(
 
     ui.add_space(gap);
     widgets::dim_name(ui, tr(locale, "r13.axes.tick_direction"));
-    ui.horizontal_wrapped(|row| {
-        row.spacing_mut().item_spacing = Vec2::splat(gap);
-        for (slug, key, dir) in [
-            ("outside", "r13.axes.dir_outside", TickDirection::Outside),
-            ("inside", "r13.axes.dir_inside", TickDirection::Inside),
-            ("both", "r13.axes.dir_both", TickDirection::Both),
-            ("none", "r13.common.none", TickDirection::None),
-        ] {
-            if studio_chip(
-                row,
-                tokens,
-                meta,
-                &StudioChipSpec {
-                    label: tr(locale, key),
-                    tooltip: tr(tokens.locale, "studio.tip.axis_tick_direction"),
-                    max_w: 96.0,
-                    selected: axis_batch.axis.tick_direction == dir,
-                    enabled: ctx_in.enabled,
-                    border_override: None,
-                    widget_id: &format!("inspector.graph.axes.tick_dir.{slug}"),
-                    role: "button",
-                    command_id: Some("graph.setAxes"),
-                    disabled_reason: None,
-                },
-            ) {
-                let mut next_axis = axis_batch.axis.clone();
-                next_axis.tick_direction = dir;
-                axis_batch.stage(next_axis);
-            }
-        }
-    });
+    let tick_dirs = [
+        ("inspector.graph.axes.tick_dir.outside", tr(locale, "r13.axes.dir_outside"), TickDirection::Outside),
+        ("inspector.graph.axes.tick_dir.inside", tr(locale, "r13.axes.dir_inside"), TickDirection::Inside),
+        ("inspector.graph.axes.tick_dir.both", tr(locale, "r13.axes.dir_both"), TickDirection::Both),
+        ("inspector.graph.axes.tick_dir.none", tr(locale, "r13.common.none"), TickDirection::None),
+    ];
+    let dir_opts: Vec<SegmentedOption<'_>> = tick_dirs
+        .iter()
+        .map(|&(wid, lbl, _)| SegmentedOption {
+            widget_id: wid,
+            label: lbl,
+            tooltip: Some(tr(tokens.locale, "studio.tip.axis_tick_direction")),
+            value: None,
+        })
+        .collect();
+    let active_dir = tick_dirs.iter().position(|(_, _, d)| axis_batch.axis.tick_direction == *d).unwrap_or(usize::MAX);
+    if let Some(chosen) = segmented_control(ui, tokens, meta, &dir_opts, active_dir, ctx_in.enabled, ZLayer::Workspace) {
+        let mut next_axis = axis_batch.axis.clone();
+        next_axis.tick_direction = tick_dirs[chosen].2;
+        axis_batch.stage(next_axis);
+    }
 
     ui.add_space(gap);
-    if choice_row(
+    if switch_row(
         ui,
         tokens,
         meta,
-        ChoiceRowSpec {
+        SwitchRowSpec {
             widget_id: "inspector.graph.axes.show_tick_labels",
             label: tr(locale, "r13.axes.show_tick_labels"),
             checked: axis_batch.axis.show_tick_labels,
-            is_radio: false,
             enabled: ctx_in.enabled,
             disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+            tooltip: None,
             font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::Workspace,
@@ -1163,6 +1259,7 @@ fn render_axes_advanced_section(
                 tooltip: tr(tokens.locale, "studio.tip.axis_minor_dec"),
                 max_w: 28.0,
                 selected: false,
+                pick_one: false,
                 enabled: ctx_in.enabled && state.graph_inspector.axis_minor_ticks_draft > 0,
                 border_override: None,
                 widget_id: "inspector.graph.axes.minor_ticks.minus",
@@ -1227,6 +1324,7 @@ fn render_axes_advanced_section(
                 tooltip: tr(tokens.locale, "studio.tip.axis_minor_inc"),
                 max_w: 28.0,
                 selected: false,
+                pick_one: false,
                 enabled: ctx_in.enabled && state.graph_inspector.axis_minor_ticks_draft < 10,
                 border_override: None,
                 widget_id: "inspector.graph.axes.minor_ticks.plus",
@@ -1313,33 +1411,27 @@ fn render_axes_advanced_section(
 
     ui.add_space(gap);
     widgets::dim_name(ui, tr(locale, "inspector.axes.tick_label_angle"));
-    ui.horizontal_wrapped(|row| {
-        row.spacing_mut().item_spacing = Vec2::splat(gap);
-        for deg in [0.0_f64, -45.0_f64, 45.0_f64, 90.0_f64] {
-            let lbl = format!("{}°", deg as i32);
-            if studio_chip(
-                row,
-                tokens,
-                meta,
-                &StudioChipSpec {
-                    label: &lbl,
-                    tooltip: tr(tokens.locale, "studio.tip.axis_rotate_ticks"),
-                    max_w: 60.0,
-                    selected: (axis_batch.axis.tick_angle_deg - deg).abs() < 0.1,
-                    enabled: ctx_in.enabled,
-                    border_override: None,
-                    widget_id: &format!("inspector.graph.axes.tick_angle.{}", deg as i32),
-                    role: "button",
-                    command_id: Some("graph.setAxes"),
-                    disabled_reason: None,
-                },
-            ) {
-                let mut next_axis = axis_batch.axis.clone();
-                next_axis.tick_angle_deg = deg;
-                axis_batch.stage(next_axis);
-            }
-        }
-    });
+    let tick_angles = [
+        ("inspector.graph.axes.tick_angle.0", "0°", 0.0_f64),
+        ("inspector.graph.axes.tick_angle.-45", "-45°", -45.0_f64),
+        ("inspector.graph.axes.tick_angle.45", "45°", 45.0_f64),
+        ("inspector.graph.axes.tick_angle.90", "90°", 90.0_f64),
+    ];
+    let angle_opts: Vec<SegmentedOption<'_>> = tick_angles
+        .iter()
+        .map(|&(wid, lbl, _)| SegmentedOption {
+            widget_id: wid,
+            label: lbl,
+            tooltip: Some(tr(tokens.locale, "studio.tip.axis_rotate_ticks")),
+            value: None,
+        })
+        .collect();
+    let active_angle = tick_angles.iter().position(|(_, _, deg)| (axis_batch.axis.tick_angle_deg - *deg).abs() < 0.1).unwrap_or(usize::MAX);
+    if let Some(chosen) = segmented_control(ui, tokens, meta, &angle_opts, active_angle, ctx_in.enabled, ZLayer::Workspace) {
+        let mut next_axis = axis_batch.axis.clone();
+        next_axis.tick_angle_deg = tick_angles[chosen].2;
+        axis_batch.stage(next_axis);
+    }
 
     // Additional Ticks, Gridlines & Reference Thresholds / Shaded Zones
     ui.add_space(tokens.metrics.space_sm);
@@ -1387,6 +1479,7 @@ fn render_additional_ticks_and_thresholds(
                     label: &btn_lbl,
                     tooltip: tr(locale, "studio.tip.axis_del_tick"),
                     selected: false,
+                    pick_one: false,
                     enabled: ctx_in.enabled,
                     primary: false,
                     widget_id: &format!("inspector.graph.axes.add_tick.delete.{idx}"),
@@ -1419,6 +1512,7 @@ fn render_additional_ticks_and_thresholds(
                     label: btn_lbl.trim(),
                     tooltip: tr(locale, "studio.tip.axis_del_threshold"),
                     selected: false,
+                    pick_one: false,
                     enabled: ctx_in.enabled,
                     primary: false,
                     widget_id: &format!("inspector.graph.axes.threshold.delete.{idx}"),
@@ -1482,7 +1576,7 @@ fn render_additional_ticks_and_thresholds(
             is_radio: false,
             enabled: ctx_in.enabled,
             disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
-            font_size: tokens.metrics.font_ui_small_pt,
+            font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::Workspace,
             value: Value::Bool(state.graph_inspector.add_tick_draw_gridline),
@@ -1502,7 +1596,7 @@ fn render_additional_ticks_and_thresholds(
             is_radio: false,
             enabled: ctx_in.enabled,
             disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
-            font_size: tokens.metrics.font_ui_small_pt,
+            font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::Workspace,
             value: Value::Bool(state.graph_inspector.add_tick_show_line),
@@ -1522,7 +1616,7 @@ fn render_additional_ticks_and_thresholds(
             is_radio: false,
             enabled: ctx_in.enabled,
             disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
-            font_size: tokens.metrics.font_ui_small_pt,
+            font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: ZLayer::Workspace,
             value: Value::Bool(state.graph_inspector.add_tick_shaded_zone),
@@ -1562,6 +1656,7 @@ fn render_additional_ticks_and_thresholds(
             label: tr(locale, "axes.add_tick.save"),
             tooltip: tr(locale, "studio.tip.axis_add_tick"),
             selected: false,
+            pick_one: false,
             enabled: ctx_in.enabled,
             primary: false,
             widget_id: "inspector.graph.axes.add_tick.save",

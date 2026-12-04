@@ -438,7 +438,7 @@ fn render_constants_pane(
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let add_lbl = "+ Add Constant";
-                let add_resp = ui.add_enabled(enabled, egui::Button::new(add_lbl));
+                let add_resp = ui.add_enabled(enabled, crate::egui_shell::widgets::text_button(ui, add_lbl));
                 meta.record_response(
                     ui,
                     &add_resp,
@@ -737,7 +737,7 @@ fn render_inline_constant_editor(
             ui.add_enabled(enabled, TextEdit::singleline(&mut state.editing_units).hint_text("units").desired_width(48.0));
 
             let save_enabled = enabled && valid_input;
-            let save_resp = ui.add_enabled(save_enabled, egui::Button::new("Save"));
+            let save_resp = ui.add_enabled(save_enabled, crate::egui_shell::widgets::text_button(ui, "Save"));
             meta.record_response(
                 ui,
                 &save_resp,
@@ -755,7 +755,7 @@ fn render_inline_constant_editor(
                 },
             );
 
-            let cancel_resp = ui.add_enabled(enabled, egui::Button::new("Cancel"));
+            let cancel_resp = ui.add_enabled(enabled, crate::egui_shell::widgets::text_button(ui, "Cancel"));
             let enter_commit = edit_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             let esc_cancel = enabled && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
 
@@ -930,7 +930,7 @@ fn render_notes_pane(
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let save_enabled = enabled && state.notes_dirty;
-                let save_resp = ui.add_enabled(save_enabled, egui::Button::new("Save"));
+                let save_resp = ui.add_enabled(save_enabled, crate::egui_shell::widgets::text_button(ui, "Save"));
                 meta.record_response(
                     ui,
                     &save_resp,
@@ -952,7 +952,7 @@ fn render_notes_pane(
                 }
 
                 let preview_lbl = if state.notes_preview_mode { "Edit" } else { "Preview" };
-                let prev_resp = ui.add_enabled(enabled, egui::Button::new(preview_lbl).selected(state.notes_preview_mode));
+                let prev_resp = ui.add_enabled(enabled, crate::egui_shell::widgets::toggle_text_button(ui, preview_lbl, state.notes_preview_mode));
                 meta.record_response(
                     ui,
                     &prev_resp,
@@ -988,7 +988,10 @@ fn render_notes_pane(
                 ("info.format.numbered", "1. List", "\n1. Step"),
             ];
             for &(wid, lbl, snippet) in formats {
-                let btn = ui.add_enabled(enabled && !state.notes_preview_mode, egui::Button::new(lbl).min_size(Vec2::new(26.0, 22.0)));
+                let btn = ui.add_enabled(
+                    enabled && !state.notes_preview_mode,
+                    crate::egui_shell::widgets::text_button(ui, lbl).min_size(Vec2::new(26.0, 22.0)),
+                );
                 meta.record_response(
                     ui,
                     &btn,
@@ -1116,7 +1119,7 @@ fn render_formatted_markdown_preview(ui: &mut egui::Ui, markdown: &str, tokens: 
         if trimmed.is_empty() {
             ui.add_space(4.0);
         } else if let Some(heading) = trimmed.strip_prefix("## ").or_else(|| trimmed.strip_prefix("# ")) {
-            ui.label(RichText::new(heading).strong().size(15.0).color(tokens.text_strong));
+            ui.label(RichText::new(heading).strong().size(tokens.metrics.font_ui_title_pt).color(tokens.text_strong));
         } else if let Some(bullet) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
             ui.label(RichText::new(format!("• {bullet}")).color(tokens.text_primary));
         } else if let Some(code) = trimmed.strip_prefix('`').and_then(|s| s.strip_suffix('`')) {

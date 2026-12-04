@@ -807,7 +807,8 @@ fn render_layout_breadcrumb_bar(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let ret_lbl = "← Return to Layout";
-            let ret_btn = egui::Button::new(egui::RichText::new(ret_lbl).strong().color(tokens.text_strong)).fill(tokens.active_bg);
+            let ret_btn =
+                crate::egui_shell::widgets::text_button(ui, egui::RichText::new(ret_lbl).strong().color(tokens.text_strong)).fill(tokens.active_bg);
             let ret_resp = ui.add_enabled(enabled, ret_btn);
             meta.record_response(
                 ui,
@@ -1741,7 +1742,7 @@ fn sample_colorbar_readout(cb: &ColorbarRegion, scene_pt: PointPt) -> CanvasHove
 }
 
 fn paint_hover_hud_card(painter: &egui::Painter, anchor: Pos2, text: &str, tokens: &Tokens) {
-    let font = FontId::proportional(11.5);
+    let font = FontId::proportional(tokens.metrics.font_ui_small_pt);
     let galley = painter.layout_no_wrap(text.to_owned(), font, tokens.text_strong);
     let card_rect = Rect::from_min_size(anchor, galley.size() + vec2(12.0, 8.0));
     painter.rect_filled(card_rect, CornerRadius::same(4), tokens.panel_bg);
@@ -1767,7 +1768,7 @@ fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled:
     ui.scope_builder(egui::UiBuilder::new().max_rect(hud_rect), |ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let btn = ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(&mode_lbl).small()));
+            let btn = ui.add_enabled(enabled, crate::egui_shell::widgets::text_button(ui, egui::RichText::new(&mode_lbl).small()));
             meta.record_response(
                 ui,
                 &btn,
@@ -2610,7 +2611,11 @@ fn render_canvas_rulers(ui: &egui::Ui, spec: CanvasRulersSpec<'_>) {
     for (x, val) in compute_ruler_ticks(paper_rect.left(), top_r.left(), mat_rect.right(), eff_scale, unit) {
         if x >= top_r.left() && x <= mat_rect.right() {
             top_painter.line_segment([pos2(x, top_r.bottom() - 6.0), pos2(x, top_r.bottom())], Stroke::new(1.0, tokens.border));
-            let galley = top_painter.layout_no_wrap(format!("{val}"), FontId::monospace(9.0), tokens.text_muted);
+            let galley = top_painter.layout_no_wrap(
+                format!("{val}"),
+                FontId::monospace(9.0), // design-token-exempt: compact page-layout ruler tick label inside narrow ruler strip
+                tokens.text_muted,
+            );
             let label_pos = pos2(x + 2.0, top_r.top() + 3.0);
             if label_pos.x >= top_clip.left()
                 && label_pos.y >= top_clip.top()
@@ -2626,9 +2631,17 @@ fn render_canvas_rulers(ui: &egui::Ui, spec: CanvasRulersSpec<'_>) {
         if y >= left_r.top() && y <= mat_rect.bottom() {
             left_painter.line_segment([pos2(left_r.right() - 6.0, y), pos2(left_r.right(), y)], Stroke::new(1.0, tokens.border));
             let label = format!("{val}");
-            let mut galley = left_painter.layout_no_wrap(label.clone(), FontId::monospace(9.0), tokens.text_muted);
+            let mut galley = left_painter.layout_no_wrap(
+                label.clone(),
+                FontId::monospace(9.0), // design-token-exempt: compact page-layout ruler tick label inside narrow ruler strip
+                tokens.text_muted,
+            );
             if galley.size().x > left_clip.width() - 2.0 {
-                galley = left_painter.layout_no_wrap(label, FontId::monospace(8.5), tokens.text_muted);
+                galley = left_painter.layout_no_wrap(
+                    label,
+                    FontId::monospace(8.5), // design-token-exempt: compact page-layout ruler tick label fallback for wide values
+                    tokens.text_muted,
+                );
             }
             let label_pos = pos2(left_r.left() + 2.0, y + 2.0);
             if label_pos.x >= left_clip.left()

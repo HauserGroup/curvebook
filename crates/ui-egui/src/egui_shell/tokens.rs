@@ -94,6 +94,8 @@ pub struct Tokens {
     pub dark: bool,
     pub locale: &'static str,
     pub ui_scale: f32,
+    /// Whether the OS reduced-motion preference is active (`docs/design-language.md` V9.2).
+    pub reduced_motion: bool,
     pub metrics: LayoutMetrics,
     pub app_bar: Color32,
     pub panel_bg: Color32,
@@ -126,6 +128,12 @@ pub struct Tokens {
     pub error: Color32,
     pub warning: Color32,
     pub stale: Color32,
+    /// Low-chroma OKLCH tint fills for status/provenance badges in Light/Dark (`surface_bg` + outline in HighContrast).
+    pub error_bg: Color32,
+    pub warning_bg: Color32,
+    pub stale_bg: Color32,
+    pub provenance_bg: Color32,
+    pub role_cat_bg: Color32,
     pub role_num: Color32,
     pub role_cat: Color32,
     pub role_lbl: Color32,
@@ -170,6 +178,7 @@ impl Tokens {
             dark,
             locale: canonical_locale,
             ui_scale,
+            reduced_motion: curvebook_platform::os_reduced_motion(),
             metrics: LayoutMetrics::CANONICAL,
             app_bar: rgba8_to_color32(p.app_bar),
             panel_bg: rgba8_to_color32(spec.panel_bg),
@@ -202,6 +211,11 @@ impl Tokens {
             error: rgba8_to_color32(spec.error),
             warning: rgba8_to_color32(spec.warning),
             stale: rgba8_to_color32(spec.stale),
+            error_bg: rgba8_to_color32(p.error_bg),
+            warning_bg: rgba8_to_color32(p.warning_bg),
+            stale_bg: rgba8_to_color32(p.stale_bg),
+            provenance_bg: rgba8_to_color32(p.provenance_bg),
+            role_cat_bg: rgba8_to_color32(p.role_cat_bg),
             role_num: rgba8_to_color32(p.role_num),
             role_cat: rgba8_to_color32(p.role_cat),
             role_lbl: rgba8_to_color32(p.role_lbl),
@@ -247,17 +261,21 @@ impl Tokens {
         visuals.widgets.inactive.corner_radius = md_radius;
         visuals.widgets.inactive.bg_fill = self.button_bg;
         visuals.widgets.inactive.weak_bg_fill = self.button_bg;
-        visuals.widgets.inactive.bg_stroke = Stroke::new(thin, self.button_border);
+        // Resting and hover outlines here reach only editable inputs in `Light`/`Dark`: text
+        // buttons override them through `widgets::text_button` (V6.3). `HighContrast` keeps the
+        // structural button, hover, and pressed boundaries (V2.10).
+        let high_contrast = matches!(self.mode, crate::theme::UiThemeMode::HighContrast);
+        visuals.widgets.inactive.bg_stroke = Stroke::new(thin, if high_contrast { self.button_border } else { self.input_border });
         visuals.widgets.inactive.fg_stroke = Stroke::new(thin, self.text_primary);
         visuals.widgets.hovered.corner_radius = md_radius;
         visuals.widgets.hovered.bg_fill = self.hover_bg;
         visuals.widgets.hovered.weak_bg_fill = self.hover_bg;
-        visuals.widgets.hovered.bg_stroke = Stroke::new(thin, self.hover_border);
+        visuals.widgets.hovered.bg_stroke = Stroke::new(thin, if high_contrast { self.hover_border } else { self.input_border });
         visuals.widgets.hovered.fg_stroke = Stroke::new(thin, self.text_strong);
         visuals.widgets.active.corner_radius = md_radius;
         visuals.widgets.active.bg_fill = self.active_bg;
         visuals.widgets.active.weak_bg_fill = self.active_bg;
-        visuals.widgets.active.bg_stroke = Stroke::new(focus, self.focus_ring);
+        visuals.widgets.active.bg_stroke = Stroke::new(thin, if high_contrast { self.accent } else { self.input_border });
         visuals.widgets.active.fg_stroke = Stroke::new(thin, self.text_strong);
         visuals.widgets.open.corner_radius = md_radius;
         visuals.widgets.open.bg_fill = self.hover_bg;
@@ -270,7 +288,20 @@ impl Tokens {
         visuals
     }
 
-    /// Apply theme visuals, canonical typography sizes, motion cap (`<= 150 ms`), and non-overlapping scrollbar metrics to `style`.
+    /// Override the reduced-motion flag (primarily for tests and explicit host overrides, `V9.2`).
+    #[must_use]
+    pub const fn with_reduced_motion(mut self, reduced_motion: bool) -> Self {
+        self.reduced_motion = reduced_motion;
+        self
+    }
+
+    /// Effective transition duration in seconds (`0.0` when reduced motion is active, otherwise `metrics.max_motion_sec`).
+    #[must_use]
+    pub const fn effective_motion_sec(&self) -> f32 {
+        if self.reduced_motion { 0.0 } else { self.metrics.max_motion_sec }
+    }
+
+    /// Apply theme visuals, canonical typography sizes, motion cap (`<= 150 ms`, or `0.0` under OS reduced motion `V9.2`), and non-overlapping scrollbar metrics to `style`.
     pub fn configure_style(&self, style: &mut egui::Style) {
         style.visuals = self.to_visuals();
         style.text_styles.insert(TextStyle::Body, FontId::proportional(self.metrics.font_ui_body_pt));
@@ -278,7 +309,7 @@ impl Tokens {
         style.text_styles.insert(TextStyle::Small, FontId::proportional(self.metrics.font_ui_small_pt));
         style.text_styles.insert(TextStyle::Monospace, FontId::monospace(self.metrics.font_grid_numeral_pt));
         style.text_styles.insert(TextStyle::Heading, FontId::proportional(self.metrics.font_ui_title_pt));
-        style.animation_time = style.animation_time.min(self.metrics.max_motion_sec);
+        style.animation_time = if self.reduced_motion { 0.0 } else { style.animation_time.min(self.metrics.max_motion_sec) };
 
         style.spacing.scroll.floating = false;
         style.spacing.scroll.bar_width = self.metrics.scroll_bar_thickness;
@@ -365,10 +396,20 @@ impl Tokens {
             ("accent on header_bg", self.accent, self.header_bg),
             ("error on surface_bg", self.error, self.surface_bg),
             ("error on panel_bg", self.error, self.panel_bg),
+            ("error on error_bg", self.error, self.error_bg),
+            ("text_primary on error_bg", self.text_primary, self.error_bg),
             ("warning on surface_bg", self.warning, self.surface_bg),
             ("warning on panel_bg", self.warning, self.panel_bg),
+            ("warning on warning_bg", self.warning, self.warning_bg),
+            ("text_primary on warning_bg", self.text_primary, self.warning_bg),
             ("stale on surface_bg", self.stale, self.surface_bg),
             ("stale on panel_bg", self.stale, self.panel_bg),
+            ("stale on stale_bg", self.stale, self.stale_bg),
+            ("text_primary on stale_bg", self.text_primary, self.stale_bg),
+            ("link_green on provenance_bg", self.link_green, self.provenance_bg),
+            ("text_primary on provenance_bg", self.text_primary, self.provenance_bg),
+            ("role_cat on role_cat_bg", self.role_cat, self.role_cat_bg),
+            ("text_primary on role_cat_bg", self.text_primary, self.role_cat_bg),
             ("role_num on surface_recessed", self.role_num, self.surface_recessed),
             ("text_link on surface_bg", self.text_link, self.surface_bg),
             ("text_link on panel_bg", self.text_link, self.panel_bg),
@@ -386,14 +427,9 @@ impl Tokens {
             ("input_border on surface_bg", self.input_border, self.surface_bg),
             ("input_border on input_bg", self.input_border, self.input_bg),
             ("input_border on surface_recessed", self.input_border, self.surface_recessed),
-            ("button_border on panel_bg", self.button_border, self.panel_bg),
-            ("button_border on button_bg", self.button_border, self.button_bg),
             ("focus_ring on surface_bg", self.focus_ring, self.surface_bg),
             ("focus_ring on panel_bg", self.focus_ring, self.panel_bg),
             ("focus_ring on surface_recessed", self.focus_ring, self.surface_recessed),
-            ("hover_border on panel_bg", self.hover_border, self.panel_bg),
-            ("hover_border on surface_bg", self.hover_border, self.surface_bg),
-            ("hover_border on hover_bg", self.hover_border, self.hover_bg),
             ("accent border on active_bg", self.accent, self.active_bg),
             ("accent border on surface_bg", self.accent, self.surface_bg),
             ("accent border on surface_recessed", self.accent, self.surface_recessed),
@@ -415,7 +451,19 @@ impl Tokens {
                 violations.push(format!("{:?} {label}: contrast {ratio:.2}:1 < 4.5:1", self.mode));
             }
         }
-        for (label, fg, bg) in ui_pairs {
+        // Text buttons are identified by their label, so `Light` and `Dark` draw no button or
+        // hover boundary (`widgets::control_stroke`); `HighContrast` draws both and must keep them
+        // at `>= 3:1` (V2.9, V2.10).
+        let structural_pairs = [
+            ("button_border on panel_bg", self.button_border, self.panel_bg),
+            ("button_border on button_bg", self.button_border, self.button_bg),
+            ("hover_border on panel_bg", self.hover_border, self.panel_bg),
+            ("hover_border on surface_bg", self.hover_border, self.surface_bg),
+            ("hover_border on hover_bg", self.hover_border, self.hover_bg),
+        ];
+        let structural: &[(&str, Color32, Color32)] =
+            if matches!(self.mode, crate::theme::UiThemeMode::HighContrast) { &structural_pairs } else { &[] };
+        for &(label, fg, bg) in ui_pairs.iter().chain(structural) {
             let ratio = color32_to_rgba8(fg).contrast_ratio(color32_to_rgba8(bg));
             if ratio < 3.0 {
                 violations.push(format!("{:?} {label}: contrast {ratio:.2}:1 < 3.0:1", self.mode));
@@ -485,6 +533,19 @@ mod tests {
                 ("checked checkbox/switch outline on surface_recessed", t.accent, t.surface_recessed),
                 ("checkbox/switch tick/thumb on accent_strong", t.on_accent, t.accent_strong),
                 ("unchecked checkbox/switch border on surface_recessed", t.input_border, t.surface_recessed),
+                ("switch off-track border on panel_bg", t.input_border, t.panel_bg),
+                ("switch off-track border on surface_bg", t.input_border, t.surface_bg),
+                ("switch off-thumb on surface_recessed", t.icon, t.surface_recessed),
+                ("switch on-track outline on panel_bg", t.accent, t.panel_bg),
+                ("switch on-track outline on surface_bg", t.accent, t.surface_bg),
+                ("slider track border on panel_bg", t.input_border, t.panel_bg),
+                ("slider track border on surface_bg", t.input_border, t.surface_bg),
+                ("slider thumb ring on panel_bg", t.accent, t.panel_bg),
+                ("slider thumb ring on surface_bg", t.accent, t.surface_bg),
+                ("slider thumb ring on surface_recessed", t.accent, t.surface_recessed),
+                ("slider thumb inner dot on accent_strong", t.on_accent, t.accent_strong),
+                ("slider tick mark on panel_bg", t.icon, t.panel_bg),
+                ("slider tick mark on surface_bg", t.icon, t.surface_bg),
                 ("segmented active border on surface_recessed", t.border, t.surface_recessed),
                 ("focus ring on surface_recessed", t.focus_ring, t.surface_recessed),
                 ("focus ring on active_bg", t.focus_ring, t.active_bg),
@@ -506,5 +567,23 @@ mod tests {
         assert!((style.interaction.tooltip_delay - 0.45).abs() <= f32::EPSILON);
         assert!((style.spacing.tooltip_width - 320.0).abs() <= f32::EPSILON);
         assert!(style.visuals.popup_shadow.color.a() > 0);
+    }
+
+    #[test]
+    fn v9_2_reduced_motion_disables_egui_animations_and_caps_when_disabled() {
+        let reduced = Tokens::for_mode(UiThemeMode::Light).with_reduced_motion(true);
+        let mut style_reduced = egui::Style { animation_time: 0.25, ..Default::default() };
+        reduced.configure_style(&mut style_reduced);
+        assert_eq!(style_reduced.animation_time, 0.0, "V9.2: reduced motion must make transitions immediate");
+        assert_eq!(reduced.effective_motion_sec(), 0.0);
+
+        let normal = Tokens::for_mode(UiThemeMode::Light).with_reduced_motion(false);
+        let mut style_normal = egui::Style { animation_time: 0.25, ..Default::default() };
+        normal.configure_style(&mut style_normal);
+        assert!(
+            (style_normal.animation_time - normal.metrics.max_motion_sec).abs() <= f32::EPSILON,
+            "V9.1: non-reduced motion must cap animation_time at max_motion_sec"
+        );
+        assert!((normal.effective_motion_sec() - normal.metrics.max_motion_sec).abs() <= f32::EPSILON);
     }
 }

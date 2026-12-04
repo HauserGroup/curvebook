@@ -122,7 +122,6 @@ fn wf38_human_kmeans_clustering_silhouette_elbow_and_scatter() -> TestRes {
     let graph_from_rs = graph.spec.primary_source_sheet_id == rs_id;
     if graph_kind == GraphKind::MultipleVariables {
         run.select_sheet(&graph_id)?;
-        run.click("toolbar.format")?;
         run.ensure_graph_inspector_advanced("data")?;
         let n_cols = match &run.document().data_sheet(&ds_id).ok_or("missing ds")?.archetype {
             TableArchetype::MultipleVariables(mv) => mv.variables.len(),

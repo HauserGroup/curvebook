@@ -6,8 +6,13 @@ mod axes_tab;
 mod data_tab;
 mod legends_annotations_canvas;
 
-use curvebook_doc::{AxisSpec, GraphAxisScale, GraphSheet, GraphicalDataObject, SeriesSpec, SheetId, TickLabelFormat};
-use curvebook_palette::{CvdKind, Rgba8};
+use std::collections::BTreeMap;
+
+use curvebook_doc::{
+    AxisSpec, ColorChannelMapping, GraphAxisScale, GraphSheet, GraphicalDataObject, MultivariatePlotMode, SeriesSpec, SheetId, SizeChannelMapping,
+    TickLabelFormat,
+};
+use curvebook_palette::{CvdKind, MarkerStyle, Rgba8};
 use serde_json::{Map, Value, json};
 
 use crate::UiApp;
@@ -119,6 +124,17 @@ pub struct GraphInspectorEguiState {
     pub volcano_fc_spinner: ScrubUnitFieldState,
     pub volcano_top_n_spinner: ScrubUnitFieldState,
     pub volcano_ns_alpha_spinner: ScrubUnitFieldState,
+
+    // Per-window session style caches for switch-away-and-back restoration (`R27.8`, `I3.5`)
+    pub saved_scatter_gdo: BTreeMap<(SheetId, usize), GraphicalDataObject>,
+    pub saved_bar_gdo: BTreeMap<(SheetId, usize), GraphicalDataObject>,
+    pub saved_series_marker: BTreeMap<(SheetId, usize), MarkerStyle>,
+    pub saved_mv_cat_summary: BTreeMap<SheetId, MultivariatePlotMode>,
+    pub saved_mv_color_constant: BTreeMap<SheetId, ColorChannelMapping>,
+    pub saved_mv_color_categorical: BTreeMap<SheetId, ColorChannelMapping>,
+    pub saved_mv_color_continuous: BTreeMap<SheetId, ColorChannelMapping>,
+    pub saved_mv_size_constant: BTreeMap<SheetId, SizeChannelMapping>,
+    pub saved_mv_size_variable: BTreeMap<SheetId, SizeChannelMapping>,
 }
 
 impl Default for GraphInspectorEguiState {
@@ -185,6 +201,15 @@ impl Default for GraphInspectorEguiState {
             volcano_fc_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             volcano_top_n_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             volcano_ns_alpha_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
+            saved_scatter_gdo: BTreeMap::new(),
+            saved_bar_gdo: BTreeMap::new(),
+            saved_series_marker: BTreeMap::new(),
+            saved_mv_cat_summary: BTreeMap::new(),
+            saved_mv_color_constant: BTreeMap::new(),
+            saved_mv_color_categorical: BTreeMap::new(),
+            saved_mv_color_continuous: BTreeMap::new(),
+            saved_mv_size_constant: BTreeMap::new(),
+            saved_mv_size_variable: BTreeMap::new(),
         }
     }
 }

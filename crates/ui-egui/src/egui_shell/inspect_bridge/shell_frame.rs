@@ -75,7 +75,7 @@ pub fn render_minimal_shell_and_about(
                 for idx in 0..40 {
                     let row_title = if idx == 0 { "CurveBook Workspace Shell" } else { "Sheet Overview Entry" };
                     let row_label = format!("{row_title} #{idx}");
-                    let row_resp = ui.add_enabled(!modal_open, egui::Button::new(&row_label));
+                    let row_resp = ui.add_enabled(!modal_open, crate::egui_shell::widgets::text_button(ui, &row_label));
                     let wid = format!("toolbar.shell.row_{idx}");
                     meta.record_response(
                         ui,
@@ -181,6 +181,7 @@ pub fn render_egui_shell_frame_with_host(
             project_title,
             dirty: app.session().is_dirty(),
             has_pending_edit,
+            layout_dpi: views.trailing_studio.layout_dpi,
             search_recents: &views.search_recents,
         },
         meta,
@@ -491,8 +492,8 @@ fn handle_shell_global_shortcuts(
         match cmd {
             "ui.editParams.open" => on_result_sheet,
             "ui.sheet.find" => on_searchable_sheet,
-            "edit.paste" | "edit.pasteImage" | "table.paste" => active_canvas_target.is_some(),
-            "table.pasteTranspose" => {
+            "edit.paste" | "edit.pasteImage" => active_canvas_target.is_some(),
+            "table.paste" | "table.pasteTranspose" => {
                 app.document().active_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id)).is_some_and(|ds| !ds.frozen)
             }
             // Let LeadingDock / TrailingStudio / DataGrid own pane toggles, inline rename, and cell exclude/clear.
@@ -548,11 +549,19 @@ fn handle_shell_global_shortcuts(
                 copy_handled = true;
                 intents.push(UiIntent::WorkspaceCopy { dpi: crate::FIGURE_CLIPBOARD_DPI });
             }
-            "edit.paste" | "edit.pasteImage" | "table.paste" => {
+            "edit.paste" | "edit.pasteImage" => {
                 paste_handled = true;
                 if let Some(ref target_id) = active_canvas_target {
                     intents.push(UiIntent::CanvasPaste { target_sheet_id: target_id.clone(), anchor_pt: None });
                 }
+            }
+            "table.paste" => {
+                paste_handled = true;
+                intents.push(UiIntent::OpenImportWizard {
+                    origin: crate::ImportOriginKind::Clipboard,
+                    is_live_link: false,
+                    target_sheet_id: crate::control_io::host_routing::resolve_data_sheet_id(app.document()),
+                });
             }
             "table.pasteTranspose" => {
                 paste_handled = true;
@@ -595,8 +604,7 @@ fn handle_shell_global_shortcuts(
     }
 
     if let Some(target_id) = active_canvas_target {
-        let paste_default_bound = !paste_handled
-            && (app.shortcuts.active_combo("table.paste") == Some("Cmd+V") || app.shortcuts.active_combo("edit.paste") == Some("Cmd+V"));
+        let paste_default_bound = !paste_handled && app.shortcuts.active_combo("edit.paste").is_none_or(|c| c == "Cmd+V");
         let paste_key_unbound = paste_default_bound
             && !has_registered_shortcut(app, on_result_sheet, Key::V, Modifiers::COMMAND)
             && !has_registered_shortcut(app, on_result_sheet, Key::V, Modifiers::CTRL);
@@ -633,7 +641,7 @@ fn render_top_about_only_bar(ui: &mut egui::Ui, app: &UiApp, modal_open: bool, m
     let about_label = tr(&app.locale, "menu.help.about");
     egui::Panel::top("egui_shell_minimal_top_bar").show(ui, |ui| {
         ui.horizontal(|ui| {
-            let resp = ui.add_enabled(!modal_open, egui::Button::new(about_label));
+            let resp = ui.add_enabled(!modal_open, crate::egui_shell::widgets::text_button(ui, about_label));
             meta.record_response(
                 ui,
                 &resp,

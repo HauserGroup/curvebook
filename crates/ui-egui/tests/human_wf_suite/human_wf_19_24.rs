@@ -687,7 +687,6 @@ fn wf22_human_pca_clustering_glm_volcano_format_points() -> TestRes {
 
     // Exercise R26.11 Volcano Inspector controls on the Volcano graph.
     run.select_sheet(&volc_gs_id)?;
-    run.click("toolbar.format")?;
     run.inspector_click("inspector.graph.volcano_label_rank.significance")?;
     run.inspector_click("inspector.graph.volcano_show_hit_counts")?;
     run.inspector_click("inspector.graph.volcano_label_mode.pinned_only")?;
@@ -997,7 +996,6 @@ fn wf24_human_significance_brackets_stars_and_axes() -> TestRes {
     }
 
     // Configure Y-axis Log10 scale + custom major/minor ticks (`GWF-18`) + additional reference tick via Graph Inspector.
-    run.click("toolbar.format")?;
     run.click("inspector.graph.tab.axes")?;
     run.inspector_click("inspector.graph.axes.target.Y")?;
     run.inspector_click("inspector.graph.scale.Log10")?;

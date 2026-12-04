@@ -6,7 +6,9 @@
 //! two-mode label contract (**Run Analysis** on create; **Apply** + **OK** on edit),
 //! compact/wide layout parity, and zero overlap violations.
 
-use curvebook_doc::{AnalysisKind, AnalysisSpec, ColumnDesignHint, NonlinearFitSpec, OneWayAnovaSpec, SheetId, TransformAnalysisSpec, TwoGroupSpec};
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, ColumnDesignHint, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, SheetId, TransformAnalysisSpec, TwoGroupSpec,
+};
 use curvebook_engine::Session;
 use curvebook_ui_egui::UiApp;
 use curvebook_ui_egui::egui_shell::transform_modals::TransformModalKind;
@@ -73,13 +75,15 @@ fn verify_footer_contract(app: UiApp, exp: FooterExpectation) -> DynRes {
         }
 
         if check_single_row_order {
-            let mut ordered: Vec<(&str, egui::Rect)> = vec![("modal.cancel", cancel.clipped_rect)];
+            // I5.1 canonical footer order: `[Save as Default] [Method Reference]   [Cancel] [Apply] [Primary]`
+            let mut ordered: Vec<(&str, egui::Rect)> = Vec::new();
             if let Some(btn) = save_default {
                 ordered.push(("dialog.button.save_default", btn.clipped_rect));
             }
             if let Some(btn) = method_ref {
                 ordered.push(("dialog.button.method_ref", btn.clipped_rect));
             }
+            ordered.push(("modal.cancel", cancel.clipped_rect));
             if let Some(btn) = apply {
                 ordered.push(("modal.apply", btn.clipped_rect));
             }
@@ -248,4 +252,72 @@ fn unified_analysis_param_footers_enforce_labels_order_and_compact_wide_parity()
     )?;
 
     Ok(())
+}
+
+/// `I5.3` / `R10.60`: clicking **Cancel** after **Apply** keeps the already-applied change,
+/// discards only edits made after **Apply**, and leaves the applied change undoable via `edit.undo`.
+#[test]
+fn cancel_after_apply_keeps_applied_change_and_leaves_it_undoable() -> DynRes {
+    let (mut app, col_id) = seed_column_app()?;
+    let _ = app.execute_command(
+        "analysis.run",
+        json!({ "sheet_id": "res-anova-apply-cancel", "source_sheet_id": col_id.as_str(), "kind": "one_way_anova", "multiplicity": "tukey" }),
+    )?;
+    let rs_id = SheetId::try_new("res-anova-apply-cancel")?;
+
+    let read_anova_method = |a: &UiApp| -> Result<OneWayMethod, Box<dyn std::error::Error>> {
+        let rs = a.document().result_sheet(&rs_id).ok_or("missing result sheet")?;
+        match &rs.analysis.kind {
+            AnalysisKind::OneWayAnova(spec) => Ok(spec.method),
+            other => Err(format!("expected OneWayAnova, got {other:?}").into()),
+        }
+    };
+    assert_eq!(read_anova_method(&app)?, OneWayMethod::OrdinaryAnova);
+
+    let doc = app.document().clone();
+    assert!(app.canvas_dialogs.open_edit_parameters(&doc, &rs_id));
+    app.sync_views();
+
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 760.0, 1.0));
+    assert!(driver.frame_meta().find_by_widget_id("modal.ok").is_some(), "edit parameters dialog must be open");
+
+    // 1. Switch to Welch and click Apply: commits without closing.
+    driver.click_widget_id("edit.anova.welch")?;
+    driver.click_widget_id("modal.apply")?;
+    assert!(driver.frame_meta().find_by_widget_id("modal.ok").is_some(), "Apply must keep the dialog open");
+    assert_eq!(read_anova_method(&driver.state().app)?, OneWayMethod::BrownForsytheAndWelch, "Apply must commit Welch method to the document");
+
+    // 2. Make a post-Apply edit (Kruskal-Wallis) and click Cancel: discards post-Apply edit, keeps Applied Welch.
+    driver.click_widget_id("edit.anova.kruskal")?;
+    driver.click_widget_id("modal.cancel")?;
+    assert!(driver.frame_meta().find_by_widget_id("modal.ok").is_none(), "Cancel must close the dialog");
+    assert_eq!(
+        read_anova_method(&driver.state().app)?,
+        OneWayMethod::BrownForsytheAndWelch,
+        "Cancel after Apply must keep the applied Welch change and discard the unapplied Kruskal-Wallis edit"
+    );
+
+    // 3. Undo must revert the applied change back to OrdinaryAnova.
+    let _ = driver.state_mut().app.execute_command("edit.undo", json!({}))?;
+    assert_eq!(read_anova_method(&driver.state().app)?, OneWayMethod::OrdinaryAnova, "applied change kept after Cancel must remain undoable");
+
+    Ok(())
+}
+
+/// `R10.60`: `dialog.analysis.{save_default,saved_default,method_ref,run_analysis}` must be
+/// localized across all 17 locales, and the legacy `anova.*` footer keys must be retired.
+#[test]
+fn dialog_analysis_footer_i18n_keys_cover_all_locales_and_retire_anova_keys() {
+    use curvebook_ui_egui::i18n::{LOCALES, tr};
+
+    assert_eq!(LOCALES.len(), 17, "expected 17 locales in i18n catalog");
+    for key in ["dialog.analysis.save_default", "dialog.analysis.saved_default", "dialog.analysis.method_ref", "dialog.analysis.run_analysis"] {
+        for &loc in LOCALES {
+            let val = tr(loc, key);
+            assert!(!val.is_empty() && val != key, "missing translation for `{key}` in locale `{loc}` (got `{val}`)");
+        }
+    }
+    for retired in ["anova.save_default", "anova.saved_default", "anova.method_ref", "anova.run_analysis"] {
+        assert!(tr("en", retired).is_empty(), "legacy key `{retired}` should be retired from catalog.tsv");
+    }
 }

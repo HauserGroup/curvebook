@@ -130,7 +130,6 @@ fn wf59_human_layout_equalize_scaling_transparent_overlay_and_inset() -> TestRes
     run.click("toolbar.graph_type")?;
     run.click("graph_type.card.col.box_whisker")?;
     run.commit_modal_ok()?;
-    run.click("toolbar.format")?;
     run.click("inspector.graph.tab.canvas")?;
     run.inspector_click("inspector.graph.paper_fill.transparent")?;
     run.click("inspector.graph.tab.axes")?;
@@ -163,9 +162,14 @@ fn wf59_human_layout_equalize_scaling_transparent_overlay_and_inset() -> TestRes
     let idx_ba = run.document().graph_sheets.iter().position(|g| g.id == g_ba_id).ok_or("WF-59 idx g_ba")?;
     let idx_box = run.document().graph_sheets.iter().position(|g| g.id == g_box_id).ok_or("WF-59 idx g_box")?;
     let idx_inset = run.document().graph_sheets.iter().position(|g| g.id == g_inset_id).ok_or("WF-59 idx g_inset")?;
+    // R27.3: Collapse Page & Arrange sections so Insert is in view, add all 3 panels, then re-expand.
+    run.click("inspector.layout.section.page")?;
+    run.click("inspector.layout.section.arrange")?;
     run.click(&format!("studio.layout.add_panel.{idx_inset}"))?;
     run.click(&format!("studio.layout.add_panel.{idx_ba}"))?;
     run.click(&format!("studio.layout.add_panel.{idx_box}"))?;
+    run.click("inspector.layout.section.arrange")?;
+    run.click("inspector.layout.section.page")?;
 
     // Equalize Scaling + Align Origins.
     run.click("inspector.layout.equalize_scaling")?;
@@ -344,7 +348,8 @@ fn wf60_human_subset_regression_decoupled_points_and_red_outlier_override() -> T
     run.inspector_click("inspector.graph.series.1")?;
     run.inspector_click("inspector.graph.show_raw_data")?;
     run.ensure_graph_inspector_advanced("data")?;
-    run.inspector_click("inspector.graph.overlay.attach.0")?;
+    run.inspector_click("inspector.graph.overlay.attach.0")?; // detach auto-attached overlay
+    run.inspector_click("inspector.graph.overlay.attach.0")?; // re-attach overlay
     {
         let doc = run.document();
         let gs = doc.graph_sheet(&gs_id).ok_or("WF-60 missing graph after Graph Inspector edit")?;
@@ -453,7 +458,6 @@ fn wf61_human_per_column_normalized_heatmap_and_vertical_column_titles() -> Test
     run.click("toolbar.graph_type")?;
     run.click("graph_type.card.diag.heatmap")?;
     run.commit_modal_ok()?;
-    run.click("toolbar.format")?;
     run.ensure_graph_inspector_advanced("data")?;
     run.inspector_click("inspector.graph.heatmap.cmap.Viridis")?;
     let _raw_svg = graph_svg(run.document(), g_raw_id.as_str())?;
@@ -477,7 +481,6 @@ fn wf61_human_per_column_normalized_heatmap_and_vertical_column_titles() -> Test
     run.click("toolbar.graph_type")?;
     run.click("graph_type.card.diag.heatmap")?;
     run.commit_modal_ok()?;
-    run.click("toolbar.format")?;
     run.ensure_graph_inspector_advanced("data")?;
     run.inspector_click("inspector.graph.heatmap.angle.90")?;
 
@@ -779,7 +782,6 @@ fn wf63_human_forest_plot_upper_lower_limits_and_null_reference_line() -> TestRe
     let svg_no_diamond = graph_svg(run.document(), gs_id.as_str())?;
 
     // Toggle pooled diamond on via Graph Inspector (`Data -> Advanced`).
-    run.click("toolbar.format")?;
     run.ensure_graph_inspector_advanced("data")?;
     run.inspector_click("inspector.graph.forest_show_pooled_diamond")?;
     ensure(
@@ -882,7 +884,6 @@ fn wf64_human_population_pyramid_horizontal_stacked_and_unsigned_ticks() -> Test
     run.commit_modal_ok()?;
 
     // Switch to Horizontal (`R13.10`) + All Data Sets 0.5 pt bar borders (`bar_border_width_pt` + `Apply Globally`) via Graph Inspector.
-    run.click("toolbar.format")?;
     run.inspector_click("inspector.graph.orientation.horizontal")?;
     run.inspector_click("inspector.graph.apply_all")?;
     run.ensure_graph_inspector_advanced("data")?;
@@ -988,7 +989,6 @@ fn wf65_human_spaghetti_plot_replicate_trajectories_vs_subject_traces() -> TestR
 
     let g_rep_id = graph_for_source(run.document(), &rep_sid)?;
     run.select_sheet(&g_rep_id)?;
-    run.click("toolbar.format")?;
     run.inspector_click("inspector.graph.apply_all")?;
     run.ensure_graph_inspector_advanced("data")?;
     run.inspector_click("inspector.graph.show_symbols")?;
@@ -1035,7 +1035,6 @@ fn wf65_human_spaghetti_plot_replicate_trajectories_vs_subject_traces() -> TestR
     }
     let g_subj_id = graph_for_source(run.document(), &subj_sid)?;
     run.select_sheet(&g_subj_id)?;
-    run.click("toolbar.format")?;
     if !run.state().views.trailing_studio.graph_inspector.apply_all_series {
         run.inspector_click("inspector.graph.apply_all")?;
     }
@@ -1136,7 +1135,6 @@ fn wf66_human_estimation_plot_bootstrap_and_cumming_modes() -> TestRes {
     run.click("graph_type.card.diag.estimation_plot")?;
     run.commit_modal_ok()?;
 
-    run.click("toolbar.format")?;
     run.inspector_click("inspector.graph.estimation_effect_size")?;
     run.inspector_click("inspector.graph.estimation_effect_size.hedges_g")?;
     run.inspector_click("inspector.graph.estimation_comparison_mode")?;

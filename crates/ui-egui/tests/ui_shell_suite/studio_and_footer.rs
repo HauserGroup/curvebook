@@ -295,6 +295,9 @@ fn click_trailing_studio_panel(app: &UiApp, graph_tab: GraphStudioTab, selected_
         let _ = render_trailing_studio(ui, ap, &mut studio, ctx, meta, &mut intents);
         out.extend(intents.intents().iter().cloned());
     });
+    if wid == "inspector.layout.insert_image" && !has_widget(&drv, wid) {
+        drv.click_widget_id("inspector.layout.section.insert")?;
+    }
     drv.click_widget_id(wid)?;
     Ok(drv.state().1.clone())
 }
@@ -648,9 +651,8 @@ fn studio_resolves_all_seven_context_surfaces_and_commits_each_domain() -> TestR
             && !ts(&driver).last_copied_methods_text.trim().is_empty()
             && driver.state().app.canvas_dialogs.result_view.last_methods_report.is_some()
     );
-    driver.click_widget_id("inspector.results.edit_params")?;
-    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
-    driver.state_mut().app.canvas_dialogs.active_dialog = ActiveDialog::None;
+    // R27.2: Interpret omits duplicate Parameters button when the toolbar targets the same active ResultSheet.
+    assert!(!has_widget(&driver, "inspector.results.edit_params"));
 
     // 5. GraphInspector
     select_sheet(&mut driver, "graph-1")?;
@@ -699,6 +701,18 @@ fn studio_resolves_all_seven_context_surfaces_and_commits_each_domain() -> TestR
     }
     driver.click_widget_id("inspector.layout.dpi.600")?;
     assert_eq!(ts(&driver).layout_dpi, 600);
+    // R27.3: Duplicate Composer/Export buttons are omitted on active layout; collapsible sections exist.
+    assert!(!has_widget(&driver, "inspector.layout.export_fig") && !has_widget(&driver, "inspector.layout.more_composer"));
+    assert!(
+        has_widget(&driver, "inspector.layout.section.page")
+            && has_widget(&driver, "inspector.layout.section.arrange")
+            && has_widget(&driver, "inspector.layout.section.insert")
+    );
+    // Verify 600 DPI selection propagates into Export Figure opened from toolbar.export_figure.
+    driver.click_widget_id("toolbar.export_figure")?;
+    assert_eq!(driver.state().app.canvas_dialogs.export_figure.dpi, 600);
+    driver.state_mut().app.canvas_dialogs.active_dialog = ActiveDialog::None;
+    driver.run_settled();
     let snap_before = ts(&driver).snap_enabled;
     driver.click_widget_id("inspector.layout.snap")?;
     assert_ne!(ts(&driver).snap_enabled, snap_before);
@@ -2739,13 +2753,14 @@ fn failed_nonlinear_fit_closes_parameters_modal_and_supports_highlight_and_copy(
         .or_else(|| driver.frame_meta().find_by_widget_id("result.failed.message"))
         .ok_or("expected failed notice")?
         .clone();
-    let start = pos2(notice.clipped_rect.left() + 4.0, notice.clipped_rect.center().y);
+    let start = pos2(notice.clipped_rect.left() + 1.0, notice.clipped_rect.center().y);
     let end = pos2((notice.clipped_rect.left() + 140.0).min(notice.clipped_rect.right() - 2.0), notice.clipped_rect.center().y);
     driver.clear_last_copied_text();
     driver.drag(start, end)?;
     assert!(has_label_text_selection(driver.ctx()));
     driver.dispatch_events(vec![Event::Copy]);
-    assert!(driver.last_copied_text().is_some_and(|t| !t.is_empty() && t.contains("Analysis")));
+    let copied_sel = driver.last_copied_text().map(str::to_owned);
+    assert!(copied_sel.as_deref().is_some_and(|t| !t.is_empty() && t.contains("Analysis")), "unexpected copied selection: {copied_sel:?}");
     driver.clear_last_copied_text();
     driver.click_widget_id("result.failed.copy")?;
     assert!(driver.last_copied_text().is_some_and(|t| t.contains("Analysis failed (solver_failed):")));
@@ -3141,5 +3156,305 @@ fn studio_regression_overlay_filters_by_source_and_dataset_compatibility() -> Te
     assert_eq!(chip_b.label, "Fit B DS0");
     assert_eq!(chip_b.value, Some(json!({ "selected": false })));
     assert!(drv.frame_meta().find_by_widget_id("inspector.graph.overlay.attach.1").is_none());
+    Ok(())
+}
+
+#[test]
+fn r27_8_pick_one_reclick_noop_and_no_undo_step() -> TestRes {
+    // 1. XY Graph: re-clicking selected Series Display, Palette card, and Axis Scale sends no engine command.
+    let mut app = seed_r10_40_inspector_app()?;
+    exec(
+        &mut app,
+        "graph.setSeries",
+        json!({
+            "sheet_id": "g-xy-40",
+            "series_index": 0,
+            "marker": {
+                "shape": "Square",
+                "size_pt": 11.0,
+                "fill_mode": "Open",
+                "stroke_color": [20, 40, 200, 255],
+                "fill_color": [255, 255, 255, 255],
+                "stroke_width_pt": 1.5
+            }
+        }),
+    )?;
+    let mut drv = make_sync_commit_driver(app, 1440.0, 960.0);
+    open_graph_inspector_human(&mut drv, &SheetId::new("g-xy-40"), "data")?;
+    ensure_inspector_advanced(&mut drv, "data")?;
+
+    let seq_before = drv.state().app.mutation_seq();
+    let gdo_before = gs(&drv, "g-xy-40")?.spec.series[0].gdo.clone();
+    click_studio_inspector(&mut drv, "inspector.graph.series_gdo.scatter_line")?;
+    assert_eq!(drv.state().app.mutation_seq(), seq_before, "re-clicking selected Scatter / Line must be a no-op");
+    assert_eq!(gs(&drv, "g-xy-40")?.spec.series[0].gdo, gdo_before);
+
+    click_studio_inspector(&mut drv, "inspector.graph.palette.OkabeIto")?;
+    assert_eq!(drv.state().app.mutation_seq(), seq_before, "re-clicking active palette card must not overwrite custom series colors");
+    assert_eq!(gs(&drv, "g-xy-40")?.spec.series[0].gdo, gdo_before);
+
+    drv.click_widget_id("inspector.graph.tab.axes")?;
+    click_studio_inspector(&mut drv, "inspector.graph.scale.Linear")?;
+    assert_eq!(drv.state().app.mutation_seq(), seq_before, "re-clicking active axis scale must be a no-op");
+
+    // 2. Layout Composer: re-clicking active 2x2 grid card does not move manually positioned panel; Reflow does.
+    let mut lay_app = UiApp::new();
+    exec_batch(
+        &mut lay_app,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "d-lay", "title": "Data", "kind": "column", "cols": 2, "rows": 3, "auto_graph": false })),
+            ("table.setCells", json!({ "sheet_id": "d-lay", "rows": [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]] })),
+            ("graph.create", json!({ "sheet_id": "g-lay", "data_sheet_id": "d-lay", "title": "Graph" })),
+            ("layout.create", json!({ "sheet_id": "lay-1", "title": "Layout" })),
+            ("layout.addPanel", json!({ "sheet_id": "lay-1", "kind": "graph", "graph_sheet_id": "g-lay" })),
+            ("layout.setSpec", json!({ "sheet_id": "lay-1", "grid_template": [2, 2] })),
+            ("sheet.select", json!({ "sheet_id": "lay-1" })),
+        ],
+    )?;
+    edit_doc(&mut lay_app, |doc| {
+        let ls = doc.layout_sheet_mut(&SheetId::new("lay-1")).ok_or("missing lay-1")?;
+        if let Some(curvebook_doc::LayoutItem::LiveGraph { bounds_pt, .. }) = ls.spec.items.first_mut() {
+            bounds_pt.x = 123.0;
+            bounds_pt.y = 77.0;
+        }
+        Ok(())
+    })?;
+    let mut lay_drv = make_sync_commit_driver(lay_app, 1440.0, 960.0);
+    let lay_seq = lay_drv.state().app.mutation_seq();
+    click_studio_inspector(&mut lay_drv, "inspector.layout.grid.2x2")?;
+    assert_eq!(lay_drv.state().app.mutation_seq(), lay_seq, "re-clicking active 2x2 grid card must be a no-op");
+    let bounds_after_reclick = match lay_drv.state().app.document().layout_sheet(&SheetId::new("lay-1")).ok_or("missing lay-1")?.spec.items.first() {
+        Some(curvebook_doc::LayoutItem::LiveGraph { bounds_pt, .. }) => *bounds_pt,
+        other => return Err(format!("unexpected layout item: {other:?}")),
+    };
+    assert!((bounds_after_reclick.x - 123.0).abs() < 1e-6 && (bounds_after_reclick.y - 77.0).abs() < 1e-6);
+
+    click_studio_inspector(&mut lay_drv, "inspector.layout.grid.reflow")?;
+    assert!(lay_drv.state().app.mutation_seq() > lay_seq, "explicit Reflow button must arrange panels into the active grid");
+
+    // 3. Multiple Variables Formula Studio: re-clicking active variable chip preserves unsaved formula draft.
+    let mut mv_app = UiApp::new();
+    exec_batch(
+        &mut mv_app,
+        &[
+            (
+                "sheet.createData",
+                json!({ "sheet_id": "mv-1", "title": "MV", "kind": "multiple_variables", "cols": 2, "rows": 3, "auto_graph": false }),
+            ),
+            ("sheet.select", json!({ "sheet_id": "mv-1" })),
+        ],
+    )?;
+    let mut mv_drv = make_sync_commit_driver(mv_app, 1440.0, 960.0);
+    set_studio_textbox_commit(&mut mv_drv, "inspector.mv.formula_input", "= [Var 1] * 3")?;
+    let mv_seq = mv_drv.state().app.mutation_seq();
+    click_studio_inspector(&mut mv_drv, "inspector.mv.col.0")?;
+    assert_eq!(mv_drv.state().app.mutation_seq(), mv_seq);
+    assert_eq!(mv_drv.state().app.egui_views.trailing_studio.mv_formula_draft, "= [Var 1] * 3");
+    Ok(())
+}
+
+#[test]
+fn r27_8_on_off_controls_toggle_off_and_round_trip() -> TestRes {
+    // 1. Auto bar width and Auto axis range turn off cleanly and round-trip back to Auto on two clicks.
+    let app = seed_r10_40_inspector_app()?;
+    let mut drv = make_sync_commit_driver(app, 1440.0, 960.0);
+    open_graph_inspector_human(&mut drv, &SheetId::new("g-col-40"), "data")?;
+    assert_eq!(gs(&drv, "g-col-40")?.spec.series[0].bar_width_override_pt, None);
+
+    click_studio_inspector(&mut drv, "inspector.graph.bar_width_auto")?;
+    assert!(gs(&drv, "g-col-40")?.spec.series[0].bar_width_override_pt.is_some(), "turning Auto bar width off must keep a manual width");
+    click_studio_inspector(&mut drv, "inspector.graph.bar_width_auto")?;
+    assert_eq!(gs(&drv, "g-col-40")?.spec.series[0].bar_width_override_pt, None, "second click must return bar width to Auto");
+
+    drv.click_widget_id("inspector.graph.tab.axes")?;
+    assert_eq!(gs(&drv, "g-col-40")?.spec.y_axis.segments[0].min, None);
+    assert_eq!(gs(&drv, "g-col-40")?.spec.y_axis.segments[0].max, None);
+    click_studio_inspector(&mut drv, "inspector.graph.axes.auto")?;
+    let y_seg_manual = &gs(&drv, "g-col-40")?.spec.y_axis.segments[0];
+    assert!(y_seg_manual.min.is_some() && y_seg_manual.max.is_some(), "turning Auto axis range off must freeze computed bounds");
+    click_studio_inspector(&mut drv, "inspector.graph.axes.auto")?;
+    let y_seg_auto = &gs(&drv, "g-col-40")?.spec.y_axis.segments[0];
+    assert_eq!((y_seg_auto.min, y_seg_auto.max), (None, None), "second click must return axis range to Auto");
+
+    // 2. Footer Fit button toggles off and restores pre-fit manual zoom.
+    drv.click_widget_id("status.zoom.in")?;
+    assert!(!drv.state().app.egui_views.canvas_view.fit_zoom_active);
+    let pre_fit_zoom = drv.state().app.canvas_dialogs.canvas.zoom;
+    assert!(pre_fit_zoom > 1.1);
+    drv.click_widget_id("status.zoom.fit")?;
+    assert!(drv.state().app.egui_views.canvas_view.fit_zoom_active);
+    drv.click_widget_id("status.zoom.fit")?;
+    assert!(!drv.state().app.egui_views.canvas_view.fit_zoom_active, "clicking active Fit must turn Fit off");
+    assert!(
+        (drv.state().app.canvas_dialogs.canvas.zoom - pre_fit_zoom).abs() < 1e-4,
+        "turning Fit off must restore prior manual zoom {pre_fit_zoom}, got {}",
+        drv.state().app.canvas_dialogs.canvas.zoom
+    );
+
+    // 3. Attached fit-overlay chip toggles off when clicked while attached.
+    let mut fit_app = UiApp::new();
+    exec_batch(
+        &mut fit_app,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "xy-ov", "title": "XY", "kind": "xy", "cols": 1, "rows": 4, "auto_graph": false })),
+            ("table.setXCells", json!({ "sheet_id": "xy-ov", "values": [1.0, 2.0, 3.0, 4.0] })),
+            ("table.setCells", json!({ "sheet_id": "xy-ov", "rows": [[2.0], [4.0], [6.0], [8.0]] })),
+            ("graph.create", json!({ "sheet_id": "g-ov", "data_sheet_id": "xy-ov", "title": "Graph" })),
+            (
+                "analysis.run",
+                json!({ "sheet_id": "rs-ov", "title": "Linear Fit", "source_sheet_id": "xy-ov", "kind": "linear_regression", "selected_data_sets": [0] }),
+            ),
+        ],
+    )?;
+    let mut fit_drv = make_sync_commit_driver(fit_app, 1440.0, 960.0);
+    open_graph_inspector_human(&mut fit_drv, &SheetId::new("g-ov"), "data")?;
+    assert!(gs(&fit_drv, "g-ov")?.spec.series[0].regression_overlay.is_none());
+    click_studio_inspector(&mut fit_drv, "inspector.graph.overlay.attach.0")?;
+    assert!(gs(&fit_drv, "g-ov")?.spec.series[0].regression_overlay.is_some(), "first click attaches overlay");
+    click_studio_inspector(&mut fit_drv, "inspector.graph.overlay.attach.0")?;
+    assert!(gs(&fit_drv, "g-ov")?.spec.series[0].regression_overlay.is_none(), "second click detaches overlay");
+
+    // 4. MV New calculated column toggles off and preserves typed draft when reopened.
+    let mut mv_app = UiApp::new();
+    exec_batch(
+        &mut mv_app,
+        &[
+            (
+                "sheet.createData",
+                json!({ "sheet_id": "mv-new", "title": "MV", "kind": "multiple_variables", "cols": 2, "rows": 3, "auto_graph": false }),
+            ),
+            ("sheet.select", json!({ "sheet_id": "mv-new" })),
+        ],
+    )?;
+    let mut mv_drv = make_sync_commit_driver(mv_app, 1440.0, 960.0);
+    click_studio_inspector(&mut mv_drv, "inspector.mv.new_calc_col")?;
+    assert_eq!(mv_drv.state().app.egui_views.trailing_studio.mv_selected_col, 2);
+    set_studio_textbox_commit(&mut mv_drv, "inspector.mv.formula_input", "= [Var 1] + 5")?;
+    click_studio_inspector(&mut mv_drv, "inspector.mv.new_calc_col")?;
+    assert_eq!(mv_drv.state().app.egui_views.trailing_studio.mv_selected_col, 0, "second click closes new calculated column slot");
+    click_studio_inspector(&mut mv_drv, "inspector.mv.new_calc_col")?;
+    assert_eq!(mv_drv.state().app.egui_views.trailing_studio.mv_selected_col, 2);
+    assert_eq!(
+        mv_drv.state().app.egui_views.trailing_studio.mv_formula_draft,
+        "= [Var 1] + 5",
+        "reopening new calculated column must restore saved draft"
+    );
+    Ok(())
+}
+
+#[test]
+fn r27_8_switch_away_and_back_restores_prior_styles() -> TestRes {
+    // 1. Series Display (Scatter -> Bar -> Scatter) and Show symbols (ON -> OFF -> ON) restore exact settings.
+    let mut app = seed_r10_40_inspector_app()?;
+    let custom_gdo = curvebook_doc::GraphicalDataObject::ScatterAndLine {
+        marker: Some(curvebook_palette::MarkerStyle {
+            shape: curvebook_palette::MarkerShape::Diamond,
+            size_pt: 9.5,
+            fill_mode: curvebook_palette::MarkerFillMode::Open,
+            fill_color: curvebook_palette::Rgba8::rgb(20, 90, 180),
+            stroke_color: curvebook_palette::Rgba8::rgb(20, 90, 180),
+            stroke_width_pt: 1.4,
+        }),
+        line: Some(curvebook_doc::ConnectingLineStyle {
+            kind: curvebook_doc::LineConnectionKind::PointToPoint,
+            dash_style: curvebook_palette::LineDashStyle::Dashed,
+            stroke_width_pt: 2.25,
+            color: curvebook_palette::Rgba8::rgb(20, 90, 180),
+        }),
+        area_fill: None,
+        replicate_lines: curvebook_doc::ReplicateLineMode::IndividualReplicateTrajectories,
+    };
+    exec(&mut app, "graph.setSeries", json!({ "sheet_id": "g-xy-40", "series_index": 0, "gdo": custom_gdo }))?;
+    let mut drv = make_sync_commit_driver(app, 1440.0, 960.0);
+    open_graph_inspector_human(&mut drv, &SheetId::new("g-xy-40"), "data")?;
+    ensure_inspector_advanced(&mut drv, "data")?;
+
+    let orig_gdo = gs(&drv, "g-xy-40")?.spec.series[0].gdo.clone();
+    click_studio_inspector(&mut drv, "inspector.graph.series_gdo.bar_replicates")?;
+    assert!(matches!(gs(&drv, "g-xy-40")?.spec.series[0].gdo, curvebook_doc::GraphicalDataObject::BarWithReplicates { .. }));
+    click_studio_inspector(&mut drv, "inspector.graph.series_gdo.scatter_line")?;
+    assert_eq!(gs(&drv, "g-xy-40")?.spec.series[0].gdo, orig_gdo, "Scatter -> Bar -> Scatter must restore exact series GDO");
+
+    click_studio_inspector(&mut drv, "inspector.graph.show_symbols")?;
+    assert!(matches!(gs(&drv, "g-xy-40")?.spec.series[0].gdo, curvebook_doc::GraphicalDataObject::ScatterAndLine { marker: None, .. }));
+    click_studio_inspector(&mut drv, "inspector.graph.show_symbols")?;
+    assert_eq!(gs(&drv, "g-xy-40")?.spec.series[0].gdo, orig_gdo, "Show symbols ON -> OFF -> ON must restore exact marker style");
+
+    // 2. Multivariate plot mode, color channel, and symbol size restore on A -> B -> A.
+    let mut mv_app = UiApp::new();
+    exec_batch(
+        &mut mv_app,
+        &[
+            (
+                "sheet.createData",
+                json!({ "sheet_id": "mv-st", "title": "MV", "kind": "multiple_variables", "cols": 3, "rows": 4, "auto_graph": false }),
+            ),
+            ("table.setCells", json!({ "sheet_id": "mv-st", "rows": [[1.0, 2.0, 5.0], [2.0, 4.0, 10.0], [3.0, 6.0, 15.0], [4.0, 8.0, 20.0]] })),
+            ("graph.create", json!({ "sheet_id": "g-mv-st", "data_sheet_id": "mv-st", "title": "MV Graph" })),
+        ],
+    )?;
+    let custom_enc = curvebook_doc::MultivariateGraphEncoding {
+        plot_mode: curvebook_doc::MultivariatePlotMode::CategoricalSummary {
+            gdo: curvebook_doc::GraphicalDataObject::BoxAndWhisker {
+                whiskers: curvebook_doc::WhiskerMethod::MinToMax,
+                fill_color: curvebook_palette::Rgba8::rgba(10, 120, 80, 200),
+                stroke_color: curvebook_palette::Rgba8::rgb(10, 120, 80),
+                show_outliers: false,
+                show_all_points: true,
+            },
+            y_error_bars: Some(curvebook_doc::ErrorBarSpec::default()),
+        },
+        x_column: 0,
+        y_column: 1,
+        color: curvebook_doc::ColorChannelMapping::Continuous {
+            column: 2,
+            ramp: curvebook_palette::ColorRamp::Named { id: curvebook_palette::ColormapId::Plasma, reversed: true },
+            domain_clamp: Some((2.0, 18.0)),
+        },
+        size: curvebook_doc::SizeChannelMapping::Variable { column: 2, min_radius_pt: 3.5, max_radius_pt: 19.0 },
+        label_column: None,
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    };
+    exec(&mut mv_app, "graph.setSpec", json!({ "sheet_id": "g-mv-st", "multivariate": custom_enc }))?;
+
+    let mut mv_drv = make_sync_commit_driver(mv_app, 1440.0, 960.0);
+    open_graph_inspector_human(&mut mv_drv, &SheetId::new("g-mv-st"), "data")?;
+    ensure_inspector_advanced(&mut mv_drv, "data")?;
+
+    let orig_enc = gs(&mv_drv, "g-mv-st")?.spec.multivariate.clone().ok_or("missing multivariate encoding")?;
+
+    // Plot mode: CategoricalSummary -> BubbleScatter -> CategoricalSummary
+    click_studio_inspector(&mut mv_drv, "inspector.graph.mv.plot_mode.bubble_scatter")?;
+    assert!(matches!(
+        gs(&mv_drv, "g-mv-st")?.spec.multivariate.as_ref().map(|e| &e.plot_mode),
+        Some(curvebook_doc::MultivariatePlotMode::BubbleScatter)
+    ));
+    click_studio_inspector(&mut mv_drv, "inspector.graph.mv.plot_mode.categorical_summary")?;
+    assert_eq!(
+        gs(&mv_drv, "g-mv-st")?.spec.multivariate.as_ref().map(|e| &e.plot_mode),
+        Some(&orig_enc.plot_mode),
+        "plot mode A -> B -> A must restore CategoricalSummary settings"
+    );
+
+    // Color channel: Continuous -> Categorical -> Constant -> Continuous
+    click_studio_inspector(&mut mv_drv, "inspector.graph.mv.color_categorical")?;
+    click_studio_inspector(&mut mv_drv, "inspector.graph.mv.color_constant")?;
+    click_studio_inspector(&mut mv_drv, "inspector.graph.mv.color_continuous")?;
+    assert_eq!(
+        gs(&mv_drv, "g-mv-st")?.spec.multivariate.as_ref().map(|e| &e.color),
+        Some(&orig_enc.color),
+        "color channel A -> B -> C -> A must restore Continuous ramp, column, and clamp"
+    );
+
+    // Symbol size: Variable -> Uniform -> Variable
+    click_studio_inspector(&mut mv_drv, "inspector.graph.mv.size_uniform")?;
+    click_studio_inspector(&mut mv_drv, "inspector.graph.mv.size_variable")?;
+    assert_eq!(
+        gs(&mv_drv, "g-mv-st")?.spec.multivariate.as_ref().map(|e| &e.size),
+        Some(&orig_enc.size),
+        "symbol size A -> B -> A must restore Variable column and radius range"
+    );
     Ok(())
 }

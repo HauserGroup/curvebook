@@ -382,7 +382,9 @@ fn top_chrome_tier2_adaptive_strips_all_sheet_contexts_and_overflow_menu() -> Te
         }
     }
     driver.run_settled();
-    assert!(wid_enabled(&driver, "toolbar.analyze")? && wid_enabled(&driver, "toolbar.new_graph")?);
+    // R27.4: When Navigator is expanded, nav.new.graphs owns quick New Graph (no toolbar.new_graph duplicate).
+    assert!(wid_enabled(&driver, "toolbar.analyze")? && wid_enabled(&driver, "nav.new.graphs")?);
+    assert_absent(&driver, &["toolbar.new_graph"], "data_nav_expanded");
     let app = &mut driver.state_mut().app;
     exec(app, "sheet.createData", json!({ "sheet_id": "ds-mv", "title": "Cohort MV", "kind": "multiple_variables", "cols": 3, "rows": 4 }))?;
     driver.run_settled();
@@ -392,22 +394,24 @@ fn top_chrome_tier2_adaptive_strips_all_sheet_contexts_and_overflow_menu() -> Te
     let rs_id = rs_out.payload["sheet_id"].as_str().ok_or("missing result sheet_id")?.to_owned();
     select_sheet(&mut driver.state_mut().app, &rs_id)?;
     driver.run_settled();
-    for wid in ["toolbar.edit_params", "toolbar.change_data", "toolbar.methods_report"] {
+    for wid in ["toolbar.edit_params", "toolbar.change_data"] {
         assert!(wid_enabled(&driver, wid)?, "ResultSheet `{wid}` disabled");
     }
+    assert_absent(&driver, &["toolbar.methods_report", "toolbar.diagnostics"], "result_r27_2");
     let cmds = [("graph.create", json!({ "sheet_id": "gs-col", "data_sheet_id": "ds-col" })), ("sheet.select", json!({ "sheet_id": "gs-col" }))];
     exec_all(&mut driver.state_mut().app, &cmds)?;
     driver.run_settled();
-    assert_present(&driver, &["toolbar.graph_type", "toolbar.format", "toolbar.export_figure"], "graph");
-    assert_absent(&driver, &["toolbar.axes", "toolbar.format_graph", "toolbar.export_svg"], "graph");
+    // R27.3: Toolbar Format is hidden while the expanded Graph Inspector shows formatting for the active graph.
+    assert_present(&driver, &["toolbar.graph_type", "toolbar.export_figure"], "graph");
+    assert_absent(&driver, &["toolbar.format", "toolbar.axes", "toolbar.format_graph", "toolbar.export_svg"], "graph");
     if let Some(info_id) = driver.state().app.document().info_sheets.first().map(|s| s.id.as_str().to_owned()) {
         let _ = driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": info_id }));
         driver.run_settled();
         assert!(wid_enabled(&driver, "toolbar.info_add_constant")?);
-        let ng = settled_widget(&driver, "toolbar.new_graph")?;
+        let ng = settled_widget(&driver, "nav.new.graphs")?;
         assert!(ng.command_id.as_deref() == Some("graph.create") && ng.enabled);
         let graphs_before = driver.state().app.document().graph_sheets.len();
-        driver.click_widget_id("toolbar.new_graph")?;
+        driver.click_widget_id("nav.new.graphs")?;
         assert_eq!(driver.state().app.document().graph_sheets.len(), graphs_before + 1);
         let _ = driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": info_id }));
         driver.run_settled();
@@ -418,7 +422,9 @@ fn top_chrome_tier2_adaptive_strips_all_sheet_contexts_and_overflow_menu() -> Te
     driver.run_settled();
     let cb = settled_widget(&driver, "toolbar.layout_composer")?;
     assert_eq!((cb.command_id.as_deref(), cb.label.as_str()), (Some("ui.layout.composer.open"), tr("en", "cmd.ui.layout.composer.open")));
-    assert_present(&driver, &["toolbar.rulers", "toolbar.canvas_preset", "toolbar.export_figure"], "layout");
+    // R27.3: Layout toolbar keeps Page Layout Composer and Export Figure; Rulers and Page Preset removed.
+    assert_present(&driver, &["toolbar.layout_composer", "toolbar.export_figure"], "layout");
+    assert_absent(&driver, &["toolbar.rulers", "toolbar.canvas_preset"], "layout");
     driver.set_viewport(ViewportMetrics::new(640.0, 420.0, 1.0));
     let _ = driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "ds-mv" }));
     driver.run_settled();
@@ -497,18 +503,18 @@ fn command_palette_keyboard_nav_fuzzy_search_backdrop_capture_and_discard_guard(
     assert_ne!(driver.state().app.egui_views.command_palette.selected_index, before_down);
     driver.press_egui_key(Key::ArrowUp, Modifiers::NONE);
     assert_eq!(driver.state().app.egui_views.command_palette.selected_index, before_down);
-    driver.state_mut().app.egui_views.command_palette.query = String::from("New Data Table");
+    driver.state_mut().app.egui_views.command_palette.query = String::from("New Page Layout");
     driver.run_settled();
     let st = driver.state_mut();
     (st.discard_next_frame, st.discard_passes, st.settled_passes) = (true, 0, 0);
-    let (sheets_before, undo_before) = (driver.state().app.document().data_sheets.len(), driver.state().app.session().undo_depth());
+    let (layouts_before, undo_before) = (driver.state().app.document().layout_sheets.len(), driver.state().app.session().undo_depth());
     driver.press_egui_key(Key::Enter, Modifiers::NONE);
     assert!(driver.state().discard_passes >= 1);
-    assert_eq!((driver.state().app.document().data_sheets.len(), driver.state().app.session().undo_depth()), (sheets_before, undo_before));
+    assert_eq!((driver.state().app.document().layout_sheets.len(), driver.state().app.session().undo_depth()), (layouts_before, undo_before));
     driver.run_settled();
-    assert_eq!(driver.state().app.document().data_sheets.len(), sheets_before);
+    assert_eq!(driver.state().app.document().layout_sheets.len(), layouts_before);
     driver.press_egui_key(Key::Enter, Modifiers::NONE);
-    assert_eq!((driver.state().app.document().data_sheets.len(), driver.state().app.session().undo_depth()), (sheets_before + 1, undo_before + 1));
+    assert_eq!((driver.state().app.document().layout_sheets.len(), driver.state().app.session().undo_depth()), (layouts_before + 1, undo_before + 1));
     Ok(())
 }
 
@@ -693,8 +699,15 @@ fn check_menu_container(nodes: &[CuratedMenuNode], locale: &str, path: &str, glo
                 {
                     return Err(format!("jargon `{bad}` in `{}`", tip.localized_label));
                 }
-                let no_ell = |s: &str| !s.ends_with("...") && !s.ends_with('…');
-                ensure(no_ell(tip.localized_label) && no_ell(tip.label), format!("R20.15 ellipsis on `{}` ({locale})", tip.command_id))?;
+                let wants_ell = curvebook_ui_egui::menus::command_needs_more_input(tip.command_id);
+                ensure(
+                    !tip.localized_label.ends_with("...") && !tip.label.ends_with("..."),
+                    format!("I6.3 ASCII ellipsis on `{}` ({locale})", tip.command_id),
+                )?;
+                ensure(
+                    tip.localized_label.ends_with('…') == wants_ell && tip.label.ends_with('…') == wants_ell,
+                    format!("I6.3 ellipsis mismatch on `{}` ({locale}): `{}` / `{}`", tip.command_id, tip.localized_label, tip.label),
+                )?;
             }
             CuratedMenuNode::Submenu { id, title, children, .. } => {
                 ensure(labels.insert(title.clone()), format!("dup submenu `{title}` in `{path}` ({locale})"))?;
@@ -791,7 +804,7 @@ fn r15_8_curated_menu_bar_hygiene_and_parity() -> TestRes {
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     driver.click_widget_id("menu.data")?;
     let (rand_e, samp_e) = (settled_widget(&driver, "menu.ui.table.randomizeGroups")?, settled_widget(&driver, "menu.ui.table.randomSampleRows")?);
-    assert_eq!((rand_e.label.as_str(), samp_e.label.as_str(), rand_e.enabled, samp_e.enabled), ("Randomize Groups", "Sample Rows", true, true));
+    assert_eq!((rand_e.label.as_str(), samp_e.label.as_str(), rand_e.enabled, samp_e.enabled), ("Randomize Groups…", "Sample Rows…", true, true));
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     assert_eq!(driver.state().last_intent_error, None);
     for &loc in LOCALES {
@@ -804,9 +817,9 @@ fn r15_8_curated_menu_bar_hygiene_and_parity() -> TestRes {
         }
         let edit_sec = win_sections.iter().find(|s| s.menu_key == "menu.edit").ok_or("missing menu.edit")?;
         let settings = edit_sec.flat_actions().into_iter().find(|i| i.command_id == "app.preferences").ok_or("missing app.preferences")?;
-        assert!(!settings.localized_label.contains("...") && !settings.localized_label.contains('…'));
+        assert!(!settings.localized_label.contains("...") && settings.localized_label.ends_with('…'));
         if loc == "en" {
-            assert_eq!(settings.localized_label, "Settings");
+            assert_eq!(settings.localized_label, "Settings…");
         }
         let mut mac_app = UiApp::new();
         (mac_app.locale, mac_app.host_draws_menu_bar) = (loc.to_owned(), true);
@@ -851,7 +864,7 @@ fn layout_metrics_canonical_scale_motion_cap_and_style_tokens() {
     assert_eq!((m.space_xxs, m.space_xs, m.space_sm, m.space_md, m.space_lg, m.space_xl, m.space_xxl), (2.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0));
     let fs = (m.font_ui_small_pt, m.font_grid_numeral_pt, m.font_ui_body_pt, m.font_ui_section_pt, m.font_ui_title_pt, m.font_ui_display_pt);
     assert_eq!(fs, (11.5, 13.0, 13.0, 13.0, 15.0, 18.0));
-    assert_eq!((m.radius_sm, m.radius_md, m.radius_lg), (2, 4, 6));
+    assert_eq!((m.radius_sm, m.radius_md, m.radius_lg), (3, 6, 8));
     assert!((m.max_motion_sec - 0.15).abs() < 1e-6);
     let tokens = Tokens::for_mode(UiThemeMode::Light);
     let mut style = egui::Style { animation_time: 0.25, ..Default::default() };
@@ -867,7 +880,12 @@ fn layout_metrics_canonical_scale_motion_cap_and_style_tokens() {
         assert_eq!(style.text_styles[&ts].size, sz);
     }
     let vis = (style.visuals.window_corner_radius, style.visuals.widgets.inactive.corner_radius, style.visuals.widgets.hovered.bg_stroke);
-    assert_eq!(vis, (egui::CornerRadius::same(6), egui::CornerRadius::same(4), egui::Stroke::new(1.0, tokens.hover_border)));
+    // Light/Dark: hover reaches only inputs, in the neutral input border (V6.3); HighContrast keeps the hover boundary (V2.10).
+    assert_eq!(vis, (egui::CornerRadius::same(8), egui::CornerRadius::same(6), egui::Stroke::new(1.0, tokens.input_border)));
+    let hc = Tokens::for_mode(UiThemeMode::HighContrast);
+    let mut hc_style = egui::Style::default();
+    hc.configure_style(&mut hc_style);
+    assert_eq!(hc_style.visuals.widgets.hovered.bg_stroke, egui::Stroke::new(1.0, hc.hover_border));
     let mut reduced = egui::Style { animation_time: 0.0, ..Default::default() };
     tokens.configure_style(&mut reduced);
     assert_eq!(reduced.animation_time, 0.0);
@@ -1672,7 +1690,7 @@ fn human_path_edit_multiplicity_method_dropdown() -> TestRes {
     select_sheet(&mut app, "res-anova")?;
     app.sync_views();
     let mut driver = make_default_driver(app);
-    driver.press_key("P", KeyModifiers { meta: true, shift: true, ..Default::default() })?;
+    driver.press_key("P", KeyModifiers { meta: true, alt: true, ..Default::default() })?;
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
     let entry = settled_widget(&driver, "edit.multiplicity_method")?.clone();
     assert_eq!((entry.role.as_str(), entry.z_layer, entry.label.as_str()), ("combobox", ZLayer::ModalDialog, "Tukey HSD"));
@@ -2784,7 +2802,7 @@ fn fa_sec16_03_shell_and_leading_dock_shortcuts_honor_registry_rebindings_and_un
             .iter()
             .any(|it| matches!(it, UiIntent::CanvasPaste { target_sheet_id, .. } if target_sheet_id.as_str() == "g-2"))
     );
-    ui_cmd(&mut paste_app, "ui.shortcut.set", json!({ "command_id": "table.paste", "combo": "" }))?;
+    ui_cmd(&mut paste_app, "ui.shortcut.set", json!({ "command_id": "edit.paste", "combo": "" }))?;
     let _ = ui_cmd(&mut paste_app, "ui.shortcut.set", json!({ "command_id": "edit.pasteImage", "combo": "" }));
     assert!(!collect_cmd_v_intents(&paste_app).iter().any(|it| matches!(it, UiIntent::CanvasPaste { .. })));
     Ok(())
@@ -3047,8 +3065,10 @@ fn fa_sec16_12_leading_dock_i18n_frozen_convert_and_drag_title() -> TestRes {
     assert_eq!(app.set_locale("de"), "de");
     app.sync_views();
     let mut driver = make_merge_driver(app, 1280.0, 760.0);
-    let new_data = widget_label(&driver, "nav.new.data")?;
-    assert!(new_data == format!("+ {}", tr("de", "menu.insert.new_data_table")) && !new_data.contains("New Data"));
+    // R27.4: Navigator creation bottom row nav.new.data is removed; check localized Graphs header button instead.
+    assert!(driver.frame_meta().find_by_widget_id("nav.new.data").is_none());
+    let new_graph = widget_label(&driver, "nav.new.graphs")?;
+    assert!(new_graph == tr("de", "menu.insert.new_graph") && !new_graph.contains("New Graph"));
     rclick_wid(&mut driver, "nav.sheet.ds-xy")?;
     for (wid, key) in [("nav.ctx.convert_archetype", "cmd.ui.table.convertArchetype.open"), ("nav.ctx.rename", "cmd.sheet.rename")] {
         let e = settled_widget(&driver, wid)?;

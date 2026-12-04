@@ -123,9 +123,12 @@ impl ShortcutRegistry {
                 },
             );
         }
-        for (id, label, shortcut) in
-            [("app.preferences", "Settings", "Cmd+,"), ("window.close", "Close Window", "Cmd+W"), ("app.quit", "Quit", "Cmd+Q")]
-        {
+        for (id, label, shortcut) in [
+            ("app.preferences", "Settings", "Cmd+,"),
+            ("window.close", "Close Window", "Cmd+W"),
+            ("app.quit", "Quit", "Cmd+Q"),
+            ("edit.paste", "Paste", "Cmd+V"),
+        ] {
             let normalized = normalize_shortcut_combo(shortcut).unwrap_or_else(|_| shortcut.to_owned());
             bindings.insert(
                 id.to_owned(),
@@ -675,7 +678,10 @@ mod tests {
             ("ui.navigator.toggle", "Cmd+B"),
             ("ui.family.toggle", "Cmd+Shift+L"),
             ("sheet.createData", "Cmd+Shift+T"),
-            ("ui.editParams.open", "Cmd+Shift+P"),
+            ("ui.editParams.open", "Cmd+Alt+P"),
+            ("ui.changeGraphType.open", "Cmd+Alt+G"),
+            ("ui.import.data.open", "Cmd+Alt+I"),
+            ("table.paste", "Cmd+Shift+V"),
             ("ui.zoom.in", "Cmd+="),
             ("ui.zoom.out", "Cmd+-"),
             ("ui.zoom.fitSheet", "Cmd+0"),
@@ -684,10 +690,17 @@ mod tests {
             assert_eq!(reg.active_combo(cmd_id), Some(expected), "unexpected shortcut for `{cmd_id}`");
             assert_eq!(reg.find_conflict(expected, Some(cmd_id)), None, "conflict on `{cmd_id}` = `{expected}`");
         }
-        assert_eq!(reg.handle_key_combo("Cmd+T"), None, "Cmd+T overload must remain retired");
+        // I2.2: System-reserved shortcuts must not be taken by default bindings.
+        for reserved in ["Cmd+Shift+P", "Cmd+Shift+G", "Cmd+I", "Cmd+T"] {
+            assert_eq!(reg.handle_key_combo(reserved), None, "I2.2 reserved shortcut `{reserved}` must not be bound by default");
+        }
         assert_eq!(format_shortcut_for_os("Cmd+,", true), "⌘,");
         assert_eq!(format_shortcut_for_os("Cmd+,", false), "Ctrl+,");
-        assert_eq!(format_shortcut_for_os("Cmd+Shift+P", true), "⇧⌘P");
-        assert_eq!(format_shortcut_for_os("Cmd+Shift+P", false), "Ctrl+Shift+P");
+        assert_eq!(format_shortcut_for_os("Cmd+Alt+P", true), "⌥⌘P");
+        assert_eq!(format_shortcut_for_os("Cmd+Alt+P", false), "Ctrl+Alt+P");
+        // I2.5: Column selection must not use Ctrl+Space on macOS.
+        assert!(!crate::egui_shell::data_grid::shortcuts::is_column_select_space_for_os(true, true, false, false, false));
+        assert!(crate::egui_shell::data_grid::shortcuts::is_column_select_space_for_os(true, false, true, true, false));
+        assert!(crate::egui_shell::data_grid::shortcuts::is_column_select_space_for_os(false, true, false, false, false));
     }
 }

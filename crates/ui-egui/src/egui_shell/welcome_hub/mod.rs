@@ -839,22 +839,14 @@ fn render_glyph_row_button(
     };
     let radius = CornerRadius::same(tokens.metrics.radius_md);
     if bordered_idle {
-        let border = if !spec.enabled {
-            tokens.divider
-        } else if spec.selected {
-            tokens.accent
-        } else if resp.hovered() {
-            tokens.hover_border
-        } else {
-            tokens.button_border
-        };
-        ui.painter().rect(rect, radius, bg, Stroke::new(1.0, border), StrokeKind::Inside);
+        let stroke = super::widgets::control_stroke(tokens, spec.enabled, spec.selected, resp.hovered());
+        ui.painter().rect(rect, radius, bg, stroke, StrokeKind::Inside);
     } else {
         if bg != Color32::TRANSPARENT {
             ui.painter().rect_filled(rect, radius, bg);
         }
         if spec.selected {
-            ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, tokens.accent), StrokeKind::Inside);
+            ui.painter().rect_stroke(rect, radius, super::widgets::control_stroke(tokens, spec.enabled, true, false), StrokeKind::Inside);
         }
     }
 
@@ -1117,7 +1109,7 @@ fn render_int_stepper(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspec
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let lbl_w = (ui.available_width() - 96.0).max(40.0);
-        super::ui_kit::plain_clipped_label(ui, label, lbl_w, 22.0, FontId::proportional(11.5), tokens.text_primary, false);
+        super::ui_kit::plain_clipped_label(ui, label, lbl_w, 22.0, FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_primary, false);
 
         if render_action_button(
             ui,
@@ -1138,7 +1130,7 @@ fn render_int_stepper(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspec
         {
             out -= 1;
         }
-        render_plain_clipped_label_w(ui, &out.to_string(), 32.0, FontId::proportional(11.5), tokens.text_strong);
+        render_plain_clipped_label_w(ui, &out.to_string(), 32.0, FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_strong);
         if render_action_button(
             ui,
             tokens,

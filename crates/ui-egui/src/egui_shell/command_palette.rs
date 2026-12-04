@@ -1,6 +1,7 @@
 //! Native `egui` `Cmd/Ctrl+K` Command Palette modal overlay (`docs/planning/gui-layout-spec.md` §3, `R15.3`).
 
 use curvebook_math::SafeClamp;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -62,32 +63,133 @@ pub struct CommandPaletteFrameReport {
     pub match_count: usize,
 }
 
+/// Collect each command's verbatim localized menu label from [`crate::menus::curated_menu_bar`]
+/// (`docs/interface-design.md` I6.1).
+fn curated_menu_labels(app: &UiApp) -> HashMap<&'static str, &'static str> {
+    let mut map = HashMap::new();
+    for sec in crate::menus::curated_menu_bar(app) {
+        for tip in sec.flat_actions() {
+            map.entry(tip.command_id).or_insert(tip.localized_label);
+        }
+    }
+    // Include OS-adaptive app-menu items (`app.preferences`, `app.about`, `app.quit`) even when
+    // `app.host_draws_menu_bar == true` on macOS, so the Command Palette always shows their
+    // verbatim menu label.
+    map.entry("app.preferences").or_insert(app.tr("menu.edit.settings"));
+    map.entry("app.about").or_insert(app.tr("menu.help.about"));
+    map.entry("app.quit").or_insert(app.tr("menu.file.quit"));
+    map
+}
+
+fn fuzzy_subsequence_match(query_lower: &str, haystack_lower: &str) -> bool {
+    if query_lower.is_empty() {
+        return true;
+    }
+    let mut chars = query_lower.chars();
+    let Some(mut target) = chars.next() else {
+        return true;
+    };
+    for ch in haystack_lower.chars() {
+        if ch == target {
+            if let Some(next) = chars.next() {
+                target = next;
+            } else {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Filter and rank live Engine + UI commands matching `query` via `app.canvas_dialogs.command_palette`.
 ///
-/// Parameterised commands that have a dialog or active-sheet route are retained and dispatched
-/// through that route; low-level parameterised commands that cannot run from `{}` without extra
-/// interactive arguments are hidden (`R15-GUI-18`).
+/// Every command surfaced in the curated menu bar displays its verbatim localized menu label
+/// (`docs/interface-design.md` I6.1). Parameterised commands that have a dialog or active-sheet
+/// route are retained and dispatched through that route; low-level parameterised commands that
+/// cannot run from `{}` without extra interactive arguments are hidden (`R15-GUI-18`).
 #[must_use]
 pub fn filter_palette_commands(app: &UiApp, query: &str, max_rows: usize) -> Vec<CommandPaletteRow> {
+    let menu_labels = curated_menu_labels(app);
     let mut palette = app.canvas_dialogs.command_palette.clone();
-    palette.query = query.to_owned();
     palette.sync_shortcuts(&app.shortcuts);
-    palette
-        .matches_with_shortcuts(Some(app.session()), &app.shortcuts)
-        .into_iter()
-        .filter(|entry| entry.id == "sheet.delete" || resolve_palette_route(app, entry.id, matches!(entry.origin, CommandOrigin::Ui)).is_some())
-        .take(max_rows.max(1))
-        .map(|entry| CommandPaletteRow {
+
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        palette.query.clear();
+        return palette
+            .matches_with_shortcuts(Some(app.session()), &app.shortcuts)
+            .into_iter()
+            .filter(|entry| entry.id == "sheet.delete" || resolve_palette_route(app, entry.id, matches!(entry.origin, CommandOrigin::Ui)).is_some())
+            .take(max_rows.max(1))
+            .map(|entry| {
+                let label = menu_labels.get(entry.id).copied().unwrap_or_else(|| entry.localized_label(&app.locale)).to_owned();
+                CommandPaletteRow {
+                    command_id: entry.id.to_owned(),
+                    label,
+                    menu_path: entry.menu_path.to_owned(),
+                    shortcut: entry.shortcut,
+                    summary: entry.summary.to_owned(),
+                    beginner: entry.beginner.to_owned(),
+                    enabled: entry.enabled && entry.id != "ui.result.applyRemediation",
+                    is_ui_command: matches!(entry.origin, CommandOrigin::Ui),
+                }
+            })
+            .collect();
+    }
+
+    // First run the existing ranked matcher, then also include any command whose verbatim menu
+    // label matches `query` (so searching e.g. "Figure…" or "Gallery" or "Family Pane" always
+    // finds the command even when its underlying command spec label differs).
+    palette.query = query.to_owned();
+    let direct_hits = palette.matches_with_shortcuts(Some(app.session()), &app.shortcuts);
+    let mut seen: std::collections::HashSet<&'static str> = std::collections::HashSet::with_capacity(direct_hits.len());
+    let mut rows: Vec<CommandPaletteRow> = Vec::new();
+    for entry in direct_hits {
+        if !(entry.id == "sheet.delete" || resolve_palette_route(app, entry.id, matches!(entry.origin, CommandOrigin::Ui)).is_some()) {
+            continue;
+        }
+        seen.insert(entry.id);
+        let label = menu_labels.get(entry.id).copied().unwrap_or_else(|| entry.localized_label(&app.locale)).to_owned();
+        rows.push(CommandPaletteRow {
             command_id: entry.id.to_owned(),
-            label: entry.localized_label(&app.locale).to_owned(),
+            label,
             menu_path: entry.menu_path.to_owned(),
             shortcut: entry.shortcut,
             summary: entry.summary.to_owned(),
             beginner: entry.beginner.to_owned(),
             enabled: entry.enabled && entry.id != "ui.result.applyRemediation",
             is_ui_command: matches!(entry.origin, CommandOrigin::Ui),
-        })
-        .collect()
+        });
+    }
+
+    let q_low = trimmed.to_lowercase();
+    palette.query.clear();
+    for entry in palette.matches_with_shortcuts(Some(app.session()), &app.shortcuts) {
+        if seen.contains(entry.id) {
+            continue;
+        }
+        if !(entry.id == "sheet.delete" || resolve_palette_route(app, entry.id, matches!(entry.origin, CommandOrigin::Ui)).is_some()) {
+            continue;
+        }
+        let Some(&menu_label) = menu_labels.get(entry.id) else {
+            continue;
+        };
+        if fuzzy_subsequence_match(&q_low, &menu_label.to_lowercase()) {
+            rows.push(CommandPaletteRow {
+                command_id: entry.id.to_owned(),
+                label: menu_label.to_owned(),
+                menu_path: entry.menu_path.to_owned(),
+                shortcut: entry.shortcut,
+                summary: entry.summary.to_owned(),
+                beginner: entry.beginner.to_owned(),
+                enabled: entry.enabled && entry.id != "ui.result.applyRemediation",
+                is_ui_command: matches!(entry.origin, CommandOrigin::Ui),
+            });
+        }
+    }
+
+    rows.truncate(max_rows.max(1));
+    rows
 }
 
 /// Render the unified `Cmd/Ctrl+K` Command Palette overlay (`ZLayer::ModalDialog`) with `100%`
@@ -382,9 +484,9 @@ fn render_palette_scope_pills(ui: &mut egui::Ui, query: &mut String, tokens: &To
             let selected = active_scope == scope;
             let fill = if selected { tokens.accent_strong } else { tokens.surface_bg };
             let fg = if selected { tokens.on_accent } else { tokens.text_muted };
-            let stroke = if selected { Stroke::new(1.0, tokens.accent) } else { Stroke::new(1.0, tokens.border) };
+            let stroke = super::widgets::control_stroke(tokens, true, selected, false);
             let resp = ui.add(
-                egui::Button::new(egui::RichText::new(label).size(11.0).color(fg))
+                egui::Button::new(egui::RichText::new(label).size(tokens.metrics.font_ui_small_pt).color(fg))
                     .fill(fill)
                     .stroke(stroke)
                     .corner_radius(CornerRadius::same(10))
@@ -420,7 +522,7 @@ pub(crate) fn paint_inline_ghost_completion(ui: &egui::Ui, text_edit_resp: &egui
     if typed_query.is_empty() || ghost_suffix.is_empty() {
         return;
     }
-    let font_id = ui.style().text_styles.get(&egui::TextStyle::Body).cloned().unwrap_or_else(|| FontId::proportional(13.0));
+    let font_id = ui.style().text_styles.get(&egui::TextStyle::Body).cloned().unwrap_or_else(|| FontId::proportional(tokens.metrics.font_ui_body_pt));
     let typed_galley = ui.painter().layout_no_wrap(typed_query.to_owned(), font_id.clone(), tokens.text_primary);
     let ghost_color = tokens.text_muted.gamma_multiply(0.65);
     let inner_clip = text_edit_resp.rect.shrink2(Vec2::new(4.0, 2.0)).intersect(ui.clip_rect());
@@ -430,7 +532,7 @@ pub(crate) fn paint_inline_ghost_completion(ui: &egui::Ui, text_edit_resp: &egui
         return;
     }
     let (ghost_galley, _) = layout_palette_line(ui.painter(), ghost_suffix, avail_w, ghost_color, font_id.size);
-    let pos = Pos2::new(start_x, text_edit_resp.rect.center().y - ghost_galley.size().y * 0.5);
+    let pos = Pos2::new(start_x, super::ui_kit::centered_singleline_text_y(text_edit_resp.rect, &ghost_galley));
     ui.painter().with_clip_rect(inner_clip).galley(pos, ghost_galley, ghost_color);
 }
 
@@ -487,13 +589,12 @@ pub(crate) fn layout_highlighted_search_title(
     (galley, ellipsized)
 }
 
-fn category_badge_colors(kind: UnifiedSearchKind, tokens: &Tokens) -> (Color32, Color32) {
+const fn category_badge_tone(kind: UnifiedSearchKind) -> crate::egui_shell::ui_kit::StatusBadgeTone {
+    use crate::egui_shell::ui_kit::StatusBadgeTone;
     match kind {
-        UnifiedSearchKind::Recent => (tokens.panel_bg, tokens.text_muted),
-        UnifiedSearchKind::Sheet => (tokens.surface_recessed, tokens.text_strong),
-        UnifiedSearchKind::Analysis | UnifiedSearchKind::Equation => (tokens.link_green.gamma_multiply(0.16), tokens.link_green),
-        UnifiedSearchKind::Column => (tokens.warning.gamma_multiply(0.18), tokens.warning),
-        UnifiedSearchKind::Command => (tokens.hover_bg, tokens.text_primary),
+        UnifiedSearchKind::Analysis | UnifiedSearchKind::Equation => StatusBadgeTone::Provenance,
+        UnifiedSearchKind::Column => StatusBadgeTone::Warning,
+        UnifiedSearchKind::Recent | UnifiedSearchKind::Sheet | UnifiedSearchKind::Command => StatusBadgeTone::Neutral,
     }
 }
 
@@ -503,17 +604,18 @@ pub(crate) fn paint_unified_search_row_content(ui: &egui::Ui, rect: Rect, item: 
     let row_clip = rect.shrink2(Vec2::new(4.0, 2.0)).intersect(ui.clip_rect());
     let painter = ui.painter().with_clip_rect(row_clip);
 
-    // 1. Category badge on the left
-    let (badge_bg, badge_fg) = category_badge_colors(item.kind, tokens);
-    let (badge_galley, _) = layout_palette_line(ui.painter(), &item.category_badge, 66.0, badge_fg, 10.5);
-    let badge_w = (badge_galley.size().x + 10.0).clamp_or_lo(42.0, 72.0);
+    // 1. Category badge on the left (canonical `status_badge` tint + HighContrast outline)
+    let badge_tone = category_badge_tone(item.kind);
+    let (badge_fg, _) = badge_tone.colors(tokens);
+    let (badge_galley, _) = layout_palette_line(ui.painter(), &item.category_badge, 66.0, badge_fg, tokens.metrics.font_ui_small_pt);
+    let badge_w = (badge_galley.size().x + tokens.metrics.space_sm * 2.0).clamp_or_lo(42.0, 72.0);
     let badge_h = 18.0;
     let badge_rect = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.center().y - badge_h * 0.5), Vec2::new(badge_w, badge_h));
-    painter.rect_filled(badge_rect, CornerRadius::same(4), badge_bg);
-    painter.galley(
-        Pos2::new(badge_rect.center().x - badge_galley.size().x * 0.5, badge_rect.center().y - badge_galley.size().y * 0.5),
-        badge_galley,
-        badge_fg,
+    crate::egui_shell::ui_kit::paint_status_badge_in_rect(
+        &painter,
+        badge_rect,
+        tokens,
+        crate::egui_shell::ui_kit::StatusBadgeSpec::new(&item.category_badge, badge_tone),
     );
 
     // 2. Optional trailing shortcut pill on the right
@@ -919,7 +1021,7 @@ fn resolve_palette_dialog_engine_route(doc: &ProjectDocument, command_id: &str) 
         "ui.import.data.open" | "table.importCsv" | "table.importXlsx" => Some(PaletteCommandRoute::DirectIntent(
             UiIntent::RequestSpreadsheetImport(crate::SpreadsheetImportRequest::choose_file(crate::SpreadsheetImportTrigger::CommandPalette)),
         )),
-        "project.instantiateTemplate" => Some(PaletteCommandRoute::DirectIntent(UiIntent::SetLauncherOpen { open: true })),
+        "project.instantiateTemplate" | "sheet.createData" => Some(PaletteCommandRoute::DirectIntent(UiIntent::SetLauncherOpen { open: true })),
         "project.createCheckpoint" | "project.listCheckpoints" | "project.restoreCheckpoint" | "project.deleteCheckpoint" => {
             Some(PaletteCommandRoute::DirectIntent(UiIntent::OpenCheckpointsDialog))
         }

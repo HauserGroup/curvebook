@@ -2247,7 +2247,7 @@ fn egui_cmd_t_opens_anova_modal_and_predicates_r1_to_r9_behave_cleanly() -> Resu
     app.sync_views();
     let mut driver = make_shell_driver(app, metrics);
 
-    driver.press_key("P", KeyModifiers { meta: true, shift: true, ..Default::default() })?;
+    driver.press_key("P", KeyModifiers { meta: true, alt: true, ..Default::default() })?;
     let da = HybridCoexistenceArbiter::evaluate(&driver.state().app, false);
     assert_eq!((da.modal_surface, da.modal_backdrop_active), (HybridModalSurface::EguiOneWayAnova, true));
     let dlg = driver.state_mut().app.inspect_egui_shell_snapshot(metrics, Some("dialog"), true).dialog.ok_or("missing dialog")?;

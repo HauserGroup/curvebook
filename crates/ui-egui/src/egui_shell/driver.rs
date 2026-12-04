@@ -477,16 +477,40 @@ fn rects_intersect_beyond(a: Rect, b: Rect, tol: f32) -> bool {
 
 /// Check rendered text runs for unclipped bleed outside their clip rects and viewport bounds.
 #[must_use]
+/// Check rendered text runs for unclipped bleed beyond their clip rect or viewport.
 pub fn check_rendered_text_bleed(runs: &[RenderedTextRun], viewport_rect: Rect, policy: TextBleedPolicy) -> Vec<ParityViolation> {
+    check_rendered_text_bleed_with_meta(runs, None, viewport_rect, policy)
+}
+
+fn check_rendered_text_bleed_with_meta(
+    runs: &[RenderedTextRun],
+    meta: Option<&FrameInspectMeta>,
+    viewport_rect: Rect,
+    policy: TextBleedPolicy,
+) -> Vec<ParityViolation> {
     let mut violations = Vec::new();
     for run in runs {
         if run.ellipsized || run.text_rect.width() <= 0.0 || run.text_rect.height() <= 0.0 {
             continue;
         }
-        let h_bleed = run.text_rect.left() < run.clip_rect.left() - BLEED_TOLERANCE_PT
+        let mut h_bleed = run.text_rect.left() < run.clip_rect.left() - BLEED_TOLERANCE_PT
             || run.text_rect.right() > run.clip_rect.right() + BLEED_TOLERANCE_PT
             || run.text_rect.left() < viewport_rect.left() - BLEED_TOLERANCE_PT
             || run.text_rect.right() > viewport_rect.right() + BLEED_TOLERANCE_PT;
+        // R27.5: numeric and CI `gridcell` values never elide with `"…"`; instead, when a column
+        // straddles or exceeds a horizontal `ScrollArea` viewport, the text stays strictly inside
+        // its own `unclipped_rect` while the GPU clips it to `clipped_rect` for smooth panning.
+        if h_bleed
+            && policy == TextBleedPolicy::AllowVerticalScrollClip
+            && let Some(m) = meta
+            && m.entries.iter().any(|e| {
+                e.role == "gridcell"
+                    && e.clipped_rect.expand(BLEED_TOLERANCE_PT).contains_rect(run.clip_rect)
+                    && e.unclipped_rect.expand(BLEED_TOLERANCE_PT).contains_rect(run.text_rect)
+            })
+        {
+            h_bleed = false;
+        }
         let v_bleed = match policy {
             TextBleedPolicy::StrictAllEdges => {
                 run.text_rect.top() < run.clip_rect.top() - BLEED_TOLERANCE_PT
@@ -537,10 +561,11 @@ pub fn verify_egui_frame_parity(
     violations.extend(check_clickable_partial_non_overlap(meta));
     violations.extend(check_wcag_258_target_size(meta));
     violations.extend(check_single_primary_per_region(meta));
+    violations.extend(check_duplicate_workspace_controls(meta));
 
     let text_runs = extract_rendered_text_runs(shapes);
     let checked_text_runs = text_runs.len();
-    violations.extend(check_rendered_text_bleed(&text_runs, viewport_rect, policy));
+    violations.extend(check_rendered_text_bleed_with_meta(&text_runs, Some(meta), viewport_rect, policy));
     violations.extend(check_popup_geometry_invariants(meta, &text_runs, viewport_rect));
     violations.extend(check_button_no_trailing_ellipsis(meta));
 
@@ -552,9 +577,11 @@ fn is_in_progress_ellipsis_label(label: &str) -> bool {
     matches!(trimmed, "Listening…" | "Listening..." | "Solving…" | "Solving..." | "Solving design parameters…" | "Solving design parameters...")
 }
 
-/// Enforce `R20.15` Option B: non-ellipsized action buttons and menu items must not end in
-/// trailing `"…"` or `"..."`, reserving `…` strictly for truncated text (`ellipsized == true`),
-/// overflow triggers (`"⋯"`), and active progress copy (`"Listening…"`, `"Solving…"`).
+/// Enforce `docs/interface-design.md` I6.3: non-ellipsized action buttons and menu items must
+/// never end in ASCII `"..."`, and may end in Unicode `"…"` (U+2026) only when:
+/// - runtime text truncation occurred (`ellipsized == true`),
+/// - the label is an overflow trigger (`"⋯"`) or active progress copy (`"Listening…"`, `"Solving…"`), or
+/// - the control invokes a dialog/input-gathering command (`command_needs_more_input`).
 #[must_use]
 pub fn check_button_no_trailing_ellipsis(meta: &FrameInspectMeta) -> Vec<ParityViolation> {
     let mut violations = Vec::new();
@@ -570,15 +597,29 @@ pub fn check_button_no_trailing_ellipsis(meta: &FrameInspectMeta) -> Vec<ParityV
         if trimmed.starts_with('⋯') || is_in_progress_ellipsis_label(trimmed) {
             continue;
         }
-        if trimmed.ends_with('…') || trimmed.ends_with("...") {
+        if trimmed.ends_with("...") {
             violations.push(ParityViolation {
                 widget_id: entry.widget_id.clone(),
                 check: String::from("button_trailing_ellipsis"),
                 detail: format!(
-                    "non-ellipsized {} `{}` has prohibited trailing ellipsis in label `{}` (`R20.15`)",
+                    "non-ellipsized {} `{}` uses ASCII `...` instead of Unicode `…` in label `{}` (`I6.3`)",
                     entry.role, entry.widget_id, entry.label
                 ),
             });
+            continue;
+        }
+        if trimmed.ends_with('…') {
+            let opens_dialog = entry.command_id.as_deref().is_some_and(crate::menus::command_needs_more_input);
+            if !opens_dialog {
+                violations.push(ParityViolation {
+                    widget_id: entry.widget_id.clone(),
+                    check: String::from("button_trailing_ellipsis"),
+                    detail: format!(
+                        "non-ellipsized {} `{}` has spurious trailing ellipsis in label `{}` (`I6.3`)",
+                        entry.role, entry.widget_id, entry.label
+                    ),
+                });
+            }
         }
     }
     violations
@@ -1220,6 +1261,206 @@ pub fn check_single_primary_per_region(meta: &FrameInspectMeta) -> Vec<ParityVio
                 widget_id: String::from(ids[0]),
                 check: String::from("single_primary_action"),
                 detail: format!("region {region:?} exposes {} Primary actions (expected <= 1): {ids:?}", ids.len()),
+            });
+        }
+    }
+    violations
+}
+
+/// Explicitly documented U10 intentional exceptions (`docs/evidence/user-interface.md`, `R27.1` 1b).
+///
+/// Each entry pairs `(widget_id_or_prefix, command_id, is_prefix, reason)` for a control that
+/// intentionally shares a command ID with another visible control on the same workspace surface.
+const DUPLICATE_CONTROL_EXEMPTIONS: &[(&str, &str, bool, &str)] = &[
+    (
+        "result.diagnostic_banner.constraints",
+        "ui.editParams.open",
+        false,
+        "contextual remediation trigger routing directly to parameter constraints on nonlinear identifiability warning (R27.1/R27.2)",
+    ),
+    (
+        "result.ambiguity_callout.constraints",
+        "ui.editParams.open",
+        false,
+        "contextual remediation trigger routing to constraints on non-nonlinear ambiguity callout (R27.1/R27.2)",
+    ),
+    ("result.failed.edit_params", "ui.editParams.open", false, "inline failure-recovery action next to failed-analysis error message (R27.1/R27.2)"),
+    (
+        "result.imported.rerun_analysis",
+        "ui.analyze.open",
+        false,
+        "inline remediation action on read-only imported result snapshots to re-run as a CurveBook analysis (R27.1/R27.2)",
+    ),
+    ("welcome.", "sheet.createData", true, "Welcome Hub archetype onboarding cards alongside the empty-workspace top toolbar (U10)"),
+    ("welcome.", "project.open", true, "Welcome Hub Open Project card alongside the empty-workspace top toolbar (U10)"),
+    ("welcome.", "ui.import.data.open", true, "Welcome Hub Import Data card alongside the empty-workspace top toolbar (U10)"),
+    (
+        "grid.corner.archetype",
+        "ui.table.convertArchetype.open",
+        false,
+        "inline data-grid top-left archetype indicator badge (XY/COL/GRP) that opens table format conversion on click (U10)",
+    ),
+    (
+        "inspector.table.format_table",
+        "ui.table.convertArchetype.open",
+        false,
+        "Data Inspector Table Format button alongside toolbar Format Table (not consolidated in R27.2-R27.4)",
+    ),
+];
+
+/// Workspace commands governed by the U10 one-home-per-action duplicate-control gate (`R27.1` 1b).
+fn is_u10_guarded_workspace_command(command_id: &str) -> bool {
+    matches!(
+        command_id,
+        "ui.editParams.open"
+            | "ui.analyze.open"
+            | "ui.export.figure.open"
+            | "ui.layout.composer.open"
+            | "ui.rulers.toggle"
+            | "ui.inspector.open"
+            | "sheet.createData"
+            | "graph.create"
+            | "layout.create"
+            | "ui.result.copyMethodsReport"
+            | "ui.result.inspectDiagnostics"
+            | "edit.undo"
+            | "edit.redo"
+            | "project.open"
+            | "project.save"
+            | "ui.import.data.open"
+            | "ui.palette.open"
+            | "sheet.addFloatingNote"
+            | "ui.table.convertArchetype.open"
+            | "ui.table.openFormulaBar"
+            | "ui.changeGraphType.open"
+            | "ui.canvas.applyPreset"
+    )
+}
+
+fn is_duplicate_control_exempt(widget_id: &str, command_id: &str) -> bool {
+    DUPLICATE_CONTROL_EXEMPTIONS
+        .iter()
+        .any(|&(pattern, cmd, is_prefix, _reason)| cmd == command_id && if is_prefix { widget_id.starts_with(pattern) } else { widget_id == pattern })
+}
+
+fn extract_explicit_target_key(value: Option<&serde_json::Value>) -> Option<String> {
+    let val = value?;
+    if let Some(s) = val.as_str() {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    if let Some(obj) = val.as_object() {
+        for key in ["sheet_id", "result_sheet_id", "target_sheet_id", "graph_sheet_id", "layout_sheet_id"] {
+            if let Some(s) = obj.get(key).and_then(serde_json::Value::as_str) {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn duplicate_control_option_key(entry: &FrameInspectNodeMeta, command_id: &str) -> String {
+    if command_id == "ui.analyze.open" && entry.widget_id == "toolbar.change_data" {
+        return String::from("retarget_data");
+    }
+    if command_id == "ui.table.openFormulaBar" && entry.widget_id == "inspector.mv.manage_vars" {
+        return String::from("manage_vars");
+    }
+    if command_id == "graph.create" && matches!(entry.widget_id.as_str(), "result.create_pca_biplot" | "result.create_dendrogram") {
+        return entry.widget_id.clone();
+    }
+    if command_id == "ui.canvas.applyPreset" {
+        if let Some(val) = entry.value.as_ref() {
+            if let Some(s) = val.as_str() {
+                return s.trim().to_ascii_lowercase();
+            }
+            if let Some(p) = val.as_object().and_then(|o| o.get("preset").or_else(|| o.get("width_mm"))) {
+                return p.to_string();
+            }
+        }
+        return entry.label.trim().to_ascii_lowercase();
+    }
+    String::new()
+}
+
+fn duplicate_control_target_key(entry: &FrameInspectNodeMeta, split_active: bool) -> String {
+    // Each Multiple-Variables column role chip (`mv_formula.role_badge.<col>`) targets that specific column.
+    if entry.widget_id.starts_with("mv_formula.role_badge.") {
+        return entry.widget_id.clone();
+    }
+    if let Some(explicit) = extract_explicit_target_key(entry.value.as_ref()) {
+        return explicit;
+    }
+    // In Split Comparison view, pane-local and pinned-Inspector fallback controls are suppressed
+    // whenever the toolbar targets the same sheet, so a surviving split/pinned control acts on
+    // a distinct target pane.
+    if split_active
+        && matches!(
+            entry.widget_id.as_str(),
+            "result.edit_params"
+                | "inspector.results.edit_params"
+                | "inspector.graph.export_fig"
+                | "inspector.layout.export_fig"
+                | "inspector.layout.more_composer"
+        )
+    {
+        return format!("split_or_pinned:{}", entry.widget_id);
+    }
+    String::from("active")
+}
+
+/// Assert U10 ("No two controls do the same thing in the same place", `R27.1` 1b):
+/// no two visible, enabled workspace controls may invoke the same governed action on the same
+/// effective target with the same outcome-affecting options, except for explicitly documented
+/// intentional exceptions in [`DUPLICATE_CONTROL_EXEMPTIONS`].
+///
+/// Menu bar items, command palette entries, modal dialogs, popups, and keyboard shortcuts are
+/// excluded from this workspace guard per `docs/interface-design.md` §11.
+#[must_use]
+pub fn check_duplicate_workspace_controls(meta: &FrameInspectMeta) -> Vec<ParityViolation> {
+    let split_active = meta.entries.iter().any(|e| e.widget_id == "split.header.secondary" && e.clipped_rect.is_positive());
+    let mut seen: std::collections::BTreeMap<(String, String, String), Vec<&str>> = std::collections::BTreeMap::new();
+
+    for entry in &meta.entries {
+        if !entry.enabled || !entry.clipped_rect.is_positive() || entry.z_layer != ZLayer::Workspace {
+            continue;
+        }
+        if !is_clickable_meta_role(&entry.role) {
+            continue;
+        }
+        if entry.widget_id.starts_with("menu.")
+            || entry.role.eq_ignore_ascii_case("menuitem")
+            || matches!(entry.role.as_str(), "gridcell" | "columnheader" | "rowheader" | "tab" | "treeitem")
+        {
+            continue;
+        }
+        let Some(cmd) = entry.command_id.as_deref() else {
+            continue;
+        };
+        if !is_u10_guarded_workspace_command(cmd) || is_duplicate_control_exempt(&entry.widget_id, cmd) {
+            continue;
+        }
+        let target_key = duplicate_control_target_key(entry, split_active);
+        let option_key = duplicate_control_option_key(entry, cmd);
+        let list = seen.entry((cmd.to_owned(), target_key, option_key)).or_default();
+        if !list.contains(&entry.widget_id.as_str()) {
+            list.push(entry.widget_id.as_str());
+        }
+    }
+
+    let mut violations = Vec::new();
+    for ((cmd, target_key, option_key), ids) in seen {
+        if ids.len() > 1 {
+            let opt_note = if option_key.is_empty() { String::new() } else { format!(" option=`{option_key}`") };
+            violations.push(ParityViolation {
+                widget_id: String::from(ids[0]),
+                check: String::from("duplicate_workspace_control"),
+                detail: format!("U10 duplicate controls for command `{cmd}` (target=`{target_key}`{opt_note}): {ids:?}"),
             });
         }
     }
@@ -2378,13 +2619,13 @@ mod tests {
         use egui::{Pos2, Rect, Vec2};
 
         let r = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(120.0, 28.0));
-        let mk_entry = |id: &str, role: &str, label: &str, ellipsized: bool| FrameInspectNodeMeta {
+        let mk_entry = |id: &str, role: &str, label: &str, command_id: Option<&str>, ellipsized: bool| FrameInspectNodeMeta {
             egui_id: egui::Id::unique(id),
             accesskit_id: egui::Id::unique(id).accesskit_id(),
             widget_id: String::from(id),
             role: String::from(role),
             label: String::from(label),
-            command_id: None,
+            command_id: command_id.map(String::from),
             value: None,
             enabled: true,
             disabled_reason: None,
@@ -2396,39 +2637,61 @@ mod tests {
             action_rank: None,
         };
 
-        // Positive cases: clean action labels, runtime truncation, overflow indicators, and active progress copy.
+        // Positive cases: clean action labels, dialog-opening commands with Unicode `…`,
+        // runtime truncation, overflow indicators, and active progress copy.
         let mut clean = FrameInspectMeta::new();
-        clean.record(mk_entry("btn.format", "button", "Format Graph", false));
-        clean.record(mk_entry("menu.open", "menuitem", "Open", false));
-        clean.record(mk_entry("btn.trunc", "button", "Long Sheet Name…", true));
-        clean.record(mk_entry("toolbar.overflow", "button", "⋯", false));
-        clean.record(mk_entry("results.overflow", "button", "⋯ +4", false));
-        clean.record(mk_entry("prefs.shortcuts.capture", "button", "Listening…", false));
-        clean.record(mk_entry("pw.solve", "button", "Solving…", false));
-        clean.record(mk_entry("input.search", "textbox", "Search...", false));
+        clean.record(mk_entry("btn.format", "button", "Format Graph", None, false));
+        clean.record(mk_entry("menu.open", "menuitem", "Open…", Some("project.open"), false));
+        clean.record(mk_entry("btn.export", "button", "Export Figure…", Some("ui.export.figure.open"), false));
+        clean.record(mk_entry("menu.save_as", "menuitem", "Save As…", Some("file.save_as"), false));
+        clean.record(mk_entry("btn.trunc", "button", "Long Sheet Name…", None, true));
+        clean.record(mk_entry("toolbar.overflow", "button", "⋯", None, false));
+        clean.record(mk_entry("results.overflow", "button", "⋯ +4", None, false));
+        clean.record(mk_entry("prefs.shortcuts.capture", "button", "Listening…", None, false));
+        clean.record(mk_entry("pw.solve", "button", "Solving…", None, false));
+        clean.record(mk_entry("input.search", "textbox", "Search...", None, false));
         assert!(check_button_no_trailing_ellipsis(&clean).is_empty());
 
-        // Negative cases: non-ellipsized button and menuitem with Unicode `…` or ASCII `...` fail closed.
+        // Negative cases: spurious Unicode `…` on non-dialog controls, or ASCII `...` anywhere (even on dialog commands).
         let mut bad = FrameInspectMeta::new();
-        bad.record(mk_entry("btn.bad_unicode", "button", "Format Graph…", false));
-        bad.record(mk_entry("btn.bad_ascii", "Button", "Analyze...", false));
-        bad.record(mk_entry("menu.bad_ascii", "menuitem", "Save As...", false));
+        bad.record(mk_entry("btn.bad_unicode", "button", "Format Graph…", None, false));
+        bad.record(mk_entry("menu.bad_immediate", "menuitem", "Save…", Some("project.save"), false));
+        bad.record(mk_entry("btn.bad_ascii", "Button", "Analyze...", Some("ui.analyze.open"), false));
+        bad.record(mk_entry("menu.bad_ascii", "menuitem", "Save As...", Some("file.save_as"), false));
         let violations = check_button_no_trailing_ellipsis(&bad);
-        assert_eq!(violations.len(), 3);
+        assert_eq!(violations.len(), 4);
         assert!(violations.iter().all(|v| v.check == "button_trailing_ellipsis"));
 
-        // Integrated driver pass: verify_egui_frame_parity catches a rendered button ending in `…`.
+        // Integrated driver pass: verify_egui_frame_parity catches a spurious `…` on a non-dialog button
+        // while allowing `…` on a dialog-opening button.
         let driver = EguiHumanPathDriver::new((), ViewportMetrics::new(640.0, 420.0, 1.0), |ui, meta, _| {
             egui::CentralPanel::default().show(ui, |ui| {
-                let btn = ui.button("Export Figure…");
+                let good_btn = ui.button("Export Figure…");
                 meta.record_response(
                     ui,
-                    &btn,
+                    &good_btn,
+                    FrameInspectEntryInput {
+                        widget_id: "btn.good_dialog",
+                        role: "button",
+                        label: "Export Figure…",
+                        command_id: Some("ui.export.figure.open"),
+                        value: None,
+                        enabled: true,
+                        disabled_reason: None,
+                        z_layer: ZLayer::Workspace,
+                        ellipsized: false,
+                        full_label: None,
+                    },
+                );
+                let bad_btn = ui.button("Format Graph…");
+                meta.record_response(
+                    ui,
+                    &bad_btn,
                     FrameInspectEntryInput {
                         widget_id: "btn.bad_rendered",
                         role: "button",
-                        label: "Export Figure…",
-                        command_id: None,
+                        label: "Format Graph…",
+                        command_id: Some("ui.inspector.open"),
                         value: None,
                         enabled: true,
                         disabled_reason: None,
@@ -2441,8 +2704,13 @@ mod tests {
         });
         let report = driver.verify_pixel_to_hit_box_parity();
         assert!(
+            !report.violations.iter().any(|v| v.widget_id == "btn.good_dialog"),
+            "dialog-opening button ending in `…` must be allowed: {:?}",
+            report.violations
+        );
+        assert!(
             report.violations.iter().any(|v| v.check == "button_trailing_ellipsis" && v.widget_id == "btn.bad_rendered"),
-            "verify_egui_frame_parity must fail on non-ellipsized button ending in `…`: {:?}",
+            "verify_egui_frame_parity must fail on spurious trailing `…`: {:?}",
             report.violations
         );
     }

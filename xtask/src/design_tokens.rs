@@ -37,6 +37,7 @@ pub struct DesignTokenScanReport {
     pub tokens_mod_raw_colors: usize,
     pub per_file_colors: BTreeMap<String, usize>,
     pub per_file_sizes: BTreeMap<String, usize>,
+    pub raw_font_sizes: Vec<String>,
     pub invalid_exemptions: Vec<String>,
     pub unconstrained_area_popups: Vec<String>,
     pub invalid_popup_exemptions: Vec<String>,
@@ -63,7 +64,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     }
     enforce_ceilings(&report, MAX_RAW_COLORS, MAX_RAW_SIZE_PAIRS)?;
     println!(
-        "design-tokens: OK (raw_colors={}/{MAX_RAW_COLORS}, raw_size_pairs={}/{MAX_RAW_SIZE_PAIRS}, tokens_mod_raw_colors=0, unconstrained_area_popups=0, unauthorized_blue_text=0)",
+        "design-tokens: OK (raw_colors={}/{MAX_RAW_COLORS}, raw_size_pairs={}/{MAX_RAW_SIZE_PAIRS}, raw_font_sizes=0, tokens_mod_raw_colors=0, unconstrained_area_popups=0, unauthorized_blue_text=0)",
         report.raw_colors, report.raw_size_pairs
     );
     Ok(())
@@ -91,6 +92,7 @@ pub fn scan_sources(sources: &[(String, String)]) -> DesignTokenScanReport {
         let toks = tokenize_blanked_code(&prod_code);
         let (file_colors, tokens_mod_colors) = count_color_calls(&prod_code, &raw_prod, &toks, &line_starts, &exempt_lines, rel == TOKENS_MOD_REL);
         let file_sizes = count_raw_size_calls(&prod_code, &toks, &line_starts, &exempt_lines);
+        find_raw_font_sizes(rel, &prod_code, &toks, &line_starts, &exempt_lines, &mut report.raw_font_sizes);
         if !has_word(POPUP_PRIMITIVE_FILES, rel) {
             find_unconstrained_area_popups(rel, &prod_code, &toks, &line_starts, &popup_exempt_lines, &mut report.unconstrained_area_popups);
         }
@@ -141,6 +143,12 @@ pub fn enforce_ceilings(report: &DesignTokenScanReport, max_colors: usize, max_s
     }
     if report.raw_size_pairs > max_sizes {
         errors.push(format!("raw UI size-pair count {} exceeds ceiling {max_sizes}; use `LayoutMetrics` tokens (or document canvas geometry with `// {EXEMPT_MARKER} <reason>`):\n{}", report.raw_size_pairs, fmt_map(&report.per_file_sizes)));
+    }
+    if !report.raw_font_sizes.is_empty() {
+        errors.push(format!(
+            "raw UI font-size literal(s) detected (R10.62b V5.1–V5.3); use `LayoutMetrics` font tokens or `section_heading_font_id` (or `// {EXEMPT_MARKER} <reason>`):\n  {}",
+            report.raw_font_sizes.join("\n  ")
+        ));
     }
     if errors.is_empty() { Ok(()) } else { Err(errors.join("\n\n")) }
 }
@@ -477,6 +485,44 @@ fn count_raw_size_calls(code: &str, toks: &[Tok<'_>], line_starts: &[usize], exe
         i += step;
     }
     count
+}
+
+fn find_raw_font_sizes(rel: &str, code: &str, toks: &[Tok<'_>], line_starts: &[usize], exempt_lines: &BTreeSet<usize>, violations: &mut Vec<String>) {
+    let mut i = 0usize;
+    while i < toks.len() {
+        if matches!(toks[i].kind, TokKind::Ident("FontId"))
+            && !(i > 0 && toks[i - 1].kind == TokKind::Dot)
+            && matches!(toks.get(i + 1).map(|t| t.kind), Some(TokKind::ColonColon))
+            && let Some(Tok { kind: TokKind::Ident(ctor), .. }) = toks.get(i + 2).copied()
+            && let Some(Tok { kind: TokKind::LParen, start: open_pos, .. }) = toks.get(i + 3).copied()
+        {
+            if let Some((body, end)) = balanced_body(code, open_pos, b'(', b')')
+                && !is_call_exempt(line_starts, exempt_lines, toks[i].start, end)
+                && has_nonzero_literal(body, false)
+            {
+                let line = line_of_offset(line_starts, toks[i].start);
+                violations.push(format!("{rel}:{line}: raw font size literal in `FontId::{ctor}(...)`"));
+            }
+            i += 4;
+            continue;
+        }
+        if toks[i].kind == TokKind::Dot
+            && matches!(toks.get(i + 1).map(|t| t.kind), Some(TokKind::Ident("size")))
+            && let Some(Tok { kind: TokKind::LParen, start: open_pos, .. }) = toks.get(i + 2).copied()
+        {
+            if let Some((body, end)) = balanced_body(code, open_pos, b'(', b')')
+                && !is_call_exempt(line_starts, exempt_lines, toks[i].start, end)
+                && comma_segments(body).len() == 1
+                && has_nonzero_literal(body, false)
+            {
+                let line = line_of_offset(line_starts, toks[i].start);
+                violations.push(format!("{rel}:{line}: raw font size literal in `.size(...)`"));
+            }
+            i += 3;
+            continue;
+        }
+        i += 1;
+    }
 }
 
 fn has_numeric_token(s: &str) -> bool {
@@ -981,5 +1027,36 @@ mod tests {
         let err = enforce_ceilings(&report, 100, 100).unwrap_err();
         assert!(err.contains("unauthorized blue foreground text outside `ui_kit::link_button`"), "{err}");
         assert!(err.contains("malformed blue-text exemption"), "{err}");
+    }
+
+    #[test]
+    fn flags_raw_font_size_literals_and_honors_exemptions() {
+        let bad = concat!(
+            "pub fn f(tokens: &Tokens, fam: egui::FontFamily) {\n",
+            "  let _a = egui::FontId::proportional(12.0);\n",
+            "  let _b = FontId::monospace(9.0);\n",
+            "  let _c = FontId::new(10.5, fam);\n",
+            "  let _d = egui::RichText::new(\"hi\").size(11.0);\n",
+            "  let _e = RichText::new(\"hi\").strong().size(12.0);\n",
+            "}\n",
+        );
+        let ok = format!(
+            concat!(
+                "pub fn ok(tokens: &Tokens, r: egui::Rect) {{\n",
+                "  let _a = egui::FontId::proportional(tokens.metrics.font_ui_body_pt);\n",
+                "  let _b = egui::RichText::new(\"hi\").size(tokens.metrics.font_ui_small_pt);\n",
+                "  let _c = r.size();\n",
+                "  let _d = egui::FontId::monospace(9.0); // {} ruler tick\n",
+                "}}\n",
+            ),
+            concat!("design-token-", "exempt:")
+        );
+        let report = scan_sources(&[
+            (String::from("crates/ui-egui/src/egui_shell/bad_font.rs"), bad.to_owned()),
+            (String::from("crates/ui-egui/src/egui_shell/ok_font.rs"), ok),
+        ]);
+        assert_eq!(report.raw_font_sizes.len(), 5, "{report:?}");
+        let err = enforce_ceilings(&report, 100, 100).unwrap_err();
+        assert!(err.contains("raw UI font-size literal(s) detected"), "{err}");
     }
 }

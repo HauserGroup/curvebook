@@ -15,6 +15,7 @@ mod cjk_rtl_hidpi_desktop_qa;
 mod control_auth_and_panic;
 mod descriptive_custom_percentile_ui;
 mod dialogs_canvas;
+mod duplicate_controls;
 mod feedback_github_issue;
 mod form_ctx_parity;
 mod frequency_histogram_ui;

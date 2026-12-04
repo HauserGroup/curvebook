@@ -447,7 +447,7 @@ fn render_source_xlsx_controls(
             dirty = true;
         }
         let load_enabled = external_paths_allowed && !wiz.file_path.trim().is_empty();
-        let load_btn = row.add_enabled(load_enabled, egui::Button::new("Load Sheets"));
+        let load_btn = row.add_enabled(load_enabled, crate::egui_shell::widgets::text_button(row, "Load Sheets"));
         FormCtx::modal(row, tokens, meta).record_modal(&load_btn, "import_wizard.xlsx.load_path", "button", "Load Sheets", None, load_enabled);
         if load_btn.clicked() && load_enabled {
             validate_and_load_xlsx_path(wiz, path_policy);
@@ -544,7 +544,7 @@ fn render_source_xlsx_controls(
         let count = wiz.xlsx_sheets.len();
         let selected_count = wiz.xlsx_sheets.iter().filter(|s| s.selected).count();
         row.label(RichText::new(format!("Worksheets ({selected_count}/{count} selected):")).strong());
-        let all_btn = row.add_enabled(count > 0, egui::Button::new("Select All"));
+        let all_btn = row.add_enabled(count > 0, crate::egui_shell::widgets::text_button(row, "Select All"));
         FormCtx::modal(row, tokens, meta).record_modal(&all_btn, "import_wizard.xlsx.select_all", "button", "Select All Worksheets", None, count > 0);
         if all_btn.clicked() && count > 0 {
             for s in &mut wiz.xlsx_sheets {
@@ -552,7 +552,7 @@ fn render_source_xlsx_controls(
             }
             dirty = true;
         }
-        let none_btn = row.add_enabled(count > 0, egui::Button::new("Select None"));
+        let none_btn = row.add_enabled(count > 0, crate::egui_shell::widgets::text_button(row, "Select None"));
         FormCtx::modal(row, tokens, meta).record_modal(
             &none_btn,
             "import_wizard.xlsx.select_none",

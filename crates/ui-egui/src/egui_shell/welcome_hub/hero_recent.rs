@@ -30,8 +30,24 @@ pub(super) fn render_card_header(ui: &mut egui::Ui, app: &UiApp, tokens: &Tokens
         let text_w = (avail_w - mark_size.x - ui.spacing().item_spacing.x).max(80.0);
         ui.vertical(|ui| {
             ui.set_max_width(text_w);
-            render_clipped_text_label(ui, "welcome.header.title", title_txt, FontId::proportional(15.5), tokens.text_strong, z_layer, meta);
-            render_clipped_text_label(ui, "welcome.header.subtitle", sub_txt, FontId::proportional(11.5), tokens.text_muted, z_layer, meta);
+            render_clipped_text_label(
+                ui,
+                "welcome.header.title",
+                title_txt,
+                FontId::proportional(tokens.metrics.font_ui_title_pt),
+                tokens.text_strong,
+                z_layer,
+                meta,
+            );
+            render_clipped_text_label(
+                ui,
+                "welcome.header.subtitle",
+                sub_txt,
+                FontId::proportional(tokens.metrics.font_ui_small_pt),
+                tokens.text_muted,
+                z_layer,
+                meta,
+            );
         });
     });
 }

@@ -634,11 +634,17 @@ fn wf10_human_one_way_anova_welch_dunnett_tukey_and_brackets() -> TestRes {
     let res_id = run.run_analyze_entry("One-way", "analyze.entry.stats.one_way_anova")?;
     run.select_sheet(&res_id)?;
 
-    // Verify diagnostic banner surfaces on heteroscedastic cohort and `Inspect Details` switches non-mutatingly.
+    // R27.2: With Interpret expanded on Assumptions, the warning is shown in Interpret (not duplicated in the bottom banner).
+    // Collapsing Interpret surfaces the bottom banner, and clicking `Inspect Details` switches non-mutatingly.
+    let banner_while_interpret_open = run.frame_meta().find_by_widget_id("result.diagnostic_banner").is_some();
+    if banner_while_interpret_open {
+        return Err(String::from("R27.2: expected bottom banner suppressed while Interpret Assumptions shows the warning"));
+    }
+    run.click("inspector.collapse_rail")?;
     let _ = run
         .frame_meta()
         .find_by_widget_id("result.diagnostic_banner")
-        .ok_or_else(|| String::from("expected result.diagnostic_banner on heteroscedastic One-Way ANOVA"))?;
+        .ok_or_else(|| String::from("expected result.diagnostic_banner on heteroscedastic One-Way ANOVA when Interpret collapsed"))?;
     let rs_before_diag = run.document().result_sheets.len();
     run.click("result.diagnostic_banner.inspect")?;
     if run.document().result_sheets.len() != rs_before_diag {

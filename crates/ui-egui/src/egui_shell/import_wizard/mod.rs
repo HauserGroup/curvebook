@@ -489,7 +489,7 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, is_wizard: boo
                 let idx = ImportWizardStep::ALL.iter().position(|s| *s == cx.state.active_step).unwrap_or(0);
                 let has_next = idx + 1 < ImportWizardStep::ALL.len();
                 let next_lbl = tr(tokens.locale, "import.btn.next");
-                let next_r = rhs.add_enabled(has_next, egui::Button::new(next_lbl));
+                let next_r = rhs.add_enabled(has_next, crate::egui_shell::widgets::text_button(rhs, next_lbl));
                 FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal(&next_r, "modal.next", "button", next_lbl, None, has_next);
                 if next_r.clicked() && has_next {
                     cx.state.active_step = ImportWizardStep::ALL[idx + 1];
@@ -499,7 +499,7 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_>, is_wizard: boo
 
                 let has_back = idx > 0;
                 let back_lbl = tr(tokens.locale, "import.btn.back");
-                let back_r = rhs.add_enabled(has_back, egui::Button::new(back_lbl));
+                let back_r = rhs.add_enabled(has_back, crate::egui_shell::widgets::text_button(rhs, back_lbl));
                 FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal(&back_r, "modal.back", "button", back_lbl, None, has_back);
                 if back_r.clicked() && has_back {
                     cx.state.active_step = ImportWizardStep::ALL[idx - 1];

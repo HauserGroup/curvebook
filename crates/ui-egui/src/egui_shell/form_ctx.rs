@@ -517,7 +517,7 @@ impl<'a> FormCtx<'a> {
             title,
             self.ui.available_width().max(40.0),
             18.0,
-            FontId::proportional(11.5),
+            FontId::proportional(self.tokens.metrics.font_ui_small_pt),
             self.tokens.text_muted,
             false,
         );
@@ -613,7 +613,7 @@ impl<'a> FormCtx<'a> {
         self.horizontal(|row| {
             row.ui.spacing_mut().item_spacing.x = 4.0;
             let text_col = if enabled { row.tokens.text_strong } else { row.tokens.text_disabled };
-            let val_font = FontId::monospace(11.5);
+            let val_font = FontId::monospace(row.tokens.metrics.font_ui_small_pt);
             let natural_galley = row.ui.painter().layout_no_wrap(spec.value_text.to_owned(), val_font.clone(), text_col);
             let val_w = (natural_galley.size().x + 12.0).clamp_or_lo(42.0, 96.0);
             let controls_w = val_w + 72.0;
@@ -632,7 +632,7 @@ impl<'a> FormCtx<'a> {
                         max_w: sub_ui.available_width().max(24.0),
                         fixed_width: false,
                         min_h: 18.0,
-                        font: FontId::proportional(12.0),
+                        font: FontId::proportional(tokens.metrics.font_ui_body_pt),
                         color: if enabled { tokens.text_primary } else { tokens.text_disabled },
                         z_layer,
                         tooltip: spec.enablement.disabled_reason.as_deref(),

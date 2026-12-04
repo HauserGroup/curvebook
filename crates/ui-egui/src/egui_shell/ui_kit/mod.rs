@@ -18,6 +18,7 @@ use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
 mod action_menu;
+mod controls;
 #[cfg(test)]
 mod tests;
 mod tooltips;
@@ -25,6 +26,13 @@ mod tooltips;
 #[allow(unused_imports)]
 pub(crate) use action_menu::ActionMenuOutput;
 pub(crate) use action_menu::{ActionMenuAnchor, ActionMenuEntry, ActionMenuIcon, ActionMenuItem, ActionMenuSpec, action_menu_popup};
+#[allow(unused_imports)]
+pub(in crate::egui_shell) use controls::paint_status_badge_in_rect;
+#[allow(unused_imports)]
+pub(super) use controls::{
+    SettingsRowSpec, SwitchRowSpec, TickSliderSpec, TickSliderStop, settings_card, settings_row, settings_row_divider, switch_row, tick_slider,
+};
+pub use controls::{StatusBadgeCue, StatusBadgeSpec, StatusBadgeTone, status_badge};
 pub(crate) use tooltips::{TooltipMode, TooltipSpec, show_floating_tooltip, show_tooltip, show_tooltip_for_control};
 #[allow(unused_imports)]
 pub(crate) use tooltips::{is_echo_tooltip, should_dismiss_tooltip};
@@ -45,6 +53,27 @@ pub(super) fn elided_galley(
     let galley = painter.layout_job(job);
     let elided = galley.elided;
     (galley, elided)
+}
+
+/// Compute the top-left `y` coordinate to vertically centre a single-line [`Galley`]
+/// inside `rect` (`R10.62b`).
+///
+/// Uses the galley's tight painted `mesh_bounds` when finite and positive so compact
+/// pills, shortcut keycaps (`⌘K`), and small buttons (`Folders`, `«`) sit optically
+/// centred on the control's height rather than drifting inside the ascender/descender box.
+#[must_use]
+pub(super) fn centered_singleline_text_y(rect: Rect, galley: &Galley) -> f32 {
+    if galley.mesh_bounds.is_finite() && galley.mesh_bounds.height() > 0.0 {
+        rect.center().y - galley.mesh_bounds.center().y
+    } else {
+        rect.center().y - galley.size().y * 0.5
+    }
+}
+
+/// Single-line [`egui::TextEdit`] configured with vertical centring so both text and
+/// placeholder hints sit centred inside the control height (`R10.62b`).
+pub(super) fn singleline_text_edit<'t>(text: &'t mut dyn egui::TextBuffer) -> egui::TextEdit<'t> {
+    egui::TextEdit::singleline(text).align(egui::Align2::LEFT_CENTER)
 }
 
 /// [`Sense`] for hand-painted static text: hover, plus drag-to-select when the style allows
@@ -296,21 +325,21 @@ fn styled_button_impl(
         if spec.clip_interact_to_viewport && visible.width() < rect.width() - 0.5 { (visible.width() - 14.0).max(4.0) } else { text_max_w };
     let (galley, ellipsized) = elided_galley(ui.painter(), spec.label, FontId::proportional(spec.font_size), fg, layout_w, spec.break_anywhere);
 
-    let (bg, border) = button_colors(tokens, spec.primary, spec.selected, spec.enabled, resp.hovered(), spec.border_override);
-    let stroke_w = if spec.border_override.is_some() { 1.5 } else { 1.0 };
+    let (bg, stroke) = button_colors(tokens, spec.primary, spec.selected, spec.enabled, resp.hovered(), spec.border_override);
     let r = CornerRadius::same(spec.radius);
     let painter = if spec.clip_interact_to_viewport { ui.painter().with_clip_rect(visible) } else { ui.painter().clone() };
-    painter.rect(rect, r, bg, Stroke::new(stroke_w, border), StrokeKind::Inside);
+    painter.rect(rect, r, bg, stroke, StrokeKind::Inside);
 
     let clip_inner = if spec.clip_interact_to_viewport { visible } else { rect.shrink(3.0).intersect(ui.clip_rect()) };
+    let text_y = centered_singleline_text_y(rect, &galley);
     let text_pos = match spec.text_align {
         ButtonTextAlign::Center => {
             let base = if spec.clip_interact_to_viewport { visible } else { rect };
-            Pos2::new(base.left() + ((base.width() - galley.size().x) * 0.5).max(3.0), rect.center().y - galley.size().y * 0.5)
+            Pos2::new(base.left() + ((base.width() - galley.size().x) * 0.5).max(3.0), text_y)
         }
         ButtonTextAlign::Left(pad_l) => {
             let base_left = if spec.clip_interact_to_viewport { visible.min.x } else { rect.left() };
-            Pos2::new(base_left + pad_l, rect.center().y - galley.size().y * 0.5)
+            Pos2::new(base_left + pad_l, text_y)
         }
     };
     if !spec.clip_interact_to_viewport || galley.size().x <= visible.width() - 8.0 || ellipsized {
@@ -362,9 +391,9 @@ fn button_colors(
     enabled: bool,
     hovered: bool,
     border_override: Option<Color32>,
-) -> (Color32, Color32) {
+) -> (Color32, Stroke) {
     if !enabled {
-        return (tokens.panel_bg, tokens.divider);
+        return (tokens.panel_bg, super::widgets::control_stroke(tokens, false, false, false));
     }
     let bg = if primary {
         if hovered { tokens.accent_hover } else { tokens.accent_strong }
@@ -375,18 +404,14 @@ fn button_colors(
     } else {
         tokens.button_bg
     };
-    let border = if let Some(ov) = border_override {
-        ov
+    let stroke = if let Some(ov) = border_override {
+        Stroke::new(1.5, ov)
     } else if primary {
-        if hovered { tokens.hover_border } else { tokens.accent_strong }
-    } else if selected {
-        tokens.accent
-    } else if hovered {
-        tokens.hover_border
+        Stroke::NONE
     } else {
-        tokens.button_border
+        super::widgets::control_stroke(tokens, true, selected, hovered)
     };
-    (bg, border)
+    (bg, stroke)
 }
 
 /// Configuration for [`choice_row`] (checkbox or radio button with elided label).
@@ -584,7 +609,7 @@ pub(super) fn segmented_control(
                 full_label: ellipsized.then_some(opt.label),
             },
         );
-        if enabled && resp.clicked() {
+        if enabled && !is_sel && resp.clicked() {
             clicked = Some(idx);
         }
     }
@@ -827,7 +852,7 @@ pub(super) fn choice_pill(ui: &mut Ui, tokens: &Tokens, label: &str, selected: b
     if selected {
         text = text.color(tokens.text_strong).strong();
     }
-    ui.add_enabled(enabled, egui::Button::new(text).selected(selected))
+    ui.add_enabled(enabled, super::widgets::toggle_text_button(ui, text, selected))
 }
 
 /// Configuration for [`modal_button`] (shared by `app_modals` and `graph_modals`).
@@ -849,9 +874,9 @@ pub(super) fn modal_button(ui: &mut Ui, meta: &mut FrameInspectMeta, spec: Modal
             .fill(tokens.accent_strong)
             .stroke(Stroke::new(1.0, tokens.accent_strong))
     } else if spec.selected {
-        egui::Button::new(spec.label).fill(tokens.active_bg).stroke(Stroke::new(1.0, tokens.accent))
+        egui::Button::new(spec.label).fill(tokens.active_bg).stroke(super::widgets::control_stroke(tokens, true, true, false))
     } else {
-        egui::Button::new(spec.label)
+        super::widgets::text_button(ui, spec.label)
     };
     let mut resp = ui.add_enabled(spec.enabled, btn);
     if let Some(reason) = spec.disabled_reason {
@@ -988,7 +1013,7 @@ pub(super) fn underline_tab_button(
 pub(super) fn modal_tab(ui: &mut Ui, meta: &mut FrameInspectMeta, widget_id: &str, label: &str, selected: bool, tokens: &Tokens) -> Response {
     let btn = egui::Button::new(label)
         .fill(if selected { tokens.active_bg } else { tokens.surface_bg })
-        .stroke(Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { tokens.accent } else { tokens.border }));
+        .stroke(super::widgets::control_stroke(tokens, true, selected, false));
     let resp = ui.add(btn);
     resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, selected, label));
     record_if_visible(
@@ -1392,14 +1417,14 @@ fn render_analysis_footer_button(
     clicked
 }
 
-/// Render the unified analysis parameter dialog footer (`R10.45`).
+/// Render the unified analysis parameter dialog footer (`R10.45`, `R10.60`, `I5.1`).
 ///
-/// Canonical left-to-right order:
-/// `Cancel · [Save as Default] · [Method Reference] · [Apply] · Primary`
+/// Canonical left-to-right order (`I5.1`):
+/// `[Save as Default] · [Method Reference]        Cancel · [Apply] · Primary`
 ///
 /// - Create mode (`is_create_mode == true`): Primary = **Run Analysis**, Apply omitted.
 /// - Edit mode (`is_create_mode == false`): Apply (**Apply**) + Primary (**OK**).
-/// - Wide (`>= 640 pt`): leading `Cancel · [Save as Default] · [Method Reference]`, trailing `[Apply] · Primary`.
+/// - Wide (`>= 640 pt`): leading `[Save as Default] · [Method Reference]`, trailing `Cancel · [Apply] · Primary`.
 /// - Compact (`< 640 pt`): `horizontal_wrapped` in the exact same order.
 pub(in crate::egui_shell) fn render_analysis_param_footer(
     ui: &mut Ui,
@@ -1409,18 +1434,15 @@ pub(in crate::egui_shell) fn render_analysis_param_footer(
 ) -> AnalysisParamFooterAction {
     let enabled = ControlEnablement::enabled();
     let cancel_lbl = tr(spec.locale, "btn.cancel");
-    let save_lbl = tr(spec.locale, if spec.saved_as_default { "anova.saved_default" } else { "anova.save_default" });
-    let method_ref_lbl = tr(spec.locale, "anova.method_ref");
+    let save_lbl = tr(spec.locale, if spec.saved_as_default { "dialog.analysis.saved_default" } else { "dialog.analysis.save_default" });
+    let method_ref_lbl = tr(spec.locale, "dialog.analysis.method_ref");
     let apply_lbl = tr(spec.locale, "btn.apply");
-    let primary_lbl = tr(spec.locale, if spec.is_create_mode { "anova.run_analysis" } else { "btn.ok" });
+    let primary_lbl = tr(spec.locale, if spec.is_create_mode { "dialog.analysis.run_analysis" } else { "btn.ok" });
 
     let mut action = AnalysisParamFooterAction::None;
 
     if ui.available_width() < 640.0 {
         ui.horizontal_wrapped(|ui| {
-            if render_analysis_footer_button(ui, tokens, meta, "modal.cancel", cancel_lbl, false, false, &enabled) {
-                action = AnalysisParamFooterAction::Cancel;
-            }
             if spec.show_save_default
                 && render_analysis_footer_button(ui, tokens, meta, "dialog.button.save_default", save_lbl, false, spec.saved_as_default, &enabled)
             {
@@ -1440,6 +1462,9 @@ pub(in crate::egui_shell) fn render_analysis_param_footer(
             {
                 action = AnalysisParamFooterAction::ToggleMethodReference;
             }
+            if render_analysis_footer_button(ui, tokens, meta, "modal.cancel", cancel_lbl, false, false, &enabled) {
+                action = AnalysisParamFooterAction::Cancel;
+            }
             if !spec.is_create_mode && render_analysis_footer_button(ui, tokens, meta, "modal.apply", apply_lbl, false, false, &spec.apply_enablement)
             {
                 action = AnalysisParamFooterAction::Apply;
@@ -1450,9 +1475,6 @@ pub(in crate::egui_shell) fn render_analysis_param_footer(
         });
     } else {
         ui.horizontal(|ui| {
-            if render_analysis_footer_button(ui, tokens, meta, "modal.cancel", cancel_lbl, false, false, &enabled) {
-                action = AnalysisParamFooterAction::Cancel;
-            }
             if spec.show_save_default
                 && render_analysis_footer_button(ui, tokens, meta, "dialog.button.save_default", save_lbl, false, spec.saved_as_default, &enabled)
             {
@@ -1480,6 +1502,9 @@ pub(in crate::egui_shell) fn render_analysis_param_footer(
                     && render_analysis_footer_button(ui, tokens, meta, "modal.apply", apply_lbl, false, false, &spec.apply_enablement)
                 {
                     action = AnalysisParamFooterAction::Apply;
+                }
+                if render_analysis_footer_button(ui, tokens, meta, "modal.cancel", cancel_lbl, false, false, &enabled) {
+                    action = AnalysisParamFooterAction::Cancel;
                 }
             });
         });

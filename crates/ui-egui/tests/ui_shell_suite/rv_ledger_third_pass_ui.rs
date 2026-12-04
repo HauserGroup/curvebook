@@ -30,7 +30,7 @@ fn build_column_app(cols: usize, rows: usize) -> Result<(UiApp, SheetId), String
 #[test]
 fn rv75_context_scoped_cmd_t_shortcuts_rebind_and_conflicts() -> TestRes {
     assert!(!UI_COMMANDS.is_empty() && catalog_len() > 0);
-    assert!(UI_COMMANDS.iter().any(|c| c.id == "ui.editParams.open" && c.shortcut == "Cmd+Shift+P"));
+    assert!(UI_COMMANDS.iter().any(|c| c.id == "ui.editParams.open" && c.shortcut == "Cmd+Alt+P"));
     let ep_i18n = CATALOG.iter().find(|e| e.key == "cmd.ui.editParams.open").ok_or("missing cmd.ui.editParams.open")?;
     assert_eq!(ep_i18n.translations.len(), LOCALES.len());
     assert!(ep_i18n.translations.iter().all(|s| !s.trim().is_empty()));
@@ -39,13 +39,13 @@ fn rv75_context_scoped_cmd_t_shortcuts_rebind_and_conflicts() -> TestRes {
     let (edit_b, create_b) = (reg.get("ui.editParams.open").ok_or("edit_b")?, reg.get("sheet.createData").ok_or("create_b")?);
     assert_eq!(
         (edit_b.scope, create_b.scope, edit_b.active_combo.as_str(), create_b.active_combo.as_str()),
-        (ShortcutScope::Global, ShortcutScope::Global, "Cmd+Shift+P", "Cmd+Shift+T")
+        (ShortcutScope::Global, ShortcutScope::Global, "Cmd+Alt+P", "Cmd+Shift+T")
     );
     assert_eq!(
-        (reg.find_conflict("Cmd+Shift+P", Some("ui.editParams.open")), reg.find_conflict("Cmd+Shift+T", Some("sheet.createData"))),
+        (reg.find_conflict("Cmd+Alt+P", Some("ui.editParams.open")), reg.find_conflict("Cmd+Shift+T", Some("sheet.createData"))),
         (None, None)
     );
-    assert!(reg.find_conflict("Cmd+Shift+P", Some("ui.gallery.toggle")).is_some());
+    assert!(reg.find_conflict("Cmd+Alt+P", Some("ui.gallery.toggle")).is_some());
     assert!(reg.find_conflict("Cmd+Shift+T", Some("ui.gallery.toggle")).is_some());
 
     // RV-75 / R8 ShortcutScope contract: ResultSheet and NonResultSheet never conflict with each
@@ -59,9 +59,9 @@ fn rv75_context_scoped_cmd_t_shortcuts_rebind_and_conflicts() -> TestRes {
     assert!(ShortcutScope::Global.matches_result_sheet(true) && ShortcutScope::Global.matches_result_sheet(false));
     assert!(ShortcutScope::ResultSheet.matches_result_sheet(true) && !ShortcutScope::ResultSheet.matches_result_sheet(false));
     assert!(!ShortcutScope::NonResultSheet.matches_result_sheet(true) && ShortcutScope::NonResultSheet.matches_result_sheet(false));
-    assert_eq!(reg.find_conflict_with_scope("Cmd+Shift+P", ShortcutScope::ResultSheet, None), Some("ui.editParams.open"));
-    assert_eq!(reg.find_conflict_with_scope("Cmd+Shift+P", ShortcutScope::NonResultSheet, None), Some("ui.editParams.open"));
-    assert_eq!(reg.find_conflict_with_scope("Cmd+Shift+P", ShortcutScope::ResultSheet, Some("ui.editParams.open")), None);
+    assert_eq!(reg.find_conflict_with_scope("Cmd+Alt+P", ShortcutScope::ResultSheet, None), Some("ui.editParams.open"));
+    assert_eq!(reg.find_conflict_with_scope("Cmd+Alt+P", ShortcutScope::NonResultSheet, None), Some("ui.editParams.open"));
+    assert_eq!(reg.find_conflict_with_scope("Cmd+Alt+P", ShortcutScope::ResultSheet, Some("ui.editParams.open")), None);
 
     let (mut app, ds_id) = build_column_app(3, 6)?;
     let res = exec(&mut app, "analysis.run", json!({ "source_sheet_id": ds_id.as_str(), "kind": "one_way_anova" }))?;
@@ -76,9 +76,9 @@ fn rv75_context_scoped_cmd_t_shortcuts_rebind_and_conflicts() -> TestRes {
         (Some("sheet.createData"), ds_before + 1, &ActiveDialog::None)
     );
 
-    // ResultSheet: Ctrl/Cmd+Shift+P -> ui.editParams.open, then rebind to Cmd+Alt+Shift+P.
+    // ResultSheet: Ctrl/Cmd+Alt+P -> ui.editParams.open, then rebind to Cmd+Alt+Shift+P.
     exec(&mut app, "sheet.select", json!({ "sheet_id": res_id.as_str() }))?;
-    let out_res = key_down(&mut app, "p", KeyModifiers { ctrl: true, shift: true, ..Default::default() })?;
+    let out_res = key_down(&mut app, "p", KeyModifiers { ctrl: true, alt: true, ..Default::default() })?;
     assert!(
         out_res.command_id.as_deref() == Some("ui.editParams.open")
             && matches!(app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. })
@@ -86,7 +86,7 @@ fn rv75_context_scoped_cmd_t_shortcuts_rebind_and_conflicts() -> TestRes {
     app.canvas_dialogs.close_dialog();
 
     ui_cmd(&mut app, "ui.shortcut.set", json!({ "command_id": "ui.editParams.open", "combo": "Cmd+Alt+Shift+P" }))?;
-    assert!(!key_down(&mut app, "p", KeyModifiers { meta: true, shift: true, ..Default::default() })?.handled);
+    assert!(!key_down(&mut app, "p", KeyModifiers { meta: true, alt: true, ..Default::default() })?.handled);
     let out_rebound = key_down(&mut app, "p", KeyModifiers { meta: true, alt: true, shift: true, ..Default::default() })?;
     assert!(
         out_rebound.command_id.as_deref() == Some("ui.editParams.open")

@@ -671,7 +671,7 @@ fn render_multi_x_headers(
                 hdr_ui,
                 t2_r.shrink2(vec2(4.0, 1.0)),
                 &x_title,
-                CellTextStyle::plain(FontId::proportional(12.0), tokens.text_strong, Align::Center),
+                CellTextStyle::plain(FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_strong, Align::Center),
             );
             let acc = format!("X Title: {x_title}");
             resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, x_title_editable, acc.clone()));
@@ -988,7 +988,7 @@ fn render_data_col_tier2_title(
         hdr_ui,
         t2_r.shrink2(vec2(4.0, 1.0)),
         &col_title,
-        CellTextStyle::plain(FontId::proportional(12.0), tokens.text_strong, Align::Center),
+        CellTextStyle::plain(FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_strong, Align::Center),
     );
     if ellip {
         fstate.state.ellipsized_headers += 1;

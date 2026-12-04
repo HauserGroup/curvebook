@@ -360,7 +360,7 @@ pub fn segmented_control(ui: &mut Ui, options: &[&str], selected: usize) -> Opti
             fg,
         );
         seg_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, is_sel, label.clone()));
-        if enabled && seg_resp.clicked() {
+        if enabled && !is_sel && seg_resp.clicked() {
             clicked = Some(idx);
         }
     }
@@ -383,33 +383,102 @@ pub struct InteractiveChromeSpec {
     pub enabled: bool,
 }
 
-/// Paint canonical §10.6 rest / hover / active / selected / disabled background and border chrome.
-pub fn paint_interactive_chrome(ui: &Ui, rect: Rect, tokens: &Tokens, spec: InteractiveChromeSpec) {
-    let (bg, stroke) = if !spec.enabled {
-        (spec.base_bg, spec.base_border.map_or(Stroke::NONE, |c| Stroke::new(1.0, c)))
-    } else if spec.pressed {
-        (tokens.active_bg, Stroke::new(2.0, tokens.focus_ring))
-    } else if spec.selected {
-        let sc = if spec.hovered { tokens.focus_ring } else { tokens.accent };
-        (tokens.active_bg, Stroke::new(1.5, sc))
-    } else if spec.hovered {
-        (tokens.hover_bg, Stroke::new(1.0, tokens.hover_border))
+/// Resting, hover, and selection outline for a text, chip, or row control (`design-language.md` V6.3, V7).
+///
+/// `Light` and `Dark` draw no resting or hover outline: a text label identifies the control, and
+/// only editable inputs carry `input_border` (V6.3). A selected chip or toggle keeps a `1 pt`
+/// accent outline as its non-colour-fill cue (V2.9); the `2 pt` stroke stays reserved for keyboard
+/// focus (V6.4). `HighContrast` keeps every structural boundary (V2.10).
+#[must_use]
+pub fn control_stroke(tokens: &Tokens, enabled: bool, selected: bool, hovered: bool) -> Stroke {
+    let thin = tokens.metrics.stroke_thin_pt;
+    if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+        let c = if !enabled {
+            tokens.divider
+        } else if selected {
+            tokens.accent
+        } else if hovered {
+            tokens.hover_border
+        } else {
+            tokens.button_border
+        };
+        Stroke::new(thin, c)
+    } else if enabled && selected {
+        Stroke::new(thin, tokens.accent)
     } else {
-        (spec.base_bg, spec.base_border.map_or(Stroke::NONE, |c| Stroke::new(1.0, c)))
+        Stroke::NONE
+    }
+}
+
+/// `egui::Button` for a plain text action, with the outline from [`control_stroke`] at rest.
+///
+/// In `HighContrast` the button keeps the theme's state-dependent outline; in `Light` and `Dark`
+/// it is drawn without one, so only editable inputs show a resting border (V6.3).
+pub fn text_button<'a>(ui: &Ui, text: impl Into<egui::WidgetText>) -> egui::Button<'a> {
+    toggle_text_button(ui, text, false)
+}
+
+/// [`text_button`] that can show a selected state (fill plus the [`control_stroke`] accent outline).
+pub fn toggle_text_button<'a>(ui: &Ui, text: impl Into<egui::WidgetText>, selected: bool) -> egui::Button<'a> {
+    let t = Tokens::get(ui.ctx());
+    let btn = egui::Button::new(text).selected(selected);
+    if selected {
+        btn.fill(t.active_bg).stroke(control_stroke(&t, true, true, false))
+    } else if matches!(t.mode, crate::theme::UiThemeMode::HighContrast) {
+        btn
+    } else {
+        btn.stroke(Stroke::NONE)
+    }
+}
+
+/// Paint canonical §10.6 rest / hover / active / selected / disabled background and outline chrome
+/// for buttons, chips, and toggles; outlines come from [`control_stroke`]. A transparent control
+/// (`base_border: None`) shows no resting outline, even in `HighContrast`.
+pub fn paint_interactive_chrome(ui: &Ui, rect: Rect, tokens: &Tokens, spec: InteractiveChromeSpec) {
+    let bg = if !spec.enabled {
+        spec.base_bg
+    } else if spec.pressed || spec.selected {
+        tokens.active_bg
+    } else if spec.hovered {
+        tokens.hover_bg
+    } else {
+        spec.base_bg
+    };
+    let at_rest = !spec.selected && !spec.hovered && !spec.pressed;
+    let stroke = if spec.base_border.is_none() && at_rest {
+        Stroke::NONE
+    } else {
+        control_stroke(tokens, spec.enabled, spec.selected, spec.hovered || spec.pressed)
     };
     if bg != Color32::TRANSPARENT || stroke != Stroke::NONE {
         ui.painter().rect(rect, spec.radius, bg, stroke, StrokeKind::Inside);
     }
 }
 
-/// Paint canonical §10.6 hover/selected chrome for list rows, menu headers, and transparent buttons.
+/// Leading accent bar marking the selected row in a list (the V2.9 selection cue for rows).
+pub fn paint_selection_bar(painter: &egui::Painter, rect: Rect, tokens: &Tokens) {
+    let w = tokens.metrics.space_xxs + 1.0;
+    let inset = tokens.metrics.space_xs.min((rect.height() * 0.25).max(0.0));
+    let bar = Rect::from_min_size(egui::pos2(rect.left() + 1.0, rect.top() + inset), vec2(w, (rect.height() - inset * 2.0).max(w)));
+    painter.rect_filled(bar, CornerRadius::same(2), tokens.accent);
+}
+
+/// Paint canonical §10.6 hover/selected chrome for list rows and menu items: a fill, plus a
+/// leading accent bar on the selected row (its V2.9 cue). Only `HighContrast` outlines rows.
 pub fn paint_hover_row(ui: &Ui, rect: Rect, radius: CornerRadius, hovered: bool, selected: bool, tokens: &Tokens) {
-    paint_interactive_chrome(
-        ui,
-        rect,
-        tokens,
-        InteractiveChromeSpec { radius, base_bg: Color32::TRANSPARENT, base_border: None, hovered, selected, pressed: false, enabled: true },
-    );
+    let bg = if selected {
+        tokens.active_bg
+    } else if hovered {
+        tokens.hover_bg
+    } else {
+        return;
+    };
+    let stroke =
+        if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { control_stroke(tokens, true, selected, hovered) } else { Stroke::NONE };
+    ui.painter().rect(rect, radius, bg, stroke, StrokeKind::Inside);
+    if selected {
+        paint_selection_bar(ui.painter(), rect, tokens);
+    }
 }
 
 /// Square icon/symbol button; `selected` draws the active well.
@@ -598,9 +667,7 @@ fn primary_button_sized(ui: &mut Ui, text: &str, enabled: bool, min_width: f32) 
     let radius = CornerRadius::same(t.metrics.radius_md);
     ui.painter().rect_filled(rect, radius, bg);
     if !enabled {
-        ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, t.button_border), StrokeKind::Inside);
-    } else if resp.hovered() {
-        ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, t.hover_border), StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, radius, Stroke::new(t.metrics.stroke_thin_pt, t.divider), StrokeKind::Inside);
     }
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, fg);
     let row_enabled = enabled && ui.is_enabled();
@@ -694,7 +761,7 @@ pub fn menu_item(ui: &mut Ui, label: &str, enabled: bool, checked: bool) -> bool
 pub fn menu_item_name(ui: &mut Ui, label: &str, enabled: bool, checked: bool) -> bool {
     let t = Tokens::get(ui.ctx());
     let text = if checked { format!("✓ {label}") } else { format!("   {label}") };
-    ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(text).size(t.metrics.font_ui_body_pt)).frame_when_inactive(false)).clicked()
+    ui.add_enabled(enabled, text_button(ui, egui::RichText::new(text).size(t.metrics.font_ui_body_pt)).frame_when_inactive(false)).clicked()
 }
 
 // ============================================================================

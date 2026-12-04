@@ -593,6 +593,16 @@ fn handle_multi_clear_and_edit_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstat
     false
 }
 
+/// Platform-appropriate column selection shortcut (`I2.5`, `I2.2`):
+/// `Ctrl+Space` on Windows/Linux, and `Cmd+Alt+Space` on macOS (avoiding macOS-reserved `Ctrl+Space`).
+#[must_use]
+pub(crate) const fn is_column_select_space_for_os(is_macos: bool, ctrl: bool, command: bool, alt: bool, shift: bool) -> bool {
+    if shift {
+        return false;
+    }
+    if is_macos { command && alt && !ctrl } else { ctrl && !alt }
+}
+
 pub(super) fn handle_multi_keyboard_shortcuts(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &mut MultiGridFrameState<'_>) {
     if !mctx.pane_focused {
         return;
@@ -615,6 +625,43 @@ pub(super) fn handle_multi_keyboard_shortcuts(ui: &mut Ui, mctx: &MultiGridCtx<'
     }
     if handle_multi_clear_and_edit_shortcuts(ui, mctx, fstate) {
         return;
+    }
+
+    // I2.5: Row selection (`Shift+Space`) and column selection (`Ctrl+Space` on Windows/Linux, `Cmd+Alt+Space` on macOS).
+    if let Some(km) = pressed_key_event_modifiers(ui, Key::Space)
+        && geom.row_count > 0
+        && geom.total_flat_cols > 0
+    {
+        if km.shift && !km.ctrl && !km.command && !km.alt {
+            let cur_row = fstate.aux.selected_x_cell.map(|(r, _)| r).or_else(|| active_for_sheet.map(|c| c.row)).unwrap_or(0);
+            let data_cols = geom.total_flat_cols.saturating_sub(geom.x_subcols);
+            if data_cols > 0
+                && let Some((c0, s0)) = geom.flat_data_to_coord(0)
+                && let Some((c1, s1)) = geom.flat_data_to_coord(data_cols - 1)
+            {
+                fstate.aux.clear_x_selection();
+                fstate.intents.push(UiIntent::SelectGridCell { sheet_id: Some(ds.id.clone()), coord: GridCellCoord::new(cur_row, c0, s0) });
+                fstate.intents.push(UiIntent::ExtendGridSelection { sheet_id: Some(ds.id.clone()), coord: GridCellCoord::new(cur_row, c1, s1) });
+                ui.ctx().request_repaint();
+                return;
+            }
+        } else if is_column_select_space_for_os(cfg!(target_os = "macos"), km.ctrl, km.command, km.alt, km.shift) {
+            let last_row = geom.row_count - 1;
+            if let Some((_, xs)) = fstate.aux.selected_x_cell {
+                fstate.aux.set_single_x((0, xs));
+                fstate.aux.extend_x_selection((last_row, xs));
+                push_select_x_if_needed(app, 0, xs, fstate.intents);
+                ui.ctx().request_repaint();
+                return;
+            } else if let Some(c) = active_for_sheet {
+                fstate.intents.push(UiIntent::SelectGridCell { sheet_id: Some(ds.id.clone()), coord: GridCellCoord::new(0, c.col, c.subcol) });
+                fstate
+                    .intents
+                    .push(UiIntent::ExtendGridSelection { sheet_id: Some(ds.id.clone()), coord: GridCellCoord::new(last_row, c.col, c.subcol) });
+                ui.ctx().request_repaint();
+                return;
+            }
+        }
     }
 
     for (key, dx, dy) in [(Key::ArrowLeft, -1_isize, 0_isize), (Key::ArrowRight, 1, 0), (Key::ArrowUp, 0, -1), (Key::ArrowDown, 0, 1)] {

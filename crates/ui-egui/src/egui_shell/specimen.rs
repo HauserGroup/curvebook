@@ -196,10 +196,9 @@ fn render_toolbar_chip(ui: &mut Ui, tokens: &Tokens, w: f32, h: f32, label: &str
         tokens.button_bg
     };
     let fg = if primary { tokens.on_accent } else { tokens.text_strong };
-    let border = if primary { tokens.accent_strong } else { tokens.button_border };
+    let stroke = if primary { Stroke::NONE } else { super::widgets::control_stroke(tokens, true, false, resp.hovered()) };
     let radius = CornerRadius::same(m.radius_md);
-    ui.painter().rect_filled(rect, radius, bg);
-    ui.painter().rect_stroke(rect, radius, Stroke::new(m.stroke_thin_pt, border), StrokeKind::Inside);
+    ui.painter().rect(rect, radius, bg, stroke, StrokeKind::Inside);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(m.font_ui_body_pt), fg);
     let a11y = label.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, a11y.clone()));

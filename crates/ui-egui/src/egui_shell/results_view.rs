@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use curvebook_doc::{
     AnalysisKind, CiBound, PValueFormat, ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId, resolve_result_excluded_cell_count,
 };
-use curvebook_palette::lerp_oklab;
 use egui::{Color32, CornerRadius, FontId, Id, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
 use serde_json::json;
 
@@ -14,12 +13,11 @@ use crate::UiApp;
 use crate::dialogs_canvas::{AssumptionDiagnosticBanner, ResultSheetViewState, build_auto_add_brackets_intent, resolve_bracket_target_graphs};
 use crate::egui_shell::sheet_find_bar::ResultFindMatchKind;
 use crate::egui_shell::ui_kit::{
-    ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, TooltipSpec, action_menu_popup, ghost_action_button, paint_dashed_rect_stroke,
-    show_tooltip, show_tooltip_for_control, underline_tab_button,
+    ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, StatusBadgeCue, StatusBadgeSpec, StatusBadgeTone, TooltipSpec,
+    action_menu_popup, ghost_action_button, paint_dashed_rect_stroke, paint_status_badge_in_rect, show_tooltip, show_tooltip_for_control,
+    status_badge, underline_tab_button,
 };
-use crate::egui_shell::{
-    ExcludedCellCountCache, FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, color32_to_rgba8, rgba8_to_color32,
-};
+use crate::egui_shell::{ExcludedCellCountCache, FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::i18n::tr_or_fallback;
 use crate::inspect::ZLayer;
 use crate::tr;
@@ -109,6 +107,24 @@ pub struct CachedResultTableLayout {
     pub natural_table_width_pt: f32,
 }
 
+/// High-water observed numeric/CI column widths for a specific `(sheet, tab, formatting)` tuple (`R27.5`).
+///
+/// Cleared automatically whenever mutation sequence, locale, p-value format, significant figures,
+/// or numeral font size changes so columns shrink back when formatting becomes narrower.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObservedNumericColWidths {
+    pub sheet_id: SheetId,
+    pub tab_idx: usize,
+    pub mutation_seq: u64,
+    pub row_count: usize,
+    pub col_count: usize,
+    pub font_size_q: i32,
+    pub p_fmt: PValueFormat,
+    pub sig_figs: Option<u8>,
+    pub locale: String,
+    pub col_floors: Vec<f32>,
+}
+
 /// Persistent `egui_shell` state for the multi-tab `ResultSheet` viewer (`R15.3`, `R13.4`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ResultsViewEguiState {
@@ -153,6 +169,11 @@ pub struct ResultsViewEguiState {
     /// Deferred horizontal match scroll target until column x-offsets are resolved.
     #[doc(hidden)]
     pub pending_scroll_to_match_col: Option<(SheetId, usize, ResultFindMatchKind, usize)>,
+    /// Keyboard-accessible full-value readout bar open for the focused cell (`R27.5`).
+    pub full_value_reveal_open: bool,
+    /// High-water observed numeric/CI column widths from scrolled-into-view rows (`R27.5`).
+    #[doc(hidden)]
+    pub observed_numeric_widths: Option<ObservedNumericColWidths>,
 }
 
 impl ResultsViewEguiState {
@@ -504,7 +525,7 @@ pub(super) fn render_results_view_for_sheet_with_options(
     let hdr_inner = Rect::from_min_max(pos2(hdr_rect.left() + pad_h, hdr_rect.top()), pos2(hdr_rect.right() - pad_h, hdr_rect.bottom()));
 
     let edit_lbl = tr_or_fallback(&app.locale, "results.parameters", "Parameters");
-    let edit_shortcut = crate::menus::format_shortcut_for_platform(app.shortcuts.active_combo("ui.editParams.open").unwrap_or("Cmd+Shift+P"));
+    let edit_shortcut = crate::menus::format_shortcut_for_platform(app.shortcuts.active_combo("ui.editParams.open").unwrap_or("Cmd+Alt+P"));
     let edit_summary = crate::menus::command_tooltip(app, "ui.editParams.open").map(|t| t.summary).unwrap_or("");
     let copy_lbl = tr_or_fallback(&app.locale, "results.methods_copy", "Copy");
     let copy_tip = tr_or_fallback(&app.locale, "results.copy_selection_tooltip", "Copy selected cells (TSV)");
@@ -515,7 +536,10 @@ pub(super) fn render_results_view_for_sheet_with_options(
         let g = ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), body_font.clone(), tokens.text_primary));
         (g.size().x + tokens.metrics.space_lg + 4.0).max(tokens.metrics.min_hit_target_pt)
     };
-    let edit_w = measure_action_w(ui.ctx(), edit_lbl);
+    let toolbar_targets_this_result = crate::interaction::resolve_result_sheet_for_shortcut(app, true).as_ref() == Some(&rs.id);
+    // R27.2: Only render a pane-local Parameters button when the toolbar cannot target this editable result (e.g. secondary split pane).
+    let show_pane_edit_params = !toolbar_targets_this_result && !rs.is_imported();
+    let edit_w = if show_pane_edit_params { measure_action_w(ui.ctx(), edit_lbl) } else { 0.0 };
     let copy_w = measure_action_w(ui.ctx(), copy_lbl);
     let diag_graph_btn: Option<(&'static str, &str, curvebook_doc::DiagnosticPlotKind)> = if matches!(rs.status, ResultStatus::UpToDate) {
         match &rs.analysis.kind {
@@ -537,7 +561,7 @@ pub(super) fn render_results_view_for_sheet_with_options(
     let gap = tokens.metrics.space_xs;
     let diag_w = diag_graph_btn.map_or(0.0, |(_, lbl, _)| measure_action_w(ui.ctx(), lbl) + gap);
     let divider_pad = 10.0_f32;
-    let right_group_w = (edit_w + gap + copy_w + diag_w).min((hdr_inner.width() * 0.62).max(120.0));
+    let right_group_w = (copy_w + if show_pane_edit_params { edit_w + gap } else { 0.0 } + diag_w).min((hdr_inner.width() * 0.62).max(120.0));
     let right_rect = Rect::from_min_max(pos2((hdr_inner.right() - right_group_w).max(hdr_inner.left()), hdr_inner.top()), hdr_inner.max);
     let divider_x = (right_rect.left() - divider_pad * 0.5).max(hdr_inner.left());
     let tabs_area_rect = Rect::from_min_max(hdr_inner.min, pos2((divider_x - divider_pad * 0.5).max(hdr_inner.left()), hdr_inner.bottom()));
@@ -568,29 +592,40 @@ pub(super) fn render_results_view_for_sheet_with_options(
             intents.push(UiIntent::CopyResultTable { sheet_id: rs.id.clone(), force_full: false });
         }
 
-        let edit_enabled = enabled && !rs.is_imported();
-        let (mut edit_resp, edit_clicked) =
-            ghost_action_button(ui, tokens, meta, "result.edit_params", edit_lbl, Some("ui.editParams.open"), false, edit_enabled, ZLayer::Workspace);
-        let edit_disabled_reason = if !enabled {
-            Some("modal dialog is active")
-        } else if rs.is_imported() {
-            Some("imported result snapshots are read-only")
-        } else {
-            None
-        };
-        edit_resp = show_tooltip(
-            &edit_resp,
-            tokens,
-            TooltipSpec {
-                title: edit_lbl,
-                shortcut: (!edit_shortcut.is_empty()).then_some(edit_shortcut.as_str()),
-                summary: (!edit_summary.is_empty()).then_some(edit_summary),
-                disabled_reason: edit_disabled_reason,
-            },
-        );
-        let _ = edit_resp;
-        if edit_clicked && edit_enabled {
-            intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str() }));
+        if show_pane_edit_params {
+            let edit_enabled = enabled && !rs.is_imported();
+            let (mut edit_resp, edit_clicked) = ghost_action_button(
+                ui,
+                tokens,
+                meta,
+                "result.edit_params",
+                edit_lbl,
+                Some("ui.editParams.open"),
+                false,
+                edit_enabled,
+                ZLayer::Workspace,
+            );
+            let edit_disabled_reason = if !enabled {
+                Some("modal dialog is active")
+            } else if rs.is_imported() {
+                Some("imported result snapshots are read-only")
+            } else {
+                None
+            };
+            edit_resp = show_tooltip(
+                &edit_resp,
+                tokens,
+                TooltipSpec {
+                    title: edit_lbl,
+                    shortcut: (!edit_shortcut.is_empty()).then_some(edit_shortcut.as_str()),
+                    summary: (!edit_summary.is_empty()).then_some(edit_summary),
+                    disabled_reason: edit_disabled_reason,
+                },
+            );
+            let _ = edit_resp;
+            if edit_clicked && edit_enabled {
+                intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str() }));
+            }
         }
         if let Some((wid, lbl, diag_kind)) = diag_graph_btn {
             let (diag_resp, diag_clicked) = ghost_action_button(ui, tokens, meta, wid, lbl, Some("graph.create"), false, enabled, ZLayer::Workspace);
@@ -792,6 +827,11 @@ pub(super) fn render_results_view_for_sheet_with_options(
             }
         }
 
+        handle_focused_cell_reveal_keys(ui, rs, active_idx, enabled, pane_focused, state);
+        if state.full_value_reveal_open {
+            render_focused_cell_full_value_readout(ui, rs, tab, active_idx, is_survival_summary, tokens, state, enabled, meta);
+        }
+
         let (scroll_to_y, scroll_to_x) = if state.pending_scroll_to_match.as_ref().is_some_and(|(sid, t, _, _, _)| sid == &rs.id && *t == active_idx)
         {
             state.pending_scroll_to_match.take().map_or((None, None), |(_, _, target_kind, target_row, target_col)| {
@@ -812,7 +852,7 @@ pub(super) fn render_results_view_for_sheet_with_options(
                     cached_layout
                         .as_ref()
                         .filter(|c| c.sheet_id == rs.id && c.tab_idx == active_idx)
-                        .and_then(|c| c.col_x_offsets.get(target_col).map(|&x_left| (x_left - c.row_stub_w - 24.0).max(0.0)))
+                        .and_then(|c| c.col_x_offsets.get(target_col).map(|&x_left| (x_left - 12.0).max(0.0)))
                 };
                 let x = cached_x.unwrap_or_else(|| if target_kind == ResultFindMatchKind::RowLabel { 0.0 } else { (target_col as f32) * 128.0 });
                 if cached_x.is_some() {
@@ -1265,7 +1305,6 @@ struct ExcludedSourcePillLayout<'a> {
     title: &'a str,
     label: String,
     font: FontId,
-    pad_x: f32,
     natural_w: f32,
     scoped: usize,
     whole_source: usize,
@@ -1280,9 +1319,8 @@ impl<'a> ExcludedSourcePillLayout<'a> {
         let title = tr(locale, "results.excluded_source_cells");
         let label = format!("{title}: {scoped}");
         let font = FontId::proportional(m.font_ui_small_pt);
-        let pad_x = m.space_sm;
-        let natural_w = ctx.fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), tokens.text_primary)).size().x + pad_x * 2.0;
-        Some(Self { sheet_id, locale, title, label, font, pad_x, natural_w, scoped, whole_source })
+        let natural_w = ctx.fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), tokens.text_primary)).size().x + m.space_sm * 2.0;
+        Some(Self { sheet_id, locale, title, label, font, natural_w, scoped, whole_source })
     }
 
     fn render(self, ui: &mut egui::Ui, tokens: &Tokens, left_rect: Rect, cursor_x: f32, gap: f32, meta: &mut FrameInspectMeta) -> f32 {
@@ -1298,11 +1336,7 @@ impl<'a> ExcludedSourcePillLayout<'a> {
         let pill_resp = ui.interact(pill_rect, Id::unique(("result.excluded_source_indicator", self.sheet_id)), Sense::hover());
         let pill_a11y = self.label.clone();
         pill_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, pill_a11y.clone()));
-        let rounding = CornerRadius::same(((pill_h * 0.5).round() as u8).clamp_or_lo(4, 12));
-        ui.painter().rect_filled(pill_rect, rounding, tokens.surface_recessed);
-        ui.painter().rect_stroke(pill_rect, rounding, Stroke::new(m.stroke_thin_pt, tokens.border), StrokeKind::Inside);
-        let text_pos = pos2(pill_rect.left() + self.pad_x, pill_rect.center().y - galley.size().y * 0.5);
-        ui.painter().with_clip_rect(pill_rect.shrink2(vec2(self.pad_x * 0.5, 0.0))).galley(text_pos, galley, tokens.text_primary);
+        paint_status_badge_in_rect(ui.painter(), pill_rect, tokens, StatusBadgeSpec::new(&self.label, StatusBadgeTone::Neutral));
         let base_tip = tr(self.locale, "results.excluded_source_tooltip");
         let tip_summary = if self.whole_source != self.scoped {
             format!("{base_tip}\n{}: {}", tr(self.locale, "results.excluded_source_table_total"), self.whole_source)
@@ -1998,7 +2032,7 @@ fn render_standalone_nl_diagnostic_banner(
     let locale = app.locale.as_str();
     let banner_h = 32.0_f32;
     let banner_rect = ui.allocate_space(vec2(ui.available_width().max(1.0), banner_h)).1;
-    let fill = rgba8_to_color32(lerp_oklab(color32_to_rgba8(tokens.surface_bg), color32_to_rgba8(tokens.warning), 0.14));
+    let fill = tokens.warning_bg;
     ui.painter().rect_filled(banner_rect, CornerRadius::ZERO, fill);
     ui.painter().rect_stroke(banner_rect, CornerRadius::ZERO, Stroke::new(tokens.metrics.stroke_thin_pt, tokens.warning), StrokeKind::Inside);
 
@@ -2097,7 +2131,7 @@ fn render_standalone_nl_diagnostic_banner(
             ZLayer::Workspace,
         );
         if constraints_clicked {
-            intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str() }));
+            intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str(), "tab": "constraints" }));
         }
     });
 
@@ -2129,9 +2163,9 @@ fn render_imported_result_banner(
     intents: &mut PendingUiIntents,
 ) {
     let is_stale = matches!(rs.status, ResultStatus::ImportedStale);
-    let accent = if is_stale { tokens.warning } else { tokens.link_blue };
+    let accent = if is_stale { tokens.stale } else { tokens.link_blue };
     let banner_rect = ui.allocate_space(vec2(ui.available_width().max(1.0), 28.0)).1;
-    let fill = rgba8_to_color32(lerp_oklab(color32_to_rgba8(tokens.surface_bg), color32_to_rgba8(accent), 0.14));
+    let fill = if is_stale { tokens.stale_bg } else { tokens.surface_recessed };
     ui.painter().rect_filled(banner_rect, CornerRadius::ZERO, fill);
     ui.painter().rect_stroke(banner_rect, CornerRadius::ZERO, Stroke::new(tokens.metrics.stroke_thin_pt, accent), StrokeKind::Inside);
 
@@ -2153,11 +2187,15 @@ fn render_imported_result_banner(
     let btn_lbl = tr_or_fallback(tokens.locale, "results.imported.rerun_analysis", "Re-run as a CurveBook analysis");
     let small_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
     let btn_w = ui.ctx().fonts_mut(|f| f.layout_no_wrap(btn_lbl.to_owned(), small_font, tokens.text_primary).size().x) + tokens.metrics.space_lg;
-    let text_budget = (banner_inner.width() - btn_w - tokens.metrics.space_sm).max(60.0);
+    let badge_reserve = if is_stale { 64.0 } else { 0.0 };
+    let text_budget = (banner_inner.width() - btn_w - badge_reserve - tokens.metrics.space_sm).max(60.0);
     ui.scope_builder(egui::UiBuilder::new().max_rect(banner_inner), |ui| {
         ui.set_clip_rect(banner_rect);
         ui.expand_to_include_rect(banner_rect);
         ui.horizontal(|ui| {
+            if is_stale {
+                let _ = status_badge(ui, tokens, StatusBadgeSpec::new("Stale", StatusBadgeTone::Stale).with_cue(StatusBadgeCue::Dot));
+            }
             let lbl = ui.add_sized(
                 [text_budget, banner_inner.height()],
                 egui::Label::new(RichText::new(&msg).small().color(tokens.text_strong)).truncate().selectable(true),
@@ -2181,7 +2219,7 @@ fn render_imported_result_banner(
             lbl.on_hover_text(&msg);
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let btn = ui.add_enabled(enabled, egui::Button::new(RichText::new(btn_lbl).small()));
+                let btn = ui.add_enabled(enabled, crate::egui_shell::widgets::text_button(ui, RichText::new(btn_lbl).small()));
                 meta.record_response(
                     ui,
                     &btn,
@@ -2221,7 +2259,7 @@ fn render_ambiguity_callout(
 ) {
     let banner_h = 28.0_f32;
     let banner_rect = ui.allocate_space(vec2(ui.available_width().max(1.0), banner_h)).1;
-    let fill = rgba8_to_color32(lerp_oklab(color32_to_rgba8(tokens.surface_bg), color32_to_rgba8(tokens.warning), 0.14));
+    let fill = tokens.warning_bg;
     let border = tokens.warning;
     ui.painter().rect_filled(banner_rect, CornerRadius::ZERO, fill);
     ui.painter().rect_stroke(banner_rect, CornerRadius::ZERO, Stroke::new(tokens.metrics.stroke_thin_pt, border), StrokeKind::Inside);
@@ -2279,7 +2317,7 @@ fn render_ambiguity_callout(
                     ZLayer::Workspace,
                 );
                 if clicked {
-                    intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str() }));
+                    intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str(), "tab": "constraints" }));
                 }
             });
         });
@@ -2431,6 +2469,13 @@ fn shrink_tier_toward_min(widths: &mut [f32], mins: &[f32], tiers: &[ColTier], t
     }
 }
 
+/// Returns `true` when `cell` carries a scientific number, p-value, integer, or confidence interval
+/// that must never be elided with `"…"` (`R27.5`).
+#[must_use]
+const fn is_numeric_or_ci_cell(cell: &ResultCell) -> bool {
+    matches!(cell, ResultCell::Number { .. } | ResultCell::PValue { .. } | ResultCell::Integer(_) | ResultCell::ConfidenceInterval { .. })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compute_or_reuse_table_layout(
     ui: &egui::Ui,
@@ -2443,6 +2488,7 @@ fn compute_or_reuse_table_layout(
     avail_w: f32,
     vis_row_start: usize,
     tokens: &Tokens,
+    observed_numeric_widths: &mut Option<ObservedNumericColWidths>,
 ) -> (f32, Vec<f32>, Vec<f32>, f32, f32) {
     let avail_w_q = (avail_w * 2.0).round() as i32;
     let vis_bucket = vis_row_start / 64;
@@ -2451,6 +2497,31 @@ fn compute_or_reuse_table_layout(
     let p_fmt = rs.analysis.p_value_format;
     let locale = app.locale.as_str();
 
+    let obs_matches = observed_numeric_widths.as_ref().is_some_and(|obs| {
+        obs.sheet_id == rs.id
+            && obs.tab_idx == active_tab_idx
+            && obs.mutation_seq == app.mutation_seq()
+            && obs.row_count == tab.rows.len()
+            && obs.col_count == num_cols
+            && obs.font_size_q == font_size_q
+            && obs.p_fmt == p_fmt
+            && obs.sig_figs == sig_figs
+            && obs.locale == locale
+    });
+    if !obs_matches {
+        *observed_numeric_widths = Some(ObservedNumericColWidths {
+            sheet_id: rs.id.clone(),
+            tab_idx: active_tab_idx,
+            mutation_seq: app.mutation_seq(),
+            row_count: tab.rows.len(),
+            col_count: num_cols,
+            font_size_q,
+            p_fmt,
+            sig_figs,
+            locale: locale.to_owned(),
+            col_floors: vec![0.0; num_cols],
+        });
+    }
     let cache_id = Id::unique(("cb_results_col_layout", rs.id.as_str(), active_tab_idx));
     if let Some(c) = ui.ctx().data(|d| d.get_temp::<CachedResultTableLayout>(cache_id))
         && c.sheet_id == rs.id
@@ -2464,6 +2535,7 @@ fn compute_or_reuse_table_layout(
         && c.p_fmt == p_fmt
         && c.sig_figs == sig_figs
         && c.locale == locale
+        && observed_numeric_widths.as_ref().is_none_or(|o| c.col_widths.iter().zip(o.col_floors.iter()).all(|(&w, &floor)| w + 0.5 >= floor))
     {
         return (c.row_stub_w, c.col_widths.clone(), c.col_x_offsets.clone(), c.total_w, c.natural_table_width_pt);
     }
@@ -2513,19 +2585,35 @@ fn compute_or_reuse_table_layout(
         let sampled_cells: Vec<&ResultCell> = sample_rows.iter().filter_map(|&r_idx| tab.rows.get(r_idx).and_then(|row| row.get(c_idx))).collect();
         let (tier, tier_min, tier_max) = classify_col_tier(display_h, &sampled_cells);
         let mut max_text_w = measure_w(display_h, &hdr_font) + pad_chrome;
+        let mut max_numeric_w = observed_numeric_widths.as_ref().and_then(|o| o.col_floors.get(c_idx).copied()).unwrap_or(0.0);
         for &r_idx in &sample_rows {
             if let Some(cell) = tab.rows.get(r_idx).and_then(|row| row.get(c_idx)) {
                 let fmt = format_result_cell_semantic_localized(cell, p_fmt, is_survival_summary, sig_figs, locale);
                 if !fmt.text.is_empty() {
                     let f = if fmt.is_significant { &bold_num_font } else { &num_font };
-                    max_text_w = max_text_w.max(measure_w(&fmt.text, f) + pad_chrome);
+                    let cell_w = measure_w(&fmt.text, f) + pad_chrome;
+                    max_text_w = max_text_w.max(cell_w);
+                    if is_numeric_or_ci_cell(cell) {
+                        max_numeric_w = max_numeric_w.max(cell_w);
+                    }
                 }
             }
         }
+        if let Some(obs) = observed_numeric_widths.as_mut()
+            && let Some(slot) = obs.col_floors.get_mut(c_idx)
+            && max_numeric_w > *slot
+        {
+            *slot = max_numeric_w;
+        }
+        // R27.5: numeric and CI columns are never clamped below their full formatted value width
+        // and never shrunk below that width when the viewport narrows; overflow uses horizontal scroll.
+        let effective_min = tier_min.max(max_numeric_w);
+        let effective_max = tier_max.max(effective_min);
+        let natural_w = max_text_w.clamp_or_lo(tier_min, tier_max).max(max_numeric_w);
         tiers.push(tier);
-        min_ws.push(tier_min);
-        max_ws.push(tier_max);
-        natural_ws.push(max_text_w.clamp_or_lo(tier_min, tier_max));
+        min_ws.push(effective_min);
+        max_ws.push(effective_max);
+        natural_ws.push(natural_w);
     }
 
     let natural_table_width_pt: f32 = natural_ws.iter().sum();
@@ -2949,8 +3037,17 @@ fn render_result_data_row(
         );
 
         let cell_ctx = ResultCellPaintCtx { rs, tab, cell, tokens, fmt: &fmt, cell_rect, visible_clip: layout.visible_clip, r_idx, c_idx };
-        let elided = paint_result_cell_text_and_tooltip(ui, &cell_ctx, &mut cell_resp);
-        record_result_cell_meta(ui, meta, &cell_resp, &fmt.text, enabled, r_idx, c_idx, elided);
+        let (elided, measured_num_w) = paint_result_cell_text_and_tooltip(ui, &cell_ctx, &mut cell_resp);
+        if let Some(needed_w) = measured_num_w
+            && needed_w > col_w + 0.5
+            && let Some(obs) = state.observed_numeric_widths.as_mut()
+            && let Some(slot) = obs.col_floors.get_mut(c_idx)
+            && needed_w > *slot + 0.5
+        {
+            *slot = needed_w;
+            ui.ctx().request_repaint();
+        }
+        record_result_cell_meta(ui, meta, &cell_resp, cell_rect, cell_vis, &fmt.text, enabled, r_idx, c_idx, elided);
     }
 }
 
@@ -3105,10 +3202,10 @@ fn hougaard_band_note(cell: &ResultCell) -> Option<&'static str> {
     }
 }
 
-fn paint_result_cell_text_and_tooltip(ui: &mut egui::Ui, ctx: &ResultCellPaintCtx<'_>, cell_resp: &mut egui::Response) -> bool {
+fn paint_result_cell_text_and_tooltip(ui: &mut egui::Ui, ctx: &ResultCellPaintCtx<'_>, cell_resp: &mut egui::Response) -> (bool, Option<f32>) {
     let ResultCellPaintCtx { rs, tab, cell, tokens, fmt, cell_rect, visible_clip, r_idx, c_idx } = *ctx;
     if fmt.text.is_empty() {
-        return false;
+        return (false, None);
     }
     let col = if fmt.is_ambiguous {
         tokens.role_cat
@@ -3124,16 +3221,26 @@ fn paint_result_cell_text_and_tooltip(ui: &mut egui::Ui, ctx: &ResultCellPaintCt
     } else {
         super::fonts::aligned_numeral_font_id(ui.ctx(), tokens)
     };
-    let elided = paint_table_cell_text(ui, cell_rect, &fmt.text, col, font, egui::Align::RIGHT, visible_clip);
+    let is_num = is_numeric_or_ci_cell(cell);
+    let (elided, measured_num_w) = if is_num {
+        let needed_w = paint_table_cell_text_no_elide(ui, cell_rect, &fmt.text, col, font, egui::Align::RIGHT, visible_clip);
+        (false, Some(needed_w))
+    } else {
+        (paint_table_cell_text(ui, cell_rect, &fmt.text, col, font, egui::Align::RIGHT, visible_clip), None)
+    };
     let col_hdr = tab.column_headers.get(c_idx).map_or("", String::as_str);
     let row_lbl = tab.row_labels.get(r_idx).map_or("", String::as_str);
     let cell_detail = rs.cell_detail(&tab.id, r_idx, c_idx);
     let full_prec = full_precision_detail_for_cell(cell, &fmt.text, tokens.locale);
     let is_hougaard_col = col_hdr.eq_ignore_ascii_case("Hougaard |g1|") || col_hdr.to_ascii_lowercase().contains("hougaard");
     let g1_band = if is_hougaard_col { hougaard_band_note(cell) } else { None };
+    let pane_overflow = is_num
+        && (cell_rect.width() > visible_clip.width() + 0.5
+            || cell_rect.left() < visible_clip.left() - 0.5
+            || cell_rect.right() > visible_clip.right() + 0.5);
 
     let mut summary_parts = Vec::new();
-    if elided {
+    if elided || pane_overflow {
         summary_parts.push(fmt.text.clone());
     }
     if let Some(fp) = full_prec
@@ -3169,18 +3276,20 @@ fn paint_result_cell_text_and_tooltip(ui: &mut egui::Ui, ctx: &ResultCellPaintCt
             (c, r) => format!("{c} — {r}"),
         };
         let summary_text = summary_parts.join(" • ");
-        let use_title = if elided && summary_parts.len() == 1 { fmt.text.as_str() } else { context_title.as_str() };
-        let use_summary = if elided && summary_parts.len() == 1 { None } else { Some(summary_text.as_str()) };
+        let use_title = if (elided || pane_overflow) && summary_parts.len() == 1 { fmt.text.as_str() } else { context_title.as_str() };
+        let use_summary = if (elided || pane_overflow) && summary_parts.len() == 1 { None } else { Some(summary_text.as_str()) };
         *cell_resp = show_tooltip(cell_resp, tokens, TooltipSpec { title: use_title, shortcut: None, summary: use_summary, disabled_reason: None });
     }
-    elided
+    (elided, measured_num_w)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn record_result_cell_meta(
-    ui: &egui::Ui,
+    _ui: &egui::Ui,
     meta: &mut FrameInspectMeta,
     cell_resp: &egui::Response,
+    cell_rect: Rect,
+    cell_vis: Rect,
     text: &str,
     enabled: bool,
     r_idx: usize,
@@ -3190,22 +3299,23 @@ fn record_result_cell_meta(
     let ak_cell = if text.trim().is_empty() { format!("R{}C{}", r_idx + 1, c_idx + 1) } else { text.to_owned() };
     cell_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Cell, enabled, ak_cell.clone()));
     let cell_wid = format!("result.cell.{r_idx}.{c_idx}");
-    meta.record_response(
-        ui,
-        cell_resp,
-        FrameInspectEntryInput {
-            widget_id: &cell_wid,
-            role: "gridcell",
-            label: if text.is_empty() { "Cell" } else { text },
-            command_id: None,
-            value: None,
-            enabled,
-            disabled_reason: (!enabled).then_some("modal dialog is active"),
-            z_layer: ZLayer::Workspace,
-            ellipsized: elided,
-            full_label: elided.then_some(text),
-        },
-    );
+    meta.record(super::FrameInspectNodeMeta {
+        egui_id: cell_resp.id,
+        accesskit_id: cell_resp.id.accesskit_id(),
+        widget_id: cell_wid,
+        role: String::from("gridcell"),
+        label: if text.is_empty() { String::from("Cell") } else { text.to_owned() },
+        command_id: None,
+        value: None,
+        enabled,
+        disabled_reason: (!enabled).then(|| String::from("modal dialog is active")),
+        unclipped_rect: cell_rect,
+        clipped_rect: cell_vis,
+        z_layer: ZLayer::Workspace,
+        ellipsized: elided,
+        full_label: elided.then(|| text.to_owned()),
+        action_rank: None,
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3248,10 +3358,21 @@ fn render_result_tab_table(
     let body_top_est = (viewport.min.y - row_stride).max(0.0);
     let vis_row_start = ((body_top_est / row_stride).floor().max(0.0) as usize).min(tab.rows.len());
     let avail_w = viewport.width().max(ui.available_width()).max(1.0);
-    let table_origin_x = ui.available_rect_before_wrap().left();
+    let table_origin = ui.available_rect_before_wrap().min;
 
-    let (row_stub_w, col_widths, col_x_offsets, total_w, natural_table_width_pt) =
-        compute_or_reuse_table_layout(ui, app, rs, active_tab_idx, tab, is_survival_summary, num_cols, avail_w, vis_row_start, tokens);
+    let (row_stub_w, col_widths, col_x_offsets, total_w, natural_table_width_pt) = compute_or_reuse_table_layout(
+        ui,
+        app,
+        rs,
+        active_tab_idx,
+        tab,
+        is_survival_summary,
+        num_cols,
+        avail_w,
+        vis_row_start,
+        tokens,
+        &mut state.observed_numeric_widths,
+    );
     state.last_natural_table_width_pt = natural_table_width_pt;
     state.natural_table_widths.insert((rs.id.clone(), active_tab_idx), natural_table_width_pt);
 
@@ -3260,12 +3381,13 @@ fn render_result_tab_table(
         && m_tab == active_tab_idx
     {
         state.pending_scroll_to_match_col = None;
+        let vis_top_screen_y = table_origin.y + viewport.top();
         if m_kind == ResultFindMatchKind::RowLabel {
-            ui.scroll_to_rect(Rect::from_min_size(pos2(table_origin_x, viewport.top()), vec2(row_stub_w, row_h)), None);
+            ui.scroll_to_rect(Rect::from_min_size(pos2(table_origin.x, vis_top_screen_y), vec2(row_stub_w, row_h)), None);
         } else if target_col < num_cols {
             let x_left = col_x_offsets[target_col];
             let col_w = col_widths[target_col];
-            ui.scroll_to_rect(Rect::from_min_size(pos2(table_origin_x + x_left, viewport.top()), vec2(col_w, row_h)), None);
+            ui.scroll_to_rect(Rect::from_min_size(pos2(table_origin.x + x_left, vis_top_screen_y), vec2(col_w, row_h)), None);
         }
     }
 
@@ -3449,19 +3571,21 @@ fn render_failed_result_banner(
     let fail_msg = format!("{failed_prefix} ({}): {message}", code.as_str());
     let banner_h = 30.0_f32;
     let banner_rect = ui.allocate_space(vec2(ui.available_width().max(1.0), banner_h)).1;
-    let fill = rgba8_to_color32(lerp_oklab(color32_to_rgba8(tokens.surface_bg), color32_to_rgba8(tokens.link_red), 0.12));
+    let fill = tokens.error_bg;
     ui.painter().rect_filled(banner_rect, CornerRadius::ZERO, fill);
-    ui.painter().rect_stroke(banner_rect, CornerRadius::ZERO, Stroke::new(tokens.metrics.stroke_thin_pt, tokens.link_red), StrokeKind::Inside);
+    ui.painter().rect_stroke(banner_rect, CornerRadius::ZERO, Stroke::new(tokens.metrics.stroke_thin_pt, tokens.error), StrokeKind::Inside);
 
     let inner = banner_rect.shrink2(vec2(tokens.metrics.space_md, tokens.metrics.space_xxs));
     let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
     bar_ui.set_clip_rect(banner_rect);
 
-    let text_budget = (inner.width() - 180.0).max(80.0);
-    let lbl = bar_ui.add_sized(
-        [text_budget, inner.height()],
-        egui::Label::new(RichText::new(&fail_msg).small().color(tokens.link_red)).truncate().selectable(true),
-    );
+    let _ = status_badge(&mut bar_ui, tokens, StatusBadgeSpec::new("Error", StatusBadgeTone::Error).with_cue(StatusBadgeCue::Glyph("!")));
+    let text_budget = (inner.width() - 248.0).max(80.0);
+    let lbl = bar_ui
+        .allocate_ui_with_layout(vec2(text_budget, inner.height()), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(RichText::new(&fail_msg).small().color(tokens.error)).truncate().selectable(true))
+        })
+        .inner;
     let lbl = show_tooltip(&lbl, tokens, TooltipSpec::new(&fail_msg));
     meta.record_response(
         &bar_ui,
@@ -3482,7 +3606,7 @@ fn render_failed_result_banner(
 
     bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |btns| {
         let edit_lbl = tr(tokens.locale, "results.edit_params");
-        let edit_btn = btns.add_enabled(enabled, egui::Button::new(RichText::new(edit_lbl).small()));
+        let edit_btn = btns.add_enabled(enabled, crate::egui_shell::widgets::text_button(btns, RichText::new(edit_lbl).small()));
         meta.record_response(
             btns,
             &edit_btn,
@@ -3503,7 +3627,7 @@ fn render_failed_result_banner(
             intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str() }));
         }
         let copy_lbl = tr(tokens.locale, "results.methods_copy");
-        let copy_btn = btns.add_enabled(enabled, egui::Button::new(RichText::new(copy_lbl).small()));
+        let copy_btn = btns.add_enabled(enabled, crate::egui_shell::widgets::text_button(btns, RichText::new(copy_lbl).small()));
         meta.record_response(
             btns,
             &copy_btn,
@@ -3559,7 +3683,7 @@ fn render_empty_or_failed_result_body(
                     },
                 );
                 let copy_lbl = tr(tokens.locale, "results.methods_copy");
-                let copy_btn = ui.add_enabled(enabled, egui::Button::new(copy_lbl));
+                let copy_btn = ui.add_enabled(enabled, crate::egui_shell::widgets::text_button(ui, copy_lbl));
                 meta.record_response(
                     ui,
                     &copy_btn,
@@ -3580,7 +3704,7 @@ fn render_empty_or_failed_result_body(
                     ui.ctx().copy_text(fail_msg);
                 }
                 let edit_lbl = tr(tokens.locale, "results.edit_params");
-                let btn = ui.add_enabled(enabled, egui::Button::new(edit_lbl));
+                let btn = ui.add_enabled(enabled, crate::egui_shell::widgets::text_button(ui, edit_lbl));
                 meta.record_response(
                     ui,
                     &btn,
@@ -3614,17 +3738,161 @@ fn render_empty_or_failed_result_body(
                 );
             }
             ResultStatus::ImportedStale => {
-                ui.colored_label(
-                    tokens.stale,
-                    tr_or_fallback(
-                        tokens.locale,
-                        "results.imported.empty_stale_body",
-                        "Imported result snapshot is stale (upstream data changed; no tabular output stored).",
-                    ),
-                );
+                ui.horizontal_wrapped(|ui| {
+                    let _ = status_badge(ui, tokens, StatusBadgeSpec::new("Stale", StatusBadgeTone::Stale).with_cue(StatusBadgeCue::Dot));
+                    ui.colored_label(
+                        tokens.stale,
+                        tr_or_fallback(
+                            tokens.locale,
+                            "results.imported.empty_stale_body",
+                            "Imported result snapshot is stale (upstream data changed; no tabular output stored).",
+                        ),
+                    );
+                });
             }
         }
     });
+}
+
+/// Paint a numeric or confidence-interval cell without elision (`R27.5`), anchoring layout to the
+/// full unclipped `rect` so horizontal scrolling pans smoothly across cells wider than the pane.
+///
+/// Returns the required column width (`text_w + 16.0`) in logical points.
+fn paint_table_cell_text_no_elide(
+    ui: &egui::Ui,
+    rect: Rect,
+    text: &str,
+    color: egui::Color32,
+    font_id: FontId,
+    align: egui::Align,
+    visible_clip: Rect,
+) -> f32 {
+    let pad_x = 6.0;
+    if text.is_empty() {
+        return 0.0;
+    }
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font_id, color));
+    let size = galley.size();
+    let needed_w = size.x + 16.0;
+    let clipped = ui.clip_rect().intersect(visible_clip).intersect(rect);
+    if clipped.width() <= 0.5 || clipped.height() <= 4.0 {
+        return needed_w;
+    }
+    let min_x = rect.left() + pad_x;
+    let max_x = (rect.right() - pad_x - size.x).max(min_x);
+    let x = match align {
+        egui::Align::RIGHT => max_x,
+        egui::Align::Center => (rect.center().x - size.x * 0.5).clamp_or_lo(min_x, max_x),
+        egui::Align::LEFT => min_x,
+    };
+    let y = rect.center().y - size.y * 0.5;
+    ui.painter().with_clip_rect(clipped).galley(pos2(x, y), galley, color);
+    needed_w
+}
+
+/// Toggle or dismiss the keyboard-accessible full-value readout bar for the focused cell (`R27.5`).
+fn handle_focused_cell_reveal_keys(
+    ui: &egui::Ui,
+    rs: &ResultSheet,
+    active_tab_idx: usize,
+    enabled: bool,
+    pane_focused: bool,
+    state: &mut ResultsViewEguiState,
+) {
+    if !enabled || !pane_focused || ui.ctx().egui_wants_keyboard_input() {
+        return;
+    }
+    let has_selected = state.selected_cell.as_ref().is_some_and(|(sid, t, _, _)| sid == &rs.id && *t == active_tab_idx);
+    if !has_selected {
+        state.full_value_reveal_open = false;
+        return;
+    }
+    let toggled = ui.input_mut(|i| {
+        i.consume_key(Modifiers::NONE, Key::F2) || i.consume_key(Modifiers::NONE, Key::Space) || i.consume_key(Modifiers::NONE, Key::Enter)
+    });
+    if toggled {
+        state.full_value_reveal_open = !state.full_value_reveal_open;
+    } else if state.full_value_reveal_open && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        state.full_value_reveal_open = false;
+    }
+}
+
+/// Render a wrapped, non-clipping full-value readout bar for the focused cell (`R27.5`).
+///
+/// Allows reading a long confidence interval or numeric value completely even inside the
+/// smallest supported horizontal-split Results pane (`~106 pt`) without resizing the pane.
+#[allow(clippy::too_many_arguments)]
+fn render_focused_cell_full_value_readout(
+    ui: &mut egui::Ui,
+    rs: &ResultSheet,
+    tab: &ResultTab,
+    active_tab_idx: usize,
+    is_survival_summary: bool,
+    tokens: &Tokens,
+    state: &ResultsViewEguiState,
+    enabled: bool,
+    meta: &mut FrameInspectMeta,
+) {
+    let Some((_, _, r_idx, c_idx)) = state.selected_cell.as_ref().filter(|(sid, t, _, _)| sid == &rs.id && *t == active_tab_idx) else {
+        return;
+    };
+    let Some(cell) = tab.rows.get(*r_idx).and_then(|row| row.get(*c_idx)) else {
+        return;
+    };
+    let sig_figs = rs.analysis.kind.output_significant_digits();
+    let fmt = format_result_cell_semantic_localized(cell, rs.analysis.p_value_format, is_survival_summary, sig_figs, tokens.locale);
+    if fmt.text.is_empty() {
+        return;
+    }
+    let col_hdr = tab.column_headers.get(*c_idx).map_or("", String::as_str).trim();
+    let row_lbl = tab.row_labels.get(*r_idx).map_or("", String::as_str).trim();
+    let header_line = match (col_hdr, row_lbl) {
+        ("", "") => String::new(),
+        ("", r) => r.to_owned(),
+        (c, "") => c.to_owned(),
+        (c, r) => format!("{c} — {r}"),
+    };
+    let avail_w = (ui.available_width() - 12.0).max(40.0);
+    let resp = egui::Frame::NONE
+        .fill(tokens.surface_recessed)
+        .stroke(Stroke::new(1.0, tokens.divider))
+        .corner_radius(CornerRadius::same(tokens.metrics.radius_sm))
+        .inner_margin(egui::Margin::symmetric(6, 4))
+        .show(ui, |ui| {
+            ui.set_max_width(avail_w);
+            if !header_line.is_empty() {
+                let mut hdr_job = egui::text::LayoutJob::single_section(
+                    header_line.clone(),
+                    egui::TextFormat::simple(FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_muted),
+                );
+                hdr_job.wrap = egui::text::TextWrapping { max_width: avail_w, break_anywhere: true, ..Default::default() };
+                ui.label(hdr_job);
+            }
+            let num_font = super::fonts::aligned_numeral_font_id(ui.ctx(), tokens);
+            let mut val_job = egui::text::LayoutJob::single_section(fmt.text.clone(), egui::TextFormat::simple(num_font, tokens.text_strong));
+            val_job.wrap = egui::text::TextWrapping { max_width: avail_w, break_anywhere: true, ..Default::default() };
+            ui.add(egui::Label::new(val_job).selectable(true));
+        })
+        .response;
+    let ak_label = fmt.text.clone();
+    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Status, enabled, ak_label.clone()));
+    meta.record_response(
+        ui,
+        &resp,
+        FrameInspectEntryInput {
+            widget_id: "results.cell.full_value_readout",
+            role: "status",
+            label: &fmt.text,
+            command_id: None,
+            value: Some(serde_json::json!(fmt.text)),
+            enabled,
+            disabled_reason: (!enabled).then_some("modal dialog is active"),
+            z_layer: ZLayer::Workspace,
+            ellipsized: false,
+            full_label: None,
+        },
+    );
+    ui.add_space(4.0);
 }
 
 fn paint_table_cell_text(
@@ -3970,14 +4238,14 @@ mod tests {
                 out.textures_delta.clear();
                 shapes = out.shapes;
             }
-            let params = meta.find_by_widget_id("result.edit_params").expect("Parameters button");
-            assert_eq!(params.label, "Parameters");
-            assert!(!params.label.contains("Cmd+T"));
-            assert!(params.value.is_none(), "Parameters button must not be selected at rest");
+            // R27.2: When the active sheet is this same ResultSheet, the toolbar owns Parameters (no header duplicate).
+            assert!(meta.find_by_widget_id("result.edit_params").is_none(), "R27.2 must omit header result.edit_params when active");
+            let copy_btn = meta.find_by_widget_id("result.copy_selection").expect("Copy button");
+            assert!(copy_btn.value.is_none(), "Copy button must not be selected at rest");
             let params_has_active_fill = shapes.iter().any(|cs| match &cs.shape {
-                egui::Shape::Rect(r) => r.fill == tokens.active_bg && r.rect.intersects(params.clipped_rect),
+                egui::Shape::Rect(r) => r.fill == tokens.active_bg && r.rect.intersects(copy_btn.clipped_rect),
                 egui::Shape::Vec(v) => {
-                    v.iter().any(|ch| matches!(ch, egui::Shape::Rect(r) if r.fill == tokens.active_bg && r.rect.intersects(params.clipped_rect)))
+                    v.iter().any(|ch| matches!(ch, egui::Shape::Rect(r) if r.fill == tokens.active_bg && r.rect.intersects(copy_btn.clipped_rect)))
                 }
                 _ => false,
             });
@@ -4333,5 +4601,181 @@ mod tests {
         let int_disp = format_result_cell_semantic(&ResultCell::Integer(1234), PValueFormat::FourDecimal, false, Some(3));
         assert_eq!(int_disp.text, "1234");
         assert!(!int_disp.is_ambiguous && !int_disp.is_muted);
+    }
+
+    #[test]
+    fn r27_5_narrow_split_never_hides_pvalues_statistics_integers_or_long_ci() {
+        let mut nl_spec = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+        nl_spec.output_significant_digits = Some(15);
+        let rs_id = SheetId::new("res-r27-5");
+        let mut spec = AnalysisSpec::new(rs_id.clone(), SheetId::new("ds-1"), AnalysisKind::NonlinearRegression(nl_spec)).unwrap();
+        spec.p_value_format = PValueFormat::FourDecimal;
+        let mut rs = ResultSheet::new(spec).unwrap();
+        rs.status = ResultStatus::UpToDate;
+
+        // Build 320 rows so row 200 sits outside the initial head (0..128) and tail (256..320) width sample.
+        let target_row: usize = 200;
+        let mut row_labels = Vec::with_capacity(320);
+        let mut rows = Vec::with_capacity(320);
+        for r in 0..320 {
+            row_labels.push(format!("Row {r}"));
+            if r == target_row {
+                rows.push(vec![
+                    ResultCell::PValue { raw: 1e-7, formatted: String::from("< 0.0001"), stars: String::from("****") },
+                    ResultCell::Number { value: 123_456.789_012_345, prefix: None, units: None },
+                    ResultCell::Integer(987_654_321),
+                    ResultCell::ConfidenceInterval { lower: CiBound::Finite(1.234_567_890_123_45), upper: CiBound::Finite(9.876_543_210_987_65) },
+                    ResultCell::Text(String::from("Very long diagnostic observation note that should still elide when narrow")),
+                ]);
+            } else {
+                rows.push(vec![
+                    ResultCell::PValue { raw: 0.25, formatted: String::from("0.2500"), stars: String::from("ns") },
+                    ResultCell::Number { value: 1.5, prefix: None, units: None },
+                    ResultCell::Integer(4),
+                    ResultCell::ConfidenceInterval { lower: CiBound::Finite(1.0), upper: CiBound::Finite(2.0) },
+                    ResultCell::Text(String::from("ok")),
+                ]);
+            }
+        }
+        rs.tabs = vec![ResultTab {
+            id: String::from("main"),
+            title: String::from("Main"),
+            kind: ResultTabKind::MainSummary,
+            column_headers: vec![
+                String::from("P value"),
+                String::from("Test Statistic"),
+                String::from("Exact N"),
+                String::from("95% CI"),
+                String::from("Diagnostic Note"),
+            ],
+            row_labels,
+            rows,
+            footnotes: Vec::new(),
+        }];
+
+        let mut doc = ProjectDocument::default();
+        doc.result_sheets.push(rs);
+        doc.active_sheet_id = Some(rs_id.clone());
+
+        let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+        app.locale = String::from("en");
+        let mut rv = ResultsViewEguiState::default();
+        let ctx = egui::Context::default();
+
+        let render_at =
+            |app: &UiApp, rv: &mut ResultsViewEguiState, width_pt: f32, events: Vec<egui::Event>, time: f64| -> (FrameInspectMeta, Vec<String>) {
+                let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+                let mut captured_meta = FrameInspectMeta::new();
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width_pt, 420.0))),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let mut meta = FrameInspectMeta::new();
+                        let mut intents = PendingUiIntents::new();
+                        meta.begin_pass(ui.ctx());
+                        let _ = render_results_view_for_sheet(ui, app, Some(&rs_id), rv, &tokens, true, &mut meta, &mut intents);
+                        captured_meta = meta;
+                    },
+                );
+                out.textures_delta.clear();
+                let mut texts = Vec::new();
+                collect_shape_texts(&out.shapes, &mut texts);
+                (captured_meta, texts)
+            };
+
+        fn collect_shape_texts(shapes: &[egui::epaint::ClippedShape], out: &mut Vec<String>) {
+            for cs in shapes {
+                match &cs.shape {
+                    egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                    egui::Shape::Vec(v) => {
+                        for s in v {
+                            if let egui::Shape::Text(t) = s {
+                                out.push(t.galley.text().to_owned());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // 1. Scroll to row 200 (outside initial width sample) at narrow split width (540 pt) and verify
+        //    all 4 numeric/CI cells paint their exact formatted value without ellipsis.
+        let rs_ref = app.document().result_sheet(&rs_id).unwrap();
+        let tab_ref = &rs_ref.tabs[0];
+        let expected_en: Vec<String> = (0..4)
+            .map(|c| format_result_cell_semantic_localized(&tab_ref.rows[target_row][c], PValueFormat::FourDecimal, false, Some(15), "en").text)
+            .collect();
+        assert!(expected_en[0].contains('<'), "p-value must carry comparison sign: {:?}", expected_en[0]);
+        assert_eq!(expected_en[2], "987654321");
+
+        // Scroll to each numeric column at row 200 and settle 2 frames (dynamic width expansion + paint).
+        for (c_idx, exp) in expected_en.iter().enumerate() {
+            rv.scroll_to_match(rs_id.clone(), 0, ResultFindMatchKind::DataCell, target_row, c_idx);
+            let _ = render_at(&app, &mut rv, 540.0, Vec::new(), 0.1 + c_idx as f64 * 0.1);
+            let (meta, texts) = render_at(&app, &mut rv, 540.0, Vec::new(), 0.15 + c_idx as f64 * 0.1);
+            let wid = format!("result.cell.{target_row}.{c_idx}");
+            let entry = meta.find_by_widget_id(&wid).unwrap_or_else(|| {
+                let seen: Vec<&str> =
+                    meta.entries.iter().filter(|e| e.widget_id.starts_with("result.cell.")).map(|e| e.widget_id.as_str()).take(20).collect();
+                panic!("missing {wid} at narrow split width (scroll=({}, {}), seen={seen:?})", rv.scroll_offset_x, rv.scroll_offset_y)
+            });
+            assert!(!entry.ellipsized, "R27.5: numeric/CI cell `{wid}` must never ellipsize: {entry:?}");
+            assert_eq!(entry.label, *exp, "R27.5: cell `{wid}` label must match reference formatting");
+            assert!(
+                texts.iter().any(|t| t == exp),
+                "R27.5: painted text for `{wid}` must contain full unclipped `{exp}` without `…` (saw {texts:?})"
+            );
+        }
+
+        // 2. Switch locale to German ("de": decimal comma) and reduce precision -> verify widths & painted values refresh.
+        app.locale = String::from("de");
+        let expected_de_ci = format_result_cell_semantic_localized(
+            &app.document().result_sheet(&rs_id).unwrap().tabs[0].rows[target_row][3],
+            PValueFormat::FourDecimal,
+            false,
+            Some(15),
+            "de",
+        )
+        .text;
+        assert!(expected_de_ci.contains(','), "German locale CI must use decimal comma: {expected_de_ci}");
+        rv.scroll_to_match(rs_id.clone(), 0, ResultFindMatchKind::DataCell, target_row, 3);
+        let _ = render_at(&app, &mut rv, 540.0, Vec::new(), 1.0);
+        let (meta_de, texts_de) = render_at(&app, &mut rv, 540.0, Vec::new(), 1.1);
+        let ci_de = meta_de.find_by_widget_id(&format!("result.cell.{target_row}.3")).unwrap();
+        assert!(!ci_de.ellipsized, "German CI cell must not ellipsize");
+        assert_eq!(ci_de.label, expected_de_ci);
+        assert!(texts_de.iter().any(|t| t == &expected_de_ci), "German painted CI must match full `{expected_de_ci}`");
+
+        // 3. Smallest supported horizontal-split Results pane width (720 pt breakpoint * 15% = ~106 pt):
+        //    verify horizontal panning across the long CI (never elided, total width > 106 pt) AND
+        //    keyboard-accessible full-value reveal (`Space` opens readout, `Escape` dismisses).
+        app.locale = String::from("en");
+        rv.scroll_to_match(rs_id.clone(), 0, ResultFindMatchKind::DataCell, target_row, 3);
+        let _ = render_at(&app, &mut rv, 106.0, Vec::new(), 2.0);
+        let (meta_106, texts_106) = render_at(&app, &mut rv, 106.0, Vec::new(), 2.1);
+        let ci_106 = meta_106.find_by_widget_id(&format!("result.cell.{target_row}.3")).unwrap();
+        assert!(!ci_106.ellipsized, "R27.5: long CI at 106pt pane width must never ellipsize with `…`");
+        assert_eq!(ci_106.label, expected_en[3]);
+        assert!(rv.last_natural_table_width_pt > 106.0, "horizontal scroll extent must not be clamped to 106pt viewport");
+        assert!(texts_106.iter().any(|t| t == &expected_en[3]), "unclipped CI galley must paint full text for smooth horizontal panning");
+
+        // Trigger keyboard full-value reveal via Space.
+        let space_ev = vec![egui::Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }];
+        let (meta_reveal, _) = render_at(&app, &mut rv, 106.0, space_ev, 2.2);
+        assert!(rv.full_value_reveal_open, "Space on focused cell must open keyboard full-value reveal");
+        let readout = meta_reveal.find_by_widget_id("results.cell.full_value_readout").expect("missing keyboard full-value readout");
+        assert_eq!(readout.label, expected_en[3], "full-value readout must expose complete formatted CI");
+        assert!(!readout.ellipsized, "full-value readout must wrap without ellipsizing");
+
+        // Dismiss via Escape.
+        let esc_ev = vec![egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }];
+        let (meta_closed, _) = render_at(&app, &mut rv, 106.0, esc_ev, 2.3);
+        assert!(!rv.full_value_reveal_open, "Escape must dismiss full-value reveal");
+        assert!(meta_closed.find_by_widget_id("results.cell.full_value_readout").is_none());
     }
 }

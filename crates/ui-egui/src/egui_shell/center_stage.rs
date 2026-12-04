@@ -30,7 +30,7 @@ use crate::egui_shell::welcome_hub::render_welcome_hub;
 use crate::egui_shell::widgets::dropdown;
 use crate::egui_shell::{
     EguiShellViewState, FrameInspectEntryInput, FrameInspectMeta, LayoutMetrics, PendingUiIntents, ResponsiveShellLayout, SplitOrientation, Tokens,
-    UiIntent, color32_to_rgba8, doc_sheet_title, rgba8_to_color32,
+    UiIntent, doc_sheet_title, rgba8_to_color32,
 };
 use crate::i18n::{tr, tr_or_fallback};
 use crate::inspect::ZLayer;
@@ -358,7 +358,7 @@ pub fn render_center_stage(
     // In split view, the primary pane's sheet owns the singleton bottom banner.
     let banner_sheet_id = if split_active { app.split.resolve_sheets(doc).0.or_else(|| active_sheet_id.clone()) } else { active_sheet_id.clone() };
     let banner_kind = if !matches!(mode, CenterStageMode::Welcome | CenterStageMode::Gallery) {
-        detect_bottom_banner(ui.ctx(), app, views, banner_sheet_id.as_ref())
+        detect_bottom_banner(ui.ctx(), app, views, ctx_in.layout, banner_sheet_id.as_ref())
     } else {
         None
     };
@@ -1314,6 +1314,7 @@ fn render_split_pane_header(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     hdr_ui.set_clip_rect(header_rect);
+    hdr_ui.spacing_mut().item_spacing.x = tokens.metrics.space_xs;
 
     let disambig = crate::workspace_nav::compute_sheet_disambiguation(doc);
     let current_display: String = sheet_id
@@ -1332,14 +1333,31 @@ fn render_split_pane_header(
         }
         Some(SplitHeaderBadge::LinkedBrush { label, .. }) => {
             let text_w = hdr_ui.painter().layout_no_wrap(label.clone(), small_font.clone(), tokens.text_primary).size().x;
-            text_w + 14.0 + tokens.metrics.min_hit_target_pt + tokens.metrics.space_xs
+            text_w
+                + tokens.metrics.space_sm * 2.0
+                + 10.0
+                + hdr_ui.spacing().item_spacing.x
+                + tokens.metrics.min_hit_target_pt
+                + tokens.metrics.space_xs
         }
         None => 0.0,
     };
-    let right_reserve = if slot == SplitPaneSlot::Secondary { 104.0 } else { 0.0 };
-    let badge_reserve = if badge_needed_w > 0.0 { badge_needed_w + tokens.metrics.space_sm } else { 0.0 };
-    let combo_cap_w = (hdr_ui.available_width() - right_reserve - badge_reserve - tokens.metrics.space_xs).max(88.0);
-    let combo_w = (header_rect.width() * 0.52).clamp_or_lo(88.0, 240.0).min(combo_cap_w);
+    let right_reserve = if slot == SplitPaneSlot::Secondary {
+        let body_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
+        let close_lbl = tr_or_fallback(locale, "w5.split.close", "Close");
+        let swap_lbl = tr_or_fallback(locale, "w5.split.swap", "Swap");
+        let close_w =
+            (hdr_ui.painter().layout_no_wrap(close_lbl.to_owned(), body_font.clone(), tokens.text_primary).size().x + tokens.metrics.space_lg + 4.0)
+                .max(tokens.metrics.min_hit_target_pt);
+        let swap_w = (hdr_ui.painter().layout_no_wrap(swap_lbl.to_owned(), body_font, tokens.text_primary).size().x + tokens.metrics.space_lg + 4.0)
+            .max(tokens.metrics.min_hit_target_pt);
+        (close_w + swap_w + tokens.metrics.space_xs * 2.0 + tokens.metrics.space_sm).max(104.0)
+    } else {
+        0.0
+    };
+    let badge_reserve = if badge_needed_w > 0.0 { badge_needed_w + tokens.metrics.space_xs } else { 0.0 };
+    let combo_cap_w = (hdr_ui.available_width() - right_reserve - badge_reserve - tokens.metrics.space_xs).max(72.0);
+    let combo_w = (header_rect.width() * 0.52).clamp_or_lo(72.0, 240.0).min(combo_cap_w);
     let title_color = if focused { tokens.text_strong } else { tokens.text_muted };
     let all_sheets = collect_all_sheet_ids(doc, &disambig);
     let combo = dropdown(("split_pane_sheet", slot), RichText::new(current_title).size(tokens.metrics.font_ui_body_pt).color(title_color))
@@ -1384,13 +1402,13 @@ fn render_split_pane_header(
                     SplitPaneSlot::Primary => "split.header.brush.primary",
                     SplitPaneSlot::Secondary => "split.header.brush.secondary",
                 };
-                let pill = egui::Frame::NONE
-                    .fill(tokens.surface_recessed)
-                    .stroke(Stroke::new(1.0, tokens.divider))
-                    .corner_radius(CornerRadius::same(tokens.metrics.radius_sm))
-                    .inner_margin(egui::Margin::symmetric(6, 2))
-                    .show(&mut hdr_ui, |pill_ui| pill_ui.label(RichText::new(&label).small().color(tokens.text_primary)));
-                meta.record_response(&hdr_ui, &pill.inner, inspect_input(brush_wid, "label", &label, None, None, true, ZLayer::Workspace));
+                let pill_resp = crate::egui_shell::ui_kit::status_badge(
+                    &mut hdr_ui,
+                    tokens,
+                    crate::egui_shell::ui_kit::StatusBadgeSpec::new(&label, crate::egui_shell::ui_kit::StatusBadgeTone::Provenance)
+                        .with_cue(crate::egui_shell::ui_kit::StatusBadgeCue::Dot),
+                );
+                meta.record_response(&hdr_ui, &pill_resp, inspect_input(brush_wid, "label", &label, None, None, true, ZLayer::Workspace));
                 let (_, clicked) = crate::egui_shell::ui_kit::ghost_action_button(
                     &mut hdr_ui,
                     tokens,
@@ -1673,7 +1691,7 @@ fn render_mv_formula_bar_if_active(
                 intents.push(UiIntent::AcceptFormulaBarCompletion);
             }
 
-            let apply_resp = row.add_enabled(commit_enabled, egui::Button::new(RichText::new("Apply").small()));
+            let apply_resp = row.add_enabled(commit_enabled, crate::egui_shell::widgets::text_button(row, RichText::new("Apply").small()));
             let mut apply_meta = inspect_input(
                 "formula_bar.commit",
                 "button",
@@ -1689,7 +1707,7 @@ fn render_mv_formula_bar_if_active(
                 intents.push(UiIntent::CommitFormulaBar);
             }
 
-            let cancel_resp = row.add_enabled(enabled, egui::Button::new(RichText::new("Cancel").small()));
+            let cancel_resp = row.add_enabled(enabled, crate::egui_shell::widgets::text_button(row, RichText::new("Cancel").small()));
             let mut cancel_meta = inspect_input(
                 "formula_bar.cancel",
                 "button",
@@ -1807,7 +1825,42 @@ enum BottomBannerKind {
     DataLinkedRegion { sheet_id: SheetId, region_count: usize, upstream_id: Option<SheetId> },
 }
 
-fn detect_bottom_banner(ctx: &egui::Context, app: &UiApp, views: &EguiShellViewState, active_sheet_id: Option<&SheetId>) -> Option<BottomBannerKind> {
+fn interpret_shows_banner_warning(
+    app: &UiApp,
+    views: &EguiShellViewState,
+    layout: ResponsiveShellLayout,
+    sheet_id: &SheetId,
+    rs: &curvebook_doc::ResultSheet,
+    banner: &AssumptionDiagnosticBanner,
+) -> bool {
+    // Keep the direct bottom banner for nonlinear fits (which have fit-specific actions not in Interpret).
+    if matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::NonlinearRegression(_)) {
+        return false;
+    }
+    if !layout.trailing_visible || layout.trailing_collapsed_to_rail {
+        return false;
+    }
+    if app.split.effective_inspector_target(app.document()) != Some(sheet_id) {
+        return false;
+    }
+    if views.trailing_studio.results_tab != super::trailing_studio::ResultsStudioTab::Assumptions {
+        return false;
+    }
+    if views.trailing_studio.results_severity_flagged_only
+        && !matches!(banner.severity, curvebook_doc::ChecklistStatus::Warn | curvebook_doc::ChecklistStatus::Violated)
+    {
+        return false;
+    }
+    rs.checklist.iter().any(|c| c.status == banner.severity)
+}
+
+fn detect_bottom_banner(
+    ctx: &egui::Context,
+    app: &UiApp,
+    views: &EguiShellViewState,
+    layout: ResponsiveShellLayout,
+    active_sheet_id: Option<&SheetId>,
+) -> Option<BottomBannerKind> {
     let sheet_id = active_sheet_id?;
     if views.center_stage.dismissed_banner_sheets.contains(sheet_id) || app.egui_views.center_stage.dismissed_banner_sheets.contains(sheet_id) {
         return None;
@@ -1817,6 +1870,9 @@ fn detect_bottom_banner(ctx: &egui::Context, app: &UiApp, views: &EguiShellViewS
     if let Some(rs) = doc.result_sheet(sheet_id)
         && let Some(banner) = AssumptionDiagnosticBanner::from_result_localized(rs, app.locale.as_str())
     {
+        if interpret_shows_banner_warning(app, views, layout, sheet_id, rs, &banner) {
+            return None;
+        }
         return Some(BottomBannerKind::ResultDiagnostic { sheet_id: sheet_id.clone(), banner });
     }
 
@@ -1864,7 +1920,8 @@ struct BannerBtnSpec<'a> {
 }
 
 fn render_banner_action_btn(btns: &mut egui::Ui, meta: &mut FrameInspectMeta, spec: BannerBtnSpec<'_>, enabled: bool) -> bool {
-    let resp = btns.add_enabled(enabled, egui::Button::new(RichText::new(spec.label).small()).min_size(vec2(spec.min_w, 22.0)));
+    let resp =
+        btns.add_enabled(enabled, crate::egui_shell::widgets::text_button(btns, RichText::new(spec.label).small()).min_size(vec2(spec.min_w, 22.0)));
     let entry = inspect_input(spec.widget_id, "button", spec.label, spec.command_id, None, enabled, ZLayer::FloatingOverlay);
     if let Some(rank) = spec.rank {
         meta.record_ranked_response(btns, &resp, entry, rank);
@@ -1891,7 +1948,7 @@ fn render_bottom_banner(
 ) {
     let BottomBannerSpec { kind, rect, tokens, enabled } = spec;
     let locale = app.locale.as_str();
-    let warn_bg = rgba8_to_color32(curvebook_palette::lerp_oklab(color32_to_rgba8(tokens.surface_bg), color32_to_rgba8(tokens.warning), 0.14));
+    let warn_bg = tokens.warning_bg;
     let (bg, border, text_color) = match kind {
         BottomBannerKind::ResultDiagnostic { banner, .. } => {
             let warn = matches!(banner.severity, curvebook_doc::ChecklistStatus::Violated | curvebook_doc::ChecklistStatus::Warn);
@@ -1941,6 +1998,13 @@ fn render_bottom_banner(
         }
         _ => false,
     };
+    let has_interpret_entry = match kind {
+        BottomBannerKind::ResultDiagnostic { sheet_id, banner } => {
+            !is_nl_result && app.document().result_sheet(sheet_id).is_some_and(|rs| rs.checklist.iter().any(|c| c.status == banner.severity))
+        }
+        _ => false,
+    };
+
     let text_reserve = if is_nl_result { 410.0 } else { 250.0 };
     let text_budget = (inner.width() - text_reserve).max(90.0);
     let lbl_resp = bar_ui
@@ -1974,7 +2038,7 @@ fn render_bottom_banner(
             intents.push(UiIntent::DismissDiagnosticBanner { sheet_id: sheet_id.clone() });
         }
 
-        if why_text.is_some() {
+        if why_text.is_some() && !has_interpret_entry {
             let why_open = views.center_stage.banner_details_open.as_ref() == Some(sheet_id);
             let why_lbl = tr_or_fallback(locale, "results.banner.why", "Why?");
             let why_wid = format!("{wid_prefix}.why");
@@ -2026,7 +2090,7 @@ fn render_bottom_banner(
                         },
                         enabled,
                     ) {
-                        intents.push_ui("ui.editParams.open", json!({ "sheet_id": sheet_id.as_str() }));
+                        intents.push_ui("ui.editParams.open", json!({ "sheet_id": sheet_id.as_str(), "tab": "constraints" }));
                     }
                 } else {
                     let insp_lbl = tr_or_fallback(locale, "w5.banner.inspect", "Inspect Details");
@@ -2042,6 +2106,18 @@ fn render_bottom_banner(
                         },
                         enabled,
                     ) {
+                        if has_interpret_entry {
+                            views.trailing_studio.results_tab = super::trailing_studio::ResultsStudioTab::Assumptions;
+                            if !matches!(banner.severity, curvebook_doc::ChecklistStatus::Warn | curvebook_doc::ChecklistStatus::Violated) {
+                                views.trailing_studio.results_severity_flagged_only = false;
+                            }
+                            if app.split.effective_inspector_target(app.document()) != Some(sheet_id) {
+                                intents.push(UiIntent::SwitchInspectorTarget { sheet_id: sheet_id.clone() });
+                            }
+                            if !app.nav.inspector_open || views.trailing_collapsed_rail {
+                                intents.push(UiIntent::ToggleTrailingCollapsedRail);
+                            }
+                        }
                         let mut params = json!({ "result_sheet_id": sheet_id.as_str() });
                         if let Some(tab_id) = banner.detail_tab_ids.first() {
                             params["tab_id"] = json!(tab_id);
@@ -3058,7 +3134,7 @@ fn render_progress_modal_if_open(ui: &mut egui::Ui, app: &UiApp, views: &mut Egu
                 .corner_radius(CornerRadius::same(6))
                 .inner_margin(egui::Margin::same(14));
             let inner = frame.show(card_ui, |body| {
-                body.label(RichText::new(&snapshot.operation_label).strong().size(15.0).color(tokens.text_primary));
+                body.label(RichText::new(&snapshot.operation_label).strong().size(tokens.metrics.font_ui_title_pt).color(tokens.text_primary));
                 body.add_space(4.0);
                 body.label(RichText::new(&snapshot.detail).small().color(tokens.text_muted));
                 body.add_space(10.0);
@@ -3093,7 +3169,7 @@ fn render_progress_modal_if_open(ui: &mut egui::Ui, app: &UiApp, views: &mut Egu
                 if snapshot.cancellable {
                     body.add_space(8.0);
                     let cancel_lbl = crate::i18n::tr(app.locale.as_str(), "btn.cancel");
-                    let cancel_resp = body.add_enabled(!snapshot.cancel_requested, egui::Button::new(cancel_lbl));
+                    let cancel_resp = body.add_enabled(!snapshot.cancel_requested, crate::egui_shell::widgets::text_button(body, cancel_lbl));
                     meta.record_response(
                         body,
                         &cancel_resp,

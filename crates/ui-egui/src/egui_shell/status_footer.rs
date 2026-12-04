@@ -551,12 +551,14 @@ fn format_compact_stat(val: f64) -> String {
     }
 }
 
-/// Persistent UI state for Footer popups (sheet switcher, link details, stats details).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Persistent UI state for Footer popups (sheet switcher, link details, stats details)
+/// and pre-Fit manual zoom restoration (`R27.8`, `I3.5`).
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct StatusFooterEguiState {
     pub sheet_switcher_open: bool,
     pub link_popover_open: bool,
     pub stats_popover_open: bool,
+    pub pre_fit_zoom: Option<f64>,
 }
 
 /// Input context bundle for [`render_status_footer`] (`<= 7` function arguments).
@@ -799,9 +801,9 @@ fn draw_footer_chip(ui: &mut egui::Ui, tokens: &Tokens, spec: FooterChipSpec<'_>
     };
     let border_stroke = if enabled && resp.has_focus() {
         Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
-    } else if enabled && (selected || resp.hovered()) && matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
-        let sc = if selected { accent_override.unwrap_or(tokens.accent) } else { tokens.hover_border };
-        Stroke::new(tokens.metrics.stroke_thin_pt, sc)
+    } else if enabled && (selected || resp.hovered()) {
+        let stroke = super::widgets::control_stroke(tokens, true, selected, resp.hovered());
+        if selected { Stroke::new(stroke.width, accent_override.unwrap_or(tokens.accent)) } else { stroke }
     } else {
         Stroke::NONE
     };
@@ -1395,7 +1397,13 @@ fn render_footer_trailing_controls(
             )
             .clicked()
             {
-                intents.push_ui("ui.zoom.fitSheet", json!({}));
+                if flags.fit_zoom_active {
+                    let restore_zoom = views.status_footer.pre_fit_zoom.take().unwrap_or(1.0);
+                    intents.push(UiIntent::SetCanvasZoom { zoom: restore_zoom });
+                } else {
+                    views.status_footer.pre_fit_zoom = Some(zoom);
+                    intents.push_ui("ui.zoom.fitSheet", json!({}));
+                }
             }
 
             if draw_footer_chip(
@@ -1740,7 +1748,11 @@ pub fn render_status_footer(
                         meta,
                     );
                     if warn_resp.clicked() {
-                        intents.push_ui("ui.import.warnings.open", serde_json::json!({}));
+                        if app.canvas_dialogs.active_dialog == crate::dialogs_canvas::ActiveDialog::ImportWarnings {
+                            intents.push(UiIntent::CloseAllModals);
+                        } else {
+                            intents.push_ui("ui.import.warnings.open", serde_json::json!({}));
+                        }
                     }
                 }
 

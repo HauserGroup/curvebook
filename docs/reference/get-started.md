@@ -63,9 +63,9 @@ FreeBSD has a command-line-only version without the desktop app. See [Where curv
 ## 3. Make your first graph {#first-project}
 
 1. When CurveBook opens, click **Sample Data** on the welcome screen to load an example. Or click **New Data Table** to type or paste your own data.
-2. Click **Analyze** on the toolbar and choose a test or curve fit to create a results sheet. If your project does not already have a graph for that table (for example after running ordinary descriptive statistics), choose **Insert › New Graph** to add a linked graph.
+2. Click **Analyze** on the toolbar and choose a test or curve fit to create a results sheet. If your project does not already have a graph for that table (for example after running ordinary descriptive statistics), choose **Insert › New Graph…** to add a linked graph.
 3. Change any value in the table. The results and the graph update right away.
-4. To save the graph for a paper or slide, choose **File › Export › Figure**.
+4. To save the graph for a paper or slide, choose **File › Export › Figure…**.
 
 The [desktop app overview](desktop-gui.md) shows the rest of the workspace.
 

@@ -678,7 +678,7 @@ fn render_plate_layout_subtab(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
                         format!("{:02}", c + 1),
-                        FontId::proportional(10.5),
+                        FontId::proportional(tokens.metrics.font_ui_small_pt),
                         tokens.text_muted,
                     );
                 }
@@ -701,7 +701,7 @@ fn render_plate_layout_subtab(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
                         row_ch.to_string(),
-                        FontId::proportional(10.5),
+                        FontId::proportional(tokens.metrics.font_ui_small_pt),
                         tokens.text_muted,
                     );
                 }
@@ -747,7 +747,7 @@ fn render_plate_layout_subtab(
                             rect.center(),
                             egui::Align2::CENTER_CENTER,
                             tag,
-                            FontId::proportional(if geom == PlateGeometry::Wells384 { 8.5 } else { 9.5 }),
+                            FontId::proportional(tokens.metrics.font_ui_small_pt),
                             if matches!(role, PlateWellRole::Excluded) { tokens.text_muted } else { tokens.text_primary },
                         );
                     }

@@ -19,6 +19,7 @@ use crate::power_wizard::{PowerEffectInputMode, PowerWizardStage, PowerWizardSta
 use super::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpec};
 use super::stat_anova_modal::{ClippedTextSpec, render_clipped_text};
 use super::stats_modals::{Wave4ModalShell, render_modal_action_button, show_wave4_modal};
+use super::ui_kit::{TickSliderSpec, TickSliderStop, tick_slider};
 use super::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
@@ -964,10 +965,35 @@ fn render_stage3_alpha_power(
 
     form.ui.add_space(6.0);
     form.section_title("Target Power (1 - β)");
-    if let Some(val) = form.segmented_row([("80", 0.80), ("85", 0.85), ("90", 0.90), ("95", 0.95)].into_iter().map(|(k, val)| {
-        SegmentItem::new(format!("power.stage3.power.{k}"), format!("{:.0}%", val * 100.0), val, (pw.target_power - val).abs() < 1e-3)
-    })) {
-        edit_power_state(pw, intents, |next| next.target_power = val);
+    let pwr_val_text = format!("{:.0}%", pw.target_power * 100.0);
+    let pwr_stops = [
+        TickSliderStop { value: 0.80, label: "80%", widget_id: Some("power.stage3.power.80") },
+        TickSliderStop { value: 0.85, label: "85%", widget_id: Some("power.stage3.power.85") },
+        TickSliderStop { value: 0.90, label: "90%", widget_id: Some("power.stage3.power.90") },
+        TickSliderStop { value: 0.95, label: "95%", widget_id: Some("power.stage3.power.95") },
+    ];
+    if let Some(val) = tick_slider(
+        form.ui,
+        form.tokens,
+        form.meta,
+        &TickSliderSpec {
+            widget_id: "power.stage3.power_slider",
+            label: "Target Power (1 - β)",
+            value: pw.target_power,
+            min: 0.50,
+            max: 0.99,
+            step: 0.01,
+            value_text: &pwr_val_text,
+            ticks: &pwr_stops,
+            width: None,
+            compact: false,
+            enabled: true,
+            disabled_reason: None,
+            tooltip: Some("Target statistical power (1 - β) from 50% to 99%"),
+            z_layer: ZLayer::ModalDialog,
+        },
+    ) {
+        edit_power_state(pw, intents, |next| next.target_power = val.clamp_or_lo(0.50, 0.995));
     }
 
     if pw.family == PowerTestFamily::TwoProportions {

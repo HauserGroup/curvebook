@@ -48,7 +48,7 @@ Clean-room synthetic agonist assay (`Agonist Dose-Response`, XY table with conce
 The 4PL model used below expects log concentration.
 
 1. Click **Analyze**, choose **Transform Math (Log / Exp / Scale / Lineweaver–Burk)**, and click **OK**.
-2. Choose **Analyze › Change Analysis Parameters** (`Cmd/Ctrl+Shift+P`), select **log10(X)** for X, leave Y unchanged, and click **OK**.
+2. Choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Alt+P`), select **log10(X)** for X, leave Y unchanged, and click **OK**.
 
 **You should see:** a linked transformed table with X from −10 to −4. Your molar values stay untouched in the original table.
 
@@ -71,7 +71,7 @@ Profile-likelihood confidence intervals are not available together with ROUT. Fo
 
 <!-- Verified GUI path: human_wf_51_58::wf51_human_nonlinear_rout_replicate_interp_compare_and_relative_ic50 (extra sum-of-squares F test) -->
 
-1. On the fit's results sheet, choose **Analyze › Change Analysis Parameters**.
+1. On the fit's results sheet, choose **Analyze › Change Analysis Parameters…**.
 2. On the **Compare** tab, choose **Extra sum-of-squares F test (nested models)** and pick **Asymmetric (five parameters) log(agonist) vs. response** as the alternative model.
 3. Click **OK**.
 
@@ -81,7 +81,7 @@ Profile-likelihood confidence intervals are not available together with ROUT. Fo
 
 <!-- Verified GUI path: human_wf_51_58::wf52_human_4pl_identifiability_recovery_extrapolation_and_qq_drillback -->
 
-1. Open **Analyze › Change Analysis Parameters** and tick **Identify unstable / ambiguous parameters** on the **Output** tab. Click **OK**.
+1. Open **Analyze › Change Analysis Parameters…** and tick **Identify unstable / ambiguous parameters** on the **Output** tab. Click **OK**.
 2. If the fit status reads **Ambiguous** or a parameter is marked **(Unstable)**, reopen the dialog and go to the **Constrain** tab.
 3. Set a parameter you know from the experiment to **Constant** (for example **Bottom** at 0), or set **HillSlope** to **Shared global** across curves. Click **OK**.
 
@@ -209,6 +209,6 @@ In an MCP client, invoke the same commands with `command_run` and inspect the fi
 
 <!-- Verified GUI path: human_wf_import_export::r10_30_human_anova_exports_and_all_tables_csv (result exports, shown on an ANOVA result), human_wf_import_export::desktop_workflow_xlsx_import_live_4pl_fit_and_export_figure (4PL figure export) -->
 
-- **Fit table and interpolated unknowns:** open the results sheet and choose **File › Export › Results (CSV)** or **File › Export › Results (JSON)**.
-- **Methods summary:** **File › Export › Methods Report**.
-- **Figure:** open the linked graph (CurveBook draws the fitted curve and its confidence band automatically; switch or clear overlays on the **Data** tab of the Format Inspector), choose **File › Export › Figure**, pick **PDF (Vector)**, **SVG (Vector)**, or **PNG (Raster)**, and click **Export**.
+- **Fit table and interpolated unknowns:** open the results sheet and choose **File › Export › Results (CSV)…** or **File › Export › Results (JSON)…**.
+- **Methods summary:** **File › Export › Methods Report…**.
+- **Figure:** open the linked graph (CurveBook draws the fitted curve and its confidence band automatically; switch or clear overlays on the **Data** tab of the Format Inspector), choose **File › Export › Figure…**, pick **PDF (Vector)**, **SVG (Vector)**, or **PNG (Raster)**, and click **Export**.
