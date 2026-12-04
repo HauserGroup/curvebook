@@ -194,7 +194,7 @@ pub(super) fn render_table_selection_studio(
     ui.add_space(4.0);
     widgets::subheader_name(ui, tr(locale, "inspector.table.display_decimals"));
     let shown_decimals = active_sheet_display_decimals(app, ds, state.table_decimals);
-    let has_decimals_cmd = curvebook_engine::cmd::registry().get("table.setDisplayDecimals").is_some();
+    let decimals_cmd_id = curvebook_engine::cmd::registry().get("table.setDisplayDecimals").map(|spec| spec.id);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
         for (opt, lbl) in [(None, tr(locale, "axes.auto")), (Some(0), "0"), (Some(1), "1"), (Some(2), "2"), (Some(3), "3"), (Some(4), "4")] {
@@ -217,19 +217,19 @@ pub(super) fn render_table_selection_studio(
                     max_w: if opt.is_none() { 96.0 } else { 46.0 },
                     selected: shown_decimals == opt,
                     pick_one: true,
-                    enabled: ctx_in.enabled && (!ds.frozen || !has_decimals_cmd),
+                    enabled: ctx_in.enabled && (!ds.frozen || decimals_cmd_id.is_none()),
                     border_override: None,
                     widget_id: &wid,
                     role: "button",
-                    command_id: has_decimals_cmd.then_some("table.setDisplayDecimals"),
-                    disabled_reason: (ds.frozen && has_decimals_cmd).then_some(tr(locale, "convert.subcolumns.frozen_note")),
+                    command_id: decimals_cmd_id,
+                    disabled_reason: (ds.frozen && decimals_cmd_id.is_some()).then_some(tr(locale, "convert.subcolumns.frozen_note")),
                 },
             ) {
                 state.table_decimals = opt;
                 super::set_studio_table_decimals(ui.ctx(), opt);
-                if has_decimals_cmd {
+                if let Some(cmd_id) = decimals_cmd_id {
                     for payload in build_set_display_decimals_payloads(app, ds, opt) {
-                        intents.push_engine("table.setDisplayDecimals", payload);
+                        intents.push_engine(cmd_id, payload);
                     }
                 }
             }
