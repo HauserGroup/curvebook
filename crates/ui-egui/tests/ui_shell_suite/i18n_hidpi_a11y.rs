@@ -130,7 +130,13 @@ fn render_test_shell(ui: &mut egui::Ui, meta: &mut FrameInspectMeta, state: &mut
 
     egui::Panel::top("shell.app_bar").exact_size(m.app_bar_h).show(ui, |ui| {
         ui.horizontal_centered(|ui| {
-            let home = icon_button(ui, "search", tr(&locale, "cmd.ui.palette.open"), false, BAR_ICON_PT);
+            let home = icon_button(
+                ui,
+                curvebook_ui_egui::egui_shell::icons::IconId::MagnifyingGlass,
+                tr(&locale, "cmd.ui.palette.open"),
+                false,
+                BAR_ICON_PT,
+            );
             record_meta(ui, meta, &home, "appbar.palette", "Button", tr(&locale, "cmd.ui.palette.open"), Some("ui.palette.open"));
             let fit = fit_right_group(&RightWidths {
                 room: (ui.available_width() - 8.0).max(0.0),
@@ -239,7 +245,7 @@ fn render_test_shell(ui: &mut egui::Ui, meta: &mut FrameInspectMeta, state: &mut
                 );
             });
         } else {
-            let _ = icon_button(ui, "+", tr(&locale, "nav.data_tables"), true, 24.0);
+            let _ = icon_button(ui, curvebook_ui_egui::egui_shell::icons::IconId::Plus, tr(&locale, "nav.data_tables"), true, 24.0);
         }
     });
 
@@ -264,7 +270,7 @@ fn render_test_shell(ui: &mut egui::Ui, meta: &mut FrameInspectMeta, state: &mut
         } else {
             for idx in 0..3 {
                 let tip = format!("{} #{idx}", tr(&locale, "nav.results"));
-                let r = icon_button(ui, "+", &tip, idx == 0, m.min_hit_target_pt);
+                let r = icon_button(ui, curvebook_ui_egui::egui_shell::icons::IconId::Plus, &tip, idx == 0, m.min_hit_target_pt);
                 record_meta(ui, meta, &r, &format!("inspector.rail.{idx}"), "Button", &tip, None);
             }
         }

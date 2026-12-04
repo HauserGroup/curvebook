@@ -378,12 +378,14 @@ fn solve_action_menu_layout(ctx: &Context, tokens: &Tokens, spec: &ActionMenuSpe
 fn paint_action_menu_icon(ui: &Ui, rect: Rect, icon: ActionMenuIcon, color: Color32) {
     match icon {
         ActionMenuIcon::Check(true) => {
-            let stroke = Stroke::new(1.6, color);
-            let p0 = Pos2::new(rect.left() + 3.0, rect.center().y);
-            let p1 = Pos2::new(rect.center().x - 1.0, rect.bottom() - 3.5);
-            let p2 = Pos2::new(rect.right() - 2.5, rect.top() + 3.0);
-            ui.painter().line_segment([p0, p1], stroke);
-            ui.painter().line_segment([p1, p2], stroke);
+            crate::egui_shell::icons::paint_icon_at(
+                ui.painter(),
+                rect.center(),
+                crate::egui_shell::icons::ICON_TEXT_PT,
+                crate::egui_shell::icons::IconId::Check,
+                crate::egui_shell::icons::IconWeight::Regular,
+                color,
+            );
         }
         ActionMenuIcon::Check(false) => {}
     }

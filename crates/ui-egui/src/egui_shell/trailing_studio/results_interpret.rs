@@ -9,18 +9,34 @@ use crate::UiApp;
 use crate::dialogs_canvas::AssumptionDiagnosticBanner;
 use crate::dialogs_r9::sanitize_diagnostics_only_text_for_shortcut;
 use crate::egui_shell::form_ctx::FormCtx;
+use crate::egui_shell::icons::{ICON_TEXT_PT, IconId, IconWeight, paint_icon_at};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
 use crate::i18n::{tr, tr_or_fallback};
 
 use super::helpers::{StudioButtonSpec, StudioChipSpec, studio_chip, studio_full_button_with_shortcut, studio_sized_button};
 use super::{ResultsStudioTab, TrailingStudioContext, TrailingStudioEguiState};
 
-fn checklist_badge(status: ChecklistStatus, tokens: &Tokens) -> (&'static str, Color32) {
+struct ChecklistIconSpec {
+    icon: IconId,
+    name: &'static str,
+    tooltip: &'static str,
+    color: Color32,
+}
+
+fn checklist_badge(status: ChecklistStatus, tokens: &Tokens) -> ChecklistIconSpec {
     match status {
-        ChecklistStatus::Pass => ("PASS", tokens.link_green),
-        ChecklistStatus::Warn => ("WARN", tokens.warning),
-        ChecklistStatus::Violated => ("VIOL", tokens.link_red),
-        ChecklistStatus::Info => ("INFO", tokens.text_muted),
+        ChecklistStatus::Pass => {
+            ChecklistIconSpec { icon: IconId::CheckCircle, name: "Pass", tooltip: "Assumption check passed", color: tokens.link_green }
+        }
+        ChecklistStatus::Warn => {
+            ChecklistIconSpec { icon: IconId::WarningTriangle, name: "Warning", tooltip: "Assumption check warning", color: tokens.warning }
+        }
+        ChecklistStatus::Violated => {
+            ChecklistIconSpec { icon: IconId::XCircle, name: "Violated", tooltip: "Assumption check violated", color: tokens.link_red }
+        }
+        ChecklistStatus::Info => {
+            ChecklistIconSpec { icon: IconId::InfoCircle, name: "Info", tooltip: "Informational diagnostic note", color: tokens.text_muted }
+        }
     }
 }
 
@@ -243,7 +259,7 @@ pub(super) fn render_results_interpret_studio(
                     continue;
                 }
                 shown += 1;
-                let (tag, clr) = checklist_badge(item.status, tokens);
+                let badge = checklist_badge(item.status, tokens);
                 let safe_text =
                     sanitize_diagnostics_only_text_for_shortcut(item, app.shortcuts.active_combo("ui.editParams.open").unwrap_or_default());
                 let is_flagged = !matches!(item.status, ChecklistStatus::Pass);
@@ -255,7 +271,15 @@ pub(super) fn render_results_interpret_studio(
                     .show(ui, |ui| {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                         ui.horizontal_wrapped(|ui| {
-                            ui.add(egui::Label::new(egui::RichText::new(tag).size(small).strong().color(clr)).selectable(true));
+                            let (icon_rect, icon_resp) = ui.allocate_exact_size(egui::Vec2::splat(ICON_TEXT_PT), egui::Sense::hover());
+                            paint_icon_at(ui.painter(), icon_rect.center(), ICON_TEXT_PT, badge.icon, IconWeight::Regular, badge.color);
+                            let acc_name = badge.name.to_owned();
+                            icon_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, acc_name.clone()));
+                            let _ = crate::egui_shell::ui_kit::show_tooltip(
+                                &icon_resp,
+                                tokens,
+                                crate::egui_shell::ui_kit::TooltipSpec::new(badge.name).with_summary(badge.tooltip),
+                            );
                             ui.add(
                                 egui::Label::new(egui::RichText::new(&item.assumption).size(small).strong().color(tokens.text_strong))
                                     .wrap()

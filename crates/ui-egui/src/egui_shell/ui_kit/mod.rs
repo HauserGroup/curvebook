@@ -377,7 +377,7 @@ pub(in crate::egui_shell) fn show_why_explanation_popup(ctx: &Context, tokens: &
                         );
                     });
                     top.with_layout(egui::Layout::right_to_left(egui::Align::Min), |btn_ui| {
-                        let close_resp = controls::icon_button(btn_ui, "x", spec.close_tooltip, false, close_sz);
+                        let close_resp = controls::icon_button(btn_ui, super::icons::IconId::X, spec.close_tooltip, false, close_sz);
                         record_visible_viewport(
                             btn_ui,
                             meta,

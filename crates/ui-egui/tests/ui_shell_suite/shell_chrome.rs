@@ -2860,7 +2860,11 @@ fn fa_sec16_05_rtl_mirrors_leading_trailing_docks_and_splitters() -> TestRes {
         driver.state().leading_rect_pt.ok_or("lead")?,
         driver.state().canvas_rect_pt.ok_or("canvas")?,
     );
-    assert!(trail_r.left() < canvas_r.left() && canvas_r.right() <= lead_r.left() + 8.0 && widget_label(&driver, "nav.collapse_rail")? == "»");
+    assert!(
+        trail_r.left() < canvas_r.left()
+            && canvas_r.right() <= lead_r.left() + 8.0
+            && widget_label(&driver, "nav.collapse_rail")? == tr("ar", "menu.view.navigator")
+    );
     let nav_split = widget_center(&driver, "nav.dock_splitter")?;
     driver.drag(nav_split, egui::pos2(nav_split.x - 40.0, nav_split.y))?;
     assert!(driver.state().views.last_shell_layout.ok_or("layout")?.leading_dock_w_pt > layout.leading_dock_w_pt + 10.0);

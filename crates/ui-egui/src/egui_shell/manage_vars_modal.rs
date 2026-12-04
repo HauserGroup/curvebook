@@ -237,8 +237,16 @@ pub fn render_manage_vars_modal(
         ui.horizontal(|hdr| {
             hdr.heading(RichText::new(title).color(tokens.text_primary));
             hdr.with_layout(Layout::right_to_left(Align::Center), |rhs| {
-                let close_lbl = "×";
-                let close_resp = rhs.button(close_lbl).on_hover_text("Close dialog (keeps already-applied live edits; use Cancel or Esc to revert)");
+                let close_lbl = tr(locale, "btn.close");
+                let (_, close_alloc) = rhs.allocate_exact_size(egui::Vec2::splat(tokens.metrics.min_hit_target_pt), egui::Sense::click());
+                let close_resp = super::ui_kit::paint_icon_button_named(
+                    rhs,
+                    close_alloc,
+                    super::icons::IconId::X,
+                    close_lbl,
+                    "Close dialog (keeps already-applied live edits; use Cancel or Esc to revert)",
+                    false,
+                );
                 FormCtx::modal(rhs, tokens, meta).record_modal_button(&close_resp, "mv_formula.vars.close", close_lbl, true);
                 if close_resp.clicked() {
                     state.session_undo_depth = None;

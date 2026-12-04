@@ -405,8 +405,9 @@ pub(super) fn render_metadata_hooks_studio(
             if hovered {
                 widgets::paint_hover_row(ui, rect, CornerRadius::same(tokens.metrics.radius_md), true, false, tokens);
             }
-            let icon_sz = Vec2::new(tokens.metrics.space_lg, tokens.metrics.space_lg - tokens.metrics.space_xxs);
-            let icon_rect = Rect::from_min_size(Pos2::new(rect.left() + tokens.metrics.space_xs, rect.center().y - icon_sz.y * 0.5), icon_sz);
+            let icon_side = crate::egui_shell::icons::ICON_TEXT_PT;
+            let icon_rect =
+                Rect::from_min_size(Pos2::new(rect.left() + tokens.metrics.space_xs, rect.center().y - icon_side * 0.5), Vec2::splat(icon_side));
             let fg = if !ctx_in.enabled {
                 tokens.text_disabled
             } else if hovered {
@@ -414,11 +415,12 @@ pub(super) fn render_metadata_hooks_studio(
             } else {
                 tokens.text_primary
             };
-            crate::egui_shell::leading_dock::draw_sheet_vector_icon(
+            crate::egui_shell::icons::paint_icon_at(
                 ui.painter(),
-                icon_rect,
-                section,
-                None,
+                icon_rect.center(),
+                icon_side,
+                crate::egui_shell::icons::sheet_section_icon(section),
+                crate::egui_shell::icons::IconWeight::Regular,
                 if ctx_in.enabled { tokens.icon } else { tokens.text_disabled },
             );
             let text_x = icon_rect.right() + tokens.metrics.space_xs;

@@ -37,6 +37,12 @@ const MAX_CACHED_ICON_TEXTURES: usize = 256;
 /// in SVG user units.
 const SHAPE_TO_PATH_TOLERANCE: f64 = 0.02;
 
+/// Canonical logical-point icon sizes (`docs/design-language.md` V8.1).
+pub const ICON_TOOLBAR_PT: f32 = 20.0;
+pub const ICON_INLINE_PT: f32 = 16.0;
+pub const ICON_TEXT_PT: f32 = 14.0;
+pub const ICON_BADGE_PT: f32 = 12.0;
+
 /// Icon weight (`docs/design-language.md` V8.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum IconWeight {
@@ -44,21 +50,6 @@ pub enum IconWeight {
     Regular,
     /// Filled weight used strictly for selected/open rails, tabs, and toggles (V8.7).
     Fill,
-}
-
-/// Canonical registry IDs for CurveBook's vector UI icon set (`docs/design-language.md` V8.2).
-///
-/// Variant names describe what each icon depicts rather than the command or surface meaning.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum IconId {
-    BarChart,
-    CheckCircle,
-    Folder,
-    MagnifyingGlass,
-    ScatterCurve,
-    Sliders,
-    Table,
-    WarningTriangle,
 }
 
 /// Declarative descriptor linking an [`IconId`] to its tracked SVG asset(s) (`V8.2`, `V8.7`).
@@ -77,103 +68,141 @@ pub struct IconSpec {
     pub fill_svg: Option<&'static str>,
 }
 
-/// Declarative icon registry table (`V8.2`).
-pub const ICON_REGISTRY: &[IconSpec] = &[
-    IconSpec {
-        id: IconId::BarChart,
-        name: "bar_chart",
-        regular_asset_path: "assets/ui/icons/bar_chart.svg",
-        regular_svg: include_str!("../../../../assets/ui/icons/bar_chart.svg"),
-        fill_asset_path: Some("assets/ui/icons/bar_chart_fill.svg"),
-        fill_svg: Some(include_str!("../../../../assets/ui/icons/bar_chart_fill.svg")),
-    },
-    IconSpec {
-        id: IconId::CheckCircle,
-        name: "check_circle",
-        regular_asset_path: "assets/ui/icons/check_circle.svg",
-        regular_svg: include_str!("../../../../assets/ui/icons/check_circle.svg"),
-        fill_asset_path: Some("assets/ui/icons/check_circle_fill.svg"),
-        fill_svg: Some(include_str!("../../../../assets/ui/icons/check_circle_fill.svg")),
-    },
-    IconSpec {
-        id: IconId::Folder,
-        name: "folder",
-        regular_asset_path: "assets/ui/icons/folder.svg",
-        regular_svg: include_str!("../../../../assets/ui/icons/folder.svg"),
-        fill_asset_path: Some("assets/ui/icons/folder_fill.svg"),
-        fill_svg: Some(include_str!("../../../../assets/ui/icons/folder_fill.svg")),
-    },
-    IconSpec {
-        id: IconId::MagnifyingGlass,
-        name: "magnifying_glass",
-        regular_asset_path: "assets/ui/icons/magnifying_glass.svg",
-        regular_svg: include_str!("../../../../assets/ui/icons/magnifying_glass.svg"),
-        fill_asset_path: None,
-        fill_svg: None,
-    },
-    IconSpec {
-        id: IconId::ScatterCurve,
-        name: "scatter_curve",
-        regular_asset_path: "assets/ui/icons/scatter_curve.svg",
-        regular_svg: include_str!("../../../../assets/ui/icons/scatter_curve.svg"),
-        fill_asset_path: None,
-        fill_svg: None,
-    },
-    IconSpec {
-        id: IconId::Sliders,
-        name: "sliders",
-        regular_asset_path: "assets/ui/icons/sliders.svg",
-        regular_svg: include_str!("../../../../assets/ui/icons/sliders.svg"),
-        fill_asset_path: None,
-        fill_svg: None,
-    },
-    IconSpec {
-        id: IconId::Table,
-        name: "table",
-        regular_asset_path: "assets/ui/icons/table.svg",
-        regular_svg: include_str!("../../../../assets/ui/icons/table.svg"),
-        fill_asset_path: Some("assets/ui/icons/table_fill.svg"),
-        fill_svg: Some(include_str!("../../../../assets/ui/icons/table_fill.svg")),
-    },
-    IconSpec {
-        id: IconId::WarningTriangle,
-        name: "warning_triangle",
-        regular_asset_path: "assets/ui/icons/warning_triangle.svg",
-        regular_svg: include_str!("../../../../assets/ui/icons/warning_triangle.svg"),
-        fill_asset_path: None,
-        fill_svg: None,
-    },
-];
+macro_rules! define_icon_registry {
+    (
+        $(
+            $variant:ident => ($name:literal, $reg_path:literal, $($fill_path:tt)+)
+        ),* $(,)?
+    ) => {
+        /// Canonical registry IDs for CurveBook's vector UI icon set (`docs/design-language.md` V8.2).
+        ///
+        /// Variant names describe what each icon depicts rather than the command or surface meaning.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub enum IconId {
+            $($variant,)*
+        }
+
+        /// Declarative icon registry table (`V8.2`).
+        pub const ICON_REGISTRY: &[IconSpec] = &[
+            $(
+                IconSpec {
+                    id: IconId::$variant,
+                    name: $name,
+                    regular_asset_path: concat!("assets/ui/icons/", $reg_path),
+                    regular_svg: include_str!(concat!("../../../../assets/ui/icons/", $reg_path)),
+                    fill_asset_path: define_icon_registry!(@fill_path $($fill_path)+),
+                    fill_svg: define_icon_registry!(@fill_svg $($fill_path)+),
+                },
+            )*
+        ];
+
+        impl IconId {
+            /// Complete ordered list of all registered icon IDs.
+            pub const ALL: &'static [Self] = &[$(Self::$variant,)*];
+
+            /// Look up this icon's declarative [`IconSpec`].
+            #[must_use]
+            pub const fn spec(self) -> &'static IconSpec {
+                let mut idx = 0usize;
+                while idx < ICON_REGISTRY.len() {
+                    if matches_icon_id(ICON_REGISTRY[idx].id, self) {
+                        return &ICON_REGISTRY[idx];
+                    }
+                    idx += 1;
+                }
+                &ICON_REGISTRY[0]
+            }
+        }
+    };
+    (@fill_path None) => { None };
+    (@fill_path Some($p:literal)) => { Some(concat!("assets/ui/icons/", $p)) };
+    (@fill_svg None) => { None };
+    (@fill_svg Some($p:literal)) => { Some(include_str!(concat!("../../../../assets/ui/icons/", $p))) };
+}
+
+const fn matches_icon_id(a: IconId, b: IconId) -> bool {
+    (a as usize) == (b as usize)
+}
+
+define_icon_registry! {
+    ArrowUUpLeft => ("arrow_u_up_left", "base/arrow-u-up-left.svg", None),
+    ArrowUUpRight => ("arrow_u_up_right", "base/arrow-u-up-right.svg", None),
+    Axes => ("axes", "axes.svg", None),
+    BarChart => ("bar_chart", "bar_chart.svg", Some("bar_chart_fill.svg")),
+    CaretDoubleLeft => ("caret_double_left", "base/caret-double-left.svg", None),
+    CaretDoubleRight => ("caret_double_right", "base/caret-double-right.svg", None),
+    CaretLeft => ("caret_left", "base/caret-left.svg", None),
+    CaretRight => ("caret_right", "base/caret-right.svg", None),
+    ChartDonut => ("chart_donut", "base/chart-donut.svg", None),
+    Check => ("check", "base/check.svg", None),
+    CheckCircle => ("check_circle", "base/check-circle.svg", Some("base/check-circle-fill.svg")),
+    ClipboardText => ("clipboard_text", "base/clipboard-text.svg", None),
+    Code => ("code", "base/code.svg", None),
+    Copy => ("copy", "base/copy.svg", None),
+    CopySimple => ("copy_simple", "base/copy-simple.svg", None),
+    Crosshair => ("crosshair", "base/crosshair.svg", Some("base/crosshair-fill.svg")),
+    CurveFit => ("curve_fit", "curve_fit.svg", None),
+    CurvePlus => ("curve_plus", "analyze.svg", None),
+    DotsThree => ("dots_three", "base/dots-three.svg", None),
+    DownloadSimple => ("download_simple", "base/download-simple.svg", None),
+    Export => ("export", "base/export.svg", None),
+    FloppyDisk => ("floppy_disk", "base/floppy-disk.svg", None),
+    Folder => ("folder", "base/folder.svg", Some("base/folder-fill.svg")),
+    Function => ("function", "base/function.svg", Some("base/function-fill.svg")),
+    Funnel => ("funnel", "base/funnel.svg", Some("base/funnel-fill.svg")),
+    Gear => ("gear", "base/gear.svg", None),
+    GitFork => ("git_fork", "base/git-fork.svg", Some("base/git-fork-fill.svg")),
+    InfoCircle => ("info_circle", "base/info.svg", Some("base/info-fill.svg")),
+    InfoCircleDoc => ("info_circle_doc", "info_sheet.svg", Some("info_sheet_fill.svg")),
+    LayoutMosaic => ("layout_mosaic", "layout_mosaic.svg", Some("layout_mosaic_fill.svg")),
+    Link => ("link", "base/link.svg", None),
+    LinkBreak => ("link_break", "base/link-break.svg", None),
+    ListBullets => ("list_bullets", "base/list-bullets.svg", None),
+    ListChecks => ("list_checks", "interpret.svg", None),
+    ListNumbers => ("list_numbers", "base/list-numbers.svg", None),
+    MagnifyingGlass => ("magnifying_glass", "base/magnifying-glass.svg", Some("base/magnifying-glass-fill.svg")),
+    Minus => ("minus", "base/minus.svg", None),
+    Note => ("note", "base/note.svg", None),
+    PairwiseBrackets => ("pairwise_brackets", "pairwise_brackets.svg", None),
+    Palette => ("palette", "base/palette.svg", None),
+    PencilSimple => ("pencil_simple", "base/pencil-simple.svg", None),
+    PlateMap => ("plate_map", "plate_map.svg", Some("plate_map_fill.svg")),
+    Plus => ("plus", "base/plus.svg", None),
+    Printer => ("printer", "base/printer.svg", None),
+    PushPin => ("push_pin", "base/push-pin.svg", Some("base/push-pin-fill.svg")),
+    Question => ("question", "base/question.svg", None),
+    Ruler => ("ruler", "base/ruler.svg", Some("base/ruler-fill.svg")),
+    ScatterCurve => ("scatter_curve", "scatter_curve.svg", Some("scatter_curve_fill.svg")),
+    Sigma => ("sigma", "sigma.svg", Some("sigma_fill.svg")),
+    Sliders => ("sliders", "parameters.svg", None),
+    SlidersHorizontal => ("sliders_horizontal", "base/sliders-horizontal.svg", None),
+    Snowflake => ("snowflake", "base/snowflake.svg", None),
+    SquareSplitHorizontal => ("square_split_horizontal", "base/square-split-horizontal.svg", Some("base/square-split-horizontal-fill.svg")),
+    SquaresFour => ("squares_four", "base/squares-four.svg", Some("base/squares-four-fill.svg")),
+    SurvivalSteps => ("survival_steps", "survival_steps.svg", None),
+    Table => ("table", "table.svg", Some("table_fill.svg")),
+    TextB => ("text_b", "base/text-b.svg", None),
+    TextH => ("text_h", "base/text-h.svg", None),
+    TextItalic => ("text_italic", "base/text-italic.svg", None),
+    Trash => ("trash", "base/trash.svg", None),
+    WarningTriangle => ("warning_triangle", "base/warning.svg", Some("base/warning-fill.svg")),
+    X => ("x", "base/x.svg", None),
+    XCircle => ("x_circle", "base/x-circle.svg", Some("base/x-circle-fill.svg")),
+}
+
+/// Canonical sheet-section icon (`docs/design-language.md` V8.2).
+#[must_use]
+pub const fn sheet_section_icon(section: curvebook_doc::SheetSection) -> IconId {
+    match section {
+        curvebook_doc::SheetSection::Data => IconId::Table,
+        curvebook_doc::SheetSection::Info => IconId::InfoCircleDoc,
+        curvebook_doc::SheetSection::Analyses => IconId::Sigma,
+        curvebook_doc::SheetSection::Graphs => IconId::ScatterCurve,
+        curvebook_doc::SheetSection::Layouts => IconId::LayoutMosaic,
+    }
+}
 
 impl IconId {
-    /// Complete ordered list of all registered icon IDs.
-    pub const ALL: &'static [Self] = &[
-        Self::BarChart,
-        Self::CheckCircle,
-        Self::Folder,
-        Self::MagnifyingGlass,
-        Self::ScatterCurve,
-        Self::Sliders,
-        Self::Table,
-        Self::WarningTriangle,
-    ];
-
-    /// Look up this icon's declarative [`IconSpec`].
-    #[must_use]
-    pub const fn spec(self) -> &'static IconSpec {
-        let idx = match self {
-            Self::BarChart => 0,
-            Self::CheckCircle => 1,
-            Self::Folder => 2,
-            Self::MagnifyingGlass => 3,
-            Self::ScatterCurve => 4,
-            Self::Sliders => 5,
-            Self::Table => 6,
-            Self::WarningTriangle => 7,
-        };
-        &ICON_REGISTRY[idx]
-    }
-
     /// Stable snake_case icon name.
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -1057,6 +1086,11 @@ pub fn try_paint_icon(painter: &Painter, rect: Rect, id: IconId, weight: IconWei
 /// Paint `id` at `weight` inside `rect` with single-token `tint`, failing silently on invalid rect.
 pub fn paint_icon(painter: &Painter, rect: Rect, id: IconId, weight: IconWeight, tint: Color32) {
     let _ = try_paint_icon(painter, rect, id, weight, tint);
+}
+
+/// Paint `id` at `weight` centered on `center` with square logical extent `size_pt` and single-token `tint`.
+pub fn paint_icon_at(painter: &Painter, center: egui::Pos2, size_pt: f32, id: IconId, weight: IconWeight, tint: Color32) {
+    paint_icon(painter, Rect::from_center_size(center, Vec2::splat(size_pt)), id, weight, tint);
 }
 
 /// Expose the cached [`egui::TextureId`] for a given `(IconId, IconWeight, phys_w, phys_h)` in tests.

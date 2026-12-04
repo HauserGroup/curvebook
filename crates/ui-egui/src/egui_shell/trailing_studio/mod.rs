@@ -44,7 +44,7 @@ pub use page_layout::arrange_layout_grid_items;
 
 use drill_back::render_data_point_drill_back_studio;
 use graph_inspector::render_graph_inspector_studio;
-use helpers::{SCROLL_BAR_RESERVE_PT, STUDIO_INNER_PAD, StudioChipSpec, render_collapsed_rail, surface_localized_title};
+use helpers::{SCROLL_BAR_RESERVE_PT, STUDIO_INNER_PAD, render_collapsed_rail, surface_localized_title};
 use metadata_hooks::render_metadata_hooks_studio;
 use mv_formula::render_mv_formula_studio;
 use page_layout::render_page_layout_composer_studio;
@@ -79,17 +79,18 @@ impl StudioContextSurface {
         }
     }
 
-    /// Compact 1-2 glyph badge rendered inside the collapsed `36 pt` icon strip.
+    /// Canonical vector icon rendered inside the collapsed `36 pt` icon strip (`V8.2`, `V8.7`).
     #[must_use]
-    pub const fn rail_glyph(self) -> &'static str {
+    pub const fn rail_icon(self) -> crate::egui_shell::icons::IconId {
+        use crate::egui_shell::icons::IconId;
         match self {
-            Self::MultipleVariablesFormula => "fx",
-            Self::TableSelection => "⊞",
-            Self::MetadataHooks => "ⓘ",
-            Self::ResultsInterpret => "✓",
-            Self::GraphInspector => "◈",
-            Self::DataPointDrillBack => "⌖",
-            Self::PageLayoutComposer => "▤",
+            Self::MultipleVariablesFormula => IconId::Function,
+            Self::TableSelection => IconId::Table,
+            Self::MetadataHooks => IconId::InfoCircleDoc,
+            Self::ResultsInterpret => IconId::Sigma,
+            Self::GraphInspector => IconId::ScatterCurve,
+            Self::DataPointDrillBack => IconId::Crosshair,
+            Self::PageLayoutComposer => IconId::LayoutMosaic,
         }
     }
 }
@@ -1342,27 +1343,43 @@ pub(crate) fn render_trailing_studio_with_cache(
 
             hdr_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = ctx_in.tokens.metrics.space_xs;
+                let collapse_icon = if is_rtl_locale(ctx_in.tokens.locale) {
+                    crate::egui_shell::icons::IconId::CaretDoubleLeft
+                } else {
+                    crate::egui_shell::icons::IconId::CaretDoubleRight
+                };
+                let collapse_title = tr(locale, "studio.tip.collapse_studio");
                 let collapse_sc = studio_toggle_shortcut(app);
-                let c_resp = helpers::studio_chip_with_shortcut(
+                let (_, col_alloc) = ui.allocate_exact_size(
+                    egui::Vec2::splat(ctx_in.tokens.metrics.min_hit_target_pt),
+                    if ctx_in.enabled { egui::Sense::click() } else { egui::Sense::hover() },
+                );
+                let col_resp = crate::egui_shell::ui_kit::paint_icon_button_named(ui, col_alloc, collapse_icon, collapse_title, "", false);
+                let mut collapse_tip = crate::egui_shell::ui_kit::TooltipSpec::new(collapse_title);
+                if let Some(sc) = collapse_sc.as_deref() {
+                    collapse_tip = collapse_tip.with_shortcut(sc);
+                }
+                if !ctx_in.enabled {
+                    collapse_tip = collapse_tip.with_disabled_reason(tr(locale, "studio.disabled.modal_dialog_active"));
+                }
+                let col_resp = crate::egui_shell::ui_kit::show_tooltip(&col_resp, ctx_in.tokens, collapse_tip);
+                meta.record_response(
                     ui,
-                    ctx_in.tokens,
-                    meta,
-                    &StudioChipSpec {
-                        label: if is_rtl_locale(ctx_in.tokens.locale) { "«" } else { "»" },
-                        tooltip: tr(locale, "studio.tip.collapse_studio"),
-                        max_w: 24.0,
-                        selected: false,
-                        pick_one: false,
-                        enabled: ctx_in.enabled,
-                        border_override: None,
+                    &col_resp,
+                    crate::egui_shell::FrameInspectEntryInput {
                         widget_id: "inspector.collapse_rail",
                         role: "button",
+                        label: collapse_title,
                         command_id: Some("ui.inspector.toggle"),
+                        value: Some(json!({ "selected": false })),
+                        enabled: ctx_in.enabled,
                         disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+                        z_layer: ZLayer::Workspace,
+                        ellipsized: false,
+                        full_label: None,
                     },
-                    collapse_sc.as_deref(),
                 );
-                if c_resp && ctx_in.enabled {
+                if col_resp.clicked() && ctx_in.enabled {
                     intents.push(UiIntent::ToggleTrailingCollapsedRail);
                 }
 

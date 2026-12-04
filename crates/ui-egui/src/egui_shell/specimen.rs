@@ -327,7 +327,7 @@ fn render_buttons_and_controls_card(ui: &mut Ui, tokens: &Tokens, state: &mut De
         let icon_sz = m.min_hit_target_pt + m.space_xs;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = m.space_sm;
-            let search_btn = ui_kit::icon_button(ui, "search", "Search sheets", false, icon_sz);
+            let search_btn = ui_kit::icon_button(ui, crate::egui_shell::icons::IconId::MagnifyingGlass, "Search sheets", false, icon_sz);
             meta.record_response(
                 ui,
                 &search_btn,
@@ -344,7 +344,7 @@ fn render_buttons_and_controls_card(ui: &mut Ui, tokens: &Tokens, state: &mut De
                     full_label: None,
                 },
             );
-            let add_btn = ui_kit::icon_button(ui, "plus", "Add series", true, icon_sz);
+            let add_btn = ui_kit::icon_button(ui, crate::egui_shell::icons::IconId::Plus, "Add series", true, icon_sz);
             meta.record_response(
                 ui,
                 &add_btn,
@@ -609,7 +609,7 @@ fn render_dialog_specimen_card(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameIns
                     RichText::new("5. Dialog Chrome: Parameters — Nonlinear Regression").size(m.font_ui_title_pt).strong().color(tokens.text_strong),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let close_resp = ui_kit::icon_button(ui, "close", "Close dialog", false, m.min_hit_target_pt);
+                    let close_resp = ui_kit::icon_button(ui, crate::egui_shell::icons::IconId::X, "Close dialog", false, m.min_hit_target_pt);
                     meta.record_response(
                         ui,
                         &close_resp,

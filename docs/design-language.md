@@ -224,8 +224,8 @@ Each interactive role has one recognisable look (Gestalt *similarity*) and one `
 
 ## 8. Iconography and glyphs
 
-- **V8.1 Sizes.** Icons are `20 pt` on toolbar actions with a label below, `16 pt` on icon-only buttons and dock rails, `14 pt` beside text, and `12 pt` in badges. A `12 pt` icon is informational only, never a click target on its own. Strokes come from the icon set and scale with the icon (the regular weight is about `1.5 pt` at `24 pt`, `1.25 pt` at `20 pt`, and `1 pt` at `16 pt`). *Check: review.* **Deviation:** §13 D8.
-- **V8.2 One icon set, drawn from SVG.** Icons MUST come from CurveBook's icon set in `assets/ui/icons/`, tracked in [`ASSETS.md`](../ASSETS.md). The set combines a curated subset of the Phosphor icons (MIT licence, credited in [`ATTRIBUTION.md`](../ATTRIBUTION.md)) for general actions with CurveBook's own icons for scientific concepts, drawn to the same grid, stroke, and round caps. Icons are rasterised by the shared icon renderer at device pixels and tinted with a single token (`icon`, `on_accent`, or a status token). They MUST NOT be hand-drawn with `Painter` line segments (disclosure triangles, V8.3, and grid glyphs excepted), and MUST NOT use two tones or data colours (V1.1). Sheet-kind icons are frameless (never a checkmark or slash inside a box). Icon IDs name what the icon shows (`funnel`, `bar_chart`), not what it means. *Check: gate `cargo xtask assets`; test that every `IconId` resolves to a tracked SVG; review.* **Deviation:** §13 D8.
+- **V8.1 Sizes.** Icons are `20 pt` on toolbar actions with a label below, `16 pt` on icon-only buttons and dock rails, `14 pt` beside text, and `12 pt` in badges. A `12 pt` icon is informational only, never a click target on its own. Strokes come from the icon set and scale with the icon (the regular weight is about `1.5 pt` at `24 pt`, `1.25 pt` at `20 pt`, and `1 pt` at `16 pt`). *Check: review.*
+- **V8.2 One icon set, drawn from SVG.** Icons MUST come from CurveBook's icon set in `assets/ui/icons/`, tracked in [`ASSETS.md`](../ASSETS.md). The set combines a curated subset of the Phosphor icons (MIT licence, credited in [`ATTRIBUTION.md`](../ATTRIBUTION.md)) for general actions with CurveBook's own icons for scientific concepts, drawn to the same grid, stroke, and round caps. Icons are rasterised by the shared icon renderer at device pixels and tinted with a single token (`icon`, `on_accent`, or a status token). They MUST NOT be hand-drawn with `Painter` line segments (disclosure triangles, V8.3, and grid glyphs excepted), and MUST NOT use two tones or data colours (V1.1). Sheet-kind icons are frameless (never a checkmark or slash inside a box). Icon IDs name what the icon shows (`funnel`, `bar_chart`), not what it means. *Check: gate `cargo xtask assets`; test that every `IconId` resolves to a tracked SVG; review.*
 - **V8.3 Disclosure triangles** point in the reading direction when collapsed (→ in left-to-right layouts, ← in right-to-left) and down when expanded. They are vector glyphs, never Unicode bullets. *Check: review.*
 - **V8.4 Icon-only buttons** MUST have a tooltip and an accessible name ([`interface-design.md` I9.2](interface-design.md#9-non-visual-accessibility)). *Check: review.*
 - **V8.5 Reserved glyphs.** Each glyph has one meaning (V1.3):
@@ -235,7 +235,7 @@ Each interactive role has one recognisable look (Gestalt *similarity*) and one `
 
   *Check: gate `check_button_no_trailing_ellipsis` in `verify_egui_frame_parity`; review.*
 - **V8.6 Show icons with words.** Toolbar actions show an icon and a label (§7 **Toolbar action**). Navigator rows show their sheet-kind icon. Status badges pair an icon with text (V2.5). *Check: review.* **Deviation:** §13 D9.
-- **V8.7 Outline at rest, filled when selected.** Rail, tab, and toggle icons use the regular (outline) weight at rest and the fill weight when selected or open, together with `active_bg` (V2.3). The fill weight MUST NOT be used for anything else. *Check: review.* **Deviation:** §13 D8.
+- **V8.7 Outline at rest, filled when selected.** Rail, tab, and toggle icons use the regular (outline) weight at rest and the fill weight when selected or open, together with `active_bg` (V2.3). The fill weight MUST NOT be used for anything else. *Check: review.*
 
 ---
 
@@ -309,7 +309,6 @@ Binding rules the app does not yet meet. Close an entry by fixing the app (or ch
 | ID | Rule(s) | Gap | Closed by |
 |---|---|---|---|
 | D7 | V5.1, V5.8 | Hinting is on everywhere; variable faces use their default instance, so headings fall back to `14 pt` regular; Windows asks for static Segoe UI first; bundled faces precede system faces | `R29.7` |
-| D8 | V8.1, V8.2, V8.7 | Icons are painter-drawn at the old sizes; the toolbar SVGs are not rendered; selected rails and tabs have no filled icon | `R29.11` (after `R29.10`) |
 | D9 | V4.8, V4.12 (action strip), V5.7, V8.6, §7 Toolbar action | The toolbar's contents and fitting change per sheet kind, on a strip without its own card; actions are text-only and their labels truncate | `R29.9` |
 | D10 | V3.7 | macOS shows the native title bar above the toolbar | `R29.12` |
 | D11 | V1.4 | Every dock opens by default; split-pane graphs can open at scale 1 instead of `Fit` | `R29.8` (after `R29.1`) |

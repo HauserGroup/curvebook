@@ -604,7 +604,7 @@ fn render_modal_header_and_banner(form: &mut FormCtx<'_>, locale: &str, banner: 
         });
         let (_rect, resp) = row.ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
         let close_lbl = tr(locale, "btn.cancel");
-        let resp = paint_icon_button_named(row.ui, resp, "close", close_lbl, close_lbl, false);
+        let resp = paint_icon_button_named(row.ui, resp, crate::egui_shell::icons::IconId::X, close_lbl, close_lbl, false);
         row.record_visible(&resp, "modal.close", "button", close_lbl, None, None, true, None);
         if resp.clicked() {
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
@@ -1461,7 +1461,7 @@ fn render_method_reference_card(form: &mut FormCtx<'_>, locale: &str, state: &mu
             let ref_hdr = tr(locale, "dialog.analysis.method_ref");
             modal_clipped_text(row, "edit.method_ref.title", "label", ref_hdr, 12.0, tokens.text_strong, false);
             row.ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("×").clicked() {
+                if super::ui_kit::icon_button(ui, super::icons::IconId::X, tr(locale, "btn.close"), false, tokens.metrics.min_hit_target_pt).clicked() {
                     state.show_method_reference = false;
                 }
             });

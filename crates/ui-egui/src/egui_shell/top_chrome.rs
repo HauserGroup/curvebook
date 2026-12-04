@@ -2295,7 +2295,8 @@ fn render_undo_redo_icon_button(
     );
 
     let fg = if act.enabled { tokens.text_strong } else { tokens.text_disabled };
-    paint_curved_history_arrow(ui.painter(), rect.center(), is_redo, fg);
+    let icon = if is_redo { super::icons::IconId::ArrowUUpRight } else { super::icons::IconId::ArrowUUpLeft };
+    super::icons::paint_icon_at(ui.painter(), rect.center(), super::icons::ICON_INLINE_PT, icon, super::icons::IconWeight::Regular, fg);
 
     let ak_label = act.label.clone();
     let ak_enabled = act.enabled;
@@ -2331,18 +2332,6 @@ fn render_undo_redo_icon_button(
         );
     }
     resp
-}
-
-fn paint_curved_history_arrow(painter: &egui::Painter, c: Pos2, is_redo: bool, color: Color32) {
-    let sx = if is_redo { -1.0_f32 } else { 1.0_f32 };
-    let pt = |dx: f32, dy: f32| Pos2::new(c.x + dx * sx, c.y + dy);
-    let stroke = Stroke::new(1.5, color);
-    // Smooth open curved arc from lower tail around the side and top toward the tip.
-    let arc = [pt(-5.0, -1.5), pt(-2.5, -3.8), pt(0.8, -4.3), pt(3.8, -2.8), pt(5.1, 0.0), pt(4.1, 3.0), pt(1.4, 4.4), pt(-1.0, 4.4)];
-    painter.add(egui::Shape::line(arc.to_vec(), stroke));
-    let tip = pt(-5.2, -1.4);
-    painter.line_segment([pt(-4.7, -5.0), tip], stroke);
-    painter.line_segment([tip, pt(-1.4, -1.0)], stroke);
 }
 
 const fn modal_reason(enabled: bool) -> Option<&'static str> {
@@ -2419,12 +2408,15 @@ fn render_command_palette_icon_button(
         },
         resp.has_focus(),
     );
-    let fg = if enabled { tokens.text_strong } else { tokens.text_disabled };
-
-    // Monochrome vector magnifying-glass icon centered inside the button.
-    let lens_center = rect.center() + Vec2::new(-1.5, -1.5);
-    ui.painter().circle_stroke(lens_center, 4.5, Stroke::new(1.5, fg));
-    ui.painter().line_segment([lens_center + Vec2::splat(3.1), lens_center + Vec2::splat(6.5)], Stroke::new(1.5, fg));
+    let fg = if !enabled {
+        tokens.text_disabled
+    } else if selected {
+        tokens.selected_accent_text()
+    } else {
+        tokens.text_strong
+    };
+    let weight = if selected { super::icons::IconWeight::Fill } else { super::icons::IconWeight::Regular };
+    super::icons::paint_icon_at(ui.painter(), rect.center(), super::icons::ICON_INLINE_PT, super::icons::IconId::MagnifyingGlass, weight, fg);
 
     let ak_label = label.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_label.clone()));

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <rect width="256" height="256" fill="none"/>
+  <circle cx="56" cy="72" r="22" fill="currentColor"/>
+  <circle cx="128" cy="72" r="22" fill="currentColor"/>
+  <circle cx="200" cy="72" r="22" fill="currentColor"/>
+  <circle cx="56" cy="128" r="22" fill="currentColor"/>
+  <circle cx="128" cy="128" r="22" fill="currentColor"/>
+  <circle cx="200" cy="128" r="22" fill="currentColor"/>
+  <circle cx="56" cy="184" r="22" fill="currentColor"/>
+  <circle cx="128" cy="184" r="22" fill="currentColor"/>
+  <circle cx="200" cy="184" r="22" fill="currentColor"/>
+</svg>

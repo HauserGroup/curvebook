@@ -10,6 +10,7 @@ use super::{
     paint_vline_snapped, record_visible_viewport, show_card_frame, show_resolved_tooltip, show_tooltip_for_control, snap_px, snap_rect_px,
     snap_stroke_px,
 };
+use crate::egui_shell::icons::{ICON_BADGE_PT, ICON_INLINE_PT, IconId, IconWeight, paint_icon_at};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
 use crate::inspect::ZLayer;
 
@@ -548,19 +549,19 @@ impl StatusBadgeTone {
     }
 }
 
-/// Non-colour secondary visual cue paired with [`status_badge`] (`V2.5`, `V2.6`).
+/// Non-colour secondary visual cue paired with [`status_badge`] (`V2.5`, `V2.6`, `V8.2`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum StatusBadgeCue<'a> {
+pub enum StatusBadgeCue {
     /// Label text alone (when the label itself carries the semantic state).
     #[default]
     None,
     /// Filled provenance/status dot in the tone's foreground colour.
     Dot,
-    /// Broken-link slash glyph + dashed outline for broken linked-data provenance (`V2.6`).
+    /// Broken-link vector icon + dashed outline for broken linked-data provenance (`V2.6`).
     #[allow(dead_code)]
     BrokenLink,
-    /// Leading short text/symbol glyph (e.g. `"!"`, `"⚠"`, `"✓"`).
-    Glyph(&'a str),
+    /// Leading `12 pt` vector icon from [`IconId`] (`V8.1`, `V8.2`).
+    Icon(IconId),
 }
 
 /// Specification for [`status_badge`] (`V7.1`).
@@ -568,7 +569,7 @@ pub enum StatusBadgeCue<'a> {
 pub struct StatusBadgeSpec<'a> {
     pub label: &'a str,
     pub tone: StatusBadgeTone,
-    pub cue: StatusBadgeCue<'a>,
+    pub cue: StatusBadgeCue,
     pub font_size: Option<f32>,
     pub tooltip: Option<&'a str>,
     pub dashed_border: bool,
@@ -583,7 +584,7 @@ impl<'a> StatusBadgeSpec<'a> {
 
     /// Attach a non-colour visual cue (`V2.5`).
     #[must_use]
-    pub const fn with_cue(mut self, cue: StatusBadgeCue<'a>) -> Self {
+    pub const fn with_cue(mut self, cue: StatusBadgeCue) -> Self {
         self.cue = cue;
         self
     }
@@ -636,17 +637,6 @@ fn paint_dashed_badge_outline(painter: &egui::Painter, rect: Rect, stroke: Strok
     draw_edge(rect.left_bottom(), rect.left_top());
 }
 
-fn paint_broken_link_badge_glyph(painter: &egui::Painter, rect: Rect, color: Color32) {
-    let stroke = Stroke::new(1.3, color);
-    let cy = rect.center().y;
-    let mid_x = rect.center().x;
-    let left_ring = Rect::from_min_max(egui::pos2(rect.left() + 1.0, cy - 2.5), egui::pos2(mid_x - 0.5, cy + 2.5));
-    let right_ring = Rect::from_min_max(egui::pos2(mid_x + 0.5, cy - 2.5), egui::pos2(rect.right() - 1.0, cy + 2.5));
-    painter.rect_stroke(left_ring, CornerRadius::same(2), stroke, StrokeKind::Inside);
-    painter.rect_stroke(right_ring, CornerRadius::same(2), stroke, StrokeKind::Inside);
-    painter.line_segment([egui::pos2(mid_x - 1.5, rect.bottom() - 1.0), egui::pos2(mid_x + 1.5, rect.top() + 1.0)], stroke);
-}
-
 /// Paint a canonical status or provenance pill badge into an explicit `rect` (`V1.1`, `V2.5`, `V2.8`, `V7.1`).
 ///
 /// Shared by [`status_badge`] and fixed-geometry custom painters (command-palette category chips,
@@ -657,18 +647,18 @@ pub(in crate::egui_shell) fn paint_status_badge_in_rect(painter: &egui::Painter,
     let font_pt = spec.font_size.unwrap_or(tokens.metrics.font_ui_small_pt);
     let font_id = FontId::proportional(font_pt);
     let pad_x = tokens.metrics.space_sm;
-    let cue_gap = 4.0_f32;
-    let glyph_galley = match spec.cue {
-        StatusBadgeCue::Glyph(g) if !g.is_empty() => Some(painter.layout_no_wrap(g.to_owned(), font_id.clone(), fg)),
-        _ => None,
+    let cue_gap = tokens.metrics.space_xs;
+    let badge_icon = match spec.cue {
+        StatusBadgeCue::BrokenLink => Some(IconId::LinkBreak),
+        StatusBadgeCue::Icon(id) => Some(id),
+        StatusBadgeCue::None | StatusBadgeCue::Dot => None,
     };
     let cue_w = match spec.cue {
         StatusBadgeCue::None => 0.0,
-        StatusBadgeCue::Dot => 6.0 + cue_gap,
-        StatusBadgeCue::BrokenLink => 12.0 + cue_gap,
-        StatusBadgeCue::Glyph(_) => glyph_galley.as_ref().map_or(0.0, |g| g.size().x + cue_gap),
+        StatusBadgeCue::Dot => tokens.metrics.space_sm + cue_gap,
+        StatusBadgeCue::BrokenLink | StatusBadgeCue::Icon(_) => ICON_BADGE_PT + cue_gap,
     };
-    let text_max_w = (rect.width() - pad_x * 2.0 - cue_w).max(8.0);
+    let text_max_w = (rect.width() - pad_x * 2.0 - cue_w).max(tokens.metrics.space_md);
     let (text_galley, _) = elided_galley(painter, spec.label, font_id, fg, text_max_w, true);
 
     let radius = CornerRadius::same(tokens.metrics.radius_sm);
@@ -684,25 +674,14 @@ pub(in crate::egui_shell) fn paint_status_badge_in_rect(painter: &egui::Painter,
 
     let content_w = cue_w + text_galley.size().x;
     let mut cursor_x = (rect.center().x - content_w * 0.5).max(rect.left() + pad_x);
-    let clipped = painter.with_clip_rect(rect.shrink2(egui::vec2(2.0, 0.0)).intersect(painter.clip_rect()));
-    match spec.cue {
-        StatusBadgeCue::None => {}
-        StatusBadgeCue::Dot => {
-            clipped.circle_filled(egui::pos2(cursor_x + 3.0, rect.center().y), 3.0, fg);
-            cursor_x += cue_w;
-        }
-        StatusBadgeCue::BrokenLink => {
-            let glyph_rect = Rect::from_min_size(egui::pos2(cursor_x, rect.center().y - 5.0), egui::vec2(12.0, 10.0));
-            paint_broken_link_badge_glyph(&clipped, glyph_rect, fg);
-            cursor_x += cue_w;
-        }
-        StatusBadgeCue::Glyph(_) => {
-            if let Some(g) = glyph_galley {
-                let pos = egui::pos2(cursor_x, rect.center().y - g.size().y * 0.5);
-                clipped.galley(pos, g, fg);
-                cursor_x += cue_w;
-            }
-        }
+    let clipped = painter.with_clip_rect(rect.shrink2(egui::vec2(tokens.metrics.space_xxs, 0.0)).intersect(painter.clip_rect()));
+    if let Some(icon_id) = badge_icon {
+        let icon_center = egui::pos2(cursor_x + ICON_BADGE_PT * 0.5, rect.center().y);
+        paint_icon_at(&clipped, icon_center, ICON_BADGE_PT, icon_id, IconWeight::Regular, fg);
+        cursor_x += cue_w;
+    } else if matches!(spec.cue, StatusBadgeCue::Dot) {
+        clipped.circle_filled(egui::pos2(cursor_x + 3.0, rect.center().y), 3.0, fg);
+        cursor_x += cue_w;
     }
     let text_pos = egui::pos2(cursor_x, rect.center().y - text_galley.size().y * 0.5);
     clipped.galley(text_pos, text_galley, fg);
@@ -717,20 +696,15 @@ pub fn status_badge(ui: &mut Ui, tokens: &Tokens, spec: StatusBadgeSpec<'_>) -> 
     let (fg, _) = spec.tone.colors(tokens);
     let font_pt = spec.font_size.unwrap_or(tokens.metrics.font_ui_small_pt);
     let font_id = FontId::proportional(font_pt);
-    let text_galley = ui.painter().layout_no_wrap(spec.label.to_owned(), font_id.clone(), fg);
-    let glyph_galley = match spec.cue {
-        StatusBadgeCue::Glyph(g) if !g.is_empty() => Some(ui.painter().layout_no_wrap(g.to_owned(), font_id, fg)),
-        _ => None,
-    };
+    let text_galley = ui.painter().layout_no_wrap(spec.label.to_owned(), font_id, fg);
 
     let pad_x = tokens.metrics.space_sm;
-    let pad_y = 2.0_f32;
-    let cue_gap = 4.0_f32;
+    let pad_y = tokens.metrics.space_xxs;
+    let cue_gap = tokens.metrics.space_xs;
     let cue_w = match spec.cue {
         StatusBadgeCue::None => 0.0,
-        StatusBadgeCue::Dot => 6.0 + cue_gap,
-        StatusBadgeCue::BrokenLink => 12.0 + cue_gap,
-        StatusBadgeCue::Glyph(_) => glyph_galley.as_ref().map_or(0.0, |g| g.size().x + cue_gap),
+        StatusBadgeCue::Dot => tokens.metrics.space_sm + cue_gap,
+        StatusBadgeCue::BrokenLink | StatusBadgeCue::Icon(_) => ICON_BADGE_PT + cue_gap,
     };
 
     let width = (pad_x * 2.0 + cue_w + text_galley.size().x).ceil();
@@ -746,57 +720,21 @@ pub fn status_badge(ui: &mut Ui, tokens: &Tokens, spec: StatusBadgeSpec<'_>) -> 
     if let Some(tip) = spec.tooltip { resp.on_hover_text(tip) } else { resp }
 }
 
-fn paint_symbol(ui: &Ui, symbol: &str, rect: Rect, color: Color32) {
-    match symbol {
-        "plus" | "+" => {
-            let c = rect.center();
-            let half = (rect.width().min(rect.height()) * 0.32).max(3.0);
-            let stroke = Stroke::new(1.5, color);
-            ui.painter().line_segment([egui::pos2(c.x - half, c.y), egui::pos2(c.x + half, c.y)], stroke);
-            ui.painter().line_segment([egui::pos2(c.x, c.y - half), egui::pos2(c.x, c.y + half)], stroke);
-        }
-        "minus" | "-" => {
-            let c = rect.center();
-            let half = (rect.width().min(rect.height()) * 0.32).max(3.0);
-            ui.painter().line_segment([egui::pos2(c.x - half, c.y), egui::pos2(c.x + half, c.y)], Stroke::new(1.5, color));
-        }
-        "close" | "x" => {
-            let c = rect.center();
-            let half = (rect.width().min(rect.height()) * 0.28).max(3.0);
-            let stroke = Stroke::new(1.5, color);
-            ui.painter().line_segment([egui::pos2(c.x - half, c.y - half), egui::pos2(c.x + half, c.y + half)], stroke);
-            ui.painter().line_segment([egui::pos2(c.x - half, c.y + half), egui::pos2(c.x + half, c.y - half)], stroke);
-        }
-        "search" => {
-            let c = rect.center() - egui::vec2(1.5, 1.5);
-            let r = (rect.width().min(rect.height()) * 0.26).max(3.0);
-            let stroke = Stroke::new(1.5, color);
-            ui.painter().circle_stroke(c, r, stroke);
-            let dir = Vec2::splat(std::f32::consts::FRAC_1_SQRT_2);
-            ui.painter().line_segment([c + dir * r, c + dir * (r + 4.0)], stroke);
-        }
-        other => {
-            let size = (rect.height() * 0.72).clamp_or_lo(10.0, 18.0);
-            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, other, FontId::proportional(size), color);
-        }
-    }
-}
-
 /// AccessKit metadata helper for icon buttons.
 #[must_use]
 pub fn icon_button_info(enabled: bool, selected: bool, name: &str) -> WidgetInfo {
     WidgetInfo { selected: selected.then_some(true), ..WidgetInfo::labeled(Role::Button, enabled, name) }
 }
 
-/// Square ghost icon/symbol button (`docs/design-language.md` §7); `selected` draws the active well.
-pub fn icon_button(ui: &mut Ui, symbol: &str, tip: &str, selected: bool, size: f32) -> Response {
+/// Square ghost SVG icon button (`docs/design-language.md` §7, V8.2, V8.7); `selected` draws `active_bg` and fill weight.
+pub fn icon_button(ui: &mut Ui, icon: IconId, tip: &str, selected: bool, size: f32) -> Response {
     let (_, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let text = crate::i18n::tr_or(Tokens::get(ui.ctx()).locale, tip).into_owned();
-    paint_icon_button_named(ui, resp, symbol, &text, &text, selected)
+    paint_icon_button_named(ui, resp, icon, &text, &text, selected)
 }
 
-/// Draw a ghost icon button onto an existing `resp` with explicit screen-reader `name` and hover `tip`.
-pub fn paint_icon_button_named(ui: &mut Ui, resp: Response, symbol: &str, name: &str, tip: &str, selected: bool) -> Response {
+/// Draw a ghost SVG icon button onto an existing `resp` with explicit screen-reader `name` and hover `tip` (`V8.1`, `V8.2`, `V8.7`).
+pub fn paint_icon_button_named(ui: &mut Ui, resp: Response, icon: IconId, name: &str, tip: &str, selected: bool) -> Response {
     let t = Tokens::get(ui.ctx());
     let rect = resp.rect;
     let size = rect.width();
@@ -815,8 +753,16 @@ pub fn paint_icon_button_named(ui: &mut Ui, resp: Response, symbol: &str, name: 
             enabled,
         },
     );
-    let pad = (size * 0.2).round();
-    paint_symbol(ui, symbol, rect.shrink(pad), if selected { t.text_strong } else { t.icon });
+    let icon_side = ICON_INLINE_PT.min((size - t.metrics.space_xs).max(ICON_BADGE_PT));
+    let weight = if selected { IconWeight::Fill } else { IconWeight::Regular };
+    let fg = if !enabled {
+        t.text_disabled
+    } else if selected {
+        t.selected_accent_text()
+    } else {
+        t.icon
+    };
+    paint_icon_at(ui.painter(), rect.center(), icon_side, icon, weight, fg);
     let accessible_name = name.to_owned();
     resp.widget_info(move || icon_button_info(enabled, selected, &accessible_name));
     if tip.is_empty() { resp } else { resp.on_hover_text(tip) }

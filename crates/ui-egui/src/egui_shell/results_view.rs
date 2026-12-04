@@ -1976,18 +1976,28 @@ pub(super) fn render_horizontal_line_comparison_popup(
                             },
                         );
                         hdr.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r_ui| {
-                            let (_, clicked) = ghost_action_button(
+                            let close_lbl = tr(tokens.locale, "btn.close");
+                            let (_, close_alloc) =
+                                r_ui.allocate_exact_size(egui::Vec2::splat(tokens.metrics.min_hit_target_pt), egui::Sense::click());
+                            let close_resp =
+                                super::ui_kit::paint_icon_button_named(r_ui, close_alloc, super::icons::IconId::X, close_lbl, close_lbl, false);
+                            meta.record_response(
                                 r_ui,
-                                tokens,
-                                meta,
-                                "result.diagnostic_banner.compare_horizontal.close",
-                                "×",
-                                None,
-                                false,
-                                true,
-                                ZLayer::DropdownMenu,
+                                &close_resp,
+                                FrameInspectEntryInput {
+                                    widget_id: "result.diagnostic_banner.compare_horizontal.close",
+                                    role: "button",
+                                    label: close_lbl,
+                                    command_id: None,
+                                    value: None,
+                                    enabled: true,
+                                    disabled_reason: None,
+                                    z_layer: ZLayer::DropdownMenu,
+                                    ellipsized: false,
+                                    full_label: None,
+                                },
                             );
-                            close_clicked = clicked;
+                            close_clicked = close_resp.clicked();
                         });
                     });
                     if let Some(err) = &readout.error_message {
@@ -3638,7 +3648,11 @@ fn render_failed_result_banner(
     let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
     bar_ui.set_clip_rect(banner_rect);
 
-    let _ = status_badge(&mut bar_ui, tokens, StatusBadgeSpec::new("Error", StatusBadgeTone::Error).with_cue(StatusBadgeCue::Glyph("!")));
+    let _ = status_badge(
+        &mut bar_ui,
+        tokens,
+        StatusBadgeSpec::new("Error", StatusBadgeTone::Error).with_cue(StatusBadgeCue::Icon(crate::egui_shell::icons::IconId::XCircle)),
+    );
     let text_budget = (inner.width() - 248.0).max(80.0);
     let lbl = bar_ui
         .allocate_ui_with_layout(vec2(text_budget, inner.height()), egui::Layout::left_to_right(egui::Align::Center), |ui| {

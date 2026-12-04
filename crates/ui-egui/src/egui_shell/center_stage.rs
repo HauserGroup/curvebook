@@ -1419,26 +1419,25 @@ fn render_split_pane_header(
                         .with_cue(crate::egui_shell::ui_kit::StatusBadgeCue::Dot),
                 );
                 meta.record_response(&hdr_ui, &pill_resp, inspect_input(brush_wid, "label", &label, None, None, true, ZLayer::Workspace));
-                let clear_max_w = hdr_ui.available_width().max(tokens.metrics.min_hit_target_pt);
-                let (_, clicked) = crate::egui_shell::ui_kit::ghost_button(
-                    &mut hdr_ui,
-                    tokens,
-                    Some(meta),
-                    crate::egui_shell::ui_kit::ButtonSpec {
-                        widget_id: clear_widget_id,
-                        enabled,
-                        accent_text_when_selected: true,
-                        width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
-                            min_w: tokens.metrics.min_hit_target_pt,
-                            max_w: clear_max_w,
-                            pad_x: tokens.metrics.space_lg,
-                        },
-                        height: tokens.metrics.min_hit_target_pt,
-                        action_rank: Some(crate::menus::ActionRank::Secondary),
-                        ..crate::egui_shell::ui_kit::ButtonSpec::new("×")
-                    },
+                let clear_lbl = tr_or_fallback(locale, "w5.split.close", "Close");
+                let (_, clear_alloc) = hdr_ui.allocate_exact_size(
+                    egui::Vec2::splat(tokens.metrics.min_hit_target_pt),
+                    if enabled { egui::Sense::click() } else { egui::Sense::hover() },
                 );
-                if clicked {
+                let clear_resp = crate::egui_shell::ui_kit::paint_icon_button_named(
+                    &mut hdr_ui,
+                    clear_alloc,
+                    crate::egui_shell::icons::IconId::X,
+                    clear_lbl,
+                    clear_lbl,
+                    false,
+                );
+                meta.record_response(
+                    &hdr_ui,
+                    &clear_resp,
+                    inspect_input(clear_widget_id, "button", clear_lbl, None, None, enabled, ZLayer::Workspace),
+                );
+                if clear_resp.clicked() && enabled {
                     intents.push(UiIntent::ClearBrush);
                 }
             }
@@ -2633,7 +2632,7 @@ struct NoteHeaderBtnSpec<'a> {
     rect: Rect,
     widget_suffix: &'static str,
     label: &'a str,
-    glyph: Option<&'a str>,
+    icon: Option<crate::egui_shell::icons::IconId>,
     swatch_fill: Option<Color32>,
     command_id: Option<&'a str>,
     value: Option<serde_json::Value>,
@@ -2644,14 +2643,21 @@ struct NoteHeaderBtnSpec<'a> {
 }
 
 impl<'a> NoteHeaderBtnSpec<'a> {
-    fn mutating(cx: &FloatingNoteCardCtx<'a>, salt: &'static str, rect: Rect, widget_suffix: &'static str, label: &'a str, glyph: &'a str) -> Self {
+    fn mutating(
+        cx: &FloatingNoteCardCtx<'a>,
+        salt: &'static str,
+        rect: Rect,
+        widget_suffix: &'static str,
+        label: &'a str,
+        icon: crate::egui_shell::icons::IconId,
+    ) -> Self {
         let ink = if cx.can_mutate { cx.note_ink } else { cx.tokens.text_disabled };
         Self {
             salt,
             rect,
             widget_suffix,
             label,
-            glyph: Some(glyph),
+            icon: Some(icon),
             swatch_fill: None,
             command_id: None,
             value: None,
@@ -2662,13 +2668,20 @@ impl<'a> NoteHeaderBtnSpec<'a> {
         }
     }
 
-    fn nav(cx: &FloatingNoteCardCtx<'a>, salt: &'static str, rect: Rect, widget_suffix: &'static str, label: &'a str, glyph: &'a str) -> Self {
+    fn nav(
+        cx: &FloatingNoteCardCtx<'a>,
+        salt: &'static str,
+        rect: Rect,
+        widget_suffix: &'static str,
+        label: &'a str,
+        icon: crate::egui_shell::icons::IconId,
+    ) -> Self {
         Self {
             salt,
             rect,
             widget_suffix,
             label,
-            glyph: Some(glyph),
+            icon: Some(icon),
             swatch_fill: None,
             command_id: None,
             value: None,
@@ -2680,7 +2693,7 @@ impl<'a> NoteHeaderBtnSpec<'a> {
     }
 
     const fn swatch(mut self, fill: Color32) -> Self {
-        self.glyph = None;
+        self.icon = None;
         self.swatch_fill = Some(fill);
         self
     }
@@ -2725,12 +2738,14 @@ fn render_note_header_button(area_ui: &mut egui::Ui, cx: &FloatingNoteCardCtx<'_
     if let Some(swatch) = spec.swatch_fill {
         let swatch_rect = Rect::from_center_size(spec.rect.center(), Vec2::splat(10.0));
         area_ui.painter().rect(swatch_rect, CornerRadius::same(2), swatch, Stroke::new(1.2, spec.ink), StrokeKind::Inside);
-    } else if let Some(glyph) = spec.glyph {
-        area_ui.painter().text(
+    } else if let Some(icon_id) = spec.icon {
+        let weight = if spec.active { crate::egui_shell::icons::IconWeight::Fill } else { crate::egui_shell::icons::IconWeight::Regular };
+        crate::egui_shell::icons::paint_icon_at(
+            area_ui.painter(),
             spec.rect.center(),
-            egui::Align2::CENTER_CENTER,
-            glyph,
-            FontId::proportional(cx.tokens.metrics.font_ui_small_pt),
+            crate::egui_shell::icons::ICON_INLINE_PT,
+            icon_id,
+            weight,
             spec.ink,
         );
     }
@@ -2768,7 +2783,7 @@ fn render_floating_note_header(
     if render_note_header_button(
         area_ui,
         cx,
-        NoteHeaderBtnSpec::mutating(cx, "floating_note_edit", edit_rect, "edit", edit_label, "E")
+        NoteHeaderBtnSpec::mutating(cx, "floating_note_edit", edit_rect, "edit", edit_label, crate::egui_shell::icons::IconId::PencilSimple)
             .cmd(Some("sheet.updateFloatingNote"))
             .value(json!({ "editing": cx.is_editing }))
             .active(cx.is_editing),
@@ -2788,7 +2803,7 @@ fn render_floating_note_header(
     if render_note_header_button(
         area_ui,
         cx,
-        NoteHeaderBtnSpec::mutating(cx, "floating_note_color", color_rect, "color", color_label, "")
+        NoteHeaderBtnSpec::mutating(cx, "floating_note_color", color_rect, "color", color_label, crate::egui_shell::icons::IconId::Palette)
             .swatch(swatch_fill)
             .cmd(Some("sheet.updateFloatingNote"))
             .value(json!({ "next_color": next_color })),
@@ -2800,7 +2815,8 @@ fn render_floating_note_header(
     if render_note_header_button(
         area_ui,
         cx,
-        NoteHeaderBtnSpec::nav(cx, "floating_note_pin", pin_rect, "pin", "Pin Floating Note", if cx.pinned { "P*" } else { "P" }).active(cx.pinned),
+        NoteHeaderBtnSpec::nav(cx, "floating_note_pin", pin_rect, "pin", "Pin Floating Note", crate::egui_shell::icons::IconId::PushPin)
+            .active(cx.pinned),
         meta,
     ) {
         views.center_stage.note_pinned.insert(cx.key.clone(), !cx.pinned);
@@ -2810,8 +2826,15 @@ fn render_floating_note_header(
     if render_note_header_button(
         area_ui,
         cx,
-        NoteHeaderBtnSpec::nav(cx, "floating_note_col", col_rect, "collapse", col_label, if cx.collapsed { "+" } else { "−" })
-            .cmd((!cx.sheet_frozen).then_some("sheet.updateFloatingNote")),
+        NoteHeaderBtnSpec::nav(
+            cx,
+            "floating_note_col",
+            col_rect,
+            "collapse",
+            col_label,
+            if cx.collapsed { crate::egui_shell::icons::IconId::Plus } else { crate::egui_shell::icons::IconId::Minus },
+        )
+        .cmd((!cx.sheet_frozen).then_some("sheet.updateFloatingNote")),
         meta,
     ) {
         let next_collapsed = !cx.collapsed;
@@ -2833,7 +2856,8 @@ fn render_floating_note_header(
     if render_note_header_button(
         area_ui,
         cx,
-        NoteHeaderBtnSpec::mutating(cx, "floating_note_delete", delete_rect, "delete", delete_label, "×").cmd(Some("sheet.deleteFloatingNote")),
+        NoteHeaderBtnSpec::mutating(cx, "floating_note_delete", delete_rect, "delete", delete_label, crate::egui_shell::icons::IconId::X)
+            .cmd(Some("sheet.deleteFloatingNote")),
         meta,
     ) {
         if cx.is_editing {

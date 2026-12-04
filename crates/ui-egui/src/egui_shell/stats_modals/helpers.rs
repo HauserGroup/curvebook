@@ -93,7 +93,7 @@ where
                 });
                 let (_, close_alloc) = ui.allocate_exact_size(Vec2::splat(close_side), Sense::click());
                 let close_lbl = tr(tokens.locale, "btn.cancel");
-                let close_resp = paint_icon_button_named(ui, close_alloc, "close", close_lbl, close_lbl, false);
+                let close_resp = paint_icon_button_named(ui, close_alloc, crate::egui_shell::icons::IconId::X, close_lbl, close_lbl, false);
                 record_widget(ui, meta, &close_resp, "modal.close", "button", close_lbl, None, None, true, None, ZLayer::ModalDialog, false, None);
                 if close_resp.clicked() {
                     intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });

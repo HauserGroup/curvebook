@@ -1002,21 +1002,27 @@ fn render_notes_pane(
         ui.add_space(2.0);
         // Markdown formatting toolbar
         ui.horizontal_wrapped(|ui| {
+            use crate::egui_shell::icons::IconId;
             ui.spacing_mut().item_spacing.x = 4.0;
-            let formats: &[(&str, &str, &str)] = &[
-                ("info.format.heading", "H", "\n## Heading\n"),
-                ("info.format.bold", "B", "**bold**"),
-                ("info.format.italic", "I", "*italic*"),
-                ("info.format.mono", "Code", "`code`"),
-                ("info.format.bullet", "• List", "\n- Item"),
-                ("info.format.numbered", "1. List", "\n1. Step"),
+            let formats: &[(&str, IconId, &str, &str)] = &[
+                ("info.format.heading", IconId::TextH, "Heading", "\n## Heading\n"),
+                ("info.format.bold", IconId::TextB, "Bold", "**bold**"),
+                ("info.format.italic", IconId::TextItalic, "Italic", "*italic*"),
+                ("info.format.mono", IconId::Code, "Code", "`code`"),
+                ("info.format.bullet", IconId::ListBullets, "Bulleted List", "\n- Item"),
+                ("info.format.numbered", IconId::ListNumbers, "Numbered List", "\n1. Step"),
             ];
-            for &(wid, lbl, snippet) in formats {
-                let btn = ui.add_enabled(
-                    enabled && !state.notes_preview_mode,
-                    crate::egui_shell::ui_kit::egui_button(ui, lbl, crate::egui_shell::ui_kit::ButtonRole::Ghost, false)
-                        .min_size(Vec2::new(26.0, 22.0)),
-                );
+            let btn_enabled = enabled && !state.notes_preview_mode;
+            for &(wid, icon_id, lbl, snippet) in formats {
+                let btn = ui
+                    .add_enabled_ui(btn_enabled, |ui| {
+                        let (_, alloc) = ui.allocate_exact_size(
+                            Vec2::splat(tokens.metrics.min_hit_target_pt),
+                            if btn_enabled { Sense::click() } else { Sense::hover() },
+                        );
+                        super::ui_kit::paint_icon_button_named(ui, alloc, icon_id, lbl, lbl, false)
+                    })
+                    .inner;
                 meta.record_response(
                     ui,
                     &btn,
@@ -1026,7 +1032,7 @@ fn render_notes_pane(
                         label: lbl,
                         command_id: None,
                         value: None,
-                        enabled: enabled && !state.notes_preview_mode,
+                        enabled: btn_enabled,
                         disabled_reason: (!enabled).then_some("modal dialog is active"),
                         z_layer: ZLayer::Workspace,
                         ellipsized: false,
@@ -1034,7 +1040,7 @@ fn render_notes_pane(
                     },
                 );
                 if btn.clicked()
-                    && enabled
+                    && btn_enabled
                     && let Some((_, draft)) = state.notes_draft.as_mut()
                 {
                     draft.push_str(snippet);

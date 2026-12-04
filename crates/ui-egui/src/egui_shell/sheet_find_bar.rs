@@ -778,19 +778,17 @@ fn render_find_bar_controls(
             }
         }
 
-        let close_resp =
-            ui.add_sized(vec2(24.0, 24.0), super::ui_kit::egui_button(ui, RichText::new("×").small(), super::ui_kit::ButtonRole::Ghost, false));
-        close_resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, String::from("Close Find Bar")));
+        let (_, close_alloc) = ui.allocate_exact_size(vec2(24.0, 24.0), egui::Sense::click());
+        let close_resp = super::ui_kit::paint_icon_button_named(ui, close_alloc, super::icons::IconId::X, "Close Find Bar", "Close (Esc)", false);
         record_find_widget(
             ui,
             meta,
             &close_resp,
-            FindWidgetMeta { widget_id: "sheet_find.close", role: "button", label: "×", value: None, enabled: true },
+            FindWidgetMeta { widget_id: "sheet_find.close", role: "button", label: "Close Find Bar", value: None, enabled: true },
         );
         if close_resp.clicked() {
             state.close();
         }
-        let _ = close_resp.on_hover_text("Close (Esc)");
     });
     out
 }

@@ -188,14 +188,9 @@ pub(super) fn surface_localized_title(locale: &str, surface: StudioContextSurfac
     }
 }
 
-fn render_passive_collapsed_rail_badge(ui: &mut egui::Ui, tokens: &Tokens, glyph: &str) {
-    let font_id = egui::FontId::proportional(tokens.metrics.font_ui_small_pt);
-    let mut job = egui::text::LayoutJob::simple_singleline(glyph.to_owned(), font_id, tokens.text_disabled);
-    job.wrap = egui::text::TextWrapping { max_rows: 1, break_anywhere: true, overflow_character: Some('…'), ..Default::default() };
-    job.wrap.max_width = 12.0;
-    let galley = ui.fonts_mut(|f| f.layout_job(job));
-    let w = (galley.size().x + 14.0).clamp_or_lo(24.0, 26.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, SECTION_BTN_H), Sense::hover());
+fn render_passive_collapsed_rail_badge(ui: &mut egui::Ui, tokens: &Tokens, icon: crate::egui_shell::icons::IconId) {
+    let sz = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(sz), Sense::hover());
     if ui.is_rect_visible(rect) {
         let stroke = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
             Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider)
@@ -210,9 +205,14 @@ fn render_passive_collapsed_rail_badge(ui: &mut egui::Ui, tokens: &Tokens, glyph
             stroke,
             StrokeKind::Inside,
         );
-        let tp = Pos2::new(rect.min.x + 7.0, rect.center().y - galley.size().y * 0.5);
-        let painter = ui.painter().with_clip_rect(rect.shrink2(Vec2::new(4.0, 1.0)));
-        painter.galley(tp, galley, tokens.text_disabled);
+        crate::egui_shell::icons::paint_icon_at(
+            ui.painter(),
+            rect.center(),
+            crate::egui_shell::icons::ICON_INLINE_PT,
+            icon,
+            crate::egui_shell::icons::IconWeight::Regular,
+            tokens.text_disabled,
+        );
     }
 }
 
@@ -225,30 +225,61 @@ pub(super) fn render_collapsed_rail(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    use crate::egui_shell::icons::{ICON_INLINE_PT, IconId, IconWeight, paint_icon_at};
+    use crate::egui_shell::ui_kit::{InteractiveChromeSpec, TooltipSpec, paint_interactive_chrome, show_tooltip};
+
     let locale = &tokens.locale;
     let expand_sc = super::studio_toggle_shortcut(app);
+    let rail_btn_sz = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
+    let disabled_reason = (!enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"));
+
     ui.vertical_centered(|ui| {
-        ui.spacing_mut().item_spacing.y = 6.0;
-        let expand_resp = studio_chip_with_shortcut(
+        ui.spacing_mut().item_spacing.y = tokens.metrics.space_xs;
+        let expand_icon = if is_rtl_locale(locale) { IconId::CaretDoubleRight } else { IconId::CaretDoubleLeft };
+        let expand_tip = tr(locale, "studio.tip.expand_studio");
+        let (exp_rect, mut exp_resp) = ui.allocate_exact_size(Vec2::splat(rail_btn_sz), if enabled { Sense::click() } else { Sense::hover() });
+        paint_interactive_chrome(
             ui,
+            exp_rect,
             tokens,
-            meta,
-            &StudioChipSpec {
-                label: if is_rtl_locale(locale) { "»" } else { "«" },
-                tooltip: tr(locale, "studio.tip.expand_studio"),
-                max_w: 26.0,
+            InteractiveChromeSpec {
+                radius: egui::CornerRadius::same(tokens.metrics.radius_md),
+                base_bg: Color32::TRANSPARENT,
+                base_border: None,
+                hovered: exp_resp.hovered(),
                 selected: false,
-                pick_one: false,
+                pressed: exp_resp.is_pointer_button_down_on(),
                 enabled,
-                border_override: None,
+            },
+        );
+        paint_icon_at(
+            ui.painter(),
+            exp_rect.center(),
+            ICON_INLINE_PT,
+            expand_icon,
+            IconWeight::Regular,
+            if enabled { tokens.icon } else { tokens.text_disabled },
+        );
+        exp_resp = show_tooltip(&exp_resp, tokens, TooltipSpec { title: expand_tip, shortcut: expand_sc.as_deref(), summary: None, disabled_reason });
+        let exp_a11y = expand_tip.to_owned();
+        exp_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, exp_a11y.clone()));
+        meta.record_response(
+            ui,
+            &exp_resp,
+            crate::egui_shell::FrameInspectEntryInput {
                 widget_id: "inspector.expand_rail",
                 role: "button",
+                label: expand_tip,
                 command_id: Some("ui.inspector.toggle"),
-                disabled_reason: (!enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active")),
+                value: Some(json!({ "selected": false })),
+                enabled,
+                disabled_reason,
+                z_layer: ZLayer::Workspace,
+                ellipsized: false,
+                full_label: None,
             },
-            expand_sc.as_deref(),
         );
-        if expand_resp && enabled {
+        if exp_resp.clicked() && enabled {
             intents.push(UiIntent::ToggleTrailingCollapsedRail);
         }
 
@@ -267,31 +298,50 @@ pub(super) fn render_collapsed_rail(
             if !enabled {
                 // While a modal dialog scrim covers the workspace, omit behind-backdrop AccessKit `Tab`
                 // nodes so foreground modal scrollbars cannot collide with occluded rail items.
-                render_passive_collapsed_rail_badge(ui, tokens, ctx_surface.rail_glyph());
+                render_passive_collapsed_rail_badge(ui, tokens, ctx_surface.rail_icon());
                 continue;
             }
             let active = ctx_surface == surface;
             let title = surface_localized_title(locale, ctx_surface);
             let wid = format!("inspector.rail.{}", ctx_surface.slug());
-            let r = studio_chip(
+            let (rect, mut resp) = ui.allocate_exact_size(Vec2::splat(rail_btn_sz), Sense::click());
+            paint_interactive_chrome(
                 ui,
+                rect,
                 tokens,
-                meta,
-                &StudioChipSpec {
-                    label: ctx_surface.rail_glyph(),
-                    tooltip: title,
-                    max_w: 26.0,
+                InteractiveChromeSpec {
+                    radius: egui::CornerRadius::same(tokens.metrics.radius_md),
+                    base_bg: Color32::TRANSPARENT,
+                    base_border: None,
+                    hovered: resp.hovered(),
                     selected: active,
-                    pick_one: false,
+                    pressed: resp.is_pointer_button_down_on(),
                     enabled,
-                    border_override: active.then_some(tokens.accent),
-                    widget_id: &wid,
-                    role: "tab",
-                    command_id: None,
-                    disabled_reason: None,
                 },
             );
-            if r {
+            let fg = if active { tokens.selected_accent_text() } else { tokens.icon };
+            let weight = if active { IconWeight::Fill } else { IconWeight::Regular };
+            paint_icon_at(ui.painter(), rect.center(), ICON_INLINE_PT, ctx_surface.rail_icon(), weight, fg);
+            resp = show_tooltip(&resp, tokens, TooltipSpec::new(title));
+            let a11y = title.to_owned();
+            resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Tab, true, active, a11y.clone()));
+            meta.record_response(
+                ui,
+                &resp,
+                crate::egui_shell::FrameInspectEntryInput {
+                    widget_id: &wid,
+                    role: "tab",
+                    label: title,
+                    command_id: None,
+                    value: Some(json!({ "selected": active })),
+                    enabled: true,
+                    disabled_reason: None,
+                    z_layer: ZLayer::Workspace,
+                    ellipsized: false,
+                    full_label: None,
+                },
+            );
+            if resp.clicked() {
                 intents.push(UiIntent::ToggleTrailingCollapsedRail);
             }
         }

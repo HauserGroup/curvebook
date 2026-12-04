@@ -686,7 +686,7 @@ fn status_badge_renders_all_tones_and_cues_across_themes() {
     let tones = [
         ("Neutral", StatusBadgeTone::Neutral, StatusBadgeCue::None),
         ("Error", StatusBadgeTone::Error, StatusBadgeCue::BrokenLink),
-        ("Warning", StatusBadgeTone::Warning, StatusBadgeCue::Glyph("!")),
+        ("Warning", StatusBadgeTone::Warning, StatusBadgeCue::Icon(crate::egui_shell::icons::IconId::WarningTriangle)),
         ("Stale", StatusBadgeTone::Stale, StatusBadgeCue::Dot),
         ("Linked", StatusBadgeTone::Provenance, StatusBadgeCue::Dot),
         ("CAT", StatusBadgeTone::RoleCat, StatusBadgeCue::None),
@@ -769,7 +769,7 @@ fn button_family_roles_render_and_honor_control_stroke_invariants() {
                 }
                 let eb = ui.add(egui_button(ui, "Quick", ButtonRole::Secondary, false));
                 assert!(eb.rect.width() > 0.0);
-                let ib = icon_button(ui, "search", "Search", false, 28.0);
+                let ib = icon_button(ui, crate::egui_shell::icons::IconId::MagnifyingGlass, "Search", false, 28.0);
                 assert!(ib.rect.width() >= 28.0);
                 let _ = orientation_button(ui, true, true, "Landscape");
                 let _ = layout_button(ui, &[(0, 0), (1, 0)], true, "2x1");
