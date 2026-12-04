@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, SplitWorkspaceState};
 use crate::egui_shell::command_palette::{commit_unified_search_item, paint_inline_ghost_completion, paint_unified_search_row_content};
-use crate::egui_shell::icons::{ICON_INLINE_PT, ICON_TOOLBAR_PT, IconId, IconWeight, paint_icon_at};
+use crate::egui_shell::icons::{ICON_INLINE_PT, ICON_TEXT_PT, ICON_TOOLBAR_PT, IconId, IconWeight, paint_icon_at};
 use crate::egui_shell::inspect_bridge::HybridCoexistenceDecision;
 use crate::egui_shell::top_bar_fit::{ActionStripSlot, SearchVisibility, UnifiedToolbarFitInput, fit_unified_toolbar};
 use crate::egui_shell::ui_kit::{
@@ -179,7 +179,7 @@ pub fn collect_in_window_menu_sections(app: &UiApp) -> Vec<InWindowMenuSectionPa
 }
 
 /// Persistent `egui_shell` top chrome state (split/overflow popups, inline search, and active in-window menu).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TopChromeEguiState {
     pub split_menu_open: bool,
     pub overflow_menu_open: bool,
@@ -187,6 +187,8 @@ pub struct TopChromeEguiState {
     pub search_query: String,
     pub search_dropdown_open: bool,
     pub search_selected_index: usize,
+    pub traffic_light_inset_override_pt: Option<f32>,
+    pub titlebar_double_click_override: Option<curvebook_platform::MacosTitlebarDoubleClickAction>,
 }
 
 impl TopChromeEguiState {
@@ -212,6 +214,8 @@ pub struct TopChromeContext<'a> {
     pub layout: ResponsiveShellLayout,
     pub launcher_open: bool,
     pub host_draws_menu_bar: bool,
+    pub is_fullscreen: bool,
+    pub is_maximized: bool,
     pub project_title: &'a str,
     pub dirty: bool,
     pub has_pending_edit: bool,
@@ -382,7 +386,14 @@ pub fn render_top_chrome(
     }
 
     let show_menu_bar = !ctx_in.host_draws_menu_bar && ctx_in.layout.tier1_app_bar_h_pt > 0.0;
-    let tier1_h = if show_menu_bar { ctx_in.layout.tier1_app_bar_h_pt.max(24.0) } else { 0.0 };
+    let show_macos_top_strip = ctx_in.host_draws_menu_bar && ctx_in.layout.tier1_app_bar_h_pt > 0.0;
+    let tier1_h = if show_menu_bar {
+        ctx_in.layout.tier1_app_bar_h_pt.max(24.0)
+    } else if show_macos_top_strip {
+        ctx_in.layout.tier1_app_bar_h_pt.max(tokens.metrics.min_toolbar_target_pt)
+    } else {
+        0.0
+    };
     let tier2_h = ctx_in.layout.tier2_action_strip_h_pt.max(tokens.metrics.min_toolbar_target_pt);
     let bar_input = Tier1BarInput { app, ctx_in, enabled };
     let mut tier1_anchors = Tier1Anchors::default();
@@ -400,6 +411,14 @@ pub fn render_top_chrome(
                     egui::Frame::NONE.inner_margin(egui::Margin::symmetric(h_pad, 0)).show(ui, |ui| {
                         render_tier1_menu_bar(ui, bar_input, state, meta, intents);
                     });
+                });
+                report.tier1_rect_pt = Some(tier1_resp.response.rect);
+                paint_bar_bottom_divider(ui, tier1_resp.response.rect, tokens);
+            } else if show_macos_top_strip {
+                state.active_in_window_menu = None;
+                let tier1_resp = ui.allocate_ui(Vec2::new(ui.available_width(), tier1_h), |ui| {
+                    ui.set_min_size(Vec2::new(ui.available_width(), tier1_h));
+                    render_macos_top_strip(ui, bar_input, state, &mut tier1_anchors, meta, intents);
                 });
                 report.tier1_rect_pt = Some(tier1_resp.response.rect);
                 paint_bar_bottom_divider(ui, tier1_resp.response.rect, tokens);
@@ -1080,7 +1099,7 @@ fn render_inline_search_capsule(
     let sc_font_pt = crate::egui_shell::fonts::SHORTCUT_PILL_FONT_PT;
     let (sc_galley, _) = layout_single_line_job(ui.painter(), plat_shortcut, 64.0, tokens.text_muted, sc_font_pt);
     let kbd_btn_w = (sc_galley.size().x + 12.0).clamp_or_lo(32.0, 68.0);
-    let capsule_w = 176.0;
+    let capsule_w = SEARCH_CAPSULE_W_PT;
     let capsule_h = tokens.metrics.min_toolbar_target_pt;
     let input_w = (capsule_w - kbd_btn_w - 10.0).max(72.0);
 
@@ -1597,6 +1616,312 @@ fn render_tier2_overflow_popup(
 const GROUP_LEADING: u8 = 0;
 const GROUP_CONTEXTUAL: u8 = 1;
 const GROUP_OUTPUT: u8 = 2;
+const SEARCH_CAPSULE_W_PT: f32 = 176.0;
+
+#[derive(Clone, Copy)]
+struct MacosTopStripFit {
+    search: SearchVisibility,
+    show_new_label: bool,
+    split_toggle: bool,
+}
+
+pub(crate) fn viewport_command_for_titlebar_double_click(
+    action: curvebook_platform::MacosTitlebarDoubleClickAction,
+    is_maximized: bool,
+) -> Option<egui::ViewportCommand> {
+    match action {
+        curvebook_platform::MacosTitlebarDoubleClickAction::Maximize => Some(egui::ViewportCommand::Maximized(!is_maximized)),
+        curvebook_platform::MacosTitlebarDoubleClickAction::Minimize => Some(egui::ViewportCommand::Minimized(true)),
+        curvebook_platform::MacosTitlebarDoubleClickAction::None => None,
+    }
+}
+
+fn choose_macos_top_strip_fit(avail_between_pt: f32, leading_labelled_w: f32, leading_icon_w: f32, control_h: f32, gap: f32) -> MacosTopStripFit {
+    let right_field_w = SEARCH_CAPSULE_W_PT + gap + control_h;
+    let right_icon_w = control_h + gap + control_h;
+    if avail_between_pt >= leading_labelled_w + right_field_w + 220.0 {
+        MacosTopStripFit { search: SearchVisibility::Field, show_new_label: true, split_toggle: true }
+    } else if avail_between_pt >= leading_labelled_w + right_icon_w + 120.0 {
+        MacosTopStripFit { search: SearchVisibility::Icon, show_new_label: true, split_toggle: true }
+    } else if avail_between_pt >= leading_icon_w + right_icon_w + 72.0 {
+        MacosTopStripFit { search: SearchVisibility::Icon, show_new_label: false, split_toggle: true }
+    } else if avail_between_pt >= leading_icon_w + control_h + 24.0 {
+        MacosTopStripFit { search: SearchVisibility::Icon, show_new_label: false, split_toggle: false }
+    } else {
+        MacosTopStripFit { search: SearchVisibility::Hidden, show_new_label: false, split_toggle: false }
+    }
+}
+
+fn handle_top_strip_drag_zone(ui: &mut egui::Ui, rect: Rect, salt: &str, state: &TopChromeEguiState, enabled: bool, is_maximized: bool) {
+    if !rect.is_positive() {
+        return;
+    }
+    let resp = ui.interact(rect, Id::unique(salt), if enabled { Sense::click_and_drag() } else { Sense::hover() });
+    if !enabled {
+        return;
+    }
+    if resp.double_clicked_by(egui::PointerButton::Primary) {
+        let action = state.titlebar_double_click_override.unwrap_or_else(curvebook_platform::macos_titlebar_double_click_action);
+        if let Some(cmd) = viewport_command_for_titlebar_double_click(action, is_maximized) {
+            ui.ctx().send_viewport_cmd(cmd);
+        }
+    } else if resp.drag_started_by(egui::PointerButton::Primary) {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+}
+
+fn measure_top_strip_new_width(painter: &egui::Painter, tokens: &Tokens, label: &str) -> f32 {
+    let font = FontId::proportional(tokens.metrics.font_ui_body_pt);
+    let galley = painter.layout_no_wrap(label.to_owned(), font, tokens.text_primary);
+    let pad_x = tokens.metrics.space_md;
+    (pad_x + ICON_TEXT_PT + tokens.metrics.space_xs + galley.size().x + pad_x).max(tokens.metrics.min_toolbar_target_pt)
+}
+
+fn render_top_strip_new_button(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    act: &Tier2ActionSpec,
+    show_label: bool,
+    width: f32,
+) -> bool {
+    let m = tokens.metrics;
+    let h = m.min_toolbar_target_pt;
+    let role = if act.rank == ActionRank::Primary && act.enabled { ButtonRole::Primary } else { ButtonRole::Ghost };
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(width.max(h), h), if act.enabled { Sense::click() } else { Sense::hover() });
+    if !act.enabled {
+        resp = resp.on_hover_cursor(egui::CursorIcon::Default);
+    }
+    let hovered = act.enabled && resp.hovered();
+    let pressed = act.enabled && resp.is_pointer_button_down_on();
+    let (bg, mut stroke) = super::ui_kit::role_colors(tokens, role, act.primary, act.enabled, hovered, pressed, None);
+    if act.enabled && resp.has_focus() {
+        stroke = Stroke::new(m.stroke_focus_pt, tokens.focus_ring);
+    }
+    let radius = CornerRadius::same(m.radius_md);
+    if bg != Color32::TRANSPARENT || stroke != Stroke::NONE {
+        super::ui_kit::paint_rect_snapped(ui.painter(), rect, radius, bg, stroke, StrokeKind::Inside);
+    }
+    let fg = if !act.enabled {
+        tokens.text_disabled
+    } else if role == ButtonRole::Primary {
+        tokens.on_accent
+    } else {
+        tokens.text_strong
+    };
+    if show_label {
+        let icon_center = Pos2::new(rect.left() + m.space_md + ICON_TEXT_PT * 0.5, rect.center().y);
+        paint_icon_at(ui.painter(), icon_center, ICON_TEXT_PT, act.icon, IconWeight::Regular, fg);
+        let text_left = rect.left() + m.space_md + ICON_TEXT_PT + m.space_xs;
+        let text_max = (rect.right() - m.space_md - text_left).max(8.0);
+        let (galley, _) = super::ui_kit::elided_galley(ui.painter(), &act.label, FontId::proportional(m.font_ui_body_pt), fg, text_max, false);
+        let text_y = super::ui_kit::centered_singleline_text_y(rect, &galley);
+        ui.painter().with_clip_rect(rect.shrink(m.space_xxs)).galley(Pos2::new(text_left, text_y), galley, fg);
+    } else {
+        paint_icon_at(ui.painter(), rect.center(), ICON_INLINE_PT, act.icon, IconWeight::Regular, fg);
+    }
+
+    let ak_label = act.label.clone();
+    let ak_enabled = act.enabled;
+    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, ak_enabled, ak_label.clone()));
+    let resp = show_tooltip(
+        &resp,
+        tokens,
+        TooltipSpec {
+            title: &act.label,
+            shortcut: (!act.shortcut.is_empty()).then_some(act.shortcut.as_str()),
+            summary: (!act.tooltip.is_empty()).then_some(act.tooltip.as_str()),
+            disabled_reason: act.disabled_reason.as_deref(),
+        },
+    );
+    if rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
+        meta.record_ranked_response(
+            ui,
+            &resp,
+            FrameInspectEntryInput {
+                widget_id: &act.widget_id,
+                role: "button",
+                label: &act.label,
+                command_id: Some(&act.command_id),
+                value: None,
+                enabled: act.enabled,
+                disabled_reason: act.disabled_reason.as_deref(),
+                z_layer: ZLayer::Workspace,
+                ellipsized: false,
+                full_label: None,
+            },
+            act.rank,
+        );
+    }
+    act.enabled && resp.clicked()
+}
+
+fn render_macos_top_strip_title(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    middle_rect: Rect,
+    window_center_x: f32,
+    project_title: &str,
+    dirty: bool,
+) {
+    let m = tokens.metrics;
+    let avail_w = (middle_rect.width() - m.space_md).max(0.0);
+    if avail_w < 36.0 {
+        return;
+    }
+    let font = crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens);
+    let pad_x = m.space_xs;
+    let dot_galley = ui.painter().layout_no_wrap(String::from(" •"), font.clone(), tokens.text_strong);
+    let dot_w = dot_galley.size().x;
+    let text_max = (avail_w - pad_x * 2.0 - dot_w).max(16.0);
+    let (title_galley, ellipsized) = super::ui_kit::elided_galley(ui.painter(), project_title, font, tokens.text_strong, text_max, true);
+    let slot_w = (title_galley.size().x + dot_w + pad_x * 2.0).min(avail_w).max(m.min_hit_target_pt);
+    let min_left = middle_rect.left() + m.space_xs;
+    let max_left = (middle_rect.right() - m.space_xs - slot_w).max(min_left);
+    let left = (window_center_x - slot_w * 0.5).clamp_or_lo(min_left, max_left).round();
+    let slot_h = m.min_toolbar_target_pt.min(middle_rect.height());
+    let top = (middle_rect.center().y - slot_h * 0.5).round();
+    let slot_rect = Rect::from_min_size(Pos2::new(left, top), Vec2::new(slot_w, slot_h));
+
+    let resp = ui.interact(slot_rect, Id::unique("egui_shell.toolbar.project_title"), Sense::hover());
+    let title_y = super::ui_kit::centered_singleline_text_y(slot_rect, &title_galley);
+    let text_x = slot_rect.left() + pad_x;
+    let title_draw_w = title_galley.size().x;
+    ui.painter().with_clip_rect(slot_rect.shrink(m.space_xxs)).galley(Pos2::new(text_x, title_y), title_galley, tokens.text_strong);
+    if dirty {
+        let dot_y = super::ui_kit::centered_singleline_text_y(slot_rect, &dot_galley);
+        ui.painter().with_clip_rect(slot_rect.shrink(m.space_xxs)).galley(Pos2::new(text_x + title_draw_w, dot_y), dot_galley, tokens.text_strong);
+    }
+
+    let display_title = if dirty { format!("{project_title} •") } else { project_title.to_owned() };
+    let ak_label = display_title.clone();
+    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TitleBar, true, ak_label.clone()));
+    let resp = if ellipsized { show_tooltip(&resp, tokens, TooltipSpec::new(&display_title)) } else { resp };
+    if slot_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
+        meta.record_response(
+            ui,
+            &resp,
+            FrameInspectEntryInput {
+                widget_id: "toolbar.project_title",
+                role: "titlebar",
+                label: &display_title,
+                command_id: None,
+                value: None,
+                enabled: true,
+                disabled_reason: None,
+                z_layer: ZLayer::Workspace,
+                ellipsized,
+                full_label: ellipsized.then_some(display_title.as_str()),
+            },
+        );
+    }
+}
+
+fn render_macos_top_strip(
+    ui: &mut egui::Ui,
+    input: Tier1BarInput<'_>,
+    state: &mut TopChromeEguiState,
+    anchors: &mut Tier1Anchors,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let Tier1BarInput { app, ctx_in, enabled } = input;
+    let tokens = ctx_in.tokens;
+    let m = tokens.metrics;
+    let strip_rect = ui.available_rect_before_wrap();
+    let control_h = m.min_toolbar_target_pt;
+    let side_pad = m.space_md;
+    let gap = m.space_xs;
+    let traffic_inset =
+        if ctx_in.is_fullscreen { 0.0 } else { state.traffic_light_inset_override_pt.unwrap_or(m.macos_traffic_lights_inset_w).max(0.0) };
+    let leading_x = strip_rect.left() + if traffic_inset > 0.0 { traffic_inset } else { side_pad };
+
+    let leading_actions = collect_leading_anchor_actions(app, enabled, ctx_in.has_pending_edit);
+    let Some(new_act) = leading_actions.first() else {
+        return;
+    };
+    let home_w = crate::egui_shell::brand::TOOLBAR_MARK_SIZE.x + m.space_md;
+    let div_w = m.space_md;
+    let new_labelled_w = measure_top_strip_new_width(ui.painter(), tokens, &new_act.label);
+    let leading_labelled_w = home_w + gap + div_w + gap + new_labelled_w + gap + control_h + gap + control_h;
+    let leading_icon_w = home_w + gap + div_w + gap + control_h + gap + control_h + gap + control_h;
+
+    let prefix_w = if traffic_inset > 0.0 { traffic_inset } else { side_pad };
+    let avail_between = (strip_rect.width() - prefix_w - side_pad).max(0.0);
+    let fit = choose_macos_top_strip_fit(avail_between, leading_labelled_w, leading_icon_w, control_h, gap);
+
+    let leading_w = if fit.show_new_label { leading_labelled_w } else { leading_icon_w };
+    let new_w = if fit.show_new_label { new_labelled_w } else { control_h };
+    let search_w = match fit.search {
+        SearchVisibility::Field => SEARCH_CAPSULE_W_PT,
+        SearchVisibility::Icon => control_h,
+        SearchVisibility::Hidden => 0.0,
+    };
+    let trailing_w = match (search_w > 0.0, fit.split_toggle) {
+        (true, true) => search_w + gap + control_h,
+        (true, false) => search_w,
+        (false, true) => control_h,
+        (false, false) => 0.0,
+    };
+
+    let middle_left = (leading_x + leading_w + gap).min(strip_rect.right() - side_pad);
+    let middle_right = (strip_rect.right() - side_pad - trailing_w - if trailing_w > 0.0 { gap } else { 0.0 }).max(middle_left);
+    let middle_rect = Rect::from_min_max(Pos2::new(middle_left, strip_rect.top()), Pos2::new(middle_right, strip_rect.bottom()));
+
+    if traffic_inset > 0.0 {
+        let inset_rect =
+            Rect::from_min_max(strip_rect.min, Pos2::new((strip_rect.left() + traffic_inset).min(strip_rect.right()), strip_rect.bottom()));
+        handle_top_strip_drag_zone(ui, inset_rect, "egui_shell.top_strip.inset_drag", state, enabled, ctx_in.is_maximized);
+    }
+    handle_top_strip_drag_zone(ui, middle_rect, "egui_shell.top_strip.drag", state, enabled, ctx_in.is_maximized);
+
+    let control_top = (strip_rect.center().y - control_h * 0.5).round();
+    let leading_rect = Rect::from_min_size(Pos2::new(leading_x, control_top), Vec2::new(leading_w, control_h));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(leading_rect), |ui| {
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            let home_resp = render_brand_home_button(ui, app, tokens, ctx_in.launcher_open, enabled, control_h, meta);
+            if home_resp.clicked() && enabled {
+                state.close_all_popups();
+                intents.push(UiIntent::SetLauncherOpen { open: !ctx_in.launcher_open });
+            }
+            paint_toolbar_divider(ui, tokens, control_h);
+            if render_top_strip_new_button(ui, tokens, meta, new_act, fit.show_new_label, new_w) {
+                state.close_all_popups();
+                emit_tier2_action_intent(new_act, intents);
+            }
+            for act in leading_actions.iter().skip(1) {
+                if render_undo_redo_icon_button(ui, tokens, meta, act, act.widget_id == "toolbar.redo").clicked() && act.enabled {
+                    state.close_all_popups();
+                    emit_tier2_action_intent(act, intents);
+                }
+            }
+        });
+    });
+
+    render_macos_top_strip_title(ui, tokens, meta, middle_rect, strip_rect.center().x, ctx_in.project_title, ctx_in.dirty);
+
+    if trailing_w > 0.0 {
+        let trailing_rect = Rect::from_min_size(
+            Pos2::new((strip_rect.right() - side_pad - trailing_w).max(middle_right), control_top),
+            Vec2::new(trailing_w, control_h),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(trailing_rect), |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                render_unified_right_group(
+                    ui,
+                    UnifiedRightGroupSpec { input, search_vis: fit.search, split_toggle: fit.split_toggle },
+                    state,
+                    anchors,
+                    meta,
+                    intents,
+                );
+            });
+        });
+    }
+}
 
 fn render_unified_toolbar(
     ui: &mut egui::Ui,
@@ -1614,20 +1939,23 @@ fn render_unified_toolbar(
     let tile_h = ui.available_height().min(tokens.metrics.action_strip_h - 6.0).max(icon_pt);
     let icon_tile_w = (ICON_TOOLBAR_PT + tokens.metrics.space_xl).max(icon_pt);
     let overflow_btn_w = icon_tile_w;
-    let actions = collect_tier2_actions(app, enabled, ctx_in.has_pending_edit, ctx_in.layout, ctx_in.layout_dpi);
+    let anchors_in_action_card = !ctx_in.host_draws_menu_bar;
+    let actions = collect_tier2_actions(app, enabled, ctx_in.has_pending_edit, ctx_in.layout, ctx_in.layout_dpi, anchors_in_action_card);
 
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
-        let home_resp = render_brand_home_button(ui, app, tokens, ctx_in.launcher_open, enabled, tile_h, meta);
-        if home_resp.clicked() && enabled {
-            state.close_all_popups();
-            intents.push(UiIntent::SetLauncherOpen { open: !ctx_in.launcher_open });
+        if anchors_in_action_card {
+            let home_resp = render_brand_home_button(ui, app, tokens, ctx_in.launcher_open, enabled, tile_h, meta);
+            if home_resp.clicked() && enabled {
+                state.close_all_popups();
+                intents.push(UiIntent::SetLauncherOpen { open: !ctx_in.launcher_open });
+            }
+            paint_toolbar_divider(ui, tokens, tile_h);
         }
-        paint_toolbar_divider(ui, tokens, tile_h);
 
         let total_room_pt = ui.available_width().max(40.0);
         let split_w = icon_pt;
-        let field_w = 176.0_f32;
+        let field_w = SEARCH_CAPSULE_W_PT;
         let group_divider_w_pt = tokens.metrics.space_md;
 
         let mut slots = Vec::with_capacity(actions.len());
@@ -1644,16 +1972,21 @@ fn render_unified_toolbar(
             slots.push(ActionStripSlot { rank: act.rank, labelled_width_pt, icon_only_width_pt, group: act.group });
         }
 
+        let (right_field_group_w_pt, right_icon_group_w_pt, right_icon_only_w_pt, flex_gap_pt) = if anchors_in_action_card {
+            (field_w + gap + split_w, icon_pt + gap + split_w, icon_pt, tokens.metrics.space_lg)
+        } else {
+            (0.0, 0.0, 0.0, 0.0)
+        };
         let fit = fit_unified_toolbar(&UnifiedToolbarFitInput {
             total_room_pt,
             gap_pt: gap,
             overflow_btn_w_pt: overflow_btn_w,
             min_target_w_pt: icon_pt,
             max_visible: actions.len().max(12),
-            right_field_group_w_pt: field_w + gap + split_w,
-            right_icon_group_w_pt: icon_pt + gap + split_w,
-            right_icon_only_w_pt: icon_pt,
-            flex_gap_pt: tokens.metrics.space_lg,
+            right_field_group_w_pt,
+            right_icon_group_w_pt,
+            right_icon_only_w_pt,
+            flex_gap_pt,
             group_divider_w_pt,
             slots: &slots,
         });
@@ -1736,29 +2069,31 @@ fn render_unified_toolbar(
             }
         }
 
-        let search_w = match fit.search {
-            SearchVisibility::Field => field_w,
-            SearchVisibility::Icon => icon_pt,
-            SearchVisibility::Hidden => 0.0,
-        };
-        let right_w = match (search_w > 0.0, fit.split_toggle) {
-            (true, true) => search_w + gap + split_w,
-            (true, false) => search_w,
-            (false, true) => split_w,
-            (false, false) => 0.0,
-        };
-        let filler = (ui.available_width() - right_w).max(0.0);
-        if filler > 0.0 {
-            ui.add_space(filler);
+        if anchors_in_action_card {
+            let search_w = match fit.search {
+                SearchVisibility::Field => field_w,
+                SearchVisibility::Icon => icon_pt,
+                SearchVisibility::Hidden => 0.0,
+            };
+            let right_w = match (search_w > 0.0, fit.split_toggle) {
+                (true, true) => search_w + gap + split_w,
+                (true, false) => search_w,
+                (false, true) => split_w,
+                (false, false) => 0.0,
+            };
+            let filler = (ui.available_width() - right_w).max(0.0);
+            if filler > 0.0 {
+                ui.add_space(filler);
+            }
+            render_unified_right_group(
+                ui,
+                UnifiedRightGroupSpec { input, search_vis: fit.search, split_toggle: fit.split_toggle },
+                state,
+                anchors,
+                meta,
+                intents,
+            );
         }
-        render_unified_right_group(
-            ui,
-            UnifiedRightGroupSpec { input, search_vis: fit.search, split_toggle: fit.split_toggle },
-            state,
-            anchors,
-            meta,
-            intents,
-        );
     });
 }
 
@@ -1829,13 +2164,7 @@ fn make_overflow_analyze_action(app: &UiApp, enabled: bool, reason: Option<&str>
     act
 }
 
-fn collect_tier2_actions(
-    app: &UiApp,
-    modal_enabled: bool,
-    has_pending_edit: bool,
-    layout: ResponsiveShellLayout,
-    layout_dpi: u16,
-) -> Vec<Tier2ActionSpec> {
+fn collect_leading_anchor_actions(app: &UiApp, modal_enabled: bool, has_pending_edit: bool) -> Vec<Tier2ActionSpec> {
     let doc = app.document();
     let locale = app.locale.as_str();
     let context = detect_tier2_context(app);
@@ -1844,8 +2173,7 @@ fn collect_tier2_actions(
     let can_redo = !has_pending && app.session().redo_depth() > 0;
     let reason_if = |cond: bool, msg: &'static str| (!cond).then_some(if modal_enabled { msg } else { "modal dialog is active" });
 
-    // Fixed universal left anchors (`New…`, `Undo`, `Redo`).
-    let mut actions = vec![
+    vec![
         make_engine_action(
             app,
             Tier2ActionInput::new("toolbar.new", IconId::Plus, tr(locale, "toolbar.new_ellipsis"), "sheet.createData", modal_enabled)
@@ -1868,7 +2196,23 @@ fn collect_tier2_actions(
                 .disabled_reason(reason_if(modal_enabled && can_redo, "Nothing to redo")),
             can_redo,
         ),
-    ];
+    ]
+}
+
+fn collect_tier2_actions(
+    app: &UiApp,
+    modal_enabled: bool,
+    has_pending_edit: bool,
+    layout: ResponsiveShellLayout,
+    layout_dpi: u16,
+    include_leading_anchors: bool,
+) -> Vec<Tier2ActionSpec> {
+    let doc = app.document();
+    let locale = app.locale.as_str();
+    let context = detect_tier2_context(app);
+    let reason_if = |cond: bool, msg: &'static str| (!cond).then_some(if modal_enabled { msg } else { "modal dialog is active" });
+
+    let mut actions = if include_leading_anchors { collect_leading_anchor_actions(app, modal_enabled, has_pending_edit) } else { Vec::new() };
 
     let active_ds_id = doc.active_sheet_id.as_ref().filter(|id| doc.data_sheet(id).is_some()).map(|id| id.as_str().to_owned());
     let fallback_graph_ds_id = active_ds_id.clone().or_else(|| doc.data_sheets.first().map(|s| s.id.as_str().to_owned()));

@@ -83,7 +83,7 @@ Recessed wells (`surface_recessed`) are not a tier. They are an inset inside a c
 - **V3.4 Figure paper stays white.** `paper_white` is white in every theme, so a figure on screen looks like the exported file. *Check: test `all_theme_presets_meet_wcag_aa_and_keep_paper_white`.*
 - **V3.5 Light-mode surface separation.** In `Light`, the backdrop sits at OKLab `L ≈ 0.965` and cards at `L = 1.0`. A card is set apart from the backdrop by its hairline and elevation together, so this lightness step MAY be below `0.045`. Hover tint, recessed wells, and dividers MUST stay distinguishable on both backdrop and card (`ΔL >= 0.03` against the surface they sit on). Neutral chroma MUST stay `<= 0.004`, so the chrome reads as neutral grey rather than tinted slate. *Check: test `derived_palette_keeps_chrome_neutral_and_accent_distinct_from_okabe_ito_series` (`theme.rs`), updated with the new ordering.*
 - **V3.6 No resting fills on actions.** In `Light` and `Dark`, buttons, toolbar actions, list rows, chips, tabs, and inline formatting buttons MUST have no fill and no border at rest; hover adds `hover_bg`, and selection follows V2.3. egui's default widget visuals MUST match (inactive `bg_fill` and `weak_bg_fill` transparent, inactive `bg_stroke` none), so a plain `egui` widget cannot bring grey boxes back. Exceptions: the single primary button (accent fill) and dialog-footer secondary buttons (`button_bg`). `HighContrast` keeps every boundary (V2.10). *Check: unit test on `Tokens::to_visuals`; review.*
-- **V3.7 One top bar on macOS.** On macOS, the window title bar and CurveBook's top strip MUST be one bar: traffic lights, the leading anchors (logo, **New**, **Undo**, **Redo**), the centred document title with the dirty marker, and **Search** and **Split**. Windows and Linux keep the native title bar and the in-window menu bar. *Check: test `top_chrome_height_for_host`; review.* **Deviation:** §13 D10.
+- **V3.7 One top bar on macOS.** On macOS, the window title bar and CurveBook's top strip MUST be one bar: traffic lights, the leading anchors (logo, **New**, **Undo**, **Redo**), the centred document title with the dirty marker, and **Search** and **Split**. Windows and Linux keep the native title bar and the in-window menu bar. *Check: test `top_chrome_height_for_host`; review.*
 
 ---
 
@@ -310,7 +310,7 @@ Binding rules the app does not yet meet. Close an entry by fixing the app (or ch
 
 | ID | Rule(s) | Gap | Closed by |
 |---|---|---|---|
-| D10 | V3.7 | macOS shows the native title bar above the toolbar | `R29.12` |
+*(None — all R29 visual deviations closed.)*
 
 ---
 

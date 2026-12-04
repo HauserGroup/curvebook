@@ -171,6 +171,10 @@ pub fn render_egui_shell_frame_with_host(
     let enabled = !decision.modal_backdrop_active;
     let project_title = app.session().file_path().and_then(|p| p.file_name()).and_then(|s| s.to_str()).unwrap_or("CurveBook Project");
     let has_pending_edit = views.trailing_studio.has_effective_pending_edit(app.document());
+    let (is_fullscreen, is_maximized) = ctx.input(|i| {
+        let vp = i.viewport();
+        (vp.fullscreen == Some(true), vp.maximized == Some(true))
+    });
     let top_rep = render_top_chrome(
         ui,
         app,
@@ -181,6 +185,8 @@ pub fn render_egui_shell_frame_with_host(
             layout,
             launcher_open: views.launcher_open,
             host_draws_menu_bar: app.host_draws_menu_bar,
+            is_fullscreen,
+            is_maximized,
             project_title,
             dirty: app.session().is_dirty(),
             has_pending_edit,

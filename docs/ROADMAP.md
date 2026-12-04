@@ -298,22 +298,22 @@ Owner: jsture · Status: done · Was: desktop look review 2026-12-04 · Depends 
 - [x] Regenerate the specimen images, check the three-platform renders, and delete deviation row **D8** (`design-language.md` §13).
 
 ### R29.12 One top bar on macOS
-Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.9`](#r299-a-fixed-action-strip-with-icon-and-label-actions) · Gate: none · Est. note: 8–12 h
+Owner: jsture · Status: done · Was: desktop look review 2026-12-04 · Depends on: [`R29.9`](#r299-a-fixed-action-strip-with-icon-and-label-actions) · Gate: none · Est. note: 8–12 h
 
 **Why.** On macOS the native title bar sits above CurveBook's own top strip. Combining them, as modern Mac apps do, gives one calm header with the document title centred. This is a macOS-only, optional polish step, not part of the core overhaul. Windows and Linux keep native title bars: a custom Windows title bar is parked, and Wayland and X11 differ too much to customise safely.
 
 **Files:** `apps/curvebook/src/gui_window.rs` (`ViewportBuilder`, `sync_window_title`), `crates/ui-egui/src/egui_shell/{top_chrome.rs,layout.rs,tokens.rs}`, `docs/implementation/gui-layout-spec.md` §2.1 and §3.1.
 
-- [ ] On macOS only, build the viewport with `with_fullsize_content_view(true)`, `with_titlebar_shown(false)` and `with_title_shown(false)`. Windows and Linux keep native title bars and the in-window menu bar.
-- [ ] Draw the top strip (`top_strip_h`):
+- [x] On macOS only, build the viewport with `with_fullsize_content_view(true)`, `with_titlebar_shown(false)` and `with_title_shown(false)`. Windows and Linux keep native title bars and the in-window menu bar.
+- [x] Draw the top strip (`top_strip_h`):
   - reserve room on the leading side for the traffic lights;
   - logo, **New**, **Undo** and **Redo** next to them;
   - the centred document title with the `•` dirty marker, which has a reserved slot so the title never shifts when it appears (V4.12);
   - **Search** and **Split** on the trailing side.
 
   Empty strip area starts a window drag (`ViewportCommand::StartDrag`). Double-clicking it toggles `ViewportCommand::Maximized` (the macOS default, **Zoom**); honour a **Minimize** preference only if `crates/platform` can read it without `unsafe` (for example a bounded `defaults read -g AppleActionOnDoubleClick` subprocess), otherwise document the gap. In full-screen mode, drop the traffic-light inset.
-- [ ] Keep `ViewportCommand::Title` in sync for the Window menu, Mission Control and VoiceOver. The strip's title also exposes the AccessKit window-title role.
-- [ ] Update `top_chrome_height_for_host` and its tests, the §9.4 layout checks at all window sizes, and the specimen. Delete deviation row **D10** (`design-language.md` §13).
+- [x] Keep `ViewportCommand::Title` in sync for the Window menu, Mission Control and VoiceOver. The strip's title also exposes the AccessKit window-title role.
+- [x] Update `top_chrome_height_for_host` and its tests, the §9.4 layout checks at all window sizes, and the specimen. Delete deviation row **D10** (`design-language.md` §13).
 
 ### R29.13 Galleries for graph type and colour scheme
 Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.9`](#r299-a-fixed-action-strip-with-icon-and-label-actions) · Gate: none · Est. note: 10–16 h

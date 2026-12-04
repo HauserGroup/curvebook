@@ -581,7 +581,7 @@ mod tests {
             assert_eq!(visuals.widgets.open.weak_bg_fill, tokens.hover_bg);
         }
         assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height(), 96.0);
-        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_host(true), 68.0);
+        assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_host(true), 106.0);
         assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_host(false), 96.0);
         assert_eq!(LayoutMetrics::CANONICAL.status_bar_height(), 26.0);
         assert_eq!(LayoutMetrics::CANONICAL.grid_header_total_height(), 48.0);

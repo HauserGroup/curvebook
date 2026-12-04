@@ -293,12 +293,9 @@ fn assert_tier_heights(driver: &EguiHumanPathDriver<'_, TopChromeHarnessState>, 
     let rep = driver.state().last_report.as_ref().ok_or_else(|| format!("{label}: missing report"))?;
     let t2 = rep.tier2_rect_pt.ok_or_else(|| format!("{label}: missing tier2"))?;
     assert!((t2.height() - 68.0).abs() <= 1.0, "{label}: t2={}", t2.height());
-    if host_menu {
-        assert!(rep.tier1_rect_pt.is_none(), "{label}: tier1 must collapse");
-    } else {
-        let t1 = rep.tier1_rect_pt.ok_or_else(|| format!("{label}: missing tier1"))?;
-        assert!((t1.height() - 28.0).abs() <= 1.0, "{label}: t1={}", t1.height());
-    }
+    let t1 = rep.tier1_rect_pt.ok_or_else(|| format!("{label}: missing tier1"))?;
+    let expected_t1 = if host_menu { 38.0 } else { 28.0 };
+    assert!((t1.height() - expected_t1).abs() <= 1.0, "{label}: t1={} expected {expected_t1}", t1.height());
     Ok(())
 }
 
@@ -313,7 +310,7 @@ fn top_chrome_all_beta_locales_zero_bleed_640x420_and_1440x600() -> TestRes {
             assert_tier_heights(&driver, host_menu, &format!("{locale} host={host_menu} wide"))?;
             assert!(has_widget(&driver, "toolbar.command_palette") && !has_widget(&driver, "toolbar.preset"));
             if host_menu {
-                assert!(!has_widget(&driver, "toolbar.project_title"));
+                assert_eq!(settled_widget(&driver, "toolbar.project_title")?.role, "titlebar");
                 assert!(!driver.frame_meta().entries.iter().any(|e| e.widget_id.starts_with("menu.")));
             }
             driver.set_viewport(ViewportMetrics::new(640.0, 420.0, 1.5));
@@ -574,16 +571,13 @@ fn command_palette_project_new_guards_dirty_project_across_human_and_shell_route
 
 #[test]
 fn da_05_06_top_chrome_popups_dismiss_on_escape() -> TestRes {
-    let mut state = TopChromeHarnessState::new("en", true);
-    seed_xy_graph(&mut state, "ds-esc", "gs-esc", 4)?;
-    let mut driver = make_top_driver(state, ViewportMetrics::new(1440.0, 600.0, 1.0), "en");
-    for (vp, trigger, popup) in [
-        (None, "toolbar.split", "toolbar.split.preset.data_graph"),
-        (Some(ViewportMetrics::new(420.0, 420.0, 1.0)), "toolbar.overflow", "toolbar.overflow.item.0"),
+    for (host_menu, vp, trigger, popup) in [
+        (true, ViewportMetrics::new(1440.0, 600.0, 1.0), "toolbar.split", "toolbar.split.preset.data_graph"),
+        (false, ViewportMetrics::new(420.0, 420.0, 1.0), "toolbar.overflow", "toolbar.overflow.item.0"),
     ] {
-        if let Some(m) = vp {
-            driver.set_viewport(m);
-        }
+        let mut state = TopChromeHarnessState::new("en", host_menu);
+        seed_xy_graph(&mut state, "ds-esc", "gs-esc", 4)?;
+        let mut driver = make_top_driver(state, vp, "en");
         driver.click_widget_id(trigger)?;
         assert!(has_widget(&driver, popup));
         driver.press_egui_key(Key::Escape, Modifiers::NONE);
@@ -3474,10 +3468,14 @@ fn r29_9_action_strip_fixed_height_all_contexts_windows_linux_and_hidpi() -> Tes
             assert_tier_heights(drv, host_menu, label)?;
             let rep = drv.state().last_report.as_ref().ok_or("missing report")?;
             let t2 = rep.tier2_rect_pt.ok_or("missing tier2_rect_pt")?;
+            let anchor_band = if host_menu { rep.tier1_rect_pt.ok_or("missing tier1_rect_pt")? } else { t2 };
             recorded_t2_heights.push((label.to_owned(), t2.height()));
             for wid in ["toolbar.home", "toolbar.new", "toolbar.undo", "toolbar.redo", "toolbar.search_input", "toolbar.split"] {
                 let r = settled_widget(drv, wid)?.clipped_rect;
-                assert!(r.top() >= t2.top() - 0.5 && r.bottom() <= t2.bottom() + 0.5, "{label}: anchor `{wid}` {r:?} outside tier2 card {t2:?}");
+                assert!(
+                    r.top() >= anchor_band.top() - 0.5 && r.bottom() <= anchor_band.bottom() + 0.5,
+                    "{label}: anchor `{wid}` {r:?} outside expected band {anchor_band:?}"
+                );
             }
             for e in &drv.frame_meta().entries {
                 if e.widget_id.starts_with("toolbar.") {
@@ -3558,14 +3556,15 @@ fn r29_9_action_strip_fixed_height_all_contexts_windows_linux_and_hidpi() -> Tes
             assert!((h - first_h).abs() <= 0.1, "host_menu={host_menu}: context `{lbl}` height {h} != {first_h}");
         }
 
-        // Responsive label-drop at 640x420 and HiDPI ui_scale = 2.0
+        // Responsive label-drop at 640x420 (in-window) / 360x420 (macOS top-strip) and HiDPI ui_scale = 2.0
         driver.state_mut().app.split.enabled = false;
         select_sheet(&mut driver.state_mut().app, "gs-r29")?;
-        driver.set_viewport(ViewportMetrics::new(640.0, 420.0, 1.0));
+        let collapse_w = if host_menu { 360.0 } else { 640.0 };
+        driver.set_viewport(ViewportMetrics::new(collapse_w, 420.0, 1.0));
         driver.run_settled();
-        assert_tier_heights(&driver, host_menu, "640x420")?;
+        assert_tier_heights(&driver, host_menu, "label_drop")?;
         let narrow_export = settled_widget(&driver, "toolbar.export_figure")?.clipped_rect;
-        assert!(narrow_export.width() <= 42.0, "640x420 should drop labels cleanly before overflow: width={}", narrow_export.width());
+        assert!(narrow_export.width() <= 42.0, "{collapse_w}x420 should drop labels cleanly before overflow: width={}", narrow_export.width());
         driver.hover_widget_id("toolbar.export_figure")?;
         assert!(!driver.visible_tooltip_texts().is_empty(), "icon-only collapsed toolbar action must expose tooltip on hover");
 
@@ -3604,5 +3603,202 @@ fn r29_9_info_format_icon_only_ghost_buttons_and_tooltips() -> TestRes {
         let tips = driver.visible_tooltip_texts();
         assert!(tips.iter().any(|t| t.contains("Edit mode")), "{wid} disabled tooltip should explain Edit mode: {tips:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn r29_12_macos_top_strip_anchors_centered_title_dirty_slot_fullscreen_and_drag_zoom() -> TestRes {
+    use curvebook_platform::MacosTitlebarDoubleClickAction;
+
+    // 1. Cross-size / HiDPI / German §9.4 layout parity with host_draws_menu_bar = true (`106 pt` top chrome).
+    let state = TopChromeHarnessState::new("en", true);
+    let mut driver = make_top_driver(state, ViewportMetrics::new(1280.0, 800.0, 1.0), "en");
+    driver.run_settled();
+
+    assert_clean_parity(&driver, "macos_top_strip 1280x800")?;
+    assert_tier_heights(&driver, true, "macos_top_strip 1280x800")?;
+    let rep = driver.state().last_report.as_ref().ok_or("missing report")?;
+    let t1 = rep.tier1_rect_pt.ok_or("missing tier1_rect_pt")?;
+    let t2 = rep.tier2_rect_pt.ok_or("missing tier2_rect_pt")?;
+    assert!((t1.height() - 38.0).abs() <= 0.1 && (t2.height() - 68.0).abs() <= 0.1);
+    assert!(!driver.frame_meta().entries.iter().any(|e| e.widget_id.starts_with("menu.")));
+
+    // Leading anchors sit after the 78 pt traffic-light inset; trailing anchors sit on the right of tier1.
+    let home = settled_widget(&driver, "toolbar.home")?.clipped_rect;
+    let new_btn = settled_widget(&driver, "toolbar.new")?.clipped_rect;
+    let undo_btn = settled_widget(&driver, "toolbar.undo")?.clipped_rect;
+    let redo_btn = settled_widget(&driver, "toolbar.redo")?.clipped_rect;
+    let search_btn = settled_widget(&driver, "toolbar.search_input")?.clipped_rect;
+    let split_btn = settled_widget(&driver, "toolbar.split")?.clipped_rect;
+    assert!(home.left() >= LayoutMetrics::CANONICAL.macos_traffic_lights_inset_w - 0.5, "home={home:?} must clear traffic lights");
+    assert!(new_btn.left() > home.right() && undo_btn.left() > new_btn.right() && redo_btn.left() > undo_btn.right());
+    assert!(search_btn.left() > redo_btn.right() && split_btn.left() > search_btn.right());
+    for r in [home, new_btn, undo_btn, redo_btn, search_btn, split_btn] {
+        assert!(r.top() >= t1.top() - 0.5 && r.bottom() <= t1.bottom() + 0.5, "anchor {r:?} outside 38pt strip {t1:?}");
+    }
+
+    // Centered document title exposes AccessKit Role::TitleBar and reserved `•` dirty slot (V4.12).
+    let title_clean = settled_widget(&driver, "toolbar.project_title")?.clone();
+    assert_eq!(title_clean.role, "titlebar");
+    assert!((title_clean.clipped_rect.center().x - 640.0).abs() <= 8.0, "title not centered: {:?}", title_clean.clipped_rect);
+    assert!(!title_clean.label.contains('•'));
+    let ak_tree = driver.accesskit_tree().ok_or("missing AccessKit tree")?;
+    let ak_title_node = ak_tree.nodes.iter().find(|(id, _)| *id == title_clean.accesskit_id).map(|(_, n)| n).ok_or("missing title AccessKit node")?;
+    assert_eq!(ak_title_node.role(), egui::accesskit::Role::TitleBar);
+
+    let clean_anchors: Vec<egui::Rect> = ["toolbar.home", "toolbar.new", "toolbar.undo", "toolbar.redo", "toolbar.search_input", "toolbar.split"]
+        .iter()
+        .map(|id| settled_widget(&driver, id).map(|e| e.clipped_rect))
+        .collect::<Result<_, _>>()?;
+
+    // Mark project dirty -> `•` appears in the reserved slot without shifting title rect or any neighbour (V4.12).
+    seed_xy_graph(driver.state_mut(), "ds-mac", "gs-mac", 6)?;
+    driver.run_settled();
+    let title_dirty = settled_widget(&driver, "toolbar.project_title")?.clone();
+    assert!(title_dirty.label.ends_with("•"), "expected dirty bullet in `{}`", title_dirty.label);
+    assert!(
+        (title_dirty.clipped_rect.min.x - title_clean.clipped_rect.min.x).abs() <= 0.1
+            && (title_dirty.clipped_rect.max.x - title_clean.clipped_rect.max.x).abs() <= 0.1,
+        "V4.12 jump: clean={:?} dirty={:?}",
+        title_clean.clipped_rect,
+        title_dirty.clipped_rect
+    );
+    for (idx, wid) in ["toolbar.home", "toolbar.new", "toolbar.undo", "toolbar.redo", "toolbar.search_input", "toolbar.split"].iter().enumerate() {
+        let r = settled_widget(&driver, wid)?.clipped_rect;
+        assert!((r.min.x - clean_anchors[idx].min.x).abs() <= 0.1, "V4.12 neighbor `{wid}` shifted: {:?} vs {:?}", clean_anchors[idx], r);
+    }
+
+    // Window sizes & scales: 1440x600, 960x640, 640x420 @ 1.0x and 2.0x.
+    for (vw, vh, scale) in [(1440.0, 600.0, 1.0), (960.0, 640.0, 1.0), (640.0, 420.0, 1.0), (1440.0, 600.0, 2.0), (640.0, 420.0, 2.0)] {
+        driver.set_viewport(ViewportMetrics::new(vw, vh, scale));
+        driver.run_settled();
+        assert_clean_parity(&driver, &format!("macos_top_strip {vw}x{vh}@{scale}"))?;
+        assert_tier_heights(&driver, true, &format!("macos_top_strip {vw}x{vh}@{scale}"))?;
+        assert_present(
+            &driver,
+            &["toolbar.home", "toolbar.new", "toolbar.undo", "toolbar.redo", "toolbar.command_palette", "toolbar.split"],
+            "macos",
+        );
+    }
+
+    // 2. Fullscreen drops the traffic-light inset; empty strip area drags & double-clicks cleanly.
+    let mut fs_app = UiApp::new();
+    fs_app.host_draws_menu_bar = true;
+    let fs_ctx = egui::Context::default();
+    fs_ctx.set_fonts(build_driver_font_definitions());
+    let run_strip_frame =
+        |ctx: &egui::Context, app: &mut UiApp, fullscreen: bool, maximized: bool, time_s: f64, events: Vec<egui::Event>| -> egui::FullOutput {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                time: Some(time_s),
+                events,
+                ..Default::default()
+            };
+            if let Some(vp) = raw.viewports.get_mut(&egui::ViewportId::ROOT) {
+                vp.fullscreen = Some(fullscreen);
+                vp.maximized = Some(maximized);
+            }
+            let mut views = std::mem::take(&mut app.egui_views);
+            let mut meta = FrameInspectMeta::new();
+            let mut intents = PendingUiIntents::new();
+            let mut out = ctx.run_ui(raw, |ui| {
+                let _ = render_egui_shell_frame(ui, app, &mut views, &mut meta, &mut intents);
+            });
+            out.textures_delta.clear();
+            app.egui_views = views;
+            out
+        };
+
+    let mut t = 0.0_f64;
+    let mut step_t = |dt: f64| {
+        t += dt;
+        t
+    };
+
+    let _ = run_strip_frame(&fs_ctx, &mut fs_app, true, false, step_t(0.05), Vec::new());
+    let out_fs = run_strip_frame(&fs_ctx, &mut fs_app, true, false, step_t(0.05), Vec::new());
+    let ak_fs = out_fs.platform_output.accesskit_update.as_ref().ok_or("missing fullscreen AccessKit update")?;
+    let home_fs_bounds =
+        ak_fs.nodes.iter().find_map(|(_, n)| (n.label() == Some("Home")).then(|| n.bounds()).flatten()).ok_or("missing Home node in fullscreen")?;
+    assert!(home_fs_bounds.x0 < 24.0, "fullscreen must drop traffic-light inset, got x0={}", home_fs_bounds.x0);
+
+    // Drag empty strip area (x=420, y=18) -> ViewportCommand::StartDrag.
+    let drag_pt = egui::pos2(420.0, 18.0);
+    let _ = run_strip_frame(
+        &fs_ctx,
+        &mut fs_app,
+        false,
+        false,
+        step_t(1.0),
+        vec![
+            egui::Event::PointerMoved(drag_pt),
+            egui::Event::PointerButton { pos: drag_pt, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+        ],
+    );
+    let drag_out = run_strip_frame(&fs_ctx, &mut fs_app, false, false, step_t(0.05), vec![egui::Event::PointerMoved(egui::pos2(440.0, 18.0))]);
+    let _ = run_strip_frame(
+        &fs_ctx,
+        &mut fs_app,
+        false,
+        false,
+        step_t(0.05),
+        vec![egui::Event::PointerButton {
+            pos: egui::pos2(440.0, 18.0),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    let drag_cmds = &drag_out.viewport_output.get(&egui::ViewportId::ROOT).ok_or("missing root viewport")?.commands;
+    assert!(drag_cmds.contains(&egui::ViewportCommand::StartDrag), "expected StartDrag in {drag_cmds:?}");
+
+    // Double-click empty strip area -> Maximized(true), then Maximized(false) when maximized, and Minimized(true) when Minimize preferred.
+    let dbl_pt = egui::pos2(420.0, 18.0);
+    let click_once = |ctx: &egui::Context, app: &mut UiApp, maximized: bool, t_s: &mut f64| -> egui::FullOutput {
+        *t_s += 0.05;
+        let _ = run_strip_frame(
+            ctx,
+            app,
+            false,
+            maximized,
+            *t_s,
+            vec![
+                egui::Event::PointerMoved(dbl_pt),
+                egui::Event::PointerButton { pos: dbl_pt, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+            ],
+        );
+        *t_s += 0.02;
+        run_strip_frame(
+            ctx,
+            app,
+            false,
+            maximized,
+            *t_s,
+            vec![egui::Event::PointerButton { pos: dbl_pt, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }],
+        )
+    };
+    t += 1.0;
+    let _ = click_once(&fs_ctx, &mut fs_app, false, &mut t);
+    let dbl_max_out = click_once(&fs_ctx, &mut fs_app, false, &mut t);
+    assert!(
+        dbl_max_out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Maximized(true))),
+        "expected double-click Zoom -> Maximized(true)"
+    );
+    t += 1.0;
+    let _ = click_once(&fs_ctx, &mut fs_app, true, &mut t);
+    let dbl_unmax_out = click_once(&fs_ctx, &mut fs_app, true, &mut t);
+    assert!(
+        dbl_unmax_out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Maximized(false))),
+        "expected double-click Zoom when maximized -> Maximized(false)"
+    );
+
+    t += 1.0;
+    fs_app.egui_views.top_chrome.titlebar_double_click_override = Some(MacosTitlebarDoubleClickAction::Minimize);
+    let _ = click_once(&fs_ctx, &mut fs_app, false, &mut t);
+    let dbl_min_out = click_once(&fs_ctx, &mut fs_app, false, &mut t);
+    assert!(
+        dbl_min_out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Minimized(true))),
+        "expected double-click Minimize preference -> Minimized(true)"
+    );
     Ok(())
 }
