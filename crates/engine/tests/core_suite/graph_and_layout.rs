@@ -2343,3 +2343,188 @@ fn set_series_color_preserves_point_overrides_on_identical_series() {
     let GraphicalDataObject::ScatterAndLine { marker, line, .. } = g.spec.series[1].gdo else { panic!("expected ScatterAndLine") };
     assert_eq!(marker.map(|m| m.fill_color).or_else(|| line.map(|l| l.color)), Some(Rgba8::rgb(0xD5, 0x5E, 0x00)));
 }
+
+#[test]
+fn cb_107_two_way_anova_brackets_target_simple_effects_and_skip_marginal_main_effects() {
+    let mut g = curvebook_doc::GroupedTable::new(SubcolumnMode::RawReplicates(3), 3, 2).unwrap();
+    g.row_titles = vec![String::from("R0"), String::from("R1")];
+    g.data_sets[0].title = String::from("A");
+    g.data_sets[1].title = String::from("B");
+    g.data_sets[2].title = String::from("C");
+    for c in 0..3 {
+        g.data_sets[c].cells[0] = vec![Cell::number(10.0), Cell::number(11.0), Cell::number(12.0)];
+    }
+    g.data_sets[0].cells[1] = vec![Cell::number(10.0), Cell::number(11.0), Cell::number(12.0)];
+    g.data_sets[1].cells[1] = vec![Cell::number(20.0), Cell::number(21.0), Cell::number(22.0)];
+    g.data_sets[2].cells[1] = vec![Cell::number(30.0), Cell::number(31.0), Cell::number(32.0)];
+
+    let ds = DataSheet::new(SheetId::new("grp-2w"), "TwoWay", TableArchetype::Grouped(g)).unwrap();
+    let mut session = session_with("CB-107 TwoWay", vec![ds]);
+
+    ok_cmd(&mut session, "stats.run", json!({ "sheet_id": "res-2w", "source_sheet_id": "grp-2w", "kind": "two_way_anova", "multiplicity": "tukey" }));
+    ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g-int", "data_sheet_id": "grp-2w", "kind": "grouped" }));
+    ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g-sep", "data_sheet_id": "grp-2w", "kind": "grouped" }));
+    ok_cmd(&mut session, "graph.setSpec", json!({ "sheet_id": "g-sep", "spec": { "grouped_arrangement": "Separated" } }));
+
+    // Explicit marginal main-effect bracket must be refused on grouped cell graphs.
+    assert_bad_inputs(
+        &mut session,
+        &[
+            ("graph.addComparisonBrackets", json!({ "sheet_id": "g-int", "result_sheet_id": "res-2w", "group_a": "A", "group_b": "B" })),
+            ("graph.addComparisonBrackets", json!({ "sheet_id": "g-int", "result_sheet_id": "res-2w", "group_a": "R0", "group_b": "R1" })),
+        ],
+    );
+
+    // Adding all significant comparisons skips the 4 marginal main-effect records with a warning
+    // and keeps only the significant simple-effect cell brackets.
+    for gid in ["g-int", "g-sep"] {
+        let out = ok_cmd(
+            &mut session,
+            "graph.addComparisonBrackets",
+            json!({ "sheet_id": gid, "result_sheet_id": "res-2w", "significant_only": true, "label_mode": "numeric" }),
+        );
+        assert_eq!(out.payload["skipped_marginal"], json!(4));
+        assert!(out.warnings.iter().any(|w| w.contains("marginal")), "expected marginal warning for {gid}: {:?}", out.warnings);
+    }
+
+    let s_int = compile_graph(gs(&session, "g-int"), session.document()).unwrap();
+    assert!(!s_int.warnings.iter().any(|w| w.code == "missing_comparison_group"), "unexpected missing_comparison_group: {:?}", s_int.warnings);
+
+    // Collect bracket leg segments [x0, x1] drawn by render_pairwise_brackets.
+    let bracket_spans: Vec<(f64, f64)> = s_int
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, stroke: Some(_), fill: None, clip: None } if path.commands.len() == 4 => {
+                if let (curvebook_chart::PathCmd::MoveTo(p0), curvebook_chart::PathCmd::LineTo(p3)) =
+                    (path.commands[0], path.commands[3])
+                    && (p0.y - p3.y).abs() < 1e-6
+                {
+                    Some((p0.x.min(p3.x), p0.x.max(p3.x)))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bracket_spans.len(), 5, "expected 3 within-R1 + 2 cross-row significant brackets, got {bracket_spans:?}");
+
+    let mid_x = s_int.plot_rect_pt.x + 0.5 * s_int.plot_rect_pt.width;
+    // R0 bars all sit left of mid_x; zero brackets may lie entirely inside the identical R0 half.
+    assert!(
+        !bracket_spans.iter().any(|&(_x0, x1)| x1 < mid_x),
+        "no bracket may span identical R0 cells left of mid_x={mid_x}: {bracket_spans:?}"
+    );
+    // All 3 within-R1 brackets (A-B, A-C, B-C) must lie entirely in the R1 half (> mid_x).
+    let r1_within_count = bracket_spans.iter().filter(|&&(x0, _)| x0 > mid_x).count();
+    assert_eq!(r1_within_count, 3, "expected 3 within-R1 brackets right of mid_x={mid_x}: {bracket_spans:?}");
+
+    // Even if a marginal record (A vs B) is injected directly into GraphSpec, compilation skips it
+    // with `marginal_comparison_bracket_skipped` instead of attaching to R0 bars.
+    let mut manual_graph = gs(&session, "g-int").clone();
+    manual_graph.spec.comparisons = vec![PairwiseBracketSpec {
+        result_sheet_id: SheetId::new("res-2w"),
+        group_a: 2,
+        group_b: 3,
+        style: BracketStyle::Square,
+        label_mode: BracketLabelMode::NumericPOrQ,
+        hide_if_non_significant: false,
+        stroke_width_pt: 1.0,
+        font_size_pt: 8.5,
+        bracket_step_pt: 12.0,
+    }];
+    let manual_scene = compile_graph(&manual_graph, session.document()).unwrap();
+    assert!(manual_scene.warnings.iter().any(|w| w.code == "marginal_comparison_bracket_skipped"));
+    assert!(!manual_scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().starts_with("P "))));
+
+    // Separated arrangement also compiles cleanly with zero missing-group skips.
+    let s_sep = compile_graph(gs(&session, "g-sep"), session.document()).unwrap();
+    assert!(!s_sep.warnings.iter().any(|w| w.code == "missing_comparison_group"), "unexpected warnings on separated: {:?}", s_sep.warnings);
+}
+
+#[test]
+fn cb_158_retargeting_analysis_omits_live_brackets_and_cld_with_warning_preserving_custom() {
+    let make_study = |id: &str, treat_vals: [f64; 3]| {
+        let mut t = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
+        t.data_sets[0].title = String::from("Control");
+        t.data_sets[1].title = String::from("Treatment");
+        t.data_sets[0].cells = vec![vec![Cell::number(10.0)], vec![Cell::number(11.0)], vec![Cell::number(12.0)]];
+        t.data_sets[1].cells = treat_vals.into_iter().map(|v| vec![Cell::number(v)]).collect();
+        DataSheet::new(SheetId::new(id), id, TableArchetype::Column(t)).unwrap()
+    };
+
+    let mut session = session_with(
+        "CB-158 Retarget",
+        vec![make_study("study-a", [10.0, 11.0, 12.0]), make_study("study-b", [50.0, 51.0, 52.0])],
+    );
+
+    run_cmds(
+        &mut session,
+        &[
+            ("stats.run", json!({ "sheet_id": "res-a", "source_sheet_id": "study-a", "kind": "unpaired_t" })),
+            ("graph.create", json!({ "sheet_id": "g-br", "data_sheet_id": "study-a", "kind": "column" })),
+            ("graph.create", json!({ "sheet_id": "g-cld", "data_sheet_id": "study-a", "kind": "column" })),
+            ("graph.addComparisonBrackets", json!({ "sheet_id": "g-br", "result_sheet_id": "res-a", "group_a": "Control", "group_b": "Treatment", "label_mode": "stars" })),
+            ("graph.setCompactLetterDisplay", json!({ "sheet_id": "g-cld", "result_sheet_id": "res-a", "enabled": true, "pairwise_display_mode": "compact_letter_display_only" })),
+            ("graph.create", json!({ "sheet_id": "g-custom", "data_sheet_id": "study-a", "kind": "column" })),
+            ("graph.addComparisonBrackets", json!({ "sheet_id": "g-custom", "result_sheet_id": "res-a", "group_a": "Control", "group_b": "Treatment", "label_mode": "Manual note" })),
+        ],
+    );
+
+    let scene_br_before = compile_graph(gs(&session, "g-br"), session.document()).unwrap();
+    let texts_br_before: Vec<String> = scene_br_before
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts_br_before.iter().any(|t| t == "ns"));
+
+    let retarget_out = ok_cmd(&mut session, "analysis.retargetData", json!({ "sheet_id": "res-a", "source_sheet_id": "study-b" }));
+    assert!(
+        retarget_out.warnings.iter().any(|w| w.contains("g-br")) && retarget_out.warnings.iter().any(|w| w.contains("g-cld")),
+        "retarget should warn about affected graphs: {:?}",
+        retarget_out.warnings
+    );
+
+    let scene_br_after = compile_graph(gs(&session, "g-br"), session.document()).unwrap();
+    assert!(scene_br_after.warnings.iter().any(|w| w.code == "mismatched_comparison_source"));
+    let texts_br_after: Vec<String> = scene_br_after
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+            _ => None,
+        })
+        .collect();
+    assert!(!texts_br_after.iter().any(|t| t.contains('*') || t == "ns"), "stale Study B stars/ns must be omitted: {texts_br_after:?}");
+
+    let scene_custom_after = compile_graph(gs(&session, "g-custom"), session.document()).unwrap();
+    let texts_custom_after: Vec<String> = scene_custom_after
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts_custom_after.iter().any(|t| t == "Manual note"),
+        "deliberate custom bracket annotation must be preserved: {texts_custom_after:?}"
+    );
+
+    let scene_cld_after = compile_graph(gs(&session, "g-cld"), session.document()).unwrap();
+    assert!(scene_cld_after.warnings.iter().any(|w| w.code == "mismatched_cld_source"));
+    let cld_texts: Vec<String> = scene_cld_after
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+            _ => None,
+        })
+        .collect();
+    assert!(!cld_texts.iter().any(|t| t == "a" || t == "b"), "stale Study B CLD letters must be omitted: {cld_texts:?}");
+}

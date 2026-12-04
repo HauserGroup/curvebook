@@ -4,7 +4,9 @@ use curvebook_doc::{AxisSpec, GraphSheet, GraphicalDataObject, GroupedArrangemen
 use curvebook_palette::Rgba8;
 use curvebook_text::{RichText, measure_text_pt, parse_markup};
 
-use super::brackets_cld::{ResolvedCldLabels, count_active_brackets, find_matched_index, item_summary_value, resolve_brackets, resolve_cld_overlay};
+use super::brackets_cld::{
+    CldSlotMeta, ResolvedCldLabels, count_active_brackets, find_cld_bound_index, item_summary_value, resolve_brackets, resolve_cld_overlay,
+};
 use super::items::{BeforeAfterBounds, render_before_after_connectors_oriented, render_single_item_oriented};
 use super::{ConnectorAxes, RenderedSlotBound, StackAccum, build_legend_items, collect_domain_values, extract_items, prepare_superimposed_items};
 use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PathCmd, PointPt, PositionedText, ScenePrimitive, StrokePaint, TextAnchor};
@@ -17,6 +19,8 @@ pub(super) struct HorizontalSlotBound {
     pub(super) group_key: usize,
     pub(super) label: String,
     pub(super) alt_label: String,
+    pub(super) row_label: Option<String>,
+    pub(super) col_label: String,
     pub(super) y_pt: f64,
     pub(super) right_x_pt: f64,
 }
@@ -36,8 +40,18 @@ pub(super) fn compile_horizontal_column_or_grouped(
     let draw_brackets =
         matches!(graph.spec.pairwise_display_mode, PairwiseDisplayMode::BracketsOnly | PairwiseDisplayMode::BracketsAndCompactLetterDisplay);
     let active_bracket_est = if draw_brackets { count_active_brackets(graph, doc, &items) } else { 0 };
-    let slot_metas: Vec<(usize, &str, &str, Option<f64>, f64)> =
-        items.iter().map(|it| (it.group_key, it.match_label.as_str(), it.alt_label.as_str(), item_summary_value(it), it.x_pos)).collect();
+    let slot_metas: Vec<CldSlotMeta<'_>> = items
+        .iter()
+        .map(|it| CldSlotMeta {
+            group_key: it.group_key,
+            match_label: it.match_label.as_str(),
+            alt_label: it.alt_label.as_str(),
+            row_label: it.row_label.as_deref(),
+            col_label: it.col_label.as_str(),
+            summary_value: item_summary_value(it),
+            x_pos: it.x_pos,
+        })
+        .collect();
     let resolved_cld = resolve_cld_overlay(graph, doc, &slot_metas, &mut scene.warnings);
 
     let legend_items = primary_opt.map(|primary| build_legend_items(graph, primary)).unwrap_or_default();
@@ -117,6 +131,8 @@ pub(super) fn compile_horizontal_column_or_grouped(
                 group_key: item.group_key,
                 label: item.match_label.clone(),
                 alt_label: item.alt_label.clone(),
+                row_label: item.row_label.clone(),
+                col_label: item.col_label.clone(),
                 y_pt,
                 right_x_pt: right_x.unwrap_or(r.x),
             });
@@ -137,9 +153,9 @@ pub(super) fn compile_horizontal_column_or_grouped(
 fn render_horizontal_cld_labels(scene: &mut ChartScene, cld: &ResolvedCldLabels, bounds: &mut [HorizontalSlotBound]) {
     let max_x_floor = (scene.width_pt - 8.0).max(scene.plot_rect_pt.x + 12.0);
     for entry in &cld.labels {
-        let Some(pos) =
-            find_matched_index(bounds, entry.group_key, Some(entry.label.as_str()), |b| (b.group_key, b.label.as_str(), b.alt_label.as_str()))
-        else {
+        let Some(pos) = find_cld_bound_index(bounds, entry.group_key, entry.label.as_str(), |b| {
+            (b.group_key, b.label.as_str(), b.alt_label.as_str(), b.row_label.as_deref(), b.col_label.as_str())
+        }) else {
             continue;
         };
         let bound = &mut bounds[pos];
@@ -169,6 +185,8 @@ fn render_horizontal_pairwise_brackets(scene: &mut ChartScene, graph: &GraphShee
             group_key: b.group_key,
             label: b.label.clone(),
             alt_label: b.alt_label.clone(),
+            row_label: b.row_label.clone(),
+            col_label: b.col_label.clone(),
             x_pt: b.y_pt,
             top_y_pt: b.right_x_pt,
         })

@@ -729,6 +729,23 @@ pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDat
     let summary = recalculate_and_summarize_result(doc, &id, parsed.allow_failed.unwrap_or(false), ctx.cancelled)?;
     let mut outcome = CommandOutcome::mutated("analysis.retargetData", format!("retargeted analysis `{id}` to `{new_source}`"), summary.payload);
     outcome.warnings = summary.warnings;
+    if source_changed {
+        for gs in &doc.graph_sheets {
+            if gs.spec.primary_source_sheet_id == new_source {
+                continue;
+            }
+            let has_live_brackets = gs.spec.comparisons.iter().any(|cmp| {
+                cmp.result_sheet_id == id && (!matches!(cmp.label_mode, curvebook_doc::BracketLabelMode::Custom(_)) || cmp.hide_if_non_significant)
+            });
+            let has_live_cld = gs.spec.compact_letter_display.as_ref().is_some_and(|cld| cld.result_sheet_id == id);
+            if has_live_brackets || has_live_cld {
+                outcome.warnings.push(format!(
+                    "graph `{}` targets `{}` and has live significance markings linked to retargeted analysis `{id}` (now on `{new_source}`); those markings will be omitted until updated",
+                    gs.id, gs.spec.primary_source_sheet_id
+                ));
+            }
+        }
+    }
     Ok(outcome)
 }
 

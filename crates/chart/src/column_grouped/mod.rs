@@ -15,7 +15,8 @@ use curvebook_math::sum::SummaryMoments;
 use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_stats::column::summarize_pre_summarized_points;
 
-pub(crate) use brackets_cld::{ResolvedCldLabels, cld_reserved_top_margin_pt, render_cld_labels, resolve_cld_overlay};
+pub use brackets_cld::is_grouped_cell_comparison;
+pub(crate) use brackets_cld::{CldSlotMeta, ResolvedCldLabels, cld_reserved_top_margin_pt, render_cld_labels, resolve_cld_overlay};
 pub(crate) use items::{
     BoxWhiskerRenderCfg, FloatingBarRenderCfg, HalfViolinSpec, ReplicateDotCtx, ViolinRenderCfg, emit_half_violin_polygon,
     emit_replicate_dots_oriented, render_box_whisker_obs, render_floating_bar_bounds, render_violin_obs,
@@ -51,6 +52,8 @@ struct CategorySlotItem {
     row_index: Option<usize>,
     match_label: String,
     alt_label: String,
+    row_label: Option<String>,
+    col_label: String,
     x_pos: f64,
     slot_width_data: f64,
     bar_width_override_pt: Option<f64>,
@@ -67,6 +70,8 @@ pub(crate) struct RenderedSlotBound {
     pub(crate) group_key: usize,
     pub(crate) label: String,
     pub(crate) alt_label: String,
+    pub(crate) row_label: Option<String>,
+    pub(crate) col_label: String,
     pub(crate) x_pt: f64,
     pub(crate) top_y_pt: f64,
 }
@@ -110,8 +115,18 @@ pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument
     let draw_brackets =
         matches!(graph.spec.pairwise_display_mode, PairwiseDisplayMode::BracketsOnly | PairwiseDisplayMode::BracketsAndCompactLetterDisplay);
     let active_bracket_est = if draw_brackets { count_active_brackets(graph, doc, &items) } else { 0 };
-    let slot_metas: Vec<(usize, &str, &str, Option<f64>, f64)> =
-        items.iter().map(|it| (it.group_key, it.match_label.as_str(), it.alt_label.as_str(), item_summary_value(it), it.x_pos)).collect();
+    let slot_metas: Vec<CldSlotMeta<'_>> = items
+        .iter()
+        .map(|it| CldSlotMeta {
+            group_key: it.group_key,
+            match_label: it.match_label.as_str(),
+            alt_label: it.alt_label.as_str(),
+            row_label: it.row_label.as_deref(),
+            col_label: it.col_label.as_str(),
+            summary_value: item_summary_value(it),
+            x_pos: it.x_pos,
+        })
+        .collect();
     let resolved_cld = resolve_cld_overlay(graph, doc, &slot_metas, &mut scene.warnings);
     let bracket_margin_pt = if active_bracket_est > 0 { ((active_bracket_est.min(4) as f64) * 16.0).min(64.0) } else { 0.0 };
     let cld_margin_pt = if resolved_cld.is_some() { cld_reserved_top_margin_pt(&graph.spec) } else { 0.0 };
@@ -166,6 +181,8 @@ pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument
                 group_key: item.group_key,
                 label: item.match_label.clone(),
                 alt_label: item.alt_label.clone(),
+                row_label: item.row_label.clone(),
+                col_label: item.col_label.clone(),
                 x_pt,
                 top_y_pt: top_y.unwrap_or(r.bottom()),
             });
@@ -423,6 +440,8 @@ fn extract_column_items(
             row_index: None,
             match_label: ds.title.clone(),
             alt_label: label,
+            row_label: None,
+            col_label: ds.title.clone(),
             x_pos,
             slot_width_data: 0.68,
             bar_width_override_pt: style.bar_width_override_pt,
@@ -604,6 +623,8 @@ fn extract_nested_items(
             row_index: None,
             match_label: group.title.clone(),
             alt_label: label,
+            row_label: None,
+            col_label: group.title.clone(),
             x_pos,
             slot_width_data: 0.68,
             bar_width_override_pt: style.bar_width_override_pt,
@@ -797,7 +818,9 @@ fn push_grouped_cell(
         override_series_index: crate::override_series_index_for_col(&graph.spec, &graph.spec.primary_source_sheet_id, c),
         row_index: Some(r),
         match_label: format!("{col_title}:{row_label}"),
-        alt_label: col_title,
+        alt_label: col_title.clone(),
+        row_label: Some(row_label),
+        col_label: col_title,
         x_pos: slot.x_pos,
         slot_width_data: slot.slot_w,
         bar_width_override_pt: style.bar_width_override_pt,

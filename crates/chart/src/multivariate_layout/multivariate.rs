@@ -519,8 +519,19 @@ fn resolve_categorical_cld_overlay(
                 .or_else(|| (!s.sorted_obs.is_empty()).then(|| s.sorted_obs.iter().map(|o| o.value).sum::<f64>() / (s.sorted_obs.len() as f64)))
         })
         .collect();
-    let cld_slots: Vec<(usize, &str, &str, Option<f64>, f64)> =
-        levels.iter().enumerate().map(|(i, lvl)| (i, lvl.as_str(), lvl.as_str(), level_means[i], i as f64)).collect();
+    let cld_slots: Vec<crate::column_grouped::CldSlotMeta<'_>> = levels
+        .iter()
+        .enumerate()
+        .map(|(i, lvl)| crate::column_grouped::CldSlotMeta {
+            group_key: i,
+            match_label: lvl.as_str(),
+            alt_label: lvl.as_str(),
+            row_label: None,
+            col_label: lvl.as_str(),
+            summary_value: level_means[i],
+            x_pos: i as f64,
+        })
+        .collect();
     crate::column_grouped::resolve_cld_overlay(graph, doc, &cld_slots, warnings)
 }
 
@@ -895,6 +906,8 @@ fn compile_categorical_summary(
             group_key: idx,
             label: levels[idx].clone(),
             alt_label: levels[idx].clone(),
+            row_label: None,
+            col_label: levels[idx].clone(),
             x_pt: cx,
             top_y_pt,
         });
