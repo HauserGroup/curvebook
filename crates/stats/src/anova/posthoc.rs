@@ -2368,14 +2368,7 @@ fn evaluate_cell_pair_family(
                 expected: "a multiplicity procedure supported for arbitrary cell-pair subsets (None, TukeyHsd, GamesHowell, Scheffe, Bonferroni, Sidak, HolmBonferroni, Hochberg, Hommel, HolmSidak, TamhaneT2, DunnettT3, FisherLsd, or FDR); use Standard, PerSliceFamilies, TwoFactorFamilies, or SingleGrandFamily for Duncan/NewmanKeuls",
             });
         }
-        compare_independent_contrast_family_with_memo(
-            &entries,
-            proc_req,
-            sig_alpha,
-            ci_alpha,
-            mult_spec.report_confidence_intervals,
-            crit_memo,
-        )?
+        compare_independent_contrast_family_with_memo(&entries, proc_req, sig_alpha, ci_alpha, mult_spec.report_confidence_intervals, crit_memo)?
     };
     if opts.swap_direction {
         apply_swap_direction(&mut details, MultiplicityProcedure::from(mult_spec.method));

@@ -123,16 +123,12 @@ impl<'a> CompiledEquation<'a> {
                     k: param(parameters, &["k", "rate"]).unwrap_or(1.0),
                 }
             }
-            "hill_4pl" | "four_pl" | "4pl" | "sigmoidal_dose_response" | "dose_response_4pl" | "agonist_4pl" => {
-                compile_hill(id, parameters, true)?
-            }
+            "hill_4pl" | "four_pl" | "4pl" | "sigmoidal_dose_response" | "dose_response_4pl" | "agonist_4pl" => compile_hill(id, parameters, true)?,
             "hill_3pl" | "three_pl" | "3pl" => compile_hill(id, parameters, false)?,
             "log_agonist_vs_response_4pl" | "log_agonist_vs_response_variable_slope" => {
                 compile_log_dose_response(id, parameters, true, false, false)?
             }
-            "log_agonist_vs_response_3pl" | "log_agonist_vs_response" | "ec50_3pl" => {
-                compile_log_dose_response(id, parameters, false, false, false)?
-            }
+            "log_agonist_vs_response_3pl" | "log_agonist_vs_response" | "ec50_3pl" => compile_log_dose_response(id, parameters, false, false, false)?,
             "log_inhibitor_vs_response_4pl" | "log_inhibitor_vs_response_variable_slope" => {
                 compile_log_dose_response(id, parameters, true, true, false)?
             }
@@ -160,7 +156,11 @@ impl<'a> CompiledEquation<'a> {
                 BuiltinEquation::OneSiteSpecificBinding { bmax, kd }
             }
             "gaussian" => {
-                reject_unknown_params(id, parameters, &["amplitude", "amp", "a", "mean", "mu", "xc", "x0", "sd", "sigma", "w", "baseline", "b", "y0"])?;
+                reject_unknown_params(
+                    id,
+                    parameters,
+                    &["amplitude", "amp", "a", "mean", "mu", "xc", "x0", "sd", "sigma", "w", "baseline", "b", "y0"],
+                )?;
                 let amp = param(parameters, &["amplitude", "amp", "a"]).unwrap_or(1.0);
                 let mean = param(parameters, &["mean", "mu", "xc", "x0"]).unwrap_or(0.0);
                 let sd = param(parameters, &["sd", "sigma", "w"]).unwrap_or(1.0);
@@ -171,7 +171,11 @@ impl<'a> CompiledEquation<'a> {
                 BuiltinEquation::Gaussian { amp, mean, sd, base }
             }
             "sine" | "sinusoid" => {
-                reject_unknown_params(id, parameters, &["amplitude", "amp", "a", "frequency", "freq", "omega", "wavelength", "phase", "phi", "baseline", "offset", "y0"])?;
+                reject_unknown_params(
+                    id,
+                    parameters,
+                    &["amplitude", "amp", "a", "frequency", "freq", "omega", "wavelength", "phase", "phi", "baseline", "offset", "y0"],
+                )?;
                 compile_sine(parameters)?
             }
             _ => {
@@ -575,8 +579,7 @@ fn sample_noisy_observation(rng: &mut DeterministicRng, y_true: f64, noise: Simu
 }
 
 fn reject_unknown_params(eq_id: &str, parameters: &[(String, f64)], allowed: &[&str]) -> Result<(), TransformError> {
-    let unknown: Vec<&str> =
-        parameters.iter().map(|(k, _)| k.trim()).filter(|k| !allowed.iter().any(|a| k.eq_ignore_ascii_case(a))).collect();
+    let unknown: Vec<&str> = parameters.iter().map(|(k, _)| k.trim()).filter(|k| !allowed.iter().any(|a| k.eq_ignore_ascii_case(a))).collect();
     if unknown.is_empty() {
         return Ok(());
     }
@@ -629,22 +632,8 @@ fn compile_log_dose_response(
     is_inhibition: bool,
     normalized: bool,
 ) -> Result<BuiltinEquation, TransformError> {
-    let allowed = [
-        "bottom",
-        "min",
-        "y0",
-        "top",
-        "max",
-        "ymax",
-        "logic50",
-        "log_ic50",
-        "logec50",
-        "log_ec50",
-        "hillslope",
-        "hill_slope",
-        "n",
-        "slope",
-    ];
+    let allowed =
+        ["bottom", "min", "y0", "top", "max", "ymax", "logic50", "log_ic50", "logec50", "log_ec50", "hillslope", "hill_slope", "n", "slope"];
     reject_unknown_params(eq_id, parameters, &allowed)?;
     let (bottom, top) = if normalized {
         (0.0, 100.0)

@@ -1304,12 +1304,7 @@ fn cb079_cb169_cb170_simulate_param_validation_baseline_column_drop_and_1based_w
         -7.0,
         -5.0,
         "hill_4pl",
-        &[
-            (String::from("Bottom"), 10.0),
-            (String::from("Tpo"), 90.0),
-            (String::from("LogEC50"), -6.0),
-            (String::from("Hilslope"), 3.0),
-        ],
+        &[(String::from("Bottom"), 10.0), (String::from("Tpo"), 90.0), (String::from("LogEC50"), -6.0), (String::from("Hilslope"), 3.0)],
         SimulationNoise::None,
     )
     .unwrap_err();

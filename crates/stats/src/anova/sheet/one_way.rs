@@ -47,8 +47,8 @@ use crate::common::{
 use crate::error::StatsError;
 use crate::lognormal::validate_and_ln_transform;
 use crate::multiplicity::{
-    GroupComparisonInput, MultiplicityProcedure, PairwiseComparisonDetail, compare_dunn_ranks_with_confidence, compare_groups_pairwise_with_confidence,
-    compare_groups_with_confidence, linear_trend_test, try_adjust_p_values, welch_pair_se_df,
+    GroupComparisonInput, MultiplicityProcedure, PairwiseComparisonDetail, compare_dunn_ranks_with_confidence,
+    compare_groups_pairwise_with_confidence, compare_groups_with_confidence, linear_trend_test, try_adjust_p_values, welch_pair_se_df,
 };
 
 /// Execute a [`OneWayAnovaSpec`] against a `Column` or `MultipleVariables` [`DataSheet`].
@@ -177,7 +177,15 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
             let ranked = rank_with_ties(&flat)?;
             let labels: Vec<(usize, String)> = group_inputs.iter().map(|g| (g.index, g.label.clone())).collect();
             let ns: Vec<usize> = raw_slices_owned.iter().map(Vec::len).collect();
-            let details = compare_dunn_ranks_with_confidence(&labels, &ns, &kw.group_mean_ranks, kw.total_n, ranked.tie_sum_t3_minus_t, &anova_spec.multiplicity, confidence)?;
+            let details = compare_dunn_ranks_with_confidence(
+                &labels,
+                &ns,
+                &kw.group_mean_ranks,
+                kw.total_n,
+                ranked.tie_sum_t3_minus_t,
+                &anova_spec.multiplicity,
+                confidence,
+            )?;
             let has_ctrl = anova_spec.multiplicity.effective_control_column().is_some();
             let has_selected = anova_spec.multiplicity.selected_pairs.is_some();
             let (dunn_title, dunn_footnote) = match MultiplicityProcedure::from(anova_spec.multiplicity.method) {
@@ -1974,8 +1982,7 @@ fn append_welch_multiplicity(
                 });
             }
             let sig_alpha = mult.effective_significance_alpha(confidence.alpha());
-            let details =
-                compare_independent_contrast_family(&entries, proc_req, sig_alpha, confidence.alpha(), mult.report_confidence_intervals)?;
+            let details = compare_independent_contrast_family(&entries, proc_req, sig_alpha, confidence.alpha(), mult.report_confidence_intervals)?;
             push_pairwise_outputs_with_footnote(
                 out,
                 &details,

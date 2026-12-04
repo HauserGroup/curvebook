@@ -864,7 +864,9 @@ fn transform_archetype_y(
                         let col_title = dataset_display_title(ds, c);
                         for (r, row_cells) in ds.cells.iter_mut().enumerate() {
                             let x_val = x_ctx.get(r).copied().flatten();
-                            if convert_parametric_row_to_asymmetric_ci(row_cells, old_mode, op, ci_alpha, x_val, false, info, r, &col_title, count, warnings) {
+                            if convert_parametric_row_to_asymmetric_ci(
+                                row_cells, old_mode, op, ci_alpha, x_val, false, info, r, &col_title, count, warnings,
+                            ) {
                                 swapped_cells.push((r, c));
                             }
                         }
@@ -889,7 +891,9 @@ fn transform_archetype_y(
                         let col_title = dataset_display_title(ds, c);
                         for (r, row_cells) in ds.cells.iter_mut().enumerate() {
                             let x_val = x_ctx.get(r).copied().flatten();
-                            if convert_parametric_row_to_asymmetric_ci(row_cells, old_mode, op, ci_alpha, x_val, false, info, r, &col_title, count, warnings) {
+                            if convert_parametric_row_to_asymmetric_ci(
+                                row_cells, old_mode, op, ci_alpha, x_val, false, info, r, &col_title, count, warnings,
+                            ) {
                                 swapped_cells.push((r, c));
                             }
                         }
@@ -914,7 +918,9 @@ fn transform_archetype_y(
                         let col_title = dataset_display_title(ds, c);
                         for (r, row_cells) in ds.cells.iter_mut().enumerate() {
                             let x_val = x_ctx.get(r).copied().flatten();
-                            if convert_parametric_row_to_asymmetric_ci(row_cells, old_mode, op, ci_alpha, x_val, false, info, r, &col_title, count, warnings) {
+                            if convert_parametric_row_to_asymmetric_ci(
+                                row_cells, old_mode, op, ci_alpha, x_val, false, info, r, &col_title, count, warnings,
+                            ) {
                                 swapped_cells.push((r, c));
                             }
                         }
@@ -960,7 +966,20 @@ fn transform_archetype_y(
                         let col_title = if var.title.trim().is_empty() { default_column_label(c) } else { var.title.trim().to_owned() };
                         for (r, cell) in var.cells.iter_mut().enumerate() {
                             let mut one = [cell.clone()];
-                            transform_row_slice(&mut one, SubcolumnMode::Single, op, err_mode, ci_policy, None, false, info, r, &col_title, count, warnings);
+                            transform_row_slice(
+                                &mut one,
+                                SubcolumnMode::Single,
+                                op,
+                                err_mode,
+                                ci_policy,
+                                None,
+                                false,
+                                info,
+                                r,
+                                &col_title,
+                                count,
+                                warnings,
+                            );
                             *cell = one[0].clone();
                         }
                     }
@@ -1145,7 +1164,9 @@ fn transform_row_slice(
             transform_parametric_summary(row_cells, mode, op, eff_err_mode, x_val, is_x_axis, info, row_idx, col_title, count, warnings);
             false
         }
-        SubcolumnMode::MeanLowHigh => transform_mean_low_high(row_cells, op, eff_err_mode, x_val, is_x_axis, info, row_idx, col_title, count, warnings),
+        SubcolumnMode::MeanLowHigh => {
+            transform_mean_low_high(row_cells, op, eff_err_mode, x_val, is_x_axis, info, row_idx, col_title, count, warnings)
+        }
         SubcolumnMode::UpperLowerLimits | SubcolumnMode::MedianIqr => {
             transform_explicit_limits(row_cells, op, x_val, is_x_axis, info, row_idx, col_title, count, warnings)
         }
@@ -1367,14 +1388,22 @@ fn transform_mean_low_high(
                     row_cells[1].value = CellValue::from_finite_or_empty(lo_off);
                     row_cells[2].value = CellValue::from_finite_or_empty(hi_off);
                     if (!row_cells[1].excluded && lo_overflow) || (!row_cells[2].excluded && hi_overflow) {
-                        warnings.push(format_cell_warning(row_idx, col_title, "transformed error offset overflowed finite f64 range; error bound blanked"));
+                        warnings.push(format_cell_warning(
+                            row_idx,
+                            col_title,
+                            "transformed error offset overflowed finite f64 range; error bound blanked",
+                        ));
                     }
                     swapped
                 }
                 (Some(a), None) => {
                     let off = (mean_out - a).abs();
                     if !off.is_finite() && !row_cells[1].excluded {
-                        warnings.push(format_cell_warning(row_idx, col_title, "transformed error offset overflowed finite f64 range; error bound blanked"));
+                        warnings.push(format_cell_warning(
+                            row_idx,
+                            col_title,
+                            "transformed error offset overflowed finite f64 range; error bound blanked",
+                        ));
                     }
                     row_cells[1].value = CellValue::from_finite_or_empty(off);
                     row_cells[2].value = CellValue::Empty;
@@ -1383,7 +1412,11 @@ fn transform_mean_low_high(
                 (None, Some(b)) => {
                     let off = (b - mean_out).abs();
                     if !off.is_finite() && !row_cells[2].excluded {
-                        warnings.push(format_cell_warning(row_idx, col_title, "transformed error offset overflowed finite f64 range; error bound blanked"));
+                        warnings.push(format_cell_warning(
+                            row_idx,
+                            col_title,
+                            "transformed error offset overflowed finite f64 range; error bound blanked",
+                        ));
                     }
                     row_cells[1].value = CellValue::Empty;
                     row_cells[2].value = CellValue::from_finite_or_empty(off);

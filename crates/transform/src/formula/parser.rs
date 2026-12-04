@@ -718,25 +718,13 @@ fn parse_formula_internal(input: &str, collect_refs: bool) -> Result<(Expr, Coll
     }
     let offset = input.len() - body_with_tail.len();
     let tokens = tokenize(body, offset)?;
-    let mut parser = Parser {
-        tokens,
-        cursor: 0,
-        depth: 0,
-        in_clause_expr: 0,
-        ref_spans: collect_refs.then(Vec::new),
-        level_spans: collect_refs.then(Vec::new),
-    };
+    let mut parser =
+        Parser { tokens, cursor: 0, depth: 0, in_clause_expr: 0, ref_spans: collect_refs.then(Vec::new), level_spans: collect_refs.then(Vec::new) };
     let expr = parser.parse_expr(0)?;
     if let Some(tok) = parser.peek() {
         return Err(TransformError::ParseError { position: tok.pos, message: format!("unexpected trailing token `{:?}`", tok.kind) });
     }
-    Ok((
-        expr,
-        CollectedSpans {
-            refs: parser.ref_spans.unwrap_or_default(),
-            levels: parser.level_spans.unwrap_or_default(),
-        },
-    ))
+    Ok((expr, CollectedSpans { refs: parser.ref_spans.unwrap_or_default(), levels: parser.level_spans.unwrap_or_default() }))
 }
 
 fn escape_formula_string_literal(raw: &str) -> String {
@@ -821,17 +809,9 @@ fn eq_level_text(a: &str, b: &str) -> bool {
 /// Returns `Some(rewritten)` if at least one literal was updated, or `None` if nothing matched or
 /// `formula` could not be parsed.
 #[must_use]
-pub fn rewrite_formula_recoded_level_literals(
-    formula: &str,
-    col_idx: usize,
-    col_title: &str,
-    mappings: &[(String, String)],
-) -> Option<String> {
-    let pairs: Vec<(&str, &str)> = mappings
-        .iter()
-        .map(|(from, to)| (from.trim(), to.trim()))
-        .filter(|(from, to)| !from.is_empty() && from != to)
-        .collect();
+pub fn rewrite_formula_recoded_level_literals(formula: &str, col_idx: usize, col_title: &str, mappings: &[(String, String)]) -> Option<String> {
+    let pairs: Vec<(&str, &str)> =
+        mappings.iter().map(|(from, to)| (from.trim(), to.trim())).filter(|(from, to)| !from.is_empty() && from != to).collect();
     if pairs.is_empty() {
         return None;
     }
@@ -1113,8 +1093,7 @@ impl Parser {
 
     fn single_text_token_span(&self, start_cursor: usize) -> Option<(usize, usize)> {
         let mut slice = self.tokens.get(start_cursor..self.cursor)?;
-        while slice.first().is_some_and(|t| matches!(t.kind, TokenKind::LParen))
-            && slice.last().is_some_and(|t| matches!(t.kind, TokenKind::RParen))
+        while slice.first().is_some_and(|t| matches!(t.kind, TokenKind::LParen)) && slice.last().is_some_and(|t| matches!(t.kind, TokenKind::RParen))
         {
             slice = slice.get(1..slice.len() - 1)?;
         }

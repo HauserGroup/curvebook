@@ -1648,17 +1648,8 @@ fn cb178_formula_terms_support_ln_log10_and_validate_predictor_columns() {
     use curvebook_stats::run_analysis;
 
     // 3-column sheet (Y=0, X=1, Z=2) matching the CB-178 probe scenarios.
-    let y_vals = [
-        1.0 + 2.0 * 1.0_f64.ln(),
-        1.0 + 2.0 * 2.0_f64.ln(),
-        1.0 + 2.0 * 4.0_f64.ln(),
-        1.0 + 2.0 * 8.0_f64.ln(),
-        1.0 + 2.0 * 16.0_f64.ln(),
-    ];
-    let ds = crate::common::mv_num_sheet(
-        "cb178",
-        &[("Y", &y_vals), ("X", &[1.0, 2.0, 4.0, 8.0, 16.0]), ("Z", &[10.0, 20.0, 30.0, 40.0, 50.0])],
-    );
+    let y_vals = [1.0 + 2.0 * 1.0_f64.ln(), 1.0 + 2.0 * 2.0_f64.ln(), 1.0 + 2.0 * 4.0_f64.ln(), 1.0 + 2.0 * 8.0_f64.ln(), 1.0 + 2.0 * 16.0_f64.ln()];
+    let ds = crate::common::mv_num_sheet("cb178", &[("Y", &y_vals), ("X", &[1.0, 2.0, 4.0, 8.0, 16.0]), ("Z", &[10.0, 20.0, 30.0, 40.0, 50.0])]);
 
     let f_ln = ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Ln(1)] };
     let f_log10 = ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Log10(1)] };

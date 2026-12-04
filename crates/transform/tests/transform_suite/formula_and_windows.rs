@@ -690,13 +690,7 @@ fn cb076_cb077_cb134_formula_lazy_if_lag_default_case_insensitive_rank_and_type6
     assert_formula_rows(&s, None, "lead(A, 1, -1)", &[(0, Num(20.0)), (4, Num(60.0)), (5, Num(-1.0))], 1e-12);
 
     // CB-077: case-insensitive text `rank` ties `x` and `X` at average rank 2.0.
-    assert_formula_rows(
-        &s,
-        None,
-        "rank(G)",
-        &[(0, Num(2.0)), (1, Num(2.0)), (2, Num(5.0)), (3, Num(5.0)), (4, Num(2.0)), (5, Num(5.0))],
-        1e-12,
-    );
+    assert_formula_rows(&s, None, "rank(G)", &[(0, Num(2.0)), (1, Num(2.0)), (2, Num(5.0)), (3, Num(5.0)), (4, Num(2.0)), (5, Num(5.0))], 1e-12);
 
     // CB-134: `iqr`, `percentile`, and `quantile` default to Hyndman-Fan Type 6 matching descriptive stats, with opt-in 7.
     let probe = mv_sheet("mv-cb134", &[("V", &[num(3.0), num(-7.0), num(2.5), num(2.5), num(10.0), num(0.5), num(-1.5), num(4.0)])]);

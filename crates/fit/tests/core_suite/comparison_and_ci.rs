@@ -1125,16 +1125,21 @@ fn rv93_global_fit_per_dataset_sy_x_uses_effective_dataset_df_not_total_k_free()
     assert!(fit.datasets[0].sy_x < fit.datasets[1].sy_x && fit.datasets[1].sy_x < fit.datasets[2].sy_x);
     assert!((fit.datasets[0].sy_x - fit.rsd).abs() > 0.1);
 
-    let sheet = DataSheet::new("rv93-cb072", "Shared GOF", TableArchetype::Xy({
-        let mut xy = XyTable::new(SubcolumnMode::Single, 3, xs_10.len()).unwrap();
-        for (r, &x) in xs_10.iter().enumerate() {
-            xy.set_x_cell(r, Cell::number(x)).unwrap();
-            for (d, ds) in ds_10.iter().enumerate() {
-                xy.data_sets[d].cells[r][0] = Cell::number(ds.points[r].y);
+    let sheet = DataSheet::new(
+        "rv93-cb072",
+        "Shared GOF",
+        TableArchetype::Xy({
+            let mut xy = XyTable::new(SubcolumnMode::Single, 3, xs_10.len()).unwrap();
+            for (r, &x) in xs_10.iter().enumerate() {
+                xy.set_x_cell(r, Cell::number(x)).unwrap();
+                for (d, ds) in ds_10.iter().enumerate() {
+                    xy.data_sets[d].cells[r][0] = Cell::number(ds.points[r].y);
+                }
             }
-        }
-        xy
-    })).unwrap();
+            xy
+        }),
+    )
+    .unwrap();
     let nl_res = exec_nl(
         &sheet,
         NonlinearFitSpec {

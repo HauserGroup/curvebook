@@ -276,7 +276,15 @@ impl CenteredPolyContext {
             && c_unc.cov.standard_errors.iter().all(|v| v.is_finite());
 
         let raw_cov = if can_compute_cov && let Some(cov_u) = c_unc.cov_unscaled.as_ref() {
-            self.transformed_covariance(&raw_theta, cov_u, c_unc.sigma_w, c_unc.t_crit, c_unc.cov.numerical_rank, c_unc.cov.ambiguous, &c_unc.cov.dependencies)
+            self.transformed_covariance(
+                &raw_theta,
+                cov_u,
+                c_unc.sigma_w,
+                c_unc.t_crit,
+                c_unc.cov.numerical_rank,
+                c_unc.cov.ambiguous,
+                &c_unc.cov.dependencies,
+            )
         } else {
             None
         }

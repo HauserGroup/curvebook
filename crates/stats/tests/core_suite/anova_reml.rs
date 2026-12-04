@@ -2364,8 +2364,5 @@ fn cb144_reml_rm_two_way_table_shows_num_den_df_and_exact_p() {
         let expected_p = curvebook_math::dist::f_sf(f_stat, num_df, den_df).unwrap();
         assert_approx_eq(p_val, expected_p, 1e-12, 1e-12, &format!("{label} exact F(num_df, den_df) p"));
     }
-    assert!(
-        !rs.checklist.iter().any(|c| c.assumption == "Residual degrees of freedom"),
-        "REML checklist must not report bogus residual DF"
-    );
+    assert!(!rs.checklist.iter().any(|c| c.assumption == "Residual degrees of freedom"), "REML checklist must not report bogus residual DF");
 }

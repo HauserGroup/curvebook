@@ -394,9 +394,7 @@ fn sample_row_indices_with_population(source: &DataSheet, config: &RowSampleConf
     let mut pool: Vec<usize> = (0..row_count).filter(|&r| row_has_active_value(&source.archetype, r, xy_has_any_y)).collect();
     let eligible_rows = pool.len();
     if eligible_rows == 0 {
-        return Err(TransformError::InvalidSpec {
-            message: String::from("source table contains no active non-empty, non-excluded rows to sample"),
-        });
+        return Err(TransformError::InvalidSpec { message: String::from("source table contains no active non-empty, non-excluded rows to sample") });
     }
     if config.sample_size > eligible_rows {
         return Err(TransformError::InvalidSpec {
@@ -608,13 +606,7 @@ fn build_arrive_constants(config: &SubjectRandomizationConfig, total_subjects: u
         AllocationScheme::PermutedBlock { .. } => String::from("permuted_block"),
     };
     let ratio = config.groups.iter().map(|g| g.weight.to_string()).collect::<Vec<_>>().join(":");
-    let realized = config
-        .groups
-        .iter()
-        .zip(realized_counts.iter())
-        .map(|(g, &c)| format!("{}={c}", g.label.trim()))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let realized = config.groups.iter().zip(realized_counts.iter()).map(|(g, &c)| format!("{}={c}", g.label.trim())).collect::<Vec<_>>().join(", ");
     let block_sizes = match &config.scheme {
         AllocationScheme::CompleteBalanced | AllocationScheme::CompleteBalancedUnbiased => total_subjects.to_string(),
         AllocationScheme::PermutedBlock { block_sizes } => block_sizes.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "),

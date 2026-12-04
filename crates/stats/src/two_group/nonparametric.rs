@@ -146,22 +146,14 @@ fn mann_whitney_exact_untied_p(na: usize, nb: usize, u_a: usize, alternative: Al
             if u_tail >= max_u {
                 return Some(1.0);
             }
-            if u_tail.saturating_mul(2) > max_u {
-                (max_u - u_tail - 1, true, false)
-            } else {
-                (u_tail, false, false)
-            }
+            if u_tail.saturating_mul(2) > max_u { (max_u - u_tail - 1, true, false) } else { (u_tail, false, false) }
         }
         AlternativeHypothesis::Less => {
             let u_tail = u_a.min(max_u);
             if u_tail >= max_u {
                 return Some(1.0);
             }
-            if u_tail.saturating_mul(2) > max_u {
-                (max_u - u_tail - 1, true, false)
-            } else {
-                (u_tail, false, false)
-            }
+            if u_tail.saturating_mul(2) > max_u { (max_u - u_tail - 1, true, false) } else { (u_tail, false, false) }
         }
     };
     let total_ways = binom_f64(n, n1);

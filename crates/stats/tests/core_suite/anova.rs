@@ -2560,7 +2560,8 @@ fn cb086_rm_two_way_emits_all_error_strata_and_sums_to_total() {
             for s in 0..4 {
                 // Non-additive replicate perturbation ensures strictly positive variance across all RM strata.
                 let noise = [0.15, -0.42, 0.63, -0.28, 0.51, -0.19, 0.08, -0.55][(r * 5 + c * 3 + s * 7) % 8];
-                g.data_sets[c].cells[r][s] = Cell::number(10.0 + 3.0 * (r as f64) + 2.0 * (c as f64) + 0.5 * (s as f64) + 0.3 * ((r * c) as f64) + noise);
+                g.data_sets[c].cells[r][s] =
+                    Cell::number(10.0 + 3.0 * (r as f64) + 2.0 * (c as f64) + 0.5 * (s as f64) + 0.3 * ((r * c) as f64) + noise);
             }
         }
     }
@@ -2587,19 +2588,11 @@ fn cb086_rm_two_way_emits_all_error_strata_and_sums_to_total() {
         let include_interaction = max_interaction_order >= 2;
         let rs = run_kind(
             &sheet,
-            AnalysisKind::FactorialAnova(FactorialAnovaSpec {
-                repeated_measures: design,
-                max_interaction_order,
-                ..FactorialAnovaSpec::default()
-            }),
+            AnalysisKind::FactorialAnova(FactorialAnovaSpec { repeated_measures: design, max_interaction_order, ..FactorialAnovaSpec::default() }),
         )
         .unwrap();
         let tab = tab_by_id(&rs, "factorial-anova");
-        assert_eq!(
-            tab.column_headers,
-            vec!["SS", "df", "MS", "F", "P value", "Partial eta squared", "Eta squared"],
-            "{design:?} headers"
-        );
+        assert_eq!(tab.column_headers, vec!["SS", "df", "MS", "F", "P value", "Partial eta squared", "Eta squared"], "{design:?} headers");
 
         let keys: Vec<&str> = tab.row_labels.iter().map(String::as_str).collect();
         let n_terms = if include_interaction { 3 } else { 2 };

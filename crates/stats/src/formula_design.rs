@@ -214,9 +214,7 @@ fn compile_positive_log_term(
     transform: fn(f64) -> f64,
 ) -> Result<(String, Vec<(String, Vec<f64>)>), StatsError> {
     let FormulaPredictorColumn::Continuous { name, values } = *pred else {
-        return Err(StatsError::IncompatibleAnalysisSpec {
-            expected: "continuous predictor column for logarithmic formula term",
-        });
+        return Err(StatsError::IncompatibleAnalysisSpec { expected: "continuous predictor column for logarithmic formula term" });
     };
     let mut transformed = Vec::with_capacity(n_rows);
     for &v in values {
@@ -488,11 +486,9 @@ pub fn collect_formula_columns(formula: &ModelFormulaSpec) -> Vec<usize> {
     };
     for &t in &formula.terms {
         match t {
-            FormulaTerm::Main(a)
-            | FormulaTerm::Power { column: a, .. }
-            | FormulaTerm::Sqrt(a)
-            | FormulaTerm::Ln(a)
-            | FormulaTerm::Log10(a) => push_unique(a),
+            FormulaTerm::Main(a) | FormulaTerm::Power { column: a, .. } | FormulaTerm::Sqrt(a) | FormulaTerm::Ln(a) | FormulaTerm::Log10(a) => {
+                push_unique(a)
+            }
             FormulaTerm::Interaction2(a, b) => {
                 push_unique(a);
                 push_unique(b);

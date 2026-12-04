@@ -239,11 +239,8 @@ pub fn kendall_tau_b(x: &[f64], y: &[f64]) -> Result<CorrelationPairResult, Stat
         return Err(StatsError::InsufficientSampleSize { context: "Kendall tau-b correlation", required: 3, actual: n });
     }
 
-    let mut pairs: Vec<(f64, f64)> = x
-        .iter()
-        .zip(y.iter())
-        .map(|(&xv, &yv)| (if xv == 0.0 { 0.0 } else { xv }, if yv == 0.0 { 0.0 } else { yv }))
-        .collect();
+    let mut pairs: Vec<(f64, f64)> =
+        x.iter().zip(y.iter()).map(|(&xv, &yv)| (if xv == 0.0 { 0.0 } else { xv }, if yv == 0.0 { 0.0 } else { yv })).collect();
     pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
 
     let (ties_x, vt, t2, t1) = scan_sorted_tie_moments(&pairs, |a, b| a.0 == b.0);

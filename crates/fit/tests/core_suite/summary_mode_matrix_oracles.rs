@@ -384,13 +384,8 @@ fn cb070_poisson_pre_summarized_and_row_means_match_raw_fisher_se_n_df() {
 
     // 5 doses with 4 replicate Poisson counts per dose (exact CB-070 exponential_growth fixture).
     let xs = [0.0, 1.0, 2.0, 3.0, 4.0];
-    let counts: [[f64; 4]; 5] = [
-        [3.0, 5.0, 4.0, 6.0],
-        [7.0, 9.0, 6.0, 8.0],
-        [13.0, 15.0, 14.0, 16.0],
-        [26.0, 29.0, 24.0, 28.0],
-        [49.0, 55.0, 47.0, 52.0],
-    ];
+    let counts: [[f64; 4]; 5] =
+        [[3.0, 5.0, 4.0, 6.0], [7.0, 9.0, 6.0, 8.0], [13.0, 15.0, 14.0, 16.0], [26.0, 29.0, 24.0, 28.0], [49.0, 55.0, 47.0, 52.0]];
 
     let mut raw_xy = XyTable::new(SubcolumnMode::RawReplicates(4), 1, xs.len()).unwrap();
     let mut sum_xy = XyTable::new(SubcolumnMode::MeanSdN, 1, xs.len()).unwrap();
@@ -406,21 +401,27 @@ fn cb070_poisson_pre_summarized_and_row_means_match_raw_fisher_se_n_df() {
     let raw_sheet = DataSheet::new("raw-pois", "Raw Poisson", TableArchetype::Xy(raw_xy)).unwrap();
     let sum_sheet = DataSheet::new("sum-pois", "Sum Poisson", TableArchetype::Xy(sum_xy)).unwrap();
 
-    let pois_se_spec = NonlinearFitSpec {
-        method: FitMethod::PoissonDeviance,
-        profile_likelihood_ci: false,
-        ..NonlinearFitSpec::new("exponential_growth")
-    };
-    let raw_res =
-        execute_analysis(&AnalysisSpec::new("r", "raw-pois", AnalysisKind::NonlinearRegression(pois_se_spec.clone())).unwrap(), &raw_sheet, &HookContext::default())
-            .unwrap();
-    let sum_res =
-        execute_analysis(&AnalysisSpec::new("s", "sum-pois", AnalysisKind::NonlinearRegression(pois_se_spec.clone())).unwrap(), &sum_sheet, &HookContext::default())
-            .unwrap();
+    let pois_se_spec =
+        NonlinearFitSpec { method: FitMethod::PoissonDeviance, profile_likelihood_ci: false, ..NonlinearFitSpec::new("exponential_growth") };
+    let raw_res = execute_analysis(
+        &AnalysisSpec::new("r", "raw-pois", AnalysisKind::NonlinearRegression(pois_se_spec.clone())).unwrap(),
+        &raw_sheet,
+        &HookContext::default(),
+    )
+    .unwrap();
+    let sum_res = execute_analysis(
+        &AnalysisSpec::new("s", "sum-pois", AnalysisKind::NonlinearRegression(pois_se_spec.clone())).unwrap(),
+        &sum_sheet,
+        &HookContext::default(),
+    )
+    .unwrap();
     let rowmean_spec = NonlinearFitSpec { replicate_fit_mode: ReplicateFitMode::RowMeansOnly, ..pois_se_spec };
-    let rowmean_res =
-        execute_analysis(&AnalysisSpec::new("rm", "raw-pois", AnalysisKind::NonlinearRegression(rowmean_spec)).unwrap(), &raw_sheet, &HookContext::default())
-            .unwrap();
+    let rowmean_res = execute_analysis(
+        &AnalysisSpec::new("rm", "raw-pois", AnalysisKind::NonlinearRegression(rowmean_spec)).unwrap(),
+        &raw_sheet,
+        &HookContext::default(),
+    )
+    .unwrap();
 
     let extract = |res: &curvebook_doc::ResultSheet| {
         let gof = res.tabs.iter().find(|t| t.id == "nonlinear_gof").unwrap();
@@ -447,10 +448,7 @@ fn cb070_poisson_pre_summarized_and_row_means_match_raw_fisher_se_n_df() {
     assert_close(rm_df, raw_df, 1e-12, "RowMeansOnly Poisson df");
     assert_close(rm_n, raw_n, 1e-12, "RowMeansOnly Poisson n");
 
-    for (tag, y0, se_y0, k, se_k) in [
-        ("Mean/SD/N", sum_y0, sum_se_y0, sum_k, sum_se_k),
-        ("RowMeansOnly", rm_y0, rm_se_y0, rm_k, rm_se_k),
-    ] {
+    for (tag, y0, se_y0, k, se_k) in [("Mean/SD/N", sum_y0, sum_se_y0, sum_k, sum_se_k), ("RowMeansOnly", rm_y0, rm_se_y0, rm_k, rm_se_k)] {
         assert_close(y0, raw_y0, 1e-8, &format!("{tag} Poisson Y0"));
         assert_close(k, raw_k, 1e-8, &format!("{tag} Poisson k"));
         assert_close(se_y0, raw_se_y0, 1e-8, &format!("{tag} Poisson SE(Y0)"));
@@ -458,24 +456,25 @@ fn cb070_poisson_pre_summarized_and_row_means_match_raw_fisher_se_n_df() {
     }
 
     // Profile likelihood CIs (deviance ratio) also scale by N so Mean/SD/N and RowMeansOnly match raw CIs.
-    let pois_prof_spec = NonlinearFitSpec {
-        method: FitMethod::PoissonDeviance,
-        profile_likelihood_ci: true,
-        ..NonlinearFitSpec::new("exponential_growth")
-    };
-    let raw_prof =
-        execute_analysis(&AnalysisSpec::new("rp", "raw-pois", AnalysisKind::NonlinearRegression(pois_prof_spec.clone())).unwrap(), &raw_sheet, &HookContext::default())
-            .unwrap();
-    let sum_prof =
-        execute_analysis(&AnalysisSpec::new("sp", "sum-pois", AnalysisKind::NonlinearRegression(pois_prof_spec)).unwrap(), &sum_sheet, &HookContext::default())
-            .unwrap();
+    let pois_prof_spec =
+        NonlinearFitSpec { method: FitMethod::PoissonDeviance, profile_likelihood_ci: true, ..NonlinearFitSpec::new("exponential_growth") };
+    let raw_prof = execute_analysis(
+        &AnalysisSpec::new("rp", "raw-pois", AnalysisKind::NonlinearRegression(pois_prof_spec.clone())).unwrap(),
+        &raw_sheet,
+        &HookContext::default(),
+    )
+    .unwrap();
+    let sum_prof = execute_analysis(
+        &AnalysisSpec::new("sp", "sum-pois", AnalysisKind::NonlinearRegression(pois_prof_spec)).unwrap(),
+        &sum_sheet,
+        &HookContext::default(),
+    )
+    .unwrap();
     let extract_ci = |res: &curvebook_doc::ResultSheet, pname: &str| -> (f64, f64) {
         let ptab = res.tabs.iter().find(|t| t.id == "nonlinear_parameters").unwrap();
         let idx = ptab.row_labels.iter().position(|r| r == pname).unwrap();
-        let curvebook_doc::ResultCell::ConfidenceInterval {
-            lower: curvebook_doc::CiBound::Finite(lo),
-            upper: curvebook_doc::CiBound::Finite(hi),
-        } = ptab.rows[idx][1]
+        let curvebook_doc::ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(lo), upper: curvebook_doc::CiBound::Finite(hi) } =
+            ptab.rows[idx][1]
         else {
             panic!("missing profile CI for {pname}");
         };
@@ -494,10 +493,7 @@ fn cb071_observed_sd_row_mean_semantics_footnote_and_matrix_verdict() {
     use curvebook_doc::SummaryModeSemantics;
 
     // 1. Summary matrix explicitly labels ObservedSd weighting as RowMeanObservedSdWeights (not ParametricMoments).
-    let row = summary_mode_matrix_rows()
-        .iter()
-        .find(|r| r.procedure == SummaryModeProcedure::NonlinearRegressionObservedSdWeighted)
-        .unwrap();
+    let row = summary_mode_matrix_rows().iter().find(|r| r.procedure == SummaryModeProcedure::NonlinearRegressionObservedSdWeighted).unwrap();
     for mode in [SubcolumnMode::MeanSdN, SubcolumnMode::MeanSemN, SubcolumnMode::MeanCvN] {
         assert_eq!(row.support_for(mode), Some(SummaryModeSupport::Supported(SummaryModeSemantics::RowMeanObservedSdWeights)));
     }

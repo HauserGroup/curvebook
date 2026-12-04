@@ -917,10 +917,8 @@ fn try_eval_special_call(
             };
             let cond = eval_column_expr_with_rng(cond_expr, ctx, rng_counter)?;
             let bools: Vec<Option<bool>> = (0..n).map(|r| cond.get(r).and_then(FormulaValue::as_bool)).collect();
-            let t_vals =
-                if bools.contains(&Some(true)) { Some(eval_column_expr_with_rng(t_expr, ctx, rng_counter)?) } else { None };
-            let f_vals =
-                if bools.contains(&Some(false)) { Some(eval_column_expr_with_rng(f_expr, ctx, rng_counter)?) } else { None };
+            let t_vals = if bools.contains(&Some(true)) { Some(eval_column_expr_with_rng(t_expr, ctx, rng_counter)?) } else { None };
+            let f_vals = if bools.contains(&Some(false)) { Some(eval_column_expr_with_rng(f_expr, ctx, rng_counter)?) } else { None };
             let mut out = Vec::with_capacity(n);
             for (r, b) in bools.into_iter().enumerate() {
                 let val = match b {
@@ -2592,7 +2590,13 @@ fn eval_framed_cumulative_partition(lower: &str, part: &[usize], frame: Resolved
     }
 }
 
-fn eval_shift_or_diff_k(args: &[Expr], ctx: &dyn FormulaContext, fn_name: &str, max_args: usize, rng_counter: &mut u64) -> Result<usize, TransformError> {
+fn eval_shift_or_diff_k(
+    args: &[Expr],
+    ctx: &dyn FormulaContext,
+    fn_name: &str,
+    max_args: usize,
+    rng_counter: &mut u64,
+) -> Result<usize, TransformError> {
     if args.is_empty() || args.len() > max_args {
         let expected = if max_args == 3 { "1, 2, or 3" } else { "1 or 2" };
         return Err(TransformError::ArityMismatch { function: fn_name.to_owned(), expected: expected.to_owned(), actual: args.len() });

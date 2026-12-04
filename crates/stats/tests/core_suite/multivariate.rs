@@ -751,11 +751,8 @@ fn cb172_correlation_matrix_omits_diagonal_p_q_and_reports_pairwise_n_tab() {
         ],
     );
     for method in [CorrelationMethod::Pearson, CorrelationMethod::Spearman, CorrelationMethod::KendallTauB] {
-        let res = run_kind(
-            &sh,
-            AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: Some(method) }),
-        )
-        .unwrap();
+        let res =
+            run_kind(&sh, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: Some(method) })).unwrap();
         let tab_p = tab_by_id(&res, "corr-matrix-p");
         let tab_q = tab_by_id(&res, "corr-matrix-fdr");
         let tab_n = tab_by_id(&res, "corr-matrix-n");
@@ -774,9 +771,9 @@ fn cb172_correlation_matrix_omits_diagonal_p_q_and_reports_pairwise_n_tab() {
 
 #[test]
 fn cb173_kendall_knight_matches_bruteforce_with_ties_scales_and_cancels() {
-    use std::sync::atomic::AtomicBool;
     use curvebook_doc::{AnalysisSpec, CorrelationMethod};
     use curvebook_stats::{CancellableStatsError, run_analysis_cancellable};
+    use std::sync::atomic::AtomicBool;
 
     // Brute-force oracle across varied tie topologies (including -0.0 vs +0.0 and overlapping x/y ties).
     let fixtures: &[(&[f64], &[f64])] = &[

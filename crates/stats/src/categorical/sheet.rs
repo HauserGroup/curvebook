@@ -384,9 +384,16 @@ fn run_contingency_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, cont_s
         let r0_idx = reduced.active_rows[0];
         let r1_idx = reduced.active_rows[1];
         let c0_idx = selected_cols[reduced.active_cols[0]];
-        let row0_lbl = table.row_titles.get(r0_idx).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Row {}", r0_idx + 1), ToOwned::to_owned);
-        let row1_lbl = table.row_titles.get(r1_idx).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Row {}", r1_idx + 1), ToOwned::to_owned);
-        let col0_lbl = table.data_sets.get(c0_idx).map(|c| c.title.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Column {}", c0_idx + 1), ToOwned::to_owned);
+        let row0_lbl =
+            table.row_titles.get(r0_idx).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Row {}", r0_idx + 1), ToOwned::to_owned);
+        let row1_lbl =
+            table.row_titles.get(r1_idx).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Row {}", r1_idx + 1), ToOwned::to_owned);
+        let col0_lbl = table
+            .data_sets
+            .get(c0_idx)
+            .map(|c| c.title.trim())
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| format!("Column {}", c0_idx + 1), ToOwned::to_owned);
         append_2x2_ratios_tab(&mut out, &reduced.counts, cont_spec, confidence, &row0_lbl, &row1_lbl, &col0_lbl)?;
     }
 

@@ -2161,11 +2161,7 @@ fn schoenfeld_diagnostics_with_transform(
     let mut ps = vec![1.0_f64; p];
     for j in 0..p {
         let v_jj = i_score[j * p + j];
-        let z2 = if v_jj.is_finite() && v_jj > 0.0 {
-            (u_score[j] * u_score[j]) / v_jj
-        } else {
-            0.0
-        };
+        let z2 = if v_jj.is_finite() && v_jj > 0.0 { (u_score[j] * u_score[j]) / v_jj } else { 0.0 };
         ps[j] = chi2_sf(z2.max(0.0), 1.0)?;
     }
 

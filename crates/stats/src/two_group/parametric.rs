@@ -663,15 +663,7 @@ pub fn paired_t_test_with_alternative(
 /// Numerically stable within-pair log ratio `ln(a / b)` without catastrophic subtraction when `a ≈ b`.
 fn log_ratio_stable(a: f64, b: f64) -> f64 {
     let ratio = a / b;
-    if ratio.is_finite() && ratio > 0.0 {
-        if (0.5..=2.0).contains(&ratio) {
-            ((a - b) / b).ln_1p()
-        } else {
-            ratio.ln()
-        }
-    } else {
-        a.ln() - b.ln()
-    }
+    if ratio.is_finite() && ratio > 0.0 { if (0.5..=2.0).contains(&ratio) { ((a - b) / b).ln_1p() } else { ratio.ln() } } else { a.ln() - b.ln() }
 }
 
 fn paired_t_test_from_diffs(
@@ -772,7 +764,8 @@ pub fn ratio_paired_t_test_with_alternative(
     let log_ratios: Vec<f64> = a.iter().zip(b.iter()).map(|(&x, &y)| log_ratio_stable(x, y)).collect();
     let la: Vec<f64> = a.iter().map(|v| v.ln()).collect();
     let lb: Vec<f64> = b.iter().map(|v| v.ln()).collect();
-    let mut out = paired_t_test_from_diffs("Ratio paired t test", &log_ratios, (&la, &lb), "ratio paired t-test log ratios", alternative, confidence)?;
+    let mut out =
+        paired_t_test_from_diffs("Ratio paired t test", &log_ratios, (&la, &lb), "ratio paired t-test log ratios", alternative, confidence)?;
     out.geometric_mean_ratio = Some(out.mean_of_differences.exp());
     out.geometric_mean_ratio_ci = Some(exp_ratio_ci(out.ci));
     Ok(out)

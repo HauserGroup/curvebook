@@ -701,12 +701,7 @@ pub(in crate::anova) fn fit_rm_two_way_split_plot_with_posthoc(
         };
 
     let [row_name, col_name] = factor_names;
-    let make_stratum = |name: String, ss: f64, df: f64| crate::anova::results::FactorialErrorStratum {
-        name,
-        ss,
-        df,
-        ms: ss / df.max(1.0),
-    };
+    let make_stratum = |name: String, ss: f64, df: f64| crate::anova::results::FactorialErrorStratum { name, ss, df, ms: ss / df.max(1.0) };
     let error_strata = match rm_design {
         RepeatedMeasuresDesign::ColumnFactorMatched => vec![
             make_stratum(format!("Subjects ({row_name})"), ss_subj, df_subj),

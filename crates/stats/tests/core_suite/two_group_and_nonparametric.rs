@@ -424,9 +424,14 @@ fn audit_21_wilcoxon_pratt_hl_exact_ties_one_tailed_and_sign_overflow() {
     let exp_p = (2.0 * (le.min(ge) as f64) / (tot as f64)).clamp_or_lo(0.0, 1.0);
     assert_close(mw_t.p_value, exp_p, 1e-12, "MW ties DP vs brute");
     assert_close(mann_whitney_u(&tb, &ta, true, conf).unwrap().p_value, mw_t.p_value, 1e-12, "MW ties swap");
-    let mw_t_less =
-        curvebook_stats::two_group::mann_whitney_u_with_alternative(&ta, &tb, curvebook_doc::analysis::AlternativeHypothesis::Less, conf, MannWhitneyPMethod::Auto)
-            .unwrap();
+    let mw_t_less = curvebook_stats::two_group::mann_whitney_u_with_alternative(
+        &ta,
+        &tb,
+        curvebook_doc::analysis::AlternativeHypothesis::Less,
+        conf,
+        MannWhitneyPMethod::Auto,
+    )
+    .unwrap();
     let mw_t_swap_greater = mann_whitney_u(&tb, &ta, false, conf).unwrap();
     assert_close(2.0 * mw_t_less.p_value, mw_t.p_value, 1e-12, "MW ties 1-tail Less");
     assert_close(mw_t_less.p_value, mw_t_swap_greater.p_value, 1e-12, "MW ties swap flips Less <-> Greater");
@@ -491,7 +496,12 @@ fn audit_21_wilcoxon_pratt_hl_exact_ties_one_tailed_and_sign_overflow() {
         wilcoxon_matched_pairs(&b25, &a25, false, conf, false).unwrap(),
     );
     assert!(w25_a.p_value < 1e-4 && (w25_a.p_value - w25_b.p_value).abs() < 1e-12);
-    assert_close(one_sample_wilcoxon_with_alternative(&p_lo, 50.0, AlternativeHypothesis::Less, conf).unwrap().p_value, 1.0 / 64.0, 1e-12, "1s wilc Less");
+    assert_close(
+        one_sample_wilcoxon_with_alternative(&p_lo, 50.0, AlternativeHypothesis::Less, conf).unwrap().p_value,
+        1.0 / 64.0,
+        1e-12,
+        "1s wilc Less",
+    );
     assert_close(one_sample_wilcoxon(&p_lo, 50.0, false, conf).unwrap().p_value, 1.0, 1e-12, "1s wilc legacy false (Greater) < 50");
     assert_close(one_sample_wilcoxon(&p_hi, 0.0, false, conf).unwrap().p_value, 1.0 / 64.0, 1e-12, "1s wilc Greater");
     let (o25_a, o25_b) = (
@@ -689,9 +699,7 @@ fn r35_tg_summary_t_tests_no_placeholder_levene_and_exact_f() {
 fn r35_tg_one_tailed_conventions_consistent() {
     // D1 Provenance: R 4.5.2 stats::binom.test & stats::wilcox.test exact/asymptotic directional tails.
     use curvebook_doc::analysis::AlternativeHypothesis;
-    use curvebook_stats::two_group::{
-        mann_whitney_u_with_alternative, paired_sign_test_with_alternative, wilcoxon_matched_pairs_with_alternative,
-    };
+    use curvebook_stats::two_group::{mann_whitney_u_with_alternative, paired_sign_test_with_alternative, wilcoxon_matched_pairs_with_alternative};
 
     let ma = [1.0, 2.0, 3.0, 4.0, 5.0];
     let mb = [6.0, 7.0, 8.0, 9.0, 10.5];
@@ -2155,9 +2163,7 @@ fn cb057_parametric_t_tests_directional_alternatives_prevent_tail_snooping() {
 fn cb064_rank_tests_explicit_alternative_and_exhaustive_null_rates() {
     use curvebook_doc::analysis::AlternativeHypothesis;
     use curvebook_stats::column::one_sample_wilcoxon_with_alternative;
-    use curvebook_stats::two_group::{
-        mann_whitney_u_with_alternative, paired_sign_test_with_alternative, wilcoxon_matched_pairs_with_alternative,
-    };
+    use curvebook_stats::two_group::{mann_whitney_u_with_alternative, paired_sign_test_with_alternative, wilcoxon_matched_pairs_with_alternative};
 
     let c95 = conf(95.0);
 
@@ -2181,12 +2187,8 @@ fn cb064_rank_tests_explicit_alternative_and_exhaustive_null_rates() {
                 b.push(v);
             }
         }
-        let p_gr = mann_whitney_u_with_alternative(&a, &b, AlternativeHypothesis::Greater, c95, MannWhitneyPMethod::Auto)
-            .unwrap()
-            .p_value;
-        let p_le = mann_whitney_u_with_alternative(&a, &b, AlternativeHypothesis::Less, c95, MannWhitneyPMethod::Auto)
-            .unwrap()
-            .p_value;
+        let p_gr = mann_whitney_u_with_alternative(&a, &b, AlternativeHypothesis::Greater, c95, MannWhitneyPMethod::Auto).unwrap().p_value;
+        let p_le = mann_whitney_u_with_alternative(&a, &b, AlternativeHypothesis::Less, c95, MannWhitneyPMethod::Auto).unwrap().p_value;
         if p_gr <= 0.05 {
             rej_gr += 1;
         }
@@ -2194,9 +2196,7 @@ fn cb064_rank_tests_explicit_alternative_and_exhaustive_null_rates() {
             rej_le += 1;
         }
         // Swapping (b, a) must exchange Greater <-> Less exactly.
-        let p_swap_le = mann_whitney_u_with_alternative(&b, &a, AlternativeHypothesis::Less, c95, MannWhitneyPMethod::Auto)
-            .unwrap()
-            .p_value;
+        let p_swap_le = mann_whitney_u_with_alternative(&b, &a, AlternativeHypothesis::Less, c95, MannWhitneyPMethod::Auto).unwrap().p_value;
         assert_close(p_gr, p_swap_le, 1e-13, "MW swap flips Greater <-> Less");
 
         let mut bumped = false;
@@ -2358,12 +2358,10 @@ fn cb147_multiple_row_tests_rejects_nonparametric_with_lognormal_mode() {
             AnalysisSpec::new("cb147-bad", grp.id.clone(), AnalysisKind::MultipleRowTTests(conflicting.clone())).is_err(),
             "AnalysisSpec must reject nonparametric + {mode:?}"
         );
-        let mut bypassed = AnalysisSpec::new("cb147-bypass", grp.id.clone(), AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec::default())).unwrap();
+        let mut bypassed =
+            AnalysisSpec::new("cb147-bypass", grp.id.clone(), AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec::default())).unwrap();
         bypassed.kind = AnalysisKind::MultipleRowTTests(conflicting);
-        assert!(matches!(
-            curvebook_stats::run_analysis(&grp, &bypassed),
-            Err(StatsError::IncompatibleAnalysisSpec { .. })
-        ));
+        assert!(matches!(curvebook_stats::run_analysis(&grp, &bypassed), Err(StatsError::IncompatibleAnalysisSpec { .. })));
     }
 }
 
@@ -2426,11 +2424,25 @@ fn cb066_one_sided_t_intervals_match_directional_p_values_across_paths() {
     let osr_gr = one_sample_ratio_t_test_with_alternative(&a, 5.4, AlternativeHypothesis::Greater, c95).unwrap();
     assert_eq!(osr_gr.ratio_ci.0 > 1.0, osr_gr.p_value < 0.05);
 
-    let su_gr = unpaired_t_test_from_summary_with_alternative((5.883_333_333_333_334, 0.457_893_728_573_2, 6.0), (5.4, 0.316_227_766_016_838, 6.0), AlternativeHypothesis::Greater, c95).unwrap();
+    let su_gr = unpaired_t_test_from_summary_with_alternative(
+        (5.883_333_333_333_334, 0.457_893_728_573_2, 6.0),
+        (5.4, 0.316_227_766_016_838, 6.0),
+        AlternativeHypothesis::Greater,
+        c95,
+    )
+    .unwrap();
     assert_eq!(su_gr.ci.0 > 0.0, su_gr.p_value < 0.05);
-    let sw_gr = welch_t_test_from_summary_with_alternative((5.883_333_333_333_334, 0.457_893_728_573_2, 6.0), (5.4, 0.316_227_766_016_838, 6.0), AlternativeHypothesis::Greater, c95).unwrap();
+    let sw_gr = welch_t_test_from_summary_with_alternative(
+        (5.883_333_333_333_334, 0.457_893_728_573_2, 6.0),
+        (5.4, 0.316_227_766_016_838, 6.0),
+        AlternativeHypothesis::Greater,
+        c95,
+    )
+    .unwrap();
     assert_eq!(sw_gr.ci.0 > 0.0, sw_gr.p_value < 0.05);
-    let so_gr = one_sample_t_test_from_summary_with_alternative(5.883_333_333_333_334, 0.457_893_728_573_2, 6.0, 5.4, AlternativeHypothesis::Greater, c95).unwrap();
+    let so_gr =
+        one_sample_t_test_from_summary_with_alternative(5.883_333_333_333_334, 0.457_893_728_573_2, 6.0, 5.4, AlternativeHypothesis::Greater, c95)
+            .unwrap();
     assert_eq!(so_gr.ci.0 > 0.0, so_gr.p_value < 0.05);
 
     // ResultSheet labels & CiBound::Open verification.

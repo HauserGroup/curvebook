@@ -672,7 +672,8 @@ fn pillar2_altman_nnt_all_branches() {
     // CB-073: [[10, 90], [20, 80]] (treated 10% events vs control 20% events) must never label benefit as NNTH
     // when orientation is omitted (neutral 1/|RD| + higher-risk row), and gives NNTB 10.00 when specified.
     let ct_cb073 = contingency_sheet("cb073-ct", &[&[10, 90], &[20, 80]]);
-    let r_neutral = run_kind(&ct_cb073, AnalysisKind::Contingency(ContingencySpec { compute_odds_and_risk_ratios: true, ..Default::default() })).unwrap();
+    let r_neutral =
+        run_kind(&ct_cb073, AnalysisKind::Contingency(ContingencySpec { compute_odds_and_risk_ratios: true, ..Default::default() })).unwrap();
     let tab_neutral = tab_by_id(&r_neutral, "contingency-ratios");
     let ResultCell::Text(ref neutral_pt) = *row_cell(tab_neutral, "Number needed to treat (NNT)", 0) else {
         panic!("expected NNT text");

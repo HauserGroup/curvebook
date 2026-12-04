@@ -285,11 +285,7 @@ pub(in crate::solver) fn solve_single_dataset_unit(
     if n_d < min_d {
         return Err(FitError::InsufficientData { required: min_d, actual: n_d });
     }
-    let centered = if seed_override.is_none() {
-        crate::solver::poly::prepare_centered_solve(model, &ds_layout, &ds_obs, ds_slice)
-    } else {
-        None
-    };
+    let centered = if seed_override.is_none() { crate::solver::poly::prepare_centered_solve(model, &ds_layout, &ds_obs, ds_slice) } else { None };
     let active_model: &dyn ParametricModel = centered.as_ref().map_or(model, |c| &c.ctx.model);
     let active_layout: &ParameterLayout = centered.as_ref().map_or(&ds_layout, |c| &c.c_layout);
     let init_u: Vec<f64> = seed_override.map_or_else(|| active_layout.u_init(), |s| active_layout.theta_to_u(s));

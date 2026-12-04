@@ -35,9 +35,7 @@ use crate::column::{alternative_from_two_tailed, one_sample_t_test_with_alternat
 use crate::common::{exp_ratio_ci, t_ci_for_alternative, validate_finite_slice};
 use crate::error::StatsError;
 use crate::multiplicity::{GroupComparisonInput, MultiplicityProcedure, PairwiseComparisonDetail, try_adjust_p_values};
-use crate::two_group::{
-    PairedTResult, UnpairedTResult, lognormal_unpaired_t_test, ratio_paired_t_test, welch_t_test_with_alternative,
-};
+use crate::two_group::{PairedTResult, UnpairedTResult, lognormal_unpaired_t_test, ratio_paired_t_test, welch_t_test_with_alternative};
 
 /// Count finite values that are impossible under a strictly positive lognormal model (`x <= 0.0`).
 #[must_use]

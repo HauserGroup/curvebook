@@ -1166,10 +1166,7 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
         .p("Minimum adjusted P / q", min_adj_p, p_fmt, threshold);
     if let Some(ref detail) = skipped_detail {
         summary_tab.push_text("Excluded rows", detail.clone());
-        summary_tab.push_footnote(format!(
-            "Excluded from multiplicity family (only the {} tested rows enter adjustment): {detail}",
-            entries.len()
-        ));
+        summary_tab.push_footnote(format!("Excluded from multiplicity family (only the {} tested rows enter adjustment): {detail}", entries.len()));
     }
     res.tabs.push(summary_tab.build());
 
@@ -1269,8 +1266,7 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
     push_scalar(&mut res, "Threshold", None, threshold);
     push_scalar(&mut res, "MinRawP", None, min_raw_p);
     push_scalar(&mut res, "MinAdjustedP", None, min_adj_p);
-    let mut hyp_explanation =
-        String::from("Per-row test statistics and multiplicity-adjusted P/q values are available for Volcano plotting.");
+    let mut hyp_explanation = String::from("Per-row test statistics and multiplicity-adjusted P/q values are available for Volcano plotting.");
     if let Some(note) = dep_note {
         hyp_explanation.push(' ');
         hyp_explanation.push_str(note);
@@ -2121,11 +2117,7 @@ fn format_multiple_row_skipped_summary(domain: &[String], zero_var: &[String], i
 }
 
 fn ci_prefix(pct: f64, alternative: AlternativeHypothesis) -> String {
-    if alternative == AlternativeHypothesis::TwoSided {
-        format!("{pct}%")
-    } else {
-        format!("One-sided {pct}%")
-    }
+    if alternative == AlternativeHypothesis::TwoSided { format!("{pct}%") } else { format!("One-sided {pct}%") }
 }
 
 fn alternative_footnote(alt_label: &str, null_ref: &str) -> String {
@@ -2174,8 +2166,7 @@ fn populate_unpaired_t_sheet_impl(
         .num(if is_lognormal { "F-test to compare ln variances (F)" } else { "F-test to compare variances (F)" }, out.f_test.f_statistic)
         .p(format!("F-test P value{suffix}"), out.f_test.p_value, p_fmt, alpha);
     if let Some(gmr) = out.geometric_mean_ratio {
-        tab.push_num("Geometric mean ratio (A / B)", gmr)
-            .push_opt_ci(format!("{ci_lbl} CI of geometric ratio"), out.geometric_mean_ratio_ci);
+        tab.push_num("Geometric mean ratio (A / B)", gmr).push_opt_ci(format!("{ci_lbl} CI of geometric ratio"), out.geometric_mean_ratio_ci);
     }
     if include_es {
         let std_grp = if is_lognormal { format!("ln({lbl_a})") } else { lbl_a.to_owned() };
@@ -2378,8 +2369,7 @@ fn populate_paired_t_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, out: 
         .opt_num("Pairing correlation (r)", out.pairing_r)
         .cell("Pairing effectiveness P", out.pairing_p.map_or(ResultCell::Empty, |p| p_cell_at_alpha(p, p_fmt, alpha)));
     if let Some(gmr) = out.geometric_mean_ratio {
-        tab.push_num("Geometric mean of ratios (A / B)", gmr)
-            .push_opt_ci(format!("{ci_lbl} CI of ratio"), out.geometric_mean_ratio_ci);
+        tab.push_num("Geometric mean of ratios (A / B)", gmr).push_opt_ci(format!("{ci_lbl} CI of ratio"), out.geometric_mean_ratio_ci);
     }
     if include_es {
         let suffix = if is_ratio { " (ln scale)" } else { "" };

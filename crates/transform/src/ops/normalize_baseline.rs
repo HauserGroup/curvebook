@@ -366,13 +366,21 @@ fn apply_linear_norm_column(arch: &mut TableArchetype, col: usize, zero: f64, hu
     };
 
     match arch {
-        TableArchetype::Xy(t) => normalize_dataset_col(&mut t.data_sets, col, &col_title, t.y_subcolumn_mode, reverses, map_val, map_spread, warnings),
-        TableArchetype::Column(t) => normalize_dataset_col(&mut t.data_sets, col, &col_title, t.subcolumn_mode, reverses, map_val, map_spread, warnings),
-        TableArchetype::Grouped(t) => normalize_dataset_col(&mut t.data_sets, col, &col_title, t.subcolumn_mode, reverses, map_val, map_spread, warnings),
+        TableArchetype::Xy(t) => {
+            normalize_dataset_col(&mut t.data_sets, col, &col_title, t.y_subcolumn_mode, reverses, map_val, map_spread, warnings)
+        }
+        TableArchetype::Column(t) => {
+            normalize_dataset_col(&mut t.data_sets, col, &col_title, t.subcolumn_mode, reverses, map_val, map_spread, warnings)
+        }
+        TableArchetype::Grouped(t) => {
+            normalize_dataset_col(&mut t.data_sets, col, &col_title, t.subcolumn_mode, reverses, map_val, map_spread, warnings)
+        }
         TableArchetype::Contingency(t) => {
             normalize_dataset_col(&mut t.data_sets, col, &col_title, SubcolumnMode::Single, reverses, map_val, map_spread, warnings)
         }
-        TableArchetype::Survival(t) => normalize_dataset_col(&mut t.cohorts, col, &col_title, SubcolumnMode::Single, reverses, map_val, map_spread, warnings),
+        TableArchetype::Survival(t) => {
+            normalize_dataset_col(&mut t.cohorts, col, &col_title, SubcolumnMode::Single, reverses, map_val, map_spread, warnings)
+        }
         TableArchetype::PartsOfWhole(t) => {
             normalize_dataset_col(&mut t.data_sets, col, &col_title, SubcolumnMode::Single, reverses, map_val, map_spread, warnings)
         }
@@ -754,7 +762,9 @@ fn apply_baseline_to_column(
         TableArchetype::Contingency(t) => {
             apply_baseline_datasets(&mut t.data_sets, col, &col_title, SubcolumnMode::Single, baselines, operation, warnings)
         }
-        TableArchetype::Survival(t) => apply_baseline_datasets(&mut t.cohorts, col, &col_title, SubcolumnMode::Single, baselines, operation, warnings),
+        TableArchetype::Survival(t) => {
+            apply_baseline_datasets(&mut t.cohorts, col, &col_title, SubcolumnMode::Single, baselines, operation, warnings)
+        }
         TableArchetype::PartsOfWhole(t) => {
             apply_baseline_datasets(&mut t.data_sets, col, &col_title, SubcolumnMode::Single, baselines, operation, warnings)
         }
@@ -940,7 +950,14 @@ fn apply_baseline_cell(cell: &mut Cell, b_opt: Option<f64>, operation: BaselineO
     apply_baseline_transform(cell, b_opt, row, col_title, "cell", warnings, |v, b| apply_baseline_op(v, b, operation));
 }
 
-fn apply_baseline_spread_cell(cell: &mut Cell, b_opt: Option<f64>, operation: BaselineOperation, row: usize, col_title: &str, warnings: &mut Vec<String>) {
+fn apply_baseline_spread_cell(
+    cell: &mut Cell,
+    b_opt: Option<f64>,
+    operation: BaselineOperation,
+    row: usize,
+    col_title: &str,
+    warnings: &mut Vec<String>,
+) {
     apply_baseline_transform(cell, b_opt, row, col_title, "spread", warnings, |s, b| baseline_spread_scale(b, operation).map(|sc| s * sc));
 }
 

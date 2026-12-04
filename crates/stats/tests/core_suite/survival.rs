@@ -1027,9 +1027,7 @@ fn cb085_schoenfeld_exact_score_test_matches_survival_3_km_and_rank() {
     let e = [true, true, true, false, true, true, true, false, true, true, true, false];
     let x1 = [2.1, -1.3, 0.5, 1.2, -0.7, 1.8, -0.2, 0.9, -1.5, 0.3, -2.0, 1.1];
     let x2 = [0.4, 1.2, -0.8, 0.3, 1.5, -1.1, 0.7, -0.4, 1.9, -0.6, 0.2, -1.3];
-    let subjects: Vec<CoxSubject> = (0..t.len())
-        .map(|i| CoxSubject { time: t[i], event: e[i], x: vec![x1[i], x2[i]] })
-        .collect();
+    let subjects: Vec<CoxSubject> = (0..t.len()).map(|i| CoxSubject { time: t[i], event: e[i], x: vec![x1[i], x2[i]] }).collect();
     let names = vec![String::from("x1"), String::from("x2")];
 
     let fit_km_default = cox_ph_regression(&subjects, &names, CoxTieMethod::Efron, conf).unwrap();
@@ -1041,8 +1039,7 @@ fn cb085_schoenfeld_exact_score_test_matches_survival_3_km_and_rank() {
     assert_approx_eq(fit_km_default.global_schoenfeld_chi2, 1.554_501, 1e-5, 1e-5, "untied KM global chi2");
     assert_approx_eq(fit_km_default.global_schoenfeld_p, 0.459_668_2, 1e-5, 1e-5, "untied KM global p");
 
-    let fit_rank =
-        cox_ph_regression_with_schoenfeld_transform(&subjects, &names, CoxTieMethod::Efron, conf, SchoenfeldTimeTransform::Rank).unwrap();
+    let fit_rank = cox_ph_regression_with_schoenfeld_transform(&subjects, &names, CoxTieMethod::Efron, conf, SchoenfeldTimeTransform::Rank).unwrap();
     assert_approx_eq(fit_rank.covariates[0].schoenfeld_p, 0.259_994_3, 1e-5, 1e-5, "untied Rank x1 p");
     assert_approx_eq(fit_rank.covariates[1].schoenfeld_p, 0.232_861_2, 1e-5, 1e-5, "untied Rank x2 p");
     assert_approx_eq(fit_rank.global_schoenfeld_chi2, 1.488_584, 1e-5, 1e-5, "untied Rank global chi2");
@@ -1052,9 +1049,7 @@ fn cb085_schoenfeld_exact_score_test_matches_survival_3_km_and_rank() {
     let t_tie = [2.0, 2.0, 4.0, 6.0, 6.0, 6.0, 8.0, 10.0, 12.0, 14.0];
     let e_tie = [true, true, true, true, true, false, true, true, false, true];
     let x_tie = [0.5, 1.2, -0.4, 0.8, -0.9, 1.1, 0.3, -1.2, 0.7, -0.1];
-    let sub_tie: Vec<CoxSubject> = (0..t_tie.len())
-        .map(|i| CoxSubject { time: t_tie[i], event: e_tie[i], x: vec![x_tie[i]] })
-        .collect();
+    let sub_tie: Vec<CoxSubject> = (0..t_tie.len()).map(|i| CoxSubject { time: t_tie[i], event: e_tie[i], x: vec![x_tie[i]] }).collect();
     let single_name = vec![String::from("x")];
 
     for (tie, exp_km_chi2, exp_km_p, exp_rk_chi2, exp_rk_p) in [
@@ -1074,7 +1069,8 @@ fn cb085_schoenfeld_exact_score_test_matches_survival_3_km_and_rank() {
     // Exact conditional tie handler uses conditional moments `mu_d / d` and `cov_d`
     // (R `residuals.coxph(..., "schoenfeld")` raises an error on `ties="exact"`), producing finite, valid PH statistics.
     let exact_km = cox_ph_regression(&sub_tie, &single_name, CoxTieMethod::Exact, conf).unwrap();
-    let exact_rk = cox_ph_regression_with_schoenfeld_transform(&sub_tie, &single_name, CoxTieMethod::Exact, conf, SchoenfeldTimeTransform::Rank).unwrap();
+    let exact_rk =
+        cox_ph_regression_with_schoenfeld_transform(&sub_tie, &single_name, CoxTieMethod::Exact, conf, SchoenfeldTimeTransform::Rank).unwrap();
     assert!(exact_km.global_schoenfeld_chi2.is_finite() && exact_km.global_schoenfeld_chi2 > 0.0);
     assert!((0.0..=1.0).contains(&exact_km.global_schoenfeld_p));
     assert!(exact_rk.global_schoenfeld_chi2.is_finite() && exact_rk.global_schoenfeld_chi2 > 0.0);
