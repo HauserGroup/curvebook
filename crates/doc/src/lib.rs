@@ -76,7 +76,11 @@ pub use cell::{
     parse_import_number, strip_thousands_grouping,
 };
 pub use citation::{CURVEBOOK_CITATION, SoftwareAuthor, SoftwareCitation};
-pub use delimited::{DelimitedField, DelimitedScanError, DelimitedScanOptions, DelimitedVisitorError, format_linked_paste_tsv_cell, scan_delimited};
+pub use delimited::{
+    DelimitedField, DelimitedScanError, DelimitedScanOptions, DelimitedVisitorError, decode_quoted_excluded_or_escaped_text,
+    default_missing_sentinels, encode_quoted_excluded_text, escape_quoted_active_text, format_linked_paste_tsv_cell,
+    is_delimited_missing_sentinel, parse_delimited_field_cell, parse_delimited_token, scan_delimited,
+};
 pub use error::{
     CURRENT_SCHEMA_VERSION, ConfidenceLevel, DocError, MAX_DATA_SETS, MAX_DISPLAY_DECIMALS, MAX_PROJECT_CELLS, MAX_RESULT_TAB_CELLS, MAX_ROWS,
     MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, MAX_SUBCOLUMNS, MAX_TITLE_BYTES, SummaryPointError, ValidationMode, truncate_utf8_to_bytes,

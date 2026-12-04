@@ -378,7 +378,10 @@ fn r1_s07_03_external_delimited_link_clears_stale_rows_on_shrink_and_append() {
     );
 
     fs::remove_file(&plate_path).unwrap();
-    assert!(s.execute("project.recalculate", json!({})).is_err() && &col_opt_nums(&s, "d", 0)[0..8] == expected_8.as_slice());
+    let missing_out = ok_cmd(&mut s, "project.recalculate", json!({}));
+    assert!(missing_out.warnings.iter().any(|w| w.contains("failed reading linked file")), "warnings: {:?}", missing_out.warnings);
+    assert!(ds(&s, "d").linked_regions[0].provenance_summary.starts_with("[Unavailable] "));
+    assert!(&col_opt_nums(&s, "d", 0)[0..8] == expected_8.as_slice());
 
     fs::write(&append_path, "100\n200\n300\n").unwrap();
     let mut s_app = Session::new();
@@ -1498,7 +1501,9 @@ fn link_expansion_blocks_overwrite_of_manual_cells_and_neighboring_links() {
     assert_eq!(col_opt_nums(&s_a, "dst", 0), vec![Some(10.0), Some(20.0), Some(999.0), None]);
     assert_eq!(ds(&s_a, "dst").linked_regions[0].target_range, SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)));
     assert!(ds(&s_a, "dst").linked_regions[0].provenance_summary.starts_with("[Conflict]"));
-    approx_eq(rs(&s_a, "desc-a").lookup_scalar("Mean", Some(0)).unwrap(), expected_mean_a, 1e-10, "preserved mean a");
+    assert_eq!(rs(&s_a, "desc-a").status, ResultStatus::Dirty);
+    let cached_mean_a = rs(&s_a, "desc-a").scalars.iter().find(|e| e.key == "Mean" && e.data_set_index == Some(0)).unwrap().value;
+    approx_eq(cached_mean_a, expected_mean_a, 1e-10, "preserved mean a");
 
     // Probe (b): growing link 1 (rows 0..=1) into neighboring link 2 starting at row 3 (1-based row 4).
     let csv_b1 = dir.child("b1.csv");
@@ -1531,7 +1536,9 @@ fn link_expansion_blocks_overwrite_of_manual_cells_and_neighboring_links() {
     assert_eq!(ds(&s_b, "dst-b").linked_regions[0].target_range, SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)));
     assert_eq!(ds(&s_b, "dst-b").linked_regions[1].target_range, SheetCellRange::new(CellCoord::new(3, 0, 0), CellCoord::new(4, 0, 0)));
     assert!(ds(&s_b, "dst-b").linked_regions[0].provenance_summary.starts_with("[Conflict]"));
-    approx_eq(rs(&s_b, "desc-b").lookup_scalar("Mean", Some(0)).unwrap(), expected_mean_b, 1e-10, "preserved mean b");
+    assert_eq!(rs(&s_b, "desc-b").status, ResultStatus::Dirty);
+    let cached_mean_b = rs(&s_b, "desc-b").scalars.iter().find(|e| e.key == "Mean" && e.data_set_index == Some(0)).unwrap().value;
+    approx_eq(cached_mean_b, expected_mean_b, 1e-10, "preserved mean b");
 
     // Probe (c): filtered internal link (`unstack_group_column: 0`) auto-growing from 2 rows to 4 rows into manual 999 cell.
     let src_ds = mv_sheet(
@@ -1580,7 +1587,9 @@ fn link_expansion_blocks_overwrite_of_manual_cells_and_neighboring_links() {
     assert_eq!(col_opt_nums(&s_c, "dst-c", 0), vec![Some(10.0), Some(20.0), Some(999.0), None]);
     assert_eq!(ds(&s_c, "dst-c").linked_regions[0].target_range, SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)));
     assert!(ds(&s_c, "dst-c").linked_regions[0].provenance_summary.starts_with("[Conflict]"));
-    approx_eq(rs(&s_c, "desc-c").lookup_scalar("Mean", Some(0)).unwrap(), expected_mean_c, 1e-10, "preserved mean c");
+    assert_eq!(rs(&s_c, "desc-c").status, ResultStatus::Dirty);
+    let cached_mean_c = rs(&s_c, "desc-c").scalars.iter().find(|e| e.key == "Mean" && e.data_set_index == Some(0)).unwrap().value;
+    approx_eq(cached_mean_c, expected_mean_c, 1e-10, "preserved mean c");
 
     // Verify `RecalcReport::link_warnings` directly on a dirty recalculation pass.
     let mut doc_warn = s_c.document().clone();
@@ -2203,4 +2212,298 @@ fn extract_result_tab_refresh_preserves_manual_labels_and_blocks_formula_rebind(
         rename_out.warnings
     );
     assert_eq!(cell_num(&s, "ext-mv", 0, 2, 0), Some(1998.0));
+}
+
+#[test]
+fn quoted_and_unquoted_csv_give_identical_cells_and_ttest_and_linked_parity() {
+    // 1. CB-175: fully quoted CSV and unquoted CSV produce identical cells and identical t-test results.
+    let mut s = Session::new();
+    let unquoted = "Control,Treated\n4.1,5.9\n3.8,6.2\n4.4,6.1\n";
+    let quoted = "\"Control\",\"Treated\"\n\"4.1\",\"5.9\"\n\"3.8\",\"6.2\"\n\"4.4\",\"6.1\"\n";
+    ok_cmd(&mut s, "table.importCsv", json!({ "sheet_id": "t-unquoted", "csv": unquoted, "archetype": "column" }));
+    ok_cmd(&mut s, "table.importCsv", json!({ "sheet_id": "t-quoted", "csv": quoted, "archetype": "column" }));
+    assert_eq!(ds(&s, "t-unquoted").archetype, ds(&s, "t-quoted").archetype);
+
+    ok_cmd(&mut s, "analysis.run", json!({ "sheet_id": "r-unquoted", "source_sheet_id": "t-unquoted", "kind": "unpaired_t" }));
+    ok_cmd(&mut s, "analysis.run", json!({ "sheet_id": "r-quoted", "source_sheet_id": "t-quoted", "kind": "unpaired_t" }));
+    assert_eq!(rs(&s, "r-quoted").status, ResultStatus::UpToDate);
+    assert!(!rs(&s, "r-quoted").scalars.is_empty());
+    assert_eq!(rs(&s, "r-unquoted").scalars, rs(&s, "r-quoted").scalars);
+
+    // 2. CB-074: linked and unlinked imports agree on `row_match` raw-text matching and mixed tokens/sentinels.
+    let dir = TempDir::new("cb-074-parity");
+    let filter_csv = dir.path().join("filter.csv");
+    fs::write(&filter_csv, "Plate,Value\n01,5\n01,6\n02,7\n").unwrap();
+    ok_cmd(
+        &mut s,
+        "table.importCsv",
+        json!({ "sheet_id": "flt-unlinked", "path": filter_csv.to_str().unwrap(), "archetype": "column", "link": false, "filter": { "row_match": { "column": 0, "equals": "01", "drop_column": true } } }),
+    );
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "flt-linked", "kind": "column", "cols": 1, "rows": 1 }));
+    ok_cmd(
+        &mut s,
+        "table.importCsv",
+        json!({ "sheet_id": "flt-linked", "path": filter_csv.to_str().unwrap(), "archetype": "column", "link": true, "replace": true, "filter": { "row_match": { "column": 0, "equals": "01", "drop_column": true } } }),
+    );
+    assert_eq!(ds(&s, "flt-linked").linked_regions.len(), 1);
+    let TableArchetype::Column(ref u_flt) = ds(&s, "flt-unlinked").archetype else { panic!("expected Column") };
+    let TableArchetype::Column(ref l_flt) = ds(&s, "flt-linked").archetype else { panic!("expected Column") };
+    assert_eq!(u_flt.data_sets, l_flt.data_sets);
+    assert_eq!(u_flt.data_sets[0].cells, vec![vec![Cell::number(5.0)], vec![Cell::number(6.0)]]);
+
+    let mixed_csv = dir.path().join("mixed.csv");
+    fs::write(&mixed_csv, "Val\n\"1,234\"\n\"12\"\nNULL\n.\n*\n2.5\n").unwrap();
+    ok_cmd(&mut s, "table.importCsv", json!({ "sheet_id": "mix-unlinked", "path": mixed_csv.to_str().unwrap(), "archetype": "column", "link": false }));
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "mix-linked", "kind": "column", "cols": 1, "rows": 1 }));
+    ok_cmd(&mut s, "table.importCsv", json!({ "sheet_id": "mix-linked", "path": mixed_csv.to_str().unwrap(), "archetype": "column", "link": true, "replace": true }));
+    assert_eq!(ds(&s, "mix-linked").linked_regions.len(), 1);
+    let TableArchetype::Column(ref u_mix) = ds(&s, "mix-unlinked").archetype else { panic!("expected Column") };
+    let TableArchetype::Column(ref l_mix) = ds(&s, "mix-linked").archetype else { panic!("expected Column") };
+    assert_eq!(u_mix.data_sets, l_mix.data_sets);
+    assert_eq!(
+        u_mix.data_sets[0].cells,
+        vec![
+            vec![Cell::number(1234.0)],
+            vec![Cell::number(12.0)],
+            vec![Cell::empty()],
+            vec![Cell::empty()],
+            vec![Cell { value: CellValue::Empty, excluded: true }],
+            vec![Cell::number(2.5)],
+        ]
+    );
+}
+
+#[test]
+fn table_mutation_reports_failed_dependent_result_sheets_and_warnings() {
+    let mut s = Session::new();
+    ok_cmd(&mut s, "table.importCsv", json!({ "sheet_id": "d1", "csv": "A,B\n1,5\n2,6\n3,8\n", "archetype": "column" }));
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "r1", "source_sheet_id": "d1", "kind": "unpaired_t" }));
+
+    let edit_out = ok_cmd(
+        &mut s,
+        "table.setCells",
+        json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": null }, { "row": 1, "col": 0, "value": null }] }),
+    );
+    assert_eq!(edit_out.payload["failed_count"], 1);
+    assert_eq!(edit_out.payload["failed_result_sheets"][0]["sheet_id"], "r1");
+    assert!(edit_out.message.contains("failed result sheet") && edit_out.message.contains("r1"), "msg: {}", edit_out.message);
+    assert!(!edit_out.warnings.is_empty(), "expected warning listing failed sheet `r1`");
+}
+
+#[test]
+fn analysis_info_and_unfreeze_emit_link_conflict_warnings() {
+    // 1. Trigger 1: `analysis.updateParams` expands linked descriptive result into manual `999`.
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "src", "kind": "column", "cols": 2, "rows": 3 }));
+    ok_cmd(
+        &mut s,
+        "table.setCells",
+        json!({
+            "sheet_id": "src",
+            "edits": [
+                { "row": 0, "col": 0, "value": 10.0 }, { "row": 1, "col": 0, "value": 20.0 }, { "row": 2, "col": 0, "value": 30.0 },
+                { "row": 0, "col": 1, "value": 40.0 }, { "row": 1, "col": 1, "value": 50.0 }, { "row": 2, "col": 1, "value": 60.0 }
+            ]
+        }),
+    );
+    ok_cmd(&mut s, "analysis.run", json!({ "sheet_id": "res-desc", "source_sheet_id": "src", "kind": "descriptive_stats", "selected_data_sets": [0] }));
+    ok_cmd(
+        &mut s,
+        "sheet.extractResultTab",
+        json!({ "result_sheet_id": "res-desc", "tab_id": "desc-summary", "sheet_id": "ext-1", "archetype": "column" }),
+    );
+    let rows = ds(&s, "ext-1").archetype.row_count();
+    ok_cmd(&mut s, "table.paste", json!({ "sheet_id": "ext-1", "text": "999\n", "start_row": 0, "start_col": 1 }));
+    assert_eq!(rows, ds(&s, "ext-1").archetype.row_count());
+
+    let upd = ok_cmd(&mut s, "analysis.updateParams", json!({ "sheet_id": "res-desc", "selected_data_sets": [0, 1] }));
+    assert!(
+        upd.warnings.iter().any(|w| w.contains("Conflict") || w.contains("blocked") || w.contains("overwrite")),
+        "analysis.updateParams must surface link conflict warning, got {:?}",
+        upd.warnings
+    );
+
+    // 2. Trigger 2: Freezing target sheet defers conflict; `sheet.unfreeze` emits conflict warning.
+    let mut s2 = Session::new();
+    ok_cmd(&mut s2, "sheet.createData", json!({ "sheet_id": "src", "kind": "column", "cols": 2, "rows": 3 }));
+    ok_cmd(
+        &mut s2,
+        "table.setCells",
+        json!({
+            "sheet_id": "src",
+            "edits": [
+                { "row": 0, "col": 0, "value": 10.0 }, { "row": 1, "col": 0, "value": 20.0 }, { "row": 2, "col": 0, "value": 30.0 },
+                { "row": 0, "col": 1, "value": 40.0 }, { "row": 1, "col": 1, "value": 50.0 }, { "row": 2, "col": 1, "value": 60.0 }
+            ]
+        }),
+    );
+    ok_cmd(&mut s2, "analysis.run", json!({ "sheet_id": "res-desc", "source_sheet_id": "src", "kind": "descriptive_stats", "selected_data_sets": [0] }));
+    ok_cmd(
+        &mut s2,
+        "sheet.extractResultTab",
+        json!({ "result_sheet_id": "res-desc", "tab_id": "desc-summary", "sheet_id": "ext-2", "archetype": "column" }),
+    );
+    ok_cmd(&mut s2, "table.paste", json!({ "sheet_id": "ext-2", "text": "999\n", "start_row": 0, "start_col": 1 }));
+    ok_cmd(&mut s2, "sheet.freeze", json!({ "sheet_id": "ext-2" }));
+    ok_cmd(&mut s2, "analysis.updateParams", json!({ "sheet_id": "res-desc", "selected_data_sets": [0, 1] }));
+    let unf = ok_cmd(&mut s2, "sheet.unfreeze", json!({ "sheet_id": "ext-2" }));
+    assert!(
+        unf.warnings.iter().any(|w| w.contains("Conflict") || w.contains("blocked") || w.contains("overwrite")),
+        "sheet.unfreeze must surface link conflict warning, got {:?}",
+        unf.warnings
+    );
+
+    // 3. Trigger 3: `info.setConstant` changing a linked calculated selector emits link conflict warning.
+    let mut doc3 = ProjectDocument::new("CB-149 Info").unwrap();
+    doc3.add_info_sheet(InfoSheet::new_preseeded("info-1", "Params").unwrap()).unwrap();
+    let mut mv_src_ds = DataSheet::new(
+        "mv-src",
+        "MV Source",
+        TableArchetype::MultipleVariables(MultipleVariablesTable::new(1, 3).unwrap()),
+    )
+    .unwrap();
+    mv_src_ds.info_sheet_id = Some(SheetId::new("info-1"));
+    if let TableArchetype::MultipleVariables(ref mut mv) = mv_src_ds.archetype {
+        mv.variables[0].title = String::from("Val");
+    }
+    doc3.add_data_sheet(mv_src_ds).unwrap();
+    let mut s3 = Session::from_document(doc3);
+    ok_cmd(&mut s3, "info.setConstant", json!({ "sheet_id": "info-1", "name": "limit", "value": 20.0 }));
+    ok_cmd(
+        &mut s3,
+        "table.setCells",
+        json!({
+            "sheet_id": "mv-src",
+            "edits": [
+                { "row": 0, "col": 0, "value": 10.0 },
+                { "row": 1, "col": 0, "value": 20.0 },
+                { "row": 2, "col": 0, "value": 30.0 }
+            ]
+        }),
+    );
+    ok_cmd(&mut s3, "table.setCalculatedVariable", json!({ "sheet_id": "mv-src", "title": "Keep", "formula": "= if(Val <= limit, 1, 0)" }));
+    ok_cmd(&mut s3, "sheet.createData", json!({ "sheet_id": "dst-flt", "kind": "column", "cols": 1, "rows": 3 }));
+    ok_cmd(
+        &mut s3,
+        "table.pasteLink",
+        json!({
+            "source_sheet_id": "mv-src",
+            "target_sheet_id": "dst-flt",
+            "filter": { "row_match": { "column": 1, "equals": "1", "drop_column": true } }
+        }),
+    );
+    ok_cmd(&mut s3, "table.setCell", json!({ "sheet_id": "dst-flt", "row": 2, "col": 0, "value": 999.0 }));
+    let info_out = ok_cmd(&mut s3, "info.setConstant", json!({ "sheet_id": "info-1", "name": "limit", "value": 30.0 }));
+    assert!(
+        info_out.warnings.iter().any(|w| w.contains("Conflict") || w.contains("blocked") || w.contains("overwrite")),
+        "info.setConstant must surface link conflict warning, got {:?}",
+        info_out.warnings
+    );
+    assert_eq!(cell_num(&s3, "dst-flt", 2, 0, 0), Some(999.0));
+}
+
+#[test]
+fn missing_csv_and_blocked_refresh_isolate_independent_branches_and_propagate_staleness() {
+    // 1. CB-153: one missing source CSV keeps cached values & marks [Unavailable] while independent links & analyses still refresh.
+    let dir = TempDir::new("cb-153-166");
+    let csv_missing = dir.child("missing.csv");
+    let csv_healthy = dir.child("healthy.csv");
+    let csv_blocked = dir.child("blocked.csv");
+    fs::write(&csv_missing, "Val\n10\n30\n").unwrap();
+    fs::write(&csv_healthy, "Val\n10\n30\n").unwrap();
+
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "t-miss", "kind": "column", "cols": 1, "rows": 1 }));
+    ok_cmd(&mut s, "table.importCsv", json!({ "sheet_id": "t-miss", "path": csv_missing.to_str().unwrap(), "archetype": "column", "link": true, "replace": true }));
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "t-ok", "kind": "column", "cols": 1, "rows": 1 }));
+    ok_cmd(&mut s, "table.importCsv", json!({ "sheet_id": "t-ok", "path": csv_healthy.to_str().unwrap(), "archetype": "column", "link": true, "replace": true }));
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "r-miss", "source_sheet_id": "t-miss", "kind": "descriptive_stats" }));
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "r-ok", "source_sheet_id": "t-ok", "kind": "descriptive_stats" }));
+    approx_eq(scalar(&s, "r-miss", "Mean"), 20.0, 1e-10, "initial missing mean");
+    approx_eq(scalar(&s, "r-ok", "Mean"), 20.0, 1e-10, "initial healthy mean");
+
+    fs::remove_file(&csv_missing).unwrap();
+    fs::write(&csv_healthy, "Val\n100\n300\n").unwrap();
+
+    let rec1 = ok_cmd(&mut s, "project.recalculate", json!({}));
+    assert_eq!(rec1.payload["refreshed_links"], 1);
+    assert!(rec1.warnings.iter().any(|w| w.contains("failed reading linked file")), "warnings: {:?}", rec1.warnings);
+    assert!(ds(&s, "t-miss").linked_regions[0].provenance_summary.starts_with("[Unavailable] "));
+    assert_eq!(rs(&s, "r-miss").status, ResultStatus::Dirty);
+    let cached_miss_mean = rs(&s, "r-miss").scalars.iter().find(|e| e.key == "Mean" && e.data_set_index == Some(0)).unwrap().value;
+    approx_eq(cached_miss_mean, 20.0, 1e-10, "preserved missing mean");
+    assert_eq!(rs(&s, "r-ok").status, ResultStatus::UpToDate);
+    approx_eq(scalar(&s, "r-ok", "Mean"), 200.0, 1e-10, "refreshed healthy mean");
+
+    // 2. CB-166: ExpansionConflict on t1 propagates [Stale] / Dirty to internal link t2 and result r2, then recovers cleanly once cleared.
+    fs::write(&csv_blocked, "X,Y\n10,1\n30,2\n").unwrap();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "t1", "kind": "column", "cols": 2, "rows": 1 }));
+    ok_cmd(&mut s, "table.importCsv", json!({ "sheet_id": "t1", "path": csv_blocked.to_str().unwrap(), "archetype": "column", "link": true, "replace": true }));
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "t2", "kind": "column", "cols": 1, "rows": 2 }));
+    ok_cmd(
+        &mut s,
+        "table.pasteLink",
+        json!({
+            "target_sheet_id": "t2",
+            "source_sheet_id": "t1",
+            "source_range": { "start": { "row": 0, "col": 0 }, "end": { "row": 1, "col": 0 } }
+        }),
+    );
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "r2", "source_sheet_id": "t2", "kind": "descriptive_stats" }));
+    approx_eq(scalar(&s, "r2", "Mean"), 20.0, 1e-10, "initial downstream mean");
+    assert_eq!(rs(&s, "r2").status, ResultStatus::UpToDate);
+
+    // Manual sentinel `1000` at row 2 col 1 blocks t1's 3rd row expansion.
+    ok_cmd(&mut s, "table.paste", json!({ "sheet_id": "t1", "text": "1000\n", "start_row": 2, "start_col": 1 }));
+    fs::write(&csv_blocked, "X,Y\n100,1\n300,2\n500,3\n").unwrap();
+
+    let rec2 = ok_cmd(&mut s, "project.recalculate", json!({}));
+    assert!(ds(&s, "t1").linked_regions[0].provenance_summary.starts_with("[Conflict] "));
+    assert!(ds(&s, "t2").linked_regions[0].provenance_summary.starts_with("[Stale] "));
+    assert_eq!(rs(&s, "r2").status, ResultStatus::Dirty);
+    let cached_r2_mean = rs(&s, "r2").scalars.iter().find(|e| e.key == "Mean" && e.data_set_index == Some(0)).unwrap().value;
+    approx_eq(cached_r2_mean, 20.0, 1e-10, "stale downstream cached mean");
+    assert!(rec2.warnings.iter().any(|w| w.contains("t2") || w.contains("Conflict")), "warnings: {:?}", rec2.warnings);
+
+    // Clear the manual blocker and verify both links & downstream result recover to UpToDate (mean = 300).
+    ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "t1", "row": 2, "col": 1, "value": null }));
+    let rec3 = ok_cmd(&mut s, "project.recalculate", json!({}));
+    assert_eq!(rs(&s, "r2").status, ResultStatus::UpToDate);
+    assert!(!ds(&s, "t1").linked_regions[0].provenance_summary.starts_with("[Conflict] "));
+    assert!(!ds(&s, "t2").linked_regions[0].provenance_summary.starts_with("[Stale] "));
+    assert_eq!(rec3.payload["refreshed_links"].as_u64().unwrap() >= 2, true);
+    approx_eq(scalar(&s, "r2", "Mean"), 200.0, 1e-10, "recovered downstream mean (100+300)/2");
+}
+
+#[test]
+fn sparse_large_link_refresh_remains_linear_and_catches_unowned_collision() {
+    // CB-167: 10,000-row sparse CSV link (last row missing trailing cell -> `owned_cells` populated) refreshes quickly and stays collision-safe.
+    let dir = TempDir::new("cb-167-sparse");
+    let sparse_path = dir.child("sparse.csv");
+    let mut csv = String::from("A,B\n");
+    for r in 0..9_999 {
+        csv.push_str(&format!("{r},{r}\n"));
+    }
+    csv.push_str("9999\n");
+    fs::write(&sparse_path, &csv).unwrap();
+
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "sp", "kind": "column", "cols": 2, "rows": 1 }));
+    ok_cmd(&mut s, "table.importCsv", json!({ "sheet_id": "sp", "path": sparse_path.to_str().unwrap(), "archetype": "column", "link": true, "replace": true }));
+    assert!(ds(&s, "sp").linked_regions[0].owned_cells.is_some());
+
+    let start = std::time::Instant::now();
+    let rec = ok_cmd(&mut s, "project.recalculate", json!({}));
+    assert!(start.elapsed() < std::time::Duration::from_secs(5), "sparse unchanged refresh took {:?}", start.elapsed());
+    assert_eq!(rec.payload["refreshed_links"], 1);
+
+    // Put a manual value into the unowned trailing slot (row 9999, col 1), then supply the missing value in CSV -> Conflict caught.
+    ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "sp", "row": 9999, "col": 1, "value": 777.0 }));
+    csv.pop(); // remove '\n'
+    csv.push_str(",9999\n");
+    fs::write(&sparse_path, &csv).unwrap();
+    let rec_conflict = ok_cmd(&mut s, "project.recalculate", json!({}));
+    assert!(ds(&s, "sp").linked_regions[0].provenance_summary.starts_with("[Conflict] "));
+    assert!(rec_conflict.warnings.iter().any(|w| w.contains("populated")), "warnings: {:?}", rec_conflict.warnings);
+    assert_eq!(cell_num(&s, "sp", 9999, 1, 0), Some(777.0));
 }

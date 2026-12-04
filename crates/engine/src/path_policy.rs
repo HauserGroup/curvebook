@@ -198,6 +198,18 @@ impl ExternalPathPolicy {
         curvebook_format::decode_delimited_text_bytes(&bytes, label).map_err(EngineError::from)
     }
 
+    /// Read delimited text from a regular file if it exists, returning `Ok(None)` when the path
+    /// is missing after full path-policy validation.
+    pub(crate) fn read_delimited_text_file_if_exists(&self, raw_path: &str, label: &str, max_bytes: usize) -> Result<Option<String>, EngineError> {
+        let resolved = self.resolve_target_path(raw_path, label)?;
+        let Some(bytes) = curvebook_platform::fs::read_regular_file_bytes_if_exists(&resolved, max_bytes)
+            .map_err(|err| map_read_platform_err(err, raw_path, label))?
+        else {
+            return Ok(None);
+        };
+        curvebook_format::decode_delimited_text_bytes(&bytes, label).map(Some).map_err(EngineError::from)
+    }
+
     /// Read raw bytes from a regular file subject to this policy, regular-file validation, and `max_bytes` cap.
     ///
     /// # Errors

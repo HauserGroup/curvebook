@@ -7,8 +7,8 @@ use std::fmt;
 
 use curvebook_doc::{
     Cell, CellCoord, CellExclusionNote, CellValue, ColumnDesignHint, ColumnTable, DataSetColumn, DataSheet, DocError, FloatingNote, GroupedTable,
-    MAX_DATA_SETS, MAX_PLATE_WELLS, MAX_ROWS, MAX_SUBCOLUMNS, MultipleVariablesTable, PlateCellOrigin, RectPt, SubcolumnMode, TableArchetype,
-    TableKind, XColumnMode, XyTable, validate_data_sets, validate_rows, validate_subcolumns, validate_title,
+    MAX_DATA_SETS, MAX_PLATE_WELLS, MAX_ROWS, MAX_SUBCOLUMNS, MAX_TITLE_BYTES, MultipleVariablesTable, PlateCellOrigin, RectPt, SubcolumnMode,
+    TableArchetype, TableKind, XColumnMode, XyTable, truncate_utf8_to_bytes, validate_data_sets, validate_rows, validate_subcolumns, validate_title,
 };
 pub use curvebook_doc::{PlateGeometry, PlateWellRole};
 use curvebook_math::normalize_zero;
@@ -602,6 +602,15 @@ fn build_plate_column_sheet(
     let mut col_cells: Vec<Vec<Cell>> = Vec::new();
     let mut origins: Vec<PlateCellOrigin> = Vec::new();
 
+    let mut group_dilutions: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
+    for pt in &collected.treatments {
+        if pt.value.is_some() {
+            group_dilutions.entry(pt.group_name.clone()).or_default().insert(normalize_zero(pt.dilution_x).to_bits());
+        }
+    }
+    let multi_dilution_groups: Vec<String> =
+        group_dilutions.into_iter().filter_map(|(name, dils)| (dils.len() > 1).then_some(name)).collect();
+
     let mut sorted_pts: Vec<&TreatmentPoint> = collected.treatments.iter().collect();
     sorted_pts
         .sort_by(|a, b| a.dilution_x.total_cmp(&b.dilution_x).then_with(|| a.replicate.cmp(&b.replicate)).then_with(|| a.well_idx.cmp(&b.well_idx)));
@@ -609,7 +618,19 @@ fn build_plate_column_sheet(
     for pt in sorted_pts {
         let Some(val) = pt.value else { continue };
         validate_title(&pt.group_name)?;
-        let c = ensure_column_bucket(&pt.group_name, &mut col_names, &mut col_map, &mut col_cells);
+        let bucket_title = if multi_dilution_groups.iter().any(|g| g == &pt.group_name) {
+            let dil_str = format_compact_f64(normalize_zero(pt.dilution_x));
+            let candidate = format!("{} ({dil_str})", pt.group_name);
+            if candidate.len() > MAX_TITLE_BYTES {
+                let max_prefix = MAX_TITLE_BYTES.saturating_sub(dil_str.len().saturating_add(3));
+                format!("{} ({dil_str})", truncate_utf8_to_bytes(&pt.group_name, max_prefix))
+            } else {
+                candidate
+            }
+        } else {
+            pt.group_name.clone()
+        };
+        let c = ensure_column_bucket(&bucket_title, &mut col_names, &mut col_map, &mut col_cells);
         let r = col_cells[c].len();
         col_cells[c].push(Cell::number(val));
         origins.push(PlateCellOrigin { coord: CellCoord::new(r, c, 0), well: pt.well_label.clone() });
@@ -661,7 +682,15 @@ fn build_plate_column_sheet(
     sheet.exclusion_notes = notes;
     sheet.exclusion_notes.sort_by_key(|n| n.coord);
     append_plate_floating_notes(&mut sheet, collected, 0);
-    finalize_plate_map_output(sheet, origins, Vec::new())
+    let mut warnings = Vec::new();
+    if !multi_dilution_groups.is_empty() {
+        warnings.push(format!(
+            "split {} multi-dilution treatment group(s) ({}) into per-dilution columns; use target_kind `XY` or `Grouped` to keep dose-response series together",
+            multi_dilution_groups.len(),
+            multi_dilution_groups.join(", "),
+        ));
+    }
+    finalize_plate_map_output(sheet, origins, warnings)
 }
 
 fn ensure_column_bucket(name: &str, col_names: &mut Vec<String>, col_map: &mut BTreeMap<String, usize>, col_cells: &mut Vec<Vec<Cell>>) -> usize {
@@ -1473,10 +1502,39 @@ struct TidyRecord {
     exclusion_note: Option<(String, String)>,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct TidySkippedCounts {
+    blank_group: usize,
+    missing_x: usize,
+    empty_grouped_value: usize,
+}
+
+impl TidySkippedCounts {
+    const fn total(self) -> usize {
+        self.blank_group.saturating_add(self.missing_x).saturating_add(self.empty_grouped_value)
+    }
+
+    fn warnings(self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.blank_group > 0 {
+            out.push(format!("skipped {} tidy row(s) with a blank group cell", self.blank_group));
+        }
+        if self.missing_x > 0 {
+            out.push(format!("skipped {} tidy row(s) with empty or missing X value for XY import", self.missing_x));
+        }
+        if self.empty_grouped_value > 0 {
+            out.push(format!("skipped {} tidy row(s) with blank X and empty value for Grouped import", self.empty_grouped_value));
+        }
+        out
+    }
+}
+
 /// Pivot a long/tidy tabular dataset into a wide [`DataSheet`] (`Xy`, `Column`, `Grouped`, or `MultipleVariables`).
 ///
 /// Handles `decimal_sep` (`'.'` or `','`), trailing `'*'` exclusion markers, optional
-/// `excluded_col` flags/reasons, and ragged/short/missing rows without panicking.
+/// `excluded_col` flags/reasons, and ragged/short/missing rows without panicking. When rows are
+/// dropped because of a blank group or missing *X*, a summary floating note is attached to the
+/// resulting sheet.
 pub fn pivot_tidy_long_to_datasheet(
     title: &str,
     headers: &[String],
@@ -1485,17 +1543,36 @@ pub fn pivot_tidy_long_to_datasheet(
     target_kind: TargetArchetypeKind,
     decimal_sep: char,
 ) -> Result<DataSheet, TransformError> {
+    pivot_tidy_long_to_datasheet_with_warnings(title, headers, rows, mapping, target_kind, decimal_sep).map(|(sheet, _)| sheet)
+}
+
+/// Pivot a long/tidy tabular dataset into a wide [`DataSheet`], returning any non-fatal row-skip
+/// warnings alongside the sheet (also mirrored as a floating sheet note).
+pub fn pivot_tidy_long_to_datasheet_with_warnings(
+    title: &str,
+    headers: &[String],
+    rows: &[Vec<String>],
+    mapping: &TidyColumnMapping,
+    target_kind: TargetArchetypeKind,
+    decimal_sep: char,
+) -> Result<(DataSheet, Vec<String>), TransformError> {
     validate_title(title)?;
     if decimal_sep != '.' && decimal_sep != ',' {
         return Err(TransformError::InvalidSpec { message: format!("unsupported decimal separator `{decimal_sep}` (expected '.' or ',')") });
     }
     validate_tidy_mapping(headers, mapping, target_kind)?;
-    let records = collect_tidy_records(rows, mapping, target_kind, decimal_sep)?;
+    let (records, skipped) = collect_tidy_records(rows, mapping, target_kind, decimal_sep)?;
+    let warnings = skipped.warnings();
     if records.is_empty() {
-        return Err(TransformError::InvalidInput { message: String::from("no valid non-empty tidy rows found to pivot") });
+        let message = if warnings.is_empty() {
+            String::from("no valid non-empty tidy rows found to pivot")
+        } else {
+            format!("no valid non-empty tidy rows found to pivot ({})", warnings.join("; "))
+        };
+        return Err(TransformError::InvalidInput { message });
     }
 
-    match target_kind {
+    let mut sheet = match target_kind {
         TargetArchetypeKind::Column => pivot_tidy_to_column(title, mapping, &records),
         TargetArchetypeKind::Xy => pivot_tidy_to_xy(title, headers, mapping, &records, decimal_sep),
         TargetArchetypeKind::Grouped => pivot_tidy_to_grouped(title, headers, mapping, &records, decimal_sep),
@@ -1503,7 +1580,15 @@ pub fn pivot_tidy_long_to_datasheet(
         TargetArchetypeKind::Contingency => {
             Err(TransformError::IncompatibleTable { operation: "pivot_tidy_long_to_datasheet", kind: TableKind::Contingency })
         }
+    }?;
+    if !warnings.is_empty() {
+        sheet.floating_notes.push(FloatingNote::new(
+            format!("{}-tidy-skipped", sheet.id.as_str()),
+            RectPt::new(12.0, 12.0, 280.0, 96.0),
+            format!("Skipped {} row(s) during tidy import:\n{}", skipped.total(), warnings.join("\n")),
+        ));
     }
+    Ok((sheet, warnings))
 }
 
 fn validate_tidy_mapping(headers: &[String], mapping: &TidyColumnMapping, target_kind: TargetArchetypeKind) -> Result<(), TransformError> {
@@ -1539,11 +1624,13 @@ fn collect_tidy_records(
     mapping: &TidyColumnMapping,
     target_kind: TargetArchetypeKind,
     decimal_sep: char,
-) -> Result<Vec<TidyRecord>, TransformError> {
+) -> Result<(Vec<TidyRecord>, TidySkippedCounts), TransformError> {
     let mut records = Vec::new();
+    let mut skipped = TidySkippedCounts::default();
     for (row_idx, row) in rows.iter().enumerate() {
         let group = row_cell_trimmed(row, mapping.group_col);
         if group.is_empty() {
+            skipped.blank_group = skipped.blank_group.saturating_add(1);
             continue;
         }
 
@@ -1554,6 +1641,7 @@ fn collect_tidy_records(
                 let (core_x, _) = strip_tidy_asterisk(raw_x);
                 if core_x.is_empty() || is_missing_token(core_x) {
                     if target_kind == TargetArchetypeKind::Xy {
+                        skipped.missing_x = skipped.missing_x.saturating_add(1);
                         continue;
                     }
                     (None, None, false)
@@ -1587,12 +1675,13 @@ fn collect_tidy_records(
         let replicate = mapping.replicate_col.map(|rc| row_cell_trimmed(row, rc).to_owned()).unwrap_or_default();
 
         if target_kind == TargetArchetypeKind::Grouped && mapping.x_col.is_some() && x_token.is_none() && cell.is_empty() && !cell.excluded {
+            skipped.empty_grouped_value = skipped.empty_grouped_value.saturating_add(1);
             continue;
         }
 
         records.push(TidyRecord { x_token, x_num, x_excluded, group: group.to_owned(), replicate, value: cell, exclusion_note });
     }
-    Ok(records)
+    Ok((records, skipped))
 }
 
 fn row_cell_trimmed(row: &[String], col: usize) -> &str {

@@ -404,7 +404,7 @@ fn plate_map_populates_origins_and_well_cell_map_across_all_four_archetypes() ->
             "Col",
             TargetArchetypeKind::Column,
             Some(5),
-            &[(0, 0, 0, Some("H12")), (1, 0, 0, Some("G12")), (0, 1, 0, Some("A02")), (0, 2, 0, Some("A01")), (0, 3, 0, Some("A07"))],
+            &[(0, 0, 0, Some("H12")), (0, 1, 0, Some("G12")), (0, 2, 0, Some("A02")), (0, 3, 0, Some("A01")), (0, 4, 0, Some("A07"))],
         ),
         (
             "MV",

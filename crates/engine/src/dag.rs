@@ -25,6 +25,10 @@ pub enum LinkRefreshWarningKind {
     ExpansionConflict,
     /// Upstream [`ResultSheet`] is currently unavailable (`Failed` or `Dirty`), so linked cells were cleared.
     UpstreamResultUnavailable,
+    /// External delimited source file is missing; prior cached cells were preserved so independent branches can continue.
+    ExternalSourceUnavailable,
+    /// Upstream linked sheet retained stale/conflicted/unavailable cached cells, so this dependent link retained prior values.
+    UpstreamLinkStale,
     /// Migrated pre-v11 linked region had no recorded footprint; non-empty cells outside the refreshed link were preserved.
     LegacyFootprintPreserved,
 }
@@ -616,6 +620,8 @@ fn recalculate_project_scoped(
     if !has_fallible_dirty_ds && !multi_result_cancellable {
         let mut report = RecalcReport { evaluated_order: order.clone(), ..RecalcReport::default() };
         let mut mutated_upstream: HashSet<SheetId> = HashSet::new();
+        let mut stale_upstream: HashSet<SheetId> =
+            doc.data_sheets.iter().filter(|ds| data_sheet_has_stale_cached_links(ds)).map(|ds| ds.id.clone()).collect();
         for sheet_id in order {
             check_recalc_cancelled(cancelled)?;
             if !in_scope(&sheet_id) {
@@ -627,7 +633,7 @@ fn recalculate_project_scoped(
                 }
             } else if let Some(res_idx) = doc.result_sheets.iter().position(|s| s.id == sheet_id) {
                 let before_rs = has_imported_results.then(|| doc.result_sheets.get(res_idx).cloned()).flatten();
-                match recompute_result_sheet(doc, res_idx, upstream_edit_closure.as_ref(), &mutated_upstream, cancelled)? {
+                match recompute_result_sheet(doc, res_idx, upstream_edit_closure.as_ref(), &mutated_upstream, &stale_upstream, cancelled)? {
                     RecomputeOutcome::Updated => {
                         let changed = before_rs.as_ref().is_some_and(|prev| doc.result_sheets.get(res_idx) != Some(prev));
                         if changed {
@@ -636,6 +642,9 @@ fn recalculate_project_scoped(
                         report.updated_result_sheets.push(sheet_id);
                     }
                     RecomputeOutcome::Unchanged => {}
+                    RecomputeOutcome::Stale => {
+                        stale_upstream.insert(sheet_id);
+                    }
                     RecomputeOutcome::Failed => {
                         let changed = before_rs.as_ref().is_some_and(|prev| doc.result_sheets.get(res_idx) != Some(prev));
                         if changed {
@@ -658,6 +667,7 @@ fn recalculate_project_scoped(
     let mut report = RecalcReport { evaluated_order: order.clone(), ..RecalcReport::default() };
     let mut refreshed_links = 0usize;
     let mut mutated_upstream: HashSet<SheetId> = HashSet::new();
+    let mut stale_upstream: HashSet<SheetId> = HashSet::new();
 
     for sheet_id in order {
         if let Err(err) = check_recalc_cancelled(cancelled) {
@@ -666,11 +676,14 @@ fn recalculate_project_scoped(
             return Err(err);
         }
         if !in_scope(&sheet_id) {
+            if working.data_sheet(&sheet_id).is_some_and(data_sheet_has_stale_cached_links) {
+                stale_upstream.insert(sheet_id);
+            }
             continue;
         }
         if let Some(ds_idx) = working.data_sheets.iter().position(|s| s.id == sheet_id) {
             let before_archetype = working.data_sheets.get(ds_idx).map(|ds| ds.archetype.clone());
-            let evaluated = evaluate_data_sheet_node(&mut working, ds_idx, &mut report, external_policy, cancelled);
+            let evaluated = evaluate_data_sheet_node(&mut working, ds_idx, &mut report, &mut stale_upstream, external_policy, cancelled);
             match evaluated {
                 Ok(refreshed) => {
                     refreshed_links = refreshed_links.saturating_add(refreshed);
@@ -687,7 +700,7 @@ fn recalculate_project_scoped(
             }
         } else if let Some(res_idx) = working.result_sheets.iter().position(|s| s.id == sheet_id) {
             let before_rs = has_imported_results.then(|| working.result_sheets.get(res_idx).cloned()).flatten();
-            match recompute_result_sheet(&mut working, res_idx, upstream_edit_closure.as_ref(), &mutated_upstream, cancelled) {
+            match recompute_result_sheet(&mut working, res_idx, upstream_edit_closure.as_ref(), &mutated_upstream, &stale_upstream, cancelled) {
                 Ok(RecomputeOutcome::Updated) => {
                     let changed = before_rs.as_ref().is_some_and(|prev| working.result_sheets.get(res_idx) != Some(prev));
                     if changed {
@@ -696,6 +709,9 @@ fn recalculate_project_scoped(
                     report.updated_result_sheets.push(sheet_id);
                 }
                 Ok(RecomputeOutcome::Unchanged) => {}
+                Ok(RecomputeOutcome::Stale) => {
+                    stale_upstream.insert(sheet_id);
+                }
                 Ok(RecomputeOutcome::Failed) => {
                     let changed = before_rs.as_ref().is_some_and(|prev| working.result_sheets.get(res_idx) != Some(prev));
                     if changed {
@@ -725,6 +741,7 @@ fn recalculate_project_scoped(
 enum RecomputeOutcome {
     Updated,
     Unchanged,
+    Stale,
     Failed,
 }
 
@@ -839,6 +856,7 @@ fn evaluate_data_sheet_node(
     working: &mut ProjectDocument,
     ds_idx: usize,
     report: &mut RecalcReport,
+    stale_upstream: &mut HashSet<SheetId>,
     external_policy: Option<&ExternalPathPolicy>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<usize, EngineError> {
@@ -848,6 +866,9 @@ fn evaluate_data_sheet_node(
     };
     let sheet_id = ds.id.clone();
     if ds.frozen {
+        if data_sheet_has_stale_cached_links(ds) {
+            stale_upstream.insert(sheet_id.clone());
+        }
         report.skipped_frozen_sheets.push(sheet_id);
         return Ok(0);
     }
@@ -857,7 +878,10 @@ fn evaluate_data_sheet_node(
 
     let before_active = crate::cmd::helpers::snapshot_active_series_lengths(working, &sheet_id);
     let info_sheet_id = ds.info_sheet_id.clone();
-    let refreshed = refresh_data_sheet_links(working, ds_idx, report, external_policy, cancelled)?;
+    let (refreshed, retained_stale) = refresh_data_sheet_links(working, ds_idx, report, stale_upstream, external_policy, cancelled)?;
+    if retained_stale {
+        stale_upstream.insert(sheet_id.clone());
+    }
     check_recalc_cancelled(cancelled)?;
 
     // Resolve Info constants strictly from this sheet's bound `info_sheet_id` (never fall back to `info_sheets.first()`).
@@ -962,15 +986,26 @@ pub(crate) fn resolve_internal_link_source<'a>(
 
 const UNAVAILABLE_PROVENANCE_PREFIX: &str = "[Unavailable] ";
 const CONFLICT_PROVENANCE_PREFIX: &str = "[Conflict] ";
+const STALE_PROVENANCE_PREFIX: &str = "[Stale] ";
 
 fn strip_link_status_prefix(summary: &str) -> &str {
     let stripped = summary.strip_prefix(UNAVAILABLE_PROVENANCE_PREFIX).unwrap_or(summary);
-    stripped.strip_prefix(CONFLICT_PROVENANCE_PREFIX).unwrap_or(stripped)
+    let stripped = stripped.strip_prefix(CONFLICT_PROVENANCE_PREFIX).unwrap_or(stripped);
+    stripped.strip_prefix(STALE_PROVENANCE_PREFIX).unwrap_or(stripped)
 }
 
 fn with_link_status_prefix(summary: &str, prefix: &str) -> String {
     let base = strip_link_status_prefix(summary);
     format!("{prefix}{base}")
+}
+
+fn data_sheet_has_stale_cached_links(ds: &DataSheet) -> bool {
+    ds.linked_regions.iter().any(|r| {
+        let p = r.provenance_summary.as_str();
+        p.starts_with(CONFLICT_PROVENANCE_PREFIX)
+            || p.starts_with(STALE_PROVENANCE_PREFIX)
+            || (p.starts_with(UNAVAILABLE_PROVENANCE_PREFIX) && matches!(r.spec.source, LinkSource::ExternalDelimitedFile { .. }))
+    })
 }
 
 fn normalized_range_bounds(range: SheetCellRange) -> (usize, usize, (usize, usize), (usize, usize)) {
@@ -1003,12 +1038,22 @@ fn clear_linked_region_cells(target: &mut DataSheet, region: &LinkedDataRegion) 
     }
 }
 
-fn check_expansion_coord(before: &DataSheet, reg_idx: usize, old_region: &LinkedDataRegion, coord: CellCoord) -> Option<String> {
-    if old_region.owns_coord(coord) {
+fn owns_coord_indexed(region: &LinkedDataRegion, owned_set: Option<&HashSet<CellCoord>>, coord: CellCoord) -> bool {
+    owned_set.map_or_else(|| region.owns_coord(coord), |set| set.contains(&coord))
+}
+
+fn check_expansion_coord(
+    before: &DataSheet,
+    old_region: &LinkedDataRegion,
+    old_owned: Option<&HashSet<CellCoord>>,
+    other_regions: &[(&LinkedDataRegion, Option<HashSet<CellCoord>>)],
+    coord: CellCoord,
+) -> Option<String> {
+    if owns_coord_indexed(old_region, old_owned, coord) {
         return None;
     }
-    for (other_idx, other) in before.linked_regions.iter().enumerate() {
-        if other_idx != reg_idx && other.owns_coord(coord) {
+    for (other, other_owned) in other_regions {
+        if owns_coord_indexed(other, other_owned.as_ref(), coord) {
             return Some(format!(
                 "linked region `{}` expansion on `{}` blocked: overlaps linked region `{}` at row {}, col {}",
                 old_region.id,
@@ -1051,9 +1096,17 @@ fn find_link_expansion_conflict(
     new_owned_cells: Option<&[CellCoord]>,
     staged_arch: &TableArchetype,
 ) -> Option<String> {
+    let old_owned: Option<HashSet<CellCoord>> = old_region.owned_cells.as_ref().map(|v| v.iter().copied().collect());
+    let other_regions: Vec<(&LinkedDataRegion, Option<HashSet<CellCoord>>)> = before
+        .linked_regions
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| *idx != reg_idx)
+        .map(|(_, region)| (region, region.owned_cells.as_ref().map(|v| v.iter().copied().collect())))
+        .collect();
     if let Some(coords) = new_owned_cells {
         for &coord in coords {
-            if let Some(msg) = check_expansion_coord(before, reg_idx, old_region, coord) {
+            if let Some(msg) = check_expansion_coord(before, old_region, old_owned.as_ref(), &other_regions, coord) {
                 return Some(msg);
             }
         }
@@ -1066,7 +1119,7 @@ fn find_link_expansion_conflict(
             let s_start = if c == min_col { min_sub } else { 0 };
             let s_end = if c == max_col { max_sub.min(col_subs.saturating_sub(1)) } else { col_subs.saturating_sub(1) };
             for s in s_start..=s_end {
-                if let Some(msg) = check_expansion_coord(before, reg_idx, old_region, CellCoord::new(r, c, s)) {
+                if let Some(msg) = check_expansion_coord(before, old_region, old_owned.as_ref(), &other_regions, CellCoord::new(r, c, s)) {
                     return Some(msg);
                 }
             }
@@ -1144,17 +1197,23 @@ enum ResolvedRefreshSource<'a> {
 enum RefreshSourceResolution<'a> {
     MissingOrStatic,
     UnavailableResult { detail: String },
+    UnavailableExternal { path: String },
+    UpstreamStale { upstream_id: SheetId },
     Ready(ResolvedRefreshSource<'a>),
 }
 
 fn resolve_refresh_source<'a>(
     working: &'a ProjectDocument,
     source: &LinkSource,
+    stale_upstream: &HashSet<SheetId>,
     external_policy: Option<&ExternalPathPolicy>,
 ) -> Result<RefreshSourceResolution<'a>, EngineError> {
     match source {
         LinkSource::Clipboard => Ok(RefreshSourceResolution::MissingOrStatic),
         LinkSource::InternalSheet { sheet_id, kind, tab_id, .. } => {
+            if stale_upstream.contains(sheet_id) {
+                return Ok(RefreshSourceResolution::UpstreamStale { upstream_id: sheet_id.clone() });
+            }
             if working.data_sheet(sheet_id).is_none()
                 && let Some(src_rs) = working.result_sheet(sheet_id)
                 && let Err((_, detail)) = check_upstream_result_status(src_rs, sheet_id)
@@ -1185,12 +1244,14 @@ fn resolve_refresh_source<'a>(
                 )
                 .with_remediation("Re-link the external file with an explicit path or open inside a `--workdir` session before refreshing."));
             }
-            let text = policy.read_delimited_text_file(path, "linked file", MAX_CSV_FILE_BYTES)?;
-            Ok(RefreshSourceResolution::Ready(ResolvedRefreshSource::Delimited {
-                text,
-                delimiter: *delimiter,
-                decimal_separator: *decimal_separator,
-            }))
+            match policy.read_delimited_text_file_if_exists(path, "linked file", MAX_CSV_FILE_BYTES)? {
+                Some(text) => Ok(RefreshSourceResolution::Ready(ResolvedRefreshSource::Delimited {
+                    text,
+                    delimiter: *delimiter,
+                    decimal_separator: *decimal_separator,
+                })),
+                None => Ok(RefreshSourceResolution::UnavailableExternal { path: path.clone() }),
+            }
         }
     }
 }
@@ -1249,19 +1310,28 @@ fn preserve_unwritten_legacy_cells(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefreshRegionOutcome {
+    Refreshed,
+    StaticUnchanged,
+    UnavailableCleared,
+    BlockedRetained,
+}
+
 fn refresh_single_region(
     working: &ProjectDocument,
     target: &mut DataSheet,
     reg_idx: usize,
     is_legacy_unverified: bool,
+    stale_upstream: &HashSet<SheetId>,
     report: &mut RecalcReport,
     external_policy: Option<&ExternalPathPolicy>,
-) -> Result<bool, EngineError> {
+) -> Result<RefreshRegionOutcome, EngineError> {
     let Some(region) = target.linked_regions.get(reg_idx).cloned() else {
-        return Ok(false);
+        return Ok(RefreshRegionOutcome::StaticUnchanged);
     };
-    let resolved = match resolve_refresh_source(working, &region.spec.source, external_policy)? {
-        RefreshSourceResolution::MissingOrStatic => return Ok(false),
+    let resolved = match resolve_refresh_source(working, &region.spec.source, stale_upstream, external_policy)? {
+        RefreshSourceResolution::MissingOrStatic => return Ok(RefreshRegionOutcome::StaticUnchanged),
         RefreshSourceResolution::UnavailableResult { detail } => {
             clear_linked_region_cells(target, &region);
             target.prune_stale_exclusion_notes();
@@ -1275,7 +1345,37 @@ fn refresh_single_region(
                 kind: LinkRefreshWarningKind::UpstreamResultUnavailable,
                 message: format!("linked region `{}` on sheet `{}` is unavailable: {detail}", region.id, target.id),
             });
-            return Ok(false);
+            return Ok(RefreshRegionOutcome::UnavailableCleared);
+        }
+        RefreshSourceResolution::UnavailableExternal { path } => {
+            if let Some(slot) = target.linked_regions.get_mut(reg_idx) {
+                slot.provenance_summary = with_link_status_prefix(&region.provenance_summary, UNAVAILABLE_PROVENANCE_PREFIX);
+            }
+            report.link_warnings.push(LinkRefreshWarning {
+                target_sheet_id: target.id.clone(),
+                region_id: region.id.clone(),
+                kind: LinkRefreshWarningKind::ExternalSourceUnavailable,
+                message: format!(
+                    "failed reading linked file `{path}` for linked region `{}` on `{}` (missing source; cached cells retained)",
+                    region.id, target.id
+                ),
+            });
+            return Ok(RefreshRegionOutcome::BlockedRetained);
+        }
+        RefreshSourceResolution::UpstreamStale { upstream_id } => {
+            if let Some(slot) = target.linked_regions.get_mut(reg_idx) {
+                slot.provenance_summary = with_link_status_prefix(&region.provenance_summary, STALE_PROVENANCE_PREFIX);
+            }
+            report.link_warnings.push(LinkRefreshWarning {
+                target_sheet_id: target.id.clone(),
+                region_id: region.id.clone(),
+                kind: LinkRefreshWarningKind::UpstreamLinkStale,
+                message: format!(
+                    "linked region `{}` on `{}` retained earlier cached values because upstream sheet `{}` refresh was blocked or unavailable",
+                    region.id, target.id, upstream_id
+                ),
+            });
+            return Ok(RefreshRegionOutcome::BlockedRetained);
         }
         RefreshSourceResolution::Ready(resolved) => resolved,
     };
@@ -1344,11 +1444,11 @@ fn refresh_single_region(
         }
         report.link_warnings.push(LinkRefreshWarning {
             target_sheet_id: target.id.clone(),
-            region_id: region.id,
+            region_id: region.id.clone(),
             kind: LinkRefreshWarningKind::ExpansionConflict,
             message: conflict_msg,
         });
-        return Ok(false);
+        return Ok(RefreshRegionOutcome::BlockedRetained);
     }
 
     if let ResolvedRefreshSource::InternalResult(src_rs) = resolved
@@ -1376,7 +1476,7 @@ fn refresh_single_region(
             kind: LinkRefreshWarningKind::ExpansionConflict,
             message: format!("linked region `{}` header update on `{}` blocked: {conflict_detail}", region.id, target.id),
         });
-        return Ok(false);
+        return Ok(RefreshRegionOutcome::BlockedRetained);
     }
 
     if is_legacy_unverified && region.owned_cells.is_none() {
@@ -1390,22 +1490,23 @@ fn refresh_single_region(
         slot.owned_cells = pipe_report.owned_cells;
     }
     *target = staged;
-    Ok(true)
+    Ok(RefreshRegionOutcome::Refreshed)
 }
 
 fn refresh_data_sheet_links(
     working: &mut ProjectDocument,
     ds_idx: usize,
     report: &mut RecalcReport,
+    stale_upstream: &HashSet<SheetId>,
     external_policy: Option<&ExternalPathPolicy>,
     cancelled: Option<&AtomicBool>,
-) -> Result<usize, EngineError> {
+) -> Result<(usize, bool), EngineError> {
     let Some(ds) = working.data_sheets.get(ds_idx) else {
-        return Ok(0);
+        return Ok((0, false));
     };
     let region_count = ds.linked_regions.len();
     if region_count == 0 {
-        return Ok(0);
+        return Ok((0, false));
     }
 
     // Clone target temporarily so `working` can be read immutably to resolve upstream payloads.
@@ -1413,18 +1514,26 @@ fn refresh_data_sheet_links(
     let legacy_ids: HashSet<String> =
         working.legacy_unverified_links.iter().filter(|l| l.sheet_id == target.id).map(|l| l.region_id.clone()).collect();
     let mut refreshed = 0usize;
+    let mut blocked_retained = false;
     let mut resolved_legacy_ids = HashSet::new();
     for reg_idx in 0..region_count {
         check_recalc_cancelled(cancelled)?;
         let region_id = target.linked_regions.get(reg_idx).map(|r| r.id.clone());
         let is_legacy = region_id.as_ref().is_some_and(|id| legacy_ids.contains(id));
-        if refresh_single_region(working, &mut target, reg_idx, is_legacy, report, external_policy)? {
-            refreshed = refreshed.saturating_add(1);
-            if is_legacy && let Some(rid) = region_id {
-                resolved_legacy_ids.insert(rid);
+        match refresh_single_region(working, &mut target, reg_idx, is_legacy, stale_upstream, report, external_policy)? {
+            RefreshRegionOutcome::Refreshed => {
+                refreshed = refreshed.saturating_add(1);
+                if is_legacy && let Some(rid) = region_id {
+                    resolved_legacy_ids.insert(rid);
+                }
             }
+            RefreshRegionOutcome::BlockedRetained => {
+                blocked_retained = true;
+            }
+            RefreshRegionOutcome::StaticUnchanged | RefreshRegionOutcome::UnavailableCleared => {}
         }
     }
+    let retained_stale = blocked_retained || data_sheet_has_stale_cached_links(&target);
     if !resolved_legacy_ids.is_empty() {
         let target_id = target.id.clone();
         working.legacy_unverified_links.retain(|l| !(l.sheet_id == target_id && resolved_legacy_ids.contains(&l.region_id)));
@@ -1432,7 +1541,7 @@ fn refresh_data_sheet_links(
     if let Some(slot) = working.data_sheets.get_mut(ds_idx) {
         *slot = target;
     }
-    Ok(refreshed)
+    Ok((refreshed, retained_stale))
 }
 
 pub(crate) fn clear_failed_result_sheet(target: &mut ResultSheet, code: ErrorCode, message: String) {
@@ -1540,7 +1649,21 @@ pub(crate) fn recompute_result_sheet_by_id(doc: &mut ProjectDocument, id: &Sheet
         return Ok(false);
     };
     let empty = HashSet::new();
-    recompute_result_sheet(doc, res_idx, None, &empty, cancelled).map(|outcome| matches!(outcome, RecomputeOutcome::Updated))
+    recompute_result_sheet(doc, res_idx, None, &empty, &empty, cancelled).map(|outcome| matches!(outcome, RecomputeOutcome::Updated))
+}
+
+fn analysis_uses_stale_upstream(analysis: &AnalysisSpec, stale_upstream: &HashSet<SheetId>) -> bool {
+    if stale_upstream.is_empty() {
+        return false;
+    }
+    if analysis.source_sheet_id.as_ref().is_some_and(|id| stale_upstream.contains(id)) {
+        return true;
+    }
+    analysis.kind.hooked_sources().into_iter().any(|hook| match hook {
+        HookSource::ResultScalar { result_sheet_id, .. } => stale_upstream.contains(&result_sheet_id),
+        HookSource::InfoConstant { info_sheet_id: Some(iid), .. } => stale_upstream.contains(&iid),
+        HookSource::InfoConstant { info_sheet_id: None, .. } | HookSource::ColumnTitleValue { .. } => false,
+    })
 }
 
 fn recompute_result_sheet(
@@ -1548,6 +1671,7 @@ fn recompute_result_sheet(
     res_idx: usize,
     upstream_edit_closure: Option<&HashSet<SheetId>>,
     mutated_upstream: &HashSet<SheetId>,
+    stale_upstream: &HashSet<SheetId>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<RecomputeOutcome, EngineError> {
     check_recalc_cancelled(cancelled)?;
@@ -1563,7 +1687,7 @@ fn recompute_result_sheet(
             None => false,
             Some(src_id) => {
                 let source_exists = doc.data_sheet(src_id).is_some() || doc.result_sheet(src_id).is_some();
-                if !source_exists {
+                if !source_exists || stale_upstream.contains(src_id) {
                     true
                 } else {
                     let edited_by_seed = upstream_edit_closure.is_some_and(|closure| closure.contains(src_id));
@@ -1579,6 +1703,13 @@ fn recompute_result_sheet(
             return Ok(RecomputeOutcome::Updated);
         }
         return Ok(RecomputeOutcome::Unchanged);
+    }
+
+    if analysis_uses_stale_upstream(&existing.analysis, stale_upstream) {
+        if let Some(target) = doc.result_sheets.get_mut(res_idx) {
+            target.status = ResultStatus::Dirty;
+        }
+        return Ok(RecomputeOutcome::Stale);
     }
 
     let Some(source_id) = existing.analysis.source_sheet_id.as_ref() else {

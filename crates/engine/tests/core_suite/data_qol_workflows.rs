@@ -2,7 +2,7 @@
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, CellCoord, MAX_SHEETS_PER_PROJECT, MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec, MultivariateSpec,
-    ProjectDocument, ResultSheet, ResultStatus, SheetId, TableKind, TransformAnalysisSpec,
+    ProjectDocument, ResultSheet, ResultStatus, SheetId, TableArchetype, TableKind, TransformAnalysisSpec,
 };
 use curvebook_engine::Session;
 use curvebook_format::is_unpacked_project_dir;
@@ -34,8 +34,14 @@ fn g2_paste_link_missing_or_deleted_external_file_fails_loudly() {
     assert_eq!(cell_num(&session, "col-1", 0, 0, 0), Some(10.5));
 
     std::fs::remove_file(&live_path).expect("remove live csv");
-    let refresh_err = err_cmd(&mut session, "project.recalculate", json!({ "include_external_links": true })).to_string();
-    assert!(refresh_err.contains("failed reading linked file"), "unexpected refresh error: {refresh_err}");
+    let recalc_missing = ok_cmd(&mut session, "project.recalculate", json!({ "include_external_links": true }));
+    assert!(
+        recalc_missing.warnings.iter().any(|w| w.contains("failed reading linked file")),
+        "expected missing-source warning, got: {:?}",
+        recalc_missing.warnings
+    );
+    assert!(ds(&session, "col-1").linked_regions[0].provenance_summary.starts_with("[Unavailable] "));
+    assert_eq!(cell_num(&session, "col-1", 0, 0, 0), Some(10.5));
 }
 
 #[test]
@@ -948,4 +954,101 @@ fn tidy_long_import_preserves_subject_alignment_and_isolates_duplicate_replicate
     assert_eq!(cell_num(&s, "tidy-grp-dup", 1, 0, 0), Some(11.0));
     assert_eq!(cell_num(&s, "tidy-grp-dup", 1, 0, 1), Some(21.0));
     assert_eq!(cell_num(&s, "tidy-grp-dup", 1, 0, 2), None);
+}
+
+#[test]
+fn tidy_long_warns_and_notes_skipped_rows_and_plate_column_splits_multi_dilution_doses() {
+    // 1. CB-116: blank group and missing X rows emit command warnings and a sheet floating note.
+    let mut s = Session::new();
+    let tidy_csv = "Dose,Group,Value\n1,A,5\n2,A,6\n,A,7\n3,,8\nNA,A,9\n";
+    let tidy_out = ok_cmd(
+        &mut s,
+        "table.importTidyLong",
+        json!({
+            "sheet_id": "tidy-skip",
+            "csv": tidy_csv,
+            "x_col": "Dose",
+            "group_col": "Group",
+            "value_col": "Value",
+            "target_kind": "XY"
+        }),
+    );
+    assert_eq!(tidy_out.payload["rows"], 2);
+    assert!(
+        tidy_out.warnings.iter().any(|w| w.contains("blank group")) && tidy_out.warnings.iter().any(|w| w.contains("missing X")),
+        "expected blank-group and missing-X skip warnings, got {:?}",
+        tidy_out.warnings
+    );
+    assert!(
+        ds(&s, "tidy-skip").floating_notes.iter().any(|n| n.body_markdown.contains("Skipped 3 row(s)")),
+        "expected floating note summarizing skipped tidy rows, got {:?}",
+        ds(&s, "tidy-skip").floating_notes
+    );
+
+    // 2. CB-117: plate-map import to Column separates multi-dilution DrugA wells per dilution instead of pooling.
+    let mut wells = Vec::with_capacity(96);
+    let mut vals = vec![None; 96];
+    for r in 0..8 {
+        for c in 0..12 {
+            let idx = r * 12 + c;
+            let role = match (r, c) {
+                (0, 0) => {
+                    vals[idx] = Some(10.0);
+                    json!({ "Treatment": { "group_name": "DrugA", "dilution_x": 1.0, "replicate": 1 } })
+                }
+                (0, 1) => {
+                    vals[idx] = Some(11.0);
+                    json!({ "Treatment": { "group_name": "DrugA", "dilution_x": 1.0, "replicate": 2 } })
+                }
+                (0, 2) => {
+                    vals[idx] = Some(50.0);
+                    json!({ "Treatment": { "group_name": "DrugA", "dilution_x": 10.0, "replicate": 1 } })
+                }
+                (0, 3) => {
+                    vals[idx] = Some(51.0);
+                    json!({ "Treatment": { "group_name": "DrugA", "dilution_x": 10.0, "replicate": 2 } })
+                }
+                (0, 4) => {
+                    vals[idx] = Some(90.0);
+                    json!({ "Treatment": { "group_name": "DrugA", "dilution_x": 100.0, "replicate": 1 } })
+                }
+                (0, 5) => {
+                    vals[idx] = Some(91.0);
+                    json!({ "Treatment": { "group_name": "DrugA", "dilution_x": 100.0, "replicate": 2 } })
+                }
+                (1, 0) => {
+                    vals[idx] = Some(2.0);
+                    json!("Blank")
+                }
+                (1, 1) => {
+                    vals[idx] = Some(4.0);
+                    json!("Blank")
+                }
+                _ => json!("Excluded"),
+            };
+            wells.push(role);
+        }
+    }
+    let plate_out = ok_cmd(
+        &mut s,
+        "table.importPlateMap",
+        json!({
+            "sheet_id": "plate-col-split",
+            "template": { "name": "DoseCheck", "geometry": "Wells96", "x_title": "Dose", "wells": wells },
+            "values": vals,
+            "target_kind": "Column",
+            "subtract_blank_mean": false
+        }),
+    );
+    assert!(
+        plate_out.warnings.iter().any(|w| w.contains("split") && w.contains("DrugA")),
+        "expected warning on split multi-dilution Column groups, got {:?}",
+        plate_out.warnings
+    );
+    let TableArchetype::Column(ref col) = ds(&s, "plate-col-split").archetype else { panic!("expected Column") };
+    let titles: Vec<&str> = col.data_sets.iter().map(|d| d.title.as_str()).collect();
+    assert_eq!(titles, vec!["DrugA (1)", "DrugA (10)", "DrugA (100)", "Blank"]);
+    assert_eq!(col.active_column_values(0), vec![10.0, 11.0]);
+    assert_eq!(col.active_column_values(1), vec![50.0, 51.0]);
+    assert_eq!(col.active_column_values(2), vec![90.0, 91.0]);
 }

@@ -24,7 +24,7 @@ use crate::cmd::helpers::{
     require_data_sheet_mut, require_result_sheet, sanitize_title_controls, select_result_tab, sheet_id_exists, sync_info_linked_data_sheets,
 };
 use crate::cmd::params::NonEmptyStrSchema;
-use crate::cmd::project::{RecalcSummary, recalculate_dirty_with_links};
+use crate::cmd::project::{RecalcSummary, recalculate_dirty_with_links, recalculate_dirty_with_links_and_warnings};
 use crate::cmd::{CommandSpec, Ctx};
 use crate::{CommandOutcome, EngineError};
 
@@ -1832,10 +1832,10 @@ fn set_sheet_frozen_typed(ctx: &mut Ctx<'_>, command_id: &str, parsed: SheetIdPa
         ds.frozen = frozen;
     }
 
-    let recalc = if frozen {
-        RecalcSummary::default()
+    let (recalc, link_warnings) = if frozen {
+        (RecalcSummary::default(), Vec::new())
     } else {
-        recalculate_dirty_with_links(&mut ctx.session.doc, std::slice::from_ref(&id), None, Some(ctx.cancelled))?
+        recalculate_dirty_with_links_and_warnings(&mut ctx.session.doc, std::slice::from_ref(&id), None, Some(ctx.cancelled))?
     };
     let message = if frozen { "froze data sheet" } else { "unfroze data sheet" };
     Ok(CommandOutcome::mutated(
@@ -1847,7 +1847,8 @@ fn set_sheet_frozen_typed(ctx: &mut Ctx<'_>, command_id: &str, parsed: SheetIdPa
             "recalculated_sheets": recalc.recalculated_sheets,
             "refreshed_links": recalc.refreshed_links,
         }),
-    ))
+    )
+    .with_warnings(link_warnings))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

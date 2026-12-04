@@ -1050,12 +1050,34 @@ fn import_link_pipeline_row_match_col_window_decimate_and_neg_zero() {
         (2, "Time", "A01", Some(100.0), Some(200.0))
     );
 
-    let mut nz_tgt = col_empty("rm-nz", 1, 1);
-    let nz_spec = hdr_spec(ImportFilterSpec {
-        row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("0"), drop_column: true }),
+    // Delimited `row_match` compares raw field text (preserving leading zeros like "01").
+    let mut raw_tgt = col_empty("rm-raw", 1, 1);
+    let raw_spec = hdr_spec(ImportFilterSpec {
+        row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("01"), drop_column: true }),
         ..Default::default()
     });
-    let nz_rep = import_csv(&mut nz_tgt, "Tag,Val\n-0.0,42\n1,99\n", &nz_spec).unwrap();
+    let raw_rep = import_csv(&mut raw_tgt, "Plate,Value\n01,5\n01,6\n02,7\n", &raw_spec).unwrap();
+    assert_eq!(raw_rep.rows_placed, 2);
+    assert_eq!((cell_num(&raw_tgt, 0, 0), cell_num(&raw_tgt, 1, 0)), (Some(5.0), Some(6.0)));
+
+    // TypedGrid `row_match` compares normalized display text (including `-0.0` -> `"0"`).
+    let mut nz_tgt = col_empty("rm-nz", 1, 1);
+    let nz_spec = ImportLinkSpec {
+        source: LinkSource::Clipboard,
+        filter: ImportFilterSpec {
+            row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("0"), drop_column: true }),
+            ..Default::default()
+        },
+        placement: ImportPlacementSpec {
+            mode: PlacementMode::Overwrite,
+            anchor: CellCoord::default(),
+            propagate_title_header: false,
+            skip_contiguous_blanks: false,
+            transpose: false,
+        },
+    };
+    let typed_grid = vec![vec![Cell::number(-0.0), Cell::number(42.0)], vec![Cell::number(1.0), Cell::number(99.0)]];
+    let nz_rep = apply_import_link_pipeline(&mut nz_tgt, &nz_spec, ImportSourcePayload::TypedGrid(&typed_grid), &ImportPipelineOptions::default(), None).unwrap();
     assert_eq!(nz_rep.rows_placed, 1);
     assert_eq!(cell_num(&nz_tgt, 0, 0), Some(42.0));
 }

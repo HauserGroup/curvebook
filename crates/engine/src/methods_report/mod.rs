@@ -304,12 +304,24 @@ fn build_manuscript_methods_blocks(
 ) -> Vec<ReportBlock> {
     let mut blocks = Vec::new();
     let spec = &res.analysis;
+    let software_tag = CURVEBOOK_CITATION.methods_software_tag_with_doi(software.version, software.concept_doi);
+
+    if let ResultStatus::Failed { code: err_code, message } = &res.status {
+        let proc_title = spec.kind.derive_auto_title();
+        blocks.push(ReportBlock::Paragraph(vec![plain(format!(
+            "Analysis failed in {software_tag} ({err_code}: {message}); {proc_title} did not produce computed results."
+        ))]));
+        if let Some(sample_block) = build_manuscript_sample_size_paragraph(res, source_ds) {
+            blocks.push(sample_block);
+        }
+        return blocks;
+    }
+
     let (eff_conf_pct, eff_alpha) = effective_report_alpha(doc, res);
     let conf_pct = format_exact_float(eff_conf_pct);
     let alpha = format_exact_float(eff_alpha);
-    let software_tag = CURVEBOOK_CITATION.methods_software_tag_with_doi(software.version, software.concept_doi);
 
-    let lead_runs = match &spec.kind {
+    let mut lead_runs = match &spec.kind {
         AnalysisKind::PowerAnalysis(_) => {
             vec![plain(format!("Power and sample-size calculations were performed in {software_tag}."))]
         }
@@ -327,6 +339,9 @@ fn build_manuscript_methods_blocks(
             plain("."),
         ],
     };
+    if matches!(res.status, ResultStatus::Dirty) {
+        lead_runs.push(plain(" Result status is pending recalculation (Dirty)."));
+    }
     blocks.push(ReportBlock::Paragraph(lead_runs));
 
     let mut method_blocks = match &spec.kind {

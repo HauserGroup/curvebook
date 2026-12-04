@@ -92,6 +92,7 @@ pub fn run_script(args: &[String]) -> Result<(), CliError> {
             session.set_path_policy(ExternalPathPolicy::workdir(Path::new(dir))?);
         }
         let executed = execute_commands(&mut session, &commands)?;
+        ensure_no_failed_result_sheets(session.document())?;
 
         if parsed.json {
             let mut payload = json!({

@@ -1011,7 +1011,25 @@ fn audit_73_quote_aware_csv_round_trip_and_colon_subcolumn_headers() {
     let rt = import_csv_to_datasheet("quote-rt-re", "Quote Round-Trip", &csv_out, TableKind::Column, SubcolumnMode::Single, &opts).unwrap();
     let TableArchetype::Column(ref rt_col) = rt.archetype else { panic!("expected Column") };
     assert_eq!(rt_col.data_sets[0].title, "  Padded Title  ");
-    assert_eq!(rt_col.data_sets[0].cells.iter().map(|r| r[0].clone()).collect::<Vec<_>>(), cases.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>());
+    // RFC-4180 quotes are transport quoting, so whole-field numeric tokens ("007", "1e3") parse as numbers while sentinels/strings remain text.
+    let expected_reimported = vec![
+        Cell::text("NA"),
+        Cell::text("."),
+        Cell::text("NULL"),
+        Cell::text("NaN"),
+        Cell::text("abc*"),
+        Cell::text("*abc"),
+        Cell::text("*"),
+        Cell::number(7.0),
+        Cell::number(1000.0),
+        Cell::text("  lead_and_trail  "),
+        Cell::text(""),
+        Cell::empty(),
+        Cell { value: CellValue::Empty, excluded: true },
+        Cell::number(-1.5),
+        Cell::excluded_number(3.5),
+    ];
+    assert_eq!(rt_col.data_sets[0].cells.iter().map(|r| r[0].clone()).collect::<Vec<_>>(), expected_reimported);
 
     let euro_opts = CsvOptions::european_csv();
     let mut euro = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap();
@@ -1024,7 +1042,7 @@ fn audit_73_quote_aware_csv_round_trip_and_colon_subcolumn_headers() {
     else {
         panic!("expected Column")
     };
-    assert_eq!(re_euro.data_sets[0].cells, vec![vec![Cell::number(1.5)], vec![Cell::text("1,5")]]);
+    assert_eq!(re_euro.data_sets[0].cells, vec![vec![Cell::number(1.5)], vec![Cell::number(1.5)]]);
 
     let mut doc = ProjectDocument::new("RT").unwrap();
     doc.add_data_sheet(rt).unwrap();
@@ -1167,7 +1185,12 @@ fn fa_sec04_09_excluded_text_cells_round_trip_losslessly_in_valid_csv() {
         for (r, &(_, expected)) in cases.iter().enumerate() {
             assert_eq!(re.cell(CellCoord::new(r, 0, 0)), Some(&Cell::excluded_text(expected)), "{label} excl text row {r}");
             assert_eq!(re.cell(CellCoord::new(r, 1, 0)), Some(&Cell::excluded_number((r as f64) + 1.5)), "{label} excl num row {r}");
-            assert_eq!(re.cell(CellCoord::new(r, 2, 0)), Some(&Cell::text(expected)), "{label} normal text row {r}");
+            let exp_normal = if let Some(num) = curvebook_doc::parse_import_number(expected, opts.decimal_separator, opts.thousands_separator) {
+                Cell::number(num)
+            } else {
+                Cell::text(expected)
+            };
+            assert_eq!(re.cell(CellCoord::new(r, 2, 0)), Some(&exp_normal), "{label} normal text row {r}");
         }
     }
 }
@@ -1202,4 +1225,33 @@ fn fa_sec04_10_export_result_sheet_json_rejects_non_finite_analysis_floats() {
         );
     }
     assert!(export_result_sheet_json(&make_result_sheet("r_good", "d1", ResultStatus::UpToDate), false).is_ok());
+}
+
+#[test]
+fn quoted_and_unquoted_csv_numeric_fields_import_identically() {
+    let opts = CsvOptions::csv();
+    let unquoted = "Control,Treated\n4.1,5.9\n3.8,6.2\n4.4,6.1\n";
+    let quoted = "\"Control\",\"Treated\"\n\"4.1\",\"5.9\"\n\"3.8\",\"6.2\"\n\"4.4\",\"6.1\"\n";
+    let ds_u = import_csv_to_datasheet("u", "Unquoted", unquoted, TableKind::Column, SubcolumnMode::Single, &opts).unwrap();
+    let ds_q = import_csv_to_datasheet("q", "Quoted", quoted, TableKind::Column, SubcolumnMode::Single, &opts).unwrap();
+    let TableArchetype::Column(ref col_u) = ds_u.archetype else { panic!("expected Column") };
+    let TableArchetype::Column(ref col_q) = ds_q.archetype else { panic!("expected Column") };
+    assert_eq!(col_u.data_sets, col_q.data_sets);
+
+    // Quoted missing sentinels and non-numeric strings remain text while quoted numbers become numbers.
+    let mixed = "Val\n\"NA\"\n\".\"\n\"NULL\"\n\"NaN\"\n\"\"\n\"label\"\n\"42.5\"\n";
+    let ds_m = import_csv_to_datasheet("m", "Mixed", mixed, TableKind::Column, SubcolumnMode::Single, &opts).unwrap();
+    let TableArchetype::Column(ref col_m) = ds_m.archetype else { panic!("expected Column") };
+    assert_eq!(
+        col_m.data_sets[0].cells,
+        vec![
+            vec![Cell::text("NA")],
+            vec![Cell::text(".")],
+            vec![Cell::text("NULL")],
+            vec![Cell::text("NaN")],
+            vec![Cell::text("")],
+            vec![Cell::text("label")],
+            vec![Cell::number(42.5)],
+        ]
+    );
 }

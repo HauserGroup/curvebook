@@ -20,7 +20,7 @@ use curvebook_transform::{
     ImportPipelineOptions, ImportPipelineReport, ImportSourcePayload, PlateGeometry, PlateGridBuildOptions, PlateKineticReducer, PlateMapTemplate,
     PlateSourceExtraction, PlateWellMatchMode, PlateWellRole, TargetArchetypeKind, TidyColumnMapping, apply_import_link_pipeline,
     build_plate_template_from_grids, extract_plate_grid_from_datasheet, extract_plate_values_from_analyzable_sheet,
-    extract_plate_x_grid_from_datasheet, map_plate_to_datasheet_with_origins, pivot_tidy_long_to_datasheet,
+    extract_plate_x_grid_from_datasheet, map_plate_to_datasheet_with_origins, pivot_tidy_long_to_datasheet_with_warnings,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -430,11 +430,20 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
     {
         dirty_seeds.push(iid.clone());
     }
-    let (recalc, link_warnings) = recalculate_dirty_with_links_and_warnings(doc, &dirty_seeds, None, Some(ctx.cancelled))?;
+    let (recalc, mut link_warnings) = recalculate_dirty_with_links_and_warnings(doc, &dirty_seeds, None, Some(ctx.cancelled))?;
     prune_shortened_series_overrides(doc, &target_id, &before_active);
+    let failed_count = recalc.failed_result_sheets.len();
+    let failed_json = recalc.failed_json();
+    let msg = match recalc.failure_note() {
+        Some(note) => {
+            link_warnings.push(format!("dependent result sheet(s) failed during pasteLink: {}", note.trim()));
+            format!("created live linked region{note}")
+        }
+        None => String::from("created live linked region"),
+    };
     let mut outcome = CommandOutcome::mutated(
         "table.pasteLink",
-        "created live linked region",
+        msg,
         json!({
             "target_sheet_id": target_id.as_str(),
             "rows_placed": report.rows_placed,
@@ -443,6 +452,8 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
             "linked_regions": doc.data_sheet(&target_id).map_or(0, |d| d.linked_regions.len()),
             "recalculated_sheets": recalc.recalculated_sheets,
             "refreshed_links": recalc.refreshed_links,
+            "failed_count": failed_count,
+            "failed_result_sheets": failed_json,
         }),
     );
     outcome.warnings = link_warnings;
@@ -2134,11 +2145,11 @@ pub(crate) fn exec_import_tidy_long(ctx: &mut Ctx<'_>, p: ImportTidyLongParams) 
     let tidy = extract_tidy_data(&p, &ctx.session.path_policy)?;
     let mapping = resolve_tidy_mapping(&p, &tidy.headers)?;
 
-    let imported = pivot_tidy_long_to_datasheet(title, &tidy.headers, &tidy.rows, &mapping, target_kind, tidy.decimal_sep)?;
+    let (imported, warnings) = pivot_tidy_long_to_datasheet_with_warnings(title, &tidy.headers, &tidy.rows, &mapping, target_kind, tidy.decimal_sep)?;
     let doc = &mut ctx.session.doc;
     let (sheet_id, sheet_title, sheet_rows, sheet_cols) = assign_and_add_imported_sheet(doc, imported, p.sheet_id.as_deref())?;
 
-    Ok(CommandOutcome::mutated(
+    let mut outcome = CommandOutcome::mutated(
         "table.importTidyLong",
         format!("imported tidy long table into `{}`", sheet_id.as_str()),
         json!({
@@ -2149,7 +2160,11 @@ pub(crate) fn exec_import_tidy_long(ctx: &mut Ctx<'_>, p: ImportTidyLongParams) 
             "cols": sheet_cols,
             "mapping": mapping,
         }),
-    ))
+    );
+    if !warnings.is_empty() {
+        outcome = outcome.with_warnings(warnings);
+    }
+    Ok(outcome)
 }
 
 // ---------------------------------------------------------------------------

@@ -385,11 +385,14 @@ fn recalculate_and_summarize_result(
     allow_failed: bool,
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<RecalcSummary, EngineError> {
-    let recalculated = dag::recalculate_dirty_with_report_cancellable(doc, std::slice::from_ref(sheet_id), Some(cancelled))?.total_updated();
+    let report = dag::recalculate_dirty_with_report_cancellable(doc, std::slice::from_ref(sheet_id), Some(cancelled))?;
+    let recalculated = report.total_updated();
+    let link_warnings = report.warning_messages();
     let res = require_result_sheet(doc, sheet_id)?;
     let failure_notice = handle_result_status_for_outcome(res, allow_failed)?;
     let mut payload = result_summary_payload(res, recalculated);
     let mut warnings = regression_fit::result_outcome_warnings(res);
+    warnings.extend(link_warnings);
     attach_analysis_failure_metadata(&mut payload, &mut warnings, failure_notice.as_deref());
     let failed = failure_notice.is_some();
     let summary_graph_param = if !failed

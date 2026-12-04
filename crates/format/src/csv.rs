@@ -7,8 +7,9 @@ use curvebook_doc::{
     Cell, CellValue, ColumnDesignHint, ColumnTable, ContingencyTable, DataSetColumn, DataSheet, DelimitedScanError, DelimitedScanOptions,
     DelimitedVisitorError, DocError, GroupedTable, ImportFilterSpec, InfoSheet, MAX_DATA_SETS, MAX_ROWS, MAX_SUBCOLUMNS, MultipleVariablesTable,
     NestedGroupColumn, NestedTable, PartsOfWholeTable, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, XColumnMode, XyTable,
-    default_column_label, infer_number_separators, parse_import_number, scan_delimited, validate_data_sets, validate_rows, validate_subcolumns,
-    validate_title,
+    default_column_label, default_missing_sentinels, encode_quoted_excluded_text, escape_quoted_active_text, infer_number_separators,
+    is_delimited_missing_sentinel, parse_delimited_field_cell, parse_delimited_token, parse_import_number, scan_delimited, validate_data_sets,
+    validate_rows, validate_subcolumns, validate_title,
 };
 
 use crate::error::{FormatError, ImportWarning, ImportWarningKind};
@@ -199,10 +200,6 @@ fn collect_detection_tokens(sample: &str, delim: char) -> Vec<String> {
     tokens
 }
 
-fn default_missing_sentinels() -> Vec<String> {
-    vec![String::new(), String::from("NA"), String::from("NaN"), String::from("NULL"), String::from(".")]
-}
-
 fn count_unquoted_char(line: &str, target: char, quote: char) -> usize {
     let mut in_quotes = false;
     let mut count = 0;
@@ -352,50 +349,13 @@ fn parse_delimited_records_with_quotes_and_limits(
 /// separators, thousands separators, and inline `*` exclusions.
 #[must_use]
 pub fn parse_cell_token(raw: &str, opts: &CsvOptions) -> Cell {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Cell::empty();
-    }
-    if opts.parse_asterisk_exclusions && trimmed == "*" {
-        return Cell { value: CellValue::Empty, excluded: true };
-    }
-    if is_missing_sentinel(trimmed, &opts.missing_sentinels) {
-        return Cell::empty();
-    }
-
-    let (core, excluded) = if opts.parse_asterisk_exclusions {
-        if let Some(rest) = trimmed.strip_suffix('*') {
-            (rest.trim(), true)
-        } else if let Some(rest) = trimmed.strip_prefix('*') {
-            (rest.trim(), true)
-        } else {
-            (trimmed, false)
-        }
-    } else {
-        (trimmed, false)
-    };
-
-    if core.is_empty() || is_missing_sentinel(core, &opts.missing_sentinels) {
-        return Cell { value: CellValue::Empty, excluded };
-    }
-
-    if let Some(num) = parse_import_number(core, opts.decimal_separator, opts.thousands_separator) {
-        return Cell { value: CellValue::Number(num), excluded };
-    }
-
-    Cell { value: CellValue::Text(core.to_owned()), excluded }
-}
-
-fn is_missing_sentinel(token: &str, sentinels: &[String]) -> bool {
-    sentinels.iter().any(|s| {
-        if s.is_empty() {
-            token.is_empty()
-        } else if s.len() <= 2 && !s.chars().all(|c| c.is_ascii_alphabetic()) {
-            token == s
-        } else {
-            token.eq_ignore_ascii_case(s)
-        }
-    })
+    parse_delimited_token(
+        raw,
+        opts.decimal_separator,
+        opts.thousands_separator,
+        opts.parse_asterisk_exclusions,
+        &opts.missing_sentinels,
+    )
 }
 
 /// Format a [`Cell`] back to an unquoted delimited field string.
@@ -420,70 +380,15 @@ pub fn format_cell_token(cell: &Cell, opts: &CsvOptions) -> String {
     out
 }
 
-const QUOTED_EXCLUDED_TAG: &str = "[excluded]";
-
-/// Match `[excluded]` followed by `k >= 0` backslashes and `:`, returning `(k, rest)`.
-///
-/// Using `k == 0` (`[excluded]:<payload>`) for excluded quoted text and `k + 1` backslashes to
-/// escape active text that already matches the envelope forms a lossless bijection over all
-/// strings while preventing collisions with external quoted strings like `"""label""*"`.
-fn split_quoted_excluded_envelope(text: &str) -> Option<(usize, &str)> {
-    let after_tag = text.strip_prefix(QUOTED_EXCLUDED_TAG)?;
-    let backslashes = after_tag.bytes().take_while(|&b| b == b'\\').count();
-    let rest = after_tag.get(backslashes..)?.strip_prefix(':')?;
-    Some((backslashes, rest))
-}
-
-fn encode_quoted_excluded_text(safe: &str) -> String {
-    format!("{QUOTED_EXCLUDED_TAG}:{safe}")
-}
-
-fn escape_quoted_active_text(safe: &str) -> Option<String> {
-    let (backslashes, rest) = split_quoted_excluded_envelope(safe)?;
-    let mut out = String::with_capacity(safe.len().saturating_add(1));
-    out.push_str(QUOTED_EXCLUDED_TAG);
-    for _ in 0..=backslashes {
-        out.push('\\');
-    }
-    out.push(':');
-    out.push_str(rest);
-    Some(out)
-}
-
-fn decode_quoted_excluded_or_escaped(text: &str) -> Option<Cell> {
-    let (backslashes, rest) = split_quoted_excluded_envelope(text)?;
-    if backslashes == 0 {
-        Some(Cell::excluded_text(rest.to_owned()))
-    } else {
-        let mut out = String::with_capacity(text.len().saturating_sub(1));
-        out.push_str(QUOTED_EXCLUDED_TAG);
-        for _ in 1..backslashes {
-            out.push('\\');
-        }
-        out.push(':');
-        out.push_str(rest);
-        Some(Cell::text(out))
-    }
-}
-
 fn parse_csv_field_cell(field: &ParsedCsvField, opts: &CsvOptions) -> Cell {
-    if field.quoted {
-        if opts.parse_asterisk_exclusions
-            && let Some(cell) = decode_quoted_excluded_or_escaped(&field.text)
-        {
-            return cell;
-        }
-        let delimiter_is_numeric_sep = opts.delimiter == opts.decimal_separator || opts.thousands_separator == Some(opts.delimiter);
-        if delimiter_is_numeric_sep && field.text.contains(opts.delimiter) {
-            let parsed = parse_cell_token(&field.text, opts);
-            if matches!(parsed.value, CellValue::Number(_)) {
-                return parsed;
-            }
-        }
-        Cell::text(field.text.clone())
-    } else {
-        parse_cell_token(&field.text, opts)
-    }
+    parse_delimited_field_cell(
+        &field.text,
+        field.quoted,
+        opts.decimal_separator,
+        opts.thousands_separator,
+        opts.parse_asterisk_exclusions,
+        &opts.missing_sentinels,
+    )
 }
 
 fn can_export_excluded_text_unquoted(safe: &str, opts: &CsvOptions) -> bool {
@@ -493,7 +398,7 @@ fn can_export_excluded_text_unquoted(safe: &str, opts: &CsvOptions) -> bool {
         || safe.contains(opts.quote_char)
         || safe.contains('\n')
         || safe.contains('\r')
-        || is_missing_sentinel(safe, &default_missing_sentinels())
+        || is_delimited_missing_sentinel(safe, &default_missing_sentinels())
     {
         return false;
     }
@@ -518,7 +423,7 @@ fn is_ambiguous_csv_text(safe: &str, opts: &CsvOptions) -> bool {
     if safe.is_empty() || safe != safe.trim() || safe.starts_with('*') || safe.ends_with('*') {
         return true;
     }
-    if is_missing_sentinel(safe, &default_missing_sentinels()) {
+    if is_delimited_missing_sentinel(safe, &default_missing_sentinels()) {
         return true;
     }
     parse_cell_token(safe, opts) != Cell::text(safe.to_owned())
@@ -1864,14 +1769,14 @@ mod dialect_tests {
     use crate::error::FormatError;
 
     #[test]
-    fn format_dialect_preserves_quoted_numeric_as_text_blank_lines_and_unicode_quotes() {
+    fn format_dialect_parses_quoted_numeric_blank_lines_and_unicode_quotes() {
         let mut opts = CsvOptions::csv();
         opts.delimiter = '§';
         opts.quote_char = '«';
         let input = "\u{FEFF}«42.5«§42.5\r\n\r\n«a««b\nc«§««";
         let rows = parse_delimited_records_with_quotes_and_limits(input, &opts, 16, 64).unwrap();
         assert_eq!(rows.len(), 3);
-        assert_eq!(parse_csv_field_cell(&rows[0][0], &opts), Cell::text("42.5"));
+        assert_eq!(parse_csv_field_cell(&rows[0][0], &opts), Cell::number(42.5));
         assert_eq!(parse_csv_field_cell(&rows[0][1], &opts), Cell::number(42.5));
         // Standalone blank line is preserved as a single empty unquoted field in format::csv.
         assert_eq!(rows[1].len(), 1);

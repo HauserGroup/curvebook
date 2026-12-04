@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cmd::helpers::{bad_input, require_info_sheet_mut, resolve_target_info_sheet_id};
-use crate::cmd::project::recalculate_dirty_with_links;
+use crate::cmd::project::recalculate_dirty_with_links_and_warnings;
 use crate::cmd::{CommandSpec, Ctx};
 use crate::{CommandOutcome, EngineError};
 
@@ -121,7 +121,7 @@ pub(crate) fn exec_info_set_constant(ctx: &mut Ctx<'_>, parsed: SetConstantParam
         info.upsert_constant(name.clone(), constant_value, units)?;
     }
 
-    let recalc = recalculate_dirty_with_links(&mut ctx.session.doc, std::slice::from_ref(&info_id), None, Some(ctx.cancelled))?;
+    let (recalc, link_warnings) = recalculate_dirty_with_links_and_warnings(&mut ctx.session.doc, std::slice::from_ref(&info_id), None, Some(ctx.cancelled))?;
     Ok(CommandOutcome::mutated(
         "info.setConstant",
         "updated info constant",
@@ -131,7 +131,8 @@ pub(crate) fn exec_info_set_constant(ctx: &mut Ctx<'_>, parsed: SetConstantParam
             "recalculated_sheets": recalc.recalculated_sheets,
             "refreshed_links": recalc.refreshed_links,
         }),
-    ))
+    )
+    .with_warnings(link_warnings))
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -178,7 +179,7 @@ pub(crate) fn exec_info_remove_constant(ctx: &mut Ctx<'_>, parsed: RemoveConstan
             warnings: Vec::new(),
         });
     }
-    let recalc = recalculate_dirty_with_links(&mut ctx.session.doc, std::slice::from_ref(&info_id), None, Some(ctx.cancelled))?;
+    let (recalc, link_warnings) = recalculate_dirty_with_links_and_warnings(&mut ctx.session.doc, std::slice::from_ref(&info_id), None, Some(ctx.cancelled))?;
 
     Ok(CommandOutcome {
         command_id: String::from("info.removeConstant"),
@@ -190,7 +191,7 @@ pub(crate) fn exec_info_remove_constant(ctx: &mut Ctx<'_>, parsed: RemoveConstan
             "removed": true,
             "recalculated_sheets": recalc.recalculated_sheets,
         }),
-        warnings: Vec::new(),
+        warnings: link_warnings,
     })
 }
 

@@ -93,10 +93,25 @@ fn two_group_tail_text(s: &TwoGroupSpec) -> String {
 
 pub(super) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let tail_text = two_group_tail_text(s);
+    let levene_reported = source_ds.is_none_or(|ds| match &ds.archetype {
+        TableArchetype::Column(t) => !t.subcolumn_mode.is_pre_summarized(),
+        TableArchetype::Grouped(t) => !t.subcolumn_mode.is_pre_summarized(),
+        TableArchetype::Xy(t) => !t.y_subcolumn_mode.is_pre_summarized(),
+        _ => true,
+    }) && !res.checklist.iter().any(|c| c.assumption == "Pre-summarized input mode")
+        || res.checklist.iter().any(|c| c.diagnostic_metric.as_deref().is_some_and(|m| m.contains("Levene")));
     let method_desc = match s.method {
-        TwoGroupMethod::UnpairedT => String::from(
-            "An unpaired Student's t-test assuming equal population variances was performed, accompanied by an F-test and Levene's median test for variance homogeneity.",
-        ),
+        TwoGroupMethod::UnpairedT => {
+            if levene_reported {
+                String::from(
+                    "An unpaired Student's t-test assuming equal population variances was performed, accompanied by an F-test and Levene's median test for variance homogeneity.",
+                )
+            } else {
+                String::from(
+                    "An unpaired Student's t-test assuming equal population variances was performed on pre-summarized group moments, accompanied by an F-test for variance homogeneity.",
+                )
+            }
+        }
         TwoGroupMethod::WelchT => String::from(
             "Welch's unequal-variance t-test with Welch-Satterthwaite effective degrees of freedom was performed without assuming equal group variances.",
         ),

@@ -748,6 +748,86 @@ fn collect_archetype_preflight_notes(
             }
         }
     }
+    let (numeric_text_count, samples) = collect_numeric_looking_text_cells(arch);
+    if numeric_text_count > 0 {
+        let sample_list = samples.into_iter().map(|s| format!("`{s}`")).collect::<Vec<_>>().join(", ");
+        unrep_items.push(format!(
+            "{label}: {numeric_text_count} numeric-looking text cell(s) (e.g. {sample_list}) have no string-type marker in `.pzfx` and will re-import as numbers"
+        ));
+    }
+}
+
+fn is_pzfx_numeric_looking_text(s: &str) -> bool {
+    matches!(
+        super::import::classify_pzfx_numeric_token(s),
+        super::import::PzfxTokenClass::NeutralNumber(_)
+            | super::import::PzfxTokenClass::DotNumber(_)
+            | super::import::PzfxTokenClass::CommaNumber(_)
+            | super::import::PzfxTokenClass::AmbiguousThreeDigitComma { .. }
+    )
+}
+
+fn record_numeric_looking_text(cell: &Cell, count: &mut usize, samples: &mut Vec<String>) {
+    if let CellValue::Text(s) = &cell.value
+        && is_pzfx_numeric_looking_text(s)
+    {
+        *count = count.saturating_add(1);
+        if samples.len() < 3 && !samples.iter().any(|existing| existing == s) {
+            samples.push(s.clone());
+        }
+    }
+}
+
+fn record_numeric_looking_text_cols(cols: &[DataSetColumn], count: &mut usize, samples: &mut Vec<String>) {
+    for col in cols {
+        for row in &col.cells {
+            for cell in row {
+                record_numeric_looking_text(cell, count, samples);
+            }
+        }
+    }
+}
+
+fn collect_numeric_looking_text_cells(arch: &TableArchetype) -> (usize, Vec<String>) {
+    let mut count = 0_usize;
+    let mut samples: Vec<String> = Vec::new();
+    match arch {
+        TableArchetype::Xy(xy) => {
+            for row in &xy.x_cells {
+                for cell in row {
+                    record_numeric_looking_text(cell, &mut count, &mut samples);
+                }
+            }
+            record_numeric_looking_text_cols(&xy.data_sets, &mut count, &mut samples);
+        }
+        TableArchetype::Column(c) => record_numeric_looking_text_cols(&c.data_sets, &mut count, &mut samples),
+        TableArchetype::Grouped(g) => record_numeric_looking_text_cols(&g.data_sets, &mut count, &mut samples),
+        TableArchetype::Contingency(c) => record_numeric_looking_text_cols(&c.data_sets, &mut count, &mut samples),
+        TableArchetype::PartsOfWhole(p) => record_numeric_looking_text_cols(&p.data_sets, &mut count, &mut samples),
+        TableArchetype::Survival(s) => {
+            for cell in &s.times {
+                record_numeric_looking_text(cell, &mut count, &mut samples);
+            }
+            record_numeric_looking_text_cols(&s.cohorts, &mut count, &mut samples);
+        }
+        TableArchetype::MultipleVariables(mv) => {
+            for var in &mv.variables {
+                for cell in &var.cells {
+                    record_numeric_looking_text(cell, &mut count, &mut samples);
+                }
+            }
+        }
+        TableArchetype::Nested(n) => {
+            for g in &n.groups {
+                for row in &g.cells {
+                    for cell in row {
+                        record_numeric_looking_text(cell, &mut count, &mut samples);
+                    }
+                }
+            }
+        }
+    }
+    (count, samples)
 }
 
 fn collect_info_sheet_preflight_notes(info: &InfoSheet, unrep_items: &mut Vec<String>) {
@@ -1322,9 +1402,13 @@ fn write_x_column_if_present(w: &mut XmlWriter, arch: &TableArchetype) -> Result
                 XColumnMode::GeneratedSequence { .. } => 1,
                 other => other.subcolumn_count().max(1),
             };
-            let decimals_str = clamp_decimals_str(xy.x_display_decimals.unwrap_or(2));
             let subcols_str = subcols.to_string();
-            w.start_element("XColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Decimals", &decimals_str), ("Subcolumns", &subcols_str)])?;
+            if let Some(dec) = xy.x_display_decimals {
+                let decimals_str = clamp_decimals_str(dec);
+                w.start_element("XColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Decimals", &decimals_str), ("Subcolumns", &subcols_str)])?;
+            } else {
+                w.start_element("XColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Subcolumns", &subcols_str)])?;
+            }
             write_pzfx_markup_element(w, "Title", &[], &xy.x_title)?;
             match &xy.x_mode {
                 XColumnMode::GeneratedSequence { .. } => {
@@ -1364,7 +1448,7 @@ fn write_x_column_if_present(w: &mut XmlWriter, arch: &TableArchetype) -> Result
             w.end_element_named("XColumn")
         }
         TableArchetype::Survival(surv) => {
-            w.start_element("XColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Decimals", "2"), ("Subcolumns", "1")])?;
+            w.start_element("XColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Subcolumns", "1")])?;
             write_pzfx_markup_element(w, "Title", &[], &surv.time_title)?;
             let populated = trimmed_cell_slice_len(&surv.times);
             if populated == 0 {
@@ -1392,29 +1476,29 @@ fn write_y_columns(
     match &ds.archetype {
         TableArchetype::Xy(t) => {
             let need_tail_anchor = t.row_count() > 0 && !xy_reaches_row_count(t);
-            write_dataset_y_columns(w, &t.data_sets, t.y_subcolumn_mode.subcolumn_count(), 2, need_tail_anchor)
+            write_dataset_y_columns(w, &t.data_sets, t.y_subcolumn_mode.subcolumn_count(), need_tail_anchor)
         }
         TableArchetype::Column(t) => {
             let need_tail_anchor = t.row_count() > 0 && !dataset_table_reaches_row_count(&t.row_titles, &t.data_sets, t.row_count());
-            write_dataset_y_columns(w, &t.data_sets, t.subcolumn_mode.subcolumn_count(), 2, need_tail_anchor)
+            write_dataset_y_columns(w, &t.data_sets, t.subcolumn_mode.subcolumn_count(), need_tail_anchor)
         }
         TableArchetype::Grouped(t) => {
             let need_tail_anchor = t.row_count() > 0 && !dataset_table_reaches_row_count(&t.row_titles, &t.data_sets, t.row_count());
-            write_dataset_y_columns(w, &t.data_sets, t.subcolumn_mode.subcolumn_count(), 2, need_tail_anchor)
+            write_dataset_y_columns(w, &t.data_sets, t.subcolumn_mode.subcolumn_count(), need_tail_anchor)
         }
         TableArchetype::Contingency(t) => {
             let need_tail_anchor = t.row_count() > 0 && !dataset_table_reaches_row_count(&t.row_titles, &t.data_sets, t.row_count());
-            write_dataset_y_columns(w, &t.data_sets, 1, 0, need_tail_anchor)
+            write_dataset_y_columns(w, &t.data_sets, 1, need_tail_anchor)
         }
         TableArchetype::Survival(t) => {
             let rows = t.times.len().max(t.cohorts.iter().map(DataSetColumn::row_count).max().unwrap_or(0)).max(t.row_titles.len());
             let x_reaches = trimmed_cell_slice_len(&t.times) >= rows;
             let need_tail_anchor = rows > 0 && !x_reaches && !dataset_table_reaches_row_count(&t.row_titles, &t.cohorts, rows);
-            write_dataset_y_columns(w, &t.cohorts, 1, 0, need_tail_anchor)
+            write_dataset_y_columns(w, &t.cohorts, 1, need_tail_anchor)
         }
         TableArchetype::PartsOfWhole(t) => {
             let need_tail_anchor = t.row_count() > 0 && !dataset_table_reaches_row_count(&t.slice_labels, &t.data_sets, t.row_count());
-            write_dataset_y_columns(w, &t.data_sets, 1, 2, need_tail_anchor)
+            write_dataset_y_columns(w, &t.data_sets, 1, need_tail_anchor)
         }
         TableArchetype::MultipleVariables(mv) => {
             let rows = mv.row_count();
@@ -1422,7 +1506,7 @@ fn write_y_columns(
             let any_var_reaches = mv.variables.iter().any(|v| trimmed_cell_slice_len(&v.cells) >= rows);
             let need_tail_anchor = rows > 0 && !rt_reaches && !any_var_reaches;
             for (v_idx, var) in mv.variables.iter().enumerate() {
-                let decimals_str = clamp_decimals_str(var.display_decimals.unwrap_or(2));
+                let decimals_str = var.display_decimals.map(clamp_decimals_str);
                 let mv_type = if !var.role_inferred {
                     match var.role {
                         VariableRole::Categorical => Some("Categorical"),
@@ -1432,14 +1516,24 @@ fn write_y_columns(
                 } else {
                     None
                 };
-                if let Some(mv_attr) = mv_type {
-                    record_feature_coverage(ds.id.as_str(), "attr:YColumn@MVType", warnings, emitted);
-                    w.start_element(
-                        "YColumn",
-                        &[("Width", DEFAULT_COLUMN_WIDTH), ("Decimals", &decimals_str), ("Subcolumns", "1"), ("MVType", mv_attr)],
-                    )?;
-                } else {
-                    w.start_element("YColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Decimals", &decimals_str), ("Subcolumns", "1")])?;
+                match (decimals_str.as_deref(), mv_type) {
+                    (Some(dec), Some(mv_attr)) => {
+                        record_feature_coverage(ds.id.as_str(), "attr:YColumn@MVType", warnings, emitted);
+                        w.start_element(
+                            "YColumn",
+                            &[("Width", DEFAULT_COLUMN_WIDTH), ("Decimals", dec), ("Subcolumns", "1"), ("MVType", mv_attr)],
+                        )?;
+                    }
+                    (None, Some(mv_attr)) => {
+                        record_feature_coverage(ds.id.as_str(), "attr:YColumn@MVType", warnings, emitted);
+                        w.start_element("YColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Subcolumns", "1"), ("MVType", mv_attr)])?;
+                    }
+                    (Some(dec), None) => {
+                        w.start_element("YColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Decimals", dec), ("Subcolumns", "1")])?;
+                    }
+                    (None, None) => {
+                        w.start_element("YColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Subcolumns", "1")])?;
+                    }
                 }
                 write_pzfx_markup_element(w, "Title", &[], &var.title)?;
                 let populated = if need_tail_anchor && v_idx == 0 { var.cells.len() } else { trimmed_cell_slice_len(&var.cells) };
@@ -1473,7 +1567,7 @@ fn write_y_columns(
             for (g_idx, grp) in nested.groups.iter().enumerate() {
                 let units = grp.biological_unit_count().max(1);
                 let units_str = units.to_string();
-                w.start_element("YColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Decimals", "2"), ("Subcolumns", &units_str)])?;
+                w.start_element("YColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Subcolumns", &units_str)])?;
                 write_pzfx_markup_element(w, "Title", &[], &grp.title)?;
                 let row_count = grp.cells.len();
                 for s in 0..units {
@@ -1530,13 +1624,16 @@ fn write_dataset_y_columns(
     w: &mut XmlWriter,
     cols: &[DataSetColumn],
     subcol_count: usize,
-    default_decimals: u8,
     preserve_tail_rows: bool,
 ) -> Result<(), FormatError> {
     let subs_str = subcol_count.to_string();
     for (c_idx, col) in cols.iter().enumerate() {
-        let dec_str = clamp_decimals_str(col.display_decimals.unwrap_or(default_decimals));
-        w.start_element("YColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Decimals", &dec_str), ("Subcolumns", &subs_str)])?;
+        if let Some(dec) = col.display_decimals {
+            let dec_str = clamp_decimals_str(dec);
+            w.start_element("YColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Decimals", &dec_str), ("Subcolumns", &subs_str)])?;
+        } else {
+            w.start_element("YColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Subcolumns", &subs_str)])?;
+        }
         write_pzfx_markup_element(w, "Title", &[], &col.title)?;
         let row_count = col.row_count();
         for s in 0..subcol_count {
