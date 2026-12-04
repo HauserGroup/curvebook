@@ -4,16 +4,36 @@ use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
-    AnalysisKind, BracketLabelMode, BracketStyle, GraphSheet, GraphSpec, GroupedArrangement, PairwiseBracketSpec, PairwiseComparisonRecord,
-    PairwiseDisplayMode, ProjectDocument, ResultStatus,
+    AnalysisKind, BracketLabelMode, BracketStyle, GraphSheet, GraphSpec, GroupedArrangement, GroupedTable, PairwiseBracketSpec,
+    PairwiseComparisonRecord, PairwiseDisplayMode, ProjectDocument, ResultSheet, ResultStatus,
 };
 use curvebook_palette::Rgba8;
 use curvebook_stats::cld::{CldOptions, compute_cld_from_result_sheet};
 use curvebook_text::{LocaleNumberPolicy, RichText, format_pvalue_label, measure_text_pt};
 
-use super::{CategorySlotItem, ExtractedKind, RenderedSlotBound, gdo_summary_measure, raw_values};
+use super::{CategorySlotItem, ExtractedKind, RenderedSlotBound, gdo_summary_measure, raw_values, row_display_label};
 use crate::scene::{ChartScene, ChartWarning, Path2D, PathCmd, PointPt, PositionedText, ScenePrimitive, StrokePaint, TextAnchor};
 use crate::xy::{compute_central_tendency, expand_doc_text, primary_info_sheet_id};
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CldSlotMeta<'a> {
+    pub(crate) group_key: usize,
+    pub(crate) match_label: &'a str,
+    pub(crate) alt_label: &'a str,
+    pub(crate) row_label: Option<&'a str>,
+    pub(crate) col_label: &'a str,
+    pub(crate) summary_value: Option<f64>,
+    pub(crate) x_pos: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SlotIdentity<'a> {
+    group_key: usize,
+    match_label: &'a str,
+    alt_label: &'a str,
+    row_label: Option<&'a str>,
+    col_label: &'a str,
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedCldSlot {
@@ -53,18 +73,28 @@ pub(super) fn count_active_brackets(graph: &GraphSheet, doc: &ProjectDocument, i
             if res_opt.is_some_and(|res| matches!(res.status, ResultStatus::Failed { .. })) {
                 return false;
             }
+            let needs_result = !matches!(b.label_mode, BracketLabelMode::Custom(_)) || b.hide_if_non_significant;
+            if needs_result
+                && let Some(res) = res_opt
+                && res.analysis.source_sheet_id.as_ref().is_some_and(|src| *src != graph.spec.primary_source_sheet_id)
+            {
+                return false;
+            }
             let rec_opt = res_opt.and_then(|res| find_comparison_record(&res.pairwise_comparisons, b.group_a, b.group_b));
             if b.hide_if_non_significant && !rec_opt.is_some_and(|rec| rec.significant) {
                 return false;
             }
             if !items.is_empty() {
-                let Some(slot_a) = find_item_for_group(items, b.group_a, rec_opt.map(|r| r.label_a.as_str())) else {
+                let Ok((pos_a, pos_b)) = resolve_bracket_slot_indices(items, b, res_opt, rec_opt, |it| SlotIdentity {
+                    group_key: it.group_key,
+                    match_label: it.match_label.as_str(),
+                    alt_label: it.alt_label.as_str(),
+                    row_label: it.row_label.as_deref(),
+                    col_label: it.col_label.as_str(),
+                }) else {
                     return false;
                 };
-                let Some(slot_b) = find_item_for_group(items, b.group_b, rec_opt.map(|r| r.label_b.as_str())) else {
-                    return false;
-                };
-                if matches!(graph.spec.grouped_arrangement, GroupedArrangement::Stacked) && (slot_a.x_pos - slot_b.x_pos).abs() < 1e-6 {
+                if matches!(graph.spec.grouped_arrangement, GroupedArrangement::Stacked) && (items[pos_a].x_pos - items[pos_b].x_pos).abs() < 1e-6 {
                     return false;
                 }
             }
@@ -73,9 +103,177 @@ pub(super) fn count_active_brackets(graph: &GraphSheet, doc: &ProjectDocument, i
         .count()
 }
 
-fn find_item_for_group<'a>(items: &'a [CategorySlotItem], group_idx: usize, label_hint: Option<&str>) -> Option<&'a CategorySlotItem> {
-    let idx = find_matched_index(items, group_idx, label_hint, |it| (it.group_key, it.match_label.as_str(), it.alt_label.as_str()))?;
-    items.get(idx)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BracketSlotMiss {
+    MissingGroup,
+    MarginalMainEffect,
+}
+
+fn grouped_cell_matches(label: &str, r_lbl: &str, c_lbl: &str, format: u8) -> bool {
+    let needle = label.trim();
+    let r = r_lbl.trim();
+    let c = c_lbl.trim();
+    match format {
+        0 => needle == format!("{c} | {r}"),
+        1 => needle == format!("{r} | {c}"),
+        2 => needle == format!("{r}:{c}"),
+        _ => needle == format!("{c}:{r}"),
+    }
+}
+
+fn find_grouped_cell_pair<T>(
+    slice: &[T],
+    label_a: &str,
+    label_b: &str,
+    prefer_row_colon_col: bool,
+    cell_labels: impl Fn(&T) -> Option<(&str, &str)>,
+) -> Option<(usize, usize)> {
+    let la = label_a.trim();
+    let lb = label_b.trim();
+    if la.is_empty() || lb.is_empty() {
+        return None;
+    }
+
+    // 1. Simple-effect pipe format ("cond | target"): require a shared conditioning factor
+    //    when matching pairs so symmetric row/column level names resolve unambiguously.
+    for (same_col, fmt) in [(true, 0_u8), (false, 1_u8)] {
+        for (ia, sa) in slice.iter().enumerate() {
+            let Some((ra, ca)) = cell_labels(sa) else { continue };
+            if !grouped_cell_matches(la, ra, ca, fmt) {
+                continue;
+            }
+            if let Some(ib) = slice.iter().position(|sb| {
+                let Some((rb, cb)) = cell_labels(sb) else { return false };
+                let same_cond = if same_col { ca.trim() == cb.trim() } else { ra.trim() == rb.trim() };
+                same_cond && grouped_cell_matches(lb, rb, cb, fmt)
+            }) {
+                return Some((ia, ib));
+            }
+        }
+    }
+
+    // 2. General pipe or colon cell formats ("row:col" from factorial post-hoc vs "col:row").
+    let formats: [u8; 4] = if prefer_row_colon_col { [2, 3, 0, 1] } else { [3, 2, 0, 1] };
+    for fmt in formats {
+        let pos_a = slice.iter().position(|s| cell_labels(s).is_some_and(|(r, c)| grouped_cell_matches(la, r, c, fmt)));
+        let pos_b = slice.iter().position(|s| cell_labels(s).is_some_and(|(r, c)| grouped_cell_matches(lb, r, c, fmt)));
+        if let (Some(ia), Some(ib)) = (pos_a, pos_b) {
+            return Some((ia, ib));
+        }
+    }
+    None
+}
+
+fn find_grouped_single_cell<T>(
+    slice: &[T],
+    label: &str,
+    prefer_row_colon_col: bool,
+    cell_labels: impl Fn(&T) -> Option<(&str, &str)>,
+) -> Option<usize> {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let formats: [u8; 4] = if prefer_row_colon_col { [2, 3, 0, 1] } else { [3, 2, 0, 1] };
+    for fmt in formats {
+        if let Some(pos) = slice.iter().position(|s| cell_labels(s).is_some_and(|(r, c)| grouped_cell_matches(trimmed, r, c, fmt))) {
+            return Some(pos);
+        }
+    }
+    None
+}
+
+/// Return `true` when both labels of a pairwise comparison resolve to `(row, col)` cells
+/// on `table` (simple-effect or cell-pair comparisons) rather than marginal main effects.
+#[must_use]
+pub fn is_grouped_cell_comparison(table: &GroupedTable, label_a: &str, label_b: &str, prefer_row_colon_col: bool) -> bool {
+    let nrows = table.row_count();
+    let ncols = table.data_sets.len();
+    if nrows == 0 || ncols == 0 {
+        return false;
+    }
+    let mut cells: Vec<(String, String)> = Vec::with_capacity(nrows * ncols);
+    for r in 0..nrows {
+        let r_lbl = row_display_label(&table.row_titles, r);
+        for c in 0..ncols {
+            let c_lbl = table.data_sets.get(c).map_or_else(|| format!("Col {}", c + 1), |d| d.title.clone());
+            cells.push((r_lbl.clone(), c_lbl));
+        }
+    }
+    find_grouped_cell_pair(&cells, label_a, label_b, prefer_row_colon_col, |(r, c)| Some((r.as_str(), c.as_str()))).is_some()
+}
+
+fn is_marginal_label_against_slots<T>(slice: &[T], label: &str, meta: &impl Fn(&T) -> SlotIdentity<'_>) -> bool {
+    let needle = label.trim();
+    if needle.is_empty() {
+        return false;
+    }
+    slice.iter().any(|item| {
+        let id = meta(item);
+        id.col_label.trim() == needle || id.row_label.is_some_and(|rl| rl.trim() == needle)
+    })
+}
+
+fn resolve_bracket_slot_indices<T>(
+    slice: &[T],
+    spec: &PairwiseBracketSpec,
+    res_opt: Option<&ResultSheet>,
+    rec_opt: Option<&PairwiseComparisonRecord>,
+    meta: impl Fn(&T) -> SlotIdentity<'_>,
+) -> Result<(usize, usize), BracketSlotMiss> {
+    let is_grouped = slice.iter().any(|it| meta(it).row_label.is_some());
+    let prefer_row_colon_col = res_opt.is_some_and(|r| matches!(r.analysis.kind, AnalysisKind::FactorialAnova(_)));
+
+    if let Some(rec) = rec_opt {
+        if is_grouped {
+            return find_grouped_cell_pair(slice, &rec.label_a, &rec.label_b, prefer_row_colon_col, |it| {
+                let id = meta(it);
+                id.row_label.map(|r| (r, id.col_label))
+            })
+            .ok_or_else(|| {
+                if is_marginal_label_against_slots(slice, &rec.label_a, &meta) || is_marginal_label_against_slots(slice, &rec.label_b, &meta) {
+                    BracketSlotMiss::MarginalMainEffect
+                } else {
+                    BracketSlotMiss::MissingGroup
+                }
+            });
+        }
+
+        // Non-grouped categorical table: verify group label identity when both sides carry labels.
+        let pos_a = find_ungrouped_slot_for_record(slice, spec.group_a, &rec.label_a, &meta).ok_or(BracketSlotMiss::MissingGroup)?;
+        let pos_b = find_ungrouped_slot_for_record(slice, spec.group_b, &rec.label_b, &meta).ok_or(BracketSlotMiss::MissingGroup)?;
+        return Ok((pos_a, pos_b));
+    }
+
+    // Custom bracket without an upstream comparison record: resolve by slot key.
+    let pos_a = find_matched_index(slice, spec.group_a, None, |it| {
+        let id = meta(it);
+        (id.group_key, id.match_label, id.alt_label)
+    })
+    .ok_or(BracketSlotMiss::MissingGroup)?;
+    let pos_b = find_matched_index(slice, spec.group_b, None, |it| {
+        let id = meta(it);
+        (id.group_key, id.match_label, id.alt_label)
+    })
+    .ok_or(BracketSlotMiss::MissingGroup)?;
+    Ok((pos_a, pos_b))
+}
+
+fn find_ungrouped_slot_for_record<T>(slice: &[T], group_idx: usize, label: &str, meta: &impl Fn(&T) -> SlotIdentity<'_>) -> Option<usize> {
+    let needle = label.trim();
+    if !needle.is_empty() {
+        if let Some(pos) = slice.iter().position(|item| {
+            let id = meta(item);
+            id.match_label.trim() == needle || id.alt_label.trim() == needle || id.col_label.trim() == needle
+        }) {
+            return Some(pos);
+        }
+        // If plotted slots have non-empty labels and none matched, do not silently fall back to index.
+        if slice.iter().any(|item| !meta(item).match_label.trim().is_empty()) {
+            return None;
+        }
+    }
+    slice.iter().position(|item| meta(item).group_key == group_idx)
 }
 
 pub(super) fn find_matched_index<T>(
@@ -125,11 +323,13 @@ pub(crate) fn cld_reserved_top_margin_pt(spec: &GraphSpec) -> f64 {
     (font + offset + 6.0).clamp_or_lo(16.0, 34.0)
 }
 
-fn collect_cld_means_override(res: &curvebook_doc::ResultSheet, slot_metas: &[(usize, &str, &str, Option<f64>, f64)]) -> Option<Vec<(usize, f64)>> {
+fn collect_cld_means_override(res: &ResultSheet, slot_metas: &[CldSlotMeta<'_>]) -> Option<Vec<(usize, f64)>> {
     let needs_override = res.pairwise_comparisons.iter().any(|r| r.estimate_diff.is_none()) || matches!(res.analysis.kind, AnalysisKind::Survival(_));
     if !needs_override {
         return None;
     }
+    let is_grouped = slot_metas.iter().any(|m| m.row_label.is_some());
+    let prefer_row_colon_col = matches!(res.analysis.kind, AnalysisKind::FactorialAnova(_));
     let mut seen: BTreeMap<usize, String> = BTreeMap::new();
     for rec in &res.pairwise_comparisons {
         seen.entry(rec.group_a).or_insert_with(|| rec.label_a.clone());
@@ -137,8 +337,19 @@ fn collect_cld_means_override(res: &curvebook_doc::ResultSheet, slot_metas: &[(u
     }
     let mut out = Vec::new();
     for (idx, lbl) in seen {
-        if let Some(pos) = find_matched_index(slot_metas, idx, Some(lbl.as_str()), |m| (m.0, m.1, m.2))
-            && let Some(mean) = slot_metas[pos].3
+        let pos_opt = if is_grouped {
+            find_grouped_single_cell(slot_metas, lbl.as_str(), prefer_row_colon_col, |m| m.row_label.map(|r| (r, m.col_label)))
+        } else {
+            find_ungrouped_slot_for_record(slot_metas, idx, lbl.as_str(), &|m| SlotIdentity {
+                group_key: m.group_key,
+                match_label: m.match_label,
+                alt_label: m.alt_label,
+                row_label: m.row_label,
+                col_label: m.col_label,
+            })
+        };
+        if let Some(pos) = pos_opt
+            && let Some(mean) = slot_metas[pos].summary_value
             && mean.is_finite()
         {
             out.push((idx, mean));
@@ -149,18 +360,31 @@ fn collect_cld_means_override(res: &curvebook_doc::ResultSheet, slot_metas: &[(u
 
 fn match_cld_assignments_to_slots(
     assignments: &[curvebook_stats::cld::CldGroupAssignment],
-    slot_metas: &[(usize, &str, &str, Option<f64>, f64)],
+    slot_metas: &[CldSlotMeta<'_>],
     grouped_arrangement: GroupedArrangement,
+    prefer_row_colon_col: bool,
     warnings: &mut Vec<ChartWarning>,
 ) -> Option<Vec<ResolvedCldSlot>> {
+    let is_grouped = slot_metas.iter().any(|m| m.row_label.is_some());
     let mut matched_slots: Vec<(usize, f64)> = Vec::new();
     let mut labels = Vec::new();
 
     for assign in assignments {
-        let Some(pos) = find_matched_index(slot_metas, assign.group_index, Some(assign.label.as_str()), |m| (m.0, m.1, m.2)) else {
+        let pos_opt = if is_grouped {
+            find_grouped_single_cell(slot_metas, assign.label.as_str(), prefer_row_colon_col, |m| m.row_label.map(|r| (r, m.col_label)))
+        } else {
+            find_ungrouped_slot_for_record(slot_metas, assign.group_index, assign.label.as_str(), &|m| SlotIdentity {
+                group_key: m.group_key,
+                match_label: m.match_label,
+                alt_label: m.alt_label,
+                row_label: m.row_label,
+                col_label: m.col_label,
+            })
+        };
+        let Some(pos) = pos_opt else {
             continue;
         };
-        let x_pos = slot_metas[pos].4;
+        let x_pos = slot_metas[pos].x_pos;
         if let Some(&(_, prev_x)) = matched_slots.iter().find(|&&(prev_pos, prev_x)| prev_pos == pos || (prev_x - x_pos).abs() < 1e-6) {
             let reason = if matches!(grouped_arrangement, GroupedArrangement::Stacked | GroupedArrangement::Superimposed) {
                 "stacked_cld_guarded"
@@ -171,7 +395,7 @@ fn match_cld_assignments_to_slots(
             return None;
         }
         matched_slots.push((pos, x_pos));
-        labels.push(ResolvedCldSlot { group_key: slot_metas[pos].0, label: assign.label.clone(), letters: assign.letters.clone() });
+        labels.push(ResolvedCldSlot { group_key: slot_metas[pos].group_key, label: assign.label.clone(), letters: assign.letters.clone() });
     }
 
     (!labels.is_empty()).then_some(labels)
@@ -180,7 +404,7 @@ fn match_cld_assignments_to_slots(
 pub(crate) fn resolve_cld_overlay(
     graph: &GraphSheet,
     doc: &ProjectDocument,
-    slot_metas: &[(usize, &str, &str, Option<f64>, f64)],
+    slot_metas: &[CldSlotMeta<'_>],
     warnings: &mut Vec<ChartWarning>,
 ) -> Option<ResolvedCldLabels> {
     if !matches!(
@@ -199,6 +423,18 @@ pub(crate) fn resolve_cld_overlay(
         warnings.push(ChartWarning::new("failed_cld_result", format!("CLD skipped: {detail}")));
         return None;
     }
+    if let Some(res_src) = res.analysis.source_sheet_id.as_ref()
+        && *res_src != graph.spec.primary_source_sheet_id
+    {
+        warnings.push(ChartWarning::new(
+            "mismatched_cld_source",
+            format!(
+                "CLD skipped: result sheet '{}' targets source sheet '{}', not graph source '{}'",
+                cld_spec.result_sheet_id, res_src, graph.spec.primary_source_sheet_id
+            ),
+        ));
+        return None;
+    }
 
     let options = CldOptions { ordering: cld_spec.ordering, uppercase: cld_spec.uppercase, alpha_override: cld_spec.alpha_override };
     let means_override = collect_cld_means_override(res, slot_metas);
@@ -209,18 +445,39 @@ pub(crate) fn resolve_cld_overlay(
             return None;
         }
     };
-    let labels = match_cld_assignments_to_slots(&cld_res.sorted_assignments, slot_metas, graph.spec.grouped_arrangement, warnings)?;
+    let prefer_row_colon_col = matches!(res.analysis.kind, AnalysisKind::FactorialAnova(_));
+    let labels =
+        match_cld_assignments_to_slots(&cld_res.sorted_assignments, slot_metas, graph.spec.grouped_arrangement, prefer_row_colon_col, warnings)?;
     let font_size_pt = if cld_spec.font_size_pt.is_finite() && cld_spec.font_size_pt > 0.0 { cld_spec.font_size_pt } else { 9.5 };
     let offset_pt = if cld_spec.offset_pt.is_finite() && cld_spec.offset_pt >= 0.0 { cld_spec.offset_pt } else { 6.0 };
     Some(ResolvedCldLabels { font_size_pt, offset_pt, color: cld_spec.color, labels })
 }
 
+pub(super) fn find_cld_bound_index<T>(
+    bounds: &[T],
+    group_key: usize,
+    label: &str,
+    meta: impl Fn(&T) -> (usize, &str, &str, Option<&str>, &str),
+) -> Option<usize> {
+    if bounds.iter().any(|b| meta(b).3.is_some()) {
+        return find_grouped_single_cell(bounds, label, false, |b| {
+            let (_, _, _, r, c) = meta(b);
+            r.map(|rl| (rl, c))
+        })
+        .or_else(|| bounds.iter().position(|b| meta(b).0 == group_key));
+    }
+    find_matched_index(bounds, group_key, Some(label), |b| {
+        let (k, l, a, _, _) = meta(b);
+        (k, l, a)
+    })
+}
+
 pub(crate) fn render_cld_labels(scene: &mut ChartScene, graph: &GraphSheet, cld: &ResolvedCldLabels, bounds: &mut [RenderedSlotBound]) {
     let title_floor_y = if graph.spec.title.trim().is_empty() { 4.0 } else { 24.0 };
     for entry in &cld.labels {
-        let Some(pos) =
-            find_matched_index(bounds, entry.group_key, Some(entry.label.as_str()), |b| (b.group_key, b.label.as_str(), b.alt_label.as_str()))
-        else {
+        let Some(pos) = find_cld_bound_index(bounds, entry.group_key, entry.label.as_str(), |b| {
+            (b.group_key, b.label.as_str(), b.alt_label.as_str(), b.row_label.as_deref(), b.col_label.as_str())
+        }) else {
             continue;
         };
         let bound = &mut bounds[pos];
@@ -315,6 +572,21 @@ pub(super) fn resolve_brackets(
             warnings.push(ChartWarning::new("failed_comparison_result", format!("comparison bracket skipped: {detail}")));
             continue;
         }
+        let needs_result = !matches!(spec.label_mode, BracketLabelMode::Custom(_)) || spec.hide_if_non_significant;
+        if needs_result
+            && let Some(res) = res_opt
+            && let Some(res_src) = res.analysis.source_sheet_id.as_ref()
+            && *res_src != graph.spec.primary_source_sheet_id
+        {
+            warnings.push(ChartWarning::new(
+                "mismatched_comparison_source",
+                format!(
+                    "comparison bracket {} vs {} skipped: result sheet '{}' targets source sheet '{}', not graph source '{}'",
+                    spec.group_a, spec.group_b, spec.result_sheet_id, res_src, graph.spec.primary_source_sheet_id
+                ),
+            ));
+            continue;
+        }
         let rec_opt = res_opt.and_then(|res| find_comparison_record(&res.pairwise_comparisons, spec.group_a, spec.group_b));
 
         if spec.hide_if_non_significant {
@@ -329,15 +601,34 @@ pub(super) fn resolve_brackets(
         let Some(label) = build_bracket_label(spec, res_opt, rec_opt, doc, info_id, warnings) else {
             continue;
         };
-        let slot_a_opt = find_slot_for_group(bounds, spec.group_a, rec_opt.map(|r| r.label_a.as_str()));
-        let slot_b_opt = find_slot_for_group(bounds, spec.group_b, rec_opt.map(|r| r.label_b.as_str()));
-        let (Some((idx_a, slot_a)), Some((idx_b, slot_b))) = (slot_a_opt, slot_b_opt) else {
-            warnings.push(ChartWarning::new(
-                "missing_comparison_group",
-                format!("comparison bracket {} vs {} skipped: target group not plotted", spec.group_a, spec.group_b),
-            ));
-            continue;
+        let (idx_a, idx_b) = match resolve_bracket_slot_indices(bounds, spec, res_opt, rec_opt, |b| SlotIdentity {
+            group_key: b.group_key,
+            match_label: b.label.as_str(),
+            alt_label: b.alt_label.as_str(),
+            row_label: b.row_label.as_deref(),
+            col_label: b.col_label.as_str(),
+        }) {
+            Ok(pair) => pair,
+            Err(BracketSlotMiss::MarginalMainEffect) => {
+                let (la, lb) = rec_opt.map_or(("", ""), |r| (r.label_a.as_str(), r.label_b.as_str()));
+                warnings.push(ChartWarning::new(
+                    "marginal_comparison_bracket_skipped",
+                    format!(
+                        "skipped marginal main-effect comparison bracket ({la} vs {lb}): grouped graphs require cell-level simple-effect comparisons"
+                    ),
+                ));
+                continue;
+            }
+            Err(BracketSlotMiss::MissingGroup) => {
+                warnings.push(ChartWarning::new(
+                    "missing_comparison_group",
+                    format!("comparison bracket {} vs {} skipped: target group not plotted", spec.group_a, spec.group_b),
+                ));
+                continue;
+            }
         };
+        let slot_a = &bounds[idx_a];
+        let slot_b = &bounds[idx_b];
         if (slot_a.x_pt - slot_b.x_pt).abs() < 1e-6 {
             if matches!(graph.spec.grouped_arrangement, GroupedArrangement::Stacked) {
                 warnings.push(ChartWarning::new(
@@ -362,6 +653,23 @@ pub(super) fn resolve_brackets(
     out
 }
 
+fn comparison_threshold(res: &ResultSheet) -> f64 {
+    let mult_thresh = match &res.analysis.kind {
+        AnalysisKind::OneWayAnova(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::FactorialAnova(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::NestedComparison(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::Ancova(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::MultipleRowTTests(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => Some(multiplicity.threshold),
+        AnalysisKind::PValueStack(s) => Some(s.threshold),
+        _ => None,
+    };
+    match mult_thresh {
+        Some(t) if t.is_finite() && t > 0.0 && t < 1.0 => t,
+        _ => res.analysis.confidence_level.alpha(),
+    }
+}
+
 fn build_bracket_label(
     spec: &PairwiseBracketSpec,
     res_opt: Option<&curvebook_doc::ResultSheet>,
@@ -380,7 +688,14 @@ fn build_bracket_label(
                 ));
                 return None;
             };
-            Some(RichText::plain(res.analysis.p_value_format.stars(rec.raw_p_or_q)))
+            let alpha = comparison_threshold(res);
+            let mut stars = res.analysis.p_value_format.stars_at_alpha(rec.raw_p_or_q, alpha);
+            if !rec.significant {
+                stars = "ns";
+            } else if stars == "ns" {
+                stars = "*";
+            }
+            Some(RichText::plain(stars))
         }
         BracketLabelMode::NumericPOrQ => {
             let (Some(res), Some(rec)) = (res_opt, rec_opt) else {
@@ -400,11 +715,6 @@ fn build_bracket_label(
             Some(RichText::plain(text))
         }
     }
-}
-
-fn find_slot_for_group<'a>(bounds: &'a [RenderedSlotBound], group_idx: usize, label_hint: Option<&str>) -> Option<(usize, &'a RenderedSlotBound)> {
-    let pos = find_matched_index(bounds, group_idx, label_hint, |b| (b.group_key, b.label.as_str(), b.alt_label.as_str()))?;
-    bounds.get(pos).map(|b| (pos, b))
 }
 
 fn emit_bracket_geometry(primitives: &mut Vec<ScenePrimitive>, br: &ResolvedBracket, bar_y: f64) {

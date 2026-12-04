@@ -700,6 +700,19 @@ impl AxisSpec {
                 });
             }
         }
+        for (idx, pair) in self.segments.windows(2).enumerate() {
+            let [prev, next] = pair else { continue };
+            if let (Some(p_max), Some(n_min)) = (prev.max, next.min)
+                && p_max >= n_min
+            {
+                return Err(DocError::InvalidAxisSegmentOrder { first_index: idx, second_index: idx + 1 });
+            }
+            if let (Some(p_min), Some(n_max)) = (prev.min, next.max)
+                && p_min >= n_max
+            {
+                return Err(DocError::InvalidAxisSegmentOrder { first_index: idx, second_index: idx + 1 });
+            }
+        }
         for thr in &self.thresholds {
             if thr.stroke_width_pt < 0.0 {
                 return Err(DocError::InvalidCellValue {
@@ -1723,6 +1736,12 @@ pub struct GraphSpec {
     /// When `true`, renders a fixed-effect pooled summary diamond on [`DiagnosticPlotKind::ForestPlot`].
     #[serde(default)]
     pub forest_show_pooled_diamond: bool,
+    /// When `true`, retains `(Intercept)` / `Intercept` rows on covariate-regression forest plots.
+    #[serde(default)]
+    pub forest_include_intercept: bool,
+    /// Explicit scale override for [`DiagnosticPlotKind::ForestPlot`] (`Some(true)` = ratio with null line 1, `Some(false)` = difference with null line 0, `None` = auto).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forest_ratio_scale: Option<bool>,
     /// Row/column header display and rotation settings on [`DiagnosticPlotKind::Heatmap`].
     #[serde(default)]
     pub heatmap_labels: HeatmapLabelSpec,
@@ -1885,6 +1904,8 @@ impl GraphSpec {
             legend: LegendSpec::default(),
             orientation: CartesianOrientation::Vertical,
             forest_show_pooled_diamond: is_meta_analysis_forest_table(&sheet.archetype),
+            forest_include_intercept: false,
+            forest_ratio_scale: None,
             heatmap_labels: HeatmapLabelSpec::default(),
             histogram: HistogramSpec::default(),
             estimation_paired_lines: false,
@@ -2412,6 +2433,10 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             #[serde(default)]
             forest_show_pooled_diamond: bool,
             #[serde(default)]
+            forest_include_intercept: bool,
+            #[serde(default)]
+            forest_ratio_scale: Option<bool>,
+            #[serde(default)]
             heatmap_labels: HeatmapLabelSpec,
             #[serde(default)]
             histogram: HistogramSpec,
@@ -2453,6 +2478,8 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             legend: raw.legend,
             orientation: raw.orientation,
             forest_show_pooled_diamond: raw.forest_show_pooled_diamond,
+            forest_include_intercept: raw.forest_include_intercept,
+            forest_ratio_scale: raw.forest_ratio_scale,
             heatmap_labels: raw.heatmap_labels,
             histogram: raw.histogram,
             estimation_paired_lines: raw.estimation_paired_lines,

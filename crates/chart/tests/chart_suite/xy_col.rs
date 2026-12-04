@@ -2507,3 +2507,415 @@ fn xy_hidden_point_override_omits_marker_error_bars_and_line_vertex() -> TestRes
     assert_eq!(spag_segs.len(), 2, "only unhidden replicate trajectory 1 should keep its 2 segments: {spag_segs:?}");
     Ok(())
 }
+
+#[test]
+fn cb_061_fit_summary_skips_retargeted_overlay_from_other_data_sheet() -> TestResult {
+    use curvebook_chart::fit_summary::{FitSummarySpec, extract_fit_summary_entries};
+    use curvebook_chart::{CompileOptions, compile_graph_with_options};
+
+    // Two distinct XY data sheets: fit overlay belongs to `ds_other`, while `gs` plots `ds_primary`.
+    let mut xy1 = XyTable::new(SubcolumnMode::Single, 1, 3)?;
+    let mut xy2 = XyTable::new(SubcolumnMode::Single, 1, 3)?;
+    for i in 0..3 {
+        xy1.set_x_cell(i, Cell::number((i + 1) as f64))?;
+        xy1.data_sets[0].cells[i][0] = Cell::number(2.0 * ((i + 1) as f64));
+        xy2.set_x_cell(i, Cell::number((i + 1) as f64))?;
+        xy2.data_sets[0].cells[i][0] = Cell::number(10.0 * ((i + 1) as f64));
+    }
+    xy1.data_sets[0].title = String::from("PrimaryY");
+    xy2.data_sets[0].title = String::from("PrimaryY");
+    let ds1 = DataSheet::new("ds-p", "Primary", TableArchetype::Xy(xy1))?;
+    let ds2 = DataSheet::new("ds-o", "Other", TableArchetype::Xy(xy2))?;
+
+    let reg_spec = AnalysisSpec::new("res-other", "ds-o", AnalysisKind::LinearRegression(LinearRegressionSpec::default()))?;
+    let rs_other = execute_analysis(&reg_spec, &ds2, &HookContext::default())?;
+
+    let mut gs = GraphSheet::new_uninitialized_for_data("g-fit-sum", &ds1)?;
+    gs.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: SheetId::new("res-other"),
+        sample_segments: 64,
+        show_confidence_band: false,
+        show_prediction_band: false,
+        shaded_ribbon: false,
+    });
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds1)?;
+    doc.add_data_sheet(ds2)?;
+    doc.add_result_sheet(rs_other)?;
+    doc.add_graph_sheet(gs.clone())?;
+
+    let opts = CompileOptions { fit_summary: FitSummarySpec { enabled: true, ..FitSummarySpec::default() } };
+    let scene = compile_graph_with_options(&gs, &doc, &opts)?;
+    assert!(scene.warnings.iter().any(|w| w.code == "mismatched_fitted_curve_source"), "warnings: {:?}", scene.warnings);
+    assert!(extract_fit_summary_entries(&gs, &doc, 4).is_empty(), "fit summary entries must omit retargeted/mismatched overlay");
+    Ok(())
+}
+
+#[test]
+fn cb_108_geometric_mean_sd_and_median_ci_error_bars() -> TestResult {
+    // 1. Geometric mean + SD on [1, 10, 100]: ln = [0, ln(10), 2*ln(10)] -> mu_ln = ln(10), sd_ln = ln(10)
+    //    Bounds = [exp(0), exp(2*ln(10))] = [1.0, 100.0] (symmetric on log/ratio, NOT 10 +/- 54.6).
+    let mut col_geo = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3)?;
+    for (r, v) in [1.0, 10.0, 100.0].into_iter().enumerate() {
+        col_geo.data_sets[0].cells[r][0] = Cell::number(v);
+    }
+    let ds_geo = DataSheet::new("col-geo-err", "Geo", TableArchetype::Column(col_geo))?;
+    let mut gs_geo = GraphSheet::new_uninitialized_for_data("g-geo-err", &ds_geo)?;
+    gs_geo.spec.y_axis.segments[0].scale = AxisScale::Log10;
+    gs_geo.spec.series[0].gdo = GraphicalDataObject::BarWithReplicates {
+        summary: SummaryMeasure::GeometricMean,
+        fill_color: Rgba8::rgb(120, 160, 210),
+        border_color: Rgba8::rgb(40, 60, 80),
+        border_width_pt: 1.0,
+        replicate_overlay: None,
+    };
+    gs_geo.spec.series[0].y_error_bars = Some(ErrorBarSpec {
+        metric: ErrorBarMetric::Sd,
+        direction: ErrorBarDirection::Both,
+        dash_style: LineDashStyle::Solid,
+        stroke_width_pt: 1.5,
+        cap_width_pt: 6.0,
+        color: Some(Rgba8::rgb(20, 20, 20)),
+    });
+    let mut doc_geo = ProjectDocument::default();
+    doc_geo.add_data_sheet(ds_geo)?;
+    doc_geo.add_graph_sheet(gs_geo.clone())?;
+    let sc_geo = compile_graph(&gs_geo, &doc_geo)?;
+    assert!(sc_geo.warnings.is_empty(), "unexpected warnings: {:?}", sc_geo.warnings);
+    // Log10 axis ticks let us check vertical whisker spans symmetric distances around y=10!
+    let mut cap_ys: Vec<f64> = sc_geo
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, stroke: Some(st), clip: Some(_), .. } if st.color == Rgba8::rgb(20, 20, 20) => {
+                if let [PathCmd::MoveTo(a), PathCmd::LineTo(b)] = path.commands.as_slice()
+                    && (a.y - b.y).abs() < 1e-6
+                    && (a.x - b.x).abs() > 2.0
+                {
+                    Some(a.y)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    cap_ys.sort_by(f64::total_cmp);
+    assert_eq!(cap_ys.len(), 2, "expected upper and lower error caps for geometric SD: {cap_ys:?}");
+    let cap_top_y = cap_ys[0];
+    let cap_bot_y = cap_ys[1];
+    // Find bar top (y=10) from the bar fill rect.
+    let bar_top_y = sc_geo
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ScenePrimitive::Path { path, fill: Some(f), clip: Some(_), .. } if f.color == Rgba8::rgb(120, 160, 210) => path
+                .commands
+                .iter()
+                .filter_map(|c| match c {
+                    PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) => Some(pt.y),
+                    _ => None,
+                })
+                .reduce(f64::min),
+            _ => None,
+        })
+        .expect("bar top");
+    assert!(
+        ((bar_top_y - cap_top_y) - (cap_bot_y - bar_top_y)).abs() < 1e-4,
+        "geometric SD on log10 scale must be symmetric around geometric mean 10: top_dist={}, bot_dist={}",
+        bar_top_y - cap_top_y,
+        cap_bot_y - bar_top_y
+    );
+
+    // 2. Median + ConfidenceInterval95 uses exact binomial CI [1, 100]; Median + Sd emits warning & omits whisker.
+    let mut col_med = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 5)?;
+    for (r, v) in [1.0, 2.0, 3.0, 4.0, 100.0].into_iter().enumerate() {
+        col_med.data_sets[0].cells[r][0] = Cell::number(v);
+    }
+    let ds_med = DataSheet::new("col-med-err", "Med", TableArchetype::Column(col_med))?;
+    let mut gs_ci = GraphSheet::new_uninitialized_for_data("g-med-ci", &ds_med)?;
+    gs_ci.spec.series[0].gdo = GraphicalDataObject::BarWithReplicates {
+        summary: SummaryMeasure::Median,
+        fill_color: Rgba8::rgb(120, 160, 210),
+        border_color: Rgba8::rgb(40, 60, 80),
+        border_width_pt: 1.0,
+        replicate_overlay: None,
+    };
+    gs_ci.spec.series[0].y_error_bars = Some(ErrorBarSpec {
+        metric: ErrorBarMetric::ConfidenceInterval95,
+        direction: ErrorBarDirection::Both,
+        dash_style: LineDashStyle::Solid,
+        stroke_width_pt: 1.5,
+        cap_width_pt: 6.0,
+        color: Some(Rgba8::rgb(25, 25, 25)),
+    });
+    let mut doc_med = ProjectDocument::default();
+    doc_med.add_data_sheet(ds_med)?;
+    doc_med.add_graph_sheet(gs_ci.clone())?;
+    let sc_ci = compile_graph(&gs_ci, &doc_med)?;
+    assert!(sc_ci.warnings.is_empty(), "median 95% CI should not warn: {:?}", sc_ci.warnings);
+    let has_ci_caps = sc_ci
+        .primitives
+        .iter()
+        .any(|p| matches!(p, ScenePrimitive::Path { stroke: Some(st), clip: Some(_), .. } if st.color == Rgba8::rgb(25, 25, 25)));
+    assert!(has_ci_caps, "Median + 95% CI must render exact binomial CI whisker");
+
+    gs_ci.spec.series[0].y_error_bars = Some(ErrorBarSpec {
+        metric: ErrorBarMetric::Sd,
+        direction: ErrorBarDirection::Both,
+        dash_style: LineDashStyle::Solid,
+        stroke_width_pt: 1.5,
+        cap_width_pt: 6.0,
+        color: Some(Rgba8::rgb(25, 25, 25)),
+    });
+    let sc_incompat = compile_graph(&gs_ci, &doc_med)?;
+    assert!(sc_incompat.warnings.iter().any(|w| w.code == "incompatible_summary_error_bar"));
+    let has_sd_caps = sc_incompat
+        .primitives
+        .iter()
+        .any(|p| matches!(p, ScenePrimitive::Path { stroke: Some(st), clip: Some(_), .. } if st.color == Rgba8::rgb(25, 25, 25)));
+    assert!(!has_sd_caps, "Median + SD must omit arithmetic SD whisker");
+    Ok(())
+}
+
+#[test]
+fn cb_160_significance_stars_respect_analysis_confidence_level() -> TestResult {
+    let ds = col_sheet("col-cb160", "Confidence Stars", &[("A", &[1.0, 2.0, 3.0]), ("B", &[5.0, 6.0, 7.0])])?;
+    let make_res = |confidence: ConfidenceLevel, significant: bool| -> ResultSheet {
+        let mut spec = AnalysisSpec::new("res-cb160", "col-cb160", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap();
+        spec.confidence_level = confidence;
+        let mut res = ResultSheet::new(spec).unwrap();
+        res.status = ResultStatus::UpToDate;
+        res.pairwise_comparisons.push(PairwiseComparisonRecord {
+            group_a: 0,
+            group_b: 1,
+            label_a: String::from("A"),
+            label_b: String::from("B"),
+            estimate_diff: Some(-4.0),
+            raw_p_or_q: 0.03,
+            is_fdr_q: false,
+            significant,
+        });
+        res
+    };
+
+    let mut gs = GraphSheet::new_uninitialized_for_data("g-cb160", &ds)?;
+    gs.spec.pairwise_display_mode = PairwiseDisplayMode::BracketsOnly;
+    gs.spec.comparisons = vec![PairwiseBracketSpec {
+        result_sheet_id: SheetId::new("res-cb160"),
+        group_a: 0,
+        group_b: 1,
+        style: BracketStyle::Square,
+        label_mode: BracketLabelMode::SummaryStars,
+        hide_if_non_significant: false,
+        stroke_width_pt: 1.0,
+        font_size_pt: 8.5,
+        bracket_step_pt: 14.0,
+    }];
+
+    // At 95% confidence (alpha = 0.05), p = 0.03 -> "*".
+    let mut doc95 = ProjectDocument::default();
+    doc95.add_data_sheet(ds.clone())?;
+    doc95.add_result_sheet(make_res(ConfidenceLevel::DEFAULT_95, true))?;
+    doc95.add_graph_sheet(gs.clone())?;
+    let sc95 = compile_graph(&gs, &doc95)?;
+    assert!(scene_texts(&sc95).iter().any(|t| t == "*"), "95% confidence should render '*': {:?}", scene_texts(&sc95));
+
+    // At 99% confidence (alpha = 0.01), p = 0.03 -> "ns" (not "*").
+    let mut doc99 = ProjectDocument::default();
+    doc99.add_data_sheet(ds)?;
+    doc99.add_result_sheet(make_res(ConfidenceLevel::new(0.99)?, false))?;
+    doc99.add_graph_sheet(gs.clone())?;
+    let sc99 = compile_graph(&gs, &doc99)?;
+    let texts99 = scene_texts(&sc99);
+    assert!(texts99.iter().any(|t| t == "ns"), "99% confidence must render 'ns' for p=0.03: {texts99:?}");
+    assert!(!texts99.iter().any(|t| t == "*"), "99% confidence must not render '*' for p=0.03: {texts99:?}");
+    Ok(())
+}
+
+#[test]
+fn cb_109_presummarized_parametric_iqr_range_and_summary_warnings() -> TestResult {
+    // Mean/SD/N column with (20, 4, 5): requesting IQR or Range error bars or Median summary emits
+    // explicit warnings and never fabricates IQR/Range whiskers from +/-SD.
+    let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::MeanSdN, 1, 1)?;
+    col.data_sets[0].cells[0] = vec![Cell::number(20.0), Cell::number(4.0), Cell::number(5.0)];
+    let ds = DataSheet::new("col-presum-iqr", "Presum", TableArchetype::Column(col))?;
+    let mut gs = GraphSheet::new_uninitialized_for_data("g-presum-iqr", &ds)?;
+    gs.spec.series[0].gdo = GraphicalDataObject::BarWithReplicates {
+        summary: SummaryMeasure::Median,
+        fill_color: Rgba8::rgb(100, 140, 200),
+        border_color: Rgba8::rgb(30, 50, 80),
+        border_width_pt: 1.0,
+        replicate_overlay: None,
+    };
+    gs.spec.series[0].y_error_bars = Some(ErrorBarSpec {
+        metric: ErrorBarMetric::InterquartileRange,
+        direction: ErrorBarDirection::Both,
+        dash_style: LineDashStyle::Solid,
+        stroke_width_pt: 1.5,
+        cap_width_pt: 6.0,
+        color: Some(Rgba8::rgb(22, 22, 22)),
+    });
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds)?;
+    doc.add_graph_sheet(gs.clone())?;
+    let sc_iqr = compile_graph(&gs, &doc)?;
+    assert!(
+        sc_iqr.warnings.iter().any(|w| w.code == "incompatible_summary_error_bar"),
+        "expected incompatible_summary_error_bar for IQR on MeanSdN: {:?}",
+        sc_iqr.warnings
+    );
+    assert!(
+        sc_iqr.warnings.iter().any(|w| w.code == "incompatible_presummarized_summary"),
+        "expected incompatible_presummarized_summary for Median on MeanSdN: {:?}",
+        sc_iqr.warnings
+    );
+    assert!(
+        !sc_iqr
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ScenePrimitive::Path { stroke: Some(st), clip: Some(_), .. } if st.color == Rgba8::rgb(22, 22, 22))),
+        "IQR whisker must be omitted on MeanSdN"
+    );
+    Ok(())
+}
+
+#[test]
+fn cb_110_unclipped_violin_expands_auto_range_and_warns_when_clamped() -> TestResult {
+    let ds = col_sheet("col-cb110", "ViolinAuto", &[("G", &[0.0, 1.0, 2.0, 3.0, 10.0])])?;
+    let mut gs = GraphSheet::new_uninitialized_for_data("g-cb110", &ds)?;
+    gs.spec.series[0].gdo = GraphicalDataObject::Violin {
+        fill_color: Rgba8::rgb(120, 175, 220),
+        stroke_color: Rgba8::rgb(20, 40, 80),
+        clip_to_observed_range: false,
+        show_median_and_quartiles: true,
+        half_violin_with_points: false,
+    };
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds)?;
+    doc.add_graph_sheet(gs.clone())?;
+
+    let sc_auto = compile_graph(&gs, &doc)?;
+    assert!(!sc_auto.warnings.iter().any(|w| w.code == "violin_tails_clamped"), "auto-range should fit unclipped tails: {:?}", sc_auto.warnings);
+    // Violin polygon must stay strictly inside the plot rect (not touching clipped top/bottom edge flatly!).
+    let poly_ys: Vec<f64> = sc_auto
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, fill: Some(f), clip: Some(_), .. } if f.color == Rgba8::rgb(120, 175, 220) => Some(
+                path.commands
+                    .iter()
+                    .filter_map(|c| match c {
+                        PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) => Some(pt.y),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(!poly_ys.is_empty(), "expected violin polygon");
+    let min_py = poly_ys.iter().copied().reduce(f64::min).unwrap();
+    let max_py = poly_ys.iter().copied().reduce(f64::max).unwrap();
+    assert!(
+        min_py > sc_auto.plot_rect_pt.y + 1.0 && max_py < sc_auto.plot_rect_pt.bottom() - 1.0,
+        "auto-ranged violin tails should not hit plot edge flatly: {min_py}..{max_py} vs {:?}",
+        sc_auto.plot_rect_pt
+    );
+
+    // Explicit tight range [0, 10] clamps KDE tails and emits violin_tails_clamped warning.
+    gs.spec.y_axis.segments[0].min = Some(0.0);
+    gs.spec.y_axis.segments[0].max = Some(10.0);
+    let sc_clamped = compile_graph(&gs, &doc)?;
+    assert!(sc_clamped.warnings.iter().any(|w| w.code == "violin_tails_clamped"), "expected violin_tails_clamped warning: {:?}", sc_clamped.warnings);
+    Ok(())
+}
+
+#[test]
+fn cb_133_twelve_long_legend_series_never_overlap_plot_and_skip_hidden_empty() -> TestResult {
+    use curvebook_chart::preflight_check_scene;
+
+    let mut xy = XyTable::new(SubcolumnMode::Single, 12, 4).unwrap();
+    for i in 0..12 {
+        xy.data_sets[i].title = format!("Treatment {} with a fairly long descriptive name (n=6)", i + 1);
+    }
+    for r in 0..4 {
+        xy.x_cells[r][0] = Cell::number((r + 1) as f64);
+        for c in 0..12 {
+            xy.data_sets[c].cells[r][0] = Cell::number(((c + 1) * (r + 1)) as f64);
+        }
+    }
+    let ds = DataSheet::new("ds-12-leg", "Long Legend", TableArchetype::Xy(xy)).unwrap();
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone()).unwrap();
+    let mut gs = GraphSheet::new_uninitialized_for_data("g-12-leg", &ds).unwrap();
+    gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
+    gs.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
+
+    let sc = compile_graph(&gs, &doc)?;
+    let (bx, by, bw, bh) = sc
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ScenePrimitive::Path { path, fill: Some(f), stroke: Some(_), clip: None } if f.color == Rgba8::rgba(255, 255, 255, 235) => {
+                let mut xs = Vec::new();
+                let mut ys = Vec::new();
+                for cmd in &path.commands {
+                    if let PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) = cmd {
+                        xs.push(pt.x);
+                        ys.push(pt.y);
+                    }
+                }
+                let x0 = xs.iter().copied().reduce(f64::min)?;
+                let x1 = xs.iter().copied().reduce(f64::max)?;
+                let y0 = ys.iter().copied().reduce(f64::min)?;
+                let y1 = ys.iter().copied().reduce(f64::max)?;
+                Some((x0, y0, x1 - x0, y1 - y0))
+            }
+            _ => None,
+        })
+        .expect("expected bordered legend rectangle");
+    let pr = sc.plot_rect_pt;
+    let intersects_plot = bx < pr.right() - 0.5 && (bx + bw) > pr.x + 0.5 && by < pr.bottom() - 0.5 && (by + bh) > pr.y + 0.5;
+    assert!(!intersects_plot, "12-series legend ({bx:.1},{by:.1},{bw:.1}x{bh:.1}) must NOT intersect plot {pr:?}");
+    assert!(bx >= 0.0 && bx + bw <= sc.width_pt + 0.5 && by + bh <= sc.height_pt + 0.5, "legend overflowed 360x260 canvas");
+
+    // Series with show_raw_data: false (no overlay) and empty legend_label must produce no legend entries.
+    let mut xy_small = XyTable::new(SubcolumnMode::Single, 3, 3).unwrap();
+    xy_small.data_sets[0].title = String::from("Visible Series");
+    xy_small.data_sets[1].title = String::from("Hidden Raw Series");
+    xy_small.data_sets[2].title = String::from("Unnamed Blank Label");
+    for r in 0..3 {
+        xy_small.x_cells[r][0] = Cell::number((r + 1) as f64);
+        for c in 0..3 {
+            xy_small.data_sets[c].cells[r][0] = Cell::number((r + c + 1) as f64);
+        }
+    }
+    let ds_sm = DataSheet::new("ds-hide-leg", "Hidden Legend", TableArchetype::Xy(xy_small)).unwrap();
+    let mut doc_sm = ProjectDocument::default();
+    doc_sm.add_data_sheet(ds_sm.clone()).unwrap();
+    let mut gs_sm = GraphSheet::new_uninitialized_for_data("g-hide-leg", &ds_sm).unwrap();
+    gs_sm.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
+    gs_sm.spec.series[1].show_raw_data = false;
+    gs_sm.spec.series[2].legend_label = Some(String::new());
+    let sc_sm = compile_graph(&gs_sm, &doc_sm)?;
+    let texts_sm = find_texts(&sc_sm);
+    assert!(texts_sm.iter().any(|t| t == "Visible Series"));
+    assert!(!texts_sm.iter().any(|t| t.contains("Hidden Raw")), "non-drawing series must omit legend: {texts_sm:?}");
+
+    // Tiny canvas forcing legend shrink / overlap surfaces both export warning and preflight issue.
+    gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(140.0, 90.0);
+    let sc_tiny = compile_graph(&gs, &doc)?;
+    assert!(
+        sc_tiny.warnings.iter().any(|w| w.code == "legend_text_shrunk" || w.code == "legend_overlaps_plot"),
+        "expected legend warning on tiny canvas: {:?}",
+        sc_tiny.warnings
+    );
+    let issues = preflight_check_scene(&sc_tiny);
+    assert!(
+        issues.iter().any(|i| i.code == "legend_text_shrunk" || i.code == "legend_overlaps_plot"),
+        "expected legend preflight issue on tiny canvas: {issues:?}"
+    );
+    Ok(())
+}

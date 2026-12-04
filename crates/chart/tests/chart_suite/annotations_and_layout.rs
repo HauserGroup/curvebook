@@ -1244,3 +1244,101 @@ fn embedded_result_table_and_live_table_unified_features() {
     let s_fail = compile_graph(&gs, &doc).expect("compile failed res");
     assert!(!scene_texts(&s_fail).iter().any(|t| t.contains("0.0008")), "failed result must render zero table text");
 }
+
+#[test]
+fn cb_062_cb_123_cb_127_missing_tab_omission_orientation_and_literal_underscores() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, PageOrientation,
+        ProjectDocument, ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId, TableArchetype, TwoGroupSpec,
+    };
+
+    // CB-062: Missing explicit tab omits both Graph EmbeddedResultTable and Layout LiveTable (no substitute first-tab cells!).
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
+    col.data_sets[0].title = String::from("Ctrl_24h");
+    col.data_sets[1].title = String::from("WT_KO_ratio");
+    for r in 0..3 {
+        col.data_sets[0].cells[r][0] = Cell::number(1.0 + (r as f64));
+        col.data_sets[1].cells[r][0] = Cell::number(5.0 + (r as f64));
+    }
+    let ds = DataSheet::new(SheetId::new("ds-62"), "Underscore Data", TableArchetype::Column(col)).unwrap();
+    let tg_spec =
+        AnalysisSpec::new(SheetId::new("res-62"), SheetId::new("ds-62"), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
+    let mut res = ResultSheet::new(tg_spec).unwrap();
+    res.status = ResultStatus::UpToDate;
+    res.tabs = vec![ResultTab {
+        id: String::from("summary"),
+        title: String::from("Unpaired t test"),
+        column_headers: vec![String::from("Metric"), String::from("Value")],
+        row_labels: vec![String::from("P value")],
+        rows: vec![vec![ResultCell::Text(String::from("P value")), ResultCell::Text(String::from("0.3240 ns"))]],
+        footnotes: Vec::new(),
+        kind: ResultTabKind::ParametersAndConfidenceIntervals,
+    }];
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-62"), &ds).unwrap();
+    gs.spec.annotations.push(GraphAnnotation::EmbeddedResultTable {
+        result_sheet_id: SheetId::new("res-62"),
+        tab_id: Some(String::from("bootstrap-ci")),
+        bounds_pt: DocRectPt::new(80.0, 60.0, 180.0, 70.0),
+        selected_rows: None,
+        selected_cols: None,
+        style: EmbeddedTableStyle::default(),
+    });
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone()).unwrap();
+    doc.add_result_sheet(res).unwrap();
+    doc.add_graph_sheet(gs.clone()).unwrap();
+
+    let sc_g = compile_graph(&gs, &doc).expect("compile graph missing tab");
+    assert!(sc_g.warnings.iter().any(|w| w.code == "missing_result_tab"));
+    let texts_g = scene_texts(&sc_g);
+    assert!(!texts_g.iter().any(|t| t.contains("0.3240")), "must not substitute ordinary t-test table: {texts_g:?}");
+
+    // CB-127: Column titles `Ctrl_24h` and `WT_KO_ratio` render literally without losing underscores.
+    assert!(texts_g.iter().any(|t| t == "Ctrl_24h"), "expected literal Ctrl_24h in {texts_g:?}");
+    assert!(texts_g.iter().any(|t| t == "WT_KO_ratio"), "expected literal WT_KO_ratio in {texts_g:?}");
+
+    // CB-062 Layout LiveTable + CB-123 LayoutSpec orientation flips page_size_pt & compiled layout canvas.
+    let mut lspec = LayoutSpec::from_preset(JournalWidthPreset::A4Portrait);
+    lspec.orientation = PageOrientation::Landscape;
+    let lpage = lspec.page_size_pt();
+    assert!(lpage.width > lpage.height && (lpage.width - 841.89).abs() < 0.2, "expected landscape A4 pt, got {lpage:?}");
+    lspec
+        .add_item(LayoutItem::LiveTable {
+            id: String::from("tbl-boot"),
+            source_sheet_id: SheetId::new("res-62"),
+            tab_id: Some(String::from("bootstrap-ci")),
+            bounds_pt: DocRectPt::new(30.0, 30.0, 260.0, 120.0),
+            selected_rows: None,
+            selected_cols: None,
+            style: EmbeddedTableStyle::default(),
+        })
+        .unwrap();
+    let layout = LayoutSheet::new(SheetId::new("lay-62"), "Layout", lspec).unwrap();
+    let sc_l = compile_layout(&layout, &doc).expect("compile layout");
+    assert!(sc_l.width_pt > sc_l.height_pt && (sc_l.width_pt - 841.89).abs() < 0.2);
+    assert!(sc_l.warnings.iter().any(|w| w.code == "missing_result_tab"));
+    let texts_l = scene_texts(&sc_l);
+    assert!(!texts_l.iter().any(|t| t.contains("0.3240")), "layout must not substitute summary table: {texts_l:?}");
+}
+
+#[test]
+fn cb_122_layout_out_of_bounds_emits_warning_and_preflight_issue() {
+    use curvebook_doc::{LayoutItem, LayoutSheet, LayoutSpec};
+
+    let mut lspec = LayoutSpec::default();
+    let page = lspec.page_size_pt();
+    lspec
+        .add_item(LayoutItem::TextCallout {
+            id: String::from("oob-note"),
+            markdown: String::from("Past page edge"),
+            bounds_pt: DocRectPt::new(10.0, page.height - 20.0, 120.0, 100.0),
+            font_size_pt: 10.0,
+        })
+        .unwrap();
+    let layout = LayoutSheet::new(SheetId::new("lay-oob"), "OOB Layout", lspec).unwrap();
+    let doc = ProjectDocument::default();
+    let sc = compile_layout(&layout, &doc).expect("compile OOB layout");
+    assert!(sc.warnings.iter().any(|w| w.code == "layout_item_out_of_bounds"), "expected layout_item_out_of_bounds: {:?}", sc.warnings);
+    let issues = preflight_check_scene(&sc);
+    assert!(issues.iter().any(|i| i.code == "layout_item_out_of_bounds"), "expected preflight issue: {issues:?}");
+}

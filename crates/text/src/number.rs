@@ -89,6 +89,129 @@ pub fn format_axis_tick(value: f64, scale: AxisScale, policy: &LocaleNumberPolic
     format_axis_tick_with_format(clean, scale, style, policy)
 }
 
+/// Format a series of axis tick values using a single shared notation and uniform precision.
+#[must_use]
+pub fn format_axis_tick_series(values: &[f64], scale: AxisScale, policy: &LocaleNumberPolicy) -> Vec<String> {
+    format_axis_tick_series_with_options(values, scale, None, None, policy)
+}
+
+/// Format a series of axis tick values with optional explicit [`AxisTickFormat`] and significant-digit cap.
+#[must_use]
+pub fn format_axis_tick_series_with_options(
+    values: &[f64],
+    scale: AxisScale,
+    forced_format: Option<AxisTickFormat>,
+    max_sig_digits: Option<usize>,
+    policy: &LocaleNumberPolicy,
+) -> Vec<String> {
+    let style = forced_format.unwrap_or_else(|| choose_series_style(values, scale));
+    let sig_frac = match max_sig_digits {
+        Some(n) => n.saturating_sub(1).min(9),
+        None => 9,
+    };
+
+    let shared_dp: usize = match style {
+        AxisTickFormat::Decimal if scale == AxisScale::Linear => values
+            .iter()
+            .filter_map(|&v| {
+                let clean = if v == 0.0 { 0.0 } else { v };
+                if !clean.is_finite() || clean == 0.0 {
+                    return None;
+                }
+                let (digits, exp) = decompose_scientific_abs_with_sig(clean.abs(), sig_frac)?;
+                let frac = ((digits.len() as i32) - 1 - exp).max(0) as usize;
+                Some(frac.min(6))
+            })
+            .max()
+            .unwrap_or(0),
+        AxisTickFormat::ScientificE => values
+            .iter()
+            .filter_map(|&v| {
+                let clean = if v == 0.0 { 0.0 } else { v };
+                if !clean.is_finite() || clean == 0.0 {
+                    return None;
+                }
+                let (digits, _) = decompose_scientific_abs_with_sig(clean.abs(), sig_frac)?;
+                Some(digits.len().saturating_sub(1).min(6))
+            })
+            .max()
+            .unwrap_or(0),
+        _ => 0,
+    };
+
+    values
+        .iter()
+        .map(|&v| {
+            if let Some(special) = format_non_finite(v, policy) {
+                return special;
+            }
+            let clean = if v == 0.0 { 0.0 } else { v };
+            match style {
+                AxisTickFormat::Decimal => {
+                    if scale == AxisScale::Linear {
+                        format_fixed_decimal_dp(clean, shared_dp, sig_frac, policy)
+                    } else if clean == 0.0 {
+                        String::from("0")
+                    } else {
+                        format_decimal_value_sig(clean, sig_frac, -12, 12, policy)
+                    }
+                }
+                AxisTickFormat::Antilog => {
+                    if clean == 0.0 {
+                        String::from("0")
+                    } else {
+                        format_decimal_value_sig(clean, sig_frac, -12, 12, policy)
+                    }
+                }
+                AxisTickFormat::PowerOfTenSuperscript => {
+                    if clean == 0.0 {
+                        String::from("0")
+                    } else {
+                        format_power_of_ten(clean, policy)
+                    }
+                }
+                AxisTickFormat::ScientificE => {
+                    if clean == 0.0 {
+                        String::from("0")
+                    } else {
+                        format_scientific_e_dp(clean, shared_dp, sig_frac, policy)
+                    }
+                }
+                AxisTickFormat::EngineeringSi => {
+                    if clean == 0.0 {
+                        String::from("0")
+                    } else {
+                        format_engineering_si(clean, policy)
+                    }
+                }
+            }
+        })
+        .collect()
+}
+
+fn choose_series_style(values: &[f64], scale: AxisScale) -> AxisTickFormat {
+    let mut has_out_of_band = false;
+    for &v in values {
+        if !v.is_finite() || v == 0.0 {
+            continue;
+        }
+        let abs = v.abs();
+        let outside = match scale {
+            AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln => !(1e-3..1e5).contains(&abs),
+            AxisScale::Linear | AxisScale::Logit(_) | AxisScale::Probit | AxisScale::Reciprocal => !(1e-4..1e6).contains(&abs),
+        };
+        if outside {
+            has_out_of_band = true;
+            break;
+        }
+    }
+    if has_out_of_band {
+        if scale == AxisScale::Log10 { AxisTickFormat::PowerOfTenSuperscript } else { AxisTickFormat::ScientificE }
+    } else {
+        AxisTickFormat::Decimal
+    }
+}
+
 /// Format an axis tick value using an explicit [`AxisTickFormat`] and [`LocaleNumberPolicy`].
 #[must_use]
 pub fn format_axis_tick_with_format(value: f64, _scale: AxisScale, tick_format: AxisTickFormat, policy: &LocaleNumberPolicy) -> String {
@@ -150,7 +273,22 @@ fn format_non_finite(value: f64, policy: &LocaleNumberPolicy) -> Option<String> 
 }
 
 fn decompose_scientific_abs(abs: f64) -> Option<(String, i32)> {
-    let sci = format!("{abs:.9e}");
+    decompose_scientific_abs_with_sig(abs, 9)
+}
+
+fn decompose_scientific_abs_with_sig(abs: f64, sig_frac_digits: usize) -> Option<(String, i32)> {
+    let sci = match sig_frac_digits {
+        0 => format!("{abs:.0e}"),
+        1 => format!("{abs:.1e}"),
+        2 => format!("{abs:.2e}"),
+        3 => format!("{abs:.3e}"),
+        4 => format!("{abs:.4e}"),
+        5 => format!("{abs:.5e}"),
+        6 => format!("{abs:.6e}"),
+        7 => format!("{abs:.7e}"),
+        8 => format!("{abs:.8e}"),
+        _ => format!("{abs:.9e}"),
+    };
     let (mantissa, exp_str) = sci.split_once('e')?;
     let exp = exp_str.parse::<i32>().ok()?;
     let mut digits = String::with_capacity(mantissa.len());
@@ -169,9 +307,13 @@ fn decompose_scientific_abs(abs: f64) -> Option<(String, i32)> {
 }
 
 fn format_decimal_value(value: f64, _sig_digits: usize, min_fixed_exp: i32, max_fixed_exp: i32, policy: &LocaleNumberPolicy) -> String {
+    format_decimal_value_sig(value, 9, min_fixed_exp, max_fixed_exp, policy)
+}
+
+fn format_decimal_value_sig(value: f64, sig_frac_digits: usize, min_fixed_exp: i32, max_fixed_exp: i32, policy: &LocaleNumberPolicy) -> String {
     let is_neg = value.is_sign_negative();
     let abs = value.abs();
-    let Some((digits, exp)) = decompose_scientific_abs(abs) else {
+    let Some((digits, exp)) = decompose_scientific_abs_with_sig(abs, sig_frac_digits) else {
         return String::from("NaN");
     };
     if exp < min_fixed_exp || exp > max_fixed_exp {
@@ -179,6 +321,34 @@ fn format_decimal_value(value: f64, _sig_digits: usize, min_fixed_exp: i32, max_
     }
 
     let (int_digits, frac_digits) = place_decimal_digits(&digits, exp);
+    assemble_decimal(is_neg, &int_digits, &frac_digits, policy)
+}
+
+fn format_fixed_decimal_dp(value: f64, dp: usize, sig_frac_digits: usize, policy: &LocaleNumberPolicy) -> String {
+    if value == 0.0 {
+        if dp == 0 {
+            return String::from("0");
+        }
+        let mut out = String::with_capacity(dp + 2);
+        out.push('0');
+        out.push(policy.decimal_separator);
+        for _ in 0..dp {
+            out.push('0');
+        }
+        return out;
+    }
+    let is_neg = value.is_sign_negative();
+    let abs = value.abs();
+    let Some((digits, exp)) = decompose_scientific_abs_with_sig(abs, sig_frac_digits) else {
+        return String::from("NaN");
+    };
+    let (int_digits, mut frac_digits) = place_decimal_digits(&digits, exp);
+    while frac_digits.len() < dp {
+        frac_digits.push('0');
+    }
+    if frac_digits.len() > dp {
+        frac_digits.truncate(dp);
+    }
     assemble_decimal(is_neg, &int_digits, &frac_digits, policy)
 }
 
@@ -273,12 +443,26 @@ fn format_power_of_ten(value: f64, policy: &LocaleNumberPolicy) -> String {
 }
 
 fn format_scientific_e(value: f64, policy: &LocaleNumberPolicy) -> String {
-    let is_neg = value.is_sign_negative();
-    let abs = value.abs();
-    let Some((digits, exp)) = decompose_scientific_abs(abs) else {
+    let Some((digits, _)) = decompose_scientific_abs(value.abs()) else {
         return String::from("NaN");
     };
-    let (int_digits, frac_digits) = place_decimal_digits(&digits, 0);
+    let dp = digits.len().saturating_sub(1);
+    format_scientific_e_dp(value, dp, 9, policy)
+}
+
+fn format_scientific_e_dp(value: f64, mantissa_dp: usize, sig_frac_digits: usize, policy: &LocaleNumberPolicy) -> String {
+    let is_neg = value.is_sign_negative();
+    let abs = value.abs();
+    let Some((digits, exp)) = decompose_scientific_abs_with_sig(abs, sig_frac_digits) else {
+        return String::from("NaN");
+    };
+    let (int_digits, mut frac_digits) = place_decimal_digits(&digits, 0);
+    while frac_digits.len() < mantissa_dp {
+        frac_digits.push('0');
+    }
+    if frac_digits.len() > mantissa_dp {
+        frac_digits.truncate(mantissa_dp);
+    }
     let mut out = String::new();
     if is_neg {
         out.push_str(&policy.minus_sign);

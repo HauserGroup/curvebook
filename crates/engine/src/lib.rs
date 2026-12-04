@@ -188,6 +188,11 @@ impl From<DocError> for EngineError {
                 (ErrorCode::BadInput, Some(json!({ "percent": percent })), Some("Specify a confidence level strictly between 0 and 100."))
             }
             DocError::InvalidAxisSegments { count } => (ErrorCode::BadInput, Some(json!({ "count": count })), Some("Provide 1 to 3 axis segments.")),
+            DocError::InvalidAxisSegmentOrder { first_index, second_index } => (
+                ErrorCode::BadInput,
+                Some(json!({ "first_segment": first_index, "second_segment": second_index })),
+                Some("Ensure broken axis segment ranges are strictly increasing and non-overlapping."),
+            ),
             DocError::IncompatibleRetargetTable { analysis_title, target_kind } => (
                 ErrorCode::BadInput,
                 Some(json!({ "analysis_title": analysis_title, "target_kind": format!("{target_kind:?}") })),

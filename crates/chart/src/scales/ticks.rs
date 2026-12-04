@@ -10,11 +10,12 @@ use curvebook_doc::{AdditionalTick, ProjectDocument, SheetId, TickDirection, Tic
 use curvebook_math::SafeClamp;
 use curvebook_math::{AxisScale, LogitDomain};
 use curvebook_palette::{LineDashStyle, Rgba8};
-use curvebook_text::{LocaleNumberPolicy, RichText, expand_template_hooks, parse_markup};
+use curvebook_text::number::AxisTickFormat;
+use curvebook_text::{LocaleNumberPolicy, RichText, expand_template_hooks, format_axis_tick_series_with_options, measure_text_pt, parse_markup};
 
 use super::MAX_TICKS_PER_SEGMENT;
 use super::mapping::{AxisMapping, scale_inverse, scale_transform};
-use super::segments::{ResolvedAxis, ResolvedSegment};
+use super::segments::{AxisOrientation, ResolvedAxis, ResolvedSegment};
 use crate::scene::{ChartWarning, LineCap, LineJoin, Path2D, PointPt, PositionedText, ScenePrimitive, StrokePaint, TextAnchor};
 
 const SI_PREFIXES: [&str; 17] = ["y", "z", "a", "f", "p", "n", "\u{00B5}", "m", "", "k", "M", "G", "T", "P", "E", "Z", "Y"];
@@ -81,9 +82,10 @@ pub fn compute_axis_ticks(axis: &ResolvedAxis, config: TickComputeConfig<'_>) ->
 /// Compute all major and minor ticks across all segments of `axis`, emitting capping warnings.
 #[must_use]
 pub fn compute_axis_ticks_with_warnings(axis: &ResolvedAxis, config: TickComputeConfig<'_>, warnings: &mut Vec<ChartWarning>) -> Vec<AxisTick> {
+    let is_horizontal = axis.orientation == AxisOrientation::Horizontal;
     let mut out = Vec::new();
     for seg in &axis.segments {
-        let mut seg_ticks = compute_segment_ticks_with_warnings(seg, config, warnings);
+        let mut seg_ticks = compute_segment_ticks_for_orientation(seg, is_horizontal, config, warnings);
         out.append(&mut seg_ticks);
     }
     out
@@ -126,20 +128,27 @@ pub(crate) fn compute_segment_tick_values(
 /// Compute major and minor ticks for a single [`ResolvedSegment`], recording tick capping warnings.
 #[must_use]
 pub fn compute_segment_ticks_with_warnings(seg: &ResolvedSegment, config: TickComputeConfig<'_>, warnings: &mut Vec<ChartWarning>) -> Vec<AxisTick> {
+    compute_segment_ticks_for_orientation(seg, true, config, warnings)
+}
+
+fn compute_segment_ticks_for_orientation(
+    seg: &ResolvedSegment,
+    is_horizontal: bool,
+    config: TickComputeConfig<'_>,
+    warnings: &mut Vec<ChartWarning>,
+) -> Vec<AxisTick> {
     if let TickLabelFormat::Categorical(_) = config.tick_format
         && let Some(cat_ticks) = config.categorical_ticks
     {
         return compute_categorical_ticks(seg, cat_ticks);
     }
 
-    let (majors, minors) = compute_segment_tick_values(seg, None, config.auto_log_minor_ticks, warnings);
+    let (majors, minors) =
+        compute_segment_major_ticks_with_labels(seg, is_horizontal, 0.0, config.tick_format, config.policy, config.auto_log_minor_ticks, warnings);
 
     let mut ticks = Vec::with_capacity(majors.len() + minors.len());
-    for val in majors {
-        if let Some(coord_pt) = seg.mapping().map_value(val, seg.span_start_pt, seg.span_end_pt) {
-            let label = format_tick_rich(val, seg.scale, config.tick_format, config.policy);
-            ticks.push(AxisTick { segment_index: seg.segment_index, value: val, coord_pt, kind: TickKind::Major, label: Some(label) });
-        }
+    for (val, coord_pt, label) in majors {
+        ticks.push(AxisTick { segment_index: seg.segment_index, value: val, coord_pt, kind: TickKind::Major, label: Some(label) });
     }
     for val in minors {
         if let Some(coord_pt) = seg.mapping().map_value(val, seg.span_start_pt, seg.span_end_pt) {
@@ -147,6 +156,56 @@ pub fn compute_segment_ticks_with_warnings(seg: &ResolvedSegment, config: TickCo
         }
     }
     ticks
+}
+
+pub(crate) fn compute_segment_major_ticks_with_labels(
+    seg: &ResolvedSegment,
+    is_horizontal: bool,
+    tick_angle_deg: f64,
+    tick_format: TickLabelFormat,
+    policy: &LocaleNumberPolicy,
+    auto_log_minor_ticks: bool,
+    warnings: &mut Vec<ChartWarning>,
+) -> (Vec<(f64, f64, RichText)>, Vec<f64>) {
+    let (majors, minors) = compute_segment_tick_values(seg, None, auto_log_minor_ticks, warnings);
+    let labels = format_tick_series_rich(&majors, seg.scale, tick_format, policy);
+    let mut mapped: Vec<(f64, f64, RichText)> = majors
+        .into_iter()
+        .zip(labels)
+        .filter_map(|(val, rich)| seg.mapping().map_value(val, seg.span_start_pt, seg.span_end_pt).map(|coord_pt| (val, coord_pt, rich)))
+        .collect();
+    if matches!(seg.scale, AxisScale::Ln | AxisScale::Reciprocal) && mapped.len() > 2 {
+        mapped = thin_overlapping_major_ticks(mapped, is_horizontal, tick_angle_deg);
+    }
+    (mapped, minors)
+}
+
+fn tick_half_clearance_pt(label: &RichText, is_horizontal: bool, tick_angle_deg: f64) -> f64 {
+    if !is_horizontal || tick_angle_deg.abs() > 15.0 { 5.5 } else { 0.5 * measure_text_pt(label, 8.5).width_pt + 2.5 }
+}
+
+fn thin_overlapping_major_ticks(mut items: Vec<(f64, f64, RichText)>, is_horizontal: bool, tick_angle_deg: f64) -> Vec<(f64, f64, RichText)> {
+    items.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut kept: Vec<(f64, f64, RichText, f64)> = Vec::with_capacity(items.len());
+    let last_idx = items.len().saturating_sub(1);
+    for (idx, (val, coord, rich)) in items.into_iter().enumerate() {
+        let half = tick_half_clearance_pt(&rich, is_horizontal, tick_angle_deg);
+        let fits_last = |kept: &[(f64, f64, RichText, f64)]| -> bool {
+            kept.last().is_none_or(|&(_, prev_c, _, prev_h)| (coord - prev_c).abs() >= prev_h + half)
+        };
+        if fits_last(&kept) {
+            kept.push((val, coord, rich, half));
+        } else if idx == last_idx && kept.len() >= 2 {
+            // Preserve the far endpoint label by dropping only the penultimate neighbor if safe.
+            let popped = kept.pop();
+            if fits_last(&kept) {
+                kept.push((val, coord, rich, half));
+            } else if let Some(prev) = popped {
+                kept.push(prev);
+            }
+        }
+    }
+    kept.into_iter().map(|(v, c, r, _)| (v, c, r)).collect()
 }
 
 /// Resolved custom [`AdditionalTick`] projected onto an active axis segment.
@@ -355,7 +414,7 @@ fn compute_categorical_ticks(seg: &ResolvedSegment, cat_ticks: &[CategoricalTick
                 value: ct.value,
                 coord_pt,
                 kind: TickKind::Major,
-                label: Some(parse_markup(&ct.label)),
+                label: Some(RichText::plain(&ct.label)),
             });
         }
     }
@@ -846,28 +905,54 @@ fn candidate_prob_ticks(seg: &ResolvedSegment, candidates: &[f64], target_major:
     }
 }
 
+#[allow(clippy::cast_possible_truncation)]
+fn generate_reciprocal_125_candidates(lo: f64, hi: f64, multipliers: &[f64]) -> Vec<f64> {
+    if !lo.is_finite() || !hi.is_finite() || lo == 0.0 || hi == 0.0 || lo.signum() != hi.signum() || lo >= hi {
+        return Vec::new();
+    }
+    let sign = lo.signum();
+    let abs_lo = lo.abs().min(hi.abs());
+    let abs_hi = lo.abs().max(hi.abs());
+    let exp_lo = abs_lo.log10().floor() as i32 - 1;
+    let exp_hi = abs_hi.log10().ceil() as i32 + 1;
+    let lo_tol = lo - 1e-12 * lo.abs().max(1.0);
+    let hi_tol = hi + 1e-12 * hi.abs().max(1.0);
+    let mut out = Vec::new();
+    for exp in exp_lo..=exp_hi {
+        let pow = 10.0_f64.powi(exp);
+        if !pow.is_finite() || pow <= 0.0 {
+            continue;
+        }
+        for &m in multipliers {
+            let v = sign * m * pow;
+            if v.is_finite() && v >= lo_tol && v <= hi_tol && out.len() < MAX_TICKS_PER_SEGMENT {
+                out.push(v);
+            }
+        }
+    }
+    out.sort_by(|a, b| a.total_cmp(b));
+    out
+}
+
 fn reciprocal_major_minor(seg: &ResolvedSegment, target_major: usize, warnings: &mut Vec<ChartWarning>) -> (Vec<f64>, Vec<f64>) {
-    let (Some(t0), Some(t1)) = (scale_transform(seg.scale, seg.domain_min), scale_transform(seg.scale, seg.domain_max)) else {
+    if scale_transform(seg.scale, seg.domain_min).is_none() || scale_transform(seg.scale, seg.domain_max).is_none() {
         return (Vec::new(), Vec::new());
-    };
-    let t_lo = t0.min(t1);
-    let t_hi = t0.max(t1);
-    let temp_seg = ResolvedSegment {
-        segment_index: seg.segment_index,
-        domain_min: t_lo,
-        domain_max: t_hi,
-        scale: AxisScale::Linear,
-        length_fraction: seg.length_fraction,
-        span_start_pt: seg.span_start_pt,
-        span_end_pt: seg.span_end_pt,
-        major_tick_interval: None,
-        minor_ticks_per_interval: seg.minor_ticks_per_interval,
-        auto_log_minor_ticks: seg.auto_log_minor_ticks,
-    };
-    let (t_majors, t_minors) = linear_major_minor(&temp_seg, target_major, warnings);
-    let majors: Vec<f64> = t_majors.into_iter().filter_map(|t| scale_inverse(AxisScale::Reciprocal, t)).collect();
-    let minors: Vec<f64> = t_minors.into_iter().filter_map(|t| scale_inverse(AxisScale::Reciprocal, t)).collect();
-    if majors.len() >= 2 { (majors, minors) } else { linear_fallback_without_interval(seg, target_major, warnings) }
+    }
+    let lo = seg.domain_min.min(seg.domain_max);
+    let hi = seg.domain_min.max(seg.domain_max);
+    let mut majors = generate_reciprocal_125_candidates(lo, hi, &[1.0, 2.0, 5.0]);
+    if majors.len() < 3 {
+        let denser = generate_reciprocal_125_candidates(lo, hi, &[1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0]);
+        if denser.len() > majors.len() {
+            majors = denser;
+        }
+    }
+    if majors.len() >= 2 {
+        let minors = compute_transformed_prob_minors(seg, &majors);
+        (majors, minors)
+    } else {
+        linear_fallback_without_interval(seg, target_major.min(5), warnings)
+    }
 }
 
 fn linear_fallback_without_interval(seg: &ResolvedSegment, target_major: usize, warnings: &mut Vec<ChartWarning>) -> (Vec<f64>, Vec<f64>) {
@@ -904,6 +989,79 @@ pub(crate) fn format_tick_markup(value: f64, scale: AxisScale, format: TickLabel
         }
         TickLabelFormat::EngineeringSi => format_engineering_si(clean, policy),
         TickLabelFormat::AbsoluteDecimal => curvebook_text::format_axis_tick(clean.abs(), scale, policy),
+    }
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn format_ln_epower_markup(value: f64, policy: &LocaleNumberPolicy) -> Option<String> {
+    if !value.is_finite() || value <= 0.0 {
+        return None;
+    }
+    let ln_v = value.ln();
+    let k = ln_v.round();
+    if (ln_v - k).abs() > 1e-7 || k.abs() > 100.0 {
+        return None;
+    }
+    let k_int = k as i32;
+    Some(match k_int {
+        0 => String::from("1"),
+        1 => String::from("e"),
+        _ => format!("e<sup>{}</sup>", format_signed_int(k_int, policy)),
+    })
+}
+
+/// Format an axis's tick series into [`RichText`] using one shared notation and precision.
+#[must_use]
+pub fn format_tick_series_rich(values: &[f64], scale: AxisScale, format: TickLabelFormat, policy: &LocaleNumberPolicy) -> Vec<RichText> {
+    let cleaned: Vec<f64> = values.iter().map(|&v| if v.is_finite() { clean_zero(v) } else { v }).collect();
+    let sig_cap = if matches!(scale, AxisScale::Ln | AxisScale::Reciprocal) { Some(4) } else { None };
+    match format {
+        TickLabelFormat::Decimal | TickLabelFormat::Categorical(_) => {
+            if scale == AxisScale::Ln && cleaned.iter().filter(|v| v.is_finite()).all(|&v| format_ln_epower_markup(v, policy).is_some()) {
+                return cleaned
+                    .iter()
+                    .map(|&v| match format_ln_epower_markup(v, policy) {
+                        Some(m) => parse_markup(&m),
+                        None => RichText::plain("NaN"),
+                    })
+                    .collect();
+            }
+            format_axis_tick_series_with_options(&cleaned, scale, None, sig_cap, policy)
+                .into_iter()
+                .map(|s| if s.contains("^{") { parse_markup(&s) } else { RichText::plain(s) })
+                .collect()
+        }
+        TickLabelFormat::AbsoluteDecimal => {
+            let abs_vals: Vec<f64> = cleaned.iter().map(|&v| if v.is_finite() { v.abs() } else { v }).collect();
+            format_axis_tick_series_with_options(&abs_vals, scale, None, sig_cap, policy)
+                .into_iter()
+                .map(|s| if s.contains("^{") { parse_markup(&s) } else { RichText::plain(s) })
+                .collect()
+        }
+        TickLabelFormat::PowerOfTenSuperscript => cleaned
+            .iter()
+            .map(|&v| if v.is_finite() { parse_markup(&format_power_of_ten_markup(v, policy)) } else { RichText::plain("NaN") })
+            .collect(),
+        TickLabelFormat::ScientificE => format_axis_tick_series_with_options(&cleaned, scale, Some(AxisTickFormat::ScientificE), sig_cap, policy)
+            .into_iter()
+            .map(RichText::plain)
+            .collect(),
+        TickLabelFormat::Antilog => {
+            let antilog_vals: Vec<f64> = cleaned
+                .iter()
+                .map(|&v| match scale {
+                    AxisScale::Linear if v.is_finite() && v.abs() <= 300.0 => 10.0_f64.powf(v),
+                    _ => v,
+                })
+                .collect();
+            format_axis_tick_series_with_options(&antilog_vals, AxisScale::Log10, None, sig_cap, policy)
+                .into_iter()
+                .map(|s| if s.contains("^{") { parse_markup(&s) } else { RichText::plain(s) })
+                .collect()
+        }
+        TickLabelFormat::EngineeringSi => {
+            cleaned.iter().map(|&v| RichText::plain(if v.is_finite() { format_engineering_si(v, policy) } else { String::from("NaN") })).collect()
+        }
     }
 }
 

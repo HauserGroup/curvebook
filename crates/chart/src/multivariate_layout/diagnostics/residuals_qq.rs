@@ -114,7 +114,6 @@ struct QqPlotConfig {
     empty_msg: &'static str,
     default_x_title: &'static str,
     default_y_title: &'static str,
-    replace_empty_titles: bool,
     fallback_identity_line: bool,
     x_summary_label: &'static str,
     y_summary_label: &'static str,
@@ -136,7 +135,7 @@ fn compile_qq_plot(
     let ((x_min, x_max), (y_min, y_max)) = diag_points_xy_extents(&pts);
     let x_pad = (x_max - x_min).max(1.0) * 0.1;
     let y_pad = (y_max - y_min).max(1.0) * 0.1;
-    let frame_graph = apply_default_axis_titles(graph, cfg.default_x_title, cfg.default_y_title, cfg.replace_empty_titles);
+    let frame_graph = apply_default_axis_titles(graph, cfg.default_x_title, cfg.default_y_title, true);
 
     let (x_axis, y_axis) =
         layout_diag_xy_frame(scene, &frame_graph, doc, (x_min - x_pad, x_max + x_pad), (y_min - y_pad, y_max + y_pad), PlotMarginConfig::default());
@@ -195,7 +194,6 @@ pub(in crate::multivariate_layout) fn compile_normal_qq_plot(
             empty_msg: "at least 3 finite observations required for Normal Q-Q plot",
             default_x_title: "Theoretical Normal Quantiles",
             default_y_title: "Sample Quantiles",
-            replace_empty_titles: false,
             fallback_identity_line: false,
             x_summary_label: "Theoretical",
             y_summary_label: "Sample",
@@ -224,7 +222,6 @@ pub(in crate::multivariate_layout) fn compile_lognormal_qq_plot(
             empty_msg: "at least 3 finite strictly positive observations required for Lognormal Q-Q plot",
             default_x_title: "Theoretical Lognormal Quantiles (ln)",
             default_y_title: "Sample Quantiles ln(Y)",
-            replace_empty_titles: true,
             fallback_identity_line: true,
             x_summary_label: "Expected ln",
             y_summary_label: "Observed ln",
@@ -400,7 +397,8 @@ fn extract_qq_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut V
             }
         };
 
-        if let (Some(ec), Some(oc)) = (xc, yc) {
+        let is_descriptive = matches!(res.analysis.kind, AnalysisKind::DescriptiveStats(_));
+        if !is_descriptive && let (Some(ec), Some(oc)) = (xc, yc) {
             if let Some(pts) = extract_qq_pairs_from_tab(tab, ec, oc, &ctx, |v| v) {
                 return pts;
             }

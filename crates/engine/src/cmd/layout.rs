@@ -400,6 +400,7 @@ pub(crate) fn exec_layout_set_spec(ctx: &mut Ctx<'_>, params: LayoutSetSpecParam
 
     let page_pt = spec.page_size_pt();
     let items_len = spec.items.len();
+    let oob_warnings = collect_layout_out_of_bounds_warnings(&spec);
     let layout_mut = require_layout_sheet_mut(doc, &id)?;
     layout_mut.spec = spec;
     if let Some(title) = params.title {
@@ -410,7 +411,8 @@ pub(crate) fn exec_layout_set_spec(ctx: &mut Ctx<'_>, params: LayoutSetSpecParam
         "layout.setSpec",
         format!("updated layout spec on `{id}`"),
         json!({ "sheet_id": id.as_str(), "items_count": items_len, "width_pt": page_pt.width, "height_pt": page_pt.height }),
-    ))
+    )
+    .with_warnings(oob_warnings))
 }
 
 pub(crate) fn exec_layout_add_panel(ctx: &mut Ctx<'_>, params: LayoutAddPanelParams) -> Result<CommandOutcome, EngineError> {
@@ -499,6 +501,7 @@ pub(crate) fn exec_layout_add_panel(ctx: &mut Ctx<'_>, params: LayoutAddPanelPar
     let mut candidate_spec = require_layout_sheet(doc, &id)?.spec.clone();
     candidate_spec.add_item(item).map_err(DocError::from)?;
     validate_layout_spec_in_doc(doc, &id, &candidate_spec)?;
+    let oob_warnings = collect_layout_out_of_bounds_warnings(&candidate_spec);
     let layout_mut = require_layout_sheet_mut(doc, &id)?;
     layout_mut.spec = candidate_spec;
     let panel_count = layout_mut.spec.items.len();
@@ -507,7 +510,8 @@ pub(crate) fn exec_layout_add_panel(ctx: &mut Ctx<'_>, params: LayoutAddPanelPar
         "layout.addPanel",
         format!("added panel to layout `{id}`"),
         json!({ "sheet_id": id.as_str(), "panel_index": panel_count - 1, "panel_count": panel_count, "bounds_pt": bounds_pt }),
-    ))
+    )
+    .with_warnings(oob_warnings))
 }
 
 pub(crate) fn exec_layout_align_origins(ctx: &mut Ctx<'_>, params: LayoutAlignOriginsParams) -> Result<CommandOutcome, EngineError> {
@@ -613,6 +617,32 @@ fn validate_scale_percent_range(p: f64) -> Result<(), EngineError> {
         return Err(bad_input_ptr("/percent", "`percent` must be finite and in [5.0, 500.0]"));
     }
     Ok(())
+}
+
+fn collect_layout_out_of_bounds_warnings(spec: &LayoutSpec) -> Vec<String> {
+    let page = spec.page_size_pt();
+    let mut warnings = Vec::new();
+    for item in &spec.items {
+        let b = match item {
+            LayoutItem::LiveGraph { bounds_pt, .. }
+            | LayoutItem::LiveTable { bounds_pt, .. }
+            | LayoutItem::TextCallout { bounds_pt, .. }
+            | LayoutItem::EmbeddedImage { bounds_pt, .. } => *bounds_pt,
+        };
+        if b.x < -0.5 || b.y < -0.5 || b.x + b.width > page.width + 0.5 || b.y + b.height > page.height + 0.5 {
+            warnings.push(format!(
+                "layout_item_out_of_bounds: layout item '{}' ({:.1},{:.1} {:.1}x{:.1} pt) extends outside page bounds ({:.1}x{:.1} pt)",
+                item.id(),
+                b.x,
+                b.y,
+                b.width,
+                b.height,
+                page.width,
+                page.height
+            ));
+        }
+    }
+    warnings
 }
 
 fn layout_item_id(item: &LayoutItem) -> &str {
@@ -727,6 +757,7 @@ pub(crate) fn exec_layout_equalize_scaling(ctx: &mut Ctx<'_>, params: LayoutEqua
     }
 
     validate_layout_spec_in_doc(doc, &id, &candidate_spec)?;
+    let oob_warnings = collect_layout_out_of_bounds_warnings(&candidate_spec);
     require_layout_sheet_mut(&mut ctx.session.doc, &id)?.spec = candidate_spec;
 
     Ok(CommandOutcome::mutated(
@@ -737,7 +768,8 @@ pub(crate) fn exec_layout_equalize_scaling(ctx: &mut Ctx<'_>, params: LayoutEqua
             "target_plot_width_pt": target_plot_w,
             "panels": summary_panels,
         }),
-    ))
+    )
+    .with_warnings(oob_warnings))
 }
 
 pub(crate) fn exec_layout_reorder_panel(ctx: &mut Ctx<'_>, params: LayoutReorderPanelParams) -> Result<CommandOutcome, EngineError> {
@@ -935,7 +967,17 @@ fn apply_layout_spec_fields(spec: &mut LayoutSpec, fields: &LayoutSpecFieldsPara
         spec.height = h;
     }
     if let Some(ref ori) = fields.orientation {
-        spec.orientation = parse_page_orientation(ori)?;
+        let parsed = parse_page_orientation(ori)?;
+        spec.orientation = parsed;
+        if fields.width.is_none() && fields.height.is_none() {
+            let should_swap = match parsed {
+                PageOrientation::Portrait => spec.width > spec.height,
+                PageOrientation::Landscape => spec.height > spec.width,
+            };
+            if should_swap {
+                std::mem::swap(&mut spec.width, &mut spec.height);
+            }
+        }
     }
     match &fields.grid_template {
         None => {}

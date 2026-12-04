@@ -9,10 +9,11 @@ use curvebook_doc::{
     AxisSpec, AxisThreshold, BreakOrnament, DataSheet, EmbeddedTableStyle, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec, FramePreset, GraphSheet,
     ProjectDocument, ResultStatus, SheetId, SubcolumnMode, SummarizedPoint, SummaryMeasure, TickDirection, TickLabelFormat,
 };
-use curvebook_math::AxisScale;
 use curvebook_math::dist::student_t_two_sided_isf;
 use curvebook_math::sum::SummaryMoments;
+use curvebook_math::{AxisScale, ConfidenceLevel};
 use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerStyle, Rgba8};
+use curvebook_stats::column::exact_binomial_median_ci;
 use curvebook_stats::common::{quantile_sorted, quartiles_hinge, sorted_finite};
 use curvebook_text::{LocaleNumberPolicy, RichText, SpanWeight, format_axis_tick, measure_text_pt, parse_markup};
 
@@ -20,8 +21,8 @@ pub use series::{compile_xy_graph, compile_xy_graph_with_options};
 
 use crate::scales::{
     AdditionalYTickLayout, AxisOrientation, DEFAULT_GRID_COLOR, ResolvedAdditionalTick, ResolvedAxis, ResolvedSegment,
-    compute_additional_ticks_for_segments, compute_segment_tick_values, emit_additional_tick_gridline_segments, emit_additional_x_tick_primitives,
-    emit_additional_y_tick_primitives, format_tick_rich, resolve_exact_domain_with_warnings, tick_span_offsets,
+    compute_additional_ticks_for_segments, compute_segment_major_ticks_with_labels, emit_additional_tick_gridline_segments,
+    emit_additional_x_tick_primitives, emit_additional_y_tick_primitives, resolve_exact_domain_with_warnings, tick_span_offsets,
 };
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, FillPaint, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive,
@@ -32,6 +33,7 @@ use crate::scene::{
 #[derive(Debug, Clone)]
 pub(crate) struct SegmentedAxis {
     pub segments: Vec<ResolvedSegment>,
+    pub is_horizontal: bool,
     pub break_ornament: BreakOrnament,
     pub tick_format: TickLabelFormat,
     pub tick_angle_deg: f64,
@@ -63,6 +65,7 @@ impl SegmentedAxis {
         );
         Self {
             segments: resolved.segments,
+            is_horizontal: orientation == AxisOrientation::Horizontal,
             break_ornament: spec.break_ornament,
             tick_format: spec.tick_format,
             tick_angle_deg: spec.tick_angle_deg,
@@ -100,6 +103,7 @@ impl SegmentedAxis {
         };
         Self {
             segments,
+            is_horizontal: orientation == AxisOrientation::Horizontal,
             break_ornament: spec.break_ornament,
             tick_format: spec.tick_format,
             tick_angle_deg: spec.tick_angle_deg,
@@ -114,9 +118,10 @@ impl SegmentedAxis {
         let mut dummy = Vec::new();
         let mut out = Vec::new();
         for seg in &self.segments {
-            let (majors, _) = compute_segment_tick_values(seg, None, false, &mut dummy);
-            for val in majors {
-                out.push(format_tick_rich(val, seg.scale, self.tick_format, policy).plain_text());
+            let (majors, _) =
+                compute_segment_major_ticks_with_labels(seg, self.is_horizontal, self.tick_angle_deg, self.tick_format, policy, false, &mut dummy);
+            for (_, _, rich) in majors {
+                out.push(rich.plain_text());
             }
         }
         out
@@ -176,13 +181,14 @@ pub(crate) fn primary_info_sheet_id<'a>(doc: &'a ProjectDocument, primary_data_i
     doc.paired_info_sheet_id(primary_data_id)
 }
 
-/// Configure `scene.plot_rect_pt` with dynamic margins accounting for title, axis titles, Y2, brackets, and legend.
-pub(crate) fn configure_plot_rect(
+/// Configure `scene.plot_rect_pt` with dynamic margins for either right-gutter or bottom-band legends.
+pub(crate) fn configure_plot_rect_with_legend(
     graph: &GraphSheet,
     scene: &mut ChartScene,
     has_y2: bool,
     top_bracket_extra_pt: f64,
-    auto_legend_box_w_pt: Option<f64>,
+    legend_reserve: Option<crate::scales::AutoLegendReserve>,
+    fit_summary_w_pt: Option<f64>,
 ) {
     let w = scene.width_pt;
     let h = scene.height_pt;
@@ -191,9 +197,19 @@ pub(crate) fn configure_plot_rect(
     let has_y_title = !graph.spec.y_axis.title.trim().is_empty();
     let y2_title_len = graph.spec.y2_axis.as_ref().map_or(0, |a| a.title.trim().len());
 
+    let (right_legend_w, bottom_legend_h) = match legend_reserve {
+        Some(crate::scales::AutoLegendReserve::RightGutter(rw)) => (Some(rw), 0.0),
+        Some(crate::scales::AutoLegendReserve::BottomBand(bh)) => (None, bh),
+        None => (None, 0.0),
+    };
+    let right_gutter_w = match (right_legend_w, fit_summary_w_pt) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+
     let left_base: f64 = if has_y_title { 56.0 } else { 42.0 };
     let has_right_y2 = has_y2 || y2_title_len > 0;
-    let right_base: f64 = match (has_right_y2, auto_legend_box_w_pt) {
+    let right_base: f64 = match (has_right_y2, right_gutter_w) {
         (true, Some(box_w)) => 48.0 + box_w + 12.0,
         (true, None) => 56.0,
         (false, Some(box_w)) => (box_w + 12.0).max(86.0),
@@ -201,17 +217,22 @@ pub(crate) fn configure_plot_rect(
     };
     let top_base: f64 = if has_title { 32.0 } else { 18.0 } + top_bracket_extra_pt.max(0.0);
     let rot_extra: f64 = if graph.spec.x_axis.tick_angle_deg.abs() > 15.0 { 16.0 } else { 0.0 };
-    let bottom_base: f64 = if has_x_title { 44.0 } else { 28.0 } + rot_extra;
+    let x_axis_h: f64 = if has_x_title { 44.0 } else { 28.0 } + rot_extra;
 
     let left = left_base.min(w * 0.28);
-    let max_right = match (has_right_y2, auto_legend_box_w_pt.is_some()) {
+    let max_right = match (has_right_y2, right_gutter_w.is_some()) {
         (true, true) => w * 0.48,
         (false, true) => w * 0.42,
         _ => w * 0.30,
     };
     let right = right_base.min(max_right);
     let top = top_base.min(h * 0.42);
-    let bottom = bottom_base.min(h * 0.30);
+    let bottom = if bottom_legend_h > 0.0 {
+        let max_bottom = (h - top - 40.0).max(x_axis_h.min(h * 0.30));
+        (x_axis_h + bottom_legend_h).min(max_bottom)
+    } else {
+        x_axis_h.min(h * 0.30)
+    };
 
     let plot_w = (w - left - right).max(24.0);
     let plot_h = (h - top - bottom).max(24.0);
@@ -255,21 +276,32 @@ pub(crate) fn summarize_subcells(
     warnings: &mut Vec<ChartWarning>,
 ) -> Option<(f64, f64, f64)> {
     if mode.is_pre_summarized() {
-        return summarize_pre_summarized(mode, subcells, error_spec, warnings);
+        return summarize_pre_summarized(mode, subcells, summary, error_spec, warnings);
     }
     let raw: Vec<f64> = subcells.iter().filter_map(curvebook_doc::Cell::active_number).collect();
     let center = compute_central_tendency(&raw, summary, warnings)?;
-    let (lo, hi) = if let Some(eb) = error_spec { compute_raw_error_bounds(&raw, center, eb.metric, 0.05) } else { (center, center) };
+    let (lo, hi) =
+        if let Some(eb) = error_spec { compute_raw_error_bounds(&raw, center, summary, eb.metric, 0.05, warnings) } else { (center, center) };
     Some((center, lo, hi))
 }
 
 fn summarize_pre_summarized(
     mode: SubcolumnMode,
     subcells: &[curvebook_doc::Cell],
+    summary: SummaryMeasure,
     error_spec: Option<&ErrorBarSpec>,
     warnings: &mut Vec<ChartWarning>,
 ) -> Option<(f64, f64, f64)> {
     let center_only = subcells.first().and_then(curvebook_doc::Cell::active_number).filter(|v| v.is_finite());
+    if mode.supports_parametric_moments()
+        && matches!(summary, SummaryMeasure::Median | SummaryMeasure::GeometricMean)
+        && !warnings.iter().any(|w| w.code == "incompatible_presummarized_summary")
+    {
+        warnings.push(ChartWarning::new(
+            "incompatible_presummarized_summary",
+            format!("pre-summarized parametric ({mode:?}) table encodes arithmetic Mean; plotting Mean instead of {summary:?}"),
+        ));
+    }
     let Some(eb) = error_spec else {
         return center_only.map(|c| (c, c, c));
     };
@@ -297,7 +329,16 @@ fn summarize_pre_summarized(
                         };
                         (pt.mean - half, pt.mean + half)
                     }
-                    ErrorBarMetric::ExplicitSubcolumns | ErrorBarMetric::InterquartileRange | ErrorBarMetric::Range => {
+                    ErrorBarMetric::InterquartileRange | ErrorBarMetric::Range => {
+                        if !warnings.iter().any(|w| w.code == "incompatible_summary_error_bar") {
+                            warnings.push(ChartWarning::new(
+                                "incompatible_summary_error_bar",
+                                format!("{:?} cannot be derived from pre-summarized parametric ({mode:?}) data; error bar omitted", eb.metric),
+                            ));
+                        }
+                        (pt.mean, pt.mean)
+                    }
+                    ErrorBarMetric::ExplicitSubcolumns => {
                         if let Some(b) = explicit {
                             (b.lower, b.upper)
                         } else {
@@ -311,6 +352,15 @@ fn summarize_pre_summarized(
             Err(err) => {
                 warnings.push(ChartWarning::new("invalid_pre_summarized_point", err.to_string()));
                 let center = center_only?;
+                if matches!(eb.metric, ErrorBarMetric::InterquartileRange | ErrorBarMetric::Range) {
+                    if !warnings.iter().any(|w| w.code == "incompatible_summary_error_bar") {
+                        warnings.push(ChartWarning::new(
+                            "incompatible_summary_error_bar",
+                            format!("{:?} cannot be derived from pre-summarized parametric ({mode:?}) data; error bar omitted", eb.metric),
+                        ));
+                    }
+                    return Some((center, center, center));
+                }
                 let can_use_direct_spread = !matches!(
                     err,
                     curvebook_doc::SummaryPointError::NegativeSpread { .. }
@@ -349,22 +399,44 @@ fn summarize_pre_summarized(
     })
 }
 
-/// Compute `(lower_endpoint, upper_endpoint)` around `center` from raw replicate values.
-pub(crate) fn compute_raw_error_bounds(values: &[f64], center: f64, metric: ErrorBarMetric, alpha: f64) -> (f64, f64) {
+/// Compute `(lower_endpoint, upper_endpoint)` around `center` from raw replicate values,
+/// respecting the plotted `summary` measure (log-scale geometric intervals for `GeometricMean`,
+/// exact order-statistic CI or quartiles/range for `Median`).
+pub(crate) fn compute_raw_error_bounds(
+    values: &[f64],
+    center: f64,
+    summary: SummaryMeasure,
+    metric: ErrorBarMetric,
+    alpha: f64,
+    warnings: &mut Vec<ChartWarning>,
+) -> (f64, f64) {
     let sorted = sorted_finite(values);
     if sorted.is_empty() {
         return (center, center);
     }
-    match metric {
-        ErrorBarMetric::Sd => {
+    match (summary, metric) {
+        (_, ErrorBarMetric::InterquartileRange) => {
+            if let Some((q1, _, q3)) = quartiles_hinge(&sorted) {
+                (q1.min(center), q3.max(center))
+            } else {
+                (center, center)
+            }
+        }
+        (_, ErrorBarMetric::Range) => {
+            let lo = sorted.first().copied().unwrap_or(center);
+            let hi = sorted.last().copied().unwrap_or(center);
+            (lo.min(center), hi.max(center))
+        }
+        (_, ErrorBarMetric::ExplicitSubcolumns) => (center, center),
+        (SummaryMeasure::Mean, ErrorBarMetric::Sd) => {
             let sd = SummaryMoments::from_slice(&sorted).ok().and_then(|m| m.sample_sd().ok()).unwrap_or(0.0);
             (center - sd, center + sd)
         }
-        ErrorBarMetric::Sem => {
+        (SummaryMeasure::Mean, ErrorBarMetric::Sem) => {
             let sem = SummaryMoments::from_slice(&sorted).ok().and_then(|m| m.sem().ok()).unwrap_or(0.0);
             (center - sem, center + sem)
         }
-        ErrorBarMetric::ConfidenceInterval95 => {
+        (SummaryMeasure::Mean, ErrorBarMetric::ConfidenceInterval95) => {
             let n = sorted.len();
             if n < 2 {
                 return (center, center);
@@ -374,19 +446,58 @@ pub(crate) fn compute_raw_error_bounds(values: &[f64], center: f64, metric: Erro
             let half = t_crit * sem;
             (center - half, center + half)
         }
-        ErrorBarMetric::InterquartileRange => {
-            if let Some((q1, _, q3)) = quartiles_hinge(&sorted) {
-                (q1.min(center), q3.max(center))
-            } else {
-                (center, center)
+        (SummaryMeasure::GeometricMean, ErrorBarMetric::Sd | ErrorBarMetric::Sem | ErrorBarMetric::ConfidenceInterval95) => {
+            if sorted.iter().any(|&v| v <= 0.0) || !center.is_finite() || center <= 0.0 {
+                return (center, center);
+            }
+            let ln_vals: Vec<f64> = sorted.iter().map(|v| v.ln()).collect();
+            let Ok(mom) = SummaryMoments::from_slice(&ln_vals) else {
+                return (center, center);
+            };
+            let mu = mom.mean;
+            let half_ln = match metric {
+                ErrorBarMetric::Sd => mom.sample_sd().unwrap_or(0.0),
+                ErrorBarMetric::Sem => mom.sem().unwrap_or(0.0),
+                ErrorBarMetric::ConfidenceInterval95 => {
+                    let n = ln_vals.len();
+                    if n < 2 {
+                        0.0
+                    } else {
+                        let sem = mom.sem().unwrap_or(0.0);
+                        let t_crit = student_t_two_sided_isf(alpha, (n - 1) as f64).unwrap_or(1.959_963_984_540_054);
+                        t_crit * sem
+                    }
+                }
+                _ => 0.0,
+            };
+            let lo = (mu - half_ln).exp();
+            let hi = (mu + half_ln).exp();
+            if lo.is_finite() && hi.is_finite() { (lo.min(center), hi.max(center)) } else { (center, center) }
+        }
+        (SummaryMeasure::Median, ErrorBarMetric::ConfidenceInterval95) => {
+            let conf = ConfidenceLevel::new(100.0 * (1.0 - alpha)).unwrap_or(ConfidenceLevel::DEFAULT_95);
+            match exact_binomial_median_ci(&sorted, conf) {
+                Ok(mci) => (mci.lower.min(center), mci.upper.max(center)),
+                Err(_) => {
+                    if !warnings.iter().any(|w| w.code == "insufficient_sample_size_for_ci") {
+                        warnings.push(ChartWarning::new(
+                            "insufficient_sample_size_for_ci",
+                            format!("median 95% CI requires N >= 3 (got N = {}); error bar omitted", sorted.len()),
+                        ));
+                    }
+                    (center, center)
+                }
             }
         }
-        ErrorBarMetric::Range => {
-            let lo = sorted.first().copied().unwrap_or(center);
-            let hi = sorted.last().copied().unwrap_or(center);
-            (lo.min(center), hi.max(center))
+        (SummaryMeasure::Median, ErrorBarMetric::Sd | ErrorBarMetric::Sem) => {
+            if !warnings.iter().any(|w| w.code == "incompatible_summary_error_bar") {
+                warnings.push(ChartWarning::new(
+                    "incompatible_summary_error_bar",
+                    format!("{metric:?} error bars are undefined for a median summary; use IQR, range, or 95% CI (error bar omitted)"),
+                ));
+            }
+            (center, center)
         }
-        ErrorBarMetric::ExplicitSubcolumns => (center, center),
     }
 }
 
@@ -874,7 +985,7 @@ fn emit_x_ticks(
                 if axis.show_tick_labels {
                     let anchor = if axis.tick_angle_deg.abs() > 15.0 { TextAnchor::End } else { TextAnchor::Middle };
                     primitives.push(ScenePrimitive::Text(PositionedText {
-                        rich: parse_markup(label),
+                        rich: RichText::plain(label),
                         anchor_pt: PointPt::new(x_pt, spine_y + 13.0),
                         anchor,
                         font_size_pt: 8.5,
@@ -888,7 +999,7 @@ fn emit_x_ticks(
     }
 
     for seg in &axis.segments {
-        let (majors, minors) = compute_segment_tick_values(seg, None, true, warnings);
+        let (majors, minors) = compute_segment_major_ticks_with_labels(seg, true, axis.tick_angle_deg, axis.tick_format, policy, true, warnings);
         if let Some((o0, o1)) = minor_span {
             for m in minors {
                 if let Some(x_pt) = seg.map_strict(m) {
@@ -901,29 +1012,26 @@ fn emit_x_ticks(
                 }
             }
         }
-        for val in majors {
-            if let Some(x_pt) = seg.map_strict(val) {
-                major_pts.push(x_pt);
-                if let Some((o0, o1)) = major_span {
-                    primitives.push(ScenePrimitive::Path {
-                        path: Path2D::line(PointPt::new(x_pt, spine_y + o0), PointPt::new(x_pt, spine_y + o1)),
-                        fill: None,
-                        stroke: Some(tick_stroke),
-                        clip: None,
-                    });
-                }
-                if axis.show_tick_labels {
-                    let rich = format_tick_rich(val, seg.scale, axis.tick_format, policy);
-                    let anchor = if axis.tick_angle_deg.abs() > 15.0 { TextAnchor::End } else { TextAnchor::Middle };
-                    primitives.push(ScenePrimitive::Text(PositionedText {
-                        rich,
-                        anchor_pt: PointPt::new(x_pt, spine_y + 13.0),
-                        anchor,
-                        font_size_pt: 8.5,
-                        rotation_deg: axis.tick_angle_deg,
-                        color: Rgba8::BLACK,
-                    }));
-                }
+        for (_, x_pt, rich) in majors {
+            major_pts.push(x_pt);
+            if let Some((o0, o1)) = major_span {
+                primitives.push(ScenePrimitive::Path {
+                    path: Path2D::line(PointPt::new(x_pt, spine_y + o0), PointPt::new(x_pt, spine_y + o1)),
+                    fill: None,
+                    stroke: Some(tick_stroke),
+                    clip: None,
+                });
+            }
+            if axis.show_tick_labels {
+                let anchor = if axis.tick_angle_deg.abs() > 15.0 { TextAnchor::End } else { TextAnchor::Middle };
+                primitives.push(ScenePrimitive::Text(PositionedText {
+                    rich,
+                    anchor_pt: PointPt::new(x_pt, spine_y + 13.0),
+                    anchor,
+                    font_size_pt: 8.5,
+                    rotation_deg: axis.tick_angle_deg,
+                    color: Rgba8::BLACK,
+                }));
             }
         }
     }
@@ -963,7 +1071,7 @@ fn emit_y_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
                 }
                 if axis.show_tick_labels {
                     primitives.push(ScenePrimitive::Text(PositionedText {
-                        rich: parse_markup(label),
+                        rich: RichText::plain(label),
                         anchor_pt: PointPt::new(spine_x + dir * 6.5, y_pt + 3.0),
                         anchor,
                         font_size_pt: 8.5,
@@ -977,7 +1085,7 @@ fn emit_y_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
     }
 
     for seg in &axis.segments {
-        let (majors, minors) = compute_segment_tick_values(seg, None, true, warnings);
+        let (majors, minors) = compute_segment_major_ticks_with_labels(seg, false, axis.tick_angle_deg, axis.tick_format, ctx.policy, true, warnings);
         if let Some((o0, o1)) = minor_span {
             for m in minors {
                 if let Some(y_pt) = seg.map_strict(m) {
@@ -990,28 +1098,25 @@ fn emit_y_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
                 }
             }
         }
-        for val in majors {
-            if let Some(y_pt) = seg.map_strict(val) {
-                major_pts.push(y_pt);
-                if let Some((o0, o1)) = major_span {
-                    primitives.push(ScenePrimitive::Path {
-                        path: Path2D::line(PointPt::new(spine_x + o0, y_pt), PointPt::new(spine_x + o1, y_pt)),
-                        fill: None,
-                        stroke: Some(tick_stroke),
-                        clip: None,
-                    });
-                }
-                if axis.show_tick_labels {
-                    let rich = format_tick_rich(val, seg.scale, axis.tick_format, ctx.policy);
-                    primitives.push(ScenePrimitive::Text(PositionedText {
-                        rich,
-                        anchor_pt: PointPt::new(spine_x + dir * 6.5, y_pt + 3.0),
-                        anchor,
-                        font_size_pt: 8.5,
-                        rotation_deg: axis.tick_angle_deg,
-                        color: Rgba8::BLACK,
-                    }));
-                }
+        for (_, y_pt, rich) in majors {
+            major_pts.push(y_pt);
+            if let Some((o0, o1)) = major_span {
+                primitives.push(ScenePrimitive::Path {
+                    path: Path2D::line(PointPt::new(spine_x + o0, y_pt), PointPt::new(spine_x + o1, y_pt)),
+                    fill: None,
+                    stroke: Some(tick_stroke),
+                    clip: None,
+                });
+            }
+            if axis.show_tick_labels {
+                primitives.push(ScenePrimitive::Text(PositionedText {
+                    rich,
+                    anchor_pt: PointPt::new(spine_x + dir * 6.5, y_pt + 3.0),
+                    anchor,
+                    font_size_pt: 8.5,
+                    rotation_deg: axis.tick_angle_deg,
+                    color: Rgba8::BLACK,
+                }));
             }
         }
     }
@@ -1087,12 +1192,19 @@ pub(crate) fn render_legend_and_annotations_with_offset(
             || graph.spec.series.iter().any(|s| s.bind_to_right_y2)
             || matches!(graph.spec.frame_preset, FramePreset::DualYSecondaryRight);
         let y2_offset = if has_right_y2 { 48.0 } else { 0.0 };
+        let has_x_title = !graph.spec.x_axis.title.trim().is_empty();
+        let rot_extra = if graph.spec.x_axis.tick_angle_deg.abs() > 15.0 { 16.0 } else { 0.0 };
+        let below_axis_offset_pt = (if has_x_title { 38.0 } else { 22.0 }) + rot_extra;
         legend_bounds = crate::scales::render_legend_with_placement(
             &graph.spec.legend,
             &entries,
             doc,
             info_id,
-            crate::scales::LegendPlacement { outside_right: true, outside_right_offset_pt: outside_right_offset_pt.max(0.0) + y2_offset },
+            crate::scales::LegendPlacement {
+                outside_right: true,
+                outside_right_offset_pt: outside_right_offset_pt.max(0.0) + y2_offset,
+                below_axis_offset_pt,
+            },
             scene,
         );
     }
@@ -1111,17 +1223,15 @@ pub(crate) struct EmbeddedTableDrawSpec<'a> {
 }
 
 fn embedded_table_rich(text: &str, bold: bool) -> RichText {
-    let mut rich = if text.contains('<')
-        && !text.contains("</")
-        && !text.contains("<sub>")
-        && !text.contains("<sup>")
-        && !text.contains("<b>")
-        && !text.contains("<i>")
-    {
-        RichText::plain(text)
-    } else {
-        parse_markup(text)
-    };
+    let has_explicit_markup = text.contains("</")
+        || text.contains("<sub>")
+        || text.contains("<sup>")
+        || text.contains("<b>")
+        || text.contains("<i>")
+        || text.contains('\\')
+        || text.contains("^{")
+        || text.contains("_{");
+    let mut rich = if has_explicit_markup { parse_markup(text) } else { RichText::plain(text) };
     if bold {
         for span in &mut rich.spans {
             span.weight = SpanWeight::Bold;
@@ -1155,9 +1265,9 @@ fn resolve_embedded_grid(scene: &mut ChartScene, doc: &ProjectDocument, spec: &E
             } else {
                 scene.warnings.push(ChartWarning::new(
                     "missing_result_tab",
-                    format!("tab '{tid}' not found on result sheet '{}'; fell back to first tab", spec.sheet_id),
+                    format!("tab '{tid}' not found on result sheet '{}'; omitted embedded table", spec.sheet_id),
                 ));
-                res.tabs.first()
+                return None;
             }
         } else {
             res.tabs.first()

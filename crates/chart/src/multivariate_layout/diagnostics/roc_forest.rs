@@ -31,7 +31,7 @@ pub(in crate::multivariate_layout) fn compile_roc_curve(graph: &GraphSheet, doc:
         return emit_empty_diagnostic(scene, "empty_roc", "no ROC operating points or controls/cases columns available");
     };
 
-    let frame_graph = apply_default_axis_titles(graph, "1 - Specificity (FPR)", "Sensitivity (TPR)", false);
+    let frame_graph = apply_default_axis_titles(graph, "1 - Specificity (FPR)", "Sensitivity (TPR)", true);
     let (x_axis, y_axis) = layout_diag_xy_frame(scene, &frame_graph, doc, (0.0, 1.0), (0.0, 1.0), PlotMarginConfig::default());
     let r = scene.plot_rect_pt;
 
@@ -278,20 +278,34 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
         return emit_empty_diagnostic(scene, "empty_forest", "no effect estimates & confidence intervals for forest plot");
     }
 
+    let is_ratio = match graph.spec.forest_ratio_scale {
+        Some(explicit_ratio) => explicit_ratio,
+        None => {
+            let x_scale_init = graph.spec.x_axis.segments.first().map_or(AxisScale::Linear, |s| s.scale);
+            let is_log_init = matches!(x_scale_init, AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln);
+            let title_implies_ratio =
+                graph.spec.x_axis.title.contains("OR") || graph.spec.x_axis.title.contains("HR") || graph.spec.x_axis.title.contains("Ratio");
+            is_log_init || extracted.is_ratio_scale || title_implies_ratio
+        }
+    };
+    let mut working_graph = graph.clone();
+    if is_ratio
+        && working_graph.spec.x_axis.segments.len() == 1
+        && working_graph.spec.x_axis.segments[0].scale == AxisScale::Linear
+        && working_graph.spec.x_axis.segments[0].min.is_none()
+        && working_graph.spec.x_axis.segments[0].max.is_none()
+        && entries.iter().all(|e| e.lower > 0.0 && e.estimate > 0.0 && e.upper > 0.0)
+    {
+        working_graph.spec.x_axis.segments[0].scale = AxisScale::Log10;
+    }
+    let default_x_title = if is_ratio { "Effect Ratio (95% CI)" } else { "Effect Estimate (95% CI)" };
+    let working_graph = apply_default_axis_titles(&working_graph, default_x_title, "", true);
+    let graph = &working_graph;
+
     let x_scale = graph.spec.x_axis.segments.first().map_or(AxisScale::Linear, |s| s.scale);
     let is_log = matches!(x_scale, AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln);
     let all_positive = entries.iter().all(|e| e.lower > 0.0 && e.estimate > 0.0 && e.upper > 0.0);
-    let ref_x: f64 = if is_log
-        || (all_positive
-            && (extracted.is_ratio_scale
-                || graph.spec.x_axis.title.contains("OR")
-                || graph.spec.x_axis.title.contains("HR")
-                || graph.spec.x_axis.title.contains("Ratio")))
-    {
-        1.0
-    } else {
-        0.0
-    };
+    let ref_x: f64 = if is_log || (all_positive && is_ratio) { 1.0 } else { 0.0 };
 
     if graph.spec.forest_show_pooled_diamond && entries.len() >= 2 && !entries.iter().any(|e| e.is_pooled) {
         if extracted.is_covariate_regression {
@@ -310,49 +324,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
         }
     }
 
-    let mut x_min = f64::INFINITY;
-    let mut x_max = f64::NEG_INFINITY;
-    for e in &entries {
-        for v in [e.lower, e.estimate, e.upper] {
-            if v.is_finite() && (!is_log || v > 0.0) {
-                x_min = x_min.min(v);
-                x_max = x_max.max(v);
-            }
-        }
-    }
-    if ref_x.is_finite() && (!is_log || ref_x > 0.0) {
-        x_min = x_min.min(ref_x);
-        x_max = x_max.max(ref_x);
-    }
-    if !x_min.is_finite() || !x_max.is_finite() {
-        x_min = if is_log { 0.5 } else { -1.0 };
-        x_max = if is_log { 2.0 } else { 1.0 };
-    }
-    for tick in &graph.spec.x_axis.additional_ticks {
-        if tick.value.is_finite() && (!is_log || tick.value > 0.0) {
-            x_min = x_min.min(tick.value);
-            x_max = x_max.max(tick.value);
-        }
-    }
-    for thr in &graph.spec.x_axis.thresholds {
-        if thr.value.is_finite() && (!is_log || thr.value > 0.0) {
-            x_min = x_min.min(thr.value);
-            x_max = x_max.max(thr.value);
-        }
-        if let Some(end_v) = thr.shade_to
-            && end_v.is_finite()
-            && (!is_log || end_v > 0.0)
-        {
-            x_min = x_min.min(end_v);
-            x_max = x_max.max(end_v);
-        }
-    }
-    let x_bounds = if is_log {
-        (x_min * 0.8, x_max * 1.25)
-    } else {
-        let pad = (x_max - x_min).max(1.0) * 0.1;
-        (x_min - pad, x_max + pad)
-    };
+    let x_bounds = forest_x_bounds(&entries, graph, ref_x, is_log);
 
     let ci_labels: Vec<String> = entries.iter().map(|e| format!("{:.2} [{:.2}, {:.2}]", e.estimate, e.lower, e.upper)).collect();
     let max_ci_w = ci_labels.iter().map(|s| text_metrics(s, 7.5).width_pt).fold(0.0_f64, f64::max);
@@ -390,9 +362,14 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
     let pooled_col = graph.spec.palette.color_at(1);
     for (idx, (entry, ci_text)) in entries.iter().zip(ci_labels.iter()).enumerate() {
         let cy = r.y + ((idx as f64) + 0.5) * row_h;
-        let lbl_markup = if entry.is_pooled { format!("<b>{}</b>", entry.label) } else { entry.label.clone() };
+        let mut label_rich = RichText::plain(&entry.label);
+        if entry.is_pooled {
+            for sp in &mut label_rich.spans {
+                sp.weight = curvebook_text::SpanWeight::Bold;
+            }
+        }
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: parse_markup(&lbl_markup),
+            rich: label_rich,
             anchor_pt: PointPt::new(r.x - 6.0, cy + 3.0),
             anchor: TextAnchor::End,
             font_size_pt: 8.0,
@@ -465,6 +442,52 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
         }
     }
     Ok(())
+}
+
+fn forest_x_bounds(entries: &[ForestEntry], graph: &GraphSheet, ref_x: f64, is_log: bool) -> (f64, f64) {
+    let mut x_min = f64::INFINITY;
+    let mut x_max = f64::NEG_INFINITY;
+    for e in entries {
+        for v in [e.lower, e.estimate, e.upper] {
+            if v.is_finite() && (!is_log || v > 0.0) {
+                x_min = x_min.min(v);
+                x_max = x_max.max(v);
+            }
+        }
+    }
+    if ref_x.is_finite() && (!is_log || ref_x > 0.0) {
+        x_min = x_min.min(ref_x);
+        x_max = x_max.max(ref_x);
+    }
+    if !x_min.is_finite() || !x_max.is_finite() {
+        x_min = if is_log { 0.5 } else { -1.0 };
+        x_max = if is_log { 2.0 } else { 1.0 };
+    }
+    for tick in &graph.spec.x_axis.additional_ticks {
+        if tick.value.is_finite() && (!is_log || tick.value > 0.0) {
+            x_min = x_min.min(tick.value);
+            x_max = x_max.max(tick.value);
+        }
+    }
+    for thr in &graph.spec.x_axis.thresholds {
+        if thr.value.is_finite() && (!is_log || thr.value > 0.0) {
+            x_min = x_min.min(thr.value);
+            x_max = x_max.max(thr.value);
+        }
+        if let Some(end_v) = thr.shade_to
+            && end_v.is_finite()
+            && (!is_log || end_v > 0.0)
+        {
+            x_min = x_min.min(end_v);
+            x_max = x_max.max(end_v);
+        }
+    }
+    if is_log {
+        (x_min * 0.8, x_max * 1.25)
+    } else {
+        let pad = (x_max - x_min).max(1.0) * 0.1;
+        (x_min - pad, x_max + pad)
+    }
 }
 
 fn push_validated_forest_entry(entries: &mut Vec<ForestEntry>, warnings: &mut Vec<ChartWarning>, label: String, est: f64, s1: f64, s2: f64) {
@@ -570,7 +593,8 @@ fn find_forest_ci_col(tab: &ResultTab, preferred_idx: Option<usize>) -> Option<u
 fn select_forest_columns(tab: &ResultTab) -> (Option<usize>, Option<usize>, bool) {
     let ratio_col = tab.column_headers.iter().position(|h| {
         let l = h.to_ascii_lowercase();
-        !is_excluded_forest_est_header(&l) && (l.contains("ratio") || l == "hr" || l == "or" || l == "rr")
+        !is_excluded_forest_est_header(&l)
+            && (l.contains("ratio") || l.contains("(or)") || l.contains("(hr)") || l.contains("(rr)") || l == "hr" || l == "or" || l == "rr")
     });
     if let Some(rc) = ratio_col {
         let ci_col = find_forest_ci_col(tab, Some(rc + 1));
@@ -637,6 +661,13 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                     _ => 0.5 * (lo + hi),
                 };
                 let label = tab.row_labels.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Study {}", r + 1));
+                let is_intercept = {
+                    let t = label.trim().to_ascii_lowercase();
+                    t == "(intercept)" || t == "intercept"
+                };
+                if is_covariate_regression_kind(&res.analysis.kind) && is_intercept && !graph.spec.forest_include_intercept {
+                    continue;
+                }
                 push_validated_forest_entry(&mut entries, warnings, label, est, lo, hi);
             }
         }

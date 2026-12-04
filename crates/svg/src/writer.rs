@@ -88,10 +88,15 @@ struct ClipEntry {
 
 #[derive(Default)]
 struct ClipRegistry {
+    id_prefix: String,
     entries: Vec<ClipEntry>,
 }
 
 impl ClipRegistry {
+    fn with_prefix(id_prefix: String) -> Self {
+        Self { id_prefix, entries: Vec::new() }
+    }
+
     fn validate_rect(rect: RectPt) -> Result<(), SvgError> {
         if !rect.x.is_finite() || !rect.y.is_finite() || !rect.width.is_finite() || !rect.height.is_finite() {
             return Err(SvgError::InvalidScene { message: String::from("clip rectangle must have finite coordinates and extents") });
@@ -112,7 +117,11 @@ impl ClipRegistry {
         if let Some(existing) = self.entries.iter().find(|e| e.x == x && e.y == y && e.width == width && e.height == height) {
             return Ok(existing.id.clone());
         }
-        let id = format!("clip-{}", self.entries.len());
+        let id = if self.id_prefix.is_empty() {
+            format!("clip-{}", self.entries.len())
+        } else {
+            format!("{}-clip-{}", self.id_prefix, self.entries.len())
+        };
         self.entries.push(ClipEntry { id: id.clone(), x, y, width, height });
         Ok(id)
     }
@@ -132,6 +141,7 @@ struct SvgRenderCtx<'a> {
     bundled_fonts: &'a [(&'a str, &'a [u8])],
     prec: usize,
     opacity_prec: usize,
+    id_prefix: String,
     clips: ClipRegistry,
     image_assets: Vec<SvgImageAsset<'a>>,
     image_buckets: BTreeMap<(u32, u32, u32), Vec<usize>>,
@@ -144,13 +154,14 @@ struct SvgRenderCtx<'a> {
 }
 
 impl<'a> SvgRenderCtx<'a> {
-    fn new(options: &'a SvgExportOptions, bundled_fonts: &'a [(&'a str, &'a [u8])], prec: usize, max_output_bytes: usize) -> Self {
+    fn new(options: &'a SvgExportOptions, bundled_fonts: &'a [(&'a str, &'a [u8])], prec: usize, max_output_bytes: usize, id_prefix: String) -> Self {
         Self {
             options,
             bundled_fonts,
             prec,
             opacity_prec: prec.max(3),
-            clips: ClipRegistry::default(),
+            clips: ClipRegistry::with_prefix(id_prefix.clone()),
+            id_prefix,
             image_assets: Vec::new(),
             image_buckets: BTreeMap::new(),
             has_images: false,
@@ -228,7 +239,7 @@ impl<'a> SvgRenderCtx<'a> {
         self.defs_estimated_bytes = self.defs_estimated_bytes.saturating_add(def_bytes);
 
         let idx = self.image_assets.len();
-        let id = format!("img-{idx}");
+        let id = if self.id_prefix.is_empty() { format!("img-{idx}") } else { format!("{}-img-{idx}", self.id_prefix) };
         self.image_assets.push(SvgImageAsset { id, asset_id: raster.asset_id.as_str(), width: w, height: h, rgba: raster.rgba.as_slice(), data_uri });
         self.image_buckets.entry(bucket_key).or_default().push(idx);
         Ok(idx)
@@ -272,6 +283,97 @@ fn render_svg_with_bundled_fonts(scene: &ChartScene, options: &SvgExportOptions,
     render_svg_with_limits(scene, options, bundled_fonts, MAX_SVG_OUTPUT_BYTES)
 }
 
+fn scene_id_prefix(scene: &ChartScene) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |bytes: &[u8]| {
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    };
+    feed(scene.sheet_id.as_bytes());
+    feed(scene.title.as_bytes());
+    feed(&scene.width_pt.to_bits().to_le_bytes());
+    feed(&scene.height_pt.to_bits().to_le_bytes());
+    if let Some(bg) = scene.background {
+        feed(&[1, bg.r, bg.g, bg.b, bg.a]);
+    } else {
+        feed(&[0]);
+    }
+    feed(&scene.primitives.len().to_le_bytes());
+    for prim in &scene.primitives {
+        match prim {
+            ScenePrimitive::Path { path, fill, stroke, clip } => {
+                feed(&[1]);
+                feed(&path.commands.len().to_le_bytes());
+                if let Some(f) = fill {
+                    feed(&[f.color.r, f.color.g, f.color.b, f.color.a]);
+                }
+                if let Some(s) = stroke {
+                    feed(&[s.color.r, s.color.g, s.color.b, s.color.a]);
+                    feed(&s.width_pt.to_bits().to_le_bytes());
+                }
+                if let Some(c) = clip {
+                    feed(&c.x.to_bits().to_le_bytes());
+                    feed(&c.y.to_bits().to_le_bytes());
+                    feed(&c.width.to_bits().to_le_bytes());
+                    feed(&c.height.to_bits().to_le_bytes());
+                }
+                for cmd in [path.commands.first(), path.commands.last()].into_iter().flatten() {
+                    match cmd {
+                        PathCmd::MoveTo(p) | PathCmd::LineTo(p) => {
+                            feed(&p.x.to_bits().to_le_bytes());
+                            feed(&p.y.to_bits().to_le_bytes());
+                        }
+                        PathCmd::QuadTo { control, to } => {
+                            feed(&control.x.to_bits().to_le_bytes());
+                            feed(&control.y.to_bits().to_le_bytes());
+                            feed(&to.x.to_bits().to_le_bytes());
+                            feed(&to.y.to_bits().to_le_bytes());
+                        }
+                        PathCmd::CubicTo { c1, c2, to } => {
+                            feed(&c1.x.to_bits().to_le_bytes());
+                            feed(&c1.y.to_bits().to_le_bytes());
+                            feed(&c2.x.to_bits().to_le_bytes());
+                            feed(&c2.y.to_bits().to_le_bytes());
+                            feed(&to.x.to_bits().to_le_bytes());
+                            feed(&to.y.to_bits().to_le_bytes());
+                        }
+                        PathCmd::Close => feed(&[9]),
+                    }
+                }
+            }
+            ScenePrimitive::Text(t) => {
+                feed(&[2]);
+                feed(t.rich.plain_text().as_bytes());
+                feed(&t.anchor_pt.x.to_bits().to_le_bytes());
+                feed(&t.anchor_pt.y.to_bits().to_le_bytes());
+                feed(&t.font_size_pt.to_bits().to_le_bytes());
+            }
+            ScenePrimitive::RasterImage(r) => {
+                feed(&[3]);
+                feed(r.asset_id.as_bytes());
+                feed(&r.pixel_size.0.to_le_bytes());
+                feed(&r.pixel_size.1.to_le_bytes());
+                feed(&crc32fast::hash(&r.rgba).to_le_bytes());
+                feed(&r.bounds_pt.x.to_bits().to_le_bytes());
+                feed(&r.bounds_pt.y.to_bits().to_le_bytes());
+            }
+            ScenePrimitive::PushClip { rect } => {
+                feed(&[4]);
+                feed(&rect.x.to_bits().to_le_bytes());
+                feed(&rect.y.to_bits().to_le_bytes());
+                feed(&rect.width.to_bits().to_le_bytes());
+                feed(&rect.height.to_bits().to_le_bytes());
+            }
+            ScenePrimitive::PopClip => feed(&[5]),
+        }
+    }
+    format!("cb-{:012x}", hash & 0x0000_ffff_ffff_ffff)
+}
+
 fn render_svg_with_limits(
     scene: &ChartScene,
     options: &SvgExportOptions,
@@ -290,7 +392,7 @@ fn render_svg_with_limits(
     let w = format_scalar(scene.width_pt, prec)?;
     let h = format_scalar(scene.height_pt, prec)?;
 
-    let mut ctx = SvgRenderCtx::new(options, bundled_fonts, prec, max_output_bytes);
+    let mut ctx = SvgRenderCtx::new(options, bundled_fonts, prec, max_output_bytes, scene_id_prefix(scene));
     let skip_first_bg = options.transparent_bg && scene.background.is_some_and(|bg| is_matching_full_bg_rect(scene, bg));
     let start_idx = usize::from(skip_first_bg);
     for prim in scene.primitives.iter().skip(start_idx) {

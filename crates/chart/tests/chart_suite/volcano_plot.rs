@@ -197,3 +197,105 @@ fn volcano_multiple_row_lognormal_and_20k_omics_hybrid_raster_compile() {
     let filled_vector_paths = sc_20k.primitives.iter().filter(|p| matches!(p, ScenePrimitive::Path { fill: Some(_), .. })).count();
     assert!((16..=64).contains(&filled_vector_paths), "expected only crisp vector hit markers + legend swatches (got {filled_vector_paths})");
 }
+
+#[test]
+fn cb_140_volcano_p_value_header_applies_neg_log10_and_omits_out_of_range_rows() {
+    // 1. XY volcano with "P value" header (not FDR/q) keeps -log10 transform & drops p > 1 or p < 0.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 4).expect("xy");
+    xy.x_title = String::from("log2 Fold Change");
+    xy.data_sets[0].title = String::from("P value");
+    let rows = [(2.0, 0.001), (-1.5, 0.01), (0.2, 0.5), (3.0, 1.2)];
+    for (i, (x, p)) in rows.into_iter().enumerate() {
+        xy.set_x_cell(i, Cell::number(x)).unwrap();
+        xy.data_sets[0].cells[i][0] = Cell::number(p);
+    }
+    let ds = DataSheet::new(SheetId::new("xy-p"), "Volcano P", TableArchetype::Xy(xy)).unwrap();
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-p"), &ds).unwrap();
+    gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Volcano);
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).unwrap();
+    doc.add_graph_sheet(gs.clone()).unwrap();
+    let sc = compile_graph(&gs, &doc).expect("xy p volcano");
+    assert_eq!(sc.plotted_points.len(), 3, "p = 1.2 out of [0, 1] must be omitted");
+    assert!(sc.warnings.iter().any(|w| w.code == "volcano_invalid_p_value"), "expected volcano_invalid_p_value warning: {:?}", sc.warnings);
+    // Point p=0.001 (-log10=3) must be higher on screen (smaller Y) than p=0.01 (-log10=2) and p=0.5 (-log10~0.301).
+    let y0 = sc.plotted_points.iter().find(|pt| pt.source_cell.row == 0).unwrap().center_pt.y;
+    let y1 = sc.plotted_points.iter().find(|pt| pt.source_cell.row == 1).unwrap().center_pt.y;
+    let y2 = sc.plotted_points.iter().find(|pt| pt.source_cell.row == 2).unwrap().center_pt.y;
+    assert!(y0 < y1 && y1 < y2, "expected -log10 ordering y(0.001) < y(0.01) < y(0.5), got {y0}, {y1}, {y2}");
+    // Verify -log10 linearity: (y2 - y0) / (y1 - y0) == (3 - 0.30103) / (3 - 2).
+    let expected_ratio = (3.0 - 0.5_f64.log10().abs()) / (3.0 - 2.0);
+    let actual_ratio = (y2 - y0) / (y1 - y0);
+    assert!((actual_ratio - expected_ratio).abs() < 1e-6, "non-log10 Y scale: actual={actual_ratio} vs expected={expected_ratio}");
+
+    // 2. MultipleVariables volcano with "Adjusted P" header behaves identically.
+    let mut mv = curvebook_doc::MultipleVariablesTable::new(2, 4).unwrap();
+    mv.variables[0].title = String::from("log2 Fold Change");
+    mv.variables[1].title = String::from("Adjusted P");
+    for (i, (x, p)) in [(2.0, 0.001), (-1.5, 0.01), (0.2, 0.5), (-2.0, -0.1)].into_iter().enumerate() {
+        mv.variables[0].cells[i] = Cell::number(x);
+        mv.variables[1].cells[i] = Cell::number(p);
+    }
+    let ds_mv = DataSheet::new(SheetId::new("mv-p"), "MV Volcano", TableArchetype::MultipleVariables(mv)).unwrap();
+    let mut gs_mv = GraphSheet::new_uninitialized_for_data(SheetId::new("g-mvp"), &ds_mv).unwrap();
+    gs_mv.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Volcano);
+    let mut doc_mv = ProjectDocument::default();
+    doc_mv.add_data_sheet(ds_mv).unwrap();
+    doc_mv.add_graph_sheet(gs_mv.clone()).unwrap();
+    let sc_mv = compile_graph(&gs_mv, &doc_mv).expect("mv p volcano");
+    assert_eq!(sc_mv.plotted_points.len(), 3, "p = -0.1 out of [0, 1] must be omitted");
+    assert!(sc_mv.warnings.iter().any(|w| w.code == "volcano_invalid_p_value"));
+}
+
+#[test]
+fn cb_141_cb_142_volcano_unadjusted_p_title_and_exact_two_fold_classification() {
+    // 1. CB-141: MultipleRowTTests with MultiplicityMethod::None displays "-log10(P)" (not "-log10(adj. P)").
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 2).unwrap();
+    grp.row_titles = vec![String::from("Hit_2x"), String::from("NullGene")];
+    grp.data_sets[0].title = String::from("Ctrl");
+    grp.data_sets[1].title = String::from("Trt");
+    for rep in 0..3 {
+        let jit = (rep as f64 - 1.0) * 0.05;
+        // Exact 2x mean ratio (4.0 vs 2.0) -> log2(4/2) ~ 0.9999999999999999, P << 0.05
+        grp.data_sets[0].cells[0][rep] = Cell::number(4.0 + jit * 2.0);
+        grp.data_sets[1].cells[0][rep] = Cell::number(2.0 + jit);
+        grp.data_sets[0].cells[1][rep] = Cell::number(5.0 + jit);
+        grp.data_sets[1].cells[1][rep] = Cell::number(5.0 + jit);
+    }
+    let ds = DataSheet::new(SheetId::new("grp-141"), "TwoFold", TableArchetype::Grouped(grp)).unwrap();
+    let spec_none = AnalysisSpec::new(
+        SheetId::new("res-none"),
+        SheetId::new("grp-141"),
+        AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
+            assume_equal_sd: true,
+            lognormal_mode: LognormalRowTestMode::Lognormal,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::None, threshold: 0.05, ..MultiplicitySpec::default() },
+            ..MultipleRowTestsSpec::default()
+        }),
+    )
+    .unwrap();
+    let res_none = curvebook_stats::run_analysis(&ds, &spec_none).unwrap();
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-141"), &ds).unwrap();
+    gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Volcano);
+    gs.spec.volcano.fc_lower = Some(-1.0);
+    gs.spec.volcano.fc_upper = Some(1.0);
+    gs.spec.volcano.p_threshold = Some(0.05);
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).unwrap();
+    doc.add_result_sheet(res_none).unwrap();
+    doc.add_graph_sheet(gs.clone()).unwrap();
+
+    let sc_none = compile_graph(&gs, &doc).expect("compile unadjusted volcano");
+    let texts: Vec<String> = sc_none
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|t| t == "-log10(P)"), "unadjusted multiplicity must label '-log10(P)': {texts:?}");
+    assert!(!texts.iter().any(|t| t == "-log10(adj. P)"), "must not falsely claim adj. P when multiplicity=None: {texts:?}");
+    // CB-142: Exact two-fold Hit_2x (log2FC ~ 1.0) must be classified Up (Up (1), not Up (0)).
+    assert!(texts.iter().any(|t| t == "Up (1)"), "exact 2-fold change with P < 0.05 must classify as Up (1): {texts:?}");
+}
