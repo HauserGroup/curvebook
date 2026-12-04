@@ -136,7 +136,7 @@ git diff --check
 
 ## Search on search.curvebook.org
 
-Status: documented only. The maintainer steps below are not done yet, and the Worker is built separately (`R12.18`).
+Status: live on `search.curvebook.org` (deployed 2026-12-04 in `bc4065aa`; verified in [`history/release/pages-verification.md`](../history/release/pages-verification.md#live-website-search-verification-r1217r1219-2026-12-04)).
 
 ### Topology
 
@@ -149,13 +149,13 @@ Status: documented only. The maintainer steps below are not done yet, and the Wo
 
 ### Cloudflare settings checklist (maintainer)
 
-- [ ] Create an API token limited to one account, with **Workers Scripts: Edit** and nothing else.
-- [ ] Keep the `curvebook.org` and `www` records DNS only.
-- [ ] For the zone, turn off Email Address Obfuscation, Rocket Loader, Web Analytics (RUM), Bot Fight Mode, Zaraz and Always Online.
-- [ ] Keep Workers Logs and Logpush off.
-- [ ] Do **not** create a manual DNS record for `search.curvebook.org` beforehand; Cloudflare creates a managed Worker record automatically, and a pre-existing A/AAAA/CNAME record blocks Custom Domain attachment.
-- [ ] After the first Worker deploy (script name `curvebook-search`), open **Workers & Pages → `curvebook-search` → Settings → Domains & Routes → Add → Custom domain** and attach `search.curvebook.org`. Once verified, you may disable the default `*.workers.dev` route.
-- [ ] Check that `https://curvebook.org/` and `https://www.curvebook.org/` still answer `server: GitHub.com` with no `cf-ray` header, and that `https://search.curvebook.org/search?q=welch` returns HTTP 200 with `X-Robots-Tag: noindex`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and `Content-Security-Policy`. Record the result in [`history/release/pages-verification.md`](../history/release/pages-verification.md).
+- [x] Create an API token limited to one account, with **Workers Scripts: Edit** and nothing else.
+- [x] Keep the `curvebook.org` and `www` records DNS only.
+- [x] For the zone, turn off Email Address Obfuscation, Rocket Loader, Web Analytics (RUM), Bot Fight Mode, Zaraz and Always Online.
+- [x] Keep Workers Logs and Logpush off.
+- [x] Do **not** create a manual DNS record for `search.curvebook.org` beforehand; Cloudflare creates a managed Worker record automatically, and a pre-existing A/AAAA/CNAME record blocks Custom Domain attachment.
+- [x] After the first Worker deploy (script name `curvebook-search`), open **Workers & Pages → `curvebook-search` → Settings → Domains & Routes → Add → Custom domain** and attach `search.curvebook.org`. Once verified, you may disable the default `*.workers.dev` route.
+- [x] Check that `https://curvebook.org/` and `https://www.curvebook.org/` still answer `server: GitHub.com` with no `cf-ray` header, and that `https://search.curvebook.org/search?q=welch` returns HTTP 200 with `X-Robots-Tag: noindex`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and `Content-Security-Policy`. Record the result in [`history/release/pages-verification.md`](../history/release/pages-verification.md).
 
 ### GitHub environment (maintainer)
 

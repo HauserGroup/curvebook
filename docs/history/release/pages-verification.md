@@ -29,3 +29,11 @@ Run on 2026-11-30 against <https://curvebook.org/> after the [`pages.yml` deploy
 - Internal docs returned `404`: `/ROADMAP.md`, `/docs/ROADMAP.md`, `/STATUS.md`, `/docs/STATUS.md`, `/AGENTS.md`, `/CLAUDE.md`, `/docs/pitfalls.md`, `/Cargo.toml`, `/.github/workflows/ci.yml`, and an unknown path.
 
 This was an HTTP-level check only. It did not repeat the responsive, keyboard, or contrast browser review.
+
+## Live website search verification (`R12.17`–`R12.19`, 2026-12-04)
+
+Run on 2026-12-04 after PR #172 (`bc4065aa`) deployed via [`Pages` run `47339946079`](https://github.com/HauserGroup/curvebook/actions/runs/47339946079) and triggered [`Search deploy` run `47340581078`](https://github.com/HauserGroup/curvebook/actions/runs/47340581078) (`Cloudflare API HTTP 200, success: True`, uploaded with `observability.enabled=false` and `logpush=false`).
+
+- `https://curvebook.org/` returned `HTTP/2 200` with `server: GitHub.com` and no `cf-ray` header; `https://www.curvebook.org/` returned `HTTP/2 301` with `server: GitHub.com` and no `cf-ray` header.
+- `https://curvebook.org/` serves `<form class="site-search" role="search" action="https://search.curvebook.org/search" method="get">` and `https://curvebook.org/site.css` serves the `.search-results` rules.
+- `https://search.curvebook.org/search?q=welch` returned `HTTP/2 200` with `Cache-Control: no-store`, `Content-Security-Policy: default-src 'none'; style-src https://curvebook.org; img-src https://curvebook.org; base-uri 'none'; form-action 'self'; connect-src 'none'; frame-ancestors 'none'`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex`, zero `Set-Cookie` headers, zero `<script>` / Cloudflare-injected tags, `forms: 1` (confirming `404.html`'s header search form was stripped by the loader), and top results pointing to `one-way-anova`, `one-way-anova-tukey-export`, and `two-group-comparison`.

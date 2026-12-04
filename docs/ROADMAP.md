@@ -23,13 +23,13 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 |---|---|---|---|
 | **Desktop usability & docs finish** | [`R10.56`](#r1056-keyboard-navigation-and-accessible-cells-in-results-tables)–[`R10.58`](#r1058-desktop-notices-that-stay-with-their-project-and-work-with-screen-readers) | [`R10.44`](history/roadmap/r10.md#r1044-settings-first-analyze-flow-usability-u3)–[`R10.55`](history/roadmap/r10.md#r1055-translate-studio-inspector-labels-and-catch-silent-english-fallbacks), [`R10.59`](history/roadmap/r10.md#r1059-make-the-design-specs-exact-single-sourced-and-checkable)–[`R10.62`](history/roadmap/r10.md#r1062-fonts-and-text-sizes-that-look-right-in-the-app-and-in-graphs), [`R27.1`](history/roadmap/r27.md#r271-one-home-per-action-inventory-and-duplicate-control-guard)–[`R27.8`](history/roadmap/r27.md#r278-highlighted-buttons-keep-settings-turn-off-what-is-on-and-restore-styles-when-switching-back), [`R12.15`](history/roadmap/r12.md#r1215-tutorial-first-desktop-getting-started-page-and-tutorial-writing-rule), [`R17.10`](history/roadmap/r17.md#r1710-group-repeated-small-edits-into-one-undo-step)–[`R17.11`](history/roadmap/r17.md#r1711-keep-desktop-edits-recoverable-when-the-journal-write-fails) (done) | Current focus |
 | **Calm, tidy desktop (`R29`)** | [`R29.1`](#r291-graphs-open-fitted-to-their-pane-and-the-zoom-readout-tells-the-truth)–[`R29.3`](#r293-the-status-bar-follows-the-focused-pane) (bugs; `R29.3` after `R29.4`); [`R29.4`](#r294-design-rules-for-a-calm-tidy-desktop-docs-only) → [`R29.5`](#r295-one-button-family-refactor-no-visual-change) → [`R29.6`](#r296-lighter-surfaces-and-no-resting-fills-one-pr) → [`R29.7`](#r297-text-that-looks-native-on-each-platform-and-a-real-type-hierarchy) ∥ [`R29.8`](#r298-open-on-the-work-default-layout-pane-headers-grid-header-and-tooltips) (`R29.8` also after `R29.1`); [`R29.4`](#r294-design-rules-for-a-calm-tidy-desktop-docs-only) → [`R29.10`](#r2910-svg-icon-renderer) → [`R29.11`](#r2911-swap-every-icon-to-the-svg-set-one-pr) (also after `R29.6`) → [`R29.9`](#r299-a-fixed-action-strip-with-icon-and-label-actions) → [`R29.12`](#r2912-one-top-bar-on-macos) (macOS only) ∥ [`R29.13`](#r2913-galleries-for-graph-type-and-colour-scheme); [`R29.15`](#r2915-three-platform-renders-for-every-visual-change) before `R29.6`; [`R29.14`](#r2914-close-out-screenshots-step-counts-and-visual-review) last | Builds on [`R10.59`](history/roadmap/r10.md#r1059-make-the-design-specs-exact-single-sourced-and-checkable)–[`R10.62`](history/roadmap/r10.md#r1062-fonts-and-text-sizes-that-look-right-in-the-app-and-in-graphs) and [`R27`](history/roadmap/r27.md#r27-interface-declutter); `R29.6` and `R29.11` land as single PRs; renders feed [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate) | Current focus |
-| **Verification guards (`R28`)** | [`R28.3`](#r283-oracle-rules-in-developmentmd-and-cimd) (pilot & rules) → [`R28.4`](#r284-case-file-loader-and-generator-helpers-in-testkit) (testkit loader) → [`R28.6`](#r286-move-stats-oracles-to-case-files) ∥ [`R28.7`](#r287-move-math-fit-transform-chart-and-engine-oracles-to-case-files) (migrate & close `D1` gaps; both also after [`R28.5`](#r285-inventory-and-classify-every-oracle-value) inventory) → [`R28.8`](#r288-regenerate-under-pinned-versions-and-reconcile) (regenerate) → [`R28.11`](#r2811-weekly-oracle-regeneration-workflow) (weekly workflow); [`R28.9`](#r289-generated-case-sets-for-high-risk-routines) after `R28.4`; [`R28.10`](#r2810-relation-tests-that-need-no-oracle) after `R28.4` and `R28.5`; [`R28.12`](#r2812-oracle-source-guard-in-cargo-xtask-citations) case-file check after `R28.4`, full comment & gap guard after `R28.6` and `R28.7` | Builds on [`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran)–[`R28.2`](history/roadmap/r28.md#r282-r-461-oracles-and-glm-dfbetas-with-pearson-residuals) (done) | Current focus |
-| **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout), [`R17.9`](#r179-word-and-powerpoint-export) (`.docx`/`.pptx`), [`R10.33`](#r1033-live-link-import-reshape-persistence--export-figure-polish), [`R17.12`](#r1712-extract--rearrange-long-format-tables-with-explicit-variable-roles) (long-format reshape) | Independent | Current focus |
+| **Audit P1 & correctness fixes (`R30`)** | [`R30.1`](#r301-typed-write-guard-and-file-fingerprints-across-all-save-and-export-entry-points) (write guard & fingerprints), [`R30.2`](#r302-analytic-off-scale-line-clipping-and-hidden-point-warnings-in-xy-charts) (off-scale XY clipping), [`R30.3`](#r303-typed-comparison-bracket-target-identity-source-fingerprinting-and-effective-alpha-stars) (bracket identity, fingerprints & stars), [`R30.4`](#r304-macos-open-with-and-finder-double-click-handling) (macOS Open With; GUI), [`R30.5`](#r305-design-faithful-monte-carlo-bootstrap-resampling) (bootstrap unit), [`R30.6`](#r306-preserve-subject-identity-and-prevent-slot-shift-collisions-in-tidy-long-import) (tidy-long identity), [`R30.7`](#r307-second-launch-isolated-recovery-journal-fallback) (second launch; desktop) | Independent except `R30.7` after `R30.1`; pairs with `R28` guards (`R30.3` ∥ `R28.19`, `R30.5` → `R28.15`, `R30.6` → `R28.18`) | Current focus |
+| **Verification guards (`R28`)** | [`R28.3`](#r283-oracle-rules-in-developmentmd-and-cimd) (pilot & rules) → [`R28.4`](#r284-case-file-loader-and-generator-helpers-in-testkit) (testkit loader) → [`R28.6`](#r286-move-stats-oracles-to-case-files) ∥ [`R28.7`](#r287-move-math-fit-transform-chart-and-engine-oracles-to-case-files) (migrate & close `D1` gaps; both also after [`R28.5`](#r285-inventory-and-classify-every-oracle-value) inventory) → [`R28.8`](#r288-regenerate-under-pinned-versions-and-reconcile) (regenerate) → [`R28.11`](#r2811-weekly-oracle-regeneration-workflow) (weekly workflow); [`R28.9`](#r289-generated-case-sets-for-high-risk-routines) after `R28.4`; [`R28.10`](#r2810-relation-tests-that-need-no-oracle) after `R28.4` and `R28.5`; [`R28.12`](#r2812-oracle-source-guard-in-cargo-xtask-citations) case-file check after `R28.4`, full comment & gap guard after `R28.6` and `R28.7`; plus audit preventive guards [`R28.13`](#r2813-stateful-sessionexecute-project-invariant-fuzzer)–[`R28.21`](#r2821-all-entry-points-fix-checklist-and-desktop-os-smoke-qa-rows) (`R28.16` after `R28.15`) | Builds on [`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran)–[`R28.2`](history/roadmap/r28.md#r282-r-461-oracles-and-glm-dfbetas-with-pearson-residuals) (done) | Current focus |
+| **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout), [`R17.9`](#r179-word-and-powerpoint-export) (`.docx`/`.pptx`), [`R10.33`](#r1033-live-link-import-reshape-persistence--export-figure-polish) | Independent; [`R17.12`](history/roadmap/r17.md#r1712-extract--rearrange-long-format-tables-with-explicit-variable-roles) done | Current focus |
 | **1.0 signing, QA & MCP publish** | [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta) | Next public release for `R14.5`; Windows/Linux desktops for `R10.24` | **1.0 gate** |
 | **Microsoft Store (MSIX)** | [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution) | Packaging independent; submission needs `R10.13`, `R10.24` | Separate channel |
 | **Community translation sign-off** | [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate) (`es`, `da` reviewed; `12` `[Draft]` LTR/CJK locales remaining; `ar`/`he` RTL unlikely) | Native-speaker volunteers | Ongoing (non-blocking) |
-| **Flow cytometry standard files** | [`R17.13`](#r1713-read-fcs-31-and-32-flow-cytometry-files) (FCS) → [`R17.14`](#r1714-compensation-and-cytometry-display-transforms) (transforms) → [`R17.15`](#r1715-read-gating-ml-20-gates-and-assign-events-to-populations) (Gating-ML) → [`R17.16`](#r1716-population-statistics-tables-from-fcs-files-and-a-gating-file) (statistics tables) | Chain in order; `R17.16` builds on [`R17.12`](#r1712-extract--rearrange-long-format-tables-with-explicit-variable-roles) and [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) | Nice to have at some point |
-| **Website search** | [`R12.17`](#r1217-set-up-searchcurvebookorg-on-cloudflare) (Cloudflare setup for `search.curvebook.org`) → [`R12.18`](#r1218-search-loader-and-in-memory-worker) (loader and in-memory Worker) → [`R12.19`](#r1219-search-box-on-every-page-and-the-live-search) (form, privacy text, live) | Cloudflare access and token (maintainer); `R12.18` code can start before `R12.17`; `R12.19` needs both | Planned |
+| **Flow cytometry standard files** | [`R17.13`](#r1713-read-fcs-31-and-32-flow-cytometry-files) (FCS) → [`R17.14`](#r1714-compensation-and-cytometry-display-transforms) (transforms) → [`R17.15`](#r1715-read-gating-ml-20-gates-and-assign-events-to-populations) (Gating-ML) → [`R17.16`](#r1716-population-statistics-tables-from-fcs-files-and-a-gating-file) (statistics tables) | Chain in order; `R17.16` builds on [`R17.12`](history/roadmap/r17.md#r1712-extract--rearrange-long-format-tables-with-explicit-variable-roles) (done) and [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) | Nice to have at some point |
 | **Advanced graphing & visual backlog** | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta) | None | Deferred backlog |
 
 **Release gates:** **Alpha** (`v0.1.0-alpha.1`) and **Beta** (`v0.1.0-beta.1`) are complete. **1.0** requires Windows Authenticode signing ([`R8.11`](#r811-windows-authenticode-signing-after-beta)), cross-OS desktop smoke QA ([`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate)), a representative macOS manual walkthrough & first-time README check ([`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa)), and MCP Registry publication ([`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta)). Legacy `G1`–`G14`, `Slice 0`, `S1`–`S2`, `M0`–`M8+`, and `#known-defects` records live in [`history/legacy-ids-and-defects.md`](history/legacy-ids-and-defects.md).
@@ -353,6 +353,89 @@ Owner: open · Status: todo · Was: desktop look review 2026-12-04 (cross-platfo
 
 ---
 
+## Current focus — Audit P1 & high-impact correctness fixes (R30)
+
+High-ROI correctness fixes prioritized from the 2026-12-03/04 code audit (`docs/audit/2026-12-03-ledger.md`) to stop silent data loss, corrupted saves, and wrong published figures. Findings `CB-179`–`CB-188` referenced below should be appended to `docs/audit/2026-12-03-ledger.md` when claimed. Broad structural rewrites (full typed-status migration and full link-ownership refactoring) remain deferred until these targeted slices land. Items `R30.4` and `R30.7` are strictly desktop-GUI/OS-shell work; `R30.1`–`R30.3`, `R30.5`, and `R30.6` are headless core (`platform`, `doc`, `stats`, `transform`, `engine`, `chart`) with thin UI wiring where noted.
+
+### R30.1 Typed write guard and file fingerprints across all save and export entry points
+Owner: open · Status: todo · Was: code audit 2026-12-03/04 (`CB-089`, `CB-179`, `CB-180`, `CB-181`) · Depends on: none · Gate: none · Est. note: 12–20 h
+
+Save and export paths can overwrite an open project with another format, clear the unsaved flag on non-native exports, or silently clobber external file changes because overwrite checks are not enforced at one shared write boundary.
+
+**Files:** `crates/platform/src/`, `crates/engine/src/{cmd/project.rs,services/formats.rs}`, `crates/mcp/src/`, `apps/curvebook/src/gui_window.rs`, `crates/ui-egui/src/`.
+
+- [ ] Add a typed write guard with file-identity/mtime/content fingerprints at the single `curvebook-platform` / `curvebook-engine` write choke point so desktop save, CLI, headless MCP, and live-attach MCP all enforce identical overwrite and external-modification checks.
+- [ ] Refuse overwriting the open project with another format and ensure export or Save As to another format never clears the open project's dirty state (`CB-089`, `CB-179`–`CB-181`).
+- [ ] Surface typed write-conflict errors cleanly in `ui-egui` / `apps/curvebook` with explicit overwrite confirmation only when intentional.
+- [ ] Add regression tests covering external modification detection, cross-format overwrite refusal, dirty-flag preservation, and all four save/export entry points.
+
+### R30.2 Analytic off-scale line clipping and hidden-point warnings in XY charts
+Owner: open · Status: todo · Was: code audit 2026-12-04 (`CB-188`) · Depends on: none · Gate: none · Est. note: 6–10 h
+
+When a user sets a manual axis range on an XY graph, off-scale points can drop connecting line segments instead of clipping cleanly at the plot boundary, leaving misleading gaps in every export format.
+
+**Files:** `crates/chart/src/xy/mod.rs`, `crates/chart/tests/`.
+
+- [ ] Project out-of-range XY line vertices without dropping them and without using `map_clamped` (which bends slopes along axis borders); clip segments analytically (Liang–Barsky / Cohen–Sutherland against `plot_rect` per axis segment, respecting broken-axis gaps from `CB-131` and guarding non-positive log-axis values or extreme outliers so SVG/PDF/EMF/PNG backends never receive huge or non-finite coordinates).
+- [ ] Suppress off-scale point markers while keeping clipped connecting line segments, and emit a structured hidden-point `ChartWarning`.
+- [ ] Add automated headless tests across SVG, PDF, EMF, and PNG exports covering manual axis ranges, broken axes, and log-axis clipping.
+
+### R30.3 Typed comparison-bracket target identity, source fingerprinting, and effective-alpha stars
+Owner: open · Status: todo · Was: code audit 2026-12-03 (`CB-107`, `CB-158`, `CB-160`, `CB-061`, `CB-062`) · Depends on: none · Gate: none · Est. note: 12–18 h
+
+`find_matched_index` in `brackets_cld.rs` falls back to matching a flat synthetic comparison index against grouped bar keys, drawing two-way ANOVA brackets between the wrong bars (`CB-107`). Live brackets, CLD overlays, opt-in fit summary cards (`CB-061`), and live figure tables (`CB-062`) also look up results by ID without verifying source identity (`CB-158`), and summary stars hardcode a 5% threshold instead of the comparison's effective alpha (`CB-160`).
+
+**Files:** `crates/doc/src/{graph.rs,result.rs}`, `crates/stats/src/anova/`, `crates/engine/src/cmd/analysis/`, `crates/chart/src/column_grouped/brackets_cld.rs`, `crates/chart/tests/`.
+
+- [ ] Give `PairwiseComparisonRecord` / `PairwiseBracketSpec` typed target identity (column index vs `(row, col)` cell vs unplottable marginal main effect) and remove the raw synthetic-index fallback in `find_matched_index`.
+- [ ] Bind live brackets, CLD overlays, fit summary cards, and live figure tables to `(source_sheet_id, analysis_fingerprint)` so retargeting or removing a selected tab invalidates or warns instead of drawing another study's marks or silently substituting a different tab (`CB-158`, `CB-061`, `CB-062`).
+- [ ] Compute bracket significance stars from the comparison record's effective rejection threshold rather than hardcoded 5% (`CB-160`).
+- [ ] Verify with `ChartScene` assertions on two-way Grouped ANOVA (Interleaved and Separated arrangements), `analysis.retargetData`, and 95% → 99% confidence changes.
+
+### R30.4 macOS Open With and Finder double-click handling
+Owner: open · Status: todo · Was: code audit 2026-12-04 (`CB-183`) · Depends on: none · Gate: none · Est. note: 4–8 h
+
+Strictly desktop-GUI / macOS OS-shell work: double-clicking a project file in Finder or using macOS Open With can silently open an empty window because the macOS open-file delegate event is not wired into startup and active-window routing.
+
+**Files:** `apps/curvebook/src/{mac_menu.rs,gui_window.rs,main.rs}`, `docs/release/desktop-smoke-qa.md`.
+
+- [ ] Wire the macOS `application:openFile:` / `openURLs:` delegate hook with a startup queue for cold launches before session/window initialization completes.
+- [ ] Handle warm-launch open requests cleanly: open in a new window or trigger the unsaved-changes prompt (`CB-018`) rather than silently discarding dirty edits.
+- [ ] Verify manually on macOS (cold launch, warm launch clean, warm launch dirty) and record in `docs/release/desktop-smoke-qa.md`.
+
+### R30.5 Design-faithful Monte Carlo bootstrap resampling
+Owner: open · Status: todo · Was: code audit 2026-12-03 (`CB-078`) · Depends on: none · Gate: none · Est. note: 8–14 h
+
+The Monte Carlo bootstrap resamples each column independently on paired tables, resamples whole rows (dropping or duplicating factor levels) on Grouped tables, and resamples replicates jointly without resampling units on Nested tables (`CB-078`).
+
+**Files:** `crates/stats/src/` (Monte Carlo / bootstrap), `crates/engine/src/`, `crates/stats/tests/core_suite/`.
+
+- [ ] Resample the experimental unit each design implies: whole subjects (rows) for paired Column and Multiple Variables tables; replicates within each row × column cell (or subjects for repeated measures) for Grouped tables; and units followed by replicates within units for Nested tables.
+- [ ] Verify with `D1` oracle tests that the bootstrap mean of paired *t* and Grouped row-factor *F* stays near the observed statistics, and register the design checks in `R28.15`.
+
+### R30.6 Preserve subject identity and prevent slot-shift collisions in tidy-long import
+Owner: open · Status: todo · Was: code audit 2026-12-03 (`CB-115`) · Depends on: none · Gate: none · Est. note: 8–12 h
+
+Tidy-long import has two misaligned-subject bugs: `pivot_tidy_to_column` ignores `rec.replicate` and appends values in file order, scrambling paired observations; and Grouped imports shift duplicate subject readings into adjacent subcolumns belonging to other subjects (`CB-115`).
+
+**Files:** `crates/transform/src/`, `crates/engine/src/cmd/`, `crates/engine/tests/core_suite/`.
+
+- [ ] Align rows by `rec.replicate` subject identity in `pivot_tidy_to_column` for Column targets, reporting duplicate subject × group entries clearly.
+- [ ] On Grouped targets, stop shifting duplicate subject readings into another subject's subcolumn slot; preserve subject-to-subcolumn mapping or emit a typed error/warning when collisions occur.
+- [ ] Add regression tests confirming paired *t* and repeated-measures ANOVA recover exact subject differences after scrambled and duplicate tidy-long imports.
+
+### R30.7 Second-launch isolated recovery journal fallback
+Owner: open · Status: todo · Was: code audit 2026-12-04 (`CB-182`) · Depends on: [`R30.1`](#r301-typed-write-guard-and-file-fingerprints-across-all-save-and-export-entry-points) · Gate: none · Est. note: 4–8 h
+
+Strictly desktop-app work: launching a second desktop instance fails when the primary recovery lease is already held, even though `--new-instance` already supports an isolated journal.
+
+**Files:** `apps/curvebook/src/`, `crates/format/src/recovery.rs`, `docs/release/desktop-smoke-qa.md`.
+
+- [ ] When the primary recovery lease is held at launch, fall back to an isolated per-instance recovery journal instead of refusing startup.
+- [ ] Define crash-recovery rules for multiple isolated journals so concurrent sessions never cross-replay or silently discard edits, and show a clear concurrent-instance notice when opening a `.cbk` already open elsewhere (relying on `R30.1` write fingerprints to block silent clobber).
+
+---
+
 ## Current focus — Verification guards (R28)
 
 [`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran) and [`R28.2`](history/roadmap/r28.md#r282-r-461-oracles-and-glm-dfbetas-with-pearson-residuals) are done. `R28.3`–`R28.12` replace hand-copied oracle literals with checked, regenerable oracle data.
@@ -498,6 +581,103 @@ Maintainer-approved on 2026-12-04 under [`AGENTS.md`](../AGENTS.md) §3 architec
 - [ ] **Closeout criterion for `D1` coverage gaps (stage 2):** report every public `D1` routine in `crates/{math,stats,fit,transform}` with **zero evidence** or **only `regression` evidence**, and fail closed unless each has non-`regression` evidence or an explicit, reasoned allowlist entry (matching `xtask/src/citations.rs`'s existing allowlist pattern) backed by `R28.10` relation tests.
 - [ ] Keep net `xtask` line growth as small as possible by reusing the existing lexer and scan helpers.
 
+### R28.13 Stateful Session::execute project-invariant fuzzer
+Owner: open · Status: todo · Was: code audit preventive review 2026-12-04 · Depends on: [`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran) (done) · Gate: none · Est. note: 18–26 h
+
+Guards the largest P1 cluster in the audit ledger (`CB-001`, `CB-007`, `CB-009`, `CB-028`, `CB-032`, `CB-034`, `CB-038`, `CB-048`, `CB-050`, `CB-059`, `CB-063`, `CB-155`, `CB-157`–`CB-159`, `CB-166`).
+
+**Files:** `crates/engine/tests/core_suite/`, `crates/testkit/src/`.
+
+- [ ] Build a model-based `proptest` in `crates/engine/tests/core_suite/` generating 5–15 step `Session::execute` sequences mixing cell edits, clipboard paste, CSV/linked import, archetype conversion, column rename, row insert/delete, analysis retarget/update, link refresh, project merge, and save/reload from a different working directory.
+- [ ] Assert a project-wide invariant checker after every command: manual cells outside a link's exact written footprint are untouched; formulas, graph series, brackets, fit cards, and live tables never silently rebind; no `UpToDate` sheet depends on a `Dirty`, `Failed`, or blocked upstream; no `Failed` sheet retains cached bootstrap/result outputs; non-native saves/exports preserve dirty state; and operations reporting lossless preserve values, exclusions, links, and formatting.
+- [ ] Track any newly exposed open ledger findings as strict `xfail` entries keyed by `CB-*` IDs so the suite runs green on everything else and turns red as soon as a tracked bug is fixed.
+
+### R28.14 Strict wire contracts, MCP parity, and UI-to-engine option-effectivity sweeps
+Owner: open · Status: todo · Was: code audit preventive review 2026-12-04 · Depends on: none · Gate: none · Est. note: 10–16 h
+
+Guards wire drift, silent unknown keys, live-vs-headless divergence, and dead dialog controls (`CB-051`, `CB-079`, `CB-080`, `CB-089`–`CB-105`, `CB-123`, `CB-138`, `CB-146`, `CB-147`, `CB-154`, `CB-156`, `CB-168`, `CB-174`, `CB-178`).
+
+**Files:** `crates/engine/tests/core_suite/`, `crates/mcp/tests/`, `crates/ui-egui/tests/`.
+
+- [ ] Add an unknown-key and invalid-enum rejection sweep over all `122` registered engine commands and all MCP tools (`#[serde(deny_unknown_fields)]` at wire boundaries).
+- [ ] Add a headless vs live-attach MCP response-schema parity test running a canonical script across both transports (`CB-091`).
+- [ ] Add an option-effectivity sweep toggling every exposed boolean/enum knob on `AnalysisSpec` and every control in `stats_modals` on matching fixtures and asserting the resulting `AnalysisSpec` and/or `ResultSheet` changes (with a minimal explicit allowlist only for true display-only flags).
+
+### R28.15 Statistical null-calibration, symmetry, TOST, and bootstrap-unit oracle
+Owner: open · Status: todo · Was: code audit preventive review 2026-12-04 (`CB-006`, `CB-010`, `CB-057`, `CB-064`, `CB-078`) · Depends on: [`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran) (done) · Gate: none · Est. note: 10–14 h
+
+Test-only statistical calibration oracle in `curvebook-testkit` covering directional tests, TOST boundary rates, and bootstrap resampling units before enabling rank tests in `R28.16`.
+
+**Files:** `crates/testkit/src/`, `crates/stats/tests/core_suite/`, `crates/engine/tests/core_suite/`.
+
+- [ ] Add a `curvebook-testkit` oracle helper that enumerates all group/sign assignments (small `n`, both untied and tied) or runs seeded Monte Carlo (larger `n`) under exchangeable or symmetric nulls.
+- [ ] Assert exact null rejection rates `<= alpha` on exact permutation/sign-flip paths (and documented Monte Carlo bounds separating asymptotic approximations), exact `Greater` ↔ `Less` group-swap symmetry (respecting `BrunnerMunzel` `p = P(A < B) + 0.5*P(A = B)` polarity), and one-sample reflection symmetry (`2*mu0 - x` additive; `mu0^2 / x` multiplicative).
+- [ ] Include TOST null-boundary rejection checks (`CB-010`), bootstrap experimental-unit checks (`CB-078`, gated/activated alongside `R30.5`), and a `Session::execute` smoke pass covering `effective_alternative()`, `LognormalWelchT`, and `OneSampleRatioT`.
+- [ ] Land green on parametric *t*, Welch, lognormal, Brunner–Munzel, and TOST first; verify locally that adding rank tests fails today (`CB-064`), then enable them in `R28.16`.
+
+### R28.16 Pre-specified AlternativeHypothesis for rank tests and lognormal kernels
+Owner: open · Status: todo · Was: code audit 2026-12-03 (`CB-064`, `CB-066`) · Depends on: [`R28.15`](#r2815-statistical-null-calibration-symmetry-tost-and-bootstrap-unit-oracle) · Gate: none · Est. note: 10–16 h
+
+Closes `CB-064`: rank tests still accept `two_tailed: bool` and choose the smaller tail from observed data, inflating null false positives (~9% at nominal 5%).
+
+**Files:** `crates/stats/src/{two_group/nonparametric.rs,two_group/sheet.rs,column.rs,common.rs,lognormal.rs}`, `crates/doc/src/analysis.rs`, `crates/engine/src/{cmd/analysis/compare_groups.rs,methods_report/describe_groups.rs}`, `crates/ui-egui/src/egui_shell/stats_modals/{two_group.rs,stat_params.rs}`, `docs/commands.md`, `docs/schemas/`, `docs/reference/`.
+
+- [ ] Replace `two_tailed: bool` with `AlternativeHypothesis` (banning bool tail arguments on internal rank kernels) in `mann_whitney_u`, `mann_whitney_u_with_method`, `wilcoxon_matched_pairs`, `paired_sign_test`, `one_sample_wilcoxon`, `wilcoxon_exact_p`, and `exact_two_group_rank_sum_p`, and add `_with_alternative` variants for `one_sample_ratio_t_test` and `lognormal_welch_t_test`.
+- [ ] Delete every observed-direction tail branch; preserve `Greater` ↔ `Less` symmetry across `na > nb` swaps and exact DP cell budgets via complementary `1 - P(stat < obs)` evaluation; and use signed continuity correction matching R's `wilcox.test` in asymptotic branches.
+- [ ] Route `effective_alternative()` to all rank tests (keeping `TwoGroupSpec` schema unchanged), emit a checklist note when legacy `alternative: None, two_tailed: false` (including `.prism` imports) maps to `Greater`, and label two-sided CIs explicitly on one-sided result sheets (`CB-066`).
+- [ ] Replace the "Two-tailed P value" checkbox with the 3-way `AlternativeHypothesis` selector for rank methods in `two_group.rs` (while hiding/disabling tail selection for strictly two-sided `KolmogorovSmirnov`), update `stat_params.rs`, `describe_groups.rs`, and `docs/reference`, regenerate schemas/commands (`cargo xtask commands`, `schemas`), and enable rank tests in `R28.15`.
+
+### R28.17 Sub-method metamorphic and internal-coherence harness
+Owner: open · Status: todo · Was: code audit preventive review 2026-12-04 (`CB-002`, `CB-003`, `CB-016`, `CB-020`, `CB-066`, `CB-070`, `CB-071`, `CB-084`, `CB-104`, `CB-112`, `CB-113`, `CB-134`, `CB-135`, `CB-145`, `CB-151`, `CB-171`, `CB-172`, `CB-177`, `CB-178`) · Depends on: [`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran) (done) · Gate: none · Est. note: 24–36 h
+
+Dev-only metamorphic + internal-coherence suite in `curvebook-testkit` driven through `Session::execute` using typed `ResultSheet::lookup_scalar` assertions rather than display-string matching.
+
+**Files:** `crates/testkit/src/{lib.rs,metamorphic.rs}`, `crates/engine/tests/core_suite/`.
+
+- [ ] Build `testkit::metamorphic` and one `engine` `core_suite` driver running `Session::execute` with an applicability table keyed by `(AnalysisKindId, scenario/sub-method)`, guarded by exhaustiveness checks on all `33` `AnalysisKindId::ALL` variants and core method enums (`TwoGroupMethod`, `OneWayMethod`, `ContingencyMethod`, `CorrelationMethod`, and key `NonlinearRegression` equations including `polynomial_2`/`polynomial_3`).
+- [ ] Cover two-tier tame + stress-scale relations: `Shift Y`, `Scale Y` (up to `2^900` / `1e-200`), `Shift X` (`1990`, `45_000`, `1e6`, `1.7e9`), `Row permutation`, `Group swap`, split `Empty row insertion` (no-op) vs `Empty interior AR(1) timepoint` (lag increases), and `Raw replicates <-> Mean/SD/N` equivalence (`CB-070`, `CB-071`).
+- [ ] Add a universal `ResultSheet` internal-coherence pass: `P < alpha` vs matching CI agreement, `AIC`/`BIC` vs reported log-likelihood and `k` (`CB-135`), finite-sample rank/permutation `P > 0` (`CB-171`), self-correlation diagonal sanity (`CB-172`), `methods_report` status honesty for `Failed`/`Imported` sheets (`CB-112`, `CB-113`), and error classification accuracy (`CB-104`, `CB-178`).
+- [ ] Record any failing open findings as strict `xfail` ledger entries (`CB-*`), and start by landing the high-leverage slice (`TwoGroupMethod`, `OneWayMethod`, regression equations, `Raw <-> Mean/SD/N`) before filling all `33` kinds.
+
+### R28.18 Data-ingestion and locale equivalence matrix
+Owner: open · Status: todo · Was: code audit preventive review 2026-12-04 (`CB-038`–`CB-040`, `CB-042`, `CB-074`, `CB-075`, `CB-087`, `CB-088`, `CB-115`–`CB-119`, `CB-125`, `CB-126`, `CB-143`, `CB-175`, `CB-176`) · Depends on: none · Gate: none · Est. note: 8–14 h
+
+Guards parser, exclusion, subject-alignment, and locale-number divergence across CurveBook's multiple ingestion and export/re-import code paths.
+
+**Files:** `crates/engine/tests/core_suite/`, `crates/format/tests/`.
+
+- [ ] Construct one canonical hostile fixture (quoted numbers, `+`/`-`/`=`/`@` labels, thousands separators, comma decimals, excluded cells with reasons, dates, blank rows, paired subject IDs) and push it through typed edit, clipboard paste, `importCsv`, `pasteLink`, tidy-long, plate-map, and CSV/`.pzfx` export → re-import in both `en-US` and `de-DE` locales.
+- [ ] Assert identical `DataSheet` values, cell types, exclusion flags/notes, and subject alignment across paths (or an explicit warning where lossy), marking known-open findings with strict `xfail` ledger IDs.
+
+### R28.19 Semantic ChartScene fidelity assertions
+Owner: open · Status: todo · Was: code audit preventive review 2026-12-04 (`CB-015`, `CB-023`, `CB-060`, `CB-065`, `CB-107`–`CB-110`, `CB-121`, `CB-123`, `CB-136`–`CB-142`, `CB-158`, `CB-160`, `CB-161`, `CB-188`) · Depends on: none · Gate: none · Est. note: 12–18 h
+
+Guards data-to-visual correctness on pre-raster `ChartScene` primitives and metadata, catching wrong-bar brackets, sign flips, and clipped lines that pixel snapshots miss or over-couple.
+
+**Files:** `crates/chart/tests/`.
+
+- [ ] Add semantic `ChartScene` assertions verifying: bracket endpoints align with named `PairwiseComparison` bar centers and stars reflect effective `alpha`; linked vs unlinked estimation plots agree on contrast sign/magnitude and survive horizontal ↔ vertical rotation; hiding an observation removes its marker, error bar, and line vertex; non-default aspect ratios and layout orientations propagate into rendered bounds; and off-scale XY line segments clip analytically at `plot_rect` without slope distortion.
+
+### R28.20 Narrow runtime P-value method metadata and Spearman exact permutation P
+Owner: open · Status: todo · Was: code audit 2026-12-03 (`CB-171`, `CB-004`, `CB-005` follow-up) · Depends on: none · Gate: none · Est. note: 8–12 h
+
+Replaces fragile `"Exact P used"` cell scraping in `methods_report` with structured runtime P-value method metadata where methods can fall back or vary, paired with fixing Spearman correlation's small-`n` exact permutation *P* bug (`CB-171`).
+
+**Files:** `crates/stats/src/{multivariate/correlation.rs,two_group/nonparametric.rs,anova/nonparametric.rs,column.rs,roc.rs}`, `crates/engine/src/methods_report/`.
+
+- [ ] Add structured P-value method metadata only on tests whose method varies at runtime (Mann–Whitney, Wilcoxon, KS, Kruskal–Wallis, Brunner–Munzel, ROC, Contingency, Spearman) so `describe_groups.rs` reads typed metadata instead of scraping display cells, keeping fixed-method tests unchanged to avoid unnecessary golden-file churn.
+- [ ] Implement exact/permutation Spearman *P* values for small `n` (including `|rho| = 1`, never returning `P = 0` on finite samples; `CB-171`) and validate against R `cor.test(method = "spearman")`.
+
+### R28.21 All-entry-points fix checklist and desktop OS smoke-QA rows
+Owner: open · Status: todo · Was: code audit preventive review 2026-12-04 · Depends on: none · Gate: none · Est. note: 2–4 h
+
+Process and manual-QA guardrails preventing partial fixes (`CB-038`, `CB-039`, `CB-048`, `CB-057` → `CB-064`, `CB-089` → `CB-180`) and covering OS behaviors automated unit tests cannot observe.
+
+**Files:** `.claude/skills/fix-issue/SKILL.md`, `.claude/skills/land-roadmap-item/SKILL.md`, `docs/release/desktop-smoke-qa.md`.
+
+- [ ] Add a 4-row entry-point fan-out checklist to `.claude/skills/fix-issue/SKILL.md` and `.claude/skills/land-roadmap-item/SKILL.md`: (1) stat/option enum variants + `stats_modals` + `methods_report` + engine params, (2) typed edit + paste + `importCsv` + `pasteLink` + tidy-long + plate-map + `.pzfx`/`.prism` import, (3) desktop UI + CLI + headless MCP + live-attach MCP save/export, and (4) direct edit + refresh + archetype conversion + retarget + merge + save/reload.
+- [ ] Add OS/windowing rows to `docs/release/desktop-smoke-qa.md` for Finder double-click (app closed, open clean, open dirty), two windows on one project, and opening/saving a read-only project or folder.
+
 ---
 
 ## Current focus — Lab & office interoperability
@@ -530,147 +710,6 @@ Owner: open · Status: todo · Was: import/export spec audit 2026-11-24 (trimmed
 
 - [ ] Persist `missing_sentinels`, `filter_pattern`, `ByRows` (`values_per_row` + `wrap_after_rows` for 96/384-well plate reshapes), and `ByColumns` stacking in `ImportFilterSpec` / `ImportPlacementSpec` (`crates/doc/src/links.rs`, `crates/transform/src/import.rs`) with a forward migration and regenerated schemas so block/plate reshapes work on live-linked imports as well as static pastes.
 - [ ] Complete practical `Export Figure` options (`crates/ui-egui/src/egui_shell/app_modals/export_figure.rs`, `crates/render/`, `crates/platform/`): `Grayscale` color space, `JPG` raster output, `Save as default`, and `Open folder after export` *(alpha-channel `transparent_bg` export for SVG/PNG/TIFF already landed)*.
-
-### R17.12 Extract & Rearrange long-format tables with explicit variable roles
-Owner: open · Status: in progress — claimed: swarm, branch feature/R17.12-extract-rearrange-roles · Was: flow-cytometry export review 2026-12-03 · Depends on: none · Gate: none (post-Beta) · Est. note: 18–28 h
-
-Flow-cytometry analysis tools, plate pipelines, and R/Python scripts export long-format tables: one row per sample, with metadata columns (concentration, treatment, timepoint, donor, repeat) next to several statistic columns. These open today as Multiple Variables tables, but the linked Extract & Rearrange transform cannot turn them into the tables the common analyses need. For an XY target it only copies columns across, so it cannot make one data set per treatment with repeats as replicate subcolumns for a dose-response fit. A Grouped target with two factors only works when a subject column is set, and the desktop dialog never sets one (`subject_column: None` in `transform_modals/mod.rs`). The dialog's comma-separated text fields offer only X, Y, and a single Group field, and column roles are guessed from cell types, so a numeric repeat or donor column is treated as another measurement. The pivots already exist, but only in the in-place, heuristic `table.convertArchetype` (`pivot_mv_grouped_xy`, `pivot_mv_two_way_to_grouped` in `crates/transform/src/archetype_convert.rs`).
-
-**Files:** `crates/doc/src/analysis.rs` (`TransformAnalysisSpec::SelectAndTransform`), `crates/transform/src/{ops/reshape_select.rs,archetype_convert.rs}`, `crates/engine/src/cmd/analysis.rs`, `crates/engine/src/methods_report/describe.rs`, `crates/format/src/archive/migration.rs`, `crates/ui-egui/src/egui_shell/transform_modals/{extract.rs,mod.rs,helpers.rs}`, `docs/schemas/`, `docs/implementation/gui-layout-spec.md` §8.6, `docs/gui-workflows.md`.
-
-- [x] **Persist explicit roles.** Add optional role bindings to `SelectAndTransform`: X, response, group (data sets / columns), row factor, column factor, replicate, and subject. Bind columns by stable variable identity rather than position where the model allows, so inserting a column does not silently rebind. Columns left unbound are ignored instead of guessed. Keep today's inference only when no roles are set so existing projects recompute unchanged. Add a forward migration, regenerate schemas, and accept the new parameters on `analysis.add` / `analysis.updateParams`.
-- [x] **One pivot implementation.** Move the grouped-XY and two-factor Grouped pivots into a shared module used by both Extract & Rearrange and `table.convertArchetype`, instead of keeping parallel copies. Support: XY (X + response, optional group → data sets, optional replicate → subcolumns); Column (group + response, optional subject → aligned rows); Grouped (row factor + column factor + response, replicates as subcolumns with or without a subject). Report unbalanced replicates, duplicate cells, missing levels, and non-numeric responses as typed errors or warnings rather than dropping data silently. Keep level order from `table.setCategoricalOrder`.
-- [x] **Dialog per §8.6.** Replace the text fields with variable pickers that change with the target format (as the layout spec already describes), including Subject / Replicate, a preview of the output shape, and the existing validation line. Editing an existing Extract & Rearrange result must reopen with its roles.
-- [x] **Verify.** Transform-suite tests for each target, including empty tables, a single level, unbalanced and missing replicates, duplicate subject × group cells, `NaN`/`±Inf`, and text in a numeric column. Five-stage `WorkflowRun` tests from synthetic long-format tables for three shapes: a dose-response curve (treatment × concentration × repeat → XY → agonist-response fit), a two-factor Grouped table → two-way ANOVA, and matched samples → Friedman with Dunn's test; each `LiveEdit` edits a source value and checks the downstream result updates. Check `.curvebook` save/reopen and undo/redo.
-- [x] **Docs and backlog.** Update the Extract & Rearrange manual page, `docs/gui-workflows.md`, and remove Extract & Rearrange from the parked `R23.3`–`R23.6` GUI-forms note. Importing an Extract & Rearrange step from external `.prism` files stays out of scope until a user reports one.
-
----
-
-## Planned — Website search (`R12.17`–`R12.19`)
-
-**Rules (`2026-12-03`, revised):**
-- **Hosting.** `curvebook.org` and `www` stay on GitHub Pages with Cloudflare as DNS only. Search runs on its own subdomain, `search.curvebook.org`, served by a Cloudflare Worker. This avoids the certificate-renewal failures (HTTP 526) that come with proxying a GitHub Pages site, and it keeps Cloudflare away from visitors who never search.
-- **Pages.** Published pages stay script-free and cookie-free. A plain HTML form sends `GET https://search.curvebook.org/search?q=…`.
-- **Engine.** In memory, with no database. MiniSearch supplies the ranking (BM25+), prefix matching on the last word and typo tolerance. CI builds the index ahead of time. The Worker loads it once, when it starts, which keeps each search within the free plan's 10 ms CPU limit. MiniSearch is vendored as a single file: MIT-licensed, no dependencies, recorded in `ATTRIBUTION.md`. CurveBook writes no ranking code of its own. If the index outgrows the Worker size limit, switch to Cloudflare D1 with FTS5.
-- **Code layout.** All search code lives in `site/search-worker/`:
-  - a native Rust loader in its own Cargo workspace, which turns the staged site into sections and the results-page shell;
-  - a Node build step, which turns the sections into a prebuilt MiniSearch index;
-  - a JavaScript Worker (`search.mjs` plus the vendored MiniSearch, with no npm install step), which renders the results page.
-- **Why JavaScript here.** Cloudflare's runtime needs JavaScript. `workers-rs` depends on `chrono`, and `worker-build` downloads binaries during the build. The Worker runs only on Cloudflare and is never sent to visitors.
-- **Independence.**
-  - The loader reads the staged site as a black box and never links to xtask or app code.
-  - `.github/workflows/search.yml` holds the tests. `ci.yml` calls it, so the required gate covers search changes.
-  - `.github/workflows/search-deploy.yml` deploys after the Pages workflow succeeds.
-  - A template change the loader cannot parse fails the search check, and the deployed search stays live.
-- **Privacy.** Search words are used only to build the results page and are not stored.
-- **Scope.** This does not revive browser delivery ([`R11`](#r11-usable-browser-app)).
-- **Background.** The 2026-12-03 documentation audit found the site hard to search.
-
-### R12.17 Set up search.curvebook.org on Cloudflare
-Owner: Claude · Status: in progress · Was: documentation audit 2026-12-03 · Depends on: maintainer with Cloudflare access; confirmation that Cloudflare is acceptable as a processor for search requests · Gate: none · Est. note: 2–4 h plus Cloudflare setup
-
-Prepares the Cloudflare side and documents it. The apex site does not change, and there is no privacy-text change until search goes live in `R12.19`.
-
-**Files:** `docs/release/github-pages.md`.
-
-- [ ] Add a "Search on search.curvebook.org" section to `github-pages.md`:
-  - the topology: apex and `www` DNS-only on GitHub Pages; the search subdomain is a Worker custom domain;
-  - the Cloudflare settings checklist and the GitHub environment setup;
-  - the rollback: detach the custom domain, or redeploy the previous Worker version;
-  - a note that the apex must never be proxied.
-- [ ] Maintainer, in Cloudflare:
-  - create an API token limited to one account with Workers Scripts Edit only;
-  - keep `curvebook.org` and `www` DNS-only;
-  - for the zone, turn off Email Address Obfuscation, Rocket Loader, Web Analytics/RUM, Bot Fight Mode, Zaraz and Always Online;
-  - keep Workers Logs and Logpush off.
-- [ ] Maintainer, in GitHub: create the `search-worker` environment, limited to `main`. It holds the secret `CLOUDFLARE_API_TOKEN` and the variable `CLOUDFLARE_ACCOUNT_ID`.
-- [ ] After the first `R12.18` deploy, attach `search.curvebook.org` as the Worker's custom domain. Confirm `https://curvebook.org/` still answers `server: GitHub.com` with no `cf-ray` header, and record the result in `docs/history/release/pages-verification.md`.
-
-### R12.18 Search loader and in-memory Worker
-Owner: Claude · Status: in progress · Was: documentation audit 2026-12-03 · Depends on: [`R12.17`](#r1217-set-up-searchcurvebookorg-on-cloudflare) for deployment only (code and tests do not need it) · Gate: none · Est. note: 16–24 h
-
-Builds, tests and deploys the search. It is reachable at the Worker's `*.workers.dev` address until `R12.17` attaches the custom domain. Outside `site/search-worker/` it touches only the search workflows, `ci.yml` (`classify`, a `search` job and `gate`), `dependabot.yml`, `ATTRIBUTION.md`, and the workflow-pinning allowlist test in `xtask/tests/xtask_suite/policy_and_security.rs`.
-
-**Files:** `site/search-worker/` (`loader/`, `worker/`, `deny.toml`, `.gitignore`, `README.md`), `.github/workflows/search.yml`, `.github/workflows/search-deploy.yml`, `.github/workflows/ci.yml`, `.github/dependabot.yml`, `ATTRIBUTION.md`, `xtask/tests/xtask_suite/policy_and_security.rs`.
-
-- [x] **Loader** (native Rust in its own workspace, with lints copied from the root, `forbid(unsafe_code)` and atomic writes). It reads a staged site (`pages-stage` output) through an HTML contract documented in `README.md`:
-  - **Sources:** `<main>` of each `manual/latest/**/*.html` page, skipping `registry/`, `az-index.html`, hub pages and the manual overview; the root landing pages except `404.html`.
-  - **Text:** split at `<h2 id>`/`<h3 id>`, with intro text kept under the page address.
-    - Skipped: `<nav>`, the "On this page" list, `<script>`, `<style>`, and any element with a `popover` attribute (the homepage citation dialog).
-    - HTML entities are decoded.
-  - **Excluded:** the homepage `switching-title` section. Competitor names are allowed only on the homepage itself ([`clean-room.md`](clean-room.md)).
-  - **A–Z index:** each entry becomes its own section, with its term as the heading and its category as searchable metadata.
-  - **Shell:** the results page is built from `404.html`:
-    - root-absolute links are rewritten to `https://curvebook.org/`;
-    - the CSP meta tag is removed (the response header carries the policy);
-    - the header search form is removed if present (any unexpected `<form>` is an error);
-    - `<main>` becomes one search box prefilled with the query, followed by the results, inside the site's `<article class="overview doc-body">` surface.
-  - **Output:** `sections.json` and `shell.html`. Any missing or duplicated contract marker is a hard error.
-- [x] **Index build** (`worker/build-index.mjs`, run by Node in CI): builds MiniSearch from `sections.json` with the shared options in `worker/options.mjs`, and writes two ES modules, `index-data.mjs` and `shell.mjs`. The options:
-  - field boosts: title 4, heading 3 (A–Z terms live in `heading`), category 1, body 1;
-  - accent folding, so "sidak" finds "Šídák";
-  - prefix matching on the last word only;
-  - typo tolerance only for words of at least four letters;
-  - all words required, falling back to any word.
-- [x] **Worker** (`worker/index.mjs` loads the index once at start-up; `worker/search.mjs` handles requests):
-  - answers `GET` and `HEAD` on `/search` (and `/search/`), `/` and `robots.txt` (which returns `Disallow: /`). Other methods on those routes get 405 with `Allow`; other paths get 404;
-  - limits `q` to 200 characters and 8 words and returns the top 20 sections (at most 3 per page, enriching A–Z hits that share a URL with a page section so snippets are kept), each with a snippet around the first match;
-  - escapes everything it outputs and adds `<mark>` only after escaping. If the index fails to load, it returns a 503 page linking to the A–Z index;
-  - sends these headers: CSP (`style-src`/`img-src https://curvebook.org`, `form-action 'self'`, `connect-src 'none'`, `frame-ancestors 'none'`), `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and no cookies.
-- [x] **Tests:**
-  - Rust tests for entity decoding, section splitting, the exclusions, A–Z parsing, shell rewriting and its missing-marker errors, and hostile-HTML `proptest` (never panics);
-  - `node --test` unit tests for query limits, prefix and accent handling, escaping (`<script>` in `q`), headers, status codes, robots, empty and no-result pages, exactly one form on the results page, and the 503 path;
-  - a golden end-to-end test on the real index: "welch", "ec50", "kaplan meier", "rout", "pzfx csv", "dunnett" and "sidak" must each return an expected page in the top 3, and no result may contain a competitor name.
-- [x] **`search.yml`** (reusable, called by `ci.yml`): `permissions: contents: read`, actions pinned by SHA, and the runner's preinstalled Node (so there is no extra action to pin). It runs:
-  1. fmt, `clippy -D warnings`, `cargo test` and a full `cargo deny check` for the loader;
-  2. the existing `docs-site --build-manual` and `pages-stage` commands, to build and stage the site;
-  3. the loader, the index build and the Node tests;
-  4. a report of the gzipped bundle size.
-- [x] **`ci.yml`:**
-  - `classify` treats `site/search-worker/**` like docs (so the desktop matrix is skipped);
-  - `classify` gains a `needs_search` output, set by changes to `site/search-worker/`, `xtask/src/docs_site/`, `xtask/src/pages_site.rs`, `xtask/src/brands.rs`, the landing pages, or the published manual Markdown guides;
-  - a `search` job calls `search.yml`, and `gate` requires it whenever `needs_search` is true.
-- [x] **`search-deploy.yml`:**
-  - **Triggers:** runs after the Pages workflow succeeds on `main` (so registry changes in `crates/**` reach search, and search never runs ahead of its pages), on pushes to `main` that touch only search code/workflows without triggering Pages, and by hand on `main`.
-  - **Steps:** reruns the tests, then a job in the `search-worker` environment uploads the Worker modules through the Workers script-upload API with `curl`. The token is read from `env` into a `curl` config file and never placed in command arguments.
-  - **Failure:** if the tests fail, nothing is deployed and the live search stays as it was.
-- [ ] **Check on the live `*.workers.dev` address:** the golden queries, an empty query, a 1,000-character query, `<script>` as a query, the response headers, and CPU time at start-up and per search.
-
-### R12.19 Search box on every page and the live search
-Owner: Claude · Status: in progress · Was: documentation audit 2026-12-03 · Depends on: [`R12.17`](#r1217-set-up-searchcurvebookorg-on-cloudflare), [`R12.18`](#r1218-search-loader-and-in-memory-worker), maintainer approval for the gate edits below (AGENTS rule 8) · Gate: none · Est. note: 8–12 h
-
-Connects the search to the site. This is the only search item that changes the existing docs build and its gates.
-
-**Files:** `xtask/src/docs_site/template.rs` (`STRICT_CSP`, `write_main_site_header`, `render_not_found_page`), `xtask/src/docs_site/verify.rs`, `xtask/src/pages_site.rs` (tests only, if needed), the landing pages, `docs/404.html`, `docs/site.css`, `docs/release/github-pages.md`, `docs/privacy.html`, `docs/reference/privacy-security.md`, `docs/ci.md`.
-
-- [ ] **CSP:** change `STRICT_CSP` from `form-action 'none'` to `form-action https://search.curvebook.org`. Hand-edit the same meta tag in the landing pages and regenerate `docs/404.html`.
-- [ ] **The form:** `<form class="site-search" role="search" action="https://search.curvebook.org/search" method="get">`, with a visually hidden label that screen readers announce, a `type="search"` input named `q` (`id="site-search-q"`, `maxlength="200"`), and a submit button.
-  - Published pages rendered by `write_main_site_header` (published manual pages, `manual/index.html` and the 404 page) include the form; preview and offline builds use the manual-only header with no form.
-  - Add the same form to the landing-page headers.
-- [ ] **404 page:** `render_not_found_page` also links to the A–Z index (`manual/latest/az-index.html`).
-- [ ] **`site.css`:**
-  - the header form and results page (`.search-page-form`, `.search-note`, `.search-results`, `mark`) use existing tokens;
-  - `input[type="search"]:focus-visible` gets the existing focus outline;
-  - inputs, buttons and `<mark>` highlights get clear `forced-colors` rules;
-  - the forms and privacy note are hidden in print;
-  - the header stays on one row at `>= 980px`, with the combined header and version banner under 120 px at 1280 px;
-  - on narrower widths the form takes its own full-width row without awkward intermediate wrapping.
-- [ ] **`verify.rs`:**
-  - keep rejecting `<script>` and the other forbidden elements;
-  - accept `<form>` only with exactly those four attributes, at most once per page;
-  - allow that exact external `action` and no other external action, asset, or form-override attribute (`formaction`, `formmethod`, `formtarget`, `formenctype`);
-  - check both the generated-page and committed-page paths;
-  - update the inline fixtures and add tests for an allowed form, a second form, a different action, method or extra attribute, form-override attributes, and an external `href`.
-- [ ] **Policy text** (merge only when search is live):
-  - `github-pages.md`: "zero forms" becomes "one search form to `search.curvebook.org`"; zero scripts is unchanged.
-  - `privacy.html`: replace "no forms" with the search form. Explain that search words and the visitor's IP address go to Cloudflare, which serves `search.curvebook.org`, and that search words are used only to build the results page and are not stored.
-  - `privacy-security.md`: update the "no scripts, forms, cookies" line and the GitHub-infrastructure line.
-  - `ci.md`: describe `search.yml`.
-- [ ] **Verify:**
-  - the header form at 1280, 980, 760, 390 and 320 px, with keyboard focus, `forced-colors` and print;
-  - a live search from a manual page and from the homepage, on desktop and on a phone;
-  - record the result in `pages-verification.md`.
-  - Rollback: revert the form, or detach the custom domain.
 
 ---
 
@@ -758,7 +797,7 @@ Owner: open · Status: deferred · Was: reference-coverage audit 2026-11-26 (Clu
 
 ### Flow cytometry standard files (nice to have at some point)
 
-Read the two open ISAC standards — the FCS data file (3.1 and 3.2) and the Gating-ML 2.0 gating file — and turn a folder of gated samples into an ordinary CurveBook table: one row per sample, with population counts, percentages, and channel statistics next to sample and well metadata. Existing analyses, `.cbplate` layouts, and [`R17.12`](#r1712-extract--rearrange-long-format-tables-with-explicit-variable-roles) reshaping take over from there. Single events never become table rows: one file can approach `MAX_SHEET_CELLS` on its own, so FCS files stay outside the project and are referenced by path and fingerprint.
+Read the two open ISAC standards — the FCS data file (3.1 and 3.2) and the Gating-ML 2.0 gating file — and turn a folder of gated samples into an ordinary CurveBook table: one row per sample, with population counts, percentages, and channel statistics next to sample and well metadata. Existing analyses, `.cbplate` layouts, and [`R17.12`](history/roadmap/r17.md#r1712-extract--rearrange-long-format-tables-with-explicit-variable-roles) reshaping take over from there. Single events never become table rows: one file can approach `MAX_SHEET_CELLS` on its own, so FCS files stay outside the project and are referenced by path and fingerprint.
 
 Out of scope: drawing or editing gates, automatic compensation from single-stain controls, clustering, event-level dot or density plots, writing FCS or Gating-ML, and proprietary analysis-workspace files. Read the published specifications only; never read or adapt copyleft cytometry packages ([`licences.md`](licences.md), [`clean-room.md`](clean-room.md)), and keep third-party product names out of code and copy. Real-instrument FCS files (for example from FlowRepository) belong in a gitignored local corpus after a per-dataset licence check; committed fixtures are synthetic or redistributable.
 
@@ -788,7 +827,7 @@ Specification: Spidlen, Moore & ISAC Data Standards Task Force, *Cytometry A* 20
 - [ ] **Persist the gating file** as a small versioned source record with a fingerprint (forward migration and regenerated schemas). Test early against Gating-ML exported by common analysis tools, which may write only a subset of gate types.
 
 ### R17.16 Population statistics tables from FCS files and a gating file
-Owner: open · Status: deferred · Was: flow-cytometry standards scope 2026-12-03 · Depends on: [`R17.15`](#r1715-read-gating-ml-20-gates-and-assign-events-to-populations); builds on [`R17.12`](#r1712-extract--rearrange-long-format-tables-with-explicit-variable-roles) and [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) well-ID matching · Gate: nice to have (unscheduled) · Est. note: 40–60 h
+Owner: open · Status: deferred · Was: flow-cytometry standards scope 2026-12-03 · Depends on: [`R17.15`](#r1715-read-gating-ml-20-gates-and-assign-events-to-populations); builds on [`R17.12`](history/roadmap/r17.md#r1712-extract--rearrange-long-format-tables-with-explicit-variable-roles) and [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) well-ID matching · Gate: nice to have (unscheduled) · Est. note: 40–60 h
 
 - [ ] **One engine command** (named per [`command-ids.md`](command-ids.md)) that takes FCS files, a gating file, and chosen statistics, and writes a table with one row per sample: count, % of parent, % of total, mean, median, geometric mean, CV/rCV, and percentiles of a chosen channel (quantile definitions from `crates/stats`), plus sample, well, plate, and date columns from FCS keywords.
 - [ ] **Run file by file** on a background worker with progress and cancel; record source fingerprints, FCS versions, and the compensation used; warn when a source file has changed since import.
@@ -833,12 +872,12 @@ Each milestone links to its archive file and verification records.
 | [R8 Desktop & WebAssembly live shell, localization & `1.0` hardening](history/roadmap/r8.md#r8-desktop--webassembly-live-shell-localization--10-hardening) | [`R8.1`](history/roadmap/r8.md#r81-pure-rust-uiapp-shell-software-rgba-compositor-hidpirtl-input--webworkspacehost)–[`R8.8`](history/roadmap/r8.md#r88-clean-room-28-workflow-gui_only-acceptance-suite) (`R8.5` merged into `R10.24`), [`R8.10`](history/roadmap/r8.md#r810-signed-macos-installers--download-verification-beta-gate) *(merged)*, [`R8.13`](history/roadmap/r8.md#r813-older-macos-metal-device-lost-hardening--windows-console-suppression)–[`R8.14`](history/roadmap/r8.md#r814-danish-da-interface-locale) |
 | [R9 Post-parity scientific quality-of-life suite](history/roadmap/r9.md#r9-post-parity-scientific-quality-of-life-suite) | [`R9.1`](history/roadmap/r9.md#r91-non-destructive-table-archetype-conversion-qol-1)–[`R9.9`](history/roadmap/r9.md#r99-live-color-vision-deficiency--grayscale-canvas-preview-qol-9), [`R9.12`](history/roadmap/r9.md#r912-categorical--continuous-table-analysis-completions-qol-12), [`R9.14`](history/roadmap/r9.md#r914-experimental-subject-randomization--random-subset-sampling-qol-14), [`R9.16`](history/roadmap/r9.md#r916-live-best-fit-tex-equation-annotations-equations-only-qol-16)–[`R9.17`](history/roadmap/r9.md#r917-extended-multivariable-clustering-glm--statistical-graphing-gui_only-acceptance-suite-qol-17); dropped `R9.13`, `R9.15` |
 | [R10 Human-operable GUI & 50-workflow human completion](history/roadmap/r10.md#r10-human-operable-gui--50-workflow-human-completion) | [`R10.1`](history/roadmap/r10.md#r101-interactive-chrome-architecture-decision--spike)–[`R10.12`](history/roadmap/r10.md#r1012-import--paste-special-and-linked-region-provenance), [`R10.14`](history/roadmap/r10.md#r1014-external-branding-exclusion-sweep--gate)–[`R10.23`](history/roadmap/r10.md#r1023-close-the-remaining-desktop-gui-gaps-beta-gate), [`R10.25`](history/roadmap/r10.md#r1025-automated-gui-completion-of-all-65-workflows-beta-gate)–[`R10.32`](history/roadmap/r10.md#r1032-desktop-workbench-authoring-welcome-hub-paste-transpose--sheet-lifecycle-ergonomics), [`R10.34`](history/roadmap/r10.md#r1034-main-gui-file-extension-naming-for-imported-project-files-beta-gate)–[`R10.55`](history/roadmap/r10.md#r1055-translate-studio-inspector-labels-and-catch-silent-english-fallbacks), [`R10.59`](history/roadmap/r10.md#r1059-make-the-design-specs-exact-single-sourced-and-checkable)–[`R10.62`](history/roadmap/r10.md#r1062-fonts-and-text-sizes-that-look-right-in-the-app-and-in-graphs) |
-| [R12 User documentation](history/roadmap/r12.md#r12-user-documentation) | [`R12.1`](history/roadmap/r12.md#r121-documentation-site-on-github-pages)–[`R12.5`](history/roadmap/r12.md#r125-getting-started-files-settings-and-support), [`R12.6`](history/roadmap/r12.md#r126-contributor-documentation-on-pages) *(dropped)*, [`R12.7`](history/roadmap/r12.md#r127-desktop-application-user-guide)–[`R12.16`](history/roadmap/r12.md#r1216-symptom-first-troubleshooting-and-a-fuller-release-notes-template) |
+| [R12 User documentation](history/roadmap/r12.md#r12-user-documentation) | [`R12.1`](history/roadmap/r12.md#r121-documentation-site-on-github-pages)–[`R12.5`](history/roadmap/r12.md#r125-getting-started-files-settings-and-support), [`R12.6`](history/roadmap/r12.md#r126-contributor-documentation-on-pages) *(dropped)*, [`R12.7`](history/roadmap/r12.md#r127-desktop-application-user-guide)–[`R12.19`](history/roadmap/r12.md#r1219-search-box-on-every-page-and-the-live-search) |
 | [R13 Advanced regression, composite graphing & layout objects](history/roadmap/r13.md#r13-advanced-regression-diagnostics-composite-graphing-layout-objects--65-workflow-human-completion) | [`R13.1`](history/roadmap/r13.md#r131-domain-restricted-regression-fit-identifiability-replicate-unknown-interpolation--outlier-overlays)–[`R13.10`](history/roadmap/r13.md#r1310-missing-format-graph-controls-and-65-workflow-control-gap-sweep) |
 | [R14 Releases & distribution](history/roadmap/r14.md#r14-releases--distribution) | [`R14.1`](history/roadmap/r14.md#r141-beta-release-pipeline)–[`R14.4`](history/roadmap/r14.md#r144-homebrew-tap-for-macos-post-beta), [`R14.6`](history/roadmap/r14.md#r146-alpha-to-beta-project-upgrade-test)–[`R14.8`](history/roadmap/r14.md#r148-capture-a-beta-compatibility-baseline) |
 | [R15 Modern egui desktop GUI overhaul (Beta gate)](history/roadmap/r15.md#r15-modern-egui-desktop-gui-overhaul-beta-gate) | [`R15.1`](history/roadmap/r15.md#r151-duplicate-menu-bar-suppression-backend-switch-accesskit-inspection-cpu-screenshot-fallback-driver-and-fontlocale-gates)–[`R15.10`](history/roadmap/r15.md#r1510-scientific-visual-design-language-derived-oklaboklch-tokens--structural-hierarchy-gates) |
 | [R16 Core- and GUI-crate maintainability](history/roadmap/r16.md#r16-core--and-gui-crate-maintainability-no-gate) | [`R16.1`](history/roadmap/r16.md#r161-split-the-stats-anova-module-by-method-family)–[`R16.40`](history/roadmap/r16.md#r1640-reconcile-and-archive-landed-streamlining-items) |
-| [R17 Post-Beta adoption, interoperability & real-world polish](history/roadmap/r17.md#r17-post-beta-adoption-interoperability--real-world-polish) | [`R17.1`](history/roadmap/r17.md#r171-direct-xlsx-import-os-drag-and-drop-and-messy-spreadsheet-clipboard-paste)–[`R17.7`](history/roadmap/r17.md#r177-multi-block-tabular-import-standalone-auc-analysis-and-composable-microplate-mapping), [`R17.10`](history/roadmap/r17.md#r1710-group-repeated-small-edits-into-one-undo-step)–[`R17.11`](history/roadmap/r17.md#r1711-keep-desktop-edits-recoverable-when-the-journal-write-fails) (`R17.2`/`R17.3` external checks folded into `R10.24`/`R17.9`; `R17.4` external trial folded into `R14.5`) |
+| [R17 Post-Beta adoption, interoperability & real-world polish](history/roadmap/r17.md#r17-post-beta-adoption-interoperability--real-world-polish) | [`R17.1`](history/roadmap/r17.md#r171-direct-xlsx-import-os-drag-and-drop-and-messy-spreadsheet-clipboard-paste)–[`R17.7`](history/roadmap/r17.md#r177-multi-block-tabular-import-standalone-auc-analysis-and-composable-microplate-mapping), [`R17.10`](history/roadmap/r17.md#r1710-group-repeated-small-edits-into-one-undo-step)–[`R17.12`](history/roadmap/r17.md#r1712-extract--rearrange-long-format-tables-with-explicit-variable-roles) (`R17.2`/`R17.3` external checks folded into `R10.24`/`R17.9`; `R17.4` external trial folded into `R14.5`) |
 | [R19 Statistical, fitting & `D1` oracle breadth](history/roadmap/r19.md#r19-statistical-fitting--d1-oracle-breadth) | [`R19.1`](history/roadmap/r19.md#r191-descriptive-statistics-resultui-parity--nonlinear-identifiability-formatting)–[`R19.7`](history/roadmap/r19.md#r197-nonlinear-fit-report-clarity-per-dataset-goodness-of-fit--null-model-diagnostics) |
 | [R20 Desktop GUI visual system & layout overhaul](history/roadmap/r20.md#r20-desktop-gui-visual-system--layout-overhaul) | [`R20.1`](history/roadmap/r20.md#r201-visual-design-system--layout-specification-overhaul)–[`R20.22`](history/roadmap/r20.md#r2022-apple-hig-alertmodal-button-order-macos-window-menu--menu-bar-parity) |
 | [R21 Structural LOC, test-layer & documentation reduction](history/roadmap/r21.md#r21-structural-loc-test-layer--documentation-reduction-no-gate) | [`R21.1`](history/roadmap/r21.md#r211-retire---gui-only-and-synthetic-ui-automation-plumbing)–[`R21.4`](history/roadmap/r21.md#r214-reduce-documentation-footprint-audit-bloat-and-generated-files) |
