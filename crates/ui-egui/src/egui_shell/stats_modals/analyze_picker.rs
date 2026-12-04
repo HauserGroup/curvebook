@@ -63,6 +63,7 @@ pub fn render_analyze_sheet_modal(
     }
 
     let ok_en = evaluate_dialog_button(&app.canvas_dialogs, doc, "ok").unwrap_or_else(ControlEnablement::enabled);
+    let banner_text = az.validation_error().unwrap_or(subtitle);
 
     let capture = show_wave4_modal(
         ctx,
@@ -73,7 +74,7 @@ pub fn render_analyze_sheet_modal(
         Wave4ModalShell {
             widget_id: "dialog.analyze_sheet",
             title: tr(locale, "w6.view.modal.analyze_data"),
-            subtitle_or_banner: Some(&subtitle),
+            subtitle_or_banner: Some(&banner_text),
             banner_widget_id: "analyze.status_banner",
             max_width_pt: 780.0,
             max_height_pt: 560.0,

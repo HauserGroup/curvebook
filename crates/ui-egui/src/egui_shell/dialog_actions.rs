@@ -790,6 +790,33 @@ fn commit_analyze_sheet_action(app: &mut UiApp, params: &Value) -> Result<Value,
     Ok(json!({ "action": "ok", "mutated": out.mutated, "payload": out.payload }))
 }
 
+fn stage_existing_edit_parameters(app: &mut UiApp, target_id: &SheetId) -> Result<Value, EngineError> {
+    let doc = app.document().clone();
+    if doc.result_sheet(target_id).is_none() {
+        return Err(EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{}` not found", target_id.as_str())));
+    }
+    super::fit_modal::reset_session_drafts(&mut app.egui_views.fit_modal);
+    clear_modal_text_buffers(app);
+    crate::dialogs_canvas::clear_fit_parameter_inputs(app);
+    app.egui_views.stats_modals.open_session_sheet_id = None;
+    app.egui_views.stats_modals.numeric_field_errors.clear();
+    app.egui_views.transform_modals.synced_edit_sheet_id = None;
+    app.canvas_dialogs.analyze.extracted_result_tab_id = None;
+    app.canvas_dialogs.analyze.duplicate_choice = crate::dialogs_canvas::DuplicateChoice::CreateNew;
+    app.canvas_dialogs.analyze.duplicate_target_id = None;
+
+    if !app.canvas_dialogs.open_edit_parameters(&doc, target_id) {
+        return Err(EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{}` not found", target_id.as_str())));
+    }
+    Ok(json!({
+        "action": "ok",
+        "command_id": "analysis.updateParams",
+        "opened_edit_parameters": true,
+        "sheet_id": target_id.as_str(),
+        "mutated": false,
+    }))
+}
+
 fn commit_duplicate_prompt(app: &mut UiApp, existing_ids: &[SheetId], params: &Value) -> Result<Value, EngineError> {
     let from_physical_gui = params.is_null();
     let pending_extract = app
@@ -804,12 +831,34 @@ fn commit_duplicate_prompt(app: &mut UiApp, existing_ids: &[SheetId], params: &V
         Some(v) => Some(v),
         None => params.get("fields").and_then(Value::as_object).and_then(|f| f.get("choice")),
     };
+    let doc_snap = app.document().clone();
     let intent = match raw_choice {
-        None | Some(Value::Null) => app
-            .canvas_dialogs
-            .analyze
-            .resolve_selected_duplicate_intent(existing_ids)
-            .ok_or_else(|| bad_input("failed to resolve duplicate analysis choice"))?,
+        None | Some(Value::Null) => {
+            if app.canvas_dialogs.analyze.duplicate_choice == crate::dialogs_canvas::DuplicateChoice::ModifyExisting {
+                let target_id = app
+                    .canvas_dialogs
+                    .analyze
+                    .duplicate_target_id
+                    .as_deref()
+                    .and_then(|id| existing_ids.iter().find(|cand| cand.as_str() == id))
+                    .or_else(|| existing_ids.first())
+                    .cloned()
+                    .ok_or_else(|| bad_input("failed to resolve duplicate analysis target"))?;
+                if from_physical_gui {
+                    return stage_existing_edit_parameters(app, &target_id);
+                }
+                let choice = AnalyzeDuplicateChoice::ModifyExisting(target_id);
+                app.canvas_dialogs
+                    .analyze
+                    .resolve_duplicate_choice_for_doc(Some(&doc_snap), &choice)
+                    .ok_or_else(|| bad_input("failed to resolve duplicate analysis choice"))?
+            } else {
+                app.canvas_dialogs
+                    .analyze
+                    .resolve_selected_duplicate_intent(existing_ids)
+                    .ok_or_else(|| bad_input("failed to resolve duplicate analysis choice"))?
+            }
+        }
         Some(other) => {
             let choice_str =
                 other.as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| bad_input("duplicate prompt `choice` must be a string"))?;
@@ -822,7 +871,10 @@ fn commit_duplicate_prompt(app: &mut UiApp, existing_ids: &[SheetId], params: &V
             } else {
                 return Err(bad_input(format!("unsupported duplicate analysis choice `{choice_str}`; expected create_new or modify_existing")));
             };
-            app.canvas_dialogs.analyze.resolve_duplicate_choice(&choice).ok_or_else(|| bad_input("failed to resolve duplicate analysis choice"))?
+            app.canvas_dialogs
+                .analyze
+                .resolve_duplicate_choice_for_doc(Some(&doc_snap), &choice)
+                .ok_or_else(|| bad_input("failed to resolve duplicate analysis choice"))?
         }
     };
     let is_create_new = intent.command_id == "analysis.run";
@@ -852,6 +904,9 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
         return Err(bad_input(err.clone()));
     }
     if let Some(err) = app.canvas_dialogs.edit_params.unsupported_contingency_ci_error() {
+        return Err(bad_input(err));
+    }
+    if let Some(err) = app.canvas_dialogs.edit_params.dunnett_control_error(app.document()) {
         return Err(bad_input(err));
     }
     sync_edit_params_text_buffers(app);

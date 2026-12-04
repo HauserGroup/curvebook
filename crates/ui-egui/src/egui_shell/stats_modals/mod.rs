@@ -60,6 +60,272 @@ pub(crate) fn saved_default_kind_key(kind: &curvebook_doc::AnalysisKind) -> &'st
     }
 }
 
+fn sanitize_multiplicity_for_columns(
+    mult: &mut curvebook_doc::MultiplicitySpec,
+    is_valid_col: &dyn Fn(usize) -> bool,
+    fallback_col: Option<usize>,
+) {
+    use curvebook_doc::MultiplicityMethod;
+
+    if let MultiplicityMethod::Dunnett { control_column } = &mut mult.method
+        && !is_valid_col(*control_column)
+    {
+        if let Some(first) = fallback_col {
+            *control_column = first;
+        } else {
+            mult.method = MultiplicityMethod::None;
+        }
+    }
+    if let Some(ctrl) = mult.control_column
+        && !is_valid_col(ctrl)
+    {
+        mult.control_column = None;
+    }
+    if let Some(pairs) = &mut mult.selected_pairs {
+        pairs.retain(|&(a, b)| a != b && is_valid_col(a) && is_valid_col(b));
+        if pairs.is_empty() {
+            mult.selected_pairs = None;
+        }
+    }
+}
+
+/// Merge a saved-default [`AnalysisSpec`] onto a newly staged create spec while preserving
+/// source-sheet identity, chosen columns, equation/custom DSL, and validating retained indices
+/// against the new source table (`CB-097`).
+pub(crate) fn apply_saved_default_to_create_spec(doc: &curvebook_doc::ProjectDocument, spec: &AnalysisSpec, saved: &AnalysisSpec) -> AnalysisSpec {
+    use curvebook_doc::{AnalysisKind, GlmWeightSpec, MultivariateSpec, NormalizeAnchor, SurvivalAnalysisSpec, TransformAnalysisSpec};
+
+    let mut applied = saved.clone();
+    applied.id = spec.id.clone();
+    applied.source_sheet_id = spec.source_sheet_id.clone();
+    applied.selected_data_sets.clone_from(&spec.selected_data_sets);
+    applied.custom_title.clone_from(&spec.custom_title);
+
+    let (_, total_cols, _) = crate::modal_predicates::source_table_shape(doc, spec.source_sheet_id.as_ref());
+    let active_cols: Vec<usize> = if spec.selected_data_sets.is_empty() {
+        (0..total_cols).collect()
+    } else {
+        spec.selected_data_sets.iter().copied().filter(|&c| total_cols == 0 || c < total_cols).collect()
+    };
+    let is_valid_col = |c: usize| -> bool {
+        if !active_cols.is_empty() {
+            active_cols.contains(&c)
+        } else if total_cols > 0 {
+            c < total_cols
+        } else {
+            false
+        }
+    };
+    let fallback_col = active_cols.first().copied();
+
+    match (&mut applied.kind, &spec.kind) {
+        (AnalysisKind::OneWayAnova(a), AnalysisKind::OneWayAnova(_)) => {
+            sanitize_multiplicity_for_columns(&mut a.multiplicity, &is_valid_col, fallback_col);
+        }
+        (AnalysisKind::FactorialAnova(a), AnalysisKind::FactorialAnova(f)) => {
+            a.multifactor_columns.clone_from(&f.multifactor_columns);
+            a.response_column = f.response_column;
+            a.control_factor = f.control_factor;
+            a.preselected_pairs.clone_from(&f.preselected_pairs);
+            a.formula.clone_from(&f.formula);
+            a.three_way_rm_factors = f.three_way_rm_factors;
+            sanitize_multiplicity_for_columns(&mut a.multiplicity, &is_valid_col, fallback_col);
+        }
+        (AnalysisKind::Ancova(a), AnalysisKind::Ancova(f)) => {
+            a.response_column = f.response_column;
+            a.group_column = f.group_column;
+            a.covariate_columns.clone_from(&f.covariate_columns);
+            sanitize_multiplicity_for_columns(&mut a.multiplicity, &is_valid_col, fallback_col);
+        }
+        (AnalysisKind::TwoGroupComparison(a), AnalysisKind::TwoGroupComparison(f)) => {
+            a.mv_group_column = f.mv_group_column;
+            a.mv_response_column = f.mv_response_column;
+        }
+        (AnalysisKind::GeneralizedLinearModel(a), AnalysisKind::GeneralizedLinearModel(f)) => {
+            a.response_column = f.response_column;
+            a.predictor_columns.clone_from(&f.predictor_columns);
+            a.reference_levels.clone_from(&f.reference_levels);
+            a.formula.clone_from(&f.formula);
+            a.nested_comparison.clone_from(&f.nested_comparison);
+            if matches!(a.weights, GlmWeightSpec::Column(_)) {
+                a.weights = f.weights;
+            }
+        }
+        (AnalysisKind::NonlinearRegression(a), AnalysisKind::NonlinearRegression(f)) => {
+            let same_equation = a.equation_id == f.equation_id && a.custom_dsl == f.custom_dsl;
+            a.equation_id.clone_from(&f.equation_id);
+            a.custom_dsl.clone_from(&f.custom_dsl);
+            if !same_equation {
+                a.parameter_rules.clone_from(&f.parameter_rules);
+            }
+            a.mv_group_columns.clone_from(&f.mv_group_columns);
+            a.mv_x_columns.clone_from(&f.mv_x_columns);
+            a.mv_y_column = f.mv_y_column;
+            a.mv_y_columns.clone_from(&f.mv_y_columns);
+        }
+        (
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+                mv_time_column,
+                mv_status_column,
+                mv_group_column,
+                mv_status_columns,
+                mv_group_columns,
+                multiplicity,
+                ..
+            }),
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+                mv_time_column: ft,
+                mv_status_column: fs,
+                mv_group_column: fg,
+                mv_status_columns: fsc,
+                mv_group_columns: fgc,
+                ..
+            }),
+        ) => {
+            *mv_time_column = *ft;
+            *mv_status_column = *fs;
+            *mv_group_column = *fg;
+            mv_status_columns.clone_from(fsc);
+            mv_group_columns.clone_from(fgc);
+            sanitize_multiplicity_for_columns(multiplicity, &is_valid_col, fallback_col);
+        }
+        (
+            AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+                time_column,
+                status_column,
+                predictor_columns,
+                reference_levels,
+                formula,
+                covariate_profiles,
+                nested_comparison,
+                ..
+            }),
+            AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+                time_column: ft,
+                status_column: fs,
+                predictor_columns: fp,
+                reference_levels: fr,
+                formula: ff,
+                covariate_profiles: fcp,
+                nested_comparison: fnc,
+                ..
+            }),
+        ) => {
+            *time_column = *ft;
+            *status_column = *fs;
+            predictor_columns.clone_from(fp);
+            reference_levels.clone_from(fr);
+            formula.clone_from(ff);
+            covariate_profiles.clone_from(fcp);
+            nested_comparison.clone_from(fnc);
+        }
+        (
+            AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column, .. }),
+            AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column: fpo, .. }),
+        ) => {
+            *pcr_outcome_column = *fpo;
+        }
+        (
+            AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation { response_column, predictor_columns, .. }),
+            AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation { response_column: fr, predictor_columns: fp, .. }),
+        ) => {
+            *response_column = *fr;
+            predictor_columns.clone_from(fp);
+        }
+        (AnalysisKind::PValueStack(a), AnalysisKind::PValueStack(f)) => {
+            a.column = f.column;
+        }
+        (AnalysisKind::Manova(a), AnalysisKind::Manova(f)) => {
+            a.group_column = f.group_column;
+            a.response_columns.clone_from(&f.response_columns);
+        }
+        (AnalysisKind::CompetingRisks(a), AnalysisKind::CompetingRisks(f)) => {
+            a.time_column = f.time_column;
+            a.status_column = f.status_column;
+            a.group_column = f.group_column;
+        }
+        (AnalysisKind::CochranMantelHaenszel(a), AnalysisKind::CochranMantelHaenszel(f)) => {
+            a.exposure_column = f.exposure_column;
+            a.outcome_column = f.outcome_column;
+            a.stratum_column = f.stratum_column;
+            a.count_column = f.count_column;
+        }
+        (AnalysisKind::BlandAltman(a), AnalysisKind::BlandAltman(f)) => {
+            a.column_a = f.column_a;
+            a.column_b = f.column_b;
+            a.xy_compare_x_vs_y = f.xy_compare_x_vs_y;
+        }
+        (AnalysisKind::PassingBablok(a), AnalysisKind::PassingBablok(f)) => {
+            a.x_column = f.x_column;
+            a.y_column = f.y_column;
+        }
+        (
+            AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, .. }),
+            AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor: fz, hundred_anchor: fh, .. }),
+        ) => {
+            if let NormalizeAnchor::ControlColumnMean { column } = zero_anchor
+                && !is_valid_col(*column)
+            {
+                *zero_anchor = fz.clone();
+            }
+            if let NormalizeAnchor::ControlColumnMean { column } = hundred_anchor
+                && !is_valid_col(*column)
+            {
+                *hundred_anchor = fh.clone();
+            }
+        }
+        (
+            AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { baseline_columns, baseline_kind, .. }),
+            AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline { baseline_columns: fbc, baseline_kind: fbk, .. }),
+        ) => {
+            baseline_columns.clone_from(fbc);
+            baseline_kind.clone_from(fbk);
+        }
+        (
+            AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { stratify_column, .. }),
+            AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { stratify_column: fs, .. }),
+        ) => {
+            *stratify_column = *fs;
+        }
+        (
+            AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+                subject_column,
+                row_title_column,
+                contingency_count_column,
+                derived_columns,
+                filter_formula,
+                ..
+            }),
+            AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+                subject_column: fsub,
+                row_title_column: frow,
+                contingency_count_column: fcnt,
+                derived_columns: fder,
+                filter_formula: fflt,
+                ..
+            }),
+        ) => {
+            *subject_column = *fsub;
+            *row_title_column = *frow;
+            *contingency_count_column = *fcnt;
+            derived_columns.clone_from(fder);
+            filter_formula.clone_from(fflt);
+        }
+        _ => {}
+    }
+
+    applied
+}
+
+/// Return whether `spec` matches the method options of `saved` after preserving source-table bindings.
+pub(crate) fn saved_default_matches_spec(doc: &curvebook_doc::ProjectDocument, spec: &AnalysisSpec, saved: &AnalysisSpec) -> bool {
+    if saved_default_kind_key(&saved.kind) != saved_default_kind_key(&spec.kind) {
+        return false;
+    }
+    let applied = apply_saved_default_to_create_spec(doc, spec, saved);
+    applied.kind == spec.kind && applied.confidence_level == spec.confidence_level && applied.p_value_format == spec.p_value_format
+}
+
 /// Persistent transient UI state for `stats_modals` dialogs.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct StatsModalsEguiState {

@@ -469,6 +469,7 @@ impl EditAnalysisParametersState {
         self.title_was_custom = spec.custom_title.is_some();
         self.pending_create = pending_create;
         self.pending_extract = pending_extract;
+        self.control_column = spec.selected_data_sets.first().copied().unwrap_or(0);
         if let AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column, .. }) = &spec.kind {
             self.pca_predictors.clone_from(&spec.selected_data_sets);
             self.pcr_outcome_column = *pcr_outcome_column;
@@ -592,7 +593,67 @@ impl EditAnalysisParametersState {
             self.control_column = control_column;
         } else {
             self.compare_against_control = false;
+            if let Some(spec) = &self.draft
+                && !spec.selected_data_sets.is_empty()
+                && !spec.selected_data_sets.contains(&self.control_column)
+                && let Some(&first) = spec.selected_data_sets.first()
+            {
+                self.control_column = first;
+            }
         }
+    }
+
+    /// Return the zero-based column indices eligible for group-column control selection (`CB-099`).
+    #[must_use]
+    pub fn effective_analyzed_columns(&self, doc: &ProjectDocument) -> Vec<usize> {
+        let Some(spec) = self.draft.as_ref() else {
+            return Vec::new();
+        };
+        let (_, total_cols, _) = crate::modal_predicates::source_table_shape(doc, spec.source_sheet_id.as_ref());
+        let restrict_by_selected = matches!(
+            spec.kind,
+            AnalysisKind::OneWayAnova(_)
+                | AnalysisKind::NestedComparison(_)
+                | AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { .. })
+        );
+        if restrict_by_selected && !spec.selected_data_sets.is_empty() {
+            let mut cols: Vec<usize> = spec.selected_data_sets.iter().copied().filter(|&c| total_cols == 0 || c < total_cols).collect();
+            cols.sort_unstable();
+            cols.dedup();
+            return cols;
+        }
+        (0..total_cols).collect()
+    }
+
+    /// Validate that any active Dunnett / control-column multiplicity setting points to an analyzed
+    /// column on the source table (`CB-099`).
+    #[must_use]
+    pub fn dunnett_control_error(&self, doc: &ProjectDocument) -> Option<String> {
+        let spec = self.draft.as_ref()?;
+        let mult = match &spec.kind {
+            AnalysisKind::OneWayAnova(a) => &a.multiplicity,
+            AnalysisKind::FactorialAnova(f) => &f.multiplicity,
+            AnalysisKind::Ancova(a) => &a.multiplicity,
+            AnalysisKind::NestedComparison(n) => &n.multiplicity,
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => multiplicity,
+            _ => return None,
+        };
+        let ctrl = mult.effective_control_column()?;
+        if matches!(
+            spec.kind,
+            AnalysisKind::OneWayAnova(_)
+                | AnalysisKind::NestedComparison(_)
+                | AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { .. })
+        ) {
+            let (_, total_cols, _) = crate::modal_predicates::source_table_shape(doc, spec.source_sheet_id.as_ref());
+            if !spec.selected_data_sets.is_empty() && !spec.selected_data_sets.contains(&ctrl) {
+                return Some(format!("Control column {} is not among the analyzed columns.", ctrl + 1));
+            }
+            if total_cols > 0 && ctrl >= total_cols {
+                return Some(format!("Control column {} is out of range for the source table.", ctrl + 1));
+            }
+        }
+        None
     }
 
     /// Mutate [`AnalysisKind`] in-place, updating `auto_title` while preserving any user-pinned

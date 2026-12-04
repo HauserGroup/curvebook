@@ -398,8 +398,14 @@ fn handle_cycle_control_col(app: &mut UiApp) -> Result<(), EngineError> {
     if !gate.enabled {
         return Err(conflict(gate.disabled_reason.unwrap_or_default()));
     }
-    let cols = source_sheet_col_count(app).max(2);
-    let next = (app.canvas_dialogs.edit_params.control_column + 1) % cols;
+    let valid_cols = app.canvas_dialogs.edit_params.effective_analyzed_columns(app.document());
+    let next = if valid_cols.is_empty() {
+        let cols = source_sheet_col_count(app).max(2);
+        (app.canvas_dialogs.edit_params.control_column + 1) % cols
+    } else {
+        let pos = valid_cols.iter().position(|&c| c == app.canvas_dialogs.edit_params.control_column);
+        valid_cols[pos.map_or(0, |i| (i + 1) % valid_cols.len())]
+    };
     app.canvas_dialogs.edit_params.set_control_column(next);
     Ok(())
 }

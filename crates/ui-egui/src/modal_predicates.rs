@@ -975,6 +975,9 @@ fn evaluate_analyze_button(analyze: &AnalyzeDialogState, button: &str) -> Contro
             return gate;
         }
     }
+    if let Some(err) = analyze.validation_error() {
+        return ControlEnablement::disabled(err);
+    }
     ControlEnablement::enabled()
 }
 
@@ -1072,6 +1075,9 @@ fn evaluate_edit_params_button(
         if let Some(err) = edit.unsupported_contingency_ci_error() {
             return ControlEnablement::disabled(err);
         }
+    }
+    if let Some(err) = edit.dunnett_control_error(doc) {
+        return ControlEnablement::disabled(err);
     }
     ControlEnablement::enabled()
 }
