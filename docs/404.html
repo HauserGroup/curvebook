@@ -6,7 +6,7 @@
   <meta name="description" content="The requested CurveBook page could not be found. Return to the home page, online manual, or FAQ.">
   <meta name="robots" content="noindex">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; connect-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action https://search.curvebook.org; connect-src 'none'">
   <meta name="color-scheme" content="light">
   <title>Page not found (404) — CurveBook</title>
   <link rel="icon" type="image/png" href="/images/curvebook.png">
@@ -29,6 +29,11 @@
           <a href="/faq.html">FAQ</a>
           <a href="https://github.com/HauserGroup/curvebook">GitHub <span aria-hidden="true">↗</span></a>
         </nav>
+        <form class="site-search" role="search" action="https://search.curvebook.org/search" method="get">
+          <label class="visually-hidden" for="site-search-q">Search the CurveBook site</label>
+          <input type="search" id="site-search-q" name="q" maxlength="200">
+          <button type="submit">Search</button>
+        </form>
       </div>
     </header>
     <main id="main" tabindex="-1">
@@ -45,6 +50,7 @@
           <li><a href="/manual/latest/get-started.html">Install CurveBook</a> — installers, checksums, and first run.</li>
           <li><a href="/open-pzfx-files.html">Open <code>.pzfx</code> and <code>.prism</code> files</a> — inspect tables and export to CSV.</li>
           <li><a href="/faq.html">FAQ and quick facts</a> — licence, platforms, formats, and offline guarantees.</li>
+          <li><a href="/manual/latest/az-index.html">A–Z index</a> — every command, analysis, and format in one list.</li>
           <li><a href="https://github.com/HauserGroup/curvebook">GitHub repository <span aria-hidden="true">↗</span></a> — source code, issue tracker, and contributor documentation.</li>
         </ul>
       </article>

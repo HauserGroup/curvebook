@@ -70,7 +70,7 @@ All user-facing documentation on the site (landing pages, FAQ, manual reference 
 
 Use native fragment links, semantic headings, a skip link, keyboard focus on destination sections (`tabindex="-1"`), native `<details>` disclosure for long TOCs, and visible `2px solid` focus outlines (`var(--title)`). Reflow cleanly down to `320px` with zero horizontal overflow. Link to the full GitHub Releases list rather than assuming `/releases/latest` (since prereleases do not populate `/releases/latest`).
 
-Keep the site completely buildless to serve: local HTML/CSS/PNG only, zero scripts, zero meta-refresh redirects, zero external fonts, zero analytics, zero forms, and zero background requests across `index.html`, `privacy.html`, `404.html`, and `manual/`. Preserve `Referrer-Policy: no-referrer` and the strict `Content-Security-Policy`, and keep the GitHub Pages IP-log disclosure accurate against [GitHub documentation](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#data-collection).
+Keep the site completely buildless to serve: local HTML/CSS/PNG only, zero scripts, zero meta-refresh redirects, zero external fonts, zero analytics, one search form to `search.curvebook.org` (a plain `GET`, nothing sent until the visitor submits it), and zero background requests across `index.html`, `privacy.html`, `404.html`, and `manual/`. Preserve `Referrer-Policy: no-referrer` and the strict `Content-Security-Policy`, and keep the GitHub Pages IP-log disclosure accurate against [GitHub documentation](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#data-collection).
 
 ## Preview and checks
 

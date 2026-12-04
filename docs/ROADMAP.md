@@ -489,7 +489,7 @@ Builds, tests and deploys the search. It is reachable at the Worker's `*.workers
 - [ ] **Check on the live `*.workers.dev` address:** the golden queries, an empty query, a 1,000-character query, `<script>` as a query, the response headers, and CPU time at start-up and per search.
 
 ### R12.19 Search box on every page and the live search
-Owner: open · Status: todo · Was: documentation audit 2026-12-03 · Depends on: [`R12.17`](#r1217-set-up-searchcurvebookorg-on-cloudflare), [`R12.18`](#r1218-search-loader-and-in-memory-worker), maintainer approval for the gate edits below (AGENTS rule 8) · Gate: none · Est. note: 8–12 h
+Owner: Claude · Status: in progress · Was: documentation audit 2026-12-03 · Depends on: [`R12.17`](#r1217-set-up-searchcurvebookorg-on-cloudflare), [`R12.18`](#r1218-search-loader-and-in-memory-worker), maintainer approval for the gate edits below (AGENTS rule 8) · Gate: none · Est. note: 8–12 h
 
 Connects the search to the site. This is the only search item that changes the existing docs build and its gates.
 
