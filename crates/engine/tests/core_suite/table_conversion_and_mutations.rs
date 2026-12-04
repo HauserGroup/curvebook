@@ -2033,3 +2033,132 @@ fn convert_column_to_xy_remaps_ragged_owned_cells_and_preserves_manual_cells() {
     let reopened = save_and_reopen(&mut s, &ws.workdir.join("reopen.curvebook"));
     assert_eq!(ds(&reopened, "t1").cell(CellCoord::new(1, 1, 0)).and_then(Cell::active_number), Some(998.0));
 }
+
+#[test]
+fn cb067_recode_levels_rewrites_formula_level_literals_and_recalculates() {
+    let arms = [Cell::text("Placebo"), Cell::text("Placebo"), Cell::text("Drug"), Cell::text("Drug")];
+    let resp = [Cell::number(10.0), Cell::number(12.0), Cell::number(20.0), Cell::number(24.0)];
+    let mv =
+        mv_sheet("mv-src", "Cohort", &[], &[("Arm", Some(VariableRole::Categorical), &arms), ("Response", Some(VariableRole::Continuous), &resp)]);
+    let mut doc = ProjectDocument::new("Recode Formula").unwrap();
+    doc.add_data_sheet(mv).unwrap();
+    let mut session = Session::from_document(doc);
+
+    // Add calculated column depending on literal "Placebo"
+    ok_cmd(
+        &mut session,
+        "table.setCalculatedVariable",
+        json!({
+            "sheet_id": "mv-src",
+            "title": "IsPlacebo",
+            "formula": "IF([Arm] = \"Placebo\", 1, 0)"
+        }),
+    );
+    assert_eq!(mv_table(&session, "mv-src").variables[2].cells[0].active_number(), Some(1.0));
+    assert_eq!(mv_table(&session, "mv-src").variables[2].cells[2].active_number(), Some(0.0));
+
+    // Also add downstream SelectAndTransform with filter_formula and derived column using "Placebo".
+    ok_cmd(
+        &mut session,
+        "transform.run",
+        json!({
+            "sheet_id": "mv-filtered",
+            "source_sheet_id": "mv-src",
+            "kind": "select_and_transform",
+            "target_archetype": "MultipleVariables",
+            "filter_formula": "[Arm] != \"Placebo\"",
+            "derived_columns": [
+                { "title": "CountPlacebo", "formula": "countif([Arm], \"Placebo\")" }
+            ]
+        }),
+    );
+    let filt_before = rs(&session, "mv-filtered");
+    let TableArchetype::MultipleVariables(filt_before_mv) = &filt_before.analyzable_data.as_ref().unwrap().archetype else {
+        panic!("expected MV analyzable_data");
+    };
+    assert_eq!(filt_before_mv.row_count(), 2);
+
+    // Recode "Placebo" -> "Vehicle"; formulas must be rewritten and stay valid after recalculate.
+    let recode = ok_cmd(
+        &mut session,
+        "table.recodeLevels",
+        json!({
+            "sheet_id": "mv-src",
+            "col": 0,
+            "mappings": [{ "from": "Placebo", "to": "Vehicle" }]
+        }),
+    );
+    assert_eq!(recode.payload["updated_formula_literals"], json!(3));
+
+    let recalc = ok_cmd(&mut session, "project.recalculate", json!({}));
+    assert_eq!(recalc.payload["failed_count"], json!(0));
+
+    let mv = mv_table(&session, "mv-src");
+    let VariableSource::Calculated { formula, .. } = &mv.variables[2].source else {
+        panic!("expected calculated variable");
+    };
+    assert_eq!(formula, "IF([Arm] = \"Vehicle\", 1, 0)");
+    assert_eq!(mv.variables[2].cells[0].active_number(), Some(1.0));
+    assert_eq!(mv.variables[2].cells[2].active_number(), Some(0.0));
+    let filt_after = rs(&session, "mv-filtered");
+    let TableArchetype::MultipleVariables(filt_after_mv) = &filt_after.analyzable_data.as_ref().unwrap().archetype else {
+        panic!("expected MV analyzable_data");
+    };
+    assert_eq!(filt_after_mv.row_count(), 2);
+    let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, .. }) = &filt_after.analysis.kind else {
+        panic!("expected SelectAndTransform");
+    };
+    assert_eq!(filter_formula.as_deref(), Some("[Arm] != \"Vehicle\""));
+    assert_eq!(derived_columns[0].formula, "countif([Arm], \"Vehicle\")");
+}
+
+#[test]
+fn cb069_uniform_random_sample_skips_blank_rows_and_reports_eligible_population() {
+    let mut doc = ProjectDocument::new("Uniform Blank Rows").unwrap();
+    doc.add_info_sheet(InfoSheet::new_preseeded("info-rs", "Sample Info").unwrap()).unwrap();
+    let mut col = col_sheet("col-sparse", "Sparse", &[("A", &[1.0, 2.0, 3.0, 4.0]), ("B", &[10.0, 20.0, 30.0, 40.0])]);
+    col.info_sheet_id = Some(SheetId::new("info-rs"));
+    // Expand to 10 rows with 6 trailing blank/empty rows.
+    let TableArchetype::Column(c) = &mut col.archetype else { panic!("expected Column") };
+    c.row_titles.resize(10, String::new());
+    for data_col in &mut c.data_sets {
+        data_col.ensure_rows(10, 1).unwrap();
+    }
+    doc.add_data_sheet(col).unwrap();
+
+    let mut session = Session::from_document(doc);
+
+    // Requesting more rows than the 4 active rows must fail cleanly instead of drawing trailing blanks.
+    assert_err_code(
+        &mut session,
+        "table.randomSampleRows",
+        json!({
+            "source_sheet_id": "col-sparse",
+            "sample_size": 6,
+            "seed": 11,
+            "sheet_id": "col-too-big"
+        }),
+        ErrorCode::BadInput,
+    );
+
+    // Sampling 3 rows must return 3 active non-blank rows and record population_size = 4.
+    let out = ok_cmd(
+        &mut session,
+        "table.randomSampleRows",
+        json!({
+            "source_sheet_id": "col-sparse",
+            "sample_size": 3,
+            "seed": 11,
+            "sheet_id": "col-sample"
+        }),
+    );
+    assert_eq!(out.payload["row_count"], json!(3));
+    assert_eq!(out.payload["population_size"], json!(4));
+    assert_eq!(info(&session, "info-rs").get_constant("sample.population_size").map(|c| &c.value), Some(&ConstantValue::Text("4".into())));
+
+    let TableArchetype::Column(sampled) = &ds(&session, "col-sample").archetype else { panic!("expected Column") };
+    for r in 0..3 {
+        assert!(sampled.data_sets[0].cells[r][0].active_number().is_some(), "sampled row {r} in col A must not be blank");
+        assert!(sampled.data_sets[1].cells[r][0].active_number().is_some(), "sampled row {r} in col B must not be blank");
+    }
+}

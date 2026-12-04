@@ -12,6 +12,7 @@
 //!   An introduction to some recently published algorithms. *Statistical Software Newsletter*,
 //!   12(1), 10-17.
 
+use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, ChecklistItem, ChecklistStatus, CiBound, DataSheet, ObservationAccounting, ObservationAccountingKind,
     PairedObservationAccounting, RemediationKind, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SubcolumnMode,
@@ -420,6 +421,41 @@ pub fn build_tab(
 /// Two-sided Student's `t` critical value `t_{1 - alpha/2, df}`.
 pub fn t_crit_two_sided(confidence: ConfidenceLevel, df: f64) -> Result<f64, StatsError> {
     Ok(curvebook_math::dist::student_t_two_sided_isf(confidence.alpha(), df)?)
+}
+
+/// Student's `t` confidence interval `(lower, upper)` matching `alternative`:
+/// - `TwoSided`: `estimate ± t_{1 - alpha/2, df} * se`
+/// - `Greater` (`H1: delta > 0`): `[estimate - t_{1 - alpha, df} * se, +∞)` (`lower > 0` iff `P < alpha`)
+/// - `Less` (`H1: delta < 0`): `(-∞, estimate + t_{1 - alpha, df} * se]` (`upper < 0` iff `P < alpha`)
+pub(crate) fn t_ci_for_alternative(
+    estimate: f64,
+    se: f64,
+    df: f64,
+    alternative: AlternativeHypothesis,
+    confidence: ConfidenceLevel,
+) -> Result<(f64, f64), StatsError> {
+    match alternative {
+        AlternativeHypothesis::TwoSided => {
+            let t_crit = t_crit_two_sided(confidence, df)?;
+            Ok((estimate - t_crit * se, estimate + t_crit * se))
+        }
+        AlternativeHypothesis::Greater => {
+            let t_crit = curvebook_math::dist::student_t_isf(confidence.alpha(), df)?;
+            Ok((estimate - t_crit * se, f64::INFINITY))
+        }
+        AlternativeHypothesis::Less => {
+            let t_crit = curvebook_math::dist::student_t_isf(confidence.alpha(), df)?;
+            Ok((f64::NEG_INFINITY, estimate + t_crit * se))
+        }
+    }
+}
+
+/// Back-transform a natural-log confidence interval `(lo, hi)` into ratio space.
+///
+/// Maps `(-∞, hi)` to `(0.0, exp(hi))` and `(lo, +∞)` to `(exp(lo), +∞)`.
+#[must_use]
+pub(crate) fn exp_ratio_ci(ci_ln: (f64, f64)) -> (f64, f64) {
+    (ci_ln.0.exp(), ci_ln.1.exp())
 }
 
 /// Check if a subcolumn mode is pre-summarized with parametric moments (`MeanSdN`, `MeanSemN`, `MeanCvN`).
@@ -865,16 +901,24 @@ pub(crate) fn count_subsets_sum_le(weights: &[usize], k: usize, cap: usize, max_
 /// Exact conditional permutation *P* value for a two-group rank-sum test over doubled integer
 /// mid-ranks `two_ranks = [2 * r_1, ..., 2 * r_N]` (Streitberg & Röhmel 1986).
 ///
-/// Two-sided *p*-values sum both disjoint tails `P(|S - E[S]| >= |S_obs - E[S]|)` (algebraically
-/// identical for Mann–Whitney with ties and `k == 2` Kruskal–Wallis, and invariant to group order
-/// even when ties break symmetry). One-sided *p*-values return the smaller observed-direction tail
-/// `min(P(S <= S_obs), P(S >= S_obs))`.
-pub(crate) fn exact_two_group_rank_sum_p(two_ranks: &[usize], na: usize, nb: usize, two_tailed: bool, max_n: usize, max_cells: usize) -> Option<f64> {
+/// The first `na` entries belong to group A and the remaining `nb` entries to group B.
+/// - [`AlternativeHypothesis::TwoSided`] sums both disjoint tails `P(|S - E[S]| >= |S_obs - E[S]|)`.
+/// - [`AlternativeHypothesis::Greater`] returns `P(S_A >= S_A_obs)` (group A tends to larger ranks).
+/// - [`AlternativeHypothesis::Less`] returns `P(S_A <= S_A_obs)` (group A tends to smaller ranks).
+pub(crate) fn exact_two_group_rank_sum_p(
+    two_ranks: &[usize],
+    na: usize,
+    nb: usize,
+    alternative: AlternativeHypothesis,
+    max_n: usize,
+    max_cells: usize,
+) -> Option<f64> {
     let n = two_ranks.len();
     if n > max_n || na == 0 || nb == 0 || na.checked_add(nb)? != n {
         return None;
     }
-    let (k, obs_sum) = if na <= nb { (na, two_ranks.iter().take(na).sum::<usize>()) } else { (nb, two_ranks.iter().skip(na).sum::<usize>()) };
+    let a_is_smaller = na <= nb;
+    let (k, obs_sum) = if a_is_smaller { (na, two_ranks.iter().take(na).sum::<usize>()) } else { (nb, two_ranks.iter().skip(na).sum::<usize>()) };
     let min_r = two_ranks.iter().copied().min()?;
     let max_r = two_ranks.iter().copied().max()?;
     if min_r == max_r {
@@ -882,7 +926,7 @@ pub(crate) fn exact_two_group_rank_sum_p(two_ranks: &[usize], na: usize, nb: usi
     }
     let exp_sum = k.checked_mul(n.checked_add(1)?)?;
     let obs_dev = obs_sum.abs_diff(exp_sum);
-    if two_tailed && obs_dev == 0 {
+    if matches!(alternative, AlternativeHypothesis::TwoSided) && obs_dev == 0 {
         return Some(1.0);
     }
     let total_ways = binom_f64(n, k);
@@ -901,27 +945,57 @@ pub(crate) fn exact_two_group_rank_sum_p(two_ranks: &[usize], na: usize, nb: usi
         count_subsets_sum_le(&w_hi, k, cap, max_cells)
     };
 
-    if two_tailed {
-        // Because `obs_dev >= 1`, `exp_sum - obs_dev < exp_sum + obs_dev`, so the lower and upper
-        // extreme-deviation tails are strictly disjoint.
-        let lo_cnt = if let Some(cap_lo) = exp_sum.checked_sub(obs_dev).and_then(|t| t.checked_sub(k_min_r)) { count_lo(cap_lo)? } else { 0.0 };
-        let hi_cnt = if let Some(cap_hi) = exp_sum.checked_add(obs_dev).and_then(|t| k_max_r.checked_sub(t)) { count_hi(cap_hi)? } else { 0.0 };
-        Some(((lo_cnt + hi_cnt) / total_ways).clamp_or_lo(0.0, 1.0))
-    } else if obs_sum <= exp_sum {
-        let lo_cnt = count_lo(obs_sum.saturating_sub(k_min_r))?;
-        if 2.0 * lo_cnt <= total_ways {
-            Some((lo_cnt / total_ways).clamp_or_lo(0.0, 1.0))
-        } else {
-            let hi_cnt = count_hi(k_max_r.saturating_sub(obs_sum))?;
-            Some((lo_cnt.min(hi_cnt) / total_ways).clamp_or_lo(0.0, 1.0))
+    match alternative {
+        AlternativeHypothesis::TwoSided => {
+            // Because `obs_dev >= 1`, `exp_sum - obs_dev < exp_sum + obs_dev`, so the lower and upper
+            // extreme-deviation tails are strictly disjoint.
+            let lo_cnt = if let Some(cap_lo) = exp_sum.checked_sub(obs_dev).and_then(|t| t.checked_sub(k_min_r)) { count_lo(cap_lo)? } else { 0.0 };
+            let hi_cnt = if let Some(cap_hi) = exp_sum.checked_add(obs_dev).and_then(|t| k_max_r.checked_sub(t)) { count_hi(cap_hi)? } else { 0.0 };
+            Some(((lo_cnt + hi_cnt) / total_ways).clamp_or_lo(0.0, 1.0))
         }
-    } else {
-        let hi_cnt = count_hi(k_max_r.saturating_sub(obs_sum))?;
-        if 2.0 * hi_cnt <= total_ways {
-            Some((hi_cnt / total_ways).clamp_or_lo(0.0, 1.0))
-        } else {
-            let lo_cnt = count_lo(obs_sum.saturating_sub(k_min_r))?;
-            Some((lo_cnt.min(hi_cnt) / total_ways).clamp_or_lo(0.0, 1.0))
+        AlternativeHypothesis::Greater | AlternativeHypothesis::Less => {
+            // When `na > nb`, `obs_sum` tracks group B (`S_B = total - S_A`), so `Greater` (`S_A >= obs`)
+            // corresponds to `S_B <= obs` (lower tail of the tracked `k`-subset) and vice versa.
+            let want_upper = matches!(alternative, AlternativeHypothesis::Greater) == a_is_smaller;
+            if want_upper {
+                if obs_sum <= k_min_r {
+                    return Some(1.0);
+                }
+                let cap_hi = k_max_r.saturating_sub(obs_sum);
+                let cap_lo_comp = obs_sum.saturating_sub(1).saturating_sub(k_min_r);
+                if cap_hi <= cap_lo_comp {
+                    if let Some(hi_cnt) = count_hi(cap_hi) {
+                        return Some((hi_cnt / total_ways).clamp_or_lo(0.0, 1.0));
+                    }
+                    let lo_comp = count_lo(cap_lo_comp)?;
+                    Some((1.0 - lo_comp / total_ways).clamp_or_lo(0.0, 1.0))
+                } else {
+                    if let Some(lo_comp) = count_lo(cap_lo_comp) {
+                        return Some((1.0 - lo_comp / total_ways).clamp_or_lo(0.0, 1.0));
+                    }
+                    let hi_cnt = count_hi(cap_hi)?;
+                    Some((hi_cnt / total_ways).clamp_or_lo(0.0, 1.0))
+                }
+            } else {
+                if obs_sum >= k_max_r {
+                    return Some(1.0);
+                }
+                let cap_lo = obs_sum.saturating_sub(k_min_r);
+                let cap_hi_comp = k_max_r.saturating_sub(obs_sum.saturating_add(1));
+                if cap_lo <= cap_hi_comp {
+                    if let Some(lo_cnt) = count_lo(cap_lo) {
+                        return Some((lo_cnt / total_ways).clamp_or_lo(0.0, 1.0));
+                    }
+                    let hi_comp = count_hi(cap_hi_comp)?;
+                    Some((1.0 - hi_comp / total_ways).clamp_or_lo(0.0, 1.0))
+                } else {
+                    if let Some(hi_comp) = count_hi(cap_hi_comp) {
+                        return Some((1.0 - hi_comp / total_ways).clamp_or_lo(0.0, 1.0));
+                    }
+                    let lo_cnt = count_lo(cap_lo)?;
+                    Some((lo_cnt / total_ways).clamp_or_lo(0.0, 1.0))
+                }
+            }
         }
     }
 }

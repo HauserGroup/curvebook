@@ -35,23 +35,34 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 
 /// Single term in a linear predictor formula shared by [`GlmSpec`],
 /// [`SurvivalAnalysisSpec::CoxProportionalHazards`], and [`FactorialAnovaSpec`].
+///
+/// For [`GlmSpec`] and [`SurvivalAnalysisSpec::CoxProportionalHazards`], all column indices are
+/// **zero-based sheet column indices** on the source table (for example, in a 3-column sheet
+/// `(Y, X, Z)` with `response_column: 0` and `predictor_columns: [1]`, predictor `X` is `1`, not `0`)
+/// and every referenced column must appear in `predictor_columns`. JSON shapes:
+/// `{"Main": 1}`, `{"Interaction2": [1, 2]}`, `{"Interaction3": [1, 2, 3]}`,
+/// `{"Power": {"column": 1, "degree": 2}}`, `{"Sqrt": 1}`, `{"Ln": 1}`, `{"Log10": 1}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum FormulaTerm {
-    /// Main effect of zero-based predictor column index `0`.
+    /// Main effect of zero-based sheet column index (must be listed in `predictor_columns`).
     Main(usize),
-    /// Two-way interaction between predictor column indices `(a, b)`.
+    /// Two-way interaction between zero-based sheet column indices `(a, b)`.
     Interaction2(usize, usize),
-    /// Three-way interaction among predictor column indices `(a, b, c)`.
+    /// Three-way interaction among zero-based sheet column indices `(a, b, c)`.
     Interaction3(usize, usize, usize),
     /// Polynomial power transform `X_column^degree` (for example `degree = 2` or `3`).
     Power {
-        /// Zero-based continuous predictor column index.
+        /// Zero-based continuous sheet column index (must be listed in `predictor_columns`).
         column: usize,
         /// Positive integer exponent (`>= 2`).
         degree: u8,
     },
-    /// Square-root transform `sqrt(X_col)` of a non-negative continuous column.
+    /// Square-root transform `sqrt(X_col)` of a non-negative continuous sheet column (`X >= 0`).
     Sqrt(usize),
+    /// Natural-logarithm transform `ln(X_col)` of a strictly positive continuous sheet column (`X > 0`).
+    Ln(usize),
+    /// Base-10 logarithm transform `log10(X_col)` of a strictly positive continuous sheet column (`X > 0`).
+    Log10(usize),
 }
 
 /// Explicit linear-predictor formula specification shared across generalized linear models,
@@ -1309,17 +1320,17 @@ impl Default for BayesFactorSpec {
 }
 
 /// Explicit pre-specified hypothesis alternative for directional one-sample and two-group tests
-/// (parametric *t*-tests and [`TwoGroupMethod::BrunnerMunzel`]).
+/// (parametric *t*-tests and nonparametric rank/sign tests).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum AlternativeHypothesis {
-    /// Two-sided alternative (`H_1: mean != mu0`, `mean_A != mean_B`, `GM != mu0`, `GM_A != GM_B`, or `p != 0.5`).
+    /// Two-sided alternative (`H_1: mean != mu0`, `mean_A != mean_B`, `GM != mu0`, `GM_A != GM_B`, `median != mu0`, `A != B`, or `p != 0.5`).
     #[default]
     #[serde(alias = "two_sided", alias = "two-sided")]
     TwoSided,
-    /// Upper-tail one-sided alternative (`H_1: mean > mu0`, `mean_A - mean_B > 0` / `GM_A / GM_B > 1`, or for Brunner–Munzel `p = P(A < B) + 0.5 * P(A = B) > 0.5`, `W > 0`).
+    /// Upper-tail one-sided alternative (`H_1: mean > mu0`, `mean_A - mean_B > 0`, `GM_A / GM_B > 1`, `median > mu0`, `A > B`, or for Brunner–Munzel `p = P(A < B) + 0.5 * P(A = B) > 0.5`).
     #[serde(alias = "greater")]
     Greater,
-    /// Lower-tail one-sided alternative (`H_1: mean < mu0`, `mean_A - mean_B < 0` / `GM_A / GM_B < 1`, or for Brunner–Munzel `p = P(A < B) + 0.5 * P(A = B) < 0.5`, `W < 0`).
+    /// Lower-tail one-sided alternative (`H_1: mean < mu0`, `mean_A - mean_B < 0`, `GM_A / GM_B < 1`, `median < mu0`, `A < B`, or for Brunner–Munzel `p = P(A < B) + 0.5 * P(A = B) < 0.5`).
     #[serde(alias = "less")]
     Less,
 }
@@ -1336,12 +1347,13 @@ pub struct TwoGroupSpec {
     /// `true` for a two-sided *p*-value; `false` for a one-sided *p*-value (prefer [`Self::alternative`] to specify direction in advance).
     pub two_tailed: bool,
     /// Explicit pre-specified directional alternative (`TwoSided`, `Greater`, or `Less`) for
-    /// parametric *t*-tests and [`TwoGroupMethod::BrunnerMunzel`].
+    /// parametric *t*-tests and nonparametric rank/sign tests.
     ///
     /// When `None`, `two_tailed: true` selects [`AlternativeHypothesis::TwoSided`] and legacy
     /// `two_tailed: false` maps to the invariant upper-tail alternative
-    /// [`AlternativeHypothesis::Greater`] (`t > 0`, i.e., `mean > mu0` or `mean_A - mean_B > 0`, and
-    /// `p > 0.5` for Brunner–Munzel), preventing post-hoc tail selection after observing the data.
+    /// [`AlternativeHypothesis::Greater`] (`t > 0`, i.e., `mean > mu0` / `median > mu0` or
+    /// `A > B`, and `p > 0.5` for Brunner–Munzel), preventing post-hoc tail selection after
+    /// observing the data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alternative: Option<AlternativeHypothesis>,
     /// When `true`, computes standardized effect sizes (Cohen's `d`, Hedges' bias-corrected `g`, Glass's `Delta` with Steiger 2004 noncentral-*t* CIs on pooled `df = n_a + n_b - 2`, or rank-biserial / Cliff's `delta` for rank tests, plus `r^2`).
@@ -1395,7 +1407,7 @@ impl Default for TwoGroupSpec {
 
 impl TwoGroupSpec {
     /// Resolve the pre-specified [`AlternativeHypothesis`] for parametric *t*-tests and
-    /// [`TwoGroupMethod::BrunnerMunzel`].
+    /// nonparametric rank/sign tests.
     ///
     /// Returns `self.alternative` when present; otherwise migrates legacy `two_tailed: true` to
     /// [`AlternativeHypothesis::TwoSided`] and legacy `two_tailed: false` to the invariant
@@ -3038,7 +3050,10 @@ pub enum WeightingScheme {
     /// `1 / X^2` weighting inversely proportional to squared *X*.
     #[serde(alias = "inverse_x2", alias = "1/x2")]
     InverseX2,
-    /// Empirical replicate variance weighting `1 / SD_i^2` across replicates at each row.
+    /// Row-mean inverse-variance weighting `1 / SD_i^2` applied to each row's entered/mean
+    /// response as a single observation (`n` equals the number of rows; replicate count `N` is not
+    /// applied as an additional multiplier—unlike unweighted replicate-moment fitting, where
+    /// [`WeightingScheme::None`] weights each row mean by `N` with `n = sum(N)`).
     #[serde(alias = "observed_sd")]
     ObservedSd,
 }

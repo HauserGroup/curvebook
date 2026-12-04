@@ -86,8 +86,16 @@ fn two_group_tail_text(s: &TwoGroupSpec) -> String {
                 format!("one-sided (pre-specified alternative: geometric mean < {})", format_exact_float(hypothetical))
             }
         },
-        _ if two_sided_rank => String::from("two-tailed"),
-        _ => String::from("one-tailed"),
+        TwoGroupMethod::MannWhitneyU | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest => match alt {
+            AlternativeHypothesis::TwoSided => String::from("two-sided"),
+            AlternativeHypothesis::Greater => String::from("one-sided (pre-specified alternative: A > B)"),
+            AlternativeHypothesis::Less => String::from("one-sided (pre-specified alternative: A < B)"),
+        },
+        TwoGroupMethod::OneSampleWilcoxon { hypothetical } => match alt {
+            AlternativeHypothesis::TwoSided => String::from("two-sided"),
+            AlternativeHypothesis::Greater => format!("one-sided (pre-specified alternative: median > {})", format_exact_float(hypothetical)),
+            AlternativeHypothesis::Less => format!("one-sided (pre-specified alternative: median < {})", format_exact_float(hypothetical)),
+        },
     }
 }
 

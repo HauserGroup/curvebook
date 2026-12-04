@@ -2,9 +2,9 @@
 //! sphericity, effect-size, and boundary regression tests.
 
 use crate::common::{
-    assert_close, cell_bool, cell_ci_finite, cell_num, cell_p, col_sheet, col_sheet_hint, col_sheet_opts, contingency_sheet, group_input,
-    group_input_slice, grouped_sheet, grouped_sheet_fill, mv_cells_sheet, nested_sheet, nested_table, presum_col_sheet, run_kind, run_kind_conf,
-    run_kind_sel, scalar, spec_for, tab_by_id,
+    assert_close, cell_bool, cell_ci_finite, cell_num, cell_p, cell_p_stars, col_sheet, col_sheet_hint, col_sheet_opts, contingency_sheet,
+    group_input, group_input_slice, grouped_sheet, grouped_sheet_fill, mv_cells_sheet, nested_sheet, nested_table, presum_col_sheet, run_kind,
+    run_kind_conf, run_kind_sel, scalar, spec_for, tab_by_id,
 };
 use curvebook_doc::{
     AnalysisKind, Cell, CellValue, ChecklistStatus, ColumnDesignHint, ColumnTable, ContingencySpec, DataSheet, FactorialAnovaSpec, GroupedTable,
@@ -692,8 +692,7 @@ fn audit_rv29_30_sphericity_and_nested_reml_guards() {
     assert_eq!(r_nt2.tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["nested-anova", "variance-components"]);
     assert!(r_nt2.checklist.iter().any(|c| c.assumption == "Numeric input validation" && c.status == ChecklistStatus::Warn));
 }
-#[test]
-fn audit_ls_means_simple_effects_ci_confidence_and_dunnett_covariance() {
+fn assert_unbalanced_ls_means_and_split_plot() {
     // 1. Unbalanced 2x2 Type III LS-means & Games-Howell R oracle (R2-S02-01).
     let mut gt = GroupedTable::new(SubcolumnMode::RawReplicates(9), 2, 2).unwrap();
     (gt.row_factor_title, gt.column_factor_title) = ("Factor A".into(), "Factor B".into());
@@ -792,7 +791,9 @@ fn audit_ls_means_simple_effects_ci_confidence_and_dunnett_covariance() {
             }
         }
     }
+}
 
+fn assert_reml_kr_simple_effects() {
     let reml_pts: [(usize, usize, usize, f64); 22] = [
         (0, 0, 0, 1.32742922414),
         (1, 0, 0, 7.72378701262),
@@ -847,8 +848,9 @@ fn audit_ls_means_simple_effects_ci_confidence_and_dunnett_covariance() {
     assert_close(cell_num(&r_ab.rows[2][0]), -15.382_837_892_421_5, 1e-5, "REML KR A|T3 diff");
     assert_close(cell_num(&r_ab.rows[2][1]), 4.278_656_668_386_96, 1e-4, "REML KR A|T3 SE");
     assert_close(cell_num(&r_ab.rows[2][3]), 6.379_046_679_061_93, 1e-4, "REML KR A|T3 df");
+}
 
-    // 3. Post-hoc CI tracks confidence level independently of threshold (RV-65).
+fn assert_cb084_one_way_fwer_unified_alpha() -> DataSheet {
     let sh65 = col_sheet(
         "rv65",
         &[("Ctrl", &[10.0, 10.4, 9.6, 10.2, 9.8]), ("D1", &[10.8, 11.2, 10.4, 11.0, 10.6]), ("D2", &[14.0, 14.4, 13.6, 14.2, 13.8])],
@@ -885,10 +887,80 @@ fn audit_ls_means_simple_effects_ci_confidence_and_dunnett_covariance() {
             cell_ci_finite(&t.rows[0][c])
         };
         let (c1, c2, c99) = (get_ci(&r95a), get_ci(&r95b), get_ci(&r99));
-        assert_approx_eq(c1.0, c2.0, 1e-13, 1e-13, "CI independent of threshold");
+        assert_approx_eq(c1.0, c2.0, 1e-13, 1e-13, "FWER CI tracks confidence level");
         assert!((c99.1 - c99.0) > (c1.1 - c1.0) + 1e-4);
-        assert!(r95a.pairwise_comparisons[0].significant && !r95b.pairwise_comparisons[0].significant);
+        assert_eq!(r95a.pairwise_comparisons[0].significant, r95b.pairwise_comparisons[0].significant);
+
+        // At 90% confidence, every row's Raw P stars, Adjusted P stars, Significant flag, and CI-excludes-zero agree.
+        let r90 = run_kind_conf(&sh65, mk(0.05), 90.0).unwrap();
+        let tab90 = tab_by_id(&r90, "multiple-comparisons");
+        let ci_col = tab90.column_headers.iter().position(|h| h.contains("CI")).unwrap();
+        for (row_idx, row) in tab90.rows.iter().enumerate() {
+            let (lo, hi) = cell_ci_finite(&row[ci_col]);
+            let ci_excludes_zero = lo > 0.0 || hi < 0.0;
+            let ResultCell::Boolean(sig_flag) = row[7] else { panic!("missing Significant bool") };
+            let adj_sig = cell_p_stars(&row[5]).1 != "ns";
+            let raw_sig = cell_p_stars(&row[4]).1 != "ns";
+            assert_eq!(sig_flag, ci_excludes_zero, "{ow_m:?}/{mult_m:?} row {row_idx} flag vs 90% CI");
+            assert_eq!(adj_sig, sig_flag, "{ow_m:?}/{mult_m:?} row {row_idx} adj stars vs flag");
+            if !sig_flag {
+                assert!(!raw_sig || cell_p(&row[4]) <= 0.10, "raw stars use unified alpha=0.10");
+            }
+        }
     }
+    sh65
+}
+
+#[test]
+fn audit_ls_means_simple_effects_ci_confidence_and_dunnett_covariance() {
+    assert_unbalanced_ls_means_and_split_plot();
+    assert_reml_kr_simple_effects();
+    // 3. CB-084 unified alpha contract: FWER / None post-hoc ties stars, Significant, and CIs to
+    //    confidence.alpha() across 90%/95%/99% while FDR Q (threshold) remains decoupled.
+    let sh65 = assert_cb084_one_way_fwer_unified_alpha();
+
+    // CB-084 Example 1: One-way ANOVA at 90% confidence, no adjustment -> A vs B (P = 0.0539) has * stars,
+    // Significant = true, and 90% CI excluding zero.
+    let cb084_ex1 = col_sheet(
+        "cb084-ex1",
+        &[
+            ("A", &[8.0, 10.0, 12.5, 9.0, 11.0]),
+            ("B", &[13.0, 9.5, 16.0, 12.0, 15.5, 11.0, 14.0, 13.0]),
+            ("C", &[9.0, 8.5, 10.0, 8.0]),
+            ("D", &[14.0, 19.0, 10.0, 15.0, 9.5, 16.5]),
+        ],
+    );
+    let r_ex1 = run_kind_conf(
+        &cb084_ex1,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::None, ..MultiplicitySpec::default() },
+            ..Default::default()
+        }),
+        90.0,
+    )
+    .unwrap();
+    let t_ex1 = tab_by_id(&r_ex1, "multiple-comparisons");
+    assert_eq!(t_ex1.row_labels[0], "A vs. B");
+    assert_eq!(cell_p_stars(&t_ex1.rows[0][4]).1, "*");
+    assert_eq!(cell_p_stars(&t_ex1.rows[0][5]).1, "*");
+    assert_eq!(t_ex1.rows[0][7], ResultCell::Boolean(true));
+    let (ex1_lo, ex1_hi) = cell_ci_finite(&t_ex1.rows[0][6]);
+    assert!(ex1_hi < 0.0 && ex1_lo < ex1_hi);
+
+    // FDR threshold Q stays independent of confidence level.
+    let fdr_q01 = run_kind_conf(
+        &sh65,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::BenjaminiHochbergFdr, threshold: 0.001, ..MultiplicitySpec::default() },
+            ..Default::default()
+        }),
+        90.0,
+    )
+    .unwrap();
+    let t_fdr = tab_by_id(&fdr_q01, "multiple-comparisons");
+    assert_eq!(t_fdr.rows[0][7], ResultCell::Boolean(false));
+    assert_eq!(cell_p_stars(&t_fdr.rows[0][4]).1, "ns");
+    assert_eq!(cell_p_stars(&t_fdr.rows[0][5]).1, "ns");
 
     // 4. Factorial Dunnett asymmetric levels (RV-66), simple-effects m=9 & 4x2 SNK step-down (RV-71), REML Dunnett & SMM fallback (RV-72).
     let dun2 = AnalysisKind::FactorialAnova(FactorialAnovaSpec {
@@ -2486,4 +2558,161 @@ fn cb047_two_timepoint_ar1_only_claims_cs_equivalence_for_non_negative_rho() {
             && !c.explanation.contains("mathematically equivalent")
             && c.explanation.contains("subject variance >= 0")
     }));
+}
+
+#[test]
+fn cb086_rm_two_way_emits_all_error_strata_and_sums_to_total() {
+    let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(4), 3, 2).unwrap();
+    g.row_factor_title = String::from("Row");
+    g.column_factor_title = String::from("Column");
+    for c in 0..3 {
+        g.data_sets[c].title = format!("B{c}");
+        for r in 0..2 {
+            for s in 0..4 {
+                // Non-additive replicate perturbation ensures strictly positive variance across all RM strata.
+                let noise = [0.15, -0.42, 0.63, -0.28, 0.51, -0.19, 0.08, -0.55][(r * 5 + c * 3 + s * 7) % 8];
+                g.data_sets[c].cells[r][s] =
+                    Cell::number(10.0 + 3.0 * (r as f64) + 2.0 * (c as f64) + 0.5 * (s as f64) + 0.3 * ((r * c) as f64) + noise);
+            }
+        }
+    }
+    for r in 0..2 {
+        g.row_titles[r] = format!("A{r}");
+    }
+    let sheet = DataSheet::new("cb086-rm2", "CB-086 RM2", TableArchetype::Grouped(g)).unwrap();
+    for (design, max_interaction_order, expected_strata) in [
+        (
+            RepeatedMeasuresDesign::BothFactorsMatched,
+            2,
+            vec!["Subjects", "Row × Subjects", "Column × Subjects", "Residual (Row × Column × Subjects)"],
+        ),
+        (
+            RepeatedMeasuresDesign::BothFactorsMatched,
+            1,
+            vec!["Subjects", "Row × Subjects", "Column × Subjects", "Residual (Row × Column × Subjects)"],
+        ),
+        (RepeatedMeasuresDesign::ColumnFactorMatched, 2, vec!["Subjects (Row)", "Residual (Column × Subjects)"]),
+        (RepeatedMeasuresDesign::ColumnFactorMatched, 1, vec!["Subjects (Row)", "Residual (Column × Subjects)"]),
+        (RepeatedMeasuresDesign::RowFactorMatched, 2, vec!["Subjects (Column)", "Residual (Row × Subjects)"]),
+        (RepeatedMeasuresDesign::None, 2, vec!["Residual"]),
+    ] {
+        let include_interaction = max_interaction_order >= 2;
+        let rs = run_kind(
+            &sheet,
+            AnalysisKind::FactorialAnova(FactorialAnovaSpec { repeated_measures: design, max_interaction_order, ..FactorialAnovaSpec::default() }),
+        )
+        .unwrap();
+        let tab = tab_by_id(&rs, "factorial-anova");
+        assert_eq!(tab.column_headers, vec!["SS", "df", "MS", "F", "P value", "Partial eta squared", "Eta squared"], "{design:?} headers");
+
+        let keys: Vec<&str> = tab.row_labels.iter().map(String::as_str).collect();
+        let n_terms = if include_interaction { 3 } else { 2 };
+        let stratum_keys = &keys[n_terms..keys.len() - 1];
+        assert_eq!(stratum_keys, expected_strata.as_slice(), "{design:?} inter={include_interaction} strata keys");
+        assert_eq!(keys.last().copied(), Some("Total"));
+
+        let total_row = tab.rows.last().unwrap();
+        let ss_total = cell_num(&total_row[0]);
+        let df_total = cell_num(&total_row[1]);
+        let ss_sum: f64 = tab.rows[..tab.rows.len() - 1].iter().map(|r| cell_num(&r[0])).sum();
+        let df_sum: f64 = tab.rows[..tab.rows.len() - 1].iter().map(|r| cell_num(&r[1])).sum();
+        assert_approx_eq(ss_sum, ss_total, 1e-10, 1e-10, &format!("{design:?} SS sum == Total"));
+        assert_approx_eq(df_sum, df_total, 1e-10, 1e-10, &format!("{design:?} df sum == Total"));
+
+        // Verify each factor's F equals MS_factor / MS_designated_stratum.
+        let ms_of = |row_idx: usize| cell_num(&tab.rows[row_idx][2]);
+        let f_of = |row_idx: usize| cell_num(&tab.rows[row_idx][3]);
+        match design {
+            RepeatedMeasuresDesign::BothFactorsMatched => {
+                assert_approx_eq(f_of(0), ms_of(0) / ms_of(n_terms + 1), 1e-10, 1e-10, "Both F_row");
+                assert_approx_eq(f_of(1), ms_of(1) / ms_of(n_terms + 2), 1e-10, 1e-10, "Both F_col");
+                if include_interaction {
+                    assert_approx_eq(f_of(2), ms_of(2) / ms_of(n_terms + 3), 1e-10, 1e-10, "Both F_int");
+                }
+            }
+            RepeatedMeasuresDesign::ColumnFactorMatched => {
+                assert_approx_eq(f_of(0), ms_of(0) / ms_of(n_terms), 1e-10, 1e-10, "ColMatched F_row");
+                assert_approx_eq(f_of(1), ms_of(1) / ms_of(n_terms + 1), 1e-10, 1e-10, "ColMatched F_col");
+                if include_interaction {
+                    assert_approx_eq(f_of(2), ms_of(2) / ms_of(n_terms + 1), 1e-10, 1e-10, "ColMatched F_int");
+                }
+            }
+            RepeatedMeasuresDesign::RowFactorMatched => {
+                assert_approx_eq(f_of(0), ms_of(0) / ms_of(n_terms + 1), 1e-10, 1e-10, "RowMatched F_row");
+                assert_approx_eq(f_of(1), ms_of(1) / ms_of(n_terms), 1e-10, 1e-10, "RowMatched F_col");
+                if include_interaction {
+                    assert_approx_eq(f_of(2), ms_of(2) / ms_of(n_terms + 1), 1e-10, 1e-10, "RowMatched F_int");
+                }
+            }
+            RepeatedMeasuresDesign::None => {
+                for t in 0..n_terms {
+                    assert_approx_eq(f_of(t), ms_of(t) / ms_of(n_terms), 1e-10, 1e-10, "Ord F");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cb114_rm_factorial_accounting_counts_matched_blocks() {
+    use curvebook_doc::ObservationAccountingKind;
+
+    // 3 row levels x 2 col levels x 3 replicates => 18 cell measurements.
+    // Under ColumnFactorMatched (each row x subject is an independent matched block): 3 * 3 = 9 subject blocks.
+    // Under BothFactorsMatched: 3 subject blocks.
+    let sheet_2w = build_grouped_grid("cb114-2w", 3, 2, 3);
+    let rs_col = run_kind(
+        &sheet_2w,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            repeated_measures: RepeatedMeasuresDesign::ColumnFactorMatched,
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let acc_col = rs_col.observation_accounting().unwrap();
+    assert_eq!(acc_col.kind, ObservationAccountingKind::ListwiseAnova);
+    assert_eq!(acc_col.analyzed, 9, "3 row groups x 3 subjects = 9 matched blocks");
+    assert_eq!(acc_col.omitted_missing, 0);
+
+    let rs_both = run_kind(
+        &sheet_2w,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            repeated_measures: RepeatedMeasuresDesign::BothFactorsMatched,
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let acc_both = rs_both.observation_accounting().unwrap();
+    assert_eq!(acc_both.kind, ObservationAccountingKind::ListwiseAnova);
+    assert_eq!(acc_both.analyzed, 3, "BothFactorsMatched has 3 matched subjects");
+    assert_eq!(acc_both.omitted_missing, 0);
+
+    // Three-way RM ANOVA: 2 x 2 columns (4 column levels) x 2 rows x 3 subjects = 24 measurements, 3 subject blocks.
+    let mut g3 = GroupedTable::new(SubcolumnMode::RawReplicates(3), 4, 2).unwrap();
+    g3.three_way_grouping = Some(ThreeWayColumnGrouping {
+        factor_1_name: "Drug".into(),
+        factor_1_levels: ["Veh".into(), "Act".into()],
+        factor_2_name: "Time".into(),
+        factor_2_levels: ["T1".into(), "T2".into()],
+    });
+    for c in 0..4 {
+        for r in 0..2 {
+            for s in 0..3 {
+                g3.data_sets[c].cells[r][s] = Cell::number(5.0 + (c as f64) * 1.3 + (r as f64) * 2.1 + (s as f64) * 0.6);
+            }
+        }
+    }
+    let sheet_3w = DataSheet::new("cb114-3w", "CB-114 3W", TableArchetype::Grouped(g3)).unwrap();
+    let rs_3w = run_kind(
+        &sheet_3w,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            repeated_measures: RepeatedMeasuresDesign::BothFactorsMatched,
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let acc_3w = rs_3w.observation_accounting().unwrap();
+    assert_eq!(acc_3w.kind, ObservationAccountingKind::ListwiseAnova);
+    assert_eq!(acc_3w.analyzed, 3, "3-way BothFactorsMatched counts 3 subject blocks, not 24 cells");
+    assert_eq!(acc_3w.omitted_missing, 0);
 }

@@ -1,0 +1,416 @@
+//! Centered/scaled polynomial solving for raw polynomial equations (`polynomial_2`..`polynomial_6`).
+//!
+//! Raw monomials $1, X, X^2, \dots, X^d$ become severely collinear on offset predictors such as
+//! calendar years ($X \approx 2000$), spreadsheet date serials ($X \approx 45{,}000$), or Unix
+//! timestamps ($X \approx 1.7 \times 10^9$), causing Vandermonde precision loss during optimization
+//! and false `dependency > 0.9999` ambiguity triggers. Fitting in centered/scaled coordinates
+//! $u = (X - \mu_x) / s_x \in [-1, 1]$ and mapping estimates $\hat{B} = M \hat{c}$ and
+//! covariance $\mathrm{Cov}(\hat{B}) = A A^\top$ (where $C_u = L_u L_u^\top$, $A = M (\hat{\sigma}_w L_u)$)
+//! back to the raw basis preserves translation invariance, full accuracy, and centered
+//! identifiability diagnostics.
+//!
+//! References:
+//! - Bates, D. M. & Watts, D. G. (1988). *Nonlinear Regression Analysis and Its Applications*. Wiley.
+//! - Belsley, D. A., Kuh, E. & Welsch, R. E. (1980). *Regression Diagnostics*. Wiley.
+//! - Seber, G. A. F. & Wild, C. J. (1989). *Nonlinear Regression*. Wiley.
+
+use curvebook_doc::{CiBound, FitMethod, IdentifiabilityMode};
+use curvebook_math::SafeClamp;
+use curvebook_math::linalg::{DenseMatrix, sym_eigen};
+use curvebook_math::sum::NeumaierSum;
+
+use crate::diagnostics::CovarianceDiagnostics;
+use crate::library::ParametricModel;
+use crate::solver::fit::FinalizedUncertainty;
+use crate::solver::inference::wald_ci_bounds;
+use crate::solver::layout::{ObsRecord, ParameterLayout};
+use crate::solver::lm::LmRunOutput;
+use crate::solver::results::SolverConfig;
+use crate::types::{DataPoint, DatasetSeries, EquationCategory, HookContext};
+
+/// Return the polynomial degree `2..=6` if `model_id` is a raw built-in polynomial (`polynomial_2`..`polynomial_6`).
+pub(crate) fn raw_polynomial_degree(model_id: &str) -> Option<usize> {
+    match model_id {
+        "polynomial_2" => Some(2),
+        "polynomial_3" => Some(3),
+        "polynomial_4" => Some(4),
+        "polynomial_5" => Some(5),
+        "polynomial_6" => Some(6),
+        _ => None,
+    }
+}
+
+/// Centered/scaled proxy model solving $y = \sum_{k=0}^d c_k ((x - \mu_x)/s_x)^k$ while
+/// reporting the original raw polynomial equation ID and parameter names.
+pub(in crate::solver) struct CenteredRawPolyModel {
+    degree: usize,
+    id: String,
+    name: String,
+    category: EquationCategory,
+    param_names: Vec<String>,
+    mu_x: f64,
+    s_x: f64,
+}
+
+impl CenteredRawPolyModel {
+    fn eval_horner_u(&self, u: f64, params: &[f64]) -> Option<f64> {
+        let &last = params.get(self.degree)?;
+        if !u.is_finite() || !last.is_finite() {
+            return None;
+        }
+        let mut acc = last;
+        for &c in params[..self.degree].iter().rev() {
+            if !c.is_finite() {
+                return None;
+            }
+            acc = acc * u + c;
+        }
+        acc.is_finite().then_some(acc)
+    }
+
+    /// Build the $(d+1) \times (d+1)$ upper-triangular transformation matrix $M$ mapping
+    /// centered coefficients $c$ to raw monomial coefficients $B = M c$:
+    /// $M_{j,k} = \binom{k}{j} (-\mu_x)^{k-j} / s_x^k$ for $j \le k$.
+    fn basis_matrix(&self) -> Option<Vec<Vec<f64>>> {
+        let p = self.degree + 1;
+        let inv_s = 1.0 / self.s_x;
+        let ratio = -self.mu_x * inv_s;
+        if !inv_s.is_finite() || !ratio.is_finite() {
+            return None;
+        }
+        // Build via Pascal / binomial recurrence on column polynomials:
+        // col k has coefficients of ((x - mu_x)/s_x)^k = (x / s_x - mu_x / s_x)^k.
+        // Multiply column k-1 by (inv_s * x + ratio): M[j, k] = ratio * M[j, k-1] + inv_s * M[j-1, k-1].
+        let mut m = vec![vec![0.0_f64; p]; p];
+        m[0][0] = 1.0;
+        for k in 1..p {
+            for j in 0..=k {
+                let mut val = ratio * m[j][k - 1];
+                if j > 0 {
+                    val += inv_s * m[j - 1][k - 1];
+                }
+                if !val.is_finite() {
+                    return None;
+                }
+                m[j][k] = val;
+            }
+        }
+        Some(m)
+    }
+}
+
+impl ParametricModel for CenteredRawPolyModel {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn category(&self) -> EquationCategory {
+        self.category
+    }
+
+    fn param_names(&self) -> &[String] {
+        &self.param_names
+    }
+
+    fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
+        let x0 = x.first().copied()?;
+        if !x0.is_finite() || params.len() < self.degree + 1 {
+            return None;
+        }
+        let u = (x0 - self.mu_x) / self.s_x;
+        self.eval_horner_u(u, params)
+    }
+
+    fn grad(&self, x: &[f64], _params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
+        let Some(&x0) = x.first() else {
+            return false;
+        };
+        if !x0.is_finite() || out.len() < self.degree + 1 {
+            return false;
+        }
+        let u = (x0 - self.mu_x) / self.s_x;
+        if !u.is_finite() {
+            return false;
+        }
+        let mut pow = 1.0_f64;
+        for slot in &mut out[..=self.degree] {
+            if !pow.is_finite() {
+                return false;
+            }
+            *slot = pow;
+            pow *= u;
+        }
+        true
+    }
+
+    fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
+        let mut y_sum = NeumaierSum::new();
+        let mut count = 0_usize;
+        for pt in points {
+            if pt.y.is_finite() {
+                y_sum.add(pt.y);
+                count += 1;
+            }
+        }
+        let mean_y = if count > 0 { y_sum.total() / (count as f64) } else { 0.0 };
+        let mut init = vec![0.0_f64; self.degree + 1];
+        init[0] = mean_y;
+        init
+    }
+}
+
+/// Active centering context and centered parameter layout for an unconstrained single-dataset raw polynomial.
+pub(in crate::solver) struct PreparedCenteredPoly {
+    pub(in crate::solver) ctx: CenteredPolyContext,
+    pub(in crate::solver) c_layout: ParameterLayout,
+}
+
+/// Raw-basis parameters and uncertainty diagnostics mapped back from a centered polynomial solve.
+pub(in crate::solver) struct MappedRawUncertainty {
+    pub(in crate::solver) theta: Vec<f64>,
+    pub(in crate::solver) cov: CovarianceDiagnostics,
+    pub(in crate::solver) hougaard: Vec<f64>,
+    pub(in crate::solver) profile_cis: Vec<(CiBound, CiBound)>,
+}
+
+/// Prepare a centered/scaled polynomial proxy model and layout if `orig_model` is an unconstrained,
+/// non-relational, single-dataset raw polynomial (`polynomial_2`..`polynomial_6`).
+pub(in crate::solver) fn prepare_centered_solve(
+    orig_model: &dyn ParametricModel,
+    orig_layout: &ParameterLayout,
+    obs: &[ObsRecord],
+    datasets: &[DatasetSeries],
+) -> Option<PreparedCenteredPoly> {
+    let ctx = CenteredPolyContext::try_new(orig_model, orig_layout, obs)?;
+    let c_layout = ParameterLayout::build_with_constraints(&ctx.model, datasets, &HookContext::default(), &[], &[]).ok()?;
+    Some(PreparedCenteredPoly { ctx, c_layout })
+}
+
+/// Active centering context for a single-dataset, unconstrained raw polynomial solve.
+pub(in crate::solver) struct CenteredPolyContext {
+    pub(in crate::solver) model: CenteredRawPolyModel,
+    pub(in crate::solver) basis_m: Vec<Vec<f64>>,
+}
+
+impl CenteredPolyContext {
+    /// Construct a centered solver proxy when `orig_model` is an unconstrained, non-relational,
+    /// single-dataset raw polynomial (`polynomial_2`..`polynomial_6`) with finite nonzero $X$ spread.
+    pub(in crate::solver) fn try_new(orig_model: &dyn ParametricModel, layout: &ParameterLayout, obs: &[ObsRecord]) -> Option<Self> {
+        let degree = raw_polynomial_degree(orig_model.id())?;
+        if layout.n_datasets != 1 || layout.has_relational || layout.k_free() != degree + 1 {
+            return None;
+        }
+        if layout.free_slots.iter().any(|s| s.lower.is_some() || s.upper.is_some()) {
+            return None;
+        }
+        let mut x_sum = NeumaierSum::new();
+        let mut n = 0_usize;
+        for rec in obs {
+            let x0 = rec.point.x.first().copied()?;
+            if !x0.is_finite() {
+                return None;
+            }
+            x_sum.add(x0);
+            n += 1;
+        }
+        if n == 0 {
+            return None;
+        }
+        let mu_x = x_sum.total() / (n as f64);
+        if !mu_x.is_finite() {
+            return None;
+        }
+        let mut s_x = 0.0_f64;
+        for rec in obs {
+            let x0 = rec.point.x.first().copied()?;
+            let d = (x0 - mu_x).abs();
+            if d.is_finite() && d > s_x {
+                s_x = d;
+            }
+        }
+        if !s_x.is_finite() || s_x <= 0.0 {
+            return None;
+        }
+        let model = CenteredRawPolyModel {
+            degree,
+            id: orig_model.id().to_owned(),
+            name: orig_model.name().to_owned(),
+            category: orig_model.category(),
+            param_names: orig_model.param_names().to_vec(),
+            mu_x,
+            s_x,
+        };
+        let basis_m = model.basis_matrix()?;
+        Some(Self { model, basis_m })
+    }
+
+    /// Map centered fitted parameters, covariance, symmetric Wald CIs, Hougaard skewness, and
+    /// profile CIs back to raw polynomial coordinates $B = M c$, preserving centered
+    /// `dependencies`, `numerical_rank`, and `ambiguous` status.
+    pub(in crate::solver) fn transform_to_raw(
+        &self,
+        c_lm: &LmRunOutput,
+        c_unc: &FinalizedUncertainty,
+        df: usize,
+        config: &SolverConfig,
+    ) -> MappedRawUncertainty {
+        let p = self.basis_m.len();
+        let mut raw_theta = vec![0.0_f64; p];
+        for (j, row) in self.basis_m.iter().enumerate() {
+            let mut acc = NeumaierSum::new();
+            for (k, &m_jk) in row.iter().enumerate() {
+                let c_k = c_lm.theta.get(k).copied().unwrap_or(0.0);
+                acc.add(m_jk * c_k);
+            }
+            raw_theta[j] = acc.total();
+        }
+
+        let is_robust = config.method == FitMethod::RobustCauchy;
+        let report_all = config.identifiability_mode == Some(IdentifiabilityMode::ReportAll);
+        let can_compute_cov = !is_robust
+            && c_unc.sigma_w.is_finite()
+            && (!c_unc.cov.ambiguous || report_all)
+            && c_unc.cov.standard_errors.iter().all(|v| v.is_finite());
+
+        let raw_cov = if can_compute_cov && let Some(cov_u) = c_unc.cov_unscaled.as_ref() {
+            self.transformed_covariance(
+                &raw_theta,
+                cov_u,
+                c_unc.sigma_w,
+                c_unc.t_crit,
+                c_unc.cov.numerical_rank,
+                c_unc.cov.ambiguous,
+                &c_unc.cov.dependencies,
+            )
+        } else {
+            None
+        }
+        .unwrap_or_else(|| CovarianceDiagnostics {
+            standard_errors: vec![f64::NAN; p],
+            symmetric_ci_lower: vec![f64::NAN; p],
+            symmetric_ci_upper: vec![f64::NAN; p],
+            covariance_matrix: vec![vec![f64::NAN; p]; p],
+            correlation_matrix: vec![vec![f64::NAN; p]; p],
+            dependencies: c_unc.cov.dependencies.clone(),
+            numerical_rank: c_unc.cov.numerical_rank,
+            ambiguous: c_unc.cov.ambiguous,
+        });
+
+        let raw_profile_cis = if is_robust || !raw_cov.standard_errors.iter().all(|v| v.is_finite()) {
+            vec![(CiBound::Open, CiBound::Open); p]
+        } else if report_all {
+            let mut cov_tmp = raw_cov.clone();
+            cov_tmp.ambiguous = false;
+            wald_ci_bounds(&cov_tmp, df)
+        } else {
+            wald_ci_bounds(&raw_cov, df)
+        };
+
+        // Polynomial models are linear in coefficients; Hougaard skewness is identically 0
+        // whenever inference is available and valid (NaN when robust or ambiguous/unmasked).
+        let raw_hougaard: Vec<f64> = (0..p)
+            .map(|j| {
+                if !is_robust && !c_unc.identifiability.unstable.get(j).copied().unwrap_or(false) && raw_cov.standard_errors[j].is_finite() {
+                    0.0
+                } else {
+                    f64::NAN
+                }
+            })
+            .collect();
+
+        MappedRawUncertainty { theta: raw_theta, cov: raw_cov, hougaard: raw_hougaard, profile_cis: raw_profile_cis }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn transformed_covariance(
+        &self,
+        raw_theta: &[f64],
+        cov_unscaled: &DenseMatrix,
+        sigma_w: f64,
+        t_crit: f64,
+        numerical_rank: usize,
+        ambiguous: bool,
+        centered_deps: &[f64],
+    ) -> Option<CovarianceDiagnostics> {
+        let p = self.basis_m.len();
+        let eig = sym_eigen(cov_unscaled).ok()?;
+        let eigvals = &eig.eigenvalues;
+        let eigvecs = &eig.eigenvectors;
+
+        // Factor C_u = sum_r lambda_r v_r v_r^T, so Cov(B) = A A^T with A = M * (sigma_w * V * sqrt(lambda_+)).
+        let mut a = vec![vec![0.0_f64; p]; p];
+        for r in 0..p {
+            let lam = eigvals.get(r).copied().unwrap_or(0.0);
+            if !lam.is_finite() || lam <= 0.0 {
+                continue;
+            }
+            let scale = sigma_w * lam.sqrt();
+            for j in 0..p {
+                let mut acc = NeumaierSum::new();
+                for k in 0..p {
+                    acc.add(self.basis_m[j][k] * eigvecs.get(k, r)?);
+                }
+                a[j][r] = scale * acc.total();
+                if !a[j][r].is_finite() {
+                    return None;
+                }
+            }
+        }
+
+        let mut se = vec![f64::NAN; p];
+        let mut sym_lo = vec![f64::NAN; p];
+        let mut sym_hi = vec![f64::NAN; p];
+        let mut cov_mat = vec![vec![0.0_f64; p]; p];
+        let mut corr_mat = vec![vec![0.0_f64; p]; p];
+
+        for i in 0..p {
+            let mut diag_sum = NeumaierSum::new();
+            for r in 0..p {
+                diag_sum.add(a[i][r] * a[i][r]);
+            }
+            let var_i = diag_sum.total().max(0.0);
+            let se_i = var_i.sqrt();
+            if !se_i.is_finite() {
+                return None;
+            }
+            cov_mat[i][i] = var_i;
+            se[i] = se_i;
+            if t_crit.is_finite() {
+                sym_lo[i] = raw_theta[i] - t_crit * se_i;
+                sym_hi[i] = raw_theta[i] + t_crit * se_i;
+            }
+        }
+
+        for i in 0..p {
+            corr_mat[i][i] = if se[i] > 0.0 { 1.0 } else { f64::NAN };
+            for j in (i + 1)..p {
+                let mut dot = NeumaierSum::new();
+                for r in 0..p {
+                    dot.add(a[i][r] * a[j][r]);
+                }
+                let cov_ij = dot.total();
+                cov_mat[i][j] = cov_ij;
+                cov_mat[j][i] = cov_ij;
+                let denom = se[i] * se[j];
+                let rho = if denom > 0.0 { (cov_ij / denom).clamp_or_lo(-1.0, 1.0) } else { f64::NAN };
+                corr_mat[i][j] = rho;
+                corr_mat[j][i] = rho;
+            }
+        }
+
+        Some(CovarianceDiagnostics {
+            standard_errors: se,
+            symmetric_ci_lower: sym_lo,
+            symmetric_ci_upper: sym_hi,
+            covariance_matrix: cov_mat,
+            correlation_matrix: corr_mat,
+            dependencies: centered_deps.to_vec(),
+            numerical_rank,
+            ambiguous,
+        })
+    }
+}

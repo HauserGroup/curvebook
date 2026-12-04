@@ -29,15 +29,15 @@
 
 use curvebook_doc::{
     AsymmetricCiTransformPolicy, Cell, CellValue, DataSetColumn, DataSheet, DocError, ErrorPropagationMode, InfoSheet, MathTransformPreset,
-    PharmacologyTransformPreset, ResultCell, SubcolumnMode, TableArchetype, TableKind, XColumnMode,
+    PharmacologyTransformPreset, ResultCell, SubcolumnMode, TableArchetype, TableKind, XColumnMode, default_column_label,
 };
 use curvebook_math::{dist, sum};
 
 use crate::error::TransformError;
 use crate::formula::{Expr, ScalarEnv, eval_scalar_expr, parse_formula};
 use crate::ops::{
-    TransformContext, TransformOutput, build_summary_tab, remap_swapped_error_notes_batch, snapshot_calculated_variables, swap_error_bound_cells,
-    validate_parts_of_whole_non_negative,
+    TransformContext, TransformOutput, build_summary_tab, format_cell_warning, remap_swapped_error_notes_batch, snapshot_calculated_variables,
+    swap_error_bound_cells, validate_parts_of_whole_non_negative,
 };
 
 /// Extended mathematical transform operation supporting presets, constant arithmetic, arbitrary
@@ -451,8 +451,9 @@ pub(crate) fn execute_math_transform_with_options_alpha(
                 transform_xy_x_axis(xy, cx, error_propagation, options.asymmetric_ci_policy, ci_alpha, info, &mut transformed_cells, &mut warnings);
             }
             TableArchetype::Survival(srv) => {
+                let time_title = if srv.time_title.trim().is_empty() { "Time" } else { srv.time_title.trim() }.to_owned();
                 for (r, time_cell) in srv.times.iter_mut().enumerate() {
-                    transform_single_cell(time_cell, cx, None, true, info, r, 0, &mut transformed_cells, &mut warnings);
+                    transform_single_cell(time_cell, cx, None, true, info, r, &time_title, &mut transformed_cells, &mut warnings);
                     if let Some(t_val) = time_cell.active_number()
                         && t_val < 0.0
                     {
@@ -684,10 +685,11 @@ fn apply_pharmacology_preset(
                     let hill_y = CompiledOp::HillY { y_max: ym };
                     if let Some(ds) = xy.data_sets.get_mut(c) {
                         ds.subcolumn_titles.clear();
+                        let col_title = dataset_display_title(ds, c);
                         for (r, row_cells) in ds.cells.iter_mut().enumerate() {
                             let x_val = x_before.get(r).copied().flatten();
                             if convert_parametric_row_to_asymmetric_ci(
-                                row_cells, old_mode, &hill_y, ci_alpha, x_val, false, info, r, c, count, warnings,
+                                row_cells, old_mode, &hill_y, ci_alpha, x_val, false, info, r, &col_title, count, warnings,
                             ) {
                                 swapped_cells.push((r, c));
                             }
@@ -722,6 +724,7 @@ fn apply_pharmacology_preset(
             }
             let c = selected[0];
             let y_primary = xy_primary_y_per_row(xy, c);
+            let x_title = if xy.x_title.trim().is_empty() { "X" } else { xy.x_title.trim() }.to_owned();
             xy.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single };
             xy.x_subcolumn_titles.clear();
             xy.x_title = String::from("Y / X");
@@ -732,7 +735,7 @@ fn apply_pharmacology_preset(
                         vec![Cell::number(y / x)]
                     }
                     (Some(_), Some(_)) => {
-                        warnings.push(format!("row {r}: Eadie-Hofstee X = Y / X undefined for X = 0; cell blanked"));
+                        warnings.push(format_cell_warning(r, &x_title, "Eadie-Hofstee X = Y / X undefined for X = 0; cell blanked"));
                         vec![Cell::empty()]
                     }
                     _ => vec![Cell::empty()],
@@ -811,9 +814,10 @@ fn transform_xy_x_axis(
     warnings: &mut Vec<String>,
 ) {
     let sub_mode = materialize_xy_x_cells(xy);
+    let x_title = if xy.x_title.trim().is_empty() { String::from("X") } else { xy.x_title.trim().to_owned() };
     if ci_policy == AsymmetricCiTransformPolicy::AsymmetricEndpoints && sub_mode.supports_parametric_moments() {
         for (r, row_cells) in xy.x_cells.iter_mut().enumerate() {
-            let _ = convert_parametric_row_to_asymmetric_ci(row_cells, sub_mode, op, ci_alpha, None, true, info, r, 0, count, warnings);
+            let _ = convert_parametric_row_to_asymmetric_ci(row_cells, sub_mode, op, ci_alpha, None, true, info, r, &x_title, count, warnings);
         }
         xy.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::UpperLowerLimits };
         xy.x_subcolumn_titles.clear();
@@ -823,9 +827,14 @@ fn transform_xy_x_axis(
     for (r, row_cells) in xy.x_cells.iter_mut().enumerate() {
         let mut temp_col =
             DataSetColumn { title: xy.x_title.clone(), cells: vec![row_cells.clone()], subcolumn_titles: Vec::new(), display_decimals: None };
-        transform_row_slice(&mut temp_col.cells[0], sub_mode, op, err_mode, ci_policy, None, true, info, r, 0, count, warnings);
+        transform_row_slice(&mut temp_col.cells[0], sub_mode, op, err_mode, ci_policy, None, true, info, r, &x_title, count, warnings);
         *row_cells = temp_col.cells.swap_remove(0);
     }
+}
+
+fn dataset_display_title(ds: &DataSetColumn, col_idx: usize) -> String {
+    let trimmed = ds.title.trim();
+    if trimmed.is_empty() { default_column_label(col_idx) } else { trimmed.to_owned() }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -852,9 +861,12 @@ fn transform_archetype_y(
                 for &c in selected {
                     if let Some(ds) = t.data_sets.get_mut(c) {
                         ds.subcolumn_titles.clear();
+                        let col_title = dataset_display_title(ds, c);
                         for (r, row_cells) in ds.cells.iter_mut().enumerate() {
                             let x_val = x_ctx.get(r).copied().flatten();
-                            if convert_parametric_row_to_asymmetric_ci(row_cells, old_mode, op, ci_alpha, x_val, false, info, r, c, count, warnings) {
+                            if convert_parametric_row_to_asymmetric_ci(
+                                row_cells, old_mode, op, ci_alpha, x_val, false, info, r, &col_title, count, warnings,
+                            ) {
                                 swapped_cells.push((r, c));
                             }
                         }
@@ -876,9 +888,12 @@ fn transform_archetype_y(
                 for &c in selected {
                     if let Some(ds) = t.data_sets.get_mut(c) {
                         ds.subcolumn_titles.clear();
+                        let col_title = dataset_display_title(ds, c);
                         for (r, row_cells) in ds.cells.iter_mut().enumerate() {
                             let x_val = x_ctx.get(r).copied().flatten();
-                            if convert_parametric_row_to_asymmetric_ci(row_cells, old_mode, op, ci_alpha, x_val, false, info, r, c, count, warnings) {
+                            if convert_parametric_row_to_asymmetric_ci(
+                                row_cells, old_mode, op, ci_alpha, x_val, false, info, r, &col_title, count, warnings,
+                            ) {
                                 swapped_cells.push((r, c));
                             }
                         }
@@ -900,9 +915,12 @@ fn transform_archetype_y(
                 for &c in selected {
                     if let Some(ds) = t.data_sets.get_mut(c) {
                         ds.subcolumn_titles.clear();
+                        let col_title = dataset_display_title(ds, c);
                         for (r, row_cells) in ds.cells.iter_mut().enumerate() {
                             let x_val = x_ctx.get(r).copied().flatten();
-                            if convert_parametric_row_to_asymmetric_ci(row_cells, old_mode, op, ci_alpha, x_val, false, info, r, c, count, warnings) {
+                            if convert_parametric_row_to_asymmetric_ci(
+                                row_cells, old_mode, op, ci_alpha, x_val, false, info, r, &col_title, count, warnings,
+                            ) {
                                 swapped_cells.push((r, c));
                             }
                         }
@@ -933,8 +951,9 @@ fn transform_archetype_y(
             for &c in selected {
                 if let Some(grp) = t.groups.get_mut(c) {
                     let mode = SubcolumnMode::RawReplicates(grp.biological_unit_count().max(1));
+                    let col_title = if grp.title.trim().is_empty() { default_column_label(c) } else { grp.title.trim().to_owned() };
                     for (r, row_cells) in grp.cells.iter_mut().enumerate() {
-                        transform_row_slice(row_cells, mode, op, err_mode, ci_policy, None, false, info, r, c, count, warnings);
+                        transform_row_slice(row_cells, mode, op, err_mode, ci_policy, None, false, info, r, &col_title, count, warnings);
                     }
                 }
             }
@@ -944,9 +963,23 @@ fn transform_archetype_y(
             if let TableArchetype::MultipleVariables(mv) = arch {
                 for &c in selected {
                     if let Some(var) = mv.variables.get_mut(c) {
+                        let col_title = if var.title.trim().is_empty() { default_column_label(c) } else { var.title.trim().to_owned() };
                         for (r, cell) in var.cells.iter_mut().enumerate() {
                             let mut one = [cell.clone()];
-                            transform_row_slice(&mut one, SubcolumnMode::Single, op, err_mode, ci_policy, None, false, info, r, c, count, warnings);
+                            transform_row_slice(
+                                &mut one,
+                                SubcolumnMode::Single,
+                                op,
+                                err_mode,
+                                ci_policy,
+                                None,
+                                false,
+                                info,
+                                r,
+                                &col_title,
+                                count,
+                                warnings,
+                            );
                             *cell = one[0].clone();
                         }
                     }
@@ -980,7 +1013,7 @@ fn convert_parametric_row_to_asymmetric_ci(
     is_x_axis: bool,
     info: Option<&InfoSheet>,
     row_idx: usize,
-    col_idx: usize,
+    col_title: &str,
     count: &mut usize,
     warnings: &mut Vec<String>,
 ) -> bool {
@@ -1000,7 +1033,7 @@ fn convert_parametric_row_to_asymmetric_ci(
         row_cells[1].value = CellValue::Empty;
         row_cells[2].value = CellValue::Empty;
         if !mean_excl {
-            warnings.push(format!("row {row_idx} col {col_idx}: mean {mean_in} outside transform domain"));
+            warnings.push(format_cell_warning(row_idx, col_title, &format!("mean {mean_in} outside transform domain")));
         }
         return false;
     };
@@ -1042,7 +1075,7 @@ fn convert_parametric_row_to_asymmetric_ci(
     };
     if lo_out.is_none() || hi_out.is_none() {
         let pct = format_confidence_pct(ci_alpha);
-        warnings.push(format!("row {row_idx} col {col_idx}: asymmetric {pct} CI endpoint outside transform domain; bound blanked"));
+        warnings.push(format_cell_warning(row_idx, col_title, &format!("asymmetric {pct} CI endpoint outside transform domain; bound blanked")));
     }
     let (lo_excl, hi_excl) = if swapped { (n_excl, spread_excl) } else { (spread_excl, n_excl) };
     row_cells[1] = Cell { value: lo_out.map_or(CellValue::Empty, CellValue::Number), excluded: lo_excl };
@@ -1068,9 +1101,10 @@ fn transform_dataset_vec(
         let Some(ds) = data_sets.get_mut(c) else {
             continue;
         };
+        let col_title = dataset_display_title(ds, c);
         for (r, row_cells) in ds.cells.iter_mut().enumerate() {
             let x_val = x_ctx.get(r).copied().flatten();
-            if transform_row_slice(row_cells, mode, op, err_mode, ci_policy, x_val, false, info, r, c, count, warnings) {
+            if transform_row_slice(row_cells, mode, op, err_mode, ci_policy, x_val, false, info, r, &col_title, count, warnings) {
                 swapped.push((r, c));
             }
         }
@@ -1089,13 +1123,13 @@ fn transform_row_slice(
     is_x_axis: bool,
     info: Option<&InfoSheet>,
     row_idx: usize,
-    col_idx: usize,
+    col_title: &str,
     count: &mut usize,
     warnings: &mut Vec<String>,
 ) -> bool {
     if ci_policy == AsymmetricCiTransformPolicy::Omit && mode.is_pre_summarized() {
         if let Some(first) = row_cells.first_mut() {
-            transform_single_cell(first, op, x_val, is_x_axis, info, row_idx, col_idx, count, warnings);
+            transform_single_cell(first, op, x_val, is_x_axis, info, row_idx, col_title, count, warnings);
         }
         let mut omitted = false;
         if let Some(c1) = row_cells.get_mut(1)
@@ -1112,7 +1146,7 @@ fn transform_row_slice(
             omitted = true;
         }
         if omitted {
-            warnings.push(format!("row {row_idx} col {col_idx}: error/CI subcolumns omitted under AsymmetricCiTransformPolicy::Omit"));
+            warnings.push(format_cell_warning(row_idx, col_title, "error/CI subcolumns omitted under AsymmetricCiTransformPolicy::Omit"));
         }
         return false;
     }
@@ -1122,17 +1156,19 @@ fn transform_row_slice(
     match mode {
         SubcolumnMode::Single | SubcolumnMode::RawReplicates(_) => {
             for cell in row_cells.iter_mut() {
-                transform_single_cell(cell, op, x_val, is_x_axis, info, row_idx, col_idx, count, warnings);
+                transform_single_cell(cell, op, x_val, is_x_axis, info, row_idx, col_title, count, warnings);
             }
             false
         }
         SubcolumnMode::MeanSdN | SubcolumnMode::MeanSemN | SubcolumnMode::MeanCvN | SubcolumnMode::MeanSd | SubcolumnMode::MeanSem => {
-            transform_parametric_summary(row_cells, mode, op, eff_err_mode, x_val, is_x_axis, info, row_idx, col_idx, count, warnings);
+            transform_parametric_summary(row_cells, mode, op, eff_err_mode, x_val, is_x_axis, info, row_idx, col_title, count, warnings);
             false
         }
-        SubcolumnMode::MeanLowHigh => transform_mean_low_high(row_cells, op, eff_err_mode, x_val, is_x_axis, info, row_idx, col_idx, count, warnings),
+        SubcolumnMode::MeanLowHigh => {
+            transform_mean_low_high(row_cells, op, eff_err_mode, x_val, is_x_axis, info, row_idx, col_title, count, warnings)
+        }
         SubcolumnMode::UpperLowerLimits | SubcolumnMode::MedianIqr => {
-            transform_explicit_limits(row_cells, op, x_val, is_x_axis, info, row_idx, col_idx, count, warnings)
+            transform_explicit_limits(row_cells, op, x_val, is_x_axis, info, row_idx, col_title, count, warnings)
         }
     }
 }
@@ -1145,7 +1181,7 @@ fn transform_single_cell(
     is_x_axis: bool,
     info: Option<&InfoSheet>,
     row_idx: usize,
-    col_idx: usize,
+    col_title: &str,
     count: &mut usize,
     warnings: &mut Vec<String>,
 ) {
@@ -1158,7 +1194,7 @@ fn transform_single_cell(
     } else {
         cell.value = CellValue::Empty;
         if !cell.excluded {
-            warnings.push(format!("row {row_idx} col {col_idx}: value {v} outside transform domain"));
+            warnings.push(format_cell_warning(row_idx, col_title, &format!("value {v} outside transform domain")));
         }
     }
 }
@@ -1173,7 +1209,7 @@ fn transform_parametric_summary(
     is_x_axis: bool,
     info: Option<&InfoSheet>,
     row_idx: usize,
-    col_idx: usize,
+    col_title: &str,
     count: &mut usize,
     warnings: &mut Vec<String>,
 ) {
@@ -1188,7 +1224,7 @@ fn transform_parametric_summary(
         row_cells[0].value = CellValue::Empty;
         row_cells[1].value = CellValue::Empty;
         if !mean_excluded {
-            warnings.push(format!("row {row_idx} col {col_idx}: mean {mean_in} outside transform domain"));
+            warnings.push(format_cell_warning(row_idx, col_title, &format!("mean {mean_in} outside transform domain")));
         }
         return;
     };
@@ -1202,7 +1238,7 @@ fn transform_parametric_summary(
     if mode == SubcolumnMode::MeanCvN && mean_in == 0.0 {
         row_cells[1] = Cell { value: CellValue::Empty, excluded: spread_excluded };
         if !spread_excluded {
-            warnings.push(format!("row {row_idx} col {col_idx}: input mean is zero; CV% spread is undefined and blanked"));
+            warnings.push(format_cell_warning(row_idx, col_title, "input mean is zero; CV% spread is undefined and blanked"));
         }
         return;
     }
@@ -1235,13 +1271,13 @@ fn transform_parametric_summary(
                     Some(cv)
                 } else {
                     if !spread_excluded {
-                        warnings.push(format!("row {row_idx} col {col_idx}: transformed CV% overflowed; spread blanked"));
+                        warnings.push(format_cell_warning(row_idx, col_title, "transformed CV% overflowed; spread blanked"));
                     }
                     None
                 }
             } else {
                 if !spread_excluded {
-                    warnings.push(format!("row {row_idx} col {col_idx}: transformed mean is zero; CV% spread blanked"));
+                    warnings.push(format_cell_warning(row_idx, col_title, "transformed mean is zero; CV% spread blanked"));
                 }
                 None
             }
@@ -1249,7 +1285,7 @@ fn transform_parametric_summary(
         (_, Some(s)) if s.is_finite() => Some(s),
         (_, _) => {
             if !spread_excluded {
-                warnings.push(format!("row {row_idx} col {col_idx}: spread endpoint or derivative outside transform domain; spread blanked"));
+                warnings.push(format_cell_warning(row_idx, col_title, "spread endpoint or derivative outside transform domain; spread blanked"));
             }
             None
         }
@@ -1270,7 +1306,7 @@ fn transform_mean_low_high(
     is_x_axis: bool,
     info: Option<&InfoSheet>,
     row_idx: usize,
-    col_idx: usize,
+    col_title: &str,
     count: &mut usize,
     warnings: &mut Vec<String>,
 ) -> bool {
@@ -1286,7 +1322,7 @@ fn transform_mean_low_high(
         row_cells[1].value = CellValue::Empty;
         row_cells[2].value = CellValue::Empty;
         if !mean_excluded {
-            warnings.push(format!("row {row_idx} col {col_idx}: mean {mean_in} outside transform domain"));
+            warnings.push(format_cell_warning(row_idx, col_title, &format!("mean {mean_in} outside transform domain")));
         }
         return false;
     };
@@ -1317,7 +1353,7 @@ fn transform_mean_low_high(
                 _ => None,
             };
             if (!low_excluded && low_in.is_some() && out_lo.is_none()) || (!high_excluded && high_in.is_some() && out_hi.is_none()) {
-                warnings.push(format!("row {row_idx} col {col_idx}: derivative outside transform domain; error bounds blanked"));
+                warnings.push(format_cell_warning(row_idx, col_title, "derivative outside transform domain; error bounds blanked"));
             }
             row_cells[1].value = out_lo.map_or(CellValue::Empty, CellValue::Number);
             row_cells[2].value = out_hi.map_or(CellValue::Empty, CellValue::Number);
@@ -1332,7 +1368,7 @@ fn transform_mean_low_high(
                 row_cells[1].value = CellValue::Empty;
                 row_cells[2].value = CellValue::Empty;
                 if (!low_excluded && lo_failed) || (!high_excluded && hi_failed) {
-                    warnings.push(format!("row {row_idx} col {col_idx}: error endpoint outside transform domain; error bounds blanked"));
+                    warnings.push(format_cell_warning(row_idx, col_title, "error endpoint outside transform domain; error bounds blanked"));
                 }
                 return false;
             }
@@ -1352,16 +1388,22 @@ fn transform_mean_low_high(
                     row_cells[1].value = CellValue::from_finite_or_empty(lo_off);
                     row_cells[2].value = CellValue::from_finite_or_empty(hi_off);
                     if (!row_cells[1].excluded && lo_overflow) || (!row_cells[2].excluded && hi_overflow) {
-                        warnings
-                            .push(format!("row {row_idx} col {col_idx}: transformed error offset overflowed finite f64 range; error bound blanked"));
+                        warnings.push(format_cell_warning(
+                            row_idx,
+                            col_title,
+                            "transformed error offset overflowed finite f64 range; error bound blanked",
+                        ));
                     }
                     swapped
                 }
                 (Some(a), None) => {
                     let off = (mean_out - a).abs();
                     if !off.is_finite() && !row_cells[1].excluded {
-                        warnings
-                            .push(format!("row {row_idx} col {col_idx}: transformed error offset overflowed finite f64 range; error bound blanked"));
+                        warnings.push(format_cell_warning(
+                            row_idx,
+                            col_title,
+                            "transformed error offset overflowed finite f64 range; error bound blanked",
+                        ));
                     }
                     row_cells[1].value = CellValue::from_finite_or_empty(off);
                     row_cells[2].value = CellValue::Empty;
@@ -1370,8 +1412,11 @@ fn transform_mean_low_high(
                 (None, Some(b)) => {
                     let off = (b - mean_out).abs();
                     if !off.is_finite() && !row_cells[2].excluded {
-                        warnings
-                            .push(format!("row {row_idx} col {col_idx}: transformed error offset overflowed finite f64 range; error bound blanked"));
+                        warnings.push(format_cell_warning(
+                            row_idx,
+                            col_title,
+                            "transformed error offset overflowed finite f64 range; error bound blanked",
+                        ));
                     }
                     row_cells[1].value = CellValue::Empty;
                     row_cells[2].value = CellValue::from_finite_or_empty(off);
@@ -1391,7 +1436,7 @@ fn transform_explicit_limits(
     is_x_axis: bool,
     info: Option<&InfoSheet>,
     row_idx: usize,
-    col_idx: usize,
+    col_title: &str,
     count: &mut usize,
     warnings: &mut Vec<String>,
 ) -> bool {
@@ -1400,7 +1445,7 @@ fn transform_explicit_limits(
     }
     let reverses =
         row_cells.iter().take(3).find_map(|c| c.value.finite_f64().and_then(|v| op.derivative(v, x_val, is_x_axis, info))).is_some_and(|d| d < 0.0);
-    transform_single_cell(&mut row_cells[0], op, x_val, is_x_axis, info, row_idx, col_idx, count, warnings);
+    transform_single_cell(&mut row_cells[0], op, x_val, is_x_axis, info, row_idx, col_title, count, warnings);
     let v1 = row_cells[1].value.finite_f64();
     let v2 = row_cells[2].value.finite_f64();
     let t1 = v1.and_then(|v| op.eval(v, x_val, is_x_axis, info));
@@ -1409,13 +1454,13 @@ fn transform_explicit_limits(
         && t1.is_none()
         && !row_cells[1].excluded
     {
-        warnings.push(format!("row {row_idx} col {col_idx}: lower bound {in1} outside transform domain; bound blanked"));
+        warnings.push(format_cell_warning(row_idx, col_title, &format!("lower bound {in1} outside transform domain; bound blanked")));
     }
     if let Some(in2) = v2
         && t2.is_none()
         && !row_cells[2].excluded
     {
-        warnings.push(format!("row {row_idx} col {col_idx}: upper bound {in2} outside transform domain; bound blanked"));
+        warnings.push(format_cell_warning(row_idx, col_title, &format!("upper bound {in2} outside transform domain; bound blanked")));
     }
     row_cells[1].value = t1.map_or(CellValue::Empty, CellValue::from_finite_or_empty);
     row_cells[2].value = t2.map_or(CellValue::Empty, CellValue::from_finite_or_empty);

@@ -60,7 +60,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::CancellableStatsError;
 
-use crate::column::{exact_binomial_median_ci, hodges_lehmann_one_sample_with_coverage, ks_asymptotic_p, wilcoxon_exact_p};
+use crate::column::{exact_binomial_median_ci, hodges_lehmann_one_sample_with_coverage, ks_asymptotic_p, wilcoxon_asymptotic_p, wilcoxon_exact_p};
 use crate::common::{
     EXACT_TWO_GROUP_RANK_MAX_CELLS, EXACT_TWO_GROUP_RANK_MAX_N, binom_f64, exact_two_group_rank_sum_p, quantile_type6_sorted, quartiles_hinge,
     rank_with_ties, select_kth_pairwise_sum, sorted_finite, validate_finite_slice,
@@ -98,12 +98,15 @@ pub struct MannWhitneyResult {
     pub u_b: f64,
     /// Smaller Mann–Whitney statistic `min(u_a, u_b)`.
     pub u_min: f64,
-    /// *P* value testing identical distributions (`two_tailed` vs directional observed-tail one-sided via exact DP when within budget, else tie-/continuity-corrected normal).
+    /// *P* value testing identical distributions under [`Self::alternative`] (via exact DP when within budget, else tie-/continuity-corrected normal).
     pub p_value: f64,
     /// True if exact Mann–Whitney combinatorial DP distribution was used; false for normal approximation.
     pub exact_p_used: bool,
     /// True for two-sided *P* value; false for directional one-sided test.
     pub two_tailed: bool,
+    /// Pre-specified hypothesis alternative (`TwoSided`, `Greater: A > B`, or `Less: A < B`).
+    #[serde(default)]
+    pub alternative: AlternativeHypothesis,
     /// Hodges–Lehmann (1963) shift location estimator `median(a_i - b_j)` across all pairwise differences.
     pub hodges_lehmann_diff: f64,
     /// Two-sided distribution-free order-statistic CI `(lower, upper)` on pairwise differences `a_i - b_j` at configured `ConfidenceLevel` (`None` if normal/exact rank boundary unavailable).
@@ -117,28 +120,47 @@ pub struct MannWhitneyResult {
     pub rank_biserial_r: f64,
 }
 
-/// Exact DP distribution of untied Mann–Whitney `U` truncated at `u_min = min(u_obs, n1*n2 - u_obs)`.
+/// Exact DP distribution of untied Mann–Whitney `U` under [`AlternativeHypothesis`].
 ///
 /// Counts arrangements by the Mann & Whitney (1947) recurrence `c(i, j; u) = c(i-1, j; u-j) + c(i, j-1; u)`
-/// for `n1 + n2 <= EXACT_TWO_GROUP_RANK_MAX_N` within `EXACT_TWO_GROUP_RANK_MAX_CELLS`. The untied null
-/// distribution is symmetric around `n1 * n2 / 2`, so evaluating `P(U <= u_min)` suffices for both
-/// one-sided (observed-direction tail) and two-sided (`2 * P(U <= u_min)`) *p*-values.
-fn mann_whitney_exact_untied_p(na: usize, nb: usize, u_obs: usize, two_tailed: bool) -> Option<f64> {
+/// for `n1 + n2 <= EXACT_TWO_GROUP_RANK_MAX_N` within `EXACT_TWO_GROUP_RANK_MAX_CELLS`. Because the
+/// untied null distribution is symmetric around `n1 * n2 / 2`, any tail `P(U <= u_tail)` with
+/// `u_tail > max_u / 2` reduces via `1 - P(U <= max_u - u_tail - 1)`, keeping the DP width `<= max_u / 2`.
+fn mann_whitney_exact_untied_p(na: usize, nb: usize, u_a: usize, alternative: AlternativeHypothesis) -> Option<f64> {
     let n = na.checked_add(nb)?;
     if n > EXACT_TWO_GROUP_RANK_MAX_N || na == 0 || nb == 0 {
         return None;
     }
     let (n1, n2) = if na <= nb { (na, nb) } else { (nb, na) };
     let max_u = n1.checked_mul(n2)?;
-    let u_min = u_obs.min(max_u.saturating_sub(u_obs));
-    if two_tailed && u_min.saturating_mul(2) >= max_u {
-        return Some(1.0);
-    }
+    let (u_cap, complement, is_two_sided) = match alternative {
+        AlternativeHypothesis::TwoSided => {
+            let u_min = u_a.min(max_u.saturating_sub(u_a));
+            if u_min.saturating_mul(2) >= max_u {
+                return Some(1.0);
+            }
+            (u_min, false, true)
+        }
+        AlternativeHypothesis::Greater => {
+            let u_tail = max_u.saturating_sub(u_a);
+            if u_tail >= max_u {
+                return Some(1.0);
+            }
+            if u_tail.saturating_mul(2) > max_u { (max_u - u_tail - 1, true, false) } else { (u_tail, false, false) }
+        }
+        AlternativeHypothesis::Less => {
+            let u_tail = u_a.min(max_u);
+            if u_tail >= max_u {
+                return Some(1.0);
+            }
+            if u_tail.saturating_mul(2) > max_u { (max_u - u_tail - 1, true, false) } else { (u_tail, false, false) }
+        }
+    };
     let total_ways = binom_f64(n, n1);
     if !total_ways.is_finite() || total_ways <= 0.0 {
         return None;
     }
-    let stride = u_min.checked_add(1)?;
+    let stride = u_cap.checked_add(1)?;
     let cells = n1.checked_add(1)?.checked_mul(stride)?;
     if cells > EXACT_TWO_GROUP_RANK_MAX_CELLS {
         return None;
@@ -153,7 +175,7 @@ fn mann_whitney_exact_untied_p(na: usize, nb: usize, u_obs: usize, two_tailed: b
         let i_max = total.min(n1);
         for i in (i_min..=i_max).rev() {
             let j = total - i;
-            if j > u_min {
+            if j > u_cap {
                 continue;
             }
             let split_at = i * stride;
@@ -161,7 +183,7 @@ fn mann_whitney_exact_untied_p(na: usize, nb: usize, u_obs: usize, two_tailed: b
             let prev_start = (i - 1) * stride;
             let prev_row = before.get(prev_start..split_at)?;
             let cur_row = after.get_mut(..stride)?;
-            if let (Some(dst), Some(src)) = (cur_row.get_mut(j..=u_min), prev_row.get(..=u_min - j)) {
+            if let (Some(dst), Some(src)) = (cur_row.get_mut(j..=u_cap), prev_row.get(..=u_cap - j)) {
                 for (d, &s) in dst.iter_mut().zip(src.iter()) {
                     *d += s;
                 }
@@ -174,25 +196,38 @@ fn mann_whitney_exact_untied_p(na: usize, nb: usize, u_obs: usize, two_tailed: b
             tail_sum.add(c);
         }
     }
-    let lower_tail = tail_sum.total();
-    let p = if two_tailed { 2.0 * lower_tail / total_ways } else { lower_tail / total_ways };
+    let lower_tail = tail_sum.total() / total_ways;
+    let p = if is_two_sided {
+        2.0 * lower_tail
+    } else if complement {
+        1.0 - lower_tail
+    } else {
+        lower_tail
+    };
     Some(p.clamp_or_lo(0.0, 1.0))
 }
 
 /// Exact conditional permutation DP for Mann–Whitney with tied ranks via the Streitberg & Röhmel
 /// (1986) shift algorithm over doubled integer mid-ranks `2 * r_i`.
-fn mann_whitney_exact_ties_p(ranks: &[f64], na: usize, two_tailed: bool) -> Option<f64> {
+fn mann_whitney_exact_ties_p(ranks: &[f64], na: usize, alternative: AlternativeHypothesis) -> Option<f64> {
     let nb = ranks.len().checked_sub(na)?;
     if ranks.len() > EXACT_TWO_GROUP_RANK_MAX_N || na == 0 || nb == 0 {
         return None;
     }
     let two_ranks: Vec<usize> = ranks.iter().map(|&r| (2.0 * r).round() as usize).collect();
-    exact_two_group_rank_sum_p(&two_ranks, na, nb, two_tailed, EXACT_TWO_GROUP_RANK_MAX_N, EXACT_TWO_GROUP_RANK_MAX_CELLS)
+    exact_two_group_rank_sum_p(&two_ranks, na, nb, alternative, EXACT_TWO_GROUP_RANK_MAX_N, EXACT_TWO_GROUP_RANK_MAX_CELLS)
 }
 
 /// Tie- and 0.5-continuity-corrected normal approximation to the Mann–Whitney *U* *p*-value
-/// (Hollander, Wolfe & Chicken 2014, ch. 4).
-fn mann_whitney_asymptotic_p(na: usize, nb: usize, u_a: f64, tie_counts: &[usize], tie_sum_t3_minus_t: f64, two_tailed: bool) -> f64 {
+/// (Hollander, Wolfe & Chicken 2014, ch. 4) under [`AlternativeHypothesis`].
+fn mann_whitney_asymptotic_p(
+    na: usize,
+    nb: usize,
+    u_a: f64,
+    tie_counts: &[usize],
+    tie_sum_t3_minus_t: f64,
+    alternative: AlternativeHypothesis,
+) -> f64 {
     let naf = na as f64;
     let nbf = nb as f64;
     let nf = (na + nb) as f64;
@@ -202,12 +237,13 @@ fn mann_whitney_asymptotic_p(na: usize, nb: usize, u_a: f64, tie_counts: &[usize
         return if (u_a - mean_u).abs() <= 1e-12 { 1.0 } else { 0.0 };
     }
     let sd_u = var_u.sqrt();
-    let p = if two_tailed {
-        let cc = (u_a - mean_u).abs() - 0.5;
-        if cc <= 0.0 { 1.0 } else { (2.0 * norm_sf(cc / sd_u)).min(1.0) }
-    } else {
-        let cc = ((u_a - mean_u).abs() - 0.5).max(0.0);
-        norm_sf(cc / sd_u).clamp_or_lo(0.0, 1.0)
+    let p = match alternative {
+        AlternativeHypothesis::TwoSided => {
+            let cc = (u_a - mean_u).abs() - 0.5;
+            if cc <= 0.0 { 1.0 } else { (2.0 * norm_sf(cc / sd_u)).min(1.0) }
+        }
+        AlternativeHypothesis::Greater => norm_sf((u_a - mean_u - 0.5) / sd_u),
+        AlternativeHypothesis::Less => norm_sf((mean_u - u_a - 0.5) / sd_u),
     };
     p.clamp_or_lo(0.0, 1.0)
 }
@@ -223,17 +259,35 @@ fn mann_whitney_asymptotic_p(na: usize, nb: usize, u_a: f64, tie_counts: &[usize
 /// `(n_a n_b / 12) [N + 1 - sum(t^3 - t) / (N (N - 1))]` and a 0.5 continuity correction
 /// (Hollander, Wolfe & Chicken 2014, ch. 4). Cliff's `delta = (U_a - U_b) / (n_a n_b)` (Cliff 1993),
 /// equal to the rank-biserial correlation of Wendt (1972) / Kerby (2014).
+///
+/// When `two_tailed` is `false`, evaluates the fixed pre-specified upper-tail alternative
+/// [`AlternativeHypothesis::Greater`] (`A > B`); use [`mann_whitney_u_with_alternative`] to
+/// choose [`AlternativeHypothesis::Less`] explicitly.
 pub fn mann_whitney_u(a: &[f64], b: &[f64], two_tailed: bool, confidence: ConfidenceLevel) -> Result<MannWhitneyResult, StatsError> {
-    mann_whitney_u_with_method(a, b, two_tailed, confidence, MannWhitneyPMethod::Auto)
+    mann_whitney_u_with_alternative(a, b, legacy_two_tailed_to_alternative(two_tailed), confidence, MannWhitneyPMethod::Auto)
 }
 
 /// Mann–Whitney *U* test with an explicit [`MannWhitneyPMethod`] selecting either automatic exact
 /// permutation DP with asymptotic fallback ([`MannWhitneyPMethod::Auto`]) or the tie- and
 /// continuity-corrected normal approximation ([`MannWhitneyPMethod::Asymptotic`]).
+///
+/// When `two_tailed` is `false`, evaluates [`AlternativeHypothesis::Greater`].
 pub fn mann_whitney_u_with_method(
     a: &[f64],
     b: &[f64],
     two_tailed: bool,
+    confidence: ConfidenceLevel,
+    p_method: MannWhitneyPMethod,
+) -> Result<MannWhitneyResult, StatsError> {
+    mann_whitney_u_with_alternative(a, b, legacy_two_tailed_to_alternative(two_tailed), confidence, p_method)
+}
+
+/// Mann–Whitney *U* test with an explicit pre-specified [`AlternativeHypothesis`] and
+/// [`MannWhitneyPMethod`].
+pub fn mann_whitney_u_with_alternative(
+    a: &[f64],
+    b: &[f64],
+    alternative: AlternativeHypothesis,
     confidence: ConfidenceLevel,
     p_method: MannWhitneyPMethod,
 ) -> Result<MannWhitneyResult, StatsError> {
@@ -261,16 +315,16 @@ pub fn mann_whitney_u_with_method(
     let exact_opt = match p_method {
         MannWhitneyPMethod::Auto => {
             if ranked.tie_counts.is_empty() {
-                mann_whitney_exact_untied_p(na, nb, u_a.round() as usize, two_tailed)
+                mann_whitney_exact_untied_p(na, nb, u_a.round() as usize, alternative)
             } else {
-                mann_whitney_exact_ties_p(&ranked.ranks, na, two_tailed)
+                mann_whitney_exact_ties_p(&ranked.ranks, na, alternative)
             }
         }
         MannWhitneyPMethod::Asymptotic => None,
     };
     let (p_value, exact_p_used) = match exact_opt {
         Some(p) => (p, true),
-        None => (mann_whitney_asymptotic_p(na, nb, u_a, &ranked.tie_counts, ranked.tie_sum_t3_minus_t, two_tailed), false),
+        None => (mann_whitney_asymptotic_p(na, nb, u_a, &ranked.tie_counts, ranked.tie_sum_t3_minus_t, alternative), false),
     };
 
     let (hodges_lehmann_diff, hodges_lehmann_ci, ci_actual_confidence_percent) = hodges_lehmann_two_sample(a, b, confidence)?;
@@ -287,7 +341,8 @@ pub fn mann_whitney_u_with_method(
         u_min,
         p_value,
         exact_p_used,
-        two_tailed,
+        two_tailed: matches!(alternative, AlternativeHypothesis::TwoSided),
+        alternative,
         hodges_lehmann_diff,
         hodges_lehmann_ci,
         ci_actual_confidence_percent,
@@ -452,12 +507,15 @@ pub struct WilcoxonMatchedResult {
     pub w_minus: f64,
     /// Signed-rank sum difference `W = W+ - W-`.
     pub w_stat: f64,
-    /// *P* value testing symmetric median difference around zero (`two_tailed` vs observed-direction one-tailed; exact DP when `(!use_pratt_zeros || n_zeros == 0)` with `n_effective <= 25` and no ties, else tie-/continuity-corrected normal).
+    /// *P* value testing symmetric median difference around zero under [`Self::alternative`] (exact DP when `(!use_pratt_zeros || n_zeros == 0)` with `n_effective <= 25` and no ties, else tie-/continuity-corrected normal).
     pub p_value: f64,
     /// True if exact DP distribution was used; false for asymptotic normal approximation.
     pub exact_p_used: bool,
     /// True for two-sided *P* value; false for directional one-sided test.
     pub two_tailed: bool,
+    /// Pre-specified hypothesis alternative (`TwoSided`, `Greater: A > B`, or `Less: A < B`).
+    #[serde(default)]
+    pub alternative: AlternativeHypothesis,
     /// Hodges–Lehmann (1963) Walsh-average pseudomedian computed over all paired differences (including exact zeros).
     pub hodges_lehmann_pseudomedian: f64,
     /// Two-sided order-statistic CI `(lower, upper)` over pairwise Walsh averages `(d_i + d_j)/2` at configured `ConfidenceLevel` (`None` if insufficient pairs).
@@ -472,6 +530,23 @@ pub struct WilcoxonMatchedResult {
 /// Wilcoxon matched-pairs signed-rank test (`use_pratt_zeros = false` uses classic zero exclusion;
 /// `true` uses Pratt's zero-inclusion tie adjustment).
 ///
+/// When `two_tailed` is `false`, evaluates the fixed pre-specified upper-tail alternative
+/// [`AlternativeHypothesis::Greater`] (`A > B`); use [`wilcoxon_matched_pairs_with_alternative`]
+/// to choose [`AlternativeHypothesis::Less`] explicitly.
+pub fn wilcoxon_matched_pairs(
+    a: &[f64],
+    b: &[f64],
+    two_tailed: bool,
+    confidence: ConfidenceLevel,
+    use_pratt_zeros: bool,
+) -> Result<WilcoxonMatchedResult, StatsError> {
+    wilcoxon_matched_pairs_with_alternative(a, b, legacy_two_tailed_to_alternative(two_tailed), confidence, use_pratt_zeros)
+}
+
+/// Wilcoxon matched-pairs signed-rank test with an explicit pre-specified
+/// [`AlternativeHypothesis`] (`use_pratt_zeros = false` uses classic zero exclusion; `true` uses
+/// Pratt's zero-inclusion tie adjustment).
+///
 /// Signed-rank statistic `W+` (Wilcoxon 1945). Classic mode drops zero differences and uses the exact
 /// null distribution for `n <= 25` without ties, otherwise the normal approximation with tie
 /// correction and 0.5 continuity correction (Hollander, Wolfe & Chicken 2014, ch. 3). Pratt mode
@@ -483,10 +558,10 @@ pub struct WilcoxonMatchedResult {
 /// the Hodges & Lehmann (1963) Walsh-average estimator computed on **all** differences (zeros
 /// included, in both modes); the matched-pairs rank-biserial `r = (W+ - W-) / (W+ + W-)` follows
 /// Kerby (2014).
-pub fn wilcoxon_matched_pairs(
+pub fn wilcoxon_matched_pairs_with_alternative(
     a: &[f64],
     b: &[f64],
-    two_tailed: bool,
+    alternative: AlternativeHypothesis,
     confidence: ConfidenceLevel,
     use_pratt_zeros: bool,
 ) -> Result<WilcoxonMatchedResult, StatsError> {
@@ -495,6 +570,7 @@ pub fn wilcoxon_matched_pairs(
     if a.len() != b.len() {
         return Err(StatsError::DimensionMismatch { expected: a.len(), actual: b.len() });
     }
+    let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
     let diffs_all: Vec<f64> = a.iter().zip(b.iter()).map(|(&x, &y)| x - y).collect();
     let diffs_work: Vec<f64> = if use_pratt_zeros { diffs_all.clone() } else { diffs_all.iter().copied().filter(|&d| d != 0.0).collect() };
     let n_eff = diffs_work.len();
@@ -508,6 +584,7 @@ pub fn wilcoxon_matched_pairs(
             p_value: 1.0,
             exact_p_used: true,
             two_tailed,
+            alternative,
             hodges_lehmann_pseudomedian: 0.0,
             hodges_lehmann_ci: None,
             ci_actual_confidence_percent: None,
@@ -532,7 +609,7 @@ pub fn wilcoxon_matched_pairs(
 
     let (p_value, exact_p_used) = if (!use_pratt_zeros || n_zeros == 0) && n_eff <= 25 && ranked.tie_counts.is_empty() {
         let max_sum = n_eff * (n_eff + 1) / 2;
-        (wilcoxon_exact_p(n_eff, w_plus.round() as usize, max_sum, two_tailed), true)
+        (wilcoxon_exact_p(n_eff, w_plus.round() as usize, max_sum, alternative), true)
     } else {
         let nf = n_eff as f64;
         let zf = n_zeros as f64;
@@ -547,14 +624,7 @@ pub fn wilcoxon_matched_pairs(
             (p, false)
         } else {
             let sd_w = var_w.sqrt();
-            let p = if two_tailed {
-                let cc = (w_plus - mean_w).abs() - 0.5;
-                if cc <= 0.0 { 1.0 } else { (2.0 * norm_sf(cc / sd_w)).min(1.0) }
-            } else {
-                let cc = ((w_plus - mean_w).abs() - 0.5).max(0.0);
-                norm_sf(cc / sd_w).clamp_or_lo(0.0, 1.0)
-            };
-            (p.clamp_or_lo(0.0, 1.0), false)
+            (wilcoxon_asymptotic_p(w_plus, mean_w, sd_w, alternative), false)
         }
     };
 
@@ -571,6 +641,7 @@ pub fn wilcoxon_matched_pairs(
         p_value,
         exact_p_used,
         two_tailed,
+        alternative,
         hodges_lehmann_pseudomedian: hl,
         hodges_lehmann_ci: hl_ci,
         ci_actual_confidence_percent,
@@ -597,26 +668,43 @@ pub struct PairedSignTestResult {
     pub ci: Option<(f64, f64)>,
     /// Actual discrete achieved coverage percentage for `ci` (`>= nominal` when `1 - 2^{1-n} >= target`, otherwise `100 * (1 - 2^{1-n}) < nominal` at `[x_{(1)}, x_{(n)}]`; `None` when `ci` is `None`).
     pub ci_actual_confidence_percent: Option<f64>,
-    /// Exact `Binomial(n_nonzero, 0.5)` sign-test *P* value (`two_tailed` doubles smaller tail vs observed-direction smaller tail).
+    /// Exact `Binomial(n_nonzero, 0.5)` sign-test *P* value under [`Self::alternative`].
     pub p_value: f64,
     /// True for two-sided *P* value; false for directional one-sided test.
     pub two_tailed: bool,
+    /// Pre-specified hypothesis alternative (`TwoSided`, `Greater: A > B`, or `Less: A < B`).
+    #[serde(default)]
+    pub alternative: AlternativeHypothesis,
 }
 
 /// Exact paired sign test on matched pairs `(a_i, b_i)` evaluating `d_i = a_i - b_i` after
 /// dropping exact zero ties (`d_i == 0`), with exact order-statistic binomial CI for median `d`.
 ///
-/// Exact `Binomial(n_nonzero, 1/2)` sign test (Dixon & Mood 1946; Conover 1999) and the
-/// distribution-free order-statistic interval for the median (Conover 1999). The two-sided *p*-value
-/// doubles the smaller tail; the one-sided *p*-value is the smaller tail, i.e. it is taken in the
-/// observed direction rather than a pre-specified one. The median CI is computed over all
-/// differences, zeros included.
+/// When `two_tailed` is `false`, evaluates the fixed pre-specified upper-tail alternative
+/// [`AlternativeHypothesis::Greater`] (`A > B`); use [`paired_sign_test_with_alternative`] to
+/// choose [`AlternativeHypothesis::Less`] explicitly.
 pub fn paired_sign_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: ConfidenceLevel) -> Result<PairedSignTestResult, StatsError> {
+    paired_sign_test_with_alternative(a, b, legacy_two_tailed_to_alternative(two_tailed), confidence)
+}
+
+/// Exact paired sign test on matched pairs `(a_i, b_i)` with an explicit pre-specified
+/// [`AlternativeHypothesis`].
+///
+/// Exact `Binomial(n_nonzero, 1/2)` sign test (Dixon & Mood 1946; Conover 1999) and the
+/// distribution-free order-statistic interval for the median (Conover 1999). The median CI is
+/// computed over all differences, zeros included.
+pub fn paired_sign_test_with_alternative(
+    a: &[f64],
+    b: &[f64],
+    alternative: AlternativeHypothesis,
+    confidence: ConfidenceLevel,
+) -> Result<PairedSignTestResult, StatsError> {
     validate_finite_slice(a)?;
     validate_finite_slice(b)?;
     if a.len() != b.len() {
         return Err(StatsError::DimensionMismatch { expected: a.len(), actual: b.len() });
     }
+    let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
     let diffs: Vec<f64> = a.iter().zip(b.iter()).map(|(&x, &y)| x - y).collect();
     validate_finite_slice(&diffs)?;
     let n_total = diffs.len();
@@ -628,9 +716,33 @@ pub fn paired_sign_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: Conf
     let p_value = if n_nonzero == 0 {
         1.0
     } else {
-        let k_min = n_positive.min(n_negative);
-        let tail = reg_beta(0.5, (n_nonzero - k_min) as f64, (k_min + 1) as f64)?.clamp_or_lo(0.0, 1.0);
-        if two_tailed { if k_min * 2 == n_nonzero { 1.0 } else { (2.0 * tail).clamp_or_lo(0.0, 1.0) } } else { tail }
+        match alternative {
+            AlternativeHypothesis::TwoSided => {
+                let k_min = n_positive.min(n_negative);
+                if k_min * 2 == n_nonzero {
+                    1.0
+                } else {
+                    let tail = reg_beta(0.5, (n_nonzero - k_min) as f64, (k_min + 1) as f64)?.clamp_or_lo(0.0, 1.0);
+                    (2.0 * tail).clamp_or_lo(0.0, 1.0)
+                }
+            }
+            AlternativeHypothesis::Greater => {
+                // P(K >= n_positive) = P(K <= n_negative) under Binomial(n_nonzero, 0.5).
+                if n_negative >= n_nonzero {
+                    1.0
+                } else {
+                    reg_beta(0.5, (n_nonzero - n_negative) as f64, (n_negative + 1) as f64)?.clamp_or_lo(0.0, 1.0)
+                }
+            }
+            AlternativeHypothesis::Less => {
+                // P(K <= n_positive) under Binomial(n_nonzero, 0.5).
+                if n_positive >= n_nonzero {
+                    1.0
+                } else {
+                    reg_beta(0.5, (n_nonzero - n_positive) as f64, (n_positive + 1) as f64)?.clamp_or_lo(0.0, 1.0)
+                }
+            }
+        }
     };
 
     let sorted = sorted_finite(&diffs);
@@ -651,6 +763,7 @@ pub fn paired_sign_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: Conf
         ci_actual_confidence_percent,
         p_value,
         two_tailed,
+        alternative,
     })
 }
 

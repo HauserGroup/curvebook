@@ -364,9 +364,19 @@ fn baseline_first_and_last_linear_windows_zero_denominator_and_missing_anchor() 
         let out = execute_remove_baseline_kind(&s, &kind, c.op, &ctx).unwrap();
         assert_eq!(out.warnings.len(), c.warn_count, "{}: {:?}", c.label, out.warnings);
         if c.zero_warn {
-            assert!(out.warnings.iter().any(|w| w.contains("row 2 col 3") && w.contains("baseline=0")), "{}: {:?}", c.label, out.warnings);
+            assert!(
+                out.warnings.iter().any(|w| w.contains("row 3 of \"LinearZeroCrossingCentroid\"") && w.contains("baseline=0")),
+                "{}: {:?}",
+                c.label,
+                out.warnings
+            );
         } else {
-            assert!(out.warnings.iter().all(|w| w.contains("col 2") && w.contains("missing baseline")), "{}: {:?}", c.label, out.warnings);
+            assert!(
+                out.warnings.iter().all(|w| w.contains("\"EmptyLeadingWindow\"") && w.contains("missing baseline")),
+                "{}: {:?}",
+                c.label,
+                out.warnings
+            );
         }
         assert_col_vals(&out.data_sheet, 0, &c.col0, &[6], LINEAR_TOL, c.label);
         assert_col_vals(&out.data_sheet, 1, &c.col1, &[], LINEAR_TOL, c.label);
@@ -494,7 +504,7 @@ fn math_transform_uncertainty_propagation_delta_and_endpoints_match_mpmath() {
     // 3a. Ln with FirstOrderDeltaMethod vs ReplicateEndpoints (including OOD behavior).
     let ln_delta = execute_math_op(&pos_s, &MathTransformOp::Ln, ErrorPropagationMode::FirstOrderDeltaMethod, &ctx).unwrap();
     assert_eq!(ln_delta.warnings.len(), 1, "{:?}", ln_delta.warnings);
-    assert!(ln_delta.warnings[0].contains("row 2 col 0") && ln_delta.warnings[0].contains("outside transform domain"));
+    assert!(ln_delta.warnings[0].contains("row 3 of \"Conc\"") && ln_delta.warnings[0].contains("outside transform domain"));
     let ld_xy = as_xy(&ln_delta.data_sheet);
     assert_cells_3(&ld_xy.data_sets[0].cells[0], [Num(0.916_290_731_874_155_1), Num(0.14), Num(6.0)], NL_TOL, "ln delta r0");
     assert_cells_3(&ld_xy.data_sets[0].cells[1], [Num(-LN_2), Num(1.5), Num(5.0)], NL_TOL, "ln delta r1");
@@ -674,9 +684,9 @@ fn math_transform_decreasing_monotone_endpoints_preserve_lower_upper_ordering() 
     let lh_ood_d = execute_math_op(&lh_ood_s, &MathTransformOp::Ln, ErrorPropagationMode::FirstOrderDeltaMethod, &ctx).unwrap();
     let lh_ood_e = execute_math_op(&lh_ood_s, &MathTransformOp::Ln, ErrorPropagationMode::ReplicateEndpoints, &ctx).unwrap();
     assert_eq!(lh_ood_d.warnings.len(), 1);
-    assert!(lh_ood_d.warnings[0].contains("row 1 col 0") && lh_ood_d.warnings[0].contains("outside transform domain"));
+    assert!(lh_ood_d.warnings[0].contains("row 2 of \"LH\"") && lh_ood_d.warnings[0].contains("outside transform domain"));
     assert_eq!(lh_ood_e.warnings.len(), 2);
-    assert!(lh_ood_e.warnings[0].contains("row 0 col 0") && lh_ood_e.warnings[0].contains("error bounds blanked"));
+    assert!(lh_ood_e.warnings[0].contains("row 1 of \"LH\"") && lh_ood_e.warnings[0].contains("error bounds blanked"));
     assert_cells_3(&as_xy(&lh_ood_d.data_sheet).data_sets[0].cells[0], [Num(-LN_2), Num(1.5), Num(1.0)], NL_TOL, "lh ood delta r0");
     assert_cells_3(&as_xy(&lh_ood_e.data_sheet).data_sets[0].cells[0], [Num(-LN_2), Empty, Empty], NL_TOL, "lh ood ep r0");
     assert_cells_3(&as_xy(&lh_ood_d.data_sheet).data_sets[0].cells[1], [Empty, Empty, Empty], NL_TOL, "lh ood delta r1");

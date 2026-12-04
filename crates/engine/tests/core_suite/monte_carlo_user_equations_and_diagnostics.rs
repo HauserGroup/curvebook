@@ -1159,3 +1159,196 @@ fn r23_wave3_diagnostics_overlays_and_distributions_export_png_svg_pdf17_emf_det
         assert_deterministic_four_format_exports(&mut session, gid, label);
     }
 }
+
+#[test]
+fn cb078_monte_carlo_bootstrap_preserves_experimental_units() {
+    use curvebook_doc::{DataSheet, GroupedTable, NestedTable, PartsOfWholeTable, SubcolumnMode};
+
+    let a_vals = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0];
+    let b_vals = [11.05, 20.95, 31.08, 40.92, 51.04, 60.96, 71.07, 80.93, 91.02, 100.98];
+
+    // Build Grouped table (3 row levels x 2 columns x 3 replicates).
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 3).unwrap();
+    grp.row_titles = vec![String::from("Low"), String::from("Mid"), String::from("High")];
+    let grp_vals: [[[f64; 3]; 3]; 2] =
+        [[[1.0, 1.1, 0.9], [10.0, 10.1, 9.9], [20.0, 20.1, 19.9]], [[1.2, 1.0, 1.1], [10.2, 10.0, 10.1], [20.2, 20.0, 20.1]]];
+    for (c, col) in grp.data_sets.iter_mut().enumerate() {
+        for (r, row) in col.cells.iter_mut().enumerate() {
+            for (s, cell) in row.iter_mut().enumerate() {
+                *cell = Cell::number(grp_vals[c][r][s]);
+            }
+        }
+    }
+
+    // Build Grouped RM (RowFactorMatched: 3 subjects x 3 rows x 2 columns with strong subject offsets [0, 10, 20]).
+    let mut grp_rm = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 3).unwrap();
+    grp_rm.row_titles = vec![String::from("T1"), String::from("T2"), String::from("T3")];
+    for (c, col) in grp_rm.data_sets.iter_mut().enumerate() {
+        for (r, row) in col.cells.iter_mut().enumerate() {
+            for (s, cell) in row.iter_mut().enumerate() {
+                let subj_offset = (s as f64) * 10.0;
+                let time_effect = (r as f64) * 5.0;
+                let trt_effect = (c as f64) * 0.2;
+                *cell = Cell::number(subj_offset + time_effect + trt_effect);
+            }
+        }
+    }
+
+    // Build Nested table (2 groups x 4 biological units x 3 technical replicates).
+    let mut nt = NestedTable::new(2, 4, 3).unwrap();
+    let unit_means = [[10.0, 20.0, 30.0, 40.0], [15.0, 25.0, 35.0, 45.0]];
+    for (g_idx, grp_col) in nt.groups.iter_mut().enumerate() {
+        for r in 0..3 {
+            for u in 0..4 {
+                grp_col.cells[r][u] = Cell::number(unit_means[g_idx][u]);
+            }
+        }
+    }
+
+    // Build PartsOfWhole table (4 slices).
+    let mut pow = PartsOfWholeTable::new(1, 4).unwrap();
+    pow.slice_labels = vec![String::from("A"), String::from("B"), String::from("C"), String::from("D")];
+    pow.data_sets[0].title = String::from("Counts");
+    pow.data_sets[0].cells = vec![vec![Cell::number(40.0)], vec![Cell::number(30.0)], vec![Cell::number(20.0)], vec![Cell::number(10.0)]];
+
+    let mut session = session_with(
+        "CB-078 Bootstrap Units",
+        vec![
+            col_sheet("col-pair", "Paired", &[("A", &a_vals), ("B", &b_vals)]),
+            DataSheet::new("grp-2w", "Grouped 2W", TableArchetype::Grouped(grp)).unwrap(),
+            DataSheet::new("grp-rm", "Grouped RM", TableArchetype::Grouped(grp_rm)).unwrap(),
+            DataSheet::new("nest-src", "Nested", TableArchetype::Nested(nt)).unwrap(),
+            DataSheet::new("pow-src", "PoW", TableArchetype::PartsOfWhole(pow)).unwrap(),
+        ],
+    );
+
+    // 1. Paired Column table: bootstrap must resample subject rows jointly so |t| remains strongly negative.
+    ok_cmd(&mut session, "stats.run", json!({ "sheet_id": "res-paired", "source_sheet_id": "col-pair", "kind": "paired_t" }));
+    let obs_t = scalar(&session, "res-paired", "t");
+    assert!(obs_t < -20.0, "expected strong negative paired t, got {obs_t}");
+
+    ok_cmd(
+        &mut session,
+        "stats.run",
+        json!({
+            "sheet_id": "mc-paired",
+            "source_sheet_id": "col-pair",
+            "kind": "monte_carlo",
+            "downstream_result_sheet_id": "res-paired",
+            "iterations": 80,
+            "seed": 42,
+            "tracked_scalars": [{ "label": "t_stat", "result_sheet_id": "res-paired", "parameter_key": "t" }],
+            "hit_rules": [{ "scalar_index": 0, "op": "LessThan", "threshold": -5.0 }]
+        }),
+    );
+    let mc_paired = rs(&session, "mc-paired");
+    assert_eq!(mc_paired.status, ResultStatus::UpToDate);
+    assert!(scalar(&session, "mc-paired", "t_stat (All Mean)") < -15.0, "paired bootstrap collapsed t toward 0");
+    assert_eq!(scalar(&session, "mc-paired", "HitRate"), 1.0, "every paired bootstrap iteration must keep |t| > 5");
+    assert!(
+        mc_paired.checklist.iter().any(|c| c.assumption == "Bootstrap resampling unit"
+            && c.diagnostic_metric.as_deref().is_some_and(|m| m.contains("Paired subject rows")))
+    );
+
+    // 2a. Unmatched Grouped two-way ANOVA: within-cell replicates preserve all row factor levels.
+    ok_cmd(&mut session, "stats.run", json!({ "sheet_id": "res-2w", "source_sheet_id": "grp-2w", "kind": "two_way_anova" }));
+    let obs_row_f = scalar(&session, "res-2w", "Row Factor: F");
+    assert!(obs_row_f > 1000.0);
+    ok_cmd(
+        &mut session,
+        "stats.run",
+        json!({
+            "sheet_id": "mc-2w",
+            "source_sheet_id": "grp-2w",
+            "kind": "monte_carlo",
+            "downstream_result_sheet_id": "res-2w",
+            "iterations": 80,
+            "seed": 99,
+            "tracked_scalars": [{ "label": "RowF", "result_sheet_id": "res-2w", "parameter_key": "Row Factor: F" }],
+            "hit_rules": [{ "scalar_index": 0, "op": "GreaterThan", "threshold": 500.0 }]
+        }),
+    );
+    assert_eq!(scalar(&session, "mc-2w", "HitRate"), 1.0, "within-cell bootstrap must preserve all row factor levels");
+    assert!(scalar(&session, "mc-2w", "RowF (All Mean)") > 1000.0);
+
+    // 2b. Row-factor-matched Grouped RM ANOVA: subject subcolumns are resampled across rows.
+    let rm_kind = serde_json::to_value(curvebook_doc::AnalysisKind::FactorialAnova(curvebook_doc::FactorialAnovaSpec {
+        repeated_measures: curvebook_doc::RepeatedMeasuresDesign::RowFactorMatched,
+        ..curvebook_doc::FactorialAnovaSpec::default()
+    }))
+    .unwrap();
+    ok_cmd(
+        &mut session,
+        "stats.run",
+        json!({
+            "sheet_id": "res-rm2w",
+            "source_sheet_id": "grp-rm",
+            "kind": rm_kind
+        }),
+    );
+    ok_cmd(
+        &mut session,
+        "stats.run",
+        json!({
+            "sheet_id": "mc-rm2w",
+            "source_sheet_id": "grp-rm",
+            "kind": "monte_carlo",
+            "downstream_result_sheet_id": "res-rm2w",
+            "iterations": 25,
+            "seed": 17
+        }),
+    );
+    let mc_rm2w = rs(&session, "mc-rm2w");
+    assert_eq!(mc_rm2w.status, ResultStatus::UpToDate);
+    assert!(
+        mc_rm2w.checklist.iter().any(
+            |c| c.assumption == "Bootstrap resampling unit" && c.diagnostic_metric.as_deref().is_some_and(|m| m.contains("Row-matched subjects"))
+        )
+    );
+
+    // 3. Nested table: two-stage bootstrap resamples biological units then replicates.
+    ok_cmd(&mut session, "stats.run", json!({ "sheet_id": "res-nest", "source_sheet_id": "nest-src", "kind": "nested_t" }));
+    ok_cmd(
+        &mut session,
+        "stats.run",
+        json!({
+            "sheet_id": "mc-nest",
+            "source_sheet_id": "nest-src",
+            "kind": "monte_carlo",
+            "downstream_result_sheet_id": "res-nest",
+            "iterations": 40,
+            "seed": 7,
+            "tracked_scalars": [{ "label": "NestT", "result_sheet_id": "res-nest", "parameter_key": "Nested t" }]
+        }),
+    );
+    assert!(
+        scalar(&session, "mc-nest", "NestT (All SD)") > 0.05,
+        "two-stage nested bootstrap must reflect between-unit variance even when technical replicates are constant"
+    );
+
+    // 4. PartsOfWhole table: multinomial resampling keeps all slice categories intact.
+    let pow_kind = serde_json::to_value(curvebook_doc::AnalysisKind::Contingency(curvebook_doc::ContingencySpec::default())).unwrap();
+    ok_cmd(
+        &mut session,
+        "stats.run",
+        json!({
+            "sheet_id": "res-pow",
+            "source_sheet_id": "pow-src",
+            "kind": pow_kind
+        }),
+    );
+    ok_cmd(
+        &mut session,
+        "stats.run",
+        json!({
+            "sheet_id": "mc-pow",
+            "source_sheet_id": "pow-src",
+            "kind": "monte_carlo",
+            "downstream_result_sheet_id": "res-pow",
+            "iterations": 30,
+            "seed": 13
+        }),
+    );
+    assert_eq!(scalar(&session, "mc-pow", "FailedIterations"), 0.0);
+    assert_eq!(scalar(&session, "mc-pow", "RetainedIterations"), 30.0);
+}

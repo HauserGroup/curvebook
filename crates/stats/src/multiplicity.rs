@@ -211,6 +211,9 @@ pub struct PairwiseComparisonDetail {
     pub ci: Option<(f64, f64)>,
     /// True when this contrast passes the family significance rule under the chosen procedure and threshold.
     pub significant: bool,
+    /// Effective significance `alpha` (or FDR `Q`) used to evaluate `significant` and star formatting (`None` falls back to `ConfidenceLevel::alpha()`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub significance_alpha: Option<f64>,
 }
 
 /// Numeric payload fields shared across pairwise comparison constructors.
@@ -250,6 +253,7 @@ impl PairwiseComparisonDetail {
             is_fdr_q: stats.is_fdr_q,
             ci: stats.ci,
             significant: threshold.is_finite() && stats.adjusted_p_or_q.is_finite() && stats.adjusted_p_or_q <= threshold,
+            significance_alpha: threshold.is_finite().then_some(threshold),
         }
     }
 
@@ -848,7 +852,8 @@ pub fn compare_groups_pairwise(
 }
 
 /// Compute pairwise comparisons across `groups` using `confidence` (`ci_alpha = 1 - confidence`)
-/// to construct confidence intervals while `spec.threshold` governs discovery/significance flags.
+/// to construct confidence intervals. Per CB-084, FWER and unadjusted procedures tie significance
+/// `alpha` to `confidence.alpha()` while FDR procedures keep `spec.threshold` (`Q`).
 pub fn compare_groups_pairwise_with_confidence(
     groups: &[GroupComparisonInput],
     mse: f64,
@@ -857,7 +862,8 @@ pub fn compare_groups_pairwise_with_confidence(
     confidence: curvebook_math::ConfidenceLevel,
 ) -> Result<Vec<PairwiseComparisonDetail>, StatsError> {
     let family = validate_multiplicity_family_spec(spec)?;
-    compare_groups_impl(groups, mse, df_error, spec.method.into(), family, spec.threshold, confidence.alpha(), spec.report_confidence_intervals)
+    let sig_alpha = spec.effective_significance_alpha(confidence.alpha());
+    compare_groups_impl(groups, mse, df_error, spec.method.into(), family, sig_alpha, confidence.alpha(), spec.report_confidence_intervals)
 }
 
 /// Compute pairwise comparisons with explicit [`MultiplicityProcedure`].
@@ -1613,6 +1619,33 @@ pub fn compare_dunn_ranks(
     tie_sum_t3_minus_t: f64,
     spec: &MultiplicitySpec,
 ) -> Result<Vec<PairwiseComparisonDetail>, StatsError> {
+    compare_dunn_ranks_at_alpha(group_labels, group_n, mean_ranks, total_n, tie_sum_t3_minus_t, spec, spec.threshold)
+}
+
+/// Dunn's nonparametric rank-sum pairwise comparison tied to `confidence` for FWER/unadjusted
+/// procedures and `spec.threshold` (`Q`) for FDR procedures (`CB-084`).
+pub fn compare_dunn_ranks_with_confidence(
+    group_labels: &[(usize, String)],
+    group_n: &[usize],
+    mean_ranks: &[f64],
+    total_n: usize,
+    tie_sum_t3_minus_t: f64,
+    spec: &MultiplicitySpec,
+    confidence: curvebook_math::ConfidenceLevel,
+) -> Result<Vec<PairwiseComparisonDetail>, StatsError> {
+    let sig_alpha = spec.effective_significance_alpha(confidence.alpha());
+    compare_dunn_ranks_at_alpha(group_labels, group_n, mean_ranks, total_n, tie_sum_t3_minus_t, spec, sig_alpha)
+}
+
+fn compare_dunn_ranks_at_alpha(
+    group_labels: &[(usize, String)],
+    group_n: &[usize],
+    mean_ranks: &[f64],
+    total_n: usize,
+    tie_sum_t3_minus_t: f64,
+    spec: &MultiplicitySpec,
+    sig_alpha: f64,
+) -> Result<Vec<PairwiseComparisonDetail>, StatsError> {
     let k = group_labels.len();
     if k < 2 || total_n < 2 {
         return Ok(Vec::new());
@@ -1622,6 +1655,9 @@ pub fn compare_dunn_ranks(
     }
     if !spec.threshold.is_finite() || spec.threshold <= 0.0 || spec.threshold >= 1.0 {
         return Err(StatsError::InvalidParameter { name: "threshold", value: spec.threshold });
+    }
+    if !sig_alpha.is_finite() || sig_alpha <= 0.0 || sig_alpha >= 1.0 {
+        return Err(StatsError::InvalidParameter { name: "threshold", value: sig_alpha });
     }
     if !tie_sum_t3_minus_t.is_finite() || tie_sum_t3_minus_t < 0.0 {
         return Err(StatsError::InvalidParameter { name: "tie_sum_t3_minus_t", value: tie_sum_t3_minus_t });
@@ -1681,7 +1717,7 @@ pub fn compare_dunn_ranks(
         | MultiplicityProcedure::BenjaminiYekutieliFdr
         | MultiplicityProcedure::TwoStageBkyFdr => proc_req,
     };
-    let (adj, is_fdr) = adjust_p_values(&raw_p, proc_eff, spec.threshold);
+    let (adj, is_fdr) = adjust_p_values(&raw_p, proc_eff, sig_alpha);
     let out = entries
         .into_iter()
         .zip(adj)
@@ -1692,7 +1728,7 @@ pub fn compare_dunn_ranks(
                 lbl_a.clone(),
                 lbl_b.clone(),
                 ContrastDetailFields { mean_diff, se_diff, statistic, df: f64::INFINITY, raw_p, adjusted_p_or_q, is_fdr_q: is_fdr, ci: None },
-                spec.threshold,
+                sig_alpha,
             )
         })
         .collect();
@@ -1725,7 +1761,8 @@ pub fn build_multiplicity_tab(
             Some((lo, hi)) => crate::common::ci_cell(lo, hi),
             None => ResultCell::Empty,
         };
-        let mut adj_cell = crate::common::p_cell_at_alpha(d.adjusted_p_or_q, p_fmt, confidence.alpha());
+        let sig_alpha = d.significance_alpha.filter(|a| a.is_finite() && *a > 0.0 && *a < 1.0).unwrap_or(confidence.alpha());
+        let mut adj_cell = crate::common::p_cell_at_alpha(d.adjusted_p_or_q, p_fmt, sig_alpha);
         if let ResultCell::PValue { stars, .. } = &mut adj_cell {
             if !d.significant {
                 *stars = String::from("ns");
@@ -1738,7 +1775,7 @@ pub fn build_multiplicity_tab(
             crate::common::num_cell(d.se_diff),
             crate::common::num_cell(d.statistic),
             crate::common::num_cell(d.df),
-            crate::common::p_cell_at_alpha(d.raw_p, p_fmt, confidence.alpha()),
+            crate::common::p_cell_at_alpha(d.raw_p, p_fmt, sig_alpha),
             adj_cell,
             ci_cell_val,
             ResultCell::Boolean(d.significant),

@@ -64,8 +64,8 @@ pub use plate_and_tidy::{
 };
 pub use randomize::{
     AllocationScheme, DistributionSimulationConfig, GroupAllocationWeight, RandomizationOutput, RowSampleConfig, SimulatedColumnSpec,
-    SimulatedDistribution, SubjectRandomizationConfig, random_sample_rows, randomize_subjects_to_groups, sample_row_indices,
-    simulate_distribution_columns,
+    SimulatedDistribution, SubjectRandomizationConfig, random_sample_rows, random_sample_rows_with_population, randomize_subjects_to_groups,
+    sample_row_indices, simulate_distribution_columns,
 };
 pub use simulate::{evaluate_equation, simulate_column_sheet, simulate_contingency_2x2, simulate_xy_sheet};
 pub use spline::{

@@ -19,6 +19,8 @@
 //! - Barnard, J., & Rubin, D. B. (1999). Small-sample degrees of freedom with multiple imputation.
 //!   *Biometrika*, 86(4), 948-955.
 
+use std::sync::atomic::AtomicBool;
+
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, ChecklistStatus, ClusterDirection, ClusterDistance, ClusterLinkage, CorrelationMethod, DataSheet, KMeansAlgorithm,
     MultivariateSpec, ObservationAccounting, ObservationAccountingKind, PValueFormat, PcaRetentionRule, ResultCell, ResultSheet, ResultTabKind,
@@ -35,11 +37,12 @@ use super::clustering::{
     cophenetic_distance_matrix, count_distinct_by_dist, count_distinct_rows, cut_dendrogram, cut_dendrogram_at_height,
     hierarchical_clustering_from_dist, pairwise_distance_matrix, pairwise_distance_unchecked,
 };
-use super::correlation::correlation_matrix_with_method;
+use super::correlation::correlation_matrix_with_method_cancellable;
 use super::kmeans_consensus::{ConsensusOptimalKResult, consensus_optimal_k_with_fits, kmeans_feature_anova, kmeans_with_algorithm};
 use super::mice::mice_predictive_mean_matching;
 use super::pca::{compute_pca_extra_matrices, pca_analysis, select_pca_retained_components};
 use super::types::{KMeansResult, MultipleImputationConfig, MultipleImputationResult, PcaResult};
+use crate::CancellableStatsError;
 use crate::common::{
     append_ignored_text_checklist_and_footnote, build_tab, checklist_item, ci_cell, count_cell, enforce_summary_mode_matrix, finite_ci_cell,
     init_result_sheet, int_cell, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason,
@@ -54,10 +57,11 @@ fn run_correlation_matrix_branch(
     spec: &AnalysisSpec,
     method: CorrelationMethod,
     p_fmt: PValueFormat,
-) -> Result<(), StatsError> {
+    cancelled: Option<&AtomicBool>,
+) -> Result<(), CancellableStatsError> {
     let extracted = extract_optional_columns_with_accounting(sheet, &spec.selected_data_sets)?;
     let refs: Vec<(&str, &[Option<f64>])> = extracted.labels.iter().zip(extracted.cols.iter()).map(|(l, v)| (l.as_str(), v.as_slice())).collect();
-    let res = correlation_matrix_with_method(&refs, method)?;
+    let res = correlation_matrix_with_method_cancellable(&refs, method, cancelled)?;
 
     let tab_title = match method {
         CorrelationMethod::Pearson => "Pearson correlation matrix (r)",
@@ -72,13 +76,25 @@ fn run_correlation_matrix_branch(
         res.labels.clone(),
         res.r_matrix.iter().map(|row| row.iter().map(|&v| num_cell(v)).collect()).collect(),
     );
+    let alpha = spec.confidence_level.alpha();
+    let matrix_p_rows = |mat: &[Vec<f64>]| -> Vec<Vec<ResultCell>> {
+        mat.iter()
+            .enumerate()
+            .map(|(i, row)| {
+                row.iter()
+                    .enumerate()
+                    .map(|(j, &v)| if i == j || !v.is_finite() { ResultCell::Empty } else { p_cell_at_alpha(v, p_fmt, alpha) })
+                    .collect()
+            })
+            .collect()
+    };
     let mut tab_p = build_tab(
         "corr-matrix-p",
         "Correlation P values",
         ResultTabKind::ParametersAndConfidenceIntervals,
         res.labels.clone(),
         res.labels.clone(),
-        res.p_matrix.iter().map(|row| row.iter().map(|&v| p_cell_at_alpha(v, p_fmt, spec.confidence_level.alpha())).collect()).collect(),
+        matrix_p_rows(&res.p_matrix),
     );
     let mut tab_q = build_tab(
         "corr-matrix-fdr",
@@ -86,7 +102,15 @@ fn run_correlation_matrix_branch(
         ResultTabKind::MultipleComparisons,
         res.labels.clone(),
         res.labels.clone(),
-        res.fdr_q_matrix.iter().map(|row| row.iter().map(|&v| p_cell_at_alpha(v, p_fmt, spec.confidence_level.alpha())).collect()).collect(),
+        matrix_p_rows(&res.fdr_q_matrix),
+    );
+    let tab_n = build_tab(
+        "corr-matrix-n",
+        "Pairwise sample sizes (n)",
+        ResultTabKind::Diagnostics,
+        res.labels.clone(),
+        res.labels.clone(),
+        res.n_matrix.iter().map(|row| row.iter().map(|&n| count_cell(n)).collect()).collect(),
     );
     let p_vars = res.labels.len();
     let mut undefined_pairs = 0_usize;
@@ -105,7 +129,7 @@ fn run_correlation_matrix_branch(
         tab_p.footnotes.push(msg.clone());
         tab_q.footnotes.push(msg);
     }
-    out.tabs.extend([tab_r, tab_p, tab_q]);
+    out.tabs.extend([tab_r, tab_p, tab_q, tab_n]);
 
     let min_n = res.n_matrix.iter().flat_map(|r| r.iter()).copied().min().unwrap_or(0);
     out.checklist.push(checklist_item(
@@ -465,17 +489,40 @@ fn append_row_hierarchical_tabs(
 
 /// Execute a [`MultivariateSpec`] (`Pca`, `CorrelationMatrix`, or `Clustering`) on a `DataSheet`.
 pub fn run_multivariate_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mv_spec: &MultivariateSpec) -> Result<ResultSheet, StatsError> {
+    match run_multivariate_analysis_inner(sheet, spec, mv_spec, None) {
+        Ok(rs) => Ok(rs),
+        Err(CancellableStatsError::Stats(e)) => Err(e),
+        Err(CancellableStatsError::Cancelled) => Err(StatsError::EmptyInput),
+    }
+}
+
+/// Cooperative-cancellation variant of [`run_multivariate_analysis`].
+pub fn run_multivariate_analysis_cancellable(
+    sheet: &DataSheet,
+    spec: &AnalysisSpec,
+    mv_spec: &MultivariateSpec,
+    cancelled: Option<&AtomicBool>,
+) -> Result<ResultSheet, CancellableStatsError> {
+    run_multivariate_analysis_inner(sheet, spec, mv_spec, cancelled)
+}
+
+fn run_multivariate_analysis_inner(
+    sheet: &DataSheet,
+    spec: &AnalysisSpec,
+    mv_spec: &MultivariateSpec,
+    cancelled: Option<&AtomicBool>,
+) -> Result<ResultSheet, CancellableStatsError> {
     enforce_summary_mode_matrix(sheet, &AnalysisKind::Multivariate(mv_spec.clone()))?;
     let mut out = init_result_sheet(spec)?;
     let p_fmt = spec.p_value_format;
 
     match mv_spec {
         MultivariateSpec::CorrelationMatrix { spearman_rank, method } => {
-            run_correlation_matrix_branch(&mut out, sheet, spec, CorrelationMethod::resolve(*spearman_rank, *method), p_fmt)?;
+            run_correlation_matrix_branch(&mut out, sheet, spec, CorrelationMethod::resolve(*spearman_rank, *method), p_fmt, cancelled)?;
         }
         MultivariateSpec::Pca { standardize, parallel_analysis_seed, pcr_outcome_column, retention_rule, emit_extra_matrices } => {
             if let Some(outcome_col) = *pcr_outcome_column {
-                return run_pcr_branch(sheet, spec, *standardize, *parallel_analysis_seed, outcome_col, *retention_rule, *emit_extra_matrices);
+                return Ok(run_pcr_branch(sheet, spec, *standardize, *parallel_analysis_seed, outcome_col, *retention_rule, *emit_extra_matrices)?);
             }
             run_unsupervised_pca_branch(&mut out, sheet, spec, *standardize, *parallel_analysis_seed, *retention_rule, *emit_extra_matrices)?;
         }
@@ -493,18 +540,18 @@ pub fn run_multivariate_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mv_spec
             if let Some(k_max_req) = k_sweep_max
                 && *k_max_req < 2
             {
-                return Err(StatsError::InvalidParameter { name: "k_sweep_max", value: *k_max_req as f64 });
+                return Err(StatsError::InvalidParameter { name: "k_sweep_max", value: *k_max_req as f64 }.into());
             }
             if let Some(h) = cut_height
                 && (!h.is_finite() || *h < 0.0)
             {
-                return Err(StatsError::InvalidParameter { name: "cut_height", value: *h });
+                return Err(StatsError::InvalidParameter { name: "cut_height", value: *h }.into());
             }
             let extracted = extract_complete_matrix_rows_with_accounting(sheet, &spec.selected_data_sets)?;
             let (var_labels, obs_labels, rows) = (extracted.labels, extracted.obs_labels, extracted.rows);
             let n = rows.len();
             if n > MAX_CLUSTERING_N {
-                return Err(StatsError::InvalidParameter { name: "clustering_n", value: n as f64 });
+                return Err(StatsError::InvalidParameter { name: "clustering_n", value: n as f64 }.into());
             }
             let p = var_labels.len();
             let dist_metric = *distance;
@@ -752,27 +799,52 @@ pub fn run_multivariate_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mv_spec
             append_ignored_text_checklist_and_footnote(&mut out, "clustering", &extracted.ignored_non_numeric);
         }
         MultivariateSpec::MultipleImputation { imputations_m, max_iters, seed, response_column, predictor_columns } => {
-            let extracted = extract_mi_columns(sheet, &spec.selected_data_sets, *response_column, predictor_columns)?;
-            let config = MultipleImputationConfig {
-                imputations_m: *imputations_m,
-                max_iters: *max_iters,
-                seed: *seed,
-                response_col: extracted.model_response_col,
-                predictor_cols: extracted.model_predictor_cols,
-                confidence: spec.confidence_level,
-            };
-            let res = mice_predictive_mean_matching(&extracted.labels, &extracted.cols, &config)?;
-            populate_mi_result_sheet(&mut out, &res, p_fmt, spec.confidence_level);
-            let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Regression, res.n_rows);
-            accounting.excluded_cells = extracted.excluded_cells;
-            accounting.ignored_non_numeric_cells = extracted.ignored_non_numeric.iter().map(|(_, c)| *c).sum();
-            out.observation_accounting = Some(accounting);
-            append_ignored_text_checklist_and_footnote(&mut out, "multiple imputation", &extracted.ignored_non_numeric);
+            run_multiple_imputation_branch(&mut out, sheet, spec, (*imputations_m, *max_iters, *seed), *response_column, predictor_columns, p_fmt)?;
         }
     }
 
     sanitize_result_sheet_floats(&mut out)?;
     Ok(out)
+}
+
+fn run_multiple_imputation_branch(
+    out: &mut ResultSheet,
+    sheet: &DataSheet,
+    spec: &AnalysisSpec,
+    mice_params: (usize, usize, u64),
+    response_column: Option<usize>,
+    predictor_columns: &[usize],
+    p_fmt: curvebook_doc::PValueFormat,
+) -> Result<(), StatsError> {
+    let (imputations_m, max_iters, seed) = mice_params;
+    let extracted = extract_mi_columns(sheet, &spec.selected_data_sets, response_column, predictor_columns)?;
+    let config = MultipleImputationConfig {
+        imputations_m,
+        max_iters,
+        seed,
+        response_col: extracted.model_response_col,
+        predictor_cols: extracted.model_predictor_cols,
+        confidence: spec.confidence_level,
+    };
+    let res = mice_predictive_mean_matching(&extracted.labels, &extracted.cols, &config)?;
+    populate_mi_result_sheet(out, &res, p_fmt, spec.confidence_level);
+    let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Regression, res.n_rows);
+    accounting.excluded_cells = extracted.excluded_cells;
+    accounting.ignored_non_numeric_cells = extracted.ignored_non_numeric.iter().map(|(_, c)| *c).sum();
+    out.observation_accounting = Some(accounting);
+    if extracted.dropped_fully_excluded_rows > 0 || extracted.partially_excluded_cells > 0 {
+        out.checklist.push(checklist_item(
+            "Excluded observations in multiple imputation",
+            ChecklistStatus::Info,
+            Some(format!(
+                "{} fully excluded / empty row(s) omitted; {} excluded cell(s) in partially excluded row(s) withheld and imputed under MAR",
+                extracted.dropped_fully_excluded_rows, extracted.partially_excluded_cells
+            )),
+            "Fully excluded observations (all selected values excluded or absent) are omitted completely without imputation; excluded cells within otherwise active rows are never used directly and are imputed alongside missing measurements.",
+        ));
+    }
+    append_ignored_text_checklist_and_footnote(out, "multiple imputation", &extracted.ignored_non_numeric);
+    Ok(())
 }
 
 struct ExtractedMiData {
@@ -781,6 +853,8 @@ struct ExtractedMiData {
     model_response_col: Option<usize>,
     model_predictor_cols: Vec<usize>,
     excluded_cells: usize,
+    dropped_fully_excluded_rows: usize,
+    partially_excluded_cells: usize,
     ignored_non_numeric: Vec<(String, usize)>,
 }
 
@@ -810,6 +884,7 @@ fn xy_x_cell_flags(xy: &curvebook_doc::XyTable, row: usize, sub: usize, x_subs: 
 struct RawOptionalColumns {
     labels: Vec<String>,
     cols: Vec<Vec<Option<f64>>>,
+    excluded_flags: Vec<Vec<bool>>,
     is_label: Vec<bool>,
     excluded_per_col: Vec<usize>,
     non_numeric_per_col: Vec<usize>,
@@ -820,6 +895,7 @@ fn extract_raw_optional_columns(sheet: &DataSheet) -> Result<RawOptionalColumns,
         TableArchetype::MultipleVariables(mv) => {
             let mut labels = Vec::with_capacity(mv.variables.len());
             let mut cols = Vec::with_capacity(mv.variables.len());
+            let mut excluded_flags = Vec::with_capacity(mv.variables.len());
             let mut is_label = Vec::with_capacity(mv.variables.len());
             let mut excluded_per_col = Vec::with_capacity(mv.variables.len());
             let mut non_numeric_per_col = Vec::with_capacity(mv.variables.len());
@@ -828,6 +904,7 @@ fn extract_raw_optional_columns(sheet: &DataSheet) -> Result<RawOptionalColumns,
                 let mut ex = 0_usize;
                 let mut nn = 0_usize;
                 let mut col_vals = Vec::with_capacity(v.cells.len());
+                let mut col_ex = Vec::with_capacity(v.cells.len());
                 for c in &v.cells {
                     if c.excluded {
                         ex += 1;
@@ -835,13 +912,15 @@ fn extract_raw_optional_columns(sheet: &DataSheet) -> Result<RawOptionalColumns,
                         nn += 1;
                     }
                     col_vals.push(c.active_number());
+                    col_ex.push(c.excluded);
                 }
                 cols.push(col_vals);
+                excluded_flags.push(col_ex);
                 is_label.push(matches!(v.role, VariableRole::Label));
                 excluded_per_col.push(ex);
                 non_numeric_per_col.push(nn);
             }
-            Ok(RawOptionalColumns { labels, cols, is_label, excluded_per_col, non_numeric_per_col })
+            Ok(RawOptionalColumns { labels, cols, excluded_flags, is_label, excluded_per_col, non_numeric_per_col })
         }
         TableArchetype::Column(col_tab) => {
             if col_tab.subcolumn_mode.is_pre_summarized() {
@@ -852,6 +931,7 @@ fn extract_raw_optional_columns(sheet: &DataSheet) -> Result<RawOptionalColumns,
             }
             let mut labels = Vec::with_capacity(col_tab.data_sets.len());
             let mut cols = Vec::with_capacity(col_tab.data_sets.len());
+            let mut excluded_flags = Vec::with_capacity(col_tab.data_sets.len());
             let mut excluded_per_col = Vec::with_capacity(col_tab.data_sets.len());
             let mut non_numeric_per_col = Vec::with_capacity(col_tab.data_sets.len());
             for ds in &col_tab.data_sets {
@@ -859,6 +939,7 @@ fn extract_raw_optional_columns(sheet: &DataSheet) -> Result<RawOptionalColumns,
                 let mut ex = 0_usize;
                 let mut nn = 0_usize;
                 let mut col_vals = Vec::with_capacity(ds.cells.len());
+                let mut col_ex = Vec::with_capacity(ds.cells.len());
                 for subs in &ds.cells {
                     if let Some(c) = subs.first() {
                         if c.excluded {
@@ -867,16 +948,19 @@ fn extract_raw_optional_columns(sheet: &DataSheet) -> Result<RawOptionalColumns,
                             nn += 1;
                         }
                         col_vals.push(c.active_number());
+                        col_ex.push(c.excluded);
                     } else {
                         col_vals.push(None);
+                        col_ex.push(false);
                     }
                 }
                 cols.push(col_vals);
+                excluded_flags.push(col_ex);
                 excluded_per_col.push(ex);
                 non_numeric_per_col.push(nn);
             }
             let is_label = vec![false; col_tab.data_sets.len()];
-            Ok(RawOptionalColumns { labels, cols, is_label, excluded_per_col, non_numeric_per_col })
+            Ok(RawOptionalColumns { labels, cols, excluded_flags, is_label, excluded_per_col, non_numeric_per_col })
         }
         TableArchetype::Xy(xy) => {
             if xy.y_subcolumn_mode.is_pre_summarized() {
@@ -891,6 +975,7 @@ fn extract_raw_optional_columns(sheet: &DataSheet) -> Result<RawOptionalColumns,
                 labels.push(ds.title.clone());
             }
             let mut cols = vec![Vec::new(); 1 + xy.data_sets.len()];
+            let mut excluded_flags = vec![Vec::new(); 1 + xy.data_sets.len()];
             let mut excluded_per_col = vec![0_usize; 1 + xy.data_sets.len()];
             let mut non_numeric_per_col = vec![0_usize; 1 + xy.data_sets.len()];
             for r in 0..xy.row_count() {
@@ -909,6 +994,7 @@ fn extract_raw_optional_columns(sheet: &DataSheet) -> Result<RawOptionalColumns,
                         non_numeric_per_col[0] += 1;
                     }
                     cols[0].push(xy_x_active_at(xy, r, sub, x_subs));
+                    excluded_flags[0].push(x_ex);
                     for (d_idx, ds) in xy.data_sets.iter().enumerate() {
                         if let Some(c) = ds.cell(r, sub) {
                             if c.excluded {
@@ -917,14 +1003,16 @@ fn extract_raw_optional_columns(sheet: &DataSheet) -> Result<RawOptionalColumns,
                                 non_numeric_per_col[1 + d_idx] += 1;
                             }
                             cols[1 + d_idx].push(c.active_number());
+                            excluded_flags[1 + d_idx].push(c.excluded);
                         } else {
                             cols[1 + d_idx].push(None);
+                            excluded_flags[1 + d_idx].push(false);
                         }
                     }
                 }
             }
             let is_label = vec![false; labels.len()];
-            Ok(RawOptionalColumns { labels, cols, is_label, excluded_per_col, non_numeric_per_col })
+            Ok(RawOptionalColumns { labels, cols, excluded_flags, is_label, excluded_per_col, non_numeric_per_col })
         }
         other => Err(StatsError::IncompatibleTable { analysis: "multiple imputation", actual: other.kind() }),
     }
@@ -991,7 +1079,7 @@ fn extract_mi_columns(
     predictor_columns: &[usize],
 ) -> Result<ExtractedMiData, StatsError> {
     let raw = extract_raw_optional_columns(sheet)?;
-    let (raw_labels, raw_cols, is_label) = (raw.labels, raw.cols, raw.is_label);
+    let (raw_labels, raw_cols, raw_excluded, is_label) = (raw.labels, raw.cols, raw.excluded_flags, raw.is_label);
     let total_cols = raw_cols.len();
     if total_cols == 0 {
         return Err(StatsError::EmptyInput);
@@ -1021,22 +1109,32 @@ fn extract_mi_columns(
     }
 
     let max_len = chosen_orig.iter().map(|&idx| raw_cols[idx].len()).max().unwrap_or(0);
-    let mut padded_cols: Vec<Vec<Option<f64>>> = chosen_orig
-        .iter()
-        .map(|&idx| {
-            let mut v: Vec<Option<f64>> = raw_cols[idx].iter().map(|&c| c.filter(|x| x.is_finite())).collect();
-            v.resize(max_len, None);
-            v
-        })
-        .collect();
-
-    // Trim trailing completely blank spreadsheet rows without dropping internal missingness.
-    let mut effective_rows = max_len;
-    while effective_rows > 0 && padded_cols.iter().all(|c| c[effective_rows - 1].is_none()) {
-        effective_rows -= 1;
-    }
-    for col in &mut padded_cols {
-        col.truncate(effective_rows);
+    let mut filtered_cols: Vec<Vec<Option<f64>>> = vec![Vec::new(); chosen_orig.len()];
+    let mut dropped_fully_excluded_rows = 0_usize;
+    let mut partially_excluded_cells = 0_usize;
+    for r in 0..max_len {
+        let mut any_active = false;
+        let mut row_ex_count = 0_usize;
+        for &orig_idx in &chosen_orig {
+            if raw_cols[orig_idx].get(r).and_then(|c| c.filter(|x| x.is_finite())).is_some() {
+                any_active = true;
+            }
+            if raw_excluded[orig_idx].get(r).copied().unwrap_or(false) {
+                row_ex_count += 1;
+            }
+        }
+        // Omit rows with zero active measurements anywhere in the table (including internal fully
+        // excluded or blank rows) so row ordering of excluded records cannot alter MICE results.
+        if !any_active {
+            if row_ex_count > 0 {
+                dropped_fully_excluded_rows += 1;
+            }
+            continue;
+        }
+        partially_excluded_cells += row_ex_count;
+        for (pos, &orig_idx) in chosen_orig.iter().enumerate() {
+            filtered_cols[pos].push(raw_cols[orig_idx].get(r).and_then(|c| c.filter(|x| x.is_finite())));
+        }
     }
 
     let labels: Vec<String> = chosen_orig.iter().map(|&idx| raw_labels[idx].clone()).collect();
@@ -1064,7 +1162,16 @@ fn extract_mi_columns(
         })
         .collect();
 
-    Ok(ExtractedMiData { labels, cols: padded_cols, model_response_col, model_predictor_cols, excluded_cells, ignored_non_numeric })
+    Ok(ExtractedMiData {
+        labels,
+        cols: filtered_cols,
+        model_response_col,
+        model_predictor_cols,
+        excluded_cells,
+        dropped_fully_excluded_rows,
+        partially_excluded_cells,
+        ignored_non_numeric,
+    })
 }
 
 fn populate_mi_result_sheet(out: &mut ResultSheet, res: &MultipleImputationResult, p_fmt: curvebook_doc::PValueFormat, confidence: ConfidenceLevel) {

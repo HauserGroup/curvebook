@@ -63,7 +63,8 @@ fn r63_window_over_where_aggregates_and_non_destructive_filtering() {
         ("sd(Response) OVER (PARTITION BY Batch)", &[(1, Num(expected_sd_a))]),
         ("sem(Response) OVER (PARTITION BY Batch)", &[(1, Num(expected_sd_a / 3.0_f64.sqrt()))]),
         ("median(Response) OVER (PARTITION BY Batch)", &[(2, Num(20.0)), (5, Num(200.0))]),
-        ("iqr(Response) OVER (PARTITION BY Batch)", &[(0, Num(17.5)), (6, Num(125.0))]),
+        ("iqr(Response) OVER (PARTITION BY Batch)", &[(0, Num(35.0)), (6, Num(175.0))]),
+        ("iqr(Response, 7) OVER (PARTITION BY Batch)", &[(0, Num(17.5)), (6, Num(125.0))]),
         ("max_col(Response) OVER (PARTITION BY Batch) - min_col(Response) OVER (PARTITION BY Batch)", &[(0, Num(35.0)), (7, Num(200.0))]),
     ];
     for &(expr, checks) in cases {
@@ -667,4 +668,36 @@ fn rv_64_kleene_three_valued_logic_minmax_missing_and_internal_result_short_row_
     let grid: Vec<(Option<f64>, Option<f64>)> =
         (0..4).map(|r| (dst_mv.variables[0].cells[r].active_number(), dst_mv.variables[1].cells[r].active_number())).collect();
     assert_eq!(grid, vec![(Some(1.0), Some(2.0)), (None, None), (Some(10.0), None), (Some(30.0), Some(40.0))]);
+}
+
+#[test]
+fn cb076_cb077_cb134_formula_lazy_if_lag_default_case_insensitive_rank_and_type6_quantiles() {
+    // CB-076: lazy `if` does not evaluate the untaken branch or advance its RNG stream, and `lag`/`lead` honor default.
+    let s = mv_sheet(
+        "mv-cb",
+        &[
+            ("G", &[txt("x"), txt("X"), txt("y"), txt("y"), txt("x"), txt("y")]),
+            ("A", &[num(10.0), num(20.0), num(30.0), num(40.0), num(50.0), num(60.0)]),
+            ("V", &[num(3.0), num(-7.0), num(2.5), num(2.5), num(10.0), num(0.5)]),
+        ],
+    );
+    assert_formula_rows(&s, None, "if(1 == 1, 5, col(99))", &[(0, Num(5.0)), (5, Num(5.0))], 1e-12);
+    assert_formula_rows(&s, None, "if(1 == 0, Missing_Col, 7)", &[(0, Num(7.0)), (5, Num(7.0))], 1e-12);
+    let with_if = evaluate_formula_for_sheet("if(1 == 1, 1, gauss(0, 1)) + gauss(0, 1)", &s, None).unwrap();
+    let baseline = evaluate_formula_for_sheet("1 + gauss(0, 1)", &s, None).unwrap();
+    assert_eq!(with_if, baseline);
+    assert_formula_rows(&s, None, "lag(A, 1, 0)", &[(0, Num(0.0)), (1, Num(10.0)), (5, Num(50.0))], 1e-12);
+    assert_formula_rows(&s, None, "lead(A, 1, -1)", &[(0, Num(20.0)), (4, Num(60.0)), (5, Num(-1.0))], 1e-12);
+
+    // CB-077: case-insensitive text `rank` ties `x` and `X` at average rank 2.0.
+    assert_formula_rows(&s, None, "rank(G)", &[(0, Num(2.0)), (1, Num(2.0)), (2, Num(5.0)), (3, Num(5.0)), (4, Num(2.0)), (5, Num(5.0))], 1e-12);
+
+    // CB-134: `iqr`, `percentile`, and `quantile` default to Hyndman-Fan Type 6 matching descriptive stats, with opt-in 7.
+    let probe = mv_sheet("mv-cb134", &[("V", &[num(3.0), num(-7.0), num(2.5), num(2.5), num(10.0), num(0.5), num(-1.5), num(4.0)])]);
+    assert_formula_rows(&probe, None, "iqr(V)", &[(0, Num(4.75))], 1e-12);
+    assert_formula_rows(&probe, None, "percentile(V, 25)", &[(0, Num(-1.0))], 1e-12);
+    assert_formula_rows(&probe, None, "quantile(V, 0.25)", &[(0, Num(-1.0))], 1e-12);
+    assert_formula_rows(&probe, None, "percentile(V, 75)", &[(0, Num(3.75))], 1e-12);
+    assert_formula_rows(&probe, None, "iqr(V, 7)", &[(0, Num(3.25))], 1e-12);
+    assert_formula_rows(&probe, None, "quantile(V, 0.25, 7)", &[(0, Num(0.0))], 1e-12);
 }

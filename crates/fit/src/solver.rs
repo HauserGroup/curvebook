@@ -68,6 +68,7 @@ mod inference;
 mod irls;
 mod layout;
 mod lm;
+pub(crate) mod poly;
 mod profile;
 mod results;
 

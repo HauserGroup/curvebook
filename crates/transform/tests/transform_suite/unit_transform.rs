@@ -265,8 +265,9 @@ fn normalize_baseline_transpose_prune_and_select() {
     )
     .unwrap();
     let base_xy = as_xy(execute_analysis_transform(&xy, &analysis, &ctx).unwrap().analyzable_data.as_ref().unwrap()).clone();
-    assert_approx(base_xy.data_sets[1].cells[0][0].active_number().unwrap(), -10.0, 1e-12);
-    assert_approx(base_xy.data_sets[1].cells[1][0].active_number().unwrap(), 5.0, 1e-12);
+    assert_eq!(base_xy.data_sets.len(), 1);
+    assert_approx(base_xy.data_sets[0].cells[0][0].active_number().unwrap(), -10.0, 1e-12);
+    assert_approx(base_xy.data_sets[0].cells[1][0].active_number().unwrap(), 5.0, 1e-12);
 
     let lb_xy = as_xy(
         &execute_remove_baseline_kind(&xy, &BaselineKind::FirstAndLastLinear { first_k: 1, last_k: 1 }, BaselineOperation::Difference, &ctx)
