@@ -380,18 +380,18 @@ Owner: open · Status: todo · Was: desktop look review 2026-12-04 (cross-platfo
 Out of scope for `R28`: running R or Python in the required pull-request gate, any R or Python dependency of the shipped app, and the `palette` colormap data (provenance recorded in `ASSETS.md` instead).
 
 ### R28.3 Oracle rules in development.md and ci.md
-Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: none · Gate: none · Est. note: 4–6 h
+Owner: jsture · Status: in progress — claimed: jsture, branch chore/R28.3-oracle-rules-and-pilot · Was: oracle review 2026-12-04 · Depends on: none · Gate: none · Est. note: 4–6 h
 
 Clean-environment tooling pilot plus docs. Settles the locked generator dependencies and turns the R28 rules into the contributor rule that every later item follows.
 
 **Files:** `rproj.toml`, `rproj.lock`, `docs/development.md`, `docs/ci.md`.
 
-- [ ] **Clean-environment pilot first.** Run the existing R-to-Python generator pipeline (`crates/{fit,stats,transform}/tests/reference/*.R` and `*.py`, including `r23_transform_oracles.py`) in a clean environment (`rig` + `uv run --script`) before settling rule 2. Populate the required CRAN packages in `rproj.toml`/`rproj.lock` (currently empty `packages = []`), and decide for every non-default Python dependency (`pandas` in `r23_transform_oracles.py`, `scikit-learn` clustering metrics in `stats_blackbox_python_oracles.py`) whether it is locked under PEP 723 or scheduled for an independent replacement.
-- [ ] Replace the "Oracle provenance scripts" and "R oracle version" bullets in [`development.md` § Tests & numerical verification](development.md#tests--numerical-verification) with rules 1–6: the evidence kinds and the white-box mirror rule, the pilot-verified allowed tools and narrow-exception policy, case files as the single source of truth, per-assertion comparators and tolerances, disagreements, and value-preserving migration.
-- [ ] Document the case-file schema (fields, `kind` values, named per-assertion expectations, comparators `abs`/`rel`/`approx`/`lre`/`ulp`/`exact`/non-finite, and tolerances) and how to rerun generators: `rig run --rscript -f …` for R and `uv run --script …` for Python, then review the `git diff` of the case files.
-- [ ] Add a Python upgrade procedure that mirrors the R one: bump `exclude-newer` and the `==` pins deliberately, rerun every generator, compare, and update pins and case files in one change.
-- [ ] State that published values, NIST StRD values and derivation notes (including `exact` and hand-derived cases) are valid sources without a script, and that a test whose outside-software values have no case file gets one when it is next touched.
-- [ ] Add an "Oracle regeneration" section to [`ci.md`](ci.md) describing the weekly workflow from `R28.11`, its drift-comparison mode, and that it is not a required check.
+- [x] **Clean-environment pilot first.** Run the existing R-to-Python generator pipeline (`crates/{fit,stats,transform}/tests/reference/*.R` and `*.py`, including `r23_transform_oracles.py`) in a clean environment (`rig` + `uv run --script`) before settling rule 2. Populate the required CRAN packages in `rproj.toml`/`rproj.lock` (currently empty `packages = []`), and decide for every non-default Python dependency (`pandas` in `r23_transform_oracles.py`, `scikit-learn` clustering metrics in `stats_blackbox_python_oracles.py`) whether it is locked under PEP 723 or scheduled for an independent replacement.
+- [x] Replace the "Oracle provenance scripts" and "R oracle version" bullets in [`development.md` § Tests & numerical verification](development.md#tests--numerical-verification) with rules 1–6: the evidence kinds and the white-box mirror rule, the pilot-verified allowed tools and narrow-exception policy, case files as the single source of truth, per-assertion comparators and tolerances, disagreements, and value-preserving migration.
+- [x] Document the case-file schema (fields, `kind` values, named per-assertion expectations, comparators `abs`/`rel`/`approx`/`lre`/`ulp`/`exact`/non-finite, and tolerances) and how to rerun generators: `rig run --rscript -f …` for R and `uv run --script …` for Python, then review the `git diff` of the case files.
+- [x] Add a Python upgrade procedure that mirrors the R one: bump `exclude-newer` and the `==` pins deliberately, rerun every generator, compare, and update pins and case files in one change.
+- [x] State that published values, NIST StRD values and derivation notes (including `exact` and hand-derived cases) are valid sources without a script, and that a test whose outside-software values have no case file gets one when it is next touched.
+- [x] Add an "Oracle regeneration" section to [`ci.md`](ci.md) describing the weekly workflow from `R28.11`, its drift-comparison mode, and that it is not a required check.
 
 ### R28.4 Case-file loader and generator helpers in testkit
 Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.3`](#r283-oracle-rules-in-developmentmd-and-cimd) · Gate: none · Est. note: 8–12 h
