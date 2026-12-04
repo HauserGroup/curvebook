@@ -334,7 +334,11 @@ fn render_bar_item_oriented(
         ExtractedKind::Raw(obs) => {
             let vals = raw_values(obs);
             let c = compute_central_tendency(&vals, summary, &mut scene.warnings)?;
-            let (lo, hi) = if let Some(eb) = &item.y_error_bars { compute_raw_error_bounds(&vals, c, eb.metric, 0.05) } else { (c, c) };
+            let (lo, hi) = if let Some(eb) = &item.y_error_bars {
+                compute_raw_error_bounds(&vals, c, summary, eb.metric, 0.05, &mut scene.warnings)
+            } else {
+                (c, c)
+            };
             (c, lo, hi, obs.clone())
         }
     };
@@ -489,7 +493,11 @@ fn render_aligned_dot_item_oriented(
         ExtractedKind::Raw(obs) => {
             let vals = raw_values(obs);
             let c = compute_central_tendency(&vals, summary, &mut scene.warnings)?;
-            let (l, h) = if let Some(eb) = &item.y_error_bars { compute_raw_error_bounds(&vals, c, eb.metric, 0.05) } else { (c, c) };
+            let (l, h) = if let Some(eb) = &item.y_error_bars {
+                compute_raw_error_bounds(&vals, c, summary, eb.metric, 0.05, &mut scene.warnings)
+            } else {
+                (c, c)
+            };
             (c, l, h)
         }
     };

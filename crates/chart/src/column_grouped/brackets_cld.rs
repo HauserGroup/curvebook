@@ -660,6 +660,23 @@ pub(super) fn resolve_brackets(
     out
 }
 
+fn comparison_threshold(res: &ResultSheet) -> f64 {
+    let mult_thresh = match &res.analysis.kind {
+        AnalysisKind::OneWayAnova(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::FactorialAnova(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::NestedComparison(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::Ancova(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::MultipleRowTTests(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => Some(multiplicity.threshold),
+        AnalysisKind::PValueStack(s) => Some(s.threshold),
+        _ => None,
+    };
+    match mult_thresh {
+        Some(t) if t.is_finite() && t > 0.0 && t < 1.0 => t,
+        _ => res.analysis.confidence_level.alpha(),
+    }
+}
+
 fn build_bracket_label(
     spec: &PairwiseBracketSpec,
     res_opt: Option<&curvebook_doc::ResultSheet>,
@@ -678,7 +695,14 @@ fn build_bracket_label(
                 ));
                 return None;
             };
-            Some(RichText::plain(res.analysis.p_value_format.stars(rec.raw_p_or_q)))
+            let alpha = comparison_threshold(res);
+            let mut stars = res.analysis.p_value_format.stars_at_alpha(rec.raw_p_or_q, alpha);
+            if !rec.significant {
+                stars = "ns";
+            } else if stars == "ns" {
+                stars = "*";
+            }
+            Some(RichText::plain(stars))
         }
         BracketLabelMode::NumericPOrQ => {
             let (Some(res), Some(rec)) = (res_opt, rec_opt) else {

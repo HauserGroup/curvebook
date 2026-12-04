@@ -9,10 +9,11 @@ use curvebook_doc::{
     AxisSpec, AxisThreshold, BreakOrnament, DataSheet, EmbeddedTableStyle, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec, FramePreset, GraphSheet,
     ProjectDocument, ResultStatus, SheetId, SubcolumnMode, SummarizedPoint, SummaryMeasure, TickDirection, TickLabelFormat,
 };
-use curvebook_math::AxisScale;
 use curvebook_math::dist::student_t_two_sided_isf;
 use curvebook_math::sum::SummaryMoments;
+use curvebook_math::{AxisScale, ConfidenceLevel};
 use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerStyle, Rgba8};
+use curvebook_stats::column::exact_binomial_median_ci;
 use curvebook_stats::common::{quantile_sorted, quartiles_hinge, sorted_finite};
 use curvebook_text::{LocaleNumberPolicy, RichText, SpanWeight, format_axis_tick, measure_text_pt, parse_markup};
 
@@ -259,7 +260,11 @@ pub(crate) fn summarize_subcells(
     }
     let raw: Vec<f64> = subcells.iter().filter_map(curvebook_doc::Cell::active_number).collect();
     let center = compute_central_tendency(&raw, summary, warnings)?;
-    let (lo, hi) = if let Some(eb) = error_spec { compute_raw_error_bounds(&raw, center, eb.metric, 0.05) } else { (center, center) };
+    let (lo, hi) = if let Some(eb) = error_spec {
+        compute_raw_error_bounds(&raw, center, summary, eb.metric, 0.05, warnings)
+    } else {
+        (center, center)
+    };
     Some((center, lo, hi))
 }
 
@@ -349,22 +354,44 @@ fn summarize_pre_summarized(
     })
 }
 
-/// Compute `(lower_endpoint, upper_endpoint)` around `center` from raw replicate values.
-pub(crate) fn compute_raw_error_bounds(values: &[f64], center: f64, metric: ErrorBarMetric, alpha: f64) -> (f64, f64) {
+/// Compute `(lower_endpoint, upper_endpoint)` around `center` from raw replicate values,
+/// respecting the plotted `summary` measure (log-scale geometric intervals for `GeometricMean`,
+/// exact order-statistic CI or quartiles/range for `Median`).
+pub(crate) fn compute_raw_error_bounds(
+    values: &[f64],
+    center: f64,
+    summary: SummaryMeasure,
+    metric: ErrorBarMetric,
+    alpha: f64,
+    warnings: &mut Vec<ChartWarning>,
+) -> (f64, f64) {
     let sorted = sorted_finite(values);
     if sorted.is_empty() {
         return (center, center);
     }
-    match metric {
-        ErrorBarMetric::Sd => {
+    match (summary, metric) {
+        (_, ErrorBarMetric::InterquartileRange) => {
+            if let Some((q1, _, q3)) = quartiles_hinge(&sorted) {
+                (q1.min(center), q3.max(center))
+            } else {
+                (center, center)
+            }
+        }
+        (_, ErrorBarMetric::Range) => {
+            let lo = sorted.first().copied().unwrap_or(center);
+            let hi = sorted.last().copied().unwrap_or(center);
+            (lo.min(center), hi.max(center))
+        }
+        (_, ErrorBarMetric::ExplicitSubcolumns) => (center, center),
+        (SummaryMeasure::Mean, ErrorBarMetric::Sd) => {
             let sd = SummaryMoments::from_slice(&sorted).ok().and_then(|m| m.sample_sd().ok()).unwrap_or(0.0);
             (center - sd, center + sd)
         }
-        ErrorBarMetric::Sem => {
+        (SummaryMeasure::Mean, ErrorBarMetric::Sem) => {
             let sem = SummaryMoments::from_slice(&sorted).ok().and_then(|m| m.sem().ok()).unwrap_or(0.0);
             (center - sem, center + sem)
         }
-        ErrorBarMetric::ConfidenceInterval95 => {
+        (SummaryMeasure::Mean, ErrorBarMetric::ConfidenceInterval95) => {
             let n = sorted.len();
             if n < 2 {
                 return (center, center);
@@ -374,19 +401,58 @@ pub(crate) fn compute_raw_error_bounds(values: &[f64], center: f64, metric: Erro
             let half = t_crit * sem;
             (center - half, center + half)
         }
-        ErrorBarMetric::InterquartileRange => {
-            if let Some((q1, _, q3)) = quartiles_hinge(&sorted) {
-                (q1.min(center), q3.max(center))
-            } else {
-                (center, center)
+        (SummaryMeasure::GeometricMean, ErrorBarMetric::Sd | ErrorBarMetric::Sem | ErrorBarMetric::ConfidenceInterval95) => {
+            if sorted.iter().any(|&v| v <= 0.0) || !center.is_finite() || center <= 0.0 {
+                return (center, center);
+            }
+            let ln_vals: Vec<f64> = sorted.iter().map(|v| v.ln()).collect();
+            let Ok(mom) = SummaryMoments::from_slice(&ln_vals) else {
+                return (center, center);
+            };
+            let mu = mom.mean;
+            let half_ln = match metric {
+                ErrorBarMetric::Sd => mom.sample_sd().unwrap_or(0.0),
+                ErrorBarMetric::Sem => mom.sem().unwrap_or(0.0),
+                ErrorBarMetric::ConfidenceInterval95 => {
+                    let n = ln_vals.len();
+                    if n < 2 {
+                        0.0
+                    } else {
+                        let sem = mom.sem().unwrap_or(0.0);
+                        let t_crit = student_t_two_sided_isf(alpha, (n - 1) as f64).unwrap_or(1.959_963_984_540_054);
+                        t_crit * sem
+                    }
+                }
+                _ => 0.0,
+            };
+            let lo = (mu - half_ln).exp();
+            let hi = (mu + half_ln).exp();
+            if lo.is_finite() && hi.is_finite() { (lo.min(center), hi.max(center)) } else { (center, center) }
+        }
+        (SummaryMeasure::Median, ErrorBarMetric::ConfidenceInterval95) => {
+            let conf = ConfidenceLevel::new(100.0 * (1.0 - alpha)).unwrap_or(ConfidenceLevel::DEFAULT_95);
+            match exact_binomial_median_ci(&sorted, conf) {
+                Ok(mci) => (mci.lower.min(center), mci.upper.max(center)),
+                Err(_) => {
+                    if !warnings.iter().any(|w| w.code == "insufficient_sample_size_for_ci") {
+                        warnings.push(ChartWarning::new(
+                            "insufficient_sample_size_for_ci",
+                            format!("median 95% CI requires N >= 3 (got N = {}); error bar omitted", sorted.len()),
+                        ));
+                    }
+                    (center, center)
+                }
             }
         }
-        ErrorBarMetric::Range => {
-            let lo = sorted.first().copied().unwrap_or(center);
-            let hi = sorted.last().copied().unwrap_or(center);
-            (lo.min(center), hi.max(center))
+        (SummaryMeasure::Median, ErrorBarMetric::Sd | ErrorBarMetric::Sem) => {
+            if !warnings.iter().any(|w| w.code == "incompatible_summary_error_bar") {
+                warnings.push(ChartWarning::new(
+                    "incompatible_summary_error_bar",
+                    format!("{metric:?} error bars are undefined for a median summary; use IQR, range, or 95% CI (error bar omitted)"),
+                ));
+            }
+            (center, center)
         }
-        ErrorBarMetric::ExplicitSubcolumns => (center, center),
     }
 }
 

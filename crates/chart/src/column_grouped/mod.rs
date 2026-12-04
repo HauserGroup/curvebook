@@ -879,8 +879,11 @@ fn collect_domain_values(
                 }
                 let summary = gdo_summary_measure(&it.gdo);
                 if let Some(center) = compute_central_tendency(&vals, summary, warnings) {
-                    let (lo, hi) =
-                        if let Some(eb) = &it.y_error_bars { compute_raw_error_bounds(&vals, center, eb.metric, 0.05) } else { (center, center) };
+                    let (lo, hi) = if let Some(eb) = &it.y_error_bars {
+                        compute_raw_error_bounds(&vals, center, summary, eb.metric, 0.05, warnings)
+                    } else {
+                        (center, center)
+                    };
                     if let Some(sg) = it.stack_group {
                         record_stack_extents(center, lo, hi, sg, &mut stack_pos, &mut stack_neg, target_y);
                     } else {

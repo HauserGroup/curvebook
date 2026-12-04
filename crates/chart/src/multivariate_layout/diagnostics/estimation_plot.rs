@@ -140,6 +140,9 @@ fn lookup_result_sheet_bootstrap(
     res: Option<&ResultSheet>,
     effect: EstimationEffectSize,
     is_lognormal: bool,
+    paired: bool,
+    ctrl_col: Option<usize>,
+    test_col: Option<usize>,
     confidence: ConfidenceLevel,
     spec: BootstrapCiSpec,
 ) -> Option<BootstrapDistributionResult> {
@@ -147,7 +150,31 @@ fn lookup_result_sheet_bootstrap(
     if !rs.is_computed_up_to_date() {
         return None;
     }
-    let key = metric_key_for_effect(effect, is_lognormal);
+    let AnalysisKind::TwoGroupComparison(tg) = &rs.analysis.kind else {
+        return None;
+    };
+    let res_paired = matches!(
+        tg.method,
+        TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest
+    );
+    let res_is_lognormal = matches!(tg.method, TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT | TwoGroupMethod::RatioPairedT);
+    if res_paired != paired || res_is_lognormal != is_lognormal {
+        return None;
+    }
+
+    let (res_a, res_b) = if rs.analysis.selected_data_sets.len() >= 2 {
+        (rs.analysis.selected_data_sets[0], rs.analysis.selected_data_sets[1])
+    } else {
+        (0, 1)
+    };
+    let negate = match (ctrl_col, test_col) {
+        (Some(c), Some(t)) if (t, c) == (res_a, res_b) => false,
+        (Some(c), Some(t)) if (c, t) == (res_a, res_b) => true,
+        _ => return None,
+    };
+
+    let exponentiate_negated_log = negate && is_lognormal && effect == EstimationEffectSize::MeanDifference;
+    let key = if exponentiate_negated_log { "mean_diff" } else { metric_key_for_effect(effect, is_lognormal) };
     let rec = rs.bootstrap_distributions.iter().find(|d| {
         d.metric == key
             && d.method == spec.method
@@ -155,10 +182,29 @@ fn lookup_result_sheet_bootstrap(
             && d.seed == spec.seed
             && (d.confidence_percent - confidence.percent()).abs() <= 1e-9
     })?;
+
+    let (estimate, lower, upper, density_points, support_min, support_max) = if negate {
+        let mut pts: Vec<(f64, f64)> = rec.density_points.iter().rev().map(|&(x, d)| (-x, d)).collect();
+        let (mut est, mut lo, mut hi, mut smin, mut smax) = (-rec.estimate, -rec.upper, -rec.lower, -rec.support_max, -rec.support_min);
+        if exponentiate_negated_log {
+            est = est.exp();
+            lo = lo.exp();
+            hi = hi.exp();
+            smin = smin.exp();
+            smax = smax.exp();
+            for pt in &mut pts {
+                pt.0 = pt.0.exp();
+            }
+        }
+        (est, lo, hi, pts, smin, smax)
+    } else {
+        (rec.estimate, rec.lower, rec.upper, rec.density_points.clone(), rec.support_min, rec.support_max)
+    };
+
     let ci = curvebook_stats::bootstrap::BootstrapCiResult {
-        estimate: rec.estimate,
-        lower: rec.lower,
-        upper: rec.upper,
+        estimate,
+        lower,
+        upper,
         bootstrap_se: rec.bootstrap_se,
         method: rec.method,
         resamples: rec.resamples,
@@ -168,17 +214,19 @@ fn lookup_result_sheet_bootstrap(
         bias_correction_z0: None,
         acceleration_a: None,
     };
-    let density = (rec.density_points.len() >= 2).then(|| BootstrapDensityCurve {
-        points: rec.density_points.clone(),
+    let density = (density_points.len() >= 2).then(|| BootstrapDensityCurve {
+        points: density_points,
         bandwidth: 0.0,
-        support_min: rec.support_min,
-        support_max: rec.support_max,
+        support_min,
+        support_max,
     });
     Some(BootstrapDistributionResult { ci, density })
 }
 
 struct BootstrapQuery<'a> {
     linked_res: Option<&'a ResultSheet>,
+    ctrl_col: Option<usize>,
+    test_col: Option<usize>,
     a: &'a [f64],
     b: &'a [f64],
     paired: bool,
@@ -189,7 +237,9 @@ struct BootstrapQuery<'a> {
 }
 
 fn resolve_bootstrap_distribution(q: &BootstrapQuery<'_>) -> Result<BootstrapDistributionResult, String> {
-    if let Some(found) = lookup_result_sheet_bootstrap(q.linked_res, q.effect, q.is_lognormal, q.confidence, q.spec) {
+    if let Some(found) =
+        lookup_result_sheet_bootstrap(q.linked_res, q.effect, q.is_lognormal, q.paired, q.ctrl_col, q.test_col, q.confidence, q.spec)
+    {
         return Ok(found);
     }
     let key = bootstrap_cache_key(q.paired, q.effect, q.is_lognormal, q.confidence, q.spec, q.a, q.b);
@@ -230,6 +280,7 @@ fn resolve_bootstrap_distribution(q: &BootstrapQuery<'_>) -> Result<BootstrapDis
 enum EffectMode {
     ArithmeticMeanDiff,
     GeometricMeanRatio,
+    SampleMedianDiff,
     HodgesLehmannMedianDiff,
 }
 
@@ -394,7 +445,7 @@ fn compile_gardner_altman(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut
         y_min = if use_log_y { 0.1 } else { 0.0 };
         y_max = 1.0;
     }
-    let y_bounds = if use_log_y {
+    let y_bounds = if use_log_y || data.effect_mode == EffectMode::GeometricMeanRatio {
         let lo = (y_min / 1.15).max(1e-30);
         let hi = (y_max * 1.15).max(lo * 1.25);
         (lo, hi)
@@ -488,9 +539,9 @@ fn compile_gardner_altman(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut
 
     let align_stroke = solid_stroke(Rgba8::rgb(90, 98, 108), 0.9, LineDashStyle::Dashed);
     let full_span_clip = RectPt::new(left_r.x, left_r.y, (right_spine_x - left_r.x).max(1.0) + 2.0, left_r.height);
-    if let Some((_, y_zero_pt)) = y_axis.map_value(data.group_b.mean) {
+    if let Some((_, y_zero_pt)) = y_axis.map_value(data.group_a.mean) {
         scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::line(PointPt::new(mean_b_x, y_zero_pt), PointPt::new(right_spine_x, y_zero_pt)),
+            path: Path2D::line(PointPt::new(mean_a_x, y_zero_pt), PointPt::new(right_spine_x, y_zero_pt)),
             fill: None,
             stroke: Some(align_stroke),
             clip: Some(full_span_clip),
@@ -498,7 +549,7 @@ fn compile_gardner_altman(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut
     }
     if let Some((_, y_diff_pt)) = y_axis.map_value(eff_anchor) {
         scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::line(PointPt::new(mean_a_x, y_diff_pt), PointPt::new(right_spine_x, y_diff_pt)),
+            path: Path2D::line(PointPt::new(mean_b_x, y_diff_pt), PointPt::new(right_spine_x, y_diff_pt)),
             fill: None,
             stroke: Some(align_stroke),
             clip: Some(full_span_clip),
@@ -641,8 +692,8 @@ fn emit_group_mean_ci(scene: &mut ChartScene, group: &EstimationGroup, cx: f64, 
 
 fn effect_anchor_value(data: &EstimationData, v: f64) -> f64 {
     match data.effect_mode {
-        EffectMode::GeometricMeanRatio => data.group_b.mean * v,
-        EffectMode::ArithmeticMeanDiff | EffectMode::HodgesLehmannMedianDiff => data.group_b.mean + v,
+        EffectMode::GeometricMeanRatio => data.group_a.mean * v,
+        EffectMode::ArithmeticMeanDiff | EffectMode::SampleMedianDiff | EffectMode::HodgesLehmannMedianDiff => data.group_a.mean + v,
     }
 }
 
@@ -660,13 +711,13 @@ fn render_floating_difference_axis(
     let (dom_lo, dom_hi) = y_axis
         .segments
         .first()
-        .map_or((data.group_b.mean - 1.0, data.group_b.mean + 1.0), |s| (s.domain_min.min(s.domain_max), s.domain_min.max(s.domain_max)));
+        .map_or((data.group_a.mean - 1.0, data.group_a.mean + 1.0), |s| (s.domain_min.min(s.domain_max), s.domain_min.max(s.domain_max)));
     let (max_diff_lo, max_diff_hi) = if is_ratio {
-        let lo = (dom_lo / data.group_b.mean).max(1e-12);
-        let hi = (dom_hi / data.group_b.mean).max(lo * 1.01);
+        let lo = (dom_lo / data.group_a.mean).max(1e-12);
+        let hi = (dom_hi / data.group_a.mean).max(lo * 1.01);
         (lo, hi)
     } else {
-        (dom_lo - data.group_b.mean, dom_hi - data.group_b.mean)
+        (dom_lo - data.group_a.mean, dom_hi - data.group_a.mean)
     };
     let baseline = if is_ratio { 1.0_f64 } else { 0.0_f64 };
 
@@ -680,7 +731,7 @@ fn render_floating_difference_axis(
         d_lo = d_lo.min(dens.support_min);
         d_hi = d_hi.max(dens.support_max);
     }
-    if is_ratio && is_log {
+    if is_ratio {
         d_lo = (d_lo / 1.12).max(max_diff_lo);
         d_hi = (d_hi * 1.12).min(max_diff_hi);
     } else {
@@ -753,16 +804,22 @@ fn render_floating_difference_axis(
 
     let right_title = graph.spec.y2_axis.as_ref().map(|a| a.title.trim()).filter(|t| !t.is_empty()).map(String::from).unwrap_or_else(|| {
         match (data.effect_mode, data.paired) {
-            (EffectMode::GeometricMeanRatio, true) => format!("Ratio of paired geometric means ({} / {})", data.group_a.label, data.group_b.label),
-            (EffectMode::GeometricMeanRatio, false) => format!("Ratio of geometric means ({} / {})", data.group_a.label, data.group_b.label),
+            (EffectMode::GeometricMeanRatio, true) => format!("Ratio of paired geometric means ({} / {})", data.group_b.label, data.group_a.label),
+            (EffectMode::GeometricMeanRatio, false) => format!("Ratio of geometric means ({} / {})", data.group_b.label, data.group_a.label),
+            (EffectMode::SampleMedianDiff, true) => {
+                format!("Paired median difference ({} \u{2212} {})", data.group_b.label, data.group_a.label)
+            }
+            (EffectMode::SampleMedianDiff, false) => {
+                format!("Median difference ({} \u{2212} {})", data.group_b.label, data.group_a.label)
+            }
             (EffectMode::HodgesLehmannMedianDiff, true) => {
-                format!("Paired median difference ({} \u{2212} {})", data.group_a.label, data.group_b.label)
+                format!("Hodges\u{2013}Lehmann shift ({} \u{2212} {})", data.group_b.label, data.group_a.label)
             }
             (EffectMode::HodgesLehmannMedianDiff, false) => {
-                format!("Hodges\u{2013}Lehmann diff. ({} \u{2212} {})", data.group_a.label, data.group_b.label)
+                format!("Hodges\u{2013}Lehmann diff. ({} \u{2212} {})", data.group_b.label, data.group_a.label)
             }
-            (EffectMode::ArithmeticMeanDiff, true) => format!("Paired mean difference ({} \u{2212} {})", data.group_a.label, data.group_b.label),
-            (EffectMode::ArithmeticMeanDiff, false) => format!("Mean difference ({} \u{2212} {})", data.group_a.label, data.group_b.label),
+            (EffectMode::ArithmeticMeanDiff, true) => format!("Paired mean difference ({} \u{2212} {})", data.group_b.label, data.group_a.label),
+            (EffectMode::ArithmeticMeanDiff, false) => format!("Mean difference ({} \u{2212} {})", data.group_b.label, data.group_a.label),
         }
     });
     let title_x = (right_spine_x + 12.0 + max_lbl_w + 8.0).min(right_avail_x1 - 4.0);
@@ -814,10 +871,10 @@ fn render_floating_difference_axis(
     let ci_suffix = if data.diff_ci.is_some() { format!(", {:.0}% CI", data.confidence.percent().round()) } else { String::new() };
     let (prefix, op) = match data.effect_mode {
         EffectMode::GeometricMeanRatio => ("Ratio", "/"),
-        EffectMode::HodgesLehmannMedianDiff => ("\u{0394} med", "\u{2212}"),
+        EffectMode::SampleMedianDiff | EffectMode::HodgesLehmannMedianDiff => ("\u{0394} med", "\u{2212}"),
         EffectMode::ArithmeticMeanDiff => ("\u{0394}", "\u{2212}"),
     };
-    let delta_lbl = format!("{prefix} = {} ({} {op} {}{ci_suffix})", format_point_value(data.diff), data.group_a.label, data.group_b.label);
+    let delta_lbl = format!("{prefix} = {} ({} {op} {}{ci_suffix})", format_point_value(data.diff), data.group_b.label, data.group_a.label);
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
         rich: RichText::plain(delta_lbl),
         anchor_pt: PointPt::new(effect_x, left_r.bottom() + 13.0),
@@ -889,24 +946,30 @@ fn summarize_paired_estimation(
         EffectMode::GeometricMeanRatio => {
             let (ma, loa, hia) = group_geom_mean_ci(&vals_a, confidence)?;
             let (mb, lob, hib) = group_geom_mean_ci(&vals_b, confidence)?;
-            let res = ratio_paired_t_test(&vals_a, &vals_b, true, confidence).ok()?;
+            let res = ratio_paired_t_test(&vals_b, &vals_a, true, confidence).ok()?;
             let ratio = res.geometric_mean_ratio?;
             Some((ma, loa, hia, mb, lob, hib, ratio, res.geometric_mean_ratio_ci))
+        }
+        EffectMode::SampleMedianDiff => {
+            let (ma, loa, hia) = group_median_ci(&vals_a, confidence)?;
+            let (mb, lob, hib) = group_median_ci(&vals_b, confidence)?;
+            let res = paired_sign_test(&vals_b, &vals_a, true, confidence).ok()?;
+            Some((ma, loa, hia, mb, lob, hib, res.median_difference, res.ci))
         }
         EffectMode::HodgesLehmannMedianDiff => {
             let (ma, loa, hia) = group_median_ci(&vals_a, confidence)?;
             let (mb, lob, hib) = group_median_ci(&vals_b, confidence)?;
             let (est, ci) = if matches!(linked_method, Some(TwoGroupMethod::PairedSignTest)) {
-                let res = paired_sign_test(&vals_a, &vals_b, true, confidence).ok()?;
+                let res = paired_sign_test(&vals_b, &vals_a, true, confidence).ok()?;
                 (res.median_difference, res.ci)
             } else {
-                let res = wilcoxon_matched_pairs(&vals_a, &vals_b, true, confidence, false).ok()?;
+                let res = wilcoxon_matched_pairs(&vals_b, &vals_a, true, confidence, false).ok()?;
                 (res.hodges_lehmann_pseudomedian, res.hodges_lehmann_ci)
             };
             Some((ma, loa, hia, mb, lob, hib, est, ci))
         }
         EffectMode::ArithmeticMeanDiff => {
-            let diffs: Vec<f64> = paired_links.iter().map(|&(a, b)| a - b).collect();
+            let diffs: Vec<f64> = paired_links.iter().map(|&(a, b)| b - a).collect();
             let (ma, loa, hia) = group_mean_ci(&vals_a, confidence)?;
             let (mb, lob, hib) = group_mean_ci(&vals_b, confidence)?;
             let (d, dlo, dhi) = group_mean_ci(&diffs, confidence)?;
@@ -932,23 +995,29 @@ fn summarize_unpaired_estimation(
             let (ma, loa, hia) = group_geom_mean_ci(&vals_a, confidence)?;
             let (mb, lob, hib) = group_geom_mean_ci(&vals_b, confidence)?;
             let res = if welch {
-                lognormal_welch_t_test(&vals_a, &vals_b, true, confidence).ok()?
+                lognormal_welch_t_test(&vals_b, &vals_a, true, confidence).ok()?
             } else {
-                lognormal_unpaired_t_test(&vals_a, &vals_b, true, confidence).ok()?
+                lognormal_unpaired_t_test(&vals_b, &vals_a, true, confidence).ok()?
             };
             let ratio = res.geometric_mean_ratio?;
             Some((ma, loa, hia, mb, lob, hib, ratio, res.geometric_mean_ratio_ci))
         }
+        EffectMode::SampleMedianDiff => {
+            let (ma, loa, hia) = group_median_ci(&vals_a, confidence)?;
+            let (mb, lob, hib) = group_median_ci(&vals_b, confidence)?;
+            let d = mb - ma;
+            Some((ma, loa, hia, mb, lob, hib, d, None))
+        }
         EffectMode::HodgesLehmannMedianDiff => {
             let (ma, loa, hia) = group_median_ci(&vals_a, confidence)?;
             let (mb, lob, hib) = group_median_ci(&vals_b, confidence)?;
-            let res = mann_whitney_u(&vals_a, &vals_b, true, confidence).ok()?;
+            let res = mann_whitney_u(&vals_b, &vals_a, true, confidence).ok()?;
             Some((ma, loa, hia, mb, lob, hib, res.hodges_lehmann_diff, res.hodges_lehmann_ci))
         }
         EffectMode::ArithmeticMeanDiff => {
             let (ma, loa, hia) = group_mean_ci(&vals_a, confidence)?;
             let (mb, lob, hib) = group_mean_ci(&vals_b, confidence)?;
-            let (d, dlo, dhi) = unpaired_diff_ci(&vals_a, &vals_b, confidence, welch)?;
+            let (d, dlo, dhi) = unpaired_diff_ci(&vals_b, &vals_a, confidence, welch)?;
             Some((ma, loa, hia, mb, lob, hib, d, Some((dlo, dhi))))
         }
     }
@@ -968,6 +1037,7 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
     let mut source_ds: Option<&DataSheet> = None;
 
     let want_paired_lines = effective_paired_lines(graph);
+    let comp_mode = graph.spec.estimation.comparison_mode;
 
     if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, |r| matches!(r.analysis.kind, AnalysisKind::TwoGroupComparison(_)))
         && let AnalysisKind::TwoGroupComparison(tg) = &res.analysis.kind
@@ -981,7 +1051,7 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
             TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest
         );
         stat_paired = Some(method_paired);
-        if !method_paired && want_paired_lines {
+        if !method_paired && (want_paired_lines || comp_mode == EstimationComparisonMode::PairedRepeated) {
             warnings.push(ChartWarning::new(
                 "paired_lines_ignored_for_unpaired_test",
                 format!("paired slope lines ignored because linked {:?} analysis is unpaired", tg.method),
@@ -990,11 +1060,10 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
         welch = matches!(tg.method, TwoGroupMethod::WelchT | TwoGroupMethod::LognormalWelchT);
         effect_mode = match tg.method {
             TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT | TwoGroupMethod::RatioPairedT => EffectMode::GeometricMeanRatio,
-            TwoGroupMethod::MannWhitneyU
-            | TwoGroupMethod::BrunnerMunzel
-            | TwoGroupMethod::WilcoxonSignedRank
-            | TwoGroupMethod::PairedSignTest
-            | TwoGroupMethod::KolmogorovSmirnov => EffectMode::HodgesLehmannMedianDiff,
+            TwoGroupMethod::PairedSignTest => EffectMode::SampleMedianDiff,
+            TwoGroupMethod::MannWhitneyU | TwoGroupMethod::BrunnerMunzel | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::KolmogorovSmirnov => {
+                EffectMode::HodgesLehmannMedianDiff
+            }
             _ => EffectMode::ArithmeticMeanDiff,
         };
         if matches!(tg.method, TwoGroupMethod::KolmogorovSmirnov) {
@@ -1014,11 +1083,15 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
     }
 
     if graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference && effect_mode == EffectMode::ArithmeticMeanDiff {
-        effect_mode = EffectMode::HodgesLehmannMedianDiff;
+        effect_mode = EffectMode::SampleMedianDiff;
     }
 
-    let is_paired = stat_paired.unwrap_or(want_paired_lines);
-    let draw_paired_lines = is_paired && want_paired_lines;
+    let is_paired = stat_paired.unwrap_or_else(|| match comp_mode {
+        EstimationComparisonMode::PairedRepeated => true,
+        EstimationComparisonMode::Auto => want_paired_lines,
+        EstimationComparisonMode::SharedControl | EstimationComparisonMode::AdjacentPairs => false,
+    });
+    let draw_paired_lines = is_paired && (want_paired_lines || comp_mode == EstimationComparisonMode::PairedRepeated);
 
     let ds = source_ds.or_else(|| resolve_source_data_sheet_checked(graph, doc, warnings))?;
     let (label_a, mut obs_a, label_b, mut obs_b, mut paired_links) =
@@ -1034,8 +1107,9 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
         summarize_unpaired_estimation(&obs_a, &obs_b, confidence, effect_mode, welch)?
     };
 
-    let use_bootstrap =
-        linked_boot_spec.is_some() || linked_res_opt.is_none() || graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference;
+    let use_bootstrap = linked_boot_spec.is_some()
+        || linked_res_opt.is_none()
+        || (graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference && effect_mode == EffectMode::SampleMedianDiff);
 
     let mut diff_density: Option<BootstrapDensityCurve> = None;
     if use_bootstrap {
@@ -1046,16 +1120,23 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
         } else {
             (obs_a.iter().map(|o| o.value).collect(), obs_b.iter().map(|o| o.value).collect())
         };
-        let eff_kind =
-            if graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference || effect_mode == EffectMode::HodgesLehmannMedianDiff {
-                EstimationEffectSize::MedianDifference
-            } else {
-                EstimationEffectSize::MeanDifference
-            };
+        let eff_kind = if graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference
+            || matches!(effect_mode, EffectMode::SampleMedianDiff | EffectMode::HodgesLehmannMedianDiff)
+        {
+            EstimationEffectSize::MedianDifference
+        } else {
+            EstimationEffectSize::MeanDifference
+        };
+        let (ctrl_col, test_col) = match (obs_a.first(), obs_b.first()) {
+            (Some(oa), Some(ob)) if oa.source.col != ob.source.col => (Some(oa.source.col), Some(ob.source.col)),
+            _ => preferred_cols.map_or((Some(0), Some(1)), |(a, b)| (Some(a), Some(b))),
+        };
         let query = BootstrapQuery {
             linked_res: linked_res_opt,
-            a: &vals_a,
-            b: &vals_b,
+            ctrl_col,
+            test_col,
+            a: &vals_b,
+            b: &vals_a,
             paired: is_paired,
             effect: eff_kind,
             is_lognormal,
@@ -1065,13 +1146,13 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
         match resolve_bootstrap_distribution(&query) {
             Ok(dist) => {
                 // Only override parametric CI when bootstrap CI was explicitly requested on the linked
-                // analysis or the graph is unlinked / explicitly showing MedianDifference.
-                if linked_boot_spec.is_some()
-                    || linked_res_opt.is_none()
-                    || graph.spec.estimation.effect_size == EstimationEffectSize::MedianDifference
-                {
+                // analysis or the graph is unlinked / explicitly showing SampleMedianDiff.
+                if linked_boot_spec.is_some() || linked_res_opt.is_none() || effect_mode == EffectMode::SampleMedianDiff {
                     diff = dist.ci.estimate;
                     diff_ci = Some((dist.ci.lower, dist.ci.upper));
+                    if effect_mode == EffectMode::HodgesLehmannMedianDiff {
+                        effect_mode = EffectMode::SampleMedianDiff;
+                    }
                 }
                 diff_density = dist.density;
             }
@@ -1111,6 +1192,7 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
 
 struct CummingGroup {
     label: String,
+    col_index: usize,
     obs: Vec<ObsPoint>,
     center: f64,
     spread_lo: f64,
@@ -1134,13 +1216,16 @@ struct CummingData {
     /// Paired line polylines (list of `(group_idx, value)` segments for each matched subject).
     paired_trajectories: Vec<Vec<(usize, f64)>>,
     effect: EstimationEffectSize,
+    is_lognormal: bool,
+    is_hodges_lehmann: bool,
+    is_adjacent: bool,
     paired: bool,
     draw_paired_lines: bool,
     x_bounds: (f64, f64),
     cat_coords: Vec<(f64, String)>,
 }
 
-fn compute_cumming_bounds(data: &CummingData) -> ((f64, f64), (f64, f64), &'static str) {
+fn compute_cumming_bounds(data: &CummingData) -> ((f64, f64), (f64, f64), String) {
     let mut raw_min = f64::INFINITY;
     let mut raw_max = f64::NEG_INFINITY;
     for g in &data.groups {
@@ -1152,15 +1237,20 @@ fn compute_cumming_bounds(data: &CummingData) -> ((f64, f64), (f64, f64), &'stat
         raw_max = raw_max.max(g.spread_hi).max(g.center);
     }
     if !raw_min.is_finite() || !raw_max.is_finite() {
-        raw_min = 0.0;
+        raw_min = if data.is_lognormal { 0.1 } else { 0.0 };
         raw_max = 1.0;
     }
     let raw_span = raw_max - raw_min;
     let raw_pad = if raw_span > 1e-12 { raw_span * 0.12 } else { raw_min.abs().max(1.0) * 0.15 };
-    let raw_bounds = (raw_min - raw_pad, raw_max + raw_pad);
+    let raw_bounds = if data.is_lognormal {
+        ((raw_min / 1.15).max(1e-12), (raw_max * 1.15).max(raw_min * 1.25))
+    } else {
+        (raw_min - raw_pad, raw_max + raw_pad)
+    };
 
-    let mut eff_min = 0.0_f64;
-    let mut eff_max = 0.0_f64;
+    let baseline = if data.is_lognormal { 1.0_f64 } else { 0.0_f64 };
+    let mut eff_min = baseline;
+    let mut eff_max = baseline;
     for c in &data.contrasts {
         eff_min = eff_min.min(c.estimate);
         eff_max = eff_max.max(c.estimate);
@@ -1173,24 +1263,44 @@ fn compute_cumming_bounds(data: &CummingData) -> ((f64, f64), (f64, f64), &'stat
             eff_max = eff_max.max(d.support_max);
         }
     }
-    let eff_span = eff_max - eff_min;
-    let eff_pad = if eff_span > 1e-12 { eff_span * 0.14 } else { 0.5 };
-    let mut eff_bounds = (eff_min - eff_pad, eff_max + eff_pad);
+    let mut eff_bounds = if data.is_lognormal {
+        ((eff_min / 1.15).max(1e-12), (eff_max * 1.15).max(eff_min * 1.25))
+    } else {
+        let eff_span = eff_max - eff_min;
+        let eff_pad = if eff_span > 1e-12 { eff_span * 0.14 } else { 0.5 };
+        (eff_min - eff_pad, eff_max + eff_pad)
+    };
     if data.effect == EstimationEffectSize::CliffsDelta {
         eff_bounds.0 = eff_bounds.0.clamp_or_lo(-1.05, -0.05);
         eff_bounds.1 = eff_bounds.1.clamp_or_lo(0.05, 1.05);
     }
 
-    let contrast_title = match (data.effect, data.paired) {
-        (EstimationEffectSize::MeanDifference, true) => "Paired mean difference",
-        (EstimationEffectSize::MeanDifference, false) => "Mean difference",
-        (EstimationEffectSize::MedianDifference, true) => "Paired median difference",
-        (EstimationEffectSize::MedianDifference, false) => "Median difference",
-        (EstimationEffectSize::HedgesG, true) => "Hedges' g_z",
-        (EstimationEffectSize::HedgesG, false) => "Hedges' g",
-        (EstimationEffectSize::CliffsDelta, _) => "Cliff's \u{03b4}",
+    let base_title = if data.is_lognormal {
+        if data.paired { "Ratio of paired geometric means" } else { "Ratio of geometric means" }
+    } else if data.is_hodges_lehmann {
+        if data.paired { "Hodges\u{2013}Lehmann shift" } else { "Hodges\u{2013}Lehmann diff." }
+    } else {
+        match (data.effect, data.paired) {
+            (EstimationEffectSize::MeanDifference, true) => "Paired mean difference",
+            (EstimationEffectSize::MeanDifference, false) => "Mean difference",
+            (EstimationEffectSize::MedianDifference, true) => "Paired median difference",
+            (EstimationEffectSize::MedianDifference, false) => "Median difference",
+            (EstimationEffectSize::HedgesG, true) => "Hedges' g_z",
+            (EstimationEffectSize::HedgesG, false) => "Hedges' g",
+            (EstimationEffectSize::CliffsDelta, _) => "Cliff's \u{03b4}",
+        }
     };
-    (raw_bounds, eff_bounds, contrast_title)
+    let dir_suffix = if data.groups.len() == 2 {
+        let op = if data.is_lognormal { "/" } else { "\u{2212}" };
+        format!(" ({} {op} {})", data.groups[1].label, data.groups[0].label)
+    } else if !data.is_adjacent {
+        format!(" (vs. {})", data.groups[0].label)
+    } else if data.is_lognormal {
+        String::from(" (test / control)")
+    } else {
+        String::from(" (test \u{2212} control)")
+    };
+    (raw_bounds, eff_bounds, format!("{base_title}{dir_suffix}"))
 }
 
 fn emit_cumming_paired_trajectories(
@@ -1237,10 +1347,11 @@ fn emit_cumming_contrasts(
     eff_rect: RectPt,
 ) {
     let (eff_x_axis, eff_y_axis) = eff_axes;
+    let null_val = if data.is_lognormal { 1.0 } else { 0.0 };
     let zero_line = if is_horizontal {
-        eff_x_axis.map_value(0.0).map(|(_, x0)| (PointPt::new(x0, eff_rect.y), PointPt::new(x0, eff_rect.bottom())))
+        eff_x_axis.map_value(null_val).map(|(_, x0)| (PointPt::new(x0, eff_rect.y), PointPt::new(x0, eff_rect.bottom())))
     } else {
-        eff_y_axis.map_value(0.0).map(|(_, y0)| (PointPt::new(eff_rect.x, y0), PointPt::new(eff_rect.right(), y0)))
+        eff_y_axis.map_value(null_val).map(|(_, y0)| (PointPt::new(eff_rect.x, y0), PointPt::new(eff_rect.right(), y0)))
     };
     if let Some((p0, p1)) = zero_line {
         scene.primitives.push(ScenePrimitive::Path {
@@ -1391,7 +1502,7 @@ fn compile_cumming_estimation(graph: &GraphSheet, doc: &ProjectDocument, scene: 
     };
 
     if graph.spec.orientation == CartesianOrientation::Horizontal {
-        compile_cumming_horizontal(graph, doc, scene, &data, (raw_bounds, eff_bounds, &raw_y_title, contrast_title));
+        compile_cumming_horizontal(graph, doc, scene, &data, (raw_bounds, eff_bounds, &raw_y_title, &contrast_title));
         return Ok(());
     }
 
@@ -1401,7 +1512,7 @@ fn compile_cumming_estimation(graph: &GraphSheet, doc: &ProjectDocument, scene: 
     preview_spec.y_axis.title = raw_y_title.clone();
     preview_spec.x_axis.title.clear();
     let y_raw_preview = SegmentedAxis::build_exact(&AxisSpec::linear(&raw_y_title), scene.height_pt - 40.0, 20.0, raw_bounds);
-    let y_eff_preview = SegmentedAxis::build_exact(&AxisSpec::linear(contrast_title), scene.height_pt - 40.0, 20.0, eff_bounds);
+    let y_eff_preview = SegmentedAxis::build_exact(&AxisSpec::linear(&contrast_title), scene.height_pt - 40.0, 20.0, eff_bounds);
     let y_preview_ticks: Vec<(f64, String)> =
         y_raw_preview.preview_tick_labels(&policy).into_iter().chain(y_eff_preview.preview_tick_labels(&policy)).map(|lbl| (0.0, lbl)).collect();
     let _ = update_plot_rect_for_labels(scene, &preview_spec, &y_preview_ticks, PlotMarginConfig::default());
@@ -1433,7 +1544,7 @@ fn compile_cumming_estimation(graph: &GraphSheet, doc: &ProjectDocument, scene: 
     let mut bot_graph = graph.clone();
     bot_graph.spec.title.clear();
     bot_graph.spec.y2_axis = None;
-    bot_graph.spec.y_axis.title = String::from(contrast_title);
+    bot_graph.spec.y_axis.title = contrast_title;
     bot_graph.spec.y_axis.segments = vec![AxisSegment::default()];
     if bot_graph.spec.x_axis.title == "X" {
         bot_graph.spec.x_axis.title.clear();
@@ -1566,7 +1677,17 @@ fn emit_cumming_raw_group(scene: &mut ChartScene, slot: &CummingRawGroupSlot<'_>
     }
 }
 
-fn summarize_group_center_spread(vals: &[f64], use_median: bool) -> (f64, f64, f64) {
+fn summarize_group_center_spread(vals: &[f64], use_median: bool, is_lognormal: bool) -> (f64, f64, f64) {
+    if is_lognormal {
+        let pos: Vec<f64> = vals.iter().copied().filter(|&v| v.is_finite() && v > 0.0).collect();
+        if !pos.is_empty() {
+            let ln_vals: Vec<f64> = pos.iter().map(|v| v.ln()).collect();
+            if let Ok(m) = SummaryMoments::from_slice(&ln_vals) {
+                let sd = m.sample_sd().unwrap_or(0.0);
+                return (m.mean.exp(), (m.mean - sd).exp(), (m.mean + sd).exp());
+            }
+        }
+    }
     if use_median {
         let sorted = sorted_finite(vals);
         if let Some((q1, med, q3)) = quartiles_hinge(&sorted) {
@@ -1584,7 +1705,10 @@ struct CummingLinkContext<'a> {
     confidence: ConfidenceLevel,
     linked_boot_spec: Option<BootstrapCiSpec>,
     linked_res_opt: Option<&'a ResultSheet>,
+    linked_method: Option<TwoGroupMethod>,
     linked_two_group_paired: Option<bool>,
+    is_lognormal: bool,
+    is_hodges_lehmann: bool,
     selected_cols: Option<Vec<usize>>,
     source_ds: Option<&'a DataSheet>,
 }
@@ -1598,7 +1722,10 @@ fn resolve_cumming_link_context<'a>(
         confidence: ConfidenceLevel::DEFAULT_95,
         linked_boot_spec: None,
         linked_res_opt: None,
+        linked_method: None,
         linked_two_group_paired: None,
+        is_lognormal: false,
+        is_hodges_lehmann: false,
         selected_cols: None,
         source_ds: None,
     };
@@ -1609,11 +1736,24 @@ fn resolve_cumming_link_context<'a>(
         match &res.analysis.kind {
             AnalysisKind::TwoGroupComparison(tg) => {
                 ctx.linked_res_opt = Some(res);
+                ctx.linked_method = Some(tg.method);
                 ctx.linked_boot_spec = tg.bootstrap_ci;
                 ctx.linked_two_group_paired = Some(matches!(
                     tg.method,
                     TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest
                 ));
+                if graph.spec.estimation.effect_size == EstimationEffectSize::MeanDifference {
+                    ctx.is_lognormal =
+                        matches!(tg.method, TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT | TwoGroupMethod::RatioPairedT);
+                    ctx.is_hodges_lehmann = tg.bootstrap_ci.is_none()
+                        && matches!(
+                            tg.method,
+                            TwoGroupMethod::MannWhitneyU
+                                | TwoGroupMethod::BrunnerMunzel
+                                | TwoGroupMethod::WilcoxonSignedRank
+                                | TwoGroupMethod::KolmogorovSmirnov
+                        );
+                }
                 if res.analysis.selected_data_sets.len() >= 2 {
                     ctx.selected_cols = Some(vec![res.analysis.selected_data_sets[0], res.analysis.selected_data_sets[1]]);
                 }
@@ -1632,8 +1772,8 @@ fn resolve_cumming_link_context<'a>(
     Some(ctx)
 }
 
-fn collect_cumming_raw_groups(graph: &GraphSheet, ds: &DataSheet, selected_cols: Option<&[usize]>) -> Option<Vec<(String, Vec<ObsPoint>)>> {
-    let mut raw_groups: Vec<(String, Vec<ObsPoint>)> = Vec::new();
+fn collect_cumming_raw_groups(graph: &GraphSheet, ds: &DataSheet, selected_cols: Option<&[usize]>) -> Option<Vec<(usize, String, Vec<ObsPoint>)>> {
+    let mut raw_groups: Vec<(usize, String, Vec<ObsPoint>)> = Vec::new();
     match &ds.archetype {
         TableArchetype::Column(col) if col.data_sets.len() >= 2 => {
             let indices: Vec<usize> = selected_cols
@@ -1642,7 +1782,7 @@ fn collect_cumming_raw_groups(graph: &GraphSheet, ds: &DataSheet, selected_cols:
                 let (vals, lbl) = collect_ds_active_values_with_sources(ds, ci);
                 let obs: Vec<ObsPoint> = vals.into_iter().map(|(value, source)| ObsPoint { value, source }).collect();
                 if obs.len() >= 2 {
-                    raw_groups.push((lbl, obs));
+                    raw_groups.push((ci, lbl, obs));
                 }
             }
         }
@@ -1653,7 +1793,7 @@ fn collect_cumming_raw_groups(graph: &GraphSheet, ds: &DataSheet, selected_cols:
                 let (vals, lbl) = collect_ds_active_values_with_sources(ds, ci);
                 let obs: Vec<ObsPoint> = vals.into_iter().map(|(value, source)| ObsPoint { value, source }).collect();
                 if obs.len() >= 2 {
-                    raw_groups.push((lbl, obs));
+                    raw_groups.push((ci, lbl, obs));
                 }
             }
         }
@@ -1672,7 +1812,7 @@ fn collect_cumming_raw_groups(graph: &GraphSheet, ds: &DataSheet, selected_cols:
                         .enumerate()
                         .position(|(i, v)| i != ci && matches!(v.role, VariableRole::Continuous | VariableRole::Calculated))
                 })?;
-                for lvl in column_categorical_levels(&mv.variables[ci], None) {
+                for (lvl_idx, lvl) in column_categorical_levels(&mv.variables[ci], None).into_iter().enumerate() {
                     let mut obs = Vec::new();
                     for r in 0..mv.row_count() {
                         if cell_token(&mv.variables[ci], r).as_deref() == Some(lvl.as_str())
@@ -1682,7 +1822,7 @@ fn collect_cumming_raw_groups(graph: &GraphSheet, ds: &DataSheet, selected_cols:
                         }
                     }
                     if obs.len() >= 2 {
-                        raw_groups.push((lvl, obs));
+                        raw_groups.push((lvl_idx, lvl, obs));
                     }
                 }
             } else {
@@ -1690,7 +1830,7 @@ fn collect_cumming_raw_groups(graph: &GraphSheet, ds: &DataSheet, selected_cols:
                     let (vals, lbl) = collect_ds_active_values_with_sources(ds, vi);
                     let obs: Vec<ObsPoint> = vals.into_iter().map(|(value, source)| ObsPoint { value, source }).collect();
                     if obs.len() >= 2 {
-                        raw_groups.push((lbl, obs));
+                        raw_groups.push((vi, lbl, obs));
                     }
                 }
             }
@@ -1737,14 +1877,64 @@ fn build_cumming_contrasts(
             continue;
         }
 
+        if ctx.is_lognormal && ctx.linked_res_opt.is_some() && ctx.linked_boot_spec.is_none() {
+            let ratio_res = match ctx.linked_method {
+                Some(TwoGroupMethod::LognormalWelchT) => {
+                    lognormal_welch_t_test(&vals_test, &vals_ctrl, true, ctx.confidence).ok().map(|r| (r.geometric_mean_ratio, r.geometric_mean_ratio_ci))
+                }
+                Some(TwoGroupMethod::RatioPairedT) => {
+                    ratio_paired_t_test(&vals_test, &vals_ctrl, true, ctx.confidence).ok().map(|r| (r.geometric_mean_ratio, r.geometric_mean_ratio_ci))
+                }
+                _ => {
+                    lognormal_unpaired_t_test(&vals_test, &vals_ctrl, true, ctx.confidence).ok().map(|r| (r.geometric_mean_ratio, r.geometric_mean_ratio_ci))
+                }
+            };
+            if let Some((Some(est), ci_opt)) = ratio_res {
+                contrasts.push(CummingContrast {
+                    plot_group_idx: plot_idx,
+                    estimate: est,
+                    ci: ci_opt,
+                    density: None,
+                    color: groups[plot_idx].color,
+                });
+                continue;
+            }
+        }
+
+        if ctx.is_hodges_lehmann && ctx.linked_res_opt.is_some() && ctx.linked_boot_spec.is_none() && effective_effect == EstimationEffectSize::MeanDifference {
+            let hl_res = match ctx.linked_method {
+                Some(TwoGroupMethod::WilcoxonSignedRank) => {
+                    wilcoxon_matched_pairs(&vals_test, &vals_ctrl, true, ctx.confidence, false)
+                        .ok()
+                        .map(|r| (r.hodges_lehmann_pseudomedian, r.hodges_lehmann_ci))
+                }
+                Some(TwoGroupMethod::MannWhitneyU) => {
+                    mann_whitney_u(&vals_test, &vals_ctrl, true, ctx.confidence).ok().map(|r| (r.hodges_lehmann_diff, r.hodges_lehmann_ci))
+                }
+                _ => None,
+            };
+            if let Some((est, ci_opt)) = hl_res {
+                contrasts.push(CummingContrast {
+                    plot_group_idx: plot_idx,
+                    estimate: est,
+                    ci: ci_opt,
+                    density: None,
+                    color: groups[plot_idx].color,
+                });
+                continue;
+            }
+        }
+
         let use_linked_res = if groups.len() == 2 { ctx.linked_res_opt } else { None };
         let query = BootstrapQuery {
             linked_res: use_linked_res,
+            ctrl_col: Some(groups[ctrl_idx].col_index),
+            test_col: Some(groups[test_idx].col_index),
             a: &vals_test,
             b: &vals_ctrl,
             paired: is_paired,
             effect: effective_effect,
-            is_lognormal: false,
+            is_lognormal: ctx.is_lognormal,
             confidence: ctx.confidence,
             spec: boot_spec,
         };
@@ -1761,7 +1951,11 @@ fn build_cumming_contrasts(
                     "estimation_bootstrap_degenerate",
                     format!("bootstrap CI unavailable for {} vs {}: {reason}", groups[test_idx].label, groups[ctrl_idx].label),
                 ));
-                let fallback_est = if use_median {
+                let fallback_est = if ctx.is_lognormal {
+                    let lt = SummaryMoments::from_slice(&vals_test.iter().map(|v| v.ln()).collect::<Vec<_>>()).map(|m| m.mean).unwrap_or(0.0);
+                    let lc = SummaryMoments::from_slice(&vals_ctrl.iter().map(|v| v.ln()).collect::<Vec<_>>()).map(|m| m.mean).unwrap_or(0.0);
+                    (lt - lc).exp()
+                } else if use_median {
                     groups[test_idx].center - groups[ctrl_idx].center
                 } else {
                     let mt = SummaryMoments::from_slice(&vals_test).map(|m| m.mean).unwrap_or(0.0);
@@ -1788,6 +1982,21 @@ fn extract_cumming_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mu
     let ctx = resolve_cumming_link_context(graph, doc, warnings)?;
     let ds = ctx.source_ds.or_else(|| resolve_source_data_sheet_checked(graph, doc, warnings))?;
     let mut raw_groups = collect_cumming_raw_groups(graph, ds, ctx.selected_cols.as_deref())?;
+    if ctx.is_lognormal {
+        let mut dropped = 0_usize;
+        for (_, _, obs) in &mut raw_groups {
+            let orig = obs.len();
+            obs.retain(|o| o.value > 0.0);
+            dropped += orig.saturating_sub(obs.len());
+        }
+        if dropped > 0 {
+            warnings.push(ChartWarning::new(
+                "non_positive_lognormal_value",
+                format!("excluded {dropped} non-positive observation(s) from ratio/lognormal estimation plot"),
+            ));
+        }
+        raw_groups.retain(|(_, _, obs)| obs.len() >= 2);
+    }
     if raw_groups.len() < 2 {
         return None;
     }
@@ -1803,10 +2012,24 @@ fn extract_cumming_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mu
     }
 
     let want_paired_lines = effective_paired_lines(graph);
-    let is_paired = match mode {
-        EstimationComparisonMode::PairedRepeated => true,
-        EstimationComparisonMode::Auto => ctx.linked_two_group_paired.unwrap_or(want_paired_lines),
-        EstimationComparisonMode::SharedControl | EstimationComparisonMode::AdjacentPairs => false,
+    let is_paired = match ctx.linked_two_group_paired {
+        Some(linked_paired) => {
+            if !linked_paired && (want_paired_lines || mode == EstimationComparisonMode::PairedRepeated) {
+                warnings.push(ChartWarning::new(
+                    "paired_lines_ignored_for_unpaired_test",
+                    format!(
+                        "paired slope lines ignored because linked {:?} analysis is unpaired",
+                        ctx.linked_method.unwrap_or(TwoGroupMethod::UnpairedT)
+                    ),
+                ));
+            }
+            linked_paired
+        }
+        None => match mode {
+            EstimationComparisonMode::PairedRepeated => true,
+            EstimationComparisonMode::Auto => want_paired_lines,
+            EstimationComparisonMode::SharedControl | EstimationComparisonMode::AdjacentPairs => false,
+        },
     };
     let draw_paired_lines = is_paired && (want_paired_lines || mode == EstimationComparisonMode::PairedRepeated);
 
@@ -1822,20 +2045,18 @@ fn extract_cumming_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mu
 
     let mut groups: Vec<CummingGroup> = Vec::with_capacity(raw_groups.len());
     let mut cat_coords: Vec<(f64, String)> = Vec::with_capacity(raw_groups.len());
-    for (idx, (label, obs)) in raw_groups.into_iter().enumerate() {
+    for (idx, (col_index, label, obs)) in raw_groups.into_iter().enumerate() {
         let vals: Vec<f64> = obs.iter().map(|o| o.value).collect();
-        let (center, spread_lo, spread_hi) = summarize_group_center_spread(&vals, use_median);
+        let (center, spread_lo, spread_hi) = summarize_group_center_spread(&vals, use_median, ctx.is_lognormal);
         let color = if is_adjacent { graph.spec.palette.color_at(idx / 2) } else { graph.spec.palette.color_at(idx) };
         let x_pos = x_positions[idx];
         cat_coords.push((x_pos, label.clone()));
-        groups.push(CummingGroup { label, obs, center, spread_lo, spread_hi, x_pos, color });
+        groups.push(CummingGroup { label, col_index, obs, center, spread_lo, spread_hi, x_pos, color });
     }
     let x_bounds = (-0.55, x_positions.last().copied().unwrap_or(1.0) + 0.55);
 
     let contrast_pairs: Vec<(usize, usize, usize)> = if is_adjacent {
         (0..(groups.len() / 2)).map(|m| (2 * m, 2 * m + 1, 2 * m + 1)).collect()
-    } else if groups.len() == 2 && mode == EstimationComparisonMode::Auto && ctx.linked_res_opt.is_some() {
-        vec![(1, 0, 0)]
     } else {
         (1..groups.len()).map(|j| (0, j, j)).collect()
     };
@@ -1878,7 +2099,19 @@ fn extract_cumming_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mu
         return None;
     }
 
-    Some(CummingData { groups, contrasts, paired_trajectories, effect: effective_effect, paired: is_paired, draw_paired_lines, x_bounds, cat_coords })
+    Some(CummingData {
+        groups,
+        contrasts,
+        paired_trajectories,
+        effect: effective_effect,
+        is_lognormal: ctx.is_lognormal,
+        is_hodges_lehmann: ctx.is_hodges_lehmann,
+        is_adjacent,
+        paired: is_paired,
+        draw_paired_lines,
+        x_bounds,
+        cat_coords,
+    })
 }
 
 // ============================================================================

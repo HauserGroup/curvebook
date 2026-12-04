@@ -197,3 +197,52 @@ fn volcano_multiple_row_lognormal_and_20k_omics_hybrid_raster_compile() {
     let filled_vector_paths = sc_20k.primitives.iter().filter(|p| matches!(p, ScenePrimitive::Path { fill: Some(_), .. })).count();
     assert!((16..=64).contains(&filled_vector_paths), "expected only crisp vector hit markers + legend swatches (got {filled_vector_paths})");
 }
+
+#[test]
+fn cb_140_volcano_p_value_header_applies_neg_log10_and_omits_out_of_range_rows() {
+    // 1. XY volcano with "P value" header (not FDR/q) keeps -log10 transform & drops p > 1 or p < 0.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 4).expect("xy");
+    xy.x_title = String::from("log2 Fold Change");
+    xy.data_sets[0].title = String::from("P value");
+    let rows = [(2.0, 0.001), (-1.5, 0.01), (0.2, 0.5), (3.0, 1.2)];
+    for (i, (x, p)) in rows.into_iter().enumerate() {
+        xy.set_x_cell(i, Cell::number(x)).unwrap();
+        xy.data_sets[0].cells[i][0] = Cell::number(p);
+    }
+    let ds = DataSheet::new(SheetId::new("xy-p"), "Volcano P", TableArchetype::Xy(xy)).unwrap();
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-p"), &ds).unwrap();
+    gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Volcano);
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).unwrap();
+    doc.add_graph_sheet(gs.clone()).unwrap();
+    let sc = compile_graph(&gs, &doc).expect("xy p volcano");
+    assert_eq!(sc.plotted_points.len(), 3, "p = 1.2 out of [0, 1] must be omitted");
+    assert!(sc.warnings.iter().any(|w| w.code == "volcano_invalid_p_value"), "expected volcano_invalid_p_value warning: {:?}", sc.warnings);
+    // Point p=0.001 (-log10=3) must be higher on screen (smaller Y) than p=0.01 (-log10=2) and p=0.5 (-log10~0.301).
+    let y0 = sc.plotted_points.iter().find(|pt| pt.source_cell.row == 0).unwrap().center_pt.y;
+    let y1 = sc.plotted_points.iter().find(|pt| pt.source_cell.row == 1).unwrap().center_pt.y;
+    let y2 = sc.plotted_points.iter().find(|pt| pt.source_cell.row == 2).unwrap().center_pt.y;
+    assert!(y0 < y1 && y1 < y2, "expected -log10 ordering y(0.001) < y(0.01) < y(0.5), got {y0}, {y1}, {y2}");
+    // Verify -log10 linearity: (y2 - y0) / (y1 - y0) == (3 - 0.30103) / (3 - 2).
+    let expected_ratio = (3.0 - 0.5_f64.log10().abs()) / (3.0 - 2.0);
+    let actual_ratio = (y2 - y0) / (y1 - y0);
+    assert!((actual_ratio - expected_ratio).abs() < 1e-6, "non-log10 Y scale: actual={actual_ratio} vs expected={expected_ratio}");
+
+    // 2. MultipleVariables volcano with "Adjusted P" header behaves identically.
+    let mut mv = curvebook_doc::MultipleVariablesTable::new(2, 4).unwrap();
+    mv.variables[0].title = String::from("log2 Fold Change");
+    mv.variables[1].title = String::from("Adjusted P");
+    for (i, (x, p)) in [(2.0, 0.001), (-1.5, 0.01), (0.2, 0.5), (-2.0, -0.1)].into_iter().enumerate() {
+        mv.variables[0].cells[i] = Cell::number(x);
+        mv.variables[1].cells[i] = Cell::number(p);
+    }
+    let ds_mv = DataSheet::new(SheetId::new("mv-p"), "MV Volcano", TableArchetype::MultipleVariables(mv)).unwrap();
+    let mut gs_mv = GraphSheet::new_uninitialized_for_data(SheetId::new("g-mvp"), &ds_mv).unwrap();
+    gs_mv.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Volcano);
+    let mut doc_mv = ProjectDocument::default();
+    doc_mv.add_data_sheet(ds_mv).unwrap();
+    doc_mv.add_graph_sheet(gs_mv.clone()).unwrap();
+    let sc_mv = compile_graph(&gs_mv, &doc_mv).expect("mv p volcano");
+    assert_eq!(sc_mv.plotted_points.len(), 3, "p = -0.1 out of [0, 1] must be omitted");
+    assert!(sc_mv.warnings.iter().any(|w| w.code == "volcano_invalid_p_value"));
+}

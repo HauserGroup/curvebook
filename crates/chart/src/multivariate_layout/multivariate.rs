@@ -756,7 +756,8 @@ fn build_categorical_slots(
                 ));
                 None
             } else {
-                let (raw_lo, raw_hi) = compute_raw_error_bounds(&raw_vals, center, eb.metric, 0.05);
+                let eff_summary = summary_for_center.unwrap_or(SummaryMeasure::Mean);
+                let (raw_lo, raw_hi) = compute_raw_error_bounds(&raw_vals, center, eff_summary, eb.metric, 0.05, warnings);
                 let eff_lo = if matches!(eb.direction, ErrorBarDirection::UpperOnly) { center } else { raw_lo.min(center) };
                 let eff_hi = if matches!(eb.direction, ErrorBarDirection::LowerOnly) { center } else { raw_hi.max(center) };
                 if !is_log_y || eff_lo > 0.0 {

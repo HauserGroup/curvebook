@@ -705,6 +705,61 @@ fn parse_source_row_hint(tab: &ResultTab, tab_idx: usize, row_title_map: &HashMa
     tab_idx
 }
 
+fn header_indicates_pvalue_scale(hdr: &str) -> bool {
+    let low = hdr.to_ascii_lowercase();
+    if low.contains("log") {
+        return false;
+    }
+    low.contains("p value")
+        || low.contains("p-value")
+        || low.contains("p_val")
+        || low.contains("pval")
+        || low.contains("adjusted p")
+        || low.contains("adjusted q")
+        || low.contains("adj. p")
+        || low.contains("adj p")
+        || low.contains("p_adj")
+        || low.contains("padj")
+        || low.contains("q value")
+        || low.contains("q-value")
+        || low.contains("q_val")
+        || low.contains("qval")
+        || low.contains("fdr")
+        || low == "p"
+        || low == "q"
+}
+
+fn apply_volcano_raw_y_transform(hdr: &str, pts: &mut Vec<VolcanoPoint>, warnings: &mut Vec<ChartWarning>) -> VolcanoYMetric {
+    let low = hdr.to_ascii_lowercase();
+    let explicitly_neg_log = low.contains("log");
+    let header_is_p = header_indicates_pvalue_scale(hdr);
+    let all_in_unit_interval = !pts.is_empty() && pts.iter().all(|pt| pt.diag.y >= 0.0 && pt.diag.y <= 1.0);
+    if !explicitly_neg_log && (header_is_p || all_in_unit_interval) {
+        let mut invalid_count = 0_usize;
+        pts.retain_mut(|pt| {
+            let v = pt.diag.y;
+            if !(0.0..=1.0).contains(&v) {
+                invalid_count += 1;
+                return false;
+            }
+            if v == 0.0 || v < VOLCANO_P_ZERO_FLOOR {
+                pt.diag.y = 0.0;
+                pt.p_zero_capped = true;
+            } else {
+                pt.diag.y = -v.log10();
+            }
+            true
+        });
+        if invalid_count > 0 {
+            warnings.push(ChartWarning::new(
+                "volcano_invalid_p_value",
+                format!("omitted {invalid_count} row(s) with P/q value outside [0, 1] in column `{hdr}`"),
+            ));
+        }
+    }
+    infer_y_metric_from_header(hdr)
+}
+
 fn infer_y_metric_from_header(header: &str) -> VolcanoYMetric {
     let low = header.to_ascii_lowercase();
     if low.contains("-log10") {
@@ -888,19 +943,7 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                             });
                         }
                     }
-                    let y_title_low = yc.title.to_ascii_lowercase();
-                    let looks_raw_p = !y_title_low.contains("log") && !raw.is_empty() && raw.iter().all(|pt| pt.diag.y >= 0.0 && pt.diag.y <= 1.0);
-                    if looks_raw_p {
-                        for pt in &mut raw {
-                            if pt.diag.y == 0.0 || pt.diag.y < VOLCANO_P_ZERO_FLOOR {
-                                pt.diag.y = 0.0;
-                                pt.p_zero_capped = true;
-                            } else {
-                                pt.diag.y = -pt.diag.y.log10();
-                            }
-                        }
-                    }
-                    let y_metric = infer_y_metric_from_header(&yc.title);
+                    let y_metric = apply_volcano_raw_y_transform(&yc.title, &mut raw, warnings);
                     let x_title_low = xc.title.to_ascii_lowercase();
                     let is_diff = x_title_low.contains("diff") && !x_title_low.contains("log2") && !x_title_low.contains("fold");
                     return VolcanoExtracted { points: raw, is_difference_units: is_diff, y_metric };
@@ -914,20 +957,8 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                         VolcanoPoint { diag: DiagPoint { x, y, label, source, series_label }, significant: None, p_zero_capped: false }
                     })
                     .collect();
-                let y_hdr = xy.data_sets.first().map_or("", |d| d.title.as_str());
-                let y_low = y_hdr.to_ascii_lowercase();
-                let looks_raw_p = !y_low.contains("log") && !pts.is_empty() && pts.iter().all(|pt| pt.diag.y >= 0.0 && pt.diag.y <= 1.0);
-                if looks_raw_p {
-                    for pt in &mut pts {
-                        if pt.diag.y == 0.0 || pt.diag.y < VOLCANO_P_ZERO_FLOOR {
-                            pt.diag.y = 0.0;
-                            pt.p_zero_capped = true;
-                        } else {
-                            pt.diag.y = -pt.diag.y.log10();
-                        }
-                    }
-                }
-                let y_metric = infer_y_metric_from_header(y_hdr);
+                let y_hdr = xy.data_sets.first().map_or("", |d| d.title.as_str()).to_owned();
+                let y_metric = apply_volcano_raw_y_transform(&y_hdr, &mut pts, warnings);
                 let x_low = xy.x_title.to_ascii_lowercase();
                 let is_diff = x_low.contains("diff") && !x_low.contains("log2") && !x_low.contains("fold");
                 return VolcanoExtracted { points: pts, is_difference_units: is_diff, y_metric };

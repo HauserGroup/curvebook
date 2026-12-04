@@ -401,6 +401,11 @@ pub fn extract_fit_summary_entries(graph: &GraphSheet, doc: &ProjectDocument, ma
         if !res.has_displayable_output() {
             continue;
         }
+        if let Some(res_src) = res.analysis.source_sheet_id.as_ref()
+            && *res_src != series.source_sheet_id
+        {
+            continue;
+        }
         let Some(curve) =
             res.fitted_curves.iter().find(|fc| fc.data_set_index == series.data_set_index && !fc.equation_id.eq_ignore_ascii_case("ROC"))
         else {
