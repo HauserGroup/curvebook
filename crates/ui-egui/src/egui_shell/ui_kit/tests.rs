@@ -1,5 +1,6 @@
 use super::*;
 use crate::theme::UiThemeMode;
+use egui::{Id, Key, Modifiers};
 
 fn collect_shape_texts(shapes: &[egui::epaint::ClippedShape], out: &mut Vec<String>) {
     fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
@@ -976,4 +977,268 @@ fn r29_9_toolbar_action_width_never_splits_words_mid_word() {
         }
     })
     .drop_without_applying_deltas();
+}
+
+#[test]
+fn r29_13_gallery_well_selection_keyboard_nav_and_accessible_names() {
+    let ctx = egui::Context::default();
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+    ctx.all_styles_mut(|s| tokens.configure_style(s));
+    ctx.enable_accesskit();
+
+    let mut selected_idx = 1usize;
+    let labels = ["XY Scatter", "XY Line", "Histogram", "Cumulative"];
+    let wids = ["gal.0", "gal.1", "gal.2", "gal.3"];
+
+    let run_gallery = |events: Vec<egui::Event>, time: f64, sel_idx: usize| {
+        let mut meta = FrameInspectMeta::new();
+        let mut out_gal = GalleryOutput::default();
+        let mut card_ids = Vec::new();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 240.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let items: Vec<GalleryItemSpec<'_>> = labels
+                    .iter()
+                    .zip(wids.iter())
+                    .enumerate()
+                    .map(|(i, (lbl, wid))| GalleryItemSpec {
+                        widget_id: wid,
+                        accessible_name: lbl,
+                        caption: None,
+                        tooltip: Some("Preview choice"),
+                        selected: i == sel_idx,
+                        enabled: true,
+                        disabled_reason: None,
+                        command_id: None,
+                        value: None,
+                    })
+                    .collect();
+                out_gal = render_gallery_well(
+                    ui,
+                    &tokens,
+                    Some(&mut meta),
+                    &GalleryWellSpec {
+                        gallery_id: "test.gallery",
+                        card_size: Vec2::new(44.0, 48.0),
+                        max_columns: None,
+                        z_layer: ZLayer::Workspace,
+                        action_rank: Some(ActionRank::Secondary),
+                        well_height: Some(54.0),
+                        well_padding: Vec2::new(4.0, 2.0),
+                        card_gap: 2.0,
+                        outer_radius_pt: tokens.metrics.radius_lg,
+                        more: Some(GalleryMoreSpec {
+                            widget_id: "gal.more",
+                            label: "More…",
+                            accessible_name: "Change Graph Type…",
+                            tooltip: Some("More options"),
+                            command_id: Some("ui.changeGraphType.open"),
+                            enabled: true,
+                            disabled_reason: None,
+                        }),
+                        more_width: None,
+                    },
+                    &items,
+                    |painter, rect, _idx, _sel| {
+                        painter.circle_filled(rect.center(), 4.0, tokens.accent);
+                    },
+                );
+                for wid in wids {
+                    if let Some(entry) = meta.find_by_widget_id(wid) {
+                        card_ids.push(entry.egui_id);
+                    }
+                }
+            });
+        });
+        (out, meta, out_gal, card_ids)
+    };
+
+    // Frame 1: Verify recessed well (`surface_recessed`), selected card (`active_bg` + 1 pt accent stroke),
+    // accessible names, and AccessKit selected state.
+    let (mut out1, meta1, _, card_ids) = run_gallery(Vec::new(), 0.0, selected_idx);
+    out1.textures_delta.clear();
+    assert_eq!(card_ids.len(), 4);
+    for (idx, wid) in wids.iter().enumerate() {
+        let node = meta1.find_by_widget_id(wid).expect("gallery card recorded");
+        assert_eq!(node.label, labels[idx]);
+        assert_eq!(node.value, Some(serde_json::json!(idx == selected_idx)));
+    }
+    let more_node = meta1.find_by_widget_id("gal.more").expect("More… button recorded");
+    assert_eq!(more_node.label, "More…");
+
+    let sel_rect = meta1.find_by_widget_id("gal.1").expect("gal.1").clipped_rect;
+    fn find_rect_with_fill_and_stroke(shape: &egui::Shape, fill: Color32, stroke_col: Color32, target: Rect) -> bool {
+        match shape {
+            egui::Shape::Rect(r)
+                if r.fill == fill && r.stroke.color == stroke_col && (r.stroke.width - 1.0).abs() <= 0.5 && r.rect.intersects(target) =>
+            {
+                true
+            }
+            egui::Shape::Vec(v) => v.iter().any(|s| find_rect_with_fill_and_stroke(s, fill, stroke_col, target)),
+            _ => false,
+        }
+    }
+    fn find_rect_with_fill(shape: &egui::Shape, fill: Color32) -> bool {
+        match shape {
+            egui::Shape::Rect(r) if r.fill == fill => true,
+            egui::Shape::Vec(v) => v.iter().any(|s| find_rect_with_fill(s, fill)),
+            _ => false,
+        }
+    }
+    assert!(out1.shapes.iter().any(|cs| find_rect_with_fill(&cs.shape, tokens.surface_recessed)), "gallery well must use surface_recessed");
+    assert!(
+        out1.shapes.iter().any(|cs| find_rect_with_fill_and_stroke(&cs.shape, tokens.active_bg, tokens.accent, sel_rect)),
+        "selected gallery card must paint active_bg plus 1 pt accent outline"
+    );
+
+    if let Some(upd) = out1.platform_output.accesskit_update.as_ref() {
+        for (idx, lbl) in labels.iter().enumerate() {
+            let want_sel = idx == selected_idx;
+            let found = upd.nodes.iter().any(|(_, n)| {
+                n.label() == Some(*lbl)
+                    && (n.is_selected() == Some(want_sel)
+                        || n.toggled() == Some(if want_sel { egui::accesskit::Toggled::True } else { egui::accesskit::Toggled::False }))
+            });
+            assert!(found, "AccessKit must expose accessible name `{lbl}` and selected={want_sel} state");
+        }
+    }
+
+    // Frame 2-6: Focus first card, settle so focus lock applies, then ArrowRight -> ArrowRight -> Space activates card 2.
+    ctx.memory_mut(|m| m.request_focus(card_ids[0]));
+    let (mut out1s, _, _, _) = run_gallery(Vec::new(), 0.05, selected_idx);
+    out1s.textures_delta.clear();
+    let (mut out2, _, _, _) = run_gallery(
+        vec![egui::Event::Key { key: Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }],
+        0.1,
+        selected_idx,
+    );
+    out2.textures_delta.clear();
+    let (mut out2s, _, _, _) = run_gallery(Vec::new(), 0.15, selected_idx);
+    out2s.textures_delta.clear();
+    assert!(ctx.memory(|m| m.has_focus(card_ids[1])), "ArrowRight must advance focus to card 1");
+
+    let (mut out3, _, _, _) = run_gallery(
+        vec![egui::Event::Key { key: Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }],
+        0.2,
+        selected_idx,
+    );
+    out3.textures_delta.clear();
+    let (mut out3s, _, _, _) = run_gallery(Vec::new(), 0.25, selected_idx);
+    out3s.textures_delta.clear();
+    assert!(ctx.memory(|m| m.has_focus(card_ids[2])), "ArrowRight must advance focus to card 2");
+
+    let (mut out4, _, gal4, _) = run_gallery(
+        vec![egui::Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }],
+        0.3,
+        selected_idx,
+    );
+    out4.textures_delta.clear();
+    if let Some(hit) = gal4.clicked_index {
+        selected_idx = hit;
+    }
+    assert_eq!(selected_idx, 2, "Space on focused gallery card must activate it");
+}
+
+#[test]
+fn r29_13_popover_gallery_renders_float_frame_and_dismisses_on_escape() {
+    let ctx = egui::Context::default();
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+    ctx.all_styles_mut(|s| tokens.configure_style(s));
+
+    let run_pop = |events: Vec<egui::Event>, time: f64| {
+        let mut meta = FrameInspectMeta::new();
+        let mut out_pop = GalleryOutput::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 420.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            tokens.apply_theme_to_ctx(ui.ctx());
+            meta.begin_pass(ui.ctx());
+            egui::CentralPanel::default().show(ui, |_| {});
+            let items = [
+                GalleryItemSpec {
+                    widget_id: "pop.0",
+                    accessible_name: "Scheme A",
+                    caption: Some("Scheme A"),
+                    tooltip: Some("Scheme A"),
+                    selected: true,
+                    enabled: true,
+                    disabled_reason: None,
+                    command_id: None,
+                    value: None,
+                },
+                GalleryItemSpec {
+                    widget_id: "pop.1",
+                    accessible_name: "Scheme B",
+                    caption: Some("Scheme B"),
+                    tooltip: Some("Scheme B"),
+                    selected: false,
+                    enabled: true,
+                    disabled_reason: None,
+                    command_id: None,
+                    value: None,
+                },
+            ];
+            out_pop = popover_gallery(
+                &ctx,
+                &tokens,
+                Some(&mut meta),
+                &PopoverGallerySpec {
+                    area_id: Id::unique("test.popover_gallery"),
+                    container_widget_id: "test.popover_container",
+                    container_label: "Schemes",
+                    anchor: Rect::from_min_size(Pos2::new(120.0, 40.0), Vec2::new(60.0, 54.0)),
+                    well: GalleryWellSpec {
+                        gallery_id: "test.popover.well",
+                        card_size: Vec2::new(92.0, 56.0),
+                        max_columns: Some(2),
+                        z_layer: ZLayer::DropdownMenu,
+                        action_rank: None,
+                        well_height: None,
+                        well_padding: Vec2::new(4.0, 4.0),
+                        card_gap: 4.0,
+                        outer_radius_pt: tokens.metrics.radius_lg,
+                        more: None,
+                        more_width: None,
+                    },
+                },
+                &items,
+                |painter, rect, _idx, _sel| {
+                    painter.rect_filled(rect, CornerRadius::same(2), tokens.accent);
+                },
+            );
+        });
+        out.textures_delta.clear();
+        (out, meta, out_pop)
+    };
+
+    let _ = run_pop(Vec::new(), 0.0);
+    let (out1, meta1, pop1) = run_pop(Vec::new(), 0.016);
+    assert!(!pop1.dismissed);
+    let container = meta1.find_by_widget_id("test.popover_container").expect("container recorded");
+    assert_eq!(container.z_layer, ZLayer::DropdownMenu);
+    assert!(out1.shapes.iter().any(|cs| {
+        fn has_card_bg(s: &egui::Shape, col: Color32) -> bool {
+            match s {
+                egui::Shape::Rect(r) if r.fill == col => true,
+                egui::Shape::Vec(v) => v.iter().any(|c| has_card_bg(c, col)),
+                _ => false,
+            }
+        }
+        has_card_bg(&cs.shape, tokens.surface_card)
+    }));
+
+    let (_, _, pop2) =
+        run_pop(vec![egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }], 0.1);
+    assert!(pop2.dismissed, "Escape must dismiss popover gallery");
 }

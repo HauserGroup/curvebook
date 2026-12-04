@@ -208,6 +208,36 @@ pub struct UnifiedToolbarFitInput<'a> {
     pub slots: &'a [ActionStripSlot],
 }
 
+/// Degradation state of an inline action-strip gallery (`docs/design-language.md` §7 **Gallery**).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InlineGalleryMode {
+    /// No inline gallery in this toolbar context.
+    None,
+    /// Up to 6 thumbnail cards in a recessed well with trailing `More…`.
+    SixCards,
+    /// Up to 3 thumbnail cards in a recessed well with trailing `More…`.
+    ThreeCards,
+    /// Single compact picker button (`Graph Type`), before action labels drop or actions overflow.
+    PickerButton,
+}
+
+/// Measured widths for an inline action-strip gallery slot (`R29.13`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InlineGalleryFitSpec {
+    /// Index in `slots` owned by the inline gallery.
+    pub slot_index: usize,
+    /// Total valid items available (clamped up to 6).
+    pub item_count: usize,
+    /// Width of the recessed well when showing `min(item_count, 6)` cards + `More…`.
+    pub six_cards_width_pt: f32,
+    /// Width of the recessed well when showing `min(item_count, 3)` cards + `More…`.
+    pub three_cards_width_pt: f32,
+    /// Width when degraded to a single labelled picker button.
+    pub picker_labelled_width_pt: f32,
+    /// Width when degraded to an icon-only picker button.
+    pub picker_icon_width_pt: f32,
+}
+
 /// Coordinated layout plan returned by [`fit_unified_toolbar`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct UnifiedToolbarFit {
@@ -215,6 +245,7 @@ pub struct UnifiedToolbarFit {
     pub show_labels: bool,
     pub search: SearchVisibility,
     pub split_toggle: bool,
+    pub gallery_mode: InlineGalleryMode,
 }
 
 fn measure_action_strip_mask(slots: &[ActionStripSlot], widths: &[f32], mask: &[bool], gap: f32, div_w: f32, ov_w: f32) -> (usize, f32) {
@@ -300,38 +331,152 @@ fn solve_ranked_action_strip(input: &UnifiedToolbarFitInput<'_>, action_room_pt:
 /// 5. Drop Split then Search icon only on degenerate `< 300 pt` viewports.
 #[must_use]
 pub fn fit_unified_toolbar(input: &UnifiedToolbarFitInput<'_>) -> UnifiedToolbarFit {
+    fit_unified_toolbar_with_gallery(input, None)
+}
+
+/// Deterministic coordinated width solver for the fixed action strip (`design-language.md` §7, `I4.2`),
+/// supporting an optional inline gallery slot that degrades `6 -> 3 -> 1 picker button` before
+/// action labels drop or any action moves into `"⋯"`.
+#[must_use]
+pub fn fit_unified_toolbar_with_gallery(input: &UnifiedToolbarFitInput<'_>, gallery: Option<InlineGalleryFitSpec>) -> UnifiedToolbarFit {
     let total = if input.total_room_pt.is_finite() { input.total_room_pt.max(0.0) } else { 0.0 };
     let flex = if input.flex_gap_pt.is_finite() { input.flex_gap_pt.max(0.0) } else { 0.0 };
-
-    // Stage 1: Full labels + full Search field + Split, zero overflow.
     let field_budget = (total - input.right_field_group_w_pt - flex).max(0.0);
-    let fit_field_labelled = solve_ranked_action_strip(input, field_budget, true);
-    if fit_field_labelled.overflow_indices.is_empty() && fit_field_labelled.used_width_pt <= field_budget + 0.5 {
-        return UnifiedToolbarFit { ranked: fit_field_labelled, show_labels: true, search: SearchVisibility::Field, split_toggle: true };
-    }
-
-    // Stage 2: Full labels + Search icon + Split, zero overflow.
     let icon_budget = (total - input.right_icon_group_w_pt - flex).max(0.0);
-    let fit_icon_labelled = solve_ranked_action_strip(input, icon_budget, true);
-    if fit_icon_labelled.overflow_indices.is_empty() && fit_icon_labelled.used_width_pt <= icon_budget + 0.5 {
-        return UnifiedToolbarFit { ranked: fit_icon_labelled, show_labels: true, search: SearchVisibility::Icon, split_toggle: true };
+    let icon_only_budget = (total - input.right_icon_only_w_pt - flex).max(0.0);
+
+    let Some(g) = gallery.filter(|g| g.slot_index < input.slots.len()) else {
+        // Stage 1: Full labels + full Search field + Split, zero overflow.
+        let fit_field_labelled = solve_ranked_action_strip(input, field_budget, true);
+        if fit_field_labelled.overflow_indices.is_empty() && fit_field_labelled.used_width_pt <= field_budget + 0.5 {
+            return UnifiedToolbarFit {
+                ranked: fit_field_labelled,
+                show_labels: true,
+                search: SearchVisibility::Field,
+                split_toggle: true,
+                gallery_mode: InlineGalleryMode::None,
+            };
+        }
+
+        // Stage 2: Full labels + Search icon + Split, zero overflow.
+        let fit_icon_labelled = solve_ranked_action_strip(input, icon_budget, true);
+        if fit_icon_labelled.overflow_indices.is_empty() && fit_icon_labelled.used_width_pt <= icon_budget + 0.5 {
+            return UnifiedToolbarFit {
+                ranked: fit_icon_labelled,
+                show_labels: true,
+                search: SearchVisibility::Icon,
+                split_toggle: true,
+                gallery_mode: InlineGalleryMode::None,
+            };
+        }
+
+        // Stage 3 & 4: Drop labels (icon-only) before `fit_ranked_toolbar` spills actions into `⋯`.
+        let fit_icon_unlabelled = solve_ranked_action_strip(input, icon_budget, false);
+        if fit_icon_unlabelled.used_width_pt <= icon_budget + 0.5 {
+            return UnifiedToolbarFit {
+                ranked: fit_icon_unlabelled,
+                show_labels: false,
+                search: SearchVisibility::Icon,
+                split_toggle: true,
+                gallery_mode: InlineGalleryMode::None,
+            };
+        }
+
+        // Degenerate `< 300 pt` fallback: drop Split first, then Search icon.
+        let fit_no_split = solve_ranked_action_strip(input, icon_only_budget, false);
+        if fit_no_split.used_width_pt <= icon_only_budget + 0.5 {
+            return UnifiedToolbarFit {
+                ranked: fit_no_split,
+                show_labels: false,
+                search: SearchVisibility::Icon,
+                split_toggle: false,
+                gallery_mode: InlineGalleryMode::None,
+            };
+        }
+
+        let fit_hidden = solve_ranked_action_strip(input, total, false);
+        return UnifiedToolbarFit {
+            ranked: fit_hidden,
+            show_labels: false,
+            search: SearchVisibility::Hidden,
+            split_toggle: false,
+            gallery_mode: InlineGalleryMode::None,
+        };
+    };
+
+    let mut scratch_slots: Vec<ActionStripSlot> = input.slots.to_vec();
+    let solve_mode = |slots_buf: &mut Vec<ActionStripSlot>, mode: InlineGalleryMode, budget: f32, show_labels: bool| {
+        if let Some(slot) = slots_buf.get_mut(g.slot_index) {
+            let (lw, iw) = match mode {
+                InlineGalleryMode::SixCards => (g.six_cards_width_pt, g.six_cards_width_pt),
+                InlineGalleryMode::ThreeCards => (g.three_cards_width_pt, g.three_cards_width_pt),
+                InlineGalleryMode::PickerButton | InlineGalleryMode::None => (g.picker_labelled_width_pt, g.picker_icon_width_pt),
+            };
+            slot.labelled_width_pt = lw;
+            slot.icon_only_width_pt = iw;
+        }
+        let patched = UnifiedToolbarFitInput { slots: slots_buf, ..*input };
+        solve_ranked_action_strip(&patched, budget, show_labels)
+    };
+
+    // Stage 1 (Gallery §7): Six thumbnails -> Three thumbnails -> Single picker button,
+    // with full Search field and full action labels, zero overflow.
+    let field_modes: &[InlineGalleryMode] = if g.item_count > 3 {
+        &[InlineGalleryMode::SixCards, InlineGalleryMode::ThreeCards, InlineGalleryMode::PickerButton]
+    } else {
+        &[InlineGalleryMode::SixCards, InlineGalleryMode::PickerButton]
+    };
+    for &mode in field_modes {
+        let fit = solve_mode(&mut scratch_slots, mode, field_budget, true);
+        if fit.overflow_indices.is_empty() && fit.used_width_pt <= field_budget + 0.5 {
+            return UnifiedToolbarFit { ranked: fit, show_labels: true, search: SearchVisibility::Field, split_toggle: true, gallery_mode: mode };
+        }
     }
 
-    // Stage 3 & 4: Drop labels (icon-only) before `fit_ranked_toolbar` spills actions into `⋯`.
-    let fit_icon_unlabelled = solve_ranked_action_strip(input, icon_budget, false);
+    // Stage 2: Search collapses to Icon while keeping single picker button and full action labels, zero overflow.
+    let fit_icon_labelled = solve_mode(&mut scratch_slots, InlineGalleryMode::PickerButton, icon_budget, true);
+    if fit_icon_labelled.overflow_indices.is_empty() && fit_icon_labelled.used_width_pt <= icon_budget + 0.5 {
+        return UnifiedToolbarFit {
+            ranked: fit_icon_labelled,
+            show_labels: true,
+            search: SearchVisibility::Icon,
+            split_toggle: true,
+            gallery_mode: InlineGalleryMode::PickerButton,
+        };
+    }
+
+    // Stage 3 & 4: Drop action labels (icon-only) before `fit_ranked_toolbar` spills actions into `⋯`.
+    let fit_icon_unlabelled = solve_mode(&mut scratch_slots, InlineGalleryMode::PickerButton, icon_budget, false);
     if fit_icon_unlabelled.used_width_pt <= icon_budget + 0.5 {
-        return UnifiedToolbarFit { ranked: fit_icon_unlabelled, show_labels: false, search: SearchVisibility::Icon, split_toggle: true };
+        return UnifiedToolbarFit {
+            ranked: fit_icon_unlabelled,
+            show_labels: false,
+            search: SearchVisibility::Icon,
+            split_toggle: true,
+            gallery_mode: InlineGalleryMode::PickerButton,
+        };
     }
 
     // Degenerate `< 300 pt` fallback: drop Split first, then Search icon.
-    let icon_only_budget = (total - input.right_icon_only_w_pt - flex).max(0.0);
-    let fit_no_split = solve_ranked_action_strip(input, icon_only_budget, false);
+    let fit_no_split = solve_mode(&mut scratch_slots, InlineGalleryMode::PickerButton, icon_only_budget, false);
     if fit_no_split.used_width_pt <= icon_only_budget + 0.5 {
-        return UnifiedToolbarFit { ranked: fit_no_split, show_labels: false, search: SearchVisibility::Icon, split_toggle: false };
+        return UnifiedToolbarFit {
+            ranked: fit_no_split,
+            show_labels: false,
+            search: SearchVisibility::Icon,
+            split_toggle: false,
+            gallery_mode: InlineGalleryMode::PickerButton,
+        };
     }
 
-    let fit_hidden = solve_ranked_action_strip(input, total, false);
-    UnifiedToolbarFit { ranked: fit_hidden, show_labels: false, search: SearchVisibility::Hidden, split_toggle: false }
+    let fit_hidden = solve_mode(&mut scratch_slots, InlineGalleryMode::PickerButton, total, false);
+    UnifiedToolbarFit {
+        ranked: fit_hidden,
+        show_labels: false,
+        search: SearchVisibility::Hidden,
+        split_toggle: false,
+        gallery_mode: InlineGalleryMode::PickerButton,
+    }
 }
 
 #[cfg(test)]
@@ -486,5 +631,71 @@ mod tests {
 
     const fn search_icon_search_vis(fit: &super::UnifiedToolbarFit) -> SearchVisibility {
         fit.search
+    }
+
+    #[test]
+    fn inline_gallery_degrades_six_to_three_to_picker_before_dropping_labels_or_overflow() {
+        use super::{ActionRank, ActionStripSlot, InlineGalleryFitSpec, InlineGalleryMode, fit_unified_toolbar_with_gallery};
+
+        let slots = [
+            ActionStripSlot { rank: ActionRank::Secondary, labelled_width_pt: 52.0, icon_only_width_pt: 36.0, group: 0 }, // 0: New…
+            ActionStripSlot { rank: ActionRank::Overflow, labelled_width_pt: 28.0, icon_only_width_pt: 28.0, group: 0 },  // 1: Undo
+            ActionStripSlot { rank: ActionRank::Overflow, labelled_width_pt: 28.0, icon_only_width_pt: 28.0, group: 0 },  // 2: Redo
+            ActionStripSlot { rank: ActionRank::Secondary, labelled_width_pt: 316.0, icon_only_width_pt: 316.0, group: 1 }, // 3: Gallery
+            ActionStripSlot { rank: ActionRank::Secondary, labelled_width_pt: 58.0, icon_only_width_pt: 36.0, group: 1 }, // 4: Format
+            ActionStripSlot { rank: ActionRank::Secondary, labelled_width_pt: 58.0, icon_only_width_pt: 36.0, group: 1 }, // 5: Palette
+            ActionStripSlot { rank: ActionRank::Primary, labelled_width_pt: 92.0, icon_only_width_pt: 36.0, group: 2 },   // 6: Export…
+        ];
+        let gallery = InlineGalleryFitSpec {
+            slot_index: 3,
+            item_count: 6,
+            six_cards_width_pt: 316.0,
+            three_cards_width_pt: 190.0,
+            picker_labelled_width_pt: 72.0,
+            picker_icon_width_pt: 36.0,
+        };
+        let run = |total_room_pt: f32| {
+            fit_unified_toolbar_with_gallery(
+                &UnifiedToolbarFitInput {
+                    total_room_pt,
+                    gap_pt: 4.0,
+                    overflow_btn_w_pt: 36.0,
+                    min_target_w_pt: 28.0,
+                    max_visible: 16,
+                    right_field_group_w_pt: 208.0,
+                    right_icon_group_w_pt: 60.0,
+                    right_icon_only_w_pt: 28.0,
+                    flex_gap_pt: 12.0,
+                    group_divider_w_pt: 8.0,
+                    slots: &slots,
+                },
+                Some(gallery),
+            )
+        };
+
+        let wide = run(1100.0);
+        assert_eq!(wide.gallery_mode, InlineGalleryMode::SixCards);
+        assert!(wide.show_labels);
+        assert!(wide.ranked.overflow_indices.is_empty());
+
+        let medium = run(820.0);
+        assert_eq!(medium.gallery_mode, InlineGalleryMode::ThreeCards);
+        assert!(medium.show_labels);
+        assert!(medium.ranked.overflow_indices.is_empty());
+
+        let compact = run(660.0);
+        assert_eq!(compact.gallery_mode, InlineGalleryMode::PickerButton);
+        assert!(compact.show_labels);
+        assert!(compact.ranked.overflow_indices.is_empty());
+
+        let narrow_icon_only = run(460.0);
+        assert_eq!(narrow_icon_only.gallery_mode, InlineGalleryMode::PickerButton);
+        assert!(!narrow_icon_only.show_labels);
+        assert!(narrow_icon_only.ranked.overflow_indices.is_empty());
+
+        let very_narrow = run(260.0);
+        assert_eq!(very_narrow.gallery_mode, InlineGalleryMode::PickerButton);
+        assert!(!very_narrow.show_labels);
+        assert!(!very_narrow.ranked.overflow_indices.is_empty());
     }
 }

@@ -20,6 +20,7 @@ use crate::modal_predicates::ControlEnablement;
 
 mod action_menu;
 mod controls;
+mod gallery;
 #[cfg(test)]
 mod tests;
 mod tooltips;
@@ -36,6 +37,11 @@ pub(super) use controls::{
 pub use controls::{
     StatusBadgeCue, StatusBadgeSpec, StatusBadgeTone, icon_button, icon_button_info, layout_button, orientation_button, paint_icon_button_named,
     paint_icon_button_state, status_badge,
+};
+#[allow(unused_imports)]
+pub(crate) use gallery::{
+    GalleryItemSpec, GalleryMoreSpec, GalleryOutput, GalleryWellSpec, PopoverGallerySpec, measure_gallery_more_width, measure_inline_gallery_width,
+    popover_gallery, render_gallery_well,
 };
 pub use tooltips::{TooltipMode, TooltipSpec};
 #[allow(unused_imports)]

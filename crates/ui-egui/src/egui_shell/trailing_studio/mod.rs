@@ -38,6 +38,9 @@ use crate::inspect::ZLayer;
 
 pub use graph_inspector::GraphInspectorEguiState;
 pub(crate) use graph_inspector::series_primary_color as graph_inspector_series_color;
+pub(in crate::egui_shell) use graph_inspector::{
+    apply_palette_intent as apply_graph_palette_intent, common_palette_label as graph_palette_short_label,
+};
 pub use metadata_hooks::collect_info_downstream_references;
 pub use mv_formula::{resolve_formula_operand_highlights, studio_formula_signature};
 pub use page_layout::arrange_layout_grid_items;

@@ -3802,3 +3802,104 @@ fn r29_12_macos_top_strip_anchors_centered_title_dirty_slot_fullscreen_and_drag_
     );
     Ok(())
 }
+
+fn seed_r29_13_column_graph_app() -> Result<UiApp, String> {
+    let mut app = build_r10_23_workspace();
+    exec(&mut app, "sheet.createData", json!({ "sheet_id": "ds-col13", "title": "Col 13", "kind": "column", "cols": 3, "rows": 4 }))?;
+    for col in 0..3 {
+        for row in 0..4 {
+            exec(
+                &mut app,
+                "table.setCell",
+                json!({ "sheet_id": "ds-col13", "row": row, "col": col, "value": 10.0 + (col as f64) * 3.0 + (row as f64) }),
+            )?;
+        }
+    }
+    exec(&mut app, "graph.create", json!({ "sheet_id": "gs-col13", "data_sheet_id": "ds-col13", "title": "Col 13 Graph" }))?;
+    select_sheet(&mut app, "gs-col13")?;
+    app.sync_views();
+    Ok(app)
+}
+
+fn count_inline_graph_cards(drv: &EguiHumanPathDriver<'_, ShellTestState>) -> usize {
+    drv.frame_meta().entries.iter().filter(|e| e.widget_id.starts_with("toolbar.graph_type.card.") && e.clipped_rect.is_positive()).count()
+}
+
+#[test]
+fn r29_13_graph_sheet_gallery_responsive_degradation() -> TestRes {
+    let app = seed_r29_13_column_graph_app()?;
+
+    // 1. Wide (1440x600 & 1280x800) in English and German: 6 inline thumbnails + More… + Palette, zero overflow.
+    for (locale, vw, vh) in [("en", 1440.0, 600.0), ("de", 1440.0, 600.0), ("en", 1280.0, 800.0), ("de", 1280.0, 800.0)] {
+        let driver = ShellFixture::driver_for_locale(app.clone(), locale, 1.0, vw, vh);
+        assert_clean_parity(&driver, &format!("r29.13 wide {locale} {vw}x{vh}"))?;
+        assert_eq!(count_inline_graph_cards(&driver), 6, "expected 6 gallery thumbnails at {locale} {vw}x{vh}");
+        assert!(has_widget(&driver, "toolbar.graph_type"), "expected More… button at {locale} {vw}x{vh}");
+        assert!(has_widget(&driver, "toolbar.graph_palette"), "expected Palette button at {locale} {vw}x{vh}");
+        assert!(!has_widget(&driver, "toolbar.overflow"), "expected zero toolbar overflow at {locale} {vw}x{vh}");
+    }
+
+    // 2. Intermediate width (~1024x700): degrades from 6 thumbnails to 3 thumbnails before labels drop or actions overflow.
+    {
+        let driver = ShellFixture::driver_for_locale(app.clone(), "en", 1.0, 1024.0, 700.0);
+        assert_clean_parity(&driver, "r29.13 medium 1024x700")?;
+        assert_eq!(count_inline_graph_cards(&driver), 3, "expected 3 gallery thumbnails at 1024x700");
+        assert!(has_widget(&driver, "toolbar.graph_type"));
+        assert!(!has_widget(&driver, "toolbar.overflow"), "actions must not spill to overflow while gallery shrinks");
+    }
+
+    // 3. Narrow 640x420 (en & de) and 1280x800 physical @ ui_scale 2.0 (= 640x400 logical in de): shrinks to single picker button cleanly.
+    for (locale, vw, vh, scale) in [("en", 640.0, 420.0, 1.0), ("de", 640.0, 420.0, 1.0), ("de", 640.0, 400.0, 2.0)] {
+        let driver = ShellFixture::driver_for_locale(app.clone(), locale, scale, vw, vh);
+        assert_clean_parity(&driver, &format!("r29.13 narrow {locale} {vw}x{vh}@{scale}"))?;
+        assert_eq!(count_inline_graph_cards(&driver), 0, "expected single picker button at {locale} {vw}x{vh}@{scale}");
+        assert!(has_widget(&driver, "toolbar.graph_type"), "single picker button must remain visible");
+        assert!(has_widget(&driver, "toolbar.graph_palette"), "Palette button must remain visible");
+        assert!(!has_widget(&driver, "toolbar.overflow"), "actions should stay visible without overflow at {locale} {vw}x{vh}@{scale}");
+    }
+
+    // 4. 1280x800 logical points at ui_scale 2.0 in German passes overlap/ellipsizing/overflow checks cleanly.
+    let driver = ShellFixture::driver_for_locale(app, "de", 2.0, 1280.0, 800.0);
+    assert_clean_parity(&driver, "r29.13 logical 1280x800 ui_scale=2.0 de")?;
+    assert!(!has_widget(&driver, "toolbar.overflow"), "logical 1280x800@2x de must not overflow");
+    Ok(())
+}
+
+#[test]
+fn r29_13_graph_sheet_galleries_interaction_and_palette_popover() -> TestRes {
+    use curvebook_doc::{GraphKind, GraphicalDataObject};
+    use curvebook_palette::PaletteId;
+
+    let app = seed_r29_13_column_graph_app()?;
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+    driver.click_widget_id("toolbar.graph_type.card.col.box_whisker")?;
+    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None));
+    let gs = driver.state().app.document().graph_sheet(&SheetId::from("gs-col13")).ok_or("missing gs-col13")?;
+    assert!(matches!(gs.spec.series.first().map(|s| &s.gdo), Some(GraphicalDataObject::BoxAndWhisker { .. })));
+
+    let undo_before = driver.state().app.session().undo_depth();
+    driver.click_widget_id("toolbar.graph_type.card.col.box_whisker")?;
+    assert_eq!(driver.state().app.session().undo_depth(), undo_before, "I3.5: re-clicking active gallery card must not push undo step");
+
+    // Palette opens Tier-2 popover gallery and switches colour scheme.
+    driver.click_widget_id("toolbar.graph_palette")?;
+    assert_clean_parity(&driver, "r29.13 palette popover open")?;
+    assert!(has_widget(&driver, "popup.toolbar.palette"));
+    assert!(has_widget(&driver, "toolbar.palette_gallery.card.PaulTolBright"));
+    driver.click_widget_id("toolbar.palette_gallery.card.PaulTolBright")?;
+    assert!(!has_widget(&driver, "popup.toolbar.palette"), "selecting scheme must close popover");
+    let gs2 = driver.state().app.document().graph_sheet(&SheetId::from("gs-col13")).ok_or("missing gs-col13")?;
+    assert_eq!(gs2.spec.palette, PaletteId::PaulTolBright);
+
+    // Re-open Palette and dismiss with Escape.
+    driver.click_widget_id("toolbar.graph_palette")?;
+    assert!(has_widget(&driver, "popup.toolbar.palette"));
+    driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!has_widget(&driver, "popup.toolbar.palette"), "Escape must dismiss Palette popover");
+
+    // Clicking More… opens Change Graph Type dialog.
+    driver.click_widget_id("toolbar.graph_type")?;
+    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::ChangeGraphType { .. }));
+    assert_eq!(driver.state().app.document().graph_sheet(&SheetId::from("gs-col13")).ok_or("missing gs-col13")?.spec.kind, GraphKind::Column);
+    Ok(())
+}

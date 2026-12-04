@@ -316,18 +316,18 @@ Owner: jsture · Status: done · Was: desktop look review 2026-12-04 · Depends 
 - [x] Update `top_chrome_height_for_host` and its tests, the §9.4 layout checks at all window sizes, and the specimen. Delete deviation row **D10** (`design-language.md` §13).
 
 ### R29.13 Galleries for graph type and colour scheme
-Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.9`](#r299-a-fixed-action-strip-with-icon-and-label-actions) · Gate: none · Est. note: 10–16 h
+Owner: jsture · Status: done · Was: desktop look review 2026-12-04 · Depends on: [`R29.9`](#r299-a-fixed-action-strip-with-icon-and-label-actions) · Gate: none · Est. note: 10–16 h
 
 **Why.** A row of small previews (here, graph thumbnails rendered from the user's own data) reads as finished and lets the user choose by sight. Choosing a graph type through a text button that opens a dialog does neither.
 
 **Files:** `crates/ui-egui/src/egui_shell/top_chrome.rs`, a `ui_kit` gallery builder, the existing `Change Graph Type` thumbnail rendering, `crates/ui-egui/tests/ui_shell_suite/duplicate_controls.rs`, the user manual's graph pages.
 
-- [ ] Add a `ui_kit` gallery builder (§7 **Gallery**): up to six thumbnail cards in a recessed well with a trailing **More…**. Selection uses `active_bg` plus a `1 pt` accent outline; the row is keyboard-operable and every thumbnail has an accessible name.
-- [ ] On `GraphSheet`, replace the **Graph Type** action with a gallery of the types valid for the sheet's data, drawn from the same thumbnail renderer as the **Change Graph Type** dialog. **More…** opens that dialog. This is the action strip's only inline gallery.
-- [ ] Make **Palette** open a popover gallery of colour schemes (same builder, tier 2 floating card), not a second inline gallery.
-- [ ] Make the inline gallery degrade as `design-language.md` §7 **Gallery** says: six thumbnails, then three, then a single picker button, before action labels drop or any action moves into `⋯`. Check at `1280 × 800`, `1440 × 600` and `640 × 420`, in German, and at `ui_scale 2.0`.
-- [ ] Keep one home per action: the gallery *is* the toolbar's graph-type control, so `duplicate_controls.rs` stays green without a new exemption.
-- [ ] Add a human-path `WorkflowRun` test that changes graph type through the gallery and verifies the result against a headless oracle. Update the manual's wording.
+- [x] Add a `ui_kit` gallery builder (§7 **Gallery**): up to six thumbnail cards in a recessed well with a trailing **More…**. Selection uses `active_bg` plus a `1 pt` accent outline; the row is keyboard-operable and every thumbnail has an accessible name.
+- [x] On `GraphSheet`, replace the **Graph Type** action with a gallery of the types valid for the sheet's data, drawn from the same thumbnail renderer as the **Change Graph Type** dialog. **More…** opens that dialog. This is the action strip's only inline gallery.
+- [x] Make **Palette** open a popover gallery of colour schemes (same builder, tier 2 floating card), not a second inline gallery.
+- [x] Make the inline gallery degrade as `design-language.md` §7 **Gallery** says: six thumbnails, then three, then a single picker button, before action labels drop or any action moves into `⋯`. Check at `1280 × 800`, `1440 × 600` and `640 × 420`, in German, and at `ui_scale 2.0`.
+- [x] Keep one home per action: the gallery *is* the toolbar's graph-type control, so `duplicate_controls.rs` stays green without a new exemption.
+- [x] Add a human-path `WorkflowRun` test that changes graph type through the gallery and verifies the result against a headless oracle. Update the manual's wording.
 
 ### R29.14 Close-out: screenshots, step counts and visual review
 Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.1`](#r291-graphs-open-fitted-to-their-pane-and-the-zoom-readout-tells-the-truth)–[`R29.13`](#r2913-galleries-for-graph-type-and-colour-scheme), [`R29.15`](#r2915-three-platform-renders-for-every-visual-change) · Gate: none · Est. note: 4–6 h

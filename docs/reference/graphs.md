@@ -10,7 +10,7 @@ CurveBook compiles every graph and multi-panel page layout into a single device-
 
 ## Graph families and accepted table types {#graph-families}
 
-CurveBook provides nine graph families. Each family accepts specific kinds of data tables or results sheets:
+CurveBook provides nine graph families. On any graph sheet, you can switch between compatible representations from the toolbar's graph-type gallery (or click **More…** / **Graph › Change Graph Type…** for the full catalog and error-bar options). Each family accepts specific kinds of data tables or results sheets:
 
 | Graph family | Accepted sources | Built-in representations |
 |---|---|---|
@@ -102,7 +102,7 @@ Every axis can be split into 1 to 3 contiguous range segments. Each segment has 
 
 ## Colour palettes, colormaps and CVD preview {#palettes-and-cvd}
 
-- **Qualitative scientific palettes:** Okabe–Ito (the default, an 8-colour palette that is safe for colour vision deficiency), Paul Tol Bright, Paul Tol Muted, Paul Tol High Contrast, Paul Tol Vibrant, and Monochrome Print.
+- **Qualitative scientific palettes:** Okabe–Ito (the default, an 8-colour palette that is safe for colour vision deficiency), Paul Tol Bright, Paul Tol Muted, Paul Tol High Contrast, Paul Tol Vibrant, and Monochrome Print. Switch schemes from **Palette** on the toolbar or from the **Data** tab of the Graph Inspector.
 - **Continuous colormaps:** Viridis, Cividis, Plasma, Diverging Blue–Red, and Grayscale are perceptually uniform ramps interpolated in Oklab. Custom ramps accept up to 256 stops, and discrete sampling accepts up to 4,096 samples.
 - **Live CVD and grayscale preview:** The canvas viewport applies the Machado (2009) deuteranopia, protanopia, and tritanopia matrices and a grayscale-print matrix (`"grayscale"`). The preview does not change stored figure colours or exported vector files.
 

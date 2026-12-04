@@ -8,18 +8,24 @@ use egui::{Color32, CornerRadius, FontId, Id, Key, Modifiers, Order, Pos2, Rect,
 use serde_json::{Value, json};
 
 use crate::UiApp;
-use crate::dialogs_canvas::{ActiveDialog, SplitWorkspaceState};
+use crate::dialogs_canvas::{ActiveDialog, ChangeGraphTypeState, GraphTypeOption, SplitWorkspaceState};
 use crate::egui_shell::command_palette::{commit_unified_search_item, paint_inline_ghost_completion, paint_unified_search_row_content};
+use crate::egui_shell::graph_modals::{active_graph_type_option_id, paint_graph_type_thumbnail};
 use crate::egui_shell::icons::{ICON_INLINE_PT, ICON_TEXT_PT, ICON_TOOLBAR_PT, IconId, IconWeight, paint_icon_at};
 use crate::egui_shell::inspect_bridge::HybridCoexistenceDecision;
-use crate::egui_shell::top_bar_fit::{ActionStripSlot, SearchVisibility, UnifiedToolbarFitInput, fit_unified_toolbar};
+use crate::egui_shell::top_bar_fit::{
+    ActionStripSlot, InlineGalleryFitSpec, InlineGalleryMode, SearchVisibility, UnifiedToolbarFitInput, fit_unified_toolbar_with_gallery,
+};
+use crate::egui_shell::trailing_studio::{apply_graph_palette_intent, graph_palette_short_label};
 use crate::egui_shell::ui_kit::{
-    ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, ButtonRole, InteractiveChromeSpec, LinkButtonSpec, ToolbarActionSpec,
-    TooltipSpec, action_menu_popup, control_stroke, egui_button, link_button, measure_toolbar_action_width, paint_interactive_chrome_with_focus,
-    show_tooltip, show_tooltip_for_control, toolbar_action_button,
+    ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, ButtonRole, GalleryItemSpec, GalleryMoreSpec, GalleryWellSpec,
+    InteractiveChromeSpec, LinkButtonSpec, PopoverGallerySpec, ToolbarActionSpec, TooltipSpec, action_menu_popup, control_stroke, egui_button,
+    link_button, measure_inline_gallery_width, measure_toolbar_action_width, paint_interactive_chrome_with_focus, paint_rect_snapped,
+    popover_gallery, render_gallery_well, show_tooltip, show_tooltip_for_control, toolbar_action_button,
 };
 use crate::egui_shell::{
     ActionRank, FrameInspectEntryInput, FrameInspectMeta, FrameInspectNodeMeta, PendingUiIntents, ResponsiveShellLayout, Tokens, UiIntent,
+    rgba8_to_color32,
 };
 use crate::i18n::{LOCALES, locale_picker_label, normalize_locale};
 use crate::inspect::ZLayer;
@@ -31,6 +37,7 @@ use crate::menus::{
 use crate::search_engine::{SearchRecents, UnifiedSearchAction, compute_ghost_completion, query_unified};
 use crate::tr;
 use curvebook_doc::{AnalysisKind, InfoSheet, MultivariateSpec, SheetId, TableArchetype};
+use curvebook_palette::PaletteId;
 
 fn next_unused_constant_name(info: &InfoSheet) -> String {
     for idx in 1usize.. {
@@ -183,6 +190,7 @@ pub fn collect_in_window_menu_sections(app: &UiApp) -> Vec<InWindowMenuSectionPa
 pub struct TopChromeEguiState {
     pub split_menu_open: bool,
     pub overflow_menu_open: bool,
+    pub palette_gallery_open: bool,
     pub active_in_window_menu: Option<String>,
     pub search_query: String,
     pub search_dropdown_open: bool,
@@ -195,6 +203,7 @@ impl TopChromeEguiState {
     fn close_all_popups(&mut self) {
         self.split_menu_open = false;
         self.overflow_menu_open = false;
+        self.palette_gallery_open = false;
         self.active_in_window_menu = None;
         self.search_dropdown_open = false;
     }
@@ -202,6 +211,7 @@ impl TopChromeEguiState {
     fn close_menus_keep_search(&mut self) {
         self.split_menu_open = false;
         self.overflow_menu_open = false;
+        self.palette_gallery_open = false;
         self.active_in_window_menu = None;
     }
 }
@@ -281,6 +291,7 @@ struct Tier1BarInput<'a> {
 struct Tier1Anchors {
     split: Option<Rect>,
     search_capsule: Option<Rect>,
+    palette_gallery: Option<Rect>,
 }
 
 #[derive(Default)]
@@ -460,6 +471,9 @@ pub fn render_top_chrome(
     if tier2_overflow.items.is_empty() {
         state.overflow_menu_open = false;
     }
+    if detect_tier2_context(app) != Tier2SheetContext::GraphSheet {
+        state.palette_gallery_open = false;
+    }
 
     let popup_ctx = Tier1PopupsInput { app, tokens, enabled, search_recents: ctx_in.search_recents };
     if state.search_dropdown_open
@@ -473,6 +487,12 @@ pub fn render_top_chrome(
     {
         render_split_preset_popup(ui.ctx(), &popup_ctx, state, anchor, meta, intents);
     }
+    if state.palette_gallery_open
+        && enabled
+        && let Some(anchor) = tier1_anchors.palette_gallery
+    {
+        render_palette_gallery_popup(ui.ctx(), &popup_ctx, state, anchor, meta, intents);
+    }
     if state.overflow_menu_open
         && let Some(anchor) = tier2_overflow.anchor
         && !tier2_overflow.items.is_empty()
@@ -480,7 +500,11 @@ pub fn render_top_chrome(
         render_tier2_overflow_popup(ui.ctx(), &popup_ctx, state, &tier2_overflow.items, anchor, meta, intents);
     }
 
-    report.menu_popup_open = state.active_in_window_menu.is_some() || state.split_menu_open || state.overflow_menu_open || state.search_dropdown_open;
+    report.menu_popup_open = state.active_in_window_menu.is_some()
+        || state.split_menu_open
+        || state.overflow_menu_open
+        || state.palette_gallery_open
+        || state.search_dropdown_open;
     report
 }
 
@@ -1579,7 +1603,7 @@ fn render_tier2_overflow_popup(
         .map(|(act, (wid, sc))| {
             ActionMenuEntry::Item(
                 ActionMenuItem::button_item(wid, &act.label)
-                    .command_id(Some(&act.command_id))
+                    .command_id((!act.command_id.is_empty()).then_some(act.command_id.as_str()))
                     .shortcut((!sc.is_empty()).then_some(sc.as_str()))
                     .tooltip((!act.tooltip.is_empty()).then_some(act.tooltip.as_str()))
                     .enabled(act.enabled)
@@ -1606,10 +1630,143 @@ fn render_tier2_overflow_popup(
         && let Some(act) = items.get(hit)
         && act.enabled
     {
-        emit_tier2_action_intent(act, intents);
+        if act.widget_id == "toolbar.graph_palette" {
+            intents.push_ui("ui.inspector.open", json!({}));
+        } else {
+            emit_tier2_action_intent(act, intents);
+        }
         state.overflow_menu_open = false;
     } else if !input.enabled || out.dismissed {
         state.overflow_menu_open = false;
+    }
+}
+
+fn resolve_graph_type_gallery_options(app: &UiApp) -> Option<(SheetId, &'static str, Vec<&'static GraphTypeOption>)> {
+    if detect_tier2_context(app) != Tier2SheetContext::GraphSheet {
+        return None;
+    }
+    let doc = app.document();
+    let gs_id = doc.active_sheet_id.as_ref()?;
+    let gs = doc.graph_sheet(gs_id)?;
+    let mut cgt = ChangeGraphTypeState::default();
+    cgt.open_for_graph(gs, doc);
+    let active_id = active_graph_type_option_id(gs);
+    let options = cgt.recommended_options();
+    if options.is_empty() {
+        return None;
+    }
+    Some((gs.id.clone(), active_id, options))
+}
+
+fn visible_gallery_slice(options: &[&'static GraphTypeOption], active_id: &str, max_cards: usize) -> Vec<&'static GraphTypeOption> {
+    let cap = max_cards.min(options.len());
+    let mut shown: Vec<&'static GraphTypeOption> = options.iter().copied().take(cap).collect();
+    if cap > 0
+        && !shown.iter().any(|o| o.id == active_id)
+        && let Some(active_opt) = options.iter().copied().find(|o| o.id == active_id)
+        && let Some(last) = shown.last_mut()
+    {
+        *last = active_opt;
+    }
+    shown
+}
+
+fn palette_popover_caption(locale: &str, pal: PaletteId) -> &'static str {
+    match pal {
+        PaletteId::PaulTolHighContrast => "Tol HC",
+        PaletteId::PaulTolVibrant => "Tol Vibrant",
+        _ => graph_palette_short_label(locale, pal),
+    }
+}
+
+fn render_palette_gallery_popup(
+    ctx: &egui::Context,
+    input: &Tier1PopupsInput<'_>,
+    state: &mut TopChromeEguiState,
+    anchor: Rect,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let doc = input.app.document();
+    let Some(gs_id) = doc.active_sheet_id.as_ref() else {
+        state.palette_gallery_open = false;
+        return;
+    };
+    let Some(gs) = doc.graph_sheet(gs_id) else {
+        state.palette_gallery_open = false;
+        return;
+    };
+    let tokens = input.tokens;
+    let m = tokens.metrics;
+    let locale = tokens.locale;
+    let wids: Vec<String> = PaletteId::ALL.iter().map(|pal| format!("toolbar.palette_gallery.card.{pal:?}")).collect();
+    let items: Vec<GalleryItemSpec<'_>> = PaletteId::ALL
+        .iter()
+        .zip(wids.iter())
+        .map(|(&pal, wid)| GalleryItemSpec {
+            widget_id: wid.as_str(),
+            accessible_name: pal.label(),
+            caption: Some(palette_popover_caption(locale, pal)),
+            tooltip: Some(pal.label()),
+            selected: gs.spec.palette == pal,
+            enabled: input.enabled,
+            disabled_reason: modal_reason(input.enabled),
+            command_id: Some("graph.setSpec"),
+            value: Some(json!({ "sheet_id": gs.id.as_str(), "palette": pal })),
+        })
+        .collect();
+
+    let card_w = m.min_toolbar_target_pt * 3.0 + m.space_md;
+    let card_h = m.action_strip_h - m.space_xs;
+    let out = popover_gallery(
+        ctx,
+        tokens,
+        Some(meta),
+        &PopoverGallerySpec {
+            area_id: Id::unique("egui_shell.toolbar.palette_gallery_popup"),
+            container_widget_id: "popup.toolbar.palette",
+            container_label: tr(locale, "inspector.graph.palette"),
+            anchor,
+            well: GalleryWellSpec {
+                gallery_id: "toolbar.palette_gallery",
+                card_size: Vec2::new(card_w, card_h),
+                max_columns: Some(3),
+                z_layer: ZLayer::DropdownMenu,
+                action_rank: None,
+                well_height: None,
+                well_padding: Vec2::new(m.space_xs, m.space_xs),
+                card_gap: m.space_xs,
+                outer_radius_pt: m.radius_lg,
+                more: None,
+                more_width: None,
+            },
+        },
+        &items,
+        |painter, rect, idx, _selected| {
+            let Some(&pal) = PaletteId::ALL.get(idx) else {
+                return;
+            };
+            let swatch_count = 5usize;
+            let bar_gap = m.space_xxs;
+            let bar_w = ((rect.width() - bar_gap * ((swatch_count - 1) as f32)) / (swatch_count as f32)).max(m.space_xs);
+            for s_idx in 0..swatch_count {
+                let x0 = rect.left() + (s_idx as f32) * (bar_w + bar_gap);
+                let sw_rect = Rect::from_min_size(Pos2::new(x0, rect.top()), Vec2::new(bar_w, rect.height()));
+                let col = rgba8_to_color32(pal.color_at(s_idx).with_alpha(255));
+                paint_rect_snapped(painter, sw_rect, CornerRadius::same(m.radius_sm), col, Stroke::NONE, StrokeKind::Inside);
+            }
+        },
+    );
+
+    if let Some(hit) = out.clicked_index
+        && let Some(&pal) = PaletteId::ALL.get(hit)
+    {
+        if gs.spec.palette != pal {
+            apply_graph_palette_intent(gs, pal, intents);
+        }
+        state.palette_gallery_open = false;
+    } else if !input.enabled || out.dismissed {
+        state.palette_gallery_open = false;
     }
 }
 
@@ -1923,6 +2080,97 @@ fn render_macos_top_strip(
     }
 }
 
+struct InlineGraphGalleryCtx<'a> {
+    act: &'a Tier2ActionSpec,
+    gs_id: &'a curvebook_doc::SheetId,
+    active_id: &'static str,
+    all_opts: &'a [&'static GraphTypeOption],
+    max_cards: usize,
+    more_label: &'a str,
+    tile_h: f32,
+    card_w: f32,
+    card_h: f32,
+}
+
+fn render_inline_graph_type_gallery(
+    ui: &mut egui::Ui,
+    input: Tier1BarInput<'_>,
+    state: &mut TopChromeEguiState,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+    gal: InlineGraphGalleryCtx<'_>,
+) {
+    let Tier1BarInput { app, ctx_in, enabled } = input;
+    let tokens = ctx_in.tokens;
+    let shown = visible_gallery_slice(gal.all_opts, gal.active_id, gal.max_cards);
+    let wids: Vec<String> = shown.iter().map(|opt| format!("toolbar.graph_type.card.{}", opt.id)).collect();
+    let items: Vec<GalleryItemSpec<'_>> = shown
+        .iter()
+        .zip(wids.iter())
+        .map(|(opt, wid)| GalleryItemSpec {
+            widget_id: wid.as_str(),
+            accessible_name: opt.label,
+            caption: None,
+            tooltip: Some(opt.subtitle),
+            selected: opt.id == gal.active_id,
+            enabled,
+            disabled_reason: modal_reason(enabled),
+            command_id: Some("graph.setKind"),
+            value: Some(json!({ "sheet_id": gal.gs_id.as_str(), "option_id": opt.id })),
+        })
+        .collect();
+    let gal_out = render_gallery_well(
+        ui,
+        tokens,
+        Some(meta),
+        &GalleryWellSpec {
+            gallery_id: "toolbar.graph_type_gallery",
+            card_size: Vec2::new(gal.card_w, gal.card_h),
+            max_columns: None,
+            z_layer: ZLayer::Workspace,
+            action_rank: Some(gal.act.rank),
+            well_height: Some(gal.tile_h),
+            well_padding: Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xxs),
+            card_gap: tokens.metrics.space_xxs,
+            outer_radius_pt: tokens.metrics.radius_lg,
+            more: Some(GalleryMoreSpec {
+                widget_id: "toolbar.graph_type",
+                label: gal.more_label,
+                accessible_name: tr(&app.locale, "cmd.ui.changeGraphType.open"),
+                tooltip: (!gal.act.tooltip.is_empty()).then_some(gal.act.tooltip.as_str()),
+                command_id: Some("ui.changeGraphType.open"),
+                enabled: gal.act.enabled,
+                disabled_reason: gal.act.disabled_reason.as_deref(),
+            }),
+            more_width: None,
+        },
+        &items,
+        |painter, rect, card_idx, _sel| {
+            if let Some(opt) = shown.get(card_idx) {
+                paint_graph_type_thumbnail(painter, rect, opt.thumbnail, tokens, false);
+            }
+        },
+    );
+    if let Some(hit) = gal_out.clicked_index
+        && let Some(opt) = shown.get(hit)
+    {
+        state.close_all_popups();
+        if opt.id != gal.active_id
+            && let Some(gs) = app.document().graph_sheet(gal.gs_id)
+        {
+            let mut cgt = ChangeGraphTypeState::default();
+            cgt.open_for_graph(gs, app.document());
+            cgt.selected_option_id = opt.id.to_owned();
+            for intent in cgt.commit_intents(app.document()) {
+                intents.push_engine(&intent.command_id, intent.params);
+            }
+        }
+    } else if gal_out.more_clicked {
+        state.close_all_popups();
+        emit_tier2_action_intent(gal.act, intents);
+    }
+}
+
 fn render_unified_toolbar(
     ui: &mut egui::Ui,
     input: Tier1BarInput<'_>,
@@ -1941,6 +2189,10 @@ fn render_unified_toolbar(
     let overflow_btn_w = icon_tile_w;
     let anchors_in_action_card = !ctx_in.host_draws_menu_bar;
     let actions = collect_tier2_actions(app, enabled, ctx_in.has_pending_edit, ctx_in.layout, ctx_in.layout_dpi, anchors_in_action_card);
+    let graph_gallery = resolve_graph_type_gallery_options(app);
+    let more_label = tr(&app.locale, "toolbar.more_ellipsis");
+    let gallery_card_w = icon_pt + tokens.metrics.space_xl;
+    let gallery_card_h = (tile_h - tokens.metrics.space_xxs * 2.0).max(icon_pt);
 
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
@@ -1960,7 +2212,11 @@ fn render_unified_toolbar(
 
         let mut slots = Vec::with_capacity(actions.len());
         let mut labelled_widths = Vec::with_capacity(actions.len());
-        for act in &actions {
+        let mut gallery_slot_idx = None;
+        for (idx, act) in actions.iter().enumerate() {
+            if act.widget_id == "toolbar.graph_type" {
+                gallery_slot_idx = Some(idx);
+            }
             let is_anchor_icon = act.widget_id == "toolbar.undo" || act.widget_id == "toolbar.redo";
             let (labelled_width_pt, icon_only_width_pt) = if is_anchor_icon {
                 (icon_pt, icon_pt)
@@ -1977,19 +2233,35 @@ fn render_unified_toolbar(
         } else {
             (0.0, 0.0, 0.0, 0.0)
         };
-        let fit = fit_unified_toolbar(&UnifiedToolbarFitInput {
-            total_room_pt,
-            gap_pt: gap,
-            overflow_btn_w_pt: overflow_btn_w,
-            min_target_w_pt: icon_pt,
-            max_visible: actions.len().max(12),
-            right_field_group_w_pt,
-            right_icon_group_w_pt,
-            right_icon_only_w_pt,
-            flex_gap_pt,
-            group_divider_w_pt,
-            slots: &slots,
+        let gallery_fit = graph_gallery.as_ref().zip(gallery_slot_idx).map(|((_, _, opts), slot_index)| {
+            let six_count = opts.len().min(6);
+            let three_count = opts.len().min(3);
+            InlineGalleryFitSpec {
+                slot_index,
+                item_count: six_count,
+                six_cards_width_pt: measure_inline_gallery_width(ui.painter(), tokens, six_count, gallery_card_w, Some(more_label)),
+                three_cards_width_pt: measure_inline_gallery_width(ui.painter(), tokens, three_count, gallery_card_w, Some(more_label)),
+                picker_labelled_width_pt: labelled_widths[slot_index],
+                picker_icon_width_pt: icon_tile_w,
+            }
         });
+
+        let fit = fit_unified_toolbar_with_gallery(
+            &UnifiedToolbarFitInput {
+                total_room_pt,
+                gap_pt: gap,
+                overflow_btn_w_pt: overflow_btn_w,
+                min_target_w_pt: icon_pt,
+                max_visible: actions.len().max(12),
+                right_field_group_w_pt,
+                right_icon_group_w_pt,
+                right_icon_only_w_pt,
+                flex_gap_pt,
+                group_divider_w_pt,
+                slots: &slots,
+            },
+            gallery_fit,
+        );
 
         let mut prev_group: Option<u8> = None;
         for &idx in &fit.ranked.visible_indices {
@@ -2000,36 +2272,79 @@ fn render_unified_toolbar(
                 paint_toolbar_divider(ui, tokens, tile_h);
             }
             prev_group = Some(act.group);
-            let clicked = if act.widget_id == "toolbar.undo" || act.widget_id == "toolbar.redo" {
-                render_undo_redo_icon_button(ui, tokens, meta, act, act.widget_id == "toolbar.redo").clicked() && act.enabled
-            } else {
-                let role = if act.rank == ActionRank::Primary && act.enabled { ButtonRole::Primary } else { ButtonRole::Ghost };
-                let width = if fit.show_labels { labelled_widths[idx] } else { icon_tile_w };
-                toolbar_action_button(
+            if act.widget_id == "toolbar.graph_type"
+                && matches!(fit.gallery_mode, InlineGalleryMode::SixCards | InlineGalleryMode::ThreeCards)
+                && let Some((gs_id, active_id, all_opts)) = graph_gallery.as_ref()
+            {
+                let max_cards = match fit.gallery_mode {
+                    InlineGalleryMode::SixCards => 6,
+                    InlineGalleryMode::ThreeCards => 3,
+                    _ => 0,
+                };
+                render_inline_graph_type_gallery(
                     ui,
-                    tokens,
-                    Some(meta),
-                    ToolbarActionSpec {
-                        widget_id: &act.widget_id,
-                        command_id: Some(&act.command_id),
-                        icon: act.icon,
-                        label: &act.label,
-                        tooltip: (!act.tooltip.is_empty()).then_some(act.tooltip.as_str()),
-                        tooltip_title: None,
-                        shortcut: (!act.shortcut.is_empty()).then_some(act.shortcut.as_str()),
-                        disabled_reason: act.disabled_reason.as_deref(),
-                        role,
-                        selected: act.primary,
-                        enabled: act.enabled,
-                        show_label: fit.show_labels,
-                        width,
-                        height: tile_h,
-                        action_rank: Some(act.rank),
+                    input,
+                    state,
+                    meta,
+                    intents,
+                    InlineGraphGalleryCtx {
+                        act,
+                        gs_id,
+                        active_id,
+                        all_opts,
+                        max_cards,
+                        more_label,
+                        tile_h,
+                        card_w: gallery_card_w,
+                        card_h: gallery_card_h,
                     },
-                )
-                .1
-            };
-            if clicked {
+                );
+                continue;
+            }
+            if act.widget_id == "toolbar.undo" || act.widget_id == "toolbar.redo" {
+                let clicked = render_undo_redo_icon_button(ui, tokens, meta, act, act.widget_id == "toolbar.redo").clicked() && act.enabled;
+                if clicked {
+                    state.close_all_popups();
+                    emit_tier2_action_intent(act, intents);
+                }
+                continue;
+            }
+            let is_palette = act.widget_id == "toolbar.graph_palette";
+            let role = if act.rank == ActionRank::Primary && act.enabled { ButtonRole::Primary } else { ButtonRole::Ghost };
+            let width = if fit.show_labels { labelled_widths[idx] } else { icon_tile_w };
+            let selected = if is_palette { state.palette_gallery_open } else { act.primary };
+            let (resp_opt, clicked) = toolbar_action_button(
+                ui,
+                tokens,
+                Some(meta),
+                ToolbarActionSpec {
+                    widget_id: &act.widget_id,
+                    command_id: (!act.command_id.is_empty()).then_some(act.command_id.as_str()),
+                    icon: act.icon,
+                    label: &act.label,
+                    tooltip: (!act.tooltip.is_empty()).then_some(act.tooltip.as_str()),
+                    tooltip_title: None,
+                    shortcut: (!act.shortcut.is_empty()).then_some(act.shortcut.as_str()),
+                    disabled_reason: act.disabled_reason.as_deref(),
+                    role,
+                    selected,
+                    enabled: act.enabled,
+                    show_label: fit.show_labels,
+                    width,
+                    height: tile_h,
+                    action_rank: Some(act.rank),
+                },
+            );
+            if is_palette {
+                if let Some(resp) = resp_opt {
+                    anchors.palette_gallery = Some(resp.rect);
+                }
+                if clicked {
+                    let next = !state.palette_gallery_open;
+                    state.close_all_popups();
+                    state.palette_gallery_open = next;
+                }
+            } else if clicked {
                 state.close_all_popups();
                 emit_tier2_action_intent(act, intents);
             }
@@ -2356,6 +2671,14 @@ fn collect_tier2_actions(
                 modal_enabled,
                 false,
             ));
+            let mut palette_act = make_ui_action(
+                app,
+                Tier2ActionInput::new("toolbar.graph_palette", IconId::Palette, tr(locale, "inspector.graph.palette"), "", modal_enabled)
+                    .group(GROUP_CONTEXTUAL),
+            );
+            palette_act.rank = ActionRank::Secondary;
+            palette_act.tooltip = tr(locale, "studio.tip.palette_choose").to_owned();
+            actions.push(palette_act);
             // R27.3: Hide toolbar Format only while the expanded Graph Inspector is already showing
             // formatting for the active graph (keep it when collapsed/hidden, pinned elsewhere, or brushing).
             let inspector_shows_active_graph_format = layout.trailing_visible
@@ -2374,7 +2697,7 @@ fn collect_tier2_actions(
                     false,
                 ));
             }
-            // I4.1: Export Figure… is primary on GraphSheet; Graph Type remains a normal action until R29.13.
+            // I4.1: Export Figure… is primary on GraphSheet; Graph Type renders as inline gallery (`R29.13`).
             actions.push(ui_act(
                 "toolbar.export_figure",
                 IconId::Export,

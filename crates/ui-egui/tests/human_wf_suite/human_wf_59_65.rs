@@ -13,7 +13,7 @@ use curvebook_doc::{
     GroupedArrangement, GroupedTable, HeatmapColumnLabelAngle, LayoutItem, NestedTable, ProjectDocument, RectPt, RepeatedMeasuresDesign,
     ReplicateLineMode, ResultStatus, SheetId, SubcolumnMode, TableArchetype, TickDirection, TickLabelFormat, XyTable,
 };
-use curvebook_palette::LineDashStyle;
+use curvebook_palette::{LineDashStyle, PaletteId};
 use curvebook_svg::{SvgExportOptions, render_svg};
 use curvebook_testkit::wf_extended_datasets::{
     wf59_paired_before_after_and_inset, wf60_subset_linear_with_outliers_xy, wf61_multivariate_biomarker_grouped, wf62_five_design_trial,
@@ -1532,5 +1532,94 @@ fn r29_9_human_action_strip_no_jumps_and_disabled_reasons() -> TestRes {
         LiveEditTarget::sheet_grid_cell(xy_id, 4, 0, 0, "65.0"),
         vec![LiveEditExpectation::scalar_changed(fit_id, "Slope", None, 0.1), LiveEditExpectation::graph_svg_changed(graph_id)],
     )?;
+    run.finish()
+}
+
+#[test]
+fn r29_13_human_graph_type_and_palette_galleries() -> TestRes {
+    let mut run = WorkflowRun::start("R29-13");
+
+    // Stage 1: Create a 3-group Column table via Welcome Hub (auto-creates linked GraphSheet).
+    let col_id = run.create_table_via_welcome("welcome.arch.column", "R29.13 Gallery Study", &[])?;
+    let graph_id = graph_for_source(run.document(), &col_id)?;
+
+    // Stage 2: Populate Column observations via grid click + clipboard paste.
+    let titles = ["Vehicle", "LowDose", "HighDose"];
+    for (c, t) in titles.iter().enumerate() {
+        run.enter_column_title(c, t)?;
+    }
+    run.click("grid.cell.0.0.0")?;
+    run.paste_clipboard("10.2\t14.8\t24.1\n11.1\t15.5\t25.8\n9.8\t14.2\t23.4\n10.6\t16.0\t26.2")?;
+
+    // Stage 3: Switch graph type directly through the toolbar's inline gallery and switch
+    // colour scheme through the Palette popover gallery (also verifying More… opens the modal).
+    run.select_sheet(&graph_id)?;
+    run.click("toolbar.graph_type")?;
+    ensure(matches!(run.app().canvas_dialogs.active_dialog, ActiveDialog::ChangeGraphType { .. }), "More… must open Change Graph Type")?;
+    run.click("graph_type.card.col.violin")?;
+    run.commit_modal_ok()?;
+
+    run.click("toolbar.graph_type.card.col.box_whisker")?;
+    ensure(
+        run.document()
+            .graph_sheet(&graph_id)
+            .is_some_and(|g| matches!(g.spec.series.first().map(|s| &s.gdo), Some(GraphicalDataObject::BoxAndWhisker { .. }))),
+        "expected inline gallery click to switch graph to BoxAndWhisker",
+    )?;
+    let undo_after_type = run.app().session().undo_depth();
+    run.click("toolbar.graph_type.card.col.box_whisker")?;
+    ensure(run.app().session().undo_depth() == undo_after_type, "I3.5: re-clicking active gallery thumbnail must not add undo step")?;
+
+    run.click("toolbar.graph_palette")?;
+    run.click("toolbar.palette_gallery.card.PaulTolBright")?;
+    ensure(
+        run.document().graph_sheet(&graph_id).is_some_and(|g| g.spec.palette == PaletteId::PaulTolBright),
+        "expected Palette popover gallery to apply PaulTolBright",
+    )?;
+
+    // Stage 4: Verify resulting GraphSpec against a fresh headless Session oracle (D1).
+    let ref_ds = run.document().data_sheet(&col_id).ok_or("missing R29.13 source sheet")?.clone();
+    let ref_ds_id = ref_ds.id.clone();
+    run.verify_reference(
+        ReferenceSpec::for_graph(graph_id.clone(), move |sess| {
+            sess.execute("graph.create", json!({ "sheet_id": "ref-g-r29-13", "data_sheet_id": ref_ds_id.as_str(), "kind": "column" }))
+                .map_err(|e| e.to_string())?;
+            sess.execute(
+                "graph.setKind",
+                json!({ "sheet_id": "ref-g-r29-13", "option_id": "col.violin", "kind": "column", "reset_series_style": true }),
+            )
+            .map_err(|e| e.to_string())?;
+            sess.execute(
+                "graph.setKind",
+                json!({ "sheet_id": "ref-g-r29-13", "option_id": "col.box_whisker", "kind": "column", "reset_series_style": true }),
+            )
+            .map_err(|e| e.to_string())?;
+            let after_kind = sess.document().graph_sheet(&SheetId::new("ref-g-r29-13")).ok_or("missing ref graph")?;
+            let mut next_series = after_kind.spec.series.clone();
+            for (i, s) in next_series.iter_mut().enumerate() {
+                let c = PaletteId::PaulTolBright.color_at(i);
+                if let GraphicalDataObject::BoxAndWhisker { fill_color, stroke_color, .. } = &mut s.gdo {
+                    *fill_color = c.with_alpha(180);
+                    *stroke_color = c;
+                }
+            }
+            sess.execute("graph.setSpec", json!({ "sheet_id": "ref-g-r29-13", "spec": { "palette": "PaulTolBright", "series": next_series } }))
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .with_reference_sheet(ref_ds)?
+        .ref_graph_id(SheetId::new("ref-g-r29-13"))
+        .check_graph(|gui_gs, ref_gs| {
+            ensure(gui_gs.spec.kind == ref_gs.spec.kind, "R29.13 GraphKind mismatch vs oracle")?;
+            ensure(gui_gs.spec.palette == ref_gs.spec.palette, "R29.13 PaletteId mismatch vs oracle")?;
+            ensure(
+                gui_gs.spec.series == ref_gs.spec.series,
+                format!("R29.13 SeriesSpec mismatch vs oracle:\ngui={:?}\nref={:?}", gui_gs.spec.series, ref_gs.spec.series),
+            )
+        }),
+    )?;
+
+    // Stage 5: LiveEdit upstream table cell and verify SVG recomputes cleanly.
+    run.live_edit(LiveEditTarget::sheet_grid_cell(col_id, 0, 2, 0, "42.0"), LiveEditExpectation::graph_svg_changed(graph_id))?;
     run.finish()
 }

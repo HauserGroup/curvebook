@@ -36,6 +36,7 @@ use page_layout::render_page_layout_body;
 use pairwise::render_pairwise_body;
 use selected_points::render_format_selected_points_body;
 
+pub(super) use change_graph_type::{active_graph_type_option_id, paint_graph_type_thumbnail};
 pub(super) use helpers::{LengthSpinnerSpec, render_length_spinner_pt};
 pub use state::{GraphModalEguiState, GraphModalFrameReport, GraphTypeFamily, is_graph_modal_active};
 
