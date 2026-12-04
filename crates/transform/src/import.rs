@@ -563,7 +563,13 @@ fn parse_delimited_text_and_raw_with_blanks(
 
     let (inferred_dec, inferred_thousands) =
         curvebook_doc::infer_number_separators(raw_rows.iter().take(32).flat_map(|row| row.iter().map(|f| f.text.as_str())), delimiter);
-    let thousands = if inferred_dec == decimal_sep { inferred_thousands } else { None };
+    let thousands = if decimal_sep == ',' {
+        (inferred_dec == ',').then_some(inferred_thousands).flatten().or(Some('.'))
+    } else if inferred_dec == decimal_sep {
+        inferred_thousands
+    } else {
+        None
+    };
     let sentinels = default_missing_sentinels();
     let mut cell_rows = Vec::with_capacity(raw_rows.len());
     let mut raw_text_rows = Vec::with_capacity(raw_rows.len());

@@ -1409,3 +1409,47 @@ fn cb176_csv_import_warns_on_temporal_x_and_converts_time_units() {
     assert_eq!(x_num(&session, "kin-min", 1), Some(5.0));
     assert_eq!(x_num(&session, "kin-min", 2), Some(60.0));
 }
+
+#[test]
+fn cb125_comma_decimal_paste_and_set_cell_parity() {
+    let mut session = Session::new();
+    run_cmds(
+        &mut session,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "d-paste", "kind": "column", "cols": 1, "rows": 5 })),
+            ("sheet.createData", json!({ "sheet_id": "d-set", "kind": "column", "cols": 1, "rows": 5 })),
+        ],
+    );
+
+    let tokens = ["100.000", "1.234", "1.234,5", "12.345.678", "12.34"];
+    for (row, tok) in tokens.iter().enumerate() {
+        ok_cmd(
+            &mut session,
+            "table.paste",
+            json!({
+                "sheet_id": "d-paste",
+                "text": tok,
+                "delimiter": ";",
+                "decimal_separator": ",",
+                "anchor": { "row": row, "col": 0, "subcol": 0 }
+            }),
+        );
+        ok_cmd(
+            &mut session,
+            "table.setCell",
+            json!({
+                "sheet_id": "d-set",
+                "row": row,
+                "col": 0,
+                "value": tok,
+                "decimal_separator": ","
+            }),
+        );
+        assert_eq!(cell_val(&session, "d-paste", row, 0, 0), cell_val(&session, "d-set", row, 0, 0), "token `{tok}` row {row}");
+    }
+    assert_eq!(cell_num(&session, "d-set", 0, 0, 0), Some(100_000.0));
+    assert_eq!(cell_num(&session, "d-set", 1, 0, 0), Some(1234.0));
+    assert_eq!(cell_num(&session, "d-set", 2, 0, 0), Some(1234.5));
+    assert_eq!(cell_num(&session, "d-set", 3, 0, 0), Some(12_345_678.0));
+    assert_eq!(cell_val(&session, "d-set", 4, 0, 0).map(|c| c.value), Some(CellValue::Text(String::from("12.34"))));
+}

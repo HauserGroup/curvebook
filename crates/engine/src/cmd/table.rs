@@ -226,7 +226,7 @@ fn parse_cell_value_with_options(val: &Value, dec: char, parse_asterisk: bool) -
             })?;
             Ok(Cell::number(f))
         }
-        Value::String(s) => Ok(Cell::parse_import_token(s, dec, parse_asterisk)),
+        Value::String(s) => Ok(Cell::parse_import_token_with_thousands(s, dec, (dec == ',').then_some('.'), parse_asterisk)),
         Value::Object(_) => {
             let nested: CellPayloadFields = deserialize_strict(val, "/value")?;
             nested.into_cell()
