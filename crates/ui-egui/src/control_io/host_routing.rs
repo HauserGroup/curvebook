@@ -1516,6 +1516,13 @@ fn resolve_table_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str) -> Re
         "table.setRowTitles" | "table.setGroupTitles" | "table.setTitles" | "table.setSubcolumnTitles" => {
             HostCommandRoute::dialog(HostDialogOpener::CommandPalette, resolve_data_sheet_id(doc), Some(base_cmd))
         }
+        "table.setDisplayDecimals" => {
+            return required_sheet_engine_route(
+                resolve_data_sheet_id(doc),
+                || String::from("no data sheet available for `table.setDisplayDecimals`"),
+                "table.setDisplayDecimals",
+            );
+        }
         "table.exportCsv" => {
             let target = doc
                 .active_sheet_id
