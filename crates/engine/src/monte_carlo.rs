@@ -430,10 +430,7 @@ fn infer_bootstrap_design_context(doc: &ProjectDocument, chain_ids: &[SheetId]) 
             AnalysisKind::TwoGroupComparison(tg)
                 if matches!(
                     tg.method,
-                    TwoGroupMethod::PairedT
-                        | TwoGroupMethod::RatioPairedT
-                        | TwoGroupMethod::WilcoxonSignedRank
-                        | TwoGroupMethod::PairedSignTest
+                    TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT | TwoGroupMethod::WilcoxonSignedRank | TwoGroupMethod::PairedSignTest
                 ) =>
             {
                 column_paired = true;
@@ -452,9 +449,7 @@ fn infer_bootstrap_design_context(doc: &ProjectDocument, chain_ids: &[SheetId]) 
             AnalysisKind::FactorialAnova(fa) => {
                 grouped_rm = combine_rm_designs(grouped_rm, fa.repeated_measures);
             }
-            AnalysisKind::MultipleRowTTests(mr)
-                if mr.paired || mr.lognormal_mode == LognormalRowTestMode::RatioPaired =>
-            {
+            AnalysisKind::MultipleRowTTests(mr) if mr.paired || mr.lognormal_mode == LognormalRowTestMode::RatioPaired => {
                 grouped_rm = combine_rm_designs(grouped_rm, RepeatedMeasuresDesign::ColumnFactorMatched);
             }
             _ => {}
@@ -469,9 +464,7 @@ const fn combine_rm_designs(a: RepeatedMeasuresDesign, b: RepeatedMeasuresDesign
             RepeatedMeasuresDesign::BothFactorsMatched
         }
         (RepeatedMeasuresDesign::RowFactorMatched, RepeatedMeasuresDesign::ColumnFactorMatched)
-        | (RepeatedMeasuresDesign::ColumnFactorMatched, RepeatedMeasuresDesign::RowFactorMatched) => {
-            RepeatedMeasuresDesign::BothFactorsMatched
-        }
+        | (RepeatedMeasuresDesign::ColumnFactorMatched, RepeatedMeasuresDesign::RowFactorMatched) => RepeatedMeasuresDesign::BothFactorsMatched,
         (RepeatedMeasuresDesign::None, other) | (other, RepeatedMeasuresDesign::None) => other,
         (same, _) => same,
     }
@@ -563,13 +556,7 @@ fn bootstrap_unit_checklist(generator: &IterationGenerator) -> Option<ChecklistI
             String::from("Bootstrap resamples subject rows jointly across time and cohort indicators."),
         ),
     };
-    Some(ChecklistItem {
-        assumption: String::from("Bootstrap resampling unit"),
-        status,
-        diagnostic_metric: metric,
-        explanation,
-        remediation: None,
-    })
+    Some(ChecklistItem { assumption: String::from("Bootstrap resampling unit"), status, diagnostic_metric: metric, explanation, remediation: None })
 }
 
 fn build_iteration_generator(
@@ -736,11 +723,7 @@ fn resample_xy_table(rng: &mut DeterministicRng, xy: &mut curvebook_doc::XyTable
 fn resample_column_paired(rng: &mut DeterministicRng, col: &mut curvebook_doc::ColumnTable) -> Result<(), String> {
     let n_rows = col.row_count();
     let active_rows: Vec<usize> = (0..n_rows)
-        .filter(|&r| {
-            col.data_sets
-                .iter()
-                .any(|ds_col| ds_col.cells.get(r).and_then(|row| row.first()).is_some_and(|c| !c.excluded && !c.is_empty()))
-        })
+        .filter(|&r| col.data_sets.iter().any(|ds_col| ds_col.cells.get(r).and_then(|row| row.first()).is_some_and(|c| !c.excluded && !c.is_empty())))
         .collect();
     if active_rows.is_empty() {
         return Err(String::from("cannot bootstrap empty paired Column table"));
@@ -1012,9 +995,8 @@ fn resample_nested_table(rng: &mut DeterministicRng, nt: &mut curvebook_doc::Nes
         if n_rows == 0 || n_units == 0 {
             continue;
         }
-        let active_units: Vec<usize> = (0..n_units)
-            .filter(|&u| grp.cells.iter().any(|row| row.get(u).is_some_and(|c| !c.excluded && !c.is_empty())))
-            .collect();
+        let active_units: Vec<usize> =
+            (0..n_units).filter(|&u| grp.cells.iter().any(|row| row.get(u).is_some_and(|c| !c.excluded && !c.is_empty()))).collect();
         if active_units.is_empty() {
             continue;
         }
@@ -1052,11 +1034,8 @@ fn resample_grouped_table(rng: &mut DeterministicRng, grp: &mut curvebook_doc::G
         RepeatedMeasuresDesign::None => {
             for ds_col in &mut grp.data_sets {
                 for row_cells in &mut ds_col.cells {
-                    let active_slots: Vec<usize> = row_cells
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(s, c)| (!c.excluded && !c.is_empty()).then_some(s))
-                        .collect();
+                    let active_slots: Vec<usize> =
+                        row_cells.iter().enumerate().filter_map(|(s, c)| (!c.excluded && !c.is_empty()).then_some(s)).collect();
                     if active_slots.len() <= 1 {
                         continue;
                     }
@@ -1074,9 +1053,8 @@ fn resample_grouped_table(rng: &mut DeterministicRng, grp: &mut curvebook_doc::G
         RepeatedMeasuresDesign::RowFactorMatched => {
             for ds_col in &mut grp.data_sets {
                 let n_sub = ds_col.subcolumn_count();
-                let active_subs: Vec<usize> = (0..n_sub)
-                    .filter(|&s| ds_col.cells.iter().any(|row| row.get(s).is_some_and(|c| !c.excluded && !c.is_empty())))
-                    .collect();
+                let active_subs: Vec<usize> =
+                    (0..n_sub).filter(|&s| ds_col.cells.iter().any(|row| row.get(s).is_some_and(|c| !c.excluded && !c.is_empty()))).collect();
                 if active_subs.len() <= 1 {
                     continue;
                 }
@@ -1099,9 +1077,7 @@ fn resample_grouped_table(rng: &mut DeterministicRng, grp: &mut curvebook_doc::G
             for r in 0..n_rows {
                 let active_subs: Vec<usize> = (0..max_sub)
                     .filter(|&s| {
-                        grp.data_sets
-                            .iter()
-                            .any(|col| col.cells.get(r).and_then(|row| row.get(s)).is_some_and(|c| !c.excluded && !c.is_empty()))
+                        grp.data_sets.iter().any(|col| col.cells.get(r).and_then(|row| row.get(s)).is_some_and(|c| !c.excluded && !c.is_empty()))
                     })
                     .collect();
                 if active_subs.len() <= 1 {
@@ -1113,10 +1089,9 @@ fn resample_grouped_table(rng: &mut DeterministicRng, grp: &mut curvebook_doc::G
                     let dst_s = active_subs[slot];
                     let src_s = active_subs[pick];
                     for (c_idx, col) in grp.data_sets.iter_mut().enumerate() {
-                        if let (Some(dst), Some(src)) = (
-                            col.cells.get_mut(r).and_then(|row| row.get_mut(dst_s)),
-                            orig_row.get(c_idx).and_then(|row| row.get(src_s)),
-                        ) {
+                        if let (Some(dst), Some(src)) =
+                            (col.cells.get_mut(r).and_then(|row| row.get_mut(dst_s)), orig_row.get(c_idx).and_then(|row| row.get(src_s)))
+                        {
                             *dst = src.clone();
                         }
                     }
@@ -1126,11 +1101,7 @@ fn resample_grouped_table(rng: &mut DeterministicRng, grp: &mut curvebook_doc::G
         RepeatedMeasuresDesign::BothFactorsMatched => {
             let max_sub = grp.data_sets.iter().map(DataSetColumn::subcolumn_count).max().unwrap_or(0);
             let active_subs: Vec<usize> = (0..max_sub)
-                .filter(|&s| {
-                    grp.data_sets
-                        .iter()
-                        .any(|col| col.cells.iter().any(|row| row.get(s).is_some_and(|c| !c.excluded && !c.is_empty())))
-                })
+                .filter(|&s| grp.data_sets.iter().any(|col| col.cells.iter().any(|row| row.get(s).is_some_and(|c| !c.excluded && !c.is_empty()))))
                 .collect();
             if active_subs.len() <= 1 {
                 return;
@@ -1142,7 +1113,9 @@ fn resample_grouped_table(rng: &mut DeterministicRng, grp: &mut curvebook_doc::G
                 let src_s = active_subs[pick];
                 for (c_idx, col) in grp.data_sets.iter_mut().enumerate() {
                     for (r, row) in col.cells.iter_mut().enumerate() {
-                        if let (Some(dst), Some(src)) = (row.get_mut(dst_s), orig_cols.get(c_idx).and_then(|rows| rows.get(r)).and_then(|orow| orow.get(src_s))) {
+                        if let (Some(dst), Some(src)) =
+                            (row.get_mut(dst_s), orig_cols.get(c_idx).and_then(|rows| rows.get(r)).and_then(|orow| orow.get(src_s)))
+                        {
                             *dst = src.clone();
                         }
                     }

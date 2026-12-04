@@ -1170,10 +1170,8 @@ fn cb078_monte_carlo_bootstrap_preserves_experimental_units() {
     // Build Grouped table (3 row levels x 2 columns x 3 replicates).
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 3).unwrap();
     grp.row_titles = vec![String::from("Low"), String::from("Mid"), String::from("High")];
-    let grp_vals: [[[f64; 3]; 3]; 2] = [
-        [[1.0, 1.1, 0.9], [10.0, 10.1, 9.9], [20.0, 20.1, 19.9]],
-        [[1.2, 1.0, 1.1], [10.2, 10.0, 10.1], [20.2, 20.0, 20.1]],
-    ];
+    let grp_vals: [[[f64; 3]; 3]; 2] =
+        [[[1.0, 1.1, 0.9], [10.0, 10.1, 9.9], [20.0, 20.1, 19.9]], [[1.2, 1.0, 1.1], [10.2, 10.0, 10.1], [20.2, 20.0, 20.1]]];
     for (c, col) in grp.data_sets.iter_mut().enumerate() {
         for (r, row) in col.cells.iter_mut().enumerate() {
             for (s, cell) in row.iter_mut().enumerate() {
@@ -1303,8 +1301,9 @@ fn cb078_monte_carlo_bootstrap_preserves_experimental_units() {
     let mc_rm2w = rs(&session, "mc-rm2w");
     assert_eq!(mc_rm2w.status, ResultStatus::UpToDate);
     assert!(
-        mc_rm2w.checklist.iter().any(|c| c.assumption == "Bootstrap resampling unit"
-            && c.diagnostic_metric.as_deref().is_some_and(|m| m.contains("Row-matched subjects")))
+        mc_rm2w.checklist.iter().any(
+            |c| c.assumption == "Bootstrap resampling unit" && c.diagnostic_metric.as_deref().is_some_and(|m| m.contains("Row-matched subjects"))
+        )
     );
 
     // 3. Nested table: two-stage bootstrap resamples biological units then replicates.

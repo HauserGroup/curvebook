@@ -3310,13 +3310,11 @@ pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Re
             }
             for rs in &mut doc.result_sheets {
                 if rs.analysis.source_sheet_id.as_ref() == Some(id)
-                    && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
-                        filter_formula, derived_columns, ..
-                    }) = &mut rs.analysis.kind
+                    && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, .. }) =
+                        &mut rs.analysis.kind
                 {
                     if let Some(f) = filter_formula.as_mut()
-                        && let Some(rewritten) =
-                            curvebook_transform::formula::rewrite_formula_recoded_level_literals(f, col_idx, &col_title, &pairs)
+                        && let Some(rewritten) = curvebook_transform::formula::rewrite_formula_recoded_level_literals(f, col_idx, &col_title, &pairs)
                     {
                         *f = rewritten;
                         updated_formula_literals += 1;

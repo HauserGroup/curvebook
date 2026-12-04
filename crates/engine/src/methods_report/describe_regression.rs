@@ -692,13 +692,11 @@ fn describe_weighting_runs(weighting: WeightingScheme, source: WeightingSource) 
         }
         WeightingScheme::InverseX => weighted("Observations were weighted by ", math_same("1 / |X|"), "."),
         WeightingScheme::InverseX2 => weighted("Observations were weighted by ", math_same("1 / X^2"), "."),
-        WeightingScheme::ObservedSd => {
-            weighted(
-                "Each row mean was weighted as a single observation by ",
-                math_pm("1 / SD^2", "1 / \\mathrm{SD}^2"),
-                " from observed within-row scatter (replicate count N is not applied as an additional multiplier).",
-            )
-        }
+        WeightingScheme::ObservedSd => weighted(
+            "Each row mean was weighted as a single observation by ",
+            math_pm("1 / SD^2", "1 / \\mathrm{SD}^2"),
+            " from observed within-row scatter (replicate count N is not applied as an additional multiplier).",
+        ),
     }
 }
 

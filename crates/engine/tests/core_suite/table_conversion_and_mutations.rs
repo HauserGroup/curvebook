@@ -1918,12 +1918,8 @@ fn set_x_cells_rejects_generated_x_preserving_exclusion() {
 fn cb067_recode_levels_rewrites_formula_level_literals_and_recalculates() {
     let arms = [Cell::text("Placebo"), Cell::text("Placebo"), Cell::text("Drug"), Cell::text("Drug")];
     let resp = [Cell::number(10.0), Cell::number(12.0), Cell::number(20.0), Cell::number(24.0)];
-    let mv = mv_sheet(
-        "mv-src",
-        "Cohort",
-        &[],
-        &[("Arm", Some(VariableRole::Categorical), &arms), ("Response", Some(VariableRole::Continuous), &resp)],
-    );
+    let mv =
+        mv_sheet("mv-src", "Cohort", &[], &[("Arm", Some(VariableRole::Categorical), &arms), ("Response", Some(VariableRole::Continuous), &resp)]);
     let mut doc = ProjectDocument::new("Recode Formula").unwrap();
     doc.add_data_sheet(mv).unwrap();
     let mut session = Session::from_document(doc);
@@ -1989,9 +1985,7 @@ fn cb067_recode_levels_rewrites_formula_level_literals_and_recalculates() {
         panic!("expected MV analyzable_data");
     };
     assert_eq!(filt_after_mv.row_count(), 2);
-    let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, .. }) =
-        &filt_after.analysis.kind
-    else {
+    let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, .. }) = &filt_after.analysis.kind else {
         panic!("expected SelectAndTransform");
     };
     assert_eq!(filter_formula.as_deref(), Some("[Arm] != \"Vehicle\""));
