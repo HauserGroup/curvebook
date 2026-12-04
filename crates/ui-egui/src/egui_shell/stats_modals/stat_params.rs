@@ -236,23 +236,25 @@ fn resolve_two_group_banner(t: &curvebook_doc::TwoGroupSpec, alpha: f64, is_pre_
             curvebook_doc::analysis::AlternativeHypothesis::Greater => "one-sided Greater (mean > hypothetical)",
             curvebook_doc::analysis::AlternativeHypothesis::Less => "one-sided Less (mean < hypothetical)",
         },
+        TwoGroupMethod::OneSampleWilcoxon { .. } => match t.effective_alternative() {
+            curvebook_doc::analysis::AlternativeHypothesis::TwoSided => "two-sided",
+            curvebook_doc::analysis::AlternativeHypothesis::Greater => "one-sided Greater (median > hypothetical)",
+            curvebook_doc::analysis::AlternativeHypothesis::Less => "one-sided Less (median < hypothetical)",
+        },
+        TwoGroupMethod::KolmogorovSmirnov => "two-sided",
         TwoGroupMethod::UnpairedT
         | TwoGroupMethod::WelchT
         | TwoGroupMethod::PairedT
         | TwoGroupMethod::RatioPairedT
         | TwoGroupMethod::LognormalUnpairedT
-        | TwoGroupMethod::LognormalWelchT => match t.effective_alternative() {
+        | TwoGroupMethod::LognormalWelchT
+        | TwoGroupMethod::MannWhitneyU
+        | TwoGroupMethod::WilcoxonSignedRank
+        | TwoGroupMethod::PairedSignTest => match t.effective_alternative() {
             curvebook_doc::analysis::AlternativeHypothesis::TwoSided => "two-sided",
             curvebook_doc::analysis::AlternativeHypothesis::Greater => "one-sided Greater (A > B)",
             curvebook_doc::analysis::AlternativeHypothesis::Less => "one-sided Less (A < B)",
         },
-        _ => {
-            if t.two_tailed {
-                "two-tailed"
-            } else {
-                "one-tailed"
-            }
-        }
     };
     let m = match t.method {
         TwoGroupMethod::UnpairedT => "Unpaired Student t-test",

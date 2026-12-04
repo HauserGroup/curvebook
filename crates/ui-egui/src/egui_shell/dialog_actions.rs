@@ -1208,11 +1208,6 @@ const DIALOG_BOOL_TOGGLES: &[DialogBoolToggle] = &[
         widget_id: "edit.two_group.graph_ranks",
         field: |a| &mut a.canvas_dialogs.edit_params.graph_ranks,
     },
-    DialogBoolToggle {
-        group: DialogToggleGroup::EditParams,
-        widget_id: "edit.two_group.hodges_lehmann",
-        field: |a| &mut a.canvas_dialogs.edit_params.hodges_lehmann_ci,
-    },
 ];
 
 fn try_toggle_dialog_widget_click(app: &mut UiApp, wid: &str) -> Result<Option<Value>, EngineError> {
@@ -1287,10 +1282,6 @@ fn try_toggle_edit_params_click(app: &mut UiApp, wid: &str) -> Result<Option<Val
         "edit.two_group.welch" => {
             let next = !ep.welch_correction;
             app.canvas_dialogs.edit_params.set_welch_correction(next).map_err(disabled_err)?;
-        }
-        "edit.contingency.attributable_risk" => {
-            let next = !ep.contingency_attributable_risk_checked;
-            app.canvas_dialogs.edit_params.set_contingency_attributable_risk(next);
         }
         "edit.cluster.k_means_auto" => {
             app.canvas_dialogs.edit_params.toggle_k_means_auto();

@@ -276,6 +276,7 @@ fn set_one_way_method(app: &mut UiApp, method_name: &str) -> Result<(), EngineEr
         if let AnalysisKind::OneWayAnova(ref mut a) = kind
             && !matches!(a.multiplicity.method, MultiplicityMethod::None | MultiplicityMethod::DunnRankSum)
         {
+            app.canvas_dialogs.edit_params.saved_one_way_param_posthoc = a.multiplicity.method;
             a.multiplicity.method = MultiplicityMethod::DunnRankSum;
             spec.update_kind(kind);
         }
@@ -284,8 +285,13 @@ fn set_one_way_method(app: &mut UiApp, method_name: &str) -> Result<(), EngineEr
         if let AnalysisKind::OneWayAnova(ref mut a) = kind
             && a.multiplicity.method == MultiplicityMethod::DunnRankSum
         {
-            a.multiplicity.method = MultiplicityMethod::TukeyHsd;
+            a.multiplicity.method = if a.multiplicity.selected_pairs.is_some() {
+                MultiplicityMethod::Sidak
+            } else {
+                app.canvas_dialogs.edit_params.saved_one_way_param_posthoc
+            };
             spec.update_kind(kind);
+            app.canvas_dialogs.edit_params.sync_rule_flags_from_kind();
         }
     }
     Ok(())
@@ -538,7 +544,9 @@ fn cycle_contingency_ci(app: &mut UiApp, which: ContingencyCiTarget) -> Result<(
     let (checked, label) = match which {
         ContingencyCiTarget::OddsRatio => (ep.contingency_odds_ratio_checked || cont.compute_odds_and_risk_ratios, "Baptista-Pike"),
         ContingencyCiTarget::RelativeRisk => (ep.contingency_relative_risk_checked || cont.compute_odds_and_risk_ratios, "Koopman"),
-        ContingencyCiTarget::AttributableRisk => (ep.contingency_attributable_risk_checked, "Newcombe-Wilson"),
+        ContingencyCiTarget::AttributableRisk => {
+            (ep.contingency_odds_ratio_checked || ep.contingency_relative_risk_checked || cont.compute_odds_and_risk_ratios, "Newcombe-Wilson")
+        }
         ContingencyCiTarget::Diagnostic => (cont.compute_sensitivity_specificity, "Wilson-Brown"),
     };
     let gate = r6_contingency_ci_selector(rows, cols, checked, label);

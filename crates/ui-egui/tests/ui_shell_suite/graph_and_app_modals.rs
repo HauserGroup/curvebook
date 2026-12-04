@@ -989,11 +989,7 @@ fn fa_sec14_04_edit_params_contingency_reopen_sync_and_paired_graph_differences(
 
     let mut ep = EditAnalysisParametersState::default();
     ep.open_for_result(&rs_ct);
-    assert!(ep.contingency_odds_ratio_checked && ep.contingency_relative_risk_checked && ep.contingency_attributable_risk_checked);
-
-    ep.set_contingency_attributable_risk(false);
-    assert!(!ep.contingency_attributable_risk_checked);
-    ep.set_contingency_attributable_risk(true);
+    assert!(ep.contingency_odds_ratio_checked && ep.contingency_relative_risk_checked);
     assert!(matches!(ep.draft.as_ref().unwrap().kind, AnalysisKind::Contingency(ContingencySpec { compute_odds_and_risk_ratios: true, .. })));
 
     let (mut doc, _) = seed_column_doc(
@@ -1010,7 +1006,6 @@ fn fa_sec14_04_edit_params_contingency_reopen_sync_and_paired_graph_differences(
             .unwrap()
     };
     ep.open_for_result(&make_tg("res-mw", TwoGroupMethod::MannWhitneyU));
-    assert!(ep.hodges_lehmann_ci);
 
     let rs_paired = make_tg("res-p", TwoGroupMethod::PairedT);
     doc.add_result_sheet(rs_paired.clone()).unwrap();

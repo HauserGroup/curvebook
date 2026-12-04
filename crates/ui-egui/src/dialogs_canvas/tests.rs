@@ -1501,4 +1501,54 @@ mod aud09_remediation_tests {
         crate::modal_predicates::sanitize_two_group_method_options(&mut one_sample);
         assert_eq!(one_sample.bootstrap_ci, None);
     }
+
+    #[test]
+    fn cb100_one_way_post_hoc_memory_survives_gaussian_and_selected_pairs_round_trips() {
+        for initial in [MultiplicityMethod::None, MultiplicityMethod::Bonferroni, MultiplicityMethod::Dunnett { control_column: 1 }] {
+            let mut ep = EditAnalysisParametersState::default();
+            ep.open_for_result(&mk_rs(
+                "res-ph",
+                "col-1",
+                AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                    multiplicity: MultiplicitySpec {
+                        method: initial,
+                        control_column: if let MultiplicityMethod::Dunnett { control_column } = initial { Some(control_column) } else { None },
+                        ..MultiplicitySpec::default()
+                    },
+                    ..OneWayAnovaSpec::default()
+                }),
+            ));
+            ep.set_assume_gaussian(false);
+            assert!(matches!(
+                &ep.draft.as_ref().unwrap().kind,
+                AnalysisKind::OneWayAnova(a) if a.multiplicity.method == MultiplicityMethod::DunnRankSum
+            ));
+            ep.set_assume_gaussian(true);
+            assert!(matches!(
+                &ep.draft.as_ref().unwrap().kind,
+                AnalysisKind::OneWayAnova(a) if a.multiplicity.method == initial
+            ));
+        }
+
+        // Selected pairs on -> off restores TukeyHsd instead of leaving Sidak.
+        let mut ep = EditAnalysisParametersState::default();
+        ep.open_for_result(&mk_rs(
+            "res-sp",
+            "col-1",
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+                ..OneWayAnovaSpec::default()
+            }),
+        ));
+        ep.set_compare_selected_pairs(true, &[0, 1, 2]);
+        assert!(matches!(
+            &ep.draft.as_ref().unwrap().kind,
+            AnalysisKind::OneWayAnova(a) if a.multiplicity.method == MultiplicityMethod::Sidak && a.multiplicity.selected_pairs.is_some()
+        ));
+        ep.set_compare_selected_pairs(false, &[0, 1, 2]);
+        assert!(matches!(
+            &ep.draft.as_ref().unwrap().kind,
+            AnalysisKind::OneWayAnova(a) if a.multiplicity.method == MultiplicityMethod::TukeyHsd && a.multiplicity.selected_pairs.is_none()
+        ));
+    }
 }

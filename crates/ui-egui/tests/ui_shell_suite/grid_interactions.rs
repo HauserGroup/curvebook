@@ -2773,25 +2773,18 @@ fn fa_sec13_10_tab_not_swallowed_when_formula_bar_active_but_unfocused() -> Test
 #[test]
 fn fa_sec13_11_newcombe_wilson_enabled_for_reopened_2x2_contingency_with_odds_ratio() -> TestRes {
     let mut app = build_contingency_app(2, 2, "cont-1")?;
-    ensure(app.canvas_dialogs.edit_params.contingency_attributable_risk_checked, "attributable_risk must init true on reopen")?;
+    ensure(app.canvas_dialogs.edit_params.contingency_odds_ratio_checked, "odds_ratio must init true on reopen")?;
     ensure(evaluate_dialog_widget(&app.canvas_dialogs, app.document(), "edit.contingency.ci.newcombe_wilson").enabled, "NW enabled on reopen")?;
-    for (step, expect_enabled) in [(0u8, false), (1, false), (2, true)] {
-        match step {
-            0 => app.canvas_dialogs.edit_params.set_contingency_attributable_risk(false),
-            1 => {
-                app.canvas_dialogs.edit_params.contingency_odds_ratio_checked = false;
-                app.canvas_dialogs.edit_params.contingency_relative_risk_checked = false;
-                app.canvas_dialogs.edit_params.contingency_attributable_risk_checked = false;
-                if let Some(spec) = &mut app.canvas_dialogs.edit_params.draft
-                    && let AnalysisKind::Contingency(cg) = &mut spec.kind
-                {
-                    cg.compute_odds_and_risk_ratios = false;
-                }
-            }
-            _ => app.canvas_dialogs.edit_params.set_contingency_attributable_risk(true),
+    for (enable_ratios, expect_enabled) in [(false, false), (true, true)] {
+        app.canvas_dialogs.edit_params.contingency_odds_ratio_checked = enable_ratios;
+        app.canvas_dialogs.edit_params.contingency_relative_risk_checked = enable_ratios;
+        if let Some(spec) = &mut app.canvas_dialogs.edit_params.draft
+            && let AnalysisKind::Contingency(cg) = &mut spec.kind
+        {
+            cg.compute_odds_and_risk_ratios = enable_ratios;
         }
         let pred = evaluate_dialog_widget(&app.canvas_dialogs, app.document(), "edit.contingency.ci.newcombe_wilson");
-        ensure(pred.enabled == expect_enabled, format!("after step {step}: {pred:?}"))?;
+        ensure(pred.enabled == expect_enabled, format!("after enable_ratios={enable_ratios}: {pred:?}"))?;
     }
     let app_3x2 = build_contingency_app(3, 2, "cont-3x2")?;
     ensure(!evaluate_dialog_widget(&app_3x2.canvas_dialogs, app_3x2.document(), "edit.contingency.ci.newcombe_wilson").enabled, "3x2 must disable NW")

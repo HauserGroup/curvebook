@@ -1,8 +1,9 @@
 //! `Change Analysis Parameters...` (`Cmd+Shift+P`) dialog state machine and live preview diffing.
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, DiagnosticPlotKind, GraphKind, MixedModelDfMethod, MultiplicityMethod, MultivariateSpec, OneWayMethod, OutlierSpec,
-    PValueFormat, ProjectDocument, RepeatedMeasuresDesign, ResidualCovariance, ResultSheet, SheetId, SurvivalAnalysisSpec, TwoGroupMethod,
+    AnalysisKind, AnalysisSpec, CellValue, ColumnTable, DataSheet, DiagnosticPlotKind, GraphKind, MixedModelDfMethod, MultiplicityMethod,
+    MultivariateSpec, OneWayMethod, OutlierSpec, PValueFormat, ProjectDocument, RepeatedMeasuresDesign, ResidualCovariance, ResultSheet, SheetId,
+    SurvivalAnalysisSpec, TwoGroupMethod,
 };
 
 use curvebook_tools::ToolCommandIntent;
@@ -25,6 +26,10 @@ pub(super) const fn default_tg_nonparam_unpaired() -> TwoGroupMethod {
 
 pub(super) const fn default_tg_nonparam_paired() -> TwoGroupMethod {
     TwoGroupMethod::WilcoxonSignedRank
+}
+
+const fn default_one_way_param_posthoc() -> MultiplicityMethod {
+    MultiplicityMethod::TukeyHsd
 }
 
 /// Preserves each quadrant's last chosen [`TwoGroupMethod`] across Gaussian / paired toggles (`RV-76`, `RV-78`).
@@ -206,8 +211,6 @@ pub struct EditAnalysisParametersState {
     #[serde(default)]
     pub contingency_relative_risk_checked: bool,
     #[serde(default)]
-    pub contingency_attributable_risk_checked: bool,
-    #[serde(default)]
     pub contingency_or_ci_method: String,
     #[serde(default)]
     pub contingency_rr_ci_method: String,
@@ -220,8 +223,6 @@ pub struct EditAnalysisParametersState {
     #[serde(default)]
     pub graph_ranks: bool,
     #[serde(default)]
-    pub hodges_lehmann_ci: bool,
-    #[serde(default)]
     pub welch_correction: bool,
     #[serde(default)]
     pub pca_predictors: Vec<usize>,
@@ -233,6 +234,10 @@ pub struct EditAnalysisParametersState {
     pub two_group_memory: TwoGroupSubmethodMemory,
     #[serde(default = "default_one_way_param_unpaired")]
     pub saved_one_way_param_unpaired: OneWayMethod,
+    #[serde(default = "default_one_way_param_posthoc")]
+    pub saved_one_way_param_posthoc: MultiplicityMethod,
+    #[serde(default)]
+    pub saved_non_selected_pairs_posthoc: Option<MultiplicityMethod>,
     #[serde(default = "default_true_flag")]
     pub saved_rm_geisser_greenhouse: bool,
     #[serde(default)]
@@ -294,20 +299,20 @@ impl Default for EditAnalysisParametersState {
             curve_calculus_create_graph: false,
             contingency_odds_ratio_checked: false,
             contingency_relative_risk_checked: false,
-            contingency_attributable_risk_checked: false,
             contingency_or_ci_method: String::from("Baptista-Pike"),
             contingency_rr_ci_method: String::from("Koopman"),
             contingency_arr_ci_method: String::from("Newcombe-Wilson"),
             contingency_diag_ci_method: String::from("Wilson-Brown"),
             graph_differences: false,
             graph_ranks: false,
-            hodges_lehmann_ci: false,
             welch_correction: false,
             pca_predictors: Vec::new(),
             pcr_outcome_column: None,
             role_filter: VariableRoleFilter::All,
             two_group_memory: TwoGroupSubmethodMemory::default(),
             saved_one_way_param_unpaired: default_one_way_param_unpaired(),
+            saved_one_way_param_posthoc: default_one_way_param_posthoc(),
+            saved_non_selected_pairs_posthoc: None,
             saved_rm_geisser_greenhouse: true,
             saved_one_way_rm_lognormal: false,
             saved_outlier_rout_q: default_outlier_fdr_q(),
@@ -357,6 +362,99 @@ fn push_linked_graph_if_missing(intents: &mut Vec<ToolCommandIntent>, doc: Optio
     if !exists {
         intents.push(ToolCommandIntent::new("graph.create", json!({ "data_sheet_id": source_id.as_str(), "kind": kind, "initialized": true })));
     }
+}
+
+fn push_ranked_column_graph(
+    intents: &mut Vec<ToolCommandIntent>,
+    doc: &ProjectDocument,
+    source_ds: &DataSheet,
+    col_table: &ColumnTable,
+    spec: &AnalysisSpec,
+    graph_base_id: &str,
+    rank_title: String,
+) {
+    let Some(rank_graph_id) = unique_sheet_id(doc, graph_base_id) else {
+        return;
+    };
+    let rank_data_base = format!("{}_ranks_data", source_ds.id.as_str());
+    let Some(rank_data_id) = unique_sheet_id(doc, &rank_data_base) else {
+        return;
+    };
+    let analyzed_cols: Vec<usize> = if spec.selected_data_sets.is_empty() {
+        (0..col_table.data_sets.len()).collect()
+    } else {
+        spec.selected_data_sets.iter().copied().filter(|&c| c < col_table.data_sets.len()).collect()
+    };
+    let mut entries: Vec<(usize, usize, f64)> = Vec::new();
+    let mut max_rows = 0usize;
+    let mut col_titles = Vec::with_capacity(analyzed_cols.len());
+    for (out_col, &src_col) in analyzed_cols.iter().enumerate() {
+        let Some(col) = col_table.data_sets.get(src_col) else {
+            continue;
+        };
+        col_titles.push(col.title.clone());
+        max_rows = max_rows.max(col.cells.len());
+        for (row_idx, sub) in col.cells.iter().enumerate() {
+            if let Some(cell) = sub.first()
+                && !cell.excluded
+                && let CellValue::Number(v) = cell.value
+                && v.is_finite()
+            {
+                entries.push((out_col, row_idx, v));
+            }
+        }
+    }
+    entries.sort_by(|a, b| a.2.total_cmp(&b.2));
+    let mut edits = Vec::with_capacity(entries.len());
+    let mut i = 0usize;
+    while i < entries.len() {
+        let mut j = i + 1;
+        while j < entries.len() && entries[j].2 == entries[i].2 {
+            j += 1;
+        }
+        let midrank = ((i + 1) + j) as f64 / 2.0;
+        for &(out_col, row_idx, _) in &entries[i..j] {
+            edits.push(json!({ "row": row_idx, "col": out_col, "subcol": 0, "value": midrank }));
+        }
+        i = j;
+    }
+
+    intents.push(ToolCommandIntent::new(
+        "sheet.createData",
+        json!({
+            "sheet_id": rank_data_id,
+            "kind": "column",
+            "title": format!("{} (Ranks Data)", source_ds.title),
+            "cols": col_titles.len().max(1),
+            "rows": max_rows.max(1),
+            "auto_graph": false,
+        }),
+    ));
+    if !col_titles.is_empty() {
+        intents.push(ToolCommandIntent::new("table.setTitles", json!({ "sheet_id": rank_data_id, "titles": col_titles })));
+    }
+    if !edits.is_empty() {
+        intents.push(ToolCommandIntent::new("table.setCells", json!({ "sheet_id": rank_data_id, "edits": edits })));
+    }
+    intents.push(ToolCommandIntent::new(
+        "graph.create",
+        json!({
+            "sheet_id": rank_graph_id,
+            "data_sheet_id": rank_data_id,
+            "kind": GraphKind::Column,
+            "title": rank_title,
+            "initialized": true,
+        }),
+    ));
+    intents.push(ToolCommandIntent::new(
+        "graph.setKind",
+        json!({
+            "sheet_id": rank_graph_id,
+            "option_id": "col.aligned_dot",
+            "kind": GraphKind::Column,
+            "reset_series_style": true,
+        }),
+    ));
 }
 
 fn push_column_aux_graph(
@@ -481,11 +579,8 @@ impl EditAnalysisParametersState {
                 AnalysisKind::Contingency(cg) => {
                     self.contingency_odds_ratio_checked = cg.compute_odds_and_risk_ratios;
                     self.contingency_relative_risk_checked = cg.compute_odds_and_risk_ratios;
-                    self.contingency_attributable_risk_checked = cg.compute_odds_and_risk_ratios;
                 }
-                AnalysisKind::TwoGroupComparison(two) => {
-                    self.hodges_lehmann_ci = matches!(two.method, TwoGroupMethod::MannWhitneyU | TwoGroupMethod::WilcoxonSignedRank);
-                }
+                AnalysisKind::TwoGroupComparison(_) => {}
                 AnalysisKind::NonlinearRegression(nl) => {
                     self.diag_qq_plot = nl.normality_of_residuals;
                     self.diag_residuals_plot = nl.emit_residuals_tab;
@@ -506,23 +601,28 @@ impl EditAnalysisParametersState {
     /// Capture compatible sub-method selections before a design/Gaussian toggle (`RV-76`, `RV-78`).
     pub fn remember_submethods_from_kind(&mut self, kind: &AnalysisKind) {
         match kind {
-            AnalysisKind::OneWayAnova(spec) => match spec.method {
-                OneWayMethod::OrdinaryAnova
-                | OneWayMethod::BrownForsytheAndWelch
-                | OneWayMethod::LognormalOrdinary
-                | OneWayMethod::LognormalWelchBf => {
-                    self.saved_one_way_param_unpaired = spec.method;
+            AnalysisKind::OneWayAnova(spec) => {
+                match spec.method {
+                    OneWayMethod::OrdinaryAnova
+                    | OneWayMethod::BrownForsytheAndWelch
+                    | OneWayMethod::LognormalOrdinary
+                    | OneWayMethod::LognormalWelchBf => {
+                        self.saved_one_way_param_unpaired = spec.method;
+                    }
+                    OneWayMethod::RepeatedMeasures { geisser_greenhouse } => {
+                        self.saved_rm_geisser_greenhouse = geisser_greenhouse;
+                        self.saved_one_way_rm_lognormal = false;
+                    }
+                    OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse } => {
+                        self.saved_rm_geisser_greenhouse = geisser_greenhouse;
+                        self.saved_one_way_rm_lognormal = true;
+                    }
+                    OneWayMethod::KruskalWallis | OneWayMethod::Friedman => {}
                 }
-                OneWayMethod::RepeatedMeasures { geisser_greenhouse } => {
-                    self.saved_rm_geisser_greenhouse = geisser_greenhouse;
-                    self.saved_one_way_rm_lognormal = false;
+                if spec.multiplicity.method != MultiplicityMethod::DunnRankSum && spec.multiplicity.selected_pairs.is_none() {
+                    self.saved_one_way_param_posthoc = spec.multiplicity.method;
                 }
-                OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse } => {
-                    self.saved_rm_geisser_greenhouse = geisser_greenhouse;
-                    self.saved_one_way_rm_lognormal = true;
-                }
-                OneWayMethod::KruskalWallis | OneWayMethod::Friedman => {}
-            },
+            }
             AnalysisKind::TwoGroupComparison(spec) => self.two_group_memory.remember(spec.method),
             AnalysisKind::OutlierDetection(spec) => match spec {
                 OutlierSpec::Rout { fdr_q_percent } => self.saved_outlier_rout_q = *fdr_q_percent,
@@ -569,15 +669,11 @@ impl EditAnalysisParametersState {
                 }
                 if !crate::modal_predicates::r4_two_group_nonparametric_options(spec.method).enabled {
                     self.graph_ranks = false;
-                    self.hodges_lehmann_ci = false;
                 }
             }
             AnalysisKind::Contingency(cg) => {
                 self.contingency_odds_ratio_checked = cg.compute_odds_and_risk_ratios;
                 self.contingency_relative_risk_checked = cg.compute_odds_and_risk_ratios;
-                if !cg.compute_odds_and_risk_ratios {
-                    self.contingency_attributable_risk_checked = false;
-                }
             }
             AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column, .. }) => {
                 self.pca_predictors = self.draft.as_ref().map(|d| d.selected_data_sets.clone()).unwrap_or_default();
@@ -710,6 +806,14 @@ impl EditAnalysisParametersState {
                     } else {
                         this.saved_one_way_param_unpaired
                     };
+                    if a.multiplicity.selected_pairs.is_none() {
+                        a.multiplicity.method = this.saved_one_way_param_posthoc;
+                        if let MultiplicityMethod::Dunnett { control_column } = this.saved_one_way_param_posthoc {
+                            a.multiplicity.control_column = Some(control_column);
+                        } else {
+                            a.multiplicity.control_column = None;
+                        }
+                    }
                 }
                 AnalysisKind::TwoGroupComparison(t) => {
                     t.method = this.two_group_memory.resolve(assume_gaussian, matched, Some(t.method));
@@ -786,11 +890,16 @@ impl EditAnalysisParametersState {
             [a, b, ..] => (*a, *b),
             _ => (0, 1),
         };
+        let mut prev_method_to_save = None;
+        let restored_method = if enabled { None } else { self.saved_non_selected_pairs_posthoc.take() };
         self.update_draft_kind(|updated| {
             let Some(mult) = multiplicity_mut(updated) else {
                 return false;
             };
             if enabled {
+                if mult.selected_pairs.is_none() {
+                    prev_method_to_save = Some(mult.method);
+                }
                 mult.control_column = None;
                 if !curvebook_doc::MultiplicitySpec::supports_selected_pairs(mult.method) {
                     mult.method = if assume_gaussian { MultiplicityMethod::Sidak } else { MultiplicityMethod::DunnRankSum };
@@ -800,9 +909,22 @@ impl EditAnalysisParametersState {
                 }
             } else {
                 mult.selected_pairs = None;
+                if let Some(prev) = restored_method {
+                    if assume_gaussian && prev != MultiplicityMethod::DunnRankSum {
+                        mult.method = prev;
+                        if let MultiplicityMethod::Dunnett { control_column } = prev {
+                            mult.control_column = Some(control_column);
+                        }
+                    } else if !assume_gaussian {
+                        mult.method = MultiplicityMethod::DunnRankSum;
+                    }
+                }
             }
             true
         });
+        if let Some(prev) = prev_method_to_save {
+            self.saved_non_selected_pairs_posthoc = Some(prev);
+        }
         if self.draft.is_some() {
             self.sync_rule_flags_from_kind();
         }
@@ -998,19 +1120,6 @@ impl EditAnalysisParametersState {
         Ok(())
     }
 
-    /// Toggle attributable risk option on Contingency drafts.
-    pub fn set_contingency_attributable_risk(&mut self, enabled: bool) {
-        self.contingency_attributable_risk_checked = enabled;
-        let keep_ratios = enabled || self.contingency_odds_ratio_checked || self.contingency_relative_risk_checked;
-        self.update_draft_kind(|k| match k {
-            AnalysisKind::Contingency(c) => {
-                c.compute_odds_and_risk_ratios = keep_ratios;
-                true
-            }
-            _ => false,
-        });
-    }
-
     /// Toggle automatic k-means cluster selection (`None` <-> `Some(3)`).
     pub fn toggle_k_means_auto(&mut self) {
         self.update_draft_kind(|k| match k {
@@ -1189,14 +1298,20 @@ impl EditAnalysisParametersState {
                     "col.before_after",
                 );
             }
-            if self.graph_ranks && crate::modal_predicates::r4_two_group_nonparametric_options(two.method).enabled {
+            if self.graph_ranks
+                && crate::modal_predicates::r4_two_group_nonparametric_options(two.method).enabled
+                && let curvebook_doc::TableArchetype::Column(col_table) = &source_ds.archetype
+            {
                 let rank_title = format!("{} (Ranks)", source_ds.title);
                 let base_id = format!("{}_ranks", src_id.as_str());
+                let rank_data_id = format!("{}_ranks_data", src_id.as_str());
                 let exists = d.graph_sheets.iter().any(|g| {
-                    g.spec.primary_source_sheet_id == *src_id && (g.id.as_str() == base_id || g.title == rank_title || g.spec.title == rank_title)
+                    g.id.as_str() == base_id
+                        || ((g.spec.primary_source_sheet_id == *src_id || g.spec.primary_source_sheet_id.as_str() == rank_data_id)
+                            && (g.title == rank_title || g.spec.title == rank_title))
                 });
                 if !exists {
-                    push_column_aux_graph(&mut intents, d, src_id, &base_id, rank_title, "col.aligned_dot");
+                    push_ranked_column_graph(&mut intents, d, source_ds, col_table, spec, &base_id, rank_title);
                 }
             }
         }

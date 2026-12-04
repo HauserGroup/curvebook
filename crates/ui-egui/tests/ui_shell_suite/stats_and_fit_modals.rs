@@ -3448,12 +3448,10 @@ fn r10_28_wf19_contingency_attributable_risk_and_r6_ci_selectors() -> TestRes {
     };
 
     let mut driver = make_cont(2, 2, true);
-    assert_widget_enabled(&driver, "edit.contingency.attributable_risk", true)?;
     for wid in ci_wids {
         assert_widget_enabled(&driver, wid, false)?;
     }
-    click_all(&mut driver, &["edit.cont.or_rr", "edit.contingency.attributable_risk", "edit.cont.sens_spec"])?;
-    assert!(driver.state().app.canvas_dialogs.edit_params.contingency_attributable_risk_checked);
+    click_all(&mut driver, &["edit.cont.or_rr", "edit.cont.sens_spec"])?;
     for wid in ci_wids {
         assert_widget_enabled(&driver, wid, true)?;
         driver.click_widget_id(wid)?;
@@ -3470,9 +3468,9 @@ fn r10_28_wf19_contingency_attributable_risk_and_r6_ci_selectors() -> TestRes {
         ("Woolf", "Katz", "Wald", "Clopper-Pearson")
     );
 
-    // 3x2 disables attributable_risk and CI selectors.
+    // 3x2 disables 2x2 ratio/diag toggles and CI selectors.
     let driver3 = make_cont(3, 2, false);
-    for wid in ["edit.contingency.attributable_risk", "edit.contingency.ci.baptista_pike", "edit.contingency.ci.newcombe_wilson"] {
+    for wid in ["edit.cont.or_rr", "edit.contingency.ci.baptista_pike", "edit.contingency.ci.newcombe_wilson"] {
         assert_widget_enabled(&driver3, wid, false)?;
     }
     Ok(())
@@ -4081,4 +4079,92 @@ fn cb099_dunnett_defaults_and_cycles_within_analyzed_columns_and_blocks_invalid_
     let err = curvebook_ui_egui::control_io::host_routing::commit_active_modal_dialog(&mut app, |_, _| Err(String::new())).unwrap_err();
     assert!(err.contains("analyzed columns"));
     assert_eq!(app.document().result_sheets.len(), 0);
+}
+
+#[test]
+fn cb100_cb103_cb064_posthoc_memory_rank_plot_and_rank_alternatives() -> TestRes {
+    // CB-100 via real StatParamsIntent path: switching ANOVA method to Kruskal-Wallis and back restores Bonferroni / None.
+    let (doc_anova, col_a_sid) = seed_column_doc(
+        "PostHoc Memory",
+        "col-ph",
+        "Cols",
+        ColumnDesignHint::UnpairedReplicates,
+        &[("A", &[1.0, 2.0, 3.0]), ("B", &[4.0, 5.0, 6.0]), ("C", &[7.0, 8.0, 9.0])],
+    )
+    .unwrap();
+    let mut app_ph = UiApp::from_session(Session::from_document(doc_anova));
+    let mut spec_ph = AnalysisSpec::new(
+        "pending-ph",
+        col_a_sid,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Bonferroni, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    spec_ph.selected_data_sets = vec![0, 1, 2];
+    let snap = app_ph.document().clone();
+    app_ph.canvas_dialogs.open_edit_parameters_for_create(&snap, spec_ph, None);
+    let mut intents = PendingUiIntents::new();
+    intents.push(UiIntent::StatParams(StatParamsIntent::SetOneWayMethod { method: String::from("kruskal_wallis") }));
+    intents.commit_if_settled(&mut app_ph, false).unwrap();
+    intents.push(UiIntent::StatParams(StatParamsIntent::SetOneWayMethod { method: String::from("ordinary_anova") }));
+    intents.commit_if_settled(&mut app_ph, false).unwrap();
+    assert!(matches!(
+        &app_ph.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind,
+        AnalysisKind::OneWayAnova(a) if a.multiplicity.method == MultiplicityMethod::Bonferroni
+    ));
+
+    // CB-103: Graph ranks creates `col-mw_ranks_data` with pooled ranks 1..=N and plots it on `col-mw_ranks`.
+    let (mut doc_mw, mw_sid) = seed_column_doc(
+        "Ranks",
+        "col-mw",
+        "Col",
+        ColumnDesignHint::UnpairedReplicates,
+        &[("Low", &[100.0, 200.0]), ("High", &[900.0, 990.0])],
+    )
+    .unwrap();
+    let rs_mw = ResultSheet::new(
+        AnalysisSpec::new("res-mw", mw_sid, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::MannWhitneyU, ..Default::default() }))
+            .unwrap(),
+    )
+    .unwrap();
+    doc_mw.add_result_sheet(rs_mw.clone()).unwrap();
+    let mut app_mw = UiApp::from_session(Session::from_document(doc_mw));
+    app_mw.canvas_dialogs.edit_params.open_for_result(&rs_mw);
+    app_mw.canvas_dialogs.edit_params.graph_ranks = true;
+    let rank_intents = app_mw.canvas_dialogs.edit_params.commit_intents(Some(app_mw.document()));
+    for i in rank_intents {
+        app_mw.execute_command(&i.command_id, i.params).map_err(|e| e.to_string())?;
+    }
+    let rank_ds = app_mw.document().data_sheet(&SheetId::new("col-mw_ranks_data")).ok_or("missing col-mw_ranks_data")?;
+    let TableArchetype::Column(rank_col) = &rank_ds.archetype else {
+        return Err(String::from("expected Column archetype for ranks data"));
+    };
+    let vals: Vec<Option<f64>> = (0..2)
+        .flat_map(|c| (0..2).map(move |r| rank_col.data_sets[c].cells[r][0].value.as_number()))
+        .collect();
+    assert_eq!(vals, vec![Some(1.0), Some(2.0), Some(3.0), Some(4.0)]);
+    let rank_gs = app_mw.document().graph_sheet(&SheetId::new("col-mw_ranks")).ok_or("missing col-mw_ranks")?;
+    assert_eq!(rank_gs.spec.primary_source_sheet_id, SheetId::new("col-mw_ranks_data"));
+
+    // CB-064 UI hook: MannWhitneyU exposes alternative hypothesis radios (`edit.tg.alt.*`) and KS hides legacy two-tailed checkbox.
+    for (method, expect_alt, expect_legacy_two_tailed) in [
+        (TwoGroupMethod::MannWhitneyU, true, false),
+        (TwoGroupMethod::OneSampleWilcoxon { hypothetical: 0.0 }, true, false),
+        (TwoGroupMethod::KolmogorovSmirnov, false, false),
+    ] {
+        let mut doc_tg = app_mw.document().clone();
+        let rs_tg = ResultSheet::new(
+            AnalysisSpec::new("res-tg", "col-mw", AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..Default::default() })).unwrap(),
+        )
+        .unwrap();
+        doc_tg.result_sheets.clear();
+        doc_tg.add_result_sheet(rs_tg).unwrap();
+        let driver = open_edit_driver(doc_tg, &SheetId::new("res-tg"), 820.0);
+        let has_alt = has_widget(&driver, "edit.tg.alt.greater");
+        let has_legacy = has_widget(&driver, "edit.tg.two_tailed");
+        assert_eq!((has_alt, has_legacy), (expect_alt, expect_legacy_two_tailed), "method={method:?}");
+    }
+    Ok(())
 }

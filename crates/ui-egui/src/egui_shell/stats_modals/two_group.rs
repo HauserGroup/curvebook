@@ -51,6 +51,9 @@ const fn uses_explicit_alternative_selector(method: TwoGroupMethod) -> bool {
     matches!(
         method,
         TwoGroupMethod::BrunnerMunzel
+            | TwoGroupMethod::MannWhitneyU
+            | TwoGroupMethod::WilcoxonSignedRank
+            | TwoGroupMethod::PairedSignTest
             | TwoGroupMethod::UnpairedT
             | TwoGroupMethod::WelchT
             | TwoGroupMethod::PairedT
@@ -59,6 +62,7 @@ const fn uses_explicit_alternative_selector(method: TwoGroupMethod) -> bool {
             | TwoGroupMethod::LognormalWelchT
             | TwoGroupMethod::OneSampleT { .. }
             | TwoGroupMethod::OneSampleRatioT { .. }
+            | TwoGroupMethod::OneSampleWilcoxon { .. }
     )
 }
 
@@ -77,6 +81,14 @@ fn alternative_selector_labels(method: TwoGroupMethod) -> (&'static str, &'stati
             "Greater (mean > hyp.)",
             "edit.tg.alt.less",
             "Less (mean < hyp.)",
+        ),
+        TwoGroupMethod::OneSampleWilcoxon { .. } => (
+            "edit.tg.alt.two_sided",
+            "Two-sided (median != hyp.)",
+            "edit.tg.alt.greater",
+            "Greater (median > hyp.)",
+            "edit.tg.alt.less",
+            "Less (median < hyp.)",
         ),
         _ => ("edit.tg.alt.two_sided", "Two-sided (A != B)", "edit.tg.alt.greater", "Greater (A > B)", "edit.tg.alt.less", "Less (A < B)"),
     }
@@ -234,7 +246,7 @@ pub(super) fn render_two_group_design(
                 tg.two_tailed = matches!(alt, AlternativeHypothesis::TwoSided);
             });
         }
-    } else {
+    } else if !matches!(t.method, TwoGroupMethod::KolmogorovSmirnov) {
         check_items.push(CheckItem::new("edit.tg.two_tailed", "Two-tailed P value", t.two_tailed, TwoGroupOption::TwoTailed));
     }
     check_items.extend([
@@ -256,14 +268,7 @@ pub(super) fn render_two_group_design(
         )
         .with_enablement(diff_en),
         CheckItem::new("edit.two_group.graph_ranks", "Graph ranks", ep.graph_ranks, TwoGroupOption::DialogClick("edit.two_group.graph_ranks"))
-            .with_enablement(np_en.clone()),
-        CheckItem::new(
-            "edit.two_group.hodges_lehmann",
-            "Hodges-Lehmann CI",
-            ep.hodges_lehmann_ci,
-            TwoGroupOption::DialogClick("edit.two_group.hodges_lehmann"),
-        )
-        .with_enablement(np_en),
+            .with_enablement(np_en),
     ]);
     if supports_tost {
         check_items.push(CheckItem::new(
