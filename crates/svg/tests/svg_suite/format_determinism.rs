@@ -326,3 +326,47 @@ fn r20_5_fit_summary_svg_export_is_byte_deterministic() -> TestResult {
     assert!(svg_1.contains("LogEC50"), "expected fit-summary metric in SVG");
     Ok(())
 }
+
+#[test]
+fn r29_2_golden_dose_response_svg_unchanged_apart_from_labels() -> TestResult {
+    let mut doc = ProjectDocument::new("GoldenDoseSvg")?;
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 8)?;
+    let pts: [(f64, f64); 8] = [(-9.0, 0.10), (-8.0, 0.14), (-7.0, 0.28), (-6.0, 0.58), (-5.0, 0.86), (-4.0, 0.95), (-3.0, 0.99), (-2.0, 1.00)];
+    for (r, (x, y)) in pts.into_iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x))?;
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let ds = DataSheet::new("xy-dose-svg", "Dose Response", TableArchetype::Xy(xy))?;
+    doc.add_data_sheet(ds.clone())?;
+
+    let mut graph = GraphSheet::new_uninitialized_for_data("g-dose-svg", &ds)?;
+    graph.initialized = true;
+    graph.spec.title = String::from("Dose-Response 4PL");
+    graph.spec.x_axis.title = String::from("log[Agonist] (M)");
+    graph.spec.y_axis.title = String::from("Normalized Response");
+    graph.spec.y_axis.segments[0].min = Some(0.0);
+    graph.spec.y_axis.segments[0].max = Some(1.0);
+    graph.spec.y_axis.segments[0].major_tick_interval = Some(0.25);
+
+    let scene = compile_graph(&graph, &doc)?;
+    let svg = render_svg(&scene, &SvgExportOptions::default())?;
+    validate_svg_structure(&svg)?;
+
+    // Shared-decimal tick labels on Y axis (`0.00`, `0.25`, `0.50`, `0.75`, `1.00`) replaced the
+    // pre-R29.2 unpadded `0`, `0.25`, `0.5`, `0.75`, `1` while all plot paths, coordinates,
+    // markers, and titles remain byte-identical.
+    for expected in [">0.00<", ">0.25<", ">0.50<", ">0.75<", ">1.00<"] {
+        assert!(svg.contains(expected), "missing shared-decimal tick label {expected} in SVG");
+    }
+    let legacy_svg_equivalent = svg.replace(">0.00<", ">0<").replace(">0.50<", ">0.5<").replace(">1.00<", ">1<");
+    assert_ne!(svg, legacy_svg_equivalent);
+    assert!(legacy_svg_equivalent.contains("d=\"M56.000 216.000 L274.000 216.000\""));
+    assert!(legacy_svg_equivalent.contains("d=\"M56.000 216.000 L56.000 32.000\""));
+    let legacy_hash = sha256_bytes(legacy_svg_equivalent.as_bytes());
+    const GOLDEN_PRE_R29_2_SVG_SHA256: [u8; 32] = [
+        129, 117, 76, 63, 74, 143, 187, 240, 135, 109, 179, 205, 9, 184, 8, 42, 167, 216, 32, 45, 104, 50, 65, 242, 67, 123, 88, 82, 244, 223, 126,
+        232,
+    ];
+    assert_eq!(legacy_hash, GOLDEN_PRE_R29_2_SVG_SHA256, "golden dose-response SVG changed outside tick labels");
+    Ok(())
+}

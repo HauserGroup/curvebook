@@ -111,7 +111,7 @@ Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on
 - [ ] Delete deviation row **D10** (`interface-design.md` §14).
 
 ### R29.2 Readable axis tick labels that fit inside the figure
-Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: none · Gate: none · Est. note: 8–14 h
+Owner: jsture · Status: done · Was: desktop look review 2026-12-04 · Depends on: none · Gate: none · Est. note: 8–14 h
 
 **The bug.** A y axis shows labels like `0.3333333333` and `0.0666666667`. They run into the axis title and are clipped at the page edge. This is a figure-correctness bug, not styling: the labels end up in exported files.
 
@@ -122,14 +122,14 @@ Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on
 
 **Files:** `crates/text/src/number.rs`, `crates/chart/src/scales/{ticks.rs,segments.rs}`, `crates/chart/src/xy/mod.rs`, `crates/chart/src/survival_cat/shared.rs` (reuse `update_plot_rect_for_labels`), and the chart and text suites.
 
-- [ ] Format all major tick labels on an axis segment with **one shared number of decimals**, derived from the tick step. Step `0.05` gives `0.10`, `0.15`, …; step `0.1` gives `0.1`, `0.2`, …. Use the minimum number of digits that still tells adjacent ticks apart, and keep V10.4's true minus sign.
-- [ ] Choose reciprocal-scale major ticks at round values in data space (for example `0.1, 0.2, 0.25, 0.5, 1`), not as inverses of round transformed values. Also handle segments either side of an axis break.
-- [ ] Measure the y tick label widths and the axis-title extent in XY layouts, as the survival and categorical layouts already do, so labels never overlap the title or leave the page.
-- [ ] Add tests to the existing chart suite:
+- [x] Format all major tick labels on an axis segment with **one shared number of decimals**, derived from the tick step. Step `0.05` gives `0.10`, `0.15`, …; step `0.1` gives `0.1`, `0.2`, …. Use the minimum number of digits that still tells adjacent ticks apart, and keep V10.4's true minus sign.
+- [x] Choose reciprocal-scale major ticks at round values in data space (for example `0.1, 0.2, 0.25, 0.5, 1`), not as inverses of round transformed values. Also handle segments either side of an axis break.
+- [x] Measure the y tick label widths and the axis-title extent in XY layouts, as the survival and categorical layouts already do, so labels never overlap the title or leave the page.
+- [x] Add tests to the existing chart suite:
   - a reciprocal axis and a broken axis produce labels with equal decimals and no more than the step needs;
   - no label box crosses the page edge or the y-title box;
   - golden SVG output for one dose-response figure is unchanged apart from the labels.
-- [ ] Find where a leading `.` without a `0` can appear (seen as `.2857142857` in a screenshot). Fix it or rule it out.
+- [x] Find where a leading `.` without a `0` can appear (seen as `.2857142857` in a screenshot). Fix it or rule it out.
 
 ### R29.3 The status bar follows the focused pane
 Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.4`](#r294-design-rules-for-a-calm-tidy-desktop-docs-only) (I3.6) · Gate: none · Est. note: 3–6 h

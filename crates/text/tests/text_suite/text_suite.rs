@@ -15,7 +15,10 @@ use curvebook_text::metrics::{
     TextMetricsPt, TrueTypeFont, TrueTypeFontInfo, build_minimal_truetype_font, char_advance_pt, core14_advance_em, has_bundled_or_ttf_font,
     measure_text_pt, parse_truetype_font_info, system_cjk_font_candidates,
 };
-use curvebook_text::number::{AxisTickFormat, LocaleNumberPolicy, format_axis_tick, format_axis_tick_with_format, format_pvalue_label};
+use curvebook_text::number::{
+    AxisTickFormat, LocaleNumberPolicy, format_axis_tick, format_axis_tick_fixed, format_axis_tick_with_format, format_axis_ticks_with_step,
+    format_pvalue_label, shared_tick_decimals,
+};
 use curvebook_text::{
     BUNDLED_FONTS, EquationSegment, SystemFontSet, TextError, TextMeasurer, UiTextStyle, has_bundled_fonts_feature, parse_equation_segments,
 };
@@ -286,6 +289,64 @@ fn format_axis_tick_covers_all_formats_and_locales() {
     assert_eq!(format_axis_tick(f64::INFINITY, AxisScale::Probit, &pub_policy), "Inf");
     assert_eq!(format_axis_tick(f64::NEG_INFINITY, AxisScale::Reciprocal, &pub_policy), "\u{2212}Inf");
     assert_eq!(format_axis_tick(f64::NEG_INFINITY, AxisScale::Linear, &LocaleNumberPolicy::default()), "-Inf");
+}
+
+#[test]
+fn format_axis_ticks_with_step_shares_decimals_and_keeps_true_minus_and_leading_zero() {
+    let pub_policy = LocaleNumberPolicy::publication();
+    let eu_policy = LocaleNumberPolicy::european();
+
+    // Shared decimals derived from tick step: 0.05 -> 2 decimals, 0.1 -> 1 decimal.
+    assert_eq!(
+        format_axis_ticks_with_step(&[0.0, 0.05, 0.1, 0.15, 0.2], AxisScale::Linear, Some(0.05), &pub_policy),
+        vec!["0.00", "0.05", "0.10", "0.15", "0.20"]
+    );
+    assert_eq!(format_axis_ticks_with_step(&[0.0, 0.1, 0.2, 0.3], AxisScale::Linear, Some(0.1), &pub_policy), vec!["0.0", "0.1", "0.2", "0.3"]);
+    assert_eq!(
+        format_axis_ticks_with_step(&[-0.2, -0.1, 0.0, 0.1, 0.2], AxisScale::Linear, Some(0.1), &pub_policy),
+        vec!["\u{2212}0.2", "\u{2212}0.1", "0.0", "0.1", "0.2"]
+    );
+    assert_eq!(
+        format_axis_ticks_with_step(&[0.0, 0.25, 0.5, 0.75, 1.0], AxisScale::Linear, Some(0.25), &pub_policy),
+        vec!["0.00", "0.25", "0.50", "0.75", "1.00"]
+    );
+
+    // Minimum digits that still tell adjacent ticks apart for non-terminating steps (e.g. 1/3).
+    assert_eq!(
+        format_axis_ticks_with_step(&[0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0], AxisScale::Linear, Some(1.0 / 3.0), &pub_policy),
+        vec!["0.0", "0.3", "0.7", "1.0"]
+    );
+
+    // Reciprocal data-space ticks share the precision needed for the tightest spacing.
+    assert_eq!(
+        format_axis_ticks_with_step(&[0.1, 0.2, 0.25, 0.5, 1.0], AxisScale::Reciprocal, None, &pub_policy),
+        vec!["0.10", "0.20", "0.25", "0.50", "1.00"]
+    );
+
+    // European decimal comma + V10.4 true minus sign; rounding -0.001 to 2 decimals never emits "-0.00".
+    assert_eq!(format_axis_ticks_with_step(&[-0.1, 0.0, 0.1], AxisScale::Linear, Some(0.1), &eu_policy), vec!["\u{2212}0,1", "0,0", "0,1"]);
+    assert_eq!(format_axis_tick_fixed(-0.001, AxisScale::Linear, 2, &pub_policy), "0.00");
+
+    // Leading '0' is never omitted for 0 < |v| < 1.
+    for v in [0.285_714_285_7, 0.05, 0.1, -0.25] {
+        let s_single = format_axis_tick(v, AxisScale::Linear, &pub_policy);
+        let s_fixed = format_axis_tick_fixed(v, AxisScale::Linear, 2, &pub_policy);
+        for s in [s_single, s_fixed] {
+            let body = s.strip_prefix('\u{2212}').unwrap_or(&s);
+            assert!(body.starts_with("0."), "expected leading '0.' for {v}, got {s:?}");
+        }
+    }
+
+    // Degenerate edge cases: empty, NaN/Inf, -0.0, tiny/huge.
+    assert!(format_axis_ticks_with_step(&[], AxisScale::Linear, Some(0.1), &pub_policy).is_empty());
+    assert_eq!(shared_tick_decimals(&[f64::NAN, f64::INFINITY, f64::NEG_INFINITY], AxisScale::Linear, None), None);
+    assert_eq!(
+        format_axis_ticks_with_step(&[f64::NAN, f64::INFINITY, f64::NEG_INFINITY], AxisScale::Linear, Some(1.0), &pub_policy),
+        vec!["NaN", "Inf", "\u{2212}Inf"]
+    );
+    assert_eq!(format_axis_ticks_with_step(&[-0.0], AxisScale::Linear, Some(1.0), &pub_policy), vec!["0"]);
+    assert_eq!(format_axis_ticks_with_step(&[1e-12, 2e-12], AxisScale::Linear, Some(1e-12), &pub_policy), vec!["1e\u{2212}12", "2e\u{2212}12"]);
+    assert_eq!(format_axis_ticks_with_step(&[1e12, 2e12], AxisScale::Linear, Some(1e12), &pub_policy), vec!["1e12", "2e12"]);
 }
 
 #[test]

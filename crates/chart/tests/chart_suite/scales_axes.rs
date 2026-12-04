@@ -1818,3 +1818,283 @@ fn sec09_03_xy_chart_subpicomolar_log_and_extreme_linear_domains() -> TestResult
     );
     Ok(())
 }
+
+fn decimal_place_count(label: &str) -> usize {
+    let clean = label.replace('\u{2212}', "-");
+    match clean.split_once('.') {
+        Some((_, frac)) => frac.chars().filter(char::is_ascii_digit).count(),
+        None => 0,
+    }
+}
+
+fn text_primitive_box(t: &curvebook_chart::PositionedText) -> Option<RectPt> {
+    let lines = curvebook_text::metrics::split_rich_text_lines(&t.rich);
+    let line_step = t.font_size_pt * 1.20;
+    let rad = t.rotation_deg.to_radians();
+    let (sin_a, cos_a) = rad.sin_cos();
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for (line_idx, line) in lines.iter().enumerate() {
+        if line.plain_text().trim().is_empty() {
+            continue;
+        }
+        let m = curvebook_text::measure_text_pt(line, t.font_size_pt);
+        let anchor_dx = match t.anchor {
+            TextAnchor::Start => 0.0,
+            TextAnchor::Middle => -0.5 * m.width_pt,
+            TextAnchor::End => -m.width_pt,
+        };
+        let baseline_y = (line_idx as f64) * line_step;
+        for lx in [anchor_dx, anchor_dx + m.width_pt] {
+            for ly in [baseline_y - m.ascent_pt, baseline_y + m.descent_pt] {
+                let wx = t.anchor_pt.x + lx * cos_a - ly * sin_a;
+                let wy = t.anchor_pt.y + lx * sin_a + ly * cos_a;
+                min_x = min_x.min(wx);
+                max_x = max_x.max(wx);
+                min_y = min_y.min(wy);
+                max_y = max_y.max(wy);
+            }
+        }
+    }
+    (min_x.is_finite() && min_y.is_finite()).then(|| RectPt::new(min_x, min_y, max_x - min_x, max_y - min_y))
+}
+
+#[test]
+fn reciprocal_and_broken_axes_produce_round_ticks_with_equal_segment_decimals() -> TestResult {
+    let policy = LocaleNumberPolicy::publication();
+    let plot = RectPt::new(60.0, 20.0, 260.0, 200.0);
+
+    // 1. Reciprocal [0.1, 1.0]: round data-space values including 0.1, 0.2, 0.25, 0.5, 1.0, equal decimals.
+    let mut rec_spec = AxisSpec::linear("1 / Conc");
+    rec_spec.segments[0] = AxisSegment { min: Some(0.1), max: Some(1.0), scale: AxisScale::Reciprocal, ..AxisSegment::default() };
+    let mut w = Vec::new();
+    let rec_ax = ResolvedAxis::resolve(&rec_spec, AxisOrientation::Vertical, plot, None, &mut w);
+    let rec_ticks = compute_axis_ticks(
+        &rec_ax,
+        TickComputeConfig { tick_format: TickLabelFormat::Decimal, policy: &policy, auto_log_minor_ticks: false, categorical_ticks: None },
+    );
+    let rec_majors: Vec<_> = rec_ticks.iter().filter(|t| t.kind == TickKind::Major).collect();
+    assert!(rec_majors.len() >= 4, "expected >=4 round reciprocal ticks: {rec_majors:?}");
+    for expected in [0.1, 0.2, 0.25, 0.5, 1.0] {
+        assert!(rec_majors.iter().any(|t| (t.value - expected).abs() < 1e-12), "expected round data-space tick {expected} in {rec_majors:?}");
+    }
+    let rec_labels: Vec<String> = rec_majors.iter().filter_map(|t| t.label.as_ref().map(|r| r.plain_text())).collect();
+    let rec_dp = decimal_place_count(&rec_labels[0]);
+    assert_eq!(rec_dp, 2, "0.25 vs 0.2 requires 2 decimals and no more: {rec_labels:?}");
+    assert!(rec_labels.iter().all(|l| decimal_place_count(l) == rec_dp), "equal decimals required: {rec_labels:?}");
+    assert!(rec_labels.iter().all(|l| !l.starts_with('.')), "must never omit leading 0: {rec_labels:?}");
+
+    // 2. Reciprocal [0.06, 0.5]: no 10-digit inverses like 0.3333333333 or 0.2857142857.
+    let mut rec_bug_spec = AxisSpec::linear("1 / Rate");
+    rec_bug_spec.segments[0] = AxisSegment { min: Some(0.06), max: Some(0.5), scale: AxisScale::Reciprocal, ..AxisSegment::default() };
+    let rec_bug_ax = ResolvedAxis::resolve(&rec_bug_spec, AxisOrientation::Vertical, plot, None, &mut w);
+    let rec_bug_ticks = compute_axis_ticks(
+        &rec_bug_ax,
+        TickComputeConfig { tick_format: TickLabelFormat::Decimal, policy: &policy, auto_log_minor_ticks: false, categorical_ticks: None },
+    );
+    let rec_bug_labels: Vec<String> =
+        rec_bug_ticks.iter().filter(|t| t.kind == TickKind::Major).filter_map(|t| t.label.as_ref().map(|r| r.plain_text())).collect();
+    let bug_dp = decimal_place_count(&rec_bug_labels[0]);
+    assert!(bug_dp <= 2, "expected <=2 decimals on [0.06, 0.5], got {rec_bug_labels:?}");
+    assert!(rec_bug_labels.iter().all(|l| decimal_place_count(l) == bug_dp), "unequal decimals: {rec_bug_labels:?}");
+
+    // 3. Broken reciprocal axis spanning negative & positive segments: true minus sign + equal per-segment decimals.
+    let mut brk_rec_spec = AxisSpec::linear("Broken Recip");
+    brk_rec_spec.segments = vec![
+        AxisSegment { min: Some(-1.0), max: Some(-0.1), scale: AxisScale::Reciprocal, ..AxisSegment::default() },
+        AxisSegment { min: Some(0.2), max: Some(1.0), scale: AxisScale::Reciprocal, ..AxisSegment::default() },
+    ];
+    let brk_rec_ax = ResolvedAxis::resolve(&brk_rec_spec, AxisOrientation::Vertical, plot, None, &mut w);
+    let brk_rec_ticks = compute_axis_ticks(
+        &brk_rec_ax,
+        TickComputeConfig { tick_format: TickLabelFormat::Decimal, policy: &policy, auto_log_minor_ticks: false, categorical_ticks: None },
+    );
+    for seg_idx in [0_usize, 1] {
+        let seg_labels: Vec<String> = brk_rec_ticks
+            .iter()
+            .filter(|t| t.kind == TickKind::Major && t.segment_index == seg_idx)
+            .filter_map(|t| t.label.as_ref().map(|r| r.plain_text()))
+            .collect();
+        assert!(seg_labels.len() >= 3, "segment {seg_idx} missing ticks: {seg_labels:?}");
+        let dp = decimal_place_count(&seg_labels[0]);
+        assert!(dp <= 2, "segment {seg_idx} has excess decimals: {seg_labels:?}");
+        assert!(seg_labels.iter().all(|l| decimal_place_count(l) == dp), "segment {seg_idx} decimals differ: {seg_labels:?}");
+        if seg_idx == 0 {
+            assert!(seg_labels.iter().all(|l| l.starts_with('\u{2212}')), "negative ticks must keep V10.4 minus: {seg_labels:?}");
+        }
+    }
+
+    // 4. Broken linear axis with different steps on each side of the break: 0.05 (2 dp) vs 0.2 (1 dp).
+    let mut brk_lin_spec = AxisSpec::linear("Broken Linear");
+    brk_lin_spec.segments = vec![
+        AxisSegment { min: Some(0.0), max: Some(0.2), scale: AxisScale::Linear, major_tick_interval: Some(0.05), ..AxisSegment::default() },
+        AxisSegment { min: Some(1.0), max: Some(2.0), scale: AxisScale::Linear, major_tick_interval: Some(0.2), ..AxisSegment::default() },
+    ];
+    let brk_lin_ax = ResolvedAxis::resolve(&brk_lin_spec, AxisOrientation::Vertical, plot, None, &mut w);
+    let brk_lin_ticks = compute_axis_ticks(
+        &brk_lin_ax,
+        TickComputeConfig { tick_format: TickLabelFormat::Decimal, policy: &policy, auto_log_minor_ticks: false, categorical_ticks: None },
+    );
+    let seg0_lbls: Vec<String> = brk_lin_ticks
+        .iter()
+        .filter(|t| t.kind == TickKind::Major && t.segment_index == 0)
+        .filter_map(|t| t.label.as_ref().map(|r| r.plain_text()))
+        .collect();
+    let seg1_lbls: Vec<String> = brk_lin_ticks
+        .iter()
+        .filter(|t| t.kind == TickKind::Major && t.segment_index == 1)
+        .filter_map(|t| t.label.as_ref().map(|r| r.plain_text()))
+        .collect();
+    assert_eq!(seg0_lbls, vec!["0.00", "0.05", "0.10", "0.15", "0.20"]);
+    assert_eq!(seg1_lbls, vec!["1.0", "1.2", "1.4", "1.6", "1.8", "2.0"]);
+    Ok(())
+}
+
+#[test]
+fn xy_tick_label_boxes_never_cross_page_edges_or_y_title_box() -> TestResult {
+    type LayoutFitCase<'a> = (&'a str, Vec<AxisSegment>, &'a str, FramePreset, f64, &'a [(f64, f64)]);
+    let cases: [LayoutFitCase<'_>; 5] = [
+        (
+            "recip-bug-domain",
+            vec![AxisSegment { min: Some(0.06), max: Some(0.5), scale: AxisScale::Reciprocal, ..AxisSegment::default() }],
+            "1 / Rate (s)",
+            FramePreset::OpenL,
+            0.0,
+            &[(1.0, 0.08), (2.0, 0.25), (3.0, 0.45)],
+        ),
+        (
+            "tiny-step-decimals",
+            vec![AxisSegment {
+                min: Some(0.0),
+                max: Some(0.0002),
+                scale: AxisScale::Linear,
+                major_tick_interval: Some(0.00005),
+                ..AxisSegment::default()
+            }],
+            "Concentration (M)",
+            FramePreset::OpenL,
+            0.0,
+            &[(1.0, 0.00005), (2.0, 0.00015)],
+        ),
+        (
+            "multiline-title-tufte",
+            vec![AxisSegment { min: Some(-12_500.0), max: Some(12_500.0), scale: AxisScale::Linear, ..AxisSegment::default() }],
+            "Measured Signal\n(arbitrary units)",
+            FramePreset::OffsetRangeTufte,
+            0.0,
+            &[(1.0, -10_000.0), (2.0, 10_000.0)],
+        ),
+        (
+            "rotated-y-ticks",
+            vec![AxisSegment {
+                min: Some(0.0),
+                max: Some(0.25),
+                scale: AxisScale::Linear,
+                major_tick_interval: Some(0.05),
+                ..AxisSegment::default()
+            }],
+            "Signal",
+            FramePreset::PlainBoxed,
+            45.0,
+            &[(1.0, 0.05), (2.0, 0.20)],
+        ),
+        (
+            "broken-recip-y",
+            vec![
+                AxisSegment { min: Some(0.05), max: Some(0.2), scale: AxisScale::Reciprocal, ..AxisSegment::default() },
+                AxisSegment { min: Some(1.0), max: Some(10.0), scale: AxisScale::Reciprocal, ..AxisSegment::default() },
+            ],
+            "Reciprocal Y",
+            FramePreset::OpenL,
+            0.0,
+            &[(1.0, 0.1), (2.0, 5.0)],
+        ),
+    ];
+
+    for (name, y_segs, y_title, preset, y_angle, pts) in cases {
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, pts.len())?;
+        for (r, &(x, y)) in pts.iter().enumerate() {
+            xy.set_x_cell(r, Cell::number(x))?;
+            xy.data_sets[0].cells[r][0] = Cell::number(y);
+        }
+        let ds = DataSheet::new(SheetId::new(format!("ds-{name}")), name, TableArchetype::Xy(xy))?;
+        let mut doc = make_doc("PageFit")?;
+        doc.add_data_sheet(ds.clone())?;
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new(format!("g-{name}")), &ds)?;
+        gs.initialized = true;
+        gs.spec.canvas_size_pt = SizePt::new(360.0, 260.0);
+        gs.spec.frame_preset = preset;
+        gs.spec.y_axis.title = String::from(y_title);
+        gs.spec.y_axis.segments = y_segs;
+        gs.spec.y_axis.tick_angle_deg = y_angle;
+
+        let scene = compile_graph(&gs, &doc)?;
+        assert!(preflight_check_scene(&scene).is_empty(), "{name}: preflight issues: {:?}", preflight_check_scene(&scene));
+
+        let mut y_title_box: Option<RectPt> = None;
+        let mut y_tick_boxes = Vec::new();
+        for prim in &scene.primitives {
+            if let ScenePrimitive::Text(t) = prim
+                && let Some(bx) = text_primitive_box(t)
+            {
+                assert!(
+                    bx.x >= 0.0 && bx.y >= 0.0 && bx.right() <= scene.width_pt && bx.bottom() <= scene.height_pt,
+                    "{name}: label {:?} box {bx:?} crossed page {}x{}",
+                    t.rich.plain_text(),
+                    scene.width_pt,
+                    scene.height_pt
+                );
+                if t.rich.plain_text() == y_title && (t.rotation_deg - (-90.0)).abs() < 1e-6 {
+                    y_title_box = Some(bx);
+                } else if t.anchor_pt.x < scene.plot_rect_pt.x
+                    && t.anchor_pt.y >= scene.plot_rect_pt.y - 8.0
+                    && t.anchor_pt.y <= scene.plot_rect_pt.bottom() + 8.0
+                {
+                    y_tick_boxes.push((t.rich.plain_text(), bx));
+                }
+            }
+        }
+        let title_bx = y_title_box.ok_or_else(|| format!("{name}: missing y-title box"))?;
+        assert!(!y_tick_boxes.is_empty(), "{name}: expected y tick labels");
+        for (lbl, tick_bx) in y_tick_boxes {
+            assert!(tick_bx.x >= title_bx.right() + 1.0, "{name}: Y tick '{lbl}' {tick_bx:?} overlapped or crossed Y title {title_bx:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn dose_response_scene_plot_rect_and_paths_match_pre_r29_2_baseline() -> TestResult {
+    let mut doc = ProjectDocument::new("DoseGolden")?;
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 8)?;
+    let pts: [(f64, f64); 8] = [(-9.0, 0.10), (-8.0, 0.14), (-7.0, 0.28), (-6.0, 0.58), (-5.0, 0.86), (-4.0, 0.95), (-3.0, 0.99), (-2.0, 1.00)];
+    for (r, (x, y)) in pts.into_iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x))?;
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let ds = DataSheet::new("xy-dr", "Dose Response", TableArchetype::Xy(xy))?;
+    doc.add_data_sheet(ds.clone())?;
+
+    let mut gs = GraphSheet::new_uninitialized_for_data("g-dr", &ds)?;
+    gs.initialized = true;
+    gs.spec.title = String::from("Dose-Response");
+    gs.spec.x_axis.title = String::from("log[Agonist] (M)");
+    gs.spec.y_axis.title = String::from("Normalized Response");
+    gs.spec.y_axis.segments[0].min = Some(0.0);
+    gs.spec.y_axis.segments[0].max = Some(1.0);
+    gs.spec.y_axis.segments[0].major_tick_interval = Some(0.25);
+
+    let scene = compile_graph(&gs, &doc)?;
+    assert!((scene.plot_rect_pt.x - 56.0).abs() < 1e-9);
+    assert!((scene.plot_rect_pt.y - 32.0).abs() < 1e-9);
+    assert!((scene.plot_rect_pt.bottom() - (scene.height_pt - 44.0)).abs() < 1e-9);
+    let y_labels: Vec<String> = scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) if t.anchor_pt.x < scene.plot_rect_pt.x && t.rotation_deg.abs() < 1.0 => Some(t.rich.plain_text()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(y_labels, vec!["0.00", "0.25", "0.50", "0.75", "1.00"]);
+    Ok(())
+}

@@ -307,7 +307,7 @@ fn normal_qq_plot_consumes_normal_qq_tab_and_residuals_tab() -> TestResult {
     let scene_vehicle = compile_graph(&qq_vehicle, &doc)?;
     let y_texts_vehicle = plain_texts(&scene_vehicle);
     assert!(
-        y_texts_vehicle.iter().any(|t| t == "10" || t == "11" || t == "9.5"),
+        y_texts_vehicle.iter().any(|t| t == "10.0" || t == "11.0" || t == "9.5"),
         "Dataset 0 Q-Q should plot Vehicle values (~10..11), got {y_texts_vehicle:?}"
     );
 

@@ -27,8 +27,8 @@ use items::{render_before_after_connectors, render_single_item_oriented};
 
 use crate::scene::{ChartError, ChartScene, ChartWarning, SourceCellId};
 use crate::xy::{
-    LegendItem, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, configure_plot_rect, primary_info_sheet_id,
-    render_cartesian_chrome, render_legend_and_annotations, resolve_data_sheet, summarize_subcells,
+    LegendItem, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, configure_plot_rect_for_y_ticks, estimate_y_preview_span,
+    preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome, render_legend_and_annotations, resolve_data_sheet, summarize_subcells,
 };
 
 #[derive(Debug, Clone)]
@@ -118,9 +118,8 @@ pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument
     let legend_items = primary_opt.map(|primary| build_legend_items(graph, primary)).unwrap_or_default();
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
     let legend_box_w = crate::scales::auto_legend_box_width_pt(&graph.spec.legend, legend_items.iter().map(|it| it.label.as_str()), doc, info_id);
-    configure_plot_rect(graph, scene, has_y2, bracket_margin_pt + cld_margin_pt, legend_box_w);
-
     let Some(primary) = primary_opt else {
+        configure_plot_rect_for_y_ticks(graph, Some(doc), scene, has_y2, bracket_margin_pt + cld_margin_pt, legend_box_w, &[]);
         render_empty_axes(graph, doc, scene, has_y2);
         return Ok(());
     };
@@ -134,6 +133,10 @@ pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument
     let bracket_headroom = if active_bracket_est > 0 { (0.14 + 0.04 * (active_bracket_est.saturating_sub(1).min(3) as f64)).min(0.26) } else { 0.05 };
     let headroom =
         if resolved_cld.is_some() { if active_bracket_est > 0 { (bracket_headroom + 0.05).min(0.30) } else { 0.12 } } else { bracket_headroom };
+    let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, bracket_margin_pt + cld_margin_pt);
+    let y_preview_axis = SegmentedAxis::build(&graph.spec.y_axis, y_prev_bot, y_prev_top, &y_vals, include_zero_y, headroom);
+    let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis);
+    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, has_y2, bracket_margin_pt + cld_margin_pt, legend_box_w, &y_preview_ticks);
     let r = scene.plot_rect_pt;
     let x_axis = SegmentedAxis::build(&graph.spec.x_axis, r.x, r.right(), &x_vals, false, 0.0);
     let y_axis = SegmentedAxis::build(&graph.spec.y_axis, r.bottom(), r.y, &y_vals, include_zero_y, headroom);

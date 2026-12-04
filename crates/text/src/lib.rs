@@ -24,7 +24,9 @@ pub use metrics::{
     TextMetricsPt, TrueTypeFont, TrueTypeFontInfo, build_minimal_truetype_font, effective_span_scale, has_bundled_or_ttf_font, measure_text_pt,
     parse_truetype_font_info, script_baseline_offset_pt, system_cjk_font_candidates,
 };
-pub use number::{LocaleNumberPolicy, format_axis_tick, format_pvalue_label};
+pub use number::{
+    LocaleNumberPolicy, format_axis_tick, format_axis_tick_fixed, format_axis_ticks_with_step, format_pvalue_label, shared_tick_decimals,
+};
 pub use shaping::{FontFamilyKind, MeasuredTextMetrics, ShapedGlyphRun, ShapedTextLine, SystemFontSet, TextMeasurer, UiTextStyle};
 
 /// Errors produced when inspecting or validating SFNT / TrueType font binaries.
