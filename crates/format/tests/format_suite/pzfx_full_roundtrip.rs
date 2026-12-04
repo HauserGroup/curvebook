@@ -936,3 +936,36 @@ fn pzfx_export_emits_compact_subcolumns_and_trims_sparse_trailing_empty_cells() 
     let TableArchetype::Column(ref re_empty) = re.document.data_sheets[1].archetype else { panic!("expected Column") };
     assert_eq!(re_empty.row_count(), 3);
 }
+
+#[test]
+fn pzfx_preflight_reports_numeric_looking_text_and_preserves_unset_decimals() {
+    let mut doc = ProjectDocument::new("Numeric Text & Decimals").unwrap();
+    let mut mv = curvebook_doc::MultipleVariablesTable::new(1, 3).unwrap();
+    mv.variables[0].title = String::from("Subject");
+    mv.variables[0].role = curvebook_doc::VariableRole::Categorical;
+    mv.variables[0].role_inferred = false;
+    mv.variables[0].cells = vec![Cell::text("001"), Cell::text("002"), Cell::text("010")];
+    doc.add_data_sheet(DataSheet::new("mv-subj", "Subjects", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2).unwrap();
+    col.data_sets[0].display_decimals = None;
+    col.data_sets[0].cells = vec![vec![Cell::number(1.25)], vec![Cell::number(2.5)]];
+    col.data_sets[1].display_decimals = Some(4);
+    col.data_sets[1].cells = vec![vec![Cell::number(3.0)], vec![Cell::number(4.0)]];
+    doc.add_data_sheet(DataSheet::new("col-dec", "Decimals", TableArchetype::Column(col)).unwrap()).unwrap();
+
+    let report = export_pzfx_bytes(&doc).unwrap();
+    let unrep = report.preflight.group(PzfxDroppedKind::UnrepresentableTableFeatures).expect("expected CB-075 preflight entry");
+    assert!(unrep.items.iter().any(|item| item.contains("001") && item.contains("numeric-looking text")), "preflight: {:?}", unrep.items);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("001") || w.message.contains("unrepresentable") || report.preflight.total_dropped_count() > 0)
+    );
+
+    let re = import_pzfx_bytes(&report.bytes).unwrap();
+    let TableArchetype::Column(ref re_col) = re.document.data_sheets[1].archetype else { panic!("expected Column") };
+    assert_eq!(re_col.data_sets[0].display_decimals, None);
+    assert_eq!(re_col.data_sets[1].display_decimals, Some(4));
+}

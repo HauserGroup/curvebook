@@ -385,11 +385,14 @@ fn recalculate_and_summarize_result(
     allow_failed: bool,
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<RecalcSummary, EngineError> {
-    let recalculated = dag::recalculate_dirty_with_report_cancellable(doc, std::slice::from_ref(sheet_id), Some(cancelled))?.total_updated();
+    let report = dag::recalculate_dirty_with_report_cancellable(doc, std::slice::from_ref(sheet_id), Some(cancelled))?;
+    let recalculated = report.total_updated();
+    let link_warnings = report.warning_messages();
     let res = require_result_sheet(doc, sheet_id)?;
     let failure_notice = handle_result_status_for_outcome(res, allow_failed)?;
     let mut payload = result_summary_payload(res, recalculated);
     let mut warnings = regression_fit::result_outcome_warnings(res);
+    warnings.extend(link_warnings);
     attach_analysis_failure_metadata(&mut payload, &mut warnings, failure_notice.as_deref());
     let failed = failure_notice.is_some();
     let summary_graph_param = if !failed
@@ -599,6 +602,13 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
     let explicit_eq_id_patch = parsed.extra.contains_key("equation_id") || cleaned_patch_map.as_ref().is_some_and(|m| m.contains_key("equation_id"));
     let explicit_custom_dsl_patch =
         parsed.extra.contains_key("custom_dsl") || cleaned_patch_map.as_ref().is_some_and(|m| m.contains_key("custom_dsl"));
+    let explicit_conf = parsed.confidence_percent.is_some()
+        || parsed.params.as_ref().and_then(Value::as_object).is_some_and(|m| m.contains_key("confidence_percent"));
+    let explicit_alpha = has_explicit_alpha_param(&combined) || cleaned_patch_val.as_ref().is_some_and(has_explicit_alpha_param);
+    let explicit_sel = parsed.selected_data_sets.is_some()
+        || parsed.params.as_ref().and_then(Value::as_object).is_some_and(|m| m.contains_key("selected_data_sets"));
+    let explicit_col = combined.get("column").is_some_and(|v| !v.is_null())
+        || cleaned_patch_val.as_ref().and_then(Value::as_object).is_some_and(|m| m.get("column").is_some_and(|c| !c.is_null()));
 
     let kind_replaced = parsed.kind.is_some();
     let mut next_kind = if let Some(ref kind_val) = parsed.kind {
@@ -622,6 +632,14 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
         &ctx.session.path_policy,
     );
     updated.update_kind(next_kind);
+    if let AnalysisKind::PValueStack(ref mut ps) = updated.kind {
+        if explicit_sel && !explicit_col && !updated.selected_data_sets.is_empty() {
+            ps.column = None;
+        } else if explicit_col && !explicit_sel && ps.column.is_some() {
+            updated.selected_data_sets.clear();
+        }
+    }
+    sync_multiplicity_and_confidence(&mut updated, explicit_conf, explicit_alpha)?;
 
     validate_map_keys_for_kind(&updated.kind, &parsed.extra, KeyValidationMode::UpdateParamsTopLevel, "parameter")?;
     if let Some(ref patch_map) = cleaned_patch_map {
@@ -980,6 +998,7 @@ fn build_analysis_spec(
             parsed.selected_data_sets.as_deref(),
             parsed.p_value_format.as_ref(),
         )?;
+        sync_multiplicity_and_confidence(&mut spec, parsed.confidence_percent.is_some(), has_explicit_alpha_param(combined))?;
         spec
     };
 
@@ -1006,6 +1025,53 @@ fn finalize_built_analysis_spec(doc: &ProjectDocument, spec: &mut AnalysisSpec, 
     let spec_src = spec.source_sheet_id.as_ref().ok_or_else(|| bad_input("`source_sheet_id` is required when creating a computed analysis"))?;
     let source_ds = require_analyzable_data_sheet(doc, spec_src)?;
     validate_and_resolve_spec_for_sheet(source_ds, spec, Some(explicit_empty_selection))
+}
+
+fn has_explicit_alpha_param(val: &Value) -> bool {
+    val.get("alpha").is_some_and(|v| !v.is_null())
+        || val.get("multiplicity").and_then(Value::as_object).is_some_and(|m| m.get("threshold").is_some_and(|t| !t.is_null()))
+}
+
+fn kind_multiplicity_mut(kind: &mut AnalysisKind) -> Option<&mut curvebook_doc::MultiplicitySpec> {
+    match kind {
+        AnalysisKind::OneWayAnova(s) => Some(&mut s.multiplicity),
+        AnalysisKind::Ancova(s) => Some(&mut s.multiplicity),
+        AnalysisKind::FactorialAnova(s) => Some(&mut s.multiplicity),
+        AnalysisKind::NestedComparison(s) => Some(&mut s.multiplicity),
+        AnalysisKind::MultipleRowTTests(s) => Some(&mut s.multiplicity),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => Some(multiplicity),
+        _ => None,
+    }
+}
+
+fn sync_multiplicity_and_confidence(spec: &mut AnalysisSpec, explicit_conf: bool, explicit_alpha: bool) -> Result<(), EngineError> {
+    let conf_pct = spec.confidence_level.percent();
+    let conf_alpha = spec.confidence_level.alpha();
+    let Some(mult) = kind_multiplicity_mut(&mut spec.kind) else {
+        return Ok(());
+    };
+    if mult.method.is_fdr() {
+        return Ok(());
+    }
+    if explicit_conf && explicit_alpha {
+        if (mult.threshold - conf_alpha).abs() > 1e-6 {
+            return Err(bad_input(format!(
+                "for FWER/unadjusted multiple comparisons ({:?}), significance `alpha` ({}) must match `confidence_percent` ({conf_pct}% -> alpha = {conf_alpha}); omit `alpha` or use an FDR multiplicity method (`benjamini_hochberg`) for an independent threshold",
+                mult.method, mult.threshold
+            ))
+            .with_remediation("Supply either `confidence_percent` or `alpha` (or matching values), or switch to an FDR multiplicity method."));
+        }
+    } else if explicit_alpha && !explicit_conf {
+        if !mult.threshold.is_finite() || mult.threshold <= 0.0 || mult.threshold >= 1.0 {
+            return Err(bad_input("`alpha` must lie strictly in (0, 1)"));
+        }
+        let new_pct = (1.0 - mult.threshold) * 100.0;
+        validate_confidence_percent(new_pct)?;
+        spec.set_confidence_percent(new_pct)?;
+    } else {
+        mult.threshold = conf_alpha;
+    }
+    Ok(())
 }
 
 fn domain_prefix(domain: AnalysisDomain) -> &'static str {
@@ -1160,13 +1226,15 @@ fn validate_analysis_spec_semantics(spec: &AnalysisSpec) -> Result<(), EngineErr
         | AnalysisKind::RowStatistics(_)
         | AnalysisKind::FrequencyDistribution(_)
         | AnalysisKind::DescriptiveStats(_)
+        | AnalysisKind::PValueStack(_)
         | AnalysisKind::MonteCarloSimulation(_) => descriptive::validate_descriptive_spec_semantics(spec),
         AnalysisKind::TwoGroupComparison(_)
         | AnalysisKind::OneWayAnova(_)
         | AnalysisKind::Ancova(_)
         | AnalysisKind::FactorialAnova(_)
         | AnalysisKind::NestedComparison(_)
-        | AnalysisKind::MultipleRowTTests(_) => compare_groups::validate_compare_groups_spec_semantics(spec),
+        | AnalysisKind::MultipleRowTTests(_)
+        | AnalysisKind::Contingency(_) => compare_groups::validate_compare_groups_spec_semantics(spec),
         AnalysisKind::CurveCalculus(_)
         | AnalysisKind::NonlinearRegression(_)
         | AnalysisKind::FitSplineLowess(_)
@@ -1479,6 +1547,9 @@ const NULLABLE_KIND_FIELDS: &[&str] = &[
     "filter_formula",
     "stratify_column",
     "null_proportion",
+    "nnt_treatment_row",
+    "nnt_outcome_column",
+    "nnt_outcome_is_adverse",
     "parallel_analysis_seed",
     "pcr_outcome_column",
     "k_means_k",

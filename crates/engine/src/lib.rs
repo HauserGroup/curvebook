@@ -175,6 +175,7 @@ impl From<DocError> for EngineError {
             DocError::InvalidCellValue { archetype, row, col, reason } => {
                 (ErrorCode::BadInput, Some(json!({ "archetype": format!("{archetype:?}"), "row": row, "col": col, "reason": reason })), None)
             }
+            DocError::InvalidGraphSpec { field, reason } => (ErrorCode::BadInput, Some(json!({ "field": field, "reason": reason })), None),
             DocError::SheetNotFound { sheet_id } => {
                 (ErrorCode::NotFound, Some(json!({ "sheet_id": sheet_id.as_str() })), Some("Inspect project sheets to locate a valid sheet ID."))
             }
@@ -305,9 +306,17 @@ impl From<FormatError> for EngineError {
             FormatError::XmlDepthExceeded { depth, max } => (ErrorCode::ResourceLimit, Some(json!({ "depth": depth, "max": max })), None, false),
             FormatError::UnsupportedFormat { reason } => (ErrorCode::UnsupportedFormat, Some(json!({ "reason": reason })), None, false),
             FormatError::InvalidPipeline { reason } => (ErrorCode::BadInput, Some(json!({ "reason": reason })), None, false),
+            FormatError::ExportRefused { reason } => (ErrorCode::BadInput, Some(json!({ "reason": reason })), None, false),
+            FormatError::InvalidJournal { reason } => (ErrorCode::BadInput, Some(json!({ "reason": reason })), None, false),
             FormatError::JournalLimitExceeded { reason } => {
                 (ErrorCode::ResourceLimit, Some(json!({ "reason": reason })), Some("Checkpoint the crash-recovery journal to reclaim space."), true)
             }
+            FormatError::WorksheetRangeExceeded { sheet_name, cell, .. } => (
+                ErrorCode::ResourceLimit,
+                Some(json!({ "sheet_name": sheet_name, "cell": cell })),
+                Some("Specify `cell_range` (for example `A1:D10`) to import a smaller region, or remove stray distant cells."),
+                false,
+            ),
         };
         build_mapped_error(code, msg, details, remediation, retryable)
     }
@@ -942,6 +951,7 @@ fn docs_equal_ignoring_selection(a: &ProjectDocument, b: &ProjectDocument) -> bo
         family_anchor_sheet_id: _,
         checkpoints: cp_a,
         image_assets: img_a,
+        legacy_unverified_links: leg_a,
     } = a;
     let ProjectDocument {
         schema_version: sv_b,
@@ -955,6 +965,7 @@ fn docs_equal_ignoring_selection(a: &ProjectDocument, b: &ProjectDocument) -> bo
         family_anchor_sheet_id: _,
         checkpoints: cp_b,
         image_assets: img_b,
+        legacy_unverified_links: leg_b,
     } = b;
     sv_a == sv_b
         && title_a == title_b
@@ -965,6 +976,7 @@ fn docs_equal_ignoring_selection(a: &ProjectDocument, b: &ProjectDocument) -> bo
         && layout_a == layout_b
         && cp_a == cp_b
         && img_a == img_b
+        && leg_a == leg_b
 }
 
 /// Optional crash-recovery WAL journal hooks backed by `curvebook_format::recovery`.

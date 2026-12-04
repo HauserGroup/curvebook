@@ -7,8 +7,8 @@ use std::fmt;
 
 use curvebook_doc::{
     Cell, CellCoord, CellExclusionNote, CellValue, ColumnDesignHint, ColumnTable, DataSetColumn, DataSheet, DocError, FloatingNote, GroupedTable,
-    MAX_DATA_SETS, MAX_PLATE_WELLS, MAX_ROWS, MAX_SUBCOLUMNS, MultipleVariablesTable, PlateCellOrigin, RectPt, SubcolumnMode, TableArchetype,
-    TableKind, XColumnMode, XyTable, validate_data_sets, validate_rows, validate_subcolumns, validate_title,
+    MAX_DATA_SETS, MAX_PLATE_WELLS, MAX_ROWS, MAX_SUBCOLUMNS, MAX_TITLE_BYTES, MultipleVariablesTable, PlateCellOrigin, RectPt, SubcolumnMode,
+    TableArchetype, TableKind, XColumnMode, XyTable, truncate_utf8_to_bytes, validate_data_sets, validate_rows, validate_subcolumns, validate_title,
 };
 pub use curvebook_doc::{PlateGeometry, PlateWellRole};
 use curvebook_math::normalize_zero;
@@ -564,6 +564,15 @@ fn build_plate_xy_sheet(title: &str, template: &PlateMapTemplate, collected: &Co
     if grid.collisions > 0 {
         warnings.push(format!("{} replicate slot collision(s) shifted to adjacent subcolumns", grid.collisions));
     }
+    if collected.blank_mean_applied.is_none() && !collected.blanks.is_empty() {
+        warnings.push(format!("{} Blank well reading(s) omitted from XY treatment grid and recorded in sheet QC note", collected.blanks.len()));
+    }
+    if !collected.positive_controls.is_empty() {
+        warnings.push(format!(
+            "{} PositiveControl well reading(s) omitted from XY treatment grid and recorded in sheet QC note",
+            collected.positive_controls.len()
+        ));
+    }
     finalize_plate_map_output(sheet, origins, warnings)
 }
 
@@ -588,6 +597,15 @@ fn build_plate_grouped_sheet(title: &str, template: &PlateMapTemplate, collected
     if grid.collisions > 0 {
         warnings.push(format!("{} replicate slot collision(s) shifted to adjacent subcolumns", grid.collisions));
     }
+    if collected.blank_mean_applied.is_none() && !collected.blanks.is_empty() {
+        warnings.push(format!("{} Blank well reading(s) omitted from Grouped treatment grid and recorded in sheet QC note", collected.blanks.len()));
+    }
+    if !collected.positive_controls.is_empty() {
+        warnings.push(format!(
+            "{} PositiveControl well reading(s) omitted from Grouped treatment grid and recorded in sheet QC note",
+            collected.positive_controls.len()
+        ));
+    }
     finalize_plate_map_output(sheet, origins, warnings)
 }
 
@@ -602,6 +620,14 @@ fn build_plate_column_sheet(
     let mut col_cells: Vec<Vec<Cell>> = Vec::new();
     let mut origins: Vec<PlateCellOrigin> = Vec::new();
 
+    let mut group_dilutions: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
+    for pt in &collected.treatments {
+        if pt.value.is_some() {
+            group_dilutions.entry(pt.group_name.clone()).or_default().insert(normalize_zero(pt.dilution_x).to_bits());
+        }
+    }
+    let multi_dilution_groups: Vec<String> = group_dilutions.into_iter().filter_map(|(name, dils)| (dils.len() > 1).then_some(name)).collect();
+
     let mut sorted_pts: Vec<&TreatmentPoint> = collected.treatments.iter().collect();
     sorted_pts
         .sort_by(|a, b| a.dilution_x.total_cmp(&b.dilution_x).then_with(|| a.replicate.cmp(&b.replicate)).then_with(|| a.well_idx.cmp(&b.well_idx)));
@@ -609,7 +635,19 @@ fn build_plate_column_sheet(
     for pt in sorted_pts {
         let Some(val) = pt.value else { continue };
         validate_title(&pt.group_name)?;
-        let c = ensure_column_bucket(&pt.group_name, &mut col_names, &mut col_map, &mut col_cells);
+        let bucket_title = if multi_dilution_groups.iter().any(|g| g == &pt.group_name) {
+            let dil_str = format_compact_f64(normalize_zero(pt.dilution_x));
+            let candidate = format!("{} ({dil_str})", pt.group_name);
+            if candidate.len() > MAX_TITLE_BYTES {
+                let max_prefix = MAX_TITLE_BYTES.saturating_sub(dil_str.len().saturating_add(3));
+                format!("{} ({dil_str})", truncate_utf8_to_bytes(&pt.group_name, max_prefix))
+            } else {
+                candidate
+            }
+        } else {
+            pt.group_name.clone()
+        };
+        let c = ensure_column_bucket(&bucket_title, &mut col_names, &mut col_map, &mut col_cells);
         let r = col_cells[c].len();
         col_cells[c].push(Cell::number(val));
         origins.push(PlateCellOrigin { coord: CellCoord::new(r, c, 0), well: pt.well_label.clone() });
@@ -661,7 +699,15 @@ fn build_plate_column_sheet(
     sheet.exclusion_notes = notes;
     sheet.exclusion_notes.sort_by_key(|n| n.coord);
     append_plate_floating_notes(&mut sheet, collected, 0);
-    finalize_plate_map_output(sheet, origins, Vec::new())
+    let mut warnings = Vec::new();
+    if !multi_dilution_groups.is_empty() {
+        warnings.push(format!(
+            "split {} multi-dilution treatment group(s) ({}) into per-dilution columns; use target_kind `XY` or `Grouped` to keep dose-response series together",
+            multi_dilution_groups.len(),
+            multi_dilution_groups.join(", "),
+        ));
+    }
+    finalize_plate_map_output(sheet, origins, warnings)
 }
 
 fn ensure_column_bucket(name: &str, col_names: &mut Vec<String>, col_map: &mut BTreeMap<String, usize>, col_cells: &mut Vec<Vec<Cell>>) -> usize {
@@ -1424,6 +1470,16 @@ fn append_plate_floating_notes(sheet: &mut DataSheet, collected: &CollectedPlate
     let mut lines = Vec::new();
     if let Some((mean, count)) = collected.blank_mean_applied {
         lines.push(format!("Blank mean subtracted: {} (n={count} Blank wells)", format_compact_f64(mean)));
+    } else if !collected.blanks.is_empty() {
+        let blank_vals: Vec<String> = collected
+            .blanks
+            .iter()
+            .map(|e| match e.value {
+                Some(v) => format!("{}={}", e.label, format_compact_f64(v)),
+                None => format!("{}=empty", e.label),
+            })
+            .collect();
+        lines.push(format!("Blank wells (unsubtracted): {}", blank_vals.join(", ")));
     }
     let excluded_with_val: Vec<String> =
         collected.excluded.iter().filter_map(|e| e.raw_value.map(|v| format!("{}={}", e.label, format_compact_f64(v)))).collect();
@@ -1473,10 +1529,39 @@ struct TidyRecord {
     exclusion_note: Option<(String, String)>,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct TidySkippedCounts {
+    blank_group: usize,
+    missing_x: usize,
+    empty_grouped_value: usize,
+}
+
+impl TidySkippedCounts {
+    const fn total(self) -> usize {
+        self.blank_group.saturating_add(self.missing_x).saturating_add(self.empty_grouped_value)
+    }
+
+    fn warnings(self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.blank_group > 0 {
+            out.push(format!("skipped {} tidy row(s) with a blank group cell", self.blank_group));
+        }
+        if self.missing_x > 0 {
+            out.push(format!("skipped {} tidy row(s) with empty or missing X value for XY import", self.missing_x));
+        }
+        if self.empty_grouped_value > 0 {
+            out.push(format!("skipped {} tidy row(s) with blank X and empty value for Grouped import", self.empty_grouped_value));
+        }
+        out
+    }
+}
+
 /// Pivot a long/tidy tabular dataset into a wide [`DataSheet`] (`Xy`, `Column`, `Grouped`, or `MultipleVariables`).
 ///
 /// Handles `decimal_sep` (`'.'` or `','`), trailing `'*'` exclusion markers, optional
-/// `excluded_col` flags/reasons, and ragged/short/missing rows without panicking.
+/// `excluded_col` flags/reasons, and ragged/short/missing rows without panicking. When rows are
+/// dropped because of a blank group or missing *X*, a summary floating note is attached to the
+/// resulting sheet.
 pub fn pivot_tidy_long_to_datasheet(
     title: &str,
     headers: &[String],
@@ -1485,25 +1570,52 @@ pub fn pivot_tidy_long_to_datasheet(
     target_kind: TargetArchetypeKind,
     decimal_sep: char,
 ) -> Result<DataSheet, TransformError> {
+    pivot_tidy_long_to_datasheet_with_warnings(title, headers, rows, mapping, target_kind, decimal_sep).map(|(sheet, _)| sheet)
+}
+
+/// Pivot a long/tidy tabular dataset into a wide [`DataSheet`], returning any non-fatal row-skip
+/// warnings alongside the sheet (also mirrored as a floating sheet note).
+pub fn pivot_tidy_long_to_datasheet_with_warnings(
+    title: &str,
+    headers: &[String],
+    rows: &[Vec<String>],
+    mapping: &TidyColumnMapping,
+    target_kind: TargetArchetypeKind,
+    decimal_sep: char,
+) -> Result<(DataSheet, Vec<String>), TransformError> {
     validate_title(title)?;
     if decimal_sep != '.' && decimal_sep != ',' {
         return Err(TransformError::InvalidSpec { message: format!("unsupported decimal separator `{decimal_sep}` (expected '.' or ',')") });
     }
     validate_tidy_mapping(headers, mapping, target_kind)?;
-    let records = collect_tidy_records(rows, mapping, target_kind, decimal_sep)?;
+    let (records, skipped) = collect_tidy_records(rows, mapping, target_kind, decimal_sep)?;
+    let warnings = skipped.warnings();
     if records.is_empty() {
-        return Err(TransformError::InvalidInput { message: String::from("no valid non-empty tidy rows found to pivot") });
+        let message = if warnings.is_empty() {
+            String::from("no valid non-empty tidy rows found to pivot")
+        } else {
+            format!("no valid non-empty tidy rows found to pivot ({})", warnings.join("; "))
+        };
+        return Err(TransformError::InvalidInput { message });
     }
 
-    match target_kind {
-        TargetArchetypeKind::Column => pivot_tidy_to_column(title, &records),
+    let mut sheet = match target_kind {
+        TargetArchetypeKind::Column => pivot_tidy_to_column(title, mapping, &records),
         TargetArchetypeKind::Xy => pivot_tidy_to_xy(title, headers, mapping, &records, decimal_sep),
         TargetArchetypeKind::Grouped => pivot_tidy_to_grouped(title, headers, mapping, &records, decimal_sep),
         TargetArchetypeKind::MultipleVariables => pivot_tidy_to_mv(title, headers, mapping, &records, decimal_sep),
         TargetArchetypeKind::Contingency => {
             Err(TransformError::IncompatibleTable { operation: "pivot_tidy_long_to_datasheet", kind: TableKind::Contingency })
         }
+    }?;
+    if !warnings.is_empty() {
+        sheet.floating_notes.push(FloatingNote::new(
+            format!("{}-tidy-skipped", sheet.id.as_str()),
+            RectPt::new(12.0, 12.0, 280.0, 96.0),
+            format!("Skipped {} row(s) during tidy import:\n{}", skipped.total(), warnings.join("\n")),
+        ));
     }
+    Ok((sheet, warnings))
 }
 
 fn validate_tidy_mapping(headers: &[String], mapping: &TidyColumnMapping, target_kind: TargetArchetypeKind) -> Result<(), TransformError> {
@@ -1539,11 +1651,13 @@ fn collect_tidy_records(
     mapping: &TidyColumnMapping,
     target_kind: TargetArchetypeKind,
     decimal_sep: char,
-) -> Result<Vec<TidyRecord>, TransformError> {
+) -> Result<(Vec<TidyRecord>, TidySkippedCounts), TransformError> {
     let mut records = Vec::new();
+    let mut skipped = TidySkippedCounts::default();
     for (row_idx, row) in rows.iter().enumerate() {
         let group = row_cell_trimmed(row, mapping.group_col);
         if group.is_empty() {
+            skipped.blank_group = skipped.blank_group.saturating_add(1);
             continue;
         }
 
@@ -1554,6 +1668,7 @@ fn collect_tidy_records(
                 let (core_x, _) = strip_tidy_asterisk(raw_x);
                 if core_x.is_empty() || is_missing_token(core_x) {
                     if target_kind == TargetArchetypeKind::Xy {
+                        skipped.missing_x = skipped.missing_x.saturating_add(1);
                         continue;
                     }
                     (None, None, false)
@@ -1587,12 +1702,13 @@ fn collect_tidy_records(
         let replicate = mapping.replicate_col.map(|rc| row_cell_trimmed(row, rc).to_owned()).unwrap_or_default();
 
         if target_kind == TargetArchetypeKind::Grouped && mapping.x_col.is_some() && x_token.is_none() && cell.is_empty() && !cell.excluded {
+            skipped.empty_grouped_value = skipped.empty_grouped_value.saturating_add(1);
             continue;
         }
 
         records.push(TidyRecord { x_token, x_num, x_excluded, group: group.to_owned(), replicate, value: cell, exclusion_note });
     }
-    Ok(records)
+    Ok((records, skipped))
 }
 
 fn row_cell_trimmed(row: &[String], col: usize) -> &str {
@@ -1665,45 +1781,133 @@ type ExclusionDetail = (String, String);
 type PlacedCell = (Cell, Option<ExclusionDetail>);
 type PlacedCellGrid = BTreeMap<(usize, usize, usize), PlacedCell>;
 
-fn pivot_tidy_to_column(title: &str, records: &[TidyRecord]) -> Result<DataSheet, TransformError> {
+fn allocate_named_rep_slot(
+    placed: &PlacedCellGrid,
+    r: usize,
+    g: usize,
+    base: usize,
+    overflow_start: usize,
+    collisions: &mut usize,
+) -> Result<usize, TransformError> {
+    if !placed.contains_key(&(r, g, base)) {
+        return Ok(base);
+    }
+    *collisions += 1;
+    let mut s = overflow_start;
+    loop {
+        if s >= MAX_SUBCOLUMNS {
+            return Err(DocError::TooManySubcolumns { count: s + 1, max: MAX_SUBCOLUMNS }.into());
+        }
+        if !placed.contains_key(&(r, g, s)) {
+            return Ok(s);
+        }
+        s += 1;
+    }
+}
+
+fn pivot_tidy_to_column(title: &str, mapping: &TidyColumnMapping, records: &[TidyRecord]) -> Result<DataSheet, TransformError> {
     let mut group_names: Vec<String> = Vec::new();
     let mut group_map: BTreeMap<String, usize> = BTreeMap::new();
-    let mut columns: Vec<Vec<PlacedCell>> = Vec::new();
-
     for rec in records {
         validate_title(&rec.group)?;
-        let g = ensure_group_slot(&rec.group, &mut group_names, &mut group_map)?;
-        while columns.len() <= g {
-            columns.push(Vec::new());
-        }
-        if columns[g].len() >= MAX_ROWS {
-            return Err(DocError::TooManyRows { count: columns[g].len() + 1, max: MAX_ROWS }.into());
-        }
-        columns[g].push((rec.value.clone(), rec.exclusion_note.clone()));
+        ensure_group_slot(&rec.group, &mut group_names, &mut group_map)?;
     }
 
-    let rows = columns.iter().map(Vec::len).max().unwrap_or(0).max(1);
+    let mut placed: PlacedCellGrid = BTreeMap::new();
+    let mut collisions = 0_usize;
+    let rows = if mapping.replicate_col.is_some() {
+        let row_key = |rec: &TidyRecord| -> Option<(String, String)> {
+            if rec.replicate.is_empty() {
+                None
+            } else if mapping.x_col.is_some() {
+                Some((grouped_row_key(rec), rec.replicate.clone()))
+            } else {
+                Some((String::new(), rec.replicate.clone()))
+            }
+        };
+        let mut base_row_map: BTreeMap<(String, String), usize> = BTreeMap::new();
+        for rec in records {
+            if let Some(key) = row_key(rec)
+                && !base_row_map.contains_key(&key)
+            {
+                let idx = base_row_map.len();
+                if idx >= MAX_ROWS {
+                    return Err(DocError::TooManyRows { count: idx + 1, max: MAX_ROWS }.into());
+                }
+                base_row_map.insert(key, idx);
+            }
+        }
+        let base_rows = base_row_map.len();
+        let mut group_key_occ: BTreeMap<(usize, String, String), usize> = BTreeMap::new();
+        let mut overflow_row_map: BTreeMap<(String, String, usize), usize> = BTreeMap::new();
+        let mut next_overflow_row = base_rows;
+        let mut empty_rep_next_row: BTreeMap<usize, usize> = BTreeMap::new();
+
+        for rec in records {
+            let Some(&g) = group_map.get(&rec.group) else { continue };
+            let r = if let Some((xk, rk)) = row_key(rec) {
+                let occ_slot = group_key_occ.entry((g, xk.clone(), rk.clone())).or_insert(0);
+                let occ = *occ_slot;
+                *occ_slot += 1;
+                if occ == 0 {
+                    *base_row_map.get(&(xk, rk)).unwrap_or(&0)
+                } else {
+                    collisions += 1;
+                    if let Some(&ov_r) = overflow_row_map.get(&(xk.clone(), rk.clone(), occ)) {
+                        ov_r
+                    } else {
+                        if next_overflow_row >= MAX_ROWS {
+                            return Err(DocError::TooManyRows { count: next_overflow_row + 1, max: MAX_ROWS }.into());
+                        }
+                        let ov_r = next_overflow_row;
+                        next_overflow_row += 1;
+                        overflow_row_map.insert((xk, rk, occ), ov_r);
+                        ov_r
+                    }
+                }
+            } else {
+                let cursor = empty_rep_next_row.entry(g).or_insert(next_overflow_row);
+                if *cursor < next_overflow_row {
+                    *cursor = next_overflow_row;
+                }
+                let r = *cursor;
+                if r >= MAX_ROWS {
+                    return Err(DocError::TooManyRows { count: r + 1, max: MAX_ROWS }.into());
+                }
+                *cursor += 1;
+                next_overflow_row = next_overflow_row.max(r + 1);
+                r
+            };
+            placed.insert((r, g, 0), (rec.value.clone(), rec.exclusion_note.clone()));
+        }
+        let max_row = placed.keys().map(|(r, _, _)| r + 1).max().unwrap_or(0);
+        max_row.max(1)
+    } else {
+        let mut col_counts: Vec<usize> = vec![0; group_names.len()];
+        for rec in records {
+            let Some(&g) = group_map.get(&rec.group) else { continue };
+            let r = col_counts[g];
+            if r >= MAX_ROWS {
+                return Err(DocError::TooManyRows { count: r + 1, max: MAX_ROWS }.into());
+            }
+            col_counts[g] += 1;
+            placed.insert((r, g, 0), (rec.value.clone(), rec.exclusion_note.clone()));
+        }
+        col_counts.into_iter().max().unwrap_or(0).max(1)
+    };
+
     validate_data_sets(group_names.len())?;
     validate_rows(rows)?;
     validate_cell_budget(rows, group_names.len(), 1, 0, "tidy Column pivot")?;
     let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::Single, group_names.len(), rows)?;
-    let mut notes = Vec::new();
     for (c, name) in group_names.into_iter().enumerate() {
         col.data_sets[c].title = name;
-        for (r, (cell, maybe_note)) in columns[c].iter().enumerate() {
-            if let Some(slot) = col.data_sets[c].cells.get_mut(r).and_then(|row| row.get_mut(0)) {
-                *slot = cell.clone();
-            }
-            if cell.excluded {
-                let (tag, note) = maybe_note.clone().unwrap_or_else(|| (String::from("excluded"), String::from("Excluded value")));
-                notes.push(CellExclusionNote { coord: CellCoord::new(r, c, 0), reason_tag: tag, note, timestamp_utc: String::new() });
-            }
-        }
     }
+    let notes = fill_y_cells_and_notes(&mut col.data_sets, placed);
 
     let mut sheet = DataSheet::new(make_sheet_id("tidy", title), title, TableArchetype::Column(col))?;
-    notes.sort_by_key(|n| n.coord);
     sheet.exclusion_notes = notes;
+    append_tidy_collision_note(&mut sheet, collisions);
     Ok(sheet)
 }
 
@@ -1781,17 +1985,7 @@ fn pivot_tidy_to_xy(
 
         let slot = if use_named_reps {
             let base = *rep_slots.get(&rec.replicate).unwrap_or(&0);
-            let mut s = base;
-            while placed.contains_key(&(r, g, s)) {
-                if s == base {
-                    collisions += 1;
-                }
-                s += 1;
-                if s >= MAX_SUBCOLUMNS {
-                    return Err(DocError::TooManySubcolumns { count: s + 1, max: MAX_SUBCOLUMNS }.into());
-                }
-            }
-            s
+            allocate_named_rep_slot(&placed, r, g, base, rep_slots.len(), &mut collisions)?
         } else {
             let cursor = next_auto.entry((r, g)).or_insert(0);
             let s = *cursor;
@@ -1895,17 +2089,7 @@ fn pivot_tidy_to_grouped(
             let Some(&r) = row_lookup.get(&key) else { continue };
             let s = if use_named_reps {
                 let base = *rep_slots.get(&rec.replicate).unwrap_or(&0);
-                let mut slot = base;
-                while placed.contains_key(&(r, g, slot)) {
-                    if slot == base {
-                        collisions += 1;
-                    }
-                    slot += 1;
-                    if slot >= MAX_SUBCOLUMNS {
-                        return Err(DocError::TooManySubcolumns { count: slot + 1, max: MAX_SUBCOLUMNS }.into());
-                    }
-                }
-                slot
+                allocate_named_rep_slot(&placed, r, g, base, rep_slots.len(), &mut collisions)?
             } else {
                 let cursor = next_row_or_sub.entry((r, g)).or_insert(0);
                 let slot = *cursor;

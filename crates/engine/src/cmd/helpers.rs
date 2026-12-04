@@ -514,57 +514,95 @@ pub(crate) fn clip_safe_title(raw: &str) -> String {
     clipped
 }
 
-fn apply_row_labels(row_titles: &mut [String], tab: &ResultTab) {
+fn apply_row_labels_in_span(row_titles: &mut [String], tab: &ResultTab, start_row: usize, new_rows: usize, prev_rows: Option<(usize, usize)>) {
+    let new_end = start_row.saturating_add(new_rows);
     for (r, slot) in row_titles.iter_mut().enumerate() {
-        let lbl = tab.row_labels.get(r).map(String::as_str).unwrap_or("").trim();
-        *slot = if lbl.is_empty() { String::new() } else { clip_safe_title(lbl) };
+        if r >= start_row && r < new_end {
+            let lbl = tab.row_labels.get(r - start_row).map(String::as_str).unwrap_or("").trim();
+            *slot = if lbl.is_empty() { String::new() } else { clip_safe_title(lbl) };
+        } else if let Some((prev_min_r, prev_max_r)) = prev_rows
+            && r >= prev_min_r
+            && r <= prev_max_r
+        {
+            slot.clear();
+        }
     }
 }
 
 /// Apply column headers, row labels, and inferred text/label variable roles from `tab`
-/// onto `sheet`, clearing stale headers/labels if the refreshed tab shrank.
-pub(crate) fn apply_result_tab_metadata_to_sheet(sheet: &mut DataSheet, tab: &ResultTab) {
+/// onto `sheet` within the newly placed region `[start_row..start_row+rows_placed, start_col..start_col+cols_placed]`,
+/// clearing stale labels inside `prev_range` if the refreshed tab shrank while preserving any
+/// manual column/row labels outside the linked footprint.
+pub(crate) fn apply_result_tab_metadata_to_region(
+    sheet: &mut DataSheet,
+    tab: &ResultTab,
+    prev_range: Option<curvebook_doc::SheetCellRange>,
+    new_range: curvebook_doc::SheetCellRange,
+    rows_placed: usize,
+    cols_placed: usize,
+) {
     let has_headers = !tab.column_headers.is_empty();
-    let tab_cols = tab.rows.iter().map(Vec::len).max().unwrap_or(0).max(tab.column_headers.len());
+    let start_row = new_range.start.row.min(new_range.end.row);
+    let start_col = new_range.start.col.min(new_range.end.col);
+    let new_col_end = start_col.saturating_add(cols_placed);
+    let prev_rows = prev_range.map(|r| (r.start.row.min(r.end.row), r.start.row.max(r.end.row)));
+    let prev_cols = prev_range.map(|r| (r.start.col.min(r.end.col), r.start.col.max(r.end.col)));
+    let apply_col_header = |idx: usize, title: &mut String| {
+        if idx >= start_col && idx < new_col_end {
+            let tab_col = idx - start_col;
+            if let Some(hdr) = tab.column_headers.get(tab_col).map(|s| s.trim()) {
+                if !hdr.is_empty() {
+                    *title = clip_safe_title(hdr);
+                } else if has_headers {
+                    title.clear();
+                }
+            } else if has_headers {
+                title.clear();
+            }
+        } else if let Some((prev_min_c, prev_max_c)) = prev_cols
+            && idx >= prev_min_c
+            && idx <= prev_max_c
+        {
+            title.clear();
+        }
+    };
     match &mut sheet.archetype {
         TableArchetype::Column(curvebook_doc::ColumnTable { data_sets, row_titles, .. })
         | TableArchetype::Grouped(curvebook_doc::GroupedTable { data_sets, row_titles, .. }) => {
             for (idx, ds) in data_sets.iter_mut().enumerate() {
-                if let Some(hdr) = tab.column_headers.get(idx).map(|s| s.trim()) {
-                    if !hdr.is_empty() {
-                        ds.title = clip_safe_title(hdr);
-                    } else if has_headers {
-                        ds.title.clear();
-                    }
-                } else if has_headers || idx >= tab_cols {
-                    ds.title.clear();
-                }
+                apply_col_header(idx, &mut ds.title);
             }
-            apply_row_labels(row_titles, tab);
+            apply_row_labels_in_span(row_titles, tab, start_row, rows_placed, prev_rows);
         }
         TableArchetype::MultipleVariables(mv) => {
             for (idx, var) in mv.variables.iter_mut().enumerate() {
-                if let Some(hdr) = tab.column_headers.get(idx).map(|s| s.trim()) {
-                    if !hdr.is_empty() {
-                        var.title = clip_safe_title(hdr);
-                    } else if has_headers {
-                        var.title.clear();
+                apply_col_header(idx, &mut var.title);
+                if idx >= start_col && idx < new_col_end {
+                    let tab_col = idx - start_col;
+                    let col_has_text = tab.rows.iter().any(|row| {
+                        matches!(row.get(tab_col), Some(ResultCell::Text(_) | ResultCell::Boolean(_) | ResultCell::ConfidenceInterval { .. }))
+                    });
+                    if col_has_text {
+                        var.lock_role(VariableRole::Label);
                     }
-                } else if has_headers || idx >= tab_cols {
-                    var.title.clear();
-                }
-                let col_has_text = tab
-                    .rows
-                    .iter()
-                    .any(|row| matches!(row.get(idx), Some(ResultCell::Text(_) | ResultCell::Boolean(_) | ResultCell::ConfidenceInterval { .. })));
-                if col_has_text {
-                    var.lock_role(VariableRole::Label);
                 }
             }
-            apply_row_labels(&mut mv.row_titles, tab);
+            apply_row_labels_in_span(&mut mv.row_titles, tab, start_row, rows_placed, prev_rows);
         }
         _ => {}
     }
+}
+
+/// Apply column headers, row labels, and inferred text/label variable roles from `tab`
+/// onto a freshly extracted `sheet` covering `[0..rows, 0..cols]`.
+pub(crate) fn apply_result_tab_metadata_to_sheet(sheet: &mut DataSheet, tab: &ResultTab) {
+    let tab_rows = tab.rows.len();
+    let tab_cols = tab.rows.iter().map(Vec::len).max().unwrap_or(0).max(tab.column_headers.len());
+    let new_range = curvebook_doc::SheetCellRange::new(
+        curvebook_doc::CellCoord::new(0, 0, 0),
+        curvebook_doc::CellCoord::new(tab_rows.saturating_sub(1), tab_cols.saturating_sub(1), 0),
+    );
+    apply_result_tab_metadata_to_region(sheet, tab, None, new_range, tab_rows, tab_cols);
 }
 
 /// Remap all internal sheet IDs and inline template hook tokens inside a [`LayoutSpec`].

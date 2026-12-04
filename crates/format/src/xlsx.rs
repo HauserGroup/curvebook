@@ -24,7 +24,11 @@ use crate::zip::{ZipArchive, ZipLimits, sanitize_zip_path};
 
 const DEFAULT_WORKBOOK_PATH: &str = "xl/workbook.xml";
 const DEFAULT_SHARED_STRINGS_PATH: &str = "xl/sharedStrings.xml";
+const DEFAULT_STYLES_PATH: &str = "xl/styles.xml";
 const MAX_SHARED_STRINGS: usize = 2_000_000;
+const MAX_STYLE_XFS: usize = 100_000;
+/// Day offset between Excel's 1904 date system (`1904-01-01 = 0`) and 1900 date system (`>= 1900-03-01`).
+const EXCEL_1904_TO_1900_DAY_OFFSET: f64 = 1_462.0;
 const MAX_MERGED_RANGES_PER_SHEET: usize = 65_536;
 const MAX_IMPORT_TEXT_BYTES: usize = MAX_XML_BYTES;
 /// Generous upper bound for empty/styled sparse OOXML row indices (> Excel's 1,048,576; << `u32::MAX`)
@@ -111,7 +115,20 @@ struct RelationshipTarget {
 struct WorkbookManifest {
     sheets: Vec<XlsxSheetInfo>,
     shared_strings_path: Option<String>,
+    styles_path: Option<String>,
+    date_1904: bool,
     warnings: Vec<ImportWarning>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum XlsxDateFormatKind {
+    DateOrDateTime,
+    TimeOnly,
+}
+
+#[derive(Debug, Default)]
+struct XlsxStyles {
+    xf_date_kinds: Vec<Option<XlsxDateFormatKind>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -162,6 +179,7 @@ struct ParsedWorksheet {
     uncached_formula_examples: Vec<String>,
     error_cells: Vec<(String, String)>,
     coerced_numeric_cells: Vec<String>,
+    date_time_cells: Vec<(usize, usize, XlsxDateFormatKind)>,
 }
 
 /// Enumerate worksheet tabs inside raw `.xlsx` workbook bytes without materializing cell grids.
@@ -230,6 +248,7 @@ pub fn import_xlsx_bytes_with_options(bytes: &[u8], opts: &XlsxImportOptions) ->
     }
 
     let shared_strings = load_shared_strings(&archive, manifest.shared_strings_path.as_deref())?;
+    let styles = load_xlsx_styles(&archive, manifest.styles_path.as_deref())?;
     let project_title = opts
         .title
         .as_deref()
@@ -248,8 +267,9 @@ pub fn import_xlsx_bytes_with_options(bytes: &[u8], opts: &XlsxImportOptions) ->
             return Err(FormatError::MissingArchiveEntry { path: sheet_info.path.clone() });
         };
         let ws_xml = decode_xml_entry(ws_bytes, &sheet_info.path)?;
-        let mut parsed = parse_worksheet_xml(&ws_xml, &shared_strings, &mut cumulative_text_bytes)?;
-        emit_worksheet_warnings(&sheet_info.name, &parsed, effective_header_rows, opts.fill_merged_cells, &mut warnings);
+        let mut parsed =
+            parse_worksheet_xml(&ws_xml, &sheet_info.name, &shared_strings, &styles, manifest.date_1904, parsed_range, &mut cumulative_text_bytes)?;
+        emit_worksheet_warnings(&sheet_info.name, &parsed, effective_header_rows, opts.fill_merged_cells, parsed_range, &mut warnings);
         if opts.fill_merged_cells {
             expand_merged_cells(&mut parsed, &mut cumulative_text_bytes)?;
         }
@@ -259,6 +279,7 @@ pub fn import_xlsx_bytes_with_options(bytes: &[u8], opts: &XlsxImportOptions) ->
             sheet_info,
             &sheet_title,
             &mut parsed,
+            manifest.date_1904,
             opts,
             parsed_range,
             effective_header_rows,
@@ -346,6 +367,12 @@ fn parse_workbook_manifest(archive: &ZipArchive) -> Result<WorkbookManifest, For
         .find(|r| !r.external && r.rel_type.ends_with("/sharedStrings"))
         .map(|r| r.target.clone())
         .or_else(|| find_zip_entry(archive, DEFAULT_SHARED_STRINGS_PATH).map(|_| String::from(DEFAULT_SHARED_STRINGS_PATH)));
+    let styles_path = rels
+        .values()
+        .find(|r| !r.external && r.rel_type.ends_with("/styles"))
+        .map(|r| r.target.clone())
+        .or_else(|| find_zip_entry(archive, DEFAULT_STYLES_PATH).map(|_| String::from(DEFAULT_STYLES_PATH)));
+    let date_1904 = wb_root.first_child("workbookPr").and_then(|el| el.attr("date1904")).is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE"));
 
     let mut sheets = Vec::new();
     if let Some(sheets_el) = wb_root.first_child("sheets") {
@@ -388,7 +415,132 @@ fn parse_workbook_manifest(archive: &ZipArchive) -> Result<WorkbookManifest, For
         }
     }
 
-    Ok(WorkbookManifest { sheets, shared_strings_path, warnings })
+    Ok(WorkbookManifest { sheets, shared_strings_path, styles_path, date_1904, warnings })
+}
+
+fn classify_builtin_num_fmt(id: u32) -> Option<XlsxDateFormatKind> {
+    match id {
+        14..=17 | 22 => Some(XlsxDateFormatKind::DateOrDateTime),
+        18..=21 | 45..=47 => Some(XlsxDateFormatKind::TimeOnly),
+        _ => None,
+    }
+}
+
+fn classify_custom_date_format(code: &str) -> Option<XlsxDateFormatKind> {
+    let mut has_date = false;
+    let mut has_time = false;
+    let mut has_m_date_or_time = false;
+    let mut word = String::new();
+    let mut chars = code.chars().peekable();
+    let mut in_quotes = false;
+
+    let flush_word = |w: &mut String, has_date: &mut bool, has_time: &mut bool, has_m: &mut bool, prev_sep: bool| {
+        if w.is_empty() {
+            return;
+        }
+        let lower = w.to_ascii_lowercase();
+        let all_dt = lower.chars().all(|c| matches!(c, 'y' | 'm' | 'd' | 'h' | 's' | 'a' | 'p'));
+        if all_dt && !matches!(lower.as_str(), "a" | "p" | "am" | "pm") {
+            if lower.contains('y') || lower.contains('d') {
+                *has_date = true;
+            }
+            if lower.contains('h') || lower.contains('s') {
+                *has_time = true;
+            }
+            if lower.contains('m') && (lower.len() >= 2 || prev_sep) {
+                *has_m = true;
+            }
+        }
+        w.clear();
+    };
+
+    let mut prev_sep = false;
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                in_quotes = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => {
+                flush_word(&mut word, &mut has_date, &mut has_time, &mut has_m_date_or_time, prev_sep);
+                in_quotes = true;
+            }
+            '\\' | '_' => {
+                flush_word(&mut word, &mut has_date, &mut has_time, &mut has_m_date_or_time, prev_sep);
+                let _ = chars.next();
+            }
+            '[' => {
+                flush_word(&mut word, &mut has_date, &mut has_time, &mut has_m_date_or_time, prev_sep);
+                let mut inner = String::new();
+                for c in chars.by_ref() {
+                    if c == ']' {
+                        break;
+                    }
+                    inner.push(c);
+                }
+                let lower = inner.trim().to_ascii_lowercase();
+                if matches!(lower.as_str(), "h" | "hh" | "m" | "mm" | "s" | "ss") {
+                    has_time = true;
+                }
+            }
+            c if c.is_ascii_alphabetic() => word.push(c),
+            c => {
+                let is_sep = matches!(c, ':' | '/' | '-');
+                flush_word(&mut word, &mut has_date, &mut has_time, &mut has_m_date_or_time, prev_sep || is_sep);
+                prev_sep = is_sep;
+            }
+        }
+    }
+    flush_word(&mut word, &mut has_date, &mut has_time, &mut has_m_date_or_time, prev_sep);
+
+    if has_date {
+        Some(XlsxDateFormatKind::DateOrDateTime)
+    } else if has_time {
+        Some(XlsxDateFormatKind::TimeOnly)
+    } else if has_m_date_or_time {
+        Some(XlsxDateFormatKind::DateOrDateTime)
+    } else {
+        None
+    }
+}
+
+fn load_xlsx_styles(archive: &ZipArchive, styles_path: Option<&str>) -> Result<XlsxStyles, FormatError> {
+    let Some(path) = styles_path else {
+        return Ok(XlsxStyles::default());
+    };
+    let Some(bytes) = find_zip_entry(archive, path) else {
+        return Ok(XlsxStyles::default());
+    };
+    let xml = decode_xml_entry(bytes, path)?;
+    let root = parse_xml_with_limits(&xml, XmlLimits::default())?;
+    let mut custom_formats: HashMap<u32, Option<XlsxDateFormatKind>> = HashMap::new();
+    if let Some(num_fmts) = root.first_child("numFmts") {
+        for nf in num_fmts.children_named("numFmt") {
+            if let (Some(id_str), Some(code)) = (nf.attr("numFmtId"), nf.attr("formatCode"))
+                && let Ok(id) = id_str.trim().parse::<u32>()
+            {
+                custom_formats.insert(id, classify_custom_date_format(code));
+            }
+        }
+    }
+    let mut xf_date_kinds = Vec::new();
+    if let Some(cell_xfs) = root.first_child("cellXfs") {
+        for xf in cell_xfs.children_named("xf").take(MAX_STYLE_XFS) {
+            let apply_nf = xf.attr("applyNumberFormat").is_none_or(|v| !matches!(v.trim(), "0" | "false" | "FALSE"));
+            let kind = if let Some(id_str) = xf.attr("numFmtId")
+                && let Ok(id) = id_str.trim().parse::<u32>()
+                && (apply_nf || id != 0)
+            {
+                custom_formats.get(&id).copied().flatten().or_else(|| classify_builtin_num_fmt(id))
+            } else {
+                None
+            };
+            xf_date_kinds.push(kind);
+        }
+    }
+    Ok(XlsxStyles { xf_date_kinds })
 }
 
 fn resolve_root_workbook_path(archive: &ZipArchive) -> Result<String, FormatError> {
@@ -650,7 +802,16 @@ fn parse_shared_strings_xml(xml: &str) -> Result<Vec<String>, FormatError> {
     Ok(strings)
 }
 
-fn parse_worksheet_xml(xml: &str, shared_strings: &[String], cumulative_text_bytes: &mut usize) -> Result<ParsedWorksheet, FormatError> {
+#[allow(clippy::too_many_arguments)]
+fn parse_worksheet_xml(
+    xml: &str,
+    sheet_name: &str,
+    shared_strings: &[String],
+    styles: &XlsxStyles,
+    date_1904: bool,
+    parsed_range: Option<MergeRange>,
+    cumulative_text_bytes: &mut usize,
+) -> Result<ParsedWorksheet, FormatError> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().check_end_names = true;
     let mut depth = 0_usize;
@@ -710,7 +871,17 @@ fn parse_worksheet_xml(xml: &str, shared_strings: &[String], cumulative_text_byt
                         capture_tag = CaptureTag::None;
                         phonetic_depth = 0;
                         if let Some(cell_state) = active_cell.take() {
-                            commit_cell(cell_state, shared_strings, offset, &mut ws, cumulative_text_bytes)?;
+                            commit_cell(
+                                cell_state,
+                                sheet_name,
+                                shared_strings,
+                                styles,
+                                date_1904,
+                                parsed_range,
+                                offset,
+                                &mut ws,
+                                cumulative_text_bytes,
+                            )?;
                         }
                     }
                     "row" => {
@@ -771,6 +942,7 @@ struct ActiveCellState {
     col: usize,
     coord_label: String,
     cell_type: XlsxCellType,
+    style_idx: Option<usize>,
     has_formula: bool,
     value_buf: String,
     inline_buf: String,
@@ -885,6 +1057,8 @@ fn parse_row_attr(start: &BytesStart<'_>, guess: usize, offset: usize) -> Result
 fn begin_cell(start: &BytesStart<'_>, row_fallback: usize, next_col_in_row: &mut usize, offset: usize) -> Result<ActiveCellState, FormatError> {
     let raw_ref = find_attr(start, "r", offset)?;
     let raw_type = find_attr(start, "t", offset)?;
+    let raw_style = find_attr(start, "s", offset)?;
+    let style_idx = raw_style.and_then(|s| s.trim().parse::<usize>().ok());
     let (row, col, coord_label) = match raw_ref {
         Some(r_str) => {
             let (col_idx, opt_row) = parse_cell_ref(&r_str, offset)?;
@@ -913,6 +1087,7 @@ fn begin_cell(start: &BytesStart<'_>, row_fallback: usize, next_col_in_row: &mut
         col,
         coord_label,
         cell_type: XlsxCellType::from_attr(raw_type.as_deref()),
+        style_idx,
         has_formula: false,
         value_buf: String::new(),
         inline_buf: String::new(),
@@ -952,20 +1127,30 @@ fn record_merge_cell(start: &BytesStart<'_>, offset: usize, ws: &mut ParsedWorks
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn commit_cell(
     state: ActiveCellState,
+    sheet_name: &str,
     shared_strings: &[String],
+    styles: &XlsxStyles,
+    date_1904: bool,
+    parsed_range: Option<MergeRange>,
     offset: usize,
     ws: &mut ParsedWorksheet,
     cumulative_text_bytes: &mut usize,
 ) -> Result<(), FormatError> {
-    if state.has_formula {
+    let in_range = parsed_range.is_none_or(|mr| state.row >= mr.r1 && state.row <= mr.r2 && state.col >= mr.c1 && state.col <= mr.c2);
+    let max_cols = MAX_DATA_SETS.saturating_mul(MAX_SUBCOLUMNS).saturating_add(4);
+    if !in_range && (state.row >= MAX_ROWS || state.col >= max_cols) {
+        return Ok(());
+    }
+    if in_range && state.has_formula {
         ws.formula_cells = ws.formula_cells.saturating_add(1);
     }
     if !state.saw_value && !state.saw_inline {
         // A formula without a stored result is not a blank cell: the workbook was saved without
         // calculating it (common for files written by scripts). Record it so the import can say so.
-        if state.has_formula {
+        if in_range && state.has_formula {
             ws.uncached_formula_cells = ws.uncached_formula_cells.saturating_add(1);
             if ws.uncached_formula_examples.len() < MAX_UNCACHED_FORMULA_EXAMPLES {
                 ws.uncached_formula_examples.push(state.coord_label);
@@ -1018,7 +1203,9 @@ fn commit_cell(
             } else if trimmed == "0" || trimmed.eq_ignore_ascii_case("false") {
                 Cell::text("FALSE")
             } else {
-                ws.coerced_numeric_cells.push(state.coord_label.clone());
+                if in_range {
+                    ws.coerced_numeric_cells.push(state.coord_label.clone());
+                }
                 Cell::text(trimmed.to_owned())
             }
         }
@@ -1027,13 +1214,22 @@ fn commit_cell(
             if err_txt.is_empty() {
                 Cell::empty()
             } else {
-                ws.error_cells.push((state.coord_label.clone(), err_txt.to_owned()));
+                if in_range {
+                    ws.error_cells.push((state.coord_label.clone(), err_txt.to_owned()));
+                }
                 Cell::text(err_txt.to_owned())
             }
         }
         XlsxCellType::IsoDate => {
             let txt = state.value_buf.trim();
-            if txt.is_empty() { Cell::empty() } else { Cell::text(txt.to_owned()) }
+            if txt.is_empty() {
+                Cell::empty()
+            } else {
+                if in_range {
+                    ws.date_time_cells.push((state.row, state.col, XlsxDateFormatKind::DateOrDateTime));
+                }
+                Cell::text(txt.to_owned())
+            }
         }
         XlsxCellType::Numeric => {
             let raw = state.value_buf.trim();
@@ -1042,9 +1238,20 @@ fn commit_cell(
             } else if let Ok(v) = raw.parse::<f64>()
                 && v.is_finite()
             {
-                Cell::number(v)
+                let date_kind = state.style_idx.and_then(|s| styles.xf_date_kinds.get(s).copied().flatten());
+                if let Some(dk) = date_kind {
+                    if in_range {
+                        ws.date_time_cells.push((state.row, state.col, dk));
+                    }
+                    let normalized = if date_1904 && dk == XlsxDateFormatKind::DateOrDateTime { v + EXCEL_1904_TO_1900_DAY_OFFSET } else { v };
+                    Cell::number(normalized)
+                } else {
+                    Cell::number(v)
+                }
             } else {
-                ws.coerced_numeric_cells.push(state.coord_label.clone());
+                if in_range {
+                    ws.coerced_numeric_cells.push(state.coord_label.clone());
+                }
                 Cell::text(raw.to_owned())
             }
         }
@@ -1058,16 +1265,27 @@ fn commit_cell(
         reserve_text_bytes(cumulative_text_bytes, s.len(), "workbook")?;
     }
 
-    if state.row >= MAX_ROWS {
-        return Err(FormatError::Doc(DocError::TooManyRows { count: state.row.saturating_add(1), max: MAX_ROWS }));
-    }
-    let max_cols = MAX_DATA_SETS.saturating_mul(MAX_SUBCOLUMNS).saturating_add(4);
-    if state.col >= max_cols {
-        return Err(FormatError::Doc(DocError::TooManyDataSets { count: state.col.saturating_add(1), max: MAX_DATA_SETS }));
+    if parsed_range.is_none() {
+        if state.row >= MAX_ROWS {
+            return Err(FormatError::WorksheetRangeExceeded {
+                sheet_name: sheet_name.to_owned(),
+                cell: state.coord_label,
+                detail: format!("exceeds maximum row count ({MAX_ROWS})"),
+            });
+        }
+        if state.col >= max_cols {
+            return Err(FormatError::WorksheetRangeExceeded {
+                sheet_name: sheet_name.to_owned(),
+                cell: state.coord_label,
+                detail: format!("exceeds maximum column count ({max_cols})"),
+            });
+        }
     }
 
-    ws.max_row = Some(ws.max_row.map_or(state.row, |cur| cur.max(state.row)));
-    ws.max_col = Some(ws.max_col.map_or(state.col, |cur| cur.max(state.col)));
+    if in_range {
+        ws.max_row = Some(ws.max_row.map_or(state.row, |cur| cur.max(state.row)));
+        ws.max_col = Some(ws.max_col.map_or(state.col, |cur| cur.max(state.col)));
+    }
     ws.cells.insert((state.row, state.col), cell);
     Ok(())
 }
@@ -1204,7 +1422,14 @@ fn decode_ooxml_escapes(raw: &str) -> String {
     out
 }
 
-fn emit_worksheet_warnings(sheet_name: &str, ws: &ParsedWorksheet, header_rows: usize, fill_merged_cells: bool, warnings: &mut Vec<ImportWarning>) {
+fn emit_worksheet_warnings(
+    sheet_name: &str,
+    ws: &ParsedWorksheet,
+    header_rows: usize,
+    fill_merged_cells: bool,
+    parsed_range: Option<MergeRange>,
+    warnings: &mut Vec<ImportWarning>,
+) {
     let cached_formula_cells = ws.formula_cells.saturating_sub(ws.uncached_formula_cells);
     if cached_formula_cells > 0 {
         warnings.push(ImportWarning::new(
@@ -1243,7 +1468,15 @@ fn emit_worksheet_warnings(sheet_name: &str, ws: &ParsedWorksheet, header_rows: 
             format!("worksheet `{sheet_name}` had {} non-finite/non-numeric value(s) kept as text (first: {sample})", ws.coerced_numeric_cells.len()),
         ));
     }
-    let body_merges = ws.merges.iter().filter(|m| m.r2 >= header_rows).count();
+    let body_merges = ws
+        .merges
+        .iter()
+        .filter(|m| {
+            let in_range = parsed_range.is_none_or(|mr| m.r2 >= mr.r1 && m.r1 <= mr.r2 && m.c2 >= mr.c1 && m.c1 <= mr.c2);
+            let body_lo = parsed_range.map_or(header_rows, |mr| mr.r1.saturating_add(header_rows));
+            in_range && m.r2 >= body_lo
+        })
+        .count();
     if body_merges > 0 {
         if fill_merged_cells {
             warnings.push(ImportWarning::new(
@@ -1259,6 +1492,108 @@ fn emit_worksheet_warnings(sheet_name: &str, ws: &ParsedWorksheet, header_rows: 
             ));
         }
     }
+}
+
+fn excel_col_label(col: usize) -> String {
+    let mut n = col + 1;
+    let mut letters = Vec::new();
+    while n > 0 {
+        let rem = (n - 1) % 26;
+        letters.push((b'A' + rem as u8) as char);
+        n = (n - 1) / 26;
+    }
+    letters.iter().rev().collect()
+}
+
+fn format_a1_coord(row: usize, col: usize) -> String {
+    format!("{}{}", excel_col_label(col), row + 1)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_date_time_column_warning(
+    sheet_info: &XlsxSheetInfo,
+    ws: &ParsedWorksheet,
+    date_1904: bool,
+    data_row_lo: usize,
+    col_lo: usize,
+    total_cols: usize,
+    headers: &[String],
+    warnings: &mut Vec<ImportWarning>,
+) {
+    if ws.date_time_cells.is_empty() {
+        return;
+    }
+    let mut cols: BTreeSet<usize> = BTreeSet::new();
+    for &(r, c, _) in &ws.date_time_cells {
+        if r >= data_row_lo && c >= col_lo && c < col_lo.saturating_add(total_cols) {
+            cols.insert(c - col_lo);
+        }
+    }
+    if cols.is_empty() {
+        return;
+    }
+    let col_names: Vec<String> = cols
+        .into_iter()
+        .map(|c_rel| {
+            headers
+                .get(c_rel)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| format!("Column {}", excel_col_label(col_lo + c_rel)), str::to_owned)
+        })
+        .collect();
+    let epoch_note = if date_1904 {
+        "1904 date system (date serials normalized by +1462 days to the 1900 serial epoch)"
+    } else {
+        "1900 date system (numeric day/fraction serials)"
+    };
+    warnings.push(ImportWarning::new(
+        ImportWarningKind::CoercedValue,
+        &sheet_info.name,
+        format!("worksheet `{}` imported Excel date/time column(s) ({}) using the {epoch_note}", sheet_info.name, col_names.join(", "),),
+    ));
+}
+
+fn find_gap_cutoff(sorted_indices: &[usize], min_gap: usize) -> Option<usize> {
+    sorted_indices.windows(2).rev().find_map(|w| match w {
+        [prev, next] if next.saturating_sub(*prev) >= min_gap => Some(*next),
+        _ => None,
+    })
+}
+
+fn emit_stray_far_cell_warning(sheet_name: &str, ws: &ParsedWorksheet, total_rows: usize, total_cols: usize, warnings: &mut Vec<ImportWarning>) {
+    if ws.cells.len() < 2 {
+        return;
+    }
+    let total_grid = total_rows.saturating_mul(total_cols);
+    if total_grid < 500 || ws.cells.len().saturating_mul(10) > total_grid {
+        return;
+    }
+    let occ_rows: Vec<usize> = ws.cells.keys().map(|&(r, _)| r).collect::<BTreeSet<_>>().into_iter().collect();
+    let occ_cols: Vec<usize> = ws.cells.keys().map(|&(_, c)| c).collect::<BTreeSet<_>>().into_iter().collect();
+
+    let stray_row_start = find_gap_cutoff(&occ_rows, 50);
+    let stray_col_start = find_gap_cutoff(&occ_cols, 10);
+
+    let mut stray_coords: Vec<String> = Vec::new();
+    for &(r, c) in ws.cells.keys() {
+        let in_stray_row = stray_row_start.is_some_and(|r_cut| r >= r_cut);
+        let in_stray_col = stray_col_start.is_some_and(|c_cut| c >= c_cut);
+        if in_stray_row || in_stray_col {
+            stray_coords.push(format_a1_coord(r, c));
+        }
+    }
+    if stray_coords.is_empty() || stray_coords.len() > 5 || stray_coords.len().saturating_mul(2) >= ws.cells.len() {
+        return;
+    }
+    warnings.push(ImportWarning::new(
+        ImportWarningKind::IgnoredSection,
+        sheet_name,
+        format!(
+            "worksheet `{sheet_name}` imported a mostly empty {total_rows}x{total_cols} area due to isolated distant cell(s): {} (specify `cell_range` to import only the dense table)",
+            stray_coords.join(", "),
+        ),
+    ));
 }
 
 struct WorksheetBuildOutput {
@@ -1349,6 +1684,7 @@ fn build_datasheets_from_worksheet(
     sheet_info: &XlsxSheetInfo,
     sheet_title: &str,
     ws: &mut ParsedWorksheet,
+    date_1904: bool,
     opts: &XlsxImportOptions,
     parsed_range: Option<MergeRange>,
     effective_header_rows: usize,
@@ -1417,6 +1753,10 @@ fn build_datasheets_from_worksheet(
     let remaining_rows = total_rows.saturating_sub(skipped);
     let header_count = effective_header_rows.min(remaining_rows);
     let headers = extract_xlsx_headers_window(ws, row_lo + skipped, col_lo, header_count, total_cols, cumulative_text_bytes)?;
+    emit_date_time_column_warning(sheet_info, ws, date_1904, row_lo + skipped + header_count, col_lo, total_cols, &headers, warnings);
+    if parsed_range.is_none() {
+        emit_stray_far_cell_warning(&sheet_info.name, ws, total_rows, total_cols, warnings);
+    }
     let data_start_rel = skipped + header_count;
     let data_row_count = total_rows.saturating_sub(data_start_rel);
     validate_rows(data_row_count)?;

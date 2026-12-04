@@ -894,7 +894,11 @@ fn audit_72_csv_formula_injection_neutralized_while_numbers_untouched() {
     .unwrap();
     let TableArchetype::Column(ref re_col) = re.archetype else { panic!("expected Column") };
     assert_eq!((&re_col.data_sets[1].cells[0][0], &re_col.data_sets[1].cells[1][0]), (&Cell::number(-1.5), &Cell::excluded_number(-2.5)));
-    assert_eq!((&re_col.data_sets[0].cells[4][0], &re_col.data_sets[0].cells[5][0]), (&Cell::text("'\tcmd"), &Cell::text("'\rcmd")));
+    assert_eq!(re_col.data_sets[0].title, "=ColTitle");
+    assert_eq!(re_col.row_titles[0], "=Row0");
+    assert_eq!((&re_col.data_sets[0].cells[0][0], &re_col.data_sets[0].cells[1][0]), (&Cell::text("=SUM(A1)"), &Cell::text("+1+1")));
+    assert_eq!((&re_col.data_sets[0].cells[2][0], &re_col.data_sets[0].cells[3][0]), (&Cell::text("-cmd"), &Cell::text("@A1")));
+    assert_eq!((&re_col.data_sets[0].cells[4][0], &re_col.data_sets[0].cells[5][0]), (&Cell::text("\tcmd"), &Cell::text("\rcmd")));
 
     let mut pow = PartsOfWholeTable::new(1, 2).unwrap();
     pow.slice_labels = vec![String::from("=SliceA"), String::from("-SliceB")];
@@ -1011,7 +1015,25 @@ fn audit_73_quote_aware_csv_round_trip_and_colon_subcolumn_headers() {
     let rt = import_csv_to_datasheet("quote-rt-re", "Quote Round-Trip", &csv_out, TableKind::Column, SubcolumnMode::Single, &opts).unwrap();
     let TableArchetype::Column(ref rt_col) = rt.archetype else { panic!("expected Column") };
     assert_eq!(rt_col.data_sets[0].title, "  Padded Title  ");
-    assert_eq!(rt_col.data_sets[0].cells.iter().map(|r| r[0].clone()).collect::<Vec<_>>(), cases.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>());
+    // RFC-4180 quotes are transport quoting, so whole-field numeric tokens ("007", "1e3") parse as numbers while sentinels/strings remain text.
+    let expected_reimported = vec![
+        Cell::text("NA"),
+        Cell::text("."),
+        Cell::text("NULL"),
+        Cell::text("NaN"),
+        Cell::text("abc*"),
+        Cell::text("*abc"),
+        Cell::text("*"),
+        Cell::number(7.0),
+        Cell::number(1000.0),
+        Cell::text("  lead_and_trail  "),
+        Cell::text(""),
+        Cell::empty(),
+        Cell { value: CellValue::Empty, excluded: true },
+        Cell::number(-1.5),
+        Cell::excluded_number(3.5),
+    ];
+    assert_eq!(rt_col.data_sets[0].cells.iter().map(|r| r[0].clone()).collect::<Vec<_>>(), expected_reimported);
 
     let euro_opts = CsvOptions::european_csv();
     let mut euro = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap();
@@ -1024,7 +1046,7 @@ fn audit_73_quote_aware_csv_round_trip_and_colon_subcolumn_headers() {
     else {
         panic!("expected Column")
     };
-    assert_eq!(re_euro.data_sets[0].cells, vec![vec![Cell::number(1.5)], vec![Cell::text("1,5")]]);
+    assert_eq!(re_euro.data_sets[0].cells, vec![vec![Cell::number(1.5)], vec![Cell::number(1.5)]]);
 
     let mut doc = ProjectDocument::new("RT").unwrap();
     doc.add_data_sheet(rt).unwrap();
@@ -1080,11 +1102,12 @@ fn fa_sec04_04_result_csv_reexports_and_registry_refuse_failed_status() {
     doc.add_result_sheet(failed.clone()).unwrap();
     doc.active_sheet_id = Some(SheetId::from("r_fail"));
 
-    assert!(matches!(ensure_result_sheet_csv_exportable(&failed), Err(FormatError::InvalidPipeline { .. })));
+    assert!(matches!(ensure_result_sheet_csv_exportable(&failed), Err(FormatError::ExportRefused { .. })));
     let err_tab = try_export_result_tab_csv(&failed, &failed.tabs[0], &CsvOptions::csv()).unwrap_err();
     let err_tidy = try_export_result_sheet_tidy_csv(&failed, &CsvOptions::csv()).unwrap_err();
-    assert!(matches!(err_tab, FormatError::InvalidPipeline { .. }) && err_tab.to_string().contains("r_fail"));
-    assert!(matches!(err_tidy, FormatError::InvalidPipeline { .. }));
+    assert!(matches!(err_tab, FormatError::ExportRefused { .. }) && err_tab.to_string().contains("r_fail"));
+    assert!(!err_tab.to_string().contains("invalid import pipeline"));
+    assert!(matches!(err_tidy, FormatError::ExportRefused { .. }));
     let msg = err_tidy.to_string();
     assert!(msg.contains("r_fail") && msg.contains("insufficient_data") && msg.contains("at least 2 valid groups are required"), "{msg}");
 
@@ -1099,7 +1122,7 @@ fn fa_sec04_04_result_csv_reexports_and_registry_refuse_failed_status() {
             (ExportSource::Document(&doc), explicit_opts.clone()),
             (ExportSource::Document(&rs_only_doc), ExportOptions::default()),
         ] {
-            assert!(matches!(exp.export_bytes(src, &opts), Err(FormatError::InvalidPipeline { .. })), "{fmt}");
+            assert!(matches!(exp.export_bytes(src, &opts), Err(FormatError::ExportRefused { .. })), "{fmt}");
         }
     }
 
@@ -1130,7 +1153,7 @@ fn fa_sec04_09_excluded_text_cells_round_trip_losslessly_in_valid_csv() {
         ("ctrl", "ctrl"),
         ("0012", "0012"),
         ("1.5", "1.5"),
-        ("-42", "'-42"),
+        ("-42", "-42"),
         ("NA", "NA"),
         ("NaN", "NaN"),
         ("NULL", "NULL"),
@@ -1144,7 +1167,7 @@ fn fa_sec04_09_excluded_text_cells_round_trip_losslessly_in_valid_csv() {
         ("*a", "*a"),
         ("*", "*"),
         ("\"", "\""),
-        ("=cmd", "'=cmd"),
+        ("=cmd", "=cmd"),
         ("1,5", "1,5"),
     ];
     let mut tbl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, cases.len()).unwrap();
@@ -1164,12 +1187,76 @@ fn fa_sec04_09_excluded_text_cells_round_trip_losslessly_in_valid_csv() {
         parse_delimited_records(&exported, &opts).unwrap_or_else(|e| panic!("{label} invalid CSV: {e}\n{exported}"));
         let re = import_csv_to_datasheet("d_re", "Re", &exported, TableKind::Column, SubcolumnMode::Single, &CsvOptions { header_rows: 1, ..opts })
             .unwrap();
-        for (r, &(_, expected)) in cases.iter().enumerate() {
+        for (r, &(orig, expected)) in cases.iter().enumerate() {
             assert_eq!(re.cell(CellCoord::new(r, 0, 0)), Some(&Cell::excluded_text(expected)), "{label} excl text row {r}");
             assert_eq!(re.cell(CellCoord::new(r, 1, 0)), Some(&Cell::excluded_number((r as f64) + 1.5)), "{label} excl num row {r}");
-            assert_eq!(re.cell(CellCoord::new(r, 2, 0)), Some(&Cell::text(expected)), "{label} normal text row {r}");
+            let exp_normal = if orig.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+                Cell::text(expected)
+            } else if let Some(num) = curvebook_doc::parse_import_number(expected, opts.decimal_separator, opts.thousands_separator) {
+                Cell::number(num)
+            } else {
+                Cell::text(expected)
+            };
+            assert_eq!(re.cell(CellCoord::new(r, 2, 0)), Some(&exp_normal), "{label} normal text row {r}");
         }
     }
+}
+
+#[test]
+fn cb_087_and_cb_119_csv_genotype_labels_analysis_export_and_decimal_comma_p_values() {
+    use curvebook_format::{
+        export_datasheet_to_csv_with_neutralization, export_result_sheet_tidy_csv_for_analysis, try_export_result_sheet_tidy_csv_with_warnings,
+    };
+
+    let labels = ["+/+", "+/-", "-/-", "-RT", "+ control", "-ve", "=HYPERLINK(\"x\")", "@SUM(1+1)"];
+    let mut mv = curvebook_doc::MultipleVariablesTable::new(2, labels.len()).unwrap();
+    mv.variables[0].title = String::from("Genotype");
+    mv.variables[1].title = String::from("DeltaCt");
+    for (r, label) in labels.iter().enumerate() {
+        mv.variables[0].cells[r] = Cell::text(*label);
+        mv.variables[1].cells[r] = Cell::number(-3.0 + (r as f64));
+    }
+    let ds = DataSheet::new("mv_geno", "Genotypes", TableArchetype::MultipleVariables(mv)).unwrap();
+    let csv_opts = CsvOptions::csv();
+
+    // Spreadsheet-safe export quotes formula-like labels; CurveBook CSV import removes the single leading guard apostrophe.
+    let guarded = export_datasheet_to_csv(&ds, &csv_opts).unwrap();
+    assert!(guarded.contains("'+/+") && guarded.contains("'-/-") && guarded.contains("'-RT"));
+    assert!(guarded.contains(",-3\n"), "numeric -3 must remain unguarded: {guarded}");
+    let re = import_csv_to_datasheet("mv_geno_re", "Genotypes", &guarded, TableKind::MultipleVariables, SubcolumnMode::Single, &csv_opts).unwrap();
+    let TableArchetype::MultipleVariables(ref re_mv) = re.archetype else { panic!("expected MV") };
+    for (r, label) in labels.iter().enumerate() {
+        assert_eq!(re_mv.variables[0].cells[r], Cell::text(*label), "row {r} must round-trip cleanly");
+        assert_eq!(re_mv.variables[1].cells[r], Cell::number(-3.0 + (r as f64)));
+    }
+
+    // Opting out of neutralization exports exact raw labels with zero guard apostrophe.
+    let unguarded = export_datasheet_to_csv_with_neutralization(&ds, &csv_opts, false).unwrap();
+    assert!(!unguarded.contains("'+/+") && !unguarded.contains("'-/-") && unguarded.contains("+/+,-3\n"));
+
+    // CB-087 + CB-119 on ResultSheet CSV exports.
+    let mut res = crate::common::result_sheet_with_kind("r_cb", "data-1", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()));
+    res.analysis.custom_title = Some(String::from("+/+ vs -/-"));
+    res.status = ResultStatus::UpToDate;
+    res.tabs.push(ResultTab {
+        id: String::from("summary"),
+        title: String::from("Summary"),
+        kind: ResultTabKind::AnovaTable,
+        column_headers: vec![String::from("+/+"), String::from("-/-")],
+        row_labels: vec![String::from("-RT")],
+        rows: vec![vec![
+            ResultCell::Number { value: 0.9198, prefix: None, units: None },
+            ResultCell::PValue { raw: 0.3774, formatted: String::from("0.3774"), stars: String::from("ns") },
+        ]],
+        footnotes: vec![],
+    });
+    let for_analysis = export_result_sheet_tidy_csv_for_analysis(&res, &csv_opts);
+    assert!(for_analysis.contains("+/+ vs -/-") && !for_analysis.contains("'+/+ vs -/-"));
+
+    let eu_opts = CsvOptions::european_csv();
+    let (eu_tidy, _) = try_export_result_sheet_tidy_csv_with_warnings(&res, &eu_opts).unwrap();
+    assert!(eu_tidy.contains("0,9198") && eu_tidy.contains("0,3774 (ns)"), "expected decimal comma P-value: {eu_tidy}");
+    assert!(!eu_tidy.contains("0.3774"), "decimal point leaked into decimal-comma P-value export: {eu_tidy}");
 }
 
 #[test]
@@ -1202,4 +1289,92 @@ fn fa_sec04_10_export_result_sheet_json_rejects_non_finite_analysis_floats() {
         );
     }
     assert!(export_result_sheet_json(&make_result_sheet("r_good", "d1", ResultStatus::UpToDate), false).is_ok());
+}
+
+#[test]
+fn quoted_and_unquoted_csv_numeric_fields_import_identically() {
+    let opts = CsvOptions::csv();
+    let unquoted = "Control,Treated\n4.1,5.9\n3.8,6.2\n4.4,6.1\n";
+    let quoted = "\"Control\",\"Treated\"\n\"4.1\",\"5.9\"\n\"3.8\",\"6.2\"\n\"4.4\",\"6.1\"\n";
+    let ds_u = import_csv_to_datasheet("u", "Unquoted", unquoted, TableKind::Column, SubcolumnMode::Single, &opts).unwrap();
+    let ds_q = import_csv_to_datasheet("q", "Quoted", quoted, TableKind::Column, SubcolumnMode::Single, &opts).unwrap();
+    let TableArchetype::Column(ref col_u) = ds_u.archetype else { panic!("expected Column") };
+    let TableArchetype::Column(ref col_q) = ds_q.archetype else { panic!("expected Column") };
+    assert_eq!(col_u.data_sets, col_q.data_sets);
+
+    // Quoted missing sentinels and non-numeric strings remain text while quoted numbers become numbers.
+    let mixed = "Val\n\"NA\"\n\".\"\n\"NULL\"\n\"NaN\"\n\"\"\n\"label\"\n\"42.5\"\n";
+    let ds_m = import_csv_to_datasheet("m", "Mixed", mixed, TableKind::Column, SubcolumnMode::Single, &opts).unwrap();
+    let TableArchetype::Column(ref col_m) = ds_m.archetype else { panic!("expected Column") };
+    assert_eq!(
+        col_m.data_sets[0].cells,
+        vec![
+            vec![Cell::text("NA")],
+            vec![Cell::text(".")],
+            vec![Cell::text("NULL")],
+            vec![Cell::text("NaN")],
+            vec![Cell::text("")],
+            vec![Cell::text("label")],
+            vec![Cell::number(42.5)],
+        ]
+    );
+}
+
+#[test]
+fn cb_088_and_cb_143_xlsx_date_systems_and_stray_far_cells() {
+    fn build_custom_xlsx(workbook_pr: &str, styles_xml: Option<&str>, ws_xml: &str) -> Vec<u8> {
+        let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#;
+        let wb = format!(
+            r#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">{workbook_pr}<sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#
+        );
+        let styles_rel = if styles_xml.is_some() {
+            r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#
+        } else {
+            ""
+        };
+        let wb_rels = format!(
+            r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>{styles_rel}</Relationships>"#
+        );
+        let mut entries: Vec<(&str, &str)> =
+            vec![("_rels/.rels", rels), ("xl/workbook.xml", &wb), ("xl/_rels/workbook.xml.rels", &wb_rels), ("xl/worksheets/sheet1.xml", ws_xml)];
+        if let Some(st) = styles_xml {
+            entries.push(("xl/styles.xml", st));
+        }
+        build_zip_str_entries(&entries)
+    }
+
+    // CB-088: 1900 vs 1904 date/time workbooks produce consistent numeric serials + warning naming columns & epoch.
+    let styles = r#"<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy-mm-dd hh:mm"/></numFmts><cellXfs count="4"><xf numFmtId="0"/><xf numFmtId="14" applyNumberFormat="1"/><xf numFmtId="20" applyNumberFormat="1"/><xf numFmtId="164" applyNumberFormat="1"/></cellXfs></styleSheet>"#;
+    let ws_1900 = r#"<?xml version="1.0"?><worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Date</t></is></c><c r="B1" t="inlineStr"><is><t>Time</t></is></c></row><row r="2"><c r="A2" s="1"><v>45292</v></c><c r="B2" s="2"><v>0.354166666666667</v></c></row><row r="3"><c r="A3" s="3"><v>45293</v></c><c r="B3" s="2"><v>0.375</v></c></row></sheetData></worksheet>"#;
+    let ws_1904 = r#"<?xml version="1.0"?><worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Date</t></is></c><c r="B1" t="inlineStr"><is><t>Time</t></is></c></row><row r="2"><c r="A2" s="1"><v>43830</v></c><c r="B2" s="2"><v>0.354166666666667</v></c></row><row r="3"><c r="A3" s="3"><v>43831</v></c><c r="B3" s="2"><v>0.375</v></c></row></sheetData></worksheet>"#;
+
+    let rep_1900 = import_xlsx_bytes(&build_custom_xlsx("", Some(styles), ws_1900)).unwrap();
+    let rep_1904 = import_xlsx_bytes(&build_custom_xlsx(r#"<workbookPr date1904="1"/>"#, Some(styles), ws_1904)).unwrap();
+    assert_eq!(rep_1900.document.data_sheets[0].archetype, rep_1904.document.data_sheets[0].archetype);
+    assert!(rep_1900.warnings.iter().any(|w| w.message.contains("Date") && w.message.contains("Time") && w.message.contains("1900")));
+    assert!(rep_1904.warnings.iter().any(|w| w.message.contains("Date") && w.message.contains("Time") && w.message.contains("1904")));
+
+    // CB-143: A1048576 / XFD4 fail without range (naming sheet + cell) and succeed with cell_range; Z5000 warns naming Z5000.
+    let base_rows = r#"<row r="1"><c r="A1" t="inlineStr"><is><t>A</t></is></c><c r="B1" t="inlineStr"><is><t>B</t></is></c><c r="C1" t="inlineStr"><is><t>C</t></is></c><c r="D1" t="inlineStr"><is><t>D</t></is></c></row><row r="2"><c r="A2"><v>1</v></c><c r="B2"><v>2</v></c><c r="C2"><v>3</v></c><c r="D2"><v>4</v></c></row><row r="3"><c r="A3"><v>5</v></c><c r="B3"><v>6</v></c><c r="C3"><v>7</v></c><c r="D3"><v>8</v></c></row>"#;
+    let a1048576_xlsx = build_custom_xlsx(
+        "",
+        None,
+        &format!(
+            r#"<?xml version="1.0"?><worksheet><sheetData>{base_rows}<row r="1048576"><c r="A1048576"><v>99</v></c></row></sheetData></worksheet>"#
+        ),
+    );
+    let err_far_row = import_xlsx_bytes(&a1048576_xlsx).unwrap_err();
+    let err_msg = err_far_row.to_string();
+    assert!(err_msg.contains("Data") && err_msg.contains("A1048576"), "expected sheet + cell name in error: {err_msg}");
+    let ranged =
+        import_xlsx_bytes_with_options(&a1048576_xlsx, &XlsxImportOptions { cell_range: Some(String::from("A1:D3")), ..Default::default() }).unwrap();
+    assert_eq!(ranged.document.data_sheets[0].archetype.row_count(), 2);
+
+    let z5000_xlsx = build_custom_xlsx(
+        "",
+        None,
+        &format!(r#"<?xml version="1.0"?><worksheet><sheetData>{base_rows}<row r="5000"><c r="Z5000"><v>99</v></c></row></sheetData></worksheet>"#),
+    );
+    let z5000_rep = import_xlsx_bytes(&z5000_xlsx).unwrap();
+    assert!(z5000_rep.warnings.iter().any(|w| w.message.contains("Z5000")), "expected Z5000 warning: {:?}", z5000_rep.warnings);
 }

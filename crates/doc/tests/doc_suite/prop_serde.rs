@@ -843,6 +843,9 @@ fn wave20_contingency_and_two_group_seams() {
         compute_phi_and_cramers_v: false,
         expected_proportions: Some(vec![0.25, 0.75]),
         null_proportion: Some(0.5),
+        nnt_treatment_row: Some(0),
+        nnt_outcome_column: Some(0),
+        nnt_outcome_is_adverse: Some(true),
     };
     assert_json_roundtrip(&custom_cont);
 

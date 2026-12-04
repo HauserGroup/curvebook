@@ -174,7 +174,13 @@ impl ExternalPathPolicy {
         if let LinkSource::ExternalDelimitedFile { path, .. } = source {
             validate_raw_path(path, "external link")?;
             match self {
-                Self::Unconstrained => {}
+                Self::Unconstrained => {
+                    let p = Path::new(path.as_str());
+                    if !p.is_absolute() {
+                        let abs = absolutize_unconstrained_path(path)?;
+                        *path = abs.to_string_lossy().into_owned();
+                    }
+                }
                 Self::RejectExternal => return Err(reject_external_err(path)),
                 Self::Workdir(guard) => {
                     let resolved = guard.resolve(path)?;
@@ -190,6 +196,18 @@ impl ExternalPathPolicy {
     pub(crate) fn read_delimited_text_file(&self, raw_path: &str, label: &str, max_bytes: usize) -> Result<String, EngineError> {
         let bytes = self.read_binary_file(raw_path, label, max_bytes)?;
         curvebook_format::decode_delimited_text_bytes(&bytes, label).map_err(EngineError::from)
+    }
+
+    /// Read delimited text from a regular file if it exists, returning `Ok(None)` when the path
+    /// is missing after full path-policy validation.
+    pub(crate) fn read_delimited_text_file_if_exists(&self, raw_path: &str, label: &str, max_bytes: usize) -> Result<Option<String>, EngineError> {
+        let resolved = self.resolve_target_path(raw_path, label)?;
+        let Some(bytes) = curvebook_platform::fs::read_regular_file_bytes_if_exists(&resolved, max_bytes)
+            .map_err(|err| map_read_platform_err(err, raw_path, label))?
+        else {
+            return Ok(None);
+        };
+        curvebook_format::decode_delimited_text_bytes(&bytes, label).map(Some).map_err(EngineError::from)
     }
 
     /// Read raw bytes from a regular file subject to this policy, regular-file validation, and `max_bytes` cap.
@@ -270,6 +288,21 @@ impl ExternalPathPolicy {
             Self::RejectExternal => Err(reject_external_err(raw_path)),
         }
     }
+}
+
+fn absolutize_unconstrained_path(raw_path: &str) -> Result<PathBuf, EngineError> {
+    let p = Path::new(raw_path);
+    if p.is_absolute() {
+        return Ok(p.to_path_buf());
+    }
+    let cwd = std::env::current_dir()
+        .map_err(|err| EngineError::with_code(ErrorCode::IoError, format!("failed resolving current working directory for `{raw_path}`: {err}")))?;
+    let joined = cwd.join(p);
+    if let Ok(canon) = fs::canonicalize(&joined) {
+        return Ok(canon);
+    }
+    std::path::absolute(&joined)
+        .map_err(|err| EngineError::with_code(ErrorCode::IoError, format!("failed normalizing external link path `{raw_path}`: {err}")))
 }
 
 fn validate_raw_path(raw_path: &str, label: &str) -> Result<(), EngineError> {

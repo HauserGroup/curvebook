@@ -273,3 +273,54 @@ fn audit_23_cli_mcp_rejects_combining_control_port_with_workdir() -> Result<(), 
     assert!(env_stdout.contains("--control-port") && env_stdout.contains("--workdir"), "{env_stdout}");
     Ok(())
 }
+
+#[test]
+fn relative_external_link_binds_origin_across_working_directories() -> Result<(), Box<dyn std::error::Error>> {
+    let dirs = TempDirPair::new("rel-link-cwd");
+    let dir1 = dirs.workdir.join("dir1");
+    let dir2 = dirs.workdir.join("dir2");
+    fs::create_dir_all(&dir1)?;
+    fs::create_dir_all(&dir2)?;
+    fs::write(dir1.join("readings.csv"), "10\n20\n30\n")?;
+    fs::write(dir2.join("readings.csv"), "90\n900\n9000\n")?;
+
+    let archive = dir1.join("study.curvebook");
+    let create_script = dir1.join("create.jsonl");
+    fs::write(
+        &create_script,
+        format!(
+            "{}\n{}\n{}\n{}\n",
+            json!({ "command": "sheet.createData", "params": { "sheet_id": "d1", "kind": "column", "cols": 1, "rows": 3 } }),
+            json!({ "command": "table.importCsv", "params": { "sheet_id": "d1", "path": "readings.csv", "has_header": false, "replace": false, "link": true } }),
+            json!({ "command": "analysis.run", "params": { "sheet_id": "res1", "source_sheet_id": "d1", "kind": "descriptive_stats" } }),
+            json!({ "command": "project.save", "params": { "path": archive.to_string_lossy() } }),
+        ),
+    )?;
+    let out1 = Command::new(CliHarness::bin()).current_dir(&dir1).args(["run", "create.jsonl", "--json"]).output()?;
+    assert!(out1.status.success(), "dir1 run failed: {}", String::from_utf8_lossy(&out1.stderr));
+
+    // Reopen from dir2 (which has a conflicting readings.csv) and recalculate: must still read dir1/readings.csv.
+    let reopen_script = dir2.join("reopen.jsonl");
+    fs::write(
+        &reopen_script,
+        format!(
+            "{}\n{}\n{}\n",
+            json!({ "command": "project.open", "params": { "path": archive.to_string_lossy() } }),
+            json!({ "command": "project.recalculate", "params": { "include_external_links": true } }),
+            json!({ "command": "analysis.exportJson", "params": { "sheet_id": "res1" } }),
+        ),
+    )?;
+    let out2 = Command::new(CliHarness::bin()).current_dir(&dir2).args(["run", "reopen.jsonl", "--json"]).output()?;
+    assert!(out2.status.success(), "dir2 run failed: {}", String::from_utf8_lossy(&out2.stderr));
+    let parsed: Value = serde_json::from_slice(&out2.stdout)?;
+    let results = parsed["results"].as_array().ok_or("missing results")?;
+    let exported = results.last().ok_or("missing export")?;
+    let res_json: Value = serde_json::from_str(exported["result"]["json"].as_str().ok_or_else(|| format!("missing json in {exported}"))?)?;
+    let mean = res_json["scalars"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|s| s["key"] == "Mean").and_then(|s| s["value"].as_f64()))
+        .or_else(|| res_json["scalars"]["Mean"].as_f64())
+        .ok_or_else(|| format!("missing Mean in exported result: {res_json}"))?;
+    assert!((mean - 20.0).abs() < 1e-9, "expected dir1 mean 20.0, got {mean} (payload: {res_json})");
+    Ok(())
+}

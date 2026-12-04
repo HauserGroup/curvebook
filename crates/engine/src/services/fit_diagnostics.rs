@@ -37,7 +37,7 @@ pub fn compare_result_vs_horizontal_line(doc: &ProjectDocument, result_sheet_id:
     };
     let source_ds = resolve_source_table(doc, source_id).map_err(|(code, msg)| EngineError::with_code(code, msg))?;
     let primary_info_id = resolve_origin_info_sheet_id(doc, &source_ds, &res.analysis);
-    validate_info_constant_hooks(doc, &res.analysis, primary_info_id).map_err(|msg| EngineError::with_code(ErrorCode::BadInput, msg))?;
+    validate_info_constant_hooks(doc, &res.analysis, primary_info_id).map_err(|(code, msg)| EngineError::with_code(code, msg))?;
 
     let has_explicit_info_hook =
         res.analysis.kind.hooked_sources().iter().any(|h| matches!(h, HookSource::InfoConstant { info_sheet_id: Some(_), .. }));

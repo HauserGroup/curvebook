@@ -55,13 +55,13 @@ fn is_valid_command_id_format(id: &str) -> bool {
 fn registry_matches_command_id_category_effect_and_schema_spec() {
     let built = cmd::build_registry().expect("registry build must succeed with zero duplicates");
     let reg = cmd::registry();
-    assert_eq!(built.len(), 122, "expected 122 registered commands");
-    assert_eq!(reg.len(), 122);
+    assert_eq!(built.len(), 123, "expected 123 registered commands");
+    assert_eq!(reg.len(), 123);
 
     let built_ids: BTreeSet<&str> = built.specs().map(|s| s.id).collect();
     let reg_ids: BTreeSet<&str> = reg.specs().map(|s| s.id).collect();
     assert_eq!(built_ids, reg_ids, "cmd::build_registry() IDs must match cmd::registry() 1:1");
-    assert_eq!(reg_ids.len(), 122, "command IDs must be unique across all 122 commands");
+    assert_eq!(reg_ids.len(), 123, "command IDs must be unique across all 123 commands");
 
     let mut group_total = 0usize;
     for &group in CommandGroup::all() {
@@ -70,7 +70,7 @@ fn registry_matches_command_id_category_effect_and_schema_spec() {
         assert!(!group_specs.is_empty(), "group `{}` has zero commands", group.as_str());
         group_total += group_specs.len();
     }
-    assert_eq!(group_total, 122, "CommandGroup::all() partition must sum to 122");
+    assert_eq!(group_total, 123, "CommandGroup::all() partition must sum to 123");
 
     let markdown = cmd::render_commands_markdown();
     assert!(markdown.starts_with("# CurveBook Command Reference\n"));
@@ -144,6 +144,7 @@ fn expected_doc_code(err: &DocError) -> ErrorCode {
         | DocError::IncompatibleSubcolumnMode { .. }
         | DocError::CellOutOfBounds { .. }
         | DocError::InvalidCellValue { .. }
+        | DocError::InvalidGraphSpec { .. }
         | DocError::SheetIndexOutOfBounds { .. }
         | DocError::InvalidConfidenceLevel { .. }
         | DocError::InvalidAxisSegments { .. }
@@ -198,6 +199,7 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
         DocError::SheetFrozen { sheet_id: s.clone() },
         DocError::CellOutOfBounds { row: 1, col: 2, subcol: 0 },
         DocError::InvalidCellValue { archetype: TableKind::Column, row: 0, col: 0, reason: "bad" },
+        DocError::InvalidGraphSpec { field: "axis.stroke_width_pt", reason: "must be >= 0" },
         DocError::SheetNotFound { sheet_id: s.clone() },
         DocError::SheetIndexOutOfBounds { folder: SheetFolderKind::Data, index: 3, len: 1 },
         DocError::DuplicateSheetId { sheet_id: s },
@@ -231,7 +233,14 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
         FormatError::XmlDepthExceeded { depth: 200, max: 128 },
         FormatError::UnsupportedFormat { reason: String::from("unknown") },
         FormatError::InvalidPipeline { reason: String::from("bad") },
+        FormatError::ExportRefused { reason: String::from("failed result") },
+        FormatError::InvalidJournal { reason: String::from("bad seq") },
         FormatError::JournalLimitExceeded { reason: String::from("cap") },
+        FormatError::WorksheetRangeExceeded {
+            sheet_name: String::from("Sheet1"),
+            cell: String::from("A1048576"),
+            detail: String::from("exceeds limit"),
+        },
     ] {
         let code = match &err {
             FormatError::Io(_) => ErrorCode::IoError,
@@ -249,12 +258,13 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
             FormatError::ZipBomb { .. }
             | FormatError::FileTooLarge { .. }
             | FormatError::XmlDepthExceeded { .. }
-            | FormatError::JournalLimitExceeded { .. } => ErrorCode::ResourceLimit,
+            | FormatError::JournalLimitExceeded { .. }
+            | FormatError::WorksheetRangeExceeded { .. } => ErrorCode::ResourceLimit,
             FormatError::UnsafePath { .. } => ErrorCode::PathEscape,
             FormatError::DuplicateEntry { .. } => ErrorCode::AlreadyExists,
             FormatError::UnsupportedSchemaVersion { .. } => ErrorCode::UnsupportedVersion,
             FormatError::DependencyCycle { .. } => ErrorCode::CycleDetected,
-            FormatError::InvalidPipeline { .. } => ErrorCode::BadInput,
+            FormatError::InvalidPipeline { .. } | FormatError::ExportRefused { .. } | FormatError::InvalidJournal { .. } => ErrorCode::BadInput,
         };
         check_mapped(err, code);
     }
@@ -932,7 +942,7 @@ mod table_schemas_closed {
     #[test]
     fn fa_sec12_07_all_30_table_schemas_closed_and_flatten_commands_reject_unknown_keys() -> TestResult {
         let specs = table::specs();
-        assert_eq!(specs.len(), 33);
+        assert_eq!(specs.len(), 34);
         let ids: BTreeSet<&str> = specs
             .iter()
             .map(|s| {
@@ -940,7 +950,7 @@ mod table_schemas_closed {
                 s.id
             })
             .collect();
-        assert_eq!(ids.len(), 33);
+        assert_eq!(ids.len(), 34);
 
         let mut session = session_with(
             "SEC12-07",
@@ -964,6 +974,7 @@ mod table_schemas_closed {
             ("table.setGroupTitles", json!({ "sheet_id": "col1", "col": 0, "title": "G0", "bogus": 1 })),
             ("table.setTitles", json!({ "sheet_id": "col1", "col": 0, "title": "G0", "bogus": 1 })),
             ("table.setSubcolumnTitles", json!({ "sheet_id": "nest1", "subcol": 0, "title": "S0", "bogus": 1 })),
+            ("table.setDisplayDecimals", json!({ "sheet_id": "col1", "decimals": 2, "bogus": 1 })),
             ("table.excludeCells", json!({ "sheet_id": "col1", "row": 0, "col": 0, "bogus": 1 })),
             ("table.excludeCellsWithReason", json!({ "sheet_id": "col1", "row": 0, "col": 0, "reason_tag": "Outlier", "bogus": 1 })),
             ("table.exclusionAuditReport", json!({ "sheet_id": "col1", "bogus": 1 })),

@@ -1719,7 +1719,7 @@ fn statistical_fallback_and_scope_disclosure_accuracy() {
         "mr-ratio",
         "grp-mr",
         AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
-            nonparametric: true,
+            nonparametric: false,
             lognormal_mode: LognormalRowTestMode::RatioPaired,
             ..Default::default()
         }),
@@ -1987,5 +1987,75 @@ fn methods_report_gates_unavailable_tost_and_descriptive_bootstrap() {
         ReportFormat::PlainText,
         &["unpaired Student's t-test"],
         &["Two One-Sided Tests (TOST)"],
+    );
+}
+
+#[test]
+fn methods_report_summary_column_sample_sizes_and_failed_status() {
+    // 1. CB-111: Mean/SD/N, Mean/SEM/N, Mean/%CV/N Column inputs report true N and omit Levene claim.
+    for (label, mode) in [("sdn", SubcolumnMode::MeanSdN), ("semn", SubcolumnMode::MeanSemN), ("cvn", SubcolumnMode::MeanCvN)] {
+        let mut tbl = ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, mode, 2, 1).unwrap();
+        tbl.data_sets[0].title = String::from("Ctrl");
+        tbl.data_sets[1].title = String::from("Drug");
+        tbl.data_sets[0].cells[0] = vec![Cell::number(10.0), Cell::number(2.0), Cell::number(8.0)];
+        tbl.data_sets[1].cells[0] = vec![Cell::number(13.0), Cell::number(3.0), Cell::number(12.0)];
+        let ds = DataSheet::new(format!("col-{label}"), format!("Summary {label}"), TableArchetype::Column(tbl)).unwrap();
+        let mut session = session_with("Summary Column", vec![ds]);
+        session
+            .execute(
+                "analysis.run",
+                json!({
+                    "source_sheet_id": format!("col-{label}"),
+                    "sheet_id": format!("res-{label}"),
+                    "kind": "unpaired_t"
+                }),
+            )
+            .unwrap();
+        let methods = generate_methods_report_with_scope(
+            session.document(),
+            &SheetId::new(format!("res-{label}")),
+            ReportFormat::PlainText,
+            ReportScope::Methods,
+        )
+        .unwrap();
+        assert!(
+            methods.contains("Ctrl (n = 8) and Drug (n = 12)") && methods.contains("F-test for variance homogeneity"),
+            "expected summary N and F-test in `{label}` Methods report:\n{methods}"
+        );
+        assert!(
+            !methods.contains("Ctrl (n = 3)") && !methods.contains("Drug (n = 3)") && !methods.contains("Levene's median test"),
+            "unexpected raw-subcolumn count or Levene claim in `{label}` Methods report:\n{methods}"
+        );
+    }
+
+    // 2. CB-112: Failed analysis in Methods scope must report failure and drop "was performed" / "were computed".
+    let mut paired = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 2, 5).unwrap();
+    paired.data_sets[0].title = String::from("Before");
+    paired.data_sets[1].title = String::from("After");
+    for r in 0..5 {
+        let base = (r as f64) + 1.0;
+        paired.data_sets[0].cells[r][0] = Cell::number(base);
+        paired.data_sets[1].cells[r][0] = Cell::number(base + 1.0);
+    }
+    let paired_ds = DataSheet::new("col-paired", "Paired", TableArchetype::Column(paired)).unwrap();
+    let mut session = session_with("Failed Methods", vec![paired_ds]);
+    session
+        .execute(
+            "analysis.run",
+            json!({
+                "source_sheet_id": "col-paired",
+                "sheet_id": "res-paired-fail",
+                "kind": "paired_t",
+                "allow_failed": true
+            }),
+        )
+        .unwrap();
+    let fail_text =
+        generate_methods_report_with_scope(session.document(), &SheetId::new("res-paired-fail"), ReportFormat::PlainText, ReportScope::Methods)
+            .unwrap();
+    assert!(fail_text.contains("Analysis failed"), "expected failure notice:\n{fail_text}");
+    assert!(
+        !fail_text.contains("was performed") && !fail_text.contains("were performed") && !fail_text.contains("were computed"),
+        "failed Methods report must not claim analysis succeeded:\n{fail_text}"
     );
 }

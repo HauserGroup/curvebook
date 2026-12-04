@@ -1913,3 +1913,123 @@ fn set_x_cells_rejects_generated_x_preserving_exclusion() {
     assert!(xy.x_cells[1][0].excluded, "exclusion on generated X row 1 must stay preserved");
     assert_eq!(xy.raw_x_value_at(1), Some(15.0));
 }
+
+#[test]
+fn insert_rows_import_csv_and_paste_link_reject_crossing_adjacent_linked_region() {
+    let mut s = session_with(
+        "CrossInsert",
+        vec![
+            col_sheet("src", "Source", &[("V", &[100.0, 200.0, 300.0])]),
+            col_sheet("ins", "Insert", &[("I", &[99.0])]),
+            col_sheet("dst", "Dest", &[("A", &[10.0, 20.0, 30.0, 40.0]), ("B", &[0.0, 0.0, 0.0, 0.0])]),
+        ],
+    );
+    ok_cmd(
+        &mut s,
+        "table.pasteLink",
+        json!({
+            "source_sheet_id": "src",
+            "target_sheet_id": "dst",
+            "start_row": 0,
+            "start_col": 1,
+            "link_id": "lnk-b"
+        }),
+    );
+
+    let err_csv = err_cmd(
+        &mut s,
+        "table.importCsv",
+        json!({
+            "sheet_id": "dst",
+            "csv": "99\n",
+            "has_header": false,
+            "replace": false,
+            "link": false,
+            "mode": "insert_rows",
+            "start_row": 1,
+            "start_col": 0
+        }),
+    );
+    assert_eq!(err_csv.code, ErrorCode::Conflict);
+    assert!(err_csv.message().contains("lnk-b"), "got: {}", err_csv.message());
+
+    let err_link = err_cmd(
+        &mut s,
+        "table.pasteLink",
+        json!({
+            "source_sheet_id": "ins",
+            "target_sheet_id": "dst",
+            "mode": "insert_rows",
+            "start_row": 1,
+            "start_col": 0
+        }),
+    );
+    assert_eq!(err_link.code, ErrorCode::Conflict);
+    assert!(err_link.message().contains("lnk-b"), "got: {}", err_link.message());
+
+    let col_a: Vec<Option<f64>> = (0..4).map(|r| ds(&s, "dst").cell(CellCoord::new(r, 0, 0)).and_then(Cell::active_number)).collect();
+    let col_b: Vec<Option<f64>> = (0..4).map(|r| ds(&s, "dst").cell(CellCoord::new(r, 1, 0)).and_then(Cell::active_number)).collect();
+    assert_eq!(col_a, vec![Some(10.0), Some(20.0), Some(30.0), Some(40.0)]);
+    assert_eq!(col_b, vec![Some(100.0), Some(200.0), Some(300.0), Some(0.0)]);
+}
+
+#[test]
+fn convert_column_to_xy_remaps_ragged_owned_cells_and_preserves_manual_cells() {
+    let ws = TempWorkspace::new("conv-ragged-link");
+    let csv_path = ws.workdir.join("ragged.csv");
+    std::fs::write(&csv_path, "10,20\n30\n").unwrap();
+
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "t1", "title": "T1", "kind": "column", "cols": 4, "rows": 2 }));
+    ok_cmd(
+        &mut s,
+        "table.setCells",
+        json!({
+            "sheet_id": "t1",
+            "edits": [
+                { "row": 0, "col": 0, "value": 1.0 },
+                { "row": 1, "col": 0, "value": 2.0 },
+                { "row": 1, "col": 2, "value": 999.0 },
+                { "row": 0, "col": 3, "value": 1001.0 }
+            ]
+        }),
+    );
+    ok_cmd(
+        &mut s,
+        "table.importCsv",
+        json!({
+            "sheet_id": "t1",
+            "path": csv_path.to_string_lossy(),
+            "has_header": false,
+            "replace": false,
+            "link": true,
+            "start_row": 0,
+            "start_col": 1
+        }),
+    );
+
+    let conv = ok_cmd(&mut s, "table.convertArchetype", json!({ "sheet_id": "t1", "target_kind": "XY", "allow_lossy": true }));
+    assert!(!conv.warnings.iter().any(|w| w.contains("not automatically remapped")), "unexpected false warning: {:?}", conv.warnings);
+
+    // Column 0 moved to X; linked cols 1..=2 moved to 0..=1; manual 999 is now at (row=1, col=1).
+    let recalc_same = ok_cmd(&mut s, "project.recalculate", json!({ "include_external_links": true }));
+    assert!(recalc_same.warnings.is_empty(), "unchanged CSV refresh must not conflict: {:?}", recalc_same.warnings);
+    assert_eq!(ds(&s, "t1").cell(CellCoord::new(1, 1, 0)).and_then(Cell::active_number), Some(999.0));
+    assert_eq!(ds(&s, "t1").cell(CellCoord::new(0, 0, 0)).and_then(Cell::active_number), Some(10.0));
+
+    // Editing linked cell fails; editing manual cell beside ragged link succeeds.
+    assert_err_code(&mut s, "table.setCell", json!({ "sheet_id": "t1", "row": 0, "col": 0, "value": 666.0 }), ErrorCode::Conflict);
+    ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "t1", "row": 1, "col": 1, "value": 998.0 }));
+
+    // Empty refresh clears linked cells (10, 20, 30) and preserves manual cell 998.0.
+    std::fs::write(&csv_path, "").unwrap();
+    let recalc_empty = ok_cmd(&mut s, "project.recalculate", json!({ "include_external_links": true }));
+    assert!(recalc_empty.warnings.is_empty(), "empty refresh warnings: {:?}", recalc_empty.warnings);
+    assert_eq!(ds(&s, "t1").cell(CellCoord::new(0, 0, 0)).and_then(Cell::active_number), None);
+    assert_eq!(ds(&s, "t1").cell(CellCoord::new(0, 1, 0)).and_then(Cell::active_number), None);
+    assert_eq!(ds(&s, "t1").cell(CellCoord::new(1, 0, 0)).and_then(Cell::active_number), None);
+    assert_eq!(ds(&s, "t1").cell(CellCoord::new(1, 1, 0)).and_then(Cell::active_number), Some(998.0));
+
+    let reopened = save_and_reopen(&mut s, &ws.workdir.join("reopen.curvebook"));
+    assert_eq!(ds(&reopened, "t1").cell(CellCoord::new(1, 1, 0)).and_then(Cell::active_number), Some(998.0));
+}

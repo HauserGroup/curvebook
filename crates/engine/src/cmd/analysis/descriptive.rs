@@ -5,7 +5,10 @@ use curvebook_doc::{
     HistogramSpec, MAX_SHEETS_PER_PROJECT, MonteCarloHitOp, MonteCarloSpec, OutlierSpec, PValueStackSpec, PassingBablokSpec, PowerAnalysisSpec,
     PowerEffectSpec, PowerOneSidedDirection, PowerTailMode, ProjectDocument, SheetId, TableArchetype, XyTable,
 };
-use curvebook_format::{CsvOptions, export_result_sheet_json, try_export_result_sheet_tidy_csv, try_export_result_tab_csv};
+use curvebook_format::{
+    CsvOptions, export_result_sheet_json, try_export_result_sheet_tidy_csv_with_warnings_and_neutralization,
+    try_export_result_tab_csv_with_warnings_and_neutralization,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -218,6 +221,9 @@ pub struct ExportResultCsvParams {
     #[schemars(length(min = 1))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// Prefix formula-like text (`=`, `+`, `-`, `@`, `\t`, `\r`) with `'` for spreadsheet safety (default `true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neutralize_formulas: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -395,21 +401,22 @@ pub(crate) fn exec_analysis_export_csv(ctx: &mut Ctx<'_>, params: ExportResultCs
         opts.decimal_separator = single_char(dec, "decimal_separator")?;
     }
 
+    let neutralize_formulas = params.neutralize_formulas.unwrap_or(true);
     let csv = if let Some(ref tab_id) = params.tab_id {
         let tab = res
             .tabs
             .iter()
             .find(|t| t.id == *tab_id)
             .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("result tab `{tab_id}` not found")))?;
-        try_export_result_tab_csv(res, tab, &opts)?
+        try_export_result_tab_csv_with_warnings_and_neutralization(res, tab, &opts, neutralize_formulas)?.0
     } else if let Some(tab_index) = params.tab_index {
         let tab = res
             .tabs
             .get(tab_index)
             .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("result tab index {tab_index} out of bounds")))?;
-        try_export_result_tab_csv(res, tab, &opts)?
+        try_export_result_tab_csv_with_warnings_and_neutralization(res, tab, &opts, neutralize_formulas)?.0
     } else {
-        try_export_result_sheet_tidy_csv(res, &opts)?
+        try_export_result_sheet_tidy_csv_with_warnings_and_neutralization(res, &opts, neutralize_formulas)?.0
     };
 
     let payload = json!({ "sheet_id": id.as_str(), "byte_len": csv.len(), "path": params.path, "csv": csv });
@@ -560,6 +567,17 @@ pub(super) fn validate_descriptive_spec_semantics(spec: &AnalysisSpec) -> Result
             }
             if let Some(boot) = desc.bootstrap_ci {
                 validate_bootstrap_ci_spec(boot)?;
+            }
+        }
+        AnalysisKind::PValueStack(ps) => {
+            if let Some(col) = ps.column
+                && !spec.selected_data_sets.is_empty()
+                && spec.selected_data_sets.as_slice() != [col]
+            {
+                return Err(bad_input(format!(
+                    "`PValueStack` `column` ({col}) conflicts with `selected_data_sets` ({:?}); specify only one or match the single selected column",
+                    spec.selected_data_sets
+                )));
             }
         }
         _ => {}

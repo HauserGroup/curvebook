@@ -155,6 +155,7 @@ fn sweep_valid_sheet_and_table_commands(s: &mut Session, covered: &mut BTreeSet<
             ("table.setGroupTitles", json!({ "sheet_id": "xy-extra", "titles": ["Series One"] })),
             ("table.setTitles", json!({ "sheet_id": "xy-extra", "x_title": "Time", "titles": ["Signal"] })),
             ("table.setSubcolumnTitles", json!({ "sheet_id": "nested-1", "col": 0, "titles": ["Rep 1", "Rep 2"] })),
+            ("table.setDisplayDecimals", json!({ "sheet_id": "xy-extra", "col": 0, "decimals": 3 })),
             ("table.excludeCells", json!({ "sheet_id": "xy-extra", "cells": [{ "row": 1, "col": 0 }], "excluded": true })),
             (
                 "table.excludeCellsWithReason",

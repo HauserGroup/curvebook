@@ -1237,6 +1237,14 @@ pub fn project_document_schema() -> SchemaNode {
             ("family_anchor_sheet_id", nullable_schema(ref_schema(SheetId::schema_name()))),
             ("checkpoints", array_schema(ref_schema(NamedCheckpoint::schema_name()))),
             ("image_assets", SchemaNode { max_items: Some(MAX_PROJECT_IMAGE_ASSETS as u64), ..array_schema(ref_schema("ProjectImageAsset")) }),
+            (
+                "legacy_unverified_links",
+                array_schema(object_schema(
+                    vec![("sheet_id", ref_schema(SheetId::schema_name())), ("region_id", string_schema().with_min_length(1))],
+                    &["sheet_id", "region_id"],
+                    false,
+                )),
+            ),
         ],
         &[
             "schema_version",

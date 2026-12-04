@@ -483,23 +483,22 @@ impl EmbeddedTableStyle {
     }
 
     /// Validate positive font size and non-negative border/gridline widths.
-    pub fn validate(&self, archetype: crate::TableKind) -> Result<(), DocError> {
+    pub fn validate(&self, _archetype: crate::TableKind) -> Result<(), DocError> {
         if !self.font_size_pt.is_finite() || self.font_size_pt <= 0.0 {
-            return Err(DocError::InvalidCellValue { archetype, row: 0, col: 0, reason: "embedded_table style.font_size_pt must be finite and > 0" });
+            return Err(DocError::InvalidGraphSpec {
+                field: "embedded_table.style.font_size_pt",
+                reason: "embedded_table style.font_size_pt must be finite and > 0",
+            });
         }
         if !self.outer_border_width_pt.is_finite() || self.outer_border_width_pt < 0.0 {
-            return Err(DocError::InvalidCellValue {
-                archetype,
-                row: 0,
-                col: 0,
+            return Err(DocError::InvalidGraphSpec {
+                field: "embedded_table.style.outer_border_width_pt",
                 reason: "embedded_table style.outer_border_width_pt must be finite and >= 0",
             });
         }
         if !self.gridline_width_pt.is_finite() || self.gridline_width_pt < 0.0 {
-            return Err(DocError::InvalidCellValue {
-                archetype,
-                row: 0,
-                col: 0,
+            return Err(DocError::InvalidGraphSpec {
+                field: "embedded_table.style.gridline_width_pt",
                 reason: "embedded_table style.gridline_width_pt must be finite and >= 0",
             });
         }
@@ -674,30 +673,20 @@ impl AxisSpec {
         if !(1..=3).contains(&self.segments.len()) {
             return Err(DocError::InvalidAxisSegments { count: self.segments.len() });
         }
-        if let Some(reason) = self.first_non_finite_float() {
-            return Err(DocError::InvalidCellValue { archetype: crate::TableKind::Xy, row: 0, col: 0, reason });
+        if let Some(field) = self.first_non_finite_float() {
+            return Err(DocError::InvalidGraphSpec { field, reason: "axis specification float must be finite" });
         }
         if self.stroke_width_pt < 0.0 {
-            return Err(DocError::InvalidCellValue { archetype: crate::TableKind::Xy, row: 0, col: 0, reason: "axis.stroke_width_pt must be >= 0" });
+            return Err(DocError::InvalidGraphSpec { field: "axis.stroke_width_pt", reason: "axis.stroke_width_pt must be >= 0" });
         }
         for seg in &self.segments {
             if seg.length_share <= 0.0 {
-                return Err(DocError::InvalidCellValue {
-                    archetype: crate::TableKind::Xy,
-                    row: 0,
-                    col: 0,
-                    reason: "axis.segments.length_share must be > 0",
-                });
+                return Err(DocError::InvalidGraphSpec { field: "axis.segments.length_share", reason: "axis.segments.length_share must be > 0" });
             }
             if let (Some(lo), Some(hi)) = (seg.min, seg.max)
                 && lo >= hi
             {
-                return Err(DocError::InvalidCellValue {
-                    archetype: crate::TableKind::Xy,
-                    row: 0,
-                    col: 0,
-                    reason: "axis.segments.min must be < max",
-                });
+                return Err(DocError::InvalidGraphSpec { field: "axis.segments", reason: "axis.segments.min must be < max" });
             }
         }
         for (idx, pair) in self.segments.windows(2).enumerate() {
@@ -715,10 +704,8 @@ impl AxisSpec {
         }
         for thr in &self.thresholds {
             if thr.stroke_width_pt < 0.0 {
-                return Err(DocError::InvalidCellValue {
-                    archetype: crate::TableKind::Xy,
-                    row: 0,
-                    col: 0,
+                return Err(DocError::InvalidGraphSpec {
+                    field: "axis.thresholds.stroke_width_pt",
                     reason: "axis.thresholds.stroke_width_pt must be >= 0",
                 });
             }
@@ -2112,10 +2099,10 @@ impl GraphSpec {
         if let Some(y2) = &self.y2_axis {
             y2.validate_geometry_and_bounds()?;
         }
-        if let Some(reason) = self.first_non_finite_float() {
-            return Err(DocError::InvalidCellValue { archetype: crate::TableKind::Xy, row: 0, col: 0, reason });
+        if let Some(field) = self.first_non_finite_float() {
+            return Err(DocError::InvalidGraphSpec { field, reason: "graph specification float must be finite" });
         }
-        let geom_err = |reason: &'static str| DocError::InvalidCellValue { archetype: crate::TableKind::Xy, row: 0, col: 0, reason };
+        let geom_err = |reason: &'static str| DocError::InvalidGraphSpec { field: "graph.spec", reason };
         if self.canvas_size_pt.width <= 0.0 || self.canvas_size_pt.height <= 0.0 {
             return Err(geom_err("spec.canvas_size_pt width and height must be > 0"));
         }
@@ -2210,38 +2197,30 @@ impl GraphSpec {
             match ann {
                 GraphAnnotation::ModelEquation { bounds_pt, font_size_pt, .. } => {
                     if bounds_pt.width < 0.0 || bounds_pt.height < 0.0 {
-                        return Err(DocError::InvalidCellValue {
-                            archetype: crate::TableKind::Xy,
-                            row: 0,
-                            col: 0,
+                        return Err(DocError::InvalidGraphSpec {
+                            field: "spec.annotations.model_equation.bounds_pt",
                             reason: "spec.annotations.model_equation bounds_pt dimensions must be >= 0",
                         });
                     }
                     if *font_size_pt <= 0.0 || *font_size_pt > 144.0 {
-                        return Err(DocError::InvalidCellValue {
-                            archetype: crate::TableKind::Xy,
-                            row: 0,
-                            col: 0,
+                        return Err(DocError::InvalidGraphSpec {
+                            field: "spec.annotations.model_equation.font_size_pt",
                             reason: "spec.annotations.model_equation font_size_pt must be in (0, 144]",
                         });
                     }
                 }
                 GraphAnnotation::TextBox { bounds_pt, .. } => {
                     if bounds_pt.width < 0.0 || bounds_pt.height < 0.0 {
-                        return Err(DocError::InvalidCellValue {
-                            archetype: crate::TableKind::Xy,
-                            row: 0,
-                            col: 0,
+                        return Err(DocError::InvalidGraphSpec {
+                            field: "spec.annotations.text_box.bounds_pt",
                             reason: "spec.annotations.bounds_pt dimensions must be >= 0",
                         });
                     }
                 }
                 GraphAnnotation::EmbeddedResultTable { bounds_pt, style, .. } => {
                     if bounds_pt.width < 0.0 || bounds_pt.height < 0.0 {
-                        return Err(DocError::InvalidCellValue {
-                            archetype: crate::TableKind::Xy,
-                            row: 0,
-                            col: 0,
+                        return Err(DocError::InvalidGraphSpec {
+                            field: "spec.annotations.embedded_result_table.bounds_pt",
                             reason: "spec.annotations.bounds_pt dimensions must be >= 0",
                         });
                     }
@@ -2249,18 +2228,14 @@ impl GraphSpec {
                 }
                 GraphAnnotation::Shape { bounds_pt, stroke_width_pt, .. } => {
                     if bounds_pt.width < 0.0 || bounds_pt.height < 0.0 {
-                        return Err(DocError::InvalidCellValue {
-                            archetype: crate::TableKind::Xy,
-                            row: 0,
-                            col: 0,
+                        return Err(DocError::InvalidGraphSpec {
+                            field: "spec.annotations.shape.bounds_pt",
                             reason: "spec.annotations.shape bounds_pt dimensions must be >= 0",
                         });
                     }
                     if *stroke_width_pt < 0.0 {
-                        return Err(DocError::InvalidCellValue {
-                            archetype: crate::TableKind::Xy,
-                            row: 0,
-                            col: 0,
+                        return Err(DocError::InvalidGraphSpec {
+                            field: "spec.annotations.shape.stroke_width_pt",
                             reason: "spec.annotations.shape stroke_width_pt must be >= 0",
                         });
                     }
@@ -2268,10 +2243,8 @@ impl GraphSpec {
                 GraphAnnotation::LineOrArrow { .. } => {}
                 GraphAnnotation::EmbeddedImage { bounds_pt, crop, border, .. } => {
                     if bounds_pt.width <= 0.0 || bounds_pt.height <= 0.0 {
-                        return Err(DocError::InvalidCellValue {
-                            archetype: crate::TableKind::Xy,
-                            row: 0,
-                            col: 0,
+                        return Err(DocError::InvalidGraphSpec {
+                            field: "spec.annotations.embedded_image.bounds_pt",
                             reason: "spec.annotations.embedded_image bounds_pt width and height must be > 0",
                         });
                     }
@@ -2284,44 +2257,34 @@ impl GraphSpec {
         }
         for ov in &self.point_overrides {
             if ov.size_pt.is_some_and(|v| v <= 0.0) {
-                return Err(DocError::InvalidCellValue {
-                    archetype: crate::TableKind::Xy,
-                    row: 0,
-                    col: 0,
+                return Err(DocError::InvalidGraphSpec {
+                    field: "spec.point_overrides.size_pt",
                     reason: "spec.point_overrides.size_pt must be finite and > 0",
                 });
             }
             if ov.border_width_pt.is_some_and(|v| v < 0.0) {
-                return Err(DocError::InvalidCellValue {
-                    archetype: crate::TableKind::Xy,
-                    row: 0,
-                    col: 0,
+                return Err(DocError::InvalidGraphSpec {
+                    field: "spec.point_overrides.border_width_pt",
                     reason: "spec.point_overrides.border_width_pt must be finite and >= 0",
                 });
             }
         }
         if let Some(cld) = &self.compact_letter_display {
             if cld.font_size_pt <= 0.0 || cld.font_size_pt > 144.0 {
-                return Err(DocError::InvalidCellValue {
-                    archetype: crate::TableKind::Xy,
-                    row: 0,
-                    col: 0,
+                return Err(DocError::InvalidGraphSpec {
+                    field: "spec.compact_letter_display.font_size_pt",
                     reason: "spec.compact_letter_display.font_size_pt must be in (0, 144]",
                 });
             }
             if cld.offset_pt < 0.0 || cld.offset_pt > 200.0 {
-                return Err(DocError::InvalidCellValue {
-                    archetype: crate::TableKind::Xy,
-                    row: 0,
-                    col: 0,
+                return Err(DocError::InvalidGraphSpec {
+                    field: "spec.compact_letter_display.offset_pt",
                     reason: "spec.compact_letter_display.offset_pt must be in [0, 200]",
                 });
             }
             if cld.alpha_override.is_some_and(|a| a <= 0.0 || a >= 1.0) {
-                return Err(DocError::InvalidCellValue {
-                    archetype: crate::TableKind::Xy,
-                    row: 0,
-                    col: 0,
+                return Err(DocError::InvalidGraphSpec {
+                    field: "spec.compact_letter_display.alpha_override",
                     reason: "spec.compact_letter_display.alpha_override must be in (0, 1)",
                 });
             }
@@ -2652,18 +2615,13 @@ fn error_bars_non_finite(bars: &ErrorBarSpec) -> Option<&'static str> {
 
 fn validate_marker_bounds(marker: &MarkerStyle) -> Result<(), DocError> {
     if marker.size_pt <= 0.0 || marker.stroke_width_pt < 0.0 {
-        return Err(DocError::InvalidCellValue {
-            archetype: crate::TableKind::Xy,
-            row: 0,
-            col: 0,
-            reason: "marker size_pt must be > 0 and stroke_width_pt >= 0",
-        });
+        return Err(DocError::InvalidGraphSpec { field: "spec.series.marker", reason: "marker size_pt must be > 0 and stroke_width_pt >= 0" });
     }
     Ok(())
 }
 
 fn validate_gdo_bounds(gdo: &GraphicalDataObject) -> Result<(), DocError> {
-    let invalid = |reason: &'static str| DocError::InvalidCellValue { archetype: crate::TableKind::Xy, row: 0, col: 0, reason };
+    let invalid = |reason: &'static str| DocError::InvalidGraphSpec { field: "spec.series.gdo", reason };
     match gdo {
         GraphicalDataObject::ScatterAndLine { marker, line, .. } => {
             if let Some(m) = marker {
