@@ -758,6 +758,28 @@ pub(super) fn table_display_decimals(ctx: &egui::Context) -> Option<u8> {
     crate::egui_shell::trailing_studio::studio_table_decimals(ctx)
 }
 
+/// Resolve effective fixed decimal places for a grid cell, honoring per-column / X `display_decimals`
+/// before falling back to the transient Studio setting (`CB-120`).
+pub(in crate::egui_shell) fn effective_column_display_decimals(ds: &DataSheet, is_x: bool, col: usize, fallback: Option<u8>) -> Option<u8> {
+    if is_x {
+        return match &ds.archetype {
+            TableArchetype::Xy(xy) => xy.x_display_decimals.or(fallback),
+            _ => fallback,
+        };
+    }
+    let col_dec = match &ds.archetype {
+        TableArchetype::Column(t) => t.data_sets.get(col).and_then(|c| c.display_decimals),
+        TableArchetype::Xy(t) => t.data_sets.get(col).and_then(|c| c.display_decimals),
+        TableArchetype::Grouped(t) => t.data_sets.get(col).and_then(|c| c.display_decimals),
+        TableArchetype::Contingency(t) => t.data_sets.get(col).and_then(|c| c.display_decimals),
+        TableArchetype::Survival(t) => t.cohorts.get(col).and_then(|c| c.display_decimals),
+        TableArchetype::PartsOfWhole(t) => t.data_sets.get(col).and_then(|c| c.display_decimals),
+        TableArchetype::MultipleVariables(t) => t.variables.get(col).and_then(|v| v.display_decimals),
+        TableArchetype::Nested(_) => None,
+    };
+    col_dec.or(fallback)
+}
+
 pub(in crate::egui_shell) fn format_cell_into_with_decimals(cell: &Cell, preset: &LocalePreset, decimals: Option<u8>, out: &mut String) {
     out.clear();
     match &cell.value {
