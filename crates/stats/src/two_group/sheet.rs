@@ -57,9 +57,10 @@ use super::bayes::{
 use super::bland_altman::bland_altman;
 use super::multiple_row::{MultipleRowTestEntry, validate_raw_p_multiplicity_procedure};
 use super::nonparametric::{
-    BRUNNER_MUNZEL_DEFAULT_PERMUTATIONS, BRUNNER_MUNZEL_DEFAULT_SEED, BrunnerMunzelPMethod, BrunnerMunzelResult, MannWhitneyResult,
-    PairedSignTestResult, TwoSampleKsResult, WilcoxonMatchedResult, brunner_munzel_with_options, ks_two_sample,
-    mann_whitney_max_achievable_coverage_percent, mann_whitney_u, paired_sign_test, wilcoxon_matched_pairs,
+    BRUNNER_MUNZEL_DEFAULT_PERMUTATIONS, BRUNNER_MUNZEL_DEFAULT_SEED, BrunnerMunzelPMethod, BrunnerMunzelResult, MannWhitneyPMethod,
+    MannWhitneyResult, PairedSignTestResult, TwoSampleKsResult, WilcoxonMatchedResult, brunner_munzel_with_options, ks_two_sample,
+    mann_whitney_max_achievable_coverage_percent, mann_whitney_u, mann_whitney_u_with_alternative, paired_sign_test_with_alternative,
+    wilcoxon_matched_pairs, wilcoxon_matched_pairs_with_alternative,
 };
 use super::parametric::{
     PairedTResult, TostDecision, TostResult, UnpairedTResult, lognormal_unpaired_t_test, lognormal_unpaired_t_test_with_alternative,
@@ -462,7 +463,7 @@ fn run_two_group_analysis_inner(
             let sel = resolve_mv_one_sample_selection(sheet, &spec.selected_data_sets, tg.mv_response_column)?;
             let cols = extract_numeric_columns(sheet, &sel)?;
             let first = cols.first().ok_or(StatsError::EmptyInput)?;
-            let out = crate::column::one_sample_wilcoxon(&first.values, hypothetical, is_two_sided, conf)?;
+            let out = crate::column::one_sample_wilcoxon_with_alternative(&first.values, hypothetical, alternative, conf)?;
             populate_one_sample_w_sheet(&mut res, &first.label, &out, fmt);
             res.observation_accounting = Some(unpaired_observation_accounting(first.values.len(), first.non_numeric_count, first.excluded_count));
             if first.non_numeric_count > 0 {
@@ -542,7 +543,7 @@ fn run_two_group_analysis_inner(
                 append_unpaired_normality_checklist(&mut res.checklist, &lvl_a.values, &lvl_b.values, true, conf.alpha());
             }
             TwoGroupMethod::MannWhitneyU => {
-                let out = mann_whitney_u(&lvl_a.values, &lvl_b.values, is_two_sided, conf)?;
+                let out = mann_whitney_u_with_alternative(&lvl_a.values, &lvl_b.values, alternative, conf, MannWhitneyPMethod::Auto)?;
                 populate_mann_whitney_sheet(&mut res, pair, &out, fmt);
             }
             TwoGroupMethod::BrunnerMunzel => {
@@ -656,7 +657,7 @@ fn run_two_group_analysis_inner(
             paired_bootstrap_data = Some((report.xs, report.ys));
         }
         TwoGroupMethod::MannWhitneyU => {
-            let out = mann_whitney_u(&ca.values, &cb.values, is_two_sided, conf)?;
+            let out = mann_whitney_u_with_alternative(&ca.values, &cb.values, alternative, conf, MannWhitneyPMethod::Auto)?;
             populate_mann_whitney_sheet(&mut res, pair, &out, fmt);
             res.observation_accounting = Some(unpaired_accounting());
             append_ignored_text_checklist_and_footnote(&mut res, "Mann-Whitney test", &unpaired_ignored());
@@ -670,14 +671,14 @@ fn run_two_group_analysis_inner(
         }
         TwoGroupMethod::WilcoxonSignedRank => {
             let report = extract_paired_values_with_report(sheet, ca.index, cb.index)?;
-            let out = wilcoxon_matched_pairs(&report.xs, &report.ys, is_two_sided, conf, true)?;
+            let out = wilcoxon_matched_pairs_with_alternative(&report.xs, &report.ys, alternative, conf, true)?;
             populate_wilcoxon_paired_sheet(&mut res, pair, &out, fmt);
             report_paired_extraction(&mut res, "Wilcoxon signed-rank test", &ca.label, &cb.label, &report);
             paired_bootstrap_data = Some((report.xs, report.ys));
         }
         TwoGroupMethod::PairedSignTest => {
             let report = extract_paired_values_with_report(sheet, ca.index, cb.index)?;
-            let out = paired_sign_test(&report.xs, &report.ys, is_two_sided, conf)?;
+            let out = paired_sign_test_with_alternative(&report.xs, &report.ys, alternative, conf)?;
             populate_paired_sign_sheet(&mut res, pair, &out, fmt);
             report_paired_extraction(&mut res, "Paired sign test", &ca.label, &cb.label, &report);
             paired_bootstrap_data = Some((report.xs, report.ys));
@@ -2397,12 +2398,30 @@ fn format_hl_ci_row_and_warn(
     }
 }
 
+fn two_group_rank_alt_label(alternative: AlternativeHypothesis) -> &'static str {
+    match alternative {
+        AlternativeHypothesis::TwoSided => "Two-sided (H1: A != B)",
+        AlternativeHypothesis::Greater => "One-sided: Greater (H1: A > B)",
+        AlternativeHypothesis::Less => "One-sided: Less (H1: A < B)",
+    }
+}
+
+fn one_sample_wilcoxon_alt_label(alternative: AlternativeHypothesis) -> &'static str {
+    match alternative {
+        AlternativeHypothesis::TwoSided => "Two-sided (H1: median != mu0)",
+        AlternativeHypothesis::Greater => "One-sided: Greater (H1: median > mu0)",
+        AlternativeHypothesis::Less => "One-sided: Less (H1: median < mu0)",
+    }
+}
+
 fn populate_mann_whitney_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, out: &MannWhitneyResult, fmt: SheetFormatCtx) {
     let GroupPairMeta { idx_a, idx_b, lbl_a, lbl_b } = pair;
     let SheetFormatCtx { conf, p_fmt } = fmt;
     let alpha = conf.alpha();
+    let alt_label = two_group_rank_alt_label(out.alternative);
     let mut tab = KvTabBuilder::new("mann-whitney", "Mann-Whitney test", ResultTabKind::MainSummary, format!("{lbl_a} vs. {lbl_b}"))
         .p("P value", out.p_value, p_fmt, alpha)
+        .text("Hypothesis alternative", alt_label)
         .boolean("Exact P used", out.exact_p_used)
         .num("Mann-Whitney U", out.u_min)
         .num("Hodges-Lehmann median diff.", out.hodges_lehmann_diff);
@@ -2416,6 +2435,9 @@ fn populate_mann_whitney_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, o
         conf,
     );
     tab.push_num("Cliff's delta", out.cliffs_delta).push_num("Rank-biserial r", out.rank_biserial_r);
+    if out.alternative != AlternativeHypothesis::TwoSided {
+        tab.push_footnote(format!("Evaluated for the pre-specified directional alternative: {alt_label}."));
+    }
     if let Some(msg) = hl_warn {
         tab.push_footnote(msg);
     }
@@ -2553,8 +2575,10 @@ fn populate_wilcoxon_paired_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>
     let GroupPairMeta { idx_a, idx_b, lbl_a, lbl_b } = pair;
     let SheetFormatCtx { conf, p_fmt } = fmt;
     let alpha = conf.alpha();
+    let alt_label = two_group_rank_alt_label(out.alternative);
     let mut tab = KvTabBuilder::new("wilcoxon-paired", "Wilcoxon matched-pairs test", ResultTabKind::MainSummary, format!("{lbl_a} vs. {lbl_b}"))
         .p("P value", out.p_value, p_fmt, alpha)
+        .text("Hypothesis alternative", alt_label)
         .boolean("Exact P used", out.exact_p_used)
         .num("Sum of positive ranks (W+)", out.w_plus)
         .num("Sum of negative ranks (W-)", out.w_minus)
@@ -2569,6 +2593,9 @@ fn populate_wilcoxon_paired_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>
         conf,
     );
     tab.push_num("Rank-biserial r", out.rank_biserial_r);
+    if out.alternative != AlternativeHypothesis::TwoSided {
+        tab.push_footnote(format!("Evaluated for the pre-specified directional alternative: {alt_label}."));
+    }
     if let Some(msg) = hl_warn {
         tab.push_footnote(msg);
     }
@@ -2744,18 +2771,21 @@ fn populate_paired_sign_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, ou
     let GroupPairMeta { idx_a, idx_b, lbl_a, lbl_b } = pair;
     let SheetFormatCtx { conf, p_fmt } = fmt;
     let pair_hdr = format!("{lbl_a} vs. {lbl_b}");
-    res.tabs.push(
-        KvTabBuilder::new("paired-sign-test", "Paired sign test", ResultTabKind::MainSummary, pair_hdr.clone())
-            .p("P value", out.p_value, p_fmt, conf.alpha())
-            .num("Median difference (A - B)", out.median_difference)
-            .opt_ci(format!("{}% CI of median difference", conf.percent()), out.ci)
-            .opt_num("Median CI actual confidence (%)", out.ci_actual_confidence_percent)
-            .count("Positive differences (n+)", out.n_positive)
-            .count("Negative differences (n-)", out.n_negative)
-            .count("Zero ties (n0)", out.n_ties)
-            .count("Effective pairs (n+ + n-)", out.n_nonzero)
-            .build(),
-    );
+    let alt_label = two_group_rank_alt_label(out.alternative);
+    let mut tab = KvTabBuilder::new("paired-sign-test", "Paired sign test", ResultTabKind::MainSummary, pair_hdr.clone())
+        .p("P value", out.p_value, p_fmt, conf.alpha())
+        .text("Hypothesis alternative", alt_label)
+        .num("Median difference (A - B)", out.median_difference)
+        .opt_ci(format!("{}% CI of median difference", conf.percent()), out.ci)
+        .opt_num("Median CI actual confidence (%)", out.ci_actual_confidence_percent)
+        .count("Positive differences (n+)", out.n_positive)
+        .count("Negative differences (n-)", out.n_negative)
+        .count("Zero ties (n0)", out.n_ties)
+        .count("Effective pairs (n+ + n-)", out.n_nonzero);
+    if out.alternative != AlternativeHypothesis::TwoSided {
+        tab.push_footnote(format!("Evaluated for the pre-specified directional alternative: {alt_label}."));
+    }
+    res.tabs.push(tab.build());
 
     let pos_prop = if out.n_nonzero > 0 { Some((out.n_positive as f64) / (out.n_nonzero as f64)) } else { None };
     res.tabs.push(
@@ -2796,11 +2826,13 @@ fn populate_paired_sign_sheet(res: &mut ResultSheet, pair: GroupPairMeta<'_>, ou
 
 fn populate_one_sample_w_sheet(res: &mut ResultSheet, label: &str, out: &crate::column::OneSampleWilcoxonResult, fmt: SheetFormatCtx) {
     let SheetFormatCtx { conf, p_fmt } = fmt;
+    let alt_label = one_sample_wilcoxon_alt_label(out.alternative);
     let mut tab = KvTabBuilder::new("one-sample-w", "One-sample Wilcoxon test", ResultTabKind::MainSummary, label)
         .num("Hypothetical median", out.hypothetical_median)
         .num("Sample median", out.sample_median)
         .num("W statistic (W+ - W-)", out.w_stat)
         .p("P value", out.p_value, p_fmt, conf.alpha())
+        .text("Hypothesis alternative", alt_label)
         .num("Hodges-Lehmann pseudomedian", out.pseudomedian_hl);
     let hl_warn = format_hl_ci_row_and_warn(
         &mut tab,
@@ -2811,6 +2843,9 @@ fn populate_one_sample_w_sheet(res: &mut ResultSheet, label: &str, out: &crate::
         wilcoxon_max_achievable_coverage_percent(out.n_total),
         conf,
     );
+    if out.alternative != AlternativeHypothesis::TwoSided {
+        tab.push_footnote(format!("Evaluated for the pre-specified directional alternative: {alt_label}."));
+    }
     if let Some(msg) = hl_warn {
         tab.push_footnote(msg);
     }

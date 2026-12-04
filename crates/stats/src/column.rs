@@ -1541,12 +1541,15 @@ pub struct OneSampleWilcoxonResult {
     pub w_minus: f64,
     /// Signed-rank sum difference `W = W+ - W-`.
     pub w_stat: f64,
-    /// *P* value testing $H_0: \text{median} = \mu_0$ (two-sided when `two_tailed == true`, else directional one-tailed via exact DP for `n_nonzero <= 25` without ties or tie-/continuity-corrected normal).
+    /// *P* value testing $H_0: \text{median} = \mu_0$ under [`Self::alternative`] (via exact DP for `n_nonzero <= 25` without ties or tie-/continuity-corrected normal).
     pub p_value: f64,
     /// True if exact dynamic-programming signed-rank tail distribution was used (`n_nonzero <= 25` without ties); false for asymptotic normal.
     pub exact_p_used: bool,
     /// True for two-sided *P* value; false for directional one-sided test.
     pub two_tailed: bool,
+    /// Pre-specified hypothesis alternative (`TwoSided`, `Greater: median > mu0`, or `Less: median < mu0`).
+    #[serde(default)]
+    pub alternative: AlternativeHypothesis,
     /// One-sample Hodges–Lehmann pseudomedian estimator `median_{(i <= j)}((x_i + x_j) / 2)`.
     pub pseudomedian_hl: f64,
     /// Two-sided Walsh-average confidence interval `(lower, upper)` for the pseudomedian at configured `ConfidenceLevel` (`None` if insufficient non-zero pairs).
@@ -1559,16 +1562,35 @@ pub struct OneSampleWilcoxonResult {
 /// One-sample Wilcoxon signed-rank test against `hypothetical_median`.
 /// Uses exact dynamic-programming distribution for `n_nonzero <= 25` without ties, and
 /// tie-corrected + continuity-corrected normal approximation otherwise.
+///
+/// When `two_tailed` is `false`, evaluates the fixed pre-specified upper-tail alternative
+/// [`AlternativeHypothesis::Greater`] (`median > hypothetical_median`); use
+/// [`one_sample_wilcoxon_with_alternative`] to choose [`AlternativeHypothesis::Less`] explicitly.
 pub fn one_sample_wilcoxon(
     values: &[f64],
     hypothetical_median: f64,
     two_tailed: bool,
     confidence: ConfidenceLevel,
 ) -> Result<OneSampleWilcoxonResult, StatsError> {
+    one_sample_wilcoxon_with_alternative(values, hypothetical_median, alternative_from_two_tailed(two_tailed), confidence)
+}
+
+/// One-sample Wilcoxon signed-rank test against `hypothetical_median` with an explicit
+/// pre-specified [`AlternativeHypothesis`].
+///
+/// Uses the exact signed-rank dynamic-programming null distribution for `n_nonzero <= 25` without
+/// ties and the tie-/continuity-corrected normal approximation otherwise.
+pub fn one_sample_wilcoxon_with_alternative(
+    values: &[f64],
+    hypothetical_median: f64,
+    alternative: AlternativeHypothesis,
+    confidence: ConfidenceLevel,
+) -> Result<OneSampleWilcoxonResult, StatsError> {
     validate_finite_slice(values)?;
     if !hypothetical_median.is_finite() {
         return Err(StatsError::InvalidParameter { name: "hypothetical_median", value: hypothetical_median });
     }
+    let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
     let sorted = sorted_finite(values);
     let sample_median = quantile_type6_sorted(&sorted, 0.5).or_else(|| sorted.first().copied()).ok_or(StatsError::EmptyInput)?;
     let diffs: Vec<f64> = values.iter().map(|&v| v - hypothetical_median).filter(|&d| d != 0.0).collect();
@@ -1585,6 +1607,7 @@ pub fn one_sample_wilcoxon(
             p_value: 1.0,
             exact_p_used: true,
             two_tailed,
+            alternative,
             pseudomedian_hl: sample_median,
             pseudomedian_ci: None,
             ci_actual_confidence_percent: None,
@@ -1606,21 +1629,15 @@ pub fn one_sample_wilcoxon(
     let (p_value, exact_p_used) = if n_nz <= 25 && ranked.tie_counts.is_empty() {
         let w_pos_int = w_plus.round() as usize;
         let max_sum = n_nz * (n_nz + 1) / 2;
-        let p = wilcoxon_exact_p(n_nz, w_pos_int, max_sum, two_tailed);
+        let p = wilcoxon_exact_p(n_nz, w_pos_int, max_sum, alternative);
         (p, true)
     } else {
         let nf = n_nz as f64;
         let mean_w = nf * (nf + 1.0) / 4.0;
         let var_w = ((nf * (nf + 1.0) * (2.0 * nf + 1.0) - 0.5 * ranked.tie_sum_t3_minus_t) / 24.0).max(1e-30);
         let sd_w = var_w.sqrt();
-        let p = if two_tailed {
-            let cc = (w_plus - mean_w).abs() - 0.5;
-            if cc <= 0.0 { 1.0 } else { (2.0 * norm_sf(cc / sd_w)).min(1.0) }
-        } else {
-            let cc = ((w_plus - mean_w).abs() - 0.5).max(0.0);
-            norm_sf(cc / sd_w).clamp_or_lo(0.0, 1.0)
-        };
-        (p.clamp_or_lo(0.0, 1.0), false)
+        let p = wilcoxon_asymptotic_p(w_plus, mean_w, sd_w, alternative);
+        (p, false)
     };
 
     let (pseudomedian_hl, pseudomedian_ci, ci_actual_confidence_percent) = hodges_lehmann_one_sample_with_coverage(values, confidence)?;
@@ -1635,14 +1652,28 @@ pub fn one_sample_wilcoxon(
         p_value,
         exact_p_used,
         two_tailed,
+        alternative,
         pseudomedian_hl,
         pseudomedian_ci,
         ci_actual_confidence_percent,
     })
 }
 
+/// Continuity-corrected normal approximation for signed-rank `W+` under [`AlternativeHypothesis`].
+pub(crate) fn wilcoxon_asymptotic_p(w_plus: f64, mean_w: f64, sd_w: f64, alternative: AlternativeHypothesis) -> f64 {
+    let p = match alternative {
+        AlternativeHypothesis::TwoSided => {
+            let cc = (w_plus - mean_w).abs() - 0.5;
+            if cc <= 0.0 { 1.0 } else { (2.0 * norm_sf(cc / sd_w)).min(1.0) }
+        }
+        AlternativeHypothesis::Greater => norm_sf((w_plus - mean_w - 0.5) / sd_w),
+        AlternativeHypothesis::Less => norm_sf((mean_w - w_plus - 0.5) / sd_w),
+    };
+    p.clamp_or_lo(0.0, 1.0)
+}
+
 /// Exact DP distribution of `W+` under `H_0` for `n <= 25` without ties.
-pub(crate) fn wilcoxon_exact_p(n: usize, w_plus: usize, max_sum: usize, two_tailed: bool) -> f64 {
+pub(crate) fn wilcoxon_exact_p(n: usize, w_plus: usize, max_sum: usize, alternative: AlternativeHypothesis) -> f64 {
     let mut ways = vec![0_u64; max_sum + 1];
     ways[0] = 1;
     for rank in 1..=n {
@@ -1653,8 +1684,14 @@ pub(crate) fn wilcoxon_exact_p(n: usize, w_plus: usize, max_sum: usize, two_tail
     let total = 2.0_f64.powi(n as i32);
     let upper_tail: u64 = ways.iter().skip(w_plus).sum();
     let lower_tail: u64 = ways.iter().take(w_plus + 1).sum();
-    let min_tail = (upper_tail as f64).min(lower_tail as f64);
-    if two_tailed { (2.0 * min_tail / total).clamp_or_lo(0.0, 1.0) } else { (min_tail / total).clamp_or_lo(0.0, 1.0) }
+    match alternative {
+        AlternativeHypothesis::TwoSided => {
+            let min_tail = (upper_tail as f64).min(lower_tail as f64);
+            (2.0 * min_tail / total).clamp_or_lo(0.0, 1.0)
+        }
+        AlternativeHypothesis::Greater => ((upper_tail as f64) / total).clamp_or_lo(0.0, 1.0),
+        AlternativeHypothesis::Less => ((lower_tail as f64) / total).clamp_or_lo(0.0, 1.0),
+    }
 }
 
 /// Exact distribution-free two-sided Wilcoxon signed-rank order-statistic index `k` (1-based)

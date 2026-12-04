@@ -853,7 +853,7 @@ fn kruskal_wallis_exact_p(ranks: &[f64], group_sizes: &[usize]) -> Option<f64> {
             &two_ranks,
             group_sizes[0],
             group_sizes[1],
-            true,
+            curvebook_doc::analysis::AlternativeHypothesis::TwoSided,
             EXACT_TWO_GROUP_RANK_MAX_N,
             EXACT_TWO_GROUP_RANK_MAX_CELLS,
         );

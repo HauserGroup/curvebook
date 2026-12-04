@@ -118,7 +118,8 @@ pub use nonparametric::{
     BRUNNER_MUNZEL_DEFAULT_PERMUTATIONS, BRUNNER_MUNZEL_DEFAULT_SEED, BRUNNER_MUNZEL_MAX_PERMUTATION_WORK, BRUNNER_MUNZEL_MAX_PERMUTATIONS,
     BRUNNER_MUNZEL_MIN_PERMUTATIONS, BrunnerMunzelPMethod, BrunnerMunzelResult, MannWhitneyPMethod, MannWhitneyResult, PairedSignTestResult,
     TwoSampleKsResult, WilcoxonMatchedResult, brunner_munzel, brunner_munzel_with_alternative, brunner_munzel_with_method,
-    brunner_munzel_with_options, ks_two_sample, mann_whitney_u, mann_whitney_u_with_method, paired_sign_test, wilcoxon_matched_pairs,
+    brunner_munzel_with_options, ks_two_sample, mann_whitney_u, mann_whitney_u_with_alternative, mann_whitney_u_with_method, paired_sign_test,
+    paired_sign_test_with_alternative, wilcoxon_matched_pairs, wilcoxon_matched_pairs_with_alternative,
 };
 pub use parametric::{
     PairedTResult, TostDecision, TostResult, TwoGroupEffectSizes, UnpairedTResult, lognormal_unpaired_t_test,

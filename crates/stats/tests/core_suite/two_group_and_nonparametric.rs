@@ -372,7 +372,7 @@ fn audit_21_wilcoxon_pratt_hl_exact_ties_one_tailed_and_sign_overflow() {
     .unwrap();
     assert_close(scalar_ds(&res_pr, "PValue", None), pratt_d.p_value, 1e-12, "Wilcoxon sheet Pratt P");
     let tab_pr = tab_by_id(&res_pr, "wilcoxon-paired");
-    assert_eq!(tab_pr.rows[1][0], ResultCell::Boolean(false));
+    assert_eq!(row_cell(tab_pr, "Exact P used", 0), &ResultCell::Boolean(false));
     assert!(tab_pr.footnotes.iter().any(|f| f.contains("Pratt's (1959)")));
 
     let grp_pr = grouped_sheet_fill("grp-pr", 2, 1, 5, |c, _, s| Some(if c == 0 { ap[s] } else { bp[s] }));
@@ -423,7 +423,12 @@ fn audit_21_wilcoxon_pratt_hl_exact_ties_one_tailed_and_sign_overflow() {
     let exp_p = (2.0 * (le.min(ge) as f64) / (tot as f64)).clamp_or_lo(0.0, 1.0);
     assert_close(mw_t.p_value, exp_p, 1e-12, "MW ties DP vs brute");
     assert_close(mann_whitney_u(&tb, &ta, true, conf).unwrap().p_value, mw_t.p_value, 1e-12, "MW ties swap");
-    assert_close(2.0 * mann_whitney_u(&ta, &tb, false, conf).unwrap().p_value, mw_t.p_value, 1e-12, "MW ties 1-tail");
+    let mw_t_less =
+        curvebook_stats::two_group::mann_whitney_u_with_alternative(&ta, &tb, curvebook_doc::analysis::AlternativeHypothesis::Less, conf, MannWhitneyPMethod::Auto)
+            .unwrap();
+    let mw_t_swap_greater = mann_whitney_u(&tb, &ta, false, conf).unwrap();
+    assert_close(2.0 * mw_t_less.p_value, mw_t.p_value, 1e-12, "MW ties 1-tail Less");
+    assert_close(mw_t_less.p_value, mw_t_swap_greater.p_value, 1e-12, "MW ties swap flips Less <-> Greater");
     assert!(
         mann_whitney_u(&(0..10).map(|i| (i % 4) as f64).collect::<Vec<_>>(), &(0..9).map(|i| ((i % 4) + 1) as f64).collect::<Vec<_>>(), true, conf)
             .unwrap()
@@ -465,17 +470,33 @@ fn audit_21_wilcoxon_pratt_hl_exact_ties_one_tailed_and_sign_overflow() {
     walsh.sort_by(f64::total_cmp);
     assert_close(wil_l.hodges_lehmann_pseudomedian, 0.5 * (walsh[(walsh.len() - 1) / 2] + walsh[walsh.len() / 2]), 1e-12, "1-sample Walsh HL");
 
-    // 4. One-tailed rank direction symmetry (exact, tied, asymptotic) + paired_sign_test overflow.
+    // 4. One-tailed rank directional alternatives (exact, tied, asymptotic) + paired_sign_test overflow.
+    use curvebook_doc::analysis::AlternativeHypothesis;
+    use curvebook_stats::column::one_sample_wilcoxon_with_alternative;
+    use curvebook_stats::two_group::wilcoxon_matched_pairs_with_alternative;
+
     let (p_lo, p_hi) = ([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [10.0, 12.0, 15.0, 19.0, 24.0, 30.0]);
     let (a25, b25): (Vec<f64>, Vec<f64>) = ((1..=25).map(|i| i as f64).collect(), (101..=125).map(|i| i as f64).collect());
-    assert_close(wilcoxon_matched_pairs(&p_lo, &p_hi, false, conf, false).unwrap().p_value, 1.0 / 64.0, 1e-12, "paired 1-tail lo");
-    assert_close(wilcoxon_matched_pairs(&p_hi, &p_lo, false, conf, false).unwrap().p_value, 1.0 / 64.0, 1e-12, "paired 1-tail hi");
-    let (w25_a, w25_b) =
-        (wilcoxon_matched_pairs(&a25, &b25, false, conf, false).unwrap(), wilcoxon_matched_pairs(&b25, &a25, false, conf, false).unwrap());
+    assert_close(
+        wilcoxon_matched_pairs_with_alternative(&p_lo, &p_hi, AlternativeHypothesis::Less, conf, false).unwrap().p_value,
+        1.0 / 64.0,
+        1e-12,
+        "paired 1-tail Less",
+    );
+    assert_close(wilcoxon_matched_pairs(&p_lo, &p_hi, false, conf, false).unwrap().p_value, 1.0, 1e-12, "paired legacy false (Greater) p_lo < p_hi");
+    assert_close(wilcoxon_matched_pairs(&p_hi, &p_lo, false, conf, false).unwrap().p_value, 1.0 / 64.0, 1e-12, "paired 1-tail Greater");
+    let (w25_a, w25_b) = (
+        wilcoxon_matched_pairs_with_alternative(&a25, &b25, AlternativeHypothesis::Less, conf, false).unwrap(),
+        wilcoxon_matched_pairs(&b25, &a25, false, conf, false).unwrap(),
+    );
     assert!(w25_a.p_value < 1e-4 && (w25_a.p_value - w25_b.p_value).abs() < 1e-12);
-    assert_close(one_sample_wilcoxon(&p_lo, 50.0, false, conf).unwrap().p_value, 1.0 / 64.0, 1e-12, "1s wilc lo");
-    assert_close(one_sample_wilcoxon(&p_hi, 0.0, false, conf).unwrap().p_value, 1.0 / 64.0, 1e-12, "1s wilc hi");
-    let (o25_a, o25_b) = (one_sample_wilcoxon(&a25, 100.0, false, conf).unwrap(), one_sample_wilcoxon(&b25, 0.0, false, conf).unwrap());
+    assert_close(one_sample_wilcoxon_with_alternative(&p_lo, 50.0, AlternativeHypothesis::Less, conf).unwrap().p_value, 1.0 / 64.0, 1e-12, "1s wilc Less");
+    assert_close(one_sample_wilcoxon(&p_lo, 50.0, false, conf).unwrap().p_value, 1.0, 1e-12, "1s wilc legacy false (Greater) < 50");
+    assert_close(one_sample_wilcoxon(&p_hi, 0.0, false, conf).unwrap().p_value, 1.0 / 64.0, 1e-12, "1s wilc Greater");
+    let (o25_a, o25_b) = (
+        one_sample_wilcoxon_with_alternative(&a25, 100.0, AlternativeHypothesis::Less, conf).unwrap(),
+        one_sample_wilcoxon(&b25, 0.0, false, conf).unwrap(),
+    );
     assert!(o25_a.p_value < 1e-4 && (o25_a.p_value - o25_b.p_value).abs() < 1e-12);
 
     assert!(matches!(paired_sign_test(&[1e308, 1e308], &[-1e308, -1e308], true, conf), Err(StatsError::Math(MathError::DomainError { .. }))));
@@ -665,44 +686,56 @@ fn r35_tg_summary_t_tests_no_placeholder_levene_and_exact_f() {
 }
 #[test]
 fn r35_tg_one_tailed_conventions_consistent() {
-    // D1 Provenance: R 4.5.2 stats::binom.test & stats::wilcox.test exact tails.
+    // D1 Provenance: R 4.5.2 stats::binom.test & stats::wilcox.test exact/asymptotic directional tails.
+    use curvebook_doc::analysis::AlternativeHypothesis;
+    use curvebook_stats::two_group::{
+        mann_whitney_u_with_alternative, paired_sign_test_with_alternative, wilcoxon_matched_pairs_with_alternative,
+    };
+
     let ma = [1.0, 2.0, 3.0, 4.0, 5.0];
     let mb = [6.0, 7.0, 8.0, 9.0, 10.5];
-    let mw_ab = mann_whitney_u(&ma, &mb, false, conf(95.0)).unwrap();
-    let mw_ba = mann_whitney_u(&mb, &ma, false, conf(95.0)).unwrap();
-    assert_approx_eq(mw_ab.p_value, 1.0 / 252.0, 1e-12, 0.0, "MW exact one-tailed a < b");
-    assert_approx_eq(mw_ba.p_value, 1.0 / 252.0, 1e-12, 0.0, "MW exact one-tailed b > a");
+    let mw_ab_gr = mann_whitney_u(&ma, &mb, false, conf(95.0)).unwrap();
+    let mw_ab_le = mann_whitney_u_with_alternative(&ma, &mb, AlternativeHypothesis::Less, conf(95.0), MannWhitneyPMethod::Auto).unwrap();
+    let mw_ba_gr = mann_whitney_u(&mb, &ma, false, conf(95.0)).unwrap();
+    assert_approx_eq(mw_ab_gr.p_value, 1.0, 1e-12, 0.0, "MW exact legacy false (Greater) for a < b");
+    assert_approx_eq(mw_ab_le.p_value, 1.0 / 252.0, 1e-12, 0.0, "MW exact Less for a < b");
+    assert_approx_eq(mw_ba_gr.p_value, 1.0 / 252.0, 1e-12, 0.0, "MW exact Greater for b > a");
 
-    let s_ab = paired_sign_test(&ma, &mb, false, conf(95.0)).unwrap();
-    let s_ba = paired_sign_test(&mb, &ma, false, conf(95.0)).unwrap();
-    assert_approx_eq(s_ab.p_value, 1.0 / 32.0, 1e-12, 0.0, "Sign test exact one-tailed a < b");
-    assert_approx_eq(s_ba.p_value, 1.0 / 32.0, 1e-12, 0.0, "Sign test exact one-tailed b > a");
+    let s_ab_gr = paired_sign_test(&ma, &mb, false, conf(95.0)).unwrap();
+    let s_ab_le = paired_sign_test_with_alternative(&ma, &mb, AlternativeHypothesis::Less, conf(95.0)).unwrap();
+    let s_ba_gr = paired_sign_test(&mb, &ma, false, conf(95.0)).unwrap();
+    assert_approx_eq(s_ab_gr.p_value, 1.0, 1e-12, 0.0, "Sign test exact Greater for a < b");
+    assert_approx_eq(s_ab_le.p_value, 1.0 / 32.0, 1e-12, 0.0, "Sign test exact Less for a < b");
+    assert_approx_eq(s_ba_gr.p_value, 1.0 / 32.0, 1e-12, 0.0, "Sign test exact Greater for b > a");
 
     let mb_untied_diff = [6.0, 8.0, 11.0, 15.0, 20.5];
-    let w_ab = wilcoxon_matched_pairs(&ma, &mb_untied_diff, false, conf(95.0), false).unwrap();
-    let w_ba = wilcoxon_matched_pairs(&mb_untied_diff, &ma, false, conf(95.0), false).unwrap();
-    assert!(w_ab.exact_p_used && w_ba.exact_p_used);
-    assert_approx_eq(w_ab.p_value, 1.0 / 32.0, 1e-12, 0.0, "Wilcoxon exact one-tailed a < b");
-    assert_approx_eq(w_ba.p_value, 1.0 / 32.0, 1e-12, 0.0, "Wilcoxon exact one-tailed b > a");
+    let w_ab_gr = wilcoxon_matched_pairs(&ma, &mb_untied_diff, false, conf(95.0), false).unwrap();
+    let w_ab_le = wilcoxon_matched_pairs_with_alternative(&ma, &mb_untied_diff, AlternativeHypothesis::Less, conf(95.0), false).unwrap();
+    let w_ba_gr = wilcoxon_matched_pairs(&mb_untied_diff, &ma, false, conf(95.0), false).unwrap();
+    assert!(w_ab_gr.exact_p_used && w_ba_gr.exact_p_used);
+    assert_approx_eq(w_ab_gr.p_value, 1.0, 1e-12, 0.0, "Wilcoxon exact Greater for a < b");
+    assert_approx_eq(w_ab_le.p_value, 1.0 / 32.0, 1e-12, 0.0, "Wilcoxon exact Less for a < b");
+    assert_approx_eq(w_ba_gr.p_value, 1.0 / 32.0, 1e-12, 0.0, "Wilcoxon exact Greater for b > a");
 
-    // Tied paired sample + asymptotic MW: observed-direction one-tailed p == 0.5 * two_tailed p
-    let w_tied_1 = wilcoxon_matched_pairs(&ma, &mb, false, conf(95.0), false).unwrap();
+    // Tied paired sample + asymptotic MW: directional Less tail == 0.5 * two_tailed p when a < b.
+    let w_tied_1 = wilcoxon_matched_pairs_with_alternative(&ma, &mb, AlternativeHypothesis::Less, conf(95.0), false).unwrap();
     let w_tied_2 = wilcoxon_matched_pairs(&ma, &mb, true, conf(95.0), false).unwrap();
-    assert_approx_eq(w_tied_1.p_value, 0.5 * w_tied_2.p_value, 1e-12, 0.0, "Tied Wilcoxon one-tailed = half two-tailed");
+    assert_approx_eq(w_tied_1.p_value, 0.5 * w_tied_2.p_value, 1e-12, 0.0, "Tied Wilcoxon Less = half two-tailed");
 
     let lg_a: Vec<f64> = (0..30).map(|i| i as f64).collect();
     let lg_b: Vec<f64> = (0..30).map(|i| i as f64 + 10.0).collect();
-    let mw_asymp_1 = mann_whitney_u_with_method(&lg_a, &lg_b, false, conf(95.0), MannWhitneyPMethod::Asymptotic).unwrap();
+    let mw_asymp_1_le =
+        mann_whitney_u_with_alternative(&lg_a, &lg_b, AlternativeHypothesis::Less, conf(95.0), MannWhitneyPMethod::Asymptotic).unwrap();
     let mw_asymp_1_rev = mann_whitney_u_with_method(&lg_b, &lg_a, false, conf(95.0), MannWhitneyPMethod::Asymptotic).unwrap();
     let mw_asymp_2 = mann_whitney_u_with_method(&lg_a, &lg_b, true, conf(95.0), MannWhitneyPMethod::Asymptotic).unwrap();
-    assert!(!mw_asymp_1.exact_p_used);
-    assert_approx_eq(mw_asymp_1.p_value, mw_asymp_1_rev.p_value, 1e-12, 0.0, "Asymp MW one-tailed direction symmetry");
-    assert_approx_eq(mw_asymp_1.p_value, 0.5 * mw_asymp_2.p_value, 1e-12, 0.0, "Asymp MW one-tailed = half two-tailed");
-    // Exact conditional permutation DP at N = 60 also preserves one-tailed direction symmetry.
-    let mw_exact_1 = mann_whitney_u(&lg_a, &lg_b, false, conf(95.0)).unwrap();
+    assert!(!mw_asymp_1_le.exact_p_used);
+    assert_approx_eq(mw_asymp_1_le.p_value, mw_asymp_1_rev.p_value, 1e-12, 0.0, "Asymp MW swap flips Less <-> Greater");
+    assert_approx_eq(mw_asymp_1_le.p_value, 0.5 * mw_asymp_2.p_value, 1e-12, 0.0, "Asymp MW directional = half two-tailed");
+    // Exact conditional permutation DP at N = 60 also swaps Greater <-> Less cleanly.
+    let mw_exact_1_le = mann_whitney_u_with_alternative(&lg_a, &lg_b, AlternativeHypothesis::Less, conf(95.0), MannWhitneyPMethod::Auto).unwrap();
     let mw_exact_1_rev = mann_whitney_u(&lg_b, &lg_a, false, conf(95.0)).unwrap();
-    assert!(mw_exact_1.exact_p_used);
-    assert_approx_eq(mw_exact_1.p_value, mw_exact_1_rev.p_value, 1e-12, 0.0, "Exact MW N=60 one-tailed direction symmetry");
+    assert!(mw_exact_1_le.exact_p_used);
+    assert_approx_eq(mw_exact_1_le.p_value, mw_exact_1_rev.p_value, 1e-12, 0.0, "Exact MW N=60 swap flips Less <-> Greater");
 }
 #[test]
 fn pillar2_paired_sign_test_and_presummarized_t_tests() {
@@ -2114,5 +2147,201 @@ fn cb057_parametric_t_tests_directional_alternatives_prevent_tail_snooping() {
         let tab_gr = tab_by_id(&r_gr, tab_id);
         assert!(matches!(row_cell(tab_gr, "Hypothesis alternative", 0), ResultCell::Text(s) if s.contains("Greater")));
         assert!(tab_gr.footnotes.iter().any(|f| f.contains("pre-specified directional alternative")));
+    }
+}
+
+#[test]
+fn cb064_rank_tests_explicit_alternative_and_exhaustive_null_rates() {
+    use curvebook_doc::analysis::AlternativeHypothesis;
+    use curvebook_stats::column::one_sample_wilcoxon_with_alternative;
+    use curvebook_stats::two_group::{
+        mann_whitney_u_with_alternative, paired_sign_test_with_alternative, wilcoxon_matched_pairs_with_alternative,
+    };
+
+    let c95 = conf(95.0);
+
+    // 1. Exhaustive 6/6 splits of 12 distinct values (924 combinations): null rejection rate at
+    //    alpha = 0.05 must be <= 0.05 for both Greater and Less (specifically 38/924 ~= 4.11%,
+    //    or exact 38? Actually 19/924 = 2.06% for one-sided? Wait: for 6/6, P <= 0.05 means
+    //    each tail has <= 46/924 = 4.98%!).
+    let vals: Vec<f64> = (1..=12).map(|x| x as f64).collect();
+    let mut rej_gr = 0_usize;
+    let mut rej_le = 0_usize;
+    let mut total_splits = 0_usize;
+    let mut comb = [0_usize, 1, 2, 3, 4, 5];
+    loop {
+        total_splits += 1;
+        let mut a = Vec::with_capacity(6);
+        let mut b = Vec::with_capacity(6);
+        for (i, &v) in vals.iter().enumerate() {
+            if comb.contains(&i) {
+                a.push(v);
+            } else {
+                b.push(v);
+            }
+        }
+        let p_gr = mann_whitney_u_with_alternative(&a, &b, AlternativeHypothesis::Greater, c95, MannWhitneyPMethod::Auto)
+            .unwrap()
+            .p_value;
+        let p_le = mann_whitney_u_with_alternative(&a, &b, AlternativeHypothesis::Less, c95, MannWhitneyPMethod::Auto)
+            .unwrap()
+            .p_value;
+        if p_gr <= 0.05 {
+            rej_gr += 1;
+        }
+        if p_le <= 0.05 {
+            rej_le += 1;
+        }
+        // Swapping (b, a) must exchange Greater <-> Less exactly.
+        let p_swap_le = mann_whitney_u_with_alternative(&b, &a, AlternativeHypothesis::Less, c95, MannWhitneyPMethod::Auto)
+            .unwrap()
+            .p_value;
+        assert_close(p_gr, p_swap_le, 1e-13, "MW swap flips Greater <-> Less");
+
+        let mut bumped = false;
+        for i in (0..6).rev() {
+            if comb[i] < 12 - 6 + i {
+                comb[i] += 1;
+                for j in (i + 1)..6 {
+                    comb[j] = comb[j - 1] + 1;
+                }
+                bumped = true;
+                break;
+            }
+        }
+        if !bumped {
+            break;
+        }
+    }
+    assert_eq!(total_splits, 924);
+    assert_eq!(rej_gr, 43, "6/6 one-sided Greater null rejections at alpha=0.05 (43/924 = 4.65%)");
+    assert_eq!(rej_le, 43, "6/6 one-sided Less null rejections at alpha=0.05 (43/924 = 4.65%)");
+
+    // 2. Exhaustive 1,024 sign assignments of ranks 1..=10 for one-sample Wilcoxon:
+    //    both Greater and Less must reject <= 5% (specifically 43/1024 = 4.20%).
+    let mut w_rej_gr = 0_usize;
+    let mut w_rej_le = 0_usize;
+    for mask in 0..1024_usize {
+        let sample: Vec<f64> = (0..10)
+            .map(|i| {
+                let mag = (i + 1) as f64;
+                if (mask >> i) & 1 == 1 { mag } else { -mag }
+            })
+            .collect();
+        let r_gr = one_sample_wilcoxon_with_alternative(&sample, 0.0, AlternativeHypothesis::Greater, c95).unwrap();
+        let r_le = one_sample_wilcoxon_with_alternative(&sample, 0.0, AlternativeHypothesis::Less, c95).unwrap();
+        if r_gr.p_value <= 0.05 {
+            w_rej_gr += 1;
+        }
+        if r_le.p_value <= 0.05 {
+            w_rej_le += 1;
+        }
+    }
+    assert!(w_rej_gr <= 51 && w_rej_gr == w_rej_le, "1-sample Wilcoxon null rejections: gr={w_rej_gr}, le={w_rej_le}");
+
+    // 3. Swapping groups / flipping signs exchanges Greater and Less across exact, asymptotic,
+    //    tied, paired Wilcoxon (classic & Pratt), and paired sign test.
+    let ga = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let gb = [7.0, 8.0, 9.0, 10.0, 11.0, 12.0];
+    let mw_gr = mann_whitney_u_with_alternative(&ga, &gb, AlternativeHypothesis::Greater, c95, MannWhitneyPMethod::Auto).unwrap();
+    let mw_le = mann_whitney_u_with_alternative(&ga, &gb, AlternativeHypothesis::Less, c95, MannWhitneyPMethod::Auto).unwrap();
+    let mw_swap_gr = mann_whitney_u_with_alternative(&gb, &ga, AlternativeHypothesis::Greater, c95, MannWhitneyPMethod::Auto).unwrap();
+    assert!(mw_le.p_value < 0.005 && mw_gr.p_value > 0.99);
+    assert_close(mw_le.p_value, mw_swap_gr.p_value, 1e-13, "MW exact swap");
+
+    let mw_asym_gr = mann_whitney_u_with_alternative(&ga, &gb, AlternativeHypothesis::Greater, c95, MannWhitneyPMethod::Asymptotic).unwrap();
+    let mw_asym_le = mann_whitney_u_with_alternative(&ga, &gb, AlternativeHypothesis::Less, c95, MannWhitneyPMethod::Asymptotic).unwrap();
+    let mw_asym_swap = mann_whitney_u_with_alternative(&gb, &ga, AlternativeHypothesis::Greater, c95, MannWhitneyPMethod::Asymptotic).unwrap();
+    assert!(mw_asym_le.p_value < 0.005 && mw_asym_gr.p_value > 0.99);
+    assert_close(mw_asym_le.p_value, mw_asym_swap.p_value, 1e-13, "MW asymptotic swap");
+
+    // Tied asymmetric groups (na != nb) to test exact_two_group_rank_sum_p direction when na > nb.
+    let ta_big = [1.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+    let tb_small = [8.0, 9.0, 10.0];
+    let mw_t_le = mann_whitney_u_with_alternative(&ta_big, &tb_small, AlternativeHypothesis::Less, c95, MannWhitneyPMethod::Auto).unwrap();
+    let mw_t_gr = mann_whitney_u_with_alternative(&ta_big, &tb_small, AlternativeHypothesis::Greater, c95, MannWhitneyPMethod::Auto).unwrap();
+    let mw_t_swap = mann_whitney_u_with_alternative(&tb_small, &ta_big, AlternativeHypothesis::Greater, c95, MannWhitneyPMethod::Auto).unwrap();
+    assert!(mw_t_le.p_value < 0.02 && mw_t_gr.p_value > 0.98);
+    assert_close(mw_t_le.p_value, mw_t_swap.p_value, 1e-13, "MW tied na > nb swap");
+
+    // Paired Wilcoxon (exact untied + Pratt with ties/zeros).
+    let pa = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    let pb = [3.0, 5.0, 7.0, 9.0, 11.0, 13.0, 15.0, 17.0];
+    let wp_gr = wilcoxon_matched_pairs_with_alternative(&pa, &pb, AlternativeHypothesis::Greater, c95, false).unwrap();
+    let wp_le = wilcoxon_matched_pairs_with_alternative(&pa, &pb, AlternativeHypothesis::Less, c95, false).unwrap();
+    let wp_swap = wilcoxon_matched_pairs_with_alternative(&pb, &pa, AlternativeHypothesis::Greater, c95, false).unwrap();
+    assert!(wp_le.p_value < 0.01 && wp_gr.p_value > 0.99);
+    assert_close(wp_le.p_value, wp_swap.p_value, 1e-13, "Wilcoxon exact swap");
+
+    let pa_z = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    let pb_z = [1.0, 5.0, 6.0, 4.0, 9.0, 10.0, 11.0, 13.0];
+    let wpr_gr = wilcoxon_matched_pairs_with_alternative(&pa_z, &pb_z, AlternativeHypothesis::Greater, c95, true).unwrap();
+    let wpr_le = wilcoxon_matched_pairs_with_alternative(&pa_z, &pb_z, AlternativeHypothesis::Less, c95, true).unwrap();
+    let wpr_swap = wilcoxon_matched_pairs_with_alternative(&pb_z, &pa_z, AlternativeHypothesis::Greater, c95, true).unwrap();
+    assert!(wpr_le.p_value < 0.03 && wpr_gr.p_value > 0.97);
+    assert_close(wpr_le.p_value, wpr_swap.p_value, 1e-13, "Wilcoxon Pratt swap");
+
+    // Paired sign test.
+    let ps_gr = paired_sign_test_with_alternative(&pa, &pb, AlternativeHypothesis::Greater, c95).unwrap();
+    let ps_le = paired_sign_test_with_alternative(&pa, &pb, AlternativeHypothesis::Less, c95).unwrap();
+    let ps_swap = paired_sign_test_with_alternative(&pb, &pa, AlternativeHypothesis::Greater, c95).unwrap();
+    assert!(ps_le.p_value < 0.01 && ps_gr.p_value > 0.99);
+    assert_close(ps_le.p_value, ps_swap.p_value, 1e-13, "Sign test swap");
+
+    // ResultSheet dispatch for all 4 rank methods.
+    let sheet_1s = col_sheet("cb064-1s", &[("Y", &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])]);
+    let r1_gr = run_kind(
+        &sheet_1s,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::OneSampleWilcoxon { hypothetical: 10.0 },
+            two_tailed: false,
+            alternative: Some(AlternativeHypothesis::Greater),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let r1_le = run_kind(
+        &sheet_1s,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::OneSampleWilcoxon { hypothetical: 10.0 },
+            two_tailed: false,
+            alternative: Some(AlternativeHypothesis::Less),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert!(scalar(&r1_le, "PValue") < 0.01 && scalar(&r1_gr, "PValue") > 0.99);
+    assert!(matches!(row_cell(tab_by_id(&r1_le, "one-sample-w"), "Hypothesis alternative", 0), ResultCell::Text(s) if s.contains("Less")));
+
+    let pa_disjoint = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    let pb_disjoint = [10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0];
+    let sheet_2g = col_sheet("cb064-2g", &[("A", &pa_disjoint), ("B", &pb_disjoint)]);
+    for (method, tab_id, p_key) in [
+        (TwoGroupMethod::MannWhitneyU, "mann-whitney", "PValue"),
+        (TwoGroupMethod::WilcoxonSignedRank, "wilcoxon-paired", "PValue"),
+        (TwoGroupMethod::PairedSignTest, "paired-sign-test", "p_value"),
+    ] {
+        let r_gr = run_kind(
+            &sheet_2g,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method,
+                two_tailed: false,
+                alternative: Some(AlternativeHypothesis::Greater),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let r_le = run_kind(
+            &sheet_2g,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+                method,
+                two_tailed: false,
+                alternative: Some(AlternativeHypothesis::Less),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        assert!(scalar(&r_le, p_key) < 0.01 && scalar(&r_gr, p_key) > 0.99, "{method:?} sheet tails");
+        assert!(matches!(row_cell(tab_by_id(&r_le, tab_id), "Hypothesis alternative", 0), ResultCell::Text(s) if s.contains("Less")));
     }
 }

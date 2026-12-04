@@ -31,9 +31,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, ChecklistItem, ChecklistStatus, CiBound, DataSetColumn, DataSheet, ErrorCode, MonteCarloHitOp,
-    MonteCarloHitRule, MonteCarloSpec, MultipleVariablesTable, ProjectDocument, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab,
-    ResultTabKind, SheetId, TableArchetype, TransformAnalysisSpec, VariableColumn, VariableRole,
+    AnalysisKind, AnalysisSpec, Cell, ChecklistItem, ChecklistStatus, CiBound, DataSetColumn, DataSheet, ErrorCode, LognormalRowTestMode,
+    MonteCarloHitOp, MonteCarloHitRule, MonteCarloSpec, MultipleVariablesTable, OneWayMethod, ProjectDocument, RepeatedMeasuresDesign, ResultCell,
+    ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId, TableArchetype, TransformAnalysisSpec, TwoGroupMethod,
+    VariableColumn, VariableRole,
 };
 use curvebook_math::{DeterministicRng, quantile_type6_sorted, sorted_finite};
 use curvebook_transform::{TransformContext, TransformError, execute_analysis_transform_cancellable, wilson_score_ci};
@@ -77,8 +78,14 @@ enum IterationGenerator {
     UpstreamSimulate { base_source_ds: DataSheet, template_spec: AnalysisSpec },
     /// Re-run an upstream `TransformAnalysisSpec::RandomSample` with a fresh per-iteration seed.
     UpstreamRandomSample { base_source_ds: DataSheet, template_spec: AnalysisSpec },
-    /// Nonparametric bootstrap row resampling (Efron & Tibshirani, 1993) over `source_ds`.
-    BootstrapDataSheet { template_ds: DataSheet },
+    /// Nonparametric bootstrap resampling (Efron & Tibshirani, 1993) over `source_ds`.
+    BootstrapDataSheet { template_ds: DataSheet, design: BootstrapDesignContext },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BootstrapDesignContext {
+    column_paired: bool,
+    grouped_rm: RepeatedMeasuresDesign,
 }
 
 #[derive(Clone)]
@@ -126,8 +133,9 @@ pub(crate) fn execute_monte_carlo_analysis(
     let Some(source_id) = existing.analysis.source_sheet_id.as_ref() else {
         return Err(MonteCarloExecError::Domain(String::from("Monte Carlo analysis is missing required source_sheet_id")));
     };
-    let generator = build_iteration_generator(doc, source_id, source_ds)?;
     let (chain_ids, scratch_template) = build_downstream_chain(doc, existing, mc)?;
+    let design = infer_bootstrap_design_context(doc, &chain_ids);
+    let generator = build_iteration_generator(doc, source_id, source_ds, design)?;
 
     let total_evals = mc.iterations.saturating_mul(chain_ids.len().max(1));
     if total_evals > MAX_MC_TOTAL_CHAIN_EVALS {
@@ -301,6 +309,7 @@ pub(crate) fn execute_monte_carlo_analysis(
     build_monte_carlo_result_sheet(
         existing,
         mc,
+        bootstrap_unit_checklist(&generator),
         &tracked,
         exclude_flagged,
         &MonteCarloCounts {
@@ -410,10 +419,164 @@ fn validate_hit_rules(rules: &[MonteCarloHitRule], scalar_count: usize) -> Resul
     Ok(())
 }
 
+fn infer_bootstrap_design_context(doc: &ProjectDocument, chain_ids: &[SheetId]) -> BootstrapDesignContext {
+    let mut column_paired = false;
+    let mut grouped_rm = RepeatedMeasuresDesign::None;
+    for cid in chain_ids {
+        let Some(rs) = doc.result_sheet(cid) else {
+            continue;
+        };
+        match &rs.analysis.kind {
+            AnalysisKind::TwoGroupComparison(tg)
+                if matches!(
+                    tg.method,
+                    TwoGroupMethod::PairedT
+                        | TwoGroupMethod::RatioPairedT
+                        | TwoGroupMethod::WilcoxonSignedRank
+                        | TwoGroupMethod::PairedSignTest
+                ) =>
+            {
+                column_paired = true;
+            }
+            AnalysisKind::BlandAltman(_) | AnalysisKind::PassingBablok(_) => {
+                column_paired = true;
+            }
+            AnalysisKind::OneWayAnova(ow)
+                if matches!(
+                    ow.method,
+                    OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } | OneWayMethod::Friedman
+                ) =>
+            {
+                column_paired = true;
+            }
+            AnalysisKind::FactorialAnova(fa) => {
+                grouped_rm = combine_rm_designs(grouped_rm, fa.repeated_measures);
+            }
+            AnalysisKind::MultipleRowTTests(mr)
+                if mr.paired || mr.lognormal_mode == LognormalRowTestMode::RatioPaired =>
+            {
+                grouped_rm = combine_rm_designs(grouped_rm, RepeatedMeasuresDesign::ColumnFactorMatched);
+            }
+            _ => {}
+        }
+    }
+    BootstrapDesignContext { column_paired, grouped_rm }
+}
+
+const fn combine_rm_designs(a: RepeatedMeasuresDesign, b: RepeatedMeasuresDesign) -> RepeatedMeasuresDesign {
+    match (a, b) {
+        (RepeatedMeasuresDesign::BothFactorsMatched, _) | (_, RepeatedMeasuresDesign::BothFactorsMatched) => {
+            RepeatedMeasuresDesign::BothFactorsMatched
+        }
+        (RepeatedMeasuresDesign::RowFactorMatched, RepeatedMeasuresDesign::ColumnFactorMatched)
+        | (RepeatedMeasuresDesign::ColumnFactorMatched, RepeatedMeasuresDesign::RowFactorMatched) => {
+            RepeatedMeasuresDesign::BothFactorsMatched
+        }
+        (RepeatedMeasuresDesign::None, other) | (other, RepeatedMeasuresDesign::None) => other,
+        (same, _) => same,
+    }
+}
+
+fn bootstrap_unit_checklist(generator: &IterationGenerator) -> Option<ChecklistItem> {
+    let IterationGenerator::BootstrapDataSheet { template_ds, design } = generator else {
+        return None;
+    };
+    let (status, metric, explanation) = match &template_ds.archetype {
+        TableArchetype::Column(_) => {
+            if design.column_paired {
+                (
+                    ChecklistStatus::Info,
+                    Some(String::from("Paired subject rows (Column)")),
+                    String::from("Bootstrap resamples whole subject rows across columns to preserve within-subject pairing."),
+                )
+            } else {
+                (
+                    ChecklistStatus::Info,
+                    Some(String::from("Independent group observations (Column)")),
+                    String::from("Bootstrap resamples active observations independently within each column."),
+                )
+            }
+        }
+        TableArchetype::Grouped(grp) => match design.grouped_rm {
+            RepeatedMeasuresDesign::None => {
+                let single_rep = grp.data_sets.iter().all(|c| c.subcolumn_count() <= 1);
+                if single_rep {
+                    (
+                        ChecklistStatus::Warn,
+                        Some(String::from("Within-cell replicates (Grouped, 1 replicate/cell)")),
+                        String::from(
+                            "Bootstrap resamples replicates within each row x column cell to preserve factor levels, but this table has at most one replicate per cell so cell-wise resamples have zero within-cell variance.",
+                        ),
+                    )
+                } else {
+                    (
+                        ChecklistStatus::Info,
+                        Some(String::from("Within-cell replicates (Grouped)")),
+                        String::from("Bootstrap resamples active replicates within each row x column cell, keeping all factor levels intact."),
+                    )
+                }
+            }
+            RepeatedMeasuresDesign::RowFactorMatched => (
+                ChecklistStatus::Info,
+                Some(String::from("Row-matched subjects (Grouped)")),
+                String::from("Bootstrap resamples whole subject subcolumns within each column group across all row levels."),
+            ),
+            RepeatedMeasuresDesign::ColumnFactorMatched => (
+                ChecklistStatus::Info,
+                Some(String::from("Column-matched subjects (Grouped)")),
+                String::from("Bootstrap resamples whole subject subcolumns within each row across column groups."),
+            ),
+            RepeatedMeasuresDesign::BothFactorsMatched => (
+                ChecklistStatus::Info,
+                Some(String::from("Doubly-matched subjects (Grouped)")),
+                String::from("Bootstrap resamples whole subject subcolumns jointly across every row and column factor level."),
+            ),
+        },
+        TableArchetype::PartsOfWhole(_) => (
+            ChecklistStatus::Info,
+            Some(String::from("Multinomial slice counts (PartsOfWhole)")),
+            String::from("Bootstrap resamples multinomial slice counts within each series, keeping all slice categories intact."),
+        ),
+        TableArchetype::Nested(_) => (
+            ChecklistStatus::Info,
+            Some(String::from("Two-stage units + replicates (Nested)")),
+            String::from("Bootstrap resamples biological units within each group first, then technical replicates within each drawn unit."),
+        ),
+        TableArchetype::Xy(_) => (
+            ChecklistStatus::Info,
+            Some(String::from("Paired (X, Y) rows (XY)")),
+            String::from("Bootstrap resamples paired (X, Y) observation rows jointly."),
+        ),
+        TableArchetype::MultipleVariables(_) => (
+            ChecklistStatus::Info,
+            Some(String::from("Subject rows (MultipleVariables)")),
+            String::from("Bootstrap resamples whole observation rows across all variables."),
+        ),
+        TableArchetype::Contingency(_) => (
+            ChecklistStatus::Info,
+            Some(String::from("Multinomial cell counts (Contingency)")),
+            String::from("Bootstrap draws multinomial counts across contingency table cells."),
+        ),
+        TableArchetype::Survival(_) => (
+            ChecklistStatus::Info,
+            Some(String::from("Subject event/censor rows (Survival)")),
+            String::from("Bootstrap resamples subject rows jointly across time and cohort indicators."),
+        ),
+    };
+    Some(ChecklistItem {
+        assumption: String::from("Bootstrap resampling unit"),
+        status,
+        diagnostic_metric: metric,
+        explanation,
+        remediation: None,
+    })
+}
+
 fn build_iteration_generator(
     doc: &ProjectDocument,
     source_id: &SheetId,
     resolved_source_ds: &DataSheet,
+    design: BootstrapDesignContext,
 ) -> Result<IterationGenerator, MonteCarloExecError> {
     if let Some(src_rs) = doc.result_sheet(source_id) {
         match &src_rs.analysis.kind {
@@ -434,7 +597,12 @@ fn build_iteration_generator(
             _ => {}
         }
     }
-    Ok(IterationGenerator::BootstrapDataSheet { template_ds: resolved_source_ds.clone() })
+    if resolved_source_ds.archetype.primary_subcolumn_mode().is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized) {
+        return Err(MonteCarloExecError::Domain(String::from(
+            "bootstrap resampling requires raw replicate observations; pre-summarized tables cannot be bootstrapped without raw data",
+        )));
+    }
+    Ok(IterationGenerator::BootstrapDataSheet { template_ds: resolved_source_ds.clone(), design })
 }
 
 fn resolve_sheet_table_for_mc(doc: &ProjectDocument, id: &SheetId) -> Result<DataSheet, MonteCarloExecError> {
@@ -501,19 +669,30 @@ fn generate_iteration_sheet(
             let res = execute_analysis_transform_cancellable(base_source_ds, &spec, &ctx, cancelled).map_err(map_mc_transform_err)?;
             res.analyzable_data.ok_or_else(|| MonteCarloExecError::Domain(String::from("random_sample transform emitted no analyzable_data")))
         }
-        IterationGenerator::BootstrapDataSheet { template_ds } => bootstrap_resample_datasheet(template_ds, iter_seed, cancelled),
+        IterationGenerator::BootstrapDataSheet { template_ds, design } => bootstrap_resample_datasheet(template_ds, *design, iter_seed, cancelled),
     }
 }
 
-fn bootstrap_resample_datasheet(template: &DataSheet, seed: u64, cancelled: Option<&AtomicBool>) -> Result<DataSheet, MonteCarloExecError> {
+fn bootstrap_resample_datasheet(
+    template: &DataSheet,
+    design: BootstrapDesignContext,
+    seed: u64,
+    cancelled: Option<&AtomicBool>,
+) -> Result<DataSheet, MonteCarloExecError> {
     check_cancelled(cancelled)?;
     let mut rng = DeterministicRng::from_seed(seed);
     let mut out = template.clone();
     match &mut out.archetype {
         TableArchetype::Xy(xy) => resample_xy_table(&mut rng, xy).map_err(MonteCarloExecError::Domain)?,
-        TableArchetype::Column(col) => resample_column_table(&mut rng, col),
-        TableArchetype::Grouped(grp) => resample_row_columns(&mut rng, &mut grp.row_titles, &mut grp.data_sets),
-        TableArchetype::PartsOfWhole(pow) => resample_row_columns(&mut rng, &mut pow.slice_labels, &mut pow.data_sets),
+        TableArchetype::Column(col) => {
+            if design.column_paired {
+                resample_column_paired(&mut rng, col).map_err(MonteCarloExecError::Domain)?;
+            } else {
+                resample_column_table(&mut rng, col);
+            }
+        }
+        TableArchetype::Grouped(grp) => resample_grouped_table(&mut rng, grp, design.grouped_rm),
+        TableArchetype::PartsOfWhole(pow) => resample_parts_of_whole_table(&mut rng, pow, cancelled)?,
         TableArchetype::Contingency(cont) => resample_contingency_table(&mut rng, cont, cancelled)?,
         TableArchetype::Survival(surv) => resample_survival_table(&mut rng, surv).map_err(MonteCarloExecError::Domain)?,
         TableArchetype::MultipleVariables(mv) => resample_mv_table(&mut rng, mv).map_err(MonteCarloExecError::Domain)?,
@@ -554,6 +733,35 @@ fn resample_xy_table(rng: &mut DeterministicRng, xy: &mut curvebook_doc::XyTable
     Ok(())
 }
 
+fn resample_column_paired(rng: &mut DeterministicRng, col: &mut curvebook_doc::ColumnTable) -> Result<(), String> {
+    let n_rows = col.row_count();
+    let active_rows: Vec<usize> = (0..n_rows)
+        .filter(|&r| {
+            col.data_sets
+                .iter()
+                .any(|ds_col| ds_col.cells.get(r).and_then(|row| row.first()).is_some_and(|c| !c.excluded && !c.is_empty()))
+        })
+        .collect();
+    if active_rows.is_empty() {
+        return Err(String::from("cannot bootstrap empty paired Column table"));
+    }
+    let orig_titles = col.row_titles.clone();
+    let orig_cols: Vec<Vec<Vec<Cell>>> = col.data_sets.iter().map(|c| c.cells.clone()).collect();
+    let picks = sample_bootstrap_indices(rng, active_rows.len());
+    for (slot, &pick_idx) in picks.iter().enumerate() {
+        let dst_r = active_rows[slot];
+        let src_r = active_rows[pick_idx];
+        if let (Some(dst), Some(src)) = (col.row_titles.get_mut(dst_r), orig_titles.get(src_r)) {
+            *dst = src.clone();
+        }
+        for (c_idx, ds_col) in col.data_sets.iter_mut().enumerate() {
+            if let (Some(dst), Some(src)) = (ds_col.cells.get_mut(dst_r), orig_cols.get(c_idx).and_then(|rows| rows.get(src_r))) {
+                *dst = src.clone();
+            }
+        }
+    }
+    Ok(())
+}
 fn resample_column_table(rng: &mut DeterministicRng, col: &mut curvebook_doc::ColumnTable) {
     for ds_col in &mut col.data_sets {
         let active_vals: Vec<Cell> = ds_col.cells.iter().filter_map(|r| r.first()).filter(|c| !c.excluded && !c.is_empty()).cloned().collect();
@@ -674,16 +882,16 @@ fn sample_binomial(rng: &mut DeterministicRng, n: u64, p_in: f64) -> u64 {
     (np + (np * q).sqrt() * rng.standard_normal()).round().clamp_or_lo(0.0, nf) as u64
 }
 
-fn resample_contingency_table(
+fn resample_multinomial_cols(
     rng: &mut DeterministicRng,
-    cont: &mut curvebook_doc::ContingencyTable,
+    cols: &mut [DataSetColumn],
     cancelled: Option<&AtomicBool>,
 ) -> Result<(), MonteCarloExecError> {
     // O(k) multinomial count resampling via sequential binomial conditional draws.
     let mut coords: Vec<(usize, usize)> = Vec::new();
     let mut weights: Vec<f64> = Vec::new();
     let mut total_n = 0_u64;
-    for (c_idx, col) in cont.data_sets.iter().enumerate() {
+    for (c_idx, col) in cols.iter().enumerate() {
         for (r_idx, row) in col.cells.iter().enumerate() {
             if let Some(v) = row.first().and_then(Cell::active_number)
                 && v >= 0.0
@@ -724,12 +932,31 @@ fn resample_contingency_table(
         remaining_w = (remaining_w - w).max(0.0);
     }
     for (&(c_idx, r_idx), &cnt) in coords.iter().zip(&counts) {
-        if let Some(cell) = cont.data_sets.get_mut(c_idx).and_then(|c| c.cells.get_mut(r_idx)).and_then(|r| r.first_mut()) {
+        if let Some(cell) = cols.get_mut(c_idx).and_then(|c| c.cells.get_mut(r_idx)).and_then(|r| r.first_mut()) {
             #[allow(clippy::cast_precision_loss)]
             {
                 *cell = Cell::number(cnt as f64);
             }
         }
+    }
+    Ok(())
+}
+
+fn resample_contingency_table(
+    rng: &mut DeterministicRng,
+    cont: &mut curvebook_doc::ContingencyTable,
+    cancelled: Option<&AtomicBool>,
+) -> Result<(), MonteCarloExecError> {
+    resample_multinomial_cols(rng, &mut cont.data_sets, cancelled)
+}
+
+fn resample_parts_of_whole_table(
+    rng: &mut DeterministicRng,
+    pow: &mut curvebook_doc::PartsOfWholeTable,
+    cancelled: Option<&AtomicBool>,
+) -> Result<(), MonteCarloExecError> {
+    for col in &mut pow.data_sets {
+        resample_multinomial_cols(rng, std::slice::from_mut(col), cancelled)?;
     }
     Ok(())
 }
@@ -777,36 +1004,149 @@ fn resample_mv_table(rng: &mut DeterministicRng, mv: &mut MultipleVariablesTable
 }
 
 fn resample_nested_table(rng: &mut DeterministicRng, nt: &mut curvebook_doc::NestedTable) {
+    // Two-stage hierarchical bootstrap: resample biological units (subcolumns) within each group
+    // first, then resample technical replicates within each drawn unit.
     for grp in &mut nt.groups {
-        let n = grp.cells.len();
-        if n == 0 {
+        let n_rows = grp.cells.len();
+        let n_units = grp.biological_unit_count();
+        if n_rows == 0 || n_units == 0 {
+            continue;
+        }
+        let active_units: Vec<usize> = (0..n_units)
+            .filter(|&u| grp.cells.iter().any(|row| row.get(u).is_some_and(|c| !c.excluded && !c.is_empty())))
+            .collect();
+        if active_units.is_empty() {
             continue;
         }
         let orig = grp.cells.clone();
-        let picks = sample_bootstrap_indices(rng, n);
-        for (dst_r, &src_r) in picks.iter().enumerate() {
-            if let (Some(dst), Some(src)) = (grp.cells.get_mut(dst_r), orig.get(src_r)) {
-                *dst = src.clone();
+        let unit_picks = sample_bootstrap_indices(rng, active_units.len());
+        for (slot, &unit_pick) in unit_picks.iter().enumerate() {
+            let dst_u = active_units[slot];
+            let src_u = active_units[unit_pick];
+            let mut active_rows = Vec::new();
+            for (r, row) in grp.cells.iter_mut().enumerate() {
+                if let (Some(dst), Some(src)) = (row.get_mut(dst_u), orig.get(r).and_then(|orow| orow.get(src_u))) {
+                    *dst = src.clone();
+                    if !dst.excluded && !dst.is_empty() {
+                        active_rows.push(r);
+                    }
+                }
+            }
+            if active_rows.len() <= 1 {
+                continue;
+            }
+            let drawn_reps: Vec<Cell> = active_rows.iter().filter_map(|&r| grp.cells.get(r).and_then(|row| row.get(dst_u)).cloned()).collect();
+            let rep_picks = sample_bootstrap_indices(rng, drawn_reps.len());
+            for (rep_slot, &rep_pick) in rep_picks.iter().enumerate() {
+                let r = active_rows[rep_slot];
+                if let (Some(dst), Some(src)) = (grp.cells.get_mut(r).and_then(|row| row.get_mut(dst_u)), drawn_reps.get(rep_pick)) {
+                    *dst = src.clone();
+                }
             }
         }
     }
 }
 
-fn resample_row_columns(rng: &mut DeterministicRng, row_titles: &mut [String], cols: &mut [DataSetColumn]) {
-    let n = cols.first().map_or(0, |c| c.cells.len());
-    if n == 0 {
-        return;
-    }
-    let orig_titles = row_titles.to_vec();
-    let orig_cols: Vec<Vec<Vec<Cell>>> = cols.iter().map(|c| c.cells.clone()).collect();
-    let picks = sample_bootstrap_indices(rng, n);
-    for (dst_r, &src_r) in picks.iter().enumerate() {
-        if let (Some(dst), Some(src)) = (row_titles.get_mut(dst_r), orig_titles.get(src_r)) {
-            *dst = src.clone();
+fn resample_grouped_table(rng: &mut DeterministicRng, grp: &mut curvebook_doc::GroupedTable, rm: RepeatedMeasuresDesign) {
+    match rm {
+        RepeatedMeasuresDesign::None => {
+            for ds_col in &mut grp.data_sets {
+                for row_cells in &mut ds_col.cells {
+                    let active_slots: Vec<usize> = row_cells
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(s, c)| (!c.excluded && !c.is_empty()).then_some(s))
+                        .collect();
+                    if active_slots.len() <= 1 {
+                        continue;
+                    }
+                    let orig: Vec<Cell> = active_slots.iter().filter_map(|&s| row_cells.get(s).cloned()).collect();
+                    let picks = sample_bootstrap_indices(rng, orig.len());
+                    for (slot, &pick) in picks.iter().enumerate() {
+                        let dst_s = active_slots[slot];
+                        if let (Some(dst), Some(src)) = (row_cells.get_mut(dst_s), orig.get(pick)) {
+                            *dst = src.clone();
+                        }
+                    }
+                }
+            }
         }
-        for (c_idx, col) in cols.iter_mut().enumerate() {
-            if let (Some(dst), Some(src)) = (col.cells.get_mut(dst_r), orig_cols.get(c_idx).and_then(|rows| rows.get(src_r))) {
-                *dst = src.clone();
+        RepeatedMeasuresDesign::RowFactorMatched => {
+            for ds_col in &mut grp.data_sets {
+                let n_sub = ds_col.subcolumn_count();
+                let active_subs: Vec<usize> = (0..n_sub)
+                    .filter(|&s| ds_col.cells.iter().any(|row| row.get(s).is_some_and(|c| !c.excluded && !c.is_empty())))
+                    .collect();
+                if active_subs.len() <= 1 {
+                    continue;
+                }
+                let orig = ds_col.cells.clone();
+                let picks = sample_bootstrap_indices(rng, active_subs.len());
+                for (slot, &pick) in picks.iter().enumerate() {
+                    let dst_s = active_subs[slot];
+                    let src_s = active_subs[pick];
+                    for (r, row) in ds_col.cells.iter_mut().enumerate() {
+                        if let (Some(dst), Some(src)) = (row.get_mut(dst_s), orig.get(r).and_then(|orow| orow.get(src_s))) {
+                            *dst = src.clone();
+                        }
+                    }
+                }
+            }
+        }
+        RepeatedMeasuresDesign::ColumnFactorMatched => {
+            let n_rows = grp.row_count();
+            let max_sub = grp.data_sets.iter().map(DataSetColumn::subcolumn_count).max().unwrap_or(0);
+            for r in 0..n_rows {
+                let active_subs: Vec<usize> = (0..max_sub)
+                    .filter(|&s| {
+                        grp.data_sets
+                            .iter()
+                            .any(|col| col.cells.get(r).and_then(|row| row.get(s)).is_some_and(|c| !c.excluded && !c.is_empty()))
+                    })
+                    .collect();
+                if active_subs.len() <= 1 {
+                    continue;
+                }
+                let orig_row: Vec<Vec<Cell>> = grp.data_sets.iter().map(|c| c.cells.get(r).cloned().unwrap_or_default()).collect();
+                let picks = sample_bootstrap_indices(rng, active_subs.len());
+                for (slot, &pick) in picks.iter().enumerate() {
+                    let dst_s = active_subs[slot];
+                    let src_s = active_subs[pick];
+                    for (c_idx, col) in grp.data_sets.iter_mut().enumerate() {
+                        if let (Some(dst), Some(src)) = (
+                            col.cells.get_mut(r).and_then(|row| row.get_mut(dst_s)),
+                            orig_row.get(c_idx).and_then(|row| row.get(src_s)),
+                        ) {
+                            *dst = src.clone();
+                        }
+                    }
+                }
+            }
+        }
+        RepeatedMeasuresDesign::BothFactorsMatched => {
+            let max_sub = grp.data_sets.iter().map(DataSetColumn::subcolumn_count).max().unwrap_or(0);
+            let active_subs: Vec<usize> = (0..max_sub)
+                .filter(|&s| {
+                    grp.data_sets
+                        .iter()
+                        .any(|col| col.cells.iter().any(|row| row.get(s).is_some_and(|c| !c.excluded && !c.is_empty())))
+                })
+                .collect();
+            if active_subs.len() <= 1 {
+                return;
+            }
+            let orig_cols: Vec<Vec<Vec<Cell>>> = grp.data_sets.iter().map(|c| c.cells.clone()).collect();
+            let picks = sample_bootstrap_indices(rng, active_subs.len());
+            for (slot, &pick) in picks.iter().enumerate() {
+                let dst_s = active_subs[slot];
+                let src_s = active_subs[pick];
+                for (c_idx, col) in grp.data_sets.iter_mut().enumerate() {
+                    for (r, row) in col.cells.iter_mut().enumerate() {
+                        if let (Some(dst), Some(src)) = (row.get_mut(dst_s), orig_cols.get(c_idx).and_then(|rows| rows.get(r)).and_then(|orow| orow.get(src_s))) {
+                            *dst = src.clone();
+                        }
+                    }
+                }
             }
         }
     }
@@ -1328,6 +1668,7 @@ fn summarize_distribution(values: &[f64]) -> Option<DistSummary> {
 fn build_monte_carlo_result_sheet(
     existing: &ResultSheet,
     mc: &MonteCarloSpec,
+    bootstrap_unit: Option<ChecklistItem>,
     tracked: &[ResolvedTrackedScalar],
     exclude_flagged: bool,
     counts: &MonteCarloCounts,
@@ -1450,6 +1791,9 @@ fn build_monte_carlo_result_sheet(
         explanation: String::from("Per-iteration seeds are deterministically derived from the master seed for reproducible simulations."),
         remediation: None,
     });
+    if let Some(item) = bootstrap_unit {
+        result.checklist.push(item);
+    }
     if exclude_flagged {
         let exclusion_note = if counts.excluded_flagged > 0 {
             format!(
