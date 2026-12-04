@@ -1230,6 +1230,7 @@ mod aud09_remediation_tests {
             "analysis.run",
             serde_json::json!({
                 "source_sheet_id": "ds-1",
+                "confidence_percent": 99.0,
                 "kind": custom_kind,
             }),
         )
