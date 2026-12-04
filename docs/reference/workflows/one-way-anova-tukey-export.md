@@ -50,7 +50,7 @@ Clean-room synthetic cytokine measurements (`pg/mL`, `n = 6` replicates per grou
 <!-- Verified GUI path: human_wf_19_24::wf24_human_significance_brackets_stars_and_axes, human_wf_44_50::wf50_human_compact_letter_display_piepho_svg_pdf_rgba -->
 
 1. With the results sheet open, choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Alt+P`).
-2. On the **Multiple Comparisons** tab, choose **Tukey HSD (all-pairwise equal variance)**.
+2. On the **Multiple Comparisons** tab, choose **Tukey HSD**.
 3. Click **OK**.
 
 **You should see:** a multiple-comparisons table with the mean difference, 95% confidence interval, and adjusted *P* value for every pair.
@@ -61,9 +61,9 @@ Clean-room synthetic cytokine measurements (`pg/mL`, `n = 6` replicates per grou
 
 Read the assumption banner at the top of the results sheet. It reports normality and equal-variance checks but never switches the test for you. Open **Analyze › Change Analysis Parameters…** again and pick the case that fits:
 
-- **Compare each dose with Vehicle only:** on **Multiple Comparisons**, choose **Dunnett (every group vs. control column)**.
+- **Compare each dose with Vehicle only:** on **Multiple Comparisons**, choose **Dunnett**.
 - **Group variances look unequal:** on **Experimental Design**, click **Welch**.
-- **Data are skewed or ordinal:** on **Experimental Design**, clear **Assume Gaussian (Parametric)**. Then, on **Multiple Comparisons**, choose **Dunn's rank-sum comparisons (nonparametric)**.
+- **Data are skewed or ordinal:** on **Experimental Design**, clear **Assume Gaussian (Parametric)**. Then, on **Multiple Comparisons**, choose **Dunn**.
 
 Click **OK**. **You should see:** the results sheet recalculated with the new method.
 

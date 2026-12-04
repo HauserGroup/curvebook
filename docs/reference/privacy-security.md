@@ -77,7 +77,7 @@ Step-by-step commands to check `SHA256SUMS.txt` and `gh attestation verify` agai
 
 CurveBook is an original, clean-room scientific software suite. Its statistical methods, nonlinear least-squares solvers, probability distributions, vector graphics renderers, container parsers, and UI components are written independently in Rust, based on peer-reviewed literature.
 
-Citations appear throughout the numerical modules, the [Analysis Kinds Registry](registry/tables.html#analysis-kinds), and the [Parametric Equations Registry](registry/equations.html). Results are validated against NIST StRD and open-source reference oracles. Automated checks (`cargo xtask brands`, `cargo xtask cleanroom`, `cargo xtask citations`) enforce the clean-room boundaries continuously. Code that reads and writes `.pzfx files` and `.prism files` is kept at the file-format import and export boundary.
+Citations appear throughout the numerical modules, the [Analysis Kinds Registry](registry/tables.html#analysis-kinds), and the [Parametric Equations Registry](registry/equations.html). Results are validated against NIST StRD and open-source reference oracles. Automated repository checks continuously enforce the clean-room, trademark, and citation rules ([Contributing](../../CONTRIBUTING.md)). Code that reads and writes `.pzfx files` and `.prism files` is kept at the file-format import and export boundary.
 
 ---
 

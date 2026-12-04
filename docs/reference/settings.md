@@ -13,7 +13,7 @@ The desktop app saves its settings in `preferences.json` (schema version 1, maxi
 | Key | JSON type | Allowed values |
 |---|---|---|
 | `version` | integer (`0` or `1`) | Schema version. Current releases write `1`. |
-| `locale` | string \| `null` | BCP-47 UI locale code (e.g., `"en"`, `"de"`, `"pt-BR"`, `"ar"`). |
+| `locale` | string \| `null` | BCP-47 UI locale code (e.g., `"en"`, `"de"`, `"pt-BR"`, `"ja"`). |
 | `theme` | string \| `null` | Desktop theme: `"light"`, `"dark"`, or `"high-contrast"`. |
 | `shortcuts` | object \| `null` | Map from command ID to key combination (e.g., `{"ui.gallery.toggle": "Ctrl+Alt+G"}`). |
 | `workspace_layout` | object \| `null` | Remembered pane visibility (`navigator_open`, `family_open`, `inspector_open`), collapsed rail state, and dock widths in logical points. Omitted when set to defaults. |
@@ -54,15 +54,15 @@ You can assign your own keyboard shortcuts to commands. Bindings follow these ru
 
 ## UI locales and Beta translation status (`[Draft]`) {#locales}
 
-Every supported BCP-47 locale has complete UI string coverage, with no missing keys (verified by `cargo xtask i18n-report`):
+Every active Beta UI locale has complete UI string coverage, with no missing keys (verified automatically across all translation keys):
 
 | Region or group | Locale codes | Script direction | Beta review status |
 |---|---|---|---|
 | English | `en` | LTR | Primary reviewed source (`English (en)`) |
 | Spanish, Danish | `es`, `da` | LTR | Native-speaker reviewed (`Español (es)`, `Dansk (da)`) |
-| Tier-1 scientific | `de`, `fr`, `ja`, `ko`, `pt-BR`, `zh-CN`, `zh-TW` | LTR | Marked `[Draft]` until native scientific review |
-| Tier-2 European | `it`, `nl`, `pl`, `ru`, `tr` | LTR | Marked `[Draft]` until native scientific review |
-| Right-to-left (RTL) | `ar`, `he` | RTL | Catalog and PDF/SVG BiDi ready; desktop GUI mirroring unscheduled (unlikely) |
+| Scientific (broad) | `de`, `fr`, `ja`, `ko`, `pt-BR`, `zh-CN`, `zh-TW` | LTR | Marked `[Draft]` until native scientific review |
+| European (additional) | `it`, `nl`, `pl`, `ru`, `tr` | LTR | Marked `[Draft]` until native scientific review |
+| Right-to-left (RTL) | `ar`, `he` | RTL | Catalog and PDF/SVG BiDi ready; excluded from the Beta desktop locale picker |
 
 - **`[Draft]` indicator:** Unreviewed non-English entries in the locale picker end with `[Draft]` (`<Autonym> (<code>) [Draft]`). The tag shows that the translation was machine-drafted and is waiting for native scientific review; reviewed locales (`en`, `es`, `da`) omit `[Draft]`.
 - **Locale normalization:** Regional variants map to supported tags, for example `en-US` → `en`, `zh-Hans` → `zh-CN`, `zh-Hant` → `zh-TW`, and `pt` → `pt-BR`. See [Localization Architecture](../localization.md).

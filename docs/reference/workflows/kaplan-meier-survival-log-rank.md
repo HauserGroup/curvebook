@@ -66,7 +66,7 @@ Clean-room synthetic preclinical survival cohort (`Survival Cohort`, Survival ta
 The number-at-risk table is shown under a survival graph by default.
 
 1. Open the survival graph from the Navigator and click **Format** on the toolbar.
-2. On the **Axes** tab, select **X** and set **Major tick interval** (for example `20` days).
+2. On the **Axes** tab, select **X** and set **Major Tick Interval** (for example `20` days).
 3. To mark median survival, select **Y**, open **Advanced**, and add an extra tick at `0.5` with a gridline and a label such as Median 50%.
 
 **You should see:** the X axis re-ticked and a labelled 50% reference line across the plot.

@@ -8,7 +8,7 @@ The [Parametric Equations Registry](registry/equations.html) has compact tables 
 
 ## Fitting methods and estimation objectives {#fitting-methods}
 
-Nonlinear regression fits a parametric model $y = f(x; \theta) + \varepsilon$ to the active (non-excluded) observations. You can run it with [`analyze.run`](../commands.md), `fit.run`, or `analysis.add` with `nonlinear`. The input can be raw replicates or [pre-summarized XY subcolumns](tables.md#subcolumn-modes) (`MeanSdN`, `MeanSemN`, `MeanCvN`). To fit only part of the predictor range, set optional bounds with `x_range_filter`.
+Nonlinear regression fits a parametric model $y = f(x; \theta) + \varepsilon$ to the active (non-excluded) observations. You can run it with [`analyze.run`](../commands.md), `fit.run`, or `analysis.add` with `nonlinear`. The input can be raw replicates or [pre-summarized XY subcolumns](tables.md#subcolumn-modes) (`Mean / SD / N`, `Mean / SEM / N`, or `Mean / %CV / N`). To fit only part of the predictor range, set optional bounds with `x_range_filter`.
 
 Choose the fitting method that matches your data:
 
@@ -91,9 +91,9 @@ Use weighting when the experimental scatter grows or shrinks systematically with
 
 If any weight is non-finite, has a zero denominator, or overflows, the fit stops with an `ImpossibleWeights` error.
 
-### Replicate summary subcolumns (`MeanSdN`, `MeanSemN`, `MeanCvN`)
+### Replicate summary subcolumns (`Mean / SD / N`, `Mean / SEM / N`, `Mean / %CV / N`)
 
-When an XY table uses a [pre-summarized subcolumn mode](tables.md#subcolumn-modes) (`MeanSdN`, `MeanSemN`, `MeanCvN`) and the fit uses neither explicit weights nor `observed_sd`, the solver reconstructs the exact replicate sufficient statistics from $(\text{mean}_i, \text{SD}_i, n_i)$:
+When an XY table uses a [pre-summarized subcolumn mode](tables.md#subcolumn-modes) (`mean_sd_n`, `mean_sem_n`, or `mean_cv_n`) and the fit uses neither explicit weights nor `observed_sd`, the solver reconstructs the exact replicate sufficient statistics from $(\text{mean}_i, \text{SD}_i, n_i)$:
 
 - Each row's weighted residual is scaled by $\sqrt{w_i \cdot n_i}$.
 - The total sample size is $N = n_1 + ... + n_M$.

@@ -12,12 +12,12 @@ Find the heading that matches what you see. Each entry names the likely cause an
 
 ### macOS warns that CurveBook cannot be opened {#macos-gatekeeper}
 
-**Cause:** Beta universal `.dmg` releases are signed with an Apple Developer ID and notarized. Gatekeeper usually warns only about a copy that reached your Mac another way, such as from unsigned local media.
+**Cause:** Beta universal `.dmg` releases are signed with an Apple Developer ID and notarized. Gatekeeper usually warns only about an unsigned local build or a quarantined copy carried over from another source.
 
 **Fix:**
 
 1. Verify the file's checksum and build attestation ([Verifying downloads step by step](#verify-download-steps)).
-2. Move **CurveBook.app** into `/Applications`.
+2. Move **CurveBook.app** into `/Applications`, then Control-click **CurveBook.app** and choose **Open** (or open **System Settings › Privacy & Security** and click **Open Anyway**). If you compiled an unsigned copy yourself, clear quarantine on the verified bundle with `xattr -dr com.apple.quarantine /Applications/CurveBook.app`.
 
 ### Terminal reports `command not found` for `curvebook-cli` on macOS {#macos-cli-path}
 
@@ -38,7 +38,7 @@ Find the heading that matches what you see. Each entry names the likely cause an
 
 **Cause:** In enforcement mode, Windows 11 Smart App Control blocks unsigned installers and offers no override.
 
-**Fix:** There is no workaround during Beta. Signed Windows installers or a signed Microsoft Store MSIX package will address this after Beta.
+**Fix:** There is no workaround during Beta. Windows Authenticode signing for the `.msi` installers is planned after Beta; Microsoft Store MSIX distribution remains unscheduled.
 
 ### The installer reports a duplicate installer scope {#windows-install-scope}
 
@@ -132,7 +132,7 @@ You see `min_font_size`, `hairline_stroke`, or `text_outside_canvas` warnings.
 
 **Cause:** Shrinking a figure for a narrow journal column also shrinks its labels and strokes.
 
-**Fix:** Run `graph.preflightCheck` to find the problems, or set the [page-layout resize mode](graphs.md#page-layouts) to `KeepTypographyPt`. That mode keeps labels at 5.0 pt or larger and strokes at 0.25 pt or thicker.
+**Fix:** Run `graph.preflightCheck` to find the problems, or configure [page-layout resizing](graphs.md#page-layouts) to lock typography and line weights at their exact point sizes rather than scaling proportionally. That keeps labels at 5.0 pt or larger and strokes at 0.25 pt or thicker.
 
 ### The desktop window fails with a GPU error {#gpu-graphics}
 
@@ -145,7 +145,7 @@ The error appears at startup or when you resize the window. Typical messages are
 1. Update your operating system or graphics drivers. On macOS, use a supported macOS release with native Metal acceleration; in a virtual machine, enable host 3D acceleration in the VM settings. On Windows and Linux, install current Vulkan, DirectX 12, or OpenGL drivers.
 2. From a terminal, try another graphics backend that your platform supports, or override the adapter check:
 
-   - macOS: CurveBook builds `wgpu` with the native Metal backend only. `WGPU_BACKEND=gl` is therefore unavailable on macOS, because `wgpu/angle` is not enabled. If your GPU or virtualized adapter is flagged as non-compliant, try:
+   - macOS: CurveBook uses the native Metal graphics backend on macOS, so OpenGL fallback (`WGPU_BACKEND=gl`) is unavailable there. If your GPU or virtualized adapter is flagged as non-compliant, try:
 
      ```sh
      WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1 curvebook
@@ -219,9 +219,8 @@ Note that `curvebook --headless-once` is a startup diagnostic, not a general hea
 
    You should see two JSON lines: an `initialize` result, in which `serverInfo.name` is `"curvebook"`, and a `tools/list` result. If this works, check your client's configuration file and protocol logs, and whether the client needs a full restart.
 5. Keep `stdout` clean. Any wrapper script must send startup banners and logs to `stderr`. Where possible, run the compiled binary directly.
-6. A source build fails on older Rust versions. Inside the repository, check `rustc --version` and `cargo --version`. Both must report `1.99.1` or newer ([development prerequisites](../development.md#prerequisites)).
 
-### Errors after the client connects {#mcp-errors-after-connect}
+### Error codes after the client connects {#mcp-errors-after-connect}
 
 | Symptom | Cause | Fix |
 |---|---|---|
@@ -265,49 +264,17 @@ Related behaviour:
 
 ---
 
-## Structured error codes {#error-codes}
+## Error codes and limits {#error-codes}
 
-Every validation, format, policy, solver, and I/O failure reports one of these `snake_case` error codes:
-
-| Code | Category | Typical cause |
-|---|---|---|
-| `bad_input` | Input | Invalid argument, syntax error, or out-of-range option |
-| `not_found` | State | Unknown sheet ID, checkpoint, column index, or equation ID |
-| `already_exists` | State | Duplicate sheet ID or checkpoint without `overwrite: true` |
-| `conflict` | State | The command is disabled in the current session, the request conflicts with the current state (for example, a result sheet that is no longer linked to its data), or a diagnostics-only policy refuses it |
-| `frozen_sheet` | State | Attempt to edit a locked data sheet |
-| `cycle_detected` | State | Circular reference in formulas, hooks, or linked regions |
-| `unsupported_format` | Format | Unrecognized file header or unsupported container format |
-| `unsupported_version` | Format | File, preferences, or plate-map version is newer than this release |
-| `corrupt_data` | Format | Malformed JSON/XML/ZIP data or failed CRC-32 check |
-| `io_error` | IO | Missing file, permission denied, or filesystem failure |
-| `path_escape` | Policy | Path traversal (`..`), external absolute path, or symlink that points outside the allowed folder |
-| `resource_limit` | Policy | Input, export, or formula exceeded a safety limit |
-| `solver_failed` | Compute | Non-convergence, zero variance, singular matrix, or invalid weights |
-| `insufficient_data` | Compute | Empty input, too few observations for `df`, or missing raw replicates |
-| `cancelled` | Compute | Operation cancelled through MCP or an engine cancellation token |
-| `internal_panic` | Internal | Unexpected internal fault, caught before it could crash CurveBook |
-| `internal_error` | Internal | Unclassified internal dispatch or serialization error |
-
-Error details and limits:
-
-- Unlocking sheets (`frozen_sheet`): Run `sheet.unfreeze` before you modify a locked data sheet.
-- Resource limits (`resource_limit`): Safety limits prevent runaway memory or disk use.
-  - Project archives are limited to 128 MiB, CSV files to 64 MiB, and sheets to 30 million cells.
-  - Raster exports are limited to 16,384 px per edge (67 million pixels in total).
-  - PDF exports are limited to 64 pages or 32 MiB.
-  - Formulas run with bounded step limits.
-- Missing replicates (`insufficient_data`): Some tests need raw replicate values. They cannot run when you have entered only summary columns (mean, SD/SEM, and N).
-- Version limits (`unsupported_version`): CurveBook supports project archives up to schema version 11, plate-map files up to version 1, and preferences files up to version 1.
-- Diagnostics-only policy (`conflict`): Assumption banners only report diagnostics. They reject requests for automatic remediation.
+Every validation, format, policy, solver, and I/O failure reports a stable `snake_case` error code. See the [Tables & Error Codes Registry](registry/tables.html#error-codes) for the full code list, [Control protocol and batch errors](automation/control-and-batch.md#error-codes) for wire payload fields, and [Files, import and export](files.md) for container and version limits (schema version 11 for projects, version 1 for `.cbplate` and `preferences.json`).
 
 ---
 
 ## Known issues and Beta scope {#known-issues}
 
 - Supported interfaces and verification: CurveBook supports the native desktop GUI (`curvebook`) alongside `curvebook-cli` and `curvebook-cli mcp`. For Beta, automated desktop interface suites verify workflows that use widgets, menus, dialogs, and the canvas. Recorded manual walkthroughs across operating systems are part of release verification for 1.0. FreeBSD (x86_64) is a Tier 2, CLI-only package with no desktop GUI.
-- Windows packages and signing: Beta does not include 32-bit Windows (x86) builds or portable `.zip` archives. The Windows x64 and ARM64 `.msi` installers are unsigned during Beta. Verify the checksums and build attestations before you click **More info** and **Run anyway** in SmartScreen. In enforcement mode, Windows 11 Smart App Control blocks unsigned installers until Windows code signing or Microsoft Store MSIX distribution is available. If you have an Alpha 32-bit copy, uninstall it manually before you install the 64-bit `.msi`.
-- Draft translations: Until native-speaker scientific review is finished, unreviewed non-English Beta interface languages show a `[Draft]` label in **View › Set UI Locale** (English, Spanish, and Danish are human-reviewed). The remaining draft languages are German, French, Italian, Dutch, Polish, Portuguese, Russian, Turkish, Japanese, Korean, and Simplified and Traditional Chinese.
+- Windows packages and signing: Beta does not include 32-bit Windows (x86) builds or portable `.zip` archives. The Windows x64 and ARM64 `.msi` installers are unsigned during Beta. Verify the checksums and build attestations before you click **More info** and **Run anyway** in SmartScreen. In enforcement mode, Windows 11 Smart App Control blocks unsigned installers until Windows Authenticode signing is enabled after Beta (Microsoft Store MSIX distribution remains unscheduled). If you have an Alpha 32-bit copy, uninstall it manually before you install the 64-bit `.msi`.
+- Draft translations: Until native-speaker scientific review is finished, unreviewed non-English Beta interface languages show a `[Draft]` label in **View › Set UI Locale** (English, Spanish, and Danish are human-reviewed). The 12 active Beta draft languages are German (`de`), French (`fr`), Italian (`it`), Dutch (`nl`), Polish (`pl`), Portuguese (`pt-BR`), Russian (`ru`), Turkish (`tr`), Japanese (`ja`), Korean (`ko`), Simplified Chinese (`zh-CN`), and Traditional Chinese (`zh-TW`).
 - Right-to-left interface languages: Full right-to-left mirroring of the desktop layout (for Arabic, Hebrew, Persian, and Urdu) is unscheduled and unlikely. CurveBook hides right-to-left languages in the language picker, and falls back to English if an existing preferences file requests one. Mathematical axes and formulas stay left-to-right.
 - A browser version of CurveBook is unscheduled.
 - No bundled binary fonts: CJK, RTL, and special scientific symbols depend on system TrueType and OpenType fonts, or on fonts you supply through `CURVEBOOK_FONTS_DIR` or `--ttf-font` ([Fonts](#fonts-and-rendering)).

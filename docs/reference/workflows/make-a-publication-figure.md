@@ -60,7 +60,7 @@ This guide reuses the two clean-room synthetic datasets from the previous guides
 
 1. Choose **Graph › Publication Preflight** and fix anything it reports, such as text that is too small or lines that are too thin to print.
 2. Choose **File › Export › Figure…**.
-3. Pick **PDF (Vector)** for journal upload or LaTeX, **SVG (Vector)** for further editing, or **PNG (Raster)** / **TIFF** with **Resolution (DPI)** set to 300–600 for Word or slides. Click **Export**.
+3. Pick **PDF (Vector)** for journal upload or LaTeX, **SVG (Vector)** for further editing, or **PNG (Raster)** / **TIFF (Deflate)** (or **TIFF (LZW)** / **TIFF (None)**) with **Resolution (DPI)** set to 300–600 for Word or slides. Click **Export**.
 
 **You should see:** a file at the final print size, ready to submit.
 

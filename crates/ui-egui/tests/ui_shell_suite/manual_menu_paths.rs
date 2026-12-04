@@ -2,11 +2,14 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use curvebook_ui_egui::dialogs_canvas::ANALYSIS_CATALOG;
+use curvebook_ui_egui::i18n::tr;
 use curvebook_ui_egui::{CuratedMenuNode, UiApp, curated_menu_bar};
 
 /// Non-menu-bar bold breadcrumb paths intentionally documented in `docs/reference/`
 /// (OS Settings paths and Welcome Hub screen actions rather than top-level app menus).
-const NON_MENU_BAR_PATHS: &[&str] = &["Settings › Apps › Installed apps", "Welcome › New Data Table", "Welcome › Reuse an Analysis"];
+const NON_MENU_BAR_PATHS: &[&str] =
+    &["Settings › Apps › Installed apps", "System Settings › Privacy & Security", "Welcome › New Data Table", "Welcome › Reuse an Analysis"];
 
 fn collect_curated_menu_paths(sections: &[curvebook_ui_egui::CuratedMenuSection]) -> BTreeSet<String> {
     fn visit(nodes: &[CuratedMenuNode], prefix: &mut Vec<String>, out: &mut BTreeSet<String>) {
@@ -90,10 +93,25 @@ fn extract_bold_menu_paths(md: &str) -> Vec<(usize, String)> {
     found
 }
 
-fn check_manual_menu_paths(rel_path: &str, md: &str, valid_paths: &BTreeSet<String>) -> (usize, Vec<String>) {
-    let extracted = extract_bold_menu_paths(md);
+fn extract_html_strong_menu_paths(html: &str) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    for (idx, line) in html.lines().enumerate() {
+        let mut rest = line;
+        while let Some((_, after_open)) = rest.split_once("<strong>") {
+            let Some((raw_inner, after_close)) = after_open.split_once("</strong>") else { break };
+            let inner = raw_inner.replace("&amp;", "&").trim().to_owned();
+            if !inner.contains('<') && inner.contains('›') {
+                found.push((idx + 1, inner));
+            }
+            rest = after_close;
+        }
+    }
+    found
+}
+
+fn check_extracted_menu_paths(rel_path: &str, extracted: &[(usize, String)], valid_paths: &BTreeSet<String>) -> Vec<String> {
     let mut errors = Vec::new();
-    for (line_no, path) in &extracted {
+    for (line_no, path) in extracted {
         if valid_paths.contains(path) || NON_MENU_BAR_PATHS.contains(&path.as_str()) {
             continue;
         }
@@ -106,6 +124,12 @@ fn check_manual_menu_paths(rel_path: &str, md: &str, valid_paths: &BTreeSet<Stri
             errors.push(format!("{rel_path}:{line_no}: unknown menu path `**{path}**` (valid `{top}` paths: {})", suggestions.join(" | ")));
         }
     }
+    errors
+}
+
+fn check_manual_menu_paths(rel_path: &str, md: &str, valid_paths: &BTreeSet<String>) -> (usize, Vec<String>) {
+    let extracted = extract_bold_menu_paths(md);
+    let errors = check_extracted_menu_paths(rel_path, &extracted, valid_paths);
     (extracted.len(), errors)
 }
 
@@ -161,14 +185,74 @@ fn manual_bold_menu_paths_match_curated_menu_tree() -> Result<(), String> {
         all_errors.extend(errs);
     }
 
-    assert!(total_checked >= 20, "expected >= 20 bold menu paths in docs/reference/**/*.md, found {total_checked}");
+    for file in ["index.html", "open-pzfx-files.html", "linux.html", "faq.html", "privacy.html", "pzfx-format-specification.html"] {
+        let html_path = repo_root.join("docs").join(file);
+        let html = fs::read_to_string(&html_path).map_err(|e| format!("failed to read docs/{file}: {e}"))?;
+        let extracted = extract_html_strong_menu_paths(&html);
+        total_checked += extracted.len();
+        all_errors.extend(check_extracted_menu_paths(&format!("docs/{file}"), &extracted, &valid_paths));
+    }
+
+    assert!(total_checked >= 20, "expected >= 20 bold menu paths in docs/reference/**/*.md and docs/*.html, found {total_checked}");
     if !all_errors.is_empty() {
         return Err(format!(
-            "Found {} menu-path mismatch(es) in docs/reference/**/*.md (checked {total_checked} bold paths across {} files):\n{}",
+            "Found {} menu-path mismatch(es) in docs (checked {total_checked} paths across {} markdown files + landing HTML):\n{}",
             all_errors.len(),
             md_files.len(),
             all_errors.join("\n")
         ));
+    }
+    Ok(())
+}
+
+#[test]
+fn manual_analyze_catalog_and_dialog_labels_match_ui() -> Result<(), String> {
+    let repo_root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).parent().and_then(Path::parent).ok_or("could not resolve workspace root from CARGO_MANIFEST_DIR")?;
+    let catalog_labels: BTreeSet<&str> = ANALYSIS_CATALOG.iter().map(|item| item.label).collect();
+
+    let using_app = fs::read_to_string(repo_root.join("docs/reference/using-the-app.md")).map_err(|e| e.to_string())?;
+    let mut arrow_lines_checked = 0usize;
+    for (idx, line) in using_app.lines().enumerate() {
+        if let Some((_, rhs)) = line.split_once("→")
+            && line.contains("**Analyze › Analyze…**")
+        {
+            arrow_lines_checked += 1;
+            let stop = rhs.split(';').next().unwrap_or(rhs).split(". ").next().unwrap_or(rhs);
+            let mut rest = stop;
+            while let Some((_, after)) = rest.split_once("**") {
+                let Some((bold, tail)) = after.split_once("**") else { break };
+                assert!(
+                    catalog_labels.contains(bold),
+                    "docs/reference/using-the-app.md:{}: bold Analyze catalog label `**{bold}**` not found in ANALYSIS_CATALOG",
+                    idx + 1
+                );
+                rest = tail;
+            }
+        }
+    }
+    assert!(arrow_lines_checked >= 2, "expected >= 2 Analyze arrow rows in using-the-app.md");
+
+    let concepts = fs::read_to_string(repo_root.join("docs/reference/concepts.md")).map_err(|e| e.to_string())?;
+    let nav_results = tr("en", "nav.results");
+    assert!(
+        concepts.contains(&format!("| **{nav_results}** |")) && !concepts.contains("| **Analyses** |"),
+        "docs/reference/concepts.md must use exact Navigator label `**{nav_results}**`"
+    );
+
+    let anova_wf = fs::read_to_string(repo_root.join("docs/reference/workflows/one-way-anova-tukey-export.md")).map_err(|e| e.to_string())?;
+    for key in ["stat_params.post_hoc.tukey", "stat_params.post_hoc.dunnett", "stat_params.post_hoc.dunn"] {
+        let label = tr("en", key);
+        assert!(anova_wf.contains(&format!("**{label}**")), "one-way-anova-tukey-export.md must cite exact UI label `**{label}**` ({key})");
+    }
+
+    let km_wf = fs::read_to_string(repo_root.join("docs/reference/workflows/kaplan-meier-survival-log-rank.md")).map_err(|e| e.to_string())?;
+    let tick_lbl = tr("en", "inspector.axes.major_tick_interval");
+    assert!(km_wf.contains(&format!("**{tick_lbl}**")), "kaplan-meier-survival-log-rank.md must cite exact UI label `**{tick_lbl}**`");
+
+    let fig_wf = fs::read_to_string(repo_root.join("docs/reference/workflows/make-a-publication-figure.md")).map_err(|e| e.to_string())?;
+    for fmt_lbl in ["PDF (Vector)", "SVG (Vector)", "PNG (Raster)", "TIFF (Deflate)"] {
+        assert!(fig_wf.contains(&format!("**{fmt_lbl}**")), "make-a-publication-figure.md must cite exact Export Figure label `**{fmt_lbl}**`");
     }
     Ok(())
 }

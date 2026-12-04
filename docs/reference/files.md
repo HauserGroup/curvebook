@@ -100,7 +100,7 @@ Recovery journal details:
 - **`.xlsx` workbooks (`table.importXlsx`):** CurveBook imports worksheet tables with bounded OOXML parsing (see [Tabular import options](tables.md#tabular-import-options)).
 - **`.pzfx` files (`table.importPzfx`):**
   - CurveBook imports all eight table archetypes from `<Table>`, `<HugeTable>`, and `<Table1024>` elements, and from XSLT-wrapped files.
-  - It preserves replicate, `MeanSd`/`MeanSem`, and parametric summary modes, and the Column asymmetric and quartile summary modes.
+  - It preserves replicate, **Mean / SD** / **Mean / SEM**, and parametric summary modes, and the Column asymmetric and quartile summary modes.
   - It also preserves rich text, the Unicode mapping of Symbol-font characters, row, column, and subcolumn titles, display decimals, `Excluded="1"` masks, floating notes, and info sheets, whether top-level or per table.
   - Legacy binary `.pzf` files are not supported. This includes `PCFF`-prefixed binary files that carry a `.pzfx` extension (observed in about 15–18% of public `.pzfx`-named files). These files fail with an error before XML decoding starts. Re-save them as XML `.pzfx` or `.prism` files before opening them.
 - **`.prism` files** (`table.importPrism`; data-only export via **File › Export › .prism file…**):

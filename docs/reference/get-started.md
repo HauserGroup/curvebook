@@ -67,7 +67,7 @@ FreeBSD has a command-line-only version without the desktop app. See [Where curv
 3. Change any value in the table. The results and the graph update right away.
 4. To save the graph for a paper or slide, choose **File › Export › Figure…**.
 
-The [desktop app overview](desktop-gui.md) shows the rest of the workspace.
+Continue with [Your first curve fit](desktop-gui.md) to walk through the rest of the workspace.
 
 ---
 
@@ -124,7 +124,7 @@ The DOI [`10.5281/zenodo.24687273`](https://doi.org/10.5281/zenodo.24687273) alw
 
 ## Next steps {#next-steps}
 
-- Take the [desktop app overview](desktop-gui.md).
+- Follow the [Your first curve fit](desktop-gui.md) tutorial.
 - Follow a worked example:
   - [Convert `.prism` and `.pzfx` files to CSV](workflows/convert-pzfx-files-to-csv.md)
   - [One-way ANOVA with Tukey, and exporting the results](workflows/one-way-anova-tukey-export.md)

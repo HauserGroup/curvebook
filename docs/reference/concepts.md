@@ -22,9 +22,9 @@ The navigator groups sheets into five sections:
 
 | Section | Role in the workspace |
 |---|---|
-| **Data** | Typed grids for the [eight table archetypes](tables.md#table-archetypes), with exclusions and calculated formulas. |
+| **Data** | Typed grids for the [eight Table Types](tables.md#table-archetypes), with exclusions and calculated formulas. |
 | **Info** | Free-form study notes and typed key/value constants for the experiment. |
-| **Analyses** | Statistical, transform, simulation, or curve-fitting results, each with one or more tabs. |
+| **Results** | Statistical, transform, simulation, or curve-fitting results, each with one or more tabs. |
 | **Graphs** | Publication figures that draw on data tables and add analysis overlays. |
 | **Layouts** | Physical pages that combine several panels: graphs, live tables, images, and badges. |
 
