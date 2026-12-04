@@ -1107,12 +1107,55 @@ fn rv93_global_fit_per_dataset_sy_x_uses_effective_dataset_df_not_total_k_free()
     };
     let fit = fit_with(model.as_ref(), &ds_10, &cfg);
     assert_eq!(fit.k_free, 10);
-    let exp_df_d = 10.0 - (3.0 + 1.0 / 3.0);
+    let exp_k_d = 3.0 + 1.0 / 3.0;
+    let exp_df_d = 10.0 - exp_k_d;
+    let mut sum_eff_k = 0.0;
+    let mut sum_eff_df = 0.0;
     for (d, ds_res) in fit.datasets.iter().enumerate() {
-        assert!((ds_res.sy_x - (ds_res.ss_residual / exp_df_d).sqrt()).abs() < 1e-12, "ds[{d}]");
+        assert!((ds_res.effective_k() - exp_k_d).abs() < 1e-12, "ds[{d}] eff k");
+        assert!((ds_res.effective_df_or() - exp_df_d).abs() < 1e-12, "ds[{d}] eff df");
+        assert!((ds_res.sy_x - (ds_res.ss_residual / ds_res.effective_df_or()).sqrt()).abs() < 1e-12, "ds[{d}]");
+        let exp_adj = 1.0 - (1.0 - ds_res.r_squared) * ((ds_res.n_obs - 1) as f64) / ds_res.effective_df_or();
+        assert!((ds_res.adj_r_squared - exp_adj).abs() < 1e-12, "ds[{d}] adj_r2");
+        sum_eff_k += ds_res.effective_k();
+        sum_eff_df += ds_res.effective_df_or();
     }
+    assert!((sum_eff_k - (fit.k_free as f64)).abs() < 1e-12);
+    assert!((sum_eff_df - (fit.df as f64)).abs() < 1e-12);
     assert!(fit.datasets[0].sy_x < fit.datasets[1].sy_x && fit.datasets[1].sy_x < fit.datasets[2].sy_x);
     assert!((fit.datasets[0].sy_x - fit.rsd).abs() > 0.1);
+
+    let sheet = DataSheet::new("rv93-cb072", "Shared GOF", TableArchetype::Xy({
+        let mut xy = XyTable::new(SubcolumnMode::Single, 3, xs_10.len()).unwrap();
+        for (r, &x) in xs_10.iter().enumerate() {
+            xy.set_x_cell(r, Cell::number(x)).unwrap();
+            for (d, ds) in ds_10.iter().enumerate() {
+                xy.data_sets[d].cells[r][0] = Cell::number(ds.points[r].y);
+            }
+        }
+        xy
+    })).unwrap();
+    let nl_res = exec_nl(
+        &sheet,
+        NonlinearFitSpec {
+            parameter_rules: vec![rule_shared_bounds("HillSlope", Some(1.2), Some(0.2), Some(5.0))],
+            emit_extra_gof: true,
+            ..nl_fast("log_agonist_vs_response_4pl")
+        },
+    );
+    let ds_gof = find_tab(&nl_res, "nonlinear_gof_per_dataset");
+    let eff_ks = tab_row(&nl_res, "nonlinear_gof_per_dataset", "Effective parameters (k)");
+    let eff_dfs = tab_row(&nl_res, "nonlinear_gof_per_dataset", "Degrees of Freedom");
+    let adj_r2s = tab_row(&nl_res, "nonlinear_gof_per_dataset", "Adjusted R squared");
+    let syxs = tab_row(&nl_res, "nonlinear_gof_per_dataset", "Sy.x");
+    assert_eq!(eff_ks.len(), 3);
+    for d in 0..3 {
+        assert_approx_eq(cell_num(&eff_ks[d]), exp_k_d, 1e-12, 1e-12, "sheet eff k");
+        assert_approx_eq(cell_num(&eff_dfs[d]), exp_df_d, 1e-12, 1e-12, "sheet eff df");
+        assert_approx_eq(cell_num(&syxs[d]), fit.datasets[d].sy_x, 1e-9, 1e-9, "sheet sy.x");
+        assert_approx_eq(cell_num(&adj_r2s[d]), fit.datasets[d].adj_r_squared, 1e-9, 1e-9, "sheet adj r2");
+    }
+    assert!(ds_gof.footnotes.iter().any(|f| f.contains("apportioned equally")));
 }
 
 #[test]

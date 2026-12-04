@@ -149,9 +149,14 @@ pub(in crate::solver) fn compute_r_squared(raw_rss: f64, tss: f64, n_obs: usize)
     if n_obs > 1 && tss > 0.0 && tss.is_finite() && raw_rss.is_finite() { 1.0 - raw_rss / tss } else { f64::NAN }
 }
 
+/// Adjusted coefficient of determination `1 - (1 - R^2) * (n - 1) / df` (`NaN` when `df <= 0` or `n <= 1`).
+pub(in crate::solver) fn compute_adj_r_squared_with_df(r_squared: f64, n_obs: usize, df: f64) -> f64 {
+    if n_obs > 1 && df > 0.0 && r_squared.is_finite() { 1.0 - (1.0 - r_squared) * ((n_obs - 1) as f64) / df } else { f64::NAN }
+}
+
 /// Adjusted coefficient of determination `1 - (1 - R^2) * (n - 1) / df` (`NaN` when `df == 0` or `n <= 1`).
 pub(in crate::solver) fn compute_adj_r_squared(r_squared: f64, n_obs: usize, df: usize) -> f64 {
-    if n_obs > 1 && df > 0 && r_squared.is_finite() { 1.0 - (1.0 - r_squared) * ((n_obs - 1) as f64) / (df as f64) } else { f64::NAN }
+    compute_adj_r_squared_with_df(r_squared, n_obs, df as f64)
 }
 
 /// Root-mean-square error `sqrt(rss / n)` (`NaN` when `n == 0` or `rss` invalid).

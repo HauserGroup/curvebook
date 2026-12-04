@@ -18,9 +18,9 @@ use crate::solver::fit::{finalize_fit_uncertainty, solve_lm_by_method};
 use crate::solver::identifiability;
 use crate::solver::identifiability::Assessment;
 use crate::solver::inference::{
-    ResidualDiagnosticsBundle, compute_adj_r_squared, compute_poisson_gof, compute_r_squared, compute_residual_diagnostics, compute_rmse,
-    compute_studentized_residuals, compute_weighted_gof, information_criteria_from_poisson_ll, poisson_information_criteria,
-    poisson_log_likelihood_from_obs, predicted_y_neg_log_weight_sum, rout_detect_outliers_mb2006,
+    ResidualDiagnosticsBundle, compute_adj_r_squared, compute_adj_r_squared_with_df, compute_poisson_gof, compute_r_squared,
+    compute_residual_diagnostics, compute_rmse, compute_studentized_residuals, compute_weighted_gof, information_criteria_from_poisson_ll,
+    poisson_information_criteria, poisson_log_likelihood_from_obs, predicted_y_neg_log_weight_sum, rout_detect_outliers_mb2006,
 };
 use crate::solver::irls::{fit_cauchy_irls, fit_cauchy_predicted_y_irls, fit_poisson_irls, fit_predicted_y_irls};
 use crate::solver::layout::{
@@ -182,7 +182,7 @@ pub(in crate::solver) fn fit_single_or_shared(
     } else {
         for (ds_local_idx, ds_res) in ds_results.iter_mut().enumerate() {
             ds_res.identifiability = unc.identifiability.fit.clone();
-            ds_res.adj_r_squared = compute_adj_r_squared(ds_res.r_squared, ds_res.n_obs, ds_res.df);
+            ds_res.adj_r_squared = compute_adj_r_squared_with_df(ds_res.r_squared, ds_res.n_obs, ds_res.effective_df_or());
             ds_res.rmse = compute_rmse(ds_res.ss_residual, ds_res.n_obs);
             if is_poisson {
                 let mut ds_obs_sub = Vec::new();
@@ -601,6 +601,8 @@ fn synthesize_failed_dataset_outcome(
         n_obs,
         k_free: p_d,
         df: 0,
+        effective_k_free: None,
+        effective_df: None,
         weighted_ss: f64::NAN,
         aic_c: None,
         bic: None,

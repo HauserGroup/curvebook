@@ -488,6 +488,13 @@ pub struct FittedDatasetResult {
     /// Residual degrees of freedom `n_obs.saturating_sub(k_free)` for this dataset.
     #[serde(default)]
     pub df: usize,
+    /// Exact effective parameter count $k_{\text{eff}, d}$ apportioning each globally shared parameter
+    /// equally ($1/m_s$) across its $m_s$ contributing datasets (`None` if unpopulated).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_k_free: Option<f64>,
+    /// Exact effective residual degrees of freedom $n_d - k_{\text{eff}, d}$ (`None` if unpopulated).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_df: Option<f64>,
     /// Objective value (weighted residual SS or Poisson deviance) for this dataset (`NaN` if unpopulated).
     #[serde(default = "default_nan_f64", deserialize_with = "deserialize_f64_or_nan")]
     pub weighted_ss: f64,
@@ -551,6 +558,18 @@ impl FittedDatasetResult {
     #[must_use]
     pub const fn is_converged_or_ambiguous(&self) -> bool {
         self.status.is_converged_or_ambiguous()
+    }
+
+    /// Exact effective parameter count for this dataset (fractional when sharing global parameters).
+    #[must_use]
+    pub fn effective_k(&self) -> f64 {
+        self.effective_k_free.unwrap_or(self.k_free as f64)
+    }
+
+    /// Exact effective residual degrees of freedom for this dataset (fractional when sharing global parameters).
+    #[must_use]
+    pub fn effective_df_or(&self) -> f64 {
+        self.effective_df.unwrap_or(self.df as f64)
     }
 }
 

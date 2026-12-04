@@ -261,6 +261,8 @@ pub(in crate::solver) fn fit_plot_function_only(
             n_obs: ds.points.len(),
             k_free: 0,
             df: ds.points.len(),
+            effective_k_free: Some(0.0),
+            effective_df: Some(ds.points.len() as f64),
             weighted_ss: ds_ss,
             aic_c: None,
             bic: None,

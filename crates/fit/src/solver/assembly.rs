@@ -631,6 +631,8 @@ pub(in crate::solver) fn assemble_dataset_results(
             n_obs: ds_n,
             k_free: k_eff_d.max(0.0).round() as usize,
             df: ds_df.max(0.0).round() as usize,
+            effective_k_free: Some(k_eff_d.max(0.0)),
+            effective_df: Some(ds_df.max(0.0)),
             weighted_ss: ds_weighted_ss,
             aic_c: None,
             bic: None,
