@@ -12,6 +12,8 @@
 //!   Comparison Perspective* (2nd ed.). Lawrence Erlbaum.
 //! - McCullagh, P., & Nelder, J. A. (1989). *Generalized Linear Models* (2nd ed.). Chapman &
 //!   Hall/CRC.
+//! - Fox, J. (2016). *Applied Regression Analysis and Generalized Linear Models* (3rd ed.). SAGE
+//!   Publications (Ch. 4, logarithmic and power predictor transformations).
 
 use curvebook_doc::{Cell, CellValue, FormulaTerm, ModelFormulaSpec, VariableColumn, VariableRole};
 use curvebook_math::linalg::matrix::MAX_MATRIX_ELEMENTS;
@@ -204,6 +206,29 @@ fn kronecker_columns(left: &[(String, Vec<f64>)], right: &[(String, Vec<f64>)]) 
     Ok(out)
 }
 
+fn compile_positive_log_term(
+    pred: &FormulaPredictorColumn<'_>,
+    n_rows: usize,
+    fn_label: &str,
+    err_name: &'static str,
+    transform: fn(f64) -> f64,
+) -> Result<(String, Vec<(String, Vec<f64>)>), StatsError> {
+    let FormulaPredictorColumn::Continuous { name, values } = *pred else {
+        return Err(StatsError::IncompatibleAnalysisSpec {
+            expected: "continuous predictor column for logarithmic formula term",
+        });
+    };
+    let mut transformed = Vec::with_capacity(n_rows);
+    for &v in values {
+        if !v.is_finite() || v <= 0.0 {
+            return Err(StatsError::InvalidParameter { name: err_name, value: v });
+        }
+        transformed.push(transform(v));
+    }
+    let label = format!("{fn_label}({name})");
+    Ok((label.clone(), vec![(label, transformed)]))
+}
+
 /// Compile a [`ModelFormulaSpec`] against typed predictor columns into a dense design matrix
 /// with deterministic column names and column-to-term span ranges (Wilkinson & Rogers 1973;
 /// Searle 1987; McCullagh & Nelder 1989).
@@ -310,6 +335,8 @@ pub fn compile_formula_design(
                 let label = format!("sqrt({name})");
                 (label.clone(), vec![(label, roots)])
             }
+            FormulaTerm::Ln(column) => compile_positive_log_term(get_pred(column)?, n_rows, "ln", "ln_term_value", f64::ln)?,
+            FormulaTerm::Log10(column) => compile_positive_log_term(get_pred(column)?, n_rows, "log10", "log10_term_value", f64::log10)?,
         };
 
         let col_count = expanded.len();
@@ -390,7 +417,7 @@ pub fn resolve_factorial_formula_subsets(
                 }
                 vec![fa, fb, fc]
             }
-            FormulaTerm::Power { .. } | FormulaTerm::Sqrt(_) => {
+            FormulaTerm::Power { .. } | FormulaTerm::Sqrt(_) | FormulaTerm::Ln(_) | FormulaTerm::Log10(_) => {
                 return Err(StatsError::IncompatibleAnalysisSpec {
                     expected: "categorical Main, Interaction2, or Interaction3 terms for factorial ANOVA formula",
                 });
@@ -402,6 +429,16 @@ pub fn resolve_factorial_formula_subsets(
         }
     }
     Ok(subsets)
+}
+
+/// Validate that every column referenced by `formula` appears in `allowed_columns` before solving.
+pub(crate) fn validate_formula_predictor_columns(formula: &ModelFormulaSpec, allowed_columns: &[usize]) -> Result<(), StatsError> {
+    for c in collect_formula_columns(formula) {
+        if !allowed_columns.contains(&c) {
+            return Err(StatsError::InvalidParameter { name: "formula_predictor_column", value: c as f64 });
+        }
+    }
+    Ok(())
 }
 
 /// Remap table-level column indices inside a [`ModelFormulaSpec`] into local
@@ -432,6 +469,8 @@ pub fn remap_formula_columns(formula: &ModelFormulaSpec, source_columns: &[usize
             FormulaTerm::Interaction3(a, b, c) => FormulaTerm::Interaction3(map_idx(a)?, map_idx(b)?, map_idx(c)?),
             FormulaTerm::Power { column, degree } => FormulaTerm::Power { column: map_idx(column)?, degree },
             FormulaTerm::Sqrt(a) => FormulaTerm::Sqrt(map_idx(a)?),
+            FormulaTerm::Ln(a) => FormulaTerm::Ln(map_idx(a)?),
+            FormulaTerm::Log10(a) => FormulaTerm::Log10(map_idx(a)?),
         };
         terms.push(mapped);
     }
@@ -449,7 +488,11 @@ pub fn collect_formula_columns(formula: &ModelFormulaSpec) -> Vec<usize> {
     };
     for &t in &formula.terms {
         match t {
-            FormulaTerm::Main(a) | FormulaTerm::Power { column: a, .. } | FormulaTerm::Sqrt(a) => push_unique(a),
+            FormulaTerm::Main(a)
+            | FormulaTerm::Power { column: a, .. }
+            | FormulaTerm::Sqrt(a)
+            | FormulaTerm::Ln(a)
+            | FormulaTerm::Log10(a) => push_unique(a),
             FormulaTerm::Interaction2(a, b) => {
                 push_unique(a);
                 push_unique(b);

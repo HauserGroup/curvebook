@@ -88,7 +88,10 @@ use crate::cox_ext::{
     parse_survival_status_with_policy, predict_cox_profile_survival,
 };
 use crate::error::StatsError;
-use crate::formula_design::{CategoricalCoding, FormulaPredictorColumn, collect_formula_columns, compile_formula_design, remap_formula_columns};
+use crate::formula_design::{
+    CategoricalCoding, FormulaPredictorColumn, collect_formula_columns, compile_formula_design, remap_formula_columns,
+    validate_formula_predictor_columns,
+};
 use crate::multiplicity::{MultiplicityProcedure, adjust_p_values, adjust_sidak};
 
 // ============================================================================
@@ -3424,7 +3427,10 @@ fn build_cox_design_subjects(
     }
 
     let mut primary_local = match formula {
-        Some(f) => remap_formula_columns(f, &pred_cols)?,
+        Some(f) => {
+            validate_formula_predictor_columns(f, &pred_cols)?;
+            remap_formula_columns(f, &pred_cols)?
+        }
         None => ModelFormulaSpec { include_intercept: false, terms: (0..pred_cols.len()).map(FormulaTerm::Main).collect() },
     };
     primary_local.include_intercept = false;
@@ -3434,6 +3440,7 @@ fn build_cox_design_subjects(
 
     let nested_local = nested_comparison
         .map(|nf| {
+            validate_formula_predictor_columns(nf, &pred_cols)?;
             let mut m = remap_formula_columns(nf, &pred_cols)?;
             m.include_intercept = false;
             if m.terms.is_empty() {

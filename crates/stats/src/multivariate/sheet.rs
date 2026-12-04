@@ -19,6 +19,8 @@
 //! - Barnard, J., & Rubin, D. B. (1999). Small-sample degrees of freedom with multiple imputation.
 //!   *Biometrika*, 86(4), 948-955.
 
+use std::sync::atomic::AtomicBool;
+
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, ChecklistStatus, ClusterDirection, ClusterDistance, ClusterLinkage, CorrelationMethod, DataSheet, KMeansAlgorithm,
     MultivariateSpec, ObservationAccounting, ObservationAccountingKind, PValueFormat, PcaRetentionRule, ResultCell, ResultSheet, ResultTabKind,
@@ -35,11 +37,12 @@ use super::clustering::{
     cophenetic_distance_matrix, count_distinct_by_dist, count_distinct_rows, cut_dendrogram, cut_dendrogram_at_height,
     hierarchical_clustering_from_dist, pairwise_distance_matrix, pairwise_distance_unchecked,
 };
-use super::correlation::correlation_matrix_with_method;
+use super::correlation::correlation_matrix_with_method_cancellable;
 use super::kmeans_consensus::{ConsensusOptimalKResult, consensus_optimal_k_with_fits, kmeans_feature_anova, kmeans_with_algorithm};
 use super::mice::mice_predictive_mean_matching;
 use super::pca::{compute_pca_extra_matrices, pca_analysis, select_pca_retained_components};
 use super::types::{KMeansResult, MultipleImputationConfig, MultipleImputationResult, PcaResult};
+use crate::CancellableStatsError;
 use crate::common::{
     append_ignored_text_checklist_and_footnote, build_tab, checklist_item, ci_cell, count_cell, enforce_summary_mode_matrix, finite_ci_cell,
     init_result_sheet, int_cell, is_ignored_non_numeric_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason,
@@ -54,10 +57,11 @@ fn run_correlation_matrix_branch(
     spec: &AnalysisSpec,
     method: CorrelationMethod,
     p_fmt: PValueFormat,
-) -> Result<(), StatsError> {
+    cancelled: Option<&AtomicBool>,
+) -> Result<(), CancellableStatsError> {
     let extracted = extract_optional_columns_with_accounting(sheet, &spec.selected_data_sets)?;
     let refs: Vec<(&str, &[Option<f64>])> = extracted.labels.iter().zip(extracted.cols.iter()).map(|(l, v)| (l.as_str(), v.as_slice())).collect();
-    let res = correlation_matrix_with_method(&refs, method)?;
+    let res = correlation_matrix_with_method_cancellable(&refs, method, cancelled)?;
 
     let tab_title = match method {
         CorrelationMethod::Pearson => "Pearson correlation matrix (r)",
@@ -72,13 +76,25 @@ fn run_correlation_matrix_branch(
         res.labels.clone(),
         res.r_matrix.iter().map(|row| row.iter().map(|&v| num_cell(v)).collect()).collect(),
     );
+    let alpha = spec.confidence_level.alpha();
+    let matrix_p_rows = |mat: &[Vec<f64>]| -> Vec<Vec<ResultCell>> {
+        mat.iter()
+            .enumerate()
+            .map(|(i, row)| {
+                row.iter()
+                    .enumerate()
+                    .map(|(j, &v)| if i == j || !v.is_finite() { ResultCell::Empty } else { p_cell_at_alpha(v, p_fmt, alpha) })
+                    .collect()
+            })
+            .collect()
+    };
     let mut tab_p = build_tab(
         "corr-matrix-p",
         "Correlation P values",
         ResultTabKind::ParametersAndConfidenceIntervals,
         res.labels.clone(),
         res.labels.clone(),
-        res.p_matrix.iter().map(|row| row.iter().map(|&v| p_cell_at_alpha(v, p_fmt, spec.confidence_level.alpha())).collect()).collect(),
+        matrix_p_rows(&res.p_matrix),
     );
     let mut tab_q = build_tab(
         "corr-matrix-fdr",
@@ -86,7 +102,15 @@ fn run_correlation_matrix_branch(
         ResultTabKind::MultipleComparisons,
         res.labels.clone(),
         res.labels.clone(),
-        res.fdr_q_matrix.iter().map(|row| row.iter().map(|&v| p_cell_at_alpha(v, p_fmt, spec.confidence_level.alpha())).collect()).collect(),
+        matrix_p_rows(&res.fdr_q_matrix),
+    );
+    let tab_n = build_tab(
+        "corr-matrix-n",
+        "Pairwise sample sizes (n)",
+        ResultTabKind::Diagnostics,
+        res.labels.clone(),
+        res.labels.clone(),
+        res.n_matrix.iter().map(|row| row.iter().map(|&n| count_cell(n)).collect()).collect(),
     );
     let p_vars = res.labels.len();
     let mut undefined_pairs = 0_usize;
@@ -105,7 +129,7 @@ fn run_correlation_matrix_branch(
         tab_p.footnotes.push(msg.clone());
         tab_q.footnotes.push(msg);
     }
-    out.tabs.extend([tab_r, tab_p, tab_q]);
+    out.tabs.extend([tab_r, tab_p, tab_q, tab_n]);
 
     let min_n = res.n_matrix.iter().flat_map(|r| r.iter()).copied().min().unwrap_or(0);
     out.checklist.push(checklist_item(
@@ -465,17 +489,40 @@ fn append_row_hierarchical_tabs(
 
 /// Execute a [`MultivariateSpec`] (`Pca`, `CorrelationMatrix`, or `Clustering`) on a `DataSheet`.
 pub fn run_multivariate_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mv_spec: &MultivariateSpec) -> Result<ResultSheet, StatsError> {
+    match run_multivariate_analysis_inner(sheet, spec, mv_spec, None) {
+        Ok(rs) => Ok(rs),
+        Err(CancellableStatsError::Stats(e)) => Err(e),
+        Err(CancellableStatsError::Cancelled) => Err(StatsError::EmptyInput),
+    }
+}
+
+/// Cooperative-cancellation variant of [`run_multivariate_analysis`].
+pub fn run_multivariate_analysis_cancellable(
+    sheet: &DataSheet,
+    spec: &AnalysisSpec,
+    mv_spec: &MultivariateSpec,
+    cancelled: Option<&AtomicBool>,
+) -> Result<ResultSheet, CancellableStatsError> {
+    run_multivariate_analysis_inner(sheet, spec, mv_spec, cancelled)
+}
+
+fn run_multivariate_analysis_inner(
+    sheet: &DataSheet,
+    spec: &AnalysisSpec,
+    mv_spec: &MultivariateSpec,
+    cancelled: Option<&AtomicBool>,
+) -> Result<ResultSheet, CancellableStatsError> {
     enforce_summary_mode_matrix(sheet, &AnalysisKind::Multivariate(mv_spec.clone()))?;
     let mut out = init_result_sheet(spec)?;
     let p_fmt = spec.p_value_format;
 
     match mv_spec {
         MultivariateSpec::CorrelationMatrix { spearman_rank, method } => {
-            run_correlation_matrix_branch(&mut out, sheet, spec, CorrelationMethod::resolve(*spearman_rank, *method), p_fmt)?;
+            run_correlation_matrix_branch(&mut out, sheet, spec, CorrelationMethod::resolve(*spearman_rank, *method), p_fmt, cancelled)?;
         }
         MultivariateSpec::Pca { standardize, parallel_analysis_seed, pcr_outcome_column, retention_rule, emit_extra_matrices } => {
             if let Some(outcome_col) = *pcr_outcome_column {
-                return run_pcr_branch(sheet, spec, *standardize, *parallel_analysis_seed, outcome_col, *retention_rule, *emit_extra_matrices);
+                return Ok(run_pcr_branch(sheet, spec, *standardize, *parallel_analysis_seed, outcome_col, *retention_rule, *emit_extra_matrices)?);
             }
             run_unsupervised_pca_branch(&mut out, sheet, spec, *standardize, *parallel_analysis_seed, *retention_rule, *emit_extra_matrices)?;
         }
@@ -493,18 +540,18 @@ pub fn run_multivariate_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mv_spec
             if let Some(k_max_req) = k_sweep_max
                 && *k_max_req < 2
             {
-                return Err(StatsError::InvalidParameter { name: "k_sweep_max", value: *k_max_req as f64 });
+                return Err(StatsError::InvalidParameter { name: "k_sweep_max", value: *k_max_req as f64 }.into());
             }
             if let Some(h) = cut_height
                 && (!h.is_finite() || *h < 0.0)
             {
-                return Err(StatsError::InvalidParameter { name: "cut_height", value: *h });
+                return Err(StatsError::InvalidParameter { name: "cut_height", value: *h }.into());
             }
             let extracted = extract_complete_matrix_rows_with_accounting(sheet, &spec.selected_data_sets)?;
             let (var_labels, obs_labels, rows) = (extracted.labels, extracted.obs_labels, extracted.rows);
             let n = rows.len();
             if n > MAX_CLUSTERING_N {
-                return Err(StatsError::InvalidParameter { name: "clustering_n", value: n as f64 });
+                return Err(StatsError::InvalidParameter { name: "clustering_n", value: n as f64 }.into());
             }
             let p = var_labels.len();
             let dist_metric = *distance;

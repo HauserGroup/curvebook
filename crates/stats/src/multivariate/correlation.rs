@@ -13,9 +13,14 @@
 //!   `doi:10.1093/biomet/30.1-2.81`.
 //! - Kendall, M. G. (1945). The treatment of ties in ranking problems. *Biometrika*, 33(3), 239-251.
 //!   `doi:10.1093/biomet/33.3.239`.
+//! - Knight, W. R. (1966). A computer method for calculating Kendall's tau with ungrouped data.
+//!   *Journal of the American Statistical Association*, 61(314), 436-439.
+//!   `doi:10.1080/01621459.1966.10480879`.
 //! - Benjamini, Y., & Hochberg, Y. (1995). Controlling the false discovery rate: A practical and
 //!   powerful approach to multiple testing. *Journal of the Royal Statistical Society B*, 57(1),
 //!   289-300.
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::CorrelationMethod;
 use curvebook_math::ConfidenceLevel;
@@ -25,6 +30,7 @@ use curvebook_math::special::ln_gamma;
 use curvebook_math::sum::pearson_r;
 
 use super::types::{CorrelationMatrixResult, CorrelationPairResult};
+use crate::CancellableStatsError;
 use crate::common::{rank_with_ties, validate_finite_slice};
 use crate::error::StatsError;
 use crate::multiplicity::adjust_benjamini_hochberg;
@@ -166,9 +172,62 @@ pub fn spearman_correlation(x: &[f64], y: &[f64]) -> Result<CorrelationPairResul
     Ok(CorrelationPairResult { r: rho, r_squared: rho * rho, ci: None, statistic: t_stat, df: Some(df), p_value: p_val, n })
 }
 
-/// Kendall's *tau_b* rank correlation with tie-adjusted asymptotic normal *p*-value.
-///
-/// Kendall (1938) *tau*, with the *tau_b* tie adjustment of Kendall (1945).
+fn merge_count_inversions(vals: &mut [f64], buf: &mut [f64]) -> u128 {
+    let n = vals.len();
+    if n <= 1 {
+        return 0;
+    }
+    let mid = n / 2;
+    let mut swaps = merge_count_inversions(&mut vals[..mid], &mut buf[..mid]) + merge_count_inversions(&mut vals[mid..], &mut buf[mid..]);
+    let (left, right) = vals.split_at(mid);
+    let (mut li, mut ri, mut oi) = (0_usize, 0_usize, 0_usize);
+    while li < left.len() && ri < right.len() {
+        if left[li] <= right[ri] {
+            buf[oi] = left[li];
+            li += 1;
+        } else {
+            buf[oi] = right[ri];
+            ri += 1;
+            swaps += (left.len() - li) as u128;
+        }
+        oi += 1;
+    }
+    if li < left.len() {
+        buf[oi..n].copy_from_slice(&left[li..]);
+    } else if ri < right.len() {
+        buf[oi..n].copy_from_slice(&right[ri..]);
+    }
+    vals.copy_from_slice(&buf[..n]);
+    swaps
+}
+
+/// Accumulate `(pair_ties, sum c(c-1)(2c+5), sum c(c-1)(c-2), sum c(c-1))` along a sorted slice.
+fn scan_sorted_tie_moments<T>(sorted: &[T], mut eq: impl FnMut(&T, &T) -> bool) -> (u128, f64, f64, f64) {
+    let n = sorted.len();
+    let mut pair_ties = 0_u128;
+    let (mut v_sum, mut t2_sum, mut t1_sum) = (0.0_f64, 0.0_f64, 0.0_f64);
+    let mut i = 0_usize;
+    while i < n {
+        let mut j = i + 1;
+        while j < n && eq(&sorted[i], &sorted[j]) {
+            j += 1;
+        }
+        let c = j - i;
+        if c >= 2 {
+            let cu = c as u128;
+            pair_ties += cu * (cu - 1) / 2;
+            let cf = c as f64;
+            v_sum += cf * (cf - 1.0) * (2.0 * cf + 5.0);
+            t2_sum += cf * (cf - 1.0) * (cf - 2.0);
+            t1_sum += cf * (cf - 1.0);
+        }
+        i = j;
+    }
+    (pair_ties, v_sum, t2_sum, t1_sum)
+}
+
+/// Kendall's *tau_b* rank correlation via Knight's (1966) `O(n log n)` merge-sort inversion count
+/// with exact joint tie-group accounting and Kendall (1945) / Kendall (1970) variance adjustment.
 pub fn kendall_tau_b(x: &[f64], y: &[f64]) -> Result<CorrelationPairResult, StatsError> {
     if x.len() != y.len() {
         return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: x.len(), actual: y.len() }));
@@ -179,57 +238,46 @@ pub fn kendall_tau_b(x: &[f64], y: &[f64]) -> Result<CorrelationPairResult, Stat
     if n < 3 {
         return Err(StatsError::InsufficientSampleSize { context: "Kendall tau-b correlation", required: 3, actual: n });
     }
-    let mut conc = 0.0_f64;
-    let mut disc = 0.0_f64;
-    let mut ties_x = 0.0_f64;
-    let mut ties_y = 0.0_f64;
-    for i in 0..n {
-        for j in (i + 1)..n {
-            if x[i] == x[j] && y[i] == y[j] {
-                ties_x += 1.0;
-                ties_y += 1.0;
-            } else if x[i] == x[j] {
-                ties_x += 1.0;
-            } else if y[i] == y[j] {
-                ties_y += 1.0;
-            } else if (x[i] > x[j]) == (y[i] > y[j]) {
-                conc += 1.0;
-            } else {
-                disc += 1.0;
-            }
-        }
+
+    let mut pairs: Vec<(f64, f64)> = x
+        .iter()
+        .zip(y.iter())
+        .map(|(&xv, &yv)| (if xv == 0.0 { 0.0 } else { xv }, if yv == 0.0 { 0.0 } else { yv }))
+        .collect();
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+
+    let (ties_x, vt, t2, t1) = scan_sorted_tie_moments(&pairs, |a, b| a.0 == b.0);
+    let (ties_xy, _, _, _) = scan_sorted_tie_moments(&pairs, |a, b| a.0 == b.0 && a.1 == b.1);
+
+    let mut ys: Vec<f64> = pairs.iter().map(|p| p.1).collect();
+    let mut buf = vec![0.0_f64; n];
+    let discordant = merge_count_inversions(&mut ys, &mut buf);
+    let (ties_y, vu, u2, u1) = scan_sorted_tie_moments(&ys, |a, b| *a == *b);
+
+    let nu = n as u128;
+    let n0 = nu * (nu - 1) / 2;
+    if ties_x >= n0 || ties_y >= n0 {
+        return Err(StatsError::ZeroVariance { context: "Kendall tau-b correlation" });
     }
-    let nf = n as f64;
-    let n0 = 0.5 * nf * (nf - 1.0);
-    let denom = ((n0 - ties_x) * (n0 - ties_y)).sqrt();
+    let denom = (((n0 - ties_x) as f64) * ((n0 - ties_y) as f64)).sqrt();
     if !(denom.is_finite() && denom > 0.0) {
         return Err(StatsError::ZeroVariance { context: "Kendall tau-b correlation" });
     }
-    let tau = ((conc - disc) / denom).clamp_or_lo(-1.0, 1.0);
+
+    // By inclusion-exclusion on all n*(n-1)/2 pairs:
+    // n0 = concordant + discordant + ties_x + ties_y - ties_xy => S = concordant - discordant.
+    let s_num = (n0 as i128) - (ties_x as i128) - (ties_y as i128) + (ties_xy as i128) - 2 * (discordant as i128);
+    let s_f = s_num as f64;
+    let tau = (s_f / denom).clamp_or_lo(-1.0, 1.0);
 
     // Tie-corrected variance for S = C - D (Kendall 1970).
-    let rx = rank_with_ties(x)?;
-    let ry = rank_with_ties(y)?;
-    let sum_t = |counts: &[usize]| -> (f64, f64, f64) {
-        let mut v = 0.0;
-        let mut s2 = 0.0;
-        let mut s1 = 0.0;
-        for &c in counts {
-            let cf = c as f64;
-            v += cf * (cf - 1.0) * (2.0 * cf + 5.0);
-            s2 += cf * (cf - 1.0) * (cf - 2.0);
-            s1 += cf * (cf - 1.0);
-        }
-        (v, s2, s1)
-    };
-    let (vt, t2, t1) = sum_t(&rx.tie_counts);
-    let (vu, u2, u1) = sum_t(&ry.tie_counts);
+    let nf = n as f64;
     let v0 = nf * (nf - 1.0) * (2.0 * nf + 5.0);
     let term1 = (v0 - vt - vu) / 18.0;
     let term2 = (t2 * u2) / (9.0 * nf * (nf - 1.0) * (nf - 2.0));
     let term3 = (t1 * u1) / (2.0 * nf * (nf - 1.0));
     let var_s = (term1 + term2 + term3).max(1e-12);
-    let z = (conc - disc) / var_s.sqrt();
+    let z = s_f / var_s.sqrt();
     let p_val = norm_two_sided_p(z);
 
     Ok(CorrelationPairResult { r: tau, r_squared: tau * tau, ci: None, statistic: z, df: None, p_value: p_val, n })
@@ -246,13 +294,26 @@ pub fn correlation_matrix(columns: &[(&str, &[Option<f64>])], spearman: bool) ->
 /// (`Pearson`, `Spearman`, or `KendallTauB`) with Benjamini–Hochberg FDR *q*-values across the
 /// upper triangle.
 pub fn correlation_matrix_with_method(columns: &[(&str, &[Option<f64>])], method: CorrelationMethod) -> Result<CorrelationMatrixResult, StatsError> {
+    match correlation_matrix_with_method_cancellable(columns, method, None) {
+        Ok(res) => Ok(res),
+        Err(CancellableStatsError::Stats(e)) => Err(e),
+        Err(CancellableStatsError::Cancelled) => Err(StatsError::EmptyInput),
+    }
+}
+
+/// Pairwise correlation matrix across columns using `method` with cooperative cancellation between pairs.
+pub(crate) fn correlation_matrix_with_method_cancellable(
+    columns: &[(&str, &[Option<f64>])],
+    method: CorrelationMethod,
+    cancelled: Option<&AtomicBool>,
+) -> Result<CorrelationMatrixResult, CancellableStatsError> {
     let p = columns.len();
     if p < 2 {
-        return Err(StatsError::InsufficientSampleSize { context: "correlation matrix variables", required: 2, actual: p });
+        return Err(StatsError::InsufficientSampleSize { context: "correlation matrix variables", required: 2, actual: p }.into());
     }
     let mut r_mat = vec![vec![1.0_f64; p]; p];
-    let mut p_mat = vec![vec![0.0_f64; p]; p];
-    let mut q_mat = vec![vec![0.0_f64; p]; p];
+    let mut p_mat = vec![vec![f64::NAN; p]; p];
+    let mut q_mat = vec![vec![f64::NAN; p]; p];
     let mut n_mat = vec![vec![0_usize; p]; p];
 
     let mut upper_pairs = Vec::new();
@@ -261,6 +322,9 @@ pub fn correlation_matrix_with_method(columns: &[(&str, &[Option<f64>])], method
     for i in 0..p {
         n_mat[i][i] = columns[i].1.iter().filter(|v| v.is_some_and(f64::is_finite)).count();
         for j in (i + 1)..p {
+            if cancelled.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Err(CancellableStatsError::Cancelled);
+            }
             let mut xs = Vec::new();
             let mut ys = Vec::new();
             for (&a, &b) in columns[i].1.iter().zip(columns[j].1.iter()) {

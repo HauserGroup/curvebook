@@ -455,7 +455,14 @@ fn r23_additive_extensions_preserve_v8_deserialization_and_round_trip() {
     // Rich R23 payloads round-trip cleanly through JSON.
     let formula = ModelFormulaSpec {
         include_intercept: true,
-        terms: vec![FormulaTerm::Main(1), FormulaTerm::Interaction2(1, 2), FormulaTerm::Power { column: 1, degree: 2 }, FormulaTerm::Sqrt(2)],
+        terms: vec![
+            FormulaTerm::Main(1),
+            FormulaTerm::Interaction2(1, 2),
+            FormulaTerm::Power { column: 1, degree: 2 },
+            FormulaTerm::Sqrt(2),
+            FormulaTerm::Ln(1),
+            FormulaTerm::Log10(2),
+        ],
     };
     let mut fit = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
     fit.relational_constraints.push(RelationalConstraint {
