@@ -1226,6 +1226,7 @@ pub(crate) fn apply_type_text_to_x_cell(
                     "row": x_row + dr,
                     "subcol": x_subcol + dc,
                     "value": parse_grid_scalar_value(token, &preset),
+                    "decimal_separator": preset.decimal_separator.to_string(),
                 }));
             }
             if cols.len() > avail_x_cols {
@@ -1300,6 +1301,7 @@ pub(crate) fn apply_type_text_to_x_cell(
             "row": x_row,
             "subcol": x_subcol,
             "value": scalar,
+            "decimal_separator": app.locale_preset.decimal_separator.to_string(),
         }),
     )?;
     let next_row = if commit_enter { x_row + 1 } else { x_row };

@@ -300,6 +300,7 @@ impl InlineEditorState {
                         "col": coord.col,
                         "subcol": coord.subcol,
                         "value": value,
+                        "decimal_separator": app.locale_preset.decimal_separator.to_string(),
                     }),
                 ))
             }
@@ -312,6 +313,7 @@ impl InlineEditorState {
                         "row": row,
                         "subcol": subcol,
                         "value": value,
+                        "decimal_separator": app.locale_preset.decimal_separator.to_string(),
                     }),
                 ))
             }

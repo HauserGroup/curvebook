@@ -45,6 +45,7 @@ use curvebook_ui_egui::egui_shell::transform_modals::TransformModalKind;
 use curvebook_ui_egui::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use curvebook_ui_egui::grid_view::{
     GridViewState, ImportOriginKind, ImportPasteWizardState, handle_grid_key_down, handle_grid_text_input, linked_region_for_cell_subcol,
+    parse_localized_number_input,
 };
 use curvebook_ui_egui::i18n::{CATALOG, EXTRA_SHARD_CATALOGS, LOCALES, all_keys, catalog_len, is_rtl_locale, missing_translations, tr};
 use curvebook_ui_egui::import_paste::commit_import_paste_dialog;
@@ -3550,10 +3551,7 @@ fn r10_8_w7_staged_i18n_all_locales_and_rtl_parity() -> TestRes {
 fn cb125_cb126_period_no_tab_paste_delimiter_and_typed_vs_pasted_locale_parity() -> TestRes {
     // CB-126: In period-decimal locale ("en"), pasting no-tab formatted/thousands-grouped numbers
     // keeps all values in one column (`delimiter: "\t"`) across both shortcut & GridPasteFromClipboard paths.
-    let (mut app, col_sid) = seed_column_app(
-        &[("A", &[0.0, 0.0, 0.0, 0.0, 0.0]), ("B", &[0.0, 0.0, 0.0, 0.0, 0.0]), ("C", &[0.0, 0.0, 0.0, 0.0, 0.0])],
-        ColumnDesignHint::UnpairedReplicates,
-    );
+    let (mut app, col_sid) = seed_column_app(&[("A", &[0.0; 9]), ("B", &[0.0; 9]), ("C", &[0.0; 9])], ColumnDesignHint::UnpairedReplicates);
     app.execute_command("table.clearCells", json!({ "sheet_id": col_sid.as_str(), "all": true })).map_err(err_s)?;
     app.set_locale("en");
     let stub = Arc::new(StubPlatformClipboardAdapter::new());
@@ -3582,34 +3580,76 @@ fn cb125_cb126_period_no_tab_paste_delimiter_and_typed_vs_pasted_locale_parity()
     let ds_en3 = ds(&app, col_sid.as_str())?;
     assert_eq!(ds_en3.cell(CellCoord::new(0, 1, 0)).map(|c| &c.value), Some(&CellValue::Text(String::from("1,23"))));
 
-    // CB-125: Typed vs pasted parity for `1,234,567` (EN), `*45,6` / `45,6*` / `1.234.567` / `- 1,5` (DE).
-    app.inline_editor
-        .begin(curvebook_ui_egui::InlineEditorTarget::GridCell { sheet_id: col_sid.clone(), coord: GridCellCoord::new(4, 0, 0) }, String::new());
-    app.inline_editor.buffer = String::from("1,234,567");
-    let mut ed = std::mem::take(&mut app.inline_editor);
-    let intent = ed.take_commit_intent(&app).ok_or("take_commit_intent")?;
-    assert_eq!(intent.command_id, "table.setCell");
-    app.execute_command(&intent.command_id, intent.params).map_err(err_s)?;
-    assert_eq!(cell_number(ds(&app, col_sid.as_str())?, 4, 0), Some(1234567.0));
+    // CB-125: Typed vs pasted parity across EVERY `LocalePreset::for_locale` preset for
+    // `100.000`, `1.234`, `1.234,5`, and `12.345.678` (plus exclusion/minus/non-3-digit dot guards).
+    for &loc in LOCALES {
+        assert_eq!(app.set_locale(loc), loc);
+        app.execute_command("table.clearCells", json!({ "sheet_id": col_sid.as_str(), "all": true })).map_err(err_s)?;
+        let preset = app.locale_preset.clone();
+        let is_comma = preset.decimal_separator == ',';
+        assert_eq!(preset.thousands_separator, is_comma.then_some('.'), "locale {loc} thousands_separator");
 
-    app.set_locale("de");
-    for (row, typed_tok) in [(0, "45,6*"), (1, "*12,5"), (2, "1.234.567"), (3, "- 1,5")] {
-        app.inline_editor.begin(
-            curvebook_ui_egui::InlineEditorTarget::GridCell { sheet_id: col_sid.clone(), coord: GridCellCoord::new(row, 2, 0) },
-            String::new(),
-        );
-        app.inline_editor.buffer = String::from(typed_tok);
-        let mut ed_de = std::mem::take(&mut app.inline_editor);
-        let intent = ed_de.take_commit_intent(&app).ok_or("take_commit_intent de")?;
-        app.execute_command(&intent.command_id, intent.params).map_err(err_s)?;
-    }
-    stub.seed_text("45,6*\n*12,5\n1.234.567\n- 1,5");
-    app.grid.select_single_sync(GridCellCoord::new(0, 1, 0));
-    let _ = key_down(&mut app, "v", cmd_key())?;
+        let expected_cells: Vec<(&str, Cell)> = if is_comma {
+            vec![
+                ("100.000", Cell::number(100_000.0)),
+                ("1.234", Cell::number(1_234.0)),
+                ("1.234,5", Cell::number(1_234.5)),
+                ("12.345.678", Cell::number(12_345_678.0)),
+            ]
+        } else {
+            vec![
+                ("100.000", Cell::number(100.0)),
+                ("1.234", Cell::number(1.234)),
+                ("1.234,5", Cell::text("1.234,5")),
+                ("12.345.678", Cell::text("12.345.678")),
+                ("1,234,567", Cell::number(1_234_567.0)),
+            ]
+        };
 
-    let ds_de = ds(&app, col_sid.as_str())?;
-    for row in 0..4 {
-        assert_eq!(ds_de.cell(CellCoord::new(row, 2, 0)), ds_de.cell(CellCoord::new(row, 1, 0)), "typed vs pasted mismatch at DE row {row}");
+        let mut tokens: Vec<&str> = expected_cells.iter().map(|(tok, _)| *tok).collect();
+        let mut all_expected: Vec<Cell> = expected_cells.iter().map(|(_, cell)| cell.clone()).collect();
+        if is_comma {
+            tokens.extend(["45,6*", "*12,5", "- 1,5"]);
+            all_expected.extend([Cell::excluded_number(45.6), Cell::excluded_number(12.5), Cell::number(-1.5)]);
+            assert_eq!(parse_localized_number_input("12.34", &preset), None, "non-3-digit dot must be Text in {loc}");
+            app.inline_editor.begin(
+                curvebook_ui_egui::InlineEditorTarget::GridCell { sheet_id: col_sid.clone(), coord: GridCellCoord::new(7, 2, 0) },
+                String::new(),
+            );
+            app.inline_editor.buffer = String::from("12.34");
+            let mut ed_txt = std::mem::take(&mut app.inline_editor);
+            let intent_txt = ed_txt.take_commit_intent(&app).ok_or("take_commit_intent 12.34")?;
+            assert_eq!(intent_txt.params.get("value"), Some(&json!("12.34")));
+            assert_eq!(intent_txt.params.get("decimal_separator"), Some(&json!(",")));
+        }
+
+        for (row, (&tok, exp_cell)) in tokens.iter().zip(all_expected.iter()).enumerate() {
+            if !exp_cell.excluded {
+                assert_eq!(parse_localized_number_input(tok, &preset), exp_cell.active_number(), "parse_localized_number_input {loc}:{tok}");
+            }
+            app.inline_editor.begin(
+                curvebook_ui_egui::InlineEditorTarget::GridCell { sheet_id: col_sid.clone(), coord: GridCellCoord::new(row, 2, 0) },
+                String::new(),
+            );
+            app.inline_editor.buffer = String::from(tok);
+            let mut ed = std::mem::take(&mut app.inline_editor);
+            let intent = ed.take_commit_intent(&app).ok_or("take_commit_intent")?;
+            assert_eq!(intent.command_id, "table.setCell");
+            assert_eq!(intent.params.get("decimal_separator"), Some(&json!(preset.decimal_separator.to_string())));
+            app.execute_command(&intent.command_id, intent.params).map_err(err_s)?;
+        }
+
+        stub.seed_text(tokens.join("\n"));
+        app.grid.select_single_sync(GridCellCoord::new(0, 1, 0));
+        assert_eq!(key_down(&mut app, "v", cmd_key())?.action, "shortcut:table.paste");
+
+        let ds_loc = ds(&app, col_sid.as_str())?;
+        for (row, (tok, exp_cell)) in tokens.iter().zip(all_expected.iter()).enumerate() {
+            let typed = ds_loc.cell(CellCoord::new(row, 2, 0));
+            let pasted = ds_loc.cell(CellCoord::new(row, 1, 0));
+            assert_eq!(typed, Some(exp_cell), "typed mismatch for {loc} token `{tok}` at row {row}");
+            assert_eq!(typed, pasted, "typed vs pasted mismatch for {loc} token `{tok}` at row {row}");
+        }
     }
     Ok(())
 }
