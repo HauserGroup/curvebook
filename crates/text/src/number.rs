@@ -310,13 +310,7 @@ fn format_decimal_value(value: f64, _sig_digits: usize, min_fixed_exp: i32, max_
     format_decimal_value_sig(value, 9, min_fixed_exp, max_fixed_exp, policy)
 }
 
-fn format_decimal_value_sig(
-    value: f64,
-    sig_frac_digits: usize,
-    min_fixed_exp: i32,
-    max_fixed_exp: i32,
-    policy: &LocaleNumberPolicy,
-) -> String {
+fn format_decimal_value_sig(value: f64, sig_frac_digits: usize, min_fixed_exp: i32, max_fixed_exp: i32, policy: &LocaleNumberPolicy) -> String {
     let is_neg = value.is_sign_negative();
     let abs = value.abs();
     let Some((digits, exp)) = decompose_scientific_abs_with_sig(abs, sig_frac_digits) else {

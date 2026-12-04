@@ -191,13 +191,8 @@ fn xy_series_shows_in_legend(spec: &SeriesSpec, data: &ExtractedXySeries) -> boo
 }
 
 fn collect_xy_legend_labels(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> Vec<String> {
-    let mut labels: Vec<String> = spec
-        .series
-        .iter()
-        .zip(extracted.iter())
-        .filter(|(s, d)| xy_series_shows_in_legend(s, d))
-        .map(|(_, d)| d.label.clone())
-        .collect();
+    let mut labels: Vec<String> =
+        spec.series.iter().zip(extracted.iter()).filter(|(s, d)| xy_series_shows_in_legend(s, d)).map(|(_, d)| d.label.clone()).collect();
     for d in extracted {
         let auto_shades = d
             .fitted_overlay
@@ -1121,10 +1116,7 @@ fn push_domain_omission_warning(warnings: &mut Vec<ChartWarning>, axis: &Segment
         };
         warnings.push(ChartWarning::new(code, format!("omitted {axis_label} coordinate {val} outside {scale:?} axis domain")));
     } else if axis.segments.windows(2).any(|w| val > w[0].domain_min.max(w[0].domain_max) && val < w[1].domain_min.min(w[1].domain_max)) {
-        warnings.push(ChartWarning::new(
-            "axis_break_gap_skipped",
-            format!("omitted {axis_label} coordinate {val} inside broken-axis gap"),
-        ));
+        warnings.push(ChartWarning::new("axis_break_gap_skipped", format!("omitted {axis_label} coordinate {val} inside broken-axis gap")));
     } else {
         warnings.push(ChartWarning::new(
             "axis_segment_out_of_range",

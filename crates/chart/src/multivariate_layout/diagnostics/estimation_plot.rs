@@ -162,11 +162,8 @@ fn lookup_result_sheet_bootstrap(
         return None;
     }
 
-    let (res_a, res_b) = if rs.analysis.selected_data_sets.len() >= 2 {
-        (rs.analysis.selected_data_sets[0], rs.analysis.selected_data_sets[1])
-    } else {
-        (0, 1)
-    };
+    let (res_a, res_b) =
+        if rs.analysis.selected_data_sets.len() >= 2 { (rs.analysis.selected_data_sets[0], rs.analysis.selected_data_sets[1]) } else { (0, 1) };
     let negate = match (ctrl_col, test_col) {
         (Some(c), Some(t)) if (t, c) == (res_a, res_b) => false,
         (Some(c), Some(t)) if (c, t) == (res_a, res_b) => true,
@@ -214,12 +211,7 @@ fn lookup_result_sheet_bootstrap(
         bias_correction_z0: None,
         acceleration_a: None,
     };
-    let density = (density_points.len() >= 2).then(|| BootstrapDensityCurve {
-        points: density_points,
-        bandwidth: 0.0,
-        support_min,
-        support_max,
-    });
+    let density = (density_points.len() >= 2).then(|| BootstrapDensityCurve { points: density_points, bandwidth: 0.0, support_min, support_max });
     Some(BootstrapDistributionResult { ci, density })
 }
 
@@ -237,8 +229,7 @@ struct BootstrapQuery<'a> {
 }
 
 fn resolve_bootstrap_distribution(q: &BootstrapQuery<'_>) -> Result<BootstrapDistributionResult, String> {
-    if let Some(found) =
-        lookup_result_sheet_bootstrap(q.linked_res, q.effect, q.is_lognormal, q.paired, q.ctrl_col, q.test_col, q.confidence, q.spec)
+    if let Some(found) = lookup_result_sheet_bootstrap(q.linked_res, q.effect, q.is_lognormal, q.paired, q.ctrl_col, q.test_col, q.confidence, q.spec)
     {
         return Ok(found);
     }
@@ -779,10 +770,7 @@ fn render_floating_difference_axis(
     });
 
     let policy = LocaleNumberPolicy::default();
-    let clean_vals: Vec<f64> = tick_vals
-        .iter()
-        .map(|&tv| if !is_ratio && tv.abs() < 1e-12 * d_span.max(1.0) { 0.0 } else { tv })
-        .collect();
+    let clean_vals: Vec<f64> = tick_vals.iter().map(|&tv| if !is_ratio && tv.abs() < 1e-12 * d_span.max(1.0) { 0.0 } else { tv }).collect();
     let rich_labels = format_tick_series_rich(&clean_vals, diff_scale, graph.spec.y_axis.tick_format, &policy);
     let mut max_lbl_w = 0.0_f64;
     for (clean_v, rich) in clean_vals.into_iter().zip(rich_labels) {
@@ -1161,10 +1149,7 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
                 diff_density = dist.density;
             }
             Err(reason) => {
-                warnings.push(ChartWarning::new(
-                    "estimation_bootstrap_degenerate",
-                    format!("bootstrap CI unavailable: {reason}"),
-                ));
+                warnings.push(ChartWarning::new("estimation_bootstrap_degenerate", format!("bootstrap CI unavailable: {reason}")));
             }
         }
     }
@@ -1174,10 +1159,7 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
             let zero_var_groups = obs_a.windows(2).all(|w| (w[0].value - w[1].value).abs() <= 1e-12)
                 && obs_b.windows(2).all(|w| (w[0].value - w[1].value).abs() <= 1e-12);
             if zero_var_groups {
-                warnings.push(ChartWarning::new(
-                    "estimation_bootstrap_degenerate",
-                    "zero-variance groups: confidence interval omitted",
-                ));
+                warnings.push(ChartWarning::new("estimation_bootstrap_degenerate", "zero-variance groups: confidence interval omitted"));
             }
         }
         warnings.push(ChartWarning::new(
@@ -1259,11 +1241,8 @@ fn compute_cumming_bounds(data: &CummingData) -> ((f64, f64), (f64, f64), String
     }
     let raw_span = raw_max - raw_min;
     let raw_pad = if raw_span > 1e-12 { raw_span * 0.12 } else { raw_min.abs().max(1.0) * 0.15 };
-    let raw_bounds = if data.is_lognormal {
-        ((raw_min / 1.15).max(1e-12), (raw_max * 1.15).max(raw_min * 1.25))
-    } else {
-        (raw_min - raw_pad, raw_max + raw_pad)
-    };
+    let raw_bounds =
+        if data.is_lognormal { ((raw_min / 1.15).max(1e-12), (raw_max * 1.15).max(raw_min * 1.25)) } else { (raw_min - raw_pad, raw_max + raw_pad) };
 
     let baseline = if data.is_lognormal { 1.0_f64 } else { 0.0_f64 };
     let mut eff_min = baseline;
@@ -1896,48 +1875,38 @@ fn build_cumming_contrasts(
 
         if ctx.is_lognormal && ctx.linked_res_opt.is_some() && ctx.linked_boot_spec.is_none() {
             let ratio_res = match ctx.linked_method {
-                Some(TwoGroupMethod::LognormalWelchT) => {
-                    lognormal_welch_t_test(&vals_test, &vals_ctrl, true, ctx.confidence).ok().map(|r| (r.geometric_mean_ratio, r.geometric_mean_ratio_ci))
-                }
-                Some(TwoGroupMethod::RatioPairedT) => {
-                    ratio_paired_t_test(&vals_test, &vals_ctrl, true, ctx.confidence).ok().map(|r| (r.geometric_mean_ratio, r.geometric_mean_ratio_ci))
-                }
-                _ => {
-                    lognormal_unpaired_t_test(&vals_test, &vals_ctrl, true, ctx.confidence).ok().map(|r| (r.geometric_mean_ratio, r.geometric_mean_ratio_ci))
-                }
+                Some(TwoGroupMethod::LognormalWelchT) => lognormal_welch_t_test(&vals_test, &vals_ctrl, true, ctx.confidence)
+                    .ok()
+                    .map(|r| (r.geometric_mean_ratio, r.geometric_mean_ratio_ci)),
+                Some(TwoGroupMethod::RatioPairedT) => ratio_paired_t_test(&vals_test, &vals_ctrl, true, ctx.confidence)
+                    .ok()
+                    .map(|r| (r.geometric_mean_ratio, r.geometric_mean_ratio_ci)),
+                _ => lognormal_unpaired_t_test(&vals_test, &vals_ctrl, true, ctx.confidence)
+                    .ok()
+                    .map(|r| (r.geometric_mean_ratio, r.geometric_mean_ratio_ci)),
             };
             if let Some((Some(est), ci_opt)) = ratio_res {
-                contrasts.push(CummingContrast {
-                    plot_group_idx: plot_idx,
-                    estimate: est,
-                    ci: ci_opt,
-                    density: None,
-                    color: groups[plot_idx].color,
-                });
+                contrasts.push(CummingContrast { plot_group_idx: plot_idx, estimate: est, ci: ci_opt, density: None, color: groups[plot_idx].color });
                 continue;
             }
         }
 
-        if ctx.is_hodges_lehmann && ctx.linked_res_opt.is_some() && ctx.linked_boot_spec.is_none() && effective_effect == EstimationEffectSize::MeanDifference {
+        if ctx.is_hodges_lehmann
+            && ctx.linked_res_opt.is_some()
+            && ctx.linked_boot_spec.is_none()
+            && effective_effect == EstimationEffectSize::MeanDifference
+        {
             let hl_res = match ctx.linked_method {
-                Some(TwoGroupMethod::WilcoxonSignedRank) => {
-                    wilcoxon_matched_pairs(&vals_test, &vals_ctrl, true, ctx.confidence, false)
-                        .ok()
-                        .map(|r| (r.hodges_lehmann_pseudomedian, r.hodges_lehmann_ci))
-                }
+                Some(TwoGroupMethod::WilcoxonSignedRank) => wilcoxon_matched_pairs(&vals_test, &vals_ctrl, true, ctx.confidence, false)
+                    .ok()
+                    .map(|r| (r.hodges_lehmann_pseudomedian, r.hodges_lehmann_ci)),
                 Some(TwoGroupMethod::MannWhitneyU) => {
                     mann_whitney_u(&vals_test, &vals_ctrl, true, ctx.confidence).ok().map(|r| (r.hodges_lehmann_diff, r.hodges_lehmann_ci))
                 }
                 _ => None,
             };
             if let Some((est, ci_opt)) = hl_res {
-                contrasts.push(CummingContrast {
-                    plot_group_idx: plot_idx,
-                    estimate: est,
-                    ci: ci_opt,
-                    density: None,
-                    color: groups[plot_idx].color,
-                });
+                contrasts.push(CummingContrast { plot_group_idx: plot_idx, estimate: est, ci: ci_opt, density: None, color: groups[plot_idx].color });
                 continue;
             }
         }

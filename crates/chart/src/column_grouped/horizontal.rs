@@ -10,9 +10,7 @@ use super::brackets_cld::{
 use super::items::{BeforeAfterBounds, render_before_after_connectors_oriented, render_single_item_oriented};
 use super::{ConnectorAxes, RenderedSlotBound, StackAccum, build_legend_items, collect_domain_values, extract_items, prepare_superimposed_items};
 use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PathCmd, PointPt, PositionedText, ScenePrimitive, StrokePaint, TextAnchor};
-use crate::xy::{
-    ChromeAxes, SegmentedAxis, primary_info_sheet_id, render_cartesian_chrome_full, render_legend_and_annotations_with_offset,
-};
+use crate::xy::{ChromeAxes, SegmentedAxis, primary_info_sheet_id, render_cartesian_chrome_full, render_legend_and_annotations_with_offset};
 
 #[derive(Debug, Clone)]
 pub(super) struct HorizontalSlotBound {

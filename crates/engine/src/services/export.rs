@@ -1384,10 +1384,8 @@ fn export_emf_artifact(
     check_cancelled(cancelled, context)?;
     let emf = encode_emf(&scene)?;
     let mut warnings = scene.warnings.clone();
-    let has_translucent_fill = scene
-        .primitives
-        .iter()
-        .any(|p| matches!(p, ScenePrimitive::Path { fill: Some(fill), .. } if fill.color.a > 0 && fill.color.a < 255));
+    let has_translucent_fill =
+        scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { fill: Some(fill), .. } if fill.color.a > 0 && fill.color.a < 255));
     if has_translucent_fill {
         warnings.push(ChartWarning::new(
             "emf_translucent_fill_flattened",

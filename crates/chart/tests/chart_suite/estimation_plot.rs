@@ -458,9 +458,7 @@ fn estimation_plot_verifies_ci_geometry_pairing_precedence_method_estimators_and
     assert!(sc_mv.warnings.iter().any(|w| w.code == "unmatched_mv_paired_observations_omitted"));
     assert_eq!(sc_mv.plotted_points.len(), 4, "unmatched S3 must be omitted from plotted points too");
     // Paired difference (S1: 13-10=3, S2: 15-12=3) -> Δ = 3 (Post - Pre, exact match by subject ID).
-    assert!(
-        sc_mv.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = 3 (Post \u{2212} Pre")))
-    );
+    assert!(sc_mv.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = 3 (Post \u{2212} Pre"))));
     assert!(!sc_mv.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("\u{0394} = -3 ("))));
 }
 
@@ -476,24 +474,9 @@ fn estimation_plot_cross_checks_ratio_nonparametric_oracles_and_missing_ci() {
     //   var.equal=FALSE: est = 1 / 0.703080611743226, 95% CI = (1 / 0.850825362908443, 1 / 0.580991550274721)
     //   paired=TRUE:     est = 1 / 0.703080611743225, 95% CI = (1 / 0.863133065405298, 1 / 0.572706997822069)
     let ratio_cases = [
-        (
-            TwoGroupMethod::LognormalUnpairedT,
-            false,
-            1.0 / 0.703_080_611_743_226,
-            (1.0 / 0.837_796_974_977_787, 1.0 / 0.590_026_416_152_117),
-        ),
-        (
-            TwoGroupMethod::LognormalWelchT,
-            false,
-            1.0 / 0.703_080_611_743_226,
-            (1.0 / 0.850_825_362_908_443, 1.0 / 0.580_991_550_274_721),
-        ),
-        (
-            TwoGroupMethod::RatioPairedT,
-            true,
-            1.0 / 0.703_080_611_743_225,
-            (1.0 / 0.863_133_065_405_298, 1.0 / 0.572_706_997_822_069),
-        ),
+        (TwoGroupMethod::LognormalUnpairedT, false, 1.0 / 0.703_080_611_743_226, (1.0 / 0.837_796_974_977_787, 1.0 / 0.590_026_416_152_117)),
+        (TwoGroupMethod::LognormalWelchT, false, 1.0 / 0.703_080_611_743_226, (1.0 / 0.850_825_362_908_443, 1.0 / 0.580_991_550_274_721)),
+        (TwoGroupMethod::RatioPairedT, true, 1.0 / 0.703_080_611_743_225, (1.0 / 0.863_133_065_405_298, 1.0 / 0.572_706_997_822_069)),
     ];
     for (method, paired, oracle_est, (oracle_lo, oracle_hi)) in ratio_cases {
         let sc = run_estimation_with_method(&ds, method, paired, None);
@@ -766,12 +749,7 @@ fn cb_065_cb_136_cb_137_cb_138_cb_161_estimation_direction_methods_pairing_and_l
     let sc_med = compile_graph(&gs_med, &doc_skew).expect("median diff");
     let (med_est, _) = extract_effect_val_and_ci(&sc_med, &a_skew, &b_skew, 3.0, false);
     assert!((med_est - 9.0).abs() < 1e-8, "expected sample median diff 9.0, got {med_est}");
-    assert!(
-        sc_med
-            .primitives
-            .iter()
-            .any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("Median difference")))
-    );
+    assert!(sc_med.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("Median difference"))));
 
     // CB-138: PairedRepeated mode on 2-group Unpaired data with paired_lines=false must still
     // compute paired mean diff and narrower paired CI matching paired_t_test(&b, &a).

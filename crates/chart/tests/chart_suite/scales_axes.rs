@@ -1889,21 +1889,15 @@ fn cb_083_axis_ticks_use_uniform_decimals_and_single_notation() {
     assert!(big_step.iter().skip(1).all(|s| s.contains('e')), "must not mix decimal and e-notation: {big_step:?}");
 
     // 3. Linear [0..0.00015] step 0.00005 -> single ScientificE notation with uniform 1 mantissa decimal.
-    let tiny_step: Vec<String> =
-        format_tick_series_rich(&[0.0, 0.00005, 0.00010, 0.00015], AxisScale::Linear, TickLabelFormat::Decimal, &policy)
-            .into_iter()
-            .map(|r| r.plain_text())
-            .collect();
+    let tiny_step: Vec<String> = format_tick_series_rich(&[0.0, 0.00005, 0.00010, 0.00015], AxisScale::Linear, TickLabelFormat::Decimal, &policy)
+        .into_iter()
+        .map(|r| r.plain_text())
+        .collect();
     assert_eq!(tiny_step, vec!["0", "5.0e\u{2212}5", "1.0e\u{2212}4", "1.5e\u{2212}4"]);
     assert!(tiny_step.iter().skip(1).all(|s| s.contains('e')), "must not mix e-notation and decimal: {tiny_step:?}");
 
     // 4. Log10 [1e-9..1e-3] -> every tick uses PowerOfTenSuperscript (`10^-3`, NOT `0.001`).
-    let log_ticks = format_tick_series_rich(
-        &[1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3],
-        AxisScale::Log10,
-        TickLabelFormat::Decimal,
-        &policy,
-    );
+    let log_ticks = format_tick_series_rich(&[1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3], AxisScale::Log10, TickLabelFormat::Decimal, &policy);
     assert!(log_ticks.iter().all(|r| r.spans.len() == 2 && r.spans[0].text == "10"), "expected uniform 10^k powers: {log_ticks:?}");
     let log_texts: Vec<String> = log_ticks.into_iter().map(|r| r.plain_text()).collect();
     assert!(!log_texts.iter().any(|s| s == "0.001"), "1e-3 must stay power-of-ten on 1e-9..1e-3 axis: {log_texts:?}");

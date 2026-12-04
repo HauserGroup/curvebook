@@ -240,16 +240,8 @@ fn plan_bottom_legend_layout(labels: &[String], canvas_w_pt: f64, avail_h_pt: f6
             } else {
                 max_box_w
             };
-            let cand = BottomLegendPlan {
-                cols: eff_cols,
-                col_w,
-                font_size,
-                row_line_h: line_h,
-                wrapped_lines: wrapped,
-                row_heights,
-                box_w,
-                box_h: total_h,
-            };
+            let cand =
+                BottomLegendPlan { cols: eff_cols, col_w, font_size, row_line_h: line_h, wrapped_lines: wrapped, row_heights, box_w, box_h: total_h };
             let fits_h = total_h <= avail_h_pt;
             let replace = best.as_ref().is_none_or(|prev| {
                 let prev_fits = prev.box_h <= avail_h_pt;
@@ -278,11 +270,7 @@ fn plan_bottom_legend_layout(labels: &[String], canvas_w_pt: f64, avail_h_pt: f6
 }
 
 fn expand_nonempty_labels<'a>(labels: impl IntoIterator<Item = &'a str>, doc: &ProjectDocument, info_id: Option<&SheetId>) -> Vec<String> {
-    labels
-        .into_iter()
-        .map(|l| resolve_template_hooks_with_info(l, doc, info_id))
-        .filter(|expanded| !expanded.trim().is_empty())
-        .collect()
+    labels.into_iter().map(|l| resolve_template_hooks_with_info(l, doc, info_id)).filter(|expanded| !expanded.trim().is_empty()).collect()
 }
 
 /// Measure the auto-placed legend box width (in points) for `labels` after expanding template hooks.
@@ -498,21 +486,25 @@ pub(crate) fn render_legend_with_placement(
             cur_y += row_ht;
         }
         if plan.font_size < LEGEND_FONT_SIZE_PT - 0.1 {
-            scene.warnings.push(ChartWarning::new(
-                "legend_text_shrunk",
-                format!("legend text scaled to {:.1} pt to fit canvas layout", plan.font_size),
-            ));
+            scene
+                .warnings
+                .push(ChartWarning::new("legend_text_shrunk", format!("legend text scaled to {:.1} pt to fit canvas layout", plan.font_size)));
         }
         if rects_intersect_strict(box_rect, scene.plot_rect_pt) {
-            scene.warnings.push(ChartWarning::new(
-                "legend_overlaps_plot",
-                "legend box overlaps plot area because canvas height cannot fit below-axis legend",
-            ));
+            scene
+                .warnings
+                .push(ChartWarning::new("legend_overlaps_plot", "legend box overlaps plot area because canvas height cannot fit below-axis legend"));
         }
         if box_rect.right() > scene.width_pt + 0.5 || box_rect.bottom() > scene.height_pt + 0.5 {
             scene.warnings.push(ChartWarning::new(
                 "legend_layout_overflow",
-                format!("legend box ({:.1}x{:.1} pt) extends outside canvas ({:.1}x{:.1} pt)", box_rect.right(), box_rect.bottom(), scene.width_pt, scene.height_pt),
+                format!(
+                    "legend box ({:.1}x{:.1} pt) extends outside canvas ({:.1}x{:.1} pt)",
+                    box_rect.right(),
+                    box_rect.bottom(),
+                    scene.width_pt,
+                    scene.height_pt
+                ),
             ));
         }
         return Some(box_rect);
@@ -555,16 +547,10 @@ pub(crate) fn render_legend_with_placement(
         }));
     }
     if font_size < LEGEND_FONT_SIZE_PT - 0.1 {
-        scene.warnings.push(ChartWarning::new(
-            "legend_text_shrunk",
-            format!("legend text scaled to {font_size:.1} pt to fit right gutter"),
-        ));
+        scene.warnings.push(ChartWarning::new("legend_text_shrunk", format!("legend text scaled to {font_size:.1} pt to fit right gutter")));
     }
     if legend.position_pt.is_none() && rects_intersect_strict(box_rect, scene.plot_rect_pt) {
-        scene.warnings.push(ChartWarning::new(
-            "legend_overlaps_plot",
-            "legend box overlaps plot area",
-        ));
+        scene.warnings.push(ChartWarning::new("legend_overlaps_plot", "legend box overlaps plot area"));
     }
     if box_rect.right() > scene.width_pt + 0.5 || box_rect.bottom() > scene.height_pt + 0.5 {
         scene.warnings.push(ChartWarning::new(

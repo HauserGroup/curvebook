@@ -2396,8 +2396,7 @@ fn cb_107_two_way_anova_brackets_target_simple_effects_and_skip_marginal_main_ef
         .iter()
         .filter_map(|p| match p {
             ScenePrimitive::Path { path, stroke: Some(_), fill: None, clip: None } if path.commands.len() == 4 => {
-                if let (curvebook_chart::PathCmd::MoveTo(p0), curvebook_chart::PathCmd::LineTo(p3)) =
-                    (path.commands[0], path.commands[3])
+                if let (curvebook_chart::PathCmd::MoveTo(p0), curvebook_chart::PathCmd::LineTo(p3)) = (path.commands[0], path.commands[3])
                     && (p0.y - p3.y).abs() < 1e-6
                 {
                     Some((p0.x.min(p3.x), p0.x.max(p3.x)))
@@ -2412,10 +2411,7 @@ fn cb_107_two_way_anova_brackets_target_simple_effects_and_skip_marginal_main_ef
 
     let mid_x = s_int.plot_rect_pt.x + 0.5 * s_int.plot_rect_pt.width;
     // R0 bars all sit left of mid_x; zero brackets may lie entirely inside the identical R0 half.
-    assert!(
-        !bracket_spans.iter().any(|&(_x0, x1)| x1 < mid_x),
-        "no bracket may span identical R0 cells left of mid_x={mid_x}: {bracket_spans:?}"
-    );
+    assert!(!bracket_spans.iter().any(|&(_x0, x1)| x1 < mid_x), "no bracket may span identical R0 cells left of mid_x={mid_x}: {bracket_spans:?}");
     // All 3 within-R1 brackets (A-B, A-C, B-C) must lie entirely in the R1 half (> mid_x).
     let r1_within_count = bracket_spans.iter().filter(|&&(x0, _)| x0 > mid_x).count();
     assert_eq!(r1_within_count, 3, "expected 3 within-R1 brackets right of mid_x={mid_x}: {bracket_spans:?}");
@@ -2454,10 +2450,7 @@ fn cb_158_retargeting_analysis_omits_live_brackets_and_cld_with_warning_preservi
         DataSheet::new(SheetId::new(id), id, TableArchetype::Column(t)).unwrap()
     };
 
-    let mut session = session_with(
-        "CB-158 Retarget",
-        vec![make_study("study-a", [10.0, 11.0, 12.0]), make_study("study-b", [50.0, 51.0, 52.0])],
-    );
+    let mut session = session_with("CB-158 Retarget", vec![make_study("study-a", [10.0, 11.0, 12.0]), make_study("study-b", [50.0, 51.0, 52.0])]);
 
     run_cmds(
         &mut session,
@@ -2465,10 +2458,19 @@ fn cb_158_retargeting_analysis_omits_live_brackets_and_cld_with_warning_preservi
             ("stats.run", json!({ "sheet_id": "res-a", "source_sheet_id": "study-a", "kind": "unpaired_t" })),
             ("graph.create", json!({ "sheet_id": "g-br", "data_sheet_id": "study-a", "kind": "column" })),
             ("graph.create", json!({ "sheet_id": "g-cld", "data_sheet_id": "study-a", "kind": "column" })),
-            ("graph.addComparisonBrackets", json!({ "sheet_id": "g-br", "result_sheet_id": "res-a", "group_a": "Control", "group_b": "Treatment", "label_mode": "stars" })),
-            ("graph.setCompactLetterDisplay", json!({ "sheet_id": "g-cld", "result_sheet_id": "res-a", "enabled": true, "pairwise_display_mode": "compact_letter_display_only" })),
+            (
+                "graph.addComparisonBrackets",
+                json!({ "sheet_id": "g-br", "result_sheet_id": "res-a", "group_a": "Control", "group_b": "Treatment", "label_mode": "stars" }),
+            ),
+            (
+                "graph.setCompactLetterDisplay",
+                json!({ "sheet_id": "g-cld", "result_sheet_id": "res-a", "enabled": true, "pairwise_display_mode": "compact_letter_display_only" }),
+            ),
             ("graph.create", json!({ "sheet_id": "g-custom", "data_sheet_id": "study-a", "kind": "column" })),
-            ("graph.addComparisonBrackets", json!({ "sheet_id": "g-custom", "result_sheet_id": "res-a", "group_a": "Control", "group_b": "Treatment", "label_mode": "Manual note" })),
+            (
+                "graph.addComparisonBrackets",
+                json!({ "sheet_id": "g-custom", "result_sheet_id": "res-a", "group_a": "Control", "group_b": "Treatment", "label_mode": "Manual note" }),
+            ),
         ],
     );
 
@@ -2511,10 +2513,7 @@ fn cb_158_retargeting_analysis_omits_live_brackets_and_cld_with_warning_preservi
             _ => None,
         })
         .collect();
-    assert!(
-        texts_custom_after.iter().any(|t| t == "Manual note"),
-        "deliberate custom bracket annotation must be preserved: {texts_custom_after:?}"
-    );
+    assert!(texts_custom_after.iter().any(|t| t == "Manual note"), "deliberate custom bracket annotation must be preserved: {texts_custom_after:?}");
 
     let scene_cld_after = compile_graph(gs(&session, "g-cld"), session.document()).unwrap();
     assert!(scene_cld_after.warnings.iter().any(|w| w.code == "mismatched_cld_source"));
@@ -2641,10 +2640,7 @@ fn cb_131_engine_rejects_reversed_and_overlapping_broken_axis_segments() {
                 }),
             )
             .expect_err("reversed or overlapping broken axis segments must be rejected");
-        assert!(
-            err.message().contains("segment 0") && err.message().contains("segment 1"),
-            "error must name both segments: {err:?}"
-        );
+        assert!(err.message().contains("segment 0") && err.message().contains("segment 1"), "error must name both segments: {err:?}");
     }
 }
 

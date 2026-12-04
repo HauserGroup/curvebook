@@ -19,8 +19,7 @@ use crate::scene::{
     ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PlottedPointMeta, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint,
 };
 use crate::xy::{
-    LegendItem, SegmentedAxis, format_point_value, primary_info_sheet_id, render_cartesian_chrome, render_legend_and_annotations,
-    stroke_with_dash,
+    LegendItem, SegmentedAxis, format_point_value, primary_info_sheet_id, render_cartesian_chrome, render_legend_and_annotations, stroke_with_dash,
 };
 
 #[derive(Debug, Clone)]

@@ -118,15 +118,8 @@ impl SegmentedAxis {
         let mut dummy = Vec::new();
         let mut out = Vec::new();
         for seg in &self.segments {
-            let (majors, _) = compute_segment_major_ticks_with_labels(
-                seg,
-                self.is_horizontal,
-                self.tick_angle_deg,
-                self.tick_format,
-                policy,
-                false,
-                &mut dummy,
-            );
+            let (majors, _) =
+                compute_segment_major_ticks_with_labels(seg, self.is_horizontal, self.tick_angle_deg, self.tick_format, policy, false, &mut dummy);
             for (_, _, rich) in majors {
                 out.push(rich.plain_text());
             }
@@ -287,11 +280,8 @@ pub(crate) fn summarize_subcells(
     }
     let raw: Vec<f64> = subcells.iter().filter_map(curvebook_doc::Cell::active_number).collect();
     let center = compute_central_tendency(&raw, summary, warnings)?;
-    let (lo, hi) = if let Some(eb) = error_spec {
-        compute_raw_error_bounds(&raw, center, summary, eb.metric, 0.05, warnings)
-    } else {
-        (center, center)
-    };
+    let (lo, hi) =
+        if let Some(eb) = error_spec { compute_raw_error_bounds(&raw, center, summary, eb.metric, 0.05, warnings) } else { (center, center) };
     Some((center, lo, hi))
 }
 
@@ -1009,8 +999,7 @@ fn emit_x_ticks(
     }
 
     for seg in &axis.segments {
-        let (majors, minors) =
-            compute_segment_major_ticks_with_labels(seg, true, axis.tick_angle_deg, axis.tick_format, policy, true, warnings);
+        let (majors, minors) = compute_segment_major_ticks_with_labels(seg, true, axis.tick_angle_deg, axis.tick_format, policy, true, warnings);
         if let Some((o0, o1)) = minor_span {
             for m in minors {
                 if let Some(x_pt) = seg.map_strict(m) {
@@ -1096,8 +1085,7 @@ fn emit_y_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
     }
 
     for seg in &axis.segments {
-        let (majors, minors) =
-            compute_segment_major_ticks_with_labels(seg, false, axis.tick_angle_deg, axis.tick_format, ctx.policy, true, warnings);
+        let (majors, minors) = compute_segment_major_ticks_with_labels(seg, false, axis.tick_angle_deg, axis.tick_format, ctx.policy, true, warnings);
         if let Some((o0, o1)) = minor_span {
             for m in minors {
                 if let Some(y_pt) = seg.map_strict(m) {

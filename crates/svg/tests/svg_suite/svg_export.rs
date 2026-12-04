@@ -238,11 +238,7 @@ fn clip_rects_nesting_and_deduplication() {
     validate_svg_structure(&svg).expect("balanced clip SVG");
 
     assert!(svg.contains("<defs>"));
-    let prefix = svg
-        .split("<clipPath id=\"")
-        .nth(1)
-        .and_then(|s| s.split("-clip-0\">").next())
-        .expect("prefixed clip-0");
+    let prefix = svg.split("<clipPath id=\"").nth(1).and_then(|s| s.split("-clip-0\">").next()).expect("prefixed clip-0");
     assert!(prefix.starts_with("cb-"), "expected cb-<hash> prefix, got {prefix}");
     assert!(svg.contains(&format!("<clipPath id=\"{prefix}-clip-0\">")));
     assert!(svg.contains(&format!("<clipPath id=\"{prefix}-clip-1\">")));
@@ -726,11 +722,7 @@ fn svg_resource_caps_stamp_dedup_and_crc32_collision_guard() {
     }
     let crc_svg = render_svg(&crc_scene, &opts).expect("render colliding SVG images");
     validate_svg_structure(&crc_svg).expect("valid svg");
-    let crc_prefix = crc_svg
-        .split("<symbol id=\"")
-        .nth(1)
-        .and_then(|s| s.split("-img-0\"").next())
-        .expect("prefixed img-0");
+    let crc_prefix = crc_svg.split("<symbol id=\"").nth(1).and_then(|s| s.split("-img-0\"").next()).expect("prefixed img-0");
     assert_eq!(crc_svg.matches(&format!("<symbol id=\"{crc_prefix}-img-")).count(), 2, "distinct images with identical CRC32 must NOT collide");
     assert!(crc_svg.contains(&format!("xlink:href=\"#{crc_prefix}-img-0\"")) && crc_svg.contains(&format!("xlink:href=\"#{crc_prefix}-img-1\"")));
 }

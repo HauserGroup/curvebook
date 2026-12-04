@@ -297,8 +297,5 @@ fn cb_141_cb_142_volcano_unadjusted_p_title_and_exact_two_fold_classification() 
     assert!(texts.iter().any(|t| t == "-log10(P)"), "unadjusted multiplicity must label '-log10(P)': {texts:?}");
     assert!(!texts.iter().any(|t| t == "-log10(adj. P)"), "must not falsely claim adj. P when multiplicity=None: {texts:?}");
     // CB-142: Exact two-fold Hit_2x (log2FC ~ 1.0) must be classified Up (Up (1), not Up (0)).
-    assert!(
-        texts.iter().any(|t| t == "Up (1)"),
-        "exact 2-fold change with P < 0.05 must classify as Up (1): {texts:?}"
-    );
+    assert!(texts.iter().any(|t| t == "Up (1)"), "exact 2-fold change with P < 0.05 must classify as Up (1): {texts:?}");
 }

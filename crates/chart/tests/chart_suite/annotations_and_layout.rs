@@ -1261,7 +1261,8 @@ fn cb_062_cb_123_cb_127_missing_tab_omission_orientation_and_literal_underscores
         col.data_sets[1].cells[r][0] = Cell::number(5.0 + (r as f64));
     }
     let ds = DataSheet::new(SheetId::new("ds-62"), "Underscore Data", TableArchetype::Column(col)).unwrap();
-    let tg_spec = AnalysisSpec::new(SheetId::new("res-62"), SheetId::new("ds-62"), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
+    let tg_spec =
+        AnalysisSpec::new(SheetId::new("res-62"), SheetId::new("ds-62"), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
     let mut res = ResultSheet::new(tg_spec).unwrap();
     res.status = ResultStatus::UpToDate;
     res.tabs = vec![ResultTab {

@@ -386,10 +386,7 @@ fn render_bar_item_oriented(
         && val_axis.segments.windows(2).any(|w| tip_data > w[0].domain_min.max(w[0].domain_max) && tip_data < w[1].domain_min.min(w[1].domain_max))
         && !scene.warnings.iter().any(|w| w.code == "axis_break_gap_skipped")
     {
-        scene.warnings.push(ChartWarning::new(
-            "axis_break_gap_skipped",
-            format!("bar value {tip_data} falls inside broken-axis gap"),
-        ));
+        scene.warnings.push(ChartWarning::new("axis_break_gap_skipped", format!("bar value {tip_data} falls inside broken-axis gap")));
     }
 
     let v0 = base_pv.min(tip_pv);
@@ -1006,14 +1003,10 @@ pub(crate) fn render_violin_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], c
     {
         let axis_min = val_axis.segments.iter().map(|s| s.domain_min.min(s.domain_max)).fold(f64::INFINITY, f64::min);
         let axis_max = val_axis.segments.iter().map(|s| s.domain_min.max(s.domain_max)).fold(f64::NEG_INFINITY, f64::max);
-        if (kde_lo < axis_min - 1e-6 || kde_hi > axis_max + 1e-6)
-            && !scene.warnings.iter().any(|w| w.code == "violin_tails_clamped")
-        {
+        if (kde_lo < axis_min - 1e-6 || kde_hi > axis_max + 1e-6) && !scene.warnings.iter().any(|w| w.code == "violin_tails_clamped") {
             scene.warnings.push(ChartWarning::new(
                 "violin_tails_clamped",
-                format!(
-                    "violin KDE tails [{kde_lo:.3}, {kde_hi:.3}] extend beyond axis range [{axis_min:.3}, {axis_max:.3}] and were clamped",
-                ),
+                format!("violin KDE tails [{kde_lo:.3}, {kde_hi:.3}] extend beyond axis range [{axis_min:.3}, {axis_max:.3}] and were clamped",),
             ));
         }
     }

@@ -11,9 +11,7 @@ use curvebook_math::SafeClamp;
 use curvebook_math::{AxisScale, LogitDomain};
 use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_text::number::AxisTickFormat;
-use curvebook_text::{
-    LocaleNumberPolicy, RichText, expand_template_hooks, format_axis_tick_series_with_options, measure_text_pt, parse_markup,
-};
+use curvebook_text::{LocaleNumberPolicy, RichText, expand_template_hooks, format_axis_tick_series_with_options, measure_text_pt, parse_markup};
 
 use super::MAX_TICKS_PER_SEGMENT;
 use super::mapping::{AxisMapping, scale_inverse, scale_transform};
@@ -183,11 +181,7 @@ pub(crate) fn compute_segment_major_ticks_with_labels(
 }
 
 fn tick_half_clearance_pt(label: &RichText, is_horizontal: bool, tick_angle_deg: f64) -> f64 {
-    if !is_horizontal || tick_angle_deg.abs() > 15.0 {
-        5.5
-    } else {
-        0.5 * measure_text_pt(label, 8.5).width_pt + 2.5
-    }
+    if !is_horizontal || tick_angle_deg.abs() > 15.0 { 5.5 } else { 0.5 * measure_text_pt(label, 8.5).width_pt + 2.5 }
 }
 
 fn thin_overlapping_major_ticks(mut items: Vec<(f64, f64, RichText)>, is_horizontal: bool, tick_angle_deg: f64) -> Vec<(f64, f64, RichText)> {
@@ -1023,9 +1017,7 @@ pub fn format_tick_series_rich(values: &[f64], scale: AxisScale, format: TickLab
     let sig_cap = if matches!(scale, AxisScale::Ln | AxisScale::Reciprocal) { Some(4) } else { None };
     match format {
         TickLabelFormat::Decimal | TickLabelFormat::Categorical(_) => {
-            if scale == AxisScale::Ln
-                && cleaned.iter().filter(|v| v.is_finite()).all(|&v| format_ln_epower_markup(v, policy).is_some())
-            {
+            if scale == AxisScale::Ln && cleaned.iter().filter(|v| v.is_finite()).all(|&v| format_ln_epower_markup(v, policy).is_some()) {
                 return cleaned
                     .iter()
                     .map(|&v| match format_ln_epower_markup(v, policy) {

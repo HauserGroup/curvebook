@@ -94,9 +94,7 @@ pub(super) fn count_active_brackets(graph: &GraphSheet, doc: &ProjectDocument, i
                 }) else {
                     return false;
                 };
-                if matches!(graph.spec.grouped_arrangement, GroupedArrangement::Stacked)
-                    && (items[pos_a].x_pos - items[pos_b].x_pos).abs() < 1e-6
-                {
+                if matches!(graph.spec.grouped_arrangement, GroupedArrangement::Stacked) && (items[pos_a].x_pos - items[pos_b].x_pos).abs() < 1e-6 {
                     return false;
                 }
             }
@@ -261,12 +259,7 @@ fn resolve_bracket_slot_indices<T>(
     Ok((pos_a, pos_b))
 }
 
-fn find_ungrouped_slot_for_record<T>(
-    slice: &[T],
-    group_idx: usize,
-    label: &str,
-    meta: &impl Fn(&T) -> SlotIdentity<'_>,
-) -> Option<usize> {
+fn find_ungrouped_slot_for_record<T>(slice: &[T], group_idx: usize, label: &str, meta: &impl Fn(&T) -> SlotIdentity<'_>) -> Option<usize> {
     let needle = label.trim();
     if !needle.is_empty() {
         if let Some(pos) = slice.iter().position(|item| {

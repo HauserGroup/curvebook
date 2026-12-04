@@ -854,10 +854,7 @@ fn cb_128_cb_129_cb_130_qq_parity_forest_ratio_log10_intercept_and_diagnostic_ti
     }
 
     // CB-130: ROC and BlandAltman from Column table also populate X-axis titles when empty.
-    for (kind, expected_x) in [
-        (DiagnosticPlotKind::RocCurve, "1 - Specificity (FPR)"),
-        (DiagnosticPlotKind::BlandAltman, "Average of Methods"),
-    ] {
+    for (kind, expected_x) in [(DiagnosticPlotKind::RocCurve, "1 - Specificity (FPR)"), (DiagnosticPlotKind::BlandAltman, "Average of Methods")] {
         let mut gs_d = GraphSheet::new_uninitialized_for_data(SheetId::new("g-diag-title"), &ds)?;
         gs_d.spec.kind = GraphKind::Diagnostic(kind);
         gs_d.spec.x_axis.title.clear();

@@ -2547,10 +2547,7 @@ fn cb_061_fit_summary_skips_retargeted_overlay_from_other_data_sheet() -> TestRe
     let opts = CompileOptions { fit_summary: FitSummarySpec { enabled: true, ..FitSummarySpec::default() } };
     let scene = compile_graph_with_options(&gs, &doc, &opts)?;
     assert!(scene.warnings.iter().any(|w| w.code == "mismatched_fitted_curve_source"), "warnings: {:?}", scene.warnings);
-    assert!(
-        extract_fit_summary_entries(&gs, &doc, 4).is_empty(),
-        "fit summary entries must omit retargeted/mismatched overlay"
-    );
+    assert!(extract_fit_summary_entries(&gs, &doc, 4).is_empty(), "fit summary entries must omit retargeted/mismatched overlay");
     Ok(())
 }
 
@@ -2657,9 +2654,10 @@ fn cb_108_geometric_mean_sd_and_median_ci_error_bars() -> TestResult {
     doc_med.add_graph_sheet(gs_ci.clone())?;
     let sc_ci = compile_graph(&gs_ci, &doc_med)?;
     assert!(sc_ci.warnings.is_empty(), "median 95% CI should not warn: {:?}", sc_ci.warnings);
-    let has_ci_caps = sc_ci.primitives.iter().any(|p| {
-        matches!(p, ScenePrimitive::Path { stroke: Some(st), clip: Some(_), .. } if st.color == Rgba8::rgb(25, 25, 25))
-    });
+    let has_ci_caps = sc_ci
+        .primitives
+        .iter()
+        .any(|p| matches!(p, ScenePrimitive::Path { stroke: Some(st), clip: Some(_), .. } if st.color == Rgba8::rgb(25, 25, 25)));
     assert!(has_ci_caps, "Median + 95% CI must render exact binomial CI whisker");
 
     gs_ci.spec.series[0].y_error_bars = Some(ErrorBarSpec {
@@ -2672,9 +2670,10 @@ fn cb_108_geometric_mean_sd_and_median_ci_error_bars() -> TestResult {
     });
     let sc_incompat = compile_graph(&gs_ci, &doc_med)?;
     assert!(sc_incompat.warnings.iter().any(|w| w.code == "incompatible_summary_error_bar"));
-    let has_sd_caps = sc_incompat.primitives.iter().any(|p| {
-        matches!(p, ScenePrimitive::Path { stroke: Some(st), clip: Some(_), .. } if st.color == Rgba8::rgb(25, 25, 25))
-    });
+    let has_sd_caps = sc_incompat
+        .primitives
+        .iter()
+        .any(|p| matches!(p, ScenePrimitive::Path { stroke: Some(st), clip: Some(_), .. } if st.color == Rgba8::rgb(25, 25, 25)));
     assert!(!has_sd_caps, "Median + SD must omit arithmetic SD whisker");
     Ok(())
 }
@@ -2772,7 +2771,10 @@ fn cb_109_presummarized_parametric_iqr_range_and_summary_warnings() -> TestResul
         sc_iqr.warnings
     );
     assert!(
-        !sc_iqr.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { stroke: Some(st), clip: Some(_), .. } if st.color == Rgba8::rgb(22, 22, 22))),
+        !sc_iqr
+            .primitives
+            .iter()
+            .any(|p| matches!(p, ScenePrimitive::Path { stroke: Some(st), clip: Some(_), .. } if st.color == Rgba8::rgb(22, 22, 22))),
         "IQR whisker must be omitted on MeanSdN"
     );
     Ok(())
@@ -2800,12 +2802,15 @@ fn cb_110_unclipped_violin_expands_auto_range_and_warns_when_clamped() -> TestRe
         .primitives
         .iter()
         .filter_map(|p| match p {
-            ScenePrimitive::Path { path, fill: Some(f), clip: Some(_), .. } if f.color == Rgba8::rgb(120, 175, 220) => {
-                Some(path.commands.iter().filter_map(|c| match c {
-                    PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) => Some(pt.y),
-                    _ => None,
-                }).collect::<Vec<_>>())
-            }
+            ScenePrimitive::Path { path, fill: Some(f), clip: Some(_), .. } if f.color == Rgba8::rgb(120, 175, 220) => Some(
+                path.commands
+                    .iter()
+                    .filter_map(|c| match c {
+                        PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) => Some(pt.y),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
+            ),
             _ => None,
         })
         .flatten()
@@ -2813,7 +2818,11 @@ fn cb_110_unclipped_violin_expands_auto_range_and_warns_when_clamped() -> TestRe
     assert!(!poly_ys.is_empty(), "expected violin polygon");
     let min_py = poly_ys.iter().copied().reduce(f64::min).unwrap();
     let max_py = poly_ys.iter().copied().reduce(f64::max).unwrap();
-    assert!(min_py > sc_auto.plot_rect_pt.y + 1.0 && max_py < sc_auto.plot_rect_pt.bottom() - 1.0, "auto-ranged violin tails should not hit plot edge flatly: {min_py}..{max_py} vs {:?}", sc_auto.plot_rect_pt);
+    assert!(
+        min_py > sc_auto.plot_rect_pt.y + 1.0 && max_py < sc_auto.plot_rect_pt.bottom() - 1.0,
+        "auto-ranged violin tails should not hit plot edge flatly: {min_py}..{max_py} vs {:?}",
+        sc_auto.plot_rect_pt
+    );
 
     // Explicit tight range [0, 10] clamps KDE tails and emits violin_tails_clamped warning.
     gs.spec.y_axis.segments[0].min = Some(0.0);
@@ -2849,9 +2858,7 @@ fn cb_133_twelve_long_legend_series_never_overlap_plot_and_skip_hidden_empty() -
         .primitives
         .iter()
         .find_map(|p| match p {
-            ScenePrimitive::Path { path, fill: Some(f), stroke: Some(_), clip: None }
-                if f.color == Rgba8::rgba(255, 255, 255, 235) =>
-            {
+            ScenePrimitive::Path { path, fill: Some(f), stroke: Some(_), clip: None } if f.color == Rgba8::rgba(255, 255, 255, 235) => {
                 let mut xs = Vec::new();
                 let mut ys = Vec::new();
                 for cmd in &path.commands {

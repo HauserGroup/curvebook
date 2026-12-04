@@ -450,12 +450,8 @@ impl EmfWriter {
         let cx = b.x + 0.5 * b.width;
         let cy = b.y + 0.5 * b.height;
         for &(layer_rect, layer_color) in &self.filled_layers {
-            let contains_center =
-                cx >= layer_rect.x && cx <= layer_rect.right() && cy >= layer_rect.y && cy <= layer_rect.bottom();
-            let contained_within = b.x >= layer_rect.x
-                && b.y >= layer_rect.y
-                && b.right() <= layer_rect.right()
-                && b.bottom() <= layer_rect.bottom();
+            let contains_center = cx >= layer_rect.x && cx <= layer_rect.right() && cy >= layer_rect.y && cy <= layer_rect.bottom();
+            let contained_within = b.x >= layer_rect.x && b.y >= layer_rect.y && b.right() <= layer_rect.right() && b.bottom() <= layer_rect.bottom();
             if contains_center || contained_within {
                 under = layer_color;
             }

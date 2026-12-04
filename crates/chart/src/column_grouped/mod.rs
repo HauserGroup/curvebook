@@ -15,13 +15,13 @@ use curvebook_math::sum::SummaryMoments;
 use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_stats::column::summarize_pre_summarized_points;
 
+use crate::xy::is_log_like;
 pub use brackets_cld::is_grouped_cell_comparison;
 pub(crate) use brackets_cld::{CldSlotMeta, ResolvedCldLabels, cld_reserved_top_margin_pt, render_cld_labels, resolve_cld_overlay};
 pub(crate) use items::{
     BoxWhiskerRenderCfg, FloatingBarRenderCfg, HalfViolinSpec, KDE_SAMPLES, ReplicateDotCtx, ViolinRenderCfg, emit_half_violin_polygon,
     emit_replicate_dots_oriented, render_box_whisker_obs, render_floating_bar_bounds, render_violin_obs,
 };
-use crate::xy::is_log_like;
 
 use brackets_cld::{count_active_brackets, item_summary_value, render_pairwise_brackets};
 use horizontal::compile_horizontal_column_or_grouped;

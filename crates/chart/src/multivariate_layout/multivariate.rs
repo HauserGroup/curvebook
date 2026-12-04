@@ -839,9 +839,7 @@ fn compile_categorical_summary(
     if matches!(gdo, GraphicalDataObject::Violin { clip_to_observed_range: false, .. }) {
         for slot in &slots {
             let raw_vals: Vec<f64> = slot.sorted_obs.iter().map(|o| o.value).collect();
-            if let Some(curve) =
-                curvebook_stats::bootstrap::gaussian_kde_profile_sorted(&raw_vals, crate::column_grouped::KDE_SAMPLES, false, None)
-            {
+            if let Some(curve) = curvebook_stats::bootstrap::gaussian_kde_profile_sorted(&raw_vals, crate::column_grouped::KDE_SAMPLES, false, None) {
                 if let Some(&(kde_lo, _)) = curve.points.first()
                     && (!is_log_y || kde_lo > 0.0)
                 {
