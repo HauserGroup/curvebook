@@ -23,7 +23,7 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 |---|---|---|---|
 | **Desktop usability & docs finish** | [`R10.56`](#r1056-keyboard-navigation-and-accessible-cells-in-results-tables)–[`R10.58`](#r1058-desktop-notices-that-stay-with-their-project-and-work-with-screen-readers) | [`R10.44`](history/roadmap/r10.md#r1044-settings-first-analyze-flow-usability-u3)–[`R10.55`](history/roadmap/r10.md#r1055-translate-studio-inspector-labels-and-catch-silent-english-fallbacks), [`R10.59`](history/roadmap/r10.md#r1059-make-the-design-specs-exact-single-sourced-and-checkable)–[`R10.62`](history/roadmap/r10.md#r1062-fonts-and-text-sizes-that-look-right-in-the-app-and-in-graphs), [`R27.1`](history/roadmap/r27.md#r271-one-home-per-action-inventory-and-duplicate-control-guard)–[`R27.8`](history/roadmap/r27.md#r278-highlighted-buttons-keep-settings-turn-off-what-is-on-and-restore-styles-when-switching-back), [`R12.15`](history/roadmap/r12.md#r1215-tutorial-first-desktop-getting-started-page-and-tutorial-writing-rule), [`R17.10`](history/roadmap/r17.md#r1710-group-repeated-small-edits-into-one-undo-step)–[`R17.11`](history/roadmap/r17.md#r1711-keep-desktop-edits-recoverable-when-the-journal-write-fails) (done) | Current focus |
 | **Calm, tidy desktop (`R29`)** | [`R29.1`](#r291-graphs-open-fitted-to-their-pane-and-the-zoom-readout-tells-the-truth)–[`R29.3`](#r293-the-status-bar-follows-the-focused-pane) (bugs; `R29.3` after `R29.4`); [`R29.4`](#r294-design-rules-for-a-calm-tidy-desktop-docs-only) → [`R29.5`](#r295-one-button-family-refactor-no-visual-change) → [`R29.6`](#r296-lighter-surfaces-and-no-resting-fills-one-pr) → [`R29.7`](#r297-text-that-looks-native-on-each-platform-and-a-real-type-hierarchy) ∥ [`R29.8`](#r298-open-on-the-work-default-layout-pane-headers-grid-header-and-tooltips) (`R29.8` also after `R29.1`); [`R29.4`](#r294-design-rules-for-a-calm-tidy-desktop-docs-only) → [`R29.10`](#r2910-svg-icon-renderer) → [`R29.11`](#r2911-swap-every-icon-to-the-svg-set-one-pr) (also after `R29.6`) → [`R29.9`](#r299-a-fixed-action-strip-with-icon-and-label-actions) → [`R29.12`](#r2912-one-top-bar-on-macos) (macOS only) ∥ [`R29.13`](#r2913-galleries-for-graph-type-and-colour-scheme); [`R29.15`](#r2915-three-platform-renders-for-every-visual-change) before `R29.6`; [`R29.14`](#r2914-close-out-screenshots-step-counts-and-visual-review) last | Builds on [`R10.59`](history/roadmap/r10.md#r1059-make-the-design-specs-exact-single-sourced-and-checkable)–[`R10.62`](history/roadmap/r10.md#r1062-fonts-and-text-sizes-that-look-right-in-the-app-and-in-graphs) and [`R27`](history/roadmap/r27.md#r27-interface-declutter); `R29.6` and `R29.11` land as single PRs; renders feed [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate) | Current focus |
-| **Verification guards (`R28`)** | [`R28.3`](#r283-oracle-rules-in-developmentmd-and-cimd) (rules) → [`R28.4`](#r284-case-file-loader-and-generator-helpers-in-testkit) (testkit loader) → [`R28.6`](#r286-move-stats-oracles-to-case-files) ∥ [`R28.7`](#r287-move-math-fit-transform-chart-and-engine-oracles-to-case-files) (migrate; both also after [`R28.5`](#r285-inventory-and-classify-every-oracle-value) inventory) → [`R28.8`](#r288-regenerate-under-pinned-versions-and-reconcile) (regenerate); [`R28.9`](#r289-generated-case-sets-for-high-risk-routines), [`R28.10`](#r2810-relation-tests-that-need-no-oracle), [`R28.11`](#r2811-weekly-oracle-regeneration-workflow) and [`R28.12`](#r2812-oracle-source-guard-in-cargo-xtask-citations) after `R28.4` | Builds on [`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran)–[`R28.2`](history/roadmap/r28.md#r282-r-461-oracles-and-glm-dfbetas-with-pearson-residuals) (done) | Current focus |
+| **Verification guards (`R28`)** | [`R28.3`](#r283-oracle-rules-in-developmentmd-and-cimd) (pilot & rules) → [`R28.4`](#r284-case-file-loader-and-generator-helpers-in-testkit) (testkit loader) → [`R28.6`](#r286-move-stats-oracles-to-case-files) ∥ [`R28.7`](#r287-move-math-fit-transform-chart-and-engine-oracles-to-case-files) (migrate & close `D1` gaps; both also after [`R28.5`](#r285-inventory-and-classify-every-oracle-value) inventory) → [`R28.8`](#r288-regenerate-under-pinned-versions-and-reconcile) (regenerate) → [`R28.11`](#r2811-weekly-oracle-regeneration-workflow) (weekly workflow); [`R28.9`](#r289-generated-case-sets-for-high-risk-routines) after `R28.4`; [`R28.10`](#r2810-relation-tests-that-need-no-oracle) after `R28.4` and `R28.5`; [`R28.12`](#r2812-oracle-source-guard-in-cargo-xtask-citations) case-file check after `R28.4`, full comment & gap guard after `R28.6` and `R28.7` | Builds on [`R28.1`](history/roadmap/r28.md#r281-methods-report-states-the-method-that-actually-ran)–[`R28.2`](history/roadmap/r28.md#r282-r-461-oracles-and-glm-dfbetas-with-pearson-residuals) (done) | Current focus |
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout), [`R17.9`](#r179-word-and-powerpoint-export) (`.docx`/`.pptx`), [`R10.33`](#r1033-live-link-import-reshape-persistence--export-figure-polish), [`R17.12`](#r1712-extract--rearrange-long-format-tables-with-explicit-variable-roles) (long-format reshape) | Independent | Current focus |
 | **1.0 signing, QA & MCP publish** | [`R8.11`](#r811-windows-authenticode-signing-after-beta), [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa), [`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta) | Next public release for `R14.5`; Windows/Linux desktops for `R10.24` | **1.0 gate** |
 | **Microsoft Store (MSIX)** | [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution) | Packaging independent; submission needs `R10.13`, `R10.24` | Separate channel |
@@ -369,39 +369,40 @@ Owner: open · Status: todo · Was: desktop look review 2026-12-04 (cross-platfo
    - `regression`: pins current behaviour only.
 
    A base-arithmetic transcription of the implementation's own formula (for example `sum(w*y)/sum(w)`), or exact arithmetic that follows the same steps, is a white-box mirror. It can only be `regression` and never satisfies `D1`; it carries a derivation note instead of a tool name.
-2. **Allowed tools.** R: base R and CRAN packages, run under the pinned [`rproj.toml`](../rproj.toml) R. Python: the standard library plus `scipy`, `statsmodels` and `mpmath` only, pinned through PEP 723 metadata (exact `==` pins, pinned `requires-python`, `[tool.uv] exclude-newer`) and run with `uv run --script`. Other Python packages (`pingouin`, `scikit-learn`, `scikit-posthocs`, `networkx`) are not used as oracles. The reason is maturity and a small, pinned surface, not licence: running GPL tools as black boxes is fine.
-3. **One source of truth.** Oracle data lives in per-module JSON case files under `crates/<crate>/tests/oracles/<module>.json`. Each case holds `id`, `kind`, `source` (script and section, NIST dataset, or citation), `inputs`, `settings`, `expected` and `tolerance`; each file records its `generator` and the interpreter and package `versions`. Generator scripts read inputs from the case file and write `expected` and `versions` back. Tests load cases through one testkit loader and keep no copied literals. Regenerating means rerunning the scripts and reviewing the `git diff`.
-4. **Tolerances.** Each case stores its tolerance (absolute/relative, LRE or ULP), justified by the precision the method and the reference tool can reach. Loosening one shows up in the data diff and still needs a stated reason ([`AGENTS.md`](../AGENTS.md) testing rule 4).
+2. **Allowed tools.** R: base R and CRAN packages locked in [`rproj.toml`](../rproj.toml)/[`rproj.lock`](../rproj.lock). Python: the standard library plus `scipy`, `statsmodels` and `mpmath` as the default set, pinned through PEP 723 metadata (exact `==` pins, pinned `requires-python`, `[tool.uv] exclude-newer`) and run with `uv run --script`. Other Python packages (`pingouin`, `scikit-learn`, `scikit-posthocs`, `networkx`) are excluded by default unless a narrowly scoped, documented PEP 723 exception is retained until an independent replacement exists. Before settling this rule in `R28.3`, run a clean-environment pilot of the existing R-to-Python generator pipeline to populate the currently empty CRAN package lists in `rproj.lock` and decide whether existing generator dependencies (such as `pandas` in `r23_transform_oracles.py` and `scikit-learn` for clustering indices) are locked or replaced. The reason is maturity and a small, pinned surface, not licence: running GPL tools as black boxes is fine.
+3. **One source of truth.** Oracle data lives in per-module JSON case files under `crates/<crate>/tests/oracles/<module>.json`. Each case holds `id`, `kind`, `source` (script and section, NIST dataset, citation, or derivation note), `inputs`, `settings`, and one or more named **assertions** (sharing the case's `inputs` and `settings`, each with its own `expected` value and comparator/tolerance; a single-assertion shorthand is allowed when a case checks one value). Values support scalars, vectors, matrices, exact boolean/integer/enum outcomes, and explicit non-finite outcomes (`NaN`, `+Inf`, `-Inf`). Each file records its `generator` and the interpreter and package `versions`. Generator scripts read inputs from the case file and write expected values and `versions` back. Tests load cases through one testkit loader and keep no copied literals.
+4. **Tolerances and comparators.** Each assertion stores its exact comparator and tolerance — `abs` (absolute), `rel` (expected-relative), `approx` (combined absolute + relative), `lre`, `ulp`, `exact` (booleans, integers, flags, enums), or non-finite — justified by the precision the method and the reference tool can reach. Loosening a tolerance or weakening a comparator shows up in the data diff and still needs a stated reason ([`AGENTS.md`](../AGENTS.md) testing rule 4).
 5. **Disagreements.** When two oracles for the same value disagree beyond tolerance, stop and record it. Exact arithmetic breaks ties for special functions. Never resolve a disagreement by choosing whichever oracle CurveBook already matches.
-6. **Value-preserving migration.** Moving a test to case files carries every literal over bit-for-bit with the same tolerance, and the PR lists which old assertion became which case id. Migration PRs change no expected value; differences found by regenerating land in separate PRs with their cause. A real defect gets its own `issue_<N>_*` fix.
+6. **Value-preserving migration.** Moving a test to case files carries every literal over bit-for-bit with the same comparator and tolerance, and the PR's migration ledger verifies for each old assertion its new case/assertion id, decoded value bits, comparator, and tolerance. Migration PRs change no expected value; differences found by regenerating land in separate PRs with their cause. A real defect gets its own `issue_<N>_*` fix.
 7. **No shipped-behaviour change.** `curvebook-testkit` stays a dev-dependency, generators are local or CI-only, and the regeneration workflow never gates a pull request or a release. Behaviour changes only through the bug fixes this track uncovers.
 8. **No hardcoded counts** ([pitfall #2](pitfalls.md#2-hardcoded-headline-counts-going-stale)). Inventories and gap lists live in PR descriptions, not in the repository.
 
 Out of scope for `R28`: running R or Python in the required pull-request gate, any R or Python dependency of the shipped app, and the `palette` colormap data (provenance recorded in `ASSETS.md` instead).
 
 ### R28.3 Oracle rules in development.md and ci.md
-Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: none · Gate: none · Est. note: 3–5 h
+Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: none · Gate: none · Est. note: 4–6 h
 
-Docs only. Turns the R28 rules into the contributor rule that every later item follows.
+Clean-environment tooling pilot plus docs. Settles the locked generator dependencies and turns the R28 rules into the contributor rule that every later item follows.
 
-**Files:** `docs/development.md`, `docs/ci.md`.
+**Files:** `rproj.toml`, `rproj.lock`, `docs/development.md`, `docs/ci.md`.
 
-- [ ] Replace the "Oracle provenance scripts" and "R oracle version" bullets in [`development.md` § Tests & numerical verification](development.md#tests--numerical-verification) with rules 1–6: the evidence kinds and the white-box mirror rule, the allowed tools, case files as the single source of truth, tolerances, disagreements, and value-preserving migration.
-- [ ] Document the case-file schema (fields, `kind` values, tolerance forms) and how to rerun generators: `rig run --rscript -f …` for R and `uv run --script …` for Python, then review the `git diff` of the case files.
+- [ ] **Clean-environment pilot first.** Run the existing R-to-Python generator pipeline (`crates/{fit,stats,transform}/tests/reference/*.R` and `*.py`, including `r23_transform_oracles.py`) in a clean environment (`rig` + `uv run --script`) before settling rule 2. Populate the required CRAN packages in `rproj.toml`/`rproj.lock` (currently empty `packages = []`), and decide for every non-default Python dependency (`pandas` in `r23_transform_oracles.py`, `scikit-learn` clustering metrics in `stats_blackbox_python_oracles.py`) whether it is locked under PEP 723 or scheduled for an independent replacement.
+- [ ] Replace the "Oracle provenance scripts" and "R oracle version" bullets in [`development.md` § Tests & numerical verification](development.md#tests--numerical-verification) with rules 1–6: the evidence kinds and the white-box mirror rule, the pilot-verified allowed tools and narrow-exception policy, case files as the single source of truth, per-assertion comparators and tolerances, disagreements, and value-preserving migration.
+- [ ] Document the case-file schema (fields, `kind` values, named per-assertion expectations, comparators `abs`/`rel`/`approx`/`lre`/`ulp`/`exact`/non-finite, and tolerances) and how to rerun generators: `rig run --rscript -f …` for R and `uv run --script …` for Python, then review the `git diff` of the case files.
 - [ ] Add a Python upgrade procedure that mirrors the R one: bump `exclude-newer` and the `==` pins deliberately, rerun every generator, compare, and update pins and case files in one change.
-- [ ] State that published values, NIST StRD values and derivation notes are valid sources without a script, and that a test whose outside-software values have no case file gets one when it is next touched.
-- [ ] Add an "Oracle regeneration" section to [`ci.md`](ci.md) describing the weekly workflow from `R28.11` and that it is not a required check.
+- [ ] State that published values, NIST StRD values and derivation notes (including `exact` and hand-derived cases) are valid sources without a script, and that a test whose outside-software values have no case file gets one when it is next touched.
+- [ ] Add an "Oracle regeneration" section to [`ci.md`](ci.md) describing the weekly workflow from `R28.11`, its drift-comparison mode, and that it is not a required check.
 
 ### R28.4 Case-file loader and generator helpers in testkit
 Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.3`](#r283-oracle-rules-in-developmentmd-and-cimd) · Gate: none · Est. note: 8–12 h
 
 **Files:** `crates/testkit/src/oracle.rs` (new), `crates/testkit/src/lib.rs`, `crates/testkit/Cargo.toml`, `crates/testkit/reference/oracle_io.{R,py}` (new), the three tests that parse JSON today, `crates/{fit,stats,transform}/tests/reference/r23_*_oracles.json`.
 
-- [ ] Add `curvebook_testkit::oracle`: typed `CaseFile`, `Case`, `Kind` and `Tolerance` read with `serde_json` from `include_str!` text, rejecting unknown fields, unknown kinds, missing sources and duplicate case ids with typed errors.
-- [ ] Add `assert_case` (and helpers for scalars, vectors and matrices) built on the existing `metrics::{approx_eq, assert_approx_eq, assert_lre_at_least, ulp_distance}`, with failure messages that name the file and case id.
-- [ ] Add shared generator I/O for R and Python (`oracle_io.R`, `oracle_io.py`): read a case file's inputs, write outputs with full precision (`%.17g`), write interpreter and package versions, and leave every other field untouched so diffs stay small.
-- [ ] Replace the three hand-written JSON readers (`JsonParser` in `lognormal_anova_kmeans_oracles.rs`, `MiniJson` in `d1_r23_6_fit_oracles.rs`, `serde_json` in `d1_formula_and_reduction.rs`) with the loader, and move the `r23_*_oracles.json` files to the case-file schema under `tests/oracles/` with every value preserved (rule 6).
-- [ ] Verify: loader unit tests for malformed, hostile and duplicate input; the three migrated suites pass unchanged.
+- [ ] Add `curvebook_testkit::oracle`: typed `CaseFile`, `Case`, `Assertion`, `Kind`, `ExpectedValue` (scalars, vectors, matrices, booleans/integers/enums, and explicit non-finite `NaN`/`+Inf`/`-Inf`), and `Comparator` (`abs`, expected-relative `rel`, combined `approx`, `lre`, `ulp`, `exact`, non-finite) read with `serde_json` from `include_str!` text, rejecting unknown fields, unknown kinds, missing sources and duplicate case or assertion ids with typed errors. Support sharing one case's `inputs` and `settings` across named assertions with distinct comparators (for example Barnard exact checking `p_value` with `rel`, `nuisance_pi` with `abs`, and `used_asymptotic_fallback` with `exact`).
+- [ ] Add `assert_case` / `assert_assertion` (and helpers for scalars, vectors, matrices, exact flags/integers, and non-finite outcomes) built on the existing `metrics::{assert_close, assert_rel_close, assert_approx_eq, assert_lre_at_least, assert_ulp_le}`, preserving each comparator's exact semantics with failure messages that name the file, case id, and assertion name.
+- [ ] Add shared generator I/O for R and Python (`oracle_io.R`, `oracle_io.py`): read a case file's inputs, write outputs with full precision (`%.17g`, encoding non-finite values explicitly), write interpreter and package versions, and leave every other field untouched so diffs stay small.
+- [ ] Replace the three hand-written JSON readers (`JsonParser` in `lognormal_anova_kmeans_oracles.rs`, `MiniJson` in `d1_r23_6_fit_oracles.rs`, `serde_json` in `d1_formula_and_reduction.rs`) with the loader, and move the `r23_*_oracles.json` files to the case-file schema under `tests/oracles/` with a migration ledger verifying decoded value bits, comparator, and tolerance for every assertion (rule 6).
+- [ ] Verify: loader unit tests for malformed, hostile, non-finite, exact, multi-comparator, and duplicate input; the three migrated suites pass unchanged.
 
 ### R28.5 Inventory and classify every oracle value
 Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.3`](#r283-oracle-rules-in-developmentmd-and-cimd) · Gate: none · Est. note: 4–6 h
@@ -412,9 +413,9 @@ Produces the worklist for `R28.6`–`R28.10`. The inventory lives in the PR desc
   - `grep -rnE '(oracle|Provenance)[^:]*: *R [0-9]' --include='*.rs' crates`
   - `grep -rnE '\bR [45]\.[0-9]\.[0-9]|computed (in|with|by) R\b' --include='*.rs' crates`
   - `grep -rniE '\b(scipy|statsmodels|mpmath|pingouin|scikit|sklearn|networkx|python [0-9])' --include='*.rs' crates`
-- [ ] Record each as test file, test name, call or derivation, current literal and kind (rule 1), and note whether a committed script reproduces it.
+- [ ] Record each as test file, test name, call or derivation, current literal, comparator/tolerance, and kind (rule 1), and note whether a committed script reproduces it.
 - [ ] Mark white-box mirrors. Each one either gets a derivation note and the `regression` kind, or is flagged for a real oracle.
-- [ ] List every public `D1` routine whose only evidence is `regression`, as input to `R28.6`–`R28.10`.
+- [ ] List every public `D1` routine in `crates/{math,stats,fit,transform}` that has **zero evidence** or **only `regression` evidence**, as input to `R28.6`, `R28.7`, `R28.10`, and the closeout check in `R28.12`.
 
 ### R28.6 Move stats oracles to case files
 Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](#r284-case-file-loader-and-generator-helpers-in-testkit), [`R28.5`](#r285-inventory-and-classify-every-oracle-value) · Gate: none · Est. note: 12–18 h, one PR per group of test modules
@@ -423,28 +424,31 @@ Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R2
 
 - [ ] Migrate in order of risk: mixed models and REML; survival and Cox; GLMs and negative binomial; MANOVA, CMH and competing risks; post-hoc tests and multiplicity; then the remaining modules.
 - [ ] Give each test module one domain-named generator (or a section of an existing domain script), never `rNN_*`, wave or audit names. Rename or merge the `r18_*`/`r23_*` and overlapping scripts as they are touched.
-- [ ] Drop the `pingouin`, `scikit-learn`, `scikit-posthocs` and `networkx` checks (rule 2) only after confirming each affected value keeps an allowed source:
+- [ ] Drop `pingouin`, `scikit-posthocs` and `networkx` checks (rule 2) only after confirming each affected value keeps an independent allowed source, and handle clustering metrics without downgrading to white-box mirrors:
   - Tamhane T2: Welch t-tests with a Šidák adjustment in R or `scipy`.
   - Dunn's test: rank sums via `scipy.stats`.
-  - Silhouette, Calinski–Harabasz and Davies–Bouldin indices: `cluster::silhouette` plus base R.
+  - Silhouette: `cluster::silhouette`.
+  - Calinski–Harabasz and Davies–Bouldin: do **not** replace with base-R formula transcriptions (those are white-box mirrors and count only as `regression` under rule 1). Replace with an independent CRAN package implementation (verified under `rproj.lock`) or a published worked example, or retain a narrowly pinned `scikit-learn` PEP 723 exception until an independent replacement exists.
   - Piepho maximal letter sets: the published Piepho (2004) example.
   - Games–Howell: already covered by the R generator.
-- [ ] Apply rule 6 throughout. Each PR lists its old-assertion-to-case-id ledger.
+- [ ] **Close `stats` `D1` coverage gaps.** For every public `stats` routine flagged by `R28.5` as having zero evidence or only `regression` evidence, add an independent `D1` reference (`certified`, `published`, `tool`, or independent `exact`) in a case file; if no independent reference exists, document an explicit, reasoned waiver paired with `R28.10` relation/identity tests.
+- [ ] Apply rule 6 throughout. Each PR's migration ledger verifies old assertion → case/assertion id, decoded value bits, comparator, and tolerance.
 
 ### R28.7 Move math, fit, transform, chart and engine oracles to case files
 Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](#r284-case-file-loader-and-generator-helpers-in-testkit), [`R28.5`](#r285-inventory-and-classify-every-oracle-value) · Gate: none · Est. note: 10–15 h, one PR per crate
 
 **Files:** `crates/{math,fit,transform}/tests/**`, `crates/{math,fit,transform}/src/**` unit tests with inline oracles, `crates/chart/tests/chart_suite/*`, `crates/chart/src/**` unit tests, `crates/engine/tests/core_suite/*`, `crates/chart/Cargo.toml`.
 
-- [ ] Same pattern as `R28.6`, crate by crate. Values from published tables (for example studentized range, Dunnett, Bessel and survival-power tables) become `published` cases with their citations.
+- [ ] Same pattern as `R28.6`, crate by crate. Values from published tables (for example studentized range, Dunnett, Bessel and survival-power tables) become `published` cases with their citations. Follow the `R28.3` pilot decision for `r23_transform_oracles.py`'s `pandas` window-semantics reference (either locked under PEP 723 or replaced with an independent non-pandas reference).
 - [ ] Add `curvebook-testkit` to `crates/chart` as a dev-dependency for the chart oracles.
 - [ ] Record the `palette` colormap provenance in `ASSETS.md` instead of moving it to case files.
-- [ ] Apply rule 6 throughout.
+- [ ] **Close `math`, `fit`, and `transform` `D1` coverage gaps.** For every public `D1` routine in those crates flagged by `R28.5` as having zero evidence or only `regression` evidence, add an independent `D1` reference (`certified`, `published`, `tool`, or independent `exact`) in a case file; if no independent reference exists, document an explicit, reasoned waiver paired with `R28.10` relation/identity tests.
+- [ ] Apply rule 6 throughout, including the migration ledger verifying decoded value bits, comparator, and tolerance.
 
 ### R28.8 Regenerate under pinned versions and reconcile
 Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.6`](#r286-move-stats-oracles-to-case-files), [`R28.7`](#r287-move-math-fit-transform-chart-and-engine-oracles-to-case-files) · Gate: none · Est. note: 4–8 h plus any defects found
 
-- [ ] Regenerate every case file under the pinned R and the PEP 723 pins.
+- [ ] Regenerate every case file under the pinned R (`rproj.toml`/`rproj.lock`) and the PEP 723 pins.
 - [ ] Where both R and `scipy`/`statsmodels` implement a routine, compute both in the generator and flag any disagreement (rule 5).
 - [ ] For every value that moves beyond its tolerance, record the cause in the PR: a version change, wrong inputs, or a CurveBook defect. Defects get their own `issue_<N>_*` fix; tolerances are not loosened to absorb differences.
 
@@ -458,7 +462,7 @@ Hand-picked cases miss the inputs that break routines. Seeded generators cover m
 - [ ] Keep committed case files small and diffable. Run larger sets in the slower suites alongside the NIST StRD tests rather than in the quick test path.
 
 ### R28.10 Relation tests that need no oracle
-Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](#r284-case-file-loader-and-generator-helpers-in-testkit) · Gate: none · Est. note: 8–12 h
+Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](#r284-case-file-loader-and-generator-helpers-in-testkit), [`R28.5`](#r285-inventory-and-classify-every-oracle-value) · Gate: none · Est. note: 8–12 h
 
 Relations cannot go stale and cannot mirror the implementation. They back up the point values.
 
@@ -470,28 +474,28 @@ Relations cannot go stale and cannot mirror the implementation. They back up the
   - mathematical identities;
   - seeded null false-positive-rate and interval-coverage simulations.
 - [ ] Extend the `R28.1` duality and null-boundary checks rather than duplicating them.
-- [ ] Prioritise the routines listed by `R28.5` as having only `regression` evidence.
+- [ ] Prioritise the public `D1` routines listed by `R28.5` as having zero evidence or only `regression` evidence, providing the behavioural backing required for any routine that carries an explicit `D1` waiver.
 
 ### R28.11 Weekly oracle regeneration workflow
-Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](#r284-case-file-loader-and-generator-helpers-in-testkit) · Gate: none · Est. note: 4–6 h
+Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.8`](#r288-regenerate-under-pinned-versions-and-reconcile) · Gate: none · Est. note: 4–6 h
 
 **Files:** `.github/workflows/oracles.yml` (new), the action-pinning test allowlist, `docs/ci.md`.
 
-- [ ] Add `oracles.yml`, triggered by a weekly `schedule` and by `workflow_dispatch`, with `permissions: contents: read` and SHA-pinned actions. It installs the pinned R and the CRAN packages the generators use, and uv. It runs every generator, then fails on `git diff --exit-code` over the case files.
+- [ ] Add `oracles.yml` only after `R28.8` has reconciled the pinned baseline, triggered by a weekly `schedule` and by `workflow_dispatch`, with `permissions: contents: read` and SHA-pinned actions. It installs the pinned R and locked CRAN packages (`rproj.toml`/`rproj.lock`), and `uv`, and runs every generator.
+- [ ] Define and implement the drift check explicitly rather than failing on raw float byte diffs (for example ~2.5e-14 BLAS/platform jitter in the R stage of `transform`): compare regenerated numeric outputs against the committed case files using an explicit drift tolerance (reporting sub-tolerance float jitter separately as informational, and failing on beyond-tolerance numerical drift, missing/extra cases, or exact/non-finite mismatches), unless the workflow runs in a fixed container image where canonical byte-for-byte reproducibility is verified.
 - [ ] Keep it out of the required `ci.yml` gate. A failure means drift to investigate, not a blocked pull request.
-- [ ] Add the workflow to the action-pinning test allowlist and describe it in `ci.md`.
+- [ ] Add the workflow to the action-pinning test allowlist and describe its drift-check mode in `ci.md`.
 
 ### R28.12 Oracle source guard in cargo xtask citations
-Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](#r284-case-file-loader-and-generator-helpers-in-testkit) · Gate: none · Est. note: 4–6 h
+Owner: open · Status: todo · Was: oracle review 2026-12-04 · Depends on: [`R28.4`](#r284-case-file-loader-and-generator-helpers-in-testkit) (stage 1: case-file validation); [`R28.6`](#r286-move-stats-oracles-to-case-files), [`R28.7`](#r287-move-math-fit-transform-chart-and-engine-oracles-to-case-files) (stage 2: suite-wide source-comment & gap guard) · Gate: none · Est. note: 4–6 h
 
-Maintainer-approved on 2026-12-04 under [`AGENTS.md`](../AGENTS.md) §3 architecture rule 8: extend the existing scan, add no subcommand.
+Maintainer-approved on 2026-12-04 under [`AGENTS.md`](../AGENTS.md) §3 architecture rule 8: extend the existing scan, add no subcommand. Because `cargo xtask citations` runs in the required `policy` CI stage (including on docs-only PRs), enforcement rolls out in two stages so legacy comments cannot break CI mid-migration.
 
 **Files:** `xtask/src/citations.rs`, reusing `xtask/src/scan_util.rs`.
 
-- [ ] Scan tests and `src/` test modules in `crates/{math,stats,fit,transform,chart,engine}`.
-- [ ] Fail when an oracle comment names no case file, NIST dataset or citation.
-- [ ] Fail when a case file has a missing or unknown `kind`, an empty `source`, or a `tool` source whose generator script does not exist.
-- [ ] Report public `D1` routines whose only evidence is `regression`.
+- [ ] **Stage 1 (after `R28.4`):** validate every committed `tests/oracles/*.json` case file, failing when a case has a missing or unknown `kind`, an empty `source`, an unknown comparator, or a `tool` source whose generator script does not exist.
+- [ ] **Stage 2 (after `R28.6` and `R28.7`):** scan tests and `src/` test modules in `crates/{math,stats,fit,transform,chart,engine}` and fail when an oracle comment names no case file, NIST dataset, citation, or derivation note (preserving the documented derivation-note path for `exact` and hand-derived cases).
+- [ ] **Closeout criterion for `D1` coverage gaps (stage 2):** report every public `D1` routine in `crates/{math,stats,fit,transform}` with **zero evidence** or **only `regression` evidence**, and fail closed unless each has non-`regression` evidence or an explicit, reasoned allowlist entry (matching `xtask/src/citations.rs`'s existing allowlist pattern) backed by `R28.10` relation tests.
 - [ ] Keep net `xtask` line growth as small as possible by reusing the existing lexer and scan helpers.
 
 ---
