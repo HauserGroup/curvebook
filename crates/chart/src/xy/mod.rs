@@ -20,8 +20,9 @@ pub use series::{compile_xy_graph, compile_xy_graph_with_options};
 
 use crate::scales::{
     AdditionalYTickLayout, AxisOrientation, DEFAULT_GRID_COLOR, ResolvedAdditionalTick, ResolvedAxis, ResolvedSegment,
-    compute_additional_ticks_for_segments, compute_segment_tick_values, emit_additional_tick_gridline_segments, emit_additional_x_tick_primitives,
-    emit_additional_y_tick_primitives, format_tick_rich, resolve_exact_domain_with_warnings, tick_span_offsets,
+    compute_additional_ticks_for_segments, compute_segment_tick_values_with_step, emit_additional_tick_gridline_segments,
+    emit_additional_x_tick_primitives, emit_additional_y_tick_primitives, format_segment_major_ticks, resolve_exact_domain_with_warnings,
+    tick_span_offsets,
 };
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, FillPaint, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive,
@@ -111,12 +112,15 @@ impl SegmentedAxis {
     }
 
     pub(crate) fn preview_tick_labels(&self, policy: &LocaleNumberPolicy) -> Vec<String> {
+        if !self.show_tick_labels {
+            return Vec::new();
+        }
         let mut dummy = Vec::new();
         let mut out = Vec::new();
         for seg in &self.segments {
-            let (majors, _) = compute_segment_tick_values(seg, None, false, &mut dummy);
-            for val in majors {
-                out.push(format_tick_rich(val, seg.scale, self.tick_format, policy).plain_text());
+            let (majors, _, step) = compute_segment_tick_values_with_step(seg, None, false, &mut dummy);
+            for rich in format_segment_major_ticks(&majors, seg.scale, step, self.tick_format, policy) {
+                out.push(rich.plain_text());
             }
         }
         out
@@ -176,13 +180,43 @@ pub(crate) fn primary_info_sheet_id<'a>(doc: &'a ProjectDocument, primary_data_i
     doc.paired_info_sheet_id(primary_data_id)
 }
 
-/// Configure `scene.plot_rect_pt` with dynamic margins accounting for title, axis titles, Y2, brackets, and legend.
-pub(crate) fn configure_plot_rect(
+/// Estimate `(bottom_pt, top_pt)` vertical span of the XY plot area before `plot_rect_pt` is finalized.
+pub(crate) fn estimate_y_preview_span(graph: &GraphSheet, scene: &ChartScene, top_bracket_extra_pt: f64) -> (f64, f64) {
+    let h = scene.height_pt;
+    let top_base: f64 = if graph.spec.title.trim().is_empty() { 18.0 } else { 32.0 } + top_bracket_extra_pt.max(0.0);
+    let rot_extra: f64 = if graph.spec.x_axis.tick_angle_deg.abs() > 15.0 { 16.0 } else { 0.0 };
+    let bottom_base: f64 = if graph.spec.x_axis.title.trim().is_empty() { 28.0 } else { 44.0 } + rot_extra;
+    let top = top_base.min(h * 0.42);
+    let bottom = bottom_base.min(h * 0.30);
+    let plot_h = (h - top - bottom).max(24.0);
+    (top + plot_h, top)
+}
+
+/// Collect formatted preview labels (including any additional ticks) for `y_axis`.
+pub(crate) fn preview_y_ticks_for_axis(graph: &GraphSheet, doc: &ProjectDocument, y_axis: &SegmentedAxis) -> Vec<(f64, String)> {
+    let policy = LocaleNumberPolicy::default();
+    let mut labels = y_axis.preview_tick_labels(&policy);
+    if !graph.spec.y_axis.additional_ticks.is_empty() {
+        let add = resolve_segmented_additional_ticks(y_axis, &graph.spec.y_axis, &policy, doc, Some(&graph.spec.primary_source_sheet_id));
+        for t in add {
+            if let Some(rich) = t.label {
+                labels.push(rich.plain_text());
+            }
+        }
+    }
+    labels.into_iter().enumerate().map(|(i, s)| (i as f64, s)).collect()
+}
+
+/// Configure `scene.plot_rect_pt` reusing `survival_cat::update_plot_rect_for_labels` to measure
+/// formatted Y tick label widths and Y axis title extent.
+pub(crate) fn configure_plot_rect_for_y_ticks(
     graph: &GraphSheet,
+    doc: Option<&ProjectDocument>,
     scene: &mut ChartScene,
     has_y2: bool,
     top_bracket_extra_pt: f64,
     auto_legend_box_w_pt: Option<f64>,
+    y_ticks: &[(f64, String)],
 ) {
     let w = scene.width_pt;
     let h = scene.height_pt;
@@ -190,6 +224,28 @@ pub(crate) fn configure_plot_rect(
     let has_x_title = !graph.spec.x_axis.title.trim().is_empty();
     let has_y_title = !graph.spec.y_axis.title.trim().is_empty();
     let y2_title_len = graph.spec.y2_axis.as_ref().map_or(0, |a| a.title.trim().len());
+
+    let mut expanded_spec = graph.spec.clone();
+    // The preview already filters ordinary labels. Explicit ticks are painted independently.
+    expanded_spec.y_axis.show_tick_labels = true;
+    if let Some(d) = doc
+        && has_y_title
+    {
+        let info_id = primary_info_sheet_id(d, &graph.spec.primary_source_sheet_id);
+        expanded_spec.y_axis.title = crate::scales::resolve_template_hooks_with_info(&graph.spec.y_axis.title, d, info_id);
+    }
+    let _ = crate::survival_cat::update_plot_rect_for_labels(
+        scene,
+        &expanded_spec,
+        y_ticks,
+        crate::survival_cat::PlotMarginConfig {
+            extra_top_pt: top_bracket_extra_pt,
+            has_legend: auto_legend_box_w_pt.is_some(),
+            legend_box_width_pt: auto_legend_box_w_pt,
+            ..crate::survival_cat::PlotMarginConfig::default()
+        },
+    );
+    let measured_left = scene.plot_rect_pt.x;
 
     let left_base: f64 = if has_y_title { 56.0 } else { 42.0 };
     let has_right_y2 = has_y2 || y2_title_len > 0;
@@ -203,7 +259,7 @@ pub(crate) fn configure_plot_rect(
     let rot_extra: f64 = if graph.spec.x_axis.tick_angle_deg.abs() > 15.0 { 16.0 } else { 0.0 };
     let bottom_base: f64 = if has_x_title { 44.0 } else { 28.0 } + rot_extra;
 
-    let left = left_base.min(w * 0.28);
+    let left = measured_left.max(left_base.min(w * 0.28)).min(w * 0.48);
     let max_right = match (has_right_y2, auto_legend_box_w_pt.is_some()) {
         (true, true) => w * 0.48,
         (false, true) => w * 0.42,
@@ -634,7 +690,12 @@ pub(crate) fn render_cartesian_chrome_full(scene: &mut ChartScene, graph: &Graph
     }
     if !graph.spec.y_axis.title.trim().is_empty() {
         let rich = expand_doc_text(&graph.spec.y_axis.title, doc, info_id);
-        let y_title_x = if axes.cat_y.is_some() { 11.0_f64.min(r.x * 0.25) } else { 14.0_f64.min(r.x * 0.35) };
+        let (title_left_ext, title_right_ext) = crate::survival_cat::y_title_horizontal_extents_pt(&rich, 10.0);
+        let base_x: f64 = if axes.cat_y.is_some() { 11.0 } else { 14.0 };
+        let min_x = (title_left_ext + 3.0).min(r.x * 0.5);
+        let max_x = (r.x - title_right_ext - 2.0).max(min_x);
+        let y_title_x =
+            if axes.cat_y.is_some() { base_x.min(r.x * 0.25).max(min_x).min(max_x) } else { base_x.min(r.x * 0.35).max(min_x).min(max_x) };
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich,
             anchor_pt: PointPt::new(y_title_x, r.y + 0.5 * r.height),
@@ -888,7 +949,7 @@ fn emit_x_ticks(
     }
 
     for seg in &axis.segments {
-        let (majors, minors) = compute_segment_tick_values(seg, None, true, warnings);
+        let (majors, minors, step) = compute_segment_tick_values_with_step(seg, None, true, warnings);
         if let Some((o0, o1)) = minor_span {
             for m in minors {
                 if let Some(x_pt) = seg.map_strict(m) {
@@ -901,7 +962,8 @@ fn emit_x_ticks(
                 }
             }
         }
-        for val in majors {
+        let major_labels = format_segment_major_ticks(&majors, seg.scale, step, axis.tick_format, policy);
+        for (val, rich) in majors.into_iter().zip(major_labels) {
             if let Some(x_pt) = seg.map_strict(val) {
                 major_pts.push(x_pt);
                 if let Some((o0, o1)) = major_span {
@@ -913,7 +975,6 @@ fn emit_x_ticks(
                     });
                 }
                 if axis.show_tick_labels {
-                    let rich = format_tick_rich(val, seg.scale, axis.tick_format, policy);
                     let anchor = if axis.tick_angle_deg.abs() > 15.0 { TextAnchor::End } else { TextAnchor::Middle };
                     primitives.push(ScenePrimitive::Text(PositionedText {
                         rich,
@@ -977,7 +1038,7 @@ fn emit_y_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
     }
 
     for seg in &axis.segments {
-        let (majors, minors) = compute_segment_tick_values(seg, None, true, warnings);
+        let (majors, minors, step) = compute_segment_tick_values_with_step(seg, None, true, warnings);
         if let Some((o0, o1)) = minor_span {
             for m in minors {
                 if let Some(y_pt) = seg.map_strict(m) {
@@ -990,7 +1051,8 @@ fn emit_y_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
                 }
             }
         }
-        for val in majors {
+        let major_labels = format_segment_major_ticks(&majors, seg.scale, step, axis.tick_format, ctx.policy);
+        for (val, rich) in majors.into_iter().zip(major_labels) {
             if let Some(y_pt) = seg.map_strict(val) {
                 major_pts.push(y_pt);
                 if let Some((o0, o1)) = major_span {
@@ -1002,7 +1064,6 @@ fn emit_y_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
                     });
                 }
                 if axis.show_tick_labels {
-                    let rich = format_tick_rich(val, seg.scale, axis.tick_format, ctx.policy);
                     primitives.push(ScenePrimitive::Text(PositionedText {
                         rich,
                         anchor_pt: PointPt::new(spine_x + dir * 6.5, y_pt + 3.0),

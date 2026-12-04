@@ -16,7 +16,7 @@ pub mod sync;
 
 use std::fmt;
 
-pub use a11y::{REDUCED_MOTION_ENV, os_reduced_motion};
+pub use a11y::{MacosTitlebarDoubleClickAction, REDUCED_MOTION_ENV, macos_titlebar_double_click_action, os_reduced_motion};
 pub use base64::Base64Error;
 pub use control_auth::{CONTROL_AUTH_TOKEN_BYTES, ControlAuth, MAX_CONTROL_TOKEN_BYTES};
 pub use fs::{

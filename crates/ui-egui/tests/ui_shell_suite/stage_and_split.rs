@@ -1276,6 +1276,7 @@ fn da_05_06_result_tabs_overflow_escape_disabled_reset_and_scroll() -> BoxRes {
 fn r20_4_fit_zoom_contract_and_wcag_258_spacing_equivalent_verification() -> BoxRes {
     let mut app = make_full_project_app()?;
     app.execute_command("sheet.select", json!({ "sheet_id": "g-1" }))?;
+    app.egui_views.trailing_collapsed_rail = false;
     app.sync_views();
 
     let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 900.0, 1.0));
@@ -1759,8 +1760,8 @@ fn r20_19_wf59_layout_panel_size_below_fold_scroll_into_view_and_edit() -> BoxRe
     let scroll_pos = pos2(dock_rect.center().x, dock_rect.top() + 140.0);
     let mut found_both = false;
     for _ in 0..8 {
-        if driver.frame_meta().find_by_widget_id("inspector.layout.panel.width_pt").is_some()
-            && driver.frame_meta().find_by_widget_id("inspector.layout.panel.height_pt").is_some()
+        if driver.frame_meta().find_by_widget_id("inspector.layout.panel.width_pt").is_some_and(|e| e.clipped_rect.height() >= 20.0)
+            && driver.frame_meta().find_by_widget_id("inspector.layout.panel.height_pt").is_some_and(|e| e.clipped_rect.height() >= 20.0)
         {
             found_both = true;
             break;
@@ -2021,6 +2022,7 @@ fn r20_20_compact_split_f6_and_shift_f6_landmark_traversal() -> BoxRes {
     app.execute_command("sheet.select", json!({ "sheet_id": "col-1" }))?;
     app.nav.navigator_open = true;
     app.nav.inspector_open = true;
+    app.egui_views.trailing_collapsed_rail = false;
     configure_split(&mut app, "col-1", "g-1");
 
     let mut driver = make_shell_driver(app, ViewportMetrics::new(640.0, 420.0, 1.0));
@@ -2641,4 +2643,137 @@ mod portfolio_gallery {
         ensure(driver.frame_meta().find_by_widget_id("gallery.card.ds-live").is_none(), "non-Graph filtered")?;
         Ok(())
     }
+}
+
+#[test]
+fn r29_1_split_panes_ignore_stale_fit_false_and_footer_follows_focused_pane() -> BoxRes {
+    let mut app = make_full_project_app()?;
+    // Seed a stale `fit_zoom_active: false` viewport entry WITHOUT `user_zoomed_in_session`
+    // (and without `canvas_dialogs.user_zoomed_sheets`), as well as pre-existing `fit_zoom_active = false`
+    // on an uninitialized secondary viewport.
+    app.egui_views.canvas_view.sheet_viewports.insert(
+        SheetId::new("g-1"),
+        CanvasPerSheetViewportState { fit_zoom_active: false, last_fit_scale: 1.0, manual_zoom: 1.75, ..Default::default() },
+    );
+    app.egui_views.center_stage.secondary_canvas_view.fit_zoom_active = false;
+    let split_resp = handle_control_line(
+        &mut app,
+        r#"{"id":"s","method":"ui.split.toggle","params":{"enabled":true,"primary_sheet_id":"g-1","secondary_sheet_id":"lay-1","ratio":0.4}}"#,
+    );
+    assert!(split_resp.contains("\"ok\":true"), "split toggle failed: {split_resp}");
+    app.execute_command("sheet.select", json!({ "sheet_id": "g-1" }))?;
+    app.sync_views();
+
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 760.0, 1.0));
+
+    // Both panes must start in Fit, ignoring the stale `fit = false` entry and stale secondary flag.
+    assert!(driver.state().app.egui_views.canvas_view.fit_zoom_active, "primary pane must ignore stale fit=false");
+    assert!(driver.state().app.egui_views.center_stage.secondary_canvas_view.fit_zoom_active, "secondary pane must open at Fit");
+
+    let primary_fit_pct = format!("{:.0}%", driver.state().app.egui_views.canvas_view.last_effective_scale * 100.0);
+    let secondary_fit_pct = format!("{:.0}%", driver.state().app.egui_views.center_stage.secondary_canvas_view.last_effective_scale * 100.0);
+    assert_eq!(driver.frame_meta().find_by_widget_id("status.zoom.reset").expect("primary reset").label, primary_fit_pct);
+    assert_eq!(driver.frame_meta().find_by_widget_id("status.zoom.fit").expect("primary fit").value, Some(json!(true)));
+
+    // Zoom primary pane: only primary exits Fit; secondary stays in Fit.
+    driver.click_widget_id("status.zoom.in")?;
+    assert!(!driver.state().app.egui_views.canvas_view.fit_zoom_active);
+    assert!(driver.state().app.egui_views.center_stage.secondary_canvas_view.fit_zoom_active);
+    let primary_zoomed_pct = format!("{:.0}%", driver.state().app.egui_views.canvas_view.last_effective_scale * 100.0);
+    assert_ne!(primary_zoomed_pct, primary_fit_pct);
+    assert_eq!(driver.frame_meta().find_by_widget_id("status.zoom.fit").expect("primary fit off").value, Some(json!(false)));
+    assert_eq!(driver.frame_meta().find_by_widget_id("status.zoom.reset").expect("primary zoomed reset").label, primary_zoomed_pct);
+
+    // Focus secondary pane (`lay-1`): footer Fit chip & percentage readout must follow secondary pane.
+    driver.click_widget_id("canvas.split.viewport")?;
+    assert_eq!(driver.frame_meta().find_by_widget_id("status.zoom.fit").expect("secondary fit on").value, Some(json!(true)));
+    assert_eq!(driver.frame_meta().find_by_widget_id("status.zoom.reset").expect("secondary reset").label, secondary_fit_pct);
+
+    // Switching primary away and back to `g-1` within this session restores `g-1`'s user-zoomed state.
+    driver.click_widget_id("canvas.viewport")?;
+    assert_eq!(driver.frame_meta().find_by_widget_id("status.zoom.fit").expect("primary still un-fitted").value, Some(json!(false)));
+    assert_eq!(driver.frame_meta().find_by_widget_id("status.zoom.reset").expect("primary still zoomed").label, primary_zoomed_pct);
+    Ok(())
+}
+
+#[test]
+fn split_wheel_and_pinch_zoom_stay_in_the_hovered_pane() -> BoxRes {
+    let mut app = make_full_project_app()?;
+    configure_split(&mut app, "g-1", "lay-1");
+    app.execute_command("sheet.select", json!({ "sheet_id": "g-1" }))?;
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 760.0, 1.0));
+    let primary_before = driver.state().app.egui_views.canvas_view.last_paper_rect_pt.ok_or("missing primary paper")?;
+    let secondary_before = driver.state().app.egui_views.center_stage.secondary_canvas_view.last_paper_rect_pt.ok_or("missing secondary paper")?;
+    let position = secondary_before.center() + egui::vec2(36.0, 20.0);
+    driver.dispatch_events(vec![egui::Event::PointerMoved(position), egui::Event::Zoom(1.25)]);
+    let views = &driver.state().app.egui_views;
+    assert_eq!(views.canvas_view.last_paper_rect_pt, Some(primary_before));
+    assert!(views.canvas_view.fit_zoom_active);
+    let secondary = &views.center_stage.secondary_canvas_view;
+    let zoomed = secondary.last_paper_rect_pt.ok_or("missing zoomed paper")?;
+    assert!(zoomed.width() > secondary_before.width());
+    let before_anchor = (position - secondary_before.min) / secondary_before.width();
+    let after_anchor = (position - zoomed.min) / zoomed.width();
+    assert!((before_anchor - after_anchor).length() < 0.001, "pinch moved its pointer anchor");
+
+    driver.dispatch_events(vec![egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 60.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::COMMAND,
+    }]);
+    let views = &driver.state().app.egui_views;
+    assert_eq!(views.canvas_view.last_paper_rect_pt, Some(primary_before));
+    assert_ne!(views.center_stage.secondary_canvas_view.last_paper_rect_pt, Some(zoomed));
+    Ok(())
+}
+
+#[test]
+fn r29_8_unified_split_pane_headers_and_baseline_parity() -> BoxRes {
+    let mut app = ShellFixture::from_doc(make_full_project_app()?.document().clone())
+        .with_xy("xy-2", "Dose XY", "X", &[1.0, 2.0], &[("Y", &[3.0, 4.0])])
+        .select_in_navigator("col-1")
+        .into_app();
+    configure_split(&mut app, "col-1", "xy-2");
+
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1360.0, 800.0, 1.0));
+    let meta = driver.frame_meta();
+    let hdr_p = meta.find_by_widget_id("split.header.primary").ok_or("missing split.header.primary")?.clipped_rect;
+    let hdr_s = meta.find_by_widget_id("split.header.secondary").ok_or("missing split.header.secondary")?.clipped_rect;
+    assert!((hdr_p.height() - 32.0).abs() <= 0.1 && (hdr_s.height() - 32.0).abs() <= 0.1, "32 pt datum: {hdr_p:?} vs {hdr_s:?}");
+    assert!((hdr_p.top() - hdr_s.top()).abs() <= 0.1 && (hdr_p.bottom() - hdr_s.bottom()).abs() <= 0.1, "baseline parity");
+
+    for wid in [
+        "split.primary_selector",
+        "split.secondary_selector",
+        "split.header.swap.primary",
+        "split.swap",
+        "split.header.close.primary",
+        "split.close",
+        "split.header.archetype.primary",
+        "split.header.archetype.secondary",
+    ] {
+        assert!(meta.find_by_widget_id(wid).is_some(), "Data || Data header missing `{wid}`");
+    }
+
+    // Swapping via Primary's unified header swaps sheets; switching Secondary to Graph hides only Secondary's archetype badge.
+    driver.click_widget_id("split.header.swap.primary")?;
+    assert_eq!(
+        (
+            driver.state().app.split.primary_sheet_id.as_ref().map(SheetId::as_str),
+            driver.state().app.split.secondary_sheet_id.as_ref().map(SheetId::as_str),
+        ),
+        (Some("xy-2"), Some("col-1"))
+    );
+
+    driver.state_mut().app.split.secondary_sheet_id = Some(SheetId::new("g-1"));
+    driver.run_settled();
+    let meta2 = driver.frame_meta();
+    assert!(meta2.find_by_widget_id("split.header.archetype.primary").is_some());
+    assert!(meta2.find_by_widget_id("split.header.archetype.secondary").is_none(), "Graph pane must omit archetype badge");
+
+    driver.click_widget_id("split.header.close.primary")?;
+    assert!(!driver.state().app.split.enabled);
+    Ok(())
 }

@@ -648,16 +648,13 @@ fn compute_overall_multi_segment_bounds(
             } else {
                 valid_lo_raw
             };
-            let valid_hi_raw: Vec<f64> = if last_scale == first_scale {
+            let valid_hi_raw: Vec<f64> = if last_scale == first_scale && last_scale != AxisScale::Reciprocal {
                 valid_lo.clone()
             } else {
                 data_values.iter().copied().filter(|&v| v.is_finite() && scale_transform(last_scale, v).is_some()).collect()
             };
-            let valid_hi = if last_scale == AxisScale::Reciprocal && last_scale != first_scale {
-                filter_reciprocal_segment_values(last_seg, &valid_hi_raw, warnings)
-            } else {
-                valid_hi_raw
-            };
+            let valid_hi =
+                if last_scale == AxisScale::Reciprocal { filter_reciprocal_segment_values(last_seg, &valid_hi_raw, warnings) } else { valid_hi_raw };
             if valid_lo.is_empty() && valid_hi.is_empty() {
                 return None;
             }
@@ -689,7 +686,7 @@ fn interpolate_interior_split(left_v: f64, right_v: f64, frac: f64, common_scale
     if let Some(scale) = common_scale
         && scale != AxisScale::Linear
         && let (Some(tl), Some(tr)) = (scale_transform(scale, left_v), scale_transform(scale, right_v))
-        && tr > tl
+        && (tr - tl).abs() > MIN_FINITE_AXIS_SPAN
     {
         let t = tl + frac * (tr - tl);
         if let Some(val) = scale_inverse(scale, t)

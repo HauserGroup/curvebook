@@ -162,7 +162,7 @@ fn gallery_action_button(ui: &mut egui::Ui, tokens: &Tokens, spec: GalleryBtnSpe
     let btn = egui::Button::new(RichText::new(spec.label).small().color(fg))
         .min_size(Vec2::new(min_h, min_h))
         .fill(fill)
-        .stroke(super::widgets::control_stroke(tokens, spec.enabled, spec.selected, false));
+        .stroke(super::ui_kit::control_stroke(tokens, spec.enabled, spec.selected, false));
     let mut resp = ui.add_enabled(spec.enabled, btn);
     let tip = if !spec.enabled { spec.disabled_reason.unwrap_or(spec.tooltip) } else { spec.tooltip };
     resp = show_tooltip(&resp, tokens, TooltipSpec::new(tip));
@@ -207,7 +207,7 @@ fn trigger_gallery_delete(app: &UiApp, targets: &[SheetId], views: &mut EguiShel
 fn gallery_text_item_width(ui: &egui::Ui, tokens: &Tokens, label: &str) -> f32 {
     let min_h = tokens.metrics.min_hit_target_pt;
     let text_w = egui::WidgetText::from(RichText::new(label).small())
-        .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button)
+        .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small)
         .size()
         .x;
     (text_w + ui.spacing().button_padding.x * 2.0 + 4.0).max(min_h)
@@ -255,7 +255,7 @@ fn render_gallery_sort_dropdown(
     let locale = app.locale.as_str();
     let cur_sort = app.nav.gallery.sort_order;
     let mut chosen_sort: Option<GallerySortOrder> = None;
-    let sort_drop = dropdown("gallery.sort", RichText::new(sort_text).small().color(tokens.text_primary))
+    let sort_drop = dropdown("gallery.sort", RichText::new(sort_text).size(tokens.metrics.font_ui_body_pt).color(tokens.text_primary))
         .width(144.0)
         .height(tokens.metrics.min_hit_target_pt)
         .enabled(enabled)
@@ -273,7 +273,7 @@ fn render_gallery_sort_dropdown(
                     Pos2::new(row_r.left() + tokens.metrics.space_sm, row_r.center().y),
                     egui::Align2::LEFT_CENTER,
                     opt_lbl,
-                    FontId::proportional(tokens.metrics.font_ui_small_pt),
+                    FontId::proportional(tokens.metrics.font_ui_body_pt),
                     col,
                 );
                 meta.record_response(
@@ -456,13 +456,15 @@ fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spec: GalleryP
                         }
                     }
                     PrimaryToken::Search => {
-                        let search_resp = bar.add_enabled(
-                            enabled,
-                            egui::TextEdit::singleline(&mut views.center_stage.gallery_search)
-                                .id(Id::unique("gallery.search_input"))
-                                .desired_width(search_desired_w)
-                                .hint_text(search_hint),
-                        );
+                        let search_resp = super::ui_kit::input_border_scope(bar, tokens, |bar| {
+                            bar.add_enabled(
+                                enabled,
+                                super::ui_kit::singleline_text_edit(&mut views.center_stage.gallery_search)
+                                    .id(Id::unique("gallery.search_input"))
+                                    .desired_width(search_desired_w)
+                                    .hint_text(search_hint),
+                            )
+                        });
                         if search_resp.changed() && enabled {
                             views.center_stage.last_synced_gallery_search = views.center_stage.gallery_search.clone();
                             intents.push(UiIntent::SetGalleryViewOptions {
@@ -1217,7 +1219,9 @@ fn render_gallery_card_label_area(
         let edit_rect =
             Rect::from_min_max(pos2(card_rect.left() + 6.0, card_rect.bottom() - 34.0), pos2(card_rect.right() - 6.0, card_rect.bottom() - 14.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect));
-        let edit_resp = child.add(egui::TextEdit::singleline(&mut ren.draft).id(Id::unique(("gallery.rename_input", card.sheet_id.as_str()))));
+        let edit_resp = super::ui_kit::input_border_scope(&mut child, tokens, |ui| {
+            ui.add(super::ui_kit::singleline_text_edit(&mut ren.draft).id(Id::unique(("gallery.rename_input", card.sheet_id.as_str()))))
+        });
         let just_focused = ren.request_focus;
         if just_focused {
             edit_resp.request_focus();

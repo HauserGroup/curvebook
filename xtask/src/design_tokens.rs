@@ -43,6 +43,7 @@ pub struct DesignTokenScanReport {
     pub invalid_popup_exemptions: Vec<String>,
     pub unauthorized_blue_text: Vec<String>,
     pub invalid_blue_exemptions: Vec<String>,
+    pub raw_singleline_text_edits: Vec<String>,
 }
 
 pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
@@ -64,7 +65,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     }
     enforce_ceilings(&report, MAX_RAW_COLORS, MAX_RAW_SIZE_PAIRS)?;
     println!(
-        "design-tokens: OK (raw_colors={}/{MAX_RAW_COLORS}, raw_size_pairs={}/{MAX_RAW_SIZE_PAIRS}, raw_font_sizes=0, tokens_mod_raw_colors=0, unconstrained_area_popups=0, unauthorized_blue_text=0)",
+        "design-tokens: OK (raw_colors={}/{MAX_RAW_COLORS}, raw_size_pairs={}/{MAX_RAW_SIZE_PAIRS}, raw_font_sizes=0, tokens_mod_raw_colors=0, unconstrained_area_popups=0, unauthorized_blue_text=0, raw_singleline_text_edits=0)",
         report.raw_colors, report.raw_size_pairs
     );
     Ok(())
@@ -98,6 +99,9 @@ pub fn scan_sources(sources: &[(String, String)]) -> DesignTokenScanReport {
         }
         let link_button_span = (rel == UI_KIT_REL).then(|| find_fn_span(&prod_code, &toks, "link_button")).flatten();
         find_unauthorized_blue_text(rel, &prod_code, &toks, &line_starts, &blue_exempt_lines, link_button_span, &mut report.unauthorized_blue_text);
+        if rel != UI_KIT_REL {
+            find_raw_singleline_text_edits(rel, &toks, &line_starts, &mut report.raw_singleline_text_edits);
+        }
         report.tokens_mod_raw_colors += tokens_mod_colors;
         if file_colors > 0 {
             report.raw_colors += file_colors;
@@ -148,6 +152,12 @@ pub fn enforce_ceilings(report: &DesignTokenScanReport, max_colors: usize, max_s
         errors.push(format!(
             "raw UI font-size literal(s) detected (R10.62b V5.1–V5.3); use `LayoutMetrics` font tokens or `section_heading_font_id` (or `// {EXEMPT_MARKER} <reason>`):\n  {}",
             report.raw_font_sizes.join("\n  ")
+        ));
+    }
+    if !report.raw_singleline_text_edits.is_empty() {
+        errors.push(format!(
+            "raw `egui::TextEdit::singleline` outside `ui_kit::singleline_text_edit` (R29.7 V5.8):\n  {}",
+            report.raw_singleline_text_edits.join("\n  ")
         ));
     }
     if errors.is_empty() { Ok(()) } else { Err(errors.join("\n\n")) }
@@ -519,6 +529,24 @@ fn find_raw_font_sizes(rel: &str, code: &str, toks: &[Tok<'_>], line_starts: &[u
                 violations.push(format!("{rel}:{line}: raw font size literal in `.size(...)`"));
             }
             i += 3;
+            continue;
+        }
+        i += 1;
+    }
+}
+
+fn find_raw_singleline_text_edits(rel: &str, toks: &[Tok<'_>], line_starts: &[usize], violations: &mut Vec<String>) {
+    let mut i = 0usize;
+    while i < toks.len() {
+        if matches!(toks[i].kind, TokKind::Ident("TextEdit"))
+            && !(i > 0 && toks[i - 1].kind == TokKind::Dot)
+            && matches!(toks.get(i + 1).map(|t| t.kind), Some(TokKind::ColonColon))
+            && matches!(toks.get(i + 2).map(|t| t.kind), Some(TokKind::Ident("singleline")))
+            && matches!(toks.get(i + 3).map(|t| t.kind), Some(TokKind::LParen))
+        {
+            let line = line_of_offset(line_starts, toks[i].start);
+            violations.push(format!("{rel}:{line}: raw `TextEdit::singleline(...)` outside `ui_kit::singleline_text_edit`"));
+            i += 4;
             continue;
         }
         i += 1;
@@ -1058,5 +1086,20 @@ mod tests {
         assert_eq!(report.raw_font_sizes.len(), 5, "{report:?}");
         let err = enforce_ceilings(&report, 100, 100).unwrap_err();
         assert!(err.contains("raw UI font-size literal(s) detected"), "{err}");
+    }
+
+    #[test]
+    fn r29_7_forbids_raw_singleline_text_edit_outside_ui_kit() {
+        let bad = "pub fn f(ui: &mut egui::Ui, s: &mut String) { ui.add(egui::TextEdit::singleline(s)); }\n";
+        let bad_short = "pub fn g(ui: &mut egui::Ui, s: &mut String) { ui.add(TextEdit::singleline(s)); }\n";
+        let ok_kit = "pub fn singleline_text_edit(s: &mut String) -> egui::TextEdit { egui::TextEdit::singleline(s) }\n";
+        let report = scan_sources(&[
+            (String::from("crates/ui-egui/src/egui_shell/bad_te.rs"), bad.to_owned()),
+            (String::from("crates/ui-egui/src/egui_shell/bad_te_short.rs"), bad_short.to_owned()),
+            (String::from("crates/ui-egui/src/egui_shell/ui_kit/mod.rs"), ok_kit.to_owned()),
+        ]);
+        assert_eq!(report.raw_singleline_text_edits.len(), 2, "{report:?}");
+        let err = enforce_ceilings(&report, 100, 100).unwrap_err();
+        assert!(err.contains("raw `egui::TextEdit::singleline` outside `ui_kit::singleline_text_edit`"), "{err}");
     }
 }

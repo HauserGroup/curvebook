@@ -1,7 +1,7 @@
 //! 3-branch `Hook Constant` browser modal (§8.9).
 
 use curvebook_doc::HookSource;
-use egui::{Context, Id, Key, Modifiers, Stroke, TextEdit, Vec2};
+use egui::{Context, Id, Key, Modifiers, Stroke, Vec2};
 
 use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, AvailableHookOption};
@@ -94,12 +94,14 @@ pub fn render_hook_constant_modal(
                 if !row.ui.ctx().memory(|m| m.has_focus(hook_search_id)) && state.hook_search_draft != hp.search_query {
                     state.hook_search_draft = hp.search_query.clone();
                 }
-                let s_resp = row.ui.add_sized(
-                    Vec2::new((row.ui.available_width() - 64.0).max(120.0), 22.0),
-                    TextEdit::singleline(&mut state.hook_search_draft)
-                        .id(hook_search_id)
-                        .hint_text("Search Info Constants, Fit Parameters, Result Summaries"),
-                );
+                let s_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
+                    ui.add_sized(
+                        Vec2::new((ui.available_width() - 64.0).max(120.0), 22.0),
+                        crate::egui_shell::ui_kit::singleline_text_edit(&mut state.hook_search_draft)
+                            .id(hook_search_id)
+                            .hint_text("Search Info Constants, Fit Parameters, Result Summaries"),
+                    )
+                });
                 row.record_response(
                     &s_resp,
                     "hook.search_input",

@@ -227,7 +227,7 @@ pub fn render_manage_vars_modal(
     let wants_kb_before = ctx.egui_wants_keyboard_input();
     let mv_ctx = active_mv_sheet(app, state);
     let modal_resp = egui::Modal::new(egui::Id::unique("egui_shell_manage_vars_dialog")).backdrop_color(tokens.scrim).show(ctx, |ui| {
-        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+        super::ui_kit::apply_platform_scroll_style(ui, tokens);
         let inner_w = (max_w - 24.0).max(260.0);
         ui.set_width(inner_w);
         ui.set_min_width(inner_w);
@@ -237,8 +237,16 @@ pub fn render_manage_vars_modal(
         ui.horizontal(|hdr| {
             hdr.heading(RichText::new(title).color(tokens.text_primary));
             hdr.with_layout(Layout::right_to_left(Align::Center), |rhs| {
-                let close_lbl = "×";
-                let close_resp = rhs.button(close_lbl).on_hover_text("Close dialog (keeps already-applied live edits; use Cancel or Esc to revert)");
+                let close_lbl = tr(locale, "btn.close");
+                let (_, close_alloc) = rhs.allocate_exact_size(egui::Vec2::splat(tokens.metrics.min_hit_target_pt), egui::Sense::click());
+                let close_resp = super::ui_kit::paint_icon_button_named(
+                    rhs,
+                    close_alloc,
+                    super::icons::IconId::X,
+                    close_lbl,
+                    "Close dialog (keeps already-applied live edits; use Cancel or Esc to revert)",
+                    false,
+                );
                 FormCtx::modal(rhs, tokens, meta).record_modal_button(&close_resp, "mv_formula.vars.close", close_lbl, true);
                 if close_resp.clicked() {
                     state.session_undo_depth = None;
@@ -341,9 +349,12 @@ pub fn render_manage_vars_modal(
         ui.add_space(4.0);
         ui.horizontal(|footer| {
             let cancel_lbl = tr(locale, "btn.cancel");
-            let cancel_resp = widgets::secondary_button(footer, cancel_lbl);
-            FormCtx::modal(footer, tokens, meta).record_modal_button(&cancel_resp, "modal.cancel", cancel_lbl, true);
-            if cancel_resp.clicked() {
+            let (cancel_resp, cancel_clicked) =
+                crate::egui_shell::ui_kit::secondary_button(footer, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new(cancel_lbl));
+            if let Some(r) = cancel_resp.as_ref() {
+                FormCtx::modal(footer, tokens, meta).record_modal_button(r, "modal.cancel", cancel_lbl, true);
+            }
+            if cancel_clicked {
                 let steps = compute_manage_vars_revert_steps(app, state);
                 state.staged_title_unit_drafts.clear();
                 intents.push(UiIntent::CancelManageVariables { revert_steps: steps });
@@ -351,9 +362,12 @@ pub fn render_manage_vars_modal(
 
             footer.with_layout(Layout::right_to_left(Align::Center), |rhs| {
                 let ok_lbl = tr(locale, "btn.ok");
-                let ok_resp = widgets::primary_button(rhs, ok_lbl);
-                FormCtx::modal(rhs, tokens, meta).record_modal_button(&ok_resp, "modal.ok", ok_lbl, true);
-                if ok_resp.clicked() {
+                let (ok_resp, ok_clicked) =
+                    crate::egui_shell::ui_kit::primary_button(rhs, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new(ok_lbl));
+                if let Some(r) = ok_resp.as_ref() {
+                    FormCtx::modal(rhs, tokens, meta).record_modal_button(r, "modal.ok", ok_lbl, true);
+                }
+                if ok_clicked {
                     stage_active_manage_var_title_draft(app, mv_ctx, state);
                     intents.push(UiIntent::DialogButtonAction { action: String::from("__manage_vars_ok") });
                 }
@@ -392,7 +406,9 @@ fn render_master_pane(
 ) {
     let ManageVarsSheetCtx { ds, mv, col: sel_col, tokens } = sheet;
     ui.label(RichText::new("Variables").strong().color(tokens.text_primary));
-    let sr = ui.add(egui::TextEdit::singleline(&mut state.search_query).hint_text("Search variables").desired_width(avail_w));
+    let sr = super::ui_kit::input_border_scope(ui, tokens, |ui| {
+        ui.add(super::ui_kit::singleline_text_edit(&mut state.search_query).hint_text("Search variables").desired_width(avail_w))
+    });
     FormCtx::modal(ui, tokens, meta).record_modal(
         &sr,
         "mv_formula.vars.search",
@@ -440,9 +456,10 @@ fn render_master_pane(
         };
         let resp = ui.add_sized(
             vec2(avail_w, 24.0),
-            crate::egui_shell::widgets::toggle_text_button(
+            crate::egui_shell::ui_kit::egui_button(
                 ui,
                 RichText::new(&text).color(if selected { tokens.text_strong } else { tokens.text_primary }),
+                crate::egui_shell::ui_kit::ButtonRole::Toggle,
                 selected,
             ),
         );
@@ -495,7 +512,12 @@ fn render_detail_pane(
         let unit_w = if tight_h { 64.0 } else { 82.0 };
         ui.horizontal_wrapped(|row| {
             row.label("Name:");
-            let nr = row.add_enabled(!ds.frozen, egui::TextEdit::singleline(&mut state.title_draft).hint_text("Variable name").desired_width(name_w));
+            let nr = super::ui_kit::input_border_scope(row, tokens, |ui| {
+                ui.add_enabled(
+                    !ds.frozen,
+                    super::ui_kit::singleline_text_edit(&mut state.title_draft).hint_text("Variable name").desired_width(name_w),
+                )
+            });
             FormCtx::modal(row, tokens, meta).record_modal(
                 &nr,
                 "mv_formula.vars.title_input",
@@ -505,7 +527,12 @@ fn render_detail_pane(
                 !ds.frozen,
             );
             row.label("Unit:");
-            let ur = row.add_enabled(!ds.frozen, egui::TextEdit::singleline(&mut state.unit_draft).hint_text("e.g. uM, mg/kg").desired_width(unit_w));
+            let ur = super::ui_kit::input_border_scope(row, tokens, |ui| {
+                ui.add_enabled(
+                    !ds.frozen,
+                    super::ui_kit::singleline_text_edit(&mut state.unit_draft).hint_text("e.g. uM, mg/kg").desired_width(unit_w),
+                )
+            });
             FormCtx::modal(row, tokens, meta).record_modal(
                 &ur,
                 "mv_formula.vars.unit_input",
@@ -519,7 +546,10 @@ fn render_detail_pane(
             }
             let apply_lbl = "Save";
             let can_save = !ds.frozen && !state.title_draft.trim().is_empty();
-            let ar = row.add_enabled(can_save, crate::egui_shell::widgets::text_button(row, apply_lbl));
+            let ar = row.add_enabled(
+                can_save,
+                crate::egui_shell::ui_kit::egui_button(row, apply_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+            );
             FormCtx::modal(row, tokens, meta).record_modal_button(&ar, "mv_formula.vars.meta.apply", apply_lbl, can_save);
             if ar.clicked() {
                 let next_title = combine_title_and_unit(&state.title_draft, &state.unit_draft);
@@ -575,9 +605,12 @@ fn render_detail_pane(
             ui.add_space(4.0);
             ui.horizontal_wrapped(|row| {
                 row.label(RichText::new(format!("FX= {formula}")).monospace().color(tokens.role_fx));
-                let fr = widgets::secondary_button(row, "Edit Formula");
-                FormCtx::modal(row, tokens, meta).record_modal_button(&fr, "mv_formula.vars.edit_formula", "Edit Formula", true);
-                if fr.clicked() {
+                let (fr, fr_clicked) =
+                    crate::egui_shell::ui_kit::secondary_button(row, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new("Edit Formula"));
+                if let Some(r) = fr.as_ref() {
+                    FormCtx::modal(row, tokens, meta).record_modal_button(r, "mv_formula.vars.edit_formula", "Edit Formula", true);
+                }
+                if fr_clicked {
                     intents.push(UiIntent::CloseManageVariables);
                     intents.push_ui("ui.table.openFormulaBar", json!({ "sheet_id": ds.id.as_str(), "col": col }));
                 }
@@ -630,7 +663,10 @@ fn render_detail_pane(
                 });
             }
             let apply_ord_lbl = tr(tokens.locale, "mv.vars.apply_order");
-            let apply_ord = row.add_enabled(!ds.frozen, crate::egui_shell::widgets::text_button(row, apply_ord_lbl));
+            let apply_ord = row.add_enabled(
+                !ds.frozen,
+                crate::egui_shell::ui_kit::egui_button(row, apply_ord_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+            );
             FormCtx::modal(row, tokens, meta).record_modal_button(&apply_ord, "mv_formula.vars.order.apply", apply_ord_lbl, !ds.frozen);
             if apply_ord.clicked() {
                 intents.push(UiIntent::ApplyManageVarOrder {
@@ -658,7 +694,12 @@ fn render_detail_pane(
         ui.label(RichText::new("Stage Level Rename / Merge").strong().color(tokens.text_primary));
         ui.horizontal_wrapped(|row| {
             row.label("From:");
-            let rf = row.add_enabled(!ds.frozen, egui::TextEdit::singleline(&mut state.recode_from_draft).hint_text("Old level").desired_width(92.0));
+            let rf = super::ui_kit::input_border_scope(row, tokens, |ui| {
+                ui.add_enabled(
+                    !ds.frozen,
+                    super::ui_kit::singleline_text_edit(&mut state.recode_from_draft).hint_text("Old level").desired_width(92.0),
+                )
+            });
             FormCtx::modal(row, tokens, meta).record_modal(
                 &rf,
                 "mv_formula.vars.recode_from.input",
@@ -668,7 +709,9 @@ fn render_detail_pane(
                 !ds.frozen,
             );
             row.label("To:");
-            let rt = row.add_enabled(!ds.frozen, egui::TextEdit::singleline(&mut state.recode_to_draft).hint_text("New level").desired_width(92.0));
+            let rt = super::ui_kit::input_border_scope(row, tokens, |ui| {
+                ui.add_enabled(!ds.frozen, super::ui_kit::singleline_text_edit(&mut state.recode_to_draft).hint_text("New level").desired_width(92.0))
+            });
             FormCtx::modal(row, tokens, meta).record_modal(
                 &rt,
                 "mv_formula.vars.recode_to.input",
@@ -679,7 +722,10 @@ fn render_detail_pane(
             );
             let stage_lbl = tr(tokens.locale, "mv.vars.stage_btn");
             let can_stage = !ds.frozen && !state.recode_from_draft.trim().is_empty();
-            let stage_r = row.add_enabled(can_stage, crate::egui_shell::widgets::text_button(row, stage_lbl));
+            let stage_r = row.add_enabled(
+                can_stage,
+                crate::egui_shell::ui_kit::egui_button(row, stage_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+            );
             FormCtx::modal(row, tokens, meta).record_modal_button(&stage_r, "mv_formula.vars.recode_stage", stage_lbl, can_stage);
             if stage_r.clicked() {
                 intents.push(UiIntent::StageManageVarRecode {
@@ -692,14 +738,24 @@ fn render_detail_pane(
         ui.add_space(4.0);
         ui.horizontal_wrapped(|row| {
             let can_apply = !ds.frozen && !vd.recode_mappings.is_empty();
-            let clear_r = row.add_enabled(can_apply, crate::egui_shell::widgets::text_button(row, "Clear"));
+            let clear_r = row.add_enabled(
+                can_apply,
+                crate::egui_shell::ui_kit::egui_button(row, "Clear", crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+            );
             FormCtx::modal(row, tokens, meta).record_modal_button(&clear_r, "mv_formula.vars.recode_clear", "Clear", can_apply);
             if clear_r.clicked() {
                 intents.push(UiIntent::ClearManageVarRecodes);
             }
-            let apply_r = widgets::secondary_button_enabled(row, "Apply Recodes", can_apply);
-            FormCtx::modal(row, tokens, meta).record_modal_button(&apply_r, "mv_formula.vars.recode_apply", "Apply Recodes", can_apply);
-            if apply_r.clicked() {
+            let (apply_r, apply_clicked) = crate::egui_shell::ui_kit::secondary_button(
+                row,
+                tokens,
+                None,
+                crate::egui_shell::ui_kit::ButtonSpec::new("Apply Recodes").with_enabled(can_apply),
+            );
+            if let Some(r) = apply_r.as_ref() {
+                FormCtx::modal(row, tokens, meta).record_modal_button(r, "mv_formula.vars.recode_apply", "Apply Recodes", can_apply);
+            }
+            if apply_clicked {
                 intents.push(UiIntent::ApplyManageVarRecodes { sheet_id: ds.id.clone() });
             }
             let preview_txt = if vd.recode_mappings.is_empty() {
@@ -856,10 +912,12 @@ fn render_levels_inspector(
                 if is_selected {
                     row.horizontal_wrapped(|edit_row| {
                         edit_row.label("Rename/Merge to:");
-                        let er = edit_row.add_enabled(
-                            !ds.frozen,
-                            egui::TextEdit::singleline(&mut state.rename_draft).hint_text("New level name").desired_width(105.0),
-                        );
+                        let er = super::ui_kit::input_border_scope(edit_row, tokens, |ui| {
+                            ui.add_enabled(
+                                !ds.frozen,
+                                super::ui_kit::singleline_text_edit(&mut state.rename_draft).hint_text("New level name").desired_width(105.0),
+                            )
+                        });
                         FormCtx::modal(edit_row, tokens, meta).record_modal(
                             &er,
                             &format!("mv_formula.vars.level_rename.{idx}"),
@@ -871,7 +929,10 @@ fn render_levels_inspector(
                         let mr_lbl = tr(tokens.locale, "mv.vars.apply_rename_merge");
                         let trimmed = state.rename_draft.trim();
                         let can_recode = !ds.frozen && !trimmed.is_empty() && trimmed != item.level;
-                        let mr = edit_row.add_enabled(can_recode, crate::egui_shell::widgets::text_button(edit_row, mr_lbl));
+                        let mr = edit_row.add_enabled(
+                            can_recode,
+                            crate::egui_shell::ui_kit::egui_button(edit_row, mr_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+                        );
                         FormCtx::modal(edit_row, tokens, meta).record_modal_button(
                             &mr,
                             &format!("mv_formula.vars.level_merge.{idx}"),

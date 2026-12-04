@@ -138,7 +138,7 @@ pub fn render_transform_modal(
     let wants_kb_before = ctx.egui_wants_keyboard_input();
     let source_sheet = resolve_source_sheet(app, state, from_edit);
     let modal_resp = egui::Modal::new(egui::Id::unique("egui_shell_transform_modal")).backdrop_color(tokens.scrim).show(ctx, |ui| {
-        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+        super::ui_kit::apply_platform_scroll_style(ui, tokens);
         let inner_w = (dlg_w - 24.0).max(280.0);
         ui.set_width(inner_w);
         ui.set_min_width(inner_w);

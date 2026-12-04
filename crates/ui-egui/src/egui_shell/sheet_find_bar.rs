@@ -10,7 +10,7 @@ use curvebook_doc::{
     Cell, CellCoord, CellValue, DataSheet, ResultCell, ResultSheet, SequenceProgression, SheetId, TableArchetype, XColumnMode, default_column_label,
 };
 use curvebook_tools::GridCellCoord;
-use egui::{CornerRadius, Id, Key, Modifiers, Order, Rect, RichText, Stroke, TextEdit, Ui, WidgetInfo, pos2, vec2};
+use egui::{CornerRadius, Id, Key, Modifiers, Order, Rect, RichText, Stroke, Ui, WidgetInfo, pos2, vec2};
 use serde_json::json;
 
 use crate::egui_shell::data_grid::{DataGridFindHighlight, format_cell_into_with_decimals};
@@ -643,14 +643,11 @@ fn render_toggle_pill(
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
 ) -> bool {
-    let fill = if *active { tokens.active_bg } else { tokens.button_bg };
-    let border = super::widgets::control_stroke(tokens, true, *active, false);
-    let text_col = if *active { tokens.text_strong } else { tokens.text_primary };
-    let btn = egui::Button::new(RichText::new(label).small().color(text_col))
-        .fill(fill)
-        .stroke(border)
-        .corner_radius(CornerRadius::same(tokens.metrics.radius_sm));
-    let resp = ui.add_sized(vec2(0.0, 24.0), btn);
+    let role = if *active { super::ui_kit::ButtonRole::Toggle } else { super::ui_kit::ButtonRole::Ghost };
+    let resp = ui.add_sized(
+        vec2(0.0, 24.0),
+        super::ui_kit::egui_button(ui, RichText::new(label).small(), role, *active).corner_radius(CornerRadius::same(tokens.metrics.radius_sm)),
+    );
     let ak_label = tooltip.to_owned();
     let is_active = *active;
     resp.widget_info(move || WidgetInfo::selected(egui::Role::Button, true, is_active, ak_label.clone()));
@@ -687,7 +684,9 @@ fn render_find_bar_controls(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
 
-        let query_resp = ui.add(TextEdit::singleline(&mut state.query).id(flags.query_id).desired_width(156.0).hint_text("Find in sheet"));
+        let query_resp = super::ui_kit::input_border_scope(ui, tokens, |ui| {
+            ui.add(super::ui_kit::singleline_text_edit(&mut state.query).id(flags.query_id).desired_width(156.0).hint_text("Find in sheet"))
+        });
         if state.request_focus {
             query_resp.request_focus();
             state.request_focus = false;
@@ -716,8 +715,11 @@ fn render_find_bar_controls(
         );
 
         let has_matches = match_count > 0;
-        let prev_resp =
-            ui.add_enabled(has_matches, crate::egui_shell::widgets::text_button(ui, RichText::new("↑").small()).min_size(vec2(24.0, 24.0)));
+        let prev_resp = ui.add_enabled(
+            has_matches,
+            super::ui_kit::egui_button(ui, RichText::new("↑").size(tokens.metrics.font_ui_body_pt), super::ui_kit::ButtonRole::Ghost, false)
+                .min_size(vec2(24.0, 24.0)),
+        );
         prev_resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, has_matches, String::from("Previous Match")));
         record_find_widget(
             ui,
@@ -730,8 +732,11 @@ fn render_find_bar_controls(
         }
         let _ = prev_resp.on_hover_text("Previous match (Shift+Enter)");
 
-        let next_resp =
-            ui.add_enabled(has_matches, crate::egui_shell::widgets::text_button(ui, RichText::new("↓").small()).min_size(vec2(24.0, 24.0)));
+        let next_resp = ui.add_enabled(
+            has_matches,
+            super::ui_kit::egui_button(ui, RichText::new("↓").size(tokens.metrics.font_ui_body_pt), super::ui_kit::ButtonRole::Ghost, false)
+                .min_size(vec2(24.0, 24.0)),
+        );
         next_resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, has_matches, String::from("Next Match")));
         record_find_widget(
             ui,
@@ -756,7 +761,15 @@ fn render_find_bar_controls(
             out.query_or_toggle_changed = true;
         }
         if flags.is_data_sheet {
-            let repl_resp = ui.add_sized(vec2(0.0, 24.0), crate::egui_shell::widgets::text_button(ui, RichText::new("Replace").small()));
+            let repl_resp = ui.add_sized(
+                vec2(0.0, 24.0),
+                super::ui_kit::egui_button(
+                    ui,
+                    RichText::new("Replace").size(tokens.metrics.font_ui_body_pt),
+                    super::ui_kit::ButtonRole::Ghost,
+                    false,
+                ),
+            );
             repl_resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, String::from("Replace")));
             record_find_widget(
                 ui,
@@ -772,18 +785,17 @@ fn render_find_bar_controls(
             }
         }
 
-        let close_resp = ui.add_sized(vec2(24.0, 24.0), crate::egui_shell::widgets::text_button(ui, RichText::new("×").small()));
-        close_resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, String::from("Close Find Bar")));
+        let (_, close_alloc) = ui.allocate_exact_size(vec2(24.0, 24.0), egui::Sense::click());
+        let close_resp = super::ui_kit::paint_icon_button_named(ui, close_alloc, super::icons::IconId::X, "Close Find Bar", "Close (Esc)", false);
         record_find_widget(
             ui,
             meta,
             &close_resp,
-            FindWidgetMeta { widget_id: "sheet_find.close", role: "button", label: "×", value: None, enabled: true },
+            FindWidgetMeta { widget_id: "sheet_find.close", role: "button", label: "Close Find Bar", value: None, enabled: true },
         );
         if close_resp.clicked() {
             state.close();
         }
-        let _ = close_resp.on_hover_text("Close (Esc)");
     });
     out
 }

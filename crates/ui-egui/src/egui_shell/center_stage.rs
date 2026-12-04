@@ -562,15 +562,7 @@ fn sync_sheet_find_before_stage(
 }
 
 fn ensure_solid_stage_scrollbars(ui: &mut egui::Ui, tokens: &Tokens) {
-    let style = ui.style_mut();
-    style.spacing.scroll.floating = false;
-    style.spacing.scroll.bar_width = 10.0;
-    style.spacing.scroll.bar_inner_margin = 2.0;
-    style.spacing.scroll.bar_outer_margin = 2.0;
-    style.visuals.widgets.inactive.bg_fill = tokens.panel_bg;
-    style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, tokens.text_muted);
-    style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, tokens.text_primary);
-    style.visuals.widgets.active.fg_stroke = Stroke::new(1.0, tokens.accent);
+    super::ui_kit::apply_platform_scroll_style(ui, tokens);
 }
 
 fn draw_focus_ring_if_active(ui: &egui::Ui, rect: Rect, tokens: &Tokens, focused: bool) {
@@ -605,8 +597,7 @@ fn handle_f6_split_and_note_focus(
     }
 
     let doc = app.document();
-    let (primary_id, secondary_resolved) = app.split.resolve_sheets(doc);
-    let secondary_id = secondary_resolved.or_else(|| pick_fallback_secondary_sheet(doc, primary_id.as_ref())).or_else(|| primary_id.clone());
+    let (primary_id, secondary_id) = app.split.resolve_pane_sheets(doc);
     let focus_slot = |slot: SplitPaneSlot, cs: &mut CenterStageEguiState, intents: &mut PendingUiIntents| {
         cs.focused_split_pane = slot;
         let target = match slot {
@@ -953,8 +944,7 @@ fn sync_split_pane_click_focus(
 fn render_split_stage(ui: &mut egui::Ui, app: &UiApp, ctx_in: &CenterStageContext<'_>, work_rect: Rect, enabled: bool, io: &mut StageFrameIo<'_>) {
     let doc = app.document();
     let orientation = resolve_split_orientation(work_rect, &ctx_in.tokens.metrics);
-    let (primary_id, secondary_resolved) = app.split.resolve_sheets(doc);
-    let secondary_id = secondary_resolved.or_else(|| pick_fallback_secondary_sheet(doc, primary_id.as_ref())).or_else(|| primary_id.clone());
+    let (primary_id, secondary_id) = app.split.resolve_pane_sheets(doc);
 
     if orientation == SplitOrientation::CompactSinglePane {
         render_compact_split_stage(ui, app, ctx_in, work_rect, enabled, primary_id.as_ref(), secondary_id.as_ref(), io);
@@ -1032,16 +1022,16 @@ fn render_split_stage(ui: &mut egui::Ui, app: &UiApp, ctx_in: &CenterStageContex
         }
     }
 
-    let divider_color = if divider_resp.hovered() || divider_resp.dragged() { ctx_in.tokens.accent } else { ctx_in.tokens.divider };
-    ui.painter().rect_filled(divider_visual_rect, CornerRadius::ZERO, ctx_in.tokens.panel_bg);
-    match orientation {
-        SplitOrientation::Horizontal => {
-            ui.painter().vline(divider_visual_rect.center().x, divider_visual_rect.y_range(), Stroke::new(1.0, divider_color));
-        }
-        SplitOrientation::Vertical | SplitOrientation::CompactSinglePane => {
-            ui.painter().hline(divider_visual_rect.x_range(), divider_visual_rect.center().y, Stroke::new(1.0, divider_color));
-        }
-    }
+    ui.painter().rect_filled(divider_visual_rect, CornerRadius::ZERO, ctx_in.tokens.surface_backdrop);
+    super::ui_kit::paint_splitter_gutter(
+        ui.painter(),
+        ctx_in.tokens,
+        divider_visual_rect,
+        !matches!(orientation, SplitOrientation::Horizontal),
+        enabled,
+        divider_resp.hovered(),
+        divider_resp.dragged(),
+    );
     meta.record_response(
         ui,
         &divider_resp,
@@ -1125,10 +1115,22 @@ fn render_split_stage(ui: &mut egui::Ui, app: &UiApp, ctx_in: &CenterStageContex
 }
 
 fn paint_split_header_chrome(ui: &egui::Ui, header_rect: Rect, tokens: &Tokens, focused: bool) {
-    ui.painter().rect_filled(header_rect, CornerRadius::ZERO, tokens.panel_bg);
-    ui.painter().hline(header_rect.x_range(), header_rect.bottom(), Stroke::new(1.0, tokens.divider));
+    ui.painter().rect_filled(header_rect, CornerRadius::ZERO, tokens.surface_backdrop);
+    super::ui_kit::paint_hline_snapped(
+        ui.painter(),
+        header_rect.left(),
+        header_rect.right(),
+        header_rect.bottom(),
+        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+    );
     if focused {
-        ui.painter().hline(header_rect.x_range(), header_rect.top() + 1.0, Stroke::new(tokens.metrics.stroke_focus_pt, tokens.accent));
+        super::ui_kit::paint_hline_snapped(
+            ui.painter(),
+            header_rect.left(),
+            header_rect.right(),
+            header_rect.top() + 1.0,
+            Stroke::new(tokens.metrics.stroke_focus_pt, tokens.accent),
+        );
     }
 }
 
@@ -1176,16 +1178,24 @@ fn render_compact_split_flip_header(
     });
 
     hdr_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |right_ui| {
-        let (_, clicked) = crate::egui_shell::ui_kit::ghost_action_button(
+        let (_, clicked) = crate::egui_shell::ui_kit::ghost_button(
             right_ui,
             tokens,
-            meta,
-            "split.close",
-            "Close",
-            Some("ui.split.toggle"),
-            false,
-            enabled,
-            ZLayer::Workspace,
+            Some(meta),
+            crate::egui_shell::ui_kit::ButtonSpec {
+                widget_id: "split.close",
+                command_id: Some("ui.split.toggle"),
+                enabled,
+                accent_text_when_selected: true,
+                width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
+                    min_w: tokens.metrics.min_hit_target_pt,
+                    max_w: right_ui.available_width().max(tokens.metrics.min_hit_target_pt),
+                    pad_x: tokens.metrics.space_lg,
+                },
+                height: tokens.metrics.min_hit_target_pt,
+                action_rank: Some(crate::menus::ActionRank::Secondary),
+                ..crate::egui_shell::ui_kit::ButtonSpec::new("Close")
+            },
         );
         if clicked {
             intents.push_ui("ui.split.toggle", json!({ "enabled": false }));
@@ -1307,6 +1317,7 @@ fn render_split_pane_header(
     let hdr_region = ui.interact(header_rect, Id::unique(("split_pane_header_region", header_wid)), Sense::hover());
     hdr_region.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Region, enabled, "Split Pane Header"));
     meta.record_response(ui, &hdr_region, inspect_input(header_wid, "region", "Split Pane Header", None, None, enabled, ZLayer::Workspace));
+    crate::egui_shell::ui_kit::register_pane_header_rect(ui.ctx(), header_rect);
 
     let mut hdr_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -1315,6 +1326,10 @@ fn render_split_pane_header(
     );
     hdr_ui.set_clip_rect(header_rect);
     hdr_ui.spacing_mut().item_spacing.x = tokens.metrics.space_xs;
+
+    let sheet_section = sheet_id.and_then(|id| doc.sheet_section(id));
+    let archetype_badge_opt =
+        sheet_id.and_then(|id| doc.data_sheet(id)).map(|ds| (ds.id.clone(), crate::egui_shell::data_grid::archetype_badge(&ds.archetype)));
 
     let disambig = crate::workspace_nav::compute_sheet_disambiguation(doc);
     let current_display: String = sheet_id
@@ -1333,31 +1348,42 @@ fn render_split_pane_header(
         }
         Some(SplitHeaderBadge::LinkedBrush { label, .. }) => {
             let text_w = hdr_ui.painter().layout_no_wrap(label.clone(), small_font.clone(), tokens.text_primary).size().x;
-            text_w
-                + tokens.metrics.space_sm * 2.0
-                + 10.0
-                + hdr_ui.spacing().item_spacing.x
-                + tokens.metrics.min_hit_target_pt
-                + tokens.metrics.space_xs
+            text_w + tokens.metrics.space_sm * 2.0 + 10.0 + hdr_ui.spacing().item_spacing.x + tokens.metrics.min_hit_target_pt
         }
         None => 0.0,
     };
-    let right_reserve = if slot == SplitPaneSlot::Secondary {
-        let body_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
-        let close_lbl = tr_or_fallback(locale, "w5.split.close", "Close");
-        let swap_lbl = tr_or_fallback(locale, "w5.split.swap", "Swap");
-        let close_w =
-            (hdr_ui.painter().layout_no_wrap(close_lbl.to_owned(), body_font.clone(), tokens.text_primary).size().x + tokens.metrics.space_lg + 4.0)
-                .max(tokens.metrics.min_hit_target_pt);
-        let swap_w = (hdr_ui.painter().layout_no_wrap(swap_lbl.to_owned(), body_font, tokens.text_primary).size().x + tokens.metrics.space_lg + 4.0)
+    let body_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
+    let close_lbl = tr_or_fallback(locale, "w5.split.close", "Close");
+    let swap_lbl = tr_or_fallback(locale, "w5.split.swap", "Swap");
+    let close_w =
+        (hdr_ui.painter().layout_no_wrap(close_lbl.to_owned(), body_font.clone(), tokens.text_primary).size().x + tokens.metrics.space_lg + 4.0)
             .max(tokens.metrics.min_hit_target_pt);
-        (close_w + swap_w + tokens.metrics.space_xs * 2.0 + tokens.metrics.space_sm).max(104.0)
-    } else {
-        0.0
-    };
-    let badge_reserve = if badge_needed_w > 0.0 { badge_needed_w + tokens.metrics.space_xs } else { 0.0 };
-    let combo_cap_w = (hdr_ui.available_width() - right_reserve - badge_reserve - tokens.metrics.space_xs).max(72.0);
-    let combo_w = (header_rect.width() * 0.52).clamp_or_lo(72.0, 240.0).min(combo_cap_w);
+    let swap_w = (hdr_ui.painter().layout_no_wrap(swap_lbl.to_owned(), body_font, tokens.text_primary).size().x + tokens.metrics.space_lg + 4.0)
+        .max(tokens.metrics.min_hit_target_pt);
+    let arch_w = archetype_badge_opt.as_ref().map_or(0.0, |(_, lbl)| {
+        (hdr_ui.painter().layout_no_wrap((*lbl).to_owned(), small_font.clone(), tokens.text_primary).size().x + tokens.metrics.space_md + 4.0)
+            .max(tokens.metrics.min_hit_target_pt)
+            + tokens.metrics.space_xs
+    });
+    let right_reserve = (close_w + swap_w + arch_w + tokens.metrics.space_xs * 2.0 + tokens.metrics.space_sm).max(104.0);
+    let item_sp = hdr_ui.spacing().item_spacing.x;
+    let kind_icon_reserve = if sheet_section.is_some() { crate::egui_shell::icons::ICON_TEXT_PT + item_sp } else { 0.0 };
+    let badge_reserve = if badge_needed_w > 0.0 { badge_needed_w + item_sp * 2.0 } else { 0.0 };
+    let min_combo_w = if matches!(header_badge, Some(SplitHeaderBadge::LinkedBrush { .. })) { 32.0 } else { 72.0 };
+    let combo_cap_w = (hdr_ui.available_width() - kind_icon_reserve - right_reserve - badge_reserve - item_sp).max(min_combo_w);
+    let combo_w = (header_rect.width() * 0.48).clamp_or_lo(min_combo_w, 220.0).min(combo_cap_w);
+    if let Some(section) = sheet_section {
+        let (icon_rect, _) =
+            hdr_ui.allocate_exact_size(vec2(crate::egui_shell::icons::ICON_TEXT_PT, crate::egui_shell::icons::ICON_TEXT_PT), Sense::hover());
+        let icon_color = if focused { tokens.text_strong } else { tokens.icon };
+        crate::egui_shell::icons::paint_icon(
+            hdr_ui.painter(),
+            icon_rect,
+            crate::egui_shell::icons::sheet_section_icon(section),
+            crate::egui_shell::icons::IconWeight::Regular,
+            icon_color,
+        );
+    }
     let title_color = if focused { tokens.text_strong } else { tokens.text_muted };
     let all_sheets = collect_all_sheet_ids(doc, &disambig);
     let combo = dropdown(("split_pane_sheet", slot), RichText::new(current_title).size(tokens.metrics.font_ui_body_pt).color(title_color))
@@ -1409,68 +1435,123 @@ fn render_split_pane_header(
                         .with_cue(crate::egui_shell::ui_kit::StatusBadgeCue::Dot),
                 );
                 meta.record_response(&hdr_ui, &pill_resp, inspect_input(brush_wid, "label", &label, None, None, true, ZLayer::Workspace));
-                let (_, clicked) = crate::egui_shell::ui_kit::ghost_action_button(
-                    &mut hdr_ui,
-                    tokens,
-                    meta,
-                    clear_widget_id,
-                    "×",
-                    None,
-                    false,
-                    enabled,
-                    ZLayer::Workspace,
+                let clear_lbl = tr_or_fallback(locale, "w5.split.close", "Close");
+                let (_, clear_alloc) = hdr_ui.allocate_exact_size(
+                    egui::Vec2::splat(tokens.metrics.min_hit_target_pt),
+                    if enabled { egui::Sense::click() } else { egui::Sense::hover() },
                 );
-                if clicked {
+                let clear_resp = crate::egui_shell::ui_kit::paint_icon_button_named(
+                    &mut hdr_ui,
+                    clear_alloc,
+                    crate::egui_shell::icons::IconId::X,
+                    clear_lbl,
+                    clear_lbl,
+                    false,
+                );
+                meta.record_response(
+                    &hdr_ui,
+                    &clear_resp,
+                    inspect_input(clear_widget_id, "button", clear_lbl, None, None, enabled, ZLayer::Workspace),
+                );
+                if clear_resp.clicked() && enabled {
                     intents.push(UiIntent::ClearBrush);
                 }
             }
         }
     }
 
-    if slot == SplitPaneSlot::Secondary {
-        hdr_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |right_ui| {
-            right_ui.spacing_mut().item_spacing.x = tokens.metrics.space_xs;
-            let close_lbl = tr_or_fallback(locale, "w5.split.close", "Close");
-            let (_, close_clicked) = crate::egui_shell::ui_kit::ghost_action_button(
-                right_ui,
-                tokens,
-                meta,
-                "split.close",
-                close_lbl,
-                Some("ui.split.toggle"),
-                false,
+    let (close_wid, swap_wid, arch_wid) = match slot {
+        SplitPaneSlot::Primary => ("split.header.close.primary", "split.header.swap.primary", "split.header.archetype.primary"),
+        SplitPaneSlot::Secondary => ("split.close", "split.swap", "split.header.archetype.secondary"),
+    };
+    hdr_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |right_ui| {
+        right_ui.spacing_mut().item_spacing.x = tokens.metrics.space_xs;
+        let (_, close_clicked) = crate::egui_shell::ui_kit::ghost_button(
+            right_ui,
+            tokens,
+            Some(meta),
+            crate::egui_shell::ui_kit::ButtonSpec {
+                widget_id: close_wid,
+                command_id: Some("ui.split.toggle"),
                 enabled,
-                ZLayer::Workspace,
-            );
-            if close_clicked {
-                intents.push_ui("ui.split.toggle", json!({ "enabled": false }));
-            }
+                accent_text_when_selected: true,
+                width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
+                    min_w: tokens.metrics.min_hit_target_pt,
+                    max_w: right_ui.available_width().max(tokens.metrics.min_hit_target_pt),
+                    pad_x: tokens.metrics.space_lg,
+                },
+                height: tokens.metrics.min_hit_target_pt,
+                action_rank: Some(crate::menus::ActionRank::Secondary),
+                ..crate::egui_shell::ui_kit::ButtonSpec::new(close_lbl)
+            },
+        );
+        if close_clicked {
+            intents.push_ui("ui.split.toggle", json!({ "enabled": false }));
+        }
 
-            let swap_lbl = tr_or_fallback(locale, "w5.split.swap", "Swap");
-            let swap_enabled = enabled && sheet_id.is_some() && other_sheet_id.is_some();
-            let (_, swap_clicked) = crate::egui_shell::ui_kit::ghost_action_button(
+        let swap_enabled = enabled && sheet_id.is_some() && other_sheet_id.is_some();
+        let (_, swap_clicked) = crate::egui_shell::ui_kit::ghost_button(
+            right_ui,
+            tokens,
+            Some(meta),
+            crate::egui_shell::ui_kit::ButtonSpec {
+                widget_id: swap_wid,
+                command_id: Some("ui.split.toggle"),
+                enabled: swap_enabled,
+                accent_text_when_selected: true,
+                width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
+                    min_w: tokens.metrics.min_hit_target_pt,
+                    max_w: right_ui.available_width().max(tokens.metrics.min_hit_target_pt),
+                    pad_x: tokens.metrics.space_lg,
+                },
+                height: tokens.metrics.min_hit_target_pt,
+                action_rank: Some(crate::menus::ActionRank::Secondary),
+                ..crate::egui_shell::ui_kit::ButtonSpec::new(swap_lbl)
+            },
+        );
+        if swap_clicked && let (Some(cur), Some(other)) = (sheet_id, other_sheet_id) {
+            let (next_prim, next_sec) = match slot {
+                SplitPaneSlot::Primary => (other, cur),
+                SplitPaneSlot::Secondary => (cur, other),
+            };
+            intents.push_ui(
+                "ui.split.toggle",
+                json!({
+                    "enabled": true,
+                    "primary_sheet_id": next_prim.as_str(),
+                    "secondary_sheet_id": next_sec.as_str(),
+                }),
+            );
+        }
+
+        if let Some((ds_id, arch_lbl)) = archetype_badge_opt {
+            let arch_tip = tr(locale, "cmd.ui.table.convertArchetype.open");
+            let (_, arch_clicked) = crate::egui_shell::ui_kit::ghost_button(
                 right_ui,
                 tokens,
-                meta,
-                "split.swap",
-                swap_lbl,
-                Some("ui.split.toggle"),
-                false,
-                swap_enabled,
-                ZLayer::Workspace,
+                Some(meta),
+                crate::egui_shell::ui_kit::ButtonSpec {
+                    widget_id: arch_wid,
+                    command_id: Some("ui.table.convertArchetype.open"),
+                    value: Some(json!({ "sheet_id": ds_id.as_str() })),
+                    tooltip: Some(arch_tip),
+                    enabled,
+                    width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
+                        min_w: tokens.metrics.min_hit_target_pt,
+                        max_w: right_ui.available_width().max(tokens.metrics.min_hit_target_pt),
+                        pad_x: tokens.metrics.space_md,
+                    },
+                    height: tokens.metrics.min_hit_target_pt,
+                    font_size: tokens.metrics.font_ui_small_pt,
+                    action_rank: Some(crate::menus::ActionRank::Secondary),
+                    ..crate::egui_shell::ui_kit::ButtonSpec::new(arch_lbl)
+                },
             );
-            if swap_clicked && let (Some(sec), Some(prim)) = (sheet_id, other_sheet_id) {
-                intents.push_ui(
-                    "ui.split.toggle",
-                    json!({
-                        "enabled": true,
-                        "primary_sheet_id": sec.as_str(),
-                        "secondary_sheet_id": prim.as_str(),
-                    }),
-                );
+            if arch_clicked {
+                intents.push_ui("ui.table.convertArchetype.open", json!({ "sheet_id": ds_id.as_str() }));
             }
-        });
-    }
+        }
+    });
 }
 
 fn compute_split_geometries(work_rect: Rect, orientation: SplitOrientation, ratio: f32, hit_slop: f32) -> (Rect, Rect, Rect, Rect) {
@@ -1637,19 +1718,22 @@ fn render_mv_formula_bar_if_active(
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
     let tab_pressed = was_focused && !fb.completions.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab));
 
-    egui::Frame::NONE.fill(tokens.panel_bg).stroke(Stroke::new(1.0, tokens.border)).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |bar| {
+    egui::Frame::NONE.fill(tokens.surface_backdrop).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |bar| {
         bar.horizontal(|row| {
             let target_lbl = if fb.target_title.trim().is_empty() { "fx" } else { fb.target_title.as_str() };
             row.label(RichText::new(format!("fx ({target_lbl}) =")).small().strong().color(tokens.text_strong));
 
             let mut draft = fb.input.clone();
             let edit_w = (row.available_width() - 150.0).max(120.0);
-            let mut edit =
-                egui::TextEdit::singleline(&mut draft).id(te_id).desired_width(edit_w).hint_text("= [Variable A] + [Variable B]").lock_focus(true);
+            let mut edit = super::ui_kit::singleline_text_edit(&mut draft)
+                .id(te_id)
+                .desired_width(edit_w)
+                .hint_text("= [Variable A] + [Variable B]")
+                .lock_focus(true);
             if !input_enabled {
                 edit = edit.interactive(false);
             }
-            let edit_resp = row.add(edit);
+            let edit_resp = super::ui_kit::input_border_scope(row, tokens, |ui| ui.add(edit));
             if (!views.center_stage.last_formula_bar_active || app.focus_widget_id.as_deref() == Some("formula_bar.input"))
                 && input_enabled
                 && row.ctx().memory(|m| m.focused().is_none())
@@ -1691,7 +1775,15 @@ fn render_mv_formula_bar_if_active(
                 intents.push(UiIntent::AcceptFormulaBarCompletion);
             }
 
-            let apply_resp = row.add_enabled(commit_enabled, crate::egui_shell::widgets::text_button(row, RichText::new("Apply").small()));
+            let apply_resp = row.add_enabled(
+                commit_enabled,
+                crate::egui_shell::ui_kit::egui_button(
+                    row,
+                    RichText::new("Apply").size(tokens.metrics.font_ui_body_pt),
+                    crate::egui_shell::ui_kit::ButtonRole::Secondary,
+                    false,
+                ),
+            );
             let mut apply_meta = inspect_input(
                 "formula_bar.commit",
                 "button",
@@ -1707,7 +1799,15 @@ fn render_mv_formula_bar_if_active(
                 intents.push(UiIntent::CommitFormulaBar);
             }
 
-            let cancel_resp = row.add_enabled(enabled, crate::egui_shell::widgets::text_button(row, RichText::new("Cancel").small()));
+            let cancel_resp = row.add_enabled(
+                enabled,
+                crate::egui_shell::ui_kit::egui_button(
+                    row,
+                    RichText::new("Cancel").size(tokens.metrics.font_ui_body_pt),
+                    crate::egui_shell::ui_kit::ButtonRole::Secondary,
+                    false,
+                ),
+            );
             let mut cancel_meta = inspect_input(
                 "formula_bar.cancel",
                 "button",
@@ -1777,12 +1877,6 @@ fn sync_two_way_split_brushing(
             intents.push(UiIntent::BrushPoint { sheet_id: grid_id, coord });
         }
     }
-}
-
-fn pick_fallback_secondary_sheet(doc: &ProjectDocument, primary_id: Option<&SheetId>) -> Option<SheetId> {
-    let disambig = BTreeMap::new();
-    let all = collect_all_sheet_ids(doc, &disambig);
-    all.into_iter().map(|(id, _, _)| id).find(|id| Some(id) != primary_id)
 }
 
 fn format_split_selector_label(id: &SheetId, title: &str, disambig: &BTreeMap<SheetId, crate::workspace_nav::SheetDisambiguation>) -> String {
@@ -1920,8 +2014,16 @@ struct BannerBtnSpec<'a> {
 }
 
 fn render_banner_action_btn(btns: &mut egui::Ui, meta: &mut FrameInspectMeta, spec: BannerBtnSpec<'_>, enabled: bool) -> bool {
-    let resp =
-        btns.add_enabled(enabled, crate::egui_shell::widgets::text_button(btns, RichText::new(spec.label).small()).min_size(vec2(spec.min_w, 22.0)));
+    let resp = btns.add_enabled(
+        enabled,
+        crate::egui_shell::ui_kit::egui_button(
+            btns,
+            RichText::new(spec.label).size(super::LayoutMetrics::CANONICAL.font_ui_body_pt),
+            crate::egui_shell::ui_kit::ButtonRole::Ghost,
+            false,
+        )
+        .min_size(vec2(spec.min_w, 22.0)),
+    );
     let entry = inspect_input(spec.widget_id, "button", spec.label, spec.command_id, None, enabled, ZLayer::FloatingOverlay);
     if let Some(rank) = spec.rank {
         meta.record_ranked_response(btns, &resp, entry, rank);
@@ -1958,7 +2060,14 @@ fn render_bottom_banner(
         BottomBannerKind::DataLinkedRegion { .. } => (tokens.active_bg, tokens.accent, tokens.text_primary),
     };
 
-    ui.painter().rect(rect, CornerRadius::ZERO, bg, Stroke::new(1.0, border), StrokeKind::Inside);
+    super::ui_kit::paint_rect_snapped(
+        ui.painter(),
+        rect,
+        CornerRadius::ZERO,
+        bg,
+        Stroke::new(tokens.metrics.stroke_thin_pt, border),
+        StrokeKind::Inside,
+    );
 
     let (sheet_id, wid_prefix, summary, why_text): (&SheetId, &str, String, Option<String>) = match kind {
         BottomBannerKind::ResultDiagnostic { sheet_id, banner } => {
@@ -2008,7 +2117,10 @@ fn render_bottom_banner(
     let text_reserve = if is_nl_result { 410.0 } else { 250.0 };
     let text_budget = (inner.width() - text_reserve).max(90.0);
     let lbl_resp = bar_ui
-        .add_sized([text_budget, inner.height()], egui::Label::new(RichText::new(&summary).small().color(text_color)).truncate().selectable(true))
+        .add_sized(
+            [text_budget, inner.height()],
+            egui::Label::new(RichText::new(&summary).size(tokens.metrics.font_ui_body_pt).color(text_color)).truncate().selectable(true),
+        )
         .on_hover_text(&summary);
     let banner_cmd = (wid_prefix == "result.diagnostic_banner").then_some("ui.result.inspectDiagnostics");
     meta.record_response(&bar_ui, &lbl_resp, inspect_input(wid_prefix, "status", &summary, banner_cmd, None, enabled, ZLayer::FloatingOverlay));
@@ -2188,23 +2300,30 @@ fn render_bottom_banner(
         && let Some(detail) = why_text
     {
         let pop_rect = Rect::from_min_max(
-            pos2(rect.left() + 8.0, (rect.top() - 48.0).max(0.0)),
-            pos2((rect.right() - 8.0).max(rect.left() + 180.0), rect.top() - 2.0),
+            pos2(rect.left() + 8.0, (rect.top() - 68.0).max(0.0)),
+            pos2((rect.right() - 8.0).max(rect.left() + 200.0), rect.top() - 2.0),
         );
         if enabled {
-            egui::Area::new(Id::unique(("center_stage_banner_why", sheet_id.as_str()))).order(Order::Middle).fixed_pos(pop_rect.min).show(
+            let close_wid = format!("{wid_prefix}.why_close");
+            if super::ui_kit::show_why_explanation_popup(
                 ui.ctx(),
-                |pop_ui| {
-                    egui::Frame::popup(pop_ui.style()).fill(tokens.panel_bg).stroke(Stroke::new(1.0, border)).show(pop_ui, |inner_ui| {
-                        inner_ui.set_max_width(pop_rect.width());
-                        inner_ui.add(egui::Label::new(RichText::new(&detail).small().color(tokens.text_primary)).wrap().selectable(true));
-                        inner_ui.add_space(4.0);
-                        if inner_ui.small_button(tr(locale, "results.methods_copy")).clicked() {
-                            inner_ui.ctx().copy_text(format!("{summary}\n{detail}"));
-                        }
-                    });
+                tokens,
+                meta,
+                super::ui_kit::WhyPopupSpec {
+                    area_id: Id::unique(("center_stage_banner_why", sheet_id.as_str())),
+                    close_widget_id: &close_wid,
+                    pos: pop_rect.min,
+                    width: pop_rect.width(),
+                    summary: &summary,
+                    detail: &detail,
+                    border_color: border,
+                    copy_label: tr(locale, "results.methods_copy"),
+                    close_tooltip: tr_or_fallback(locale, "btn.close", "Close"),
+                    order: Order::Middle,
                 },
-            );
+            ) {
+                views.center_stage.banner_details_open = None;
+            }
         }
     }
     if is_nl_result {
@@ -2443,35 +2562,23 @@ struct NoteEditorBtnSpec<'a> {
 }
 
 fn render_note_editor_btn(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: NoteEditorBtnSpec<'_>) -> bool {
-    super::ui_kit::styled_button(
+    let role = if spec.primary { crate::egui_shell::ui_kit::ButtonRole::Primary } else { crate::egui_shell::ui_kit::ButtonRole::Secondary };
+    super::ui_kit::button(
         ui,
         tokens,
-        meta,
-        super::ui_kit::StyledButtonSpec {
+        Some(meta),
+        role,
+        super::ui_kit::ButtonSpec {
             widget_id: spec.widget_id,
-            role: "button",
-            a11y_role: egui::Role::Button,
-            a11y_selectable: false,
-            label: spec.label,
-            tooltip: None,
             command_id: spec.command_id,
             width: super::ui_kit::ButtonWidth::FitText { min_w: spec.min_w, max_w: 98.0, pad_x: 12.0 },
             height: tokens.metrics.min_hit_target_pt,
-            font_size: tokens.metrics.font_ui_small_pt,
-            radius: tokens.metrics.radius_sm,
-            text_align: super::ui_kit::ButtonTextAlign::Center,
-            break_anywhere: false,
-            primary: spec.primary,
-            selected: false,
+            font_size: tokens.metrics.font_ui_body_pt,
+            radius: Some(tokens.metrics.radius_sm),
             enabled: spec.enabled,
-            accent_text_when_selected: false,
-            border_override: None,
-            value: None,
             disabled_reason: spec.disabled_reason,
             z_layer: ZLayer::FloatingOverlay,
-            skip_offscreen: false,
-            clip_interact_to_viewport: false,
-            tooltip_mode: super::ui_kit::TooltipMode::Standard,
+            ..super::ui_kit::ButtonSpec::new(spec.label)
         },
     )
     .1
@@ -2594,7 +2701,7 @@ struct NoteHeaderBtnSpec<'a> {
     rect: Rect,
     widget_suffix: &'static str,
     label: &'a str,
-    glyph: Option<&'a str>,
+    icon: Option<crate::egui_shell::icons::IconId>,
     swatch_fill: Option<Color32>,
     command_id: Option<&'a str>,
     value: Option<serde_json::Value>,
@@ -2605,14 +2712,21 @@ struct NoteHeaderBtnSpec<'a> {
 }
 
 impl<'a> NoteHeaderBtnSpec<'a> {
-    fn mutating(cx: &FloatingNoteCardCtx<'a>, salt: &'static str, rect: Rect, widget_suffix: &'static str, label: &'a str, glyph: &'a str) -> Self {
+    fn mutating(
+        cx: &FloatingNoteCardCtx<'a>,
+        salt: &'static str,
+        rect: Rect,
+        widget_suffix: &'static str,
+        label: &'a str,
+        icon: crate::egui_shell::icons::IconId,
+    ) -> Self {
         let ink = if cx.can_mutate { cx.note_ink } else { cx.tokens.text_disabled };
         Self {
             salt,
             rect,
             widget_suffix,
             label,
-            glyph: Some(glyph),
+            icon: Some(icon),
             swatch_fill: None,
             command_id: None,
             value: None,
@@ -2623,13 +2737,20 @@ impl<'a> NoteHeaderBtnSpec<'a> {
         }
     }
 
-    fn nav(cx: &FloatingNoteCardCtx<'a>, salt: &'static str, rect: Rect, widget_suffix: &'static str, label: &'a str, glyph: &'a str) -> Self {
+    fn nav(
+        cx: &FloatingNoteCardCtx<'a>,
+        salt: &'static str,
+        rect: Rect,
+        widget_suffix: &'static str,
+        label: &'a str,
+        icon: crate::egui_shell::icons::IconId,
+    ) -> Self {
         Self {
             salt,
             rect,
             widget_suffix,
             label,
-            glyph: Some(glyph),
+            icon: Some(icon),
             swatch_fill: None,
             command_id: None,
             value: None,
@@ -2641,7 +2762,7 @@ impl<'a> NoteHeaderBtnSpec<'a> {
     }
 
     const fn swatch(mut self, fill: Color32) -> Self {
-        self.glyph = None;
+        self.icon = None;
         self.swatch_fill = Some(fill);
         self
     }
@@ -2686,12 +2807,14 @@ fn render_note_header_button(area_ui: &mut egui::Ui, cx: &FloatingNoteCardCtx<'_
     if let Some(swatch) = spec.swatch_fill {
         let swatch_rect = Rect::from_center_size(spec.rect.center(), Vec2::splat(10.0));
         area_ui.painter().rect(swatch_rect, CornerRadius::same(2), swatch, Stroke::new(1.2, spec.ink), StrokeKind::Inside);
-    } else if let Some(glyph) = spec.glyph {
-        area_ui.painter().text(
+    } else if let Some(icon_id) = spec.icon {
+        let weight = if spec.active { crate::egui_shell::icons::IconWeight::Fill } else { crate::egui_shell::icons::IconWeight::Regular };
+        crate::egui_shell::icons::paint_icon_at(
+            area_ui.painter(),
             spec.rect.center(),
-            egui::Align2::CENTER_CENTER,
-            glyph,
-            FontId::proportional(cx.tokens.metrics.font_ui_small_pt),
+            crate::egui_shell::icons::ICON_INLINE_PT,
+            icon_id,
+            weight,
             spec.ink,
         );
     }
@@ -2729,7 +2852,7 @@ fn render_floating_note_header(
     if render_note_header_button(
         area_ui,
         cx,
-        NoteHeaderBtnSpec::mutating(cx, "floating_note_edit", edit_rect, "edit", edit_label, "E")
+        NoteHeaderBtnSpec::mutating(cx, "floating_note_edit", edit_rect, "edit", edit_label, crate::egui_shell::icons::IconId::PencilSimple)
             .cmd(Some("sheet.updateFloatingNote"))
             .value(json!({ "editing": cx.is_editing }))
             .active(cx.is_editing),
@@ -2749,7 +2872,7 @@ fn render_floating_note_header(
     if render_note_header_button(
         area_ui,
         cx,
-        NoteHeaderBtnSpec::mutating(cx, "floating_note_color", color_rect, "color", color_label, "")
+        NoteHeaderBtnSpec::mutating(cx, "floating_note_color", color_rect, "color", color_label, crate::egui_shell::icons::IconId::Palette)
             .swatch(swatch_fill)
             .cmd(Some("sheet.updateFloatingNote"))
             .value(json!({ "next_color": next_color })),
@@ -2761,7 +2884,8 @@ fn render_floating_note_header(
     if render_note_header_button(
         area_ui,
         cx,
-        NoteHeaderBtnSpec::nav(cx, "floating_note_pin", pin_rect, "pin", "Pin Floating Note", if cx.pinned { "P*" } else { "P" }).active(cx.pinned),
+        NoteHeaderBtnSpec::nav(cx, "floating_note_pin", pin_rect, "pin", "Pin Floating Note", crate::egui_shell::icons::IconId::PushPin)
+            .active(cx.pinned),
         meta,
     ) {
         views.center_stage.note_pinned.insert(cx.key.clone(), !cx.pinned);
@@ -2771,8 +2895,15 @@ fn render_floating_note_header(
     if render_note_header_button(
         area_ui,
         cx,
-        NoteHeaderBtnSpec::nav(cx, "floating_note_col", col_rect, "collapse", col_label, if cx.collapsed { "+" } else { "−" })
-            .cmd((!cx.sheet_frozen).then_some("sheet.updateFloatingNote")),
+        NoteHeaderBtnSpec::nav(
+            cx,
+            "floating_note_col",
+            col_rect,
+            "collapse",
+            col_label,
+            if cx.collapsed { crate::egui_shell::icons::IconId::Plus } else { crate::egui_shell::icons::IconId::Minus },
+        )
+        .cmd((!cx.sheet_frozen).then_some("sheet.updateFloatingNote")),
         meta,
     ) {
         let next_collapsed = !cx.collapsed;
@@ -2794,7 +2925,8 @@ fn render_floating_note_header(
     if render_note_header_button(
         area_ui,
         cx,
-        NoteHeaderBtnSpec::mutating(cx, "floating_note_delete", delete_rect, "delete", delete_label, "×").cmd(Some("sheet.deleteFloatingNote")),
+        NoteHeaderBtnSpec::mutating(cx, "floating_note_delete", delete_rect, "delete", delete_label, crate::egui_shell::icons::IconId::X)
+            .cmd(Some("sheet.deleteFloatingNote")),
         meta,
     ) {
         if cx.is_editing {
@@ -2834,8 +2966,17 @@ fn render_floating_note_body_and_resize(
         );
     } else {
         let expanded = expand_template_hooks(&cx.note.body_markdown, |tok| resolve_stage_hook(cx.doc, tok));
-        let body_galley =
-            area_ui.painter().layout(expanded, FontId::proportional(cx.tokens.metrics.font_ui_small_pt), cx.note_ink, body_rect.width().max(40.0));
+        let mut body_job = egui::text::LayoutJob::single_section(
+            expanded,
+            egui::TextFormat {
+                font_id: FontId::proportional(cx.tokens.metrics.font_ui_body_pt),
+                color: cx.note_ink,
+                line_height: Some(cx.tokens.metrics.line_height_ui_body_pt),
+                ..Default::default()
+            },
+        );
+        body_job.wrap.max_width = body_rect.width().max(40.0);
+        let body_galley = area_ui.painter().layout_job(body_job);
         area_ui.painter().with_clip_rect(body_rect).galley(body_rect.min, body_galley, cx.note_ink);
     }
 
@@ -3169,7 +3310,10 @@ fn render_progress_modal_if_open(ui: &mut egui::Ui, app: &UiApp, views: &mut Egu
                 if snapshot.cancellable {
                     body.add_space(8.0);
                     let cancel_lbl = crate::i18n::tr(app.locale.as_str(), "btn.cancel");
-                    let cancel_resp = body.add_enabled(!snapshot.cancel_requested, crate::egui_shell::widgets::text_button(body, cancel_lbl));
+                    let cancel_resp = body.add_enabled(
+                        !snapshot.cancel_requested,
+                        crate::egui_shell::ui_kit::egui_button(body, cancel_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+                    );
                     meta.record_response(
                         body,
                         &cancel_resp,

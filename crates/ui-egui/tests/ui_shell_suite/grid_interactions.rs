@@ -514,35 +514,32 @@ fn has_strikethrough_italic_text(shapes: &[ClippedShape], needle: &str) -> bool 
 // ===========================================================================
 
 #[test]
-fn frozen_three_tier_headers_corner_trigger_and_row_titles_toggle() -> TestRes {
+fn frozen_two_tier_headers_pane_trigger_and_row_titles_toggle() -> TestRes {
     let mut driver = build_column_driver(18, 80, SubcolumnMode::Single, 1280.0, 800.0)?;
     assert_clean_parity(&driver, "initial column grid")?;
-    assert_eq!(wid_rect(&driver, "grid.corner.archetype")?.width(), 48.0);
-    for (wid, expected_label) in [("grid.col_super.0", "Col A"), ("grid.col_title.0", "Group 1"), ("grid.subcol_title.0.0", "Y")] {
-        let node = driver.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("missing {wid}"))?;
-        assert!(node.label == expected_label && (node.clipped_rect.height() - 24.0).abs() < 0.1);
-    }
+    assert!(!has_wid(&driver, "grid.corner.archetype"));
+    assert!(!has_wid(&driver, "grid.col_super.0"));
+    assert!(!has_wid(&driver, "grid.subcol_title.0.0"));
+    assert!(!has_wid(&driver, "grid.row_titles.toggle"));
+    let col0 = driver.frame_meta().find_by_widget_id("grid.col_title.0").ok_or("missing grid.col_title.0")?;
+    assert!(col0.label == "Group 1" && (col0.clipped_rect.height() - 24.0).abs() < 0.1);
     assert!((wid_rect(&driver, "grid.row_titles.band")?.width() - 112.0).abs() < 0.5);
-    driver.click_widget_id("grid.row_titles.toggle")?;
-    assert!(
-        driver.state().grid.row_titles_collapsed
-            && (wid_rect(&driver, "grid.row_titles.toggle")?.width() - 34.0).abs() < 0.5
-            && has_wid(&driver, "grid.row_title_collapsed.0")
-    );
-    driver.click_widget_id("grid.row_titles.toggle")?;
+    right_click(&mut driver, "grid.col_title.0")?;
+    driver.click_widget_id("grid.col_hdr.toggle_row_titles")?;
+    assert!(driver.state().grid.row_titles_collapsed && has_wid(&driver, "grid.row_title_collapsed.0"));
+    right_click(&mut driver, "grid.col_title.0")?;
+    driver.click_widget_id("grid.col_hdr.toggle_row_titles")?;
     assert!(!driver.state().grid.row_titles_collapsed && (wid_rect(&driver, "grid.row_titles.band")?.width() - 112.0).abs() < 0.5);
-    let (cell0_pos, super_a_top, row0_left) =
-        (widget_center(&driver, "grid.cell.2.1.0")?, wid_rect(&driver, "grid.col_super.0")?.top(), wid_rect(&driver, "grid.row_num.0")?.left());
+    let (cell0_pos, col0_top, row0_left) =
+        (widget_center(&driver, "grid.cell.2.1.0")?, wid_rect(&driver, "grid.col_title.0")?.top(), wid_rect(&driver, "grid.row_num.0")?.left());
     driver.wheel_at(cell0_pos, egui::vec2(-500.0, -720.0))?;
     assert!(
         driver.state().grid.scroll_offset_pt.y > 200.0
             && driver.state().grid.scroll_offset_pt.x > 100.0
             && has_wid(&driver, "grid.cell.35.6.0")
-            && (wid_rect(&driver, "grid.col_super.6")?.top() - super_a_top).abs() < 0.5
+            && (wid_rect(&driver, "grid.col_title.6")?.top() - col0_top).abs() < 0.5
             && (wid_rect(&driver, "grid.row_num.35")?.left() - row0_left).abs() < 0.5
     );
-    driver.click_widget_id("grid.corner.archetype")?;
-    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::ConvertArchetype { .. }));
     for (mode, expected) in [
         (SubcolumnMode::MeanSdN, ["Mean", "SD", "N"]),
         (SubcolumnMode::MeanSemN, ["Mean", "SEM", "N"]),
@@ -1150,7 +1147,7 @@ fn r10_32_interactive_row_sorting_col_header_context_menu_and_data_menu() -> Tes
     assert!(cell_excl(ds(&driver.state().app, "ds-sort-col")?, 0, 0));
     driver.press_egui_key(Key::Z, cmd_mod());
     assert_eq!(col_sort_snapshot(&driver)?, snap([s30, None, s10, s20], [s300, s999, s100, s200], ["Delta", "Alpha", "Charlie", "Bravo"], 2));
-    right_click(&mut driver, "grid.col_super.0")?;
+    right_click(&mut driver, "grid.col_title.0")?;
     driver.click_widget_id("grid.col_hdr.sort_desc")?;
     assert_eq!(col_sort_snapshot(&driver)?, snap([s30, s20, s10, None], [s300, s200, s100, s999], ["Delta", "Bravo", "Charlie", "Alpha"], 2));
     right_click(&mut driver, "grid.row_titles.band")?;
@@ -1210,7 +1207,7 @@ fn r10_32_sort_rows_x_subcol_header_and_explicit_scope_overrides() -> TestRes {
     assert_eq!(xy_y_vals(&driver.state().app)?, vec![Some(2.0), Some(1.0), Some(0.0)]);
     driver.press_egui_key(Key::Z, cmd_mod());
     assert_eq!(xy_y_vals(&driver.state().app)?, vec![Some(0.0), Some(1.0), Some(2.0)]);
-    right_click(&mut driver, "grid.col_super.x")?;
+    right_click(&mut driver, "grid.x_title.0")?;
     driver.click_widget_id("grid.col_hdr.sort_asc")?;
     assert_eq!(xy_y_vals(&driver.state().app)?, vec![Some(1.0), Some(2.0), Some(0.0)]);
     driver.press_egui_key(Key::Z, cmd_mod());
@@ -1289,19 +1286,11 @@ fn inline_edits_exclusions_clipboard_and_undo_parity_on_xy_and_nested() -> TestR
     select_sheet(&mut driver, "ds-xy-seq")?;
     assert!(!wid_enabled(&driver, "grid.xcell.0.0")?);
     select_sheet(&mut driver, "ds-xy")?;
-    for (wid, text) in [
-        ("grid.x_title.0", "Dose (uM)"),
-        ("grid.col_title.0", "WT Treated"),
-        ("grid.row_title.0", "Replicate-Alpha"),
-        ("grid.sheet_title", "XY Renamed Sheet"),
-    ] {
+    for (wid, text) in [("grid.x_title.0", "Dose (uM)"), ("grid.col_title.0", "WT Treated"), ("grid.row_title.0", "Replicate-Alpha")] {
         double_click_and_commit(&mut driver, wid, text)?;
     }
-    let (ds_xy, xy) = (ds(&driver.state().app, "ds-xy")?, xy_tbl(&driver.state().app, "ds-xy")?);
-    assert_eq!(
-        (ds_xy.title.as_str(), xy.x_title.as_str(), xy.data_sets[0].title.as_str(), xy.row_titles[0].as_str()),
-        ("XY Renamed Sheet", "Dose (uM)", "WT Treated", "Replicate-Alpha")
-    );
+    let xy = xy_tbl(&driver.state().app, "ds-xy")?;
+    assert_eq!((xy.x_title.as_str(), xy.data_sets[0].title.as_str(), xy.row_titles[0].as_str()), ("Dose (uM)", "WT Treated", "Replicate-Alpha"));
     select_sheet(&mut driver, "ds-nest")?;
     double_click_and_commit(&mut driver, "grid.subcol_title.0.2", "BioUnit-Gamma")?;
     let TableArchetype::Nested(nest) = &ds(&driver.state().app, "ds-nest")?.archetype else { return Err(String::from("expected Nested")) };
@@ -1317,7 +1306,7 @@ fn inline_edits_exclusions_clipboard_and_undo_parity_on_xy_and_nested() -> TestR
     driver.click_widget_id("grid.cell.2.1.0")?;
     driver.press_egui_key(Key::V, Modifiers::COMMAND);
     assert_eq!(cell_number(ds(&driver.state().app, "ds-xy")?, 2, 1), val_10);
-    driver.click_widget_id("grid.corner.archetype")?;
+    driver.click_widget_id("toolbar.convert_archetype")?;
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::ConvertArchetype { .. }));
     Ok(())
 }
@@ -1393,7 +1382,7 @@ fn five_stage_import_wizard_reshape_and_convert_archetype_single_commit() -> Tes
     click_all(&mut driver, &["import.subtract_blank_mean", "modal.ok"])?;
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None, "ImportReshape error: {:?}", driver.state().last_intent_error);
     select_sheet(&mut driver, "ds-col")?;
-    driver.click_widget_id("grid.corner.archetype")?;
+    driver.click_widget_id("toolbar.convert_archetype")?;
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::ConvertArchetype { .. }));
     click_all(&mut driver, &["convert.target.grouped", "convert.allow_lossy", "modal.ok"])?;
     assert_eq!(ds(&driver.state().app, "ds-col")?.kind(), TableKind::Grouped);
@@ -3332,7 +3321,9 @@ fn build_multi_sheet_gallery_app() -> Result<UiApp, String> {
             .map_err(err_s)?;
     }
     doc.select_in_navigator(&SheetId::from("ds-0")).map_err(err_s)?;
-    Ok(new_shell_app(doc))
+    let mut app = new_shell_app(doc);
+    app.egui_views.trailing_collapsed_rail = false;
+    Ok(app)
 }
 
 #[test]
@@ -3349,7 +3340,15 @@ fn r10_23_portfolio_gallery_f6_visible_pane_cycling_and_quick_stats_footer() -> 
     assert_eq!(h.app().nav.gallery.filter_folder, Some(SheetFolderKind::Graphs));
     assert_widgets(&h.driver, &["gallery.card.graph-0"])?;
     ensure(!has_wid(&h.driver, "gallery.card.layout-1"), "layout-1 must be filtered out")?;
-    h_clicks(&mut h, &["gallery.filter.all", "gallery.card.layout-1"])?;
+    h.click("gallery.filter.all")?;
+    let ds0_center = h.widget_center("gallery.card.ds-0")?;
+    for _ in 0..4 {
+        if has_wid(&h.driver, "gallery.card.layout-1") {
+            break;
+        }
+        h.driver.wheel_at(ds0_center, egui::vec2(0.0, -180.0))?;
+    }
+    h.click("gallery.card.layout-1")?;
     assert!(!h.app().nav.gallery.open && h.app().document().active_sheet_id.as_ref().map(SheetId::as_str) == Some("layout-1"));
     h.select_sheet(&SheetId::from("ds-0"))?;
     h.app_mut().nav.active_pane = ActiveWorkspacePane::MainCanvasOrGrid;
@@ -3411,6 +3410,7 @@ fn build_mv_cat_and_graph_app(col_order: [(&str, VariableRole); 4]) -> Result<Ui
     exec(&mut app, "graph.create", json!({ "sheet_id": "gr-1", "data_sheet_id": "mv-1", "kind": "multiple_variables", "initialized": true }))?;
     select_s(&mut app, "mv-1")?;
     (app.nav.navigator_open, app.nav.inspector_open) = (true, true);
+    app.egui_views.trailing_collapsed_rail = false;
     app.sync_views();
     Ok(app)
 }
@@ -3561,5 +3561,54 @@ fn r10_8_w7_staged_i18n_all_locales_and_rtl_parity() -> TestRes {
         h_clicks(&mut h, &["inspector.graph.data.advanced_toggle"])?;
         h.assert_parity_and_layout(&format!("mv_graph_inspector_{loc}"))?;
     }
+    Ok(())
+}
+
+#[test]
+fn r29_8_two_tier_headers_and_header_only_selection_highlight() -> TestRes {
+    // 1. Single-subcolumn Column table has 1 column header tier (Tier 2 omitted); MeanSdN / Nested / MV show Tier 2.
+    let single_drv = build_column_driver(3, 5, SubcolumnMode::Single, 1024.0, 640.0)?;
+    assert!(has_wid(&single_drv, "grid.col_title.0") && !has_wid(&single_drv, "grid.col_super.0") && !has_wid(&single_drv, "grid.subcol_title.0.0"));
+    assert!(!has_wid(&single_drv, "grid.corner.archetype") && !has_wid(&single_drv, "grid.row_titles.toggle"));
+
+    let rep_drv = build_column_driver(2, 4, SubcolumnMode::MeanSdN, 1024.0, 640.0)?;
+    assert!(has_wid(&rep_drv, "grid.col_title.0") && has_wid(&rep_drv, "grid.subcol_title.0.0") && !has_wid(&rep_drv, "grid.col_super.0"));
+
+    let mut all_drv = ShellFixture::all_eight_archetypes().into_driver(1280.0, 800.0);
+    select_sheet(&mut all_drv, "ds-cont")?;
+    assert!(has_wid(&all_drv, "grid.col_title.0") && !has_wid(&all_drv, "grid.subcol_title.0.0") && !has_wid(&all_drv, "grid.col_super.0"));
+    for (sid, sub_wid) in [("ds-nest", "grid.subcol_title.0.0"), ("ds-mv", "mv_formula.role_badge.0")] {
+        select_sheet(&mut all_drv, sid)?;
+        assert!(has_wid(&all_drv, sub_wid), "{sid}: expected Tier 2 `{sub_wid}`");
+    }
+
+    // 2. Selecting one cell highlights the cell + matching column/row headers, never unselected column body cells.
+    let mut app = app_from(build_column_doc(3, 6, SubcolumnMode::Single)?);
+    app.grid.tool.select_single(GridCellCoord::new(2, 1, 0));
+    app.sync_views();
+    let mut st = GridHarnessState::new(app, false);
+    let tokens = Tokens::default();
+    let mut ctx_drv = make_grid_driver(st.app.clone(), 1024.0, 640.0, tokens, false);
+    ctx_drv.click_widget_id("grid.cell.2.1.0")?;
+    let col1_hdr = wid_rect(&ctx_drv, "grid.col_title.1")?;
+    let row2_num = wid_rect(&ctx_drv, "grid.row_num.2")?;
+    let sel_cell = wid_rect(&ctx_drv, "grid.cell.2.1.0")?;
+    let same_col_unselected = wid_rect(&ctx_drv, "grid.cell.0.1.0")?;
+    st.app.grid.tool.select_single(GridCellCoord::new(2, 1, 0));
+    let shapes = capture_grid_shapes(&mut st, 1024.0, 640.0);
+    let has_active_fill_in = |target: egui::Rect| -> bool {
+        fn visit(shape: &egui::Shape, target: egui::Rect, active: egui::Color32) -> bool {
+            match shape {
+                egui::Shape::Rect(r) => r.fill == active && target.contains(r.rect.center()),
+                egui::Shape::Vec(v) => v.iter().any(|s| visit(s, target, active)),
+                _ => false,
+            }
+        }
+        shapes.iter().any(|cs| visit(&cs.shape, target, tokens.active_bg))
+    };
+    assert!(has_active_fill_in(col1_hdr), "matching column header must be tinted");
+    assert!(has_active_fill_in(row2_num), "matching row header must be tinted");
+    assert!(has_active_fill_in(sel_cell), "selected cell must be tinted");
+    assert!(!has_active_fill_in(same_col_unselected), "unselected cell in same column must NOT be tinted");
     Ok(())
 }

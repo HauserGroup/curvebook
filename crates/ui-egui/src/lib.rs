@@ -293,7 +293,7 @@ impl Default for WorkspaceLayoutPreferences {
             family_open: false,
             inspector_open: true,
             leading_collapsed_rail: false,
-            trailing_collapsed_rail: false,
+            trailing_collapsed_rail: true,
             leading_width_pt: None,
             trailing_width_pt: None,
         }
@@ -1560,8 +1560,8 @@ impl UiApp {
         self.reconcile_focus_after_pane_visibility_change();
     }
 
-    /// Restore the default workspace layout (Navigator shown, Family collapsed, Inspector shown,
-    /// default pane widths; `R10.41`).
+    /// Restore the default workspace layout (Navigator shown, Family collapsed, Inspector collapsed to rail,
+    /// default pane widths; `R10.41`, `I4.6`).
     pub fn reset_workspace_layout(&mut self) {
         self.apply_workspace_layout_preferences(WorkspaceLayoutPreferences::default());
         {
@@ -1741,6 +1741,20 @@ impl UiApp {
         Ok(self.finish_ui_command_execution(command_id, recorded_path.as_deref(), true, outcome))
     }
 
+    /// Synchronize split-pane assignment and focus after `sheet.select` (`I3.6`).
+    pub(crate) fn sync_split_after_sheet_select(&mut self, prev_active: Option<&SheetId>) {
+        let doc = self.session.document().clone();
+        if let Some(active_id) = doc.active_sheet_id.clone() {
+            let last_sec = self.egui_views.center_stage.focused_split_pane == egui_shell::center_stage::SplitPaneSlot::Secondary;
+            if let Some(next_sec) = self.split.on_navigator_select(&doc, prev_active, &active_id, last_sec) {
+                self.egui_views.center_stage.focused_split_pane =
+                    if next_sec { egui_shell::center_stage::SplitPaneSlot::Secondary } else { egui_shell::center_stage::SplitPaneSlot::Primary };
+            }
+        } else {
+            self.split.sync_pin_invariants(&doc);
+        }
+    }
+
     fn finish_ui_command_execution(
         &mut self,
         command_id: &str,
@@ -1754,6 +1768,12 @@ impl UiApp {
         self.surface_figure_export_warnings(command_id, &outcome.warnings);
         self.surface_pzfx_export_status(command_id, &outcome);
         self.surface_analysis_failure_status(command_id, &outcome);
+        if command_id == "sheet.select" {
+            self.sync_split_after_sheet_select(None);
+        } else if command_id == "sheet.delete" {
+            let doc = self.session.document().clone();
+            self.split.sync_pin_invariants(&doc);
+        }
         if sync_views {
             self.sync_views();
         }
@@ -1807,9 +1827,16 @@ impl UiApp {
     /// Execute an external control-protocol command (`Caller::Control`).
     pub fn execute_control_command(&mut self, command_id: &str, params: serde_json::Value) -> Result<CommandOutcome, EngineError> {
         let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let prev_active = self.session.document().active_sheet_id.clone();
         let outcome = Self::record_session_cmd_on(&mut self.session, self.batch_undo_log.as_mut(), &mut self.mutation_seq, command_id, |session| {
             session.execute_with_caller(command_id, params, curvebook_engine::Caller::Control, &cancelled)
         })?;
+        if command_id == "sheet.select" {
+            self.sync_split_after_sheet_select(prev_active.as_ref());
+        } else if command_id == "sheet.delete" {
+            let doc = self.session.document().clone();
+            self.split.sync_pin_invariants(&doc);
+        }
         self.sync_views();
         Ok(outcome)
     }
@@ -1888,8 +1915,7 @@ impl UiApp {
         #[allow(clippy::cast_precision_loss)]
         let h_pt = (target.height_px.max(1) as f32) / ppp;
         let mut regions = egui_shell::rasterizer::EguiScreenshotRegions::default();
-        let prev_sync_primary = self.egui_views.canvas_view.synchronous_raster;
-        let prev_sync_secondary = self.egui_views.center_stage.secondary_canvas_view.synchronous_raster;
+        let saved_views = self.egui_views.clone();
         self.egui_views.canvas_view.synchronous_raster = true;
         self.egui_views.canvas_view.slot.cached_texture = None;
         self.egui_views.center_stage.secondary_canvas_view.synchronous_raster = true;
@@ -1900,10 +1926,7 @@ impl UiApp {
             app_ref.egui_views = views;
             regions = rep.regions;
         });
-        self.egui_views.canvas_view.synchronous_raster = prev_sync_primary;
-        self.egui_views.canvas_view.slot.cached_texture = None;
-        self.egui_views.center_stage.secondary_canvas_view.synchronous_raster = prev_sync_secondary;
-        self.egui_views.center_stage.secondary_canvas_view.slot.cached_texture = None;
+        self.egui_views = saved_views;
         let (ctx, output, _meta, _stamp) = run_res.map_err(|err| RenderError::InvalidTarget { message: err.to_string() })?;
         let tokens = egui_shell::Tokens::from_theme_spec(&self.theme, &self.locale);
         Ok((ctx, output, regions, tokens.surface_bg))

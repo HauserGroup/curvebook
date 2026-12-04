@@ -10,9 +10,9 @@ use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle,
 use super::distribution::{DistributionOverlayMeta, render_distribution_overlay, resolve_direct_distribution_meta};
 use super::fit_overlay::{FittedOverlayData, OverlayDrawTarget, render_fitted_curve_overlay, resolve_fitted_overlay};
 use super::{
-    AxisErrorTarget, LegendItem, SegmentedAxis, configure_plot_rect, emit_directional_error_bar, format_point_value, is_log_like,
-    primary_info_sheet_id, render_cartesian_chrome, render_legend_and_annotations_with_offset, resolve_data_sheet, stroke_with_dash,
-    summarize_subcells,
+    AxisErrorTarget, LegendItem, SegmentedAxis, configure_plot_rect_for_y_ticks, emit_directional_error_bar, estimate_y_preview_span,
+    format_point_value, is_log_like, preview_y_ticks_for_axis, primary_info_sheet_id, render_cartesian_chrome,
+    render_legend_and_annotations_with_offset, resolve_data_sheet, stroke_with_dash, summarize_subcells,
 };
 use crate::markers::emit_marker;
 use crate::scales::scale_transform;
@@ -110,15 +110,19 @@ pub fn compile_xy_graph_with_options(
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => a.or(b),
     };
-    configure_plot_rect(graph, scene, has_y2, 0.0, right_gutter_w);
     let (x_vals, y_vals, y2_vals) = collect_xy_domain_values(&graph.spec, &extracted);
     let has_bar_y =
         graph.spec.series.iter().any(|s| !s.bind_to_right_y2 && s.show_raw_data && matches!(s.gdo, GraphicalDataObject::BarWithReplicates { .. }));
     let has_bar_y2 =
         graph.spec.series.iter().any(|s| s.bind_to_right_y2 && s.show_raw_data && matches!(s.gdo, GraphicalDataObject::BarWithReplicates { .. }));
+    let y_headroom = crate::scales::DEFAULT_AUTORANGE_HEADROOM.default_xy_top_headroom_frac;
+
+    let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, 0.0);
+    let y_preview_axis = SegmentedAxis::build(&graph.spec.y_axis, y_prev_bot, y_prev_top, &y_vals, has_bar_y, y_headroom);
+    let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis);
+    configure_plot_rect_for_y_ticks(graph, Some(doc), scene, has_y2, 0.0, right_gutter_w, &y_preview_ticks);
 
     let r = scene.plot_rect_pt;
-    let y_headroom = crate::scales::DEFAULT_AUTORANGE_HEADROOM.default_xy_top_headroom_frac;
     let x_axis = SegmentedAxis::build(&graph.spec.x_axis, r.x, r.right(), &x_vals, false, 0.0);
     let y_axis = SegmentedAxis::build(&graph.spec.y_axis, r.bottom(), r.y, &y_vals, has_bar_y, y_headroom);
     let y2_axis = if has_y2 {

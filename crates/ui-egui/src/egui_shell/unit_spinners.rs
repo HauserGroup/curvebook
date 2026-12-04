@@ -3,7 +3,7 @@
 //! `gui-layout-spec.md` §9.3).
 
 use curvebook_math::SafeClamp;
-use egui::{Align2, CornerRadius, CursorIcon, FontId, Id, Key, Pos2, Rect, Sense, Stroke, TextEdit, Ui, Vec2};
+use egui::{Align2, CornerRadius, CursorIcon, FontId, Id, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use serde_json::json;
 
 use crate::grid_view::parse_localized_number_input;
@@ -241,13 +241,15 @@ fn render_scrub_text_editor(
     let row_h = tokens.metrics.min_hit_target_pt;
     let edit = ui
         .allocate_ui_with_layout(Vec2::new(bounds.chip_w, row_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.add(
-                TextEdit::singleline(&mut state.draft_text)
-                    .id(edit_id)
-                    .desired_width(bounds.chip_w)
-                    .min_size(Vec2::new(bounds.chip_w, row_h))
-                    .align(Align2::CENTER_CENTER),
-            )
+            super::ui_kit::input_border_scope(ui, tokens, |ui| {
+                ui.add(
+                    super::ui_kit::singleline_text_edit(&mut state.draft_text)
+                        .id(edit_id)
+                        .desired_width(bounds.chip_w)
+                        .min_size(Vec2::new(bounds.chip_w, row_h))
+                        .align(Align2::CENTER_CENTER),
+                )
+            })
         })
         .inner;
     if ui.ctx().data(|d| d.get_temp::<bool>(bounds.focus_edit_flag)).unwrap_or(false) {
@@ -488,18 +490,21 @@ fn render_scrub_unit_badge(
         let unit_lbl = state.unit.suffix();
         let (u_rect, unit_btn) = ui.allocate_exact_size(Vec2::new(bounds.unit_w, m.min_hit_target_pt), Sense::click());
         let u_bg = if !cfg.enabled {
-            tokens.panel_bg
+            egui::Color32::TRANSPARENT
         } else if unit_btn.hovered() {
             tokens.hover_bg
+        } else if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+            tokens.surface_card
         } else {
-            tokens.button_bg
+            egui::Color32::TRANSPARENT
         };
         let r_md = CornerRadius::same(m.radius_md);
-        ui.painter().rect(
+        super::ui_kit::paint_rect_snapped(
+            ui.painter(),
             u_rect,
             r_md,
             u_bg,
-            super::widgets::control_stroke(tokens, cfg.enabled, false, unit_btn.hovered()),
+            super::ui_kit::control_stroke(tokens, cfg.enabled, false, unit_btn.hovered()),
             egui::StrokeKind::Inside,
         );
         ui.painter().text(
@@ -621,18 +626,15 @@ pub fn render_scrub_unit_field(
     let unit_slot = if has_unit_widget { unit_w + gap } else { 0.0 };
     let has_label = !cfg.label.trim().is_empty();
 
-    // Align the value+unit group to the trailing edge on the same 36% / 64% two-column grid as
-    // `studio_menu_trigger`, letting longer labels borrow width gracefully without clipping the value box.
+    // Align the value+unit group to the trailing edge on the same shared two-column grid as
+    // `studio_menu_trigger` (`V4.11`), keeping <= 3 vertical alignment lines across Inspector groups.
     let (label_w, chip_w) = if !has_label {
         (0.0, (avail_w - unit_slot).max(48.0))
     } else {
         let min_chip = 56.0_f32;
         let min_right = min_chip + unit_slot;
-        let ideal_right = (avail_w * 0.62).clamp_or_lo(min_right, 160.0);
-        let ideal_label = (avail_w - ideal_right - m.space_sm).max(40.0);
-        let natural_lbl_w = ui.painter().layout_no_wrap(cfg.label.to_owned(), FontId::proportional(m.font_ui_body_pt), tokens.text_muted).size().x;
-        let max_label = (avail_w - min_right - m.space_sm).max(40.0);
-        let chosen_label = natural_lbl_w.ceil().clamp_or_lo(ideal_label.min(max_label), max_label);
+        let shared_right = (avail_w * 0.62).clamp_or_lo(m.min_hit_target_pt * 3.5, 160.0).max(min_right);
+        let chosen_label = (avail_w - shared_right - m.space_sm).max(40.0);
         let chosen_chip = (avail_w - chosen_label - m.space_sm - unit_slot).max(min_chip);
         (chosen_label, chosen_chip)
     };

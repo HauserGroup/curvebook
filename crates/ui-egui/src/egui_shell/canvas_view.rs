@@ -96,7 +96,7 @@ pub struct CanvasSceneRenderSlot {
     pub layout_return_breadcrumb: Option<SheetId>,
 }
 
-/// Per-sheet persistent viewport pan, Fit zoom, & selection state (`FA-SEC16-10`, `R20.4`).
+/// Per-sheet persistent viewport pan, Fit zoom, & selection state (`FA-SEC16-10`, `R20.4`, `R29.1`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CanvasPerSheetViewportState {
     pub pan_pt: [f32; 2],
@@ -104,11 +104,21 @@ pub struct CanvasPerSheetViewportState {
     pub selected_graph_annotation: Option<usize>,
     pub fit_zoom_active: bool,
     pub last_fit_scale: f32,
+    pub manual_zoom: f64,
+    pub user_zoomed_in_session: bool,
 }
 
 impl Default for CanvasPerSheetViewportState {
     fn default() -> Self {
-        Self { pan_pt: [0.0, 0.0], selected_panel_index: None, selected_graph_annotation: None, fit_zoom_active: true, last_fit_scale: 1.0 }
+        Self {
+            pan_pt: [0.0, 0.0],
+            selected_panel_index: None,
+            selected_graph_annotation: None,
+            fit_zoom_active: true,
+            last_fit_scale: 1.0,
+            manual_zoom: 1.0,
+            user_zoomed_in_session: false,
+        }
     }
 }
 
@@ -147,6 +157,12 @@ pub struct CanvasViewEguiState {
     pub fit_zoom_active: bool,
     /// Cached `fit_scale` from the most recent `Fit` calculation, anchored when manual zoom takes over.
     pub last_fit_scale: f32,
+    /// Per-pane manual zoom multiplier applied relative to `last_fit_scale` when `!fit_zoom_active`.
+    pub manual_zoom: f64,
+    /// Whether the user explicitly zoomed the active sheet in this session (`R29.1`).
+    pub user_zoomed_in_session: bool,
+    /// Most recent effective scene-to-viewport scale (`eff_scale`) rendered in this pane (`R29.1`).
+    pub last_effective_scale: f32,
     /// Active hover dwell target `(sheet_id, Some(point_index) | None for colorbar)` (`R20.21`).
     pub hover_dwell_key: Option<(SheetId, Option<usize>)>,
     /// Timestamp (`ui.time`) when the current hover dwell target started (`R20.21`).
@@ -179,6 +195,9 @@ impl Default for CanvasViewEguiState {
             sheet_viewports: BTreeMap::new(),
             fit_zoom_active: true,
             last_fit_scale: 1.0,
+            manual_zoom: 1.0,
+            user_zoomed_in_session: false,
+            last_effective_scale: 1.0,
             hover_dwell_key: None,
             hover_dwell_started_sec: None,
             hover_dwell_card_open: false,
@@ -205,6 +224,147 @@ impl CanvasViewEguiState {
             (None, None)
         }
     }
+
+    /// Exit `Fit` and apply manual `zoom` to this pane's active sheet (`R29.1`).
+    pub fn apply_manual_zoom(&mut self, sheet_id: Option<&SheetId>, zoom: f64) {
+        let clamped = if zoom.is_finite() { zoom.clamp_or_lo(0.1, 8.0) } else { 1.0 };
+        self.manual_zoom = clamped;
+        self.fit_zoom_active = false;
+        self.user_zoomed_in_session = true;
+        if let Some(sid) = sheet_id.or(self.active_viewport_sheet.as_ref()).cloned() {
+            self.active_viewport_sheet.get_or_insert_with(|| sid.clone());
+            let entry = self.sheet_viewports.entry(sid).or_default();
+            entry.fit_zoom_active = false;
+            entry.manual_zoom = clamped;
+            entry.user_zoomed_in_session = true;
+        }
+    }
+
+    /// Restore `Fit` zoom and center pan for this pane (`R29.1`).
+    pub fn reset_to_fit(&mut self, sheet_id: Option<&SheetId>) {
+        self.fit_zoom_active = true;
+        self.manual_zoom = 1.0;
+        self.user_zoomed_in_session = false;
+        self.pan_pt = [0.0, 0.0];
+        if let Some(sid) = sheet_id.or(self.active_viewport_sheet.as_ref())
+            && let Some(vp) = self.sheet_viewports.get_mut(sid)
+        {
+            vp.pan_pt = [0.0, 0.0];
+            vp.fit_zoom_active = true;
+            vp.manual_zoom = 1.0;
+            vp.user_zoomed_in_session = false;
+        }
+    }
+}
+
+/// Resolve `(focused_sheet_id, is_secondary_split)` for the currently focused center pane (`R29.1`).
+pub(crate) fn focused_pane_sheet_and_slot(app: &UiApp) -> (Option<SheetId>, bool) {
+    let doc = app.document();
+    let is_secondary = app.split.enabled && app.egui_views.center_stage.focused_split_pane == super::center_stage::SplitPaneSlot::Secondary;
+    (app.split.focused_pane_sheet(doc, is_secondary), is_secondary)
+}
+
+/// Return the [`CanvasViewEguiState`] belonging to the currently focused pane (`R29.1`).
+#[must_use]
+pub(crate) fn focused_canvas_view<'a>(app: &UiApp, views: &'a super::EguiShellViewState) -> &'a CanvasViewEguiState {
+    if app.split.enabled && views.center_stage.focused_split_pane == super::center_stage::SplitPaneSlot::Secondary {
+        &views.center_stage.secondary_canvas_view
+    } else {
+        &views.canvas_view
+    }
+}
+
+/// Apply an explicit manual zoom multiplier to ONLY the focused pane and its sheet (`R29.1`).
+pub(crate) fn apply_focused_manual_zoom(app: &mut UiApp, zoom: f64) -> f64 {
+    let clamped = if zoom.is_finite() { zoom.clamp_or_lo(0.1, 8.0) } else { 1.0 };
+    let (target_sid, is_secondary) = focused_pane_sheet_and_slot(app);
+    app.canvas_dialogs.canvas.zoom = clamped;
+    app.canvas_dialogs.pan_zoom.zoom = clamped;
+    if let Some(ref sid) = target_sid {
+        app.canvas_dialogs.mark_sheet_zoomed_in_session(sid);
+    }
+    let view = if is_secondary { &mut app.egui_views.center_stage.secondary_canvas_view } else { &mut app.egui_views.canvas_view };
+    view.apply_manual_zoom(target_sid.as_ref(), clamped);
+    clamped
+}
+
+/// Multiply the focused pane's manual zoom by `factor` (`R29.1`).
+pub(crate) fn step_focused_manual_zoom(app: &mut UiApp, factor: f64) -> f64 {
+    let (target_sid, is_secondary) = focused_pane_sheet_and_slot(app);
+    let cur = if is_secondary { app.egui_views.center_stage.secondary_canvas_view.manual_zoom } else { app.egui_views.canvas_view.manual_zoom };
+    let next = (cur * factor).clamp_or_lo(0.1, 8.0);
+    app.canvas_dialogs.canvas.zoom = next;
+    app.canvas_dialogs.pan_zoom.zoom = next;
+    if let Some(ref sid) = target_sid {
+        app.canvas_dialogs.mark_sheet_zoomed_in_session(sid);
+    }
+    let view = if is_secondary { &mut app.egui_views.center_stage.secondary_canvas_view } else { &mut app.egui_views.canvas_view };
+    view.apply_manual_zoom(target_sid.as_ref(), next);
+    next
+}
+
+/// Apply a pinch/wheel zoom to the pane that supplied the pointer anchor (`R29.1`).
+pub(crate) fn apply_pane_pinch_zoom(app: &mut UiApp, secondary: bool, scale_delta: f64, anchor_pt: [f64; 2]) {
+    if app.split.enabled {
+        let target = app.split.focused_pane_sheet(app.document(), secondary);
+        let view = if secondary { &mut app.egui_views.center_stage.secondary_canvas_view } else { &mut app.egui_views.canvas_view };
+        let Some(sheet_id) = target.filter(|id| view.active_viewport_sheet.as_ref() == Some(id)) else { return };
+        if !scale_delta.is_finite() || scale_delta <= 0.0 || !anchor_pt.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let next = (view.manual_zoom * scale_delta).clamp_or_lo(0.1, 8.0);
+        let old_scale = (f64::from(view.last_fit_scale) * view.manual_zoom).clamp_or_lo(0.1, 8.0);
+        let new_scale = (f64::from(view.last_fit_scale) * next).clamp_or_lo(0.1, 8.0);
+        let mut camera = curvebook_tools::PanZoomInertiaState { zoom: old_scale, pan_pt: view.pan_pt.map(f64::from), ..Default::default() };
+        camera.apply_pinch_zoom(new_scale / old_scale, anchor_pt);
+        #[allow(clippy::cast_possible_truncation)]
+        let pan = camera.pan_pt.map(|value| value as f32);
+        if !pan.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        view.pan_pt = pan;
+        view.apply_manual_zoom(Some(&sheet_id), next);
+        app.canvas_dialogs.mark_sheet_zoomed_in_session(&sheet_id);
+        return;
+    }
+
+    let (target_sid, is_secondary) = focused_pane_sheet_and_slot(app);
+    let cur = if is_secondary { app.egui_views.center_stage.secondary_canvas_view.manual_zoom } else { app.egui_views.canvas_view.manual_zoom };
+    app.canvas_dialogs.pan_zoom.zoom = cur;
+    app.canvas_dialogs.pan_zoom.apply_pinch_zoom(scale_delta, anchor_pt);
+    let next = app.canvas_dialogs.pan_zoom.zoom.clamp_or_lo(0.1, 8.0);
+    app.canvas_dialogs.canvas.zoom = next;
+    app.canvas_dialogs.canvas.pan_pt = curvebook_chart::PointPt::new(app.canvas_dialogs.pan_zoom.pan_pt[0], app.canvas_dialogs.pan_zoom.pan_pt[1]);
+    if let Some(ref sid) = target_sid {
+        app.canvas_dialogs.mark_sheet_zoomed_in_session(sid);
+    }
+    let view = if is_secondary { &mut app.egui_views.center_stage.secondary_canvas_view } else { &mut app.egui_views.canvas_view };
+    view.apply_manual_zoom(target_sid.as_ref(), next);
+}
+
+/// Apply a legacy viewport event to the focused pane.
+pub(crate) fn apply_focused_pinch_zoom(app: &mut UiApp, scale_delta: f64, mut anchor_pt: [f64; 2]) {
+    let (_, secondary) = focused_pane_sheet_and_slot(app);
+    if app.split.enabled {
+        let view = focused_canvas_view(app, &app.egui_views);
+        if let Some(paper) = view.last_paper_rect_pt {
+            anchor_pt[0] -= f64::from(paper.center().x - view.pan_pt[0]);
+            anchor_pt[1] -= f64::from(paper.center().y - view.pan_pt[1]);
+        }
+    }
+    apply_pane_pinch_zoom(app, secondary, scale_delta, anchor_pt);
+}
+
+/// Reset ONLY the focused pane to `Fit` (`R29.1`).
+pub(crate) fn reset_focused_zoom_to_fit(app: &mut UiApp) {
+    let (target_sid, is_secondary) = focused_pane_sheet_and_slot(app);
+    if app.split.enabled {
+        app.canvas_dialogs.reset_zoom_to_fit();
+    } else {
+        app.canvas_dialogs.reset_sheet_zoom_to_fit(target_sid.as_ref());
+    }
+    let view = if is_secondary { &mut app.egui_views.center_stage.secondary_canvas_view } else { &mut app.egui_views.canvas_view };
+    view.reset_to_fit(target_sid.as_ref());
 }
 
 /// Input bundle passed to [`render_canvas_view`] (keeping argument count within `<= 7`).
@@ -545,7 +705,7 @@ pub fn render_canvas_view_for_sheet(
         return report;
     }
 
-    sync_canvas_sheet_viewport_state(state, doc, target_id);
+    sync_canvas_sheet_viewport_state(state, doc, &app.canvas_dialogs, target_id);
     if let Some(worker) = AsyncRasterWorkerHandle::try_get(ui.ctx()) {
         worker.prune_deleted_sheets(doc);
     }
@@ -625,7 +785,7 @@ pub fn render_canvas_view_for_sheet(
     // Reserve space below paper for KM Number-at-Risk alignment track when Survival graph enables it
     let km_reserve_h = if gs_opt.is_some_and(should_show_km_track) { 64.0 } else { 0.0 };
     #[allow(clippy::cast_possible_truncation)]
-    let zoom = (app.canvas_dialogs.canvas.zoom as f32).clamp_or_lo(MIN_ZOOM as f32, MAX_ZOOM as f32);
+    let zoom = (state.manual_zoom as f32).clamp_or_lo(MIN_ZOOM as f32, MAX_ZOOM as f32);
     let fit_scale = ((mat_rect.width() - 28.0).max(40.0) / scene_w_pt)
         .min((mat_rect.height() - 28.0 - km_reserve_h).max(40.0) / scene_h_pt)
         .clamp_or_lo(0.2, 4.0);
@@ -633,18 +793,22 @@ pub fn render_canvas_view_for_sheet(
         state.last_fit_scale = fit_scale;
     }
     let eff_scale = if state.fit_zoom_active { fit_scale } else { (state.last_fit_scale.max(0.2) * zoom).clamp_or_lo(0.1, 8.0) };
+    if (state.last_effective_scale - eff_scale).abs() > 1e-4 {
+        ui.ctx().request_repaint();
+    }
+    state.last_effective_scale = eff_scale;
     let paper_size = vec2(scene_w_pt * eff_scale, scene_h_pt * eff_scale);
-    let pan_x = app.canvas_dialogs.canvas.pan_pt.x as f32 + state.pan_pt[0];
-    let pan_y = app.canvas_dialogs.canvas.pan_pt.y as f32 + state.pan_pt[1];
+    let mut pan = vec2(state.pan_pt[0], state.pan_pt[1]);
+    if !app.split.enabled {
+        pan += vec2(app.canvas_dialogs.canvas.pan_pt.x as f32, app.canvas_dialogs.canvas.pan_pt.y as f32);
+    }
     let unpanned_paper_center = mat_rect.center() + vec2(0.0, -km_reserve_h * 0.4);
-    let paper_center = unpanned_paper_center + vec2(pan_x, pan_y);
+    let paper_center = unpanned_paper_center + pan;
     let paper_rect = Rect::from_center_size(paper_center, paper_size);
     report.paper_rect_pt = Some(paper_rect);
-    if !ctx_in.is_secondary_split {
-        state.last_active_paper_sheet_id = Some(target_id.clone());
-        state.last_paper_rect_pt = Some(paper_rect);
-        state.last_scene_size_pt = Some([f64::from(scene_w_pt), f64::from(scene_h_pt)]);
-    }
+    state.last_active_paper_sheet_id = Some(target_id.clone());
+    state.last_paper_rect_pt = Some(paper_rect);
+    state.last_scene_size_pt = Some([f64::from(scene_w_pt), f64::from(scene_h_pt)]);
 
     if let (Some(tr_r), Some(lr_r)) = (top_ruler_rect, left_ruler_rect) {
         render_canvas_rulers(
@@ -653,11 +817,19 @@ pub fn render_canvas_view_for_sheet(
         );
     }
 
-    // Paint paper drop shadow & white sheet backing inside clipped mat_rect
+    // Paint paper card (`paper_white`, `card_edge`, two-layer `elevation_card`) inside clipped mat_rect.
     let clipped_painter = ui.painter().with_clip_rect(mat_rect);
-    clipped_painter.rect_filled(paper_rect.translate(vec2(2.0, 2.0)), CornerRadius::same(2), Color32::from_black_alpha(32));
-    clipped_painter.rect_filled(paper_rect, CornerRadius::ZERO, tokens.paper_white);
-    clipped_painter.rect_stroke(paper_rect, CornerRadius::ZERO, Stroke::new(1.0, tokens.border), StrokeKind::Inside);
+    let snapped_paper = super::ui_kit::snap_rect_px(paper_rect, clipped_painter.pixels_per_point());
+    super::ui_kit::paint_elevation_shadows(&clipped_painter, snapped_paper, CornerRadius::ZERO, tokens.elevation_card);
+    let edge_col = super::ui_kit::card_edge_color(tokens);
+    super::ui_kit::paint_rect_snapped(
+        &clipped_painter,
+        snapped_paper,
+        CornerRadius::ZERO,
+        tokens.paper_white,
+        Stroke::new(tokens.metrics.stroke_thin_pt, edge_col),
+        StrokeKind::Inside,
+    );
 
     if let Some(ref sc) = scene {
         composite_async_scene_texture(
@@ -710,7 +882,7 @@ pub fn render_canvas_view_for_sheet(
     if ctx_in.enabled && resp.dragged_by(egui::PointerButton::Middle) {
         let drag_delta = resp.drag_delta();
         if drag_delta != egui::Vec2::ZERO {
-            intents.push(UiIntent::CanvasPanDelta { delta_x: f64::from(drag_delta.x), delta_y: f64::from(drag_delta.y) });
+            intents.push(UiIntent::CanvasPanDelta { secondary: ctx_in.is_secondary_split, delta_x: drag_delta.x, delta_y: drag_delta.y });
         }
     }
 
@@ -723,15 +895,15 @@ pub fn render_canvas_view_for_sheet(
             let anchor_pt = [f64::from(anchor.x - unpanned_paper_center.x), f64::from(anchor.y - unpanned_paper_center.y)];
             let zoom_delta = ui.input(|i| i.zoom_delta());
             if zoom_delta.is_finite() && (zoom_delta - 1.0).abs() > 1e-4 {
-                intents.push(UiIntent::CanvasPinchZoom { scale_delta: f64::from(zoom_delta), anchor_pt });
+                intents.push(UiIntent::CanvasPinchZoom { secondary: ctx_in.is_secondary_split, scale_delta: f64::from(zoom_delta), anchor_pt });
             }
             let (scroll_delta, mods) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers));
             if scroll_delta != egui::Vec2::ZERO {
                 if mods.ctrl || mods.command || mods.mac_cmd {
                     let scale_delta = (f64::from(-scroll_delta.y) * 0.002).exp().clamp_or_lo(0.5, 2.0);
-                    intents.push(UiIntent::CanvasPinchZoom { scale_delta, anchor_pt });
+                    intents.push(UiIntent::CanvasPinchZoom { secondary: ctx_in.is_secondary_split, scale_delta, anchor_pt });
                 } else {
-                    intents.push(UiIntent::CanvasPanDelta { delta_x: f64::from(scroll_delta.x), delta_y: f64::from(scroll_delta.y) });
+                    intents.push(UiIntent::CanvasPanDelta { secondary: ctx_in.is_secondary_split, delta_x: scroll_delta.x, delta_y: scroll_delta.y });
                 }
                 ui.input_mut(|i| {
                     i.smooth_scroll_delta = egui::Vec2::ZERO;
@@ -748,6 +920,8 @@ pub fn render_canvas_view_for_sheet(
             selected_graph_annotation: state.selected_graph_annotation,
             fit_zoom_active: state.fit_zoom_active,
             last_fit_scale: state.last_fit_scale,
+            manual_zoom: state.manual_zoom,
+            user_zoomed_in_session: state.user_zoomed_in_session,
         },
     );
 
@@ -755,7 +929,12 @@ pub fn render_canvas_view_for_sheet(
     report
 }
 
-fn sync_canvas_sheet_viewport_state(state: &mut CanvasViewEguiState, doc: &ProjectDocument, target_id: &SheetId) {
+fn sync_canvas_sheet_viewport_state(
+    state: &mut CanvasViewEguiState,
+    doc: &ProjectDocument,
+    canvas_dialogs: &crate::dialogs_canvas::CanvasDialogState,
+    target_id: &SheetId,
+) {
     state.sheet_viewports.retain(|sid, _| doc.graph_sheet(sid).is_some() || doc.layout_sheet(sid).is_some());
     if state.active_viewport_sheet.as_ref() == Some(target_id) {
         return;
@@ -769,6 +948,8 @@ fn sync_canvas_sheet_viewport_state(state: &mut CanvasViewEguiState, doc: &Proje
                 selected_graph_annotation: state.selected_graph_annotation,
                 fit_zoom_active: state.fit_zoom_active,
                 last_fit_scale: state.last_fit_scale,
+                manual_zoom: state.manual_zoom,
+                user_zoomed_in_session: state.user_zoomed_in_session,
             },
         );
     }
@@ -776,14 +957,30 @@ fn sync_canvas_sheet_viewport_state(state: &mut CanvasViewEguiState, doc: &Proje
         state.pan_pt = saved.pan_pt;
         state.selected_panel_index = saved.selected_panel_index;
         state.selected_graph_annotation = saved.selected_graph_annotation;
-        state.fit_zoom_active = saved.fit_zoom_active;
         state.last_fit_scale = saved.last_fit_scale;
+        // Do not restore a saved `fit = false` unless the user explicitly zoomed this sheet in this session (`R29.1`).
+        let zoomed_in_session = saved.user_zoomed_in_session && canvas_dialogs.is_sheet_zoomed_in_session(target_id);
+        if zoomed_in_session {
+            state.fit_zoom_active = saved.fit_zoom_active;
+            state.manual_zoom = saved.manual_zoom;
+            state.user_zoomed_in_session = true;
+        } else {
+            state.fit_zoom_active = true;
+            state.manual_zoom = 1.0;
+            state.user_zoomed_in_session = false;
+        }
     } else if state.active_viewport_sheet.is_some() {
         state.pan_pt = [0.0, 0.0];
         state.selected_panel_index = None;
         state.selected_graph_annotation = None;
         state.fit_zoom_active = true;
         state.last_fit_scale = 1.0;
+        state.manual_zoom = 1.0;
+        state.user_zoomed_in_session = false;
+    } else if !state.user_zoomed_in_session {
+        state.fit_zoom_active = true;
+        state.last_fit_scale = 1.0;
+        state.manual_zoom = 1.0;
     }
     state.active_viewport_sheet = Some(target_id.clone());
 }
@@ -807,8 +1004,13 @@ fn render_layout_breadcrumb_bar(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let ret_lbl = "← Return to Layout";
-            let ret_btn =
-                crate::egui_shell::widgets::text_button(ui, egui::RichText::new(ret_lbl).strong().color(tokens.text_strong)).fill(tokens.active_bg);
+            let ret_btn = crate::egui_shell::ui_kit::egui_button(
+                ui,
+                egui::RichText::new(ret_lbl).strong().color(tokens.text_strong),
+                crate::egui_shell::ui_kit::ButtonRole::Secondary,
+                false,
+            )
+            .fill(tokens.active_bg);
             let ret_resp = ui.add_enabled(enabled, ret_btn);
             meta.record_response(
                 ui,
@@ -1768,7 +1970,15 @@ fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled:
     ui.scope_builder(egui::UiBuilder::new().max_rect(hud_rect), |ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let btn = ui.add_enabled(enabled, crate::egui_shell::widgets::text_button(ui, egui::RichText::new(&mode_lbl).small()));
+            let btn = ui.add_enabled(
+                enabled,
+                crate::egui_shell::ui_kit::egui_button(
+                    ui,
+                    egui::RichText::new(&mode_lbl).size(tokens.metrics.font_ui_body_pt),
+                    crate::egui_shell::ui_kit::ButtonRole::Ghost,
+                    false,
+                ),
+            );
             meta.record_response(
                 ui,
                 &btn,
@@ -1795,7 +2005,7 @@ fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled:
                     tokens,
                     meta,
                     LinkButtonSpec {
-                        font_size: tokens.metrics.font_ui_small_pt,
+                        font_size: tokens.metrics.font_ui_body_pt,
                         command_id: Some("graph.setCompactLetterDisplay"),
                         enabled,
                         disabled_reason: (!enabled).then_some("modal dialog is active"),
@@ -2380,16 +2590,18 @@ fn render_layout_hud_overlays(
             }
             if p_resp.clicked() {
                 state.selected_panel_index = Some(idx);
+                intents.push(UiIntent::OpenInspector);
             }
             if p_resp.secondary_clicked() {
                 let anchor = ui.input(|i| i.pointer.interact_pos()).unwrap_or(r.center());
                 state.selected_panel_index = Some(idx);
+                intents.push(UiIntent::OpenInspector);
                 state.layout_context_menu = Some((ls.id.clone(), Some(idx), anchor));
                 panel_opened_ctx_menu = true;
             }
             if !suppress_drag && p_resp.drag_started() {
                 state.selected_panel_index = Some(idx);
-                let ptr = ui.input(|i| i.pointer.interact_pos()).unwrap_or(r.center());
+                let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(r.center());
                 let scene_pt =
                     PointPt::new(f64::from((ptr.x - paper_rect.left()) / sx.max(1e-4)), f64::from((ptr.y - paper_rect.top()) / sy.max(1e-4)));
                 state.layout_drag = Some(LayoutPanelDragState {
@@ -2906,12 +3118,13 @@ fn render_graph_embedded_objects(
             let anchor = ui.input(|i| i.pointer.interact_pos()).unwrap_or(r_vis.center());
             let sc_pt = ov.screen_to_scene(anchor);
             state.selected_graph_annotation = Some(ann_idx);
+            intents.push(UiIntent::OpenInspector);
             state.graph_context_menu = Some((gs.id.clone(), Some(ann_idx), anchor, [sc_pt.x, sc_pt.y]));
             opened_ctx_menu = true;
         }
         if !suppress_drag && resp.drag_started() {
             state.selected_graph_annotation = Some(ann_idx);
-            let ptr = ui.input(|i| i.pointer.interact_pos()).unwrap_or(r_vis.center());
+            let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(r_vis.center());
             let sc = ov.screen_to_scene(ptr);
             state.image_gesture = Some(ImageTransformGestureState {
                 sheet_id: gs.id.clone(),
@@ -3302,42 +3515,46 @@ fn render_layout_panel_resize_handle(
     let sel_r = doc_rect_to_screen(ov.paper_rect, ov.sx, ov.sy, bounds);
     let clip_all = ov.mat_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect);
     let se_rect = Rect::from_center_size(sel_r.right_bottom(), vec2(10.0, 10.0));
+    let resizing_this = state.layout_drag.as_ref().is_some_and(|d| d.sheet_id == ls.id && d.item_index == sel_idx && d.resizing_corner);
     let se_vis = se_rect.intersect(clip_all);
-    if se_vis.width() < 4.0 || se_vis.height() < 4.0 {
+    let se_visible = se_vis.width() >= 4.0 && se_vis.height() >= 4.0;
+    if !resizing_this && !se_visible {
         return;
     }
 
-    let resizing_this = state.layout_drag.as_ref().is_some_and(|d| d.sheet_id == ls.id && d.item_index == sel_idx && d.resizing_corner);
     if resizing_this {
         ov.painter.rect_stroke(sel_r, CornerRadius::ZERO, Stroke::new(1.5, ov.tokens.accent), StrokeKind::Outside);
     }
 
     let wid = format!("canvas.layout_panel.{sel_idx}.resize_se");
+    let interact_rect = if se_visible { se_vis } else { se_rect };
     let h_resp = ui
-        .interact(se_vis, Id::unique(("layout_panel_resize_se", ov.is_secondary_split, ls.id.as_str(), sel_idx)), Sense::click_and_drag())
+        .interact(interact_rect, Id::unique(("layout_panel_resize_se", ov.is_secondary_split, ls.id.as_str(), sel_idx)), Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
     h_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ov.enabled, "Resize Panel Corner (SE)"));
-    let fill = if h_resp.hovered() || resizing_this { ov.tokens.accent } else { ov.tokens.surface_bg };
-    ov.painter.rect(se_rect, CornerRadius::same(2), fill, Stroke::new(1.5, ov.tokens.accent), StrokeKind::Middle);
-    meta.record_response(
-        ui,
-        &h_resp,
-        FrameInspectEntryInput {
-            widget_id: &wid,
-            role: "button",
-            label: "Resize Panel Corner (SE)",
-            command_id: Some("layout.setSpec"),
-            value: Some(json!({ "bounds_pt": [bounds.x, bounds.y, bounds.width, bounds.height] })),
-            enabled: ov.enabled,
-            disabled_reason: None,
-            z_layer: ZLayer::FloatingOverlay,
-            ellipsized: false,
-            full_label: None,
-        },
-    );
+    if se_visible {
+        let fill = if h_resp.hovered() || resizing_this { ov.tokens.accent } else { ov.tokens.surface_bg };
+        ov.painter.rect(se_rect, CornerRadius::same(2), fill, Stroke::new(1.5, ov.tokens.accent), StrokeKind::Middle);
+        meta.record_response(
+            ui,
+            &h_resp,
+            FrameInspectEntryInput {
+                widget_id: &wid,
+                role: "button",
+                label: "Resize Panel Corner (SE)",
+                command_id: Some("layout.setSpec"),
+                value: Some(json!({ "bounds_pt": [bounds.x, bounds.y, bounds.width, bounds.height] })),
+                enabled: ov.enabled,
+                disabled_reason: None,
+                z_layer: ZLayer::FloatingOverlay,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
+    }
 
     if h_resp.drag_started() {
-        let ptr = ui.input(|i| i.pointer.interact_pos()).unwrap_or(se_rect.center());
+        let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(se_rect.center());
         let sc = ov.screen_to_scene(ptr);
         let base_bounds = layout_item_bounds_doc(item);
         state.selected_panel_index = Some(sel_idx);
@@ -3479,7 +3696,7 @@ fn render_selected_image_handles(
             },
         );
         if h_resp.drag_started() {
-            let ptr = ui.input(|i| i.pointer.interact_pos()).unwrap_or(c_pos);
+            let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(c_pos);
             let sc = ov.screen_to_scene(ptr);
             state.image_gesture = Some(ImageTransformGestureState {
                 sheet_id: sheet_id.clone(),
@@ -3553,7 +3770,7 @@ fn render_selected_image_handles(
             },
         );
         if rot_resp.drag_started() {
-            let ptr = ui.input(|i| i.pointer.interact_pos()).unwrap_or(rot_center);
+            let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(rot_center);
             let sc = ov.screen_to_scene(ptr);
             state.image_gesture = Some(ImageTransformGestureState {
                 sheet_id: sheet_id.clone(),

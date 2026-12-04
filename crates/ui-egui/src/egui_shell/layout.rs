@@ -14,7 +14,11 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayoutMetrics {
     pub app_bar_h: f32,
+    pub top_strip_h: f32,
+    pub macos_traffic_lights_inset_w: f32,
+    pub card_margin: f32,
     pub action_strip_h: f32,
+    pub action_strip_label_line_h: f32,
     pub panel_header_h: f32,
     pub status_bar_h: f32,
     pub navigator_default_w: f32,
@@ -33,7 +37,7 @@ pub struct LayoutMetrics {
     pub split_vertical_breakpoint_w: f32,
     pub split_vertical_min_h: f32,
     pub grid_row_h: f32,
-    pub grid_header_tier_heights: [f32; 3],
+    pub grid_header_tier_heights: [f32; 2],
     pub min_hit_target_pt: f32,
     pub min_toolbar_target_pt: f32,
     pub scroll_bar_thickness: f32,
@@ -44,6 +48,11 @@ pub struct LayoutMetrics {
     pub font_ui_section_pt: f32,
     pub font_ui_title_pt: f32,
     pub font_ui_display_pt: f32,
+    pub line_height_ui_small_pt: f32,
+    pub line_height_ui_body_pt: f32,
+    pub line_height_ui_section_pt: f32,
+    pub line_height_ui_title_pt: f32,
+    pub line_height_ui_display_pt: f32,
     pub space_xxs: f32,
     pub space_xs: f32,
     pub space_sm: f32,
@@ -68,7 +77,11 @@ impl LayoutMetrics {
     /// Canonical `1.0x` logical-point metrics from `docs/planning/gui-layout-spec.md` §9.1 & §10.
     pub const CANONICAL: Self = Self {
         app_bar_h: 28.0,
-        action_strip_h: 38.0,
+        top_strip_h: 38.0,
+        macos_traffic_lights_inset_w: 78.0,
+        card_margin: 4.0,
+        action_strip_h: 60.0,
+        action_strip_label_line_h: 16.0,
         panel_header_h: 32.0,
         status_bar_h: 26.0,
         navigator_default_w: DEFAULT_NAVIGATOR_WIDTH_PT,
@@ -87,7 +100,7 @@ impl LayoutMetrics {
         split_vertical_breakpoint_w: 720.0,
         split_vertical_min_h: 520.0,
         grid_row_h: 24.0,
-        grid_header_tier_heights: [24.0, 24.0, 24.0],
+        grid_header_tier_heights: [24.0, 24.0],
         min_hit_target_pt: 24.0,
         min_toolbar_target_pt: 28.0,
         scroll_bar_thickness: 10.0,
@@ -98,6 +111,11 @@ impl LayoutMetrics {
         font_ui_section_pt: 13.0,
         font_ui_title_pt: 15.0,
         font_ui_display_pt: 18.0,
+        line_height_ui_small_pt: 16.0,
+        line_height_ui_body_pt: 18.0,
+        line_height_ui_section_pt: 18.0,
+        line_height_ui_title_pt: 20.0,
+        line_height_ui_display_pt: 24.0,
         space_xxs: 2.0,
         space_xs: 4.0,
         space_sm: 6.0,
@@ -132,16 +150,20 @@ impl LayoutMetrics {
         (safe_pt * safe_scale).round()
     }
 
-    /// Total top chrome height with in-window menu bar (`66 pt`: `28 pt` menu bar + `38 pt` unified toolbar).
+    /// Total top chrome height with in-window menu bar (`96 pt`: `28 pt` menu bar + `4 pt` margin + `60 pt` action card + `4 pt` margin).
     #[must_use]
     pub const fn top_chrome_height(self) -> f32 {
-        self.app_bar_h + self.action_strip_h
+        self.app_bar_h + self.action_strip_h + self.card_margin * 2.0
     }
 
-    /// Total top chrome height conditioned on whether the host OS renders the menu bar (`R20.9`).
+    /// Total top chrome height conditioned on whether the host OS renders the menu bar (`R20.9`, `V3.7`, `V4.8`, `R29.12`).
+    ///
+    /// - `host_draws_menu_bar == true` (macOS): `38 pt` merged top strip + `4 pt` margin + `60 pt` action card + `4 pt` margin = `106 pt`.
+    /// - `host_draws_menu_bar == false` (Windows / Linux / `--in-window-menus`): `28 pt` in-window menu bar + `68 pt` action strip = `96 pt`.
     #[must_use]
     pub const fn top_chrome_height_for_host(self, host_draws_menu_bar: bool) -> f32 {
-        if host_draws_menu_bar { self.action_strip_h } else { self.app_bar_h + self.action_strip_h }
+        let strip_outer = self.action_strip_h + self.card_margin * 2.0;
+        if host_draws_menu_bar { self.top_strip_h + strip_outer } else { self.app_bar_h + strip_outer }
     }
 
     /// Bottom status footer height (`26 pt`).
@@ -150,10 +172,10 @@ impl LayoutMetrics {
         self.status_bar_h
     }
 
-    /// Combined 3-tier frozen column-grid header height (`72 pt`).
+    /// Combined 2-tier frozen column-grid header height (`48 pt` when subcolumns/roles exist; `24 pt` otherwise).
     #[must_use]
     pub const fn grid_header_total_height(self) -> f32 {
-        self.grid_header_tier_heights[0] + self.grid_header_tier_heights[1] + self.grid_header_tier_heights[2]
+        self.grid_header_tier_heights[0] + self.grid_header_tier_heights[1]
     }
 
     /// Solve responsive dock collapse, splitter widths, and Center Stage budget (`gui-layout-spec.md` §2.3).
@@ -178,8 +200,10 @@ impl LayoutMetrics {
             ViewportTier::NarrowHeadless
         };
 
-        let tier1_app_bar_h_pt = if input.host_draws_menu_bar { 0.0 } else { self.app_bar_h.min(h * 0.45).max(0.0) };
-        let tier2_action_strip_h_pt = self.action_strip_h.min((h - tier1_app_bar_h_pt).max(0.0) * 0.65).max(0.0);
+        let tier1_target_h = if input.host_draws_menu_bar { self.top_strip_h } else { self.app_bar_h };
+        let tier1_app_bar_h_pt = tier1_target_h.min(h * 0.45).max(0.0);
+        let tier2_outer_h = self.action_strip_h + self.card_margin * 2.0;
+        let tier2_action_strip_h_pt = tier2_outer_h.min((h - tier1_app_bar_h_pt).max(0.0) * 0.65).max(0.0);
         let top_chrome_h_pt = tier1_app_bar_h_pt + tier2_action_strip_h_pt;
         let status_bar_h_pt = self.status_bar_h.min((h - top_chrome_h_pt).max(0.0)).max(0.0);
         let center_stage_h_pt = (h - top_chrome_h_pt - status_bar_h_pt).max(0.0);
@@ -457,9 +481,11 @@ mod tests {
         assert_eq!(tablet_640.split_orientation, SplitOrientation::Vertical);
         assert!(tablet_640.center_stage_w_pt >= 360.0);
 
-        assert_eq!((wide.tier1_app_bar_h_pt, wide.tier2_action_strip_h_pt, wide.top_chrome_h_pt), (28.0, 38.0, 66.0));
+        assert_eq!(metrics.top_chrome_height_for_host(false), 96.0);
+        assert_eq!(metrics.top_chrome_height_for_host(true), 106.0);
+        assert_eq!((wide.tier1_app_bar_h_pt, wide.tier2_action_strip_h_pt, wide.top_chrome_h_pt), (28.0, 68.0, 96.0));
         let host_menu_wide = metrics.solve_shell_layout(ShellLayoutInput { host_draws_menu_bar: true, ..base_in });
-        assert_eq!((host_menu_wide.tier1_app_bar_h_pt, host_menu_wide.tier2_action_strip_h_pt, host_menu_wide.top_chrome_h_pt), (0.0, 38.0, 38.0));
-        assert_eq!(host_menu_wide.center_stage_h_pt - wide.center_stage_h_pt, 28.0);
+        assert_eq!((host_menu_wide.tier1_app_bar_h_pt, host_menu_wide.tier2_action_strip_h_pt, host_menu_wide.top_chrome_h_pt), (38.0, 68.0, 106.0));
+        assert_eq!(wide.center_stage_h_pt - host_menu_wide.center_stage_h_pt, 10.0);
     }
 }

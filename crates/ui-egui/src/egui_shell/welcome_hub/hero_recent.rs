@@ -1,7 +1,7 @@
 //! Welcome Hub header brand, left mode rail, recent files/folders, Open File pane, and footer dispatch (`§8.1`, `R15.3`).
 
 use curvebook_math::SafeClamp;
-use egui::{Align, Color32, CornerRadius, FontId, Layout, Pos2, Rect, Sense, Stroke, StrokeKind};
+use egui::{Align, CornerRadius, FontId, Layout, Sense, Stroke, StrokeKind};
 use serde_json::json;
 
 use super::gallery::{
@@ -77,7 +77,7 @@ pub(super) fn render_left_rail(
     let inner = outer.shrink(6.0);
     let mut rail_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
     rail_ui.set_clip_rect(inner);
-    rail_ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+    super::super::ui_kit::apply_platform_scroll_style(&mut rail_ui, tokens);
 
     let max_w = inner.width().max(72.0);
     let has_data = !app.document().data_sheets.is_empty();
@@ -722,47 +722,15 @@ fn render_rail_mode_button(
     meta: &mut FrameInspectMeta,
     spec: LabelSpec<'_>,
 ) -> bool {
-    render_glyph_row_button(ui, width, tokens, meta, spec, false, |painter, rect, fg| draw_rail_mode_glyph(painter, rect, glyph, fg))
-}
-
-fn draw_rail_mode_glyph(painter: &egui::Painter, rect: Rect, glyph: RailModeGlyph, color: Color32) {
-    let s = Stroke::new(1.2, color);
-    match glyph {
-        RailModeGlyph::Open => {
-            // Simple vector folder outline
-            let tab = Rect::from_min_max(rect.min, Pos2::new(rect.left() + rect.width() * 0.45, rect.top() + 3.0));
-            let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 2.5), rect.max);
-            painter.rect_stroke(tab, CornerRadius::same(1), s, StrokeKind::Inside);
-            painter.rect_stroke(body, CornerRadius::same(1), s, StrokeKind::Inside);
-        }
-        RailModeGlyph::Import => {
-            // Downward arrow into tray
-            let cx = rect.center().x;
-            painter.vline(cx, rect.top()..=(rect.bottom() - 3.5), s);
-            painter.line_segment([Pos2::new(cx - 2.5, rect.bottom() - 5.5), Pos2::new(cx, rect.bottom() - 3.0)], s);
-            painter.line_segment([Pos2::new(cx + 2.5, rect.bottom() - 5.5), Pos2::new(cx, rect.bottom() - 3.0)], s);
-            painter.hline((rect.left() + 1.0)..=(rect.right() - 1.0), rect.bottom() - 1.0, s);
-            painter.vline(rect.left() + 1.0, (rect.bottom() - 3.5)..=(rect.bottom() - 1.0), s);
-            painter.vline(rect.right() - 1.0, (rect.bottom() - 3.5)..=(rect.bottom() - 1.0), s);
-        }
-        RailModeGlyph::NewTable => {
-            // 2x2 grid table icon
-            painter.rect_stroke(rect, CornerRadius::same(1), s, StrokeKind::Inside);
-            painter.hline(rect.x_range(), rect.top() + 3.5, Stroke::new(1.0, color));
-            painter.vline(rect.center().x, rect.y_range(), Stroke::new(1.0, color));
-        }
-        RailModeGlyph::SampleData => {
-            // Mini three-bar chart glyph
-            painter.vline(rect.left() + 2.5, (rect.bottom() - 4.0)..=rect.bottom(), Stroke::new(1.6, color));
-            painter.vline(rect.center().x, (rect.top() + 1.5)..=rect.bottom(), Stroke::new(1.6, color));
-            painter.vline(rect.right() - 2.5, (rect.top() + 4.0)..=rect.bottom(), Stroke::new(1.6, color));
-        }
-        RailModeGlyph::Reuse => {
-            // Two overlapping cards (template / clone)
-            let back = Rect::from_min_max(rect.min, Pos2::new(rect.right() - 3.0, rect.bottom() - 2.5));
-            let front = Rect::from_min_max(Pos2::new(rect.left() + 3.0, rect.top() + 2.5), rect.max);
-            painter.rect_stroke(back, CornerRadius::same(1), Stroke::new(1.0, color), StrokeKind::Inside);
-            painter.rect_stroke(front, CornerRadius::same(1), s, StrokeKind::Inside);
-        }
-    }
+    use crate::egui_shell::icons::{ICON_TEXT_PT, IconId, IconWeight, paint_icon_at};
+    let icon_id = match glyph {
+        RailModeGlyph::Open => IconId::Folder,
+        RailModeGlyph::Import => IconId::DownloadSimple,
+        RailModeGlyph::NewTable => IconId::Table,
+        RailModeGlyph::SampleData => IconId::BarChart,
+        RailModeGlyph::Reuse => IconId::CopySimple,
+    };
+    render_glyph_row_button(ui, width, tokens, meta, spec, false, |painter, rect, fg| {
+        paint_icon_at(painter, rect.center(), ICON_TEXT_PT, icon_id, IconWeight::Regular, fg);
+    })
 }

@@ -1004,3 +1004,60 @@ fn status_banner_toast_surfaces_remediation_multi_error_batch_and_localized_acti
     assert_eq!(h.app.status_banner_remediation(), None);
     Ok(())
 }
+
+#[test]
+fn viewport_builder_merges_titlebar_only_for_macos_native_chrome() {
+    let mac = configure_native_viewport_builder(egui::ViewportBuilder::default(), String::from("Study"), true, false);
+    assert_eq!(mac.fullsize_content_view, Some(true));
+    assert_eq!(mac.titlebar_shown, Some(false));
+    assert_eq!(mac.title_shown, Some(false));
+    assert_eq!(mac.title.as_deref(), Some("Study"));
+
+    let mac_in_win = configure_native_viewport_builder(egui::ViewportBuilder::default(), String::from("Study"), true, true);
+    assert_eq!(mac_in_win.fullsize_content_view, None);
+    assert_eq!(mac_in_win.titlebar_shown, None);
+    assert_eq!(mac_in_win.title_shown, None);
+
+    let win_or_linux = configure_native_viewport_builder(egui::ViewportBuilder::default(), String::from("Study"), false, false);
+    assert_eq!(win_or_linux.fullsize_content_view, None);
+    assert_eq!(win_or_linux.titlebar_shown, None);
+    assert_eq!(win_or_linux.title_shown, None);
+}
+
+#[test]
+fn sync_window_title_updates_viewport_title_when_dirty_toggles() -> Result<(), String> {
+    let vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+        in_window_menus: false,
+        new_instance: true,
+        recovery_root: None,
+        initial_viewport: vp,
+        ..DesktopHostConfig::default()
+    });
+    let outcome = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file: None, viewport: vp })?;
+    let win_id = outcome.window_id.ok_or_else(|| String::from("missing opened window id"))?;
+    let mut app = CurveBookNativeApp::new(rt, win_id, None);
+    let ctx = egui::Context::default();
+    install_desktop_font_definitions(&ctx, None);
+
+    let mut out0 = ctx.run_ui(
+        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 640.0))), ..Default::default() },
+        |ui| app.step_ui(ui),
+    );
+    out0.textures_delta.clear();
+    let cmds0 = &out0.viewport_output.get(&egui::ViewportId::ROOT).ok_or("missing root viewport")?.commands;
+    assert!(cmds0.contains(&egui::ViewportCommand::Title(String::from("Untitled — CurveBook"))), "expected initial title command: {cmds0:?}");
+
+    app.runtime_mut().window_mut(win_id)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "ds-title", "kind": "xy" }))?;
+    let mut out1 = ctx.run_ui(
+        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 640.0))), ..Default::default() },
+        |ui| app.step_ui(ui),
+    );
+    out1.textures_delta.clear();
+    let cmds1 = &out1.viewport_output.get(&egui::ViewportId::ROOT).ok_or("missing root viewport")?.commands;
+    assert!(
+        cmds1.contains(&egui::ViewportCommand::Title(String::from("Untitled * — CurveBook"))),
+        "expected dirty ViewportCommand::Title sync: {cmds1:?}"
+    );
+    Ok(())
+}

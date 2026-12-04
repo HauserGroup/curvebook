@@ -20,6 +20,8 @@ const EXTRA_ZIP_ARCHIVE_EXT: &str = "docx odt jar whl";
 const VISUAL_ASSET_EXT: &str = "png jpg jpeg gif webp bmp tif tiff ico icns svg svgz avif pdf eps cur ani";
 const ORIGINAL_PROVENANCE_PREFIXES: &str =
     "assets/app-icon/ assets/ui/ assets/icons/ assets/diagrams/ assets/schematics/ assets/thumbnails/ assets/screenshots/ docs/images/";
+const THIRD_PARTY_BASE_ICON_PREFIX: &str = "assets/ui/icons/base/";
+const THIRD_PARTY_BASE_ICON_LICENCES: &str = "MIT Apache-2.0 BSD-2-Clause BSD-3-Clause ISC Zlib CC0-1.0 CC-BY-4.0";
 const ORIGINAL_PROVENANCE_KEYWORDS: &str = "icon logo schematic diagram thumb screenshot archetype baseline cursor toolbar badge splash";
 const FORBIDDEN_PROVENANCE_PHRASES: &str = "reference frame|reference video|video frame|reference screenshot|reference app|reference application|copied from|scraped from|extracted from|traced from|captured from|derived from vendor|derived from reference|stock icon|proprietary software|competitor screenshot|vendor screenshot|vendor sample|vendor guide|plan/prism";
 const PROVENANCE_SUITE_BRANDS: &[&str] = &["artcraft", "storytold", "storyteller"];
@@ -69,8 +71,15 @@ pub fn is_asset(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     ["assets/", "docs/images/", "examples/"].iter().any(|d| lower.starts_with(d)) || words_has(ASSET_EXT, &lower_ext(path))
 }
+fn is_third_party_base_icon(path: &str) -> bool {
+    path.to_ascii_lowercase().starts_with(THIRD_PARTY_BASE_ICON_PREFIX)
+}
+
 #[must_use]
 pub fn is_original_only_visual_asset(path: &str) -> bool {
+    if is_third_party_base_icon(path) {
+        return false;
+    }
     let ext = lower_ext(path);
     if !words_has(VISUAL_ASSET_EXT, &ext) {
         return false;
@@ -79,6 +88,31 @@ pub fn is_original_only_visual_asset(path: &str) -> bool {
     matches!(ext.as_str(), "cur" | "ani")
         || ORIGINAL_PROVENANCE_PREFIXES.split_ascii_whitespace().any(|p| lower.starts_with(p))
         || ORIGINAL_PROVENANCE_KEYWORDS.split_ascii_whitespace().any(|kw| lower.contains(kw))
+}
+
+fn verify_third_party_base_icon(row: &AssetRow, attr_rows: &BTreeMap<String, AssetRow>) -> Result<(), String> {
+    check_row_safety(row)?;
+    let lower = row.path.to_ascii_lowercase();
+    let is_svg = lower_ext(&row.path) == "svg";
+    let is_license_doc = lower == "assets/ui/icons/base/license.txt" || lower == "assets/ui/icons/base/license";
+    if !is_svg && !is_license_doc {
+        return Err(format!("{}: third-party base icon folder allows only .svg icons and LICENSE.txt", row.path));
+    }
+    for tok in &row.licence_tokens {
+        if !words_has(THIRD_PARTY_BASE_ICON_LICENCES, tok) {
+            return Err(format!("{}: third-party base icon requires a permissive licence (got `{tok}`)", row.path));
+        }
+    }
+    let Some(attr_row) = attr_rows.get(&row.path) else {
+        return Err(format!("{}: third-party base icon asset lacks an ATTRIBUTION.md row", row.path));
+    };
+    check_row_safety(attr_row)?;
+    for tok in &attr_row.licence_tokens {
+        if !words_has(THIRD_PARTY_BASE_ICON_LICENCES, tok) {
+            return Err(format!("{}: ATTRIBUTION.md row for base icon requires a permissive licence (got `{tok}`)", row.path));
+        }
+    }
+    Ok(())
 }
 fn is_placeholder_cell(cell: &str) -> bool {
     matches!(cell.trim().to_ascii_lowercase().as_str(), "" | "-" | "--" | "---" | "?" | "n/a" | "na" | "none" | "tbd" | "unknown")
@@ -295,6 +329,11 @@ pub fn verify_assets(files: &[String], assets_md: &str, attribution_md: &str) ->
             errors.push(err);
         }
     }
+    for row in asset_rows.values().filter(|r| is_third_party_base_icon(&r.path)) {
+        if let Err(err) = verify_third_party_base_icon(row, &attr_rows) {
+            errors.push(err);
+        }
+    }
     let mut count = 0usize;
     for file in files.iter().filter(|f| is_asset(f)) {
         count += 1;
@@ -483,6 +522,8 @@ pub(crate) fn load_repo_asset_catalog(root: &Path) -> Result<RepoAssetCatalog, S
         }
         if is_original_only_visual_asset(&row.path) {
             verify_original_provenance_chain(row, &asset_rows, &mut BTreeSet::new())?;
+        } else if is_third_party_base_icon(&row.path) {
+            verify_third_party_base_icon(row, &attr_rows)?;
         }
         reject_symlink_path_components(root, &row.path, "ASSETS.md attributed file")?;
         let full = root.join(&row.path);
@@ -636,10 +677,32 @@ mod tests {
             ),
             (vec!["assets/x.png"], "| `assets/x.png` | CurveBook | Original | GPL-3.0-only | x |\n", "", "copyleft"),
             (vec!["assets/x.png"], "| `assets/x.png` | CurveBook | Original | MIT (`GPL-3.0-only`) | x |\n", "", "unexpected token"),
+            (
+                vec!["assets/ui/icons/base/x.svg"],
+                "| `assets/ui/icons/base/x.svg` | Phosphor Icons | @phosphor-icons/core | MIT | close |\n",
+                "",
+                "ATTRIBUTION.md",
+            ),
+            (
+                vec!["assets/ui/icons/base/x.svg"],
+                "| `assets/ui/icons/base/x.svg` | Phosphor Icons | @phosphor-icons/core | CC-BY-SA-4.0 | close |\n",
+                "| `assets/ui/icons/base/x.svg` | Phosphor Icons | @phosphor-icons/core | CC-BY-SA-4.0 | close |\n",
+                "permissive licence",
+            ),
+            (
+                vec!["assets/ui/icons/custom.svg"],
+                "| `assets/ui/icons/custom.svg` | Phosphor Icons | @phosphor-icons/core | MIT | custom |\n",
+                "| `assets/ui/icons/custom.svg` | Phosphor Icons | @phosphor-icons/core | MIT | custom |\n",
+                "CurveBook authorship",
+            ),
         ] {
             let err = verify_assets(&files.into_iter().map(String::from).collect::<Vec<_>>(), md, attr).unwrap_err();
             assert!(err.contains(needle), "expected `{needle}` in `{err}`");
         }
+
+        let base_files = vec![String::from("assets/ui/icons/base/magnifying-glass.svg")];
+        let base_md = "| `assets/ui/icons/base/magnifying-glass.svg` | Phosphor Icons | @phosphor-icons/core v2.1.1 | MIT | search |\n";
+        assert_eq!(verify_assets(&base_files, base_md, base_md).unwrap(), 1);
     }
 
     #[test]

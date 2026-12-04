@@ -11,11 +11,12 @@ use egui::{Align, Color32, CornerRadius, FontId, Id, Key, Layout, Modifiers, Pos
 use serde_json::json;
 
 use crate::UiApp;
+use crate::egui_shell::icons::{ICON_BADGE_PT, ICON_INLINE_PT, ICON_TEXT_PT, IconId, IconWeight, paint_icon, paint_icon_at, sheet_section_icon};
 use crate::egui_shell::inspect_bridge::{
     ModalCaptureReport, ModalCaptureSpec, consume_matching_shortcut, finalize_egui_modal_response, has_registered_shortcut,
 };
 use crate::egui_shell::ui_kit::{
-    ActionMenuEntry, ActionMenuItem, ActionMenuSpec, TooltipSpec, action_menu_popup, show_tooltip, show_tooltip_for_control,
+    ActionMenuEntry, ActionMenuItem, ActionMenuSpec, TooltipSpec, action_menu_popup, show_domain_tooltip, show_tooltip, show_tooltip_for_control,
 };
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, ResponsiveShellLayout, Tokens, UiIntent, doc_sheet_title};
 use crate::inspect::ZLayer;
@@ -319,15 +320,19 @@ pub fn render_leading_dock(
     let tokens = ctx_in.tokens;
     let w = ctx_in.layout.leading_dock_w_pt;
     let dock_frame = egui::Frame::NONE
-        .fill(tokens.panel_bg)
-        .stroke(Stroke::new(1.0, tokens.divider))
+        .fill(tokens.surface_backdrop)
+        .stroke(if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+            Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider)
+        } else {
+            Stroke::NONE
+        })
         .inner_margin(if ctx_in.layout.leading_collapsed_to_rail { egui::Margin::same(4) } else { egui::Margin::ZERO });
 
     let mut hovered_family_this_frame = None;
     let panel_builder =
         if ctx_in.layout.rtl_mirrored { egui::Panel::right("egui_shell.leading_dock") } else { egui::Panel::left("egui_shell.leading_dock") };
     let panel_resp = panel_builder.exact_size(w).resizable(false).frame(dock_frame).show(ui, |ui| {
-        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+        super::ui_kit::apply_platform_scroll_style(ui, tokens);
         if !ctx_in.enabled {
             ui.disable();
         }
@@ -365,13 +370,7 @@ pub fn render_leading_dock(
             let split_resp = ui.interact(split_hit, ui.scope_id().with("nav_family_splitter"), split_sense);
             let split_enabled = ctx_in.enabled;
             split_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Splitter, split_enabled, "Navigator / Family Split"));
-            ui.painter().hline(split_rect.x_range(), split_rect.center().y, Stroke::new(1.0, tokens.divider));
-            let handle_rect = Rect::from_center_size(split_rect.center(), Vec2::new(28.0, 2.0));
-            ui.painter().rect_filled(
-                handle_rect,
-                CornerRadius::same(1),
-                if split_resp.hovered() || split_resp.dragged() { tokens.accent } else { tokens.border },
-            );
+            super::ui_kit::paint_splitter_gutter(ui.painter(), tokens, split_rect, true, ctx_in.enabled, split_resp.hovered(), split_resp.dragged());
             if split_resp.dragged()
                 && ctx_in.enabled
                 && let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos())
@@ -599,14 +598,14 @@ fn render_rail_icon_button(ui: &mut egui::Ui, app: &UiApp, spec: RailIconButtonS
     let RailIconButtonSpec { widget_id, icon, tooltip, command_id, selected, enabled } = spec;
     let rail_btn_sz = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::splat(rail_btn_sz), if enabled { Sense::click() } else { Sense::hover() });
-    super::widgets::paint_interactive_chrome(
+    super::ui_kit::paint_interactive_chrome(
         ui,
         rect,
         tokens,
-        super::widgets::InteractiveChromeSpec {
+        super::ui_kit::InteractiveChromeSpec {
             radius: CornerRadius::same(tokens.metrics.radius_md),
-            base_bg: tokens.surface_bg,
-            base_border: Some(tokens.border),
+            base_bg: Color32::TRANSPARENT,
+            base_border: None,
             hovered: resp.hovered(),
             selected,
             pressed: resp.is_pointer_button_down_on(),
@@ -620,12 +619,15 @@ fn render_rail_icon_button(ui: &mut egui::Ui, app: &UiApp, spec: RailIconButtonS
     } else {
         tokens.icon
     };
-    let icon_sz = tokens.metrics.space_xl;
-    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(icon_sz));
+    let icon_sz = ICON_INLINE_PT;
+    let weight = if selected { IconWeight::Fill } else { IconWeight::Regular };
     match icon {
-        RailIconKind::Expand { rtl_mirrored } => draw_rail_expand_vector_icon(ui.painter(), icon_rect, rtl_mirrored, fg),
-        RailIconKind::Section(section) => draw_sheet_vector_icon(ui.painter(), icon_rect, section, None, fg),
-        RailIconKind::FamilyTree => draw_family_tree_vector_icon(ui.painter(), icon_rect, fg),
+        RailIconKind::Expand { rtl_mirrored } => {
+            let id = if rtl_mirrored { IconId::CaretDoubleLeft } else { IconId::CaretDoubleRight };
+            paint_icon_at(ui.painter(), rect.center(), icon_sz, id, IconWeight::Regular, fg);
+        }
+        RailIconKind::Section(section) => paint_icon_at(ui.painter(), rect.center(), icon_sz, sheet_section_icon(section), weight, fg),
+        RailIconKind::FamilyTree => paint_icon_at(ui.painter(), rect.center(), icon_sz, IconId::GitFork, weight, fg),
     }
     let disabled_reason = (!enabled).then(|| tr(tokens.locale, "tooltip.disabled.close_dialog"));
     let (rail_sc, rail_summary) = rail_command_tooltip(app, command_id);
@@ -674,8 +676,14 @@ fn render_navigator_pane(
     let header_h = tokens.metrics.panel_header_h;
     let (header_rect, hdr_region) = ui.allocate_exact_size(Vec2::new(avail_w, header_h), Sense::hover());
     hdr_region.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Region, enabled, "Project Navigator Header"));
-    ui.painter().rect_filled(header_rect, CornerRadius::ZERO, tokens.panel_bg);
-    ui.painter().hline(header_rect.x_range(), header_rect.bottom(), Stroke::new(1.0, tokens.divider));
+    ui.painter().rect_filled(header_rect, CornerRadius::ZERO, tokens.surface_backdrop);
+    super::ui_kit::paint_hline_snapped(
+        ui.painter(),
+        header_rect.left(),
+        header_rect.right(),
+        header_rect.bottom(),
+        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+    );
     meta.record_response(
         ui,
         &hdr_region,
@@ -692,6 +700,7 @@ fn render_navigator_pane(
             full_label: None,
         },
     );
+    crate::egui_shell::ui_kit::register_pane_header_rect(ui.ctx(), header_rect);
 
     let mut hdr_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -725,12 +734,26 @@ fn render_navigator_pane(
         intents.push(UiIntent::SetNavigatorNesting { mode: next });
     }
 
-    let collapse_glyph = if ctx_in.layout.rtl_mirrored { "»" } else { "«" };
-    let col_resp = render_compact_chip(
-        &mut hdr_ui,
-        CompactChipSpec { max_w: 24.0, widget_id: "nav.collapse_rail", label: collapse_glyph, selected: false, enabled },
-        tokens,
-        meta,
+    let collapse_icon = if ctx_in.layout.rtl_mirrored { IconId::CaretDoubleRight } else { IconId::CaretDoubleLeft };
+    let collapse_tip = tr(locale, "menu.view.navigator");
+    let (_, col_alloc) =
+        hdr_ui.allocate_exact_size(Vec2::splat(tokens.metrics.min_hit_target_pt), if enabled { Sense::click() } else { Sense::hover() });
+    let col_resp = super::ui_kit::paint_icon_button_named(&mut hdr_ui, col_alloc, collapse_icon, collapse_tip, collapse_tip, false);
+    meta.record_response(
+        &hdr_ui,
+        &col_resp,
+        FrameInspectEntryInput {
+            widget_id: "nav.collapse_rail",
+            role: "button",
+            label: collapse_tip,
+            command_id: Some("ui.navigator.toggle"),
+            value: Some(json!({ "selected": false })),
+            enabled,
+            disabled_reason: (!enabled).then(|| tr(locale, "tooltip.disabled.close_dialog")),
+            z_layer: ZLayer::Workspace,
+            ellipsized: false,
+            full_label: None,
+        },
     );
     if col_resp.clicked() && enabled {
         intents.push(UiIntent::ToggleLeadingCollapsedRail);
@@ -744,12 +767,14 @@ fn render_navigator_pane(
     }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let clear_w = if state.search_draft.is_empty() { 0.0 } else { 24.0 };
+        let clear_w = if state.search_draft.is_empty() { 0.0 } else { tokens.metrics.min_hit_target_pt + tokens.metrics.space_xs };
         let search_w = (avail_w - clear_w - 4.0).max(60.0);
-        let search_resp = ui.add_enabled(
-            enabled,
-            super::ui_kit::singleline_text_edit(&mut state.search_draft).hint_text(tr(locale, "nav.search_label")).desired_width(search_w),
-        );
+        let search_resp = super::ui_kit::input_border_scope(ui, tokens, |ui| {
+            ui.add_enabled(
+                enabled,
+                super::ui_kit::singleline_text_edit(&mut state.search_draft).hint_text(tr(locale, "nav.search_label")).desired_width(search_w),
+            )
+        });
         if search_resp.changed() && enabled {
             state.last_synced_query = state.search_draft.clone();
             intents.push(UiIntent::SetNavigatorSearch { query: state.search_draft.clone() });
@@ -771,11 +796,25 @@ fn render_navigator_pane(
             },
         );
         if !state.search_draft.is_empty() {
-            let clr_resp = render_compact_chip(
+            let clear_lbl = tr(locale, "nav.search_clear");
+            let (_, clr_alloc) =
+                ui.allocate_exact_size(Vec2::splat(tokens.metrics.min_hit_target_pt), if enabled { Sense::click() } else { Sense::hover() });
+            let clr_resp = super::ui_kit::paint_icon_button_named(ui, clr_alloc, IconId::X, clear_lbl, clear_lbl, false);
+            meta.record_response(
                 ui,
-                CompactChipSpec { max_w: 20.0, widget_id: "nav.search_clear", label: "×", selected: false, enabled },
-                tokens,
-                meta,
+                &clr_resp,
+                FrameInspectEntryInput {
+                    widget_id: "nav.search_clear",
+                    role: "button",
+                    label: clear_lbl,
+                    command_id: None,
+                    value: Some(json!({ "selected": false })),
+                    enabled,
+                    disabled_reason: (!enabled).then(|| tr(locale, "tooltip.disabled.close_dialog")),
+                    z_layer: ZLayer::Workspace,
+                    ellipsized: false,
+                    full_label: None,
+                },
             );
             if clr_resp.clicked() && enabled {
                 state.search_draft.clear();
@@ -788,7 +827,14 @@ fn render_navigator_pane(
 
     render_kind_filter_dropdown(ui, app, state, tokens, avail_w, enabled, meta);
     ui.add_space(tokens.metrics.space_xs);
-    ui.painter().hline(ui.available_rect_before_wrap().x_range(), ui.cursor().top(), Stroke::new(1.0, tokens.divider));
+    let strip_rect = ui.available_rect_before_wrap();
+    super::ui_kit::paint_hline_snapped(
+        ui.painter(),
+        strip_rect.left(),
+        strip_rect.right(),
+        ui.cursor().top(),
+        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+    );
     ui.add_space(tokens.metrics.space_xs);
 
     let visible_ids = collect_visible_sheet_ids(app, state);
@@ -845,13 +891,13 @@ fn render_kind_filter_dropdown(
     let active_label = format!("{} ({cur_count})", state.kind_chip.label(locale));
     let mut chosen_chip = None;
 
-    let combo = super::widgets::dropdown("nav.kind_filter", egui::RichText::new(&active_label).size(tokens.metrics.font_ui_small_pt))
+    let combo = super::widgets::dropdown("nav.kind_filter", egui::RichText::new(&active_label).size(tokens.metrics.font_ui_body_pt))
         .width(avail_w)
         .height(tokens.metrics.min_hit_target_pt)
         .enabled(enabled)
         .accessible_name(active_label.clone())
         .show_ui(ui, |popup_ui| {
-            let row_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
+            let row_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
             let icon_w = tokens.metrics.space_lg + tokens.metrics.space_xxs;
             let gap = tokens.metrics.space_sm;
             let pad_x = tokens.metrics.space_md;
@@ -893,13 +939,11 @@ fn render_kind_filter_dropdown(
                 } else {
                     tokens.icon
                 };
-                let icon_h = tokens.metrics.space_lg;
+                let icon_id = chip_section(chip).map_or(IconId::SquaresFour, sheet_section_icon);
+                let icon_weight = if is_selected { IconWeight::Fill } else { IconWeight::Regular };
                 let icon_rect =
-                    Rect::from_min_size(Pos2::new(row_rect.left() + pad_x, row_rect.center().y - icon_h * 0.5), Vec2::new(icon_w, icon_h));
-                match chip_section(chip) {
-                    Some(section) => draw_sheet_vector_icon(popup_ui.painter(), icon_rect, section, None, icon_fg),
-                    None => draw_all_sheets_vector_icon(popup_ui.painter(), icon_rect, icon_fg),
-                }
+                    Rect::from_min_size(Pos2::new(row_rect.left() + pad_x, row_rect.center().y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
+                paint_icon(popup_ui.painter(), icon_rect, icon_id, icon_weight, icon_fg);
                 let text_x = icon_rect.right() + gap;
                 let cnt_galley =
                     popup_ui.painter().layout_no_wrap(count_str.clone(), row_font.clone(), if is_selected { fg } else { tokens.text_muted });
@@ -1279,24 +1323,17 @@ fn render_folder_header(ui: &mut egui::Ui, app: &UiApp, spec: FolderHeaderSpec<'
     }
     let icon_fg = if enabled { tokens.icon } else { tokens.text_disabled };
     draw_disclosure_triangle(ui.painter(), Pos2::new(header_rect.left() + 9.0, header_rect.center().y), collapsed, icon_fg);
-    let icon_h = tokens.metrics.space_lg;
-    let icon_w = icon_h + 1.0;
-    let icon_rect = Rect::from_min_size(Pos2::new(header_rect.left() + 18.0, header_rect.center().y - icon_h * 0.5), Vec2::new(icon_w, icon_h));
-    draw_sheet_vector_icon(ui.painter(), icon_rect, section, None, icon_fg);
+    let icon_rect = Rect::from_min_size(Pos2::new(header_rect.left() + 18.0, header_rect.center().y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
+    paint_icon(ui.painter(), icon_rect, sheet_section_icon(section), IconWeight::Regular, icon_fg);
     let text_x = icon_rect.right() + tokens.metrics.space_xs;
     let text_max_w = (header_rect.right() - text_x - tokens.metrics.space_xs).max(16.0);
-    let (galley, elided) = super::ui_kit::elided_galley(
-        ui.painter(),
-        &label,
-        FontId::proportional(tokens.metrics.font_ui_small_pt),
-        tokens.text_muted,
-        text_max_w,
-        false,
-    );
+    let header_fg = if enabled { tokens.text_strong } else { tokens.text_disabled };
+    let (galley, elided) =
+        super::ui_kit::elided_galley(ui.painter(), &label, super::fonts::section_heading_font_id(ui.ctx(), tokens), header_fg, text_max_w, false);
     ui.painter().with_clip_rect(header_rect.shrink(tokens.metrics.space_xxs)).galley(
         Pos2::new(text_x, header_rect.center().y - galley.size().y * 0.5),
         galley,
-        tokens.text_muted,
+        header_fg,
     );
 
     if elided {
@@ -1339,12 +1376,7 @@ fn render_folder_header(ui: &mut egui::Ui, app: &UiApp, spec: FolderHeaderSpec<'
         } else {
             tokens.text_muted
         };
-        let plus_galley = ui.painter().layout_no_wrap(String::from("+"), FontId::proportional(tokens.metrics.font_ui_body_pt), fg);
-        ui.painter().galley(
-            Pos2::new(btn_rect.center().x - plus_galley.size().x * 0.5, btn_rect.center().y - plus_galley.size().y * 0.5),
-            plus_galley,
-            fg,
-        );
+        paint_icon_at(ui.painter(), btn_rect.center(), ICON_TEXT_PT, IconId::Plus, IconWeight::Regular, fg);
         let disabled_reason = (!enabled).then(|| tr(locale, "tooltip.disabled.close_dialog")).or(btn_reason);
         let summary = command_tooltip(app, btn_cmd).map(|t| t.summary).filter(|s| !s.trim().is_empty());
         btn_resp = show_tooltip(
@@ -1621,10 +1653,7 @@ fn render_navigator_row(
         x_cur += tri_sz;
     }
 
-    // Crisp pixel-snapped vector icon
-    let icon_h = tokens.metrics.space_lg;
-    let icon_w = icon_h + tokens.metrics.space_xxs;
-    let icon_rect = Rect::from_min_size(Pos2::new(x_cur, line1_y - icon_h * 0.5), Vec2::new(icon_w, icon_h));
+    let icon_rect = Rect::from_min_size(Pos2::new(x_cur, line1_y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
     let icon_fg = if !enabled {
         tokens.text_disabled
     } else if entry.is_active {
@@ -1632,8 +1661,8 @@ fn render_navigator_row(
     } else {
         tokens.icon
     };
-    draw_sheet_vector_icon(ui.painter(), icon_rect, entry.section, entry.archetype_label.as_deref(), icon_fg);
-    x_cur += icon_w + tokens.metrics.space_xs;
+    paint_icon(ui.painter(), icon_rect, sheet_section_icon(entry.section), IconWeight::Regular, icon_fg);
+    x_cur += ICON_TEXT_PT + tokens.metrics.space_xs;
 
     // Reserve trailing badges on right of Line 1
     let badge_w = compute_badge_strip_width(entry);
@@ -1682,18 +1711,17 @@ fn render_navigator_row(
         }
     }
     let row_disabled_reason = (!enabled).then(|| tr(&app.locale, "tooltip.disabled.close_dialog"));
-    resp = show_tooltip_for_control(
-        &resp,
-        tokens,
+    let row_spec = TooltipSpec {
         title,
-        ellipsized,
-        TooltipSpec {
-            title,
-            shortcut: None,
-            summary: (!sheet_summary.is_empty()).then_some(sheet_summary.as_str()),
-            disabled_reason: row_disabled_reason,
-        },
-    );
+        shortcut: None,
+        summary: (!sheet_summary.is_empty()).then_some(sheet_summary.as_str()),
+        disabled_reason: row_disabled_reason,
+    };
+    resp = if entry.origin.is_some() || sheet_summary.contains("Sources (") {
+        show_domain_tooltip(&resp, tokens, title, ellipsized, row_spec)
+    } else {
+        show_tooltip_for_control(&resp, tokens, title, ellipsized, row_spec)
+    };
 
     handle_navigator_row_interaction(ui, &resp, rect, NavRowInteractionCtx { app, entry, visible_ids, enabled }, state, intents);
 
@@ -1744,8 +1772,9 @@ fn render_inline_rename_row(
     let InlineRenameRowSpec { app, entry, rect, enabled } = spec;
     let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(4.0, 2.0))).layout(Layout::left_to_right(Align::Center)));
     let id = Id::unique(("nav_inline_rename", &entry.sheet_id));
-    let edit_resp =
-        child_ui.add_enabled(enabled, egui::TextEdit::singleline(&mut state.rename_draft).id(id).desired_width((rect.width() - 12.0).max(48.0)));
+    let edit_resp = super::ui_kit::input_border_scope(&mut child_ui, &Tokens::get(ui.ctx()), |ui| {
+        ui.add_enabled(enabled, super::ui_kit::singleline_text_edit(&mut state.rename_draft).id(id).desired_width((rect.width() - 12.0).max(48.0)))
+    });
     if state.rename_just_started {
         edit_resp.request_focus();
         state.rename_just_started = false;
@@ -1825,7 +1854,14 @@ fn render_family_collapsed_strip(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    ui.painter().hline(ui.available_rect_before_wrap().x_range(), ui.cursor().top(), Stroke::new(1.0, tokens.divider));
+    let strip_rect = ui.available_rect_before_wrap();
+    super::ui_kit::paint_hline_snapped(
+        ui.painter(),
+        strip_rect.left(),
+        strip_rect.right(),
+        ui.cursor().top(),
+        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+    );
     ui.add_space(1.0);
     let w = ui.available_width().max(80.0);
     let label = format!("▸ {}", tr(&app.locale, "nav.family"));
@@ -1912,9 +1948,7 @@ fn render_family_pane(
             }
 
             let icon_x = rect.left() + 12.0 + indent;
-            let icon_w = tokens.metrics.space_lg;
-            let icon_h = tokens.metrics.space_lg - tokens.metrics.space_xxs;
-            let icon_rect = Rect::from_min_size(Pos2::new(icon_x, line1_y - icon_h * 0.5), Vec2::new(icon_w, icon_h));
+            let icon_rect = Rect::from_min_size(Pos2::new(icon_x, line1_y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
             let icon_fg = if node.is_active {
                 tokens.selected_accent_text()
             } else if in_chain {
@@ -1922,7 +1956,7 @@ fn render_family_pane(
             } else {
                 tokens.icon
             };
-            draw_sheet_vector_icon(ui.painter(), icon_rect, node.section, None, icon_fg);
+            paint_icon(ui.painter(), icon_rect, sheet_section_icon(node.section), IconWeight::Regular, icon_fg);
 
             let multi_dep = multi_dependency_badge(doc, &node.sheet_id);
             let badge_reserve = if multi_dep.is_some() { 56.0 } else { 4.0 };
@@ -1963,18 +1997,17 @@ fn render_family_pane(
             }
             let fam_summary = build_sheet_hover_summary(doc, &node.sheet_id, node.subtitle.as_deref(), &app.locale);
             let fam_disabled_reason = (!enabled).then(|| tr(&app.locale, "tooltip.disabled.close_dialog"));
-            resp = show_tooltip_for_control(
-                &resp,
-                tokens,
-                &node.title,
-                elided,
-                TooltipSpec {
-                    title: &node.title,
-                    shortcut: None,
-                    summary: (!fam_summary.is_empty()).then_some(fam_summary.as_str()),
-                    disabled_reason: fam_disabled_reason,
-                },
-            );
+            let fam_spec = TooltipSpec {
+                title: &node.title,
+                shortcut: None,
+                summary: (!fam_summary.is_empty()).then_some(fam_summary.as_str()),
+                disabled_reason: fam_disabled_reason,
+            };
+            resp = if fam_summary.contains("Sources (") {
+                show_domain_tooltip(&resp, tokens, &node.title, elided, fam_spec)
+            } else {
+                show_tooltip_for_control(&resp, tokens, &node.title, elided, fam_spec)
+            };
 
             if resp.hovered() {
                 signals.any_row_hovered_family = Some(node.sheet_id.clone());
@@ -2474,17 +2507,7 @@ fn paint_row_badges(painter: &egui::Painter, rect: Rect, center_y: f32, entry: &
         x_right -= 7.0;
     }
     if entry.origin.is_some() {
-        let pill = Rect::from_min_size(Pos2::new(x_right - 14.0, rect.center().y - 6.0), Vec2::new(14.0, 12.0)); // design-token-exempt: compact navigator origin badge
-        painter.rect_filled(pill, CornerRadius::same(3), tokens.surface_bg);
-        painter.rect_stroke(pill, CornerRadius::same(3), Stroke::new(1.0, tokens.border), StrokeKind::Inside);
-        let arrow = Stroke::new(1.25, tokens.link_blue);
-        let cy = pill.center().y;
-        let x0 = pill.left() + 3.0;
-        let x1 = pill.right() - 4.5;
-        painter.line_segment([Pos2::new(x0, cy), Pos2::new(x1, cy)], arrow);
-        painter.line_segment([Pos2::new(x1 - 2.5, cy - 2.5), Pos2::new(x1, cy)], arrow);
-        painter.line_segment([Pos2::new(x1 - 2.5, cy + 2.5), Pos2::new(x1, cy)], arrow);
-        painter.vline(pill.right() - 2.5, (cy - 3.0)..=(cy + 3.0), Stroke::new(1.1, tokens.link_blue));
+        paint_icon_at(painter, Pos2::new(x_right - 7.0, center_y), ICON_BADGE_PT, IconId::Link, IconWeight::Regular, tokens.link_blue);
         x_right -= 17.0;
     }
     if entry.is_dirty {
@@ -2492,166 +2515,11 @@ fn paint_row_badges(painter: &egui::Painter, rect: Rect, center_y: f32, entry: &
         x_right -= 11.0;
     }
     if entry.is_frozen {
-        painter.text(
-            Pos2::new(x_right, center_y),
-            egui::Align2::RIGHT_CENTER,
-            "F",
-            FontId::proportional(tokens.metrics.font_ui_small_pt),
-            tokens.text_muted,
-        );
-        x_right -= 12.0;
+        paint_icon_at(painter, Pos2::new(x_right - 6.0, center_y), ICON_BADGE_PT, IconId::Snowflake, IconWeight::Regular, tokens.text_muted);
+        x_right -= 14.0;
     }
     if !entry.link_colors.is_empty() {
         painter.circle_stroke(Pos2::new(x_right - 4.0, center_y), 3.0, Stroke::new(1.2, tokens.link_green));
-    }
-}
-
-#[inline]
-fn snap_px(v: f32, pixels_per_point: f32) -> f32 {
-    let ppp = pixels_per_point.max(1.0);
-    (v * ppp).round() / ppp
-}
-
-fn draw_rail_expand_vector_icon(painter: &egui::Painter, rect: Rect, rtl_mirrored: bool, color: Color32) {
-    let ppp = painter.ctx().pixels_per_point();
-    let r = rect.shrink(tokens_pad(rect));
-    let cy = snap_px(r.center().y, ppp);
-    let dy = r.height() * 0.28;
-    let tip_off = r.width() * 0.18;
-    let stroke = Stroke::new(1.4, color);
-    let dir = if rtl_mirrored { -1.0 } else { 1.0 };
-    for base_x in [r.center().x - dir * r.width() * 0.22, r.center().x + dir * r.width() * 0.14] {
-        let bx = snap_px(base_x, ppp);
-        let tip_x = snap_px(base_x + dir * tip_off, ppp);
-        painter.add(egui::Shape::line(vec![Pos2::new(bx, cy - dy), Pos2::new(tip_x, cy), Pos2::new(bx, cy + dy)], stroke));
-    }
-}
-
-fn tokens_pad(rect: Rect) -> f32 {
-    (rect.width().min(rect.height()) * 0.12).clamp_or_lo(1.0, 2.5)
-}
-
-fn draw_all_sheets_vector_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
-    let ppp = painter.ctx().pixels_per_point();
-    let r = rect.shrink(1.0);
-    let gap = snap_px(2.0, ppp);
-    let cell_w = ((r.width() - gap) * 0.5).max(2.0);
-    let cell_h = ((r.height() - gap) * 0.5).max(2.0);
-    let stroke = Stroke::new(1.25, color);
-    for row in 0..2 {
-        for col in 0..2 {
-            let x = snap_px(r.left() + (col as f32) * (cell_w + gap), ppp);
-            let y = snap_px(r.top() + (row as f32) * (cell_h + gap), ppp);
-            let cell = Rect::from_min_size(Pos2::new(x, y), Vec2::new(cell_w, cell_h));
-            painter.rect_stroke(cell, CornerRadius::same(1), stroke, StrokeKind::Inside);
-        }
-    }
-}
-
-fn draw_family_tree_vector_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
-    let ppp = painter.ctx().pixels_per_point();
-    let r = rect.shrink(1.5);
-    let cy = snap_px(r.center().y, ppp);
-    let left_x = snap_px(r.left() + 2.0, ppp);
-    let mid_x = snap_px(r.left() + r.width() * 0.52, ppp);
-    let right_x = snap_px(r.right() - 2.0, ppp);
-    let top_y = snap_px(r.top() + r.height() * 0.22, ppp);
-    let bot_y = snap_px(r.bottom() - r.height() * 0.22, ppp);
-    let line_stroke = Stroke::new(1.3, color);
-    painter.hline(left_x..=mid_x, cy, line_stroke);
-    painter.vline(mid_x, top_y..=bot_y, line_stroke);
-    painter.hline(mid_x..=right_x, top_y, line_stroke);
-    painter.hline(mid_x..=right_x, bot_y, line_stroke);
-    let node_r = 1.9_f32;
-    painter.circle_filled(Pos2::new(left_x, cy), node_r, color);
-    painter.circle_filled(Pos2::new(right_x, top_y), node_r, color);
-    painter.circle_filled(Pos2::new(right_x, bot_y), node_r, color);
-}
-
-fn draw_sheet_vector_icon(painter: &egui::Painter, rect: Rect, section: SheetSection, _arch_lbl: Option<&str>, color: Color32) {
-    let ppp = painter.ctx().pixels_per_point();
-    let r = rect.shrink(1.0);
-    let stroke = Stroke::new(1.3, color);
-    match section {
-        SheetSection::Data => {
-            // Pixel-snapped 2x2 table grid icon (bold header rule + internal cell dividers).
-            let left = snap_px(r.left(), ppp);
-            let right = snap_px(r.right(), ppp);
-            let top = snap_px(r.top(), ppp);
-            let bot = snap_px(r.bottom(), ppp);
-            let y_hdr = snap_px(top + (bot - top) * 0.34, ppp);
-            let y_mid = snap_px(top + (bot - top) * 0.68, ppp);
-            let x_mid = snap_px(left + (right - left) * 0.45, ppp);
-            painter.hline(left..=right, top, Stroke::new(1.6, color));
-            painter.hline(left..=right, y_hdr, stroke);
-            painter.hline(left..=right, y_mid, Stroke::new(1.1, color.linear_multiply(0.8)));
-            painter.vline(x_mid, top..=bot, Stroke::new(1.1, color.linear_multiply(0.85)));
-        }
-        SheetSection::Info => {
-            // Crisp info circle + vertical stem + dot.
-            let c = Pos2::new(snap_px(r.center().x, ppp), snap_px(r.center().y, ppp));
-            let rad = (r.width().min(r.height()) * 0.5).max(3.5);
-            painter.circle_stroke(c, rad, stroke);
-            painter.circle_filled(Pos2::new(c.x, snap_px(c.y - rad * 0.42, ppp)), 1.05, color);
-            painter.vline(c.x, snap_px(c.y - rad * 0.08, ppp)..=snap_px(c.y + rad * 0.48, ppp), stroke);
-        }
-        SheetSection::Analyses => {
-            // Crisp pixel-snapped vector Sigma (Σ) glyph for statistical/regression Results (`R10.36`).
-            let left = snap_px(r.left() + r.width() * 0.14, ppp);
-            let right = snap_px(r.right() - r.width() * 0.08, ppp);
-            let top = snap_px(r.top() + 0.5, ppp);
-            let bot = snap_px(r.bottom() - 0.5, ppp);
-            let mid_y = snap_px((top + bot) * 0.5, ppp);
-            let mid_x = snap_px(left + (right - left) * 0.46, ppp);
-            let serif = (r.height() * 0.16).clamp_or_lo(1.2, 2.2);
-            let sigma_stroke = Stroke::new(1.4, color);
-            let pts = vec![
-                Pos2::new(right, snap_px(top + serif, ppp)),
-                Pos2::new(right, top),
-                Pos2::new(left, top),
-                Pos2::new(mid_x, mid_y),
-                Pos2::new(left, bot),
-                Pos2::new(right, bot),
-                Pos2::new(right, snap_px(bot - serif, ppp)),
-            ];
-            painter.add(egui::Shape::line(pts, sigma_stroke));
-        }
-        SheetSection::Graphs => {
-            // Pixel-snapped L-axes with a rising sigmoidal curve.
-            let ax_x = snap_px(r.left() + 1.0, ppp);
-            let ax_bot = snap_px(r.bottom(), ppp);
-            let top = snap_px(r.top(), ppp);
-            let right = snap_px(r.right(), ppp);
-            painter.vline(ax_x, top..=ax_bot, stroke);
-            painter.hline(ax_x..=right, ax_bot, stroke);
-            let pts = [
-                Pos2::new(snap_px(ax_x + 1.5, ppp), snap_px(ax_bot - 1.5, ppp)),
-                Pos2::new(snap_px(r.left() + r.width() * 0.42, ppp), snap_px(ax_bot - r.height() * 0.34, ppp)),
-                Pos2::new(snap_px(r.left() + r.width() * 0.68, ppp), snap_px(top + r.height() * 0.28, ppp)),
-                Pos2::new(snap_px(right - 0.5, ppp), snap_px(top + 1.0, ppp)),
-            ];
-            painter.add(egui::Shape::line(pts.to_vec(), Stroke::new(1.35, color)));
-        }
-        SheetSection::Layouts => {
-            // Pixel-snapped 2-over-1 publication page mosaic.
-            let gap = snap_px(2.0, ppp);
-            let left = snap_px(r.left(), ppp);
-            let top = snap_px(r.top(), ppp);
-            let right = snap_px(r.right(), ppp);
-            let bot_edge = snap_px(r.bottom(), ppp);
-            let w = (right - left).max(4.0);
-            let h = (bot_edge - top).max(4.0);
-            let top_h = snap_px((h - gap) * 0.52, ppp);
-            let half_w = snap_px((w - gap) * 0.5, ppp);
-            let tl = Rect::from_min_size(Pos2::new(left, top), Vec2::new(half_w, top_h));
-            let tr =
-                Rect::from_min_size(Pos2::new(snap_px(left + half_w + gap, ppp), top), Vec2::new((right - (left + half_w + gap)).max(2.0), top_h));
-            let y_bot = snap_px(top + top_h + gap, ppp);
-            let bot = Rect::from_min_size(Pos2::new(left, y_bot), Vec2::new(w, (bot_edge - y_bot).max(2.0)));
-            painter.rect_stroke(tl, CornerRadius::same(1), stroke, StrokeKind::Inside);
-            painter.rect_stroke(tr, CornerRadius::same(1), stroke, StrokeKind::Inside);
-            painter.rect_stroke(bot, CornerRadius::same(1), stroke, StrokeKind::Inside);
-        }
     }
 }
 
@@ -2660,35 +2528,21 @@ fn render_compact_chip(ui: &mut egui::Ui, spec: CompactChipSpec<'_>, tokens: &To
 }
 
 fn render_compact_chip_height(ui: &mut egui::Ui, spec: CompactChipSpec<'_>, height: f32, tokens: &Tokens, meta: &mut FrameInspectMeta) -> Response {
-    super::ui_kit::styled_button(
+    super::ui_kit::toggle_button(
         ui,
         tokens,
-        meta,
-        super::ui_kit::StyledButtonSpec {
+        Some(meta),
+        super::ui_kit::ButtonSpec {
             widget_id: spec.widget_id,
-            role: "button",
-            a11y_role: egui::Role::Button,
             a11y_selectable: true,
-            label: spec.label,
-            tooltip: None,
-            command_id: None,
             width: super::ui_kit::ButtonWidth::Fixed(spec.max_w.max(20.0)),
             height,
             font_size: tokens.metrics.font_ui_small_pt,
-            radius: tokens.metrics.radius_md,
-            text_align: super::ui_kit::ButtonTextAlign::Center,
-            break_anywhere: false,
-            primary: false,
             selected: spec.selected,
             enabled: spec.enabled,
             accent_text_when_selected: true,
-            border_override: None,
             value: Some(json!({ "selected": spec.selected })),
-            disabled_reason: None,
-            z_layer: ZLayer::Workspace,
-            skip_offscreen: false,
-            clip_interact_to_viewport: false,
-            tooltip_mode: super::ui_kit::TooltipMode::Standard,
+            ..super::ui_kit::ButtonSpec::new(spec.label)
         },
     )
     .0
@@ -2752,7 +2606,7 @@ fn render_leading_dock_splitter(
     } else {
         egui::Panel::left("egui_shell.leading_dock_splitter")
     };
-    splitter_panel.exact_size(splitter_w).resizable(false).frame(egui::Frame::NONE.fill(tokens.panel_bg)).show(ui, |ui| {
+    splitter_panel.exact_size(splitter_w).resizable(false).frame(egui::Frame::NONE.fill(tokens.surface_backdrop)).show(ui, |ui| {
         let split_rect = ui.available_rect_before_wrap();
         let _ = ui.allocate_rect(split_rect, Sense::hover());
         let slop = ((metrics.splitter_hit_slop_w - split_rect.width()) * 0.5).max(0.0);
@@ -2765,8 +2619,7 @@ fn render_leading_dock_splitter(
         if enabled && (resp.hovered() || resp.dragged()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
-        let line_col = if enabled && (resp.hovered() || resp.dragged()) { tokens.accent } else { tokens.border };
-        ui.painter().vline(split_rect.center().x, split_rect.y_range(), Stroke::new(1.0, line_col));
+        super::ui_kit::paint_splitter_gutter(ui.painter(), tokens, split_rect, false, enabled, resp.hovered(), resp.dragged());
 
         if enabled {
             if resp.double_clicked() {
@@ -3346,40 +3199,38 @@ mod tests {
         }
 
         let sections = [SheetSection::Data, SheetSection::Info, SheetSection::Analyses, SheetSection::Graphs, SheetSection::Layouts];
+        let mut section_icons = BTreeSet::new();
+        for section in sections {
+            assert!(section_icons.insert(sheet_section_icon(section)), "duplicate IconId for {section:?}");
+        }
+        assert_eq!(section_icons.len(), 5);
+
         for ppp in [1.0_f32, 1.5_f32] {
-            let mut sigs = BTreeSet::new();
-            for section in sections {
-                let single_ctx = egui::Context::default();
-                single_ctx.set_pixels_per_point(ppp);
-                let mut out = single_ctx.run_ui(egui::RawInput::default(), |ui| {
-                    let rect = Rect::from_min_size(Pos2::new(4.3, 4.3), Vec2::splat(16.0));
-                    draw_sheet_vector_icon(ui.painter(), rect, section, None, Tokens::for_mode(UiThemeMode::Dark).selected_accent_text());
-                });
-                out.textures_delta.clear();
-                let desc = format!("{:?}", out.shapes.iter().map(|s| format!("{:?}", s.shape)).collect::<Vec<_>>());
-                assert!(sigs.insert(desc.clone()), "section {section:?} at {ppp}x collided with another section's geometry");
-                if section == SheetSection::Analyses {
-                    // Sigma draws a continuous 7-point polyline path (`Shape::Path`), never 3 separate bars.
-                    assert!(desc.contains("Path("), "Analyses sigma should emit a connected Path shape, got: {desc}");
+            let mut textures = BTreeSet::new();
+            for icon in [
+                sheet_section_icon(SheetSection::Data),
+                sheet_section_icon(SheetSection::Info),
+                sheet_section_icon(SheetSection::Analyses),
+                sheet_section_icon(SheetSection::Graphs),
+                sheet_section_icon(SheetSection::Layouts),
+                IconId::GitFork,
+                IconId::SquaresFour,
+            ] {
+                for weight in [IconWeight::Regular, IconWeight::Fill] {
+                    let single_ctx = egui::Context::default();
+                    single_ctx.set_pixels_per_point(ppp);
+                    let mut out = single_ctx.run_ui(egui::RawInput::default(), |ui| {
+                        let rect = Rect::from_min_size(Pos2::new(4.3, 4.3), Vec2::splat(ICON_INLINE_PT));
+                        paint_icon(ui.painter(), rect, icon, weight, Tokens::for_mode(UiThemeMode::Dark).selected_accent_text());
+                    });
+                    out.textures_delta.clear();
+                    assert!(!out.shapes.is_empty(), "{icon:?} ({weight:?}) emitted no mesh at {ppp}x");
+                    if weight == IconWeight::Regular {
+                        textures.insert(icon);
+                    }
                 }
             }
-            assert_eq!(sigs.len(), 5);
-
-            // Family tree icon and All-sheets grid icon also render distinct vector primitives.
-            for (kind, idx) in [("family_tree", 0usize), ("all_sheets", 1usize)] {
-                let single_ctx = egui::Context::default();
-                single_ctx.set_pixels_per_point(ppp);
-                let mut out = single_ctx.run_ui(egui::RawInput::default(), |ui| {
-                    let rect = Rect::from_min_size(Pos2::new(4.3, 4.3), Vec2::splat(16.0));
-                    if idx == 0 {
-                        draw_family_tree_vector_icon(ui.painter(), rect, Tokens::for_mode(UiThemeMode::Light).icon);
-                    } else {
-                        draw_all_sheets_vector_icon(ui.painter(), rect, Tokens::for_mode(UiThemeMode::Light).icon);
-                    }
-                });
-                out.textures_delta.clear();
-                assert!(!out.shapes.is_empty(), "{kind} emitted no shapes at {ppp}x");
-            }
+            assert_eq!(textures.len(), 7);
         }
     }
 
@@ -3515,6 +3366,77 @@ mod tests {
         assert!(
             fam_tips.iter().any(|t| t.contains("Dose Curve A") && t.contains("Dose Curve B")),
             "Family multi-source badge tooltip missing upstream tables: {fam_tips:?}"
+        );
+    }
+
+    #[test]
+    fn r29_7_navigator_group_headers_render_as_section_larger_than_small() {
+        use curvebook_doc::{DataSheet, SubcolumnMode, TableArchetype, XyTable};
+
+        let mut doc = ProjectDocument::new("Headers").expect("doc");
+        let ds =
+            DataSheet::new(SheetId::new("ds-1"), "Data 1", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 3).expect("xy"))).expect("ds");
+        doc.active_sheet_id = Some(ds.id.clone());
+        doc.data_sheets.push(ds);
+        let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+        app.sync_views();
+
+        let tokens = Tokens::default();
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|s| tokens.configure_style(s));
+        crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+        let mut state = LeadingDockEguiState::default();
+
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| {
+            let mut meta = FrameInspectMeta::new();
+            meta.begin_pass(ui.ctx());
+            let mut intents = PendingUiIntents::new();
+            let layout = tokens.metrics.solve_shell_layout(crate::egui_shell::layout::ShellLayoutInput {
+                viewport_w_pt: 1280.0,
+                viewport_h_pt: 720.0,
+                empty_workspace: false,
+                navigator_open: true,
+                inspector_open: true,
+                family_open: true,
+                leading_user_collapsed: false,
+                trailing_user_collapsed: false,
+                leading_width_override_pt: None,
+                trailing_width_override_pt: None,
+                host_draws_menu_bar: false,
+                is_rtl: false,
+            });
+            let _ = render_leading_dock(
+                ui,
+                &app,
+                &mut state,
+                LeadingDockContext { tokens: &tokens, layout, enabled: true, focused: true },
+                &mut meta,
+                &mut intents,
+            );
+        });
+        out.textures_delta.clear();
+
+        fn find_galley_font_size(shape: &egui::Shape, needle: &str) -> Option<(f32, egui::FontFamily)> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with(needle) => {
+                    t.galley.job.sections.first().map(|s| (s.format.font_id.size, s.format.font_id.family.clone()))
+                }
+                egui::Shape::Vec(v) => v.iter().find_map(|s| find_galley_font_size(s, needle)),
+                _ => None,
+            }
+        }
+
+        let (hdr_size, _hdr_fam) = out
+            .shapes
+            .iter()
+            .find_map(|cs| find_galley_font_size(&cs.shape, "Data Tables"))
+            .expect("expected Data Tables Navigator group header Text shape");
+        assert!(
+            hdr_size > tokens.metrics.font_ui_small_pt && hdr_size >= tokens.metrics.font_ui_body_pt,
+            "Navigator group header must be Section (>= body {} pt > small {} pt), got {hdr_size}",
+            tokens.metrics.font_ui_body_pt,
+            tokens.metrics.font_ui_small_pt
         );
     }
 }

@@ -378,12 +378,14 @@ fn solve_action_menu_layout(ctx: &Context, tokens: &Tokens, spec: &ActionMenuSpe
 fn paint_action_menu_icon(ui: &Ui, rect: Rect, icon: ActionMenuIcon, color: Color32) {
     match icon {
         ActionMenuIcon::Check(true) => {
-            let stroke = Stroke::new(1.6, color);
-            let p0 = Pos2::new(rect.left() + 3.0, rect.center().y);
-            let p1 = Pos2::new(rect.center().x - 1.0, rect.bottom() - 3.5);
-            let p2 = Pos2::new(rect.right() - 2.5, rect.top() + 3.0);
-            ui.painter().line_segment([p0, p1], stroke);
-            ui.painter().line_segment([p1, p2], stroke);
+            crate::egui_shell::icons::paint_icon_at(
+                ui.painter(),
+                rect.center(),
+                crate::egui_shell::icons::ICON_TEXT_PT,
+                crate::egui_shell::icons::IconId::Check,
+                crate::egui_shell::icons::IconWeight::Regular,
+                color,
+            );
         }
         ActionMenuIcon::Check(false) => {}
     }
@@ -410,11 +412,11 @@ fn render_action_menu_item_row(
         resp = resp.on_hover_cursor(egui::CursorIcon::Default);
     }
 
-    super::super::widgets::paint_interactive_chrome(
+    super::paint_interactive_chrome(
         ui,
         rect,
         tokens,
-        super::super::widgets::InteractiveChromeSpec {
+        super::InteractiveChromeSpec {
             radius: CornerRadius::same(m.radius_md),
             base_bg: Color32::TRANSPARENT,
             base_border: None,
@@ -539,8 +541,11 @@ fn render_action_menu_entries(
                 } else {
                     let (rect, _) = ui.allocate_exact_size(sz, Sense::hover());
                     let y = rect.center().y;
-                    ui.painter().line_segment(
-                        [Pos2::new(rect.left() + m.space_xs, y), Pos2::new(rect.right() - m.space_xs, y)],
+                    super::paint_hline_snapped(
+                        ui.painter(),
+                        rect.left() + m.space_xs,
+                        rect.right() - m.space_xs,
+                        y,
                         Stroke::new(m.stroke_thin_pt, tokens.divider),
                     );
                 }
@@ -576,32 +581,27 @@ pub(crate) fn action_menu_popup(
         .fade_in(false)
         .order(egui::Order::Foreground)
         .show(ctx, |area_ui| {
-            egui::Frame::NONE
-                .fill(tokens.panel_bg)
-                .stroke(Stroke::new(m.stroke_thin_pt, tokens.border))
-                .corner_radius(CornerRadius::same(m.radius_lg))
-                .inner_margin(egui::Margin::same(layout.margin_i8))
-                .show(area_ui, |ui| {
-                    ui.set_width(layout.content_w);
-                    ui.set_max_width(layout.content_w);
-                    ui.spacing_mut().item_spacing.y = layout.spacing_y;
-                    if layout.needs_scroll {
-                        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
-                        egui::ScrollArea::vertical()
-                            .id_salt(spec.area_id.with("scroll"))
-                            .max_height(layout.max_inner_h)
-                            .auto_shrink([false, true])
-                            .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
-                            .show(ui, |scroll_ui| {
-                                scroll_ui.set_width(layout.row_w);
-                                scroll_ui.set_max_width(layout.row_w);
-                                scroll_ui.spacing_mut().item_spacing.y = layout.spacing_y;
-                                clicked_entry = render_action_menu_entries(scroll_ui, tokens, &layout, spec.z_layer, entries, &mut meta);
-                            });
-                    } else {
-                        clicked_entry = render_action_menu_entries(ui, tokens, &layout, spec.z_layer, entries, &mut meta);
-                    }
-                });
+            super::show_float_frame(area_ui, tokens, egui::Margin::same(layout.margin_i8), CornerRadius::same(m.radius_lg), |ui| {
+                ui.set_width(layout.content_w);
+                ui.set_max_width(layout.content_w);
+                ui.spacing_mut().item_spacing.y = layout.spacing_y;
+                if layout.needs_scroll {
+                    super::apply_platform_scroll_style(ui, tokens);
+                    egui::ScrollArea::vertical()
+                        .id_salt(spec.area_id.with("scroll"))
+                        .max_height(layout.max_inner_h)
+                        .auto_shrink([false, true])
+                        .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+                        .show(ui, |scroll_ui| {
+                            scroll_ui.set_width(layout.row_w);
+                            scroll_ui.set_max_width(layout.row_w);
+                            scroll_ui.spacing_mut().item_spacing.y = layout.spacing_y;
+                            clicked_entry = render_action_menu_entries(scroll_ui, tokens, &layout, spec.z_layer, entries, &mut meta);
+                        });
+                } else {
+                    clicked_entry = render_action_menu_entries(ui, tokens, &layout, spec.z_layer, entries, &mut meta);
+                }
+            });
         });
 
     let popup_rect = area.response.rect;

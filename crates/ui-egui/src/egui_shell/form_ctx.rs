@@ -11,9 +11,7 @@ use curvebook_math::SafeClamp;
 use egui::{CornerRadius, FontId, Pos2, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::{Value, json};
 
-use crate::egui_shell::ui_kit::{
-    self, ButtonTextAlign, ButtonWidth, ChoiceRowSpec, ClippedLabelSpec, ModalButtonSpec, StyledButtonSpec, TooltipMode,
-};
+use crate::egui_shell::ui_kit::{self, ButtonSpec, ButtonWidth, ChoiceRowSpec, ClippedLabelSpec, ModalButtonSpec, TooltipMode};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
@@ -414,9 +412,9 @@ impl<'a> FormCtx<'a> {
         ui_kit::modal_button(self.ui, self.meta, spec, self.tokens)
     }
 
-    /// Render a token-styled [`ui_kit::styled_button`] with automatic `FrameInspectMeta` recording.
-    pub fn styled_button(&mut self, spec: StyledButtonSpec<'_>) -> (Option<Response>, bool) {
-        ui_kit::styled_button(self.ui, self.tokens, self.meta, spec)
+    /// Render a token-styled [`ui_kit::toggle_button`] with automatic `FrameInspectMeta` recording.
+    pub fn toggle_button(&mut self, spec: ButtonSpec<'_>) -> (Option<Response>, bool) {
+        ui_kit::toggle_button(self.ui, self.tokens, Some(self.meta), spec)
     }
 
     /// Render a token-styled [`ui_kit::modal_tab`] with automatic `FrameInspectMeta` recording.
@@ -449,13 +447,25 @@ impl<'a> FormCtx<'a> {
         render_modal_seg_btn_inner(self.ui, self.tokens, self.meta, widget_id, label, selected, enablement, None)
     }
 
-    /// Render a self-recording modal textbox row.
+    /// Render a self-recording modal textbox row aligned to shared two-column lines (`V4.11`).
     #[allow(clippy::too_many_arguments)]
     pub fn modal_textbox_row(&mut self, intents: &mut PendingUiIntents, widget_id: &str, label: &str, hint: &str, draft: &mut String, width: f32) {
+        let avail_w = self.ui.available_width();
+        let row_h = self.tokens.metrics.min_hit_target_pt;
         self.ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(label).color(self.tokens.text_primary));
             let te_id = egui::Id::unique(widget_id);
-            let resp = ui.add_sized(Vec2::new(width, 22.0), egui::TextEdit::singleline(draft).id(te_id).hint_text(hint));
+            if avail_w >= 260.0 {
+                let gap = self.tokens.metrics.space_md;
+                let label_w = (avail_w - width - gap).clamp_or_lo(80.0, 280.0);
+                ui.allocate_ui_with_layout(Vec2::new(label_w, row_h), egui::Layout::left_to_right(egui::Align::Center), |lbl_ui| {
+                    lbl_ui.add(egui::Label::new(egui::RichText::new(label).color(self.tokens.text_primary)).truncate());
+                });
+            } else {
+                ui.label(egui::RichText::new(label).color(self.tokens.text_primary));
+            }
+            let resp = ui_kit::input_border_scope(ui, self.tokens, |ui| {
+                ui.add_sized(Vec2::new(width, 22.0), super::ui_kit::singleline_text_edit(draft).id(te_id).hint_text(hint))
+            });
             if resp.changed() {
                 intents.push(UiIntent::SetTextFieldBuffer { widget_id: widget_id.into(), text: draft.clone() });
             }
@@ -505,20 +515,25 @@ impl<'a> FormCtx<'a> {
         ui_kit::record_modal_text(self.ui, resp, self.meta, widget_id, text);
     }
 
+    /// Render prose text capped at [`ui_kit::PROSE_MAX_WIDTH_PT`] (`540 pt`, `V5.9`).
+    pub fn wrapped_prose(&mut self, text: impl Into<egui::WidgetText>) -> Response {
+        ui_kit::wrapped_prose(self.ui, text)
+    }
+
     /// Render a self-recording clipped label via [`ui_kit::clipped_label`].
     pub fn clipped_label(&mut self, spec: ClippedLabelSpec<'_>) -> Option<Response> {
         ui_kit::clipped_label(self.ui, self.meta, spec)
     }
 
-    /// Render a muted single-line section title matching modal section headings.
+    /// Render a section title matching panel/modal section headings (`type.section`).
     pub fn section_title(&mut self, title: &str) {
         ui_kit::plain_clipped_label(
             self.ui,
             title,
             self.ui.available_width().max(40.0),
             18.0,
-            FontId::proportional(self.tokens.metrics.font_ui_small_pt),
-            self.tokens.text_muted,
+            super::fonts::section_heading_font_id(self.ui.ctx(), self.tokens),
+            self.tokens.text_strong,
             false,
         );
     }
@@ -734,35 +749,27 @@ fn render_modal_seg_btn_inner(
     tooltip: Option<&str>,
 ) -> bool {
     let max_w = (ui.available_width() - 2.0).max(32.0);
-    let (_, clicked) = ui_kit::styled_button(
+    let (_, clicked) = ui_kit::toggle_button(
         ui,
         tokens,
-        meta,
-        StyledButtonSpec {
+        Some(meta),
+        ButtonSpec {
             widget_id,
-            role: "button",
-            a11y_role: egui::Role::Button,
             a11y_selectable: true,
-            label,
             tooltip,
-            command_id: None,
             width: ButtonWidth::FitText { min_w: 24.0, max_w, pad_x: 14.0 },
             height: 22.0,
             font_size: 11.5,
-            radius: tokens.metrics.radius_md,
-            text_align: ButtonTextAlign::Center,
-            break_anywhere: false,
-            primary: false,
+            radius: Some(tokens.metrics.radius_md),
             selected,
             enabled: enablement.enabled,
-            accent_text_when_selected: false,
-            border_override: None,
             value: Some(json!(selected)),
             disabled_reason: enablement.disabled_reason.as_deref(),
             z_layer: ZLayer::ModalDialog,
             skip_offscreen: true,
-            clip_interact_to_viewport: false,
             tooltip_mode: TooltipMode::ModalAlwaysOpen,
+            domain_help: true,
+            ..ButtonSpec::new(label)
         },
     );
     clicked

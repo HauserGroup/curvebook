@@ -109,9 +109,9 @@ pub(super) fn render_preferences_modal(
                     }
                 }
             });
-            ui.add_space(6.0);
+            ui.add_space(tokens.metrics.space_md);
             ui.separator();
-            ui.add_space(4.0);
+            ui.add_space(tokens.metrics.space_sm);
         },
         |ui, meta, (state, intents)| {
             let prefs_ctx = PrefsTabCtx { app, locale, body_w, tokens };
@@ -363,7 +363,7 @@ fn render_prefs_appearance(
         );
     });
 
-    ui.add_space(tokens.metrics.space_sm);
+    ui.add_space(tokens.metrics.space_lg);
     ui.label(
         egui::RichText::new(format!("Active font book: proportional + tabular monospace metrics ({scale_pct:.0}%)"))
             .size(tokens.metrics.font_ui_small_pt)
@@ -379,7 +379,7 @@ fn render_prefs_language(ui: &mut Ui, locale: &str, body_w: f32, tokens: &Tokens
             )
             .wrap(),
         );
-        ui.add_space(tokens.metrics.space_sm);
+        ui.add_space(tokens.metrics.space_lg);
 
         // Strictly display the 14 non-RTL Beta active locales (`BETA_ACTIVE_LOCALES`).
         ui.horizontal_wrapped(|ui| {
@@ -426,7 +426,9 @@ fn render_prefs_shortcuts(
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(body_w);
         ui.label(tr(locale, "prefs.shortcuts.filter"));
-        let search_resp = ui.add(egui::TextEdit::singleline(&mut state.preferences.shortcut_search).desired_width(180.0));
+        let search_resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
+            ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.preferences.shortcut_search).desired_width(180.0))
+        });
         FormCtx::modal(ui, tokens, meta).record_input(
             &search_resp,
             "prefs.shortcuts.search",
@@ -464,7 +466,7 @@ fn render_prefs_shortcuts(
         }
     });
 
-    ui.add_space(6.0);
+    ui.add_space(tokens.metrics.space_lg);
     // Selected command editor + pure-Rust conflict check against the staged shortcut snapshot.
     if let Some(sel_id) = state.preferences.selected_shortcut_command.clone() {
         let binding_opt = active_shortcuts.get(&sel_id);
@@ -523,7 +525,7 @@ fn render_prefs_shortcuts(
                 let row_lbl = format!("{} [{}] — {combo_txt}{custom_tag}", binding.label, binding.command_id);
                 let btn = egui::Button::new(egui::RichText::new(&row_lbl).small())
                     .fill(if selected { tokens.active_bg } else { tokens.surface_bg })
-                    .stroke(crate::egui_shell::widgets::control_stroke(tokens, true, selected, false));
+                    .stroke(crate::egui_shell::ui_kit::control_stroke(tokens, true, selected, false));
                 let resp = ui.add_sized([list_w, 22.0], btn);
                 FormCtx::modal(ui, tokens, meta).record_if_visible(
                     &resp,
@@ -556,7 +558,9 @@ fn render_shortcut_editor_bar(
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(body_w);
         ui.label(egui::RichText::new(format!("Editing: {cmd_id}")).strong());
-        let combo_resp = ui.add(egui::TextEdit::singleline(&mut state.preferences.shortcut_combo_draft).desired_width(140.0));
+        let combo_resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
+            ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.preferences.shortcut_combo_draft).desired_width(140.0))
+        });
         FormCtx::modal(ui, tokens, meta).record_input(
             &combo_resp,
             "prefs.shortcuts.combo_input",

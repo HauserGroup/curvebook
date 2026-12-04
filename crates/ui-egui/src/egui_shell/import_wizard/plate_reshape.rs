@@ -67,8 +67,14 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                 if !row.ctx().memory(|m| m.has_focus(title_id)) && state.reshape_title_draft != cx.app.grid.import_reshape.title {
                     state.reshape_title_draft = cx.app.grid.import_reshape.title.clone();
                 }
-                let tr =
-                    row.add(egui::TextEdit::singleline(&mut state.reshape_title_draft).id(title_id).hint_text("Sheet title").desired_width(140.0));
+                let tr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
+                    ui.add(
+                        crate::egui_shell::ui_kit::singleline_text_edit(&mut state.reshape_title_draft)
+                            .id(title_id)
+                            .hint_text("Sheet title")
+                            .desired_width(140.0),
+                    )
+                });
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &tr,
                     "import_paste.input.title",
@@ -85,9 +91,14 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                 if !row.ctx().memory(|m| m.has_focus(x_title_id)) && state.reshape_x_title_draft != cx.app.grid.import_reshape.x_title {
                     state.reshape_x_title_draft = cx.app.grid.import_reshape.x_title.clone();
                 }
-                let xr = row.add(
-                    egui::TextEdit::singleline(&mut state.reshape_x_title_draft).id(x_title_id).hint_text("X column title").desired_width(110.0),
-                );
+                let xr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
+                    ui.add(
+                        crate::egui_shell::ui_kit::singleline_text_edit(&mut state.reshape_x_title_draft)
+                            .id(x_title_id)
+                            .hint_text("X column title")
+                            .desired_width(110.0),
+                    )
+                });
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &xr,
                     "import_paste.input.x_title",
@@ -154,7 +165,11 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                         (4, "import_paste.input.excluded_col", "Excluded Col", "Optional", &mut state.reshape_excluded_col_draft),
                     ] {
                         row.label(format!("{lbl}:"));
-                        let ed = row.add(egui::TextEdit::singleline(draft).id(egui::Id::unique(wid)).hint_text(hint).desired_width(82.0));
+                        let ed = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
+                            ui.add(
+                                crate::egui_shell::ui_kit::singleline_text_edit(draft).id(egui::Id::unique(wid)).hint_text(hint).desired_width(82.0),
+                            )
+                        });
                         FormCtx::modal(row, tokens, meta).record_modal(&ed, wid, "textbox", lbl, Some(draft.clone()), true);
                         if ed.changed() {
                             let val = draft.clone();
@@ -172,13 +187,15 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
 
                 body.add_space(4.0);
                 body.label("Delimited Tidy-Long CSV / TSV:");
-                let csv_ed = body.add(
-                    egui::TextEdit::multiline(&mut state.reshape_tidy_csv_draft)
-                        .id(egui::Id::unique("import_paste.input.csv"))
-                        .hint_text("Paste header + tidy-long rows (e.g. Group,Replicate,Value)")
-                        .desired_rows(5)
-                        .desired_width((avail_w - 28.0).clamp_or_lo(180.0, 560.0)),
-                );
+                let csv_ed = crate::egui_shell::ui_kit::input_border_scope(body, tokens, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut state.reshape_tidy_csv_draft)
+                            .id(egui::Id::unique("import_paste.input.csv"))
+                            .hint_text("Paste header + tidy-long rows (e.g. Group,Replicate,Value)")
+                            .desired_rows(5)
+                            .desired_width((avail_w - 28.0).clamp_or_lo(180.0, 560.0)),
+                    )
+                });
                 FormCtx::modal(body, tokens, meta).record_modal(
                     &csv_ed,
                     "import_paste.input.csv",

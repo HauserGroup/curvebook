@@ -1,6 +1,6 @@
 //! Locale-aware numeric formatting for scientific axis ticks and *p*-value labels.
 
-use curvebook_math::{AxisScale, PValueFormat};
+use curvebook_math::{AxisScale, PValueFormat, SafeClamp};
 use serde::{Deserialize, Serialize};
 
 /// Axis numeric tick formatting style (`docs/implementation/graphing-and-layouts.md` §3.3).
@@ -89,6 +89,111 @@ pub fn format_axis_tick(value: f64, scale: AxisScale, policy: &LocaleNumberPolic
     format_axis_tick_with_format(clean, scale, style, policy)
 }
 
+/// Compute one shared decimal-place count for major tick values on a single axis segment,
+/// derived from `step` (or adjacent tick differences when `step` is `None`).
+///
+/// Returns `None` when the ticks use non-uniform exponential/probability spacing (such as
+/// unstepped `Log10`/`Log2`/`Ln`/`Logit`/`Probit` ticks) or lie outside fixed-decimal range.
+#[must_use]
+pub fn shared_tick_decimals(values: &[f64], scale: AxisScale, step: Option<f64>) -> Option<usize> {
+    let mut finite: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).map(|v| if v == 0.0 { 0.0 } else { v }).collect();
+    if finite.is_empty() {
+        return None;
+    }
+    let has_explicit_step = step.is_some_and(|s| s.is_finite() && s > 0.0);
+    if !has_explicit_step && matches!(scale, AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln | AxisScale::Logit(_) | AxisScale::Probit) {
+        return None;
+    }
+
+    let max_abs = finite.iter().copied().map(f64::abs).fold(0.0_f64, f64::max);
+    let min_nonzero_abs = finite.iter().copied().map(f64::abs).filter(|&a| a > 0.0).fold(f64::INFINITY, f64::min);
+    if max_abs >= 1e6 || (min_nonzero_abs.is_finite() && max_abs < 1e-4) {
+        return None;
+    }
+
+    finite.sort_by(f64::total_cmp);
+    let dedup_tol = 1e-12 * max_abs.max(1.0);
+    finite.dedup_by(|a, b| (*a - *b).abs() <= dedup_tol);
+
+    let eff_step = if let Some(s) = step.filter(|s| s.is_finite() && *s > 0.0) {
+        s
+    } else if finite.len() >= 2 {
+        let mut min_diff = f64::INFINITY;
+        for pair in finite.windows(2) {
+            let diff = pair[1] - pair[0];
+            if diff.is_finite() && diff > dedup_tol && diff < min_diff {
+                min_diff = diff;
+            }
+        }
+        if !min_diff.is_finite() || min_diff <= 0.0 {
+            return Some(0);
+        }
+        min_diff
+    } else {
+        return Some(clean_decimal_places(finite[0], MAX_FIXED_TICK_DECIMALS).unwrap_or(2));
+    };
+
+    let mut decimals = if let Some(d_step) = clean_decimal_places(eff_step, MAX_FIXED_TICK_DECIMALS) {
+        let mut d = d_step;
+        for &v in &finite {
+            if let Some(dv) = clean_decimal_places(v, MAX_FIXED_TICK_DECIMALS)
+                && dv > d
+            {
+                d = dv;
+            }
+        }
+        d
+    } else {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let est = (-eff_step.log10()).ceil().clamp_or_lo(0.0, 6.0) as usize;
+        est
+    };
+
+    let ascii_policy = LocaleNumberPolicy::default();
+    while decimals < MAX_FIXED_TICK_DECIMALS {
+        let mut all_distinct = true;
+        for pair in finite.windows(2) {
+            if format_decimal_fixed(pair[0], decimals, &ascii_policy) == format_decimal_fixed(pair[1], decimals, &ascii_policy) {
+                all_distinct = false;
+                break;
+            }
+        }
+        if all_distinct {
+            break;
+        }
+        decimals += 1;
+    }
+    Some(decimals)
+}
+
+/// Format a single axis tick value using an explicit shared `decimals` count and `policy`.
+#[must_use]
+pub fn format_axis_tick_fixed(value: f64, scale: AxisScale, decimals: usize, policy: &LocaleNumberPolicy) -> String {
+    if let Some(special) = format_non_finite(value, policy) {
+        return special;
+    }
+    let clean = if value == 0.0 { 0.0 } else { value };
+    let abs = clean.abs();
+    if abs > 0.0 && !(1e-5..1e6).contains(&abs) {
+        return format_axis_tick(clean, scale, policy);
+    }
+    format_decimal_fixed(clean, decimals, policy)
+}
+
+/// Format all major tick values on a single axis segment with one shared decimal count
+/// derived from `step` (or adjacent tick spacing when `step` is `None`).
+#[must_use]
+pub fn format_axis_ticks_with_step(values: &[f64], scale: AxisScale, step: Option<f64>, policy: &LocaleNumberPolicy) -> Vec<String> {
+    if values.is_empty() {
+        return Vec::new();
+    }
+    if let Some(decimals) = shared_tick_decimals(values, scale, step) {
+        values.iter().map(|&v| format_axis_tick_fixed(v, scale, decimals, policy)).collect()
+    } else {
+        values.iter().map(|&v| format_axis_tick(v, scale, policy)).collect()
+    }
+}
+
 /// Format an axis tick value using an explicit [`AxisTickFormat`] and [`LocaleNumberPolicy`].
 #[must_use]
 pub fn format_axis_tick_with_format(value: f64, _scale: AxisScale, tick_format: AxisTickFormat, policy: &LocaleNumberPolicy) -> String {
@@ -147,6 +252,47 @@ fn format_non_finite(value: f64, policy: &LocaleNumberPolicy) -> Option<String> 
         return if value.is_sign_negative() { Some(format!("{}Inf", policy.minus_sign)) } else { Some(String::from("Inf")) };
     }
     None
+}
+
+const MAX_FIXED_TICK_DECIMALS: usize = 9;
+
+fn clean_decimal_places(value: f64, max_decimals: usize) -> Option<usize> {
+    if !value.is_finite() || value == 0.0 {
+        return Some(0);
+    }
+    let abs = value.abs();
+    if !(1e-12..1e12).contains(&abs) {
+        return None;
+    }
+    for d in 0..=max_decimals {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+        let factor = 10.0_f64.powi(d as i32);
+        let scaled = abs * factor;
+        if !scaled.is_finite() {
+            break;
+        }
+        let rounded = scaled.round();
+        if (scaled - rounded).abs() <= (8.0 * f64::EPSILON * scaled.max(1.0)).min(1e-3) {
+            return Some(d);
+        }
+    }
+    None
+}
+
+fn format_decimal_fixed(value: f64, decimals: usize, policy: &LocaleNumberPolicy) -> String {
+    if let Some(special) = format_non_finite(value, policy) {
+        return special;
+    }
+    let prec = decimals.min(MAX_FIXED_TICK_DECIMALS);
+    let abs = value.abs();
+    if abs >= 1e12 {
+        return format_scientific_e(value, policy);
+    }
+    let formatted = format!("{abs:.prec$}");
+    let (int_digits, frac_digits) = formatted.split_once('.').unwrap_or((formatted.as_str(), ""));
+    let rounded_zero = int_digits == "0" && frac_digits.chars().all(|c| c == '0');
+    let is_neg = value.is_sign_negative() && !rounded_zero;
+    assemble_decimal(is_neg, int_digits, frac_digits, policy)
 }
 
 fn decompose_scientific_abs(abs: f64) -> Option<(String, i32)> {

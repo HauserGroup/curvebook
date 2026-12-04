@@ -417,7 +417,7 @@ fn render_wrapped_status_text(
 fn render_title_field(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>, hint: &str) {
     let locale = cx.app.locale.as_str();
     let label = tr(locale, "welcome.field.title");
-    render_plain_clipped_label(ui, label, FontId::proportional(cx.tokens.metrics.font_ui_small_pt), cx.tokens.text_muted);
+    render_plain_clipped_label(ui, label, FontId::proportional(cx.tokens.metrics.font_ui_body_pt), cx.tokens.text_primary);
     render_clipped_text_edit(
         ui,
         &mut cx.state.schema.title,
@@ -682,24 +682,42 @@ pub fn render_welcome_hub(
 
     let mut left_ui = card_ui.new_child(egui::UiBuilder::new().max_rect(left_rect).layout(Layout::top_down(Align::Min)));
     left_ui.set_clip_rect(left_rect);
-    left_ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+    super::ui_kit::apply_platform_scroll_style(&mut left_ui, tokens);
     render_left_rail(&mut left_ui, app, state, tokens, card_enabled, card_z, meta);
 
-    card_ui.painter().vline(left_rect.right() + 4.0, body_rect.y_range(), Stroke::new(1.0, tokens.divider));
+    super::ui_kit::paint_vline_snapped(
+        card_ui.painter(),
+        left_rect.right() + 4.0,
+        body_rect.top(),
+        body_rect.bottom(),
+        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+    );
 
     let mut mid_ui = card_ui.new_child(egui::UiBuilder::new().max_rect(mid_rect).layout(Layout::top_down(Align::Min)));
     mid_ui.set_clip_rect(mid_rect);
-    mid_ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+    super::ui_kit::apply_platform_scroll_style(&mut mid_ui, tokens);
     render_middle_pane(&mut mid_ui, app, state, tokens, card_enabled, card_z, meta, intents);
 
-    card_ui.painter().vline(mid_rect.right() + 4.0, body_rect.y_range(), Stroke::new(1.0, tokens.divider));
+    super::ui_kit::paint_vline_snapped(
+        card_ui.painter(),
+        mid_rect.right() + 4.0,
+        body_rect.top(),
+        body_rect.bottom(),
+        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+    );
 
     let mut right_ui = card_ui.new_child(egui::UiBuilder::new().max_rect(right_rect).layout(Layout::top_down(Align::Min)));
     right_ui.set_clip_rect(right_rect);
-    right_ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+    super::ui_kit::apply_platform_scroll_style(&mut right_ui, tokens);
     report.schematic_rect_pt = render_right_pane(&mut right_ui, app, state, tokens, card_enabled, card_z, meta);
 
-    card_ui.painter().hline(inner_rect.x_range(), footer_rect.top() - 4.0, Stroke::new(1.0, tokens.divider));
+    super::ui_kit::paint_hline_snapped(
+        card_ui.painter(),
+        inner_rect.left(),
+        inner_rect.right(),
+        footer_rect.top() - 4.0,
+        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+    );
 
     let mut footer_ui = card_ui.new_child(egui::UiBuilder::new().max_rect(footer_rect).layout(Layout::top_down(Align::Min)));
     footer_ui.set_clip_rect(footer_rect);
@@ -771,7 +789,9 @@ fn render_clipped_text_edit(ui: &mut egui::Ui, text: &mut String, tokens: &Token
         ui.allocate_space(Vec2::new(width, min_h));
         return;
     }
-    let resp = ui.add_enabled(enabled, egui::TextEdit::singleline(text).hint_text(hint).desired_width(width).min_size(Vec2::new(width, min_h)));
+    let resp = super::ui_kit::input_border_scope(ui, tokens, |ui| {
+        ui.add_enabled(enabled, super::ui_kit::singleline_text_edit(text).hint_text(hint).desired_width(width).min_size(Vec2::new(width, min_h)))
+    });
     let ak_label = if label.is_empty() { hint.to_owned() } else { label.to_owned() };
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, ak_label.clone()));
     if resp.rect.intersect(ui.clip_rect()).height() >= 4.0 {
@@ -826,7 +846,7 @@ fn render_glyph_row_button(
     };
     let text_max_w = (width - 28.0).max(16.0);
     let (galley, ellipsized) =
-        super::ui_kit::elided_galley(ui.painter(), spec.label, FontId::proportional(tokens.metrics.font_ui_small_pt), fg, text_max_w, false);
+        super::ui_kit::elided_galley(ui.painter(), spec.label, FontId::proportional(tokens.metrics.font_ui_body_pt), fg, text_max_w, false);
 
     let bg = if spec.selected {
         tokens.active_bg
@@ -839,14 +859,14 @@ fn render_glyph_row_button(
     };
     let radius = CornerRadius::same(tokens.metrics.radius_md);
     if bordered_idle {
-        let stroke = super::widgets::control_stroke(tokens, spec.enabled, spec.selected, resp.hovered());
+        let stroke = super::ui_kit::control_stroke(tokens, spec.enabled, spec.selected, resp.hovered());
         ui.painter().rect(rect, radius, bg, stroke, StrokeKind::Inside);
     } else {
         if bg != Color32::TRANSPARENT {
             ui.painter().rect_filled(rect, radius, bg);
         }
         if spec.selected {
-            ui.painter().rect_stroke(rect, radius, super::widgets::control_stroke(tokens, spec.enabled, true, false), StrokeKind::Inside);
+            ui.painter().rect_stroke(rect, radius, super::ui_kit::control_stroke(tokens, spec.enabled, true, false), StrokeKind::Inside);
         }
     }
 
@@ -928,7 +948,7 @@ fn render_disclosure_button(
 
     let text_max_w = (width - 24.0).max(16.0);
     let (galley, ellipsized) =
-        super::ui_kit::elided_galley(ui.painter(), label, FontId::proportional(tokens.metrics.font_ui_small_pt), fg, text_max_w, false);
+        super::ui_kit::elided_galley(ui.painter(), label, FontId::proportional(tokens.metrics.font_ui_body_pt), fg, text_max_w, false);
     let text_rect = Rect::from_min_max(Pos2::new(rect.left() + 20.0, rect.top() + 2.0), Pos2::new(rect.right() - 4.0, rect.bottom() - 2.0));
     ui.painter().with_clip_rect(text_rect.intersect(ui.clip_rect())).galley(
         Pos2::new(text_rect.left(), rect.center().y - galley.size().y * 0.5),
@@ -962,35 +982,28 @@ fn render_disclosure_button(
 }
 
 fn render_pill_button(ui: &mut egui::Ui, max_w: f32, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: LabelSpec<'_>) -> bool {
-    let (_, clicked) = super::ui_kit::styled_button(
+    let (_, clicked) = super::ui_kit::toggle_button(
         ui,
         tokens,
-        meta,
-        super::ui_kit::StyledButtonSpec {
+        Some(meta),
+        super::ui_kit::ButtonSpec {
             widget_id: spec.widget_id,
             role: spec.role,
             a11y_role: spec.a11y_role,
             a11y_selectable: true,
-            label: spec.label,
-            tooltip: None,
             command_id: spec.command_id,
             width: super::ui_kit::ButtonWidth::Fixed(max_w.max(28.0)),
             height: tokens.metrics.min_hit_target_pt,
-            font_size: tokens.metrics.font_ui_small_pt,
-            radius: tokens.metrics.radius_md,
+            font_size: tokens.metrics.font_ui_body_pt,
             text_align: super::ui_kit::ButtonTextAlign::Left(6.0),
-            break_anywhere: false,
-            primary: false,
             selected: spec.selected,
             enabled: spec.enabled,
             accent_text_when_selected: true,
-            border_override: None,
             value: Some(json!({ "selected": spec.selected })),
             disabled_reason: spec.disabled_reason,
             z_layer: spec.z_layer,
             skip_offscreen: true,
-            clip_interact_to_viewport: false,
-            tooltip_mode: super::ui_kit::TooltipMode::Standard,
+            ..super::ui_kit::ButtonSpec::new(spec.label)
         },
     );
     clicked
@@ -1005,71 +1018,53 @@ fn render_recent_pill_button(
     full_path: &str,
     a11y_label: &str,
 ) -> bool {
-    let (_, clicked) = super::ui_kit::styled_button_with_a11y_label(
+    let (_, clicked) = super::ui_kit::toggle_button(
         ui,
         tokens,
-        meta,
-        super::ui_kit::StyledButtonSpec {
+        Some(meta),
+        super::ui_kit::ButtonSpec {
             widget_id: spec.widget_id,
             role: spec.role,
             a11y_role: spec.a11y_role,
             a11y_selectable: true,
-            label: spec.label,
             tooltip: Some(full_path),
             command_id: spec.command_id,
             width: super::ui_kit::ButtonWidth::Fixed(max_w.max(28.0)),
             height: tokens.metrics.min_hit_target_pt,
-            font_size: tokens.metrics.font_ui_small_pt,
-            radius: tokens.metrics.radius_md,
+            font_size: tokens.metrics.font_ui_body_pt,
             text_align: super::ui_kit::ButtonTextAlign::Left(6.0),
-            break_anywhere: false,
-            primary: false,
             selected: spec.selected,
             enabled: spec.enabled,
             accent_text_when_selected: true,
-            border_override: None,
             value: Some(json!({ "selected": spec.selected, "path": full_path })),
             disabled_reason: spec.disabled_reason,
             z_layer: spec.z_layer,
             skip_offscreen: true,
-            clip_interact_to_viewport: false,
-            tooltip_mode: super::ui_kit::TooltipMode::Standard,
+            a11y_label_override: Some(a11y_label),
+            ..super::ui_kit::ButtonSpec::new(spec.label)
         },
-        Some(a11y_label),
     );
     clicked
 }
 
 fn render_action_button(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ActionButtonSpec<'_>) -> bool {
-    let (_, clicked) = super::ui_kit::styled_button(
+    let role = if spec.primary { super::ui_kit::ButtonRole::Primary } else { super::ui_kit::ButtonRole::Secondary };
+    let (_, clicked) = super::ui_kit::button(
         ui,
         tokens,
-        meta,
-        super::ui_kit::StyledButtonSpec {
+        Some(meta),
+        role,
+        super::ui_kit::ButtonSpec {
             widget_id: spec.widget_id,
-            role: "button",
-            a11y_role: egui::Role::Button,
-            a11y_selectable: false,
-            label: spec.label,
-            tooltip: None,
             command_id: spec.command_id,
             width: super::ui_kit::ButtonWidth::Fixed(spec.max_w.max(24.0)),
             height: 26.0,
-            font_size: 12.0,
-            radius: tokens.metrics.radius_md,
-            text_align: super::ui_kit::ButtonTextAlign::Center,
-            break_anywhere: false,
-            primary: spec.primary,
-            selected: false,
+            font_size: tokens.metrics.font_ui_body_pt,
             enabled: spec.enabled,
-            accent_text_when_selected: false,
-            border_override: None,
-            value: None,
             disabled_reason: (!spec.enabled).then(|| spec.disabled_reason.unwrap_or("unavailable")),
             z_layer: spec.z_layer,
             skip_offscreen: true,
-            clip_interact_to_viewport: false,
-            tooltip_mode: super::ui_kit::TooltipMode::Standard,
+            ..super::ui_kit::ButtonSpec::new(spec.label)
         },
     );
     clicked
@@ -1087,7 +1082,7 @@ fn render_check_toggle(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspe
             is_radio: false,
             enabled: spec.enabled,
             disabled_reason: (!spec.enabled).then_some(spec.disabled_reason).flatten(),
-            font_size: tokens.metrics.font_ui_small_pt,
+            font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: spec.z_layer,
             value: json!({ "checked": spec.checked }),
@@ -1109,7 +1104,7 @@ fn render_int_stepper(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspec
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let lbl_w = (ui.available_width() - 96.0).max(40.0);
-        super::ui_kit::plain_clipped_label(ui, label, lbl_w, 22.0, FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_primary, false);
+        super::ui_kit::plain_clipped_label(ui, label, lbl_w, 22.0, FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_primary, false);
 
         if render_action_button(
             ui,
@@ -1130,7 +1125,7 @@ fn render_int_stepper(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspec
         {
             out -= 1;
         }
-        render_plain_clipped_label_w(ui, &out.to_string(), 32.0, FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_strong);
+        render_plain_clipped_label_w(ui, &out.to_string(), 32.0, FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_strong);
         if render_action_button(
             ui,
             tokens,

@@ -15,8 +15,7 @@ use crate::modal_predicates::ControlEnablement;
 use crate::egui_shell::form_ctx::{CheckItem, FormCtx, SegmentItem, edit_analysis_draft};
 use crate::egui_shell::inspect_bridge::{ModalCaptureReport, ModalCaptureSpec, finalize_egui_modal_response};
 use crate::egui_shell::stat_anova_modal::{ClippedTextSpec, column_titles_for_draft, render_clipped_text};
-use crate::egui_shell::ui_kit::record_widget;
-use crate::egui_shell::widgets::paint_icon_button_named;
+use crate::egui_shell::ui_kit::{ButtonRole, ButtonSpec, ButtonWidth, button, paint_icon_button_named, record_widget};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 /// Shared modal chrome configuration for Wave 4 native `egui` dialogs (`R15.4`).
@@ -60,16 +59,17 @@ where
 
     let area = egui::Modal::default_area(Id::unique(("wave4_modal_area", cfg.widget_id))).constrain_to(screen);
     let frame = egui::Frame::window(&ctx.global_style())
-        .fill(tokens.surface_bg)
-        .stroke(Stroke::new(1.5, tokens.accent))
+        .fill(tokens.surface_card)
+        .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, crate::egui_shell::ui_kit::float_edge_color(tokens)))
+        .shadow(tokens.elevation_modal.ambient)
         .corner_radius(CornerRadius::same(tokens.metrics.radius_lg))
-        .inner_margin(egui::Margin::same(12));
+        .inner_margin(egui::Margin::same(tokens.metrics.space_lg as i8));
 
     let modal_resp =
         egui::Modal::new(Id::unique(("wave4_modal", cfg.widget_id))).backdrop_color(tokens.scrim).area(area).frame(frame).show(ctx, |ui| {
             ui.set_min_size(Vec2::new(inner_w, inner_h));
             ui.set_max_size(Vec2::new(inner_w, inner_h));
-            ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+            crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, tokens);
 
             // Header strip
             ui.horizontal(|ui| {
@@ -93,7 +93,7 @@ where
                 });
                 let (_, close_alloc) = ui.allocate_exact_size(Vec2::splat(close_side), Sense::click());
                 let close_lbl = tr(tokens.locale, "btn.cancel");
-                let close_resp = paint_icon_button_named(ui, close_alloc, "close", close_lbl, close_lbl, false);
+                let close_resp = paint_icon_button_named(ui, close_alloc, crate::egui_shell::icons::IconId::X, close_lbl, close_lbl, false);
                 record_widget(ui, meta, &close_resp, "modal.close", "button", close_lbl, None, None, true, None, ZLayer::ModalDialog, false, None);
                 if close_resp.clicked() {
                     intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
@@ -188,35 +188,29 @@ pub(in crate::egui_shell) fn render_modal_action_button(
 ) -> bool {
     let min_w: f32 = if primary { 92.0 } else { 66.0 };
     let max_w = (ui.available_width() - 4.0).max(48.0);
-    let (_, clicked) = crate::egui_shell::ui_kit::styled_button(
+    let role = if primary {
+        ButtonRole::Primary
+    } else if selected {
+        ButtonRole::Toggle
+    } else {
+        ButtonRole::Secondary
+    };
+    let (_, clicked) = button(
         ui,
         tokens,
-        meta,
-        crate::egui_shell::ui_kit::StyledButtonSpec {
+        Some(meta),
+        role,
+        ButtonSpec {
             widget_id,
-            role: "button",
-            a11y_role: egui::Role::Button,
-            a11y_selectable: false,
-            label,
-            tooltip: None,
-            command_id: None,
-            width: crate::egui_shell::ui_kit::ButtonWidth::FitText { min_w, max_w, pad_x: 18.0 },
+            width: ButtonWidth::FitText { min_w, max_w, pad_x: 18.0 },
             height: 25.0,
             font_size: 11.5,
-            radius: tokens.metrics.radius_md,
-            text_align: crate::egui_shell::ui_kit::ButtonTextAlign::Center,
-            break_anywhere: false,
-            primary,
             selected,
             enabled: enablement.enabled,
-            accent_text_when_selected: false,
-            border_override: None,
-            value: None,
             disabled_reason: enablement.disabled_reason.as_deref(),
             z_layer: ZLayer::ModalDialog,
             skip_offscreen: true,
-            clip_interact_to_viewport: false,
-            tooltip_mode: crate::egui_shell::ui_kit::TooltipMode::Standard,
+            ..ButtonSpec::new(label)
         },
     );
     clicked

@@ -73,20 +73,20 @@ pub fn render_result_viewer_modal(
                 let num_cols = tab.column_headers.len().max(1) + usize::from(has_row_labels);
                 egui::Grid::new("result_viewer_table").striped(true).num_columns(num_cols).show(ui, |ui| {
                     if has_row_labels {
-                        ui.label(egui::RichText::new("Row").strong().small().color(tokens.text_muted));
+                        ui.label(egui::RichText::new("Row").strong().size(tokens.metrics.font_ui_body_pt).color(tokens.text_muted));
                     }
                     for hdr in &tab.column_headers {
-                        ui.label(egui::RichText::new(hdr).strong().small().color(tokens.text_strong));
+                        ui.label(egui::RichText::new(hdr).strong().size(tokens.metrics.font_ui_body_pt).color(tokens.text_strong));
                     }
                     ui.end_row();
                     for (r_idx, row) in tab.rows.iter().take(120).enumerate() {
                         if has_row_labels {
                             let row_lbl = tab.row_labels.get(r_idx).map_or("", String::as_str);
-                            ui.label(egui::RichText::new(row_lbl).strong().small().color(tokens.text_primary));
+                            ui.label(egui::RichText::new(row_lbl).strong().size(tokens.metrics.font_ui_body_pt).color(tokens.text_primary));
                         }
                         for cell in row {
                             let s = ResultSheetViewState::format_result_cell(cell, res.analysis.p_value_format);
-                            ui.label(egui::RichText::new(s).small());
+                            ui.label(egui::RichText::new(s).size(tokens.metrics.font_ui_body_pt));
                         }
                         ui.end_row();
                     }

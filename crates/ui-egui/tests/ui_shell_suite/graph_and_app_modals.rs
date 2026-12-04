@@ -1049,6 +1049,7 @@ fn fa_sec14_05_format_axes_preserves_multi_axis_edits_and_y2_across_tab_switches
     doc.active_sheet_id = Some("g-ax".into());
 
     let mut app = UiApp::from_session(Session::from_document(doc));
+    app.egui_views.trailing_collapsed_rail = false;
     app.sync_views();
     let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 760.0, 1.0));
     driver.click_widget_id("inspector.graph.tab.axes").unwrap();
@@ -3983,7 +3984,17 @@ fn r13_2_format_graph_opacity_overlays_single_undo_survival_row_titles_and_spagh
     open_menu_dialog(&mut drv, "ui.view.rowTitles.toggle", json!({}))?;
     assert_eq!(drv.state().app.grid.row_titles_collapsed_override, Some(true));
     assert!(drv.state().views.column_grid.row_titles_collapsed);
-    assert!(drv.frame_meta().find_by_widget_id("grid.row_titles.toggle").is_some());
+    assert!(drv.frame_meta().find_by_widget_id("grid.row_titles.toggle").is_none());
+    let col_hdr_pos = widget_rect(&drv, "grid.col_title.0")?.center();
+    drv.dispatch_events(vec![
+        egui::Event::PointerMoved(col_hdr_pos),
+        egui::Event::PointerButton { pos: col_hdr_pos, button: egui::PointerButton::Secondary, pressed: true, modifiers: egui::Modifiers::NONE },
+        egui::Event::PointerButton { pos: col_hdr_pos, button: egui::PointerButton::Secondary, pressed: false, modifiers: egui::Modifiers::NONE },
+    ]);
+    assert!(drv.frame_meta().find_by_widget_id("grid.col_hdr.toggle_row_titles").is_some());
+    drv.click_widget_id("grid.col_hdr.toggle_row_titles")?;
+    assert_eq!(drv.state().app.grid.row_titles_collapsed_override, Some(false));
+    assert!(!drv.state().views.column_grid.row_titles_collapsed);
 
     // 5. Spaghetti trajectory hover HUD (`Rep N`).
     run_cmd(

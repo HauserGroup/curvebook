@@ -6,8 +6,11 @@ use egui::{Color32, CornerRadius, FontId, Pos2, Rect, Response, Role, Sense, Str
 use serde_json::{Value, json};
 
 use super::{
-    TooltipMode, TooltipSpec, centered_singleline_text_y, elided_galley, record_visible_viewport, show_resolved_tooltip, show_tooltip_for_control,
+    TooltipMode, TooltipSpec, centered_singleline_text_y, elided_galley, paint_focus_ring_snapped, paint_hline_snapped, paint_rect_snapped,
+    paint_vline_snapped, record_visible_viewport, show_card_frame, show_resolved_tooltip, show_tooltip_for_control, snap_px, snap_rect_px,
+    snap_stroke_px,
 };
+use crate::egui_shell::icons::{ICON_BADGE_PT, ICON_INLINE_PT, IconId, IconWeight, paint_icon_at};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
 use crate::inspect::ZLayer;
 
@@ -30,10 +33,10 @@ pub(in crate::egui_shell) struct SwitchRowSpec<'a> {
 }
 
 /// Render a live-apply Inspector switch row: sentence-case label on the leading side,
-/// pill track (`radius = height / 2`, `V6.1`) on the trailing edge (`V7.4`, `V2.9`).
+/// pill track (`radius = height / 2`, `V6.1`) on the trailing edge (`V7.4`, `V2.9`, `V6.7`).
 pub(in crate::egui_shell) fn switch_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: SwitchRowSpec<'_>) -> bool {
     let m = tokens.metrics;
-    let track_w = 32.0_f32;
+    let track_w = 34.0_f32;
     let track_h = 18.0_f32;
     let avail_w = ui.available_width().max(track_w + m.min_hit_target_pt * 2.0);
     let row_h = spec.row_height.max(m.min_hit_target_pt);
@@ -52,30 +55,40 @@ pub(in crate::egui_shell) fn switch_row(ui: &mut Ui, tokens: &Tokens, meta: &mut
     let resp = if spec.enabled { resp } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
 
     if ui.is_rect_visible(rect) {
-        let label_rect = Rect::from_min_max(rect.min, Pos2::new((rect.right() - track_w - m.space_sm).max(rect.left()), rect.bottom()));
+        let ppp = ui.painter().pixels_per_point();
+        let label_rect = Rect::from_min_max(rect.min, Pos2::new((rect.right() - track_w - m.space_md).max(rect.left()), rect.bottom()));
         let text_y = centered_singleline_text_y(label_rect, &galley);
         ui.painter().with_clip_rect(label_rect.intersect(ui.clip_rect())).galley(Pos2::new(label_rect.left(), text_y), galley, fg);
 
-        let track_rect = Rect::from_min_size(Pos2::new(rect.right() - track_w, rect.center().y - track_h * 0.5), Vec2::new(track_w, track_h));
+        let track_rect =
+            snap_rect_px(Rect::from_min_size(Pos2::new(rect.right() - track_w, rect.center().y - track_h * 0.5), Vec2::new(track_w, track_h)), ppp);
+        #[allow(clippy::cast_possible_truncation)]
         let pill_r = CornerRadius::same((track_h * 0.5).round() as u8);
+        let high_contrast = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
+        let hovered = spec.enabled && resp.hovered();
+        let pressed = spec.enabled && resp.is_pointer_button_down_on();
         let (track_fill, track_stroke, thumb_fill) = if !spec.enabled {
             (tokens.panel_bg, Stroke::new(m.stroke_thin_pt, tokens.divider), tokens.text_disabled)
         } else if spec.checked {
-            let fill = if resp.hovered() { tokens.accent_hover } else { tokens.accent_strong };
-            (fill, Stroke::new(m.stroke_thin_pt, tokens.accent), tokens.on_accent)
+            let fill = if hovered || pressed { tokens.accent_hover } else { tokens.accent_strong };
+            let stroke = if high_contrast { Stroke::new(m.stroke_thin_pt, tokens.accent) } else { Stroke::NONE };
+            (fill, stroke, tokens.on_accent)
         } else {
-            let border_col = if resp.hovered() { tokens.text_primary } else { tokens.input_border };
-            (tokens.surface_recessed, Stroke::new(m.stroke_thin_pt, border_col), tokens.icon)
+            let border_col = if hovered || pressed { tokens.text_primary } else { tokens.input_border };
+            let fill = if hovered { tokens.hover_bg } else { tokens.surface_recessed };
+            (fill, Stroke::new(m.stroke_thin_pt, border_col), if hovered { tokens.text_strong } else { tokens.icon })
         };
-        ui.painter().rect(track_rect, pill_r, track_fill, track_stroke, StrokeKind::Inside);
+        paint_rect_snapped(ui.painter(), track_rect, pill_r, track_fill, track_stroke, StrokeKind::Inside);
 
-        let thumb_r = 6.0_f32;
-        let thumb_cx = if spec.checked { track_rect.right() - track_h * 0.5 } else { track_rect.left() + track_h * 0.5 };
+        let thumb_r = 7.0_f32;
+        let thumb_inset = track_rect.height() * 0.5;
+        let thumb_cx = if spec.checked { track_rect.right() - thumb_inset } else { track_rect.left() + thumb_inset };
         ui.painter().circle_filled(Pos2::new(thumb_cx, track_rect.center().y), thumb_r, thumb_fill);
 
         if spec.enabled && resp.has_focus() {
-            let focus_r = CornerRadius::same(((track_h + 4.0) * 0.5).round() as u8);
-            ui.painter().rect_stroke(track_rect.expand(2.0), focus_r, Stroke::new(m.stroke_focus_pt, tokens.focus_ring), StrokeKind::Outside);
+            #[allow(clippy::cast_possible_truncation)]
+            let focus_r = CornerRadius::same(((track_h + 6.0) * 0.5).round() as u8);
+            paint_focus_ring_snapped(ui.painter(), track_rect.expand(3.0), focus_r, tokens);
         }
     }
 
@@ -143,7 +156,7 @@ pub(in crate::egui_shell) fn tick_slider(ui: &mut Ui, tokens: &Tokens, meta: &mu
     let total_w = spec.width.unwrap_or_else(|| ui.available_width()).max(96.0);
     let row_h = m.min_hit_target_pt;
 
-    let val_font = FontId::proportional(if spec.compact { m.font_ui_small_pt } else { m.font_ui_body_pt });
+    let val_font = FontId::proportional(m.font_ui_body_pt);
     let val_fg = if spec.enabled { tokens.text_strong } else { tokens.text_disabled };
     let val_galley = ui.painter().layout_no_wrap(spec.value_text.to_owned(), val_font, val_fg);
     let val_w = if spec.value_text.is_empty() { 0.0 } else { val_galley.size().x + m.space_md };
@@ -168,7 +181,7 @@ pub(in crate::egui_shell) fn tick_slider(ui: &mut Ui, tokens: &Tokens, meta: &mu
             let track_hit_rect = Rect::from_min_size(row_rect.min, Vec2::new(track_hit_w, row_h));
             let mut resp = ui.interact(track_hit_rect, slider_id, if spec.enabled { Sense::click_and_drag() } else { Sense::hover() });
 
-            let thumb_r = 7.0_f32;
+            let thumb_r = 6.0_f32;
             let rail_left = track_hit_rect.left() + thumb_r;
             let rail_right = (track_hit_rect.right() - thumb_r).max(rail_left + 1.0);
             let rail_w = rail_right - rail_left;
@@ -228,42 +241,56 @@ pub(in crate::egui_shell) fn tick_slider(ui: &mut Ui, tokens: &Tokens, meta: &mu
             let thumb_x = rail_left + t * rail_w;
 
             if ui.is_rect_visible(row_rect) {
-                let rail_rect = Rect::from_min_max(Pos2::new(rail_left, rail_y - rail_h * 0.5), Pos2::new(rail_right, rail_y + rail_h * 0.5));
+                let ppp = ui.painter().pixels_per_point();
+                let rail_rect =
+                    snap_rect_px(Rect::from_min_max(Pos2::new(rail_left, rail_y - rail_h * 0.5), Pos2::new(rail_right, rail_y + rail_h * 0.5)), ppp);
                 let rail_r = CornerRadius::same(2);
                 let border_col = if spec.enabled { tokens.input_border } else { tokens.divider };
-                ui.painter().rect(rail_rect, rail_r, tokens.surface_recessed, Stroke::new(m.stroke_thin_pt, border_col), StrokeKind::Inside);
+                paint_rect_snapped(
+                    ui.painter(),
+                    rail_rect,
+                    rail_r,
+                    tokens.surface_recessed,
+                    Stroke::new(m.stroke_thin_pt, border_col),
+                    StrokeKind::Inside,
+                );
 
-                if thumb_x > rail_left + 1.0 {
-                    let filled = Rect::from_min_max(rail_rect.min, Pos2::new(thumb_x, rail_rect.bottom()));
-                    let fill_col = if spec.enabled { tokens.accent_strong } else { tokens.text_disabled };
-                    ui.painter().rect_filled(filled, rail_r, fill_col);
-                }
-
-                // Tick marks beneath the track.
-                let tick_col = if spec.enabled { tokens.icon } else { tokens.text_disabled };
-                for stop in spec.ticks {
-                    let st = ((stop.value.clamp_or_lo(lo, hi) - lo) / span).clamp_or_lo(0.0, 1.0) as f32;
-                    let tx = rail_left + st * rail_w;
-                    let y0 = rail_rect.bottom() + 1.0;
-                    let y1 = y0 + 4.0;
-                    ui.painter().line_segment([Pos2::new(tx, y0), Pos2::new(tx, y1)], Stroke::new(1.5, tick_col));
-                }
-
-                // Thumb (`V2.9`: accent_strong fill + accent ring + on_accent inner dot >= 3:1 on all themes).
-                let thumb_fill = if !spec.enabled {
+                let active_fill_col = if !spec.enabled {
                     tokens.text_disabled
                 } else if resp.hovered() || resp.dragged() {
                     tokens.accent_hover
                 } else {
                     tokens.accent_strong
                 };
-                let thumb_center = Pos2::new(thumb_x, rail_y);
-                let thumb_ring = Stroke::new(1.5, if spec.enabled { tokens.accent } else { tokens.divider });
-                ui.painter().circle(thumb_center, thumb_r, thumb_fill, thumb_ring);
-                ui.painter().circle_filled(thumb_center, 2.5, if spec.enabled { tokens.on_accent } else { tokens.panel_bg });
+                if thumb_x > rail_rect.left() + 1.0 {
+                    let fill_rect = Rect::from_min_max(
+                        Pos2::new(rail_rect.left() + 1.0, rail_rect.top() + 1.0),
+                        Pos2::new(snap_px(thumb_x, ppp).min(rail_rect.right() - 1.0), rail_rect.bottom() - 1.0),
+                    );
+                    if fill_rect.width() > 0.0 && fill_rect.height() > 0.0 {
+                        ui.painter().rect_filled(fill_rect, CornerRadius::same(1), active_fill_col);
+                    }
+                }
+
+                // Pixel-snapped 1 pt tick marks beneath the track (`V6.7`).
+                let tick_col = if spec.enabled { tokens.icon } else { tokens.text_disabled };
+                let tick_stroke = Stroke::new(m.stroke_thin_pt, tick_col);
+                let y0 = rail_rect.bottom() + 2.0;
+                let y1 = y0 + 4.0;
+                for stop in spec.ticks {
+                    let st = ((stop.value.clamp_or_lo(lo, hi) - lo) / span).clamp_or_lo(0.0, 1.0) as f32;
+                    let tx = rail_rect.left() + st * rail_rect.width();
+                    paint_vline_snapped(ui.painter(), tx, y0, y1, tick_stroke);
+                }
+
+                // Thumb (`V2.9`: accent_strong fill + 1 pt accent ring + on_accent inner dot >= 3:1 on all themes).
+                let thumb_center = Pos2::new(snap_px(thumb_x, ppp), rail_rect.center().y);
+                let thumb_ring = Stroke::new(snap_stroke_px(m.stroke_thin_pt, ppp), if spec.enabled { tokens.accent } else { tokens.divider });
+                ui.painter().circle(thumb_center, thumb_r, active_fill_col, thumb_ring);
+                ui.painter().circle_filled(thumb_center, 2.0, if spec.enabled { tokens.on_accent } else { tokens.panel_bg });
 
                 if spec.enabled && resp.has_focus() {
-                    ui.painter().circle_stroke(thumb_center, thumb_r + 2.5, Stroke::new(m.stroke_focus_pt, tokens.focus_ring));
+                    ui.painter().circle_stroke(thumb_center, thumb_r + 2.5, Stroke::new(snap_stroke_px(m.stroke_focus_pt, ppp), tokens.focus_ring));
                 }
 
                 // Visible value readout beside the slider.
@@ -350,7 +377,14 @@ fn render_tick_slider_stops(
         };
         if ui.is_rect_visible(cell_rect) {
             if spec.enabled && tick_resp.hovered() && !is_active {
-                ui.painter().rect_filled(cell_rect.shrink(1.0), CornerRadius::same(m.radius_sm), tokens.hover_bg);
+                paint_rect_snapped(
+                    ui.painter(),
+                    cell_rect.shrink(1.0),
+                    CornerRadius::same(m.radius_sm),
+                    tokens.hover_bg,
+                    Stroke::NONE,
+                    StrokeKind::Inside,
+                );
             }
             let (galley, _) =
                 elided_galley(ui.painter(), stop.label, FontId::proportional(m.font_ui_small_pt), tick_fg, (slot_w - 4.0).max(8.0), false);
@@ -387,7 +421,8 @@ fn render_tick_slider_stops(
     jumped
 }
 
-/// Grouped settings card on `radius_lg` (`8 pt`, `C3`) with optional `Section` heading (`V7.5`).
+/// Grouped settings card on `radius_lg` (`8 pt`, `C3`) with `surface_card`, `card_edge`,
+/// two-layer `elevation_card`, and optional `Section` heading (`V3.3`, `V7.5`, `V4.10`).
 pub(in crate::egui_shell) fn settings_card(ui: &mut Ui, tokens: &Tokens, title: Option<&str>, add_contents: impl FnOnce(&mut Ui)) {
     let m = tokens.metrics;
     if let Some(heading) = title
@@ -396,25 +431,21 @@ pub(in crate::egui_shell) fn settings_card(ui: &mut Ui, tokens: &Tokens, title: 
         ui.label(egui::RichText::new(heading).size(m.font_ui_body_pt).strong().color(tokens.text_strong));
         ui.add_space(m.space_xs);
     }
-    let border_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.border } else { tokens.divider };
-    egui::Frame::NONE
-        .fill(tokens.panel_bg)
-        .corner_radius(CornerRadius::same(m.radius_lg))
-        .stroke(Stroke::new(m.stroke_thin_pt, border_col))
-        .inner_margin(egui::Margin::symmetric(m.space_lg as i8, m.space_md as i8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add_contents(ui);
-        });
+    #[allow(clippy::cast_possible_truncation)]
+    let margin = egui::Margin::symmetric(m.space_lg as i8, m.space_md as i8);
+    show_card_frame(ui, tokens, margin, CornerRadius::same(m.radius_lg), tokens.elevation_card, |ui| {
+        ui.set_width(ui.available_width());
+        add_contents(ui);
+    });
 }
 
-/// Quiet `1 pt` divider between rows inside a [`settings_card`] (`V7.5`, `V6.2`).
+/// Quiet `1 pt` pixel-snapped divider between rows inside a [`settings_card`] (`V7.5`, `V6.2`, `V6.7`).
 pub(in crate::egui_shell) fn settings_row_divider(ui: &mut Ui, tokens: &Tokens) {
     let m = tokens.metrics;
     ui.add_space(m.space_xs);
     let w = ui.available_width().max(m.min_hit_target_pt);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, m.stroke_thin_pt), Sense::hover());
-    ui.painter().line_segment([rect.left_center(), rect.right_center()], Stroke::new(m.stroke_thin_pt, tokens.divider));
+    paint_hline_snapped(ui.painter(), rect.left(), rect.right(), rect.center().y, Stroke::new(m.stroke_thin_pt, tokens.divider));
     ui.add_space(m.space_xs);
 }
 
@@ -459,13 +490,16 @@ pub(in crate::egui_shell) fn settings_row<R>(
             if let Some(desc) = spec.description
                 && !desc.trim().is_empty()
             {
-                ui.add(egui::Label::new(egui::RichText::new(desc).size(m.font_ui_small_pt).color(tokens.text_muted)).wrap());
+                super::wrapped_prose(
+                    ui,
+                    egui::RichText::new(desc).size(m.font_ui_small_pt).line_height(Some(m.line_height_ui_small_pt)).color(tokens.text_muted),
+                );
             }
             add_control(ui, meta)
         })
         .inner
     } else {
-        let lead_w = (avail_w * 0.46).clamp_or_lo(140.0, 260.0);
+        let lead_w = (avail_w * 0.46).clamp_or_lo(140.0, 260.0).min(super::PROSE_MAX_WIDTH_PT);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = m.space_lg;
             ui.allocate_ui_with_layout(Vec2::new(lead_w, m.min_hit_target_pt), egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -477,7 +511,10 @@ pub(in crate::egui_shell) fn settings_row<R>(
                 if let Some(desc) = spec.description
                     && !desc.trim().is_empty()
                 {
-                    ui.add(egui::Label::new(egui::RichText::new(desc).size(m.font_ui_small_pt).color(tokens.text_muted)).wrap());
+                    super::wrapped_prose(
+                        ui,
+                        egui::RichText::new(desc).size(m.font_ui_small_pt).line_height(Some(m.line_height_ui_small_pt)).color(tokens.text_muted),
+                    );
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| add_control(ui, meta)).inner
@@ -518,19 +555,19 @@ impl StatusBadgeTone {
     }
 }
 
-/// Non-colour secondary visual cue paired with [`status_badge`] (`V2.5`, `V2.6`).
+/// Non-colour secondary visual cue paired with [`status_badge`] (`V2.5`, `V2.6`, `V8.2`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum StatusBadgeCue<'a> {
+pub enum StatusBadgeCue {
     /// Label text alone (when the label itself carries the semantic state).
     #[default]
     None,
     /// Filled provenance/status dot in the tone's foreground colour.
     Dot,
-    /// Broken-link slash glyph + dashed outline for broken linked-data provenance (`V2.6`).
+    /// Broken-link vector icon + dashed outline for broken linked-data provenance (`V2.6`).
     #[allow(dead_code)]
     BrokenLink,
-    /// Leading short text/symbol glyph (e.g. `"!"`, `"⚠"`, `"✓"`).
-    Glyph(&'a str),
+    /// Leading `12 pt` vector icon from [`IconId`] (`V8.1`, `V8.2`).
+    Icon(IconId),
 }
 
 /// Specification for [`status_badge`] (`V7.1`).
@@ -538,7 +575,7 @@ pub enum StatusBadgeCue<'a> {
 pub struct StatusBadgeSpec<'a> {
     pub label: &'a str,
     pub tone: StatusBadgeTone,
-    pub cue: StatusBadgeCue<'a>,
+    pub cue: StatusBadgeCue,
     pub font_size: Option<f32>,
     pub tooltip: Option<&'a str>,
     pub dashed_border: bool,
@@ -553,7 +590,7 @@ impl<'a> StatusBadgeSpec<'a> {
 
     /// Attach a non-colour visual cue (`V2.5`).
     #[must_use]
-    pub const fn with_cue(mut self, cue: StatusBadgeCue<'a>) -> Self {
+    pub const fn with_cue(mut self, cue: StatusBadgeCue) -> Self {
         self.cue = cue;
         self
     }
@@ -606,17 +643,6 @@ fn paint_dashed_badge_outline(painter: &egui::Painter, rect: Rect, stroke: Strok
     draw_edge(rect.left_bottom(), rect.left_top());
 }
 
-fn paint_broken_link_badge_glyph(painter: &egui::Painter, rect: Rect, color: Color32) {
-    let stroke = Stroke::new(1.3, color);
-    let cy = rect.center().y;
-    let mid_x = rect.center().x;
-    let left_ring = Rect::from_min_max(egui::pos2(rect.left() + 1.0, cy - 2.5), egui::pos2(mid_x - 0.5, cy + 2.5));
-    let right_ring = Rect::from_min_max(egui::pos2(mid_x + 0.5, cy - 2.5), egui::pos2(rect.right() - 1.0, cy + 2.5));
-    painter.rect_stroke(left_ring, CornerRadius::same(2), stroke, StrokeKind::Inside);
-    painter.rect_stroke(right_ring, CornerRadius::same(2), stroke, StrokeKind::Inside);
-    painter.line_segment([egui::pos2(mid_x - 1.5, rect.bottom() - 1.0), egui::pos2(mid_x + 1.5, rect.top() + 1.0)], stroke);
-}
-
 /// Paint a canonical status or provenance pill badge into an explicit `rect` (`V1.1`, `V2.5`, `V2.8`, `V7.1`).
 ///
 /// Shared by [`status_badge`] and fixed-geometry custom painters (command-palette category chips,
@@ -627,18 +653,18 @@ pub(in crate::egui_shell) fn paint_status_badge_in_rect(painter: &egui::Painter,
     let font_pt = spec.font_size.unwrap_or(tokens.metrics.font_ui_small_pt);
     let font_id = FontId::proportional(font_pt);
     let pad_x = tokens.metrics.space_sm;
-    let cue_gap = 4.0_f32;
-    let glyph_galley = match spec.cue {
-        StatusBadgeCue::Glyph(g) if !g.is_empty() => Some(painter.layout_no_wrap(g.to_owned(), font_id.clone(), fg)),
-        _ => None,
+    let cue_gap = tokens.metrics.space_xs;
+    let badge_icon = match spec.cue {
+        StatusBadgeCue::BrokenLink => Some(IconId::LinkBreak),
+        StatusBadgeCue::Icon(id) => Some(id),
+        StatusBadgeCue::None | StatusBadgeCue::Dot => None,
     };
     let cue_w = match spec.cue {
         StatusBadgeCue::None => 0.0,
-        StatusBadgeCue::Dot => 6.0 + cue_gap,
-        StatusBadgeCue::BrokenLink => 12.0 + cue_gap,
-        StatusBadgeCue::Glyph(_) => glyph_galley.as_ref().map_or(0.0, |g| g.size().x + cue_gap),
+        StatusBadgeCue::Dot => tokens.metrics.space_sm + cue_gap,
+        StatusBadgeCue::BrokenLink | StatusBadgeCue::Icon(_) => ICON_BADGE_PT + cue_gap,
     };
-    let text_max_w = (rect.width() - pad_x * 2.0 - cue_w).max(8.0);
+    let text_max_w = (rect.width() - pad_x * 2.0 - cue_w).max(tokens.metrics.space_md);
     let (text_galley, _) = elided_galley(painter, spec.label, font_id, fg, text_max_w, true);
 
     let radius = CornerRadius::same(tokens.metrics.radius_sm);
@@ -654,25 +680,14 @@ pub(in crate::egui_shell) fn paint_status_badge_in_rect(painter: &egui::Painter,
 
     let content_w = cue_w + text_galley.size().x;
     let mut cursor_x = (rect.center().x - content_w * 0.5).max(rect.left() + pad_x);
-    let clipped = painter.with_clip_rect(rect.shrink2(egui::vec2(2.0, 0.0)).intersect(painter.clip_rect()));
-    match spec.cue {
-        StatusBadgeCue::None => {}
-        StatusBadgeCue::Dot => {
-            clipped.circle_filled(egui::pos2(cursor_x + 3.0, rect.center().y), 3.0, fg);
-            cursor_x += cue_w;
-        }
-        StatusBadgeCue::BrokenLink => {
-            let glyph_rect = Rect::from_min_size(egui::pos2(cursor_x, rect.center().y - 5.0), egui::vec2(12.0, 10.0));
-            paint_broken_link_badge_glyph(&clipped, glyph_rect, fg);
-            cursor_x += cue_w;
-        }
-        StatusBadgeCue::Glyph(_) => {
-            if let Some(g) = glyph_galley {
-                let pos = egui::pos2(cursor_x, rect.center().y - g.size().y * 0.5);
-                clipped.galley(pos, g, fg);
-                cursor_x += cue_w;
-            }
-        }
+    let clipped = painter.with_clip_rect(rect.shrink2(egui::vec2(tokens.metrics.space_xxs, 0.0)).intersect(painter.clip_rect()));
+    if let Some(icon_id) = badge_icon {
+        let icon_center = egui::pos2(cursor_x + ICON_BADGE_PT * 0.5, rect.center().y);
+        paint_icon_at(&clipped, icon_center, ICON_BADGE_PT, icon_id, IconWeight::Regular, fg);
+        cursor_x += cue_w;
+    } else if matches!(spec.cue, StatusBadgeCue::Dot) {
+        clipped.circle_filled(egui::pos2(cursor_x + 3.0, rect.center().y), 3.0, fg);
+        cursor_x += cue_w;
     }
     let text_pos = egui::pos2(cursor_x, rect.center().y - text_galley.size().y * 0.5);
     clipped.galley(text_pos, text_galley, fg);
@@ -687,20 +702,15 @@ pub fn status_badge(ui: &mut Ui, tokens: &Tokens, spec: StatusBadgeSpec<'_>) -> 
     let (fg, _) = spec.tone.colors(tokens);
     let font_pt = spec.font_size.unwrap_or(tokens.metrics.font_ui_small_pt);
     let font_id = FontId::proportional(font_pt);
-    let text_galley = ui.painter().layout_no_wrap(spec.label.to_owned(), font_id.clone(), fg);
-    let glyph_galley = match spec.cue {
-        StatusBadgeCue::Glyph(g) if !g.is_empty() => Some(ui.painter().layout_no_wrap(g.to_owned(), font_id, fg)),
-        _ => None,
-    };
+    let text_galley = ui.painter().layout_no_wrap(spec.label.to_owned(), font_id, fg);
 
     let pad_x = tokens.metrics.space_sm;
-    let pad_y = 2.0_f32;
-    let cue_gap = 4.0_f32;
+    let pad_y = tokens.metrics.space_xxs;
+    let cue_gap = tokens.metrics.space_xs;
     let cue_w = match spec.cue {
         StatusBadgeCue::None => 0.0,
-        StatusBadgeCue::Dot => 6.0 + cue_gap,
-        StatusBadgeCue::BrokenLink => 12.0 + cue_gap,
-        StatusBadgeCue::Glyph(_) => glyph_galley.as_ref().map_or(0.0, |g| g.size().x + cue_gap),
+        StatusBadgeCue::Dot => tokens.metrics.space_sm + cue_gap,
+        StatusBadgeCue::BrokenLink | StatusBadgeCue::Icon(_) => ICON_BADGE_PT + cue_gap,
     };
 
     let width = (pad_x * 2.0 + cue_w + text_galley.size().x).ceil();
@@ -714,4 +724,145 @@ pub fn status_badge(ui: &mut Ui, tokens: &Tokens, spec: StatusBadgeSpec<'_>) -> 
     let acc_label = spec.label.to_owned();
     resp.widget_info(move || WidgetInfo::labeled(Role::Label, true, acc_label.clone()));
     if let Some(tip) = spec.tooltip { resp.on_hover_text(tip) } else { resp }
+}
+
+/// AccessKit metadata helper for icon buttons.
+#[must_use]
+pub fn icon_button_info(enabled: bool, selected: bool, name: &str) -> WidgetInfo {
+    WidgetInfo { selected: selected.then_some(true), ..WidgetInfo::labeled(Role::Button, enabled, name) }
+}
+
+/// Square ghost SVG icon button (`docs/design-language.md` §7, V8.2, V8.7); `selected` draws `active_bg` and fill weight.
+pub fn icon_button(ui: &mut Ui, icon: IconId, tip: &str, selected: bool, size: f32) -> Response {
+    let (_, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let text = crate::i18n::tr_or(Tokens::get(ui.ctx()).locale, tip).into_owned();
+    paint_icon_button_named(ui, resp, icon, &text, &text, selected)
+}
+
+/// Draw a ghost SVG icon button onto an existing `resp` with explicit `enabled` state, screen-reader `name`, and hover `tip` (`V8.1`, `V8.2`, `V8.7`).
+pub fn paint_icon_button_state(ui: &mut Ui, resp: Response, icon: IconId, name: &str, tip: &str, selected: bool, enabled: bool) -> Response {
+    let t = Tokens::get(ui.ctx());
+    let rect = resp.rect;
+    let size = rect.width();
+    super::paint_interactive_chrome(
+        ui,
+        rect,
+        &t,
+        super::InteractiveChromeSpec {
+            radius: CornerRadius::same(t.metrics.radius_md),
+            base_bg: Color32::TRANSPARENT,
+            base_border: None,
+            hovered: enabled && resp.hovered(),
+            selected,
+            pressed: enabled && resp.is_pointer_button_down_on(),
+            enabled,
+        },
+    );
+    let icon_side = ICON_INLINE_PT.min((size - t.metrics.space_xs).max(ICON_BADGE_PT));
+    let weight = if selected { IconWeight::Fill } else { IconWeight::Regular };
+    let fg = if !enabled {
+        t.text_disabled
+    } else if selected {
+        t.selected_accent_text()
+    } else {
+        t.icon
+    };
+    paint_icon_at(ui.painter(), rect.center(), icon_side, icon, weight, fg);
+    let accessible_name = name.to_owned();
+    resp.widget_info(move || icon_button_info(enabled, selected, &accessible_name));
+    if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
+}
+
+/// Draw a ghost SVG icon button onto an existing `resp` with explicit screen-reader `name` and hover `tip` (`V8.1`, `V8.2`, `V8.7`).
+pub fn paint_icon_button_named(ui: &mut Ui, resp: Response, icon: IconId, name: &str, tip: &str, selected: bool) -> Response {
+    let enabled = ui.is_enabled();
+    paint_icon_button_state(ui, resp, icon, name, tip, selected, enabled)
+}
+
+/// Vector page-orientation picker button (`portrait` / `landscape`, §7 swatch/card picker); returns `true` when clicked.
+pub fn orientation_button(ui: &mut Ui, landscape: bool, selected: bool, tip: &str) -> bool {
+    let t = Tokens::get(ui.ctx());
+    let label = crate::i18n::tr_or(t.locale, tip).into_owned();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+    let enabled = ui.is_enabled();
+    super::paint_interactive_chrome(
+        ui,
+        rect,
+        &t,
+        super::InteractiveChromeSpec {
+            radius: CornerRadius::same(t.metrics.radius_md),
+            base_bg: Color32::TRANSPARENT,
+            base_border: None,
+            hovered: resp.hovered(),
+            selected,
+            pressed: resp.is_pointer_button_down_on(),
+            enabled,
+        },
+    );
+    let size = if landscape { egui::vec2(16.0, 12.0) } else { egui::vec2(12.0, 16.0) };
+    let page = Rect::from_center_size(rect.center(), size);
+    let color = if selected { t.accent } else { t.icon };
+    let fold = 4.0;
+    let outline = vec![
+        page.left_top(),
+        page.right_top() - egui::vec2(fold, 0.0),
+        page.right_top() + egui::vec2(0.0, fold),
+        page.right_bottom(),
+        page.left_bottom(),
+    ];
+    let fill = if selected { t.accent } else { Color32::TRANSPARENT };
+    ui.painter().add(egui::Shape::convex_polygon(outline, fill, Stroke::new(1.2, color)));
+    let corner = [page.right_top() - egui::vec2(fold, 0.0), page.right_top() + egui::vec2(-fold, fold), page.right_top() + egui::vec2(0.0, fold)];
+    ui.painter().add(egui::Shape::line(corner.to_vec(), Stroke::new(1.2, if selected { t.panel_bg } else { color })));
+    let accessible = label.clone();
+    resp.widget_info(move || WidgetInfo::selected(Role::Button, enabled, selected, accessible.clone()));
+    resp.on_hover_text(label).clicked()
+}
+
+/// Grid arrangement preview picker button drawing mini panel tiles and flow order (§7 swatch/card picker).
+pub fn layout_button(ui: &mut Ui, tiles: &[(u8, u8)], selected: bool, tip: &str) -> bool {
+    let t = Tokens::get(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+    let enabled = ui.is_enabled();
+    super::paint_interactive_chrome(
+        ui,
+        rect,
+        &t,
+        super::InteractiveChromeSpec {
+            radius: CornerRadius::same(t.metrics.radius_md),
+            base_bg: Color32::TRANSPARENT,
+            base_border: None,
+            hovered: resp.hovered(),
+            selected,
+            pressed: resp.is_pointer_button_down_on(),
+            enabled,
+        },
+    );
+    let color = if !enabled {
+        t.text_disabled
+    } else if selected {
+        t.accent
+    } else {
+        t.icon
+    };
+    let (cols, rows) = tiles.iter().fold((1u8, 1u8), |(c, r), &(x, y)| (c.max(x.saturating_add(1)), r.max(y.saturating_add(1))));
+    let cell = egui::vec2((20.0 / f32::from(cols)).min(10.0), (20.0 / f32::from(rows)).min(10.0));
+    let origin = rect.center() - egui::vec2(f32::from(cols) * cell.x, f32::from(rows) * cell.y) / 2.0;
+    let centre = |&(x, y): &(u8, u8)| origin + egui::vec2((f32::from(x) + 0.5) * cell.x, (f32::from(y) + 0.5) * cell.y);
+    for tile in tiles {
+        ui.painter().rect_filled(Rect::from_center_size(centre(tile), cell - egui::vec2(2.0, 2.0)), 1.0, color.gamma_multiply(0.35));
+    }
+    let path: Vec<Pos2> = tiles.iter().map(centre).collect();
+    if let ([first, ..], [.., from, to]) = (path.as_slice(), path.as_slice()) {
+        let (first, from, to) = (*first, *from, *to);
+        let dir = (to - from).normalized();
+        let side = dir.rot90() * 2.5;
+        let head = vec![to + dir * 1.5, to - dir * 2.5 + side, to - dir * 2.5 - side];
+        ui.painter().circle_filled(first, 1.6, color);
+        ui.painter().add(egui::Shape::line(path, Stroke::new(1.2, color)));
+        ui.painter().add(egui::Shape::convex_polygon(head, color, Stroke::NONE));
+    }
+    let accessible = tip.to_owned();
+    resp.widget_info(move || WidgetInfo::selected(Role::Button, enabled, selected, accessible.clone()));
+    resp.on_hover_text(tip).clicked()
 }

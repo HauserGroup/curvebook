@@ -19,6 +19,7 @@ pub mod fonts;
 pub(crate) mod form_ctx;
 pub mod frame_meta;
 pub mod graph_modals;
+pub mod icons;
 pub mod import_preview;
 pub mod import_wizard;
 pub mod info_view;
@@ -42,7 +43,7 @@ pub mod top_bar_fit;
 pub mod top_chrome;
 pub mod trailing_studio;
 pub mod transform_modals;
-pub(crate) mod ui_kit;
+pub mod ui_kit;
 pub mod unit_spinners;
 pub mod welcome_hub;
 pub mod widgets;
@@ -84,7 +85,7 @@ impl ExcludedCellCountCache {
 }
 
 /// Persistent pure-UI `egui_shell` view states owned alongside [`UiApp`](crate::UiApp) (`R15.2+`).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EguiShellViewState {
     pub column_grid: data_grid::ColumnGridEguiState,
     pub anova_modal: stat_anova_modal::AnovaModalEguiState,
@@ -122,6 +123,49 @@ pub struct EguiShellViewState {
     pub excluded_cell_counts: ExcludedCellCountCache,
     pub progress_modal: Option<center_stage::ProgressModalState>,
     pub last_shell_layout: Option<ResponsiveShellLayout>,
+}
+
+impl Default for EguiShellViewState {
+    fn default() -> Self {
+        Self {
+            column_grid: Default::default(),
+            anova_modal: Default::default(),
+            manage_vars_modal: Default::default(),
+            import_wizard: Default::default(),
+            import_preview: Default::default(),
+            transform_modals: Default::default(),
+            stats_modals: Default::default(),
+            fit_modal: Default::default(),
+            power_studio: Default::default(),
+            graph_modals: Default::default(),
+            app_modals: Default::default(),
+            top_chrome: Default::default(),
+            command_palette: Default::default(),
+            welcome_hub: Default::default(),
+            leading_dock: Default::default(),
+            center_stage: Default::default(),
+            info_view: Default::default(),
+            results_view: Default::default(),
+            sheet_find: Default::default(),
+            search_recents: Default::default(),
+            canvas_view: Default::default(),
+            trailing_studio: Default::default(),
+            status_footer: Default::default(),
+            launcher_open: false,
+            leading_width_pt: None,
+            trailing_width_pt: None,
+            leading_collapsed_rail: false,
+            trailing_collapsed_rail: true,
+            leading_flyout_open: false,
+            trailing_flyout_open: false,
+            active_sheet_history: Vec::new(),
+            history_cursor: 0,
+            quick_stats_cache: Default::default(),
+            excluded_cell_counts: Default::default(),
+            progress_modal: None,
+            last_shell_layout: None,
+        }
+    }
 }
 
 /// Return `true` when any selectable `egui::Label` currently has an active text selection.

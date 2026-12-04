@@ -24,9 +24,9 @@ pub use segments::{
 };
 pub(crate) use segments::{resolve_exact_domain_with_warnings, sanitize_linear_range};
 pub(crate) use ticks::{
-    AdditionalYTickLayout, compute_additional_ticks_for_segments, compute_segment_tick_values, emit_additional_tick_gridline_segments,
-    emit_additional_x_tick_primitives, emit_additional_y_tick_primitives, format_scalar_clean, format_tick_markup, resolve_template_hooks_with_info,
-    tick_span_offsets,
+    AdditionalYTickLayout, compute_additional_ticks_for_segments, compute_segment_tick_values, compute_segment_tick_values_with_step,
+    emit_additional_tick_gridline_segments, emit_additional_x_tick_primitives, emit_additional_y_tick_primitives, format_scalar_clean,
+    format_segment_major_ticks, format_tick_markup, resolve_template_hooks_with_info, tick_span_offsets,
 };
 pub use ticks::{
     AxisTick, CategoricalTick, ResolvedAdditionalTick, TickComputeConfig, TickKind, compute_additional_ticks, compute_axis_ticks,

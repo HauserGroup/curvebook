@@ -106,7 +106,7 @@ pub(super) fn render_data_point_drill_back_studio(
         .corner_radius(f32::from(tokens.metrics.radius_md))
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
-            let small = tokens.metrics.font_ui_small_pt;
+            let body = tokens.metrics.font_ui_body_pt;
             ui.label(egui::RichText::new(src_title).font(super::super::fonts::section_heading_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
             ui.label(
                 egui::RichText::new(format!(
@@ -118,17 +118,15 @@ pub(super) fn render_data_point_drill_back_studio(
                     tr(locale, "inspector.drill_back.subcol"),
                     brushed.subcol + 1,
                 ))
-                .size(small)
+                .size(body)
                 .color(tokens.text_primary),
             );
-            ui.label(egui::RichText::new(format!("{}: {raw_val}", tr(locale, "inspector.value"))).size(small).color(tokens.text_primary));
+            ui.label(egui::RichText::new(format!("{}: {raw_val}", tr(locale, "inspector.value"))).size(body).color(tokens.text_primary));
             if let Some(pt) = matched_pt {
                 ui.label(
-                    egui::RichText::new(format!("{}: {}", tr(locale, "inspector.graph.series"), pt.series_label))
-                        .size(small)
-                        .color(tokens.text_muted),
+                    egui::RichText::new(format!("{}: {}", tr(locale, "inspector.graph.series"), pt.series_label)).size(body).color(tokens.text_muted),
                 );
-                ui.label(egui::RichText::new(pt.value_summary.clone()).size(small).color(tokens.text_primary));
+                ui.label(egui::RichText::new(pt.value_summary.clone()).size(body).color(tokens.text_primary));
                 ui.label(
                     egui::RichText::new(format!(
                         "{}: ({:.1}, {:.1}) pt",
@@ -136,15 +134,15 @@ pub(super) fn render_data_point_drill_back_studio(
                         (pt.x_pt_tenths as f64) * 0.1,
                         (pt.y_pt_tenths as f64) * 0.1
                     ))
-                    .size(small)
+                    .size(tokens.metrics.font_ui_small_pt)
                     .color(tokens.text_muted),
                 );
             }
             if !brushed_on_graph {
-                ui.label(egui::RichText::new(tr(locale, "inspector.drill_back.not_plotted")).size(small).color(tokens.text_muted));
+                ui.label(egui::RichText::new(tr(locale, "inspector.drill_back.not_plotted")).size(body).color(tokens.text_muted));
             }
             if currently_excluded {
-                ui.label(egui::RichText::new(tr(locale, "inspector.drill_back.excluded_status")).size(small).strong().color(tokens.link_red));
+                ui.label(egui::RichText::new(tr(locale, "inspector.drill_back.excluded_status")).size(body).strong().color(tokens.link_red));
             }
         });
 

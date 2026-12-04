@@ -270,7 +270,7 @@ fn render_fit_identifiability_and_flags_controls(
                 .or_else(|| summary_params.first().map(String::as_str));
             let en = crate::modal_predicates::ControlEnablement::enabled();
             form.horizontal_wrapped(|row| {
-                row.ui.label(egui::RichText::new("Summary Parameter:").small().color(row.tokens.text_muted));
+                row.ui.label(egui::RichText::new("Summary Parameter:").size(row.tokens.metrics.font_ui_body_pt).color(row.tokens.text_muted));
                 for param in &summary_params {
                     if row.modal_seg_btn(&format!("fit.out.summary_param.{param}"), param, active_summary_param == Some(param.as_str()), &en) {
                         edit_fit_draft(spec, intents, |fit| fit.summary_parameter = Some(param.clone()));

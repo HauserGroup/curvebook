@@ -67,6 +67,51 @@ pub fn parse_macos_defaults_reduced_motion(stdout: &str) -> bool {
     matches!(stdout.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
 }
 
+/// Host preference for double-clicking a macOS window title bar (`AppleActionOnDoubleClick`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MacosTitlebarDoubleClickAction {
+    /// Zoom (toggle maximized window bounds — the macOS default when unset or `"Maximize"`).
+    Maximize,
+    /// Minimize the window to the Dock (`"Minimize"`).
+    Minimize,
+    /// Do nothing (`"None"`).
+    None,
+}
+
+/// Parse `defaults read -g AppleActionOnDoubleClick` stdout (`"Minimize"`, `"Maximize"`, `"None"`).
+#[must_use]
+pub fn parse_macos_titlebar_double_click_action(stdout: &str) -> MacosTitlebarDoubleClickAction {
+    match stdout.trim().to_ascii_lowercase().as_str() {
+        "minimize" => MacosTitlebarDoubleClickAction::Minimize,
+        "none" => MacosTitlebarDoubleClickAction::None,
+        _ => MacosTitlebarDoubleClickAction::Maximize,
+    }
+}
+
+/// Query the macOS global `AppleActionOnDoubleClick` preference using a bounded `defaults`
+/// subprocess (`<= 500 ms`, `<= 4 KiB`), falling back to [`MacosTitlebarDoubleClickAction::Maximize`]
+/// when unset or on non-macOS hosts.
+#[must_use]
+pub fn macos_titlebar_double_click_action() -> MacosTitlebarDoubleClickAction {
+    #[cfg(target_os = "macos")]
+    {
+        let out = ProcessCommand::new("defaults")
+            .args(["read", "-g", "AppleActionOnDoubleClick"])
+            .wall_timeout(PROBE_TIMEOUT)
+            .idle_timeout(PROBE_TIMEOUT)
+            .max_output_bytes(PROBE_MAX_OUTPUT_BYTES)
+            .run();
+        match out {
+            Ok(output) if output.success => parse_macos_titlebar_double_click_action(&String::from_utf8_lossy(&output.stdout)),
+            _ => MacosTitlebarDoubleClickAction::Maximize,
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        MacosTitlebarDoubleClickAction::Maximize
+    }
+}
+
 /// Parse GTK `settings.ini` for `gtk-enable-animations = false` / `0`.
 #[must_use]
 pub fn parse_gtk_settings_reduced_motion(contents: &str) -> Option<bool> {
@@ -234,6 +279,18 @@ mod tests {
         assert!(parse_macos_defaults_reduced_motion("true\n"));
         assert!(!parse_macos_defaults_reduced_motion("0\n"));
         assert!(!parse_macos_defaults_reduced_motion(""));
+    }
+
+    #[test]
+    fn parses_macos_titlebar_double_click_action_output() {
+        assert_eq!(parse_macos_titlebar_double_click_action("Minimize\n"), MacosTitlebarDoubleClickAction::Minimize);
+        assert_eq!(parse_macos_titlebar_double_click_action(" minimize "), MacosTitlebarDoubleClickAction::Minimize);
+        assert_eq!(parse_macos_titlebar_double_click_action("None\n"), MacosTitlebarDoubleClickAction::None);
+        assert_eq!(parse_macos_titlebar_double_click_action("Maximize\n"), MacosTitlebarDoubleClickAction::Maximize);
+        assert_eq!(parse_macos_titlebar_double_click_action(""), MacosTitlebarDoubleClickAction::Maximize);
+        assert_eq!(parse_macos_titlebar_double_click_action("unexpected"), MacosTitlebarDoubleClickAction::Maximize);
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(macos_titlebar_double_click_action(), MacosTitlebarDoubleClickAction::Maximize);
     }
 
     #[test]

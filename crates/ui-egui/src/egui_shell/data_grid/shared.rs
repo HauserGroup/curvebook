@@ -161,16 +161,6 @@ impl<'a> SelectionFastLookup<'a> {
         }
         false
     }
-
-    pub(super) fn contains_full_col(&self, geom: &MultiGridGeom, col: usize) -> bool {
-        if geom.row_count == 0 {
-            return false;
-        }
-        let (start_all, span_subs) = geom.col_span_flat(col);
-        let col_f0 = start_all.saturating_sub(geom.x_subcols);
-        let col_f1 = col_f0 + span_subs.saturating_sub(1);
-        self.rect_bounds.is_some_and(|(r0, r1, f0, f1)| r0 == 0 && r1 + 1 >= geom.row_count && f0 <= col_f0 && col_f1 <= f1)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,7 +168,6 @@ pub(super) enum AuxInlineTarget {
     XCell { row: usize, subcol: usize },
     XTitle { subcol: usize },
     SubcolumnTitle { col: usize, subcol: usize },
-    SheetTitle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,7 +259,6 @@ pub(super) struct MultiGridGeom {
     pub(super) link_strip_rect: Option<Rect>,
     pub(super) h_tier1: f32,
     pub(super) h_tier2: f32,
-    pub(super) h_tier3: f32,
     pub(super) row_h: f32,
     pub(super) row_num_w: f32,
     pub(super) row_title_w: f32,
@@ -364,13 +352,18 @@ pub(super) struct MultiGridFrameState<'a> {
     pub(super) intents: &'a mut PendingUiIntents,
 }
 
-pub(super) fn ensure_solid_scrollbar_style(ui: &mut Ui, metrics: LayoutMetrics) {
-    let scroll = &mut ui.style_mut().spacing.scroll;
-    *scroll = egui::style::ScrollStyle::solid();
-    scroll.floating = false;
-    scroll.bar_width = metrics.scroll_bar_thickness.max(10.0);
-    scroll.bar_inner_margin = 2.0;
-    scroll.bar_outer_margin = 2.0;
+pub(super) fn ensure_solid_scrollbar_style(ui: &mut Ui, tokens: &Tokens) {
+    super::super::ui_kit::apply_platform_scroll_style(ui, tokens);
+}
+
+pub(super) fn has_subcolumn_tier2(arch: &TableArchetype) -> bool {
+    match arch {
+        TableArchetype::Xy(xy) => xy.x_mode.subcolumn_count() > 1 || xy.y_subcolumn_mode.subcolumn_count() > 1,
+        TableArchetype::Column(col) => col.subcolumn_mode.subcolumn_count() > 1,
+        TableArchetype::Grouped(grp) => grp.subcolumn_mode.subcolumn_count() > 1,
+        TableArchetype::Nested(_) | TableArchetype::MultipleVariables(_) => true,
+        TableArchetype::Contingency(_) | TableArchetype::Survival(_) | TableArchetype::PartsOfWhole(_) => false,
+    }
 }
 
 pub(super) fn compute_multi_geom(
@@ -386,8 +379,9 @@ pub(super) fn compute_multi_geom(
     let grid_outer_rect = Rect::from_min_max(pos2(available.min.x, available.min.y + link_h), available.max);
 
     let row_titles_collapsed = app.grid.row_titles_collapsed_override.unwrap_or(state.row_titles_collapsed);
-    let [h_tier1, h_tier2, h_tier3] = metrics.grid_header_tier_heights;
-    let header_h = h_tier1 + h_tier2 + h_tier3;
+    let [h_tier1, full_tier2] = metrics.grid_header_tier_heights;
+    let h_tier2 = if has_subcolumn_tier2(&ds.archetype) { full_tier2 } else { 0.0 };
+    let header_h = h_tier1 + h_tier2;
     let row_h = metrics.grid_row_h.max(24.0);
     let row_num_w = ROW_NUM_WIDTH_PT.min((grid_outer_rect.width() * 0.25).floor()).max(24.0);
     let desired_rt_w = if row_titles_collapsed { ROW_TITLES_COLLAPSED_WIDTH_PT } else { ROW_TITLES_EXPANDED_WIDTH_PT };
@@ -453,7 +447,6 @@ pub(super) fn compute_multi_geom(
         link_strip_rect,
         h_tier1,
         h_tier2,
-        h_tier3,
         row_h,
         row_num_w,
         row_title_w,
@@ -654,7 +647,7 @@ pub(super) fn archetype_x_subcol_count(arch: &TableArchetype) -> usize {
     }
 }
 
-pub(super) fn archetype_badge(arch: &TableArchetype) -> &'static str {
+pub(in crate::egui_shell) fn archetype_badge(arch: &TableArchetype) -> &'static str {
     match arch {
         TableArchetype::Column(_) => "COL",
         TableArchetype::Xy(_) => "XY",
@@ -1211,23 +1204,22 @@ fn classify_drag_start(
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let flat_all = ((rel_x / geom.subcol_w).floor() as usize).min(geom.total_flat_cols - 1);
         let y2 = geom.col_header_rect.min.y + geom.h_tier1;
-        let y3 = y2 + geom.h_tier2;
         let is_tier1 = press_pos.y < y2;
-        let is_tier2 = !is_tier1 && press_pos.y < y3;
+        let is_tier2 = geom.h_tier2 > 0.0 && !is_tier1;
         if flat_all < geom.x_subcols {
-            let defer = is_tier2 && flat_all == 0 && !ds.frozen;
+            let defer = is_tier1 && flat_all == 0 && !ds.frozen;
             return Some((GridDragOrigin::XHeaders { anchor_sub: if is_tier1 { 0 } else { flat_all }, whole_x: is_tier1 }, defer));
         }
         if let Some((col, subcol)) = geom.flat_data_to_coord(flat_all - geom.x_subcols) {
             let is_mv = matches!(ds.archetype, TableArchetype::MultipleVariables(_));
-            if !is_tier1 && !is_tier2 && is_mv {
+            if is_tier2 && is_mv {
                 return None;
             }
             let (_, span_subs) = geom.col_span_flat(col);
-            if is_tier1 || is_tier2 {
-                let anchor_col = if shift && is_tier1 { mctx.app.grid.tool.anchor.map_or(col, |a| a.col).min(geom.col_count - 1) } else { col };
+            if is_tier1 {
+                let anchor_col = if shift { mctx.app.grid.tool.anchor.map_or(col, |a| a.col).min(geom.col_count - 1) } else { col };
                 let (_, anchor_subs) = geom.col_span_flat(anchor_col);
-                return Some((GridDragOrigin::ColHeaders { anchor_col, anchor_sub: 0, anchor_subs, whole_col: true }, is_tier2 && !ds.frozen));
+                return Some((GridDragOrigin::ColHeaders { anchor_col, anchor_sub: 0, anchor_subs, whole_col: true }, !ds.frozen));
             }
             let is_nested = matches!(ds.archetype, TableArchetype::Nested(_));
             return Some((

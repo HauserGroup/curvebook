@@ -298,10 +298,12 @@ fn secondary_window_close_and_menu_bar_visibility() -> Result<(), Box<dyn std::e
     let (mut h_hid, wh) =
         NativeHarness::from_config(DesktopHostConfig { in_window_menus: false, initial_viewport: vp, ..DesktopHostConfig::default() }, None)?;
     let _ = h_hid.step_events(Vec::new());
+    let hid_h = h_hid.app.runtime().window(wh)?.viewport().logical_height;
     assert!(
         !h_hid.app.runtime().window(wh)?.chrome_state().menu_bar_visible
-            && h_hid.app.runtime().window(wh)?.viewport().logical_height >= visible_h
+            && (visible_h - hid_h - 10.0).abs() <= 1.0
             && h_hid.app.inspect_meta().find_by_widget_id("menu.file").is_none()
+            && h_hid.app.inspect_meta().find_by_widget_id("toolbar.project_title").is_some()
     );
     Ok(())
 }

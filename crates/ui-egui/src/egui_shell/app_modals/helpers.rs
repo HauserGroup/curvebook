@@ -28,7 +28,14 @@ pub(super) fn render_modal_close_x_button(ui: &mut Ui, widget_id: &str, close_lb
         ui.painter().rect(close_rect, egui::CornerRadius::same(tokens.metrics.radius_md), tokens.hover_bg, border, egui::StrokeKind::Inside);
     }
     let fg = if close_resp.hovered() { tokens.text_primary } else { tokens.text_muted };
-    ui.painter().text(close_rect.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(tokens.metrics.font_ui_title_pt), fg);
+    super::super::icons::paint_icon_at(
+        ui.painter(),
+        close_rect.center(),
+        super::super::icons::ICON_INLINE_PT,
+        super::super::icons::IconId::X,
+        super::super::icons::IconWeight::Regular,
+        fg,
+    );
     let close_a11y = close_lbl.to_owned();
     close_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, close_a11y.clone()));
     FormCtx::modal(ui, tokens, meta).record_if_visible(&close_resp, widget_id, "button", close_lbl, None, None, true, None);
