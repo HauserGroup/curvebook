@@ -1033,9 +1033,13 @@ dependencies = [
  "egui",
  "egui_kittest",
  "fontdb",
+ "kurbo",
  "png",
+ "proptest",
+ "quick-xml 0.42.0",
  "serde",
  "serde_json",
+ "vello_cpu",
 ]
 
 [[package]]

@@ -271,16 +271,16 @@ Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on
 - [ ] Delete deviation rows **D9** (`design-language.md` §13) and **D9** and **D12** (`interface-design.md` §14).
 
 ### R29.10 SVG icon renderer
-Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.4`](#r294-design-rules-for-a-calm-tidy-desktop-docs-only) · Gate: none · Est. note: 8–12 h
+Owner: jsture · Status: done · Was: desktop look review 2026-12-04 · Depends on: [`R29.4`](#r294-design-rules-for-a-calm-tidy-desktop-docs-only) · Gate: none · Est. note: 8–12 h
 
 **Why.** Icons are hand-drawn from straight `Painter` line segments (`paint_symbol` in `widgets.rs`, `draw_sheet_vector_icon` in `leading_dock.rs`), which gives jagged, boxy shapes. The SVGs in `assets/ui/toolbar_menus/` are tracked but never drawn. `kurbo` and `vello_cpu` are already in the dependency tree through `epaint`, so crisp antialiased icons need no new third-party crate.
 
 **Files:** `crates/ui-egui/Cargo.toml` (direct `kurbo` and `vello_cpu` dependencies at the versions `epaint` already uses), a new `crates/ui-egui/src/egui_shell/icons.rs` (or under `ui_kit`), `assets/ui/icons/`.
 
-- [ ] Add an `IconId` registry: a declarative table of IDs, named for what each icon shows, mapped to embedded SVG sources (`include_str!`) in a regular and, where needed, a fill weight. Parse the SVG subset the set uses into `kurbo` paths, with typed errors and no panicking paths: `path`, `circle`, `ellipse`, `rect` (including `rx`/`ry`), `line`, `polyline`, `polygon`; stroke, fill, `stroke-linecap` and `stroke-linejoin`; any `viewBox` (the base set uses `0 0 256 256`). Skip the invisible bounding `rect` (`fill="none"`, no stroke) that every base-set icon carries.
-- [ ] Rasterise each icon as an alpha mask at the exact physical pixel size for the current `pixels_per_point`, and paint it at a pixel-snapped origin so it is never resampled (V6.7). Cache one `TextureHandle` per `(IconId, px)` in the `egui::Context`, following the caching pattern in `brand.rs`. Draw it with a tint from a single token.
-- [ ] Add tests: every `IconId` resolves and rasterises at `1.0×`, `1.5×` and `2.0×`; hostile SVG input (empty, huge, malformed) returns an error, not a panic (`proptest!`).
-- [ ] Leave existing call sites unchanged. The swap is [`R29.11`](#r2911-swap-every-icon-to-the-svg-set-one-pr).
+- [x] Add an `IconId` registry: a declarative table of IDs, named for what each icon shows, mapped to embedded SVG sources (`include_str!`) in a regular and, where needed, a fill weight. Parse the SVG subset the set uses into `kurbo` paths, with typed errors and no panicking paths: `path`, `circle`, `ellipse`, `rect` (including `rx`/`ry`), `line`, `polyline`, `polygon`; stroke, fill, `stroke-linecap` and `stroke-linejoin`; any `viewBox` (the base set uses `0 0 256 256`). Skip the invisible bounding `rect` (`fill="none"`, no stroke) that every base-set icon carries.
+- [x] Rasterise each icon as an alpha mask at the exact physical pixel size for the current `pixels_per_point`, and paint it at a pixel-snapped origin so it is never resampled (V6.7). Cache one `TextureHandle` per `(IconId, px)` in the `egui::Context`, following the caching pattern in `brand.rs`. Draw it with a tint from a single token.
+- [x] Add tests: every `IconId` resolves and rasterises at `1.0×`, `1.5×` and `2.0×`; hostile SVG input (empty, huge, malformed) returns an error, not a panic (`proptest!`).
+- [x] Leave existing call sites unchanged. The swap is [`R29.11`](#r2911-swap-every-icon-to-the-svg-set-one-pr).
 
 ### R29.11 Swap every icon to the SVG set (one PR)
 Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.10`](#r2910-svg-icon-renderer), [`R29.6`](#r296-lighter-surfaces-and-no-resting-fills-one-pr) · Gate: none · Est. note: 12–20 h

@@ -34,11 +34,15 @@ curvebook-tools = { workspace = true }
 curvebook-transform = { workspace = true }
 egui = { workspace = true }
 fontdb = { workspace = true }
+kurbo = { version = "0.13.1", default-features = false, features = ["std"] }
 png = { workspace = true }
+quick-xml = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+vello_cpu = { version = "0.2.0", default-features = false, features = ["std", "u8_pipeline", "f32_pipeline"] }
 
 [dev-dependencies]
 curvebook-testkit = { workspace = true }
 curvebook-ui-egui = { path = ".", features = ["test-support"] }
 egui_kittest = { workspace = true }
+proptest = { workspace = true }

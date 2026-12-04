@@ -19,6 +19,7 @@ pub mod fonts;
 pub(crate) mod form_ctx;
 pub mod frame_meta;
 pub mod graph_modals;
+pub mod icons;
 pub mod import_preview;
 pub mod import_wizard;
 pub mod info_view;
