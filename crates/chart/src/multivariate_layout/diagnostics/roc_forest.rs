@@ -390,9 +390,14 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
     let pooled_col = graph.spec.palette.color_at(1);
     for (idx, (entry, ci_text)) in entries.iter().zip(ci_labels.iter()).enumerate() {
         let cy = r.y + ((idx as f64) + 0.5) * row_h;
-        let lbl_markup = if entry.is_pooled { format!("<b>{}</b>", entry.label) } else { entry.label.clone() };
+        let mut label_rich = RichText::plain(&entry.label);
+        if entry.is_pooled {
+            for sp in &mut label_rich.spans {
+                sp.weight = curvebook_text::SpanWeight::Bold;
+            }
+        }
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: parse_markup(&lbl_markup),
+            rich: label_rich,
             anchor_pt: PointPt::new(r.x - 6.0, cy + 3.0),
             anchor: TextAnchor::End,
             font_size_pt: 8.0,

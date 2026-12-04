@@ -355,7 +355,7 @@ fn compute_categorical_ticks(seg: &ResolvedSegment, cat_ticks: &[CategoricalTick
                 value: ct.value,
                 coord_pt,
                 kind: TickKind::Major,
-                label: Some(parse_markup(&ct.label)),
+                label: Some(RichText::plain(&ct.label)),
             });
         }
     }

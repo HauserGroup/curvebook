@@ -4,7 +4,7 @@
 use curvebook_doc::{ColorChannelMapping, GraphSheet, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec, HeatmapRowLabelMode};
 use curvebook_math::SafeClamp;
 use curvebook_palette::{ColorRamp, LineDashStyle, Rgba8};
-use curvebook_text::{RichText, parse_markup};
+use curvebook_text::RichText;
 
 use crate::scene::{ChartScene, ChartWarning, FillPaint, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, TextAnchor};
 use crate::survival_cat::{draw_colorbar, path_line, path_move, sanitize_range, solid_stroke, text_metrics};
@@ -254,7 +254,7 @@ pub(super) fn draw_heatmap_tiles_and_labels(scene: &mut ChartScene, spec: &Heatm
         }
 
         let row_rich = match spec.lbl_spec.row_labels {
-            HeatmapRowLabelMode::RowTitles => Some(parse_markup(spec.row_labels.get(orig_row).map(String::as_str).unwrap_or(""))),
+            HeatmapRowLabelMode::RowTitles => Some(RichText::plain(spec.row_labels.get(orig_row).map(String::as_str).unwrap_or(""))),
             HeatmapRowLabelMode::RowNumbers => Some(RichText::plain(format!("{}", orig_row + 1))),
             HeatmapRowLabelMode::None => None,
         };
@@ -278,7 +278,7 @@ pub(super) fn draw_heatmap_tiles_and_labels(scene: &mut ChartScene, spec: &Heatm
             HeatmapColumnLabelAngle::Vertical90 => (PointPt::new(cx + 2.5, grid.bottom() + 6.0), TextAnchor::End, -90.0),
         };
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: parse_markup(lbl),
+            rich: RichText::plain(lbl),
             anchor_pt,
             anchor,
             font_size_pt: 7.5,

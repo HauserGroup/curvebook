@@ -8,7 +8,6 @@ use curvebook_math::AxisScale;
 use curvebook_math::dist::chi2_isf;
 use curvebook_math::sum::covariance;
 use curvebook_palette::{ColorRamp, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
-use curvebook_text::parse_markup;
 
 use crate::column_grouped::{
     BoxWhiskerRenderCfg, FloatingBarRenderCfg, RawObs, ReplicateDotCtx, ViolinRenderCfg, emit_replicate_dots_oriented, render_box_whisker_obs,
@@ -261,7 +260,7 @@ fn compile_bubble_scatter(
         });
         if let Some(lbl) = &pt.label {
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                rich: parse_markup(lbl),
+                rich: curvebook_text::RichText::plain(lbl),
                 anchor_pt: PointPt::new((px + radius + 2.5).min(r.right() - 4.0), py - radius * 0.2),
                 anchor: TextAnchor::Start,
                 font_size_pt: 7.5,

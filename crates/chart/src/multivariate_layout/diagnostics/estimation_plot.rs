@@ -33,7 +33,7 @@ use curvebook_stats::common::quartiles_hinge;
 use curvebook_stats::two_group::{
     lognormal_unpaired_t_test, lognormal_welch_t_test, mann_whitney_u, paired_sign_test, ratio_paired_t_test, wilcoxon_matched_pairs,
 };
-use curvebook_text::{LocaleNumberPolicy, RichText, parse_markup};
+use curvebook_text::{LocaleNumberPolicy, RichText};
 
 use super::super::multivariate::{cell_token, column_categorical_levels};
 use super::scatter_common::{diag_circle_marker, emit_empty_diagnostic, emit_vertical_whisker};
@@ -825,7 +825,7 @@ fn render_floating_difference_axis(
     let title_x = (right_spine_x + 12.0 + max_lbl_w + 8.0).min(right_avail_x1 - 4.0);
     let title_y = 0.5 * (spine_top_pt + spine_bot_pt);
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
-        rich: parse_markup(&right_title),
+        rich: RichText::plain(&right_title),
         anchor_pt: PointPt::new(title_x, title_y),
         anchor: TextAnchor::Middle,
         font_size_pt: 8.5,

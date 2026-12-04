@@ -940,7 +940,7 @@ fn emit_x_ticks(
                 if axis.show_tick_labels {
                     let anchor = if axis.tick_angle_deg.abs() > 15.0 { TextAnchor::End } else { TextAnchor::Middle };
                     primitives.push(ScenePrimitive::Text(PositionedText {
-                        rich: parse_markup(label),
+                        rich: RichText::plain(label),
                         anchor_pt: PointPt::new(x_pt, spine_y + 13.0),
                         anchor,
                         font_size_pt: 8.5,
@@ -1029,7 +1029,7 @@ fn emit_y_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
                 }
                 if axis.show_tick_labels {
                     primitives.push(ScenePrimitive::Text(PositionedText {
-                        rich: parse_markup(label),
+                        rich: RichText::plain(label),
                         anchor_pt: PointPt::new(spine_x + dir * 6.5, y_pt + 3.0),
                         anchor,
                         font_size_pt: 8.5,
@@ -1177,17 +1177,15 @@ pub(crate) struct EmbeddedTableDrawSpec<'a> {
 }
 
 fn embedded_table_rich(text: &str, bold: bool) -> RichText {
-    let mut rich = if text.contains('<')
-        && !text.contains("</")
-        && !text.contains("<sub>")
-        && !text.contains("<sup>")
-        && !text.contains("<b>")
-        && !text.contains("<i>")
-    {
-        RichText::plain(text)
-    } else {
-        parse_markup(text)
-    };
+    let has_explicit_markup = text.contains("</")
+        || text.contains("<sub>")
+        || text.contains("<sup>")
+        || text.contains("<b>")
+        || text.contains("<i>")
+        || text.contains('\\')
+        || text.contains("^{")
+        || text.contains("_{");
+    let mut rich = if has_explicit_markup { parse_markup(text) } else { RichText::plain(text) };
     if bold {
         for span in &mut rich.spans {
             span.weight = SpanWeight::Bold;
@@ -1221,9 +1219,9 @@ fn resolve_embedded_grid(scene: &mut ChartScene, doc: &ProjectDocument, spec: &E
             } else {
                 scene.warnings.push(ChartWarning::new(
                     "missing_result_tab",
-                    format!("tab '{tid}' not found on result sheet '{}'; fell back to first tab", spec.sheet_id),
+                    format!("tab '{tid}' not found on result sheet '{}'; omitted embedded table", spec.sheet_id),
                 ));
-                res.tabs.first()
+                return None;
             }
         } else {
             res.tabs.first()

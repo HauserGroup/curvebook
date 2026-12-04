@@ -2,7 +2,7 @@
 
 use curvebook_doc::{AxisSpec, GraphSheet, GraphicalDataObject, GroupedArrangement, PairwiseDisplayMode, ProjectDocument};
 use curvebook_palette::Rgba8;
-use curvebook_text::{RichText, measure_text_pt, parse_markup};
+use curvebook_text::{RichText, measure_text_pt};
 
 use super::brackets_cld::{
     CldSlotMeta, ResolvedCldLabels, count_active_brackets, find_cld_bound_index, item_summary_value, resolve_brackets, resolve_cld_overlay,
@@ -59,7 +59,7 @@ pub(super) fn compile_horizontal_column_or_grouped(
     let legend_box_w = crate::scales::auto_legend_box_width_pt(&graph.spec.legend, legend_items.iter().map(|it| it.label.as_str()), doc, info_id);
     configure_plot_rect(graph, scene, has_y2, 0.0, legend_box_w);
     let has_y_title = !graph.spec.y_axis.title.trim().is_empty();
-    let max_cat_w_pt = tick_positions.iter().map(|(_, lbl)| measure_text_pt(&parse_markup(lbl), 8.0).width_pt).fold(0.0_f64, f64::max);
+    let max_cat_w_pt = tick_positions.iter().map(|(_, lbl)| measure_text_pt(&RichText::plain(lbl), 8.0).width_pt).fold(0.0_f64, f64::max);
     if max_cat_w_pt > 0.0 {
         let min_left = if has_y_title { 28.0 + max_cat_w_pt + 10.0 } else { 14.0 + max_cat_w_pt + 8.0 };
         let right = scene.plot_rect_pt.right();

@@ -2528,3 +2528,89 @@ fn cb_158_retargeting_analysis_omits_live_brackets_and_cld_with_warning_preservi
         .collect();
     assert!(!cld_texts.iter().any(|t| t == "a" || t == "b"), "stale Study B CLD letters must be omitted: {cld_texts:?}");
 }
+
+#[test]
+fn cb_062_cb_123_layout_orientation_swap_and_missing_tab_omission() {
+    use curvebook_chart::{ScenePrimitive, compile_layout};
+
+    let mut t = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap();
+    t.data_sets[0].title = String::from("Ctrl");
+    t.data_sets[1].title = String::from("Trt");
+    t.data_sets[0].cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)], vec![Cell::number(4.0)]];
+    t.data_sets[1].cells = vec![vec![Cell::number(3.0)], vec![Cell::number(4.0)], vec![Cell::number(6.0)], vec![Cell::number(7.0)]];
+    let ds = DataSheet::new(SheetId::new("col-boot"), "col-boot", TableArchetype::Column(t)).unwrap();
+    let mut session = session_with("CB-062 & CB-123", vec![ds]);
+
+    // CB-123: A4 Portrait -> orientation="landscape" swaps width/height and compiled canvas;
+    // Letter Landscape -> orientation="portrait" swaps back to portrait.
+    run_cmds(&mut session, &[("layout.create", json!({ "sheet_id": "lay-ori", "preset": "a4_portrait" }))]);
+    let init_ls = session.document().layout_sheet(&SheetId::new("lay-ori")).unwrap();
+    let init_pt = init_ls.spec.page_size_pt();
+    assert!(init_pt.height > init_pt.width, "a4_portrait starts portrait: {init_pt:?}");
+
+    run_cmds(&mut session, &[("layout.setSpec", json!({ "sheet_id": "lay-ori", "orientation": "landscape" }))]);
+    let land_ls = session.document().layout_sheet(&SheetId::new("lay-ori")).unwrap();
+    let land_pt = land_ls.spec.page_size_pt();
+    assert!(land_pt.width > land_pt.height && (land_pt.width - init_pt.height).abs() < 1e-6, "landscape must swap pt: {land_pt:?}");
+    let sc_land = compile_layout(land_ls, session.document()).unwrap();
+    assert!((sc_land.width_pt - land_pt.width).abs() < 1e-6 && (sc_land.height_pt - land_pt.height).abs() < 1e-6);
+
+    run_cmds(
+        &mut session,
+        &[
+            ("layout.setSpec", json!({ "sheet_id": "lay-ori", "preset": "letter_landscape" })),
+            ("layout.setSpec", json!({ "sheet_id": "lay-ori", "orientation": "portrait" })),
+        ],
+    );
+    let port_ls = session.document().layout_sheet(&SheetId::new("lay-ori")).unwrap();
+    let port_pt = port_ls.spec.page_size_pt();
+    assert!((port_pt.width - 612.0).abs() < 0.5 && (port_pt.height - 792.0).abs() < 0.5, "letter portrait expected 612x792: {port_pt:?}");
+
+    // CB-062: Embed `bootstrap-ci` tab in layout, disable bootstrap via `analysis.updateParams`,
+    // then verify layout scene never substitutes the summary t-test tab.
+    run_cmds(
+        &mut session,
+        &[
+            (
+                "stats.run",
+                json!({
+                    "sheet_id": "res-boot",
+                    "source_sheet_id": "col-boot",
+                    "kind": "unpaired_t",
+                    "bootstrap_ci": { "method": "percentile", "resamples": 200, "seed": 7 }
+                }),
+            ),
+            (
+                "layout.addPanel",
+                json!({
+                    "sheet_id": "lay-ori",
+                    "panel_id": "tbl-boot",
+                    "kind": "live_table",
+                    "source_sheet_id": "res-boot",
+                    "tab_id": "bootstrap-ci",
+                    "bounds_pt": [40.0, 40.0, 320.0, 140.0]
+                }),
+            ),
+        ],
+    );
+    let ls_before = session.document().layout_sheet(&SheetId::new("lay-ori")).unwrap();
+    let sc_before = compile_layout(ls_before, session.document()).unwrap();
+    assert!(sc_before.warnings.is_empty(), "bootstrap-ci tab should resolve cleanly: {:?}", sc_before.warnings);
+
+    run_cmds(&mut session, &[("analysis.updateParams", json!({ "sheet_id": "res-boot", "bootstrap_ci": null }))]);
+    let ls_after = session.document().layout_sheet(&SheetId::new("lay-ori")).unwrap();
+    let sc_after = compile_layout(ls_after, session.document()).unwrap();
+    assert!(sc_after.warnings.iter().any(|w| w.code == "missing_result_tab"), "warnings: {:?}", sc_after.warnings);
+    let after_texts: Vec<String> = sc_after
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !after_texts.iter().any(|t| t.contains("P value") || t.contains("Unpaired")),
+        "missing bootstrap-ci tab must NOT show ordinary t-test table in layout: {after_texts:?}"
+    );
+}

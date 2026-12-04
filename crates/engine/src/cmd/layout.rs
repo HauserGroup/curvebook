@@ -935,7 +935,17 @@ fn apply_layout_spec_fields(spec: &mut LayoutSpec, fields: &LayoutSpecFieldsPara
         spec.height = h;
     }
     if let Some(ref ori) = fields.orientation {
-        spec.orientation = parse_page_orientation(ori)?;
+        let parsed = parse_page_orientation(ori)?;
+        spec.orientation = parsed;
+        if fields.width.is_none() && fields.height.is_none() {
+            let should_swap = match parsed {
+                PageOrientation::Portrait => spec.width > spec.height,
+                PageOrientation::Landscape => spec.height > spec.width,
+            };
+            if should_swap {
+                std::mem::swap(&mut spec.width, &mut spec.height);
+            }
+        }
     }
     match &fields.grid_template {
         None => {}

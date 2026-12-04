@@ -238,7 +238,7 @@ fn parse_segment(input: &str, state: &mut StyleState, spans: &mut Vec<RichSpan>,
         }
 
         if (ch == '^' || ch == '_')
-            && let Some((consumed, next_prev)) = handle_script_marker(rest, ch, state, spans, depth)
+            && let Some((consumed, next_prev)) = handle_script_marker(input.get(..idx).unwrap_or(""), prev_char, rest, ch, state, spans, depth)
         {
             idx += consumed;
             prev_char = next_prev;
@@ -586,7 +586,41 @@ fn find_closing_star_run(s: &str, needed: usize, exact: bool) -> Option<usize> {
     None
 }
 
-fn handle_script_marker(rest: &str, marker: char, state: &StyleState, spans: &mut Vec<RichSpan>, depth: usize) -> Option<(usize, Option<char>)> {
+fn bare_subscript_allowed(prefix: &str, prev_char: Option<char>, token: &str, after_token: &str) -> bool {
+    if after_token.starts_with('_') {
+        return false;
+    }
+    let rev_word: String = prefix.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+    if rev_word.is_empty() {
+        return matches!(prev_char, Some('}' | ')' | ']'));
+    }
+    if rev_word.contains('_') {
+        return false;
+    }
+    let word: String = rev_word.chars().rev().collect();
+    if word.chars().count() == 1 {
+        return true;
+    }
+    let token_starts_digit = token.chars().next().is_some_and(|c| c.is_ascii_digit());
+    if word == "pK" && matches!(token, "a" | "b") {
+        return true;
+    }
+    token_starts_digit
+        && matches!(
+            word.as_str(),
+            "EC" | "IC" | "LD" | "LC" | "GI" | "ED" | "CO" | "SO" | "NO" | "NH" | "PO" | "Ca" | "Mg" | "Fe" | "Na" | "Zn" | "Cu" | "Mn" | "Al"
+        )
+}
+
+fn handle_script_marker(
+    prefix: &str,
+    prev_char: Option<char>,
+    rest: &str,
+    marker: char,
+    state: &StyleState,
+    spans: &mut Vec<RichSpan>,
+    depth: usize,
+) -> Option<(usize, Option<char>)> {
     let target_script = if marker == '^' { SpanScript::Superscript } else { SpanScript::Subscript };
     let after = rest.get(1..)?;
     let first = after.chars().next()?;
@@ -608,34 +642,58 @@ fn handle_script_marker(rest: &str, marker: char, state: &StyleState, spans: &mu
         return None;
     }
 
-    let token_len = scan_script_token(after)?;
+    let token_len = scan_script_token(after, marker)?;
     let token = after.get(..token_len)?;
+    let after_token = after.get(token_len..).unwrap_or("");
+    if marker == '_' && !state.in_math && !bare_subscript_allowed(prefix, prev_char, token, after_token) {
+        return None;
+    }
     let script_state = state.with_script(target_script);
     push_styled(spans, token, &script_state);
     Some((1 + token_len, token.chars().last()))
 }
 
-fn scan_script_token(after: &str) -> Option<usize> {
+fn scan_script_token(after: &str, marker: char) -> Option<usize> {
     let mut chars = after.char_indices();
     let (_, first) = chars.next()?;
 
-    let mut end = if first == '-' || first == '\u{2212}' {
+    let (mut end, numeric_token) = if first == '-' || first == '\u{2212}' {
         let (_, second) = chars.next()?;
         if !second.is_alphanumeric() {
             return None;
         }
-        first.len_utf8() + second.len_utf8()
+        (first.len_utf8() + second.len_utf8(), second.is_ascii_digit())
+    } else if first.is_ascii_digit() {
+        (first.len_utf8(), true)
     } else if first.is_alphanumeric() {
-        first.len_utf8()
+        (first.len_utf8(), false)
     } else {
         return None;
     };
 
-    for (_, ch) in chars {
-        if ch.is_alphanumeric() {
-            end += ch.len_utf8();
-        } else {
-            break;
+    if numeric_token {
+        for (_, ch) in chars {
+            if ch.is_ascii_digit() {
+                end += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if marker == '^'
+            && let Some(tail) = after.get(end..)
+            && let Some(sign) = tail.chars().next()
+            && matches!(sign, '+' | '-' | '\u{2212}')
+            && tail.get(sign.len_utf8()..).and_then(|s| s.chars().next()).is_none_or(|c| !c.is_alphanumeric())
+        {
+            end += sign.len_utf8();
+        }
+    } else {
+        for (_, ch) in chars {
+            if ch.is_alphanumeric() {
+                end += ch.len_utf8();
+            } else {
+                break;
+            }
         }
     }
     Some(end)

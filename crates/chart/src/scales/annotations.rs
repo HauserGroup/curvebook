@@ -214,7 +214,11 @@ pub(crate) fn render_legend_with_placement(
     let mut max_text_w = 12.0_f64;
     for entry in entries {
         let expanded = resolve_template_hooks_with_info(&entry.label, doc, info_id);
-        let rich = parse_markup(&expanded);
+        let rich = if expanded.contains('<') || expanded.contains('\\') || expanded.contains("^{") || expanded.contains("_{") {
+            parse_markup(&expanded)
+        } else {
+            curvebook_text::RichText::plain(&expanded)
+        };
         max_text_w = max_text_w.max(measure_text_pt(&rich, font_size).width_pt);
         parsed_labels.push(rich);
     }
