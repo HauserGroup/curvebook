@@ -506,6 +506,8 @@ fn dispatch_ui_split_toggle(app: &mut UiApp, params: &Value) -> Result<Value, St
             if let Some(graph_id) = s.as_ref().filter(|id| doc.graph_sheet(id).is_some()) {
                 app.split.inspector_target_sheet_id = Some(graph_id.clone());
                 app.split.inspector_pinned = true;
+                app.nav.inspector_open = true;
+                app.egui_views.trailing_collapsed_rail = false;
             }
         } else if !is_swap && auto_pin_graph_opt == Some(false) {
             app.split.inspector_pinned = false;
@@ -835,6 +837,8 @@ fn dispatch_ui_open_formula_bar(app: &mut UiApp, params: &Value) -> Result<Value
     }
 
     app.focus_widget_id = Some(String::from("formula_bar.input"));
+    app.nav.inspector_open = true;
+    app.egui_views.trailing_collapsed_rail = false;
 
     Ok(json!({
         "sheet_id": ds_id.as_str(),

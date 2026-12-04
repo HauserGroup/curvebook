@@ -650,7 +650,8 @@ fn pairwise_one_click_cld_undo_repeat_style_and_zero_sig_prompt() {
     }
     doc.active_sheet_id = Some(res_id.clone());
 
-    let app = UiApp::from_session(Session::from_document(doc));
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    app.egui_views.trailing_collapsed_rail = false;
     let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, metrics);
 
     // (a) CLD-only promotion + bracket add from ResultSheet link bar reverses in ONE Undo.
@@ -709,7 +710,9 @@ fn pairwise_one_click_cld_undo_repeat_style_and_zero_sig_prompt() {
         cmp.significant = false;
     }
     doc_ns.active_sheet_id = Some(res_id.clone());
-    let mut h_ns = crate::human_wf_common::EguiWfHarness::from_app(UiApp::from_session(Session::from_document(doc_ns)), metrics);
+    let mut app_ns = UiApp::from_session(Session::from_document(doc_ns));
+    app_ns.egui_views.trailing_collapsed_rail = false;
+    let mut h_ns = crate::human_wf_common::EguiWfHarness::from_app(app_ns, metrics);
 
     // Result link bar: clicking Add Brackets to Graph does NOT add ns brackets; surfaces Show all pairs (ns).
     h_ns.click("result.add_brackets_to_graph").unwrap();

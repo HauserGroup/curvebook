@@ -252,6 +252,7 @@ fn excluded_source_indicator_parity_across_result_sheet_table_inspector_and_undo
     doc.active_sheet_id = Some(ds_id.clone());
 
     let mut app = UiApp::from_session(Session::from_document(doc));
+    app.egui_views.trailing_collapsed_rail = false;
     // Run TwoGroupComparison (analyzes columns 0 and 1 by default; ignores column 2).
     let _ = app.execute_command("analysis.run", json!({ "source_sheet_id": ds_id.as_str(), "kind": "unpaired_t" })).unwrap();
     let res_id = app.document().result_sheets[0].id.clone();

@@ -375,7 +375,7 @@ impl Tokens {
 
         style.spacing.scroll = self.platform_scroll_style();
         style.spacing.interact_size.y = self.metrics.min_hit_target_pt;
-        style.spacing.tooltip_width = 320.0;
+        style.spacing.tooltip_width = 280.0;
         style.interaction.tooltip_delay = 0.45;
     }
 
@@ -568,7 +568,7 @@ mod tests {
         assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_host(true), 38.0);
         assert_eq!(LayoutMetrics::CANONICAL.top_chrome_height_for_host(false), 66.0);
         assert_eq!(LayoutMetrics::CANONICAL.status_bar_height(), 26.0);
-        assert_eq!(LayoutMetrics::CANONICAL.grid_header_total_height(), 72.0);
+        assert_eq!(LayoutMetrics::CANONICAL.grid_header_total_height(), 48.0);
         assert_eq!(ScientificPaletteTokens::okabe_ito_series().len(), 8);
         assert_eq!(ScientificPaletteTokens::viridis_stops().len(), 17);
         assert_eq!(ScientificPaletteTokens::cividis_stops().len(), 17);
@@ -625,7 +625,7 @@ mod tests {
         let mut style = egui::Style::default();
         t.configure_style(&mut style);
         assert!((style.interaction.tooltip_delay - 0.45).abs() <= f32::EPSILON);
-        assert!((style.spacing.tooltip_width - 320.0).abs() <= f32::EPSILON);
+        assert!((style.spacing.tooltip_width - 280.0).abs() <= f32::EPSILON);
         assert!(style.visuals.popup_shadow.color.a() > 0);
     }
 

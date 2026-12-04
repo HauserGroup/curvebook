@@ -14,8 +14,8 @@ use crate::dialogs_canvas::{AssumptionDiagnosticBanner, ResultSheetViewState, bu
 use crate::egui_shell::sheet_find_bar::ResultFindMatchKind;
 use crate::egui_shell::ui_kit::{
     ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, StatusBadgeCue, StatusBadgeSpec, StatusBadgeTone, TooltipSpec,
-    action_menu_popup, egui_button, ghost_button, paint_dashed_rect_stroke, paint_status_badge_in_rect, show_tooltip, show_tooltip_for_control,
-    status_badge, underline_tab_button,
+    action_menu_popup, egui_button, ghost_button, paint_dashed_rect_stroke, paint_status_badge_in_rect, show_domain_tooltip, show_tooltip,
+    show_tooltip_for_control, status_badge, underline_tab_button,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -2765,7 +2765,7 @@ fn diagnostic_metric_summary(locale: &str, label: &str) -> Option<&'static str> 
     }
     let lower = trimmed.to_ascii_lowercase();
     if lower.contains("hougaard") || lower.contains("|g1|") {
-        Some(tr_or_fallback(locale, "results.diag.hougaard.summary", "Curvature skewness: |g1| < 0.1 linear; > 1.0 symmetric CI unreliable"))
+        Some(tr_or_fallback(locale, "results.diag.hougaard.summary", "Curvature |g1|: < 0.1 linear; > 1.0 skewed"))
     } else if lower == "dependency" || lower == "parameter dependency" {
         Some(tr_or_fallback(locale, "results.diag.dependency.summary", "Parameter collinearity (0 to 1): > 0.99 signals redundant parameters"))
     } else if lower == "sy.x" {
@@ -2858,13 +2858,12 @@ fn render_result_table_header(
         let diag_tip = diagnostic_metric_summary(tokens.locale, display_h);
         if h_elided || diag_tip.is_some() {
             let hdr_resp = ui.interact(cell_vis, egui::Id::unique(("res_hdr", tab.id.as_str(), c_idx)), Sense::hover());
-            let _ = show_tooltip_for_control(
-                &hdr_resp,
-                tokens,
-                display_h,
-                h_elided,
-                TooltipSpec { title: display_h, shortcut: None, summary: diag_tip, disabled_reason: None },
-            );
+            let spec = TooltipSpec { title: display_h, shortcut: None, summary: diag_tip, disabled_reason: None };
+            let _ = if diag_tip.is_some() {
+                show_domain_tooltip(&hdr_resp, tokens, display_h, h_elided, spec)
+            } else {
+                show_tooltip_for_control(&hdr_resp, tokens, display_h, h_elided, spec)
+            };
         }
     }
 }
@@ -3044,13 +3043,12 @@ fn render_result_data_row(
         let stub_diag_tip = diagnostic_metric_summary(tokens.locale, row_lbl);
         if (stub_elided || stub_diag_tip.is_some()) && !row_lbl.is_empty() {
             let stub_resp = ui.interact(stub_vis, egui::Id::unique(("res_stub", rs.id.as_str(), active_tab_idx, r_idx)), Sense::hover());
-            let _ = show_tooltip_for_control(
-                &stub_resp,
-                tokens,
-                row_lbl,
-                stub_elided,
-                TooltipSpec { title: row_lbl, shortcut: None, summary: stub_diag_tip, disabled_reason: None },
-            );
+            let spec = TooltipSpec { title: row_lbl, shortcut: None, summary: stub_diag_tip, disabled_reason: None };
+            let _ = if stub_diag_tip.is_some() {
+                show_domain_tooltip(&stub_resp, tokens, row_lbl, stub_elided, spec)
+            } else {
+                show_tooltip_for_control(&stub_resp, tokens, row_lbl, stub_elided, spec)
+            };
         }
     }
 

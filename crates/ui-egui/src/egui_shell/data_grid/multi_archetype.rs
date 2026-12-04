@@ -1474,6 +1474,8 @@ fn render_col_header_context_menu_popup(
     let sort_enabled = disabled_reason.is_none();
     let sort_asc_lbl = tr(mctx.locale, "grid.col_hdr.sort_asc");
     let sort_desc_lbl = tr(mctx.locale, "grid.col_hdr.sort_desc");
+    let row_titles_lbl = tr(mctx.locale, "cmd.ui.view.rowTitles.toggle");
+    let row_titles_shown = !mctx.geom.row_titles_collapsed;
 
     let entries = [
         ActionMenuEntry::Header(header_label),
@@ -1490,6 +1492,13 @@ fn render_col_header_context_menu_popup(
                 .enabled(sort_enabled)
                 .disabled_reason(disabled_reason),
         ),
+        ActionMenuEntry::Separator,
+        ActionMenuEntry::Item(
+            ActionMenuItem::menu_item("grid.col_hdr.toggle_row_titles", row_titles_lbl)
+                .command_id(Some("ui.view.rowTitles.toggle"))
+                .icon(Some(super::super::ui_kit::ActionMenuIcon::Check(row_titles_shown)))
+                .selected(row_titles_shown),
+        ),
     ];
 
     let out = action_menu_popup(
@@ -1501,37 +1510,43 @@ fn render_col_header_context_menu_popup(
     );
 
     let mut close_menu = false;
-    if let Some(hit) = out.clicked_entry
-        && sort_enabled
-        && let Some(direction) = match hit {
-            2 => Some("asc"),
-            3 => Some("desc"),
-            _ => None,
-        }
-    {
-        let mut params = serde_json::Map::new();
-        params.insert(String::from("sheet_id"), json!(ds.id.as_str()));
-        match target {
-            ColHeaderSortTarget::X { subcol } => {
-                params.insert(String::from("by"), json!("x"));
-                if let Some(sc) = subcol {
-                    params.insert(String::from("subcol"), json!(sc));
+    if let Some(hit) = out.clicked_entry {
+        if hit == 5 {
+            let next = !mctx.geom.row_titles_collapsed;
+            fstate.state.row_titles_collapsed = next;
+            intents.push(UiIntent::SetRowTitlesCollapsed { collapsed: next });
+            close_menu = true;
+        } else if sort_enabled
+            && let Some(direction) = match hit {
+                2 => Some("asc"),
+                3 => Some("desc"),
+                _ => None,
+            }
+        {
+            let mut params = serde_json::Map::new();
+            params.insert(String::from("sheet_id"), json!(ds.id.as_str()));
+            match target {
+                ColHeaderSortTarget::X { subcol } => {
+                    params.insert(String::from("by"), json!("x"));
+                    if let Some(sc) = subcol {
+                        params.insert(String::from("subcol"), json!(sc));
+                    }
+                }
+                ColHeaderSortTarget::RowTitle => {
+                    params.insert(String::from("by"), json!("row_title"));
+                }
+                ColHeaderSortTarget::Column { col, subcol } => {
+                    params.insert(String::from("by"), json!("column"));
+                    params.insert(String::from("col"), json!(col));
+                    if let Some(sc) = subcol {
+                        params.insert(String::from("subcol"), json!(sc));
+                    }
                 }
             }
-            ColHeaderSortTarget::RowTitle => {
-                params.insert(String::from("by"), json!("row_title"));
-            }
-            ColHeaderSortTarget::Column { col, subcol } => {
-                params.insert(String::from("by"), json!("column"));
-                params.insert(String::from("col"), json!(col));
-                if let Some(sc) = subcol {
-                    params.insert(String::from("subcol"), json!(sc));
-                }
-            }
+            params.insert(String::from("direction"), json!(direction));
+            intents.push_engine("table.sortRows", serde_json::Value::Object(params));
+            close_menu = true;
         }
-        params.insert(String::from("direction"), json!(direction));
-        intents.push_engine("table.sortRows", serde_json::Value::Object(params));
-        close_menu = true;
     }
 
     if close_menu || out.dismissed {

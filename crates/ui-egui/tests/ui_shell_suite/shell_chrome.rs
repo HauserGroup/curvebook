@@ -159,6 +159,7 @@ fn seed_xy_row_titled_app() -> Result<UiApp, String> {
         .with_active_sheet("ds-xy")
         .into_app();
     exec(&mut app, "table.setRowTitles", json!({ "sheet_id": "ds-xy", "titles": ["Control", "Low Dose", "High Dose"] }))?;
+    app.egui_views.trailing_collapsed_rail = false;
     app.sync_views();
     Ok(app)
 }
@@ -401,8 +402,11 @@ fn top_chrome_tier2_adaptive_strips_all_sheet_contexts_and_overflow_menu() -> Te
     let cmds = [("graph.create", json!({ "sheet_id": "gs-col", "data_sheet_id": "ds-col" })), ("sheet.select", json!({ "sheet_id": "gs-col" }))];
     exec_all(&mut driver.state_mut().app, &cmds)?;
     driver.run_settled();
-    // R27.3: Toolbar Format is hidden while the expanded Graph Inspector shows formatting for the active graph.
-    assert_present(&driver, &["toolbar.graph_type", "toolbar.export_figure"], "graph");
+    // R27.3 + I4.6: Toolbar Format stays visible while Inspector starts collapsed, then hides once expanded.
+    assert_present(&driver, &["toolbar.graph_type", "toolbar.format", "toolbar.export_figure"], "graph_collapsed");
+    assert_absent(&driver, &["toolbar.axes", "toolbar.format_graph", "toolbar.export_svg"], "graph_collapsed");
+    driver.state_mut().app.egui_views.trailing_collapsed_rail = false;
+    driver.run_settled();
     assert_absent(&driver, &["toolbar.format", "toolbar.axes", "toolbar.format_graph", "toolbar.export_svg"], "graph");
     if let Some(info_id) = driver.state().app.document().info_sheets.first().map(|s| s.id.as_str().to_owned()) {
         let _ = driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": info_id }));
@@ -452,7 +456,7 @@ fn top_chrome_split_presets_and_reset_workspace() -> TestRes {
     driver.state_mut().app.apply_workspace_layout_preferences(custom_prefs);
     driver.run_settled();
     let app = &driver.state().app;
-    assert!(app.family_open && app.egui_views.leading_collapsed_rail && app.egui_views.trailing_collapsed_rail);
+    assert!(app.family_open && app.egui_views.leading_collapsed_rail && !app.egui_views.trailing_collapsed_rail);
     driver.click_widget_id("menu.view")?;
     assert!(!has_widget(&driver, "menu.ui.workspacePreset.set"));
     let reset_entry = settled_widget(&driver, "menu.ui.workspace.reset")?;
@@ -658,11 +662,12 @@ fn r20_21_command_tooltips_render_summary_only_and_preserve_beginner_in_metadata
     let nt = driver.visible_tooltip_texts();
     assert!(nt.iter().any(|t| t == new_tip.summary) && !nt.iter().any(|t| t.contains(new_tip.beginner)));
     driver.click_widget_id("menu.insert")?;
-    for (wid, tip) in [("menu.layout.create", &lay_tip), ("menu.sheet.createData", &new_tip)] {
-        driver.hover_widget_id(wid)?;
-        let tips = driver.visible_tooltip_texts();
-        assert!(tips.iter().any(|t| t == tip.summary) && !tips.iter().any(|t| t.contains(tip.beginner)), "{wid}: {tips:?}");
-    }
+    // Shortcutted menu items show a compact tooltip without beginner copy; full-word items with no shortcut stay clean.
+    driver.hover_widget_id("menu.layout.create")?;
+    assert!(driver.visible_tooltip_texts().is_empty(), "menu.layout.create should omit redundant prose");
+    driver.hover_widget_id("menu.sheet.createData")?;
+    let new_tips = driver.visible_tooltip_texts();
+    assert!(!new_tips.iter().any(|t| t.contains(new_tip.beginner)), "menu.sheet.createData: {new_tips:?}");
     Ok(())
 }
 
@@ -2318,7 +2323,9 @@ fn r15_4_r10_23_egui_pane_toggle_shortcuts_and_rtl_hidpi() -> TestRes {
     assert!(driver.state().views.leading_collapsed_rail && !has_widget(&driver, "nav.search_input"));
     driver.press_egui_key(Key::B, Modifiers::CTRL);
     assert!(!driver.state().views.leading_collapsed_rail && has_widget(&driver, "nav.search_input"));
-    assert!(!driver.state().views.trailing_collapsed_rail);
+    assert!(driver.state().views.trailing_collapsed_rail);
+    driver.press_egui_key(Key::I, ctrl_s);
+    assert!(!driver.state().views.trailing_collapsed_rail && driver.state().trailing_rect_pt.ok_or("expanded trail")?.width() >= 200.0);
     driver.press_egui_key(Key::I, cmd_s);
     assert!(driver.state().views.trailing_collapsed_rail && driver.state().trailing_rect_pt.ok_or("collapsed trail")?.width() <= 38.0);
     driver.press_egui_key(Key::I, ctrl_s);
@@ -2341,7 +2348,9 @@ fn r15_4_r10_23_egui_pane_toggle_shortcuts_and_rtl_hidpi() -> TestRes {
 
 #[test]
 fn r15_4_r10_23_egui_portfolio_gallery_f6_cycling_and_quick_stats_footer() -> TestRes {
-    let mut driver = make_shell_driver(build_r10_23_column_and_nav_app(), ViewportMetrics::new(1280.0, 720.0, 1.0));
+    let mut app = build_r10_23_column_and_nav_app();
+    app.egui_views.trailing_collapsed_rail = false;
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 720.0, 1.0));
     assert!(!has_widget(&driver, "status.section.gallery"));
     click_seq(&mut driver, &["menu.view", "menu.ui.gallery.toggle"])?;
     assert!(driver.state().app.nav.gallery.open);
@@ -2851,6 +2860,7 @@ fn fa_sec16_04_delete_confirm_coexists_with_arbiter_and_dialog_snapshot_unifies_
 fn fa_sec16_05_rtl_mirrors_leading_trailing_docks_and_splitters() -> TestRes {
     let mut app = make_sec16_xy_project()?;
     assert_eq!(app.set_locale("ar"), "ar");
+    app.egui_views.trailing_collapsed_rail = false;
     app.sync_views();
     let mut driver = make_merge_driver(app, 1280.0, 760.0);
     let layout = driver.state().views.last_shell_layout.ok_or("missing shell layout")?;
@@ -3115,6 +3125,7 @@ fn build_r10_23_workspace() -> UiApp {
         .select_in_navigator("xy-1")
         .into_app();
     (app.nav.welcome.open, app.egui_views.launcher_open) = (false, false);
+    app.egui_views.trailing_collapsed_rail = false;
     app.sync_views();
     app
 }
@@ -3368,5 +3379,77 @@ fn r10_42_ordinary_copy_uses_slide_bundle_and_retires_copy_for_slides() -> TestR
         direct_clip.captured_bundles().last().map(|b| b.dpi),
     );
     assert_eq!(got, (Some("graph-1"), Some(150), Some("edit.copy"), Some(150)));
+    Ok(())
+}
+
+#[test]
+fn r29_8_compact_tooltips_width_single_line_and_never_cover_header() -> TestRes {
+    let mut app = build_r10_23_workspace();
+    app.split.enabled = true;
+    app.split.primary_sheet_id = Some(SheetId::from("xy-1"));
+    app.split.secondary_sheet_id = Some(SheetId::from("graph-1"));
+    app.sync_views();
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 800.0, 1.0));
+
+    // Helper: bounding rect of the rendered floating tooltip card containing `needle` text (`y >= min_y`).
+    let tooltip_card_rect = |d: &EguiHumanPathDriver<'_, ShellTestState>, needle: &str, min_y: f32| -> Option<egui::Rect> {
+        let mut hit_pt = None;
+        let mut hit_clip = egui::Rect::NOTHING;
+        fn find_text(shape: &egui::Shape, needle: &str, min_y: f32, out: &mut Option<egui::Pos2>) {
+            match shape {
+                egui::Shape::Text(t) if t.pos.y >= min_y && t.galley.text().contains(needle) => *out = Some(t.pos),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| find_text(s, needle, min_y, out)),
+                _ => {}
+            }
+        }
+        for cs in d.clipped_shapes().iter().rev() {
+            find_text(&cs.shape, needle, min_y, &mut hit_pt);
+            if hit_pt.is_some() {
+                hit_clip = cs.clip_rect;
+                break;
+            }
+        }
+        let pt = hit_pt?;
+        let mut best: Option<egui::Rect> = None;
+        fn find_rect(shape: &egui::Shape, pt: egui::Pos2, min_y: f32, best: &mut Option<egui::Rect>) {
+            match shape {
+                egui::Shape::Rect(r)
+                    if r.fill != egui::Color32::TRANSPARENT
+                        && r.rect.top() >= min_y - 12.0
+                        && r.rect.contains(pt)
+                        && r.rect.height() < 160.0
+                        && r.rect.width() >= 20.0 =>
+                {
+                    if best.is_none_or(|b| r.rect.area() < b.area()) {
+                        *best = Some(r.rect);
+                    }
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| find_rect(s, pt, min_y, best)),
+                _ => {}
+            }
+        }
+        for cs in d.clipped_shapes().iter().filter(|c| c.clip_rect == hit_clip) {
+            find_rect(&cs.shape, pt, min_y, &mut best);
+        }
+        best
+    };
+
+    // 1. Icon-only toolbar button shows compact card <= 280 pt wide.
+    let cmd_rect = driver.frame_meta().find_by_widget_id("toolbar.command_palette").ok_or("missing toolbar.command_palette")?.clipped_rect;
+    driver.hover_widget_id("toolbar.command_palette")?;
+    let pal_tips = driver.visible_tooltip_texts();
+    assert!(!pal_tips.is_empty());
+    let pal_card = tooltip_card_rect(&driver, &pal_tips[0], cmd_rect.bottom() - 2.0).ok_or("missing command_palette tooltip card")?;
+    assert!(pal_card.width() <= 280.5, "tooltip width exceeded 280 pt: {pal_card:?}");
+
+    // 2. Hovering a control inside a split-pane header anchors tooltip strictly below its 32 pt header rect.
+    let hdr_rect = driver.frame_meta().find_by_widget_id("split.header.primary").ok_or("missing split.header.primary")?.clipped_rect;
+    assert!((hdr_rect.height() - 32.0).abs() <= 0.1);
+    driver.hover_widget_id("split.header.archetype.primary")?;
+    let arch_tips = driver.visible_tooltip_texts();
+    assert!(!arch_tips.is_empty(), "expected archetype badge tooltip on pane header");
+    let arch_card = tooltip_card_rect(&driver, &arch_tips[0], hdr_rect.bottom() - 2.0).ok_or("missing header archetype tooltip card")?;
+    assert!(arch_card.width() <= 280.5, "header tooltip exceeded 280 pt: {arch_card:?}");
+    assert!(arch_card.top() >= hdr_rect.bottom() - 0.5, "tooltip {arch_card:?} covered pane header {hdr_rect:?}");
     Ok(())
 }

@@ -372,11 +372,9 @@ All footer controls render as quiet, borderless **Ghost Actions** on the backdro
 
 ```text
 +--------+------------+----------+--------------------+--------------------+
-| [XY v] | Row Titles |    X     |      Group A       |      Group B       |  Tier 1: Corner Archetype Trigger & Super-Column IDs
-|--------+------------+----------+--------------------+--------------------|
-|   #    | Sample ID  | Dose(uM) |      Vehicle       |     Compound 7     |  Tier 2: Editable Column / Factor Titles [<||>]
+|   #    | Row Titles | Dose(uM) |      Vehicle       |     Compound 7     |  Tier 1: Editable Column / Group Titles
 |--------+------------+----------+------+------+------+------+------+------|
-|        |            |    X     |  Y1  |  Y2  |  Y3  |  Y1  |  Y2  |  Y3  |  Tier 3: Subcolumn Roles (or MV Variable Type Strip)
+|        |            |    X     |  Y1  |  Y2  |  Y3  |  Y1  |  Y2  |  Y3  |  Tier 2: Subcolumn Roles / MV Type Strip (when present)
 +========+============+==========+======+======+======+======+======+======+
 |   1    | Well A01   |    0.01  | 98.4 | 97.1 | 99.0 | 96.2 | 95.8 |      |
 |   2    | Well A02   |    0.10  | 97.9 |101.2*| 98.1 | 74.5 | 71.0 | 73.2 |  *101.2* = Italic + Strikethrough + Exclusion Tag
@@ -386,11 +384,10 @@ All footer controls render as quiet, borderless **Ghost Actions** on the backdro
 - **Performance, Unified Split Rendering & Scrolling Contract:**
   - Only visible `(row, flat_subcol)` cells are formatted and emitted into the UI tree (`<= 16.67 ms` 60-fps budget verified at `1,000 × 1,000 = 1,000,000` cells); inline `TextEdit` changes buffer locally and commit once via `Session::execute` on `Enter`, `Tab`, or focus loss using the pane's explicit `sheet_id` to preserve exact undo and `ops.journal` parity.
   - **Unified Single & Split Renderer:** Both single-sheet and split-comparison panes render this identical virtualized contiguous spreadsheet parameterized by explicit `sheet_id` with independent per-pane scroll and selection state—retiring button-based split preview fallbacks (`render_split_non_column_preview`, `render_split_column_sheet_preview`).
-  - Two-axis independent scrollbars (`ScrollAxes::Both`, overflow-only muted bars); frozen top 3-tier header band and frozen leading `#` (`48 px`) + collapsible/resizable `Row Titles` (`112 px` default, `34 px` collapsed) columns.
-- **R29 target: at most two header tiers** ([`design-language.md` §7 Data grid](../design-language.md#7-standard-controls-and-states)). Tier 1 holds the editable column or group title; Tier 2 holds subcolumn labels (or, for `MultipleVariables`, the role chips) and appears only when a column has replicates or roles to show. The archetype trigger moves from the grid corner to the pane header, and the row-title collapse toggle (`<|>`) moves to the header context menu. Selecting cells highlights the cells and the matching row and column headers, never a whole column body. The diagram above shows the shipped three-tier header until `R29.8` lands.
-- **Top-Left Corner Schema Button:** Displays the current archetype in uppercase (`XY`, `COL`, `GRP`, `MV`, …; never mixed-case `"Xy"`) and opens `Format Data Table` / `Convert Table Archetype` (with live mapping preview and lossy-conversion warning).
-- **Multivariable Tier-3 Type & Role Header Strip:**
-  - When `TableArchetype::MultipleVariables` is active, Tier 3 renders per-column interactive **Role Chips**:
+  - Two-axis independent scrollbars (`ScrollAxes::Both`, overflow-only muted bars); frozen top 2-tier header band (`R29.8`: Tier 1 editable column or group titles; Tier 2 subcolumn labels or `MultipleVariables` role chips, omitted when no replicates or roles exist) and frozen leading `#` (`48 px`) + collapsible/resizable `Row Titles` (`112 px` default, `34 px` collapsed, toggled via the header context menu) columns.
+- **Two-tier grid header & selection highlight (`R29.8`):** Tier 1 holds the editable column or group title; Tier 2 holds subcolumn labels (or, for `MultipleVariables`, the role chips) and appears only when a column has replicates or roles to show. The archetype badge trigger (`XY`, `COL`, `GRP`, `MV`, …) lives in the split-pane header (`render_split_pane_header`) alongside the top toolbar **Table Format…** control (`toolbar.convert_archetype`), and the row-title toggle lives in the grid header context menu (`popup.grid.col_hdr_ctx`). Selecting cells highlights only the selected cells and the matching row and column headers, never whole column bodies.
+- **Multivariable Tier-2 Type & Role Header Strip:**
+  - When `TableArchetype::MultipleVariables` is active, Tier 2 renders per-column interactive **Role Chips**:
     - `Auto` (infers `Continuous` when numeric, automatically switching to `Categorical` when text tokens are entered),
     - `NUM` (`Continuous` distribution icon),
     - `CAT` (`Categorical` bar icon),
@@ -670,7 +667,7 @@ Includes cross-jump buttons (`Change Graph Type`, `Format Axes`) plus `Cancel`, 
 | `dock.inspector_w` | `280 pt` (`220–420 pt`) | Narrows to `220 pt` before collapsing to `36 pt` rail (§2.3) |
 | `split.center_preferred_w` / `min_horizontal_w` | `760 pt` / `720 pt` | Computed against settled logical center area: `760 pt` drives dock narrowing/collapse; `720–759 pt` accepted as compact horizontal band; `< 720 pt` switches vertical when height `>= 520 pt`; `< 720 × 520 pt` uses single-pane header flip (§2.3) |
 | `dock.splitter_w` | `4 pt` (`8 pt` hit slop) | Backdrop gutter between cards: nothing painted at rest, `1 pt` `divider` on hover, accent while dragging; `divider` at rest in `HighContrast` ([`design-language.md` V4.5](../design-language.md#4-spacing-metrics-and-target-sizes)) |
-| `grid.row_h` / `header_h` | `24 pt` / `24+24+24 pt` | Default cells (`24 × 48+ pt`) and standalone controls (`>= 24 × 24 pt`; `>= 28 × 28 pt` on toolbars) map `1.0` logical `pt` at `1.0x` `ui_scale` to `1 CSS px` per WCAG 2.2 SC 2.5.8 by WCAG2ICT analogy (§9.4) |
+| `grid.row_h` / `header_h` | `24 pt` / `24+24 pt` | Default cells (`24 × 48+ pt`) and standalone controls (`>= 24 × 24 pt`; `>= 28 × 28 pt` on toolbars) map `1.0` logical `pt` at `1.0x` `ui_scale` to `1 CSS px` per WCAG 2.2 SC 2.5.8 by WCAG2ICT analogy (§9.4); Tier 2 (`+24 pt`) appears only when replicates or roles exist |
 | `scroll.bar_thickness` | `10 pt` (`12 pt` hover) | Overflow-only muted gutter alongside content—**scrollbars must never overlap controls or row badges** |
 | `font.ui_body` / `ui_small` | `13 pt` / `11.5 pt` | System SFNT proportional family discovered via `fontdb` (`memmap` off) + CJK/deterministic SFNT symbol fallback chain (zero bundled font binaries; RTL desktop GUI mirroring unscheduled / unlikely per `R8.12`) |
 | `icon.toolbar` / `icon.inline` | `20 pt` / `16 pt` (R29 target) | Toolbar-action icons above labels / icon-only buttons and dock rails ([`design-language.md` V8.1](../design-language.md#8-iconography-and-glyphs)) |

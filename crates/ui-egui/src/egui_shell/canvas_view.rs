@@ -2550,10 +2550,12 @@ fn render_layout_hud_overlays(
             }
             if p_resp.clicked() {
                 state.selected_panel_index = Some(idx);
+                intents.push(UiIntent::OpenInspector);
             }
             if p_resp.secondary_clicked() {
                 let anchor = ui.input(|i| i.pointer.interact_pos()).unwrap_or(r.center());
                 state.selected_panel_index = Some(idx);
+                intents.push(UiIntent::OpenInspector);
                 state.layout_context_menu = Some((ls.id.clone(), Some(idx), anchor));
                 panel_opened_ctx_menu = true;
             }
@@ -3076,6 +3078,7 @@ fn render_graph_embedded_objects(
             let anchor = ui.input(|i| i.pointer.interact_pos()).unwrap_or(r_vis.center());
             let sc_pt = ov.screen_to_scene(anchor);
             state.selected_graph_annotation = Some(ann_idx);
+            intents.push(UiIntent::OpenInspector);
             state.graph_context_menu = Some((gs.id.clone(), Some(ann_idx), anchor, [sc_pt.x, sc_pt.y]));
             opened_ctx_menu = true;
         }

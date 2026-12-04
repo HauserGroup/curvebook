@@ -861,9 +861,11 @@ fn wf64_human_population_pyramid_horizontal_stacked_and_unsigned_ticks() -> Test
     let fx = wf64_demographics_pyramid_grouped();
     let sid = run.create_table_via_welcome("welcome.arch.grouped", fx.title, &["welcome.subcol.single", "welcome.stepper.cols.dec"])?;
 
-    run.click("grid.row_titles.toggle")?;
+    run.right_click("grid.col_title.0")?;
+    run.click("grid.col_hdr.toggle_row_titles")?;
     ensure(run.app().grid.row_titles_collapsed_override == Some(true), "WF-64 Row Titles toggle must collapse")?;
-    run.click("grid.row_titles.toggle")?;
+    run.right_click("grid.col_title.0")?;
+    run.click("grid.col_hdr.toggle_row_titles")?;
     ensure(run.app().grid.row_titles_collapsed_override == Some(false), "WF-64 Row Titles toggle must expand again")?;
 
     for (r, &band) in fx.band_titles.iter().enumerate() {

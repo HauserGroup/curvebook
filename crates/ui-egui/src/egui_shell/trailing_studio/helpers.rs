@@ -37,6 +37,16 @@ pub(super) fn studio_chip(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameIn
     studio_chip_with_shortcut(ui, tokens, meta, spec, None)
 }
 
+pub(super) fn studio_chip_with_tooltip_title(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: &StudioChipSpec<'_>,
+    tooltip_title: &str,
+) -> bool {
+    studio_chip_inner(ui, tokens, meta, spec, None, Some(tooltip_title))
+}
+
 pub(super) fn studio_chip_with_shortcut(
     ui: &mut egui::Ui,
     tokens: &Tokens,
@@ -44,15 +54,26 @@ pub(super) fn studio_chip_with_shortcut(
     spec: &StudioChipSpec<'_>,
     shortcut: Option<&str>,
 ) -> bool {
+    studio_chip_inner(ui, tokens, meta, spec, shortcut, None)
+}
+
+fn studio_chip_inner(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: &StudioChipSpec<'_>,
+    shortcut: Option<&str>,
+    tooltip_title: Option<&str>,
+) -> bool {
     let ak_role = match spec.role {
         "tab" => egui::Role::Tab,
         "text" => egui::Role::Label,
         _ => egui::Role::Button,
     };
     let tip_override = shortcut.map(|sc| {
-        let mut tip = crate::egui_shell::ui_kit::TooltipSpec::new(spec.label).with_shortcut(sc);
+        let mut tip = crate::egui_shell::ui_kit::TooltipSpec::new(tooltip_title.unwrap_or(spec.label)).with_shortcut(sc);
         if !spec.tooltip.trim().is_empty() {
-            if spec.label.chars().count() <= 2 {
+            if tooltip_title.is_none() && spec.label.chars().count() <= 2 {
                 tip.title = spec.tooltip;
             } else {
                 tip = tip.with_summary(spec.tooltip);
@@ -75,6 +96,7 @@ pub(super) fn studio_chip_with_shortcut(
             widget_id: spec.widget_id,
             role: spec.role,
             a11y_role: ak_role,
+            tooltip_title,
             tooltip: (!spec.tooltip.is_empty()).then_some(spec.tooltip),
             command_id: spec.command_id,
             width: crate::egui_shell::ui_kit::ButtonWidth::FitText { min_w: 24.0_f32.min(spec.max_w), max_w: spec.max_w.max(24.0), pad_x: 14.0 },

@@ -626,18 +626,15 @@ pub fn render_scrub_unit_field(
     let unit_slot = if has_unit_widget { unit_w + gap } else { 0.0 };
     let has_label = !cfg.label.trim().is_empty();
 
-    // Align the value+unit group to the trailing edge on the same 36% / 64% two-column grid as
-    // `studio_menu_trigger`, letting longer labels borrow width gracefully without clipping the value box.
+    // Align the value+unit group to the trailing edge on the same shared two-column grid as
+    // `studio_menu_trigger` (`V4.11`), keeping <= 3 vertical alignment lines across Inspector groups.
     let (label_w, chip_w) = if !has_label {
         (0.0, (avail_w - unit_slot).max(48.0))
     } else {
         let min_chip = 56.0_f32;
         let min_right = min_chip + unit_slot;
-        let ideal_right = (avail_w * 0.62).clamp_or_lo(min_right, 160.0);
-        let ideal_label = (avail_w - ideal_right - m.space_sm).max(40.0);
-        let natural_lbl_w = ui.painter().layout_no_wrap(cfg.label.to_owned(), FontId::proportional(m.font_ui_body_pt), tokens.text_muted).size().x;
-        let max_label = (avail_w - min_right - m.space_sm).max(40.0);
-        let chosen_label = natural_lbl_w.ceil().clamp_or_lo(ideal_label.min(max_label), max_label);
+        let shared_right = (avail_w * 0.62).clamp_or_lo(m.min_hit_target_pt * 3.5, 160.0).max(min_right);
+        let chosen_label = (avail_w - shared_right - m.space_sm).max(40.0);
         let chosen_chip = (avail_w - chosen_label - m.space_sm - unit_slot).max(min_chip);
         (chosen_label, chosen_chip)
     };

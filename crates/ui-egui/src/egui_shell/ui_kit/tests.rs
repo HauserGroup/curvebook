@@ -339,11 +339,11 @@ fn r20_21_show_tooltip_bands_450ms_delay_immediate_dismiss_and_no_echo_invariant
     let (early, _, _) = run_pass(Vec::new(), 1.20);
     assert!(!early.iter().any(|t| t.contains("Run statistical fit")), "tooltip opened before 450ms: {early:?}");
 
-    // Dwell >= 0.45s + settle pass: renders 3 bands (Title, Shortcut pill, Summary, Disabled footer).
+    // Dwell >= 0.45s + settle pass: disabled reason replaces summary on disabled controls (`R29.8`).
     let _ = run_pass(Vec::new(), 1.50);
     let (open, _, _) = run_pass(Vec::new(), 1.55);
     assert!(open.iter().any(|t| t.contains("⌘⇧A")), "missing shortcut pill: {open:?}");
-    assert!(open.iter().any(|t| t.contains("Run statistical fit")), "missing summary band: {open:?}");
+    assert!(!open.iter().any(|t| t.contains("Run statistical fit")), "disabled reason must replace summary: {open:?}");
     assert!(open.iter().any(|t| t.contains("Create a Data table first")), "missing disabled footer: {open:?}");
 
     // Immediate dismissal on scroll wheel, pointer press, or drag.
@@ -357,7 +357,7 @@ fn r20_21_show_tooltip_bands_450ms_delay_immediate_dismiss_and_no_echo_invariant
         }],
         1.57,
     );
-    assert!(!on_scroll.iter().any(|t| t.contains("Run statistical fit")), "tooltip must dismiss on scroll: {on_scroll:?}");
+    assert!(!on_scroll.iter().any(|t| t.contains("Create a Data table first")), "tooltip must dismiss on scroll: {on_scroll:?}");
 
     // Let smooth_scroll_delta decay naturally across a few short frames, then re-hover cleanly.
     for step in 1..=6 {
@@ -367,7 +367,7 @@ fn r20_21_show_tooltip_bands_450ms_delay_immediate_dismiss_and_no_echo_invariant
     let _ = run_pass(vec![egui::Event::PointerMoved(btn_rect.center())], 2.0);
     let _ = run_pass(Vec::new(), 2.50);
     let (reopened, _, _) = run_pass(Vec::new(), 2.55);
-    assert!(reopened.iter().any(|t| t.contains("Run statistical fit")));
+    assert!(reopened.iter().any(|t| t.contains("Create a Data table first")));
     let (on_press, _, _) = run_pass(
         vec![egui::Event::PointerButton {
             pos: btn_rect.center(),
@@ -377,7 +377,7 @@ fn r20_21_show_tooltip_bands_450ms_delay_immediate_dismiss_and_no_echo_invariant
         }],
         2.57,
     );
-    assert!(!on_press.iter().any(|t| t.contains("Run statistical fit")), "tooltip must dismiss immediately on press: {on_press:?}");
+    assert!(!on_press.iter().any(|t| t.contains("Create a Data table first")), "tooltip must dismiss immediately on press: {on_press:?}");
     let _ = run_pass(
         vec![egui::Event::PointerButton {
             pos: btn_rect.center(),

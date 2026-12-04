@@ -293,7 +293,7 @@ impl Default for WorkspaceLayoutPreferences {
             family_open: false,
             inspector_open: true,
             leading_collapsed_rail: false,
-            trailing_collapsed_rail: false,
+            trailing_collapsed_rail: true,
             leading_width_pt: None,
             trailing_width_pt: None,
         }
@@ -1560,8 +1560,8 @@ impl UiApp {
         self.reconcile_focus_after_pane_visibility_change();
     }
 
-    /// Restore the default workspace layout (Navigator shown, Family collapsed, Inspector shown,
-    /// default pane widths; `R10.41`).
+    /// Restore the default workspace layout (Navigator shown, Family collapsed, Inspector collapsed to rail,
+    /// default pane widths; `R10.41`, `I4.6`).
     pub fn reset_workspace_layout(&mut self) {
         self.apply_workspace_layout_preferences(WorkspaceLayoutPreferences::default());
         {

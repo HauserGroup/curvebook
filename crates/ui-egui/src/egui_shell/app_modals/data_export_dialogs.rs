@@ -435,12 +435,12 @@ pub(super) fn render_data_only_export_confirm_modal(
         |ui, meta, _| {
             let mut form = FormCtx::modal(ui, tokens, meta);
             let data_only = tr(locale, data_only_key);
-            let data_only_resp = form.ui.add(egui::Label::new(egui::RichText::new(data_only).color(tokens.text_primary)).wrap());
+            let data_only_resp = form.wrapped_prose(egui::RichText::new(data_only).color(tokens.text_primary));
             form.record_text(&data_only_resp, &format!("{prefix}.data_only_notice"), data_only);
             form.ui.add_space(6.0);
 
             let structure = tr(locale, structure_key);
-            let structure_resp = form.ui.add(egui::Label::new(egui::RichText::new(structure).color(tokens.text_muted)).wrap());
+            let structure_resp = form.wrapped_prose(egui::RichText::new(structure).color(tokens.text_muted));
             form.record_text(&structure_resp, &format!("{prefix}.structure_notice"), structure);
             form.ui.add_space(8.0);
 

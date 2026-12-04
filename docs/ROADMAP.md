@@ -237,7 +237,7 @@ Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on
 - [ ] Delete deviation row **D7** (`design-language.md` §13).
 
 ### R29.8 Open on the work: default layout, pane headers, grid header and tooltips
-Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.6`](#r296-lighter-surfaces-and-no-resting-fills-one-pr), [`R29.1`](#r291-graphs-open-fitted-to-their-pane-and-the-zoom-readout-tells-the-truth) · Gate: none · Est. note: 14–22 h
+Owner: jsture · Status: done · Was: desktop look review 2026-12-04 · Depends on: [`R29.6`](#r296-lighter-surfaces-and-no-resting-fills-one-pr), [`R29.1`](#r291-graphs-open-fitted-to-their-pane-and-the-zoom-readout-tells-the-truth) · Gate: none · Est. note: 14–22 h
 
 **Why.**
 - At the default size, five panes compete and the active sheet gets about a quarter of the width.
@@ -247,13 +247,13 @@ Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on
 
 **Files:** `crates/ui-egui/src/egui_shell/{center_stage.rs,trailing_studio/mod.rs}`, `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/data_tab.rs`, `crates/ui-egui/src/egui_shell/data_grid/{headers.rs,shared.rs,multi_archetype.rs}`, `crates/ui-egui/src/egui_shell/ui_kit/tooltips.rs`, the `UiApp` layout preferences, and `docs/evidence/user-interface.md` (U9 step counts).
 
-- [ ] **Inspector at first launch.** The Inspector starts collapsed to its rail. It opens when the user selects something that has settings, or pins it, and the app remembers the last state (I4.6). `RegionBudgets` and the §9.4 breakpoint cascade still pass.
-- [ ] **One split-pane header.** Use one header component for both panes: sheet dropdown with kind icon, and **Swap**, **Close** and the archetype badge on both, with the same `32 pt` datum (`panel_header_baseline_parity`).
-- [ ] **Two-tier grid header.** Tier 1 is the editable column or group title. Tier 2 holds subcolumn labels and appears only when replicates or roles exist. The corner archetype trigger moves to the pane header, and the row-title toggle moves to the header context menu. Selecting cells highlights the selected cells and the matching row and column headers only.
-- [ ] **Compact tooltips.** Label and shortcut on one line; at most one muted description line, used only for icon-only or shortened labels; a disabled reason replaces the description. Width at most `280 pt`, placed so it never covers the control's own pane header.
-- [ ] **Alignment, line length, and no panel width jumps.** In the Inspector and dialogs, align labels and controls to at most three vertical lines and give same-role controls in a group one shared width (V4.11). Cap prose in dialogs, notices and settings-row descriptions at `540 pt` (V5.9) in the shared builders. Fix toggling **Advanced** in Graph Inspector › Data (`data_tab.rs`) so expanding/collapsing it never shifts the window or Inspector width horizontally (V4.12; add a `ui_shell_suite` width-stability test).
-- [ ] **Tests.** Redirect the affected `WorkflowRun` and shell tests to the new header and toggle locations without loosening their assertions. Recount the affected U9 key tasks.
-- [ ] Delete deviation rows **D11** and **D13** (`design-language.md` §13) and **D11** (`interface-design.md` §14).
+- [x] **Inspector at first launch.** The Inspector starts collapsed to its rail. It opens when the user selects something that has settings, or pins it, and the app remembers the last state (I4.6). `RegionBudgets` and the §9.4 breakpoint cascade still pass.
+- [x] **One split-pane header.** Use one header component for both panes: sheet dropdown with kind icon, and **Swap**, **Close** and the archetype badge on both, with the same `32 pt` datum (`panel_header_baseline_parity`).
+- [x] **Two-tier grid header.** Tier 1 is the editable column or group title. Tier 2 holds subcolumn labels and appears only when replicates or roles exist. The corner archetype trigger moves to the pane header, and the row-title toggle moves to the header context menu. Selecting cells highlights the selected cells and the matching row and column headers only.
+- [x] **Compact tooltips.** Label and shortcut on one line; at most one muted description line, used only for icon-only or shortened labels; a disabled reason replaces the description. Width at most `280 pt`, placed so it never covers the control's own pane header.
+- [x] **Alignment, line length, and no panel width jumps.** In the Inspector and dialogs, align labels and controls to at most three vertical lines and give same-role controls in a group one shared width (V4.11). Cap prose in dialogs, notices and settings-row descriptions at `540 pt` (V5.9) in the shared builders. Fix toggling **Advanced** in Graph Inspector › Data (`data_tab.rs`) so expanding/collapsing it never shifts the window or Inspector width horizontally (V4.12; add a `ui_shell_suite` width-stability test).
+- [x] **Tests.** Redirect the affected `WorkflowRun` and shell tests to the new header and toggle locations without loosening their assertions. Recount the affected U9 key tasks.
+- [x] Delete deviation rows **D11** and **D13** (`design-language.md` §13) and **D11** (`interface-design.md` §14).
 
 ### R29.9 A fixed action strip with icon-and-label actions
 Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.11`](#r2911-swap-every-icon-to-the-svg-set-one-pr) · Gate: none · Est. note: 12–18 h

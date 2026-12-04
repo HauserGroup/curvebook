@@ -20,7 +20,7 @@ CurveBook is a workstation for scientific data, statistics, and figures. The int
 - **V1.1 Colour belongs to the data.** Chrome is neutral. Saturated colour is reserved for plotted data, the single accent, and status. *Check: review.*
 - **V1.2 Surfaces before boxes.** Hierarchy comes from opaque surface tiers and spacing (Gestalt *common region* and *proximity*; Palmer, 1992; Wertheimer, 1923), not from outlining every group. *Check: review (§12).*
 - **V1.3 One cue, one meaning.** Each visual cue (a colour, a stroke, a glyph, a weight) has exactly one job across the app. Two meanings never share an identical cue. *Check: review.*
-- **V1.4 The work is the focus.** The active sheet (data grid, result table, or figure paper) MUST take most of the window at the default size. Chrome recedes: neutral, unfilled at rest (V3.6), and collapsible. When space runs out, chrome gives way before content. *Check: review (§12); `RegionBudgets`.* **Deviation:** §13 D11.
+- **V1.4 The work is the focus.** The active sheet (data grid, result table, or figure paper) MUST take most of the window at the default size. Chrome recedes: neutral, unfilled at rest (V3.6), and collapsible. When space runs out, chrome gives way before content. *Check: review (§12); `RegionBudgets`.*
 - **V1.5 One look on every platform.** Everything this spec governs (spacing, type sizes and line heights, surfaces and elevation, radii and strokes, colour roles, icons, controls, and layout) MUST be the same on macOS, Windows, and Linux. Only what the operating system owns adapts: the UI face and glyph rendering (V5.8), the window title bar (V3.7), scrollbar behaviour (V4.9), the menu bar, and shortcut labels ([`interface-design.md` §1](interface-design.md#1-platform-conventions)). *Check: review of the three-platform renders (§11).*
 
 ### When the spec is silent
@@ -109,7 +109,7 @@ Recessed wells (`surface_recessed`) are not a tier. They are an inset inside a c
 - **V4.8 Fixed toolbar frame.** The action strip has one height and one position for every sheet kind. Switching sheets changes only its contents, never its size, position, or card. *Check: test that the top-chrome height is identical for every toolbar context.* **Deviation:** §13 D9.
 - **V4.9 Scrollbars follow the platform.** On macOS, scrollbars are thin overlay bars shown while scrolling or hovering. On Windows and Linux, they are thin and always visible. Overlay bars MUST NOT cover a control's hit area while visible. *Check: "scrollbars clear of controls" gate in `verify_egui_frame_parity`; review.*
 - **V4.10 Inner ≤ outer.** Padding inside a container MUST be at least the gap between the items inside it and no more than the space outside it: *gap within a group ≤ container padding ≤ gap between containers*. A card whose padding is tighter than the gap between its rows makes the rows look detached from it. *Check: review.*
-- **V4.11 Few alignment lines.** Inside one panel, Inspector section, or dialog, labels and controls MUST align to at most three vertical lines (the labels' leading edge, the controls' leading edge, and the controls' trailing edge). Controls with the same role in one group share one width (for example the numeric fields for axis minimum and maximum), instead of each sizing to its contents. When two text sizes share a row, align their baselines or visual centres, never their bounding-box tops. *Check: review.* **Deviation:** §13 D13.
+- **V4.11 Few alignment lines.** Inside one panel, Inspector section, or dialog, labels and controls MUST align to at most three vertical lines (the labels' leading edge, the controls' leading edge, and the controls' trailing edge). Controls with the same role in one group share one width (for example the numeric fields for axis minimum and maximum), instead of each sizing to its contents. When two text sizes share a row, align their baselines or visual centres, never their bounding-box tops. *Check: review.*
 - **V4.12 No layout jumps.** A state change MUST NOT move neighbouring controls. Cues that come and go (the `•` unsaved marker, validation messages, hover icons, live status badges) reserve their space or sit in a fixed slot, and changing numeric readouts use aligned numerals with a fixed minimum width. Within one context, an action that does not apply is disabled, not hidden ([`interface-design.md` I4.7](interface-design.md#4-commands-and-action-hierarchy)). *Check: test that toggles each such state and asserts that neighbouring widget rectangles are unchanged; review.* **Deviation:** §13 D9 (action strip).
 
 ---
@@ -145,7 +145,7 @@ Single-line controls centre their text on the control's own height, by cap heigh
   | Linux | One SIL OFL face staged into Linux packages through `CURVEBOOK_FONTS_DIR` | The system sans found by `fontdb` | On |
 
   A bundled face MUST NOT displace the system UI face on macOS or Windows. Single-line text in controls MUST be centred on the face's cap height, not its full line box, because ascender and descender metrics differ between the platform faces. Variable faces MUST be instanced explicitly: `wght 400` for text and `wght 590` for the Semibold family, with `opsz` set to the text size where the axis exists. *Check: tests in `fonts.rs` that the Semibold family is registered for a variable face and that the bundled tier never precedes the system UI face on macOS or Windows; review of the three-platform renders at `1.0×` and `2.0×`.* **Deviation:** §13 D7.
-- **V5.9 Readable line length.** Prose in the interface (dialog text, notices and messages, settings-row descriptions, tooltip descriptions, empty states) MUST wrap at most `540 pt` wide, about 75 characters of `13 pt` Latin text, however wide the window is. The limit is in points, not characters, so German and CJK text follow it too. User-written content (Experiment Notes) is exempt. *Check: review; the tooltip, notice, and settings-row builders cap their text width.* **Deviation:** §13 D13.
+- **V5.9 Readable line length.** Prose in the interface (dialog text, notices and messages, settings-row descriptions, tooltip descriptions, empty states) MUST wrap at most `540 pt` wide, about 75 characters of `13 pt` Latin text, however wide the window is. The limit is in points, not characters, so German and CJK text follow it too. User-written content (Experiment Notes) is exempt. *Check: review; the tooltip, notice, and settings-row builders cap their text width.*
 
 ---
 
@@ -171,7 +171,7 @@ Single-line controls centre their text on the control's own height, by cap heigh
 
 ## 7. Standard controls and states
 
-Each interactive role has one recognisable look (Gestalt *similarity*) and one `ui_kit` builder. Never hand-draw a control a builder already covers. **Deviation:** §13 D13 (tooltips and the data-grid header).
+Each interactive role has one recognisable look (Gestalt *similarity*) and one `ui_kit` builder. Never hand-draw a control a builder already covers.
 
 | Role | Look | Rules |
 |---|---|---|
@@ -311,8 +311,6 @@ Binding rules the app does not yet meet. Close an entry by fixing the app (or ch
 | D7 | V5.1, V5.8 | Hinting is on everywhere; variable faces use their default instance, so headings fall back to `14 pt` regular; Windows asks for static Segoe UI first; bundled faces precede system faces | `R29.7` |
 | D9 | V4.8, V4.12 (action strip), V5.7, V8.6, §7 Toolbar action | The toolbar's contents and fitting change per sheet kind, on a strip without its own card; actions are text-only and their labels truncate | `R29.9` |
 | D10 | V3.7 | macOS shows the native title bar above the toolbar | `R29.12` |
-| D11 | V1.4 | Every dock opens by default; split-pane graphs can open at scale 1 instead of `Fit` | `R29.8` (after `R29.1`) |
-| D13 | V4.11, V5.9, §7 Tooltip, §7 Data grid | Inspector and dialog controls size to their contents and use several alignment lines; prose runs the full width of dialogs and notices; tooltips are `300–320 pt` cards that always show the summary and can cover the pane header; the data grid has three header tiers and tints a whole column body on selection | `R29.8` |
 
 ---
 

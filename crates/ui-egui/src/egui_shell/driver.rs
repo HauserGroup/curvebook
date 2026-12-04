@@ -1295,10 +1295,10 @@ const DUPLICATE_CONTROL_EXEMPTIONS: &[(&str, &str, bool, &str)] = &[
     ("welcome.", "project.open", true, "Welcome Hub Open Project card alongside the empty-workspace top toolbar (U10)"),
     ("welcome.", "ui.import.data.open", true, "Welcome Hub Import Data card alongside the empty-workspace top toolbar (U10)"),
     (
-        "grid.corner.archetype",
+        "split.header.archetype.",
         "ui.table.convertArchetype.open",
-        false,
-        "inline data-grid top-left archetype indicator badge (XY/COL/GRP) that opens table format conversion on click (U10)",
+        true,
+        "split-pane header archetype badge triggers (XY/COL/GRP) that open table format conversion on click (R29.8, U10)",
     ),
     (
         "inspector.table.format_table",

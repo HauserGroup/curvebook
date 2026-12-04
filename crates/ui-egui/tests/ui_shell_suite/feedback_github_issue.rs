@@ -126,6 +126,7 @@ fn human_path_cite_dialog_opens_from_help_about_and_methods_copies_and_opens_lin
     app.execute_command("stats.run", json!({ "source_sheet_id": "ds-cite", "sheet_id": "res-cite", "kind": "descriptive_stats" }))
         .map_err(|e| e.to_string())?;
     app.execute_command("sheet.select", json!({ "sheet_id": "res-cite" })).map_err(|e| e.to_string())?;
+    app.egui_views.trailing_collapsed_rail = false;
     app.sync_views();
 
     let mut driver = make_default_driver(app);

@@ -33,7 +33,7 @@ pub struct LayoutMetrics {
     pub split_vertical_breakpoint_w: f32,
     pub split_vertical_min_h: f32,
     pub grid_row_h: f32,
-    pub grid_header_tier_heights: [f32; 3],
+    pub grid_header_tier_heights: [f32; 2],
     pub min_hit_target_pt: f32,
     pub min_toolbar_target_pt: f32,
     pub scroll_bar_thickness: f32,
@@ -87,7 +87,7 @@ impl LayoutMetrics {
         split_vertical_breakpoint_w: 720.0,
         split_vertical_min_h: 520.0,
         grid_row_h: 24.0,
-        grid_header_tier_heights: [24.0, 24.0, 24.0],
+        grid_header_tier_heights: [24.0, 24.0],
         min_hit_target_pt: 24.0,
         min_toolbar_target_pt: 28.0,
         scroll_bar_thickness: 10.0,
@@ -150,10 +150,10 @@ impl LayoutMetrics {
         self.status_bar_h
     }
 
-    /// Combined 3-tier frozen column-grid header height (`72 pt`).
+    /// Combined 2-tier frozen column-grid header height (`48 pt` when subcolumns/roles exist; `24 pt` otherwise).
     #[must_use]
     pub const fn grid_header_total_height(self) -> f32 {
-        self.grid_header_tier_heights[0] + self.grid_header_tier_heights[1] + self.grid_header_tier_heights[2]
+        self.grid_header_tier_heights[0] + self.grid_header_tier_heights[1]
     }
 
     /// Solve responsive dock collapse, splitter widths, and Center Stage budget (`gui-layout-spec.md` §2.3).

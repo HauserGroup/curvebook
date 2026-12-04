@@ -51,6 +51,7 @@ fn setup_saved_graph_harness(prefix: &str) -> Result<(TempDirGuard, std::path::P
     {
         let win = rt.window_mut(win_id)?;
         win.app_mut().nav.inspector_open = true;
+        win.app_mut().egui_views.trailing_collapsed_rail = false;
         win.app_mut().sync_views();
         assert_eq!(win.app().session().undo_depth(), 0);
         assert_eq!(win.app().session().redo_depth(), 0);
@@ -98,6 +99,7 @@ fn spinner_arrow_burst_pause_and_escape_settle_to_zero_idle_repaints() -> Result
     {
         let ui_app = app.runtime_mut().window_mut(win_id)?.app_mut();
         ui_app.nav.inspector_open = true;
+        ui_app.egui_views.trailing_collapsed_rail = false;
         ui_app.sync_views();
     }
     wait_for_async_worker_settle(&ctx, &mut app, win_id, &count, &mut sim);
@@ -305,6 +307,7 @@ fn spinner_buffered_edit_stays_pending_on_journal_failure_and_commits_on_recover
         win.attach_recovery_journal(journal);
         win.checkpoint_recovery_journal()?;
         win.app_mut().nav.inspector_open = true;
+        win.app_mut().egui_views.trailing_collapsed_rail = false;
         win.app_mut().sync_views();
     }
     wait_for_async_worker_settle(&ctx, &mut app, win_id, &count, &mut sim);

@@ -360,6 +360,7 @@ fn qol3_qol6_qol7_exclude_reason_report_and_remediation_sibling() {
     );
     let (init_res, init_undo) = (app.document().result_sheets.len(), app.session().undo_depth());
 
+    app.egui_views.trailing_collapsed_rail = false;
     let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, crate::human_wf_common::default_viewport());
     // R27.2: Switch Interpret to Methods so the bottom banner surfaces, then click Inspect Details.
     h.click("inspector.results.tab.methods").unwrap();
@@ -528,6 +529,7 @@ fn subcolumn_mode_convert_dialog_and_inspector_parity() -> Result<(), String> {
     doc.add_data_sheet(frozen_ds).unwrap();
 
     let mut app = UiApp::from_session(Session::from_document(doc));
+    app.egui_views.trailing_collapsed_rail = false;
     app.execute_command("sheet.select", json!({ "sheet_id": "data-xy" })).unwrap();
     let mut driver = crate::common::make_default_driver(app);
 

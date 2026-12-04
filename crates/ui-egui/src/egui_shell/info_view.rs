@@ -627,8 +627,10 @@ fn render_constants_pane(
                     );
                     if row_resp.double_clicked() && enabled {
                         state.selected_row = Some(idx);
+                        intents.push(crate::egui_shell::UiIntent::OpenInspector);
                         begin_constant_edit(state, &info.id, constant, locale_preset);
                     } else if row_resp.clicked() && enabled {
+                        intents.push(crate::egui_shell::UiIntent::OpenInspector);
                         if state.selected_row == Some(idx) {
                             begin_constant_edit(state, &info.id, constant, locale_preset);
                         } else {

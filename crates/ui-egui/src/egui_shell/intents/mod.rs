@@ -215,6 +215,7 @@ pub enum UiIntent {
     },
     ToggleLeadingCollapsedRail,
     ToggleTrailingCollapsedRail,
+    OpenInspector,
     HistoryBack,
     HistoryForward,
     DismissDiagnosticBanner {

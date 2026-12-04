@@ -148,6 +148,7 @@ fn minor_ticks_and_mv_radius_survive_sibling_whole_struct_edits() -> BoxRes {
     mv_app.nav.welcome.open = false;
     mv_app.egui_views.launcher_open = false;
     mv_app.nav.inspector_open = true;
+    mv_app.egui_views.trailing_collapsed_rail = false;
     let _ = mv_app.execute_command(
         "graph.create",
         json!({ "sheet_id": "g-mv-ov", "data_sheet_id": "mv-ov", "kind": "multiple_variables", "title": "MV Plot" }),

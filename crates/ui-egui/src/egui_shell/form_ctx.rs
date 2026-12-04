@@ -447,12 +447,22 @@ impl<'a> FormCtx<'a> {
         render_modal_seg_btn_inner(self.ui, self.tokens, self.meta, widget_id, label, selected, enablement, None)
     }
 
-    /// Render a self-recording modal textbox row.
+    /// Render a self-recording modal textbox row aligned to shared two-column lines (`V4.11`).
     #[allow(clippy::too_many_arguments)]
     pub fn modal_textbox_row(&mut self, intents: &mut PendingUiIntents, widget_id: &str, label: &str, hint: &str, draft: &mut String, width: f32) {
+        let avail_w = self.ui.available_width();
+        let row_h = self.tokens.metrics.min_hit_target_pt;
         self.ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(label).color(self.tokens.text_primary));
             let te_id = egui::Id::unique(widget_id);
+            if avail_w >= 260.0 {
+                let gap = self.tokens.metrics.space_md;
+                let label_w = (avail_w - width - gap).clamp_or_lo(80.0, 280.0);
+                ui.allocate_ui_with_layout(Vec2::new(label_w, row_h), egui::Layout::left_to_right(egui::Align::Center), |lbl_ui| {
+                    lbl_ui.add(egui::Label::new(egui::RichText::new(label).color(self.tokens.text_primary)).truncate());
+                });
+            } else {
+                ui.label(egui::RichText::new(label).color(self.tokens.text_primary));
+            }
             let resp = ui_kit::input_border_scope(ui, self.tokens, |ui| {
                 ui.add_sized(Vec2::new(width, 22.0), egui::TextEdit::singleline(draft).id(te_id).hint_text(hint))
             });
@@ -503,6 +513,11 @@ impl<'a> FormCtx<'a> {
     /// Record a modal static text response via [`ui_kit::record_modal_text`].
     pub fn record_text(&mut self, resp: &Response, widget_id: &str, text: &str) {
         ui_kit::record_modal_text(self.ui, resp, self.meta, widget_id, text);
+    }
+
+    /// Render prose text capped at [`ui_kit::PROSE_MAX_WIDTH_PT`] (`540 pt`, `V5.9`).
+    pub fn wrapped_prose(&mut self, text: impl Into<egui::WidgetText>) -> Response {
+        ui_kit::wrapped_prose(self.ui, text)
     }
 
     /// Render a self-recording clipped label via [`ui_kit::clipped_label`].
@@ -753,6 +768,7 @@ fn render_modal_seg_btn_inner(
             z_layer: ZLayer::ModalDialog,
             skip_offscreen: true,
             tooltip_mode: TooltipMode::ModalAlwaysOpen,
+            domain_help: true,
             ..ButtonSpec::new(label)
         },
     );

@@ -490,13 +490,13 @@ pub(in crate::egui_shell) fn settings_row<R>(
             if let Some(desc) = spec.description
                 && !desc.trim().is_empty()
             {
-                ui.add(egui::Label::new(egui::RichText::new(desc).size(m.font_ui_small_pt).color(tokens.text_muted)).wrap());
+                super::wrapped_prose(ui, egui::RichText::new(desc).size(m.font_ui_small_pt).color(tokens.text_muted));
             }
             add_control(ui, meta)
         })
         .inner
     } else {
-        let lead_w = (avail_w * 0.46).clamp_or_lo(140.0, 260.0);
+        let lead_w = (avail_w * 0.46).clamp_or_lo(140.0, 260.0).min(super::PROSE_MAX_WIDTH_PT);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = m.space_lg;
             ui.allocate_ui_with_layout(Vec2::new(lead_w, m.min_hit_target_pt), egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -508,7 +508,7 @@ pub(in crate::egui_shell) fn settings_row<R>(
                 if let Some(desc) = spec.description
                     && !desc.trim().is_empty()
                 {
-                    ui.add(egui::Label::new(egui::RichText::new(desc).size(m.font_ui_small_pt).color(tokens.text_muted)).wrap());
+                    super::wrapped_prose(ui, egui::RichText::new(desc).size(m.font_ui_small_pt).color(tokens.text_muted));
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| add_control(ui, meta)).inner

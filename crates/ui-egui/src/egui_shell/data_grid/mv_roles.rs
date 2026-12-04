@@ -39,7 +39,7 @@ pub(super) fn active_mv_formula_operands(app: &UiApp, ds: &DataSheet) -> HashSet
     out
 }
 
-pub(super) fn render_mv_tier3_role_chip(
+pub(super) fn render_mv_tier2_role_chip(
     ui: &mut Ui,
     mctx: &MultiGridCtx<'_>,
     fstate: &mut MultiGridFrameState<'_>,

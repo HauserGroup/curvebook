@@ -151,24 +151,25 @@ pub(super) fn render_table_selection_studio(
                 Some(0) => String::from("Round displayed table values to whole numbers"),
                 Some(d) => tr(locale, "studio.tip.table_decimals_n").replace("{n}", &d.to_string()),
             };
-            if studio_chip(
-                ui,
-                tokens,
-                meta,
-                &StudioChipSpec {
-                    label: lbl,
-                    tooltip: &tip,
-                    max_w: if opt.is_none() { 96.0 } else { 46.0 },
-                    selected: state.table_decimals == opt,
-                    pick_one: true,
-                    enabled: ctx_in.enabled,
-                    border_override: None,
-                    widget_id: &wid,
-                    role: "button",
-                    command_id: None,
-                    disabled_reason: None,
-                },
-            ) {
+            let chip_spec = StudioChipSpec {
+                label: lbl,
+                tooltip: &tip,
+                max_w: if opt.is_none() { 96.0 } else { 46.0 },
+                selected: state.table_decimals == opt,
+                pick_one: true,
+                enabled: ctx_in.enabled,
+                border_override: None,
+                widget_id: &wid,
+                role: "button",
+                command_id: None,
+                disabled_reason: None,
+            };
+            let clicked = if opt.is_none() {
+                super::helpers::studio_chip_with_tooltip_title(ui, tokens, meta, &chip_spec, "Automatic decimals")
+            } else {
+                studio_chip(ui, tokens, meta, &chip_spec)
+            };
+            if clicked {
                 state.table_decimals = opt;
                 super::set_studio_table_decimals(ui.ctx(), opt);
             }

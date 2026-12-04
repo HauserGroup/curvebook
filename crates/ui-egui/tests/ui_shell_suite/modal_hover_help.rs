@@ -103,8 +103,23 @@ fn multiple_comparisons_and_fit_ci_choices_show_localized_hover_help() -> Result
         let expected = multiplicity_hover_help("en", method);
         anova_drv.hover_widget_id(wid)?;
         let tips = anova_drv.visible_tooltip_texts();
-        assert!(tips.iter().any(|t| t.contains(expected)), "expected hover help `{expected}` on `{wid}`, got {tips:?}");
+        if matches!(method, MultiplicityMethod::DunnRankSum) {
+            assert!(
+                tips.iter().any(|t| t.contains("Assume Gaussian = No")) && !tips.iter().any(|t| t.contains(expected)),
+                "disabled Dunn choice must replace description with disabled reason, got {tips:?}"
+            );
+        } else {
+            assert!(tips.iter().any(|t| t.contains(expected)), "expected hover help `{expected}` on `{wid}`, got {tips:?}");
+        }
     }
+    // Switching Assume Gaussian = No enables Dunn and surfaces its statistical hover help.
+    anova_drv.click_widget_id("edit.tab.experimental_design")?;
+    anova_drv.click_widget_id("edit.assume_gaussian")?;
+    anova_drv.click_widget_id("edit.tab.multiple_comparisons")?;
+    anova_drv.hover_widget_id("edit.post_hoc.dunn")?;
+    let dunn_tips = anova_drv.visible_tooltip_texts();
+    let dunn_expected = multiplicity_hover_help("en", MultiplicityMethod::DunnRankSum);
+    assert!(dunn_tips.iter().any(|t| t.contains(dunn_expected)), "enabled Dunn missing hover help `{dunn_expected}`, got {dunn_tips:?}");
 
     // 3. Rendered Nonlinear Curve Fitting modal (Output tab): hover every CI and curve-band choice.
     let (mut app_fit, xy_id) = crate::helpers::seed_xy_app(&[-9.0, -8.0, -7.0, -6.0, -5.0], &[5.0, 15.0, 50.0, 85.0, 98.0]);

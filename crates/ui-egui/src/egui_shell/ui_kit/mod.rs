@@ -40,8 +40,8 @@ pub use controls::{
 pub use tooltips::{TooltipMode, TooltipSpec};
 #[allow(unused_imports)]
 pub(crate) use tooltips::{is_echo_tooltip, should_dismiss_tooltip};
-pub(crate) use tooltips::{show_floating_tooltip, show_tooltip, show_tooltip_for_control};
-use tooltips::{show_resolved_tooltip, show_tooltip_for_control_with_mode};
+pub(crate) use tooltips::{register_pane_header_rect, show_domain_tooltip, show_floating_tooltip, show_tooltip, show_tooltip_for_control};
+use tooltips::{show_domain_help_tooltip, show_resolved_tooltip, show_tooltip_for_control_with_mode};
 
 /// Single-line elided [`Galley`] builder (`max_rows: 1`, `…` overflow).
 #[must_use]
@@ -336,6 +336,19 @@ pub(in crate::egui_shell) fn apply_platform_scroll_style(ui: &mut Ui, tokens: &T
     ui.style_mut().spacing.scroll = tokens.platform_scroll_style();
 }
 
+/// Maximum readable prose wrap width in logical points (`design-language.md` §5 `V5.9`).
+pub(in crate::egui_shell) const PROSE_MAX_WIDTH_PT: f32 = 540.0;
+
+/// Render wrapped prose capped at [`PROSE_MAX_WIDTH_PT`] (`540 pt`, `V5.9`) inside dialogs and notices.
+pub(in crate::egui_shell) fn wrapped_prose(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
+    let cap_w = ui.available_width().clamp_or_lo(80.0, PROSE_MAX_WIDTH_PT);
+    ui.scope(|ui| {
+        ui.set_max_width(cap_w);
+        ui.add(egui::Label::new(text).wrap())
+    })
+    .inner
+}
+
 /// Configuration for [`show_why_explanation_popup`] (`center_stage` and `results_view` warning banners).
 pub(in crate::egui_shell) struct WhyPopupSpec<'a> {
     pub area_id: egui::Id,
@@ -368,7 +381,7 @@ pub(in crate::egui_shell) fn show_why_explanation_popup(ctx: &Context, tokens: &
                 ui.spacing_mut().item_spacing.y = m.space_xs;
                 ui.horizontal(|top| {
                     let close_sz = m.min_hit_target_pt;
-                    let text_w = (inner_w - close_sz - m.space_md).max(80.0);
+                    let text_w = (inner_w - close_sz - m.space_md).clamp_or_lo(80.0, PROSE_MAX_WIDTH_PT);
                     top.allocate_ui(Vec2::new(text_w, close_sz), |text_ui| {
                         text_ui.add(
                             egui::Label::new(egui::RichText::new(spec.detail).size(m.font_ui_small_pt).color(tokens.text_primary))
@@ -759,6 +772,7 @@ pub struct ButtonSpec<'a> {
     pub a11y_label_override: Option<&'a str>,
     pub tooltip_override: Option<TooltipSpec<'a>>,
     pub tooltip_mode: TooltipMode,
+    pub domain_help: bool,
     pub draw_focus_ring: bool,
 }
 
@@ -796,6 +810,7 @@ impl<'a> ButtonSpec<'a> {
             a11y_label_override: None,
             tooltip_override: None,
             tooltip_mode: TooltipMode::Standard,
+            domain_help: false,
             draw_focus_ring: true,
         }
     }
@@ -1003,6 +1018,8 @@ fn finalize_button_response(
             disabled_reason: (!spec.enabled).then_some(spec.disabled_reason).flatten(),
         };
         show_tooltip_for_control_with_mode(&resp, tokens, spec.label, ellipsized, tip_spec, spec.tooltip_mode)
+    } else if spec.domain_help {
+        show_domain_help_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, ellipsized, spec.label, spec.tooltip, spec.tooltip_mode)
     } else {
         show_resolved_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, ellipsized, spec.label, spec.tooltip, spec.tooltip_mode)
     };
@@ -1157,7 +1174,7 @@ pub(super) fn choice_row_with_tooltip(
     let checked = spec.checked;
     resp.widget_info(move || WidgetInfo::selected(ak_role, enabled, checked, ak_name.clone()));
 
-    let resp = show_resolved_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, ellipsized, spec.label, custom_tip, spec.tooltip_mode);
+    let resp = show_domain_help_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, ellipsized, spec.label, custom_tip, spec.tooltip_mode);
 
     record_visible_viewport(
         ui,

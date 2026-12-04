@@ -1050,24 +1050,21 @@ fn studio_inspector_de_renders_zero_tr_or_misses_and_translates_all_surfaces() {
     assert!(untranslated_violations.is_empty(), "Studio labels remained untranslated in de:\n{}", untranslated_violations.join("\n"));
     assert!(total_translated >= 80, "expected broad translated Studio coverage across all 7 surfaces, got {total_translated}");
 
-    // Verify an actually rendered German hover tooltip on a Studio button (`inspector.graph.overlay.attach.0`).
+    // Verify an actually rendered German hover tooltip on an icon-only Studio button (`inspector.collapse_rail`).
     let mut hover_app = base_app.clone();
     select_sheet(&mut hover_app, "g-xy");
     hover_app.set_locale("de");
     hover_app.nav.inspector_open = true;
-    hover_app.egui_views.trailing_studio.graph_tab = GraphStudioTab::Data;
-    hover_app.egui_views.trailing_studio.graph_inspector.data_advanced_open = true;
+    hover_app.egui_views.trailing_collapsed_rail = false;
     let mut driver = crate::common::make_default_driver(hover_app);
-    crate::studio_and_footer::scroll_inspector_for_studio_test(&mut driver, "inspector.graph.overlay.attach.0")
-        .expect("scroll overlay attach chip into view");
-    driver.hover_widget_id("inspector.graph.overlay.attach.0").expect("hover attach overlay chip");
+    driver.hover_widget_id("inspector.collapse_rail").expect("hover Studio collapse rail button");
     let visible_tips = driver.visible_tooltip_texts();
     assert!(
-        visible_tips.iter().any(|t| t.contains("Angepasste Regressionskurve")),
-        "expected German rendered hover tooltip for overlay attach chip, got {visible_tips:?}"
+        visible_tips.iter().any(|t| t.contains("Studio einklappen")),
+        "expected German rendered hover tooltip for collapse button, got {visible_tips:?}"
     );
     assert!(
-        visible_tips.iter().all(|t| !t.contains("Attach fitted regression curve overlay to series")),
+        visible_tips.iter().all(|t| !t.contains("Collapse Studio")),
         "rendered German hover tooltip must not retain English text: {visible_tips:?}"
     );
 }

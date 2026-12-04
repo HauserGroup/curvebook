@@ -16,7 +16,7 @@ use crate::egui_shell::inspect_bridge::{
     ModalCaptureReport, ModalCaptureSpec, consume_matching_shortcut, finalize_egui_modal_response, has_registered_shortcut,
 };
 use crate::egui_shell::ui_kit::{
-    ActionMenuEntry, ActionMenuItem, ActionMenuSpec, TooltipSpec, action_menu_popup, show_tooltip, show_tooltip_for_control,
+    ActionMenuEntry, ActionMenuItem, ActionMenuSpec, TooltipSpec, action_menu_popup, show_domain_tooltip, show_tooltip, show_tooltip_for_control,
 };
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, ResponsiveShellLayout, Tokens, UiIntent, doc_sheet_title};
 use crate::inspect::ZLayer;
@@ -700,6 +700,7 @@ fn render_navigator_pane(
             full_label: None,
         },
     );
+    crate::egui_shell::ui_kit::register_pane_header_rect(ui.ctx(), header_rect);
 
     let mut hdr_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -1720,18 +1721,17 @@ fn render_navigator_row(
         }
     }
     let row_disabled_reason = (!enabled).then(|| tr(&app.locale, "tooltip.disabled.close_dialog"));
-    resp = show_tooltip_for_control(
-        &resp,
-        tokens,
+    let row_spec = TooltipSpec {
         title,
-        ellipsized,
-        TooltipSpec {
-            title,
-            shortcut: None,
-            summary: (!sheet_summary.is_empty()).then_some(sheet_summary.as_str()),
-            disabled_reason: row_disabled_reason,
-        },
-    );
+        shortcut: None,
+        summary: (!sheet_summary.is_empty()).then_some(sheet_summary.as_str()),
+        disabled_reason: row_disabled_reason,
+    };
+    resp = if entry.origin.is_some() || sheet_summary.contains("Sources (") {
+        show_domain_tooltip(&resp, tokens, title, ellipsized, row_spec)
+    } else {
+        show_tooltip_for_control(&resp, tokens, title, ellipsized, row_spec)
+    };
 
     handle_navigator_row_interaction(ui, &resp, rect, NavRowInteractionCtx { app, entry, visible_ids, enabled }, state, intents);
 
@@ -2007,18 +2007,17 @@ fn render_family_pane(
             }
             let fam_summary = build_sheet_hover_summary(doc, &node.sheet_id, node.subtitle.as_deref(), &app.locale);
             let fam_disabled_reason = (!enabled).then(|| tr(&app.locale, "tooltip.disabled.close_dialog"));
-            resp = show_tooltip_for_control(
-                &resp,
-                tokens,
-                &node.title,
-                elided,
-                TooltipSpec {
-                    title: &node.title,
-                    shortcut: None,
-                    summary: (!fam_summary.is_empty()).then_some(fam_summary.as_str()),
-                    disabled_reason: fam_disabled_reason,
-                },
-            );
+            let fam_spec = TooltipSpec {
+                title: &node.title,
+                shortcut: None,
+                summary: (!fam_summary.is_empty()).then_some(fam_summary.as_str()),
+                disabled_reason: fam_disabled_reason,
+            };
+            resp = if fam_summary.contains("Sources (") {
+                show_domain_tooltip(&resp, tokens, &node.title, elided, fam_spec)
+            } else {
+                show_tooltip_for_control(&resp, tokens, &node.title, elided, fam_spec)
+            };
 
             if resp.hovered() {
                 signals.any_row_hovered_family = Some(node.sheet_id.clone());

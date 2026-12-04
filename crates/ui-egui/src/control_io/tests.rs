@@ -3,6 +3,20 @@ fn dispatch_json(app: &mut crate::UiApp, req: &serde_json::Value) -> Result<serd
 }
 
 #[test]
+fn r29_8_pane_cycle_skips_collapsed_inspector_and_visits_expanded_inspector() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::UiApp;
+    use crate::workspace_nav::ActiveWorkspacePane;
+
+    let mut app = UiApp::new();
+    app.egui_views.trailing_collapsed_rail = false;
+    let fwd = app.handle_key_combo("F6")?.ok_or("F6 should reach expanded Inspector")?;
+    assert_eq!((fwd.command_id.as_str(), app.nav.active_pane), ("ui.pane.cycle", ActiveWorkspacePane::Inspector));
+    let rev = app.handle_key_combo("Shift+F6")?.ok_or("Shift+F6 should return to MainCanvasOrGrid")?;
+    assert_eq!((rev.command_id.as_str(), app.nav.active_pane), ("ui.pane.cycle", ActiveWorkspacePane::MainCanvasOrGrid));
+    Ok(())
+}
+
+#[test]
 fn wave3_shortcuts_gallery_rulers_and_pane_cycle() -> Result<(), Box<dyn std::error::Error>> {
     use serde_json::json;
 
@@ -15,10 +29,11 @@ fn wave3_shortcuts_gallery_rulers_and_pane_cycle() -> Result<(), Box<dyn std::er
     assert!(!app.canvas_dialogs.rulers_visible);
 
     // F6 forward and Shift+F6 reverse pane cycling through UiApp::handle_key_combo.
+    // Inspector starts collapsed to its rail (I4.6), so visible panes are [Navigator, MainCanvasOrGrid].
     let fwd = app.handle_key_combo("F6")?.ok_or("F6 should match ui.pane.cycle")?;
     assert_eq!(fwd.command_id, "ui.pane.cycle");
     assert!(fwd.ui);
-    assert_eq!(app.nav.active_pane, ActiveWorkspacePane::Inspector);
+    assert_eq!(app.nav.active_pane, ActiveWorkspacePane::Navigator);
 
     let rev = app.handle_key_combo("Shift+F6")?.ok_or("Shift+F6 should match ui.pane.cycle")?;
     assert_eq!(rev.command_id, "ui.pane.cycle");

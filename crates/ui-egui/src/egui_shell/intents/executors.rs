@@ -359,6 +359,10 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                     let target = app.split.effective_inspector_target(&doc).cloned();
                     app.split.inspector_target_sheet_id = target;
                     app.split.inspector_pinned = app.split.inspector_target_sheet_id.is_some();
+                    if app.split.inspector_pinned {
+                        app.nav.inspector_open = true;
+                        app.egui_views.trailing_collapsed_rail = false;
+                    }
                 }
             } else {
                 app.split.inspector_pinned = false;
@@ -419,6 +423,10 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
                 app.egui_views.trailing_collapsed_rail = !app.egui_views.trailing_collapsed_rail;
             }
             app.reconcile_focus_after_pane_visibility_change();
+        }
+        UiIntent::OpenInspector => {
+            app.nav.inspector_open = true;
+            app.egui_views.trailing_collapsed_rail = false;
         }
         UiIntent::HistoryBack => return step_history_intent(app, false),
         UiIntent::HistoryForward => return step_history_intent(app, true),

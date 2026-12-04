@@ -1289,6 +1289,7 @@ pub(crate) fn render_trailing_studio_with_cache(
                 ctx_in.enabled,
                 None,
             );
+            crate::egui_shell::ui_kit::register_pane_header_rect(ui.ctx(), header_rect);
 
             let mut hdr_ui = ui.new_child(
                 egui::UiBuilder::new()
@@ -1455,56 +1456,62 @@ pub(crate) fn render_trailing_studio_with_cache(
                 crate::egui_shell::widgets::divider(ui);
             }
 
-            // Reserve dedicated right gutter inside ScrollArea so `Role::ScrollBar` NEVER overlaps any widget.
+            // Reserve dedicated right gutter inside ScrollArea so `Role::ScrollBar` NEVER overlaps any widget
+            // and toggling collapsible sections (`Advanced`) never shifts Inspector or content width horizontally (`V4.12`).
             crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, ctx_in.tokens);
             let body_margin = egui::Margin::symmetric(ctx_in.tokens.metrics.space_md as i8, ctx_in.tokens.metrics.space_xs as i8);
             egui::Frame::NONE.inner_margin(body_margin).show(ui, |ui| {
                 let content_max_w = (ui.available_width() - SCROLL_BAR_RESERVE_PT).max(120.0);
-                egui::ScrollArea::vertical().id_salt("egui_shell.trailing_studio.scroll").auto_shrink([false, false]).show(ui, |ui| {
-                    egui::Frame::NONE.inner_margin(egui::Margin { right: STUDIO_INNER_PAD as i8, ..Default::default() }).show(ui, |ui| {
-                        ui.set_max_width(content_max_w);
-                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                        match surface {
-                            StudioContextSurface::MultipleVariablesFormula => {
-                                if let Some(ds) = active_id.and_then(|id| doc.data_sheet(id))
-                                    && let TableArchetype::MultipleVariables(mv) = &ds.archetype
-                                {
-                                    render_mv_formula_studio(ui, ds, mv, state, ctx_in, meta, intents);
-                                    report.operand_highlight_count = state.mv_operand_highlights.len();
+                egui::ScrollArea::vertical()
+                    .id_salt("egui_shell.trailing_studio.scroll")
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .show(ui, |ui| {
+                        egui::Frame::NONE.inner_margin(egui::Margin { right: STUDIO_INNER_PAD as i8, ..Default::default() }).show(ui, |ui| {
+                            let capped_w = ui.available_width().min(content_max_w).max(120.0);
+                            ui.set_max_width(capped_w);
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                            match surface {
+                                StudioContextSurface::MultipleVariablesFormula => {
+                                    if let Some(ds) = active_id.and_then(|id| doc.data_sheet(id))
+                                        && let TableArchetype::MultipleVariables(mv) = &ds.archetype
+                                    {
+                                        render_mv_formula_studio(ui, ds, mv, state, ctx_in, meta, intents);
+                                        report.operand_highlight_count = state.mv_operand_highlights.len();
+                                    }
+                                }
+                                StudioContextSurface::TableSelection => {
+                                    let ds = active_id.and_then(|id| doc.data_sheet(id));
+                                    render_table_selection_studio(ui, app, ds, state, excluded_cache, ctx_in, meta, intents);
+                                }
+                                StudioContextSurface::MetadataHooks => {
+                                    if let Some(info) = active_id.and_then(|id| doc.info_sheet(id)) {
+                                        report.referenced_by_count = render_metadata_hooks_studio(ui, app, info, state, ctx_in, meta, intents);
+                                    }
+                                }
+                                StudioContextSurface::ResultsInterpret => {
+                                    if let Some(rs) = active_id.and_then(|id| doc.result_sheet(id)) {
+                                        render_results_interpret_studio(ui, app, rs, state, ctx_in, meta, intents);
+                                    }
+                                }
+                                StudioContextSurface::GraphInspector => {
+                                    if let Some(gs) = active_id.and_then(|id| doc.graph_sheet(id)) {
+                                        render_graph_inspector_studio(ui, app, gs, state, ctx_in, meta, intents);
+                                    }
+                                }
+                                StudioContextSurface::DataPointDrillBack => {
+                                    if let Some(gs) = active_id.and_then(|id| doc.graph_sheet(id)) {
+                                        render_data_point_drill_back_studio(ui, app, gs, state, ctx_in, meta, intents);
+                                    }
+                                }
+                                StudioContextSurface::PageLayoutComposer => {
+                                    if let Some(ls) = active_id.and_then(|id| doc.layout_sheet(id)) {
+                                        render_page_layout_composer_studio(ui, app, ls, state, ctx_in, meta, intents);
+                                    }
                                 }
                             }
-                            StudioContextSurface::TableSelection => {
-                                let ds = active_id.and_then(|id| doc.data_sheet(id));
-                                render_table_selection_studio(ui, app, ds, state, excluded_cache, ctx_in, meta, intents);
-                            }
-                            StudioContextSurface::MetadataHooks => {
-                                if let Some(info) = active_id.and_then(|id| doc.info_sheet(id)) {
-                                    report.referenced_by_count = render_metadata_hooks_studio(ui, app, info, state, ctx_in, meta, intents);
-                                }
-                            }
-                            StudioContextSurface::ResultsInterpret => {
-                                if let Some(rs) = active_id.and_then(|id| doc.result_sheet(id)) {
-                                    render_results_interpret_studio(ui, app, rs, state, ctx_in, meta, intents);
-                                }
-                            }
-                            StudioContextSurface::GraphInspector => {
-                                if let Some(gs) = active_id.and_then(|id| doc.graph_sheet(id)) {
-                                    render_graph_inspector_studio(ui, app, gs, state, ctx_in, meta, intents);
-                                }
-                            }
-                            StudioContextSurface::DataPointDrillBack => {
-                                if let Some(gs) = active_id.and_then(|id| doc.graph_sheet(id)) {
-                                    render_data_point_drill_back_studio(ui, app, gs, state, ctx_in, meta, intents);
-                                }
-                            }
-                            StudioContextSurface::PageLayoutComposer => {
-                                if let Some(ls) = active_id.and_then(|id| doc.layout_sheet(id)) {
-                                    render_page_layout_composer_studio(ui, app, ls, state, ctx_in, meta, intents);
-                                }
-                            }
-                        }
+                        });
                     });
-                });
             });
         })
         .response

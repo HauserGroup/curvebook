@@ -1276,6 +1276,7 @@ fn da_05_06_result_tabs_overflow_escape_disabled_reset_and_scroll() -> BoxRes {
 fn r20_4_fit_zoom_contract_and_wcag_258_spacing_equivalent_verification() -> BoxRes {
     let mut app = make_full_project_app()?;
     app.execute_command("sheet.select", json!({ "sheet_id": "g-1" }))?;
+    app.egui_views.trailing_collapsed_rail = false;
     app.sync_views();
 
     let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 900.0, 1.0));
@@ -2021,6 +2022,7 @@ fn r20_20_compact_split_f6_and_shift_f6_landmark_traversal() -> BoxRes {
     app.execute_command("sheet.select", json!({ "sheet_id": "col-1" }))?;
     app.nav.navigator_open = true;
     app.nav.inspector_open = true;
+    app.egui_views.trailing_collapsed_rail = false;
     configure_split(&mut app, "col-1", "g-1");
 
     let mut driver = make_shell_driver(app, ViewportMetrics::new(640.0, 420.0, 1.0));
@@ -2691,5 +2693,54 @@ fn r29_1_split_panes_ignore_stale_fit_false_and_footer_follows_focused_pane() ->
     driver.click_widget_id("canvas.viewport")?;
     assert_eq!(driver.frame_meta().find_by_widget_id("status.zoom.fit").expect("primary still un-fitted").value, Some(json!(false)));
     assert_eq!(driver.frame_meta().find_by_widget_id("status.zoom.reset").expect("primary still zoomed").label, primary_zoomed_pct);
+    Ok(())
+}
+
+#[test]
+fn r29_8_unified_split_pane_headers_and_baseline_parity() -> BoxRes {
+    let mut app = ShellFixture::from_doc(make_full_project_app()?.document().clone())
+        .with_xy("xy-2", "Dose XY", "X", &[1.0, 2.0], &[("Y", &[3.0, 4.0])])
+        .select_in_navigator("col-1")
+        .into_app();
+    configure_split(&mut app, "col-1", "xy-2");
+
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1360.0, 800.0, 1.0));
+    let meta = driver.frame_meta();
+    let hdr_p = meta.find_by_widget_id("split.header.primary").ok_or("missing split.header.primary")?.clipped_rect;
+    let hdr_s = meta.find_by_widget_id("split.header.secondary").ok_or("missing split.header.secondary")?.clipped_rect;
+    assert!((hdr_p.height() - 32.0).abs() <= 0.1 && (hdr_s.height() - 32.0).abs() <= 0.1, "32 pt datum: {hdr_p:?} vs {hdr_s:?}");
+    assert!((hdr_p.top() - hdr_s.top()).abs() <= 0.1 && (hdr_p.bottom() - hdr_s.bottom()).abs() <= 0.1, "baseline parity");
+
+    for wid in [
+        "split.primary_selector",
+        "split.secondary_selector",
+        "split.header.swap.primary",
+        "split.swap",
+        "split.header.close.primary",
+        "split.close",
+        "split.header.archetype.primary",
+        "split.header.archetype.secondary",
+    ] {
+        assert!(meta.find_by_widget_id(wid).is_some(), "Data || Data header missing `{wid}`");
+    }
+
+    // Swapping via Primary's unified header swaps sheets; switching Secondary to Graph hides only Secondary's archetype badge.
+    driver.click_widget_id("split.header.swap.primary")?;
+    assert_eq!(
+        (
+            driver.state().app.split.primary_sheet_id.as_ref().map(SheetId::as_str),
+            driver.state().app.split.secondary_sheet_id.as_ref().map(SheetId::as_str),
+        ),
+        (Some("xy-2"), Some("col-1"))
+    );
+
+    driver.state_mut().app.split.secondary_sheet_id = Some(SheetId::new("g-1"));
+    driver.run_settled();
+    let meta2 = driver.frame_meta();
+    assert!(meta2.find_by_widget_id("split.header.archetype.primary").is_some());
+    assert!(meta2.find_by_widget_id("split.header.archetype.secondary").is_none(), "Graph pane must omit archetype badge");
+
+    driver.click_widget_id("split.header.close.primary")?;
+    assert!(!driver.state().app.split.enabled);
     Ok(())
 }

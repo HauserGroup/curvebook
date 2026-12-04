@@ -234,7 +234,6 @@ fn render_aux_inline_editor(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &mut M
         AuxInlineTarget::XCell { row, subcol } => format!("grid.xcell.{row}.{subcol}"),
         AuxInlineTarget::XTitle { subcol } => format!("grid.x_title.{subcol}"),
         AuxInlineTarget::SubcolumnTitle { col, subcol } => format!("grid.subcol_title.{col}.{subcol}"),
-        AuxInlineTarget::SheetTitle => String::from("grid.sheet_title"),
     };
     let te_id = ui.make_persistent_id(("multi_aux_inline", mctx.ds.id.as_str(), &wid));
     let pending_key = pending_aux_commit_key(&mctx.ds.id);
@@ -315,8 +314,8 @@ fn rect_for_standard_target(geom: &MultiGridGeom, scroll_offset: Vec2, target: &
             let x0 = geom.col_header_rect.min.x + (flat as f32) * geom.subcol_w - scroll_offset.x;
             #[allow(clippy::cast_precision_loss)]
             let w = (span as f32) * geom.subcol_w;
-            let y0 = geom.col_header_rect.min.y + geom.h_tier1;
-            Some(Rect::from_min_size(pos2(x0, y0), vec2(w, geom.h_tier2)).intersect(geom.col_header_rect))
+            let y0 = geom.col_header_rect.min.y;
+            Some(Rect::from_min_size(pos2(x0, y0), vec2(w, geom.h_tier1)).intersect(geom.col_header_rect))
         }
         GridInlineEditTarget::RowTitle { row } => {
             #[allow(clippy::cast_precision_loss)]
@@ -339,19 +338,18 @@ fn rect_for_aux_target(geom: &MultiGridGeom, scroll_offset: Vec2, target: &AuxIn
         AuxInlineTarget::XTitle { subcol } => {
             #[allow(clippy::cast_precision_loss)]
             let x0 = geom.col_header_rect.min.x + (subcol as f32) * geom.subcol_w - scroll_offset.x;
-            let y0 = geom.col_header_rect.min.y + geom.h_tier1;
-            Some(Rect::from_min_size(pos2(x0, y0), vec2(geom.subcol_w, geom.h_tier2)).intersect(geom.col_header_rect))
+            let y0 = geom.col_header_rect.min.y;
+            Some(Rect::from_min_size(pos2(x0, y0), vec2(geom.subcol_w, geom.h_tier1)).intersect(geom.col_header_rect))
         }
         AuxInlineTarget::SubcolumnTitle { col, subcol } => {
+            if geom.h_tier2 <= 0.0 {
+                return None;
+            }
             let flat = geom.coord_to_flat_all(false, col, subcol);
             #[allow(clippy::cast_precision_loss)]
             let x0 = geom.col_header_rect.min.x + (flat as f32) * geom.subcol_w - scroll_offset.x;
-            let y0 = geom.col_header_rect.min.y + geom.h_tier1 + geom.h_tier2;
-            Some(Rect::from_min_size(pos2(x0, y0), vec2(geom.subcol_w, geom.h_tier3)).intersect(geom.col_header_rect))
-        }
-        AuxInlineTarget::SheetTitle => {
-            let x0 = geom.corner_rect.min.x + geom.row_num_w;
-            Some(Rect::from_min_size(pos2(x0, geom.corner_rect.min.y), vec2(geom.row_title_w, geom.h_tier1)))
+            let y0 = geom.col_header_rect.min.y + geom.h_tier1;
+            Some(Rect::from_min_size(pos2(x0, y0), vec2(geom.subcol_w, geom.h_tier2)).intersect(geom.col_header_rect))
         }
     }
 }
@@ -442,12 +440,6 @@ fn commit_aux_inline_edit(
         AuxInlineTarget::SubcolumnTitle { col, subcol } => {
             intents
                 .push_engine("table.setSubcolumnTitles", json!({ "sheet_id": ds.id.as_str(), "col": col, "subcol": subcol, "title": draft.trim() }));
-        }
-        AuxInlineTarget::SheetTitle => {
-            let t = draft.trim();
-            if !t.is_empty() {
-                intents.push_engine("sheet.rename", json!({ "sheet_id": ds.id.as_str(), "title": t }));
-            }
         }
     }
 }
