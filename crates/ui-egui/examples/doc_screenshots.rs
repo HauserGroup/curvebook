@@ -26,6 +26,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, XyTable};
+use curvebook_math::SafeClamp;
 use curvebook_render::RenderTargetSpec;
 use curvebook_ui_egui::dialogs_canvas::{DoseResponseXScale, ExportFigureFormat};
 use curvebook_ui_egui::egui_shell::specimen::render_design_specimen_png;
@@ -33,35 +34,94 @@ use curvebook_ui_egui::egui_shell::welcome_hub::{WelcomeArchetypeChoice, Welcome
 use curvebook_ui_egui::{RenderError, ScreenshotRegionTarget, UiApp, UiThemeMode, dispatch_ui_command};
 use serde_json::json;
 
-const WIDTH_PX: u32 = 1440;
-const HEIGHT_PX: u32 = 900;
-const DPI: u16 = 96;
+const WIDTH_PT: u32 = 1440;
+const HEIGHT_PT: u32 = 900;
+const BASE_DPI: u16 = 96;
+const MIN_UI_SCALE: f32 = 0.5;
+const MAX_UI_SCALE: f32 = 4.0;
+
+struct CliArgs {
+    out_dir: PathBuf,
+    ui_scale: f32,
+}
+
+fn parse_ui_scale(raw: &str) -> Result<f32, Box<dyn Error>> {
+    let scale: f32 = raw.parse().map_err(|err| format!("invalid --ui-scale `{raw}`: {err}"))?;
+    if !scale.is_finite() || !(MIN_UI_SCALE..=MAX_UI_SCALE).contains(&scale) {
+        return Err(format!("--ui-scale must be finite and in {MIN_UI_SCALE}..={MAX_UI_SCALE} (got `{raw}`)").into());
+    }
+    Ok(scale)
+}
+
+fn parse_cli_args() -> Result<CliArgs, Box<dyn Error>> {
+    let mut out_dir: Option<PathBuf> = None;
+    let mut ui_scale: Option<f32> = None;
+    let mut args = std::env::args_os().skip(1);
+
+    while let Some(arg) = args.next() {
+        let lossy = arg.to_string_lossy();
+        if lossy == "--ui-scale" {
+            if ui_scale.is_some() {
+                return Err("duplicate --ui-scale option".into());
+            }
+            let val = args.next().ok_or("missing value after --ui-scale")?;
+            let val_str = val.to_str().ok_or("--ui-scale value must be valid UTF-8")?;
+            ui_scale = Some(parse_ui_scale(val_str)?);
+        } else if let Some(val_str) = lossy.strip_prefix("--ui-scale=") {
+            if ui_scale.is_some() {
+                return Err("duplicate --ui-scale option".into());
+            }
+            if arg.to_str().is_none() {
+                return Err("--ui-scale value must be valid UTF-8".into());
+            }
+            ui_scale = Some(parse_ui_scale(val_str)?);
+        } else if lossy.starts_with('-') {
+            return Err(format!("unknown flag `{lossy}` (usage: doc_screenshots [<out_dir>] [--ui-scale <f>])").into());
+        } else if out_dir.is_none() {
+            out_dir = Some(PathBuf::from(arg));
+        } else {
+            return Err(format!("unexpected extra argument `{lossy}` (usage: doc_screenshots [<out_dir>] [--ui-scale <f>])").into());
+        }
+    }
+
+    Ok(CliArgs { out_dir: out_dir.unwrap_or_else(|| PathBuf::from("docs/images")), ui_scale: ui_scale.unwrap_or(1.0) })
+}
+
+fn target_for_scale(logical_w_pt: u32, logical_h_pt: u32, ui_scale: f32) -> RenderTargetSpec {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+    let width_px = ((logical_w_pt as f32) * ui_scale).round().max(1.0) as u32;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+    let height_px = ((logical_h_pt as f32) * ui_scale).round().max(1.0) as u32;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+    let dpi = (f32::from(BASE_DPI) * ui_scale).round().clamp_or_lo(48.0, f32::from(u16::MAX)) as u16;
+    RenderTargetSpec { width_px, height_px, dpi }
+}
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let out_dir = std::env::args_os().nth(1).map_or_else(|| PathBuf::from("docs/images"), PathBuf::from);
-    fs::create_dir_all(&out_dir)?;
+    let cli = parse_cli_args()?;
+    fs::create_dir_all(&cli.out_dir)?;
 
-    let split_png = build_split_fit_png()?;
-    write_png(&out_dir.join("workspace-split-fit.png"), &split_png)?;
+    let split_png = build_split_fit_png(cli.ui_scale)?;
+    write_png(&cli.out_dir.join("workspace-split-fit.png"), &split_png)?;
 
-    let layout_png = build_layout_dark_png()?;
-    write_png(&out_dir.join("workspace-layout-dark.png"), &layout_png)?;
+    let layout_png = build_layout_dark_png(cli.ui_scale)?;
+    write_png(&cli.out_dir.join("workspace-layout-dark.png"), &layout_png)?;
 
-    let anova_png = build_anova_results_png()?;
-    write_png(&out_dir.join("workspace-anova-results.png"), &anova_png)?;
+    let anova_png = build_anova_results_png(cli.ui_scale)?;
+    write_png(&cli.out_dir.join("workspace-anova-results.png"), &anova_png)?;
 
-    let target = RenderTargetSpec { width_px: WIDTH_PX, height_px: HEIGHT_PX, dpi: DPI };
+    let target = target_for_scale(WIDTH_PT, HEIGHT_PT, cli.ui_scale);
     for (mode, file_name) in [
         (UiThemeMode::Light, "specimen-light.png"),
         (UiThemeMode::Dark, "specimen-dark.png"),
         (UiThemeMode::HighContrast, "specimen-high-contrast.png"),
     ] {
         let specimen_png = render_design_specimen_png(mode, "en", target)?;
-        write_png(&out_dir.join(file_name), &specimen_png)?;
+        write_png(&cli.out_dir.join(file_name), &specimen_png)?;
     }
 
-    for (file_name, bytes) in build_tutorial_step_pngs()? {
-        write_png(&out_dir.join(file_name), &bytes)?;
+    for (file_name, bytes) in build_tutorial_step_pngs(cli.ui_scale)? {
+        write_png(&cli.out_dir.join(file_name), &bytes)?;
     }
 
     Ok(())
@@ -72,11 +132,8 @@ fn write_png(path: &Path, bytes: &[u8]) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn render_png_bytes(app: &mut UiApp) -> Result<Vec<u8>, RenderError> {
-    let (png, _, _) = app.render_egui_shell_screenshot_png(
-        RenderTargetSpec { width_px: WIDTH_PX, height_px: HEIGHT_PX, dpi: DPI },
-        ScreenshotRegionTarget::FullWindow,
-    )?;
+fn render_png_bytes(app: &mut UiApp, ui_scale: f32) -> Result<Vec<u8>, RenderError> {
+    let (png, _, _) = app.render_egui_shell_screenshot_png(target_for_scale(WIDTH_PT, HEIGHT_PT, ui_scale), ScreenshotRegionTarget::FullWindow)?;
     Ok(png)
 }
 
@@ -219,7 +276,7 @@ fn style_dose_graph(app: &mut UiApp, graph_id: &str, result_id: &str, compact_fo
     Ok(())
 }
 
-fn build_split_fit_png() -> Result<Vec<u8>, Box<dyn Error>> {
+fn build_split_fit_png(ui_scale: f32) -> Result<Vec<u8>, Box<dyn Error>> {
     let mut doc = ProjectDocument::new("Dose-Response Assay Workspace")?;
     doc.add_data_sheet(build_synthetic_dose_response_sheet("xy-dose")?)?;
 
@@ -259,7 +316,7 @@ fn build_split_fit_png() -> Result<Vec<u8>, Box<dyn Error>> {
     app.split.secondary_sheet_id = Some(SheetId::new("g-dose"));
     app.sync_views();
 
-    Ok(render_png_bytes(&mut app)?)
+    Ok(render_png_bytes(&mut app, ui_scale)?)
 }
 
 fn build_synthetic_anova_sheet(id: &str) -> Result<DataSheet, Box<dyn Error>> {
@@ -283,7 +340,7 @@ fn build_synthetic_anova_sheet(id: &str) -> Result<DataSheet, Box<dyn Error>> {
     Ok(DataSheet::new(SheetId::new(id), "Treatment Cohorts", TableArchetype::Column(table))?)
 }
 
-fn build_anova_results_png() -> Result<Vec<u8>, Box<dyn Error>> {
+fn build_anova_results_png(ui_scale: f32) -> Result<Vec<u8>, Box<dyn Error>> {
     let mut doc = ProjectDocument::new("One-Way ANOVA & Post-Hoc Workspace")?;
     doc.add_data_sheet(build_synthetic_anova_sheet("col-anova")?)?;
 
@@ -371,10 +428,10 @@ fn build_anova_results_png() -> Result<Vec<u8>, Box<dyn Error>> {
     app.split.secondary_sheet_id = Some(SheetId::new("g-anova"));
     app.sync_views();
 
-    Ok(render_png_bytes(&mut app)?)
+    Ok(render_png_bytes(&mut app, ui_scale)?)
 }
 
-fn build_layout_dark_png() -> Result<Vec<u8>, Box<dyn Error>> {
+fn build_layout_dark_png(ui_scale: f32) -> Result<Vec<u8>, Box<dyn Error>> {
     let mut doc = ProjectDocument::new("Publication Layout Studio")?;
     doc.add_data_sheet(build_synthetic_dose_response_sheet("xy-dose")?)?;
     doc.add_data_sheet(build_synthetic_efficacy_sheet("col-eff")?)?;
@@ -550,11 +607,17 @@ fn build_layout_dark_png() -> Result<Vec<u8>, Box<dyn Error>> {
     app.split.enabled = false;
     app.sync_views();
 
-    Ok(render_png_bytes(&mut app)?)
+    Ok(render_png_bytes(&mut app, ui_scale)?)
 }
 
-fn render_region_png_bytes(app: &mut UiApp, width_px: u32, height_px: u32, region: ScreenshotRegionTarget) -> Result<Vec<u8>, RenderError> {
-    let (png, _, _) = app.render_egui_shell_screenshot_png(RenderTargetSpec { width_px, height_px, dpi: DPI }, region)?;
+fn render_region_png_bytes(
+    app: &mut UiApp,
+    logical_w_pt: u32,
+    logical_h_pt: u32,
+    ui_scale: f32,
+    region: ScreenshotRegionTarget,
+) -> Result<Vec<u8>, RenderError> {
+    let (png, _, _) = app.render_egui_shell_screenshot_png(target_for_scale(logical_w_pt, logical_h_pt, ui_scale), region)?;
     Ok(png)
 }
 
@@ -583,7 +646,7 @@ fn build_tutorial_agonist_sheet(id: &str) -> Result<DataSheet, Box<dyn Error>> {
 
 type NamedPng = (&'static str, Vec<u8>);
 
-fn build_tutorial_step_pngs() -> Result<Vec<NamedPng>, Box<dyn Error>> {
+fn build_tutorial_step_pngs(ui_scale: f32) -> Result<Vec<NamedPng>, Box<dyn Error>> {
     let mut out = Vec::new();
 
     // Step 1: Welcome screen -> New Data Table -> XY, 1 Data Set, Replicates (k=3), "Agonist assay".
@@ -601,7 +664,7 @@ fn build_tutorial_step_pngs() -> Result<Vec<NamedPng>, Box<dyn Error>> {
         welcome_app.egui_views.welcome_hub.schema.subcols = 3;
         welcome_app.egui_views.welcome_hub.schema.title = String::from("Agonist assay");
         welcome_app.sync_views();
-        out.push(("tutorial-step1-new-table.png", render_region_png_bytes(&mut welcome_app, 1080, 660, ScreenshotRegionTarget::Canvas)?));
+        out.push(("tutorial-step1-new-table.png", render_region_png_bytes(&mut welcome_app, 1080, 660, ui_scale, ScreenshotRegionTarget::Canvas)?));
     }
 
     // Build the exact tutorial project (Agonist assay XY table + linked graph).
@@ -626,7 +689,7 @@ fn build_tutorial_step_pngs() -> Result<Vec<NamedPng>, Box<dyn Error>> {
         app.canvas_dialogs.analyze.dose_response_x_scale_explicit = true;
         app.canvas_dialogs.analyze.equation_id = String::from("log_agonist_vs_response_4pl");
         app.sync_views();
-        out.push(("tutorial-step3-analyze.png", render_region_png_bytes(&mut app, WIDTH_PX, HEIGHT_PX, ScreenshotRegionTarget::Dialog)?));
+        out.push(("tutorial-step3-analyze.png", render_region_png_bytes(&mut app, WIDTH_PT, HEIGHT_PT, ui_scale, ScreenshotRegionTarget::Dialog)?));
         app.canvas_dialogs.close_dialog();
     }
 
@@ -666,18 +729,18 @@ fn build_tutorial_step_pngs() -> Result<Vec<NamedPng>, Box<dyn Error>> {
     // Step 4: Data table showing the 7-row agonist dataset with 98.5 struck through.
     app.execute_command("sheet.select", json!({ "sheet_id": "xy-tutorial" }))?;
     app.sync_views();
-    out.push(("tutorial-step4-exclude-outlier.png", render_region_png_bytes(&mut app, 760, 380, ScreenshotRegionTarget::Canvas)?));
+    out.push(("tutorial-step4-exclude-outlier.png", render_region_png_bytes(&mut app, 760, 380, ui_scale, ScreenshotRegionTarget::Canvas)?));
 
     // Step 5: Linked graph showing the fitted 4PL curve and 95% confidence band.
     app.execute_command("sheet.select", json!({ "sheet_id": "g-tutorial" }))?;
     app.sync_views();
-    out.push(("tutorial-step5-fitted-graph.png", render_region_png_bytes(&mut app, 880, 540, ScreenshotRegionTarget::Canvas)?));
+    out.push(("tutorial-step5-fitted-graph.png", render_region_png_bytes(&mut app, 880, 540, ui_scale, ScreenshotRegionTarget::Canvas)?));
 
     // Step 6: Export Figure dialog with PDF (Vector) selected.
     app.canvas_dialogs.open_export_figure(&SheetId::new("g-tutorial"));
     app.canvas_dialogs.export_figure.format = ExportFigureFormat::Pdf;
     app.sync_views();
-    out.push(("tutorial-step6-export-pdf.png", render_region_png_bytes(&mut app, WIDTH_PX, HEIGHT_PX, ScreenshotRegionTarget::Dialog)?));
+    out.push(("tutorial-step6-export-pdf.png", render_region_png_bytes(&mut app, WIDTH_PT, HEIGHT_PT, ui_scale, ScreenshotRegionTarget::Dialog)?));
 
     Ok(out)
 }

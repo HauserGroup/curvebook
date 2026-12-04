@@ -78,6 +78,19 @@ revision. Hosted jobs restore archived binaries under the workspace's `target/`
 paths as well as remapping nextest metadata, preserving integration tests that
 use Cargo's compile-time executable paths.
 
+## Three-platform renders
+
+[`.github/workflows/renders.yml`](../.github/workflows/renders.yml) provides a
+manually triggered (`workflow_dispatch`, no inputs, pinned `permissions: contents: read`)
+matrix across `macos-latest`, `windows-latest`, and `ubuntu-latest` for visual review
+(`R29.15`). Each OS job runs `doc_screenshots` (`crates/ui-egui/examples/doc_screenshots.rs`)
+into `target/renders/scale-1.0` (`--ui-scale 1.0`, `1440 x 900 pt` logical window at
+`96` DPI -> `1440 x 900 px` full-window PNGs) and `target/renders/scale-2.0`
+(`--ui-scale 2.0`, `1440 x 900 pt` logical window at `192` DPI -> `2880 x 1800 px`
+full-window PNGs), then uploads `renders-<os>` as a workflow artifact (14-day retention).
+It is not a pass/fail merge gate; visual pull requests trigger the workflow and link
+the run.
+
 ## TCP fixture failure behavior
 
 Tests using the in-process TCP listener run their bodies in child test processes

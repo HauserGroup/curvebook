@@ -338,16 +338,16 @@ Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on
 - [ ] Archive R29 to `docs/history/roadmap/r29.md` and update the archive index.
 
 ### R29.15 Three-platform renders for every visual change
-Owner: open · Status: todo · Was: desktop look review 2026-12-04 (cross-platform pass) · Depends on: none · Gate: none · Est. note: 4–6 h
+Owner: jsture · Status: done · Was: desktop look review 2026-12-04 (cross-platform pass) · Depends on: none · Gate: none · Est. note: 4–6 h
 
 **Why.** Hosted CI runs on Ubuntu, plus a Windows packaging lint, so nobody sees a visual change on Windows or Linux before it merges. Font faces and metrics differ per platform, so a layout that is tidy on a Mac can wrap or clip elsewhere. The existing `doc_screenshots` example (run by `cargo xtask screenshots`) already renders the specimen and workspace images headlessly. It only needs to run on all three systems.
 
 **Files:** `.github/workflows/` (one new manually triggered workflow, or a `workflow_dispatch` job in an existing one), `crates/ui-egui/examples/doc_screenshots.rs`, `docs/ci.md`, `docs/design-language.md` §11.
 
-- [ ] Teach `doc_screenshots` a `--ui-scale <f>` option (default `1.0`; today it hard-codes `1440 × 900 px` at 96 DPI and reads only the output directory). At `2.0` keep the logical `1440 × 900 pt` window, giving `2880 × 1800 px` images, so the two scales show the same layout.
-- [ ] Add a `workflow_dispatch` job with an OS matrix (`macos-latest`, `windows-latest`, `ubuntu-latest`) that runs the `doc_screenshots` example at `ui_scale` `1.0` and `2.0` and uploads the images as artifacts. Pin `permissions: contents: read`, take no inputs that reach a shell unquoted, and add no new `xtask` subcommand.
-- [ ] Confirm the example runs headless on all three runners; fix any platform-specific failure in the example rather than skipping it.
-- [ ] Document the job in `docs/ci.md`, and check that the review row `R29.4` added to `design-language.md` §11 matches what the job does. Visual PRs link the run.
+- [x] Teach `doc_screenshots` a `--ui-scale <f>` option (default `1.0`; today it hard-codes `1440 × 900 px` at 96 DPI and reads only the output directory). At `2.0` keep the logical `1440 × 900 pt` window, giving `2880 × 1800 px` images, so the two scales show the same layout.
+- [x] Add a `workflow_dispatch` job with an OS matrix (`macos-latest`, `windows-latest`, `ubuntu-latest`) that runs the `doc_screenshots` example at `ui_scale` `1.0` and `2.0` and uploads the images as artifacts. Pin `permissions: contents: read`, take no inputs that reach a shell unquoted, and add no new `xtask` subcommand.
+- [x] Confirm the example runs headless on all three runners; fix any platform-specific failure in the example rather than skipping it.
+- [x] Document the job in `docs/ci.md`, and check that the review row `R29.4` added to `design-language.md` §11 matches what the job does. Visual PRs link the run.
 
 ---
 
