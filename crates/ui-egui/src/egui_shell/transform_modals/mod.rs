@@ -355,6 +355,7 @@ fn sync_transform_edit_state(app: &UiApp, state: &mut TransformModalsEguiState) 
             target_archetype,
             derived_columns,
             complete_rows_only,
+            row_title_column,
             include_variable_name_prefixes,
             roles,
             ..
@@ -363,6 +364,7 @@ fn sync_transform_edit_state(app: &UiApp, state: &mut TransformModalsEguiState) 
             state.extract_target_kind = Some(*target_archetype);
             state.derived_cols = derived_columns.iter().map(|d| (d.title.clone(), d.formula.clone())).collect();
             state.extract_complete_rows_only = *complete_rows_only;
+            state.extract_row_title_column = *row_title_column;
             state.extract_include_prefixes = *include_variable_name_prefixes;
             state.extract_roles = roles.clone().unwrap_or_default();
             state.edit_extract_sticky = roles.as_ref().is_some_and(|r| !r.is_empty());

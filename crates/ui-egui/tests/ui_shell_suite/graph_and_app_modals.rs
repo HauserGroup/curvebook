@@ -4410,3 +4410,33 @@ fn r13_8_p2_beta_locales_3_themes_2_sizes_2_dpis_and_modal_capture() -> TestRes 
         app.canvas_dialogs.open_format_image(&doc, &SheetId::new("g-xy"), 1)
     })
 }
+
+#[test]
+fn extract_from_column_table_can_choose_later_column_as_x() -> TestRes {
+    let (doc, id) = seed_column_doc(
+        "Extract X",
+        "measurements",
+        "Measurements",
+        ColumnDesignHint::UnpairedReplicates,
+        &[("Response", &[10.0, 20.0]), ("Dose", &[1.0, 2.0])],
+    )?;
+    let mut driver = make_human_driver(doc);
+    let _ = crate::common::push_and_commit_intent(
+        &mut driver,
+        UiIntent::OpenTransformModal { sheet_id: id, kind: TransformModalKind::ExtractAndRearrange },
+    );
+    driver.click_widget_id("edit.tab.data_arrangement")?;
+    driver.click_widget_id("edit.transform.extract.role.x")?;
+    driver.click_widget_id("edit.transform.extract.role.x.opt.1")?;
+    driver.click_widget_id("modal.ok")?;
+    assert_eq!(driver.state().last_intent_error, None);
+    let result = driver.state().app.document().result_sheets.last().ok_or("missing extraction result")?;
+    let TableArchetype::Xy(xy) = &result.analyzable_data.as_ref().ok_or("missing analyzed data")?.archetype else {
+        return Err("expected XY data".into());
+    };
+    assert_eq!(xy.x_title, "Dose");
+    assert_eq!(xy.x_value_at(1), Some(2.0));
+    assert_eq!(xy.data_sets[0].title, "Response");
+    assert_eq!(xy.data_sets[0].cells[1][0].active_number(), Some(20.0));
+    Ok(())
+}

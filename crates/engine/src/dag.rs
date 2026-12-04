@@ -1436,7 +1436,8 @@ fn walk_origin_info_sheet_id<'a>(doc: &'a ProjectDocument, start_id: &SheetId) -
     None
 }
 
-pub(crate) fn resolve_origin_info_sheet_id<'a>(doc: &'a ProjectDocument, source_ds: &'a DataSheet, analysis: &AnalysisSpec) -> Option<&'a SheetId> {
+/// Find the Info sheet inherited by an analysis, including sources produced by another result.
+pub fn resolve_origin_info_sheet_id<'a>(doc: &'a ProjectDocument, source_ds: &'a DataSheet, analysis: &AnalysisSpec) -> Option<&'a SheetId> {
     if let Some(ref id) = source_ds.info_sheet_id
         && doc.info_sheet(id).is_some()
     {
@@ -1623,14 +1624,14 @@ fn recompute_result_sheet(
     };
 
     check_recalc_cancelled(cancelled)?;
-    let Some(target) = doc.result_sheets.get_mut(res_idx) else {
-        return Ok(RecomputeOutcome::Failed);
-    };
     match output {
         Ok(mut computed) => {
             // Preserve `ResultStatus::Failed` emitted by solvers (e.g. unconverged/diverged
             // nonlinear fits) rather than overwriting to `UpToDate` (`AUD-13-04`).
             if let ResultStatus::Failed { code, message } = computed.status {
+                let Some(target) = doc.result_sheets.get_mut(res_idx) else {
+                    return Ok(RecomputeOutcome::Failed);
+                };
                 computed.id = existing.id.clone();
                 computed.analysis = existing.analysis;
                 computed.provenance = existing.provenance;
@@ -1652,9 +1653,21 @@ fn recompute_result_sheet(
                 return Ok(RecomputeOutcome::Failed);
             }
             if let Err(reason) = validate_result_sheet_finite(&computed, &existing.id) {
-                clear_failed_result_sheet(target, ErrorCode::SolverFailed, reason);
+                if let Some(target) = doc.result_sheets.get_mut(res_idx) {
+                    clear_failed_result_sheet(target, ErrorCode::SolverFailed, reason);
+                }
                 return Ok(RecomputeOutcome::Failed);
             }
+            if matches!(&existing.analysis.kind, AnalysisKind::Transform(curvebook_doc::TransformAnalysisSpec::SelectAndTransform {
+                roles: Some(roles), ..
+            }) if !roles.is_empty())
+                && let (Some(before), Some(after)) = (&existing.analyzable_data, &computed.analyzable_data)
+            {
+                crate::cmd::table::convert::remap_pivot_dataset_order(doc, &existing.id, before, after);
+            }
+            let Some(target) = doc.result_sheets.get_mut(res_idx) else {
+                return Ok(RecomputeOutcome::Failed);
+            };
             computed.id = existing.id;
             computed.analysis = existing.analysis;
             computed.provenance = existing.provenance;
@@ -1683,7 +1696,9 @@ fn recompute_result_sheet(
             Ok(RecomputeOutcome::Updated)
         }
         Err(message) => {
-            clear_failed_result_sheet(target, ErrorCode::SolverFailed, message);
+            if let Some(target) = doc.result_sheets.get_mut(res_idx) {
+                clear_failed_result_sheet(target, ErrorCode::SolverFailed, message);
+            }
             Ok(RecomputeOutcome::Failed)
         }
     }

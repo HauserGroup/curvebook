@@ -59,7 +59,7 @@ pub use ops::{
     clopper_pearson_ci, enforce_summary_mode_matrix, execute_analysis_transform, execute_analysis_transform_cancellable, execute_fraction_of_total,
     execute_math_op, execute_math_transform, execute_math_transform_with_options, execute_normalize, execute_prune, execute_remove_baseline,
     execute_remove_baseline_kind, execute_remove_baseline_with_options, execute_row_statistics, execute_select, execute_select_and_rearrange,
-    execute_select_with_derived, execute_transform, execute_transpose, quantile_type6_sorted, wilson_score_ci,
+    execute_select_with_derived, execute_transform, execute_transpose, preview_select_and_rearrange, quantile_type6_sorted, wilson_score_ci,
 };
 pub use plate_and_tidy::{
     ExtractedPlateValues, PlateGeometry, PlateGridBuildOptions, PlateKineticReducer, PlateMapOutput, PlateMapTemplate, PlateSourceExtraction,

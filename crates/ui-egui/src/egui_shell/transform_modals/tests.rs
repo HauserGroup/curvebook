@@ -350,3 +350,33 @@ fn resolve_effective_modal_kind_and_role_pruning() {
     assert_eq!(roles.response, Some(ExtractColumnRef::Name(String::from("Response"))));
     assert_eq!(mode, GroupedSubcolRoleMode::None);
 }
+
+#[test]
+fn extract_preview_applies_filter_derived_response_and_complete_rows() {
+    use super::extract::evaluate_extract_preview_and_validation;
+    use curvebook_doc::{Cell, DataSheet, ExtractColumnRef, ExtractRoleBindings, MultipleVariablesTable, ProjectDocument, TableArchetype, TableKind};
+
+    let mut mv = MultipleVariablesTable::new(2, 3).unwrap();
+    mv.variables[0].title = "Dose".into();
+    mv.variables[0].cells = [1.0, 2.0, 3.0].into_iter().map(Cell::number).collect();
+    mv.variables[1].title = "Response".into();
+    mv.variables[1].cells = vec![Cell::number(10.0), Cell::empty(), Cell::number(30.0)];
+    let mut doc = ProjectDocument::new("Preview").unwrap();
+    doc.add_data_sheet(DataSheet::new("source", "Source", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+    let source = doc.data_sheets.first();
+    let mut state = TransformModalsEguiState {
+        filter_formula_draft: "Dose < 3".into(),
+        derived_cols: vec![("Adjusted".into(), "Response * 2".into())],
+        extract_roles: ExtractRoleBindings {
+            x: Some(ExtractColumnRef::Name("Dose".into())),
+            response: Some(ExtractColumnRef::Name("Adjusted".into())),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let preview = evaluate_extract_preview_and_validation(source, &doc, None, &state, TableKind::Xy).unwrap().unwrap();
+    assert_eq!((preview.row_count, preview.dataset_names_sample), (2, vec!["Adjusted".to_owned()]));
+    state.extract_complete_rows_only = true;
+    let complete = evaluate_extract_preview_and_validation(source, &doc, None, &state, TableKind::Xy).unwrap().unwrap();
+    assert_eq!((complete.row_count, complete.dataset_names_sample), (1, vec!["Adjusted".to_owned()]));
+}

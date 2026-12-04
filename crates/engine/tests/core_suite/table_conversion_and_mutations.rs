@@ -2193,3 +2193,63 @@ fn r17_12_extract_roles_validation_rejects_invalid_bindings() {
         panic!("expected ExtractRoleBindings");
     }
 }
+
+#[test]
+fn extract_role_pivot_reorder_preserves_downstream_dataset_selection() {
+    let mut session = seed_extract_roles_mv_session();
+    ok_cmd(
+        &mut session,
+        "analysis.add",
+        json!({
+            "sheet_id": "pivot", "source_sheet_id": "mv1", "kind": "select_and_transform", "target_archetype": "Xy",
+            "roles": { "x": "Time", "response": "Signal", "group": "Arm", "replicate": "Rep" }
+        }),
+    );
+    ok_cmd(
+        &mut session,
+        "stats.run",
+        json!({
+            "sheet_id": "vehicle-stats", "source_sheet_id": "pivot", "kind": "descriptive_stats", "selected_data_sets": [0]
+        }),
+    );
+    let before = rs(&session, "vehicle-stats").tabs.clone();
+    assert_eq!(before[0].column_headers, ["Vehicle"]);
+
+    ok_cmd(&mut session, "table.setCategoricalOrder", json!({ "sheet_id": "mv1", "col": "Arm", "levels": ["Drug", "Vehicle"] }));
+    let after = rs(&session, "vehicle-stats");
+    assert_eq!(after.status, ResultStatus::UpToDate);
+    assert_eq!(after.analysis.selected_data_sets, [1]);
+    assert_eq!(after.tabs, before);
+    ok_typed(&mut session, undo_cmd());
+    assert_eq!(rs(&session, "vehicle-stats").analysis.selected_data_sets, [0]);
+    ok_typed(&mut session, redo_cmd());
+    ok_cmd(&mut session, "analysis.run", json!({ "sheet_id": "pivot" }));
+    assert_eq!(rs(&session, "vehicle-stats").analysis.selected_data_sets, [1]);
+    assert_eq!(rs(&session, "vehicle-stats").tabs, before);
+}
+
+#[test]
+fn extract_role_stays_on_derived_response_after_source_rename() {
+    let mut session = seed_extract_roles_mv_session();
+    ok_cmd(
+        &mut session,
+        "analysis.add",
+        json!({
+            "sheet_id": "pivot", "source_sheet_id": "mv1", "kind": "select_and_transform", "target_archetype": "Xy",
+            "derived_columns": [{ "title": "Signal", "formula": "Signal * 2" }],
+            "roles": { "x": "Time", "response": "Signal", "group": "Arm", "replicate": "Rep" }
+        }),
+    );
+    let before = rs(&session, "pivot").analyzable_data.as_ref().unwrap().archetype.clone();
+    let TableArchetype::Xy(xy) = &before else { panic!("expected XY pivot") };
+    assert_eq!(xy.data_sets[0].cells[0][0].active_number(), Some(20.0));
+
+    ok_cmd(&mut session, "table.setTitles", json!({ "sheet_id": "mv1", "col": 3, "title": "RawSignal" }));
+    let after = rs(&session, "pivot");
+    assert_eq!(after.status, ResultStatus::UpToDate);
+    assert_eq!(after.analyzable_data.as_ref().unwrap().archetype, before);
+    let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { roles: Some(roles), .. }) = &after.analysis.kind else {
+        panic!("expected explicit roles");
+    };
+    assert_eq!(roles.response, Some(ExtractColumnRef::Name("Signal".into())));
+}

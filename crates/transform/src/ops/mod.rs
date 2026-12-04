@@ -14,7 +14,7 @@ pub use normalize_baseline::{
 };
 pub use reshape_select::{
     PruneMethod, SelectRearrangeOptions, SelectRule, execute_prune, execute_select, execute_select_and_rearrange, execute_select_with_derived,
-    execute_transpose,
+    execute_transpose, preview_select_and_rearrange,
 };
 pub use row_stats::{execute_row_statistics, quantile_type6_sorted};
 

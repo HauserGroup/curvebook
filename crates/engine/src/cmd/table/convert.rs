@@ -1,6 +1,6 @@
 //! Table archetype conversion planning, dependent-sheet impact analysis, and execution (`table.convertArchetype`).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use curvebook_doc::{
     AnalysisKind, BaselineKind, ColorChannelMapping, DataSetColumn, DataSheet, DocError, HookSource, InternalLinkKind, LinkSource, MAX_DATA_SETS,
@@ -1469,6 +1469,54 @@ fn preserve_mappable_incoming_links(old_ds: &DataSheet, converted: &mut DataShee
             preserved.target_range = mapped_range;
             preserved.spec.placement.anchor.col = mapped_range.start.col;
             converted.linked_regions.push(preserved);
+        }
+    }
+}
+
+/// Carry positional analysis and graph references across a permutation of pivot datasets.
+pub(crate) fn remap_pivot_dataset_order(doc: &mut ProjectDocument, id: &SheetId, before: &DataSheet, after: &DataSheet) {
+    fn datasets(archetype: &TableArchetype) -> &[DataSetColumn] {
+        match archetype {
+            TableArchetype::Xy(table) => &table.data_sets,
+            TableArchetype::Column(table) => &table.data_sets,
+            TableArchetype::Grouped(table) => &table.data_sets,
+            TableArchetype::Contingency(table) => &table.data_sets,
+            _ => &[],
+        }
+    }
+
+    let old = datasets(&before.archetype);
+    let new = datasets(&after.archetype);
+    if before.kind() != after.kind() || old.len() != new.len() || old.iter().zip(new).all(|(a, b)| a.title == b.title) {
+        return;
+    }
+    let indices: BTreeMap<&str, usize> = new.iter().enumerate().map(|(idx, ds)| (ds.title.as_str(), idx)).collect();
+    let mut mapped = HashSet::new();
+    let Some(cols) = old
+        .iter()
+        .map(|ds| indices.get(ds.title.as_str()).copied().filter(|idx| mapped.insert(*idx)).map(ColMapTarget::Exact))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return;
+    };
+    let plan = ConversionColPlan {
+        cols,
+        x_injected_at_col0: false,
+        preserves_cell_shape: true,
+        transposes_row_subcol: false,
+        target_table_kind: after.kind(),
+        converted_col_count: new.len(),
+    };
+    let mut warnings = Vec::new();
+    for rs in &mut doc.result_sheets {
+        if !rs.is_imported() && rs.analysis.source_sheet_id.as_ref() == Some(id) {
+            // The mapping is a permutation of all valid dataset positions.
+            let _ = remap_analysis_spec_for_conversion(&mut rs.analysis, id, &plan, &mut warnings);
+        }
+    }
+    for gs in &mut doc.graph_sheets {
+        if gs.spec.series.iter().any(|series| series.source_sheet_id == *id) {
+            remap_graph_spec_for_conversion(&mut gs.spec, id, &plan, Some(after), &mut warnings, &gs.id);
         }
     }
 }

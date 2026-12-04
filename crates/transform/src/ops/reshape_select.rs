@@ -16,7 +16,10 @@ use curvebook_math::sum;
 use crate::error::TransformError;
 use crate::formula::{DependencyTarget, Expr, FormulaValue, TableEvalContext, eval_column_expr, extract_dependencies, parse_formula};
 use crate::import::validate_cell_budget;
-use crate::mv_pivot::{GroupedSubcolAlign, MvPivotOptions, MvPivotPlan, execute_mv_pivot, mv_pivot_plan_bound_cols, resolve_mv_pivot_plan};
+use crate::mv_pivot::{
+    GroupedSubcolAlign, MvPivotOptions, MvPivotPlan, MvPivotShapePreview, execute_legacy_subject_pivot, execute_mv_pivot, mv_pivot_plan_bound_cols,
+    preview_mv_pivot, resolve_mv_pivot_plan,
+};
 use crate::ops::{TransformContext, TransformOutput, build_summary_tab, snapshot_calculated_variables};
 
 /// Decimation strategy for [`execute_prune`].
@@ -1134,6 +1137,96 @@ pub fn execute_select_and_rearrange(
     options: &SelectRearrangeOptions,
     ctx: &TransformContext<'_>,
 ) -> Result<TransformOutput, TransformError> {
+    let row_count = source.archetype.row_count();
+    let (mut working, output_cols, kept_count) = prepare_select_input(source, rules, derived_columns, options, ctx)?;
+    let working_col_count = working.archetype.column_count();
+    let (id, title) = ctx.derived_ids(source, "select", "Selected");
+
+    if options.roles.as_ref().is_some_and(|roles| !roles.is_empty()) {
+        let plan = prepare_explicit_mv_pivot(&mut working, target_archetype, options, rules)?;
+        let TableArchetype::MultipleVariables(mv_filtered) = &working.archetype else {
+            return Err(TransformError::IncompatibleTable { operation: "Extract & Rearrange", kind: working.kind() });
+        };
+        let pivot_out =
+            execute_mv_pivot(mv_filtered, plan, &MvPivotOptions { include_variable_name_prefixes: options.include_variable_name_prefixes })?;
+        let remapped_notes = remap_notes_via_coord_map(&working.exclusion_notes, &pivot_out.coord_map);
+        let remapped_origins = remap_origins_via_coord_map(&working.plate_well_origins, &pivot_out.coord_map);
+        return finalize_select_output(
+            id,
+            title,
+            pivot_out.archetype,
+            remapped_notes,
+            remapped_origins,
+            row_count,
+            mv_filtered.row_count(),
+            target_archetype,
+            derived_columns.len(),
+            pivot_out.warnings,
+        );
+    }
+
+    let custom_row_titles = options.row_title_column.map(|c| extract_column_labels(&working.archetype, c));
+    let subject_row_titles = options.subject_column.map(|c| extract_column_labels(&working.archetype, c));
+    let mut warnings = Vec::new();
+
+    if let Some((projected, coord_map)) = try_mv_specialized_rearrange(&working.archetype, &output_cols, target_archetype, options, &mut warnings)? {
+        let remapped_notes = remap_notes_via_coord_map(&working.exclusion_notes, &coord_map);
+        let remapped_origins = remap_origins_via_coord_map(&working.plate_well_origins, &coord_map);
+        return finalize_select_output(
+            id,
+            title,
+            projected,
+            remapped_notes,
+            remapped_origins,
+            row_count,
+            kept_count,
+            target_archetype,
+            derived_columns.len(),
+            warnings,
+        );
+    }
+
+    let effective_output_cols = exclude_label_cols(&output_cols, options.row_title_column, options.subject_column)?;
+
+    let (mut projected, projected_notes, projected_origins) = if working.kind() == target_archetype {
+        let needs_col_filter = !ctx.selected_data_sets.is_empty() || !derived_columns.is_empty() || effective_output_cols.len() != working_col_count;
+        let (remapped_notes, remapped_origins) = if needs_col_filter {
+            retain_columns(&mut working.archetype, &effective_output_cols)?;
+            (
+                remap_selected_column_notes(&working.exclusion_notes, &effective_output_cols, false),
+                remap_selected_column_origins(&working.plate_well_origins, &effective_output_cols, false),
+            )
+        } else {
+            (working.exclusion_notes.clone(), working.plate_well_origins.clone())
+        };
+        (working.archetype, remapped_notes, remapped_origins)
+    } else {
+        project_selected_archetype(&working, target_archetype, &effective_output_cols, &mut warnings)?
+    };
+
+    apply_post_rearrange_labels(&mut projected, &source.title, custom_row_titles, subject_row_titles, options.include_variable_name_prefixes);
+
+    finalize_select_output(
+        id,
+        title,
+        projected,
+        projected_notes,
+        projected_origins,
+        row_count,
+        kept_count,
+        target_archetype,
+        derived_columns.len(),
+        warnings,
+    )
+}
+
+fn prepare_select_input(
+    source: &DataSheet,
+    rules: &[SelectRule],
+    derived_columns: &[DerivedColumnFormula],
+    options: &SelectRearrangeOptions,
+    ctx: &TransformContext<'_>,
+) -> Result<(DataSheet, Vec<usize>, usize), TransformError> {
     source.archetype.validate()?;
     let row_count = source.archetype.row_count();
     let base_selected_cols = ctx.active_columns(source.archetype.column_count())?;
@@ -1142,8 +1235,7 @@ pub fn execute_select_and_rearrange(
         return Err(TransformError::IncompatibleTable { operation: "SelectAndTransform with explicit variable roles", kind: source.kind() });
     }
 
-    let scoped_complete_rows = options.complete_rows_only || rules.contains(&SelectRule::ExcludeMissing);
-    let mut effective_rules: Vec<SelectRule> = if has_explicit_roles {
+    let effective_rules: Vec<SelectRule> = if has_explicit_roles {
         rules.iter().filter(|r| !matches!(r, SelectRule::ExcludeMissing)).cloned().collect()
     } else {
         let mut r = rules.to_vec();
@@ -1165,13 +1257,10 @@ pub fn execute_select_and_rearrange(
     }
 
     let predicate_needs_derived = predicate_depends_on_derived(&effective_rules, &source.archetype, &parsed_derived);
-    if has_explicit_roles {
-        effective_rules.retain(|r| !matches!(r, SelectRule::ExcludeMissing));
-    }
 
     let mut working = source.clone();
     let mut output_cols = base_selected_cols.clone();
-    let mut kept_indices: Vec<usize>;
+    let kept_indices: Vec<usize>;
 
     if predicate_needs_derived {
         for (title, expr) in &parsed_derived {
@@ -1211,100 +1300,60 @@ pub fn execute_select_and_rearrange(
         }
     }
 
-    let working_col_count = working.archetype.column_count();
-    validate_rearrange_column_indices(options, working_col_count)?;
-    let (id, title) = ctx.derived_ids(source, "select", "Selected");
+    validate_rearrange_column_indices(options, working.archetype.column_count())?;
+    Ok((working, output_cols, kept_indices.len()))
+}
 
-    if let Some(roles) = options.roles.as_ref().filter(|r| !r.is_empty()) {
-        let TableArchetype::MultipleVariables(mv) = &working.archetype else {
-            return Err(TransformError::IncompatibleTable { operation: "SelectAndTransform with explicit variable roles", kind: working.kind() });
-        };
-        let plan = resolve_mv_pivot_plan(mv, target_archetype, roles, options.row_title_column)?;
-        let bound_cols = mv_pivot_plan_bound_cols(&plan);
-        if scoped_complete_rows {
-            let complete_mask: Vec<usize> =
-                (0..working.archetype.row_count()).filter(|&r| bound_cols.iter().all(|&c| row_col_has_active(&working.archetype, r, c))).collect();
-            kept_indices = complete_mask.clone();
-            try_retain_rows(&mut working.archetype, &complete_mask)?;
-            working.exclusion_notes = crate::randomize::remap_exclusion_notes(&working.exclusion_notes, &complete_mask);
-            working.prune_stale_exclusion_notes();
-            working.plate_well_origins = crate::randomize::remap_plate_well_origins(&working.plate_well_origins, &complete_mask);
-            working.prune_stale_plate_well_origins();
-        }
-        let TableArchetype::MultipleVariables(mv_filtered) = &working.archetype else {
-            return Err(TransformError::IncompatibleTable { operation: "SelectAndTransform with explicit variable roles", kind: working.kind() });
-        };
-        let pivot_out =
-            execute_mv_pivot(mv_filtered, plan, &MvPivotOptions { include_variable_name_prefixes: options.include_variable_name_prefixes })?;
-        let remapped_notes = remap_notes_via_coord_map(&working.exclusion_notes, &pivot_out.coord_map);
-        let remapped_origins = remap_origins_via_coord_map(&working.plate_well_origins, &pivot_out.coord_map);
-        return finalize_select_output(
-            id,
-            title,
-            pivot_out.archetype,
-            remapped_notes,
-            remapped_origins,
-            row_count,
-            kept_indices.len(),
-            target_archetype,
-            parsed_derived.len(),
-            pivot_out.warnings,
-        );
-    }
-
-    let custom_row_titles = options.row_title_column.map(|c| extract_column_labels(&working.archetype, c));
-    let subject_row_titles = options.subject_column.map(|c| extract_column_labels(&working.archetype, c));
-    let mut warnings = Vec::new();
-
-    if let Some((projected, coord_map)) = try_mv_specialized_rearrange(&working.archetype, &output_cols, target_archetype, options, &mut warnings)? {
-        let remapped_notes = remap_notes_via_coord_map(&working.exclusion_notes, &coord_map);
-        let remapped_origins = remap_origins_via_coord_map(&working.plate_well_origins, &coord_map);
-        return finalize_select_output(
-            id,
-            title,
-            projected,
-            remapped_notes,
-            remapped_origins,
-            row_count,
-            kept_indices.len(),
-            target_archetype,
-            parsed_derived.len(),
-            warnings,
-        );
-    }
-
-    let effective_output_cols = exclude_label_cols(&output_cols, options.row_title_column, options.subject_column)?;
-
-    let (mut projected, projected_notes, projected_origins) = if working.kind() == target_archetype {
-        let needs_col_filter = !ctx.selected_data_sets.is_empty() || !parsed_derived.is_empty() || effective_output_cols.len() != working_col_count;
-        let (remapped_notes, remapped_origins) = if needs_col_filter {
-            retain_columns(&mut working.archetype, &effective_output_cols)?;
-            (
-                remap_selected_column_notes(&working.exclusion_notes, &effective_output_cols, false),
-                remap_selected_column_origins(&working.plate_well_origins, &effective_output_cols, false),
-            )
-        } else {
-            (working.exclusion_notes.clone(), working.plate_well_origins.clone())
-        };
-        (working.archetype, remapped_notes, remapped_origins)
-    } else {
-        project_selected_archetype(&working, target_archetype, &effective_output_cols, &mut warnings)?
+fn prepare_explicit_mv_pivot(
+    working: &mut DataSheet,
+    target_archetype: TableKind,
+    options: &SelectRearrangeOptions,
+    rules: &[SelectRule],
+) -> Result<MvPivotPlan, TransformError> {
+    let (TableArchetype::MultipleVariables(mv), Some(roles)) = (&working.archetype, &options.roles) else {
+        return Err(TransformError::InvalidSpec {
+            message: String::from("explicit extraction requires a Multiple Variables table and role bindings"),
+        });
     };
+    let plan = resolve_mv_pivot_plan(mv, target_archetype, roles, options.row_title_column)?;
+    if options.complete_rows_only || rules.contains(&SelectRule::ExcludeMissing) {
+        let bound_cols = mv_pivot_plan_bound_cols(&plan);
+        let complete_rows: Vec<usize> =
+            (0..working.archetype.row_count()).filter(|&r| bound_cols.iter().all(|&c| row_col_has_active(&working.archetype, r, c))).collect();
+        try_retain_rows(&mut working.archetype, &complete_rows)?;
+        working.exclusion_notes = crate::randomize::remap_exclusion_notes(&working.exclusion_notes, &complete_rows);
+        working.prune_stale_exclusion_notes();
+        working.plate_well_origins = crate::randomize::remap_plate_well_origins(&working.plate_well_origins, &complete_rows);
+        working.prune_stale_plate_well_origins();
+    }
+    Ok(plan)
+}
 
-    apply_post_rearrange_labels(&mut projected, &source.title, custom_row_titles, subject_row_titles, options.include_variable_name_prefixes);
-
-    finalize_select_output(
-        id,
-        title,
-        projected,
-        projected_notes,
-        projected_origins,
-        row_count,
-        kept_indices.len(),
-        target_archetype,
-        parsed_derived.len(),
-        warnings,
-    )
+/// Preview a role-based Extract & Rearrange after applying its row filter and derived columns.
+pub fn preview_select_and_rearrange(
+    source: &DataSheet,
+    rules: &[SelectRule],
+    derived_columns: &[DerivedColumnFormula],
+    target_archetype: TableKind,
+    options: &SelectRearrangeOptions,
+    ctx: &TransformContext<'_>,
+) -> Result<MvPivotShapePreview, TransformError> {
+    let pivot_options = MvPivotOptions { include_variable_name_prefixes: options.include_variable_name_prefixes };
+    if rules.is_empty()
+        && derived_columns.is_empty()
+        && !options.complete_rows_only
+        && let (TableArchetype::MultipleVariables(mv), Some(roles)) = (&source.archetype, &options.roles)
+    {
+        validate_rearrange_column_indices(options, mv.variables.len())?;
+        let plan = resolve_mv_pivot_plan(mv, target_archetype, roles, options.row_title_column)?;
+        return preview_mv_pivot(mv, plan, &pivot_options);
+    }
+    let (mut working, _, _) = prepare_select_input(source, rules, derived_columns, options, ctx)?;
+    let plan = prepare_explicit_mv_pivot(&mut working, target_archetype, options, rules)?;
+    let TableArchetype::MultipleVariables(mv) = &working.archetype else {
+        return Err(TransformError::IncompatibleTable { operation: "Extract & Rearrange", kind: working.kind() });
+    };
+    preview_mv_pivot(mv, plan, &pivot_options)
 }
 
 fn validate_rearrange_column_indices(options: &SelectRearrangeOptions, working_col_count: usize) -> Result<(), TransformError> {
@@ -1691,9 +1740,9 @@ fn rearrange_mv_by_subject(
         }
     };
 
-    let out = execute_mv_pivot(mv, plan, &MvPivotOptions { include_variable_name_prefixes: include_prefixes })?;
+    let out = execute_legacy_subject_pivot(mv, plan, &MvPivotOptions { include_variable_name_prefixes: include_prefixes })?;
     warnings.extend(out.warnings);
-    Ok((out.archetype, out.coord_map))
+    Ok((out.archetype, BTreeMap::new()))
 }
 
 #[derive(Clone, Copy)]

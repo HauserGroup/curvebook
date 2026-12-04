@@ -1221,14 +1221,36 @@ pub(crate) fn collect_downstream_mv_formulas(doc: &ProjectDocument, sheet_id: &S
     out
 }
 
+// Match the source column that derived-column assignment would replace.
+fn is_derived_extract_role(name: &str, derived_columns: &[curvebook_doc::DerivedColumnFormula], source_titles: &[String]) -> bool {
+    let Some(bound_col) = resolve_mv_role_title_index(source_titles, name) else {
+        return false;
+    };
+    derived_columns.iter().any(|column| {
+        let title = column.title.trim();
+        source_titles
+            .iter()
+            .position(|source| source.trim() == title)
+            .or_else(|| source_titles.iter().position(|source| source.trim().eq_ignore_ascii_case(title)))
+            == Some(bound_col)
+    })
+}
+
 pub(crate) fn collect_downstream_mv_role_names(doc: &ProjectDocument, sheet_id: &SheetId) -> Vec<String> {
+    let Some(DataSheet { archetype: TableArchetype::MultipleVariables(mv), .. }) = doc.data_sheet(sheet_id) else {
+        return Vec::new();
+    };
+    let source_titles: Vec<_> = mv.variables.iter().map(|variable| variable.title.clone()).collect();
     let mut out = Vec::new();
     for rs in &doc.result_sheets {
         if rs.analysis.source_sheet_id.as_ref() == Some(sheet_id)
-            && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { roles: Some(bindings), .. }) = &rs.analysis.kind
+            && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { roles: Some(bindings), derived_columns, .. }) =
+                &rs.analysis.kind
         {
             for (_, col_ref) in bindings.iter_refs() {
-                if let ExtractColumnRef::Name(name) = col_ref {
+                if let ExtractColumnRef::Name(name) = col_ref
+                    && !is_derived_extract_role(name, derived_columns, &source_titles)
+                {
                     out.push(name.clone());
                 }
             }
@@ -1406,14 +1428,16 @@ fn propagate_mv_variable_renames(doc: &mut ProjectDocument, sheet_id: &SheetId, 
             {
                 *f = rewritten;
             }
-            for dc in derived_columns {
+            for dc in derived_columns.iter_mut() {
                 if let Some(rewritten) = curvebook_transform::formula::rewrite_formula_column_refs(&dc.formula, &rename_refs) {
                     dc.formula = rewritten;
                 }
             }
             if let Some(bindings) = roles.as_mut() {
                 for (_, col_ref) in bindings.iter_refs_mut() {
-                    if let ExtractColumnRef::Name(name) = col_ref {
+                    if let ExtractColumnRef::Name(name) = col_ref
+                        && !is_derived_extract_role(name, derived_columns, old_titles)
+                    {
                         let needle = name.trim();
                         if let Some((_, new_t)) = renames.iter().find(|(old_t, _)| old_t == needle).or_else(|| {
                             renames.iter().find(|(old_t, _)| {

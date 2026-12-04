@@ -1782,3 +1782,66 @@ fn mv_extract_roles_edge_cases_and_error_policies() {
         Err(TransformError::InvalidSpec { .. })
     ));
 }
+
+#[test]
+fn extract_duplicate_replicate_never_fills_another_replicates_reserved_slot() {
+    use curvebook_doc::{ExtractColumnRef, ExtractRoleBindings};
+
+    let source = mv_sheet(
+        "rep-collision",
+        &[
+            ("Dose", &[num(1.0), num(1.0), num(2.0)]),
+            ("Group", &[txt("Control"), txt("Control"), txt("Control")]),
+            ("Replicate", &[txt("A"), txt("A"), txt("B")]),
+            ("Response", &[num(10.0), num(20.0), num(30.0)]),
+        ],
+    );
+    for target in [TableKind::Xy, TableKind::Grouped] {
+        let reference = |name: &str| Some(ExtractColumnRef::Name(name.into()));
+        let mut roles = ExtractRoleBindings { replicate: reference("Replicate"), response: reference("Response"), ..Default::default() };
+        if target == TableKind::Xy {
+            roles.x = reference("Dose");
+            roles.group = reference("Group");
+        } else {
+            roles.row_factor = reference("Dose");
+            roles.column_factor = reference("Group");
+        }
+        let spec = select_roles_spec(target, roles, false, Vec::new(), false);
+        let result = execute_transform(&source, &spec, &TransformContext::default()).unwrap();
+        let dataset = match &result.data_sheet.archetype {
+            TableArchetype::Xy(xy) => &xy.data_sets[0],
+            TableArchetype::Grouped(grouped) => &grouped.data_sets[0],
+            _ => panic!("expected XY or Grouped"),
+        };
+        assert_eq!(&dataset.subcolumn_titles[..2], &["A", "B"]);
+        assert_eq!(dataset.cells[0].iter().map(Cell::active_number).collect::<Vec<_>>(), [Some(10.0), None, Some(20.0)]);
+        assert_eq!(dataset.cells[1].iter().map(Cell::active_number).collect::<Vec<_>>(), [None, Some(30.0), None]);
+        assert!(result.warnings.iter().any(|warning| warning.contains("collision")));
+    }
+}
+
+#[test]
+fn role_free_subject_rearrangement_preserves_active_entry_order_and_shape() {
+    use curvebook_doc::{LevelOrderKind, LevelOrderSpec};
+
+    let mut excluded = num(99.0);
+    excluded.excluded = true;
+    let mut source = mv_sheet(
+        "legacy-subject",
+        &[
+            ("Subject", &[txt("S0"), txt("S2"), txt("S1"), txt("S1")]),
+            ("Group", &[txt("Excluded"), txt("Later"), txt("Earlier"), txt("Later")]),
+            ("Response", &[excluded, num(10.0), num(20.0), num(30.0)]),
+        ],
+    );
+    let TableArchetype::MultipleVariables(mv) = &mut source.archetype else { panic!("expected MV") };
+    mv.variables[1].level_order = LevelOrderSpec { order: LevelOrderKind::Alphabetical, reversed: false };
+    let spec = select_spec(TableKind::Column, false, Some(0), None, None, false);
+    let result = execute_transform(&source, &spec, &TransformContext::default()).unwrap();
+    let column = as_col(&result.data_sheet);
+    assert_eq!(column.row_titles, ["S2", "S1"]);
+    assert_eq!(column.data_sets.iter().map(|ds| ds.title.as_str()).collect::<Vec<_>>(), ["Later", "Earlier"]);
+    assert_eq!(column.data_sets[0].cells[0][0].active_number(), Some(10.0));
+    assert_eq!(column.data_sets[0].cells[1][0].active_number(), Some(30.0));
+    assert_eq!(column.data_sets[1].cells[1][0].active_number(), Some(20.0));
+}

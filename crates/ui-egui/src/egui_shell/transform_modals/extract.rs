@@ -1,11 +1,14 @@
 //! Extract & Rearrange modal body, dynamic MV role pickers, live preview, and validation.
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, DataSheet, ExtractColumnRef, MultipleVariablesTable, TableArchetype, TableKind, TransformAnalysisSpec, VariableRole,
-    VariableSource,
+    AnalysisKind, AnalysisSpec, DataSheet, DerivedColumnFormula, ExtractColumnRef, MultipleVariablesTable, ProjectDocument, TableArchetype,
+    TableKind, TransformAnalysisSpec, VariableRole, VariableSource,
 };
 use curvebook_math::SafeClamp;
-use curvebook_transform::{MvPivotOptions, MvPivotShapePreview, mv_pivot_plan_bound_cols, preview_mv_extract_shape, resolve_mv_pivot_plan};
+use curvebook_transform::{
+    MvPivotShapePreview, SelectRearrangeOptions, SelectRule, TransformContext, mv_pivot_plan_bound_cols, preview_select_and_rearrange,
+    resolve_mv_pivot_plan,
+};
 use egui::{CornerRadius, FontId, Pos2, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::json;
 
@@ -25,7 +28,7 @@ use super::state::{GroupedSubcolRoleMode, TransformModalsEguiState};
 struct MvVarOption {
     index: usize,
     title: String,
-    badge: &'static str,
+    badge: Option<&'static str>,
     col_ref: ExtractColumnRef,
 }
 
@@ -91,11 +94,11 @@ pub(super) fn render_extract_and_rearrange_body(ui: &mut Ui, cx: &mut TransformM
     {
         render_mv_role_arrangement(ui, mv, ds, target_kind, state, tokens, meta, from_edit, &mut draft_spec, intents);
     } else {
-        render_fallback_column_checklist(ui, ds, state, tokens, meta, from_edit, &mut draft_spec, intents);
+        render_fallback_column_checklist(ui, ds, target_kind, state, tokens, meta, from_edit, &mut draft_spec, intents);
     }
 
     ui.add_space(6.0);
-    let preview_res = evaluate_extract_preview_and_validation(ds, state, target_kind);
+    let preview_res = evaluate_extract_preview_and_validation(ds, cx.app.document(), draft_spec.as_ref(), state, target_kind);
     match &preview_res {
         Ok(Some(preview)) => {
             state.validation_error = None;
@@ -129,28 +132,17 @@ fn render_mv_role_arrangement(
     ui.label(RichText::new(tr(locale, "transform.extract.arrangement_hint")).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
     ui.add_space(4.0);
 
-    let vars = build_mv_var_options(mv);
+    let vars = build_mv_var_options(mv, &state.derived_cols);
     let mut changed = false;
 
     match target_kind {
         TableKind::Xy => {
+            changed |=
+                render_role_dropdown(ui, tokens, meta, &vars, "x", tr(locale, "transform.extract.role.x"), true, None, &mut state.extract_roles.x);
             changed |= render_role_dropdown(
                 ui,
                 tokens,
                 meta,
-                mv,
-                &vars,
-                "x",
-                tr(locale, "transform.extract.role.x"),
-                true,
-                None,
-                &mut state.extract_roles.x,
-            );
-            changed |= render_role_dropdown(
-                ui,
-                tokens,
-                meta,
-                mv,
                 &vars,
                 "response",
                 tr(locale, "transform.extract.role.response"),
@@ -162,7 +154,6 @@ fn render_mv_role_arrangement(
                 ui,
                 tokens,
                 meta,
-                mv,
                 &vars,
                 "group",
                 tr(locale, "transform.extract.role.group"),
@@ -174,7 +165,6 @@ fn render_mv_role_arrangement(
                 ui,
                 tokens,
                 meta,
-                mv,
                 &vars,
                 "replicate",
                 tr(locale, "transform.extract.role.replicate"),
@@ -188,7 +178,6 @@ fn render_mv_role_arrangement(
                 ui,
                 tokens,
                 meta,
-                mv,
                 &vars,
                 "group",
                 tr(locale, "transform.extract.role.group_factor"),
@@ -200,7 +189,6 @@ fn render_mv_role_arrangement(
                 ui,
                 tokens,
                 meta,
-                mv,
                 &vars,
                 "response",
                 tr(locale, "transform.extract.role.response"),
@@ -212,7 +200,6 @@ fn render_mv_role_arrangement(
                 ui,
                 tokens,
                 meta,
-                mv,
                 &vars,
                 "subject",
                 tr(locale, "transform.extract.role.subject"),
@@ -226,7 +213,6 @@ fn render_mv_role_arrangement(
                 ui,
                 tokens,
                 meta,
-                mv,
                 &vars,
                 "row_factor",
                 tr(locale, "transform.extract.role.row_factor"),
@@ -238,7 +224,6 @@ fn render_mv_role_arrangement(
                 ui,
                 tokens,
                 meta,
-                mv,
                 &vars,
                 "column_factor",
                 tr(locale, "transform.extract.role.column_factor"),
@@ -250,7 +235,6 @@ fn render_mv_role_arrangement(
                 ui,
                 tokens,
                 meta,
-                mv,
                 &vars,
                 "response",
                 tr(locale, "transform.extract.role.response"),
@@ -302,7 +286,6 @@ fn render_mv_role_arrangement(
                         ui,
                         tokens,
                         meta,
-                        mv,
                         &vars,
                         "subcol",
                         tr(locale, "transform.extract.role.subcol"),
@@ -316,7 +299,6 @@ fn render_mv_role_arrangement(
                         ui,
                         tokens,
                         meta,
-                        mv,
                         &vars,
                         "subcol",
                         tr(locale, "transform.extract.role.subcol"),
@@ -332,7 +314,6 @@ fn render_mv_role_arrangement(
                 ui,
                 tokens,
                 meta,
-                mv,
                 &vars,
                 "row_factor",
                 tr(locale, "transform.extract.role.row_factor"),
@@ -344,7 +325,6 @@ fn render_mv_role_arrangement(
                 ui,
                 tokens,
                 meta,
-                mv,
                 &vars,
                 "column_factor",
                 tr(locale, "transform.extract.role.column_factor"),
@@ -356,7 +336,6 @@ fn render_mv_role_arrangement(
                 ui,
                 tokens,
                 meta,
-                mv,
                 &vars,
                 "response",
                 tr(locale, "transform.extract.role.count"),
@@ -378,7 +357,6 @@ fn render_role_dropdown(
     ui: &mut Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
-    mv: &MultipleVariablesTable,
     vars: &[MvVarOption],
     slot: &str,
     label: &str,
@@ -387,9 +365,9 @@ fn render_role_dropdown(
     current: &mut Option<ExtractColumnRef>,
 ) -> bool {
     let locale = tokens.locale;
-    let cur_idx = resolve_ref_to_idx(mv, current.as_ref());
-    let display_text = if let Some(v) = cur_idx.and_then(|idx| vars.get(idx)) {
-        format!("[{}] {}", v.badge, v.title)
+    let cur_idx = resolve_ref_to_idx(vars, current.as_ref());
+    let display_text = if let Some(v) = cur_idx.and_then(|idx| vars.iter().find(|var| var.index == idx)) {
+        v.badge.map_or_else(|| v.title.clone(), |badge| format!("[{badge}] {}", v.title))
     } else {
         match current.as_ref() {
             Some(ExtractColumnRef::Name(name)) => format!("{name} (?)"),
@@ -434,7 +412,7 @@ fn render_role_dropdown(
                 for var in vars {
                     let is_sel = cur_idx == Some(var.index);
                     let opt_wid = format!("edit.transform.extract.role.{slot}.opt.{}", var.index);
-                    if render_dropdown_option_row(popup_ui, tokens, meta, row_w, row_h, &row_font, Some(var.badge), &var.title, &opt_wid, is_sel) {
+                    if render_dropdown_option_row(popup_ui, tokens, meta, row_w, row_h, &row_font, var.badge, &var.title, &opt_wid, is_sel) {
                         *current = Some(var.col_ref.clone());
                         changed = true;
                     }
@@ -536,6 +514,7 @@ fn rect_center_y_min_x(min_x: f32, center_y: f32, w: f32, h: f32) -> egui::Rect 
 fn render_fallback_column_checklist(
     ui: &mut Ui,
     ds: Option<&DataSheet>,
+    target_kind: TableKind,
     state: &mut TransformModalsEguiState,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
@@ -557,21 +536,54 @@ fn render_fallback_column_checklist(
         } else {
             state.standalone_selected_cols.clone()
         };
+        let previous = selected.clone();
+        let mut changed = false;
         ui.horizontal_wrapped(|row| {
             for c in 0..col_count {
                 let active = selected.contains(&c);
                 let cname = sheet.title_at(c);
                 if modal_pill_with_val(row, tokens, meta, &format!("edit.transform.extract.col.{c}"), "checkbox", &cname, (active, true)) {
                     toggle_col_nonempty(&mut selected, c);
-                    state.standalone_selected_cols = selected.clone();
-                    if from_edit && let Some(spec) = draft_spec.as_mut() {
-                        spec.selected_data_sets = selected.clone();
-                        intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
-                    }
+                    changed |= selected != previous;
                 }
             }
         });
+        if fallback_uses_axis(sheet, target_kind) && selected.len() >= 2 {
+            let vars: Vec<_> = selected
+                .iter()
+                .map(|&index| MvVarOption { index, title: sheet.title_at(index), badge: None, col_ref: ExtractColumnRef::Index(index) })
+                .collect();
+            let axis = state.extract_fallback_axis.get_or_insert_with(|| ExtractColumnRef::Index(selected[0]));
+            if !vars.iter().any(|var| &var.col_ref == axis) {
+                *axis = ExtractColumnRef::Index(selected[0]);
+            }
+            changed |= render_role_dropdown(
+                ui,
+                tokens,
+                meta,
+                &vars,
+                "x",
+                tr(locale, "transform.extract.role.x"),
+                true,
+                None,
+                &mut state.extract_fallback_axis,
+            );
+        }
+        if changed {
+            state.standalone_selected_cols = selected;
+            if from_edit
+                && let Some(spec) = draft_spec.as_mut()
+                && let Ok(Some(cols)) = resolve_extract_selected_cols(sheet, state, target_kind)
+            {
+                spec.selected_data_sets = cols;
+                intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
+            }
+        }
     }
+}
+
+fn fallback_uses_axis(sheet: &DataSheet, target_kind: TableKind) -> bool {
+    matches!(target_kind, TableKind::Xy | TableKind::Survival) && !matches!(sheet.kind(), TableKind::Xy | TableKind::Survival)
 }
 
 fn push_extract_edit_draft(
@@ -609,8 +621,9 @@ fn push_extract_edit_draft(
     intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
 }
 
-fn build_mv_var_options(mv: &MultipleVariablesTable) -> Vec<MvVarOption> {
-    mv.variables
+fn build_mv_var_options(mv: &MultipleVariablesTable, derived_cols: &[(String, String)]) -> Vec<MvVarOption> {
+    let mut vars: Vec<_> = mv
+        .variables
         .iter()
         .enumerate()
         .map(|(idx, v)| {
@@ -628,41 +641,49 @@ fn build_mv_var_options(mv: &MultipleVariablesTable) -> Vec<MvVarOption> {
             };
             let is_unique = !trimmed.is_empty() && mv.variables.iter().filter(|other| other.title.trim().eq_ignore_ascii_case(trimmed)).count() == 1;
             let col_ref = if is_unique { ExtractColumnRef::Name(trimmed.to_owned()) } else { ExtractColumnRef::Index(idx) };
-            MvVarOption { index: idx, title, badge, col_ref }
+            MvVarOption { index: idx, title, badge: Some(badge), col_ref }
         })
-        .collect()
+        .collect();
+    for (title, _) in derived_cols {
+        let title = title.trim();
+        if !title.is_empty() && !vars.iter().any(|var| var.title.eq_ignore_ascii_case(title)) {
+            vars.push(MvVarOption {
+                index: vars.len(),
+                title: title.to_owned(),
+                badge: Some("FX="),
+                col_ref: ExtractColumnRef::Name(title.to_owned()),
+            });
+        }
+    }
+    vars
 }
 
-fn resolve_ref_to_idx(mv: &MultipleVariablesTable, col_ref: Option<&ExtractColumnRef>) -> Option<usize> {
+fn resolve_ref_to_idx(vars: &[MvVarOption], col_ref: Option<&ExtractColumnRef>) -> Option<usize> {
     match col_ref? {
-        ExtractColumnRef::Index(idx) => (*idx < mv.variables.len()).then_some(*idx),
-        ExtractColumnRef::Name(raw_name) => {
-            let needle = raw_name.trim();
-            if needle.is_empty() {
-                return None;
+        ExtractColumnRef::Index(idx) => vars.iter().any(|var| var.index == *idx).then_some(*idx),
+        ExtractColumnRef::Name(name) => {
+            let mut exact = vars.iter().filter(|var| var.title.trim() == name.trim());
+            if let Some(var) = exact.next() {
+                return exact.next().is_none().then_some(var.index);
             }
-            let exact: Vec<usize> = mv.variables.iter().enumerate().filter(|(_, v)| v.title.trim() == needle).map(|(i, _)| i).collect();
-            if exact.len() == 1 {
-                return Some(exact[0]);
-            }
-            let ci: Vec<usize> =
-                mv.variables.iter().enumerate().filter(|(_, v)| v.title.trim().eq_ignore_ascii_case(needle)).map(|(i, _)| i).collect();
-            (ci.len() == 1).then(|| ci[0])
+            let mut folded = vars.iter().filter(|var| var.title.trim().eq_ignore_ascii_case(name.trim()));
+            let var = folded.next()?;
+            folded.next().is_none().then_some(var.index)
         }
     }
 }
 
 pub(super) fn evaluate_extract_preview_and_validation(
     ds: Option<&DataSheet>,
+    doc: &ProjectDocument,
+    draft_spec: Option<&AnalysisSpec>,
     state: &TransformModalsEguiState,
     target_kind: TableKind,
 ) -> Result<Option<MvPivotShapePreview>, String> {
     let Some(sheet) = ds else {
         return Ok(None);
     };
-    if let TableArchetype::MultipleVariables(mv) = &sheet.archetype
-        && supports_mv_role_pivot(Some(sheet), target_kind)
-    {
+    if supports_mv_role_pivot(Some(sheet), target_kind) {
         if target_kind == TableKind::Grouped
             && state.extract_grouped_subcol_mode != GroupedSubcolRoleMode::None
             && state.extract_roles.replicate.is_none()
@@ -670,13 +691,26 @@ pub(super) fn evaluate_extract_preview_and_validation(
         {
             return Err(String::from("Select a variable for the Subcolumn Role, or choose None."));
         }
-        let preview = preview_mv_extract_shape(
-            mv,
-            target_kind,
-            &state.extract_roles,
-            &MvPivotOptions { include_variable_name_prefixes: state.extract_include_prefixes },
-        )
-        .map_err(|e| e.to_string())?;
+        let filter = state.filter_formula_draft.trim();
+        let rules: Vec<_> = (!filter.is_empty()).then(|| SelectRule::Predicate(filter.to_owned())).into_iter().collect();
+        let derived = state.derived_cols.iter().map(|(title, formula)| DerivedColumnFormula::new(title, formula)).collect::<Vec<_>>();
+        let options = SelectRearrangeOptions {
+            roles: Some(state.extract_roles.clone()),
+            complete_rows_only: state.extract_complete_rows_only,
+            row_title_column: state.extract_row_title_column,
+            include_variable_name_prefixes: state.extract_include_prefixes,
+            ..Default::default()
+        };
+        let info_id =
+            draft_spec.and_then(|spec| curvebook_engine::dag::resolve_origin_info_sheet_id(doc, sheet, spec)).or(sheet.info_sheet_id.as_ref());
+        let ctx = TransformContext {
+            info_sheet: info_id.and_then(|id| doc.info_sheet(id)),
+            info_sheets: if info_id.is_some() { &doc.info_sheets } else { &[] },
+            data_sheets: &doc.data_sheets,
+            result_sheets: &doc.result_sheets,
+            ..Default::default()
+        };
+        let preview = preview_select_and_rearrange(sheet, &rules, &derived, target_kind, &options, &ctx).map_err(|e| e.to_string())?;
         Ok(Some(preview))
     } else {
         if sheet.archetype.column_count() == 0 {
@@ -786,8 +820,24 @@ pub(super) fn resolve_extract_selected_cols(
         {
             return Err(String::from("Select a variable for the Subcolumn Role, or choose None."));
         }
-        let plan = resolve_mv_pivot_plan(mv, target_kind, &state.extract_roles, None).map_err(|e| e.to_string())?;
-        return Ok(Some(mv_pivot_plan_bound_cols(&plan)));
+        if state.derived_cols.is_empty() {
+            let plan = resolve_mv_pivot_plan(mv, target_kind, &state.extract_roles, state.extract_row_title_column).map_err(|e| e.to_string())?;
+            return Ok(Some(mv_pivot_plan_bound_cols(&plan)));
+        }
+        // The preview has validated the roles against the computed columns. The legacy
+        // dataset selection only accepts source indices, and explicit roles supersede it.
+        return Ok(Some(Vec::new()));
     }
-    if state.standalone_selected_cols.is_empty() { Ok(None) } else { Ok(Some(state.standalone_selected_cols.clone())) }
+    let mut selected = state.standalone_selected_cols.clone();
+    if fallback_uses_axis(ds, target_kind)
+        && let Some(ExtractColumnRef::Index(axis)) = state.extract_fallback_axis
+    {
+        if selected.is_empty() {
+            selected.extend(0..ds.archetype.column_count());
+        }
+        if let Some(pos) = selected.iter().position(|&col| col == axis) {
+            selected[..=pos].rotate_right(1);
+        }
+    }
+    Ok((!selected.is_empty()).then_some(selected))
 }
