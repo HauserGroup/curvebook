@@ -28,6 +28,7 @@ Active tracks grouped by horizon. See [earlier sequencing](history/roadmap.md#ea
 | **Microsoft Store (MSIX)** | [`R8.9`](#r89-windows-msix-packaging--microsoft-store-distribution) | Packaging independent; submission needs `R10.13`, `R10.24` | Separate channel |
 | **Community translation sign-off** | [`R8.12`](#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review-10-gate) (`es`, `da` reviewed; `12` `[Draft]` LTR/CJK locales remaining; `ar`/`he` RTL unlikely) | Native-speaker volunteers | Ongoing (non-blocking) |
 | **Flow cytometry standard files** | [`R17.13`](#r1713-read-fcs-31-and-32-flow-cytometry-files) (FCS) → [`R17.14`](#r1714-compensation-and-cytometry-display-transforms) (transforms) → [`R17.15`](#r1715-read-gating-ml-20-gates-and-assign-events-to-populations) (Gating-ML) → [`R17.16`](#r1716-population-statistics-tables-from-fcs-files-and-a-gating-file) (statistics tables) | Chain in order; `R17.16` builds on [`R17.12`](#r1712-extract--rearrange-long-format-tables-with-explicit-variable-roles) and [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) | Nice to have at some point |
+| **Website search** | [`R12.17`](#r1217-set-up-searchcurvebookorg-on-cloudflare) (Cloudflare setup for `search.curvebook.org`) → [`R12.18`](#r1218-search-loader-and-in-memory-worker) (loader and in-memory Worker) → [`R12.19`](#r1219-search-box-on-every-page-and-the-live-search) (form, privacy text, live) | Cloudflare access and token (maintainer); `R12.18` code can start before `R12.17`; `R12.19` needs both | Planned |
 | **Advanced graphing & visual backlog** | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta) | None | Deferred backlog |
 
 **Release gates:** **Alpha** (`v0.1.0-alpha.1`) and **Beta** (`v0.1.0-beta.1`) are complete. **1.0** requires Windows Authenticode signing ([`R8.11`](#r811-windows-authenticode-signing-after-beta)), cross-OS desktop smoke QA ([`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate)), a representative macOS manual walkthrough & first-time README check ([`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa)), and MCP Registry publication ([`R14.5`](#r145-mcp-bundle-mcpb-and-mcp-registry-listing-post-beta)). Legacy `G1`–`G14`, `Slice 0`, `S1`–`S2`, `M0`–`M8+`, and `#known-defects` records live in [`history/legacy-ids-and-defects.md`](history/legacy-ids-and-defects.md).
@@ -394,6 +395,134 @@ Flow-cytometry analysis tools, plate pipelines, and R/Python scripts export long
 - [ ] **Dialog per §8.6.** Replace the text fields with variable pickers that change with the target format (as the layout spec already describes), including Subject / Replicate, a preview of the output shape, and the existing validation line. Editing an existing Extract & Rearrange result must reopen with its roles.
 - [ ] **Verify.** Transform-suite tests for each target, including empty tables, a single level, unbalanced and missing replicates, duplicate subject × group cells, `NaN`/`±Inf`, and text in a numeric column. Five-stage `WorkflowRun` tests from synthetic long-format tables for three shapes: a dose-response curve (treatment × concentration × repeat → XY → agonist-response fit), a two-factor Grouped table → two-way ANOVA, and matched samples → Friedman with Dunn's test; each `LiveEdit` edits a source value and checks the downstream result updates. Check `.curvebook` save/reopen and undo/redo.
 - [ ] **Docs and backlog.** Update the Extract & Rearrange manual page, `docs/gui-workflows.md`, and remove Extract & Rearrange from the parked `R23.3`–`R23.6` GUI-forms note. Importing an Extract & Rearrange step from external `.prism` files stays out of scope until a user reports one.
+
+---
+
+## Planned — Website search (`R12.17`–`R12.19`)
+
+**Rules (`2026-12-03`, revised):**
+- **Hosting.** `curvebook.org` and `www` stay on GitHub Pages with Cloudflare as DNS only. Search runs on its own subdomain, `search.curvebook.org`, served by a Cloudflare Worker. This avoids the certificate-renewal failures (HTTP 526) that come with proxying a GitHub Pages site, and it keeps Cloudflare away from visitors who never search.
+- **Pages.** Published pages stay script-free and cookie-free. A plain HTML form sends `GET https://search.curvebook.org/search?q=…`.
+- **Engine.** In memory, with no database. MiniSearch supplies the ranking (BM25+), prefix matching on the last word and typo tolerance. CI builds the index ahead of time. The Worker loads it once, when it starts, which keeps each search within the free plan's 10 ms CPU limit. MiniSearch is vendored as a single file: MIT-licensed, no dependencies, recorded in `ATTRIBUTION.md`. CurveBook writes no ranking code of its own. If the index outgrows the Worker size limit, switch to Cloudflare D1 with FTS5.
+- **Code layout.** All search code lives in `site/search-worker/`:
+  - a native Rust loader in its own Cargo workspace, which turns the staged site into sections and the results-page shell;
+  - a Node build step, which turns the sections into a prebuilt MiniSearch index;
+  - a JavaScript Worker (`search.mjs` plus the vendored MiniSearch, with no npm install step), which renders the results page.
+- **Why JavaScript here.** Cloudflare's runtime needs JavaScript. `workers-rs` depends on `chrono`, and `worker-build` downloads binaries during the build. The Worker runs only on Cloudflare and is never sent to visitors.
+- **Independence.**
+  - The loader reads the staged site as a black box and never links to xtask or app code.
+  - `.github/workflows/search.yml` holds the tests. `ci.yml` calls it, so the required gate covers search changes.
+  - `.github/workflows/search-deploy.yml` deploys after the Pages workflow succeeds.
+  - A template change the loader cannot parse fails the search check, and the deployed search stays live.
+- **Privacy.** Search words are used only to build the results page and are not stored.
+- **Scope.** This does not revive browser delivery ([`R11`](#r11-usable-browser-app)).
+- **Background.** The 2026-12-03 documentation audit found the site hard to search.
+
+### R12.17 Set up search.curvebook.org on Cloudflare
+Owner: open · Status: todo · Was: documentation audit 2026-12-03 · Depends on: maintainer with Cloudflare access; confirmation that Cloudflare is acceptable as a processor for search requests · Gate: none · Est. note: 2–4 h plus Cloudflare setup
+
+Prepares the Cloudflare side and documents it. The apex site does not change, and there is no privacy-text change until search goes live in `R12.19`.
+
+**Files:** `docs/release/github-pages.md`.
+
+- [ ] Add a "Search on search.curvebook.org" section to `github-pages.md`:
+  - the topology: apex and `www` DNS-only on GitHub Pages; the search subdomain is a Worker custom domain;
+  - the Cloudflare settings checklist and the GitHub environment setup;
+  - the rollback: detach the custom domain, or redeploy the previous Worker version;
+  - a note that the apex must never be proxied.
+- [ ] Maintainer, in Cloudflare:
+  - create an API token limited to one account with Workers Scripts Edit only;
+  - keep `curvebook.org` and `www` DNS-only;
+  - for the zone, turn off Email Address Obfuscation, Rocket Loader, Web Analytics/RUM, Bot Fight Mode, Zaraz and Always Online;
+  - keep Workers Logs and Logpush off.
+- [ ] Maintainer, in GitHub: create the `search-worker` environment, limited to `main`. It holds the secret `CLOUDFLARE_API_TOKEN` and the variable `CLOUDFLARE_ACCOUNT_ID`.
+- [ ] After the first `R12.18` deploy, attach `search.curvebook.org` as the Worker's custom domain. Confirm `https://curvebook.org/` still answers `server: GitHub.com` with no `cf-ray` header, and record the result in `docs/history/release/pages-verification.md`.
+
+### R12.18 Search loader and in-memory Worker
+Owner: open · Status: todo · Was: documentation audit 2026-12-03 · Depends on: [`R12.17`](#r1217-set-up-searchcurvebookorg-on-cloudflare) for deployment only (code and tests do not need it) · Gate: none · Est. note: 16–24 h
+
+Builds, tests and deploys the search. It is reachable at the Worker's `*.workers.dev` address until `R12.17` attaches the custom domain. Outside `site/search-worker/` it touches only the search workflows, `ci.yml` (`classify`, a `search` job and `gate`), `dependabot.yml`, `ATTRIBUTION.md`, and the workflow-pinning allowlist test in `xtask/tests/xtask_suite/policy_and_security.rs`.
+
+**Files:** `site/search-worker/` (`loader/`, `worker/`, `deny.toml`, `.gitignore`, `README.md`), `.github/workflows/search.yml`, `.github/workflows/search-deploy.yml`, `.github/workflows/ci.yml`, `.github/dependabot.yml`, `ATTRIBUTION.md`, `xtask/tests/xtask_suite/policy_and_security.rs`.
+
+- [ ] **Loader** (native Rust in its own workspace, with lints copied from the root, `forbid(unsafe_code)` and atomic writes). It reads a staged site (`pages-stage` output) through an HTML contract documented in `README.md`:
+  - **Sources:** `<main>` of each `manual/latest/**/*.html` page, skipping `registry/`, `az-index.html`, hub pages and the manual overview; the root landing pages except `404.html`.
+  - **Text:** split at `<h2 id>`/`<h3 id>`, with intro text kept under the page address.
+    - Skipped: `<nav>`, the "On this page" list, `<script>`, `<style>`, and any element with a `popover` attribute (the homepage citation dialog).
+    - HTML entities are decoded.
+  - **Excluded:** the homepage `switching-title` section. Competitor names are allowed only on the homepage itself ([`clean-room.md`](clean-room.md)).
+  - **A–Z index:** each entry becomes its own section, with its term as the heading and its category as searchable metadata.
+  - **Shell:** the results page is built from `404.html`:
+    - root-absolute links are rewritten to `https://curvebook.org/`;
+    - the CSP meta tag is removed (the response header carries the policy);
+    - the header search form is removed if present (any unexpected `<form>` is an error);
+    - `<main>` becomes one search box prefilled with the query, followed by the results, inside the site's `<article class="overview doc-body">` surface.
+  - **Output:** `sections.json` and `shell.html`. Any missing or duplicated contract marker is a hard error.
+- [ ] **Index build** (`worker/build-index.mjs`, run by Node in CI): builds MiniSearch from `sections.json` with the shared options in `worker/options.mjs`, and writes two ES modules, `index-data.mjs` and `shell.mjs`. The options:
+  - field boosts: title 4, heading 3 (A–Z terms live in `heading`), category 1, body 1;
+  - accent folding, so "sidak" finds "Šídák";
+  - prefix matching on the last word only;
+  - typo tolerance only for words of at least four letters;
+  - all words required, falling back to any word.
+- [ ] **Worker** (`worker/index.mjs` loads the index once at start-up; `worker/search.mjs` handles requests):
+  - answers `GET` and `HEAD` on `/search` (and `/search/`), `/` and `robots.txt` (which returns `Disallow: /`). Other methods on those routes get 405 with `Allow`; other paths get 404;
+  - limits `q` to 200 characters and 8 words and returns the top 20 sections (at most 3 per page, enriching A–Z hits that share a URL with a page section so snippets are kept), each with a snippet around the first match;
+  - escapes everything it outputs and adds `<mark>` only after escaping. If the index fails to load, it returns a 503 page linking to the A–Z index;
+  - sends these headers: CSP (`style-src`/`img-src https://curvebook.org`, `form-action 'self'`, `connect-src 'none'`, `frame-ancestors 'none'`), `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and no cookies.
+- [ ] **Tests:**
+  - Rust tests for entity decoding, section splitting, the exclusions, A–Z parsing, shell rewriting and its missing-marker errors, and hostile-HTML `proptest` (never panics);
+  - `node --test` unit tests for query limits, prefix and accent handling, escaping (`<script>` in `q`), headers, status codes, robots, empty and no-result pages, exactly one form on the results page, and the 503 path;
+  - a golden end-to-end test on the real index: "welch", "ec50", "kaplan meier", "rout", "pzfx csv", "dunnett" and "sidak" must each return an expected page in the top 3, and no result may contain a competitor name.
+- [ ] **`search.yml`** (reusable, called by `ci.yml`): `permissions: contents: read`, actions pinned by SHA, and the runner's preinstalled Node (so there is no extra action to pin). It runs:
+  1. fmt, `clippy -D warnings`, `cargo test` and a full `cargo deny check` for the loader;
+  2. the existing `docs-site --build-manual` and `pages-stage` commands, to build and stage the site;
+  3. the loader, the index build and the Node tests;
+  4. a report of the gzipped bundle size.
+- [ ] **`ci.yml`:**
+  - `classify` treats `site/search-worker/**` like docs (so the desktop matrix is skipped);
+  - `classify` gains a `needs_search` output, set by changes to `site/search-worker/`, `xtask/src/docs_site/`, `xtask/src/pages_site.rs`, `xtask/src/brands.rs`, the landing pages, or the published manual Markdown guides;
+  - a `search` job calls `search.yml`, and `gate` requires it whenever `needs_search` is true.
+- [ ] **`search-deploy.yml`:**
+  - **Triggers:** runs after the Pages workflow succeeds on `main` (so registry changes in `crates/**` reach search, and search never runs ahead of its pages), on pushes to `main` that touch only search code/workflows without triggering Pages, and by hand on `main`.
+  - **Steps:** reruns the tests, then a job in the `search-worker` environment uploads the Worker modules through the Workers script-upload API with `curl`. The token is read from `env` into a `curl` config file and never placed in command arguments.
+  - **Failure:** if the tests fail, nothing is deployed and the live search stays as it was.
+- [ ] **Check on the live `*.workers.dev` address:** the golden queries, an empty query, a 1,000-character query, `<script>` as a query, the response headers, and CPU time at start-up and per search.
+
+### R12.19 Search box on every page and the live search
+Owner: open · Status: todo · Was: documentation audit 2026-12-03 · Depends on: [`R12.17`](#r1217-set-up-searchcurvebookorg-on-cloudflare), [`R12.18`](#r1218-search-loader-and-in-memory-worker), maintainer approval for the gate edits below (AGENTS rule 8) · Gate: none · Est. note: 8–12 h
+
+Connects the search to the site. This is the only search item that changes the existing docs build and its gates.
+
+**Files:** `xtask/src/docs_site/template.rs` (`STRICT_CSP`, `write_main_site_header`, `render_not_found_page`), `xtask/src/docs_site/verify.rs`, `xtask/src/pages_site.rs` (tests only, if needed), the landing pages, `docs/404.html`, `docs/site.css`, `docs/release/github-pages.md`, `docs/privacy.html`, `docs/reference/privacy-security.md`, `docs/ci.md`.
+
+- [ ] **CSP:** change `STRICT_CSP` from `form-action 'none'` to `form-action https://search.curvebook.org`. Hand-edit the same meta tag in the landing pages and regenerate `docs/404.html`.
+- [ ] **The form:** `<form class="site-search" role="search" action="https://search.curvebook.org/search" method="get">`, with a visually hidden label that screen readers announce, a `type="search"` input named `q` (`id="site-search-q"`, `maxlength="200"`), and a submit button.
+  - Published pages rendered by `write_main_site_header` (published manual pages, `manual/index.html` and the 404 page) include the form; preview and offline builds use the manual-only header with no form.
+  - Add the same form to the landing-page headers.
+- [ ] **404 page:** `render_not_found_page` also links to the A–Z index (`manual/latest/az-index.html`).
+- [ ] **`site.css`:**
+  - the header form and results page (`.search-page-form`, `.search-note`, `.search-results`, `mark`) use existing tokens;
+  - `input[type="search"]:focus-visible` gets the existing focus outline;
+  - inputs, buttons and `<mark>` highlights get clear `forced-colors` rules;
+  - the forms and privacy note are hidden in print;
+  - the header stays on one row at `>= 980px`, with the combined header and version banner under 120 px at 1280 px;
+  - on narrower widths the form takes its own full-width row without awkward intermediate wrapping.
+- [ ] **`verify.rs`:**
+  - keep rejecting `<script>` and the other forbidden elements;
+  - accept `<form>` only with exactly those four attributes, at most once per page;
+  - allow that exact external `action` and no other external action, asset, or form-override attribute (`formaction`, `formmethod`, `formtarget`, `formenctype`);
+  - check both the generated-page and committed-page paths;
+  - update the inline fixtures and add tests for an allowed form, a second form, a different action, method or extra attribute, form-override attributes, and an external `href`.
+- [ ] **Policy text** (merge only when search is live):
+  - `github-pages.md`: "zero forms" becomes "one search form to `search.curvebook.org`"; zero scripts is unchanged.
+  - `privacy.html`: replace "no forms" with the search form. Explain that search words and the visitor's IP address go to Cloudflare, which serves `search.curvebook.org`, and that search words are used only to build the results page and are not stored.
+  - `privacy-security.md`: update the "no scripts, forms, cookies" line and the GitHub-infrastructure line.
+  - `ci.md`: describe `search.yml`.
+- [ ] **Verify:**
+  - the header form at 1280, 980, 760, 390 and 320 px, with keyboard focus, `forced-colors` and print;
+  - a live search from a manual page and from the homepage, on desktop and on a phone;
+  - record the result in `pages-verification.md`.
+  - Rollback: revert the form, or detach the custom domain.
 
 ---
 
