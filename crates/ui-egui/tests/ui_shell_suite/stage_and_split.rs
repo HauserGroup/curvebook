@@ -2642,3 +2642,54 @@ mod portfolio_gallery {
         Ok(())
     }
 }
+
+#[test]
+fn r29_1_split_panes_ignore_stale_fit_false_and_footer_follows_focused_pane() -> BoxRes {
+    let mut app = make_full_project_app()?;
+    // Seed a stale `fit_zoom_active: false` viewport entry WITHOUT `user_zoomed_in_session`
+    // (and without `canvas_dialogs.user_zoomed_sheets`), as well as pre-existing `fit_zoom_active = false`
+    // on an uninitialized secondary viewport.
+    app.egui_views.canvas_view.sheet_viewports.insert(
+        SheetId::new("g-1"),
+        CanvasPerSheetViewportState { fit_zoom_active: false, last_fit_scale: 1.0, manual_zoom: 1.75, ..Default::default() },
+    );
+    app.egui_views.center_stage.secondary_canvas_view.fit_zoom_active = false;
+    let split_resp = handle_control_line(
+        &mut app,
+        r#"{"id":"s","method":"ui.split.toggle","params":{"enabled":true,"primary_sheet_id":"g-1","secondary_sheet_id":"lay-1","ratio":0.4}}"#,
+    );
+    assert!(split_resp.contains("\"ok\":true"), "split toggle failed: {split_resp}");
+    app.execute_command("sheet.select", json!({ "sheet_id": "g-1" }))?;
+    app.sync_views();
+
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 760.0, 1.0));
+
+    // Both panes must start in Fit, ignoring the stale `fit = false` entry and stale secondary flag.
+    assert!(driver.state().app.egui_views.canvas_view.fit_zoom_active, "primary pane must ignore stale fit=false");
+    assert!(driver.state().app.egui_views.center_stage.secondary_canvas_view.fit_zoom_active, "secondary pane must open at Fit");
+
+    let primary_fit_pct = format!("{:.0}%", driver.state().app.egui_views.canvas_view.last_effective_scale * 100.0);
+    let secondary_fit_pct = format!("{:.0}%", driver.state().app.egui_views.center_stage.secondary_canvas_view.last_effective_scale * 100.0);
+    assert_eq!(driver.frame_meta().find_by_widget_id("status.zoom.reset").expect("primary reset").label, primary_fit_pct);
+    assert_eq!(driver.frame_meta().find_by_widget_id("status.zoom.fit").expect("primary fit").value, Some(json!(true)));
+
+    // Zoom primary pane: only primary exits Fit; secondary stays in Fit.
+    driver.click_widget_id("status.zoom.in")?;
+    assert!(!driver.state().app.egui_views.canvas_view.fit_zoom_active);
+    assert!(driver.state().app.egui_views.center_stage.secondary_canvas_view.fit_zoom_active);
+    let primary_zoomed_pct = format!("{:.0}%", driver.state().app.egui_views.canvas_view.last_effective_scale * 100.0);
+    assert_ne!(primary_zoomed_pct, primary_fit_pct);
+    assert_eq!(driver.frame_meta().find_by_widget_id("status.zoom.fit").expect("primary fit off").value, Some(json!(false)));
+    assert_eq!(driver.frame_meta().find_by_widget_id("status.zoom.reset").expect("primary zoomed reset").label, primary_zoomed_pct);
+
+    // Focus secondary pane (`lay-1`): footer Fit chip & percentage readout must follow secondary pane.
+    driver.click_widget_id("canvas.split.viewport")?;
+    assert_eq!(driver.frame_meta().find_by_widget_id("status.zoom.fit").expect("secondary fit on").value, Some(json!(true)));
+    assert_eq!(driver.frame_meta().find_by_widget_id("status.zoom.reset").expect("secondary reset").label, secondary_fit_pct);
+
+    // Switching primary away and back to `g-1` within this session restores `g-1`'s user-zoomed state.
+    driver.click_widget_id("canvas.viewport")?;
+    assert_eq!(driver.frame_meta().find_by_widget_id("status.zoom.fit").expect("primary still un-fitted").value, Some(json!(false)));
+    assert_eq!(driver.frame_meta().find_by_widget_id("status.zoom.reset").expect("primary still zoomed").label, primary_zoomed_pct);
+    Ok(())
+}

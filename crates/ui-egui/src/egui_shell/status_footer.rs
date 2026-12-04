@@ -559,6 +559,7 @@ pub struct StatusFooterEguiState {
     pub link_popover_open: bool,
     pub stats_popover_open: bool,
     pub pre_fit_zoom: Option<f64>,
+    pub secondary_pre_fit_zoom: Option<f64>,
 }
 
 /// Input context bundle for [`render_status_footer`] (`<= 7` function arguments).
@@ -727,10 +728,11 @@ fn first_sheet_in_section(doc: &ProjectDocument, section: SheetSection) -> Optio
 fn center_stage_cursor_coords(ui: &egui::Ui, app: &UiApp, views: &EguiShellViewState, layout: ResponsiveShellLayout) -> Option<(f64, f64)> {
     let pos = ui.ctx().pointer_latest_pos()?;
     let doc = app.document();
+    let focused_view = super::canvas_view::focused_canvas_view(app, views);
     if let Some(active_id) = doc.active_sheet_id.as_ref()
-        && views.canvas_view.last_active_paper_sheet_id.as_ref() == Some(active_id)
+        && focused_view.last_active_paper_sheet_id.as_ref() == Some(active_id)
         && (doc.graph_sheet(active_id).is_some() || doc.layout_sheet(active_id).is_some())
-        && let (Some(paper), Some([scene_w, scene_h])) = (views.canvas_view.last_paper_rect_pt, views.canvas_view.last_scene_size_pt)
+        && let (Some(paper), Some([scene_w, scene_h])) = (focused_view.last_paper_rect_pt, focused_view.last_scene_size_pt)
     {
         if !paper.contains(pos) {
             return None;
@@ -748,8 +750,8 @@ fn center_stage_cursor_coords(ui: &egui::Ui, app: &UiApp, views: &EguiShellViewS
     if !stage_rect.contains(pos) {
         return None;
     }
-    let zoom = app.canvas_dialogs.canvas.zoom.clamp_or_lo(0.1, 8.0);
-    let pan = views.canvas_view.pan_pt;
+    let zoom = focused_view.manual_zoom.clamp_or_lo(0.1, 8.0);
+    let pan = focused_view.pan_pt;
     let rel_x = f64::from(pos.x - stage_rect.min.x - pan[0]) / zoom;
     let rel_y = f64::from(pos.y - stage_rect.min.y - pan[1]) / zoom;
     Some((rel_x, rel_y))
@@ -824,7 +826,14 @@ fn draw_footer_chip(ui: &mut egui::Ui, tokens: &Tokens, spec: FooterChipSpec<'_>
         "text" => egui::Role::Label,
         _ => egui::Role::Button,
     };
-    resp.widget_info(move || egui::WidgetInfo::labeled(ak_role, enabled, acc_name.clone()));
+    let is_toggle_chip = matches!(widget_id, "status.zoom.fit" | "status.rulers");
+    resp.widget_info(move || {
+        if is_toggle_chip || selected {
+            egui::WidgetInfo::selected(ak_role, enabled, selected, acc_name.clone())
+        } else {
+            egui::WidgetInfo::labeled(ak_role, enabled, acc_name.clone())
+        }
+    });
 
     let resp = if !enabled {
         if let Some(reason) = disabled_reason { resp.on_disabled_hover_text(reason) } else { resp }
@@ -845,7 +854,7 @@ fn draw_footer_chip(ui: &mut egui::Ui, tokens: &Tokens, spec: FooterChipSpec<'_>
                 role,
                 label,
                 command_id,
-                value: None,
+                value: is_toggle_chip.then_some(serde_json::json!(selected)),
                 enabled,
                 disabled_reason: (!enabled).then_some(disabled_reason).flatten(),
                 z_layer: ZLayer::Workspace,
@@ -1015,6 +1024,7 @@ struct FooterTrailingFlags {
     show_zoom: bool,
     show_rulers: bool,
     fit_zoom_active: bool,
+    focused_secondary: bool,
 }
 
 struct FooterPopoverData<'a> {
@@ -1235,10 +1245,11 @@ fn render_footer_center_readout(
     } else if is_welcome {
         String::from("Welcome Hub")
     } else if let Some(sid) = doc.active_sheet_id.as_ref() {
-        if let Some([w_pt, h_pt]) = views.canvas_view.last_scene_size_pt
+        let focused_view = super::canvas_view::focused_canvas_view(app, views);
+        if let Some([w_pt, h_pt]) = focused_view.last_scene_size_pt
             && (doc.graph_sheet(sid).is_some() || doc.layout_sheet(sid).is_some())
         {
-            let fit_tag = if views.canvas_view.fit_zoom_active { "Fit" } else { "Manual" };
+            let fit_tag = if focused_view.fit_zoom_active { "Fit" } else { "Manual" };
             format!("{w_pt:.0} × {h_pt:.0} pt · {fit_tag}")
         } else {
             let title = doc_sheet_title(doc, sid).unwrap_or_else(|| sid.as_str());
@@ -1376,7 +1387,9 @@ fn render_footer_trailing_controls(
                 views.center_stage.gallery_zoom_pt = (cur_w - GALLERY_STEP_PT).clamp_or_lo(GALLERY_MIN_ZOOM_PT, GALLERY_MAX_ZOOM_PT);
             }
         } else if flags.show_zoom {
-            let zoom = app.canvas_dialogs.canvas.zoom;
+            let focused_view = if flags.focused_secondary { &views.center_stage.secondary_canvas_view } else { &views.canvas_view };
+            let zoom = focused_view.manual_zoom;
+            let eff_scale = f64::from(focused_view.last_effective_scale.max(0.05));
             if draw_footer_chip(
                 ui,
                 ctx_in.tokens,
@@ -1397,11 +1410,13 @@ fn render_footer_trailing_controls(
             )
             .clicked()
             {
+                let pre_fit_slot =
+                    if flags.focused_secondary { &mut views.status_footer.secondary_pre_fit_zoom } else { &mut views.status_footer.pre_fit_zoom };
                 if flags.fit_zoom_active {
-                    let restore_zoom = views.status_footer.pre_fit_zoom.take().unwrap_or(1.0);
+                    let restore_zoom = pre_fit_slot.take().unwrap_or(1.0);
                     intents.push(UiIntent::SetCanvasZoom { zoom: restore_zoom });
                 } else {
-                    views.status_footer.pre_fit_zoom = Some(zoom);
+                    *pre_fit_slot = Some(zoom);
                     intents.push_ui("ui.zoom.fitSheet", json!({}));
                 }
             }
@@ -1429,15 +1444,15 @@ fn render_footer_trailing_controls(
                 intents.push(UiIntent::SetCanvasZoom { zoom: (zoom * 1.25).clamp_or_lo(0.1, 8.0) });
             }
 
-            let zpct = format!("{:.0}%", zoom * 100.0);
+            let zpct = format!("{:.0}%", eff_scale * 100.0);
             if draw_footer_chip(
                 ui,
                 ctx_in.tokens,
                 FooterChipSpec {
                     label: &zpct,
-                    tooltip: "Reset zoom to 100%",
-                    max_w: 44.0,
-                    min_w: 36.0,
+                    tooltip: "Reset zoom to Fit scale",
+                    max_w: 48.0,
+                    min_w: 40.0,
                     selected: false,
                     enabled: ctx_in.enabled,
                     accent_override: None,
@@ -1679,7 +1694,7 @@ pub fn render_status_footer(
 
             let compact = total_w < 760.0;
             let rulers_w = if show_rulers { if compact { 32.0 } else { 58.0 } } else { 0.0 };
-            let zoom_w = if show_zoom { 136.0 } else { 0.0 };
+            let zoom_w = if show_zoom { 142.0 } else { 0.0 };
             let right_budget = rulers_w + zoom_w + 18.0;
 
             ui.horizontal(|ui| {
@@ -1844,13 +1859,14 @@ pub fn render_status_footer(
                 let (stats_anchor, active_stats) = render_footer_center_readout(ui, app, views, ctx_in, center_budget, meta, &mut report);
                 anchors.stats = stats_anchor;
 
-                let fit_zoom_active = views.canvas_view.fit_zoom_active;
+                let focused_secondary = app.split.enabled && views.center_stage.focused_split_pane == super::center_stage::SplitPaneSlot::Secondary;
+                let fit_zoom_active = super::canvas_view::focused_canvas_view(app, views).fit_zoom_active;
                 render_footer_trailing_controls(
                     ui,
                     app,
                     views,
                     ctx_in,
-                    FooterTrailingFlags { compact, gallery_open, show_zoom, show_rulers, fit_zoom_active },
+                    FooterTrailingFlags { compact, gallery_open, show_zoom, show_rulers, fit_zoom_active, focused_secondary },
                     meta,
                     intents,
                 );

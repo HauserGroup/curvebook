@@ -93,7 +93,7 @@ A side-by-side review against a mainstream office app (2026-12-04) found that Cu
 - Keep `toolbar.*`, `split.header.*` and grid widget IDs stable. Redirect `WorkflowRun` tests to the new controls without loosening their assertions.
 
 ### R29.1 Graphs open fitted to their pane, and the zoom readout tells the truth
-Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: none · Gate: none · Est. note: 4–8 h
+Owner: jsture · Status: done · Was: desktop look review 2026-12-04 · Depends on: none · Gate: none · Est. note: 4–8 h
 
 **The bug.** With the side panes collapsed, a graph in the split pane is drawn at scene scale 1, about 360 × 260 px inside a pane of about 980 × 1100 px. Meanwhile the footer shows `100%` and a selected **Fit** chip.
 
@@ -105,10 +105,10 @@ Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on
 
 **Files:** `crates/ui-egui/src/egui_shell/{canvas_view.rs,status_footer.rs}`, `crates/ui-egui/src/egui_shell/intents/executors.rs`, `crates/ui-egui/src/control_io/ui_commands.rs`, `crates/ui-egui/src/dialogs_canvas/mod.rs`.
 
-- [ ] Open every graph and layout sheet at `Fit` in **both** split panes. Keep `Fit` on through pane resizes until the user zooms (`gui-layout-spec.md` §8.11 A). Do not restore a saved `fit = false` unless the user zoomed that sheet in this session.
-- [ ] Show the absolute scale in the footer (`effective scale × 100`, so Fit on a small pane reads `63%`), and make the `Fit` chip and the readout follow the focused pane.
-- [ ] Test with a human-path test: open a graph in split view from an empty app, then check that the drawn paper fills the pane within the Fit margin and that the readout matches the effective scale. Repeat after resizing the pane.
-- [ ] Delete deviation row **D10** (`interface-design.md` §14).
+- [x] Open every graph and layout sheet at `Fit` in **both** split panes. Keep `Fit` on through pane resizes until the user zooms (`gui-layout-spec.md` §8.11 A). Do not restore a saved `fit = false` unless the user zoomed that sheet in this session.
+- [x] Show the absolute scale in the footer (`effective scale × 100`, so Fit on a small pane reads `63%`), and make the `Fit` chip and the readout follow the focused pane.
+- [x] Test with a human-path test: open a graph in split view from an empty app, then check that the drawn paper fills the pane within the Fit margin and that the readout matches the effective scale. Repeat after resizing the pane.
+- [x] Delete deviation row **D10** (`interface-design.md` §14).
 
 ### R29.2 Readable axis tick labels that fit inside the figure
 Owner: jsture · Status: done · Was: desktop look review 2026-12-04 · Depends on: none · Gate: none · Est. note: 8–14 h

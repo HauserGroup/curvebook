@@ -313,19 +313,10 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
             app.nav.active_pane = pane;
         }
         UiIntent::SetCanvasZoom { zoom } => {
-            let clamped = if zoom.is_finite() { zoom.clamp_or_lo(0.1, 8.0) } else { 1.0 };
-            app.canvas_dialogs.canvas.zoom = clamped;
-            app.canvas_dialogs.pan_zoom.zoom = clamped;
-            app.egui_views.canvas_view.fit_zoom_active = false;
-            app.egui_views.center_stage.secondary_canvas_view.fit_zoom_active = false;
+            crate::egui_shell::canvas_view::apply_focused_manual_zoom(app, zoom);
         }
         UiIntent::CanvasPinchZoom { scale_delta, anchor_pt } => {
-            app.canvas_dialogs.pan_zoom.apply_pinch_zoom(scale_delta, anchor_pt);
-            app.canvas_dialogs.canvas.zoom = app.canvas_dialogs.pan_zoom.zoom;
-            app.canvas_dialogs.canvas.pan_pt =
-                curvebook_chart::PointPt::new(app.canvas_dialogs.pan_zoom.pan_pt[0], app.canvas_dialogs.pan_zoom.pan_pt[1]);
-            app.egui_views.canvas_view.fit_zoom_active = false;
-            app.egui_views.center_stage.secondary_canvas_view.fit_zoom_active = false;
+            crate::egui_shell::canvas_view::apply_focused_pinch_zoom(app, scale_delta, anchor_pt);
         }
         UiIntent::CanvasPanDelta { delta_x, delta_y } => {
             app.canvas_dialogs.pan_zoom.apply_pan_delta([delta_x, delta_y], 0.016);

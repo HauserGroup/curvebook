@@ -1208,3 +1208,105 @@ fn wf66_human_estimation_plot_bootstrap_and_cumming_modes() -> TestRes {
     run.live_edit(LiveEditTarget::sheet_grid_cell(col_id, 0, 2, 0, "28.5"), LiveEditExpectation::graph_svg_changed(est_gs_id))?;
     run.finish()
 }
+
+#[test]
+fn r29_1_human_split_graph_opens_fitted_and_zoom_readout_truth() -> TestRes {
+    let mut run = WorkflowRun::start("R29-1");
+
+    // Stage 1: Create an XY table via Welcome Hub (which auto-creates a linked GraphSheet).
+    let xy_id = run.create_table_via_welcome("welcome.arch.xy", "R29.1 Split Fit", &[])?;
+    let graph_id = graph_for_source(run.document(), &xy_id)?;
+
+    // Stage 2: Enter XY data via clipboard paste.
+    run.click("grid.xcell.0.0")?;
+    run.paste_clipboard("1\t10\n2\t20\n3\t30\n4\t40\n5\t50")?;
+
+    // Stage 3: Configure linear regression, open Split View (Data + Graph), collapse side panes,
+    // focus the graph pane, and verify Fit geometry + footer zoom readout across pane resizes.
+    let fit_id = run.run_analyze_entry("linear", "analyze.entry.fit.linear")?;
+    run.select_sheet(&xy_id)?;
+    run.click("toolbar.split")?;
+    run.click("toolbar.split.preset.data_graph")?;
+    run.click("nav.collapse_rail")?;
+    run.click("inspector.collapse_rail")?;
+
+    let assert_split_graph_fit_and_readout = |r: &WorkflowRun, tag: &str| -> TestRes {
+        let pane_rect =
+            r.frame_meta().find_by_widget_id("canvas.split.viewport").ok_or_else(|| format!("{tag}: missing canvas.split.viewport"))?.clipped_rect;
+        let sec = &r.state().views.center_stage.secondary_canvas_view;
+        ensure(sec.fit_zoom_active, format!("{tag}: secondary split pane must have fit_zoom_active = true"))?;
+        let paper = sec.last_paper_rect_pt.ok_or_else(|| format!("{tag}: missing secondary last_paper_rect_pt"))?;
+        ensure(
+            paper.width() <= pane_rect.width() + 0.5 && paper.height() <= pane_rect.height() + 0.5,
+            format!("{tag}: fitted paper {paper:?} overflows pane {pane_rect:?}"),
+        )?;
+        // Within Fit margin (28 pt) on the constraining dimension unless clamped at 4.0x max fit scale.
+        let gap_w = (pane_rect.width() - paper.width()).abs();
+        let gap_h = (pane_rect.height() - paper.height()).abs();
+        let at_fit_margin = (gap_w - 28.0).abs() <= 2.5 || (gap_h - 28.0).abs() <= 2.5 || sec.last_effective_scale >= 3.99;
+        ensure(
+            at_fit_margin,
+            format!(
+                "{tag}: paper {paper:?} does not fill pane {pane_rect:?} within Fit margin (gaps {gap_w:.1}, {gap_h:.1}, scale {:.3})",
+                sec.last_effective_scale
+            ),
+        )?;
+
+        let fit_entry = r.frame_meta().find_by_widget_id("status.zoom.fit").ok_or_else(|| format!("{tag}: missing status.zoom.fit"))?;
+        ensure(fit_entry.value == Some(json!(true)), format!("{tag}: status.zoom.fit chip must be selected"))?;
+
+        let reset_entry = r.frame_meta().find_by_widget_id("status.zoom.reset").ok_or_else(|| format!("{tag}: missing status.zoom.reset"))?;
+        let expected_pct = format!("{:.0}%", sec.last_effective_scale * 100.0);
+        ensure(reset_entry.label == expected_pct, format!("{tag}: expected zoom readout `{expected_pct}`, got `{}`", reset_entry.label))?;
+        Ok(())
+    };
+
+    run.set_viewport(curvebook_ui_egui::interaction::ViewportMetrics::new(1400.0, 900.0, 1.0));
+    run.click("canvas.split.viewport")?;
+    assert_split_graph_fit_and_readout(&run, "wide-split")?;
+    let wide_pct =
+        run.frame_meta().find_by_widget_id("status.zoom.reset").ok_or_else(|| String::from("missing wide status.zoom.reset"))?.label.clone();
+
+    run.set_viewport(curvebook_ui_egui::interaction::ViewportMetrics::new(780.0, 440.0, 1.0));
+    assert_split_graph_fit_and_readout(&run, "resized-small-split")?;
+    let small_pct =
+        run.frame_meta().find_by_widget_id("status.zoom.reset").ok_or_else(|| String::from("missing small status.zoom.reset"))?.label.clone();
+    ensure(wide_pct != small_pct, format!("expected resize to update zoom percentage (`{wide_pct}` vs `{small_pct}`)"))?;
+
+    // Restore docks & default viewport before Verify / LiveEdit / Beta-locale finish sweep.
+    run.set_viewport(curvebook_ui_egui::interaction::ViewportMetrics::new(1440.0, 600.0, 1.0));
+    run.click("nav.rail.expand")?;
+    run.click("inspector.expand_rail")?;
+
+    // Stage 4: Verify linear regression scalars against fresh headless Session oracle.
+    let mut ref_tbl = curvebook_doc::XyTable::new(SubcolumnMode::Single, 3, 5).map_err(|e| e.to_string())?;
+    for (r_idx, (xv, yv)) in [(1.0, 10.0), (2.0, 20.0), (3.0, 30.0), (4.0, 40.0), (5.0, 50.0)].iter().enumerate() {
+        ref_tbl.x_cells[r_idx][0] = Cell::number(*xv);
+        ref_tbl.data_sets[0].cells[r_idx][0] = Cell::number(*yv);
+    }
+    let ref_sheet = DataSheet::new("ref-r29-1", "R29.1 Split Fit", TableArchetype::Xy(ref_tbl)).map_err(|e| e.to_string())?;
+    let lin_kind = serde_json::to_value(AnalysisKind::LinearRegression(curvebook_doc::LinearRegressionSpec::default())).map_err(|e| e.to_string())?;
+    run.verify_reference(
+        ReferenceSpec::for_result(fit_id.clone(), move |sess| {
+            sess.execute("analysis.run", json!({ "source_sheet_id": "ref-r29-1", "sheet_id": "ref-fit-r29-1", "kind": lin_kind }))
+                .map_err(|e| e.to_string())?;
+            sess.execute("graph.create", json!({ "sheet_id": "ref-g-r29-1", "data_sheet_id": "ref-r29-1", "kind": "xy" }))
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .with_reference_sheet(ref_sheet)?
+        .ref_result_id(SheetId::new("ref-fit-r29-1"))
+        .with_graph(graph_id.clone())
+        .ref_graph_id(SheetId::new("ref-g-r29-1"))
+        .scalar("Slope", None, 1e-6, 1e-6)
+        .scalar("YIntercept", None, 1e-6, 1e-6)
+        .scalar("R2", None, 1e-6, 1e-6),
+    )?;
+
+    // Stage 5: LiveEdit source cell recomputes linear fit & graph SVG.
+    run.live_edit_all(
+        LiveEditTarget::sheet_grid_cell(xy_id, 4, 0, 0, "65.0"),
+        vec![LiveEditExpectation::scalar_changed(fit_id, "Slope", None, 0.1), LiveEditExpectation::graph_svg_changed(graph_id)],
+    )?;
+    run.finish()
+}

@@ -1318,8 +1318,7 @@ fn handle_pinch_zoom(app: &mut UiApp, metrics: ViewportMetrics, logical_pos: [f6
     let _ = metrics;
     let anchor_pt = [logical_pos[0], logical_pos[1]];
 
-    app.canvas_dialogs.pan_zoom.apply_pinch_zoom(scale_delta, anchor_pt);
-    sync_canvas_camera_from_inertia(app);
+    crate::egui_shell::canvas_view::apply_focused_pinch_zoom(app, scale_delta, anchor_pt);
     UiEventOutcome {
         handled: true,
         action: String::from("canvas.pinch_zoom"),

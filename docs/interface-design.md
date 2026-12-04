@@ -149,7 +149,7 @@ Response-time limits follow Card, Robertson & Mackinlay (1991) and Nielsen (1993
 - **I8.1 Every action shows its result** (U1): something visible changes, or a message appears. *Check: review.*
 - **I8.2 Progress.** Work that may take longer than about 1 s SHOULD show a busy indicator where the result will appear. Work that may take longer than about 10 s SHOULD show measurable progress when possible and MUST offer **Cancel**. *Check: review.*
 - **I8.3 Derived results stay current.** Results, graphs, and layouts recompute when their inputs change, and a result that cannot recompute shows its stale state (U1, U5). This automatic recomputation is not a change "without an explicit action" under U11: it carries out the user's own edit. *Check: five-stage `WorkflowRun` tests (`LiveEdit` stage).*
-- **I8.4 Readouts tell the truth.** Zoom readouts show the real scale (`Fit` on a small pane reads, for example, `63%`, not `100%`), and the **Fit** control reflects the focused pane. *Check: human-path test (`R29.1`).* **Deviation:** §14 D10.
+- **I8.4 Readouts tell the truth.** Zoom readouts show the real scale (`Fit` on a small pane reads, for example, `63%`, not `100%`), and the **Fit** control reflects the focused pane. *Check: human-path test (`R29.1`).*
 
 ---
 
@@ -264,7 +264,6 @@ Binding rules the app does not yet meet. Close an entry by fixing the app (or ch
 |---|---|---|---|
 | D8 | I3.6 | The footer reads `doc.active_sheet_id`, which can name a sheet in neither pane after a Navigator selection | `R29.3` |
 | D9 | I4.1 | **Graph Type** is the primary action on graph sheets | `R29.9` |
-| D10 | I8.4 | The zoom readout shows the multiplier relative to Fit, and the **Fit** chip reflects only the primary pane | `R29.1` |
 | D11 | I4.6 | Every dock opens at first launch; split-pane graphs can open at scale 1 instead of **Fit** | `R29.8` (after `R29.1`) |
 | D12 | I4.7 | Some contextual actions appear and disappear with the selection instead of disabling, shifting the controls beside them | `R29.9` |
 

@@ -1888,8 +1888,7 @@ impl UiApp {
         #[allow(clippy::cast_precision_loss)]
         let h_pt = (target.height_px.max(1) as f32) / ppp;
         let mut regions = egui_shell::rasterizer::EguiScreenshotRegions::default();
-        let prev_sync_primary = self.egui_views.canvas_view.synchronous_raster;
-        let prev_sync_secondary = self.egui_views.center_stage.secondary_canvas_view.synchronous_raster;
+        let saved_views = self.egui_views.clone();
         self.egui_views.canvas_view.synchronous_raster = true;
         self.egui_views.canvas_view.slot.cached_texture = None;
         self.egui_views.center_stage.secondary_canvas_view.synchronous_raster = true;
@@ -1900,10 +1899,7 @@ impl UiApp {
             app_ref.egui_views = views;
             regions = rep.regions;
         });
-        self.egui_views.canvas_view.synchronous_raster = prev_sync_primary;
-        self.egui_views.canvas_view.slot.cached_texture = None;
-        self.egui_views.center_stage.secondary_canvas_view.synchronous_raster = prev_sync_secondary;
-        self.egui_views.center_stage.secondary_canvas_view.slot.cached_texture = None;
+        self.egui_views = saved_views;
         let (ctx, output, _meta, _stamp) = run_res.map_err(|err| RenderError::InvalidTarget { message: err.to_string() })?;
         let tokens = egui_shell::Tokens::from_theme_spec(&self.theme, &self.locale);
         Ok((ctx, output, regions, tokens.surface_bg))
