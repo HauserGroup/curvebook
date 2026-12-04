@@ -17,7 +17,6 @@ import platform
 import re
 from typing import Any
 
-_NON_FINITE_SENTINEL = "__CB_NON_FINITE__"
 _FLOAT_TOKEN_RE = re.compile(r'"__CB_FLOAT__:([^"]+)"')
 
 

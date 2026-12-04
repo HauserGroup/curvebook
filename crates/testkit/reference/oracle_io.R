@@ -6,6 +6,10 @@
 # explicitly as `{"non_finite": "NaN" | "+Inf" | "-Inf"}`, updates interpreter
 # and package `versions`, and leaves every other field untouched.
 
+.oracle_empty_object <- function() {
+  structure(list(), names = character(0))
+}
+
 # Minimal pure-base-R JSON parser fallback when `jsonlite` is not installed.
 .oracle_parse_json <- function(txt) {
   chars <- strsplit(txt, "", fixed = TRUE)[[1L]]
@@ -36,7 +40,7 @@
     ch <- chars[[pos]]
     if (ch == "{") {
       pos <<- pos + 1L
-      obj <- list()
+      obj <- .oracle_empty_object()
       skip_ws()
       if (pos <= n && chars[[pos]] == "}") { pos <<- pos + 1L; return(obj) }
       repeat {
@@ -112,12 +116,12 @@ oracle_get_case <- function(cf, case_id) {
 
 oracle_get_inputs <- function(cf, case_id) {
   c_obj <- oracle_get_case(cf, case_id)
-  if (is.null(c_obj$inputs)) list() else c_obj$inputs
+  if (is.null(c_obj$inputs)) .oracle_empty_object() else c_obj$inputs
 }
 
 oracle_get_settings <- function(cf, case_id) {
   c_obj <- oracle_get_case(cf, case_id)
-  if (is.null(c_obj$settings)) list() else c_obj$settings
+  if (is.null(c_obj$settings)) .oracle_empty_object() else c_obj$settings
 }
 
 oracle_as_num_vec <- function(x) {
@@ -212,7 +216,7 @@ oracle_set_expected <- function(cf, case_id, value, assertion_name = NULL) {
 }
 
 oracle_record_versions <- function(cf, packages = character(0), extra = list()) {
-  versions <- if (is.null(cf$versions)) list() else cf$versions
+  versions <- if (is.null(cf$versions)) .oracle_empty_object() else cf$versions
   versions[["R"]] <- paste(R.version$major, R.version$minor, sep = ".")
   for (pkg in packages) {
     versions[[pkg]] <- as.character(utils::packageVersion(pkg))
@@ -260,7 +264,7 @@ oracle_record_versions <- function(cf, packages = character(0), extra = list()) 
   }
   if (is.list(x)) {
     nms <- names(x)
-    if (!is.null(nms) && length(nms) > 0L) {
+    if (!is.null(nms)) {
       if (length(x) == 0L) return("{}")
       entries <- character(length(x))
       for (i in seq_along(x)) {
