@@ -3008,7 +3008,10 @@ pub enum WeightingScheme {
     /// `1 / X^2` weighting inversely proportional to squared *X*.
     #[serde(alias = "inverse_x2", alias = "1/x2")]
     InverseX2,
-    /// Empirical replicate variance weighting `1 / SD_i^2` across replicates at each row.
+    /// Row-mean inverse-variance weighting `1 / SD_i^2` applied to each row's entered/mean
+    /// response as a single observation (`n` equals the number of rows; replicate count `N` is not
+    /// applied as an additional multiplier—unlike unweighted replicate-moment fitting, where
+    /// [`WeightingScheme::None`] weights each row mean by `N` with `n = sum(N)`).
     #[serde(alias = "observed_sd")]
     ObservedSd,
 }

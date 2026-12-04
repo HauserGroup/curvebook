@@ -224,13 +224,16 @@ pub(in crate::solver) fn compute_poisson_gof(obs: &[ObsRecord], y_hat: &[f64], d
         return None;
     }
     let mut sum_y = NeumaierSum::new();
+    let mut n_total: usize = 0;
     for rec in obs {
         if !rec.point.y.is_finite() || rec.point.y < 0.0 {
             return None;
         }
-        sum_y.add(rec.point.y);
+        let rep = rec.rep_n.max(1);
+        n_total = n_total.saturating_add(rep);
+        sum_y.add((rep as f64) * rec.point.y);
     }
-    let y_bar = sum_y.total() / (obs.len() as f64);
+    let y_bar = sum_y.total() / (n_total as f64);
     let mut nll_mod = NeumaierSum::new();
     let mut nll_sat = NeumaierSum::new();
     let mut nll_null = NeumaierSum::new();
@@ -243,23 +246,24 @@ pub(in crate::solver) fn compute_poisson_gof(obs: &[ObsRecord], y_hat: &[f64], d
         if !mu.is_finite() || mu <= 0.0 {
             return None;
         }
+        let w_rep = (rec.rep_n.max(1)) as f64;
         let lg = ln_gamma(y + 1.0).ok()?;
         let y_ln_mu = if y > 0.0 { y * mu.ln() } else { 0.0 };
-        nll_mod.add(-(y_ln_mu - mu - lg));
+        nll_mod.add(w_rep * -(y_ln_mu - mu - lg));
 
         let y_ln_y = if y > 0.0 { y * y.ln() } else { 0.0 };
-        nll_sat.add(-(y_ln_y - y - lg));
+        nll_sat.add(w_rep * -(y_ln_y - y - lg));
 
         let y_ln_bar = if y > 0.0 && y_bar > 0.0 { y * y_bar.ln() } else { 0.0 };
-        nll_null.add(-(y_ln_bar - y_bar - lg));
+        nll_null.add(w_rep * -(y_ln_bar - y_bar - lg));
 
-        dev_mod.add(2.0 * deviance_bd0(y, mu));
+        dev_mod.add(2.0 * w_rep * deviance_bd0(y, mu));
         if y_bar > 0.0 {
-            dev_null.add(2.0 * deviance_bd0(y, y_bar));
+            dev_null.add(2.0 * w_rep * deviance_bd0(y, y_bar));
         }
 
         let r = y - mu;
-        pearson.add((r * r) / mu);
+        pearson.add(w_rep * (r * r) / mu);
     }
 
     let nll = nll_mod.total();
@@ -328,9 +332,10 @@ pub(in crate::solver) fn poisson_log_likelihood_from_obs(obs: &[ObsRecord], y_ha
         if !y.is_finite() || y < 0.0 || !mu.is_finite() || mu <= 0.0 {
             return None;
         }
+        let w_rep = (rec.rep_n.max(1)) as f64;
         let lg = ln_gamma(y + 1.0).ok()?;
         let y_ln_mu = if y > 0.0 { y * mu.ln() } else { 0.0 };
-        sum.add(y_ln_mu - mu - lg);
+        sum.add(w_rep * (y_ln_mu - mu - lg));
     }
     let ll = sum.total();
     ll.is_finite().then_some(ll)
@@ -351,7 +356,8 @@ pub(in crate::solver) fn information_criteria_from_poisson_ll(ll: f64, n_obs: us
 }
 
 pub(in crate::solver) fn poisson_information_criteria(obs: &[ObsRecord], y_hat: &[f64], k_free: usize) -> Option<InformationCriteria> {
-    poisson_log_likelihood_from_obs(obs, y_hat).and_then(|ll| information_criteria_from_poisson_ll(ll, obs.len(), k_free))
+    let n_obs: usize = obs.iter().map(|o| o.rep_n.max(1)).sum();
+    poisson_log_likelihood_from_obs(obs, y_hat).and_then(|ll| information_criteria_from_poisson_ll(ll, n_obs, k_free))
 }
 
 pub(in crate::solver) fn compare_poisson_aicc(aicc_a: f64, aicc_b: f64) -> Result<AiccComparisonResult, FitError> {
@@ -406,20 +412,27 @@ pub(in crate::solver) fn group_pure_error_deviance_poisson(obs: &[ObsRecord], id
         return Some(0.0);
     }
     let mut sum_y = 0.0_f64;
+    let mut sum_n = 0.0_f64;
     for &i in idxs {
         let y = obs[i].point.y;
         if !y.is_finite() || y < 0.0 {
             return None;
         }
-        sum_y += y;
+        let w_rep = (obs[i].rep_n.max(1)) as f64;
+        sum_y += w_rep * y;
+        sum_n += w_rep;
     }
-    let y_bar = sum_y / (idxs.len() as f64);
+    if !sum_n.is_finite() || sum_n <= 0.0 {
+        return None;
+    }
+    let y_bar = sum_y / sum_n;
     if !y_bar.is_finite() || y_bar <= 0.0 {
         return (sum_y == 0.0).then_some(0.0);
     }
     let mut acc = NeumaierSum::new();
     for &i in idxs {
-        acc.add(2.0 * deviance_bd0(obs[i].point.y, y_bar));
+        let w_rep = (obs[i].rep_n.max(1)) as f64;
+        acc.add(2.0 * w_rep * deviance_bd0(obs[i].point.y, y_bar));
     }
     let dev = acc.total();
     dev.is_finite().then_some(dev)
@@ -429,6 +442,10 @@ pub(in crate::solver) fn group_pure_error_deviance_poisson(obs: &[ObsRecord], id
 /// (`sqrt(n)`, `(n-1)*sd^2`), WLS weights (`1/Y^2`, `1/SD^2`, etc.), and Poisson deviance.
 pub(in crate::solver) fn replicates_lack_of_fit_obs(obs: &[ObsRecord], weighted_ss: f64, df: usize, method: FitMethod) -> Option<LackOfFitResult> {
     if obs.is_empty() || !weighted_ss.is_finite() || weighted_ss < 0.0 || df == 0 {
+        return None;
+    }
+    if method == FitMethod::PoissonDeviance && obs.iter().any(|o| o.rep_n > 1) {
+        // Within-row Poisson deviance pure error requires individual raw counts, not (Mean, SD, N).
         return None;
     }
     let mut groups: std::collections::BTreeMap<(usize, Vec<u64>), Vec<usize>> = std::collections::BTreeMap::new();
@@ -522,7 +539,7 @@ pub(in crate::solver) fn compute_residual_diagnostics(
         obs.iter()
             .zip(y_hat_all.iter())
             .zip(raw_residuals_all.iter())
-            .map(|((o, &yh), &r)| if yh.is_finite() && yh > 0.0 { r / yh.sqrt() } else { r * o.sqrt_weight })
+            .map(|((o, &yh), &r)| if yh.is_finite() && yh > 0.0 { r * ((o.rep_n.max(1) as f64) / yh).sqrt() } else { r * o.sqrt_weight })
             .collect()
     } else {
         obs.iter().zip(raw_residuals_all.iter()).map(|(o, &r)| r * o.sqrt_weight).collect()

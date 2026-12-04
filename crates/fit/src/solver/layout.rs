@@ -1071,7 +1071,7 @@ pub(in crate::solver) struct ObsRecord {
 }
 
 pub(in crate::solver) fn uses_replicate_summary_moments(config: &SolverConfig) -> bool {
-    config.method == FitMethod::LeastSquares && config.weighting != WeightingScheme::ObservedSd
+    matches!(config.method, FitMethod::LeastSquares | FitMethod::PoissonDeviance) && config.weighting != WeightingScheme::ObservedSd
 }
 
 pub(in crate::solver) fn obs_replicate_count(obs: &[ObsRecord]) -> usize {

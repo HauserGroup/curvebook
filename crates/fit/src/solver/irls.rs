@@ -27,7 +27,7 @@ use crate::solver::lm::{
 };
 use crate::solver::results::SolverConfig;
 
-/// Validate strictly positive Poisson fitted means `mu_i > 0` and assign IRLS weights `1 / sqrt(mu_i)`.
+/// Validate strictly positive Poisson fitted means `mu_i > 0` and assign IRLS weights `sqrt(rep_n_i / mu_i)`.
 pub(in crate::solver) fn assign_poisson_irls_weights(work_obs: &mut [ObsRecord], y_hat: &[f64]) -> Result<(), FitError> {
     if work_obs.len() != y_hat.len() || y_hat.is_empty() {
         return Err(FitError::ImpossibleWeights {
@@ -40,9 +40,10 @@ pub(in crate::solver) fn assign_poisson_irls_weights(work_obs: &mut [ObsRecord],
                 reason: format!("Poisson deviance regression requires strictly positive fitted means (mu > 0, got {yh})"),
             });
         }
-        let inv_sqrt = 1.0 / yh.sqrt();
+        let w_rep = (rec.rep_n.max(1)) as f64;
+        let inv_sqrt = (w_rep / yh).sqrt();
         if !inv_sqrt.is_finite() {
-            return Err(FitError::ImpossibleWeights { reason: "Poisson IRLS weight 1 / sqrt(mu) overflowed f64 range".to_owned() });
+            return Err(FitError::ImpossibleWeights { reason: "Poisson IRLS weight sqrt(n / mu) overflowed f64 range".to_owned() });
         }
         rec.sqrt_weight = inv_sqrt;
     }
@@ -278,9 +279,9 @@ pub(in crate::solver) fn finalize_cauchy_weighted_residuals(obs: &[ObsRecord], o
     out.weighted_ss = total_ss;
 }
 
-/// Poisson deviance `D = 2 sum [ y ln(y / mu) - (y - mu) ]` (McCullagh & Nelder 1989), evaluated
-/// stably via `deviance_bd0`. Returns `None` if any observed count is negative/non-finite or any
-/// fitted mean `mu <= 0`.
+/// Poisson deviance `D = 2 sum n_i [ y_i ln(y_i / mu_i) - (y_i - mu_i) ]` (McCullagh & Nelder 1989),
+/// evaluated stably via `deviance_bd0`. Returns `None` if any observed count is negative/non-finite
+/// or any fitted mean `mu <= 0`.
 pub(in crate::solver) fn poisson_deviance(obs: &[ObsRecord], y_hat: &[f64]) -> Option<f64> {
     if obs.len() != y_hat.len() || obs.is_empty() {
         return None;
@@ -290,7 +291,8 @@ pub(in crate::solver) fn poisson_deviance(obs: &[ObsRecord], y_hat: &[f64]) -> O
         if !rec.point.y.is_finite() || rec.point.y < 0.0 || !mu.is_finite() || mu <= 0.0 {
             return None;
         }
-        acc.add(2.0 * deviance_bd0(rec.point.y, mu));
+        let w_rep = (rec.rep_n.max(1)) as f64;
+        acc.add(2.0 * w_rep * deviance_bd0(rec.point.y, mu));
     }
     let dev = acc.total();
     dev.is_finite().then_some(dev)

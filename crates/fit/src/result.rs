@@ -1415,6 +1415,11 @@ fn append_independent_nonlinear_gof_tab(
         let label = if is_poisson { "Poisson Deviance" } else { "Weighted Sum of Squares" };
         gof.push_row(label, fit.datasets.iter().map(|ds| if ds.is_converged_or_ambiguous() { num_cell(ds.weighted_ss) } else { ResultCell::Empty }));
         gof.push_footnote(weighted_footnote);
+        if nl_spec.weighting == curvebook_doc::WeightingScheme::ObservedSd {
+            gof.push_footnote(
+                "1/SD^2 weighting treats each row mean as a single observation (w_i = 1 / SD_i^2; n equals the row count rather than sum(N)).",
+            );
+        }
     }
     if nl_spec.emit_extra_gof {
         gof.push_row(
@@ -1600,6 +1605,11 @@ fn append_nonlinear_gof_tab(
         .push_count("Number of points analyzed", fit.n_obs);
     if weighted_obj {
         gof.push_num(if is_poisson { "Poisson Deviance" } else { "Weighted Sum of Squares" }, fit.weighted_ss).push_footnote(weighted_footnote);
+        if nl_spec.weighting == curvebook_doc::WeightingScheme::ObservedSd {
+            gof.push_footnote(
+                "1/SD^2 weighting treats each row mean as a single observation (w_i = 1 / SD_i^2; n equals the row count rather than sum(N)).",
+            );
+        }
     }
     if nl_spec.emit_extra_gof {
         gof.push_num("Adjusted R squared", fit.adj_r_squared).push_num("RMSE", fit.rmse);

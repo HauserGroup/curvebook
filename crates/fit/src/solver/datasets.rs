@@ -49,7 +49,7 @@ pub(in crate::solver) fn fit_single_or_shared(
         lm_out.theta = theta_orig;
     }
 
-    let ss_within_total = if use_rep_moments { obs_ss_within(&obs) } else { 0.0 };
+    let ss_within_total = if use_rep_moments && config.method != FitMethod::PoissonDeviance { obs_ss_within(&obs) } else { 0.0 };
     lm_out.weighted_ss += ss_within_total;
     let n_obs = obs_replicate_count(&obs);
     let df = n_obs.saturating_sub(k_free);
@@ -307,7 +307,7 @@ pub(in crate::solver) fn solve_single_dataset_unit(
         lm_out.theta = theta_orig;
     }
 
-    let ss_within_d = if use_rep_moments { obs_ss_within(&ds_obs) } else { 0.0 };
+    let ss_within_d = if use_rep_moments && config.method != FitMethod::PoissonDeviance { obs_ss_within(&ds_obs) } else { 0.0 };
     lm_out.weighted_ss += ss_within_d;
     let df_d = n_d.saturating_sub(p_d);
     let unc = finalize_fit_uncertainty(model, &ds_layout, &ds_obs, &mut lm_out, df_d, ss_within_d, config)?;

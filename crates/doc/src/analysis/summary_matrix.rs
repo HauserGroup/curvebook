@@ -62,6 +62,10 @@ pub enum SummaryModeSemantics {
     /// Exact parametric moment algebra from `(Mean, SD/SEM/%CV, N)`: reconstructs `SD`,
     /// `SS_within = (n - 1) * SD^2`, and total `N` (Zar 2010; Welch 1947; Motulsky & Christopoulos 2004).
     ParametricMoments,
+    /// Inverse-variance `1 / SD_i^2` WLS applied to each entered row mean treated as a single
+    /// observation (`n` equals row count, `df = rows - k`; replicate count `N` validates parametric
+    /// summary rows and reconstructs `SD` from `SEM`/`%CV` but is not multiplied into `w_i`).
+    RowMeanObservedSdWeights,
     /// Descriptive reporting of entered spread-only `(Mean, SD)` or `(Mean, SEM)` rows without
     /// fabricating `N`, pooled variance across multiple rows, or inferential CIs.
     SpreadOnlySummary,
@@ -593,9 +597,9 @@ const REGRESSION_CENTRAL_OR_MOMENT_CELLS: SummaryModeRowCells = SummaryModeRowCe
 };
 
 const NONLINEAR_OBSERVED_SD_CELLS: SummaryModeRowCells = SummaryModeRowCells {
-    mean_sd_n: SummaryModeSupport::Supported(SummaryModeSemantics::ParametricMoments),
-    mean_sem_n: SummaryModeSupport::Supported(SummaryModeSemantics::ParametricMoments),
-    mean_cv_n: SummaryModeSupport::Supported(SummaryModeSemantics::ParametricMoments),
+    mean_sd_n: SummaryModeSupport::Supported(SummaryModeSemantics::RowMeanObservedSdWeights),
+    mean_sem_n: SummaryModeSupport::Supported(SummaryModeSemantics::RowMeanObservedSdWeights),
+    mean_cv_n: SummaryModeSupport::Supported(SummaryModeSemantics::RowMeanObservedSdWeights),
     mean_sd: SummaryModeSupport::Refused(SummaryModeRefusalReason::MissingSampleSizeOrVariance),
     mean_sem: SummaryModeSupport::Refused(SummaryModeRefusalReason::MissingSampleSizeOrVariance),
     mean_low_high: SummaryModeSupport::Refused(SummaryModeRefusalReason::MissingSdForWeighting),
@@ -799,9 +803,9 @@ pub const SUMMARY_MODE_MATRIX: [SummaryModeMatrixRow; SummaryModeProcedure::COUN
     SummaryModeMatrixRow {
         procedure: SummaryModeProcedure::NonlinearRegressionObservedSdWeighted,
         analysis_kind_id: AnalysisKindId::NonlinearRegression,
-        label: "Nonlinear regression (1/SD^2 inverse-variance weighting)",
+        label: "Nonlinear regression (1/SD^2 row-mean WLS)",
         table_kinds: XY_GROUPED,
-        reference_citation: "Seber & Wild (1989); Motulsky & Christopoulos (2004) Ch. 16 (w_i = 1 / SD_i^2)",
+        reference_citation: "Seber & Wild (1989); Motulsky & Christopoulos (2004) Ch. 16 (row means as single points, w_i = 1 / SD_i^2)",
         cells: NONLINEAR_OBSERVED_SD_CELLS,
     },
     SummaryModeMatrixRow {
