@@ -975,6 +975,9 @@ fn evaluate_analyze_button(analyze: &AnalyzeDialogState, button: &str) -> Contro
             return gate;
         }
     }
+    if let Some(err) = analyze.validation_error() {
+        return ControlEnablement::disabled(err);
+    }
     ControlEnablement::enabled()
 }
 
@@ -1072,6 +1075,9 @@ fn evaluate_edit_params_button(
         if let Some(err) = edit.unsupported_contingency_ci_error() {
             return ControlEnablement::disabled(err);
         }
+    }
+    if let Some(err) = edit.dunnett_control_error(doc) {
+        return ControlEnablement::disabled(err);
     }
     ControlEnablement::enabled()
 }
@@ -1175,7 +1181,12 @@ fn evaluate_edit_params_widget(
             return r6_contingency_ci_selector(rows, cols, edit.contingency_relative_risk_checked || cont.compute_odds_and_risk_ratios, "Koopman");
         }
         if norm.contains("newcombewilson") {
-            return r6_contingency_ci_selector(rows, cols, edit.contingency_attributable_risk_checked, "Newcombe-Wilson");
+            return r6_contingency_ci_selector(
+                rows,
+                cols,
+                edit.contingency_odds_ratio_checked || edit.contingency_relative_risk_checked || cont.compute_odds_and_risk_ratios,
+                "Newcombe-Wilson",
+            );
         }
         if norm.contains("wilsonbrown") {
             return r6_contingency_ci_selector(rows, cols, cont.compute_sensitivity_specificity, "Wilson-Brown");

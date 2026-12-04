@@ -146,6 +146,7 @@ fn insert_optional_title_and_info(payload: &mut serde_json::Map<String, Value>, 
 pub enum RandomizationSchemeKind {
     #[default]
     CompleteBalanced,
+    CompleteBalancedUnbiased,
     PermutedBlock,
 }
 
@@ -237,6 +238,7 @@ impl RandomizeGroupsDialogState {
             String::from("scheme"),
             json!(match self.scheme {
                 RandomizationSchemeKind::CompleteBalanced => "complete_balanced",
+                RandomizationSchemeKind::CompleteBalancedUnbiased => "complete_balanced_unbiased",
                 RandomizationSchemeKind::PermutedBlock => "permuted_block",
             }),
         );

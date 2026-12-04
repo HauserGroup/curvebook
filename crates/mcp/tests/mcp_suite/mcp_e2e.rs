@@ -405,7 +405,7 @@ fn live_control_port_attach_dispatches_ui_and_engine_and_atomic_undo() {
     let mut state = McpServerState::with_control_port(port).expect("with_control_port");
     let inspect = first_text_json(&call_rpc_tool(&mut state, 1, "doc_inspect", json!({})).expect("inspect")).expect("json");
     assert_eq!(
-        (&inspect["mode"], &inspect["snapshot"]["title"], &inspect["title"], &inspect["counts"]["total"], &inspect["data_sheets"][0]["id"]),
+        (&inspect["mode"], &inspect["snapshot"]["title"], &inspect["title"], &inspect["total_sheet_count"], &inspect["sheets"]["data"][0]["id"]),
         (&json!("live_attach"), &json!("Live Desktop Window"), &json!("Live Desktop Window"), &json!(1), &json!("xy-live"))
     );
     let ui_res =

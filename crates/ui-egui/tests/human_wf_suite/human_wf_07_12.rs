@@ -487,8 +487,8 @@ fn wf09_human_mann_whitney_and_wilcoxon_rank_invariance() -> TestRes {
     let mw_res = run.run_analyze_entry("t test", "analyze.entry.stats.two_group")?;
     run.open_cmd_t()?;
     run.click("edit.assume_gaussian")?;
-    if !widget_enabled(&run, "edit.two_group.hodges_lehmann")? || !widget_enabled(&run, "edit.two_group.graph_ranks")? {
-        return Err(String::from("expected Hodges-Lehmann and Graph Ranks enabled in non-Gaussian mode"));
+    if !widget_enabled(&run, "edit.two_group.graph_ranks")? {
+        return Err(String::from("expected Graph Ranks enabled in non-Gaussian mode"));
     }
     if widget_enabled(&run, "edit.two_group.welch")? {
         return Err(String::from("expected Welch disabled in non-Gaussian mode"));

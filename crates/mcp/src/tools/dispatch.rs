@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use curvebook_doc::{CiBound, ErrorCode, ProjectDocument, ResultCell, ResultScalarEntry, ResultSheet, ResultTab, SheetId, SheetSection};
+use curvebook_doc::{CiBound, ErrorCode, ProjectDocument, ResultCell, ResultScalarEntry, ResultTab, SheetId, SheetSection};
 use curvebook_engine::cmd::{Caller, registry};
 use curvebook_engine::services::{BatchCommandStep, inspect_project_summary, inspect_sheet_detail};
 use curvebook_engine::{CommandOutcome, EngineError, Session};
@@ -14,12 +14,13 @@ use serde_json::{Map, Value, json};
 use super::catalog::handle_command_list;
 use super::gui_tools::{execute_live_command_batch, execute_remote_command, is_ui_catalog_command, ui_command_requires_attach_error};
 use super::{
-    MAX_BATCH_COMMANDS, McpServerState, ToolCallError, ToolCallResult, deserialize_args, extract_command_params, required_non_empty_str,
-    trim_opt_non_empty, trim_required_non_empty, validate_command_params_value,
+    MAX_BATCH_COMMANDS, McpServerState, ToolCallError, ToolCallResult, deserialize_args, trim_opt_non_empty, trim_required_non_empty,
+    validate_command_params_value,
 };
 use crate::errors::{self, StructuredErrorPayload};
 use crate::formats;
 use crate::gui_tools as crate_gui_tools;
+use crate::resources::{ExportedResultSheet, ResultSheetView, slice_preview_vec, slice_result_tabs_preview_with_opts};
 use crate::toolsets;
 
 /// Dispatch an MCP `tools/call` invocation onto `state`, isolating every handler inside `run_guarded`.
@@ -54,7 +55,10 @@ fn dispatch_tool_inner(state: &mut McpServerState, name: &str, arguments: Value)
     let args = arguments.as_object().ok_or_else(|| ToolCallError::InvalidParams(String::from("tool arguments must be an object")))?;
 
     if crate_gui_tools::is_gui_tool_name(name) {
-        return crate_gui_tools::dispatch_gui_tool(state, name, args);
+        if state.is_gui_toolset_enabled() || state.has_gui_host() {
+            return crate_gui_tools::dispatch_gui_tool(state, name, args);
+        }
+        return Err(ToolCallError::UnknownTool(name.to_owned()));
     }
 
     match name {
@@ -153,11 +157,59 @@ fn parse_bounded_limit(raw: Option<u32>, key: &str, max: usize, default: usize) 
     Ok(n)
 }
 
+fn validate_doc_inspect_target_params(
+    section: Option<&str>,
+    sections_present: bool,
+    include_cells: bool,
+    detail: InspectDetail,
+    tab_id_present: bool,
+    max_rows_present: bool,
+    max_scalars_present: bool,
+) -> Result<(), ToolCallError> {
+    let Some(sec) = section else {
+        if tab_id_present {
+            return Err(ToolCallError::InvalidParams(String::from("`tab_id` applies only when inspecting a single ResultSheet (`sheet_id`)")));
+        }
+        if max_rows_present {
+            return Err(ToolCallError::InvalidParams(String::from(
+                "`max_rows` applies only when inspecting a single DataSheet or ResultSheet (`sheet_id`)",
+            )));
+        }
+        return Ok(());
+    };
+    if sections_present {
+        return Err(ToolCallError::InvalidParams(String::from("`sections` applies only to project overview inspection (omit `sheet_id`)")));
+    }
+    if sec != "analyses" && tab_id_present {
+        return Err(ToolCallError::InvalidParams(format!("`tab_id` applies only to ResultSheet (`analyses`) targets, not `{sec}` sheets")));
+    }
+    if sec != "analyses" && max_scalars_present {
+        return Err(ToolCallError::InvalidParams(format!(
+            "`max_scalars` applies only to project overview or ResultSheet (`analyses`) targets, not `{sec}` sheets"
+        )));
+    }
+    if !matches!(sec, "data" | "analyses") && max_rows_present {
+        return Err(ToolCallError::InvalidParams(format!("`max_rows` applies only to `data` and `analyses` sheets, not `{sec}` sheets")));
+    }
+    let fetch_cells = include_cells || detail == InspectDetail::Full;
+    if sec == "data" && max_rows_present && !fetch_cells {
+        return Err(ToolCallError::InvalidParams(String::from("`max_rows` on a `data` sheet requires `include_cells: true` or `detail: \"full\"`")));
+    }
+    if sec == "analyses" && max_rows_present && !(fetch_cells || tab_id_present) {
+        return Err(ToolCallError::InvalidParams(String::from(
+            "`max_rows` on an `analyses` sheet requires `include_cells: true`, `detail: \"full\"`, or `tab_id`",
+        )));
+    }
+    Ok(())
+}
+
 fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, Value>) -> Result<ToolCallResult, ToolCallError> {
     if state.current_cancel_token().load(Ordering::Acquire) {
         return Ok(errors::result_from_code(ErrorCode::Cancelled, "doc_inspect cancelled before execution"));
     }
     let parsed: DocInspectArgs = deserialize_args("doc_inspect", args)?;
+    let max_rows_present = parsed.max_rows.is_some();
+    let max_scalars_present = parsed.max_scalars.is_some();
     let sheet_id = trim_opt_non_empty(parsed.sheet_id, "sheet_id")?;
     let include_cells = parsed.include_cells.unwrap_or(false);
     let detail = parse_inspect_detail(parsed.detail)?;
@@ -171,39 +223,79 @@ fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, Value>) -> 
         crate::resources::MAX_RESULT_PREVIEW_SCALARS,
     )?;
 
+    if sheet_id.is_none() {
+        validate_doc_inspect_target_params(None, sections.is_some(), include_cells, detail, tab_id.is_some(), max_rows_present, max_scalars_present)?;
+    }
+
     if let Some(port) = state.control_port() {
         if sheet_id.is_none() {
             let snapshot = match state.send_live_control("state.snapshot", json!({})) {
                 Ok(v) => v,
                 Err(payload) => return Ok(errors::result_from_payload(&payload)),
             };
-            let mut merged = Map::new();
-            if let Ok(Value::Object(doc_summary)) = state.send_live_control("doc.inspect", json!({})) {
-                for (k, v) in doc_summary {
-                    merged.insert(k, v);
-                }
+            let doc_summary = match state.send_live_control("doc.inspect", json!({})) {
+                Ok(v) => v,
+                Err(_) => json!({}),
+            };
+            let mut out = build_live_overview_summary(state, doc_summary, &snapshot, detail, sections.as_ref(), max_scalars);
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert(String::from("mode"), Value::String(String::from("live_attach")));
+                obj.insert(String::from("control_port"), json!(port));
+                obj.insert(String::from("snapshot"), snapshot);
             }
-            apply_live_overview_inspect_filters(&mut merged, detail, sections.as_ref(), max_scalars);
-            merged.insert(String::from("mode"), Value::String(String::from("live_attach")));
-            merged.insert(String::from("control_port"), json!(port));
-            merged.insert(String::from("snapshot"), snapshot);
-            return ToolCallResult::ok_json(&Value::Object(merged));
+            return ToolCallResult::ok_json(&out);
         }
+        let target_id = sheet_id.unwrap_or_default();
         let fetch_cells = include_cells || detail == InspectDetail::Full || tab_id.is_some();
         let params = json!({
-            "sheet_id": sheet_id,
+            "sheet_id": target_id,
             "include_cells": fetch_cells,
         });
         return match state.send_live_control("doc.inspect", params) {
             Ok(mut remote) => {
-                if let Err(err_payload) =
-                    apply_live_sheet_inspect_filters(&mut remote, include_cells, detail, tab_id.as_deref(), max_rows, max_scalars)
+                let sec_lower = remote.get("section").and_then(Value::as_str).map(str::to_ascii_lowercase).unwrap_or_default();
+                let norm_sec = if sec_lower == "results" { "analyses" } else { sec_lower.as_str() };
+                if !norm_sec.is_empty() {
+                    validate_doc_inspect_target_params(
+                        Some(norm_sec),
+                        sections.is_some(),
+                        include_cells,
+                        detail,
+                        tab_id.is_some(),
+                        max_rows_present,
+                        max_scalars_present,
+                    )?;
+                }
+                if norm_sec == "analyses"
+                    && let Ok(exported) = state.send_live_control("doc.export", json!({ "format": "json", "sheet_id": target_id, "pretty": false }))
+                    && let Some(b64) = exported.get("data_base64").and_then(Value::as_str)
+                    && let Ok(bytes) = super::decode_base64(b64)
+                    && let Ok(parsed_rs) = serde_json::from_slice::<ExportedResultSheet>(&bytes)
+                {
+                    let deps: Vec<SheetId> = remote
+                        .get("upstream_dependencies")
+                        .and_then(Value::as_array)
+                        .map(|arr| arr.iter().filter_map(Value::as_str).map(SheetId::new).collect())
+                        .unwrap_or_default();
+                    let view = ResultSheetView::from_exported(&parsed_rs);
+                    let mut val = match format_result_sheet_inspect(&view, &deps, fetch_cells, detail, tab_id.as_deref(), max_rows, max_scalars) {
+                        Ok(v) => v,
+                        Err(err_payload) => return Ok(errors::result_from_payload(&err_payload)),
+                    };
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert(String::from("mode"), Value::String(String::from("live_attach")));
+                        obj.insert(String::from("control_port"), json!(port));
+                    }
+                    return ToolCallResult::ok_json(&val);
+                }
+
+                if let Err(err_payload) = apply_live_sheet_inspect_filters(&mut remote, fetch_cells, detail, tab_id.as_deref(), max_rows, max_scalars)
                 {
                     return Ok(errors::result_from_payload(&err_payload));
                 }
                 if let Some(obj) = remote.as_object_mut() {
-                    if let Some(sec) = obj.get("section").and_then(Value::as_str) {
-                        obj.insert(String::from("section"), Value::String(sec.to_ascii_lowercase()));
+                    if !norm_sec.is_empty() {
+                        finalize_non_analysis_sheet_inspect(obj, norm_sec, fetch_cells, detail == InspectDetail::Full, max_rows);
                     }
                     obj.insert(String::from("mode"), Value::String(String::from("live_attach")));
                     obj.insert(String::from("control_port"), json!(port));
@@ -217,6 +309,28 @@ fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, Value>) -> 
     let doc = state.session().document();
     if let Some(target_id) = sheet_id {
         let target = SheetId::new(target_id);
+        let Some(section) = doc.sheet_section(&target) else {
+            return Ok(errors::result_from_code(
+                ErrorCode::NotFound,
+                format!("sheet '{}' not found; call `doc_inspect` with no `sheet_id` to list valid sheet IDs", target.as_str()),
+            ));
+        };
+        let sec_name = match section {
+            SheetSection::Data => "data",
+            SheetSection::Info => "info",
+            SheetSection::Analyses => "analyses",
+            SheetSection::Graphs => "graphs",
+            SheetSection::Layouts => "layouts",
+        };
+        validate_doc_inspect_target_params(
+            Some(sec_name),
+            sections.is_some(),
+            include_cells,
+            detail,
+            tab_id.is_some(),
+            max_rows_present,
+            max_scalars_present,
+        )?;
         return inspect_single_sheet(doc, &target, include_cells, detail, tab_id.as_deref(), max_rows, max_scalars);
     }
 
@@ -224,54 +338,464 @@ fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, Value>) -> 
     ToolCallResult::ok_json(&summary)
 }
 
-fn apply_live_overview_inspect_filters(
-    merged: &mut Map<String, Value>,
+fn normalize_live_data_sheets(src: Option<&Map<String, Value>>, full_detail: bool) -> Value {
+    let list: Vec<Value> = src
+        .and_then(|m| m.get("data_sheets"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|ds| {
+                    let mut m = Map::new();
+                    if let Some(obj) = ds.as_object() {
+                        m.insert(String::from("id"), obj.get("id").cloned().unwrap_or(Value::Null));
+                        for key in ["title", "kind", "rows"] {
+                            if let Some(v) = obj.get(key) {
+                                m.insert(String::from(key), v.clone());
+                            }
+                        }
+                        if let Some(v) = obj.get("columns").or_else(|| obj.get("cols")) {
+                            m.insert(String::from("columns"), v.clone());
+                        }
+                        let frozen = obj.get("frozen").and_then(Value::as_bool).unwrap_or(false);
+                        if full_detail || frozen {
+                            m.insert(String::from("frozen"), Value::Bool(frozen));
+                        }
+                        let info_id = obj.get("info_sheet_id").cloned().unwrap_or(Value::Null);
+                        if full_detail || !info_id.is_null() {
+                            m.insert(String::from("info_sheet_id"), info_id);
+                        }
+                        let lr_count = obj.get("linked_regions_count").or_else(|| obj.get("linked_regions")).and_then(Value::as_u64).unwrap_or(0);
+                        if full_detail || lr_count > 0 {
+                            m.insert(String::from("linked_regions_count"), json!(lr_count));
+                        }
+                        let deps = obj.get("upstream_dependencies").cloned().unwrap_or_else(|| json!([]));
+                        if full_detail || deps.as_array().is_some_and(|a| !a.is_empty()) {
+                            m.insert(String::from("upstream_dependencies"), deps);
+                        }
+                    }
+                    Value::Object(m)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Value::Array(list)
+}
+
+fn normalize_live_info_sheets(src: Option<&Map<String, Value>>, full_detail: bool) -> Value {
+    let list: Vec<Value> = src
+        .and_then(|m| m.get("info_sheets"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|info| {
+                    let mut m = Map::new();
+                    if let Some(obj) = info.as_object() {
+                        m.insert(String::from("id"), obj.get("id").cloned().unwrap_or(Value::Null));
+                        if let Some(v) = obj.get("title") {
+                            m.insert(String::from("title"), v.clone());
+                        }
+                        let linked = obj.get("linked_data_sheets").cloned().unwrap_or_else(|| json!([]));
+                        if full_detail || linked.as_array().is_some_and(|a| !a.is_empty()) {
+                            m.insert(String::from("linked_data_sheets"), linked);
+                        }
+                        let const_count = obj.get("constants").and_then(Value::as_u64).unwrap_or(0);
+                        m.insert(String::from("constants"), json!(const_count));
+                        let notes_len = obj.get("notes_markdown_len").and_then(Value::as_u64).unwrap_or(0);
+                        if full_detail || notes_len > 0 {
+                            m.insert(String::from("notes_markdown_len"), json!(notes_len));
+                        }
+                    }
+                    Value::Object(m)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Value::Array(list)
+}
+
+fn normalize_live_graphs(src: Option<&Map<String, Value>>, full_detail: bool) -> Value {
+    let list: Vec<Value> = src
+        .and_then(|m| m.get("graph_sheets"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|gs| {
+                    let mut m = Map::new();
+                    if let Some(obj) = gs.as_object() {
+                        m.insert(String::from("id"), obj.get("id").cloned().unwrap_or(Value::Null));
+                        if let Some(v) = obj.get("title") {
+                            m.insert(String::from("title"), v.clone());
+                        }
+                        if let Some(v) = obj.get("spec_kind").or_else(|| obj.get("kind")) {
+                            m.insert(String::from("kind"), v.clone());
+                        }
+                        let primary = obj.get("primary_source_sheet_id").and_then(Value::as_str).unwrap_or("");
+                        if full_detail || !primary.is_empty() {
+                            m.insert(String::from("primary_source_sheet_id"), json!(primary));
+                        }
+                        for key in ["initialized", "series_count"] {
+                            if let Some(v) = obj.get(key) {
+                                m.insert(String::from(key), v.clone());
+                            }
+                        }
+                        if full_detail {
+                            for key in ["canvas_size_pt", "frame_preset"] {
+                                if let Some(v) = obj.get(key) {
+                                    m.insert(String::from(key), v.clone());
+                                }
+                            }
+                        }
+                        for key in ["annotations_count", "comparisons_count"] {
+                            let count = obj.get(key).and_then(Value::as_u64).unwrap_or(0);
+                            if full_detail || count > 0 {
+                                m.insert(String::from(key), json!(count));
+                            }
+                        }
+                        let deps = obj.get("upstream_dependencies").cloned().unwrap_or_else(|| json!([]));
+                        if full_detail || deps.as_array().is_some_and(|a| !a.is_empty()) {
+                            m.insert(String::from("upstream_dependencies"), deps);
+                        }
+                    }
+                    Value::Object(m)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Value::Array(list)
+}
+
+fn normalize_live_layouts(src: Option<&Map<String, Value>>, full_detail: bool) -> Value {
+    let list: Vec<Value> = src
+        .and_then(|m| m.get("layout_sheets"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|ls| {
+                    let mut m = Map::new();
+                    if let Some(obj) = ls.as_object() {
+                        m.insert(String::from("id"), obj.get("id").cloned().unwrap_or(Value::Null));
+                        for key in ["title", "width", "height", "unit", "orientation"] {
+                            if let Some(v) = obj.get(key) {
+                                m.insert(String::from(key), v.clone());
+                            }
+                        }
+                        if full_detail && let Some(v) = obj.get("page_size_pt") {
+                            m.insert(String::from("page_size_pt"), v.clone());
+                        }
+                        if let Some(v) = obj.get("items_count").or_else(|| obj.get("items")) {
+                            m.insert(String::from("items_count"), v.clone());
+                        }
+                        let deps = obj.get("upstream_dependencies").cloned().unwrap_or_else(|| json!([]));
+                        if full_detail || deps.as_array().is_some_and(|a| !a.is_empty()) {
+                            m.insert(String::from("upstream_dependencies"), deps);
+                        }
+                    }
+                    Value::Object(m)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Value::Array(list)
+}
+
+fn build_live_variables_value(
+    src: Option<&Map<String, Value>>,
+    exported_analyses: &[ExportedResultSheet],
+    raw_results: &[Value],
     detail: InspectDetail,
-    sections: Option<&BTreeSet<String>>,
-    max_scalars: usize,
-) {
-    if let Some(sec_set) = sections {
-        let mapping = [
-            ("data", "data_sheets"),
-            ("info", "info_sheets"),
-            ("analyses", "result_sheets"),
-            ("graphs", "graph_sheets"),
-            ("layouts", "layout_sheets"),
-            ("variables", "variables"),
-            ("hooks", "hooks"),
-        ];
-        for (sec_name, json_key) in mapping {
-            if !sec_set.contains(sec_name) {
-                merged.remove(json_key);
+) -> Option<Value> {
+    let full_detail = detail == InspectDetail::Full;
+    let compact_detail = detail == InspectDetail::Compact;
+    let mut info_constants = Vec::new();
+    if let Some(info_arr) = src.and_then(|m| m.get("info_sheets")).and_then(Value::as_array) {
+        for info in info_arr {
+            let info_id = info.get("id").and_then(Value::as_str).unwrap_or("");
+            if let Some(entries) = info.get("constants_entries").and_then(Value::as_array) {
+                for c in entries {
+                    let mut m = Map::new();
+                    m.insert(String::from("info_sheet_id"), json!(info_id));
+                    m.insert(String::from("name"), c.get("name").cloned().unwrap_or(Value::Null));
+                    m.insert(String::from("value"), c.get("value").cloned().unwrap_or(Value::Null));
+                    let units = c.get("units").cloned().unwrap_or(Value::Null);
+                    if full_detail || !units.is_null() {
+                        m.insert(String::from("units"), units);
+                    }
+                    info_constants.push(Value::Object(m));
+                }
             }
         }
     }
-    if detail == InspectDetail::Compact {
-        for key in ["data_sheets", "info_sheets", "result_sheets", "graph_sheets", "layout_sheets"] {
-            if let Some(Value::Array(items)) = merged.get_mut(key) {
-                for item in items.iter_mut() {
-                    if let Some(obj) = item.as_object_mut() {
-                        obj.remove("scalars");
-                        obj.remove("tabs");
-                        obj.remove("series");
-                        obj.remove("items");
-                        obj.remove("constants");
-                        obj.remove("notes_markdown");
-                        obj.remove("spec");
+    if compact_detail && info_constants.is_empty() && raw_results.is_empty() {
+        return None;
+    }
+    let mut result_scalars = Vec::new();
+    let mut total_result_scalars = 0_usize;
+    for rs in exported_analyses {
+        total_result_scalars += rs.scalars.len();
+        if !compact_detail {
+            for s in &rs.scalars {
+                let mut m = Map::new();
+                m.insert(String::from("result_sheet_id"), json!(rs.id));
+                m.insert(String::from("key"), json!(s.key));
+                m.insert(String::from("value"), json!(s.value));
+                if full_detail || s.data_set_index.is_some() {
+                    m.insert(String::from("data_set_index"), json!(s.data_set_index));
+                }
+                if full_detail || s.units.is_some() {
+                    m.insert(String::from("units"), json!(s.units));
+                }
+                result_scalars.push(Value::Object(m));
+            }
+        }
+    }
+    if exported_analyses.is_empty() {
+        for entry in raw_results {
+            if let Some(sc) = entry.get("scalars").and_then(Value::as_u64) {
+                total_result_scalars += sc as usize;
+            } else if let Some(arr) = entry.get("scalars").and_then(Value::as_array) {
+                total_result_scalars += arr.len();
+                if !compact_detail {
+                    let rid = entry.get("id").and_then(Value::as_str).unwrap_or("");
+                    for s in arr {
+                        let mut m = Map::new();
+                        m.insert(String::from("result_sheet_id"), json!(rid));
+                        if let Some(k) = s.get("key") {
+                            m.insert(String::from("key"), k.clone());
+                        }
+                        if let Some(v) = s.get("value") {
+                            m.insert(String::from("value"), v.clone());
+                        }
+                        result_scalars.push(Value::Object(m));
                     }
                 }
             }
         }
-    } else if let Some(Value::Array(results)) = merged.get_mut("result_sheets") {
-        for item in results.iter_mut() {
-            if let Some(obj) = item.as_object_mut()
-                && let Some(Value::Array(scalars)) = obj.get_mut("scalars")
-                && scalars.len() > max_scalars
+    }
+    let mut vars = Map::new();
+    if full_detail || !info_constants.is_empty() {
+        vars.insert(String::from("info_constants"), Value::Array(info_constants));
+    }
+    if compact_detail {
+        vars.insert(String::from("result_scalars_count"), json!(total_result_scalars));
+    } else {
+        vars.insert(String::from("result_scalars"), Value::Array(result_scalars));
+    }
+    Some(Value::Object(vars))
+}
+
+fn build_live_overview_summary(
+    state: &mut McpServerState,
+    doc_summary: Value,
+    snapshot: &Value,
+    detail: InspectDetail,
+    sections: Option<&BTreeSet<String>>,
+    max_scalars: usize,
+) -> Value {
+    let full_detail = detail == InspectDetail::Full;
+    let compact_detail = detail == InspectDetail::Compact;
+    let want = |name: &str| sections.is_none_or(|set| set.contains(name));
+
+    let src = doc_summary.as_object();
+    let total_sheet_count = src
+        .and_then(|m| m.get("total_sheet_count").or_else(|| m.get("counts").and_then(|c| c.get("total"))))
+        .and_then(Value::as_u64)
+        .unwrap_or_else(|| {
+            let len_of = |k: &str| src.and_then(|m| m.get(k)).and_then(Value::as_array).map_or(0, Vec::len) as u64;
+            len_of("data_sheets") + len_of("info_sheets") + len_of("result_sheets") + len_of("graph_sheets") + len_of("layout_sheets")
+        });
+
+    let mut root = Map::new();
+    root.insert(String::from("title"), src.and_then(|m| m.get("title")).cloned().unwrap_or_else(|| json!("")));
+    root.insert(String::from("schema_version"), src.and_then(|m| m.get("schema_version")).cloned().unwrap_or_else(|| json!(0)));
+    root.insert(String::from("file_path"), src.and_then(|m| m.get("file_path")).cloned().unwrap_or(Value::Null));
+    root.insert(String::from("dirty"), src.and_then(|m| m.get("dirty")).cloned().unwrap_or(Value::Bool(false)));
+    root.insert(String::from("total_sheet_count"), json!(total_sheet_count));
+
+    let active_sheet_id = src
+        .and_then(|m| m.get("active_sheet_id"))
+        .filter(|v| !v.is_null())
+        .or_else(|| snapshot.get("active_sheet_id").filter(|v| !v.is_null()))
+        .cloned();
+    if full_detail || active_sheet_id.is_some() {
+        root.insert(String::from("active_sheet_id"), active_sheet_id.unwrap_or(Value::Null));
+    }
+    let family_anchor = src.and_then(|m| m.get("family_anchor_sheet_id")).filter(|v| !v.is_null()).cloned();
+    if full_detail || family_anchor.is_some() {
+        root.insert(String::from("family_anchor_sheet_id"), family_anchor.unwrap_or(Value::Null));
+    }
+
+    if want("data") || want("info") {
+        let mut sheets_obj = Map::new();
+        if want("data") {
+            sheets_obj.insert(String::from("data"), normalize_live_data_sheets(src, full_detail));
+        }
+        if want("info") {
+            sheets_obj.insert(String::from("info"), normalize_live_info_sheets(src, full_detail));
+        }
+        root.insert(String::from("sheets"), Value::Object(sheets_obj));
+    }
+
+    let mut exported_analyses: Vec<ExportedResultSheet> = Vec::new();
+    let raw_results = src.and_then(|m| m.get("result_sheets")).and_then(Value::as_array).cloned().unwrap_or_default();
+    if want("analyses") || (want("variables") && !compact_detail) {
+        let mut analyses_list = Vec::with_capacity(raw_results.len());
+        for entry in &raw_results {
+            let rid = entry.get("id").and_then(Value::as_str).unwrap_or("");
+            if !rid.is_empty()
+                && let Ok(exported) = state.send_live_control("doc.export", json!({ "format": "json", "sheet_id": rid, "pretty": false }))
+                && let Some(b64) = exported.get("data_base64").and_then(Value::as_str)
+                && let Ok(bytes) = super::decode_base64(b64)
+                && let Ok(parsed_rs) = serde_json::from_slice::<ExportedResultSheet>(&bytes)
             {
-                scalars.truncate(max_scalars);
-                obj.insert(String::from("scalars_truncated"), Value::Bool(true));
+                let view = ResultSheetView::from_exported(&parsed_rs);
+                let deps: Vec<SheetId> = entry
+                    .get("upstream_dependencies")
+                    .and_then(Value::as_array)
+                    .map(|arr| arr.iter().filter_map(Value::as_str).map(SheetId::new).collect())
+                    .unwrap_or_default();
+                analyses_list.push(summarize_result_sheet_view(&view, &deps, detail, max_scalars));
+                exported_analyses.push(parsed_rs);
+                continue;
+            }
+            analyses_list.push(normalize_live_result_summary_fallback(entry, detail, max_scalars));
+        }
+        if want("analyses") {
+            root.insert(String::from("analyses"), Value::Array(analyses_list));
+        }
+    }
+
+    if want("graphs") {
+        root.insert(String::from("graphs"), normalize_live_graphs(src, full_detail));
+    }
+    if want("layouts") {
+        root.insert(String::from("layouts"), normalize_live_layouts(src, full_detail));
+    }
+    if want("variables")
+        && let Some(vars) = build_live_variables_value(src, &exported_analyses, &raw_results, detail)
+        && !(compact_detail && sections.is_none() && vars.as_object().is_some_and(|o| o.get("info_constants").is_none()) && raw_results.is_empty())
+    {
+        root.insert(String::from("variables"), vars);
+    }
+    if want("hooks") {
+        let hooks = src.and_then(|m| m.get("hooks")).and_then(Value::as_array).cloned().unwrap_or_default();
+        if full_detail || !hooks.is_empty() {
+            root.insert(String::from("hooks"), Value::Array(hooks));
+        }
+    }
+
+    Value::Object(root)
+}
+
+fn normalize_live_result_summary_fallback(entry: &Value, detail: InspectDetail, max_scalars: usize) -> Value {
+    let full_detail = detail == InspectDetail::Full;
+    let compact_detail = detail == InspectDetail::Compact;
+    let mut m = Map::new();
+    m.insert(String::from("section"), json!("analyses"));
+    if let Some(obj) = entry.as_object() {
+        for key in ["id", "title", "source_sheet_id", "status", "has_analyzable_data"] {
+            if let Some(v) = obj.get(key) {
+                m.insert(String::from(key), v.clone());
             }
         }
+        let tabs_count = obj.get("tabs_count").or_else(|| obj.get("tabs")).and_then(Value::as_u64).unwrap_or(0);
+        m.insert(String::from("tabs_count"), json!(tabs_count));
+        if let Some(Value::Array(scalars)) = obj.get("scalars") {
+            let total = scalars.len();
+            let truncated = total > max_scalars;
+            m.insert(String::from("scalars_count"), json!(total));
+            if !compact_detail {
+                let sliced: Vec<Value> = scalars.iter().take(max_scalars).cloned().collect();
+                m.insert(String::from("scalars"), Value::Array(sliced));
+                m.insert(String::from("scalars_truncated"), json!(truncated));
+            } else if truncated {
+                m.insert(String::from("scalars_truncated"), json!(true));
+            }
+        } else {
+            let sc = obj.get("scalars_count").or_else(|| obj.get("scalars")).and_then(Value::as_u64).unwrap_or(0);
+            m.insert(String::from("scalars_count"), json!(sc));
+            if !compact_detail {
+                m.insert(String::from("scalars"), json!([]));
+                m.insert(String::from("scalars_truncated"), json!(false));
+            }
+        }
+        let chk_count = obj.get("checklist_count").or_else(|| obj.get("checklist")).and_then(Value::as_u64).unwrap_or(0);
+        m.insert(String::from("checklist_count"), json!(chk_count));
+        if full_detail && let Some(deps) = obj.get("upstream_dependencies") {
+            m.insert(String::from("upstream_dependencies"), deps.clone());
+        }
+    }
+    Value::Object(m)
+}
+
+fn finalize_non_analysis_sheet_inspect(obj: &mut Map<String, Value>, section: &str, fetch_detail_cells: bool, full_detail: bool, max_rows: usize) {
+    obj.insert(String::from("section"), Value::String(section.to_owned()));
+    match section {
+        "data" => {
+            obj.remove("cols");
+            if let Some(entries) = obj.remove("linked_regions_entries") {
+                if full_detail || entries.as_array().is_some_and(|a| !a.is_empty()) {
+                    obj.insert(String::from("linked_regions"), entries);
+                } else {
+                    obj.remove("linked_regions");
+                }
+            } else if obj.get("linked_regions").is_some_and(Value::is_u64) {
+                obj.remove("linked_regions");
+            }
+            if !full_detail {
+                strip_empty_or_null(obj, &["info_sheet_id", "upstream_dependencies"]);
+            }
+            if fetch_detail_cells {
+                if let Some(csv) = obj.get("csv_preview").and_then(Value::as_str).map(str::to_owned) {
+                    let (sliced, was_truncated) = truncate_csv_preview_lines(&csv, max_rows);
+                    let prev_trunc = obj.get("csv_preview_truncated").and_then(Value::as_bool).unwrap_or(false);
+                    obj.insert(String::from("csv_preview"), Value::String(sliced));
+                    obj.insert(String::from("csv_preview_truncated"), Value::Bool(prev_trunc || was_truncated));
+                }
+            } else {
+                obj.remove("csv_preview");
+                obj.remove("csv_preview_truncated");
+            }
+        }
+        "info" => {
+            if let Some(entries) = obj.remove("constants_entries") {
+                if fetch_detail_cells || entries.as_array().is_some_and(|a| !a.is_empty()) {
+                    obj.insert(String::from("constants"), entries);
+                } else {
+                    obj.remove("constants");
+                }
+            }
+            if !fetch_detail_cells || obj.get("notes_markdown").and_then(Value::as_str).is_some_and(str::is_empty) {
+                obj.remove("notes_markdown");
+            }
+            if !full_detail {
+                strip_empty_or_null(obj, &["linked_data_sheets", "upstream_dependencies"]);
+            }
+        }
+        "graphs" => {
+            if let Some(spec_kind) = obj.remove("spec_kind") {
+                obj.insert(String::from("kind"), spec_kind);
+            }
+            obj.remove("width_pt");
+            obj.remove("height_pt");
+            if !fetch_detail_cells {
+                obj.remove("spec");
+            }
+            if !full_detail {
+                strip_empty_or_null(obj, &["primary_source_sheet_id", "upstream_dependencies"]);
+            }
+        }
+        "layouts" => {
+            obj.remove("items");
+            obj.remove("width_pt");
+            obj.remove("height_pt");
+            if !fetch_detail_cells {
+                obj.remove("spec");
+            }
+            if !full_detail {
+                strip_empty_or_null(obj, &["upstream_dependencies"]);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -316,13 +840,24 @@ fn apply_live_sheet_inspect_filters(
         }
     }
 
-    let tabs_key = if obj.get("tabs_data").is_some_and(Value::is_array) {
-        Some("tabs_data")
-    } else if obj.get("tabs").is_some_and(Value::is_array) {
-        Some("tabs")
-    } else {
-        None
-    };
+    if let Some(tabs_data) = obj.remove("tabs_data") {
+        obj.insert(String::from("tabs"), tabs_data);
+    }
+    if let Some(scalars_data) = obj.remove("scalars_data") {
+        obj.insert(String::from("scalars"), scalars_data);
+    }
+    if let Some(checklist_entries) = obj.remove("checklist_entries") {
+        obj.insert(String::from("checklist"), checklist_entries);
+    }
+    let tabs_key = if obj.get("tabs").is_some_and(Value::is_array) { Some("tabs") } else { None };
+
+    if let Some(k) = tabs_key
+        && let Some(Value::Array(arr)) = obj.get(k)
+    {
+        let tab_ids: Vec<Value> = arr.iter().filter_map(|t| t.get("id").cloned()).collect();
+        obj.insert(String::from("tabs_count"), json!(arr.len()));
+        obj.insert(String::from("tab_ids"), Value::Array(tab_ids));
+    }
 
     if let Some(want_tab) = tab_id {
         let available: Vec<String> = tabs_key
@@ -363,26 +898,25 @@ fn apply_live_sheet_inspect_filters(
                 }
             }
         }
-        if any_tab_truncated {
-            obj.insert(String::from("tabs_truncated"), Value::Bool(true));
-        }
+        obj.insert(String::from("tabs_truncated"), Value::Bool(any_tab_truncated));
     }
 
-    for scalars_key in ["scalars_data", "scalars"] {
-        if let Some(Value::Array(arr)) = obj.get_mut(scalars_key)
-            && arr.len() > max_scalars
-        {
+    if let Some(Value::Array(arr)) = obj.get_mut("scalars") {
+        let total_scalars = arr.len();
+        let truncated = total_scalars > max_scalars;
+        if truncated {
             arr.truncate(max_scalars);
-            obj.insert(String::from("scalars_truncated"), Value::Bool(true));
         }
+        obj.insert(String::from("scalars_count"), json!(total_scalars));
+        obj.insert(String::from("scalars_truncated"), Value::Bool(truncated));
     }
 
     if detail == InspectDetail::Compact && !include_cells {
         obj.remove("csv_preview");
-        obj.remove("scalars_data");
+        obj.remove("scalars");
         obj.remove("spec");
         if tab_id.is_none() {
-            obj.remove("tabs_data");
+            obj.remove("tabs");
         }
     }
 
@@ -414,11 +948,6 @@ fn inspect_single_sheet(
     match section {
         SheetSection::Data => {
             if let Some(obj) = service_detail.as_object_mut() {
-                obj.insert(String::from("section"), Value::String(String::from("data")));
-                obj.remove("cols");
-                if !full_detail {
-                    strip_empty_or_null(obj, &["info_sheet_id", "upstream_dependencies"]);
-                }
                 if let Some(ds) = doc.data_sheet(target) {
                     if fetch_detail_cells {
                         match crate::resources::build_csv_preview_with_limit(ds, max_rows) {
@@ -430,29 +959,24 @@ fn inspect_single_sheet(
                         }
                     }
                     if full_detail || !ds.linked_regions.is_empty() {
-                        obj.insert(String::from("linked_regions"), serde_json::to_value(&ds.linked_regions).unwrap_or(Value::Null));
+                        obj.insert(String::from("linked_regions_entries"), serde_json::to_value(&ds.linked_regions).unwrap_or(Value::Null));
                     }
                 }
+                finalize_non_analysis_sheet_inspect(obj, "data", fetch_detail_cells, full_detail, max_rows);
             }
             ToolCallResult::ok_json(&service_detail)
         }
         SheetSection::Info => {
             if let Some(obj) = service_detail.as_object_mut() {
-                obj.insert(String::from("section"), Value::String(String::from("info")));
-                if let Some(info) = doc.info_sheet(target)
-                    && (fetch_detail_cells || !info.constants.is_empty())
-                {
-                    obj.insert(String::from("constants"), serde_json::to_value(&info.constants).unwrap_or_else(|_| json!([])));
+                if let Some(info) = doc.info_sheet(target) {
+                    if fetch_detail_cells || !info.constants.is_empty() {
+                        obj.insert(String::from("constants_entries"), serde_json::to_value(&info.constants).unwrap_or_else(|_| json!([])));
+                    }
+                    if fetch_detail_cells && !info.notes_markdown.is_empty() {
+                        obj.insert(String::from("notes_markdown"), Value::String(info.notes_markdown.clone()));
+                    }
                 }
-                if fetch_detail_cells
-                    && let Some(info) = doc.info_sheet(target)
-                    && !info.notes_markdown.is_empty()
-                {
-                    obj.insert(String::from("notes_markdown"), Value::String(info.notes_markdown.clone()));
-                }
-                if !full_detail {
-                    strip_empty_or_null(obj, &["linked_data_sheets", "upstream_dependencies"]);
-                }
+                finalize_non_analysis_sheet_inspect(obj, "info", fetch_detail_cells, full_detail, max_rows);
             }
             ToolCallResult::ok_json(&service_detail)
         }
@@ -461,43 +985,16 @@ fn inspect_single_sheet(
                 return Ok(errors::result_from_code(ErrorCode::NotFound, format!("sheet '{}' not found", target.as_str())));
             };
             let deps = doc.upstream_dependencies(target);
-            let mut val = summarize_result_sheet_direct(rs, &deps, detail, max_scalars);
-            if let Some(obj) = val.as_object_mut() {
-                let tab_ids: Vec<&str> = rs.tabs.iter().map(|t| t.id.as_str()).collect();
-                obj.insert(String::from("tab_ids"), json!(tab_ids));
-                if fetch_detail_cells || tab_id.is_some() {
-                    if let Some(target_tab) = tab_id
-                        && !rs.tabs.iter().any(|t| t.id == target_tab)
-                    {
-                        return Ok(errors::result_from_payload(
-                            &errors::StructuredErrorPayload::new(
-                                ErrorCode::NotFound,
-                                format!("tab_id '{target_tab}' not found on result sheet '{}'", rs.id.as_str()),
-                            )
-                            .with_remediation(format!("Choose one of `tab_ids`: {}", tab_ids.join(", "))),
-                        ));
-                    }
-                    let (tabs_preview, tabs_truncated) = crate::resources::slice_result_tabs_preview_with_opts(&rs.tabs, max_rows, tab_id);
-                    let tabs_val = if full_detail {
-                        serde_json::to_value(&tabs_preview).unwrap_or_else(|_| json!([]))
-                    } else {
-                        compact_result_tabs_value(&tabs_preview)
-                    };
-                    obj.insert(String::from("tabs"), tabs_val);
-                    obj.insert(String::from("tabs_truncated"), Value::Bool(tabs_truncated));
-                    let (checklist_preview, checklist_truncated) =
-                        crate::resources::slice_preview_vec(&rs.checklist, crate::resources::MAX_RESULT_PREVIEW_CHECKLIST);
-                    obj.insert(String::from("checklist"), serde_json::to_value(&checklist_preview).unwrap_or_else(|_| json!([])));
-                    obj.insert(String::from("checklist_truncated"), Value::Bool(checklist_truncated));
-                }
+            let view = ResultSheetView::from_sheet(rs);
+            match format_result_sheet_inspect(&view, &deps, fetch_detail_cells, detail, tab_id, max_rows, max_scalars) {
+                Ok(val) => ToolCallResult::ok_json(&val),
+                Err(payload) => Ok(errors::result_from_payload(&payload)),
             }
-            ToolCallResult::ok_json(&val)
         }
         SheetSection::Graphs => {
             if let Some(obj) = service_detail.as_object_mut() {
-                obj.insert(String::from("section"), Value::String(String::from("graphs")));
                 if let Some(gs) = doc.graph_sheet(target) {
-                    obj.insert(String::from("kind"), json!(gs.spec.kind));
+                    obj.insert(String::from("spec_kind"), json!(gs.spec.kind));
                     if !gs.spec.primary_source_sheet_id.as_str().is_empty() {
                         obj.insert(String::from("primary_source_sheet_id"), json!(gs.spec.primary_source_sheet_id));
                     }
@@ -515,15 +1012,12 @@ fn inspect_single_sheet(
                         obj.insert(String::from("spec"), serde_json::to_value(&gs.spec).unwrap_or(Value::Null));
                     }
                 }
-                if !full_detail {
-                    strip_empty_or_null(obj, &["upstream_dependencies"]);
-                }
+                finalize_non_analysis_sheet_inspect(obj, "graphs", fetch_detail_cells, full_detail, max_rows);
             }
             ToolCallResult::ok_json(&service_detail)
         }
         SheetSection::Layouts => {
             if let Some(obj) = service_detail.as_object_mut() {
-                obj.insert(String::from("section"), Value::String(String::from("layouts")));
                 if let Some(ls) = doc.layout_sheet(target) {
                     obj.insert(String::from("width"), json!(ls.spec.width));
                     obj.insert(String::from("height"), json!(ls.spec.height));
@@ -534,9 +1028,7 @@ fn inspect_single_sheet(
                         obj.insert(String::from("spec"), serde_json::to_value(&ls.spec).unwrap_or(Value::Null));
                     }
                 }
-                if !full_detail {
-                    strip_empty_or_null(obj, &["upstream_dependencies"]);
-                }
+                finalize_non_analysis_sheet_inspect(obj, "layouts", fetch_detail_cells, full_detail, max_rows);
             }
             ToolCallResult::ok_json(&service_detail)
         }
@@ -624,7 +1116,8 @@ fn build_document_summary(session: &Session, detail: InspectDetail, sections: Op
             .iter()
             .map(|rs| {
                 let deps = doc.upstream_dependencies(&rs.id);
-                summarize_result_sheet_direct(rs, &deps, detail, max_scalars)
+                let view = ResultSheetView::from_sheet(rs);
+                summarize_result_sheet_view(&view, &deps, detail, max_scalars)
             })
             .collect();
         root.insert(String::from("analyses"), Value::Array(analyses_list));
@@ -794,46 +1287,86 @@ fn compact_result_cell_value(cell: &ResultCell) -> Value {
     }
 }
 
-fn summarize_result_sheet_direct(rs: &ResultSheet, deps: &[SheetId], detail: InspectDetail, max_scalars: usize) -> Value {
+fn format_result_sheet_inspect(
+    view: &ResultSheetView<'_>,
+    deps: &[SheetId],
+    fetch_detail_cells: bool,
+    detail: InspectDetail,
+    tab_id: Option<&str>,
+    max_rows: usize,
+    max_scalars: usize,
+) -> Result<Value, StructuredErrorPayload> {
+    let full_detail = detail == InspectDetail::Full;
+    let mut val = summarize_result_sheet_view(view, deps, detail, max_scalars);
+    if let Some(obj) = val.as_object_mut() {
+        let tab_ids: Vec<&str> = view.tabs.iter().map(|t| t.id.as_str()).collect();
+        obj.insert(String::from("tab_ids"), json!(tab_ids));
+        if fetch_detail_cells || tab_id.is_some() {
+            if let Some(target_tab) = tab_id
+                && !view.tabs.iter().any(|t| t.id == target_tab)
+            {
+                return Err(StructuredErrorPayload::new(
+                    ErrorCode::NotFound,
+                    format!("tab_id '{target_tab}' not found on result sheet '{}'", view.id.as_str()),
+                )
+                .with_remediation(format!("Choose one of `tab_ids`: {}", tab_ids.join(", "))));
+            }
+            let (tabs_preview, tabs_truncated) = slice_result_tabs_preview_with_opts(view.tabs, max_rows, tab_id);
+            let tabs_val = if full_detail {
+                serde_json::to_value(&tabs_preview).unwrap_or_else(|_| json!([]))
+            } else {
+                compact_result_tabs_value(&tabs_preview)
+            };
+            obj.insert(String::from("tabs"), tabs_val);
+            obj.insert(String::from("tabs_truncated"), Value::Bool(tabs_truncated));
+            let (checklist_preview, checklist_truncated) = slice_preview_vec(view.checklist, crate::resources::MAX_RESULT_PREVIEW_CHECKLIST);
+            obj.insert(String::from("checklist"), serde_json::to_value(&checklist_preview).unwrap_or_else(|_| json!([])));
+            obj.insert(String::from("checklist_truncated"), Value::Bool(checklist_truncated));
+        }
+    }
+    Ok(val)
+}
+
+fn summarize_result_sheet_view(view: &ResultSheetView<'_>, deps: &[SheetId], detail: InspectDetail, max_scalars: usize) -> Value {
     let full_detail = detail == InspectDetail::Full;
     let compact_detail = detail == InspectDetail::Compact;
-    let total_scalars = rs.scalars.len();
+    let total_scalars = view.scalars.len();
     let scalars_truncated = total_scalars > max_scalars;
     let mut m = Map::new();
     m.insert(String::from("section"), json!("analyses"));
-    m.insert(String::from("id"), json!(rs.id));
-    m.insert(String::from("title"), json!(rs.title()));
-    m.insert(String::from("source_sheet_id"), json!(rs.analysis.source_sheet_id));
-    if full_detail || !rs.analysis.selected_data_sets.is_empty() {
-        m.insert(String::from("selected_data_sets"), json!(rs.analysis.selected_data_sets));
+    m.insert(String::from("id"), json!(view.id));
+    m.insert(String::from("title"), json!(view.title));
+    m.insert(String::from("source_sheet_id"), json!(view.source_sheet_id));
+    if full_detail || !view.selected_data_sets.is_empty() {
+        m.insert(String::from("selected_data_sets"), json!(view.selected_data_sets));
     }
-    m.insert(String::from("status"), json!(rs.status));
-    if full_detail || rs.analyzable_data.is_some() {
-        m.insert(String::from("has_analyzable_data"), json!(rs.analyzable_data.is_some()));
+    m.insert(String::from("status"), json!(view.status));
+    if full_detail || view.has_analyzable_data {
+        m.insert(String::from("has_analyzable_data"), json!(view.has_analyzable_data));
     }
-    m.insert(String::from("tabs_count"), json!(rs.tabs.len()));
+    m.insert(String::from("tabs_count"), json!(view.tabs.len()));
     m.insert(String::from("scalars_count"), json!(total_scalars));
     if !compact_detail {
-        let scalars_preview: Vec<Value> = rs.scalars.iter().take(max_scalars).map(|s| compact_scalar_value(s, full_detail)).collect();
+        let scalars_preview: Vec<Value> = view.scalars.iter().take(max_scalars).map(|s| compact_scalar_value(s, full_detail)).collect();
         m.insert(String::from("scalars"), Value::Array(scalars_preview));
         m.insert(String::from("scalars_truncated"), json!(scalars_truncated));
     } else if scalars_truncated {
         m.insert(String::from("scalars_truncated"), json!(true));
     }
-    if full_detail || !rs.pairwise_comparisons.is_empty() {
-        m.insert(String::from("pairwise_comparisons_count"), json!(rs.pairwise_comparisons.len()));
+    if full_detail || !view.pairwise_comparisons.is_empty() {
+        m.insert(String::from("pairwise_comparisons_count"), json!(view.pairwise_comparisons.len()));
     }
-    if full_detail || !rs.fitted_curves.is_empty() {
-        m.insert(String::from("fitted_curves_count"), json!(rs.fitted_curves.len()));
+    if full_detail || !view.fitted_curves.is_empty() {
+        m.insert(String::from("fitted_curves_count"), json!(view.fitted_curves.len()));
     }
-    m.insert(String::from("checklist_count"), json!(rs.checklist.len()));
-    if !rs.cell_details.is_empty() {
-        m.insert(String::from("cell_details"), json!(rs.cell_details));
+    m.insert(String::from("checklist_count"), json!(view.checklist.len()));
+    if !view.cell_details.is_empty() {
+        m.insert(String::from("cell_details"), json!(view.cell_details));
     }
     if full_detail || !deps.is_empty() {
         m.insert(String::from("upstream_dependencies"), json!(deps));
     }
-    if matches!(&rs.analysis.kind, curvebook_doc::AnalysisKind::NonlinearRegression(nl) if nl.method == curvebook_doc::FitMethod::RobustCauchy) {
+    if view.is_robust_cauchy {
         m.insert(String::from("inference_availability"), Value::String(String::from("NotApplicableInRobustMode")));
     }
     Value::Object(m)
@@ -939,13 +1472,15 @@ fn handle_command_batch(state: &mut McpServerState, args: &Map<String, Value>) -
     let atomic = parsed.atomic.unwrap_or(false);
     let mut parsed_items = Vec::with_capacity(parsed.commands.len());
     for (idx, item) in parsed.commands.into_iter().enumerate() {
-        let Some(obj) = item.as_object() else {
+        if !item.is_object() {
             return Err(ToolCallError::InvalidParams(format!("batch item {idx} must be an object")));
-        };
-        let command_id = required_non_empty_str(obj, "command_id")
+        }
+        let item_args: CommandRunArgs =
+            serde_json::from_value(item).map_err(|err| ToolCallError::InvalidParams(format!("invalid command_batch item {idx}: {err}")))?;
+        let command_id = trim_required_non_empty(item_args.command_id, "command_id")
             .map_err(|_| ToolCallError::InvalidParams(format!("batch item {idx} requires non-empty string \"command_id\"")))?;
-        let params =
-            extract_command_params(obj).map_err(|_| ToolCallError::InvalidParams(format!("batch item {idx} \"params\" must be an object")))?;
+        let params = validate_command_params_value(item_args.params)
+            .map_err(|_| ToolCallError::InvalidParams(format!("batch item {idx} \"params\" must be an object")))?;
         parsed_items.push((command_id, params));
     }
 

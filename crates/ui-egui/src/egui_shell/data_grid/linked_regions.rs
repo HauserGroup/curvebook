@@ -11,8 +11,8 @@ use super::super::FrameInspectEntryInput;
 use super::super::tokens::Tokens;
 use super::super::ui_kit::{LinkButtonSpec, TooltipMode, TooltipSpec, link_button};
 use super::shared::{
-    CellTextStyle, MultiGridCtx, MultiGridFrameState, is_linked_region_broken, paint_broken_link_glyph, paint_dashed_rect_stroke,
-    record_meta_if_enabled, render_ellipsized_text,
+    CellTextStyle, LinkedRegionIssue, MultiGridCtx, MultiGridFrameState, is_linked_region_broken, linked_region_issue, paint_broken_link_glyph,
+    paint_dashed_rect_stroke, record_meta_if_enabled, render_ellipsized_text,
 };
 use super::{ColumnGridEguiState, LinkedRegionPopover};
 
@@ -36,7 +36,13 @@ const fn provenance_fill(broken: bool, hovered: bool, tokens: &Tokens) -> egui::
 }
 
 pub(super) fn open_link_popover(state: &mut ColumnGridEguiState, reg: &LinkedDataRegion, locale: &str) {
-    let prompt = grid_tr(locale, "w5.grid_core.linked_read_only_prompt", "Linked region is read-only. Go to source or unlink to edit.");
+    let prompt = if reg.provenance_summary.starts_with("[Conflict] ") {
+        "Refresh blocked by conflicting target cells or headers. Unlink to edit."
+    } else if reg.provenance_summary.starts_with("[Unavailable] ") {
+        "Upstream source is unavailable or failed. Go to source or unlink to edit."
+    } else {
+        grid_tr(locale, "w5.grid_core.linked_read_only_prompt", "Linked region is read-only. Go to source or unlink to edit.")
+    };
     let msg = if reg.provenance_summary.is_empty() { prompt.to_owned() } else { format!("{}\n{}", reg.provenance_summary, prompt) };
     state.active_link_popover =
         Some(LinkedRegionPopover { region_id: reg.id.clone(), upstream_sheet_id: reg.spec.source.upstream_sheet_id().cloned(), message: msg });
@@ -59,14 +65,20 @@ pub(super) fn render_link_provenance_strip(ui: &mut Ui, mctx: &MultiGridCtx<'_>,
             }
             let chip_w = 240.0_f32.min((rem - 6.0).max(0.0));
             let chip_rect = Rect::from_min_size(pos2(cursor_x, strip_rect.top() + 3.0), vec2(chip_w, (strip_rect.height() - 6.0).max(16.0)));
-            let broken = is_linked_region_broken(mctx.app.document(), reg);
+            let issue = linked_region_issue(mctx.app.document(), reg);
+            let broken = issue.is_some();
             let color = provenance_color(broken, tokens);
-            let raw_label = if reg.provenance_summary.is_empty() {
-                format!("{badge_lbl} #{}", idx + 1)
-            } else {
-                format!("{badge_lbl}: {}", reg.provenance_summary)
+            let clean_summary = reg
+                .provenance_summary
+                .strip_prefix("[Conflict] ")
+                .or_else(|| reg.provenance_summary.strip_prefix("[Unavailable] "))
+                .unwrap_or(reg.provenance_summary.as_str());
+            let raw_label = if clean_summary.is_empty() { format!("{badge_lbl} #{}", idx + 1) } else { format!("{badge_lbl}: {clean_summary}") };
+            let label = match issue {
+                Some(LinkedRegionIssue::Conflict) => format!("Conflict {raw_label}"),
+                Some(LinkedRegionIssue::Broken) => format!("Broken {raw_label}"),
+                None => raw_label,
             };
-            let label = if broken { format!("Broken {raw_label}") } else { raw_label };
             let wid = format!("grid.link_badge.{idx}");
             let sense = if blocked { Sense::hover() } else { Sense::click() };
             let resp = ui.interact(chip_rect, ui.make_persistent_id((&wid, mctx.ds.id.as_str())), sense);

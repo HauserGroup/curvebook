@@ -236,23 +236,25 @@ fn resolve_two_group_banner(t: &curvebook_doc::TwoGroupSpec, alpha: f64, is_pre_
             curvebook_doc::analysis::AlternativeHypothesis::Greater => "one-sided Greater (mean > hypothetical)",
             curvebook_doc::analysis::AlternativeHypothesis::Less => "one-sided Less (mean < hypothetical)",
         },
+        TwoGroupMethod::OneSampleWilcoxon { .. } => match t.effective_alternative() {
+            curvebook_doc::analysis::AlternativeHypothesis::TwoSided => "two-sided",
+            curvebook_doc::analysis::AlternativeHypothesis::Greater => "one-sided Greater (median > hypothetical)",
+            curvebook_doc::analysis::AlternativeHypothesis::Less => "one-sided Less (median < hypothetical)",
+        },
+        TwoGroupMethod::KolmogorovSmirnov => "two-sided",
         TwoGroupMethod::UnpairedT
         | TwoGroupMethod::WelchT
         | TwoGroupMethod::PairedT
         | TwoGroupMethod::RatioPairedT
         | TwoGroupMethod::LognormalUnpairedT
-        | TwoGroupMethod::LognormalWelchT => match t.effective_alternative() {
+        | TwoGroupMethod::LognormalWelchT
+        | TwoGroupMethod::MannWhitneyU
+        | TwoGroupMethod::WilcoxonSignedRank
+        | TwoGroupMethod::PairedSignTest => match t.effective_alternative() {
             curvebook_doc::analysis::AlternativeHypothesis::TwoSided => "two-sided",
             curvebook_doc::analysis::AlternativeHypothesis::Greater => "one-sided Greater (A > B)",
             curvebook_doc::analysis::AlternativeHypothesis::Less => "one-sided Less (A < B)",
         },
-        _ => {
-            if t.two_tailed {
-                "two-tailed"
-            } else {
-                "one-tailed"
-            }
-        }
     };
     let m = match t.method {
         TwoGroupMethod::UnpairedT => "Unpaired Student t-test",
@@ -627,23 +629,14 @@ pub fn render_stat_params_modal(
         let is_create_session = doc.result_sheet(result_sheet_id).is_none();
         let mut effective_spec = spec.clone();
         if is_create_session && let Some(saved) = state.saved_defaults.iter().find(|d| super::saved_default_kind_key(&d.kind) == spec_key) {
-            let mut applied = saved.clone();
-            applied.id = spec.id.clone();
-            applied.source_sheet_id = spec.source_sheet_id.clone();
-            applied.selected_data_sets.clone_from(&spec.selected_data_sets);
-            applied.custom_title.clone_from(&spec.custom_title);
+            let applied = super::apply_saved_default_to_create_spec(doc, spec, saved);
             if applied != *spec {
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(applied.clone()) });
             }
             effective_spec = applied;
             state.method_saved_as_default = true;
         } else {
-            state.method_saved_as_default = state.saved_defaults.iter().any(|saved| {
-                super::saved_default_kind_key(&saved.kind) == spec_key
-                    && saved.kind == spec.kind
-                    && saved.confidence_level == spec.confidence_level
-                    && saved.p_value_format == spec.p_value_format
-            });
+            state.method_saved_as_default = state.saved_defaults.iter().any(|saved| super::saved_default_matches_spec(doc, spec, saved));
         }
         if let AnalysisKind::LinearRegression(lin) = &effective_spec.kind {
             let (lo, hi) = lin.x_range_filter.unwrap_or_default();
@@ -1134,6 +1127,11 @@ fn render_stat_multiplicity_tab(
                 titles
                     .iter()
                     .enumerate()
+                    .filter(|(ci, _)| {
+                        spec.selected_data_sets.is_empty()
+                            || matches!(spec.kind, AnalysisKind::Ancova(_) | AnalysisKind::FactorialAnova(_))
+                            || spec.selected_data_sets.contains(ci)
+                    })
                     .map(|(ci, col_title)| SegmentItem::new(format!("edit.post_hoc.control_col.{ci}"), col_title.as_str(), ci, control_column == ci)),
             ) {
                 let updated = MultiplicityMethod::Dunnett { control_column: ci };

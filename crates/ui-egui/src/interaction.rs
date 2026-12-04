@@ -300,6 +300,7 @@ impl InlineEditorState {
                         "col": coord.col,
                         "subcol": coord.subcol,
                         "value": value,
+                        "decimal_separator": app.locale_preset.decimal_separator.to_string(),
                     }),
                 ))
             }
@@ -312,6 +313,7 @@ impl InlineEditorState {
                         "row": row,
                         "subcol": subcol,
                         "value": value,
+                        "decimal_separator": app.locale_preset.decimal_separator.to_string(),
                     }),
                 ))
             }
@@ -363,16 +365,7 @@ impl InlineEditorState {
 }
 
 fn parse_inline_cell_input(app: &UiApp, text: String) -> Value {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        Value::Null
-    } else if trimmed.starts_with('=') {
-        Value::String(trimmed.to_owned())
-    } else if let Some(num) = parse_localized_number_input(trimmed, &app.locale_preset) {
-        json!(num)
-    } else {
-        Value::String(text)
-    }
+    crate::grid_view::parse_grid_scalar_value(&text, &app.locale_preset)
 }
 
 /// In-memory virtual workspace directory abstraction for sandboxed/headless hosts (`QOL-10`).
@@ -2140,23 +2133,7 @@ fn try_handle_workspace_paste_shortcut(app: &mut UiApp) -> Result<Option<UiEvent
         }));
     }
     let anchor = app.grid.active_cell_for_sheet(&ds_id).unwrap_or(GridCellCoord::new(0, 0, 0));
-    let decimal_sep = app.locale_preset.decimal_separator;
-    let mut paste_params = json!({
-        "sheet_id": ds_id.as_str(),
-        "text": clip,
-        "decimal_separator": decimal_sep.to_string(),
-        "start_row": anchor.row,
-        "start_col": anchor.col,
-        "start_subcol": anchor.subcol,
-        "propagate_title_header": false,
-    });
-    if decimal_sep == ','
-        && !clip.contains('\t')
-        && !clip.contains(';')
-        && let Some(obj) = paste_params.as_object_mut()
-    {
-        obj.insert(String::from("delimiter"), json!("\t"));
-    }
+    let paste_params = crate::grid_view::build_grid_paste_params(&ds_id, &clip, anchor, &app.locale_preset);
     let res = execute_engine_value(app, "table.paste", paste_params)?;
     app.grid.refresh_selection_stats(app.session.document());
     Ok(Some(UiEventOutcome {
@@ -2298,16 +2275,6 @@ fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifie
         return Ok(out);
     }
 
-    if !text_focused
-        && (modifiers.meta || modifiers.ctrl)
-        && !modifiers.shift
-        && !modifiers.alt
-        && trimmed.eq_ignore_ascii_case("v")
-        && let Some(out) = try_handle_workspace_paste_shortcut(app)?
-    {
-        return Ok(out);
-    }
-
     if let Some(fid) = app.focus_widget_id.clone()
         && is_text_widget_id(&fid)
         && let Some(out) = handle_textbox_key(app, metrics, &fid, key, modifiers)?
@@ -2367,6 +2334,30 @@ fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifie
             // has focus; otherwise skip this candidate and keep trying the others (`R0.36`).
             if !text_focused && let Some(out) = toggle_exclude_active_grid_cells(app)? {
                 return Ok(out);
+            }
+            continue;
+        }
+        if app.shortcuts.handle_key_combo_for_context(&candidate, on_result_sheet).is_some_and(|m| m.command_id == "edit.paste") {
+            if !text_focused && let Some(out) = try_handle_workspace_paste_shortcut(app)? {
+                return Ok(out);
+            }
+            continue;
+        }
+        if app.shortcuts.handle_key_combo_for_context(&candidate, on_result_sheet).is_some_and(|m| m.command_id == "table.paste") {
+            if !text_focused {
+                let target_id = crate::control_io::host_routing::resolve_data_sheet_id(app.document());
+                let res = crate::control_io::host_routing::open_host_dialog(
+                    app,
+                    crate::control_io::host_routing::HostDialogOpener::ImportWizardPaste,
+                    target_id.as_ref().map(SheetId::as_str),
+                    None,
+                )?;
+                return Ok(UiEventOutcome {
+                    handled: true,
+                    action: String::from("shortcut:table.paste"),
+                    command_id: Some(String::from("table.paste")),
+                    command_result: Some(res),
+                });
             }
             continue;
         }

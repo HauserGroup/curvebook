@@ -710,16 +710,12 @@ pub(crate) fn trim_required_non_empty(value: String, key: &str) -> Result<String
     Ok(trimmed.to_owned())
 }
 
-fn validate_command_params_value(value: Option<Value>) -> Result<Value, ToolCallError> {
+pub(crate) fn validate_command_params_value(value: Option<Value>) -> Result<Value, ToolCallError> {
     match value {
         None | Some(Value::Null) => Ok(Value::Object(Map::new())),
         Some(v) if v.is_object() => Ok(v),
         Some(_) => Err(ToolCallError::InvalidParams(String::from("\"params\" must be a JSON object"))),
     }
-}
-
-pub(crate) fn extract_command_params(args: &Map<String, Value>) -> Result<Value, ToolCallError> {
-    validate_command_params_value(args.get("params").cloned())
 }
 
 pub(crate) fn required_non_empty_str(args: &Map<String, Value>, key: &str) -> Result<String, ToolCallError> {

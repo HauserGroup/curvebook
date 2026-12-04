@@ -543,7 +543,9 @@ fn handle_tools_call(id: Value, params: Value, state: &mut McpServerState) -> Js
             Err(err) => JsonRpcResponse::err(id, ERR_INTERNAL_ERROR, format!("failed to encode tool result: {err}"), None),
         },
         Err(ToolCallError::UnknownTool(unknown)) => {
-            let hint = if let Some(spec) = crate::toolsets::find_command_spec_by_tool_name(&unknown) {
+            let hint = if crate::gui_tools::is_gui_tool_name(&unknown) {
+                format!("unknown tool: {unknown} (belongs to disabled `gui` toolset; call `enable_toolset` with `{{\"group\":\"gui\"}}`)")
+            } else if let Some(spec) = crate::toolsets::find_command_spec_by_tool_name(&unknown) {
                 format!(
                     "unknown tool: {unknown} (belongs to disabled `{}` toolset; call `enable_toolset` with `{{\"group\":\"{}\"}}` or run `command_run` with `command_id: \"{}\"`)",
                     spec.group.as_str(),
@@ -782,16 +784,24 @@ fn apply_live_resource_query_to_json(val: &mut Value, id_str: &str, query: &crat
         let mut any_truncated = false;
         for tab in arr.iter_mut() {
             if let Some(tab_obj) = tab.as_object_mut() {
+                let mut tab_truncated = false;
+                let mut orig_rows = 0usize;
                 if let Some(Value::Array(rows)) = tab_obj.get_mut("rows")
                     && rows.len() > row_cap
                 {
+                    orig_rows = rows.len();
                     rows.truncate(row_cap);
+                    tab_truncated = true;
                     any_truncated = true;
                 }
                 if let Some(Value::Array(labels)) = tab_obj.get_mut("row_labels")
                     && labels.len() > row_cap
                 {
                     labels.truncate(row_cap);
+                }
+                if tab_truncated {
+                    tab_obj.insert(String::from("total_rows"), json!(orig_rows));
+                    tab_obj.insert(String::from("truncated"), Value::Bool(true));
                 }
             }
         }
@@ -814,11 +824,47 @@ fn read_live_resource(state: &mut McpServerState, uri: &str) -> Result<Vec<Resou
         let mut val = state
             .send_live_control("doc.inspect", json!({ "sheet_id": id_str, "include_cells": true }))
             .map_err(|err| map_live_resource_error(uri, &err))?;
+        let section_raw = val.get("section").and_then(Value::as_str).map(str::to_ascii_lowercase).unwrap_or_default();
+        let norm_section = if section_raw == "results" { "analyses" } else { section_raw.as_str() };
+        crate::resources::validate_sheet_query_for_section(norm_section, &query)?;
+        let is_result = norm_section == "analyses";
+        if is_result
+            && let Ok(exported) = state.send_live_control("doc.export", json!({ "format": "json", "sheet_id": id_str, "pretty": false }))
+            && let Some(b64) = exported.get("data_base64").and_then(Value::as_str)
+            && let Ok(bytes) = decode_base64(b64)
+            && let Ok(parsed_rs) = serde_json::from_slice::<crate::resources::ExportedResultSheet>(&bytes)
+        {
+            if let Some(target_tab) = query.tab_id.as_deref()
+                && !parsed_rs.tabs.iter().any(|t| t.id == target_tab)
+            {
+                let available: Vec<&str> = parsed_rs.tabs.iter().map(|t| t.id.as_str()).collect();
+                return Err(ResourceError::NotFound(format!(
+                    "tab_id '{target_tab}' not found on '{id_str}'; available tab_ids: {}",
+                    available.join(", ")
+                )));
+            }
+            let deps: Vec<curvebook_doc::SheetId> = val
+                .get("upstream_dependencies")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).map(curvebook_doc::SheetId::new).collect())
+                .unwrap_or_default();
+            let view = crate::resources::ResultSheetView::from_exported(&parsed_rs);
+            let out = crate::resources::format_result_sheet_as_sheet_resource(trimmed, &view, &deps, &query);
+            let text = serde_json::to_string_pretty(&out).map_err(|err| ResourceError::Internal(format!("resource JSON serialize failed: {err}")))?;
+            return Ok(vec![ResourceContent { uri: trimmed.to_owned(), mime_type: String::from("application/json"), text }]);
+        }
         apply_live_resource_query_to_json(&mut val, id_str, &query)?;
-        if let Some(obj) = val.as_object_mut() {
-            obj.insert(String::from("uri"), Value::String(trimmed.to_owned()));
-            if let Some(sec) = obj.get("section").and_then(Value::as_str) {
-                obj.insert(String::from("section"), Value::String(sec.to_ascii_lowercase()));
+        crate::resources::normalize_live_non_analysis_sheet_resource(&mut val, trimmed);
+        if is_result && let Some(obj) = val.as_object_mut() {
+            obj.insert(String::from("section"), Value::String(String::from("analyses")));
+            if let Some(tabs_data) = obj.remove("tabs_data") {
+                obj.insert(String::from("tabs"), tabs_data);
+            }
+            if let Some(scalars_data) = obj.remove("scalars_data") {
+                obj.insert(String::from("scalars"), scalars_data);
+            }
+            if let Some(checklist_entries) = obj.remove("checklist_entries") {
+                obj.insert(String::from("checklist"), checklist_entries);
             }
         }
         let text = serde_json::to_string_pretty(&val).map_err(|err| ResourceError::Internal(format!("resource JSON serialize failed: {err}")))?;

@@ -45,6 +45,7 @@ use curvebook_ui_egui::egui_shell::transform_modals::TransformModalKind;
 use curvebook_ui_egui::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use curvebook_ui_egui::grid_view::{
     GridViewState, ImportOriginKind, ImportPasteWizardState, handle_grid_key_down, handle_grid_text_input, linked_region_for_cell_subcol,
+    parse_localized_number_input,
 };
 use curvebook_ui_egui::i18n::{CATALOG, EXTRA_SHARD_CATALOGS, LOCALES, all_keys, catalog_len, is_rtl_locale, missing_translations, tr};
 use curvebook_ui_egui::import_paste::commit_import_paste_dialog;
@@ -2773,25 +2774,18 @@ fn fa_sec13_10_tab_not_swallowed_when_formula_bar_active_but_unfocused() -> Test
 #[test]
 fn fa_sec13_11_newcombe_wilson_enabled_for_reopened_2x2_contingency_with_odds_ratio() -> TestRes {
     let mut app = build_contingency_app(2, 2, "cont-1")?;
-    ensure(app.canvas_dialogs.edit_params.contingency_attributable_risk_checked, "attributable_risk must init true on reopen")?;
+    ensure(app.canvas_dialogs.edit_params.contingency_odds_ratio_checked, "odds_ratio must init true on reopen")?;
     ensure(evaluate_dialog_widget(&app.canvas_dialogs, app.document(), "edit.contingency.ci.newcombe_wilson").enabled, "NW enabled on reopen")?;
-    for (step, expect_enabled) in [(0u8, false), (1, false), (2, true)] {
-        match step {
-            0 => app.canvas_dialogs.edit_params.set_contingency_attributable_risk(false),
-            1 => {
-                app.canvas_dialogs.edit_params.contingency_odds_ratio_checked = false;
-                app.canvas_dialogs.edit_params.contingency_relative_risk_checked = false;
-                app.canvas_dialogs.edit_params.contingency_attributable_risk_checked = false;
-                if let Some(spec) = &mut app.canvas_dialogs.edit_params.draft
-                    && let AnalysisKind::Contingency(cg) = &mut spec.kind
-                {
-                    cg.compute_odds_and_risk_ratios = false;
-                }
-            }
-            _ => app.canvas_dialogs.edit_params.set_contingency_attributable_risk(true),
+    for (enable_ratios, expect_enabled) in [(false, false), (true, true)] {
+        app.canvas_dialogs.edit_params.contingency_odds_ratio_checked = enable_ratios;
+        app.canvas_dialogs.edit_params.contingency_relative_risk_checked = enable_ratios;
+        if let Some(spec) = &mut app.canvas_dialogs.edit_params.draft
+            && let AnalysisKind::Contingency(cg) = &mut spec.kind
+        {
+            cg.compute_odds_and_risk_ratios = enable_ratios;
         }
         let pred = evaluate_dialog_widget(&app.canvas_dialogs, app.document(), "edit.contingency.ci.newcombe_wilson");
-        ensure(pred.enabled == expect_enabled, format!("after step {step}: {pred:?}"))?;
+        ensure(pred.enabled == expect_enabled, format!("after enable_ratios={enable_ratios}: {pred:?}"))?;
     }
     let app_3x2 = build_contingency_app(3, 2, "cont-3x2")?;
     ensure(!evaluate_dialog_widget(&app_3x2.canvas_dialogs, app_3x2.document(), "edit.contingency.ci.newcombe_wilson").enabled, "3x2 must disable NW")
@@ -3550,5 +3544,198 @@ fn r10_8_w7_staged_i18n_all_locales_and_rtl_parity() -> TestRes {
         h_clicks(&mut h, &["inspector.graph.data.advanced_toggle"])?;
         h.assert_parity_and_layout(&format!("mv_graph_inspector_{loc}"))?;
     }
+    Ok(())
+}
+
+#[test]
+fn cb125_cb126_period_no_tab_paste_delimiter_and_typed_vs_pasted_locale_parity() -> TestRes {
+    // CB-126: In period-decimal locale ("en"), pasting no-tab formatted/thousands-grouped numbers
+    // keeps all values in one column (`delimiter: "\t"`) across both shortcut & GridPasteFromClipboard paths.
+    let (mut app, col_sid) = seed_column_app(&[("A", &[0.0; 9]), ("B", &[0.0; 9]), ("C", &[0.0; 9])], ColumnDesignHint::UnpairedReplicates);
+    app.execute_command("table.clearCells", json!({ "sheet_id": col_sid.as_str(), "all": true })).map_err(err_s)?;
+    app.set_locale("en");
+    let stub = Arc::new(StubPlatformClipboardAdapter::new());
+    app.set_clipboard_adapter(stub.clone());
+
+    stub.seed_text("1,234.5\n2,345.6");
+    app.grid.select_single_sync(GridCellCoord::new(0, 0, 0));
+    assert_eq!(key_down(&mut app, "v", cmd_key())?.action, "shortcut:table.paste");
+    let ds_en = ds(&app, col_sid.as_str())?;
+    assert_eq!(cell_number(ds_en, 0, 0), Some(1234.5));
+    assert_eq!(cell_number(ds_en, 1, 0), Some(2345.6));
+    assert!(cell_empty(ds_en, 0, 1) && cell_empty(ds_en, 1, 1), "must NOT split thousands-grouped values into col 1");
+
+    // Also verify `GridPasteFromClipboard` intent honors locale decimal and keeps `1,234\n2,345` in col 0.
+    stub.seed_text("1,234\n2,345");
+    let mut intents = PendingUiIntents::new();
+    intents.push(UiIntent::GridPasteFromClipboard { start_coord: Some(GridCellCoord::new(2, 0, 0)) });
+    intents.commit_if_settled(&mut app, false).map_err(err_s)?;
+    let ds_en2 = ds(&app, col_sid.as_str())?;
+    assert!(cell_empty(ds_en2, 2, 1) && cell_empty(ds_en2, 3, 1), "must NOT split `1,234` across columns");
+
+    // `1,23` in EN must remain Text both when pasted via GridPasteFromClipboard and when typed inline.
+    stub.seed_text("1,23\n4,56");
+    intents.push(UiIntent::GridPasteFromClipboard { start_coord: Some(GridCellCoord::new(0, 1, 0)) });
+    intents.commit_if_settled(&mut app, false).map_err(err_s)?;
+    let ds_en3 = ds(&app, col_sid.as_str())?;
+    assert_eq!(ds_en3.cell(CellCoord::new(0, 1, 0)).map(|c| &c.value), Some(&CellValue::Text(String::from("1,23"))));
+
+    // CB-125: Typed vs pasted parity across EVERY `LocalePreset::for_locale` preset for
+    // `100.000`, `1.234`, `1.234,5`, and `12.345.678` (plus exclusion/minus/non-3-digit dot guards).
+    for &loc in LOCALES {
+        assert_eq!(app.set_locale(loc), loc);
+        app.execute_command("table.clearCells", json!({ "sheet_id": col_sid.as_str(), "all": true })).map_err(err_s)?;
+        let preset = app.locale_preset.clone();
+        let is_comma = preset.decimal_separator == ',';
+        assert_eq!(preset.thousands_separator, is_comma.then_some('.'), "locale {loc} thousands_separator");
+
+        let expected_cells: Vec<(&str, Cell)> = if is_comma {
+            vec![
+                ("100.000", Cell::number(100_000.0)),
+                ("1.234", Cell::number(1_234.0)),
+                ("1.234,5", Cell::number(1_234.5)),
+                ("12.345.678", Cell::number(12_345_678.0)),
+            ]
+        } else {
+            vec![
+                ("100.000", Cell::number(100.0)),
+                ("1.234", Cell::number(1.234)),
+                ("1.234,5", Cell::text("1.234,5")),
+                ("12.345.678", Cell::text("12.345.678")),
+                ("1,234,567", Cell::number(1_234_567.0)),
+            ]
+        };
+
+        let mut tokens: Vec<&str> = expected_cells.iter().map(|(tok, _)| *tok).collect();
+        let mut all_expected: Vec<Cell> = expected_cells.iter().map(|(_, cell)| cell.clone()).collect();
+        if is_comma {
+            tokens.extend(["45,6*", "*12,5", "- 1,5"]);
+            all_expected.extend([Cell::excluded_number(45.6), Cell::excluded_number(12.5), Cell::number(-1.5)]);
+            assert_eq!(parse_localized_number_input("12.34", &preset), None, "non-3-digit dot must be Text in {loc}");
+            app.inline_editor.begin(
+                curvebook_ui_egui::InlineEditorTarget::GridCell { sheet_id: col_sid.clone(), coord: GridCellCoord::new(7, 2, 0) },
+                String::new(),
+            );
+            app.inline_editor.buffer = String::from("12.34");
+            let mut ed_txt = std::mem::take(&mut app.inline_editor);
+            let intent_txt = ed_txt.take_commit_intent(&app).ok_or("take_commit_intent 12.34")?;
+            assert_eq!(intent_txt.params.get("value"), Some(&json!("12.34")));
+            assert_eq!(intent_txt.params.get("decimal_separator"), Some(&json!(",")));
+        }
+
+        for (row, (&tok, exp_cell)) in tokens.iter().zip(all_expected.iter()).enumerate() {
+            if !exp_cell.excluded {
+                assert_eq!(parse_localized_number_input(tok, &preset), exp_cell.active_number(), "parse_localized_number_input {loc}:{tok}");
+            }
+            app.inline_editor.begin(
+                curvebook_ui_egui::InlineEditorTarget::GridCell { sheet_id: col_sid.clone(), coord: GridCellCoord::new(row, 2, 0) },
+                String::new(),
+            );
+            app.inline_editor.buffer = String::from(tok);
+            let mut ed = std::mem::take(&mut app.inline_editor);
+            let intent = ed.take_commit_intent(&app).ok_or("take_commit_intent")?;
+            assert_eq!(intent.command_id, "table.setCell");
+            assert_eq!(intent.params.get("decimal_separator"), Some(&json!(preset.decimal_separator.to_string())));
+            app.execute_command(&intent.command_id, intent.params).map_err(err_s)?;
+        }
+
+        stub.seed_text(tokens.join("\n"));
+        app.grid.select_single_sync(GridCellCoord::new(0, 1, 0));
+        assert_eq!(key_down(&mut app, "v", cmd_key())?.action, "shortcut:table.paste");
+
+        let ds_loc = ds(&app, col_sid.as_str())?;
+        for (row, (tok, exp_cell)) in tokens.iter().zip(all_expected.iter()).enumerate() {
+            let typed = ds_loc.cell(CellCoord::new(row, 2, 0));
+            let pasted = ds_loc.cell(CellCoord::new(row, 1, 0));
+            assert_eq!(typed, Some(exp_cell), "typed mismatch for {loc} token `{tok}` at row {row}");
+            assert_eq!(typed, pasted, "typed vs pasted mismatch for {loc} token `{tok}` at row {row}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cb162_cb168_registered_row_col_select_and_rebindable_edit_paste_preserve_paste_special() -> TestRes {
+    // CB-162: table.selectRow & table.selectCol are registered in ShortcutRegistry with zero conflicts.
+    let (mut app, col_sid) = seed_column_app(&[("A", &[1.0, 2.0, 3.0]), ("B", &[4.0, 5.0, 6.0])], ColumnDesignHint::UnpairedReplicates);
+    assert_eq!(app.shortcuts.active_combo("table.selectRow"), Some("Shift+Space"));
+    assert!(app.shortcuts.active_combo("table.selectCol").is_some());
+    assert_eq!(app.shortcuts.active_combo("edit.paste"), Some("Cmd+V"));
+    assert_eq!(app.shortcuts.active_combo("table.paste"), Some("Cmd+Shift+V"));
+
+    // CB-168: Rebinding `edit.paste` to `Cmd+Alt+V` moves grid paste away from `Cmd+V` while preserving Paste Special (`Cmd+Shift+V`) and textbox paste.
+    let stub = Arc::new(StubPlatformClipboardAdapter::new());
+    stub.seed_text("99.5");
+    app.set_clipboard_adapter(stub);
+    app.shortcuts.set_shortcut("edit.paste", "Cmd+Alt+V").map_err(err_s)?;
+    app.grid.select_single_sync(GridCellCoord::new(0, 0, 0));
+
+    let unbound_v = key_down(&mut app, "v", cmd_key())?;
+    assert_ne!(unbound_v.action, "shortcut:table.paste", "rebound edit.paste must no longer fire on old Cmd+V");
+    assert_eq!(cell_number(ds(&app, col_sid.as_str())?, 0, 0), Some(1.0));
+
+    let rebound_mods = KeyModifiers { meta: true, alt: true, ..Default::default() };
+    assert_eq!(key_down(&mut app, "v", rebound_mods)?.action, "shortcut:table.paste");
+    assert_eq!(cell_number(ds(&app, col_sid.as_str())?, 0, 0), Some(99.5));
+
+    // Paste Special (`Cmd+Shift+V` -> `table.paste`) remains bound and distinct.
+    let paste_special = key_down(&mut app, "v", KeyModifiers { meta: true, shift: true, ..Default::default() })?;
+    assert_eq!(paste_special.command_id.as_deref(), Some("table.paste"));
+    assert!(app.grid.import.open && !app.grid.import.is_live_link);
+    Ok(())
+}
+
+#[test]
+fn cb164_cb165_sparse_linked_region_editability_and_blocked_refresh_conflict_status() -> TestRes {
+    use curvebook_doc::{ImportLinkSpec, LinkSource, LinkedDataRegion, SheetCellRange};
+    use curvebook_ui_egui::egui_shell::data_grid::{ResolvedGridSelection, first_linked_region_in_selection};
+    use curvebook_ui_egui::grid_view::linked_region_for_cell_subcol;
+
+    let mut doc = ProjectDocument::new("Sparse Conflict Link").map_err(err_s)?;
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 4).map_err(err_s)?;
+    for r in 0..4 {
+        xy.x_cells[r][0] = Cell::number((r + 1) as f64);
+    }
+    let mut ds_target = DataSheet::new("ds-target", "Target", TableArchetype::Xy(xy)).map_err(err_s)?;
+    let reg = LinkedDataRegion {
+        id: String::from("lnk-sparse"),
+        spec: ImportLinkSpec { source: LinkSource::Clipboard, filter: Default::default(), placement: Default::default() },
+        target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(3, 0, 1)),
+        provenance_summary: String::from("[Conflict] Linked from src"),
+        owned_cells: Some(vec![CellCoord::new(0, 0, 0), CellCoord::new(2, 0, 0)]),
+    };
+    ds_target.add_linked_region(reg).map_err(err_s)?;
+    doc.add_data_sheet(ds_target).map_err(err_s)?;
+
+    let ds_ref = doc.data_sheet(&SheetId::new("ds-target")).ok_or("ds-target")?;
+    // CB-164: Only explicitly owned sparse coordinates `(0,0,0)` and `(2,0,0)` are locked; gaps `(1,0,0)` and subcol `(0,0,1)` are editable!
+    assert!(linked_region_for_cell_subcol(ds_ref, 0, 0, 0).is_some());
+    assert!(linked_region_for_cell_subcol(ds_ref, 2, 0, 0).is_some());
+    assert!(linked_region_for_cell_subcol(ds_ref, 1, 0, 0).is_none(), "sparse unowned row gap must stay editable");
+    assert!(linked_region_for_cell_subcol(ds_ref, 0, 0, 1).is_none(), "unowned subcolumn must stay editable");
+    assert!(
+        first_linked_region_in_selection(ds_ref, &ResolvedGridSelection::Discontiguous(vec![GridCellCoord::new(1, 0, 0)])).is_none(),
+        "selection on unowned gap must not hit link"
+    );
+    assert!(
+        first_linked_region_in_selection(
+            ds_ref,
+            &ResolvedGridSelection::Ranges(vec![SheetCellRange::new(CellCoord::new(1, 0, 1), CellCoord::new(3, 0, 1))]),
+        )
+        .is_none(),
+        "range in unowned subcolumn must not hit sparse link"
+    );
+
+    // CB-165: Blocked refresh `[Conflict] ` surfaces Conflict status in provenance strip chip & popover.
+    let mut app = new_shell_app(doc);
+    app.sync_views();
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+    driver.run_settled();
+    let chip = driver.frame_meta().find_by_widget_id("grid.link_badge.0").cloned().ok_or("grid.link_badge.0")?;
+    assert!(chip.label.contains("Conflict"), "link badge must surface Conflict state, got `{}`", chip.label);
+    driver.click_widget_id("grid.link_badge.0")?;
+    let pop = driver.state().app.document();
+    let _ = pop;
+    assert!(driver.frame_meta().find_by_widget_id("grid.link_popover.panel").is_some(), "clicking conflict badge opens popover");
     Ok(())
 }

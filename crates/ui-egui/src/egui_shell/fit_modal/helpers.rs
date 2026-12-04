@@ -117,24 +117,21 @@ pub(super) fn sync_fit_modal_state(
         state.model_search.clear();
         state.hook_search_draft.clear();
         state.active_tab = FitModalTab::from_slug(&ep.active_tab).unwrap_or(FitModalTab::Model);
+        let applied_holder: Option<AnalysisSpec>;
         let effective_nl = if is_create_mode
             && let Some(saved) = &state.saved_default_spec
-            && let AnalysisKind::NonlinearRegression(saved_nl) = &saved.kind
+            && matches!(saved.kind, AnalysisKind::NonlinearRegression(_))
         {
-            let mut applied = saved.clone();
-            applied.id = spec.id.clone();
-            applied.source_sheet_id = spec.source_sheet_id.clone();
-            applied.selected_data_sets.clone_from(&spec.selected_data_sets);
-            applied.custom_title.clone_from(&spec.custom_title);
+            let applied = crate::egui_shell::stats_modals::apply_saved_default_to_create_spec(doc, spec, saved);
             if applied != *spec {
-                intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(applied) });
+                intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(applied.clone()) });
             }
             state.method_saved_as_default = true;
-            saved_nl
+            applied_holder = Some(applied);
+            if let Some(AnalysisKind::NonlinearRegression(applied_nl)) = applied_holder.as_ref().map(|a| &a.kind) { applied_nl } else { nl }
         } else {
-            state.method_saved_as_default = state.saved_default_spec.as_ref().is_some_and(|saved| {
-                saved.kind == spec.kind && saved.confidence_level == spec.confidence_level && saved.p_value_format == spec.p_value_format
-            });
+            state.method_saved_as_default =
+                state.saved_default_spec.as_ref().is_some_and(|saved| crate::egui_shell::stats_modals::saved_default_matches_spec(doc, spec, saved));
             nl
         };
         state.custom_dsl_enabled = effective_nl.custom_dsl.is_some();

@@ -109,13 +109,11 @@ fn wf19_human_contingency_2x2_fisher_r5_r6_and_rxc_chi_square() -> TestRes {
     if !widget_value_bool(&run, "edit.cont.sens_spec")? {
         run.click("edit.cont.sens_spec")?;
     }
-    // Verify R6 gates `newcombe_wilson` on attributable risk, then enable attributable risk and verify all R6 CI selectors.
-    if widget_value_bool(&run, "edit.contingency.attributable_risk")? {
-        run.click("edit.contingency.attributable_risk")?;
-    }
-    ensure(!widget_enabled(&run, "edit.contingency.ci.newcombe_wilson")?, "R6: newcombe_wilson must disable when attributable risk is off")?;
-    run.click("edit.contingency.attributable_risk")?;
-    ensure(widget_value_bool(&run, "edit.contingency.attributable_risk")?, "edit.contingency.attributable_risk must check on")?;
+    // Verify R6 gates `newcombe_wilson` on Odds Ratio / Relative Risk + Attributable Risk, then verify all R6 CI selectors.
+    run.click("edit.cont.or_rr")?;
+    ensure(!widget_enabled(&run, "edit.contingency.ci.newcombe_wilson")?, "R6: newcombe_wilson must disable when ratios are off")?;
+    run.click("edit.cont.or_rr")?;
+    ensure(widget_value_bool(&run, "edit.cont.or_rr")?, "edit.cont.or_rr must check back on")?;
     ensure(widget_enabled(&run, "edit.contingency.ci.baptista_pike")?, "R6: edit.contingency.ci.baptista_pike must be enabled")?;
     ensure(widget_enabled(&run, "edit.contingency.ci.koopman")?, "R6: edit.contingency.ci.koopman must be enabled")?;
     ensure(widget_enabled(&run, "edit.contingency.ci.newcombe_wilson")?, "R6: edit.contingency.ci.newcombe_wilson must be enabled")?;

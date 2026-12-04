@@ -468,7 +468,7 @@ impl LocalePreset {
             locale: normalize_locale(locale).to_owned(),
             decimal_separator: ',',
             csv_delimiter: ';',
-            thousands_separator: None,
+            thousands_separator: Some('.'),
             minus_sign: String::from("-"),
         }
     }
@@ -519,6 +519,15 @@ impl LocalePreset {
     pub fn format_pvalue(&self, p: f64, format: PValueFormat, include_prefix: bool, include_stars: bool) -> String {
         format_pvalue_label(p, format, include_prefix, include_stars, &self.number_policy())
     }
+}
+
+/// Resolve the active thousands grouping separator for delimited text parsing given `decimal_separator`.
+///
+/// Comma-decimal imports treat `.` followed by strict 3-digit groups as thousands separators even when
+/// no comma-decimal token appeared in the sniffed sample (`CB-125`).
+#[must_use]
+pub(crate) fn effective_thousands_separator(decimal_separator: char, detected: Option<char>) -> Option<char> {
+    if decimal_separator == ',' { Some('.') } else { detected.filter(|&sep| sep != decimal_separator) }
 }
 
 #[cfg(test)]

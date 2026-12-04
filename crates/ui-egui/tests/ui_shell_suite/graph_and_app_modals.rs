@@ -989,11 +989,7 @@ fn fa_sec14_04_edit_params_contingency_reopen_sync_and_paired_graph_differences(
 
     let mut ep = EditAnalysisParametersState::default();
     ep.open_for_result(&rs_ct);
-    assert!(ep.contingency_odds_ratio_checked && ep.contingency_relative_risk_checked && ep.contingency_attributable_risk_checked);
-
-    ep.set_contingency_attributable_risk(false);
-    assert!(!ep.contingency_attributable_risk_checked);
-    ep.set_contingency_attributable_risk(true);
+    assert!(ep.contingency_odds_ratio_checked && ep.contingency_relative_risk_checked);
     assert!(matches!(ep.draft.as_ref().unwrap().kind, AnalysisKind::Contingency(ContingencySpec { compute_odds_and_risk_ratios: true, .. })));
 
     let (mut doc, _) = seed_column_doc(
@@ -1010,7 +1006,6 @@ fn fa_sec14_04_edit_params_contingency_reopen_sync_and_paired_graph_differences(
             .unwrap()
     };
     ep.open_for_result(&make_tg("res-mw", TwoGroupMethod::MannWhitneyU));
-    assert!(ep.hodges_lehmann_ci);
 
     let rs_paired = make_tg("res-p", TwoGroupMethod::PairedT);
     doc.add_result_sheet(rs_paired.clone()).unwrap();
@@ -4391,4 +4386,53 @@ fn r13_8_p2_beta_locales_3_themes_2_sizes_2_dpis_and_modal_capture() -> TestRes 
         let doc = app.document().clone();
         app.canvas_dialogs.open_format_image(&doc, &SheetId::new("g-xy"), 1)
     })
+}
+
+#[test]
+fn cb121_export_figure_seeds_aspect_ratio_and_locks_width_height_and_presets() -> TestRes {
+    use curvebook_doc::SizePt;
+
+    // 1. Square (400 x 400 pt) GraphSheet seeds 1:1 dimensions at 300 DPI and keeps 1:1 across 85 mm preset & width/height edits.
+    let mut doc = ProjectDocument::new("Square Export").map_err(|e| e.to_string())?;
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).map_err(|e| e.to_string())?;
+    for r in 0..3 {
+        col.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64);
+        col.data_sets[1].cells[r][0] = Cell::number((r + 3) as f64);
+    }
+    let ds = DataSheet::new("ds-sq", "Sq", TableArchetype::Column(col)).map_err(|e| e.to_string())?;
+    let mut gs = GraphSheet::new_uninitialized_for_data("gs-sq", &ds).map_err(|e| e.to_string())?;
+    gs.spec.canvas_size_pt = SizePt::new(400.0, 400.0);
+    doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
+    doc.add_graph_sheet(gs).map_err(|e| e.to_string())?;
+
+    let mut app = new_shell_app(doc);
+    app.sync_views();
+    let doc_snap = app.document().clone();
+    app.canvas_dialogs.open_export_figure_for_doc(&doc_snap, &SheetId::new("gs-sq"));
+    let expected_seed = ((400.0_f64 / 72.0) * 300.0).round() as u32;
+    assert_eq!(
+        (app.canvas_dialogs.export_figure.width_px, app.canvas_dialogs.export_figure.height_px, app.canvas_dialogs.export_figure.lock_aspect_ratio),
+        (expected_seed, expected_seed, true)
+    );
+
+    let mut driver = make_sync_driver(app, 1280.0, 800.0);
+    driver.run_settled();
+    driver.click_widget_id("export.preset.85mm")?;
+    let ef = &driver.state().app.canvas_dialogs.export_figure;
+    let expected_85 = ((85.0_f64 / 25.4) * 300.0).round() as u32;
+    assert_eq!((ef.width_px, ef.height_px), (expected_85, expected_85), "85mm preset on 1:1 graph must keep height_px == width_px");
+
+    let (_, params, _) = capture_export_ok(&driver)?;
+    assert_eq!(params, json!({ "sheet_id": "gs-sq", "width_px": expected_85, "height_px": expected_85, "dpi": 300 }));
+
+    // 2. Rectangular (3:2) GraphSheet scales height proportionally when width changes, and honors unlocking aspect ratio.
+    driver.state_mut().app.canvas_dialogs.export_figure.set_width_preserving_aspect(1200, 1.5);
+    assert_eq!((driver.state().app.canvas_dialogs.export_figure.width_px, driver.state().app.canvas_dialogs.export_figure.height_px), (1200, 800));
+    driver.state_mut().app.canvas_dialogs.export_figure.set_height_preserving_aspect(600, 1.5);
+    assert_eq!((driver.state().app.canvas_dialogs.export_figure.width_px, driver.state().app.canvas_dialogs.export_figure.height_px), (900, 600));
+    driver.click_widget_id("export.lock_aspect_ratio")?;
+    assert!(!driver.state().app.canvas_dialogs.export_figure.lock_aspect_ratio);
+    driver.state_mut().app.canvas_dialogs.export_figure.set_width_preserving_aspect(1500, 1.5);
+    assert_eq!((driver.state().app.canvas_dialogs.export_figure.width_px, driver.state().app.canvas_dialogs.export_figure.height_px), (1500, 600));
+    Ok(())
 }

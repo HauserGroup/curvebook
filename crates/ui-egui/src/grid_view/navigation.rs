@@ -1094,23 +1094,7 @@ pub(super) fn selection_flat_bounds(
 }
 
 pub(super) fn find_linked_region_at(sheet: &DataSheet, coord: GridCellCoord) -> Option<&LinkedDataRegion> {
-    sheet.linked_regions.iter().rev().find(|region| range_contains(&region.target_range, coord))
-}
-
-fn range_contains(range: &SheetCellRange, coord: GridCellCoord) -> bool {
-    if coord.row < range.start.row || coord.row > range.end.row {
-        return false;
-    }
-    if coord.col < range.start.col || coord.col > range.end.col {
-        return false;
-    }
-    if coord.col == range.start.col && coord.subcol < range.start.subcol {
-        return false;
-    }
-    if coord.col == range.end.col && coord.subcol > range.end.subcol {
-        return false;
-    }
-    true
+    sheet.linked_regions.iter().rev().find(|region| region.owns_coord(CellCoord::from(coord)))
 }
 
 // ============================================================================
@@ -1242,6 +1226,7 @@ pub(crate) fn apply_type_text_to_x_cell(
                     "row": x_row + dr,
                     "subcol": x_subcol + dc,
                     "value": parse_grid_scalar_value(token, &preset),
+                    "decimal_separator": preset.decimal_separator.to_string(),
                 }));
             }
             if cols.len() > avail_x_cols {
@@ -1316,6 +1301,7 @@ pub(crate) fn apply_type_text_to_x_cell(
             "row": x_row,
             "subcol": x_subcol,
             "value": scalar,
+            "decimal_separator": app.locale_preset.decimal_separator.to_string(),
         }),
     )?;
     let next_row = if commit_enter { x_row + 1 } else { x_row };
@@ -1334,30 +1320,17 @@ pub(crate) fn apply_type_text_to_x_cell(
     }))
 }
 
-/// Return the [`LinkedDataRegion`] containing domain cell `(row, col)`, if any.
+/// Return the [`LinkedDataRegion`] containing any owned subcolumn of domain cell `(row, col)`.
 #[must_use]
 pub fn linked_region_for_cell(ds: &DataSheet, row: usize, col: usize) -> Option<&curvebook_doc::LinkedDataRegion> {
-    ds.linked_regions.iter().find(|region| {
-        let r_lo = region.target_range.start.row.min(region.target_range.end.row);
-        let r_hi = region.target_range.start.row.max(region.target_range.end.row);
-        let c_lo = region.target_range.start.col.min(region.target_range.end.col);
-        let c_hi = region.target_range.start.col.max(region.target_range.end.col);
-        row >= r_lo && row <= r_hi && col >= c_lo && col <= c_hi
-    })
+    let subs = data_set_subcolumn_count(&ds.archetype, col).max(1);
+    ds.linked_regions.iter().rev().find(|region| (0..subs).any(|sub| region.owns_coord(CellCoord::new(row, col, sub))))
 }
 
-/// Return the [`LinkedDataRegion`] containing domain cell `(row, col, subcol)`, if any.
+/// Return the [`LinkedDataRegion`] containing domain cell `(row, col, subcol)`, if owned (`CB-164`).
 #[must_use]
 pub fn linked_region_for_cell_subcol(ds: &DataSheet, row: usize, col: usize, subcol: usize) -> Option<&curvebook_doc::LinkedDataRegion> {
-    ds.linked_regions.iter().find(|region| {
-        let r_lo = region.target_range.start.row.min(region.target_range.end.row);
-        let r_hi = region.target_range.start.row.max(region.target_range.end.row);
-        let cs_lo =
-            (region.target_range.start.col, region.target_range.start.subcol).min((region.target_range.end.col, region.target_range.end.subcol));
-        let cs_hi =
-            (region.target_range.start.col, region.target_range.start.subcol).max((region.target_range.end.col, region.target_range.end.subcol));
-        row >= r_lo && row <= r_hi && (col, subcol) >= cs_lo && (col, subcol) <= cs_hi
-    })
+    ds.linked_regions.iter().rev().find(|region| region.owns_coord(CellCoord::new(row, col, subcol)))
 }
 
 /// Block direct typing when the active grid cell sits inside a frozen sheet or [`LinkedDataRegion`].

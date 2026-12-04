@@ -1107,24 +1107,7 @@ fn execute_grid_clipboard_paste_with_transpose(
         return Err(EngineError::with_code(ErrorCode::Conflict, "Paste Transpose is not supported on X/Time columns."));
     }
     let anchor = start_coord.or_else(|| app.grid.active_cell_for_sheet(&ds_id)).unwrap_or(curvebook_tools::GridCellCoord::new(0, 0, 0));
-    let clean_clip = clip.strip_prefix('\u{FEFF}').unwrap_or(&clip).replace('\0', "");
-    let dec = app.locale_preset.decimal_separator;
-    let mut paste_params = serde_json::json!({
-        "sheet_id": ds_id.as_str(),
-        "text": clean_clip,
-        "start_row": anchor.row,
-        "start_col": anchor.col,
-        "start_subcol": anchor.subcol,
-        "decimal_separator": if dec == ',' { "," } else { "auto" },
-        "propagate_title_header": false,
-    });
-    if dec == ','
-        && !clean_clip.contains(';')
-        && (clean_clip.contains('\t') || clean_clip.lines().all(|line| line.matches(',').count() <= 1))
-        && let Some(obj) = paste_params.as_object_mut()
-    {
-        obj.insert(String::from("delimiter"), serde_json::json!("\t"));
-    }
+    let paste_params = crate::grid_view::build_grid_paste_params(&ds_id, &clip, anchor, &app.locale_preset);
     let cmd_id = if transpose { "table.pasteTranspose" } else { "table.paste" };
     let outcome = app.execute_session_ui_cmd(cmd_id, paste_params)?;
     Ok(UiIntentOutcome::Engine { command_id: String::from(cmd_id), outcome })
@@ -1206,7 +1189,8 @@ fn apply_wave4_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<U
             app.nav.set_gallery_view_options(&doc, search_query, sort_order, current_family_only);
         }
         UiIntent::OpenExportFigure { sheet_id, target_selected } => {
-            app.canvas_dialogs.open_export_figure(&sheet_id);
+            let doc = app.session.document().clone();
+            app.canvas_dialogs.open_export_figure_for_doc(&doc, &sheet_id);
             app.egui_views.app_modals.export_selected_gallery_scope = target_selected;
         }
         UiIntent::OpenPrintForSheets { sheet_ids } => {

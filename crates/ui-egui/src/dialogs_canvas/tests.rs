@@ -1106,9 +1106,110 @@ mod aud09_remediation_tests {
     }
 
     #[test]
+    fn cb080_unchecked_mv_variables_are_excluded_and_empty_ancova_covariates_refused() {
+        use crate::dialogs_canvas::{ActiveDialog, AnalyzeDialogState, CanvasDialogState, VariableCandidate};
+        use crate::modal_predicates::evaluate_dialog_button;
+        use curvebook_doc::{AnalysisKind, SheetId, TableKind, VariableRole};
+
+        let candidates = vec![
+            VariableCandidate {
+                col_index: 0,
+                title: String::from("UncheckedCat"),
+                role: VariableRole::Categorical,
+                role_inferred: false,
+                selected: false,
+                is_response: false,
+            },
+            VariableCandidate {
+                col_index: 1,
+                title: String::from("CheckedCat"),
+                role: VariableRole::Categorical,
+                role_inferred: false,
+                selected: true,
+                is_response: false,
+            },
+            VariableCandidate {
+                col_index: 2,
+                title: String::from("UncheckedNum"),
+                role: VariableRole::Continuous,
+                role_inferred: false,
+                selected: false,
+                is_response: false,
+            },
+            VariableCandidate {
+                col_index: 3,
+                title: String::from("CheckedNumA"),
+                role: VariableRole::Continuous,
+                role_inferred: false,
+                selected: true,
+                is_response: false,
+            },
+            VariableCandidate {
+                col_index: 4,
+                title: String::from("CheckedNumB"),
+                role: VariableRole::Continuous,
+                role_inferred: false,
+                selected: true,
+                is_response: false,
+            },
+        ];
+
+        // 1. TwoGroupComparison ignores unchecked col 0 & 2.
+        let mut tg_dlg = AnalyzeDialogState {
+            source_table_kind: Some(TableKind::MultipleVariables),
+            selected_entry_id: Some(String::from("stats.two_group")),
+            variable_candidates: candidates.clone(),
+            ..AnalyzeDialogState::default()
+        };
+        let Some(AnalysisKind::TwoGroupComparison(tg)) = tg_dlg.build_analysis_kind() else {
+            panic!("expected TwoGroupComparison");
+        };
+        assert_eq!(tg.mv_group_column, Some(1));
+        assert_eq!(tg.mv_response_column, Some(4));
+
+        // 2. FactorialAnova ignores unchecked col 0.
+        tg_dlg.selected_entry_id = Some(String::from("stats.factorial_anova"));
+        let Some(AnalysisKind::FactorialAnova(fac)) = tg_dlg.build_analysis_kind() else {
+            panic!("expected FactorialAnova");
+        };
+        assert_eq!(fac.multifactor_columns, vec![1]);
+
+        // 3. NonlinearRegression ignores unchecked col 2.
+        tg_dlg.selected_entry_id = Some(String::from("fit.nonlinear"));
+        let Some(AnalysisKind::NonlinearRegression(nl)) = tg_dlg.build_analysis_kind() else {
+            panic!("expected NonlinearRegression");
+        };
+        assert_eq!(nl.mv_x_columns, vec![3]);
+        assert_eq!(nl.mv_y_column, Some(4));
+
+        // 4. ANCOVA with no eligible ticked covariate refuses rather than falling back to col 1.
+        let mut no_cov_candidates = candidates;
+        no_cov_candidates[4].selected = false;
+        let bad_ancova = AnalyzeDialogState {
+            source_table_kind: Some(TableKind::MultipleVariables),
+            selected_entry_id: Some(String::from("stats.ancova")),
+            variable_candidates: no_cov_candidates,
+            selected_data_sets: vec![1, 3],
+            ..AnalyzeDialogState::default()
+        };
+        assert!(bad_ancova.validation_error().is_some());
+        assert!(bad_ancova.build_analysis_kind().is_none());
+
+        let doc = ProjectDocument::default();
+        let mut dialogs = CanvasDialogState { analyze: bad_ancova, ..CanvasDialogState::default() };
+        dialogs.active_dialog = ActiveDialog::AnalyzeSheet { source_sheet_id: SheetId::new("mv-1") };
+        let ok_en = evaluate_dialog_button(&dialogs, &doc, "ok").expect("ok button enablement");
+        assert!(!ok_en.enabled, "OK must be disabled when MV ANCOVA has no covariate");
+        assert!(ok_en.disabled_reason.as_deref().is_some_and(|r| r.contains("covariate")));
+    }
+
+    #[test]
     fn cuc_6_duplicate_prompt_modify_existing_commits_update_params() {
         use crate::dialogs_canvas::{ActiveDialog, DuplicateChoice};
-        use curvebook_doc::{AnalysisKind, Cell, ColumnDesignHint, ColumnTable, DataSheet, OneWayAnovaSpec, SheetId, TableArchetype};
+        use curvebook_doc::{
+            AnalysisKind, Cell, ColumnDesignHint, ColumnTable, DataSheet, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod,
+            SheetId, TableArchetype,
+        };
 
         let mut doc = ProjectDocument::new("Duplicate Commit").unwrap();
         let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 3).unwrap();
@@ -1120,11 +1221,16 @@ mod aud09_remediation_tests {
         let ds = DataSheet::new("ds-1", "Col", TableArchetype::Column(col)).unwrap();
         doc.add_data_sheet(ds).unwrap();
         let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc));
+        let custom_kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::KruskalWallis,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::DunnRankSum, threshold: 0.01, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::default()
+        });
         app.execute_command(
             "analysis.run",
             serde_json::json!({
                 "source_sheet_id": "ds-1",
-                "kind": AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()),
+                "kind": custom_kind,
             }),
         )
         .unwrap();
@@ -1136,13 +1242,34 @@ mod aud09_remediation_tests {
         app.canvas_dialogs.analyze.duplicate_target_id = Some(rs_id.as_str().to_owned());
         app.canvas_dialogs.active_dialog = ActiveDialog::DuplicateAnalysisPrompt {
             source_sheet_id: SheetId::new("ds-1"),
-            existing_result_ids: vec![rs_id],
+            existing_result_ids: vec![rs_id.clone()],
             pending_entry_id: String::from("stats.one_way_anova"),
         };
 
         let out = crate::control_io::host_routing::commit_active_modal_dialog(&mut app, |_, _| Err(String::from("palette callback unused"))).unwrap();
         assert_eq!(out.action, "dialog.duplicate_modified_existing");
+        assert!(matches!(app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
+        let draft = app.canvas_dialogs.edit_params.draft.as_ref().expect("opened edit draft");
+        assert!(matches!(
+            &draft.kind,
+            AnalysisKind::OneWayAnova(a)
+                if a.method == OneWayMethod::KruskalWallis
+                    && a.multiplicity.method == MultiplicityMethod::DunnRankSum
+                    && (a.multiplicity.threshold - 0.01).abs() < 1e-12
+        ));
+
+        let commit =
+            crate::control_io::host_routing::commit_active_modal_dialog(&mut app, |_, _| Err(String::from("palette callback unused"))).unwrap();
+        assert_eq!(commit.action, "dialog.edit_params_committed");
         assert_eq!(app.document().result_sheets.len(), 1);
+        let rs = app.document().result_sheet(&rs_id).unwrap();
+        assert!(matches!(
+            &rs.analysis.kind,
+            AnalysisKind::OneWayAnova(a)
+                if a.method == OneWayMethod::KruskalWallis
+                    && a.multiplicity.method == MultiplicityMethod::DunnRankSum
+                    && (a.multiplicity.threshold - 0.01).abs() < 1e-12
+        ));
     }
 
     #[test]
@@ -1374,5 +1501,56 @@ mod aud09_remediation_tests {
         };
         crate::modal_predicates::sanitize_two_group_method_options(&mut one_sample);
         assert_eq!(one_sample.bootstrap_ci, None);
+    }
+
+    #[test]
+    fn cb100_one_way_post_hoc_memory_survives_gaussian_and_selected_pairs_round_trips() {
+        use curvebook_doc::{MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec};
+        for initial in [MultiplicityMethod::None, MultiplicityMethod::Bonferroni, MultiplicityMethod::Dunnett { control_column: 1 }] {
+            let mut ep = EditAnalysisParametersState::default();
+            ep.open_for_result(&mk_rs(
+                "res-ph",
+                "col-1",
+                AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                    multiplicity: MultiplicitySpec {
+                        method: initial,
+                        control_column: if let MultiplicityMethod::Dunnett { control_column } = initial { Some(control_column) } else { None },
+                        ..MultiplicitySpec::default()
+                    },
+                    ..OneWayAnovaSpec::default()
+                }),
+            ));
+            ep.set_assume_gaussian(false);
+            assert!(matches!(
+                &ep.draft.as_ref().unwrap().kind,
+                AnalysisKind::OneWayAnova(a) if a.multiplicity.method == MultiplicityMethod::DunnRankSum
+            ));
+            ep.set_assume_gaussian(true);
+            assert!(matches!(
+                &ep.draft.as_ref().unwrap().kind,
+                AnalysisKind::OneWayAnova(a) if a.multiplicity.method == initial
+            ));
+        }
+
+        // Selected pairs on -> off restores TukeyHsd instead of leaving Sidak.
+        let mut ep = EditAnalysisParametersState::default();
+        ep.open_for_result(&mk_rs(
+            "res-sp",
+            "col-1",
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+                ..OneWayAnovaSpec::default()
+            }),
+        ));
+        ep.set_compare_selected_pairs(true, &[0, 1, 2]);
+        assert!(matches!(
+            &ep.draft.as_ref().unwrap().kind,
+            AnalysisKind::OneWayAnova(a) if a.multiplicity.method == MultiplicityMethod::Sidak && a.multiplicity.selected_pairs.is_some()
+        ));
+        ep.set_compare_selected_pairs(false, &[0, 1, 2]);
+        assert!(matches!(
+            &ep.draft.as_ref().unwrap().kind,
+            AnalysisKind::OneWayAnova(a) if a.multiplicity.method == MultiplicityMethod::TukeyHsd && a.multiplicity.selected_pairs.is_none()
+        ));
     }
 }

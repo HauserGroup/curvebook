@@ -343,7 +343,7 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
             }
             parsed_dpi = Some(dpi_num as u16);
         }
-        a.canvas_dialogs.open_export_figure(sid);
+        let doc_snap = a.document().clone();
         if let Some(fmt) = parsed_format {
             a.canvas_dialogs.export_figure.format = fmt;
         }
@@ -351,6 +351,7 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
         if let Some(dpi) = parsed_dpi {
             a.canvas_dialogs.export_figure.dpi = dpi;
         }
+        a.canvas_dialogs.open_export_figure_for_doc(&doc_snap, sid);
         Ok(())
     })
     .extra(|a| {

@@ -11,7 +11,7 @@ use egui::{Align, Color32, FontId, Id, Rect, Response, Sense, Stroke, StrokeKind
 use serde_json::json;
 
 use crate::UiApp;
-use crate::grid_view::linked_region_for_cell;
+use crate::grid_view::linked_region_for_cell_subcol;
 use crate::i18n::tr;
 use crate::inspect::ZLayer;
 
@@ -26,10 +26,11 @@ use super::shared::{
     AuxInlineTarget, CellTextStyle, ColHeaderSortTarget, ContextCellTarget, ContextMenuState, GridContextMenuKind, GridDragOutcome,
     MultiGridAuxState, MultiGridCtx, MultiGridFrameState, MultiGridGeom, SelectionFastLookup, alt_row_fill, any_pointer_click_in,
     apply_pending_scroll_target, clamp_multi_scroll, compute_multi_geom, compute_multi_scrollbar_rects, compute_visible_range,
-    ensure_solid_scrollbar_style, format_cell_into_with_decimals, forward_frozen_wheel, initial_edit_text_for_cell, is_linked_region_broken,
-    is_multi_click_edit, link_border_color32, multi_text_style, paint_exclusion_corner_marker, paint_find_highlight, paint_linked_perimeter_edges,
-    paint_scrollbar_corner_cap, paint_selection_perimeter_overlay, prepare_grid_drag_and_autoscroll, record_meta_if_enabled,
-    record_meta_with_unclipped_if_enabled, render_ellipsized_text, set_grid_focus_active, table_display_decimals,
+    effective_column_display_decimals, ensure_solid_scrollbar_style, format_cell_into_with_decimals, forward_frozen_wheel,
+    initial_edit_text_for_cell, is_linked_region_broken, is_multi_click_edit, link_border_color32, multi_text_style, paint_exclusion_corner_marker,
+    paint_find_highlight, paint_linked_perimeter_edges, paint_scrollbar_corner_cap, paint_selection_perimeter_overlay,
+    prepare_grid_drag_and_autoscroll, record_meta_if_enabled, record_meta_with_unclipped_if_enabled, render_ellipsized_text, set_grid_focus_active,
+    table_display_decimals,
 };
 use super::shortcuts::{
     clear_x_clipboard_cache, copy_x_range_to_clipboard, first_linked_region_in_selection, handle_multi_keyboard_shortcuts,
@@ -613,9 +614,10 @@ fn render_single_multi_x_cell(
         return true;
     }
     let cell_opt = ds.archetype.x_or_time_cell(row, subcol);
+    let eff_decimals = effective_column_display_decimals(ds, true, 0, dbuf.table_decimals);
     dbuf.text_buf.clear();
     if let Some(c) = cell_opt {
-        format_cell_into_with_decimals(c, &app.locale_preset, dbuf.table_decimals, dbuf.text_buf);
+        format_cell_into_with_decimals(c, &app.locale_preset, eff_decimals, dbuf.text_buf);
     } else if dbuf.x_seq_readonly
         && subcol == 0
         && let TableArchetype::Xy(xy) = &ds.archetype
@@ -626,7 +628,7 @@ fn render_single_multi_x_cell(
             curvebook_doc::SequenceProgression::Arithmetic => *start + (row as f64) * (*step),
             curvebook_doc::SequenceProgression::Geometric => *start * step.powi(row as i32),
         };
-        format_cell_into_with_decimals(&Cell::number(seq_val), &app.locale_preset, dbuf.table_decimals, dbuf.text_buf);
+        format_cell_into_with_decimals(&Cell::number(seq_val), &app.locale_preset, eff_decimals, dbuf.text_buf);
     }
     let excluded = cell_opt.is_some_and(|c| c.excluded);
     let editable = !dbuf.blocked && !ds.frozen && !dbuf.x_seq_readonly;
@@ -797,15 +799,16 @@ fn render_single_multi_data_cell(
         return true;
     }
     let cell_opt = ds.archetype.data_cell(CellCoord::from(coord));
+    let eff_decimals = effective_column_display_decimals(ds, false, coord.col, dbuf.table_decimals);
     dbuf.text_buf.clear();
     if let Some(c) = cell_opt {
-        format_cell_into_with_decimals(c, &app.locale_preset, dbuf.table_decimals, dbuf.text_buf);
+        format_cell_into_with_decimals(c, &app.locale_preset, eff_decimals, dbuf.text_buf);
     }
     let mv_var =
         if dbuf.is_mv { if let TableArchetype::MultipleVariables(mv) = &ds.archetype { mv.variables.get(coord.col) } else { None } } else { None };
     let mv_is_calc = mv_var.is_some_and(|v| matches!(v.source, VariableSource::Calculated { .. }));
     let mv_is_cat_or_lbl = mv_var.is_some_and(|v| matches!(v.role, VariableRole::Categorical | VariableRole::Label));
-    let linked = if dbuf.has_links { linked_region_for_cell(ds, coord.row, coord.col) } else { None };
+    let linked = if dbuf.has_links { linked_region_for_cell_subcol(ds, coord.row, coord.col, coord.subcol) } else { None };
     let is_active = fstate.aux.selected_x_cell.is_none() && dbuf.sel.active == Some(coord);
     let is_selected = is_active || (fstate.aux.selected_x_cell.is_none() && dbuf.sel.contains(coord, cell.flat_data_col));
     let find_active = fstate.state.active_find_matches.as_ref().is_some_and(|h| h.active_cell == Some(coord));
@@ -1412,7 +1415,7 @@ fn dispatch_row_context_menu_click(ui: &Ui, wid: &str, d: &RowCtxDispatch<'_>, i
                     .map(|t| GridCellCoord::new(t.row, t.col, t.subcol))
                     .or_else(|| app.grid.active_cell_for_sheet(&ds.id));
                 if let Some(c) = start_coord
-                    && let Some(reg) = linked_region_for_cell(ds, c.row, c.col)
+                    && let Some(reg) = linked_region_for_cell_subcol(ds, c.row, c.col, c.subcol)
                 {
                     return Some(reg.clone());
                 }
@@ -1428,7 +1431,7 @@ fn dispatch_row_context_menu_click(ui: &Ui, wid: &str, d: &RowCtxDispatch<'_>, i
                     .or_else(|| app.grid.active_cell_for_sheet(&ds.id))
                     .or(Some(GridCellCoord::new(row, 0, 0)));
                 if let Some(c) = start_coord
-                    && let Some(reg) = linked_region_for_cell(ds, c.row, c.col)
+                    && let Some(reg) = linked_region_for_cell_subcol(ds, c.row, c.col, c.subcol)
                 {
                     return Some(reg.clone());
                 }
@@ -1726,7 +1729,7 @@ fn handle_grid_ctx_exclude(
         .map(|t| GridCellCoord::new(t.row, t.col, t.subcol))
         .or_else(|| app.grid.active_cell_for_sheet(&ds.id))
         .unwrap_or(GridCellCoord::new(row, 0, 0));
-    if let Some(reg) = linked_region_for_cell(ds, c.row, c.col) {
+    if let Some(reg) = linked_region_for_cell_subcol(ds, c.row, c.col, c.subcol) {
         return Some(reg.clone());
     }
     let was_ex = ds.archetype.data_cell(c.into()).is_some_and(|cell| cell.excluded);
@@ -1765,9 +1768,9 @@ fn handle_grid_ctx_cut(
     if ds.frozen {
         return None;
     }
-    let linked = resolve_grid_selection(app, ds)
-        .and_then(|sel| first_linked_region_in_selection(ds, &sel))
-        .or_else(|| app.grid.active_cell_for_sheet(&ds.id).and_then(|active| linked_region_for_cell(ds, active.row, active.col)));
+    let linked = resolve_grid_selection(app, ds).and_then(|sel| first_linked_region_in_selection(ds, &sel)).or_else(|| {
+        app.grid.active_cell_for_sheet(&ds.id).and_then(|active| linked_region_for_cell_subcol(ds, active.row, active.col, active.subcol))
+    });
     if let Some(reg) = linked {
         return Some(reg.clone());
     }

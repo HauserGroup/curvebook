@@ -7,7 +7,7 @@ use egui::{Id, Key, Ui};
 use serde_json::json;
 
 use crate::UiApp;
-use crate::grid_view::{data_set_subcolumn_count, linked_region_for_cell};
+use crate::grid_view::{data_set_subcolumn_count, linked_region_for_cell_subcol};
 
 use super::super::{PendingUiIntents, UiIntent};
 use super::GridInlineEditTarget;
@@ -192,7 +192,7 @@ fn handle_multi_clipboard_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &m
         }
         if !ds.frozen {
             if let Some(active) = app.grid.active_cell_for_sheet(&ds.id)
-                && let Some(reg) = linked_region_for_cell(ds, active.row, active.col)
+                && let Some(reg) = linked_region_for_cell_subcol(ds, active.row, active.col, active.subcol)
             {
                 open_link_popover(fstate.state, reg, mctx.locale);
                 ui.ctx().request_repaint();
@@ -210,8 +210,8 @@ fn handle_multi_clipboard_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &m
             _ => None,
         })
     });
-    let paste_key = paste_event_text.is_some()
-        || pressed_key_event_modifiers(ui, Key::V).is_some_and(|m| !m.shift && !m.alt && (m.command || m.mac_cmd || m.ctrl));
+    let edit_paste_combo = app.shortcuts.active_combo("edit.paste").unwrap_or("Cmd+V");
+    let paste_key = pressed_shortcut_matches_combo(ui, edit_paste_combo) || (paste_event_text.is_some() && edit_paste_combo == "Cmd+V");
     if paste_key {
         if let Some((xr0, _, xs0, _)) = fstate.aux.selected_x_bounds() {
             if let Some(clip) = paste_event_text.or_else(|| read_clipboard_text_for_x_paste(ui, app)) {
@@ -224,7 +224,7 @@ fn handle_multi_clipboard_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &m
         }
         let active_for_sheet = app.grid.active_cell_for_sheet(&ds.id);
         if let Some(active) = active_for_sheet
-            && let Some(reg) = linked_region_for_cell(ds, active.row, active.col)
+            && let Some(reg) = linked_region_for_cell_subcol(ds, active.row, active.col, active.subcol)
         {
             open_link_popover(fstate.state, reg, mctx.locale);
             ui.ctx().request_repaint();
@@ -236,22 +236,7 @@ fn handle_multi_clipboard_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &m
         });
         if let Some(clip) = x_fallback {
             let anchor = active_for_sheet.unwrap_or(GridCellCoord::new(0, 0, 0));
-            let dec = app.locale_preset.decimal_separator;
-            let delim = if dec == ',' && !clip.contains('\t') { if clip.contains(';') { ";" } else { "\t" } } else { "\t" };
-            let mut paste_params = json!({
-                "sheet_id": ds.id.as_str(),
-                "text": clip,
-                "start_row": anchor.row,
-                "start_col": anchor.col,
-                "start_subcol": anchor.subcol,
-                "decimal_separator": dec.to_string(),
-                "propagate_title_header": false,
-            });
-            if (clip.contains('\t') || dec == ',')
-                && let Some(obj) = paste_params.as_object_mut()
-            {
-                obj.insert(String::from("delimiter"), json!(delim));
-            }
+            let paste_params = crate::grid_view::build_grid_paste_params(&ds.id, &clip, anchor, &app.locale_preset);
             fstate.intents.push_engine("table.paste", paste_params);
             return true;
         }
@@ -395,24 +380,40 @@ pub fn resolve_grid_selection(app: &UiApp, ds: &DataSheet) -> Option<ResolvedGri
     (!ranges.is_empty()).then_some(ResolvedGridSelection::Ranges(ranges))
 }
 
+fn range_contains_coord(range: SheetCellRange, coord: CellCoord) -> bool {
+    let min_r = range.start.row.min(range.end.row);
+    let max_r = range.start.row.max(range.end.row);
+    let a_cs = (range.start.col, range.start.subcol);
+    let b_cs = (range.end.col, range.end.subcol);
+    let (min_cs, max_cs) = if a_cs <= b_cs { (a_cs, b_cs) } else { (b_cs, a_cs) };
+    let cs = (coord.col, coord.subcol);
+    coord.row >= min_r && coord.row <= max_r && cs >= min_cs && cs <= max_cs
+}
+
 fn range_overlaps_linked_region(range: SheetCellRange, reg: &curvebook_doc::LinkedDataRegion) -> bool {
+    if reg.is_empty_footprint() {
+        return false;
+    }
+    if let Some(coords) = &reg.owned_cells {
+        return coords.iter().any(|&c| range_contains_coord(range, c));
+    }
     let rr = reg.target_range;
-    let r_start = range.start.row.max(rr.start.row);
-    let r_end = range.end.row.min(rr.end.row);
+    let r_start = range.start.row.min(range.end.row).max(rr.start.row.min(rr.end.row));
+    let r_end = range.start.row.max(range.end.row).min(rr.start.row.max(rr.end.row));
     if r_start > r_end {
         return false;
     }
-    let cs_start = (range.start.col, range.start.subcol).max((rr.start.col, rr.start.subcol));
-    let cs_end = (range.end.col, range.end.subcol).min((rr.end.col, rr.end.subcol));
-    cs_start <= cs_end
+    let r_a = (range.start.col, range.start.subcol);
+    let r_b = (range.end.col, range.end.subcol);
+    let (r_cs_min, r_cs_max) = if r_a <= r_b { (r_a, r_b) } else { (r_b, r_a) };
+    let rr_a = (rr.start.col, rr.start.subcol);
+    let rr_b = (rr.end.col, rr.end.subcol);
+    let (rr_cs_min, rr_cs_max) = if rr_a <= rr_b { (rr_a, rr_b) } else { (rr_b, rr_a) };
+    r_cs_min.max(rr_cs_min) <= r_cs_max.min(rr_cs_max)
 }
 
 fn coord_in_linked_region(coord: GridCellCoord, reg: &curvebook_doc::LinkedDataRegion) -> bool {
-    let rr = reg.target_range;
-    coord.row >= rr.start.row
-        && coord.row <= rr.end.row
-        && (coord.col, coord.subcol) >= (rr.start.col, rr.start.subcol)
-        && (coord.col, coord.subcol) <= (rr.end.col, rr.end.subcol)
+    reg.owns_coord(CellCoord::from(coord))
 }
 
 /// O(regions) check for any linked region intersecting `selection` (`AUD-09-04`).
@@ -544,7 +545,7 @@ fn handle_multi_clear_and_edit_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstat
                 fstate.intents.push_ui("ui.table.openFormulaBar", json!({ "sheet_id": ds.id.as_str(), "col": c.col }));
                 return true;
             }
-            if let Some(reg) = linked_region_for_cell(ds, c.row, c.col) {
+            if let Some(reg) = linked_region_for_cell_subcol(ds, c.row, c.col, c.subcol) {
                 super::linked_regions::open_link_popover(fstate.state, reg, &app.locale);
                 ui.ctx().request_repaint();
                 return true;
@@ -577,7 +578,7 @@ fn handle_multi_clear_and_edit_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstat
                 return true;
             }
             if let Some(c) = app.grid.active_cell_for_sheet(&ds.id) {
-                if let Some(reg) = linked_region_for_cell(ds, c.row, c.col) {
+                if let Some(reg) = linked_region_for_cell_subcol(ds, c.row, c.col, c.subcol) {
                     open_link_popover(fstate.state, reg, mctx.locale);
                     ui.ctx().request_repaint();
                     return true;
@@ -593,14 +594,84 @@ fn handle_multi_clear_and_edit_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstat
     false
 }
 
-/// Platform-appropriate column selection shortcut (`I2.5`, `I2.2`):
-/// `Ctrl+Space` on Windows/Linux, and `Cmd+Alt+Space` on macOS (avoiding macOS-reserved `Ctrl+Space`).
+/// Platform-appropriate column selection shortcut (`I2.5`, `I2.2`, `CB-162`):
+/// `Ctrl+Space` on Windows/Linux, and `Ctrl+Alt+Space` on macOS (avoiding macOS-reserved
+/// `Ctrl+Space` input switching, `Opt+Cmd+Space` Finder search, and `Cmd+Space` Spotlight).
 #[must_use]
 pub(crate) const fn is_column_select_space_for_os(is_macos: bool, ctrl: bool, command: bool, alt: bool, shift: bool) -> bool {
     if shift {
         return false;
     }
-    if is_macos { command && alt && !ctrl } else { ctrl && !alt }
+    if is_macos { ctrl && alt && !command } else { ctrl && !alt }
+}
+
+fn parse_egui_key_token(token: &str) -> Option<Key> {
+    if token.len() == 1
+        && let Some(ch) = token.chars().next()
+    {
+        return Key::from_name(&ch.to_ascii_uppercase().to_string());
+    }
+    match token {
+        "Space" => Some(Key::Space),
+        "Enter" => Some(Key::Enter),
+        "Tab" => Some(Key::Tab),
+        "Escape" => Some(Key::Escape),
+        "Backspace" => Some(Key::Backspace),
+        "Delete" => Some(Key::Delete),
+        "Insert" => Some(Key::Insert),
+        "Home" => Some(Key::Home),
+        "End" => Some(Key::End),
+        "PageUp" => Some(Key::PageUp),
+        "PageDown" => Some(Key::PageDown),
+        "Up" => Some(Key::ArrowUp),
+        "Down" => Some(Key::ArrowDown),
+        "Left" => Some(Key::ArrowLeft),
+        "Right" => Some(Key::ArrowRight),
+        other => Key::from_name(other),
+    }
+}
+
+fn pressed_shortcut_matches_combo(ui: &Ui, combo: &str) -> bool {
+    let trimmed = combo.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut want_cmd = false;
+    let mut want_ctrl = false;
+    let mut want_alt = false;
+    let mut want_shift = false;
+    let mut key_tok: Option<&str> = None;
+    for tok in trimmed.split('+') {
+        match tok {
+            "Cmd" => want_cmd = true,
+            "Ctrl" => want_ctrl = true,
+            "Alt" => want_alt = true,
+            "Shift" => want_shift = true,
+            other => key_tok = Some(other),
+        }
+    }
+    let Some(target) = key_tok.and_then(parse_egui_key_token) else {
+        return false;
+    };
+    let Some(m) = pressed_key_event_modifiers(ui, target) else {
+        return false;
+    };
+    let is_macos = cfg!(target_os = "macos");
+    let cmd_ok = if want_cmd {
+        (m.command || m.mac_cmd || (!is_macos && m.ctrl)) && (!is_macos || want_ctrl || !m.ctrl)
+    } else if want_ctrl {
+        true
+    } else {
+        !m.command && !m.mac_cmd
+    };
+    let ctrl_ok = if want_ctrl {
+        m.ctrl && (!is_macos || !m.mac_cmd || want_cmd)
+    } else if want_cmd {
+        true
+    } else {
+        !m.ctrl
+    };
+    cmd_ok && ctrl_ok && m.alt == want_alt && m.shift == want_shift
 }
 
 pub(super) fn handle_multi_keyboard_shortcuts(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &mut MultiGridFrameState<'_>) {
@@ -627,12 +698,18 @@ pub(super) fn handle_multi_keyboard_shortcuts(ui: &mut Ui, mctx: &MultiGridCtx<'
         return;
     }
 
-    // I2.5: Row selection (`Shift+Space`) and column selection (`Ctrl+Space` on Windows/Linux, `Cmd+Alt+Space` on macOS).
-    if let Some(km) = pressed_key_event_modifiers(ui, Key::Space)
-        && geom.row_count > 0
-        && geom.total_flat_cols > 0
-    {
-        if km.shift && !km.ctrl && !km.command && !km.alt {
+    // I2.5 / CB-162: Row selection (`table.selectRow`, default `Shift+Space`) and column selection (`table.selectCol`).
+    if geom.row_count > 0 && geom.total_flat_cols > 0 {
+        let row_combo = app.shortcuts.active_combo("table.selectRow").unwrap_or("Shift+Space");
+        let col_default = if cfg!(target_os = "macos") { "Ctrl+Alt+Space" } else { "Ctrl+Space" };
+        let col_combo = app.shortcuts.active_combo("table.selectCol").unwrap_or(col_default);
+        let row_triggered = pressed_shortcut_matches_combo(ui, row_combo);
+        let col_triggered = !row_triggered
+            && (pressed_shortcut_matches_combo(ui, col_combo)
+                || (col_combo == col_default
+                    && pressed_key_event_modifiers(ui, Key::Space)
+                        .is_some_and(|km| is_column_select_space_for_os(cfg!(target_os = "macos"), km.ctrl, km.command, km.alt, km.shift))));
+        if row_triggered {
             let cur_row = fstate.aux.selected_x_cell.map(|(r, _)| r).or_else(|| active_for_sheet.map(|c| c.row)).unwrap_or(0);
             let data_cols = geom.total_flat_cols.saturating_sub(geom.x_subcols);
             if data_cols > 0
@@ -645,7 +722,7 @@ pub(super) fn handle_multi_keyboard_shortcuts(ui: &mut Ui, mctx: &MultiGridCtx<'
                 ui.ctx().request_repaint();
                 return;
             }
-        } else if is_column_select_space_for_os(cfg!(target_os = "macos"), km.ctrl, km.command, km.alt, km.shift) {
+        } else if col_triggered {
             let last_row = geom.row_count - 1;
             if let Some((_, xs)) = fstate.aux.selected_x_cell {
                 fstate.aux.set_single_x((0, xs));

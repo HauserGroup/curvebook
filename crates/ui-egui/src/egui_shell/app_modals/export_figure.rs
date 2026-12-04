@@ -393,10 +393,18 @@ fn render_export_body(
     let dpi_out = render_scrub_unit_field(ui, f64::from(ef.dpi), &mut state.export_dpi_spinner, dpi_cfg, tokens, meta);
     if let Some(dpi) = dpi_out.committed_value {
         let mut next = ef.clone();
-        next.dpi = dpi.clamp_or_lo(72.0, 2400.0).round() as u16;
+        let old_dpi = f64::from(ef.dpi.max(72));
+        let new_dpi = dpi.clamp_or_lo(72.0, 2400.0).round() as u16;
+        if ef.unit != "px" && new_dpi != ef.dpi {
+            let scale = f64::from(new_dpi) / old_dpi;
+            next.width_px = (f64::from(ef.width_px) * scale).round().clamp_or_lo(16.0, 9600.0) as u32;
+            next.height_px = (f64::from(ef.height_px) * scale).round().clamp_or_lo(16.0, 9600.0) as u32;
+        }
+        next.dpi = new_dpi;
         intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
     }
 
+    let aspect_ratio = ef.target_aspect_ratio(app.document(), sheet_id);
     ui.add_space(4.0);
     // Physical Dimension units + spinners (`px`, `mm`, `in`) + Journal presets (`85/114/174 mm`).
     ui.horizontal_wrapped(|ui| {
@@ -446,13 +454,35 @@ fn render_export_body(
             .clicked()
             {
                 let mut next = ef.clone();
-                next.width_px = ((mm / 25.4) * f64::from(ef.dpi.max(72))).round().clamp_or_lo(16.0, 9600.0) as u32;
+                let w_px = ((mm / 25.4) * f64::from(ef.dpi.max(72))).round().clamp_or_lo(16.0, 9600.0) as u32;
+                next.set_width_preserving_aspect(w_px, aspect_ratio);
                 intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
             }
         }
     });
 
     let dim_disabled_reason = is_vector.then_some("Vector formats (PDF/SVG/EMF) use sheet geometry instead of pixel dimensions");
+    let mut lock_aspect = ef.lock_aspect_ratio;
+    let lock_chk = ui.add_enabled(!is_vector, egui::Checkbox::new(&mut lock_aspect, "Lock aspect ratio"));
+    if let Some(reason) = dim_disabled_reason {
+        lock_chk.clone().on_disabled_hover_text(reason);
+    }
+    FormCtx::modal(ui, ctx.tokens, meta).record_response(
+        &lock_chk,
+        "export.lock_aspect_ratio",
+        "checkbox",
+        "Lock aspect ratio",
+        None,
+        Some(Value::Bool(lock_aspect)),
+        !is_vector,
+        dim_disabled_reason,
+    );
+    if lock_chk.changed() && !is_vector {
+        let mut next = ef.clone();
+        next.lock_aspect_ratio = !next.lock_aspect_ratio;
+        intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
+    }
+
     let dpi_f = f64::from(ef.dpi.max(72));
     let (w_display, h_display, dim_max) = match ef.unit.as_str() {
         "mm" => ((f64::from(ef.width_px) / dpi_f) * 25.4, (f64::from(ef.height_px) / dpi_f) * 25.4, 1000.0),
@@ -475,7 +505,7 @@ fn render_export_body(
             "in" => val * dpi_f,
             _ => val,
         };
-        next.width_px = px.round().clamp_or_lo(16.0, 9600.0) as u32;
+        next.set_width_preserving_aspect(px.round().clamp_or_lo(16.0, 9600.0) as u32, aspect_ratio);
         intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
     }
 
@@ -495,7 +525,7 @@ fn render_export_body(
             "in" => val * dpi_f,
             _ => val,
         };
-        next.height_px = px.round().clamp_or_lo(16.0, 9600.0) as u32;
+        next.set_height_preserving_aspect(px.round().clamp_or_lo(16.0, 9600.0) as u32, aspect_ratio);
         intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
     }
 

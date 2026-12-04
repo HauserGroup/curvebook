@@ -1,5 +1,7 @@
 //! Publication print spooling, scene geometry transforms, and render/export control handlers.
 
+use std::path::{Path, PathBuf};
+
 use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, StrokePaint};
 use curvebook_doc::{ErrorCode, ProjectDocument, SheetId};
 use curvebook_engine::services::{
@@ -8,6 +10,10 @@ use curvebook_engine::services::{
     parse_pdf_version, parse_tiff_compression, resolve_tidy_flag,
 };
 use curvebook_engine::{EngineError, Session};
+use curvebook_format::zip::ZipArchive;
+use curvebook_format::{
+    ArchiveManifest, FormatError, MAX_ARCHIVE_FILE_BYTES, ensure_existing_archive_not_newer, is_unpacked_project_dir, native_archive_zip_limits,
+};
 use curvebook_palette::Rgba8;
 use curvebook_pdf::{PdfColorSpace, PdfExportOptions, PdfVersion, render_pdf_pages};
 use curvebook_render::{MAX_CAPPED_RASTER_DIM_PX, TiffCompression};
@@ -151,11 +157,88 @@ pub(super) fn handle_render_svg(app: &UiApp, params: &Value) -> Result<Value, Co
     )
 }
 
+fn normalized_path_for_compare(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(canon_parent) = std::fs::canonicalize(parent)
+    {
+        return canon_parent.join(name);
+    }
+    path.to_path_buf()
+}
+
+fn guard_export_destination(session: &Session, raw_dest: &str, format_str: &str) -> Result<(), ControlCallError> {
+    let dest = Path::new(raw_dest);
+    let ext = dest.extension().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase);
+    let ext_matches = match (format_str, ext.as_deref()) {
+        ("tiff", Some("tiff" | "tif")) => true,
+        ("csv", Some("csv" | "txt")) => true,
+        ("tsv", Some("tsv" | "txt")) => true,
+        (fmt, Some(e)) => e == fmt,
+        (_, None) => false,
+    };
+    if !ext_matches {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            format!("export destination path '{}' extension does not match format '{format_str}'", dest.display()),
+        )
+        .into());
+    }
+    if let Some(active) = session.file_path()
+        && normalized_path_for_compare(dest) == normalized_path_for_compare(active)
+    {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            format!("export cannot overwrite active project file '{}' with '{format_str}' output", active.display()),
+        )
+        .into());
+    }
+    if dest.file_name().and_then(std::ffi::OsStr::to_str).is_some_and(|n| n.to_ascii_lowercase().ends_with(".curvebook.d"))
+        || is_unpacked_project_dir(dest)
+    {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            format!("export cannot overwrite native project directory '{}' with '{format_str}' output", dest.display()),
+        )
+        .into());
+    }
+    if matches!(ext.as_deref(), Some("curvebook" | "cbtemplate")) {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            format!("export cannot overwrite native archive path '{}' with '{format_str}' output", dest.display()),
+        )
+        .into());
+    }
+    match ensure_existing_archive_not_newer(dest) {
+        Ok(()) => {
+            if let Ok(Some(bytes)) = curvebook_platform::fs::read_regular_file_bytes_if_exists(dest, MAX_ARCHIVE_FILE_BYTES)
+                && let Ok(archive) = ZipArchive::from_bytes_with_limits(&bytes, native_archive_zip_limits())
+                && let Some(manifest_bytes) = archive.get("manifest.json")
+                && serde_json::from_slice::<ArchiveManifest>(manifest_bytes).is_ok()
+            {
+                return Err(EngineError::with_code(
+                    ErrorCode::BadInput,
+                    format!("export refused to overwrite existing CurveBook archive '{}' with '{format_str}' output", dest.display()),
+                )
+                .into());
+            }
+        }
+        Err(err @ FormatError::UnsupportedSchemaVersion { .. }) => {
+            return Err(EngineError::from(err).into());
+        }
+        Err(_) => {}
+    }
+    Ok(())
+}
+
 pub(super) fn handle_render_pdf(app: &UiApp, params: &Value) -> Result<Value, ControlCallError> {
     require_params_object_or_null(params, "render.pdf")?;
     let opt_path = opt_str_param(params, &["path"])?.map(str::trim).filter(|p| !p.is_empty());
     if let Some(path) = opt_path {
-        let _ = app.session().validate_host_write_path(path)?;
+        let resolved = app.session().validate_host_write_path(path)?;
+        guard_export_destination(app.session(), &resolved, "pdf")?;
     }
 
     let doc = app.document();
@@ -260,8 +343,13 @@ pub(super) fn handle_doc_export(app: &UiApp, params: &Value) -> Result<Value, Co
         opt_non_empty_str_param(params, &["format"])?.ok_or_else(|| ControlCallError::from("doc.export requires a non-empty string 'format'"))?;
     let format = DocumentExportFormat::parse(raw_format)?;
 
-    let validated_out_path =
-        opt_non_empty_str_param(params, &["path", "output_path"])?.map(|raw| app.session().validate_host_write_path(raw)).transpose()?;
+    let validated_out_path = opt_non_empty_str_param(params, &["path", "output_path"])?
+        .map(|raw| {
+            let resolved = app.session().validate_host_write_path(raw)?;
+            guard_export_destination(app.session(), &resolved, format.as_str())?;
+            Ok::<_, ControlCallError>(resolved)
+        })
+        .transpose()?;
 
     let opt_ttf_font = opt_non_empty_str_param(params, &["ttf_font"])?;
     if let Some(raw) = opt_ttf_font

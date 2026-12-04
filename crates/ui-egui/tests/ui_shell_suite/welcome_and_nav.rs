@@ -1081,13 +1081,19 @@ fn fa_sec13_11_live_egui_shell_enables_newcombe_wilson_when_odds_ratio_active() 
         .into_app();
     app.canvas_dialogs.open_edit_parameters(&app.document().clone(), &SheetId::from("res-cont"));
 
-    for (disable_ar, expect_enabled) in [(false, true), (true, false)] {
-        if disable_ar {
-            app.canvas_dialogs.edit_params.set_contingency_attributable_risk(false);
+    for (disable_ratios, expect_enabled) in [(false, true), (true, false)] {
+        if disable_ratios {
+            app.canvas_dialogs.edit_params.contingency_odds_ratio_checked = false;
+            app.canvas_dialogs.edit_params.contingency_relative_risk_checked = false;
+            if let Some(spec) = &mut app.canvas_dialogs.edit_params.draft
+                && let AnalysisKind::Contingency(cg) = &mut spec.kind
+            {
+                cg.compute_odds_and_risk_ratios = false;
+            }
         }
         let tree = inspect_ui_tree(&app, Some("dialog"), false);
         let node = tree.find_widget("edit.contingency.ci.newcombe_wilson").ok_or("missing edit.contingency.ci.newcombe_wilson")?;
-        assert_eq!(node.enabled, expect_enabled, "disable_ar={disable_ar}: {node:?}");
+        assert_eq!(node.enabled, expect_enabled, "disable_ratios={disable_ratios}: {node:?}");
         let mut intents = PendingUiIntents::new();
         intents.push(UiIntent::StatParams(StatParamsIntent::CycleContingencyCi { which: ContingencyCiTarget::AttributableRisk }));
         let batch = intents.commit_all_if_settled(&mut app, false);
