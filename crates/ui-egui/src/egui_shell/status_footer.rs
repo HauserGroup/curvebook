@@ -646,6 +646,12 @@ fn summarize_sheet_links(app: &UiApp, tokens: &Tokens) -> Option<LinkHealthSumma
 }
 
 fn link_border_color(region: &LinkedDataRegion, doc: &ProjectDocument, tokens: &Tokens) -> (Color32, &'static str) {
+    if region.provenance_summary.starts_with("[Conflict] ") {
+        return (tokens.link_red, "Refresh conflict");
+    }
+    if region.provenance_summary.starts_with("[Unavailable] ") {
+        return (tokens.link_red, "Upstream unavailable");
+    }
     if let Some(up_id) = region.spec.source.upstream_sheet_id() {
         if let Some(rs) = doc.result_sheet(up_id)
             && matches!(rs.status, ResultStatus::Failed { .. })
@@ -665,25 +671,33 @@ fn link_border_color(region: &LinkedDataRegion, doc: &ProjectDocument, tokens: &
 }
 
 fn build_data_links_summary(doc: &ProjectDocument, ds: &DataSheet, tokens: &Tokens) -> LinkHealthSummary {
+    let mut has_conflict = false;
     let mut has_broken = false;
     let mut has_green = false;
     let mut has_blue = false;
     let mut has_red = false;
+    let mut conflict_count = 0usize;
     let mut broken_count = 0usize;
     let mut upstream_links = Vec::with_capacity(ds.linked_regions.len());
 
     for reg in &ds.linked_regions {
         let (clr, status_lbl) = link_border_color(reg, doc, tokens);
-        let broken = crate::egui_shell::data_grid::is_linked_region_broken(doc, reg);
-        if broken {
-            has_broken = true;
-            broken_count += 1;
-        } else if clr == tokens.link_green {
-            has_green = true;
-        } else if clr == tokens.link_blue {
-            has_blue = true;
-        } else if clr == tokens.link_red {
-            has_red = true;
+        let issue = crate::egui_shell::data_grid::linked_region_issue(doc, reg);
+        match issue {
+            Some(crate::egui_shell::data_grid::LinkedRegionIssue::Conflict) => {
+                has_conflict = true;
+                has_broken = true;
+                conflict_count += 1;
+                broken_count += 1;
+            }
+            Some(crate::egui_shell::data_grid::LinkedRegionIssue::Broken) => {
+                has_broken = true;
+                broken_count += 1;
+            }
+            None if clr == tokens.link_green => has_green = true,
+            None if clr == tokens.link_blue => has_blue = true,
+            None if clr == tokens.link_red => has_red = true,
+            None => {}
         }
         let up_id = reg.spec.source.upstream_sheet_id().cloned();
         let up_label = up_id.as_ref().and_then(|sid| doc_sheet_title(doc, sid)).map_or_else(|| reg.provenance_summary.clone(), str::to_owned);
@@ -702,7 +716,15 @@ fn build_data_links_summary(doc: &ProjectDocument, ds: &DataSheet, tokens: &Toke
     let n = ds.linked_regions.len();
     let badge_text = if n == 1 {
         let first = upstream_links.first().map_or("Link", |(t, _, _, _)| t.as_str());
-        if has_broken { format!("Broken: {first}") } else { format!("🔗 {first}") }
+        if has_conflict {
+            format!("Conflict: {first}")
+        } else if has_broken {
+            format!("Broken: {first}")
+        } else {
+            format!("🔗 {first}")
+        }
+    } else if has_conflict {
+        format!("Conflict: {conflict_count}/{n} links")
     } else if has_broken {
         format!("Broken: {broken_count}/{n} links")
     } else {

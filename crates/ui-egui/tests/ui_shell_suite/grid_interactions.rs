@@ -3626,3 +3626,98 @@ fn cb125_cb126_period_no_tab_paste_delimiter_and_typed_vs_pasted_locale_parity()
     }
     Ok(())
 }
+
+#[test]
+fn cb162_cb168_registered_row_col_select_and_rebindable_edit_paste_preserve_paste_special() -> TestRes {
+    // CB-162: table.selectRow & table.selectCol are registered in ShortcutRegistry with zero conflicts.
+    let (mut app, col_sid) = seed_column_app(
+        &[("A", &[1.0, 2.0, 3.0]), ("B", &[4.0, 5.0, 6.0])],
+        ColumnDesignHint::UnpairedReplicates,
+    );
+    assert_eq!(app.shortcuts.active_combo("table.selectRow"), Some("Shift+Space"));
+    assert!(app.shortcuts.active_combo("table.selectCol").is_some());
+    assert_eq!(app.shortcuts.active_combo("edit.paste"), Some("Cmd+V"));
+    assert_eq!(app.shortcuts.active_combo("table.paste"), Some("Cmd+Shift+V"));
+
+    // CB-168: Rebinding `edit.paste` to `Cmd+Alt+V` moves grid paste away from `Cmd+V` while preserving Paste Special (`Cmd+Shift+V`) and textbox paste.
+    let stub = Arc::new(StubPlatformClipboardAdapter::new());
+    stub.seed_text("99.5");
+    app.set_clipboard_adapter(stub);
+    app.shortcuts.set_shortcut("edit.paste", "Cmd+Alt+V").map_err(err_s)?;
+    app.grid.select_single_sync(GridCellCoord::new(0, 0, 0));
+
+    let unbound_v = key_down(&mut app, "v", cmd_key())?;
+    assert_ne!(unbound_v.action, "shortcut:table.paste", "rebound edit.paste must no longer fire on old Cmd+V");
+    assert_eq!(cell_number(ds(&app, col_sid.as_str())?, 0, 0), Some(1.0));
+
+    let rebound_mods = KeyModifiers { meta: true, alt: true, ..Default::default() };
+    assert_eq!(key_down(&mut app, "v", rebound_mods)?.action, "shortcut:table.paste");
+    assert_eq!(cell_number(ds(&app, col_sid.as_str())?, 0, 0), Some(99.5));
+
+    // Paste Special (`Cmd+Shift+V` -> `table.paste`) remains bound and distinct.
+    let paste_special = key_down(&mut app, "v", KeyModifiers { meta: true, shift: true, ..Default::default() })?;
+    assert_eq!(paste_special.command_id.as_deref(), Some("table.paste"));
+    assert!(app.grid.import.open && !app.grid.import.is_live_link);
+    Ok(())
+}
+
+#[test]
+fn cb164_cb165_sparse_linked_region_editability_and_blocked_refresh_conflict_status() -> TestRes {
+    use curvebook_doc::{ImportLinkSpec, LinkSource, LinkedDataRegion, SheetCellRange};
+    use curvebook_ui_egui::egui_shell::data_grid::{
+        ResolvedGridSelection, first_linked_region_in_selection,
+    };
+    use curvebook_ui_egui::grid_view::linked_region_for_cell_subcol;
+
+    let mut doc = ProjectDocument::new("Sparse Conflict Link").map_err(err_s)?;
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 4).map_err(err_s)?;
+    for r in 0..4 {
+        xy.x_cells[r][0] = Cell::number((r + 1) as f64);
+    }
+    let mut ds_target = DataSheet::new("ds-target", "Target", TableArchetype::Xy(xy)).map_err(err_s)?;
+    let reg = LinkedDataRegion {
+        id: String::from("lnk-sparse"),
+        spec: ImportLinkSpec {
+            source: LinkSource::Clipboard,
+            filter: Default::default(),
+            placement: Default::default(),
+        },
+        target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(3, 0, 1)),
+        provenance_summary: String::from("[Conflict] Linked from src"),
+        owned_cells: Some(vec![CellCoord::new(0, 0, 0), CellCoord::new(2, 0, 0)]),
+    };
+    ds_target.add_linked_region(reg).map_err(err_s)?;
+    doc.add_data_sheet(ds_target).map_err(err_s)?;
+
+    let ds_ref = doc.data_sheet(&SheetId::new("ds-target")).ok_or("ds-target")?;
+    // CB-164: Only explicitly owned sparse coordinates `(0,0,0)` and `(2,0,0)` are locked; gaps `(1,0,0)` and subcol `(0,0,1)` are editable!
+    assert!(linked_region_for_cell_subcol(ds_ref, 0, 0, 0).is_some());
+    assert!(linked_region_for_cell_subcol(ds_ref, 2, 0, 0).is_some());
+    assert!(linked_region_for_cell_subcol(ds_ref, 1, 0, 0).is_none(), "sparse unowned row gap must stay editable");
+    assert!(linked_region_for_cell_subcol(ds_ref, 0, 0, 1).is_none(), "unowned subcolumn must stay editable");
+    assert!(
+        first_linked_region_in_selection(ds_ref, &ResolvedGridSelection::Discontiguous(vec![GridCellCoord::new(1, 0, 0)])).is_none(),
+        "selection on unowned gap must not hit link"
+    );
+    assert!(
+        first_linked_region_in_selection(
+            ds_ref,
+            &ResolvedGridSelection::Ranges(vec![SheetCellRange::new(CellCoord::new(1, 0, 1), CellCoord::new(3, 0, 1))]),
+        )
+        .is_none(),
+        "range in unowned subcolumn must not hit sparse link"
+    );
+
+    // CB-165: Blocked refresh `[Conflict] ` surfaces Conflict status in provenance strip chip & popover.
+    let mut app = new_shell_app(doc);
+    app.sync_views();
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+    driver.run_settled();
+    let chip = driver.frame_meta().find_by_widget_id("grid.link_badge.0").cloned().ok_or("grid.link_badge.0")?;
+    assert!(chip.label.contains("Conflict"), "link badge must surface Conflict state, got `{}`", chip.label);
+    driver.click_widget_id("grid.link_badge.0")?;
+    let pop = driver.state().app.document();
+    let _ = pop;
+    assert!(driver.frame_meta().find_by_widget_id("grid.link_popover.panel").is_some(), "clicking conflict badge opens popover");
+    Ok(())
+}

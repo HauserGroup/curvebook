@@ -2273,16 +2273,6 @@ fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifie
         return Ok(out);
     }
 
-    if !text_focused
-        && (modifiers.meta || modifiers.ctrl)
-        && !modifiers.shift
-        && !modifiers.alt
-        && trimmed.eq_ignore_ascii_case("v")
-        && let Some(out) = try_handle_workspace_paste_shortcut(app)?
-    {
-        return Ok(out);
-    }
-
     if let Some(fid) = app.focus_widget_id.clone()
         && is_text_widget_id(&fid)
         && let Some(out) = handle_textbox_key(app, metrics, &fid, key, modifiers)?
@@ -2342,6 +2332,30 @@ fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &str, modifie
             // has focus; otherwise skip this candidate and keep trying the others (`R0.36`).
             if !text_focused && let Some(out) = toggle_exclude_active_grid_cells(app)? {
                 return Ok(out);
+            }
+            continue;
+        }
+        if app.shortcuts.handle_key_combo_for_context(&candidate, on_result_sheet).is_some_and(|m| m.command_id == "edit.paste") {
+            if !text_focused && let Some(out) = try_handle_workspace_paste_shortcut(app)? {
+                return Ok(out);
+            }
+            continue;
+        }
+        if app.shortcuts.handle_key_combo_for_context(&candidate, on_result_sheet).is_some_and(|m| m.command_id == "table.paste") {
+            if !text_focused {
+                let target_id = crate::control_io::host_routing::resolve_data_sheet_id(app.document());
+                let res = crate::control_io::host_routing::open_host_dialog(
+                    app,
+                    crate::control_io::host_routing::HostDialogOpener::ImportWizardPaste,
+                    target_id.as_ref().map(SheetId::as_str),
+                    None,
+                )?;
+                return Ok(UiEventOutcome {
+                    handled: true,
+                    action: String::from("shortcut:table.paste"),
+                    command_id: Some(String::from("table.paste")),
+                    command_result: Some(res),
+                });
             }
             continue;
         }

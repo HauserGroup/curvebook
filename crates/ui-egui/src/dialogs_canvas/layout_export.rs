@@ -293,7 +293,7 @@ impl ExportFigureState {
 
     /// Update `width_px` and, when `lock_aspect_ratio` is active, proportionally scale `height_px`.
     pub fn set_width_preserving_aspect(&mut self, width_px: u32, aspect_ratio: f64) {
-        let w = width_px.clamp(16, 9600);
+        let w = f64::from(width_px).clamp_or_lo(16.0, 9600.0) as u32;
         self.width_px = w;
         if self.lock_aspect_ratio && aspect_ratio.is_finite() && aspect_ratio > 0.0 {
             self.height_px = (f64::from(w) / aspect_ratio).round().clamp_or_lo(16.0, 9600.0) as u32;
@@ -302,7 +302,7 @@ impl ExportFigureState {
 
     /// Update `height_px` and, when `lock_aspect_ratio` is active, proportionally scale `width_px`.
     pub fn set_height_preserving_aspect(&mut self, height_px: u32, aspect_ratio: f64) {
-        let h = height_px.clamp(16, 9600);
+        let h = f64::from(height_px).clamp_or_lo(16.0, 9600.0) as u32;
         self.height_px = h;
         if self.lock_aspect_ratio && aspect_ratio.is_finite() && aspect_ratio > 0.0 {
             self.width_px = (f64::from(h) * aspect_ratio).round().clamp_or_lo(16.0, 9600.0) as u32;

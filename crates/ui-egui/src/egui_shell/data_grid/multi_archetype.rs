@@ -11,7 +11,7 @@ use egui::{Align, Color32, FontId, Id, Rect, Response, Sense, Stroke, StrokeKind
 use serde_json::json;
 
 use crate::UiApp;
-use crate::grid_view::linked_region_for_cell;
+use crate::grid_view::linked_region_for_cell_subcol;
 use crate::i18n::tr;
 use crate::inspect::ZLayer;
 
@@ -805,7 +805,7 @@ fn render_single_multi_data_cell(
         if dbuf.is_mv { if let TableArchetype::MultipleVariables(mv) = &ds.archetype { mv.variables.get(coord.col) } else { None } } else { None };
     let mv_is_calc = mv_var.is_some_and(|v| matches!(v.source, VariableSource::Calculated { .. }));
     let mv_is_cat_or_lbl = mv_var.is_some_and(|v| matches!(v.role, VariableRole::Categorical | VariableRole::Label));
-    let linked = if dbuf.has_links { linked_region_for_cell(ds, coord.row, coord.col) } else { None };
+    let linked = if dbuf.has_links { linked_region_for_cell_subcol(ds, coord.row, coord.col, coord.subcol) } else { None };
     let is_active = fstate.aux.selected_x_cell.is_none() && dbuf.sel.active == Some(coord);
     let is_selected = is_active || (fstate.aux.selected_x_cell.is_none() && dbuf.sel.contains(coord, cell.flat_data_col));
     let find_active = fstate.state.active_find_matches.as_ref().is_some_and(|h| h.active_cell == Some(coord));
@@ -1412,7 +1412,7 @@ fn dispatch_row_context_menu_click(ui: &Ui, wid: &str, d: &RowCtxDispatch<'_>, i
                     .map(|t| GridCellCoord::new(t.row, t.col, t.subcol))
                     .or_else(|| app.grid.active_cell_for_sheet(&ds.id));
                 if let Some(c) = start_coord
-                    && let Some(reg) = linked_region_for_cell(ds, c.row, c.col)
+                    && let Some(reg) = linked_region_for_cell_subcol(ds, c.row, c.col, c.subcol)
                 {
                     return Some(reg.clone());
                 }
@@ -1428,7 +1428,7 @@ fn dispatch_row_context_menu_click(ui: &Ui, wid: &str, d: &RowCtxDispatch<'_>, i
                     .or_else(|| app.grid.active_cell_for_sheet(&ds.id))
                     .or(Some(GridCellCoord::new(row, 0, 0)));
                 if let Some(c) = start_coord
-                    && let Some(reg) = linked_region_for_cell(ds, c.row, c.col)
+                    && let Some(reg) = linked_region_for_cell_subcol(ds, c.row, c.col, c.subcol)
                 {
                     return Some(reg.clone());
                 }
@@ -1726,7 +1726,7 @@ fn handle_grid_ctx_exclude(
         .map(|t| GridCellCoord::new(t.row, t.col, t.subcol))
         .or_else(|| app.grid.active_cell_for_sheet(&ds.id))
         .unwrap_or(GridCellCoord::new(row, 0, 0));
-    if let Some(reg) = linked_region_for_cell(ds, c.row, c.col) {
+    if let Some(reg) = linked_region_for_cell_subcol(ds, c.row, c.col, c.subcol) {
         return Some(reg.clone());
     }
     let was_ex = ds.archetype.data_cell(c.into()).is_some_and(|cell| cell.excluded);
@@ -1767,7 +1767,7 @@ fn handle_grid_ctx_cut(
     }
     let linked = resolve_grid_selection(app, ds)
         .and_then(|sel| first_linked_region_in_selection(ds, &sel))
-        .or_else(|| app.grid.active_cell_for_sheet(&ds.id).and_then(|active| linked_region_for_cell(ds, active.row, active.col)));
+        .or_else(|| app.grid.active_cell_for_sheet(&ds.id).and_then(|active| linked_region_for_cell_subcol(ds, active.row, active.col, active.subcol)));
     if let Some(reg) = linked {
         return Some(reg.clone());
     }

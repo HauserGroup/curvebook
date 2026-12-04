@@ -866,11 +866,29 @@ pub(super) struct LinkedEdgePaint<'a> {
     pub(super) broken: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::egui_shell) enum LinkedRegionIssue {
+    Conflict,
+    Broken,
+}
+
+#[must_use]
+pub(in crate::egui_shell) fn linked_region_issue(doc: &ProjectDocument, reg: &LinkedDataRegion) -> Option<LinkedRegionIssue> {
+    if reg.provenance_summary.starts_with("[Conflict] ") {
+        return Some(LinkedRegionIssue::Conflict);
+    }
+    if reg.provenance_summary.starts_with("[Unavailable] ") {
+        return Some(LinkedRegionIssue::Broken);
+    }
+    let broken_upstream = reg.spec.source.upstream_sheet_id().is_some_and(|up_id| {
+        doc.sheet_section(up_id).is_none() || doc.result_sheet(up_id).is_some_and(|rs| matches!(rs.status, ResultStatus::Failed { .. }))
+    });
+    broken_upstream.then_some(LinkedRegionIssue::Broken)
+}
+
 #[must_use]
 pub(in crate::egui_shell) fn is_linked_region_broken(doc: &ProjectDocument, reg: &LinkedDataRegion) -> bool {
-    reg.spec.source.upstream_sheet_id().is_some_and(|up_id| {
-        doc.sheet_section(up_id).is_none() || doc.result_sheet(up_id).is_some_and(|rs| matches!(rs.status, ResultStatus::Failed { .. }))
-    })
+    linked_region_issue(doc, reg).is_some()
 }
 
 pub(super) fn paint_broken_link_glyph(painter: &egui::Painter, rect: Rect, color: Color32) {
@@ -933,12 +951,37 @@ pub(super) fn paint_linked_perimeter_edges(ui: &Ui, cell_rect: Rect, clipped: Re
     let painter = ui.painter().with_clip_rect(clipped);
     let last_sub = if coord.col == r.end.col { r.end.subcol.min(subs_per_col.saturating_sub(1)) } else { subs_per_col.saturating_sub(1) };
 
+    let (on_top, on_bottom, on_left, on_right, is_anchor) = if reg.owned_cells.is_some() {
+        let c = curvebook_doc::CellCoord::from(coord);
+        let top = c.row == 0 || !reg.owns_coord(curvebook_doc::CellCoord::new(c.row - 1, c.col, c.subcol));
+        let bottom = !reg.owns_coord(curvebook_doc::CellCoord::new(c.row + 1, c.col, c.subcol));
+        let left = if c.subcol > 0 {
+            !reg.owns_coord(curvebook_doc::CellCoord::new(c.row, c.col, c.subcol - 1))
+        } else {
+            c.col == r.start.col
+        };
+        let right = if c.subcol + 1 < subs_per_col {
+            !reg.owns_coord(curvebook_doc::CellCoord::new(c.row, c.col, c.subcol + 1))
+        } else {
+            c.col == r.end.col || c.subcol == last_sub
+        };
+        (top, bottom, left, right, top && left)
+    } else {
+        (
+            coord.row == r.start.row,
+            coord.row == r.end.row,
+            coord.col == r.start.col && coord.subcol == r.start.subcol,
+            coord.col == r.end.col && coord.subcol == last_sub,
+            coord.row == r.start.row && coord.col == r.start.col && coord.subcol == r.start.subcol,
+        )
+    };
+
     if broken {
         let stroke = Stroke::new(2.0, color);
-        if coord.row == r.start.row {
+        if on_top {
             paint_dashed_segment(&painter, pos2(cell_rect.left(), cell_rect.top() + 1.0), pos2(cell_rect.right(), cell_rect.top() + 1.0), stroke);
         }
-        if coord.row == r.end.row {
+        if on_bottom {
             paint_dashed_segment(
                 &painter,
                 pos2(cell_rect.left(), cell_rect.bottom() - 1.0),
@@ -946,37 +989,32 @@ pub(super) fn paint_linked_perimeter_edges(ui: &Ui, cell_rect: Rect, clipped: Re
                 stroke,
             );
         }
-        if coord.col == r.start.col && coord.subcol == r.start.subcol {
+        if on_left {
             paint_dashed_segment(&painter, pos2(cell_rect.left() + 1.0, cell_rect.top()), pos2(cell_rect.left() + 1.0, cell_rect.bottom()), stroke);
         }
-        if coord.col == r.end.col && coord.subcol == last_sub {
+        if on_right {
             paint_dashed_segment(&painter, pos2(cell_rect.right() - 1.0, cell_rect.top()), pos2(cell_rect.right() - 1.0, cell_rect.bottom()), stroke);
         }
-        if coord.row == r.start.row
-            && coord.col == r.start.col
-            && coord.subcol == r.start.subcol
-            && clipped.width() >= 14.0
-            && clipped.height() >= 14.0
-        {
+        if is_anchor && clipped.width() >= 14.0 && clipped.height() >= 14.0 {
             paint_broken_link_glyph(&painter, Rect::from_min_size(cell_rect.min + vec2(2.0, 2.0), vec2(10.0, 10.0)), color);
         }
         return;
     }
 
-    if coord.row == r.start.row {
+    if on_top {
         painter.rect_filled(Rect::from_min_size(cell_rect.min, vec2(cell_rect.width(), 2.0)), CornerRadius::ZERO, color);
     }
-    if coord.row == r.end.row {
+    if on_bottom {
         painter.rect_filled(
             Rect::from_min_size(pos2(cell_rect.left(), cell_rect.bottom() - 2.0), vec2(cell_rect.width(), 2.0)),
             CornerRadius::ZERO,
             color,
         );
     }
-    if coord.col == r.start.col && coord.subcol == r.start.subcol {
+    if on_left {
         painter.rect_filled(Rect::from_min_size(cell_rect.min, vec2(2.0, cell_rect.height())), CornerRadius::ZERO, color);
     }
-    if coord.col == r.end.col && coord.subcol == last_sub {
+    if on_right {
         painter.rect_filled(
             Rect::from_min_size(pos2(cell_rect.right() - 2.0, cell_rect.top()), vec2(2.0, cell_rect.height())),
             CornerRadius::ZERO,
