@@ -1,0 +1,51 @@
+# Dependency policy for the search loader (`cargo deny check` in loader/). Same licence allowlist
+# and sources as the root deny.toml; the root's Linux accessibility advisory ignores do not apply
+# here. xtask telemetry only reads the root Cargo.lock, so the HTTP and telemetry crates it bans
+# are banned here directly.
+
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+ignore = []
+
+[licenses]
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+  "CC0-1.0",
+]
+confidence-threshold = 0.8
+unused-allowed-license = "allow"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+deny = [
+  { name = "chrono" },
+  { name = "reqwest" },
+  { name = "ureq" },
+  { name = "hyper" },
+  { name = "surf" },
+  { name = "isahc" },
+  { name = "curl" },
+  { name = "attohttpc" },
+  { name = "minreq" },
+  { name = "awc" },
+  { name = "rama" },
+  { name = "sentry" },
+  { name = "opentelemetry" },
+  { name = "tracing-opentelemetry" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
