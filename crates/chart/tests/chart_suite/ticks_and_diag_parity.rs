@@ -814,3 +814,101 @@ fn dendrogram_column_fallback_param_corr_large_square_and_pca_biplot_meta() -> T
     assert!(plain_texts(&sc_pca).iter().any(|t| t == "Ungrouped"), "missing-group points must appear as Ungrouped in legend");
     Ok(())
 }
+
+#[test]
+fn cb_128_cb_129_cb_130_qq_parity_forest_ratio_log10_intercept_and_diagnostic_titles() -> TestResult {
+    // 1. CB-128 + CB-130: Column table Normal Q-Q keeps exact Blom z-score X positions before and after
+    //    DescriptiveStats runs, and diagnostic plots from Column tables populate X-axis titles when empty.
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 9)?;
+    col.data_sets[0].title = String::from("Ctrl");
+    col.data_sets[1].title = String::from("Trt");
+    for (r, v) in [1.0, 2.1, 3.5, 3.5, 4.0, 5.2, 7.9, 12.0, 100.0].into_iter().enumerate() {
+        col.data_sets[0].cells[r][0] = Cell::number(v);
+        col.data_sets[1].cells[r][0] = Cell::number(v + 2.0);
+    }
+    let ds = DataSheet::new(SheetId::new("col-qq-128"), "QQ Parity", TableArchetype::Column(col))?;
+    let mut gs_qq = GraphSheet::new_uninitialized_for_data(SheetId::new("g-qq-128"), &ds)?;
+    gs_qq.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::NormalQqPlot);
+    // Column table starts with empty x_axis.title -> CB-130 must populate "Theoretical Normal Quantiles".
+    gs_qq.spec.x_axis.title.clear();
+    let mut doc_raw = ProjectDocument::default();
+    doc_raw.add_data_sheet(ds.clone())?;
+    doc_raw.add_graph_sheet(gs_qq.clone())?;
+    let sc_raw = compile_graph(&gs_qq, &doc_raw)?;
+    let raw_xs: Vec<f64> = sc_raw.plotted_points.iter().map(|p| p.center_pt.x).collect();
+    assert!(
+        plain_texts(&sc_raw).iter().any(|t| t == "Theoretical Normal Quantiles"),
+        "Column NormalQqPlot must emit default X axis title: {:?}",
+        plain_texts(&sc_raw)
+    );
+
+    let desc_spec = AnalysisSpec::new(SheetId::new("res-desc-128"), ds.id.clone(), AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))?;
+    let desc_res = run_descriptive_analysis(&ds, &desc_spec, &DescriptiveSpec::default())?;
+    let mut doc_desc = doc_raw;
+    doc_desc.add_result_sheet(desc_res)?;
+    let sc_desc = compile_graph(&gs_qq, &doc_desc)?;
+    let desc_xs: Vec<f64> = sc_desc.plotted_points.iter().map(|p| p.center_pt.x).collect();
+    assert_eq!(raw_xs.len(), desc_xs.len());
+    for (x0, x1) in raw_xs.iter().zip(desc_xs.iter()) {
+        assert!((x0 - x1).abs() < 1e-6, "CB-128 Q-Q x position drifted after DescriptiveStats: raw={x0} vs desc={x1}");
+    }
+
+    // CB-130: ROC and BlandAltman from Column table also populate X-axis titles when empty.
+    for (kind, expected_x) in [
+        (DiagnosticPlotKind::RocCurve, "1 - Specificity (FPR)"),
+        (DiagnosticPlotKind::BlandAltman, "Average of Methods"),
+    ] {
+        let mut gs_d = GraphSheet::new_uninitialized_for_data(SheetId::new("g-diag-title"), &ds)?;
+        gs_d.spec.kind = GraphKind::Diagnostic(kind);
+        gs_d.spec.x_axis.title.clear();
+        let sc_d = compile_graph(&gs_d, &doc_desc)?;
+        let ts = plain_texts(&sc_d);
+        assert!(ts.iter().any(|t| t == expected_x), "{kind:?} missing X title '{expected_x}': {ts:?}");
+    }
+
+    // 2. CB-129 + CB-130: Forest plot from logistic GLM defaults X scale to Log10, omits "(Intercept)",
+    //    places null line at 1.0, and never shows placeholder "X" / "Y" titles.
+    let spec_glm = AnalysisSpec::new(
+        SheetId::new("res-glm"),
+        ds.id.clone(),
+        AnalysisKind::GeneralizedLinearModel(curvebook_doc::GlmSpec {
+            family: curvebook_doc::GlmFamily::Logistic,
+            ..curvebook_doc::GlmSpec::default()
+        }),
+    )?;
+    let mut res_glm = ResultSheet::new(spec_glm)?;
+    res_glm.status = ResultStatus::UpToDate;
+    let tab = ResultTab {
+        id: String::from("params"),
+        title: String::from("Parameters"),
+        column_headers: vec![String::from("Estimate (OR)"), String::from("95% CI (OR)")],
+        row_labels: vec![String::from("(Intercept)"), String::from("Dose")],
+        rows: vec![
+            vec![
+                ResultCell::Number { value: 0.0055, prefix: None, units: None },
+                ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(0.001), upper: curvebook_doc::CiBound::Finite(0.03) },
+            ],
+            vec![
+                ResultCell::Number { value: 2.0, prefix: None, units: None },
+                ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(1.1), upper: curvebook_doc::CiBound::Finite(3.6) },
+            ],
+        ],
+        footnotes: Vec::new(),
+        kind: ResultTabKind::ParametersAndConfidenceIntervals,
+    };
+    res_glm.tabs.push(tab);
+    let mut doc_f = ProjectDocument::default();
+    doc_f.add_data_sheet(ds.clone())?;
+    doc_f.add_result_sheet(res_glm)?;
+    let gs_f = diag_graph_for_result("g-forest", &ds, SheetId::new("res-glm"), DiagnosticPlotKind::ForestPlot)?;
+    let sc_f = compile_graph(&gs_f, &doc_f)?;
+    let f_texts = plain_texts(&sc_f);
+    assert!(!f_texts.iter().any(|t| t == "(Intercept)"), "logistic forest plot must omit (Intercept) by default: {f_texts:?}");
+    assert!(f_texts.iter().any(|t| t == "Dose"), "covariate Dose must appear: {f_texts:?}");
+    assert!(!f_texts.iter().any(|t| t == "X" || t == "Y"), "forest plot must not show placeholder X/Y titles: {f_texts:?}");
+    assert!(f_texts.iter().any(|t| t == "Effect Ratio (95% CI)"), "expected ratio title: {f_texts:?}");
+    assert!(f_texts.iter().any(|t| t == "2.00 [1.10, 3.60]"), "expected Dose CI label: {f_texts:?}");
+    assert!(!f_texts.iter().any(|t| t.contains("0.01")), "Intercept CI label must be omitted: {f_texts:?}");
+    assert!(f_texts.iter().any(|t| t == "1"), "Log10 forest axis should include tick '1': {f_texts:?}");
+    Ok(())
+}

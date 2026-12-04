@@ -2614,3 +2614,36 @@ fn cb_062_cb_123_layout_orientation_swap_and_missing_tab_omission() {
         "missing bootstrap-ci tab must NOT show ordinary t-test table in layout: {after_texts:?}"
     );
 }
+
+#[test]
+fn cb_131_engine_rejects_reversed_and_overlapping_broken_axis_segments() {
+    let mut xy = curvebook_doc::XyTable::new(curvebook_doc::SubcolumnMode::Single, 1, 3).unwrap();
+    for (r, (xv, yv)) in [(1.0, 2.0), (2.0, 500.0), (3.0, 1050.0)].into_iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(xv);
+        xy.data_sets[0].cells[r][0] = Cell::number(yv);
+    }
+    let ds = DataSheet::new(SheetId::new("xy-brk"), "Broken", TableArchetype::Xy(xy)).unwrap();
+    let mut session = session_with("CB-131 Broken Axis", vec![ds]);
+    run_cmds(&mut session, &[("graph.create", json!({ "sheet_id": "g-brk", "data_sheet_id": "xy-brk", "kind": "xy" }))]);
+
+    for (min0, max0, min1, max1) in [(990.0, 1110.0, 0.0, 12.0), (0.0, 12.0, 10.0, 20.0)] {
+        let err = session
+            .execute(
+                "graph.setSpec",
+                json!({
+                    "sheet_id": "g-brk",
+                    "y_axis": {
+                        "segments": [
+                            json!(curvebook_doc::AxisSegment { min: Some(min0), max: Some(max0), scale: curvebook_doc::AxisScale::Linear, length_share: 0.5, ..curvebook_doc::AxisSegment::default() }),
+                            json!(curvebook_doc::AxisSegment { min: Some(min1), max: Some(max1), scale: curvebook_doc::AxisScale::Linear, length_share: 0.5, ..curvebook_doc::AxisSegment::default() })
+                        ]
+                    }
+                }),
+            )
+            .expect_err("reversed or overlapping broken axis segments must be rejected");
+        assert!(
+            err.message().contains("segment 0") && err.message().contains("segment 1"),
+            "error must name both segments: {err:?}"
+        );
+    }
+}

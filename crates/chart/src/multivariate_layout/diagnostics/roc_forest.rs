@@ -31,7 +31,7 @@ pub(in crate::multivariate_layout) fn compile_roc_curve(graph: &GraphSheet, doc:
         return emit_empty_diagnostic(scene, "empty_roc", "no ROC operating points or controls/cases columns available");
     };
 
-    let frame_graph = apply_default_axis_titles(graph, "1 - Specificity (FPR)", "Sensitivity (TPR)", false);
+    let frame_graph = apply_default_axis_titles(graph, "1 - Specificity (FPR)", "Sensitivity (TPR)", true);
     let (x_axis, y_axis) = layout_diag_xy_frame(scene, &frame_graph, doc, (0.0, 1.0), (0.0, 1.0), PlotMarginConfig::default());
     let r = scene.plot_rect_pt;
 
@@ -278,20 +278,34 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
         return emit_empty_diagnostic(scene, "empty_forest", "no effect estimates & confidence intervals for forest plot");
     }
 
+    let is_ratio = match graph.spec.forest_ratio_scale {
+        Some(explicit_ratio) => explicit_ratio,
+        None => {
+            let x_scale_init = graph.spec.x_axis.segments.first().map_or(AxisScale::Linear, |s| s.scale);
+            let is_log_init = matches!(x_scale_init, AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln);
+            let title_implies_ratio =
+                graph.spec.x_axis.title.contains("OR") || graph.spec.x_axis.title.contains("HR") || graph.spec.x_axis.title.contains("Ratio");
+            is_log_init || extracted.is_ratio_scale || title_implies_ratio
+        }
+    };
+    let mut working_graph = graph.clone();
+    if is_ratio
+        && working_graph.spec.x_axis.segments.len() == 1
+        && working_graph.spec.x_axis.segments[0].scale == AxisScale::Linear
+        && working_graph.spec.x_axis.segments[0].min.is_none()
+        && working_graph.spec.x_axis.segments[0].max.is_none()
+        && entries.iter().all(|e| e.lower > 0.0 && e.estimate > 0.0 && e.upper > 0.0)
+    {
+        working_graph.spec.x_axis.segments[0].scale = AxisScale::Log10;
+    }
+    let default_x_title = if is_ratio { "Effect Ratio (95% CI)" } else { "Effect Estimate (95% CI)" };
+    let working_graph = apply_default_axis_titles(&working_graph, default_x_title, "", true);
+    let graph = &working_graph;
+
     let x_scale = graph.spec.x_axis.segments.first().map_or(AxisScale::Linear, |s| s.scale);
     let is_log = matches!(x_scale, AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln);
     let all_positive = entries.iter().all(|e| e.lower > 0.0 && e.estimate > 0.0 && e.upper > 0.0);
-    let ref_x: f64 = if is_log
-        || (all_positive
-            && (extracted.is_ratio_scale
-                || graph.spec.x_axis.title.contains("OR")
-                || graph.spec.x_axis.title.contains("HR")
-                || graph.spec.x_axis.title.contains("Ratio")))
-    {
-        1.0
-    } else {
-        0.0
-    };
+    let ref_x: f64 = if is_log || (all_positive && is_ratio) { 1.0 } else { 0.0 };
 
     if graph.spec.forest_show_pooled_diamond && entries.len() >= 2 && !entries.iter().any(|e| e.is_pooled) {
         if extracted.is_covariate_regression {
@@ -575,7 +589,8 @@ fn find_forest_ci_col(tab: &ResultTab, preferred_idx: Option<usize>) -> Option<u
 fn select_forest_columns(tab: &ResultTab) -> (Option<usize>, Option<usize>, bool) {
     let ratio_col = tab.column_headers.iter().position(|h| {
         let l = h.to_ascii_lowercase();
-        !is_excluded_forest_est_header(&l) && (l.contains("ratio") || l == "hr" || l == "or" || l == "rr")
+        !is_excluded_forest_est_header(&l)
+            && (l.contains("ratio") || l.contains("(or)") || l.contains("(hr)") || l.contains("(rr)") || l == "hr" || l == "or" || l == "rr")
     });
     if let Some(rc) = ratio_col {
         let ci_col = find_forest_ci_col(tab, Some(rc + 1));
@@ -642,6 +657,13 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                     _ => 0.5 * (lo + hi),
                 };
                 let label = tab.row_labels.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Study {}", r + 1));
+                let is_intercept = {
+                    let t = label.trim().to_ascii_lowercase();
+                    t == "(intercept)" || t == "intercept"
+                };
+                if is_covariate_regression_kind(&res.analysis.kind) && is_intercept && !graph.spec.forest_include_intercept {
+                    continue;
+                }
                 push_validated_forest_entry(&mut entries, warnings, label, est, lo, hi);
             }
         }

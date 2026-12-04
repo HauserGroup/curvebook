@@ -147,6 +147,7 @@ fn expected_doc_code(err: &DocError) -> ErrorCode {
         | DocError::SheetIndexOutOfBounds { .. }
         | DocError::InvalidConfidenceLevel { .. }
         | DocError::InvalidAxisSegments { .. }
+        | DocError::InvalidAxisSegmentOrder { .. }
         | DocError::IncompatibleRetargetTable { .. } => ErrorCode::BadInput,
         DocError::TooManyRows { .. }
         | DocError::TooManyDataSets { .. }
@@ -202,6 +203,7 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
         DocError::DuplicateSheetId { sheet_id: s },
         DocError::InvalidConfidenceLevel { percent: 101.0 },
         DocError::InvalidAxisSegments { count: 4 },
+        DocError::InvalidAxisSegmentOrder { first_index: 0, second_index: 1 },
         DocError::IncompatibleRetargetTable { analysis_title: String::from("Fit"), target_kind: TableKind::Column },
     ] {
         let code = expected_doc_code(&err);

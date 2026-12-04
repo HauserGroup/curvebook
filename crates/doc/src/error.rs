@@ -323,6 +323,13 @@ pub enum DocError {
         /// Invalid segment count.
         count: usize,
     },
+    /// Consecutive broken-axis segments overlapped or were not strictly increasing.
+    InvalidAxisSegmentOrder {
+        /// Zero-based index of the earlier segment.
+        first_index: usize,
+        /// Zero-based index of the following segment.
+        second_index: usize,
+    },
     /// Retargeting an [`crate::AnalysisSpec`] to a new upstream table failed because the analysis family does not accept `target_kind`.
     IncompatibleRetargetTable {
         /// Effective display title of the analysis being retargeted.
@@ -374,6 +381,9 @@ impl fmt::Display for DocError {
             }
             Self::InvalidAxisSegments { count } => {
                 write!(f, "axis must contain 1, 2, or 3 segments, got {count}")
+            }
+            Self::InvalidAxisSegmentOrder { first_index, second_index } => {
+                write!(f, "broken axis segment {first_index} and segment {second_index} must have strictly increasing, disjoint explicit ranges")
             }
             Self::IncompatibleRetargetTable { analysis_title, target_kind } => {
                 write!(f, "analysis `{analysis_title}` is not compatible with {target_kind:?} tables")

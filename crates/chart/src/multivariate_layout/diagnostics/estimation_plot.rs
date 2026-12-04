@@ -973,7 +973,8 @@ fn summarize_paired_estimation(
             let (ma, loa, hia) = group_mean_ci(&vals_a, confidence)?;
             let (mb, lob, hib) = group_mean_ci(&vals_b, confidence)?;
             let (d, dlo, dhi) = group_mean_ci(&diffs, confidence)?;
-            Some((ma, loa, hia, mb, lob, hib, d, Some((dlo, dhi))))
+            let zero_var = (dhi - dlo).abs() <= 1e-12 * d.abs().max(1.0);
+            Some((ma, loa, hia, mb, lob, hib, d, (!zero_var).then_some((dlo, dhi))))
         }
     }
 }
@@ -1017,8 +1018,8 @@ fn summarize_unpaired_estimation(
         EffectMode::ArithmeticMeanDiff => {
             let (ma, loa, hia) = group_mean_ci(&vals_a, confidence)?;
             let (mb, lob, hib) = group_mean_ci(&vals_b, confidence)?;
-            let (d, dlo, dhi) = unpaired_diff_ci(&vals_b, &vals_a, confidence, welch)?;
-            Some((ma, loa, hia, mb, lob, hib, d, Some((dlo, dhi))))
+            let (d, ci_opt) = unpaired_diff_ci(&vals_b, &vals_a, confidence, welch)?;
+            Some((ma, loa, hia, mb, lob, hib, d, ci_opt))
         }
     }
 }
@@ -1156,13 +1157,26 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
                 }
                 diff_density = dist.density;
             }
-            Err(_) => {
-                // Constant differences / zero variance fall back cleanly to the parametric CI without failing.
+            Err(reason) => {
+                warnings.push(ChartWarning::new(
+                    "estimation_bootstrap_degenerate",
+                    format!("bootstrap CI unavailable: {reason}"),
+                ));
             }
         }
     }
 
     if diff_ci.is_none() {
+        if !warnings.iter().any(|w| w.code == "estimation_bootstrap_degenerate") {
+            let zero_var_groups = obs_a.windows(2).all(|w| (w[0].value - w[1].value).abs() <= 1e-12)
+                && obs_b.windows(2).all(|w| (w[0].value - w[1].value).abs() <= 1e-12);
+            if zero_var_groups {
+                warnings.push(ChartWarning::new(
+                    "estimation_bootstrap_degenerate",
+                    "zero-variance groups: confidence interval omitted",
+                ));
+            }
+        }
         warnings.push(ChartWarning::new(
             "estimation_plot_ci_unavailable",
             format!(
@@ -2375,7 +2389,7 @@ fn group_mean_ci(vals: &[f64], confidence: ConfidenceLevel) -> Option<(f64, f64,
     Some((mom.mean, mom.mean - half, mom.mean + half))
 }
 
-fn unpaired_diff_ci(a: &[f64], b: &[f64], confidence: ConfidenceLevel, welch: bool) -> Option<(f64, f64, f64)> {
+fn unpaired_diff_ci(a: &[f64], b: &[f64], confidence: ConfidenceLevel, welch: bool) -> Option<(f64, Option<(f64, f64)>)> {
     if a.len() < 2 || b.len() < 2 {
         return None;
     }
@@ -2389,7 +2403,7 @@ fn unpaired_diff_ci(a: &[f64], b: &[f64], confidence: ConfidenceLevel, welch: bo
     let (se, df) = if welch {
         let se2 = va / na + vb / nb;
         if se2 <= 0.0 {
-            return Some((diff, diff, diff));
+            return Some((diff, None));
         }
         let qa = va / na;
         let qb = vb / nb;
@@ -2401,11 +2415,11 @@ fn unpaired_diff_ci(a: &[f64], b: &[f64], confidence: ConfidenceLevel, welch: bo
         let sp2 = ((na - 1.0) * va + (nb - 1.0) * vb) / df_p;
         let se2 = sp2 * (1.0 / na + 1.0 / nb);
         if se2 <= 0.0 {
-            return Some((diff, diff, diff));
+            return Some((diff, None));
         }
         (se2.sqrt(), df_p)
     };
     let t_crit = student_t_two_sided_isf(confidence.alpha(), df).ok()?;
     let half = t_crit * se;
-    Some((diff, diff - half, diff + half))
+    Some((diff, Some((diff - half, diff + half))))
 }

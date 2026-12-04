@@ -628,7 +628,7 @@ fn render_xy_series(
         }
         let shifted_x = pt.x_center + dx_data;
         let Some((sx, px)) = x_axis.map_value(shifted_x) else {
-            if !warned_x_domain && is_out_of_axis_domain(x_axis, shifted_x) {
+            if !warned_x_domain {
                 warned_x_domain = true;
                 push_domain_omission_warning(&mut scene.warnings, x_axis, "X", shifted_x);
             }
@@ -637,7 +637,7 @@ fn render_xy_series(
             continue;
         };
         let Some((sy, py)) = y_axis.map_value(pt.y_center) else {
-            if !warned_y_domain && is_out_of_axis_domain(y_axis, pt.y_center) {
+            if !warned_y_domain {
                 warned_y_domain = true;
                 push_domain_omission_warning(&mut scene.warnings, y_axis, "Y", pt.y_center);
             }
@@ -1091,15 +1091,27 @@ fn is_out_of_axis_domain(axis: &SegmentedAxis, val: f64) -> bool {
 }
 
 fn push_domain_omission_warning(warnings: &mut Vec<ChartWarning>, axis: &SegmentedAxis, axis_label: &str, val: f64) {
-    let scale = axis.segments.first().map_or(AxisScale::Linear, |s| s.scale);
-    let code = match scale {
-        AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln => "non_positive_on_log_axis",
-        AxisScale::Probit => "out_of_domain_probit",
-        AxisScale::Logit(_) => "out_of_domain_logit",
-        AxisScale::Reciprocal => "zero_on_reciprocal_axis",
-        AxisScale::Linear => "invalid_axis_coordinate",
-    };
-    warnings.push(ChartWarning::new(code, format!("omitted {axis_label} coordinate {val} outside {scale:?} axis domain")));
+    if is_out_of_axis_domain(axis, val) {
+        let scale = axis.segments.first().map_or(AxisScale::Linear, |s| s.scale);
+        let code = match scale {
+            AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln => "non_positive_on_log_axis",
+            AxisScale::Probit => "out_of_domain_probit",
+            AxisScale::Logit(_) => "out_of_domain_logit",
+            AxisScale::Reciprocal => "zero_on_reciprocal_axis",
+            AxisScale::Linear => "invalid_axis_coordinate",
+        };
+        warnings.push(ChartWarning::new(code, format!("omitted {axis_label} coordinate {val} outside {scale:?} axis domain")));
+    } else if axis.segments.windows(2).any(|w| val > w[0].domain_min.max(w[0].domain_max) && val < w[1].domain_min.min(w[1].domain_max)) {
+        warnings.push(ChartWarning::new(
+            "axis_break_gap_skipped",
+            format!("omitted {axis_label} coordinate {val} inside broken-axis gap"),
+        ));
+    } else {
+        warnings.push(ChartWarning::new(
+            "axis_segment_out_of_range",
+            format!("omitted {axis_label} coordinate {val} outside explicit axis segment bounds"),
+        ));
+    }
 }
 
 fn flush_run(current: &mut Vec<PointPt>, runs: &mut Vec<Vec<PointPt>>) {

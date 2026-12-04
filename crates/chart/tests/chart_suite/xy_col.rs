@@ -2733,3 +2733,92 @@ fn cb_160_significance_stars_respect_analysis_confidence_level() -> TestResult {
     assert!(!texts99.iter().any(|t| t == "*"), "99% confidence must not render '*' for p=0.03: {texts99:?}");
     Ok(())
 }
+
+#[test]
+fn cb_109_presummarized_parametric_iqr_range_and_summary_warnings() -> TestResult {
+    // Mean/SD/N column with (20, 4, 5): requesting IQR or Range error bars or Median summary emits
+    // explicit warnings and never fabricates IQR/Range whiskers from +/-SD.
+    let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::MeanSdN, 1, 1)?;
+    col.data_sets[0].cells[0] = vec![Cell::number(20.0), Cell::number(4.0), Cell::number(5.0)];
+    let ds = DataSheet::new("col-presum-iqr", "Presum", TableArchetype::Column(col))?;
+    let mut gs = GraphSheet::new_uninitialized_for_data("g-presum-iqr", &ds)?;
+    gs.spec.series[0].gdo = GraphicalDataObject::BarWithReplicates {
+        summary: SummaryMeasure::Median,
+        fill_color: Rgba8::rgb(100, 140, 200),
+        border_color: Rgba8::rgb(30, 50, 80),
+        border_width_pt: 1.0,
+        replicate_overlay: None,
+    };
+    gs.spec.series[0].y_error_bars = Some(ErrorBarSpec {
+        metric: ErrorBarMetric::InterquartileRange,
+        direction: ErrorBarDirection::Both,
+        dash_style: LineDashStyle::Solid,
+        stroke_width_pt: 1.5,
+        cap_width_pt: 6.0,
+        color: Some(Rgba8::rgb(22, 22, 22)),
+    });
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds)?;
+    doc.add_graph_sheet(gs.clone())?;
+    let sc_iqr = compile_graph(&gs, &doc)?;
+    assert!(
+        sc_iqr.warnings.iter().any(|w| w.code == "incompatible_summary_error_bar"),
+        "expected incompatible_summary_error_bar for IQR on MeanSdN: {:?}",
+        sc_iqr.warnings
+    );
+    assert!(
+        sc_iqr.warnings.iter().any(|w| w.code == "incompatible_presummarized_summary"),
+        "expected incompatible_presummarized_summary for Median on MeanSdN: {:?}",
+        sc_iqr.warnings
+    );
+    assert!(
+        !sc_iqr.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { stroke: Some(st), clip: Some(_), .. } if st.color == Rgba8::rgb(22, 22, 22))),
+        "IQR whisker must be omitted on MeanSdN"
+    );
+    Ok(())
+}
+
+#[test]
+fn cb_110_unclipped_violin_expands_auto_range_and_warns_when_clamped() -> TestResult {
+    let ds = col_sheet("col-cb110", "ViolinAuto", &[("G", &[0.0, 1.0, 2.0, 3.0, 10.0])])?;
+    let mut gs = GraphSheet::new_uninitialized_for_data("g-cb110", &ds)?;
+    gs.spec.series[0].gdo = GraphicalDataObject::Violin {
+        fill_color: Rgba8::rgb(120, 175, 220),
+        stroke_color: Rgba8::rgb(20, 40, 80),
+        clip_to_observed_range: false,
+        show_median_and_quartiles: true,
+        half_violin_with_points: false,
+    };
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds)?;
+    doc.add_graph_sheet(gs.clone())?;
+
+    let sc_auto = compile_graph(&gs, &doc)?;
+    assert!(!sc_auto.warnings.iter().any(|w| w.code == "violin_tails_clamped"), "auto-range should fit unclipped tails: {:?}", sc_auto.warnings);
+    // Violin polygon must stay strictly inside the plot rect (not touching clipped top/bottom edge flatly!).
+    let poly_ys: Vec<f64> = sc_auto
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, fill: Some(f), clip: Some(_), .. } if f.color == Rgba8::rgb(120, 175, 220) => {
+                Some(path.commands.iter().filter_map(|c| match c {
+                    PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) => Some(pt.y),
+                    _ => None,
+                }).collect::<Vec<_>>())
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(!poly_ys.is_empty(), "expected violin polygon");
+    let min_py = poly_ys.iter().copied().reduce(f64::min).unwrap();
+    let max_py = poly_ys.iter().copied().reduce(f64::max).unwrap();
+    assert!(min_py > sc_auto.plot_rect_pt.y + 1.0 && max_py < sc_auto.plot_rect_pt.bottom() - 1.0, "auto-ranged violin tails should not hit plot edge flatly: {min_py}..{max_py} vs {:?}", sc_auto.plot_rect_pt);
+
+    // Explicit tight range [0, 10] clamps KDE tails and emits violin_tails_clamped warning.
+    gs.spec.y_axis.segments[0].min = Some(0.0);
+    gs.spec.y_axis.segments[0].max = Some(10.0);
+    let sc_clamped = compile_graph(&gs, &doc)?;
+    assert!(sc_clamped.warnings.iter().any(|w| w.code == "violin_tails_clamped"), "expected violin_tails_clamped warning: {:?}", sc_clamped.warnings);
+    Ok(())
+}

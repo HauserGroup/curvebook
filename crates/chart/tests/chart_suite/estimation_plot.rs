@@ -191,7 +191,11 @@ fn estimation_plot_grouped_paired_aligns_coordinates_and_skips_incomplete_pairs(
     doc.add_graph_sheet(gs.clone()).expect("add gs");
 
     let scene = compile_graph(&gs, &doc).expect("compile grouped paired estimation plot");
-    assert!(scene.warnings.is_empty(), "warnings: {:?}", scene.warnings);
+    assert!(
+        scene.warnings.iter().any(|w| w.code == "estimation_bootstrap_degenerate"),
+        "constant paired diff must emit degenerate CI warning: {:?}",
+        scene.warnings
+    );
     // Only the 4 complete pairs (8 points total) must be plotted — no trailing unpaired points.
     assert_eq!(scene.plotted_points.len(), 8, "expected exactly 8 plotted observations (4 matched pairs)");
     assert!(
@@ -772,7 +776,7 @@ fn cb_065_cb_136_cb_137_cb_138_cb_161_estimation_direction_methods_pairing_and_l
     // CB-138: PairedRepeated mode on 2-group Unpaired data with paired_lines=false must still
     // compute paired mean diff and narrower paired CI matching paired_t_test(&b, &a).
     let a_pair = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0];
-    let b_pair = [13.0, 23.0, 33.0, 43.0, 53.0, 63.0]; // exact constant diff +3.0 -> paired CI width = 0
+    let b_pair = [13.0, 22.9, 33.1, 43.0, 52.9, 63.1]; // strong pairing -> mean diff = +3.0, tiny paired SD ~ 0.09
     let ds_pair = two_group_column_sheet("col-cb138", ColumnDesignHint::UnpairedReplicates, &a_pair, &b_pair);
     let mut gs_pair = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cb138"), &ds_pair).unwrap();
     gs_pair.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
@@ -785,7 +789,7 @@ fn cb_065_cb_136_cb_137_cb_138_cb_161_estimation_direction_methods_pairing_and_l
     let sc_pair = compile_graph(&gs_pair, &doc_pair).expect("paired repeated");
     let (_, ci_pair_opt) = extract_effect_val_and_ci(&sc_pair, &a_pair, &b_pair, 35.0, false);
     let (p_lo, p_hi) = ci_pair_opt.expect("paired CI");
-    assert!((p_hi - p_lo).abs() < 1e-6, "paired repeated CI must reflect constant diff=3 (width~0), got ({p_lo}, {p_hi})");
+    assert!((p_hi - p_lo) < 0.5, "paired repeated CI must reflect strong pairing (width < 0.5), got ({p_lo}, {p_hi})");
 
     // CB-161: Cumming mode with linked LognormalUnpairedT displays ratio scale and consistent values
     // across Vertical and Horizontal orientations, with and without bootstrap curves.
@@ -850,4 +854,25 @@ fn cb_065_cb_136_cb_137_cb_138_cb_161_estimation_direction_methods_pairing_and_l
             assert!(has_null_dashed, "expected ratio null reference line for {orient:?}/boot={show_boot}");
         }
     }
+}
+
+#[test]
+fn cb_139_zero_variance_estimation_plot_emits_warning_and_omits_interval() {
+    let a = [5.0, 5.0, 5.0, 5.0];
+    let b = [7.0, 7.0, 7.0, 7.0];
+    let ds = two_group_column_sheet("col-cb139", ColumnDesignHint::UnpairedReplicates, &a, &b);
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cb139"), &ds).unwrap();
+    gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).unwrap();
+    doc.add_graph_sheet(gs.clone()).unwrap();
+    let sc = compile_graph(&gs, &doc).expect("compile zero var");
+    assert!(
+        sc.warnings.iter().any(|w| w.code == "estimation_bootstrap_degenerate"),
+        "expected estimation_bootstrap_degenerate warning, got {:?}",
+        sc.warnings
+    );
+    let (est, ci_opt) = extract_effect_val_and_ci(&sc, &a, &b, 5.0, false);
+    assert!((est - 2.0).abs() < 1e-6, "expected effect diff=2.0, got {est}");
+    assert!(ci_opt.is_none(), "zero-variance groups must NOT draw a zero-width effect CI whisker");
 }

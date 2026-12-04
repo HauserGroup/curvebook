@@ -246,3 +246,59 @@ fn cb_140_volcano_p_value_header_applies_neg_log10_and_omits_out_of_range_rows()
     assert_eq!(sc_mv.plotted_points.len(), 3, "p = -0.1 out of [0, 1] must be omitted");
     assert!(sc_mv.warnings.iter().any(|w| w.code == "volcano_invalid_p_value"));
 }
+
+#[test]
+fn cb_141_cb_142_volcano_unadjusted_p_title_and_exact_two_fold_classification() {
+    // 1. CB-141: MultipleRowTTests with MultiplicityMethod::None displays "-log10(P)" (not "-log10(adj. P)").
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 2).unwrap();
+    grp.row_titles = vec![String::from("Hit_2x"), String::from("NullGene")];
+    grp.data_sets[0].title = String::from("Ctrl");
+    grp.data_sets[1].title = String::from("Trt");
+    for rep in 0..3 {
+        let jit = (rep as f64 - 1.0) * 0.05;
+        // Exact 2x mean ratio (4.0 vs 2.0) -> log2(4/2) ~ 0.9999999999999999, P << 0.05
+        grp.data_sets[0].cells[0][rep] = Cell::number(4.0 + jit * 2.0);
+        grp.data_sets[1].cells[0][rep] = Cell::number(2.0 + jit);
+        grp.data_sets[0].cells[1][rep] = Cell::number(5.0 + jit);
+        grp.data_sets[1].cells[1][rep] = Cell::number(5.0 + jit);
+    }
+    let ds = DataSheet::new(SheetId::new("grp-141"), "TwoFold", TableArchetype::Grouped(grp)).unwrap();
+    let spec_none = AnalysisSpec::new(
+        SheetId::new("res-none"),
+        SheetId::new("grp-141"),
+        AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
+            assume_equal_sd: true,
+            lognormal_mode: LognormalRowTestMode::Lognormal,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::None, threshold: 0.05, ..MultiplicitySpec::default() },
+            ..MultipleRowTestsSpec::default()
+        }),
+    )
+    .unwrap();
+    let res_none = curvebook_stats::run_analysis(&ds, &spec_none).unwrap();
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-141"), &ds).unwrap();
+    gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Volcano);
+    gs.spec.volcano.fc_lower = Some(-1.0);
+    gs.spec.volcano.fc_upper = Some(1.0);
+    gs.spec.volcano.p_threshold = Some(0.05);
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).unwrap();
+    doc.add_result_sheet(res_none).unwrap();
+    doc.add_graph_sheet(gs.clone()).unwrap();
+
+    let sc_none = compile_graph(&gs, &doc).expect("compile unadjusted volcano");
+    let texts: Vec<String> = sc_none
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|t| t == "-log10(P)"), "unadjusted multiplicity must label '-log10(P)': {texts:?}");
+    assert!(!texts.iter().any(|t| t == "-log10(adj. P)"), "must not falsely claim adj. P when multiplicity=None: {texts:?}");
+    // CB-142: Exact two-fold Hit_2x (log2FC ~ 1.0) must be classified Up (Up (1), not Up (0)).
+    assert!(
+        texts.iter().any(|t| t == "Up (1)"),
+        "exact 2-fold change with P < 0.05 must classify as Up (1): {texts:?}"
+    );
+}

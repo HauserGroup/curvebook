@@ -29,7 +29,7 @@ use crate::xy::{
     stroke_with_dash,
 };
 
-const KDE_SAMPLES: usize = 65;
+pub(crate) const KDE_SAMPLES: usize = 65;
 
 pub(super) enum BeforeAfterBounds<'a> {
     Vertical(&'a mut Vec<RenderedSlotBound>),
@@ -381,6 +381,15 @@ fn render_bar_item_oriented(
     if tip_clipped && val_axis.segments.iter().any(|s| is_log_like(s.scale)) && tip_data <= 0.0 {
         scene.warnings.push(ChartWarning::new("non_positive_on_log_axis", format!("bar value {tip_data} omitted on log axis")));
         return None;
+    }
+    if val_axis.map_value(tip_data).is_none()
+        && val_axis.segments.windows(2).any(|w| tip_data > w[0].domain_min.max(w[0].domain_max) && tip_data < w[1].domain_min.min(w[1].domain_max))
+        && !scene.warnings.iter().any(|w| w.code == "axis_break_gap_skipped")
+    {
+        scene.warnings.push(ChartWarning::new(
+            "axis_break_gap_skipped",
+            format!("bar value {tip_data} falls inside broken-axis gap"),
+        ));
     }
 
     let v0 = base_pv.min(tip_pv);
@@ -990,6 +999,24 @@ pub(crate) fn render_violin_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], c
     let (q1, median, q3) = quartiles_hinge(&sorted)?;
 
     let profile = build_kde_profile(&sorted, q1, q3, cfg.clip_to_observed_range, val_axis);
+    if !cfg.clip_to_observed_range
+        && !val_axis.segments.is_empty()
+        && let Some(unclipped) = curvebook_stats::bootstrap::gaussian_kde_profile_sorted(&sorted, KDE_SAMPLES, false, None)
+        && let (Some(&(kde_lo, _)), Some(&(kde_hi, _))) = (unclipped.points.first(), unclipped.points.last())
+    {
+        let axis_min = val_axis.segments.iter().map(|s| s.domain_min.min(s.domain_max)).fold(f64::INFINITY, f64::min);
+        let axis_max = val_axis.segments.iter().map(|s| s.domain_min.max(s.domain_max)).fold(f64::NEG_INFINITY, f64::max);
+        if (kde_lo < axis_min - 1e-6 || kde_hi > axis_max + 1e-6)
+            && !scene.warnings.iter().any(|w| w.code == "violin_tails_clamped")
+        {
+            scene.warnings.push(ChartWarning::new(
+                "violin_tails_clamped",
+                format!(
+                    "violin KDE tails [{kde_lo:.3}, {kde_hi:.3}] extend beyond axis range [{axis_min:.3}, {axis_max:.3}] and were clamped",
+                ),
+            ));
+        }
+    }
     if profile.len() < 2 {
         let (_, py, clipped) = val_axis.map_clamped_to_nearest(median);
         if clipped {

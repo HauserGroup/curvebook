@@ -478,5 +478,10 @@ pub fn preflight_check_scene(scene: &ChartScene) -> Vec<PreflightIssue> {
             ),
         });
     }
+    for w in &scene.warnings {
+        if matches!(w.code.as_str(), "axis_break_gap_skipped" | "axis_segment_out_of_range" | "violin_tails_clamped") {
+            issues.push(PreflightIssue { code: w.code.clone(), severity: String::from("warn"), message: w.message.clone() });
+        }
+    }
     issues
 }

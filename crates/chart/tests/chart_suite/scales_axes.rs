@@ -1818,3 +1818,50 @@ fn sec09_03_xy_chart_subpicomolar_log_and_extreme_linear_domains() -> TestResult
     );
     Ok(())
 }
+
+#[test]
+fn cb_131_broken_axis_validation_and_gap_point_warnings() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::DocError;
+
+    // 1. Reversed [990, 1110] -> [0, 12] and overlapping [0, 12] -> [10, 20] segments fail validation naming both segments.
+    for (seg0, seg1) in [((990.0, 1110.0), (0.0, 12.0)), ((0.0, 12.0), (10.0, 20.0))] {
+        let mut s0 = AxisSegment::default();
+        s0.min = Some(seg0.0);
+        s0.max = Some(seg0.1);
+        let mut s1 = AxisSegment::default();
+        s1.min = Some(seg1.0);
+        s1.max = Some(seg1.1);
+        let mut ax = AxisSpec::linear("Y");
+        ax.segments = vec![s0, s1];
+        let err = ax.validate_geometry_and_bounds().expect_err("invalid broken segment order must fail");
+        assert!(matches!(err, DocError::InvalidAxisSegmentOrder { first_index: 0, second_index: 1 }), "unexpected err: {err:?}");
+        assert!(err.to_string().contains("segment 0") && err.to_string().contains("segment 1"));
+    }
+
+    // 2. Valid broken Y axis [0, 12] + [990, 1110] skips Y=500 in the gap WITH an explicit warning and preflight issue.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 5)?;
+    for (r, (xv, yv)) in [(1.0, 2.0), (2.0, 5.0), (3.0, 500.0), (4.0, 8.0), (5.0, 1050.0)].into_iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(xv);
+        xy.data_sets[0].cells[r][0] = Cell::number(yv);
+    }
+    let ds = DataSheet::new(SheetId::new("xy-brk"), "Broken Gap", TableArchetype::Xy(xy))?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-brk"), &ds)?;
+    let mut seg0 = AxisSegment::default();
+    seg0.min = Some(0.0);
+    seg0.max = Some(12.0);
+    let mut seg1 = AxisSegment::default();
+    seg1.min = Some(990.0);
+    seg1.max = Some(1110.0);
+    gs.spec.y_axis.segments = vec![seg0, seg1];
+    gs.spec.validate()?;
+
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds)?;
+    doc.add_graph_sheet(gs.clone())?;
+    let scene = compile_graph(&gs, &doc)?;
+    assert_eq!(scene.plotted_points.len(), 4, "gap point Y=500 must be omitted");
+    assert!(scene.warnings.iter().any(|w| w.code == "axis_break_gap_skipped"), "expected axis_break_gap_skipped: {:?}", scene.warnings);
+    let preflight = preflight_check_scene(&scene);
+    assert!(preflight.iter().any(|i| i.code == "axis_break_gap_skipped"), "expected preflight issue: {preflight:?}");
+    Ok(())
+}

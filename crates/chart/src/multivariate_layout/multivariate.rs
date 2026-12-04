@@ -836,6 +836,25 @@ fn compile_categorical_summary(
     let is_log_y = is_log_like(y_scale);
     let summary_for_center = gdo_summary_measure(gdo).or_else(|| y_error_bars.map(|_| SummaryMeasure::Mean));
     let (slots, mut data_lo, mut data_hi) = build_categorical_slots(groups, summary_for_center, y_error_bars, is_log_y, &mut scene.warnings);
+    if matches!(gdo, GraphicalDataObject::Violin { clip_to_observed_range: false, .. }) {
+        for slot in &slots {
+            let raw_vals: Vec<f64> = slot.sorted_obs.iter().map(|o| o.value).collect();
+            if let Some(curve) =
+                curvebook_stats::bootstrap::gaussian_kde_profile_sorted(&raw_vals, crate::column_grouped::KDE_SAMPLES, false, None)
+            {
+                if let Some(&(kde_lo, _)) = curve.points.first()
+                    && (!is_log_y || kde_lo > 0.0)
+                {
+                    data_lo = data_lo.min(kde_lo);
+                }
+                if let Some(&(kde_hi, _)) = curve.points.last()
+                    && (!is_log_y || kde_hi > 0.0)
+                {
+                    data_hi = data_hi.max(kde_hi);
+                }
+            }
+        }
+    }
     if !data_lo.is_finite() {
         draw_empty_open_frame(scene);
         return Ok(());

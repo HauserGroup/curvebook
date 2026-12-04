@@ -117,17 +117,18 @@ fn classify_volcano_points(
     p_thresh: f64,
     use_result_sig: bool,
 ) -> (Vec<VolcanoClass>, usize, usize, usize) {
+    const VOLCANO_FC_EPS: f64 = 1e-12;
     let mut classes = Vec::with_capacity(pts.len());
     let (mut n_up, mut n_down, mut n_ns) = (0_usize, 0_usize, 0_usize);
     for pt in pts {
         let (fc, neg_log_p) = (pt.diag.x, pt.diag.y);
         let is_sig = if use_result_sig && let Some(sig) = pt.significant { sig } else { neg_log_p >= p_thresh };
         let cls = match fc_cuts_opt {
-            Some((_, fc_pos)) if is_sig && fc >= fc_pos => {
+            Some((_, fc_pos)) if is_sig && fc >= fc_pos - VOLCANO_FC_EPS * fc_pos.abs().max(1.0) => {
                 n_up += 1;
                 VolcanoClass::Up
             }
-            Some((fc_neg, _)) if is_sig && fc <= fc_neg => {
+            Some((fc_neg, _)) if is_sig && fc <= fc_neg + VOLCANO_FC_EPS * fc_neg.abs().max(1.0) => {
                 n_down += 1;
                 VolcanoClass::Down
             }
@@ -782,9 +783,11 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
         let ds_id = res.analysis.source_sheet_id.clone().unwrap_or_else(|| graph.spec.primary_source_sheet_id.clone());
         let ds_opt = resolve_analysis_source_data_sheet(res, graph, doc);
         let default_col = graph.spec.series.first().map_or(0, |s| s.data_set_index);
-        let (is_mr, is_mr_lognormal) = match &res.analysis.kind {
-            AnalysisKind::MultipleRowTTests(mr) => (true, mr.lognormal_mode != LognormalRowTestMode::None),
-            _ => (false, false),
+        let (is_mr, is_mr_lognormal, is_mr_unadjusted) = match &res.analysis.kind {
+            AnalysisKind::MultipleRowTTests(mr) => {
+                (true, mr.lognormal_mode != LognormalRowTestMode::None, mr.multiplicity.method == curvebook_doc::MultiplicityMethod::None)
+            }
+            _ => (false, false, false),
         };
 
         let mut pairs_fdr = false;
@@ -819,7 +822,7 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
         if !from_pairs.is_empty() {
             let y_metric = if pairs_fdr {
                 VolcanoYMetric::FdrQ
-            } else if is_mr {
+            } else if is_mr && !is_mr_unadjusted {
                 VolcanoYMetric::AdjustedP
             } else {
                 VolcanoYMetric::RawP
@@ -845,7 +848,9 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                 let already_neg_log = p_hdr.to_ascii_lowercase().contains("-log10");
                 let y_metric = if is_mr && p_hdr.to_ascii_lowercase().contains("p / q") {
                     if let AnalysisKind::MultipleRowTTests(mr) = &res.analysis.kind {
-                        if matches!(
+                        if mr.multiplicity.method == curvebook_doc::MultiplicityMethod::None {
+                            VolcanoYMetric::RawP
+                        } else if matches!(
                             curvebook_stats::multiplicity::MultiplicityProcedure::from(mr.multiplicity.method),
                             curvebook_stats::multiplicity::MultiplicityProcedure::BenjaminiHochbergFdr
                                 | curvebook_stats::multiplicity::MultiplicityProcedure::BenjaminiYekutieliFdr
@@ -992,7 +997,7 @@ pub(in crate::multivariate_layout) fn compile_bland_altman(
         graph,
         "Average of Methods",
         if percent_difference { "Percent Difference (%)" } else { "Difference (A - B)" },
-        false,
+        true,
     );
     let (x_axis, y_axis) =
         layout_diag_xy_frame(scene, &frame_graph, doc, (x_min - x_pad, x_max + x_pad), (y_min - y_pad, y_max + y_pad), PlotMarginConfig::default());

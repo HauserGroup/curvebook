@@ -18,9 +18,10 @@ use curvebook_stats::column::summarize_pre_summarized_points;
 pub use brackets_cld::is_grouped_cell_comparison;
 pub(crate) use brackets_cld::{CldSlotMeta, ResolvedCldLabels, cld_reserved_top_margin_pt, render_cld_labels, resolve_cld_overlay};
 pub(crate) use items::{
-    BoxWhiskerRenderCfg, FloatingBarRenderCfg, HalfViolinSpec, ReplicateDotCtx, ViolinRenderCfg, emit_half_violin_polygon,
+    BoxWhiskerRenderCfg, FloatingBarRenderCfg, HalfViolinSpec, KDE_SAMPLES, ReplicateDotCtx, ViolinRenderCfg, emit_half_violin_polygon,
     emit_replicate_dots_oriented, render_box_whisker_obs, render_floating_bar_bounds, render_violin_obs,
 };
+use crate::xy::is_log_like;
 
 use brackets_cld::{count_active_brackets, item_summary_value, render_pairwise_brackets};
 use horizontal::compile_horizontal_column_or_grouped;
@@ -420,7 +421,7 @@ fn extract_column_items(
         let payload = if table.subcolumn_mode.is_pre_summarized() {
             let mut scratch = None;
             let eff_err = effective_presum_err_spec(&style.gdo, &style.y_error_bars, &mut scratch);
-            extract_column_presummarized(sheet_id, c, table, eff_err, warnings)
+            extract_column_presummarized(sheet_id, c, table, gdo_summary_measure(&style.gdo), eff_err, warnings)
         } else {
             let mut obs = Vec::new();
             for (row, subcells) in ds.cells.iter().enumerate() {
@@ -460,6 +461,7 @@ fn extract_column_presummarized(
     sheet_id: &SheetId,
     col: usize,
     table: &ColumnTable,
+    summary: SummaryMeasure,
     err_spec: Option<&ErrorBarSpec>,
     warnings: &mut Vec<ChartWarning>,
 ) -> ExtractedKind {
@@ -488,6 +490,14 @@ fn extract_column_presummarized(
         if !pooled.mean.is_finite() {
             return ExtractedKind::Raw(Vec::new());
         }
+        if matches!(summary, SummaryMeasure::Median | SummaryMeasure::GeometricMean)
+            && !warnings.iter().any(|w| w.code == "incompatible_presummarized_summary")
+        {
+            warnings.push(ChartWarning::new(
+                "incompatible_presummarized_summary",
+                format!("pre-summarized parametric ({mode:?}) table encodes arithmetic Mean; plotting Mean instead of {summary:?}"),
+            ));
+        }
         let center = pooled.mean;
         let (lower, upper) = if let Some(eb) = err_spec {
             match eb.metric {
@@ -510,7 +520,16 @@ fn extract_column_presummarized(
                         (center, center)
                     }
                 }
-                ErrorBarMetric::ExplicitSubcolumns | ErrorBarMetric::InterquartileRange | ErrorBarMetric::Range => {
+                ErrorBarMetric::InterquartileRange | ErrorBarMetric::Range => {
+                    if !warnings.iter().any(|w| w.code == "incompatible_summary_error_bar") {
+                        warnings.push(ChartWarning::new(
+                            "incompatible_summary_error_bar",
+                            format!("{:?} cannot be derived from pre-summarized parametric ({mode:?}) data; error bar omitted", eb.metric),
+                        ));
+                    }
+                    (center, center)
+                }
+                ErrorBarMetric::ExplicitSubcolumns => {
                     if points.len() == 1
                         && let Some(b) = ds.cells.get(row0).and_then(|subs| mode.explicit_bounds(subs))
                     {
@@ -876,6 +895,24 @@ fn collect_domain_values(
                 let vals = raw_values(obs);
                 for &v in &vals {
                     target_y.push(v);
+                }
+                if matches!(it.gdo, GraphicalDataObject::Violin { clip_to_observed_range: false, .. }) {
+                    let mut sorted = vals.clone();
+                    sorted.sort_by(f64::total_cmp);
+                    if let Some(curve) = curvebook_stats::bootstrap::gaussian_kde_profile_sorted(&sorted, KDE_SAMPLES, false, None) {
+                        let target_axis = if it.bind_to_right_y2 { graph.spec.y2_axis.as_ref() } else { Some(&graph.spec.y_axis) };
+                        let has_log = target_axis.is_some_and(|ax| ax.segments.iter().any(|s| is_log_like(s.scale)));
+                        if let Some(&(kde_lo, _)) = curve.points.first()
+                            && (!has_log || kde_lo > 0.0)
+                        {
+                            target_y.push(kde_lo);
+                        }
+                        if let Some(&(kde_hi, _)) = curve.points.last()
+                            && (!has_log || kde_hi > 0.0)
+                        {
+                            target_y.push(kde_hi);
+                        }
+                    }
                 }
                 let summary = gdo_summary_measure(&it.gdo);
                 if let Some(center) = compute_central_tendency(&vals, summary, warnings) {

@@ -256,7 +256,7 @@ pub(crate) fn summarize_subcells(
     warnings: &mut Vec<ChartWarning>,
 ) -> Option<(f64, f64, f64)> {
     if mode.is_pre_summarized() {
-        return summarize_pre_summarized(mode, subcells, error_spec, warnings);
+        return summarize_pre_summarized(mode, subcells, summary, error_spec, warnings);
     }
     let raw: Vec<f64> = subcells.iter().filter_map(curvebook_doc::Cell::active_number).collect();
     let center = compute_central_tendency(&raw, summary, warnings)?;
@@ -271,10 +271,20 @@ pub(crate) fn summarize_subcells(
 fn summarize_pre_summarized(
     mode: SubcolumnMode,
     subcells: &[curvebook_doc::Cell],
+    summary: SummaryMeasure,
     error_spec: Option<&ErrorBarSpec>,
     warnings: &mut Vec<ChartWarning>,
 ) -> Option<(f64, f64, f64)> {
     let center_only = subcells.first().and_then(curvebook_doc::Cell::active_number).filter(|v| v.is_finite());
+    if mode.supports_parametric_moments()
+        && matches!(summary, SummaryMeasure::Median | SummaryMeasure::GeometricMean)
+        && !warnings.iter().any(|w| w.code == "incompatible_presummarized_summary")
+    {
+        warnings.push(ChartWarning::new(
+            "incompatible_presummarized_summary",
+            format!("pre-summarized parametric ({mode:?}) table encodes arithmetic Mean; plotting Mean instead of {summary:?}"),
+        ));
+    }
     let Some(eb) = error_spec else {
         return center_only.map(|c| (c, c, c));
     };
@@ -302,7 +312,16 @@ fn summarize_pre_summarized(
                         };
                         (pt.mean - half, pt.mean + half)
                     }
-                    ErrorBarMetric::ExplicitSubcolumns | ErrorBarMetric::InterquartileRange | ErrorBarMetric::Range => {
+                    ErrorBarMetric::InterquartileRange | ErrorBarMetric::Range => {
+                        if !warnings.iter().any(|w| w.code == "incompatible_summary_error_bar") {
+                            warnings.push(ChartWarning::new(
+                                "incompatible_summary_error_bar",
+                                format!("{:?} cannot be derived from pre-summarized parametric ({mode:?}) data; error bar omitted", eb.metric),
+                            ));
+                        }
+                        (pt.mean, pt.mean)
+                    }
+                    ErrorBarMetric::ExplicitSubcolumns => {
                         if let Some(b) = explicit {
                             (b.lower, b.upper)
                         } else {
@@ -316,6 +335,15 @@ fn summarize_pre_summarized(
             Err(err) => {
                 warnings.push(ChartWarning::new("invalid_pre_summarized_point", err.to_string()));
                 let center = center_only?;
+                if matches!(eb.metric, ErrorBarMetric::InterquartileRange | ErrorBarMetric::Range) {
+                    if !warnings.iter().any(|w| w.code == "incompatible_summary_error_bar") {
+                        warnings.push(ChartWarning::new(
+                            "incompatible_summary_error_bar",
+                            format!("{:?} cannot be derived from pre-summarized parametric ({mode:?}) data; error bar omitted", eb.metric),
+                        ));
+                    }
+                    return Some((center, center, center));
+                }
                 let can_use_direct_spread = !matches!(
                     err,
                     curvebook_doc::SummaryPointError::NegativeSpread { .. }
