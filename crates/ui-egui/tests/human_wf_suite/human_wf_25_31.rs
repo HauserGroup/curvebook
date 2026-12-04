@@ -673,11 +673,20 @@ Treated\t10.0\tS8\t100.0\t180.0\t270.0";
         .tab_cell(row_tab_idx, 7, mean_col, 1e-6, 1e-6),
     )?;
 
+    let t2_col = {
+        let base_data = run.document().result_sheet(&base_id).and_then(|r| r.analyzable_data.as_ref()).ok_or("missing base analyzable_data")?;
+        let curvebook_doc::TableArchetype::MultipleVariables(mv) = &base_data.archetype else {
+            return Err(String::from("expected MultipleVariables baseline output"));
+        };
+        ensure(!mv.variables.iter().any(|v| v.title == "Signal_T0"), "CB-169: baseline column Signal_T0 must be dropped from output")?;
+        mv.variables.iter().position(|v| v.title == "Signal_T2").ok_or("missing Signal_T2 column in baseline output")?
+    };
+
     let s8_t2_diff_before = run
         .document()
         .result_sheet(&base_id)
         .and_then(|r| r.analyzable_data.as_ref())
-        .and_then(|d| d.archetype.data_cell(curvebook_doc::CellCoord::new(7, 5, 0)))
+        .and_then(|d| d.archetype.data_cell(curvebook_doc::CellCoord::new(7, t2_col, 0)))
         .and_then(|c| c.active_number())
         .ok_or("missing baseline Signal_T2 diff on row 7")?;
     ensure((s8_t2_diff_before - 170.0).abs() < 1e-6, format!("expected 170.0 baseline diff, got {s8_t2_diff_before}"))?;
@@ -690,7 +699,7 @@ Treated\t10.0\tS8\t100.0\t180.0\t270.0";
         .document()
         .result_sheet(&base_id)
         .and_then(|r| r.analyzable_data.as_ref())
-        .and_then(|d| d.archetype.data_cell(curvebook_doc::CellCoord::new(7, 5, 0)))
+        .and_then(|d| d.archetype.data_cell(curvebook_doc::CellCoord::new(7, t2_col, 0)))
         .and_then(|c| c.active_number())
         .ok_or("missing baseline Signal_T2 diff after edit")?;
     ensure((s8_t2_diff_after - 200.0).abs() < 1e-6, format!("expected 200.0 baseline diff after edit, got {s8_t2_diff_after}"))?;
