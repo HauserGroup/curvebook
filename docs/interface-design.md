@@ -69,13 +69,13 @@ Shortcuts resolve through four layers. A higher layer always wins, and a lower l
 
 ## 4. Commands and action hierarchy
 
-- **I4.1 One primary action per surface.** Every UI command and toolbar or dialog slot carries an `ActionRank`: `Primary`, `Secondary`, or `Overflow`. A panel, toolbar, or dialog MUST have at most one `Primary`. A toolbar's primary action MUST be a verb that produces or delivers a result (**Analyze**, **Edit Parameters**, **Export Figure…**); pickers for a mode, type, or format are never primary. *Check: gate in `verify_egui_frame_parity`; review for the verb rule.* **Deviation:** §14 D9.
+- **I4.1 One primary action per surface.** Every UI command and toolbar or dialog slot carries an `ActionRank`: `Primary`, `Secondary`, or `Overflow`. A panel, toolbar, or dialog MUST have at most one `Primary`. A toolbar's primary action MUST be a verb that produces or delivers a result (**Analyze**, **Edit Parameters**, **Export Figure…**); pickers for a mode, type, or format are never primary. *Check: gate in `verify_egui_frame_parity`; review for the verb rule.*
 - **I4.2 Predictable overflow.** When a toolbar runs out of room, `Overflow` items move into **⋯** first, then `Secondary` items; left-to-right order is kept and no target shrinks below its minimum ([`design-language.md` V4.6](design-language.md#4-spacing-metrics-and-target-sizes)). Buttons are never clipped. *Check: test `ranked_toolbar_drops_overflow_then_secondary_and_preserves_primary_order` (`top_bar_fit.rs`).*
 - **I4.3 Show only what applies.** Toolbars and inspectors show only actions valid for the active sheet type (within one sheet type, see I4.7), within the control budgets in `RegionBudgets`. *Check: gate `check_region_control_budgets` in `verify_egui_frame_parity`.*
 - **I4.4 One way to browse sheets.** The Project Navigator is the only primary sheet browser. **Family** shows lineage; split-pane headers assign panes; the footer offers a compact sheet switcher only while the Navigator is collapsed. *Check: review.*
 - **I4.5 Prefer Undo to confirmation.** Reversible actions MUST run immediately and be undoable. A confirmation dialog is for actions that cannot be undone (overwriting a file, discarding unsaved work), and it names what will be lost. *Check: review.*
 - **I4.6 Open on the work.** A new project opens with the Project Navigator open and the Trailing Studio (Inspector) collapsed to its rail. The Inspector opens when the user selects something that has settings, or pins it, and the app remembers its last state. Graphs and layouts open at **Fit** in every pane, single or split. *Check: human-path test (`R29.1`, `R29.8`).*
-- **I4.7 Disable, don't hide, within one context.** For a given sheet type, the set of toolbar and Inspector actions MUST stay the same while the selection or state changes. An action that applies to the sheet but not to the current selection (for example **Delete** with nothing selected) is shown disabled, with a tooltip that says why, rather than hidden. Hiding it moves the controls beside it and leaves the user wondering where it went. Switching to another sheet type may change the set (I4.3). *Check: human-path test that changes the selection on one sheet and asserts that the action strip's widget IDs and rectangles are unchanged.* **Deviation:** §14 D12.
+- **I4.7 Disable, don't hide, within one context.** For a given sheet type, the set of toolbar and Inspector actions MUST stay the same while the selection or state changes. An action that applies to the sheet but not to the current selection (for example **Delete** with nothing selected) is shown disabled, with a tooltip that says why, rather than hidden. Hiding it moves the controls beside it and leaves the user wondering where it went. Switching to another sheet type may change the set (I4.3). *Check: human-path test that changes the selection on one sheet and asserts that the action strip's widget IDs and rectangles are unchanged.*
 
 ---
 
@@ -262,8 +262,7 @@ Binding rules the app does not yet meet. Close an entry by fixing the app (or ch
 
 | ID | Rule | Gap | Closed by |
 |---|---|---|---|
-| D9 | I4.1 | **Graph Type** is the primary action on graph sheets | `R29.9` |
-| D12 | I4.7 | Some contextual actions appear and disappear with the selection instead of disabling, shifting the controls beside them | `R29.9` |
+*(None — all R29 interface deviations closed.)*
 
 ---
 

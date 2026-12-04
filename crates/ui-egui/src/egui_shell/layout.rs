@@ -14,7 +14,9 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayoutMetrics {
     pub app_bar_h: f32,
+    pub card_margin: f32,
     pub action_strip_h: f32,
+    pub action_strip_label_line_h: f32,
     pub panel_header_h: f32,
     pub status_bar_h: f32,
     pub navigator_default_w: f32,
@@ -73,7 +75,9 @@ impl LayoutMetrics {
     /// Canonical `1.0x` logical-point metrics from `docs/planning/gui-layout-spec.md` §9.1 & §10.
     pub const CANONICAL: Self = Self {
         app_bar_h: 28.0,
-        action_strip_h: 38.0,
+        card_margin: 4.0,
+        action_strip_h: 60.0,
+        action_strip_label_line_h: 16.0,
         panel_header_h: 32.0,
         status_bar_h: 26.0,
         navigator_default_w: DEFAULT_NAVIGATOR_WIDTH_PT,
@@ -142,16 +146,17 @@ impl LayoutMetrics {
         (safe_pt * safe_scale).round()
     }
 
-    /// Total top chrome height with in-window menu bar (`66 pt`: `28 pt` menu bar + `38 pt` unified toolbar).
+    /// Total top chrome height with in-window menu bar (`96 pt`: `28 pt` menu bar + `4 pt` margin + `60 pt` action card + `4 pt` margin).
     #[must_use]
     pub const fn top_chrome_height(self) -> f32 {
-        self.app_bar_h + self.action_strip_h
+        self.app_bar_h + self.action_strip_h + self.card_margin * 2.0
     }
 
-    /// Total top chrome height conditioned on whether the host OS renders the menu bar (`R20.9`).
+    /// Total top chrome height conditioned on whether the host OS renders the menu bar (`R20.9`, `V4.8`).
     #[must_use]
     pub const fn top_chrome_height_for_host(self, host_draws_menu_bar: bool) -> f32 {
-        if host_draws_menu_bar { self.action_strip_h } else { self.app_bar_h + self.action_strip_h }
+        let strip_outer = self.action_strip_h + self.card_margin * 2.0;
+        if host_draws_menu_bar { strip_outer } else { self.app_bar_h + strip_outer }
     }
 
     /// Bottom status footer height (`26 pt`).
@@ -189,7 +194,8 @@ impl LayoutMetrics {
         };
 
         let tier1_app_bar_h_pt = if input.host_draws_menu_bar { 0.0 } else { self.app_bar_h.min(h * 0.45).max(0.0) };
-        let tier2_action_strip_h_pt = self.action_strip_h.min((h - tier1_app_bar_h_pt).max(0.0) * 0.65).max(0.0);
+        let tier2_outer_h = self.action_strip_h + self.card_margin * 2.0;
+        let tier2_action_strip_h_pt = tier2_outer_h.min((h - tier1_app_bar_h_pt).max(0.0) * 0.65).max(0.0);
         let top_chrome_h_pt = tier1_app_bar_h_pt + tier2_action_strip_h_pt;
         let status_bar_h_pt = self.status_bar_h.min((h - top_chrome_h_pt).max(0.0)).max(0.0);
         let center_stage_h_pt = (h - top_chrome_h_pt - status_bar_h_pt).max(0.0);
@@ -467,9 +473,9 @@ mod tests {
         assert_eq!(tablet_640.split_orientation, SplitOrientation::Vertical);
         assert!(tablet_640.center_stage_w_pt >= 360.0);
 
-        assert_eq!((wide.tier1_app_bar_h_pt, wide.tier2_action_strip_h_pt, wide.top_chrome_h_pt), (28.0, 38.0, 66.0));
+        assert_eq!((wide.tier1_app_bar_h_pt, wide.tier2_action_strip_h_pt, wide.top_chrome_h_pt), (28.0, 68.0, 96.0));
         let host_menu_wide = metrics.solve_shell_layout(ShellLayoutInput { host_draws_menu_bar: true, ..base_in });
-        assert_eq!((host_menu_wide.tier1_app_bar_h_pt, host_menu_wide.tier2_action_strip_h_pt, host_menu_wide.top_chrome_h_pt), (0.0, 38.0, 38.0));
+        assert_eq!((host_menu_wide.tier1_app_bar_h_pt, host_menu_wide.tier2_action_strip_h_pt, host_menu_wide.top_chrome_h_pt), (0.0, 68.0, 68.0));
         assert_eq!(host_menu_wide.center_stage_h_pt - wide.center_stage_h_pt, 28.0);
     }
 }

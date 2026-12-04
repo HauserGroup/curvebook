@@ -704,11 +704,15 @@ fn studio_resolves_all_seven_context_surfaces_and_commits_each_domain() -> TestR
     assert_eq!(ts(&driver).layout_dpi, 600);
     // R27.3: Duplicate Composer/Export buttons are omitted on active layout; collapsible sections exist.
     assert!(!has_widget(&driver, "inspector.layout.export_fig") && !has_widget(&driver, "inspector.layout.more_composer"));
-    assert!(
-        has_widget(&driver, "inspector.layout.section.page")
-            && has_widget(&driver, "inspector.layout.section.arrange")
-            && has_widget(&driver, "inspector.layout.section.insert")
-    );
+    assert!(has_widget(&driver, "inspector.layout.section.page") && has_widget(&driver, "inspector.layout.section.arrange"));
+    let dock_rect = driver.state().trailing_rect_pt.ok_or("missing trailing studio rect")?;
+    for _ in 0..8 {
+        if has_widget(&driver, "inspector.layout.section.insert") {
+            break;
+        }
+        driver.wheel_at(pos2(dock_rect.center().x, dock_rect.center().y), egui::vec2(0.0, -240.0))?;
+    }
+    assert!(has_widget(&driver, "inspector.layout.section.insert"));
     // Verify 600 DPI selection propagates into Export Figure opened from toolbar.export_figure.
     driver.click_widget_id("toolbar.export_figure")?;
     assert_eq!(driver.state().app.canvas_dialogs.export_figure.dpi, 600);
@@ -3033,6 +3037,7 @@ fn gwf01_orientation_in_format_graph_and_graph_inspector() -> TestRes {
     let mut drv = make_sync_driver(seed_r13_10_document()?, 1280.0, 800.0);
     let gid = SheetId::new("g-grp");
     open_graph_inspector_human(&mut drv, &gid, "data")?;
+    scroll_inspector_for_studio_test(&mut drv, "inspector.graph.orientation.horizontal")?;
     drv.click_widget_id("inspector.graph.orientation.horizontal")?;
     assert!(drv.state().last_intent_error.is_none() && gs(&drv, "g-grp")?.spec.orientation == CartesianOrientation::Horizontal);
     assert_widgets(&drv, &["inspector.graph.orientation.horizontal", "inspector.graph.orientation.vertical"])?;

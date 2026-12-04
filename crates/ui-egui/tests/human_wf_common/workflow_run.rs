@@ -463,6 +463,12 @@ impl WorkflowRun {
         self.harness.driver.frame_meta()
     }
 
+    /// Visible AccessKit tooltip strings in the most recent settled frame.
+    #[must_use]
+    pub fn visible_tooltip_texts(&self) -> Vec<String> {
+        self.harness.driver.visible_tooltip_texts()
+    }
+
     /// Read-only currently active modal dialog state.
     #[must_use]
     pub fn active_dialog(&self) -> &ActiveDialog {

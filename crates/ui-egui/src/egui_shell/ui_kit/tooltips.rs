@@ -306,7 +306,7 @@ pub(crate) fn show_floating_tooltip(
     });
 }
 
-fn show_tooltip_with_mode(resp: &Response, tokens: &Tokens, spec: TooltipSpec<'_>, mode: TooltipMode) -> Response {
+pub(crate) fn show_tooltip_with_mode(resp: &Response, tokens: &Tokens, spec: TooltipSpec<'_>, mode: TooltipMode) -> Response {
     let Some(cleaned) = clean_tooltip_spec(spec) else {
         return resp.clone();
     };

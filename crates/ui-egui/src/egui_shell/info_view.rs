@@ -998,29 +998,36 @@ fn render_notes_pane(
         });
 
         ui.add_space(2.0);
-        // Markdown formatting toolbar
+        // Markdown formatting toolbar (icon-only ghost buttons with tooltips, `design-language.md` §7)
         ui.horizontal_wrapped(|ui| {
             use crate::egui_shell::icons::IconId;
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let formats: &[(&str, IconId, &str, &str)] = &[
-                ("info.format.heading", IconId::TextH, "Heading", "\n## Heading\n"),
-                ("info.format.bold", IconId::TextB, "Bold", "**bold**"),
-                ("info.format.italic", IconId::TextItalic, "Italic", "*italic*"),
-                ("info.format.mono", IconId::Code, "Code", "`code`"),
-                ("info.format.bullet", IconId::ListBullets, "Bulleted List", "\n- Item"),
-                ("info.format.numbered", IconId::ListNumbers, "Numbered List", "\n1. Step"),
+            ui.spacing_mut().item_spacing.x = tokens.metrics.space_xs;
+            let formats: &[(&str, IconId, &str, &str, &str)] = &[
+                ("info.format.heading", IconId::TextH, "Heading", "Insert Markdown heading", "\n## Heading\n"),
+                ("info.format.bold", IconId::TextB, "Bold", "Insert bold text", "**bold**"),
+                ("info.format.italic", IconId::TextItalic, "Italic", "Insert italic text", "*italic*"),
+                ("info.format.mono", IconId::Code, "Code", "Insert inline monospace code", "`code`"),
+                ("info.format.bullet", IconId::ListBullets, "Bulleted List", "Insert bulleted list item", "\n- Item"),
+                ("info.format.numbered", IconId::ListNumbers, "Numbered List", "Insert numbered list item", "\n1. Step"),
             ];
             let btn_enabled = enabled && !state.notes_preview_mode;
-            for &(wid, icon_id, lbl, snippet) in formats {
-                let btn = ui
-                    .add_enabled_ui(btn_enabled, |ui| {
-                        let (_, alloc) = ui.allocate_exact_size(
-                            Vec2::splat(tokens.metrics.min_hit_target_pt),
-                            if btn_enabled { Sense::click() } else { Sense::hover() },
-                        );
-                        super::ui_kit::paint_icon_button_named(ui, alloc, icon_id, lbl, lbl, false)
-                    })
-                    .inner;
+            let disabled_reason = if !enabled {
+                Some("modal dialog is active")
+            } else if state.notes_preview_mode {
+                Some("Switch to Edit mode to format notes")
+            } else {
+                None
+            };
+            for &(wid, icon_id, lbl, summary, snippet) in formats {
+                let (_, alloc) = ui.allocate_exact_size(Vec2::splat(tokens.metrics.min_hit_target_pt), Sense::click());
+                let alloc = if btn_enabled { alloc } else { alloc.on_hover_cursor(egui::CursorIcon::Default) };
+                let btn = super::ui_kit::paint_icon_button_state(ui, alloc, icon_id, lbl, "", false, btn_enabled);
+                let btn = super::ui_kit::show_tooltip_with_mode(
+                    &btn,
+                    tokens,
+                    super::ui_kit::TooltipSpec { title: lbl, shortcut: None, summary: Some(summary), disabled_reason },
+                    super::ui_kit::TooltipMode::ModalAlwaysOpen,
+                );
                 meta.record_response(
                     ui,
                     &btn,
@@ -1031,7 +1038,7 @@ fn render_notes_pane(
                         command_id: None,
                         value: None,
                         enabled: btn_enabled,
-                        disabled_reason: (!enabled).then_some("modal dialog is active"),
+                        disabled_reason,
                         z_layer: ZLayer::Workspace,
                         ellipsized: false,
                         full_label: None,

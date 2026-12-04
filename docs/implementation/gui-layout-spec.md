@@ -56,17 +56,16 @@ CurveBook is an integrated scientific workbench for structured tabular data entr
 | [< >] [Sheet v*] [Link OK]           | Quick-Stats / Canvas Size               | [CVD] [- Fit v +]              |  26 pt  Tier 3: Status Footer
 +-----------------------------------------------------------------------------------------------------------------+
    240 pt (180-380 pt)                Protected Flexible Center Stage                  280 pt (220-420 pt)
-   * Target set by R29 (design-language V3.7, V4.8; §13 D9–D10): macOS 38 + 4 + 60 + 4 = 106 pt; Windows/Linux 28 + 4 + 60 + 4 = 96 pt
-     inside the window, under the native title bar. On Windows/Linux the leading and trailing anchors sit on the action card. Until R29.9/R29.12 land, the app draws a 38 pt toolbar (66 pt with in-window menus).
+   * `60 pt` action card on a `4 pt` margin (`68 pt` Tier 2 strip; `96 pt` with `28 pt` in-window menus on Windows/Linux; `design-language.md` V4.8). Target for `R29.12` (macOS, `design-language.md` V3.7; §13 D10): `38 + 4 + 60 + 4 = 106 pt` merged title strip plus action card.
      Default dock state: Navigator open, Inspector collapsed to its 36 pt rail (interface-design I4.6).
      (Sheet v shown in Footer only when Navigator is collapsed)
 ```
 
 ```mermaid
 flowchart TB
-    subgraph TopChrome["Top Window Chrome (38 pt macOS / 66 pt Windows & Linux)"]
+    subgraph TopChrome["Top Window Chrome (68 pt macOS / 96 pt Windows & Linux; 106 pt macOS target in R29.12)"]
         AppBar["Menu Strip (28 pt when host_draws_menu_bar == false; 0 pt macOS native NSMenu) — Menus & Project Title"]
-        ActionStrip["Unified Toolbar (38 pt) — Logo/Home, Fixed Anchors, Single Primary CTA, Ghost Tools, Overflow, Search, Split"]
+        ActionStrip["Fixed Action Card (60 pt on 4 pt margin) — Logo/Home, Anchors, Icon+Label Actions, Overflow, Search, Split"]
     end
 
     subgraph Body["Three-Column Workspace Body (Shared 32 pt panel header baseline; RTL unscheduled / unlikely per R8.12)"]
@@ -181,30 +180,29 @@ To prevent split-pane focus, Navigator selection, and Inspector controls from fi
 
 ### 3.1 Menu Placement & Height (`0 pt` macOS Native / `28 pt` In-Window)
 
-> **R29 target.** The menu rules below are unchanged. The surrounding top chrome changes: on macOS the native title bar merges with a `38 pt` top strip ([`design-language.md` V3.7](../design-language.md#3-surfaces-and-elevation)); on every platform the toolbar becomes a fixed `60 pt` action card on a `4 pt` backdrop margin above and below (§3.2). Total top chrome becomes about `106 pt` on macOS and `96 pt` inside the window on Windows and Linux (today `38 pt` and `66 pt`).
+> **Top Chrome heights (`R29.9` shipped; `R29.12` pending for macOS).** On every platform, the toolbar is a fixed `60 pt` action card on a `4 pt` backdrop margin above and below (`68 pt` Tier 2 total, §3.2; [`design-language.md` V4.8](../design-language.md#4-spacing-metrics-and-target-sizes)). On Windows and Linux, the `28 pt` in-window menu bar sits above it (`96 pt` combined inside the window, under the native title bar). On macOS, `host_draws_menu_bar == true` gives `0 pt` in-window menu bar (`68 pt` until [`R29.12`](../ROADMAP.md#r2912-one-top-bar-on-macos) merges the native title bar with a `38 pt` top strip for `106 pt` total, [`design-language.md` V3.7](../design-language.md#3-surfaces-and-elevation)).
 
-- **OS-Native vs. In-Window Menu Bar (`R20.9`):** Routed to the native macOS menu bar via macOS-only `muda` (`cfg(target_os = "macos")`, `default-features = false`) when `host_draws_menu_bar == true` (`tier1_app_bar_h_pt = 0 pt`, giving a **single `38 pt` unified toolbar**); when `host_draws_menu_bar == false` (Windows, Linux, FreeBSD, `--in-window-menus`, and headless/test in-window mode), a **`28 pt`** in-window menu bar sits above the **`38 pt`** unified toolbar (**`66 pt`** combined top chrome) with an automated `command_id`/enablement parity test:
+- **OS-Native vs. In-Window Menu Bar (`R20.9`):** Routed to the native macOS menu bar via macOS-only `muda` (`cfg(target_os = "macos")`, `default-features = false`) when `host_draws_menu_bar == true` (`tier1_app_bar_h_pt = 0 pt`, leaving the **`68 pt`** Tier 2 strip); when `host_draws_menu_bar == false` (Windows, Linux, FreeBSD, `--in-window-menus`, and headless/test in-window mode), a **`28 pt`** in-window menu bar sits above the **`68 pt`** Tier 2 action strip (**`96 pt`** combined top chrome) with an automated `command_id`/enablement parity test:
   `File` · `Edit` · `View` · `Insert` · `Data` · `Analyze` · `Graph` · `Help`.
-- **Middle / Trailing Menu-Row Project Title (In-Window Only):** In **Beta**, renders the active project header and unsaved dirty-state indicator (`•`) on the in-window menu bar (`apps/curvebook/src/gui_window.rs::sync_window_title` owns the native OS window titlebar on macOS).
+- **Middle / Trailing Menu-Row Project Title (In-Window Only):** Renders the active project header and unsaved dirty-state indicator (`•`) in a fixed-width slot on the in-window menu bar (`apps/curvebook/src/gui_window.rs::sync_window_title` owns the native OS window titlebar on macOS).
 - **Workspace Presets under `View`:** Workspace layout presets (`Default`, `Data Prep`, `Modeling`, `Publication`, `Compact`) live in the `View` menu rather than competing for horizontal space in the toolbar.
 
-### 3.2 Unified Toolbar (`38 pt`)
+### 3.2 Fixed Action Strip (`60 pt` Card on `4 pt` Margin)
 
-> **R29 target.** The contextual actions move onto one action card of fixed height (`action_strip_h` `60 pt`, on a `4 pt` backdrop margin above and below, raised to `elevation_strip`) that never changes size or position between sheet kinds ([`design-language.md` V4.8](../design-language.md#4-spacing-metrics-and-target-sizes)). Each action is a `20 pt` icon above a wrapping **Small** label (§7 **Toolbar action**). On macOS the leading anchors, document title, **Search**, and **Split** move into the merged title strip (`top_strip_h` `38 pt`, V3.7); on Windows and Linux they stay on the card. The `GraphSheet` and `LayoutSheet` primary action becomes **Export Figure…** ([`interface-design.md` I4.1](../interface-design.md#4-commands-and-action-hierarchy)), and **Graph Type** becomes the strip's one inline gallery (`R29.13`); colour schemes open as a popover gallery from **Palette**. When the card runs out of room, any inline gallery shrinks first (six thumbnails to three, then to a single picker button), then action labels drop (icon only, with tooltip), and only then do actions move into `⋯`. Until then the table below describes the shipped toolbar.
+Contextual actions sit on one Tier-1 card (`action_strip_h` `60 pt`, raised to `elevation_strip`) on a `4 pt` (`card_margin`) backdrop margin above and below (`68 pt` Tier 2 strip) that never changes size or position between sheet kinds ([`design-language.md` V4.8](../design-language.md#4-spacing-metrics-and-target-sizes)). Each action renders a `20 pt` SVG icon above a **Small** label (`11.5 pt`, `16 pt` line height) wrapping to at most two lines without truncation (`V5.7`). Semantic groups (`Leading`, `Contextual`, `Output`) are separated by `space_lg` and a `1 pt` `divider` hairline. Leading anchors (`Logo/Home`, `New…`, `Undo`, `Redo`) and trailing anchors (`Search`, `Split`) sit on the card (`R29.12` moves anchors into the macOS merged title strip). When the card runs out of room, the `Search` capsule collapses to an icon, then action labels drop to icon-only with tooltips before `fit_ranked_toolbar` moves lower-ranked actions into `⋯`. Within one sheet type, the action set stays fixed as selection changes; unavailable actions are disabled with a reason tooltip (`I4.7`, `V4.12`). On `GraphSheet` and `LayoutSheet`, **Export Figure…** is the primary action (`I4.1`); **Graph Type** stays a normal action until [`R29.13`](../ROADMAP.md#r2913-galleries-for-graph-type-and-colour-scheme) replaces it with an inline gallery.
 
-A single uncluttered horizontal bar (`38 pt` across all platforms) divided by subtle `1 pt` `divider` rules into semantic groups (`Logo/Home` leading button, fixed anchors `+ New Sheet`, icon-only `Undo`/`Redo`, contextual actions, trailing `Search` capsule + `Split` toggle):
-- **Single-Owner Navigation:** The toolbar never renders duplicate open-sheet tabs (`Project Navigator` is the sole primary sheet browser). Secondary actions render as borderless **Ghost Actions** at rest on `surface_chrome` (highlighting with `hover_bg` on hover), keeping at most one accent **Primary** CTA per context and spilling lower-priority controls into `⋯` via `fit_ranked_toolbar` before collapsing the `Search` capsule to an icon button.
-- **Preserved Leading & Trailing Anchors:** `[Logo/Home]`, `+ New Sheet`, `Undo`, `Redo` stay in fixed leading positions and `Search` (`Cmd/Ctrl+K`) + `Split` (`Cmd/Ctrl+\`, highlighted via subtle recessed pill or active tint—never `•`) stay anchored trailing across sheet switches:
+- **Single-Owner Navigation:** The toolbar never renders duplicate open-sheet tabs (`Project Navigator` is the sole primary sheet browser). Secondary actions render as borderless **Ghost Actions** at rest on `surface_card` (highlighting with `hover_bg` on hover), keeping at most one accent **Primary** CTA per context and dropping labels before spilling lower-priority controls into `⋯`.
+- **Preserved Leading & Trailing Anchors:** `[Logo/Home]`, `New…`, `Undo` (icon-only), `Redo` (icon-only) stay in fixed leading positions and `Search` (`Cmd/Ctrl+K`) + `Split` (`Cmd/Ctrl+\`, icon-only with active fill weight) stay anchored trailing across sheet switches:
 
 | Active Context | Fixed Leading Anchors | Primary Contextual CTA Group | Secondary Contextual Tools | Trailing Output & View Group |
 |---|---|---|---|---|
-| **`EmptyWorkspace` / Launcher** | `New Project`, `Open` | `Open`, `Import`, `New Data Table`, `Sample Data` | `Reuse an Analysis` (`New from Template` / `Clone Pipeline`), `Power & Sample Size` | `Theme`, `Language` |
-| **`DataSheet` (Structured)** | `+ Sheet v`, `Undo`, `Redo`, `Cut/Copy/Paste`, `Paste Link` | **`Analyze`** (accent button) + **Archetype Quick-Run Actions** (e.g., `t-Test` / `ANOVA` on Column; `Fit Curve` / `Linear Reg.` on XY; `2-Way ANOVA` on Grouped; `Contingency` on Contingency; `Kaplan-Meier` on Survival) | `Import / Reshape`, `Transform`, `Exclude (Cmd+E)`, `Freeze Table`, `Prune` / `Sort`, `Decimals (.00)` | `New Graph`, `Inspector`, `⋯` |
-| **`DataSheet` (`MultipleVariables`)** | `+ Sheet v`, `Undo`, `Redo`, `Cut/Copy/Paste`, `Paste Link` | **`Analyze`** (accent button) + **`+ Calculated Variable (fx)`** + **Quick-Run Actions** (`Linear/GLM`, `PCA`, `Cluster`, `MV Plot`) | `Manage Variables`, `Filter & Transform`, `Extract & Rearrange`, `Exclude (Cmd+E)`, `Freeze Table` (`Randomize Groups` & `Sample Rows` live in the `Data` menu per `R10.37`) | `New MV Graph`, `Formula Studio`, `⋯` |
-| **`InfoSheet`** | `+ Sheet v`, `Undo`, `Redo`, `Copy/Paste` | **`+ Add Constant`** | `Add Date/ID Preset`, `Link Constant`, `Format Notes` (`Bold`, `Italic`, `List`) | `Inspector`, `⋯` |
-| **`ResultSheet`** | `+ Sheet v`, `Undo`, `Redo`, `Copy`, `Copy Methods` | **`Edit Parameters (Cmd+Shift+P)`** (accent button) + **`Interpret & Checklist`** (badge shows warning count) | `Change Data Analyzed`, `Chain Analysis`, `New Graph from Tab` | `Export Table`, `Inspector`, `⋯` |
-| **`GraphSheet`** | `+ Sheet v`, `Undo`, `Redo`, `Copy Vector` | **`Graph Type`** + **`Analyze / Fit`** | `Format Graph`, `Format Axes`, `Pairwise / CLD v`, `Insert Text / TeX / Bracket v`, `Palette` | **`Export Figure`**, `Print`, `Inspector`, `⋯` |
-| **`LayoutSheet`** | `+ Sheet v`, `Undo`, `Redo`, `Copy Vector` | **`+ Place Graph`** + **`Arrange Grid`** | `Align / Distribute v`, `Sync Panel Scales`, `Panel Badges (A, B, C)`, `Add Text / TeX` / `Scale Bar` | **`Export Figure`**, `Print`, `Inspector`, `⋯` |
+| **`EmptyWorkspace` / Launcher** | `Home`, `New…` (primary CTA here), `Undo`, `Redo` | `Open`, `Import Data…` | `Analyze…` (disabled) | `Search`, `Split` |
+| **`DataSheet` (Structured)** | `Home`, `New…`, `Undo`, `Redo` | **`Analyze…`** (accent button) | `Convert Table Format…`, `Parameters…` (when split Result active) | `New Graph…` (when Navigator collapsed), `+ Note`, `Search`, `Split` |
+| **`DataSheet` (`MultipleVariables`)** | `Home`, `New…`, `Undo`, `Redo` | **`Analyze…`** (accent button) | `Open Formula Bar` | `New Graph…` (when Navigator collapsed), `+ Note`, `Search`, `Split` |
+| **`InfoSheet`** | `Home`, `New…`, `Undo`, `Redo` | **`+ Constant`** (accent button) | — (inline note formatting `H`, `B`, `I`, `Code`, lists are icon-only ghost buttons in the Notes pane) | `New Graph…` (when Navigator collapsed), `Analyze…` (disabled), `+ Note`, `Search`, `Split` |
+| **`ResultSheet`** | `Home`, `New…`, `Undo`, `Redo` | **`Parameters…`** (accent button) | `Data Analyzed`, `Append Cluster Column` (disabled when non-clustering) | `New Graph…` (when Navigator collapsed), `Analyze…`, `+ Note`, `Search`, `Split` |
+| **`GraphSheet`** | `Home`, `New…`, `Undo`, `Redo` | **`Export Figure…`** (accent button) | `Graph Type`, `Format` (when Inspector collapsed) | `New Graph…` (when Navigator collapsed), `Analyze…` (disabled), `+ Note`, `Search`, `Split` |
+| **`LayoutSheet`** | `Home`, `New…`, `Undo`, `Redo` | **`Export Figure…`** (accent button) | `Page Layout Composer` | `New Graph…` (when Navigator collapsed), `Analyze…` (disabled), `+ Note`, `Search`, `Split` |
 
 ---
 
@@ -657,10 +655,10 @@ Includes cross-jump buttons (`Change Graph Type`, `Format Axes`) plus `Cancel`, 
 
 | Token | Logical Value | Scaling & Ergonomic Rule |
 |---|---|---|
-| `chrome.app_bar_h` | `28 pt` (`0 pt` when `host_draws_menu_bar == true`) | In-window menu strip on Windows/Linux (`66 pt` combined top chrome); `0 pt` on macOS native `NSMenu` (`R20.9`) |
-| `chrome.top_strip_h` | `38 pt` (macOS only; R29 target) | Merged title strip: traffic lights, leading anchors, centred document title, Search, Split ([`design-language.md` V3.7](../design-language.md#3-surfaces-and-elevation)) |
-| `chrome.card_margin` | `4 pt` (`space_xs`; R29 target) | Backdrop margin above and below the action card |
-| `chrome.action_strip_h` | `38 pt` today; `60 pt` action card (R29 target, V4.8: `3 + 20 + 2 + 2 × 16 + 3`) | Unified top toolbar (`38 pt` total top chrome when `host_draws_menu_bar == true`); overflow items collapse into `⋯` via `fit_ranked_toolbar` |
+| `chrome.app_bar_h` | `28 pt` (`0 pt` when `host_draws_menu_bar == true`) | In-window menu strip on Windows/Linux (`96 pt` combined top chrome); `0 pt` on macOS native `NSMenu` (`R20.9`) |
+| `chrome.top_strip_h` | `38 pt` (macOS only; `R29.12` target) | Merged title strip: traffic lights, leading anchors, centred document title, Search, Split ([`design-language.md` V3.7](../design-language.md#3-surfaces-and-elevation)) |
+| `chrome.card_margin` | `4 pt` (`space_xs`) | Backdrop margin above and below the `60 pt` action card (`68 pt` Tier 2 total) |
+| `chrome.action_strip_h` | `60 pt` action card (`3 + 20 + 2 + 2 × 16 + 3`, V4.8) | Fixed action card height across all contexts; drops labels before spilling into `⋯` via `fit_ranked_toolbar` |
 | `chrome.panel_header_h` | `32 pt` | Shared top header baseline across Navigator, Center Split panes, and Trailing Studio with `1 pt` bottom `divider`; validated at default and `ui_scale > 1.0` |
 | `chrome.status_bar_h` | `26 pt` | Fixed single-line footer with borderless ghost controls and aligned numerals for quick-stats & zoom |
 | `dock.navigator_w` | `240 pt` (`180–380 pt`) | Narrows to `180 pt` before collapsing to `36 pt` rail (§2.3) |

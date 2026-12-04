@@ -1760,8 +1760,8 @@ fn r20_19_wf59_layout_panel_size_below_fold_scroll_into_view_and_edit() -> BoxRe
     let scroll_pos = pos2(dock_rect.center().x, dock_rect.top() + 140.0);
     let mut found_both = false;
     for _ in 0..8 {
-        if driver.frame_meta().find_by_widget_id("inspector.layout.panel.width_pt").is_some()
-            && driver.frame_meta().find_by_widget_id("inspector.layout.panel.height_pt").is_some()
+        if driver.frame_meta().find_by_widget_id("inspector.layout.panel.width_pt").is_some_and(|e| e.clipped_rect.height() >= 20.0)
+            && driver.frame_meta().find_by_widget_id("inspector.layout.panel.height_pt").is_some_and(|e| e.clipped_rect.height() >= 20.0)
         {
             found_both = true;
             break;

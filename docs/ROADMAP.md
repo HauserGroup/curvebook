@@ -256,19 +256,19 @@ Owner: jsture · Status: done · Was: desktop look review 2026-12-04 · Depends 
 - [x] Delete deviation rows **D11** and **D13** (`design-language.md` §13) and **D11** (`interface-design.md` §14).
 
 ### R29.9 A fixed action strip with icon-and-label actions
-Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.11`](#r2911-swap-every-icon-to-the-svg-set-one-pr) · Gate: none · Est. note: 12–18 h
+Owner: jsture · Status: done · Was: desktop look review 2026-12-04 · Depends on: [`R29.11`](#r2911-swap-every-icon-to-the-svg-set-one-pr) · Gate: none · Est. note: 12–18 h
 
 **Why.** Toolbar actions are text-only. They get truncated, and the bar changes with the sheet kind. The primary accent sits on **Graph Type**, which is a picker. The office app's toolbar reads as tidy because its card never moves, every action has an icon and a label that wraps rather than truncates, and groups are split by thin lines.
 
 **Files:** `crates/ui-egui/src/egui_shell/{top_chrome.rs,top_bar_fit.rs,layout.rs,tokens.rs}`, `crates/ui-egui/src/menus/ui_commands.rs` (labels only, if shortened labels change), `crates/mcp/src/ui_catalog.rs` (regenerate with `cargo xtask ui-commands`), `docs/implementation/gui-layout-spec.md` §3.2.
 
-- [ ] Draw the contextual actions on one card of fixed height (`action_strip_h` `60 pt` on a `4 pt` margin above and below, decision B), the same for every `Tier2SheetContext`. On Windows and Linux the leading anchors (logo, **New**, **Undo**, **Redo**) and trailing anchors (**Search**, **Split**) sit on the card too. Add a test that the top-chrome height is identical across contexts (V4.8). Update the `top_chrome_height` assertions in `tokens.rs`.
-- [ ] Each action is a `20 pt` icon above a **Small** label that wraps to two lines and never truncates (V5.7). Groups are separated by `space_lg` and a hairline. When the card runs out of room it drops labels (icon only, with a tooltip) before `fit_ranked_toolbar` moves actions into `⋯`.
-- [ ] Apply the new I4.1 primary rule: **Export Figure…** is primary on `GraphSheet` and `LayoutSheet`; **Graph Type** stays a normal action until [`R29.13`](#r2913-galleries-for-graph-type-and-colour-scheme) replaces it with a gallery. Keep the `toolbar.*` widget IDs.
-- [ ] Make the Info sheet's inline note formatting (`H`, `B`, `I`, `Code`, lists) icon-only ghost buttons with tooltips.
-- [ ] Extend the ellipsis gate to toolbar labels. Check the `1440 × 600` and `640 × 420` cases in §9.4 of the layout spec, that no label clips at `ui_scale 2.0`, and that `duplicate_controls.rs` stays green. Check the Windows and Linux layout (in-window menu bar plus action card) in the three-platform renders.
-- [ ] **No jumps; disable, don't hide.** Within one sheet type, the strip's action set stays fixed as the selection changes: an action that does not apply is disabled with a reason tooltip (I4.7), and cues that come and go use reserved slots (V4.12). Add a human-path test that changes the selection and asserts that the strip's widget IDs and rectangles are unchanged.
-- [ ] Delete deviation rows **D9** (`design-language.md` §13) and **D9** and **D12** (`interface-design.md` §14).
+- [x] Draw the contextual actions on one card of fixed height (`action_strip_h` `60 pt` on a `4 pt` margin above and below, decision B), the same for every `Tier2SheetContext`. On Windows and Linux the leading anchors (logo, **New**, **Undo**, **Redo**) and trailing anchors (**Search**, **Split**) sit on the card too. Add a test that the top-chrome height is identical across contexts (V4.8). Update the `top_chrome_height` assertions in `tokens.rs`.
+- [x] Each action is a `20 pt` icon above a **Small** label that wraps to two lines and never truncates (V5.7). Groups are separated by `space_lg` and a hairline. When the card runs out of room it drops labels (icon only, with a tooltip) before `fit_ranked_toolbar` moves actions into `⋯`.
+- [x] Apply the new I4.1 primary rule: **Export Figure…** is primary on `GraphSheet` and `LayoutSheet`; **Graph Type** stays a normal action until [`R29.13`](#r2913-galleries-for-graph-type-and-colour-scheme) replaces it with a gallery. Keep the `toolbar.*` widget IDs.
+- [x] Make the Info sheet's inline note formatting (`H`, `B`, `I`, `Code`, lists) icon-only ghost buttons with tooltips.
+- [x] Extend the ellipsis gate to toolbar labels. Check the `1440 × 600` and `640 × 420` cases in §9.4 of the layout spec, that no label clips at `ui_scale 2.0`, and that `duplicate_controls.rs` stays green. Check the Windows and Linux layout (in-window menu bar plus action card) in the three-platform renders.
+- [x] **No jumps; disable, don't hide.** Within one sheet type, the strip's action set stays fixed as the selection changes: an action that does not apply is disabled with a reason tooltip (I4.7), and cues that come and go use reserved slots (V4.12). Add a human-path test that changes the selection and asserts that the strip's widget IDs and rectangles are unchanged.
+- [x] Delete deviation rows **D9** (`design-language.md` §13) and **D9** and **D12** (`interface-design.md` §14).
 
 ### R29.10 SVG icon renderer
 Owner: jsture · Status: done · Was: desktop look review 2026-12-04 · Depends on: [`R29.4`](#r294-design-rules-for-a-calm-tidy-desktop-docs-only) · Gate: none · Est. note: 8–12 h

@@ -3329,7 +3329,15 @@ fn r10_23_portfolio_gallery_f6_visible_pane_cycling_and_quick_stats_footer() -> 
     assert_eq!(h.app().nav.gallery.filter_folder, Some(SheetFolderKind::Graphs));
     assert_widgets(&h.driver, &["gallery.card.graph-0"])?;
     ensure(!has_wid(&h.driver, "gallery.card.layout-1"), "layout-1 must be filtered out")?;
-    h_clicks(&mut h, &["gallery.filter.all", "gallery.card.layout-1"])?;
+    h.click("gallery.filter.all")?;
+    let ds0_center = h.widget_center("gallery.card.ds-0")?;
+    for _ in 0..4 {
+        if has_wid(&h.driver, "gallery.card.layout-1") {
+            break;
+        }
+        h.driver.wheel_at(ds0_center, egui::vec2(0.0, -180.0))?;
+    }
+    h.click("gallery.card.layout-1")?;
     assert!(!h.app().nav.gallery.open && h.app().document().active_sheet_id.as_ref().map(SheetId::as_str) == Some("layout-1"));
     h.select_sheet(&SheetId::from("ds-0"))?;
     h.app_mut().nav.active_pane = ActiveWorkspacePane::MainCanvasOrGrid;

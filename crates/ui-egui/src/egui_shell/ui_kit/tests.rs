@@ -949,3 +949,31 @@ fn v5_8_singleline_text_edit_centres_text_on_cap_height_inside_control() {
     let shift = crate::egui_shell::fonts::cap_height_y_offset_factor_from_metrics(asymmetric);
     assert!(shift < -0.05, "expected negative (upward) y_offset_factor for top-heavy metrics, got {shift}");
 }
+
+#[test]
+fn r29_9_toolbar_action_width_never_splits_words_mid_word() {
+    let ctx = egui::Context::default();
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+    let pad_x = tokens.metrics.space_md + tokens.metrics.space_xs;
+
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        for single_word in ["Parameters…", "Analysieren…", "Exportieren…"] {
+            let tile_w = measure_toolbar_action_width(ui.painter(), &tokens, single_word);
+            let max_w = (tile_w - pad_x).max(tokens.metrics.min_toolbar_target_pt);
+            let galley = layout_toolbar_action_galley(ui.painter(), &tokens, single_word, max_w, tokens.text_primary);
+            assert_eq!(galley.rows.len(), 1, "`{single_word}` must stay on 1 line at tile_w={tile_w} (max_w={max_w})");
+            assert!(!galley.elided, "`{single_word}` must never truncate");
+        }
+        for multi_word in ["Export Figure…", "Page Layout Composer", "Convert Table Format…"] {
+            let tile_w = measure_toolbar_action_width(ui.painter(), &tokens, multi_word);
+            let max_w = (tile_w - pad_x).max(tokens.metrics.min_toolbar_target_pt);
+            let galley = layout_toolbar_action_galley(ui.painter(), &tokens, multi_word, max_w, tokens.text_primary);
+            assert!(galley.rows.len() <= 2, "`{multi_word}` exceeded 2 rows: {}", galley.rows.len());
+            assert!(!galley.elided, "`{multi_word}` must never truncate");
+            let row_texts: Vec<String> = galley.rows.iter().map(|r| r.text().trim().to_owned()).collect();
+            assert_eq!(row_texts.join(" "), multi_word, "`{multi_word}` broke mid-word across rows: {row_texts:?}");
+        }
+    })
+    .drop_without_applying_deltas();
+}

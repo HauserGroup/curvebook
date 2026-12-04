@@ -292,7 +292,7 @@ fn seed_xy_graph(state: &mut TopChromeHarnessState, ds: &str, gs: &str, rows: us
 fn assert_tier_heights(driver: &EguiHumanPathDriver<'_, TopChromeHarnessState>, host_menu: bool, label: &str) -> TestRes {
     let rep = driver.state().last_report.as_ref().ok_or_else(|| format!("{label}: missing report"))?;
     let t2 = rep.tier2_rect_pt.ok_or_else(|| format!("{label}: missing tier2"))?;
-    assert!((t2.height() - 38.0).abs() <= 1.0, "{label}: t2={}", t2.height());
+    assert!((t2.height() - 68.0).abs() <= 1.0, "{label}: t2={}", t2.height());
     if host_menu {
         assert!(rep.tier1_rect_pt.is_none(), "{label}: tier1 must collapse");
     } else {
@@ -3451,5 +3451,158 @@ fn r29_8_compact_tooltips_width_single_line_and_never_cover_header() -> TestRes 
     let arch_card = tooltip_card_rect(&driver, &arch_tips[0], hdr_rect.bottom() - 2.0).ok_or("missing header archetype tooltip card")?;
     assert!(arch_card.width() <= 280.5, "header tooltip exceeded 280 pt: {arch_card:?}");
     assert!(arch_card.top() >= hdr_rect.bottom() - 0.5, "tooltip {arch_card:?} covered pane header {hdr_rect:?}");
+    Ok(())
+}
+
+#[test]
+fn r29_9_action_strip_fixed_height_all_contexts_windows_linux_and_hidpi() -> TestRes {
+    use curvebook_ui_egui::egui_shell::ActionRank;
+    use curvebook_ui_egui::menus::default_command_action_rank;
+
+    assert_eq!(default_command_action_rank("ui.export.figure.open"), ActionRank::Primary);
+    assert_eq!(default_command_action_rank("ui.changeGraphType.open"), ActionRank::Secondary);
+    assert_eq!(default_command_action_rank("ui.layout.composer.open"), ActionRank::Secondary);
+
+    for &host_menu in &[false, true] {
+        let state = TopChromeHarnessState::new("en", host_menu);
+        let mut driver = make_top_driver(state, ViewportMetrics::new(1440.0, 600.0, 1.0), "en");
+        driver.run_settled();
+
+        let mut recorded_t2_heights = Vec::new();
+        let mut check_ctx = |drv: &mut EguiHumanPathDriver<'_, TopChromeHarnessState>, label: &str| -> TestRes {
+            drv.run_settled();
+            assert_tier_heights(drv, host_menu, label)?;
+            let rep = drv.state().last_report.as_ref().ok_or("missing report")?;
+            let t2 = rep.tier2_rect_pt.ok_or("missing tier2_rect_pt")?;
+            recorded_t2_heights.push((label.to_owned(), t2.height()));
+            for wid in ["toolbar.home", "toolbar.new", "toolbar.undo", "toolbar.redo", "toolbar.search_input", "toolbar.split"] {
+                let r = settled_widget(drv, wid)?.clipped_rect;
+                assert!(r.top() >= t2.top() - 0.5 && r.bottom() <= t2.bottom() + 0.5, "{label}: anchor `{wid}` {r:?} outside tier2 card {t2:?}");
+            }
+            for e in &drv.frame_meta().entries {
+                if e.widget_id.starts_with("toolbar.") {
+                    assert!(!e.ellipsized, "{label}: `{}` ellipsized: {:?}", e.widget_id, e.full_label);
+                }
+            }
+            Ok(())
+        };
+
+        // 1. Empty workspace
+        check_ctx(&mut driver, "empty")?;
+
+        // 2. DataSheet (XY)
+        seed_xy_graph(driver.state_mut(), "ds-r29", "gs-r29", 6)?;
+        for row in 0..4 {
+            exec(&mut driver.state_mut().app, "table.setCell", json!({ "sheet_id": "ds-r29", "row": row, "col": 0, "value": 10.0 + row as f64 }))?;
+            exec(
+                &mut driver.state_mut().app,
+                "table.setCell",
+                json!({ "sheet_id": "ds-r29", "row": row, "col": 1, "value": 20.0 + row as f64 * 2.0 }),
+            )?;
+        }
+        check_ctx(&mut driver, "data")?;
+
+        // 3. ResultSheet
+        let rs_out = exec(&mut driver.state_mut().app, "analysis.run", json!({ "source_sheet_id": "ds-r29", "kind": "descriptive" }))?;
+        let rs_id = rs_out.payload["sheet_id"].as_str().ok_or("missing result sheet_id")?.to_owned();
+        select_sheet(&mut driver.state_mut().app, &rs_id)?;
+        check_ctx(&mut driver, "result")?;
+
+        // 4. GraphSheet (primary Export Figure, secondary Graph Type)
+        select_sheet(&mut driver.state_mut().app, "gs-r29")?;
+        check_ctx(&mut driver, "graph")?;
+        let export_rect = settled_widget(&driver, "toolbar.export_figure")?.clipped_rect;
+        let gtype_rect = settled_widget(&driver, "toolbar.graph_type")?.clipped_rect;
+        assert!(export_rect.height() >= 48.0 && gtype_rect.height() >= 48.0);
+        let accent = driver.tokens().accent_strong;
+        let has_fill_in = |drv: &EguiHumanPathDriver<'_, TopChromeHarnessState>, rect: egui::Rect, want: egui::Color32| -> bool {
+            fn walk(s: &egui::Shape, rect: egui::Rect, want: egui::Color32) -> bool {
+                match s {
+                    egui::Shape::Rect(r) if r.fill == want && r.rect.intersects(rect) && (r.rect.center() - rect.center()).length() <= 4.0 => true,
+                    egui::Shape::Vec(v) => v.iter().any(|c| walk(c, rect, want)),
+                    _ => false,
+                }
+            }
+            drv.clipped_shapes().iter().any(|cs| walk(&cs.shape, rect, want))
+        };
+        assert!(has_fill_in(&driver, export_rect, accent), "GraphSheet `toolbar.export_figure` must render with primary accent fill");
+        assert!(!has_fill_in(&driver, gtype_rect, accent), "GraphSheet `toolbar.graph_type` must remain non-primary until R29.13");
+
+        // 5. InfoSheet
+        if let Some(info_id) = driver.state().app.document().info_sheets.first().map(|s| s.id.as_str().to_owned()) {
+            select_sheet(&mut driver.state_mut().app, &info_id)?;
+            check_ctx(&mut driver, "info")?;
+        }
+
+        // 6. LayoutSheet (primary Export Figure, non-primary Page Layout Composer)
+        exec_all(
+            &mut driver.state_mut().app,
+            &[("layout.create", json!({ "sheet_id": "ls-r29", "title": "Fig 1" })), ("sheet.select", json!({ "sheet_id": "ls-r29" }))],
+        )?;
+        check_ctx(&mut driver, "layout")?;
+        let lay_export = settled_widget(&driver, "toolbar.export_figure")?.clipped_rect;
+        let lay_comp = settled_widget(&driver, "toolbar.layout_composer")?.clipped_rect;
+        assert!(has_fill_in(&driver, lay_export, accent), "LayoutSheet `toolbar.export_figure` must render with primary accent fill");
+        assert!(!has_fill_in(&driver, lay_comp, accent), "LayoutSheet `toolbar.layout_composer` must be non-primary");
+
+        // 7. Split view
+        driver.state_mut().app.split.enabled = true;
+        driver.state_mut().app.split.primary_sheet_id = Some(SheetId::from("ds-r29"));
+        driver.state_mut().app.split.secondary_sheet_id = Some(SheetId::from("gs-r29"));
+        driver.state_mut().app.sync_views();
+        check_ctx(&mut driver, "split")?;
+
+        // V4.8: every context produces identical tier-2 height (68 pt).
+        let first_h = recorded_t2_heights[0].1;
+        for (lbl, h) in &recorded_t2_heights {
+            assert!((h - first_h).abs() <= 0.1, "host_menu={host_menu}: context `{lbl}` height {h} != {first_h}");
+        }
+
+        // Responsive label-drop at 640x420 and HiDPI ui_scale = 2.0
+        driver.state_mut().app.split.enabled = false;
+        select_sheet(&mut driver.state_mut().app, "gs-r29")?;
+        driver.set_viewport(ViewportMetrics::new(640.0, 420.0, 1.0));
+        driver.run_settled();
+        assert_tier_heights(&driver, host_menu, "640x420")?;
+        let narrow_export = settled_widget(&driver, "toolbar.export_figure")?.clipped_rect;
+        assert!(narrow_export.width() <= 42.0, "640x420 should drop labels cleanly before overflow: width={}", narrow_export.width());
+        driver.hover_widget_id("toolbar.export_figure")?;
+        assert!(!driver.visible_tooltip_texts().is_empty(), "icon-only collapsed toolbar action must expose tooltip on hover");
+
+        for (vw, vh, scale) in [(1440.0, 800.0, 2.0), (640.0, 420.0, 2.0)] {
+            driver.set_viewport(ViewportMetrics::new(vw, vh, scale));
+            driver.run_settled();
+            for e in &driver.frame_meta().entries {
+                if e.widget_id.starts_with("toolbar.") {
+                    assert!(!e.ellipsized, "{vw}x{vh}@{scale}: `{}` ellipsized", e.widget_id);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn r29_9_info_format_icon_only_ghost_buttons_and_tooltips() -> TestRes {
+    let mut app = build_r10_23_workspace();
+    let info_id = app.document().info_sheets.first().map(|s| s.id.as_str().to_owned()).ok_or("missing default InfoSheet")?;
+    select_sheet(&mut app, &info_id)?;
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 800.0, 1.0));
+    let fmt_ids = ["info.format.heading", "info.format.bold", "info.format.italic", "info.format.mono", "info.format.bullet", "info.format.numbered"];
+    for wid in fmt_ids {
+        let entry = settled_widget(&driver, wid)?;
+        assert!(entry.enabled, "{wid} should be enabled in Edit mode");
+        assert!(entry.clipped_rect.width() <= 32.0, "{wid} should be icon-only compact button, got {:?}", entry.clipped_rect);
+        driver.hover_widget_id(wid)?;
+        assert!(!driver.visible_tooltip_texts().is_empty(), "{wid} should show tooltip in Edit mode");
+    }
+    driver.click_widget_id("info.notes.preview_toggle")?;
+    for wid in fmt_ids {
+        let entry = settled_widget(&driver, wid)?;
+        assert!(!entry.enabled, "{wid} should be disabled in Preview mode");
+        driver.hover_widget_id(wid)?;
+        let tips = driver.visible_tooltip_texts();
+        assert!(tips.iter().any(|t| t.contains("Edit mode")), "{wid} disabled tooltip should explain Edit mode: {tips:?}");
+    }
     Ok(())
 }

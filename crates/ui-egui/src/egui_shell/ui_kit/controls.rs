@@ -739,12 +739,11 @@ pub fn icon_button(ui: &mut Ui, icon: IconId, tip: &str, selected: bool, size: f
     paint_icon_button_named(ui, resp, icon, &text, &text, selected)
 }
 
-/// Draw a ghost SVG icon button onto an existing `resp` with explicit screen-reader `name` and hover `tip` (`V8.1`, `V8.2`, `V8.7`).
-pub fn paint_icon_button_named(ui: &mut Ui, resp: Response, icon: IconId, name: &str, tip: &str, selected: bool) -> Response {
+/// Draw a ghost SVG icon button onto an existing `resp` with explicit `enabled` state, screen-reader `name`, and hover `tip` (`V8.1`, `V8.2`, `V8.7`).
+pub fn paint_icon_button_state(ui: &mut Ui, resp: Response, icon: IconId, name: &str, tip: &str, selected: bool, enabled: bool) -> Response {
     let t = Tokens::get(ui.ctx());
     let rect = resp.rect;
     let size = rect.width();
-    let enabled = ui.is_enabled();
     super::paint_interactive_chrome(
         ui,
         rect,
@@ -753,9 +752,9 @@ pub fn paint_icon_button_named(ui: &mut Ui, resp: Response, icon: IconId, name: 
             radius: CornerRadius::same(t.metrics.radius_md),
             base_bg: Color32::TRANSPARENT,
             base_border: None,
-            hovered: resp.hovered(),
+            hovered: enabled && resp.hovered(),
             selected,
-            pressed: resp.is_pointer_button_down_on(),
+            pressed: enabled && resp.is_pointer_button_down_on(),
             enabled,
         },
     );
@@ -772,6 +771,12 @@ pub fn paint_icon_button_named(ui: &mut Ui, resp: Response, icon: IconId, name: 
     let accessible_name = name.to_owned();
     resp.widget_info(move || icon_button_info(enabled, selected, &accessible_name));
     if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
+}
+
+/// Draw a ghost SVG icon button onto an existing `resp` with explicit screen-reader `name` and hover `tip` (`V8.1`, `V8.2`, `V8.7`).
+pub fn paint_icon_button_named(ui: &mut Ui, resp: Response, icon: IconId, name: &str, tip: &str, selected: bool) -> Response {
+    let enabled = ui.is_enabled();
+    paint_icon_button_state(ui, resp, icon, name, tip, selected, enabled)
 }
 
 /// Vector page-orientation picker button (`portrait` / `landscape`, §7 swatch/card picker); returns `true` when clicked.

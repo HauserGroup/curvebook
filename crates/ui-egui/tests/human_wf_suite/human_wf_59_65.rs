@@ -1435,3 +1435,102 @@ fn r29_3_human_split_navigator_select_and_footer_follow_focused_pane() -> TestRe
     )?;
     run.finish()
 }
+
+fn snapshot_toolbar_rects(run: &WorkflowRun) -> Vec<(String, egui::Rect)> {
+    let mut items: Vec<(String, egui::Rect)> =
+        run.frame_meta().entries.iter().filter(|e| e.widget_id.starts_with("toolbar.")).map(|e| (e.widget_id.clone(), e.clipped_rect)).collect();
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    items
+}
+
+fn assert_toolbar_rects_unchanged(before: &[(String, egui::Rect)], after: &[(String, egui::Rect)], step: &str) -> TestRes {
+    ensure(before.len() == after.len(), format!("{step}: toolbar count changed: {} vs {}", before.len(), after.len()))?;
+    for ((w1, r1), (w2, r2)) in before.iter().zip(after.iter()) {
+        ensure(w1 == w2, format!("{step}: toolbar widget ID changed: `{w1}` vs `{w2}`"))?;
+        let max_delta = (r1.left() - r2.left())
+            .abs()
+            .max((r1.top() - r2.top()).abs())
+            .max((r1.width() - r2.width()).abs())
+            .max((r1.height() - r2.height()).abs());
+        ensure(max_delta <= 0.1, format!("{step}: `{w1}` jumped from {r1:?} to {r2:?}"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn r29_9_human_action_strip_no_jumps_and_disabled_reasons() -> TestRes {
+    let mut run = WorkflowRun::start("R29-9");
+
+    // Stage 1: Create an XY table via Welcome Hub (auto-creates linked GraphSheet).
+    let xy_id = run.create_table_via_welcome("welcome.arch.xy", "R29.9 Action Strip", &[])?;
+    let graph_id = graph_for_source(run.document(), &xy_id)?;
+
+    // Stage 2: Snapshot strip on DataSheet, enter data (toggles dirty cue slot),
+    // and change grid selections; assert all strip IDs and rects remain unchanged (I4.7 / V4.12).
+    let data_base = snapshot_toolbar_rects(&run);
+    run.click("grid.xcell.0.0")?;
+    run.paste_clipboard("1\t10\n2\t20\n3\t30\n4\t40\n5\t50")?;
+    assert_toolbar_rects_unchanged(&data_base, &snapshot_toolbar_rects(&run), "after paste dirty slot")?;
+
+    run.click("grid.cell.0.0.0")?;
+    assert_toolbar_rects_unchanged(&data_base, &snapshot_toolbar_rects(&run), "select Y row 0")?;
+    run.click("grid.cell.2.0.0")?;
+    assert_toolbar_rects_unchanged(&data_base, &snapshot_toolbar_rects(&run), "select Y row 2")?;
+    run.press_egui_key(Key::ArrowDown, Modifiers::SHIFT)?;
+    assert_toolbar_rects_unchanged(&data_base, &snapshot_toolbar_rects(&run), "shift-select range")?;
+    run.click("grid.xcell.1.0")?;
+    assert_toolbar_rects_unchanged(&data_base, &snapshot_toolbar_rects(&run), "select X row 1")?;
+
+    // Stage 3: Run linear regression via GUI -> ResultSheet keeps non-applicable Append Cluster disabled with reason tooltip;
+    // GraphSheet selection keeps strip fixed too.
+    let fit_id = run.run_analyze_entry("linear", "analyze.entry.fit.linear")?;
+    let append_cluster = run
+        .frame_meta()
+        .find_by_widget_id("toolbar.append_cluster")
+        .ok_or_else(|| String::from("I4.7: ResultSheet must keep toolbar.append_cluster visible"))?
+        .clone();
+    ensure(!append_cluster.enabled, "toolbar.append_cluster must be disabled on linear regression ResultSheet")?;
+    run.hover("toolbar.append_cluster")?;
+    let cluster_tips = run.visible_tooltip_texts();
+    ensure(!cluster_tips.is_empty(), "disabled toolbar.append_cluster must expose a reason tooltip")?;
+    let result_base = snapshot_toolbar_rects(&run);
+    run.press_egui_key(Key::ArrowDown, Modifiers::NONE)?;
+    assert_toolbar_rects_unchanged(&result_base, &snapshot_toolbar_rects(&run), "ResultSheet key navigation")?;
+
+    run.select_sheet(&graph_id)?;
+    let graph_base = snapshot_toolbar_rects(&run);
+    run.click("canvas.viewport")?;
+    assert_toolbar_rects_unchanged(&graph_base, &snapshot_toolbar_rects(&run), "GraphSheet canvas click")?;
+
+    // Stage 4: Verify linear regression against fresh headless Session oracle.
+    let mut ref_tbl = curvebook_doc::XyTable::new(SubcolumnMode::Single, 3, 5).map_err(|e| e.to_string())?;
+    for (r_idx, (xv, yv)) in [(1.0, 10.0), (2.0, 20.0), (3.0, 30.0), (4.0, 40.0), (5.0, 50.0)].iter().enumerate() {
+        ref_tbl.x_cells[r_idx][0] = Cell::number(*xv);
+        ref_tbl.data_sets[0].cells[r_idx][0] = Cell::number(*yv);
+    }
+    let ref_sheet = DataSheet::new("ref-r29-9", "R29.9 Action Strip", TableArchetype::Xy(ref_tbl)).map_err(|e| e.to_string())?;
+    let lin_kind = serde_json::to_value(AnalysisKind::LinearRegression(curvebook_doc::LinearRegressionSpec::default())).map_err(|e| e.to_string())?;
+    run.verify_reference(
+        ReferenceSpec::for_result(fit_id.clone(), move |sess| {
+            sess.execute("analysis.run", json!({ "source_sheet_id": "ref-r29-9", "sheet_id": "ref-fit-r29-9", "kind": lin_kind }))
+                .map_err(|e| e.to_string())?;
+            sess.execute("graph.create", json!({ "sheet_id": "ref-g-r29-9", "data_sheet_id": "ref-r29-9", "kind": "xy" }))
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .with_reference_sheet(ref_sheet)?
+        .ref_result_id(SheetId::new("ref-fit-r29-9"))
+        .with_graph(graph_id.clone())
+        .ref_graph_id(SheetId::new("ref-g-r29-9"))
+        .scalar("Slope", None, 1e-6, 1e-6)
+        .scalar("YIntercept", None, 1e-6, 1e-6)
+        .scalar("R2", None, 1e-6, 1e-6),
+    )?;
+
+    // Stage 5: LiveEdit source cell recomputes linear fit & graph SVG.
+    run.live_edit_all(
+        LiveEditTarget::sheet_grid_cell(xy_id, 4, 0, 0, "65.0"),
+        vec![LiveEditExpectation::scalar_changed(fit_id, "Slope", None, 0.1), LiveEditExpectation::graph_svg_changed(graph_id)],
+    )?;
+    run.finish()
+}

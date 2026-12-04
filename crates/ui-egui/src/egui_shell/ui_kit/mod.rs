@@ -35,12 +35,14 @@ pub(super) use controls::{
 };
 pub use controls::{
     StatusBadgeCue, StatusBadgeSpec, StatusBadgeTone, icon_button, icon_button_info, layout_button, orientation_button, paint_icon_button_named,
-    status_badge,
+    paint_icon_button_state, status_badge,
 };
 pub use tooltips::{TooltipMode, TooltipSpec};
 #[allow(unused_imports)]
 pub(crate) use tooltips::{is_echo_tooltip, should_dismiss_tooltip};
-pub(crate) use tooltips::{register_pane_header_rect, show_domain_tooltip, show_floating_tooltip, show_tooltip, show_tooltip_for_control};
+pub(crate) use tooltips::{
+    register_pane_header_rect, show_domain_tooltip, show_floating_tooltip, show_tooltip, show_tooltip_for_control, show_tooltip_with_mode,
+};
 use tooltips::{show_domain_help_tooltip, show_resolved_tooltip, show_tooltip_for_control_with_mode};
 
 /// Single-line elided [`Galley`] builder (`max_rows: 1`, `…` overflow).
@@ -994,20 +996,174 @@ fn button_impl(
         ui.painter().with_clip_rect(clip_inner).galley(text_pos, galley, fg);
     }
 
-    let resp = finalize_button_response(ui, tokens, meta, rect, resp, &spec, ellipsized);
+    let resp = finalize_button_response(ui, tokens, meta, ButtonOutcome { rect, resp, spec: &spec, tip_control_label: spec.label, ellipsized });
     let clicked = spec.enabled && resp.clicked();
     (Some(resp), clicked)
 }
 
-fn finalize_button_response(
+/// Configuration for [`toolbar_action_button`] (`docs/design-language.md` §7 Toolbar action, `V4.8`, `V5.7`, `V8.1`).
+pub struct ToolbarActionSpec<'a> {
+    pub widget_id: &'a str,
+    pub command_id: Option<&'a str>,
+    pub icon: super::icons::IconId,
+    pub label: &'a str,
+    pub tooltip: Option<&'a str>,
+    pub tooltip_title: Option<&'a str>,
+    pub shortcut: Option<&'a str>,
+    pub disabled_reason: Option<&'a str>,
+    pub role: ButtonRole,
+    pub selected: bool,
+    pub enabled: bool,
+    pub show_label: bool,
+    pub width: f32,
+    pub height: f32,
+    pub action_rank: Option<ActionRank>,
+}
+
+fn layout_toolbar_action_galley(painter: &egui::Painter, tokens: &Tokens, text: &str, max_width: f32, color: Color32) -> Arc<Galley> {
+    let font = FontId::proportional(tokens.metrics.font_ui_small_pt);
+    let mut fmt = egui::TextFormat::simple(font, color);
+    fmt.line_height = Some(tokens.metrics.action_strip_label_line_h);
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), fmt);
+    job.halign = egui::Align::Center;
+    job.wrap = egui::text::TextWrapping { max_width: max_width.max(8.0), max_rows: usize::MAX, break_anywhere: false, overflow_character: None };
+    painter.layout_job(job)
+}
+
+/// Measure a compact tile width for a `20 pt` icon above a 2-line wrapping **Small** label
+/// so the label wraps to at most two lines and never truncates (`V5.7`).
+#[must_use]
+pub fn measure_toolbar_action_width(painter: &egui::Painter, tokens: &Tokens, label: &str) -> f32 {
+    let m = tokens.metrics;
+    let pad_x = m.space_md + m.space_xs;
+    let min_tile_w = (m.min_toolbar_target_pt + m.space_lg).max(44.0);
+    let single = layout_toolbar_action_galley(painter, tokens, label, 320.0, tokens.text_primary);
+    let single_w = single.rect.width().ceil();
+    if single_w <= 64.0 || label.split_whitespace().count() <= 1 {
+        return (single_w + pad_x).max(min_tile_w);
+    }
+    let min_word_w = label
+        .split_whitespace()
+        .map(|word| layout_toolbar_action_galley(painter, tokens, word, 320.0, tokens.text_primary).rect.width().ceil())
+        .fold(0.0_f32, f32::max);
+    let min_text_w = min_word_w.max(52.0);
+    let max_text_w = 180.0_f32.max(min_word_w);
+    let mut text_w = (single_w * 0.56).clamp_or_lo(min_text_w, max_text_w);
+    for _ in 0..16 {
+        let galley = layout_toolbar_action_galley(painter, tokens, label, text_w, tokens.text_primary);
+        let max_line_w = galley.rect.width().ceil();
+        if galley.rows.len() <= 2 && !galley.elided && max_line_w <= text_w + 0.5 {
+            return (text_w.max(max_line_w) + pad_x).max(min_tile_w);
+        }
+        text_w = if max_line_w > text_w + 0.5 { max_line_w.max(min_text_w) } else { text_w + m.space_sm };
+        if text_w >= max_text_w {
+            let final_g = layout_toolbar_action_galley(painter, tokens, label, text_w, tokens.text_primary);
+            return (text_w.max(final_g.rect.width().ceil()) + pad_x).max(min_tile_w);
+        }
+    }
+    (text_w + pad_x).max(min_tile_w)
+}
+
+/// Render a vertical action-strip tile (`20 pt` icon above a 2-line wrapped **Small** label, or
+/// icon-only fallback when `show_label == false`) through the shared `ui_kit` button family (`V5.7`, `V6.6`, `V8.1`).
+pub fn toolbar_action_button(
     ui: &mut Ui,
     tokens: &Tokens,
     meta: Option<&mut FrameInspectMeta>,
+    spec: ToolbarActionSpec<'_>,
+) -> (Option<Response>, bool) {
+    let m = tokens.metrics;
+    let tile_w = spec.width.max(m.min_toolbar_target_pt);
+    let tile_h = spec.height.max(m.min_toolbar_target_pt);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(tile_w, tile_h), if spec.enabled { Sense::click() } else { Sense::hover() });
+    let resp = if spec.enabled { resp } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
+
+    let (bg, mut stroke) = role_colors(
+        tokens,
+        spec.role,
+        spec.selected,
+        spec.enabled,
+        spec.enabled && resp.hovered(),
+        spec.enabled && resp.is_pointer_button_down_on(),
+        None,
+    );
+    if spec.enabled && resp.has_focus() {
+        stroke = Stroke::new(m.stroke_focus_pt, tokens.focus_ring);
+    }
+    // V6.6: nested hover/active corners inside the 8 pt action card (3 pt vertical inset -> 6 pt radius_md).
+    let radius = nested_corner_radius(m.radius_lg, 3.0, tokens);
+    if bg != Color32::TRANSPARENT || stroke != Stroke::NONE {
+        paint_rect_snapped(ui.painter(), rect, radius, bg, stroke, StrokeKind::Inside);
+    }
+
+    let icon_fg = if !spec.enabled {
+        tokens.text_disabled
+    } else if spec.role == ButtonRole::Primary {
+        tokens.on_accent
+    } else if spec.selected {
+        tokens.selected_accent_text()
+    } else if resp.hovered() {
+        tokens.text_strong
+    } else {
+        tokens.icon
+    };
+    let text_fg = if !spec.enabled {
+        tokens.text_disabled
+    } else if spec.role == ButtonRole::Primary {
+        tokens.on_accent
+    } else if spec.selected || resp.hovered() {
+        tokens.text_strong
+    } else {
+        tokens.text_primary
+    };
+
+    let icon_pt = super::icons::ICON_TOOLBAR_PT;
+    if spec.show_label {
+        let icon_center = Pos2::new(rect.center().x, rect.top() + icon_pt * 0.5);
+        let weight = if spec.selected { super::icons::IconWeight::Fill } else { super::icons::IconWeight::Regular };
+        super::icons::paint_icon_at(ui.painter(), icon_center, icon_pt, spec.icon, weight, icon_fg);
+
+        let pad_x = m.space_md + m.space_xs;
+        let text_max_w = (rect.width() - pad_x).max(m.min_toolbar_target_pt);
+        let galley = layout_toolbar_action_galley(ui.painter(), tokens, spec.label, text_max_w, text_fg);
+        let label_top = rect.top() + icon_pt + m.space_xxs;
+        let label_h = (rect.bottom() - label_top).max(m.action_strip_label_line_h);
+        let text_x = rect.center().x - galley.rect.center().x;
+        let text_y = label_top + ((label_h - galley.rect.height()) * 0.5).max(0.0) - galley.rect.min.y;
+        ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(Pos2::new(text_x, text_y), galley, text_fg);
+    } else {
+        let weight = if spec.selected { super::icons::IconWeight::Fill } else { super::icons::IconWeight::Regular };
+        super::icons::paint_icon_at(ui.painter(), rect.center(), icon_pt, spec.icon, weight, icon_fg);
+    }
+
+    let btn_spec = ButtonSpec {
+        widget_id: spec.widget_id,
+        command_id: spec.command_id,
+        shortcut: spec.shortcut,
+        selected: spec.selected,
+        enabled: spec.enabled,
+        disabled_reason: spec.disabled_reason,
+        tooltip: spec.tooltip,
+        tooltip_title: spec.tooltip_title,
+        action_rank: spec.action_rank,
+        ..ButtonSpec::new(spec.label)
+    };
+    let tip_control_label = if spec.show_label { spec.label } else { "" };
+    let resp = finalize_button_response(ui, tokens, meta, ButtonOutcome { rect, resp, spec: &btn_spec, tip_control_label, ellipsized: false });
+    let clicked = spec.enabled && resp.clicked();
+    (Some(resp), clicked)
+}
+
+struct ButtonOutcome<'a> {
     rect: Rect,
-    mut resp: Response,
-    spec: &ButtonSpec<'_>,
+    resp: Response,
+    spec: &'a ButtonSpec<'a>,
+    tip_control_label: &'a str,
     ellipsized: bool,
-) -> Response {
+}
+
+fn finalize_button_response(ui: &mut Ui, tokens: &Tokens, meta: Option<&mut FrameInspectMeta>, outcome: ButtonOutcome<'_>) -> Response {
+    let ButtonOutcome { rect, mut resp, spec, tip_control_label, ellipsized } = outcome;
     let a11y_label = spec.a11y_label_override.unwrap_or(spec.label).to_owned();
     let enabled = spec.enabled;
     let selected = spec.selected;
@@ -1019,7 +1175,7 @@ fn finalize_button_response(
     }
 
     resp = if let Some(spec_override) = spec.tooltip_override {
-        show_tooltip_for_control_with_mode(&resp, tokens, spec.label, ellipsized, spec_override, spec.tooltip_mode)
+        show_tooltip_for_control_with_mode(&resp, tokens, tip_control_label, ellipsized, spec_override, spec.tooltip_mode)
     } else if spec.shortcut.is_some() || spec.tooltip_title.is_some() {
         let tip_title = spec.tooltip_title.unwrap_or(spec.label);
         let summary = spec.tooltip.map(str::trim).filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case(tip_title));
@@ -1029,11 +1185,11 @@ fn finalize_button_response(
             summary,
             disabled_reason: (!spec.enabled).then_some(spec.disabled_reason).flatten(),
         };
-        show_tooltip_for_control_with_mode(&resp, tokens, spec.label, ellipsized, tip_spec, spec.tooltip_mode)
+        show_tooltip_for_control_with_mode(&resp, tokens, tip_control_label, ellipsized, tip_spec, spec.tooltip_mode)
     } else if spec.domain_help {
-        show_domain_help_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, ellipsized, spec.label, spec.tooltip, spec.tooltip_mode)
+        show_domain_help_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, ellipsized, tip_control_label, spec.tooltip, spec.tooltip_mode)
     } else {
-        show_resolved_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, ellipsized, spec.label, spec.tooltip, spec.tooltip_mode)
+        show_resolved_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, ellipsized, tip_control_label, spec.tooltip, spec.tooltip_mode)
     };
 
     if let Some(m) = meta

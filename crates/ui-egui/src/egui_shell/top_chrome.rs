@@ -1,5 +1,5 @@
 //! Unified Top Chrome (`28 pt` optional in-window menu bar when `host_draws_menu_bar == false` +
-//! `38 pt` unified contextual toolbar, `R20.9` + `R20.18`).
+//! `60 pt` fixed action card on a `4 pt` margin, `V4.8`, `R29.9`).
 
 use curvebook_math::SafeClamp;
 use std::sync::Arc;
@@ -10,12 +10,13 @@ use serde_json::{Value, json};
 use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, SplitWorkspaceState};
 use crate::egui_shell::command_palette::{commit_unified_search_item, paint_inline_ghost_completion, paint_unified_search_row_content};
+use crate::egui_shell::icons::{ICON_INLINE_PT, ICON_TOOLBAR_PT, IconId, IconWeight, paint_icon_at};
 use crate::egui_shell::inspect_bridge::HybridCoexistenceDecision;
-use crate::egui_shell::top_bar_fit::{RankedToolbarSlot, SearchVisibility, UnifiedToolbarFitInput, fit_unified_toolbar};
+use crate::egui_shell::top_bar_fit::{ActionStripSlot, SearchVisibility, UnifiedToolbarFitInput, fit_unified_toolbar};
 use crate::egui_shell::ui_kit::{
-    ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, ButtonRole, ButtonSpec, ButtonWidth, InteractiveChromeSpec, LinkButtonSpec,
-    TooltipSpec, action_menu_popup, button, control_stroke, egui_button, ghost_button, link_button, paint_interactive_chrome_with_focus,
-    show_tooltip, show_tooltip_for_control,
+    ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, ButtonRole, InteractiveChromeSpec, LinkButtonSpec, ToolbarActionSpec,
+    TooltipSpec, action_menu_popup, control_stroke, egui_button, link_button, measure_toolbar_action_width, paint_interactive_chrome_with_focus,
+    show_tooltip, show_tooltip_for_control, toolbar_action_button,
 };
 use crate::egui_shell::{
     ActionRank, FrameInspectEntryInput, FrameInspectMeta, FrameInspectNodeMeta, PendingUiIntents, ResponsiveShellLayout, Tokens, UiIntent,
@@ -242,6 +243,8 @@ enum Tier2SheetContext {
 #[derive(Debug, Clone)]
 struct Tier2ActionSpec {
     widget_id: String,
+    icon: IconId,
+    group: u8,
     label: String,
     shortcut: String,
     tooltip: String,
@@ -300,6 +303,8 @@ struct MenuRenderCtx<'a> {
 
 struct Tier2ActionInput<'a> {
     widget_id: &'a str,
+    icon: IconId,
+    group: u8,
     label: &'a str,
     command_id: &'a str,
     params: Value,
@@ -404,14 +409,16 @@ pub fn render_top_chrome(
             }
 
             let tier2_resp = ui.allocate_ui(Vec2::new(ui.available_width(), tier2_h), |ui| {
-                // Action strip renders as a Tier-1 card raised to `elevation_strip` with `3 pt`
-                // button inset inside its `8 pt` card corners (`V3.3`, `V6.6`).
+                // V4.8 / Decision B: fixed 60 pt action card on a 4 pt backdrop margin above and below
+                // (`3 pt` padding + `20 pt` icon + `2 pt` gap + `2 x 16 pt` label lines + `3 pt` padding).
                 #[allow(clippy::cast_possible_truncation)]
-                let outer_x = tokens.metrics.space_xs as i8;
+                let outer_pad = tokens.metrics.card_margin as i8;
                 #[allow(clippy::cast_possible_truncation)]
-                let outer_y = tokens.metrics.space_xxs as i8;
-                egui::Frame::NONE.inner_margin(egui::Margin::symmetric(outer_x, outer_y)).show(ui, |ui| {
-                    let card_margin = egui::Margin::symmetric(outer_x, 0);
+                let card_pad_x = tokens.metrics.space_xs as i8;
+                let card_pad_y: i8 = 3;
+                let inner_h = (tier2_h - f32::from(outer_pad) * 2.0 - f32::from(card_pad_y) * 2.0).max(tokens.metrics.min_toolbar_target_pt);
+                egui::Frame::NONE.inner_margin(egui::Margin::same(outer_pad)).show(ui, |ui| {
+                    let card_margin = egui::Margin::symmetric(card_pad_x, card_pad_y);
                     super::ui_kit::show_card_frame(
                         ui,
                         tokens,
@@ -419,7 +426,8 @@ pub fn render_top_chrome(
                         CornerRadius::same(tokens.metrics.radius_lg),
                         tokens.elevation_strip,
                         |ui| {
-                            ui.set_height((tier2_h - f32::from(outer_y) * 2.0).max(tokens.metrics.min_toolbar_target_pt));
+                            ui.set_height(inner_h);
+                            ui.set_min_height(inner_h);
                             render_unified_toolbar(ui, bar_input, state, &mut tier1_anchors, &mut tier2_overflow, meta, intents);
                         },
                     );
@@ -499,8 +507,8 @@ fn render_tier1_menu_bar(
                 override_pending_undo_redo(&mut sec.nodes);
             }
         }
-        let title = if ctx_in.dirty { format!("{} •", ctx_in.project_title) } else { ctx_in.project_title.to_owned() };
-        let (title_galley, _) = layout_single_line_job(ui.painter(), &title, 220.0, tokens.text_strong, 12.0);
+        let dirty_slot_title = format!("{} •", ctx_in.project_title);
+        let (title_galley, _) = layout_single_line_job(ui.painter(), &dirty_slot_title, 220.0, tokens.text_strong, 12.0);
         let desired_title_w = (title_galley.size().x + 12.0).clamp_or_lo(48.0, 220.0);
 
         let all_menus_w: f32 = sections
@@ -520,7 +528,8 @@ fn render_tier1_menu_bar(
             if filler > 0.0 {
                 ui.add_space(filler);
             }
-            render_single_line_title_badge(ui, tokens, meta, &title, title_slack.min(220.0));
+            let title_slot_w = title_slack.min(desired_title_w);
+            render_single_line_title_badge(ui, tokens, meta, ctx_in.project_title, ctx_in.dirty, title_slot_w);
         }
     });
 }
@@ -968,7 +977,6 @@ struct UnifiedRightGroupSpec<'a> {
     input: Tier1BarInput<'a>,
     search_vis: SearchVisibility,
     split_toggle: bool,
-    split_w: f32,
 }
 
 fn render_unified_right_group(
@@ -979,7 +987,7 @@ fn render_unified_right_group(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let UnifiedRightGroupSpec { input: Tier1BarInput { app, ctx_in, enabled }, search_vis, split_toggle, split_w } = spec;
+    let UnifiedRightGroupSpec { input: Tier1BarInput { app, ctx_in, enabled }, search_vis, split_toggle } = spec;
     let tokens = ctx_in.tokens;
     if !matches!(search_vis, SearchVisibility::Hidden) {
         let base_label = tr(&app.locale, "toolbar.palette");
@@ -1025,33 +1033,16 @@ fn render_unified_right_group(
     }
 
     if split_toggle {
-        let split_lbl = "Split";
         let split_sc = app.shortcuts.active_combo("ui.split.toggle").filter(|s| !s.trim().is_empty()).map(format_shortcut_for_platform);
-        let split_max_w = split_w.max(34.0);
-        let (split_resp_opt, split_clicked) = ghost_button(
+        let selected = app.split.enabled || state.split_menu_open;
+        let split_resp = render_split_icon_button(
             ui,
             tokens,
-            Some(meta),
-            ButtonSpec {
-                widget_id: "toolbar.split",
-                command_id: Some("ui.split.toggle"),
-                shortcut: split_sc.as_deref(),
-                selected: app.split.enabled || state.split_menu_open,
-                enabled,
-                disabled_reason: modal_reason(enabled),
-                tooltip: Some(tr(&app.locale, "tooltip.split.summary")),
-                width: ButtonWidth::FitText { min_w: split_max_w.min(34.0), max_w: split_max_w, pad_x: 14.0 },
-                height: tokens.metrics.min_toolbar_target_pt,
-                font_size: 12.0,
-                break_anywhere: true,
-                strong_text: true,
-                ..ButtonSpec::new(split_lbl)
-            },
+            meta,
+            SplitIconSpec { shortcut: split_sc.as_deref(), summary: tr(&app.locale, "tooltip.split.summary"), selected, enabled },
         );
-        if let Some(split_resp) = split_resp_opt {
-            anchors.split = Some(split_resp.rect);
-        }
-        if split_clicked {
+        anchors.split = Some(split_resp.rect);
+        if split_resp.clicked() && enabled {
             let next = !state.split_menu_open;
             state.close_all_popups();
             state.split_menu_open = next;
@@ -1603,6 +1594,10 @@ fn render_tier2_overflow_popup(
     }
 }
 
+const GROUP_LEADING: u8 = 0;
+const GROUP_CONTEXTUAL: u8 = 1;
+const GROUP_OUTPUT: u8 = 2;
+
 fn render_unified_toolbar(
     ui: &mut egui::Ui,
     input: Tier1BarInput<'_>,
@@ -1616,82 +1611,87 @@ fn render_unified_toolbar(
     let tokens = ctx_in.tokens;
     let gap = tokens.metrics.space_xs;
     let icon_pt = tokens.metrics.min_toolbar_target_pt;
+    let tile_h = ui.available_height().min(tokens.metrics.action_strip_h - 6.0).max(icon_pt);
+    let icon_tile_w = (ICON_TOOLBAR_PT + tokens.metrics.space_xl).max(icon_pt);
+    let overflow_btn_w = icon_tile_w;
     let actions = collect_tier2_actions(app, enabled, ctx_in.has_pending_edit, ctx_in.layout, ctx_in.layout_dpi);
 
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
-        let home_resp = render_brand_home_button(ui, app, tokens, ctx_in.launcher_open, enabled, meta);
+        let home_resp = render_brand_home_button(ui, app, tokens, ctx_in.launcher_open, enabled, tile_h, meta);
         if home_resp.clicked() && enabled {
             state.close_all_popups();
             intents.push(UiIntent::SetLauncherOpen { open: !ctx_in.launcher_open });
         }
-        paint_toolbar_divider(ui, tokens);
+        paint_toolbar_divider(ui, tokens, tile_h);
 
         let total_room_pt = ui.available_width().max(40.0);
-        let (split_galley, _) = layout_single_line_job(ui.painter(), "Split", 68.0, tokens.text_strong, 12.0);
-        let split_w = (split_galley.size().x + 14.0).clamp_or_lo(34.0, 68.0);
+        let split_w = icon_pt;
         let field_w = 176.0_f32;
-        let group_divider_w_pt = tokens.metrics.space_md + tokens.metrics.stroke_thin_pt;
+        let group_divider_w_pt = tokens.metrics.space_md;
 
         let mut slots = Vec::with_capacity(actions.len());
+        let mut labelled_widths = Vec::with_capacity(actions.len());
         for act in &actions {
-            let desired_width_pt = if act.widget_id == "toolbar.undo" || act.widget_id == "toolbar.redo" {
-                icon_pt
+            let is_anchor_icon = act.widget_id == "toolbar.undo" || act.widget_id == "toolbar.redo";
+            let (labelled_width_pt, icon_only_width_pt) = if is_anchor_icon {
+                (icon_pt, icon_pt)
             } else {
-                let (galley, _) = layout_single_line_job(ui.painter(), &act.label, 152.0, tokens.text_primary, tokens.metrics.font_ui_body_pt);
-                (galley.size().x + tokens.metrics.space_xl).clamp_or_lo(icon_pt, 168.0)
+                let w = measure_toolbar_action_width(ui.painter(), tokens, &act.label);
+                (w, icon_tile_w)
             };
-            slots.push(RankedToolbarSlot { rank: act.rank, desired_width_pt });
+            labelled_widths.push(labelled_width_pt);
+            slots.push(ActionStripSlot { rank: act.rank, labelled_width_pt, icon_only_width_pt, group: act.group });
         }
 
-        let overflow_btn_w = 34.0;
         let fit = fit_unified_toolbar(&UnifiedToolbarFitInput {
             total_room_pt,
             gap_pt: gap,
             overflow_btn_w_pt: overflow_btn_w,
             min_target_w_pt: icon_pt,
-            max_visible: 8,
+            max_visible: actions.len().max(12),
             right_field_group_w_pt: field_w + gap + split_w,
             right_icon_group_w_pt: icon_pt + gap + split_w,
             right_icon_only_w_pt: icon_pt,
             flex_gap_pt: tokens.metrics.space_lg,
             group_divider_w_pt,
-            contextual_start_idx: 3,
             slots: &slots,
         });
 
-        let has_visible_anchor = fit.ranked.visible_indices.iter().any(|&idx| idx < 3);
-        let mut painted_contextual_divider = false;
+        let mut prev_group: Option<u8> = None;
         for &idx in &fit.ranked.visible_indices {
-            if !painted_contextual_divider && idx >= 3 && has_visible_anchor {
-                paint_toolbar_divider(ui, tokens);
-                painted_contextual_divider = true;
-            }
             let act = &actions[idx];
+            if let Some(pg) = prev_group
+                && pg != act.group
+            {
+                paint_toolbar_divider(ui, tokens, tile_h);
+            }
+            prev_group = Some(act.group);
             let clicked = if act.widget_id == "toolbar.undo" || act.widget_id == "toolbar.redo" {
                 render_undo_redo_icon_button(ui, tokens, meta, act, act.widget_id == "toolbar.redo").clicked() && act.enabled
             } else {
                 let role = if act.rank == ActionRank::Primary && act.enabled { ButtonRole::Primary } else { ButtonRole::Ghost };
-                button(
+                let width = if fit.show_labels { labelled_widths[idx] } else { icon_tile_w };
+                toolbar_action_button(
                     ui,
                     tokens,
                     Some(meta),
-                    role,
-                    ButtonSpec {
+                    ToolbarActionSpec {
                         widget_id: &act.widget_id,
                         command_id: Some(&act.command_id),
+                        icon: act.icon,
+                        label: &act.label,
+                        tooltip: (!act.tooltip.is_empty()).then_some(act.tooltip.as_str()),
+                        tooltip_title: None,
                         shortcut: (!act.shortcut.is_empty()).then_some(act.shortcut.as_str()),
+                        disabled_reason: act.disabled_reason.as_deref(),
+                        role,
                         selected: act.primary,
                         enabled: act.enabled,
-                        disabled_reason: act.disabled_reason.as_deref(),
-                        tooltip: (!act.tooltip.is_empty()).then_some(act.tooltip.as_str()),
-                        width: ButtonWidth::FitText { min_w: 34.0, max_w: 168.0, pad_x: 14.0 },
-                        height: tokens.metrics.min_toolbar_target_pt,
-                        font_size: 12.0,
-                        break_anywhere: true,
-                        strong_text: true,
+                        show_label: fit.show_labels,
+                        width,
+                        height: tile_h,
                         action_rank: Some(act.rank),
-                        ..ButtonSpec::new(&act.label)
                     },
                 )
                 .1
@@ -1704,24 +1704,26 @@ fn render_unified_toolbar(
 
         if !fit.ranked.overflow_indices.is_empty() {
             overflow.items = fit.ranked.overflow_indices.iter().map(|&i| actions[i].clone()).collect();
-            let (ov_resp_opt, ov_clicked) = ghost_button(
+            let (ov_resp_opt, ov_clicked) = toolbar_action_button(
                 ui,
                 tokens,
                 Some(meta),
-                ButtonSpec {
+                ToolbarActionSpec {
                     widget_id: "toolbar.overflow",
+                    command_id: None,
+                    icon: IconId::DotsThree,
+                    label: "⋯",
+                    tooltip: Some(tr(&app.locale, "tooltip.overflow.summary")),
+                    tooltip_title: Some(tr(&app.locale, "toolbar.overflow")),
+                    shortcut: None,
+                    disabled_reason: modal_reason(enabled),
+                    role: ButtonRole::Ghost,
                     selected: state.overflow_menu_open,
                     enabled,
-                    disabled_reason: modal_reason(enabled),
-                    tooltip_title: Some(tr(&app.locale, "toolbar.overflow")),
-                    tooltip: Some(tr(&app.locale, "tooltip.overflow.summary")),
-                    width: ButtonWidth::FitText { min_w: overflow_btn_w.min(34.0), max_w: overflow_btn_w, pad_x: 14.0 },
-                    height: tokens.metrics.min_toolbar_target_pt,
-                    font_size: 12.0,
-                    break_anywhere: true,
-                    strong_text: true,
+                    show_label: false,
+                    width: overflow_btn_w,
+                    height: tile_h,
                     action_rank: Some(ActionRank::Secondary),
-                    ..ButtonSpec::new("⋯")
                 },
             );
             if let Some(ov_resp) = ov_resp_opt {
@@ -1751,7 +1753,7 @@ fn render_unified_toolbar(
         }
         render_unified_right_group(
             ui,
-            UnifiedRightGroupSpec { input, search_vis: fit.search, split_toggle: fit.split_toggle, split_w },
+            UnifiedRightGroupSpec { input, search_vis: fit.search, split_toggle: fit.split_toggle },
             state,
             anchors,
             meta,
@@ -1791,8 +1793,13 @@ fn detect_tier2_context(app: &UiApp) -> Tier2SheetContext {
 }
 
 impl<'a> Tier2ActionInput<'a> {
-    fn new(widget_id: &'a str, label: &'a str, command_id: &'a str, enabled: bool) -> Self {
-        Self { widget_id, label, command_id, params: json!({}), enabled, disabled_reason: None, primary: false }
+    fn new(widget_id: &'a str, icon: IconId, label: &'a str, command_id: &'a str, enabled: bool) -> Self {
+        Self { widget_id, icon, group: GROUP_CONTEXTUAL, label, command_id, params: json!({}), enabled, disabled_reason: None, primary: false }
+    }
+
+    const fn group(mut self, group: u8) -> Self {
+        self.group = group;
+        self
     }
 
     fn params(mut self, params: Value) -> Self {
@@ -1814,7 +1821,9 @@ impl<'a> Tier2ActionInput<'a> {
 fn make_overflow_analyze_action(app: &UiApp, enabled: bool, reason: Option<&str>) -> Tier2ActionSpec {
     let mut act = make_ui_action(
         app,
-        Tier2ActionInput::new("toolbar.analyze", tr(&app.locale, "menu.analyze.analyze"), "ui.analyze.open", enabled).disabled_reason(reason),
+        Tier2ActionInput::new("toolbar.analyze", IconId::CurvePlus, tr(&app.locale, "menu.analyze.analyze"), "ui.analyze.open", enabled)
+            .group(GROUP_OUTPUT)
+            .disabled_reason(reason),
     );
     act.rank = ActionRank::Overflow;
     act
@@ -1835,24 +1844,27 @@ fn collect_tier2_actions(
     let can_redo = !has_pending && app.session().redo_depth() > 0;
     let reason_if = |cond: bool, msg: &'static str| (!cond).then_some(if modal_enabled { msg } else { "modal dialog is active" });
 
-    // Fixed universal left anchors (`+ New`, `Undo`, `Redo`).
+    // Fixed universal left anchors (`New…`, `Undo`, `Redo`).
     let mut actions = vec![
         make_engine_action(
             app,
-            Tier2ActionInput::new("toolbar.new", tr(locale, "toolbar.new_ellipsis"), "sheet.createData", modal_enabled)
+            Tier2ActionInput::new("toolbar.new", IconId::Plus, tr(locale, "toolbar.new_ellipsis"), "sheet.createData", modal_enabled)
+                .group(GROUP_LEADING)
                 .params(json!({ "kind": "column", "cols": 3, "rows": 8 }))
                 .primary(matches!(context, Tier2SheetContext::EmptyWorkspace)),
             true,
         ),
         make_engine_action(
             app,
-            Tier2ActionInput::new("toolbar.undo", tr(locale, "toolbar.undo"), "edit.undo", modal_enabled && can_undo)
+            Tier2ActionInput::new("toolbar.undo", IconId::ArrowUUpLeft, tr(locale, "toolbar.undo"), "edit.undo", modal_enabled && can_undo)
+                .group(GROUP_LEADING)
                 .disabled_reason(reason_if(modal_enabled && can_undo, "Nothing to undo")),
             can_undo,
         ),
         make_engine_action(
             app,
-            Tier2ActionInput::new("toolbar.redo", tr(locale, "toolbar.redo"), "edit.redo", modal_enabled && can_redo)
+            Tier2ActionInput::new("toolbar.redo", IconId::ArrowUUpRight, tr(locale, "toolbar.redo"), "edit.redo", modal_enabled && can_redo)
+                .group(GROUP_LEADING)
                 .disabled_reason(reason_if(modal_enabled && can_redo, "Nothing to redo")),
             can_redo,
         ),
@@ -1864,7 +1876,8 @@ fn collect_tier2_actions(
     let make_new_graph_action = |ds_id: String, overflow: bool| {
         let mut act = make_engine_action(
             app,
-            Tier2ActionInput::new("toolbar.new_graph", tr(locale, "menu.insert.new_graph"), "graph.create", modal_enabled)
+            Tier2ActionInput::new("toolbar.new_graph", IconId::ScatterCurve, tr(locale, "menu.insert.new_graph"), "graph.create", modal_enabled)
+                .group(GROUP_OUTPUT)
                 .params(json!({ "data_sheet_id": ds_id })),
             true,
         );
@@ -1890,26 +1903,33 @@ fn collect_tier2_actions(
     } else {
         None
     };
-    let ui_act = |wid, lbl, cmd, en, prim| make_ui_action(app, Tier2ActionInput::new(wid, lbl, cmd, en).primary(prim));
+    let ui_act = |wid, icon, grp, lbl, cmd, en, prim| make_ui_action(app, Tier2ActionInput::new(wid, icon, lbl, cmd, en).group(grp).primary(prim));
 
     match context {
         Tier2SheetContext::EmptyWorkspace => {
-            actions.push(ui_act("toolbar.open", tr(locale, "toolbar.open"), "project.open", modal_enabled, false));
-            actions.push(ui_act("toolbar.empty.import", tr(locale, "cmd.ui.import.data.open"), "ui.import.data.open", modal_enabled, false));
+            actions.push(ui_act("toolbar.open", IconId::Folder, GROUP_CONTEXTUAL, tr(locale, "toolbar.open"), "project.open", modal_enabled, false));
+            actions.push(ui_act(
+                "toolbar.empty.import",
+                IconId::DownloadSimple,
+                GROUP_CONTEXTUAL,
+                tr(locale, "cmd.ui.import.data.open"),
+                "ui.import.data.open",
+                modal_enabled,
+                false,
+            ));
             actions.push(make_overflow_analyze_action(app, analyze_ready, analyze_reason));
         }
         Tier2SheetContext::DataStructured => {
             actions.push(make_ui_action(
                 app,
-                Tier2ActionInput::new("toolbar.analyze", tr(locale, "menu.analyze.analyze"), "ui.analyze.open", analyze_ready)
+                Tier2ActionInput::new("toolbar.analyze", IconId::CurvePlus, tr(locale, "menu.analyze.analyze"), "ui.analyze.open", analyze_ready)
                     .disabled_reason(analyze_reason)
                     .primary(true),
             ));
-            if !nav_graphs_header_reachable && let Some(ds_id) = active_ds_id {
-                actions.push(make_new_graph_action(ds_id, false));
-            }
             actions.push(ui_act(
                 "toolbar.convert_archetype",
+                IconId::Table,
+                GROUP_CONTEXTUAL,
                 tr(locale, "cmd.ui.table.convertArchetype.open"),
                 "ui.table.convertArchetype.open",
                 modal_enabled,
@@ -1918,57 +1938,80 @@ fn collect_tier2_actions(
             if on_result_sheet {
                 actions.push(make_ui_action(
                     app,
-                    Tier2ActionInput::new("toolbar.edit_params", tr(locale, "toolbar.parameters"), "ui.editParams.open", edit_en)
+                    Tier2ActionInput::new("toolbar.edit_params", IconId::Sliders, tr(locale, "toolbar.parameters"), "ui.editParams.open", edit_en)
                         .disabled_reason(edit_reason),
                 ));
+            }
+            if !nav_graphs_header_reachable && let Some(ds_id) = active_ds_id {
+                actions.push(make_new_graph_action(ds_id, false));
             }
         }
         Tier2SheetContext::DataMultipleVariables => {
             actions.push(make_ui_action(
                 app,
-                Tier2ActionInput::new("toolbar.analyze", tr(locale, "menu.analyze.analyze"), "ui.analyze.open", analyze_ready)
+                Tier2ActionInput::new("toolbar.analyze", IconId::CurvePlus, tr(locale, "menu.analyze.analyze"), "ui.analyze.open", analyze_ready)
                     .disabled_reason(analyze_reason)
                     .primary(true),
+            ));
+            actions.push(ui_act(
+                "toolbar.formula_bar",
+                IconId::Function,
+                GROUP_CONTEXTUAL,
+                tr(locale, "cmd.ui.table.openFormulaBar"),
+                "ui.table.openFormulaBar",
+                modal_enabled,
+                false,
             ));
             if !nav_graphs_header_reachable && let Some(ds_id) = active_ds_id {
                 actions.push(make_new_graph_action(ds_id, false));
             }
-            actions.push(ui_act("toolbar.formula_bar", tr(locale, "cmd.ui.table.openFormulaBar"), "ui.table.openFormulaBar", modal_enabled, false));
         }
         Tier2SheetContext::ResultSheet => {
             actions.push(make_ui_action(
                 app,
-                Tier2ActionInput::new("toolbar.edit_params", tr(locale, "toolbar.parameters"), "ui.editParams.open", edit_en)
+                Tier2ActionInput::new("toolbar.edit_params", IconId::Sliders, tr(locale, "toolbar.parameters"), "ui.editParams.open", edit_en)
                     .disabled_reason(edit_reason)
                     .primary(true),
             ));
             let mut change_data = make_ui_action(
                 app,
-                Tier2ActionInput::new("toolbar.change_data", tr(locale, "toolbar.data_analyzed"), "ui.analyze.open", res_en)
+                Tier2ActionInput::new("toolbar.change_data", IconId::GitFork, tr(locale, "toolbar.data_analyzed"), "ui.analyze.open", res_en)
                     .disabled_reason(res_reason),
             );
             change_data.retarget_sheet_id = rs_id.clone();
             actions.push(change_data);
+            // I4.7: Keep ResultSheet's action set fixed; disable Append Cluster Column with a reason when not clustering.
             let is_clustering = rs_id
                 .as_ref()
                 .and_then(|id| doc.result_sheet(id))
                 .is_some_and(|rs| matches!(rs.analysis.kind, AnalysisKind::Multivariate(MultivariateSpec::Clustering { .. })));
-            if is_clustering {
-                actions.push(ui_act(
+            let cluster_reason = reason_if(modal_enabled && is_clustering, tr(locale, "tooltip.disabled.need_clustering"));
+            actions.push(make_ui_action(
+                app,
+                Tier2ActionInput::new(
                     "toolbar.append_cluster",
+                    IconId::Table,
                     tr(locale, "cmd.ui.result.appendClusterColumn"),
                     "ui.result.appendClusterColumn",
-                    modal_enabled,
-                    false,
-                ));
-            }
+                    modal_enabled && is_clustering,
+                )
+                .disabled_reason(cluster_reason),
+            ));
             if !nav_graphs_header_reachable && let Some(ds_id) = fallback_graph_ds_id {
                 actions.push(make_new_graph_action(ds_id, true));
             }
             actions.push(make_overflow_analyze_action(app, analyze_ready, analyze_reason));
         }
         Tier2SheetContext::GraphSheet => {
-            actions.push(ui_act("toolbar.graph_type", tr(locale, "toolbar.graph_type"), "ui.changeGraphType.open", modal_enabled, true));
+            actions.push(ui_act(
+                "toolbar.graph_type",
+                IconId::BarChart,
+                GROUP_CONTEXTUAL,
+                tr(locale, "toolbar.graph_type"),
+                "ui.changeGraphType.open",
+                modal_enabled,
+                false,
+            ));
             // R27.3: Hide toolbar Format only while the expanded Graph Inspector is already showing
             // formatting for the active graph (keep it when collapsed/hidden, pinned elsewhere, or brushing).
             let inspector_shows_active_graph_format = layout.trailing_visible
@@ -1977,9 +2020,26 @@ fn collect_tier2_actions(
                 && crate::egui_shell::trailing_studio::resolve_studio_surface(app)
                     == crate::egui_shell::trailing_studio::StudioContextSurface::GraphInspector;
             if !inspector_shows_active_graph_format {
-                actions.push(ui_act("toolbar.format", tr(locale, "toolbar.format"), "ui.inspector.open", modal_enabled, false));
+                actions.push(ui_act(
+                    "toolbar.format",
+                    IconId::SlidersHorizontal,
+                    GROUP_CONTEXTUAL,
+                    tr(locale, "toolbar.format"),
+                    "ui.inspector.open",
+                    modal_enabled,
+                    false,
+                ));
             }
-            actions.push(ui_act("toolbar.export_figure", tr(locale, "cmd.ui.export.figure.open"), "ui.export.figure.open", modal_enabled, false));
+            // I4.1: Export Figure… is primary on GraphSheet; Graph Type remains a normal action until R29.13.
+            actions.push(ui_act(
+                "toolbar.export_figure",
+                IconId::Export,
+                GROUP_OUTPUT,
+                tr(locale, "cmd.ui.export.figure.open"),
+                "ui.export.figure.open",
+                modal_enabled,
+                true,
+            ));
             if !nav_graphs_header_reachable && let Some(ds_id) = fallback_graph_ds_id {
                 actions.push(make_new_graph_action(ds_id, true));
             }
@@ -1988,15 +2048,26 @@ fn collect_tier2_actions(
         Tier2SheetContext::LayoutSheet => {
             actions.push(ui_act(
                 "toolbar.layout_composer",
+                IconId::LayoutMosaic,
+                GROUP_CONTEXTUAL,
                 tr(locale, "cmd.ui.layout.composer.open"),
                 "ui.layout.composer.open",
                 modal_enabled,
-                true,
+                false,
             ));
+            // I4.1: Export Figure… is primary on LayoutSheet.
             actions.push(make_ui_action(
                 app,
-                Tier2ActionInput::new("toolbar.export_figure", tr(locale, "cmd.ui.export.figure.open"), "ui.export.figure.open", modal_enabled)
-                    .params(json!({ "dpi": layout_dpi })),
+                Tier2ActionInput::new(
+                    "toolbar.export_figure",
+                    IconId::Export,
+                    tr(locale, "cmd.ui.export.figure.open"),
+                    "ui.export.figure.open",
+                    modal_enabled,
+                )
+                .group(GROUP_OUTPUT)
+                .params(json!({ "dpi": layout_dpi }))
+                .primary(true),
             ));
             if !nav_graphs_header_reachable && let Some(ds_id) = fallback_graph_ds_id {
                 actions.push(make_new_graph_action(ds_id, true));
@@ -2009,9 +2080,15 @@ fn collect_tier2_actions(
             let const_name = info_opt.map(next_unused_constant_name).unwrap_or_else(|| String::from("Constant 1"));
             actions.push(make_engine_action(
                 app,
-                Tier2ActionInput::new("toolbar.info_add_constant", "+ Constant", "info.setConstant", modal_enabled && info_opt.is_some())
-                    .params(json!({ "sheet_id": info_id, "name": const_name, "value": Value::Null }))
-                    .primary(true),
+                Tier2ActionInput::new(
+                    "toolbar.info_add_constant",
+                    IconId::Plus,
+                    "+ Constant",
+                    "info.setConstant",
+                    modal_enabled && info_opt.is_some(),
+                )
+                .params(json!({ "sheet_id": info_id, "name": const_name, "value": Value::Null }))
+                .primary(true),
                 true,
             ));
             if !nav_graphs_header_reachable && let Some(ds_id) = fallback_graph_ds_id {
@@ -2046,6 +2123,8 @@ fn make_add_floating_note_action(app: &UiApp, modal_enabled: bool) -> Option<Tie
         app,
         Tier2ActionInput {
             widget_id: "toolbar.add_floating_note",
+            icon: IconId::Note,
+            group: GROUP_OUTPUT,
             label: tr(&app.locale, "toolbar.add_note"),
             command_id: "sheet.addFloatingNote",
             params: json!({ "sheet_id": active_id.as_str() }),
@@ -2092,13 +2171,15 @@ fn slot_action_rank(command_id: &str, primary: bool) -> ActionRank {
 }
 
 fn make_tier2_action(app: &UiApp, input: Tier2ActionInput<'_>, is_engine: bool, base_enabled: bool) -> Tier2ActionSpec {
-    let Tier2ActionInput { widget_id, label, command_id, params, enabled, disabled_reason, primary } = input;
+    let Tier2ActionInput { widget_id, icon, group, label, command_id, params, enabled, disabled_reason, primary } = input;
     let eff_enabled = enabled && base_enabled;
     let rank = slot_action_rank(command_id, primary);
     let tip = command_tooltip(app, command_id);
     let shortcut = resolve_command_shortcut_for_platform(app, command_id, tip.as_ref());
     Tier2ActionSpec {
         widget_id: widget_id.to_owned(),
+        icon,
+        group,
         label: label.to_owned(),
         shortcut,
         tooltip: format_command_tooltip(tip.as_ref()),
@@ -2183,9 +2264,9 @@ fn localized_home_label(locale: &str) -> &'static str {
     }
 }
 
-fn paint_toolbar_divider(ui: &mut egui::Ui, tokens: &Tokens) {
-    let div_w = tokens.metrics.space_md + tokens.metrics.stroke_thin_pt;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(div_w, tokens.metrics.min_toolbar_target_pt), Sense::hover());
+fn paint_toolbar_divider(ui: &mut egui::Ui, tokens: &Tokens, height_pt: f32) {
+    let div_w = tokens.metrics.space_md;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(div_w, height_pt), Sense::hover());
     let x = rect.center().x;
     let inset = tokens.metrics.space_xs;
     super::ui_kit::paint_vline_snapped(
@@ -2203,15 +2284,16 @@ fn render_brand_home_button(
     tokens: &Tokens,
     launcher_open: bool,
     enabled: bool,
+    tile_h: f32,
     meta: &mut FrameInspectMeta,
 ) -> egui::Response {
     let home_label = localized_home_label(&app.locale);
     let mark_size = crate::egui_shell::brand::TOOLBAR_MARK_SIZE;
-    let btn_size = Vec2::new(mark_size.x + tokens.metrics.space_md, tokens.metrics.min_toolbar_target_pt);
+    let btn_size = Vec2::new(mark_size.x + tokens.metrics.space_md, tile_h);
     let (rect, mut resp) = ui.allocate_exact_size(btn_size, if enabled { Sense::click() } else { Sense::hover() });
     resp = resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
 
-    let radius = CornerRadius::same(tokens.metrics.radius_md);
+    let radius = super::ui_kit::nested_corner_radius(tokens.metrics.radius_lg, 3.0, tokens);
     paint_interactive_chrome_with_focus(
         ui,
         rect,
@@ -2342,19 +2424,22 @@ fn layout_single_line_job(painter: &egui::Painter, text: &str, max_width: f32, c
     super::ui_kit::elided_galley(painter, text, FontId::proportional(font_size), color, max_width, true)
 }
 
-fn render_single_line_title_badge(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, title: &str, max_w: f32) {
+fn render_single_line_title_badge(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, project_title: &str, dirty: bool, max_w: f32) {
     let text_max = (max_w - 8.0).max(16.0);
-    let (galley, ellipsized) = layout_single_line_job(ui.painter(), title, text_max, tokens.text_strong, 12.0);
-    let w = (galley.size().x + 8.0).min(max_w).max(24.0);
+    let slot_title = format!("{project_title} •");
+    let display_title = if dirty { slot_title.clone() } else { project_title.to_owned() };
+    let (slot_galley, _) = layout_single_line_job(ui.painter(), &slot_title, text_max, tokens.text_strong, 12.0);
+    let (galley, ellipsized) = layout_single_line_job(ui.painter(), &display_title, text_max, tokens.text_strong, 12.0);
+    let w = (slot_galley.size().x + 8.0).min(max_w).max(24.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::hover());
     ui.painter().with_clip_rect(rect.shrink(2.0)).galley(
         Pos2::new(rect.left() + 4.0, rect.center().y - galley.size().y * 0.5),
         galley,
         tokens.text_strong,
     );
-    let ak_label = title.to_owned();
+    let ak_label = display_title.clone();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, ak_label.clone()));
-    let resp = if ellipsized { show_tooltip(&resp, tokens, TooltipSpec::new(title)) } else { resp };
+    let resp = if ellipsized { show_tooltip(&resp, tokens, TooltipSpec::new(&display_title)) } else { resp };
     if rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
         meta.record_response(
             ui,
@@ -2362,17 +2447,85 @@ fn render_single_line_title_badge(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut
             FrameInspectEntryInput {
                 widget_id: "toolbar.project_title",
                 role: "label",
-                label: title,
+                label: &display_title,
                 command_id: None,
                 value: None,
                 enabled: true,
                 disabled_reason: None,
                 z_layer: ZLayer::Workspace,
                 ellipsized,
-                full_label: ellipsized.then_some(title),
+                full_label: ellipsized.then_some(display_title.as_str()),
             },
         );
     }
+}
+
+struct SplitIconSpec<'a> {
+    shortcut: Option<&'a str>,
+    summary: &'a str,
+    selected: bool,
+    enabled: bool,
+}
+
+fn render_split_icon_button(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: SplitIconSpec<'_>) -> egui::Response {
+    let SplitIconSpec { shortcut, summary, selected, enabled } = spec;
+    let label = "Split";
+    let (rect, mut resp) =
+        ui.allocate_exact_size(Vec2::splat(tokens.metrics.min_toolbar_target_pt), if enabled { Sense::click() } else { Sense::hover() });
+    if !enabled {
+        resp = resp.on_hover_cursor(egui::CursorIcon::Default);
+    }
+    let radius = CornerRadius::same(tokens.metrics.radius_md);
+    paint_interactive_chrome_with_focus(
+        ui,
+        rect,
+        tokens,
+        InteractiveChromeSpec {
+            radius,
+            base_bg: Color32::TRANSPARENT,
+            base_border: None,
+            hovered: resp.hovered(),
+            selected,
+            pressed: resp.is_pointer_button_down_on(),
+            enabled,
+        },
+        resp.has_focus(),
+    );
+    let fg = if !enabled {
+        tokens.text_disabled
+    } else if selected {
+        tokens.selected_accent_text()
+    } else {
+        tokens.text_strong
+    };
+    let weight = if selected { IconWeight::Fill } else { IconWeight::Regular };
+    paint_icon_at(ui.painter(), rect.center(), ICON_INLINE_PT, IconId::SquareSplitHorizontal, weight, fg);
+
+    resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, label.to_owned()));
+    let resp = show_tooltip(
+        &resp,
+        tokens,
+        TooltipSpec { title: label, shortcut, summary: (!summary.is_empty()).then_some(summary), disabled_reason: modal_reason(enabled) },
+    );
+    if rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
+        meta.record_response(
+            ui,
+            &resp,
+            FrameInspectEntryInput {
+                widget_id: "toolbar.split",
+                role: "button",
+                label,
+                command_id: Some("ui.split.toggle"),
+                value: Some(json!(selected)),
+                enabled,
+                disabled_reason: modal_reason(enabled),
+                z_layer: ZLayer::Workspace,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
+    }
+    resp
 }
 
 struct CommandPaletteIconSpec<'a> {

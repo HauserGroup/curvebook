@@ -106,11 +106,11 @@ Recessed wells (`surface_recessed`) are not a tier. They are an inset inside a c
 - **V4.5 Splitters are gutters.** Pane splitters reserve `4 pt` of backdrop between cards (`splitter_visual_w`) and accept the pointer across an `8 pt` hit zone (`splitter_hit_slop_w`). In `Light` and `Dark` they paint nothing at rest, a `1 pt` `divider` line on hover, and an accent line while dragging. `HighContrast` paints the `divider` line at rest. A splitter MUST NOT paint `border`. *Check: review.*
 - **V4.6 Target sizes.** Standalone interactive controls MUST be at least `24 × 24 pt` (WCAG 2.2 SC 2.5.8, applied by analogy with `1 pt = 1 CSS px`); toolbar controls at least `28 pt` (`min_toolbar_target_pt`). Allowed exceptions and their justifications (splitters, canvas grips, grid cells) are listed in [GUI layout spec §9.4](implementation/gui-layout-spec.md#94-mandatory-layout-verification-gates). *Check: gate `wcag_258_target_size` in `verify_egui_frame_parity`.*
 - **V4.7 Dense without shrinking.** Make room by removing duplicate chrome, never by shrinking targets below V4.6. *Check: review.*
-- **V4.8 Fixed toolbar frame.** The action strip has one height and one position for every sheet kind. Switching sheets changes only its contents, never its size, position, or card. *Check: test that the top-chrome height is identical for every toolbar context.* **Deviation:** §13 D9.
+- **V4.8 Fixed toolbar frame.** The action strip has one height and one position for every sheet kind. Switching sheets changes only its contents, never its size, position, or card. *Check: test that the top-chrome height is identical for every toolbar context.*
 - **V4.9 Scrollbars follow the platform.** On macOS, scrollbars are thin overlay bars shown while scrolling or hovering. On Windows and Linux, they are thin and always visible. Overlay bars MUST NOT cover a control's hit area while visible. *Check: "scrollbars clear of controls" gate in `verify_egui_frame_parity`; review.*
 - **V4.10 Inner ≤ outer.** Padding inside a container MUST be at least the gap between the items inside it and no more than the space outside it: *gap within a group ≤ container padding ≤ gap between containers*. A card whose padding is tighter than the gap between its rows makes the rows look detached from it. *Check: review.*
 - **V4.11 Few alignment lines.** Inside one panel, Inspector section, or dialog, labels and controls MUST align to at most three vertical lines (the labels' leading edge, the controls' leading edge, and the controls' trailing edge). Controls with the same role in one group share one width (for example the numeric fields for axis minimum and maximum), instead of each sizing to its contents. When two text sizes share a row, align their baselines or visual centres, never their bounding-box tops. *Check: review.*
-- **V4.12 No layout jumps.** A state change MUST NOT move neighbouring controls. Cues that come and go (the `•` unsaved marker, validation messages, hover icons, live status badges) reserve their space or sit in a fixed slot, and changing numeric readouts use aligned numerals with a fixed minimum width. Within one context, an action that does not apply is disabled, not hidden ([`interface-design.md` I4.7](interface-design.md#4-commands-and-action-hierarchy)). *Check: test that toggles each such state and asserts that neighbouring widget rectangles are unchanged; review.* **Deviation:** §13 D9 (action strip).
+- **V4.12 No layout jumps.** A state change MUST NOT move neighbouring controls. Cues that come and go (the `•` unsaved marker, validation messages, hover icons, live status badges) reserve their space or sit in a fixed slot, and changing numeric readouts use aligned numerals with a fixed minimum width. Within one context, an action that does not apply is disabled, not hidden ([`interface-design.md` I4.7](interface-design.md#4-commands-and-action-hierarchy)). *Check: test that toggles each such state and asserts that neighbouring widget rectangles are unchanged; review.*
 
 ---
 
@@ -135,7 +135,7 @@ Single-line controls centre their text on the control's own height, by cap heigh
 - **V5.4 One job per cue.** Size marks titles; weight marks section headings and the active item in a list; `text_muted` marks secondary text. Whole paragraphs MUST NOT be bold. *Check: review.*
 - **V5.5 Aligned numerals.** Numeric columns MUST be right-aligned with digits of equal width. egui does not apply the OpenType `tnum` feature, so at start-up the app measures the advance widths of `0`–`9` in the primary sans face. If they are equal, numerals use that face; otherwise aligned columns use a uniform-digit system sans or a cap-height-matched system monospace. *Check: review (implemented by `fonts::aligned_numeral_font_id`).*
 - **V5.6 Wording and capitalisation** follow [`interface-design.md` §6](interface-design.md#6-micro-copy-and-labels).
-- **V5.7 Wrap, don't truncate.** Labels on toolbar actions, tabs, buttons, and settings rows MUST wrap to at most two lines rather than truncate. Truncation with "…" is allowed only for user content (sheet names, cell text, file paths), and MUST show the full text in a tooltip and the accessible name ([`interface-design.md` I9.2](interface-design.md#9-non-visual-accessibility)). No label may clip at `ui_scale 2.0`. *Check: ellipsis gate in `verify_egui_frame_parity`, extended to toolbar labels; review.* **Deviation:** §13 D9.
+- **V5.7 Wrap, don't truncate.** Labels on toolbar actions, tabs, buttons, and settings rows MUST wrap to at most two lines rather than truncate. Truncation with "…" is allowed only for user content (sheet names, cell text, file paths), and MUST show the full text in a tooltip and the accessible name ([`interface-design.md` I9.2](interface-design.md#9-non-visual-accessibility)). No label may clip at `ui_scale 2.0`. *Check: ellipsis gate in `verify_egui_frame_parity`, extended to toolbar labels; review.*
 - **V5.8 Each platform's own UI face, drawn as that platform draws it.**
 
   | Platform | Primary UI face | Fallback | Glyph hinting |
@@ -236,7 +236,7 @@ Each interactive role has one recognisable look (Gestalt *similarity*) and one `
   - `…` ends truncated text, progress text, or the label of a command that needs more input ([`interface-design.md` I6.3](interface-design.md#6-micro-copy-and-labels)).
 
   *Check: gate `check_button_no_trailing_ellipsis` in `verify_egui_frame_parity`; review.*
-- **V8.6 Show icons with words.** Toolbar actions show an icon and a label (§7 **Toolbar action**). Navigator rows show their sheet-kind icon. Status badges pair an icon with text (V2.5). *Check: review.* **Deviation:** §13 D9.
+- **V8.6 Show icons with words.** Toolbar actions show an icon and a label (§7 **Toolbar action**). Navigator rows show their sheet-kind icon. Status badges pair an icon with text (V2.5). *Check: review.*
 - **V8.7 Outline at rest, filled when selected.** Rail, tab, and toggle icons use the regular (outline) weight at rest and the fill weight when selected or open, together with `active_bg` (V2.3). The fill weight MUST NOT be used for anything else. *Check: review.*
 
 ---
@@ -310,7 +310,6 @@ Binding rules the app does not yet meet. Close an entry by fixing the app (or ch
 
 | ID | Rule(s) | Gap | Closed by |
 |---|---|---|---|
-| D9 | V4.8, V4.12 (action strip), V5.7, V8.6, §7 Toolbar action | The toolbar's contents and fitting change per sheet kind, on a strip without its own card; actions are text-only and their labels truncate | `R29.9` |
 | D10 | V3.7 | macOS shows the native title bar above the toolbar | `R29.12` |
 
 ---

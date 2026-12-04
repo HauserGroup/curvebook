@@ -264,6 +264,33 @@ pub(super) fn render_results_interpret_studio(
                 }
             });
             ui.add_space(4.0);
+            if let Some(banner) = AssumptionDiagnosticBanner::from_result_localized(rs, locale) {
+                let insp_lbl = tr_or_fallback(locale, "w5.banner.inspect", "Inspect Details");
+                if studio_full_button_with_shortcut(
+                    ui,
+                    tokens,
+                    meta,
+                    &StudioButtonSpec {
+                        label: insp_lbl,
+                        tooltip: insp_lbl,
+                        selected: false,
+                        pick_one: false,
+                        enabled: ctx_in.enabled,
+                        primary: false,
+                        widget_id: "inspector.results.inspect_diagnostics",
+                        command_id: Some("ui.result.inspectDiagnostics"),
+                        disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+                    },
+                    None,
+                ) {
+                    let mut params = json!({ "result_sheet_id": rs.id.as_str() });
+                    if let Some(tab_id) = banner.detail_tab_ids.first() {
+                        params["tab_id"] = json!(tab_id);
+                    }
+                    intents.push_ui("ui.result.inspectDiagnostics", params);
+                }
+                ui.add_space(4.0);
+            }
             let mut shown = 0usize;
             for (idx, item) in rs.checklist.iter().enumerate() {
                 if state.results_severity_flagged_only && !matches!(item.status, ChecklistStatus::Warn | ChecklistStatus::Violated) {
@@ -343,33 +370,6 @@ pub(super) fn render_results_interpret_studio(
                         }
                     });
                 ui.add_space(3.0);
-            }
-            if let Some(banner) = AssumptionDiagnosticBanner::from_result_localized(rs, locale) {
-                ui.add_space(2.0);
-                let insp_lbl = tr_or_fallback(locale, "w5.banner.inspect", "Inspect Details");
-                if studio_full_button_with_shortcut(
-                    ui,
-                    tokens,
-                    meta,
-                    &StudioButtonSpec {
-                        label: insp_lbl,
-                        tooltip: insp_lbl,
-                        selected: false,
-                        pick_one: false,
-                        enabled: ctx_in.enabled,
-                        primary: false,
-                        widget_id: "inspector.results.inspect_diagnostics",
-                        command_id: Some("ui.result.inspectDiagnostics"),
-                        disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
-                    },
-                    None,
-                ) {
-                    let mut params = json!({ "result_sheet_id": rs.id.as_str() });
-                    if let Some(tab_id) = banner.detail_tab_ids.first() {
-                        params["tab_id"] = json!(tab_id);
-                    }
-                    intents.push_ui("ui.result.inspectDiagnostics", params);
-                }
             }
             if shown == 0 {
                 widgets::dim_name(ui, tr(locale, "results.no_checklist"));
