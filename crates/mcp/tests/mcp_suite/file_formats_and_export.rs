@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use curvebook_doc::{Cell, CellCoord, CellValue, ProjectDocument, ResultStatus, SheetId, TableArchetype};
 use curvebook_engine::Session;
+use curvebook_format::registry::DESC_PRISM;
 use curvebook_format::{ZipWriter, save_project_file, save_project_unpacked_dir, save_template_file};
 use curvebook_mcp::{ContentBlock, McpServerState, ToolCallResult, call_tool, list_tools};
 use serde_json::{Value, json};
@@ -694,9 +695,9 @@ fn save_file_and_export_refuse_extension_mismatch_archive_overwrite_and_newer_fi
                 check: noop_check,
             },
             ToolCallCase {
-                label: "save_study_as_prism",
+                label: "save_study_as_archive",
                 tool: "save_file",
-                args: json!({ "path": "study.curvebook", "format": "prism" }),
+                args: json!({ "path": "study.curvebook", "format": DESC_PRISM.id }),
                 expect: ToolExpect::InvalidParams,
                 check: noop_check,
             },
