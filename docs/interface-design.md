@@ -258,7 +258,7 @@ Record every **No** with the task, step, screen, and `file:line`, and fix the co
 
 Binding rules the app does not yet meet. Close an entry by fixing the app (or changing the rule) and deleting the row in the same pull request.
 
-`D1`–`D7` were closed on `feature/desktop-visual-overhaul` (`R10.60`, `R27.1`–`R27.8`). The rows below were opened by the R29 design rules ([`ROADMAP.md`](ROADMAP.md#current-focus--a-calm-tidy-desktop-r29)).
+`D1`–`D7` were closed on `feature/desktop-visual-overhaul` (`R10.60`, `R27.1`–`R27.8`), and `D8`–`D12` opened by the `R29` design rules were closed across [`R29`](history/roadmap/r29.md#r29-a-calm-tidy-desktop).
 
 | ID | Rule | Gap | Closed by |
 |---|---|---|---|

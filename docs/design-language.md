@@ -306,7 +306,7 @@ The checklist covers appearance only. Passing it is not evidence that a person c
 
 Binding rules the app does not yet meet. Close an entry by fixing the app (or changing the rule) and deleting the row in the same pull request.
 
-`D1`–`D4` were closed on `feature/desktop-visual-overhaul` (`R10.60`, `R10.61`, `R10.62b`). The rows below were opened by the R29 design rules ([`ROADMAP.md`](ROADMAP.md#current-focus--a-calm-tidy-desktop-r29)).
+`D1`–`D4` were closed on `feature/desktop-visual-overhaul` (`R10.60`, `R10.61`, `R10.62b`), and `D5`–`D14` opened by the `R29` design rules were closed across [`R29`](history/roadmap/r29.md#r29-a-calm-tidy-desktop).
 
 | ID | Rule(s) | Gap | Closed by |
 |---|---|---|---|

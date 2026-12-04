@@ -30,7 +30,7 @@ To return pane visibility and widths to their defaults (Navigator open, Family c
 
 Choose **View › Split Workspace** (`Cmd/Ctrl+\`) to view a data table or result sheet side by side with a linked graph. Edits and cell exclusions (`Cmd/Ctrl+E`) recompute curves, error bars, and bands live. Clicking a plotted point highlights its source cell in the grid, and selecting a cell highlights the matching point on the graph.
 
-![CurveBook light theme split workspace showing Project Navigator, XY data table, live 4PL nonlinear dose-response curve fit with confidence bands, and Graph Inspector](../images/workspace-split-fit.png)
+![CurveBook light theme split workspace showing Project Navigator, XY data table, live 4PL nonlinear dose-response curve fit with confidence bands, inline graph-type gallery, and collapsed Inspector rail](../images/workspace-split-fit.png)
 
 ---
 
@@ -127,6 +127,6 @@ Use the table below to find where each capability documented in the scientific r
 | **Exporting figures, data & results** | **File › Export › Figure…** (SVG, PDF, EMF, PNG, TIFF), **Edit › Copy** (`Cmd/Ctrl+C`) for slide-ready figure bundles, **File › Print…** (`Cmd/Ctrl+P`), **File › Export › Data Table (CSV)…**, **File › Export › All Data Tables (CSV)…**, **File › Export › Results (CSV)…**, **File › Export › Results (JSON)…**, **File › Export › .pzfx file…**, and **File › Export › .prism file…**. | [Files, import and export](files.md) and [Export capabilities](graphs.md#export-capabilities) |
 | **Calculators & everyday tools** | **Quick Statistics** bar at the bottom of the grid, **Command Palette** (`Cmd/Ctrl+K`), **Data › Clone Analysis Pipeline…**, **Edit › Exclusions › Exclude with Reason…** (`Cmd/Ctrl+Shift+E`), and **Edit › Exclusions › Exclusion Audit Report**. | [Calculators and everyday tools](qol.md) |
 
-![CurveBook light theme split workspace showing multi-tab One-Way ANOVA multiple comparisons, Interpret inspector assumption checks, and linked Column graph with Compact Letter Display and significance brackets](../images/workspace-anova-results.png)
+![CurveBook light theme split workspace showing multi-tab One-Way ANOVA multiple comparisons, Brown-Forsythe assumption warning banner, and linked Column graph with Compact Letter Display and significance brackets](../images/workspace-anova-results.png)
 
-![CurveBook dark theme multi-panel Page Layout workspace with physical millimeter rulers, significance brackets, embedded summary table, and Page Layout Composer](../images/workspace-layout-dark.png)
+![CurveBook dark theme multi-panel Page Layout workspace with physical millimeter rulers, significance brackets, embedded summary table, and collapsed Inspector rail](../images/workspace-layout-dark.png)

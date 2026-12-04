@@ -139,7 +139,7 @@ fn layout_live_plot_origin_drag_snap_and_resize_handle_commit() {
 
     let start_pos = p1_rect.center();
     let trigger_pos = egui::pos2(start_pos.x - 12.0, start_pos.y);
-    let move_pos = egui::pos2(trigger_pos.x + (((p0_origin.x - p1_offset.x + 1.0) - 260.0) as f32) * px_per_pt, start_pos.y);
+    let move_pos = egui::pos2(start_pos.x + (((p0_origin.x - p1_offset.x + 1.0) - 260.0) as f32) * px_per_pt, start_pos.y);
 
     for ev in [
         egui::Event::PointerMoved(start_pos),

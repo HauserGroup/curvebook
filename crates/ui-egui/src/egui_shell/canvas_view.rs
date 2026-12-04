@@ -2561,7 +2561,7 @@ fn render_layout_hud_overlays(
             }
             if !suppress_drag && p_resp.drag_started() {
                 state.selected_panel_index = Some(idx);
-                let ptr = ui.input(|i| i.pointer.interact_pos()).unwrap_or(r.center());
+                let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(r.center());
                 let scene_pt =
                     PointPt::new(f64::from((ptr.x - paper_rect.left()) / sx.max(1e-4)), f64::from((ptr.y - paper_rect.top()) / sy.max(1e-4)));
                 state.layout_drag = Some(LayoutPanelDragState {
@@ -3084,7 +3084,7 @@ fn render_graph_embedded_objects(
         }
         if !suppress_drag && resp.drag_started() {
             state.selected_graph_annotation = Some(ann_idx);
-            let ptr = ui.input(|i| i.pointer.interact_pos()).unwrap_or(r_vis.center());
+            let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(r_vis.center());
             let sc = ov.screen_to_scene(ptr);
             state.image_gesture = Some(ImageTransformGestureState {
                 sheet_id: gs.id.clone(),
@@ -3475,42 +3475,46 @@ fn render_layout_panel_resize_handle(
     let sel_r = doc_rect_to_screen(ov.paper_rect, ov.sx, ov.sy, bounds);
     let clip_all = ov.mat_rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect);
     let se_rect = Rect::from_center_size(sel_r.right_bottom(), vec2(10.0, 10.0));
+    let resizing_this = state.layout_drag.as_ref().is_some_and(|d| d.sheet_id == ls.id && d.item_index == sel_idx && d.resizing_corner);
     let se_vis = se_rect.intersect(clip_all);
-    if se_vis.width() < 4.0 || se_vis.height() < 4.0 {
+    let se_visible = se_vis.width() >= 4.0 && se_vis.height() >= 4.0;
+    if !resizing_this && !se_visible {
         return;
     }
 
-    let resizing_this = state.layout_drag.as_ref().is_some_and(|d| d.sheet_id == ls.id && d.item_index == sel_idx && d.resizing_corner);
     if resizing_this {
         ov.painter.rect_stroke(sel_r, CornerRadius::ZERO, Stroke::new(1.5, ov.tokens.accent), StrokeKind::Outside);
     }
 
     let wid = format!("canvas.layout_panel.{sel_idx}.resize_se");
+    let interact_rect = if se_visible { se_vis } else { se_rect };
     let h_resp = ui
-        .interact(se_vis, Id::unique(("layout_panel_resize_se", ov.is_secondary_split, ls.id.as_str(), sel_idx)), Sense::click_and_drag())
+        .interact(interact_rect, Id::unique(("layout_panel_resize_se", ov.is_secondary_split, ls.id.as_str(), sel_idx)), Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
     h_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ov.enabled, "Resize Panel Corner (SE)"));
-    let fill = if h_resp.hovered() || resizing_this { ov.tokens.accent } else { ov.tokens.surface_bg };
-    ov.painter.rect(se_rect, CornerRadius::same(2), fill, Stroke::new(1.5, ov.tokens.accent), StrokeKind::Middle);
-    meta.record_response(
-        ui,
-        &h_resp,
-        FrameInspectEntryInput {
-            widget_id: &wid,
-            role: "button",
-            label: "Resize Panel Corner (SE)",
-            command_id: Some("layout.setSpec"),
-            value: Some(json!({ "bounds_pt": [bounds.x, bounds.y, bounds.width, bounds.height] })),
-            enabled: ov.enabled,
-            disabled_reason: None,
-            z_layer: ZLayer::FloatingOverlay,
-            ellipsized: false,
-            full_label: None,
-        },
-    );
+    if se_visible {
+        let fill = if h_resp.hovered() || resizing_this { ov.tokens.accent } else { ov.tokens.surface_bg };
+        ov.painter.rect(se_rect, CornerRadius::same(2), fill, Stroke::new(1.5, ov.tokens.accent), StrokeKind::Middle);
+        meta.record_response(
+            ui,
+            &h_resp,
+            FrameInspectEntryInput {
+                widget_id: &wid,
+                role: "button",
+                label: "Resize Panel Corner (SE)",
+                command_id: Some("layout.setSpec"),
+                value: Some(json!({ "bounds_pt": [bounds.x, bounds.y, bounds.width, bounds.height] })),
+                enabled: ov.enabled,
+                disabled_reason: None,
+                z_layer: ZLayer::FloatingOverlay,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
+    }
 
     if h_resp.drag_started() {
-        let ptr = ui.input(|i| i.pointer.interact_pos()).unwrap_or(se_rect.center());
+        let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(se_rect.center());
         let sc = ov.screen_to_scene(ptr);
         let base_bounds = layout_item_bounds_doc(item);
         state.selected_panel_index = Some(sel_idx);
@@ -3652,7 +3656,7 @@ fn render_selected_image_handles(
             },
         );
         if h_resp.drag_started() {
-            let ptr = ui.input(|i| i.pointer.interact_pos()).unwrap_or(c_pos);
+            let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(c_pos);
             let sc = ov.screen_to_scene(ptr);
             state.image_gesture = Some(ImageTransformGestureState {
                 sheet_id: sheet_id.clone(),
@@ -3726,7 +3730,7 @@ fn render_selected_image_handles(
             },
         );
         if rot_resp.drag_started() {
-            let ptr = ui.input(|i| i.pointer.interact_pos()).unwrap_or(rot_center);
+            let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(rot_center);
             let sc = ov.screen_to_scene(ptr);
             state.image_gesture = Some(ImageTransformGestureState {
                 sheet_id: sheet_id.clone(),
