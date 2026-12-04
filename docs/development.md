@@ -1,6 +1,6 @@
 # Development
 
-> **Last updated:** 2026-12-02 · **Change:** retired browser build instructions and gates; desktop and CLI remain the supported build targets.
+> **Last updated:** 2026-12-04 · **Change:** pinned R 4.6.1 for the R oracle scripts with a rig project manifest (`rproj.toml`).
 
 ## Prerequisites
 
@@ -12,6 +12,7 @@
   - [`actionlint`](https://github.com/rhysd/actionlint) + [`shellcheck`](https://www.shellcheck.net/) — for `cargo xtask workflows`.
   - [`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov) (`cargo install --locked cargo-llvm-cov`) + the `llvm-tools-preview` rustup component — for `cargo xtask coverage` ([Coverage reports](#coverage-reports)).
   - `resvg`, `rsvg-convert`, or ImageMagick (`magick`), plus `iconutil` (macOS) — only when regenerating `assets/app-icon/` via `packaging/icons.sh`.
+  - [`rig`](https://github.com/r-lib/rig) + R 4.6.1 — only when re-running the independent R oracle scripts under `crates/*/tests/reference/*.R`. The repository-root [`rproj.toml`](../rproj.toml) pins `R == 4.6.1`, the version the oracle scripts target. Run them through rig from anywhere in the repository, for example `rig run --rscript -f crates/stats/tests/reference/r23_stats_oracles.R` (scripts that take arguments, such as `nist_reparam_oracles.R`, need `.rvenv/bin/Rscript` directly because `rig run` does not forward script arguments). Plain `Rscript` uses your machine's default R instead. Only `rproj.toml` and `rproj.lock` are committed. On first use, `rig run` generates the git-ignored `.Renviron`, `.rvenvlib/`, and `.rvenv/`. rig's project support is experimental.
 
 ## Quick start (building from source)
 
