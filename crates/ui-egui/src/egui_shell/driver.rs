@@ -603,17 +603,12 @@ pub fn check_toolbar_labels_never_truncate(meta: &FrameInspectMeta, text_runs: &
         }
         if text_runs.iter().any(|run| {
             let matches_label = run.full_text == entry.label || entry.full_label.as_deref() == Some(run.full_text.as_str());
-            let center = run.text_rect.center();
-            if matches_label
-                && entry.clipped_rect.intersects(run.text_rect)
-                && (run.rows > 2 || !entry.clipped_rect.intersect(run.clip_rect).expand(1.0).contains_rect(run.text_rect))
-            {
-                return true;
-            }
-            if !run.ellipsized || !entry.clipped_rect.expand(1.0).contains(center) {
-                return false;
-            }
-            matches_label || !meta.entries.iter().any(|other| other.z_layer > entry.z_layer && other.clipped_rect.contains(center))
+            // Action-strip labels are painted with a clip rect scoped to the tile.
+            // An overlapping menu can use the same label with a different clip rect.
+            matches_label
+                && run.clip_rect.is_positive()
+                && entry.unclipped_rect.contains_rect(run.clip_rect)
+                && (run.ellipsized || run.rows > 2 || !entry.clipped_rect.intersect(run.clip_rect).expand(1.0).contains_rect(run.text_rect))
         }) {
             violations.push(ParityViolation {
                 widget_id: entry.widget_id.clone(),
@@ -2806,8 +2801,11 @@ mod tests {
         assert!(check_toolbar_labels_never_truncate(&clean, std::slice::from_ref(&wrapped)).is_empty());
         let overlong = RenderedTextRun { rows: 3, ..wrapped.clone() };
         assert_eq!(check_toolbar_labels_never_truncate(&clean, &[overlong]).len(), 1);
-        let clipped = RenderedTextRun { clip_rect: rect.shrink(5.0), ..wrapped };
+        let clipped = RenderedTextRun { clip_rect: rect.shrink(5.0), ..wrapped.clone() };
         assert_eq!(check_toolbar_labels_never_truncate(&clean, &[clipped]).len(), 1);
+        let menu_overlay =
+            RenderedTextRun { text_rect: wrapped.text_rect.translate(egui::vec2(12.0, 0.0)), clip_rect: rect.expand(12.0), ..wrapped.clone() };
+        assert!(check_toolbar_labels_never_truncate(&clean, &[wrapped, menu_overlay]).is_empty());
 
         let mut bad = FrameInspectMeta::default();
         bad.record(FrameInspectNodeMeta {
