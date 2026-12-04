@@ -404,29 +404,38 @@ fn step_has_filesystem_side_effect(command_id: &str, params: &Value) -> bool {
     !host_routing::is_command_read_only(command_id, Some(params)) && host_routing::has_non_null_path_param(params)
 }
 
-fn build_batch_failure_detail(
+struct BatchFailureMeta<'a> {
     failed_index: Option<usize>,
-    failed_command_id: Option<&str>,
+    failed_command_id: Option<&'a str>,
     completed_steps: usize,
     rolled_back: bool,
-    persisted_fs_steps: &[usize],
+    persisted_fs_steps: &'a [usize],
     cause: Option<Value>,
-) -> Value {
+    completed_results: Option<&'a [Value]>,
+}
+
+fn build_batch_failure_detail(meta: BatchFailureMeta<'_>) -> Value {
     let mut details = serde_json::Map::new();
-    if let Some(idx) = failed_index {
+    if let Some(idx) = meta.failed_index {
         details.insert(String::from("failed_index"), json!(idx));
     }
-    if let Some(cmd) = failed_command_id {
+    if let Some(cmd) = meta.failed_command_id {
         details.insert(String::from("failed_command_id"), json!(cmd));
     }
-    details.insert(String::from("completed_steps"), json!(completed_steps));
-    details.insert(String::from("rolled_back"), json!(rolled_back));
-    details.insert(String::from("filesystem_side_effects_persisted"), json!(!persisted_fs_steps.is_empty()));
-    if !persisted_fs_steps.is_empty() {
-        details.insert(String::from("persisted_filesystem_steps"), json!(persisted_fs_steps));
+    details.insert(String::from("completed_steps"), json!(meta.completed_steps));
+    details.insert(String::from("rolled_back"), json!(meta.rolled_back));
+    details.insert(String::from("filesystem_side_effects_persisted"), json!(!meta.persisted_fs_steps.is_empty()));
+    if !meta.persisted_fs_steps.is_empty() {
+        details.insert(String::from("persisted_filesystem_steps"), json!(meta.persisted_fs_steps));
     }
-    let code = cause.as_ref().and_then(|c| c.get("code")).and_then(Value::as_str).unwrap_or("BAD_INPUT").to_owned();
-    if let Some(c) = cause {
+    if let Some(completed) = meta.completed_results
+        && !completed.is_empty()
+        && serde_json::to_string(completed).map(|s| s.len() + 2048 < MAX_CONTROL_LINE_BYTES).unwrap_or(false)
+    {
+        details.insert(String::from("completed_results"), json!(completed));
+    }
+    let code = meta.cause.as_ref().and_then(|c| c.get("code")).and_then(Value::as_str).unwrap_or("BAD_INPUT").to_owned();
+    if let Some(c) = meta.cause {
         details.insert(String::from("cause"), c);
     }
     // Mirror batch metadata inside `"details"` (read by MCP `parse_control_error`) while keeping
@@ -437,18 +446,11 @@ fn build_batch_failure_detail(
     Value::Object(map)
 }
 
-fn batch_step_failed_err(
-    idx: usize,
-    cmd_id: &str,
-    completed_steps: usize,
-    rolled_back: bool,
-    persisted_fs_steps: &[usize],
-    reason: &str,
-    cause: Option<Value>,
-) -> ControlCallError {
+fn batch_step_failed_err(idx: usize, cmd_id: &str, reason: &str, meta: BatchFailureMeta<'_>) -> ControlCallError {
+    let rolled_back = meta.rolled_back;
     ControlCallError {
         message: format!("batch step {idx} ({cmd_id}) failed (rolled_back={rolled_back}): {reason}"),
-        detail: Some(build_batch_failure_detail(Some(idx), Some(cmd_id), completed_steps, rolled_back, persisted_fs_steps, cause)),
+        detail: Some(build_batch_failure_detail(meta)),
     }
 }
 
@@ -514,11 +516,16 @@ fn try_execute_pure_engine_atomic_batch(
                         return Some(Err(batch_step_failed_err(
                             idx,
                             &step.command_id,
-                            results.len(),
-                            true,
-                            &persisted_fs_steps,
                             &reason,
-                            Some(json!({ "code": "INTERNAL_ERROR", "reason": reason })),
+                            BatchFailureMeta {
+                                failed_index: Some(idx),
+                                failed_command_id: Some(&step.command_id),
+                                completed_steps: results.len(),
+                                rolled_back: true,
+                                persisted_fs_steps: &persisted_fs_steps,
+                                cause: Some(json!({ "code": "INTERNAL_ERROR", "reason": reason })),
+                                completed_results: None,
+                            },
                         )));
                     }
                 };
@@ -527,11 +534,16 @@ fn try_execute_pure_engine_atomic_batch(
                     return Some(Err(batch_step_failed_err(
                         idx,
                         &step.command_id,
-                        results.len(),
-                        true,
-                        &persisted_fs_steps,
                         &format!("command.batch serialized payload exceeds maximum control line size of {MAX_CONTROL_LINE_BYTES} bytes"),
-                        Some(json!({ "code": "RESOURCE_LIMIT", "max_control_line_bytes": MAX_CONTROL_LINE_BYTES })),
+                        BatchFailureMeta {
+                            failed_index: Some(idx),
+                            failed_command_id: Some(&step.command_id),
+                            completed_steps: results.len(),
+                            rolled_back: true,
+                            persisted_fs_steps: &persisted_fs_steps,
+                            cause: Some(json!({ "code": "RESOURCE_LIMIT", "max_control_line_bytes": MAX_CONTROL_LINE_BYTES })),
+                            completed_results: None,
+                        },
                     )));
                 }
             }
@@ -560,11 +572,16 @@ fn try_execute_pure_engine_atomic_batch(
             Some(Err(batch_step_failed_err(
                 failure.failed_index,
                 &failure.failed_command_id,
-                failure.failed_index,
-                true,
-                &persisted_fs_steps,
                 &failure.error.to_string(),
-                Some(engine_error_detail(&failure.error)),
+                BatchFailureMeta {
+                    failed_index: Some(failure.failed_index),
+                    failed_command_id: Some(&failure.failed_command_id),
+                    completed_steps: failure.failed_index,
+                    rolled_back: true,
+                    persisted_fs_steps: &persisted_fs_steps,
+                    cause: Some(engine_error_detail(&failure.error)),
+                    completed_results: None,
+                },
             )))
         }
     }
@@ -585,14 +602,15 @@ fn handle_command_batch(
         if atomic && let Some(flag) = rolled_back {
             *flag = true;
         }
-        let detail = build_batch_failure_detail(
-            None,
-            None,
-            0,
-            atomic,
-            &[],
-            Some(json!({ "code": "RESOURCE_LIMIT", "max_steps": MAX_CONTROL_BATCH_STEPS, "got": items.len() })),
-        );
+        let detail = build_batch_failure_detail(BatchFailureMeta {
+            failed_index: None,
+            failed_command_id: None,
+            completed_steps: 0,
+            rolled_back: atomic,
+            persisted_fs_steps: &[],
+            cause: Some(json!({ "code": "RESOURCE_LIMIT", "max_steps": MAX_CONTROL_BATCH_STEPS, "got": items.len() })),
+            completed_results: None,
+        });
         return Err(ControlCallError {
             message: format!("command.batch exceeds maximum step limit of {MAX_CONTROL_BATCH_STEPS} (got {})", items.len()),
             detail: Some(detail),
@@ -620,14 +638,15 @@ fn handle_command_batch(
             Ok(id) => id,
             Err(err) => {
                 let did_rollback = rollback_or_commit_partial_batch(app, rollback, recorded, batch_steps, rolled_back);
-                let detail = build_batch_failure_detail(
-                    Some(idx),
-                    None,
-                    results.len(),
-                    did_rollback,
-                    &persisted_fs_steps,
-                    Some(json!({ "code": "BAD_INPUT", "reason": err })),
-                );
+                let detail = build_batch_failure_detail(BatchFailureMeta {
+                    failed_index: Some(idx),
+                    failed_command_id: None,
+                    completed_steps: results.len(),
+                    rolled_back: did_rollback,
+                    persisted_fs_steps: &persisted_fs_steps,
+                    cause: Some(json!({ "code": "BAD_INPUT", "reason": err })),
+                    completed_results: (!did_rollback && !results.is_empty()).then_some(results.as_slice()),
+                });
                 return Err(ControlCallError { message: format!("batch step {idx}: {err} (rolled_back={did_rollback})"), detail: Some(detail) });
             }
         };
@@ -652,17 +671,35 @@ fn handle_command_batch(
                     return Err(batch_step_failed_err(
                         idx,
                         &cmd_id,
-                        results.len(),
-                        did_rollback,
-                        &persisted_fs_steps,
                         &format!("command.batch serialized payload exceeds maximum control line size of {MAX_CONTROL_LINE_BYTES} bytes"),
-                        Some(json!({ "code": "RESOURCE_LIMIT", "max_control_line_bytes": MAX_CONTROL_LINE_BYTES })),
+                        BatchFailureMeta {
+                            failed_index: Some(idx),
+                            failed_command_id: Some(&cmd_id),
+                            completed_steps: results.len(),
+                            rolled_back: did_rollback,
+                            persisted_fs_steps: &persisted_fs_steps,
+                            cause: Some(json!({ "code": "RESOURCE_LIMIT", "max_control_line_bytes": MAX_CONTROL_LINE_BYTES })),
+                            completed_results: (!did_rollback && !results.is_empty()).then_some(results.as_slice()),
+                        },
                     ));
                 }
             }
             Err(err) => {
                 let did_rollback = rollback_or_commit_partial_batch(app, rollback, recorded, batch_steps, rolled_back);
-                return Err(batch_step_failed_err(idx, &cmd_id, results.len(), did_rollback, &persisted_fs_steps, &err.message, err.detail));
+                return Err(batch_step_failed_err(
+                    idx,
+                    &cmd_id,
+                    &err.message,
+                    BatchFailureMeta {
+                        failed_index: Some(idx),
+                        failed_command_id: Some(&cmd_id),
+                        completed_steps: results.len(),
+                        rolled_back: did_rollback,
+                        persisted_fs_steps: &persisted_fs_steps,
+                        cause: err.detail,
+                        completed_results: (!did_rollback && !results.is_empty()).then_some(results.as_slice()),
+                    },
+                ));
             }
         }
     }

@@ -114,21 +114,44 @@ pub fn get_prompt(name: &str, args: &Map<String, Value>) -> Result<PromptGetResu
     }
 }
 
+fn reject_unknown_prompt_args(prompt: &str, args: &Map<String, Value>, allowed: &[&str]) -> Result<(), String> {
+    for key in args.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return Err(format!("unknown argument \"{key}\" for prompt \"{prompt}\"; allowed arguments: {}", allowed.join(", ")));
+        }
+    }
+    Ok(())
+}
+
 fn read_opt_str_arg(args: &Map<String, Value>, key: &str, default: &str) -> Result<String, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(default.to_owned()),
         Some(Value::String(s)) => {
             let trimmed = s.trim();
-            if trimmed.is_empty() { Ok(default.to_owned()) } else { Ok(trimmed.to_owned()) }
+            if trimmed.is_empty() {
+                Err(format!("prompt argument \"{key}\" must not be empty"))
+            } else {
+                Ok(trimmed.to_owned())
+            }
         }
         Some(_) => Err(format!("prompt argument \"{key}\" must be a string")),
     }
 }
 
+fn validate_enum_arg<'a>(key: &str, raw: &str, allowed: &[&'a str]) -> Result<&'a str, String> {
+    allowed
+        .iter()
+        .copied()
+        .find(|cand| raw.eq_ignore_ascii_case(cand))
+        .ok_or_else(|| format!("invalid value \"{raw}\" for prompt argument \"{key}\"; expected one of: {}", allowed.join(", ")))
+}
+
 fn build_dose_response_prompt(args: &Map<String, Value>) -> Result<PromptGetResult, String> {
+    reject_unknown_prompt_args("dose_response_curve_fit", args, &["sheet_id", "response_type"])?;
     let sheet_id = read_opt_str_arg(args, "sheet_id", "xy-1")?;
-    let response_type = read_opt_str_arg(args, "response_type", "agonist")?;
-    let equation = if response_type.eq_ignore_ascii_case("antagonist") || response_type.eq_ignore_ascii_case("inhibitor") {
+    let response_raw = read_opt_str_arg(args, "response_type", "agonist")?;
+    let response_type = validate_enum_arg("response_type", &response_raw, &["agonist", "antagonist"])?;
+    let equation = if response_type == "antagonist" {
         "log_inhibitor_vs_response_4pl"
     } else {
         "log_agonist_vs_response_4pl"
@@ -150,11 +173,14 @@ fn build_dose_response_prompt(args: &Map<String, Value>) -> Result<PromptGetResu
 }
 
 fn build_two_group_prompt(args: &Map<String, Value>) -> Result<PromptGetResult, String> {
+    reject_unknown_prompt_args("choose_two_group_test", args, &["sheet_id", "paired", "parametric"])?;
     let sheet_id = read_opt_str_arg(args, "sheet_id", "col-1")?;
-    let paired = read_opt_str_arg(args, "paired", "false")?;
-    let parametric = read_opt_str_arg(args, "parametric", "unknown")?;
+    let paired_raw = read_opt_str_arg(args, "paired", "false")?;
+    let paired = validate_enum_arg("paired", &paired_raw, &["true", "false"])?;
+    let parametric_raw = read_opt_str_arg(args, "parametric", "unknown")?;
+    let parametric = validate_enum_arg("parametric", &parametric_raw, &["true", "false", "unknown"])?;
 
-    let recommendation: String = match (paired.eq_ignore_ascii_case("true"), parametric.to_ascii_lowercase().as_str()) {
+    let recommendation: String = match (paired == "true", parametric) {
         (true, "true") => String::from("Paired Student's t-test (assume Gaussian distribution of differences)."),
         (true, "false") => String::from("Wilcoxon matched-pairs signed-rank test (non-parametric paired)."),
         (true, _) => String::from(
@@ -183,8 +209,10 @@ fn build_two_group_prompt(args: &Map<String, Value>) -> Result<PromptGetResult, 
 }
 
 fn build_publication_figure_prompt(args: &Map<String, Value>) -> Result<PromptGetResult, String> {
+    reject_unknown_prompt_args("publication_figure_checklist", args, &["graph_sheet_id", "target_format"])?;
     let graph_id = read_opt_str_arg(args, "graph_sheet_id", "graph-1")?;
-    let target_format = read_opt_str_arg(args, "target_format", "pdf")?;
+    let target_raw = read_opt_str_arg(args, "target_format", "pdf")?;
+    let target_format = validate_enum_arg("target_format", &target_raw, &["pdf", "svg", "tiff", "png"])?;
 
     let text = format!(
         "Prepare graph/layout '{graph_id}' for '{target_format}' publication export:\n\

@@ -57,7 +57,10 @@ fn dispatch_tool_inner(state: &mut McpServerState, name: &str, arguments: Value)
     let args = arguments.as_object().ok_or_else(|| ToolCallError::InvalidParams(String::from("tool arguments must be an object")))?;
 
     if crate_gui_tools::is_gui_tool_name(name) {
-        return crate_gui_tools::dispatch_gui_tool(state, name, args);
+        if state.is_gui_toolset_enabled() || state.has_gui_host() {
+            return crate_gui_tools::dispatch_gui_tool(state, name, args);
+        }
+        return Err(ToolCallError::UnknownTool(name.to_owned()));
     }
 
     match name {
@@ -156,11 +159,65 @@ fn parse_bounded_limit(raw: Option<u32>, key: &str, max: usize, default: usize) 
     Ok(n)
 }
 
+fn validate_doc_inspect_target_params(
+    section: Option<&str>,
+    sections_present: bool,
+    include_cells: bool,
+    detail: InspectDetail,
+    tab_id_present: bool,
+    max_rows_present: bool,
+    max_scalars_present: bool,
+) -> Result<(), ToolCallError> {
+    let Some(sec) = section else {
+        if tab_id_present {
+            return Err(ToolCallError::InvalidParams(String::from("`tab_id` applies only when inspecting a single ResultSheet (`sheet_id`)")));
+        }
+        if max_rows_present {
+            return Err(ToolCallError::InvalidParams(String::from(
+                "`max_rows` applies only when inspecting a single DataSheet or ResultSheet (`sheet_id`)",
+            )));
+        }
+        return Ok(());
+    };
+    if sections_present {
+        return Err(ToolCallError::InvalidParams(String::from("`sections` applies only to project overview inspection (omit `sheet_id`)")));
+    }
+    if sec != "analyses" && tab_id_present {
+        return Err(ToolCallError::InvalidParams(format!(
+            "`tab_id` applies only to ResultSheet (`analyses`) targets, not `{sec}` sheets"
+        )));
+    }
+    if sec != "analyses" && max_scalars_present {
+        return Err(ToolCallError::InvalidParams(format!(
+            "`max_scalars` applies only to project overview or ResultSheet (`analyses`) targets, not `{sec}` sheets"
+        )));
+    }
+    if !matches!(sec, "data" | "analyses") && max_rows_present {
+        return Err(ToolCallError::InvalidParams(format!(
+            "`max_rows` applies only to `data` and `analyses` sheets, not `{sec}` sheets"
+        )));
+    }
+    let fetch_cells = include_cells || detail == InspectDetail::Full;
+    if sec == "data" && max_rows_present && !fetch_cells {
+        return Err(ToolCallError::InvalidParams(String::from(
+            "`max_rows` on a `data` sheet requires `include_cells: true` or `detail: \"full\"`",
+        )));
+    }
+    if sec == "analyses" && max_rows_present && !(fetch_cells || tab_id_present) {
+        return Err(ToolCallError::InvalidParams(String::from(
+            "`max_rows` on an `analyses` sheet requires `include_cells: true`, `detail: \"full\"`, or `tab_id`",
+        )));
+    }
+    Ok(())
+}
+
 fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, Value>) -> Result<ToolCallResult, ToolCallError> {
     if state.current_cancel_token().load(Ordering::Acquire) {
         return Ok(errors::result_from_code(ErrorCode::Cancelled, "doc_inspect cancelled before execution"));
     }
     let parsed: DocInspectArgs = deserialize_args("doc_inspect", args)?;
+    let max_rows_present = parsed.max_rows.is_some();
+    let max_scalars_present = parsed.max_scalars.is_some();
     let sheet_id = trim_opt_non_empty(parsed.sheet_id, "sheet_id")?;
     let include_cells = parsed.include_cells.unwrap_or(false);
     let detail = parse_inspect_detail(parsed.detail)?;
@@ -173,6 +230,18 @@ fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, Value>) -> 
         crate::resources::MAX_RESULT_PREVIEW_SCALARS,
         crate::resources::MAX_RESULT_PREVIEW_SCALARS,
     )?;
+
+    if sheet_id.is_none() {
+        validate_doc_inspect_target_params(
+            None,
+            sections.is_some(),
+            include_cells,
+            detail,
+            tab_id.is_some(),
+            max_rows_present,
+            max_scalars_present,
+        )?;
+    }
 
     if let Some(port) = state.control_port() {
         if sheet_id.is_none() {
@@ -201,7 +270,19 @@ fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, Value>) -> 
         return match state.send_live_control("doc.inspect", params) {
             Ok(mut remote) => {
                 let sec_lower = remote.get("section").and_then(Value::as_str).map(str::to_ascii_lowercase).unwrap_or_default();
-                if matches!(sec_lower.as_str(), "results" | "analyses")
+                let norm_sec = if sec_lower == "results" { "analyses" } else { sec_lower.as_str() };
+                if !norm_sec.is_empty() {
+                    validate_doc_inspect_target_params(
+                        Some(norm_sec),
+                        sections.is_some(),
+                        include_cells,
+                        detail,
+                        tab_id.is_some(),
+                        max_rows_present,
+                        max_scalars_present,
+                    )?;
+                }
+                if norm_sec == "analyses"
                     && let Ok(exported) = state.send_live_control("doc.export", json!({ "format": "json", "sheet_id": target_id, "pretty": false }))
                     && let Some(b64) = exported.get("data_base64").and_then(Value::as_str)
                     && let Ok(bytes) = super::decode_base64(b64)
@@ -230,8 +311,7 @@ fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, Value>) -> 
                     return Ok(errors::result_from_payload(&err_payload));
                 }
                 if let Some(obj) = remote.as_object_mut() {
-                    if !sec_lower.is_empty() {
-                        let norm_sec = if sec_lower == "results" { "analyses" } else { sec_lower.as_str() };
+                    if !norm_sec.is_empty() {
                         finalize_non_analysis_sheet_inspect(obj, norm_sec, fetch_cells, detail == InspectDetail::Full, max_rows);
                     }
                     obj.insert(String::from("mode"), Value::String(String::from("live_attach")));
@@ -246,6 +326,28 @@ fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, Value>) -> 
     let doc = state.session().document();
     if let Some(target_id) = sheet_id {
         let target = SheetId::new(target_id);
+        let Some(section) = doc.sheet_section(&target) else {
+            return Ok(errors::result_from_code(
+                ErrorCode::NotFound,
+                format!("sheet '{}' not found; call `doc_inspect` with no `sheet_id` to list valid sheet IDs", target.as_str()),
+            ));
+        };
+        let sec_name = match section {
+            SheetSection::Data => "data",
+            SheetSection::Info => "info",
+            SheetSection::Analyses => "analyses",
+            SheetSection::Graphs => "graphs",
+            SheetSection::Layouts => "layouts",
+        };
+        validate_doc_inspect_target_params(
+            Some(sec_name),
+            sections.is_some(),
+            include_cells,
+            detail,
+            tab_id.is_some(),
+            max_rows_present,
+            max_scalars_present,
+        )?;
         return inspect_single_sheet(doc, &target, include_cells, detail, tab_id.as_deref(), max_rows, max_scalars);
     }
 

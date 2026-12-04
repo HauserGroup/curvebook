@@ -214,6 +214,27 @@ pub(crate) fn split_resource_query(raw: &str) -> Result<(&str, ResourceQuery), R
     Ok((id, query))
 }
 
+pub(crate) fn validate_sheet_query_for_section(section: &str, query: &ResourceQuery) -> Result<(), ResourceError> {
+    if section != "analyses" {
+        if query.tab_id.is_some() {
+            return Err(ResourceError::InvalidUri(format!(
+                "`tab_id` query parameter applies only to ResultSheet (`analyses`) resources, not `{section}`"
+            )));
+        }
+        if query.include_curves.is_some() {
+            return Err(ResourceError::InvalidUri(format!(
+                "`include_curves` query parameter applies only to ResultSheet (`analyses`) resources, not `{section}`"
+            )));
+        }
+    }
+    if !matches!(section, "data" | "analyses") && query.max_rows.is_some() {
+        return Err(ResourceError::InvalidUri(format!(
+            "`max_rows` query parameter applies only to `data` and `analyses` sheet resources, not `{section}`"
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn build_csv_preview_with_limit(ds: &DataSheet, max_rows: usize) -> Result<(String, bool), ResourceError> {
     curvebook_engine::services::build_csv_preview_with_limit(ds, max_rows).map_err(|err| ResourceError::Internal(err.message().to_owned()))
 }
@@ -397,6 +418,15 @@ fn read_sheet_resource(doc: &ProjectDocument, uri: &str, id_str: &str, query: &R
         return Err(ResourceError::NotFound(format!("resource not found: {uri}")));
     };
 
+    let section_name = match section {
+        SheetSection::Data => "data",
+        SheetSection::Info => "info",
+        SheetSection::Analyses => "analyses",
+        SheetSection::Graphs => "graphs",
+        SheetSection::Layouts => "layouts",
+    };
+    validate_sheet_query_for_section(section_name, query)?;
+
     let payload: Option<Value> = match section {
         SheetSection::Data => match doc.data_sheet(&target) {
             Some(ds) => {
@@ -477,6 +507,10 @@ fn summarize_fitted_curve_meta(curve: &curvebook_doc::FittedCurveOverlay) -> Val
     })
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Serialize)]
 struct FilteredResultTabJson<'a> {
     id: &'a str,
@@ -486,6 +520,10 @@ struct FilteredResultTabJson<'a> {
     row_labels: &'a [String],
     rows: &'a [Vec<curvebook_doc::ResultCell>],
     footnotes: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total_rows: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    truncated: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -514,6 +552,8 @@ struct FilteredResultSheetJson<'a> {
     analysis: &'a curvebook_doc::AnalysisSpec,
     scalars: &'a [curvebook_doc::ResultScalarEntry],
     tabs: Vec<FilteredResultTabJson<'a>>,
+    #[serde(skip_serializing_if = "is_false")]
+    tabs_truncated: bool,
     pairwise_comparisons: &'a [curvebook_doc::PairwiseComparisonRecord],
     fitted_curves: FilteredFittedCurves<'a>,
     eliminated_outliers: &'a [curvebook_doc::SourceCellId],
@@ -625,6 +665,7 @@ fn read_result_resource(doc: &ProjectDocument, uri: &str, id_str: &str, query: &
                 Some(cap) => t.row_labels.get(..cap.min(t.row_labels.len())).unwrap_or(&t.row_labels),
                 None => t.row_labels.as_slice(),
             };
+            let is_truncated = row_slice.len() < t.rows.len();
             FilteredResultTabJson {
                 id: &t.id,
                 title: &t.title,
@@ -633,9 +674,12 @@ fn read_result_resource(doc: &ProjectDocument, uri: &str, id_str: &str, query: &
                 row_labels: label_slice,
                 rows: row_slice,
                 footnotes: &t.footnotes,
+                total_rows: is_truncated.then_some(t.rows.len()),
+                truncated: is_truncated.then_some(true),
             }
         })
         .collect();
+    let tabs_truncated = tabs.iter().any(|t| t.truncated.unwrap_or(false));
 
     let fitted_curves = if include_curves {
         FilteredFittedCurves::Full(&rs.fitted_curves)
@@ -663,6 +707,7 @@ fn read_result_resource(doc: &ProjectDocument, uri: &str, id_str: &str, query: &
         analysis: &rs.analysis,
         scalars: &rs.scalars,
         tabs,
+        tabs_truncated,
         pairwise_comparisons: &rs.pairwise_comparisons,
         fitted_curves,
         eliminated_outliers: &rs.eliminated_outliers,

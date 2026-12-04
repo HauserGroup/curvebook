@@ -819,6 +819,7 @@ fn da_06_02_live_attach_absolutizes_relative_paths_against_mcp_cwd() -> TestResu
             .as_str(),
         Some(expected_export.to_string_lossy().as_ref())
     );
+    call_ok_json(&mut state, "enable_toolset", json!({ "group": "gui" }))?;
     assert_eq!(
         call_ok_json(&mut state, "ui_screenshot", json!({ "path": "relative_dir/screen.png" }))?["path"].as_str(),
         Some(expected_shot.to_string_lossy().as_ref())

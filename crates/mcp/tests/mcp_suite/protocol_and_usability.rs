@@ -1008,3 +1008,213 @@ fn r45_mcp_robust_fit_renders_not_applicable_status_and_rsdr() {
         }
     }
 }
+
+#[test]
+fn cb092_to_cb096_truncation_live_batch_gui_gate_prompts_and_inspect_filters() -> TestResult {
+    // CB-094: GUI tools stay non-callable when gui toolset is disabled, and toggle with enable_toolset.
+    let mut gated = McpServerState::with_control_port(49911)?
+        .with_control_handler(|method, _params| Ok(json!({ "menu_invoked": method == "ui.invoke_menu" })));
+    assert!(
+        matches!(
+            call_tool(&mut gated, "ui_invoke_menu", json!({ "command_id": "file.new" })),
+            Err(curvebook_mcp::ToolCallError::UnknownTool(_))
+        ),
+        "ui_invoke_menu must fail while gui toolset is disabled"
+    );
+    call_ok_json(&mut gated, "enable_toolset", json!({ "group": "gui", "enabled": true }))?;
+    let gui_ok = call_ok_json(&mut gated, "ui_invoke_menu", json!({ "command_id": "file.new" }))?;
+    assert_eq!(gui_ok["menu_invoked"], json!(true));
+    call_ok_json(&mut gated, "enable_toolset", json!({ "group": "gui", "enabled": false }))?;
+    assert!(
+        matches!(
+            call_tool(&mut gated, "ui_invoke_menu", json!({ "command_id": "file.new" })),
+            Err(curvebook_mcp::ToolCallError::UnknownTool(_))
+        ),
+        "ui_invoke_menu must reject again after explicit disable"
+    );
+
+    // CB-095: prompts/get rejects unknown keys and invalid enum values with -32602.
+    let mut prompt_state = McpServerState::new();
+    run_rpc_cases(
+        &mut prompt_state,
+        10,
+        &[
+            RpcCase {
+                label: "bad_paired_val",
+                method: "prompts/get",
+                params: json!({ "name": "choose_two_group_test", "arguments": { "paired": "yes", "parametric": "true" } }),
+                expected_err_code: Some(-32602),
+                check: noop_check,
+            },
+            RpcCase {
+                label: "unknown_prompt_key",
+                method: "prompts/get",
+                params: json!({ "name": "choose_two_group_test", "arguments": { "sheet": "col-1" } }),
+                expected_err_code: Some(-32602),
+                check: noop_check,
+            },
+            RpcCase {
+                label: "bad_response_type",
+                method: "prompts/get",
+                params: json!({ "name": "dose_response_curve_fit", "arguments": { "response_type": "inverse_agonist" } }),
+                expected_err_code: Some(-32602),
+                check: noop_check,
+            },
+            RpcCase {
+                label: "bad_export_format",
+                method: "prompts/get",
+                params: json!({ "name": "publication_figure_checklist", "arguments": { "target_format": "bmp" } }),
+                expected_err_code: Some(-32602),
+                check: noop_check,
+            },
+        ],
+    )?;
+
+    // CB-092 + CB-096: result:// truncation flags + total_rows, and inapplicable doc_inspect / sheet:// params rejected.
+    let mut doc = ProjectDocument::new("CB-092/096").map_err(|e| e.to_string())?;
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 5).map_err(|e| e.to_string())?;
+    for r in 0..5 {
+        xy.x_cells[r][0] = Cell::number((r + 1) as f64);
+        xy.data_sets[0].cells[r][0] = Cell::number((r * 2) as f64);
+    }
+    doc.add_data_sheet(DataSheet::new("d-1", "Data", TableArchetype::Xy(xy)).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let mut rs = ResultSheet::new(
+        AnalysisSpec::new("r-1", "d-1", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let num = |v: f64| ResultCell::Number { value: v, prefix: None, units: None };
+    rs.tabs.push(ResultTab {
+        id: String::from("big"),
+        title: String::from("Big"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Val")],
+        row_labels: (0..6).map(|i| format!("r{i}")).collect(),
+        rows: (0..6).map(|i| vec![num(i as f64)]).collect(),
+        footnotes: vec![],
+    });
+    rs.tabs.push(ResultTab {
+        id: String::from("small"),
+        title: String::from("Small"),
+        kind: ResultTabKind::Residuals,
+        column_headers: vec![String::from("Val")],
+        row_labels: vec![String::from("r0")],
+        rows: vec![vec![num(1.0)]],
+        footnotes: vec![],
+    });
+    doc.add_result_sheet(rs).map_err(|e| e.to_string())?;
+
+    let trunc: Value = serde_json::from_str(&read_resource(&doc, "result://r-1?max_rows=2").map_err(|e| format!("{e}"))?[0].text)
+        .map_err(|e| e.to_string())?;
+    assert_eq!(trunc["tabs_truncated"], json!(true));
+    assert_eq!(
+        (&trunc["tabs"][0]["truncated"], &trunc["tabs"][0]["total_rows"], trunc["tabs"][0]["rows"].as_array().map(Vec::len)),
+        (&json!(true), &json!(6), Some(2))
+    );
+    assert!(trunc["tabs"][1].get("truncated").is_none() && trunc["tabs"][1].get("total_rows").is_none());
+
+    assert!(matches!(read_resource(&doc, "sheet://d-1?tab_id=zzz"), Err(ResourceError::InvalidUri(_))));
+    assert!(matches!(read_resource(&doc, "sheet://d-1?include_curves=true"), Err(ResourceError::InvalidUri(_))));
+
+    let mut inspect_state = McpServerState::from_session(Session::from_document(doc));
+    run_tool_cases(
+        &mut inspect_state,
+        &[
+            ToolCallCase {
+                label: "overview_tab_id",
+                tool: "doc_inspect",
+                args: json!({ "tab_id": "big" }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "overview_max_rows",
+                tool: "doc_inspect",
+                args: json!({ "max_rows": 5 }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "data_tab_id",
+                tool: "doc_inspect",
+                args: json!({ "sheet_id": "d-1", "tab_id": "no-such-tab" }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "data_max_scalars",
+                tool: "doc_inspect",
+                args: json!({ "sheet_id": "d-1", "max_scalars": 5 }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+        ],
+    )?;
+
+    // CB-093: live non-atomic command_batch failure preserves completed step outcomes alongside error.
+    let listener = match std::net::TcpListener::bind("127.0.0.1:0") {
+        Ok(l) => l,
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => return Ok(()),
+        Err(err) => return Err(format!("bind loopback: {err}")),
+    };
+    let port = listener.local_addr().map_err(|e| format!("local_addr: {e}"))?.port();
+    let handle = std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader, Write};
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut line = String::new();
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let _ = reader.read_line(&mut line);
+            let req: Value = serde_json::from_str(&line).unwrap_or_else(|_| json!({}));
+            let req_id = req.get("id").cloned().unwrap_or(json!(1));
+            let resp = json!({
+                "id": req_id,
+                "ok": false,
+                "error": "batch step 1 (table.setCells) failed (rolled_back=false): sheet missing",
+                "error_detail": {
+                    "code": "NOT_FOUND",
+                    "message": "batch step 1 (table.setCells) failed (rolled_back=false): sheet missing",
+                    "details": {
+                        "failed_index": 1,
+                        "failed_command_id": "table.setCells",
+                        "completed_steps": 1,
+                        "rolled_back": false,
+                        "completed_results": [
+                            { "index": 0, "command": "sheet.createData", "result": { "mutated": true, "created_sheets": ["b1"], "payload": { "sheet_id": "b1" } } }
+                        ]
+                    }
+                }
+            });
+            let _ = writeln!(stream, "{resp}");
+        }
+    });
+    let mut live_batch = McpServerState::with_control_port(port)?;
+    let batch_res = call_tool(
+        &mut live_batch,
+        "command_batch",
+        json!({
+            "atomic": false,
+            "commands": [
+                { "command_id": "sheet.createData", "params": { "sheet_id": "b1", "kind": "column" } },
+                { "command_id": "table.setCells", "params": { "sheet_id": "missing", "edits": [] } }
+            ]
+        }),
+    )
+    .map_err(|e| format!("{e}"))?;
+    let _ = handle.join();
+    assert!(batch_res.is_error);
+    let sc = batch_res.structured_content.ok_or("missing structured_content")?;
+    let results = sc["results"].as_array().ok_or("missing results")?;
+    assert_eq!(
+        (
+            sc["completed"].as_u64(),
+            results.len(),
+            &results[0]["index"],
+            &results[0]["ok"],
+            &results[0]["outcome"]["payload"]["sheet_id"],
+            &results[1]["index"],
+            &results[1]["ok"],
+        ),
+        (Some(1), 2, &json!(0), &json!(true), &json!("b1"), &json!(1), &json!(false))
+    );
+    Ok(())
+}

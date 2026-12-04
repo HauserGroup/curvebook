@@ -543,7 +543,9 @@ fn handle_tools_call(id: Value, params: Value, state: &mut McpServerState) -> Js
             Err(err) => JsonRpcResponse::err(id, ERR_INTERNAL_ERROR, format!("failed to encode tool result: {err}"), None),
         },
         Err(ToolCallError::UnknownTool(unknown)) => {
-            let hint = if let Some(spec) = crate::toolsets::find_command_spec_by_tool_name(&unknown) {
+            let hint = if crate::gui_tools::is_gui_tool_name(&unknown) {
+                format!("unknown tool: {unknown} (belongs to disabled `gui` toolset; call `enable_toolset` with `{{\"group\":\"gui\"}}`)")
+            } else if let Some(spec) = crate::toolsets::find_command_spec_by_tool_name(&unknown) {
                 format!(
                     "unknown tool: {unknown} (belongs to disabled `{}` toolset; call `enable_toolset` with `{{\"group\":\"{}\"}}` or run `command_run` with `command_id: \"{}\"`)",
                     spec.group.as_str(),
@@ -782,16 +784,24 @@ fn apply_live_resource_query_to_json(val: &mut Value, id_str: &str, query: &crat
         let mut any_truncated = false;
         for tab in arr.iter_mut() {
             if let Some(tab_obj) = tab.as_object_mut() {
+                let mut tab_truncated = false;
+                let mut orig_rows = 0usize;
                 if let Some(Value::Array(rows)) = tab_obj.get_mut("rows")
                     && rows.len() > row_cap
                 {
+                    orig_rows = rows.len();
                     rows.truncate(row_cap);
+                    tab_truncated = true;
                     any_truncated = true;
                 }
                 if let Some(Value::Array(labels)) = tab_obj.get_mut("row_labels")
                     && labels.len() > row_cap
                 {
                     labels.truncate(row_cap);
+                }
+                if tab_truncated {
+                    tab_obj.insert(String::from("total_rows"), json!(orig_rows));
+                    tab_obj.insert(String::from("truncated"), Value::Bool(true));
                 }
             }
         }
@@ -814,8 +824,10 @@ fn read_live_resource(state: &mut McpServerState, uri: &str) -> Result<Vec<Resou
         let mut val = state
             .send_live_control("doc.inspect", json!({ "sheet_id": id_str, "include_cells": true }))
             .map_err(|err| map_live_resource_error(uri, &err))?;
-        let is_result =
-            val.get("section").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("results") || s.eq_ignore_ascii_case("analyses"));
+        let section_raw = val.get("section").and_then(Value::as_str).map(str::to_ascii_lowercase).unwrap_or_default();
+        let norm_section = if section_raw == "results" { "analyses" } else { section_raw.as_str() };
+        crate::resources::validate_sheet_query_for_section(norm_section, &query)?;
+        let is_result = norm_section == "analyses";
         if is_result
             && let Ok(exported) = state.send_live_control("doc.export", json!({ "format": "json", "sheet_id": id_str, "pretty": false }))
             && let Some(b64) = exported.get("data_base64").and_then(Value::as_str)
