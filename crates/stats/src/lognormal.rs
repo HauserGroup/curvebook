@@ -23,6 +23,7 @@
 //!   control the false discovery rate. *Biometrika*, 93(3), 491–507.
 //!   `doi:10.1093/biomet/93.3.491`.
 
+use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::sum::SummaryMoments;
 use serde::{Deserialize, Serialize};
@@ -30,11 +31,13 @@ use serde::{Deserialize, Serialize};
 use crate::anova::{
     OneWayAnovaResult, RmOneWayAnovaResult, UnequalVarianceAnovaResult, ordinary_one_way_anova, rm_one_way_anova, unequal_variance_one_way_anova,
 };
-use crate::column::one_sample_t_test;
-use crate::common::{t_crit_two_sided, validate_finite_slice};
+use crate::column::{alternative_from_two_tailed, one_sample_t_test_with_alternative};
+use crate::common::{exp_ratio_ci, t_ci_for_alternative, validate_finite_slice};
 use crate::error::StatsError;
 use crate::multiplicity::{GroupComparisonInput, MultiplicityProcedure, PairwiseComparisonDetail, try_adjust_p_values};
-use crate::two_group::{PairedTResult, UnpairedTResult, lognormal_unpaired_t_test, ratio_paired_t_test, welch_t_test};
+use crate::two_group::{
+    PairedTResult, UnpairedTResult, lognormal_unpaired_t_test, ratio_paired_t_test, welch_t_test_with_alternative,
+};
 
 /// Count finite values that are impossible under a strictly positive lognormal model (`x <= 0.0`).
 #[must_use]
@@ -103,18 +106,29 @@ pub fn one_sample_ratio_t_test(
     two_tailed: bool,
     confidence: ConfidenceLevel,
 ) -> Result<OneSampleRatioTResult, StatsError> {
+    one_sample_ratio_t_test_with_alternative(values, hypothetical_geo_mean, alternative_from_two_tailed(two_tailed), confidence)
+}
+
+/// One-sample lognormal / ratio *t*-test under a pre-specified [`AlternativeHypothesis`]
+/// (`TwoSided`, `Greater: GM > hypothetical`, or `Less: GM < hypothetical`; Bland & Altman 1996; Student 1908).
+pub fn one_sample_ratio_t_test_with_alternative(
+    values: &[f64],
+    hypothetical_geo_mean: f64,
+    alternative: AlternativeHypothesis,
+    confidence: ConfidenceLevel,
+) -> Result<OneSampleRatioTResult, StatsError> {
     if !hypothetical_geo_mean.is_finite() || hypothetical_geo_mean <= 0.0 {
         return Err(StatsError::InvalidParameter { name: "hypothetical_geo_mean", value: hypothetical_geo_mean });
     }
     let logs = validate_and_ln_transform(values, "lognormal_x")?;
     let ln_mu0 = hypothetical_geo_mean.ln();
-    let res = one_sample_t_test(&logs, ln_mu0, two_tailed, confidence)?;
+    let res = one_sample_t_test_with_alternative(&logs, ln_mu0, alternative, confidence)?;
     let moments = SummaryMoments::from_slice(&logs)?;
     let sd_ln = moments.sample_sd()?;
     let sem_ln = moments.sem()?;
-    let t_crit = t_crit_two_sided(confidence, res.df)?;
-    let gm_ci = ((res.sample_mean - t_crit * sem_ln).exp(), (res.sample_mean + t_crit * sem_ln).exp());
-    let ratio_ci = (res.ci.0.exp(), res.ci.1.exp());
+    let gm_ci_ln = t_ci_for_alternative(res.sample_mean, sem_ln, res.df, alternative, confidence)?;
+    let gm_ci = exp_ratio_ci(gm_ci_ln);
+    let ratio_ci = exp_ratio_ci(res.ci);
 
     Ok(OneSampleRatioTResult {
         n: res.n,
@@ -133,7 +147,7 @@ pub fn one_sample_ratio_t_test(
         t_statistic: res.t_statistic,
         df: res.df,
         p_value: res.p_value,
-        two_tailed,
+        two_tailed: res.two_tailed,
         hedges_g: res.hedges_g,
     })
 }
@@ -144,12 +158,23 @@ pub fn one_sample_ratio_t_test(
 /// Back-transforms `mean(ln A) - mean(ln B)` and its confidence interval into the geometric mean
 /// ratio `GM(A) / GM(B)` and its asymmetric confidence interval.
 pub fn lognormal_welch_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: ConfidenceLevel) -> Result<UnpairedTResult, StatsError> {
+    lognormal_welch_t_test_with_alternative(a, b, alternative_from_two_tailed(two_tailed), confidence)
+}
+
+/// Unpaired lognormal Welch *t*-test under a pre-specified [`AlternativeHypothesis`]
+/// (`TwoSided`, `Greater: GM(A) > GM(B)`, or `Less: GM(A) < GM(B)`; Welch 1947; Satterthwaite 1946; Bland & Altman 1996).
+pub fn lognormal_welch_t_test_with_alternative(
+    a: &[f64],
+    b: &[f64],
+    alternative: AlternativeHypothesis,
+    confidence: ConfidenceLevel,
+) -> Result<UnpairedTResult, StatsError> {
     let la = validate_and_ln_transform(a, "lognormal_x")?;
     let lb = validate_and_ln_transform(b, "lognormal_x")?;
-    let mut out = welch_t_test(&la, &lb, two_tailed, confidence)?;
+    let mut out = welch_t_test_with_alternative(&la, &lb, alternative, confidence)?;
     out.method_label = "Lognormal Welch's t test";
     out.geometric_mean_ratio = Some(out.difference.exp());
-    out.geometric_mean_ratio_ci = Some((out.ci.0.exp(), out.ci.1.exp()));
+    out.geometric_mean_ratio_ci = Some(exp_ratio_ci(out.ci));
     Ok(out)
 }
 

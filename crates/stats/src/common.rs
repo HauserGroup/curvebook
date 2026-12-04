@@ -423,6 +423,41 @@ pub fn t_crit_two_sided(confidence: ConfidenceLevel, df: f64) -> Result<f64, Sta
     Ok(curvebook_math::dist::student_t_two_sided_isf(confidence.alpha(), df)?)
 }
 
+/// Student's `t` confidence interval `(lower, upper)` matching `alternative`:
+/// - `TwoSided`: `estimate ± t_{1 - alpha/2, df} * se`
+/// - `Greater` (`H1: delta > 0`): `[estimate - t_{1 - alpha, df} * se, +∞)` (`lower > 0` iff `P < alpha`)
+/// - `Less` (`H1: delta < 0`): `(-∞, estimate + t_{1 - alpha, df} * se]` (`upper < 0` iff `P < alpha`)
+pub(crate) fn t_ci_for_alternative(
+    estimate: f64,
+    se: f64,
+    df: f64,
+    alternative: AlternativeHypothesis,
+    confidence: ConfidenceLevel,
+) -> Result<(f64, f64), StatsError> {
+    match alternative {
+        AlternativeHypothesis::TwoSided => {
+            let t_crit = t_crit_two_sided(confidence, df)?;
+            Ok((estimate - t_crit * se, estimate + t_crit * se))
+        }
+        AlternativeHypothesis::Greater => {
+            let t_crit = curvebook_math::dist::student_t_isf(confidence.alpha(), df)?;
+            Ok((estimate - t_crit * se, f64::INFINITY))
+        }
+        AlternativeHypothesis::Less => {
+            let t_crit = curvebook_math::dist::student_t_isf(confidence.alpha(), df)?;
+            Ok((f64::NEG_INFINITY, estimate + t_crit * se))
+        }
+    }
+}
+
+/// Back-transform a natural-log confidence interval `(lo, hi)` into ratio space.
+///
+/// Maps `(-∞, hi)` to `(0.0, exp(hi))` and `(lo, +∞)` to `(exp(lo), +∞)`.
+#[must_use]
+pub(crate) fn exp_ratio_ci(ci_ln: (f64, f64)) -> (f64, f64) {
+    (ci_ln.0.exp(), ci_ln.1.exp())
+}
+
 /// Check if a subcolumn mode is pre-summarized with parametric moments (`MeanSdN`, `MeanSemN`, `MeanCvN`).
 #[must_use]
 pub const fn is_parametric_summary_mode(mode: SubcolumnMode) -> bool {
@@ -967,8 +1002,7 @@ pub(crate) fn exact_two_group_rank_sum_p(
 
 #[cfg(test)]
 mod tests {
-    use curvebook_doc::analysis::AlternativeHypothesis;
-use curvebook_doc::{CiBound, ResultCell};
+    use curvebook_doc::{CiBound, ResultCell};
 
     use super::{ci_cell, finite_ci_cell};
 

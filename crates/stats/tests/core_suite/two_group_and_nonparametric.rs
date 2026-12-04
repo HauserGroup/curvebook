@@ -2,11 +2,12 @@
 //! pre-summarized t-tests, Bland-Altman, Wilcoxon/Pratt, Hodges-Lehmann, paired sign test).
 
 use crate::common::{
-    assert_all_sheet_numbers_finite, assert_close, cell_num, cell_p_stars, col_sheet, col_sheet_hint, grouped_sheet_fill, mv_cells_sheet,
-    mv_num_sheet, presum_col_sheet, row_cell, run_kind, run_kind_sel, scalar, scalar_ds, scalar_opt, tab_by_id, tab_by_kind, xy_multi_sheet,
+    assert_all_sheet_numbers_finite, assert_close, cell_num, cell_p_stars, col_sheet, col_sheet_hint, grouped_sheet, grouped_sheet_fill,
+    mv_cells_sheet, mv_num_sheet, presum_col_sheet, row_cell, run_kind, run_kind_sel, scalar, scalar_ds, scalar_opt, tab_by_id, tab_by_kind,
+    xy_multi_sheet,
 };
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, BlandAltmanSpec, Cell, ChecklistStatus, ColumnDesignHint, ColumnTable, ConfidenceLevel, DataSheet,
+    AnalysisKind, AnalysisSpec, BlandAltmanSpec, Cell, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, ConfidenceLevel, DataSheet,
     MultipleRowTestsSpec, MultiplicitySpec, ResultCell, ResultTabKind, SequenceProgression, SheetId, SubcolumnMode, TableArchetype, TwoGroupMethod,
     TwoGroupSpec, VariableRole, XColumnMode, XyTable,
 };
@@ -2364,4 +2365,159 @@ fn cb147_multiple_row_tests_rejects_nonparametric_with_lognormal_mode() {
             Err(StatsError::IncompatibleAnalysisSpec { .. })
         ));
     }
+}
+
+#[test]
+fn cb066_one_sided_t_intervals_match_directional_p_values_across_paths() {
+    use curvebook_doc::analysis::AlternativeHypothesis;
+    use curvebook_stats::column::one_sample_t_test_with_alternative;
+    use curvebook_stats::two_group::{
+        lognormal_unpaired_t_test_with_alternative, lognormal_welch_t_test_with_alternative, one_sample_ratio_t_test_with_alternative,
+        one_sample_t_test_from_summary_with_alternative, paired_t_test_with_alternative, ratio_paired_t_test_with_alternative,
+        unpaired_t_test_from_summary_with_alternative, unpaired_t_test_with_alternative, welch_t_test_from_summary_with_alternative,
+        welch_t_test_with_alternative,
+    };
+
+    let c95 = conf(95.0);
+    // Exact CB-066 fixture: A vs B has two-sided P ~ 0.0651, Greater one-sided P = 0.03256 < 0.05.
+    let a = [5.15, 6.05, 5.55, 6.45, 5.85, 6.25];
+    let b = [5.0, 5.4, 5.2, 5.9, 5.3, 5.6];
+
+    let u_gr = unpaired_t_test_with_alternative(&a, &b, AlternativeHypothesis::Greater, c95).unwrap();
+    assert!(u_gr.p_value < 0.05, "expected P < 0.05, got {}", u_gr.p_value);
+    assert!(u_gr.ci.0 > 0.0 && u_gr.ci.1.is_infinite() && u_gr.ci.1.is_sign_positive(), "Greater CI must exclude 0: {:?}", u_gr.ci);
+
+    let u_le = unpaired_t_test_with_alternative(&a, &b, AlternativeHypothesis::Less, c95).unwrap();
+    assert!(u_le.p_value > 0.05);
+    assert!(u_le.ci.0.is_infinite() && u_le.ci.0.is_sign_negative() && u_le.ci.1 > 0.0, "Less CI must include 0 when P >= alpha: {:?}", u_le.ci);
+
+    // Negative effect: swap (b, a) under Less must reject and exclude 0 from upper bound.
+    let u_swap_le = unpaired_t_test_with_alternative(&b, &a, AlternativeHypothesis::Less, c95).unwrap();
+    assert!(u_swap_le.p_value < 0.05);
+    assert!(u_swap_le.ci.0.is_infinite() && u_swap_le.ci.0.is_sign_negative() && u_swap_le.ci.1 < 0.0);
+    assert_close(u_swap_le.ci.1, -u_gr.ci.0, 1e-12, "symmetry of one-sided bounds");
+
+    // Verify CI-excludes-null <=> P < alpha across Welch, Paired, RatioPaired, Lognormal, OneSample, and Summaries.
+    let w_gr = welch_t_test_with_alternative(&a, &b, AlternativeHypothesis::Greater, c95).unwrap();
+    assert_eq!(w_gr.ci.0 > 0.0, w_gr.p_value < 0.05);
+    assert!(w_gr.ci.1.is_infinite());
+
+    let p_gr = paired_t_test_with_alternative(&a, &b, AlternativeHypothesis::Greater, c95).unwrap();
+    assert_eq!(p_gr.ci.0 > 0.0, p_gr.p_value < 0.05);
+    assert!(p_gr.ci.1.is_infinite());
+
+    let rp_gr = ratio_paired_t_test_with_alternative(&a, &b, AlternativeHypothesis::Greater, c95).unwrap();
+    assert_eq!(rp_gr.ci.0 > 0.0, rp_gr.p_value < 0.05);
+    assert_eq!(rp_gr.geometric_mean_ratio_ci.unwrap().0 > 1.0, rp_gr.p_value < 0.05);
+    assert!(rp_gr.geometric_mean_ratio_ci.unwrap().1.is_infinite());
+
+    let rp_le = ratio_paired_t_test_with_alternative(&b, &a, AlternativeHypothesis::Less, c95).unwrap();
+    let rp_le_ratio_ci = rp_le.geometric_mean_ratio_ci.unwrap();
+    assert_close(rp_le_ratio_ci.0, 0.0, 1e-15, "Less lower ratio bound is 0");
+    assert_eq!(rp_le_ratio_ci.1 < 1.0, rp_le.p_value < 0.05);
+
+    let lu_gr = lognormal_unpaired_t_test_with_alternative(&a, &b, AlternativeHypothesis::Greater, c95).unwrap();
+    assert_eq!(lu_gr.geometric_mean_ratio_ci.unwrap().0 > 1.0, lu_gr.p_value < 0.05);
+    let lw_gr = lognormal_welch_t_test_with_alternative(&a, &b, AlternativeHypothesis::Greater, c95).unwrap();
+    assert_eq!(lw_gr.geometric_mean_ratio_ci.unwrap().0 > 1.0, lw_gr.p_value < 0.05);
+
+    let os_gr = one_sample_t_test_with_alternative(&a, 5.4, AlternativeHypothesis::Greater, c95).unwrap();
+    assert_eq!(os_gr.ci.0 > 0.0, os_gr.p_value < 0.05);
+    let osr_gr = one_sample_ratio_t_test_with_alternative(&a, 5.4, AlternativeHypothesis::Greater, c95).unwrap();
+    assert_eq!(osr_gr.ratio_ci.0 > 1.0, osr_gr.p_value < 0.05);
+
+    let su_gr = unpaired_t_test_from_summary_with_alternative((5.883_333_333_333_334, 0.457_893_728_573_2, 6.0), (5.4, 0.316_227_766_016_838, 6.0), AlternativeHypothesis::Greater, c95).unwrap();
+    assert_eq!(su_gr.ci.0 > 0.0, su_gr.p_value < 0.05);
+    let sw_gr = welch_t_test_from_summary_with_alternative((5.883_333_333_333_334, 0.457_893_728_573_2, 6.0), (5.4, 0.316_227_766_016_838, 6.0), AlternativeHypothesis::Greater, c95).unwrap();
+    assert_eq!(sw_gr.ci.0 > 0.0, sw_gr.p_value < 0.05);
+    let so_gr = one_sample_t_test_from_summary_with_alternative(5.883_333_333_333_334, 0.457_893_728_573_2, 6.0, 5.4, AlternativeHypothesis::Greater, c95).unwrap();
+    assert_eq!(so_gr.ci.0 > 0.0, so_gr.p_value < 0.05);
+
+    // ResultSheet labels & CiBound::Open verification.
+    let sheet = col_sheet("cb066-sheet", &[("A", &a), ("B", &b)]);
+    let res = run_kind(
+        &sheet,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::UnpairedT,
+            two_tailed: false,
+            alternative: Some(AlternativeHypothesis::Greater),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let tab = tab_by_id(&res, "two-group");
+    assert!(
+        matches!(
+            row_cell(tab, "One-sided 95% CI of difference", 0),
+            ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Open } if *lo > 0.0
+        ),
+        "sheet must display one-sided 95% CI with finite lower > 0 and Open upper"
+    );
+    assert!(tab.footnotes.iter().any(|f| f.contains("excludes 0 iff P < alpha")));
+}
+
+#[test]
+fn cb151_ratio_paired_t_preserves_precision_on_extreme_scale_near_one_ratios() {
+    use curvebook_stats::two_group::ratio_paired_t_test;
+
+    let base = 2.0_f64.powi(900);
+    let eps = [1e-12, 2e-12, 3e-12, 4e-12, 5e-12, 6e-12];
+    let a: Vec<f64> = eps.iter().map(|&e| base * (1.0 + e)).collect();
+    let b = vec![base; eps.len()];
+
+    let res = ratio_paired_t_test(&a, &b, true, conf(95.0)).unwrap();
+    // Exact log-ratio of the represented f64 inputs (not contaminated by rounding `(1 + eps)` in `a`):
+    let expected_logs: Vec<f64> = a.iter().zip(b.iter()).map(|(&ai, &bi)| ((ai - bi) / bi).ln_1p()).collect();
+    let expected_mean = expected_logs.iter().sum::<f64>() / (expected_logs.len() as f64);
+    let naive_mean: f64 = a.iter().zip(b.iter()).map(|(&ai, &bi)| ai.ln() - bi.ln()).sum::<f64>() / (a.len() as f64);
+    let rel_err = ((res.mean_of_differences - expected_mean) / expected_mean).abs();
+    let naive_rel_err = ((naive_mean - expected_mean) / expected_mean).abs();
+    assert!(rel_err < 1e-15, "2^900*(1+eps) log ratio precision collapsed: rel_err={rel_err}, got={}, want={expected_mean}", res.mean_of_differences);
+    assert!(naive_rel_err > 1e-3, "expected naive ln(a)-ln(b) to lose >0.1% precision at 2^900, got {naive_rel_err}");
+    assert!(res.t_statistic.is_finite() && res.t_statistic > 1.0);
+
+    // Extreme dynamic-range fallback where a / b overflows must also stay finite.
+    let extreme_a = [1e250 * 1.1, 1e250 * 1.3, 1e250 * 1.2, 1e250 * 1.4];
+    let extreme_b = [1e-250, 1e-250, 1e-250, 1e-250];
+    let ext = ratio_paired_t_test(&extreme_a, &extreme_b, true, conf(95.0)).unwrap();
+    assert!(ext.mean_of_differences.is_finite() && ext.t_statistic.is_finite() && ext.p_value.is_finite());
+}
+
+#[test]
+fn cb148_multiple_row_t_tests_distinguishes_skip_reasons_and_warns() {
+    use curvebook_doc::{LognormalRowTestMode, MultiplicityMethod};
+
+    let grp = grouped_sheet(
+        "cb148-grp",
+        SubcolumnMode::RawReplicates(3),
+        &["ValidRow", "ZeroRow", "NonposRow", "ShortRow"],
+        &[
+            ("Ctrl", &[&[10.0, 12.0, 14.0], &[5.0, 5.0, 5.0], &[0.0, 5.0, 6.0], &[3.0]]),
+            ("Drug", &[&[20.0, 24.0, 28.0], &[5.0, 5.0, 5.0], &[4.0, 6.0, 8.0], &[8.0, 9.0, 10.0]]),
+        ],
+    );
+
+    let res = run_kind(
+        &grp,
+        AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
+            assume_equal_sd: true,
+            lognormal_mode: LognormalRowTestMode::Lognormal,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::BenjaminiHochbergFdr, threshold: 0.05, ..Default::default() },
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+
+    let sum = tab_by_id(&res, "multiple-row-summary");
+    assert!(matches!(row_cell(sum, "Rows tested", 0), ResultCell::Integer(1)));
+    assert!(matches!(row_cell(sum, "Rows skipped (nonpositive lognormal value)", 0), ResultCell::Integer(1)));
+    assert!(matches!(row_cell(sum, "Rows skipped (zero variance)", 0), ResultCell::Integer(1)));
+    assert!(matches!(row_cell(sum, "Rows skipped (insufficient observations)", 0), ResultCell::Integer(1)));
+    let excluded_txt = match row_cell(sum, "Excluded rows", 0) {
+        ResultCell::Text(s) => s.as_str(),
+        other => panic!("expected Text cell for Excluded rows, got {other:?}"),
+    };
+    assert!(excluded_txt.contains("NonposRow") && excluded_txt.contains("ZeroRow") && excluded_txt.contains("ShortRow"), "got {excluded_txt}");
+    let hyp = res.checklist.iter().find(|c| c.assumption == "Multiple row hypothesis testing").expect("checklist item");
+    assert_eq!(hyp.status, ChecklistStatus::Warn);
 }

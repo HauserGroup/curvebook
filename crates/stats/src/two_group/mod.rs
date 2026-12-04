@@ -107,7 +107,10 @@ mod variance;
 #[cfg(test)]
 mod tests;
 
-pub use crate::lognormal::{OneSampleRatioTResult, lognormal_welch_t_test, one_sample_ratio_t_test};
+pub use crate::lognormal::{
+    OneSampleRatioTResult, lognormal_welch_t_test, lognormal_welch_t_test_with_alternative, one_sample_ratio_t_test,
+    one_sample_ratio_t_test_with_alternative,
+};
 pub use bayes::{
     JZS_DEFAULT_PRIOR_SCALE_R, JZS_ROBUSTNESS_GRID_R, JZS_ULTRAWIDE_PRIOR_SCALE_R, JZS_WIDE_PRIOR_SCALE_R, JzsBayesFactorResult, JzsRobustnessPoint,
     JzsRobustnessPointOutcome, jzs_robustness_curve, jzs_robustness_curve_partial, jzs_t_bayes_factor, two_group_method_supports_jzs_bayes_factor,

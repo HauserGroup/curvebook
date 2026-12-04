@@ -68,8 +68,8 @@ use crate::bootstrap::{BootstrapCiResult, bootstrap_one_sample_median, validate_
 use crate::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, checklist_item, count_cell, enforce_summary_mode_matrix, init_result_sheet,
     is_ignored_non_numeric_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_opt_scalar, push_scalar, quantile_type6_sorted,
-    quartiles_hinge, rank_with_ties, sanitize_result_sheet_floats, select_kth_upper_triangle_half_sum, sorted_finite, t_crit_two_sided, text_cell,
-    try_resolve_selected_indices, unpaired_observation_accounting, validate_finite_slice,
+    quartiles_hinge, rank_with_ties, sanitize_result_sheet_floats, select_kth_upper_triangle_half_sum, sorted_finite, t_ci_for_alternative,
+    t_crit_two_sided, text_cell, try_resolve_selected_indices, unpaired_observation_accounting, validate_finite_slice,
 };
 use crate::error::StatsError;
 
@@ -1474,8 +1474,7 @@ pub fn one_sample_t_test_with_alternative(
     let df = (n - 1) as f64;
     let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
     let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
-    let t_crit = t_crit_two_sided(confidence, df)?;
-    let ci = (discrepancy - t_crit * sem, discrepancy + t_crit * sem);
+    let ci = t_ci_for_alternative(discrepancy, sem, df, alternative, confidence)?;
 
     let d = discrepancy / sd;
     let inv_sqrt_n = 1.0 / (n as f64).sqrt();
