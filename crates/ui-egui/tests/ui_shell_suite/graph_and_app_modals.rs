@@ -4427,21 +4427,12 @@ fn cb121_export_figure_seeds_aspect_ratio_and_locks_width_height_and_presets() -
 
     // 2. Rectangular (3:2) GraphSheet scales height proportionally when width changes, and honors unlocking aspect ratio.
     driver.state_mut().app.canvas_dialogs.export_figure.set_width_preserving_aspect(1200, 1.5);
-    assert_eq!(
-        (driver.state().app.canvas_dialogs.export_figure.width_px, driver.state().app.canvas_dialogs.export_figure.height_px),
-        (1200, 800)
-    );
+    assert_eq!((driver.state().app.canvas_dialogs.export_figure.width_px, driver.state().app.canvas_dialogs.export_figure.height_px), (1200, 800));
     driver.state_mut().app.canvas_dialogs.export_figure.set_height_preserving_aspect(600, 1.5);
-    assert_eq!(
-        (driver.state().app.canvas_dialogs.export_figure.width_px, driver.state().app.canvas_dialogs.export_figure.height_px),
-        (900, 600)
-    );
+    assert_eq!((driver.state().app.canvas_dialogs.export_figure.width_px, driver.state().app.canvas_dialogs.export_figure.height_px), (900, 600));
     driver.click_widget_id("export.lock_aspect_ratio")?;
     assert!(!driver.state().app.canvas_dialogs.export_figure.lock_aspect_ratio);
     driver.state_mut().app.canvas_dialogs.export_figure.set_width_preserving_aspect(1500, 1.5);
-    assert_eq!(
-        (driver.state().app.canvas_dialogs.export_figure.width_px, driver.state().app.canvas_dialogs.export_figure.height_px),
-        (1500, 600)
-    );
+    assert_eq!((driver.state().app.canvas_dialogs.export_figure.width_px, driver.state().app.canvas_dialogs.export_figure.height_px), (1500, 600));
     Ok(())
 }

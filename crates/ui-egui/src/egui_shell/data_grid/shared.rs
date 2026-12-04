@@ -977,11 +977,7 @@ pub(super) fn paint_linked_perimeter_edges(ui: &Ui, cell_rect: Rect, clipped: Re
         let c = curvebook_doc::CellCoord::from(coord);
         let top = c.row == 0 || !reg.owns_coord(curvebook_doc::CellCoord::new(c.row - 1, c.col, c.subcol));
         let bottom = !reg.owns_coord(curvebook_doc::CellCoord::new(c.row + 1, c.col, c.subcol));
-        let left = if c.subcol > 0 {
-            !reg.owns_coord(curvebook_doc::CellCoord::new(c.row, c.col, c.subcol - 1))
-        } else {
-            c.col == r.start.col
-        };
+        let left = if c.subcol > 0 { !reg.owns_coord(curvebook_doc::CellCoord::new(c.row, c.col, c.subcol - 1)) } else { c.col == r.start.col };
         let right = if c.subcol + 1 < subs_per_col {
             !reg.owns_coord(curvebook_doc::CellCoord::new(c.row, c.col, c.subcol + 1))
         } else {

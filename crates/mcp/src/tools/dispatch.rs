@@ -20,9 +20,7 @@ use super::{
 use crate::errors::{self, StructuredErrorPayload};
 use crate::formats;
 use crate::gui_tools as crate_gui_tools;
-use crate::resources::{
-    ExportedResultSheet, ResultSheetView, slice_preview_vec, slice_result_tabs_preview_with_opts,
-};
+use crate::resources::{ExportedResultSheet, ResultSheetView, slice_preview_vec, slice_result_tabs_preview_with_opts};
 use crate::toolsets;
 
 /// Dispatch an MCP `tools/call` invocation onto `state`, isolating every handler inside `run_guarded`.
@@ -183,9 +181,7 @@ fn validate_doc_inspect_target_params(
         return Err(ToolCallError::InvalidParams(String::from("`sections` applies only to project overview inspection (omit `sheet_id`)")));
     }
     if sec != "analyses" && tab_id_present {
-        return Err(ToolCallError::InvalidParams(format!(
-            "`tab_id` applies only to ResultSheet (`analyses`) targets, not `{sec}` sheets"
-        )));
+        return Err(ToolCallError::InvalidParams(format!("`tab_id` applies only to ResultSheet (`analyses`) targets, not `{sec}` sheets")));
     }
     if sec != "analyses" && max_scalars_present {
         return Err(ToolCallError::InvalidParams(format!(
@@ -193,15 +189,11 @@ fn validate_doc_inspect_target_params(
         )));
     }
     if !matches!(sec, "data" | "analyses") && max_rows_present {
-        return Err(ToolCallError::InvalidParams(format!(
-            "`max_rows` applies only to `data` and `analyses` sheets, not `{sec}` sheets"
-        )));
+        return Err(ToolCallError::InvalidParams(format!("`max_rows` applies only to `data` and `analyses` sheets, not `{sec}` sheets")));
     }
     let fetch_cells = include_cells || detail == InspectDetail::Full;
     if sec == "data" && max_rows_present && !fetch_cells {
-        return Err(ToolCallError::InvalidParams(String::from(
-            "`max_rows` on a `data` sheet requires `include_cells: true` or `detail: \"full\"`",
-        )));
+        return Err(ToolCallError::InvalidParams(String::from("`max_rows` on a `data` sheet requires `include_cells: true` or `detail: \"full\"`")));
     }
     if sec == "analyses" && max_rows_present && !(fetch_cells || tab_id_present) {
         return Err(ToolCallError::InvalidParams(String::from(
@@ -232,15 +224,7 @@ fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, Value>) -> 
     )?;
 
     if sheet_id.is_none() {
-        validate_doc_inspect_target_params(
-            None,
-            sections.is_some(),
-            include_cells,
-            detail,
-            tab_id.is_some(),
-            max_rows_present,
-            max_scalars_present,
-        )?;
+        validate_doc_inspect_target_params(None, sections.is_some(), include_cells, detail, tab_id.is_some(), max_rows_present, max_scalars_present)?;
     }
 
     if let Some(port) = state.control_port() {
@@ -305,8 +289,7 @@ fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, Value>) -> 
                     return ToolCallResult::ok_json(&val);
                 }
 
-                if let Err(err_payload) =
-                    apply_live_sheet_inspect_filters(&mut remote, fetch_cells, detail, tab_id.as_deref(), max_rows, max_scalars)
+                if let Err(err_payload) = apply_live_sheet_inspect_filters(&mut remote, fetch_cells, detail, tab_id.as_deref(), max_rows, max_scalars)
                 {
                     return Ok(errors::result_from_payload(&err_payload));
                 }
@@ -737,22 +720,14 @@ fn normalize_live_result_summary_fallback(entry: &Value, detail: InspectDetail, 
         }
         let chk_count = obj.get("checklist_count").or_else(|| obj.get("checklist")).and_then(Value::as_u64).unwrap_or(0);
         m.insert(String::from("checklist_count"), json!(chk_count));
-        if full_detail
-            && let Some(deps) = obj.get("upstream_dependencies")
-        {
+        if full_detail && let Some(deps) = obj.get("upstream_dependencies") {
             m.insert(String::from("upstream_dependencies"), deps.clone());
         }
     }
     Value::Object(m)
 }
 
-fn finalize_non_analysis_sheet_inspect(
-    obj: &mut Map<String, Value>,
-    section: &str,
-    fetch_detail_cells: bool,
-    full_detail: bool,
-    max_rows: usize,
-) {
+fn finalize_non_analysis_sheet_inspect(obj: &mut Map<String, Value>, section: &str, fetch_detail_cells: bool, full_detail: bool, max_rows: usize) {
     obj.insert(String::from("section"), Value::String(section.to_owned()));
     match section {
         "data" => {
@@ -1500,8 +1475,8 @@ fn handle_command_batch(state: &mut McpServerState, args: &Map<String, Value>) -
         if !item.is_object() {
             return Err(ToolCallError::InvalidParams(format!("batch item {idx} must be an object")));
         }
-        let item_args: CommandRunArgs = serde_json::from_value(item)
-            .map_err(|err| ToolCallError::InvalidParams(format!("invalid command_batch item {idx}: {err}")))?;
+        let item_args: CommandRunArgs =
+            serde_json::from_value(item).map_err(|err| ToolCallError::InvalidParams(format!("invalid command_batch item {idx}: {err}")))?;
         let command_id = trim_required_non_empty(item_args.command_id, "command_id")
             .map_err(|_| ToolCallError::InvalidParams(format!("batch item {idx} requires non-empty string \"command_id\"")))?;
         let params = validate_command_params_value(item_args.params)

@@ -3913,7 +3913,7 @@ fn r10_1_spike_analyze_and_edit_params_one_way_anova_human_path() {
 #[test]
 fn cb097_saved_defaults_preserve_columns_and_equations_across_tables() {
     use curvebook_doc::{
-        AnalysisSpec, ConfidenceLevel, DataSheet, FitMethod, GlmFamily, GlmSpec, MultiplicityMethod, MultiplicitySpec, MultipleVariablesTable,
+        AnalysisSpec, ConfidenceLevel, DataSheet, FitMethod, GlmFamily, GlmSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec,
         NonlinearFitSpec, OneWayAnovaSpec, TableArchetype,
     };
 
@@ -4011,7 +4011,11 @@ fn cb097_saved_defaults_preserve_columns_and_equations_across_tables() {
         "saved-anova",
         "col-other",
         AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 0 }, threshold: 0.01, ..MultiplicitySpec::default() },
+            multiplicity: MultiplicitySpec {
+                method: MultiplicityMethod::Dunnett { control_column: 0 },
+                threshold: 0.01,
+                ..MultiplicitySpec::default()
+            },
             ..OneWayAnovaSpec::default()
         }),
     )
@@ -4083,6 +4087,9 @@ fn cb099_dunnett_defaults_and_cycles_within_analyzed_columns_and_blocks_invalid_
 
 #[test]
 fn cb100_cb103_cb064_posthoc_memory_rank_plot_and_rank_alternatives() -> TestRes {
+    use crate::helpers::has_widget;
+    use curvebook_doc::{CellValue, MultiplicitySpec};
+    use curvebook_ui_egui::egui_shell::StatParamsIntent;
     // CB-100 via real StatParamsIntent path: switching ANOVA method to Kruskal-Wallis and back restores Bonferroni / None.
     let (doc_anova, col_a_sid) = seed_column_doc(
         "PostHoc Memory",
@@ -4116,17 +4123,16 @@ fn cb100_cb103_cb064_posthoc_memory_rank_plot_and_rank_alternatives() -> TestRes
     ));
 
     // CB-103: Graph ranks creates `col-mw_ranks_data` with pooled ranks 1..=N and plots it on `col-mw_ranks`.
-    let (mut doc_mw, mw_sid) = seed_column_doc(
-        "Ranks",
-        "col-mw",
-        "Col",
-        ColumnDesignHint::UnpairedReplicates,
-        &[("Low", &[100.0, 200.0]), ("High", &[900.0, 990.0])],
-    )
-    .unwrap();
+    let (mut doc_mw, mw_sid) =
+        seed_column_doc("Ranks", "col-mw", "Col", ColumnDesignHint::UnpairedReplicates, &[("Low", &[100.0, 200.0]), ("High", &[900.0, 990.0])])
+            .unwrap();
     let rs_mw = ResultSheet::new(
-        AnalysisSpec::new("res-mw", mw_sid, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::MannWhitneyU, ..Default::default() }))
-            .unwrap(),
+        AnalysisSpec::new(
+            "res-mw",
+            mw_sid,
+            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::MannWhitneyU, ..Default::default() }),
+        )
+        .unwrap(),
     )
     .unwrap();
     doc_mw.add_result_sheet(rs_mw.clone()).unwrap();
@@ -4142,7 +4148,12 @@ fn cb100_cb103_cb064_posthoc_memory_rank_plot_and_rank_alternatives() -> TestRes
         return Err(String::from("expected Column archetype for ranks data"));
     };
     let vals: Vec<Option<f64>> = (0..2)
-        .flat_map(|c| (0..2).map(move |r| rank_col.data_sets[c].cells[r][0].value.as_number()))
+        .flat_map(|c| {
+            (0..2).map(move |r| match rank_col.data_sets[c].cells[r][0].value {
+                CellValue::Number(v) => Some(v),
+                _ => None,
+            })
+        })
         .collect();
     assert_eq!(vals, vec![Some(1.0), Some(2.0), Some(3.0), Some(4.0)]);
     let rank_gs = app_mw.document().graph_sheet(&SheetId::new("col-mw_ranks")).ok_or("missing col-mw_ranks")?;

@@ -211,8 +211,7 @@ fn handle_multi_clipboard_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &m
         })
     });
     let edit_paste_combo = app.shortcuts.active_combo("edit.paste").unwrap_or("Cmd+V");
-    let paste_key = pressed_shortcut_matches_combo(ui, edit_paste_combo)
-        || (paste_event_text.is_some() && edit_paste_combo == "Cmd+V");
+    let paste_key = pressed_shortcut_matches_combo(ui, edit_paste_combo) || (paste_event_text.is_some() && edit_paste_combo == "Cmd+V");
     if paste_key {
         if let Some((xr0, _, xs0, _)) = fstate.aux.selected_x_bounds() {
             if let Some(clip) = paste_event_text.or_else(|| read_clipboard_text_for_x_paste(ui, app)) {

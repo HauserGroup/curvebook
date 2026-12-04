@@ -1096,10 +1096,7 @@ fn validate_extension_matches_format(op: &str, path: &Path, format_id: &str) -> 
     if extension_matches_format(path, format_id) {
         return Ok(());
     }
-    Err(ToolCallError::InvalidParams(format!(
-        "{op} destination path '{}' extension does not match explicit format '{format_id}'",
-        path.display()
-    )))
+    Err(ToolCallError::InvalidParams(format!("{op} destination path '{}' extension does not match explicit format '{format_id}'", path.display())))
 }
 
 fn validate_inferred_save_extension(path: &Path) -> Result<(), ToolCallError> {
@@ -1163,11 +1160,8 @@ fn guard_non_project_write_target(state: &McpServerState, dest: &Path, format_id
         )));
     }
     let ext = lower_extension(dest);
-    let protected_ext = if format_id == "cbtemplate" {
-        ext.as_deref() == Some("curvebook")
-    } else {
-        matches!(ext.as_deref(), Some("curvebook" | "cbtemplate"))
-    };
+    let protected_ext =
+        if format_id == "cbtemplate" { ext.as_deref() == Some("curvebook") } else { matches!(ext.as_deref(), Some("curvebook" | "cbtemplate")) };
     if protected_ext {
         return Err(errors::result_from_engine_error(&EngineError::with_code(
             ErrorCode::BadInput,

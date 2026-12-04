@@ -60,11 +60,7 @@ pub(crate) fn saved_default_kind_key(kind: &curvebook_doc::AnalysisKind) -> &'st
     }
 }
 
-fn sanitize_multiplicity_for_columns(
-    mult: &mut curvebook_doc::MultiplicitySpec,
-    is_valid_col: &dyn Fn(usize) -> bool,
-    fallback_col: Option<usize>,
-) {
+fn sanitize_multiplicity_for_columns(mult: &mut curvebook_doc::MultiplicitySpec, is_valid_col: &dyn Fn(usize) -> bool, fallback_col: Option<usize>) {
     use curvebook_doc::MultiplicityMethod;
 
     if let MultiplicityMethod::Dunnett { control_column } = &mut mult.method

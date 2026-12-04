@@ -128,11 +128,7 @@ fn read_opt_str_arg(args: &Map<String, Value>, key: &str, default: &str) -> Resu
         None | Some(Value::Null) => Ok(default.to_owned()),
         Some(Value::String(s)) => {
             let trimmed = s.trim();
-            if trimmed.is_empty() {
-                Err(format!("prompt argument \"{key}\" must not be empty"))
-            } else {
-                Ok(trimmed.to_owned())
-            }
+            if trimmed.is_empty() { Err(format!("prompt argument \"{key}\" must not be empty")) } else { Ok(trimmed.to_owned()) }
         }
         Some(_) => Err(format!("prompt argument \"{key}\" must be a string")),
     }
@@ -151,11 +147,7 @@ fn build_dose_response_prompt(args: &Map<String, Value>) -> Result<PromptGetResu
     let sheet_id = read_opt_str_arg(args, "sheet_id", "xy-1")?;
     let response_raw = read_opt_str_arg(args, "response_type", "agonist")?;
     let response_type = validate_enum_arg("response_type", &response_raw, &["agonist", "antagonist"])?;
-    let equation = if response_type == "antagonist" {
-        "log_inhibitor_vs_response_4pl"
-    } else {
-        "log_agonist_vs_response_4pl"
-    };
+    let equation = if response_type == "antagonist" { "log_inhibitor_vs_response_4pl" } else { "log_agonist_vs_response_4pl" };
 
     let text = format!(
         "Run a reproducible 4PL dose-response workflow on XY sheet '{sheet_id}':\n\

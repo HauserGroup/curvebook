@@ -1012,13 +1012,10 @@ fn r45_mcp_robust_fit_renders_not_applicable_status_and_rsdr() {
 #[test]
 fn cb092_to_cb096_truncation_live_batch_gui_gate_prompts_and_inspect_filters() -> TestResult {
     // CB-094: GUI tools stay non-callable when gui toolset is disabled, and toggle with enable_toolset.
-    let mut gated = McpServerState::with_control_port(49911)?
-        .with_control_handler(|method, _params| Ok(json!({ "menu_invoked": method == "ui.invoke_menu" })));
+    let mut gated =
+        McpServerState::with_control_port(49911)?.with_control_handler(|method, _params| Ok(json!({ "menu_invoked": method == "ui.invoke_menu" })));
     assert!(
-        matches!(
-            call_tool(&mut gated, "ui_invoke_menu", json!({ "command_id": "file.new" })),
-            Err(curvebook_mcp::ToolCallError::UnknownTool(_))
-        ),
+        matches!(call_tool(&mut gated, "ui_invoke_menu", json!({ "command_id": "file.new" })), Err(curvebook_mcp::ToolCallError::UnknownTool(_))),
         "ui_invoke_menu must fail while gui toolset is disabled"
     );
     call_ok_json(&mut gated, "enable_toolset", json!({ "group": "gui", "enabled": true }))?;
@@ -1026,10 +1023,7 @@ fn cb092_to_cb096_truncation_live_batch_gui_gate_prompts_and_inspect_filters() -
     assert_eq!(gui_ok["menu_invoked"], json!(true));
     call_ok_json(&mut gated, "enable_toolset", json!({ "group": "gui", "enabled": false }))?;
     assert!(
-        matches!(
-            call_tool(&mut gated, "ui_invoke_menu", json!({ "command_id": "file.new" })),
-            Err(curvebook_mcp::ToolCallError::UnknownTool(_))
-        ),
+        matches!(call_tool(&mut gated, "ui_invoke_menu", json!({ "command_id": "file.new" })), Err(curvebook_mcp::ToolCallError::UnknownTool(_))),
         "ui_invoke_menu must reject again after explicit disable"
     );
 
@@ -1077,8 +1071,7 @@ fn cb092_to_cb096_truncation_live_batch_gui_gate_prompts_and_inspect_filters() -
         xy.x_cells[r][0] = Cell::number((r + 1) as f64);
         xy.data_sets[0].cells[r][0] = Cell::number((r * 2) as f64);
     }
-    doc.add_data_sheet(DataSheet::new("d-1", "Data", TableArchetype::Xy(xy)).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    doc.add_data_sheet(DataSheet::new("d-1", "Data", TableArchetype::Xy(xy)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let mut rs = ResultSheet::new(
         AnalysisSpec::new("r-1", "d-1", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).map_err(|e| e.to_string())?,
     )
@@ -1104,8 +1097,8 @@ fn cb092_to_cb096_truncation_live_batch_gui_gate_prompts_and_inspect_filters() -
     });
     doc.add_result_sheet(rs).map_err(|e| e.to_string())?;
 
-    let trunc: Value = serde_json::from_str(&read_resource(&doc, "result://r-1?max_rows=2").map_err(|e| format!("{e}"))?[0].text)
-        .map_err(|e| e.to_string())?;
+    let trunc: Value =
+        serde_json::from_str(&read_resource(&doc, "result://r-1?max_rows=2").map_err(|e| format!("{e}"))?[0].text).map_err(|e| e.to_string())?;
     assert_eq!(trunc["tabs_truncated"], json!(true));
     assert_eq!(
         (&trunc["tabs"][0]["truncated"], &trunc["tabs"][0]["total_rows"], trunc["tabs"][0]["rows"].as_array().map(Vec::len)),

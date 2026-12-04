@@ -1093,7 +1093,7 @@ fn fa_sec13_11_live_egui_shell_enables_newcombe_wilson_when_odds_ratio_active() 
         }
         let tree = inspect_ui_tree(&app, Some("dialog"), false);
         let node = tree.find_widget("edit.contingency.ci.newcombe_wilson").ok_or("missing edit.contingency.ci.newcombe_wilson")?;
-        assert_eq!(node.enabled, expect_enabled, "disable_ar={disable_ar}: {node:?}");
+        assert_eq!(node.enabled, expect_enabled, "disable_ratios={disable_ratios}: {node:?}");
         let mut intents = PendingUiIntents::new();
         intents.push(UiIntent::StatParams(StatParamsIntent::CycleContingencyCi { which: ContingencyCiTarget::AttributableRisk }));
         let batch = intents.commit_all_if_settled(&mut app, false);

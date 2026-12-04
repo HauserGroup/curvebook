@@ -79,9 +79,8 @@ fn active_sheet_display_decimals(app: &UiApp, ds: &DataSheet, fallback: Option<u
     let selected_cols = selected_data_columns_for_sheet(app, ds);
     if let Some(&first) = selected_cols.first() {
         let first_val = crate::egui_shell::data_grid::effective_column_display_decimals(ds, false, first, fallback);
-        if selected_cols.iter().skip(1).all(|&c| {
-            crate::egui_shell::data_grid::effective_column_display_decimals(ds, false, c, fallback) == first_val
-        }) {
+        if selected_cols.iter().skip(1).all(|&c| crate::egui_shell::data_grid::effective_column_display_decimals(ds, false, c, fallback) == first_val)
+        {
             return first_val;
         }
         return fallback;

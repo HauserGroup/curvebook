@@ -1041,10 +1041,9 @@ fn headless_and_live_attach_share_result_sheet_and_overview_schema() -> TestResu
     for uri in ["sheet://ds-1", "sheet://res-1", "sheet://g-1"] {
         let h_resp = rpc_roundtrip(&mut headless, 10, "resources/read", json!({ "uri": uri }))?;
         let l_resp = rpc_roundtrip(&mut live, 11, "resources/read", json!({ "uri": uri }))?;
-        let h_val: Value = serde_json::from_str(h_resp["result"]["contents"][0]["text"].as_str().ok_or("headless text")?)
-            .map_err(|e| e.to_string())?;
-        let l_val: Value = serde_json::from_str(l_resp["result"]["contents"][0]["text"].as_str().ok_or("live text")?)
-            .map_err(|e| e.to_string())?;
+        let h_val: Value =
+            serde_json::from_str(h_resp["result"]["contents"][0]["text"].as_str().ok_or("headless text")?).map_err(|e| e.to_string())?;
+        let l_val: Value = serde_json::from_str(l_resp["result"]["contents"][0]["text"].as_str().ok_or("live text")?).map_err(|e| e.to_string())?;
         assert_schema_parity(uri, &h_val, &l_val, &[])?;
     }
     Ok(())

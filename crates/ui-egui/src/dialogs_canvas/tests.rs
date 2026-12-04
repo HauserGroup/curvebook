@@ -1258,7 +1258,8 @@ mod aud09_remediation_tests {
                     && (a.multiplicity.threshold - 0.01).abs() < 1e-12
         ));
 
-        let commit = crate::control_io::host_routing::commit_active_modal_dialog(&mut app, |_, _| Err(String::from("palette callback unused"))).unwrap();
+        let commit =
+            crate::control_io::host_routing::commit_active_modal_dialog(&mut app, |_, _| Err(String::from("palette callback unused"))).unwrap();
         assert_eq!(commit.action, "dialog.edit_params_committed");
         assert_eq!(app.document().result_sheets.len(), 1);
         let rs = app.document().result_sheet(&rs_id).unwrap();
@@ -1504,6 +1505,7 @@ mod aud09_remediation_tests {
 
     #[test]
     fn cb100_one_way_post_hoc_memory_survives_gaussian_and_selected_pairs_round_trips() {
+        use curvebook_doc::{MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec};
         for initial in [MultiplicityMethod::None, MultiplicityMethod::Bonferroni, MultiplicityMethod::Dunnett { control_column: 1 }] {
             let mut ep = EditAnalysisParametersState::default();
             ep.open_for_result(&mk_rs(

@@ -880,8 +880,11 @@ impl AnalyzeDialogState {
                 if self.mv_group_column.is_some() {
                     tg.mv_group_column = self.mv_group_column;
                 } else if self.source_table_kind == Some(TableKind::MultipleVariables) {
-                    tg.mv_group_column =
-                        self.variable_candidates.iter().find(|v| self.is_candidate_ticked(v) && v.role == VariableRole::Categorical).map(|v| v.col_index);
+                    tg.mv_group_column = self
+                        .variable_candidates
+                        .iter()
+                        .find(|v| self.is_candidate_ticked(v) && v.role == VariableRole::Categorical)
+                        .map(|v| v.col_index);
                 }
                 if self.mv_response_column.is_some() {
                     tg.mv_response_column = self.mv_response_column;

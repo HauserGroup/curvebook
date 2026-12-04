@@ -1768,9 +1768,9 @@ fn handle_grid_ctx_cut(
     if ds.frozen {
         return None;
     }
-    let linked = resolve_grid_selection(app, ds)
-        .and_then(|sel| first_linked_region_in_selection(ds, &sel))
-        .or_else(|| app.grid.active_cell_for_sheet(&ds.id).and_then(|active| linked_region_for_cell_subcol(ds, active.row, active.col, active.subcol)));
+    let linked = resolve_grid_selection(app, ds).and_then(|sel| first_linked_region_in_selection(ds, &sel)).or_else(|| {
+        app.grid.active_cell_for_sheet(&ds.id).and_then(|active| linked_region_for_cell_subcol(ds, active.row, active.col, active.subcol))
+    });
     if let Some(reg) = linked {
         return Some(reg.clone());
     }

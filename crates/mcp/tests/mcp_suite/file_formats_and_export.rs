@@ -772,8 +772,7 @@ fn save_file_and_export_refuse_extension_mismatch_archive_overwrite_and_newer_fi
 
     // Newer-file guard prevents overwriting a future-schema `.curvebook` archive in both headless and live-attach modes.
     let mut zip = ZipWriter::new();
-    zip.add_file("manifest.json", br#"{"format_magic":"curvebook-archive","schema_version":999}"#.to_vec())
-        .map_err(|e| e.to_string())?;
+    zip.add_file("manifest.json", br#"{"format_magic":"curvebook-archive","schema_version":999}"#.to_vec()).map_err(|e| e.to_string())?;
     let future_bytes = zip.finish().map_err(|e| e.to_string())?;
     let future_path = dir.child("future.curvebook");
     fs::write(&future_path, &future_bytes).map_err(|e| e.to_string())?;
@@ -789,9 +788,8 @@ fn save_file_and_export_refuse_extension_mismatch_archive_overwrite_and_newer_fi
     )?;
     assert_eq!(fs::read(&future_path).map_err(|e| e.to_string())?, future_bytes);
 
-    let mut live_state = McpServerState::with_control_port(49871)?.with_control_handler(|method, _params| {
-        Err(format!("live_state should reject newer/mismatched saves before calling {method}"))
-    });
+    let mut live_state = McpServerState::with_control_port(49871)?
+        .with_control_handler(|method, _params| Err(format!("live_state should reject newer/mismatched saves before calling {method}")));
     run_tool_cases(
         &mut live_state,
         &[

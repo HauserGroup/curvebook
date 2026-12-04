@@ -483,10 +483,8 @@ fn sync_modal_state_from_app(
             }
             state.method_saved_as_default = true;
         } else {
-            state.method_saved_as_default = state
-                .saved_default_spec
-                .as_ref()
-                .is_some_and(|saved| super::stats_modals::saved_default_matches_spec(app.document(), spec, saved));
+            state.method_saved_as_default =
+                state.saved_default_spec.as_ref().is_some_and(|saved| super::stats_modals::saved_default_matches_spec(app.document(), spec, saved));
         }
         if let Some(tab) = AnovaModalTab::from_slug(&ep.active_tab) {
             state.active_tab =

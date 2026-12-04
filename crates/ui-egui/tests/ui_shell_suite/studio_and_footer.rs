@@ -3470,8 +3470,7 @@ fn cb120_cb068_grid_per_column_decimals_and_unbiased_randomization_option() -> T
     xy.data_sets[0].cells[0][0] = Cell::number(1.2);
     xy.data_sets[1].cells[0][0] = Cell::number(1.23456);
     let mut doc = ProjectDocument::new("CB-120 Grid Decimals").map_err(|e| e.to_string())?;
-    doc.add_data_sheet(DataSheet::new("xy-dec", "XY Decimals", TableArchetype::Xy(xy)).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    doc.add_data_sheet(DataSheet::new("xy-dec", "XY Decimals", TableArchetype::Xy(xy)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
 
     let mut app = UiApp::from_session(Session::from_document(doc));
     app.nav.welcome.open = false;
@@ -3480,21 +3479,12 @@ fn cb120_cb068_grid_per_column_decimals_and_unbiased_randomization_option() -> T
     let ds_ref = app.document().data_sheet(&SheetId::new("xy-dec")).ok_or("xy-dec")?.clone();
 
     // Verify table.setDisplayDecimals intent payload builder for X, selected col, and whole sheet.
-    assert_eq!(
-        build_set_display_decimals_payloads(&app, &ds_ref, Some(3)),
-        vec![json!({ "sheet_id": "xy-dec", "decimals": 3 })]
-    );
+    assert_eq!(build_set_display_decimals_payloads(&app, &ds_ref, Some(3)), vec![json!({ "sheet_id": "xy-dec", "decimals": 3 })]);
     app.grid.selection_sheet_id = Some(SheetId::new("xy-dec"));
     app.grid.tool.select_single(GridCellCoord::new(0, 0, 0));
-    assert_eq!(
-        build_set_display_decimals_payloads(&app, &ds_ref, Some(4)),
-        vec![json!({ "sheet_id": "xy-dec", "col": 0, "decimals": 4 })]
-    );
+    assert_eq!(build_set_display_decimals_payloads(&app, &ds_ref, Some(4)), vec![json!({ "sheet_id": "xy-dec", "col": 0, "decimals": 4 })]);
     app.grid.active_x_cell = Some((0, 0));
-    assert_eq!(
-        build_set_display_decimals_payloads(&app, &ds_ref, Some(1)),
-        vec![json!({ "sheet_id": "xy-dec", "x_column": true, "decimals": 1 })]
-    );
+    assert_eq!(build_set_display_decimals_payloads(&app, &ds_ref, Some(1)), vec![json!({ "sheet_id": "xy-dec", "x_column": true, "decimals": 1 })]);
     app.grid.active_x_cell = None;
 
     let driver = make_merge_driver(app, 1280.0, 760.0);

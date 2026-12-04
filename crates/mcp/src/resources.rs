@@ -320,12 +320,7 @@ impl<'a> ResultSheetView<'a> {
     }
 }
 
-pub(crate) fn format_result_sheet_as_sheet_resource(
-    uri: &str,
-    view: &ResultSheetView<'_>,
-    deps: &[SheetId],
-    query: &ResourceQuery,
-) -> Value {
+pub(crate) fn format_result_sheet_as_sheet_resource(uri: &str, view: &ResultSheetView<'_>, deps: &[SheetId], query: &ResourceQuery) -> Value {
     let row_cap = query.max_rows.unwrap_or(MAX_RESULT_PREVIEW_ROWS);
     let (tabs_preview, tabs_truncated) = slice_result_tabs_preview_with_opts(view.tabs, row_cap, query.tab_id.as_deref());
     let (scalars_preview, scalars_truncated) = slice_preview_vec(view.scalars, MAX_RESULT_PREVIEW_SCALARS);

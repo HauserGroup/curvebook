@@ -3583,10 +3583,8 @@ fn cb125_cb126_period_no_tab_paste_delimiter_and_typed_vs_pasted_locale_parity()
     assert_eq!(ds_en3.cell(CellCoord::new(0, 1, 0)).map(|c| &c.value), Some(&CellValue::Text(String::from("1,23"))));
 
     // CB-125: Typed vs pasted parity for `1,234,567` (EN), `*45,6` / `45,6*` / `1.234.567` / `- 1,5` (DE).
-    app.inline_editor.begin(
-        curvebook_ui_egui::InlineEditorTarget::GridCell { sheet_id: col_sid.clone(), coord: GridCellCoord::new(4, 0, 0) },
-        String::new(),
-    );
+    app.inline_editor
+        .begin(curvebook_ui_egui::InlineEditorTarget::GridCell { sheet_id: col_sid.clone(), coord: GridCellCoord::new(4, 0, 0) }, String::new());
     app.inline_editor.buffer = String::from("1,234,567");
     let mut ed = std::mem::take(&mut app.inline_editor);
     let intent = ed.take_commit_intent(&app).ok_or("take_commit_intent")?;
@@ -3611,11 +3609,7 @@ fn cb125_cb126_period_no_tab_paste_delimiter_and_typed_vs_pasted_locale_parity()
 
     let ds_de = ds(&app, col_sid.as_str())?;
     for row in 0..4 {
-        assert_eq!(
-            ds_de.cell(CellCoord::new(row, 2, 0)),
-            ds_de.cell(CellCoord::new(row, 1, 0)),
-            "typed vs pasted mismatch at DE row {row}"
-        );
+        assert_eq!(ds_de.cell(CellCoord::new(row, 2, 0)), ds_de.cell(CellCoord::new(row, 1, 0)), "typed vs pasted mismatch at DE row {row}");
     }
     Ok(())
 }
@@ -3623,10 +3617,7 @@ fn cb125_cb126_period_no_tab_paste_delimiter_and_typed_vs_pasted_locale_parity()
 #[test]
 fn cb162_cb168_registered_row_col_select_and_rebindable_edit_paste_preserve_paste_special() -> TestRes {
     // CB-162: table.selectRow & table.selectCol are registered in ShortcutRegistry with zero conflicts.
-    let (mut app, col_sid) = seed_column_app(
-        &[("A", &[1.0, 2.0, 3.0]), ("B", &[4.0, 5.0, 6.0])],
-        ColumnDesignHint::UnpairedReplicates,
-    );
+    let (mut app, col_sid) = seed_column_app(&[("A", &[1.0, 2.0, 3.0]), ("B", &[4.0, 5.0, 6.0])], ColumnDesignHint::UnpairedReplicates);
     assert_eq!(app.shortcuts.active_combo("table.selectRow"), Some("Shift+Space"));
     assert!(app.shortcuts.active_combo("table.selectCol").is_some());
     assert_eq!(app.shortcuts.active_combo("edit.paste"), Some("Cmd+V"));
@@ -3657,9 +3648,7 @@ fn cb162_cb168_registered_row_col_select_and_rebindable_edit_paste_preserve_past
 #[test]
 fn cb164_cb165_sparse_linked_region_editability_and_blocked_refresh_conflict_status() -> TestRes {
     use curvebook_doc::{ImportLinkSpec, LinkSource, LinkedDataRegion, SheetCellRange};
-    use curvebook_ui_egui::egui_shell::data_grid::{
-        ResolvedGridSelection, first_linked_region_in_selection,
-    };
+    use curvebook_ui_egui::egui_shell::data_grid::{ResolvedGridSelection, first_linked_region_in_selection};
     use curvebook_ui_egui::grid_view::linked_region_for_cell_subcol;
 
     let mut doc = ProjectDocument::new("Sparse Conflict Link").map_err(err_s)?;
@@ -3670,11 +3659,7 @@ fn cb164_cb165_sparse_linked_region_editability_and_blocked_refresh_conflict_sta
     let mut ds_target = DataSheet::new("ds-target", "Target", TableArchetype::Xy(xy)).map_err(err_s)?;
     let reg = LinkedDataRegion {
         id: String::from("lnk-sparse"),
-        spec: ImportLinkSpec {
-            source: LinkSource::Clipboard,
-            filter: Default::default(),
-            placement: Default::default(),
-        },
+        spec: ImportLinkSpec { source: LinkSource::Clipboard, filter: Default::default(), placement: Default::default() },
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(3, 0, 1)),
         provenance_summary: String::from("[Conflict] Linked from src"),
         owned_cells: Some(vec![CellCoord::new(0, 0, 0), CellCoord::new(2, 0, 0)]),

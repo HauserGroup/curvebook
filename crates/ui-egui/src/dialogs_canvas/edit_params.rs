@@ -708,9 +708,7 @@ impl EditAnalysisParametersState {
         let (_, total_cols, _) = crate::modal_predicates::source_table_shape(doc, spec.source_sheet_id.as_ref());
         let restrict_by_selected = matches!(
             spec.kind,
-            AnalysisKind::OneWayAnova(_)
-                | AnalysisKind::NestedComparison(_)
-                | AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { .. })
+            AnalysisKind::OneWayAnova(_) | AnalysisKind::NestedComparison(_) | AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { .. })
         );
         if restrict_by_selected && !spec.selected_data_sets.is_empty() {
             let mut cols: Vec<usize> = spec.selected_data_sets.iter().copied().filter(|&c| total_cols == 0 || c < total_cols).collect();
@@ -737,9 +735,7 @@ impl EditAnalysisParametersState {
         let ctrl = mult.effective_control_column()?;
         if matches!(
             spec.kind,
-            AnalysisKind::OneWayAnova(_)
-                | AnalysisKind::NestedComparison(_)
-                | AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { .. })
+            AnalysisKind::OneWayAnova(_) | AnalysisKind::NestedComparison(_) | AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { .. })
         ) {
             let (_, total_cols, _) = crate::modal_predicates::source_table_shape(doc, spec.source_sheet_id.as_ref());
             if !spec.selected_data_sets.is_empty() && !spec.selected_data_sets.contains(&ctrl) {

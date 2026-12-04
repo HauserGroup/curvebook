@@ -128,11 +128,7 @@ pub(super) fn sync_fit_modal_state(
             }
             state.method_saved_as_default = true;
             applied_holder = Some(applied);
-            if let Some(AnalysisKind::NonlinearRegression(applied_nl)) = applied_holder.as_ref().map(|a| &a.kind) {
-                applied_nl
-            } else {
-                nl
-            }
+            if let Some(AnalysisKind::NonlinearRegression(applied_nl)) = applied_holder.as_ref().map(|a| &a.kind) { applied_nl } else { nl }
         } else {
             state.method_saved_as_default =
                 state.saved_default_spec.as_ref().is_some_and(|saved| crate::egui_shell::stats_modals::saved_default_matches_spec(doc, spec, saved));
