@@ -118,7 +118,12 @@ pub(super) fn render_results_interpret_studio(
             if ui
                 .add_enabled(
                     ctx_in.enabled,
-                    crate::egui_shell::widgets::text_button(ui, egui::RichText::new(tr(locale, "results.methods_copy")).size(small)),
+                    crate::egui_shell::ui_kit::egui_button(
+                        ui,
+                        egui::RichText::new(tr(locale, "results.methods_copy")).size(small),
+                        crate::egui_shell::ui_kit::ButtonRole::Secondary,
+                        false,
+                    ),
                 )
                 .clicked()
             {

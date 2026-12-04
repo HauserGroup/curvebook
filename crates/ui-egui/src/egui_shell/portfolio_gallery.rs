@@ -162,7 +162,7 @@ fn gallery_action_button(ui: &mut egui::Ui, tokens: &Tokens, spec: GalleryBtnSpe
     let btn = egui::Button::new(RichText::new(spec.label).small().color(fg))
         .min_size(Vec2::new(min_h, min_h))
         .fill(fill)
-        .stroke(super::widgets::control_stroke(tokens, spec.enabled, spec.selected, false));
+        .stroke(super::ui_kit::control_stroke(tokens, spec.enabled, spec.selected, false));
     let mut resp = ui.add_enabled(spec.enabled, btn);
     let tip = if !spec.enabled { spec.disabled_reason.unwrap_or(spec.tooltip) } else { spec.tooltip };
     resp = show_tooltip(&resp, tokens, TooltipSpec::new(tip));

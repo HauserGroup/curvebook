@@ -715,3 +715,167 @@ pub fn status_badge(ui: &mut Ui, tokens: &Tokens, spec: StatusBadgeSpec<'_>) -> 
     resp.widget_info(move || WidgetInfo::labeled(Role::Label, true, acc_label.clone()));
     if let Some(tip) = spec.tooltip { resp.on_hover_text(tip) } else { resp }
 }
+
+fn paint_symbol(ui: &Ui, symbol: &str, rect: Rect, color: Color32) {
+    match symbol {
+        "plus" | "+" => {
+            let c = rect.center();
+            let half = (rect.width().min(rect.height()) * 0.32).max(3.0);
+            let stroke = Stroke::new(1.5, color);
+            ui.painter().line_segment([egui::pos2(c.x - half, c.y), egui::pos2(c.x + half, c.y)], stroke);
+            ui.painter().line_segment([egui::pos2(c.x, c.y - half), egui::pos2(c.x, c.y + half)], stroke);
+        }
+        "minus" | "-" => {
+            let c = rect.center();
+            let half = (rect.width().min(rect.height()) * 0.32).max(3.0);
+            ui.painter().line_segment([egui::pos2(c.x - half, c.y), egui::pos2(c.x + half, c.y)], Stroke::new(1.5, color));
+        }
+        "close" | "x" => {
+            let c = rect.center();
+            let half = (rect.width().min(rect.height()) * 0.28).max(3.0);
+            let stroke = Stroke::new(1.5, color);
+            ui.painter().line_segment([egui::pos2(c.x - half, c.y - half), egui::pos2(c.x + half, c.y + half)], stroke);
+            ui.painter().line_segment([egui::pos2(c.x - half, c.y + half), egui::pos2(c.x + half, c.y - half)], stroke);
+        }
+        "search" => {
+            let c = rect.center() - egui::vec2(1.5, 1.5);
+            let r = (rect.width().min(rect.height()) * 0.26).max(3.0);
+            let stroke = Stroke::new(1.5, color);
+            ui.painter().circle_stroke(c, r, stroke);
+            let dir = Vec2::splat(std::f32::consts::FRAC_1_SQRT_2);
+            ui.painter().line_segment([c + dir * r, c + dir * (r + 4.0)], stroke);
+        }
+        other => {
+            let size = (rect.height() * 0.72).clamp_or_lo(10.0, 18.0);
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, other, FontId::proportional(size), color);
+        }
+    }
+}
+
+/// AccessKit metadata helper for icon buttons.
+#[must_use]
+pub fn icon_button_info(enabled: bool, selected: bool, name: &str) -> WidgetInfo {
+    WidgetInfo { selected: selected.then_some(true), ..WidgetInfo::labeled(Role::Button, enabled, name) }
+}
+
+/// Square ghost icon/symbol button (`docs/design-language.md` §7); `selected` draws the active well.
+pub fn icon_button(ui: &mut Ui, symbol: &str, tip: &str, selected: bool, size: f32) -> Response {
+    let (_, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let text = crate::i18n::tr_or(Tokens::get(ui.ctx()).locale, tip).into_owned();
+    paint_icon_button_named(ui, resp, symbol, &text, &text, selected)
+}
+
+/// Draw a ghost icon button onto an existing `resp` with explicit screen-reader `name` and hover `tip`.
+pub fn paint_icon_button_named(ui: &mut Ui, resp: Response, symbol: &str, name: &str, tip: &str, selected: bool) -> Response {
+    let t = Tokens::get(ui.ctx());
+    let rect = resp.rect;
+    let size = rect.width();
+    let enabled = ui.is_enabled();
+    super::paint_interactive_chrome(
+        ui,
+        rect,
+        &t,
+        super::InteractiveChromeSpec {
+            radius: CornerRadius::same(t.metrics.radius_md),
+            base_bg: Color32::TRANSPARENT,
+            base_border: None,
+            hovered: resp.hovered(),
+            selected,
+            pressed: resp.is_pointer_button_down_on(),
+            enabled,
+        },
+    );
+    let pad = (size * 0.2).round();
+    paint_symbol(ui, symbol, rect.shrink(pad), if selected { t.text_strong } else { t.icon });
+    let accessible_name = name.to_owned();
+    resp.widget_info(move || icon_button_info(enabled, selected, &accessible_name));
+    if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
+}
+
+/// Vector page-orientation picker button (`portrait` / `landscape`, §7 swatch/card picker); returns `true` when clicked.
+pub fn orientation_button(ui: &mut Ui, landscape: bool, selected: bool, tip: &str) -> bool {
+    let t = Tokens::get(ui.ctx());
+    let label = crate::i18n::tr_or(t.locale, tip).into_owned();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+    let enabled = ui.is_enabled();
+    super::paint_interactive_chrome(
+        ui,
+        rect,
+        &t,
+        super::InteractiveChromeSpec {
+            radius: CornerRadius::same(t.metrics.radius_md),
+            base_bg: Color32::TRANSPARENT,
+            base_border: None,
+            hovered: resp.hovered(),
+            selected,
+            pressed: resp.is_pointer_button_down_on(),
+            enabled,
+        },
+    );
+    let size = if landscape { egui::vec2(16.0, 12.0) } else { egui::vec2(12.0, 16.0) };
+    let page = Rect::from_center_size(rect.center(), size);
+    let color = if selected { t.accent } else { t.icon };
+    let fold = 4.0;
+    let outline = vec![
+        page.left_top(),
+        page.right_top() - egui::vec2(fold, 0.0),
+        page.right_top() + egui::vec2(0.0, fold),
+        page.right_bottom(),
+        page.left_bottom(),
+    ];
+    let fill = if selected { t.accent } else { Color32::TRANSPARENT };
+    ui.painter().add(egui::Shape::convex_polygon(outline, fill, Stroke::new(1.2, color)));
+    let corner = [page.right_top() - egui::vec2(fold, 0.0), page.right_top() + egui::vec2(-fold, fold), page.right_top() + egui::vec2(0.0, fold)];
+    ui.painter().add(egui::Shape::line(corner.to_vec(), Stroke::new(1.2, if selected { t.panel_bg } else { color })));
+    let accessible = label.clone();
+    resp.widget_info(move || WidgetInfo::selected(Role::Button, enabled, selected, accessible.clone()));
+    resp.on_hover_text(label).clicked()
+}
+
+/// Grid arrangement preview picker button drawing mini panel tiles and flow order (§7 swatch/card picker).
+pub fn layout_button(ui: &mut Ui, tiles: &[(u8, u8)], selected: bool, tip: &str) -> bool {
+    let t = Tokens::get(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+    let enabled = ui.is_enabled();
+    super::paint_interactive_chrome(
+        ui,
+        rect,
+        &t,
+        super::InteractiveChromeSpec {
+            radius: CornerRadius::same(t.metrics.radius_md),
+            base_bg: Color32::TRANSPARENT,
+            base_border: None,
+            hovered: resp.hovered(),
+            selected,
+            pressed: resp.is_pointer_button_down_on(),
+            enabled,
+        },
+    );
+    let color = if !enabled {
+        t.text_disabled
+    } else if selected {
+        t.accent
+    } else {
+        t.icon
+    };
+    let (cols, rows) = tiles.iter().fold((1u8, 1u8), |(c, r), &(x, y)| (c.max(x.saturating_add(1)), r.max(y.saturating_add(1))));
+    let cell = egui::vec2((20.0 / f32::from(cols)).min(10.0), (20.0 / f32::from(rows)).min(10.0));
+    let origin = rect.center() - egui::vec2(f32::from(cols) * cell.x, f32::from(rows) * cell.y) / 2.0;
+    let centre = |&(x, y): &(u8, u8)| origin + egui::vec2((f32::from(x) + 0.5) * cell.x, (f32::from(y) + 0.5) * cell.y);
+    for tile in tiles {
+        ui.painter().rect_filled(Rect::from_center_size(centre(tile), cell - egui::vec2(2.0, 2.0)), 1.0, color.gamma_multiply(0.35));
+    }
+    let path: Vec<Pos2> = tiles.iter().map(centre).collect();
+    if let ([first, ..], [.., from, to]) = (path.as_slice(), path.as_slice()) {
+        let (first, from, to) = (*first, *from, *to);
+        let dir = (to - from).normalized();
+        let side = dir.rot90() * 2.5;
+        let head = vec![to + dir * 1.5, to - dir * 2.5 + side, to - dir * 2.5 - side];
+        ui.painter().circle_filled(first, 1.6, color);
+        ui.painter().add(egui::Shape::line(path, Stroke::new(1.2, color)));
+        ui.painter().add(egui::Shape::convex_polygon(head, color, Stroke::NONE));
+    }
+    let accessible = tip.to_owned();
+    resp.widget_info(move || WidgetInfo::selected(Role::Button, enabled, selected, accessible.clone()));
+    resp.on_hover_text(tip).clicked()
+}

@@ -7,7 +7,7 @@ use crate::egui_shell::Tokens;
 
 /// Tooltip presentation mode for [`styled_button`], [`choice_row`], and [`link_button`].
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum TooltipMode {
+pub enum TooltipMode {
     /// Standard `resp.on_hover_text` (or `on_disabled_hover_text` when the parent `Ui` is disabled).
     Standard,
     /// Immediate modal-safe `Tooltip::always_open` (avoids outer `ScrollArea` hover swallowing).
@@ -16,7 +16,7 @@ pub(crate) enum TooltipMode {
 
 /// Canonical 3-band structured hover tooltip specification (`R20.21`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct TooltipSpec<'a> {
+pub struct TooltipSpec<'a> {
     /// Primary strong title (Band 1 left).
     pub title: &'a str,
     /// Optional platform-formatted shortcut keycap pill (`11.5 pt`, Band 1 right).
@@ -29,24 +29,24 @@ pub(crate) struct TooltipSpec<'a> {
 
 impl<'a> TooltipSpec<'a> {
     #[must_use]
-    pub(crate) const fn new(title: &'a str) -> Self {
+    pub const fn new(title: &'a str) -> Self {
         Self { title, shortcut: None, summary: None, disabled_reason: None }
     }
 
     #[must_use]
-    pub(crate) const fn with_shortcut(mut self, shortcut: &'a str) -> Self {
+    pub const fn with_shortcut(mut self, shortcut: &'a str) -> Self {
         self.shortcut = Some(shortcut);
         self
     }
 
     #[must_use]
-    pub(crate) const fn with_summary(mut self, summary: &'a str) -> Self {
+    pub const fn with_summary(mut self, summary: &'a str) -> Self {
         self.summary = Some(summary);
         self
     }
 
     #[must_use]
-    pub(crate) const fn with_disabled_reason(mut self, disabled_reason: &'a str) -> Self {
+    pub const fn with_disabled_reason(mut self, disabled_reason: &'a str) -> Self {
         self.disabled_reason = Some(disabled_reason);
         self
     }

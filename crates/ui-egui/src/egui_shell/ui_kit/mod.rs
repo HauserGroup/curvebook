@@ -32,10 +32,14 @@ pub(in crate::egui_shell) use controls::paint_status_badge_in_rect;
 pub(super) use controls::{
     SettingsRowSpec, SwitchRowSpec, TickSliderSpec, TickSliderStop, settings_card, settings_row, settings_row_divider, switch_row, tick_slider,
 };
-pub use controls::{StatusBadgeCue, StatusBadgeSpec, StatusBadgeTone, status_badge};
-pub(crate) use tooltips::{TooltipMode, TooltipSpec, show_floating_tooltip, show_tooltip, show_tooltip_for_control};
+pub use controls::{
+    StatusBadgeCue, StatusBadgeSpec, StatusBadgeTone, icon_button, icon_button_info, layout_button, orientation_button, paint_icon_button_named,
+    status_badge,
+};
+pub use tooltips::{TooltipMode, TooltipSpec};
 #[allow(unused_imports)]
 pub(crate) use tooltips::{is_echo_tooltip, should_dismiss_tooltip};
+pub(crate) use tooltips::{show_floating_tooltip, show_tooltip, show_tooltip_for_control};
 use tooltips::{show_resolved_tooltip, show_tooltip_for_control_with_mode};
 
 /// Single-line elided [`Galley`] builder (`max_rows: 1`, `…` overflow).
@@ -182,93 +186,326 @@ pub(super) fn clipped_label(ui: &mut Ui, meta: &mut FrameInspectMeta, spec: Clip
     Some(resp)
 }
 
-/// Width sizing strategy for [`styled_button`].
+/// Interactive visual role from `docs/design-language.md` §7.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonRole {
+    /// Accent fill, `on_accent` text, `radius_md` (at most one per surface).
+    Primary,
+    /// No fill or border at rest; `hover_bg` on hover, `active_bg` when pressed/selected.
+    Ghost,
+    /// `button_bg` fill at rest; `1 pt` border in `HighContrast` (`control_stroke`).
+    Secondary,
+    /// On/off toggle: `button_bg` at rest, `active_bg` + `1 pt` accent outline (`control_stroke`) when selected.
+    Toggle,
+    /// Swatch or card picker: `hover_bg` on hover, `active_bg` + `1 pt` accent outline (`control_stroke`) when selected.
+    Picker,
+}
+
+/// Width sizing strategy for `ui_kit` button builders.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum ButtonWidth {
+pub enum ButtonWidth {
     /// Allocate exact width `w` (clamped to `>= 20.0`).
     Fixed(f32),
     /// Fit text width plus horizontal padding `pad_x`, clamped to `[min_w.min(max_w), max_w]`.
     FitText { min_w: f32, max_w: f32, pad_x: f32 },
 }
 
-/// Text alignment inside [`styled_button`].
+/// Text alignment inside `ui_kit` button builders.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum ButtonTextAlign {
+pub enum ButtonTextAlign {
     Center,
     Left(f32),
 }
 
-/// Configuration for [`styled_button`], unifying hand-painted buttons, pills, chips, and segmented tabs.
-pub(super) struct StyledButtonSpec<'a> {
+/// Resting, hover, and selection outline for a text, chip, or row control (`docs/design-language.md` V6.3, §7).
+///
+/// `Light` and `Dark` draw no resting or hover outline: a text label identifies the control, and
+/// only editable inputs carry `input_border` (V6.3). A selected chip or toggle keeps a `1 pt`
+/// accent outline as its non-colour-fill cue (V2.9); the `2 pt` stroke stays reserved for keyboard
+/// focus (V6.4). `HighContrast` keeps every structural boundary (V2.10).
+#[must_use]
+pub fn control_stroke(tokens: &Tokens, enabled: bool, selected: bool, hovered: bool) -> Stroke {
+    let thin = tokens.metrics.stroke_thin_pt;
+    if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+        let c = if !enabled {
+            tokens.divider
+        } else if selected {
+            tokens.accent
+        } else if hovered {
+            tokens.hover_border
+        } else {
+            tokens.button_border
+        };
+        Stroke::new(thin, c)
+    } else if enabled && selected {
+        Stroke::new(thin, tokens.accent)
+    } else {
+        Stroke::NONE
+    }
+}
+
+/// Parameters controlling [`paint_interactive_chrome`].
+#[derive(Clone, Copy, Debug)]
+pub struct InteractiveChromeSpec {
+    pub radius: CornerRadius,
+    pub base_bg: Color32,
+    pub base_border: Option<Color32>,
+    pub hovered: bool,
+    pub selected: bool,
+    pub pressed: bool,
+    pub enabled: bool,
+}
+
+/// Single source of truth for fill and border colors across all [`ButtonRole`] variants.
+#[must_use]
+pub(crate) fn role_colors(
+    tokens: &Tokens,
+    role: ButtonRole,
+    selected: bool,
+    enabled: bool,
+    hovered: bool,
+    pressed: bool,
+    border_override: Option<Color32>,
+) -> (Color32, Stroke) {
+    if !enabled {
+        return match role {
+            ButtonRole::Ghost => (Color32::TRANSPARENT, Stroke::NONE),
+            ButtonRole::Primary | ButtonRole::Secondary | ButtonRole::Toggle | ButtonRole::Picker => {
+                (tokens.panel_bg, control_stroke(tokens, false, false, false))
+            }
+        };
+    }
+    let bg = match role {
+        ButtonRole::Primary => {
+            if hovered || pressed {
+                tokens.accent_hover
+            } else {
+                tokens.accent_strong
+            }
+        }
+        ButtonRole::Ghost => {
+            if pressed || selected {
+                tokens.active_bg
+            } else if hovered {
+                tokens.hover_bg
+            } else {
+                Color32::TRANSPARENT
+            }
+        }
+        ButtonRole::Secondary => {
+            if pressed {
+                tokens.active_bg
+            } else if hovered {
+                tokens.hover_bg
+            } else {
+                tokens.button_bg
+            }
+        }
+        ButtonRole::Toggle | ButtonRole::Picker => {
+            if pressed || selected {
+                tokens.active_bg
+            } else if hovered {
+                tokens.hover_bg
+            } else {
+                tokens.button_bg
+            }
+        }
+    };
+    let stroke = if let Some(ov) = border_override {
+        Stroke::new(1.5, ov)
+    } else {
+        match role {
+            ButtonRole::Primary => Stroke::NONE,
+            ButtonRole::Ghost => {
+                if (pressed || selected || hovered) && matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+                    Stroke::new(tokens.metrics.stroke_thin_pt, if selected { tokens.accent } else { tokens.hover_border })
+                } else {
+                    Stroke::NONE
+                }
+            }
+            ButtonRole::Secondary => control_stroke(tokens, true, false, hovered || pressed),
+            ButtonRole::Toggle | ButtonRole::Picker => control_stroke(tokens, true, selected, hovered || pressed),
+        }
+    };
+    (bg, stroke)
+}
+
+/// Paint canonical rest / hover / active / selected / disabled background and outline chrome
+/// for buttons, chips, and pickers; outlines come from [`control_stroke`]. A transparent control
+/// (`base_border: None`) shows no resting outline, even in `HighContrast`.
+pub fn paint_interactive_chrome(ui: &Ui, rect: Rect, tokens: &Tokens, spec: InteractiveChromeSpec) {
+    paint_interactive_chrome_with_focus(ui, rect, tokens, spec, false);
+}
+
+/// Paint [`paint_interactive_chrome`] plus the `2 pt` keyboard focus ring when `has_focus` is `true` (V7.3).
+pub fn paint_interactive_chrome_with_focus(ui: &Ui, rect: Rect, tokens: &Tokens, spec: InteractiveChromeSpec, has_focus: bool) {
+    let bg = if !spec.enabled {
+        spec.base_bg
+    } else if spec.pressed || spec.selected {
+        tokens.active_bg
+    } else if spec.hovered {
+        tokens.hover_bg
+    } else {
+        spec.base_bg
+    };
+    let at_rest = !spec.selected && !spec.hovered && !spec.pressed;
+    let stroke = if spec.enabled && has_focus {
+        Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
+    } else if spec.base_border.is_none() && at_rest {
+        Stroke::NONE
+    } else {
+        control_stroke(tokens, spec.enabled, spec.selected, spec.hovered || spec.pressed)
+    };
+    if bg != Color32::TRANSPARENT || stroke != Stroke::NONE {
+        ui.painter().rect(rect, spec.radius, bg, stroke, StrokeKind::Inside);
+    }
+}
+
+/// Configuration for [`primary_button`], [`ghost_button`], [`secondary_button`], [`toggle_button`], and [`picker_button`].
+pub struct ButtonSpec<'a> {
     pub widget_id: &'a str,
     pub role: &'a str,
     pub a11y_role: Role,
     pub a11y_selectable: bool,
     pub label: &'a str,
     pub tooltip: Option<&'a str>,
+    pub tooltip_title: Option<&'a str>,
+    pub shortcut: Option<&'a str>,
     pub command_id: Option<&'a str>,
     pub width: ButtonWidth,
     pub height: f32,
     pub font_size: f32,
-    pub radius: u8,
+    pub radius: Option<u8>,
     pub text_align: ButtonTextAlign,
     pub break_anywhere: bool,
-    pub primary: bool,
     pub selected: bool,
     pub enabled: bool,
+    pub strong_text: bool,
     pub accent_text_when_selected: bool,
     pub border_override: Option<Color32>,
     pub value: Option<Value>,
     pub disabled_reason: Option<&'a str>,
     pub z_layer: ZLayer,
+    pub action_rank: Option<ActionRank>,
     pub skip_offscreen: bool,
     pub clip_interact_to_viewport: bool,
+    pub a11y_label_override: Option<&'a str>,
+    pub tooltip_override: Option<TooltipSpec<'a>>,
     pub tooltip_mode: TooltipMode,
+    pub draw_focus_ring: bool,
 }
 
-/// Render a token-styled hand-painted button/pill/chip with elided text, AccessKit metadata,
-/// hover tooltip, and [`FrameInspectMeta`] registration.
-pub(super) fn styled_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: StyledButtonSpec<'_>) -> (Option<Response>, bool) {
-    styled_button_with_tooltip(ui, tokens, meta, spec, None)
+impl<'a> ButtonSpec<'a> {
+    /// Construct a default button specification with `label` (body font, `28 pt` height, `FitText { min_w: 72.0, pad_x: 32.0 }`).
+    #[must_use]
+    pub const fn new(label: &'a str) -> Self {
+        Self {
+            widget_id: "",
+            role: "button",
+            a11y_role: Role::Button,
+            a11y_selectable: false,
+            label,
+            tooltip: None,
+            tooltip_title: None,
+            shortcut: None,
+            command_id: None,
+            width: ButtonWidth::FitText { min_w: 72.0, max_w: f32::INFINITY, pad_x: 32.0 },
+            height: 28.0,
+            font_size: 0.0,
+            radius: None,
+            text_align: ButtonTextAlign::Center,
+            break_anywhere: false,
+            selected: false,
+            enabled: true,
+            strong_text: false,
+            accent_text_when_selected: false,
+            border_override: None,
+            value: None,
+            disabled_reason: None,
+            z_layer: ZLayer::Workspace,
+            action_rank: None,
+            skip_offscreen: false,
+            clip_interact_to_viewport: false,
+            a11y_label_override: None,
+            tooltip_override: None,
+            tooltip_mode: TooltipMode::Standard,
+            draw_focus_ring: true,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_widget_id(mut self, widget_id: &'a str) -> Self {
+        self.widget_id = widget_id;
+        self
+    }
 }
 
-/// Render a token-styled button/pill/chip with an optional explicit structured [`TooltipSpec`].
-pub(super) fn styled_button_with_tooltip(
+/// Measure fitted button width for layout solvers (e.g. specimen toolbar slots).
+#[must_use]
+pub fn measure_button_fit_width(ui: &Ui, tokens: &Tokens, label: &str, min_width: f32) -> f32 {
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(tokens.metrics.font_ui_body_pt), Color32::PLACEHOLDER);
+    (galley.size().x + tokens.metrics.space_xxl).max(min_width)
+}
+
+/// Render a primary CTA button (`docs/design-language.md` §7).
+pub fn primary_button(ui: &mut Ui, tokens: &Tokens, meta: Option<&mut FrameInspectMeta>, spec: ButtonSpec<'_>) -> (Option<Response>, bool) {
+    button_impl(ui, tokens, meta, ButtonRole::Primary, spec)
+}
+
+/// Render a borderless ghost action button (`docs/design-language.md` §7).
+pub fn ghost_button(ui: &mut Ui, tokens: &Tokens, meta: Option<&mut FrameInspectMeta>, spec: ButtonSpec<'_>) -> (Option<Response>, bool) {
+    button_impl(ui, tokens, meta, ButtonRole::Ghost, spec)
+}
+
+/// Render a secondary action button (`docs/design-language.md` §7).
+pub fn secondary_button(ui: &mut Ui, tokens: &Tokens, meta: Option<&mut FrameInspectMeta>, spec: ButtonSpec<'_>) -> (Option<Response>, bool) {
+    button_impl(ui, tokens, meta, ButtonRole::Secondary, spec)
+}
+
+/// Render an on/off toggle button (`docs/design-language.md` §7).
+pub fn toggle_button(ui: &mut Ui, tokens: &Tokens, meta: Option<&mut FrameInspectMeta>, spec: ButtonSpec<'_>) -> (Option<Response>, bool) {
+    button_impl(ui, tokens, meta, ButtonRole::Toggle, spec)
+}
+
+/// Render a swatch or card picker button (`docs/design-language.md` §7).
+pub fn picker_button(ui: &mut Ui, tokens: &Tokens, meta: Option<&mut FrameInspectMeta>, spec: ButtonSpec<'_>) -> (Option<Response>, bool) {
+    button_impl(ui, tokens, meta, ButtonRole::Picker, spec)
+}
+
+/// Render any [`ButtonRole`] through the shared `ui_kit` button painter.
+pub fn button(ui: &mut Ui, tokens: &Tokens, meta: Option<&mut FrameInspectMeta>, role: ButtonRole, spec: ButtonSpec<'_>) -> (Option<Response>, bool) {
+    button_impl(ui, tokens, meta, role, spec)
+}
+
+fn button_impl(
     ui: &mut Ui,
     tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    spec: StyledButtonSpec<'_>,
-    tooltip_override: Option<TooltipSpec<'_>>,
+    meta: Option<&mut FrameInspectMeta>,
+    role: ButtonRole,
+    spec: ButtonSpec<'_>,
 ) -> (Option<Response>, bool) {
-    styled_button_impl(ui, tokens, meta, spec, tooltip_override, None)
-}
-
-/// Render a token-styled button/pill/chip with an explicit accessible label override (e.g. full
-/// file path for disambiguated recent items, `PR118-05`).
-pub(super) fn styled_button_with_a11y_label(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    spec: StyledButtonSpec<'_>,
-    a11y_label_override: Option<&str>,
-) -> (Option<Response>, bool) {
-    styled_button_impl(ui, tokens, meta, spec, None, a11y_label_override)
-}
-
-fn styled_button_impl(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    spec: StyledButtonSpec<'_>,
-    tooltip_override: Option<TooltipSpec<'_>>,
-    a11y_label_override: Option<&str>,
-) -> (Option<Response>, bool) {
+    let font_size = if spec.font_size > 0.0 { spec.font_size } else { tokens.metrics.font_ui_body_pt };
+    let radius = spec.radius.unwrap_or(tokens.metrics.radius_md);
     let fg = if !spec.enabled {
         tokens.text_disabled
-    } else if spec.primary {
+    } else if role == ButtonRole::Primary {
         tokens.on_accent
     } else if spec.selected {
         if spec.accent_text_when_selected { tokens.selected_accent_text() } else { tokens.text_strong }
+    } else if spec.strong_text {
+        tokens.text_strong
     } else {
         tokens.text_primary
     };
@@ -285,7 +522,7 @@ fn styled_button_impl(
         ButtonWidth::FitText { min_w, max_w, pad_x } => {
             let max_w = max_w.max(12.0);
             let (probe, _) =
-                elided_galley(ui.painter(), spec.label, FontId::proportional(spec.font_size), fg, (max_w - pad_x).max(12.0), spec.break_anywhere);
+                elided_galley(ui.painter(), spec.label, FontId::proportional(font_size), fg, (max_w - pad_x).max(12.0), spec.break_anywhere);
             let computed = (probe.size().x + pad_x).clamp_or_lo(min_w.min(max_w), max_w);
             (computed, (computed - pad_x).max(12.0))
         }
@@ -293,7 +530,10 @@ fn styled_button_impl(
 
     let size = Vec2::new(w, spec.height);
     if spec.skip_offscreen {
-        let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+        let vis_clip = match meta.as_deref() {
+            Some(m) if m.viewport_rect.is_positive() => ui.clip_rect().intersect(m.viewport_rect),
+            _ => ui.clip_rect(),
+        };
         let row_top = ui.cursor().top();
         let row_bot = row_top + spec.height;
         let can_skip_top = !ui.layout().main_wrap() || ui.available_width() >= w;
@@ -303,9 +543,10 @@ fn styled_button_impl(
         }
     }
 
-    let (rect, visible, mut resp) = if spec.clip_interact_to_viewport {
+    let vp_rect = meta.as_deref().map_or(Rect::NOTHING, |m| m.viewport_rect);
+    let (rect, visible, resp) = if spec.clip_interact_to_viewport {
         let rect = ui.allocate_space(size).1;
-        let visible = rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect);
+        let visible = if vp_rect.is_positive() { rect.intersect(ui.clip_rect()).intersect(vp_rect) } else { rect.intersect(ui.clip_rect()) };
         if !visible.is_positive() || visible.width() < 4.0 || visible.height() < 4.0 {
             return (None, false);
         }
@@ -323,12 +564,25 @@ fn styled_button_impl(
 
     let layout_w =
         if spec.clip_interact_to_viewport && visible.width() < rect.width() - 0.5 { (visible.width() - 14.0).max(4.0) } else { text_max_w };
-    let (galley, ellipsized) = elided_galley(ui.painter(), spec.label, FontId::proportional(spec.font_size), fg, layout_w, spec.break_anywhere);
+    let (galley, ellipsized) = elided_galley(ui.painter(), spec.label, FontId::proportional(font_size), fg, layout_w, spec.break_anywhere);
 
-    let (bg, stroke) = button_colors(tokens, spec.primary, spec.selected, spec.enabled, resp.hovered(), spec.border_override);
-    let r = CornerRadius::same(spec.radius);
+    let (bg, mut stroke) = role_colors(
+        tokens,
+        role,
+        spec.selected,
+        spec.enabled,
+        spec.enabled && resp.hovered(),
+        spec.enabled && resp.is_pointer_button_down_on(),
+        spec.border_override,
+    );
+    if spec.draw_focus_ring && spec.enabled && resp.has_focus() {
+        stroke = Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring);
+    }
+    let r = CornerRadius::same(radius);
     let painter = if spec.clip_interact_to_viewport { ui.painter().with_clip_rect(visible) } else { ui.painter().clone() };
-    painter.rect(rect, r, bg, stroke, StrokeKind::Inside);
+    if bg != Color32::TRANSPARENT || stroke != Stroke::NONE {
+        painter.rect(rect, r, bg, stroke, StrokeKind::Inside);
+    }
 
     let clip_inner = if spec.clip_interact_to_viewport { visible } else { rect.shrink(3.0).intersect(ui.clip_rect()) };
     let text_y = centered_singleline_text_y(rect, &galley);
@@ -346,7 +600,21 @@ fn styled_button_impl(
         ui.painter().with_clip_rect(clip_inner).galley(text_pos, galley, fg);
     }
 
-    let a11y_label = a11y_label_override.unwrap_or(spec.label).to_owned();
+    let resp = finalize_button_response(ui, tokens, meta, rect, resp, &spec, ellipsized);
+    let clicked = spec.enabled && resp.clicked();
+    (Some(resp), clicked)
+}
+
+fn finalize_button_response(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: Option<&mut FrameInspectMeta>,
+    rect: Rect,
+    mut resp: Response,
+    spec: &ButtonSpec<'_>,
+    ellipsized: bool,
+) -> Response {
+    let a11y_label = spec.a11y_label_override.unwrap_or(spec.label).to_owned();
     let enabled = spec.enabled;
     let selected = spec.selected;
     let a11y_role = spec.a11y_role;
@@ -356,62 +624,71 @@ fn styled_button_impl(
         resp.widget_info(move || WidgetInfo::labeled(a11y_role, enabled, a11y_label.clone()));
     }
 
-    resp = if let Some(spec_override) = tooltip_override {
+    resp = if let Some(spec_override) = spec.tooltip_override {
         show_tooltip_for_control_with_mode(&resp, tokens, spec.label, ellipsized, spec_override, spec.tooltip_mode)
+    } else if spec.shortcut.is_some() || spec.tooltip_title.is_some() {
+        let tip_title = spec.tooltip_title.unwrap_or(spec.label);
+        let summary = spec.tooltip.map(str::trim).filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case(tip_title));
+        let tip_spec = TooltipSpec {
+            title: tip_title,
+            shortcut: spec.shortcut,
+            summary,
+            disabled_reason: (!spec.enabled).then_some(spec.disabled_reason).flatten(),
+        };
+        show_tooltip_for_control_with_mode(&resp, tokens, spec.label, ellipsized, tip_spec, spec.tooltip_mode)
     } else {
         show_resolved_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, ellipsized, spec.label, spec.tooltip, spec.tooltip_mode)
     };
 
-    let entry = FrameInspectEntryInput {
-        widget_id: spec.widget_id,
-        role: spec.role,
-        label: spec.label,
-        command_id: spec.command_id,
-        value: spec.value,
-        enabled: spec.enabled,
-        disabled_reason: (!spec.enabled).then_some(spec.disabled_reason).flatten(),
-        z_layer: spec.z_layer,
-        ellipsized,
-        full_label: ellipsized.then_some(spec.label),
-    };
-    if spec.clip_interact_to_viewport {
-        meta.record_response_with_unclipped(ui, &resp, rect, entry);
-    } else {
-        record_visible_viewport(ui, meta, &resp, entry);
+    if let Some(m) = meta
+        && !spec.widget_id.is_empty()
+    {
+        let entry = FrameInspectEntryInput {
+            widget_id: spec.widget_id,
+            role: spec.role,
+            label: spec.label,
+            command_id: spec.command_id,
+            value: spec.value.clone(),
+            enabled: spec.enabled,
+            disabled_reason: (!spec.enabled).then_some(spec.disabled_reason).flatten(),
+            z_layer: spec.z_layer,
+            ellipsized,
+            full_label: ellipsized.then_some(spec.label),
+        };
+        if spec.clip_interact_to_viewport {
+            m.record_response_with_unclipped(ui, &resp, rect, entry);
+        } else if let Some(rank) = spec.action_rank {
+            record_visible_viewport_ranked(ui, m, &resp, entry, rank);
+        } else {
+            record_visible_viewport(ui, m, &resp, entry);
+        }
     }
-
-    let clicked = spec.enabled && resp.clicked();
-    (Some(resp), clicked)
+    resp
 }
 
-fn button_colors(
-    tokens: &Tokens,
-    primary: bool,
-    selected: bool,
-    enabled: bool,
-    hovered: bool,
-    border_override: Option<Color32>,
-) -> (Color32, Stroke) {
-    if !enabled {
-        return (tokens.panel_bg, super::widgets::control_stroke(tokens, false, false, false));
+/// Canonical `egui::Button` styled from [`Tokens`] and [`ButtonRole`] for inline `ui.add_enabled`
+/// and `MenuBar` `.shortcut_text()` contexts (`docs/design-language.md` V6.3, §7).
+pub(crate) fn egui_button<'a>(ui: &Ui, text: impl Into<egui::WidgetText>, role: ButtonRole, selected: bool) -> egui::Button<'a> {
+    let t = Tokens::get(ui.ctx());
+    let btn = egui::Button::new(text).selected(selected);
+    match role {
+        ButtonRole::Primary => {
+            let (bg, stroke) = role_colors(&t, ButtonRole::Primary, false, true, false, false, None);
+            btn.fill(bg).stroke(if stroke == Stroke::NONE { Stroke::new(1.0, bg) } else { stroke })
+        }
+        ButtonRole::Toggle | ButtonRole::Picker if selected => {
+            let (bg, stroke) = role_colors(&t, role, true, true, false, false, None);
+            btn.fill(bg).stroke(stroke)
+        }
+        ButtonRole::Ghost => btn.fill(Color32::TRANSPARENT).stroke(Stroke::NONE),
+        ButtonRole::Secondary | ButtonRole::Toggle | ButtonRole::Picker => {
+            if matches!(t.mode, crate::theme::UiThemeMode::HighContrast) {
+                btn
+            } else {
+                btn.stroke(Stroke::NONE)
+            }
+        }
     }
-    let bg = if primary {
-        if hovered { tokens.accent_hover } else { tokens.accent_strong }
-    } else if selected {
-        tokens.active_bg
-    } else if hovered {
-        tokens.hover_bg
-    } else {
-        tokens.button_bg
-    };
-    let stroke = if let Some(ov) = border_override {
-        Stroke::new(1.5, ov)
-    } else if primary {
-        Stroke::NONE
-    } else {
-        super::widgets::control_stroke(tokens, true, selected, hovered)
-    };
-    (bg, stroke)
 }
 
 /// Configuration for [`choice_row`] (checkbox or radio button with elided label).
@@ -523,7 +800,7 @@ pub(super) fn choice_row_with_tooltip(
 }
 
 /// Configuration for [`segmented_control`] (`docs/design-language.md` §7).
-pub(super) struct SegmentedOption<'a> {
+pub struct SegmentedOption<'a> {
     pub widget_id: &'a str,
     pub label: &'a str,
     pub tooltip: Option<&'a str>,
@@ -531,7 +808,7 @@ pub(super) struct SegmentedOption<'a> {
 }
 
 /// Render an equal-width segmented control on a shared `surface_recessed` track with `FrameInspectMeta` recording.
-pub(super) fn segmented_control(
+pub fn segmented_control(
     ui: &mut Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
@@ -617,14 +894,14 @@ pub(super) fn segmented_control(
 }
 
 /// Specification for one tab inside [`underline_tab_bar`].
-pub(super) struct UnderlineTabSpec<'a> {
+pub struct UnderlineTabSpec<'a> {
     pub widget_id: &'a str,
     pub label: &'a str,
     pub tooltip: Option<&'a str>,
 }
 
 /// Render borderless full-word underline panel tabs with a `2 pt` bottom accent indicator (`R20.2` / `R20.4`).
-pub(super) fn underline_tab_bar(
+pub fn underline_tab_bar(
     ui: &mut Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
@@ -739,82 +1016,6 @@ pub(super) fn underline_tab_bar(
     clicked
 }
 
-/// Render a borderless ghost action button with `FrameInspectMeta` recording (`docs/design-language.md` §7).
-#[allow(dead_code, clippy::too_many_arguments)]
-pub(super) fn ghost_action_button(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    widget_id: &str,
-    label: &str,
-    command_id: Option<&str>,
-    selected: bool,
-    enabled: bool,
-    z_layer: ZLayer,
-) -> (Response, bool) {
-    let m = tokens.metrics;
-    let fg = if !enabled {
-        tokens.text_disabled
-    } else if selected {
-        tokens.selected_accent_text()
-    } else {
-        tokens.text_primary
-    };
-    let (galley, ellipsized) =
-        elided_galley(ui.painter(), label, FontId::proportional(m.font_ui_body_pt), fg, ui.available_width().max(m.min_hit_target_pt), false);
-    let w = (galley.size().x + m.space_lg).max(m.min_hit_target_pt);
-    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, m.min_hit_target_pt), if enabled { Sense::click() } else { Sense::hover() });
-    let r = CornerRadius::same(m.radius_md);
-    let bg = if !enabled {
-        Color32::TRANSPARENT
-    } else if resp.is_pointer_button_down_on() || selected {
-        tokens.active_bg
-    } else if resp.hovered() {
-        tokens.hover_bg
-    } else {
-        Color32::TRANSPARENT
-    };
-    if bg != Color32::TRANSPARENT {
-        ui.painter().rect_filled(rect, r, bg);
-    }
-    if enabled && (selected || resp.hovered()) && matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
-        let sc = if selected { tokens.accent } else { tokens.hover_border };
-        ui.painter().rect_stroke(rect, r, Stroke::new(m.stroke_thin_pt, sc), StrokeKind::Inside);
-    }
-    ui.painter().galley(Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5), galley, fg);
-    let a11y_label = label.to_owned();
-    resp.widget_info(move || {
-        if selected {
-            WidgetInfo::selected(Role::Button, enabled, true, a11y_label.clone())
-        } else {
-            WidgetInfo::labeled(Role::Button, enabled, a11y_label.clone())
-        }
-    });
-    if ellipsized {
-        resp = show_tooltip(&resp, tokens, TooltipSpec::new(label));
-    }
-    record_visible_viewport_ranked(
-        ui,
-        meta,
-        &resp,
-        FrameInspectEntryInput {
-            widget_id,
-            role: "button",
-            label,
-            command_id,
-            value: selected.then(|| json!({ "selected": true })),
-            enabled,
-            disabled_reason: None,
-            z_layer,
-            ellipsized,
-            full_label: ellipsized.then_some(label),
-        },
-        ActionRank::Secondary,
-    );
-    let clicked = enabled && resp.clicked();
-    (resp, clicked)
-}
-
 /// Record a widget in `meta` only when its interaction rect is visible in `ui.clip_rect()` and `meta.viewport_rect`.
 pub(super) fn record_visible_viewport(ui: &Ui, meta: &mut FrameInspectMeta, resp: &Response, input: FrameInspectEntryInput<'_>) {
     let clipped = if meta.viewport_rect.is_positive() {
@@ -852,7 +1053,7 @@ pub(super) fn choice_pill(ui: &mut Ui, tokens: &Tokens, label: &str, selected: b
     if selected {
         text = text.color(tokens.text_strong).strong();
     }
-    ui.add_enabled(enabled, super::widgets::toggle_text_button(ui, text, selected))
+    ui.add_enabled(enabled, egui_button(ui, text, ButtonRole::Toggle, selected))
 }
 
 /// Configuration for [`modal_button`] (shared by `app_modals` and `graph_modals`).
@@ -870,13 +1071,11 @@ pub(super) struct ModalButtonSpec<'a> {
 /// Render an `egui::Button` for modal dialogs with `R15.10` token styling and `FrameInspectMeta` recording.
 pub(super) fn modal_button(ui: &mut Ui, meta: &mut FrameInspectMeta, spec: ModalButtonSpec<'_>, tokens: &Tokens) -> Response {
     let btn = if spec.primary && spec.enabled {
-        egui::Button::new(egui::RichText::new(spec.label).color(tokens.on_accent))
-            .fill(tokens.accent_strong)
-            .stroke(Stroke::new(1.0, tokens.accent_strong))
+        egui_button(ui, egui::RichText::new(spec.label).color(tokens.on_accent), ButtonRole::Primary, false)
     } else if spec.selected {
-        egui::Button::new(spec.label).fill(tokens.active_bg).stroke(super::widgets::control_stroke(tokens, true, true, false))
+        egui_button(ui, spec.label, ButtonRole::Toggle, true)
     } else {
-        super::widgets::text_button(ui, spec.label)
+        egui_button(ui, spec.label, ButtonRole::Secondary, false)
     };
     let mut resp = ui.add_enabled(spec.enabled, btn);
     if let Some(reason) = spec.disabled_reason {
@@ -1013,7 +1212,7 @@ pub(super) fn underline_tab_button(
 pub(super) fn modal_tab(ui: &mut Ui, meta: &mut FrameInspectMeta, widget_id: &str, label: &str, selected: bool, tokens: &Tokens) -> Response {
     let btn = egui::Button::new(label)
         .fill(if selected { tokens.active_bg } else { tokens.surface_bg })
-        .stroke(super::widgets::control_stroke(tokens, true, selected, false));
+        .stroke(control_stroke(tokens, true, selected, false));
     let resp = ui.add(btn);
     resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, selected, label));
     record_if_visible(
@@ -1383,35 +1582,30 @@ fn render_analysis_footer_button(
 ) -> bool {
     let min_w: f32 = if primary { 92.0 } else { 66.0 };
     let max_w = (ui.available_width() - 4.0).max(48.0);
-    let (_, clicked) = styled_button(
+    let role = if primary {
+        ButtonRole::Primary
+    } else if selected {
+        ButtonRole::Toggle
+    } else {
+        ButtonRole::Secondary
+    };
+    let (_, clicked) = button(
         ui,
         tokens,
-        meta,
-        StyledButtonSpec {
+        Some(meta),
+        role,
+        ButtonSpec {
             widget_id,
-            role: "button",
-            a11y_role: Role::Button,
-            a11y_selectable: false,
             label,
-            tooltip: None,
-            command_id: None,
             width: ButtonWidth::FitText { min_w, max_w, pad_x: 18.0 },
             height: 25.0,
             font_size: tokens.metrics.font_ui_small_pt,
-            radius: tokens.metrics.radius_md,
-            text_align: ButtonTextAlign::Center,
-            break_anywhere: false,
-            primary,
             selected,
             enabled: enablement.enabled,
-            accent_text_when_selected: false,
-            border_override: None,
-            value: None,
             disabled_reason: enablement.disabled_reason.as_deref(),
             z_layer: ZLayer::ModalDialog,
             skip_offscreen: true,
-            clip_interact_to_viewport: false,
-            tooltip_mode: TooltipMode::Standard,
+            ..ButtonSpec::new(label)
         },
     );
     clicked

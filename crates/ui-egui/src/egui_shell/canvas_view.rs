@@ -956,8 +956,13 @@ fn render_layout_breadcrumb_bar(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let ret_lbl = "← Return to Layout";
-            let ret_btn =
-                crate::egui_shell::widgets::text_button(ui, egui::RichText::new(ret_lbl).strong().color(tokens.text_strong)).fill(tokens.active_bg);
+            let ret_btn = crate::egui_shell::ui_kit::egui_button(
+                ui,
+                egui::RichText::new(ret_lbl).strong().color(tokens.text_strong),
+                crate::egui_shell::ui_kit::ButtonRole::Secondary,
+                false,
+            )
+            .fill(tokens.active_bg);
             let ret_resp = ui.add_enabled(enabled, ret_btn);
             meta.record_response(
                 ui,
@@ -1917,7 +1922,15 @@ fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled:
     ui.scope_builder(egui::UiBuilder::new().max_rect(hud_rect), |ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let btn = ui.add_enabled(enabled, crate::egui_shell::widgets::text_button(ui, egui::RichText::new(&mode_lbl).small()));
+            let btn = ui.add_enabled(
+                enabled,
+                crate::egui_shell::ui_kit::egui_button(
+                    ui,
+                    egui::RichText::new(&mode_lbl).small(),
+                    crate::egui_shell::ui_kit::ButtonRole::Secondary,
+                    false,
+                ),
+            );
             meta.record_response(
                 ui,
                 &btn,

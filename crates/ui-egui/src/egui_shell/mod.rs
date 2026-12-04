@@ -42,7 +42,7 @@ pub mod top_bar_fit;
 pub mod top_chrome;
 pub mod trailing_studio;
 pub mod transform_modals;
-pub(crate) mod ui_kit;
+pub mod ui_kit;
 pub mod unit_spinners;
 pub mod welcome_hub;
 pub mod widgets;

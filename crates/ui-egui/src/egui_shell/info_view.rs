@@ -438,7 +438,10 @@ fn render_constants_pane(
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let add_lbl = "+ Add Constant";
-                let add_resp = ui.add_enabled(enabled, crate::egui_shell::widgets::text_button(ui, add_lbl));
+                let add_resp = ui.add_enabled(
+                    enabled,
+                    crate::egui_shell::ui_kit::egui_button(ui, add_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+                );
                 meta.record_response(
                     ui,
                     &add_resp,
@@ -737,7 +740,10 @@ fn render_inline_constant_editor(
             ui.add_enabled(enabled, TextEdit::singleline(&mut state.editing_units).hint_text("units").desired_width(48.0));
 
             let save_enabled = enabled && valid_input;
-            let save_resp = ui.add_enabled(save_enabled, crate::egui_shell::widgets::text_button(ui, "Save"));
+            let save_resp = ui.add_enabled(
+                save_enabled,
+                crate::egui_shell::ui_kit::egui_button(ui, "Save", crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+            );
             meta.record_response(
                 ui,
                 &save_resp,
@@ -755,7 +761,8 @@ fn render_inline_constant_editor(
                 },
             );
 
-            let cancel_resp = ui.add_enabled(enabled, crate::egui_shell::widgets::text_button(ui, "Cancel"));
+            let cancel_resp = ui
+                .add_enabled(enabled, crate::egui_shell::ui_kit::egui_button(ui, "Cancel", crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
             let enter_commit = edit_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             let esc_cancel = enabled && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
 
@@ -930,7 +937,10 @@ fn render_notes_pane(
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let save_enabled = enabled && state.notes_dirty;
-                let save_resp = ui.add_enabled(save_enabled, crate::egui_shell::widgets::text_button(ui, "Save"));
+                let save_resp = ui.add_enabled(
+                    save_enabled,
+                    crate::egui_shell::ui_kit::egui_button(ui, "Save", crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+                );
                 meta.record_response(
                     ui,
                     &save_resp,
@@ -952,7 +962,10 @@ fn render_notes_pane(
                 }
 
                 let preview_lbl = if state.notes_preview_mode { "Edit" } else { "Preview" };
-                let prev_resp = ui.add_enabled(enabled, crate::egui_shell::widgets::toggle_text_button(ui, preview_lbl, state.notes_preview_mode));
+                let prev_resp = ui.add_enabled(
+                    enabled,
+                    crate::egui_shell::ui_kit::egui_button(ui, preview_lbl, crate::egui_shell::ui_kit::ButtonRole::Toggle, state.notes_preview_mode),
+                );
                 meta.record_response(
                     ui,
                     &prev_resp,
@@ -990,7 +1003,8 @@ fn render_notes_pane(
             for &(wid, lbl, snippet) in formats {
                 let btn = ui.add_enabled(
                     enabled && !state.notes_preview_mode,
-                    crate::egui_shell::widgets::text_button(ui, lbl).min_size(Vec2::new(26.0, 22.0)),
+                    crate::egui_shell::ui_kit::egui_button(ui, lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false)
+                        .min_size(Vec2::new(26.0, 22.0)),
                 );
                 meta.record_response(
                     ui,

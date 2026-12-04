@@ -644,7 +644,7 @@ fn render_toggle_pill(
     meta: &mut FrameInspectMeta,
 ) -> bool {
     let fill = if *active { tokens.active_bg } else { tokens.button_bg };
-    let border = super::widgets::control_stroke(tokens, true, *active, false);
+    let border = super::ui_kit::control_stroke(tokens, true, *active, false);
     let text_col = if *active { tokens.text_strong } else { tokens.text_primary };
     let btn = egui::Button::new(RichText::new(label).small().color(text_col))
         .fill(fill)
@@ -716,8 +716,10 @@ fn render_find_bar_controls(
         );
 
         let has_matches = match_count > 0;
-        let prev_resp =
-            ui.add_enabled(has_matches, crate::egui_shell::widgets::text_button(ui, RichText::new("↑").small()).min_size(vec2(24.0, 24.0)));
+        let prev_resp = ui.add_enabled(
+            has_matches,
+            super::ui_kit::egui_button(ui, RichText::new("↑").small(), super::ui_kit::ButtonRole::Secondary, false).min_size(vec2(24.0, 24.0)),
+        );
         prev_resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, has_matches, String::from("Previous Match")));
         record_find_widget(
             ui,
@@ -730,8 +732,10 @@ fn render_find_bar_controls(
         }
         let _ = prev_resp.on_hover_text("Previous match (Shift+Enter)");
 
-        let next_resp =
-            ui.add_enabled(has_matches, crate::egui_shell::widgets::text_button(ui, RichText::new("↓").small()).min_size(vec2(24.0, 24.0)));
+        let next_resp = ui.add_enabled(
+            has_matches,
+            super::ui_kit::egui_button(ui, RichText::new("↓").small(), super::ui_kit::ButtonRole::Secondary, false).min_size(vec2(24.0, 24.0)),
+        );
         next_resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, has_matches, String::from("Next Match")));
         record_find_widget(
             ui,
@@ -756,7 +760,10 @@ fn render_find_bar_controls(
             out.query_or_toggle_changed = true;
         }
         if flags.is_data_sheet {
-            let repl_resp = ui.add_sized(vec2(0.0, 24.0), crate::egui_shell::widgets::text_button(ui, RichText::new("Replace").small()));
+            let repl_resp = ui.add_sized(
+                vec2(0.0, 24.0),
+                super::ui_kit::egui_button(ui, RichText::new("Replace").small(), super::ui_kit::ButtonRole::Secondary, false),
+            );
             repl_resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, String::from("Replace")));
             record_find_widget(
                 ui,
@@ -772,7 +779,8 @@ fn render_find_bar_controls(
             }
         }
 
-        let close_resp = ui.add_sized(vec2(24.0, 24.0), crate::egui_shell::widgets::text_button(ui, RichText::new("×").small()));
+        let close_resp =
+            ui.add_sized(vec2(24.0, 24.0), super::ui_kit::egui_button(ui, RichText::new("×").small(), super::ui_kit::ButtonRole::Secondary, false));
         close_resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, String::from("Close Find Bar")));
         record_find_widget(
             ui,

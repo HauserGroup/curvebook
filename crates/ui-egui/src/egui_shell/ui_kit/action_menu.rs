@@ -410,11 +410,11 @@ fn render_action_menu_item_row(
         resp = resp.on_hover_cursor(egui::CursorIcon::Default);
     }
 
-    super::super::widgets::paint_interactive_chrome(
+    super::paint_interactive_chrome(
         ui,
         rect,
         tokens,
-        super::super::widgets::InteractiveChromeSpec {
+        super::InteractiveChromeSpec {
             radius: CornerRadius::same(m.radius_md),
             base_bg: Color32::TRANSPARENT,
             base_border: None,

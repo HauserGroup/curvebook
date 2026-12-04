@@ -35,7 +35,10 @@ use curvebook_ui_egui::egui_shell::inspect_bridge::{
 };
 use curvebook_ui_egui::egui_shell::rasterizer::EguiSoftwareRasterizer;
 use curvebook_ui_egui::egui_shell::top_bar_fit::{BAR_ICON_PT, RightWidths, SearchVisibility, fit_right_group};
-use curvebook_ui_egui::egui_shell::widgets::{check, flat_button_fit, icon_button, primary_button, secondary_button, section_toggle, tab_bar};
+use curvebook_ui_egui::egui_shell::ui_kit::{
+    self, ButtonSpec, ButtonWidth, UnderlineTabSpec, icon_button, primary_button, secondary_button, underline_tab_bar,
+};
+use curvebook_ui_egui::egui_shell::widgets::{check, section_toggle};
 use curvebook_ui_egui::egui_shell::{
     EguiShellViewState, FrameInspectEntryInput, FrameInspectMeta, GeometryStamp, LayoutMetrics, PendingUiIntents, Tokens, UiIntent, UiIntentOutcome,
 };
@@ -147,7 +150,14 @@ fn render_test_shell(ui: &mut egui::Ui, meta: &mut FrameInspectMeta, state: &mut
             }
             if fit.switcher {
                 let new_lbl = tr(&locale, "menu.file.new_project");
-                let r = flat_button_fit(ui, new_lbl, 84.0);
+                let tokens = Tokens::get(ui.ctx());
+                let (r, _) = ui_kit::ghost_button(
+                    ui,
+                    &tokens,
+                    None,
+                    ButtonSpec { width: ButtonWidth::FitText { min_w: 84.0, max_w: f32::INFINITY, pad_x: 16.0 }, ..ButtonSpec::new(new_lbl) },
+                );
+                let Some(r) = r else { return };
                 if r.clicked() {
                     state
                         .intents
@@ -160,14 +170,20 @@ fn render_test_shell(ui: &mut egui::Ui, meta: &mut FrameInspectMeta, state: &mut
 
     egui::Panel::top("shell.action_strip").exact_size(m.action_strip_h).show(ui, |ui| {
         ui.horizontal_centered(|ui| {
+            let tokens = Tokens::get(ui.ctx());
             let analyze_lbl = tr(&locale, "cmd.ui.analyze.open");
-            let analyze_resp = primary_button(ui, analyze_lbl);
-            if analyze_resp.clicked() {
+            let (analyze_resp, analyze_clicked) = primary_button(ui, &tokens, None, ButtonSpec::new(analyze_lbl));
+            if analyze_clicked {
                 state.intents.push_ui("ui.navigator.toggle", json!({}));
             }
-            record_meta(ui, meta, &analyze_resp, "toolbar.analyze", "Button", analyze_lbl, Some("ui.analyze.open"));
-            let cancel_resp = secondary_button(ui, tr(&locale, "btn.cancel"));
-            record_meta(ui, meta, &cancel_resp, "toolbar.cancel", "Button", tr(&locale, "btn.cancel"), None);
+            if let Some(analyze_resp) = analyze_resp.as_ref() {
+                record_meta(ui, meta, analyze_resp, "toolbar.analyze", "Button", analyze_lbl, Some("ui.analyze.open"));
+            }
+            let cancel_lbl = tr(&locale, "btn.cancel");
+            let (cancel_resp, _) = secondary_button(ui, &tokens, None, ButtonSpec::new(cancel_lbl));
+            if let Some(cancel_resp) = cancel_resp.as_ref() {
+                record_meta(ui, meta, cancel_resp, "toolbar.cancel", "Button", cancel_lbl, None);
+            }
             let gated_resp = ui.add_enabled(false, egui::Button::new(tr(&locale, "btn.ok")));
             if gated_resp.clicked() {
                 state.disabled_btn_clicks += 1;
@@ -255,7 +271,14 @@ fn render_test_shell(ui: &mut egui::Ui, meta: &mut FrameInspectMeta, state: &mut
     });
 
     egui::CentralPanel::default().show(ui, |ui| {
-        if let Some(next_tab) = tab_bar(ui, &[tr(&locale, "nav.data_tables"), tr(&locale, "nav.results")], state.active_tab) {
+        let tokens = Tokens::get(ui.ctx());
+        let mut tab_meta = FrameInspectMeta::new();
+        let tab_labels = [tr(&locale, "nav.data_tables"), tr(&locale, "nav.results")];
+        let tab_specs = [
+            UnderlineTabSpec { widget_id: "tab.data_tables", label: tab_labels[0], tooltip: None },
+            UnderlineTabSpec { widget_id: "tab.results", label: tab_labels[1], tooltip: None },
+        ];
+        if let Some(next_tab) = underline_tab_bar(ui, &tokens, &mut tab_meta, &tab_specs, state.active_tab, ZLayer::Workspace) {
             state.active_tab = next_tab;
         }
         ui.separator();

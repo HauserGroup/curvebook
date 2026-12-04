@@ -463,9 +463,11 @@ fn render_plate_layout_subtab(
     // 1. Compact assignment & dilution toolbar
     ui.horizontal_wrapped(|row| {
         row.label(RichText::new(&sel_summary).strong().color(tokens.text_primary));
-        let all_btn = widgets::secondary_button(row, tr(locale, "plate.sel.all"));
-        FormCtx::modal(row, tokens, meta).record_modal(&all_btn, "import_plate.sel.all", "button", tr(locale, "plate.sel.all"), None, true);
-        if all_btn.clicked() {
+        let (all_btn, all_clicked) = ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.sel.all")));
+        if let Some(r) = all_btn.as_ref() {
+            FormCtx::modal(row, tokens, meta).record_modal(r, "import_plate.sel.all", "button", tr(locale, "plate.sel.all"), None, true);
+        }
+        if all_clicked {
             state.plate_sel_anchor = Some((0, 0));
             state.plate_sel_focus = Some((rows - 1, cols - 1));
         }
@@ -526,18 +528,18 @@ fn render_plate_layout_subtab(
                 Some(state.plate_const_x_draft.clone()),
                 true,
             );
-            let apply_btn = widgets::secondary_button(row, tr(locale, "plate.btn.apply_role"));
-            FormCtx::modal(row, tokens, meta).record_modal(
-                &apply_btn,
-                "import_plate.btn.apply_treatment",
-                "button",
-                tr(locale, "plate.btn.apply_role"),
-                None,
-                sel_rect.is_some(),
-            );
-            if apply_btn.clicked()
-                && let Some((r0, r1, c0, c1)) = sel_rect
-            {
+            let (apply_btn, apply_clicked) = ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.apply_role")));
+            if let Some(r) = apply_btn.as_ref() {
+                FormCtx::modal(row, tokens, meta).record_modal(
+                    r,
+                    "import_plate.btn.apply_treatment",
+                    "button",
+                    tr(locale, "plate.btn.apply_role"),
+                    None,
+                    sel_rect.is_some(),
+                );
+            }
+            if apply_clicked && let Some((r0, r1, c0, c1)) = sel_rect {
                 let group = state.plate_group_draft.trim();
                 let group_name = if group.is_empty() { String::from("Sample") } else { group.to_owned() };
                 let x_val = parse_plate_f64(&state.plate_const_x_draft, &app.locale_preset).unwrap_or(0.0);
@@ -596,16 +598,19 @@ fn render_plate_layout_subtab(
                 Some(state.plate_dilution_step_draft.clone()),
                 true,
             );
-            let fill_btn = widgets::secondary_button(row, tr(locale, "plate.btn.fill_dilution"));
-            FormCtx::modal(row, tokens, meta).record_modal(
-                &fill_btn,
-                "import_plate.btn.fill_dilution",
-                "button",
-                tr(locale, "plate.btn.fill_dilution"),
-                None,
-                sel_rect.is_some(),
-            );
-            if fill_btn.clicked()
+            let (fill_btn, fill_clicked) =
+                ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.fill_dilution")));
+            if let Some(r) = fill_btn.as_ref() {
+                FormCtx::modal(row, tokens, meta).record_modal(
+                    r,
+                    "import_plate.btn.fill_dilution",
+                    "button",
+                    tr(locale, "plate.btn.fill_dilution"),
+                    None,
+                    sel_rect.is_some(),
+                );
+            }
+            if fill_clicked
                 && let Some((r0, r1, c0, c1)) = sel_rect
                 && let (Some(start_x), Some(step_x)) = (
                     parse_plate_f64(&state.plate_dilution_start_draft, &app.locale_preset),
@@ -818,28 +823,32 @@ fn render_plate_grids_io_subtab(
         if path_ed.changed() {
             update_ir(ir, intents, |n| n.plate_template_path = state.plate_cbplate_path_draft.clone());
         }
-        let save_btn = widgets::secondary_button(row, tr(locale, "plate.btn.save_cbplate"));
-        FormCtx::modal(row, tokens, meta).record_modal(
-            &save_btn,
-            "import_plate.btn.save_cbplate",
-            "button",
-            tr(locale, "plate.btn.save_cbplate"),
-            None,
-            true,
-        );
-        if save_btn.clicked() {
+        let (save_btn, save_clicked) = ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.save_cbplate")));
+        if let Some(r) = save_btn.as_ref() {
+            FormCtx::modal(row, tokens, meta).record_modal(
+                r,
+                "import_plate.btn.save_cbplate",
+                "button",
+                tr(locale, "plate.btn.save_cbplate"),
+                None,
+                true,
+            );
+        }
+        if save_clicked {
             intents.push(UiIntent::SavePlateMapFile { path: state.plate_cbplate_path_draft.clone() });
         }
-        let load_btn = widgets::secondary_button(row, tr(locale, "plate.btn.load_cbplate"));
-        FormCtx::modal(row, tokens, meta).record_modal(
-            &load_btn,
-            "import_plate.btn.load_cbplate",
-            "button",
-            tr(locale, "plate.btn.load_cbplate"),
-            None,
-            true,
-        );
-        if load_btn.clicked() {
+        let (load_btn, load_clicked) = ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.load_cbplate")));
+        if let Some(r) = load_btn.as_ref() {
+            FormCtx::modal(row, tokens, meta).record_modal(
+                r,
+                "import_plate.btn.load_cbplate",
+                "button",
+                tr(locale, "plate.btn.load_cbplate"),
+                None,
+                true,
+            );
+        }
+        if load_clicked {
             intents.push(UiIntent::LoadPlateMapFile { path: state.plate_cbplate_path_draft.clone() });
         }
     });
@@ -941,19 +950,19 @@ fn render_plate_grids_io_subtab(
             !doc.data_sheets.is_empty(),
         );
 
-        let load_sh_btn = widgets::secondary_button(row, tr(locale, "plate.btn.load_sheet"));
+        let (load_sh_btn, load_sh_clicked) = ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.load_sheet")));
         let has_layout = state.plate_layout_sheet_draft.is_some();
-        FormCtx::modal(row, tokens, meta).record_modal(
-            &load_sh_btn,
-            "import_plate.btn.load_layout_sheet",
-            "button",
-            tr(locale, "plate.btn.load_sheet"),
-            None,
-            has_layout,
-        );
-        if load_sh_btn.clicked()
-            && let Some(lsid) = &state.plate_layout_sheet_draft
-        {
+        if let Some(r) = load_sh_btn.as_ref() {
+            FormCtx::modal(row, tokens, meta).record_modal(
+                r,
+                "import_plate.btn.load_layout_sheet",
+                "button",
+                tr(locale, "plate.btn.load_sheet"),
+                None,
+                has_layout,
+            );
+        }
+        if load_sh_clicked && let Some(lsid) = &state.plate_layout_sheet_draft {
             intents.push(UiIntent::LoadPlateLayoutFromSheet {
                 layout_sheet_id: curvebook_doc::SheetId::new(lsid.as_str()),
                 x_grid_sheet_id: state.plate_x_grid_sheet_draft.as_deref().map(curvebook_doc::SheetId::new),
@@ -1005,16 +1014,19 @@ fn render_plate_grids_io_subtab(
     });
 
     ui.add_space(4.0);
-    let apply_grids_btn = widgets::secondary_button(ui, tr(locale, "plate.btn.apply_grids"));
-    FormCtx::modal(ui, tokens, meta).record_modal(
-        &apply_grids_btn,
-        "import_plate.btn.apply_grids",
-        "button",
-        tr(locale, "plate.btn.apply_grids"),
-        None,
-        !state.plate_label_grid_draft.trim().is_empty(),
-    );
-    if apply_grids_btn.clicked() && !state.plate_label_grid_draft.trim().is_empty() {
+    let (apply_grids_btn, apply_grids_clicked) =
+        ui_kit::secondary_button(ui, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.apply_grids")));
+    if let Some(r) = apply_grids_btn.as_ref() {
+        FormCtx::modal(ui, tokens, meta).record_modal(
+            r,
+            "import_plate.btn.apply_grids",
+            "button",
+            tr(locale, "plate.btn.apply_grids"),
+            None,
+            !state.plate_label_grid_draft.trim().is_empty(),
+        );
+    }
+    if apply_grids_clicked && !state.plate_label_grid_draft.trim().is_empty() {
         intents.push(UiIntent::ApplyPlateGridsText {
             label_grid_text: state.plate_label_grid_draft.clone(),
             x_grid_text: state.plate_x_grid_draft.clone(),

@@ -484,7 +484,7 @@ fn render_palette_scope_pills(ui: &mut egui::Ui, query: &mut String, tokens: &To
             let selected = active_scope == scope;
             let fill = if selected { tokens.accent_strong } else { tokens.surface_bg };
             let fg = if selected { tokens.on_accent } else { tokens.text_muted };
-            let stroke = super::widgets::control_stroke(tokens, true, selected, false);
+            let stroke = super::ui_kit::control_stroke(tokens, true, selected, false);
             let resp = ui.add(
                 egui::Button::new(egui::RichText::new(label).size(tokens.metrics.font_ui_small_pt).color(fg))
                     .fill(fill)

@@ -5,16 +5,10 @@
 
 //! Pure-`egui` widget primitives adapted for CurveBook's [`Tokens`] and `i18n::tr_or`.
 
-use curvebook_math::SafeClamp;
-use std::borrow::Cow;
-
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 use super::Tokens;
 use crate::i18n;
-
-/// Width of a [`split_button`]'s menu chevron segment.
-pub const SPLIT_ARROW: f32 = 18.0;
 
 /// Panel footer context stack tag used by [`bottom_bar`] and [`panel_footer`].
 pub const PANEL_FOOTER: &str = "curvebook-panel-footer";
@@ -23,7 +17,7 @@ const FOOTER_HEIGHT: f32 = 31.0;
 /// Seconds without wheel input that terminate an active wheel stream.
 pub const WHEEL_STREAM_GAP: f64 = 0.5;
 
-fn tr_text<'a>(ui: &Ui, key_or_text: &'a str) -> Cow<'a, str> {
+fn tr_text<'a>(ui: &Ui, key_or_text: &'a str) -> std::borrow::Cow<'a, str> {
     let locale = Tokens::get(ui.ctx()).locale;
     i18n::tr_or(locale, key_or_text)
 }
@@ -48,49 +42,6 @@ fn paint_chevron(ui: &Ui, rect: Rect, down: bool, color: Color32) {
         let bottom = pos2(c.x - r * 0.4, c.y + r);
         ui.painter().line_segment([top, tip], stroke);
         ui.painter().line_segment([tip, bottom], stroke);
-    }
-}
-
-fn paint_symbol(ui: &Ui, symbol: &str, rect: Rect, color: Color32) {
-    match symbol {
-        "chevron-down" => paint_chevron(ui, rect, true, color),
-        "chevron-right" => paint_chevron(ui, rect, false, color),
-        "plus" | "+" => {
-            let c = rect.center();
-            let half = (rect.width().min(rect.height()) * 0.32).max(3.0);
-            let stroke = Stroke::new(1.5, color);
-            ui.painter().line_segment([pos2(c.x - half, c.y), pos2(c.x + half, c.y)], stroke);
-            ui.painter().line_segment([pos2(c.x, c.y - half), pos2(c.x, c.y + half)], stroke);
-        }
-        "minus" | "-" => {
-            let c = rect.center();
-            let half = (rect.width().min(rect.height()) * 0.32).max(3.0);
-            ui.painter().line_segment([pos2(c.x - half, c.y), pos2(c.x + half, c.y)], Stroke::new(1.5, color));
-        }
-        "close" | "x" => {
-            let c = rect.center();
-            let half = (rect.width().min(rect.height()) * 0.28).max(3.0);
-            let stroke = Stroke::new(1.5, color);
-            ui.painter().line_segment([pos2(c.x - half, c.y - half), pos2(c.x + half, c.y + half)], stroke);
-            ui.painter().line_segment([pos2(c.x - half, c.y + half), pos2(c.x + half, c.y - half)], stroke);
-        }
-        "check" => {
-            let stroke = Stroke::new(1.6, color);
-            ui.painter().line_segment([rect.left_center() + vec2(2.0, 0.0), rect.center_bottom() + vec2(-1.0, -2.5)], stroke);
-            ui.painter().line_segment([rect.center_bottom() + vec2(-1.0, -2.5), rect.right_top() + vec2(-2.0, 2.5)], stroke);
-        }
-        "search" => {
-            let c = rect.center() - vec2(1.5, 1.5);
-            let r = (rect.width().min(rect.height()) * 0.26).max(3.0);
-            let stroke = Stroke::new(1.5, color);
-            ui.painter().circle_stroke(c, r, stroke);
-            let dir = Vec2::splat(std::f32::consts::FRAC_1_SQRT_2);
-            ui.painter().line_segment([c + dir * r, c + dir * (r + 4.0)], stroke);
-        }
-        other => {
-            let size = (rect.height() * 0.72).clamp_or_lo(10.0, 18.0);
-            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, other, egui::FontId::proportional(size), color);
-        }
     }
 }
 
@@ -225,235 +176,9 @@ fn radio_row(ui: &mut Ui, text: &str, name: &str, selected: bool, enabled: bool)
     enabled && resp.clicked()
 }
 
-/// Leading-aligned affirmative toggle switch (`docs/design-language.md` §7). Returns `true` when toggled.
-pub fn switch(ui: &mut Ui, label: &str, value: bool, enabled: bool) -> bool {
-    let t = Tokens::get(ui.ctx());
-    let m = t.metrics;
-    let text = tr_text(ui, label).into_owned();
-    let fg = if enabled { t.text_primary } else { t.text_disabled };
-    let galley = ui.painter().layout_no_wrap(text.clone(), egui::FontId::proportional(m.font_ui_body_pt), fg);
-    let track_w = m.space_xxl + m.space_xs;
-    let track_h = m.space_xl;
-    let gap = m.space_md;
-    let alloc_w = if text.is_empty() { track_w.max(m.min_hit_target_pt) } else { (track_w + gap + galley.size().x).max(m.min_hit_target_pt) };
-    let alloc_h = m.min_hit_target_pt.max(galley.size().y);
-    let (rect, resp) = ui.allocate_exact_size(vec2(alloc_w, alloc_h), if enabled { Sense::click() } else { Sense::hover() });
-    let track = Rect::from_min_size(pos2(rect.left(), rect.center().y - track_h * 0.5), vec2(track_w, track_h));
-    let pill_r = CornerRadius::same((track_h * 0.5) as u8);
-    let (fill, border_col) = if !enabled {
-        (t.panel_bg, t.divider)
-    } else if value {
-        (if resp.hovered() { t.accent_hover } else { t.accent_strong }, t.accent)
-    } else {
-        (t.surface_recessed, if resp.hovered() { t.text_primary } else { t.input_border })
-    };
-    ui.painter().rect_filled(track, pill_r, fill);
-    ui.painter().rect_stroke(track, pill_r, Stroke::new(m.stroke_thin_pt, border_col), StrokeKind::Inside);
-    let thumb_r = (track_h - m.space_xs) * 0.5;
-    let thumb_x = if value { track.right() - m.space_xxs - thumb_r } else { track.left() + m.space_xxs + thumb_r };
-    let thumb_col = if !enabled {
-        t.text_disabled
-    } else if value {
-        t.on_accent
-    } else {
-        t.text_primary
-    };
-    ui.painter().circle_filled(pos2(thumb_x, track.center().y), thumb_r, thumb_col);
-    if !text.is_empty() {
-        ui.painter().galley(pos2(track.right() + gap, rect.center().y - galley.size().y * 0.5), galley, fg);
-    }
-    let row_enabled = enabled && ui.is_enabled();
-    resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::CheckBox, row_enabled, value, text.clone()));
-    enabled && resp.clicked()
-}
-
-/// Borderless ghost action at rest on `surface_chrome`, highlighting with `hover_bg` on hover (`R20.2`).
-pub fn ghost_button(ui: &mut Ui, text: &str, selected: bool) -> Response {
-    let t = Tokens::get(ui.ctx());
-    let m = t.metrics;
-    let label = tr_text(ui, text).into_owned();
-    let enabled = ui.is_enabled();
-    let fg = if !enabled {
-        t.text_disabled
-    } else if selected {
-        t.selected_accent_text()
-    } else {
-        t.text_primary
-    };
-    let galley = ui.painter().layout_no_wrap(label.clone(), egui::FontId::proportional(m.font_ui_body_pt), fg);
-    let w = (galley.size().x + m.space_xl).max(m.min_hit_target_pt);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, m.min_hit_target_pt), if enabled { Sense::click() } else { Sense::hover() });
-    let r = CornerRadius::same(m.radius_md);
-    let bg = if !enabled {
-        Color32::TRANSPARENT
-    } else if resp.is_pointer_button_down_on() || selected {
-        t.active_bg
-    } else if resp.hovered() {
-        t.hover_bg
-    } else {
-        Color32::TRANSPARENT
-    };
-    if bg != Color32::TRANSPARENT {
-        ui.painter().rect_filled(rect, r, bg);
-    }
-    if enabled && (selected || resp.hovered()) && matches!(t.mode, crate::theme::UiThemeMode::HighContrast) {
-        let sc = if selected { t.accent } else { t.hover_border };
-        ui.painter().rect_stroke(rect, r, Stroke::new(m.stroke_thin_pt, sc), StrokeKind::Inside);
-    }
-    ui.painter().galley(rect.center() - galley.size() * 0.5, galley, fg);
-    resp.widget_info(move || {
-        if selected {
-            egui::WidgetInfo::selected(egui::Role::Button, enabled, true, label.clone())
-        } else {
-            egui::WidgetInfo::labeled(egui::Role::Button, enabled, label.clone())
-        }
-    });
-    resp
-}
-
-/// Equal-width segmented control on a shared `surface_recessed` track (`docs/design-language.md` §7).
-/// Returns the clicked segment index when changed.
-pub fn segmented_control(ui: &mut Ui, options: &[&str], selected: usize) -> Option<usize> {
-    if options.is_empty() {
-        return None;
-    }
-    let t = Tokens::get(ui.ctx());
-    let m = t.metrics;
-    let enabled = ui.is_enabled();
-    let count = options.len();
-    let total_w = ui.available_width().max(m.min_hit_target_pt * (count as f32) + m.space_xs);
-    let track_h = m.min_hit_target_pt + m.space_xs;
-    let (track_rect, _) = ui.allocate_exact_size(vec2(total_w, track_h), Sense::hover());
-    let track_r = CornerRadius::same(m.radius_md);
-    ui.painter().rect_filled(track_rect, track_r, t.surface_recessed);
-    if matches!(t.mode, crate::theme::UiThemeMode::HighContrast) {
-        ui.painter().rect_stroke(track_rect, track_r, Stroke::new(m.stroke_thin_pt, t.border), StrokeKind::Inside);
-    }
-    let inner = track_rect.shrink(m.space_xxs);
-    let seg_w = (inner.width() / (count as f32)).max(m.min_hit_target_pt);
-    let seg_r = CornerRadius::same(m.radius_sm);
-    let mut clicked = None;
-    for (idx, opt) in options.iter().enumerate() {
-        let seg_rect = Rect::from_min_size(pos2(inner.left() + seg_w * (idx as f32), inner.top()), vec2(seg_w, inner.height()));
-        let seg_resp = ui.interact(seg_rect, ui.scope_id().with(("segmented", idx, *opt)), if enabled { Sense::click() } else { Sense::hover() });
-        let is_sel = idx == selected;
-        if is_sel {
-            ui.painter().rect_filled(seg_rect, seg_r, t.surface_bg);
-            let border_col = if matches!(t.mode, crate::theme::UiThemeMode::HighContrast) { t.accent } else { t.border };
-            ui.painter().rect_stroke(seg_rect, seg_r, Stroke::new(m.stroke_thin_pt, border_col), StrokeKind::Inside);
-        } else if enabled && seg_resp.hovered() {
-            ui.painter().rect_filled(seg_rect, seg_r, t.hover_bg);
-        }
-        let fg = if !enabled {
-            t.text_disabled
-        } else if is_sel {
-            t.text_strong
-        } else {
-            t.text_primary
-        };
-        let label = tr_text(ui, opt).into_owned();
-        ui.painter().with_clip_rect(seg_rect.shrink(m.space_xxs)).text(
-            seg_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            &label,
-            egui::FontId::proportional(m.font_ui_body_pt),
-            fg,
-        );
-        seg_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, is_sel, label.clone()));
-        if enabled && !is_sel && seg_resp.clicked() {
-            clicked = Some(idx);
-        }
-    }
-    clicked
-}
-
 // ============================================================================
-// Buttons & Interactive Chrome (§10.3 & §10.6)
+// Row Selection & Hover Chrome
 // ============================================================================
-
-/// Parameters controlling [`paint_interactive_chrome`].
-#[derive(Clone, Copy, Debug)]
-pub struct InteractiveChromeSpec {
-    pub radius: CornerRadius,
-    pub base_bg: Color32,
-    pub base_border: Option<Color32>,
-    pub hovered: bool,
-    pub selected: bool,
-    pub pressed: bool,
-    pub enabled: bool,
-}
-
-/// Resting, hover, and selection outline for a text, chip, or row control (`design-language.md` V6.3, V7).
-///
-/// `Light` and `Dark` draw no resting or hover outline: a text label identifies the control, and
-/// only editable inputs carry `input_border` (V6.3). A selected chip or toggle keeps a `1 pt`
-/// accent outline as its non-colour-fill cue (V2.9); the `2 pt` stroke stays reserved for keyboard
-/// focus (V6.4). `HighContrast` keeps every structural boundary (V2.10).
-#[must_use]
-pub fn control_stroke(tokens: &Tokens, enabled: bool, selected: bool, hovered: bool) -> Stroke {
-    let thin = tokens.metrics.stroke_thin_pt;
-    if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
-        let c = if !enabled {
-            tokens.divider
-        } else if selected {
-            tokens.accent
-        } else if hovered {
-            tokens.hover_border
-        } else {
-            tokens.button_border
-        };
-        Stroke::new(thin, c)
-    } else if enabled && selected {
-        Stroke::new(thin, tokens.accent)
-    } else {
-        Stroke::NONE
-    }
-}
-
-/// `egui::Button` for a plain text action, with the outline from [`control_stroke`] at rest.
-///
-/// In `HighContrast` the button keeps the theme's state-dependent outline; in `Light` and `Dark`
-/// it is drawn without one, so only editable inputs show a resting border (V6.3).
-pub fn text_button<'a>(ui: &Ui, text: impl Into<egui::WidgetText>) -> egui::Button<'a> {
-    toggle_text_button(ui, text, false)
-}
-
-/// [`text_button`] that can show a selected state (fill plus the [`control_stroke`] accent outline).
-pub fn toggle_text_button<'a>(ui: &Ui, text: impl Into<egui::WidgetText>, selected: bool) -> egui::Button<'a> {
-    let t = Tokens::get(ui.ctx());
-    let btn = egui::Button::new(text).selected(selected);
-    if selected {
-        btn.fill(t.active_bg).stroke(control_stroke(&t, true, true, false))
-    } else if matches!(t.mode, crate::theme::UiThemeMode::HighContrast) {
-        btn
-    } else {
-        btn.stroke(Stroke::NONE)
-    }
-}
-
-/// Paint canonical §10.6 rest / hover / active / selected / disabled background and outline chrome
-/// for buttons, chips, and toggles; outlines come from [`control_stroke`]. A transparent control
-/// (`base_border: None`) shows no resting outline, even in `HighContrast`.
-pub fn paint_interactive_chrome(ui: &Ui, rect: Rect, tokens: &Tokens, spec: InteractiveChromeSpec) {
-    let bg = if !spec.enabled {
-        spec.base_bg
-    } else if spec.pressed || spec.selected {
-        tokens.active_bg
-    } else if spec.hovered {
-        tokens.hover_bg
-    } else {
-        spec.base_bg
-    };
-    let at_rest = !spec.selected && !spec.hovered && !spec.pressed;
-    let stroke = if spec.base_border.is_none() && at_rest {
-        Stroke::NONE
-    } else {
-        control_stroke(tokens, spec.enabled, spec.selected, spec.hovered || spec.pressed)
-    };
-    if bg != Color32::TRANSPARENT || stroke != Stroke::NONE {
-        ui.painter().rect(rect, spec.radius, bg, stroke, StrokeKind::Inside);
-    }
-}
 
 /// Leading accent bar marking the selected row in a list (the V2.9 selection cue for rows).
 pub fn paint_selection_bar(painter: &egui::Painter, rect: Rect, tokens: &Tokens) {
@@ -473,295 +198,15 @@ pub fn paint_hover_row(ui: &Ui, rect: Rect, radius: CornerRadius, hovered: bool,
     } else {
         return;
     };
-    let stroke =
-        if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { control_stroke(tokens, true, selected, hovered) } else { Stroke::NONE };
+    let stroke = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+        super::ui_kit::control_stroke(tokens, true, selected, hovered)
+    } else {
+        Stroke::NONE
+    };
     ui.painter().rect(rect, radius, bg, stroke, StrokeKind::Inside);
     if selected {
         paint_selection_bar(ui.painter(), rect, tokens);
     }
-}
-
-/// Square icon/symbol button; `selected` draws the active well.
-pub fn icon_button(ui: &mut Ui, symbol: &str, tip: &str, selected: bool, size: f32) -> Response {
-    let (_, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
-    paint_icon_button(ui, resp, symbol, tip, selected)
-}
-
-/// Draw [`icon_button`] onto an existing `resp`.
-pub fn paint_icon_button(ui: &mut Ui, resp: Response, symbol: &str, tip: &str, selected: bool) -> Response {
-    let text = tr_text(ui, tip).into_owned();
-    paint_icon_button_named(ui, resp, symbol, &text, &text, selected)
-}
-
-/// Draw an icon button with explicit screen-reader `name` and hover `tip`.
-pub fn paint_icon_button_named(ui: &mut Ui, resp: Response, symbol: &str, name: &str, tip: &str, selected: bool) -> Response {
-    let t = Tokens::get(ui.ctx());
-    let rect = resp.rect;
-    let size = rect.width();
-    let enabled = ui.is_enabled();
-    paint_interactive_chrome(
-        ui,
-        rect,
-        &t,
-        InteractiveChromeSpec {
-            radius: CornerRadius::same(t.metrics.radius_md),
-            base_bg: Color32::TRANSPARENT,
-            base_border: None,
-            hovered: resp.hovered(),
-            selected,
-            pressed: resp.is_pointer_button_down_on(),
-            enabled,
-        },
-    );
-    let pad = (size * 0.2).round();
-    paint_symbol(ui, symbol, rect.shrink(pad), if selected { t.text_strong } else { t.icon });
-    let accessible_name = name.to_owned();
-    resp.widget_info(move || icon_button_info(enabled, selected, &accessible_name));
-    if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
-}
-
-/// Compact flat text button with fixed `width`.
-pub fn flat_button(ui: &mut Ui, text: &str, width: f32) -> Response {
-    let t = Tokens::get(ui.ctx());
-    let label = tr_text(ui, text).into_owned();
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, t.metrics.min_hit_target_pt), Sense::click());
-    let rect = rect.shrink2(vec2(0.0, 0.5));
-    let r = CornerRadius::same(t.metrics.radius_md);
-    ui.painter().rect_filled(rect, r, t.button_bg);
-    flat_fill(ui, rect, &resp);
-    ui.painter().with_clip_rect(rect).text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        &label,
-        egui::FontId::proportional(t.metrics.font_ui_body_pt),
-        t.text_strong,
-    );
-    let ui_enabled = ui.is_enabled();
-    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, ui_enabled, label.clone()));
-    resp
-}
-
-/// [`flat_button`] expanding horizontally to fit localized labels wider than `min_width`.
-pub fn flat_button_fit(ui: &mut Ui, text: &str, min_width: f32) -> Response {
-    let t = Tokens::get(ui.ctx());
-    let label = tr_text(ui, text).into_owned();
-    let width = flat_button_fit_width(ui, &label, min_width);
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, t.metrics.min_hit_target_pt), Sense::click());
-    let rect = rect.shrink2(vec2(0.0, 0.5));
-    let r = CornerRadius::same(t.metrics.radius_md);
-    ui.painter().rect_filled(rect, r, t.button_bg);
-    flat_fill(ui, rect, &resp);
-    ui.painter().with_clip_rect(rect).text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        &label,
-        egui::FontId::proportional(t.metrics.font_ui_body_pt),
-        t.text_strong,
-    );
-    let ui_enabled = ui.is_enabled();
-    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, ui_enabled, label.clone()));
-    resp
-}
-
-/// Width computed by [`flat_button_fit`] for `text`.
-#[must_use]
-pub fn flat_button_fit_width(ui: &Ui, text: &str, min_width: f32) -> f32 {
-    let t = Tokens::get(ui.ctx());
-    let label = tr_text(ui, text).into_owned();
-    let galley = ui.painter().layout_no_wrap(label, egui::FontId::proportional(t.metrics.font_ui_body_pt), Color32::PLACEHOLDER);
-    (galley.size().x + t.metrics.space_xxl).max(min_width)
-}
-
-/// Split button with primary click area and trailing menu chevron (`(main, arrow)`).
-pub fn split_button(ui: &mut Ui, text: &str, width: f32) -> (Response, Response) {
-    split_button_named(ui, text, "", width)
-}
-
-/// [`split_button`] with explicit tooltip and accessible name `arrow_tip` on the chevron segment.
-pub fn split_button_named(ui: &mut Ui, text: &str, arrow_tip: &str, width: f32) -> (Response, Response) {
-    let t = Tokens::get(ui.ctx());
-    let label = tr_text(ui, text).into_owned();
-    let arrow_label = tr_text(ui, arrow_tip).into_owned();
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
-    let rect = rect.shrink2(vec2(0.0, 0.5));
-    let split = rect.right() - SPLIT_ARROW;
-    let main_rect = Rect::from_min_max(rect.min, pos2(split, rect.bottom()));
-    let arrow_rect = Rect::from_min_max(pos2(split, rect.top()), rect.max);
-    let main = ui.interact(main_rect, ui.scope_id().with((text, "split")), Sense::click());
-    let arrow = ui.interact(arrow_rect, ui.scope_id().with((text, "split-arrow")), Sense::click());
-    ui.painter().rect_filled(rect, CornerRadius::same(t.metrics.radius_md), t.button_bg);
-    flat_fill(ui, main_rect, &main);
-    flat_fill(ui, arrow_rect, &arrow);
-    ui.painter().vline(split, rect.y_range().shrink(5.0), Stroke::new(1.0, t.panel_bg));
-    ui.painter().with_clip_rect(main_rect).text(
-        main_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        &label,
-        egui::FontId::proportional(t.metrics.font_ui_body_pt),
-        t.text_strong,
-    );
-    paint_chevron(ui, Rect::from_center_size(arrow_rect.center(), vec2(12.0, 12.0)), true, t.text_muted);
-    let ui_enabled = ui.is_enabled();
-    main.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, ui_enabled, label.clone()));
-    if arrow_label.is_empty() {
-        return (main, arrow);
-    }
-    let arrow_tip_hover = arrow_label.clone();
-    arrow.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, ui_enabled, arrow_label.clone()));
-    (main, arrow.on_hover_text(arrow_tip_hover))
-}
-
-fn flat_fill(ui: &Ui, rect: Rect, resp: &Response) {
-    let t = Tokens::get(ui.ctx());
-    paint_interactive_chrome(
-        ui,
-        rect,
-        &t,
-        InteractiveChromeSpec {
-            radius: CornerRadius::same(t.metrics.radius_md),
-            base_bg: Color32::TRANSPARENT,
-            base_border: None,
-            hovered: resp.hovered(),
-            selected: false,
-            pressed: resp.is_pointer_button_down_on(),
-            enabled: ui.is_enabled(),
-        },
-    );
-}
-
-/// Width [`primary_button`] and [`secondary_button`] allocate for `text`.
-#[must_use]
-pub fn button_width(ui: &Ui, text: &str) -> f32 {
-    let t = Tokens::get(ui.ctx());
-    let label = tr_text(ui, text).into_owned();
-    let galley = ui.painter().layout_no_wrap(label, egui::FontId::proportional(t.metrics.font_ui_body_pt), Color32::PLACEHOLDER);
-    (galley.size().x + 32.0).max(72.0)
-}
-
-/// Accent call-to-action button (e.g. `OK`, `Run Analysis`).
-pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
-    primary_button_enabled(ui, text, true)
-}
-
-/// [`primary_button`] rendered disabled when `enabled` is `false`.
-pub fn primary_button_enabled(ui: &mut Ui, text: &str, enabled: bool) -> Response {
-    primary_button_sized(ui, text, enabled, 72.0)
-}
-
-pub fn primary_button_width(ui: &mut Ui, text: &str, min_width: f32) -> Response {
-    primary_button_sized(ui, text, true, min_width)
-}
-
-fn primary_button_sized(ui: &mut Ui, text: &str, enabled: bool, min_width: f32) -> Response {
-    let t = Tokens::get(ui.ctx());
-    let label = tr_text(ui, text).into_owned();
-    let fg = if enabled { t.on_accent } else { t.text_disabled };
-    let galley = ui.painter().layout_no_wrap(label.clone(), egui::FontId::proportional(t.metrics.font_ui_body_pt), fg);
-    let w = galley.size().x + 32.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(w.max(min_width), 28.0), if enabled { Sense::click() } else { Sense::hover() });
-    let bg = match (enabled, resp.hovered()) {
-        (false, _) => t.input_bg,
-        (true, true) => t.accent_hover,
-        (true, false) => t.accent_strong,
-    };
-    let radius = CornerRadius::same(t.metrics.radius_md);
-    ui.painter().rect_filled(rect, radius, bg);
-    if !enabled {
-        ui.painter().rect_stroke(rect, radius, Stroke::new(t.metrics.stroke_thin_pt, t.divider), StrokeKind::Inside);
-    }
-    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, fg);
-    let row_enabled = enabled && ui.is_enabled();
-    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, row_enabled, label.clone()));
-    resp
-}
-
-/// Secondary action button (e.g. `Cancel`).
-pub fn secondary_button(ui: &mut Ui, text: &str) -> Response {
-    secondary_button_width_enabled(ui, text, 72.0, true)
-}
-
-/// [`secondary_button`] rendered disabled when `enabled` is `false`.
-pub fn secondary_button_enabled(ui: &mut Ui, text: &str, enabled: bool) -> Response {
-    secondary_button_width_enabled(ui, text, 72.0, enabled)
-}
-
-pub fn secondary_button_width(ui: &mut Ui, text: &str, min_width: f32) -> Response {
-    secondary_button_width_enabled(ui, text, min_width, true)
-}
-
-fn secondary_button_width_enabled(ui: &mut Ui, text: &str, min_width: f32, enabled: bool) -> Response {
-    let t = Tokens::get(ui.ctx());
-    let label = tr_text(ui, text).into_owned();
-    let fg = if enabled { t.text_primary } else { t.text_disabled };
-    let galley = ui.painter().layout_no_wrap(label.clone(), egui::FontId::proportional(t.metrics.font_ui_body_pt), fg);
-    let w = galley.size().x + 32.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(w.max(min_width), 28.0), if enabled { Sense::click() } else { Sense::hover() });
-    paint_interactive_chrome(
-        ui,
-        rect,
-        &t,
-        InteractiveChromeSpec {
-            radius: CornerRadius::same(t.metrics.radius_md),
-            base_bg: if enabled { t.button_bg } else { t.panel_bg },
-            base_border: Some(if enabled { t.button_border } else { t.divider }),
-            hovered: resp.hovered(),
-            selected: false,
-            pressed: resp.is_pointer_button_down_on(),
-            enabled,
-        },
-    );
-    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, fg);
-    let ui_enabled = enabled && ui.is_enabled();
-    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, ui_enabled, label.clone()));
-    resp
-}
-
-/// Toggleable symbol button returning `true` when clicked.
-pub fn toggle_icon(ui: &mut Ui, on_symbol: &str, on: bool, size: f32, tip: &str) -> bool {
-    let t = Tokens::get(ui.ctx());
-    let label = tr_text(ui, tip).into_owned();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
-    if on {
-        paint_symbol(ui, on_symbol, rect.shrink(size * 0.2), if resp.hovered() { t.text_primary } else { t.icon });
-    } else if resp.hovered() {
-        paint_symbol(ui, on_symbol, rect.shrink(size * 0.2), t.text_disabled);
-    }
-    let accessible = label.clone();
-    let ui_enabled = ui.is_enabled();
-    resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, ui_enabled, on, accessible.clone()));
-    resp.on_hover_text(label).clicked()
-}
-
-/// Icon button that disables interaction when `enabled` is `false`.
-pub fn icon_button_enabled(ui: &mut Ui, symbol: &str, tip: &str, selected: bool, enabled: bool, size: f32) -> Response {
-    if enabled {
-        return icon_button(ui, symbol, tip, selected, size);
-    }
-    let t = Tokens::get(ui.ctx());
-    let label = tr_text(ui, tip).into_owned();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    let pad = (size * 0.2).round();
-    paint_symbol(ui, symbol, rect.shrink(pad), t.text_disabled);
-    let accessible = label.clone();
-    resp.widget_info(move || icon_button_info(false, selected, &accessible));
-    if label.is_empty() { resp } else { resp.on_hover_text(label) }
-}
-
-pub fn icon_button_info(enabled: bool, selected: bool, name: &str) -> egui::WidgetInfo {
-    egui::WidgetInfo { selected: selected.then_some(true), ..egui::WidgetInfo::labeled(egui::Role::Button, enabled, name) }
-}
-
-/// Menu row with optional check mark and disabled state.
-pub fn menu_item(ui: &mut Ui, label: &str, enabled: bool, checked: bool) -> bool {
-    let text = tr_text(ui, label).into_owned();
-    menu_item_name(ui, &text, enabled, checked)
-}
-
-/// [`menu_item`] taking a literal untranslated display name.
-pub fn menu_item_name(ui: &mut Ui, label: &str, enabled: bool, checked: bool) -> bool {
-    let t = Tokens::get(ui.ctx());
-    let text = if checked { format!("✓ {label}") } else { format!("   {label}") };
-    ui.add_enabled(enabled, text_button(ui, egui::RichText::new(text).size(t.metrics.font_ui_body_pt)).frame_when_inactive(false)).clicked()
 }
 
 // ============================================================================
@@ -936,24 +381,6 @@ pub fn subheader_name(ui: &mut Ui, text: &str) {
     ui.label(egui::RichText::new(text).font(font).color(t.text_strong));
 }
 
-/// Label rendered with a dotted underline acting as an interactive link button.
-pub fn link_label(ui: &mut Ui, text: &str) -> Response {
-    let t = Tokens::get(ui.ctx());
-    let shown = tr_text(ui, text).into_owned();
-    let galley = ui.painter().layout_no_wrap(shown.clone(), egui::FontId::proportional(t.metrics.font_ui_body_pt), t.text_strong);
-    let (rect, resp) = ui.allocate_exact_size(galley.size() + vec2(0.0, 3.0), Sense::click());
-    let y = rect.top() + galley.size().y + 1.0;
-    ui.painter().galley(rect.min, galley, t.text_strong);
-    let mut x = rect.left();
-    while x < rect.right() - 1.0 {
-        ui.painter().line_segment([pos2(x, y), pos2((x + 1.0).min(rect.right()), y)], Stroke::new(1.0, t.text_muted));
-        x += 2.5;
-    }
-    let ui_enabled = ui.is_enabled();
-    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, ui_enabled, shown.clone()));
-    resp
-}
-
 // ============================================================================
 // Panel Chrome (footers, bordered lists, tab bars, layout/orientation toggles)
 // ============================================================================
@@ -1025,114 +452,6 @@ pub fn bottom_bar(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         ui.spacing_mut().item_spacing.x = 4.0;
         add(ui);
     });
-}
-
-/// Underline tab strip returning the clicked tab index if changed.
-pub fn tab_bar(ui: &mut Ui, tabs: &[&str], current: usize) -> Option<usize> {
-    let translated: Vec<String> = tabs.iter().map(|tab| tr_text(ui, tab).into_owned()).collect();
-    let refs: Vec<&str> = translated.iter().map(String::as_str).collect();
-    tab_bar_names(ui, &refs, current)
-}
-
-/// Underline tab strip taking literal or pre-translated labels without re-querying `i18n::tr_or`.
-pub fn tab_bar_names(ui: &mut Ui, tabs: &[&str], current: usize) -> Option<usize> {
-    let t = Tokens::get(ui.ctx());
-    let m = t.metrics;
-    let mut clicked = None;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = m.space_xl;
-        for (i, tab) in tabs.iter().enumerate() {
-            let sel = i == current;
-            let label = (*tab).to_owned();
-            let galley = ui.painter().layout_no_wrap(label.clone(), egui::FontId::proportional(m.font_ui_body_pt), t.text_primary);
-            let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x, m.min_toolbar_target_pt), Sense::click());
-            let color = if sel || resp.hovered() { t.text_strong } else { t.text_muted };
-            ui.painter().galley(pos2(rect.left(), rect.center().y - galley.size().y / 2.0 - m.space_xxs), galley, color);
-            if sel {
-                ui.painter().rect_filled(
-                    Rect::from_min_max(pos2(rect.left(), rect.bottom() - m.stroke_focus_pt), rect.right_bottom()),
-                    CornerRadius::same(1),
-                    t.accent,
-                );
-            }
-            let ui_enabled = ui.is_enabled();
-            resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Tab, ui_enabled, sel, label.clone()));
-            if resp.clicked() {
-                clicked = Some(i);
-            }
-        }
-    });
-    clicked
-}
-
-/// Vector page-orientation toggle button (`portrait` / `landscape`); returns `true` when clicked.
-pub fn orientation_button(ui: &mut Ui, landscape: bool, selected: bool, tip: &str) -> bool {
-    let t = Tokens::get(ui.ctx());
-    let label = tr_text(ui, tip).into_owned();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
-    paint_hover_row(ui, rect, CornerRadius::same(t.metrics.radius_md), resp.hovered(), selected, &t);
-    let size = if landscape { vec2(16.0, 12.0) } else { vec2(12.0, 16.0) };
-    let page = Rect::from_center_size(rect.center(), size);
-    let color = if selected { t.accent } else { t.icon };
-    let fold = 4.0;
-    let outline =
-        vec![page.left_top(), page.right_top() - vec2(fold, 0.0), page.right_top() + vec2(0.0, fold), page.right_bottom(), page.left_bottom()];
-    let fill = if selected { t.accent } else { Color32::TRANSPARENT };
-    ui.painter().add(egui::Shape::convex_polygon(outline, fill, Stroke::new(1.2, color)));
-    let corner = [page.right_top() - vec2(fold, 0.0), page.right_top() + vec2(-fold, fold), page.right_top() + vec2(0.0, fold)];
-    ui.painter().add(egui::Shape::line(corner.to_vec(), Stroke::new(1.2, if selected { t.panel_bg } else { color })));
-    let accessible = label.clone();
-    let ui_enabled = ui.is_enabled();
-    resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, ui_enabled, selected, accessible.clone()));
-    resp.on_hover_text(label).clicked()
-}
-
-/// Grid arrangement preview button drawing mini panel tiles and flow order.
-pub fn layout_button(ui: &mut Ui, tiles: &[(u8, u8)], selected: bool, tip: &str) -> bool {
-    let t = Tokens::get(ui.ctx());
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
-    let enabled = ui.is_enabled();
-    paint_interactive_chrome(
-        ui,
-        rect,
-        &t,
-        InteractiveChromeSpec {
-            radius: CornerRadius::same(t.metrics.radius_md),
-            base_bg: Color32::TRANSPARENT,
-            base_border: None,
-            hovered: resp.hovered(),
-            selected,
-            pressed: resp.is_pointer_button_down_on(),
-            enabled,
-        },
-    );
-    let color = if !enabled {
-        t.text_disabled
-    } else if selected {
-        t.accent
-    } else {
-        t.icon
-    };
-    let (cols, rows) = tiles.iter().fold((1u8, 1u8), |(c, r), &(x, y)| (c.max(x.saturating_add(1)), r.max(y.saturating_add(1))));
-    let cell = vec2((20.0 / f32::from(cols)).min(10.0), (20.0 / f32::from(rows)).min(10.0));
-    let origin = rect.center() - vec2(f32::from(cols) * cell.x, f32::from(rows) * cell.y) / 2.0;
-    let centre = |&(x, y): &(u8, u8)| origin + vec2((f32::from(x) + 0.5) * cell.x, (f32::from(y) + 0.5) * cell.y);
-    for tile in tiles {
-        ui.painter().rect_filled(Rect::from_center_size(centre(tile), cell - vec2(2.0, 2.0)), 1.0, color.gamma_multiply(0.35));
-    }
-    let path: Vec<Pos2> = tiles.iter().map(centre).collect();
-    if let ([first, ..], [.., from, to]) = (path.as_slice(), path.as_slice()) {
-        let (first, from, to) = (*first, *from, *to);
-        let dir = (to - from).normalized();
-        let side = dir.rot90() * 2.5;
-        let head = vec![to + dir * 1.5, to - dir * 2.5 + side, to - dir * 2.5 - side];
-        ui.painter().circle_filled(first, 1.6, color);
-        ui.painter().add(egui::Shape::line(path, Stroke::new(1.2, color)));
-        ui.painter().add(egui::Shape::convex_polygon(head, color, Stroke::NONE));
-    }
-    let accessible = tip.to_owned();
-    resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, accessible.clone()));
-    resp.on_hover_text(tip).clicked()
 }
 
 pub fn alt_down_in_field(ui: &Ui, field: Rect) -> Option<egui::Id> {
@@ -1374,11 +693,11 @@ fn paint_dropdown_trigger(
     icon_size: f32,
     icon_gap: f32,
 ) {
-    paint_interactive_chrome(
+    super::ui_kit::paint_interactive_chrome(
         ui,
         rect,
         t,
-        InteractiveChromeSpec {
+        super::ui_kit::InteractiveChromeSpec {
             radius: CornerRadius::same(t.metrics.radius_md),
             base_bg: if row_enabled { t.button_bg } else { t.panel_bg },
             base_border: Some(if row_enabled { t.button_border } else { t.divider }),
@@ -1606,11 +925,6 @@ mod tests {
             let _ = super::check(ui, "menu.file.save", true, true);
             let _ = super::check3_tip(ui, "Mixed", None, true, "Tooltip");
             let _ = super::radio(ui, "Option A", true, true);
-            let _ = super::icon_button(ui, "search", "Search", false, 28.0);
-            let _ = super::flat_button_fit(ui, "Analyze", 72.0);
-            let _ = super::split_button_named(ui, "Export", "More formats", 96.0);
-            let _ = super::primary_button_enabled(ui, "Run", true);
-            let _ = super::secondary_button(ui, "Cancel");
             let _ = super::section_toggle(ui, "Details", true);
             super::divider(ui);
             let _ = super::dim_label(ui, "Label");
@@ -1618,10 +932,6 @@ mod tests {
             super::label_row(ui, "Alpha", 64.0, |ui| {
                 let _ = ui.button("0.05");
             });
-            let _ = super::link_label(ui, "Options");
-            let _ = super::tab_bar(ui, &["Data", "Options"], 0);
-            let _ = super::orientation_button(ui, true, true, "Landscape");
-            let _ = super::layout_button(ui, &[(0, 0), (1, 0)], true, "2x1");
             let _ = super::chevron_cell(ui, 24.0);
             let _ = super::dropdown("unit_dropdown", "Tukey HSD").width(140.0).show_ui(ui, |ui| {
                 let _ = ui.selectable_label(true, "Tukey HSD");

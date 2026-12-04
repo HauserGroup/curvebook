@@ -75,7 +75,10 @@ pub fn render_minimal_shell_and_about(
                 for idx in 0..40 {
                     let row_title = if idx == 0 { "CurveBook Workspace Shell" } else { "Sheet Overview Entry" };
                     let row_label = format!("{row_title} #{idx}");
-                    let row_resp = ui.add_enabled(!modal_open, crate::egui_shell::widgets::text_button(ui, &row_label));
+                    let row_resp = ui.add_enabled(
+                        !modal_open,
+                        crate::egui_shell::ui_kit::egui_button(ui, &row_label, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+                    );
                     let wid = format!("toolbar.shell.row_{idx}");
                     meta.record_response(
                         ui,
@@ -648,7 +651,10 @@ fn render_top_about_only_bar(ui: &mut egui::Ui, app: &UiApp, modal_open: bool, m
     let about_label = tr(&app.locale, "menu.help.about");
     egui::Panel::top("egui_shell_minimal_top_bar").show(ui, |ui| {
         ui.horizontal(|ui| {
-            let resp = ui.add_enabled(!modal_open, crate::egui_shell::widgets::text_button(ui, about_label));
+            let resp = ui.add_enabled(
+                !modal_open,
+                crate::egui_shell::ui_kit::egui_button(ui, about_label, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+            );
             meta.record_response(
                 ui,
                 &resp,

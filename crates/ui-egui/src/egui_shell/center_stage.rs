@@ -1174,16 +1174,24 @@ fn render_compact_split_flip_header(
     });
 
     hdr_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |right_ui| {
-        let (_, clicked) = crate::egui_shell::ui_kit::ghost_action_button(
+        let (_, clicked) = crate::egui_shell::ui_kit::ghost_button(
             right_ui,
             tokens,
-            meta,
-            "split.close",
-            "Close",
-            Some("ui.split.toggle"),
-            false,
-            enabled,
-            ZLayer::Workspace,
+            Some(meta),
+            crate::egui_shell::ui_kit::ButtonSpec {
+                widget_id: "split.close",
+                command_id: Some("ui.split.toggle"),
+                enabled,
+                accent_text_when_selected: true,
+                width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
+                    min_w: tokens.metrics.min_hit_target_pt,
+                    max_w: right_ui.available_width().max(tokens.metrics.min_hit_target_pt),
+                    pad_x: tokens.metrics.space_lg,
+                },
+                height: tokens.metrics.min_hit_target_pt,
+                action_rank: Some(crate::menus::ActionRank::Secondary),
+                ..crate::egui_shell::ui_kit::ButtonSpec::new("Close")
+            },
         );
         if clicked {
             intents.push_ui("ui.split.toggle", json!({ "enabled": false }));
@@ -1407,16 +1415,24 @@ fn render_split_pane_header(
                         .with_cue(crate::egui_shell::ui_kit::StatusBadgeCue::Dot),
                 );
                 meta.record_response(&hdr_ui, &pill_resp, inspect_input(brush_wid, "label", &label, None, None, true, ZLayer::Workspace));
-                let (_, clicked) = crate::egui_shell::ui_kit::ghost_action_button(
+                let clear_max_w = hdr_ui.available_width().max(tokens.metrics.min_hit_target_pt);
+                let (_, clicked) = crate::egui_shell::ui_kit::ghost_button(
                     &mut hdr_ui,
                     tokens,
-                    meta,
-                    clear_widget_id,
-                    "×",
-                    None,
-                    false,
-                    enabled,
-                    ZLayer::Workspace,
+                    Some(meta),
+                    crate::egui_shell::ui_kit::ButtonSpec {
+                        widget_id: clear_widget_id,
+                        enabled,
+                        accent_text_when_selected: true,
+                        width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
+                            min_w: tokens.metrics.min_hit_target_pt,
+                            max_w: clear_max_w,
+                            pad_x: tokens.metrics.space_lg,
+                        },
+                        height: tokens.metrics.min_hit_target_pt,
+                        action_rank: Some(crate::menus::ActionRank::Secondary),
+                        ..crate::egui_shell::ui_kit::ButtonSpec::new("×")
+                    },
                 );
                 if clicked {
                     intents.push(UiIntent::ClearBrush);
@@ -1429,16 +1445,24 @@ fn render_split_pane_header(
         hdr_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |right_ui| {
             right_ui.spacing_mut().item_spacing.x = tokens.metrics.space_xs;
             let close_lbl = tr_or_fallback(locale, "w5.split.close", "Close");
-            let (_, close_clicked) = crate::egui_shell::ui_kit::ghost_action_button(
+            let (_, close_clicked) = crate::egui_shell::ui_kit::ghost_button(
                 right_ui,
                 tokens,
-                meta,
-                "split.close",
-                close_lbl,
-                Some("ui.split.toggle"),
-                false,
-                enabled,
-                ZLayer::Workspace,
+                Some(meta),
+                crate::egui_shell::ui_kit::ButtonSpec {
+                    widget_id: "split.close",
+                    command_id: Some("ui.split.toggle"),
+                    enabled,
+                    accent_text_when_selected: true,
+                    width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
+                        min_w: tokens.metrics.min_hit_target_pt,
+                        max_w: right_ui.available_width().max(tokens.metrics.min_hit_target_pt),
+                        pad_x: tokens.metrics.space_lg,
+                    },
+                    height: tokens.metrics.min_hit_target_pt,
+                    action_rank: Some(crate::menus::ActionRank::Secondary),
+                    ..crate::egui_shell::ui_kit::ButtonSpec::new(close_lbl)
+                },
             );
             if close_clicked {
                 intents.push_ui("ui.split.toggle", json!({ "enabled": false }));
@@ -1446,16 +1470,24 @@ fn render_split_pane_header(
 
             let swap_lbl = tr_or_fallback(locale, "w5.split.swap", "Swap");
             let swap_enabled = enabled && sheet_id.is_some() && other_sheet_id.is_some();
-            let (_, swap_clicked) = crate::egui_shell::ui_kit::ghost_action_button(
+            let (_, swap_clicked) = crate::egui_shell::ui_kit::ghost_button(
                 right_ui,
                 tokens,
-                meta,
-                "split.swap",
-                swap_lbl,
-                Some("ui.split.toggle"),
-                false,
-                swap_enabled,
-                ZLayer::Workspace,
+                Some(meta),
+                crate::egui_shell::ui_kit::ButtonSpec {
+                    widget_id: "split.swap",
+                    command_id: Some("ui.split.toggle"),
+                    enabled: swap_enabled,
+                    accent_text_when_selected: true,
+                    width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
+                        min_w: tokens.metrics.min_hit_target_pt,
+                        max_w: right_ui.available_width().max(tokens.metrics.min_hit_target_pt),
+                        pad_x: tokens.metrics.space_lg,
+                    },
+                    height: tokens.metrics.min_hit_target_pt,
+                    action_rank: Some(crate::menus::ActionRank::Secondary),
+                    ..crate::egui_shell::ui_kit::ButtonSpec::new(swap_lbl)
+                },
             );
             if swap_clicked && let (Some(sec), Some(prim)) = (sheet_id, other_sheet_id) {
                 intents.push_ui(
@@ -1689,7 +1721,10 @@ fn render_mv_formula_bar_if_active(
                 intents.push(UiIntent::AcceptFormulaBarCompletion);
             }
 
-            let apply_resp = row.add_enabled(commit_enabled, crate::egui_shell::widgets::text_button(row, RichText::new("Apply").small()));
+            let apply_resp = row.add_enabled(
+                commit_enabled,
+                crate::egui_shell::ui_kit::egui_button(row, RichText::new("Apply").small(), crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+            );
             let mut apply_meta = inspect_input(
                 "formula_bar.commit",
                 "button",
@@ -1705,7 +1740,10 @@ fn render_mv_formula_bar_if_active(
                 intents.push(UiIntent::CommitFormulaBar);
             }
 
-            let cancel_resp = row.add_enabled(enabled, crate::egui_shell::widgets::text_button(row, RichText::new("Cancel").small()));
+            let cancel_resp = row.add_enabled(
+                enabled,
+                crate::egui_shell::ui_kit::egui_button(row, RichText::new("Cancel").small(), crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+            );
             let mut cancel_meta = inspect_input(
                 "formula_bar.cancel",
                 "button",
@@ -1912,8 +1950,11 @@ struct BannerBtnSpec<'a> {
 }
 
 fn render_banner_action_btn(btns: &mut egui::Ui, meta: &mut FrameInspectMeta, spec: BannerBtnSpec<'_>, enabled: bool) -> bool {
-    let resp =
-        btns.add_enabled(enabled, crate::egui_shell::widgets::text_button(btns, RichText::new(spec.label).small()).min_size(vec2(spec.min_w, 22.0)));
+    let resp = btns.add_enabled(
+        enabled,
+        crate::egui_shell::ui_kit::egui_button(btns, RichText::new(spec.label).small(), crate::egui_shell::ui_kit::ButtonRole::Secondary, false)
+            .min_size(vec2(spec.min_w, 22.0)),
+    );
     let entry = inspect_input(spec.widget_id, "button", spec.label, spec.command_id, None, enabled, ZLayer::FloatingOverlay);
     if let Some(rank) = spec.rank {
         meta.record_ranked_response(btns, &resp, entry, rank);
@@ -2435,35 +2476,23 @@ struct NoteEditorBtnSpec<'a> {
 }
 
 fn render_note_editor_btn(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: NoteEditorBtnSpec<'_>) -> bool {
-    super::ui_kit::styled_button(
+    let role = if spec.primary { crate::egui_shell::ui_kit::ButtonRole::Primary } else { crate::egui_shell::ui_kit::ButtonRole::Secondary };
+    super::ui_kit::button(
         ui,
         tokens,
-        meta,
-        super::ui_kit::StyledButtonSpec {
+        Some(meta),
+        role,
+        super::ui_kit::ButtonSpec {
             widget_id: spec.widget_id,
-            role: "button",
-            a11y_role: egui::Role::Button,
-            a11y_selectable: false,
-            label: spec.label,
-            tooltip: None,
             command_id: spec.command_id,
             width: super::ui_kit::ButtonWidth::FitText { min_w: spec.min_w, max_w: 98.0, pad_x: 12.0 },
             height: tokens.metrics.min_hit_target_pt,
             font_size: tokens.metrics.font_ui_small_pt,
-            radius: tokens.metrics.radius_sm,
-            text_align: super::ui_kit::ButtonTextAlign::Center,
-            break_anywhere: false,
-            primary: spec.primary,
-            selected: false,
+            radius: Some(tokens.metrics.radius_sm),
             enabled: spec.enabled,
-            accent_text_when_selected: false,
-            border_override: None,
-            value: None,
             disabled_reason: spec.disabled_reason,
             z_layer: ZLayer::FloatingOverlay,
-            skip_offscreen: false,
-            clip_interact_to_viewport: false,
-            tooltip_mode: super::ui_kit::TooltipMode::Standard,
+            ..super::ui_kit::ButtonSpec::new(spec.label)
         },
     )
     .1
@@ -3161,7 +3190,10 @@ fn render_progress_modal_if_open(ui: &mut egui::Ui, app: &UiApp, views: &mut Egu
                 if snapshot.cancellable {
                     body.add_space(8.0);
                     let cancel_lbl = crate::i18n::tr(app.locale.as_str(), "btn.cancel");
-                    let cancel_resp = body.add_enabled(!snapshot.cancel_requested, crate::egui_shell::widgets::text_button(body, cancel_lbl));
+                    let cancel_resp = body.add_enabled(
+                        !snapshot.cancel_requested,
+                        crate::egui_shell::ui_kit::egui_button(body, cancel_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+                    );
                     meta.record_response(
                         body,
                         &cancel_resp,

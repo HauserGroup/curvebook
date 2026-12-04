@@ -10,7 +10,7 @@ use crate::inspect::ZLayer;
 
 use super::super::form_ctx::FormCtx;
 use super::super::inspect_bridge::{ModalCaptureSpec, finalize_egui_modal_response};
-use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
+use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::helpers::modal_radio_pill;
 use super::state::{TransformModalFrameReport, TransformModalsEguiState};
 
@@ -117,17 +117,27 @@ pub fn render_exclude_with_reason_modal(
         ui.add_space(8.0);
         ui.horizontal(|footer| {
             let cancel_lbl = tr(tokens.locale, "btn.cancel");
-            let cancel_resp = widgets::secondary_button(footer, cancel_lbl);
-            FormCtx::modal(footer, tokens, meta).record_modal(&cancel_resp, "modal.cancel", "button", cancel_lbl, None, true);
-            if cancel_resp.clicked() {
+            let (cancel_resp, cancel_clicked) =
+                crate::egui_shell::ui_kit::secondary_button(footer, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new(cancel_lbl));
+            if let Some(r) = cancel_resp.as_ref() {
+                FormCtx::modal(footer, tokens, meta).record_modal(r, "modal.cancel", "button", cancel_lbl, None, true);
+            }
+            if cancel_clicked {
                 intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
             }
             footer.with_layout(Layout::right_to_left(Align::Center), |rhs| {
                 let ok_lbl = tr(tokens.locale, "btn.ok");
                 let can_ok = !state.exclude_reason_draft.trim().is_empty() && !app.canvas_dialogs.exclude_with_reason.coords.is_empty();
-                let ok_resp = widgets::primary_button_enabled(rhs, ok_lbl, can_ok);
-                FormCtx::modal(rhs, tokens, meta).record_modal(&ok_resp, "modal.ok", "button", ok_lbl, None, can_ok);
-                if ok_resp.clicked() {
+                let (ok_resp, ok_clicked) = crate::egui_shell::ui_kit::primary_button(
+                    rhs,
+                    tokens,
+                    None,
+                    crate::egui_shell::ui_kit::ButtonSpec::new(ok_lbl).with_enabled(can_ok),
+                );
+                if let Some(r) = ok_resp.as_ref() {
+                    FormCtx::modal(rhs, tokens, meta).record_modal(r, "modal.ok", "button", ok_lbl, None, can_ok);
+                }
+                if ok_clicked {
                     intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
                 }
             });

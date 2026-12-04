@@ -31,7 +31,8 @@ pub(super) fn render_prune_rows_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>
     ui.horizontal(|row| {
         row.label("Keep every K rows:");
         let can_dec = every_k > 1;
-        let minus = row.add_enabled(can_dec, crate::egui_shell::widgets::text_button(row, "-"));
+        let minus =
+            row.add_enabled(can_dec, crate::egui_shell::ui_kit::egui_button(row, "-", crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
         FormCtx::modal(row, tokens, meta).record_modal(&minus, "edit.transform.prune.every_k.minus", "button", "-", None, can_dec);
         if minus.clicked() {
             let next_k = every_k.saturating_sub(1).max(1);
@@ -57,7 +58,8 @@ pub(super) fn render_prune_rows_body(ui: &mut Ui, cx: &mut TransformModalCtx<'_>
         }
 
         let can_inc = every_k < 1000;
-        let plus = row.add_enabled(can_inc, crate::egui_shell::widgets::text_button(row, "+"));
+        let plus =
+            row.add_enabled(can_inc, crate::egui_shell::ui_kit::egui_button(row, "+", crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
         FormCtx::modal(row, tokens, meta).record_modal(&plus, "edit.transform.prune.every_k.plus", "button", "+", None, can_inc);
         if plus.clicked() {
             let next_k = (every_k + 1).min(1000);

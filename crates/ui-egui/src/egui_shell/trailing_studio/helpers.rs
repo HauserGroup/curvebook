@@ -65,37 +65,31 @@ pub(super) fn studio_chip_with_shortcut(
         }
         tip
     });
-    let (_, clicked) = crate::egui_shell::ui_kit::styled_button_with_tooltip(
+    let role = if spec.selected { crate::egui_shell::ui_kit::ButtonRole::Toggle } else { crate::egui_shell::ui_kit::ButtonRole::Secondary };
+    let (_, clicked) = crate::egui_shell::ui_kit::button(
         ui,
         tokens,
-        meta,
-        crate::egui_shell::ui_kit::StyledButtonSpec {
+        Some(meta),
+        role,
+        crate::egui_shell::ui_kit::ButtonSpec {
             widget_id: spec.widget_id,
             role: spec.role,
             a11y_role: ak_role,
-            a11y_selectable: false,
-            label: spec.label,
             tooltip: (!spec.tooltip.is_empty()).then_some(spec.tooltip),
             command_id: spec.command_id,
             width: crate::egui_shell::ui_kit::ButtonWidth::FitText { min_w: 24.0_f32.min(spec.max_w), max_w: spec.max_w.max(24.0), pad_x: 14.0 },
             height: SECTION_BTN_H,
-            font_size: tokens.metrics.font_ui_body_pt,
-            radius: tokens.metrics.radius_md,
             text_align: crate::egui_shell::ui_kit::ButtonTextAlign::Left(7.0),
             break_anywhere: true,
-            primary: false,
             selected: spec.selected,
             enabled: spec.enabled,
-            accent_text_when_selected: false,
             border_override: spec.border_override,
             value: Some(json!({ "selected": spec.selected })),
             disabled_reason: spec.disabled_reason,
-            z_layer: ZLayer::Workspace,
-            skip_offscreen: true,
             clip_interact_to_viewport: true,
-            tooltip_mode: crate::egui_shell::ui_kit::TooltipMode::Standard,
+            tooltip_override: tip_override,
+            ..crate::egui_shell::ui_kit::ButtonSpec::new(spec.label)
         },
-        tip_override,
     );
     clicked && !(spec.pick_one && spec.selected)
 }
@@ -151,37 +145,33 @@ pub(super) fn studio_sized_button_with_shortcut(
         }
         tip
     });
-    let (_, clicked) = crate::egui_shell::ui_kit::styled_button_with_tooltip(
+    let role = if spec.primary {
+        crate::egui_shell::ui_kit::ButtonRole::Primary
+    } else if spec.selected {
+        crate::egui_shell::ui_kit::ButtonRole::Toggle
+    } else {
+        crate::egui_shell::ui_kit::ButtonRole::Secondary
+    };
+    let (_, clicked) = crate::egui_shell::ui_kit::button(
         ui,
         tokens,
-        meta,
-        crate::egui_shell::ui_kit::StyledButtonSpec {
+        Some(meta),
+        role,
+        crate::egui_shell::ui_kit::ButtonSpec {
             widget_id: spec.widget_id,
-            role: "button",
-            a11y_role: egui::Role::Button,
-            a11y_selectable: false,
-            label: spec.label,
             tooltip: (!spec.tooltip.is_empty()).then_some(spec.tooltip),
             command_id: spec.command_id,
             width: crate::egui_shell::ui_kit::ButtonWidth::Fixed(width.max(48.0)),
             height: SECTION_BTN_H,
-            font_size: tokens.metrics.font_ui_body_pt,
-            radius: tokens.metrics.radius_md,
-            text_align: crate::egui_shell::ui_kit::ButtonTextAlign::Center,
             break_anywhere: true,
-            primary: spec.primary,
             selected: spec.selected,
             enabled: spec.enabled,
-            accent_text_when_selected: false,
-            border_override: None,
             value: Some(json!({ "selected": spec.selected })),
             disabled_reason: spec.disabled_reason,
-            z_layer: ZLayer::Workspace,
-            skip_offscreen: true,
             clip_interact_to_viewport: true,
-            tooltip_mode: crate::egui_shell::ui_kit::TooltipMode::Standard,
+            tooltip_override: tip_override,
+            ..crate::egui_shell::ui_kit::ButtonSpec::new(spec.label)
         },
-        tip_override,
     );
     clicked && !(spec.pick_one && spec.selected)
 }
@@ -566,7 +556,7 @@ pub(super) fn studio_series_chip(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut 
         } else {
             tokens.button_bg
         };
-        let stroke = crate::egui_shell::widgets::control_stroke(tokens, spec.enabled, spec.selected, resp.hovered());
+        let stroke = crate::egui_shell::ui_kit::control_stroke(tokens, spec.enabled, spec.selected, resp.hovered());
         let r = egui::CornerRadius::same(m.radius_md);
         ui.painter().rect(rect, r, fill, stroke, StrokeKind::Inside);
 
@@ -674,7 +664,7 @@ pub(super) fn studio_palette_card(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut
         } else {
             tokens.button_bg
         };
-        let stroke = crate::egui_shell::widgets::control_stroke(tokens, spec.enabled, spec.selected, resp.hovered());
+        let stroke = crate::egui_shell::ui_kit::control_stroke(tokens, spec.enabled, spec.selected, resp.hovered());
         let r = egui::CornerRadius::same(m.radius_md);
         ui.painter().rect(rect, r, fill, stroke, StrokeKind::Inside);
 

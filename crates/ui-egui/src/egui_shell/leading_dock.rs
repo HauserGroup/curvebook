@@ -599,11 +599,11 @@ fn render_rail_icon_button(ui: &mut egui::Ui, app: &UiApp, spec: RailIconButtonS
     let RailIconButtonSpec { widget_id, icon, tooltip, command_id, selected, enabled } = spec;
     let rail_btn_sz = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::splat(rail_btn_sz), if enabled { Sense::click() } else { Sense::hover() });
-    super::widgets::paint_interactive_chrome(
+    super::ui_kit::paint_interactive_chrome(
         ui,
         rect,
         tokens,
-        super::widgets::InteractiveChromeSpec {
+        super::ui_kit::InteractiveChromeSpec {
             radius: CornerRadius::same(tokens.metrics.radius_md),
             base_bg: tokens.surface_bg,
             base_border: Some(tokens.border),
@@ -2660,35 +2660,21 @@ fn render_compact_chip(ui: &mut egui::Ui, spec: CompactChipSpec<'_>, tokens: &To
 }
 
 fn render_compact_chip_height(ui: &mut egui::Ui, spec: CompactChipSpec<'_>, height: f32, tokens: &Tokens, meta: &mut FrameInspectMeta) -> Response {
-    super::ui_kit::styled_button(
+    super::ui_kit::toggle_button(
         ui,
         tokens,
-        meta,
-        super::ui_kit::StyledButtonSpec {
+        Some(meta),
+        super::ui_kit::ButtonSpec {
             widget_id: spec.widget_id,
-            role: "button",
-            a11y_role: egui::Role::Button,
             a11y_selectable: true,
-            label: spec.label,
-            tooltip: None,
-            command_id: None,
             width: super::ui_kit::ButtonWidth::Fixed(spec.max_w.max(20.0)),
             height,
             font_size: tokens.metrics.font_ui_small_pt,
-            radius: tokens.metrics.radius_md,
-            text_align: super::ui_kit::ButtonTextAlign::Center,
-            break_anywhere: false,
-            primary: false,
             selected: spec.selected,
             enabled: spec.enabled,
             accent_text_when_selected: true,
-            border_override: None,
             value: Some(json!({ "selected": spec.selected })),
-            disabled_reason: None,
-            z_layer: ZLayer::Workspace,
-            skip_offscreen: false,
-            clip_interact_to_viewport: false,
-            tooltip_mode: super::ui_kit::TooltipMode::Standard,
+            ..super::ui_kit::ButtonSpec::new(spec.label)
         },
     )
     .0

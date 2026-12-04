@@ -447,7 +447,10 @@ fn render_source_xlsx_controls(
             dirty = true;
         }
         let load_enabled = external_paths_allowed && !wiz.file_path.trim().is_empty();
-        let load_btn = row.add_enabled(load_enabled, crate::egui_shell::widgets::text_button(row, "Load Sheets"));
+        let load_btn = row.add_enabled(
+            load_enabled,
+            crate::egui_shell::ui_kit::egui_button(row, "Load Sheets", crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+        );
         FormCtx::modal(row, tokens, meta).record_modal(&load_btn, "import_wizard.xlsx.load_path", "button", "Load Sheets", None, load_enabled);
         if load_btn.clicked() && load_enabled {
             validate_and_load_xlsx_path(wiz, path_policy);
@@ -544,7 +547,10 @@ fn render_source_xlsx_controls(
         let count = wiz.xlsx_sheets.len();
         let selected_count = wiz.xlsx_sheets.iter().filter(|s| s.selected).count();
         row.label(RichText::new(format!("Worksheets ({selected_count}/{count} selected):")).strong());
-        let all_btn = row.add_enabled(count > 0, crate::egui_shell::widgets::text_button(row, "Select All"));
+        let all_btn = row.add_enabled(
+            count > 0,
+            crate::egui_shell::ui_kit::egui_button(row, "Select All", crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+        );
         FormCtx::modal(row, tokens, meta).record_modal(&all_btn, "import_wizard.xlsx.select_all", "button", "Select All Worksheets", None, count > 0);
         if all_btn.clicked() && count > 0 {
             for s in &mut wiz.xlsx_sheets {
@@ -552,7 +558,10 @@ fn render_source_xlsx_controls(
             }
             dirty = true;
         }
-        let none_btn = row.add_enabled(count > 0, crate::egui_shell::widgets::text_button(row, "Select None"));
+        let none_btn = row.add_enabled(
+            count > 0,
+            crate::egui_shell::ui_kit::egui_button(row, "Select None", crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+        );
         FormCtx::modal(row, tokens, meta).record_modal(
             &none_btn,
             "import_wizard.xlsx.select_none",
@@ -1117,17 +1126,23 @@ fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_>) {
 
     ui.add_space(8.0);
     ui.horizontal(|row| {
-        let reset_r = widgets::secondary_button(row, "Reset Defaults");
-        FormCtx::modal(row, tokens, meta).record_modal(&reset_r, "import_paste.btn.reset_defaults", "button", "Reset Defaults", None, true);
-        if reset_r.clicked() {
+        let (reset_r, reset_clicked) =
+            crate::egui_shell::ui_kit::secondary_button(row, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new("Reset Defaults"));
+        if let Some(r) = reset_r.as_ref() {
+            FormCtx::modal(row, tokens, meta).record_modal(r, "import_paste.btn.reset_defaults", "button", "Reset Defaults", None, true);
+        }
+        if reset_clicked {
             reset_wizard_defaults(state, &mut cx.wiz);
             cx.wiz_dirty = true;
             return;
         }
         let save_lbl = if state.preset_saved_feedback { "Preset Saved" } else { "Save Preset" };
-        let save_r = widgets::secondary_button(row, save_lbl);
-        FormCtx::modal(row, tokens, meta).record_modal(&save_r, "import_paste.btn.save_default", "button", save_lbl, None, true);
-        if save_r.clicked() {
+        let (save_r, save_clicked) =
+            crate::egui_shell::ui_kit::secondary_button(row, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new(save_lbl));
+        if let Some(r) = save_r.as_ref() {
+            FormCtx::modal(row, tokens, meta).record_modal(r, "import_paste.btn.save_default", "button", save_lbl, None, true);
+        }
+        if save_clicked {
             save_wizard_preset(state, &cx.wiz);
         } else if state.saved_preset.is_some() {
             row.label(RichText::new("Preset active").size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));

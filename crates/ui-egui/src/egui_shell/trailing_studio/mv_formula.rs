@@ -469,8 +469,17 @@ pub(super) fn render_mv_formula_studio(
     let creating_new_col = active_col == col_count;
 
     ui.add_space(4.0);
-    let sub_tabs = [tr(locale, "mv.editor_btn"), tr(locale, "inspector.mv.role_and_levels")];
-    if let Some(next_sub) = widgets::tab_bar_names(ui, &sub_tabs, state.mv_sub_tab) {
+    let tab_specs = [
+        crate::egui_shell::ui_kit::UnderlineTabSpec { widget_id: "inspector.mv.sub_tab.formula", label: tr(locale, "mv.editor_btn"), tooltip: None },
+        crate::egui_shell::ui_kit::UnderlineTabSpec {
+            widget_id: "inspector.mv.sub_tab.roles",
+            label: tr(locale, "inspector.mv.role_and_levels"),
+            tooltip: None,
+        },
+    ];
+    if let Some(next_sub) =
+        crate::egui_shell::ui_kit::underline_tab_bar(ui, tokens, meta, &tab_specs, state.mv_sub_tab, crate::inspect::ZLayer::Workspace)
+    {
         state.mv_sub_tab = next_sub;
     }
     ui.add_space(4.0);

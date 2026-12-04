@@ -188,17 +188,17 @@ Then land the wording below and add a **Known deviations** row for every new rul
 - [x] **`clean-room.md`:** permissively licensed icon sets are allowed as tracked assets; icons imitating a competitor's product artwork are not.
 
 ### R29.5 One button family (refactor, no visual change)
-Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.4`](#r294-design-rules-for-a-calm-tidy-desktop-docs-only) · Gate: none · Est. note: 10–16 h
+Owner: jsture · Status: done · Was: desktop look review 2026-12-04 · Depends on: [`R29.4`](#r294-design-rules-for-a-calm-tidy-desktop-docs-only) · Gate: none · Est. note: 10–16 h
 
 **Why.** Button, chip and switch styles are split between the legacy `egui_shell/widgets.rs` helpers and the token-driven `ui_kit`. That gives six or more button looks and two switches, plus a private toolbar painter (`chrome_button_fitted_with_rank` in `top_chrome.rs`). Fill and border policy cannot change in one place until each role has one builder. This item changes no pixels, so the next one can be a token change.
 
 **Files:** `crates/ui-egui/src/egui_shell/{widgets.rs,top_chrome.rs}`, `crates/ui-egui/src/egui_shell/ui_kit/{mod.rs,controls.rs}`, and their call sites.
 
-- [ ] Map every button, chip, toggle and switch helper to one §7 role: primary, ghost, secondary, toggle, swatch or card picker, switch, segmented, or link. Route each through a single `ui_kit` builder per role, and delete the superseded helpers rather than wrapping them (AGENTS anti-bloat rule).
-- [ ] Keep one switch (`ui_kit::switch_row`) and delete `widgets::switch` once its callers have moved.
-- [ ] Draw toolbar actions through the same ghost and primary builders, with rank and fitting kept in `top_bar_fit`.
-- [ ] Prove there is no visual change: the specimen images and the `verify_egui_frame_parity` shell suites are unchanged.
-- [ ] Delete deviation row **D12** (`design-language.md` §13).
+- [x] Map every button, chip, toggle and switch helper to one §7 role: primary, ghost, secondary, toggle, swatch or card picker, switch, segmented, or link. Route each through a single `ui_kit` builder per role, and delete the superseded helpers rather than wrapping them (AGENTS anti-bloat rule).
+- [x] Keep one switch (`ui_kit::switch_row`) and delete `widgets::switch` once its callers have moved.
+- [x] Draw toolbar actions through the same ghost and primary builders, with rank and fitting kept in `top_bar_fit`.
+- [x] Prove there is no visual change: the specimen images and the `verify_egui_frame_parity` shell suites are unchanged.
+- [x] Delete deviation row **D12** (`design-language.md` §13).
 
 ### R29.6 Lighter surfaces and no resting fills (one PR)
 Owner: open · Status: todo · Was: desktop look review 2026-12-04 · Depends on: [`R29.5`](#r295-one-button-family-refactor-no-visual-change), [`R29.15`](#r2915-three-platform-renders-for-every-visual-change) · Gate: none · Est. note: 14–22 h

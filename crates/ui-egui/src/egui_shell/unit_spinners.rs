@@ -499,7 +499,7 @@ fn render_scrub_unit_badge(
             u_rect,
             r_md,
             u_bg,
-            super::widgets::control_stroke(tokens, cfg.enabled, false, unit_btn.hovered()),
+            super::ui_kit::control_stroke(tokens, cfg.enabled, false, unit_btn.hovered()),
             egui::StrokeKind::Inside,
         );
         ui.painter().text(

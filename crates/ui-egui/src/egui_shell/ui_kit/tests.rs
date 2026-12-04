@@ -43,35 +43,20 @@ fn da_05_01_disabled_styled_button_and_choice_row_show_standard_tooltip_with_hov
         let mut out = ctx.run_ui(raw, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 let mut meta = FrameInspectMeta::new();
-                let (resp, clicked) = styled_button(
+                let (resp, clicked) = secondary_button(
                     ui,
                     &tokens,
-                    &mut meta,
-                    StyledButtonSpec {
+                    Some(&mut meta),
+                    ButtonSpec {
                         widget_id: "test.disabled_btn",
-                        role: "button",
-                        a11y_role: Role::Button,
-                        a11y_selectable: false,
-                        label: "Run Analysis",
-                        tooltip: None,
-                        command_id: None,
                         width: ButtonWidth::Fixed(120.0),
                         height: 24.0,
                         font_size: 12.0,
-                        radius: 4,
-                        text_align: ButtonTextAlign::Center,
-                        break_anywhere: false,
-                        primary: false,
-                        selected: false,
+                        radius: Some(4),
                         enabled: false,
-                        accent_text_when_selected: false,
-                        border_override: None,
-                        value: None,
                         disabled_reason: Some("Frozen datasheet cannot be modified"),
                         z_layer: ZLayer::ModalDialog,
-                        skip_offscreen: false,
-                        clip_interact_to_viewport: false,
-                        tooltip_mode: TooltipMode::Standard,
+                        ..ButtonSpec::new("Run Analysis")
                     },
                 );
                 let resp = resp.expect("styled_button response");
@@ -145,68 +130,34 @@ fn da_05_07_fit_text_respects_narrow_max_w_below_min_w() {
     let mut out = ctx.run_ui(raw, |ui| {
         egui::CentralPanel::default().show(ui, |ui| {
             let mut meta = FrameInspectMeta::new();
-            let (r1, _) = styled_button(
+            let (r1, _) = secondary_button(
                 ui,
                 &tokens,
-                &mut meta,
-                StyledButtonSpec {
+                Some(&mut meta),
+                ButtonSpec {
                     widget_id: "test.fit_narrow",
-                    role: "button",
-                    a11y_role: Role::Button,
-                    a11y_selectable: false,
-                    label: "Very Long Action Button Label",
-                    tooltip: None,
-                    command_id: None,
                     width: ButtonWidth::FitText { min_w: 96.0, max_w: 44.0, pad_x: 16.0 },
                     height: 24.0,
                     font_size: 12.0,
-                    radius: 4,
-                    text_align: ButtonTextAlign::Center,
-                    break_anywhere: false,
-                    primary: false,
-                    selected: false,
-                    enabled: true,
-                    accent_text_when_selected: false,
-                    border_override: None,
-                    value: None,
-                    disabled_reason: None,
+                    radius: Some(4),
                     z_layer: ZLayer::ModalDialog,
-                    skip_offscreen: false,
-                    clip_interact_to_viewport: false,
-                    tooltip_mode: TooltipMode::Standard,
+                    ..ButtonSpec::new("Very Long Action Button Label")
                 },
             );
             narrow_w = r1.expect("r1").rect.width();
 
-            let (r2, _) = styled_button(
+            let (r2, _) = secondary_button(
                 ui,
                 &tokens,
-                &mut meta,
-                StyledButtonSpec {
+                Some(&mut meta),
+                ButtonSpec {
                     widget_id: "test.fit_tiny",
-                    role: "button",
-                    a11y_role: Role::Button,
-                    a11y_selectable: false,
-                    label: "OK",
-                    tooltip: None,
-                    command_id: None,
                     width: ButtonWidth::FitText { min_w: 66.0, max_w: 4.0, pad_x: 16.0 },
                     height: 24.0,
                     font_size: 12.0,
-                    radius: 4,
-                    text_align: ButtonTextAlign::Center,
-                    break_anywhere: false,
-                    primary: false,
-                    selected: false,
-                    enabled: true,
-                    accent_text_when_selected: false,
-                    border_override: None,
-                    value: None,
-                    disabled_reason: None,
+                    radius: Some(4),
                     z_layer: ZLayer::ModalDialog,
-                    skip_offscreen: false,
-                    clip_interact_to_viewport: false,
-                    tooltip_mode: TooltipMode::Standard,
+                    ..ButtonSpec::new("OK")
                 },
             );
             tiny_w = r2.expect("r2").rect.width();
@@ -345,42 +296,28 @@ fn r20_21_show_tooltip_bands_450ms_delay_immediate_dismiss_and_no_echo_invariant
                 egui::CentralPanel::default().show(ui, |ui| {
                     let mut meta = FrameInspectMeta::new();
                     meta.begin_pass(ui.ctx());
-                    let (r_cmd, _) = styled_button_with_tooltip(
+                    let (r_cmd, _) = secondary_button(
                         ui,
                         &tokens,
-                        &mut meta,
-                        StyledButtonSpec {
+                        Some(&mut meta),
+                        ButtonSpec {
                             widget_id: "test.cmd",
-                            role: "button",
-                            a11y_role: Role::Button,
-                            a11y_selectable: false,
-                            label: "Analyze",
-                            tooltip: None,
                             command_id: Some("ui.analyze.open"),
                             width: ButtonWidth::Fixed(100.0),
                             height: 26.0,
                             font_size: 12.0,
-                            radius: 4,
-                            text_align: ButtonTextAlign::Center,
-                            break_anywhere: false,
-                            primary: false,
-                            selected: false,
+                            radius: Some(4),
                             enabled: false,
-                            accent_text_when_selected: false,
-                            border_override: None,
-                            value: None,
                             disabled_reason: Some("Create a Data table first"),
                             z_layer: ZLayer::Workspace,
-                            skip_offscreen: false,
-                            clip_interact_to_viewport: false,
-                            tooltip_mode: TooltipMode::Standard,
+                            tooltip_override: Some(
+                                TooltipSpec::new("Analyze")
+                                    .with_shortcut("⌘⇧A")
+                                    .with_summary("Run statistical fit or test")
+                                    .with_disabled_reason("Create a Data table first"),
+                            ),
+                            ..ButtonSpec::new("Analyze")
                         },
-                        Some(
-                            TooltipSpec::new("Analyze")
-                                .with_shortcut("⌘⇧A")
-                                .with_summary("Run statistical fit or test")
-                                .with_disabled_reason("Create a Data table first"),
-                        ),
                     );
                     b_rect = r_cmd.expect("cmd btn").rect;
 
@@ -791,5 +728,89 @@ fn status_badge_renders_all_tones_and_cues_across_themes() {
         for (label, _, _) in tones {
             assert!(texts.iter().any(|t| t == label), "{mode:?}: missing status_badge text `{label}` in {texts:?}");
         }
+    }
+}
+
+#[test]
+fn button_family_roles_render_and_honor_control_stroke_invariants() {
+    for mode in [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast] {
+        let tokens = Tokens::for_mode(mode);
+        let is_hc = matches!(mode, UiThemeMode::HighContrast);
+        // Resting secondary stroke is hidden outside HighContrast, and selected toggles get accent.
+        assert_eq!(
+            control_stroke(&tokens, true, false, false),
+            if is_hc { Stroke::new(tokens.metrics.stroke_thin_pt, tokens.button_border) } else { Stroke::NONE }
+        );
+        assert_eq!(control_stroke(&tokens, true, true, false), Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent));
+
+        let ctx = egui::Context::default();
+        tokens.apply_to_ctx(&ctx);
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0))), ..Default::default() };
+        let mut output = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let mut meta = FrameInspectMeta::new();
+                for (role_fn, wid, lbl, sel) in [
+                    (
+                        primary_button as fn(&mut Ui, &Tokens, Option<&mut FrameInspectMeta>, ButtonSpec<'_>) -> (Option<Response>, bool),
+                        "r.primary",
+                        "Run",
+                        false,
+                    ),
+                    (ghost_button, "r.ghost", "Filter", false),
+                    (secondary_button, "r.secondary", "Cancel", false),
+                    (toggle_button, "r.toggle", "Residuals", true),
+                    (picker_button, "r.picker", "Card", true),
+                ] {
+                    let (resp, _) = role_fn(ui, &tokens, Some(&mut meta), ButtonSpec::new(lbl).with_widget_id(wid).with_selected(sel));
+                    assert!(resp.is_some(), "{mode:?} {wid} should render");
+                    if let Some(r) = resp {
+                        assert!(r.rect.width() > 0.0 && r.rect.height() >= 24.0, "{mode:?} {wid} rect={:?}", r.rect);
+                    }
+                }
+                let eb = ui.add(egui_button(ui, "Quick", ButtonRole::Secondary, false));
+                assert!(eb.rect.width() > 0.0);
+                let ib = icon_button(ui, "search", "Search", false, 28.0);
+                assert!(ib.rect.width() >= 28.0);
+                let _ = orientation_button(ui, true, true, "Landscape");
+                let _ = layout_button(ui, &[(0, 0), (1, 0)], true, "2x1");
+                let _ = segmented_control(
+                    ui,
+                    &tokens,
+                    &mut meta,
+                    &[SegmentedOption { widget_id: "s.a", label: "A", tooltip: None, value: None }],
+                    0,
+                    true,
+                    ZLayer::Workspace,
+                );
+                let _ = underline_tab_bar(
+                    ui,
+                    &tokens,
+                    &mut meta,
+                    &[UnderlineTabSpec { widget_id: "t.a", label: "Data", tooltip: None }],
+                    0,
+                    ZLayer::Workspace,
+                );
+                let _ = link_button(ui, &tokens, &mut meta, LinkButtonSpec::new("l.a", "Options", ZLayer::Workspace));
+                let _ = switch_row(
+                    ui,
+                    &tokens,
+                    &mut meta,
+                    controls::SwitchRowSpec {
+                        widget_id: "s.row",
+                        label: "Auto-update",
+                        checked: true,
+                        enabled: true,
+                        disabled_reason: None,
+                        tooltip: None,
+                        font_size: tokens.metrics.font_ui_body_pt,
+                        row_height: tokens.metrics.min_hit_target_pt,
+                        z_layer: ZLayer::Workspace,
+                        value: json!(true),
+                        tooltip_mode: TooltipMode::Standard,
+                    },
+                );
+            });
+        });
+        output.textures_delta.clear();
     }
 }

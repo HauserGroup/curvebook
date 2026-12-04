@@ -14,9 +14,49 @@ use crate::dialogs_canvas::{AssumptionDiagnosticBanner, ResultSheetViewState, bu
 use crate::egui_shell::sheet_find_bar::ResultFindMatchKind;
 use crate::egui_shell::ui_kit::{
     ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, StatusBadgeCue, StatusBadgeSpec, StatusBadgeTone, TooltipSpec,
-    action_menu_popup, ghost_action_button, paint_dashed_rect_stroke, paint_status_badge_in_rect, show_tooltip, show_tooltip_for_control,
+    action_menu_popup, egui_button, ghost_button, paint_dashed_rect_stroke, paint_status_badge_in_rect, show_tooltip, show_tooltip_for_control,
     status_badge, underline_tab_button,
 };
+
+#[allow(clippy::too_many_arguments)]
+fn ghost_action_button(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    widget_id: &str,
+    label: &str,
+    command_id: Option<&str>,
+    selected: bool,
+    enabled: bool,
+    z_layer: ZLayer,
+) -> (egui::Response, bool) {
+    let m = tokens.metrics;
+    let (resp, clicked) = ghost_button(
+        ui,
+        tokens,
+        Some(meta),
+        super::ui_kit::ButtonSpec {
+            widget_id,
+            command_id,
+            selected,
+            enabled,
+            accent_text_when_selected: true,
+            a11y_selectable: selected,
+            value: selected.then(|| json!({ "selected": true })),
+            width: super::ui_kit::ButtonWidth::FitText {
+                min_w: m.min_hit_target_pt,
+                max_w: ui.available_width().max(m.min_hit_target_pt),
+                pad_x: m.space_lg,
+            },
+            height: m.min_hit_target_pt,
+            z_layer,
+            action_rank: Some(crate::menus::ActionRank::Secondary),
+            ..super::ui_kit::ButtonSpec::new(label)
+        },
+    );
+    let resp = resp.unwrap_or_else(|| ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover()));
+    (resp, clicked)
+}
 use crate::egui_shell::{ExcludedCellCountCache, FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::i18n::tr_or_fallback;
 use crate::inspect::ZLayer;
@@ -2219,7 +2259,7 @@ fn render_imported_result_banner(
             lbl.on_hover_text(&msg);
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let btn = ui.add_enabled(enabled, crate::egui_shell::widgets::text_button(ui, RichText::new(btn_lbl).small()));
+                let btn = ui.add_enabled(enabled, egui_button(ui, RichText::new(btn_lbl).small(), super::ui_kit::ButtonRole::Secondary, false));
                 meta.record_response(
                     ui,
                     &btn,
@@ -3606,7 +3646,7 @@ fn render_failed_result_banner(
 
     bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |btns| {
         let edit_lbl = tr(tokens.locale, "results.edit_params");
-        let edit_btn = btns.add_enabled(enabled, crate::egui_shell::widgets::text_button(btns, RichText::new(edit_lbl).small()));
+        let edit_btn = btns.add_enabled(enabled, egui_button(btns, RichText::new(edit_lbl).small(), super::ui_kit::ButtonRole::Secondary, false));
         meta.record_response(
             btns,
             &edit_btn,
@@ -3627,7 +3667,7 @@ fn render_failed_result_banner(
             intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str() }));
         }
         let copy_lbl = tr(tokens.locale, "results.methods_copy");
-        let copy_btn = btns.add_enabled(enabled, crate::egui_shell::widgets::text_button(btns, RichText::new(copy_lbl).small()));
+        let copy_btn = btns.add_enabled(enabled, egui_button(btns, RichText::new(copy_lbl).small(), super::ui_kit::ButtonRole::Secondary, false));
         meta.record_response(
             btns,
             &copy_btn,
@@ -3683,7 +3723,7 @@ fn render_empty_or_failed_result_body(
                     },
                 );
                 let copy_lbl = tr(tokens.locale, "results.methods_copy");
-                let copy_btn = ui.add_enabled(enabled, crate::egui_shell::widgets::text_button(ui, copy_lbl));
+                let copy_btn = ui.add_enabled(enabled, egui_button(ui, copy_lbl, super::ui_kit::ButtonRole::Secondary, false));
                 meta.record_response(
                     ui,
                     &copy_btn,
@@ -3704,7 +3744,7 @@ fn render_empty_or_failed_result_body(
                     ui.ctx().copy_text(fail_msg);
                 }
                 let edit_lbl = tr(tokens.locale, "results.edit_params");
-                let btn = ui.add_enabled(enabled, crate::egui_shell::widgets::text_button(ui, edit_lbl));
+                let btn = ui.add_enabled(enabled, egui_button(ui, edit_lbl, super::ui_kit::ButtonRole::Secondary, false));
                 meta.record_response(
                     ui,
                     &btn,

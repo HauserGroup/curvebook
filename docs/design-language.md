@@ -171,7 +171,7 @@ Single-line controls centre their text on the control's own height, by cap heigh
 
 ## 7. Standard controls and states
 
-Each interactive role has one recognisable look (Gestalt *similarity*) and one `ui_kit` builder. Never hand-draw a control a builder already covers. **Deviation:** §13 D12 (several builders per role remain) and D13 (tooltips and the data-grid header).
+Each interactive role has one recognisable look (Gestalt *similarity*) and one `ui_kit` builder. Never hand-draw a control a builder already covers. **Deviation:** §13 D13 (tooltips and the data-grid header).
 
 | Role | Look | Rules |
 |---|---|---|
@@ -181,8 +181,8 @@ Each interactive role has one recognisable look (Gestalt *similarity*) and one `
 | **Segmented control** | Shared `surface_recessed` track; equal-width segments; active segment raised on `surface_card` | Pick one of ≤ 4 short text options (V7.4). Never mixes icons with text, or actions with state. |
 | **Underline tabs** | Full-word labels; `2 pt` accent underline on the active tab | Inspector sections and multi-tab results. Never abbreviated (`Leg`, `Annot`). |
 | **List row** | No fill at rest; `hover_bg` on hover; selected: `active_bg` plus a leading accent bar | Navigator, Family pane, menus, and pickers (`widgets::paint_hover_row`). |
-| **Swatch or card picker** | No fill at rest, because the thumbnail is the content; `hover_bg` on hover; selected: `active_bg` plus a `1 pt` accent outline (`widgets::control_stroke`) | Pick one visual item (palette, grid layout, graph type) (V7.4). |
-| **Toggle button** | Ghost at rest; selected: `active_bg` plus a `1 pt` accent outline (`widgets::control_stroke`), and the fill-weight icon (V8.7) | On/off in toolbar or footer (V7.4). |
+| **Swatch or card picker** | No fill at rest, because the thumbnail is the content; `hover_bg` on hover; selected: `active_bg` plus a `1 pt` accent outline (`ui_kit::control_stroke`) | Pick one visual item (palette, grid layout, graph type) (V7.4). |
+| **Toggle button** | Ghost at rest; selected: `active_bg` plus a `1 pt` accent outline (`ui_kit::control_stroke`), and the fill-weight icon (V8.7) | On/off in toolbar or footer (V7.4). |
 | **Toolbar action** | Ghost (V3.6); a `20 pt` icon above a **Small** label that wraps to at most two lines (V5.7); at least `28 pt` wide; groups separated by `space_lg` and a `1 pt` `divider` hairline. The action card is a fixed `60 pt` tall: `3 pt` padding, the `20 pt` icon, a `2 pt` gap, two `16 pt` label lines, and `3 pt` padding. It sits on a `space_xs` (`4 pt`) backdrop margin above and below. | Every contextual action in the action strip (V4.8). Icon-only (`16 pt`) only for universal anchors (**Undo**, **Redo**, **Search**, **Split**, dock rails), with a tooltip (V8.4). When the strip runs out of room, any inline gallery shrinks first, then action labels drop (icon only, with tooltip), and only then do actions move into `⋯`. |
 | **Gallery** | Up to six thumbnail cards in a `surface_recessed` well inside the action strip, with a trailing **More…**; thumbnails render the real choice; selection as for card pickers. When the strip runs out of room, the gallery shrinks from six thumbnails to three, then to a single picker button, before action labels drop or any action moves into `⋯` | Pick a visual preset without opening a dialog. **More…** opens the full picker. At most **one** inline gallery per action strip (graph type on graph sheets); other visual presets (colour scheme, symbol style) open as a popover gallery from their action. |
 | **Tooltip** | Tier 2 floating card, at most `280 pt` wide: the label and shortcut on one line; at most one muted description line, only for icon-only controls or shortened labels ([`interface-design.md` I6.1](interface-design.md#6-micro-copy-and-labels)); a disabled reason replaces the description | Every icon-only control and every disabled control. Placed below the control; MUST NOT cover the control's own pane header. |
@@ -315,7 +315,6 @@ Binding rules the app does not yet meet. Close an entry by fixing the app (or ch
 | D9 | V4.8, V4.12 (action strip), V5.7, V8.6, §7 Toolbar action | The toolbar's contents and fitting change per sheet kind, on a strip without its own card; actions are text-only and their labels truncate | `R29.9` |
 | D10 | V3.7 | macOS shows the native title bar above the toolbar | `R29.12` |
 | D11 | V1.4 | Every dock opens by default; split-pane graphs can open at scale 1 instead of `Fit` | `R29.8` (after `R29.1`) |
-| D12 | §7 builders | Button, chip, and switch roles have more than one builder (legacy `widgets.rs` helpers beside `ui_kit`) | `R29.5` |
 | D13 | V4.11, V5.9, §7 Tooltip, §7 Data grid | Inspector and dialog controls size to their contents and use several alignment lines; prose runs the full width of dialogs and notices; tooltips are `300–320 pt` cards that always show the summary and can cover the pane header; the data grid has three header tiers and tints a whole column body on selection | `R29.8` |
 
 ---

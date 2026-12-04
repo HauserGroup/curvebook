@@ -11,9 +11,7 @@ use curvebook_math::SafeClamp;
 use egui::{CornerRadius, FontId, Pos2, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::{Value, json};
 
-use crate::egui_shell::ui_kit::{
-    self, ButtonTextAlign, ButtonWidth, ChoiceRowSpec, ClippedLabelSpec, ModalButtonSpec, StyledButtonSpec, TooltipMode,
-};
+use crate::egui_shell::ui_kit::{self, ButtonSpec, ButtonWidth, ChoiceRowSpec, ClippedLabelSpec, ModalButtonSpec, TooltipMode};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
@@ -414,9 +412,9 @@ impl<'a> FormCtx<'a> {
         ui_kit::modal_button(self.ui, self.meta, spec, self.tokens)
     }
 
-    /// Render a token-styled [`ui_kit::styled_button`] with automatic `FrameInspectMeta` recording.
-    pub fn styled_button(&mut self, spec: StyledButtonSpec<'_>) -> (Option<Response>, bool) {
-        ui_kit::styled_button(self.ui, self.tokens, self.meta, spec)
+    /// Render a token-styled [`ui_kit::toggle_button`] with automatic `FrameInspectMeta` recording.
+    pub fn toggle_button(&mut self, spec: ButtonSpec<'_>) -> (Option<Response>, bool) {
+        ui_kit::toggle_button(self.ui, self.tokens, Some(self.meta), spec)
     }
 
     /// Render a token-styled [`ui_kit::modal_tab`] with automatic `FrameInspectMeta` recording.
@@ -734,35 +732,26 @@ fn render_modal_seg_btn_inner(
     tooltip: Option<&str>,
 ) -> bool {
     let max_w = (ui.available_width() - 2.0).max(32.0);
-    let (_, clicked) = ui_kit::styled_button(
+    let (_, clicked) = ui_kit::toggle_button(
         ui,
         tokens,
-        meta,
-        StyledButtonSpec {
+        Some(meta),
+        ButtonSpec {
             widget_id,
-            role: "button",
-            a11y_role: egui::Role::Button,
             a11y_selectable: true,
-            label,
             tooltip,
-            command_id: None,
             width: ButtonWidth::FitText { min_w: 24.0, max_w, pad_x: 14.0 },
             height: 22.0,
             font_size: 11.5,
-            radius: tokens.metrics.radius_md,
-            text_align: ButtonTextAlign::Center,
-            break_anywhere: false,
-            primary: false,
+            radius: Some(tokens.metrics.radius_md),
             selected,
             enabled: enablement.enabled,
-            accent_text_when_selected: false,
-            border_override: None,
             value: Some(json!(selected)),
             disabled_reason: enablement.disabled_reason.as_deref(),
             z_layer: ZLayer::ModalDialog,
             skip_offscreen: true,
-            clip_interact_to_viewport: false,
             tooltip_mode: TooltipMode::ModalAlwaysOpen,
+            ..ButtonSpec::new(label)
         },
     );
     clicked

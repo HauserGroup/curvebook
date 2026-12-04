@@ -11,6 +11,9 @@ use curvebook_render::{RenderError, RenderTargetSpec};
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2};
 
 use crate::egui_shell::top_bar_fit::{RankedToolbarSlot, fit_ranked_toolbar};
+use crate::egui_shell::ui_kit::{
+    self, ButtonRole, ButtonSpec, ButtonWidth, LinkButtonSpec, SegmentedOption, SwitchRowSpec, TooltipMode, UnderlineTabSpec,
+};
 use crate::egui_shell::{ActionRank, FrameInspectEntryInput, FrameInspectMeta, OKABE_ITO_SERIES_PALETTE, Tokens, widgets};
 use crate::inspect::ZLayer;
 use crate::theme::{UiThemeMode, UiThemeSpec};
@@ -126,7 +129,7 @@ fn render_specimen_header_and_toolbar(ui: &mut Ui, tokens: &Tokens, meta: &mut F
     let ranked_specs: Vec<RankedToolbarSlot> = slots
         .iter()
         .map(|(_, label, rank)| RankedToolbarSlot {
-            desired_width_pt: widgets::flat_button_fit_width(ui, label, m.min_hit_target_pt * 3.0),
+            desired_width_pt: ui_kit::measure_button_fit_width(ui, tokens, label, m.min_hit_target_pt * 3.0),
             rank: *rank,
         })
         .collect();
@@ -140,69 +143,41 @@ fn render_specimen_header_and_toolbar(ui: &mut Ui, tokens: &Tokens, meta: &mut F
         for idx in fit.visible_indices {
             let (wid, label, rank) = slots[idx];
             let w = ranked_specs[idx].desired_width_pt;
-            let is_primary = rank == ActionRank::Primary;
-            let resp = render_toolbar_chip(ui, tokens, w, btn_h, label, is_primary);
-            meta.record_ranked_response(
+            let role = if rank == ActionRank::Primary { ButtonRole::Primary } else { ButtonRole::Secondary };
+            let _ = ui_kit::button(
                 ui,
-                &resp,
-                FrameInspectEntryInput {
+                tokens,
+                Some(meta),
+                role,
+                ButtonSpec {
                     widget_id: wid,
-                    role: "button",
-                    label,
-                    command_id: None,
-                    value: None,
-                    enabled: true,
-                    disabled_reason: None,
-                    z_layer: ZLayer::Workspace,
-                    ellipsized: false,
-                    full_label: None,
+                    width: ButtonWidth::Fixed(w),
+                    height: btn_h,
+                    strong_text: true,
+                    action_rank: Some(rank),
+                    ..ButtonSpec::new(label)
                 },
-                rank,
             );
         }
         if !fit.overflow_indices.is_empty() {
             let ov_label = format!("⋯ +{}", fit.overflow_indices.len());
-            let ov_w = widgets::flat_button_fit_width(ui, &ov_label, overflow_w);
-            let resp = render_toolbar_chip(ui, tokens, ov_w, btn_h, &ov_label, false);
-            meta.record_ranked_response(
+            let ov_w = ui_kit::measure_button_fit_width(ui, tokens, &ov_label, overflow_w);
+            let _ = ui_kit::secondary_button(
                 ui,
-                &resp,
-                FrameInspectEntryInput {
+                tokens,
+                Some(meta),
+                ButtonSpec {
                     widget_id: "toolbar.specimen.overflow_more",
-                    role: "button",
-                    label: "More toolbar actions",
-                    command_id: None,
-                    value: None,
-                    enabled: true,
-                    disabled_reason: None,
-                    z_layer: ZLayer::Workspace,
-                    ellipsized: false,
-                    full_label: None,
+                    width: ButtonWidth::Fixed(ov_w),
+                    height: btn_h,
+                    strong_text: true,
+                    a11y_label_override: Some("More toolbar actions"),
+                    action_rank: Some(ActionRank::Overflow),
+                    ..ButtonSpec::new(&ov_label)
                 },
-                ActionRank::Overflow,
             );
         }
     });
-}
-
-fn render_toolbar_chip(ui: &mut Ui, tokens: &Tokens, w: f32, h: f32, label: &str, primary: bool) -> egui::Response {
-    let m = tokens.metrics;
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-    let bg = if primary {
-        if resp.hovered() { tokens.accent_hover } else { tokens.accent_strong }
-    } else if resp.hovered() {
-        tokens.hover_bg
-    } else {
-        tokens.button_bg
-    };
-    let fg = if primary { tokens.on_accent } else { tokens.text_strong };
-    let stroke = if primary { Stroke::NONE } else { super::widgets::control_stroke(tokens, true, false, resp.hovered()) };
-    let radius = CornerRadius::same(m.radius_md);
-    ui.painter().rect(rect, radius, bg, stroke, StrokeKind::Inside);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(m.font_ui_body_pt), fg);
-    let a11y = label.to_owned();
-    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, a11y.clone()));
-    resp
 }
 
 fn specimen_card(ui: &mut Ui, tokens: &Tokens, title: &str, add_body: impl FnOnce(&mut Ui)) {
@@ -308,80 +283,44 @@ fn render_buttons_and_controls_card(ui: &mut Ui, tokens: &Tokens, state: &mut De
     specimen_card(ui, tokens, "2. Buttons, Icon Actions & Hit Targets (>= 24 pt)", |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(m.space_sm);
-            let p_resp = widgets::primary_button(ui, "Run Fit");
-            meta.record_ranked_response(
+            let _ = ui_kit::primary_button(
                 ui,
-                &p_resp,
-                FrameInspectEntryInput {
-                    widget_id: "specimen.btn.primary",
-                    role: "button",
-                    label: "Run Fit",
-                    command_id: None,
-                    value: None,
-                    enabled: true,
-                    disabled_reason: None,
-                    z_layer: ZLayer::Workspace,
-                    ellipsized: false,
-                    full_label: None,
-                },
-                ActionRank::Primary,
+                tokens,
+                Some(meta),
+                ButtonSpec { widget_id: "specimen.btn.primary", action_rank: Some(ActionRank::Primary), ..ButtonSpec::new("Run Fit") },
             );
 
-            let s_resp = widgets::secondary_button(ui, "Duplicate");
-            meta.record_ranked_response(
+            let _ = ui_kit::secondary_button(
                 ui,
-                &s_resp,
-                FrameInspectEntryInput {
-                    widget_id: "specimen.btn.secondary",
-                    role: "button",
-                    label: "Duplicate",
-                    command_id: None,
-                    value: None,
-                    enabled: true,
-                    disabled_reason: None,
-                    z_layer: ZLayer::Workspace,
-                    ellipsized: false,
-                    full_label: None,
-                },
-                ActionRank::Secondary,
+                tokens,
+                Some(meta),
+                ButtonSpec { widget_id: "specimen.btn.secondary", action_rank: Some(ActionRank::Secondary), ..ButtonSpec::new("Duplicate") },
             );
 
-            let f_resp = widgets::ghost_button(ui, "Inspect Residuals", false);
-            meta.record_ranked_response(
+            let _ = ui_kit::ghost_button(
                 ui,
-                &f_resp,
-                FrameInspectEntryInput {
+                tokens,
+                Some(meta),
+                ButtonSpec {
                     widget_id: "specimen.btn.flat",
-                    role: "button",
-                    label: "Inspect Residuals",
-                    command_id: None,
-                    value: None,
-                    enabled: true,
-                    disabled_reason: None,
-                    z_layer: ZLayer::Workspace,
-                    ellipsized: false,
-                    full_label: None,
+                    width: ButtonWidth::FitText { min_w: m.min_hit_target_pt, max_w: f32::INFINITY, pad_x: m.space_xl },
+                    height: m.min_hit_target_pt,
+                    action_rank: Some(ActionRank::Secondary),
+                    ..ButtonSpec::new("Inspect Residuals")
                 },
-                ActionRank::Secondary,
             );
 
-            let dis_resp = widgets::primary_button_enabled(ui, "Locked", false);
-            meta.record_ranked_response(
+            let _ = ui_kit::primary_button(
                 ui,
-                &dis_resp,
-                FrameInspectEntryInput {
+                tokens,
+                Some(meta),
+                ButtonSpec {
                     widget_id: "specimen.btn.disabled",
-                    role: "button",
-                    label: "Locked",
-                    command_id: None,
-                    value: None,
                     enabled: false,
                     disabled_reason: Some("Sheet is frozen"),
-                    z_layer: ZLayer::Workspace,
-                    ellipsized: false,
-                    full_label: None,
+                    action_rank: Some(ActionRank::Primary),
+                    ..ButtonSpec::new("Locked")
                 },
-                ActionRank::Primary,
             );
         });
 
@@ -389,7 +328,7 @@ fn render_buttons_and_controls_card(ui: &mut Ui, tokens: &Tokens, state: &mut De
         let icon_sz = m.min_hit_target_pt + m.space_xs;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = m.space_sm;
-            let search_btn = widgets::icon_button(ui, "search", "Search sheets", false, icon_sz);
+            let search_btn = ui_kit::icon_button(ui, "search", "Search sheets", false, icon_sz);
             meta.record_response(
                 ui,
                 &search_btn,
@@ -406,7 +345,7 @@ fn render_buttons_and_controls_card(ui: &mut Ui, tokens: &Tokens, state: &mut De
                     full_label: None,
                 },
             );
-            let add_btn = widgets::icon_button(ui, "plus", "Add series", true, icon_sz);
+            let add_btn = ui_kit::icon_button(ui, "plus", "Add series", true, icon_sz);
             meta.record_response(
                 ui,
                 &add_btn,
@@ -423,15 +362,14 @@ fn render_buttons_and_controls_card(ui: &mut Ui, tokens: &Tokens, state: &mut De
                     full_label: None,
                 },
             );
-            if widgets::orientation_button(ui, true, state.landscape, "Landscape page") {
+            if ui_kit::orientation_button(ui, true, state.landscape, "Landscape page") {
                 state.landscape = true;
             }
-            if widgets::orientation_button(ui, false, !state.landscape, "Portrait page") {
+            if ui_kit::orientation_button(ui, false, !state.landscape, "Portrait page") {
                 state.landscape = false;
             }
-            let _ = widgets::layout_button(ui, &[(0, 0), (1, 0)], true, "Two-panel row");
-            let link_resp = widgets::link_label(ui, "Reset defaults");
-            let _ = link_resp;
+            let _ = ui_kit::layout_button(ui, &[(0, 0), (1, 0)], true, "Two-panel row");
+            let _ = ui_kit::link_button(ui, tokens, meta, LinkButtonSpec::new("specimen.link.reset_defaults", "Reset defaults", ZLayer::Workspace));
         });
     });
 }
@@ -532,17 +470,46 @@ fn render_inputs_toggles_tabs_card(ui: &mut Ui, tokens: &Tokens, state: &mut Des
             if widgets::radio(ui, "Robust Huber Regression", state.method_choice == 1, true) {
                 state.method_choice = 1;
             }
-            if widgets::switch(ui, "Live refit", state.live_refit, true) {
-                state.live_refit = !state.live_refit;
-            }
         });
 
+        if ui_kit::switch_row(
+            ui,
+            tokens,
+            meta,
+            SwitchRowSpec {
+                widget_id: "inspector.specimen.live_refit",
+                label: "Live refit",
+                checked: state.live_refit,
+                enabled: true,
+                disabled_reason: None,
+                tooltip: None,
+                font_size: m.font_ui_body_pt,
+                row_height: m.min_hit_target_pt,
+                z_layer: ZLayer::Workspace,
+                value: serde_json::Value::Bool(state.live_refit),
+                tooltip_mode: TooltipMode::Standard,
+            },
+        ) {
+            state.live_refit = !state.live_refit;
+        }
+
         ui.add_space(m.space_xs);
-        if let Some(seg) = widgets::segmented_control(ui, &["Linear", "Log10", "Log2"], state.segmented_choice) {
+        let seg_opts = [
+            SegmentedOption { widget_id: "specimen.seg.linear", label: "Linear", tooltip: None, value: None },
+            SegmentedOption { widget_id: "specimen.seg.log10", label: "Log10", tooltip: None, value: None },
+            SegmentedOption { widget_id: "specimen.seg.log2", label: "Log2", tooltip: None, value: None },
+        ];
+        if let Some(seg) = ui_kit::segmented_control(ui, tokens, meta, &seg_opts, state.segmented_choice, true, ZLayer::Workspace) {
             state.segmented_choice = seg;
         }
 
-        if let Some(tab_idx) = widgets::tab_bar(ui, &["Summary", "Parameters", "Diagnostics", "Residuals"], state.selected_tab) {
+        let tab_specs = [
+            UnderlineTabSpec { widget_id: "specimen.tab.summary", label: "Summary", tooltip: None },
+            UnderlineTabSpec { widget_id: "specimen.tab.parameters", label: "Parameters", tooltip: None },
+            UnderlineTabSpec { widget_id: "specimen.tab.diagnostics", label: "Diagnostics", tooltip: None },
+            UnderlineTabSpec { widget_id: "specimen.tab.residuals", label: "Residuals", tooltip: None },
+        ];
+        if let Some(tab_idx) = ui_kit::underline_tab_bar(ui, tokens, meta, &tab_specs, state.selected_tab, ZLayer::Workspace) {
             state.selected_tab = tab_idx;
         }
     });
@@ -637,7 +604,7 @@ fn render_dialog_specimen_card(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameIns
                     RichText::new("5. Dialog Chrome: Parameters — Nonlinear Regression").size(m.font_ui_title_pt).strong().color(tokens.text_strong),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let close_resp = widgets::icon_button(ui, "close", "Close dialog", false, m.min_hit_target_pt);
+                    let close_resp = ui_kit::icon_button(ui, "close", "Close dialog", false, m.min_hit_target_pt);
                     meta.record_response(
                         ui,
                         &close_resp,
@@ -674,41 +641,25 @@ fn render_dialog_specimen_card(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameIns
             widgets::divider(ui);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = m.space_sm;
-                let cancel_resp = widgets::secondary_button(ui, "Cancel");
-                meta.record_ranked_response(
+                let _ = ui_kit::secondary_button(
                     ui,
-                    &cancel_resp,
-                    FrameInspectEntryInput {
+                    tokens,
+                    Some(meta),
+                    ButtonSpec {
                         widget_id: "inspector.specimen.dialog_cancel",
-                        role: "button",
-                        label: "Cancel",
-                        command_id: None,
-                        value: None,
-                        enabled: true,
-                        disabled_reason: None,
-                        z_layer: ZLayer::Workspace,
-                        ellipsized: false,
-                        full_label: None,
+                        action_rank: Some(ActionRank::Secondary),
+                        ..ButtonSpec::new("Cancel")
                     },
-                    ActionRank::Secondary,
                 );
-                let ok_resp = widgets::primary_button(ui, "Apply & Run");
-                meta.record_ranked_response(
+                let _ = ui_kit::primary_button(
                     ui,
-                    &ok_resp,
-                    FrameInspectEntryInput {
+                    tokens,
+                    Some(meta),
+                    ButtonSpec {
                         widget_id: "inspector.specimen.dialog_run",
-                        role: "button",
-                        label: "Apply & Run",
-                        command_id: None,
-                        value: None,
-                        enabled: true,
-                        disabled_reason: None,
-                        z_layer: ZLayer::Workspace,
-                        ellipsized: false,
-                        full_label: None,
+                        action_rank: Some(ActionRank::Primary),
+                        ..ButtonSpec::new("Apply & Run")
                     },
-                    ActionRank::Primary,
                 );
             });
         });

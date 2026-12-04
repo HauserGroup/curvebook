@@ -839,14 +839,14 @@ fn render_glyph_row_button(
     };
     let radius = CornerRadius::same(tokens.metrics.radius_md);
     if bordered_idle {
-        let stroke = super::widgets::control_stroke(tokens, spec.enabled, spec.selected, resp.hovered());
+        let stroke = super::ui_kit::control_stroke(tokens, spec.enabled, spec.selected, resp.hovered());
         ui.painter().rect(rect, radius, bg, stroke, StrokeKind::Inside);
     } else {
         if bg != Color32::TRANSPARENT {
             ui.painter().rect_filled(rect, radius, bg);
         }
         if spec.selected {
-            ui.painter().rect_stroke(rect, radius, super::widgets::control_stroke(tokens, spec.enabled, true, false), StrokeKind::Inside);
+            ui.painter().rect_stroke(rect, radius, super::ui_kit::control_stroke(tokens, spec.enabled, true, false), StrokeKind::Inside);
         }
     }
 
@@ -962,35 +962,28 @@ fn render_disclosure_button(
 }
 
 fn render_pill_button(ui: &mut egui::Ui, max_w: f32, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: LabelSpec<'_>) -> bool {
-    let (_, clicked) = super::ui_kit::styled_button(
+    let (_, clicked) = super::ui_kit::toggle_button(
         ui,
         tokens,
-        meta,
-        super::ui_kit::StyledButtonSpec {
+        Some(meta),
+        super::ui_kit::ButtonSpec {
             widget_id: spec.widget_id,
             role: spec.role,
             a11y_role: spec.a11y_role,
             a11y_selectable: true,
-            label: spec.label,
-            tooltip: None,
             command_id: spec.command_id,
             width: super::ui_kit::ButtonWidth::Fixed(max_w.max(28.0)),
             height: tokens.metrics.min_hit_target_pt,
             font_size: tokens.metrics.font_ui_small_pt,
-            radius: tokens.metrics.radius_md,
             text_align: super::ui_kit::ButtonTextAlign::Left(6.0),
-            break_anywhere: false,
-            primary: false,
             selected: spec.selected,
             enabled: spec.enabled,
             accent_text_when_selected: true,
-            border_override: None,
             value: Some(json!({ "selected": spec.selected })),
             disabled_reason: spec.disabled_reason,
             z_layer: spec.z_layer,
             skip_offscreen: true,
-            clip_interact_to_viewport: false,
-            tooltip_mode: super::ui_kit::TooltipMode::Standard,
+            ..super::ui_kit::ButtonSpec::new(spec.label)
         },
     );
     clicked
@@ -1005,71 +998,53 @@ fn render_recent_pill_button(
     full_path: &str,
     a11y_label: &str,
 ) -> bool {
-    let (_, clicked) = super::ui_kit::styled_button_with_a11y_label(
+    let (_, clicked) = super::ui_kit::toggle_button(
         ui,
         tokens,
-        meta,
-        super::ui_kit::StyledButtonSpec {
+        Some(meta),
+        super::ui_kit::ButtonSpec {
             widget_id: spec.widget_id,
             role: spec.role,
             a11y_role: spec.a11y_role,
             a11y_selectable: true,
-            label: spec.label,
             tooltip: Some(full_path),
             command_id: spec.command_id,
             width: super::ui_kit::ButtonWidth::Fixed(max_w.max(28.0)),
             height: tokens.metrics.min_hit_target_pt,
             font_size: tokens.metrics.font_ui_small_pt,
-            radius: tokens.metrics.radius_md,
             text_align: super::ui_kit::ButtonTextAlign::Left(6.0),
-            break_anywhere: false,
-            primary: false,
             selected: spec.selected,
             enabled: spec.enabled,
             accent_text_when_selected: true,
-            border_override: None,
             value: Some(json!({ "selected": spec.selected, "path": full_path })),
             disabled_reason: spec.disabled_reason,
             z_layer: spec.z_layer,
             skip_offscreen: true,
-            clip_interact_to_viewport: false,
-            tooltip_mode: super::ui_kit::TooltipMode::Standard,
+            a11y_label_override: Some(a11y_label),
+            ..super::ui_kit::ButtonSpec::new(spec.label)
         },
-        Some(a11y_label),
     );
     clicked
 }
 
 fn render_action_button(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ActionButtonSpec<'_>) -> bool {
-    let (_, clicked) = super::ui_kit::styled_button(
+    let role = if spec.primary { super::ui_kit::ButtonRole::Primary } else { super::ui_kit::ButtonRole::Secondary };
+    let (_, clicked) = super::ui_kit::button(
         ui,
         tokens,
-        meta,
-        super::ui_kit::StyledButtonSpec {
+        Some(meta),
+        role,
+        super::ui_kit::ButtonSpec {
             widget_id: spec.widget_id,
-            role: "button",
-            a11y_role: egui::Role::Button,
-            a11y_selectable: false,
-            label: spec.label,
-            tooltip: None,
             command_id: spec.command_id,
             width: super::ui_kit::ButtonWidth::Fixed(spec.max_w.max(24.0)),
             height: 26.0,
             font_size: 12.0,
-            radius: tokens.metrics.radius_md,
-            text_align: super::ui_kit::ButtonTextAlign::Center,
-            break_anywhere: false,
-            primary: spec.primary,
-            selected: false,
             enabled: spec.enabled,
-            accent_text_when_selected: false,
-            border_override: None,
-            value: None,
             disabled_reason: (!spec.enabled).then(|| spec.disabled_reason.unwrap_or("unavailable")),
             z_layer: spec.z_layer,
             skip_offscreen: true,
-            clip_interact_to_viewport: false,
-            tooltip_mode: super::ui_kit::TooltipMode::Standard,
+            ..super::ui_kit::ButtonSpec::new(spec.label)
         },
     );
     clicked

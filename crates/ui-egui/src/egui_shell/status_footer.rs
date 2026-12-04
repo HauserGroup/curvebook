@@ -826,7 +826,7 @@ fn draw_footer_chip(ui: &mut egui::Ui, tokens: &Tokens, spec: FooterChipSpec<'_>
     let border_stroke = if enabled && resp.has_focus() {
         Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
     } else if enabled && (selected || resp.hovered()) {
-        let stroke = super::widgets::control_stroke(tokens, true, selected, resp.hovered());
+        let stroke = super::ui_kit::control_stroke(tokens, true, selected, resp.hovered());
         if selected { Stroke::new(stroke.width, accent_override.unwrap_or(tokens.accent)) } else { stroke }
     } else {
         Stroke::NONE

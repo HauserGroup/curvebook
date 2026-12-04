@@ -262,7 +262,7 @@ impl Tokens {
         visuals.widgets.inactive.bg_fill = self.button_bg;
         visuals.widgets.inactive.weak_bg_fill = self.button_bg;
         // Resting and hover outlines here reach only editable inputs in `Light`/`Dark`: text
-        // buttons override them through `widgets::text_button` (V6.3). `HighContrast` keeps the
+        // buttons override them through `ui_kit::egui_button` (V6.3). `HighContrast` keeps the
         // structural button, hover, and pressed boundaries (V2.10).
         let high_contrast = matches!(self.mode, crate::theme::UiThemeMode::HighContrast);
         visuals.widgets.inactive.bg_stroke = Stroke::new(thin, if high_contrast { self.button_border } else { self.input_border });
@@ -452,7 +452,7 @@ impl Tokens {
             }
         }
         // Text buttons are identified by their label, so `Light` and `Dark` draw no button or
-        // hover boundary (`widgets::control_stroke`); `HighContrast` draws both and must keep them
+        // hover boundary (`ui_kit::control_stroke`); `HighContrast` draws both and must keep them
         // at `>= 3:1` (V2.9, V2.10).
         let structural_pairs = [
             ("button_border on panel_bg", self.button_border, self.panel_bg),

@@ -203,7 +203,10 @@ pub(super) fn render_linked_region_guard_popover(ui: &mut Ui, mctx: &MultiGridCt
                         }
 
                         let unlink_lbl = grid_tr(mctx.locale, "w5.grid_core.unlink", "Unlink");
-                        let unlink_resp = ui.add_enabled(!mctx.ds.frozen, crate::egui_shell::widgets::text_button(ui, unlink_lbl));
+                        let unlink_resp = ui.add_enabled(
+                            !mctx.ds.frozen,
+                            crate::egui_shell::ui_kit::egui_button(ui, unlink_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
+                        );
                         record_meta_if_enabled(
                             ui,
                             fstate.meta,

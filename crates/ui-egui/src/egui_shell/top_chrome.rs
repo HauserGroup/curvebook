@@ -13,8 +13,9 @@ use crate::egui_shell::command_palette::{commit_unified_search_item, paint_inlin
 use crate::egui_shell::inspect_bridge::HybridCoexistenceDecision;
 use crate::egui_shell::top_bar_fit::{RankedToolbarSlot, SearchVisibility, UnifiedToolbarFitInput, fit_unified_toolbar};
 use crate::egui_shell::ui_kit::{
-    ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, LinkButtonSpec, TooltipSpec, action_menu_popup, link_button, show_tooltip,
-    show_tooltip_for_control,
+    ActionMenuAnchor, ActionMenuEntry, ActionMenuItem, ActionMenuSpec, ButtonRole, ButtonSpec, ButtonWidth, InteractiveChromeSpec, LinkButtonSpec,
+    TooltipSpec, action_menu_popup, button, control_stroke, egui_button, ghost_button, link_button, paint_interactive_chrome_with_focus,
+    show_tooltip, show_tooltip_for_control,
 };
 use crate::egui_shell::{
     ActionRank, FrameInspectEntryInput, FrameInspectMeta, FrameInspectNodeMeta, PendingUiIntents, ResponsiveShellLayout, Tokens, UiIntent,
@@ -307,20 +308,6 @@ struct Tier2ActionInput<'a> {
     primary: bool,
 }
 
-#[derive(Clone, Copy)]
-struct ChromeButtonSpec<'a> {
-    widget_id: &'a str,
-    label: &'a str,
-    command_id: Option<&'a str>,
-    shortcut: Option<&'a str>,
-    selected: bool,
-    enabled: bool,
-    disabled_reason: Option<&'a str>,
-    tooltip_title: Option<&'a str>,
-    tooltip: Option<&'a str>,
-    max_w: f32,
-}
-
 fn paint_bar_bottom_divider(ui: &egui::Ui, rect: Rect, tokens: &Tokens) {
     let y = rect.bottom();
     ui.painter().line_segment([Pos2::new(rect.left() - 8.0, y), Pos2::new(rect.right() + 8.0, y)], Stroke::new(1.0, tokens.divider));
@@ -355,15 +342,6 @@ fn record_dropdown_menu_container(meta: &mut FrameInspectMeta, spec: DropdownMen
         full_label: None,
         action_rank: None,
     });
-}
-
-fn paint_chrome_with_focus(ui: &egui::Ui, rect: Rect, tokens: &Tokens, spec: super::widgets::InteractiveChromeSpec, has_focus: bool) {
-    let radius = spec.radius;
-    let enabled = spec.enabled;
-    super::widgets::paint_interactive_chrome(ui, rect, tokens, spec);
-    if enabled && has_focus {
-        ui.painter().rect_stroke(rect, radius, Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring), StrokeKind::Inside);
-    }
 }
 
 /// Render optional in-window menu bar (`28 pt`, strictly when `!host_draws_menu_bar`) and the
@@ -622,7 +600,7 @@ fn render_top_menu_button(
     };
     let r = CornerRadius::same(tokens.metrics.radius_md);
     if is_open || (resp.hovered() && enabled) {
-        ui.painter().rect(resp.rect, r, bg, super::widgets::control_stroke(tokens, enabled, false, true), StrokeKind::Inside);
+        ui.painter().rect(resp.rect, r, bg, control_stroke(tokens, enabled, false, true), StrokeKind::Inside);
     }
     let fg = if enabled { tokens.text_primary } else { tokens.text_disabled };
     ui.painter().with_clip_rect(resp.rect.shrink(3.0)).galley(
@@ -757,10 +735,12 @@ fn render_menu_leaf_item(
                     for &(v_fallback, variant) in variants {
                         let v_label = localized_submenu_variant_label(mctx.app.locale.as_str(), &item.command_id, variant, v_fallback);
                         let is_selected = is_submenu_variant_selected(mctx.app, &item.command_id, variant);
-                        let mut btn = crate::egui_shell::widgets::text_button(ui, v_label);
-                        if is_selected == Some(true) {
-                            btn = btn.selected(true);
-                        }
+                        let mut btn = egui_button(
+                            ui,
+                            v_label,
+                            if is_selected == Some(true) { ButtonRole::Toggle } else { ButtonRole::Secondary },
+                            is_selected == Some(true),
+                        );
                         let opt_shortcut = (item.command_id == "ui.canvas.applyPreset" && !item.shortcut.is_empty() && variant == "SingleColumn88mm")
                             .then(|| format_shortcut_for_platform(&item.shortcut));
                         if let Some(sc) = opt_shortcut.as_deref() {
@@ -818,7 +798,7 @@ fn render_menu_leaf_item(
                         for (idx, &loc) in LOCALES.iter().enumerate() {
                             let canonical = normalize_locale(loc);
                             let caption = locale_picker_label(loc);
-                            let mut opt_resp = ui.add_enabled(item.enabled, crate::egui_shell::widgets::text_button(ui, &caption));
+                            let mut opt_resp = ui.add_enabled(item.enabled, egui_button(ui, &caption, ButtonRole::Secondary, false));
                             opt_resp = show_tooltip_for_control(
                                 &opt_resp,
                                 mctx.tokens,
@@ -883,7 +863,7 @@ fn render_menu_leaf_item(
         return;
     }
 
-    let mut btn = crate::egui_shell::widgets::text_button(ui, &item.label);
+    let mut btn = egui_button(ui, &item.label, ButtonRole::Secondary, false);
     if let Some(sc) = plat_shortcut.as_deref() {
         btn = btn.shortcut_text(sc);
     }
@@ -1020,25 +1000,31 @@ fn render_unified_right_group(
     if split_toggle {
         let split_lbl = "Split";
         let split_sc = app.shortcuts.active_combo("ui.split.toggle").filter(|s| !s.trim().is_empty()).map(format_shortcut_for_platform);
-        let split_resp = chrome_button_fitted(
+        let split_max_w = split_w.max(34.0);
+        let (split_resp_opt, split_clicked) = ghost_button(
             ui,
             tokens,
-            meta,
-            ChromeButtonSpec {
+            Some(meta),
+            ButtonSpec {
                 widget_id: "toolbar.split",
-                label: split_lbl,
                 command_id: Some("ui.split.toggle"),
                 shortcut: split_sc.as_deref(),
                 selected: app.split.enabled || state.split_menu_open,
                 enabled,
                 disabled_reason: modal_reason(enabled),
-                tooltip_title: None,
                 tooltip: Some(tr(&app.locale, "tooltip.split.summary")),
-                max_w: split_w.max(34.0),
+                width: ButtonWidth::FitText { min_w: split_max_w.min(34.0), max_w: split_max_w, pad_x: 14.0 },
+                height: tokens.metrics.min_toolbar_target_pt,
+                font_size: 12.0,
+                break_anywhere: true,
+                strong_text: true,
+                ..ButtonSpec::new(split_lbl)
             },
         );
-        anchors.split = Some(split_resp.rect);
-        if split_resp.clicked() && enabled {
+        if let Some(split_resp) = split_resp_opt {
+            anchors.split = Some(split_resp.rect);
+        }
+        if split_clicked {
             let next = !state.split_menu_open;
             state.close_all_popups();
             state.split_menu_open = next;
@@ -1139,11 +1125,11 @@ fn render_inline_search_capsule(
                     pal_resp = pal_resp.on_hover_cursor(egui::CursorIcon::Default);
                 }
                 let pill_radius = CornerRadius::same(tokens.metrics.radius_sm);
-                paint_chrome_with_focus(
+                paint_interactive_chrome_with_focus(
                     ui,
                     pal_rect,
                     tokens,
-                    super::widgets::InteractiveChromeSpec {
+                    InteractiveChromeSpec {
                         radius: pill_radius,
                         base_bg: if enabled { tokens.surface_recessed } else { tokens.panel_bg },
                         base_border: matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast).then_some(tokens.border),
@@ -1658,29 +1644,35 @@ fn render_unified_toolbar(
                 painted_contextual_divider = true;
             }
             let act = &actions[idx];
-            let resp = if act.widget_id == "toolbar.undo" || act.widget_id == "toolbar.redo" {
-                render_undo_redo_icon_button(ui, tokens, meta, act, act.widget_id == "toolbar.redo")
+            let clicked = if act.widget_id == "toolbar.undo" || act.widget_id == "toolbar.redo" {
+                render_undo_redo_icon_button(ui, tokens, meta, act, act.widget_id == "toolbar.redo").clicked() && act.enabled
             } else {
-                chrome_button_fitted_with_rank(
+                let role = if act.rank == ActionRank::Primary && act.enabled { ButtonRole::Primary } else { ButtonRole::Ghost };
+                button(
                     ui,
                     tokens,
-                    meta,
-                    ChromeButtonSpec {
+                    Some(meta),
+                    role,
+                    ButtonSpec {
                         widget_id: &act.widget_id,
-                        label: &act.label,
                         command_id: Some(&act.command_id),
                         shortcut: (!act.shortcut.is_empty()).then_some(act.shortcut.as_str()),
                         selected: act.primary,
                         enabled: act.enabled,
                         disabled_reason: act.disabled_reason.as_deref(),
-                        tooltip_title: None,
                         tooltip: (!act.tooltip.is_empty()).then_some(act.tooltip.as_str()),
-                        max_w: 168.0,
+                        width: ButtonWidth::FitText { min_w: 34.0, max_w: 168.0, pad_x: 14.0 },
+                        height: tokens.metrics.min_toolbar_target_pt,
+                        font_size: 12.0,
+                        break_anywhere: true,
+                        strong_text: true,
+                        action_rank: Some(act.rank),
+                        ..ButtonSpec::new(&act.label)
                     },
-                    Some(act.rank),
                 )
+                .1
             };
-            if resp.clicked() && act.enabled {
+            if clicked {
                 state.close_all_popups();
                 emit_tier2_action_intent(act, intents);
             }
@@ -1688,26 +1680,30 @@ fn render_unified_toolbar(
 
         if !fit.ranked.overflow_indices.is_empty() {
             overflow.items = fit.ranked.overflow_indices.iter().map(|&i| actions[i].clone()).collect();
-            let ov_resp = chrome_button_fitted_with_rank(
+            let (ov_resp_opt, ov_clicked) = ghost_button(
                 ui,
                 tokens,
-                meta,
-                ChromeButtonSpec {
+                Some(meta),
+                ButtonSpec {
                     widget_id: "toolbar.overflow",
-                    label: "⋯",
-                    command_id: None,
-                    shortcut: None,
                     selected: state.overflow_menu_open,
                     enabled,
                     disabled_reason: modal_reason(enabled),
                     tooltip_title: Some(tr(&app.locale, "toolbar.overflow")),
                     tooltip: Some(tr(&app.locale, "tooltip.overflow.summary")),
-                    max_w: overflow_btn_w,
+                    width: ButtonWidth::FitText { min_w: overflow_btn_w.min(34.0), max_w: overflow_btn_w, pad_x: 14.0 },
+                    height: tokens.metrics.min_toolbar_target_pt,
+                    font_size: 12.0,
+                    break_anywhere: true,
+                    strong_text: true,
+                    action_rank: Some(ActionRank::Secondary),
+                    ..ButtonSpec::new("⋯")
                 },
-                Some(ActionRank::Secondary),
             );
-            overflow.anchor = Some(ov_resp.rect);
-            if ov_resp.clicked() && enabled {
+            if let Some(ov_resp) = ov_resp_opt {
+                overflow.anchor = Some(ov_resp.rect);
+            }
+            if ov_clicked {
                 let next = !state.overflow_menu_open;
                 state.close_all_popups();
                 state.overflow_menu_open = next;
@@ -2189,11 +2185,11 @@ fn render_brand_home_button(
     resp = resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
 
     let radius = CornerRadius::same(tokens.metrics.radius_md);
-    paint_chrome_with_focus(
+    paint_interactive_chrome_with_focus(
         ui,
         rect,
         tokens,
-        super::widgets::InteractiveChromeSpec {
+        InteractiveChromeSpec {
             radius,
             base_bg: Color32::TRANSPARENT,
             base_border: None,
@@ -2255,11 +2251,11 @@ fn render_undo_redo_icon_button(
         resp = resp.on_hover_cursor(egui::CursorIcon::Default);
     }
     let radius = CornerRadius::same(tokens.metrics.radius_md);
-    paint_chrome_with_focus(
+    paint_interactive_chrome_with_focus(
         ui,
         rect,
         tokens,
-        super::widgets::InteractiveChromeSpec {
+        InteractiveChromeSpec {
             radius,
             base_bg: Color32::TRANSPARENT,
             base_border: None,
@@ -2363,93 +2359,6 @@ fn render_single_line_title_badge(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut
     }
 }
 
-fn chrome_button_fitted(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ChromeButtonSpec<'_>) -> egui::Response {
-    chrome_button_fitted_with_rank(ui, tokens, meta, spec, None)
-}
-
-fn chrome_button_fitted_with_rank(
-    ui: &mut egui::Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    spec: ChromeButtonSpec<'_>,
-    rank: Option<ActionRank>,
-) -> egui::Response {
-    let ChromeButtonSpec { widget_id, label, command_id, shortcut, selected, enabled, disabled_reason, tooltip_title, tooltip, max_w } = spec;
-    let is_primary_cta = rank == Some(ActionRank::Primary) && enabled;
-    let text_max = (max_w - 14.0).max(12.0);
-    let fg = if is_primary_cta {
-        tokens.on_accent
-    } else if enabled {
-        tokens.text_strong
-    } else {
-        tokens.text_disabled
-    };
-    let (galley, ellipsized) = layout_single_line_job(ui.painter(), label, text_max, fg, 12.0);
-    let min_w = max_w.min(34.0);
-    let w = (galley.size().x + 14.0).clamp_or_lo(min_w, max_w);
-    let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(w, tokens.metrics.min_toolbar_target_pt), if enabled { Sense::click() } else { Sense::hover() });
-    let radius = CornerRadius::same(tokens.metrics.radius_md);
-    if is_primary_cta {
-        let fill = if resp.is_pointer_button_down_on() || resp.hovered() { tokens.accent_hover } else { tokens.accent_strong };
-        let stroke = if resp.has_focus() {
-            Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
-        } else {
-            Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent_hover)
-        };
-        ui.painter().rect(rect, radius, fill, stroke, StrokeKind::Inside);
-    } else {
-        paint_chrome_with_focus(
-            ui,
-            rect,
-            tokens,
-            super::widgets::InteractiveChromeSpec {
-                radius,
-                base_bg: Color32::TRANSPARENT,
-                base_border: None,
-                hovered: resp.hovered(),
-                selected,
-                pressed: resp.is_pointer_button_down_on(),
-                enabled,
-            },
-            resp.has_focus(),
-        );
-    }
-    ui.painter().with_clip_rect(rect.shrink(3.0)).galley(
-        Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5),
-        galley,
-        fg,
-    );
-
-    let ak_label = label.to_owned();
-    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_label.clone()));
-    let tip_title = tooltip_title.unwrap_or(label);
-    let summary = tooltip.map(str::trim).filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case(tip_title));
-    let tip_spec = TooltipSpec { title: tip_title, shortcut, summary, disabled_reason };
-    let resp = show_tooltip_for_control(&resp, tokens, label, ellipsized, tip_spec);
-
-    if rect.intersect(ui.clip_rect()).intersect(meta.viewport_rect).is_positive() {
-        let input = FrameInspectEntryInput {
-            widget_id,
-            role: "button",
-            label,
-            command_id,
-            value: None,
-            enabled,
-            disabled_reason,
-            z_layer: ZLayer::Workspace,
-            ellipsized,
-            full_label: ellipsized.then_some(label),
-        };
-        if let Some(r) = rank {
-            meta.record_ranked_response(ui, &resp, input, r);
-        } else {
-            meta.record_response(ui, &resp, input);
-        }
-    }
-    resp
-}
-
 struct CommandPaletteIconSpec<'a> {
     label: &'a str,
     shortcut: &'a str,
@@ -2468,11 +2377,11 @@ fn render_command_palette_icon_button(
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::splat(tokens.metrics.min_toolbar_target_pt), if enabled { Sense::click() } else { Sense::hover() });
     let radius = CornerRadius::same(tokens.metrics.radius_md);
-    paint_chrome_with_focus(
+    paint_interactive_chrome_with_focus(
         ui,
         rect,
         tokens,
-        super::widgets::InteractiveChromeSpec {
+        InteractiveChromeSpec {
             radius,
             base_bg: Color32::TRANSPARENT,
             base_border: None,

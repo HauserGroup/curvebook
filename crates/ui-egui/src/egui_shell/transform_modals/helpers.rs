@@ -6,7 +6,7 @@ use egui::{RichText, Ui};
 use crate::UiApp;
 
 use super::super::form_ctx::FormCtx;
-use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
+use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::state::TransformModalsEguiState;
 
 pub(super) struct TransformModalCtx<'a> {
@@ -73,10 +73,12 @@ pub(super) fn modal_checkbox(
 }
 
 pub(super) fn modal_secondary_btn(ui: &mut Ui, meta: &mut FrameInspectMeta, wid: &str, btn_lbl: &str, inspect_lbl: &str) -> bool {
-    let r = widgets::secondary_button(ui, btn_lbl);
     let tokens = Tokens::get(ui.ctx());
-    FormCtx::modal(ui, &tokens, meta).record_modal(&r, wid, "button", inspect_lbl, None, true);
-    r.clicked()
+    let (resp, clicked) = super::super::ui_kit::secondary_button(ui, &tokens, None, super::super::ui_kit::ButtonSpec::new(btn_lbl));
+    if let Some(r) = resp.as_ref() {
+        FormCtx::modal(ui, &tokens, meta).record_modal(r, wid, "button", inspect_lbl, None, true);
+    }
+    clicked
 }
 
 pub(super) fn choice_pill(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool, enabled: bool) -> egui::Response {

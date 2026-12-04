@@ -523,7 +523,7 @@ fn render_prefs_shortcuts(
                 let row_lbl = format!("{} [{}] — {combo_txt}{custom_tag}", binding.label, binding.command_id);
                 let btn = egui::Button::new(egui::RichText::new(&row_lbl).small())
                     .fill(if selected { tokens.active_bg } else { tokens.surface_bg })
-                    .stroke(crate::egui_shell::widgets::control_stroke(tokens, true, selected, false));
+                    .stroke(crate::egui_shell::ui_kit::control_stroke(tokens, true, selected, false));
                 let resp = ui.add_sized([list_w, 22.0], btn);
                 FormCtx::modal(ui, tokens, meta).record_if_visible(
                     &resp,

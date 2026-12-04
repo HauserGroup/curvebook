@@ -1356,16 +1356,26 @@ pub(crate) fn render_trailing_studio_with_cache(
 
                 if app.split.enabled {
                     let pin_label = if app.split.inspector_pinned { tr(locale, "inspector.pinned") } else { tr(locale, "inspector.pin") };
-                    let (_, pin_clicked) = crate::egui_shell::ui_kit::ghost_action_button(
+                    let (_, pin_clicked) = crate::egui_shell::ui_kit::ghost_button(
                         ui,
                         ctx_in.tokens,
-                        meta,
-                        "inspector.pin_toggle",
-                        pin_label,
-                        None,
-                        app.split.inspector_pinned,
-                        ctx_in.enabled,
-                        ZLayer::Workspace,
+                        Some(meta),
+                        crate::egui_shell::ui_kit::ButtonSpec {
+                            widget_id: "inspector.pin_toggle",
+                            selected: app.split.inspector_pinned,
+                            enabled: ctx_in.enabled,
+                            accent_text_when_selected: true,
+                            a11y_selectable: app.split.inspector_pinned,
+                            value: app.split.inspector_pinned.then(|| json!({ "selected": true })),
+                            width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
+                                min_w: ctx_in.tokens.metrics.min_hit_target_pt,
+                                max_w: ui.available_width().max(ctx_in.tokens.metrics.min_hit_target_pt),
+                                pad_x: ctx_in.tokens.metrics.space_lg,
+                            },
+                            height: ctx_in.tokens.metrics.min_hit_target_pt,
+                            action_rank: Some(crate::menus::ActionRank::Secondary),
+                            ..crate::egui_shell::ui_kit::ButtonSpec::new(pin_label)
+                        },
                     );
                     if pin_clicked {
                         intents.push(UiIntent::ToggleInspectorPin);
@@ -1382,16 +1392,23 @@ pub(crate) fn render_trailing_studio_with_cache(
             {
                 let switch_lbl = format!("{} {active_title}", tr(locale, "inspector.switch_to"));
                 egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-                    let (_, clicked) = crate::egui_shell::ui_kit::ghost_action_button(
+                    let (_, clicked) = crate::egui_shell::ui_kit::ghost_button(
                         ui,
                         ctx_in.tokens,
-                        meta,
-                        "inspector.switch_to_active",
-                        &switch_lbl,
-                        None,
-                        false,
-                        ctx_in.enabled,
-                        ZLayer::Workspace,
+                        Some(meta),
+                        crate::egui_shell::ui_kit::ButtonSpec {
+                            widget_id: "inspector.switch_to_active",
+                            enabled: ctx_in.enabled,
+                            accent_text_when_selected: true,
+                            width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
+                                min_w: ctx_in.tokens.metrics.min_hit_target_pt,
+                                max_w: ui.available_width().max(ctx_in.tokens.metrics.min_hit_target_pt),
+                                pad_x: ctx_in.tokens.metrics.space_lg,
+                            },
+                            height: ctx_in.tokens.metrics.min_hit_target_pt,
+                            action_rank: Some(crate::menus::ActionRank::Secondary),
+                            ..crate::egui_shell::ui_kit::ButtonSpec::new(&switch_lbl)
+                        },
                     );
                     if clicked {
                         intents.push(UiIntent::SwitchInspectorTarget { sheet_id: doc_active.clone() });

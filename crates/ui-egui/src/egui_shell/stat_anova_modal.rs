@@ -26,7 +26,8 @@ use crate::modal_predicates::{
 };
 
 use super::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec};
-use super::widgets::{dropdown, paint_icon_button_named};
+use super::ui_kit::{control_stroke, paint_icon_button_named};
+use super::widgets::dropdown;
 use super::{FrameInspectMeta, FrameInspectNodeMeta, PendingUiIntents, Tokens, UiIntent};
 
 /// Five parameter tabs defined for the standardized One-Way ANOVA modal (`gui-layout-spec.md` §8.8).
@@ -659,7 +660,7 @@ fn render_modal_tab_strip(
             } else {
                 row.tokens.button_bg
             };
-            let stroke = super::widgets::control_stroke(row.tokens, enablement.enabled, selected, resp.hovered());
+            let stroke = control_stroke(row.tokens, enablement.enabled, selected, resp.hovered());
             let fg = if !enablement.enabled {
                 row.tokens.text_disabled
             } else if selected {
