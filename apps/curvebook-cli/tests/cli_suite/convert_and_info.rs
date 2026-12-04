@@ -177,13 +177,9 @@ fn r12_8_public_format_docs_keep_honest_export_and_legacy_pzf_copy() {
         assert!(landing.contains(needle), "open-pzfx-files.html missing {needle}");
     }
     let spec = fs::read_to_string(repo_root.join("docs/pzfx-format-specification.html")).unwrap();
-    for needle in [
-        "The closest thing we have to an actual specification",
-        "proprietary blob hidden by the vendor",
-        "130ab2f63ec643bee541b74c960e10db",
-        "<code>.dt</code>",
-        "PCFFGRA4",
-    ] {
+    for needle in
+        ["Empirical specification of", "proprietary blob hidden by the vendor", "130ab2f63ec643bee541b74c960e10db", "<code>.dt</code>", "PCFFGRA4"]
+    {
         assert!(spec.contains(needle), "pzfx-format-specification.html missing {needle}");
     }
 }

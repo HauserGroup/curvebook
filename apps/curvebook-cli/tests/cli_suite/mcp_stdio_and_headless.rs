@@ -138,7 +138,7 @@ fn r73_stdio_resources_and_prompts_complete_surface() -> Result<(), String> {
     }
 
     for (name, args, needles) in [
-        ("dose_response_curve_fit", json!({ "sheet_id": "xy-1", "response_type": "inhibitor" }), &["xy-1", "log_inhibitor_vs_response_4pl"][..]),
+        ("dose_response_curve_fit", json!({ "sheet_id": "xy-1", "response_type": "antagonist" }), &["xy-1", "log_inhibitor_vs_response_4pl"][..]),
         ("choose_two_group_test", json!({ "sheet_id": "res-col", "paired": "true", "parametric": "false" }), &["Wilcoxon"]),
         ("publication_figure_checklist", json!({ "graph_sheet_id": "res-graph", "target_format": "pdf" }), &["res-graph", "PDF"]),
     ] {
