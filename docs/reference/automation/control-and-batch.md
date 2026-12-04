@@ -8,7 +8,7 @@ Besides MCP, CurveBook offers three ways to script its work:
 - standalone `run` scripts;
 - `curvebook.batch.v1` batch manifests.
 
-For a standard installation or to set up an AI assistant, start with [Install CurveBook](../get-started.md) or [MCP setup for beginners](../../mcp-for-beginners.md). Every engine command follows the stability rules in [Command IDs](../../command-ids.md).
+For a standard installation or to set up an AI assistant, start with [Install CurveBook](../get-started.md) or [Using CurveBook with your AI assistant](../../mcp-for-beginners.md). Every engine command follows the stability rules in [Command IDs](../../command-ids.md).
 
 ## Loopback desktop control protocol (`--control`)
 

@@ -7,7 +7,7 @@
 
 Compare three treatment groups. By the end you will have an ordinary one-way ANOVA with Tukey comparisons, know how to switch to Dunnett, Welch, or Kruskal–Wallis when the data call for it, and have a graph with significance brackets or Compact Letter Display (CLD) letters, ready to export.
 
-**You need:** CurveBook installed and the basics from the [first curve-fit tutorial](../desktop-gui.md).
+**You need:** CurveBook installed and the basics from the [Your first curve fit](../desktop-gui.md).
 
 ---
 

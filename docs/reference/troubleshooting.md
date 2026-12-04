@@ -4,7 +4,7 @@
 
 <!-- Entry pattern (adapted from The Good Docs Project troubleshooting template, MIT-0): a heading that names what the reader sees, then **Cause:** in one or two sentences, then **Fix:** as numbered steps. Keep every existing {#anchor}; other pages link to them. -->
 
-Find the heading that matches what you see. Each entry names the likely cause and then the fix. The page also lists the structured error codes and the known issues in the Beta release. For a standard installation or a first-time MCP setup, start with [Install CurveBook](get-started.md) or [MCP setup for beginners](../mcp-for-beginners.md).
+Find the heading that matches what you see. Each entry names the likely cause and then the fix. The page also lists the structured error codes and the known issues in the Beta release. For a standard installation or a first-time MCP setup, start with [Install CurveBook](get-started.md) or [Using CurveBook with your AI assistant](../mcp-for-beginners.md).
 
 ---
 

@@ -7,7 +7,7 @@
 
 Compare survival across three treatment arms. By the end you will have Kaplan–Meier curves with a number-at-risk table, median survival per arm, log-rank and Gehan–Breslow–Wilcoxon tests, adjusted pairwise comparisons, and a two-arm hazard ratio, ready to export.
 
-**You need:** CurveBook installed and the basics from the [first curve-fit tutorial](../desktop-gui.md).
+**You need:** CurveBook installed and the basics from the [Your first curve fit](../desktop-gui.md).
 
 ---
 

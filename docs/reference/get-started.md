@@ -132,5 +132,5 @@ The DOI [`10.5281/zenodo.24687273`](https://doi.org/10.5281/zenodo.24687273) alw
   - [Kaplan–Meier survival with log-rank and number at risk](workflows/kaplan-meier-survival-log-rank.md)
   - [Make a publication figure](workflows/make-a-publication-figure.md)
 - Open your [.pzfx and .prism files](../open-pzfx-files.html).
-- Connect an AI assistant with [MCP setup for beginners](../mcp-for-beginners.md).
+- Connect an AI assistant with [Using CurveBook with your AI assistant](../mcp-for-beginners.md).
 - Something not working? See [Troubleshooting](troubleshooting.md).

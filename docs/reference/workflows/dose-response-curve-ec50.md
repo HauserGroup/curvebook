@@ -7,7 +7,7 @@
 
 Fit a dose-response standard curve to duplicate data. By the end you will have a four-parameter logistic (4PL) fit on log concentration with its $\text{EC}_{50}$, interpolated unknowns, ROUT outlier flags, a 4PL-versus-5PL comparison, and a way to rescue unstable fits with constraints.
 
-**You need:** CurveBook installed and the basics from the [first curve-fit tutorial](../desktop-gui.md), which walks through a simpler version of this fit.
+**You need:** CurveBook installed and the basics from the [Your first curve fit](../desktop-gui.md), which walks through a simpler version of this fit.
 
 ---
 

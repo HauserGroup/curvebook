@@ -4,7 +4,7 @@
 
 CurveBook's MCP server lets an MCP client, such as an AI assistant, run calculations, build graphs, inspect projects, and automate the user interface through the Model Context Protocol (MCP, JSON-RPC 2.0). The server communicates over stdio. It can work on files without a desktop window, or attach to a running desktop window that was started with `--control <port>`.
 
-For client setup snippets and checks, see [MCP setup for beginners](../../mcp-for-beginners.md). The generated [MCP Tools & Surface Registry](../registry/mcp-tools.html) and [Engine Command Registry](../registry/commands.html) contain the complete tool schemas, annotations, prompts, and resources.
+For client setup snippets and checks, see [Using CurveBook with your AI assistant](../../mcp-for-beginners.md). The generated [MCP Tools & Surface Registry](../registry/mcp-tools.html) and [Engine Command Registry](../registry/commands.html) contain the complete tool schemas, annotations, prompts, and resources.
 
 ## Transports and wire framing
 

@@ -12,7 +12,7 @@ This reference covers local trust boundaries, build attestations, licensing, and
 
 CurveBook's binaries (`curvebook`, `curvebook-cli`) and core libraries contain no network clients, crash reporters, analytics, or background update checks.
 
-- **Offline enforcement:** An automated repository check (`cargo xtask telemetry`) verifies that the source code and dependencies contain no telemetry, no HTTP client crates, and no outbound network calls.
+- **Offline enforcement:** An automated repository check verifies that the source code and dependencies contain no telemetry, no HTTP client crates, and no outbound network calls.
 - **Static documentation site:** The manual is static HTML and CSS, served with a strict Content-Security-Policy (`default-src 'none'`) and `Referrer-Policy: no-referrer`. It has no scripts, forms, cookies, or third-party web fonts.
 - **Manual updates:** Shipped binaries never connect to the internet, so you install updates manually from verified release downloads ([Get started and installation](get-started.md#updating)).
 
@@ -68,7 +68,7 @@ Step-by-step commands to check `SHA256SUMS.txt` and `gh attestation verify` agai
 ## Licensing, dependencies, and attributions {#licensing}
 
 - **Dual licence:** CurveBook source code is dual-licensed under `MIT OR Apache-2.0` ([Cargo.toml](../../Cargo.toml), [NOTICE](../../NOTICE)).
-- **Permissive dependency allowlist:** CI checks (`cargo deny check` and `cargo xtask licenses`) allow only dependencies with permissive SPDX licences (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib`, `Unicode-3.0`, `CC0-1.0`). Copyleft dependencies (`GPL-*`, `AGPL-*`, `LGPL-*`) are forbidden (see the [Licence and Attribution Policy](../licences.md)).
+- **Permissive dependency allowlist:** Automated dependency checks allow only dependencies with permissive SPDX licences (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib`, `Unicode-3.0`, `CC0-1.0`). Copyleft dependencies (`GPL-*`, `AGPL-*`, `LGPL-*`) are forbidden (see the [Licence and Attribution Policy](../licences.md)).
 - **Release notices and fonts:** Releases include `THIRD-PARTY-LICENSES.html`, [`ATTRIBUTION.md`](../../ATTRIBUTION.md), and [`NOTICE`](../../NOTICE). CurveBook does not bundle any binary font files. Custom builds that use `CURVEBOOK_FONTS_DIR` read only fonts that the user supplies.
 
 ---

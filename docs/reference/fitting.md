@@ -2,7 +2,7 @@
 
 <!-- Audience: Tier 2 Technical Reference (reference) — complete nonlinear regression algorithms, weighting formulas, constraints, diagnostics, DSL/ODE specs, and citations belong here; keep desktop-gui.md and get-started.md concise for beginners. -->
 
-This technical reference gives the exact regression objectives, weighting formulas, parameter constraints, uncertainty diagnostics, and rules for custom equations and ODEs. For an interactive walkthrough of running a curve fit and viewing its live graph, start with the [first curve-fit tutorial](desktop-gui.md).
+This technical reference gives the exact regression objectives, weighting formulas, parameter constraints, uncertainty diagnostics, and rules for custom equations and ODEs. For an interactive walkthrough of running a curve fit and viewing its live graph, start with the [Your first curve fit](desktop-gui.md).
 
 The [Parametric Equations Registry](registry/equations.html) has compact tables of the built-in models, their parameters, and their defaults. For sheet-level options and the table types each analysis accepts, see [Nonlinear Regression](analyses/xy-regression.md#analysis-nonlinear-regression), [Linear Regression](analyses/xy-regression.md#analysis-linear-regression), [Simple Logistic Regression](analyses/xy-regression.md#analysis-simple-logistic-regression), and the [Command Reference](../commands.md).
 
