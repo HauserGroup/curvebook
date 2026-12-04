@@ -2,13 +2,13 @@
 
 <!-- Audience: Tier 2 Technical Reference (reference) — complete nonlinear regression algorithms, weighting formulas, constraints, diagnostics, DSL/ODE specs, and citations belong here; keep desktop-gui.md and get-started.md concise for beginners. -->
 
-This technical reference gives the exact regression objectives, weighting formulas, parameter constraints, uncertainty diagnostics, and rules for custom equations and ODEs. For an interactive walkthrough of running a curve fit and viewing its live graph, start with the [first curve-fit tutorial](desktop-gui.md).
+This technical reference gives the exact regression objectives, weighting formulas, parameter constraints, uncertainty diagnostics, and rules for custom equations and ODEs. For an interactive walkthrough of running a curve fit and viewing its live graph, start with the [Your first curve fit](desktop-gui.md).
 
-The [Parametric Equations Registry](registry/equations.html) has compact tables of the built-in models, their parameters, and their defaults. For sheet-level options and the table types each analysis accepts, see [Nonlinear Regression](analyses.md#analysis-nonlinear-regression), [Linear Regression](analyses.md#analysis-linear-regression), [Simple Logistic Regression](analyses.md#analysis-simple-logistic-regression), and the [Command Reference](../commands.md).
+The [Parametric Equations Registry](registry/equations.html) has compact tables of the built-in models, their parameters, and their defaults. For sheet-level options and the table types each analysis accepts, see [Nonlinear Regression](analyses/xy-regression.md#analysis-nonlinear-regression), [Linear Regression](analyses/xy-regression.md#analysis-linear-regression), [Simple Logistic Regression](analyses/xy-regression.md#analysis-simple-logistic-regression), and the [Command Reference](../commands.md).
 
 ## Fitting methods and estimation objectives {#fitting-methods}
 
-Nonlinear regression fits a parametric model $y = f(x; \theta) + \varepsilon$ to the active (non-excluded) observations. You can run it with [`analyze.run`](../commands.md), `fit.run`, or `analysis.add` with `nonlinear`. The input can be raw replicates or [pre-summarized XY subcolumns](tables.md#subcolumn-modes) (`MeanSdN`, `MeanSemN`, `MeanCvN`). To fit only part of the predictor range, set optional bounds with `x_range_filter`.
+Nonlinear regression fits a parametric model $y = f(x; \theta) + \varepsilon$ to the active (non-excluded) observations. You can run it with [`analyze.run`](../commands.md), `fit.run`, or `analysis.add` with `nonlinear`. The input can be raw replicates or [pre-summarized XY subcolumns](tables.md#subcolumn-modes) (`Mean / SD / N`, `Mean / SEM / N`, or `Mean / %CV / N`). To fit only part of the predictor range, set optional bounds with `x_range_filter`.
 
 Choose the fitting method that matches your data:
 
@@ -52,9 +52,9 @@ $$L(\theta) = \ln(1 + (r_1 / \text{RSDR})^2) + ... + \ln(1 + (r_N / \text{RSDR})
 The Cauchy IRLS solver scales each residual by the robust standard deviation of the residuals (`RSDR`). CurveBook computes `RSDR` as the $68.27\text{th}$ percentile of the weighted residual magnitudes, multiplied by $N / (N - K_{\text{free}})$. Every observation stays in the dataset; no point is deleted.
 
 > [!IMPORTANT]
-> Under `robust_cauchy`, CurveBook intentionally suppresses parametric standard errors, confidence intervals, parameter dependency, and Hougaard skewness, and shows them as empty cells or open intervals. It also omits the residual SD ($S_{y.x}$), $\text{AIC}_c$, $\text{BIC}$, studentized residuals, replicate lack-of-fit tests, and confidence and prediction bands. The reason is that the standard Gaussian linearization covariance is invalid under the non-quadratic Cauchy loss. The best-fit parameters, unweighted $R^2$, and `RSDR` are still reported. Use `rout_outlier_elimination` when you need parametric inference on the clean inliers.
+> Under `robust_cauchy`, CurveBook intentionally suppresses parametric standard errors, confidence intervals, parameter dependency, and Hougaard skewness, and shows them as empty cells or open intervals. It also omits the residual SD ($S_{y.x}$), $\text{AIC}_c$, $\text{BIC}$, studentized residuals, replicate lack-of-fit tests, and confidence and prediction bands. The reason is that the standard Gaussian linearization covariance is invalid under the non-quadratic Cauchy loss. The best-fit parameters, unweighted $R^2$, and `RSDR` are still reported. Use ROUT (`method: "rout"`) when you need parametric inference on the clean inliers.
 
-### 4. ROUT outlier elimination (`method: "rout_outlier_elimination"`)
+### 4. ROUT outlier elimination (`method: "rout"` or `{"RoutOutlierElimination": {"fdr_q_percent": 1.0}}`)
 
 Use ROUT when you want automatic outlier screening followed by standard parametric inference (SEs, CIs, bands, and model comparisons) on the retained inliers. CurveBook implements the three-stage ROUT procedure (Motulsky & Brown 2006):
 
@@ -62,7 +62,7 @@ Use ROUT when you want automatic outlier screening followed by standard parametr
 2. **FDR screening of the extreme tail:** Each residual gets a two-sided Student-$t$ $P$ value from $t_i = |r_{w,i}| / \text{RSDR}$. Benjamini–Hochberg (1995) step-up FDR control runs only across the 30% of observations furthest from the curve (`start = floor(0.70 * N)`). The other ~70% of residuals, those closest to the curve, are never tested (`q_value = 1.0`, `is_outlier = false`).
 3. **Least-squares refit:** CurveBook refits the retained inliers by ordinary or weighted least squares, starting from the robust Cauchy parameters.
 
-- **FDR threshold and modes:** `fdr_q_percent` sets the false discovery rate $Q$ in percent (default `1.0`, meaning $Q = 1\%$). Nonlinear regression requires $0 < Q \le 50$, whereas [univariate column outlier detection](analyses.md#analysis-outlier-detection) allows $(0, 100]$. Set `outlier_handling` to `Eliminate`, `IdentifyAndCountOnly`, or `None`; `IdentifyAndCountOnly` flags points without removing them from the least-squares fit. Turn on `emit_cleaned_data_tab` to add a cleaned data tab, without the flagged outliers, that you can analyze further.
+- **FDR threshold and modes:** `fdr_q_percent` sets the false discovery rate $Q$ in percent (default `1.0`, meaning $Q = 1\%$). Nonlinear regression requires $0 < Q \le 50$, whereas [univariate column outlier detection](analyses/column.md#analysis-outlier-detection) allows $(0, 100]$. Set `outlier_handling` to `Eliminate`, `IdentifyAndCountOnly`, or `None`; `IdentifyAndCountOnly` flags points without removing them from the least-squares fit. Turn on `emit_cleaned_data_tab` to add a cleaned data tab, without the flagged outliers, that you can analyze further.
 - **Too few inliers:** If ROUT excludes so many points that no residual degrees of freedom remain, the solver returns `InsufficientData` or a non-converged warning. The diagnostics tab lists the coordinates and $q$-values of the detected outliers, and the source [data table](concepts.md#cell-exclusions) is not changed.
 
 ### Optimizer status outcomes
@@ -91,9 +91,9 @@ Use weighting when the experimental scatter grows or shrinks systematically with
 
 If any weight is non-finite, has a zero denominator, or overflows, the fit stops with an `ImpossibleWeights` error.
 
-### Replicate summary subcolumns (`MeanSdN`, `MeanSemN`, `MeanCvN`)
+### Replicate summary subcolumns (`Mean / SD / N`, `Mean / SEM / N`, `Mean / %CV / N`)
 
-When an XY table uses a [pre-summarized subcolumn mode](tables.md#subcolumn-modes) (`MeanSdN`, `MeanSemN`, `MeanCvN`) and the fit uses neither explicit weights nor `observed_sd`, the solver reconstructs the exact replicate sufficient statistics from $(\text{mean}_i, \text{SD}_i, n_i)$:
+When an XY table uses a [pre-summarized subcolumn mode](tables.md#subcolumn-modes) (`mean_sd_n`, `mean_sem_n`, or `mean_cv_n`) and the fit uses neither explicit weights nor `observed_sd`, the solver reconstructs the exact replicate sufficient statistics from $(\text{mean}_i, \text{SD}_i, n_i)$:
 
 - Each row's weighted residual is scaled by $\sqrt{w_i \cdot n_i}$.
 - The total sample size is $N = n_1 + ... + n_M$.
@@ -167,7 +167,7 @@ $$R_j^2 = 1 - \frac{1}{(J^T J)_{jj} \cdot [(J^T J)^{-1}]_{jj}}$$
 - **Bands and AUC:** CurveBook samples delta-method confidence bands for the mean and prediction bands for single observations over `curve_overlay_segments` segments (default 256; see the [Graphs Reference](graphs.md)). It also computes the trapezoidal area under the curve (`fit_auc`) for the fitted curve and for the empirical data.
 
 > [!NOTE]
-> Every assumption checklist item in CurveBook is diagnostic only. It reports objective metrics and methodological limits but never recommends alternative models or transformations (see [Quality of Life Capabilities](qol.md#active-qol)).
+> Every assumption checklist item in CurveBook is diagnostic only. It reports objective metrics and methodological limits without recommending alternative models or transformations (see [Statistical analyses reference](analyses.md#shared-settings-and-execution)).
 
 ## Model comparison and interpolation of unknowns {#comparison-and-interpolation}
 
@@ -282,4 +282,4 @@ Under CurveBook's clean-room policy, every fitting algorithm and built-in curve 
 - **Growth, peaks, and radiobiology (R 4.5.2 `stats::nls`, `stats::lm`):** Verification covers multi-phase exponential decay and association, the Verhulst (1838) logistic, the Hodgkin & Huxley (1952) Boltzmann sigmoid, and Gompertz (1825) growth, including the analytical inflection points. It also covers the Watts & Bacon (1974) smooth hinge, the Limpert et al. (2001) log-Gaussian and area-parameterized lognormal, the cumulative Gaussian (`percent`, `fraction`, `counts`), the Lorentzian and the sum of two Lorentzians, the Padé `[1/1]`, and Weibull (1951) peaks. Classic legacy reparameterizations and the Linear–Quadratic radiobiology family (Chadwick & Leenhouts 1973; Brenner 2008) are covered too.
 - **Uncertainty, relational constraints, GOF, and theoretical distributions (`mpmath 1.3.0`, R 4.5.2):** These results are checked against 80- and 120-digit `mpmath` and against R (`stats::nls`, `stats::glm`, `stats::lm`). Coverage includes Venzon–Moolgavkar (1988) profile-likelihood and Poisson deviance intervals (including open bounds), relational inequality constraints (`KFast > KSlow`, `KdLo > KdHi`, `LogKiLo > LogKiHi`), and monotonic or delta-method CIs for derived scalars. It also includes adjusted and weighted $R^2$, Poisson deviance GOF, Bates & Watts (1988) / Seber & Wild (1989) linearization covariance, Hougaard (1985) skewness, Cook & Weisberg (1982) leverage residuals, and exact grids for continuous and discrete theoretical distributions.
 - **Model comparison, ROUT, Deming, and ODEs (`mpmath 1.3.0`, R 4.5.2):** Verification covers Burnham & Anderson (2002) $\text{AIC}_c$ weights, Motulsky & Brown (2006) ROUT detection at $Q = 1\%$ on raw and weighted curves, and Sebaugh (2011) sparse-curve identifiability. It also covers Deming (1943) / Linnet (1990) jackknife regression, Brent (1973) implicit roots over 400 orders of magnitude, and Hairer, Nørsett & Wanner (1993) RK45 ODE fits.
-- **Model-free splines and LOWESS (R 4.5.2):** These are checked against R (`stats::splinefun`, `stats::smooth.spline`, `stats::lowess`) and against analytical oracles for Akima step overshoot. Coverage includes natural cubic splines (de Boor 1978), Akima subsplines (Akima 1970), Reinsch smoothing splines (Reinsch 1967; Hutchinson & de Hoog 1985), Cleveland LOWESS (Cleveland 1979), and dense point-to-point interpolation of unknowns (see [Fit Spline / LOWESS Curve](analyses.md#analysis-fit-spline-lowess)).
+- **Model-free splines and LOWESS (R 4.5.2):** These are checked against R (`stats::splinefun`, `stats::smooth.spline`, `stats::lowess`) and against analytical oracles for Akima step overshoot. Coverage includes natural cubic splines (de Boor 1978), Akima subsplines (Akima 1970), Reinsch smoothing splines (Reinsch 1967; Hutchinson & de Hoog 1985), Cleveland LOWESS (Cleveland 1979), and dense point-to-point interpolation of unknowns (see [Fit Spline / LOWESS Curve](analyses/xy-regression.md#analysis-fit-spline-lowess)).

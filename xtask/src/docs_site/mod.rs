@@ -16,7 +16,7 @@ use curvebook_platform::{read_regular_file_bytes, write_atomic};
 use crate::pages_site::resolve_path_for_containment;
 use crate::scan_util::{collect_files_no_symlinks, is_real_dir, is_regular_file, read_dir_paths_sorted};
 use sitemap::{GeneratedSite, assemble_site};
-use template::{SiteMeta, render_manual_versions_index};
+use template::{ManualSnapshotEntry, SiteMeta, render_manual_versions_index};
 use verify::{parse_minor_dir_version, verify_manual_snapshot_build, verify_site};
 
 const MAX_STATIC_ASSET_BYTES: usize = 32 * 1024 * 1024;
@@ -272,22 +272,36 @@ fn build_manual_into(
         return Err(String::from("cannot determine git HEAD commit SHA for --release manifest"));
     }
     let release_date = git_head_query(root, &["show", "-s", "--format=%cs", "HEAD"]);
+    let is_release = source_kind == "release";
     let meta = SiteMeta {
         version_label: format!("v{clean_ver}"),
         commit_sha: commit.clone(),
         release_date: release_date.clone(),
         is_release_snapshot: true,
-        is_tagged_release: source_kind == "release",
+        is_tagged_release: is_release,
     };
     let site = assemble_site(root, meta.clone())?;
     if check_determinism && site.html_pages != assemble_site(root, meta)?.html_pages {
         return Err(String::from("docs-site manual generation is non-deterministic across consecutive passes"));
     }
+    if !is_release {
+        // Remove any prior workspace-built `v<major>.<minor>/` directories so release snapshot slots hold tagged releases only.
+        for (_, dir_name) in collect_snapshot_dir_versions(manual_dir)? {
+            let dir_path = manual_dir.join(&dir_name);
+            let is_ws_snap = std::fs::read_to_string(dir_path.join("manifest.json"))
+                .ok()
+                .and_then(|r| serde_json::from_str::<serde_json::Value>(&r).ok())
+                .and_then(|v| v.get("source").and_then(serde_json::Value::as_str).map(str::to_owned))
+                .as_deref()
+                == Some("workspace");
+            if is_ws_snap {
+                std::fs::remove_dir_all(&dir_path).map_err(|e| format!("remove stale workspace snapshot {}: {e}", dir_path.display()))?;
+            }
+        }
+    }
     let newest_existing = collect_snapshot_dir_versions(manual_dir)?.into_iter().next();
-    let is_newest = newest_existing.as_ref().is_none_or(|(ver, _)| (parsed_ver.major, parsed_ver.minor) >= *ver);
+    let is_newest = !is_release || newest_existing.as_ref().is_none_or(|(ver, _)| (parsed_ver.major, parsed_ver.minor) >= *ver);
 
-    let snap_dir = manual_dir.join(&minor_dir);
-    write_html_tree(&snap_dir, &site)?;
     let ec = &site.expected_coverage;
     let manifest = serde_json::json!({
         "schema": "curvebook.docs.manifest.v1", "version": clean_ver, "minor_dir": minor_dir, "source": source_kind,
@@ -300,15 +314,36 @@ fn build_manual_into(
         }
     });
     let manifest_bytes = format!("{}\n", serde_json::to_string_pretty(&manifest).map_err(|e| format!("serialize manifest.json: {e}"))?);
-    write_atomic(&snap_dir.join("manifest.json"), manifest_bytes.as_bytes()).map_err(|e| format!("write manifest.json: {e}"))?;
+    if is_release {
+        let snap_dir = manual_dir.join(&minor_dir);
+        write_html_tree(&snap_dir, &site)?;
+        write_atomic(&snap_dir.join("manifest.json"), manifest_bytes.as_bytes()).map_err(|e| format!("write manifest.json: {e}"))?;
+    }
 
     let latest_dir = manual_dir.join("latest");
     if is_newest {
         write_html_tree(&latest_dir, &site)?;
         write_atomic(&latest_dir.join("manifest.json"), manifest_bytes.as_bytes()).map_err(|e| format!("write latest/manifest.json: {e}"))?;
     }
-    let versions: Vec<String> = collect_snapshot_dir_versions(manual_dir)?.into_iter().map(|(_, n)| n).collect();
-    let latest_label = if is_newest {
+    let snapshot_entries: Vec<ManualSnapshotEntry> = collect_snapshot_dir_versions(manual_dir)?
+        .into_iter()
+        .map(|(_, dir_name)| {
+            let parsed = std::fs::read_to_string(manual_dir.join(&dir_name).join("manifest.json"))
+                .ok()
+                .and_then(|r| serde_json::from_str::<serde_json::Value>(&r).ok());
+            let ver = parsed.as_ref().and_then(|v| v.get("version").and_then(serde_json::Value::as_str));
+            let date = parsed.as_ref().and_then(|v| v.get("release_date").and_then(serde_json::Value::as_str));
+            let label = match (ver, date) {
+                (Some(v), Some(d)) => format!("{dir_name} — v{v} ({d})"),
+                (Some(v), None) => format!("{dir_name} — v{v}"),
+                _ => dir_name.clone(),
+            };
+            ManualSnapshotEntry { dir: dir_name, label }
+        })
+        .collect();
+    let latest_label = if !is_release {
+        String::from("main — development build")
+    } else if is_newest {
         format!("v{clean_ver}")
     } else if let Some((_, newest_name)) = newest_existing {
         std::fs::read_to_string(manual_dir.join(&newest_name).join("manifest.json"))
@@ -322,11 +357,11 @@ fn build_manual_into(
     let latest_target = if is_real_dir(&latest_dir) && is_regular_file(&latest_dir.join("manifest.json")) {
         String::from("latest")
     } else {
-        versions.first().cloned().unwrap_or_else(|| minor_dir.clone())
+        snapshot_entries.first().map(|s| s.dir.clone()).unwrap_or_else(|| minor_dir.clone())
     };
     let index_path = manual_dir.join("index.html");
     reject_symlink_path(&index_path)?;
-    write_atomic(&index_path, render_manual_versions_index(&latest_target, &latest_label, &versions).as_bytes())
+    write_atomic(&index_path, render_manual_versions_index(&latest_target, &latest_label, &snapshot_entries).as_bytes())
         .map_err(|e| format!("write {}: {e}", index_path.display()))?;
 
     let generated_root = manual_dir.join(crate::pages_site::MANUAL_ROOT_SUBDIR);

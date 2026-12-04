@@ -121,12 +121,6 @@ const BETA_SECTIONS: &[SectionDef] = &[
         "Graph types, axis scales, frames, colour palettes, multi-panel page layouts, and vector and image export for publication.",
     ),
     sec(
-        "qol",
-        "Calculators and everyday tools",
-        RF,
-        "Quick statistics, scientific calculators, the command palette, cloning an analysis pipeline, and other time-saving tools.",
-    ),
-    sec(
         "files",
         "Files, import and export",
         RF,
@@ -301,9 +295,58 @@ pub(crate) const MANUAL_GUIDES: &[GuideDescriptor] = &[
     guide(
         "analyses.html",
         "Statistical analyses reference",
-        "Every statistical analysis in CurveBook, with its options, outputs, assumption checks, and literature references.",
+        "Overview, shared settings, multiplicity methods, and category index for every CurveBook statistical analysis and data transform.",
         "analyses",
         "docs/reference/analyses.md",
+    ),
+    guide(
+        "analyses/transforms.html",
+        "Data transforms & simulations",
+        "Math transforms, normalization, baseline subtraction, transposition, pruning, row statistics, fractions of total, and Monte Carlo simulation.",
+        "analyses",
+        "docs/reference/analyses/transforms.md",
+    ),
+    guide(
+        "analyses/column.html",
+        "Column statistics & group comparisons",
+        "Descriptive stats, normality, outlier detection, t-tests, one-way ANOVA, nested tests, Bland–Altman, ROC, Levene, frequency distribution, P-value stack, and power.",
+        "analyses",
+        "docs/reference/analyses/column.md",
+    ),
+    guide(
+        "analyses/grouped.html",
+        "Grouped & multifactor analyses",
+        "Two-way, three-way, and multifactor ANOVA / AR(1) REML mixed-effects models, and multiple row-wise hypothesis tests.",
+        "analyses",
+        "docs/reference/analyses/grouped.md",
+    ),
+    guide(
+        "analyses/xy-regression.html",
+        "XY regression, curves & calibration",
+        "Simple and Deming linear regression, nonlinear regression, simple logistic regression, Passing–Bablok, splines/LOWESS, AUC, and curve calculus.",
+        "analyses",
+        "docs/reference/analyses/xy-regression.md",
+    ),
+    guide(
+        "analyses/survival.html",
+        "Survival & competing-risks analyses",
+        "Kaplan–Meier survival curves, log-rank and Wilcoxon tests, Cox proportional hazards, RMST, and Aalen–Johansen competing-risks CIF with Gray's test.",
+        "analyses",
+        "docs/reference/analyses/survival.md",
+    ),
+    guide(
+        "analyses/contingency.html",
+        "Contingency, proportions & stratified tables",
+        "Contingency tables, Fisher/chi-square tests, odds and risk ratios, rater agreement, exact binomial tests, and Cochran–Mantel–Haenszel stratified tables.",
+        "analyses",
+        "docs/reference/analyses/contingency.md",
+    ),
+    guide(
+        "analyses/multivariate.html",
+        "Multivariate, GLM & covariance models",
+        "Generalized linear models, PCA, PCR, correlation matrices, clustering, MICE multiple imputation, ANCOVA, and one-way MANOVA.",
+        "analyses",
+        "docs/reference/analyses/multivariate.md",
     ),
     guide(
         "fitting.html",
@@ -318,13 +361,6 @@ pub(crate) const MANUAL_GUIDES: &[GuideDescriptor] = &[
         "Graph types and the tables they plot, axis scales, error bars, colour palettes, and page layouts.",
         "graphs",
         "docs/reference/graphs.md",
-    ),
-    guide(
-        "qol.html",
-        "Calculators and everyday tools",
-        "Scientific calculators, quick statistics, and everyday tools that speed up routine work.",
-        "qol",
-        "docs/reference/qol.md",
     ),
     guide(
         "files.html",
@@ -392,7 +428,6 @@ const FALLBACK_REGS: &[(&str, &str, &str)] = &[
     ("tables.html", "Table archetypes and subcolumn registry", "registry/tables.html#table-archetypes"),
     ("fitting.html", "Parametric equations and fitting registry", "registry/equations.html"),
     ("graphs.html", "Graphs, scales and palettes registry", "registry/graphs.html"),
-    ("qol.html", "UI and engine commands", "registry/commands.html"),
     ("files.html", "Formats and schemas registry", "registry/formats.html"),
     ("settings.html", "Preferences schema and locales registry", "registry/formats.html#schema-preferences"),
     ("troubleshooting.html", "Engine error codes", "registry/tables.html#error-codes"),
@@ -536,11 +571,19 @@ fn normalize_repo_rel(base_dir: &Path, raw: &str) -> Option<String> {
 }
 
 pub fn assemble_site(root: &Path, meta: SiteMeta) -> Result<GeneratedSite, String> {
-    let defined_anchors: BTreeSet<String> = std::fs::read_to_string(root.join("docs/reference/analyses.md"))
-        .ok()
-        .filter(|_| is_regular_file(&root.join("docs/reference/analyses.md")))
-        .map(|s| render_markdown(&s, &super::markdown::IdentityResolver).headings.into_iter().map(|h| h.id).collect())
-        .unwrap_or_default();
+    let mut defined_anchors: BTreeMap<String, String> = BTreeMap::new();
+    for g in MANUAL_GUIDES.iter().filter(|g| g.rel_path == "analyses.html" || g.rel_path.starts_with("analyses/")) {
+        let full = root.join(g.repo_path);
+        if is_regular_file(&full)
+            && let Ok(s) = std::fs::read_to_string(&full)
+        {
+            for h in render_markdown(&s, &super::markdown::IdentityResolver).headings {
+                if h.id.starts_with("analysis-") {
+                    defined_anchors.entry(h.id).or_insert_with(|| g.rel_path.to_owned());
+                }
+            }
+        }
+    }
     let registries: RegistryBundle = generate_registry_pages(root, &defined_anchors)?;
     let mut known: BTreeMap<&'static str, &'static str> = MANUAL_GUIDES.iter().map(|g| (g.repo_path, g.rel_path)).collect();
     known.extend([
@@ -571,7 +614,7 @@ pub fn assemble_site(root: &Path, meta: SiteMeta) -> Result<GeneratedSite, Strin
             "Complete static reference manual for CurveBook scientific tables, statistical methods, nonlinear regression, publication graphics, MCP/CLI automation, and contributor guides on GitHub.",
             &[
                 ("group-start-here", "Start Here", &["get-started", "workflows", "using-the-app", "concepts"]),
-                ("group-scientific-reference", "Scientific & Graphing Reference", &["tables", "analyses", "fitting", "graphs", "qol"]),
+                ("group-scientific-reference", "Scientific & Graphing Reference", &["tables", "analyses", "fitting", "graphs"]),
                 ("group-files-automation-settings", "Files, Automation & Settings", &["files", "automation", "settings"]),
                 ("group-support-contribute", "Support & Contribute", &["privacy-security", "troubleshooting", "glossary", "contribute"]),
             ],
@@ -581,13 +624,13 @@ pub fn assemble_site(root: &Path, meta: SiteMeta) -> Result<GeneratedSite, Strin
         build_grouped_hub(
             "reference.html",
             "Reference",
-            "Grouped reference directory for CurveBook desktop usage, concepts, data tables, statistical analyses, curve fitting, graphs, calculators, files, settings, and glossary.",
+            "Grouped reference directory for CurveBook desktop usage, concepts, data tables, statistical analyses, curve fitting, graphs, files, settings, and glossary.",
             Some(RF),
-            "Scientific and workspace reference across desktop usage, core concepts, data tables, statistical analyses, curve fitting, graphs, calculators, files, settings, and terminology.",
+            "Scientific and workspace reference across desktop usage, core concepts, data tables, statistical analyses, curve fitting, graphs, files, settings, and terminology.",
             &[
                 ("group-core-concepts-data", "Core concepts & data", &["using-the-app", "concepts", "tables"]),
                 ("group-stats-fitting", "Statistics & curve fitting", &["analyses", "fitting"]),
-                ("group-graphs-files-settings", "Graphs, files & settings", &["graphs", "qol", "files", "settings"]),
+                ("group-graphs-files-settings", "Graphs, files & settings", &["graphs", "files", "settings"]),
                 ("group-terminology", "Terminology", &["glossary"]),
             ],
             &by_section,

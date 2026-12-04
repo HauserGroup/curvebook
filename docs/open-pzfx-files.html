@@ -23,7 +23,7 @@
   <link rel="stylesheet" href="site.css">
 </head>
 <body>
-  <!-- Audience: Tier 1 Scientist Guide — keep sentences short and plain; put wire tags, JSON paths, corpus counts, and hash details in pzfx-format-specification.html or docs/reference/files.md. -->
+  <!-- Audience: Tier 1 Scientist Guide (how-to) — keep sentences short and plain; put wire tags, JSON paths, corpus counts, and hash details in pzfx-format-specification.html or docs/reference/files.md. -->
   <a class="skip-link" href="#main">Skip to content</a>
   <div class="site-shell">
     <header class="site-header">
@@ -85,13 +85,13 @@
               <tbody>
                 <tr>
                   <th scope="row"><code>.pzfx</code> (XML)</th>
-                  <td>All 8 table types, info sheets, exclusions, rich text, notes</td>
+                  <td>All table types, info sheets, exclusions, rich text, notes</td>
                   <td>Data tables and info sheets only</td>
                   <td>Analyses, graphs, and layouts stay in <code>.curvebook</code>.</td>
                 </tr>
                 <tr>
                   <th scope="row"><code>.prism</code> (ZIP)</th>
-                  <td>All 8 table types, info sheets, exclusions, live verified analyses, read-only snapshots, graph previews when available</td>
+                  <td>All table types, info sheets, exclusions, live verified analyses, read-only snapshots, graph previews when available</td>
                   <td>Data tables, info sheets, and data-sheet floating notes</td>
                   <td>Analyses, graphs, and layouts stay in <code>.curvebook</code> (graphs and layouts stay locked in proprietary binary blobs).</td>
                 </tr>
@@ -113,8 +113,8 @@
           <ul>
             <li><strong>Importing files:</strong> CurveBook opens tables, exclusions, rich text, and info sheets from XML <code>.pzfx</code> and <code>.prism</code> files. Verified <code>.prism</code> analyses recompute live when you open the file; other analyses stay read-only snapshots, with graph previews when available. If a recomputed value differs from the stored value in the file, CurveBook shows a warning and keeps CurveBook's live result. Binary <code>.pzf</code> and <code>PCFF</code> files are refused with a clear message. Re-save them as XML <code>.pzfx</code> or <code>.prism</code> first.</li>
             <li><strong>Exporting to <code>.pzfx</code>:</strong> <code>.pzfx</code> export saves your data tables and info sheets only. Analyses, graphs and layouts stay in your <code>.curvebook</code> project. Each export writes a separate copy and lists any items it leaves out. Written to match the <code>.pzfx</code> structure of real files; not tested in other applications.</li>
-            <li><strong>Exporting to <code>.prism</code>:</strong> <code>.prism</code> export saves data tables across all 8 table types, info sheets, and data-sheet floating notes. Analyses, graphs, and layouts stay in your <code>.curvebook</code> project. Each export writes a separate copy and lists any items it leaves out.</li>
-            <li><strong>Merging projects:</strong> Choose <strong>File › Merge Project</strong> to copy sheets from another <code>.curvebook</code>, <code>.pzfx</code>, <code>.prism</code>, or <code>.xlsx</code> file. Copied sheets get origin badges that you can remove.</li>
+            <li><strong>Exporting to <code>.prism</code>:</strong> <code>.prism</code> export saves data tables across all table types, info sheets, and data-sheet floating notes. Analyses, graphs, and layouts stay in your <code>.curvebook</code> project. Each export writes a separate copy and lists any items it leaves out.</li>
+            <li><strong>Merging projects:</strong> Choose <strong>File › Merge Project…</strong> to copy sheets from another <code>.curvebook</code>, <code>.pzfx</code>, <code>.prism</code>, or <code>.xlsx</code> file. Copied sheets get origin badges that you can remove.</li>
           </ul>
           <p>See the <a href="manual/latest/files.html">files reference</a> for full format coverage. To compute fresh results, <a href="manual/latest/analyses.html">re-run analyses in CurveBook</a>.</p>
 
@@ -126,7 +126,7 @@
               <li><strong>Graphs stay locked in binary:</strong> Figures and layouts are stored as proprietary binary data, so no independent tool can read or write editable graphs.</li>
               <li><strong>Schemas, analyses, and digests remain undocumented:</strong> Data tables and info sheets can be written without companion digest files, while analysis definitions and edit-detection digests still have no published specification.</li>
             </ul>
-            <p>Proprietary formats slow down science. Publicly funded data belong to science, not to a vendor's licence. Read our <a href="pzfx-format-specification.html">empirical .prism and .pzfx specification</a>, or save your work in the open <a href="manual/latest/files.html">.curvebook format</a>.</p>
+            <p>Read our <a href="pzfx-format-specification.html">empirical .prism and .pzfx specification</a>, or save your work in the open <a href="manual/latest/files.html">.curvebook format</a>.</p>
           </aside>
         </section>
 
@@ -136,9 +136,9 @@
           <p class="eyebrow">Desktop app</p>
           <h2 id="desktop-title">Open, merge, and export in the desktop app</h2>
           <ol>
-            <li><strong>Open or merge:</strong> Choose <strong>File › Open…</strong> or <strong>File › Import</strong> to open a <code>.pzfx</code> or <code>.prism</code> file. To add its sheets to an open project instead, choose <strong>File › Merge Project</strong>.</li>
+            <li><strong>Open or merge:</strong> Choose <strong>File › Open…</strong> or <strong>File › Import</strong> to open a <code>.pzfx</code> or <code>.prism</code> file. To add its sheets to an open project instead, choose <strong>File › Merge Project…</strong>.</li>
             <li><strong>Review warnings and results:</strong> Verified <code>.prism</code> analyses open live. Warnings and unsupported items are listed under <strong>Import Warnings</strong>. On a read-only snapshot, click <strong>Re-run as a CurveBook analysis…</strong> to compute fresh results.</li>
-            <li><strong>Export tables:</strong> Choose <strong>File › Export › CSV Table…</strong> to export one table, or <strong>Export All Data Tables…</strong> to export every table to a folder. Choose <strong>File › Export › .pzfx file…</strong> or <strong>File › Export › .prism file…</strong> to export data tables and info sheets.</li>
+            <li><strong>Export tables:</strong> Choose <strong>File › Export › Data Table (CSV)…</strong> to export one table, or <strong>File › Export › All Data Tables (CSV)…</strong> to export every table to a folder. Choose <strong>File › Export › .pzfx file…</strong> or <strong>File › Export › .prism file…</strong> to export data tables and info sheets.</li>
           </ol>
         </section>
 

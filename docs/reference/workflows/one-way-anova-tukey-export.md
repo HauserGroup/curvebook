@@ -1,17 +1,17 @@
 # One-way ANOVA with Tukey, and exporting the results
 
-<!-- Audience: Tier 2 Technical Reference (how-to) — step-by-step workflow guide with desktop app and CLI/MCP paths. Writing rules: docs/extending.md "Writing a tutorial" (T4, T7, T10 apply to how-to guides). -->
+<!-- Audience: Tier 2 Technical Reference (how-to) — step-by-step workflow guide with desktop app and CLI/MCP paths. Writing rules: docs/documentation-design.md "Tutorial rules (T1–T11)" (T4, T7, T10 apply to how-to guides). -->
 <!-- Verified GUI paths: human_wf_07_12::wf10_human_one_way_anova_welch_dunnett_tukey_and_brackets, human_wf_07_12::wf11_human_kruskal_wallis_and_dunns_multiple_comparisons, human_wf_19_24::wf24_human_significance_brackets_stars_and_axes, human_wf_44_50::wf50_human_compact_letter_display_piepho_svg_pdf_rgba, human_wf_import_export::r10_30_human_anova_exports_and_all_tables_csv -->
 
 ## Goal {#goal}
 
 Compare three treatment groups. By the end you will have an ordinary one-way ANOVA with Tukey comparisons, know how to switch to Dunnett, Welch, or Kruskal–Wallis when the data call for it, and have a graph with significance brackets or Compact Letter Display (CLD) letters, ready to export.
 
-**You need:** CurveBook installed and the basics from the [first curve-fit tutorial](../desktop-gui.md).
+**You need:** CurveBook installed and the basics from the [Your first curve fit](../desktop-gui.md).
 
 ---
 
-## Seeded dataset {#dataset}
+## Example dataset {#dataset}
 
 Clean-room synthetic cytokine measurements (`pg/mL`, `n = 6` replicates per group) in a Column table (`Cytokine Assay`):
 
@@ -50,7 +50,7 @@ Clean-room synthetic cytokine measurements (`pg/mL`, `n = 6` replicates per grou
 <!-- Verified GUI path: human_wf_19_24::wf24_human_significance_brackets_stars_and_axes, human_wf_44_50::wf50_human_compact_letter_display_piepho_svg_pdf_rgba -->
 
 1. With the results sheet open, choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Alt+P`).
-2. On the **Multiple Comparisons** tab, choose **Tukey HSD (all-pairwise equal variance)**.
+2. On the **Multiple Comparisons** tab, choose **Tukey HSD**.
 3. Click **OK**.
 
 **You should see:** a multiple-comparisons table with the mean difference, 95% confidence interval, and adjusted *P* value for every pair.
@@ -61,9 +61,9 @@ Clean-room synthetic cytokine measurements (`pg/mL`, `n = 6` replicates per grou
 
 Read the assumption banner at the top of the results sheet. It reports normality and equal-variance checks but never switches the test for you. Open **Analyze › Change Analysis Parameters…** again and pick the case that fits:
 
-- **Compare each dose with Vehicle only:** on **Multiple Comparisons**, choose **Dunnett (every group vs. control column)**.
+- **Compare each dose with Vehicle only:** on **Multiple Comparisons**, choose **Dunnett**.
 - **Group variances look unequal:** on **Experimental Design**, click **Welch**.
-- **Data are skewed or ordinal:** on **Experimental Design**, clear **Assume Gaussian (Parametric)**. Then, on **Multiple Comparisons**, choose **Dunn's rank-sum comparisons (nonparametric)**.
+- **Data are skewed or ordinal:** on **Experimental Design**, clear **Assume Gaussian (Parametric)**. Then, on **Multiple Comparisons**, choose **Dunn**.
 
 Click **OK**. **You should see:** the results sheet recalculated with the new method.
 

@@ -50,7 +50,7 @@ curvebook-cli --version
 
 Every subcommand accepts `-h` or `--help`. Each one runs as a single call that gives the same result every time for the same input:
 
-- `info <file> [--json]` — Lists the tables, info sheets, analyses, graphs, and layouts in an archive or project file.
+- `info <file> [--list-sheets] [--json]` — Lists the tables, info sheets, analyses, graphs, and layouts in an archive or project file (or worksheet tabs in an `.xlsx` workbook).
 - `commands [--group <group>] [--json]` — Lists the registered engine commands with their schemas, effects, and shortcuts (see the [Engine Command Registry](../registry/commands.html)).
 - `<command-id> [--in <file>] [--out <file>] [--workdir <dir>] [--json] [--<param> <val> ...]` — Runs any engine command directly. Its parameters become flags typed by the command's schema. Use `--no-<param>` to set a boolean flag to `false`.
 - `run <script> [--workdir <dir>] [--json]` — Runs a stream of commands, written as NDJSON or as a JSON array, without the desktop window. Use `-` as the script name to read from standard input.

@@ -23,7 +23,7 @@
   <link rel="stylesheet" href="site.css">
 </head>
 <body>
-  <!-- Audience: Tier 1 Scientist Guide — keep answers short, plain, and scannable; link to docs/reference/*.md or pzfx-format-specification.html for exhaustive technical detail. -->
+  <!-- Audience: Tier 1 Scientist Guide (reference) — keep answers short, plain, and scannable; link to docs/reference/*.md or pzfx-format-specification.html for exhaustive technical detail. -->
   <a class="skip-link" href="#main">Skip to content</a>
   <div class="site-shell">
     <header class="site-header">
@@ -143,7 +143,7 @@
             <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
               <div itemprop="text">
                 <p><strong>Opening files:</strong> Yes. On macOS, Windows, Linux, and FreeBSD, CurveBook opens data tables, exclusions, rich text, and info sheets from XML <code>.pzfx</code> and <code>.prism</code> files offline. Verified <code>.prism</code> analyses recompute live on open (showing a warning and keeping CurveBook's live result if a value differs from the stored cache), while other analyses open as read-only snapshots alongside graph previews when available. Legacy binary <code>.pzf</code> files—including binary <code>PCFF</code> files named <code>.pzfx</code>—are refused; re-save them as XML <code>.pzfx</code> or <code>.prism</code> first.</p>
-                <p><strong>Exporting files:</strong> <code>.pzfx</code> export saves your data tables and info sheets only. Analyses, graphs and layouts stay in your <code>.curvebook</code> project. Written to match the <code>.pzfx</code> structure of real files; not tested in other applications. <code>.prism</code> export likewise saves all 8 data-table types, info sheets, and data-sheet floating notes (analyses, graphs, and layouts stay in <code>.curvebook</code> because graphs and layouts require proprietary binary blobs). See the <a href="open-pzfx-files.html">.pzfx and .prism guide</a>, the <a href="pzfx-format-specification.html">format specification</a>, and the <a href="manual/latest/files.html">files reference</a>.</p>
+                <p><strong>Exporting files:</strong> <code>.pzfx</code> export saves your data tables and info sheets only. Analyses, graphs and layouts stay in your <code>.curvebook</code> project. Written to match the <code>.pzfx</code> structure of real files; not tested in other applications. <code>.prism</code> export likewise saves all data-table types, info sheets, and data-sheet floating notes (analyses, graphs, and layouts stay in <code>.curvebook</code> because graphs and layouts require proprietary binary blobs). See the <a href="open-pzfx-files.html">.pzfx and .prism guide</a>, the <a href="pzfx-format-specification.html">format specification</a>, and the <a href="manual/latest/files.html">files reference</a>.</p>
               </div>
             </div>
           </article>
@@ -172,7 +172,7 @@
           <article id="faq-share-project" itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
             <h3 itemprop="name">How do I share or merge CurveBook projects?</h3>
             <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
-              <p itemprop="text">You can share a project as a single <code>.curvebook</code> file, as a Git-friendly <code>.curvebook.d/</code> folder, or as a reusable <code>.cbtemplate</code> template. Data tables, formulas, results, graphs, layouts, and notes all travel together. To merge, choose <strong>File › Merge Project</strong> and copy sheets from another <code>.curvebook</code>, <code>.pzfx</code>, <code>.prism</code>, or <code>.xlsx</code> file. Copied sheets get origin badges that you can remove.</p>
+              <p itemprop="text">You can share a project as a single <code>.curvebook</code> file, as a Git-friendly <code>.curvebook.d/</code> folder, or as a reusable <code>.cbtemplate</code> template. Data tables, formulas, results, graphs, layouts, and notes all travel together. To merge, choose <strong>File › Merge Project…</strong> and copy sheets from another <code>.curvebook</code>, <code>.pzfx</code>, <code>.prism</code>, or <code>.xlsx</code> file. Copied sheets get origin badges that you can remove.</p>
             </div>
           </article>
 

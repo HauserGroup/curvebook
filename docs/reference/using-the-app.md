@@ -3,7 +3,7 @@
 <!-- Audience: Tier 2 Technical Reference (reference) — complete desktop workspace, navigator, menu, dialog, accessibility, and capability-to-GUI map; keep desktop-gui.md concise for first-time scientists. -->
 <!-- Verified human-path tests (gui-workflows §6.2): human_wf_01_06, human_wf_07_12, human_wf_13_18, human_wf_19_24, human_wf_25_31, human_wf_32_37, human_wf_38_43, human_wf_44_50, human_wf_51_58, human_wf_59_65, and human_wf_import_export. -->
 
-This guide explains every part of the CurveBook desktop workspace, how to manage sheets and projects, how menus, dialogs, and accessibility features work, and where to reach each scientific capability in the interface. If you are new to CurveBook, start with the [first curve-fit tutorial](desktop-gui.md). For installation and download verification, see [Install CurveBook](get-started.md).
+This guide explains every part of the CurveBook desktop workspace, how to manage sheets and projects, how menus, dialogs, and accessibility features work, and where to reach each scientific capability in the interface. If you are new to CurveBook, start with the [Your first curve fit](desktop-gui.md). For installation and download verification, see [Install CurveBook](get-started.md).
 
 ---
 
@@ -15,7 +15,7 @@ CurveBook organizes each open project into one window with collapsible panes who
 
 | Region | Default state | How to toggle or reach | What it shows |
 |---|---|---|---|
-| **Menu bar** | Always visible | Top of screen (macOS) or top of window (Windows, Linux, or `--in-window-menus`) | Eight top-level menus: **File**, **Edit**, **View**, **Insert**, **Data**, **Analyze**, **Graph**, and **Help**. |
+| **Menu bar** | Always visible | Top of screen (macOS) or top of window (Windows, Linux, or `--in-window-menus`) | Top-level menus: **File**, **Edit**, **View**, **Insert**, **Data**, **Analyze**, **Graph**, and **Help**. |
 | **Toolbar** | Always visible | Below the menu bar | Context-sensitive actions for the active sheet; narrower windows fold lower-priority items into the overflow `⋯` menu while keeping the primary action visible. |
 | **Project Navigator** | Open on left | **View › Project Navigator** (`Cmd/Ctrl+B`) | Five sheet folders (**Data**, **Info**, **Results**, **Graphs**, **Layouts**), sheet icons, and origin badges for merged projects. |
 | **Main viewport** | Always visible | Center of window (`F6` to focus) | Active data table grid, tabbed result viewer, interactive graph canvas, multi-panel page layout canvas, or **Sheet Gallery**. |
@@ -25,6 +25,10 @@ CurveBook organizes each open project into one window with collapsible panes who
 | **Status & Quick Statistics bar** | Always visible | Bottom edge of window | Live count, exclusions, mean, SD, SEM, median, and sum for selected numeric cells, plus an **Import Warnings** link when an import reports non-fatal notes. |
 
 To return pane visibility and widths to their defaults (Navigator open, Family collapsed), choose **View › Reset Workspace**.
+
+### Selection quick statistics {#quick-statistics}
+
+When you select a single cell or a rectangular range in any data table, the bottom status bar computes live summary statistics over the active finite numeric values without modifying the source table: `selected_cells`, `n`, `excluded`, `sum`, `mean`, `median`, `min`, `max`, plus sample `sd` ($n - 1$ denominator) and `sem` ($\text{SD}/\sqrt{n}$), which are omitted when $n < 2$. Excluded, blank, text, and non-finite cells are left out of `n` and all moments.
 
 ### Split Data + Graph Workspace {#split-workspace}
 
@@ -115,7 +119,7 @@ Use the table below to find where each capability documented in the scientific r
 |---|---|---|
 | **Data tables & subcolumns** | **Welcome › New Data Table**, **Insert › New Data Table…**, or **Data › Convert Table Type…** to reshape non-destructively between table types. | [Data tables, formulas and transforms](tables.md#table-archetypes) |
 | **Calculated Variables (`=` formulas)** | On a Multiple Variables table, click a variable header or choose **Data › Open Formula Bar**; rename, merge, reorder, or pin reference levels with **Manage Variables…**. | [Calculated Variables](tables.md#calculated-variables) |
-| **Data transforms & normalization** | **Analyze › Analyze…** (`Cmd/Ctrl+Shift+A`) → **Transform**, **Normalize**, **Remove Baseline**, **Transpose**, **Prune Rows**, **Extract & Rearrange**, **Row Statistics**, or **Fraction of Total**; check **Create a new graph of the results** to plot immediately. | [Table transforms and reshaping](tables.md#transforms-and-reshaping) |
+| **Data transforms & normalization** | **Analyze › Analyze…** (`Cmd/Ctrl+Shift+A`) → **Transform Math (Log / Exp / Scale / Lineweaver–Burk)**, **Normalize (0% - 100%)**, **Remove Baseline and Column Math**, **Transpose Rows and Columns**, **Prune Rows**, **Select and Transform**, **Row Statistics (Replicate Summaries)**, or **Fraction of Total**; check **Create a new graph of the results** to plot immediately. | [Data transforms & simulations](analyses/transforms.md) and [Table transforms](tables.md#transforms-and-reshaping) |
 | **Sorting, randomizing & sampling** | **Data › Sort Rows** (Ascending, Descending, by Row Titles), **Data › Randomize Groups…**, **Data › Sample Rows…**, and **Insert › Simulate Distributions…**. | [Data tables, formulas and transforms](tables.md) |
 | **Statistical hypothesis tests** | **Analyze › Analyze…** (`Cmd/Ctrl+Shift+A`) matched to your table type (descriptive stats, normality, outliers, t-tests, one-/two-/three-way & RM ANOVA, nested tests, Kruskal–Wallis, Friedman, contingency, survival, ROC, GLM, Cox PH, PCA, clustering). Reopen settings with **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Alt+P`). | [Statistical analyses reference](analyses.md) |
 | **Assumption diagnostics & methods text** | Inspect the inline diagnostics banner and **Interpret** panel on any Result sheet, jump to diagnostic tabs via **Analyze › Inspect Diagnostics**, or copy/save text with **Analyze › Copy Methods Report** and **File › Export › Methods Report…**. | [Statistical analyses reference](analyses.md) |
@@ -125,7 +129,7 @@ Use the table below to find where each capability documented in the scientific r
 | **Multi-panel page layouts** | **Insert › New Page Layout** or **Graph › Layout › Page Layout Composer**; choose page width presets (**Graph › Canvas Preset**), align axes (**Graph › Layout › Align Plot Origins**), match scales (**Graph › Layout › Equalize Scaling…**), add images (**Insert › Insert Image on Layout…**), and audit print readiness (**Graph › Publication Preflight**). | [Page layouts](graphs.md#page-layouts) |
 | **Importing files & plate maps** | **File › Open…**, **File › Import › Import Data…** (`Cmd/Ctrl+Alt+I` for `.xlsx`, `.csv`, `.tsv`), **File › Import › Import .pzfx files…**, **File › Import › Import .prism files…**, **File › Import › Plate Map Editor…**, or drag files directly onto the window. Review notes in **File › Import › Import Warnings**. | [Files, import and export](files.md) |
 | **Exporting figures, data & results** | **File › Export › Figure…** (SVG, PDF, EMF, PNG, TIFF), **Edit › Copy** (`Cmd/Ctrl+C`) for slide-ready figure bundles, **File › Print…** (`Cmd/Ctrl+P`), **File › Export › Data Table (CSV)…**, **File › Export › All Data Tables (CSV)…**, **File › Export › Results (CSV)…**, **File › Export › Results (JSON)…**, **File › Export › .pzfx file…**, and **File › Export › .prism file…**. | [Files, import and export](files.md) and [Export capabilities](graphs.md#export-capabilities) |
-| **Calculators & everyday tools** | **Quick Statistics** bar at the bottom of the grid, **Command Palette** (`Cmd/Ctrl+K`), **Data › Clone Analysis Pipeline…**, **Edit › Exclusions › Exclude with Reason…** (`Cmd/Ctrl+Shift+E`), and **Edit › Exclusions › Exclusion Audit Report**. | [Calculators and everyday tools](qol.md) |
+| **Productivity & audit tools** | **Quick Statistics** bar at the bottom of the grid, **Command Palette** (`Cmd/Ctrl+K`), **Data › Clone Analysis Pipeline…**, **Edit › Exclusions › Exclude with Reason…** (`Cmd/Ctrl+Shift+E`), and **Edit › Exclusions › Exclusion Audit Report**. | [Selection quick statistics](#quick-statistics) and [Cell exclusions](concepts.md#cell-exclusions) |
 
 ![CurveBook light theme split workspace showing multi-tab One-Way ANOVA multiple comparisons, Interpret inspector assumption checks, and linked Column graph with Compact Letter Display and significance brackets](../images/workspace-anova-results.png)
 

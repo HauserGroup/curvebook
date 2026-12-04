@@ -1,6 +1,6 @@
 //! Typed registry reference generators for the CurveBook static manual (`R12.1`, `R12.4`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -64,7 +64,7 @@ pub struct RegistryBundle {
     pub expected: ExpectedCoverage,
 }
 
-pub fn generate_registry_pages(root: &Path, defined_analysis_anchors: &BTreeSet<String>) -> Result<RegistryBundle, String> {
+pub fn generate_registry_pages(root: &Path, defined_analysis_anchors: &BTreeMap<String, String>) -> Result<RegistryBundle, String> {
     let (mut az, mut expected) = (Vec::new(), ExpectedCoverage::default());
     let pages = vec![
         build_cli_page(&mut az, &mut expected),
@@ -670,7 +670,11 @@ fn build_equations_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) 
     )
 }
 
-fn build_tables_page(defined_analysis_anchors: &BTreeSet<String>, az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -> RegistryPageSpec {
+fn build_tables_page(
+    defined_analysis_anchors: &BTreeMap<String, String>,
+    az: &mut Vec<AzEntry>,
+    expected: &mut ExpectedCoverage,
+) -> RegistryPageSpec {
     let (mut toc, mut body, analysis_meta) = (Vec::new(), String::with_capacity(24_576), all_analysis_kinds_meta());
     let submodes = [
         (SubcolumnMode::Single, "single"),
@@ -729,10 +733,10 @@ fn build_tables_page(defined_analysis_anchors: &BTreeSet<String>, az: &mut Vec<A
     write_table(&mut body, &["Analysis Kind", "Reference Link", "Scope Summary"], |body| {
         for (slug, title, summary) in analysis_meta {
             let (reg_a, doc_a) = (format!("analysis-kind-{slug}"), format!("analysis-{slug}"));
-            let has_doc = defined_analysis_anchors.contains(&doc_a);
+            let target_page = defined_analysis_anchors.get(&doc_a);
             expected.analysis_kinds.push((*slug).to_owned());
-            push_az(az, title, "Analysis Kind", if has_doc { format!("analyses.html#{doc_a}") } else { format!("registry/tables.html#{reg_a}") });
-            let cell_href = if has_doc { format!("../analyses.html#{doc_a}") } else { format!("#{reg_a}") };
+            push_az(az, title, "Analysis Kind", target_page.map_or_else(|| format!("registry/tables.html#{reg_a}"), |p| format!("{p}#{doc_a}")));
+            let cell_href = target_page.map_or_else(|| format!("#{reg_a}"), |p| format!("../{p}#{doc_a}"));
             write_tr(body, Some(&reg_a), &[&format!("<code>{slug}</code>"), &format!("<a href=\"{cell_href}\">{}</a>", eh(title)), &eh(summary)]);
         }
     });
@@ -1074,12 +1078,11 @@ fn build_formats_page(root: &Path, az: &mut Vec<AzEntry>, expected: &mut Expecte
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
 
     #[test]
     fn tables_escape_categories_and_equations_format_extreme_bounds() {
         let (mut az, mut exp) = (Vec::new(), ExpectedCoverage::default());
-        let tables = build_tables_page(&BTreeSet::new(), &mut az, &mut exp);
+        let tables = build_tables_page(&BTreeMap::new(), &mut az, &mut exp);
         assert!(
             tables.body_html.contains("<td>Transform &amp; Derive</td>")
                 && tables.body_html.contains("<td>XY &amp; Regression</td>")

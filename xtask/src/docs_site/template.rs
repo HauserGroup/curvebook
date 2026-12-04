@@ -421,8 +421,14 @@ fn render_pager(spec: &PageSpec<'_>, out: &mut String) {
     out.push_str("        </nav>\n");
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManualSnapshotEntry {
+    pub dir: String,
+    pub label: String,
+}
+
 #[must_use]
-pub fn render_manual_versions_index(latest_dir: &str, version_label: &str, available_versions: &[String]) -> String {
+pub fn render_manual_versions_index(latest_dir: &str, version_label: &str, available_snapshots: &[ManualSnapshotEntry]) -> String {
     let (target, canonical, mut out) = (format!("{latest_dir}/index.html"), super::seo::published_url("manual/"), String::with_capacity(2048));
     write_doc_open(
         &mut out,
@@ -440,17 +446,19 @@ pub fn render_manual_versions_index(latest_dir: &str, version_label: &str, avail
     write_main_site_header(&mut out, "../", "../index.html", &target, true);
     let _ = writeln!(
         out,
-        "    <main id=\"main\" tabindex=\"-1\">\n      <article class=\"overview doc-body\">\n        <h1 id=\"page-title\" tabindex=\"-1\">CurveBook reference manual</h1>\n        <p class=\"lead\">Choose the latest manual or an archived release snapshot.</p>\n        <p class=\"primary-action\"><a class=\"button primary\" href=\"{}\">Open latest manual ({}) <span aria-hidden=\"true\">→</span></a></p>",
+        "    <main id=\"main\" tabindex=\"-1\">\n      <article class=\"overview doc-body\">\n        <h1 id=\"page-title\" tabindex=\"-1\">CurveBook reference manual</h1>\n        <p class=\"lead\">Browse the live development manual for main, or open a published release snapshot.</p>\n        <p class=\"primary-action\"><a class=\"button primary\" href=\"{}\">Open latest manual ({}) <span aria-hidden=\"true\">→</span></a></p>",
         eh(&target),
         eh(version_label)
     );
-    if !available_versions.is_empty() {
-        out.push_str("        <h2>Published snapshots</h2>\n        <ul>\n");
-        for ver in available_versions {
-            let v = eh(ver);
-            let _ = writeln!(out, "          <li><a href=\"{v}/index.html\">{v}</a></li>");
+    if !available_snapshots.is_empty() {
+        out.push_str("        <h2>Published release snapshots</h2>\n        <ul>\n");
+        for snap in available_snapshots {
+            let (d, l) = (eh(&snap.dir), eh(&snap.label));
+            let _ = writeln!(out, "          <li><a href=\"{d}/index.html\">{l}</a></li>");
         }
         out.push_str("        </ul>\n");
+    } else {
+        out.push_str("        <p>No release snapshots are included in this local build.</p>\n");
     }
     out.push_str("      </article>\n    </main>\n");
     write_doc_close(&mut out, "../privacy.html", "Privacy Policy", "", None);
@@ -497,7 +505,11 @@ mod tests {
 
     #[test]
     fn manual_versions_index_escaping_toc_placement_and_release_banners() {
-        let idx = render_manual_versions_index("latest", "v0.1.0", &[String::from("v0.1")]);
+        let idx = render_manual_versions_index(
+            "latest",
+            "main — development build",
+            &[ManualSnapshotEntry { dir: String::from("v0.1"), label: String::from("v0.1 — v0.1.0") }],
+        );
         assert!(
             !idx.contains("name=\"robots\"")
                 && !idx.contains("http-equiv=\"refresh\"")

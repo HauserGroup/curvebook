@@ -80,7 +80,7 @@ Desktop GUI sessions (`curvebook`) keep a write-ahead crash recovery journal in 
 | Recovery file | Purpose | Limits and integrity |
 |---|---|---|
 | `curvebook.lock` | A lock lease that stops concurrent processes from corrupting the journal. | Reclaims expired leases and leases held by dead local PIDs; keeps parallel sessions isolated. |
-| `snapshot.curvebook` | A periodic baseline archive, written on open and at structural checkpoints. | The same CRC-32 checks and archive caps as a project file (64 MiB JSON cap in web storage). |
+| `snapshot.curvebook` | A periodic baseline archive, written on open and at structural checkpoints. | The same CRC-32 checks and archive caps as a `.curvebook` project file. |
 | `ops.journal` | An append-only NDJSON log of the engine commands that change the project. | Capped at 32 MiB in total, 16 MiB per line, and 65,536 records. |
 
 Recovery journal details:
@@ -100,9 +100,9 @@ Recovery journal details:
 - **`.xlsx` workbooks (`table.importXlsx`):** CurveBook imports worksheet tables with bounded OOXML parsing (see [Tabular import options](tables.md#tabular-import-options)).
 - **`.pzfx` files (`table.importPzfx`):**
   - CurveBook imports all eight table archetypes from `<Table>`, `<HugeTable>`, and `<Table1024>` elements, and from XSLT-wrapped files.
-  - It preserves replicate, `MeanSd`/`MeanSem`, and parametric summary modes, and the Column asymmetric and quartile summary modes.
+  - It preserves replicate, **Mean / SD** / **Mean / SEM**, and parametric summary modes, and the Column asymmetric and quartile summary modes.
   - It also preserves rich text, the Unicode mapping of Symbol-font characters, row, column, and subcolumn titles, display decimals, `Excluded="1"` masks, floating notes, and info sheets, whether top-level or per table.
-  - Legacy binary `.pzf` files are not supported. This includes `PCFF`-prefixed binary files that carry a `.pzfx` extension (observed in about 15–18% of public `.pzfx`-named files). These files fail with an error before XML decoding starts. Re-save them as XML `.pzfx` or `.prism` files before opening them.
+  - Legacy binary `.pzf` files are not supported. This includes `PCFF`-prefixed binary files that carry a `.pzfx` extension (observed in about 15–18% of public `.pzfx`-named files). These files fail with an error before XML decoding starts. Re-save them as XML `.pzfx` or `.prism` files before opening them (see the [empirical `.prism` and `.pzfx` specification](../pzfx-format-specification.html)).
 - **`.prism` files** (`table.importPrism`; data-only export via **File › Export › .prism file…**):
   - CurveBook imports all eight table archetypes, together with info sheets, from the ID-indexed headerless CSVs. Table import covers generated X sequences, replicate, summary, and offset modes, subcolumn titles, decimals, exclusions, and rich text.
   - **Live recompute of verified analyses:** Analyses matching CurveBook's corpus-verified designs (with no untranslated options) import as live `Computed` result sheets and recompute automatically on open across desktop, CLI, MCP, and merge imports (`table.importPrism` with `merge: true`). Promoted designs are:
@@ -128,7 +128,7 @@ Recovery journal details:
 - **`.prism` data-only export:**
   - **Interfaces:** Available via **File › Export › .prism file…** (`ui.export.archive.open`, with a preflight confirmation modal when items are dropped), `curvebook-cli convert`/`export`, `project.exportPrism`, and MCP `save_file`/`export`. Writes an atomic copy without changing the open `.curvebook` path or unsaved state.
   - **What is written:** Deterministic ID-indexed data tables across all eight archetypes, linked info sheets, and data-sheet floating notes, without optional `data.dt` digests or `misc/used_fonts.bin`. Analyses, graphs, and layouts stay in `.curvebook` and are listed explicitly in the preflight summary and warnings.
-  - **Known limits:** Clean-room tests confirmed that all eight table archetypes, replicate and summary modes, generated `series` and `timeSpan` X columns, exclusions, linked info sheets, and floating notes open cleanly without `.dt` files. Uncalculated analysis sheets without `parameters.dt` triggered recovery, and editable graphs and layouts remain locked in proprietary `PCFFGRA4` binary blobs.
+  - **Known limits:** Clean-room tests confirmed that all eight table archetypes, replicate and summary modes, generated `series` and `timeSpan` X columns, exclusions, linked info sheets, and floating notes open cleanly without `.dt` files. Uncalculated analysis sheets without `parameters.dt` triggered recovery, and editable graphs and layouts remain locked in proprietary `PCFFGRA4` binary blobs (see the [empirical `.prism` and `.pzfx` specification](../pzfx-format-specification.html)).
 - **CSV and JSON exports:** Export a single data table via **File › Export › Data Table (CSV)…** (`table.exportCsv`), or export all tables at once with **File › Export › All Data Tables (CSV)…** (`ui.export.allTablesCsv`). That command writes one file per table, named after the table's sanitized title. For results, export a single-tab or tidy CSV via **File › Export › Results (CSV)…** (`analysis.exportCsv`, which adds `provenance` as the last tidy column) or structured JSON via **File › Export › Results (JSON)…** (`analysis.exportJson`, which includes the result `provenance`).
 - **Publication figures:** Export vector SVG, PDF 1.7, and ECMA-234 `.emf` files, or PNG and TIFF rasters via **File › Export › Figure…** (see [Graphs and export capabilities](graphs.md#export-capabilities)).
 - **Methods reports:** **File › Export › Methods Report…** (`result.generateReport`) writes an analytical summary as `plain`, `markdown`, or `latex`, chosen by the file extension (`.txt`, `.md`, `.tex`). Imported `.prism` snapshots appear in a separate section, *"Imported results (not computed by CurveBook)"*.
