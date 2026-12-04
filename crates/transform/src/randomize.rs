@@ -266,6 +266,7 @@ pub fn randomize_subjects_to_groups(config: &SubjectRandomizationConfig) -> Resu
         }
     }
 
+    let mut realized_counts = vec![0_usize; config.groups.len()];
     for (r, (group_idx, block_idx, block_size)) in assignments.iter().enumerate() {
         let Some(subject_id) = config.subject_ids.get(r) else {
             continue;
@@ -273,6 +274,9 @@ pub fn randomize_subjects_to_groups(config: &SubjectRandomizationConfig) -> Resu
         let Some(group) = config.groups.get(*group_idx) else {
             continue;
         };
+        if let Some(slot) = realized_counts.get_mut(*group_idx) {
+            *slot += 1;
+        }
         set_mv_cell(&mut mv, 0, r, Cell::text(subject_id.trim()));
         set_mv_cell(&mut mv, 1, r, Cell::number((r + 1) as f64));
         set_mv_cell(&mut mv, 2, r, Cell::number(*block_idx as f64));
@@ -281,7 +285,7 @@ pub fn randomize_subjects_to_groups(config: &SubjectRandomizationConfig) -> Resu
     }
 
     let data_sheet = DataSheet::new(config.sheet_id.as_str(), config.title.as_str(), TableArchetype::MultipleVariables(mv))?;
-    let arrive_constants = build_arrive_constants(config, n);
+    let arrive_constants = build_arrive_constants(config, n, &realized_counts);
     Ok(RandomizationOutput { data_sheet, arrive_constants })
 }
 
@@ -597,13 +601,20 @@ fn assign_subject_groups(config: &SubjectRandomizationConfig, sum_weights: usize
     }
 }
 
-fn build_arrive_constants(config: &SubjectRandomizationConfig, total_subjects: usize) -> Vec<(String, String)> {
+fn build_arrive_constants(config: &SubjectRandomizationConfig, total_subjects: usize, realized_counts: &[usize]) -> Vec<(String, String)> {
     let method = match &config.scheme {
         AllocationScheme::CompleteBalanced => String::from("complete_balanced"),
         AllocationScheme::CompleteBalancedUnbiased => String::from("complete_balanced_unbiased"),
         AllocationScheme::PermutedBlock { .. } => String::from("permuted_block"),
     };
     let ratio = config.groups.iter().map(|g| g.weight.to_string()).collect::<Vec<_>>().join(":");
+    let realized = config
+        .groups
+        .iter()
+        .zip(realized_counts.iter())
+        .map(|(g, &c)| format!("{}={c}", g.label.trim()))
+        .collect::<Vec<_>>()
+        .join(", ");
     let block_sizes = match &config.scheme {
         AllocationScheme::CompleteBalanced | AllocationScheme::CompleteBalancedUnbiased => total_subjects.to_string(),
         AllocationScheme::PermutedBlock { block_sizes } => block_sizes.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "),
@@ -612,6 +623,7 @@ fn build_arrive_constants(config: &SubjectRandomizationConfig, total_subjects: u
         (String::from("randomization.seed"), config.seed.to_string()),
         (String::from("randomization.method"), method),
         (String::from("randomization.allocation_ratio"), ratio),
+        (String::from("randomization.realized_counts"), realized),
         (String::from("randomization.block_sizes"), block_sizes),
         (String::from("randomization.total_subjects"), total_subjects.to_string()),
     ]
@@ -1364,15 +1376,35 @@ mod tests {
             ctg.row_titles[r] = format!("Cat{r}");
             (ctg.data_sets[0].cells[r][0], ctg.data_sets[1].cells[r][0]) = (Cell::number((r + 1) as f64), Cell::number((r + 2) as f64));
         }
-        let col_sheet =
-            DataSheet::new("col-pop", "Col", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 10).unwrap())).unwrap();
+        let mut col_tbl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 10).unwrap();
+        for r in 0..10 {
+            col_tbl.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64);
+        }
+        let mut grp_tbl = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 12).unwrap();
+        for r in 0..12 {
+            grp_tbl.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64);
+        }
+        let mut pow_tbl = PartsOfWholeTable::new(1, 9).unwrap();
+        for r in 0..9 {
+            pow_tbl.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64);
+        }
+        let mut srv_tbl = SurvivalTable::new(2, 10).unwrap();
+        for r in 0..10 {
+            srv_tbl.times[r] = Cell::number((r + 1) as f64);
+            srv_tbl.cohorts[0].cells[r][0] = Cell::number(1.0);
+        }
+        let mut nst_tbl = NestedTable::new(2, 3, 11).unwrap();
+        for r in 0..11 {
+            nst_tbl.groups[0].cells[r][0] = Cell::number((r + 1) as f64);
+        }
+        let col_sheet = DataSheet::new("col-pop", "Col", TableArchetype::Column(col_tbl)).unwrap();
         let sheets = [
             col_sheet.clone(),
-            DataSheet::new("grp-pop", "Grp", TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 12).unwrap())).unwrap(),
+            DataSheet::new("grp-pop", "Grp", TableArchetype::Grouped(grp_tbl)).unwrap(),
             DataSheet::new("ctg-pop", "Ctg", TableArchetype::Contingency(ctg)).unwrap(),
-            DataSheet::new("pow-pop", "PoW", TableArchetype::PartsOfWhole(PartsOfWholeTable::new(1, 9).unwrap())).unwrap(),
-            DataSheet::new("srv-pop", "Srv", TableArchetype::Survival(SurvivalTable::new(2, 10).unwrap())).unwrap(),
-            DataSheet::new("nst-pop", "Nst", TableArchetype::Nested(NestedTable::new(2, 3, 11).unwrap())).unwrap(),
+            DataSheet::new("pow-pop", "PoW", TableArchetype::PartsOfWhole(pow_tbl)).unwrap(),
+            DataSheet::new("srv-pop", "Srv", TableArchetype::Survival(srv_tbl)).unwrap(),
+            DataSheet::new("nst-pop", "Nst", TableArchetype::Nested(nst_tbl)).unwrap(),
         ];
         for (idx, sheet) in sheets.iter().enumerate() {
             assert_eq!(random_sample_rows(sheet, &sample_cfg((idx + 1) as u64, 4, None, false)).unwrap().archetype.row_count(), 4);
@@ -1543,12 +1575,19 @@ mod tests {
             let cfg = SubjectRandomizationConfig::try_from_subject_count("u5", "U5", 5, gs.clone(), AllocationScheme::CompleteBalancedUnbiased, seed)
                 .unwrap();
             let out = randomize_subjects_to_groups(&cfg).unwrap();
-            if seed == 1 {
-                assert_eq!(out, randomize_subjects_to_groups(&cfg).unwrap());
-                assert_arrive(&out.arrive_constants, &[("randomization.method", "complete_balanced_unbiased"), ("randomization.block_sizes", "5")]);
-            }
             let counts = mv_counts(&out.data_sheet, 4);
             let (c0, c1) = (counts.get("Control").copied().unwrap_or(0), counts.get("Drug").copied().unwrap_or(0));
+            if seed == 1 {
+                assert_eq!(out, randomize_subjects_to_groups(&cfg).unwrap());
+                assert_arrive(
+                    &out.arrive_constants,
+                    &[
+                        ("randomization.method", "complete_balanced_unbiased"),
+                        ("randomization.block_sizes", "5"),
+                        ("randomization.realized_counts", &format!("Control={c0}, Drug={c1}")),
+                    ],
+                );
+            }
             assert!((c0 == 3 && c1 == 2) || (c0 == 2 && c1 == 3), "unexpected split ({c0}, {c1})");
             arm0_surplus += usize::from(c0 == 3);
             (total_arm0, total_arm1) = (total_arm0 + c0, total_arm1 + c1);

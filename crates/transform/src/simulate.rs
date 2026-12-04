@@ -67,54 +67,91 @@ impl<'a> CompiledEquation<'a> {
         }
 
         let kind = match normalized.as_str() {
-            "linear" | "straight_line" => BuiltinEquation::Linear {
-                slope: param(parameters, &["slope", "m", "a"]).unwrap_or(1.0),
-                intercept: param(parameters, &["intercept", "b", "y0"]).unwrap_or(0.0),
-            },
-            "quadratic" => compile_quadratic(parameters),
-            "cubic" => BuiltinEquation::Cubic {
-                b0: param(parameters, &["b0", "d", "intercept"]).unwrap_or(0.0),
-                b1: param(parameters, &["b1", "c"]).unwrap_or(0.0),
-                b2: param(parameters, &["b2", "b"]).unwrap_or(0.0),
-                b3: param(parameters, &["b3", "a"]).unwrap_or(1.0),
-            },
+            "linear" | "straight_line" => {
+                reject_unknown_params(id, parameters, &["slope", "m", "a", "b1", "intercept", "b", "y0", "b0", "yintercept", "y_intercept"])?;
+                BuiltinEquation::Linear {
+                    slope: param(parameters, &["slope", "m", "a", "b1"]).unwrap_or(1.0),
+                    intercept: param(parameters, &["intercept", "b", "y0", "b0", "yintercept", "y_intercept"]).unwrap_or(0.0),
+                }
+            }
+            "quadratic" => {
+                reject_unknown_params(id, parameters, &["a", "b", "c", "b0", "b1", "b2", "intercept"])?;
+                compile_quadratic(parameters)
+            }
+            "cubic" => {
+                reject_unknown_params(id, parameters, &["b0", "d", "intercept", "b1", "c", "b2", "b", "b3", "a"])?;
+                BuiltinEquation::Cubic {
+                    b0: param(parameters, &["b0", "d", "intercept"]).unwrap_or(0.0),
+                    b1: param(parameters, &["b1", "c"]).unwrap_or(0.0),
+                    b2: param(parameters, &["b2", "b"]).unwrap_or(0.0),
+                    b3: param(parameters, &["b3", "a"]).unwrap_or(1.0),
+                }
+            }
             "exponential_decay" | "one_phase_decay" => {
+                reject_unknown_params(id, parameters, &["plateau", "ns", "bottom", "span", "y0", "top", "k", "rate"])?;
                 let plateau = param(parameters, &["plateau", "ns", "bottom"]).unwrap_or(0.0);
                 let span = param(parameters, &["span"]).unwrap_or_else(|| param(parameters, &["y0", "top"]).unwrap_or(100.0) - plateau);
                 let k = param(parameters, &["k", "rate"]).unwrap_or(1.0);
                 BuiltinEquation::OnePhaseDecay { plateau, span, k }
             }
-            "one_phase_association" => BuiltinEquation::OnePhaseAssociation {
-                y0: param(parameters, &["y0", "bottom"]).unwrap_or(0.0),
-                plateau: param(parameters, &["plateau", "top", "ymax"]).unwrap_or(100.0),
-                k: param(parameters, &["k", "rate"]).unwrap_or(1.0),
-            },
-            "two_phase_decay" => BuiltinEquation::TwoPhaseDecay {
-                plateau: param(parameters, &["plateau", "bottom"]).unwrap_or(0.0),
-                span_fast: param(parameters, &["spanfast", "span_fast"]).unwrap_or(50.0),
-                span_slow: param(parameters, &["spanslow", "span_slow"]).unwrap_or(50.0),
-                k_fast: param(parameters, &["kfast", "k_fast"]).unwrap_or(2.0),
-                k_slow: param(parameters, &["kslow", "k_slow"]).unwrap_or(0.2),
-            },
-            "exponential_growth" | "malthusian_growth" => BuiltinEquation::ExponentialGrowth {
-                y0: param(parameters, &["y0", "a"]).unwrap_or(1.0),
-                k: param(parameters, &["k", "rate"]).unwrap_or(1.0),
-            },
-            "hill_4pl" | "four_pl" | "4pl" | "sigmoidal_dose_response" | "dose_response_4pl" | "agonist_4pl" => compile_hill(parameters, true)?,
-            "hill_3pl" | "three_pl" | "3pl" => compile_hill(parameters, false)?,
-            "log_agonist_vs_response_4pl" | "log_agonist_vs_response_variable_slope" => compile_log_dose_response(parameters, true, false, false),
-            "log_agonist_vs_response_3pl" | "log_agonist_vs_response" | "ec50_3pl" => compile_log_dose_response(parameters, false, false, false),
-            "log_inhibitor_vs_response_4pl" | "log_inhibitor_vs_response_variable_slope" => compile_log_dose_response(parameters, true, true, false),
-            "log_inhibitor_vs_response_3pl" | "log_inhibitor_vs_response" | "ic50_3pl" => compile_log_dose_response(parameters, false, true, false),
-            "log_agonist_vs_response_normalized" => compile_log_dose_response(parameters, false, false, true),
-            "log_agonist_vs_response_normalized_var" => compile_log_dose_response(parameters, true, false, true),
-            "log_inhibitor_vs_response_normalized" => compile_log_dose_response(parameters, false, true, true),
-            "log_inhibitor_vs_response_normalized_var" => compile_log_dose_response(parameters, true, true, true),
-            "michaelis_menten" => BuiltinEquation::MichaelisMenten {
-                vmax: param(parameters, &["vmax", "v_max"]).unwrap_or(100.0),
-                km: param(parameters, &["km", "k_m"]).unwrap_or(1.0),
-            },
+            "one_phase_association" => {
+                reject_unknown_params(id, parameters, &["y0", "bottom", "plateau", "top", "ymax", "k", "rate"])?;
+                BuiltinEquation::OnePhaseAssociation {
+                    y0: param(parameters, &["y0", "bottom"]).unwrap_or(0.0),
+                    plateau: param(parameters, &["plateau", "top", "ymax"]).unwrap_or(100.0),
+                    k: param(parameters, &["k", "rate"]).unwrap_or(1.0),
+                }
+            }
+            "two_phase_decay" => {
+                reject_unknown_params(
+                    id,
+                    parameters,
+                    &["plateau", "bottom", "spanfast", "span_fast", "spanslow", "span_slow", "kfast", "k_fast", "kslow", "k_slow"],
+                )?;
+                BuiltinEquation::TwoPhaseDecay {
+                    plateau: param(parameters, &["plateau", "bottom"]).unwrap_or(0.0),
+                    span_fast: param(parameters, &["spanfast", "span_fast"]).unwrap_or(50.0),
+                    span_slow: param(parameters, &["spanslow", "span_slow"]).unwrap_or(50.0),
+                    k_fast: param(parameters, &["kfast", "k_fast"]).unwrap_or(2.0),
+                    k_slow: param(parameters, &["kslow", "k_slow"]).unwrap_or(0.2),
+                }
+            }
+            "exponential_growth" | "malthusian_growth" => {
+                reject_unknown_params(id, parameters, &["y0", "a", "k", "rate"])?;
+                BuiltinEquation::ExponentialGrowth {
+                    y0: param(parameters, &["y0", "a"]).unwrap_or(1.0),
+                    k: param(parameters, &["k", "rate"]).unwrap_or(1.0),
+                }
+            }
+            "hill_4pl" | "four_pl" | "4pl" | "sigmoidal_dose_response" | "dose_response_4pl" | "agonist_4pl" => {
+                compile_hill(id, parameters, true)?
+            }
+            "hill_3pl" | "three_pl" | "3pl" => compile_hill(id, parameters, false)?,
+            "log_agonist_vs_response_4pl" | "log_agonist_vs_response_variable_slope" => {
+                compile_log_dose_response(id, parameters, true, false, false)?
+            }
+            "log_agonist_vs_response_3pl" | "log_agonist_vs_response" | "ec50_3pl" => {
+                compile_log_dose_response(id, parameters, false, false, false)?
+            }
+            "log_inhibitor_vs_response_4pl" | "log_inhibitor_vs_response_variable_slope" => {
+                compile_log_dose_response(id, parameters, true, true, false)?
+            }
+            "log_inhibitor_vs_response_3pl" | "log_inhibitor_vs_response" | "ic50_3pl" => {
+                compile_log_dose_response(id, parameters, false, true, false)?
+            }
+            "log_agonist_vs_response_normalized" => compile_log_dose_response(id, parameters, false, false, true)?,
+            "log_agonist_vs_response_normalized_var" => compile_log_dose_response(id, parameters, true, false, true)?,
+            "log_inhibitor_vs_response_normalized" => compile_log_dose_response(id, parameters, false, true, true)?,
+            "log_inhibitor_vs_response_normalized_var" => compile_log_dose_response(id, parameters, true, true, true)?,
+            "michaelis_menten" => {
+                reject_unknown_params(id, parameters, &["vmax", "v_max", "km", "k_m"])?;
+                BuiltinEquation::MichaelisMenten {
+                    vmax: param(parameters, &["vmax", "v_max"]).unwrap_or(100.0),
+                    km: param(parameters, &["km", "k_m"]).unwrap_or(1.0),
+                }
+            }
             "one_site_specific_binding" => {
+                reject_unknown_params(id, parameters, &["bmax", "b_max", "vmax", "kd", "k_d", "km"])?;
                 let bmax = param(parameters, &["bmax", "b_max", "vmax"]).unwrap_or(100.0);
                 let kd = param(parameters, &["kd", "k_d", "km"]).unwrap_or(1.0);
                 if kd <= 0.0 {
@@ -123,6 +160,7 @@ impl<'a> CompiledEquation<'a> {
                 BuiltinEquation::OneSiteSpecificBinding { bmax, kd }
             }
             "gaussian" => {
+                reject_unknown_params(id, parameters, &["amplitude", "amp", "a", "mean", "mu", "xc", "x0", "sd", "sigma", "w", "baseline", "b", "y0"])?;
                 let amp = param(parameters, &["amplitude", "amp", "a"]).unwrap_or(1.0);
                 let mean = param(parameters, &["mean", "mu", "xc", "x0"]).unwrap_or(0.0);
                 let sd = param(parameters, &["sd", "sigma", "w"]).unwrap_or(1.0);
@@ -132,7 +170,10 @@ impl<'a> CompiledEquation<'a> {
                 }
                 BuiltinEquation::Gaussian { amp, mean, sd, base }
             }
-            "sine" | "sinusoid" => compile_sine(parameters)?,
+            "sine" | "sinusoid" => {
+                reject_unknown_params(id, parameters, &["amplitude", "amp", "a", "frequency", "freq", "omega", "wavelength", "phase", "phi", "baseline", "offset", "y0"])?;
+                compile_sine(parameters)?
+            }
             _ => {
                 if looks_like_expression(id) {
                     return Self::compile_custom(id, parameters);
@@ -533,6 +574,17 @@ fn sample_noisy_observation(rng: &mut DeterministicRng, y_true: f64, noise: Simu
     Ok(val)
 }
 
+fn reject_unknown_params(eq_id: &str, parameters: &[(String, f64)], allowed: &[&str]) -> Result<(), TransformError> {
+    let unknown: Vec<&str> =
+        parameters.iter().map(|(k, _)| k.trim()).filter(|k| !allowed.iter().any(|a| k.eq_ignore_ascii_case(a))).collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    Err(TransformError::InvalidSpec {
+        message: format!("unrecognized parameter(s) [{}] for equation `{eq_id}`; recognized names: {}", unknown.join(", "), allowed.join(", ")),
+    })
+}
+
 fn param(parameters: &[(String, f64)], names: &[&str]) -> Option<f64> {
     for candidate in names {
         if let Some((_, val)) = parameters.iter().find(|(k, _)| k.trim().eq_ignore_ascii_case(candidate)) {
@@ -570,7 +622,30 @@ fn compile_sine(parameters: &[(String, f64)]) -> Result<BuiltinEquation, Transfo
     Ok(BuiltinEquation::Sine { amp, freq, phase, base })
 }
 
-fn compile_log_dose_response(parameters: &[(String, f64)], variable_slope: bool, is_inhibition: bool, normalized: bool) -> BuiltinEquation {
+fn compile_log_dose_response(
+    eq_id: &str,
+    parameters: &[(String, f64)],
+    variable_slope: bool,
+    is_inhibition: bool,
+    normalized: bool,
+) -> Result<BuiltinEquation, TransformError> {
+    let allowed = [
+        "bottom",
+        "min",
+        "y0",
+        "top",
+        "max",
+        "ymax",
+        "logic50",
+        "log_ic50",
+        "logec50",
+        "log_ec50",
+        "hillslope",
+        "hill_slope",
+        "n",
+        "slope",
+    ];
+    reject_unknown_params(eq_id, parameters, &allowed)?;
     let (bottom, top) = if normalized {
         (0.0, 100.0)
     } else {
@@ -582,10 +657,30 @@ fn compile_log_dose_response(parameters: &[(String, f64)], variable_slope: bool,
         param(parameters, &["logec50", "log_ec50", "logic50", "log_ic50"]).unwrap_or(0.0)
     };
     let hill_slope = if variable_slope { param(parameters, &["hillslope", "hill_slope", "n", "slope"]).unwrap_or(1.0) } else { 1.0 };
-    BuiltinEquation::LogDoseResponse { bottom, top, log_c50, hill_slope, is_inhibition }
+    Ok(BuiltinEquation::LogDoseResponse { bottom, top, log_c50, hill_slope, is_inhibition })
 }
 
-fn compile_hill(parameters: &[(String, f64)], allow_hill_slope: bool) -> Result<BuiltinEquation, TransformError> {
+fn compile_hill(eq_id: &str, parameters: &[(String, f64)], allow_hill_slope: bool) -> Result<BuiltinEquation, TransformError> {
+    let allowed = [
+        "bottom",
+        "min",
+        "y0",
+        "top",
+        "max",
+        "ymax",
+        "logic50",
+        "logec50",
+        "log_ic50",
+        "log_ec50",
+        "ec50",
+        "ic50",
+        "k50",
+        "hillslope",
+        "hill_slope",
+        "n",
+        "slope",
+    ];
+    reject_unknown_params(eq_id, parameters, &allowed)?;
     let bottom = param(parameters, &["bottom", "min", "y0"]).unwrap_or(0.0);
     let top = param(parameters, &["top", "max", "ymax"]).unwrap_or(100.0);
     let hill_slope = if allow_hill_slope { param(parameters, &["hillslope", "hill_slope", "n", "slope"]).unwrap_or(1.0) } else { 1.0 };

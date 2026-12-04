@@ -238,12 +238,13 @@ fn r1_s04_11_remove_baseline_warns_on_single_and_excluded_cells() {
         &ctx,
     )
     .unwrap();
-    assert_eq!(out.warnings.len(), 3, "expected warnings on row 2 col 0, row 1 col 1, row 2 col 1 only: {:?}", out.warnings);
-    assert!(!out.warnings.iter().any(|w| w.contains("row 3")), "excluded row 3 must not warn: {:?}", out.warnings);
+    assert_eq!(out.warnings.len(), 2, "expected warnings on row 2 and row 3 of T only: {:?}", out.warnings);
+    assert!(!out.warnings.iter().any(|w| w.contains("row 4")), "excluded row 4 must not warn: {:?}", out.warnings);
     let res = as_col(&out.data_sheet);
-    assert_eq!(res.data_sets[1].cells[0][0].active_number(), Some(5.0));
-    assert_eq!(res.data_sets[1].cells[1][0].value, CellValue::Empty);
-    assert_eq!(res.data_sets[1].cells[2][0].value, CellValue::Empty);
+    assert_eq!(res.data_sets.len(), 1);
+    assert_eq!(res.data_sets[0].cells[0][0].active_number(), Some(5.0));
+    assert_eq!(res.data_sets[0].cells[1][0].value, CellValue::Empty);
+    assert_eq!(res.data_sets[0].cells[2][0].value, CellValue::Empty);
 }
 
 #[test]
@@ -312,8 +313,9 @@ fn r1_s04_11_remove_baseline_warns_across_presummarized_subcolumn_modes() {
             assert!(out.warnings.len() >= c.min_warnings, "{}: {:?}", c.id, out.warnings);
         }
         let res = as_grouped(&out.data_sheet);
+        assert_eq!(res.data_sets.len(), 1);
         for (r, &exp) in c.expected_trt.iter().enumerate() {
-            assert_cells_3(&res.data_sets[1].cells[r], exp, (1e-12, 0.0), &format!("{} r{r}", c.id));
+            assert_cells_3(&res.data_sets[0].cells[r], exp, (1e-12, 0.0), &format!("{} r{r}", c.id));
         }
     }
 }
@@ -1288,4 +1290,55 @@ fn rv64_average_bins_rejects_survival_table_while_row_decimation_succeeds() {
     let decimated = execute_transform(&s, &TransformAnalysisSpec::PruneRows { every_k_rows: 2, average_window: false }, &ctx).unwrap();
     let obs = as_survival(&decimated.data_sheet).cohort_observations(0).unwrap();
     assert_eq!(obs.iter().map(|o| o.status).collect::<Vec<_>>(), vec![SurvivalStatus::Event, SurvivalStatus::Event]);
+}
+
+#[test]
+fn cb079_cb169_cb170_simulate_param_validation_baseline_column_drop_and_1based_warnings() {
+    // CB-079: misspelled/unknown parameter names are rejected cleanly with recognized aliases listed.
+    let typo_err = simulate_xy_sheet(
+        "sim-typo",
+        "Typo",
+        1,
+        3,
+        1,
+        -7.0,
+        -5.0,
+        "hill_4pl",
+        &[
+            (String::from("Bottom"), 10.0),
+            (String::from("Tpo"), 90.0),
+            (String::from("LogEC50"), -6.0),
+            (String::from("Hilslope"), 3.0),
+        ],
+        SimulationNoise::None,
+    )
+    .unwrap_err();
+    let msg = typo_err.to_string();
+    assert!(msg.contains("Tpo") && msg.contains("Hilslope"), "unexpected err: {msg}");
+
+    // CB-169 & CB-170: RemoveBaseline skips & drops explicit baseline column and reports 1-based row + title warnings.
+    let src = col_sheet(
+        "col-bl",
+        &[
+            ("Base", &[num(10.0), num(0.0), num(20.0), empty()]),
+            ("A", &[num(20.0), num(5.0), num(40.0), num(99.0)]),
+            ("B", &[num(30.0), num(6.0), num(60.0), num(120.0)]),
+        ],
+    );
+    let out = execute_transform(
+        &src,
+        &TransformAnalysisSpec::RemoveBaseline {
+            baseline_columns: vec![0],
+            operation: BaselineOperation::Ratio,
+            baseline_kind: None,
+            retain_unselected_columns: false,
+        },
+        &TransformContext::default(),
+    )
+    .unwrap();
+    let TableArchetype::Column(res_col) = &out.data_sheet.archetype else { panic!("expected Column") };
+    assert_eq!(res_col.data_sets.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), vec!["A", "B"]);
+    assert!(out.warnings.iter().all(|w| !w.contains("\"Base\"")), "unexpected baseline self-warning: {:?}", out.warnings);
+    assert!(out.warnings.iter().any(|w| w.contains("row 2 of \"A\"") && w.contains("baseline=0")));
+    assert!(out.warnings.iter().any(|w| w.contains("row 4 of \"A\"") && w.contains("missing baseline")));
 }

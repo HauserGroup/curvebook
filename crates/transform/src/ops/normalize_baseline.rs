@@ -157,9 +157,13 @@ pub fn execute_remove_baseline_with_options(
     let mut warnings = Vec::new();
     let mut all_swapped = Vec::new();
     let is_paired = matches!(baseline, BaselineKind::PairedEveryOtherColumn);
+    let explicit_baseline_cols: &[usize] = match baseline {
+        BaselineKind::ColumnsRowWise(cols) | BaselineKind::ColumnsMean(cols) if selected.iter().any(|c| !cols.contains(c)) => cols.as_slice(),
+        _ => &[],
+    };
     let mut processed_cols = Vec::with_capacity(selected.len());
     for (idx_pos, &col) in selected.iter().enumerate() {
-        if is_paired && col.is_multiple_of(2) {
+        if (is_paired && col.is_multiple_of(2)) || explicit_baseline_cols.contains(&col) {
             continue;
         }
         processed_cols.push(col);
@@ -172,7 +176,7 @@ pub fn execute_remove_baseline_with_options(
     snapshot_calculated_variables(&mut out.archetype);
 
     if !retain_unselected_columns {
-        let kept_cols: Option<Vec<usize>> = if is_paired {
+        let kept_cols: Option<Vec<usize>> = if is_paired || !explicit_baseline_cols.is_empty() {
             Some(processed_cols.clone())
         } else if !ctx.selected_data_sets.is_empty() {
             Some(selected.clone())
@@ -323,18 +327,19 @@ fn collect_subcells(data_sets: &[DataSetColumn], col: usize, row: usize, mode: S
     }
 }
 
-fn assign_norm_cell(cell: &mut Cell, out: f64, row: usize, col: usize, label: &str, warnings: &mut Vec<String>) {
+fn assign_norm_cell(cell: &mut Cell, out: f64, row: usize, col_title: &str, label: &str, warnings: &mut Vec<String>) {
     if out.is_finite() {
         cell.value = CellValue::Number(out);
     } else {
         cell.value = CellValue::Empty;
         if !cell.excluded {
-            warnings.push(format!("row {row} col {col}: normalized {label} overflowed finite f64 range; cell blanked"));
+            warnings.push(crate::ops::format_cell_warning(row, col_title, &format!("normalized {label} overflowed finite f64 range; cell blanked")));
         }
     }
 }
 
 fn apply_linear_norm_column(arch: &mut TableArchetype, col: usize, zero: f64, hundred: f64, scale: f64, warnings: &mut Vec<String>) -> Vec<usize> {
+    let col_title = crate::ops::column_display_title(arch, col);
     let span = hundred - zero;
     let factor_opt = span.is_finite().then(|| scale / span).filter(|f| f.is_finite());
     let half_span = 0.5 * hundred - 0.5 * zero;
@@ -361,21 +366,21 @@ fn apply_linear_norm_column(arch: &mut TableArchetype, col: usize, zero: f64, hu
     };
 
     match arch {
-        TableArchetype::Xy(t) => normalize_dataset_col(&mut t.data_sets, col, t.y_subcolumn_mode, reverses, map_val, map_spread, warnings),
-        TableArchetype::Column(t) => normalize_dataset_col(&mut t.data_sets, col, t.subcolumn_mode, reverses, map_val, map_spread, warnings),
-        TableArchetype::Grouped(t) => normalize_dataset_col(&mut t.data_sets, col, t.subcolumn_mode, reverses, map_val, map_spread, warnings),
+        TableArchetype::Xy(t) => normalize_dataset_col(&mut t.data_sets, col, &col_title, t.y_subcolumn_mode, reverses, map_val, map_spread, warnings),
+        TableArchetype::Column(t) => normalize_dataset_col(&mut t.data_sets, col, &col_title, t.subcolumn_mode, reverses, map_val, map_spread, warnings),
+        TableArchetype::Grouped(t) => normalize_dataset_col(&mut t.data_sets, col, &col_title, t.subcolumn_mode, reverses, map_val, map_spread, warnings),
         TableArchetype::Contingency(t) => {
-            normalize_dataset_col(&mut t.data_sets, col, SubcolumnMode::Single, reverses, map_val, map_spread, warnings)
+            normalize_dataset_col(&mut t.data_sets, col, &col_title, SubcolumnMode::Single, reverses, map_val, map_spread, warnings)
         }
-        TableArchetype::Survival(t) => normalize_dataset_col(&mut t.cohorts, col, SubcolumnMode::Single, reverses, map_val, map_spread, warnings),
+        TableArchetype::Survival(t) => normalize_dataset_col(&mut t.cohorts, col, &col_title, SubcolumnMode::Single, reverses, map_val, map_spread, warnings),
         TableArchetype::PartsOfWhole(t) => {
-            normalize_dataset_col(&mut t.data_sets, col, SubcolumnMode::Single, reverses, map_val, map_spread, warnings)
+            normalize_dataset_col(&mut t.data_sets, col, &col_title, SubcolumnMode::Single, reverses, map_val, map_spread, warnings)
         }
         TableArchetype::MultipleVariables(mv) => {
             if let Some(var) = mv.variables.get_mut(col) {
                 for (r, cell) in var.cells.iter_mut().enumerate() {
                     if let Some(v) = cell.value.finite_f64() {
-                        assign_norm_cell(cell, map_val(v), r, col, "cell", warnings);
+                        assign_norm_cell(cell, map_val(v), r, &col_title, "cell", warnings);
                     }
                 }
             }
@@ -386,7 +391,7 @@ fn apply_linear_norm_column(arch: &mut TableArchetype, col: usize, zero: f64, hu
                 for (r, row_cells) in grp.cells.iter_mut().enumerate() {
                     for cell in row_cells {
                         if let Some(v) = cell.value.finite_f64() {
-                            assign_norm_cell(cell, map_val(v), r, col, "cell", warnings);
+                            assign_norm_cell(cell, map_val(v), r, &col_title, "cell", warnings);
                         }
                     }
                 }
@@ -399,7 +404,7 @@ fn apply_linear_norm_column(arch: &mut TableArchetype, col: usize, zero: f64, hu
 fn normalize_mean_cv_row(
     row_cells: &mut [Cell],
     r: usize,
-    col: usize,
+    col_title: &str,
     map_val: &impl Fn(f64) -> f64,
     map_spread: &impl Fn(f64) -> f64,
     warnings: &mut Vec<String>,
@@ -408,14 +413,14 @@ fn normalize_mean_cv_row(
         return;
     };
     let m_out = map_val(m);
-    assign_norm_cell(&mut row_cells[0], m_out, r, col, "mean", warnings);
+    assign_norm_cell(&mut row_cells[0], m_out, r, col_title, "mean", warnings);
     let Some(cv) = row_cells.get(1).and_then(|c| c.value.finite_f64()) else {
         return;
     };
     if m == 0.0 {
         row_cells[1].value = CellValue::Empty;
         if !row_cells[1].excluded {
-            warnings.push(format!("row {r} col {col}: input mean is zero; CV% spread is undefined and blanked"));
+            warnings.push(crate::ops::format_cell_warning(r, col_title, "input mean is zero; CV% spread is undefined and blanked"));
         }
         return;
     }
@@ -428,14 +433,14 @@ fn normalize_mean_cv_row(
         } else {
             row_cells[1].value = CellValue::Empty;
             if !row_cells[1].excluded {
-                warnings.push(format!("row {r} col {col}: normalized CV% overflowed; spread blanked"));
+                warnings.push(crate::ops::format_cell_warning(r, col_title, "normalized CV% overflowed; spread blanked"));
             }
         }
     } else {
         row_cells[1].value = CellValue::Empty;
         if !row_cells[1].excluded {
             let reason = if m_out == 0.0 { "normalized mean is zero" } else { "normalized mean overflowed" };
-            warnings.push(format!("row {r} col {col}: {reason}; CV% spread blanked"));
+            warnings.push(crate::ops::format_cell_warning(r, col_title, &format!("{reason}; CV% spread blanked")));
         }
     }
 }
@@ -443,6 +448,7 @@ fn normalize_mean_cv_row(
 fn normalize_dataset_col(
     data_sets: &mut [DataSetColumn],
     col: usize,
+    col_title: &str,
     mode: SubcolumnMode,
     reverses: bool,
     map_val: impl Fn(f64) -> f64,
@@ -458,31 +464,31 @@ fn normalize_dataset_col(
             SubcolumnMode::Single | SubcolumnMode::RawReplicates(_) => {
                 for cell in row_cells {
                     if let Some(v) = cell.value.finite_f64() {
-                        assign_norm_cell(cell, map_val(v), r, col, "cell", warnings);
+                        assign_norm_cell(cell, map_val(v), r, col_title, "cell", warnings);
                     }
                 }
             }
             SubcolumnMode::MeanSdN | SubcolumnMode::MeanSemN | SubcolumnMode::MeanSd | SubcolumnMode::MeanSem => {
                 if let Some(m) = row_cells.first().and_then(|c| c.value.finite_f64()) {
-                    assign_norm_cell(&mut row_cells[0], map_val(m), r, col, "mean", warnings);
+                    assign_norm_cell(&mut row_cells[0], map_val(m), r, col_title, "mean", warnings);
                 }
                 if let Some(s) = row_cells.get(1).and_then(|c| c.value.finite_f64()) {
-                    assign_norm_cell(&mut row_cells[1], map_spread(s), r, col, "spread", warnings);
+                    assign_norm_cell(&mut row_cells[1], map_spread(s), r, col_title, "spread", warnings);
                 }
             }
             SubcolumnMode::MeanCvN => {
-                normalize_mean_cv_row(row_cells, r, col, &map_val, &map_spread, warnings);
+                normalize_mean_cv_row(row_cells, r, col_title, &map_val, &map_spread, warnings);
             }
             SubcolumnMode::MeanLowHigh => {
                 if let Some(m) = row_cells.first().and_then(|c| c.value.finite_f64()) {
-                    assign_norm_cell(&mut row_cells[0], map_val(m), r, col, "mean", warnings);
+                    assign_norm_cell(&mut row_cells[0], map_val(m), r, col_title, "mean", warnings);
                 }
                 if row_cells.len() >= 3 {
                     if let Some(lo) = row_cells[1].value.finite_f64() {
-                        assign_norm_cell(&mut row_cells[1], map_spread(lo), r, col, "lower bound", warnings);
+                        assign_norm_cell(&mut row_cells[1], map_spread(lo), r, col_title, "lower bound", warnings);
                     }
                     if let Some(hi) = row_cells[2].value.finite_f64() {
-                        assign_norm_cell(&mut row_cells[2], map_spread(hi), r, col, "upper bound", warnings);
+                        assign_norm_cell(&mut row_cells[2], map_spread(hi), r, col_title, "upper bound", warnings);
                     }
                     // Decreasing linear normalization (zero > hundred) reverses -Error and +Error.
                     if reverses && swap_error_bound_cells(row_cells) {
@@ -492,14 +498,14 @@ fn normalize_dataset_col(
             }
             SubcolumnMode::UpperLowerLimits | SubcolumnMode::MedianIqr => {
                 if let Some(m) = row_cells.first().and_then(|c| c.value.finite_f64()) {
-                    assign_norm_cell(&mut row_cells[0], map_val(m), r, col, "center", warnings);
+                    assign_norm_cell(&mut row_cells[0], map_val(m), r, col_title, "center", warnings);
                 }
                 if row_cells.len() >= 3 {
                     if let Some(v1) = row_cells[1].value.finite_f64() {
-                        assign_norm_cell(&mut row_cells[1], map_val(v1), r, col, "lower limit", warnings);
+                        assign_norm_cell(&mut row_cells[1], map_val(v1), r, col_title, "lower limit", warnings);
                     }
                     if let Some(v2) = row_cells[2].value.finite_f64() {
-                        assign_norm_cell(&mut row_cells[2], map_val(v2), r, col, "upper limit", warnings);
+                        assign_norm_cell(&mut row_cells[2], map_val(v2), r, col_title, "upper limit", warnings);
                     }
                     let should_swap = match (row_cells[1].value.finite_f64(), row_cells[2].value.finite_f64()) {
                         (Some(a), Some(b)) => a > b || (a == b && reverses),
@@ -740,17 +746,22 @@ fn apply_baseline_to_column(
     operation: BaselineOperation,
     warnings: &mut Vec<String>,
 ) -> Vec<usize> {
+    let col_title = crate::ops::column_display_title(arch, col);
     match arch {
-        TableArchetype::Xy(t) => apply_baseline_datasets(&mut t.data_sets, col, t.y_subcolumn_mode, baselines, operation, warnings),
-        TableArchetype::Column(t) => apply_baseline_datasets(&mut t.data_sets, col, t.subcolumn_mode, baselines, operation, warnings),
-        TableArchetype::Grouped(t) => apply_baseline_datasets(&mut t.data_sets, col, t.subcolumn_mode, baselines, operation, warnings),
-        TableArchetype::Contingency(t) => apply_baseline_datasets(&mut t.data_sets, col, SubcolumnMode::Single, baselines, operation, warnings),
-        TableArchetype::Survival(t) => apply_baseline_datasets(&mut t.cohorts, col, SubcolumnMode::Single, baselines, operation, warnings),
-        TableArchetype::PartsOfWhole(t) => apply_baseline_datasets(&mut t.data_sets, col, SubcolumnMode::Single, baselines, operation, warnings),
+        TableArchetype::Xy(t) => apply_baseline_datasets(&mut t.data_sets, col, &col_title, t.y_subcolumn_mode, baselines, operation, warnings),
+        TableArchetype::Column(t) => apply_baseline_datasets(&mut t.data_sets, col, &col_title, t.subcolumn_mode, baselines, operation, warnings),
+        TableArchetype::Grouped(t) => apply_baseline_datasets(&mut t.data_sets, col, &col_title, t.subcolumn_mode, baselines, operation, warnings),
+        TableArchetype::Contingency(t) => {
+            apply_baseline_datasets(&mut t.data_sets, col, &col_title, SubcolumnMode::Single, baselines, operation, warnings)
+        }
+        TableArchetype::Survival(t) => apply_baseline_datasets(&mut t.cohorts, col, &col_title, SubcolumnMode::Single, baselines, operation, warnings),
+        TableArchetype::PartsOfWhole(t) => {
+            apply_baseline_datasets(&mut t.data_sets, col, &col_title, SubcolumnMode::Single, baselines, operation, warnings)
+        }
         TableArchetype::MultipleVariables(mv) => {
             if let Some(var) = mv.variables.get_mut(col) {
                 for (r, cell) in var.cells.iter_mut().enumerate() {
-                    apply_baseline_cell(cell, baselines.get(r).copied().flatten(), operation, r, col, warnings);
+                    apply_baseline_cell(cell, baselines.get(r).copied().flatten(), operation, r, &col_title, warnings);
                 }
             }
             Vec::new()
@@ -760,7 +771,7 @@ fn apply_baseline_to_column(
                 for (r, row_cells) in grp.cells.iter_mut().enumerate() {
                     let b = baselines.get(r).copied().flatten();
                     for cell in row_cells {
-                        apply_baseline_cell(cell, b, operation, r, col, warnings);
+                        apply_baseline_cell(cell, b, operation, r, &col_title, warnings);
                     }
                 }
             }
@@ -772,6 +783,7 @@ fn apply_baseline_to_column(
 fn apply_baseline_datasets(
     data_sets: &mut [DataSetColumn],
     col: usize,
+    col_title: &str,
     mode: SubcolumnMode,
     baselines: &[Option<f64>],
     operation: BaselineOperation,
@@ -786,12 +798,12 @@ fn apply_baseline_datasets(
         match mode {
             SubcolumnMode::Single | SubcolumnMode::RawReplicates(_) => {
                 for cell in row_cells {
-                    apply_baseline_cell(cell, b_opt, operation, r, col, warnings);
+                    apply_baseline_cell(cell, b_opt, operation, r, col_title, warnings);
                 }
             }
             SubcolumnMode::UpperLowerLimits | SubcolumnMode::MedianIqr => {
                 for cell in row_cells.iter_mut() {
-                    apply_baseline_cell(cell, b_opt, operation, r, col, warnings);
+                    apply_baseline_cell(cell, b_opt, operation, r, col_title, warnings);
                 }
                 let reverses = b_opt.is_some_and(|b| b < 0.0)
                     && matches!(
@@ -811,22 +823,22 @@ fn apply_baseline_datasets(
             }
             SubcolumnMode::MeanSdN | SubcolumnMode::MeanSemN | SubcolumnMode::MeanSd | SubcolumnMode::MeanSem => {
                 if let Some(mean_cell) = row_cells.first_mut() {
-                    apply_baseline_cell(mean_cell, b_opt, operation, r, col, warnings);
+                    apply_baseline_cell(mean_cell, b_opt, operation, r, col_title, warnings);
                 }
                 if let Some(spread_cell) = row_cells.get_mut(1) {
-                    apply_baseline_spread_cell(spread_cell, b_opt, operation, r, col, warnings);
+                    apply_baseline_spread_cell(spread_cell, b_opt, operation, r, col_title, warnings);
                 }
             }
             SubcolumnMode::MeanCvN => {
-                apply_baseline_mean_cv_row(row_cells, b_opt, operation, r, col, warnings);
+                apply_baseline_mean_cv_row(row_cells, b_opt, operation, r, col_title, warnings);
             }
             SubcolumnMode::MeanLowHigh => {
                 if let Some(mean_cell) = row_cells.first_mut() {
-                    apply_baseline_cell(mean_cell, b_opt, operation, r, col, warnings);
+                    apply_baseline_cell(mean_cell, b_opt, operation, r, col_title, warnings);
                 }
                 for idx in 1..3 {
                     if let Some(spread_cell) = row_cells.get_mut(idx) {
-                        apply_baseline_spread_cell(spread_cell, b_opt, operation, r, col, warnings);
+                        apply_baseline_spread_cell(spread_cell, b_opt, operation, r, col_title, warnings);
                     }
                 }
                 if b_opt.is_some_and(|b| b < 0.0)
@@ -852,22 +864,22 @@ fn apply_baseline_mean_cv_row(
     b_opt: Option<f64>,
     operation: BaselineOperation,
     row: usize,
-    col: usize,
+    col_title: &str,
     warnings: &mut Vec<String>,
 ) {
     let m_opt = row_cells.first().and_then(|c| c.value.finite_f64());
     let Some(b) = b_opt else {
         if let Some(mean_cell) = row_cells.first_mut() {
-            apply_baseline_cell(mean_cell, None, operation, row, col, warnings);
+            apply_baseline_cell(mean_cell, None, operation, row, col_title, warnings);
         }
         if let Some(cv_cell) = row_cells.get_mut(1) {
-            apply_baseline_spread_cell(cv_cell, None, operation, row, col, warnings);
+            apply_baseline_spread_cell(cv_cell, None, operation, row, col_title, warnings);
         }
         return;
     };
 
     let m_out = if let Some(mean_cell) = row_cells.first_mut() {
-        apply_baseline_cell(mean_cell, Some(b), operation, row, col, warnings);
+        apply_baseline_cell(mean_cell, Some(b), operation, row, col_title, warnings);
         mean_cell.value.finite_f64()
     } else {
         None
@@ -891,16 +903,16 @@ fn apply_baseline_mean_cv_row(
             cv_cell.value = CellValue::Empty;
             if !cv_cell.excluded {
                 if m_opt == Some(0.0) {
-                    warnings.push(format!("row {row} col {col}: input mean is zero; baseline %CV is undefined and blanked"));
+                    warnings.push(crate::ops::format_cell_warning(row, col_title, "input mean is zero; baseline %CV is undefined and blanked"));
                 } else {
-                    warnings.push(format!("row {row} col {col}: baseline %CV undefined for baseline={b}"));
+                    warnings.push(crate::ops::format_cell_warning(row, col_title, &format!("baseline %CV undefined for baseline={b}")));
                 }
             }
         }
     }
 }
 
-fn apply_baseline_transform<F>(cell: &mut Cell, b_opt: Option<f64>, row: usize, col: usize, label: &str, warnings: &mut Vec<String>, op: F)
+fn apply_baseline_transform<F>(cell: &mut Cell, b_opt: Option<f64>, row: usize, col_title: &str, label: &str, warnings: &mut Vec<String>, op: F)
 where
     F: FnOnce(f64, f64) -> Option<f64>,
 {
@@ -910,7 +922,7 @@ where
     let Some(b) = b_opt else {
         cell.value = CellValue::Empty;
         if !cell.excluded {
-            warnings.push(format!("row {row} col {col}: missing baseline; {label} blanked"));
+            warnings.push(crate::ops::format_cell_warning(row, col_title, &format!("missing baseline; {label} blanked")));
         }
         return;
     };
@@ -919,17 +931,17 @@ where
     } else {
         cell.value = CellValue::Empty;
         if !cell.excluded {
-            warnings.push(format!("row {row} col {col}: baseline {label} undefined for baseline={b}"));
+            warnings.push(crate::ops::format_cell_warning(row, col_title, &format!("baseline {label} undefined for baseline={b}")));
         }
     }
 }
 
-fn apply_baseline_cell(cell: &mut Cell, b_opt: Option<f64>, operation: BaselineOperation, row: usize, col: usize, warnings: &mut Vec<String>) {
-    apply_baseline_transform(cell, b_opt, row, col, "cell", warnings, |v, b| apply_baseline_op(v, b, operation));
+fn apply_baseline_cell(cell: &mut Cell, b_opt: Option<f64>, operation: BaselineOperation, row: usize, col_title: &str, warnings: &mut Vec<String>) {
+    apply_baseline_transform(cell, b_opt, row, col_title, "cell", warnings, |v, b| apply_baseline_op(v, b, operation));
 }
 
-fn apply_baseline_spread_cell(cell: &mut Cell, b_opt: Option<f64>, operation: BaselineOperation, row: usize, col: usize, warnings: &mut Vec<String>) {
-    apply_baseline_transform(cell, b_opt, row, col, "spread", warnings, |s, b| baseline_spread_scale(b, operation).map(|sc| s * sc));
+fn apply_baseline_spread_cell(cell: &mut Cell, b_opt: Option<f64>, operation: BaselineOperation, row: usize, col_title: &str, warnings: &mut Vec<String>) {
+    apply_baseline_transform(cell, b_opt, row, col_title, "spread", warnings, |s, b| baseline_spread_scale(b, operation).map(|sc| s * sc));
 }
 
 fn apply_baseline_op(v: f64, b: f64, op: BaselineOperation) -> Option<f64> {

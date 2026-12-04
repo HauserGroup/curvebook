@@ -916,13 +916,16 @@ fn try_eval_special_call(
                 return Err(TransformError::ArityMismatch { function: String::from("if"), expected: String::from("3"), actual: args.len() });
             };
             let cond = eval_column_expr_with_rng(cond_expr, ctx, rng_counter)?;
-            let t_vals = eval_column_expr_with_rng(t_expr, ctx, rng_counter)?;
-            let f_vals = eval_column_expr_with_rng(f_expr, ctx, rng_counter)?;
+            let bools: Vec<Option<bool>> = (0..n).map(|r| cond.get(r).and_then(FormulaValue::as_bool)).collect();
+            let t_vals =
+                if bools.contains(&Some(true)) { Some(eval_column_expr_with_rng(t_expr, ctx, rng_counter)?) } else { None };
+            let f_vals =
+                if bools.contains(&Some(false)) { Some(eval_column_expr_with_rng(f_expr, ctx, rng_counter)?) } else { None };
             let mut out = Vec::with_capacity(n);
-            for r in 0..n {
-                let val = match cond.get(r).and_then(FormulaValue::as_bool) {
-                    Some(true) => t_vals.get(r).cloned().unwrap_or(FormulaValue::Missing),
-                    Some(false) => f_vals.get(r).cloned().unwrap_or(FormulaValue::Missing),
+            for (r, b) in bools.into_iter().enumerate() {
+                let val = match b {
+                    Some(true) => t_vals.as_ref().and_then(|v| v.get(r)).cloned().unwrap_or(FormulaValue::Missing),
+                    Some(false) => f_vals.as_ref().and_then(|v| v.get(r)).cloned().unwrap_or(FormulaValue::Missing),
                     None => FormulaValue::Missing,
                 };
                 out.push(val);
@@ -1198,7 +1201,7 @@ fn cmp_formula_value_for_order(a: &FormulaValue, b: &FormulaValue, dir: SortDire
             let yn = if *y == 0.0 { 0.0 } else { *y };
             xn.total_cmp(&yn)
         }
-        (FormulaValue::Text(x), FormulaValue::Text(y)) => x.cmp(y),
+        (FormulaValue::Text(x), FormulaValue::Text(y)) => cmp_text_case_insensitive(x, y),
         (FormulaValue::Number(_), FormulaValue::Text(_)) => Ordering::Less,
         (FormulaValue::Text(_), FormulaValue::Number(_)) => Ordering::Greater,
         _ => Ordering::Equal,
@@ -1354,6 +1357,12 @@ fn resolve_cond_val_pair(
     if a0_cond && !a1_cond { Ok((v0, v1)) } else { Ok((v1, v0)) }
 }
 
+#[derive(Clone, Copy)]
+enum QuantileMethod {
+    Type6,
+    Type7,
+}
+
 enum AggOp {
     Sum,
     Count,
@@ -1363,11 +1372,11 @@ enum AggOp {
     Sem,
     Var,
     Median,
-    Iqr,
+    Iqr(QuantileMethod),
     MinCol,
     MaxCol,
     GeoMean,
-    Percentile(f64),
+    Percentile { p_pct: f64, method: QuantileMethod },
     CountIf { has_value_expr: bool },
     CountAIf,
     SumIf,
@@ -1387,11 +1396,27 @@ impl AggOp {
     }
 }
 
-fn linear_percentile(sorted: &[f64], p_percent: f64) -> FormulaValue {
+fn eval_quantile_method_arg(arg: &Expr, ctx: &dyn FormulaContext, rng_counter: &mut u64) -> Result<QuantileMethod, TransformError> {
+    let raw = eval_scalar_const_arg(arg, ctx, rng_counter)?;
+    if raw == 6.0 {
+        Ok(QuantileMethod::Type6)
+    } else if raw == 7.0 {
+        Ok(QuantileMethod::Type7)
+    } else {
+        Err(TransformError::InvalidSpec { message: format!("quantile method must be 6 or 7, got {raw}") })
+    }
+}
+
+fn formula_percentile(sorted: &[f64], p_percent: f64, method: QuantileMethod) -> FormulaValue {
     if !p_percent.is_finite() || !(0.0..=100.0).contains(&p_percent) {
         return FormulaValue::Missing;
     }
-    curvebook_math::quantile_type7_sorted(sorted, p_percent / 100.0).map_or(FormulaValue::Missing, FormulaValue::from_f64)
+    let p = p_percent / 100.0;
+    let res = match method {
+        QuantileMethod::Type6 => curvebook_math::quantile_type6_sorted(sorted, p),
+        QuantileMethod::Type7 => curvebook_math::quantile_type7_sorted(sorted, p),
+    };
+    res.map_or(FormulaValue::Missing, FormulaValue::from_f64)
 }
 
 fn compute_agg_over_rows(
@@ -1471,18 +1496,18 @@ fn compute_agg_over_rows(
                 }
                 AggOp::Median => {
                     nums.sort_by(f64::total_cmp);
-                    linear_percentile(&nums, 50.0)
+                    formula_percentile(&nums, 50.0, QuantileMethod::Type6)
                 }
-                AggOp::Iqr => {
+                AggOp::Iqr(method) => {
                     nums.sort_by(f64::total_cmp);
-                    match (linear_percentile(&nums, 75.0).as_finite_f64(), linear_percentile(&nums, 25.0).as_finite_f64()) {
+                    match (formula_percentile(&nums, 75.0, *method).as_finite_f64(), formula_percentile(&nums, 25.0, *method).as_finite_f64()) {
                         (Some(q3), Some(q1)) => FormulaValue::from_f64(q3 - q1),
                         _ => FormulaValue::Missing,
                     }
                 }
-                AggOp::Percentile(p_pct) => {
+                AggOp::Percentile { p_pct, method } => {
                     nums.sort_by(f64::total_cmp);
-                    linear_percentile(&nums, *p_pct)
+                    formula_percentile(&nums, *p_pct, *method)
                 }
                 AggOp::Count | AggOp::CountA | AggOp::CountIf { .. } | AggOp::CountAIf => FormulaValue::Missing,
             }
@@ -1563,8 +1588,12 @@ fn try_eval_aggregate_call(
             (AggOp::Median, eval_column_expr_with_rng(&args[0], ctx, rng_counter)?, None)
         }
         "iqr" => {
-            check_arity("iqr", args, 1)?;
-            (AggOp::Iqr, eval_column_expr_with_rng(&args[0], ctx, rng_counter)?, None)
+            if args.is_empty() || args.len() > 2 {
+                return Err(TransformError::ArityMismatch { function: String::from("iqr"), expected: String::from("1 or 2"), actual: args.len() });
+            }
+            let vals = eval_column_expr_with_rng(&args[0], ctx, rng_counter)?;
+            let method = if let Some(arg1) = args.get(1) { eval_quantile_method_arg(arg1, ctx, rng_counter)? } else { QuantileMethod::Type6 };
+            (AggOp::Iqr(method), vals, None)
         }
         "min_col" | "col_min" => {
             check_arity(lower, args, 1)?;
@@ -1579,11 +1608,14 @@ fn try_eval_aggregate_call(
             (AggOp::GeoMean, eval_column_expr_with_rng(&args[0], ctx, rng_counter)?, None)
         }
         "percentile" | "quantile" => {
-            check_arity(lower, args, 2)?;
+            if args.len() < 2 || args.len() > 3 {
+                return Err(TransformError::ArityMismatch { function: lower.to_owned(), expected: String::from("2 or 3"), actual: args.len() });
+            }
             let vals = eval_column_expr_with_rng(&args[0], ctx, rng_counter)?;
             let p_val = eval_scalar_const_arg(&args[1], ctx, rng_counter)?;
             let p_pct = if lower == "quantile" { p_val * 100.0 } else { p_val };
-            (AggOp::Percentile(p_pct), vals, None)
+            let method = if let Some(arg2) = args.get(2) { eval_quantile_method_arg(arg2, ctx, rng_counter)? } else { QuantileMethod::Type6 };
+            (AggOp::Percentile { p_pct, method }, vals, None)
         }
         "countif" => {
             if args.len() == 1 {
@@ -1948,7 +1980,7 @@ impl OrderStatWindow {
         self.unique.get(idx).copied()
     }
 
-    fn percentile(&self, p_percent: f64) -> FormulaValue {
+    fn percentile(&self, p_percent: f64, method: QuantileMethod) -> FormulaValue {
         if self.count == 0 || !p_percent.is_finite() || !(0.0..=100.0).contains(&p_percent) {
             return FormulaValue::Missing;
         }
@@ -1957,7 +1989,10 @@ impl OrderStatWindow {
         }
         let pc = (p_percent / 100.0).clamp_or_lo(0.0, 1.0);
         #[allow(clippy::cast_precision_loss)]
-        let idx = pc * ((self.count - 1) as f64);
+        let idx = match method {
+            QuantileMethod::Type6 => (pc * ((self.count + 1) as f64) - 1.0).clamp_or_lo(0.0, (self.count - 1) as f64),
+            QuantileMethod::Type7 => pc * ((self.count - 1) as f64),
+        };
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let lo = (idx.floor() as usize).min(self.count - 1);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -2100,7 +2135,7 @@ fn eval_framed_agg_partition(
                 }
             }
         }
-        AggOp::Median | AggOp::Iqr | AggOp::Percentile(_) => {
+        AggOp::Median | AggOp::Iqr(_) | AggOp::Percentile { .. } => {
             let active = active_numeric_for_agg(op, part, where_mask, vals, conds);
             let (mut tree, ranks) = OrderStatWindow::from_values(&active);
             let (mut cur_lo, mut cur_hi) = (0_usize, 0_usize);
@@ -2128,12 +2163,14 @@ fn eval_framed_agg_partition(
                             cur_lo += 1;
                         }
                         match op {
-                            AggOp::Median => tree.percentile(50.0),
-                            AggOp::Percentile(p) => tree.percentile(*p),
-                            AggOp::Iqr => match (tree.percentile(75.0).as_finite_f64(), tree.percentile(25.0).as_finite_f64()) {
-                                (Some(q3), Some(q1)) => FormulaValue::from_f64(q3 - q1),
-                                _ => FormulaValue::Missing,
-                            },
+                            AggOp::Median => tree.percentile(50.0, QuantileMethod::Type6),
+                            AggOp::Percentile { p_pct, method } => tree.percentile(*p_pct, *method),
+                            AggOp::Iqr(method) => {
+                                match (tree.percentile(75.0, *method).as_finite_f64(), tree.percentile(25.0, *method).as_finite_f64()) {
+                                    (Some(q3), Some(q1)) => FormulaValue::from_f64(q3 - q1),
+                                    _ => FormulaValue::Missing,
+                                }
+                            }
                             _ => FormulaValue::Missing,
                         }
                     }
@@ -2555,9 +2592,10 @@ fn eval_framed_cumulative_partition(lower: &str, part: &[usize], frame: Resolved
     }
 }
 
-fn eval_shift_or_diff_k(args: &[Expr], ctx: &dyn FormulaContext, fn_name: &str, rng_counter: &mut u64) -> Result<usize, TransformError> {
-    if args.is_empty() || args.len() > 2 {
-        return Err(TransformError::ArityMismatch { function: fn_name.to_owned(), expected: String::from("1 or 2"), actual: args.len() });
+fn eval_shift_or_diff_k(args: &[Expr], ctx: &dyn FormulaContext, fn_name: &str, max_args: usize, rng_counter: &mut u64) -> Result<usize, TransformError> {
+    if args.is_empty() || args.len() > max_args {
+        let expected = if max_args == 3 { "1, 2, or 3" } else { "1 or 2" };
+        return Err(TransformError::ArityMismatch { function: fn_name.to_owned(), expected: expected.to_owned(), actual: args.len() });
     }
     if let Some(arg1) = args.get(1) { eval_nonneg_int_arg(arg1, ctx, fn_name, rng_counter) } else { Ok(1) }
 }
@@ -2570,8 +2608,9 @@ fn eval_window_shift(
     ctx: &dyn FormulaContext,
     rng_counter: &mut u64,
 ) -> Result<Vec<FormulaValue>, TransformError> {
-    let k = eval_shift_or_diff_k(args, ctx, lower, rng_counter)?;
+    let k = eval_shift_or_diff_k(args, ctx, lower, 3, rng_counter)?;
     let vals = eval_column_expr_with_rng(&args[0], ctx, rng_counter)?;
+    let default_vals = args.get(2).map(|arg2| eval_column_expr_with_rng(arg2, ctx, rng_counter)).transpose()?;
     let n = ctx.row_count();
     let prep = prepare_filtered_partitions(filter, window, n, ctx, rng_counter)?;
     let mut out = vec![FormulaValue::Missing; n];
@@ -2580,7 +2619,10 @@ fn eval_window_shift(
         let m = part.len();
         for (pos, &r) in part.iter().enumerate() {
             let src_pos = if is_lag { pos.checked_sub(k) } else { pos.checked_add(k).filter(|&idx| idx < m) };
-            let val = src_pos.and_then(|sp| part.get(sp)).and_then(|&sr| vals.get(sr)).cloned().unwrap_or(FormulaValue::Missing);
+            let val = match src_pos.and_then(|sp| part.get(sp)).and_then(|&sr| vals.get(sr)) {
+                Some(v) => v.clone(),
+                None => default_vals.as_ref().and_then(|dv| dv.get(r)).cloned().unwrap_or(FormulaValue::Missing),
+            };
             if let Some(slot) = out.get_mut(r) {
                 *slot = val;
             }
@@ -2596,7 +2638,7 @@ fn eval_window_diff(
     ctx: &dyn FormulaContext,
     rng_counter: &mut u64,
 ) -> Result<Vec<FormulaValue>, TransformError> {
-    let k = eval_shift_or_diff_k(args, ctx, "diff", rng_counter)?;
+    let k = eval_shift_or_diff_k(args, ctx, "diff", 2, rng_counter)?;
     let vals = eval_column_expr_with_rng(&args[0], ctx, rng_counter)?;
     let n = ctx.row_count();
     let prep = prepare_filtered_partitions(filter, window, n, ctx, rng_counter)?;
