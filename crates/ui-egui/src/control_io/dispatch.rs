@@ -738,5 +738,111 @@ fn handle_doc_inspect(doc: &ProjectDocument, dirty: bool, file_path: Option<&std
     require_params_object_or_null(params, "doc.inspect")?;
     let include_cells = opt_bool_param(params, &["include_cells"])?.unwrap_or(false);
     let sheet_id = resolve_sheet_id_param(params)?;
-    Ok(inspect_document_control_json(doc, dirty, file_path, sheet_id.as_ref(), include_cells)?)
+    let mut val = inspect_document_control_json(doc, dirty, file_path, sheet_id.as_ref(), include_cells)?;
+    let Some(obj) = val.as_object_mut() else {
+        return Ok(val);
+    };
+    if let Some(sid) = sheet_id.as_ref() {
+        if let Some(ds) = doc.data_sheet(sid)
+            && (include_cells || !ds.linked_regions.is_empty())
+        {
+            obj.insert(String::from("linked_regions_entries"), serde_json::to_value(&ds.linked_regions).unwrap_or(Value::Null));
+        } else if let Some(gs) = doc.graph_sheet(sid) {
+            obj.insert(String::from("spec_kind"), json!(gs.spec.kind));
+            if !gs.spec.primary_source_sheet_id.as_str().is_empty() {
+                obj.insert(String::from("primary_source_sheet_id"), json!(gs.spec.primary_source_sheet_id));
+            }
+            obj.insert(String::from("series_count"), json!(gs.spec.series.len()));
+            obj.insert(String::from("annotations_count"), json!(gs.spec.annotations.len()));
+            obj.insert(String::from("comparisons_count"), json!(gs.spec.comparisons.len()));
+            let series_brief: Vec<Value> = gs
+                .spec
+                .series
+                .iter()
+                .map(|s| json!({ "legend_label": s.legend_label, "source_sheet_id": s.source_sheet_id, "data_set_index": s.data_set_index }))
+                .collect();
+            obj.insert(String::from("series_summary"), Value::Array(series_brief));
+        } else if let Some(ls) = doc.layout_sheet(sid) {
+            obj.insert(String::from("width"), json!(ls.spec.width));
+            obj.insert(String::from("height"), json!(ls.spec.height));
+            obj.insert(String::from("unit"), json!(ls.spec.unit));
+            obj.insert(String::from("orientation"), json!(ls.spec.orientation));
+            obj.insert(String::from("items_count"), json!(ls.spec.items.len()));
+        }
+        return Ok(val);
+    }
+
+    if let Some(Value::Array(data_arr)) = obj.get_mut("data_sheets") {
+        for (entry, ds) in data_arr.iter_mut().zip(doc.data_sheets.iter()) {
+            if let Some(m) = entry.as_object_mut() {
+                m.insert(String::from("info_sheet_id"), json!(ds.info_sheet_id));
+                m.insert(String::from("linked_regions_count"), json!(ds.linked_regions.len()));
+                let deps = doc.upstream_dependencies(&ds.id);
+                m.insert(String::from("upstream_dependencies"), json!(deps));
+            }
+        }
+    }
+    if let Some(Value::Array(info_arr)) = obj.get_mut("info_sheets") {
+        for (entry, info) in info_arr.iter_mut().zip(doc.info_sheets.iter()) {
+            if let Some(m) = entry.as_object_mut() {
+                m.insert(String::from("linked_data_sheets"), json!(info.linked_data_sheets));
+                m.insert(String::from("notes_markdown_len"), json!(info.notes_markdown.len()));
+                m.insert(String::from("constants_entries"), json!(info.constants));
+            }
+        }
+    }
+    if let Some(Value::Array(res_arr)) = obj.get_mut("result_sheets") {
+        for (entry, rs) in res_arr.iter_mut().zip(doc.result_sheets.iter()) {
+            if let Some(m) = entry.as_object_mut() {
+                m.insert(String::from("upstream_dependencies"), json!(doc.upstream_dependencies(&rs.id)));
+            }
+        }
+    }
+    if let Some(Value::Array(graph_arr)) = obj.get_mut("graph_sheets") {
+        for (entry, gs) in graph_arr.iter_mut().zip(doc.graph_sheets.iter()) {
+            if let Some(m) = entry.as_object_mut() {
+                let deps = doc.upstream_dependencies(&gs.id);
+                m.insert(String::from("spec_kind"), json!(gs.spec.kind));
+                m.insert(String::from("primary_source_sheet_id"), json!(gs.spec.primary_source_sheet_id));
+                m.insert(String::from("series_count"), json!(gs.spec.series.len()));
+                m.insert(String::from("annotations_count"), json!(gs.spec.annotations.len()));
+                m.insert(String::from("comparisons_count"), json!(gs.spec.comparisons.len()));
+                m.insert(String::from("canvas_size_pt"), json!(gs.spec.canvas_size_pt));
+                m.insert(String::from("frame_preset"), json!(gs.spec.frame_preset));
+                m.insert(String::from("upstream_dependencies"), json!(deps));
+            }
+        }
+    }
+    if let Some(Value::Array(layout_arr)) = obj.get_mut("layout_sheets") {
+        for (entry, ls) in layout_arr.iter_mut().zip(doc.layout_sheets.iter()) {
+            if let Some(m) = entry.as_object_mut() {
+                let deps = doc.upstream_dependencies(&ls.id);
+                m.insert(String::from("width"), json!(ls.spec.width));
+                m.insert(String::from("height"), json!(ls.spec.height));
+                m.insert(String::from("unit"), json!(ls.spec.unit));
+                m.insert(String::from("orientation"), json!(ls.spec.orientation));
+                m.insert(String::from("page_size_pt"), json!(ls.spec.page_size_pt()));
+                m.insert(String::from("items_count"), json!(ls.spec.items.len()));
+                m.insert(String::from("upstream_dependencies"), json!(deps));
+            }
+        }
+    }
+    let mut hooks = Vec::new();
+    for rs in &doc.result_sheets {
+        for hook in rs.analysis.kind.hooked_sources() {
+            hooks.push(json!({ "consumer_sheet_id": rs.id, "consumer_section": "analyses", "hook": hook }));
+        }
+    }
+    for gs in &doc.graph_sheets {
+        for hook in gs.spec.inline_hooks() {
+            hooks.push(json!({ "consumer_sheet_id": gs.id, "consumer_section": "graphs", "hook": hook }));
+        }
+    }
+    for ls in &doc.layout_sheets {
+        for hook in ls.spec.inline_hooks() {
+            hooks.push(json!({ "consumer_sheet_id": ls.id, "consumer_section": "layouts", "hook": hook }));
+        }
+    }
+    obj.insert(String::from("hooks"), Value::Array(hooks));
+    Ok(val)
 }

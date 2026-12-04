@@ -586,16 +586,18 @@ fn resources_read_supports_compact_query_controls() -> TestResult {
     )?;
 
     let ov = call_compact_json_ok(&mut live, "doc_inspect", json!({ "sections": ["data"], "detail": "compact" }))?;
-    assert!(ov.get("data_sheets").is_some() && ov.get("graph_sheets").is_none() && ov.get("result_sheets").is_none());
+    assert!(ov["sheets"]["data"].is_array() && ov.get("graphs").is_none() && ov.get("analyses").is_none());
     let sf = call_compact_json_ok(&mut live, "doc_inspect", json!({ "sheet_id": "r1", "tab_id": "summary", "max_rows": 2, "max_scalars": 1 }))?;
     assert_eq!(
         (
-            sf["tabs_data"].as_array().map(Vec::len),
-            sf["tabs_data"][0]["rows"].as_array().map(Vec::len),
-            sf["scalars_data"].as_array().map(Vec::len),
-            &sf["scalars_truncated"]
+            sf["section"].as_str(),
+            sf["tabs"].as_array().map(Vec::len),
+            sf["tabs"][0]["rows"].as_array().map(Vec::len),
+            sf["scalars"].as_array().map(Vec::len),
+            &sf["scalars_truncated"],
+            sf["tab_ids"].as_array().map(Vec::len),
         ),
-        (Some(1), Some(2), Some(1), &json!(true))
+        (Some("analyses"), Some(1), Some(2), Some(1), &json!(true), Some(2))
     );
     Ok(())
 }
@@ -886,6 +888,7 @@ fn fa_sec21_05_reject_unknown_args_on_all_18_builtin_tools() {
         ("command_list", json!({ "unexpected": "x" })),
         ("command_run", json!({ "command_id": "sheet.select", "unexpected": true })),
         ("command_batch", json!({ "commands": [], "unexpected": true })),
+        ("command_batch", json!({ "commands": [{ "command_id": "sheet.createData", "parameters": { "sheet_id": "mine", "kind": "column" } }] })),
         ("list_toolsets", json!({ "unexpected": true })),
         ("enable_toolset", json!({ "group": "stats", "unexpected": true })),
         ("ui_inspect", json!({ "scope": "window", "unexpected": true })),

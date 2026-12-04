@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::common::{
     RecordedCalls, TempDir, TestResult, ToolCallCase, ToolExpect, call_err_json, call_ok_json, decode_base64, encode_base64, noop_check,
-    run_command_steps, run_tool_cases,
+    rpc_roundtrip, run_command_steps, run_tool_cases,
 };
 
 fn read_y_cell(state: &McpServerState, sheet_id: &str, row: usize, col: usize) -> Option<f64> {
@@ -510,7 +510,7 @@ fn live_attach_doc_inspect_enriches_summary_for_default_and_include_cells() -> T
                 expect: ToolExpect::Ok,
                 check: |r| {
                     assert_eq!(
-                        (&r["mode"], &r["control_port"], &r["snapshot"]["zoom"], &r["title"], &r["file_path"], &r["dirty"], &r["counts"]["total"]),
+                        (&r["mode"], &r["control_port"], &r["snapshot"]["zoom"], &r["title"], &r["file_path"], &r["dirty"], &r["total_sheet_count"]),
                         (
                             &json!("live_attach"),
                             &json!(49301),
@@ -521,8 +521,8 @@ fn live_attach_doc_inspect_enriches_summary_for_default_and_include_cells() -> T
                             &json!(2)
                         )
                     );
-                    assert_eq!((&r["data_sheets"][0]["id"], &r["graph_sheets"][0]["id"]), (&json!("ds-1"), &json!("g-1")));
-                    assert!(r["info_sheets"].is_array() && r["result_sheets"].is_array() && r["layout_sheets"].is_array());
+                    assert_eq!((&r["sheets"]["data"][0]["id"], &r["graphs"][0]["id"]), (&json!("ds-1"), &json!("g-1")));
+                    assert!(r["sheets"]["info"].is_array() && r["analyses"].is_array() && r["layouts"].is_array());
                     Ok(())
                 },
             },
@@ -533,7 +533,7 @@ fn live_attach_doc_inspect_enriches_summary_for_default_and_include_cells() -> T
                 expect: ToolExpect::Ok,
                 check: |r| {
                     assert_eq!(
-                        (&r["mode"], &r["snapshot"]["navigator_open"], &r["counts"]["total"], &r["data_sheets"][0]["id"]),
+                        (&r["mode"], &r["snapshot"]["navigator_open"], &r["total_sheet_count"], &r["sheets"]["data"][0]["id"]),
                         (&json!("live_attach"), &json!(true), &json!(2), &json!("ds-1"))
                     );
                     Ok(())
@@ -865,5 +865,186 @@ fn de_14_live_attach_curvebook_open_skips_redundant_parse_and_forwards_warnings(
         call_ok_json(&mut state, "open_file", json!({ "path": cbt_path.display().to_string() }))?["warnings"],
         json!(["warning from project.instantiateTemplate"])
     );
+    Ok(())
+}
+
+fn json_type_tag(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "bool",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+fn assert_schema_parity(label: &str, headless: &Value, live: &Value, ignore_live_only: &[&str]) -> Result<(), String> {
+    let h_obj = headless.as_object().ok_or_else(|| format!("{label}: headless not object"))?;
+    let l_obj = live.as_object().ok_or_else(|| format!("{label}: live not object"))?;
+    let h_keys: std::collections::BTreeSet<&str> = h_obj.keys().map(String::as_str).collect();
+    let l_keys: std::collections::BTreeSet<&str> = l_obj.keys().map(String::as_str).filter(|k| !ignore_live_only.contains(k)).collect();
+    if h_keys != l_keys {
+        return Err(format!("{label}: key set mismatch\nheadless={h_keys:?}\nlive={l_keys:?}"));
+    }
+    for k in &h_keys {
+        let hv = &h_obj[*k];
+        let lv = &l_obj[*k];
+        if json_type_tag(hv) != json_type_tag(lv) {
+            return Err(format!("{label}: key `{k}` type mismatch: headless={}, live={}", json_type_tag(hv), json_type_tag(lv)));
+        }
+        if let (Some(ha), Some(la)) = (hv.as_array(), lv.as_array())
+            && !ha.is_empty()
+            && !la.is_empty()
+            && ha[0].is_object()
+            && la[0].is_object()
+        {
+            assert_schema_parity(&format!("{label}.{k}[0]"), &ha[0], &la[0], &[])?;
+        }
+        if hv.is_object() && lv.is_object() && *k != "spec" {
+            assert_schema_parity(&format!("{label}.{k}"), hv, lv, &[])?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn headless_and_live_attach_share_result_sheet_and_overview_schema() -> TestResult {
+    use curvebook_doc::SheetId;
+    use curvebook_engine::services::{
+        ExportArtifactFormat, ExportArtifactRequest, ExportTarget, export_document_artifact, inspect_document_control_json,
+    };
+
+    let mut headless = McpServerState::new();
+    run_command_steps(
+        &mut headless,
+        &[
+            ("sheet.createData", json!({ "sheet_id": "ds-1", "title": "Groups", "kind": "Column", "rows": 4, "cols": 2 })),
+            (
+                "table.setCells",
+                json!({
+                    "sheet_id": "ds-1",
+                    "edits": [
+                        { "row": 0, "col": 0, "value": 10.0 }, { "row": 1, "col": 0, "value": 12.0 }, { "row": 2, "col": 0, "value": 14.0 },
+                        { "row": 0, "col": 1, "value": 20.0 }, { "row": 1, "col": 1, "value": 24.0 }, { "row": 2, "col": 1, "value": 28.0 }
+                    ]
+                }),
+            ),
+            ("stats.run", json!({ "sheet_id": "res-1", "source_sheet_id": "ds-1", "kind": "descriptive" })),
+            ("graph.create", json!({ "sheet_id": "g-1", "data_sheet_id": "ds-1", "title": "Plot" })),
+        ],
+    )?;
+
+    let live_session = Arc::new(Mutex::named("test.parity.session", headless.session().clone()));
+    let live_cb = Arc::clone(&live_session);
+    let mut live = McpServerState::with_control_port(49399)?.with_control_handler(move |method, params| {
+        let guard = live_cb.lock_or_recover().map_err(|e| format!("lock: {e}"))?;
+        let doc = guard.document();
+        match method {
+            "ping" => Ok(json!({ "pong": true })),
+            "state.snapshot" => Ok(json!({
+                "title": doc.title,
+                "active_sheet_id": doc.active_sheet_id.as_ref().map(SheetId::as_str),
+            })),
+            "doc.inspect" => {
+                let include_cells = params.get("include_cells").and_then(Value::as_bool).unwrap_or(false);
+                let sid = params.get("sheet_id").and_then(Value::as_str).map(SheetId::new);
+                let mut val = inspect_document_control_json(doc, guard.is_dirty(), guard.file_path(), sid.as_ref(), include_cells)
+                    .map_err(|e| e.to_string())?;
+                if let Some(obj) = val.as_object_mut() {
+                    if let Some(ref s) = sid {
+                        if let Some(ds) = doc.data_sheet(s)
+                            && (include_cells || !ds.linked_regions.is_empty())
+                        {
+                            obj.insert(String::from("linked_regions_entries"), json!(ds.linked_regions));
+                        } else if let Some(gs) = doc.graph_sheet(s) {
+                            obj.insert(String::from("spec_kind"), json!(gs.spec.kind));
+                            if !gs.spec.primary_source_sheet_id.as_str().is_empty() {
+                                obj.insert(String::from("primary_source_sheet_id"), json!(gs.spec.primary_source_sheet_id));
+                            }
+                            obj.insert(String::from("series_count"), json!(gs.spec.series.len()));
+                            obj.insert(String::from("annotations_count"), json!(gs.spec.annotations.len()));
+                            obj.insert(String::from("comparisons_count"), json!(gs.spec.comparisons.len()));
+                            let series_brief: Vec<Value> = gs
+                                .spec
+                                .series
+                                .iter()
+                                .map(|sr| json!({ "legend_label": sr.legend_label, "source_sheet_id": sr.source_sheet_id, "data_set_index": sr.data_set_index }))
+                                .collect();
+                            obj.insert(String::from("series_summary"), Value::Array(series_brief));
+                        }
+                    } else {
+                        if let Some(Value::Array(data_arr)) = obj.get_mut("data_sheets") {
+                            for (entry, ds) in data_arr.iter_mut().zip(doc.data_sheets.iter()) {
+                                if let Some(m) = entry.as_object_mut() {
+                                    m.insert(String::from("info_sheet_id"), json!(ds.info_sheet_id));
+                                    m.insert(String::from("linked_regions_count"), json!(ds.linked_regions.len()));
+                                    m.insert(String::from("upstream_dependencies"), json!(doc.upstream_dependencies(&ds.id)));
+                                }
+                            }
+                        }
+                        if let Some(Value::Array(res_arr)) = obj.get_mut("result_sheets") {
+                            for (entry, rs) in res_arr.iter_mut().zip(doc.result_sheets.iter()) {
+                                if let Some(m) = entry.as_object_mut() {
+                                    m.insert(String::from("upstream_dependencies"), json!(doc.upstream_dependencies(&rs.id)));
+                                }
+                            }
+                        }
+                        if let Some(Value::Array(graph_arr)) = obj.get_mut("graph_sheets") {
+                            for (entry, gs) in graph_arr.iter_mut().zip(doc.graph_sheets.iter()) {
+                                if let Some(m) = entry.as_object_mut() {
+                                    m.insert(String::from("spec_kind"), json!(gs.spec.kind));
+                                    m.insert(String::from("primary_source_sheet_id"), json!(gs.spec.primary_source_sheet_id));
+                                    m.insert(String::from("series_count"), json!(gs.spec.series.len()));
+                                    m.insert(String::from("annotations_count"), json!(gs.spec.annotations.len()));
+                                    m.insert(String::from("comparisons_count"), json!(gs.spec.comparisons.len()));
+                                    m.insert(String::from("upstream_dependencies"), json!(doc.upstream_dependencies(&gs.id)));
+                                }
+                            }
+                        }
+                        obj.insert(String::from("hooks"), json!([]));
+                    }
+                }
+                Ok(val)
+            }
+            "doc.export" => {
+                let sid = params.get("sheet_id").and_then(Value::as_str).map(SheetId::new);
+                let art = export_document_artifact(
+                    doc,
+                    &ExportArtifactRequest { target: ExportTarget::AutoOrExplicit(sid), format: ExportArtifactFormat::Json { pretty: false } },
+                    None,
+                    "parity",
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(json!({ "data_base64": encode_base64(&art.bytes) }))
+            }
+            other => Err(format!("unexpected method {other}")),
+        }
+    });
+
+    for (label, args) in [
+        ("overview_all", json!({})),
+        ("overview_analyses", json!({ "sections": ["analyses"] })),
+        ("data_default", json!({ "sheet_id": "ds-1" })),
+        ("data_cells", json!({ "sheet_id": "ds-1", "include_cells": true })),
+        ("result_default", json!({ "sheet_id": "res-1" })),
+        ("result_cells", json!({ "sheet_id": "res-1", "include_cells": true })),
+        ("graph_default", json!({ "sheet_id": "g-1" })),
+        ("graph_cells", json!({ "sheet_id": "g-1", "include_cells": true })),
+    ] {
+        let h = call_ok_json(&mut headless, "doc_inspect", args.clone())?;
+        let l = call_ok_json(&mut live, "doc_inspect", args)?;
+        assert_schema_parity(label, &h, &l, &["mode", "control_port", "snapshot"])?;
+    }
+
+    for uri in ["sheet://ds-1", "sheet://res-1", "sheet://g-1"] {
+        let h_resp = rpc_roundtrip(&mut headless, 10, "resources/read", json!({ "uri": uri }))?;
+        let l_resp = rpc_roundtrip(&mut live, 11, "resources/read", json!({ "uri": uri }))?;
+        let h_val: Value = serde_json::from_str(h_resp["result"]["contents"][0]["text"].as_str().ok_or("headless text")?)
+            .map_err(|e| e.to_string())?;
+        let l_val: Value = serde_json::from_str(l_resp["result"]["contents"][0]["text"].as_str().ok_or("live text")?)
+            .map_err(|e| e.to_string())?;
+        assert_schema_parity(uri, &h_val, &l_val, &[])?;
+    }
     Ok(())
 }

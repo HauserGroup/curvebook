@@ -1,6 +1,9 @@
 //! MCP `resources/list`, `resources/templates/list`, and `resources/read` handlers exposing active `Session` sheets and results.
 
-use curvebook_doc::{DataSheet, ProjectDocument, SheetId, SheetSection};
+use curvebook_doc::{
+    AnalysisKind, ChecklistItem, DataSheet, FitMethod, FittedCurveOverlay, PairwiseComparisonRecord, ProjectDocument, ResultCellDetail,
+    ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, SheetId, SheetSection,
+};
 pub(crate) use curvebook_engine::services::{
     MAX_CSV_PREVIEW_ROWS, MAX_RESULT_PREVIEW_CHECKLIST, MAX_RESULT_PREVIEW_ROWS, MAX_RESULT_PREVIEW_SCALARS, slice_preview_vec,
     slice_result_tabs_preview_with_opts,
@@ -215,6 +218,178 @@ pub(crate) fn build_csv_preview_with_limit(ds: &DataSheet, max_rows: usize) -> R
     curvebook_engine::services::build_csv_preview_with_limit(ds, max_rows).map_err(|err| ResourceError::Internal(err.message().to_owned()))
 }
 
+/// Deserialized representation of `doc.export { format: "json" }` for a [`ResultSheet`].
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct ExportedResultSheet {
+    pub(crate) id: SheetId,
+    #[serde(default)]
+    pub(crate) title: String,
+    pub(crate) status: ResultStatus,
+    pub(crate) analysis: curvebook_doc::AnalysisSpec,
+    #[serde(default)]
+    pub(crate) scalars: Vec<ResultScalarEntry>,
+    #[serde(default)]
+    pub(crate) tabs: Vec<ResultTab>,
+    #[serde(default)]
+    pub(crate) pairwise_comparisons: Vec<PairwiseComparisonRecord>,
+    #[serde(default)]
+    pub(crate) fitted_curves: Vec<FittedCurveOverlay>,
+    #[serde(default)]
+    pub(crate) analyzable_data: Option<DataSheet>,
+    #[serde(default)]
+    pub(crate) checklist: Vec<ChecklistItem>,
+    #[serde(default)]
+    pub(crate) cell_details: Vec<ResultCellDetail>,
+}
+
+/// Borrowed view over either a headless [`ResultSheet`] or a live-exported [`ExportedResultSheet`],
+/// ensuring headless and live-attach MCP endpoints share a single serializer (`CB-091`).
+pub(crate) struct ResultSheetView<'a> {
+    pub(crate) id: &'a SheetId,
+    pub(crate) title: &'a str,
+    pub(crate) source_sheet_id: Option<&'a SheetId>,
+    pub(crate) selected_data_sets: &'a [usize],
+    pub(crate) status: &'a ResultStatus,
+    pub(crate) has_analyzable_data: bool,
+    pub(crate) is_robust_cauchy: bool,
+    pub(crate) tabs: &'a [ResultTab],
+    pub(crate) scalars: &'a [ResultScalarEntry],
+    pub(crate) pairwise_comparisons: &'a [PairwiseComparisonRecord],
+    pub(crate) fitted_curves: &'a [FittedCurveOverlay],
+    pub(crate) checklist: &'a [ChecklistItem],
+    pub(crate) cell_details: &'a [ResultCellDetail],
+}
+
+impl<'a> ResultSheetView<'a> {
+    pub(crate) fn from_sheet(rs: &'a ResultSheet) -> Self {
+        Self {
+            id: &rs.id,
+            title: rs.title(),
+            source_sheet_id: rs.analysis.source_sheet_id.as_ref(),
+            selected_data_sets: &rs.analysis.selected_data_sets,
+            status: &rs.status,
+            has_analyzable_data: rs.analyzable_data.is_some(),
+            is_robust_cauchy: matches!(&rs.analysis.kind, AnalysisKind::NonlinearRegression(nl) if nl.method == FitMethod::RobustCauchy),
+            tabs: &rs.tabs,
+            scalars: &rs.scalars,
+            pairwise_comparisons: &rs.pairwise_comparisons,
+            fitted_curves: &rs.fitted_curves,
+            checklist: &rs.checklist,
+            cell_details: &rs.cell_details,
+        }
+    }
+
+    pub(crate) fn from_exported(rs: &'a ExportedResultSheet) -> Self {
+        let title = if rs.title.trim().is_empty() { rs.analysis.effective_title() } else { rs.title.as_str() };
+        Self {
+            id: &rs.id,
+            title,
+            source_sheet_id: rs.analysis.source_sheet_id.as_ref(),
+            selected_data_sets: &rs.analysis.selected_data_sets,
+            status: &rs.status,
+            has_analyzable_data: rs.analyzable_data.is_some(),
+            is_robust_cauchy: matches!(&rs.analysis.kind, AnalysisKind::NonlinearRegression(nl) if nl.method == FitMethod::RobustCauchy),
+            tabs: &rs.tabs,
+            scalars: &rs.scalars,
+            pairwise_comparisons: &rs.pairwise_comparisons,
+            fitted_curves: &rs.fitted_curves,
+            checklist: &rs.checklist,
+            cell_details: &rs.cell_details,
+        }
+    }
+}
+
+pub(crate) fn format_result_sheet_as_sheet_resource(
+    uri: &str,
+    view: &ResultSheetView<'_>,
+    deps: &[SheetId],
+    query: &ResourceQuery,
+) -> Value {
+    let row_cap = query.max_rows.unwrap_or(MAX_RESULT_PREVIEW_ROWS);
+    let (tabs_preview, tabs_truncated) = slice_result_tabs_preview_with_opts(view.tabs, row_cap, query.tab_id.as_deref());
+    let (scalars_preview, scalars_truncated) = slice_preview_vec(view.scalars, MAX_RESULT_PREVIEW_SCALARS);
+    let (checklist_preview, checklist_truncated) = slice_preview_vec(view.checklist, MAX_RESULT_PREVIEW_CHECKLIST);
+    let include_curves = query.include_curves.unwrap_or(!query.detail_summary);
+    let curves_val = if include_curves {
+        serde_json::to_value(view.fitted_curves).unwrap_or_else(|_| json!([]))
+    } else {
+        Value::Array(view.fitted_curves.iter().map(summarize_fitted_curve_meta).collect())
+    };
+    let mut payload = json!({
+        "uri": uri,
+        "section": "analyses",
+        "id": view.id,
+        "title": view.title,
+        "source_sheet_id": view.source_sheet_id,
+        "selected_data_sets": view.selected_data_sets,
+        "status": view.status,
+        "has_analyzable_data": view.has_analyzable_data,
+        "tabs": tabs_preview,
+        "tabs_truncated": tabs_truncated,
+        "scalars": scalars_preview,
+        "scalars_truncated": scalars_truncated,
+        "pairwise_comparisons": view.pairwise_comparisons,
+        "fitted_curves": curves_val,
+        "checklist": checklist_preview,
+        "checklist_truncated": checklist_truncated,
+        "upstream_dependencies": deps,
+    });
+    if view.is_robust_cauchy
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert(String::from("inference_availability"), Value::String(String::from("NotApplicableInRobustMode")));
+    }
+    payload
+}
+
+pub(crate) fn normalize_live_non_analysis_sheet_resource(val: &mut Value, uri: &str) {
+    let Some(obj) = val.as_object_mut() else {
+        return;
+    };
+    obj.insert(String::from("uri"), Value::String(uri.to_owned()));
+    let section = obj.get("section").and_then(Value::as_str).map(str::to_ascii_lowercase).unwrap_or_default();
+    if !section.is_empty() {
+        obj.insert(String::from("section"), Value::String(section.clone()));
+    }
+    match section.as_str() {
+        "data" => {
+            obj.remove("cols");
+            if let Some(entries) = obj.remove("linked_regions_entries") {
+                obj.insert(String::from("linked_regions"), entries);
+            } else if obj.get("linked_regions").is_some_and(Value::is_u64) {
+                obj.insert(String::from("linked_regions"), json!([]));
+            }
+        }
+        "info" => {
+            if let Some(entries) = obj.remove("constants_entries") {
+                obj.insert(String::from("constants"), entries);
+            }
+        }
+        "graphs" => {
+            obj.remove("kind");
+            obj.remove("spec_kind");
+            obj.remove("width_pt");
+            obj.remove("height_pt");
+            obj.remove("primary_source_sheet_id");
+            obj.remove("series_count");
+            obj.remove("annotations_count");
+            obj.remove("comparisons_count");
+            obj.remove("series_summary");
+        }
+        "layouts" => {
+            obj.remove("items");
+            obj.remove("width_pt");
+            obj.remove("height_pt");
+            obj.remove("width");
+            obj.remove("height");
+            obj.remove("unit");
+            obj.remove("orientation");
+            obj.remove("items_count");
+        }
+        _ => {}
+    }
+}
+
 fn read_sheet_resource(doc: &ProjectDocument, uri: &str, id_str: &str, query: &ResourceQuery) -> Result<Vec<ResourceContent>, ResourceError> {
     let target = SheetId::new(id_str);
     let deps = doc.upstream_dependencies(&target);
@@ -258,41 +433,8 @@ fn read_sheet_resource(doc: &ProjectDocument, uri: &str, id_str: &str, query: &R
             })
         }),
         SheetSection::Analyses => doc.result_sheet(&target).map(|rs| {
-            let row_cap = query.max_rows.unwrap_or(MAX_RESULT_PREVIEW_ROWS);
-            let (tabs_preview, tabs_truncated) = slice_result_tabs_preview_with_opts(&rs.tabs, row_cap, query.tab_id.as_deref());
-            let (scalars_preview, scalars_truncated) = slice_preview_vec(&rs.scalars, MAX_RESULT_PREVIEW_SCALARS);
-            let (checklist_preview, checklist_truncated) = slice_preview_vec(&rs.checklist, MAX_RESULT_PREVIEW_CHECKLIST);
-            let include_curves = query.include_curves.unwrap_or(!query.detail_summary);
-            let curves_val = if include_curves {
-                serde_json::to_value(&rs.fitted_curves).unwrap_or_else(|_| json!([]))
-            } else {
-                Value::Array(rs.fitted_curves.iter().map(summarize_fitted_curve_meta).collect())
-            };
-            let mut payload = json!({
-                "uri": uri,
-                "section": "analyses",
-                "id": rs.id,
-                "title": rs.title(),
-                "source_sheet_id": rs.analysis.source_sheet_id,
-                "selected_data_sets": rs.analysis.selected_data_sets,
-                "status": rs.status,
-                "has_analyzable_data": rs.analyzable_data.is_some(),
-                "tabs": tabs_preview,
-                "tabs_truncated": tabs_truncated,
-                "scalars": scalars_preview,
-                "scalars_truncated": scalars_truncated,
-                "pairwise_comparisons": rs.pairwise_comparisons,
-                "fitted_curves": curves_val,
-                "checklist": checklist_preview,
-                "checklist_truncated": checklist_truncated,
-                "upstream_dependencies": deps,
-            });
-            if matches!(&rs.analysis.kind, curvebook_doc::AnalysisKind::NonlinearRegression(nl) if nl.method == curvebook_doc::FitMethod::RobustCauchy)
-                && let Some(obj) = payload.as_object_mut()
-            {
-                obj.insert(String::from("inference_availability"), Value::String(String::from("NotApplicableInRobustMode")));
-            }
-            payload
+            let view = ResultSheetView::from_sheet(rs);
+            format_result_sheet_as_sheet_resource(uri, &view, &deps, query)
         }),
         SheetSection::Graphs => doc.graph_sheet(&target).map(|gs| {
             json!({

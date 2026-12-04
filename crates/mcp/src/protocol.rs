@@ -814,11 +814,45 @@ fn read_live_resource(state: &mut McpServerState, uri: &str) -> Result<Vec<Resou
         let mut val = state
             .send_live_control("doc.inspect", json!({ "sheet_id": id_str, "include_cells": true }))
             .map_err(|err| map_live_resource_error(uri, &err))?;
+        let is_result =
+            val.get("section").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("results") || s.eq_ignore_ascii_case("analyses"));
+        if is_result
+            && let Ok(exported) = state.send_live_control("doc.export", json!({ "format": "json", "sheet_id": id_str, "pretty": false }))
+            && let Some(b64) = exported.get("data_base64").and_then(Value::as_str)
+            && let Ok(bytes) = decode_base64(b64)
+            && let Ok(parsed_rs) = serde_json::from_slice::<crate::resources::ExportedResultSheet>(&bytes)
+        {
+            if let Some(target_tab) = query.tab_id.as_deref()
+                && !parsed_rs.tabs.iter().any(|t| t.id == target_tab)
+            {
+                let available: Vec<&str> = parsed_rs.tabs.iter().map(|t| t.id.as_str()).collect();
+                return Err(ResourceError::NotFound(format!(
+                    "tab_id '{target_tab}' not found on '{id_str}'; available tab_ids: {}",
+                    available.join(", ")
+                )));
+            }
+            let deps: Vec<curvebook_doc::SheetId> = val
+                .get("upstream_dependencies")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).map(curvebook_doc::SheetId::new).collect())
+                .unwrap_or_default();
+            let view = crate::resources::ResultSheetView::from_exported(&parsed_rs);
+            let out = crate::resources::format_result_sheet_as_sheet_resource(trimmed, &view, &deps, &query);
+            let text = serde_json::to_string_pretty(&out).map_err(|err| ResourceError::Internal(format!("resource JSON serialize failed: {err}")))?;
+            return Ok(vec![ResourceContent { uri: trimmed.to_owned(), mime_type: String::from("application/json"), text }]);
+        }
         apply_live_resource_query_to_json(&mut val, id_str, &query)?;
-        if let Some(obj) = val.as_object_mut() {
-            obj.insert(String::from("uri"), Value::String(trimmed.to_owned()));
-            if let Some(sec) = obj.get("section").and_then(Value::as_str) {
-                obj.insert(String::from("section"), Value::String(sec.to_ascii_lowercase()));
+        crate::resources::normalize_live_non_analysis_sheet_resource(&mut val, trimmed);
+        if is_result && let Some(obj) = val.as_object_mut() {
+            obj.insert(String::from("section"), Value::String(String::from("analyses")));
+            if let Some(tabs_data) = obj.remove("tabs_data") {
+                obj.insert(String::from("tabs"), tabs_data);
+            }
+            if let Some(scalars_data) = obj.remove("scalars_data") {
+                obj.insert(String::from("scalars"), scalars_data);
+            }
+            if let Some(checklist_entries) = obj.remove("checklist_entries") {
+                obj.insert(String::from("checklist"), checklist_entries);
             }
         }
         let text = serde_json::to_string_pretty(&val).map_err(|err| ResourceError::Internal(format!("resource JSON serialize failed: {err}")))?;
