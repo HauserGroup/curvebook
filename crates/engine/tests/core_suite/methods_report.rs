@@ -1711,7 +1711,7 @@ fn statistical_fallback_and_scope_disclosure_accuracy() {
         "grp-mr",
         "MR",
         &["GeneA", "GeneB"],
-        &[("Ctrl", &[&[10.0, 12.0, 11.0], &[20.0, 22.0, 21.0]]), ("Drug", &[&[20.0, 24.0, 22.0], &[40.0, 44.0, 42.0]])],
+        &[("Ctrl", &[&[10.0, 12.0, 11.0], &[20.0, 22.0, 21.0]]), ("Drug", &[&[20.0, 25.0, 23.0], &[40.0, 46.0, 43.0]])],
     );
     let mut s_mr = session_with("W3-2", vec![grp_mr]);
     run_analysis(
@@ -1719,7 +1719,7 @@ fn statistical_fallback_and_scope_disclosure_accuracy() {
         "mr-ratio",
         "grp-mr",
         AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
-            nonparametric: true,
+            nonparametric: false,
             lognormal_mode: LognormalRowTestMode::RatioPaired,
             ..Default::default()
         }),
