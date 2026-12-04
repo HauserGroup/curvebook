@@ -43,6 +43,7 @@ const MAX_UI_SCALE: f32 = 4.0;
 struct CliArgs {
     out_dir: PathBuf,
     ui_scale: f32,
+    native_chrome: bool,
 }
 
 fn parse_ui_scale(raw: &str) -> Result<f32, Box<dyn Error>> {
@@ -56,6 +57,7 @@ fn parse_ui_scale(raw: &str) -> Result<f32, Box<dyn Error>> {
 fn parse_cli_args() -> Result<CliArgs, Box<dyn Error>> {
     let mut out_dir: Option<PathBuf> = None;
     let mut ui_scale: Option<f32> = None;
+    let mut native_chrome = false;
     let mut args = std::env::args_os().skip(1);
 
     while let Some(arg) = args.next() {
@@ -75,16 +77,18 @@ fn parse_cli_args() -> Result<CliArgs, Box<dyn Error>> {
                 return Err("--ui-scale value must be valid UTF-8".into());
             }
             ui_scale = Some(parse_ui_scale(val_str)?);
+        } else if lossy == "--native-chrome" {
+            native_chrome = true;
         } else if lossy.starts_with('-') {
-            return Err(format!("unknown flag `{lossy}` (usage: doc_screenshots [<out_dir>] [--ui-scale <f>])").into());
+            return Err(format!("unknown flag `{lossy}` (usage: doc_screenshots [<out_dir>] [--ui-scale <f>] [--native-chrome])").into());
         } else if out_dir.is_none() {
             out_dir = Some(PathBuf::from(arg));
         } else {
-            return Err(format!("unexpected extra argument `{lossy}` (usage: doc_screenshots [<out_dir>] [--ui-scale <f>])").into());
+            return Err(format!("unexpected extra argument `{lossy}` (usage: doc_screenshots [<out_dir>] [--ui-scale <f>] [--native-chrome])").into());
         }
     }
 
-    Ok(CliArgs { out_dir: out_dir.unwrap_or_else(|| PathBuf::from("docs/images")), ui_scale: ui_scale.unwrap_or(1.0) })
+    Ok(CliArgs { out_dir: out_dir.unwrap_or_else(|| PathBuf::from("docs/images")), ui_scale: ui_scale.unwrap_or(1.0), native_chrome })
 }
 
 fn target_for_scale(logical_w_pt: u32, logical_h_pt: u32, ui_scale: f32) -> RenderTargetSpec {
@@ -101,13 +105,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     let cli = parse_cli_args()?;
     fs::create_dir_all(&cli.out_dir)?;
 
-    let split_png = build_split_fit_png(cli.ui_scale)?;
+    let split_png = build_split_fit_png(&cli)?;
     write_png(&cli.out_dir.join("workspace-split-fit.png"), &split_png)?;
 
-    let layout_png = build_layout_dark_png(cli.ui_scale)?;
+    let layout_png = build_layout_dark_png(&cli)?;
     write_png(&cli.out_dir.join("workspace-layout-dark.png"), &layout_png)?;
 
-    let anova_png = build_anova_results_png(cli.ui_scale)?;
+    let anova_png = build_anova_results_png(&cli)?;
     write_png(&cli.out_dir.join("workspace-anova-results.png"), &anova_png)?;
 
     let target = target_for_scale(WIDTH_PT, HEIGHT_PT, cli.ui_scale);
@@ -132,8 +136,10 @@ fn write_png(path: &Path, bytes: &[u8]) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn render_png_bytes(app: &mut UiApp, ui_scale: f32) -> Result<Vec<u8>, RenderError> {
-    let (png, _, _) = app.render_egui_shell_screenshot_png(target_for_scale(WIDTH_PT, HEIGHT_PT, ui_scale), ScreenshotRegionTarget::FullWindow)?;
+fn render_png_bytes(app: &mut UiApp, cli: &CliArgs) -> Result<Vec<u8>, RenderError> {
+    app.host_draws_menu_bar = cli.native_chrome && cfg!(target_os = "macos");
+    let (png, _, _) =
+        app.render_egui_shell_screenshot_png(target_for_scale(WIDTH_PT, HEIGHT_PT, cli.ui_scale), ScreenshotRegionTarget::FullWindow)?;
     Ok(png)
 }
 
@@ -276,7 +282,7 @@ fn style_dose_graph(app: &mut UiApp, graph_id: &str, result_id: &str, compact_fo
     Ok(())
 }
 
-fn build_split_fit_png(ui_scale: f32) -> Result<Vec<u8>, Box<dyn Error>> {
+fn build_split_fit_png(cli: &CliArgs) -> Result<Vec<u8>, Box<dyn Error>> {
     let mut doc = ProjectDocument::new("Dose-Response Assay Workspace")?;
     doc.add_data_sheet(build_synthetic_dose_response_sheet("xy-dose")?)?;
 
@@ -316,7 +322,7 @@ fn build_split_fit_png(ui_scale: f32) -> Result<Vec<u8>, Box<dyn Error>> {
     app.split.secondary_sheet_id = Some(SheetId::new("g-dose"));
     app.sync_views();
 
-    Ok(render_png_bytes(&mut app, ui_scale)?)
+    Ok(render_png_bytes(&mut app, cli)?)
 }
 
 fn build_synthetic_anova_sheet(id: &str) -> Result<DataSheet, Box<dyn Error>> {
@@ -340,7 +346,7 @@ fn build_synthetic_anova_sheet(id: &str) -> Result<DataSheet, Box<dyn Error>> {
     Ok(DataSheet::new(SheetId::new(id), "Treatment Cohorts", TableArchetype::Column(table))?)
 }
 
-fn build_anova_results_png(ui_scale: f32) -> Result<Vec<u8>, Box<dyn Error>> {
+fn build_anova_results_png(cli: &CliArgs) -> Result<Vec<u8>, Box<dyn Error>> {
     let mut doc = ProjectDocument::new("One-Way ANOVA & Post-Hoc Workspace")?;
     doc.add_data_sheet(build_synthetic_anova_sheet("col-anova")?)?;
 
@@ -428,10 +434,10 @@ fn build_anova_results_png(ui_scale: f32) -> Result<Vec<u8>, Box<dyn Error>> {
     app.split.secondary_sheet_id = Some(SheetId::new("g-anova"));
     app.sync_views();
 
-    Ok(render_png_bytes(&mut app, ui_scale)?)
+    Ok(render_png_bytes(&mut app, cli)?)
 }
 
-fn build_layout_dark_png(ui_scale: f32) -> Result<Vec<u8>, Box<dyn Error>> {
+fn build_layout_dark_png(cli: &CliArgs) -> Result<Vec<u8>, Box<dyn Error>> {
     let mut doc = ProjectDocument::new("Publication Layout Studio")?;
     doc.add_data_sheet(build_synthetic_dose_response_sheet("xy-dose")?)?;
     doc.add_data_sheet(build_synthetic_efficacy_sheet("col-eff")?)?;
@@ -607,7 +613,7 @@ fn build_layout_dark_png(ui_scale: f32) -> Result<Vec<u8>, Box<dyn Error>> {
     app.split.enabled = false;
     app.sync_views();
 
-    Ok(render_png_bytes(&mut app, ui_scale)?)
+    Ok(render_png_bytes(&mut app, cli)?)
 }
 
 fn render_region_png_bytes(

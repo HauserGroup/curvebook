@@ -2,6 +2,11 @@ name: Three-platform renders
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/renders.yml"
+      - "apps/curvebook/**"
+      - "crates/ui-egui/**"
 
 permissions:
   contents: read
@@ -41,8 +46,8 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf target/renders
-          cargo run --locked -p curvebook-ui-egui --example doc_screenshots -- target/renders/scale-1.0 --ui-scale 1.0
-          cargo run --locked -p curvebook-ui-egui --example doc_screenshots -- target/renders/scale-2.0 --ui-scale 2.0
+          cargo run --locked -p curvebook-ui-egui --example doc_screenshots -- target/renders/scale-1.0 --ui-scale 1.0 --native-chrome
+          cargo run --locked -p curvebook-ui-egui --example doc_screenshots -- target/renders/scale-2.0 --ui-scale 2.0 --native-chrome
       - name: Upload rendered screenshots
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -1063,11 +1063,13 @@ pub fn measure_toolbar_action_width(painter: &egui::Painter, tokens: &Tokens, la
         }
         text_w = if max_line_w > text_w + 0.5 { max_line_w.max(min_text_w) } else { text_w + m.space_sm };
         if text_w >= max_text_w {
-            let final_g = layout_toolbar_action_galley(painter, tokens, label, text_w, tokens.text_primary);
-            return (text_w.max(final_g.rect.width().ceil()) + pad_x).max(min_tile_w);
+            break;
         }
     }
-    (text_w + pad_x).max(min_tile_w)
+    // Reserve room for the original label. The strip fitter can choose icon-only
+    // when the complete label does not fit the width budget.
+    let full = layout_toolbar_action_galley(painter, tokens, label, f32::INFINITY, tokens.text_primary);
+    (full.rect.width().ceil() + pad_x).max(min_tile_w)
 }
 
 /// Render a vertical action-strip tile (`20 pt` icon above a 2-line wrapped **Small** label, or
@@ -1124,7 +1126,7 @@ pub fn toolbar_action_button(
     };
 
     let icon_pt = super::icons::ICON_TOOLBAR_PT;
-    if spec.show_label {
+    let ellipsized = if spec.show_label {
         let icon_center = Pos2::new(rect.center().x, rect.top() + icon_pt * 0.5);
         let weight = if spec.selected { super::icons::IconWeight::Fill } else { super::icons::IconWeight::Regular };
         super::icons::paint_icon_at(ui.painter(), icon_center, icon_pt, spec.icon, weight, icon_fg);
@@ -1136,11 +1138,14 @@ pub fn toolbar_action_button(
         let label_h = (rect.bottom() - label_top).max(m.action_strip_label_line_h);
         let text_x = rect.center().x - galley.rect.center().x;
         let text_y = label_top + ((label_h - galley.rect.height()) * 0.5).max(0.0) - galley.rect.min.y;
+        let elided = galley.elided;
         ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(Pos2::new(text_x, text_y), galley, text_fg);
+        elided
     } else {
         let weight = if spec.selected { super::icons::IconWeight::Fill } else { super::icons::IconWeight::Regular };
         super::icons::paint_icon_at(ui.painter(), rect.center(), icon_pt, spec.icon, weight, icon_fg);
-    }
+        false
+    };
 
     let btn_spec = ButtonSpec {
         widget_id: spec.widget_id,
@@ -1155,7 +1160,7 @@ pub fn toolbar_action_button(
         ..ButtonSpec::new(spec.label)
     };
     let tip_control_label = if spec.show_label { spec.label } else { "" };
-    let resp = finalize_button_response(ui, tokens, meta, ButtonOutcome { rect, resp, spec: &btn_spec, tip_control_label, ellipsized: false });
+    let resp = finalize_button_response(ui, tokens, meta, ButtonOutcome { rect, resp, spec: &btn_spec, tip_control_label, ellipsized });
     let clicked = spec.enabled && resp.clicked();
     (Some(resp), clicked)
 }

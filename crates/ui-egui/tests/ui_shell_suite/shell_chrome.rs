@@ -3839,29 +3839,59 @@ fn r29_13_graph_sheet_gallery_responsive_degradation() -> TestRes {
         assert!(!has_widget(&driver, "toolbar.overflow"), "expected zero toolbar overflow at {locale} {vw}x{vh}");
     }
 
-    // 2. Intermediate width (~1024x700): degrades from 6 thumbnails to 3 thumbnails before labels drop or actions overflow.
-    {
-        let driver = ShellFixture::driver_for_locale(app.clone(), "en", 1.0, 1024.0, 700.0);
-        assert_clean_parity(&driver, "r29.13 medium 1024x700")?;
-        assert_eq!(count_inline_graph_cards(&driver), 3, "expected 3 gallery thumbnails at 1024x700");
-        assert!(has_widget(&driver, "toolbar.graph_type"));
-        assert!(!has_widget(&driver, "toolbar.overflow"), "actions must not spill to overflow while gallery shrinks");
+    // Breakpoints depend on the host font. Find the three-card and picker states
+    // in decreasing width order, and require the toolbar to retain its actions.
+    let mut expected = 3;
+    let mut found_picker = false;
+    for width in (480..1280).step_by(8).rev() {
+        let driver = ShellFixture::driver_for_locale(app.clone(), "en", 1.0, f64::from(width), 700.0);
+        if count_inline_graph_cards(&driver) == expected {
+            assert_clean_parity(&driver, &format!("r29.13 {expected} cards at {width} pt"))?;
+            assert!(has_widget(&driver, "toolbar.graph_type") && has_widget(&driver, "toolbar.graph_palette"));
+            assert!(!has_widget(&driver, "toolbar.overflow"), "gallery must shrink before actions spill");
+            if expected == 0 {
+                found_picker = true;
+                break;
+            }
+            expected = 0;
+        }
     }
+    assert!(found_picker, "expected the gallery to progress from six cards to three cards to a picker");
 
-    // 3. Narrow 640x420 (en & de) and 1280x800 physical @ ui_scale 2.0 (= 640x400 logical in de): shrinks to single picker button cleanly.
-    for (locale, vw, vh, scale) in [("en", 640.0, 420.0, 1.0), ("de", 640.0, 420.0, 1.0), ("de", 640.0, 400.0, 2.0)] {
-        let driver = ShellFixture::driver_for_locale(app.clone(), locale, scale, vw, vh);
-        assert_clean_parity(&driver, &format!("r29.13 narrow {locale} {vw}x{vh}@{scale}"))?;
-        assert_eq!(count_inline_graph_cards(&driver), 0, "expected single picker button at {locale} {vw}x{vh}@{scale}");
-        assert!(has_widget(&driver, "toolbar.graph_type"), "single picker button must remain visible");
-        assert!(has_widget(&driver, "toolbar.graph_palette"), "Palette button must remain visible");
-        assert!(!has_widget(&driver, "toolbar.overflow"), "actions should stay visible without overflow at {locale} {vw}x{vh}@{scale}");
+    // Also cover the compact viewport with localized labels and HiDPI.
+    for (locale, scale) in [("en", 1.0), ("de", 1.0), ("de", 2.0)] {
+        let driver = ShellFixture::driver_for_locale(app.clone(), locale, scale, 640.0, 420.0);
+        assert_clean_parity(&driver, &format!("r29.13 compact {locale}@{scale}"))?;
+        assert!(count_inline_graph_cards(&driver) <= 3, "a compact gallery must reduce its footprint");
+        assert!(has_widget(&driver, "toolbar.graph_type") && has_widget(&driver, "toolbar.graph_palette"));
+        assert!(!has_widget(&driver, "toolbar.overflow"), "compact gallery should preserve visible actions");
     }
 
     // 4. 1280x800 logical points at ui_scale 2.0 in German passes overlap/ellipsizing/overflow checks cleanly.
     let driver = ShellFixture::driver_for_locale(app, "de", 2.0, 1280.0, 800.0);
     assert_clean_parity(&driver, "r29.13 logical 1280x800 ui_scale=2.0 de")?;
     assert!(!has_widget(&driver, "toolbar.overflow"), "logical 1280x800@2x de must not overflow");
+    Ok(())
+}
+
+#[test]
+fn graph_palette_overflow_opens_the_palette_gallery() -> TestRes {
+    let app = seed_r29_13_column_graph_app()?;
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(300.0, 420.0, 1.0));
+    driver.click_widget_id("toolbar.overflow")?;
+    let palette = driver
+        .frame_meta()
+        .entries
+        .iter()
+        .find(|entry| entry.widget_id.starts_with("toolbar.overflow.item.") && entry.label == "Palette")
+        .ok_or("expected Palette in toolbar overflow")?
+        .widget_id
+        .clone();
+    driver.click_widget_id(&palette)?;
+    assert!(has_widget(&driver, "popup.toolbar.palette"));
+    driver.click_widget_id("toolbar.palette_gallery.card.PaulTolBright")?;
+    let graph = driver.state().app.document().graph_sheet(&SheetId::from("gs-col13")).ok_or("missing graph")?;
+    assert_eq!(graph.spec.palette, curvebook_palette::PaletteId::PaulTolBright);
     Ok(())
 }
 

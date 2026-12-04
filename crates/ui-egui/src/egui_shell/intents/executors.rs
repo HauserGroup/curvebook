@@ -306,14 +306,22 @@ fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiI
         UiIntent::SetCanvasZoom { zoom } => {
             crate::egui_shell::canvas_view::apply_focused_manual_zoom(app, zoom);
         }
-        UiIntent::CanvasPinchZoom { scale_delta, anchor_pt } => {
-            crate::egui_shell::canvas_view::apply_focused_pinch_zoom(app, scale_delta, anchor_pt);
+        UiIntent::CanvasPinchZoom { secondary, scale_delta, anchor_pt } => {
+            crate::egui_shell::canvas_view::apply_pane_pinch_zoom(app, secondary, scale_delta, anchor_pt);
         }
-        UiIntent::CanvasPanDelta { delta_x, delta_y } => {
-            app.canvas_dialogs.pan_zoom.apply_pan_delta([delta_x, delta_y], 0.016);
-            app.canvas_dialogs.canvas.zoom = app.canvas_dialogs.pan_zoom.zoom;
-            app.canvas_dialogs.canvas.pan_pt =
-                curvebook_chart::PointPt::new(app.canvas_dialogs.pan_zoom.pan_pt[0], app.canvas_dialogs.pan_zoom.pan_pt[1]);
+        UiIntent::CanvasPanDelta { secondary, delta_x, delta_y } => {
+            if app.split.enabled {
+                let view = if secondary { &mut app.egui_views.center_stage.secondary_canvas_view } else { &mut app.egui_views.canvas_view };
+                let pan = [view.pan_pt[0] + delta_x, view.pan_pt[1] + delta_y];
+                if pan.iter().all(|v| v.is_finite()) {
+                    view.pan_pt = pan;
+                }
+            } else {
+                app.canvas_dialogs.pan_zoom.apply_pan_delta([f64::from(delta_x), f64::from(delta_y)], 0.016);
+                app.canvas_dialogs.canvas.zoom = app.canvas_dialogs.pan_zoom.zoom;
+                app.canvas_dialogs.canvas.pan_pt =
+                    curvebook_chart::PointPt::new(app.canvas_dialogs.pan_zoom.pan_pt[0], app.canvas_dialogs.pan_zoom.pan_pt[1]);
+            }
         }
         UiIntent::SetFormulaBarInput { text } => {
             let doc = app.document().clone();

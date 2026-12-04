@@ -270,7 +270,7 @@ Figures (`crates/chart`, `crates/palette`) are styled separately from the UI the
 | `Tokens` unit tests (`tokens.rs`) | No resting fill or border in egui's default inactive widget visuals in `Light` and `Dark`; every elevation level has a key and an ambient shadow; the top-chrome height is identical across toolbar contexts | V3.3, V3.6, V4.8 |
 | `fonts.rs` unit tests | A variable UI face registers a Semibold family; the bundled tier never precedes the system UI face on macOS or Windows | V5.8 |
 | Icon registry test | Every `IconId` resolves to a tracked SVG and rasterises at `1.0×`, `1.5×`, and `2.0×` | V8.2 |
-| Three-platform renders (manually triggered [`renders.yml`](../.github/workflows/renders.yml), `R29.15`) | The `doc_screenshots` example run on `macos-latest`, `windows-latest`, and `ubuntu-latest` runners at `--ui-scale` `1.0` and `2.0` (`1440 × 900 pt` logical window), uploaded as `renders-<os>` artifacts for review. **Not a pass/fail gate**; visual pull requests link the run. | V1.5, V5.7, V5.8 |
+| Three-platform renders (desktop UI pull requests and manual runs of [`renders.yml`](../.github/workflows/renders.yml), `R29.15`) | The `doc_screenshots` example run on `macos-latest`, `windows-latest`, and `ubuntu-latest` runners at `--ui-scale` `1.0` and `2.0` (`1440 × 900 pt` logical window), uploaded as `renders-<os>` artifacts for review. **Not a pass/fail gate**; visual pull requests link the run. | V1.5, V5.7, V5.8 |
 | `cargo xtask screenshots` / `--check` | Regenerates the widget specimen (`docs/images/specimen-{light,dark,high-contrast}.png`) and checks the PNG files are intact. **It does not test contrast**; the images are for review. | §12 |
 
 ---

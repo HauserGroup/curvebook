@@ -734,10 +734,12 @@ fn log10_major_minor(
         k = next_k;
     }
 
+    let mut step = None;
     if majors.len() < 2 {
         let (lin_maj, _, lin_step) = linear_fallback_without_interval(seg, 4, warnings);
         if lin_maj.len() >= 2 {
-            return (lin_maj, Vec::new(), Some(lin_step));
+            majors = lin_maj;
+            step = Some(lin_step);
         }
     }
 
@@ -745,7 +747,7 @@ fn log10_major_minor(
     let emit_minors = (allow_auto_log_minors || seg.minor_ticks_per_interval > 0) && decades <= 8 && stride == 1;
     let minors =
         if emit_minors { compute_log10_decade_minors(k_lo, k_hi, lo_tol, hi_tol, &majors, seg.minor_ticks_per_interval) } else { Vec::new() };
-    (majors, minors, None)
+    (majors, minors, step)
 }
 
 fn log_base_major_minor(

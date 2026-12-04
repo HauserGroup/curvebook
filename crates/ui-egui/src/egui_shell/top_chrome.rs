@@ -487,11 +487,15 @@ pub fn render_top_chrome(
     {
         render_split_preset_popup(ui.ctx(), &popup_ctx, state, anchor, meta, intents);
     }
-    if state.palette_gallery_open
-        && enabled
-        && let Some(anchor) = tier1_anchors.palette_gallery
-    {
-        render_palette_gallery_popup(ui.ctx(), &popup_ctx, state, anchor, meta, intents);
+    if state.palette_gallery_open && enabled {
+        let anchor = tier1_anchors
+            .palette_gallery
+            .or_else(|| tier2_overflow.anchor.filter(|_| tier2_overflow.items.iter().any(|act| act.widget_id == "toolbar.graph_palette")));
+        if let Some(anchor) = anchor {
+            render_palette_gallery_popup(ui.ctx(), &popup_ctx, state, anchor, meta, intents);
+        } else {
+            state.palette_gallery_open = false;
+        }
     }
     if state.overflow_menu_open
         && let Some(anchor) = tier2_overflow.anchor
@@ -1631,7 +1635,7 @@ fn render_tier2_overflow_popup(
         && act.enabled
     {
         if act.widget_id == "toolbar.graph_palette" {
-            intents.push_ui("ui.inspector.open", json!({}));
+            state.palette_gallery_open = true;
         } else {
             emit_tier2_action_intent(act, intents);
         }

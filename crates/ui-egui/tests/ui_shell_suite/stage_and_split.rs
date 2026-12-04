@@ -2697,6 +2697,39 @@ fn r29_1_split_panes_ignore_stale_fit_false_and_footer_follows_focused_pane() ->
 }
 
 #[test]
+fn split_wheel_and_pinch_zoom_stay_in_the_hovered_pane() -> BoxRes {
+    let mut app = make_full_project_app()?;
+    configure_split(&mut app, "g-1", "lay-1");
+    app.execute_command("sheet.select", json!({ "sheet_id": "g-1" }))?;
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 760.0, 1.0));
+    let primary_before = driver.state().app.egui_views.canvas_view.last_paper_rect_pt.ok_or("missing primary paper")?;
+    let secondary_before = driver.state().app.egui_views.center_stage.secondary_canvas_view.last_paper_rect_pt.ok_or("missing secondary paper")?;
+    let position = secondary_before.center() + egui::vec2(36.0, 20.0);
+    driver.dispatch_events(vec![egui::Event::PointerMoved(position), egui::Event::Zoom(1.25)]);
+    let views = &driver.state().app.egui_views;
+    assert_eq!(views.canvas_view.last_paper_rect_pt, Some(primary_before));
+    assert!(views.canvas_view.fit_zoom_active);
+    let secondary = &views.center_stage.secondary_canvas_view;
+    let zoomed = secondary.last_paper_rect_pt.ok_or("missing zoomed paper")?;
+    assert!(zoomed.width() > secondary_before.width());
+    let before_anchor = (position - secondary_before.min) / secondary_before.width();
+    let after_anchor = (position - zoomed.min) / zoomed.width();
+    assert!((before_anchor - after_anchor).length() < 0.001, "pinch moved its pointer anchor");
+
+    driver.dispatch_events(vec![egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 60.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::COMMAND,
+    }]);
+    let views = &driver.state().app.egui_views;
+    assert_eq!(views.canvas_view.last_paper_rect_pt, Some(primary_before));
+    assert_ne!(views.center_stage.secondary_canvas_view.last_paper_rect_pt, Some(zoomed));
+    Ok(())
+}
+
+#[test]
 fn r29_8_unified_split_pane_headers_and_baseline_parity() -> BoxRes {
     let mut app = ShellFixture::from_doc(make_full_project_app()?.document().clone())
         .with_xy("xy-2", "Dose XY", "X", &[1.0, 2.0], &[("Y", &[3.0, 4.0])])

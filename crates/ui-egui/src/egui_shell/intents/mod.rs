@@ -480,12 +480,14 @@ pub enum UiIntent {
     CancelFormulaBar,
     AcceptFormulaBarCompletion,
     CanvasPinchZoom {
+        secondary: bool,
         scale_delta: f64,
         anchor_pt: [f64; 2],
     },
     CanvasPanDelta {
-        delta_x: f64,
-        delta_y: f64,
+        secondary: bool,
+        delta_x: f32,
+        delta_y: f32,
     },
     OpenPaletteWithQuery {
         query: String,

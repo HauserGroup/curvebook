@@ -246,12 +246,10 @@ impl CanvasViewEguiState {
         self.manual_zoom = 1.0;
         self.user_zoomed_in_session = false;
         self.pan_pt = [0.0, 0.0];
-        for vp in self.sheet_viewports.values_mut() {
-            vp.pan_pt = [0.0, 0.0];
-        }
         if let Some(sid) = sheet_id.or(self.active_viewport_sheet.as_ref())
             && let Some(vp) = self.sheet_viewports.get_mut(sid)
         {
+            vp.pan_pt = [0.0, 0.0];
             vp.fit_zoom_active = true;
             vp.manual_zoom = 1.0;
             vp.user_zoomed_in_session = false;
@@ -305,8 +303,31 @@ pub(crate) fn step_focused_manual_zoom(app: &mut UiApp, factor: f64) -> f64 {
     next
 }
 
-/// Apply a pinch/wheel zoom delta to ONLY the focused pane and its sheet (`R29.1`).
-pub(crate) fn apply_focused_pinch_zoom(app: &mut UiApp, scale_delta: f64, anchor_pt: [f64; 2]) {
+/// Apply a pinch/wheel zoom to the pane that supplied the pointer anchor (`R29.1`).
+pub(crate) fn apply_pane_pinch_zoom(app: &mut UiApp, secondary: bool, scale_delta: f64, anchor_pt: [f64; 2]) {
+    if app.split.enabled {
+        let target = app.split.focused_pane_sheet(app.document(), secondary);
+        let view = if secondary { &mut app.egui_views.center_stage.secondary_canvas_view } else { &mut app.egui_views.canvas_view };
+        let Some(sheet_id) = target.filter(|id| view.active_viewport_sheet.as_ref() == Some(id)) else { return };
+        if !scale_delta.is_finite() || scale_delta <= 0.0 || !anchor_pt.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let next = (view.manual_zoom * scale_delta).clamp_or_lo(0.1, 8.0);
+        let old_scale = (f64::from(view.last_fit_scale) * view.manual_zoom).clamp_or_lo(0.1, 8.0);
+        let new_scale = (f64::from(view.last_fit_scale) * next).clamp_or_lo(0.1, 8.0);
+        let mut camera = curvebook_tools::PanZoomInertiaState { zoom: old_scale, pan_pt: view.pan_pt.map(f64::from), ..Default::default() };
+        camera.apply_pinch_zoom(new_scale / old_scale, anchor_pt);
+        #[allow(clippy::cast_possible_truncation)]
+        let pan = camera.pan_pt.map(|value| value as f32);
+        if !pan.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        view.pan_pt = pan;
+        view.apply_manual_zoom(Some(&sheet_id), next);
+        app.canvas_dialogs.mark_sheet_zoomed_in_session(&sheet_id);
+        return;
+    }
+
     let (target_sid, is_secondary) = focused_pane_sheet_and_slot(app);
     let cur = if is_secondary { app.egui_views.center_stage.secondary_canvas_view.manual_zoom } else { app.egui_views.canvas_view.manual_zoom };
     app.canvas_dialogs.pan_zoom.zoom = cur;
@@ -321,10 +342,27 @@ pub(crate) fn apply_focused_pinch_zoom(app: &mut UiApp, scale_delta: f64, anchor
     view.apply_manual_zoom(target_sid.as_ref(), next);
 }
 
+/// Apply a legacy viewport event to the focused pane.
+pub(crate) fn apply_focused_pinch_zoom(app: &mut UiApp, scale_delta: f64, mut anchor_pt: [f64; 2]) {
+    let (_, secondary) = focused_pane_sheet_and_slot(app);
+    if app.split.enabled {
+        let view = focused_canvas_view(app, &app.egui_views);
+        if let Some(paper) = view.last_paper_rect_pt {
+            anchor_pt[0] -= f64::from(paper.center().x - view.pan_pt[0]);
+            anchor_pt[1] -= f64::from(paper.center().y - view.pan_pt[1]);
+        }
+    }
+    apply_pane_pinch_zoom(app, secondary, scale_delta, anchor_pt);
+}
+
 /// Reset ONLY the focused pane to `Fit` (`R29.1`).
 pub(crate) fn reset_focused_zoom_to_fit(app: &mut UiApp) {
     let (target_sid, is_secondary) = focused_pane_sheet_and_slot(app);
-    app.canvas_dialogs.reset_sheet_zoom_to_fit(target_sid.as_ref());
+    if app.split.enabled {
+        app.canvas_dialogs.reset_zoom_to_fit();
+    } else {
+        app.canvas_dialogs.reset_sheet_zoom_to_fit(target_sid.as_ref());
+    }
     let view = if is_secondary { &mut app.egui_views.center_stage.secondary_canvas_view } else { &mut app.egui_views.canvas_view };
     view.reset_to_fit(target_sid.as_ref());
 }
@@ -760,10 +798,12 @@ pub fn render_canvas_view_for_sheet(
     }
     state.last_effective_scale = eff_scale;
     let paper_size = vec2(scene_w_pt * eff_scale, scene_h_pt * eff_scale);
-    let pan_x = app.canvas_dialogs.canvas.pan_pt.x as f32 + state.pan_pt[0];
-    let pan_y = app.canvas_dialogs.canvas.pan_pt.y as f32 + state.pan_pt[1];
+    let mut pan = vec2(state.pan_pt[0], state.pan_pt[1]);
+    if !app.split.enabled {
+        pan += vec2(app.canvas_dialogs.canvas.pan_pt.x as f32, app.canvas_dialogs.canvas.pan_pt.y as f32);
+    }
     let unpanned_paper_center = mat_rect.center() + vec2(0.0, -km_reserve_h * 0.4);
-    let paper_center = unpanned_paper_center + vec2(pan_x, pan_y);
+    let paper_center = unpanned_paper_center + pan;
     let paper_rect = Rect::from_center_size(paper_center, paper_size);
     report.paper_rect_pt = Some(paper_rect);
     state.last_active_paper_sheet_id = Some(target_id.clone());
@@ -842,7 +882,7 @@ pub fn render_canvas_view_for_sheet(
     if ctx_in.enabled && resp.dragged_by(egui::PointerButton::Middle) {
         let drag_delta = resp.drag_delta();
         if drag_delta != egui::Vec2::ZERO {
-            intents.push(UiIntent::CanvasPanDelta { delta_x: f64::from(drag_delta.x), delta_y: f64::from(drag_delta.y) });
+            intents.push(UiIntent::CanvasPanDelta { secondary: ctx_in.is_secondary_split, delta_x: drag_delta.x, delta_y: drag_delta.y });
         }
     }
 
@@ -855,15 +895,15 @@ pub fn render_canvas_view_for_sheet(
             let anchor_pt = [f64::from(anchor.x - unpanned_paper_center.x), f64::from(anchor.y - unpanned_paper_center.y)];
             let zoom_delta = ui.input(|i| i.zoom_delta());
             if zoom_delta.is_finite() && (zoom_delta - 1.0).abs() > 1e-4 {
-                intents.push(UiIntent::CanvasPinchZoom { scale_delta: f64::from(zoom_delta), anchor_pt });
+                intents.push(UiIntent::CanvasPinchZoom { secondary: ctx_in.is_secondary_split, scale_delta: f64::from(zoom_delta), anchor_pt });
             }
             let (scroll_delta, mods) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers));
             if scroll_delta != egui::Vec2::ZERO {
                 if mods.ctrl || mods.command || mods.mac_cmd {
                     let scale_delta = (f64::from(-scroll_delta.y) * 0.002).exp().clamp_or_lo(0.5, 2.0);
-                    intents.push(UiIntent::CanvasPinchZoom { scale_delta, anchor_pt });
+                    intents.push(UiIntent::CanvasPinchZoom { secondary: ctx_in.is_secondary_split, scale_delta, anchor_pt });
                 } else {
-                    intents.push(UiIntent::CanvasPanDelta { delta_x: f64::from(scroll_delta.x), delta_y: f64::from(scroll_delta.y) });
+                    intents.push(UiIntent::CanvasPanDelta { secondary: ctx_in.is_secondary_split, delta_x: scroll_delta.x, delta_y: scroll_delta.y });
                 }
                 ui.input_mut(|i| {
                     i.smooth_scroll_delta = egui::Vec2::ZERO;

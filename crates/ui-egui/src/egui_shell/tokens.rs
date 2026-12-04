@@ -369,6 +369,8 @@ impl Tokens {
         scroll.bar_width = self.metrics.scroll_bar_thickness;
         scroll.bar_inner_margin = 2.0;
         scroll.bar_outer_margin = 2.0;
+        // egui uses the full bar width for hit testing, even when the floating bar is thin.
+        scroll.floating_allocated_width = scroll.bar_width + scroll.bar_inner_margin + scroll.bar_outer_margin;
         scroll.foreground_color = true;
         scroll
     }
@@ -710,6 +712,7 @@ mod tests {
         assert!(mac.floating);
         assert!(mac.foreground_color);
         assert_eq!(mac.bar_width, t.metrics.scroll_bar_thickness);
+        assert_eq!(mac.allocated_width(), mac.bar_width + mac.bar_inner_margin + mac.bar_outer_margin);
 
         let desktop = t.platform_scroll_style_for(false);
         assert!(!desktop.floating);

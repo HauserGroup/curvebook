@@ -196,7 +196,7 @@ pub(crate) fn estimate_y_preview_span(graph: &GraphSheet, scene: &ChartScene, to
 pub(crate) fn preview_y_ticks_for_axis(graph: &GraphSheet, doc: &ProjectDocument, y_axis: &SegmentedAxis) -> Vec<(f64, String)> {
     let policy = LocaleNumberPolicy::default();
     let mut labels = y_axis.preview_tick_labels(&policy);
-    if y_axis.show_tick_labels && !graph.spec.y_axis.additional_ticks.is_empty() {
+    if !graph.spec.y_axis.additional_ticks.is_empty() {
         let add = resolve_segmented_additional_ticks(y_axis, &graph.spec.y_axis, &policy, doc, Some(&graph.spec.primary_source_sheet_id));
         for t in add {
             if let Some(rich) = t.label {
@@ -226,6 +226,8 @@ pub(crate) fn configure_plot_rect_for_y_ticks(
     let y2_title_len = graph.spec.y2_axis.as_ref().map_or(0, |a| a.title.trim().len());
 
     let mut expanded_spec = graph.spec.clone();
+    // The preview already filters ordinary labels. Explicit ticks are painted independently.
+    expanded_spec.y_axis.show_tick_labels = true;
     if let Some(d) = doc
         && has_y_title
     {

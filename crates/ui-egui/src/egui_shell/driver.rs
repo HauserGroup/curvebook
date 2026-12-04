@@ -41,6 +41,7 @@ pub enum TextBleedPolicy {
 pub struct RenderedTextRun {
     pub full_text: String,
     pub ellipsized: bool,
+    pub rows: usize,
     pub text_rect: Rect,
     pub clip_rect: Rect,
 }
@@ -152,7 +153,13 @@ fn collect_text_runs_from_shape(clip_rect: Rect, shape: &Shape, out: &mut Vec<Re
     match shape {
         Shape::Text(text_shape) => {
             let text_rect = text_shape.galley.rect.translate(text_shape.pos.to_vec2());
-            out.push(RenderedTextRun { full_text: text_shape.galley.text().to_owned(), ellipsized: text_shape.galley.elided, text_rect, clip_rect });
+            out.push(RenderedTextRun {
+                full_text: text_shape.galley.text().to_owned(),
+                ellipsized: text_shape.galley.elided,
+                rows: text_shape.galley.rows.len(),
+                text_rect,
+                clip_rect,
+            });
         }
         Shape::Vec(children) => {
             for child in children {
@@ -595,17 +602,26 @@ pub fn check_toolbar_labels_never_truncate(meta: &FrameInspectMeta, text_runs: &
             continue;
         }
         if text_runs.iter().any(|run| {
-            if !run.ellipsized || !entry.clipped_rect.expand(1.0).contains(run.text_rect.center()) {
+            let matches_label = run.full_text == entry.label || entry.full_label.as_deref() == Some(run.full_text.as_str());
+            let center = run.text_rect.center();
+            if matches_label
+                && entry.clipped_rect.intersects(run.text_rect)
+                && (run.rows > 2 || !entry.clipped_rect.intersect(run.clip_rect).expand(1.0).contains_rect(run.text_rect))
+            {
+                return true;
+            }
+            if !run.ellipsized || !entry.clipped_rect.expand(1.0).contains(center) {
                 return false;
             }
-            let covered_by_higher_layer =
-                meta.entries.iter().any(|other| other.z_layer > entry.z_layer && other.clipped_rect.contains(run.text_rect.center()));
-            !covered_by_higher_layer || run.full_text == entry.label || entry.full_label.as_deref() == Some(run.full_text.as_str())
+            matches_label || !meta.entries.iter().any(|other| other.z_layer > entry.z_layer && other.clipped_rect.contains(center))
         }) {
             violations.push(ParityViolation {
                 widget_id: entry.widget_id.clone(),
                 check: String::from("toolbar_label_truncated"),
-                detail: format!("toolbar action `{}` rendered an ellipsized text run for `{}` (`V5.7`)", entry.widget_id, entry.label),
+                detail: format!(
+                    "toolbar action `{}` rendered clipped text, an ellipsis, or more than two lines for `{}` (`V5.7`)",
+                    entry.widget_id, entry.label
+                ),
             });
         }
     }
@@ -2536,7 +2552,8 @@ mod tests {
             full_label: ellip.then(|| String::from(id)),
             action_rank: None,
         };
-        let mk_run = |text: &str, rect: Rect| RenderedTextRun { full_text: String::from(text), ellipsized: false, text_rect: rect, clip_rect: rect };
+        let mk_run =
+            |text: &str, rect: Rect| RenderedTextRun { full_text: String::from(text), ellipsized: false, rows: 1, text_rect: rect, clip_rect: rect };
 
         // Clean baseline dropdown attached 4pt below trigger with uniform rows, tight width, no ellipsis.
         let trigger_r = Rect::from_min_size(Pos2::new(620.0, 12.0), Vec2::new(60.0, 24.0));
@@ -2778,7 +2795,19 @@ mod tests {
             full_label: None,
             action_rank: None,
         });
-        assert!(check_toolbar_labels_never_truncate(&clean, &[]).is_empty());
+        use crate::egui_shell::driver::RenderedTextRun;
+        let wrapped = RenderedTextRun {
+            full_text: String::from("Export Figure…"),
+            ellipsized: false,
+            rows: 2,
+            text_rect: egui::Rect::from_min_size(rect.min + egui::vec2(4.0, 22.0), egui::vec2(60.0, 32.0)),
+            clip_rect: rect,
+        };
+        assert!(check_toolbar_labels_never_truncate(&clean, std::slice::from_ref(&wrapped)).is_empty());
+        let overlong = RenderedTextRun { rows: 3, ..wrapped.clone() };
+        assert_eq!(check_toolbar_labels_never_truncate(&clean, &[overlong]).len(), 1);
+        let clipped = RenderedTextRun { clip_rect: rect.shrink(5.0), ..wrapped };
+        assert_eq!(check_toolbar_labels_never_truncate(&clean, &[clipped]).len(), 1);
 
         let mut bad = FrameInspectMeta::default();
         bad.record(FrameInspectNodeMeta {

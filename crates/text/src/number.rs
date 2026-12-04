@@ -130,13 +130,13 @@ pub fn shared_tick_decimals(values: &[f64], scale: AxisScale, step: Option<f64>)
         }
         min_diff
     } else {
-        return Some(clean_decimal_places(finite[0], 4).unwrap_or(2));
+        return Some(clean_decimal_places(finite[0], MAX_FIXED_TICK_DECIMALS).unwrap_or(2));
     };
 
-    let mut decimals = if let Some(d_step) = clean_decimal_places(eff_step, 4) {
+    let mut decimals = if let Some(d_step) = clean_decimal_places(eff_step, MAX_FIXED_TICK_DECIMALS) {
         let mut d = d_step;
         for &v in &finite {
-            if let Some(dv) = clean_decimal_places(v, 4)
+            if let Some(dv) = clean_decimal_places(v, MAX_FIXED_TICK_DECIMALS)
                 && dv > d
             {
                 d = dv;
@@ -150,7 +150,7 @@ pub fn shared_tick_decimals(values: &[f64], scale: AxisScale, step: Option<f64>)
     };
 
     let ascii_policy = LocaleNumberPolicy::default();
-    while decimals < 9 {
+    while decimals < MAX_FIXED_TICK_DECIMALS {
         let mut all_distinct = true;
         for pair in finite.windows(2) {
             if format_decimal_fixed(pair[0], decimals, &ascii_policy) == format_decimal_fixed(pair[1], decimals, &ascii_policy) {
@@ -163,7 +163,7 @@ pub fn shared_tick_decimals(values: &[f64], scale: AxisScale, step: Option<f64>)
         }
         decimals += 1;
     }
-    Some(decimals.min(9))
+    Some(decimals)
 }
 
 /// Format a single axis tick value using an explicit shared `decimals` count and `policy`.
@@ -254,6 +254,8 @@ fn format_non_finite(value: f64, policy: &LocaleNumberPolicy) -> Option<String> 
     None
 }
 
+const MAX_FIXED_TICK_DECIMALS: usize = 9;
+
 fn clean_decimal_places(value: f64, max_decimals: usize) -> Option<usize> {
     if !value.is_finite() || value == 0.0 {
         return Some(0);
@@ -270,7 +272,7 @@ fn clean_decimal_places(value: f64, max_decimals: usize) -> Option<usize> {
             break;
         }
         let rounded = scaled.round();
-        if (scaled - rounded).abs() <= 1e-9 * rounded.max(1.0) {
+        if (scaled - rounded).abs() <= (8.0 * f64::EPSILON * scaled.max(1.0)).min(1e-3) {
             return Some(d);
         }
     }
@@ -281,7 +283,7 @@ fn format_decimal_fixed(value: f64, decimals: usize, policy: &LocaleNumberPolicy
     if let Some(special) = format_non_finite(value, policy) {
         return special;
     }
-    let prec = decimals.min(9);
+    let prec = decimals.min(MAX_FIXED_TICK_DECIMALS);
     let abs = value.abs();
     if abs >= 1e12 {
         return format_scientific_e(value, policy);

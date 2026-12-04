@@ -311,6 +311,11 @@ fn format_axis_ticks_with_step_shares_decimals_and_keeps_true_minus_and_leading_
         vec!["0.00", "0.25", "0.50", "0.75", "1.00"]
     );
 
+    assert_eq!(
+        format_axis_ticks_with_step(&[0.0, 0.00015, 0.00030, 0.00045, 0.00060], AxisScale::Linear, Some(0.00015), &pub_policy),
+        vec!["0.00000", "0.00015", "0.00030", "0.00045", "0.00060"]
+    );
+
     // Minimum digits that still tell adjacent ticks apart for non-terminating steps (e.g. 1/3).
     assert_eq!(
         format_axis_ticks_with_step(&[0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0], AxisScale::Linear, Some(1.0 / 3.0), &pub_policy),

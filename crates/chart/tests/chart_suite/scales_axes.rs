@@ -2063,6 +2063,48 @@ fn xy_tick_label_boxes_never_cross_page_edges_or_y_title_box() -> TestResult {
 }
 
 #[test]
+fn additional_xy_y_tick_fits_when_ordinary_labels_are_hidden() -> TestResult {
+    let (doc, mut graph) = build_xy_single_graph(&[(0.0, 0.0), (1.0, 1.0)], AxisScale::Linear, AxisScale::Linear);
+    let label = "Long response threshold label";
+    graph.spec.y_axis.show_tick_labels = false;
+    graph.spec.y_axis.additional_ticks.push(curvebook_doc::AdditionalTick { value: 0.5, label: Some(label.to_owned()), draw_gridline: false });
+    let scene = compile_graph(&graph, &doc)?;
+    let bounds = scene
+        .primitives
+        .iter()
+        .find_map(|primitive| match primitive {
+            ScenePrimitive::Text(text) if text.rich.plain_text() == label => text_primitive_box(text),
+            _ => None,
+        })
+        .ok_or("missing additional label")?;
+    assert!(bounds.x >= 0.0 && bounds.right() < scene.plot_rect_pt.x, "additional label crossed the page: {bounds:?}");
+    Ok(())
+}
+
+#[test]
+fn sub_decade_log10_fallback_keeps_configured_minor_ticks() {
+    let seg = curvebook_chart::scales::ResolvedSegment {
+        segment_index: 0,
+        domain_min: 2.2,
+        domain_max: 8.7,
+        scale: AxisScale::Log10,
+        length_fraction: 1.0,
+        span_start_pt: 0.0,
+        span_end_pt: 220.0,
+        major_tick_interval: None,
+        minor_ticks_per_interval: 3,
+        auto_log_minor_ticks: true,
+    };
+    let policy = LocaleNumberPolicy::default();
+    let ticks = curvebook_chart::scales::compute_segment_ticks(
+        &seg,
+        TickComputeConfig { tick_format: TickLabelFormat::Decimal, policy: &policy, auto_log_minor_ticks: true, categorical_ticks: None },
+    );
+    let minors: Vec<_> = ticks.iter().filter(|tick| tick.kind == TickKind::Minor).map(|tick| tick.value).collect();
+    assert_eq!(minors, vec![3.25, 5.5, 7.75]);
+}
+
+#[test]
 fn dose_response_scene_plot_rect_and_paths_match_pre_r29_2_baseline() -> TestResult {
     let mut doc = ProjectDocument::new("DoseGolden")?;
     let mut xy = XyTable::new(SubcolumnMode::Single, 1, 8)?;

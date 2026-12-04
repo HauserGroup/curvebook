@@ -49,7 +49,7 @@ fn pane_header_for_control(ctx: &Context, ctrl_rect: egui::Rect) -> Option<egui:
     })
 }
 
-/// Tooltip presentation mode for [`styled_button`], [`choice_row`], and [`link_button`].
+/// Controls how shared UI controls present hover tooltips.
 #[derive(Debug, Clone, Copy)]
 pub enum TooltipMode {
     /// Standard `resp.on_hover_text` (or `on_disabled_hover_text` when the parent `Ui` is disabled).
