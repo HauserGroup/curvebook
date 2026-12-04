@@ -21,8 +21,8 @@ pub use series::{compile_xy_graph, compile_xy_graph_with_options};
 
 use crate::scales::{
     AdditionalYTickLayout, AxisOrientation, DEFAULT_GRID_COLOR, ResolvedAdditionalTick, ResolvedAxis, ResolvedSegment,
-    compute_additional_ticks_for_segments, compute_segment_tick_values, emit_additional_tick_gridline_segments, emit_additional_x_tick_primitives,
-    emit_additional_y_tick_primitives, format_tick_rich, resolve_exact_domain_with_warnings, tick_span_offsets,
+    compute_additional_ticks_for_segments, compute_segment_major_ticks_with_labels, emit_additional_tick_gridline_segments,
+    emit_additional_x_tick_primitives, emit_additional_y_tick_primitives, resolve_exact_domain_with_warnings, tick_span_offsets,
 };
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, FillPaint, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive,
@@ -33,6 +33,7 @@ use crate::scene::{
 #[derive(Debug, Clone)]
 pub(crate) struct SegmentedAxis {
     pub segments: Vec<ResolvedSegment>,
+    pub is_horizontal: bool,
     pub break_ornament: BreakOrnament,
     pub tick_format: TickLabelFormat,
     pub tick_angle_deg: f64,
@@ -64,6 +65,7 @@ impl SegmentedAxis {
         );
         Self {
             segments: resolved.segments,
+            is_horizontal: orientation == AxisOrientation::Horizontal,
             break_ornament: spec.break_ornament,
             tick_format: spec.tick_format,
             tick_angle_deg: spec.tick_angle_deg,
@@ -101,6 +103,7 @@ impl SegmentedAxis {
         };
         Self {
             segments,
+            is_horizontal: orientation == AxisOrientation::Horizontal,
             break_ornament: spec.break_ornament,
             tick_format: spec.tick_format,
             tick_angle_deg: spec.tick_angle_deg,
@@ -115,9 +118,17 @@ impl SegmentedAxis {
         let mut dummy = Vec::new();
         let mut out = Vec::new();
         for seg in &self.segments {
-            let (majors, _) = compute_segment_tick_values(seg, None, false, &mut dummy);
-            for val in majors {
-                out.push(format_tick_rich(val, seg.scale, self.tick_format, policy).plain_text());
+            let (majors, _) = compute_segment_major_ticks_with_labels(
+                seg,
+                self.is_horizontal,
+                self.tick_angle_deg,
+                self.tick_format,
+                policy,
+                false,
+                &mut dummy,
+            );
+            for (_, _, rich) in majors {
+                out.push(rich.plain_text());
             }
         }
         out
@@ -177,13 +188,14 @@ pub(crate) fn primary_info_sheet_id<'a>(doc: &'a ProjectDocument, primary_data_i
     doc.paired_info_sheet_id(primary_data_id)
 }
 
-/// Configure `scene.plot_rect_pt` with dynamic margins accounting for title, axis titles, Y2, brackets, and legend.
-pub(crate) fn configure_plot_rect(
+/// Configure `scene.plot_rect_pt` with dynamic margins for either right-gutter or bottom-band legends.
+pub(crate) fn configure_plot_rect_with_legend(
     graph: &GraphSheet,
     scene: &mut ChartScene,
     has_y2: bool,
     top_bracket_extra_pt: f64,
-    auto_legend_box_w_pt: Option<f64>,
+    legend_reserve: Option<crate::scales::AutoLegendReserve>,
+    fit_summary_w_pt: Option<f64>,
 ) {
     let w = scene.width_pt;
     let h = scene.height_pt;
@@ -192,9 +204,19 @@ pub(crate) fn configure_plot_rect(
     let has_y_title = !graph.spec.y_axis.title.trim().is_empty();
     let y2_title_len = graph.spec.y2_axis.as_ref().map_or(0, |a| a.title.trim().len());
 
+    let (right_legend_w, bottom_legend_h) = match legend_reserve {
+        Some(crate::scales::AutoLegendReserve::RightGutter(rw)) => (Some(rw), 0.0),
+        Some(crate::scales::AutoLegendReserve::BottomBand(bh)) => (None, bh),
+        None => (None, 0.0),
+    };
+    let right_gutter_w = match (right_legend_w, fit_summary_w_pt) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+
     let left_base: f64 = if has_y_title { 56.0 } else { 42.0 };
     let has_right_y2 = has_y2 || y2_title_len > 0;
-    let right_base: f64 = match (has_right_y2, auto_legend_box_w_pt) {
+    let right_base: f64 = match (has_right_y2, right_gutter_w) {
         (true, Some(box_w)) => 48.0 + box_w + 12.0,
         (true, None) => 56.0,
         (false, Some(box_w)) => (box_w + 12.0).max(86.0),
@@ -202,17 +224,22 @@ pub(crate) fn configure_plot_rect(
     };
     let top_base: f64 = if has_title { 32.0 } else { 18.0 } + top_bracket_extra_pt.max(0.0);
     let rot_extra: f64 = if graph.spec.x_axis.tick_angle_deg.abs() > 15.0 { 16.0 } else { 0.0 };
-    let bottom_base: f64 = if has_x_title { 44.0 } else { 28.0 } + rot_extra;
+    let x_axis_h: f64 = if has_x_title { 44.0 } else { 28.0 } + rot_extra;
 
     let left = left_base.min(w * 0.28);
-    let max_right = match (has_right_y2, auto_legend_box_w_pt.is_some()) {
+    let max_right = match (has_right_y2, right_gutter_w.is_some()) {
         (true, true) => w * 0.48,
         (false, true) => w * 0.42,
         _ => w * 0.30,
     };
     let right = right_base.min(max_right);
     let top = top_base.min(h * 0.42);
-    let bottom = bottom_base.min(h * 0.30);
+    let bottom = if bottom_legend_h > 0.0 {
+        let max_bottom = (h - top - 40.0).max(x_axis_h.min(h * 0.30));
+        (x_axis_h + bottom_legend_h).min(max_bottom)
+    } else {
+        x_axis_h.min(h * 0.30)
+    };
 
     let plot_w = (w - left - right).max(24.0);
     let plot_h = (h - top - bottom).max(24.0);
@@ -982,7 +1009,8 @@ fn emit_x_ticks(
     }
 
     for seg in &axis.segments {
-        let (majors, minors) = compute_segment_tick_values(seg, None, true, warnings);
+        let (majors, minors) =
+            compute_segment_major_ticks_with_labels(seg, true, axis.tick_angle_deg, axis.tick_format, policy, true, warnings);
         if let Some((o0, o1)) = minor_span {
             for m in minors {
                 if let Some(x_pt) = seg.map_strict(m) {
@@ -995,29 +1023,26 @@ fn emit_x_ticks(
                 }
             }
         }
-        for val in majors {
-            if let Some(x_pt) = seg.map_strict(val) {
-                major_pts.push(x_pt);
-                if let Some((o0, o1)) = major_span {
-                    primitives.push(ScenePrimitive::Path {
-                        path: Path2D::line(PointPt::new(x_pt, spine_y + o0), PointPt::new(x_pt, spine_y + o1)),
-                        fill: None,
-                        stroke: Some(tick_stroke),
-                        clip: None,
-                    });
-                }
-                if axis.show_tick_labels {
-                    let rich = format_tick_rich(val, seg.scale, axis.tick_format, policy);
-                    let anchor = if axis.tick_angle_deg.abs() > 15.0 { TextAnchor::End } else { TextAnchor::Middle };
-                    primitives.push(ScenePrimitive::Text(PositionedText {
-                        rich,
-                        anchor_pt: PointPt::new(x_pt, spine_y + 13.0),
-                        anchor,
-                        font_size_pt: 8.5,
-                        rotation_deg: axis.tick_angle_deg,
-                        color: Rgba8::BLACK,
-                    }));
-                }
+        for (_, x_pt, rich) in majors {
+            major_pts.push(x_pt);
+            if let Some((o0, o1)) = major_span {
+                primitives.push(ScenePrimitive::Path {
+                    path: Path2D::line(PointPt::new(x_pt, spine_y + o0), PointPt::new(x_pt, spine_y + o1)),
+                    fill: None,
+                    stroke: Some(tick_stroke),
+                    clip: None,
+                });
+            }
+            if axis.show_tick_labels {
+                let anchor = if axis.tick_angle_deg.abs() > 15.0 { TextAnchor::End } else { TextAnchor::Middle };
+                primitives.push(ScenePrimitive::Text(PositionedText {
+                    rich,
+                    anchor_pt: PointPt::new(x_pt, spine_y + 13.0),
+                    anchor,
+                    font_size_pt: 8.5,
+                    rotation_deg: axis.tick_angle_deg,
+                    color: Rgba8::BLACK,
+                }));
             }
         }
     }
@@ -1071,7 +1096,8 @@ fn emit_y_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
     }
 
     for seg in &axis.segments {
-        let (majors, minors) = compute_segment_tick_values(seg, None, true, warnings);
+        let (majors, minors) =
+            compute_segment_major_ticks_with_labels(seg, false, axis.tick_angle_deg, axis.tick_format, ctx.policy, true, warnings);
         if let Some((o0, o1)) = minor_span {
             for m in minors {
                 if let Some(y_pt) = seg.map_strict(m) {
@@ -1084,28 +1110,25 @@ fn emit_y_ticks(primitives: &mut Vec<ScenePrimitive>, warnings: &mut Vec<ChartWa
                 }
             }
         }
-        for val in majors {
-            if let Some(y_pt) = seg.map_strict(val) {
-                major_pts.push(y_pt);
-                if let Some((o0, o1)) = major_span {
-                    primitives.push(ScenePrimitive::Path {
-                        path: Path2D::line(PointPt::new(spine_x + o0, y_pt), PointPt::new(spine_x + o1, y_pt)),
-                        fill: None,
-                        stroke: Some(tick_stroke),
-                        clip: None,
-                    });
-                }
-                if axis.show_tick_labels {
-                    let rich = format_tick_rich(val, seg.scale, axis.tick_format, ctx.policy);
-                    primitives.push(ScenePrimitive::Text(PositionedText {
-                        rich,
-                        anchor_pt: PointPt::new(spine_x + dir * 6.5, y_pt + 3.0),
-                        anchor,
-                        font_size_pt: 8.5,
-                        rotation_deg: axis.tick_angle_deg,
-                        color: Rgba8::BLACK,
-                    }));
-                }
+        for (_, y_pt, rich) in majors {
+            major_pts.push(y_pt);
+            if let Some((o0, o1)) = major_span {
+                primitives.push(ScenePrimitive::Path {
+                    path: Path2D::line(PointPt::new(spine_x + o0, y_pt), PointPt::new(spine_x + o1, y_pt)),
+                    fill: None,
+                    stroke: Some(tick_stroke),
+                    clip: None,
+                });
+            }
+            if axis.show_tick_labels {
+                primitives.push(ScenePrimitive::Text(PositionedText {
+                    rich,
+                    anchor_pt: PointPt::new(spine_x + dir * 6.5, y_pt + 3.0),
+                    anchor,
+                    font_size_pt: 8.5,
+                    rotation_deg: axis.tick_angle_deg,
+                    color: Rgba8::BLACK,
+                }));
             }
         }
     }
@@ -1181,12 +1204,19 @@ pub(crate) fn render_legend_and_annotations_with_offset(
             || graph.spec.series.iter().any(|s| s.bind_to_right_y2)
             || matches!(graph.spec.frame_preset, FramePreset::DualYSecondaryRight);
         let y2_offset = if has_right_y2 { 48.0 } else { 0.0 };
+        let has_x_title = !graph.spec.x_axis.title.trim().is_empty();
+        let rot_extra = if graph.spec.x_axis.tick_angle_deg.abs() > 15.0 { 16.0 } else { 0.0 };
+        let below_axis_offset_pt = (if has_x_title { 38.0 } else { 22.0 }) + rot_extra;
         legend_bounds = crate::scales::render_legend_with_placement(
             &graph.spec.legend,
             &entries,
             doc,
             info_id,
-            crate::scales::LegendPlacement { outside_right: true, outside_right_offset_pt: outside_right_offset_pt.max(0.0) + y2_offset },
+            crate::scales::LegendPlacement {
+                outside_right: true,
+                outside_right_offset_pt: outside_right_offset_pt.max(0.0) + y2_offset,
+                below_axis_offset_pt,
+            },
             scene,
         );
     }

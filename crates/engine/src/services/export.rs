@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use curvebook_chart::{ChartScene, ChartWarning, compile_graph, compile_layout};
+use curvebook_chart::{ChartScene, ChartWarning, ScenePrimitive, compile_graph, compile_layout};
 use curvebook_doc::{DataSheet, ErrorCode, ProjectDocument, ResultSheet, SheetId};
 use curvebook_format::{
     CsvOptions, ImportWarning, PzfxExportWarning, export_datasheet_to_csv, export_result_sheet_json, try_export_result_sheet_tidy_csv_with_warnings,
@@ -908,7 +908,13 @@ pub fn compile_visual_scene_for_sheet(doc: &ProjectDocument, id: &SheetId) -> Re
         return Ok(compile_graph(graph, doc)?);
     }
     if let Some(layout) = doc.layout_sheet(id) {
-        return Ok(compile_layout(layout, doc)?);
+        let mut scene = compile_layout(layout, doc)?;
+        for issue in curvebook_chart::preflight_check_scene(&scene) {
+            if !scene.warnings.iter().any(|w| w.code == issue.code) {
+                scene.warnings.push(ChartWarning::new(issue.code, issue.message));
+            }
+        }
+        return Ok(scene);
     }
     Err(EngineError::with_code(ErrorCode::NotFound, format!("sheet `{id}` is not a graph or layout sheet"))
         .with_remediation("Supply an existing graph or layout `sheet_id`.")
@@ -1377,13 +1383,24 @@ fn export_emf_artifact(
     };
     check_cancelled(cancelled, context)?;
     let emf = encode_emf(&scene)?;
+    let mut warnings = scene.warnings.clone();
+    let has_translucent_fill = scene
+        .primitives
+        .iter()
+        .any(|p| matches!(p, ScenePrimitive::Path { fill: Some(fill), .. } if fill.color.a > 0 && fill.color.a < 255));
+    if has_translucent_fill {
+        warnings.push(ChartWarning::new(
+            "emf_translucent_fill_flattened",
+            "EMF vector export flattens translucent fills against underlying colors; export SVG, PDF, or PNG to preserve alpha transparency",
+        ));
+    }
     Ok(ExportedArtifact {
         target_id: id.as_str().to_owned(),
         bytes: emf,
         page_count: 1,
         width_pt: Some(scene.width_pt),
         height_pt: Some(scene.height_pt),
-        warnings: scene.warnings.clone(),
+        warnings,
         raster: None,
     })
 }

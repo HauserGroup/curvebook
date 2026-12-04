@@ -2822,3 +2822,93 @@ fn cb_110_unclipped_violin_expands_auto_range_and_warns_when_clamped() -> TestRe
     assert!(sc_clamped.warnings.iter().any(|w| w.code == "violin_tails_clamped"), "expected violin_tails_clamped warning: {:?}", sc_clamped.warnings);
     Ok(())
 }
+
+#[test]
+fn cb_133_twelve_long_legend_series_never_overlap_plot_and_skip_hidden_empty() -> TestResult {
+    use curvebook_chart::preflight_check_scene;
+
+    let mut xy = XyTable::new(SubcolumnMode::Single, 12, 4).unwrap();
+    for i in 0..12 {
+        xy.data_sets[i].title = format!("Treatment {} with a fairly long descriptive name (n=6)", i + 1);
+    }
+    for r in 0..4 {
+        xy.x_cells[r][0] = Cell::number((r + 1) as f64);
+        for c in 0..12 {
+            xy.data_sets[c].cells[r][0] = Cell::number(((c + 1) * (r + 1)) as f64);
+        }
+    }
+    let ds = DataSheet::new("ds-12-leg", "Long Legend", TableArchetype::Xy(xy)).unwrap();
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone()).unwrap();
+    let mut gs = GraphSheet::new_uninitialized_for_data("g-12-leg", &ds).unwrap();
+    gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(360.0, 260.0);
+    gs.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
+
+    let sc = compile_graph(&gs, &doc)?;
+    let (bx, by, bw, bh) = sc
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ScenePrimitive::Path { path, fill: Some(f), stroke: Some(_), clip: None }
+                if f.color == Rgba8::rgba(255, 255, 255, 235) =>
+            {
+                let mut xs = Vec::new();
+                let mut ys = Vec::new();
+                for cmd in &path.commands {
+                    if let PathCmd::MoveTo(pt) | PathCmd::LineTo(pt) = cmd {
+                        xs.push(pt.x);
+                        ys.push(pt.y);
+                    }
+                }
+                let x0 = xs.iter().copied().reduce(f64::min)?;
+                let x1 = xs.iter().copied().reduce(f64::max)?;
+                let y0 = ys.iter().copied().reduce(f64::min)?;
+                let y1 = ys.iter().copied().reduce(f64::max)?;
+                Some((x0, y0, x1 - x0, y1 - y0))
+            }
+            _ => None,
+        })
+        .expect("expected bordered legend rectangle");
+    let pr = sc.plot_rect_pt;
+    let intersects_plot = bx < pr.right() - 0.5 && (bx + bw) > pr.x + 0.5 && by < pr.bottom() - 0.5 && (by + bh) > pr.y + 0.5;
+    assert!(!intersects_plot, "12-series legend ({bx:.1},{by:.1},{bw:.1}x{bh:.1}) must NOT intersect plot {pr:?}");
+    assert!(bx >= 0.0 && bx + bw <= sc.width_pt + 0.5 && by + bh <= sc.height_pt + 0.5, "legend overflowed 360x260 canvas");
+
+    // Series with show_raw_data: false (no overlay) and empty legend_label must produce no legend entries.
+    let mut xy_small = XyTable::new(SubcolumnMode::Single, 3, 3).unwrap();
+    xy_small.data_sets[0].title = String::from("Visible Series");
+    xy_small.data_sets[1].title = String::from("Hidden Raw Series");
+    xy_small.data_sets[2].title = String::from("Unnamed Blank Label");
+    for r in 0..3 {
+        xy_small.x_cells[r][0] = Cell::number((r + 1) as f64);
+        for c in 0..3 {
+            xy_small.data_sets[c].cells[r][0] = Cell::number((r + c + 1) as f64);
+        }
+    }
+    let ds_sm = DataSheet::new("ds-hide-leg", "Hidden Legend", TableArchetype::Xy(xy_small)).unwrap();
+    let mut doc_sm = ProjectDocument::default();
+    doc_sm.add_data_sheet(ds_sm.clone()).unwrap();
+    let mut gs_sm = GraphSheet::new_uninitialized_for_data("g-hide-leg", &ds_sm).unwrap();
+    gs_sm.spec.legend = curvebook_doc::LegendSpec { visible: true, position_pt: None, bordered: true };
+    gs_sm.spec.series[1].show_raw_data = false;
+    gs_sm.spec.series[2].legend_label = Some(String::new());
+    let sc_sm = compile_graph(&gs_sm, &doc_sm)?;
+    let texts_sm = find_texts(&sc_sm);
+    assert!(texts_sm.iter().any(|t| t == "Visible Series"));
+    assert!(!texts_sm.iter().any(|t| t.contains("Hidden Raw")), "non-drawing series must omit legend: {texts_sm:?}");
+
+    // Tiny canvas forcing legend shrink / overlap surfaces both export warning and preflight issue.
+    gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(140.0, 90.0);
+    let sc_tiny = compile_graph(&gs, &doc)?;
+    assert!(
+        sc_tiny.warnings.iter().any(|w| w.code == "legend_text_shrunk" || w.code == "legend_overlaps_plot"),
+        "expected legend warning on tiny canvas: {:?}",
+        sc_tiny.warnings
+    );
+    let issues = preflight_check_scene(&sc_tiny);
+    assert!(
+        issues.iter().any(|i| i.code == "legend_text_shrunk" || i.code == "legend_overlaps_plot"),
+        "expected legend preflight issue on tiny canvas: {issues:?}"
+    );
+    Ok(())
+}

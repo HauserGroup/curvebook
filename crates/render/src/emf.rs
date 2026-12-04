@@ -289,6 +289,7 @@ struct EmfWriter {
     n_records: u32,
     metrics: SceneMetrics,
     bg_color: Rgba8,
+    filled_layers: Vec<(RectPt, Rgba8)>,
     handles: HandlePool,
     bounds: BoundsRect,
     clip_depth: usize,
@@ -300,11 +301,19 @@ impl EmfWriter {
         let mut buf = Vec::with_capacity(4096);
         buf.resize(EMR_HEADER_BASE_BYTES, 0);
         // Header counts as record #1; finalized once all records and bounds are known.
+        let effective_bg = if bg_color.a == 255 {
+            bg_color
+        } else if bg_color.a == 0 {
+            Rgba8::WHITE
+        } else {
+            blend_over_bg(bg_color, Rgba8::WHITE)
+        };
         let mut writer = Self {
             buf,
             n_records: 1,
             metrics,
-            bg_color,
+            bg_color: effective_bg,
+            filled_layers: Vec::new(),
             handles: HandlePool::new(),
             bounds: BoundsRect::empty(),
             clip_depth: 0,
@@ -379,8 +388,15 @@ impl EmfWriter {
             pushed_local_clip = true;
         }
 
+        let path_box = path_bbox_pt(path);
         let brush_handle = if let Some(fill_paint) = active_fill {
-            let color = blend_over_bg(fill_paint.color, self.bg_color);
+            let under_color = self.effective_under_color(path_box);
+            let color = blend_over_bg(fill_paint.color, under_color);
+            if let Some(b) = path_box
+                && self.filled_layers.len() < 512
+            {
+                self.filled_layers.push((b, color));
+            }
             let h = self.create_solid_brush(color)?;
             self.select_object(h)?;
             Some(h)
@@ -424,6 +440,27 @@ impl EmfWriter {
             self.pop_clip()?;
         }
         Ok(())
+    }
+
+    fn effective_under_color(&self, path_box: Option<RectPt>) -> Rgba8 {
+        let mut under = self.bg_color;
+        let Some(b) = path_box else {
+            return under;
+        };
+        let cx = b.x + 0.5 * b.width;
+        let cy = b.y + 0.5 * b.height;
+        for &(layer_rect, layer_color) in &self.filled_layers {
+            let contains_center =
+                cx >= layer_rect.x && cx <= layer_rect.right() && cy >= layer_rect.y && cy <= layer_rect.bottom();
+            let contained_within = b.x >= layer_rect.x
+                && b.y >= layer_rect.y
+                && b.right() <= layer_rect.right()
+                && b.bottom() <= layer_rect.bottom();
+            if contains_center || contained_within {
+                under = layer_color;
+            }
+        }
+        under
     }
 
     fn emit_path_geometry(&mut self, path: &Path2D, stroke_width_pt: Option<f64>) -> Result<Option<BoundsRect>, RenderError> {
@@ -1246,16 +1283,62 @@ const fn colorref(c: Rgba8) -> u32 {
     ((c.b as u32) << 16) | ((c.g as u32) << 8) | (c.r as u32)
 }
 
-fn blend_over_bg(fg: Rgba8, bg: Rgba8) -> Rgba8 {
-    if fg.a == 255 || bg.a == 0 {
-        return fg;
+fn path_bbox_pt(path: &Path2D) -> Option<RectPt> {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let mut push_pt = |p: PointPt| {
+        if p.x.is_finite() && p.y.is_finite() {
+            min_x = min_x.min(p.x);
+            min_y = min_y.min(p.y);
+            max_x = max_x.max(p.x);
+            max_y = max_y.max(p.y);
+        }
+    };
+    for cmd in &path.commands {
+        match *cmd {
+            PathCmd::MoveTo(p) | PathCmd::LineTo(p) => push_pt(p),
+            PathCmd::QuadTo { control, to } => {
+                push_pt(control);
+                push_pt(to);
+            }
+            PathCmd::CubicTo { c1, c2, to } => {
+                push_pt(c1);
+                push_pt(c2);
+                push_pt(to);
+            }
+            PathCmd::Close => {}
+        }
     }
+    if min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite() {
+        Some(RectPt::new(min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0)))
+    } else {
+        None
+    }
+}
+
+fn blend_over_opaque(fg: Rgba8, opaque_bg: Rgba8) -> Rgba8 {
     let alpha = u16::from(fg.a);
     let inv = 255 - alpha;
-    let r = ((u16::from(fg.r) * alpha + u16::from(bg.r) * inv + 127) / 255) as u8;
-    let g = ((u16::from(fg.g) * alpha + u16::from(bg.g) * inv + 127) / 255) as u8;
-    let b = ((u16::from(fg.b) * alpha + u16::from(bg.b) * inv + 127) / 255) as u8;
+    let r = ((u16::from(fg.r) * alpha + u16::from(opaque_bg.r) * inv + 127) / 255) as u8;
+    let g = ((u16::from(fg.g) * alpha + u16::from(opaque_bg.g) * inv + 127) / 255) as u8;
+    let b = ((u16::from(fg.b) * alpha + u16::from(opaque_bg.b) * inv + 127) / 255) as u8;
     Rgba8 { r, g, b, a: 255 }
+}
+
+fn blend_over_bg(fg: Rgba8, bg: Rgba8) -> Rgba8 {
+    if fg.a == 255 {
+        return fg;
+    }
+    let opaque_bg = if bg.a == 0 {
+        Rgba8::WHITE
+    } else if bg.a < 255 {
+        blend_over_opaque(bg, Rgba8::WHITE)
+    } else {
+        bg
+    };
+    blend_over_opaque(fg, opaque_bg)
 }
 
 #[cfg(test)]

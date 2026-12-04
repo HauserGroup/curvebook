@@ -238,12 +238,18 @@ fn clip_rects_nesting_and_deduplication() {
     validate_svg_structure(&svg).expect("balanced clip SVG");
 
     assert!(svg.contains("<defs>"));
-    assert!(svg.contains("<clipPath id=\"clip-0\">"));
-    assert!(svg.contains("<clipPath id=\"clip-1\">"));
+    let prefix = svg
+        .split("<clipPath id=\"")
+        .nth(1)
+        .and_then(|s| s.split("-clip-0\">").next())
+        .expect("prefixed clip-0");
+    assert!(prefix.starts_with("cb-"), "expected cb-<hash> prefix, got {prefix}");
+    assert!(svg.contains(&format!("<clipPath id=\"{prefix}-clip-0\">")));
+    assert!(svg.contains(&format!("<clipPath id=\"{prefix}-clip-1\">")));
     assert_eq!(svg.matches("<clipPath ").count(), 2, "identical outer clip rect must be deduplicated");
-    assert!(svg.contains("<g clip-path=\"url(#clip-0)\">"));
-    assert!(svg.contains("<g clip-path=\"url(#clip-1)\">"));
-    assert!(svg.contains("clip-path=\"url(#clip-0)\"/>"));
+    assert!(svg.contains(&format!("<g clip-path=\"url(#{prefix}-clip-0)\">")));
+    assert!(svg.contains(&format!("<g clip-path=\"url(#{prefix}-clip-1)\">")));
+    assert!(svg.contains(&format!("clip-path=\"url(#{prefix}-clip-0)\"/>")));
     assert_eq!(svg.matches("<g ").count(), svg.matches("</g>").count());
 }
 
@@ -702,7 +708,8 @@ fn svg_resource_caps_stamp_dedup_and_crc32_collision_guard() {
     }
     let svg = render_svg(&stamp_scene, &opts).expect("render 40 stamps");
     validate_svg_structure(&svg).expect("valid SVG with <defs>/<symbol>/<use>");
-    assert_eq!(svg.matches("<symbol id=\"img-").count(), 1, "repeated image must be defined once in <defs>");
+    assert_eq!(svg.matches("<symbol id=\"").count(), 1, "repeated image must be defined once in <defs>");
+    assert!(svg.contains("-img-0\""), "expected prefixed image id");
     assert_eq!(svg.matches("<image ").count(), 1, "only one <image> definition expected");
     assert_eq!(svg.matches("<use ").count(), 40, "expected 40 compact <use> stamps");
     assert_eq!(svg.matches("data:image/png;base64,").count(), 2, "Base64 URI appears once each for xlink:href and href");
@@ -719,6 +726,74 @@ fn svg_resource_caps_stamp_dedup_and_crc32_collision_guard() {
     }
     let crc_svg = render_svg(&crc_scene, &opts).expect("render colliding SVG images");
     validate_svg_structure(&crc_svg).expect("valid svg");
-    assert_eq!(crc_svg.matches("<symbol id=\"img-").count(), 2, "distinct images with identical CRC32 must NOT collide");
-    assert!(crc_svg.contains("xlink:href=\"#img-0\"") && crc_svg.contains("xlink:href=\"#img-1\""));
+    let crc_prefix = crc_svg
+        .split("<symbol id=\"")
+        .nth(1)
+        .and_then(|s| s.split("-img-0\"").next())
+        .expect("prefixed img-0");
+    assert_eq!(crc_svg.matches(&format!("<symbol id=\"{crc_prefix}-img-")).count(), 2, "distinct images with identical CRC32 must NOT collide");
+    assert!(crc_svg.contains(&format!("xlink:href=\"#{crc_prefix}-img-0\"")) && crc_svg.contains(&format!("xlink:href=\"#{crc_prefix}-img-1\"")));
+}
+
+#[test]
+fn cb_082_svg_ids_are_per_document_unique_and_self_contained() {
+    use std::collections::BTreeSet;
+
+    fn extract_ids(svg: &str) -> BTreeSet<String> {
+        let mut ids = BTreeSet::new();
+        for chunk in svg.split("id=\"").skip(1) {
+            if let Some(id) = chunk.split('"').next() {
+                ids.insert(id.to_owned());
+            }
+        }
+        ids
+    }
+
+    fn extract_refs(svg: &str) -> Vec<String> {
+        let mut refs = Vec::new();
+        for chunk in svg.split("url(#").skip(1) {
+            if let Some(id) = chunk.split(')').next() {
+                refs.push(id.to_owned());
+            }
+        }
+        for chunk in svg.split("href=\"#").skip(1) {
+            if let Some(id) = chunk.split('"').next() {
+                refs.push(id.to_owned());
+            }
+        }
+        refs
+    }
+
+    let make_scene = |sheet_id: &str, title: &str, color: Rgba8, clip: RectPt| {
+        let mut s = ChartScene::new(sheet_id, title, 220.0, 140.0, Some(Rgba8::WHITE));
+        s.primitives.push(ScenePrimitive::PushClip { rect: clip });
+        s.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(RectPt::new(15.0, 15.0, 80.0, 50.0)),
+            fill: Some(FillPaint::solid(color)),
+            stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+            clip: Some(RectPt::new(12.0, 12.0, 90.0, 60.0)),
+        });
+        s.primitives.push(ScenePrimitive::PopClip);
+        let rgba = vec![color.r, color.g, color.b, 255, 255, 255, 255, 255, 0, 0, 0, 255, color.r, 0, color.b, 255];
+        s.primitives.push(raster_prim("a1", (2, 2), rgba, RectPt::new(110.0, 20.0, 40.0, 40.0)));
+        s
+    };
+
+    let s1 = make_scene("g-one", "Figure One", Rgba8::rgb(20, 90, 200), RectPt::new(10.0, 10.0, 100.0, 80.0));
+    let s2 = make_scene("g-two", "Figure Two", Rgba8::rgb(200, 70, 20), RectPt::new(10.0, 10.0, 100.0, 80.0));
+    let opts = SvgExportOptions::default();
+    let svg1 = render_svg(&s1, &opts).expect("svg1");
+    let svg2 = render_svg(&s2, &opts).expect("svg2");
+    validate_svg_structure(&svg1).expect("valid svg1");
+    validate_svg_structure(&svg2).expect("valid svg2");
+
+    let ids1 = extract_ids(&svg1);
+    let ids2 = extract_ids(&svg2);
+    assert!(ids1.len() >= 3 && ids2.len() >= 3, "expected clip + image IDs in both documents");
+    assert!(ids1.is_disjoint(&ids2), "SVG element IDs must be disjoint across scenes: {ids1:?} vs {ids2:?}");
+    for (label, svg, ids) in [("svg1", &svg1, &ids1), ("svg2", &svg2, &ids2)] {
+        for r in extract_refs(svg) {
+            assert!(ids.contains(&r), "{label} dangling reference #{r} not in {ids:?}");
+        }
+    }
 }

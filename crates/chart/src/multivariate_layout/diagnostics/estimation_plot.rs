@@ -43,7 +43,7 @@ use super::{
 };
 use crate::column_grouped::{HalfViolinSpec, emit_half_violin_polygon};
 use crate::markers::emit_marker;
-use crate::scales::{compute_segment_tick_values, format_tick_rich};
+use crate::scales::{compute_segment_tick_values, format_tick_series_rich};
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PlottedPointMeta, PointPt, PositionedText, RectPt, ScenePrimitive, SourceCellId,
     StrokePaint, TextAnchor,
@@ -779,9 +779,13 @@ fn render_floating_difference_axis(
     });
 
     let policy = LocaleNumberPolicy::default();
+    let clean_vals: Vec<f64> = tick_vals
+        .iter()
+        .map(|&tv| if !is_ratio && tv.abs() < 1e-12 * d_span.max(1.0) { 0.0 } else { tv })
+        .collect();
+    let rich_labels = format_tick_series_rich(&clean_vals, diff_scale, graph.spec.y_axis.tick_format, &policy);
     let mut max_lbl_w = 0.0_f64;
-    for tv in &tick_vals {
-        let clean_v = if !is_ratio && tv.abs() < 1e-12 * d_span.max(1.0) { 0.0 } else { *tv };
+    for (clean_v, rich) in clean_vals.into_iter().zip(rich_labels) {
         if let Some((_, y_pt)) = y_axis.map_value(effect_anchor_value(data, clean_v)) {
             scene.primitives.push(ScenePrimitive::Path {
                 path: Path2D::line(PointPt::new(right_spine_x, y_pt), PointPt::new(right_spine_x + 4.0, y_pt)),
@@ -789,7 +793,6 @@ fn render_floating_difference_axis(
                 stroke: Some(axis_stroke),
                 clip: None,
             });
-            let rich = format_tick_rich(clean_v, diff_scale, graph.spec.y_axis.tick_format, &policy);
             max_lbl_w = max_lbl_w.max(text_metrics(&rich.plain_text(), 8.5).width_pt);
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich,

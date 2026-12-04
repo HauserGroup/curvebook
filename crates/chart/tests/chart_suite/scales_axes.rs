@@ -1865,3 +1865,108 @@ fn cb_131_broken_axis_validation_and_gap_point_warnings() -> Result<(), Box<dyn 
     assert!(preflight.iter().any(|i| i.code == "axis_break_gap_skipped"), "expected preflight issue: {preflight:?}");
     Ok(())
 }
+
+#[test]
+fn cb_083_axis_ticks_use_uniform_decimals_and_single_notation() {
+    use curvebook_chart::scales::format_tick_series_rich;
+
+    let policy = LocaleNumberPolicy::publication();
+
+    // 1. Linear [0, 0.5, 1, 1.5, 2] -> uniform 1 decimal place on every label.
+    let small_step: Vec<String> = format_tick_series_rich(&[0.0, 0.5, 1.0, 1.5, 2.0], AxisScale::Linear, TickLabelFormat::Decimal, &policy)
+        .into_iter()
+        .map(|r| r.plain_text())
+        .collect();
+    assert_eq!(small_step, vec!["0.0", "0.5", "1.0", "1.5", "2.0"]);
+
+    // 2. Linear [0..2_000_000] step 500_000 -> single ScientificE notation with uniform 1 mantissa decimal.
+    let big_step: Vec<String> =
+        format_tick_series_rich(&[0.0, 500_000.0, 1_000_000.0, 1_500_000.0, 2_000_000.0], AxisScale::Linear, TickLabelFormat::Decimal, &policy)
+            .into_iter()
+            .map(|r| r.plain_text())
+            .collect();
+    assert_eq!(big_step, vec!["0", "5.0e5", "1.0e6", "1.5e6", "2.0e6"]);
+    assert!(big_step.iter().skip(1).all(|s| s.contains('e')), "must not mix decimal and e-notation: {big_step:?}");
+
+    // 3. Linear [0..0.00015] step 0.00005 -> single ScientificE notation with uniform 1 mantissa decimal.
+    let tiny_step: Vec<String> =
+        format_tick_series_rich(&[0.0, 0.00005, 0.00010, 0.00015], AxisScale::Linear, TickLabelFormat::Decimal, &policy)
+            .into_iter()
+            .map(|r| r.plain_text())
+            .collect();
+    assert_eq!(tiny_step, vec!["0", "5.0e\u{2212}5", "1.0e\u{2212}4", "1.5e\u{2212}4"]);
+    assert!(tiny_step.iter().skip(1).all(|s| s.contains('e')), "must not mix e-notation and decimal: {tiny_step:?}");
+
+    // 4. Log10 [1e-9..1e-3] -> every tick uses PowerOfTenSuperscript (`10^-3`, NOT `0.001`).
+    let log_ticks = format_tick_series_rich(
+        &[1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3],
+        AxisScale::Log10,
+        TickLabelFormat::Decimal,
+        &policy,
+    );
+    assert!(log_ticks.iter().all(|r| r.spans.len() == 2 && r.spans[0].text == "10"), "expected uniform 10^k powers: {log_ticks:?}");
+    let log_texts: Vec<String> = log_ticks.into_iter().map(|r| r.plain_text()).collect();
+    assert!(!log_texts.iter().any(|s| s == "0.001"), "1e-3 must stay power-of-ten on 1e-9..1e-3 axis: {log_texts:?}");
+}
+
+#[test]
+fn cb_124_ln_and_reciprocal_axes_are_compact_and_non_overlapping() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_text::measure_text_pt;
+
+    let x_pts = [0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0];
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, x_pts.len())?;
+    for (r, &xv) in x_pts.iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(xv);
+        xy.data_sets[0].cells[r][0] = Cell::number((r as f64) + 1.0);
+    }
+    let ds = DataSheet::new(SheetId::new("xy-cb124"), "Kinetics", TableArchetype::Xy(xy))?;
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+
+    let x_label_boxes = |scale: AxisScale| -> Result<Vec<(String, f64, f64)>, Box<dyn std::error::Error>> {
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cb124"), &ds)?;
+        gs.spec.x_axis.segments[0].scale = scale;
+        let sc = compile_graph(&gs, &doc)?;
+        let y_tick = sc.plot_rect_pt.bottom() + 13.0;
+        let mut boxes = Vec::new();
+        for prim in &sc.primitives {
+            if let curvebook_chart::ScenePrimitive::Text(t) = prim
+                && (t.anchor_pt.y - y_tick).abs() < 0.5
+            {
+                let w = measure_text_pt(&t.rich, t.font_size_pt).width_pt;
+                let (x0, x1) = match t.anchor {
+                    curvebook_chart::TextAnchor::Middle => (t.anchor_pt.x - 0.5 * w, t.anchor_pt.x + 0.5 * w),
+                    curvebook_chart::TextAnchor::Start => (t.anchor_pt.x, t.anchor_pt.x + w),
+                    curvebook_chart::TextAnchor::End => (t.anchor_pt.x - w, t.anchor_pt.x),
+                };
+                boxes.push((t.rich.plain_text(), x0, x1));
+            }
+        }
+        boxes.sort_by(|a, b| a.1.total_cmp(&b.1));
+        Ok(boxes)
+    };
+
+    // 1. Natural log: compact `e`-power labels (<= 4 chars, no 10-digit 2.718281828) and zero overlap.
+    let ln_boxes = x_label_boxes(AxisScale::Ln)?;
+    assert!(ln_boxes.len() >= 3, "expected >=3 Ln ticks: {ln_boxes:?}");
+    for (lbl, _, _) in &ln_boxes {
+        assert!(lbl.len() <= 4 && !lbl.contains("2.718"), "Ln tick too long/unreadable: '{lbl}'");
+    }
+    for win in ln_boxes.windows(2) {
+        assert!(win[0].2 + 1.0 <= win[1].1, "overlapping Ln ticks: {:?} vs {:?}", win[0], win[1]);
+    }
+
+    // 2. Reciprocal: 1-2-5 data ticks span into high-x range, <= 4 significant digits each, zero overlap.
+    let rec_boxes = x_label_boxes(AxisScale::Reciprocal)?;
+    assert!(rec_boxes.len() >= 4, "expected >=4 Reciprocal ticks: {rec_boxes:?}");
+    let vals: Vec<f64> = rec_boxes.iter().filter_map(|(s, _, _)| s.parse::<f64>().ok()).collect();
+    assert!(vals.iter().any(|&v| v <= 1.0) && vals.iter().any(|&v| v >= 20.0), "Reciprocal ticks must span data up to >=20: {rec_boxes:?}");
+    for (lbl, _, _) in &rec_boxes {
+        let sig_digits = lbl.chars().filter(|c| c.is_ascii_digit()).count();
+        assert!(sig_digits <= 4 && !lbl.contains("0.666"), "Reciprocal tick exceeds 4 sig digits: '{lbl}'");
+    }
+    for win in rec_boxes.windows(2) {
+        assert!(win[0].2 + 1.0 <= win[1].1, "overlapping Reciprocal ticks: {:?} vs {:?}", win[0], win[1]);
+    }
+    Ok(())
+}

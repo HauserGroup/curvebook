@@ -2647,3 +2647,71 @@ fn cb_131_engine_rejects_reversed_and_overlapping_broken_axis_segments() {
         );
     }
 }
+
+#[test]
+fn cb_081_cb_122_emf_translucent_warning_and_layout_off_page_warnings() {
+    let ds = col_sheet("ds-122", "Groups", &[("A", &[10.0, 12.0]), ("B", &[20.0, 22.0])]);
+    let mut session = session_with("CB-122 + CB-081", vec![ds]);
+    run_cmds(
+        &mut session,
+        &[
+            ("graph.create", json!({ "sheet_id": "g-bar", "data_sheet_id": "ds-122", "kind": "column" })),
+            ("layout.create", json!({ "sheet_id": "lay-oob", "title": "OOB" })),
+        ],
+    );
+
+    // CB-081: Translucent bar fill on EMF export emits `emf_translucent_fill_flattened` warning.
+    ok_cmd(
+        &mut session,
+        "graph.setSeries",
+        json!({
+            "sheet_id": "g-bar",
+            "series": [{
+                "series_index": 0,
+                "alpha": 0.5
+            }]
+        }),
+    );
+    let emf_out = ok_cmd(&mut session, "graph.exportEmf", json!({ "sheet_id": "g-bar" }));
+    assert!(
+        emf_out.warnings.iter().any(|w| w.contains("emf_translucent_fill_flattened")),
+        "expected emf_translucent_fill_flattened warning: {:?}",
+        emf_out.warnings
+    );
+
+    // CB-122: Adding an off-page panel emits a warning from `layout.addPanel` and from figure export.
+    let add_out = ok_cmd(
+        &mut session,
+        "layout.addPanel",
+        json!({ "sheet_id": "lay-oob", "kind": "graph", "graph_sheet_id": "g-bar", "bounds_pt": [20.0, 280.0, 200.0, 160.0] }),
+    );
+    assert!(
+        add_out.warnings.iter().any(|w| w.contains("layout_item_out_of_bounds")),
+        "layout.addPanel must warn for off-page panel: {:?}",
+        add_out.warnings
+    );
+
+    // `layout.setSpec` also warns when any panel extends beyond the page.
+    let spec_json = json!(session.document().layout_sheet(&SheetId::new("lay-oob")).unwrap().spec);
+    let set_out = ok_cmd(
+        &mut session,
+        "layout.setSpec",
+        json!({
+            "sheet_id": "lay-oob",
+            "spec": spec_json
+        }),
+    );
+    assert!(
+        set_out.warnings.iter().any(|w| w.contains("layout_item_out_of_bounds")),
+        "layout.setSpec must warn for off-page panel: {:?}",
+        set_out.warnings
+    );
+
+    // `export.png` and `export.svg` include layout out-of-bounds / preflight warnings.
+    let png_out = ok_cmd(&mut session, "export.png", json!({ "sheet_id": "lay-oob" }));
+    assert!(
+        png_out.warnings.iter().any(|w| w.contains("layout_item_out_of_bounds") || w.contains("outside canvas")),
+        "layout PNG export must include out-of-bounds/preflight warnings: {:?}",
+        png_out.warnings
+    );
+}

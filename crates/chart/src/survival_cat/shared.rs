@@ -295,7 +295,7 @@ pub(crate) fn draw_legend_entries(scene: &mut ChartScene, spec: &GraphSpec, entr
         &scaled,
         doc,
         info_id,
-        crate::scales::LegendPlacement { outside_right: true, outside_right_offset_pt: 0.0 },
+        crate::scales::LegendPlacement { outside_right: true, outside_right_offset_pt: 0.0, ..Default::default() },
         scene,
     );
 }

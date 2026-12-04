@@ -19,8 +19,8 @@ use crate::scene::{
     ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PlottedPointMeta, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint,
 };
 use crate::xy::{
-    LegendItem, SegmentedAxis, configure_plot_rect, format_point_value, primary_info_sheet_id, render_cartesian_chrome,
-    render_legend_and_annotations, stroke_with_dash,
+    LegendItem, SegmentedAxis, format_point_value, primary_info_sheet_id, render_cartesian_chrome, render_legend_and_annotations,
+    stroke_with_dash,
 };
 
 #[derive(Debug, Clone)]
@@ -388,13 +388,21 @@ pub fn compile_histogram_graph(graph: &GraphSheet, doc: &ProjectDocument, scene:
     let show_legend = graph.spec.legend.visible
         && (legend_items.len() > 1 || (legend_items.len() == 1 && hist_opt.as_ref().is_some_and(|d| d.series.iter().any(|s| s.gaussian.is_some()))));
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
-    let legend_box_w = if show_legend {
-        crate::scales::auto_legend_box_width_pt(&graph.spec.legend, legend_items.iter().map(|it| it.label.as_str()), doc, info_id)
+    let legend_reserve = if show_legend {
+        crate::scales::auto_legend_reserve(
+            &graph.spec.legend,
+            legend_items.iter().map(|it| it.label.as_str()),
+            doc,
+            info_id,
+            scene.width_pt,
+            scene.height_pt,
+            false,
+        )
     } else {
         None
     };
 
-    configure_plot_rect(graph, scene, false, 0.0, legend_box_w);
+    crate::xy::configure_plot_rect_with_legend(graph, scene, false, 0.0, legend_reserve, None);
     let r = scene.plot_rect_pt;
 
     let Some(data) = hist_opt else {

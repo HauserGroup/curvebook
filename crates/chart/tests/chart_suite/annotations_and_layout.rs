@@ -1319,3 +1319,25 @@ fn cb_062_cb_123_cb_127_missing_tab_omission_orientation_and_literal_underscores
     let texts_l = scene_texts(&sc_l);
     assert!(!texts_l.iter().any(|t| t.contains("0.3240")), "layout must not substitute summary table: {texts_l:?}");
 }
+
+#[test]
+fn cb_122_layout_out_of_bounds_emits_warning_and_preflight_issue() {
+    use curvebook_doc::{LayoutItem, LayoutSheet, LayoutSpec};
+
+    let mut lspec = LayoutSpec::default();
+    let page = lspec.page_size_pt();
+    lspec
+        .add_item(LayoutItem::TextCallout {
+            id: String::from("oob-note"),
+            markdown: String::from("Past page edge"),
+            bounds_pt: DocRectPt::new(10.0, page.height - 20.0, 120.0, 100.0),
+            font_size_pt: 10.0,
+        })
+        .unwrap();
+    let layout = LayoutSheet::new(SheetId::new("lay-oob"), "OOB Layout", lspec).unwrap();
+    let doc = ProjectDocument::default();
+    let sc = compile_layout(&layout, &doc).expect("compile OOB layout");
+    assert!(sc.warnings.iter().any(|w| w.code == "layout_item_out_of_bounds"), "expected layout_item_out_of_bounds: {:?}", sc.warnings);
+    let issues = preflight_check_scene(&sc);
+    assert!(issues.iter().any(|i| i.code == "layout_item_out_of_bounds"), "expected preflight issue: {issues:?}");
+}

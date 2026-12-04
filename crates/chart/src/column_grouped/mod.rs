@@ -29,8 +29,8 @@ use items::{render_before_after_connectors, render_single_item_oriented};
 
 use crate::scene::{ChartError, ChartScene, ChartWarning, SourceCellId};
 use crate::xy::{
-    LegendItem, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, configure_plot_rect, primary_info_sheet_id,
-    render_cartesian_chrome, render_legend_and_annotations, resolve_data_sheet, summarize_subcells,
+    LegendItem, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, primary_info_sheet_id, render_cartesian_chrome,
+    render_legend_and_annotations, resolve_data_sheet, summarize_subcells,
 };
 
 #[derive(Debug, Clone)]
@@ -133,8 +133,16 @@ pub fn compile_column_or_grouped_graph(graph: &GraphSheet, doc: &ProjectDocument
     let cld_margin_pt = if resolved_cld.is_some() { cld_reserved_top_margin_pt(&graph.spec) } else { 0.0 };
     let legend_items = primary_opt.map(|primary| build_legend_items(graph, primary)).unwrap_or_default();
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
-    let legend_box_w = crate::scales::auto_legend_box_width_pt(&graph.spec.legend, legend_items.iter().map(|it| it.label.as_str()), doc, info_id);
-    configure_plot_rect(graph, scene, has_y2, bracket_margin_pt + cld_margin_pt, legend_box_w);
+    let legend_reserve = crate::scales::auto_legend_reserve(
+        &graph.spec.legend,
+        legend_items.iter().map(|it| it.label.as_str()),
+        doc,
+        info_id,
+        scene.width_pt,
+        scene.height_pt,
+        has_y2,
+    );
+    crate::xy::configure_plot_rect_with_legend(graph, scene, has_y2, bracket_margin_pt + cld_margin_pt, legend_reserve, None);
 
     let Some(primary) = primary_opt else {
         render_empty_axes(graph, doc, scene, has_y2);
@@ -983,11 +991,19 @@ fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet) -> V
             .data_sets
             .iter()
             .enumerate()
-            .map(|(c, ds)| {
+            .filter_map(|(c, ds)| {
                 let series_spec = graph.spec.series.iter().find(|s| s.data_set_index == c);
+                if let Some(ss) = series_spec
+                    && ((!ss.show_raw_data && ss.regression_overlay.is_none()) || ss.legend_label.as_ref().is_some_and(|l| l.trim().is_empty()))
+                {
+                    return None;
+                }
                 let label = series_spec.and_then(|s| s.legend_label.clone()).unwrap_or_else(|| ds.title.clone());
+                if label.trim().is_empty() {
+                    return None;
+                }
                 let style = resolve_series_style(graph, c);
-                legend_item_from_gdo(label, &style.gdo)
+                Some(legend_item_from_gdo(label, &style.gdo))
             })
             .collect();
     }
@@ -996,10 +1012,16 @@ fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet) -> V
         .series
         .iter()
         .enumerate()
-        .map(|(idx, s)| {
+        .filter_map(|(idx, s)| {
+            if (!s.show_raw_data && s.regression_overlay.is_none()) || s.legend_label.as_ref().is_some_and(|l| l.trim().is_empty()) {
+                return None;
+            }
             let label =
                 s.legend_label.clone().or_else(|| data_set_title(&sheet.archetype, s.data_set_index)).unwrap_or_else(|| format!("Group {}", idx + 1));
-            legend_item_from_gdo(label, &s.gdo)
+            if label.trim().is_empty() {
+                return None;
+            }
+            Some(legend_item_from_gdo(label, &s.gdo))
         })
         .collect()
 }

@@ -11,7 +11,7 @@ use super::items::{BeforeAfterBounds, render_before_after_connectors_oriented, r
 use super::{ConnectorAxes, RenderedSlotBound, StackAccum, build_legend_items, collect_domain_values, extract_items, prepare_superimposed_items};
 use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PathCmd, PointPt, PositionedText, ScenePrimitive, StrokePaint, TextAnchor};
 use crate::xy::{
-    ChromeAxes, SegmentedAxis, configure_plot_rect, primary_info_sheet_id, render_cartesian_chrome_full, render_legend_and_annotations_with_offset,
+    ChromeAxes, SegmentedAxis, primary_info_sheet_id, render_cartesian_chrome_full, render_legend_and_annotations_with_offset,
 };
 
 #[derive(Debug, Clone)]
@@ -56,8 +56,16 @@ pub(super) fn compile_horizontal_column_or_grouped(
 
     let legend_items = primary_opt.map(|primary| build_legend_items(graph, primary)).unwrap_or_default();
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
-    let legend_box_w = crate::scales::auto_legend_box_width_pt(&graph.spec.legend, legend_items.iter().map(|it| it.label.as_str()), doc, info_id);
-    configure_plot_rect(graph, scene, has_y2, 0.0, legend_box_w);
+    let legend_reserve = crate::scales::auto_legend_reserve(
+        &graph.spec.legend,
+        legend_items.iter().map(|it| it.label.as_str()),
+        doc,
+        info_id,
+        scene.width_pt,
+        scene.height_pt,
+        has_y2,
+    );
+    crate::xy::configure_plot_rect_with_legend(graph, scene, has_y2, 0.0, legend_reserve, None);
     let has_y_title = !graph.spec.y_axis.title.trim().is_empty();
     let max_cat_w_pt = tick_positions.iter().map(|(_, lbl)| measure_text_pt(&RichText::plain(lbl), 8.0).width_pt).fold(0.0_f64, f64::max);
     if max_cat_w_pt > 0.0 {

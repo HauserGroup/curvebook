@@ -147,6 +147,144 @@ fn legend_box_width_for_text(max_text_w: f64) -> f64 {
     LEGEND_PAD_PT * 2.0 + LEGEND_SWATCH_W_PT + LEGEND_SWATCH_TEXT_GAP_PT + max_text_w
 }
 
+/// Reserved margin plan for an automatically placed figure legend (`CB-133`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum AutoLegendReserve {
+    RightGutter(f64),
+    BottomBand(f64),
+}
+
+struct BottomLegendPlan {
+    cols: usize,
+    col_w: f64,
+    font_size: f64,
+    row_line_h: f64,
+    wrapped_lines: Vec<Vec<String>>,
+    row_heights: Vec<f64>,
+    box_w: f64,
+    box_h: f64,
+}
+
+fn wrap_rich_plain_lines(text: &str, max_w: f64, font_size: f64) -> Vec<String> {
+    let rich = curvebook_text::RichText::plain(text);
+    if measure_text_pt(&rich, font_size).width_pt <= max_w {
+        return vec![text.to_owned()];
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.len() <= 1 {
+        return vec![text.to_owned()];
+    }
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    for w in words {
+        if cur.is_empty() {
+            cur.push_str(w);
+            continue;
+        }
+        let cand = format!("{cur} {w}");
+        if measure_text_pt(&curvebook_text::RichText::plain(&cand), font_size).width_pt <= max_w || lines.len() >= 2 {
+            cur = cand;
+        } else {
+            lines.push(cur);
+            cur = String::from(w);
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
+fn plan_bottom_legend_layout(labels: &[String], canvas_w_pt: f64, avail_h_pt: f64) -> BottomLegendPlan {
+    let n = labels.len();
+    let max_box_w = (canvas_w_pt - 16.0).max(72.0);
+    let col_gap = 8.0_f64;
+    let pad = 5.0_f64;
+    let chrome_w = LEGEND_SWATCH_W_PT + LEGEND_SWATCH_TEXT_GAP_PT;
+
+    for font_size in [7.5_f64, 6.8_f64, 6.2_f64] {
+        let line_h = font_size * 1.22;
+        let max_cols = if n >= 6 && max_box_w >= 260.0 {
+            3
+        } else if n >= 2 && max_box_w >= 160.0 {
+            2
+        } else {
+            1
+        };
+        let mut best: Option<BottomLegendPlan> = None;
+        for cols in 1..=max_cols {
+            let eff_cols = cols.min(n);
+            let col_w = ((max_box_w - pad * 2.0 - col_gap * ((eff_cols - 1) as f64)) / (eff_cols as f64)).max(44.0);
+            let max_text_w = (col_w - chrome_w).max(20.0);
+            let wrapped: Vec<Vec<String>> = labels.iter().map(|l| wrap_rich_plain_lines(l, max_text_w, font_size)).collect();
+            let rows = n.div_ceil(eff_cols);
+            let mut row_heights = Vec::with_capacity(rows);
+            for r in 0..rows {
+                let mut max_lines = 1usize;
+                for c in 0..eff_cols {
+                    let idx = r * eff_cols + c;
+                    if let Some(lines) = wrapped.get(idx) {
+                        max_lines = max_lines.max(lines.len());
+                    }
+                }
+                row_heights.push((max_lines as f64) * line_h + 2.5);
+            }
+            let total_h = pad * 2.0 + row_heights.iter().sum::<f64>();
+            let box_w = if eff_cols == 1 {
+                let actual_max = wrapped
+                    .iter()
+                    .flat_map(|ls| ls.iter())
+                    .map(|l| measure_text_pt(&curvebook_text::RichText::plain(l), font_size).width_pt)
+                    .fold(12.0_f64, f64::max);
+                (pad * 2.0 + chrome_w + actual_max).min(max_box_w)
+            } else {
+                max_box_w
+            };
+            let cand = BottomLegendPlan {
+                cols: eff_cols,
+                col_w,
+                font_size,
+                row_line_h: line_h,
+                wrapped_lines: wrapped,
+                row_heights,
+                box_w,
+                box_h: total_h,
+            };
+            let fits_h = total_h <= avail_h_pt;
+            let replace = best.as_ref().is_none_or(|prev| {
+                let prev_fits = prev.box_h <= avail_h_pt;
+                (fits_h && !prev_fits) || (fits_h == prev_fits && cand.box_h < prev.box_h)
+            });
+            if replace {
+                best = Some(cand);
+            }
+        }
+        if let Some(plan) = best
+            && (plan.box_h <= avail_h_pt || (font_size - 6.2).abs() < 1e-9)
+        {
+            return plan;
+        }
+    }
+    BottomLegendPlan {
+        cols: 1,
+        col_w: (max_box_w - 10.0).max(40.0),
+        font_size: 6.2,
+        row_line_h: 7.6,
+        wrapped_lines: labels.iter().map(|l| vec![l.clone()]).collect(),
+        row_heights: vec![10.0; n],
+        box_w: max_box_w,
+        box_h: 10.0 + (n as f64) * 10.0,
+    }
+}
+
+fn expand_nonempty_labels<'a>(labels: impl IntoIterator<Item = &'a str>, doc: &ProjectDocument, info_id: Option<&SheetId>) -> Vec<String> {
+    labels
+        .into_iter()
+        .map(|l| resolve_template_hooks_with_info(l, doc, info_id))
+        .filter(|expanded| !expanded.trim().is_empty())
+        .collect()
+}
+
 /// Measure the auto-placed legend box width (in points) for `labels` after expanding template hooks.
 /// Returns `None` if `legend` is hidden, has an explicit user `position_pt`, or `labels` is empty.
 pub(crate) fn auto_legend_box_width_pt<'a>(
@@ -158,15 +296,66 @@ pub(crate) fn auto_legend_box_width_pt<'a>(
     if !legend.visible || legend.position_pt.is_some() {
         return None;
     }
-    let mut count = 0usize;
+    let expanded = expand_nonempty_labels(labels, doc, info_id);
+    if expanded.is_empty() {
+        return None;
+    }
     let mut max_text_w = 12.0_f64;
-    for label in labels {
-        count += 1;
-        let expanded = resolve_template_hooks_with_info(label, doc, info_id);
-        let rich = parse_markup(&expanded);
+    for label in &expanded {
+        let rich = parse_markup(label);
         max_text_w = max_text_w.max(measure_text_pt(&rich, LEGEND_FONT_SIZE_PT).width_pt);
     }
-    (count > 0).then(|| legend_box_width_for_text(max_text_w))
+    Some(legend_box_width_for_text(max_text_w))
+}
+
+/// Decide whether an automatic legend fits in the right gutter or should reserve a bottom band.
+pub(crate) fn auto_legend_reserve<'a>(
+    legend: &LegendSpec,
+    labels: impl IntoIterator<Item = &'a str>,
+    doc: &ProjectDocument,
+    info_id: Option<&SheetId>,
+    canvas_w_pt: f64,
+    canvas_h_pt: f64,
+    has_y2: bool,
+) -> Option<AutoLegendReserve> {
+    if !legend.visible || legend.position_pt.is_some() {
+        return None;
+    }
+    let expanded = expand_nonempty_labels(labels, doc, info_id);
+    if expanded.is_empty() {
+        return None;
+    }
+    let mut max_text_w = 12.0_f64;
+    for label in &expanded {
+        let rich = parse_markup(label);
+        max_text_w = max_text_w.max(measure_text_pt(&rich, LEGEND_FONT_SIZE_PT).width_pt);
+    }
+    let full_w = legend_box_width_for_text(max_text_w);
+    let max_right = if has_y2 { canvas_w_pt * 0.48 } else { canvas_w_pt * 0.42 };
+    let y2_w = if has_y2 { 48.0 } else { 0.0 };
+    let max_outside_box_w = max_right - y2_w - (LEGEND_OUTSIDE_GAP_PT + LEGEND_OUTSIDE_RIGHT_BUFFER_PT);
+    let max_outside_h = (canvas_h_pt - 64.0).max(40.0);
+    let chrome_w = LEGEND_PAD_PT * 2.0 + LEGEND_SWATCH_W_PT + LEGEND_SWATCH_TEXT_GAP_PT;
+
+    if full_w <= max_outside_box_w && (LEGEND_PAD_PT * 2.0 + (expanded.len() as f64) * LEGEND_ROW_H_PT) <= max_outside_h {
+        return Some(AutoLegendReserve::RightGutter(full_w));
+    }
+    if max_outside_box_w > chrome_w + 12.0 {
+        let target_text_w = (max_outside_box_w - chrome_w - 0.5).max(12.0);
+        let scale = (target_text_w / max_text_w).clamp_or_lo(0.65, 1.0);
+        let font_size = (LEGEND_FONT_SIZE_PT * scale).max(5.5);
+        let row_h = (LEGEND_ROW_H_PT * scale).max(9.5);
+        let scaled_text_w = expanded.iter().map(|l| measure_text_pt(&parse_markup(l), font_size).width_pt).fold(12.0_f64, f64::max);
+        let scaled_w = legend_box_width_for_text(scaled_text_w);
+        let scaled_h = LEGEND_PAD_PT * 2.0 + (expanded.len() as f64) * row_h;
+        if scaled_w <= max_outside_box_w + 0.5 && scaled_h <= max_outside_h {
+            return Some(AutoLegendReserve::RightGutter(scaled_w));
+        }
+    }
+
+    let max_bottom_band = (canvas_h_pt * 0.52).max(48.0);
+    let plan = plan_bottom_legend_layout(&expanded, canvas_w_pt, max_bottom_band);
+    Some(AutoLegendReserve::BottomBand(plan.box_h + 8.0))
 }
 
 /// Placement hints for automatic figure legend layout.
@@ -174,6 +363,7 @@ pub(crate) fn auto_legend_box_width_pt<'a>(
 pub(crate) struct LegendPlacement {
     pub outside_right: bool,
     pub outside_right_offset_pt: f64,
+    pub below_axis_offset_pt: f64,
 }
 
 /// Render a figure legend from `legend` and `entries` into `scene`.
@@ -194,6 +384,10 @@ fn auto_legend_origin(scene: &ChartScene, box_w: f64, placement: LegendPlacement
     }
 }
 
+fn rects_intersect_strict(a: RectPt, b: RectPt) -> bool {
+    a.x < b.right() - 0.5 && a.right() > b.x + 0.5 && a.y < b.bottom() - 0.5 && a.bottom() > b.y + 0.5
+}
+
 pub(crate) fn render_legend_with_placement(
     legend: &LegendSpec,
     entries: &[LegendEntry],
@@ -205,39 +399,126 @@ pub(crate) fn render_legend_with_placement(
     if !legend.visible || entries.is_empty() {
         return None;
     }
-    let mut font_size = LEGEND_FONT_SIZE_PT;
-    let mut row_h = LEGEND_ROW_H_PT;
-    let swatch_w = LEGEND_SWATCH_W_PT;
-    let pad = LEGEND_PAD_PT;
-
-    let mut parsed_labels = Vec::with_capacity(entries.len());
+    let mut active_entries: Vec<(&LegendEntry, String, curvebook_text::RichText)> = Vec::with_capacity(entries.len());
     let mut max_text_w = 12.0_f64;
     for entry in entries {
         let expanded = resolve_template_hooks_with_info(&entry.label, doc, info_id);
+        if expanded.trim().is_empty() {
+            continue;
+        }
         let rich = if expanded.contains('<') || expanded.contains('\\') || expanded.contains("^{") || expanded.contains("_{") {
             parse_markup(&expanded)
         } else {
             curvebook_text::RichText::plain(&expanded)
         };
-        max_text_w = max_text_w.max(measure_text_pt(&rich, font_size).width_pt);
-        parsed_labels.push(rich);
+        max_text_w = max_text_w.max(measure_text_pt(&rich, LEGEND_FONT_SIZE_PT).width_pt);
+        active_entries.push((entry, expanded, rich));
+    }
+    if active_entries.is_empty() {
+        return None;
     }
 
+    let mut font_size = LEGEND_FONT_SIZE_PT;
+    let mut row_h = LEGEND_ROW_H_PT;
+    let swatch_w = LEGEND_SWATCH_W_PT;
+    let pad = LEGEND_PAD_PT;
     let mut box_w = legend_box_width_for_text(max_text_w);
+    let mut use_bottom_multi = false;
+
     if placement.outside_right && legend.position_pt.is_none() {
         let avail_right = scene.width_pt - (scene.plot_rect_pt.right() + placement.outside_right_offset_pt.max(0.0));
         let max_outside_box_w = avail_right - (LEGEND_OUTSIDE_GAP_PT + LEGEND_OUTSIDE_RIGHT_BUFFER_PT);
+        let avail_right_h = (scene.height_pt - scene.plot_rect_pt.y - 6.0).max(20.0);
+        let full_h = pad * 2.0 + (active_entries.len() as f64) * LEGEND_ROW_H_PT;
         let chrome_w = LEGEND_PAD_PT * 2.0 + LEGEND_SWATCH_W_PT + LEGEND_SWATCH_TEXT_GAP_PT;
-        if box_w > max_outside_box_w && max_outside_box_w > chrome_w + 12.0 {
+
+        if box_w <= max_outside_box_w + 0.5 && full_h <= avail_right_h {
+            // Fits outside-right at full size.
+        } else if max_outside_box_w > chrome_w + 12.0 {
             let target_text_w = (max_outside_box_w - chrome_w - 0.5).max(12.0);
             let scale = (target_text_w / max_text_w).clamp_or_lo(0.65, 1.0);
-            font_size = (LEGEND_FONT_SIZE_PT * scale).max(5.5);
-            row_h = (LEGEND_ROW_H_PT * scale).max(9.5);
-            max_text_w = parsed_labels.iter().map(|rich| measure_text_pt(rich, font_size).width_pt).fold(12.0_f64, f64::max);
-            box_w = legend_box_width_for_text(max_text_w);
+            let cand_font = (LEGEND_FONT_SIZE_PT * scale).max(5.5);
+            let cand_row_h = (LEGEND_ROW_H_PT * scale).max(9.5);
+            let scaled_text_w = active_entries.iter().map(|(_, _, rich)| measure_text_pt(rich, cand_font).width_pt).fold(12.0_f64, f64::max);
+            let cand_box_w = legend_box_width_for_text(scaled_text_w);
+            let cand_box_h = pad * 2.0 + (active_entries.len() as f64) * cand_row_h;
+            if cand_box_w <= max_outside_box_w + 0.5 && cand_box_h <= avail_right_h {
+                font_size = cand_font;
+                row_h = cand_row_h;
+                box_w = cand_box_w;
+            } else {
+                use_bottom_multi = true;
+            }
+        } else {
+            use_bottom_multi = true;
         }
     }
-    let box_h = pad * 2.0 + (entries.len() as f64) * row_h;
+
+    if use_bottom_multi {
+        let below_off = if placement.below_axis_offset_pt > 0.0 { placement.below_axis_offset_pt } else { 34.0 };
+        let by = (scene.plot_rect_pt.bottom() + below_off).min((scene.height_pt - 24.0).max(scene.plot_rect_pt.bottom() + 4.0));
+        let avail_h = (scene.height_pt - by - 4.0).max(20.0);
+        let plain_labels: Vec<String> = active_entries.iter().map(|(_, _, rich)| rich.plain_text()).collect();
+        let plan = plan_bottom_legend_layout(&plain_labels, scene.width_pt, avail_h);
+        let bx = ((scene.width_pt - plan.box_w) * 0.5).max(4.0);
+        let by = (scene.height_pt - plan.box_h - 4.0).max(scene.plot_rect_pt.bottom() + below_off);
+        let box_rect = RectPt::new(bx, by, plan.box_w, plan.box_h);
+
+        if legend.bordered {
+            scene.primitives.push(ScenePrimitive::Path {
+                path: Path2D::rect(box_rect),
+                fill: Some(FillPaint::solid(Rgba8::rgba(255, 255, 255, 235))),
+                stroke: Some(StrokePaint::solid(Rgba8::BLACK, 0.8)),
+                clip: None,
+            });
+        }
+        let bpad = 5.0;
+        let col_gap = 8.0;
+        let mut cur_y = by + bpad;
+        for (row_idx, &row_ht) in plan.row_heights.iter().enumerate() {
+            for col_idx in 0..plan.cols {
+                let idx = row_idx * plan.cols + col_idx;
+                let Some((entry, _, _)) = active_entries.get(idx) else { continue };
+                let Some(lines) = plan.wrapped_lines.get(idx) else { continue };
+                let sx0 = bx + bpad + (col_idx as f64) * (plan.col_w + col_gap);
+                let row_cy = cur_y + row_ht * 0.5;
+                emit_legend_swatch(entry, sx0, row_cy, swatch_w, scene);
+                let line_block_top = row_cy - ((lines.len() as f64) * plan.row_line_h) * 0.5 + plan.font_size * 0.85;
+                for (li, line_text) in lines.iter().enumerate() {
+                    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+                        rich: curvebook_text::RichText::plain(line_text),
+                        anchor_pt: PointPt::new(sx0 + swatch_w + LEGEND_SWATCH_TEXT_GAP_PT, line_block_top + (li as f64) * plan.row_line_h),
+                        anchor: TextAnchor::Start,
+                        font_size_pt: plan.font_size,
+                        rotation_deg: 0.0,
+                        color: Rgba8::BLACK,
+                    }));
+                }
+            }
+            cur_y += row_ht;
+        }
+        if plan.font_size < LEGEND_FONT_SIZE_PT - 0.1 {
+            scene.warnings.push(ChartWarning::new(
+                "legend_text_shrunk",
+                format!("legend text scaled to {:.1} pt to fit canvas layout", plan.font_size),
+            ));
+        }
+        if rects_intersect_strict(box_rect, scene.plot_rect_pt) {
+            scene.warnings.push(ChartWarning::new(
+                "legend_overlaps_plot",
+                "legend box overlaps plot area because canvas height cannot fit below-axis legend",
+            ));
+        }
+        if box_rect.right() > scene.width_pt + 0.5 || box_rect.bottom() > scene.height_pt + 0.5 {
+            scene.warnings.push(ChartWarning::new(
+                "legend_layout_overflow",
+                format!("legend box ({:.1}x{:.1} pt) extends outside canvas ({:.1}x{:.1} pt)", box_rect.right(), box_rect.bottom(), scene.width_pt, scene.height_pt),
+            ));
+        }
+        return Some(box_rect);
+    }
+
+    let box_h = pad * 2.0 + (active_entries.len() as f64) * row_h;
     let (bx, by) = match legend.position_pt {
         Some((px, py)) if px.is_finite() && py.is_finite() => (px, py),
         Some((px, py)) => {
@@ -260,7 +541,7 @@ pub(crate) fn render_legend_with_placement(
         });
     }
 
-    for (idx, (entry, rich)) in entries.iter().zip(parsed_labels).enumerate() {
+    for (idx, (entry, _, rich)) in active_entries.into_iter().enumerate() {
         let row_cy = by + pad + ((idx as f64) + 0.5) * row_h;
         let sx0 = bx + pad;
         emit_legend_swatch(entry, sx0, row_cy, swatch_w, scene);
@@ -272,6 +553,24 @@ pub(crate) fn render_legend_with_placement(
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
         }));
+    }
+    if font_size < LEGEND_FONT_SIZE_PT - 0.1 {
+        scene.warnings.push(ChartWarning::new(
+            "legend_text_shrunk",
+            format!("legend text scaled to {font_size:.1} pt to fit right gutter"),
+        ));
+    }
+    if legend.position_pt.is_none() && rects_intersect_strict(box_rect, scene.plot_rect_pt) {
+        scene.warnings.push(ChartWarning::new(
+            "legend_overlaps_plot",
+            "legend box overlaps plot area",
+        ));
+    }
+    if box_rect.right() > scene.width_pt + 0.5 || box_rect.bottom() > scene.height_pt + 0.5 {
+        scene.warnings.push(ChartWarning::new(
+            "legend_layout_overflow",
+            format!("legend box ({:.1}x{:.1} pt) extends outside canvas", box_rect.right(), box_rect.bottom()),
+        ));
     }
     Some(box_rect)
 }
