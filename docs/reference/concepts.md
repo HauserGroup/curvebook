@@ -2,7 +2,7 @@
 
 <!-- Audience: Tier 2 Technical Reference (explanation) — exhaustive project schemas, limits, and reactive lifecycle rules belong here; link to Tier 1 guides (desktop-gui.md or get-started.md) for scientist walkthroughs. -->
 
-This technical reference describes how a CurveBook project is structured and how large it can grow. It also covers the dependency graph that keeps results up to date, non-destructive exclusions, the limits on undo history and checkpoints, and the analysis settings saved with each result. For a hands-on start, try the [first curve-fit tutorial](desktop-gui.md) or [Get started & installation](get-started.md).
+This guide explains how a CurveBook project is structured, how its dependency graph keeps results reproducible, and why exclusions, checkpoints, formatting, and saved settings behave the way they do. For a hands-on start, try the [first curve-fit tutorial](desktop-gui.md) or [Get started & installation](get-started.md).
 
 A CurveBook project holds an entire statistical and graphing study, and the same inputs always produce the same results. The project's five workspace sections are linked through a directed acyclic graph (DAG) of dependencies, which tells CurveBook what to recalculate after a change. Non-destructive exclusions, limited undo/redo, and explicit schema versions protect your study at every step.
 
@@ -10,22 +10,9 @@ A CurveBook project holds an entire statistical and graphing study, and the same
 
 ## Projects, identifiers and document limits {#projects-identifiers-and-limits}
 
-A project contains a title, workspace metadata, optional checkpoints, and an ordered set of typed sheets. Every sheet has a unique sheet ID, which must not be blank or whitespace, and a display title that you can edit.
+A project contains a title, workspace metadata, optional checkpoints, and an ordered set of typed sheets. Every sheet carries a stable non-blank ID (`sheet_id`) so downstream analyses and graphs stay linked even when you edit a sheet's display title.
 
-CurveBook enforces these structural limits both while you edit and when it validates an archive:
-
-| Limit | Value | Scope |
-|---|---:|---|
-| Document schema version | 11 | Current version of the project JSON schema |
-| Sheets per project | 500 | Total sheets across all five navigator sections |
-| Rows per table | 1,000,000 | Maximum rows in one data table |
-| Datasets per table | 1,024 | Maximum dataset, group, or variable columns |
-| Replicate subcolumns | 512 | Maximum replicate subcolumns per dataset |
-| Cells per table | 30,000,000 | Total dense cells (rows × columns × subcolumns) |
-| Cells per project | 50,000,000 | Total cells across all data tables |
-| Title length | 4,096 bytes | Maximum UTF-8 length of a project or sheet title |
-| Sheet ID length | 256 bytes | Maximum UTF-8 length of a sheet ID |
-| Named checkpoints | 32 (64 on open) | Limit for creating checkpoints vs. the ceiling when validating an archive (see [Named in-file checkpoints](#named-checkpoints)) |
+CurveBook enforces explicit size ceilings both while editing and when validating an archive (currently document schema version `11`): up to 500 sheets, 1,000,000 rows, 1,024 columns, and 512 replicate subcolumns per table, with project-wide budgets of 30,000,000 cells per table and 50,000,000 cells across a project so desktop sessions and exports remain bounded. Exact schema field constraints and archive limits live in [Files, import and export](files.md) and [`document.schema.json`](../schemas/document.schema.json).
 
 ---
 
@@ -86,7 +73,7 @@ Data table (raw observations) ├──► Formulas (= Calculated Variables)
 Every numeric or text cell stores its `excluded` flag separately from its value. Marking a cell as excluded has four effects:
 
 1. **The raw value is kept.** The value stays intact in memory, in `.curvebook` archives, and in `.curvebook.d/` CSV files. When `parse_asterisk_exclusions` is active, CSV exports write excluded numbers with a trailing `*` (for example, `12.4*`).
-2. **Calculations skip the value.** Descriptive summaries, statistical tests, curve fits, transforms, plotted points, error bars, and selection [Quick Statistics](qol.md#quick-statistics) all leave out the observation.
+2. **Calculations skip the value.** Descriptive summaries, statistical tests, curve fits, transforms, plotted points, error bars, and selection [Quick Statistics](using-the-app.md#quick-statistics) all leave out the observation.
 3. **Formulas treat it as missing.** Excluded cells propagate as missing values in [`=` Calculated Variables](tables.md#calculated-variables).
 4. **An audit trail is optional.** With `table.excludeCellsWithReason` and `table.exclusionAuditReport`, you can record structured audit notes holding the cell coordinate, `reason_tag`, `note`, and `timestamp_utc`. Audit notes never affect numerical calculations.
 

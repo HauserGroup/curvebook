@@ -51,64 +51,13 @@ gh attestation verify <downloaded-file> \
 
 ---
 
-## Verifying downloads step by step {#verify-download-steps}
+### Download verification and what a passing check means {#verification-meaning}
 
-These steps check that an installer from [CurveBook Releases](https://github.com/HauserGroup/curvebook/releases) is complete and was built by CurveBook's own release workflow. For a plain-language overview, see [Install CurveBook](get-started.md#verifying-downloads).
+Step-by-step commands to check `SHA256SUMS.txt` and `gh attestation verify` against downloaded packages live in [Verifying downloads step by step](troubleshooting.md#verify-download-steps). A passing check establishes three distinct guarantees:
 
-Download your installer and `SHA256SUMS.txt` from the same release into one folder. There are two checks:
-
-- **Checksums** confirm that your file was not corrupted during download.
-- **Build provenance** confirms that GitHub Actions built `SHA256SUMS.txt` and each package from CurveBook's repository. This check needs the [GitHub CLI](https://cli.github.com/), signed in with `gh auth login`.
-
-1. **Verify the build provenance of `SHA256SUMS.txt`:**
-
-```sh
-gh attestation verify SHA256SUMS.txt \
-  --repo HauserGroup/curvebook \
-  --signer-workflow HauserGroup/curvebook/.github/workflows/release.yml
-```
-
-   For a tagged release, also pin the tag by adding `--source-ref refs/tags/v<version>`. Always keep `--signer-workflow` in the command.
-
-2. **Check your file's SHA-256 hash against `SHA256SUMS.txt`:**
-
-   - **macOS** (prints **OK** next to the matching file):
-
-     ```sh
-     shasum -a 256 --check --ignore-missing SHA256SUMS.txt
-     ```
-
-   - **Linux** (prints **OK** next to the matching file):
-
-     ```sh
-     sha256sum --check --ignore-missing SHA256SUMS.txt
-     ```
-
-   - **FreeBSD** (finishes without error on a match and reports any mismatch):
-
-     ```sh
-     f=curvebook-<version>-freebsd-x86_64.tar.gz
-     sha256 -c "$(awk -v f="$f" '$2 == f { print $1 }' SHA256SUMS.txt)" "$f"
-     ```
-
-   - **Windows PowerShell** (prints **True** on a match; change the filename for ARM64 if needed):
-
-     ```powershell
-     $f = "curvebook-<version>-windows-x64.msi"
-     $expected = (Select-String -Path SHA256SUMS.txt -SimpleMatch "  $f").Line.Split(" ")[0]
-     (Get-FileHash $f -Algorithm SHA256).Hash -eq $expected.ToUpper()
-     ```
-
-You can also run `gh attestation verify` directly on any downloaded installer. For CycloneDX SBOM attestation commands and other release security details, see [Privacy and Security](#pages-and-releases).
-
-> [!NOTE]
-> Linux AppImages and FreeBSD archives use public Sigstore build attestations, not separate GPG or Minisign signature files.
-
-### What a passing check means {#verification-meaning}
-
-- Your file's hash matches an attestation signed by CurveBook's release workflow.
-- The attestation records the exact commit and tag that the release was built from.
-- Build provenance is not the same as operating-system code signing. Beta macOS installers are signed and notarized, but Beta Windows installers are not signed.
+- Your file's SHA-256 hash matches an attestation signed by CurveBook's release workflow, confirming the download was not corrupted or altered in transit.
+- The attestation records the exact commit and tag that the release was built from (Linux AppImages and FreeBSD archives use Sigstore build provenance attestations rather than separate GPG or Minisign signatures).
+- Build provenance is separate from operating-system code signing: Beta macOS installers are Developer ID signed and notarized, whereas Beta Windows `.msi` installers remain unsigned.
 
 ### If a check fails {#verification-fails}
 

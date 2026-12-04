@@ -534,9 +534,12 @@ fn check_registry_coverage(facts: &BTreeMap<String, PageFacts>, site: &Generated
         if !tables.ids.contains(&reg_id) {
             return Err(format!("missing analysis kind anchor `#{reg_id}` in `registry/tables.html`"));
         }
-        if az_set.contains(format!("analyses.html#{doc_id}").as_str()) {
-            if !facts.get("analyses.html").is_some_and(|a| a.ids.contains(&doc_id)) {
-                return Err(format!("missing analysis kind anchor `#{doc_id}` in `analyses.html`"));
+        if let Some(target) =
+            az_set.iter().find(|h| (h.starts_with("analyses.html#") || h.starts_with("analyses/")) && h.ends_with(&format!("#{doc_id}")))
+        {
+            let (page, _) = target.split_once('#').ok_or("invalid analysis AZ link")?;
+            if !facts.get(page).is_some_and(|a| a.ids.contains(&doc_id)) {
+                return Err(format!("missing analysis kind anchor `#{doc_id}` in `{page}`"));
             }
         } else if !az_set.contains(format!("registry/tables.html#{reg_id}").as_str()) {
             return Err(format!("missing analysis kind entry for `{slug}` in `az-index.html`"));
@@ -670,16 +673,24 @@ pub fn check_manual_snapshots(root: &Path, manual_dir: &Path) -> Result<(), Stri
     if !has_latest && snapshots.is_empty() {
         return Err(format!("manual build directory `{}` contains neither `latest/` nor `v<major>.<minor>/manifest.json`", manual_dir.display()));
     }
+    let mut newest_snap_info: Option<(String, String, BTreeMap<String, Vec<u8>>)> = None;
     for (_, snap) in &snapshots {
-        check_snapshot_manifest(root, &manual_dir.join(snap).join("manifest.json"))?;
-        audit_snapshot_dir_on_disk(root, &manual_dir.join(snap), snap)?;
+        let manifest = check_snapshot_manifest(root, &manual_dir.join(snap).join("manifest.json"))?;
+        let bytes = audit_snapshot_dir_on_disk(root, &manual_dir.join(snap), snap)?;
+        newest_snap_info = Some((snap.clone(), manifest, bytes));
     }
     let expected_latest_href = if has_latest {
         if !is_real_dir(&latest_dir) {
             return Err(format!("{}: `latest/` must be a regular non-symlink directory", latest_dir.display()));
         }
-        check_snapshot_manifest(root, &latest_dir.join("manifest.json"))?;
-        audit_snapshot_dir_on_disk(root, &latest_dir, "latest")?;
+        let latest_manifest = check_snapshot_manifest(root, &latest_dir.join("manifest.json"))?;
+        let latest_bytes = audit_snapshot_dir_on_disk(root, &latest_dir, "latest")?;
+        if let Some((newest_name, newest_manifest, newest_bytes)) = &newest_snap_info
+            && latest_manifest == *newest_manifest
+            && latest_bytes != *newest_bytes
+        {
+            return Err(format!("snapshot `latest/` does not match `{newest_name}/` despite identical manifest.json"));
+        }
         String::from("latest/index.html")
     } else {
         let newest_dir = snapshots.last().map(|(_, name)| name.as_str()).unwrap_or("latest");
@@ -926,8 +937,14 @@ pub fn check_guide_readability(root: &Path) -> Result<(), String> {
 
 fn check_audience_banner(repo_path: &str, raw: &str, is_tier1: bool, violations: &mut Vec<String>) {
     let expected = if is_tier1 { "<!-- Audience: Tier 1" } else { "<!-- Audience: Tier 2" };
-    if !raw.lines().take(35).any(|line| line.trim().starts_with(expected)) {
+    let Some(line) = raw.lines().take(35).find(|line| line.trim().starts_with(expected)) else {
         violations.push(format!("{repo_path}: missing `{expected} ... -->` audience banner near top of file (expected within first 35 lines)"));
+        return;
+    };
+    if !["(tutorial)", "(how-to)", "(reference)", "(explanation)"].iter().any(|t| line.contains(t)) {
+        violations.push(format!(
+            "{repo_path}: audience banner `{expected} ... -->` must declare page type `(tutorial)`, `(how-to)`, `(reference)`, or `(explanation)`"
+        ));
     }
 }
 
@@ -1422,40 +1439,42 @@ mod tests {
         assert_eq!(compute_html_readability_stats("<main><p>Ok.</p>R12.8").4.as_deref(), Some("R12.8"));
         let mut tier_v = Vec::new();
         enforce_tier1_ceilings("docs/open-pzfx-files.html", Some(1200), 25.0, 12.0, 1, "docs/pzfx-format-specification.html", &mut tier_v);
-        check_audience_banner("docs/a.md", "# Title\n\n<!-- Audience: Tier 1 Scientist Guide -->\n", true, &mut tier_v);
+        check_audience_banner("docs/a.md", "# Title\n\n<!-- Audience: Tier 1 Scientist Guide (tutorial) -->\n", true, &mut tier_v);
         check_audience_banner("docs/b.md", "# Title\n\nNo banner\n", false, &mut tier_v);
+        check_audience_banner("docs/c.md", "# Title\n\n<!-- Audience: Tier 1 Scientist Guide -->\n", true, &mut tier_v);
         assert!(
-            tier_v.len() == 2
+            tier_v.len() == 3
                 && tier_v[0].contains("Tier 1 scientist guide")
                 && tier_v[0].contains("pzfx-format-specification.html")
                 && tier_v[1].contains("<!-- Audience: Tier 2")
+                && tier_v[2].contains("must declare page type")
         );
 
         let t2 = TestDir::new("docs-tier2-repo-paths");
         t2.write(
             "docs/reference/analyses.md",
-            "# Analyses\n\n<!-- Audience: Tier 2 Technical Reference -->\n\nSafe `subcrates/demo` and `web-apps/demo` prose describing statistical computation details cleanly for scientists.\n",
+            "# Analyses\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\nSafe `subcrates/demo` and `web-apps/demo` prose describing statistical computation details cleanly for scientists.\n",
         );
         t2.write(
             "docs/privacy.html",
-            "<!doctype html>\n<!-- Audience: Tier 2 Technical Reference -->\n<html lang=\"en\"><body><main><p>Safe desktop-apps/demo text describing privacy handling clearly.</p></main></body></html>\n",
+            "<!doctype html>\n<!-- Audience: Tier 2 Technical Reference (explanation) -->\n<html lang=\"en\"><body><main><p>Safe desktop-apps/demo text describing privacy handling clearly.</p></main></body></html>\n",
         );
         assert!(super::check_guide_readability(t2.path()).is_ok());
 
         t2.write(
             "docs/reference/analyses.md",
-            "# Analyses\n\n<!-- Audience: Tier 2 Technical Reference -->\n\nOracles live in `crates/stats/tests/reference/r23_stats_oracles.json`.\n",
+            "# Analyses\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\nOracles live in `crates/stats/tests/reference/r23_stats_oracles.json`.\n",
         );
         let err_md = super::check_guide_readability(t2.path()).unwrap_err();
         assert!(err_md.contains("Tier 2 user reference contains repo-internal path `crates/`"), "{err_md}");
 
         t2.write(
             "docs/reference/analyses.md",
-            "# Analyses\n\n<!-- Audience: Tier 2 Technical Reference -->\n\nClean technical reference paragraph explaining curve fitting calculations clearly.\n",
+            "# Analyses\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\nClean technical reference paragraph explaining curve fitting calculations clearly.\n",
         );
         t2.write(
             "docs/privacy.html",
-            "<!doctype html>\n<!-- Audience: Tier 2 Technical Reference -->\n<html lang=\"en\"><body><main><p>See apps/curvebook/src/main.</p></main></body></html>\n",
+            "<!doctype html>\n<!-- Audience: Tier 2 Technical Reference (explanation) -->\n<html lang=\"en\"><body><main><p>See apps/curvebook/src/main.</p></main></body></html>\n",
         );
         let err_html = super::check_guide_readability(t2.path()).unwrap_err();
         assert!(err_html.contains("Tier 2 user reference contains repo-internal path `apps/`"), "{err_html}");

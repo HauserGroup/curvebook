@@ -239,11 +239,12 @@ Supply well assignments with either `template` / `roles` or `label_grid` / `layo
   - On Column targets, wells that match `positive_control_labels` are pooled into one `"Positive Control"` column.
   - When `subtract_blank_mean` is `false`, blank wells appear as a `"Blank"` column.
   - To keep separate named reference arms for multiple comparisons (such as vehicle and agonist controls for Dunnett's test), assign them as regular treatment groups. Then apply the non-destructive **Remove Baseline** or **Normalize** (control column mean) transform.
+- **Interactive Plate Map Editor (`File › Import › Plate Map Editor…`):** Provides a colour-coded 8×12 (96-well) or 16×24 (384-well) grid where you can drag to select wells, assign a role, group, or constant $X$, fill a linear or multiplicative concentration ladder with **Fill Dilution Series**, paste a grid, or load one from a sheet.
 - **Versioned `.cbplate` files:** Reusable layouts are saved and loaded as single-extension `.cbplate` files in UTF-8 JSON (`format_version = 1`). Writes are atomic, and CurveBook refuses to overwrite a file saved in a newer format version (see [`plate-map.schema.json`](../schemas/plate-map.schema.json) and [Persisted File Formats](../file-formats.md)).
 
 ### Well origins and `well_cell_map` {#plate-well-origins}
 
-For every cell in a Column, XY, Grouped, or Multiple Variables output, `table.importPlateMap` records which well it came from, mapping `(row, col, subcol)` to a well ID. The command also returns the ordered `well_cell_map` in its response. These well origins behave as follows:
+For every cell in a Column, XY, Grouped, or Multiple Variables output, `table.importPlateMap` records which well it came from, mapping `(row, col, subcol)` to a well ID. Hovering over or selecting a mapped cell in the desktop grid shows `Source well: <well>` (for example, `Source well: G12`), and the command also returns the ordered `well_cell_map` in its response. These well origins behave as follows:
 
 - **Preserved:** Well origins stay intact through `table.excludeCells` and `table.excludeCellsWithReason`, so you can still see each well ID during outlier and QC audits. They are saved inside `.curvebook` archives (schema v8 and later).
 - **Shifted and remapped:** Well origins shift automatically when rows are inserted. They are remapped one-to-one by operations that keep cell coordinates: `table.convertArchetype`, transpose, select-and-transform subsets of rows or columns, random sampling, keeping every Nth row, math transforms, normalization, and baseline removal.

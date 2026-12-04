@@ -26,6 +26,10 @@ CurveBook organizes each open project into one window with collapsible panes who
 
 To return pane visibility and widths to their defaults (Navigator open, Family collapsed), choose **View › Reset Workspace**.
 
+### Selection quick statistics {#quick-statistics}
+
+When you select a single cell or a rectangular range in any data table, the bottom status bar computes live summary statistics over the active finite numeric values without modifying the source table: `selected_cells`, `n`, `excluded`, `sum`, `mean`, `median`, `min`, `max`, plus sample `sd` ($n - 1$ denominator) and `sem` ($\text{SD}/\sqrt{n}$), which are omitted when $n < 2$. Excluded, blank, text, and non-finite cells are left out of `n` and all moments.
+
 ### Split Data + Graph Workspace {#split-workspace}
 
 Choose **View › Split Workspace** (`Cmd/Ctrl+\`) to view a data table or result sheet side by side with a linked graph. Edits and cell exclusions (`Cmd/Ctrl+E`) recompute curves, error bars, and bands live. Clicking a plotted point highlights its source cell in the grid, and selecting a cell highlights the matching point on the graph.
@@ -125,7 +129,7 @@ Use the table below to find where each capability documented in the scientific r
 | **Multi-panel page layouts** | **Insert › New Page Layout** or **Graph › Layout › Page Layout Composer**; choose page width presets (**Graph › Canvas Preset**), align axes (**Graph › Layout › Align Plot Origins**), match scales (**Graph › Layout › Equalize Scaling…**), add images (**Insert › Insert Image on Layout…**), and audit print readiness (**Graph › Publication Preflight**). | [Page layouts](graphs.md#page-layouts) |
 | **Importing files & plate maps** | **File › Open…**, **File › Import › Import Data…** (`Cmd/Ctrl+Alt+I` for `.xlsx`, `.csv`, `.tsv`), **File › Import › Import .pzfx files…**, **File › Import › Import .prism files…**, **File › Import › Plate Map Editor…**, or drag files directly onto the window. Review notes in **File › Import › Import Warnings**. | [Files, import and export](files.md) |
 | **Exporting figures, data & results** | **File › Export › Figure…** (SVG, PDF, EMF, PNG, TIFF), **Edit › Copy** (`Cmd/Ctrl+C`) for slide-ready figure bundles, **File › Print…** (`Cmd/Ctrl+P`), **File › Export › Data Table (CSV)…**, **File › Export › All Data Tables (CSV)…**, **File › Export › Results (CSV)…**, **File › Export › Results (JSON)…**, **File › Export › .pzfx file…**, and **File › Export › .prism file…**. | [Files, import and export](files.md) and [Export capabilities](graphs.md#export-capabilities) |
-| **Calculators & everyday tools** | **Quick Statistics** bar at the bottom of the grid, **Command Palette** (`Cmd/Ctrl+K`), **Data › Clone Analysis Pipeline…**, **Edit › Exclusions › Exclude with Reason…** (`Cmd/Ctrl+Shift+E`), and **Edit › Exclusions › Exclusion Audit Report**. | [Calculators and everyday tools](qol.md) |
+| **Productivity & audit tools** | **Quick Statistics** bar at the bottom of the grid, **Command Palette** (`Cmd/Ctrl+K`), **Data › Clone Analysis Pipeline…**, **Edit › Exclusions › Exclude with Reason…** (`Cmd/Ctrl+Shift+E`), and **Edit › Exclusions › Exclusion Audit Report**. | [Selection quick statistics](#quick-statistics) and [Cell exclusions](concepts.md#cell-exclusions) |
 
 ![CurveBook light theme split workspace showing multi-tab One-Way ANOVA multiple comparisons, Interpret inspector assumption checks, and linked Column graph with Compact Letter Display and significance brackets](../images/workspace-anova-results.png)
 

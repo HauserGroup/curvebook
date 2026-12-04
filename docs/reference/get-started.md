@@ -73,7 +73,7 @@ The [desktop app overview](desktop-gui.md) shows the rest of the workspace.
 
 ## Checking your download (optional) {#verifying-downloads}
 
-Each release includes a list of checksums. With it, you can confirm that your file downloaded completely and really came from CurveBook. This is most useful on Windows while the installer is unsigned. The [step-by-step commands](privacy-security.md#verify-download-steps) take a few minutes.
+Each release includes a list of checksums. With it, you can confirm that your file downloaded completely and really came from CurveBook. This is most useful on Windows while the installer is unsigned. The [step-by-step commands](troubleshooting.md#verify-download-steps) take a few minutes.
 
 If a check fails, do not install the file. Download it again, and [report the problem](privacy-security.md#security-reporting) if it keeps failing.
 

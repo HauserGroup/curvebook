@@ -1,6 +1,6 @@
 # Using CurveBook with your AI assistant
 
-<!-- Audience: Tier 1 Scientist Guide (tutorial) — keep sentences short and plain; put full MCP tool schemas, flags, and protocol details in docs/reference/automation/mcp.md. -->
+<!-- Audience: Tier 1 Scientist Guide (how-to) — keep sentences short and plain; put full MCP tool schemas, flags, and protocol details in docs/reference/automation/mcp.md. -->
 
 Connect CurveBook to your AI assistant to run analyses, fit curves, and make graphs in plain English. CurveBook runs offline on your computer and saves standard `.curvebook` files you can open in the [desktop app](reference/desktop-gui.md).
 
@@ -16,19 +16,9 @@ Download the `.mcpb` bundle for your computer from the [CurveBook Releases](http
 2. Choose the folder where you keep your research data when prompted.
 3. Start a new chat and try the prompt below.
 
-### Or ask your AI assistant to set it up
+### Other MCP apps
 
-First, [install CurveBook](reference/get-started.md). Then open your desktop AI app and say:
-
-> "Hey Claude, set up curvebook as an MCP server"
-
-or:
-
-> "Hey ChatGPT, set up curvebook for MCP"
-
-If it asks for a folder, give it the folder where you keep your data. Restart your AI app when it finishes.
-
-Need to set it up by hand (Cursor, Windsurf, VS Code, or ChatGPT/Codex)? Jump to [Manual setup](#manual-setup).
+First, [install CurveBook](reference/get-started.md). Then follow [Manual setup](#manual-setup) below to add CurveBook to Claude Desktop (`mcp.json`), Cursor, Windsurf, or ChatGPT and Codex.
 
 ---
 

@@ -16,7 +16,7 @@ Find the heading that matches what you see. Each entry names the likely cause an
 
 **Fix:**
 
-1. Verify the file's checksum and build attestation ([Verifying downloads](privacy-security.md#verify-download-steps)).
+1. Verify the file's checksum and build attestation ([Verifying downloads step by step](#verify-download-steps)).
 2. Move **CurveBook.app** into `/Applications`.
 
 ### Terminal reports `command not found` for `curvebook-cli` on macOS {#macos-cli-path}
@@ -31,7 +31,7 @@ Find the heading that matches what you see. Each entry names the likely cause an
 
 **Fix:**
 
-1. Verify the installer against `SHA256SUMS.txt` and with `gh attestation verify` ([Verifying downloads](privacy-security.md#verify-download-steps)).
+1. Verify the installer against `SHA256SUMS.txt` and with `gh attestation verify` ([Verifying downloads step by step](#verify-download-steps)).
 2. Click **More info**, then **Run anyway**.
 
 ### Smart App Control blocks the installer {#windows-smart-app-control}
@@ -45,6 +45,53 @@ Find the heading that matches what you see. Each entry names the likely cause an
 **Cause:** You cannot mix a per-user install with a machine-wide (`ALLUSERS=1`) install.
 
 **Fix:** Uninstall the existing copy before you switch scopes ([Windows install scopes](automation/cli.md#install-locations)).
+
+### Verifying downloads step by step {#verify-download-steps}
+
+These steps check that an installer from [CurveBook Releases](https://github.com/HauserGroup/curvebook/releases) is complete and was built by CurveBook's release workflow. For what these attestations guarantee, see [Privacy, licences and security](privacy-security.md#verification-meaning).
+
+Download your installer and `SHA256SUMS.txt` from the same release into one folder:
+
+1. **Verify the build provenance of `SHA256SUMS.txt`:** Needs the [GitHub CLI](https://cli.github.com/) signed in with `gh auth login`.
+
+   ```sh
+   gh attestation verify SHA256SUMS.txt \
+     --repo HauserGroup/curvebook \
+     --signer-workflow HauserGroup/curvebook/.github/workflows/release.yml
+   ```
+
+   For a tagged release, also pin the tag by adding `--source-ref refs/tags/v<version>`. Always keep `--signer-workflow` in the command.
+
+2. **Check your file's SHA-256 hash against `SHA256SUMS.txt`:**
+
+   - **macOS** (prints **OK** next to the matching file):
+
+     ```sh
+     shasum -a 256 --check --ignore-missing SHA256SUMS.txt
+     ```
+
+   - **Linux** (prints **OK** next to the matching file):
+
+     ```sh
+     sha256sum --check --ignore-missing SHA256SUMS.txt
+     ```
+
+   - **FreeBSD** (finishes without error on a match and reports any mismatch):
+
+     ```sh
+     f=curvebook-<version>-freebsd-x86_64.tar.gz
+     sha256 -c "$(awk -v f="$f" '$2 == f { print $1 }' SHA256SUMS.txt)" "$f"
+     ```
+
+   - **Windows PowerShell** (prints **True** on a match; change the filename for ARM64 if needed):
+
+     ```powershell
+     $f = "curvebook-<version>-windows-x64.msi"
+     $expected = (Select-String -Path SHA256SUMS.txt -SimpleMatch "  $f").Line.Split(" ")[0]
+     (Get-FileHash $f -Algorithm SHA256).Hash -eq $expected.ToUpper()
+     ```
+
+   You can also run `gh attestation verify` directly on any downloaded installer. If a check fails, delete the file, download a fresh copy, and follow [If a check fails](privacy-security.md#verification-fails).
 
 ### The AppImage fails with a FUSE error {#linux-fuse}
 
