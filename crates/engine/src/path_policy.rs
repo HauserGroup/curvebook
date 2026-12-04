@@ -174,7 +174,13 @@ impl ExternalPathPolicy {
         if let LinkSource::ExternalDelimitedFile { path, .. } = source {
             validate_raw_path(path, "external link")?;
             match self {
-                Self::Unconstrained => {}
+                Self::Unconstrained => {
+                    let p = Path::new(path.as_str());
+                    if !p.is_absolute() {
+                        let abs = absolutize_unconstrained_path(path)?;
+                        *path = abs.to_string_lossy().into_owned();
+                    }
+                }
                 Self::RejectExternal => return Err(reject_external_err(path)),
                 Self::Workdir(guard) => {
                     let resolved = guard.resolve(path)?;
@@ -270,6 +276,22 @@ impl ExternalPathPolicy {
             Self::RejectExternal => Err(reject_external_err(raw_path)),
         }
     }
+}
+
+fn absolutize_unconstrained_path(raw_path: &str) -> Result<PathBuf, EngineError> {
+    let p = Path::new(raw_path);
+    if p.is_absolute() {
+        return Ok(p.to_path_buf());
+    }
+    let cwd = std::env::current_dir().map_err(|err| {
+        EngineError::with_code(ErrorCode::IoError, format!("failed resolving current working directory for `{raw_path}`: {err}"))
+    })?;
+    let joined = cwd.join(p);
+    if let Ok(canon) = fs::canonicalize(&joined) {
+        return Ok(canon);
+    }
+    std::path::absolute(&joined)
+        .map_err(|err| EngineError::with_code(ErrorCode::IoError, format!("failed normalizing external link path `{raw_path}`: {err}")))
 }
 
 fn validate_raw_path(raw_path: &str, label: &str) -> Result<(), EngineError> {

@@ -2147,3 +2147,60 @@ fn internal_link_propagates_filtered_and_transposed_source_titles() {
     let TableArchetype::Column(ref tx1) = ds(&s, "dst-tx").archetype else { panic!("expected Column") };
     assert_eq!(tx1.data_sets[0].title, "SampleKeep");
 }
+
+#[test]
+fn extract_result_tab_refresh_preserves_manual_labels_and_blocks_formula_rebind() {
+    // 1. Column target: manual column & row labels outside linked footprint survive upstream refresh.
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "src", "kind": "column", "cols": 1, "rows": 3 }));
+    ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "src", "titles": ["Value"] }));
+    ok_cmd(
+        &mut s,
+        "table.setCells",
+        json!({ "sheet_id": "src", "edits": [{ "row": 0, "col": 0, "value": 10.0 }, { "row": 1, "col": 0, "value": 20.0 }, { "row": 2, "col": 0, "value": 30.0 }] }),
+    );
+    ok_cmd(&mut s, "analysis.run", json!({ "sheet_id": "res-desc", "source_sheet_id": "src", "kind": "descriptive_stats" }));
+    let ext = ok_cmd(
+        &mut s,
+        "sheet.extractResultTab",
+        json!({ "result_sheet_id": "res-desc", "tab_id": "desc-summary", "sheet_id": "ext-col", "archetype": "column" }),
+    );
+    assert_eq!(ext.payload["sheet_id"], "ext-col");
+
+    let ext_rows = ds(&s, "ext-col").archetype.row_count();
+    ok_cmd(&mut s, "table.paste", json!({ "sheet_id": "ext-col", "text": "999\n", "start_row": ext_rows, "start_col": 1 }));
+    ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "ext-col", "col": 1, "title": "ManualCol" }));
+    let mut row_titles: Vec<String> = match &ds(&s, "ext-col").archetype {
+        TableArchetype::Column(c) => c.row_titles.clone(),
+        _ => panic!("expected Column"),
+    };
+    if let Some(last) = row_titles.last_mut() {
+        *last = String::from("ManualRow");
+    }
+    ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "ext-col", "row_titles": row_titles }));
+
+    // Trigger upstream refresh and verify manual labels survive.
+    ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "src", "row": 0, "col": 0, "value": 12.0 }));
+    let TableArchetype::Column(ref col_after) = ds(&s, "ext-col").archetype else { panic!("expected Column") };
+    assert_eq!(col_after.data_sets[1].title, "ManualCol");
+    assert_eq!(col_after.row_titles.last().map(String::as_str), Some("ManualRow"));
+
+    // 2. MV target: renaming source column to collide with `B * 2` must block the linked header update.
+    let ext_mv = ok_cmd(
+        &mut s,
+        "sheet.extractResultTab",
+        json!({ "result_sheet_id": "res-desc", "tab_id": "desc-summary", "sheet_id": "ext-mv", "archetype": "multiple_variables" }),
+    );
+    assert_eq!(ext_mv.payload["sheet_id"], "ext-mv");
+    ok_cmd(&mut s, "table.paste", json!({ "sheet_id": "ext-mv", "text": "999\n", "start_row": 0, "start_col": 1 }));
+    ok_cmd(&mut s, "table.setCalculatedVariable", json!({ "sheet_id": "ext-mv", "title": "TwiceManual", "formula": "B * 2" }));
+    assert_eq!(cell_num(&s, "ext-mv", 0, 2, 0), Some(1998.0));
+
+    let rename_out = ok_cmd(&mut s, "table.setTitles", json!({ "sheet_id": "src", "col": 0, "title": "B" }));
+    assert!(
+        rename_out.warnings.iter().any(|w| w.contains("blocked") || w.contains("rebind")),
+        "expected formula collision warning on linked MV header refresh, got: {:?}",
+        rename_out.warnings
+    );
+    assert_eq!(cell_num(&s, "ext-mv", 0, 2, 0), Some(1998.0));
+}

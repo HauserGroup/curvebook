@@ -2305,15 +2305,7 @@ fn apply_paste_payload(
         ensure_range_outside_linked_regions(ds, report.target_range, "paste")?;
     }
     if matches!(spec.placement.mode, curvebook_doc::PlacementMode::InsertRows) && report.rows_placed > 0 {
-        for region in &ds.linked_regions {
-            if region.is_empty_footprint() {
-                continue;
-            }
-            let bounds = normalize_range_bounds(region.target_range);
-            if bounds.min_row < spec.placement.anchor.row && spec.placement.anchor.row <= bounds.max_row {
-                return Err(linked_region_conflict_error(&ds.id, region, "insert rows across", None));
-            }
-        }
+        ensure_insert_rows_does_not_split_linked_regions(ds, spec.placement.anchor.row)?;
     }
     *ds = staged;
     Ok(report)
@@ -3253,6 +3245,19 @@ fn ensure_coords_outside_linked_regions(ds: &DataSheet, coords: impl IntoIterato
     }
     for coord in coords {
         ensure_coord_outside_linked_regions(ds, coord, action)?;
+    }
+    Ok(())
+}
+
+pub(super) fn ensure_insert_rows_does_not_split_linked_regions(ds: &DataSheet, anchor_row: usize) -> Result<(), EngineError> {
+    for region in &ds.linked_regions {
+        if region.is_empty_footprint() {
+            continue;
+        }
+        let bounds = normalize_range_bounds(region.target_range);
+        if bounds.min_row < anchor_row && anchor_row <= bounds.max_row {
+            return Err(linked_region_conflict_error(&ds.id, region, "insert rows across", None));
+        }
     }
     Ok(())
 }

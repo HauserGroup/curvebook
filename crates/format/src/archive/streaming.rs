@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use curvebook_doc::{
     AnalysisSpec, CURRENT_SCHEMA_VERSION, CellExclusionNote, ChecklistItem, DataSheet, DocError, FittedCurveOverlay, FloatingNote, GraphSheet,
-    ImageMimeKind, InfoSheet, LayoutSheet, LinkedDataRegion, MAX_PROJECT_IMAGE_ASSETS, MAX_RESULT_TAB_CELLS, MAX_ROWS, MAX_SHEET_CELLS,
+    ImageMimeKind, InfoSheet, LayoutSheet, LegacyLinkRef, LinkedDataRegion, MAX_PROJECT_IMAGE_ASSETS, MAX_RESULT_TAB_CELLS, MAX_ROWS, MAX_SHEET_CELLS,
     MAX_SHEETS_PER_PROJECT, NamedCheckpoint, ObservationAccounting, PairwiseComparisonRecord, PlateCellOrigin, ProjectDocument, ProjectImageAsset,
     ResultBootstrapDistribution, ResultCellDetail, ResultProvenance, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, SheetId, SheetOrigin,
     SourceCellId, TableArchetype, ValidationMode, validate_project_cells, validate_title_with_mode,
@@ -1450,6 +1450,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentDocumentSeed<'_> {
                 let mut family_anchor_sheet_id: Option<Option<SheetId>> = None;
                 let mut checkpoints: Option<Vec<NamedCheckpoint>> = None;
                 let mut image_assets: Option<Vec<ProjectImageAsset>> = None;
+                let mut legacy_unverified_links: Option<Vec<LegacyLinkRef>> = None;
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
@@ -1496,6 +1497,15 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentDocumentSeed<'_> {
                                 "image_assets",
                             ))?);
                         }
+                        "legacy_unverified_links" => {
+                            legacy_unverified_links = Some(map.next_value_seed(bounded_typed_vec_seed::<LegacyLinkRef>(
+                                self.0,
+                                100_000,
+                                1_000,
+                                100_000,
+                                "legacy_unverified_links",
+                            ))?);
+                        }
                         _ => {
                             let _ = map.next_value_seed(BoundedTypedSeed::<serde::de::IgnoredAny>::new(
                                 self.0,
@@ -1518,6 +1528,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentDocumentSeed<'_> {
                     family_anchor_sheet_id: family_anchor_sheet_id.unwrap_or(None),
                     checkpoints: checkpoints.unwrap_or_default(),
                     image_assets: image_assets.unwrap_or_default(),
+                    legacy_unverified_links: legacy_unverified_links.unwrap_or_default(),
                 };
                 doc.schema_version = CURRENT_SCHEMA_VERSION;
                 if self.0.validation_mode == ValidationMode::Normalize {
@@ -1585,6 +1596,17 @@ pub(crate) fn finalize_and_migrate_streamed_document(
     let mut doc = finalize_migrated_document_with_mode(migrated_meta, heavy, mode, warnings)?;
     if doc_version <= 8 {
         migrate_v8_streamed_data_sheets(&mut doc.data_sheets, warnings);
+    }
+    if doc_version <= 10 {
+        for ds in &doc.data_sheets {
+            for region in &ds.linked_regions {
+                if region.owned_cells.is_none()
+                    && !doc.legacy_unverified_links.iter().any(|l| l.sheet_id == ds.id && l.region_id == region.id)
+                {
+                    doc.legacy_unverified_links.push(LegacyLinkRef { sheet_id: ds.id.clone(), region_id: region.id.clone() });
+                }
+            }
+        }
     }
     Ok(doc)
 }

@@ -51,6 +51,9 @@ pub fn remap_document_sheet_references(doc: &mut ProjectDocument, remap: &BTreeM
     }
     apply_opt_sheet_remap(&mut doc.active_sheet_id, remap);
     apply_opt_sheet_remap(&mut doc.family_anchor_sheet_id, remap);
+    for legacy in &mut doc.legacy_unverified_links {
+        apply_sheet_remap(&mut legacy.sheet_id, remap);
+    }
 
     for ds in &mut doc.data_sheets {
         remap_data_sheet_references(ds, remap);

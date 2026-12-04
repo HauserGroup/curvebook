@@ -1429,7 +1429,12 @@ fn plan_conversion_impacts(doc: &ProjectDocument, old_ds: &DataSheet, target_kin
 }
 
 fn collect_conversion_warnings(base: &curvebook_transform::ConversionPreview, impact: &ConversionImpact) -> Vec<String> {
-    let mut merged_warnings = base.warnings.clone();
+    let mut merged_warnings: Vec<String> = base
+        .warnings
+        .iter()
+        .filter(|w| !w.contains("are not automatically remapped by archetype conversion"))
+        .cloned()
+        .collect();
     merged_warnings.extend(impact.warnings.iter().cloned());
     merged_warnings
 }
@@ -1457,6 +1462,22 @@ fn preserve_mappable_incoming_links(old_ds: &DataSheet, converted: &mut DataShee
             let mut preserved = region.clone();
             preserved.target_range = mapped_range;
             preserved.spec.placement.anchor.col = mapped_range.start.col;
+            if let Some(coords) = &mut preserved.owned_cells {
+                let mut mapped_coords = Vec::with_capacity(coords.len());
+                let mut all_mapped = true;
+                for &coord in coords.iter() {
+                    if let Some(ColMapTarget::Exact(new_c)) = plan.cols.get(coord.col) {
+                        mapped_coords.push(curvebook_doc::CellCoord::new(coord.row, *new_c, coord.subcol));
+                    } else {
+                        all_mapped = false;
+                        break;
+                    }
+                }
+                if !all_mapped {
+                    continue;
+                }
+                *coords = mapped_coords;
+            }
             converted.linked_regions.push(preserved);
         }
     }

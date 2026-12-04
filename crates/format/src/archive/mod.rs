@@ -425,6 +425,7 @@ pub fn strip_project_data_for_template(doc: &ProjectDocument) -> Result<ProjectD
     let mut out = doc.clone();
     out.schema_version = CURRENT_SCHEMA_VERSION;
     out.checkpoints.clear();
+    out.legacy_unverified_links.clear();
 
     // Drop imported result snapshots (they cannot be recomputed from template data) and transitively
     // drop any computed ResultSheet downstream of a dropped snapshot.

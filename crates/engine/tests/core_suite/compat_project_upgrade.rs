@@ -525,4 +525,127 @@ mod deprecation_and_migration {
             json!({ "sheet_id": "plate1", "roles": [{ "role": "blank" }], "template": { "geometry": "wells_96", "wells": [{ "role": "blank" }] } })
         );
     }
+
+    #[test]
+    fn v10_migrated_ragged_and_empty_links_preserve_manual_cells_on_first_refresh() {
+        use std::fs;
+
+        use crate::common::{TempDir, cell_num};
+        use curvebook_doc::{
+            Cell, CellCoord, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, LinkedDataRegion, SheetCellRange, SheetId,
+        };
+        use curvebook_format::zip::ZipWriter;
+        use curvebook_format::{ZipArchive, save_project_bytes};
+
+        let dir = TempDir::new("v10-link-mig");
+        let ragged_csv = dir.child("ragged.csv");
+        let empty_csv = dir.child("empty.csv");
+        fs::write(&ragged_csv, "10,20\n30\n").unwrap();
+        fs::write(&empty_csv, "").unwrap();
+
+        let mut base = Session::new();
+        ok_cmd(&mut base, "sheet.createData", json!({ "sheet_id": "d-rag", "kind": "column", "cols": 2, "rows": 2 }));
+        ok_cmd(
+            &mut base,
+            "table.setCells",
+            json!({
+                "sheet_id": "d-rag",
+                "edits": [
+                    { "row": 0, "col": 0, "value": 10.0 },
+                    { "row": 0, "col": 1, "value": 20.0 },
+                    { "row": 1, "col": 0, "value": 30.0 },
+                    { "row": 1, "col": 1, "value": 999.0 }
+                ]
+            }),
+        );
+        ok_cmd(&mut base, "sheet.createData", json!({ "sheet_id": "d-emp", "kind": "column", "cols": 1, "rows": 1 }));
+        ok_cmd(&mut base, "table.setCell", json!({ "sheet_id": "d-emp", "row": 0, "col": 0, "value": 999.0 }));
+
+        let mut doc = base.document().clone();
+        doc.data_sheet_mut(&SheetId::new("d-rag")).unwrap().linked_regions.push(LinkedDataRegion {
+            id: String::from("rag-link"),
+            spec: ImportLinkSpec {
+                source: LinkSource::ExternalDelimitedFile {
+                    path: ragged_csv.to_string_lossy().into_owned(),
+                    delimiter: ',',
+                    decimal_separator: '.',
+                },
+                filter: ImportFilterSpec::default(),
+                placement: ImportPlacementSpec::default(),
+            },
+            target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 1, 0)),
+            provenance_summary: String::from("v10 ragged"),
+            owned_cells: None,
+        });
+        doc.data_sheet_mut(&SheetId::new("d-emp")).unwrap().linked_regions.push(LinkedDataRegion {
+            id: String::from("emp-link"),
+            spec: ImportLinkSpec {
+                source: LinkSource::ExternalDelimitedFile {
+                    path: empty_csv.to_string_lossy().into_owned(),
+                    delimiter: ',',
+                    decimal_separator: '.',
+                },
+                filter: ImportFilterSpec::default(),
+                placement: ImportPlacementSpec::default(),
+            },
+            target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
+            provenance_summary: String::from("v10 empty"),
+            owned_cells: None,
+        });
+
+        // Synthesize a schema v10 archive ZIP lacking `owned_cells` fields.
+        let v11_bytes = save_project_bytes(&doc).unwrap();
+        let v11_zip = ZipArchive::from_bytes(&v11_bytes).unwrap();
+        let mut manifest_val: Value = serde_json::from_slice(v11_zip.get("manifest.json").unwrap()).unwrap();
+        manifest_val["schema_version"] = json!(10);
+        let mut doc_val = serde_json::to_value(&doc).unwrap();
+        doc_val["schema_version"] = json!(10);
+        for ds in doc_val["data_sheets"].as_array_mut().unwrap() {
+            for reg in ds["linked_regions"].as_array_mut().unwrap() {
+                reg.as_object_mut().unwrap().remove("owned_cells");
+            }
+        }
+        let doc_bytes = serde_json::to_vec(&doc_val).unwrap();
+        let crc = doc_bytes.iter().fold(0xFFFF_FFFF_u32, |mut c, &b| {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+            }
+            c
+        }) ^ 0xFFFF_FFFF;
+        manifest_val["document_crc32"] = json!(crc);
+        let manifest_bytes = serde_json::to_vec(&manifest_val).unwrap();
+        let mut zw = ZipWriter::new();
+        for (name, bytes) in v11_zip.iter() {
+            if name != "manifest.json" && name != "document.json" {
+                zw.add_file(name, bytes.to_vec()).unwrap();
+            }
+        }
+        zw.add_file("manifest.json", manifest_bytes).unwrap();
+        zw.add_file("document.json", doc_bytes).unwrap();
+        let zip_bytes = zw.finish().unwrap();
+        let v10_path = dir.child("legacy-v10.curvebook");
+        fs::write(&v10_path, &zip_bytes).unwrap();
+
+        let mut reopened = Session::new();
+        ok_cmd(&mut reopened, "project.open", json!({ "path": v10_path.to_string_lossy() }));
+
+        // Save and reopen before refreshing to ensure the migrated marker persists across v11 saves.
+        let v11_path = dir.child("migrated-v11.curvebook");
+        ok_cmd(&mut reopened, "project.save", json!({ "path": v11_path.to_string_lossy() }));
+        let mut after_resave = Session::new();
+        ok_cmd(&mut after_resave, "project.open", json!({ "path": v11_path.to_string_lossy() }));
+
+        let recalc = ok_cmd(&mut after_resave, "project.recalculate", json!({ "include_external_links": true }));
+        assert!(!recalc.warnings.is_empty(), "expected preservation warning on first migrated refresh");
+        assert_eq!(cell_num(&after_resave, "d-rag", 1, 1, 0), Some(999.0));
+        assert_eq!(cell_num(&after_resave, "d-rag", 0, 1, 0), Some(20.0));
+        assert_eq!(cell_num(&after_resave, "d-rag", 1, 0, 0), Some(30.0));
+        assert_eq!(cell_num(&after_resave, "d-emp", 0, 0, 0), Some(999.0));
+
+        // Manual cell (1,1) in d-rag is now editable and outside the recorded sparse footprint.
+        ok_cmd(&mut after_resave, "table.setCell", json!({ "sheet_id": "d-rag", "row": 1, "col": 1, "value": 888.0 }));
+        assert_eq!(cell_num(&after_resave, "d-rag", 1, 1, 0), Some(888.0));
+        let _ = Cell::empty();
+    }
 }

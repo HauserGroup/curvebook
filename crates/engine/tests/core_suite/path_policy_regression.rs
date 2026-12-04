@@ -686,4 +686,53 @@ mod arbitrary_dir_path_policy {
         assert_bad_input(&mut reopened, "project.open", json!({ "path": legacy_dir.to_string_lossy() }));
         assert_bad_input(&mut session, "project.save", json!({ "path": legacy_dir.to_string_lossy() }));
     }
+
+    #[test]
+    fn unconstrained_relative_external_link_requires_explicit_resolution_on_reopen() {
+        use curvebook_doc::{
+            CellCoord, ErrorCode, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, LinkedDataRegion, SheetCellRange, SheetId,
+        };
+        use curvebook_engine::ExternalPathPolicy;
+
+        let dir = TempDir::new("rel-link-reopen");
+        let mut s = Session::new();
+        ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "col-1", "kind": "column", "cols": 1, "rows": 3 }));
+        ok_cmd(
+            &mut s,
+            "table.setCells",
+            json!({ "sheet_id": "col-1", "edits": [{ "row": 0, "col": 0, "value": 10.0 }, { "row": 1, "col": 0, "value": 20.0 }, { "row": 2, "col": 0, "value": 30.0 }] }),
+        );
+        let mut doc = s.document().clone();
+        doc.data_sheet_mut(&SheetId::new("col-1")).unwrap().linked_regions.push(LinkedDataRegion {
+            id: String::from("legacy-rel"),
+            spec: ImportLinkSpec {
+                source: LinkSource::ExternalDelimitedFile {
+                    path: String::from("readings.csv"),
+                    delimiter: ',',
+                    decimal_separator: '.',
+                },
+                filter: ImportFilterSpec::default(),
+                placement: ImportPlacementSpec::default(),
+            },
+            target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 0, 0)),
+            provenance_summary: String::from("legacy relative link"),
+            owned_cells: None,
+        });
+        let archive = dir.child("legacy_rel.curvebook");
+        let mut builder = Session::from_document(doc);
+        ok_cmd(&mut builder, "project.save", json!({ "path": archive.to_string_lossy() }));
+
+        let mut reopened = Session::new();
+        assert_eq!(reopened.path_policy(), &ExternalPathPolicy::Unconstrained);
+        ok_cmd(&mut reopened, "project.open", json!({ "path": archive.to_string_lossy() }));
+        let err = reopened
+            .execute("project.recalculate", json!({ "include_external_links": true }))
+            .expect_err("relative external link with unknown base must require explicit resolution in Unconstrained mode");
+        assert_eq!(err.code, ErrorCode::BadInput);
+        // Cached observations must remain intact.
+        assert_eq!(
+            reopened.document().data_sheet(&SheetId::new("col-1")).unwrap().cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()),
+            Some(10.0)
+        );
+    }
 }

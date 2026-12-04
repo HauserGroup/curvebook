@@ -7,8 +7,8 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use curvebook_doc::{
-    CURRENT_SCHEMA_VERSION, DataSheet, GraphSheet, ImageMimeKind, InfoSheet, LayoutSheet, NamedCheckpoint, ProjectDocument, ResultSheet, SheetId,
-    SheetSection, TableArchetype, ValidationMode,
+    CURRENT_SCHEMA_VERSION, DataSheet, GraphSheet, ImageMimeKind, InfoSheet, LayoutSheet, LegacyLinkRef, NamedCheckpoint, ProjectDocument,
+    ResultSheet, SheetId, SheetSection, TableArchetype, ValidationMode,
 };
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
@@ -293,6 +293,8 @@ pub(super) struct ArchiveDocumentRef<'a> {
     checkpoints: &'a [NamedCheckpoint],
     #[serde(skip_serializing_if = "Vec::is_empty")]
     image_assets: Vec<ArchiveImageAssetRef<'a>>,
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    legacy_unverified_links: &'a [LegacyLinkRef],
 }
 
 impl<'a> ArchiveDocumentRef<'a> {
@@ -309,6 +311,7 @@ impl<'a> ArchiveDocumentRef<'a> {
             family_anchor_sheet_id,
             checkpoints,
             image_assets,
+            legacy_unverified_links,
         } = doc;
         let stripped_assets = image_assets
             .iter()
@@ -329,6 +332,7 @@ impl<'a> ArchiveDocumentRef<'a> {
             family_anchor_sheet_id,
             checkpoints: checkpoints.as_slice(),
             image_assets: stripped_assets,
+            legacy_unverified_links: legacy_unverified_links.as_slice(),
         }
     }
 }

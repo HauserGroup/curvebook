@@ -937,6 +937,7 @@ fn docs_equal_ignoring_selection(a: &ProjectDocument, b: &ProjectDocument) -> bo
         family_anchor_sheet_id: _,
         checkpoints: cp_a,
         image_assets: img_a,
+        legacy_unverified_links: leg_a,
     } = a;
     let ProjectDocument {
         schema_version: sv_b,
@@ -950,6 +951,7 @@ fn docs_equal_ignoring_selection(a: &ProjectDocument, b: &ProjectDocument) -> bo
         family_anchor_sheet_id: _,
         checkpoints: cp_b,
         image_assets: img_b,
+        legacy_unverified_links: leg_b,
     } = b;
     sv_a == sv_b
         && title_a == title_b
@@ -960,6 +962,7 @@ fn docs_equal_ignoring_selection(a: &ProjectDocument, b: &ProjectDocument) -> bo
         && layout_a == layout_b
         && cp_a == cp_b
         && img_a == img_b
+        && leg_a == leg_b
 }
 
 /// Optional crash-recovery WAL journal hooks backed by `curvebook_format::recovery`.

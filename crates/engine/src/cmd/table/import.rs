@@ -29,9 +29,9 @@ use serde_json::{Map, Value, json};
 use crate::{CommandOutcome, EngineError, ErrorCode, ExternalPathPolicy, dag};
 
 use super::{
-    BaselineInput, CellRangeInput, ColumnEqualsFilterSchema, ImportFilterSchema, PlacementFields, ensure_mv_edit_preserves_calculated,
-    ensure_range_outside_linked_regions, parse_import_filter_val, parse_table_kind, parse_target_archetype_kind, resolve_baseline_adjustment,
-    resolve_decimal_char, resolve_delimiter, validate_project_cell_budget, validate_project_cell_budget_after_change,
+    BaselineInput, CellRangeInput, ColumnEqualsFilterSchema, ImportFilterSchema, PlacementFields, ensure_insert_rows_does_not_split_linked_regions,
+    ensure_mv_edit_preserves_calculated, ensure_range_outside_linked_regions, parse_import_filter_val, parse_table_kind, parse_target_archetype_kind,
+    resolve_baseline_adjustment, resolve_decimal_char, resolve_delimiter, validate_project_cell_budget, validate_project_cell_budget_after_change,
 };
 use crate::cmd::Ctx;
 use crate::cmd::helpers::{
@@ -392,6 +392,7 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
                     CellCoord::new(usize::MAX, rep.target_range.end.col, rep.target_range.end.subcol),
                 );
                 ensure_range_outside_linked_regions(old_ds, shift_span, "insert linked rows into")?;
+                ensure_insert_rows_does_not_split_linked_regions(old_ds, spec.placement.anchor.row)?;
             }
         }
         if let (Some(old_ds), Some(new_ds)) = (prev_ds.as_ref(), doc.data_sheets.get(target_idx)) {
@@ -785,7 +786,8 @@ pub(super) fn import_into_existing_sheet(
                         CellCoord::new(link_spec.placement.anchor.row, report.target_range.start.col, report.target_range.start.subcol),
                         CellCoord::new(usize::MAX, report.target_range.end.col, report.target_range.end.subcol),
                     );
-                    ensure_range_outside_linked_regions(prev_ds, shift_span, "insert rows into")
+                    ensure_range_outside_linked_regions(prev_ds, shift_span, "insert rows into")?;
+                    ensure_insert_rows_does_not_split_linked_regions(prev_ds, link_spec.placement.anchor.row)
                 } else {
                     Ok(())
                 }

@@ -25,6 +25,8 @@ pub enum LinkRefreshWarningKind {
     ExpansionConflict,
     /// Upstream [`ResultSheet`] is currently unavailable (`Failed` or `Dirty`), so linked cells were cleared.
     UpstreamResultUnavailable,
+    /// Migrated pre-v11 linked region had no recorded footprint; non-empty cells outside the refreshed link were preserved.
+    LegacyFootprintPreserved,
 }
 
 /// Non-fatal diagnostic recorded when a [`curvebook_doc::LinkedDataRegion`] could not refresh cleanly.
@@ -1174,6 +1176,15 @@ fn resolve_refresh_source<'a>(
             let Some(policy) = external_policy else {
                 return Ok(RefreshSourceResolution::MissingOrStatic);
             };
+            if matches!(policy, ExternalPathPolicy::Unconstrained) && !std::path::Path::new(path).is_absolute() {
+                return Err(EngineError::with_code(
+                    ErrorCode::BadInput,
+                    format!(
+                        "external link `{path}` is a relative path with an unknown base directory; resolve or relink it to an explicit path before refreshing"
+                    ),
+                )
+                .with_remediation("Re-link the external file with an explicit path or open inside a `--workdir` session before refreshing."));
+            }
             let text = policy.read_delimited_text_file(path, "linked file", MAX_CSV_FILE_BYTES)?;
             Ok(RefreshSourceResolution::Ready(ResolvedRefreshSource::Delimited {
                 text,
@@ -1184,10 +1195,65 @@ fn resolve_refresh_source<'a>(
     }
 }
 
+fn preserve_unwritten_legacy_cells(
+    target: &DataSheet,
+    region: &LinkedDataRegion,
+    pipe_report: &curvebook_transform::ImportPipelineReport,
+    staged: &mut DataSheet,
+    report: &mut RecalcReport,
+) {
+    let written_set: Option<HashSet<CellCoord>> = pipe_report.owned_cells.as_ref().map(|coords| coords.iter().copied().collect());
+    let (new_min_r, new_max_r, new_min_cs, new_max_cs) = normalized_range_bounds(pipe_report.target_range);
+    let (min_row, max_row, (min_col, min_sub), (max_col, max_sub)) = normalized_range_bounds(region.target_range);
+    let mut preserved = Vec::new();
+    for r in min_row..=max_row {
+        for c in min_col..=max_col {
+            let col_subs = subcolumn_count_for_col(&target.archetype, c);
+            let s_start = if c == min_col { min_sub } else { 0 };
+            let s_end = if c == max_col { max_sub.min(col_subs.saturating_sub(1)) } else { col_subs.saturating_sub(1) };
+            for s in s_start..=s_end {
+                let coord = CellCoord::new(r, c, s);
+                let is_written = if let Some(ref set) = written_set {
+                    set.contains(&coord)
+                } else if pipe_report.rows_placed > 0 && pipe_report.cols_placed > 0 {
+                    let cs = (coord.col, coord.subcol);
+                    coord.row >= new_min_r && coord.row <= new_max_r && cs >= new_min_cs && cs <= new_max_cs
+                } else {
+                    false
+                };
+                if !is_written
+                    && let Some(orig_cell) = target.archetype.data_cell(coord)
+                    && (!orig_cell.is_empty() || orig_cell.excluded)
+                    && let Some(slot) = staged.archetype.data_cell_mut(coord)
+                {
+                    *slot = orig_cell.clone();
+                    preserved.push(coord);
+                }
+            }
+        }
+    }
+    if let Some(first) = preserved.first() {
+        report.link_warnings.push(LinkRefreshWarning {
+            target_sheet_id: target.id.clone(),
+            region_id: region.id.clone(),
+            kind: LinkRefreshWarningKind::LegacyFootprintPreserved,
+            message: format!(
+                "migrated linked region `{}` on `{}` had no recorded footprint; preserved {} cell(s) outside the refreshed link (first at row {}, col {})",
+                region.id,
+                target.id,
+                preserved.len(),
+                first.row + 1,
+                first.col + 1
+            ),
+        });
+    }
+}
+
 fn refresh_single_region(
     working: &ProjectDocument,
     target: &mut DataSheet,
     reg_idx: usize,
+    is_legacy_unverified: bool,
     report: &mut RecalcReport,
     external_policy: Option<&ExternalPathPolicy>,
 ) -> Result<bool, EngineError> {
@@ -1285,6 +1351,21 @@ fn refresh_single_region(
         return Ok(false);
     }
 
+    if let ResolvedRefreshSource::InternalResult(src_rs) = resolved
+        && region.id.starts_with("result-tab-")
+        && let LinkSource::InternalSheet { tab_id, .. } = &refresh_spec.source
+        && let Some(tab) = tab_id.as_ref().and_then(|tid| src_rs.tabs.iter().find(|t| &t.id == tid)).or_else(|| src_rs.tabs.first())
+    {
+        crate::cmd::helpers::apply_result_tab_metadata_to_region(
+            &mut staged,
+            tab,
+            Some(region.target_range),
+            pipe_report.target_range,
+            pipe_report.rows_placed,
+            pipe_report.cols_placed,
+        );
+    }
+
     if let Some(conflict_detail) = find_linked_mv_header_conflict(working, target, &staged) {
         if let Some(slot) = target.linked_regions.get_mut(reg_idx) {
             slot.provenance_summary = with_link_status_prefix(&region.provenance_summary, CONFLICT_PROVENANCE_PREFIX);
@@ -1298,15 +1379,11 @@ fn refresh_single_region(
         return Ok(false);
     }
 
+    if is_legacy_unverified && region.owned_cells.is_none() {
+        preserve_unwritten_legacy_cells(target, &region, &pipe_report, &mut staged, report);
+    }
     staged.prune_stale_exclusion_notes();
     staged.prune_stale_plate_well_origins();
-    if let ResolvedRefreshSource::InternalResult(src_rs) = resolved
-        && region.id.starts_with("result-tab-")
-        && let LinkSource::InternalSheet { tab_id, .. } = &refresh_spec.source
-        && let Some(tab) = tab_id.as_ref().and_then(|tid| src_rs.tabs.iter().find(|t| &t.id == tid)).or_else(|| src_rs.tabs.first())
-    {
-        crate::cmd::helpers::apply_result_tab_metadata_to_sheet(&mut staged, tab);
-    }
     if let Some(slot) = staged.linked_regions.get_mut(reg_idx) {
         slot.target_range = pipe_report.target_range;
         slot.provenance_summary = pipe_report.provenance_summary;
@@ -1333,12 +1410,24 @@ fn refresh_data_sheet_links(
 
     // Clone target temporarily so `working` can be read immutably to resolve upstream payloads.
     let mut target = ds.clone();
+    let legacy_ids: HashSet<String> =
+        working.legacy_unverified_links.iter().filter(|l| l.sheet_id == target.id).map(|l| l.region_id.clone()).collect();
     let mut refreshed = 0usize;
+    let mut resolved_legacy_ids = HashSet::new();
     for reg_idx in 0..region_count {
         check_recalc_cancelled(cancelled)?;
-        if refresh_single_region(working, &mut target, reg_idx, report, external_policy)? {
+        let region_id = target.linked_regions.get(reg_idx).map(|r| r.id.clone());
+        let is_legacy = region_id.as_ref().is_some_and(|id| legacy_ids.contains(id));
+        if refresh_single_region(working, &mut target, reg_idx, is_legacy, report, external_policy)? {
             refreshed = refreshed.saturating_add(1);
+            if is_legacy && let Some(rid) = region_id {
+                resolved_legacy_ids.insert(rid);
+            }
         }
+    }
+    if !resolved_legacy_ids.is_empty() {
+        let target_id = target.id.clone();
+        working.legacy_unverified_links.retain(|l| !(l.sheet_id == target_id && resolved_legacy_ids.contains(&l.region_id)));
     }
     if let Some(slot) = working.data_sheets.get_mut(ds_idx) {
         *slot = target;

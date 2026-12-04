@@ -86,6 +86,31 @@ fn migrate_v10_to_v11(value: &mut serde_json::Value) -> Result<(), FormatError> 
             }
         }
     }
+    let mut legacy_links = Vec::new();
+    if let Some(data_sheets) = value.get("data_sheets").and_then(serde_json::Value::as_array) {
+        for ds in data_sheets {
+            let Some(sheet_id) = ds.get("id").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let Some(regions) = ds.get("linked_regions").and_then(serde_json::Value::as_array) else {
+                continue;
+            };
+            for region in regions {
+                let missing_footprint = region.get("owned_cells").is_none_or(serde_json::Value::is_null);
+                if missing_footprint && let Some(region_id) = region.get("id").and_then(serde_json::Value::as_str) {
+                    legacy_links.push(serde_json::json!({
+                        "sheet_id": sheet_id,
+                        "region_id": region_id,
+                    }));
+                }
+            }
+        }
+    }
+    if !legacy_links.is_empty()
+        && let Some(obj) = value.as_object_mut()
+    {
+        obj.insert(String::from("legacy_unverified_links"), serde_json::Value::Array(legacy_links));
+    }
     Ok(())
 }
 

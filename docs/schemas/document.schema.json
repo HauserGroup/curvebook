@@ -2408,6 +2408,26 @@
       "maxItems": 500,
       "type": "array"
     },
+    "legacy_unverified_links": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "region_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "sheet_id": {
+            "$ref": "#/$defs/SheetId"
+          }
+        },
+        "required": [
+          "sheet_id",
+          "region_id"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
     "result_sheets": {
       "items": {
         "$ref": "#/$defs/ResultSheet"

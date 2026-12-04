@@ -901,3 +901,51 @@ fn set_subcolumn_mode_links_frozen_and_budget_guards() {
         err_cmd(&mut s_big, "table.setSubcolumnMode", json!({ "sheet_id": "big-xy", "subcolumn_mode": "raw_replicates", "replicates": 500 }));
     assert_eq!(budget_err.code, ErrorCode::ResourceLimit);
 }
+
+#[test]
+fn tidy_long_import_preserves_subject_alignment_and_isolates_duplicate_replicates() {
+    let mut s = Session::new();
+
+    // 1. Column target: misaligned subject order in second group must align by subject key.
+    let col_csv = "Subject,Treatment,Value\nS1,Before,10\nS2,Before,20\nS3,Before,30\nS3,After,33\nS2,After,22\nS1,After,11\n";
+    let col_out = ok_cmd(
+        &mut s,
+        "table.importTidyLong",
+        json!({
+            "sheet_id": "tidy-paired",
+            "csv": col_csv,
+            "group_col": "Treatment",
+            "replicate_col": "Subject",
+            "value_col": "Value",
+            "target_kind": "Column"
+        }),
+    );
+    assert_eq!(col_out.payload["mapping"]["replicate_col"], 0);
+    let before: Vec<Option<f64>> = (0..3).map(|r| cell_num(&s, "tidy-paired", r, 0, 0)).collect();
+    let after: Vec<Option<f64>> = (0..3).map(|r| cell_num(&s, "tidy-paired", r, 1, 0)).collect();
+    assert_eq!(before, vec![Some(10.0), Some(20.0), Some(30.0)]);
+    assert_eq!(after, vec![Some(11.0), Some(22.0), Some(33.0)]);
+
+    // 2. Grouped target: duplicate S1 at Time 1 must overflow past S2's slot, leaving S2 aligned across times.
+    let grp_csv = "Time,Group,Subject,Value\n1,A,S1,10\n1,A,S1,10.5\n1,A,S2,20\n2,A,S1,11\n2,A,S2,21\n";
+    ok_cmd(
+        &mut s,
+        "table.importTidyLong",
+        json!({
+            "sheet_id": "tidy-grp-dup",
+            "csv": grp_csv,
+            "x_col": "Time",
+            "group_col": "Group",
+            "replicate_col": "Subject",
+            "value_col": "Value",
+            "target_kind": "Grouped"
+        }),
+    );
+    // S1 is in subcol 0, S2 is in subcol 1 at BOTH Time 1 and Time 2; S1's duplicate is in overflow subcol 2.
+    assert_eq!(cell_num(&s, "tidy-grp-dup", 0, 0, 0), Some(10.0));
+    assert_eq!(cell_num(&s, "tidy-grp-dup", 0, 0, 1), Some(20.0));
+    assert_eq!(cell_num(&s, "tidy-grp-dup", 0, 0, 2), Some(10.5));
+    assert_eq!(cell_num(&s, "tidy-grp-dup", 1, 0, 0), Some(11.0));
+    assert_eq!(cell_num(&s, "tidy-grp-dup", 1, 0, 1), Some(21.0));
+    assert_eq!(cell_num(&s, "tidy-grp-dup", 1, 0, 2), None);
+}
