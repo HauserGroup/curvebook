@@ -134,6 +134,51 @@ cargo xtask status
 git diff --check
 ```
 
+## Search on search.curvebook.org
+
+Status: documented only. The maintainer steps below are not done yet, and the Worker is built separately (`R12.18`).
+
+### Topology
+
+- `curvebook.org` and `www` stay on GitHub Pages. In Cloudflare they are **DNS only** (grey cloud).
+- `search.curvebook.org` is a custom domain of a Cloudflare Worker. Only this subdomain goes through Cloudflare.
+- Published pages stay script-free. Each page gets one plain `GET` form that sends the search words to `https://search.curvebook.org/search`.
+- Cloudflare sees searches only. Visitors who never search never contact it.
+
+> **Never proxy the apex.** If `curvebook.org` or `www` is switched to proxied (orange cloud), GitHub Pages cannot renew its certificate and visitors get HTTP 526 errors. Keep both DNS only.
+
+### Cloudflare settings checklist (maintainer)
+
+- [ ] Create an API token limited to one account, with **Workers Scripts: Edit** and nothing else.
+- [ ] Keep the `curvebook.org` and `www` records DNS only.
+- [ ] For the zone, turn off Email Address Obfuscation, Rocket Loader, Web Analytics (RUM), Bot Fight Mode, Zaraz and Always Online.
+- [ ] Keep Workers Logs and Logpush off.
+- [ ] Do **not** create a manual DNS record for `search.curvebook.org` beforehand; Cloudflare creates a managed Worker record automatically, and a pre-existing A/AAAA/CNAME record blocks Custom Domain attachment.
+- [ ] After the first Worker deploy (script name `curvebook-search`), open **Workers & Pages → `curvebook-search` → Settings → Domains & Routes → Add → Custom domain** and attach `search.curvebook.org`. Once verified, you may disable the default `*.workers.dev` route.
+- [ ] Check that `https://curvebook.org/` and `https://www.curvebook.org/` still answer `server: GitHub.com` with no `cf-ray` header, and that `https://search.curvebook.org/search?q=welch` returns HTTP 200 with `X-Robots-Tag: noindex`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and `Content-Security-Policy`. Record the result in [`history/release/pages-verification.md`](../history/release/pages-verification.md).
+
+### GitHub environment (maintainer)
+
+Create an environment named `search-worker` and limit it to the `main` branch. It holds:
+
+- the secret `CLOUDFLARE_API_TOKEN`;
+- the variable `CLOUDFLARE_ACCOUNT_ID` (the 32-hex-character account ID).
+
+### How deploy works
+
+`.github/workflows/search-deploy.yml` deploys the `curvebook-search` Worker. It runs:
+
+- after the Pages workflow succeeds on `main`, so search never runs ahead of its pages (and picks up any newer search-only commits on `main` without overwriting them with an older Worker);
+- on pushes to `main` that touch only search code or workflows without triggering Pages;
+- by hand via `workflow_dispatch` on `main`.
+
+It reruns the tests first. If they fail, nothing is deployed and the live search stays as it was.
+
+### Rollback
+
+- **Keep search online (preferred):** Redeploy the previous Worker version from the Cloudflare dashboard (**Workers & Pages → `curvebook-search` → Deployments**).
+- **Emergency stop:** Detach `search.curvebook.org` from the Worker. The rest of `curvebook.org` is unaffected, though submitting the search box returns a browser error until the form is also reverted.
+
 ## Publish alongside Beta
 
 Keep hosting strictly limited to the staged publish list ([What Pages publishes](#what-pages-publishes-r129)). The Actions source deploys the staged folder as is, without Jekyll.

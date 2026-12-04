@@ -419,7 +419,7 @@ Flow-cytometry analysis tools, plate pipelines, and R/Python scripts export long
 - **Background.** The 2026-12-03 documentation audit found the site hard to search.
 
 ### R12.17 Set up search.curvebook.org on Cloudflare
-Owner: open · Status: todo · Was: documentation audit 2026-12-03 · Depends on: maintainer with Cloudflare access; confirmation that Cloudflare is acceptable as a processor for search requests · Gate: none · Est. note: 2–4 h plus Cloudflare setup
+Owner: Claude · Status: in progress · Was: documentation audit 2026-12-03 · Depends on: maintainer with Cloudflare access; confirmation that Cloudflare is acceptable as a processor for search requests · Gate: none · Est. note: 2–4 h plus Cloudflare setup
 
 Prepares the Cloudflare side and documents it. The apex site does not change, and there is no privacy-text change until search goes live in `R12.19`.
 
