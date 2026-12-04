@@ -79,6 +79,7 @@ fn select_spec(
         row_title_column,
         contingency_count_column,
         include_variable_name_prefixes,
+        roles: None,
     }
 }
 
@@ -1116,6 +1117,7 @@ fn regression_select_and_rearrange_derived_subject_column_populates_row_titles()
         row_title_column: None,
         contingency_count_column: None,
         include_variable_name_prefixes: false,
+        roles: None,
     };
     let xy = as_xy(&execute_transform(&src, &spec, &TransformContext { selected_data_sets: vec![0, 1], ..Default::default() }).unwrap().data_sheet)
         .clone();
@@ -1472,4 +1474,374 @@ fn row_statistics_pre_summarized_error_or_ci_limits_do_not_fabricate_min_max_ran
         assert!(out_grp.data_sets[0].cells[0][1].is_empty() && out_grp.data_sets[0].cells[0][2].is_empty());
         assert!(res_ull.tabs[0].footnotes.iter().any(|f| f.contains("not inferred from error-bar or confidence limits")));
     }
+}
+
+fn select_roles_spec(
+    target_archetype: TableKind,
+    roles: curvebook_doc::ExtractRoleBindings,
+    complete_rows_only: bool,
+    derived_columns: Vec<DerivedColumnFormula>,
+    include_variable_name_prefixes: bool,
+) -> TransformAnalysisSpec {
+    TransformAnalysisSpec::SelectAndTransform {
+        filter_formula: None,
+        target_archetype,
+        derived_columns,
+        complete_rows_only,
+        subject_column: None,
+        row_title_column: None,
+        contingency_count_column: None,
+        include_variable_name_prefixes,
+        roles: Some(roles),
+    }
+}
+
+#[test]
+fn mv_extract_roles_xy_dose_response_single_group_text_reps_and_preview() {
+    use curvebook_doc::{ExtractColumnRef, ExtractRoleBindings, LevelOrderKind, LevelOrderSpec};
+    use curvebook_transform::{MvPivotOptions, preview_mv_extract_shape};
+
+    // Long-format dose-response table with an unbound noisy column containing blanks,
+    // unsorted concentrations, and text replicate labels with explicit order.
+    let mut s = mv_sheet(
+        "mv-dr",
+        &[
+            ("Conc", &[num(10.0), num(0.1), num(10.0), num(1.0), num(1.0), num(0.1)]),
+            ("Arm", &[txt("Drug"), txt("Ctrl"), txt("Ctrl"), txt("Drug"), txt("Ctrl"), txt("Drug")]),
+            ("Rep", &[txt("R2"), txt("R1"), txt("R1"), txt("R1"), txt("R2"), txt("R2")]),
+            ("Response", &[num(80.0), num(10.0), num(12.0), num(45.0), num(11.0), num(50.0)]),
+            ("UnboundMeta", &[empty(), empty(), txt("ok"), empty(), empty(), empty()]),
+        ],
+    );
+    if let TableArchetype::MultipleVariables(mv) = &mut s.archetype {
+        mv.variables[1].level_order =
+            LevelOrderSpec { order: LevelOrderKind::Explicit(vec![String::from("Ctrl"), String::from("Drug")]), reversed: false };
+        mv.variables[2].level_order = LevelOrderSpec { order: LevelOrderKind::Alphabetical, reversed: false };
+    }
+
+    let roles = ExtractRoleBindings {
+        x: Some(ExtractColumnRef::Name(String::from("Conc"))),
+        response: Some(ExtractColumnRef::Name(String::from("Response"))),
+        group: Some(ExtractColumnRef::Name(String::from("Arm"))),
+        replicate: Some(ExtractColumnRef::Name(String::from("Rep"))),
+        ..Default::default()
+    };
+
+    let preview = preview_mv_extract_shape(as_mv(&s), TableKind::Xy, &roles, &MvPivotOptions::default()).unwrap();
+    assert_eq!((preview.target_kind, preview.row_count, preview.dataset_count, preview.subcolumn_count), (TableKind::Xy, 3, 2, 2));
+    assert_eq!(preview.dataset_names_sample, vec!["Ctrl", "Drug"]);
+
+    // `complete_rows_only: true` must ignore UnboundMeta's missing cells and keep all 6 rows.
+    let spec = select_roles_spec(TableKind::Xy, roles, true, Vec::new(), false);
+    let out = execute_transform(&s, &spec, &TransformContext::default()).unwrap();
+    let xy = as_xy(&out.data_sheet);
+    assert_eq!(xy.row_count(), 3);
+    assert_eq!(xy.data_sets.len(), 2);
+    assert_eq!((xy.data_sets[0].title.as_str(), xy.data_sets[1].title.as_str()), ("Ctrl", "Drug"));
+    assert_eq!(xy.data_sets[0].subcolumn_titles, vec!["R1", "R2"]);
+    assert_eq!(xy.data_sets[1].subcolumn_titles, vec!["R1", "R2"]);
+    assert_eq!((xy.x_value_at(0), xy.x_value_at(1), xy.x_value_at(2)), (Some(0.1), Some(1.0), Some(10.0)));
+    assert_eq!(xy.data_sets[0].cells[0][0].active_number(), Some(10.0)); // Ctrl, 0.1, R1
+    assert_eq!(xy.data_sets[0].cells[1][1].active_number(), Some(11.0)); // Ctrl, 1.0, R2
+    assert_eq!(xy.data_sets[1].cells[2][1].active_number(), Some(80.0)); // Drug, 10.0, R2
+
+    // Single-group XY + derived X column.
+    let roles_single = ExtractRoleBindings {
+        x: Some(ExtractColumnRef::Name(String::from("LogConc"))),
+        response: Some(ExtractColumnRef::Name(String::from("Response"))),
+        ..Default::default()
+    };
+    let spec_single = select_roles_spec(TableKind::Xy, roles_single, false, vec![DerivedColumnFormula::new("LogConc", "log10(Conc)")], false);
+    let out_single = execute_transform(&s, &spec_single, &TransformContext::default()).unwrap();
+    let xy_single = as_xy(&out_single.data_sheet);
+    assert_eq!((xy_single.x_title.as_str(), xy_single.data_sets.len(), xy_single.data_sets[0].title.as_str()), ("LogConc", 1, "Response"));
+    assert_eq!(xy_single.y_subcolumn_mode, SubcolumnMode::RawReplicates(2));
+    assert_approx(xy_single.x_value_at(0).unwrap(), -1.0, 1e-12);
+}
+
+#[test]
+fn mv_extract_roles_column_grouped_contingency_and_categorical_order() {
+    use curvebook_doc::{ExtractColumnRef, ExtractRoleBindings, LevelOrderKind, LevelOrderSpec};
+
+    // 1. Column with subject + duplicate observation averaging + incomplete block + categorical order.
+    let mut s_col = mv_sheet(
+        "mv-col-subj",
+        &[
+            ("Donor", &[txt("D2"), txt("D1"), txt("D1"), txt("D1")]),
+            ("Visit", &[txt("Post"), txt("Post"), txt("Pre"), txt("Pre")]),
+            ("Marker", &[num(30.0), num(20.0), num(10.0), num(14.0)]),
+            ("Ignored", &[txt("x"), empty(), empty(), txt("y")]),
+        ],
+    );
+    if let TableArchetype::MultipleVariables(mv) = &mut s_col.archetype {
+        mv.variables[0].level_order = LevelOrderSpec { order: LevelOrderKind::Alphabetical, reversed: false };
+        mv.variables[1].level_order =
+            LevelOrderSpec { order: LevelOrderKind::Explicit(vec![String::from("Pre"), String::from("Post")]), reversed: false };
+    }
+    let roles_col = ExtractRoleBindings {
+        group: Some(ExtractColumnRef::Name(String::from("Visit"))),
+        response: Some(ExtractColumnRef::Name(String::from("Marker"))),
+        subject: Some(ExtractColumnRef::Name(String::from("Donor"))),
+        ..Default::default()
+    };
+    let out_col =
+        execute_transform(&s_col, &select_roles_spec(TableKind::Column, roles_col, true, Vec::new(), false), &TransformContext::default()).unwrap();
+    let col = as_col(&out_col.data_sheet);
+    assert_eq!(col.design_hint, ColumnDesignHint::PairedRepeatedMeasures);
+    assert!(col.row_titles_expanded);
+    assert_eq!(col.row_titles, vec!["D1", "D2"]);
+    assert_eq!((col.data_sets[0].title.as_str(), col.data_sets[1].title.as_str()), ("Pre", "Post"));
+    assert_approx(col.data_sets[0].cells[0][0].active_number().unwrap(), 12.0, 1e-12); // D1 Pre averaged (10+14)/2
+    assert!(col.data_sets[0].cells[1][0].is_empty()); // D2 Pre missing
+    assert_approx(col.data_sets[1].cells[1][0].active_number().unwrap(), 30.0, 1e-12);
+    assert!(out_col.warnings.iter().any(|w| w.contains("averaged duplicate observations")));
+    assert!(out_col.warnings.iter().any(|w| w.contains("incomplete blocks")));
+
+    // 2. Grouped without replicate/subject (row-order pack) vs with Subject + subcolumn_titles.
+    let mut s_grp = mv_sheet(
+        "mv-grp-roles",
+        &[
+            ("Time", &[txt("24h"), txt("1h"), txt("1h"), txt("24h")]),
+            ("Arm", &[txt("Drug"), txt("Ctrl"), txt("Ctrl"), txt("Drug")]),
+            ("Subject", &[txt("S2"), txt("S1"), txt("S2"), txt("S1")]),
+            ("Score", &[num(40.0), num(10.0), num(12.0), num(35.0)]),
+        ],
+    );
+    if let TableArchetype::MultipleVariables(mv) = &mut s_grp.archetype {
+        mv.variables[0].level_order =
+            LevelOrderSpec { order: LevelOrderKind::Explicit(vec![String::from("1h"), String::from("24h")]), reversed: false };
+        mv.variables[1].level_order =
+            LevelOrderSpec { order: LevelOrderKind::Explicit(vec![String::from("Ctrl"), String::from("Drug")]), reversed: false };
+        mv.variables[2].level_order = LevelOrderSpec { order: LevelOrderKind::Alphabetical, reversed: false };
+    }
+    let roles_grp_pack = ExtractRoleBindings {
+        row_factor: Some(ExtractColumnRef::Name(String::from("Time"))),
+        column_factor: Some(ExtractColumnRef::Name(String::from("Arm"))),
+        response: Some(ExtractColumnRef::Name(String::from("Score"))),
+        ..Default::default()
+    };
+    let out_pack =
+        execute_transform(&s_grp, &select_roles_spec(TableKind::Grouped, roles_grp_pack, false, Vec::new(), false), &TransformContext::default())
+            .unwrap();
+    let grp_pack = as_grouped(&out_pack.data_sheet);
+    assert_eq!(grp_pack.row_titles, vec!["1h", "24h"]);
+    assert_eq!((grp_pack.data_sets[0].title.as_str(), grp_pack.data_sets[1].title.as_str()), ("Ctrl", "Drug"));
+    assert_eq!(grp_pack.subcolumn_mode, SubcolumnMode::RawReplicates(2));
+    assert_eq!(grp_pack.data_sets[0].cells[0][0].active_number(), Some(10.0));
+    assert_eq!(grp_pack.data_sets[0].cells[0][1].active_number(), Some(12.0));
+
+    let roles_grp_subj = ExtractRoleBindings {
+        row_factor: Some(ExtractColumnRef::Name(String::from("Time"))),
+        column_factor: Some(ExtractColumnRef::Name(String::from("Arm"))),
+        response: Some(ExtractColumnRef::Name(String::from("Score"))),
+        subject: Some(ExtractColumnRef::Name(String::from("Subject"))),
+        ..Default::default()
+    };
+    let out_subj =
+        execute_transform(&s_grp, &select_roles_spec(TableKind::Grouped, roles_grp_subj, false, Vec::new(), true), &TransformContext::default())
+            .unwrap();
+    let grp_subj = as_grouped(&out_subj.data_sheet);
+    assert_eq!(grp_subj.row_titles, vec!["Time: 1h", "Time: 24h"]);
+    assert_eq!((grp_subj.data_sets[0].title.as_str(), grp_subj.data_sets[1].title.as_str()), ("Arm: Ctrl", "Arm: Drug"));
+    assert_eq!(grp_subj.data_sets[0].subcolumn_titles, vec!["S1", "S2"]);
+    // S1 Drug 24h was entered after S2 Drug 24h, but Alphabetical ordered S1 -> subcol 0, S2 -> subcol 1.
+    assert_eq!(grp_subj.data_sets[1].cells[1][0].active_number(), Some(35.0));
+    assert_eq!(grp_subj.data_sets[1].cells[1][1].active_number(), Some(40.0));
+
+    // 3. Contingency without count column (row counts) and with count column.
+    let roles_cnt = ExtractRoleBindings {
+        row_factor: Some(ExtractColumnRef::Name(String::from("Time"))),
+        column_factor: Some(ExtractColumnRef::Name(String::from("Arm"))),
+        ..Default::default()
+    };
+    let out_cnt =
+        execute_transform(&s_grp, &select_roles_spec(TableKind::Contingency, roles_cnt, false, Vec::new(), false), &TransformContext::default())
+            .unwrap();
+    let cnt = as_contingency(&out_cnt.data_sheet);
+    assert_eq!((cnt.row_titles.as_slice(), cnt.data_sets[0].title.as_str()), (vec![String::from("1h"), String::from("24h")].as_slice(), "Ctrl"));
+    assert_eq!((cnt.count_at(0, 0).unwrap(), cnt.count_at(1, 1).unwrap()), (Some(2), Some(2)));
+}
+
+#[test]
+fn mv_extract_roles_edge_cases_and_error_policies() {
+    use curvebook_doc::{ExtractColumnRef, ExtractRoleBindings};
+    let ctx = TransformContext::default();
+
+    // 1. Empty table -> InvalidInput.
+    let empty_mv = DataSheet::new("mv-empty", "Empty", TableArchetype::MultipleVariables(MultipleVariablesTable::new(3, 0).unwrap())).unwrap();
+    let roles_xy = ExtractRoleBindings {
+        x: Some(ExtractColumnRef::Index(0)),
+        response: Some(ExtractColumnRef::Index(2)),
+        group: Some(ExtractColumnRef::Index(1)),
+        ..Default::default()
+    };
+    assert!(matches!(
+        execute_transform(&empty_mv, &select_roles_spec(TableKind::Xy, roles_xy.clone(), false, Vec::new(), false), &ctx),
+        Err(TransformError::InvalidInput { .. })
+    ));
+
+    // 2. Single level + NaN/Inf/Text in numeric response + missing/excluded factor + duplicate replicate collision + unbalanced replicates.
+    let raw_num = |v: f64| Cell { value: CellValue::Number(v), excluded: false };
+    let messy = mv_sheet(
+        "mv-messy",
+        &[
+            ("Dose", &[num(1.0), num(1.0), num(1.0), num(1.0), num(1.0), num(1.0)]),
+            ("Arm", &[txt("Only"), txt("Only"), txt("Only"), crate::common::excl_txt("Only"), txt("Only"), txt("Only")]),
+            ("Rep", &[num(1.0), num(1.0), num(2.0), num(3.0), num(4.0), num(5.0)]),
+            ("Resp", &[num(10.0), num(20.0), raw_num(f64::NAN), num(99.0), txt("BLQ"), raw_num(f64::INFINITY)]),
+        ],
+    );
+    let roles_messy = ExtractRoleBindings {
+        x: Some(ExtractColumnRef::Name(String::from("Dose"))),
+        response: Some(ExtractColumnRef::Name(String::from("Resp"))),
+        group: Some(ExtractColumnRef::Name(String::from("Arm"))),
+        replicate: Some(ExtractColumnRef::Name(String::from("Rep"))),
+        ..Default::default()
+    };
+    let out_messy = execute_transform(&messy, &select_roles_spec(TableKind::Xy, roles_messy, false, Vec::new(), false), &ctx).unwrap();
+    let xy_messy = as_xy(&out_messy.data_sheet);
+    assert_eq!((xy_messy.row_count(), xy_messy.data_sets.len()), (1, 1));
+    assert_eq!(xy_messy.data_sets[0].cells[0][0].active_number(), Some(10.0));
+    assert_eq!(xy_messy.data_sets[0].cells[0][1].active_number(), Some(20.0));
+    assert!(out_messy.warnings.iter().any(|w| w.contains("collision")));
+    assert!(out_messy.warnings.iter().any(|w| w.contains("NaN/Inf")));
+
+    // Unbalanced replicates across two groups -> empty slots + warning.
+    let unbalanced = mv_sheet(
+        "mv-unbal",
+        &[
+            ("Dose", &[num(1.0), num(1.0), num(1.0), num(1.0)]),
+            ("Arm", &[txt("A"), txt("A"), txt("A"), txt("B")]),
+            ("Resp", &[num(1.0), num(2.0), num(3.0), num(9.0)]),
+        ],
+    );
+    let out_unbal = execute_transform(
+        &unbalanced,
+        &select_roles_spec(
+            TableKind::Xy,
+            ExtractRoleBindings {
+                x: Some(ExtractColumnRef::Index(0)),
+                group: Some(ExtractColumnRef::Index(1)),
+                response: Some(ExtractColumnRef::Index(2)),
+                ..Default::default()
+            },
+            false,
+            Vec::new(),
+            false,
+        ),
+        &ctx,
+    )
+    .unwrap();
+    let xy_unbal = as_xy(&out_unbal.data_sheet);
+    assert_eq!(xy_unbal.y_subcolumn_mode, SubcolumnMode::RawReplicates(3));
+    assert!(xy_unbal.data_sets[1].cells[0][1].is_empty() && xy_unbal.data_sets[1].cells[0][2].is_empty());
+    assert!(out_unbal.warnings.iter().any(|w| w.contains("Unbalanced replicate")));
+
+    // 3. Hard errors: duplicate column across roles, subject + replicate on Grouped, missing/ambiguous variable names.
+    let dup_roles = ExtractRoleBindings {
+        x: Some(ExtractColumnRef::Index(0)),
+        response: Some(ExtractColumnRef::Name(String::from("Dose"))),
+        ..Default::default()
+    };
+    assert!(matches!(
+        execute_transform(&messy, &select_roles_spec(TableKind::Xy, dup_roles, false, Vec::new(), false), &ctx),
+        Err(TransformError::InvalidSpec { .. })
+    ));
+
+    let both_subcol = ExtractRoleBindings {
+        row_factor: Some(ExtractColumnRef::Index(0)),
+        column_factor: Some(ExtractColumnRef::Index(1)),
+        response: Some(ExtractColumnRef::Index(3)),
+        replicate: Some(ExtractColumnRef::Index(2)),
+        subject: Some(ExtractColumnRef::Index(2)),
+        ..Default::default()
+    };
+    assert!(matches!(
+        execute_transform(&messy, &select_roles_spec(TableKind::Grouped, both_subcol, false, Vec::new(), false), &ctx),
+        Err(TransformError::InvalidSpec { .. })
+    ));
+
+    let missing_name = ExtractRoleBindings {
+        x: Some(ExtractColumnRef::Name(String::from("NoSuchVar"))),
+        response: Some(ExtractColumnRef::Index(3)),
+        ..Default::default()
+    };
+    assert!(matches!(
+        execute_transform(&messy, &select_roles_spec(TableKind::Xy, missing_name, false, Vec::new(), false), &ctx),
+        Err(TransformError::InvalidSpec { .. })
+    ));
+
+    let ambig = mv_sheet("mv-ambig-names", &[("Val", &[num(1.0)]), ("Val", &[num(2.0)]), ("X", &[num(10.0)])]);
+    let ambig_roles = ExtractRoleBindings {
+        x: Some(ExtractColumnRef::Name(String::from("X"))),
+        response: Some(ExtractColumnRef::Name(String::from("Val"))),
+        ..Default::default()
+    };
+    assert!(matches!(
+        execute_transform(&ambig, &select_roles_spec(TableKind::Xy, ambig_roles, false, Vec::new(), false), &ctx),
+        Err(TransformError::InvalidSpec { .. })
+    ));
+}
+
+#[test]
+fn extract_duplicate_replicate_never_fills_another_replicates_reserved_slot() {
+    use curvebook_doc::{ExtractColumnRef, ExtractRoleBindings};
+
+    let source = mv_sheet(
+        "rep-collision",
+        &[
+            ("Dose", &[num(1.0), num(1.0), num(2.0)]),
+            ("Group", &[txt("Control"), txt("Control"), txt("Control")]),
+            ("Replicate", &[txt("A"), txt("A"), txt("B")]),
+            ("Response", &[num(10.0), num(20.0), num(30.0)]),
+        ],
+    );
+    for target in [TableKind::Xy, TableKind::Grouped] {
+        let reference = |name: &str| Some(ExtractColumnRef::Name(name.into()));
+        let mut roles = ExtractRoleBindings { replicate: reference("Replicate"), response: reference("Response"), ..Default::default() };
+        if target == TableKind::Xy {
+            roles.x = reference("Dose");
+            roles.group = reference("Group");
+        } else {
+            roles.row_factor = reference("Dose");
+            roles.column_factor = reference("Group");
+        }
+        let spec = select_roles_spec(target, roles, false, Vec::new(), false);
+        let result = execute_transform(&source, &spec, &TransformContext::default()).unwrap();
+        let dataset = match &result.data_sheet.archetype {
+            TableArchetype::Xy(xy) => &xy.data_sets[0],
+            TableArchetype::Grouped(grouped) => &grouped.data_sets[0],
+            _ => panic!("expected XY or Grouped"),
+        };
+        assert_eq!(&dataset.subcolumn_titles[..2], &["A", "B"]);
+        assert_eq!(dataset.cells[0].iter().map(Cell::active_number).collect::<Vec<_>>(), [Some(10.0), None, Some(20.0)]);
+        assert_eq!(dataset.cells[1].iter().map(Cell::active_number).collect::<Vec<_>>(), [None, Some(30.0), None]);
+        assert!(result.warnings.iter().any(|warning| warning.contains("collision")));
+    }
+}
+
+#[test]
+fn role_free_subject_rearrangement_preserves_active_entry_order_and_shape() {
+    use curvebook_doc::{LevelOrderKind, LevelOrderSpec};
+
+    let mut excluded = num(99.0);
+    excluded.excluded = true;
+    let mut source = mv_sheet(
+        "legacy-subject",
+        &[
+            ("Subject", &[txt("S0"), txt("S2"), txt("S1"), txt("S1")]),
+            ("Group", &[txt("Excluded"), txt("Later"), txt("Earlier"), txt("Later")]),
+            ("Response", &[excluded, num(10.0), num(20.0), num(30.0)]),
+        ],
+    );
+    let TableArchetype::MultipleVariables(mv) = &mut source.archetype else { panic!("expected MV") };
+    mv.variables[1].level_order = LevelOrderSpec { order: LevelOrderKind::Alphabetical, reversed: false };
+    let spec = select_spec(TableKind::Column, false, Some(0), None, None, false);
+    let result = execute_transform(&source, &spec, &TransformContext::default()).unwrap();
+    let column = as_col(&result.data_sheet);
+    assert_eq!(column.row_titles, ["S2", "S1"]);
+    assert_eq!(column.data_sets.iter().map(|ds| ds.title.as_str()).collect::<Vec<_>>(), ["Later", "Earlier"]);
+    assert_eq!(column.data_sets[0].cells[0][0].active_number(), Some(10.0));
+    assert_eq!(column.data_sets[0].cells[1][0].active_number(), Some(30.0));
+    assert_eq!(column.data_sets[1].cells[1][0].active_number(), Some(20.0));
 }

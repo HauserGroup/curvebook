@@ -1,4 +1,4 @@
-# Independent R 4.5.2 (2025-10-31) black-box reference generator for
+# Independent R 4.6.1 (2026-06-24) black-box reference generator for
 # extended CurveBook fit D1 oracles:
 #   - 4PL inverse-interpolation `uniroot` edge cases (extending `oracles.rs`)
 #   - `exponential_growth`, `one_site_specific_hill`, `mixed_model_inhibition`,
@@ -8,7 +8,7 @@
 #     on NIST `Rat43` (4PL vs 5PL), noisy `global_shared` 3-curve decay, and
 #     noisy 4-curve Gaddum/Schild (`SchildSlope = 1` vs free).
 #
-# Run under R 4.5.2 (2025-10-31):
+# Run under R 4.6.1 (2026-06-24):
 #   Rscript crates/fit/tests/reference/d1_extended_fit_oracles.R
 
 options(digits = 16)

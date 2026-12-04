@@ -128,6 +128,7 @@ fn representative_transform_kind(proc_id: SummaryModeProcedure, table_kind: Tabl
             row_title_column: None,
             contingency_count_column: None,
             include_variable_name_prefixes: false,
+            roles: None,
         }),
         SummaryModeProcedure::TransformSimulate => AnalysisKind::Transform(TransformAnalysisSpec::Simulate {
             seed: 42,

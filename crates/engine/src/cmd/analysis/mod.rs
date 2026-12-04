@@ -977,6 +977,7 @@ fn validate_and_resolve_spec_for_sheet(source_ds: &DataSheet, spec: &mut Analysi
         persist_default_mv_columns(source_ds, spec, explicit_empty_selection);
     }
     compare_groups::validate_two_group_selected_columns(source_ds, spec)?;
+    regression_fit::validate_and_canonicalize_select_roles(source_ds, spec)?;
     descriptive::resolve_xy_bland_altman_mode(source_ds, spec);
     validate_analysis_spec_semantics(spec)?;
     descriptive::validate_bootstrap_sheet_compatibility(source_ds, spec)?;
@@ -1488,6 +1489,7 @@ const NULLABLE_KIND_FIELDS: &[&str] = &[
     "subject_column",
     "row_title_column",
     "contingency_count_column",
+    "roles",
     "simulation_mode",
     "upper_percentile",
     "downstream_result_sheet_id",
@@ -1711,6 +1713,7 @@ const CUSTOM_HANDLED_PATCH_KEYS: &[&str] = &[
     "parameters",
     "target_archetype",
     "derived_columns",
+    "roles",
     "baseline",
     "summary",
     "denominator",

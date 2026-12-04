@@ -1,4 +1,4 @@
-# Independent R 4.5.2 (2025-10-31) D1 oracle script for General ANCOVA,
+# Independent R 4.6.1 (2026-06-24) D1 oracle script for General ANCOVA,
 # Duncan multiple-range post-hoc, and Holm-Bonferroni integration tests
 # (`crates/stats/tests/core_suite/d1_ancova_duncan_oracles.rs`).
 #

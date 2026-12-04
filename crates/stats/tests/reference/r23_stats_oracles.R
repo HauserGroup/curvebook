@@ -26,17 +26,17 @@
 #        nested Cox LRT, covariate-profile survfit(coxph), Cox-Snell residuals,
 #        reverse-KM median follow-up, and ratio of median survival
 #
-# Run under R 4.5.2 (`stats` 4.5.2, `survival` 3.8-3, `nlme` 3.1-168, `MASS`, `cluster`):
+# Run under R 4.6.1 (`stats` 4.6.1, `survival` 3.8-6, `nlme` 3.1-169, `MASS`, `cluster`):
 #   /usr/local/bin/Rscript crates/stats/tests/reference/r23_stats_oracles.R
 
-if (getRversion() != "4.5.2") {
-  stop(sprintf("Expected R 4.5.2, found %s", as.character(getRversion())))
+if (getRversion() != "4.6.1") {
+  stop(sprintf("Expected R 4.6.1, found %s", as.character(getRversion())))
 }
-if (packageVersion("survival") != package_version("3.8-3")) {
-  stop(sprintf("Expected survival 3.8-3, found %s", as.character(packageVersion("survival"))))
+if (packageVersion("survival") != package_version("3.8-6")) {
+  stop(sprintf("Expected survival 3.8-6, found %s", as.character(packageVersion("survival"))))
 }
-if (packageVersion("nlme") != package_version("3.1-168")) {
-  stop(sprintf("Expected nlme 3.1-168, found %s", as.character(packageVersion("nlme"))))
+if (packageVersion("nlme") != package_version("3.1-169")) {
+  stop(sprintf("Expected nlme 3.1-169, found %s", as.character(packageVersion("nlme"))))
 }
 
 suppressPackageStartupMessages({
@@ -48,7 +48,7 @@ suppressPackageStartupMessages({
 
 options(digits = 16)
 
-# Minimal dependency-free deterministic JSON serializer for base R 4.5.2.
+# Minimal dependency-free deterministic JSON serializer for base R 4.6.1.
 json_escape <- function(s) {
   s <- gsub("\\\\", "\\\\\\\\", s)
   s <- gsub("\"", "\\\\\"", s)
@@ -104,6 +104,11 @@ to_json <- function(x, indent = 0L) {
 }
 
 as_arr <- function(v) I(v)
+# Full `stats::dfbetas` matrix as JSON rows (R >= 4.6.0: Pearson one-step form for GLMs).
+dfbetas_rows <- function(fit) {
+  m <- stats::dfbetas(fit)
+  lapply(seq_len(nrow(m)), function(i) as_arr(unname(m[i, ])))
+}
 
 # ============================================================================
 # Shared Statistical Helpers
@@ -1359,7 +1364,8 @@ glm_logistic_out <- list(
     deviance_residuals = as_arr(unname(stats::residuals(logit_red, type = "deviance"))),
     cooks_d = as_arr(unname(stats::cooks.distance(logit_red))),
     dfbetas_row0 = as_arr(unname(dfb_logit[1L, ])),
-    dfbetas_last = as_arr(unname(dfb_logit[nrow(dfb_logit), ]))
+    dfbetas_last = as_arr(unname(dfb_logit[nrow(dfb_logit), ])),
+    dfbetas = dfbetas_rows(logit_red)
   ),
   oos_reduced = list(
     prob = as_arr(plogis(unname(logit_oos$fit))),
@@ -1445,7 +1451,8 @@ glm_poisson_out <- list(
     dispersion = q_sum$dispersion,
     se_scaled = as_arr(unname(q_sum$coefficients[, "Std. Error"])),
     t_value = as_arr(unname(q_sum$coefficients[, "t value"])),
-    p_value = as_arr(unname(q_sum$coefficients[, "Pr(>|t|)"]))
+    p_value = as_arr(unname(q_sum$coefficients[, "Pr(>|t|)"])),
+    dfbetas = dfbetas_rows(pois_q_red)
   ),
   nested_lrt = list(
     chi2 = pois_lrt_chi2,
@@ -1457,7 +1464,8 @@ glm_poisson_out <- list(
     leverage = as_arr(unname(stats::hatvalues(pois_red))),
     pearson_residuals = as_arr(unname(stats::residuals(pois_red, type = "pearson"))),
     deviance_residuals = as_arr(unname(stats::residuals(pois_red, type = "deviance"))),
-    cooks_d = as_arr(unname(stats::cooks.distance(pois_red)))
+    cooks_d = as_arr(unname(stats::cooks.distance(pois_red))),
+    dfbetas = dfbetas_rows(pois_red)
   ),
   oos_reduced = list(
     rate = as_arr(exp(unname(pois_oos$fit))),

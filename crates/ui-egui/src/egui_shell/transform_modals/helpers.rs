@@ -1,13 +1,13 @@
 //! Shared widget helpers, inspection wrappers, and column-title utilities for transform modals.
 
-use curvebook_doc::{AnalysisKind, AnalysisSpec, DataSheet, TableArchetype, TableKind, TransformAnalysisSpec};
+use curvebook_doc::{AnalysisKind, AnalysisSpec, DataSheet, ExtractRoleBindings, TableArchetype, TableKind, TransformAnalysisSpec};
 use egui::{RichText, Ui};
 
 use crate::UiApp;
 
 use super::super::form_ctx::FormCtx;
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::state::TransformModalsEguiState;
+use super::state::{GroupedSubcolRoleMode, TransformModalsEguiState};
 
 pub(super) struct TransformModalCtx<'a> {
     pub(super) app: &'a UiApp,
@@ -130,16 +130,65 @@ pub(super) struct TargetArchetypePickerCtx<'a> {
     pub(super) intents: &'a mut PendingUiIntents,
 }
 
+/// Preserve shared Extract & Rearrange roles (`response`, `subject`, `replicate`, plus
+/// compatible factor/group roles) when switching target table format and clear inapplicable ones.
+pub(super) fn prune_roles_for_target(roles: &mut ExtractRoleBindings, subcol_mode: &mut GroupedSubcolRoleMode, target: TableKind) {
+    match target {
+        TableKind::Xy => {
+            roles.row_factor = None;
+            roles.column_factor = None;
+            roles.subject = None;
+            *subcol_mode = GroupedSubcolRoleMode::None;
+        }
+        TableKind::Column => {
+            roles.x = None;
+            roles.row_factor = None;
+            roles.column_factor = None;
+            roles.replicate = None;
+            *subcol_mode = GroupedSubcolRoleMode::None;
+        }
+        TableKind::Grouped => {
+            roles.x = None;
+            roles.group = None;
+            if roles.subject.is_some() {
+                roles.replicate = None;
+                *subcol_mode = GroupedSubcolRoleMode::Subject;
+            } else if roles.replicate.is_some() {
+                *subcol_mode = GroupedSubcolRoleMode::Replicate;
+            } else {
+                *subcol_mode = GroupedSubcolRoleMode::None;
+            }
+        }
+        TableKind::Contingency => {
+            roles.x = None;
+            roles.group = None;
+            roles.replicate = None;
+            roles.subject = None;
+            *subcol_mode = GroupedSubcolRoleMode::None;
+        }
+        _ => {
+            *roles = ExtractRoleBindings::default();
+            *subcol_mode = GroupedSubcolRoleMode::None;
+        }
+    }
+}
+
 pub(super) fn render_target_archetype_selector(ui: &mut Ui, pcx: TargetArchetypePickerCtx<'_>, target_kind: TableKind) {
     let TargetArchetypePickerCtx { tokens, meta, state, from_edit, draft_spec, intents } = pcx;
     let apply_target =
         |tk: TableKind, state: &mut TransformModalsEguiState, draft_spec: &mut Option<AnalysisSpec>, intents: &mut PendingUiIntents| {
+            if state.extract_target_kind != Some(tk) {
+                prune_roles_for_target(&mut state.extract_roles, &mut state.extract_grouped_subcol_mode, tk);
+            }
             state.extract_target_kind = Some(tk);
             if from_edit
                 && let Some(spec) = draft_spec.as_mut()
-                && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { target_archetype, .. }) = &mut spec.kind
+                && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { target_archetype, roles, .. }) = &mut spec.kind
             {
                 *target_archetype = tk;
+                if state.edit_extract_sticky || roles.is_some() {
+                    *roles = (!state.extract_roles.is_empty()).then(|| state.extract_roles.clone());
+                }
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
             }
         };

@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# Independent R 4.5.2 oracle generator for R18.1 (§1.4 Nonlinear Solver, Weighting & Method Extensions).
+# Independent R 4.6.1 oracle generator for R18.1 (§1.4 Nonlinear Solver, Weighting & Method Extensions).
 # References:
 # - Carroll & Ruppert (1988) Transformation and Weighting in Regression
 # - Motulsky & Christopoulos (2004) Fitting Models to Biological Data

@@ -1,4 +1,4 @@
-# Regenerate the smoothing references in d1_curve_transforms.rs with R 4.5.2.
+# Regenerate the smoothing references in d1_curve_transforms.rs with R 4.6.1.
 # Run with Rscript --vanilla. The Rust tests use the stored results offline.
 
 emit <- function(label, values) {

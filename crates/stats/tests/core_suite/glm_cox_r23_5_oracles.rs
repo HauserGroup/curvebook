@@ -167,6 +167,18 @@ fn assert_glm_wald_params(res: &curvebook_doc::ResultSheet, oracle: &JVal, fam: 
     }
 }
 
+/// Every row of a GLM diagnostics tab's DFBETA columns (from column 8) against R `stats::dfbetas`.
+fn assert_glm_dfbetas(res: &curvebook_doc::ResultSheet, tab_id: &str, dfbetas: &JVal, tol: f64, label: &str) {
+    let d_tab = tab_by_id(res, tab_id);
+    let expected = json_f64_matrix(dfbetas);
+    assert_eq!(d_tab.rows.len(), expected.len(), "{label} dfbetas row count");
+    for (i, exp_row) in expected.iter().enumerate() {
+        for (j, &exp) in exp_row.iter().enumerate() {
+            assert_approx_eq(cell_num(&d_tab.rows[i][8 + j]), exp, tol, tol, &format!("{label} dfbetas[{i}][{j}]"));
+        }
+    }
+}
+
 fn assert_glm_diag_and_oos(
     res: &curvebook_doc::ResultSheet,
     fam: &str,
@@ -433,6 +445,8 @@ fn oracle_logistic_glm_interactions_noint_nested_profile_ci_diagnostics_oos_cuto
 
     let diag = log.get("diagnostics_reduced");
     assert_glm_diag_and_oos(&res_wald, "logistic", diag, log.get("oos_reduced"), "prob", n_train, (1e-6, 1e-7));
+    // R >= 4.6.0 `stats::dfbetas(glm)`: Pearson one-step form, unit scale for fixed dispersion.
+    assert_glm_dfbetas(&res_wald, "glm-logistic-diagnostics", diag.get("dfbetas"), 1e-6, "logit");
     let d_tab = tab_by_id(&res_wald, "glm-logistic-diagnostics");
     for (row_idx, key) in [(0, "dfbetas_row0"), (n_train - 1, "dfbetas_last")] {
         for (j, exp) in json_f64_vec(diag.get(key)).into_iter().enumerate() {
@@ -621,6 +635,7 @@ fn oracle_poisson_and_quasi_glm_interactions_nested_profile_ci_diagnostics_oos_a
         "pois",
     );
     assert_glm_diag_and_oos(&res_red, "poisson", pois.get("diagnostics_reduced"), pois.get("oos_reduced"), "rate", n_train, (1e-7, 1e-8));
+    assert_glm_dfbetas(&res_red, "glm-poisson-diagnostics", pois.get("diagnostics_reduced").get("dfbetas"), 1e-7, "poisson");
 
     // 3B. Profile-likelihood CIs on reduced and full + nested deviance LRT.
     let res_red_prof = run_glm(
@@ -706,6 +721,8 @@ fn oracle_poisson_and_quasi_glm_interactions_nested_profile_ci_diagnostics_oos_a
     }
 
     // B-4: R 4.5.2 `rstandard` & `cooks.distance`, OS-4: Student-t OOS CIs, SM-2: nested quasi-F.
+    // DFBETAs use the leave-one-out Pearson dispersion for an estimated-dispersion family (R >= 4.6.0).
+    assert_glm_dfbetas(&res_qp, "glm-poisson-diagnostics", qp_o.get("dfbetas"), 1e-7, "quasi-poisson");
     let qp_diag = tab_by_id(&res_qp, "glm-poisson-diagnostics");
     for (i, &(sp, sd, ck)) in [
         (-0.589_087_670_658, -0.833_095_773_271, 0.002_911_860_455),
@@ -1275,9 +1292,18 @@ fn regression_r23_5_glm_ext_api_dimension_guards() {
         Err(StatsError::DimensionMismatch { expected: 2, actual: 1 })
     ));
     assert!(matches!(
-        compute_poisson_diagnostics(&x4x2, &[1.0, 2.0, 3.0, 4.0], &[1.2, 2.1, 2.9, 3.8], &non_sq_cov, 1.0),
+        compute_poisson_diagnostics(&x4x2, &[1.0, 2.0, 3.0, 4.0], &[1.2, 2.1, 2.9, 3.8], &non_sq_cov, None),
         Err(StatsError::DimensionMismatch { expected: 2, actual: 1 })
     ));
+    // n - p - 1 = 0: the leave-one-out Pearson dispersion is undefined, so estimated-dispersion
+    // (quasi-Poisson) DFBETAs are NaN while fixed-dispersion (Poisson) DFBETAs stay finite.
+    let x3x2 = DenseMatrix::from_row_major(3, 2, vec![1.0, 0.0, 1.0, 1.0, 1.0, 2.0]).unwrap();
+    let cov3 = DenseMatrix::from_row_major(2, 2, vec![0.9, -0.4, -0.4, 0.3]).unwrap();
+    let (y3, mu3) = ([1.0, 3.0, 4.0], [1.4, 2.3, 4.1]);
+    let pois3 = compute_poisson_diagnostics(&x3x2, &y3, &mu3, &cov3, None).unwrap();
+    let quasi3 = compute_poisson_diagnostics(&x3x2, &y3, &mu3, &cov3, Some(1.3)).unwrap();
+    assert!(pois3.dfbetas.iter().flatten().all(|v| v.is_finite()), "Poisson dfbetas must be finite: {:?}", pois3.dfbetas);
+    assert!(quasi3.dfbetas.iter().flatten().all(|v| v.is_nan()), "quasi-Poisson dfbetas must be NaN at n - p - 1 = 0: {:?}", quasi3.dfbetas);
     assert!(matches!(
         predict_linear_oos(&x4x2, &[0.0, 1.0], &[vec![1.0, 0.0], vec![0.0]], 1.0, 2.0, ConfidenceLevel::DEFAULT_95),
         Err(StatsError::DimensionMismatch { expected: 2, actual: 1 })

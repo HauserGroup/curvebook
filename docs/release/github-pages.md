@@ -70,7 +70,7 @@ All user-facing documentation on the site (landing pages, FAQ, manual reference 
 
 Use native fragment links, semantic headings, a skip link, keyboard focus on destination sections (`tabindex="-1"`), native `<details>` disclosure for long TOCs, and visible `2px solid` focus outlines (`var(--title)`). Reflow cleanly down to `320px` with zero horizontal overflow. Link to the full GitHub Releases list rather than assuming `/releases/latest` (since prereleases do not populate `/releases/latest`).
 
-Keep the site completely buildless to serve: local HTML/CSS/PNG only, zero scripts, zero meta-refresh redirects, zero external fonts, zero analytics, zero forms, and zero background requests across `index.html`, `privacy.html`, `404.html`, and `manual/`. Preserve `Referrer-Policy: no-referrer` and the strict `Content-Security-Policy`, and keep the GitHub Pages IP-log disclosure accurate against [GitHub documentation](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#data-collection).
+Keep the site completely buildless to serve: local HTML/CSS/PNG only, zero scripts, zero meta-refresh redirects, zero external fonts, zero analytics, one search form to `search.curvebook.org` (a plain `GET`, nothing sent until the visitor submits it), and zero background requests across `index.html`, `privacy.html`, `404.html`, and `manual/`. Preserve `Referrer-Policy: no-referrer` and the strict `Content-Security-Policy`, and keep the GitHub Pages IP-log disclosure accurate against [GitHub documentation](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#data-collection).
 
 ## Preview and checks
 
@@ -133,6 +133,51 @@ cargo xtask pages-stage --check
 cargo xtask status
 git diff --check
 ```
+
+## Search on search.curvebook.org
+
+Status: live on `search.curvebook.org` (deployed 2026-12-04 in `bc4065aa`; verified in [`history/release/pages-verification.md`](../history/release/pages-verification.md#live-website-search-verification-r1217r1219-2026-12-04)).
+
+### Topology
+
+- `curvebook.org` and `www` stay on GitHub Pages. In Cloudflare they are **DNS only** (grey cloud).
+- `search.curvebook.org` is a custom domain of a Cloudflare Worker. Only this subdomain goes through Cloudflare.
+- Published pages stay script-free. Each page gets one plain `GET` form that sends the search words to `https://search.curvebook.org/search`.
+- Cloudflare sees searches only. Visitors who never search never contact it.
+
+> **Never proxy the apex.** If `curvebook.org` or `www` is switched to proxied (orange cloud), GitHub Pages cannot renew its certificate and visitors get HTTP 526 errors. Keep both DNS only.
+
+### Cloudflare settings checklist (maintainer)
+
+- [x] Create an API token limited to one account, with **Workers Scripts: Edit** and nothing else.
+- [x] Keep the `curvebook.org` and `www` records DNS only.
+- [x] For the zone, turn off Email Address Obfuscation, Rocket Loader, Web Analytics (RUM), Bot Fight Mode, Zaraz and Always Online.
+- [x] Keep Workers Logs and Logpush off.
+- [x] Do **not** create a manual DNS record for `search.curvebook.org` beforehand; Cloudflare creates a managed Worker record automatically, and a pre-existing A/AAAA/CNAME record blocks Custom Domain attachment.
+- [x] After the first Worker deploy (script name `curvebook-search`), open **Workers & Pages → `curvebook-search` → Settings → Domains & Routes → Add → Custom domain** and attach `search.curvebook.org`. Once verified, you may disable the default `*.workers.dev` route.
+- [x] Check that `https://curvebook.org/` and `https://www.curvebook.org/` still answer `server: GitHub.com` with no `cf-ray` header, and that `https://search.curvebook.org/search?q=welch` returns HTTP 200 with `X-Robots-Tag: noindex`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and `Content-Security-Policy`. Record the result in [`history/release/pages-verification.md`](../history/release/pages-verification.md).
+
+### GitHub environment (maintainer)
+
+Create an environment named `search-worker` and limit it to the `main` branch. It holds:
+
+- the secret `CLOUDFLARE_API_TOKEN`;
+- the variable `CLOUDFLARE_ACCOUNT_ID` (the 32-hex-character account ID).
+
+### How deploy works
+
+`.github/workflows/search-deploy.yml` deploys the `curvebook-search` Worker. It runs:
+
+- after the Pages workflow succeeds on `main`, so search never runs ahead of its pages (and picks up any newer search-only commits on `main` without overwriting them with an older Worker);
+- on pushes to `main` that touch only search code or workflows without triggering Pages;
+- by hand via `workflow_dispatch` on `main`.
+
+It reruns the tests first. If they fail, nothing is deployed and the live search stays as it was.
+
+### Rollback
+
+- **Keep search online (preferred):** Redeploy the previous Worker version from the Cloudflare dashboard (**Workers & Pages → `curvebook-search` → Deployments**).
+- **Emergency stop:** Detach `search.curvebook.org` from the Worker. The rest of `curvebook.org` is unaffected, though submitting the search box returns a browser error until the form is also reverted.
 
 ## Publish alongside Beta
 

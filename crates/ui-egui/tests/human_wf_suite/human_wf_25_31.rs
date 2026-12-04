@@ -841,6 +841,7 @@ M4\tMut\tNonResponder\t8.0\t26.0";
                 row_title_column: None,
                 contingency_count_column: None,
                 include_variable_name_prefixes: false,
+                roles: None,
             }))
             .map_err(|e| e.to_string())?;
             let sel_out = sess

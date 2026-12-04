@@ -1,4 +1,4 @@
-# Independent R 4.5.2 corroboration script for Binomial and Poisson CDFs in d1_randomization.rs.
+# Independent R 4.6.1 corroboration script for Binomial and Poisson CDFs in d1_randomization.rs.
 # Run with: Rscript --vanilla randomization.R
 
 emit_binom <- function(label, n, p, cutoffs) {
