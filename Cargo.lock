@@ -970,6 +970,8 @@ dependencies = [
  "curvebook-doc",
  "curvebook-math",
  "curvebook-platform",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
