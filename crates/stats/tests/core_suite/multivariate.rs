@@ -710,3 +710,30 @@ fn pillar3_clustering_all_distances_linkages_cophenetic_silhouettes_and_sweep() 
     }
     assert!(tab_by_id(&cl_res, "clustering-diagnostics").row_labels.iter().any(|l| l == "Cophenetic correlation (r)"));
 }
+
+#[test]
+fn cb171_spearman_exact_permutation_small_n_and_perfect_order_oracles() {
+    // Verified against R `stats::cor.test(..., method = "spearman", exact = TRUE)`.
+    let p4 = spearman_correlation(&[1.0, 2.0, 3.0, 4.0], &[10.0, 20.0, 30.0, 40.0]).unwrap();
+    assert_close(p4.r, 1.0, 1e-12, "n=4 rho");
+    assert_close(p4.p_value, 2.0 / 24.0, 1e-12, "n=4 exact P = 1/12");
+
+    let p5 = spearman_correlation(&[1.0, 2.0, 3.0, 4.0, 5.0], &[2.0, 3.5, 9.0, 20.0, 50.0]).unwrap();
+    assert_close(p5.r, 1.0, 1e-12, "n=5 rho");
+    assert_close(p5.p_value, 2.0 / 120.0, 1e-12, "n=5 exact P = 1/60");
+
+    let p5_neg08 = spearman_correlation(&[1.0, 2.0, 3.0, 4.0, 5.0], &[4.0, 5.0, 2.0, 3.0, 1.0]).unwrap();
+    assert_close(p5_neg08.r, -0.8, 1e-12, "n=5 rho=-0.8");
+    assert_close(p5_neg08.p_value, 16.0 / 120.0, 1e-12, "n=5 rho=-0.8 exact P = 0.133333...");
+
+    let p6 = spearman_correlation(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+    assert_close(p6.p_value, 2.0 / 720.0, 1e-12, "n=6 exact P");
+
+    let x8: Vec<f64> = (1..=8).map(|v| v as f64).collect();
+    let p8 = spearman_correlation(&x8, &x8).unwrap();
+    assert_close(p8.p_value, 2.0 / 40320.0, 1e-12, "n=8 exact P");
+
+    let x10: Vec<f64> = (1..=10).map(|v| v as f64).collect();
+    let p10 = spearman_correlation(&x10, &x10).unwrap();
+    assert_close(p10.p_value, 2.0 / 3_628_800.0, 1e-14, "n=10 exact |rho|=1 P");
+}

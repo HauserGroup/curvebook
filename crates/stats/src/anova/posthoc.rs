@@ -1562,8 +1562,8 @@ pub(in crate::anova) fn compare_contrast_family_with_memo(
 ) -> Result<ContrastFamilyOutcome, StatsError> {
     let k = eval.levels.len();
     let proc_req = MultiplicityProcedure::from(eval.mult_spec.method);
-    let threshold = eval.mult_spec.threshold;
     let ci_alpha = eval.confidence.alpha();
+    let threshold = eval.mult_spec.effective_significance_alpha(ci_alpha);
     let report_ci = eval.mult_spec.report_confidence_intervals;
     let n_slices = eval.n_slices.max(1);
     if !threshold.is_finite() || threshold <= 0.0 || threshold >= 1.0 {
@@ -2149,10 +2149,11 @@ pub(in crate::anova) fn run_simple_effects_for_pair(
             MultiplicityProcedure::Scheffe => MultiplicityProcedure::Sidak,
             other => other,
         };
+        let sig_alpha = cfg.mult_spec.effective_significance_alpha(ci_alpha);
         let combined = compare_independent_contrast_family_with_memo(
             &slice_refs,
             eff_proc,
-            cfg.mult_spec.threshold,
+            sig_alpha,
             ci_alpha,
             cfg.mult_spec.report_confidence_intervals,
             crit_memo,
@@ -2199,10 +2200,11 @@ pub(in crate::anova) fn run_simple_effects_for_pair(
                 });
             }
         }
+        let sig_alpha = cfg.mult_spec.effective_significance_alpha(ci_alpha);
         compare_independent_contrast_family_with_memo(
             &flat_refs,
             cfg.mult_spec.method.into(),
-            cfg.mult_spec.threshold,
+            sig_alpha,
             ci_alpha,
             cfg.mult_spec.report_confidence_intervals,
             crit_memo,
@@ -2342,6 +2344,7 @@ fn evaluate_cell_pair_family(
         })
         .collect();
 
+    let sig_alpha = mult_spec.effective_significance_alpha(ci_alpha);
     let mut details = if matches!(mult_spec.method, MultiplicityMethod::TukeyHsd | MultiplicityMethod::GamesHowell) {
         let (n_slices, k_means) = opts.tukey_family_hint.unwrap_or_else(|| {
             let mut uniq = BTreeSet::new();
@@ -2351,13 +2354,13 @@ fn evaluate_cell_pair_family(
             }
             (1, uniq.len().max(2))
         });
-        eval_tukey_contrast_entries(&entries, n_slices, k_means, mult_spec.threshold, ci_alpha, mult_spec.report_confidence_intervals, crit_memo)?
+        eval_tukey_contrast_entries(&entries, n_slices, k_means, sig_alpha, ci_alpha, mult_spec.report_confidence_intervals, crit_memo)?
     } else if mult_spec.method == MultiplicityMethod::Scheffe {
         let (n_slices, k_means) = opts.tukey_family_hint.unwrap_or_else(|| {
             let total_cells: usize = obs.factor_levels.iter().map(Vec::len).product();
             (1, total_cells.max(2))
         });
-        eval_scheffe_contrast_entries(&entries, n_slices, k_means, mult_spec.threshold, ci_alpha, mult_spec.report_confidence_intervals)?
+        eval_scheffe_contrast_entries(&entries, n_slices, k_means, sig_alpha, ci_alpha, mult_spec.report_confidence_intervals)?
     } else {
         let proc_req = MultiplicityProcedure::from(mult_spec.method);
         if matches!(proc_req, MultiplicityProcedure::Dunnett { .. } | MultiplicityProcedure::NewmanKeuls | MultiplicityProcedure::Duncan) {
@@ -2368,7 +2371,7 @@ fn evaluate_cell_pair_family(
         compare_independent_contrast_family_with_memo(
             &entries,
             proc_req,
-            mult_spec.threshold,
+            sig_alpha,
             ci_alpha,
             mult_spec.report_confidence_intervals,
             crit_memo,
@@ -2530,10 +2533,11 @@ fn evaluate_target_factor_slices(
                 });
             }
         }
+        let sig_alpha = mult_spec.effective_significance_alpha(confidence.alpha());
         compare_independent_contrast_family(
             &flat_refs,
             mult_spec.method.into(),
-            mult_spec.threshold,
+            sig_alpha,
             confidence.alpha(),
             mult_spec.report_confidence_intervals,
         )?

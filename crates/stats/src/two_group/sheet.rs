@@ -1065,6 +1065,11 @@ pub fn run_bland_altman_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ba: &Bl
 /// Execute [`MultipleRowTestsSpec`] row-by-row across two groups and emit a complete [`ResultSheet`]
 /// (`MainSummary`, `MultipleComparisons`, `scalars`, and `PairwiseComparisonRecord`s for Volcano plots).
 pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec, mr: &MultipleRowTestsSpec) -> Result<ResultSheet, StatsError> {
+    if mr.nonparametric && !mr.lognormal_mode.is_none() {
+        return Err(StatsError::IncompatibleAnalysisSpec {
+            expected: "nonparametric row-wise rank tests (Mann-Whitney / Wilcoxon) cannot be combined with lognormal or ratio-paired parametric tests",
+        });
+    }
     enforce_summary_mode_matrix(sheet, &AnalysisKind::MultipleRowTTests(mr.clone()))?;
     if mr.multiplicity.selected_pairs.is_some() {
         return Err(StatsError::IncompatibleAnalysisSpec {

@@ -653,7 +653,13 @@ fn pillar2_altman_nnt_all_branches() {
 
     let out = run_kind(
         &contingency_sheet("ct-1", &[&[40, 10], &[10, 40]]),
-        AnalysisKind::Contingency(ContingencySpec { compute_odds_and_risk_ratios: true, ..Default::default() }),
+        AnalysisKind::Contingency(ContingencySpec {
+            compute_odds_and_risk_ratios: true,
+            nnt_treatment_row: Some(0),
+            nnt_outcome_column: Some(0),
+            nnt_outcome_is_adverse: Some(false),
+            ..Default::default()
+        }),
     )
     .unwrap();
     let ratios_tab = tab_by_id(&out, "contingency-ratios");
@@ -662,6 +668,32 @@ fn pillar2_altman_nnt_all_branches() {
     }
     assert_eq!(*row_cell(ratios_tab, "Number needed to treat (NNT)", 0), ResultCell::Text(String::from("NNTB 1.67")));
     assert!(matches!(row_cell(ratios_tab, "Number needed to treat (NNT)", 1), ResultCell::Text(s) if s.starts_with("NNTB ")));
+
+    // CB-073: [[10, 90], [20, 80]] (treated 10% events vs control 20% events) must never label benefit as NNTH
+    // when orientation is omitted (neutral 1/|RD| + higher-risk row), and gives NNTB 10.00 when specified.
+    let ct_cb073 = contingency_sheet("cb073-ct", &[&[10, 90], &[20, 80]]);
+    let r_neutral = run_kind(&ct_cb073, AnalysisKind::Contingency(ContingencySpec { compute_odds_and_risk_ratios: true, ..Default::default() })).unwrap();
+    let tab_neutral = tab_by_id(&r_neutral, "contingency-ratios");
+    let ResultCell::Text(ref neutral_pt) = *row_cell(tab_neutral, "Number needed to treat (NNT)", 0) else {
+        panic!("expected NNT text");
+    };
+    assert!(neutral_pt.starts_with("1/|RD| = 10.00") && neutral_pt.contains("Row 2"), "got {neutral_pt}");
+    assert!(!neutral_pt.contains("NNTH"), "unspecified orientation must stay neutral: {neutral_pt}");
+
+    let r_oriented = run_kind(
+        &ct_cb073,
+        AnalysisKind::Contingency(ContingencySpec {
+            compute_odds_and_risk_ratios: true,
+            nnt_treatment_row: Some(0),
+            nnt_outcome_column: Some(0),
+            nnt_outcome_is_adverse: Some(true),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let tab_oriented = tab_by_id(&r_oriented, "contingency-ratios");
+    assert_eq!(*row_cell(tab_oriented, "Number needed to treat (NNT)", 0), ResultCell::Text(String::from("NNTB 10.00")));
+    assert!(matches!(row_cell(tab_oriented, "Number needed to treat (NNT)", 1), ResultCell::Text(s) if s.starts_with("NNTB ")));
 
     let r_harm = analyze_2x2_ratios(10, 40, 40, 10, conf).unwrap();
     assert_eq!((r_harm.nnt_kind, r_harm.nnt_point_label.as_str()), (NntKind::Harm, "NNTH 1.67"));

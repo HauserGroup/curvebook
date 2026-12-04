@@ -64,7 +64,7 @@ pub use contingency::{
 };
 pub use curvebook_doc::KappaWeighting;
 pub use kappa::{cohens_kappa, fleiss_kappa};
-pub use ratios_nnt::{altman_nnt_from_rd, analyze_2x2_ratios, baptista_pike_or_ci, koopman_rr_ci};
+pub use ratios_nnt::{altman_nnt_from_rd, analyze_2x2_ratios, baptista_pike_or_ci, format_2x2_nnt_with_orientation, koopman_rr_ci};
 pub use sheet::run_contingency_analysis;
 pub use types::{
     BarnardExactResult, BarnardOrdering, ContingencyResult, ExactBinomialResult, KappaResult, McNemarResult, NntKind, TwoByTwoRatiosResult,

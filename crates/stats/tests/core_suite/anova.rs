@@ -2,9 +2,9 @@
 //! sphericity, effect-size, and boundary regression tests.
 
 use crate::common::{
-    assert_close, cell_bool, cell_ci_finite, cell_num, cell_p, col_sheet, col_sheet_hint, col_sheet_opts, contingency_sheet, group_input,
-    group_input_slice, grouped_sheet, grouped_sheet_fill, mv_cells_sheet, nested_sheet, nested_table, presum_col_sheet, run_kind, run_kind_conf,
-    run_kind_sel, scalar, spec_for, tab_by_id,
+    assert_close, cell_bool, cell_ci_finite, cell_num, cell_p, cell_p_stars, col_sheet, col_sheet_hint, col_sheet_opts, contingency_sheet,
+    group_input, group_input_slice, grouped_sheet, grouped_sheet_fill, mv_cells_sheet, nested_sheet, nested_table, presum_col_sheet, run_kind,
+    run_kind_conf, run_kind_sel, scalar, spec_for, tab_by_id,
 };
 use curvebook_doc::{
     AnalysisKind, Cell, CellValue, ChecklistStatus, ColumnDesignHint, ColumnTable, ContingencySpec, DataSheet, FactorialAnovaSpec, GroupedTable,
@@ -848,7 +848,8 @@ fn audit_ls_means_simple_effects_ci_confidence_and_dunnett_covariance() {
     assert_close(cell_num(&r_ab.rows[2][1]), 4.278_656_668_386_96, 1e-4, "REML KR A|T3 SE");
     assert_close(cell_num(&r_ab.rows[2][3]), 6.379_046_679_061_93, 1e-4, "REML KR A|T3 df");
 
-    // 3. Post-hoc CI tracks confidence level independently of threshold (RV-65).
+    // 3. CB-084 unified alpha contract: FWER / None post-hoc ties stars, Significant, and CIs to
+    //    confidence.alpha() across 90%/95%/99% while FDR Q (threshold) remains decoupled.
     let sh65 = col_sheet(
         "rv65",
         &[("Ctrl", &[10.0, 10.4, 9.6, 10.2, 9.8]), ("D1", &[10.8, 11.2, 10.4, 11.0, 10.6]), ("D2", &[14.0, 14.4, 13.6, 14.2, 13.8])],
@@ -885,10 +886,70 @@ fn audit_ls_means_simple_effects_ci_confidence_and_dunnett_covariance() {
             cell_ci_finite(&t.rows[0][c])
         };
         let (c1, c2, c99) = (get_ci(&r95a), get_ci(&r95b), get_ci(&r99));
-        assert_approx_eq(c1.0, c2.0, 1e-13, 1e-13, "CI independent of threshold");
+        assert_approx_eq(c1.0, c2.0, 1e-13, 1e-13, "FWER CI tracks confidence level");
         assert!((c99.1 - c99.0) > (c1.1 - c1.0) + 1e-4);
-        assert!(r95a.pairwise_comparisons[0].significant && !r95b.pairwise_comparisons[0].significant);
+        assert_eq!(r95a.pairwise_comparisons[0].significant, r95b.pairwise_comparisons[0].significant);
+
+        // At 90% confidence, every row's Raw P stars, Adjusted P stars, Significant flag, and CI-excludes-zero agree.
+        let r90 = run_kind_conf(&sh65, mk(0.05), 90.0).unwrap();
+        let tab90 = tab_by_id(&r90, "multiple-comparisons");
+        let ci_col = tab90.column_headers.iter().position(|h| h.contains("CI")).unwrap();
+        for (row_idx, row) in tab90.rows.iter().enumerate() {
+            let (lo, hi) = cell_ci_finite(&row[ci_col]);
+            let ci_excludes_zero = lo > 0.0 || hi < 0.0;
+            let ResultCell::Boolean(sig_flag) = row[7] else { panic!("missing Significant bool") };
+            let adj_sig = cell_p_stars(&row[5]).1 != "ns";
+            let raw_sig = cell_p_stars(&row[4]).1 != "ns";
+            assert_eq!(sig_flag, ci_excludes_zero, "{ow_m:?}/{mult_m:?} row {row_idx} flag vs 90% CI");
+            assert_eq!(adj_sig, sig_flag, "{ow_m:?}/{mult_m:?} row {row_idx} adj stars vs flag");
+            if !sig_flag {
+                assert!(!raw_sig || cell_p(&row[4]) <= 0.10, "raw stars use unified alpha=0.10");
+            }
+        }
     }
+
+    // CB-084 Example 1: One-way ANOVA at 90% confidence, no adjustment -> A vs B (P = 0.0539) has * stars,
+    // Significant = true, and 90% CI excluding zero.
+    let cb084_ex1 = col_sheet(
+        "cb084-ex1",
+        &[
+            ("A", &[8.0, 10.0, 12.5, 9.0, 11.0]),
+            ("B", &[13.0, 9.5, 16.0, 12.0, 15.5, 11.0, 14.0, 13.0]),
+            ("C", &[9.0, 8.5, 10.0, 8.0]),
+            ("D", &[14.0, 19.0, 10.0, 15.0, 9.5, 16.5]),
+        ],
+    );
+    let r_ex1 = run_kind_conf(
+        &cb084_ex1,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::None, ..MultiplicitySpec::default() },
+            ..Default::default()
+        }),
+        90.0,
+    )
+    .unwrap();
+    let t_ex1 = tab_by_id(&r_ex1, "multiple-comparisons");
+    assert_eq!(t_ex1.row_labels[0], "A vs. B");
+    assert_eq!(cell_p_stars(&t_ex1.rows[0][4]).1, "*");
+    assert_eq!(cell_p_stars(&t_ex1.rows[0][5]).1, "*");
+    assert_eq!(t_ex1.rows[0][7], ResultCell::Boolean(true));
+    let (ex1_lo, ex1_hi) = cell_ci_finite(&t_ex1.rows[0][6]);
+    assert!(ex1_hi < 0.0 && ex1_lo < ex1_hi);
+
+    // FDR threshold Q stays independent of confidence level.
+    let fdr_q01 = run_kind_conf(
+        &sh65,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::BenjaminiHochbergFdr, threshold: 0.001, ..MultiplicitySpec::default() },
+            ..Default::default()
+        }),
+        90.0,
+    )
+    .unwrap();
+    let t_fdr = tab_by_id(&fdr_q01, "multiple-comparisons");
+    assert_eq!(t_fdr.rows[0][7], ResultCell::Boolean(false));
+    assert_eq!(cell_p_stars(&t_fdr.rows[0][4]).1, "ns");
+    assert_eq!(cell_p_stars(&t_fdr.rows[0][5]).1, "ns");
 
     // 4. Factorial Dunnett asymmetric levels (RV-66), simple-effects m=9 & 4x2 SNK step-down (RV-71), REML Dunnett & SMM fallback (RV-72).
     let dun2 = AnalysisKind::FactorialAnova(FactorialAnovaSpec {

@@ -2345,3 +2345,23 @@ fn cb064_rank_tests_explicit_alternative_and_exhaustive_null_rates() {
         assert!(matches!(row_cell(tab_by_id(&r_le, tab_id), "Hypothesis alternative", 0), ResultCell::Text(s) if s.contains("Less")));
     }
 }
+
+#[test]
+fn cb147_multiple_row_tests_rejects_nonparametric_with_lognormal_mode() {
+    use curvebook_doc::{LognormalRowTestMode, MultipleRowTestsSpec};
+
+    let grp = grouped_sheet_fill("cb147-grp", 2, 2, 3, |c, r, s| Some(10.0 + (c as f64) * 5.0 + (r as f64) + (s as f64)));
+    for mode in [LognormalRowTestMode::Lognormal, LognormalRowTestMode::RatioPaired] {
+        let conflicting = MultipleRowTestsSpec { nonparametric: true, lognormal_mode: mode, ..Default::default() };
+        assert!(
+            AnalysisSpec::new("cb147-bad", grp.id.clone(), AnalysisKind::MultipleRowTTests(conflicting.clone())).is_err(),
+            "AnalysisSpec must reject nonparametric + {mode:?}"
+        );
+        let mut bypassed = AnalysisSpec::new("cb147-bypass", grp.id.clone(), AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec::default())).unwrap();
+        bypassed.kind = AnalysisKind::MultipleRowTTests(conflicting);
+        assert!(matches!(
+            curvebook_stats::run_analysis(&grp, &bypassed),
+            Err(StatsError::IncompatibleAnalysisSpec { .. })
+        ));
+    }
+}

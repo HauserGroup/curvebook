@@ -4486,10 +4486,11 @@ fn append_survival_pairwise_rows(
         raw_p.push(cmp.p_value);
         pairs.push((i, j, cmp.chi_square, cmp.p_value, hr));
     }
+    let sig_alpha = mult.effective_significance_alpha(confidence.alpha());
     let (adj, is_fdr) = if plan.procedure == MultiplicityProcedure::Sidak {
         (adjust_sidak(&raw_p), false)
     } else {
-        adjust_p_values(&raw_p, plan.procedure, mult.threshold)
+        adjust_p_values(&raw_p, plan.procedure, sig_alpha)
     };
 
     let row_count = pairs.len();
@@ -4498,7 +4499,7 @@ fn append_survival_pairwise_rows(
         let lbl_b = km_results[j].label.clone();
         let pair_label = format!("{lbl_a} vs. {lbl_b}");
         let sig_cell = if ap.is_finite() {
-            let sig = ap <= mult.threshold;
+            let sig = ap <= sig_alpha;
             out.pairwise_comparisons.push(PairwiseComparisonRecord {
                 group_a: indices[i],
                 group_b: indices[j],
@@ -4518,8 +4519,8 @@ fn append_survival_pairwise_rows(
             pair_label,
             [
                 num_cell(chi2),
-                p_cell_at_alpha(rp, p_fmt, confidence.alpha()),
-                p_cell_at_alpha(ap, p_fmt, mult.threshold),
+                p_cell_at_alpha(rp, p_fmt, sig_alpha),
+                p_cell_at_alpha(ap, p_fmt, sig_alpha),
                 opt_num_cell(hr.log_rank_hr_opt()),
                 opt_ci_cell(hr.log_rank_ci),
                 sig_cell,

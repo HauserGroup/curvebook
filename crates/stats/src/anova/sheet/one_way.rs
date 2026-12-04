@@ -47,7 +47,7 @@ use crate::common::{
 use crate::error::StatsError;
 use crate::lognormal::validate_and_ln_transform;
 use crate::multiplicity::{
-    GroupComparisonInput, MultiplicityProcedure, PairwiseComparisonDetail, compare_dunn_ranks, compare_groups_pairwise_with_confidence,
+    GroupComparisonInput, MultiplicityProcedure, PairwiseComparisonDetail, compare_dunn_ranks_with_confidence, compare_groups_pairwise_with_confidence,
     compare_groups_with_confidence, linear_trend_test, try_adjust_p_values, welch_pair_se_df,
 };
 
@@ -177,7 +177,7 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
             let ranked = rank_with_ties(&flat)?;
             let labels: Vec<(usize, String)> = group_inputs.iter().map(|g| (g.index, g.label.clone())).collect();
             let ns: Vec<usize> = raw_slices_owned.iter().map(Vec::len).collect();
-            let details = compare_dunn_ranks(&labels, &ns, &kw.group_mean_ranks, kw.total_n, ranked.tie_sum_t3_minus_t, &anova_spec.multiplicity)?;
+            let details = compare_dunn_ranks_with_confidence(&labels, &ns, &kw.group_mean_ranks, kw.total_n, ranked.tie_sum_t3_minus_t, &anova_spec.multiplicity, confidence)?;
             let has_ctrl = anova_spec.multiplicity.effective_control_column().is_some();
             let has_selected = anova_spec.multiplicity.selected_pairs.is_some();
             let (dunn_title, dunn_footnote) = match MultiplicityProcedure::from(anova_spec.multiplicity.method) {
@@ -1743,6 +1743,7 @@ fn append_welch_dunnett_vs_control(
         } else {
             None
         };
+        let sig_alpha = mult.effective_significance_alpha(ci_alpha);
         details.push(mark_pair_significance(
             PairwiseComparisonDetail {
                 group_a: tr.index,
@@ -1758,8 +1759,9 @@ fn append_welch_dunnett_vs_control(
                 is_fdr_q: false,
                 ci,
                 significant: false,
+                significance_alpha: Some(sig_alpha),
             },
-            mult.threshold,
+            sig_alpha,
         ));
     }
     push_pairwise_outputs_with_footnote(
@@ -1840,12 +1842,13 @@ fn append_welch_multiplicity(
             Ok(())
         }
         MultiplicityProcedure::TukeyKramer | MultiplicityProcedure::NewmanKeuls | MultiplicityProcedure::Duncan => {
+            let sig_alpha = mult.effective_significance_alpha(confidence.alpha());
             let details = compare_groups_with_confidence(
                 inputs,
                 base.ms_within,
                 base.df_within,
                 MultiplicityProcedure::GamesHowell,
-                mult.threshold,
+                sig_alpha,
                 mult.report_confidence_intervals,
                 confidence,
             )?;
@@ -1948,8 +1951,9 @@ fn append_welch_multiplicity(
                     df,
                 });
             }
+            let sig_alpha = mult.effective_significance_alpha(confidence.alpha());
             let details =
-                compare_independent_contrast_family(&entries, proc_req, mult.threshold, confidence.alpha(), mult.report_confidence_intervals)?;
+                compare_independent_contrast_family(&entries, proc_req, sig_alpha, confidence.alpha(), mult.report_confidence_intervals)?;
             push_pairwise_outputs_with_footnote(
                 out,
                 &details,
@@ -2186,10 +2190,11 @@ fn append_rm_paired_contrast_multiplicity(
             df,
         });
     }
+    let sig_alpha = mult.effective_significance_alpha(confidence.alpha());
     let details = compare_independent_contrast_family(
         &entries,
         MultiplicityProcedure::from(mult.method),
-        mult.threshold,
+        sig_alpha,
         confidence.alpha(),
         mult.report_confidence_intervals,
     )?;
@@ -2316,7 +2321,8 @@ fn append_friedman_multiplicity(
         MultiplicityProcedure::FisherLsd => MultiplicityProcedure::None,
         other => other,
     };
-    let (adj, is_fdr) = try_adjust_p_values(&raw_p, adj_proc, mult.threshold)?;
+    let sig_alpha = mult.effective_significance_alpha(confidence.alpha());
+    let (adj, is_fdr) = try_adjust_p_values(&raw_p, adj_proc, sig_alpha)?;
     let details: Vec<PairwiseComparisonDetail> = raw_entries
         .into_iter()
         .zip(adj)
@@ -2336,8 +2342,9 @@ fn append_friedman_multiplicity(
                     is_fdr_q: is_fdr,
                     ci: None,
                     significant: false,
+                    significance_alpha: Some(sig_alpha),
                 },
-                mult.threshold,
+                sig_alpha,
             )
         })
         .collect();

@@ -764,6 +764,72 @@ pub fn altman_nnt_from_rd(rd: f64, rd_low: f64, rd_high: f64) -> (NntKind, Optio
     (kind, value, point_label, ci_label, ci_bounds)
 }
 
+/// Compute Altman (1998) `NNTB` / `NNTH` or neutral `1 / |RD|` summary from risk difference `rd`,
+/// Newcombe CI `(rd_low, rd_high)`, and optional user-supplied `2 x 2` orientation.
+///
+/// When `(treatment_row, outcome_column, outcome_is_adverse)` is supplied, computes the oriented
+/// absolute risk reduction (`ARR`) so lowering an adverse outcome or raising a favorable outcome in
+/// the treatment row yields `NNTB`. Otherwise reports neutral `1 / |RD|` and identifies which row
+/// has the higher focal-column event rate without guessing benefit vs. harm (`CB-073`).
+#[must_use]
+pub fn format_2x2_nnt_with_orientation(
+    rd: f64,
+    rd_low: f64,
+    rd_high: f64,
+    treatment_row: Option<usize>,
+    outcome_column: Option<usize>,
+    outcome_is_adverse: Option<bool>,
+    row0_label: &str,
+    row1_label: &str,
+    col0_label: &str,
+) -> (Option<f64>, String, String, Option<(f64, f64)>, String) {
+    const EPS: f64 = 1e-15;
+    if treatment_row.is_some() || outcome_column.is_some() || outcome_is_adverse.is_some() {
+        let t_row = treatment_row.unwrap_or(0);
+        let o_col = outcome_column.unwrap_or(0);
+        let adverse = outcome_is_adverse.unwrap_or(true);
+        let sign = (if o_col == 0 { 1.0 } else { -1.0 }) * (if t_row == 0 { 1.0 } else { -1.0 }) * (if adverse { -1.0 } else { 1.0 });
+        let arr = sign * rd;
+        let (arr_lo, arr_hi) = if sign > 0.0 { (rd_low, rd_high) } else { (-rd_high, -rd_low) };
+        let (_, val, pt_lbl, ci_lbl, ci_bounds) = altman_nnt_from_rd(arr, arr_lo, arr_hi);
+        let trt_name = if t_row == 0 { row0_label } else { row1_label };
+        let ctrl_name = if t_row == 0 { row1_label } else { row0_label };
+        let basis = if adverse {
+            format!("Treatment = {trt_name} vs. {ctrl_name}; focal adverse outcome = column {} (NNTB = reduced event risk).", o_col + 1)
+        } else {
+            format!("Treatment = {trt_name} vs. {ctrl_name}; focal favorable outcome = column {} (NNTB = increased rate).", o_col + 1)
+        };
+        return (val, pt_lbl, ci_lbl, ci_bounds, basis);
+    }
+
+    let val = (rd.abs() > EPS).then(|| 1.0 / rd.abs());
+    let point_label = if rd > EPS {
+        format!("1/|RD| = {:.2} (higher {col0_label} rate in {row0_label})", 1.0 / rd)
+    } else if rd < -EPS {
+        format!("1/|RD| = {:.2} (higher {col0_label} rate in {row1_label})", 1.0 / rd.abs())
+    } else {
+        String::from("∞ (equal risk)")
+    };
+
+    let (ci_label, ci_bounds) = if rd_low > EPS {
+        let lo = 1.0 / rd_high;
+        let hi = 1.0 / rd_low;
+        (format!("1/|RD| {lo:.2} to {hi:.2} (higher {col0_label} in {row0_label})"), Some((lo, hi)))
+    } else if rd_high < -EPS {
+        let lo = 1.0 / rd_lo_abs(rd_low);
+        let hi = 1.0 / rd_lo_abs(rd_high);
+        (format!("1/|RD| {lo:.2} to {hi:.2} (higher {col0_label} in {row1_label})"), Some((lo, hi)))
+    } else {
+        let r1_hi = if rd_low < -EPS { format!("{:.2}", 1.0 / rd_low.abs()) } else { String::from("∞") };
+        let r0_hi = if rd_high > EPS { format!("{:.2}", 1.0 / rd_high) } else { String::from("∞") };
+        (format!("{row1_label} higher {r1_hi} to ∞ to {row0_label} higher {r0_hi}"), None)
+    };
+    let basis = format!(
+        "Neutral 1/|RD| reported because treatment row and adverse/favorable outcome were not specified (specify nnt_treatment_row, nnt_outcome_column, and nnt_outcome_is_adverse for NNTB/NNTH)."
+    );
+    (val, point_label, ci_label, ci_bounds, basis)
+}
+
 #[inline]
 fn rd_lo_abs(v: f64) -> f64 {
     v.abs().max(1e-300)

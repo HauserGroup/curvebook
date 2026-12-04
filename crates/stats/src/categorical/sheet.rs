@@ -34,7 +34,7 @@ use super::contingency::{
     checked_table_margins, fisher_exact_rxc, mcnemar_detailed, reduce_zero_margin_table,
 };
 use super::kappa::{cohens_kappa, fleiss_kappa};
-use super::ratios_nnt::analyze_2x2_ratios;
+use super::ratios_nnt::{analyze_2x2_ratios, format_2x2_nnt_with_orientation};
 use super::types::{BarnardExactResult, ContingencyResult, KappaResult};
 use crate::common::{
     KvTabBuilder, TabBuilder, checklist_item, ci_cell, enforce_summary_mode_matrix, init_result_sheet, num_cell, opt_ci_cell, opt_num_cell,
@@ -230,8 +230,33 @@ fn append_2x2_ratios_tab(
     counts: &[Vec<u64>],
     cont_spec: &ContingencySpec,
     confidence: ConfidenceLevel,
+    row0_label: &str,
+    row1_label: &str,
+    col0_label: &str,
 ) -> Result<(), StatsError> {
+    if let Some(r) = cont_spec.nnt_treatment_row
+        && r > 1
+    {
+        return Err(StatsError::InvalidParameter { name: "nnt_treatment_row", value: r as f64 });
+    }
+    if let Some(c) = cont_spec.nnt_outcome_column
+        && c > 1
+    {
+        return Err(StatsError::InvalidParameter { name: "nnt_outcome_column", value: c as f64 });
+    }
     let r2x2 = analyze_2x2_ratios(counts[0][0], counts[0][1], counts[1][0], counts[1][1], confidence)?;
+    let (rd_lo, rd_hi) = r2x2.rd_newcombe_ci.unwrap_or((r2x2.risk_difference, r2x2.risk_difference));
+    let (nnt_val, nnt_pt_label, nnt_ci_label, nnt_ci_bounds, nnt_basis) = format_2x2_nnt_with_orientation(
+        r2x2.risk_difference,
+        rd_lo,
+        rd_hi,
+        cont_spec.nnt_treatment_row,
+        cont_spec.nnt_outcome_column,
+        cont_spec.nnt_outcome_is_adverse,
+        row0_label,
+        row1_label,
+        col0_label,
+    );
     if let Some(or_val) = r2x2.odds_ratio {
         push_scalar(out, "Odds ratio", None, or_val);
     }
@@ -239,7 +264,7 @@ fn append_2x2_ratios_tab(
         push_scalar(out, "Relative risk", None, rr_val);
     }
     push_scalar(out, "Risk difference", None, r2x2.risk_difference);
-    if let Some(nnt_v) = r2x2.nnt_value {
+    if let Some(nnt_v) = nnt_val {
         push_scalar(out, "NNT", None, nnt_v);
     }
 
@@ -249,8 +274,9 @@ fn append_2x2_ratios_tab(
         tab.push_row("Odds ratio (Baptista-Pike CI)", [opt_ratio_cell(r2x2.odds_ratio), opt_ci_cell(r2x2.or_baptista_pike_ci)])
             .push_row("Relative risk (Koopman CI)", [opt_ratio_cell(r2x2.relative_risk), opt_ci_cell(r2x2.rr_koopman_ci)])
             .push_row("Risk difference (Newcombe CI)", [num_cell(r2x2.risk_difference), opt_ci_cell(r2x2.rd_newcombe_ci)])
-            .push_row("Number needed to treat (NNT)", [text_cell(r2x2.nnt_point_label.clone()), text_cell(r2x2.nnt_ci_label.clone())])
-            .push_row("NNT magnitude (1 / |RD|)", [opt_num_cell(r2x2.nnt_value), opt_ci_cell(r2x2.nnt_ci_bounds)]);
+            .push_row("Number needed to treat (NNT)", [text_cell(nnt_pt_label), text_cell(nnt_ci_label)])
+            .push_row("NNT magnitude (1 / |RD|)", [opt_num_cell(nnt_val), opt_ci_cell(nnt_ci_bounds)])
+            .push_footnote(nnt_basis);
     }
     if cont_spec.compute_sensitivity_specificity {
         tab.push_row("Sensitivity (Wilson CI)", [opt_num_cell(r2x2.sensitivity), opt_ci_cell(r2x2.sensitivity_wilson_ci)])
@@ -355,7 +381,13 @@ fn run_contingency_analysis_inner(sheet: &DataSheet, spec: &AnalysisSpec, cont_s
     append_reduced_margins_note(&mut out, &reduced);
 
     if reduced.n_rows == 2 && reduced.n_cols == 2 && (cont_spec.compute_odds_and_risk_ratios || cont_spec.compute_sensitivity_specificity) {
-        append_2x2_ratios_tab(&mut out, &reduced.counts, cont_spec, confidence)?;
+        let r0_idx = reduced.active_rows[0];
+        let r1_idx = reduced.active_rows[1];
+        let c0_idx = selected_cols[reduced.active_cols[0]];
+        let row0_lbl = table.row_titles.get(r0_idx).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Row {}", r0_idx + 1), ToOwned::to_owned);
+        let row1_lbl = table.row_titles.get(r1_idx).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Row {}", r1_idx + 1), ToOwned::to_owned);
+        let col0_lbl = table.data_sets.get(c0_idx).map(|c| c.title.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Column {}", c0_idx + 1), ToOwned::to_owned);
+        append_2x2_ratios_tab(&mut out, &reduced.counts, cont_spec, confidence, &row0_lbl, &row1_lbl, &col0_lbl)?;
     }
 
     if let Some(br) = &barnard_res {
@@ -462,7 +494,7 @@ fn run_mcnemar_sheet(
     append_mcnemar_outputs(&mut out, counts[0][1], counts[1][0], confidence, p_fmt)?;
 
     if (cont_spec.compute_odds_and_risk_ratios || cont_spec.compute_sensitivity_specificity) && r_sums[0] > 0 && r_sums[1] > 0 {
-        append_2x2_ratios_tab(&mut out, counts, cont_spec, confidence)?;
+        append_2x2_ratios_tab(&mut out, counts, cont_spec, confidence, "Row 1", "Row 2", "Column 1")?;
     }
 
     if let Some(res) = &aux_res {

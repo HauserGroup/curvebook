@@ -21,6 +21,7 @@ use curvebook_doc::CorrelationMethod;
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::{norm_two_sided_isf, norm_two_sided_p, student_t_two_sided_p};
+use curvebook_math::special::ln_gamma;
 use curvebook_math::sum::pearson_r;
 
 use super::types::{CorrelationMatrixResult, CorrelationPairResult};
@@ -61,10 +62,89 @@ pub fn pearson_correlation(x: &[f64], y: &[f64], confidence: ConfidenceLevel) ->
     Ok(CorrelationPairResult { r, r_squared: r * r, ci, statistic: t_stat, df: Some(df), p_value: p_val, n })
 }
 
+/// Maximum sample size for exact multiset permutation *p*-values on Spearman rank correlation.
+const EXACT_SPEARMAN_MAX_N: usize = 9;
+
+fn build_rank_multiset(cy: &[f64]) -> Vec<(f64, usize)> {
+    let mut sorted = cy.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let mut groups: Vec<(f64, usize)> = Vec::new();
+    for v in sorted {
+        if let Some((last_v, cnt)) = groups.last_mut()
+            && (v - *last_v).abs() <= 1e-12
+        {
+            *cnt += 1;
+        } else {
+            groups.push((v, 1));
+        }
+    }
+    groups
+}
+
+fn count_spearman_extreme_perms(cx: &[f64], groups: &mut [(f64, usize)], pos: usize, acc: f64, obs_abs: f64, hits: &mut u64, total: &mut u64) {
+    if pos == cx.len() {
+        *total += 1;
+        if acc.abs() >= obs_abs - 1e-11 {
+            *hits += 1;
+        }
+        return;
+    }
+    let xi = cx[pos];
+    for idx in 0..groups.len() {
+        if groups[idx].1 > 0 {
+            let val = groups[idx].0;
+            groups[idx].1 -= 1;
+            count_spearman_extreme_perms(cx, groups, pos + 1, acc + xi * val, obs_abs, hits, total);
+            groups[idx].1 += 1;
+        }
+    }
+}
+
+fn spearman_two_sided_p(rx: &[f64], ry: &[f64], rho: f64) -> Result<f64, StatsError> {
+    let n = rx.len();
+    let mean_r = 0.5 * ((n + 1) as f64);
+    let cx: Vec<f64> = rx.iter().map(|&v| v - mean_r).collect();
+    let cy: Vec<f64> = ry.iter().map(|&v| v - mean_r).collect();
+
+    if n <= EXACT_SPEARMAN_MAX_N {
+        let obs_abs = cx.iter().zip(cy.iter()).map(|(&a, &b)| a * b).sum::<f64>().abs();
+        let mut groups = build_rank_multiset(&cy);
+        let mut hits = 0_u64;
+        let mut total = 0_u64;
+        count_spearman_extreme_perms(&cx, &mut groups, 0, 0.0, obs_abs, &mut hits, &mut total);
+        return Ok(if total > 0 { ((hits as f64) / (total as f64)).clamp_or_lo(0.0, 1.0) } else { 1.0 });
+    }
+
+    if (1.0 - rho * rho).abs() <= 1e-12 {
+        // Exact permutation probability of achieving |rho| = 1 over distinct multiset orderings
+        // equals (# extreme unit orderings) / (n! / prod t_k!), where +1 occurs once and -1 occurs
+        // at most once iff centered sorted ranks match negated reversed sorted ranks.
+        let groups = build_rank_multiset(&cy);
+        let mut cx_sorted = cx;
+        cx_sorted.sort_by(f64::total_cmp);
+        let mut cy_sorted = cy;
+        cy_sorted.sort_by(f64::total_cmp);
+        let can_negate = cx_sorted.iter().zip(cy_sorted.iter().rev()).all(|(&a, &b)| (a + b).abs() <= 1e-11);
+        let log_n_fact = ln_gamma((n + 1) as f64)?;
+        let mut log_tie_denom = 0.0_f64;
+        for &(_, cnt) in &groups {
+            log_tie_denom += ln_gamma((cnt + 1) as f64)?;
+        }
+        let log_total = log_n_fact - log_tie_denom;
+        let hits = if can_negate { 2.0_f64 } else { 1.0_f64 };
+        return Ok((hits * (-log_total).exp()).clamp_or_lo(0.0, 1.0));
+    }
+
+    let df = (n - 2) as f64;
+    let t = rho * (df / (1.0 - rho * rho)).sqrt();
+    Ok(student_t_two_sided_p(t, df)?)
+}
+
 /// Spearman rank-order correlation (`O(n log n)` with exact average tie handling).
 ///
-/// Spearman (1904) *rho* computed as the Pearson correlation of mid-ranks, with the *t*
-/// approximation on `n - 2` df for the two-sided *P* (no exact permutation *P*).
+/// Spearman (1904) *rho* computed as the Pearson correlation of mid-ranks. Exact two-sided
+/// permutation *P*-values are evaluated for `n <= 9` (and for `|rho| = 1` at any `n`); larger
+/// samples with `|rho| < 1` use the Student *t* approximation on `n - 2` df.
 pub fn spearman_correlation(x: &[f64], y: &[f64]) -> Result<CorrelationPairResult, StatsError> {
     if x.len() != y.len() {
         return Err(StatsError::Math(curvebook_math::MathError::DimensionMismatch { expected: x.len(), actual: y.len() }));
@@ -77,12 +157,12 @@ pub fn spearman_correlation(x: &[f64], y: &[f64]) -> Result<CorrelationPairResul
     let ry = rank_with_ties(y)?.ranks;
     let rho = pearson_r(&rx, &ry)?;
     let df = (n - 2) as f64;
-    let (t_stat, p_val) = if (1.0 - rho * rho).abs() <= 1e-15 {
-        (if rho >= 0.0 { f64::INFINITY } else { f64::NEG_INFINITY }, 0.0)
+    let t_stat = if (1.0 - rho * rho).abs() <= 1e-15 {
+        if rho >= 0.0 { f64::INFINITY } else { f64::NEG_INFINITY }
     } else {
-        let t = rho * (df / (1.0 - rho * rho)).sqrt();
-        (t, student_t_two_sided_p(t, df)?)
+        rho * (df / (1.0 - rho * rho)).sqrt()
     };
+    let p_val = spearman_two_sided_p(&rx, &ry, rho)?;
     Ok(CorrelationPairResult { r: rho, r_squared: rho * rho, ci: None, statistic: t_stat, df: Some(df), p_value: p_val, n })
 }
 

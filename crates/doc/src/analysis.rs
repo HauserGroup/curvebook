@@ -178,6 +178,13 @@ impl MultiplicityMethod {
             | Self::Scheffe => false,
         }
     }
+
+    /// Returns `true` when this procedure controls the false discovery rate (`Q`) rather than
+    /// the familywise error rate (`alpha`).
+    #[must_use]
+    pub const fn is_fdr(self) -> bool {
+        matches!(self, Self::BenjaminiHochbergFdr | Self::BenjaminiYekutieliFdr | Self::TwoStageBkyFdr)
+    }
 }
 
 /// Multiple-comparisons configuration shared across ANOVA, nonparametrics, and survival curves.
@@ -185,9 +192,11 @@ impl MultiplicityMethod {
 pub struct MultiplicitySpec {
     /// Selected FWER, FDR, or unadjusted post-hoc comparison procedure.
     pub method: MultiplicityMethod,
-    /// Familywise significance threshold `alpha` in `(0, 1)` (for example `0.05`) for FWER/unadjusted methods, or target false discovery rate `Q` in `(0, 1)` (for example `0.05` or `0.01`) for FDR methods (`BenjaminiHochbergFdr`, `BenjaminiYekutieliFdr`, `TwoStageBkyFdr`).
+    /// Target false discovery rate `Q` in `(0, 1)` for FDR methods (`BenjaminiHochbergFdr`,
+    /// `BenjaminiYekutieliFdr`, `TwoStageBkyFdr`), or familywise `alpha` (synced with the analysis
+    /// `ConfidenceLevel` for FWER / unadjusted procedures so stars, flags, and CIs agree).
     pub threshold: f64,
-    /// When `true`, computes simultaneous `(1 - threshold)` confidence intervals for pairwise mean differences where supported by `method`.
+    /// When `true`, computes simultaneous confidence intervals at the configured analysis `ConfidenceLevel` where supported by `method`.
     pub report_confidence_intervals: bool,
     /// Optional zero-based reference control group index restricting comparisons to the `k - 1`
     /// treatment-versus-control family instead of all `k * (k - 1) / 2` pairs.
@@ -258,6 +267,14 @@ impl MultiplicitySpec {
             MultiplicityMethod::Dunnett { control_column } => Some(control_column),
             _ => self.control_column,
         }
+    }
+
+    /// Return the effective significance alpha for post-hoc decisions and star formatting:
+    /// FDR procedures use [`Self::threshold`] (`Q`), while FWER and unadjusted procedures use
+    /// `confidence_alpha` (`1 - confidence`) so stars, flags, and intervals stay consistent.
+    #[must_use]
+    pub const fn effective_significance_alpha(&self, confidence_alpha: f64) -> f64 {
+        if self.method.is_fdr() { self.threshold } else { confidence_alpha }
     }
 
     /// Return a copy of `self` targeting `control_column` (updating the variant payload when
@@ -1586,7 +1603,8 @@ pub struct PValueStackSpec {
     /// Family-wise significance level (`alpha` for FWER) or desired FDR (`Q` for FDR), in `(0.0, 1.0)`.
     #[serde(default = "default_pvalue_stack_threshold")]
     pub threshold: f64,
-    /// Optional 0-based column override; `None` resolves `AnalysisSpec::selected_data_sets`.
+    /// Optional 0-based column index used only when `AnalysisSpec::selected_data_sets` is empty
+    /// (conflicting explicit `column` and `selected_data_sets` fails cleanly).
     #[serde(default)]
     pub column: Option<usize>,
 }
@@ -2343,6 +2361,19 @@ pub struct ContingencySpec {
     /// Hypothesized success probability `p_0 in (0, 1)` for [`ContingencyMethod::ExactBinomial`]; `None` defaults to `0.5`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub null_proportion: Option<f64>,
+    /// Optional zero-based index (`0` or `1`) of the treatment/exposed row on a `2 × 2` table for
+    /// `NNTB`/`NNTH` direction (`None` reports neutral `1 / |RD|` with the higher-risk row noted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nnt_treatment_row: Option<usize>,
+    /// Optional zero-based index (`0` or `1`) of the focal outcome column on a `2 × 2` table
+    /// (`0` or `1`; defaults to `0` when `nnt_treatment_row` or `nnt_outcome_is_adverse` is set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nnt_outcome_column: Option<usize>,
+    /// Whether the focal outcome column counts an adverse event (`true`, default when orientation
+    /// is specified: lower event rate in the treatment row is `NNTB`) or a favorable outcome
+    /// (`false`: higher rate in the treatment row is `NNTB`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nnt_outcome_is_adverse: Option<bool>,
 }
 
 /// Partial-likelihood tied-event approximation for Cox proportional hazards regression (`crates/stats::survival`).
@@ -4812,13 +4843,13 @@ impl AnalysisKind {
             },
             Self::BlandAltman(_) => String::from("Bland-Altman method comparison"),
             Self::MultipleRowTTests(s) => match (s.nonparametric, s.paired, s.lognormal_mode) {
-                (false, _, LognormalRowTestMode::RatioPaired) => String::from("Multiple ratio paired t tests"),
-                (false, false, LognormalRowTestMode::Lognormal) => String::from("Multiple lognormal t tests"),
-                (false, true, LognormalRowTestMode::Lognormal) => String::from("Multiple paired lognormal t tests"),
+                (_, _, LognormalRowTestMode::RatioPaired) => String::from("Multiple ratio paired t tests"),
+                (_, false, LognormalRowTestMode::Lognormal) => String::from("Multiple lognormal t tests"),
+                (_, true, LognormalRowTestMode::Lognormal) => String::from("Multiple paired lognormal t tests"),
                 (false, false, LognormalRowTestMode::None) => String::from("Multiple unpaired t tests"),
                 (false, true, LognormalRowTestMode::None) => String::from("Multiple paired t tests"),
-                (true, false, _) => String::from("Multiple Mann-Whitney tests"),
-                (true, true, _) => String::from("Multiple Wilcoxon tests"),
+                (true, false, LognormalRowTestMode::None) => String::from("Multiple Mann-Whitney tests"),
+                (true, true, LognormalRowTestMode::None) => String::from("Multiple Wilcoxon tests"),
             },
             Self::PassingBablok(_) => String::from("Passing-Bablok regression"),
             Self::OneWayAnova(s) => match s.method {
@@ -5084,6 +5115,17 @@ impl AnalysisSpec {
         }
         if let AnalysisKind::PowerAnalysis(ref p) = self.kind {
             p.validate_domain()?;
+        }
+        if let AnalysisKind::MultipleRowTTests(ref mr) = self.kind
+            && mr.nonparametric
+            && !mr.lognormal_mode.is_none()
+        {
+            return Err(DocError::InvalidCellValue {
+                archetype: TableKind::Grouped,
+                row: 0,
+                col: 0,
+                reason: "nonparametric row-wise rank tests cannot be combined with lognormal or ratio-paired parametric tests",
+            });
         }
         for hook in self.kind.hooked_sources() {
             if let Some(sid) = hook.upstream_sheet_id() {
