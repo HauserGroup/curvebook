@@ -13,7 +13,6 @@
 | [`2026-12-03-docs-site-audit.md`](2026-12-03-docs-site-audit.md) | Docs & website audit | `ee6003f` | **0 Fixed · 1 Partial · 19 Open** (20 total) | `DOC-001`–`DOC-020`. `DOC-002` partially fixed (`files.md` → v11; `concepts.md` & `troubleshooting.md` still v9). Site-search appendix superseded by `2026-12-03-site-search-plan.md`. |
 | [`2026-12-03-r10-r27-implementation-plan.md`](2026-12-03-r10-r27-implementation-plan.md) | Implementation plan | `a891e3b` | **Mostly done** (8 done · 6 open) | Roadmap order (`6f4f678`, `60a2492`, `fa63e7f`, `b47b37e`), `R10.60`, and `R27.1`–`R27.8` landed (`4cf1a74`, archived `b587486`). Still open: `R10.56`–`R10.58`, `R10.33`, `R10.13`, `R10.24`. |
 | [`2026-12-03-site-search-plan.md`](2026-12-03-site-search-plan.md) | Architecture plan | `2026-12-03` | **Approved / in progress on branches** | Supersedes the docs-site audit appendix. `search.curvebook.org` Worker + in-memory MiniSearch (`R12.17`–`R12.19`); branches not yet merged to `main`. |
-| [`2026-12-04-desktop-look-plan.md`](2026-12-04-desktop-look-plan.md) | Visual design plan | `b587486` | **Draft / Open** | `R29.1`–`R29.15` desktop visual & rendering plan (Fluent 2 review, surfaces, controls, SVG icons, typography, tick labels, focus/zoom fixes). |
 
 ---
 
@@ -70,4 +69,4 @@
 - **Schema v10/v11 docs (`7bf2fd5`, `6f4f857`)**: Updated `docs/reference/files.md` (`DOC-002` partial).
 - **R10 / R27 desktop declutter (`6f4f678`, `60a2492`, `fa63e7f`, `b47b37e`, `4cf1a74`, `b587486`)**: Landed and archived `R10.60`–`R10.62` and `R27.1`–`R27.8`. Remaining open items from [`2026-12-03-r10-r27-implementation-plan.md`](2026-12-03-r10-r27-implementation-plan.md) are `R10.56`, `R10.57`, `R10.58`, `R10.33`, `R10.13`, and `R10.24`.
 - **Site search (`R12.17`–`R12.19`)**: Active on feature branches (`docs/R12.17-site-search-roadmap`, `docs/R12.17-search-setup`, `feature/R12.18-search-worker`, `feature/R12.19-search-form`), not yet merged to `main`.
-- **Desktop look (`R29.1`–`R29.15`)**: Drafted against `b587486` in [`2026-12-04-desktop-look-plan.md`](2026-12-04-desktop-look-plan.md) (`docs/R29-desktop-look-roadmap` branch).
+- **Desktop look (`R29.1`–`R29.15`)**. `R29.4` landed in `93fa01d`. The [desktop roadmap](../ROADMAP.md#order-and-dependencies) tracks remaining work, and the [design language](../design-language.md) records the current rules. The [superseded draft](https://github.com/HauserGroup/curvebook/blob/7004ef772c7c789c20a8936ea9b11736a9a6e144/docs/audit/2026-12-04-desktop-look-plan.md) preserves the design rationale.
