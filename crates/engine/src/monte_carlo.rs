@@ -730,10 +730,7 @@ fn resample_column_paired(rng: &mut DeterministicRng, col: &mut curvebook_doc::C
     }
     let orig_titles = col.row_titles.clone();
     let orig_cols: Vec<Vec<Vec<Cell>>> = col.data_sets.iter().map(|c| c.cells.clone()).collect();
-    let picks = sample_bootstrap_indices(rng, active_rows.len());
-    for (slot, &pick_idx) in picks.iter().enumerate() {
-        let dst_r = active_rows[slot];
-        let src_r = active_rows[pick_idx];
+    for (dst_r, src_r) in sample_bootstrap_pairs(rng, &active_rows) {
         if let (Some(dst), Some(src)) = (col.row_titles.get_mut(dst_r), orig_titles.get(src_r)) {
             *dst = src.clone();
         }
@@ -1001,10 +998,7 @@ fn resample_nested_table(rng: &mut DeterministicRng, nt: &mut curvebook_doc::Nes
             continue;
         }
         let orig = grp.cells.clone();
-        let unit_picks = sample_bootstrap_indices(rng, active_units.len());
-        for (slot, &unit_pick) in unit_picks.iter().enumerate() {
-            let dst_u = active_units[slot];
-            let src_u = active_units[unit_pick];
+        for (dst_u, src_u) in sample_bootstrap_pairs(rng, &active_units) {
             let mut active_rows = Vec::new();
             for (r, row) in grp.cells.iter_mut().enumerate() {
                 if let (Some(dst), Some(src)) = (row.get_mut(dst_u), orig.get(r).and_then(|orow| orow.get(src_u))) {
@@ -1019,8 +1013,7 @@ fn resample_nested_table(rng: &mut DeterministicRng, nt: &mut curvebook_doc::Nes
             }
             let drawn_reps: Vec<Cell> = active_rows.iter().filter_map(|&r| grp.cells.get(r).and_then(|row| row.get(dst_u)).cloned()).collect();
             let rep_picks = sample_bootstrap_indices(rng, drawn_reps.len());
-            for (rep_slot, &rep_pick) in rep_picks.iter().enumerate() {
-                let r = active_rows[rep_slot];
+            for (&r, &rep_pick) in active_rows.iter().zip(rep_picks.iter()) {
                 if let (Some(dst), Some(src)) = (grp.cells.get_mut(r).and_then(|row| row.get_mut(dst_u)), drawn_reps.get(rep_pick)) {
                     *dst = src.clone();
                 }
@@ -1041,8 +1034,7 @@ fn resample_grouped_table(rng: &mut DeterministicRng, grp: &mut curvebook_doc::G
                     }
                     let orig: Vec<Cell> = active_slots.iter().filter_map(|&s| row_cells.get(s).cloned()).collect();
                     let picks = sample_bootstrap_indices(rng, orig.len());
-                    for (slot, &pick) in picks.iter().enumerate() {
-                        let dst_s = active_slots[slot];
+                    for (&dst_s, &pick) in active_slots.iter().zip(picks.iter()) {
                         if let (Some(dst), Some(src)) = (row_cells.get_mut(dst_s), orig.get(pick)) {
                             *dst = src.clone();
                         }
@@ -1059,10 +1051,7 @@ fn resample_grouped_table(rng: &mut DeterministicRng, grp: &mut curvebook_doc::G
                     continue;
                 }
                 let orig = ds_col.cells.clone();
-                let picks = sample_bootstrap_indices(rng, active_subs.len());
-                for (slot, &pick) in picks.iter().enumerate() {
-                    let dst_s = active_subs[slot];
-                    let src_s = active_subs[pick];
+                for (dst_s, src_s) in sample_bootstrap_pairs(rng, &active_subs) {
                     for (r, row) in ds_col.cells.iter_mut().enumerate() {
                         if let (Some(dst), Some(src)) = (row.get_mut(dst_s), orig.get(r).and_then(|orow| orow.get(src_s))) {
                             *dst = src.clone();
@@ -1084,10 +1073,7 @@ fn resample_grouped_table(rng: &mut DeterministicRng, grp: &mut curvebook_doc::G
                     continue;
                 }
                 let orig_row: Vec<Vec<Cell>> = grp.data_sets.iter().map(|c| c.cells.get(r).cloned().unwrap_or_default()).collect();
-                let picks = sample_bootstrap_indices(rng, active_subs.len());
-                for (slot, &pick) in picks.iter().enumerate() {
-                    let dst_s = active_subs[slot];
-                    let src_s = active_subs[pick];
+                for (dst_s, src_s) in sample_bootstrap_pairs(rng, &active_subs) {
                     for (c_idx, col) in grp.data_sets.iter_mut().enumerate() {
                         if let (Some(dst), Some(src)) =
                             (col.cells.get_mut(r).and_then(|row| row.get_mut(dst_s)), orig_row.get(c_idx).and_then(|row| row.get(src_s)))
@@ -1107,10 +1093,7 @@ fn resample_grouped_table(rng: &mut DeterministicRng, grp: &mut curvebook_doc::G
                 return;
             }
             let orig_cols: Vec<Vec<Vec<Cell>>> = grp.data_sets.iter().map(|c| c.cells.clone()).collect();
-            let picks = sample_bootstrap_indices(rng, active_subs.len());
-            for (slot, &pick) in picks.iter().enumerate() {
-                let dst_s = active_subs[slot];
-                let src_s = active_subs[pick];
+            for (dst_s, src_s) in sample_bootstrap_pairs(rng, &active_subs) {
                 for (c_idx, col) in grp.data_sets.iter_mut().enumerate() {
                     for (r, row) in col.cells.iter_mut().enumerate() {
                         if let (Some(dst), Some(src)) =
@@ -1123,6 +1106,14 @@ fn resample_grouped_table(rng: &mut DeterministicRng, grp: &mut curvebook_doc::G
             }
         }
     }
+}
+
+fn sample_bootstrap_pairs(rng: &mut DeterministicRng, active: &[usize]) -> Vec<(usize, usize)> {
+    sample_bootstrap_indices(rng, active.len())
+        .into_iter()
+        .enumerate()
+        .filter_map(|(slot, pick)| Some((*active.get(slot)?, *active.get(pick)?)))
+        .collect()
 }
 
 fn sample_bootstrap_indices(rng: &mut DeterministicRng, n: usize) -> Vec<usize> {
