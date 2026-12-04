@@ -4,7 +4,7 @@
 Uses 60-digit `decimal.Decimal` arithmetic (stdlib only) to compute arbitrary-precision
 reference values for hypergeometric functions (`hyp1f1`, `hyp2f1`, `confluent_u`),
 elementary/algebraic R23.1 functions, and exact R23.1 calculated-variable & window
-semantics edge cases, then cross-checks against the R 4.5.2 JSON output from
+semantics edge cases, then cross-checks against the R 4.6.1 JSON output from
 `r23_transform_oracles.R` and writes the merged verified oracle artifact
 `crates/transform/tests/reference/r23_transform_oracles.json`.
 
