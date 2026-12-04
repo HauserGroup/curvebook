@@ -1034,14 +1034,18 @@ fn cb085_schoenfeld_exact_score_test_matches_survival_3_km_and_rank() {
     let fit_km_explicit =
         cox_ph_regression_with_schoenfeld_transform(&subjects, &names, CoxTieMethod::Efron, conf, SchoenfeldTimeTransform::Km).unwrap();
     assert_approx_eq(fit_km_default.global_schoenfeld_chi2, fit_km_explicit.global_schoenfeld_chi2, 1e-14, 1e-14, "KM default matches explicit");
+    // oracle: R survival::cox.zph (>= 3.0, transform="km")
     assert_approx_eq(fit_km_default.covariates[0].schoenfeld_p, 0.233_293_4, 1e-5, 1e-5, "untied KM x1 p");
     assert_approx_eq(fit_km_default.covariates[1].schoenfeld_p, 0.230_587_5, 1e-5, 1e-5, "untied KM x2 p");
+    // oracle: R survival::cox.zph (>= 3.0, transform="km")
     assert_approx_eq(fit_km_default.global_schoenfeld_chi2, 1.554_501, 1e-5, 1e-5, "untied KM global chi2");
     assert_approx_eq(fit_km_default.global_schoenfeld_p, 0.459_668_2, 1e-5, 1e-5, "untied KM global p");
 
     let fit_rank = cox_ph_regression_with_schoenfeld_transform(&subjects, &names, CoxTieMethod::Efron, conf, SchoenfeldTimeTransform::Rank).unwrap();
+    // oracle: R survival::cox.zph (>= 3.0, transform="rank")
     assert_approx_eq(fit_rank.covariates[0].schoenfeld_p, 0.259_994_3, 1e-5, 1e-5, "untied Rank x1 p");
     assert_approx_eq(fit_rank.covariates[1].schoenfeld_p, 0.232_861_2, 1e-5, 1e-5, "untied Rank x2 p");
+    // oracle: R survival::cox.zph (>= 3.0, transform="rank")
     assert_approx_eq(fit_rank.global_schoenfeld_chi2, 1.488_584, 1e-5, 1e-5, "untied Rank global chi2");
     assert_approx_eq(fit_rank.global_schoenfeld_p, 0.475_070_6, 1e-5, 1e-5, "untied Rank global p");
 
