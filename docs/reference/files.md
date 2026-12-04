@@ -80,7 +80,7 @@ Desktop GUI sessions (`curvebook`) keep a write-ahead crash recovery journal in 
 | Recovery file | Purpose | Limits and integrity |
 |---|---|---|
 | `curvebook.lock` | A lock lease that stops concurrent processes from corrupting the journal. | Reclaims expired leases and leases held by dead local PIDs; keeps parallel sessions isolated. |
-| `snapshot.curvebook` | A periodic baseline archive, written on open and at structural checkpoints. | The same CRC-32 checks and archive caps as a project file (64 MiB JSON cap in web storage). |
+| `snapshot.curvebook` | A periodic baseline archive, written on open and at structural checkpoints. | The same CRC-32 checks and archive caps as a `.curvebook` project file. |
 | `ops.journal` | An append-only NDJSON log of the engine commands that change the project. | Capped at 32 MiB in total, 16 MiB per line, and 65,536 records. |
 
 Recovery journal details:

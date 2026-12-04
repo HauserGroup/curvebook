@@ -1211,7 +1211,7 @@ fn scan_text_lines(path: &str, text: &str, allow_packaged: bool, is_md: bool, ou
             if matches!(path, "AGENTS.md" | "docs/clean-room.md") && line.contains("Scope:") && line.contains(PLAN_PRISM_SCOPE) {
                 work = Cow::Owned(work.replace(PLAN_PRISM_SCOPE, "plan/ref_frames"));
             }
-            if is_dev && work.contains("crates/format/src/prism/") {
+            if work.contains("crates/format/src/prism/") {
                 work = Cow::Owned(work.replace("crates/format/src/prism/", "crates/format/src/format_mod/"));
             }
             for tok in
@@ -2881,5 +2881,21 @@ mod tests {
         assert!(check_mcp_rpc_response("mcp", "tools/call", Some("export"), &bad_mcp).iter().any(|h| h.brand == "graphpad"));
         let ok_mcp = serde_json::json!({ "result": { "content": [{ "type": "image", "mimeType": "image/png", "data": clean_png_b64 }] } });
         assert!(check_mcp_rpc_response("mcp", "tools/call", Some("export"), &ok_mcp).is_empty());
+    }
+
+    #[test]
+    fn md_allows_crates_format_src_prism_path_and_rejects_bare_prism() {
+        let mut ok_hits = Vec::new();
+        super::scan_file_checked(
+            "docs/audit/2026-12-03-ledger.md",
+            "See [importer](https://github.com/HauserGroup/curvebook/blob/main/crates/format/src/prism/import.rs#L1).\n",
+            &mut ok_hits,
+        )
+        .unwrap();
+        assert!(ok_hits.is_empty(), "expected repo path crates/format/src/prism/ to be allowed, got {ok_hits:?}");
+
+        let mut bad_hits = Vec::new();
+        super::scan_file_checked("docs/audit/2026-12-03-ledger.md", "Do not mention bare prism here.\n", &mut bad_hits).unwrap();
+        assert!(bad_hits.iter().any(|h| h.brand == "prism"), "bare prism must still be rejected, got {bad_hits:?}");
     }
 }

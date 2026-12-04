@@ -251,7 +251,7 @@ Error details and limits:
   - PDF exports are limited to 64 pages or 32 MiB.
   - Formulas run with bounded step limits.
 - Missing replicates (`insufficient_data`): Some tests need raw replicate values. They cannot run when you have entered only summary columns (mean, SD/SEM, and N).
-- Version limits (`unsupported_version`): CurveBook supports project archives up to schema version 9, plate-map files up to version 1, and preferences files up to version 1.
+- Version limits (`unsupported_version`): CurveBook supports project archives up to schema version 11, plate-map files up to version 1, and preferences files up to version 1.
 - Diagnostics-only policy (`conflict`): Assumption banners only report diagnostics. They reject requests for automatic remediation.
 
 ---

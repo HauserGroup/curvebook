@@ -16,7 +16,7 @@ CurveBook enforces these structural limits both while you edit and when it valid
 
 | Limit | Value | Scope |
 |---|---:|---|
-| Document schema version | 9 | Current version of the project JSON schema |
+| Document schema version | 11 | Current version of the project JSON schema |
 | Sheets per project | 500 | Total sheets across all five navigator sections |
 | Rows per table | 1,000,000 | Maximum rows in one data table |
 | Datasets per table | 1,024 | Maximum dataset, group, or variable columns |

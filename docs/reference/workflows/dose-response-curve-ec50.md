@@ -64,7 +64,7 @@ The 4PL model used below expects log concentration.
 
 **You should see:** a results sheet with **Bottom**, **Top**, **LogEC50**, and **HillSlope** on **Best-fit values & confidence intervals**, $\text{EC}_{50}$ on **Derived values & confidence intervals**, the 98.5 spike at 10⁻⁷ M on **Outliers**, and interpolated X for the two unknowns.
 
-Profile-likelihood confidence intervals are not available together with ROUT. For asymmetric $\text{EC}_{50}$ intervals, make a second fit with the default weighting and choose **Profile-likelihood asymmetrical CIs (recommended)** on **Output**.
+On the **Output** tab, **Profile-likelihood asymmetrical CIs (recommended)** is selected by default and computes asymmetric $\text{EC}_{50}$ intervals from the retained inliers after ROUT outlier elimination (only pure Robust Cauchy regression omits parametric intervals).
 <!-- Verified GUI path: human_wf_01_06::wf01_human_xy_dose_response_format_exclude_with_reason (fit.ci.profile) -->
 
 ### 4. Compare 4PL with 5PL {#dr-compare}

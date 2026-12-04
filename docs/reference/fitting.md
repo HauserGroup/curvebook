@@ -52,9 +52,9 @@ $$L(\theta) = \ln(1 + (r_1 / \text{RSDR})^2) + ... + \ln(1 + (r_N / \text{RSDR})
 The Cauchy IRLS solver scales each residual by the robust standard deviation of the residuals (`RSDR`). CurveBook computes `RSDR` as the $68.27\text{th}$ percentile of the weighted residual magnitudes, multiplied by $N / (N - K_{\text{free}})$. Every observation stays in the dataset; no point is deleted.
 
 > [!IMPORTANT]
-> Under `robust_cauchy`, CurveBook intentionally suppresses parametric standard errors, confidence intervals, parameter dependency, and Hougaard skewness, and shows them as empty cells or open intervals. It also omits the residual SD ($S_{y.x}$), $\text{AIC}_c$, $\text{BIC}$, studentized residuals, replicate lack-of-fit tests, and confidence and prediction bands. The reason is that the standard Gaussian linearization covariance is invalid under the non-quadratic Cauchy loss. The best-fit parameters, unweighted $R^2$, and `RSDR` are still reported. Use `rout_outlier_elimination` when you need parametric inference on the clean inliers.
+> Under `robust_cauchy`, CurveBook intentionally suppresses parametric standard errors, confidence intervals, parameter dependency, and Hougaard skewness, and shows them as empty cells or open intervals. It also omits the residual SD ($S_{y.x}$), $\text{AIC}_c$, $\text{BIC}$, studentized residuals, replicate lack-of-fit tests, and confidence and prediction bands. The reason is that the standard Gaussian linearization covariance is invalid under the non-quadratic Cauchy loss. The best-fit parameters, unweighted $R^2$, and `RSDR` are still reported. Use ROUT (`method: "rout"`) when you need parametric inference on the clean inliers.
 
-### 4. ROUT outlier elimination (`method: "rout_outlier_elimination"`)
+### 4. ROUT outlier elimination (`method: "rout"` or `{"RoutOutlierElimination": {"fdr_q_percent": 1.0}}`)
 
 Use ROUT when you want automatic outlier screening followed by standard parametric inference (SEs, CIs, bands, and model comparisons) on the retained inliers. CurveBook implements the three-stage ROUT procedure (Motulsky & Brown 2006):
 
